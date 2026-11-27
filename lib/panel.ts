@@ -124,6 +124,7 @@ export function artifactsPin(
     if (item.kind !== "file" || !item.target || item.kept) return done({});
     let path: string | null = null;
     let reason: string | null = null;
+    let workspaceRoot: string | undefined;
     const t = item.target;
     if (t.kind === "workspace") {
       const env = await rt.sdk.environments
@@ -132,7 +133,10 @@ export function artifactsPin(
       if (!env?.path) reason = "not found";
       else if (env.hostId && rt.primaryHostId && env.hostId !== rt.primaryHostId)
         reason = "on another machine";
-      else path = join(env.path, t.path);
+      else {
+        path = join(env.path, t.path);
+        workspaceRoot = env.path;
+      }
     } else if (t.kind === "host") {
       if (rt.primaryHostId && t.hostId !== rt.primaryHostId) reason = "on another machine";
       else path = t.path;
@@ -142,7 +146,7 @@ export function artifactsPin(
     }
     if (!path) return done({ copied: false, reason: reason ?? "not found" });
     const dir = rt.store.dir(input.slug);
-    const guard = await mayCopy(path, rt.store.root, join(dir, "kept"));
+    const guard = await mayCopy(path, rt.store.root, join(dir, "kept"), { workspaceRoot });
     if (!guard.ok) return done({ copied: false, reason: guard.reason });
     if (guard.size > MAX_KEPT_BYTES) return done({ copied: false, reason: "larger than 50 MB" });
     item.kept = await keepCopy(guard.real, dir, item.id);

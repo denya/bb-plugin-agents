@@ -80,11 +80,17 @@ async function canonical(p: string): Promise<string> {
 /**
  * The real path must be a regular file outside the agents' data, BB, keys and
  * tool configuration, and not a .env file. `ownKept` is the agent's own kept/.
+ *
+ * `workspaceRoot` (workspace targets only): BB keeps worktrees and scratch
+ * workspaces under ~/.bb, so a file whose real path lies inside that
+ * workspace is exempt from the ~/.bb entry alone; every other entry still
+ * applies, and a symlink that leaves the workspace is judged where it lands.
  */
 export async function mayCopy(
   path: string,
   agentsRoot: string,
   ownKept: string,
+  opts: { workspaceRoot?: string | undefined; home?: string | undefined } = {},
 ): Promise<{ ok: true; real: string; size: number } | { ok: false; reason: string }> {
   let real: string;
   try {
@@ -94,10 +100,11 @@ export async function mayCopy(
   }
   const st = await stat(real).catch(() => null);
   if (!st?.isFile()) return { ok: false, reason: "not found" };
-  const home = homedir();
+  const home = opts.home ?? homedir();
+  const bbRoot = join(home, ".bb");
   const deny = [
     agentsRoot,
-    join(home, ".bb"),
+    bbRoot,
     join(home, ".ssh"),
     join(home, ".gnupg"),
     join(home, "Library", "Keychains"),
@@ -108,8 +115,10 @@ export async function mayCopy(
   ];
   const kept = await canonical(ownKept);
   const inside = (root: string) => real === root || real.startsWith(`${root}/`);
+  const inWorkspace = opts.workspaceRoot ? inside(await canonical(opts.workspaceRoot)) : false;
   if (!inside(kept)) {
     for (const d of deny) {
+      if (d === bbRoot && inWorkspace) continue;
       if (inside(await canonical(d))) return { ok: false, reason: "this file is not copied" };
     }
   }

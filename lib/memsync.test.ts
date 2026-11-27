@@ -4,7 +4,7 @@ import { expect, test } from "bun:test";
 import { fakeRuntime } from "./fakes.ts";
 import { Hindsight } from "./hindsight.ts";
 import { MemorySync } from "./memsync.ts";
-import { addNote, replaceNote } from "./notes.ts";
+import { addNote, removeNote, replaceNote } from "./notes.ts";
 
 type Answer = { status: number; body?: unknown } | Error;
 
@@ -140,4 +140,16 @@ test("recall wraps facts as data; off and errors give a reason", async () => {
     ok: false,
     reason: "Shared memory can't be reached right now.",
   });
+});
+
+test("a retraction leaves notes.json once it reached Hindsight", async () => {
+  const { rt, sync } = await setup(TS, () => ({ status: 200 }));
+  const file = rt.store.require("s").notes;
+  const a = addNote(file, { text: "Заметка для удаления.", by: "user" }, true);
+  if (!a.ok) throw new Error("add");
+  await sync.flush();
+  removeNote(file, a.note.id);
+  expect(file.retractions).toHaveLength(1);
+  await sync.flush();
+  expect(file.retractions).toHaveLength(0);
 });

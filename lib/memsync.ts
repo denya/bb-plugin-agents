@@ -118,9 +118,9 @@ export class MemorySync {
       if (s.kind === "retraction") {
         const r = file.retractions.find((x) => x.id === s.id);
         if (!r) return;
-        r.sync = outcome.ok
-          ? { state: "synced", at: now, error: null }
-          : { state: "failed", at: r.sync.at, error: outcome.reason };
+        // spec 3.3: a retraction leaves notes.json once it reached Hindsight.
+        if (outcome.ok) file.retractions = file.retractions.filter((x) => x !== r);
+        else r.sync = { state: "failed", at: r.sync.at, error: outcome.reason };
       } else {
         const n = file.notes.find((x) => x.id === s.id);
         if (!n) return;

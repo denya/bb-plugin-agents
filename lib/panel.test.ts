@@ -6,7 +6,7 @@ import { existsSync } from "node:fs";
 import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { markMissing } from "./artifacts.ts";
+import { markMissing, mayCopy } from "./artifacts.ts";
 import { fakeRuntime } from "./fakes.ts";
 import { artifactsPin } from "./panel.ts";
 import type { Artifact } from "./types.ts";
@@ -80,4 +80,39 @@ test("files of a retired workspace without a copy go missing", () => {
   expect(file.items.map((a) => a.missing)).toEqual([true, false, false]);
   markMissing(file, null);
   expect(file.items.map((a) => a.missing)).toEqual([true, true, false]);
+});
+
+test("Neon: a file in a BB worktree under ~/.bb is copied; escapes and secrets are not", async () => {
+  const home = await mkdtemp(join(tmpdir(), "agents-home-"));
+  const ws = join(
+    home,
+    ".bb",
+    "plugins",
+    "environment-git-worktree",
+    "host-data",
+    "worktrees",
+    "thr_x-1",
+  );
+  const { mkdir, symlink } = await import("node:fs/promises");
+  await mkdir(join(ws, "out"), { recursive: true });
+  await mkdir(join(home, ".bb", "secrets"), { recursive: true });
+  await mkdir(join(home, ".ssh"), { recursive: true });
+  await writeFile(join(ws, "out", "report.md"), "report");
+  await writeFile(join(ws, ".env"), "A=1");
+  await writeFile(join(home, ".bb", "secrets", "token"), "t");
+  await writeFile(join(home, ".ssh", "id_ed25519"), "k");
+  await symlink(join(home, ".bb", "secrets", "token"), join(ws, "out", "escape-bb"));
+  await symlink(join(home, ".ssh", "id_ed25519"), join(ws, "out", "escape-ssh"));
+  const agents = join(home, ".bb", "agents");
+  const kept = join(agents, "s", "kept");
+  const opts = { workspaceRoot: ws, home };
+  expect(await mayCopy(join(ws, "out", "report.md"), agents, kept, opts)).toMatchObject({
+    ok: true,
+  });
+  for (const p of [join(ws, ".env"), join(ws, "out", "escape-bb"), join(ws, "out", "escape-ssh")])
+    expect(await mayCopy(p, agents, kept, opts), p).toMatchObject({ ok: false });
+  // Without the workspace root (a host target, an avatar file) ~/.bb stays closed.
+  expect(await mayCopy(join(ws, "out", "report.md"), agents, kept, { home })).toMatchObject({
+    ok: false,
+  });
 });
