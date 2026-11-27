@@ -8,6 +8,8 @@ export interface FileContext {
   hostId: string | null;
   environmentId: string | null;
   storageRoot: string | null;
+  /** Absolute path of the worker's workspace, when known. */
+  workspacePath?: string | null;
 }
 
 function looksLikePath(line: string): boolean {
@@ -32,6 +34,16 @@ export function fileLinks(lines: readonly string[], ctx: FileContext): FileLinkR
           out.push({
             label,
             target: { kind: "thread-storage", threadId: ctx.threadId, path: rel },
+          });
+          continue;
+        }
+      }
+      if (ctx.workspacePath && ctx.environmentId) {
+        const rel = relative(ctx.workspacePath, path);
+        if (rel && !rel.startsWith("..") && !isAbsolute(rel)) {
+          out.push({
+            label,
+            target: { kind: "workspace", environmentId: ctx.environmentId, path: rel },
           });
           continue;
         }

@@ -115,6 +115,18 @@ describe("parseEnvelope", () => {
 });
 
 describe("fileLinks", () => {
+  test("absolute paths inside the workspace become workspace links", () => {
+    const links = fileLinks(["/ws/thr_x/out/a.md"], {
+      threadId: "thr_1",
+      hostId: "host_1",
+      environmentId: "env_1",
+      storageRoot: null,
+      workspacePath: "/ws/thr_x",
+    });
+    expect(links).toEqual([
+      { label: "a.md", target: { kind: "workspace", environmentId: "env_1", path: "out/a.md" } },
+    ]);
+  });
   test("maps the three kinds and drops non-paths", () => {
     const links = fileLinks(
       ["quotes.md", "/Users/x/out.pdf", "/store/thr/a/b.txt", "not a path  really", "https://x.y"],

@@ -727,11 +727,19 @@ export class Runtime {
         this.storageRoots.set(threadId, null);
       }
     }
+    let workspacePath: string | null = null;
+    try {
+      const thread = await this.sdk.threads.get({ threadId });
+      workspacePath = ("environment" in thread ? thread.environment?.path : null) ?? null;
+    } catch {
+      workspacePath = null;
+    }
     return {
       threadId,
       hostId: task.hostId,
       environmentId: task.environmentId,
       storageRoot: this.storageRoots.get(threadId) ?? null,
+      workspacePath,
     };
   }
 
