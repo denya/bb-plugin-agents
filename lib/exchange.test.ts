@@ -2,6 +2,8 @@
 
 import { expect, test } from "bun:test";
 import { AsyncLocalStorage } from "node:async_hooks";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import {
   ask,
   drainReturns,
@@ -9,6 +11,7 @@ import {
   exchangeOfTurn,
   exchangeRefusal,
   returnFor,
+  setReturnScheduler,
 } from "./exchange.ts";
 import { fakeRuntime } from "./fakes.ts";
 import { newAgentJson } from "./store.ts";
@@ -24,6 +27,7 @@ async function world(names = ["sandbox-a", "sandbox-b", "sandbox-c"]) {
       newAgentJson({ slug, name: slug.replace("sandbox-", "Sandbox ").toUpperCase() }),
       "Rules.",
     );
+  setReturnScheduler(() => undefined); // drains are started from the top level below
   const held = new AsyncLocalStorage<string>();
   const origRun = rt.store.run.bind(rt.store);
   // Test hook (88b): no store.run is entered while another agent's is held
@@ -38,8 +42,13 @@ async function world(names = ["sandbox-a", "sandbox-b", "sandbox-c"]) {
     slug: string,
     input: { text: string; sender: UserEntry["sender"]; clientKey: string },
   ) =>
-    rt.store.run(slug, async () =>
-      rt.store.append(slug, {
+    rt.store.run(slug, async () => {
+      // Like the real chatSend: the same client key returns the same entry.
+      const same = rt.store
+        .view(slug)
+        .find((e) => e.kind === "user" && e.clientKey === input.clientKey);
+      if (same) return same;
+      return rt.store.append(slug, {
         kind: "user",
         text: input.text,
         clientKey: input.clientKey,
@@ -53,8 +62,8 @@ async function world(names = ["sandbox-a", "sandbox-b", "sandbox-c"]) {
         stateRange: null,
         historyFor: null,
         tasksHash: null,
-      }),
-    )) as unknown as Rt["chatSend"];
+      });
+    })) as unknown as Rt["chatSend"];
   return rt;
 }
 
@@ -242,14 +251,21 @@ test("94: one answer and at most three results return; the rest stay", async () 
   const inB = lastUser(rt, "sandbox-b");
   runTurn(rt, "sandbox-b", inB.id);
   const x = exchangeOfTurn(rt, "sandbox-b");
-  returnFor(rt, "sandbox-b", { kind: "answer", text: "Считаю.", turnId: "t1" });
-  returnFor(rt, "sandbox-b", { kind: "answer", text: "Ещё раз.", turnId: "t2" });
+  const inQueue = (w: () => Promise<void>) => rt.store.run("sandbox-b", w);
+  await inQueue(() =>
+    returnFor(rt, "sandbox-b", { kind: "answer", text: "Считаю.", turnId: "t1" }),
+  );
+  await inQueue(() =>
+    returnFor(rt, "sandbox-b", { kind: "answer", text: "Ещё раз.", turnId: "t2" }),
+  );
   for (let i = 0; i < 4; i++)
-    returnFor(rt, "sandbox-b", {
-      kind: "result",
-      task: { ref: `t_r0000${i}`, title: `R${i}`, exchange: x } as unknown as Task,
-      text: `${i}`,
-    });
+    await inQueue(() =>
+      returnFor(rt, "sandbox-b", {
+        kind: "result",
+        task: { ref: `t_r0000${i}`, title: `R${i}`, exchange: x } as unknown as Task,
+        text: `${i}`,
+      }),
+    );
   await new Promise((r) => setTimeout(r, 20));
   await drainReturns(rt);
   const back = rt.store
@@ -308,4 +324,48 @@ test("88b: crossing asks and returns never nest two agents' queues", async () =>
     .filter((e) => e.kind === "relay" && e.dir === "out").length;
   const ins = rt.store.view("sandbox-b").filter((e) => e.kind === "user").length;
   expect(outs).toBe(ins);
+});
+
+test("returns survive a crash: kept in the receiver's file, replayed once", async () => {
+  const rt = await world();
+  await userSays(rt, "sandbox-a", "Попроси B.");
+  await ask(rt, "sandbox-a", { agent: "sandbox-b", request: "Ответь." });
+  runTurn(rt, "sandbox-b", lastUser(rt, "sandbox-b").id);
+  const x = exchangeOfTurn(rt, "sandbox-b");
+  const key = `${x?.id}:result:t_r00001`;
+  const onDisk = async () =>
+    (JSON.parse(await readFile(join(rt.store.dir("sandbox-b"), "exchanges.json"), "utf8")).outbox ??
+      []) as Array<{
+      key: string;
+    }>;
+  const task = { ref: "t_r00001", title: "R", exchange: x } as unknown as Task;
+  // The receiver writes the return to its own file inside its queue, before delivery.
+  await rt.store.run("sandbox-b", async () => {
+    await returnFor(rt, "sandbox-b", { kind: "result", task, text: "4" });
+    expect((await onDisk()).map((r) => r.key)).toEqual([key]);
+  });
+  await drainReturns(rt);
+  await new Promise((r) => setTimeout(r, 10));
+  await drainReturns(rt);
+  expect(await onDisk()).toEqual([]);
+  // A crash after delivery but before the outbox was cleared: the same return again.
+  rt.store.require("sandbox-b").exchanges.outbox = [
+    {
+      asker: "sandbox-a",
+      from: "sandbox-b",
+      exchange: x?.id ?? "",
+      kind: "result",
+      text: "4",
+      title: "R",
+      key,
+    },
+  ];
+  await drainReturns(rt);
+  const results = rt.store
+    .view("sandbox-a")
+    .filter(
+      (e) => e.kind === "user" && e.sender.kind === "agent" && e.sender.returnOf?.kind === "result",
+    );
+  expect(results).toHaveLength(1);
+  expect(rt.store.require("sandbox-a").exchanges.items[0]?.results).toBe(1);
 });

@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 // Plain-file store (spec section 4): one folder per agent, one writer, a
 // per-agent queue, atomic JSON/Markdown writes and an append-only chat.
 
@@ -66,7 +67,8 @@ export const testHooks: {
 } = {};
 
 async function atomicWrite(path: string, content: string): Promise<void> {
-  const tmp = `${path}.tmp-${process.pid}-${Date.now()}`;
+  // Unique per write: two writes of one file in the same millisecond must not share a temp file.
+  const tmp = `${path}.tmp-${process.pid}-${Date.now()}-${randomBytes(4).toString("hex")}`;
   await writeFile(tmp, content, "utf8");
   await rename(tmp, path);
 }

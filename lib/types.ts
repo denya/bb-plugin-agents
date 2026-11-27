@@ -494,9 +494,24 @@ export interface ExchangeItem {
   askedAt: string;
   answered: boolean;
   results: number;
+  /** Return keys already delivered here (replay is then a no-op). */
+  delivered?: string[];
+}
+
+/** A return the receiver produced and has not yet handed to the asker (19.5). */
+export interface PendingReturn {
+  asker: string;
+  from: string;
+  exchange: string;
+  kind: "answer" | "result";
+  text: string;
+  title: string | null;
+  key: string;
 }
 
 export interface ExchangesJson {
   schema: 1;
   items: ExchangeItem[];
+  /** Receiver side: returns not yet delivered; replayed at reconcile. */
+  outbox?: PendingReturn[];
 }

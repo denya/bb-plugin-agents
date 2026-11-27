@@ -4,9 +4,9 @@
 // returns are queued in memory and delivered after the receiver's step.
 
 import { randomBytes } from "node:crypto";
-import { newClientKey } from "./ids.ts";
+import { newClientKey, sha256 } from "./ids.ts";
 import type { Runtime } from "./runtime.ts";
-import type { ExchangeItem, ExchangeRef, Task, UserEntry } from "./types.ts";
+import type { ExchangeItem, ExchangeRef, PendingReturn, Task, UserEntry } from "./types.ts";
 
 const MAX_DEPTH = 2;
 const PAIR_WINDOW = 10 * 60_000;
@@ -255,52 +255,84 @@ export async function ask(
 }
 
 // ----- returns -------------------------------------------------------------------
+//
+// A return is written to the receiver's exchanges.json (its outbox) inside the
+// receiver's queue, then handed over by a drain that holds no queue: the
+// asker's queue for the bookkeeping, chatSend for the message, the receiver's
+// queue again to drop it from the outbox. A crash anywhere replays it at
+// reconcile; the asker's `delivered` keys and a client key derived from the
+// return key make a replay a no-op.
 
-interface PendingReturn {
-  asker: string;
-  from: string;
-  exchange: string;
-  kind: "answer" | "result";
-  text: string;
-  title: string | null;
-  key: string;
+let draining: Promise<void> | null = null;
+
+/** How a drain is started after the receiver's step: a separate macrotask. */
+let scheduleDrain = (run: () => void) => {
+  setTimeout(run, 0);
+};
+/** Tests take over the schedule and call drainReturns from the top level. */
+export function setReturnScheduler(fn: (run: () => void) => void): void {
+  scheduleDrain = fn;
 }
 
-const pending: PendingReturn[] = [];
-let draining = false;
-
-/** Called inside the receiver's queue; delivered after that step has ended. */
-export function queueReturn(rt: Runtime, r: PendingReturn): void {
-  pending.push(r);
-  setTimeout(() => void drainReturns(rt), 0);
+/** Called inside the receiver's queue. */
+async function queueReturn(rt: Runtime, receiver: string, r: PendingReturn): Promise<void> {
+  const file = rt.store.require(receiver).exchanges;
+  file.outbox = [...(file.outbox ?? []).filter((x) => x.key !== r.key), r];
+  await rt.store.saveExchanges(receiver);
+  scheduleDrain(() => void drainReturns(rt));
 }
 
-export async function drainReturns(rt: Runtime): Promise<void> {
-  if (draining) return;
-  draining = true;
-  try {
-    for (let r = pending.shift(); r; r = pending.shift()) await deliverReturn(rt, r);
-  } finally {
-    draining = false;
-  }
+/** Delivers every agent's undelivered returns (also at start and on each tick). */
+export function drainReturns(rt: Runtime): Promise<void> {
+  if (draining) return draining;
+  draining = (async () => {
+    try {
+      for (let pass = 0; pass < 3; pass++) {
+        let any = false;
+        for (const receiver of rt.store.slugs()) {
+          for (const r of [...(rt.store.require(receiver).exchanges.outbox ?? [])]) {
+            any = true;
+            await deliverReturn(rt, r);
+            await rt.store.run(receiver, async () => {
+              const file = rt.store.require(receiver).exchanges;
+              file.outbox = (file.outbox ?? []).filter((x) => x.key !== r.key);
+              await rt.store.saveExchanges(receiver);
+            });
+          }
+        }
+        if (!any) break;
+      }
+    } finally {
+      draining = null;
+    }
+  })();
+  return draining;
 }
+
+const clientKeyFor = (key: string) => `ck_${sha256(key).slice(0, 16)}`;
 
 async function deliverReturn(rt: Runtime, r: PendingReturn): Promise<void> {
   if (!rt.store.get(r.asker)) return;
   const decided = await rt.store.run(r.asker, async () => {
     const item = rt.store.require(r.asker).exchanges.items.find((i) => i.id === r.exchange);
     if (!item) return null;
-    if (r.kind === "answer") {
-      if (item.answered) return null;
-      item.answered = true;
-      item.state = "answered";
-    } else {
-      if (item.results >= MAX_RESULTS) return null;
-      item.results += 1;
-      if (item.results >= MAX_RESULTS) item.state = "closed";
+    if (!item.delivered) item.delivered = [];
+    const delivered = item.delivered;
+    if (!delivered.includes(r.key)) {
+      if (r.kind === "answer") {
+        if (item.answered) return null;
+        item.answered = true;
+        item.state = "answered";
+      } else {
+        if (item.results >= MAX_RESULTS) return null;
+        item.results += 1;
+        if (item.results >= MAX_RESULTS) item.state = "closed";
+      }
+      delivered.push(r.key);
+      await rt.store.saveExchanges(r.asker);
     }
-    await rt.store.saveExchanges(r.asker);
     if (!item.wake) {
+      // eventKey dedupes a replayed relay line.
       await rt.append(r.asker, {
         kind: "relay",
         dir: "in",
@@ -315,9 +347,10 @@ async function deliverReturn(rt: Runtime, r: PendingReturn): Promise<void> {
     return { depth: item.depth, chain: item.chain };
   });
   if (!decided) return;
-  // The return wakes the asker as a message of that agent: one turn, its own answer.
+  // The return wakes the asker as a message of that agent; the client key
+  // derived from the return key makes a replay return the same entry.
   await rt.chatSend(r.asker, {
-    clientKey: newClientKey(),
+    clientKey: clientKeyFor(r.key),
     text: r.text,
     attachments: [],
     replyTo: null,
@@ -331,19 +364,19 @@ async function deliverReturn(rt: Runtime, r: PendingReturn): Promise<void> {
 }
 
 /** A published answer or result of the receiver, if it belongs to an ask (19.5 steps 4–5). */
-export function returnFor(
+export async function returnFor(
   rt: Runtime,
   slug: string,
   what:
     | { kind: "answer"; text: string; turnId: string }
     | { kind: "result"; task: Task; text: string },
-): void {
+): Promise<void> {
   if (what.kind === "answer") {
     const e = turnEntry(rt, slug);
     if (e?.sender.kind !== "agent" || e.sender.returnOf) return;
     const x = e.sender.exchange;
     if (x.asker === slug) return;
-    queueReturn(rt, {
+    await queueReturn(rt, slug, {
       asker: x.asker,
       from: slug,
       exchange: x.id,
@@ -356,7 +389,7 @@ export function returnFor(
   }
   const x = what.task.exchange;
   if (!x || x.asker === slug) return;
-  queueReturn(rt, {
+  await queueReturn(rt, slug, {
     asker: x.asker,
     from: slug,
     exchange: x.id,

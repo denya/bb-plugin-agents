@@ -18,7 +18,7 @@ import {
   whyNotBindable,
 } from "./lib/bindings.ts";
 import { v3Commands } from "./lib/cli3.ts";
-import { ask, exchangeRefusal } from "./lib/exchange.ts";
+import { ask, drainReturns, exchangeRefusal } from "./lib/exchange.ts";
 import { find } from "./lib/find.ts";
 import { Hindsight, parseHeaders } from "./lib/hindsight.ts";
 import { newClientKey, sha256 } from "./lib/ids.ts";
@@ -210,6 +210,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
   rt.memory = new MemorySync(rt, hindsight, () => String(hsConfig.hindsightWriter || "bb-agents"));
   for (const slug of store.slugs()) await rt.rebuildSeed(slug);
   void reconcileBindings(rt).catch((err) => bb.log.warn(`bindings reconcile: ${errMessage(err)}`));
+  void drainReturns(rt).catch((err) => bb.log.warn(`returns: ${errMessage(err)}`));
   // Off unless configured: align is a no-op then, health and flush return at once.
   void rt.memory
     .align()
@@ -999,6 +1000,8 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
 
   // ----- schedule and startup reconcile (spec 7.8) -------------------------
   bb.background.schedule("reconcile", "*/10 * * * *", async () => {
+    // v3 19.5: hand over returns a crash or a busy moment left behind.
+    await drainReturns(rt).catch((err) => bb.log.warn(`returns: ${errMessage(err)}`));
     // v3 19.2/19.4: drop stale bindings, bind threads the events missed.
     await reconcileBindings(rt).catch((err) =>
       bb.log.warn(`bindings reconcile: ${errMessage(err)}`),

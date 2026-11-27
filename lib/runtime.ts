@@ -1058,7 +1058,7 @@ export class Runtime {
             eventKey,
           });
           // v3 19.5: an answer to another agent's ask goes back to it.
-          returnFor(this, slug, { kind: "answer", text: withoutVis(text), turnId: o.turnId });
+          await returnFor(this, slug, { kind: "answer", text: withoutVis(text), turnId: o.turnId });
         }
       }
       if (!fd.countedTurns.includes(o.turnId)) {
@@ -1233,7 +1233,7 @@ export class Runtime {
         if (entry && addArtifactsFromEntry(this.store.require(slug).artifacts, entry))
           await this.store.saveArtifacts(slug);
         await this.notify(slug, task, r.plain, "result");
-        returnFor(this, slug, { kind: "result", task, text: r.plain });
+        await returnFor(this, slug, { kind: "result", task, text: r.plain });
       } else if (env.status === "question") {
         task.state = "needs_you";
         task.result = { status: "question", text: r.plain, turnId: o.turnId };
@@ -1253,7 +1253,7 @@ export class Runtime {
           vis: r.vis,
           ranMs,
         });
-        returnFor(this, slug, { kind: "result", task, text: r.plain });
+        await returnFor(this, slug, { kind: "result", task, text: r.plain });
       } else {
         task.state = "review";
         task.result = { status: "unclassified", text: r.plain, turnId: o.turnId };
@@ -1268,7 +1268,7 @@ export class Runtime {
         if (entry && addArtifactsFromEntry(this.store.require(slug).artifacts, entry))
           await this.store.saveArtifacts(slug);
         await this.notify(slug, task, r.plain, "review");
-        returnFor(this, slug, { kind: "result", task, text: r.plain });
+        await returnFor(this, slug, { kind: "result", task, text: r.plain });
       }
     } else if (o.status === "empty") {
       terminal = false;
