@@ -2,7 +2,6 @@
 // lives in the sibling modules; this file sequences it inside each agent's
 // queue (spec 4, write rules) and owns the event handlers.
 
-import { mkdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
@@ -135,11 +134,6 @@ export class Runtime {
     }
     if (!this.personalProjectId) throw new Error("BB has no Personal project.");
     if (!this.primaryHostId) throw new Error("BB has no primary host.");
-  }
-
-  /** Root of per-task scratch folders: a sibling of agentsRoot. */
-  workRoot(): string {
-    return `${this.store.root.replace(/\/+$/, "")}-work`;
   }
 
   projectName(id: string): string | null {
@@ -971,36 +965,33 @@ export class Runtime {
     const personal = this.personalProjectId as string;
     const host = this.primaryHostId as string;
     switch (where.mode) {
-      case "scratch": {
-        // BB reuses a Personal-project parent's folder for a child that asks
-        // for a personal workspace (start-server.js resolveCreateThreadEnvironment),
-        // so each scratch task gets its own unmanaged folder instead.
-        if (!ref) return "internal: a scratch workspace needs a task reference";
-        const path = join(this.workRoot(), slug ?? "agent", ref);
-        await mkdir(path, { recursive: true });
-        return {
-          projectId: personal,
-          environment: { type: "host", hostId: host, workspace: { type: "unmanaged", path } },
-        };
-      }
+      case "scratch":
       case "read": {
-        const path = expandPath(where.path);
-        if (!path.startsWith("/")) return "The folder must be an absolute path.";
-        for (const deny of AGENTS_ROOT_DENY(this.store.root)) {
-          if (path === deny || path.startsWith(`${deny}/`))
-            return "That folder is not allowed for a task.";
+        // BB forces a Personal-project child into its parent's personal
+        // folder and refuses unmanaged folders there (start-server.js
+        // resolveCreateThreadEnvironment, "Personal project threads must use
+        // a personal workspace"). Scratch and read work therefore share the
+        // front desk's personal workspace; the brief names a task subfolder
+        // and, for read, the folder to read (implementation note).
+        if (where.mode === "read") {
+          const path = expandPath(where.path);
+          if (!path.startsWith("/")) return "The folder must be an absolute path.";
+          for (const deny of AGENTS_ROOT_DENY(this.store.root)) {
+            if (path === deny || path.startsWith(`${deny}/`))
+              return "That folder is not allowed for a task.";
+          }
+          try {
+            const exists = await this.sdk.hosts.pathsExist({ hostId: host, paths: [path] });
+            if (!exists.existence[path]) return `The folder ${path} does not exist.`;
+          } catch (err) {
+            return `Could not check the folder: ${errMessage(err)}`;
+          }
+          if (await this.pathBusy(host, path))
+            return "Another thread is working in that folder right now; one writer per workspace.";
         }
-        try {
-          const exists = await this.sdk.hosts.pathsExist({ hostId: host, paths: [path] });
-          if (!exists.existence[path]) return `The folder ${path} does not exist.`;
-        } catch (err) {
-          return `Could not check the folder: ${errMessage(err)}`;
-        }
-        if (await this.pathBusy(host, path))
-          return "Another thread is working in that folder right now; one writer per workspace.";
         return {
           projectId: personal,
-          environment: { type: "host", hostId: host, workspace: { type: "unmanaged", path } },
+          environment: { type: "host", hostId: host, workspace: { type: "personal" } },
         };
       }
       case "edit": {

@@ -98,8 +98,22 @@ export async function resolveModel(
   return { provider: providerId, model: chosen.model, label: chosen.displayName || chosen.model };
 }
 
+/** Subfolder for one task inside the shared personal workspace (no ids in it). */
+export function workDirName(now = new Date()): string {
+  const stamp = now.toISOString().replace(/[-:]/g, "").replace("T", "-").slice(0, 15);
+  return `work-${stamp}-${Math.random().toString(36).slice(2, 5)}`;
+}
+
 async function briefFooter(rt: Runtime, slug: string, args: StartArgs): Promise<string> {
   const lines: string[] = ["", "---"];
+  if (args.where.mode === "scratch" || args.where.mode === "read") {
+    lines.push(
+      `Your workspace is shared with other work of this agent. Put every file you create under ./${workDirName()}/ and list those paths under FILES:.`,
+    );
+  }
+  if (args.where.mode === "read") {
+    lines.push(`Folder to read (read-only; change nothing there): ${args.where.path}`);
+  }
   const sources = await sourceLines(rt, args.sources ?? []);
   if (sources.length)
     lines.push(
