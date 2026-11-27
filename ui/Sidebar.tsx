@@ -129,7 +129,7 @@ function AgentRow({
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: drag source and drop target
     <div
-      className="group relative"
+      className="group/row relative"
       draggable
       onDragStart={(e) => {
         e.dataTransfer.effectAllowed = "move";
@@ -159,11 +159,11 @@ function AgentRow({
             {agent.lastLine || agent.role || " "}
           </span>
         </span>
-        <span className="flex w-5 shrink-0 justify-center group-hover:invisible group-focus-within:invisible">
+        <span className="flex w-5 shrink-0 justify-center group-focus-within/row:invisible group-hover/row:invisible">
           <RightMark agent={agent} />
         </span>
       </button>
-      <div className="absolute right-1.5 top-1/2 -translate-y-1/2 opacity-0 focus-within:opacity-100 group-hover:opacity-100">
+      <div className="absolute inset-y-0 right-1.5 flex items-center opacity-0 focus-within:opacity-100 group-hover/row:opacity-100">
         <Menu open={menu} onClose={() => setMenu(false)} items={items}>
           <button
             type="button"
@@ -171,7 +171,7 @@ function AgentRow({
             onClick={() => setMenu(!menu)}
             className="flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-state-hover hover:text-foreground"
           >
-            <Icon name="Ellipsis" className="size-4" />
+            <Icon name="MoreHorizontal" className="size-4" />
           </button>
         </Menu>
       </div>
@@ -279,7 +279,7 @@ export function AgentList({ subPath }: { subPath: string }) {
   };
 
   return (
-    <nav className="flex h-full flex-col gap-0.5 overflow-y-auto p-2" aria-label="Agents">
+    <nav className="flex flex-col gap-0.5 p-2" aria-label="Agents">
       {groups.map(({ section, agents: list }, gi) => {
         const sid = section?.id ?? null;
         const folded = section?.collapsed ?? false;
@@ -303,7 +303,7 @@ export function AgentList({ subPath }: { subPath: string }) {
             onDrop={finishDrop}
           >
             {showHeader ? (
-              <div className="group flex h-7 items-center gap-1 px-2">
+              <div className="group/sec flex h-7 items-center gap-1 px-2">
                 {section && renaming === section.id ? (
                   <NameField
                     initial={section.name}
@@ -345,7 +345,7 @@ export function AgentList({ subPath }: { subPath: string }) {
                   </button>
                 )}
                 {section && renaming !== section.id ? (
-                  <div className="opacity-0 focus-within:opacity-100 group-hover:opacity-100">
+                  <div className="opacity-0 focus-within:opacity-100 group-hover/sec:opacity-100">
                     <Menu
                       open={sectionMenu === section.id}
                       onClose={() => setSectionMenu(null)}
@@ -359,7 +359,7 @@ export function AgentList({ subPath }: { subPath: string }) {
                         }
                         className="flex size-5 items-center justify-center rounded text-muted-foreground hover:bg-state-hover hover:text-foreground"
                       >
-                        <Icon name="Ellipsis" className="size-3.5" />
+                        <Icon name="MoreHorizontal" className="size-3.5" />
                       </button>
                     </Menu>
                   </div>
