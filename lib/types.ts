@@ -342,6 +342,8 @@ export interface Settings {
   frontDeskPermissionMode: "auto" | "accept-edits";
   defaultWorkerProvider: string;
   defaultWorkerModel: string;
+  /** Applied only when a task runs on defaultWorkerModel and names no level. */
+  defaultWorkerReasoning: string;
   workerPermissionMode: "auto" | "accept-edits";
   maxWorkers: number;
   resetAtTokens: number;

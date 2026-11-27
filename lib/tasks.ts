@@ -224,7 +224,11 @@ export async function startTask(
     provider: choice.provider,
     model: choice.model,
     modelLabel: choice.label,
-    reasoning: args.reasoning ?? null,
+    reasoning:
+      args.reasoning ??
+      (choice.model === rt.settings.defaultWorkerModel
+        ? rt.settings.defaultWorkerReasoning || null
+        : null),
     pick: turnPick ?? null,
     ...(exchange ? { exchange } : {}),
     where: args.where,

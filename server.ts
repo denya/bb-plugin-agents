@@ -106,7 +106,12 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     defaultWorkerModel: {
       type: "string",
       label: "Worker model when no routing row fits",
-      default: "claude-fable-5-2",
+      default: "claude-opus-5-5",
+    },
+    defaultWorkerReasoning: {
+      type: "string",
+      label: "Reasoning level for the default worker model",
+      default: "medium",
     },
     workerPermissionMode: {
       type: "select",
@@ -172,6 +177,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     frontDeskPermissionMode: mode.catch("auto").parse(v.frontDeskPermissionMode),
     defaultWorkerProvider: v.defaultWorkerProvider,
     defaultWorkerModel: v.defaultWorkerModel,
+    defaultWorkerReasoning: v.defaultWorkerReasoning,
     workerPermissionMode: mode.catch("auto").parse(v.workerPermissionMode),
     maxWorkers: v.maxWorkers,
     resetAtTokens: v.resetAtTokens,

@@ -18,6 +18,7 @@ export const testSettings: Settings = {
   frontDeskPermissionMode: "accept-edits",
   defaultWorkerProvider: "claude-code",
   defaultWorkerModel: "w",
+  defaultWorkerReasoning: "medium",
   workerPermissionMode: "auto",
   maxWorkers: 2,
   resetAtTokens: 128000,
