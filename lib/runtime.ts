@@ -728,11 +728,13 @@ export class Runtime {
       }
     }
     let workspacePath: string | null = null;
-    try {
-      const thread = await this.sdk.threads.get({ threadId });
-      workspacePath = ("environment" in thread ? thread.environment?.path : null) ?? null;
-    } catch {
-      workspacePath = null;
+    if (task.environmentId) {
+      try {
+        workspacePath = (await this.sdk.environments.get({ environmentId: task.environmentId }))
+          .path;
+      } catch {
+        workspacePath = null;
+      }
     }
     return {
       threadId,
@@ -1049,8 +1051,11 @@ export class Runtime {
         } catch {
           return "That thread does not exist.";
         }
-        const env = "environment" in thread ? thread.environment : null;
-        if (!thread.environmentId || !env) return "That thread has no workspace.";
+        if (!thread.environmentId) return "That thread has no workspace.";
+        const env = await this.sdk.environments
+          .get({ environmentId: thread.environmentId })
+          .catch(() => null);
+        if (!env) return "That thread has no workspace.";
         if (env.status !== "ready" || env.lifecycle.phase !== "active")
           return "That thread's workspace is not active.";
         const running = await this.sdk.threads
@@ -1093,7 +1098,9 @@ export class Runtime {
       const thread = await this.sdk.threads.get({ threadId });
       task.environmentId = thread.environmentId;
       task.projectId = thread.projectId;
-      const env = "environment" in thread ? thread.environment : null;
+      const env = thread.environmentId
+        ? await this.sdk.environments.get({ environmentId: thread.environmentId }).catch(() => null)
+        : null;
       task.hostId = env?.hostId ?? this.primaryHostId;
       if (thread.status === "active" && task.state === "starting") task.state = "running";
     } catch (err) {

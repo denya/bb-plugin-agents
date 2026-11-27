@@ -310,13 +310,21 @@ export async function archiveCheck(
   let thread: Awaited<ReturnType<Runtime["sdk"]["threads"]["get"]>>;
   try {
     thread = await rt.sdk.threads.get({ threadId });
-  } catch {
-    return { ok: true };
+  } catch (err) {
+    // A thread that no longer exists has nothing to keep; anything else fails closed.
+    if (httpStatus(err) === 404) return { ok: true };
+    return { ok: false, reason: "could not verify git status", path: null };
   }
-  const env = "environment" in thread ? thread.environment : null;
+  if (!thread.environmentId) return { ok: true };
+  let env: Awaited<ReturnType<Runtime["sdk"]["environments"]["get"]>>;
+  try {
+    env = await rt.sdk.environments.get({ environmentId: thread.environmentId });
+  } catch {
+    return { ok: false, reason: "could not verify git status", path: null };
+  }
   const managedWorktree =
-    !!env && (env.workspaceProvisionType === "managed-worktree" || (env.isWorktree && env.managed));
-  if (!env || !managedWorktree || !thread.environmentId) return { ok: true };
+    env.workspaceProvisionType === "managed-worktree" || (env.isWorktree && env.managed);
+  if (!managedWorktree) return { ok: true };
   try {
     const status = await rt.sdk.plugins.callRpc({
       pluginId: "bb--git",
