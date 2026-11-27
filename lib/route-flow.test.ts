@@ -51,6 +51,7 @@ async function setup() {
     },
     list: async (a: Record<string, unknown>) => {
       rec("threads.list")(a);
+      if (Number(a.offset ?? 0) > 0) return [];
       return [thread, { ...thread, id: "thr_other", title: "Отпуск" }];
     },
     search: async (a: Record<string, unknown>) => {

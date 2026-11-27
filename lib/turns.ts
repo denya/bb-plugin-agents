@@ -246,9 +246,26 @@ export function turnRequests(rows: readonly EventRowLike[], turnId: string): Eve
 }
 
 /**
- * Whether a front-desk turn answers only what the plugin sent: it has at
- * least one request and every request carries the plugin's origin. A turn
- * started or steered by anything else (a `bb thread tell`) is unsolicited.
+ * Input that comes from another thread: not sent by this plugin, and either
+ * carrying a sender thread or BB's "[bb message from thread:" prefix. BB's
+ * own requests (a "Please continue." after a failed turn) have no origin and
+ * no sender, and are not foreign.
+ */
+export function foreignRequest(r: EventRowLike, pluginId = "agents"): boolean {
+  if (requestOrigin(r) === pluginId) return false;
+  const d = rec(r.data);
+  if (typeof d.senderThreadId === "string" && d.senderThreadId) return true;
+  const input = Array.isArray(d.input) ? d.input : [];
+  return input.some((i) => {
+    const t = rec(i).text;
+    return typeof t === "string" && t.trimStart().startsWith("[bb message from thread:");
+  });
+}
+
+/**
+ * Whether a front-desk turn answers only the user's side: it has at least one
+ * request and none of them came from another thread. A turn started or
+ * steered by a `bb thread tell` is unsolicited.
  */
 export function solicitedTurn(
   rows: readonly EventRowLike[],
@@ -256,7 +273,7 @@ export function solicitedTurn(
   pluginId = "agents",
 ): boolean {
   const reqs = turnRequests(rows, turnId);
-  return reqs.length > 0 && reqs.every((r) => requestOrigin(r) === pluginId);
+  return reqs.length > 0 && !reqs.some((r) => foreignRequest(r, pluginId));
 }
 
 /** Mixed: the plugin's request and foreign input in one turn. */
@@ -267,8 +284,7 @@ export function mixedTurn(
 ): boolean {
   const reqs = turnRequests(rows, turnId);
   return (
-    reqs.some((r) => requestOrigin(r) === pluginId) &&
-    reqs.some((r) => requestOrigin(r) !== pluginId)
+    reqs.some((r) => requestOrigin(r) === pluginId) && reqs.some((r) => foreignRequest(r, pluginId))
   );
 }
 

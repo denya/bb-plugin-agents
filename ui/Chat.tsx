@@ -286,7 +286,9 @@ function StatusLine({
     const w = task?.routed?.waiting;
     const label =
       entry.event === "needs_you"
-        ? "needs you: an approval in the thread"
+        ? entry.needsType === "approval"
+          ? "needs you: an approval in the thread"
+          : "needs you: a question in the thread"
         : entry.event === "started"
           ? `working${task?.startedAt ? ` · ${elapsed(task.startedAt)}` : ""}`
           : entry.event === "stopped"

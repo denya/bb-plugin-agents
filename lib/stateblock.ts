@@ -56,6 +56,14 @@ function waitsOn(task: Task): string {
     if (task.needsYou.type === "question") return ` · waits on the user: question`;
     return ` · waits on the user: ${task.needsYou.type === "approval" ? "approval in its own chat" : "question in its own chat"}`;
   }
+  if (task.route) {
+    // v3 18: a message in the user's own thread, not a worker.
+    if (task.state === "queued")
+      return task.route.held
+        ? ` · waits behind your earlier message to «${one(task.route.title)}»`
+        : ` · waiting in the user's thread «${one(task.route.title)}»`;
+    return ` · in the user's thread «${one(task.route.title)}»`;
+  }
   if (task.state === "queued") return " · waiting for a free slot";
   return "";
 }

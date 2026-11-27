@@ -791,7 +791,16 @@ export class Runtime {
       // Compare with the model resolved for that entry (pick › agent › settings).
       const want = entry ? this.deskModel(slug, entry.pick ?? null).model : null;
       if (!lastModel || !entry || lastModel === want) {
-        await this.sdk.threads.retry({ threadId });
+        try {
+          await this.sdk.threads.retry({ threadId });
+          return;
+        } catch (err) {
+          // No failed turn (v3 18.5: the turn ran but mixed in another
+          // thread's input and was not published): send the message again.
+          if (!entry || (httpStatus(err) !== 409 && !/no failed turn/i.test(errMessage(err))))
+            throw err;
+        }
+        await this.dispatchEntry(slug, entry, true);
         return;
       }
       // Re-sent as a fresh delivery: dispatchEntry rebuilds the state range,

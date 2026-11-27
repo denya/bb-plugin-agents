@@ -426,14 +426,17 @@ export async function visibleTitles(rt: Runtime): Promise<Array<{ id: string; ti
   if (titleCache && Date.now() - titleCache.at < 60_000) return titleCache.rows;
   const mine = pluginThreads(rt);
   const rows: Array<{ id: string; title: string }> = [];
-  for (let offset = 0; offset < 10_000; offset += 200) {
+  // BB may cap a page below the limit asked for: advance by what came back
+  // and stop only on an empty page.
+  for (let offset = 0, pages = 0; pages < 100; pages++) {
     const page = await rt.sdk.threads.list({ archived: false, limit: 200, offset });
+    if (page.length === 0) break;
+    offset += page.length;
     for (const t of page) {
       if (t.archivedAt || t.deletedAt || (t.visibility && t.visibility !== "visible")) continue;
       if (mine.has(t.id) || t.originPluginId) continue;
       rows.push({ id: t.id, title: t.title ?? t.titleFallback ?? "" });
     }
-    if (page.length < 200) break;
   }
   titleCache = { at: Date.now(), rows };
   return rows;
@@ -717,6 +720,7 @@ async function finish(
   state: "done" | "failed" | "stopped",
   text: string,
   ranMs?: number,
+  vis?: string[],
 ): Promise<void> {
   const r = task.route as NonNullable<Task["route"]>;
   task.state = state;
@@ -729,6 +733,7 @@ async function finish(
     text,
     link: { threadId: r.threadId, title: r.title },
     ...(ranMs !== undefined ? { ranMs } : {}),
+    ...(vis?.length ? { vis } : {}),
   });
   if (state === "done") await rt.notify(slug, task, text, "result");
   rt.signal(slug, "task");
@@ -784,11 +789,14 @@ export async function trackRoute(rt: Runtime, slug: string, task: Task): Promise
   }
   if (outcome.status === "completed" || outcome.status === "empty") {
     let text = "The thread finished without an answer.";
+    let vis: string[] = [];
     if (outcome.status === "completed") {
       const ex = await rt.extract(slug, outcome.text, `${task.ref}:route:result`, null);
       text = routedResultText(scrub(ex.text, rt.titleOf(slug), rt.noteIdOf(slug))) || text;
+      // Only the visualizations whose markers survived the cut are kept.
+      vis = ex.ids.filter((id) => text.includes(id));
     }
-    await finish(rt, slug, task, "done", text, outcome.ranMs);
+    await finish(rt, slug, task, "done", text, outcome.ranMs, vis);
   } else if (outcome.status === "interrupted") {
     await finish(rt, slug, task, "stopped", "Stopped in the thread.");
   } else {
