@@ -10,11 +10,10 @@ import {
 } from "@get-bb/plugin-sdk/app";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { Icon } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
 import { rpcContract } from "../contract.ts";
-import type { AgentSummary } from "../lib/ops.ts";
 import { FILE_LIMITS } from "../lib/types.ts";
+import { Avatar } from "./Avatar.tsx";
 import { AgentChat } from "./Chat.tsx";
 import { decodeSlug, elapsed } from "./format.ts";
 import { errorText, MEMORY_TAB, PANEL_ID, useAgents, useTasks } from "./shared.ts";
@@ -36,105 +35,7 @@ export function useAgentsBadge() {
   return null;
 }
 
-// ----- sidebar -----------------------------------------------------------------
-
-function AgentRow({
-  agent,
-  active,
-  onOpen,
-}: {
-  agent: AgentSummary;
-  active: boolean;
-  onOpen: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onOpen}
-      aria-current={active ? "page" : undefined}
-      className={`flex w-full items-start gap-2 rounded-md px-2 py-1.5 text-left text-sm hover:bg-state-hover ${active ? "bg-state-active" : ""}`}
-    >
-      <span className="mt-1.5 inline-block size-2 shrink-0 rounded-full" aria-hidden="true">
-        {agent.unread ? <span className="block size-2 rounded-full bg-foreground" /> : null}
-      </span>
-      <span className="min-w-0 flex-1">
-        <span className="flex items-center gap-1.5">
-          <span className="truncate font-medium">{agent.name}</span>
-          {agent.running > 0 || agent.working ? (
-            <Icon
-              name="Loader"
-              className="size-3.5 animate-spin text-muted-foreground"
-              aria-label="working"
-            />
-          ) : null}
-          {agent.needsYou > 0 ? (
-            <span
-              className="rounded bg-warning/20 px-1 text-[11px] font-medium text-warning-text"
-              title={`${agent.needsYou} need you`}
-            >
-              {agent.needsYou}
-            </span>
-          ) : null}
-        </span>
-        {agent.lastLine ? (
-          <span className="block truncate text-xs text-muted-foreground">{agent.lastLine}</span>
-        ) : null}
-      </span>
-    </button>
-  );
-}
-
-export function AgentList({ subPath }: { subPath: string }) {
-  const { data } = useAgents();
-  const navigate = useBbNavigate();
-  const current = decodeSlug(subPath);
-  const agents = data?.agents ?? [];
-  const active = agents.filter((a) => !a.archived);
-  const archived = agents.filter((a) => a.archived);
-  const [showArchived, setShowArchived] = useState(false);
-  return (
-    <nav className="flex h-full flex-col gap-1 p-2" aria-label="Agents">
-      {active.map((a) => (
-        <AgentRow
-          key={a.slug}
-          agent={a}
-          active={a.slug === current}
-          onOpen={() => navigate.toPluginPanel(PANEL_ID, { subPath: a.slug })}
-        />
-      ))}
-      <Button
-        variant="ghost"
-        size="sm"
-        className="mt-1 justify-start"
-        onClick={() => navigate.toPluginPanel(PANEL_ID, { subPath: "new" })}
-      >
-        <Icon name="Plus" /> New agent
-      </Button>
-      {archived.length > 0 ? (
-        <div className="mt-3">
-          <button
-            type="button"
-            className="px-2 text-xs text-muted-foreground hover:text-foreground"
-            onClick={() => setShowArchived(!showArchived)}
-            aria-expanded={showArchived}
-          >
-            Archived · {archived.length}
-          </button>
-          {showArchived
-            ? archived.map((a) => (
-                <AgentRow
-                  key={a.slug}
-                  agent={a}
-                  active={a.slug === current}
-                  onOpen={() => navigate.toPluginPanel(PANEL_ID, { subPath: a.slug })}
-                />
-              ))
-            : null}
-        </div>
-      ) : null}
-    </nav>
-  );
-}
+export { AgentList } from "./Sidebar.tsx";
 
 // ----- header -------------------------------------------------------------------
 
@@ -148,7 +49,8 @@ export function AgentHeaderTitle({ subPath }: { subPath: string }) {
     agent.needsYou > 0 ? `${agent.needsYou} need you` : "",
   ].filter(Boolean);
   return (
-    <span className="flex min-w-0 items-baseline gap-2">
+    <span className="flex min-w-0 items-center gap-2">
+      <Avatar slug={agent.slug} name={agent.name} avatar={agent.avatar} size={28} />
       <span className="truncate font-medium">{agent.name}</span>
       {parts.length ? (
         <span className="truncate text-xs text-muted-foreground">{parts.join(" · ")}</span>
@@ -242,7 +144,13 @@ export function AgentHeaderActions({ subPath }: { subPath: string }) {
 
 // ----- new agent ------------------------------------------------------------------
 
-function NewAgent({ onCreated }: { onCreated: (slug: string) => void }) {
+function NewAgent({
+  sectionId,
+  onCreated,
+}: {
+  sectionId: string | null;
+  onCreated: (slug: string) => void;
+}) {
   const rpc = useRpc<typeof rpcContract>();
   const [name, setName] = useState("");
   const [role, setRole] = useState("");
@@ -258,7 +166,7 @@ function NewAgent({ onCreated }: { onCreated: (slug: string) => void }) {
         .map((p) => p.trim())
         .filter(Boolean)
         .map((p) => (p.startsWith("proj_") ? { projectId: p, note: "" } : { path: p, note: "" }));
-      const agent = await rpc.call("agents.create", { name, role, bindings });
+      const agent = await rpc.call("agents.create", { name, role, bindings, sectionId });
       onCreated(agent.slug);
     } catch (err) {
       setError(errorText(err));
@@ -342,6 +250,7 @@ export function AgentsPage({ subPath }: { subPath: string }) {
   if (slug === "new" || agents.length === 0)
     return (
       <NewAgent
+        sectionId={slug === "new" ? (second ?? null) : null}
         onCreated={(s) => navigate.toPluginPanel(PANEL_ID, { subPath: s, replace: true })}
       />
     );

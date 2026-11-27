@@ -5,6 +5,7 @@ import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { cliCommand, defineCli, PluginCliError } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { rpcContract } from "./contract.ts";
+import { readAvatar } from "./lib/avatar.ts";
 import { find } from "./lib/find.ts";
 import { newClientKey } from "./lib/ids.ts";
 import { migrateAll } from "./lib/migrate.ts";
@@ -17,7 +18,11 @@ import {
   frontDeskRetry,
   listAgents,
   markRead,
+  moveAgent,
   openTaskCount,
+  removeAvatar,
+  saveSections,
+  setAvatar,
   summarize,
   tasksList,
   unarchiveAgent,
@@ -321,6 +326,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         personalProjectId: rt.personalProjectId,
         primaryHostId: rt.primaryHostId,
         frontDeskProvider: rt.settings.frontDeskProvider,
+        sections: store.sections.sections,
       };
     },
     "agents.create": async (input) =>
@@ -338,6 +344,18 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         sender: { kind: "user" },
         pick: input.pick ? await rt.validatePick(input.pick) : null,
       }),
+    "agents.move": async (input) => {
+      await moveAgent(rt, input);
+      return { ok: true as const };
+    },
+    "sections.save": async ({ sections }) => ({ sections: await saveSections(rt, sections) }),
+    "avatar.set": async ({ slug, dataUrl }) => ({
+      v: await setAvatar(rt, requireSlug(slug), dataUrl),
+    }),
+    "avatar.clear": async ({ slug }) => {
+      await removeAvatar(rt, requireSlug(slug));
+      return { ok: true as const };
+    },
     "stars.set": ({ slug, key, starred }) =>
       store.run(requireSlug(slug), async () => {
         if (setStar(store.require(slug).starred, key, starred)) {
@@ -555,6 +573,27 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         }),
       },
     }),
+  );
+
+  // ----- avatars (spec v3 9) -----------------------------------------------
+  bb.http.route(
+    "GET",
+    "/avatar",
+    async (c) => {
+      const record = store.get(c.req.query("slug") ?? "");
+      if (!record) return notFound();
+      const img = await readAvatar(store.dir(record.agent.slug), record.agent);
+      if (!img) return notFound();
+      return new Response(new Uint8Array(img.bytes), {
+        status: 200,
+        headers: {
+          "Content-Type": img.type,
+          "Cache-Control": "private, max-age=31536000, immutable",
+          "X-Content-Type-Options": "nosniff",
+        },
+      });
+    },
+    { auth: "local" },
   );
 
   // ----- inline visualizations (spec v3 10.5) ------------------------------

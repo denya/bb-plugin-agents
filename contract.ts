@@ -26,6 +26,7 @@ export const rpcContract = defineRpcContract({
       personalProjectId: z.string().nullable(),
       primaryHostId: z.string().nullable(),
       frontDeskProvider: z.string(),
+      sections: z.array(z.object({ id: z.string(), name: z.string(), collapsed: z.boolean() })),
     }),
     tags: () => ["agents"],
   },
@@ -35,6 +36,7 @@ export const rpcContract = defineRpcContract({
         name: z.string().trim().min(1).max(80),
         role: z.string().max(FILE_LIMITS.identity),
         bindings: z.array(binding).max(20),
+        sectionId: z.string().nullable().optional(),
       })
       .strict(),
     output: json<AgentSummary>(),
@@ -45,10 +47,49 @@ export const rpcContract = defineRpcContract({
         slug,
         name: z.string().trim().min(1).max(80).optional(),
         bindings: z.array(binding).max(20).optional(),
+        sectionId: z.string().nullable().optional(),
+        emoji: z.string().max(32).nullable().optional(),
+        model: z
+          .object({ model: z.string().min(1), reasoning: z.string().min(1) })
+          .nullable()
+          .optional(),
+        hindsightTags: z.array(z.string().max(60)).max(5).optional(),
+        hindsightSync: z.boolean().optional(),
       })
       .strict(),
     output: json<AgentSummary>(),
   },
+  "agents.move": {
+    input: z
+      .object({ slug, sectionId: z.string().nullable(), before: z.string().nullable() })
+      .strict(),
+    output: ok,
+  },
+  "sections.save": {
+    input: z
+      .object({
+        sections: z
+          .array(
+            z
+              .object({
+                id: z.string().optional(),
+                name: z.string().max(80),
+                collapsed: z.boolean(),
+              })
+              .strict(),
+          )
+          .max(50),
+      })
+      .strict(),
+    output: z.object({
+      sections: z.array(z.object({ id: z.string(), name: z.string(), collapsed: z.boolean() })),
+    }),
+  },
+  "avatar.set": {
+    input: z.object({ slug, dataUrl: z.string().max(800_000) }).strict(),
+    output: z.object({ v: z.number() }),
+  },
+  "avatar.clear": { input: z.object({ slug }).strict(), output: ok },
   "agents.archive": {
     input: z.object({ slug }).strict(),
     output: z.object({

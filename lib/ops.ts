@@ -1,5 +1,7 @@
 // Agent-level operations shared by RPC (page) and CLI (spec 7.10, 7.11).
 
+import { randomBytes } from "node:crypto";
+import { clearAvatar, decodeDataUrl, isSingleEmoji, writeAvatar } from "./avatar.ts";
 import { chatNum, sha256, slugify } from "./ids.ts";
 import { errMessage, type Runtime } from "./runtime.ts";
 import { scrub } from "./scrub.ts";
@@ -13,6 +15,7 @@ import {
   FILE_LIMITS,
   OPEN_STATES,
   type PublicEntry,
+  type Section,
   type Task,
 } from "./types.ts";
 import { withoutVis } from "./vis.ts";
@@ -104,7 +107,10 @@ export async function createAgent(
     name,
     bindings: input.bindings.map((b) => ({ ...b, note: b.note ?? "" })),
     order: rt.store.slugs().length + 1,
-    sectionId: input.sectionId ?? null,
+    sectionId:
+      input.sectionId && rt.store.sections.sections.some((x) => x.id === input.sectionId)
+        ? input.sectionId
+        : null,
   });
 
   await rt.store.create(agent, identity);
@@ -113,18 +119,162 @@ export async function createAgent(
   return summarize(rt, slug);
 }
 
-export async function updateAgent(
-  rt: Runtime,
-  input: { slug: string; name?: string | undefined; bindings?: Binding[] | undefined },
-): Promise<AgentSummary> {
+export interface AgentUpdate {
+  slug: string;
+  name?: string | undefined;
+  bindings?: Binding[] | undefined;
+  sectionId?: string | null | undefined;
+  emoji?: string | null | undefined;
+  model?: { model: string; reasoning: string } | null | undefined;
+  hindsightTags?: string[] | undefined;
+  hindsightSync?: boolean | undefined;
+}
+
+export async function updateAgent(rt: Runtime, input: AgentUpdate): Promise<AgentSummary> {
   return rt.store.run(input.slug, async () => {
     const record = rt.store.require(input.slug);
-    if (input.name?.trim()) record.agent.name = input.name.trim();
-    if (input.bindings) record.agent.bindings = input.bindings;
+    const a = record.agent;
+    let seedChanged = false;
+    if (input.name?.trim() && input.name.trim() !== a.name) {
+      a.name = input.name.trim();
+      seedChanged = true;
+    }
+    if (input.bindings) {
+      a.bindings = input.bindings;
+      seedChanged = true;
+    }
+    if (input.sectionId !== undefined) {
+      if (
+        input.sectionId !== null &&
+        !rt.store.sections.sections.some((x) => x.id === input.sectionId)
+      )
+        throw new Error("No such section.");
+      a.sectionId = input.sectionId;
+    }
+    if (input.emoji !== undefined) {
+      if (input.emoji === null) {
+        if (a.avatar?.kind === "emoji") a.avatar = null;
+      } else {
+        if (!isSingleEmoji(input.emoji)) throw new Error("Choose one emoji.");
+        if (a.avatar?.kind === "image") await clearAvatar(rt.store.dir(input.slug), a);
+        a.avatar = { kind: "emoji", value: input.emoji };
+      }
+    }
+    if (input.model !== undefined) a.model = input.model;
+    if (input.hindsightTags !== undefined) {
+      const bad = input.hindsightTags.find((t) => !/^[a-z-]+:[a-z0-9-]+$/.test(t));
+      if (bad) throw new Error(`Tag "${bad}" must look like topic:name.`);
+      a.hindsightTags = input.hindsightTags.slice(0, 5);
+    }
+    if (input.hindsightSync !== undefined) a.hindsightSync = input.hindsightSync;
+    if (seedChanged) a.seedDirty = a.frontDesk.threadId !== null;
     await rt.store.saveAgent(input.slug);
-    await rt.rebuildSeed(input.slug);
+    if (seedChanged) await rt.rebuildSeed(input.slug);
     rt.signal(input.slug, "updated");
     return summarize(rt, input.slug);
+  });
+}
+
+// ----- sections (spec v3 3.1, 4) ------------------------------------------------------
+
+let sectionsQueue: Promise<unknown> = Promise.resolve();
+const inSections = <T>(work: () => Promise<T>): Promise<T> => {
+  const next = sectionsQueue.then(work, work);
+  sectionsQueue = next.catch(() => undefined);
+  return next;
+};
+
+const newSectionId = () =>
+  `s_${Array.from(randomBytes(6), (x) => "abcdefghijklmnopqrstuvwxyz0123456789"[x % 36]).join("")}`;
+
+export function saveSections(
+  rt: Runtime,
+  list: Array<{ id?: string | undefined; name: string; collapsed: boolean }>,
+): Promise<Section[]> {
+  return inSections(async () => {
+    const names = new Set<string>();
+    const next: Section[] = [];
+    for (const item of list) {
+      const name = item.name.trim();
+      if (!name || charCount(name) > 40) throw new Error("A section name has 1 to 40 characters.");
+      if (names.has(name.toLocaleLowerCase()))
+        throw new Error(`There is already a section "${name}".`);
+      names.add(name.toLocaleLowerCase());
+      const known = item.id && rt.store.sections.sections.some((x) => x.id === item.id);
+      next.push({
+        id: known ? (item.id as string) : newSectionId(),
+        name,
+        collapsed: item.collapsed,
+      });
+    }
+    const kept = new Set(next.map((x) => x.id));
+    rt.store.sections = { schema: 1, sections: next };
+    await rt.store.saveSections();
+    // Agents of a deleted section become unassigned; nothing else changes.
+    for (const slug of rt.store.slugs()) {
+      const a = rt.store.require(slug).agent;
+      if (a.sectionId && !kept.has(a.sectionId)) {
+        await rt.store.run(slug, async () => {
+          a.sectionId = null;
+          await rt.store.saveAgent(slug);
+        });
+      }
+    }
+    rt.signal("", "sections");
+    return next;
+  });
+}
+
+/** Moves an agent into a section before another agent (or to the end). */
+export function moveAgent(
+  rt: Runtime,
+  input: { slug: string; sectionId: string | null; before: string | null },
+): Promise<void> {
+  return inSections(async () => {
+    if (
+      input.sectionId !== null &&
+      !rt.store.sections.sections.some((x) => x.id === input.sectionId)
+    )
+      throw new Error("No such section.");
+    rt.store.require(input.slug);
+    const members = rt.store
+      .slugs()
+      .map((s) => rt.store.require(s).agent)
+      .filter(
+        (a) => (a.sectionId ?? null) === input.sectionId && a.slug !== input.slug && !a.archivedAt,
+      )
+      .sort((x, y) => x.order - y.order)
+      .map((a) => a.slug);
+    const at = input.before ? members.indexOf(input.before) : -1;
+    members.splice(at < 0 ? members.length : at, 0, input.slug);
+    for (const [i, slug] of members.entries()) {
+      await rt.store.run(slug, async () => {
+        const a = rt.store.require(slug).agent;
+        a.sectionId = input.sectionId;
+        a.order = i + 1;
+        await rt.store.saveAgent(slug);
+      });
+    }
+    rt.signal(input.slug, "moved");
+  });
+}
+
+export async function setAvatar(rt: Runtime, slug: string, dataUrl: string): Promise<number> {
+  return rt.store.run(slug, async () => {
+    const a = rt.store.require(slug).agent;
+    const v = await writeAvatar(rt.store.dir(slug), a, decodeDataUrl(dataUrl));
+    await rt.store.saveAgent(slug);
+    rt.signal(slug, "avatar");
+    return v;
+  });
+}
+
+export async function removeAvatar(rt: Runtime, slug: string): Promise<void> {
+  await rt.store.run(slug, async () => {
+    const a = rt.store.require(slug).agent;
+    await clearAvatar(rt.store.dir(slug), a);
+    await rt.store.saveAgent(slug);
+    rt.signal(slug, "avatar");
   });
 }
 
