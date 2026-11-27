@@ -689,6 +689,8 @@ export class Runtime {
     await this.store.saveAgent(slug);
     this.roles.addTicket(ticket, { slug, role: "front-desk", ref: null });
     await this.rebuildSeed(slug);
+    // A new session is built from the current seed: nothing to reset (v3 7.6).
+    record.agent.seedDirty = false;
     try {
       const thread = await this.sdk.threads.spawn({
         projectId: this.personalProjectId as string,
