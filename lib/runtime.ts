@@ -856,6 +856,7 @@ export class Runtime {
     if (terminal) {
       task.finishedAt = nowIso();
       task.stoppedByPlugin = false;
+      this.pruneTasks(slug);
     }
     await this.store.saveTasks(slug);
     if (terminal) {
@@ -900,6 +901,20 @@ export class Runtime {
   }
 
   // ----- worker spawn and cap (spec 7.9) -------------------------------------
+
+  /** Keeps open tasks and the 20 most recent finished ones (spec 4.2). */
+  pruneTasks(slug: string): void {
+    const record = this.store.require(slug);
+    const finished = (t: Task) =>
+      t.state === "closed" || t.state === "done" || t.state === "failed" || t.state === "stopped";
+    const keep = new Set(
+      record.tasks.tasks
+        .filter(finished)
+        .sort((a, b) => (b.finishedAt ?? b.createdAt).localeCompare(a.finishedAt ?? a.createdAt))
+        .slice(0, 20),
+    );
+    record.tasks.tasks = record.tasks.tasks.filter((t) => !finished(t) || keep.has(t));
+  }
 
   liveCount(slug: string): number {
     return this.store.require(slug).tasks.tasks.filter(isLive).length;

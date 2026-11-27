@@ -382,19 +382,8 @@ export async function closeTask(
   return kept ? { state: "closed", kept } : { state: "closed" };
 }
 
-/** Keeps open tasks and the 20 most recent finished ones (spec 4.2). */
 export function pruneTasks(rt: Runtime, slug: string): void {
-  const record = rt.store.require(slug);
-  const open = record.tasks.tasks.filter(
-    (t) =>
-      t.state !== "closed" && t.state !== "done" && t.state !== "failed" && t.state !== "stopped",
-  );
-  const finished = record.tasks.tasks
-    .filter((t) => !open.includes(t))
-    .sort((a, b) => (b.finishedAt ?? b.createdAt).localeCompare(a.finishedAt ?? a.createdAt))
-    .slice(0, 20);
-  const keep = new Set([...open, ...finished]);
-  record.tasks.tasks = record.tasks.tasks.filter((t) => keep.has(t));
+  rt.pruneTasks(slug);
 }
 
 /** tasks.retry (spec 7.10). Inside the agent queue. */
