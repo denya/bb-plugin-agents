@@ -1,0 +1,187 @@
+import { describe, expect, test } from "bun:test";
+import { appendFile, mkdtemp, readFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { buildFrontDeskInput } from "./stateblock.ts";
+import { emptyFrontDesk, Store } from "./store.ts";
+import type { AgentJson, Task } from "./types.ts";
+
+function agent(slug: string): AgentJson {
+  return {
+    schema: 1,
+    slug,
+    name: "Sandbox",
+    createdAt: "2026-11-27T00:00:00Z",
+    archivedAt: null,
+    frontDesk: emptyFrontDesk(),
+    bindings: [],
+    stateCursor: null,
+    readCursor: null,
+  };
+}
+
+describe("Store", () => {
+  test("append, dedupe by eventKey, patches, torn last line, reload", async () => {
+    const root = await mkdtemp(join(tmpdir(), "agents-store-"));
+    const store = new Store(root);
+    await store.loadAll();
+    await store.create(agent("sandbox"), "role");
+    const u = await store.append("sandbox", { kind: "agent", text: "hi", eventKey: "k1" });
+    expect(u?.id).toBe("c_000001");
+    expect(
+      await store.append("sandbox", { kind: "agent", text: "dup", eventKey: "k1" }),
+    ).toBeNull();
+    await store.patch("sandbox", "c_000001", { text: "patched" }, "p1");
+    expect(store.view("sandbox")).toHaveLength(1);
+    expect((store.view("sandbox")[0] as { text: string }).text).toBe("patched");
+    // Simulate a crash mid-append.
+    await appendFile(join(root, "sandbox", "chat.jsonl"), '{"id":"c_000003","kind":"ag');
+    const again = new Store(root);
+    await again.loadAll();
+    expect(again.view("sandbox")).toHaveLength(1);
+    expect(again.hasKey("sandbox", "k1")).toBe(true);
+    const next = await again.append("sandbox", { kind: "agent", text: "after" });
+    expect(next?.id).toBe("c_000003");
+    const raw = await readFile(join(root, "sandbox", "chat.jsonl"), "utf8");
+    expect(
+      raw
+        .trim()
+        .split("\n")
+        .every((l) => JSON.parse(l)),
+    ).toBe(true);
+  });
+
+  test("queue serialises work", async () => {
+    const store = new Store(await mkdtemp(join(tmpdir(), "agents-q-")));
+    const order: number[] = [];
+    await Promise.all([
+      store.run("a", async () => {
+        await new Promise((r) => setTimeout(r, 20));
+        order.push(1);
+      }),
+      store.run("a", async () => {
+        order.push(2);
+      }),
+    ]);
+    expect(order).toEqual([1, 2]);
+  });
+
+  test("file limits", async () => {
+    const store = new Store(await mkdtemp(join(tmpdir(), "agents-f-")));
+    await store.loadAll();
+    await store.create(agent("x"), "");
+    await expect(store.writeFileText("x", "state", "a".repeat(3000))).rejects.toThrow();
+  });
+});
+
+describe("buildFrontDeskInput", () => {
+  const task: Task = {
+    ref: "t_kafbqa",
+    title: "Compare quotes",
+    kind: "text",
+    state: "done",
+    threadId: "thr_w",
+    spawnTicket: null,
+    spawnTicketAt: null,
+    projectId: null,
+    environmentId: null,
+    hostId: null,
+    provider: "claude-code",
+    model: "m",
+    modelLabel: "M",
+    reasoning: null,
+    where: { mode: "scratch" },
+    sources: [],
+    attachments: [],
+    authorised: [],
+    wake: false,
+    wakeDelivery: null,
+    brief: "b",
+    lastInstruction: null,
+    revision: 1,
+    eventCursor: 0,
+    needsYou: null,
+    result: null,
+    stoppedByPlugin: false,
+    createdAt: "2026-11-27T00:00:00Z",
+    startedAt: null,
+    finishedAt: null,
+    closedAt: null,
+  };
+  const entries = [
+    {
+      id: "c_000001",
+      ts: "",
+      kind: "user" as const,
+      text: "compare",
+      clientKey: "ck_1",
+      sender: { kind: "user" as const },
+      replyTo: null,
+      attachments: [],
+      delivery: "sent" as const,
+      queuedMessageId: null,
+      messageSequence: 1,
+      intentSeq: null,
+      stateRange: null,
+      historyFor: 0,
+      tasksHash: null,
+    },
+    {
+      id: "c_000002",
+      ts: "",
+      kind: "task" as const,
+      task: "t_kafbqa",
+      thread: "thr_w",
+      event: "result" as const,
+      title: "Compare quotes",
+      model: "M",
+      text: "B is cheapest",
+    },
+  ];
+  test("first send of a generation carries history; later sends carry only unseen state", () => {
+    const a = agent("s");
+    const first = buildFrontDeskInput({
+      agent: a,
+      entries,
+      tasks: [task],
+      tailEntries: 12,
+      now: Date.now(),
+      sender: { kind: "user" },
+      replyToRef: null,
+      attachments: [],
+      correlationKey: "ck_x",
+      wakeRef: null,
+      userText: "hello",
+      agentOnly: true,
+    });
+    expect(first.items[0]?.text).toContain("<agents-history>");
+    expect(first.items[0]?.text).toContain("Result «Compare quotes»: B is cheapest");
+    expect(first.items.at(-1)).toEqual({ type: "text", text: "hello", mentions: [] });
+    expect(first.historyFor).toBe(0);
+    expect(first.stateRange).toEqual(["c_000001", "c_000002"]);
+    a.frontDesk.historySentForGeneration = 0;
+    a.stateCursor = "c_000001";
+    a.frontDesk.lastOpenTasksHash = first.tasksHash;
+    const second = buildFrontDeskInput({
+      agent: a,
+      entries,
+      tasks: [task],
+      tailEntries: 12,
+      now: Date.now(),
+      sender: { kind: "agent-thread", threadId: "thr_o" },
+      replyToRef: "t_kafbqa",
+      attachments: [],
+      correlationKey: "ck_y",
+      wakeRef: null,
+      userText: "shorter",
+      agentOnly: true,
+    });
+    const state = second.items[0]?.text ?? "";
+    expect(state).toContain("<agents-state>");
+    expect(state).toContain("Sender: another agent thread");
+    expect(state).toContain("Reply target: t_kafbqa");
+    expect(state).toContain("- result · «Compare quotes» (ref t_kafbqa): B is cheapest");
+    expect(state).not.toContain("Open tasks:");
+    expect(second.historyFor).toBeNull();
+  });
+});

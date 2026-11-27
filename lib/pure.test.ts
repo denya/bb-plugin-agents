@@ -1,0 +1,235 @@
+import { describe, expect, test } from "bun:test";
+import { fileLinks } from "./files.ts";
+import { chatNum, slugify } from "./ids.ts";
+import { resetDecision } from "./reset.ts";
+import { Roles } from "./roles.ts";
+import { PUBLIC_ID_PATTERN, scrub } from "./scrub.ts";
+import { buildSeed } from "./seed.ts";
+import { parseEnvelope, reduceTurns } from "./turns.ts";
+
+describe("scrub", () => {
+  test("replaces known task refs with titles and removes other ids", () => {
+    const out = scrub(
+      "Done t_abc123 in thr_9x8y and env_77 (ref t_zzz999) src:thread:thr_1 ck_aaaa att_x1",
+      (r) => (r === "t_abc123" ? "Quotes" : null),
+    );
+    expect(out).toBe("Done «Quotes» in and");
+    expect(PUBLIC_ID_PATTERN.test(out)).toBe(false);
+  });
+  test("keeps code indentation", () => {
+    expect(scrub("```\n    indented\n```")).toBe("```\n    indented\n```");
+  });
+});
+
+describe("reduceTurns", () => {
+  const rows = [
+    { seq: 1, type: "turn/started", scope: { kind: "turn", turnId: "a" }, data: {} },
+    {
+      seq: 2,
+      type: "item/completed",
+      scope: { kind: "turn", turnId: "a" },
+      data: { item: { type: "agentMessage", text: "first" } },
+    },
+    {
+      seq: 3,
+      type: "item/completed",
+      scope: { kind: "turn", turnId: "a" },
+      data: { item: { type: "agentMessage", text: "sub", parentToolCallId: "x" } },
+    },
+    {
+      seq: 4,
+      type: "item/completed",
+      scope: { kind: "turn", turnId: "a" },
+      data: { item: { type: "agentMessage", text: " last " } },
+    },
+    {
+      seq: 5,
+      type: "turn/completed",
+      scope: { kind: "turn", turnId: "a" },
+      data: { status: "completed" },
+    },
+    { seq: 6, type: "turn/started", scope: { kind: "turn", turnId: "b" }, data: {} },
+    {
+      seq: 7,
+      type: "item/completed",
+      scope: { kind: "turn", turnId: "b" },
+      data: { item: { type: "contextCompaction" } },
+    },
+    {
+      seq: 8,
+      type: "turn/completed",
+      scope: { kind: "turn", turnId: "b" },
+      data: { status: "completed" },
+    },
+    { seq: 9, type: "turn/started", scope: { kind: "turn", turnId: "c" }, data: {} },
+    {
+      seq: 10,
+      type: "item/completed",
+      scope: { kind: "turn", turnId: "c" },
+      data: { item: { type: "agentMessage", text: "x" } },
+    },
+    {
+      seq: 11,
+      type: "turn/completed",
+      scope: { kind: "turn", turnId: "c" },
+      data: { status: "failed", error: { message: "boom" } },
+    },
+    { seq: 12, type: "turn/started", scope: { kind: "turn", turnId: "d" }, data: {} },
+    {
+      seq: 13,
+      type: "turn/completed",
+      scope: { kind: "turn", turnId: "d" },
+      data: { status: "interrupted" },
+    },
+    { seq: 14, type: "turn/started", scope: { kind: "turn", turnId: "e" }, data: {} },
+  ];
+  test("last root agent message, empty, failed, interrupted, open turn not reported", () => {
+    const out = reduceTurns(rows);
+    expect(out.map((o) => [o.turnId, o.status, o.text, o.seq])).toEqual([
+      ["a", "completed", "last", 5],
+      ["b", "empty", "", 8],
+      ["c", "failed", "", 11],
+      ["d", "interrupted", "", 13],
+    ]);
+    expect(out[2]?.error).toBe("boom");
+  });
+});
+
+describe("parseEnvelope", () => {
+  test("done with files", () => {
+    const env = parseEnvelope(
+      "preamble\nSTATUS: done\nCompared three.\nCheapest is B.\nFILES:\n- quotes.md\n/abs/x.pdf\n",
+    );
+    expect(env).toEqual({
+      status: "done",
+      text: "Compared three.\nCheapest is B.",
+      files: ["quotes.md", "/abs/x.pdf"],
+    });
+  });
+  test("bold status and question", () => {
+    expect(parseEnvelope("**STATUS: question**\nWhich year?").status).toBe("question");
+  });
+  test("missing status", () => {
+    expect(parseEnvelope("just text").status).toBeNull();
+  });
+});
+
+describe("fileLinks", () => {
+  test("maps the three kinds and drops non-paths", () => {
+    const links = fileLinks(
+      ["quotes.md", "/Users/x/out.pdf", "/store/thr/a/b.txt", "not a path  really", "https://x.y"],
+      {
+        threadId: "thr_1",
+        hostId: "host_1",
+        environmentId: "env_1",
+        storageRoot: "/store/thr",
+      },
+    );
+    expect(links).toEqual([
+      {
+        label: "quotes.md",
+        target: { kind: "workspace", environmentId: "env_1", path: "quotes.md" },
+      },
+      { label: "out.pdf", target: { kind: "host", hostId: "host_1", path: "/Users/x/out.pdf" } },
+      { label: "b.txt", target: { kind: "thread-storage", threadId: "thr_1", path: "a/b.txt" } },
+    ]);
+  });
+});
+
+describe("resetDecision", () => {
+  const base = { resetGrowthTokens: 30000, manual: false };
+  test("unknown usage never clears", () => {
+    expect(
+      resetDecision({ ...base, usage: null, baselineTokens: 1, turnsSinceReset: 9 }).action,
+    ).toBe("none");
+  });
+  test("first turn sets the baseline", () => {
+    expect(
+      resetDecision({
+        ...base,
+        usage: { usedTokens: 20000, modelContextWindow: 200000 },
+        baselineTokens: null,
+        turnsSinceReset: 1,
+      }),
+    ).toEqual({ action: "set-baseline", baselineTokens: 20000 });
+  });
+  test("needs four turns and growth", () => {
+    const u = { usedTokens: 60000, modelContextWindow: 200000 };
+    expect(
+      resetDecision({ ...base, usage: u, baselineTokens: 20000, turnsSinceReset: 3 }).action,
+    ).toBe("none");
+    expect(
+      resetDecision({ ...base, usage: u, baselineTokens: 20000, turnsSinceReset: 4 }).action,
+    ).toBe("clear");
+    expect(
+      resetDecision({
+        ...base,
+        usage: { usedTokens: 40000, modelContextWindow: 200000 },
+        baselineTokens: 20000,
+        turnsSinceReset: 4,
+      }).action,
+    ).toBe("none");
+  });
+  test("floor rule ignored when the baseline is above it", () => {
+    expect(
+      resetDecision({
+        ...base,
+        usage: { usedTokens: 140000, modelContextWindow: 200000 },
+        baselineTokens: 125000,
+        turnsSinceReset: 5,
+      }).action,
+    ).toBe("none");
+    expect(
+      resetDecision({
+        ...base,
+        usage: { usedTokens: 125000, modelContextWindow: 200000 },
+        baselineTokens: 100000,
+        turnsSinceReset: 5,
+      }).action,
+    ).toBe("clear");
+  });
+  test("manual skips guards", () => {
+    expect(
+      resetDecision({
+        ...base,
+        manual: true,
+        usage: null,
+        baselineTokens: null,
+        turnsSinceReset: 0,
+      }).action,
+    ).toBe("clear");
+  });
+});
+
+describe("Roles", () => {
+  test("binds only with server origin and a pending ticket, once", () => {
+    const roles = new Roles();
+    roles.addTicket("tk", { slug: "s", role: "worker", ref: "t_aaaaaa" });
+    expect(roles.bindFromTicket("thr_1", "other", "agents", { ticket: "tk" })).toBeUndefined();
+    expect(roles.bindFromTicket("thr_1", "agents", "agents", { ticket: "nope" })).toBeUndefined();
+    expect(roles.bindFromTicket("thr_1", "agents", "agents", { ticket: "tk" })?.role).toBe(
+      "worker",
+    );
+    expect(roles.bindFromTicket("thr_2", "agents", "agents", { ticket: "tk" })).toBeUndefined();
+    expect(roles.get("thr_1")?.ref).toBe("t_aaaaaa");
+  });
+});
+
+describe("misc", () => {
+  test("slugify and chat ids", () => {
+    expect(slugify("Деньги & Tax")).toBe("dengi-tax");
+    expect(chatNum("c_000214")).toBe(214);
+  });
+  test("seed fences content and stays bounded", () => {
+    const seed = buildSeed({
+      name: "Budget",
+      identity: "role ```x```",
+      memory: "",
+      state: "",
+      bindings: [],
+      projectName: () => null,
+    });
+    expect(seed).toContain("````\nrole ```x```\n````");
+    expect(seed.length).toBeLessThan(16000);
+  });
+});

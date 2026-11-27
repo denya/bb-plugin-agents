@@ -1,0 +1,335 @@
+// Plain-file store (spec section 4): one folder per agent, one writer, a
+// per-agent queue, atomic JSON/Markdown writes and an append-only chat.
+
+import {
+  appendFile,
+  mkdir,
+  readdir,
+  readFile,
+  rename,
+  stat,
+  truncate,
+  writeFile,
+} from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { chatId, chatNum, sha256 } from "./ids.ts";
+import {
+  type AgentFile,
+  type AgentJson,
+  type ChatEntry,
+  FILE_LIMITS,
+  FILE_NAMES,
+  type NewEntry,
+  type PublicEntry,
+  type Task,
+  type TasksJson,
+} from "./types.ts";
+
+export function expandHome(path: string): string {
+  if (path === "~") return homedir();
+  if (path.startsWith("~/")) return join(homedir(), path.slice(2));
+  return path;
+}
+
+export interface AgentRecord {
+  agent: AgentJson;
+  tasks: TasksJson;
+  chat: ChatEntry[];
+  keys: Set<string>;
+  nextNum: number;
+  fileMtimes: Record<AgentFile, number>;
+}
+
+/** Test hooks (acceptance tests 25 and 35); never set in normal operation. */
+export const testHooks: {
+  afterChatAppend?: (entry: ChatEntry) => void;
+} = {};
+
+async function atomicWrite(path: string, content: string): Promise<void> {
+  const tmp = `${path}.tmp-${process.pid}-${Date.now()}`;
+  await writeFile(tmp, content, "utf8");
+  await rename(tmp, path);
+}
+
+async function readJson<T>(path: string): Promise<T | null> {
+  try {
+    return JSON.parse(await readFile(path, "utf8")) as T;
+  } catch {
+    return null;
+  }
+}
+
+async function mtime(path: string): Promise<number> {
+  try {
+    return (await stat(path)).mtimeMs;
+  } catch {
+    return 0;
+  }
+}
+
+export function emptyFrontDesk(): AgentJson["frontDesk"] {
+  return {
+    threadId: null,
+    spawnTicket: null,
+    spawnTicketAt: null,
+    generation: 0,
+    baselineTokens: null,
+    turnsSinceReset: 0,
+    eventCursor: 0,
+    pendingReset: null,
+    historySentForGeneration: -1,
+    lastOpenTasksHash: null,
+    countedTurns: [],
+  };
+}
+
+/** Applies patch lines in order and returns the public entries. */
+export function materialize(lines: readonly ChatEntry[]): PublicEntry[] {
+  const out: PublicEntry[] = [];
+  const index = new Map<string, number>();
+  for (const line of lines) {
+    if (line.kind === "patch") {
+      const at = index.get(line.target);
+      if (at === undefined) continue;
+      const current = out[at];
+      if (current) out[at] = { ...current, ...line.set } as PublicEntry;
+      continue;
+    }
+    index.set(line.id, out.length);
+    out.push(line);
+  }
+  return out;
+}
+
+export class Store {
+  readonly root: string;
+  private readonly records = new Map<string, AgentRecord>();
+  private readonly queues = new Map<string, Promise<unknown>>();
+
+  constructor(root: string) {
+    this.root = expandHome(root);
+  }
+
+  dir(slug: string): string {
+    return join(this.root, slug);
+  }
+
+  /** Serialises all work for one agent (spec 4, write rules). */
+  run<T>(slug: string, work: () => Promise<T>): Promise<T> {
+    const prev = this.queues.get(slug) ?? Promise.resolve();
+    const next = prev.then(work, work);
+    this.queues.set(
+      slug,
+      next.catch(() => undefined),
+    );
+    return next;
+  }
+
+  slugs(): string[] {
+    return [...this.records.keys()].sort();
+  }
+
+  get(slug: string): AgentRecord | undefined {
+    return this.records.get(slug);
+  }
+
+  require(slug: string): AgentRecord {
+    const record = this.records.get(slug);
+    if (!record) throw new Error(`No agent "${slug}".`);
+    return record;
+  }
+
+  async loadAll(): Promise<void> {
+    await mkdir(this.root, { recursive: true });
+    const names = await readdir(this.root, { withFileTypes: true });
+    for (const entry of names) {
+      if (!entry.isDirectory()) continue;
+      const record = await this.load(entry.name);
+      if (record) this.records.set(entry.name, record);
+    }
+  }
+
+  private async load(slug: string): Promise<AgentRecord | null> {
+    const dir = this.dir(slug);
+    const agent = await readJson<AgentJson>(join(dir, "agent.json"));
+    if (!agent || agent.slug !== slug) return null;
+    agent.frontDesk = { ...emptyFrontDesk(), ...agent.frontDesk };
+    const tasks = (await readJson<TasksJson>(join(dir, "tasks.json"))) ?? { schema: 1, tasks: [] };
+    const chat = await this.loadChat(join(dir, "chat.jsonl"));
+    const keys = new Set<string>();
+    let maxNum = 0;
+    for (const line of chat) {
+      if (line.eventKey) keys.add(line.eventKey);
+      maxNum = Math.max(maxNum, chatNum(line.id));
+    }
+    return {
+      agent,
+      tasks,
+      chat,
+      keys,
+      nextNum: maxNum + 1,
+      fileMtimes: await this.fileMtimes(slug),
+    };
+  }
+
+  private async loadChat(path: string): Promise<ChatEntry[]> {
+    let raw: string;
+    try {
+      raw = await readFile(path, "utf8");
+    } catch {
+      return [];
+    }
+    const lines = raw.split("\n");
+    const out: ChatEntry[] = [];
+    let goodBytes = 0;
+    let offset = 0;
+    for (const line of lines) {
+      const bytes = Buffer.byteLength(line, "utf8") + 1;
+      if (line.trim() === "") {
+        offset += bytes;
+        continue;
+      }
+      try {
+        out.push(JSON.parse(line) as ChatEntry);
+        offset += bytes;
+        goodBytes = offset;
+      } catch {
+        // A torn last line (crash mid-append) is dropped; anything after it too.
+        break;
+      }
+    }
+    const total = Buffer.byteLength(raw, "utf8");
+    if (goodBytes < total && raw.slice(-1) !== "\n") {
+      await truncate(path, Math.min(goodBytes, total));
+    }
+    return out;
+  }
+
+  async fileMtimes(slug: string): Promise<Record<AgentFile, number>> {
+    const dir = this.dir(slug);
+    return {
+      identity: await mtime(join(dir, FILE_NAMES.identity)),
+      memory: await mtime(join(dir, FILE_NAMES.memory)),
+      state: await mtime(join(dir, FILE_NAMES.state)),
+    };
+  }
+
+  async create(agent: AgentJson, identity: string): Promise<AgentRecord> {
+    const dir = this.dir(agent.slug);
+    await mkdir(join(dir, "log"), { recursive: true });
+    await atomicWrite(join(dir, "agent.json"), `${JSON.stringify(agent, null, 2)}\n`);
+    await atomicWrite(
+      join(dir, "tasks.json"),
+      `${JSON.stringify({ schema: 1, tasks: [] }, null, 2)}\n`,
+    );
+    await atomicWrite(join(dir, FILE_NAMES.identity), identity);
+    await atomicWrite(join(dir, FILE_NAMES.memory), "");
+    await atomicWrite(join(dir, FILE_NAMES.state), "");
+    await appendFile(join(dir, "chat.jsonl"), "");
+    const record: AgentRecord = {
+      agent,
+      tasks: { schema: 1, tasks: [] },
+      chat: [],
+      keys: new Set(),
+      nextNum: 1,
+      fileMtimes: await this.fileMtimes(agent.slug),
+    };
+    this.records.set(agent.slug, record);
+    return record;
+  }
+
+  async saveAgent(slug: string): Promise<void> {
+    const record = this.require(slug);
+    await atomicWrite(
+      join(this.dir(slug), "agent.json"),
+      `${JSON.stringify(record.agent, null, 2)}\n`,
+    );
+  }
+
+  async saveTasks(slug: string): Promise<void> {
+    const record = this.require(slug);
+    await atomicWrite(
+      join(this.dir(slug), "tasks.json"),
+      `${JSON.stringify(record.tasks, null, 2)}\n`,
+    );
+  }
+
+  hasKey(slug: string, key: string): boolean {
+    return this.require(slug).keys.has(key);
+  }
+
+  /** Appends one chat line; a line whose eventKey exists is skipped (returns null). */
+  async append(slug: string, entry: NewEntry): Promise<ChatEntry | null> {
+    const record = this.require(slug);
+    if (entry.eventKey && record.keys.has(entry.eventKey)) return null;
+    const full = {
+      ...entry,
+      id: chatId(record.nextNum),
+      ts: new Date().toISOString(),
+    } as ChatEntry;
+    await appendFile(join(this.dir(slug), "chat.jsonl"), `${JSON.stringify(full)}\n`, "utf8");
+    record.nextNum += 1;
+    record.chat.push(full);
+    if (full.eventKey) record.keys.add(full.eventKey);
+    testHooks.afterChatAppend?.(full);
+    return full;
+  }
+
+  async patch(
+    slug: string,
+    target: string,
+    set: Record<string, unknown>,
+    eventKey?: string,
+  ): Promise<void> {
+    await this.append(slug, { kind: "patch", target, set, ...(eventKey ? { eventKey } : {}) });
+  }
+
+  view(slug: string): PublicEntry[] {
+    return materialize(this.require(slug).chat);
+  }
+
+  entry(slug: string, id: string): PublicEntry | undefined {
+    return this.view(slug).find((e) => e.id === id);
+  }
+
+  task(slug: string, ref: string): Task | undefined {
+    return this.require(slug).tasks.tasks.find((t) => t.ref === ref);
+  }
+
+  async readFileText(slug: string, file: AgentFile): Promise<string> {
+    try {
+      return await readFile(join(this.dir(slug), FILE_NAMES[file]), "utf8");
+    } catch {
+      return "";
+    }
+  }
+
+  async writeFileText(slug: string, file: AgentFile, content: string): Promise<string> {
+    if (Buffer.byteLength(content, "utf8") > FILE_LIMITS[file]) {
+      throw new Error(`${FILE_NAMES[file]} is limited to ${FILE_LIMITS[file]} bytes.`);
+    }
+    await atomicWrite(join(this.dir(slug), FILE_NAMES[file]), content);
+    const record = this.require(slug);
+    record.fileMtimes = await this.fileMtimes(slug);
+    return sha256(content);
+  }
+
+  async appendLog(slug: string, line: string): Promise<void> {
+    const now = new Date();
+    const month = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, "0")}`;
+    await mkdir(join(this.dir(slug), "log"), { recursive: true });
+    await appendFile(
+      join(this.dir(slug), "log", `${month}.md`),
+      `- ${now.toISOString()} ${line}\n`,
+      "utf8",
+    );
+  }
+
+  async readRoutingDefaults(): Promise<Record<
+    string,
+    { provider?: string; model?: string }
+  > | null> {
+    return readJson(join(this.root, "routing-defaults.json"));
+  }
+}
