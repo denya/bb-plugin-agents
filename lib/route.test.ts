@@ -11,6 +11,7 @@ import {
   occurs,
   recordRoute,
   routedFooter,
+  routedHeader,
   routedResultText,
   routedText,
   whyNotSendable,
@@ -26,11 +27,9 @@ const TITLES = [
 
 const base = (over: Partial<DecideInput>): DecideInput => ({
   turn: { entryId: "c_000010", sender: "user", text: "", replyThreadId: null },
-  wakeThreadId: null,
   threadId: "thr_bar",
   whyNot: null,
   key: undefined,
-  message: "Новые документы: договор и выписка.",
   confirmed: false,
   pending: null,
   routes: [],
@@ -123,7 +122,6 @@ test("65: keys, confirmations and replies", () => {
     send: true,
     rule: "confirmed",
     key: "иванов",
-    message: "Новые документы",
     teach: true,
     fromPending: true,
   });
@@ -132,7 +130,6 @@ test("65: keys, confirmations and replies", () => {
   const reply = decide(
     base({
       key: undefined,
-      message: "Уточни сумму",
       turn: turn("уточни сумму", { replyThreadId: "thr_bar" }),
     }),
   );
@@ -226,24 +223,30 @@ test("66: never sendable, under every rule", () => {
   ).toBeNull();
 });
 
-test("74: which fields a call needs", () => {
+test("74: which fields a call needs; a wake cannot route", () => {
   expect(decide(base({ key: undefined, turn: turn("по бару") }))).toEqual({
     refused: expect.stringContaining("key is missing"),
   });
-  expect(decide(base({ key: "бар", message: undefined, turn: turn("по бару") }))).toEqual({
-    refused: expect.stringContaining("message is missing"),
-  });
+  // A Reply needs neither key nor any text from the dispatcher.
   expect(
-    decide(base({ message: undefined, turn: turn("уточни", { replyThreadId: "thr_bar" }) })),
-  ).toEqual({
-    refused: expect.stringContaining("message is missing"),
+    decide(base({ key: undefined, turn: turn("уточни", { replyThreadId: "thr_bar" }) })),
+  ).toMatchObject({
+    send: true,
+    rule: "reply",
+  });
+  expect(decide(base({ key: "бар", turn: null }))).toEqual({
+    refused: expect.stringContaining("wake"),
   });
 });
 
 // ----- 73: turn binding on recorded rows ----------------------------------------
 
 const footer = routedFooter("Sandbox", "по бару");
-const text = routedText("Новые документы.", "Пришли новые документы по бару", footer);
+const text = routedText(
+  routedHeader("Sandbox", "title", "бар", "по бару"),
+  "Пришли новые документы по бару",
+  footer,
+);
 const head = text.slice(0, 200);
 const req = (seq: number, t: string, origin: string | null, requestId = `creq_${seq}`) => ({
   seq,
@@ -318,7 +321,7 @@ test("the result keeps the end of a long answer", () => {
 });
 
 test("the routed text carries the user's words and the footer", () => {
-  expect(text).toContain("Сообщение пользователя дословно:\nПришли новые документы по бару");
+  expect(text).toContain("Его сообщение дословно:\n\nПришли новые документы по бару");
   expect(text.endsWith(footer)).toBe(true);
   expect(routedFooter("Budget", "news on the bar")).toContain("Do not answer through");
 });

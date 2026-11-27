@@ -315,7 +315,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     name: "agents_thread_send",
     mutates: true,
     description:
-      "Send the user's message into one of his own BB threads (a client's case, a sale, a draft) that the matter belongs to. The system decides whether it may go without asking; it may answer need_confirmation with candidates. Load the agent-routing skill first.",
+      "Pass the user's current message into one of his own BB threads (a client's case, a sale, a draft) that the matter belongs to. The system sends his words verbatim with his files, under a one-line header it writes itself; you add nothing. It decides whether it may go without asking and may answer need_confirmation with candidates. Load the agent-routing skill first.",
     labels: ["Passing it to the thread", "Passed it to the thread"],
     parameters: z.object({
       source: z.string().describe("src:thread handle from agents_find"),
@@ -325,13 +325,6 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         .max(60)
         .optional()
         .describe("The matter's name or topic in base form, as a title has it"),
-      message: z
-        .string()
-        .min(1)
-        .max(6000)
-        .optional()
-        .describe("What the thread should know and do"),
-      attachments: z.array(z.string()).max(20).optional().describe("att_ handles"),
       confirmed: z.boolean().optional().describe("true only after the user chose this thread"),
       wake: z.boolean().optional(),
     }),

@@ -106,13 +106,10 @@ export interface DecideInput {
     /** The thread of the routed task the user replied to, if any. */
     replyThreadId: string | null;
   } | null;
-  /** For a wake: the thread of the routed task that woke the dispatcher. */
-  wakeThreadId: string | null;
   threadId: string;
   /** Problem from whyNotSendable, or null. */
   whyNot: string | null;
   key: string | undefined;
-  message: string | undefined;
   confirmed: boolean;
   pending: PendingRoute | null;
   routes: readonly Route[];
@@ -127,7 +124,6 @@ export type Decision =
       send: true;
       rule: RouteRule;
       key: string | null;
-      message: string;
       teach: boolean;
       fromPending: boolean;
     }
@@ -149,7 +145,7 @@ export function decide(d: DecideInput): Decision {
     if (!p)
       return {
         refused:
-          "There is no open question about where to send this. Call agents_thread_send with key and message.",
+          "There is no open question about where to send this. Call agents_thread_send with source and key.",
       };
     if (!p.candidates.includes(d.threadId))
       return { refused: "That thread was not among the choices you offered the user." };
@@ -162,34 +158,19 @@ export function decide(d: DecideInput): Decision {
       send: true,
       rule: "confirmed",
       key: p.key,
-      message: p.message,
       teach: true,
       fromPending: true,
     };
   }
 
-  const replyThread = d.turn ? d.turn.replyThreadId : d.wakeThreadId;
-  if (replyThread !== null && replyThread === d.threadId) {
-    if (!d.message?.trim())
-      return { refused: "message is missing: say what the thread should know and do." };
-    return {
-      send: true,
-      rule: "reply",
-      key: null,
-      message: d.message,
-      teach: false,
-      fromPending: false,
-    };
-  }
+  // Only the user's own words go into his thread: a wake has none.
   if (!d.turn)
-    return {
-      refused: "A wake can only route into the thread of the routed message that woke you.",
-    };
+    return { refused: "Only a message from the user can go into his thread; a wake cannot." };
+  if (d.turn.replyThreadId !== null && d.turn.replyThreadId === d.threadId)
+    return { send: true, rule: "reply", key: null, teach: false, fromPending: false };
 
   if (!d.key?.trim())
     return { refused: "key is missing: give the name or topic of the matter, in its base form." };
-  if (!d.message?.trim())
-    return { refused: "message is missing: say what the thread should know and do." };
   const key = d.key.trim();
   const bad = keyProblem(key, d.turn.text);
   if (bad) return { refused: bad };
@@ -210,7 +191,6 @@ export function decide(d: DecideInput): Decision {
         send: true,
         rule: "known",
         key: known,
-        message: d.message,
         teach: false,
         fromPending: false,
       };
@@ -218,7 +198,7 @@ export function decide(d: DecideInput): Decision {
 
   // One title: only this thread's title holds the key.
   if (self && occurs(self.title, key) && !others.some((t) => occurs(t.title, key)))
-    return { send: true, rule: "title", key, message: d.message, teach: false, fromPending: false };
+    return { send: true, rule: "title", key, teach: false, fromPending: false };
 
   const candidates = [d.threadId];
   const add = (id: string) => {
@@ -241,11 +221,30 @@ export function routedFooter(agentName: string, userText: string): string {
     : `— From the user's agent «${agentName}», about his message in the agent chat. Answer here as usual and end with a short summary (up to 8 lines): the user will see it in the agent chat. Do not answer through \`bb thread tell\`.`;
 }
 
-export function routedText(message: string, userText: string, footer: string): string {
-  const label = cyrillic(userText)
-    ? "Сообщение пользователя дословно:"
-    : "the user's message, word for word:";
-  return `${message.trim()}\n\n${label}\n${userText.trim()}\n\n${footer}`;
+/**
+ * One line rendered by the plugin from fields: who writes and why this
+ * thread. The dispatcher writes nothing that reaches the thread (the user's
+ * words go verbatim; coordinator ruling on 18.5).
+ */
+export function routedHeader(
+  agentName: string,
+  rule: RouteRule,
+  key: string | null,
+  userText: string,
+): string {
+  const name = agentName.replace(/[\r\n]+/g, " ").trim();
+  const k = (key ?? "").replace(/[\r\n]+/g, " ").trim();
+  if (cyrillic(userText))
+    return rule === "reply"
+      ? `пользователь ответил своему агенту «${name}» на ваш ответ в этом треде. Его сообщение дословно:`
+      : `пользователь написал своему агенту «${name}» про «${k}»; это дело ведётся в этом треде. Его сообщение дословно:`;
+  return rule === "reply"
+    ? `the user replied to his agent «${name}» about your answer in this thread. His message, word for word:`
+    : `the user wrote to his agent «${name}» about «${k}», which is handled in this thread. His message, word for word:`;
+}
+
+export function routedText(header: string, userText: string, footer: string): string {
+  return `${header}\n\n${userText.trim()}\n\n${footer}`;
 }
 
 /** The first 200 characters, for finding the request in the thread's events. */
@@ -457,8 +456,6 @@ export function routedOpenFor(rt: Runtime, threadId: string): Array<{ slug: stri
 export interface SendArgs {
   source: string;
   key?: string | undefined;
-  message?: string | undefined;
-  attachments?: string[] | undefined;
   confirmed?: boolean | undefined;
   wake?: boolean | undefined;
 }
@@ -520,11 +517,9 @@ export async function threadSend(rt: Runtime, slug: string, args: SendArgs): Pro
   const titles = await visibleTitles(rt);
   const d = decide({
     turn,
-    wakeThreadId: taskOf(wakeRef)?.route?.threadId ?? null,
     threadId,
     whyNot,
     key: args.key,
-    message: args.message,
     confirmed: args.confirmed === true,
     pending: agent.pendingRoute ?? null,
     routes: record.routes.routes,
@@ -535,9 +530,9 @@ export async function threadSend(rt: Runtime, slug: string, args: SendArgs): Pro
   if ("ask" in d) {
     agent.pendingRoute = {
       candidates: d.candidates,
-      message: (args.message ?? "").trim(),
+      message: "",
       key: (args.key ?? "").trim(),
-      attachments: args.attachments ?? [],
+      attachments: user?.attachments.map((a) => a.handle) ?? [],
       userText: turn?.text ?? "",
       askedEntryId: turn?.entryId ?? "",
       wake: args.wake === true,
@@ -564,7 +559,8 @@ export async function threadSend(rt: Runtime, slug: string, args: SendArgs): Pro
 
   const pending = d.fromPending ? (agent.pendingRoute ?? null) : null;
   const userText = pending?.userText ?? turn?.text ?? "";
-  const handles = pending?.attachments ?? args.attachments ?? [];
+  // the user's files from the message that is sent (18.5); the dispatcher does not choose.
+  const handles = pending?.attachments ?? user?.attachments.map((a) => a.handle) ?? [];
   const records = rt.attachmentRecords(slug);
   const unknown = handles.filter((h) => !records.has(h));
   if (unknown.length) return { refused: `Unknown attachment handle(s): ${unknown.join(", ")}.` };
@@ -572,7 +568,7 @@ export async function threadSend(rt: Runtime, slug: string, args: SendArgs): Pro
   await rt.store.saveAgent(slug);
 
   const footer = routedFooter(agent.name, userText);
-  const text = routedText(d.message, userText, footer);
+  const text = routedText(routedHeader(agent.name, d.rule, d.key, userText), userText, footer);
   const input: NonNullable<Task["route"]>["input"] = [{ type: "text", text, mentions: [] }];
   for (const h of handles) {
     const a = records.get(h);
