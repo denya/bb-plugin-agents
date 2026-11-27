@@ -80,8 +80,8 @@ doctor` — all take `--json`.
    its parent's folder and refuses unmanaged folders in the Personal project
    (`resolveCreateThreadEnvironment`, "Personal project threads must use a
    personal workspace"). Each task's brief names its own `work-*` subfolder;
-   read mode names the folder as read-only (the workspace sandbox blocks
-   writes outside the workspace). Edit mode uses a managed worktree as
+   read mode names the folder as read-only (by instruction; the plugin does
+   not enforce it, and read mode was not exercised live). Edit mode uses a managed worktree as
    specified.
 2. **Event pages are capped at 100 rows**; the tracker pages.
 3. **Failed turns** carry the error in a preceding `provider/error` event
