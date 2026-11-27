@@ -20,7 +20,11 @@ const ok = z.object({ ok: z.literal(true) });
 export const rpcContract = defineRpcContract({
   "agents.list": {
     input: z.null(),
-    output: z.object({ agents: z.array(json<AgentSummary>()), diagnostics: z.boolean() }),
+    output: z.object({
+      agents: z.array(json<AgentSummary>()),
+      diagnostics: z.boolean(),
+      personalProjectId: z.string().nullable(),
+    }),
     tags: () => ["agents"],
   },
   "agents.create": {

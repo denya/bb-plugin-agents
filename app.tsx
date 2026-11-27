@@ -1,8 +1,13 @@
 import { definePluginApp } from "@get-bb/plugin-sdk/app";
-
-function AgentsPage() {
-  return <div className="p-4 text-sm text-muted-foreground">Agents</div>;
-}
+import {
+  AgentHeaderActions,
+  AgentHeaderTitle,
+  AgentList,
+  AgentsPage,
+  MemoryTab,
+  TaskTab,
+  useAgentsBadge,
+} from "./ui/AgentsApp.tsx";
 
 export default definePluginApp((app) => {
   app.slots.navPanel({
@@ -11,5 +16,27 @@ export default definePluginApp((app) => {
     icon: "Bot",
     path: "home",
     component: AgentsPage,
+    experimental_sidebar: AgentList,
+    experimental_headerTitle: AgentHeaderTitle,
+    headerContent: AgentHeaderActions,
+    experimental_useBadge: useAgentsBadge,
+  });
+  app.slots.experimental_tab({
+    context: { kind: "nav-panel", panelId: "home" },
+    availability: "action",
+    id: "task",
+    title: "Task",
+    icon: "ListTodo",
+    component: TaskTab,
+    layout: "flush",
+  });
+  app.slots.experimental_tab({
+    context: { kind: "nav-panel", panelId: "home" },
+    availability: "fixed",
+    id: "memory",
+    title: "Memory",
+    icon: "Brain",
+    component: MemoryTab,
+    layout: "flush",
   });
 });

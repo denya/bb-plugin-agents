@@ -296,7 +296,14 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     return slug;
   };
   bb.rpc.register(rpcContract, {
-    "agents.list": () => ({ agents: listAgents(rt), diagnostics: rt.settings.showDiagnostics }),
+    "agents.list": async () => {
+      await rt.ensureContext().catch(() => undefined);
+      return {
+        agents: listAgents(rt),
+        diagnostics: rt.settings.showDiagnostics,
+        personalProjectId: rt.personalProjectId,
+      };
+    },
     "agents.create": async (input) =>
       createAgent(rt, { ...input, bindings: input.bindings.map((b) => ({ ...b })) }),
     "agents.update": (input) => updateAgent(rt, input),
