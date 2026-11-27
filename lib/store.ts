@@ -25,6 +25,7 @@ import {
   type NewEntry,
   type NotesJson,
   type PublicEntry,
+  type RoutesJson,
   type SectionsJson,
   type StarredJson,
   type Task,
@@ -45,11 +46,13 @@ export interface AgentRecord {
   nextNum: number;
   fileMtimes: Record<AgentFile, number>;
   notes: NotesJson;
+  routes: RoutesJson;
   artifacts: ArtifactsJson;
   starred: StarredJson;
 }
 
 export const emptyNotes = (): NotesJson => ({ schema: 1, notes: [], retractions: [] });
+export const emptyRoutesFile = (): RoutesJson => ({ schema: 1, routes: [] });
 export const emptyArtifacts = (): ArtifactsJson => ({ schema: 1, items: [] });
 export const emptyStarred = (): StarredJson => ({ schema: 1, items: [] });
 
@@ -123,6 +126,7 @@ export function newAgentJson(fields: {
     hindsightTags: [],
     hindsightSync: false,
     seedDirty: false,
+    pendingRoute: null,
   };
 }
 
@@ -220,6 +224,7 @@ export class Store {
       nextNum: maxNum + 1,
       fileMtimes: await this.fileMtimes(slug),
       notes: (await readJson<NotesJson>(join(dir, "notes.json"))) ?? emptyNotes(),
+      routes: (await readJson<RoutesJson>(join(dir, "routes.json"))) ?? emptyRoutesFile(),
       artifacts: (await readJson<ArtifactsJson>(join(dir, "artifacts.json"))) ?? emptyArtifacts(),
       starred: (await readJson<StarredJson>(join(dir, "starred.json"))) ?? emptyStarred(),
     };
@@ -237,6 +242,10 @@ export class Store {
 
   async saveNotes(slug: string): Promise<void> {
     await this.saveJson(slug, "notes.json", this.require(slug).notes);
+  }
+
+  async saveRoutes(slug: string): Promise<void> {
+    await this.saveJson(slug, "routes.json", this.require(slug).routes);
   }
 
   async saveArtifacts(slug: string): Promise<void> {
@@ -330,11 +339,13 @@ export class Store {
       nextNum: 1,
       fileMtimes: await this.fileMtimes(agent.slug),
       notes: emptyNotes(),
+      routes: emptyRoutesFile(),
       artifacts: emptyArtifacts(),
       starred: emptyStarred(),
     };
     this.records.set(agent.slug, record);
     await this.saveNotes(agent.slug);
+    await this.saveRoutes(agent.slug);
     await this.saveArtifacts(agent.slug);
     await this.saveStarred(agent.slug);
     return record;

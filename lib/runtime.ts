@@ -12,6 +12,15 @@ import { type FileContext, fileLinks } from "./files.ts";
 import { chatNum, newAttachmentHandle, newTicket } from "./ids.ts";
 import { resetDecision } from "./reset.ts";
 import type { RoleInfo, Roles } from "./roles.ts";
+import {
+  agePendingRoute,
+  isRoutedOpen,
+  routeCancelled,
+  routedOpenFor,
+  routeGone,
+  routeInteraction,
+  trackRoute,
+} from "./route.ts";
 import { scrub } from "./scrub.ts";
 import { buildSeed, WORKER_RULES } from "./seed.ts";
 import { buildFrontDeskInput, correlationKeysOf, type TextItem } from "./stateblock.ts";
@@ -58,8 +67,15 @@ export const FRONT_DESK_TOOLS = [
   "agents_find",
   "agents_remember",
   "agents_recall",
+  "agents_thread_send",
+  "agents_route_forget",
 ] as const;
-export const FRONT_DESK_SKILLS = ["agent-dispatch", "agent-discovery", "agent-memory"];
+export const FRONT_DESK_SKILLS = [
+  "agent-dispatch",
+  "agent-discovery",
+  "agent-memory",
+  "agent-routing",
+];
 export const WORKER_SKILLS = ["agent-worker"];
 export const OTHER_SKILLS = ["agents"];
 
@@ -294,7 +310,7 @@ export class Runtime {
     if (added) this.signal(slug, entry.kind);
   }
 
-  private async newestSeq(threadId: string): Promise<number | null> {
+  async newestSeq(threadId: string): Promise<number | null> {
     try {
       const rows = (await this.sdk.threads.events.list({
         threadId,
@@ -463,6 +479,8 @@ export class Runtime {
       historyFor: built.historyFor,
       tasksHash: built.tasksHash,
     });
+    // v3 18.4: a question about where to route lasts the user's next two messages.
+    agePendingRoute(this, slug, entry);
     await this.beginTurn(slug, entry.id, entry.pick ?? null);
     const fresh = this.store.entry(slug, entry.id) as UserEntry;
     if (!threadId) await this.spawnFrontDesk(slug, fresh, built.items);
@@ -1008,7 +1026,7 @@ export class Runtime {
     await this.store.saveAgent(slug);
   }
 
-  private async taskEntry(
+  async taskEntry(
     slug: string,
     task: Task,
     event: TaskEvent,
@@ -1019,6 +1037,7 @@ export class Runtime {
       files?: ReturnType<typeof fileLinks>;
       vis?: string[];
       ranMs?: number | undefined;
+      link?: { threadId: string; title: string };
     } = {},
   ): Promise<TaskEntry | null> {
     return this.appendEntry(slug, {
@@ -1035,6 +1054,7 @@ export class Runtime {
       ...(extra.files ? { files: extra.files } : {}),
       ...(extra.vis?.length ? { vis: extra.vis } : {}),
       ...(extra.ranMs !== undefined ? { ranMs: extra.ranMs } : {}),
+      ...(extra.link ? { link: extra.link } : {}),
       eventKey: key,
     }) as Promise<TaskEntry | null>;
   }
@@ -1050,7 +1070,7 @@ export class Runtime {
    * leave `::agents-vis` lines in the text. Worker directives read the file
    * from the worker's workspace or thread storage.
    */
-  private async extract(slug: string, raw: string, eventKey: string, task: Task | null) {
+  async extract(slug: string, raw: string, eventKey: string, task: Task | null) {
     const ctx = task?.threadId ? await this.fileContext(task) : null;
     const ex = await extractVis(raw, eventKey, async (path, source) => {
       if (!ctx) return null;
@@ -1226,12 +1246,7 @@ export class Runtime {
 
   // ----- notifications (spec 7.12) ------------------------------------------
 
-  private async notify(
-    slug: string,
-    task: Task,
-    text: string,
-    kind: "result" | "review" | "needs_you",
-  ) {
+  async notify(slug: string, task: Task, text: string, kind: "result" | "review" | "needs_you") {
     if (kind === "needs_you" ? !this.settings.notifyNeedsYou : !this.settings.notifyResults) return;
     const record = this.store.require(slug);
     const firstLine =
@@ -1271,7 +1286,8 @@ export class Runtime {
   }
 
   liveCount(slug: string): number {
-    return this.store.require(slug).tasks.tasks.filter(isLive).length;
+    // A routed message is not the plugin's worker (v3 18.5): never counted.
+    return this.store.require(slug).tasks.tasks.filter((t) => isLive(t) && !t.route).length;
   }
 
   /** Starts queued tasks while slots are free. Inside the queue. */
@@ -1282,7 +1298,7 @@ export class Runtime {
     for (;;) {
       if (this.liveCount(slug) >= this.settings.maxWorkers) return;
       const next = record.tasks.tasks
-        .filter((t) => t.state === "queued")
+        .filter((t) => t.state === "queued" && !t.route)
         .sort((a, b) => a.createdAt.localeCompare(b.createdAt))[0];
       if (!next) return;
       const err = await this.spawnWorker(slug, next);
@@ -1497,6 +1513,8 @@ export class Runtime {
           environment: { type: "reuse", environmentId: thread.environmentId },
         };
       }
+      case "thread":
+        return "A routed message has no worker; it is sent with agents_thread_send.";
     }
   }
 
@@ -1542,9 +1560,42 @@ export class Runtime {
 
   // ----- lifecycle events ----------------------------------------------------
 
+  /**
+   * v3 18.6: events of a thread the plugin did not create concern only the
+   * routed messages waiting on or running in it.
+   */
+  onRoutedThread(
+    threadId: string,
+    what: "events" | "gone" | "interaction" | "cancelled",
+    extra?: Interaction | string,
+  ): void {
+    const hits = routedOpenFor(this, threadId);
+    for (const slug of new Set(hits.map((h) => h.slug))) {
+      void this.store.run(slug, async () => {
+        const tasks = this.store
+          .require(slug)
+          .tasks.tasks.filter((t) => t.route?.threadId === threadId && isRoutedOpen(t));
+        for (const task of tasks) {
+          if (!isRoutedOpen(task)) continue;
+          if (what === "gone") await routeGone(this, slug, task);
+          else if (what === "cancelled") {
+            if (task.route?.queuedMessageId === extra && task.route?.requestSeq === null)
+              await routeCancelled(this, slug, task);
+          } else if (what === "interaction") {
+            await trackRoute(this, slug, task);
+            await routeInteraction(this, slug, task, extra as Interaction);
+          } else await trackRoute(this, slug, task);
+        }
+      });
+    }
+  }
+
   onThreadActive(thread: ThreadDto): void {
     const info = this.roles.get(thread.id);
-    if (!info) return;
+    if (!info) {
+      this.onRoutedThread(thread.id, "events");
+      return;
+    }
     void this.store.run(info.slug, async () => {
       if (info.role === "front-desk") {
         this.working.add(info.slug);
@@ -1578,7 +1629,10 @@ export class Runtime {
 
   onThreadSettled(thread: ThreadDto, failure?: { error: string | null }): void {
     const info = this.roles.get(thread.id);
-    if (!info) return;
+    if (!info) {
+      this.onRoutedThread(thread.id, "events");
+      return;
+    }
     void this.store.run(info.slug, async () => {
       await this.processThread(info.slug, thread.id, failure);
       if (info.role === "front-desk") {
@@ -1593,7 +1647,10 @@ export class Runtime {
 
   onThreadGone(thread: ThreadDto): void {
     const info = this.roles.get(thread.id);
-    if (!info) return;
+    if (!info) {
+      this.onRoutedThread(thread.id, "gone");
+      return;
+    }
     void this.store.run(info.slug, async () => {
       if (info.role === "front-desk") {
         const fd = this.store.require(info.slug).agent.frontDesk;
@@ -1617,7 +1674,10 @@ export class Runtime {
 
   onInteractionPending(thread: ThreadDto, interaction: Interaction): void {
     const info = this.roles.get(thread.id);
-    if (!info) return;
+    if (!info) {
+      this.onRoutedThread(thread.id, "interaction", interaction);
+      return;
+    }
     void this.store.run(info.slug, async () => {
       if (interaction.status !== "pending") return;
       if (info.role === "front-desk") {
@@ -1680,7 +1740,11 @@ export class Runtime {
 
   onThreadEvents(thread: ThreadDto): void {
     const info = this.roles.get(thread.id);
-    if (info?.role !== "worker") return;
+    if (!info) {
+      this.onRoutedThread(thread.id, "events");
+      return;
+    }
+    if (info.role !== "worker") return;
     const task = this.store.task(info.slug, info.ref ?? "");
     if (task?.state !== "needs_you" || !task.needsYou?.interactionId) return;
     const last = this.lastInteractionCheck.get(thread.id) ?? 0;
@@ -1712,6 +1776,10 @@ export class Runtime {
 
   onQueueEvent(kind: "queued" | "dispatched" | "cancelled", row: QueuedRow): void {
     const info = this.roles.get(row.threadId);
+    if (!info && kind === "cancelled") {
+      this.onRoutedThread(row.threadId, "cancelled", row.id);
+      return;
+    }
     if (info?.role !== "front-desk") return;
     void this.store.run(info.slug, async () => {
       const slug = info.slug;
@@ -1930,6 +1998,16 @@ export class Runtime {
       if (!task.threadId || task.state === "closed") continue;
       await this.processThread(slug, task.threadId);
     }
+    // v3 18.6: routed messages repeat the same search from their intentSeq.
+    for (const task of record.tasks.tasks.filter(isRoutedOpen)) {
+      try {
+        const t = await this.sdk.threads.get({ threadId: task.route?.threadId ?? "" });
+        if (t.archivedAt || t.deletedAt) await routeGone(this, slug, task);
+        else await trackRoute(this, slug, task);
+      } catch (err) {
+        if (httpStatus(err) === 404) await routeGone(this, slug, task);
+      }
+    }
     await this.checkInteractions(slug);
     // 5. Unconfirmed sends.
     notes.push(...(await this.reconcileSends(slug)));
@@ -2105,7 +2183,7 @@ export class Runtime {
   }
 }
 
-function describeInteraction(i: Interaction): string {
+export function describeInteraction(i: Interaction): string {
   const p = i.payload;
   switch (p.kind) {
     case "approval": {

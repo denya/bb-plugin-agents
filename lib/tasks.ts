@@ -4,6 +4,7 @@ import { z } from "zod";
 import { sourceLines } from "./find.ts";
 import { newTaskRef, sha256 } from "./ids.ts";
 import { addNote, notesUsed, removeNote, replaceNote } from "./notes.ts";
+import { isRoutedOpen, takeBack } from "./route.ts";
 import { errMessage, httpStatus, isLive, type Runtime } from "./runtime.ts";
 import { scrub } from "./scrub.ts";
 import { taskTable } from "./stateblock.ts";
@@ -261,6 +262,10 @@ export async function tellTask(
   args: { ref: string; message: string; mode: "steer" | "queue" },
 ): Promise<{ state: string }> {
   const task = requireTask(rt, slug, args.ref);
+  if (task.route)
+    throw new Error(
+      "That is a message in the user's own thread. Send a follow-up with agents_thread_send (the user's Reply routes it there).",
+    );
   if (task.state === "closed") throw new Error("That work is closed; start new work instead.");
   if (!task.threadId && task.state !== "queued") {
     // Starting: the brief may already be on its way; a change here would be lost.
@@ -316,6 +321,13 @@ async function markRevived(rt: Runtime, slug: string, task: Task): Promise<void>
 /** agents_task_stop / tasks.stop. Inside the agent queue. */
 export async function stopTask(rt: Runtime, slug: string, ref: string): Promise<{ state: string }> {
   const task = requireTask(rt, slug, ref);
+  if (task.route) {
+    // v3 18.8: the plugin never stops the user's thread; it can only take back its own queued row.
+    if (task.state !== "queued")
+      throw new Error("You cannot stop the user's thread. If he wants that, he opens the thread.");
+    await takeBack(rt, slug, ref);
+    return { state: task.state };
+  }
   if (task.state === "queued" && !task.threadId) {
     task.state = "stopped";
     task.finishedAt = new Date().toISOString();
@@ -427,6 +439,14 @@ export async function closeTask(
 ): Promise<{ state: string; kept?: string }> {
   const task = requireTask(rt, slug, ref);
   if (task.state === "closed") return { state: "closed" };
+  if (task.route) {
+    if (isRoutedOpen(task))
+      throw new Error("That message is still waiting or running in the thread.");
+    task.state = "closed";
+    task.closedAt = new Date().toISOString();
+    await rt.store.saveTasks(slug);
+    return { state: "closed" };
+  }
   if (isLive(task)) throw new Error("That work is still running; stop it first.");
   await rt.store.appendLog(slug, `closed «${task.title}» (${task.state})`);
   task.state = "closed";
@@ -469,6 +489,7 @@ export async function retryTask(
   ref: string,
 ): Promise<{ state: string }> {
   const task = requireTask(rt, slug, ref);
+  if (task.route) throw new Error("A routed message is not retried; send it again if the user wants.");
   if (task.state === "closed") throw new Error("That work is closed.");
   if (!task.threadId && task.state === "starting") {
     throw new Error("That work is still starting; its outcome is being checked.");

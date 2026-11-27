@@ -7,6 +7,7 @@ import {
   ThreadChat,
   UrlLink,
   experimental_useAppPanel as useAppPanel,
+  useBbNavigate,
   useRpc,
 } from "@get-bb/plugin-sdk/app";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -264,15 +265,62 @@ function StatusLine({
   onStop,
   onRetry,
   onOpen,
+  onTakeBack,
+  onOpenThread,
 }: {
   entry: TaskEntry;
   task: TaskView | undefined;
   onStop: () => void;
   onRetry: () => void;
   onOpen: () => void;
+  onTakeBack: () => void;
+  onOpenThread: (threadId: string) => void;
 }) {
   const approval = entry.event === "needs_you";
   const running = entry.event === "started" || entry.event === "queued";
+  const routed = entry.link ?? null;
+  const btn =
+    "rounded px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground";
+  if (routed) {
+    // v3 18.6: a message in the user's own thread. No Stop or Retry: the thread is his.
+    const w = task?.routed?.waiting;
+    const label =
+      entry.event === "needs_you"
+        ? "needs you: an approval in the thread"
+        : entry.event === "started"
+          ? `working${task?.startedAt ? ` · ${elapsed(task.startedAt)}` : ""}`
+          : entry.event === "stopped"
+            ? "stopped"
+            : w === "busy"
+              ? "waiting: the thread is busy"
+              : w === "held"
+                ? "waiting for your earlier message there"
+                : "sent, working";
+    return (
+      <div
+        className={`my-2 flex items-center gap-2 text-xs ${approval ? "text-warning-text" : "text-muted-foreground"}`}
+        data-entry={entry.id}
+      >
+        {running ? (
+          <Icon name="Loader" className="size-3.5 animate-spin" />
+        ) : (
+          <Icon name={approval ? "CircleAlert" : "CircleStop"} className="size-3.5" />
+        )}
+        <span className="min-w-0 truncate font-medium">↗ {routed.title}</span>
+        <span className="shrink-0">— {label}</span>
+        <span className="ml-auto flex shrink-0 gap-0.5">
+          {task?.routed?.canTakeBack ? (
+            <button type="button" className={btn} onClick={onTakeBack}>
+              Take back
+            </button>
+          ) : null}
+          <button type="button" className={btn} onClick={() => onOpenThread(routed.threadId)}>
+            Open thread
+          </button>
+        </span>
+      </div>
+    );
+  }
   const label =
     entry.event === "queued"
       ? "waiting for a free slot"
@@ -283,8 +331,6 @@ function StatusLine({
           : entry.needsType === "approval"
             ? "approval needed"
             : "question in the work";
-  const btn =
-    "rounded px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground";
   return (
     <div
       className={`my-2 flex items-center gap-2 text-xs ${approval ? "text-warning-text" : "text-muted-foreground"}`}
@@ -384,6 +430,7 @@ export function AgentChat({
   const tasks = useTasks(slug);
   const rpc = useRpc<typeof rpcContract>();
   const panel = useAppPanel();
+  const navigate = useBbNavigate();
   const [reply, setReply] = useState<ReplyTarget | null>(null);
   const [pane, setPane] = useState<{ threadId: string; title: string } | null>(null);
   const [flash, setFlash] = useState("");
@@ -494,8 +541,21 @@ export function AgentChat({
                 ? " · needs your answer"
                 : "";
         const thread = task?.threadId ?? e.thread;
-        const canManage = latest && !!task && task.state !== "closed";
-        const footer = (
+        const link = e.link ?? null;
+        const canManage = !link && latest && !!task && task.state !== "closed";
+        const footer = link ? (
+          <div className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground opacity-60 transition-opacity group-focus-within/msg:opacity-100 group-hover/msg:opacity-100">
+            <button
+              type="button"
+              className="rounded px-1 hover:bg-state-hover hover:text-foreground"
+              onClick={() => navigate.toThread(link.threadId)}
+            >
+              Open thread
+            </button>
+            {e.ranMs !== undefined ? <span>· {duration(e.ranMs)}</span> : null}
+            <span>· {timeLabel(e.ts)}</span>
+          </div>
+        ) : (
           <div className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground opacity-60 transition-opacity group-focus-within/msg:opacity-100 group-hover/msg:opacity-100">
             {e.model ? <span>{e.model}</span> : null}
             {e.ranMs !== undefined ? <span>· {duration(e.ranMs)}</span> : null}
@@ -561,14 +621,14 @@ export function AgentChat({
             onStar={() => star(e.id)}
             caption={
               <span className={`truncate ${e.event === "needs_you" ? "text-warning-text" : ""}`}>
-                {e.title}
+                {link ? `↗ ${link.title}` : e.title}
                 {suffix}
               </span>
             }
             warning={e.event === "needs_you"}
             footer={
               <>
-                <FilesLine files={e.files ?? []} onMore={onOpenFiles} />
+                {link ? null : <FilesLine files={e.files ?? []} onMore={onOpenFiles} />}
                 {footer}
               </>
             }
@@ -584,6 +644,8 @@ export function AgentChat({
             onStop={() => void act(() => rpc.call("tasks.stop", { slug, task: e.task }))}
             onRetry={() => void act(() => rpc.call("tasks.retry", { slug, task: e.task }))}
             onOpen={() => open(e.task, e.title, task?.threadId ?? e.thread)}
+            onTakeBack={() => void act(() => rpc.call("tasks.takeBack", { slug, task: e.task }))}
+            onOpenThread={(threadId) => navigate.toThread(threadId)}
           />,
         );
       }

@@ -9,7 +9,7 @@ description: "Edge cases of dispatching: follow-ups, stopping, asking, briefs, w
 2. *Asking.* Ask only when two pieces of work fit equally. Name them by subject: "Is this about the letter to the accountant or the tariff comparison?"
 3. *Stopping.* "Stop" with no object and one running piece of work → stop it. Several → ask which.
 4. *Briefs.* Goal with a done test; inputs (quote the user's words that matter); where to work; limits; authorised outside actions. Pass his files as attachment handles. Do not paste long text you can reference.
-5. *Where.* No files needed → `scratch`. Read a folder → `read`. Change a bound project → `edit`. Continue in an existing thread's workspace → `reuse`.
+5. *Where.* No files needed → `scratch`. Read a folder → `read`. Change a bound project → `edit`. A matter with its own thread → route it (agent-routing).
 6. *Wake.* Set `wake: true` only when you must act on the result yourself (a chain: research, then a draft). Otherwise leave it off; the user sees the result directly.
 7. *Capacity.* When the tool returns `queued`, tell the user it is waiting for a free slot.
 8. *Needs you.* When work needs an approval or asks inside its own chat, tell the user to open it; you cannot answer there. When it asks a plain question and the user answers in the chat, pass the answer with agents_task_tell.

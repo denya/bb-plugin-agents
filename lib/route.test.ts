@@ -1,0 +1,324 @@
+// Spec v3 18.11, unit parts of tests 63, 65, 66, 73, 74.
+
+import { expect, test } from "bun:test";
+import {
+  bindRoute,
+  type DecideInput,
+  decide,
+  emptyRoutes,
+  forgetRoute,
+  keyProblem,
+  occurs,
+  recordRoute,
+  routedFooter,
+  routedResultText,
+  routedText,
+  whyNotSendable,
+} from "./route.ts";
+import type { PendingRoute } from "./types.ts";
+
+const TITLES = [
+  { id: "thr_vnz", title: "ВНЖ · Иванов" },
+  { id: "thr_prod", title: "Иванов — продление" },
+  { id: "thr_bar", title: "Продажа бара" },
+  { id: "thr_k14", title: "Кейс 14 — резиденция" },
+];
+
+const base = (over: Partial<DecideInput>): DecideInput => ({
+  turn: { entryId: "c_000010", sender: "user", text: "", replyThreadId: null },
+  wakeThreadId: null,
+  threadId: "thr_bar",
+  whyNot: null,
+  key: undefined,
+  message: "Новые документы: договор и выписка.",
+  confirmed: false,
+  pending: null,
+  routes: [],
+  titles: TITLES,
+  ...over,
+});
+const turn = (text: string, extra: Partial<NonNullable<DecideInput["turn"]>> = {}) => ({
+  entryId: "c_000010",
+  sender: "user" as const,
+  text,
+  replyThreadId: null,
+  ...extra,
+});
+
+test("the match test: word start, case-folded", () => {
+  expect(occurs("Пришли документы по Иванову", "иванов")).toBe(true);
+  expect(occurs("Продажа бара", "бар")).toBe(true);
+  expect(occurs("новости по бару", "бар")).toBe(true);
+  expect(occurs("купил амбар", "бар")).toBe(false);
+  expect(occurs("ПЁТР", "петр")).toBe(true);
+});
+
+test("58: one title sends without a question and teaches nothing", () => {
+  const d = decide(
+    base({ key: "бар", turn: turn("Пришли новые документы по бару: договор и выписка") }),
+  );
+  expect(d).toMatchObject({ send: true, rule: "title", key: "бар", teach: false });
+});
+
+test("59: two titles hold the name, so the agent asks", () => {
+  const d = decide(
+    base({ threadId: "thr_vnz", key: "иванов", turn: turn("Пришли новые документы по Иванову") }),
+  );
+  expect(d).toEqual({ ask: true, candidates: ["thr_vnz", "thr_prod"] });
+});
+
+test("65: keys, confirmations and replies", () => {
+  const text = "Пришли новые документы по Иванову";
+  // A key that is not in the user's message, and generic keys.
+  expect(decide(base({ key: "сидоров", turn: turn(text) }))).toHaveProperty("refused");
+  expect(keyProblem("док", "док по бару")).toMatch(/generic/);
+  expect(keyProblem("документы", "документы по бару")).toMatch(/generic/);
+  const pending: PendingRoute = {
+    candidates: ["thr_vnz", "thr_prod"],
+    message: "Новые документы",
+    key: "иванов",
+    attachments: [],
+    userText: text,
+    askedEntryId: "c_000010",
+    wake: false,
+    seen: 0,
+  };
+  // Same turn as the question: refused.
+  expect(
+    decide(base({ threadId: "thr_vnz", confirmed: true, pending, turn: turn("первый") })),
+  ).toHaveProperty("refused");
+  // From another agent's message (bb agents say): refused.
+  expect(
+    decide(
+      base({
+        threadId: "thr_vnz",
+        confirmed: true,
+        pending,
+        turn: turn("первый", { entryId: "c_000012", sender: "agent" }),
+      }),
+    ),
+  ).toHaveProperty("refused");
+  // Not among the candidates: refused.
+  expect(
+    decide(
+      base({
+        threadId: "thr_bar",
+        confirmed: true,
+        pending,
+        turn: turn("третий", { entryId: "c_000012" }),
+      }),
+    ),
+  ).toHaveProperty("refused");
+  // "первый" sends the stored message with the stored key, and teaches.
+  expect(
+    decide(
+      base({
+        threadId: "thr_vnz",
+        confirmed: true,
+        pending,
+        turn: turn("первый", { entryId: "c_000012" }),
+      }),
+    ),
+  ).toEqual({
+    send: true,
+    rule: "confirmed",
+    key: "иванов",
+    message: "Новые документы",
+    teach: true,
+    fromPending: true,
+  });
+
+  // A Reply routes without a key and saves none.
+  const reply = decide(
+    base({
+      key: undefined,
+      message: "Уточни сумму",
+      turn: turn("уточни сумму", { replyThreadId: "thr_bar" }),
+    }),
+  );
+  expect(reply).toMatchObject({ send: true, rule: "reply", key: null, teach: false });
+  const routes = emptyRoutes();
+  recordRoute(routes, { threadId: "thr_bar", title: "Продажа бара", key: null, teach: false });
+  expect(routes.routes[0]?.keys).toEqual([]);
+  // Later "какая сумма была" has no key in the routes: Known route cannot fire.
+  expect(
+    decide(base({ key: "сумм", turn: turn("какая сумму была"), routes: routes.routes })),
+  ).toHaveProperty("ask");
+  // One-title sends add no key either.
+  recordRoute(routes, { threadId: "thr_bar", title: "Продажа бара", key: "бар", teach: false });
+  expect(routes.routes[0]?.keys).toEqual([]);
+  expect(routes.routes[0]?.count).toBe(2);
+
+  // A confirmed route for "иванов", then a second thread with the name: ask.
+  const taught = emptyRoutes();
+  recordRoute(taught, { threadId: "thr_vnz", title: "ВНЖ · Иванов", key: "Иванов", teach: true });
+  const alone = [
+    TITLES[0] as { id: string; title: string },
+    TITLES[2] as { id: string; title: string },
+  ];
+  expect(
+    decide(
+      base({
+        threadId: "thr_vnz",
+        key: "иванов",
+        routes: taught.routes,
+        titles: alone,
+        turn: turn("По Иванову ещё договор"),
+      }),
+    ),
+  ).toMatchObject({ send: true, rule: "known" });
+  expect(
+    decide(
+      base({
+        threadId: "thr_vnz",
+        key: "иванов",
+        routes: taught.routes,
+        turn: turn("По Иванову ещё договор"),
+      }),
+    ),
+  ).toHaveProperty("ask");
+});
+
+test("60: a route the user chose sends the next message; forgetting it asks again", () => {
+  const routes = emptyRoutes();
+  recordRoute(routes, {
+    threadId: "thr_k14",
+    title: "Кейс 14 — резиденция",
+    key: "сидоров",
+    teach: true,
+  });
+  const input = base({
+    threadId: "thr_k14",
+    key: "сидоров",
+    routes: routes.routes,
+    turn: turn("по Сидорову ещё пришёл договор"),
+  });
+  expect(decide(input)).toMatchObject({ send: true, rule: "known", key: "сидоров" });
+  expect(forgetRoute(routes, "thr_k14")).toBe(true);
+  expect(decide({ ...input, routes: routes.routes })).toHaveProperty("ask");
+});
+
+test("66: never sendable, under every rule", () => {
+  const plugin = new Set(["thr_fd", "thr_worker"]);
+  const cases = [
+    { id: "thr_h", title: "x", visibility: "hidden" },
+    { id: "thr_fd", title: "Agent · Budget", visibility: "hidden", originPluginId: "agents" },
+    { id: "thr_worker", title: "Work", visibility: "visible", originPluginId: "agents" },
+    { id: "thr_other", title: "Other plugin", visibility: "visible", originPluginId: "side-chat" },
+    { id: "thr_a", title: "Продажа бара", visibility: "visible", archivedAt: 1 },
+    { id: "thr_e", title: "Продажа бара", visibility: "visible", status: "error" },
+  ];
+  for (const c of cases) {
+    const whyNot = whyNotSendable(c, plugin);
+    expect(whyNot).not.toBeNull();
+    for (const over of [
+      { key: "бар", turn: turn("по бару") },
+      { turn: turn("уточни", { replyThreadId: c.id }) },
+      { confirmed: true },
+    ])
+      expect(decide(base({ threadId: c.id, whyNot, ...over }))).toHaveProperty("refused");
+  }
+  expect(
+    whyNotSendable(
+      { id: "thr_bar", title: "Продажа бара", visibility: "visible", status: "active" },
+      plugin,
+    ),
+  ).toBeNull();
+});
+
+test("74: which fields a call needs", () => {
+  expect(decide(base({ key: undefined, turn: turn("по бару") }))).toEqual({
+    refused: expect.stringContaining("key is missing"),
+  });
+  expect(decide(base({ key: "бар", message: undefined, turn: turn("по бару") }))).toEqual({
+    refused: expect.stringContaining("message is missing"),
+  });
+  expect(
+    decide(base({ message: undefined, turn: turn("уточни", { replyThreadId: "thr_bar" }) })),
+  ).toEqual({
+    refused: expect.stringContaining("message is missing"),
+  });
+});
+
+// ----- 73: turn binding on recorded rows ----------------------------------------
+
+const footer = routedFooter("Sandbox", "по бару");
+const text = routedText("Новые документы.", "Пришли новые документы по бару", footer);
+const head = text.slice(0, 200);
+const req = (seq: number, t: string, origin: string | null, requestId = `creq_${seq}`) => ({
+  seq,
+  type: "client/turn/requested",
+  scope: { kind: "thread" },
+  data: { originPluginId: origin, requestId, input: [{ type: "text", text: t }] },
+});
+const started = (seq: number, turnId: string) => ({
+  seq,
+  type: "turn/started",
+  scope: { kind: "turn", turnId },
+  data: {},
+});
+
+test("73: the routed turn is the one its own request started", () => {
+  const rows = [
+    req(10, "пользователь печатает сам", null),
+    started(11, "t_user"),
+    {
+      seq: 20,
+      type: "turn/completed",
+      scope: { kind: "turn", turnId: "t_user" },
+      data: { status: "completed" },
+    },
+    req(21, `[bb message from thread:thr_fd]\n\n${text}`, "agents"),
+    started(22, "t_routed"),
+  ];
+  expect(bindRoute(rows, { head, footer })).toMatchObject({
+    state: "bound",
+    turnId: "t_routed",
+    requestSeq: 21,
+  });
+  // No sender prefix at all.
+  expect(bindRoute([req(5, text, "agents"), started(6, "t1")], { head, footer })).toMatchObject({
+    state: "bound",
+    turnId: "t1",
+  });
+  // A request without the plugin's origin that quotes the footer is not taken.
+  expect(bindRoute([req(5, text, null), started(6, "t1")], { head, footer })).toEqual({
+    state: "none",
+  });
+  // Rejected.
+  expect(
+    bindRoute(
+      [
+        req(5, text, "agents", "creq_x"),
+        {
+          seq: 6,
+          type: "client/turn/rejected",
+          scope: { kind: "thread" },
+          data: { requestId: "creq_x", reason: "thread is archived" },
+        },
+      ],
+      { head, footer },
+    ),
+  ).toEqual({ state: "rejected", requestSeq: 5, reason: "thread is archived" });
+  // 63a: the user's own request lands between ours and the next start: wait.
+  expect(
+    bindRoute([req(5, text, "agents"), req(6, "сам", null), started(7, "t_x")], { head, footer }),
+  ).toMatchObject({
+    state: "requested",
+  });
+});
+
+test("the result keeps the end of a long answer", () => {
+  const long = `${"Подробности. ".repeat(200)}\n\nИтог:\n- договор принят\n- выписка ждёт подписи`;
+  const out = routedResultText(long);
+  expect([...out].length).toBeLessThanOrEqual(1500);
+  expect(out.startsWith("…")).toBe(true);
+  expect(out).toContain("выписка ждёт подписи");
+  expect(routedResultText("коротко")).toBe("коротко");
+});
+
+test("the routed text carries the user's words and the footer", () => {
+  expect(text).toContain("Сообщение пользователя дословно:\nПришли новые документы по бару");
+  expect(text.endsWith(footer)).toBe(true);
+  expect(routedFooter("Budget", "news on the bar")).toContain("Do not answer through");
+});

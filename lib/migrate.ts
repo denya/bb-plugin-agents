@@ -78,6 +78,17 @@ export async function migrateAgent(
     await store.saveArtifacts(slug);
     done.push(`artifacts.json (${record.artifacts.items.length} items)`);
   }
+  // v3 18.9: added after schema 2 shipped, so checked on its own.
+  if (a.pendingRoute === undefined) {
+    a.pendingRoute = null;
+    await store.saveAgent(slug);
+    done.push("pendingRoute");
+  }
+  if (!(await store.exists(slug, "routes.json"))) {
+    record.routes = { schema: 1, routes: [] };
+    await store.saveRoutes(slug);
+    done.push("routes.json");
+  }
   if (!(await store.exists(slug, "starred.json"))) {
     record.starred = { schema: 1, items: [] };
     await store.saveStarred(slug);

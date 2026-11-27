@@ -59,6 +59,60 @@ export interface AgentJson {
   hindsightTags: string[];
   hindsightSync: boolean;
   seedDirty: boolean;
+  /** v3 18.4: the question asked before routing, waiting for the user. */
+  pendingRoute?: PendingRoute | null;
+}
+
+export type RouteRule = "reply" | "known" | "title" | "confirmed";
+
+export interface RouteInfo {
+  threadId: string;
+  title: string;
+  key: string | null;
+  rule: RouteRule;
+  /** What was sent: the start of the text and the footer, for binding (18.6). */
+  head: string;
+  footer: string;
+  /** Held by the plugin while another routed message of this agent is in flight. */
+  held: boolean;
+  input: Array<
+    | { type: "text"; text: string; mentions: [] }
+    | { type: "localFile" | "localImage"; path: string; sourceProjectId: string }
+  >;
+  intentSeq: number | null;
+  queuedMessageId: string | null;
+  deliverySeq: number | null;
+  requestSeq: number | null;
+  requestId: string | null;
+  turnId: string | null;
+  /** Whether the user chose this thread for the key (a Confirmed send). */
+  teach: boolean;
+}
+
+export interface PendingRoute {
+  candidates: string[];
+  message: string;
+  key: string;
+  attachments: string[];
+  userText: string;
+  askedEntryId: string;
+  wake: boolean;
+  /** the user's messages since the question; cleared after two. */
+  seen: number;
+}
+
+export interface Route {
+  threadId: string;
+  title: string;
+  keys: string[];
+  count: number;
+  lastAt: string;
+  confirmedByUser: boolean;
+}
+
+export interface RoutesJson {
+  schema: 1;
+  routes: Route[];
 }
 
 export type TaskKind = "text" | "code" | "architecture" | "judge" | "ui" | "image" | "other";
@@ -78,7 +132,9 @@ export type Where =
   | { mode: "scratch" }
   | { mode: "read"; path: string }
   | { mode: "edit"; projectId: string; branch?: string }
-  | { mode: "reuse"; source: string };
+  | { mode: "reuse"; source: string }
+  /** v3 18: a routed message into one of the user's own threads. */
+  | { mode: "thread" };
 
 export interface NeedsYou {
   type: "approval" | "native-question" | "question";
@@ -131,6 +187,8 @@ export interface Task {
   pick?: ModelPick | null;
   /** v3 9: a generated avatar. */
   purpose?: "avatar" | null;
+  /** v3 18.5: a routed message; `threadId` stays null (not the plugin's thread). */
+  route?: RouteInfo;
   brief: string;
   lastInstruction: string | null;
   revision: number;
@@ -224,6 +282,8 @@ export interface TaskEntry extends ChatBase {
   vis?: string[];
   /** v3 10.4: how long the work ran, for result, review and failed. */
   ranMs?: number;
+  /** v3 18.6: a routed message's thread; never shown as text. */
+  link?: { threadId: string; title: string };
 }
 
 export interface NoticeEntry extends ChatBase {

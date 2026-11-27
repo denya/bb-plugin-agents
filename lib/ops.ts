@@ -3,6 +3,7 @@
 import { randomBytes } from "node:crypto";
 import { clearAvatar, decodeDataUrl, isSingleEmoji, writeAvatar } from "./avatar.ts";
 import { chatNum, sha256, slugify } from "./ids.ts";
+import { takeBack } from "./route.ts";
 import { errMessage, type Runtime } from "./runtime.ts";
 import { scrub } from "./scrub.ts";
 import { newAgentJson } from "./store.ts";
@@ -291,8 +292,14 @@ export async function archiveAgent(
         (t.state === "needs_you" && t.needsYou?.interactionId),
     );
     if (live.length) throw new Error("Some work is still running; stop it first.");
+    // A routed message still waiting is taken back (its own queue row only).
+    for (const t of record.tasks.tasks.filter((x) => x.route && x.state === "queued")) {
+      await takeBack(rt, slug, t.ref).catch(() => undefined);
+    }
     // Queued work never started; it stops with the agent (no thread exists).
-    for (const t of record.tasks.tasks.filter((x) => x.state === "queued" && !x.threadId)) {
+    for (const t of record.tasks.tasks.filter(
+      (x) => x.state === "queued" && !x.threadId && !x.route,
+    )) {
       t.state = "stopped";
       t.finishedAt = new Date().toISOString();
       await rt.append(slug, {
@@ -420,6 +427,14 @@ export interface TaskView {
   threadId: string | null;
   interactionId: string | null;
   open: boolean;
+  /** v3 18: a routed message into the user's thread. */
+  routed: {
+    threadId: string;
+    title: string;
+    /** busy: queued behind the thread's turn; held: behind our own message. */
+    waiting: "busy" | "held" | "sent" | null;
+    canTakeBack: boolean;
+  } | null;
 }
 
 export function whereLabel(t: Task, projectName: (id: string) => string | null): string {
@@ -432,6 +447,8 @@ export function whereLabel(t: Task, projectName: (id: string) => string | null):
       return `edits ${projectName(t.where.projectId) ?? "a project"}${t.where.branch ? ` (${t.where.branch})` : ""}`;
     case "reuse":
       return "continues an existing workspace";
+    case "thread":
+      return `in your thread «${scrub(t.route?.title ?? "")}»`;
   }
 }
 
@@ -451,6 +468,23 @@ export function tasksList(rt: Runtime, slug: string): TaskView[] {
     threadId: t.threadId,
     interactionId: t.needsYou?.interactionId ?? null,
     open: OPEN_STATES.includes(t.state),
+    routed: t.route
+      ? {
+          threadId: t.route.threadId,
+          title: t.route.title,
+          waiting:
+            t.state !== "queued"
+              ? null
+              : t.route.held
+                ? "held"
+                : t.route.queuedMessageId && t.route.requestSeq === null
+                  ? "busy"
+                  : "sent",
+          canTakeBack:
+            t.state === "queued" &&
+            (t.route.held || (!!t.route.queuedMessageId && t.route.requestSeq === null)),
+        }
+      : null,
   }));
 }
 

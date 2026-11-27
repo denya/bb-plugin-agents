@@ -76,6 +76,11 @@ export class Roles {
     return info;
   }
 
+  /** Every thread this plugin created and still knows (v3 18.4). */
+  allThreadIds(): string[] {
+    return [...this.byThread.keys()];
+  }
+
   threadsOf(slug: string): string[] {
     return [...this.byThread.entries()].filter(([, i]) => i.slug === slug).map(([id]) => id);
   }

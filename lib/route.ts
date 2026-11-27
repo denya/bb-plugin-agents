@@ -1,0 +1,895 @@
+// Routed messages into the user's own threads (spec v3 section 18).
+//
+// This is the only module that holds a foreign thread's id and calls the SDK
+// with it. It calls exactly: threads.send (queue-if-active, no model or
+// permission fields), threads.get, threads.list, threads.events.list,
+// threads.interactions.list, threads.queuedMessages.list and
+// threads.queuedMessages.delete for the plugin's own row (18.8).
+
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { chatNum, newTaskRef } from "./ids.ts";
+import { describeInteraction, errMessage, type Runtime, type Sdk } from "./runtime.ts";
+import { scrub } from "./scrub.ts";
+import { type EventRowLike, reduceTurns, TURN_EVENT_TYPES } from "./turns.ts";
+import type {
+  NeedsYou,
+  PendingRoute,
+  Route,
+  RouteRule,
+  RoutesJson,
+  Task,
+  UserEntry,
+} from "./types.ts";
+
+// ----- the match test (18.4) -------------------------------------------------
+
+/** Case folding for the match test: lower case, ё as е. */
+export const fold = (s: string) => s.toLocaleLowerCase("ru").replace(/ё/g, "е");
+
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** The key stands at the beginning of a word of the text, case-folded. */
+export function occurs(text: string, key: string): boolean {
+  const k = fold(key.trim());
+  if (!k) return false;
+  return new RegExp(`(^|[^\\p{L}\\p{N}])${escapeRe(k)}`, "u").test(fold(text));
+}
+
+/** First words that make a key generic (18.4, "The key"). */
+export const GENERIC_PREFIXES = [
+  "документ",
+  "док",
+  "клиент",
+  "тред",
+  "дело",
+  "письм",
+  "файл",
+  "нов",
+  "счет",
+  "счёт",
+  "document",
+  "client",
+  "thread",
+  "file",
+  "new",
+  "case",
+];
+
+/** A refusal sentence for a bad key, or null. */
+export function keyProblem(key: string, userText: string): string | null {
+  const k = key.trim();
+  const n = [...k].length;
+  if (n < 3 || n > 60) return "The key must have 3 to 60 characters.";
+  const first =
+    fold(k)
+      .split(/[^\p{L}\p{N}]+/u)
+      .find(Boolean) ?? "";
+  if (GENERIC_PREFIXES.some((g) => first.startsWith(fold(g))))
+    return `"${k}" is a generic word, not the name of a matter. Use the client's name or the topic as a title would have it.`;
+  if (!occurs(userText, k))
+    return `"${k}" does not occur in the user's message. Give the name or topic in its base form, as it stands at the start of a word in his message.`;
+  return null;
+}
+
+// ----- which threads may receive (18.4, "Never sendable") ----------------------
+
+export interface ThreadFacts {
+  id: string;
+  title: string | null;
+  visibility?: string | null;
+  originPluginId?: string | null;
+  archivedAt?: number | string | null;
+  deletedAt?: number | string | null;
+  status?: string | null;
+}
+
+export function whyNotSendable(t: ThreadFacts, pluginThreads: ReadonlySet<string>): string | null {
+  if (t.deletedAt) return "That thread was deleted.";
+  if (t.archivedAt) return "That thread is archived. Start new work with it as a source instead.";
+  if (t.visibility && t.visibility !== "visible") return "That thread is hidden.";
+  if (pluginThreads.has(t.id) || t.originPluginId)
+    return "That thread belongs to a plugin, not to the user.";
+  if (t.status === "error")
+    return "That thread is in an error state; the user has to look at it first.";
+  return null;
+}
+
+// ----- the confidence rule (18.4) ----------------------------------------------
+
+export interface DecideInput {
+  /** The entry whose turn runs; null for a wake. */
+  turn: {
+    entryId: string;
+    sender: "user" | "agent";
+    text: string;
+    /** The thread of the routed task the user replied to, if any. */
+    replyThreadId: string | null;
+  } | null;
+  /** For a wake: the thread of the routed task that woke the dispatcher. */
+  wakeThreadId: string | null;
+  threadId: string;
+  /** Problem from whyNotSendable, or null. */
+  whyNot: string | null;
+  key: string | undefined;
+  message: string | undefined;
+  confirmed: boolean;
+  pending: PendingRoute | null;
+  routes: readonly Route[];
+  /** Visible, unarchived threads of the user (not the plugin's), id and title. */
+  titles: ReadonlyArray<{ id: string; title: string }>;
+  /** Threads whose messages matched the key, best first (from search). */
+  messageHits?: readonly string[];
+}
+
+export type Decision =
+  | {
+      send: true;
+      rule: RouteRule;
+      key: string | null;
+      message: string;
+      teach: boolean;
+      fromPending: boolean;
+    }
+  | { ask: true; candidates: string[] }
+  | { refused: string };
+
+const entryNum = (id: string) => Number(/(\d+)$/.exec(id)?.[1] ?? 0);
+
+export function decide(d: DecideInput): Decision {
+  if (d.whyNot) return { refused: d.whyNot };
+  if (d.turn && d.turn.sender !== "user")
+    return {
+      refused:
+        "This turn comes from another agent's message, not the user. Writing into the user's thread needs his own request.",
+    };
+
+  if (d.confirmed) {
+    const p = d.pending;
+    if (!p)
+      return {
+        refused:
+          "There is no open question about where to send this. Call agents_thread_send with key and message.",
+      };
+    if (!p.candidates.includes(d.threadId))
+      return { refused: "That thread was not among the choices you offered the user." };
+    if (!d.turn) return { refused: "Only the user's answer can confirm the thread." };
+    if (entryNum(d.turn.entryId) <= entryNum(p.askedEntryId))
+      return {
+        refused: "Wait for the user's answer: a confirmation cannot come in the turn that asked.",
+      };
+    return {
+      send: true,
+      rule: "confirmed",
+      key: p.key,
+      message: p.message,
+      teach: true,
+      fromPending: true,
+    };
+  }
+
+  const replyThread = d.turn ? d.turn.replyThreadId : d.wakeThreadId;
+  if (replyThread !== null && replyThread === d.threadId) {
+    if (!d.message?.trim())
+      return { refused: "message is missing: say what the thread should know and do." };
+    return {
+      send: true,
+      rule: "reply",
+      key: null,
+      message: d.message,
+      teach: false,
+      fromPending: false,
+    };
+  }
+  if (!d.turn)
+    return {
+      refused: "A wake can only route into the thread of the routed message that woke you.",
+    };
+
+  if (!d.key?.trim())
+    return { refused: "key is missing: give the name or topic of the matter, in its base form." };
+  if (!d.message?.trim())
+    return { refused: "message is missing: say what the thread should know and do." };
+  const key = d.key.trim();
+  const bad = keyProblem(key, d.turn.text);
+  if (bad) return { refused: bad };
+
+  const others = d.titles.filter((t) => t.id !== d.threadId);
+  const self = d.titles.find((t) => t.id === d.threadId);
+
+  // Known route: the user chose this thread for a name that is in his message.
+  const route = d.routes.find((r) => r.threadId === d.threadId && r.confirmedByUser);
+  const known = route?.keys.find((k) => occurs(d.turn?.text ?? "", k));
+  if (route && known) {
+    const otherRoute = d.routes.some(
+      (r) => r.threadId !== d.threadId && r.keys.some((k) => occurs(d.turn?.text ?? "", k)),
+    );
+    const otherTitle = others.some((t) => occurs(t.title, known));
+    if (!otherRoute && !otherTitle)
+      return {
+        send: true,
+        rule: "known",
+        key: known,
+        message: d.message,
+        teach: false,
+        fromPending: false,
+      };
+  }
+
+  // One title: only this thread's title holds the key.
+  if (self && occurs(self.title, key) && !others.some((t) => occurs(t.title, key)))
+    return { send: true, rule: "title", key, message: d.message, teach: false, fromPending: false };
+
+  const candidates = [d.threadId];
+  const add = (id: string) => {
+    if (candidates.length < 3 && !candidates.includes(id)) candidates.push(id);
+  };
+  for (const t of others) if (occurs(t.title, key)) add(t.id);
+  for (const r of d.routes)
+    if (r.keys.some((k) => occurs(key, k) || occurs(k, key))) add(r.threadId);
+  for (const id of d.messageHits ?? []) add(id);
+  return { ask: true, candidates };
+}
+
+// ----- the text that goes into the thread (18.5) ------------------------------
+
+const cyrillic = (s: string) => /[Ѐ-ӿ]/.test(s);
+
+export function routedFooter(agentName: string, userText: string): string {
+  return cyrillic(userText)
+    ? `— От агента пользователя «${agentName}», по его сообщению в чате агента. Ответь здесь, как обычно, и закончи коротким итогом (до 8 строк): его увидит пользователь в чате агента. Не отвечай через \`bb thread tell\`.`
+    : `— From the user's agent «${agentName}», about his message in the agent chat. Answer here as usual and end with a short summary (up to 8 lines): the user will see it in the agent chat. Do not answer through \`bb thread tell\`.`;
+}
+
+export function routedText(message: string, userText: string, footer: string): string {
+  const label = cyrillic(userText)
+    ? "Сообщение пользователя дословно:"
+    : "the user's message, word for word:";
+  return `${message.trim()}\n\n${label}\n${userText.trim()}\n\n${footer}`;
+}
+
+/** The first 200 characters, for finding the request in the thread's events. */
+export const headOf = (text: string) => text.slice(0, 200);
+
+// ----- binding the turn (18.6) ---------------------------------------------------
+
+const rec = (v: unknown): Record<string, unknown> =>
+  v !== null && typeof v === "object" ? (v as Record<string, unknown>) : {};
+
+function inputText(row: EventRowLike): string {
+  const input = rec(row.data).input;
+  if (!Array.isArray(input)) return "";
+  return input
+    .map((i) =>
+      rec(i).type === "text" && typeof rec(i).text === "string" ? (rec(i).text as string) : "",
+    )
+    .join("\n");
+}
+
+const turnIdOf = (r: EventRowLike) =>
+  r.scope?.kind === "turn" && typeof r.scope.turnId === "string" ? r.scope.turnId : null;
+
+const isRootStart = (r: EventRowLike) =>
+  r.type === "turn/started" &&
+  (rec(r.data).parentToolCallId === undefined || rec(r.data).parentToolCallId === null);
+
+export type Binding =
+  | { state: "none" }
+  | { state: "requested"; requestSeq: number; requestId: string | null }
+  | { state: "rejected"; requestSeq: number; reason: string }
+  | { state: "bound"; requestSeq: number; requestId: string | null; turnId: string };
+
+/**
+ * Finds the routed request among a thread's events (ascending, after the
+ * send's intentSeq) and the turn it started. Only a request of this plugin
+ * whose text holds the footer and the head counts; BB's sender prefix does
+ * not matter (substring test).
+ */
+export function bindRoute(
+  rows: readonly EventRowLike[],
+  route: { head: string; footer: string; requestSeq?: number | null },
+  pluginId = "agents",
+): Binding {
+  let reqIdx = -1;
+  if (route.requestSeq != null) reqIdx = rows.findIndex((r) => r.seq === route.requestSeq);
+  if (reqIdx < 0)
+    reqIdx = rows.findIndex((r) => {
+      if (r.type !== "client/turn/requested") return false;
+      if (rec(r.data).originPluginId !== pluginId) return false;
+      const text = inputText(r);
+      return text.includes(route.footer) && text.includes(route.head);
+    });
+  if (reqIdx < 0) return { state: "none" };
+  const req = rows[reqIdx] as EventRowLike;
+  const requestId =
+    typeof rec(req.data).requestId === "string" ? (rec(req.data).requestId as string) : null;
+  for (let i = reqIdx + 1; i < rows.length; i++) {
+    const r = rows[i] as EventRowLike;
+    if (r.type === "client/turn/rejected" && requestId && rec(r.data).requestId === requestId) {
+      const d = rec(r.data);
+      const reason = [d.reason, d.message, d.error].find((x) => typeof x === "string") as
+        | string
+        | undefined;
+      return {
+        state: "rejected",
+        requestSeq: req.seq,
+        reason: reason ?? "BB rejected the message.",
+      };
+    }
+    if (r.type === "client/turn/requested") break; // a later request came first
+    if (isRootStart(r)) {
+      const turnId = turnIdOf(r);
+      if (turnId) return { state: "bound", requestSeq: req.seq, requestId, turnId };
+    }
+  }
+  return { state: "requested", requestSeq: req.seq, requestId };
+}
+
+// ----- the result text (18.6) ------------------------------------------------------
+
+export const ROUTED_RESULT_MAX = 1500;
+
+/** The end of the thread's answer: its last paragraphs that fit, after "…". */
+export function routedResultText(text: string): string {
+  const t = text.trim();
+  if ([...t].length <= ROUTED_RESULT_MAX) return t;
+  const paras = t.split(/\n{2,}/);
+  const kept: string[] = [];
+  let size = 2;
+  for (let i = paras.length - 1; i >= 0; i--) {
+    const p = paras[i] as string;
+    const n = [...p].length + 2;
+    if (size + n > ROUTED_RESULT_MAX) break;
+    kept.unshift(p);
+    size += n;
+  }
+  if (kept.length === 0) return `…${[...t].slice(-(ROUTED_RESULT_MAX - 1)).join("")}`;
+  return `…\n\n${kept.join("\n\n")}`;
+}
+
+// ----- route memory (18.3) -----------------------------------------------------------
+
+export const emptyRoutes = (): RoutesJson => ({ schema: 1, routes: [] });
+
+/** After a delivered routed message: count, date, title; keys only when taught. */
+export function recordRoute(
+  file: RoutesJson,
+  r: { threadId: string; title: string; key: string | null; teach: boolean },
+  now = new Date().toISOString(),
+): void {
+  let route = file.routes.find((x) => x.threadId === r.threadId);
+  if (!route) {
+    route = {
+      threadId: r.threadId,
+      title: r.title,
+      keys: [],
+      count: 0,
+      lastAt: now,
+      confirmedByUser: false,
+    };
+    file.routes.push(route);
+  }
+  route.count += 1;
+  route.lastAt = now;
+  route.title = r.title;
+  if (r.teach && r.key) {
+    const k = fold(r.key.trim());
+    if (!route.keys.includes(k)) {
+      route.keys.push(k);
+      if (route.keys.length > 8) route.keys.splice(0, route.keys.length - 8);
+    }
+    route.confirmedByUser = true;
+  }
+}
+
+export function forgetRoute(file: RoutesJson, threadId: string): boolean {
+  const before = file.routes.length;
+  file.routes = file.routes.filter((r) => r.threadId !== threadId);
+  return file.routes.length !== before;
+}
+
+// ===== SDK side: send, track, finish (18.5, 18.6) =================================
+
+type Interaction = Awaited<ReturnType<Sdk["threads"]["interactions"]["list"]>>[number];
+
+const nowIso = () => new Date().toISOString();
+const ROUTED_OPEN = new Set<Task["state"]>(["queued", "running", "needs_you"]);
+export const isRoutedOpen = (t: Task) => !!t.route && ROUTED_OPEN.has(t.state);
+
+export function parseThreadSource(source: string): string | null {
+  return /^src:thread:(thr_[a-z0-9]+)$/.exec(source.trim())?.[1] ?? null;
+}
+
+/**
+ * Test aid: while `<agentsRoot>/route-test-allow.json` exists (a JSON list
+ * of thread ids), only those threads can receive a routed message. Used
+ * while acceptance tests run, so no real thread of the user can be written to.
+ */
+function testAllowProblem(rt: Runtime, threadId: string): string | null {
+  const file = join(rt.settings.agentsRoot, "route-test-allow.json");
+  if (!existsSync(file)) return null;
+  try {
+    const ids = JSON.parse(readFileSync(file, "utf8")) as unknown;
+    return Array.isArray(ids) && ids.includes(threadId)
+      ? null
+      : "Routing is limited to test threads right now.";
+  } catch {
+    return "Routing is limited to test threads right now.";
+  }
+}
+
+const pluginThreads = (rt: Runtime) => new Set(rt.roles.allThreadIds());
+
+/** the user's visible, unarchived threads (not any plugin's), cached 60 s (18.4). */
+let titleCache: { at: number; rows: Array<{ id: string; title: string }> } | null = null;
+export async function visibleTitles(rt: Runtime): Promise<Array<{ id: string; title: string }>> {
+  if (titleCache && Date.now() - titleCache.at < 60_000) return titleCache.rows;
+  const mine = pluginThreads(rt);
+  const rows: Array<{ id: string; title: string }> = [];
+  for (let offset = 0; offset < 10_000; offset += 200) {
+    const page = await rt.sdk.threads.list({ archived: false, limit: 200, offset });
+    for (const t of page) {
+      if (t.archivedAt || t.deletedAt || (t.visibility && t.visibility !== "visible")) continue;
+      if (mine.has(t.id) || t.originPluginId) continue;
+      rows.push({ id: t.id, title: t.title ?? t.titleFallback ?? "" });
+    }
+    if (page.length < 200) break;
+  }
+  titleCache = { at: Date.now(), rows };
+  return rows;
+}
+export const dropTitleCache = () => {
+  titleCache = null;
+};
+
+/** Routed tasks of every agent that wait on or run in a thread. */
+export function routedOpenFor(rt: Runtime, threadId: string): Array<{ slug: string; task: Task }> {
+  const out: Array<{ slug: string; task: Task }> = [];
+  for (const slug of rt.store.slugs())
+    for (const task of rt.store.require(slug).tasks.tasks)
+      if (task.route?.threadId === threadId && isRoutedOpen(task)) out.push({ slug, task });
+  return out;
+}
+
+export interface SendArgs {
+  source: string;
+  key?: string | undefined;
+  message?: string | undefined;
+  attachments?: string[] | undefined;
+  confirmed?: boolean | undefined;
+  wake?: boolean | undefined;
+}
+
+export type SendResult =
+  | { state: "sent" | "queued" | "held"; note?: string }
+  | {
+      state: "need_confirmation";
+      candidates: Array<{ source: string; title: string; project: string; updatedAt: string }>;
+      say: string;
+    }
+  | { refused: string };
+
+/** agents_thread_send. Inside the agent queue. */
+export async function threadSend(rt: Runtime, slug: string, args: SendArgs): Promise<SendResult> {
+  const record = rt.store.require(slug);
+  const agent = record.agent;
+  const fd = agent.frontDesk;
+  const threadId = parseThreadSource(args.source);
+  if (!threadId) return { refused: "source must be a src:thread handle from agents_find." };
+  let thread: Awaited<ReturnType<Sdk["threads"]["get"]>>;
+  try {
+    thread = await rt.sdk.threads.get({ threadId });
+  } catch {
+    return { refused: "That thread does not exist." };
+  }
+  const whyNot = whyNotSendable(thread, pluginThreads(rt)) ?? testAllowProblem(rt, threadId);
+
+  const current = fd.turnEntryId ? rt.store.entry(slug, fd.turnEntryId) : undefined;
+  const user = current?.kind === "user" ? (current as UserEntry) : null;
+  const wakeRef = /^wake:(t_[a-z0-9]{6}):/.exec(fd.turnEntryId ?? "")?.[1];
+  const taskOf = (ref: string | null | undefined) =>
+    ref ? record.tasks.tasks.find((t) => t.ref === ref) : undefined;
+  const turn = user
+    ? {
+        entryId: user.id,
+        sender: user.sender.kind === "user" ? ("user" as const) : ("agent" as const),
+        text: user.text,
+        replyThreadId: taskOf(user.replyTo)?.route?.threadId ?? null,
+      }
+    : null;
+  if (!turn && !wakeRef) return { refused: "No request from the user is being handled." };
+
+  let messageHits: string[] = [];
+  if (args.key && !args.confirmed) {
+    try {
+      const res = await rt.sdk.threads.search({ query: args.key, limitPerGroup: "5" });
+      messageHits = res.active.results
+        .filter((r) =>
+          r.matches.some(
+            (m) => m.sourceKind === "user_message" || m.sourceKind === "assistant_message",
+          ),
+        )
+        .map((r) => r.thread.id);
+    } catch {
+      messageHits = [];
+    }
+  }
+  const titles = await visibleTitles(rt);
+  const d = decide({
+    turn,
+    wakeThreadId: taskOf(wakeRef)?.route?.threadId ?? null,
+    threadId,
+    whyNot,
+    key: args.key,
+    message: args.message,
+    confirmed: args.confirmed === true,
+    pending: agent.pendingRoute ?? null,
+    routes: record.routes.routes,
+    titles,
+    messageHits,
+  });
+  if ("refused" in d) return d;
+  if ("ask" in d) {
+    agent.pendingRoute = {
+      candidates: d.candidates,
+      message: (args.message ?? "").trim(),
+      key: (args.key ?? "").trim(),
+      attachments: args.attachments ?? [],
+      userText: turn?.text ?? "",
+      askedEntryId: turn?.entryId ?? "",
+      wake: args.wake === true,
+      seen: 0,
+    };
+    await rt.store.saveAgent(slug);
+    const candidates = [];
+    for (const id of d.candidates) {
+      const t = await rt.sdk.threads.get({ threadId: id }).catch(() => null);
+      if (!t) continue;
+      candidates.push({
+        source: `src:thread:${id}`,
+        title: t.title ?? t.titleFallback ?? "(untitled)",
+        project: rt.projectName(t.projectId) ?? "",
+        updatedAt: new Date(t.updatedAt).toISOString().slice(0, 10),
+      });
+    }
+    return {
+      state: "need_confirmation",
+      candidates,
+      say: "Nothing was sent. Ask the user which thread it belongs to, naming them by title and date. When he answers, call agents_thread_send with that source and confirmed: true only.",
+    };
+  }
+
+  const pending = d.fromPending ? (agent.pendingRoute ?? null) : null;
+  const userText = pending?.userText ?? turn?.text ?? "";
+  const handles = pending?.attachments ?? args.attachments ?? [];
+  const records = rt.attachmentRecords(slug);
+  const unknown = handles.filter((h) => !records.has(h));
+  if (unknown.length) return { refused: `Unknown attachment handle(s): ${unknown.join(", ")}.` };
+  agent.pendingRoute = null;
+  await rt.store.saveAgent(slug);
+
+  const footer = routedFooter(agent.name, userText);
+  const text = routedText(d.message, userText, footer);
+  const input: NonNullable<Task["route"]>["input"] = [{ type: "text", text, mentions: [] }];
+  for (const h of handles) {
+    const a = records.get(h);
+    if (a) input.push({ type: a.type, path: a.path, sourceProjectId: a.sourceProjectId });
+  }
+  const title = scrub(thread.title ?? thread.titleFallback ?? "Thread") || "Thread";
+  const task: Task = {
+    ref: newTaskRef(),
+    title,
+    kind: "other",
+    state: "queued",
+    threadId: null,
+    spawnTicket: null,
+    spawnTicketAt: null,
+    projectId: thread.projectId,
+    environmentId: null,
+    hostId: null,
+    provider: "",
+    model: "",
+    modelLabel: "",
+    reasoning: null,
+    where: { mode: "thread" },
+    sources: [],
+    attachments: handles,
+    authorised: [],
+    wake: pending?.wake ?? args.wake === true,
+    wakeDelivery: null,
+    brief: text,
+    lastInstruction: null,
+    revision: 0,
+    eventCursor: 0,
+    needsYou: null,
+    result: null,
+    stoppedByPlugin: false,
+    createdAt: nowIso(),
+    startedAt: null,
+    finishedAt: null,
+    closedAt: null,
+    route: {
+      threadId,
+      title,
+      key: d.key,
+      rule: d.rule,
+      head: headOf(text),
+      footer,
+      held: false,
+      input,
+      intentSeq: null,
+      queuedMessageId: null,
+      deliverySeq: null,
+      requestSeq: null,
+      requestId: null,
+      turnId: null,
+      teach: d.teach,
+    },
+  };
+  const inFlight = record.tasks.tasks.some(
+    (t) => t.route?.threadId === threadId && isRoutedOpen(t),
+  );
+  record.tasks.tasks.push(task);
+  const note = fd.turnPick
+    ? "The thread works on its own model; the user's model choice does not apply to it. Tell him so in one sentence."
+    : undefined;
+  if (inFlight) {
+    (task.route as NonNullable<Task["route"]>).held = true;
+    await rt.store.saveTasks(slug);
+    await rt.taskEntry(slug, task, "queued", `${task.ref}:route:held`, {
+      link: { threadId, title },
+    });
+    rt.signal(slug, "task");
+    return {
+      state: "held",
+      note: [
+        "Your earlier message to that thread is still waiting or running; this one goes when its turn ends.",
+        note,
+      ]
+        .filter(Boolean)
+        .join(" "),
+    };
+  }
+  await deliver(rt, slug, task);
+  if (task.state === "failed")
+    return { refused: task.result?.text ?? "The message could not be sent." };
+  return {
+    state: task.route?.queuedMessageId ? "queued" : "sent",
+    ...(note ? { note } : {}),
+  };
+}
+
+/** Sends a routed message (18.5). Inside the agent queue. */
+async function deliver(rt: Runtime, slug: string, task: Task): Promise<void> {
+  const r = task.route as NonNullable<Task["route"]>;
+  const record = rt.store.require(slug);
+  const fd = record.agent.frontDesk;
+  r.held = false;
+  r.intentSeq = (await rt.newestSeq(r.threadId)) ?? 0;
+  try {
+    const res = await rt.sdk.threads.send({
+      threadId: r.threadId,
+      mode: "queue-if-active",
+      ...(fd.threadId ? { senderThreadId: fd.threadId } : {}),
+      input: r.input,
+    });
+    if (res.delivery === "sent") r.deliverySeq = res.messageSequence;
+    else r.queuedMessageId = res.queuedMessage.id;
+    recordRoute(record.routes, {
+      threadId: r.threadId,
+      title: r.title,
+      key: r.key,
+      teach: r.teach,
+    });
+    await rt.store.saveRoutes(slug);
+    await rt.store.saveTasks(slug);
+    await rt.taskEntry(slug, task, "queued", `${task.ref}:route:queued`, {
+      link: { threadId: r.threadId, title: r.title },
+    });
+  } catch (err) {
+    task.state = "failed";
+    task.finishedAt = nowIso();
+    const text = `Could not send it to the thread: ${scrub(errMessage(err)).slice(0, 300)}`;
+    task.result = { status: "failed", text, turnId: null };
+    await rt.store.saveTasks(slug);
+    await rt.taskEntry(slug, task, "failed", `${task.ref}:route:sendfailed`, {
+      text,
+      link: { threadId: r.threadId, title: r.title },
+    });
+  }
+  rt.signal(slug, "task");
+}
+
+/** Sends the next held message for a thread once nothing of this agent is in flight there. */
+async function releaseHeld(rt: Runtime, slug: string, threadId: string): Promise<void> {
+  const tasks = rt.store.require(slug).tasks.tasks;
+  if (tasks.some((t) => t.route?.threadId === threadId && isRoutedOpen(t) && !t.route.held)) return;
+  const next = tasks
+    .filter((t) => t.route?.threadId === threadId && t.route.held && t.state === "queued")
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt))[0];
+  if (next) await deliver(rt, slug, next);
+}
+
+async function finish(
+  rt: Runtime,
+  slug: string,
+  task: Task,
+  state: "done" | "failed" | "stopped",
+  text: string,
+  ranMs?: number,
+): Promise<void> {
+  const r = task.route as NonNullable<Task["route"]>;
+  task.state = state;
+  task.needsYou = null;
+  task.finishedAt = nowIso();
+  task.result = { status: state === "done" ? "done" : "failed", text, turnId: r.turnId };
+  await rt.store.saveTasks(slug);
+  const event = state === "done" ? "result" : state === "failed" ? "failed" : "stopped";
+  await rt.taskEntry(slug, task, event, `${task.ref}:route:${event}`, {
+    text,
+    link: { threadId: r.threadId, title: r.title },
+    ...(ranMs !== undefined ? { ranMs } : {}),
+  });
+  if (state === "done") await rt.notify(slug, task, text, "result");
+  rt.signal(slug, "task");
+  if (task.wake && state !== "stopped") await rt.sendWake(slug, task);
+  await releaseHeld(rt, slug, r.threadId);
+}
+
+/** Reads the routed turn from the thread's events and moves the task on (18.6). */
+export async function trackRoute(rt: Runtime, slug: string, task: Task): Promise<void> {
+  const r = task.route;
+  if (!r || r.held || !isRoutedOpen(task)) return;
+  let rows: Awaited<ReturnType<Runtime["listEvents"]>>;
+  try {
+    rows = await rt.listEvents(r.threadId, r.intentSeq ?? 0, [...TURN_EVENT_TYPES], 20_000);
+  } catch (err) {
+    rt.bb.log.warn(`routed events failed: ${errMessage(err)}`);
+    return;
+  }
+  const b = bindRoute(rows, r);
+  if (b.state === "none") return;
+  if (b.state === "rejected") {
+    r.requestSeq = b.requestSeq;
+    await finish(
+      rt,
+      slug,
+      task,
+      "failed",
+      `The thread did not take the message: ${scrub(b.reason).slice(0, 300)}`,
+    );
+    return;
+  }
+  r.requestSeq = b.requestSeq;
+  r.requestId = b.requestId;
+  if (b.state === "requested") {
+    await rt.store.saveTasks(slug);
+    return;
+  }
+  if (r.turnId !== b.turnId) {
+    r.turnId = b.turnId;
+    task.state = "running";
+    task.startedAt = nowIso();
+    task.revision += 1;
+    await rt.store.saveTasks(slug);
+    await rt.taskEntry(slug, task, "started", `${task.ref}:route:started`, {
+      link: { threadId: r.threadId, title: r.title },
+    });
+    rt.signal(slug, "task");
+  }
+  const outcome = reduceTurns(rows).find((o) => o.turnId === r.turnId);
+  if (!outcome) {
+    if (task.state === "needs_you") await checkStillWaiting(rt, slug, task);
+    return;
+  }
+  if (outcome.status === "completed" || outcome.status === "empty") {
+    let text = "The thread finished without an answer.";
+    if (outcome.status === "completed") {
+      const ex = await rt.extract(slug, outcome.text, `${task.ref}:route:result`, null);
+      text = routedResultText(scrub(ex.text, rt.titleOf(slug), rt.noteIdOf(slug))) || text;
+    }
+    await finish(rt, slug, task, "done", text, outcome.ranMs);
+  } else if (outcome.status === "interrupted") {
+    await finish(rt, slug, task, "stopped", "Stopped in the thread.");
+  } else {
+    const error = outcome.error ? `: ${scrub(outcome.error).slice(0, 300)}` : ".";
+    await finish(rt, slug, task, "failed", `The thread's turn failed${error}`);
+  }
+}
+
+/** An approval of the routed turn: the user answers it in the thread (18.6). */
+export async function routeInteraction(
+  rt: Runtime,
+  slug: string,
+  task: Task,
+  interaction: Interaction,
+): Promise<void> {
+  const r = task.route;
+  if (!r?.turnId || task.state !== "running") return;
+  const turnId = (interaction as unknown as { turnId?: string | null }).turnId ?? null;
+  if (turnId !== r.turnId) return;
+  const type: NeedsYou["type"] =
+    interaction.payload.kind === "approval" ? "approval" : "native-question";
+  const text = describeInteraction(interaction);
+  task.state = "needs_you";
+  task.needsYou = { type, text, interactionId: interaction.id };
+  await rt.store.saveTasks(slug);
+  await rt.taskEntry(slug, task, "needs_you", `${interaction.id}:route:needs_you`, {
+    needsType: type,
+    link: { threadId: r.threadId, title: r.title },
+  });
+  await rt.notify(slug, task, text, "needs_you");
+  rt.signal(slug, "task");
+}
+
+async function checkStillWaiting(rt: Runtime, slug: string, task: Task): Promise<void> {
+  const r = task.route as NonNullable<Task["route"]>;
+  const id = task.needsYou?.interactionId;
+  if (!id) return;
+  const pending = await rt.sdk.threads.interactions
+    .list({ threadId: r.threadId })
+    .catch(() => null);
+  if (!pending || pending.some((i) => i.id === id && i.status === "pending")) return;
+  task.state = "running";
+  task.needsYou = null;
+  task.revision += 1;
+  await rt.store.saveTasks(slug);
+  await rt.taskEntry(slug, task, "started", `${task.ref}:route:started:${task.revision}`, {
+    link: { threadId: r.threadId, title: r.title },
+  });
+  rt.signal(slug, "task");
+}
+
+/** The thread was archived or deleted before it answered (18.6). */
+export async function routeGone(rt: Runtime, slug: string, task: Task): Promise<void> {
+  const r = task.route as NonNullable<Task["route"]>;
+  task.state = "closed";
+  task.closedAt = nowIso();
+  task.finishedAt = task.finishedAt ?? task.closedAt;
+  task.needsYou = null;
+  await rt.store.saveTasks(slug);
+  await rt.taskEntry(slug, task, "closed", `${task.ref}:route:closed`, {
+    link: { threadId: r.threadId, title: r.title },
+  });
+  await rt.append(slug, {
+    kind: "notice",
+    level: "info",
+    text: `«${r.title}» was archived before it answered.`,
+    eventKey: `${task.ref}:route:gone`,
+  });
+  forgetRoute(rt.store.require(slug).routes, r.threadId);
+  await rt.store.saveRoutes(slug);
+}
+
+/** the user cancelled the plugin's queue row in BB (18.5). */
+export async function routeCancelled(rt: Runtime, slug: string, task: Task): Promise<void> {
+  await finish(rt, slug, task, "stopped", "Cancelled in the thread.");
+}
+
+/** "Take back": deletes the plugin's own queue row, or drops a held message. */
+export async function takeBack(rt: Runtime, slug: string, ref: string): Promise<void> {
+  const task = rt.store.require(slug).tasks.tasks.find((t) => t.ref === ref);
+  const r = task?.route;
+  if (!task || !r || task.state !== "queued")
+    throw new Error("Only a waiting message can be taken back.");
+  if (!r.held) {
+    if (!r.queuedMessageId || r.requestSeq !== null)
+      throw new Error("The thread already has it; open the thread to see it.");
+    await rt.sdk.threads.queuedMessages.delete({
+      threadId: r.threadId,
+      queuedMessageId: r.queuedMessageId,
+    });
+  }
+  await finish(rt, slug, task, "stopped", "Taken back.");
+}
+
+/** Counts the user's messages after a question and drops it after two (18.4). */
+export function agePendingRoute(rt: Runtime, slug: string, entry: UserEntry): boolean {
+  const a = rt.store.require(slug).agent;
+  const p = a.pendingRoute;
+  if (!p || entry.sender.kind !== "user" || chatNum(entry.id) <= chatNum(p.askedEntryId))
+    return false;
+  p.seen += 1;
+  if (p.seen > 2) a.pendingRoute = null;
+  return true;
+}

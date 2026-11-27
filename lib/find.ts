@@ -3,6 +3,7 @@
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { isRoutedOpen, occurs, whyNotSendable } from "./route.ts";
 import type { Runtime } from "./runtime.ts";
 import { errMessage } from "./runtime.ts";
 import { type SessionRow, scanClaude, scanCodex } from "./sessions.ts";
@@ -16,7 +17,20 @@ export interface FindRow {
   where: string;
   updatedAt: string;
   note: string;
+  // v3 18.3, threads only
+  titleMatch?: boolean;
+  snippets?: string[];
+  routedBefore?: number;
+  lastRouted?: string | null;
+  routeKeys?: string[];
+  sendable?: boolean;
+  whyNot?: string | null;
 }
+
+const cut160 = (t: string) => {
+  const chars = [...t.replace(/\s+/g, " ").trim()];
+  return chars.length > 160 ? `${chars.slice(0, 159).join("")}…` : chars.join("");
+};
 
 /** Last session rows by handle, so a start can attach transcript paths. */
 export const sessionCache = new Map<string, SessionRow>();
@@ -41,37 +55,86 @@ export async function find(
 
   if (kinds.includes("thread")) {
     try {
+      const routes = record.routes.routes;
+      const plugin = new Set(rt.roles.allThreadIds());
+      type ThreadLike = Parameters<typeof whyNotSendable>[0] & {
+        projectId: string;
+        titleFallback?: string | null;
+        environmentPath?: string | null;
+        updatedAt: number;
+      };
+      const threadRows: Array<FindRow & { routeHit: boolean; ms: number }> = [];
+      const add = (t: ThreadLike, snippets: string[]) => {
+        if (own.has(t.id)) return;
+        const title = t.title ?? t.titleFallback ?? "(untitled)";
+        const route = routes.find((r) => r.threadId === t.id);
+        const why = whyNotSendable(t, plugin);
+        const inFlight = record.tasks.tasks.some(
+          (x) => x.route?.threadId === t.id && isRoutedOpen(x),
+        );
+        threadRows.push({
+          handle: `src:thread:${t.id}`,
+          kind: "thread",
+          title,
+          where: [rt.projectName(t.projectId), t.environmentPath].filter(Boolean).join(" · "),
+          updatedAt: iso(t.updatedAt),
+          note: inFlight
+            ? "a message of yours is in flight"
+            : t.archivedAt
+              ? "archived"
+              : (t.status ?? ""),
+          titleMatch: query ? occurs(title, query) : false,
+          snippets,
+          routedBefore: route?.count ?? 0,
+          lastRouted: route?.lastAt ?? null,
+          routeKeys: route?.keys ?? [],
+          sendable: why === null,
+          whyNot: why,
+          routeHit: !!route && !!query && route.keys.some((k) => occurs(query, k)),
+          ms: t.updatedAt,
+        });
+      };
       if (query) {
         const res = await rt.sdk.threads.search({ query, limitPerGroup: String(limit) });
         for (const r of [...res.active.results, ...res.archived.results]) {
-          const t = r.thread;
-          if (own.has(t.id)) continue;
-          rows.push({
-            handle: `src:thread:${t.id}`,
-            kind: "thread",
-            title: t.title ?? t.titleFallback ?? "(untitled)",
-            where: [rt.projectName(t.projectId), t.environmentPath].filter(Boolean).join(" · "),
-            updatedAt: iso(t.updatedAt),
-            note: t.archivedAt ? "archived" : t.status,
-          });
+          const snippets = r.matches
+            .filter((m) => m.sourceKind === "user_message" || m.sourceKind === "assistant_message")
+            .slice(0, 2)
+            .map((m) => cut160(m.text ?? ""));
+          add(r.thread as unknown as ThreadLike, snippets);
         }
+        // Routed threads whose key is in the query, even if search missed them.
+        const missing = routes
+          .filter((r) => r.keys.some((k) => occurs(query, k)))
+          .map((r) => r.threadId)
+          .filter((id) => !threadRows.some((x) => x.handle === `src:thread:${id}`));
+        if (missing.length)
+          for (const t of await rt.sdk.threads.list({ threadIds: missing, limit: missing.length }))
+            add(t as unknown as ThreadLike, []);
       } else {
+        const routedIds = routes.map((r) => r.threadId).slice(0, 50);
+        if (routedIds.length)
+          for (const t of await rt.sdk.threads.list({
+            threadIds: routedIds,
+            limit: routedIds.length,
+          }))
+            add(t as unknown as ThreadLike, []);
         const projectIds = boundProjects.length ? boundProjects : [undefined];
         for (const projectId of projectIds) {
           const list = await rt.sdk.threads.list({ ...(projectId ? { projectId } : {}), limit });
-          for (const t of list) {
-            if (own.has(t.id)) continue;
-            rows.push({
-              handle: `src:thread:${t.id}`,
-              kind: "thread",
-              title: t.title ?? t.titleFallback ?? "(untitled)",
-              where: [rt.projectName(t.projectId), t.environmentPath].filter(Boolean).join(" · "),
-              updatedAt: iso(t.updatedAt),
-              note: t.status,
-            });
-          }
+          for (const t of list)
+            if (!threadRows.some((x) => x.handle === `src:thread:${t.id}`))
+              add(t as unknown as ThreadLike, []);
         }
       }
+      threadRows.sort(
+        (a, b) =>
+          Number(b.routeHit) - Number(a.routeHit) ||
+          Number(b.titleMatch) - Number(a.titleMatch) ||
+          Number(b.routedBefore ? 1 : 0) - Number(a.routedBefore ? 1 : 0) ||
+          b.ms - a.ms,
+      );
+      for (const { routeHit: _h, ms: _m, ...row } of threadRows) rows.push(row);
     } catch (err) {
       rows.push({
         handle: "",

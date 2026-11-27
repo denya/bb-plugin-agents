@@ -169,6 +169,23 @@ export const rpcContract = defineRpcContract({
     input: z.object({ slug, task: z.string() }).strict(),
     output: z.object({ state: z.string() }),
   },
+  "tasks.takeBack": { input: z.object({ slug, task: z.string() }).strict(), output: ok },
+  "routes.list": {
+    input: z.object({ slug }).strict(),
+    output: z.object({
+      routes: z.array(
+        z.object({
+          key: z.string(),
+          title: z.string(),
+          keys: z.array(z.string()),
+          count: z.number(),
+          lastAt: z.string(),
+        }),
+      ),
+    }),
+    tags: ({ slug }) => [`routes:${slug}`],
+  },
+  "routes.remove": { input: z.object({ slug, key: z.string() }).strict(), output: ok },
   "files.read": {
     input: z.object({ slug, file }).strict(),
     output: z.object({ content: z.string(), sha256: z.string() }),
