@@ -104,3 +104,24 @@ doctor` — all take `--json`.
    context reset (instructions apply at session build).
 9. Seed rule 3 gained one sentence: messages that arrive together are all
    answered.
+
+## Front-desk context (measured 2026-11-27, Claude Code, Sonnet 5.5)
+
+A fresh front desk starts at about 58k tokens; eight short turns later it was
+at 85k. Breakdown from `bb thread context`:
+
+| Category | Tokens | Source |
+|---|---|---|
+| System prompt | 6.8k | Claude Code + BB instructions + `~/.bb/AGENTS.md` + this plugin's seed (~1k) |
+| System tools | 15.3k | Claude Code built-in tools |
+| Skills | 9.9k | the user's user and Claude-plugin skills (this plugin's three: <0.2k) |
+| Memory files | 2.5k | `~/.claude/CLAUDE.md` |
+| Custom agents | 1.0k | the user's user and plugin agents |
+| Plugin tools | 0.9k | `agents_*` |
+| Messages | ~22k at start, ~+3k per turn | Claude Code attachments: skill listing, sandbox text, the user's hooks (superpowers, Agent Swarm, 1Password), agent listing, deferred-tool deltas from claude.ai connectors; this plugin's history/state blocks are under 1k |
+
+The plugin's own share is about 2–3k tokens. The rest is the user's global
+Claude Code configuration, which BB's Claude Code provider loads for every
+thread (`settingSources: ["user","project","local"]` is hard-coded; its
+options are global plugin settings), so a single thread cannot opt out
+through BB's extension points.
