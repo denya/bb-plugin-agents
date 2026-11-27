@@ -13,6 +13,7 @@ import {
   type ClipboardEvent,
   type DragEvent,
   type KeyboardEvent,
+  useCallback,
   useEffect,
   useRef,
   useState,
@@ -38,14 +39,17 @@ interface Attachment {
 
 /** True on a phone or tablet without a mouse; follows the device. */
 function useTouch(): boolean {
-  const query = typeof window === "undefined" ? null : window.matchMedia?.(TOUCH_QUERY);
-  const [touch, setTouch] = useState(() => query?.matches ?? false);
+  const [touch, setTouch] = useState(
+    () => typeof window !== "undefined" && !!window.matchMedia?.(TOUCH_QUERY).matches,
+  );
   useEffect(() => {
+    const query = window.matchMedia?.(TOUCH_QUERY);
     if (!query) return;
     const on = () => setTouch(query.matches);
+    on();
     query.addEventListener("change", on);
     return () => query.removeEventListener("change", on);
-  }, [query]);
+  }, []);
   return touch;
 }
 
@@ -148,14 +152,26 @@ export function Composer({
   useEffect(() => saveDraft(slug, { text, reply }), [slug, text, reply]);
 
   // Grow with the text up to 40 % of the window, then scroll (spec 5.2).
-  useEffect(() => {
+  // Fit again when the window changes: an on-screen keyboard over a long
+  // draft shrinks the cap, and the text must scroll instead of being cut.
+  const fit = useCallback(() => {
     const el = textRef.current;
     if (!el) return;
     el.style.height = "auto";
     const max = Number.parseFloat(getComputedStyle(el).maxHeight) || Number.POSITIVE_INFINITY;
     el.style.height = `${composerHeight(el.scrollHeight, max)}px`;
     el.style.overflowY = el.scrollHeight > max ? "auto" : "hidden";
-  }, [text]);
+  }, []);
+  useEffect(() => fit(), [text, fit]);
+  useEffect(() => {
+    const vv = window.visualViewport;
+    window.addEventListener("resize", fit);
+    vv?.addEventListener("resize", fit);
+    return () => {
+      window.removeEventListener("resize", fit);
+      vv?.removeEventListener("resize", fit);
+    };
+  }, [fit]);
 
   const upload = async (list: FileList | File[] | null) => {
     if (!list || !personalProjectId) return;
