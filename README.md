@@ -31,18 +31,22 @@ message. The first message starts the agent's hidden front-desk thread.
 ## Where things live
 
 ```
+~/.bb/agents/sections.json
 ~/.bb/agents/<slug>/
-  agent.json  tasks.json  chat.jsonl  IDENTITY.md  MEMORY.md  STATE.md  log/YYYY-MM.md
+  agent.json  tasks.json  chat.jsonl  IDENTITY.md  STATE.md  log/YYYY-MM.md
+  notes.json  routes.json  artifacts.json  starred.json  vis/  kept/  avatar.*
+  MEMORY.md   (v2 file; read once by the schema-2 migration, never written)
 ```
 
-Plain files, one writer (the plugin), no database. `IDENTITY.md` may be edited
-by hand; it reaches the agent after its next context reset.
+Plain files, one writer (the plugin), no database. Edit the instructions on the
+Agents page (Agent tab → Settings); a save reaches the agent before its next
+message (one context reset at dispatch, however many saves).
 
 ## Settings (`bb plugin config agents set <key> <value>`)
 
 | Key | Default |
 |---|---|
-| `frontDeskProvider` / `frontDeskModel` / `frontDeskReasoning` | `claude-code` / `claude-sonnet-5-5` / `low` |
+| `frontDeskProvider` / `frontDeskModel` / `frontDeskReasoning` | `claude-code` / `claude-opus-5-5` / `medium` |
 | `frontDeskPermissionMode` | `accept-edits` (gate G10 passed) |
 | `defaultWorkerProvider` / `defaultWorkerModel` | `claude-code` / `claude-fable-5-2` |
 | `workerPermissionMode` | `auto` |
@@ -51,6 +55,13 @@ by hand; it reaches the agent after its next context reset.
 | `chatTailEntries` | `12` |
 | `notifyResults` / `notifyNeedsYou` | `true` / `true` |
 | `showDiagnostics` | `false` |
+| `hindsightUrl` | `""` — shared memory off. Only `https` on `*.ts.net` or `100.64.0.0/10`. |
+| `hindsightBank` / `hindsightWriter` | `shared-bank` / `bb-agents` |
+| `hindsightHeaders` | secret, JSON object of request headers (set it before the address) |
+
+Turning shared memory on copies every note of every agent whose switch is on
+(all non-sandbox agents by default) to the bank at once. For a first test set
+`hindsightBank` to a scratch bank and the headers first, then the address.
 
 Model routing comes from `~/.bb/AGENTS.md` (the front desk reads it); the
 plugin validates each provider/model pair against BB's catalog.
@@ -58,8 +69,10 @@ plugin validates each provider/model pair against BB's catalog.
 ## CLI
 
 `bb agents list | create <name> --role … [--project <id>]… [--path <dir>]… |
-show <slug> | say <slug> <text> | tasks <slug> | reset <slug> | archive <slug> |
-doctor` — all take `--json`.
+show <slug> | say <slug> <text> [--model <id> --provider <id> --reasoning <l>] |
+tasks <slug> | reset <slug> | archive <slug> | doctor | sections … | set <slug> … |
+avatar <slug> --file <img>|--clear | notes <slug> [add|rm] | files <slug> |
+starred <slug> | routes <slug> [rm n] | memory [--flush]` — all take `--json`.
 
 ## Layout
 
@@ -104,6 +117,30 @@ doctor` — all take `--json`.
    context reset (instructions apply at session build).
 9. Seed rule 3 gained one sentence: messages that arrive together are all
    answered.
+
+## Implementation notes for spec v3
+
+- **Foreign input guard (18.5).** A front-desk turn is the user's only when every
+  request in it carries the plugin's origin (BB's own "Please continue." with no
+  sender also counts); a `bb thread tell` or another plugin's request makes it
+  unsolicited. The guard reads the front desk's events rather than clearing
+  `turnEntryId`. Unsolicited replies are not published; a mixed turn becomes a
+  Retry notice; changing tools are refused.
+- **Routed messages (18.5).** `agents_thread_send` has no `message` or
+  `attachments`: the plugin sends the user's own words verbatim with the files of
+  his message, under one header line it writes from fields. A wake cannot route.
+  (Coordinator ruling after a dispatcher added an instruction the user never gave.)
+- **Routing switch.** While `<agentsRoot>/route-test-allow.json` exists, only the
+  thread ids listed in it can receive routed messages; every other thread shows
+  `sendable: false` in `agents_find` and the send is refused. Not in the spec;
+  remove the file to turn routing on.
+- **Sandbox agents** (`sandbox*`) never push and never copy notes to shared memory.
+- **Scratch files** live under `~/.bb`, which the copy guard never copies from:
+  pinning them keeps the row, without a copy; they go missing when the agent is
+  archived.
+- **Not built:** avatar generation; "New messages ↓" in a window.
+- The chat keeps single line breaks of agent text as hard breaks (outside code
+  fences and tables).
 
 ## Front-desk context (measured 2026-11-27, Claude Code, Sonnet 5.5)
 
