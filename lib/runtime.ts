@@ -964,9 +964,17 @@ export class Runtime {
     const host = this.primaryHostId as string;
     switch (where.mode) {
       case "scratch":
+        // A child spawned with { workspace: "personal" } inherits its parent's
+        // personal folder; the provider form gives each worker its own folder
+        // (implementation note in DECISIONS.md).
         return {
           projectId: personal,
-          environment: { type: "host", hostId: host, workspace: { type: "personal" } },
+          environment: {
+            type: "provider",
+            environmentProviderId: "personal-workspace",
+            inputs: null,
+            machine: { type: "existing", hostId: host },
+          },
         };
       case "read": {
         const path = expandPath(where.path);
