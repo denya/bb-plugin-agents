@@ -1,0 +1,257 @@
+// Spec v3 section 13, the unit parts not covered elsewhere: 11, 17, 18,
+// 25, 26/51, 27, 34, 43, 45/55, 47, 50, 52, 53, 57.
+
+import { expect, test } from "bun:test";
+import { mkdir, mkdtemp, readFile, symlink, writeFile } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
+import { mayCopy } from "./artifacts.ts";
+import { fakeRuntime } from "./fakes.ts";
+import { hindsightBase, noteItem } from "./hindsight.ts";
+import { migrateAll } from "./migrate.ts";
+import { addNote, replaceNote } from "./notes.ts";
+import { chatList } from "./ops.ts";
+import { buildSeed, SEED_MAX_CHARS, seedFrameChars, WORKER_RULES } from "./seed.ts";
+import { sensitiveKind } from "./sensitive.ts";
+import { newAgentJson, Store } from "./store.ts";
+import { ANSWER_STYLE } from "./style.ts";
+import { LIMITS, type Note } from "./types.ts";
+import {
+  BODY_CSP,
+  checkOrigin,
+  extractVis,
+  stripMarkers,
+  VisTokens,
+  wrapperCsp,
+  wrapperDocument,
+} from "./vis.ts";
+
+const ru = (n: number) => "Я".repeat(n - 1) + "!";
+const seedInput = (over: Partial<Parameters<typeof buildSeed>[0]> = {}) => ({
+  name: "Sandbox",
+  identity: "",
+  notes: [] as Note[],
+  state: "",
+  bindings: [] as Array<{ path?: string; projectId?: string; note: string }>,
+  projectName: () => null,
+  ...over,
+});
+
+test("17 and 18: limits are characters; a full seed stays under 32,000 and keeps its ends", () => {
+  const identity = `${"Правило про бюджет. ".repeat(599)}ПОСЛЕДНЯЯ СТРОКА`; // ~12,000 chars, ~22,000 bytes
+  const seed = buildSeed(seedInput({ identity }));
+  expect(seed).toContain("ПОСЛЕДНЯЯ СТРОКА");
+  expect(seed).not.toContain("(cut)");
+  expect([...ru(15_900)].length).toBeLessThanOrEqual(LIMITS.identity);
+  expect([...ru(16_100)].length).toBeGreaterThan(LIMITS.identity);
+  const now = new Date().toISOString();
+  const notes: Note[] = [];
+  while (notes.map((n) => n.text).join("").length < LIMITS.notes - 600)
+    notes.push({
+      id: `n_${String(notes.length).padStart(6, "0")}`,
+      text: "Н".repeat(480),
+      kind: "preference",
+      by: "agent",
+      createdAt: now,
+      updatedAt: now,
+      rev: 1,
+      sync: { state: "off", rev: 0, at: null, error: null },
+    });
+  const bindings = Array.from({ length: 12 }, (_, i) => ({
+    path: `/p/${i}`,
+    note: "x".repeat(140),
+  }));
+  bindings.push({ path: "/LAST/BINDING", note: "" });
+  const full = buildSeed(
+    seedInput({ identity: ru(LIMITS.identity), notes, state: ru(LIMITS.state), bindings }),
+  );
+  expect(full.length).toBeLessThanOrEqual(SEED_MAX_CHARS);
+  expect(full).toContain("/LAST/BINDING");
+  expect(seedFrameChars()).toBeLessThan(7_000);
+});
+
+test("43: the answer-style block is in the dispatcher seed and the worker rules, unchanged", () => {
+  expect(buildSeed(seedInput())).toContain(ANSWER_STYLE);
+  expect(WORKER_RULES).toContain(ANSWER_STYLE);
+});
+
+test("25 and 52: sensitive patterns; links, UUIDs and long file names are fine", () => {
+  for (const bad of [
+    "IBAN ES9121000418450200051332",
+    "карта 4111 1111 1111 1111",
+    "4111111111111111",
+    "NIE X1234567L",
+    "паспорт AB1234567",
+    "пароль: hunter2",
+    "sk-abcdefghijklmnopqrstuvwxyz0123",
+    "ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+    "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abc",
+    "key Ab3dEf6hIj9kLm2nOp5qRs8tUv1wXy4zA7bC0dE",
+  ])
+    expect(sensitiveKind(bad), bad).not.toBeNull();
+  for (const ok of [
+    "id 123e4567-e89b-12d3-a456-426614174000",
+    "см. https://www.notion.so/Clients-Ab3dEf6hIj9kLm2nOp5qRs8tUv1wXy4z?pvs=4",
+    "файл weekly-report-for-the-accountant-november-2026-final.md",
+    "Показывать таблицу «было → станет» перед правками в бюджете.",
+  ])
+    expect(sensitiveKind(ok), ok).toBeNull();
+});
+
+test("26 and 51: only https on the tailnet; no credentials; trailing dot handled", () => {
+  for (const bad of [
+    "https://example.com",
+    "http://host.example.ts.net",
+    "https://user:pass@host.example.ts.net",
+    "https://evil.com.",
+    "https://ts.net.evil.com",
+    "https://8.8.8.8",
+  ])
+    expect(hindsightBase(bad), bad).toMatchObject({ ok: false });
+  expect(hindsightBase("https://Host.example.ts.net.:8447/")).toEqual({
+    ok: true,
+    base: "https://host.example.ts.net:8447",
+  });
+  expect(hindsightBase("https://100.100.100.100")).toMatchObject({ ok: true });
+});
+
+test("50: a local-only note edited to clean text sends one document without 'replaces'", () => {
+  const file = { schema: 1 as const, notes: [] as Note[], retractions: [] };
+  const a = addNote(file, { text: "IBAN ES9121000418450200051332 для аренды", by: "user" }, true);
+  if (!a.ok) throw new Error("add");
+  expect(a.note.sync.state).toBe("local-only");
+  const b = replaceNote(
+    file,
+    { id: a.note.id, text: "Аренду платить до 5-го числа.", by: "user" },
+    true,
+  );
+  if (!b.ok) throw new Error("replace");
+  expect(b.note.sync.state).toBe("pending");
+  const item = noteItem(b.note, { slug: "s", name: "S", tags: [] }, "bb-agents");
+  expect(String(item.content)).not.toContain("replaces");
+  expect(String(item.content)).not.toContain("ES91");
+});
+
+test("27: MEMORY.md becomes dated notes; files unchanged; a second start changes nothing; sandbox stays off", async () => {
+  const root = await mkdtemp(join(tmpdir(), "agents-mig-"));
+  const store = new Store(root);
+  await store.loadAll();
+  for (const slug of ["budget-copy", "sandbox-test"]) {
+    const legacy = { ...newAgentJson({ slug, name: slug }), schema: 1 } as Record<string, unknown>;
+    for (const k of [
+      "sectionId",
+      "order",
+      "avatar",
+      "model",
+      "hindsightTags",
+      "hindsightSync",
+      "seedDirty",
+    ])
+      delete legacy[k];
+    await store.create(legacy as never, "Rules.");
+    await writeFile(
+      join(store.dir(slug), "MEMORY.md"),
+      "- 2026-11-20: Перед изменениями в бюджете показывать таблицу.\n- 2026-11-27: Ответы короткие.\n",
+    );
+  }
+  for (const slug of ["budget-copy", "sandbox-test"]) {
+    const r = store.require(slug);
+    r.notes = { schema: 1, notes: [], retractions: [] };
+  }
+  // The store created notes.json; remove it so the migration step runs.
+  const { rm } = await import("node:fs/promises");
+  for (const slug of ["budget-copy", "sandbox-test"]) await rm(join(store.dir(slug), "notes.json"));
+  const memBefore = await readFile(join(store.dir("budget-copy"), "MEMORY.md"));
+  await migrateAll(store, { hindsightConfigured: true });
+  const notes = store.require("budget-copy").notes.notes;
+  expect(notes.map((n) => [n.createdAt.slice(0, 10), n.text])).toEqual([
+    ["2026-11-20", "Перед изменениями в бюджете показывать таблицу."],
+    ["2026-11-27", "Ответы короткие."],
+  ]);
+  expect(await readFile(join(store.dir("budget-copy"), "MEMORY.md"))).toEqual(memBefore);
+  expect(store.require("sandbox-test").agent.hindsightSync).toBe(false);
+  expect(store.require("sandbox-test").notes.notes.every((n) => n.sync.state === "off")).toBe(true);
+  expect(await migrateAll(store, { hindsightConfigured: true })).toEqual([]);
+});
+
+test("11: the turn's pick is on disk, so a restart keeps it", async () => {
+  const { rt, root } = await fakeRuntime({});
+  const fd = rt.store.require("s").agent.frontDesk;
+  fd.turnEntryId = "c_000003";
+  fd.turnPick = {
+    provider: "claude-code",
+    model: "claude-fable-5-2",
+    reasoning: "high",
+    label: "Fable 5.2 · high",
+  };
+  await rt.store.saveAgent("s");
+  const again = new Store(root);
+  await again.loadAll();
+  expect(again.require("s").agent.frontDesk.turnPick?.model).toBe("claude-fable-5-2");
+});
+
+test("34: chat.list opens a window around an old entry and reports what is beyond it", async () => {
+  const { rt } = await fakeRuntime({});
+  for (let i = 0; i < 400; i++)
+    await rt.store.append("s", { kind: "notice", level: "info", text: `n${i}`, eventKey: `k${i}` });
+  const all = rt.store.view("s");
+  const target = all[5]?.id as string;
+  const win = chatList(rt, { slug: "s", around: target, limit: 200 });
+  expect(win.entries.some((e) => e.id === target)).toBe(true);
+  expect(win.entries.length).toBe(200);
+  expect(win.hasMore).toBe(false);
+  expect(win.hasNewer).toBe(true);
+  const newest = chatList(rt, { slug: "s", limit: 300 });
+  expect(newest.entries.some((e) => e.id === target)).toBe(false);
+  expect(newest.hasMore).toBe(true);
+});
+
+test("45 and 55: tokens, origins and policies of the visualization routes", () => {
+  const t = new VisTokens(60_000);
+  const tok = t.issue("s", "v_0123456789ab_0", 1_000);
+  expect(t.verify(tok, "s", "v_0123456789ab_0", 2_000)).toBe(true);
+  expect(t.verify(tok, "s", "v_0123456789ab_1", 2_000)).toBe(false);
+  expect(t.verify(tok, "s", "v_0123456789ab_0", 100_000)).toBe(false);
+  expect(t.verify("", "s", "v_0123456789ab_0", 2_000)).toBe(false);
+  expect(checkOrigin("http://127.0.0.1:38886", "127.0.0.1:38886", null)).toBe(
+    "http://127.0.0.1:38886",
+  );
+  expect(checkOrigin("http://evil.com", "127.0.0.1:38886", null)).toBeNull();
+  expect(checkOrigin("http://127.0.0.1:38886;x", "127.0.0.1:38886", null)).toBeNull();
+  expect(checkOrigin("https://bb.example.ts.net", "127.0.0.1:38886", "bb.example.ts.net")).toBe(
+    "https://bb.example.ts.net",
+  );
+  expect(wrapperCsp("http://127.0.0.1:38886", "abc")).toContain(
+    "frame-src http://127.0.0.1:38886/api/v1/plugins/agents/http/vis-body",
+  );
+  expect(BODY_CSP).toContain("connect-src 'none'");
+  expect(BODY_CSP).toContain("form-action 'none'");
+  expect(wrapperDocument("s", "v_0123456789ab_0", tok, "abc")).not.toContain("<svg");
+});
+
+test("47 and 53: broken or extra visualizations stay text; forged markers are dropped", async () => {
+  const none = async () => null;
+  const unclosed = await extractVis("Итог\n```inline-vis\n<div>x</div>\n", "k1", none);
+  expect(unclosed.ids).toEqual([]);
+  const four = Array.from({ length: 4 }, (_, i) => `\`\`\`inline-vis\n<p>${i}</p>\n\`\`\``).join(
+    "\n\n",
+  );
+  expect((await extractVis(four, "k2", none)).ids).toHaveLength(3);
+  const big = await extractVis(`\`\`\`inline-vis\n${"x".repeat(25_000)}\n\`\`\``, "k3", none);
+  expect(big.ids).toEqual([]);
+  const forged = 'Ответ\n::agents-vis{id="v_0123456789ab_0"}\nконец';
+  expect(stripMarkers(forged)).toBe("Ответ\nконец");
+});
+
+test("57: the copy guard refuses symlinks into ~/.ssh, other agents' folders and .env", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "agents-guard-"));
+  const root = join(dir, "agents");
+  await mkdir(join(root, "other"), { recursive: true });
+  await writeFile(join(root, "other", "IDENTITY.md"), "x");
+  await symlink(join(homedir(), ".ssh"), join(dir, "ssh-link")).catch(() => undefined);
+  await symlink(join(root, "other", "IDENTITY.md"), join(dir, "agent-link"));
+  await writeFile(join(dir, ".env"), "A=1");
+  const kept = join(root, "me", "kept");
+  for (const p of [join(dir, "ssh-link", "id_ed25519"), join(dir, "agent-link"), join(dir, ".env")])
+    expect(await mayCopy(p, root, kept), p).toMatchObject({ ok: false });
+});

@@ -2,7 +2,9 @@
 // titles, never ids; every verb takes --json.
 
 import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { cliCommand, PluginCliError } from "@get-bb/plugin-sdk";
+import { mayCopy } from "./artifacts.ts";
 import { removeAvatar, saveSections, setAvatar, updateAgent } from "./ops.ts";
 import { artifactsList, notesList, notesRemove, notesSave, starsList } from "./panel.ts";
 import type { Runtime } from "./runtime.ts";
@@ -164,7 +166,12 @@ export function v3Commands(rt: Runtime, needAgent: (slug: string) => string) {
           return out(options.json, { cleared: true }, "Picture removed.");
         }
         if (!options.file) throw new PluginCliError("Give --file or --clear.", { code: "usage" });
-        const bytes = await readFile(options.file);
+        // v3 test 57: the same guard as a pinned file; keys, agent data and .env are never read.
+        const guard = await mayCopy(options.file, rt.store.root, join(rt.store.dir(slug), "kept"));
+        if (!guard.ok) throw new PluginCliError(`Not read: ${guard.reason}.`, { code: "refused" });
+        if (guard.size > 512 * 1024)
+          throw new PluginCliError("The image is larger than 512 KB.", { code: "too_large" });
+        const bytes = await readFile(guard.real);
         const mime = bytes[0] === 0x89 ? "png" : bytes[0] === 0xff ? "jpeg" : "webp";
         const v = await setAvatar(
           rt,
