@@ -106,6 +106,8 @@ export class Store {
   readonly root: string;
   private readonly records = new Map<string, AgentRecord>();
   private readonly queues = new Map<string, Promise<unknown>>();
+  /** Corrupt chat lines skipped while loading (reported by doctor). */
+  skippedLines = 0;
 
   constructor(root: string) {
     this.root = expandHome(root);
@@ -180,28 +182,28 @@ export class Store {
     } catch {
       return [];
     }
-    const lines = raw.split("\n");
     const out: ChatEntry[] = [];
-    let goodBytes = 0;
-    let offset = 0;
+    const lines = raw.split("\n");
+    // The last segment has no newline after it: a torn write if non-empty.
+    const torn = lines.pop() ?? "";
     for (const line of lines) {
-      const bytes = Buffer.byteLength(line, "utf8") + 1;
-      if (line.trim() === "") {
-        offset += bytes;
-        continue;
-      }
+      if (line.trim() === "") continue;
       try {
         out.push(JSON.parse(line) as ChatEntry);
-        offset += bytes;
-        goodBytes = offset;
       } catch {
-        // A torn last line (crash mid-append) is dropped; anything after it too.
-        break;
+        // A complete but corrupt line is skipped; the lines after it stay.
+        this.skippedLines += 1;
       }
     }
-    const total = Buffer.byteLength(raw, "utf8");
-    if (goodBytes < total && raw.slice(-1) !== "\n") {
-      await truncate(path, Math.min(goodBytes, total));
+    if (torn.trim() !== "") {
+      try {
+        out.push(JSON.parse(torn) as ChatEntry);
+        // Valid but unterminated: terminate it so the next append starts clean.
+        await appendFile(path, "\n", "utf8");
+      } catch {
+        // A torn append (crash mid-write): cut it off so the next line is clean.
+        await truncate(path, Buffer.byteLength(raw, "utf8") - Buffer.byteLength(torn, "utf8"));
+      }
     }
     return out;
   }

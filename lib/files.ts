@@ -1,6 +1,7 @@
 // FILES: lines → file link targets (spec 9, "File links").
 
 import { basename, isAbsolute, normalize, relative } from "node:path";
+import { scrub } from "./scrub.ts";
 import type { FileLinkRecord } from "./types.ts";
 
 export interface FileContext {
@@ -25,7 +26,7 @@ export function fileLinks(lines: readonly string[], ctx: FileContext): FileLinkR
   for (const rawLine of lines) {
     const line = rawLine.trim();
     if (!looksLikePath(line)) continue;
-    const label = basename(line) || line;
+    const label = scrub(basename(line) || line) || "file";
     if (isAbsolute(line)) {
       const path = normalize(line);
       if (ctx.storageRoot) {

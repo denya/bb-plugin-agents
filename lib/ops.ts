@@ -2,6 +2,7 @@
 
 import { chatNum, sha256, slugify } from "./ids.ts";
 import { errMessage, type Runtime } from "./runtime.ts";
+import { scrub } from "./scrub.ts";
 import { emptyFrontDesk } from "./store.ts";
 import { archiveCheck } from "./tasks.ts";
 import {
@@ -124,6 +125,25 @@ export async function archiveAgent(
         (t.state === "needs_you" && t.needsYou?.interactionId),
     );
     if (live.length) throw new Error("Some work is still running; stop it first.");
+    // Queued work never started; it stops with the agent (no thread exists).
+    for (const t of record.tasks.tasks.filter((x) => x.state === "queued" && !x.threadId)) {
+      t.state = "stopped";
+      t.finishedAt = new Date().toISOString();
+      await rt.append(slug, {
+        kind: "task",
+        task: t.ref,
+        thread: null,
+        event: "stopped",
+        title: t.title,
+        model: t.modelLabel,
+        eventKey: `${t.ref}:${t.revision}:stopped-archive`,
+      });
+    }
+    // Mark archived before the cascade: children archived with the front desk
+    // trigger onThreadGone → drain, which must not start anything.
+    record.agent.archivedAt = new Date().toISOString();
+    await rt.store.saveTasks(slug);
+    await rt.store.saveAgent(slug);
     const kept: Array<{ title: string; path: string; reason: string }> = [];
     const fd = record.agent.frontDesk.threadId;
     if (fd) {
@@ -213,7 +233,7 @@ export function whereLabel(t: Task, projectName: (id: string) => string | null):
     case "scratch":
       return "scratch workspace";
     case "read":
-      return `reads ${t.where.path}`;
+      return `reads ${scrub(t.where.path)}`;
     case "edit":
       return `edits ${projectName(t.where.projectId) ?? "a project"}${t.where.branch ? ` (${t.where.branch})` : ""}`;
     case "reuse":

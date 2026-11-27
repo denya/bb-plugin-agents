@@ -1,80 +1,25 @@
 // Regression test for "two messages back to back get one answer": each
 // message must reach the front desk on its own turn, in order.
 import { expect, test } from "bun:test";
-import { mkdtemp } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import { Roles } from "./roles.ts";
-import { Runtime } from "./runtime.ts";
-import { emptyFrontDesk, Store } from "./store.ts";
-import type { Settings, UserEntry } from "./types.ts";
-
-const settings: Settings = {
-  agentsRoot: "",
-  frontDeskProvider: "claude-code",
-  frontDeskModel: "m",
-  frontDeskReasoning: "low",
-  frontDeskPermissionMode: "accept-edits",
-  defaultWorkerProvider: "claude-code",
-  defaultWorkerModel: "w",
-  workerPermissionMode: "auto",
-  maxWorkers: 2,
-  resetAtTokens: 128000,
-  chatTailEntries: 12,
-  notifyResults: false,
-  notifyNeedsYou: false,
-  showDiagnostics: false,
-};
+import { fakeRuntime } from "./fakes.ts";
+import type { UserEntry } from "./types.ts";
 
 test("messages sent while the front desk works each get their own turn, in order", async () => {
-  const store = new Store(await mkdtemp(join(tmpdir(), "agents-outbox-")));
-  await store.loadAll();
-  const fd = { ...emptyFrontDesk(), threadId: "thr_fd", historySentForGeneration: 0 };
-  await store.create(
-    {
-      schema: 1,
-      slug: "s",
-      name: "S",
-      createdAt: "",
-      archivedAt: null,
-      frontDesk: fd,
-      bindings: [],
-      stateCursor: null,
-      readCursor: null,
-    },
-    "",
-  );
-  const roles = new Roles();
-  roles.set("thr_fd", { slug: "s", role: "front-desk", ref: null });
   let status = "idle";
   const sent: string[] = [];
-  const sdk = {
-    projects: { list: async () => [{ id: "proj_personal", name: "Personal", kind: "personal" }] },
-    system: { config: async () => ({ primaryHostId: "host_1" }) },
-    threads: {
-      get: async () => ({ id: "thr_fd", status, queuedMessageCount: 0 }),
-      send: async (args: { input: Array<{ text: string; visibility?: string }> }) => {
-        sent.push(
-          args.input
-            .filter((i) => !i.visibility)
-            .map((i) => i.text)
-            .join(""),
-        );
-        status = "active";
-        return { ok: true, delivery: "sent", messageSequence: sent.length };
-      },
-      events: { list: async () => [] },
+  const { rt, store } = await fakeRuntime({
+    get: async () => ({ id: "thr_fd", status, queuedMessageCount: 0 }),
+    send: async (args: { input: Array<{ text: string; visibility?: string }> }) => {
+      sent.push(
+        args.input
+          .filter((i) => !i.visibility)
+          .map((i) => i.text)
+          .join(""),
+      );
+      status = "active";
+      return { ok: true, delivery: "sent", messageSequence: sent.length };
     },
-  };
-  const bb = {
-    sdk,
-    pluginId: "agents",
-    log: { info() {}, warn() {}, error() {}, debug() {} },
-    rpc: { experimental_invalidate() {} },
-    realtime: { publish() {} },
-  } as unknown as BbPluginApi;
-  const rt = new Runtime(bb, store, roles, settings);
+  });
   const say = (n: number) =>
     rt.chatSend("s", {
       clientKey: `ck_${String(n).padStart(16, "0")}`,

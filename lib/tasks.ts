@@ -4,8 +4,9 @@ import { z } from "zod";
 import { sourceLines } from "./find.ts";
 import { newTaskRef, sha256 } from "./ids.ts";
 import { errMessage, httpStatus, isLive, type Runtime } from "./runtime.ts";
+import { scrub } from "./scrub.ts";
 import { taskTable } from "./stateblock.ts";
-import { FILE_LIMITS, type Task, type TaskKind, type Where } from "./types.ts";
+import { FILE_LIMITS, type Task, type TaskKind, type UserEntry, type Where } from "./types.ts";
 
 const CODE_PROVIDERS = ["codex", "claude-code"];
 
@@ -137,11 +138,38 @@ async function briefFooter(rt: Runtime, slug: string, args: StartArgs): Promise<
 }
 
 /** agents_task_start. Inside the agent queue. */
+/**
+ * The message that started the front desk's current turn: with the outbox
+ * (one turn per message) it is the latest user message that went out.
+ */
+export function currentTrigger(rt: Runtime, slug: string): UserEntry | null {
+  const users = rt.store
+    .view(slug)
+    .filter((e): e is UserEntry => e.kind === "user" && e.held !== true && e.delivery !== "failed");
+  return users[users.length - 1] ?? null;
+}
+
+/** Spec 7.11 / test 39: only the user can authorise outside actions. */
+export function assertMayAuthorise(
+  rt: Runtime,
+  slug: string,
+  authorised: readonly string[] | undefined,
+): void {
+  if (!authorised?.length) return;
+  const trigger = currentTrigger(rt, slug);
+  if (trigger?.sender.kind === "agent-thread") {
+    throw new Error(
+      "Refused: this turn comes from another agent thread, not the user, so it cannot authorise outside actions. Start the work without `authorised`, or ask the user.",
+    );
+  }
+}
+
 export async function startTask(
   rt: Runtime,
   slug: string,
   args: StartArgs,
 ): Promise<{ ref: string; state: string }> {
+  assertMayAuthorise(rt, slug, args.authorised);
   await rt.ensureContext();
   const record = rt.store.require(slug);
   const records = rt.attachmentRecords(slug);
@@ -156,7 +184,7 @@ export async function startTask(
   const now = new Date().toISOString();
   const task: Task = {
     ref,
-    title: args.title.trim(),
+    title: scrub(args.title.trim()) || "Work",
     kind: args.kind,
     state: "queued",
     threadId: null,
@@ -225,6 +253,10 @@ export async function tellTask(
 ): Promise<{ state: string }> {
   const task = requireTask(rt, slug, args.ref);
   if (task.state === "closed") throw new Error("That work is closed; start new work instead.");
+  if (!task.threadId && task.state !== "queued") {
+    // Starting: the brief may already be on its way; a change here would be lost.
+    throw new Error("That work is still starting; send the follow-up once it runs.");
+  }
   if (!task.threadId) {
     task.brief = `${task.brief}\n\nFollow-up from the user: ${args.message}`;
     task.lastInstruction = args.message;
@@ -237,8 +269,39 @@ export async function tellTask(
     input: [{ type: "text", text: args.message, mentions: [] }],
   });
   task.lastInstruction = args.message;
+  await markRevived(rt, slug, task);
   await rt.store.saveTasks(slug);
   return { state: task.state };
+}
+
+/**
+ * A follow-up or retry reopens an idle worker: count it as live at once, so a
+ * drain before its thread.active cannot exceed maxWorkers (onThreadActive then
+ * sees "running" and does not count the revision twice).
+ */
+async function markRevived(rt: Runtime, slug: string, task: Task): Promise<void> {
+  const idle =
+    task.state === "done" ||
+    task.state === "review" ||
+    task.state === "failed" ||
+    task.state === "stopped" ||
+    (task.state === "needs_you" && task.needsYou?.type === "question");
+  if (!idle) return;
+  task.state = "running";
+  task.needsYou = null;
+  task.revision += 1;
+  task.startedAt = new Date().toISOString();
+  task.finishedAt = null;
+  await rt.store.saveTasks(slug);
+  await rt.append(slug, {
+    kind: "task",
+    task: task.ref,
+    thread: task.threadId,
+    event: "started",
+    title: task.title,
+    model: task.modelLabel,
+    eventKey: `${task.ref}:${task.revision}:started`,
+  });
 }
 
 /** agents_task_stop / tasks.stop. Inside the agent queue. */
@@ -398,6 +461,9 @@ export async function retryTask(
 ): Promise<{ state: string }> {
   const task = requireTask(rt, slug, ref);
   if (task.state === "closed") throw new Error("That work is closed.");
+  if (!task.threadId && task.state === "starting") {
+    throw new Error("That work is still starting; its outcome is being checked.");
+  }
   if (!task.threadId) {
     task.revision += 1;
     task.state = "queued";
@@ -409,6 +475,7 @@ export async function retryTask(
   const thread = await rt.sdk.threads.get({ threadId: task.threadId });
   if (thread.status === "error") {
     await rt.sdk.threads.retry({ threadId: task.threadId });
+    await markRevived(rt, slug, task);
     return { state: task.state };
   }
   if (thread.status === "idle") {
@@ -418,6 +485,7 @@ export async function retryTask(
       mode: "auto",
       input: [{ type: "text", text, mentions: [] }],
     });
+    await markRevived(rt, slug, task);
     return { state: task.state };
   }
   return { state: task.state };

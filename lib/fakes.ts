@@ -1,0 +1,71 @@
+// Test support: a Runtime over a temp-dir Store and a hand-written fake SDK.
+// Used only by *.test.ts.
+
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import { Roles } from "./roles.ts";
+import { Runtime } from "./runtime.ts";
+import { emptyFrontDesk, Store } from "./store.ts";
+import type { Settings } from "./types.ts";
+
+export const testSettings: Settings = {
+  agentsRoot: "",
+  frontDeskProvider: "claude-code",
+  frontDeskModel: "m",
+  frontDeskReasoning: "low",
+  frontDeskPermissionMode: "accept-edits",
+  defaultWorkerProvider: "claude-code",
+  defaultWorkerModel: "w",
+  workerPermissionMode: "auto",
+  maxWorkers: 2,
+  resetAtTokens: 128000,
+  chatTailEntries: 12,
+  notifyResults: false,
+  notifyNeedsYou: false,
+  showDiagnostics: false,
+};
+
+export async function fakeRuntime(
+  threads: Record<string, unknown>,
+  extraSdk: Record<string, unknown> = {},
+) {
+  const root = await mkdtemp(join(tmpdir(), "agents-fake-"));
+  const store = new Store(root);
+  await store.loadAll();
+  const fd = { ...emptyFrontDesk(), threadId: "thr_fd", historySentForGeneration: 0 };
+  await store.create(
+    {
+      schema: 1,
+      slug: "s",
+      name: "S",
+      createdAt: "",
+      archivedAt: null,
+      frontDesk: fd,
+      bindings: [],
+      stateCursor: null,
+      readCursor: null,
+    },
+    "",
+  );
+  const roles = new Roles();
+  roles.set("thr_fd", { slug: "s", role: "front-desk", ref: null });
+  const sdk = {
+    projects: { list: async () => [{ id: "proj_personal", name: "Personal", kind: "personal" }] },
+    system: { config: async () => ({ primaryHostId: "host_1" }) },
+    threads: { events: { list: async () => [] }, ...threads },
+    ...extraSdk,
+  };
+  const bb = {
+    sdk,
+    pluginId: "agents",
+    log: { info() {}, warn() {}, error() {}, debug() {} },
+    rpc: { experimental_invalidate() {} },
+    realtime: { publish() {} },
+  } as unknown as BbPluginApi;
+  const rt = new Runtime(bb, store, roles, testSettings);
+  rt.personalProjectId = "proj_personal";
+  rt.primaryHostId = "host_1";
+  return { rt, store, root };
+}

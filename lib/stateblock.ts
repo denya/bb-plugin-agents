@@ -193,16 +193,17 @@ export function buildFrontDeskInput(input: BuildInput): BuiltInput {
   };
 }
 
-/** Extracts the correlation key from a list of input items, if present. */
-export function correlationKeyOf(items: readonly unknown[]): string | null {
+/** All correlation keys in a list of input items (a grouped dispatch has several). */
+export function correlationKeysOf(items: readonly unknown[]): string[] {
+  const keys: string[] = [];
   for (const item of items) {
     if (item && typeof item === "object" && (item as { type?: unknown }).type === "text") {
       const text = (item as { text?: unknown }).text;
       if (typeof text === "string") {
-        const m = /<agents-key>([^<]+)<\/agents-key>/.exec(text);
-        if (m?.[1]) return m[1];
+        for (const m of text.matchAll(/<agents-key>([^<]+)<\/agents-key>/g))
+          if (m[1]) keys.push(m[1]);
       }
     }
   }
-  return null;
+  return keys;
 }

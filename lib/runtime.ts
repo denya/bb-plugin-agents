@@ -2,8 +2,9 @@
 // lives in the sibling modules; this file sequences it inside each agent's
 // queue (spec 4, write rules) and owns the event handlers.
 
+import { realpath } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { type FileContext, fileLinks } from "./files.ts";
@@ -12,7 +13,7 @@ import { resetDecision } from "./reset.ts";
 import type { RoleInfo, Roles } from "./roles.ts";
 import { scrub } from "./scrub.ts";
 import { buildSeed, WORKER_RULES } from "./seed.ts";
-import { buildFrontDeskInput, correlationKeyOf, type TextItem } from "./stateblock.ts";
+import { buildFrontDeskInput, correlationKeysOf, type TextItem } from "./stateblock.ts";
 import type { Store } from "./store.ts";
 import {
   type EventRowLike,
@@ -667,7 +668,19 @@ export class Runtime {
         wakeRef: null,
         text: entry.text,
       });
-      await this.deliver(slug, entry, built.items);
+      // Re-sent as a fresh delivery: new state range, history and table hash,
+      // so stateCursor moves by what this send actually carried.
+      const intentSeq = await this.newestSeq(threadId);
+      await this.store.patch(slug, entry.id, {
+        delivery: "pending",
+        held: false,
+        queuedMessageId: null,
+        intentSeq,
+        stateRange: built.stateRange,
+        historyFor: built.historyFor,
+        tasksHash: built.tasksHash,
+      });
+      await this.deliver(slug, this.store.entry(slug, entry.id) as UserEntry, built.items);
     });
   }
 
@@ -1049,6 +1062,8 @@ export class Runtime {
   /** Starts queued tasks while slots are free. Inside the queue. */
   async drain(slug: string): Promise<void> {
     const record = this.store.require(slug);
+    // An archived agent starts no new work (its front desk may be gone).
+    if (record.agent.archivedAt) return;
     for (;;) {
       if (this.liveCount(slug) >= this.settings.maxWorkers) return;
       const next = record.tasks.tasks
@@ -1179,9 +1194,13 @@ export class Runtime {
         // front desk's personal workspace; the brief names a task subfolder
         // and, for read, the folder to read (implementation note).
         if (where.mode === "read") {
-          const path = expandPath(where.path);
-          if (!path.startsWith("/")) return "The folder must be an absolute path.";
-          for (const deny of AGENTS_ROOT_DENY(this.store.root)) {
+          const expanded = expandPath(where.path);
+          if (!expanded.startsWith("/")) return "The folder must be an absolute path.";
+          // Compare canonical paths: ".." segments and symlinks must not reach
+          // a denied folder (the BB server runs on the primary host).
+          const path = await canonicalPath(expanded);
+          for (const denied of AGENTS_ROOT_DENY(this.store.root)) {
+            const deny = await canonicalPath(denied);
             if (path === deny || path.startsWith(`${deny}/`))
               return "That folder is not allowed for a task.";
           }
@@ -1457,13 +1476,12 @@ export class Runtime {
   // ----- queue events (front desk) ------------------------------------------
 
   private findByQueued(slug: string, row: QueuedRow): { user?: UserEntry; wake?: Task } {
-    const key = correlationKeyOf(row.content);
+    const keys = correlationKeysOf(row.content);
     const user = this.store
       .view(slug)
       .find(
         (e): e is UserEntry =>
-          e.kind === "user" &&
-          (e.queuedMessageId === row.id || (key !== null && e.clientKey === key)),
+          e.kind === "user" && (e.queuedMessageId === row.id || keys.includes(e.clientKey)),
       );
     if (user) return { user };
     const wake = this.store
@@ -1471,7 +1489,7 @@ export class Runtime {
       .tasks.tasks.find(
         (t) =>
           t.wakeDelivery &&
-          (t.wakeDelivery.queuedMessageId === row.id || t.wakeDelivery.key === key),
+          (t.wakeDelivery.queuedMessageId === row.id || keys.includes(t.wakeDelivery.key)),
       );
     return wake ? { wake } : {};
   }
@@ -1521,6 +1539,12 @@ export class Runtime {
     const fd = record.agent.frontDesk;
     const threadId = fd.threadId;
     if (!threadId) return { cleared: false, reason: "no front desk yet" };
+    if (fd.pendingReset) {
+      // An earlier clear with an unknown outcome: settle it before deciding.
+      if (await this.recoverPendingReset(slug)) return { cleared: true };
+      fd.pendingReset = null;
+      await this.store.saveAgent(slug);
+    }
     let thread: ThreadDto;
     try {
       thread = await this.sdk.threads.get({ threadId });
@@ -1565,15 +1589,42 @@ export class Runtime {
     try {
       await this.sdk.threads.clearContext({ threadId });
     } catch (err) {
-      fd.pendingReset = null;
-      await this.store.saveAgent(slug);
-      return {
-        cleared: false,
-        reason: httpStatus(err) === 409 ? "the agent became busy" : errMessage(err),
-      };
+      const status = httpStatus(err);
+      if (status !== null && status >= 400 && status < 500) {
+        // BB definitely refused (409: the thread became active).
+        fd.pendingReset = null;
+        await this.store.saveAgent(slug);
+        return {
+          cleared: false,
+          reason: status === 409 ? "the agent became busy" : errMessage(err),
+        };
+      }
+      // Outcome unknown (timeout, connection lost): BB may have cleared the
+      // context. pendingReset stays; recoverPendingReset settles it from the
+      // context_clear boundary event (spec 7.7, recovery).
+      this.bb.log.warn(`clearContext outcome unknown: ${errMessage(err)}`);
+      const done = await this.recoverPendingReset(slug);
+      return done
+        ? { cleared: true }
+        : { cleared: false, reason: "reset outcome unknown; will be checked again" };
     }
     await this.completeReset(slug, decision.reason);
     return { cleared: true };
+  }
+
+  /**
+   * Settles a persisted pendingReset: applies it when BB recorded the
+   * context_clear after preClearSeq, drops it when BB did not. Returns
+   * whether the reset happened. Inside the queue.
+   */
+  async recoverPendingReset(slug: string): Promise<boolean> {
+    const fd = this.store.require(slug).agent.frontDesk;
+    if (!fd.pendingReset || !fd.threadId) return false;
+    if (await this.clearHappened(fd.threadId, fd.pendingReset.preClearSeq)) {
+      await this.completeReset(slug, "recovered");
+      return true;
+    }
+    return false;
   }
 
   private async completeReset(slug: string, reason: string): Promise<void> {
@@ -1623,17 +1674,6 @@ export class Runtime {
         }
       }
       await this.store.saveAgent(slug);
-      // 6. Pending reset.
-      if (fd.pendingReset && fd.threadId) {
-        const happened = await this.clearHappened(fd.threadId, fd.pendingReset.preClearSeq);
-        if (happened) {
-          await this.completeReset(slug, "recovered");
-          notes.push("recovered a context reset");
-        } else {
-          fd.pendingReset = null;
-          await this.store.saveAgent(slug);
-        }
-      }
       // 4. Tasks starting without a thread.
       for (const task of record.tasks.tasks) {
         if (task.state !== "starting" || task.threadId || !task.spawnTicket) continue;
@@ -1652,6 +1692,15 @@ export class Runtime {
           });
           notes.push(`«${task.title}» could not start`);
         }
+      }
+    }
+    // 6. Pending reset (also on the schedule, for a clear whose outcome was
+    // unknown without a restart). At start, one that did not happen is dropped.
+    if (fd.pendingReset) {
+      if (await this.recoverPendingReset(slug)) notes.push("recovered a context reset");
+      else if (full) {
+        fd.pendingReset = null;
+        await this.store.saveAgent(slug);
       }
     }
     // 3. Tasks with a thread: run the tracker; check interactions.
@@ -1699,7 +1748,17 @@ export class Runtime {
           e.held !== true &&
           (e.delivery === "pending" || e.delivery === "queued" || e.delivery === "uncertain"),
       );
-    if (!threadId || waiting.length === 0) return notes;
+    const wakes = this.store
+      .require(slug)
+      .tasks.tasks.filter(
+        (t) =>
+          t.wakeDelivery &&
+          t.wakeDelivery.held !== true &&
+          (t.wakeDelivery.delivery === "pending" ||
+            t.wakeDelivery.delivery === "queued" ||
+            t.wakeDelivery.delivery === "uncertain"),
+      );
+    if (!threadId || (waiting.length === 0 && wakes.length === 0)) return notes;
     const queue = await this.sdk.threads.queuedMessages
       .list({ threadId })
       .catch(() => [] as QueuedRow[]);
@@ -1711,7 +1770,8 @@ export class Runtime {
     }
     for (const entry of waiting) {
       const inQueue = queue.find(
-        (q) => correlationKeyOf(q.content) === entry.clientKey || q.id === entry.queuedMessageId,
+        (q) =>
+          correlationKeysOf(q.content).includes(entry.clientKey) || q.id === entry.queuedMessageId,
       );
       if (inQueue) {
         if (entry.delivery !== "queued" || entry.queuedMessageId !== inQueue.id)
@@ -1735,6 +1795,29 @@ export class Runtime {
         await this.store.patch(slug, entry.id, { delivery: "uncertain" });
       }
     }
+    // Wakes are tracked on their task, by the same rules (spec 7.8 step 5).
+    for (const task of wakes) {
+      const wd = task.wakeDelivery as WakeDelivery;
+      const inQueue = queue.find(
+        (q) => correlationKeysOf(q.content).includes(wd.key) || q.id === wd.queuedMessageId,
+      );
+      if (inQueue) {
+        wd.delivery = "queued";
+        wd.queuedMessageId = inQueue.id;
+      } else {
+        const seq = await this.findDispatched(threadId, wd.key, wd.intentSeq ?? 0);
+        if (seq !== null) {
+          wd.delivery = "sent";
+          await this.applyDelivery(slug, wd);
+        } else if (thread && thread.status === "idle" && queue.length === 0) {
+          wd.delivery = "failed";
+          notes.push(`a wake for «${task.title}» was not delivered`);
+        } else {
+          wd.delivery = "uncertain";
+        }
+      }
+      await this.store.saveTasks(slug);
+    }
     return notes;
   }
 
@@ -1753,7 +1836,7 @@ export class Runtime {
       );
       for (const r of rows) {
         const input = ((r.data ?? {}) as { input?: unknown[] }).input ?? [];
-        if (correlationKeyOf(input) === key) return r.seq;
+        if (correlationKeysOf(input).includes(key)) return r.seq;
       }
     } catch (err) {
       this.bb.log.warn(`dispatched search failed: ${errMessage(err)}`);
@@ -1821,6 +1904,16 @@ function describeInteraction(i: Interaction): string {
       );
     default:
       return "a question in the task";
+  }
+}
+
+/** Absolute, normalised, symlinks resolved where the path exists. */
+export async function canonicalPath(path: string): Promise<string> {
+  const resolved = resolve(path);
+  try {
+    return await realpath(resolved);
+  } catch {
+    return resolved;
   }
 }
 
