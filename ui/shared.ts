@@ -9,8 +9,8 @@ export const TASK_TAB = {
   context: { kind: "nav-panel" as const, panelId: PANEL_ID },
   availability: "action" as const,
 };
-export const MEMORY_TAB = {
-  id: "memory",
+export const AGENT_TAB = {
+  id: "agent",
   context: { kind: "nav-panel" as const, panelId: PANEL_ID },
   availability: "fixed" as const,
 };

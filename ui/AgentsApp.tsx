@@ -1,22 +1,22 @@
 // The Agents page (spec 9): agent list, one chat per agent, task cards,
-// composer, task drill-down tab and memory tab.
+// composer, task drill-down tab; the Agent tab is in AgentPanel.tsx.
 
 import {
   ThreadChat,
   experimental_useAppPanel as useAppPanel,
   useBbNavigate,
   useRpc,
-  experimental_useRpcQuery as useRpcQuery,
 } from "@get-bb/plugin-sdk/app";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { Icon } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
-import { rpcContract } from "../contract.ts";
-import { FILE_LIMITS } from "../lib/types.ts";
+import type { rpcContract } from "../contract.ts";
 import { Avatar } from "./Avatar.tsx";
 import { AgentChat } from "./Chat.tsx";
 import { decodeSlug, elapsed } from "./format.ts";
-import { errorText, MEMORY_TAB, PANEL_ID, useAgents, useTasks } from "./shared.ts";
+import { type PanelPart, setPanelPart } from "./panelState.ts";
+import { AGENT_TAB, errorText, PANEL_ID, useAgents, useTasks } from "./shared.ts";
 
 export { useAgents };
 
@@ -41,6 +41,7 @@ export { AgentList } from "./Sidebar.tsx";
 
 export function AgentHeaderTitle({ subPath }: { subPath: string }) {
   const { data } = useAgents();
+  const panel = useAppPanel();
   const slug = decodeSlug(subPath);
   const agent = data?.agents.find((a) => a.slug === slug);
   if (!agent) return <span className="font-medium">Agents</span>;
@@ -50,8 +51,18 @@ export function AgentHeaderTitle({ subPath }: { subPath: string }) {
   ].filter(Boolean);
   return (
     <span className="flex min-w-0 items-center gap-2">
-      <Avatar slug={agent.slug} name={agent.name} avatar={agent.avatar} size={28} />
-      <span className="truncate font-medium">{agent.name}</span>
+      <button
+        type="button"
+        onClick={() => {
+          setPanelPart(agent.slug, "settings");
+          panel.openTab({ tab: AGENT_TAB });
+        }}
+        className="flex min-w-0 items-center gap-2 rounded-md hover:opacity-80"
+        aria-label={`${agent.name}: settings`}
+      >
+        <Avatar slug={agent.slug} name={agent.name} avatar={agent.avatar} size={28} />
+        <span className="truncate font-medium">{agent.name}</span>
+      </button>
       {parts.length ? (
         <span className="truncate text-xs text-muted-foreground">{parts.join(" · ")}</span>
       ) : null}
@@ -60,84 +71,34 @@ export function AgentHeaderTitle({ subPath }: { subPath: string }) {
 }
 
 export function AgentHeaderActions({ subPath }: { subPath: string }) {
-  const slug = decodeSlug(subPath);
+  const slug = decodeSlug(subPath.split("/")[0] ?? "");
   const { data } = useAgents();
-  const rpc = useRpc<typeof rpcContract>();
   const panel = useAppPanel();
-  const navigate = useBbNavigate();
-  const [message, setMessage] = useState("");
   const agent = data?.agents.find((a) => a.slug === slug);
   if (!agent) return null;
-  const run = async (work: () => Promise<string>) => {
-    try {
-      setMessage(await work());
-    } catch (err) {
-      setMessage(errorText(err));
-    }
-    setTimeout(() => setMessage(""), 6000);
+  const open = (part: PanelPart) => {
+    setPanelPart(slug, part);
+    panel.openTab({ tab: AGENT_TAB });
   };
+  const items: Array<{ part: PanelPart; icon: string; label: string }> = [
+    { part: "files", icon: "FolderOpen", label: "Files" },
+    { part: "starred", icon: "Star", label: "Starred" },
+    { part: "memory", icon: "ListTodo", label: "Memory" },
+  ];
   return (
-    <div className="flex items-center gap-1">
-      {message ? (
-        <span className="max-w-64 truncate text-xs text-muted-foreground" role="status">
-          {message}
-        </span>
-      ) : null}
-      <Button variant="ghost" size="sm" onClick={() => panel.openTab({ tab: MEMORY_TAB })}>
-        Memory
-      </Button>
-      {!agent.archived ? (
-        <>
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() =>
-              void run(async () => {
-                const r = await rpc.call("agent.reset", { slug });
-                return r.cleared ? "Context reset." : `Not reset: ${r.reason ?? ""}`;
-              })
-            }
-          >
-            Reset context
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() =>
-              void run(async () => {
-                const r = await rpc.call("agents.archive", { slug });
-                return r.kept.length
-                  ? `Archived. Kept: ${r.kept.map((k) => `${k.title} (${k.reason}) ${k.path}`).join("; ")}`
-                  : "Archived.";
-              })
-            }
-          >
-            Archive
-          </Button>
-        </>
-      ) : (
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={() =>
-            void run(async () => {
-              await rpc.call("agents.unarchive", { slug });
-              return "Restored.";
-            })
-          }
+    <div className="flex items-center gap-0.5">
+      {items.map((i) => (
+        <button
+          key={i.part}
+          type="button"
+          aria-label={i.label}
+          title={i.label}
+          onClick={() => open(i.part)}
+          className="flex size-8 items-center justify-center rounded-md text-muted-foreground hover:bg-state-hover hover:text-foreground"
         >
-          Restore
-        </Button>
-      )}
-      {data?.diagnostics && agent.hasFrontDesk ? (
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={() => navigate.toPluginPanel(PANEL_ID, { subPath: `${slug}/diagnostics` })}
-        >
-          Open front-desk thread
-        </Button>
-      ) : null}
+          <Icon name={i.icon} className="size-4" />
+        </button>
+      ))}
     </div>
   );
 }
@@ -242,6 +203,7 @@ function Diagnostics({ slug }: { slug: string }) {
 
 export function AgentsPage({ subPath }: { subPath: string }) {
   const { data, isLoading } = useAgents();
+  const panel = useAppPanel();
   const navigate = useBbNavigate();
   const [first, second] = subPath.split("/");
   const slug = decodeSlug(first ?? "");
@@ -265,7 +227,10 @@ export function AgentsPage({ subPath }: { subPath: string }) {
       personalProjectId={data?.personalProjectId ?? null}
       hostId={data?.primaryHostId ?? null}
       defaultModel={agent.defaultModel}
-      onOpenFiles={() => undefined}
+      onOpenFiles={() => {
+        setPanelPart(agent.slug, "files");
+        panel.openTab({ tab: AGENT_TAB });
+      }}
     />
   );
 }
@@ -336,96 +301,6 @@ export function TaskTab({ subPath, params }: { subPath: string; params?: unknown
           <p className="p-3 text-sm text-muted-foreground">Not started yet.</p>
         )}
       </div>
-    </div>
-  );
-}
-
-const FILES = [
-  { file: "identity" as const, label: "Identity and standing rules", limit: FILE_LIMITS.identity },
-  { file: "memory" as const, label: "Memory", limit: FILE_LIMITS.memory },
-  { file: "state" as const, label: "Where we are", limit: FILE_LIMITS.state },
-];
-
-function FileEditor({
-  slug,
-  file,
-  label,
-  limit,
-}: {
-  slug: string;
-  file: "identity" | "memory" | "state";
-  label: string;
-  limit: number;
-}) {
-  const q = useRpcQuery({ contract: rpcContract, method: "files.read", input: { slug, file } });
-  const rpc = useRpc<typeof rpcContract>();
-  const [draft, setDraft] = useState<string | null>(null);
-  const [msg, setMsg] = useState("");
-  const value = draft ?? q.data?.content ?? "";
-  const bytes = new TextEncoder().encode(value).length;
-  const save = async () => {
-    if (!q.data) return;
-    try {
-      const r = await rpc.call("files.write", {
-        slug,
-        file,
-        content: value,
-        expectedSha256: q.data.sha256,
-      });
-      if ("conflict" in r) setMsg("Changed elsewhere; reload and edit again.");
-      else {
-        setMsg("Saved.");
-        setDraft(null);
-        void q.refetch();
-      }
-    } catch (err) {
-      setMsg(errorText(err));
-    }
-  };
-  return (
-    <section className="space-y-1">
-      <div className="flex items-baseline justify-between text-sm">
-        <span className="font-medium">{label}</span>
-        <span
-          className={`text-xs ${bytes > limit ? "text-destructive-text" : "text-muted-foreground"}`}
-        >
-          {bytes} / {limit} bytes
-        </span>
-      </div>
-      <textarea
-        className="min-h-32 w-full rounded-md border border-input bg-transparent px-2 py-1.5 font-mono text-xs"
-        value={value}
-        onChange={(e) => setDraft(e.target.value)}
-        aria-label={label}
-      />
-      <div className="flex items-center gap-2">
-        <Button
-          size="sm"
-          variant="outline"
-          disabled={draft === null || bytes > limit}
-          onClick={() => void save()}
-        >
-          Save
-        </Button>
-        {msg ? <span className="text-xs text-muted-foreground">{msg}</span> : null}
-      </div>
-    </section>
-  );
-}
-
-export function MemoryTab({ subPath }: { subPath: string }) {
-  const { data } = useAgents();
-  const slug = decodeSlug(subPath) || data?.agents[0]?.slug || "";
-  if (!slug || slug === "new")
-    return <p className="p-3 text-sm text-muted-foreground">Open an agent first.</p>;
-  return (
-    <div className="space-y-4 overflow-y-auto p-3">
-      {FILES.map((f) => (
-        <FileEditor key={`${slug}:${f.file}`} slug={slug} {...f} />
-      ))}
-      <p className="text-xs text-muted-foreground">
-        Identity changes reach the agent after its next context reset.
-      </p>
     </div>
   );
 }

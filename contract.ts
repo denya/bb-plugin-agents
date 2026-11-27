@@ -3,7 +3,8 @@
 import { defineRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import type { AgentSummary, TaskView } from "./lib/ops.ts";
-import { FILE_LIMITS, type PublicEntry } from "./lib/types.ts";
+import type { artifactsList, NotesView, starsList } from "./lib/panel.ts";
+import { FILE_LIMITS, type Note, type PublicEntry } from "./lib/types.ts";
 
 const slug = z.string().min(1).max(64);
 const json = <T>() => z.custom<T>((v) => v !== null && typeof v === "object");
@@ -15,6 +16,8 @@ const binding = z
   })
   .strict();
 const file = z.enum(["identity", "memory", "state"]);
+// v3 3.6: only the instructions are written from the page.
+const writableFile = z.enum(["identity"]);
 const ok = z.object({ ok: z.literal(true) });
 
 export const rpcContract = defineRpcContract({
@@ -195,7 +198,7 @@ export const rpcContract = defineRpcContract({
     input: z
       .object({
         slug,
-        file,
+        file: writableFile,
         content: z.string().max(FILE_LIMITS.identity),
         expectedSha256: z.string(),
       })
@@ -218,6 +221,34 @@ export const rpcContract = defineRpcContract({
     input: z.object({ slug, key: z.string().regex(/^e:c_\d{6}$/), starred: z.boolean() }).strict(),
     output: ok,
   },
+  "stars.list": {
+    input: z.object({ slug }).strict(),
+    output: z.object({ items: z.array(json<ReturnType<typeof starsList>[number]>()) }),
+    tags: ({ slug }) => [`stars:${slug}`, `chat:${slug}`],
+  },
+  "artifacts.list": {
+    input: z.object({ slug }).strict(),
+    output: z.object({ items: z.array(json<ReturnType<typeof artifactsList>[number]>()) }),
+    tags: ({ slug }) => [`artifacts:${slug}`, `chat:${slug}`],
+  },
+  "notes.list": {
+    input: z.object({ slug }).strict(),
+    output: json<NotesView>(),
+    tags: ({ slug }) => [`notes:${slug}`],
+  },
+  "notes.save": {
+    input: z
+      .object({
+        slug,
+        id: z.string().optional(),
+        text: z.string().trim().min(1).max(500),
+        kind: z.enum(["preference", "decision", "state", "method"]).optional(),
+      })
+      .strict(),
+    output: json<Note>(),
+  },
+  "notes.remove": { input: z.object({ slug, id: z.string() }).strict(), output: ok },
+  "notes.clearWorking": { input: z.object({ slug }).strict(), output: ok },
   "vis.source": {
     input: z.object({ slug, id: z.string().regex(/^v_[0-9a-f]{12}_[0-9]$/) }).strict(),
     output: z.object({ html: z.string() }),

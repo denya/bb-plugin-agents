@@ -1,0 +1,851 @@
+// The Agent tab (spec v3 section 7): one fixed tab with four parts.
+
+import {
+  experimental_FileLink as FileLink,
+  Markdown,
+  experimental_ProviderModelPicker as ProviderModelPicker,
+  UrlLink,
+  useBbNavigate,
+  useRpc,
+  experimental_useRpcQuery as useRpcQuery,
+} from "@get-bb/plugin-sdk/app";
+import { type ChangeEvent, type KeyboardEvent, type ReactNode, useRef, useState } from "react";
+import { Icon } from "@/components/ui/icon";
+import { rpcContract } from "../contract.ts";
+import type { AgentSummary } from "../lib/ops.ts";
+import { Avatar } from "./Avatar.tsx";
+import { decodeSlug } from "./format.ts";
+import { Menu, type MenuItem } from "./Menu.tsx";
+import { type PanelPart, requestScroll, setPanelPart, usePanelPart } from "./panelState.ts";
+import { errorText, PANEL_ID, useAgents } from "./shared.ts";
+
+const INSTRUCTIONS_LIMIT = 16_000;
+const chars = (s: string) => [...s].length;
+const fmt = (n: number) => n.toLocaleString("en-US");
+const day = (iso: string) =>
+  new Date(iso).toLocaleDateString(undefined, { day: "numeric", month: "short" });
+
+/** "claude-opus-5-5" → "Opus 5.5"; "gpt-6.2-sol" → "Sol 6.2". */
+export function modelName(id: string): string {
+  const m = /^claude-([a-z]+)-(\d+)-(\d+)/.exec(id);
+  if (m?.[1]) return `${m[1][0]?.toUpperCase()}${m[1].slice(1)} ${m[2]}.${m[3]}`;
+  const g = /^gpt-([\d.]+)-([a-z]+)/.exec(id);
+  if (g?.[2]) return `${g[2][0]?.toUpperCase()}${g[2].slice(1)} ${g[1]}`;
+  return id;
+}
+
+const btn =
+  "inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground disabled:opacity-40";
+const field =
+  "w-full rounded-md border border-input bg-transparent px-2.5 py-1.5 text-sm outline-none placeholder:text-muted-foreground focus:border-ring";
+
+function Section({ title, hint, children }: { title: string; hint?: string; children: ReactNode }) {
+  return (
+    <section className="space-y-2 border-b border-border py-4 first:pt-1 last:border-b-0">
+      <div>
+        <h3 className="text-xs font-medium text-muted-foreground">{title}</h3>
+        {hint ? <p className="mt-0.5 text-xs text-muted-foreground/80">{hint}</p> : null}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+function useAct() {
+  const [msg, setMsg] = useState<{ text: string; error: boolean } | null>(null);
+  const act = async (work: () => Promise<unknown>, done?: string) => {
+    try {
+      await work();
+      setMsg(done ? { text: done, error: false } : null);
+    } catch (err) {
+      setMsg({ text: errorText(err), error: true });
+    }
+  };
+  const line = msg ? (
+    <p
+      className={`text-xs ${msg.error ? "text-destructive-text" : "text-muted-foreground"}`}
+      role="status"
+    >
+      {msg.text}
+    </p>
+  ) : null;
+  return { act, line };
+}
+
+// ----- Files (10.1) -----------------------------------------------------------------
+
+function FilesPart({ slug }: { slug: string }) {
+  const q = useRpcQuery({ contract: rpcContract, method: "artifacts.list", input: { slug } });
+  const items = q.data?.items ?? [];
+  if (!items.length)
+    return (
+      <p className="py-6 text-center text-sm text-muted-foreground">
+        No files yet. Files and links from finished work appear here.
+      </p>
+    );
+  const cls = "truncate text-sm text-foreground hover:underline";
+  return (
+    <ul className="divide-y divide-border">
+      {items.map((a) => (
+        <li key={a.id} className="flex items-center gap-2.5 py-2">
+          <Icon
+            name={a.kind === "link" ? "Link" : "File"}
+            className="size-4 shrink-0 text-muted-foreground"
+          />
+          <div className="min-w-0 flex-1">
+            {a.missing ? (
+              <span className="truncate text-sm text-muted-foreground line-through">{a.label}</span>
+            ) : a.url ? (
+              <UrlLink href={a.url} className={cls}>
+                {a.label}
+              </UrlLink>
+            ) : a.target ? (
+              <FileLink target={a.target} className={cls}>
+                {a.label}
+              </FileLink>
+            ) : (
+              <span className="truncate text-sm">{a.label}</span>
+            )}
+            <p className="truncate text-xs text-muted-foreground">
+              {a.taskTitle} · {day(a.ts)}
+              {a.missing ? " · no longer there" : ""}
+            </p>
+          </div>
+          <button
+            type="button"
+            className={btn}
+            title="Show in the chat"
+            onClick={() => requestScroll(slug, a.anchor)}
+          >
+            <Icon name="ChevronRight" className="size-3.5" />
+          </button>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+// ----- Starred (10.2) -----------------------------------------------------------------
+
+function StarredPart({ slug }: { slug: string }) {
+  const rpc = useRpc<typeof rpcContract>();
+  const q = useRpcQuery({ contract: rpcContract, method: "stars.list", input: { slug } });
+  const items = q.data?.items ?? [];
+  if (!items.length)
+    return (
+      <p className="py-6 text-center text-sm text-muted-foreground">
+        Nothing starred yet. Hover a message and press the star.
+      </p>
+    );
+  return (
+    <ul className="space-y-1">
+      {items.map((s) => (
+        <li key={s.key} className="group/star relative">
+          <button
+            type="button"
+            onClick={() => requestScroll(slug, s.anchor)}
+            className="w-full rounded-lg px-2.5 py-2 text-left hover:bg-state-hover"
+          >
+            <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+              <span className="font-medium text-foreground/80">{s.by}</span>
+              <span>· {day(s.ts)}</span>
+              {s.title ? <span className="truncate">· {s.title}</span> : null}
+            </p>
+            <p className="mt-0.5 line-clamp-2 whitespace-pre-line text-sm">{s.text}</p>
+          </button>
+          <button
+            type="button"
+            aria-label="Remove the star"
+            title="Remove the star"
+            onClick={() =>
+              void rpc.call("stars.set", { slug, key: s.key as `e:${string}`, starred: false })
+            }
+            className="absolute right-1.5 top-1.5 flex size-6 items-center justify-center rounded-md text-muted-foreground opacity-0 hover:bg-state-hover hover:text-foreground focus:opacity-100 group-hover/star:opacity-100"
+          >
+            <Icon name="X" className="size-3.5" />
+          </button>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+// ----- Memory (7.4) -------------------------------------------------------------------
+
+function NoteRow({
+  slug,
+  note,
+}: {
+  slug: string;
+  note: {
+    id: string;
+    text: string;
+    by: string;
+    createdAt: string;
+    sync: { state: string; error: string | null };
+  };
+}) {
+  const rpc = useRpc<typeof rpcContract>();
+  const [edit, setEdit] = useState<string | null>(null);
+  const { act, line } = useAct();
+  const save = () =>
+    void act(async () => {
+      if (edit === null) return;
+      if (edit.trim() && edit.trim() !== note.text)
+        await rpc.call("notes.save", { slug, id: note.id, text: edit.trim() });
+      setEdit(null);
+    });
+  const mark =
+    note.sync.state === "pending" ? (
+      <Icon name="Clock" className="size-3.5" aria-label="Waiting to be copied to shared memory" />
+    ) : note.sync.state === "failed" ? (
+      <span title={note.sync.error ?? "Not copied"}>
+        <Icon name="AlertTriangle" className="size-3.5 text-warning-text" />
+      </span>
+    ) : note.sync.state === "local-only" ? (
+      <span title="Kept only here: it looks like a number or a secret.">
+        <Icon name="Lock" className="size-3.5" />
+      </span>
+    ) : null;
+  return (
+    <li className="group/note py-2.5">
+      {edit !== null ? (
+        <div className="space-y-1.5">
+          <textarea
+            // biome-ignore lint/a11y/noAutofocus: opened on request
+            autoFocus
+            value={edit}
+            maxLength={500}
+            onChange={(e) => setEdit(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.shiftKey) {
+                e.preventDefault();
+                save();
+              } else if (e.key === "Escape") setEdit(null);
+            }}
+            className={`${field} min-h-16 resize-none`}
+            aria-label="Note"
+          />
+          <div className="flex gap-1">
+            <button type="button" className={btn} onClick={save}>
+              Save
+            </button>
+            <button type="button" className={btn} onClick={() => setEdit(null)}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="flex items-start gap-2">
+          <div className="min-w-0 flex-1">
+            <p className="whitespace-pre-line text-sm">{note.text}</p>
+            <p className="mt-0.5 text-xs text-muted-foreground">
+              {day(note.createdAt)} ·{" "}
+              {note.by === "user" ? "written by you" : "saved by the agent"}
+            </p>
+          </div>
+          <span className="mt-0.5 text-muted-foreground">{mark}</span>
+          <span className="flex opacity-0 focus-within:opacity-100 group-hover/note:opacity-100">
+            <button
+              type="button"
+              className={btn}
+              aria-label="Edit"
+              onClick={() => setEdit(note.text)}
+            >
+              <Icon name="Edit" className="size-3.5" />
+            </button>
+            <button
+              type="button"
+              className={btn}
+              aria-label="Delete"
+              onClick={() => void act(() => rpc.call("notes.remove", { slug, id: note.id }))}
+            >
+              <Icon name="Trash2" className="size-3.5" />
+            </button>
+          </span>
+        </div>
+      )}
+      {line}
+    </li>
+  );
+}
+
+function MemoryPart({ slug, name }: { slug: string; name: string }) {
+  const rpc = useRpc<typeof rpcContract>();
+  const q = useRpcQuery({ contract: rpcContract, method: "notes.list", input: { slug } });
+  const [text, setText] = useState("");
+  const [showWorking, setShowWorking] = useState(false);
+  const { act, line } = useAct();
+  const data = q.data;
+  const add = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (e.key !== "Enter" || !text.trim()) return;
+    const value = text.trim();
+    void act(async () => {
+      await rpc.call("notes.save", { slug, text: value });
+      setText("");
+    });
+  };
+  return (
+    <div>
+      <h3 className="mb-2 text-sm font-medium">What {name} remembers</h3>
+      <input
+        value={text}
+        maxLength={500}
+        onChange={(e) => setText(e.target.value)}
+        onKeyDown={add}
+        placeholder="Add a note and press Enter"
+        className={field}
+        aria-label="Add a note"
+      />
+      {line}
+      {data && data.used >= data.limit * 0.9 ? (
+        <p className="mt-2 text-xs text-warning-text">
+          Memory is almost full. The agent will merge or drop old notes.
+        </p>
+      ) : null}
+      {data && !data.notes.length ? (
+        <p className="py-6 text-center text-sm text-muted-foreground">
+          Nothing yet. Tell the agent «запомни…», or add a note.
+        </p>
+      ) : (
+        <ul className="mt-1 divide-y divide-border">
+          {data?.notes.map((n) => (
+            <NoteRow key={n.id} slug={slug} note={n} />
+          ))}
+        </ul>
+      )}
+      <p className="mt-3 border-t border-border pt-3 text-xs text-muted-foreground">
+        Shared memory is off.
+      </p>
+      {data?.working.trim() ? (
+        <div className="mt-3 rounded-lg bg-secondary/60 px-3 py-2">
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              aria-expanded={showWorking}
+              onClick={() => setShowWorking(!showWorking)}
+              className="flex flex-1 items-center gap-1 text-left text-xs font-medium text-muted-foreground hover:text-foreground"
+            >
+              <Icon name={showWorking ? "ChevronDown" : "ChevronRight"} className="size-3" />
+              Agent's working notes
+            </button>
+            <button
+              type="button"
+              className={btn}
+              onClick={() => void act(() => rpc.call("notes.clearWorking", { slug }))}
+            >
+              Clear
+            </button>
+          </div>
+          {showWorking ? (
+            <p className="mt-1.5 whitespace-pre-line text-xs text-muted-foreground">
+              {data.working}
+            </p>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+// ----- Settings (7.5) -----------------------------------------------------------------
+
+/** Centre square, 256 × 256, PNG data URL (spec 9). */
+async function squareDataUrl(file: File): Promise<string> {
+  const bitmap = await createImageBitmap(file);
+  const side = Math.min(bitmap.width, bitmap.height);
+  const canvas = document.createElement("canvas");
+  canvas.width = 256;
+  canvas.height = 256;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("This browser cannot read the image.");
+  ctx.drawImage(
+    bitmap,
+    (bitmap.width - side) / 2,
+    (bitmap.height - side) / 2,
+    side,
+    side,
+    0,
+    0,
+    256,
+    256,
+  );
+  return canvas.toDataURL("image/png");
+}
+
+function AvatarAndName({ agent }: { agent: AgentSummary }) {
+  const rpc = useRpc<typeof rpcContract>();
+  const [menu, setMenu] = useState(false);
+  const [emoji, setEmoji] = useState<string | null>(null);
+  const [name, setName] = useState<string | null>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const { act, line } = useAct();
+  const items: MenuItem[] = [
+    { label: "Upload image…", onSelect: () => fileRef.current?.click() },
+    { label: "Emoji…", onSelect: () => setEmoji("") },
+    {
+      label: "Remove",
+      disabled: !agent.avatar,
+      onSelect: () => void act(() => rpc.call("avatar.clear", { slug: agent.slug })),
+    },
+  ];
+  const upload = (e: ChangeEvent<HTMLInputElement>) => {
+    const f = e.target.files?.[0];
+    e.target.value = "";
+    if (f)
+      void act(async () =>
+        rpc.call("avatar.set", { slug: agent.slug, dataUrl: await squareDataUrl(f) }),
+      );
+  };
+  const saveName = () => {
+    const v = name?.trim();
+    setName(null);
+    if (v && v !== agent.name)
+      void act(() => rpc.call("agents.update", { slug: agent.slug, name: v }));
+  };
+  return (
+    <Section title="Picture and name">
+      <div className="flex items-center gap-4">
+        <Menu open={menu} onClose={() => setMenu(false)} items={items} align="start">
+          <button
+            type="button"
+            onClick={() => setMenu(!menu)}
+            aria-label="Change the picture"
+            className="rounded-full ring-offset-2 ring-offset-background hover:ring-2 hover:ring-border"
+          >
+            <Avatar slug={agent.slug} name={agent.name} avatar={agent.avatar} size={96} />
+          </button>
+        </Menu>
+        <input
+          ref={fileRef}
+          type="file"
+          accept="image/png,image/jpeg,image/webp"
+          className="hidden"
+          onChange={upload}
+        />
+        <div className="min-w-0 flex-1 space-y-2">
+          {name !== null ? (
+            <input
+              // biome-ignore lint/a11y/noAutofocus: opened on request
+              autoFocus
+              value={name}
+              maxLength={80}
+              onChange={(e) => setName(e.target.value)}
+              onBlur={saveName}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") saveName();
+                if (e.key === "Escape") setName(null);
+              }}
+              className={field}
+              aria-label="Name"
+            />
+          ) : (
+            <button
+              type="button"
+              onClick={() => setName(agent.name)}
+              className="group/name flex items-center gap-1.5 text-left text-base font-semibold"
+            >
+              {agent.name}
+              <Icon
+                name="Edit"
+                className="size-3.5 text-muted-foreground opacity-0 group-hover/name:opacity-100"
+              />
+            </button>
+          )}
+          {emoji !== null ? (
+            <div className="flex items-center gap-1.5">
+              <input
+                // biome-ignore lint/a11y/noAutofocus: opened on request
+                autoFocus
+                value={emoji}
+                onChange={(e) => setEmoji(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && emoji.trim())
+                    void act(async () => {
+                      await rpc.call("agents.update", { slug: agent.slug, emoji: emoji.trim() });
+                      setEmoji(null);
+                    });
+                  if (e.key === "Escape") setEmoji(null);
+                }}
+                placeholder="One emoji, then Enter"
+                className={`${field} w-44`}
+                aria-label="Emoji"
+              />
+              <button type="button" className={btn} onClick={() => setEmoji(null)}>
+                Cancel
+              </button>
+            </div>
+          ) : null}
+        </div>
+      </div>
+      {line}
+    </Section>
+  );
+}
+
+function Instructions({ slug }: { slug: string }) {
+  const rpc = useRpc<typeof rpcContract>();
+  const q = useRpcQuery({
+    contract: rpcContract,
+    method: "files.read",
+    input: { slug, file: "identity" },
+  });
+  const [draft, setDraft] = useState<string | null>(null);
+  const { act, line } = useAct();
+  const n = draft === null ? 0 : chars(draft);
+  const save = () =>
+    void act(async () => {
+      if (draft === null || !q.data) return;
+      const r = await rpc.call("files.write", {
+        slug,
+        file: "identity",
+        content: draft,
+        expectedSha256: q.data.sha256,
+      });
+      if ("conflict" in r) throw new Error("They were changed elsewhere. Cancel and edit again.");
+      setDraft(null);
+      await q.refetch();
+    }, "Saved. The agent uses it from its next message.");
+  return (
+    <Section title="Instructions" hint="Who this agent is and the rules it always follows.">
+      {draft === null ? (
+        <>
+          <div className="max-h-[28rem] overflow-y-auto rounded-lg border border-border px-3 py-2 text-sm">
+            {q.data?.content.trim() ? (
+              <Markdown content={q.data.content} />
+            ) : (
+              <p className="text-muted-foreground">No instructions yet.</p>
+            )}
+          </div>
+          <button type="button" className={btn} onClick={() => setDraft(q.data?.content ?? "")}>
+            <Icon name="Edit" className="size-3.5" /> Edit
+          </button>
+        </>
+      ) : (
+        <>
+          <textarea
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            className={`${field} h-[28rem] resize-y font-mono text-[13px] leading-5`}
+            aria-label="Instructions"
+          />
+          <div className="flex items-center gap-2">
+            <button type="button" className={btn} disabled={n > INSTRUCTIONS_LIMIT} onClick={save}>
+              Save
+            </button>
+            <button type="button" className={btn} onClick={() => setDraft(null)}>
+              Cancel
+            </button>
+            <span
+              className={`ml-auto text-xs ${n > INSTRUCTIONS_LIMIT ? "text-destructive-text" : n >= INSTRUCTIONS_LIMIT * 0.9 ? "text-warning-text" : "text-muted-foreground"}`}
+            >
+              {fmt(n)} of {fmt(INSTRUCTIONS_LIMIT)} characters
+            </span>
+          </div>
+        </>
+      )}
+      {line}
+    </Section>
+  );
+}
+
+function WhereItWorks({ agent }: { agent: AgentSummary }) {
+  const rpc = useRpc<typeof rpcContract>();
+  const [adding, setAdding] = useState("");
+  const { act, line } = useAct();
+  const plain = agent.bindings.map(({ label: _l, ...b }) => b);
+  const save = (next: typeof plain) =>
+    act(() => rpc.call("agents.update", { slug: agent.slug, bindings: next }));
+  return (
+    <Section title="Where it works" hint="Projects and folders its work may use.">
+      {agent.bindings.length ? (
+        <ul className="space-y-1.5">
+          {agent.bindings.map((b, i) => (
+            <li
+              key={`${b.projectId ?? b.path}:${i}`}
+              className="flex items-center gap-2 rounded-lg border border-border px-2.5 py-1.5"
+            >
+              <Icon
+                name={b.projectId ? "Folder" : "FolderOpen"}
+                className="size-4 shrink-0 text-muted-foreground"
+              />
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-sm">{b.label}</p>
+                <input
+                  defaultValue={b.note}
+                  placeholder="What it is for (optional)"
+                  maxLength={200}
+                  onBlur={(e) => {
+                    if (e.target.value !== b.note)
+                      void save(
+                        plain.map((x, j) => (j === i ? { ...x, note: e.target.value } : x)),
+                      );
+                  }}
+                  className="w-full bg-transparent text-xs text-muted-foreground outline-none placeholder:text-muted-foreground/60"
+                  aria-label="Note"
+                />
+              </div>
+              <button
+                type="button"
+                className={btn}
+                aria-label="Remove"
+                onClick={() => void save(plain.filter((_, j) => j !== i))}
+              >
+                <Icon name="X" className="size-3.5" />
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="text-xs text-muted-foreground">Nothing yet: work runs in a scratch folder.</p>
+      )}
+      <input
+        value={adding}
+        onChange={(e) => setAdding(e.target.value)}
+        onKeyDown={(e) => {
+          const v = adding.trim();
+          if (e.key !== "Enter" || !v) return;
+          const b = v.startsWith("proj_") ? { projectId: v, note: "" } : { path: v, note: "" };
+          void save([...plain, b]).then(() => setAdding(""));
+        }}
+        placeholder="Add a folder path or project id, then Enter"
+        className={field}
+        aria-label="Add a folder or project"
+      />
+      {line}
+    </Section>
+  );
+}
+
+function Routes({ slug }: { slug: string }) {
+  const rpc = useRpc<typeof rpcContract>();
+  const q = useRpcQuery({ contract: rpcContract, method: "routes.list", input: { slug } });
+  const routes = q.data?.routes ?? [];
+  return (
+    <Section title="Threads this agent writes to" hint="Your own threads it passed messages into.">
+      {routes.length ? (
+        <ul className="divide-y divide-border">
+          {routes.map((r) => (
+            <li key={r.key} className="flex items-center gap-2 py-1.5">
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-sm">↗ {r.title}</p>
+                <p className="truncate text-xs text-muted-foreground">
+                  {r.keys.length ? `${r.keys.join(", ")} · ` : ""}
+                  {r.count}× · last {day(r.lastAt)}
+                </p>
+              </div>
+              <button
+                type="button"
+                className={btn}
+                onClick={() =>
+                  void rpc.call("routes.remove", { slug, key: r.key }).then(() => q.refetch())
+                }
+              >
+                Remove
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="text-xs text-muted-foreground">None yet.</p>
+      )}
+    </Section>
+  );
+}
+
+function SettingsPart({ agent }: { agent: AgentSummary }) {
+  const rpc = useRpc<typeof rpcContract>();
+  const navigate = useBbNavigate();
+  const { data } = useAgents();
+  const { act, line } = useAct();
+  const sections = data?.sections ?? [];
+  const hostId = data?.primaryHostId ?? null;
+  return (
+    <div>
+      <AvatarAndName agent={agent} />
+      <Section title="Section">
+        <select
+          value={
+            agent.sectionId && sections.some((s) => s.id === agent.sectionId) ? agent.sectionId : ""
+          }
+          onChange={(e) =>
+            void act(() =>
+              rpc.call("agents.move", {
+                slug: agent.slug,
+                sectionId: e.target.value || null,
+                before: null,
+              }),
+            )
+          }
+          className={`${field} appearance-auto`}
+          aria-label="Section"
+        >
+          <option value="">Unassigned</option>
+          {sections.map((s) => (
+            <option key={s.id} value={s.id}>
+              {s.name}
+            </option>
+          ))}
+        </select>
+      </Section>
+      <Section
+        title="Default model"
+        hint="The model that reads your messages. A pick in the composer overrides it for one message."
+      >
+        <div className="flex items-center gap-2">
+          {hostId ? (
+            <ProviderModelPicker
+              value={agent.defaultModel}
+              onChange={(v) =>
+                void act(() =>
+                  rpc.call("agents.update", {
+                    slug: agent.slug,
+                    model: { model: v.model, reasoning: v.reasoningLevel },
+                  }),
+                )
+              }
+              routing={{ kind: "host", hostId }}
+              allowProviderChange={false}
+              align="start"
+            />
+          ) : null}
+          {agent.ownModel ? (
+            <button
+              type="button"
+              className={btn}
+              onClick={() =>
+                void act(() => rpc.call("agents.update", { slug: agent.slug, model: null }))
+              }
+            >
+              Use the plugin default
+            </button>
+          ) : null}
+        </div>
+      </Section>
+      <Instructions slug={agent.slug} />
+      <WhereItWorks agent={agent} />
+      <Routes slug={agent.slug} />
+      <Section title="Advanced">
+        <div className="space-y-2">
+          <div>
+            <button
+              type="button"
+              className={btn}
+              disabled={agent.archived}
+              onClick={() =>
+                void act(async () => {
+                  const r = await rpc.call("agent.reset", { slug: agent.slug });
+                  if (!r.cleared) throw new Error(`Not now: ${r.reason ?? "the agent is busy"}.`);
+                }, "A fresh session starts with the next message.")
+              }
+            >
+              Start a fresh session
+            </button>
+            <p className="px-2 text-xs text-muted-foreground/80">
+              The agent keeps its instructions, memory and the recent chat.
+            </p>
+          </div>
+          {agent.archived ? (
+            <button
+              type="button"
+              className={btn}
+              onClick={() =>
+                void act(() => rpc.call("agents.unarchive", { slug: agent.slug }), "Restored.")
+              }
+            >
+              Restore agent
+            </button>
+          ) : (
+            <button
+              type="button"
+              className={`${btn} hover:text-destructive-text`}
+              onClick={() =>
+                void act(async () => {
+                  const r = await rpc.call("agents.archive", { slug: agent.slug });
+                  if (r.kept.length)
+                    throw new Error(
+                      `Archived. Kept: ${r.kept.map((k) => `${k.title} (${k.reason})`).join("; ")}`,
+                    );
+                }, "Archived.")
+              }
+            >
+              Archive agent
+            </button>
+          )}
+          {data?.diagnostics && agent.hasFrontDesk ? (
+            <button
+              type="button"
+              className={btn}
+              onClick={() =>
+                navigate.toPluginPanel(PANEL_ID, { subPath: `${agent.slug}/diagnostics` })
+              }
+            >
+              Open the raw dispatcher thread
+            </button>
+          ) : null}
+          {line}
+        </div>
+      </Section>
+    </div>
+  );
+}
+
+// ----- the tab ------------------------------------------------------------------------
+
+const PARTS: Array<{ id: PanelPart; label: string }> = [
+  { id: "files", label: "Files" },
+  { id: "starred", label: "Starred" },
+  { id: "memory", label: "Memory" },
+  { id: "settings", label: "Settings" },
+];
+
+export function AgentTab({ subPath }: { subPath: string }) {
+  const { data } = useAgents();
+  const slug = decodeSlug(subPath.split("/")[0] ?? "");
+  const agent = data?.agents.find((a) => a.slug === slug);
+  const part = usePanelPart(slug);
+  if (!agent)
+    return (
+      <p className="p-4 text-sm text-muted-foreground">
+        Open an agent to see its files, stars and memory.
+      </p>
+    );
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      <div className="flex items-center gap-3 px-4 pb-3 pt-4">
+        <button type="button" onClick={() => setPanelPart(slug, "settings")} aria-label="Settings">
+          <Avatar slug={agent.slug} name={agent.name} avatar={agent.avatar} size={72} />
+        </button>
+        <div className="min-w-0 flex-1">
+          <p className="truncate text-base font-semibold">{agent.name}</p>
+          {agent.role ? (
+            <p className="line-clamp-2 text-xs text-muted-foreground">{agent.role}</p>
+          ) : null}
+          <p className="mt-0.5 text-xs text-muted-foreground">
+            {modelName(agent.defaultModel.model)} · {agent.defaultModel.reasoningLevel}
+          </p>
+        </div>
+      </div>
+      <div className="mx-4 grid grid-cols-4 gap-0.5 rounded-lg bg-secondary p-0.5" role="tablist">
+        {PARTS.map((p) => (
+          <button
+            key={p.id}
+            type="button"
+            role="tab"
+            aria-selected={part === p.id}
+            onClick={() => setPanelPart(slug, p.id)}
+            className={`rounded-md py-1 text-xs font-medium transition-colors ${part === p.id ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"}`}
+          >
+            {p.label}
+          </button>
+        ))}
+      </div>
+      <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
+        {part === "files" ? <FilesPart slug={slug} /> : null}
+        {part === "starred" ? <StarredPart slug={slug} /> : null}
+        {part === "memory" ? <MemoryPart slug={slug} name={agent.name} /> : null}
+        {part === "settings" ? <SettingsPart agent={agent} /> : null}
+      </div>
+    </div>
+  );
+}

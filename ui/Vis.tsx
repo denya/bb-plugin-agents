@@ -108,6 +108,27 @@ function VisFrame({ slug, id }: { slug: string; id: string }) {
   );
 }
 
+/**
+ * Chat text keeps its line breaks, as in a messenger: a single newline
+ * becomes a hard break, except inside code fences and around table rows.
+ */
+export function keepLineBreaks(text: string): string {
+  const lines = text.split("\n");
+  let fence = false;
+  return lines
+    .map((line, i) => {
+      if (/^\s*(```|~~~)/.test(line)) {
+        fence = !fence;
+        return line;
+      }
+      const next = lines[i + 1];
+      if (fence || next === undefined || !line.trim() || !next.trim()) return line;
+      if (/^\s*\|/.test(line) || /^\s*\|/.test(next) || /\s{2}$/.test(line)) return line;
+      return `${line}  `;
+    })
+    .join("\n");
+}
+
 /** Markdown with visualizations where the text names them (only ids in `vis`). */
 export function RichText({
   slug,
@@ -138,7 +159,7 @@ export function RichText({
       {parts.map((p, i) =>
         p.kind === "md" ? (
           p.text.trim() ? (
-            <Markdown key={`md${i}`} content={p.text} />
+            <Markdown key={`md${i}`} content={keepLineBreaks(p.text)} />
           ) : null
         ) : (
           <VisFrame key={p.id} slug={slug} id={p.id} />

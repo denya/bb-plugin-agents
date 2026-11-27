@@ -28,6 +28,14 @@ import {
   unarchiveAgent,
   updateAgent,
 } from "./lib/ops.ts";
+import {
+  artifactsList,
+  clearWorking,
+  notesList,
+  notesRemove,
+  notesSave,
+  starsList,
+} from "./lib/panel.ts";
 import { Roles } from "./lib/roles.ts";
 import { forgetRoute, parseThreadSource, takeBack, threadSend } from "./lib/route.ts";
 import { errMessage, Runtime } from "./lib/runtime.ts";
@@ -425,6 +433,18 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         }
         return { ok: true as const };
       }),
+    "stars.list": ({ slug }) => ({ items: starsList(rt, requireSlug(slug)) }),
+    "artifacts.list": ({ slug }) => ({ items: artifactsList(rt, requireSlug(slug)) }),
+    "notes.list": ({ slug }) => notesList(rt, requireSlug(slug)),
+    "notes.save": (input) => notesSave(rt, { ...input, slug: requireSlug(input.slug) }),
+    "notes.remove": async ({ slug, id }) => {
+      await notesRemove(rt, requireSlug(slug), id);
+      return { ok: true as const };
+    },
+    "notes.clearWorking": async ({ slug }) => {
+      await clearWorking(rt, requireSlug(slug));
+      return { ok: true as const };
+    },
     "vis.source": async ({ slug, id }) => {
       const html = await readVis(store.dir(requireSlug(slug)), id);
       if (html === null) throw new Error("No such visualization.");

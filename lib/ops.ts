@@ -35,7 +35,10 @@ export interface AgentSummary {
   order: number;
   avatar: AgentJson["avatar"];
   defaultModel: { providerId: string; model: string; reasoningLevel: string };
+  /** The agent has its own model (agent.json model), not the plugin default. */
+  ownModel: boolean;
   role: string;
+  bindings: Array<{ projectId?: string; path?: string; note: string; label: string }>;
 }
 
 function lastPublicLine(entries: readonly PublicEntry[]): string {
@@ -83,6 +86,11 @@ export function summarize(rt: Runtime, slug: string): AgentSummary {
       reasoningLevel: rt.deskModel(slug, null).reasoning,
     },
     role: rt.roleLine(slug),
+    ownModel: record.agent.model !== null,
+    bindings: record.agent.bindings.map((b) => ({
+      ...b,
+      label: b.projectId ? (rt.projectName(b.projectId) ?? "A project") : (b.path ?? ""),
+    })),
   };
 }
 
@@ -507,6 +515,12 @@ export async function filesWrite(
     if (currentSha !== input.expectedSha256)
       return { conflict: true as const, currentSha256: currentSha };
     const sha = await rt.store.writeFileText(input.slug, input.file, input.content);
+    // v3 7.6: new instructions reach the agent before its next message.
+    const agent = rt.store.require(input.slug).agent;
+    if (input.file === "identity" && agent.frontDesk.threadId) {
+      agent.seedDirty = true;
+      await rt.store.saveAgent(input.slug);
+    }
     await rt.rebuildSeed(input.slug);
     rt.signal(input.slug, "files");
     return { sha256: sha };

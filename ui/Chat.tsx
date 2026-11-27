@@ -24,6 +24,7 @@ import type {
 } from "../lib/types.ts";
 import { Composer, type ModelValue, type ReplyTarget } from "./Composer.tsx";
 import { dayLabel, elapsed, timeLabel } from "./format.ts";
+import { useScrollRequest } from "./panelState.ts";
 import { errorText, TASK_TAB, useChat, useTasks } from "./shared.ts";
 import { plainText, RichText } from "./Vis.tsx";
 
@@ -438,6 +439,27 @@ export function AgentChat({
   const [flash, setFlash] = useState("");
   const [menu, setMenu] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  // v3 10.3: a star or a file in the Agent panel scrolls here and flashes the entry.
+  const scrollReq = useScrollRequest(slug);
+  useEffect(() => {
+    if (!scrollReq) return;
+    const el = scrollRef.current?.querySelector<HTMLElement>(`[data-entry="${scrollReq.anchor}"]`);
+    if (!el) return;
+    el.scrollIntoView({ block: "center", behavior: "smooth" });
+    el.classList.add(
+      "rounded-xl",
+      "ring-2",
+      "ring-brand/60",
+      "ring-offset-4",
+      "ring-offset-background",
+    );
+    const t = setTimeout(
+      () =>
+        el.classList.remove("ring-2", "ring-brand/60", "ring-offset-4", "ring-offset-background"),
+      1600,
+    );
+    return () => clearTimeout(t);
+  }, [scrollReq]);
   const entries: PublicEntry[] = chat.data?.entries ?? [];
   const starred = useMemo(() => new Set(chat.data?.starred ?? []), [chat.data]);
   const taskByRef = useMemo(

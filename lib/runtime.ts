@@ -92,6 +92,8 @@ export function errMessage(err: unknown): string {
 }
 
 const nowIso = () => new Date().toISOString();
+/** Test agents: no pushes, no shared memory (migration uses the same test). */
+export const isSandbox = (slug: string) => slug.startsWith("sandbox");
 
 /** Live worker per spec 7.9 "Cap". */
 export function isLive(t: Task): boolean {
@@ -1257,6 +1259,8 @@ export class Runtime {
 
   async notify(slug: string, task: Task, text: string, kind: "result" | "review" | "needs_you") {
     if (kind === "needs_you" ? !this.settings.notifyNeedsYou : !this.settings.notifyResults) return;
+    // Test agents never push (the user, 2026-11-27).
+    if (isSandbox(slug)) return;
     const record = this.store.require(slug);
     const firstLine =
       scrub(text, this.titleOf(slug))

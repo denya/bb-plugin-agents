@@ -126,3 +126,22 @@ test("agents_remember writes notes.json; duplicates and bad calls change nothing
   );
   expect(await rt.store.readFileText("s", "state")).toContain("ждём выписку");
 });
+
+test("sandbox agents never send push notifications", async () => {
+  const calls: unknown[] = [];
+  const { rt } = await fakeRuntime(
+    {},
+    { plugins: { callRpc: async (a: unknown) => calls.push(a) } },
+  );
+  rt.settings = { ...rt.settings, notifyResults: true, notifyNeedsYou: true };
+  const task = { title: "T" } as Parameters<typeof rt.notify>[1];
+  await rt.notify("s", task, "done", "result");
+  expect(calls).toHaveLength(1);
+  await rt.store.create(
+    { ...rt.store.require("s").agent, slug: "sandbox-x", name: "Sandbox X" },
+    "",
+  );
+  await rt.notify("sandbox-x", task, "done", "result");
+  await rt.notify("sandbox-x", task, "approve", "needs_you");
+  expect(calls).toHaveLength(1);
+});
