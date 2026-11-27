@@ -27,7 +27,13 @@ import { Icon } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
 import { rpcContract } from "../contract.ts";
 import type { AgentSummary, TaskView } from "../lib/ops.ts";
-import type { NoticeEntry, PublicEntry, TaskEntry, UserEntry } from "../lib/types.ts";
+import {
+  FILE_LIMITS,
+  type NoticeEntry,
+  type PublicEntry,
+  type TaskEntry,
+  type UserEntry,
+} from "../lib/types.ts";
 import { dayLabel, decodeSlug, elapsed, streamItems, timeLabel } from "./format.ts";
 
 const PANEL_ID = "home";
@@ -1044,9 +1050,9 @@ export function TaskTab({ subPath, params }: { subPath: string; params?: unknown
 }
 
 const FILES = [
-  { file: "identity" as const, label: "Identity and standing rules", limit: 4096 },
-  { file: "memory" as const, label: "Memory", limit: 4096 },
-  { file: "state" as const, label: "Where we are", limit: 2048 },
+  { file: "identity" as const, label: "Identity and standing rules", limit: FILE_LIMITS.identity },
+  { file: "memory" as const, label: "Memory", limit: FILE_LIMITS.memory },
+  { file: "state" as const, label: "Where we are", limit: FILE_LIMITS.state },
 ];
 
 function FileEditor({

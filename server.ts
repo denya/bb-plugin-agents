@@ -34,7 +34,7 @@ import {
   stopTask,
   tellTask,
 } from "./lib/tasks.ts";
-import type { Settings, UserEntry } from "./lib/types.ts";
+import { FILE_LIMITS, type Settings, type UserEntry } from "./lib/types.ts";
 
 export { rpcContract };
 
@@ -279,13 +279,12 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
   });
   tool({
     name: "agents_remember",
-    description:
-      "Write memory (lasting rules and facts, 4096 bytes) or state notes (where each line of work stands, 2048 bytes).",
+    description: `Write memory (lasting rules and facts, ${FILE_LIMITS.memory} bytes) or state notes (where each line of work stands, ${FILE_LIMITS.state} bytes).`,
     labels: ["Updating notes", "Updated notes"],
     parameters: z.object({
       file: z.enum(["memory", "state"]),
       op: z.enum(["append", "replace"]),
-      text: z.string().max(4096),
+      text: z.string().max(FILE_LIMITS.memory),
     }),
     run: (slug, args) => remember(rt, slug, args),
   });

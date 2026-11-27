@@ -272,3 +272,18 @@ test("a failed turn takes its error from provider/error", () => {
     },
   ]);
 });
+
+test("an identity of Budget's size reaches the seed uncut", () => {
+  const identity = `# Budget\n${"Доступы: CLI заметок в ~/code/notes-cli. ".repeat(90)}\n## Доступы\n- Заметки: CLI\n`;
+  expect(Buffer.byteLength(identity, "utf8")).toBeGreaterThan(4302);
+  const seed = buildSeed({
+    name: "Budget",
+    identity,
+    memory: "",
+    state: "",
+    bindings: [],
+    projectName: () => null,
+  });
+  expect(seed).toContain("## Доступы\n- Заметки: CLI");
+  expect(seed).not.toContain("(cut)");
+});

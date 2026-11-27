@@ -236,7 +236,7 @@ export interface Settings {
   showDiagnostics: boolean;
 }
 
-export const FILE_LIMITS = { identity: 4096, memory: 4096, state: 2048 } as const;
+export const FILE_LIMITS = { identity: 16384, memory: 16384, state: 2048 } as const;
 export type AgentFile = keyof typeof FILE_LIMITS;
 export const FILE_NAMES: Record<AgentFile, string> = {
   identity: "IDENTITY.md",

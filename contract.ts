@@ -3,7 +3,7 @@
 import { defineRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import type { AgentSummary, TaskView } from "./lib/ops.ts";
-import type { PublicEntry } from "./lib/types.ts";
+import { FILE_LIMITS, type PublicEntry } from "./lib/types.ts";
 
 const slug = z.string().min(1).max(64);
 const json = <T>() => z.custom<T>((v) => v !== null && typeof v === "object");
@@ -31,7 +31,7 @@ export const rpcContract = defineRpcContract({
     input: z
       .object({
         name: z.string().trim().min(1).max(80),
-        role: z.string().max(4000),
+        role: z.string().max(FILE_LIMITS.identity),
         bindings: z.array(binding).max(20),
       })
       .strict(),
@@ -117,7 +117,12 @@ export const rpcContract = defineRpcContract({
   },
   "files.write": {
     input: z
-      .object({ slug, file, content: z.string().max(8192), expectedSha256: z.string() })
+      .object({
+        slug,
+        file,
+        content: z.string().max(FILE_LIMITS.identity),
+        expectedSha256: z.string(),
+      })
       .strict(),
     output: z.union([
       z.object({ sha256: z.string() }),

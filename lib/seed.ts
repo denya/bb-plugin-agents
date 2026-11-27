@@ -26,6 +26,8 @@ export interface SeedInput {
   projectName: (projectId: string) => string | null;
 }
 
+export const SEED_MAX_CHARS = 32_000;
+
 export function buildSeed(input: SeedInput): string {
   const bindings =
     input.bindings.length === 0
@@ -91,7 +93,8 @@ ${fence(cut(input.state, FILE_LIMITS.state) || "(empty)")}
 ## Bindings
 ${bindings}
 `;
-  return seed.slice(0, 16_000);
+  // BB cuts configure instructions at 32,768 characters; stay below it.
+  return seed.length > SEED_MAX_CHARS ? `${seed.slice(0, SEED_MAX_CHARS)}\n(cut)` : seed;
 }
 
 export const WORKER_RULES = `You are a worker for one of the user's agents. Do the task in your first message
