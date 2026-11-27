@@ -200,20 +200,20 @@ export class Runtime {
   } {
     const threadId = context.thread.id;
     let info: RoleInfo | undefined = this.roles.get(threadId);
+    const known = info !== undefined;
     if (!info && context.origin.pluginId === this.bb.pluginId) {
-      if (!this.loggedOrigins.has(threadId)) {
-        this.loggedOrigins.add(threadId);
-        this.bb.log.info(
-          `configure: unbound own thread origin=${JSON.stringify(context.origin)} metadataKeys=${Object.keys(context.pluginMetadata).join(",")}`,
-        );
-      }
       info = this.roles.bindFromTicket(
         threadId,
         context.origin.pluginId,
         this.bb.pluginId,
         context.pluginMetadata,
       );
-      if (info) this.bb.log.info(`configure: bound ${info.role} for ${info.slug} by ticket`);
+    }
+    if (typeof context.pluginMetadata.ticket === "string" && !this.loggedOrigins.has(threadId)) {
+      this.loggedOrigins.add(threadId);
+      this.bb.log.info(
+        `configure first pass: role=${info?.role ?? "none"} via=${known ? "map" : info ? "ticket" : "unbound"} origin=${JSON.stringify(context.origin)}`,
+      );
     }
     if (info?.role === "front-desk") {
       const seed = this.seeds.get(info.slug);
@@ -577,21 +577,33 @@ export class Runtime {
 
   // ----- reading turns (spec 7.4) -------------------------------------------
 
-  private async readRows(threadId: string, afterSeq: number): Promise<EventRowLike[]> {
+  private readRows(threadId: string, afterSeq: number): Promise<EventRowLike[]> {
+    return this.listEvents(threadId, afterSeq, [...TURN_EVENT_TYPES], 20_000);
+  }
+
+  /** Pages threads.events.list (BB caps a page at 100 rows). */
+  async listEvents(
+    threadId: string,
+    afterSeq: number,
+    types: string[] | null,
+    maxRows: number,
+  ): Promise<EventRowLike[]> {
     const rows: EventRowLike[] = [];
     let cursor = afterSeq;
-    for (let page = 0; page < 50; page++) {
+    while (rows.length < maxRows) {
       const batch = (await this.sdk.threads.events.list({
         threadId,
         afterSeq: String(cursor),
-        types: [...TURN_EVENT_TYPES],
+        ...(types?.length
+          ? { types: types as unknown as Parameters<Sdk["threads"]["events"]["list"]>[0]["types"] }
+          : {}),
         order: "asc",
-        limit: "500",
+        limit: "100",
       })) as unknown as EventRowLike[];
       if (batch.length === 0) break;
       rows.push(...batch);
       cursor = batch[batch.length - 1]?.seq ?? cursor;
-      if (batch.length < 500) break;
+      if (batch.length < 100) break;
     }
     return rows;
   }
@@ -1436,12 +1448,7 @@ export class Runtime {
 
   private async clearHappened(threadId: string, afterSeq: number): Promise<boolean> {
     try {
-      const rows = (await this.sdk.threads.events.list({
-        threadId,
-        afterSeq: String(afterSeq),
-        order: "asc",
-        limit: "500",
-      })) as unknown as EventRowLike[];
+      const rows = await this.listEvents(threadId, afterSeq, ["system/operation"], 500);
       return rows.some((r) => {
         const d = (r.data ?? {}) as Record<string, unknown>;
         return (
@@ -1512,13 +1519,12 @@ export class Runtime {
     afterSeq: number,
   ): Promise<number | null> {
     try {
-      const rows = (await this.sdk.threads.events.list({
+      const rows = await this.listEvents(
         threadId,
-        afterSeq: String(Math.max(0, afterSeq)),
-        order: "asc",
-        limit: "500",
-        types: ["client/turn/requested"],
-      })) as unknown as EventRowLike[];
+        Math.max(0, afterSeq),
+        ["client/turn/requested"],
+        500,
+      );
       for (const r of rows) {
         const input = ((r.data ?? {}) as { input?: unknown[] }).input ?? [];
         if (correlationKeyOf(input) === key) return r.seq;

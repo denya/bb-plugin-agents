@@ -450,7 +450,7 @@ export async function remember(
   else {
     const line =
       args.file === "memory"
-        ? `- ${new Date().toISOString().slice(0, 10)}: ${args.text.trim()}`
+        ? `- ${new Date().toISOString().slice(0, 10)}: ${args.text.trim().replace(/^[-*]\s+/, "")}`
         : args.text.trim();
     next = `${current.replace(/\n*$/, current ? "\n" : "")}${line}\n`;
   }
