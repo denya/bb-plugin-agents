@@ -134,12 +134,13 @@ export async function startTask(
   if (unknown.length) throw new Error(`Unknown attachment handle(s): ${unknown.join(", ")}.`);
   const choice = await resolveModel(rt, args);
   if ("error" in choice) throw new Error(choice.error);
-  const where = await rt.planWhere(args.where, args.kind);
+  const ref = newTaskRef();
+  const where = await rt.planWhere(args.where, args.kind, slug, ref);
   if (typeof where === "string") throw new Error(where);
   const brief = `${args.brief.trim()}\n${await briefFooter(rt, slug, args)}`;
   const now = new Date().toISOString();
   const task: Task = {
-    ref: newTaskRef(),
+    ref,
     title: args.title.trim(),
     kind: args.kind,
     state: "queued",

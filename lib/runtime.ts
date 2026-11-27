@@ -2,6 +2,7 @@
 // lives in the sibling modules; this file sequences it inside each agent's
 // queue (spec 4, write rules) and owns the event handlers.
 
+import { mkdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
@@ -134,6 +135,11 @@ export class Runtime {
     }
     if (!this.personalProjectId) throw new Error("BB has no Personal project.");
     if (!this.primaryHostId) throw new Error("BB has no primary host.");
+  }
+
+  /** Root of per-task scratch folders: a sibling of agentsRoot. */
+  workRoot(): string {
+    return `${this.store.root.replace(/\/+$/, "")}-work`;
   }
 
   projectName(id: string): string | null {
@@ -934,7 +940,7 @@ export class Runtime {
   /** Environment and input for a task's worker, from its saved fields (7.9). */
   async planWorker(slug: string, task: Task): Promise<WorkerPlan | string> {
     await this.ensureContext();
-    const where = await this.planWhere(task.where, task.kind);
+    const where = await this.planWhere(task.where, task.kind, slug, task.ref);
     if (typeof where === "string") return where;
     const input: WorkerPlan["input"] = [{ type: "text", text: task.brief, mentions: [] }];
     const records = this.attachmentRecords(slug);
@@ -958,24 +964,25 @@ export class Runtime {
   async planWhere(
     where: Task["where"],
     kind: Task["kind"],
+    slug?: string,
+    ref?: string,
   ): Promise<Omit<WorkerPlan, "input"> | string> {
     void kind;
     const personal = this.personalProjectId as string;
     const host = this.primaryHostId as string;
     switch (where.mode) {
-      case "scratch":
-        // A child spawned with { workspace: "personal" } inherits its parent's
-        // personal folder; the provider form gives each worker its own folder
-        // (implementation note in DECISIONS.md).
+      case "scratch": {
+        // BB reuses a Personal-project parent's folder for a child that asks
+        // for a personal workspace (start-server.js resolveCreateThreadEnvironment),
+        // so each scratch task gets its own unmanaged folder instead.
+        if (!ref) return "internal: a scratch workspace needs a task reference";
+        const path = join(this.workRoot(), slug ?? "agent", ref);
+        await mkdir(path, { recursive: true });
         return {
           projectId: personal,
-          environment: {
-            type: "provider",
-            environmentProviderId: "personal-workspace",
-            inputs: null,
-            machine: { type: "existing", hostId: host },
-          },
+          environment: { type: "host", hostId: host, workspace: { type: "unmanaged", path } },
         };
+      }
       case "read": {
         const path = expandPath(where.path);
         if (!path.startsWith("/")) return "The folder must be an absolute path.";
