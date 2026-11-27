@@ -74,11 +74,11 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       default: 2,
       experimental_schema: z.number().int().min(1).max(5),
     },
-    resetGrowthTokens: {
+    resetAtTokens: {
       type: "number",
-      label: "Context growth that triggers a reset (tokens)",
-      default: 30000,
-      experimental_schema: z.number().int().min(1000).max(2_000_000),
+      label: "Reset the front desk's context at (tokens)",
+      default: 128000,
+      experimental_schema: z.number().int().min(16_000).max(2_000_000),
     },
     chatTailEntries: {
       type: "number",
@@ -105,7 +105,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     defaultWorkerModel: v.defaultWorkerModel,
     workerPermissionMode: mode.catch("auto").parse(v.workerPermissionMode),
     maxWorkers: v.maxWorkers,
-    resetGrowthTokens: v.resetGrowthTokens,
+    resetAtTokens: v.resetAtTokens,
     chatTailEntries: v.chatTailEntries,
     notifyResults: v.notifyResults,
     notifyNeedsYou: v.notifyNeedsYou,

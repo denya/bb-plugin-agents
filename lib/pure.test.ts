@@ -156,7 +156,8 @@ describe("fileLinks", () => {
 });
 
 describe("resetDecision", () => {
-  const base = { resetGrowthTokens: 30000, manual: false };
+  const base = { resetAtTokens: 128000, manual: false };
+  const u = (usedTokens: number) => ({ usedTokens, modelContextWindow: 1_000_000 });
   test("unknown usage never clears", () => {
     expect(
       resetDecision({ ...base, usage: null, baselineTokens: 1, turnsSinceReset: 9 }).action,
@@ -164,48 +165,40 @@ describe("resetDecision", () => {
   });
   test("first turn sets the baseline", () => {
     expect(
-      resetDecision({
-        ...base,
-        usage: { usedTokens: 20000, modelContextWindow: 200000 },
-        baselineTokens: null,
-        turnsSinceReset: 1,
-      }),
-    ).toEqual({ action: "set-baseline", baselineTokens: 20000 });
+      resetDecision({ ...base, usage: u(60000), baselineTokens: null, turnsSinceReset: 1 }),
+    ).toEqual({
+      action: "set-baseline",
+      baselineTokens: 60000,
+    });
   });
-  test("needs four turns and growth", () => {
-    const u = { usedTokens: 60000, modelContextWindow: 200000 };
+  test("clears at the absolute threshold after the turn minimum", () => {
     expect(
-      resetDecision({ ...base, usage: u, baselineTokens: 20000, turnsSinceReset: 3 }).action,
+      resetDecision({ ...base, usage: u(130000), baselineTokens: 60000, turnsSinceReset: 3 })
+        .action,
     ).toBe("none");
     expect(
-      resetDecision({ ...base, usage: u, baselineTokens: 20000, turnsSinceReset: 4 }).action,
+      resetDecision({ ...base, usage: u(127999), baselineTokens: 60000, turnsSinceReset: 9 })
+        .action,
+    ).toBe("none");
+    expect(
+      resetDecision({ ...base, usage: u(128000), baselineTokens: 60000, turnsSinceReset: 4 })
+        .action,
     ).toBe("clear");
     expect(
       resetDecision({
         ...base,
-        usage: { usedTokens: 40000, modelContextWindow: 200000 },
-        baselineTokens: 20000,
-        turnsSinceReset: 4,
+        resetAtTokens: 256000,
+        usage: u(200000),
+        baselineTokens: 60000,
+        turnsSinceReset: 9,
       }).action,
     ).toBe("none");
   });
-  test("floor rule ignored when the baseline is above it", () => {
+  test("a session that starts above the threshold is not reset over and over", () => {
     expect(
-      resetDecision({
-        ...base,
-        usage: { usedTokens: 140000, modelContextWindow: 200000 },
-        baselineTokens: 125000,
-        turnsSinceReset: 5,
-      }).action,
+      resetDecision({ ...base, usage: u(140000), baselineTokens: 130000, turnsSinceReset: 9 })
+        .action,
     ).toBe("none");
-    expect(
-      resetDecision({
-        ...base,
-        usage: { usedTokens: 125000, modelContextWindow: 200000 },
-        baselineTokens: 100000,
-        turnsSinceReset: 5,
-      }).action,
-    ).toBe("clear");
   });
   test("manual skips guards", () => {
     expect(

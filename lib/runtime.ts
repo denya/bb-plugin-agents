@@ -102,6 +102,8 @@ export class Runtime {
   agentOnly = true;
   /** Front desks whose turn is running (drives the "working…" line). */
   readonly working = new Set<string>();
+  /** Agents with a front-desk turn the plugin started and not yet settled. */
+  readonly awaiting = new Map<string, number>();
   private readonly storageRoots = new Map<string, string | null>();
   private readonly projectNames = new Map<string, string>();
   private readonly loggedOrigins = new Set<string>();
@@ -387,7 +389,12 @@ export class Runtime {
     });
   }
 
-  /** Inside the agent queue: spawn the front desk or send to it. */
+  /**
+   * Inside the agent queue: spawn the front desk, send to it, or hold the
+   * message in the outbox. One message per front-desk turn: a message sent
+   * while a turn is in flight would be steered into that turn (or grouped
+   * with other queued rows) and get no answer of its own.
+   */
   private async deliver(slug: string, entry: UserEntry, items: TextItem[]): Promise<void> {
     const record = this.store.require(slug);
     const fd = record.agent.frontDesk;
@@ -395,10 +402,26 @@ export class Runtime {
       await this.spawnFrontDesk(slug, entry, items);
       return;
     }
+    if (await this.frontDeskBusy(slug)) {
+      await this.store.patch(slug, entry.id, {
+        delivery: "queued",
+        held: true,
+        queuedMessageId: null,
+      });
+      this.signal(slug, "delivery");
+      return;
+    }
+    await this.sendNow(slug, entry, items);
+  }
+
+  private async sendNow(slug: string, entry: UserEntry, items: TextItem[]): Promise<void> {
+    const fd = this.store.require(slug).agent.frontDesk;
+    const threadId = fd.threadId as string;
+    this.awaiting.set(slug, Date.now());
     try {
       const result = await this.sdk.threads.send({
-        threadId: fd.threadId,
-        mode: "auto",
+        threadId,
+        mode: "queue-if-active",
         model: this.settings.frontDeskModel,
         reasoningLevel: this.settings.frontDeskReasoning,
         input: items,
@@ -406,16 +429,19 @@ export class Runtime {
       if (result.delivery === "sent") {
         await this.store.patch(slug, entry.id, {
           delivery: "sent",
+          held: false,
           messageSequence: result.messageSequence,
         });
         await this.applyDelivery(slug, entry);
       } else {
         await this.store.patch(slug, entry.id, {
           delivery: "queued",
+          held: false,
           queuedMessageId: result.queuedMessage.id,
         });
       }
     } catch (err) {
+      this.awaiting.delete(slug);
       const status = httpStatus(err);
       const definite = status !== null && status >= 400 && status < 500;
       this.bb.log.warn(`front-desk send failed (${status ?? "no status"}): ${errMessage(err)}`);
@@ -424,9 +450,76 @@ export class Runtime {
         this.dropFrontDesk(slug);
         await this.store.saveAgent(slug);
       }
-      await this.store.patch(slug, entry.id, { delivery: definite ? "failed" : "uncertain" });
+      await this.store.patch(slug, entry.id, {
+        delivery: definite ? "failed" : "uncertain",
+        held: false,
+      });
     }
     this.signal(slug, "delivery");
+  }
+
+  /** A front-desk turn is in flight, queued in BB, or the thread is not idle. */
+  private async frontDeskBusy(slug: string): Promise<boolean> {
+    const fd = this.store.require(slug).agent.frontDesk;
+    if (!fd.threadId) return false;
+    const since = this.awaiting.get(slug);
+    if (since !== undefined && Date.now() - since < 15 * 60_000) return true;
+    if (this.working.has(slug)) return true;
+    try {
+      const thread = await this.sdk.threads.get({ threadId: fd.threadId });
+      if (thread.status !== "idle" && thread.status !== "error") return true;
+      if (thread.queuedMessageCount > 0) return true;
+    } catch {
+      return false;
+    }
+    this.awaiting.delete(slug);
+    return false;
+  }
+
+  /** Oldest held message or wake of an agent, in arrival order. */
+  private nextHeld(slug: string): { entry?: UserEntry; wake?: Task } | null {
+    const user = this.store
+      .view(slug)
+      .find((e): e is UserEntry => e.kind === "user" && e.held === true && e.delivery === "queued");
+    const wake = this.store
+      .require(slug)
+      .tasks.tasks.filter((t) => t.wakeDelivery?.held)
+      .sort((a, b) =>
+        (a.wakeDelivery?.heldAt ?? "").localeCompare(b.wakeDelivery?.heldAt ?? ""),
+      )[0];
+    if (!user && !wake) return null;
+    if (user && wake && (wake.wakeDelivery?.heldAt ?? "") < user.ts) return { wake };
+    return user ? { entry: user } : { wake: wake as Task };
+  }
+
+  /** Sends the next held item when the front desk is free. Inside the queue. */
+  async drainOutbox(slug: string): Promise<void> {
+    const next = this.nextHeld(slug);
+    if (!next || (await this.frontDeskBusy(slug))) return;
+    if (next.wake) {
+      await this.sendWake(slug, next.wake);
+      return;
+    }
+    const entry = next.entry as UserEntry;
+    const fd = this.store.require(slug).agent.frontDesk;
+    const built = this.buildInput(slug, {
+      sender: entry.sender,
+      replyToRef: entry.replyTo,
+      attachments: entry.attachments,
+      key: entry.clientKey,
+      wakeRef: null,
+      text: entry.text,
+    });
+    const intentSeq = fd.threadId ? await this.newestSeq(fd.threadId) : null;
+    await this.store.patch(slug, entry.id, {
+      intentSeq,
+      stateRange: built.stateRange,
+      historyFor: built.historyFor,
+      tasksHash: built.tasksHash,
+    });
+    const fresh = this.store.entry(slug, entry.id) as UserEntry;
+    if (!fd.threadId) await this.spawnFrontDesk(slug, fresh, built.items);
+    else await this.sendNow(slug, fresh, built.items);
   }
 
   private dropFrontDesk(slug: string): void {
@@ -471,6 +564,7 @@ export class Runtime {
         input: items,
       });
       this.attachFrontDesk(slug, thread.id);
+      this.awaiting.set(slug, Date.now());
       await this.store.saveAgent(slug);
       // Spawn proves creation, not dispatch: the entry stays pending until
       // the first turn/started (or message.queued) of this thread.
@@ -583,6 +677,21 @@ export class Runtime {
     const fd = this.store.require(slug).agent.frontDesk;
     if (!fd.threadId) return;
     const key = `wake:${task.ref}:${task.revision}`;
+    if (await this.frontDeskBusy(slug)) {
+      task.wakeDelivery = {
+        key,
+        delivery: "pending",
+        queuedMessageId: null,
+        stateRange: null,
+        historyFor: null,
+        tasksHash: null,
+        intentSeq: null,
+        held: true,
+        heldAt: nowIso(),
+      };
+      await this.store.saveTasks(slug);
+      return;
+    }
     const built = this.buildInput(slug, {
       sender: { kind: "user" },
       replyToRef: null,
@@ -599,9 +708,11 @@ export class Runtime {
       historyFor: built.historyFor,
       tasksHash: built.tasksHash,
       intentSeq: await this.newestSeq(fd.threadId),
+      held: false,
     };
     task.wakeDelivery = wd;
     await this.store.saveTasks(slug);
+    this.awaiting.set(slug, Date.now());
     try {
       const result = await this.sdk.threads.send({
         threadId: fd.threadId,
@@ -618,6 +729,7 @@ export class Runtime {
         wd.queuedMessageId = result.queuedMessage.id;
       }
     } catch (err) {
+      this.awaiting.delete(slug);
       const status = httpStatus(err);
       wd.delivery = status !== null && status >= 400 && status < 500 ? "failed" : "uncertain";
       this.bb.log.warn(`wake failed: ${errMessage(err)}`);
@@ -1233,7 +1345,15 @@ export class Runtime {
   onThreadSettled(thread: ThreadDto, failure?: { error: string | null }): void {
     const info = this.roles.get(thread.id);
     if (!info) return;
-    void this.store.run(info.slug, () => this.processThread(info.slug, thread.id, failure));
+    void this.store.run(info.slug, async () => {
+      await this.processThread(info.slug, thread.id, failure);
+      if (info.role === "front-desk") {
+        // The turn is over (idle or failed): the next held message may go.
+        this.awaiting.delete(info.slug);
+        this.working.delete(info.slug);
+        await this.drainOutbox(info.slug);
+      }
+    });
   }
 
   onThreadGone(thread: ThreadDto): void {
@@ -1422,7 +1542,7 @@ export class Runtime {
       usage,
       baselineTokens: fd.baselineTokens,
       turnsSinceReset: fd.turnsSinceReset,
-      resetGrowthTokens: this.settings.resetGrowthTokens,
+      resetAtTokens: this.settings.resetAtTokens,
       manual,
     });
     if (decision.action === "set-baseline") {
@@ -1543,8 +1663,9 @@ export class Runtime {
     await this.checkInteractions(slug);
     // 5. Unconfirmed sends.
     notes.push(...(await this.reconcileSends(slug)));
-    // 8. Start queued tasks.
+    // 8. Start queued tasks; send the next held message if the desk is free.
     await this.drain(slug);
+    await this.drainOutbox(slug);
     if (full) notes.push(...(await this.strayThreads(slug)));
     this.signal(slug, "reconcile");
     return notes;
@@ -1575,6 +1696,7 @@ export class Runtime {
       .filter(
         (e): e is UserEntry =>
           e.kind === "user" &&
+          e.held !== true &&
           (e.delivery === "pending" || e.delivery === "queued" || e.delivery === "uncertain"),
       );
     if (!threadId || waiting.length === 0) return notes;
@@ -1663,10 +1785,8 @@ export class Runtime {
       if (fd.baselineTokens !== null && fd.threadId) {
         try {
           const ctx = await this.sdk.threads.context({ threadId: fd.threadId });
-          if (ctx.usage && fd.baselineTokens >= 0.6 * ctx.usage.modelContextWindow)
-            notes.push(
-              "the provider's starting context is above 60% of the window; only growth triggers a reset",
-            );
+          if (ctx.usage && fd.baselineTokens >= this.settings.resetAtTokens)
+            notes.push("the front desk starts above resetAtTokens; automatic resets are off");
         } catch {
           // usage unknown; nothing to report
         }

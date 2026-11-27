@@ -80,6 +80,9 @@ export interface WakeDelivery {
   historyFor: number | null;
   tasksHash: string | null;
   intentSeq: number | null;
+  /** Held in the plugin's outbox until the front desk's current turn ends. */
+  held?: boolean;
+  heldAt?: string;
 }
 
 export interface Task {
@@ -172,6 +175,8 @@ export interface UserEntry extends ChatBase {
   stateRange: [string, string] | null;
   historyFor: number | null;
   tasksHash: string | null;
+  /** Held in the plugin's outbox until the front desk's current turn ends. */
+  held?: boolean;
 }
 
 export interface AgentEntry extends ChatBase {
@@ -224,7 +229,7 @@ export interface Settings {
   defaultWorkerModel: string;
   workerPermissionMode: "auto" | "accept-edits";
   maxWorkers: number;
-  resetGrowthTokens: number;
+  resetAtTokens: number;
   chatTailEntries: number;
   notifyResults: boolean;
   notifyNeedsYou: boolean;

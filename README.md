@@ -47,7 +47,7 @@ by hand; it reaches the agent after its next context reset.
 | `defaultWorkerProvider` / `defaultWorkerModel` | `claude-code` / `claude-fable-5-2` |
 | `workerPermissionMode` | `auto` |
 | `maxWorkers` | `2` |
-| `resetGrowthTokens` | `30000` |
+| `resetAtTokens` | `128000` — reset the front desk's context when it reaches this many tokens (for example `256000` for a bigger window); never sooner than 4 turns after the last reset |
 | `chatTailEntries` | `12` |
 | `notifyResults` / `notifyNeedsYou` | `true` / `true` |
 | `showDiagnostics` | `false` |
@@ -90,10 +90,13 @@ doctor` — all take `--json`.
    `client/turn/requested` event (`data.input`) (gate G8).
 5. **`threads.get` does not include the environment**; the plugin reads
    `environments.get` (archive check, hosts, reuse).
-6. **Send modes**: user messages `auto`; follow-ups `steer-if-active` /
-   `queue-if-active`; wakes `queue-if-active` (BB has no plain `queue`).
-   With BB's steer-on-Enter default, a message sent while the front desk is
-   busy usually joins the running turn instead of queueing.
+6. **One message per front-desk turn (outbox).** A message sent while the
+   front desk is mid-turn used to be steered into that turn (BB's `auto`
+   mode), and BB can also group queued rows into one dispatch; either way
+   several messages got one answer. The plugin now holds such messages
+   (shown "queued") and sends the next one, with `queue-if-active`, only
+   when the previous turn has settled; wakes use the same outbox.
+   Follow-ups to workers use `steer-if-active` / `queue-if-active`.
 7. **Front-desk sends carry the current model setting**, and Retry re-sends
    the last message when the model changed since the failure (BB's
    `threads.retry` replays the failed turn with its recorded model).
