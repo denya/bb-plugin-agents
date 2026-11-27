@@ -91,7 +91,7 @@ function ActionBar({
       </button>
       {onReply ? (
         <button type="button" className={btn} aria-label="Reply" title="Reply" onClick={onReply}>
-          <Icon name="CornerUpLeft" className="size-3.5" />
+          <Icon name="CornerDownLeft" className="size-3.5" />
         </button>
       ) : null}
     </div>
@@ -143,7 +143,7 @@ function UserMessage({
                 key={a.handle}
                 className="flex items-center gap-1 rounded-md border border-border px-1.5 text-xs text-muted-foreground"
               >
-                <Icon name={a.type === "localImage" ? "Image" : "File"} className="size-3" />
+                <Icon name="File" className="size-3" />
                 {a.name}
               </span>
             ))}
@@ -302,9 +302,9 @@ function StatusLine({
         data-entry={entry.id}
       >
         {running ? (
-          <Icon name="Loader" className="size-3.5 animate-spin" />
+          <Icon name="Spinner" className="size-3.5 animate-spin" />
         ) : (
-          <Icon name={approval ? "CircleAlert" : "CircleStop"} className="size-3.5" />
+          <Icon name={approval ? "AlertCircle" : "CircleX"} className="size-3.5" />
         )}
         <span className="min-w-0 truncate font-medium">↗ {routed.title}</span>
         <span className="shrink-0">— {label}</span>
@@ -337,9 +337,9 @@ function StatusLine({
       data-entry={entry.id}
     >
       {running ? (
-        <Icon name="Loader" className="size-3.5 animate-spin" />
+        <Icon name="Spinner" className="size-3.5 animate-spin" />
       ) : (
-        <Icon name={approval ? "CircleAlert" : "CircleStop"} className="size-3.5" />
+        <Icon name={approval ? "AlertCircle" : "CircleX"} className="size-3.5" />
       )}
       <span className="min-w-0 truncate font-medium">{entry.title}</span>
       <span className="shrink-0">· {label}</span>
@@ -369,7 +369,7 @@ function Notice({ entry, onAction }: { entry: NoticeEntry; onAction: (e: NoticeE
     <div
       className={`my-2 flex items-center gap-2 text-xs ${entry.level === "error" ? "text-destructive-text" : "text-muted-foreground"}`}
     >
-      <Icon name={entry.level === "error" ? "CircleAlert" : "Info"} className="size-3.5 shrink-0" />
+      <Icon name={entry.level === "error" ? "AlertCircle" : "Info"} className="size-3.5 shrink-0" />
       <span className="flex-1">{entry.text}</span>
       {entry.action === "retry-front-desk" ? (
         <Button size="sm" variant="ghost" onClick={() => onAction(entry)}>
@@ -669,7 +669,7 @@ export function AgentChat({
             {rows}
             {agent?.working ? (
               <p className="my-3 flex items-center gap-2 text-xs text-muted-foreground">
-                <Icon name="Loader" className="size-3.5 animate-spin" /> {agentName} is writing…
+                <Icon name="Spinner" className="size-3.5 animate-spin" /> {agentName} is writing…
               </p>
             ) : null}
             {flash ? (

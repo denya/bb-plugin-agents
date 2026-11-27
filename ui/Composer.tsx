@@ -225,7 +225,7 @@ export function Composer({
                   key={f.path}
                   className="flex items-center gap-1 rounded-md bg-secondary px-2 py-0.5 text-xs text-secondary-foreground"
                 >
-                  <Icon name={f.type === "localImage" ? "Image" : "File"} className="size-3" />
+                  <Icon name="File" className="size-3" />
                   {f.name}
                   <button
                     type="button"
@@ -239,7 +239,7 @@ export function Composer({
               ))}
               {uploading ? (
                 <span className="flex items-center gap-1 rounded-md bg-secondary px-2 py-0.5 text-xs text-muted-foreground">
-                  <Icon name="Loader" className="size-3 animate-spin" /> uploading
+                  <Icon name="Spinner" className="size-3 animate-spin" /> uploading
                 </span>
               ) : null}
             </div>

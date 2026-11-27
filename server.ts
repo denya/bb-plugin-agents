@@ -578,6 +578,51 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
             );
           },
         }),
+        routes: cliCommand({
+          summary: "Threads of the user's this agent writes to (v3 18.3); `rm <number>` forgets one",
+          positionals: [
+            { name: "slug", description: "Agent slug", required: true },
+            { name: "action", description: "rm", required: false },
+            { name: "number", description: "Row number from the list", required: false },
+          ],
+          options: { json },
+          run: async ({ positionals, options }) => {
+            const slug = needAgent(positionals.slug);
+            const record = store.require(slug);
+            if (positionals.action) {
+              const n = Number(positionals.number);
+              if (positionals.action !== "rm" || !Number.isInteger(n) || n < 1)
+                throw new PluginCliError("Use: bb agents routes <slug> rm <number>", {
+                  code: "usage",
+                });
+              const hit = record.routes.routes[n - 1];
+              if (!hit) throw new PluginCliError(`No route number ${n}.`, { code: "not_found" });
+              await store.run(slug, async () => {
+                forgetRoute(record.routes, hit.threadId);
+                await store.saveRoutes(slug);
+              });
+              rt.signal(slug, "routes");
+              return out(options.json, { removed: hit.title }, `Forgot «${hit.title}».`);
+            }
+            const rows = record.routes.routes.map((r, i) => ({
+              n: i + 1,
+              title: r.title,
+              keys: r.keys,
+              count: r.count,
+              lastAt: r.lastAt,
+              confirmedByUser: r.confirmedByUser,
+            }));
+            const text = rows.length
+              ? rows
+                  .map(
+                    (r) =>
+                      `${r.n}. «${r.title}» · ${r.count}× · last ${r.lastAt.slice(0, 10)}${r.keys.length ? ` · names: ${r.keys.join(", ")}` : ""}`,
+                  )
+                  .join("\n")
+              : "No threads yet.";
+            return out(options.json, rows, text);
+          },
+        }),
         say: cliCommand({
           summary: "Send a message to an agent (marked as coming from you, not the user)",
           positionals: [

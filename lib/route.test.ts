@@ -322,3 +322,11 @@ test("the routed text carries the user's words and the footer", () => {
   expect(text.endsWith(footer)).toBe(true);
   expect(routedFooter("Budget", "news on the bar")).toContain("Do not answer through");
 });
+
+test("63b: a turn BB dispatched for the user's queued message and ours together is ours", () => {
+  const both = req(30, `пользователь: ещё одно\n\n[bb message from thread:thr_fd]\n\n${text}`, "agents");
+  expect(bindRoute([both, started(31, "t_shared")], { head, footer })).toMatchObject({
+    state: "bound",
+    turnId: "t_shared",
+  });
+});

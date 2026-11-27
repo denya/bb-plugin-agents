@@ -37,7 +37,7 @@ function RightMark({ agent }: { agent: AgentSummary }) {
   if (agent.running > 0 || agent.working)
     return (
       <Icon
-        name="Loader"
+        name="Spinner"
         className="size-3.5 animate-spin text-muted-foreground"
         aria-label="working"
       />
