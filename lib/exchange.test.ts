@@ -176,6 +176,9 @@ test("88: in an exchange turn the plugin refuses what needs the user", async () 
     exchangeRefusal(rt, "sandbox-b", tool, args);
   expect(r("agents_task_start", { authorised: ["send the email"] })).not.toBeNull();
   expect(r("agents_task_start", {})).toBeNull();
+  // Neon §19 #1: only the user picks a model; an exchange turn cannot.
+  for (const pick of [{ provider: "codex" }, { model: "gpt-6.2-sol" }, { reasoning: "xhigh" }])
+    expect(r("agents_task_start", pick)).toContain("only the user picks the model");
   expect(r("agents_thread_send", {})).not.toBeNull();
   expect(r("agents_route_forget", {})).not.toBeNull();
   expect(r("agents_remember", { target: "note" })).not.toBeNull();
@@ -332,13 +335,13 @@ test("returns survive a crash: kept in the receiver's file, replayed once", asyn
   await ask(rt, "sandbox-a", { agent: "sandbox-b", request: "Ответь." });
   runTurn(rt, "sandbox-b", lastUser(rt, "sandbox-b").id);
   const x = exchangeOfTurn(rt, "sandbox-b");
-  const key = `${x?.id}:result:t_r00001`;
+  const key = `${x?.id}:result:t_r00001:1`;
   const onDisk = async () =>
     (JSON.parse(await readFile(join(rt.store.dir("sandbox-b"), "exchanges.json"), "utf8")).outbox ??
       []) as Array<{
       key: string;
     }>;
-  const task = { ref: "t_r00001", title: "R", exchange: x } as unknown as Task;
+  const task = { ref: "t_r00001", revision: 1, title: "R", exchange: x } as unknown as Task;
   // The receiver writes the return to its own file inside its queue, before delivery.
   await rt.store.run("sandbox-b", async () => {
     await returnFor(rt, "sandbox-b", { kind: "result", task, text: "4" });
@@ -381,4 +384,89 @@ test("an empty drain does not block the next one", async () => {
   );
   await drainReturns(rt);
   expect(rt.store.view("sandbox-a").some((e) => e.kind === "user" && e.text === "да")).toBe(true);
+});
+
+test("Neon §19 #4: a retried task's new revision returns again; the same revision once", async () => {
+  const rt = await world();
+  await userSays(rt, "sandbox-a", "Попроси B.");
+  await ask(rt, "sandbox-a", { agent: "sandbox-b", request: "Сделай." });
+  runTurn(rt, "sandbox-b", lastUser(rt, "sandbox-b").id);
+  const x = exchangeOfTurn(rt, "sandbox-b");
+  for (const revision of [1, 1, 2]) {
+    const task = { ref: "t_r00009", revision, title: "R", exchange: x } as unknown as Task;
+    await rt.store.run("sandbox-b", () =>
+      returnFor(rt, "sandbox-b", { kind: "result", task, text: `rev ${revision}` }),
+    );
+    await drainReturns(rt);
+  }
+  const results = rt.store
+    .view("sandbox-a")
+    .filter(
+      (e) => e.kind === "user" && e.sender.kind === "agent" && e.sender.returnOf?.kind === "result",
+    )
+    .map((e) => (e as UserEntry).text);
+  expect(results).toHaveLength(2);
+  expect(results[1]).toContain("rev 2");
+});
+
+test("Neon §19 #2: an archived asker gets nothing; one failed return does not stop the rest", async () => {
+  const rt = await world();
+  await userSays(rt, "sandbox-a", "Попроси B.");
+  await ask(rt, "sandbox-a", { agent: "sandbox-b", request: "Ответь A." });
+  const fromA = lastUser(rt, "sandbox-b");
+  await userSays(rt, "sandbox-c", "Попроси B.");
+  await ask(rt, "sandbox-c", { agent: "sandbox-b", request: "Ответь C." });
+  const fromC = lastUser(rt, "sandbox-b");
+  runTurn(rt, "sandbox-b", fromA.id);
+  await rt.store.run("sandbox-b", () =>
+    returnFor(rt, "sandbox-b", { kind: "answer", text: "для A", turnId: "ta" }),
+  );
+  runTurn(rt, "sandbox-b", fromC.id);
+  await rt.store.run("sandbox-b", () =>
+    returnFor(rt, "sandbox-b", { kind: "answer", text: "для C", turnId: "tc" }),
+  );
+  rt.store.require("sandbox-a").agent.archivedAt = new Date().toISOString();
+  // C's delivery fails once.
+  const send = rt.chatSend;
+  let failOnce = true;
+  rt.chatSend = (async (slug: string, input: unknown) => {
+    if (slug === "sandbox-c" && failOnce) {
+      failOnce = false;
+      throw new Error("front desk not ready");
+    }
+    return (send as (s: string, i: unknown) => Promise<unknown>)(slug, input);
+  }) as typeof rt.chatSend;
+  await drainReturns(rt);
+  const said = (slug: string, text: string) =>
+    rt.store.view(slug).some((e) => e.kind === "user" && e.text.includes(text));
+  expect(said("sandbox-a", "для A")).toBe(false);
+  expect(said("sandbox-c", "для C")).toBe(true); // retried on a later pass
+  expect(rt.store.require("sandbox-b").exchanges.outbox ?? []).toEqual([]);
+});
+
+test("Neon §19 #5: a wake of exchange work does not say the user sent it", async () => {
+  const sends: Array<Record<string, unknown>> = [];
+  const { rt } = await fakeRuntime({
+    get: async () => ({ id: "thr_fd", status: "idle", queuedMessageCount: 0 }),
+    queuedMessages: { list: async () => [] },
+    interactions: { list: async () => [] },
+    send: async (a: Record<string, unknown>) => {
+      sends.push(a);
+      return { delivery: "sent", messageSequence: 1 };
+    },
+  });
+  const exchange = { id: "x_1", asker: "sandbox-a", depth: 1, chain: ["sandbox-a", "s"] };
+  for (const [ref, x] of [
+    ["t_w00001", exchange],
+    ["t_w00002", undefined],
+  ] as const) {
+    const task = { ref, revision: 1, title: "R", exchange: x } as unknown as Task;
+    rt.store.require("s").tasks.tasks = [task];
+    rt.store.require("s").agent.frontDesk.turnEntryId = null;
+    (rt as unknown as { awaiting: Map<string, number> }).awaiting.clear();
+    await rt.sendWake("s", task);
+  }
+  const [forAgent, forUser] = sends.map((s) => JSON.stringify(s));
+  expect(forAgent).toContain("at the user's agent «sandbox-a»'s request, not the user's");
+  expect(forUser).not.toContain("not the user's");
 });

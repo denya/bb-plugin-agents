@@ -192,3 +192,17 @@ test("96: activity marks and the accessible name", () => {
     activityMarks("Budget", { thinking: 0, working: 0, waiting: 0, needsYou: 0 }, 40).label,
   ).toBe("");
 });
+
+test("Neon §19 #3: reconcile drops a binding whose thread the list returns archived or hidden", async () => {
+  const { rt, byId } = await setup([T("thr_a"), T("thr_b"), T("thr_c")]);
+  for (const id of ["thr_a", "thr_b", "thr_c"]) await setThread(rt, id, "s");
+  const a = byId.get("thr_a");
+  if (a) a.archivedAt = 9;
+  const b = byId.get("thr_b");
+  if (b) b.visibility = "hidden";
+  // This list returns asked-for threads whatever their state.
+  rt.sdk.threads.list = (async (q: { threadIds?: string[]; offset?: number }) =>
+    q.offset ? [] : [...byId.values()].filter((t) => q.threadIds?.includes(t.id))) as never;
+  await reconcileBindings(rt);
+  expect(Object.keys(rt.store.bindings.threads)).toEqual(["thr_c"]);
+});

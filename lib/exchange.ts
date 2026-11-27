@@ -55,9 +55,12 @@ export function exchangeRefusal(
   const why = "This turn answers another agent, not the user";
   switch (tool) {
     case "agents_task_start":
-      return Array.isArray(args.authorised) && args.authorised.length
-        ? `${why}: it cannot authorise outside actions. Start the work without them, or ask the user.`
-        : null;
+      if (Array.isArray(args.authorised) && args.authorised.length)
+        return `${why}: it cannot authorise outside actions. Start the work without them, or ask the user.`;
+      // Only the user picks a model (6.3); work for another agent runs on the default.
+      if (args.provider || args.model || args.reasoning)
+        return `${why}: only the user picks the model. Start the work without provider, model or reasoning.`;
+      return null;
     case "agents_task_tell":
     case "agents_task_stop":
     case "agents_task_close": {
@@ -327,7 +330,9 @@ export function drainReturns(rt: Runtime): Promise<void> {
 const clientKeyFor = (key: string) => `ck_${sha256(key).slice(0, 16)}`;
 
 async function deliverReturn(rt: Runtime, r: PendingReturn): Promise<void> {
-  if (!rt.store.get(r.asker)) return;
+  const asker = rt.store.get(r.asker);
+  // A gone or archived asker gets nothing; the return is dropped as done.
+  if (!asker || asker.agent.archivedAt) return;
   const decided = await rt.store.run(r.asker, async () => {
     const item = rt.store.require(r.asker).exchanges.items.find((i) => i.id === r.exchange);
     if (!item) return null;
@@ -411,6 +416,6 @@ export async function returnFor(
     kind: "result",
     text: what.text.slice(0, SOURCE_MAX),
     title: what.task.title,
-    key: `${x.id}:result:${what.task.ref}`,
+    key: `${x.id}:result:${what.task.ref}:${what.task.revision}`,
   });
 }

@@ -220,10 +220,13 @@ export function reconcileBindings(rt: Runtime): Promise<string[]> {
       return !!r && !r.agent.archivedAt;
     };
     const ids = Object.keys(b.threads);
-    const listed = ids.length ? await listByIds(rt, ids) : new Map();
+    const listed = ids.length ? await listByIds(rt, ids) : new Map<string, ListedThread>();
+    const mine = pluginThreads(rt);
     for (const id of ids) {
       const entry = b.threads[id] as ThreadBinding;
-      if (!listed.has(id) || !live(entry.agent)) {
+      // The list may return archived or hidden threads: check each one.
+      const t = listed.get(id);
+      if (!t || whyNotBindable(t, mine) || !live(entry.agent)) {
         if (entry.agent) await dropRoute(rt, entry.agent, id);
         delete b.threads[id];
         notes.push(`binding of ${id} dropped`);
