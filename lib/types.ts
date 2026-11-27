@@ -61,6 +61,9 @@ export interface AgentJson {
   seedDirty: boolean;
   /** v3 18.4: the question asked before routing, waiting for the user. */
   pendingRoute?: PendingRoute | null;
+  /** v3 19.5: talk switches. */
+  mayAsk?: boolean;
+  mayBeAsked?: boolean;
 }
 
 export type RouteRule = "reply" | "bound" | "known" | "title" | "confirmed";
@@ -189,6 +192,8 @@ export interface Task {
   purpose?: "avatar" | null;
   /** v3 18.5: a routed message; `threadId` stays null (not the plugin's thread). */
   route?: RouteInfo;
+  /** v3 19.5: started in an exchange turn; its wake carries the lineage on. */
+  exchange?: ExchangeRef;
   brief: string;
   lastInstruction: string | null;
   revision: number;
@@ -246,7 +251,16 @@ export interface UserEntry extends ChatBase {
   kind: "user";
   text: string;
   clientKey: string;
-  sender: { kind: "user" } | { kind: "agent-thread"; threadId: string };
+  sender:
+    | { kind: "user" }
+    | { kind: "agent-thread"; threadId: string }
+    /** v3 19.5: another of the user's agents asked, or this is its answer to our ask. */
+    | {
+        kind: "agent";
+        slug: string;
+        exchange: ExchangeRef;
+        returnOf?: { kind: "answer" | "result"; title: string | null };
+      };
   replyTo: string | null;
   attachments: AttachmentRecord[];
   delivery: Delivery;
@@ -299,7 +313,18 @@ export interface PatchEntry extends ChatBase {
   set: Record<string, unknown>;
 }
 
-export type ChatEntry = UserEntry | AgentEntry | TaskEntry | NoticeEntry | PatchEntry;
+/** v3 19.5: the asker's own outgoing ask, or a return shown without a wake. */
+export interface RelayEntry extends ChatBase {
+  kind: "relay";
+  dir: "out" | "in";
+  peer: string;
+  text: string;
+  title: string | null;
+  /** Never rendered and never given to a model. */
+  exchange: string;
+}
+
+export type ChatEntry = UserEntry | AgentEntry | TaskEntry | NoticeEntry | RelayEntry | PatchEntry;
 export type PublicEntry = Exclude<ChatEntry, PatchEntry>;
 
 /** A chat entry before the store assigns id and ts. */
@@ -324,6 +349,9 @@ export interface Settings {
   notifyResults: boolean;
   notifyNeedsYou: boolean;
   showDiagnostics: boolean;
+  /** v3 19.5 */
+  agentAsksPerHour: number;
+  agentAsksPerDay: number;
 }
 
 /**
@@ -443,4 +471,32 @@ export interface BindingsJson {
   schema: 1;
   threads: Record<string, ThreadBinding>;
   projects: Record<string, { agent: string; since: string }>;
+}
+
+// ----- spec v3 19.5: agents talking ------------------------------------------
+
+/** The same four fields everywhere (19.13 finding 4). */
+export interface ExchangeRef {
+  id: string;
+  asker: string;
+  depth: number;
+  chain: string[];
+}
+
+export interface ExchangeItem {
+  id: string;
+  to: string;
+  text: string;
+  depth: number;
+  chain: string[];
+  wake: boolean;
+  state: "sent" | "answered" | "closed" | "failed";
+  askedAt: string;
+  answered: boolean;
+  results: number;
+}
+
+export interface ExchangesJson {
+  schema: 1;
+  items: ExchangeItem[];
 }

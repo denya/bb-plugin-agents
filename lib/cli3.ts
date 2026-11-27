@@ -5,6 +5,8 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { cliCommand, PluginCliError } from "@get-bb/plugin-sdk";
 import { mayCopy } from "./artifacts.ts";
+import { listForAgent, setProject, setThread } from "./bindings.ts";
+import { ask } from "./exchange.ts";
 import { removeAvatar, saveSections, setAvatar, updateAgent } from "./ops.ts";
 import { artifactsList, notesList, notesRemove, notesSave, starsList } from "./panel.ts";
 import type { Runtime } from "./runtime.ts";
@@ -283,6 +285,89 @@ export function v3Commands(rt: Runtime, needAgent: (slug: string) => string) {
               ? "Shared memory: connected."
               : `Shared memory can't be reached since ${st.downSince ?? "?"}${st.reason ? ` (${st.reason})` : ""}.`;
         return out(options.json, st, `${head}\nPending: ${st.pending} · failed: ${st.failed}`);
+      },
+    }),
+    ask: cliCommand({
+      summary: "For tests: agent <from> asks agent <to>, with the same checks as agents_ask",
+      positionals: [
+        { name: "from", description: "Asking agent", required: true },
+        { name: "to", description: "Asked agent (name or slug)", required: true },
+        { name: "text", description: "Request", required: true, variadic: true },
+      ],
+      options: { json },
+      run: async ({ positionals, options }) => {
+        const from = needAgent(positionals.from);
+        const r = await ask(
+          rt,
+          from,
+          { agent: positionals.to, request: positionals.text.join(" ") },
+          { viaCli: true },
+        );
+        return out(options.json, r, "refused" in r ? `Refused: ${r.refused}` : "Sent.");
+      },
+    }),
+    bind: cliCommand({
+      summary: "Bind a thread to an agent",
+      positionals: [{ name: "slug", description: "Agent slug", required: true }],
+      options: { thread: { type: "string", required: true, description: "Thread id" }, json },
+      run: async ({ positionals, options }) => {
+        await setThread(rt, options.thread, needAgent(positionals.slug));
+        return out(options.json, { ok: true }, "Bound.");
+      },
+    }),
+    unbind: cliCommand({
+      summary: "Remove a thread's agent",
+      options: { thread: { type: "string", required: true, description: "Thread id" }, json },
+      run: async ({ options }) => {
+        await setThread(rt, options.thread, null);
+        return out(options.json, { ok: true }, "Unbound.");
+      },
+    }),
+    own: cliCommand({
+      summary: "Make an agent the owner of a project (--existing also binds its threads)",
+      positionals: [{ name: "slug", description: "Agent slug", required: true }],
+      options: {
+        project: { type: "string", required: true, description: "Project id" },
+        existing: { type: "boolean", description: "Also bind the existing root threads" },
+        json,
+      },
+      run: async ({ positionals, options }) => {
+        const r = await setProject(
+          rt,
+          options.project,
+          needAgent(positionals.slug),
+          options.existing ?? false,
+        );
+        return out(options.json, r, `Owner set${r.bound ? `; bound ${r.bound} threads` : ""}.`);
+      },
+    }),
+    disown: cliCommand({
+      summary: "Remove a project's owner",
+      options: { project: { type: "string", required: true, description: "Project id" }, json },
+      run: async ({ options }) => {
+        await setProject(rt, options.project, null);
+        return out(options.json, { ok: true }, "Owner removed.");
+      },
+    }),
+    threads: cliCommand({
+      summary: "Threads bound to an agent",
+      positionals: [{ name: "slug", description: "Agent slug", required: true }],
+      options: { json },
+      run: async ({ positionals, options }) => {
+        const r = await listForAgent(rt, needAgent(positionals.slug));
+        const text = r.threads.length
+          ? r.threads
+              .map(
+                (t) =>
+                  `«${t.title}» · ${t.project} · ${day(t.updatedAt)}${t.by === "project" ? " · by project" : ""}`,
+              )
+              .join("\n")
+          : "No threads.";
+        return out(
+          options.json,
+          r.threads.map(({ threadId: _t, ...x }) => x),
+          text,
+        );
       },
     }),
   };

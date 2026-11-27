@@ -21,6 +21,7 @@ import {
   type BindingsJson,
   type ChatEntry,
   charCount,
+  type ExchangesJson,
   FILE_LIMITS,
   FILE_NAMES,
   type NewEntry,
@@ -48,12 +49,14 @@ export interface AgentRecord {
   fileMtimes: Record<AgentFile, number>;
   notes: NotesJson;
   routes: RoutesJson;
+  exchanges: ExchangesJson;
   artifacts: ArtifactsJson;
   starred: StarredJson;
 }
 
 export const emptyNotes = (): NotesJson => ({ schema: 1, notes: [], retractions: [] });
 export const emptyRoutesFile = (): RoutesJson => ({ schema: 1, routes: [] });
+export const emptyExchanges = (): ExchangesJson => ({ schema: 1, items: [] });
 export const emptyArtifacts = (): ArtifactsJson => ({ schema: 1, items: [] });
 export const emptyStarred = (): StarredJson => ({ schema: 1, items: [] });
 
@@ -128,6 +131,8 @@ export function newAgentJson(fields: {
     hindsightSync: false,
     seedDirty: false,
     pendingRoute: null,
+    mayAsk: true,
+    mayBeAsked: true,
   };
 }
 
@@ -233,6 +238,7 @@ export class Store {
       fileMtimes: await this.fileMtimes(slug),
       notes: (await readJson<NotesJson>(join(dir, "notes.json"))) ?? emptyNotes(),
       routes: (await readJson<RoutesJson>(join(dir, "routes.json"))) ?? emptyRoutesFile(),
+      exchanges: (await readJson<ExchangesJson>(join(dir, "exchanges.json"))) ?? emptyExchanges(),
       artifacts: (await readJson<ArtifactsJson>(join(dir, "artifacts.json"))) ?? emptyArtifacts(),
       starred: (await readJson<StarredJson>(join(dir, "starred.json"))) ?? emptyStarred(),
     };
@@ -250,6 +256,12 @@ export class Store {
 
   async saveNotes(slug: string): Promise<void> {
     await this.saveJson(slug, "notes.json", this.require(slug).notes);
+  }
+
+  async saveExchanges(slug: string): Promise<void> {
+    const file = this.require(slug).exchanges;
+    if (file.items.length > 50) file.items = file.items.slice(-50);
+    await this.saveJson(slug, "exchanges.json", file);
   }
 
   async saveRoutes(slug: string): Promise<void> {
@@ -356,6 +368,7 @@ export class Store {
       fileMtimes: await this.fileMtimes(agent.slug),
       notes: emptyNotes(),
       routes: emptyRoutesFile(),
+      exchanges: emptyExchanges(),
       artifacts: emptyArtifacts(),
       starred: emptyStarred(),
     };

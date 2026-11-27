@@ -44,6 +44,8 @@ export interface AgentSummary {
   hindsightTags: string[];
   /** v3 19.6: what the avatar shows. */
   activity: Activity;
+  mayAsk: boolean;
+  mayBeAsked: boolean;
   role: string;
   bindings: Array<{ projectId?: string; path?: string; note: string; label: string }>;
 }
@@ -96,6 +98,8 @@ export function summarize(rt: Runtime, slug: string): AgentSummary {
     ownModel: record.agent.model !== null,
     hindsightSync: record.agent.hindsightSync,
     activity: activityOf(rt, slug),
+    mayAsk: record.agent.mayAsk !== false,
+    mayBeAsked: record.agent.mayBeAsked !== false,
     hindsightTags: record.agent.hindsightTags,
     bindings: record.agent.bindings.map((b) => ({
       ...b,
@@ -147,6 +151,8 @@ export interface AgentUpdate {
   model?: { model: string; reasoning: string } | null | undefined;
   hindsightTags?: string[] | undefined;
   hindsightSync?: boolean | undefined;
+  mayAsk?: boolean | undefined;
+  mayBeAsked?: boolean | undefined;
 }
 
 export async function updateAgent(rt: Runtime, input: AgentUpdate): Promise<AgentSummary> {
@@ -185,6 +191,8 @@ export async function updateAgent(rt: Runtime, input: AgentUpdate): Promise<Agen
       if (bad) throw new Error(`Tag "${bad}" must look like topic:name.`);
       a.hindsightTags = input.hindsightTags.slice(0, 5);
     }
+    if (input.mayAsk !== undefined) a.mayAsk = input.mayAsk;
+    if (input.mayBeAsked !== undefined) a.mayBeAsked = input.mayBeAsked;
     if (input.hindsightSync !== undefined && input.hindsightSync !== a.hindsightSync) {
       a.hindsightSync = input.hindsightSync;
       // v3 7.5: on marks existing notes pending; off stops sending, retracts nothing.

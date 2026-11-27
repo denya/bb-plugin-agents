@@ -17,7 +17,7 @@ import {
 } from "react";
 import { Icon } from "@/components/ui/icon";
 import type { rpcContract } from "../contract.ts";
-import { errorText, randomKey } from "./shared.ts";
+import { errorText, randomKey, useAgents } from "./shared.ts";
 
 interface Attachment {
   type: "localFile" | "localImage";
@@ -98,6 +98,23 @@ export function Composer({
   const fileInput = useRef<HTMLInputElement>(null);
   const textRef = useRef<HTMLTextAreaElement>(null);
   const canSend = text.trim().length > 0 && !voice && uploading === 0;
+  // v3 19.5: "@" opens the list of agents this one may ask.
+  const { data: agentsData } = useAgents();
+  const mention = /(^|\s)@([^\s@]*)$/.exec(text);
+  const mentionable = mention
+    ? (agentsData?.agents ?? []).filter(
+        (a) =>
+          a.slug !== slug &&
+          !a.archived &&
+          a.mayBeAsked &&
+          a.slug.startsWith("sandbox") === slug.startsWith("sandbox") &&
+          a.name.toLowerCase().startsWith((mention[2] ?? "").toLowerCase()),
+      )
+    : [];
+  const insertMention = (name: string) => {
+    setText((t) => t.replace(/@([^\s@]*)$/, `@${name} `));
+    textRef.current?.focus();
+  };
 
   // Restore this agent's reply chip once, then mirror text and chip.
   useEffect(() => {
@@ -242,6 +259,22 @@ export function Composer({
                   <Icon name="Spinner" className="size-3 animate-spin" /> uploading
                 </span>
               ) : null}
+            </div>
+          ) : null}
+          {mentionable.length ? (
+            <div className="mb-2 flex flex-wrap gap-1" role="listbox" aria-label="Agents">
+              {mentionable.slice(0, 6).map((a) => (
+                <button
+                  key={a.slug}
+                  type="button"
+                  role="option"
+                  aria-selected={false}
+                  onClick={() => insertMention(a.name)}
+                  className="rounded-md bg-secondary px-2 py-0.5 text-xs text-secondary-foreground hover:bg-state-hover"
+                >
+                  @{a.name}
+                </button>
+              ))}
             </div>
           ) : null}
           <div className="flex items-end gap-2">

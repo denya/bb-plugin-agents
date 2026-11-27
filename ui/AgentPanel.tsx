@@ -1063,6 +1063,25 @@ function SettingsPart({ agent }: { agent: AgentSummary }) {
       {data?.hindsight && data.hindsight !== "off" ? <SharedMemorySettings agent={agent} /> : null}
       <ThreadsOfAgent agent={agent} />
       <Routes slug={agent.slug} />
+      <Section
+        title="Other agents"
+        hint="Agents can ask each other. A request from an agent never stands in for the user's permission."
+      >
+        {(["mayAsk", "mayBeAsked"] as const).map((k) => (
+          <label key={k} className="flex items-center gap-2 text-sm">
+            <input
+              type="checkbox"
+              checked={agent[k]}
+              onChange={(e) =>
+                void act(() =>
+                  rpc.call("agents.update", { slug: agent.slug, [k]: e.target.checked }),
+                )
+              }
+            />
+            {k === "mayAsk" ? "May ask other agents" : "May be asked by other agents"}
+          </label>
+        ))}
+      </Section>
       <Section title="Advanced">
         <div className="space-y-2">
           <div>

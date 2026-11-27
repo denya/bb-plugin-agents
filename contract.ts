@@ -60,6 +60,8 @@ export const rpcContract = defineRpcContract({
           .optional(),
         hindsightTags: z.array(z.string().max(60)).max(5).optional(),
         hindsightSync: z.boolean().optional(),
+        mayAsk: z.boolean().optional(),
+        mayBeAsked: z.boolean().optional(),
       })
       .strict(),
     output: json<AgentSummary>(),

@@ -25,6 +25,8 @@ export const testSettings: Settings = {
   notifyResults: false,
   notifyNeedsYou: false,
   showDiagnostics: false,
+  agentAsksPerHour: 6,
+  agentAsksPerDay: 20,
 };
 
 export async function fakeRuntime(

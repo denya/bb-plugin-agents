@@ -18,6 +18,7 @@ import {
   whyNotBindable,
 } from "./lib/bindings.ts";
 import { v3Commands } from "./lib/cli3.ts";
+import { ask, exchangeRefusal } from "./lib/exchange.ts";
 import { find } from "./lib/find.ts";
 import { Hindsight, parseHeaders } from "./lib/hindsight.ts";
 import { newClientKey, sha256 } from "./lib/ids.ts";
@@ -178,6 +179,8 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     notifyResults: v.notifyResults,
     notifyNeedsYou: v.notifyNeedsYou,
     showDiagnostics: v.showDiagnostics,
+    agentAsksPerHour: Number(v.agentAsksPerHour ?? 6),
+    agentAsksPerDay: Number(v.agentAsksPerDay ?? 20),
   });
 
   const settings = toSettings(await settingsHandle.get());
@@ -276,6 +279,11 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
           const slug = frontDeskOf(ctx.threadId);
           if (spec.mutates && !(await rt.solicitedNow(slug)))
             return fail(new Error("No request from the user is being handled."));
+          // v3 19.5: in a turn that answers another agent the plugin refuses what needs the user.
+          if (spec.mutates) {
+            const refusal = exchangeRefusal(rt, slug, spec.name, args as Record<string, unknown>);
+            if (refusal) return fail(new Error(refusal));
+          }
           const out = spec.outsideQueue
             ? await spec.run(slug, args)
             : await store.run(slug, () => spec.run(slug, args));
@@ -403,6 +411,21 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       wake: z.boolean().optional(),
     }),
     run: (slug, args) => threadSend(rt, slug, args),
+  });
+  tool({
+    name: "agents_ask",
+    mutates: true,
+    outsideQueue: true,
+    description:
+      "Ask another of the user's agents (listed in your history block) to do or check something in its topic; its answer and results come back to you by themselves. The system passes your request with the source quoted word for word. Load the agent-teamwork skill first.",
+    labels: ["Asking another agent", "Asked another agent"],
+    parameters: z.object({
+      agent: z.string().min(1).max(80).describe("The other agent's name, as listed"),
+      request: z.string().min(1).max(1000).describe("What you need from it, in your words"),
+      about: z.string().optional().describe("ref of a result of yours that you pass on"),
+      wake: z.boolean().optional().describe("default true: wake me with its answer and results"),
+    }),
+    run: (slug, args) => ask(rt, slug, args),
   });
   tool({
     name: "agents_route_forget",

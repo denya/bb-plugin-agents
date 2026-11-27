@@ -84,6 +84,13 @@ export async function migrateAgent(
     await store.saveAgent(slug);
     done.push("pendingRoute");
   }
+  // v3 19.5: talk switches, on by default.
+  if (a.mayAsk === undefined || a.mayBeAsked === undefined) {
+    a.mayAsk = a.mayAsk ?? true;
+    a.mayBeAsked = a.mayBeAsked ?? true;
+    await store.saveAgent(slug);
+    done.push("talk switches");
+  }
   if (!(await store.exists(slug, "routes.json"))) {
     record.routes = { schema: 1, routes: [] };
     await store.saveRoutes(slug);

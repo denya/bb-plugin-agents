@@ -22,10 +22,11 @@ import type {
   TaskEntry,
   UserEntry,
 } from "../lib/types.ts";
+import { Avatar } from "./Avatar.tsx";
 import { Composer, type ModelValue, type ReplyTarget } from "./Composer.tsx";
 import { dayLabel, elapsed, timeLabel } from "./format.ts";
 import { useScrollRequest } from "./panelState.ts";
-import { errorText, TASK_TAB, useChat, useTasks } from "./shared.ts";
+import { errorText, PANEL_ID, TASK_TAB, useAgents, useChat, useTasks } from "./shared.ts";
 import { plainText, RichText } from "./Vis.tsx";
 
 const MESSAGE_EVENTS = new Set(["result", "review", "failed"]);
@@ -437,6 +438,11 @@ export function AgentChat({
   const rpc = useRpc<typeof rpcContract>();
   const panel = useAppPanel();
   const navigate = useBbNavigate();
+  const agentsList = useAgents();
+  const peers = useMemo(
+    () => new Map((agentsList.data?.agents ?? []).map((a) => [a.slug, a])),
+    [agentsList.data],
+  );
   const [reply, setReply] = useState<ReplyTarget | null>(null);
   const [pane, setPane] = useState<{ threadId: string; title: string } | null>(null);
   const [flash, setFlash] = useState("");
@@ -543,7 +549,80 @@ export function AgentChat({
         </div>,
       );
     }
-    if (e.kind === "user") {
+    if (e.kind === "user" && e.sender.kind === "agent") {
+      // v3 19.5: another agent's ask, or its answer/result for our ask.
+      const peer = peers.get(e.sender.slug);
+      const ret = e.sender.returnOf;
+      rows.push(
+        <AgentMessage
+          key={e.id}
+          slug={slug}
+          entry={e}
+          starred={starred.has(`e:${e.id}`)}
+          onStar={() => star(e.id)}
+          caption={
+            <span className="flex items-center gap-1.5">
+              <Avatar
+                slug={e.sender.slug}
+                name={peer?.name ?? e.sender.slug}
+                avatar={peer?.avatar ?? null}
+                size={20}
+              />
+              <span className="truncate">
+                {ret ? (peer?.name ?? e.sender.slug) : `from ${peer?.name ?? e.sender.slug}`}
+                {ret?.title ? ` · ${ret.title}` : ""}
+              </span>
+            </span>
+          }
+          footer={
+            ret?.kind === "result" ? (
+              <div className="mt-1 text-xs text-muted-foreground">
+                <button
+                  type="button"
+                  className="rounded px-1 hover:bg-state-hover hover:text-foreground"
+                  onClick={() =>
+                    navigate.toPluginPanel(PANEL_ID, {
+                      subPath: e.sender.kind === "agent" ? e.sender.slug : "",
+                    })
+                  }
+                >
+                  Open {peer?.name ?? ""}'s chat
+                </button>
+              </div>
+            ) : undefined
+          }
+        />,
+      );
+    } else if (e.kind === "relay") {
+      const peer = peers.get(e.peer);
+      rows.push(
+        <AgentMessage
+          key={e.id}
+          slug={slug}
+          entry={e}
+          starred={starred.has(`e:${e.id}`)}
+          onStar={() => star(e.id)}
+          caption={
+            e.dir === "out" ? (
+              <span>→ {peer?.name ?? e.peer}</span>
+            ) : (
+              <span className="flex items-center gap-1.5">
+                <Avatar
+                  slug={e.peer}
+                  name={peer?.name ?? e.peer}
+                  avatar={peer?.avatar ?? null}
+                  size={20}
+                />
+                <span className="truncate">
+                  {peer?.name ?? e.peer}
+                  {e.title ? ` · ${e.title}` : ""}
+                </span>
+              </span>
+            )
+          }
+        />,
+      );
+    } else if (e.kind === "user") {
       rows.push(
         <UserMessage
           key={e.id}

@@ -2,6 +2,7 @@
 
 import { z } from "zod";
 import { markMissing } from "./artifacts.ts";
+import { EXCHANGE_BRIEF_LINE, exchangeOfTurn } from "./exchange.ts";
 import { sourceLines } from "./find.ts";
 import { newTaskRef, sha256 } from "./ids.ts";
 import { addNote, notesUsed, removeNote, replaceNote } from "./notes.ts";
@@ -204,7 +205,10 @@ export async function startTask(
   const ref = newTaskRef();
   const where = await rt.planWhere(args.where, args.kind, slug, ref);
   if (typeof where === "string") throw new Error(where);
-  const brief = `${args.brief.trim()}\n${await briefFooter(rt, slug, args)}`;
+  // v3 19.5: work started while answering another agent carries the lineage
+  // and a line that no confirmation exemption applies.
+  const exchange = exchangeOfTurn(rt, slug);
+  const brief = `${args.brief.trim()}\n${await briefFooter(rt, slug, args)}${exchange ? `\n${EXCHANGE_BRIEF_LINE}` : ""}`;
   const now = new Date().toISOString();
   const task: Task = {
     ref,
@@ -222,6 +226,7 @@ export async function startTask(
     modelLabel: choice.label,
     reasoning: args.reasoning ?? null,
     pick: turnPick ?? null,
+    ...(exchange ? { exchange } : {}),
     where: args.where,
     sources: args.sources ?? [],
     attachments: args.attachments ?? [],
