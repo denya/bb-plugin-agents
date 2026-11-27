@@ -32,6 +32,8 @@ const msOf = (v: unknown): number | null => {
 };
 
 export const TURN_EVENT_TYPES = [
+  "client/turn/requested",
+  "client/turn/rejected",
   "turn/started",
   "turn/completed",
   "item/completed",
@@ -206,4 +208,80 @@ export function cutResult(text: string, limit = RESULT_MAX_CHARS): string {
   }
   const kept = lastParagraphEnd > 0 ? out.slice(0, lastParagraphEnd) : out;
   return `${kept.join("\n").trimEnd()}\n\nThe rest is in the work — Open`;
+}
+
+// ----- whose turn is it (v3 18.5) ------------------------------------------
+
+const isRootStart = (r: EventRowLike) =>
+  r.type === "turn/started" &&
+  (rec(r.data).parentToolCallId === undefined || rec(r.data).parentToolCallId === null);
+
+export const isRequest = (r: EventRowLike) => r.type === "client/turn/requested";
+export const requestOrigin = (r: EventRowLike): string | null => {
+  const o = rec(r.data).originPluginId;
+  return typeof o === "string" ? o : null;
+};
+
+/**
+ * The input requests of one turn: those dispatched since the previous turn
+ * ended (they started it) and those steered into it while it ran. Rows are
+ * ascending; a request appears when BB dispatches it, not when it queues.
+ */
+export function turnRequests(rows: readonly EventRowLike[], turnId: string): EventRowLike[] {
+  const start = rows.findIndex((r) => isRootStart(r) && turnIdOf(r) === turnId);
+  if (start < 0) return [];
+  const out: EventRowLike[] = [];
+  for (let i = start - 1; i >= 0; i--) {
+    const r = rows[i] as EventRowLike;
+    if (r.type === "turn/completed" || isRootStart(r)) break;
+    if (isRequest(r)) out.unshift(r);
+  }
+  for (let i = start + 1; i < rows.length; i++) {
+    const r = rows[i] as EventRowLike;
+    if (r.type === "turn/completed" && turnIdOf(r) === turnId) break;
+    if (isRootStart(r)) break;
+    if (isRequest(r)) out.push(r);
+  }
+  return out;
+}
+
+/**
+ * Whether a front-desk turn answers only what the plugin sent: it has at
+ * least one request and every request carries the plugin's origin. A turn
+ * started or steered by anything else (a `bb thread tell`) is unsolicited.
+ */
+export function solicitedTurn(
+  rows: readonly EventRowLike[],
+  turnId: string,
+  pluginId = "agents",
+): boolean {
+  const reqs = turnRequests(rows, turnId);
+  return reqs.length > 0 && reqs.every((r) => requestOrigin(r) === pluginId);
+}
+
+/** Mixed: the plugin's request and foreign input in one turn. */
+export function mixedTurn(
+  rows: readonly EventRowLike[],
+  turnId: string,
+  pluginId = "agents",
+): boolean {
+  const reqs = turnRequests(rows, turnId);
+  return (
+    reqs.some((r) => requestOrigin(r) === pluginId) &&
+    reqs.some((r) => requestOrigin(r) !== pluginId)
+  );
+}
+
+/** The turn running now (root, started and not completed), if any. */
+export function runningTurn(rows: readonly EventRowLike[]): string | null {
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const r = rows[i] as EventRowLike;
+    if (isRootStart(r)) {
+      const id = turnIdOf(r);
+      if (!id) return null;
+      const done = rows.slice(i + 1).some((x) => x.type === "turn/completed" && turnIdOf(x) === id);
+      return done ? null : id;
+    }
+  }
+  return null;
 }

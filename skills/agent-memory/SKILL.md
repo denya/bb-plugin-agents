@@ -1,14 +1,14 @@
 ---
 name: agent-memory
-description: What to keep in memory and state notes, and their limits.
+description: What to keep in notes and working notes, and their limits.
 ---
 
-# Memory and state notes
+# Notes and working notes
 
-*Memory* (16,384 bytes): rules and preferences the user stated, stable facts about the topic. One dated line each. Not task results, not secrets, not document numbers, addresses, health or bank data.
+*Notes* (about 5,000 characters in total, 500 each): rules and preferences the user stated, stable facts about the topic. One note per rule. They are copied to the user's shared memory, so write each one so that it makes sense alone, with names instead of "he" or "that". Not task results, not secrets, not document numbers, addresses, health or bank data; such a note is refused.
 
-*State* (2,048 bytes): for each live line of work, one line: what it is, where it stands, what is next. Rewrite, do not append forever.
+*Working notes* (2,000 characters): for each live line of work, one line: what it is, where it stands, what is next. Rewrite, do not append forever.
 
-When a write is refused for size, replace the file with a pruned version: merge duplicates, drop what is done or outdated.
+When a note is refused for size, merge duplicates and remove what is done or outdated.
 
-Memory is a hint. Workers check live state.
+*Shared memory* (agents_recall): the user's wider knowledge base, written by several assistants. Use it for people, earlier decisions and preferences you do not have. It is evidence with dates; check live state before anything consequential.

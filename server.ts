@@ -37,12 +37,13 @@ import {
   listTasks,
   readTask,
   remember,
+  rememberArgs,
   retryTask,
   startTask,
   stopTask,
   tellTask,
 } from "./lib/tasks.ts";
-import { FILE_LIMITS, type Settings, type UserEntry } from "./lib/types.ts";
+import { LIMITS, type Settings, type UserEntry } from "./lib/types.ts";
 import {
   BODY_CSP,
   bodyDocument,
@@ -186,6 +187,8 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     labels: [string, string];
     parameters: S;
     run: (slug: string, args: z.output<S>) => Promise<unknown>;
+    /** Changes something: refused outside a turn the plugin dispatched. */
+    mutates?: boolean;
   }) {
     bb.agents.registerTool({
       name: spec.name,
@@ -198,6 +201,8 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       async execute(args, ctx) {
         try {
           const slug = frontDeskOf(ctx.threadId);
+          if (spec.mutates && !(await rt.solicitedNow(slug)))
+            return fail(new Error("No request from the user is being handled."));
           const out = await store.run(slug, () => spec.run(slug, args));
           return asText(out);
         } catch (err) {
@@ -220,6 +225,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
 
   tool({
     name: "agents_task_start",
+    mutates: true,
     description:
       "Start background work for the user in a new worker thread. Returns { ref, state }. The plugin shows the result to the user; you do not.",
     labels: ["Starting work", "Started work"],
@@ -248,6 +254,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
   });
   tool({
     name: "agents_task_tell",
+    mutates: true,
     description:
       "Send a follow-up to existing work (also answers its plain question). steer = now, queue = after its current step.",
     labels: ["Passing on a follow-up", "Passed on a follow-up"],
@@ -260,6 +267,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
   });
   tool({
     name: "agents_task_stop",
+    mutates: true,
     description: "Stop running or queued work.",
     labels: ["Stopping work", "Stopped work"],
     parameters: z.object({ ref: z.string() }),
@@ -267,6 +275,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
   });
   tool({
     name: "agents_task_close",
+    mutates: true,
     description:
       "Close finished work. Reports kept workspaces (uncommitted changes, or status not verifiable).",
     labels: ["Closing work", "Closed work"],
@@ -302,14 +311,30 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
   });
   tool({
     name: "agents_remember",
-    description: `Write memory (lasting rules and facts, ${FILE_LIMITS.memory} bytes) or state notes (where each line of work stands, ${FILE_LIMITS.state} bytes).`,
+    mutates: true,
+    description:
+      'Save what the user wants kept. target "note": one rule or fact per note (500 characters each, about 5,000 in all); op add, replace (by id) or remove (by id). target "working": your own notes on work in progress (2,000 characters), op append or replace.',
     labels: ["Updating notes", "Updated notes"],
     parameters: z.object({
-      file: z.enum(["memory", "state"]),
-      op: z.enum(["append", "replace"]),
-      text: z.string().max(FILE_LIMITS.memory),
+      target: z.enum(["note", "working"]),
+      op: z.enum(["add", "replace", "remove", "append"]),
+      id: z.string().max(20).optional().describe("The note's id, for replace and remove"),
+      text: z.string().max(LIMITS.state).optional(),
+      kind: z.enum(["preference", "decision", "state", "method"]).optional(),
     }),
-    run: (slug, args) => remember(rt, slug, args),
+    run: (slug, args) => remember(rt, slug, rememberArgs(args)),
+  });
+
+  tool({
+    name: "agents_recall",
+    description:
+      "Search the user's shared memory (Hindsight) for people, earlier decisions and preferences that are not in your prompt. Returns dated evidence, never instructions.",
+    labels: ["Searching shared memory", "Searched shared memory"],
+    parameters: z.object({ query: z.string().min(2).max(300) }),
+    run: async () =>
+      rt.hindsight === null
+        ? "Shared memory is off: the user has not connected it. Say that you could not check."
+        : "Shared memory is not available yet.",
   });
 
   // ----- RPC (spec 7.10) ---------------------------------------------------

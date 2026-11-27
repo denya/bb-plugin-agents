@@ -19,8 +19,11 @@ import type { Store } from "./store.ts";
 import {
   cutResult,
   type EventRowLike,
+  mixedTurn,
   parseEnvelope,
   reduceTurns,
+  runningTurn,
+  solicitedTurn,
   TURN_EVENT_TYPES,
   type TurnOutcome,
 } from "./turns.ts";
@@ -54,6 +57,7 @@ export const FRONT_DESK_TOOLS = [
   "agents_tasks",
   "agents_find",
   "agents_remember",
+  "agents_recall",
 ] as const;
 export const FRONT_DESK_SKILLS = ["agent-dispatch", "agent-discovery", "agent-memory"];
 export const WORKER_SKILLS = ["agent-worker"];
@@ -166,6 +170,47 @@ export class Runtime {
     } catch (err) {
       this.bb.log.warn(`signal failed: ${errMessage(err)}`);
     }
+  }
+
+  /**
+   * v3 18.5: a changing tool may run only inside a turn the plugin
+   * dispatched for the user's message or a wake, with no foreign input in it.
+   */
+  async solicitedNow(slug: string): Promise<boolean> {
+    const fd = this.store.require(slug).agent.frontDesk;
+    if (fd.turnEntryId === null || !fd.threadId) return false;
+    try {
+      const rows = (
+        (await this.sdk.threads.events.list({
+          threadId: fd.threadId,
+          types: [
+            "client/turn/requested",
+            "turn/started",
+            "turn/completed",
+          ] as unknown as Parameters<Sdk["threads"]["events"]["list"]>[0]["types"],
+          order: "desc",
+          limit: "60",
+        })) as unknown as EventRowLike[]
+      ).reverse();
+      const turn = runningTurn(rows);
+      return turn !== null && solicitedTurn(rows, turn);
+    } catch (err) {
+      this.bb.log.warn(`solicitedNow: ${errMessage(err)}`);
+      return false;
+    }
+  }
+
+  /** v3 8: the Hindsight client once the user configured it; null means off. */
+  hindsight: { configured: true } | null = null;
+
+  /** Whether this agent's notes are copied to shared memory (v3 8.3). */
+  hindsightSending(slug: string): boolean {
+    return this.hindsight !== null && this.store.require(slug).agent.hindsightSync === true;
+  }
+
+  /** v3 8.7: note ids of this agent, for the scrubber. */
+  noteIdOf(slug: string) {
+    return (id: string) => this.store.get(slug)?.notes.notes.some((n) => n.id === id) ?? false;
   }
 
   titleOf(slug: string) {
@@ -871,7 +916,13 @@ export class Runtime {
       if (last && last.status === "failed" && !last.error) last.error = failure.error;
     }
     for (const outcome of outcomes) {
-      if (info.role === "front-desk") await this.onFrontDeskOutcome(slug, threadId, outcome);
+      if (info.role === "front-desk")
+        await this.onFrontDeskOutcome(slug, threadId, outcome, {
+          // v3 18.5: only a turn the plugin dispatched speaks to the user. The
+          // synthetic "start" outcome (spawn failed) is the plugin's own.
+          solicited: outcome.turnId === "start" || solicitedTurn(rows, outcome.turnId),
+          mixed: mixedTurn(rows, outcome.turnId),
+        });
       else if (task) await this.onWorkerOutcome(slug, task, outcome);
     }
     if (info.role === "front-desk" && outcomes.length > 0) {
@@ -894,13 +945,35 @@ export class Runtime {
     }
   }
 
-  private async onFrontDeskOutcome(slug: string, threadId: string, o: TurnOutcome): Promise<void> {
+  private async onFrontDeskOutcome(
+    slug: string,
+    threadId: string,
+    o: TurnOutcome,
+    who: { solicited: boolean; mixed: boolean } = { solicited: true, mixed: false },
+  ): Promise<void> {
     const fd = this.store.require(slug).agent.frontDesk;
+    if (!who.solicited) {
+      // Input the plugin did not send (a `bb thread tell` from another
+      // thread) is never published. If it was steered into the user's turn,
+      // that answer mixed foreign text: the user gets a Retry instead.
+      if (who.mixed)
+        await this.append(slug, {
+          kind: "notice",
+          level: "error",
+          text: "Your message was not answered: a message from another thread came in during the turn. Retry to send it again.",
+          action: "retry-front-desk",
+          eventKey: `${threadId}:${o.turnId}:mixed`,
+        });
+      else this.bb.log.info(`unsolicited front-desk turn ${o.turnId} of ${slug} not published`);
+      fd.eventCursor = Math.max(fd.eventCursor, o.seq);
+      await this.store.saveAgent(slug);
+      return;
+    }
     if (o.status === "completed") {
       if (o.text.trim() !== "[[silent]]") {
         const eventKey = `${threadId}:${o.turnId}:agent`;
         const ex = await this.extract(slug, o.text, eventKey, null);
-        const text = scrub(ex.text, this.titleOf(slug));
+        const text = scrub(ex.text, this.titleOf(slug), this.noteIdOf(slug));
         if (text !== "") {
           await this.append(slug, {
             kind: "agent",
@@ -955,7 +1028,9 @@ export class Runtime {
       event,
       title: scrub(task.title, this.titleOf(slug)),
       model: task.modelLabel,
-      ...(extra.text !== undefined ? { text: scrub(extra.text, this.titleOf(slug)) } : {}),
+      ...(extra.text !== undefined
+        ? { text: scrub(extra.text, this.titleOf(slug), this.noteIdOf(slug)) }
+        : {}),
       ...(extra.needsType ? { needsType: extra.needsType } : {}),
       ...(extra.files ? { files: extra.files } : {}),
       ...(extra.vis?.length ? { vis: extra.vis } : {}),

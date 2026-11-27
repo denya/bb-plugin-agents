@@ -15,11 +15,19 @@ const INTERNAL: RegExp[] = [
 export const PUBLIC_ID_PATTERN =
   /t_[a-z0-9]{6}|thr_[a-z0-9]+|att_[a-z0-9]+|ck_[a-z0-9]+|src:|env_|proj_/;
 
-export function scrub(text: string, titleOf: (ref: string) => string | null = () => null): string {
+const NOTE_REF = /\bn_[a-z0-9]{6}\b/g;
+
+export function scrub(
+  text: string,
+  titleOf: (ref: string) => string | null = () => null,
+  isNote: (id: string) => boolean = () => false,
+): string {
   let out = text.replace(TASK_REF, (ref) => {
     const title = titleOf(ref);
     return title ? `«${title}»` : "";
   });
+  // v3 8.7: only ids of this agent's existing notes; ordinary words stay.
+  out = out.replace(NOTE_REF, (id) => (isNote(id) ? "" : id));
   for (const pattern of INTERNAL) out = out.replace(pattern, "");
   // Tidy what removal leaves behind: empty brackets, doubled spaces.
   return out

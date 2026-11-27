@@ -3,10 +3,19 @@
 import { z } from "zod";
 import { sourceLines } from "./find.ts";
 import { newTaskRef, sha256 } from "./ids.ts";
+import { addNote, notesUsed, removeNote, replaceNote } from "./notes.ts";
 import { errMessage, httpStatus, isLive, type Runtime } from "./runtime.ts";
 import { scrub } from "./scrub.ts";
 import { taskTable } from "./stateblock.ts";
-import { FILE_LIMITS, type Task, type TaskKind, type UserEntry, type Where } from "./types.ts";
+import {
+  charCount,
+  LIMITS,
+  type NoteKind,
+  type Task,
+  type TaskKind,
+  type UserEntry,
+  type Where,
+} from "./types.ts";
 
 const CODE_PROVIDERS = ["codex", "claude-code"];
 
@@ -521,32 +530,86 @@ export function listTasks(rt: Runtime, slug: string): string {
     .slice(0, 4000);
 }
 
-/** agents_remember. Inside the agent queue. */
+/** agents_remember (v3 8.7). Inside the agent queue. */
+export type RememberArgs =
+  | { target: "note"; op: "add"; text: string; kind?: NoteKind | undefined }
+  | { target: "note"; op: "replace"; id: string; text: string; kind?: NoteKind | undefined }
+  | { target: "note"; op: "remove"; id: string }
+  | { target: "working"; op: "append" | "replace"; text: string };
+
+/** Checks which fields an agents_remember call needs (flat tool schema). */
+export function rememberArgs(a: {
+  target: "note" | "working";
+  op: "add" | "replace" | "remove" | "append";
+  id?: string | undefined;
+  text?: string | undefined;
+  kind?: NoteKind | undefined;
+}): RememberArgs {
+  const text = a.text ?? "";
+  if (a.target === "working") {
+    if (a.op !== "append" && a.op !== "replace")
+      throw new Error('Working notes take op "append" or "replace".');
+    return { target: "working", op: a.op, text };
+  }
+  if (a.op === "append") throw new Error('Notes take op "add", "replace" or "remove".');
+  if (a.op !== "add" && !a.id) throw new Error(`op "${a.op}" needs the note's id.`);
+  if (a.op !== "remove" && !text.trim()) throw new Error(`op "${a.op}" needs text.`);
+  if (a.op !== "remove" && charCount(text) > LIMITS.noteText)
+    throw new Error(`A note holds at most ${LIMITS.noteText} characters.`);
+  if (a.op === "add") return { target: "note", op: "add", text, kind: a.kind };
+  if (a.op === "replace")
+    return { target: "note", op: "replace", id: a.id as string, text, kind: a.kind };
+  return { target: "note", op: "remove", id: a.id as string };
+}
+
 export async function remember(
   rt: Runtime,
   slug: string,
-  args: { file: "memory" | "state"; op: "append" | "replace"; text: string },
-): Promise<{ bytes: number; limit: number }> {
-  const limit = FILE_LIMITS[args.file];
-  const current = await rt.store.readFileText(slug, args.file);
-  let next: string;
-  if (args.op === "replace") next = args.text.trim() ? `${args.text.trim()}\n` : "";
-  else {
-    const line =
-      args.file === "memory"
-        ? `- ${new Date().toISOString().slice(0, 10)}: ${args.text.trim().replace(/^[-*]\s+/, "")}`
-        : args.text.trim();
-    next = `${current.replace(/\n*$/, current ? "\n" : "")}${line}\n`;
+  args: RememberArgs,
+): Promise<{ id?: string; used: number; limit: number; refused?: string }> {
+  const record = rt.store.require(slug);
+  if (args.target === "working") {
+    const limit = LIMITS.state;
+    const current = await rt.store.readFileText(slug, "state");
+    const next =
+      args.op === "replace"
+        ? args.text.trim()
+          ? `${args.text.trim()}\n`
+          : ""
+        : `${current.replace(/\n*$/, current ? "\n" : "")}${args.text.trim()}\n`;
+    const used = charCount(next);
+    if (used > limit)
+      return {
+        used: charCount(current),
+        limit,
+        refused: `Working notes would be ${used} characters; the limit is ${limit}. Rewrite them shorter.`,
+      };
+    await rt.store.writeFileText(slug, "state", next);
+    await rt.rebuildSeed(slug);
+    return { used, limit };
   }
-  const bytes = Buffer.byteLength(next, "utf8");
-  if (bytes > limit) {
-    throw new Error(
-      `Refused: ${args.file} would be ${bytes} bytes; the limit is ${limit} (now ${Buffer.byteLength(current, "utf8")}). Replace the file with a pruned version.`,
-    );
+  const sending = rt.hindsightSending(slug);
+  const file = record.notes;
+  if (args.op === "remove") {
+    if (!removeNote(file, args.id))
+      return { used: notesUsed(file.notes), limit: LIMITS.notes, refused: "No such note." };
+    await rt.store.saveNotes(slug);
+    await rt.rebuildSeed(slug);
+    rt.signal(slug, "notes");
+    return { used: notesUsed(file.notes), limit: LIMITS.notes };
   }
-  await rt.store.writeFileText(slug, args.file, next);
-  await rt.rebuildSeed(slug);
-  return { bytes, limit };
+  const res =
+    args.op === "add"
+      ? addNote(file, { text: args.text, kind: args.kind, by: "agent" }, sending)
+      : replaceNote(file, { id: args.id, text: args.text, kind: args.kind, by: "agent" }, sending);
+  if (!res.ok) return { used: res.used, limit: res.limit, refused: res.reason };
+  if (!res.existed) {
+    await rt.store.saveNotes(slug);
+    // The agent has its own note in its session: no seedDirty (7.6).
+    await rt.rebuildSeed(slug);
+    rt.signal(slug, "notes");
+  }
+  return { id: res.note.id, used: notesUsed(file.notes), limit: LIMITS.notes };
 }
 
 export { httpStatus, sha256 };
