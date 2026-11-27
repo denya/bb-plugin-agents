@@ -126,11 +126,12 @@ async function briefFooter(rt: Runtime, slug: string, args: StartArgs): Promise<
   const records = rt.attachmentRecords(slug);
   const names = (args.attachments ?? []).map((h) => records.get(h)?.name).filter(Boolean);
   if (names.length) lines.push(`Attached files: ${names.join(", ")}`);
-  const lastUser = [...rt.store.view(slug)]
-    .reverse()
-    .find((e) => e.kind === "user" && e.sender.kind === "user");
+  // the user's latest message sets the language; without one, the latest message
+  // of any sender (an agent writing for the user), then the brief.
+  const users = [...rt.store.view(slug)].reverse().filter((e) => e.kind === "user");
+  const source = users.find((e) => e.kind === "user" && e.sender.kind === "user") ?? users[0];
   lines.push(
-    `Result language: ${detectLanguage(lastUser && lastUser.kind === "user" ? lastUser.text : args.brief)}`,
+    `Result language: ${detectLanguage(source?.kind === "user" ? source.text : args.brief)}`,
   );
   return lines.join("\n");
 }
