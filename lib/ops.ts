@@ -279,6 +279,13 @@ export async function markRead(rt: Runtime, slug: string, entryId: string): Prom
 export async function frontDeskRetry(rt: Runtime, slug: string): Promise<void> {
   const threadId = rt.store.require(slug).agent.frontDesk.threadId;
   if (!threadId) throw new Error("The agent has no conversation yet.");
+  // The setting may have been fixed since the failure (test 23): apply the
+  // current front-desk model to the plugin's own thread before retrying.
+  await rt.sdk.threads.update({
+    threadId,
+    model: rt.settings.frontDeskModel,
+    reasoningLevel: rt.settings.frontDeskReasoning,
+  });
   await rt.sdk.threads.retry({ threadId });
 }
 
