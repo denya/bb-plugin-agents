@@ -54,6 +54,7 @@ ${fence(cut(input.identity, FILE_LIMITS.identity))}
    START a task, TELL an existing task, STOP a task, or ASK the user one short
    question when you cannot tell which work he means.
 3. One message with several independent requests means several tasks.
+   Messages that arrive together are all answered, each of them.
 4. Reply to the user in his language, in one to three lines. Say what you started,
    in plain words. Never say "task", an identifier, a thread, a model name or
    how you work, unless he asks.

@@ -50,7 +50,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       type: "select",
       label: "Front-desk permission mode",
       options: ["auto", "accept-edits"],
-      default: "auto",
+      default: "accept-edits",
     },
     defaultWorkerProvider: {
       type: "string",
