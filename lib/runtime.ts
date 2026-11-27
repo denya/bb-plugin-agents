@@ -745,7 +745,25 @@ export class Runtime {
     };
   }
 
+  /** A worktree environment may still be provisioning when the spawn returns. */
+  private async refreshTaskEnvironment(task: Task): Promise<void> {
+    if (task.environmentId || !task.threadId) return;
+    try {
+      const thread = await this.sdk.threads.get({ threadId: task.threadId });
+      task.environmentId = thread.environmentId;
+      if (thread.environmentId) {
+        const env = await this.sdk.environments
+          .get({ environmentId: thread.environmentId })
+          .catch(() => null);
+        if (env) task.hostId = env.hostId;
+      }
+    } catch {
+      // try again on the next event
+    }
+  }
+
   private async onWorkerOutcome(slug: string, task: Task, o: TurnOutcome): Promise<void> {
+    await this.refreshTaskEnvironment(task);
     const threadId = task.threadId as string;
     const key = (what: string) => `${threadId}:${o.turnId}:${what}`;
     let terminal = true;

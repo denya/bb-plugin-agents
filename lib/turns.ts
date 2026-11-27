@@ -19,7 +19,12 @@ export interface TurnOutcome {
   seq: number;
 }
 
-export const TURN_EVENT_TYPES = ["turn/started", "turn/completed", "item/completed"] as const;
+export const TURN_EVENT_TYPES = [
+  "turn/started",
+  "turn/completed",
+  "item/completed",
+  "provider/error",
+] as const;
 
 const rec = (v: unknown): Record<string, unknown> =>
   v !== null && typeof v === "object" ? (v as Record<string, unknown>) : {};
@@ -45,7 +50,7 @@ function errorText(data: Record<string, unknown>): string | null {
  * not reported; the caller keeps the cursor before it.
  */
 export function reduceTurns(rows: readonly EventRowLike[]): TurnOutcome[] {
-  const open = new Map<string, { text: string | null }>();
+  const open = new Map<string, { text: string | null; error: string | null }>();
   const outcomes: TurnOutcome[] = [];
   for (const row of rows) {
     const turnId = turnIdOf(row);
@@ -53,11 +58,17 @@ export function reduceTurns(rows: readonly EventRowLike[]): TurnOutcome[] {
     const data = rec(row.data);
     if (row.type === "turn/started") {
       if (data.parentToolCallId !== undefined && data.parentToolCallId !== null) continue;
-      open.set(turnId, { text: null });
+      open.set(turnId, { text: null, error: null });
       continue;
     }
     const turn = open.get(turnId);
     if (!turn) continue;
+    if (row.type === "provider/error") {
+      const detail = typeof data.detail === "string" ? data.detail : null;
+      const message = typeof data.message === "string" ? data.message : null;
+      turn.error = detail ?? message ?? turn.error;
+      continue;
+    }
     if (row.type === "item/completed") {
       const item = rec(data.item);
       if (item.type !== "agentMessage") continue;
@@ -80,7 +91,13 @@ export function reduceTurns(rows: readonly EventRowLike[]): TurnOutcome[] {
       } else if (status === "interrupted" || status === "cancelled" || status === "stopped") {
         outcomes.push({ turnId, status: "interrupted", text: "", error: null, seq: row.seq });
       } else {
-        outcomes.push({ turnId, status: "failed", text: "", error: errorText(data), seq: row.seq });
+        outcomes.push({
+          turnId,
+          status: "failed",
+          text: "",
+          error: errorText(data) ?? turn.error,
+          seq: row.seq,
+        });
       }
     }
   }

@@ -76,6 +76,12 @@ describe("reduceTurns", () => {
     },
     { seq: 12, type: "turn/started", scope: { kind: "turn", turnId: "d" }, data: {} },
     {
+      seq: 12.5,
+      type: "provider/error",
+      scope: { kind: "turn", turnId: "d" },
+      data: { message: "Provider error", detail: "bad model" },
+    },
+    {
       seq: 13,
       type: "turn/completed",
       scope: { kind: "turn", turnId: "d" },
@@ -92,6 +98,7 @@ describe("reduceTurns", () => {
       ["d", "interrupted", "", 13],
     ]);
     expect(out[2]?.error).toBe("boom");
+    expect(out[3]?.error).toBeNull();
   });
 });
 
@@ -244,4 +251,31 @@ describe("misc", () => {
     expect(seed).toContain("````\nrole ```x```\n````");
     expect(seed.length).toBeLessThan(16000);
   });
+});
+
+test("a failed turn takes its error from provider/error", () => {
+  const out = reduceTurns([
+    { seq: 1, type: "turn/started", scope: { kind: "turn", turnId: "f" }, data: {} },
+    {
+      seq: 2,
+      type: "provider/error",
+      scope: { kind: "turn", turnId: "f" },
+      data: { message: "Provider error", detail: "There's an issue with the selected model" },
+    },
+    {
+      seq: 3,
+      type: "turn/completed",
+      scope: { kind: "turn", turnId: "f" },
+      data: { status: "failed" },
+    },
+  ]);
+  expect(out).toEqual([
+    {
+      turnId: "f",
+      status: "failed",
+      text: "",
+      error: "There's an issue with the selected model",
+      seq: 3,
+    },
+  ]);
 });
