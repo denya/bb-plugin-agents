@@ -43,6 +43,14 @@ function duration(ms: number | undefined): string {
   return m < 60 ? `${m} min` : `${Math.round(m / 6) / 10} h`;
 }
 
+/**
+ * Nothing in a message is wider than the column: long words and links wrap.
+ * BB's Markdown already scrolls tables and code sideways in their own block;
+ * cells keep a readable width, so a wide table scrolls instead of squeezing.
+ */
+const CONTAIN =
+  "[overflow-wrap:anywhere] [&_table]:[overflow-wrap:normal] [&_td]:min-w-24 [&_th]:whitespace-nowrap [&_pre]:max-w-full [&_pre]:overflow-x-auto [&_img]:max-w-full";
+
 // ----- hover action bar (spec 10.2) -----------------------------------------------
 
 function ActionBar({
@@ -60,10 +68,10 @@ function ActionBar({
 }) {
   const [copied, setCopied] = useState(false);
   const btn =
-    "flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-state-hover hover:text-foreground focus-visible:opacity-100";
+    "flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-state-hover hover:text-foreground focus-visible:opacity-100 [@media(hover:none)_and_(pointer:coarse)]:size-9";
   return (
     <div
-      className={`pointer-events-none absolute -top-3 z-10 flex gap-0.5 rounded-lg border border-border bg-background p-0.5 opacity-0 shadow-sm transition-opacity group-focus-within/msg:pointer-events-auto group-focus-within/msg:opacity-100 group-hover/msg:pointer-events-auto group-hover/msg:opacity-100 [@media(pointer:coarse)]:pointer-events-auto [@media(pointer:coarse)]:opacity-60 ${align === "right" ? "right-0" : "right-0"}`}
+      className={`pointer-events-none absolute -top-3 right-0 z-10 flex gap-0.5 rounded-lg border border-border bg-background p-0.5 opacity-0 shadow-sm transition-opacity group-focus-within/msg:pointer-events-auto group-focus-within/msg:opacity-100 group-hover/msg:pointer-events-auto group-hover/msg:opacity-100 [@media(hover:none)_and_(pointer:coarse)]:pointer-events-auto [@media(hover:none)_and_(pointer:coarse)]:static [@media(hover:none)_and_(pointer:coarse)]:mt-1 [@media(hover:none)_and_(pointer:coarse)]:w-fit [@media(hover:none)_and_(pointer:coarse)]:border-0 [@media(hover:none)_and_(pointer:coarse)]:bg-transparent [@media(hover:none)_and_(pointer:coarse)]:p-0 [@media(hover:none)_and_(pointer:coarse)]:opacity-100 [@media(hover:none)_and_(pointer:coarse)]:shadow-none ${align === "right" ? "[@media(hover:none)_and_(pointer:coarse)]:ml-auto" : "[@media(hover:none)_and_(pointer:coarse)]:-ml-1.5"}`}
     >
       <button
         type="button"
@@ -117,7 +125,7 @@ function UserMessage({
 }) {
   return (
     <div className="group/msg relative my-3 flex justify-end" data-entry={entry.id}>
-      <div className="flex max-w-[85%] flex-col items-end gap-1">
+      <div className="flex min-w-0 max-w-[85%] flex-col items-end gap-1">
         {entry.sender.kind === "agent-thread" ? (
           <span className="text-xs text-muted-foreground">from another agent</span>
         ) : null}
@@ -127,8 +135,8 @@ function UserMessage({
             {replyTitle}
           </span>
         ) : null}
-        <div className="relative">
-          <div className="whitespace-pre-wrap break-words rounded-2xl bg-secondary px-3.5 py-2 text-sm leading-6 text-secondary-foreground">
+        <div className="relative min-w-0 max-w-full">
+          <div className="whitespace-pre-wrap rounded-2xl bg-secondary px-3.5 py-2 text-sm leading-6 text-secondary-foreground [overflow-wrap:anywhere]">
             {entry.text}
           </div>
           <ActionBar
@@ -243,7 +251,7 @@ function AgentMessage({
             {caption}
           </div>
         ) : null}
-        <div className="min-w-0 text-sm leading-6">
+        <div className={`min-w-0 text-sm leading-6 ${CONTAIN}`}>
           <RichText slug={slug} text={entry.text} vis={entry.vis} />
         </div>
         {footer}
@@ -302,7 +310,7 @@ function StatusLine({
                 : "sent, working";
     return (
       <div
-        className={`my-2 flex items-center gap-2 text-xs ${approval ? "text-warning-text" : "text-muted-foreground"}`}
+        className={`my-2 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs ${approval ? "text-warning-text" : "text-muted-foreground"}`}
         data-entry={entry.id}
       >
         {running ? (
@@ -311,7 +319,7 @@ function StatusLine({
           <Icon name={approval ? "AlertCircle" : "CircleX"} className="size-3.5" />
         )}
         <span className="min-w-0 truncate font-medium">↗ {routed.title}</span>
-        <span className="shrink-0">— {label}</span>
+        <span className="min-w-0">— {label}</span>
         <span className="ml-auto flex shrink-0 gap-0.5">
           {task?.routed?.canTakeBack ? (
             <button type="button" className={btn} onClick={onTakeBack}>
@@ -337,7 +345,7 @@ function StatusLine({
             : "question in the work";
   return (
     <div
-      className={`my-2 flex items-center gap-2 text-xs ${approval ? "text-warning-text" : "text-muted-foreground"}`}
+      className={`my-2 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs ${approval ? "text-warning-text" : "text-muted-foreground"}`}
       data-entry={entry.id}
     >
       {running ? (
@@ -346,7 +354,7 @@ function StatusLine({
         <Icon name={approval ? "AlertCircle" : "CircleX"} className="size-3.5" />
       )}
       <span className="min-w-0 truncate font-medium">{entry.title}</span>
-      <span className="shrink-0">· {label}</span>
+      <span className="min-w-0">· {label}</span>
       <span className="ml-auto flex shrink-0 gap-0.5">
         {running ? (
           <button type="button" className={btn} onClick={onStop}>
@@ -399,7 +407,10 @@ function Pane({
   onClose: () => void;
 }) {
   return (
-    <aside className="flex min-h-0 w-1/2 flex-col border-l border-border" aria-label={title}>
+    <aside
+      className="flex min-h-0 w-1/2 flex-col border-l border-border bg-background max-md:absolute max-md:inset-0 max-md:z-30 max-md:w-full max-md:border-l-0"
+      aria-label={title}
+    >
       <div className="flex items-center gap-2 border-b border-border px-3 py-2 text-sm">
         <span className="flex-1 truncate font-medium">{title}</span>
         <Button size="sm" variant="ghost" aria-label="Close" onClick={onClose}>
@@ -772,10 +783,10 @@ export function AgentChat({
 
   const agent = chat.data;
   return (
-    <div className="flex h-full min-h-0">
-      <div className="flex min-h-0 flex-1 flex-col">
-        <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto">
-          <div className="mx-auto w-full max-w-3xl px-4 py-4 md:px-6">
+    <div className="relative flex h-full min-h-0 min-w-0">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden">
+          <div className="mx-auto w-full min-w-0 max-w-3xl px-4 py-4 md:px-6">
             {chat.isLoading ? <p className="text-sm text-muted-foreground">Loading…</p> : null}
             {!chat.isLoading && entries.length === 0 ? (
               <p className="mt-12 text-center text-sm text-muted-foreground">

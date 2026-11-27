@@ -1,5 +1,7 @@
 // The composer (spec v3 section 5): one card as wide as the message column,
-// BB's voice textarea and BB's model picker inside it.
+// BB's voice textarea and BB's model picker inside it. It wears BB's own
+// composer tokens and keys: Enter sends on a desktop, makes a new line on a
+// phone; the text grows to 40 % of the window, then scrolls.
 
 import {
   experimental_ProviderModelPicker as ProviderModelPicker,
@@ -17,6 +19,14 @@ import {
 } from "react";
 import { Icon } from "@/components/ui/icon";
 import type { rpcContract } from "../contract.ts";
+import {
+  COMPOSER_MAX_HEIGHT,
+  composerHeight,
+  enterKeyHint,
+  enterSends,
+  pasteTakesFiles,
+  TOUCH_QUERY,
+} from "../lib/composerInput.ts";
 import { errorText, randomKey, useAgents } from "./shared.ts";
 
 interface Attachment {
@@ -24,6 +34,19 @@ interface Attachment {
   path: string;
   name: string;
   mimeType: string | null;
+}
+
+/** True on a phone or tablet without a mouse; follows the device. */
+function useTouch(): boolean {
+  const query = typeof window === "undefined" ? null : window.matchMedia?.(TOUCH_QUERY);
+  const [touch, setTouch] = useState(() => query?.matches ?? false);
+  useEffect(() => {
+    if (!query) return;
+    const on = () => setTouch(query.matches);
+    query.addEventListener("change", on);
+    return () => query.removeEventListener("change", on);
+  }, [query]);
+  return touch;
 }
 
 export interface ModelValue {
@@ -97,6 +120,7 @@ export function Composer({
   const [dragging, setDragging] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const textRef = useRef<HTMLTextAreaElement>(null);
+  const touch = useTouch();
   const canSend = text.trim().length > 0 && !voice && uploading === 0;
   // v3 19.5: "@" opens the list of agents this one may ask.
   const { data: agentsData } = useAgents();
@@ -123,13 +147,14 @@ export function Composer({
   }, [slug]);
   useEffect(() => saveDraft(slug, { text, reply }), [slug, text, reply]);
 
-  // Grow from one to ten lines, then scroll (spec 5.2).
+  // Grow with the text up to 40 % of the window, then scroll (spec 5.2).
   useEffect(() => {
     const el = textRef.current;
     if (!el) return;
     el.style.height = "auto";
-    const line = Number.parseFloat(getComputedStyle(el).lineHeight) || 20;
-    el.style.height = `${Math.min(el.scrollHeight, line * 10 + 8)}px`;
+    const max = Number.parseFloat(getComputedStyle(el).maxHeight) || Number.POSITIVE_INFINITY;
+    el.style.height = `${composerHeight(el.scrollHeight, max)}px`;
+    el.style.overflowY = el.scrollHeight > max ? "auto" : "hidden";
   }, [text]);
 
   const upload = async (list: FileList | File[] | null) => {
@@ -184,7 +209,19 @@ export function Composer({
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+    if (
+      enterSends(
+        {
+          key: e.key,
+          shiftKey: e.shiftKey,
+          metaKey: e.metaKey,
+          ctrlKey: e.ctrlKey,
+          isComposing: e.nativeEvent.isComposing,
+          keyCode: e.nativeEvent.keyCode,
+        },
+        touch,
+      )
+    ) {
       e.preventDefault();
       void send();
     } else if (e.key === "Escape" && !text && reply) {
@@ -195,7 +232,7 @@ export function Composer({
 
   const onPaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
     const pasted = Array.from(e.clipboardData.files);
-    if (pasted.length) {
+    if (pasteTakesFiles(Array.from(e.clipboardData.types), pasted.length)) {
       e.preventDefault();
       void upload(pasted);
     }
@@ -209,11 +246,11 @@ export function Composer({
 
   const value = pick ?? defaultModel;
   return (
-    <div className="px-4 pb-4 pt-2 md:px-6">
-      <div className="mx-auto w-full max-w-3xl">
+    <div className="px-3 pb-[calc(0.75rem+var(--bb-content-bottom-inset,env(safe-area-inset-bottom)))] pt-2 md:px-6 md:pb-4">
+      <div className="mx-auto w-full min-w-0 max-w-3xl">
         {/* biome-ignore lint/a11y/noStaticElementInteractions: drop target for files */}
         <div
-          className={`rounded-2xl border bg-card px-3 pb-2 pt-2.5 shadow-sm transition-colors focus-within:border-ring ${dragging ? "border-brand" : "border-input"}`}
+          className={`relative w-full rounded-xl border bg-background text-foreground shadow-lift ${dragging ? "border-brand" : "border-border"}`}
           onDragOver={(e) => {
             e.preventDefault();
             setDragging(true);
@@ -222,7 +259,7 @@ export function Composer({
           onDrop={onDrop}
         >
           {reply || files.length || uploading ? (
-            <div className="mb-2 flex flex-wrap gap-1.5">
+            <div className="flex flex-wrap gap-1.5 px-3 pt-2.5">
               {reply ? (
                 <span className="flex max-w-full items-center gap-1 rounded-md bg-secondary px-2 py-0.5 text-xs text-secondary-foreground">
                   <Icon name="CornerDownRight" className="size-3" />
@@ -262,7 +299,7 @@ export function Composer({
             </div>
           ) : null}
           {mentionable.length ? (
-            <div className="mb-2 flex flex-wrap gap-1" role="listbox" aria-label="Agents">
+            <div className="flex flex-wrap gap-1 px-3 pt-2.5" role="listbox" aria-label="Agents">
               {mentionable.slice(0, 6).map((a) => (
                 <button
                   key={a.slug}
@@ -277,7 +314,7 @@ export function Composer({
               ))}
             </div>
           ) : null}
-          <div className="flex items-end gap-2">
+          <div className="flex items-end">
             <div className="min-w-0 flex-1">
               <VoiceInputTextarea
                 ref={textRef}
@@ -287,28 +324,22 @@ export function Composer({
                 onKeyDown={onKeyDown}
                 onPaste={onPaste}
                 rows={1}
+                enterKeyHint={enterKeyHint(touch)}
                 placeholder={`Message ${agentName}…`}
                 aria-label="Message"
-                className="block max-h-[16rem] min-h-[24px] w-full resize-none border-0 bg-transparent px-1 py-1 text-sm leading-6 outline-none placeholder:text-muted-foreground"
+                // Inline, so BB's room for the microphone below the text does not double the height.
+                style={{ maxHeight: COMPOSER_MAX_HEIGHT, paddingBottom: "0.5rem" }}
+                className="block w-full resize-none border-0 bg-transparent pl-4 pr-12 pt-3 text-sm leading-relaxed text-foreground outline-none placeholder:text-subtle-foreground pointer-coarse:text-base"
               />
             </div>
-            <button
-              type="button"
-              aria-label="Send"
-              onClick={() => void send()}
-              disabled={!canSend}
-              className="mb-0.5 flex size-8 shrink-0 items-center justify-center rounded-full bg-foreground text-background transition-opacity disabled:opacity-30"
-            >
-              <Icon name="ArrowUp" className="size-4" />
-            </button>
           </div>
-          <div className="mt-1.5 flex items-center gap-1">
+          <div className="flex min-w-0 items-center gap-1 px-2 pb-2 pt-1">
             <button
               type="button"
               aria-label="Attach files"
               onClick={() => fileInput.current?.click()}
               disabled={!personalProjectId}
-              className="flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-state-hover hover:text-foreground"
+              className="flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-state-hover hover:text-foreground pointer-coarse:size-10"
             >
               <Icon name="Plus" className="size-4" />
             </button>
@@ -323,7 +354,7 @@ export function Composer({
               }}
             />
             <div
-              className={`rounded-md ${pick ? "ring-1 ring-brand" : ""}`}
+              className={`min-w-0 overflow-hidden rounded-md ${pick ? "ring-1 ring-brand" : ""}`}
               title={
                 pick
                   ? "For this message: the work runs on this model."
@@ -351,11 +382,20 @@ export function Composer({
                 aria-label="Back to automatic"
                 title="Back to automatic"
                 onClick={() => setPick(null)}
-                className="flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-state-hover hover:text-foreground"
+                className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-state-hover hover:text-foreground"
               >
                 <Icon name="X" className="size-3.5" />
               </button>
             ) : null}
+            <button
+              type="button"
+              aria-label="Send"
+              onClick={() => void send()}
+              disabled={!canSend}
+              className="ml-auto flex size-8 shrink-0 items-center justify-center rounded-md bg-foreground text-background transition-colors hover:bg-foreground/90 disabled:opacity-50 pointer-coarse:size-10"
+            >
+              <Icon name="ArrowUp" className="size-4" />
+            </button>
           </div>
         </div>
         {error ? (

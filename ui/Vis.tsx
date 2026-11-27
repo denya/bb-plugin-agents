@@ -31,7 +31,15 @@ function VisFrame({ slug, id }: { slug: string; id: string }) {
     const frame = ref.current;
     if (!frame) return;
     const sendTheme = () =>
-      frame.contentWindow?.postMessage({ type: "agents-vis-theme", vars: themeVars() }, "*");
+      frame.contentWindow?.postMessage(
+        {
+          type: "agents-vis-theme",
+          vars: themeVars(),
+          // A frame whose color scheme differs from the page is painted opaque (white in dark).
+          scheme: getComputedStyle(document.documentElement).colorScheme,
+        },
+        "*",
+      );
     const onMessage = (e: MessageEvent) => {
       if (e.source !== frame.contentWindow) return;
       const d = e.data as { type?: unknown; height?: unknown } | null;
@@ -94,7 +102,7 @@ function VisFrame({ slug, id }: { slug: string; id: string }) {
       />
       <button
         type="button"
-        className="absolute right-0 top-0 rounded bg-background/80 px-1.5 py-0.5 text-[11px] text-muted-foreground opacity-0 transition-opacity hover:text-foreground group-hover/vis:opacity-100 focus:opacity-100"
+        className="absolute right-0 top-0 rounded bg-background/80 px-1.5 py-0.5 text-[11px] text-muted-foreground opacity-0 transition-opacity hover:text-foreground group-hover/vis:opacity-100 focus:opacity-100 [@media(hover:none)_and_(pointer:coarse)]:opacity-100"
         onClick={() =>
           void rpc
             .call("vis.source", { slug, id })
