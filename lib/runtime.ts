@@ -510,25 +510,39 @@ export class Runtime {
     this.roles.set(threadId, { slug, role: "front-desk", ref: null });
   }
 
+  /** Metadata of every thread this plugin created (archived included), paged. */
+  async ownThreadMetadata(): Promise<
+    Array<{ threadId: string; metadata: Record<string, unknown> }>
+  > {
+    const out: Array<{ threadId: string; metadata: Record<string, unknown> }> = [];
+    for (const archived of [false, true]) {
+      for (let offset = 0; offset < 20_000; offset += 200) {
+        const page = await this.sdk.threads.list({
+          originPluginId: this.bb.pluginId,
+          includeHidden: true,
+          archived,
+          limit: 200,
+          offset,
+        });
+        if (page.length === 0) break;
+        const meta = await this.sdk.threads.experimental_listPluginMetadata({
+          threadIds: page.map((t) => t.id),
+        });
+        out.push(...meta.threads);
+        if (page.length < 200) break;
+      }
+    }
+    return out;
+  }
+
   async findOwnThreadByTicket(ticket: string): Promise<string | null> {
     try {
-      const own = await this.sdk.threads.list({
-        originPluginId: this.bb.pluginId,
-        includeHidden: true,
-        limit: 200,
-      });
-      const ids = own.map((t) => t.id);
-      for (let i = 0; i < ids.length; i += 200) {
-        const meta = await this.sdk.threads.experimental_listPluginMetadata({
-          threadIds: ids.slice(i, i + 200),
-        });
-        const hit = meta.threads.find((m) => m.metadata.ticket === ticket);
-        if (hit) return hit.threadId;
-      }
+      const hit = (await this.ownThreadMetadata()).find((m) => m.metadata.ticket === ticket);
+      return hit?.threadId ?? null;
     } catch (err) {
       this.bb.log.warn(`ticket search failed: ${errMessage(err)}`);
+      return null;
     }
-    return null;
   }
 
   /**
@@ -1627,17 +1641,8 @@ export class Runtime {
 
   private async strayThreads(slug: string): Promise<string[]> {
     try {
-      const own = await this.sdk.threads.list({
-        originPluginId: this.bb.pluginId,
-        includeHidden: true,
-        limit: 200,
-      });
-      if (own.length === 0) return [];
-      const meta = await this.sdk.threads.experimental_listPluginMetadata({
-        threadIds: own.map((t) => t.id).slice(0, 200),
-      });
       const known = new Set(this.roles.threadsOf(slug));
-      const stray = meta.threads.filter(
+      const stray = (await this.ownThreadMetadata()).filter(
         (m) => m.metadata.agent === slug && m.metadata.role === "worker" && !known.has(m.threadId),
       );
       return stray.length

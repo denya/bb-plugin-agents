@@ -209,7 +209,10 @@ export async function startTask(
 
 function requireTask(rt: Runtime, slug: string, ref: string): Task {
   const task = rt.store.task(slug, ref);
-  if (!task) throw new Error(`No task ${ref}. Call agents_tasks for the list.`);
+  if (!task)
+    throw new Error(
+      "That work is no longer in the list (it may be old). Call agents_tasks for the list.",
+    );
   return task;
 }
 

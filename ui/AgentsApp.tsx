@@ -381,7 +381,7 @@ function NewAgent({ onCreated }: { onCreated: (slug: string) => void }) {
 // ----- stream ------------------------------------------------------------------------
 
 interface CardActions {
-  open: (ref: string, title: string) => void;
+  open: (ref: string, title: string, thread: string | null) => void;
   reply: (ref: string, title: string) => void;
   stop: (ref: string) => void;
   close: (ref: string) => void;
@@ -493,7 +493,11 @@ function TaskCard({
           </Button>
         ) : null}
         {hasThread ? (
-          <Button size="sm" variant="ghost" onClick={() => actions.open(ref, entry.title)}>
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => actions.open(ref, entry.title, task?.threadId ?? entry.thread)}
+          >
             Open
           </Button>
         ) : null}
@@ -823,8 +827,12 @@ function AgentChat({
     }
   }, []);
   const actions: CardActions = {
-    open: (ref, title) => {
-      const ok = panel.openTab({ tab: TASK_TAB, params: { slug, task: ref }, title });
+    open: (ref, title, thread) => {
+      const ok = panel.openTab({
+        tab: TASK_TAB,
+        params: { slug, task: ref, thread, title },
+        title,
+      });
       if (!ok) {
         const t = taskByRef.get(ref);
         if (t?.threadId) setPane({ threadId: t.threadId, title });
@@ -968,19 +976,29 @@ export function AgentsPage({ subPath }: { subPath: string }) {
 // ----- tabs ----------------------------------------------------------------------------------
 
 export function TaskTab({ subPath, params }: { subPath: string; params?: unknown }) {
-  const p = (params ?? {}) as { slug?: unknown; task?: unknown };
+  const p = (params ?? {}) as { slug?: unknown; task?: unknown; thread?: unknown; title?: unknown };
+  const fallbackThread = typeof p.thread === "string" ? p.thread : null;
+  const fallbackTitle = typeof p.title === "string" ? p.title : "";
   const slug = typeof p.slug === "string" ? p.slug : decodeSlug(subPath);
   const ref = typeof p.task === "string" ? p.task : "";
   const tasks = useTasks(slug);
   const rpc = useRpc<typeof rpcContract>();
   const [msg, setMsg] = useState("");
   const task = tasks.data?.tasks.find((t) => t.ref === ref);
-  if (!task)
+  if (!task) {
+    if (tasks.isLoading) return <p className="p-3 text-sm text-muted-foreground">Loading…</p>;
+    if (!fallbackThread)
+      return <p className="p-3 text-sm text-muted-foreground">This work is no longer listed.</p>;
+    // An old task pruned from tasks.json: its card still knows the worker.
     return (
-      <p className="p-3 text-sm text-muted-foreground">
-        {tasks.isLoading ? "Loading…" : "This work is no longer listed."}
-      </p>
+      <div className="flex h-full min-h-0 flex-col">
+        <div className="border-b border-border px-3 py-2 text-sm font-medium">{fallbackTitle}</div>
+        <div className="min-h-0 flex-1">
+          <ThreadChat threadId={fallbackThread} variant="compact" />
+        </div>
+      </div>
     );
+  }
   const live = task.state === "running" || task.state === "starting" || task.state === "queued";
   const run = async (method: "tasks.stop" | "tasks.close") => {
     try {
