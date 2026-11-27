@@ -1,0 +1,186 @@
+// The agent of a thread, on BB's own thread surfaces (spec v3 19.3): a menu
+// entry, a row under the header, a row in Info and a mark on the sidebar row.
+// All read one keyed query, so a change in one place shows in the others.
+
+import {
+  experimental_DetailRow as DetailRow,
+  type ExperimentalThreadHeaderRowProps as HeaderRowProps,
+  type PluginThreadActionRegistration,
+  useBbNavigate,
+  useRpc,
+  experimental_useRpcKeyedQuery as useRpcKeyedQuery,
+  useSettings,
+} from "@get-bb/plugin-sdk/app";
+import { useState } from "react";
+import { Icon } from "@/components/ui/icon";
+import { rpcContract } from "../contract.ts";
+import type { AgentSummary } from "../lib/ops.ts";
+import { Avatar, initials } from "./Avatar.tsx";
+import { Menu, type MenuItem } from "./Menu.tsx";
+import { PANEL_ID, useAgents } from "./shared.ts";
+
+const NONE = "__none";
+
+function useThreadRows(threadIds: readonly string[]) {
+  const q = useRpcKeyedQuery({
+    contract: rpcContract,
+    method: "bindings.forThreads",
+    keys: threadIds,
+  });
+  return q.data ?? {};
+}
+
+/** Agents the user can pick: active ones; sandbox agents only with diagnostics or when current. */
+function pickable(agents: readonly AgentSummary[], diagnostics: boolean, current: string | null) {
+  return agents.filter(
+    (a) => !a.archived && (!a.slug.startsWith("sandbox") || diagnostics || a.slug === current),
+  );
+}
+
+const labelOf = (a: AgentSummary) =>
+  a.avatar?.kind === "emoji" ? `${a.avatar.value} ${a.name}` : a.name;
+
+// ----- the menu entry --------------------------------------------------------------
+
+function useActionData({ threadIds }: { threadIds: readonly string[] }) {
+  const rpc = useRpc<typeof rpcContract>();
+  const rows = useThreadRows(threadIds);
+  const { data } = useAgents();
+  return { rows, agents: data?.agents ?? [], diagnostics: data?.diagnostics ?? false, rpc };
+}
+type ActionData = ReturnType<typeof useActionData>;
+
+export const threadAgentAction: PluginThreadActionRegistration<ActionData> = {
+  id: "agent",
+  title: "Agent",
+  icon: "Bot",
+  group: "2_organize",
+  useData: useActionData,
+  item({ thread, data }) {
+    const row = data?.rows[thread.id];
+    if (!data || !row?.bindable) return null;
+    const current = row.agent?.slug ?? null;
+    return {
+      label: "Agent",
+      detail: row.agent?.name ?? "None",
+      icon: "Bot",
+      choices: {
+        heading: "Agent of this thread",
+        items: [
+          ...pickable(data.agents, data.diagnostics, current).map((a) => ({
+            id: a.slug,
+            label: labelOf(a),
+            selected: a.slug === current,
+          })),
+          { id: NONE, label: "None", selected: current === null },
+        ],
+      },
+      run: async ({ value }) => {
+        if (!value) return;
+        await data.rpc.call("bindings.setThread", {
+          threadId: thread.id,
+          agent: value === NONE ? null : value,
+        });
+      },
+    };
+  },
+};
+
+// ----- under the header -------------------------------------------------------------
+
+export function ThreadAgentHeaderRow({ threadId }: HeaderRowProps) {
+  const rows = useThreadRows([threadId]);
+  const settings = useSettings();
+  const navigate = useBbNavigate();
+  const rpc = useRpc<typeof rpcContract>();
+  const { data } = useAgents();
+  const [menu, setMenu] = useState(false);
+  const row = rows[threadId];
+  if (!row?.agent || settings.values?.showAgentInThread === false) return null;
+  const agent = row.agent;
+  const items: MenuItem[] = [
+    { label: "Agent of this thread", heading: true },
+    ...pickable(data?.agents ?? [], data?.diagnostics ?? false, agent.slug).map((a) => ({
+      label: labelOf(a),
+      checked: a.slug === agent.slug,
+      onSelect: () => void rpc.call("bindings.setThread", { threadId, agent: a.slug }),
+    })),
+    {
+      label: "None",
+      onSelect: () => void rpc.call("bindings.setThread", { threadId, agent: null }),
+    },
+  ];
+  return (
+    <div className="flex h-7 items-center gap-2 border-b border-border px-3 text-xs text-muted-foreground">
+      <Avatar
+        slug={agent.slug}
+        name={agent.name}
+        avatar={agent.avatar}
+        size={20}
+        activity={agent.activity}
+      />
+      <button
+        type="button"
+        className="truncate font-medium text-foreground hover:underline"
+        onClick={() => navigate.toPluginPanel(PANEL_ID, { subPath: agent.slug })}
+      >
+        {agent.name}
+      </button>
+      {row.hereWorking ? <span>· working here</span> : null}
+      <Menu open={menu} onClose={() => setMenu(false)} items={items} align="start">
+        <button
+          type="button"
+          aria-label="Change the agent"
+          onClick={() => setMenu(!menu)}
+          className="flex size-5 items-center justify-center rounded hover:bg-state-hover hover:text-foreground"
+        >
+          <Icon name="ChevronDown" className="size-3.5" />
+        </button>
+      </Menu>
+    </div>
+  );
+}
+
+// ----- Info tab ---------------------------------------------------------------------
+
+export function ThreadAgentInfoRow({ threadId }: { threadId: string }) {
+  const rows = useThreadRows([threadId]);
+  const navigate = useBbNavigate();
+  const agent = rows[threadId]?.agent;
+  if (!agent) return null;
+  return (
+    <DetailRow label="Agent" icon="Bot">
+      <button
+        type="button"
+        className="hover:underline"
+        onClick={() => navigate.toPluginPanel(PANEL_ID, { subPath: agent.slug })}
+      >
+        {agent.name}
+      </button>
+    </DetailRow>
+  );
+}
+
+// ----- sidebar row mark -------------------------------------------------------------
+
+export const threadAgentRowMark = {
+  id: "agent",
+  order: 50,
+  useData({ threads }: { threads: ReadonlyArray<{ id: string }> }) {
+    return useThreadRows(threads.map((t) => t.id));
+  },
+  component({ thread, data }: { thread: { id: string }; data: ReturnType<typeof useThreadRows> }) {
+    const agent = data?.[thread.id]?.agent;
+    if (!agent) return null;
+    const short =
+      [...agent.name].length > 12 ? `${[...agent.name].slice(0, 11).join("")}…` : agent.name;
+    return (
+      <span className="inline-flex items-center gap-1" title={`Agent: ${agent.name}`}>
+        <span className="flex size-3.5 items-center justify-center rounded-full bg-secondary text-[8px] font-semibold leading-none">
+          {agent.emoji ?? initials(agent.name)}
+        </span>
+        <span>{short}</span>
+      </span>
+    );
+  },
+};

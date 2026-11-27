@@ -18,6 +18,7 @@ import {
   type AgentFile,
   type AgentJson,
   type ArtifactsJson,
+  type BindingsJson,
   type ChatEntry,
   charCount,
   FILE_LIMITS,
@@ -153,6 +154,8 @@ export class Store {
   private readonly records = new Map<string, AgentRecord>();
   private readonly queues = new Map<string, Promise<unknown>>();
   sections: SectionsJson = { schema: 1, sections: [] };
+  /** v3 19.2: which agent each thread and project belongs to. */
+  bindings: BindingsJson = { schema: 1, threads: {}, projects: {} };
   /** Corrupt chat lines skipped while loading (reported by doctor). */
   skippedLines = 0;
 
@@ -194,6 +197,11 @@ export class Store {
     this.sections = (await readJson<SectionsJson>(join(this.root, "sections.json"))) ?? {
       schema: 1,
       sections: [],
+    };
+    this.bindings = (await readJson<BindingsJson>(join(this.root, "bindings.json"))) ?? {
+      schema: 1,
+      threads: {},
+      projects: {},
     };
     const names = await readdir(this.root, { withFileTypes: true });
     for (const entry of names) {
@@ -258,6 +266,14 @@ export class Store {
 
   private async saveJson(slug: string, name: string, value: unknown): Promise<void> {
     await atomicWrite(join(this.dir(slug), name), `${JSON.stringify(value, null, 2)}\n`);
+  }
+
+  /** bindings.json, written inside the global queue of lib/bindings.ts. */
+  async saveBindings(): Promise<void> {
+    await atomicWrite(
+      join(this.root, "bindings.json"),
+      `${JSON.stringify(this.bindings, null, 2)}\n`,
+    );
   }
 
   /** sections.json is written inside one global queue (spec v3 3). */

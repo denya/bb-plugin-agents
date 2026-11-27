@@ -34,14 +34,7 @@ function RightMark({ agent }: { agent: AgentSummary }) {
         {agent.needsYou}
       </span>
     );
-  if (agent.running > 0 || agent.working)
-    return (
-      <Icon
-        name="Spinner"
-        className="size-3.5 animate-spin text-muted-foreground"
-        aria-label="working"
-      />
-    );
+  // v3 19.6: the avatar's ring and dots show work; the column keeps the count and unread.
   if (agent.unread)
     return <span className="block size-2 rounded-full bg-brand" title="New results" />;
   return null;
@@ -152,7 +145,13 @@ function AgentRow({
         aria-current={active ? "page" : undefined}
         className={`flex h-14 w-full items-center gap-2.5 rounded-lg px-2 text-left hover:bg-state-hover ${active ? "bg-state-active" : ""}`}
       >
-        <Avatar slug={agent.slug} name={agent.name} avatar={agent.avatar} size={40} />
+        <Avatar
+          slug={agent.slug}
+          name={agent.name}
+          avatar={agent.avatar}
+          size={40}
+          activity={agent.activity}
+        />
         <span className="min-w-0 flex-1">
           <span className="block truncate text-sm font-medium leading-5">{agent.name}</span>
           <span className="block truncate text-xs leading-4 text-muted-foreground">
@@ -337,6 +336,12 @@ export function AgentList({ subPath }: { subPath: string }) {
                       />
                     ) : null}
                     <span className="truncate">{section?.name ?? "Unassigned"}</span>
+                    {folded && list.some((a) => a.activity.thinking) ? (
+                      <span
+                        className="ml-1 size-2 rounded-full border border-brand/30 border-t-brand animate-spin motion-reduce:animate-none"
+                        title="Thinking"
+                      />
+                    ) : null}
                     {folded && flag === "needs" ? (
                       <span className="ml-1 size-1.5 rounded-full bg-warning" title="Needs you" />
                     ) : folded && flag === "unread" ? (

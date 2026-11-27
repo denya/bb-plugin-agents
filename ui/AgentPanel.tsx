@@ -759,6 +759,200 @@ function SharedMemorySettings({ agent }: { agent: AgentSummary }) {
   );
 }
 
+/** v3 19.3–19.4: threads bound to this agent, and projects it owns. */
+function ThreadsOfAgent({ agent }: { agent: AgentSummary }) {
+  const rpc = useRpc<typeof rpcContract>();
+  const navigate = useBbNavigate();
+  const q = useRpcQuery({
+    contract: rpcContract,
+    method: "bindings.listForAgent",
+    input: { slug: agent.slug },
+  });
+  const [query, setQuery] = useState("");
+  const [found, setFound] = useState<
+    Array<{ threadId: string; title: string; project: string; boundTo: string | null }>
+  >([]);
+  const [ownerMove, setOwnerMove] = useState<{
+    projectId: string;
+    name: string;
+    from: string;
+  } | null>(null);
+  const [confirm, setConfirm] = useState<{ threadId: string; title: string; from: string } | null>(
+    null,
+  );
+  const { act, line } = useAct();
+  const bind = (threadId: string) =>
+    act(async () => {
+      await rpc.call("bindings.setThread", { threadId, agent: agent.slug });
+      setFound([]);
+      setQuery("");
+      setConfirm(null);
+      await q.refetch();
+    });
+  const threads = q.data?.threads ?? [];
+  const projects = q.data?.projects ?? [];
+  return (
+    <Section
+      title="Threads of this agent"
+      hint="Your threads about its topic. A message about one of them goes there first."
+    >
+      {threads.length ? (
+        <ul className="divide-y divide-border">
+          {threads.map((t) => (
+            <li key={t.threadId} className="flex items-center gap-2 py-1.5">
+              <button
+                type="button"
+                onClick={() => navigate.toThread(t.threadId)}
+                className="min-w-0 flex-1 text-left"
+              >
+                <p className="truncate text-sm hover:underline">{t.title}</p>
+                <p className="truncate text-xs text-muted-foreground">
+                  {t.project ? `${t.project} · ` : ""}
+                  {day(t.updatedAt)}
+                  {t.by === "project" ? " · by project" : ""}
+                </p>
+              </button>
+              <button
+                type="button"
+                className={btn}
+                aria-label={`Unbind ${t.title}`}
+                onClick={() =>
+                  void act(async () => {
+                    await rpc.call("bindings.setThread", { threadId: t.threadId, agent: null });
+                    await q.refetch();
+                  })
+                }
+              >
+                <Icon name="X" className="size-3.5" />
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="text-xs text-muted-foreground">None yet.</p>
+      )}
+      <input
+        value={query}
+        onChange={(e) => setQuery(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key !== "Enter" || !query.trim()) return;
+          void rpc
+            .call("threads.searchBindable", { query: query.trim() })
+            .then((r) => setFound(r.threads));
+        }}
+        placeholder="Add a thread… (type a title, then Enter)"
+        className={field}
+        aria-label="Add a thread"
+      />
+      {found.length ? (
+        <ul className="rounded-lg border border-border">
+          {found.slice(0, 8).map((t) => (
+            <li key={t.threadId}>
+              <button
+                type="button"
+                onClick={() =>
+                  t.boundTo && t.boundTo !== agent.name
+                    ? setConfirm({ threadId: t.threadId, title: t.title, from: t.boundTo })
+                    : void bind(t.threadId)
+                }
+                className="w-full px-2.5 py-1.5 text-left hover:bg-state-hover"
+              >
+                <p className="truncate text-sm">{t.title}</p>
+                <p className="truncate text-xs text-muted-foreground">
+                  {t.project}
+                  {t.boundTo ? ` · belongs to ${t.boundTo}` : ""}
+                </p>
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {confirm ? (
+        <div className="flex items-center gap-2 text-xs">
+          <span className="flex-1">
+            Move «{confirm.title}» from «{confirm.from}» to «{agent.name}»?
+          </span>
+          <button type="button" className={btn} onClick={() => void bind(confirm.threadId)}>
+            Move
+          </button>
+          <button type="button" className={btn} onClick={() => setConfirm(null)}>
+            Cancel
+          </button>
+        </div>
+      ) : null}
+      {ownerMove ? (
+        <div className="flex items-center gap-2 text-xs">
+          <span className="flex-1">
+            «{ownerMove.from}» owns «{ownerMove.name}» now. Move it to «{agent.name}»?
+          </span>
+          <button
+            type="button"
+            className={btn}
+            onClick={() =>
+              void act(async () => {
+                await rpc.call("bindings.setProject", {
+                  projectId: ownerMove.projectId,
+                  agent: agent.slug,
+                });
+                setOwnerMove(null);
+                await q.refetch();
+              })
+            }
+          >
+            Move
+          </button>
+          <button type="button" className={btn} onClick={() => setOwnerMove(null)}>
+            Cancel
+          </button>
+        </div>
+      ) : null}
+      {projects.map((p) => (
+        <div key={p.projectId} className="space-y-1 rounded-lg border border-border px-2.5 py-2">
+          <label className="flex items-center gap-2 text-sm">
+            <input
+              type="checkbox"
+              checked={p.owned}
+              onChange={(e) =>
+                void act(async () => {
+                  if (e.target.checked && p.ownedBy) {
+                    setOwnerMove({ projectId: p.projectId, name: p.name, from: p.ownedBy });
+                    return;
+                  }
+                  await rpc.call("bindings.setProject", {
+                    projectId: p.projectId,
+                    agent: e.target.checked ? agent.slug : null,
+                  });
+                  await q.refetch();
+                })
+              }
+            />
+            New threads in «{p.name}» belong to this agent
+          </label>
+          {p.owned && p.existing > 0 ? (
+            <button
+              type="button"
+              className={btn}
+              onClick={() =>
+                void act(async () => {
+                  await rpc.call("bindings.setProject", {
+                    projectId: p.projectId,
+                    agent: agent.slug,
+                    bindExisting: true,
+                  });
+                  await q.refetch();
+                })
+              }
+            >
+              Bind the {p.existing} existing threads too
+            </button>
+          ) : null}
+        </div>
+      ))}
+      {line}
+    </Section>
+  );
+}
+
 function Routes({ slug }: { slug: string }) {
   const rpc = useRpc<typeof rpcContract>();
   const q = useRpcQuery({ contract: rpcContract, method: "routes.list", input: { slug } });
@@ -867,6 +1061,7 @@ function SettingsPart({ agent }: { agent: AgentSummary }) {
       <Instructions slug={agent.slug} />
       <WhereItWorks agent={agent} />
       {data?.hindsight && data.hindsight !== "off" ? <SharedMemorySettings agent={agent} /> : null}
+      <ThreadsOfAgent agent={agent} />
       <Routes slug={agent.slug} />
       <Section title="Advanced">
         <div className="space-y-2">

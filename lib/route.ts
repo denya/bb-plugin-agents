@@ -115,6 +115,14 @@ export interface DecideInput {
   routes: readonly Route[];
   /** Visible, unarchived threads of the user (not the plugin's), id and title. */
   titles: ReadonlyArray<{ id: string; title: string }>;
+  /**
+   * v3 19.3: bindings. `mine` maps this agent's bound threads to how they were
+   * bound; `other` maps threads bound to another agent to that agent's name.
+   */
+  bound?: {
+    mine: ReadonlyMap<string, "user" | "project">;
+    other: ReadonlyMap<string, string>;
+  };
   /** Threads whose messages matched the key, best first (from search). */
   messageHits?: readonly string[];
 }
@@ -177,6 +185,31 @@ export function decide(d: DecideInput): Decision {
 
   const others = d.titles.filter((t) => t.id !== d.threadId);
   const self = d.titles.find((t) => t.id === d.threadId);
+  const mine = d.bound?.mine ?? new Map<string, "user" | "project">();
+  const other = d.bound?.other ?? new Map<string, string>();
+  const keyOf = (id: string) =>
+    occurs(d.titles.find((t) => t.id === id)?.title ?? "", key) ||
+    d.routes.some((r) => r.threadId === id && r.keys.some((k) => occurs(key, k) || occurs(k, key)));
+
+  // Bound (19.3): among this agent's own threads, the only one that holds the key.
+  const boundHits = [...mine.keys()].filter(keyOf);
+  if (mine.has(d.threadId) && keyOf(d.threadId)) {
+    if (boundHits.length === 1)
+      return {
+        send: true,
+        rule: "bound",
+        key,
+        // the user bound it himself: the key is taught as if he had confirmed it.
+        teach: mine.get(d.threadId) === "user",
+        fromPending: false,
+      };
+    return { ask: true, candidates: boundHits.slice(0, 3) };
+  }
+  // A thread of another agent is never chosen without the user (D15).
+  if (other.has(d.threadId)) {
+    const candidates = [d.threadId, ...boundHits].slice(0, 3);
+    return { ask: true, candidates };
+  }
 
   // Known route: the user chose this thread for a name that is in his message.
   const route = d.routes.find((r) => r.threadId === d.threadId && r.confirmedByUser);
@@ -196,7 +229,7 @@ export function decide(d: DecideInput): Decision {
       };
   }
 
-  // One title: only this thread's title holds the key.
+  // One title: only this thread's title holds the key (and it is nobody else's).
   if (self && occurs(self.title, key) && !others.some((t) => occurs(t.title, key)))
     return { send: true, rule: "title", key, teach: false, fromPending: false };
 
@@ -204,6 +237,7 @@ export function decide(d: DecideInput): Decision {
   const add = (id: string) => {
     if (candidates.length < 3 && !candidates.includes(id)) candidates.push(id);
   };
+  for (const id of boundHits) add(id);
   for (const t of others) if (occurs(t.title, key)) add(t.id);
   for (const r of d.routes)
     if (r.keys.some((k) => occurs(key, k) || occurs(k, key))) add(r.threadId);
@@ -403,6 +437,20 @@ const nowIso = () => new Date().toISOString();
 const ROUTED_OPEN = new Set<Task["state"]>(["queued", "running", "needs_you"]);
 export const isRoutedOpen = (t: Task) => !!t.route && ROUTED_OPEN.has(t.state);
 
+/** v3 19.3: this agent's bound threads and threads bound to other active agents. */
+export function boundMaps(rt: Runtime, slug: string) {
+  const mine = new Map<string, "user" | "project">();
+  const other = new Map<string, string>();
+  for (const [id, b] of Object.entries(rt.store.bindings.threads)) {
+    if (!b.agent) continue;
+    const rec = rt.store.get(b.agent);
+    if (!rec || rec.agent.archivedAt) continue;
+    if (b.agent === slug) mine.set(id, b.by);
+    else other.set(id, rec.agent.name);
+  }
+  return { mine, other };
+}
+
 export function parseThreadSource(source: string): string | null {
   return /^src:thread:(thr_[a-z0-9]+)$/.exec(source.trim())?.[1] ?? null;
 }
@@ -535,6 +583,7 @@ export async function threadSend(rt: Runtime, slug: string, args: SendArgs): Pro
     routes: record.routes.routes,
     titles,
     messageHits,
+    bound: boundMaps(rt, slug),
   });
   if ("refused" in d) return d;
   if ("ask" in d) {
@@ -555,7 +604,11 @@ export async function threadSend(rt: Runtime, slug: string, args: SendArgs): Pro
       if (!t) continue;
       candidates.push({
         source: `src:thread:${id}`,
-        title: t.title ?? t.titleFallback ?? "(untitled)",
+        title: `${t.title ?? t.titleFallback ?? "(untitled)"}${
+          boundMaps(rt, slug).other.has(id)
+            ? ` — belongs to ${boundMaps(rt, slug).other.get(id)}`
+            : ""
+        }`,
         project: rt.projectName(t.projectId) ?? "",
         updatedAt: new Date(t.updatedAt).toISOString().slice(0, 10),
       });

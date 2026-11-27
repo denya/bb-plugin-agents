@@ -3,6 +3,7 @@
 import { randomBytes } from "node:crypto";
 import { markMissing } from "./artifacts.ts";
 import { clearAvatar, decodeDataUrl, isSingleEmoji, writeAvatar } from "./avatar.ts";
+import { type Activity, activityOf } from "./bindings.ts";
 import { chatNum, sha256, slugify } from "./ids.ts";
 import { alignSync } from "./notes.ts";
 import { takeBack } from "./route.ts";
@@ -41,6 +42,8 @@ export interface AgentSummary {
   ownModel: boolean;
   hindsightSync: boolean;
   hindsightTags: string[];
+  /** v3 19.6: what the avatar shows. */
+  activity: Activity;
   role: string;
   bindings: Array<{ projectId?: string; path?: string; note: string; label: string }>;
 }
@@ -92,6 +95,7 @@ export function summarize(rt: Runtime, slug: string): AgentSummary {
     role: rt.roleLine(slug),
     ownModel: record.agent.model !== null,
     hindsightSync: record.agent.hindsightSync,
+    activity: activityOf(rt, slug),
     hindsightTags: record.agent.hindsightTags,
     bindings: record.agent.bindings.map((b) => ({
       ...b,

@@ -3,7 +3,7 @@
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { isRoutedOpen, occurs, testAllowProblem, whyNotSendable } from "./route.ts";
+import { boundMaps, isRoutedOpen, occurs, testAllowProblem, whyNotSendable } from "./route.ts";
 import type { Runtime } from "./runtime.ts";
 import { errMessage } from "./runtime.ts";
 import { type SessionRow, scanClaude, scanCodex } from "./sessions.ts";
@@ -25,6 +25,8 @@ export interface FindRow {
   routeKeys?: string[];
   sendable?: boolean;
   whyNot?: string | null;
+  /** v3 19.3: "you", another agent's name, or absent. */
+  boundTo?: string;
 }
 
 const cut160 = (t: string) => {
@@ -56,6 +58,7 @@ export async function find(
   if (kinds.includes("thread")) {
     try {
       const routes = record.routes.routes;
+      const bound = boundMaps(rt, slug);
       const plugin = new Set(rt.roles.allThreadIds());
       type ThreadLike = Parameters<typeof whyNotSendable>[0] & {
         projectId: string;
@@ -69,6 +72,7 @@ export async function find(
         const title = t.title ?? t.titleFallback ?? "(untitled)";
         const route = routes.find((r) => r.threadId === t.id);
         const why = whyNotSendable(t, plugin) ?? testAllowProblem(rt, t.id);
+        const boundTo = bound.mine.has(t.id) ? "you" : bound.other.get(t.id);
         const inFlight = record.tasks.tasks.some(
           (x) => x.route?.threadId === t.id && isRoutedOpen(x),
         );
@@ -90,6 +94,7 @@ export async function find(
           routeKeys: route?.keys ?? [],
           sendable: why === null,
           whyNot: why,
+          ...(boundTo ? { boundTo } : {}),
           routeHit: !!route && !!query && route.keys.some((k) => occurs(query, k)),
           ms: t.updatedAt,
         });
@@ -129,6 +134,7 @@ export async function find(
       }
       threadRows.sort(
         (a, b) =>
+          Number(b.boundTo === "you") - Number(a.boundTo === "you") ||
           Number(b.routeHit) - Number(a.routeHit) ||
           Number(b.titleMatch) - Number(a.titleMatch) ||
           Number(b.routedBefore ? 1 : 0) - Number(a.routedBefore ? 1 : 0) ||

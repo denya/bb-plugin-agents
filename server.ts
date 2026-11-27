@@ -6,6 +6,17 @@ import { cliCommand, defineCli, PluginCliError } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { rpcContract } from "./contract.ts";
 import { readAvatar } from "./lib/avatar.ts";
+import {
+  onThreadGone as bindingGone,
+  boundAgent,
+  forThreads,
+  listForAgent,
+  onThreadCreated,
+  reconcileBindings,
+  setProject,
+  setThread,
+  whyNotBindable,
+} from "./lib/bindings.ts";
 import { v3Commands } from "./lib/cli3.ts";
 import { find } from "./lib/find.ts";
 import { Hindsight, parseHeaders } from "./lib/hindsight.ts";
@@ -142,6 +153,14 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       secret: true,
     },
     hindsightWriter: { type: "string", label: "Shared memory writer tag", default: "bb-agents" },
+    // v3 19.3, 19.5
+    showAgentInThread: {
+      type: "boolean",
+      label: "Show a thread's agent under its header",
+      default: true,
+    },
+    agentAsksPerHour: { type: "number", label: "Asks one agent may send per hour", default: 6 },
+    agentAsksPerDay: { type: "number", label: "Asks one agent may send per day", default: 20 },
   });
 
   const toSettings = (v: Awaited<ReturnType<typeof settingsHandle.get>>): Settings => ({
@@ -187,6 +206,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
   const rt = new Runtime(bb, store, roles, settings);
   rt.memory = new MemorySync(rt, hindsight, () => String(hsConfig.hindsightWriter || "bb-agents"));
   for (const slug of store.slugs()) await rt.rebuildSeed(slug);
+  void reconcileBindings(rt).catch((err) => bb.log.warn(`bindings reconcile: ${errMessage(err)}`));
   // Off unless configured: align is a no-op then, health and flush return at once.
   void rt.memory
     .align()
@@ -486,6 +506,34 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         }
         return { ok: true as const };
       }),
+    "bindings.forThreads": ({ keys }) => forThreads(rt, keys),
+    "bindings.setThread": async ({ threadId, agent }) => {
+      await setThread(rt, threadId, agent);
+      return { ok: true as const };
+    },
+    "bindings.listForAgent": ({ slug }) => listForAgent(rt, requireSlug(slug)),
+    "bindings.setProject": async ({ projectId, agent, bindExisting }) => ({
+      ok: true as const,
+      ...(await setProject(rt, projectId, agent, bindExisting ?? false)),
+    }),
+    "threads.searchBindable": async ({ query }) => {
+      const res = await rt.sdk.threads.search({ query, limitPerGroup: "20" });
+      const mine = new Set(rt.roles.allThreadIds());
+      return {
+        threads: res.active.results
+          .map((r) => r.thread)
+          .filter((t) => !whyNotBindable(t, mine))
+          .map((t) => {
+            const owner = boundAgent(rt, t.id);
+            return {
+              threadId: t.id,
+              title: t.title ?? t.titleFallback ?? "(untitled)",
+              project: rt.projectName(t.projectId) ?? "",
+              boundTo: owner ? (store.get(owner)?.agent.name ?? null) : null,
+            };
+          }),
+      };
+    },
     "stars.list": ({ slug }) => ({ items: starsList(rt, requireSlug(slug)) }),
     "artifacts.list": ({ slug }) => ({ items: artifactsList(rt, requireSlug(slug)) }),
     "artifacts.pin": (input) => artifactsPin(rt, { ...input, slug: requireSlug(input.slug) }),
@@ -901,8 +949,23 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
   bb.events.on("thread.active", ({ thread }) => rt.onThreadActive(thread));
   bb.events.on("thread.idle", ({ thread }) => rt.onThreadSettled(thread));
   bb.events.on("thread.failed", ({ thread, error }) => rt.onThreadSettled(thread, { error }));
-  bb.events.on("thread.archived", ({ thread }) => rt.onThreadGone(thread));
-  bb.events.on("thread.deleted", ({ thread }) => rt.onThreadGone(thread));
+  bb.events.on("thread.archived", ({ thread }) => {
+    rt.onThreadGone(thread);
+    void bindingGone(rt, thread.id).catch(() => undefined);
+  });
+  bb.events.on("thread.deleted", ({ thread }) => {
+    rt.onThreadGone(thread);
+    void bindingGone(rt, thread.id).catch(() => undefined);
+  });
+  // v3 19.4, G 24: a new thread in an owned project is bound to its owner.
+  bb.events.on("thread.created", ({ thread }) => {
+    bb.log.info(
+      `thread.created ${thread.id} project=${thread.projectId} parent=${thread.parentThreadId ?? "-"} visibility=${thread.visibility} origin=${thread.originPluginId ?? "-"}`,
+    );
+    void onThreadCreated(rt, thread)
+      .then((bound) => bound && bb.log.info(`bound ${thread.id} to its project's owner`))
+      .catch((err) => bb.log.warn(`thread.created binding: ${errMessage(err)}`));
+  });
   bb.events.on("interaction.pending", ({ thread, interaction }) =>
     rt.onInteractionPending(thread, interaction),
   );
@@ -913,6 +976,10 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
 
   // ----- schedule and startup reconcile (spec 7.8) -------------------------
   bb.background.schedule("reconcile", "*/10 * * * *", async () => {
+    // v3 19.2/19.4: drop stale bindings, bind threads the events missed.
+    await reconcileBindings(rt).catch((err) =>
+      bb.log.warn(`bindings reconcile: ${errMessage(err)}`),
+    );
     // v3 8.2/8.3: health and pending notes on every tick (no-op while off).
     await hindsight.health();
     await rt.memory?.flush().catch(() => undefined);

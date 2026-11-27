@@ -2,6 +2,7 @@
 
 import { defineRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";
+import type { forThreads, listForAgent } from "./lib/bindings.ts";
 import type { AgentSummary, TaskView } from "./lib/ops.ts";
 import type { artifactsList, NotesView, starsList } from "./lib/panel.ts";
 import { FILE_LIMITS, type Note, type PublicEntry } from "./lib/types.ts";
@@ -221,6 +222,44 @@ export const rpcContract = defineRpcContract({
   "stars.set": {
     input: z.object({ slug, key: z.string().regex(/^e:c_\d{6}$/), starred: z.boolean() }).strict(),
     output: ok,
+  },
+  // v3 19.3–19.4: thread and project bindings.
+  "bindings.forThreads": {
+    input: z.object({ keys: z.array(z.string()).max(500) }).strict(),
+    output: z.record(z.string(), json<Awaited<ReturnType<typeof forThreads>>[string]>()),
+    keyTags: () => ["agents"],
+  },
+  "bindings.setThread": {
+    input: z.object({ threadId: z.string(), agent: slug.nullable() }).strict(),
+    output: ok,
+  },
+  "bindings.listForAgent": {
+    input: z.object({ slug }).strict(),
+    output: json<Awaited<ReturnType<typeof listForAgent>>>(),
+    tags: () => ["agents"],
+  },
+  "bindings.setProject": {
+    input: z
+      .object({
+        projectId: z.string(),
+        agent: slug.nullable(),
+        bindExisting: z.boolean().optional(),
+      })
+      .strict(),
+    output: z.object({ ok: z.literal(true), bound: z.number() }),
+  },
+  "threads.searchBindable": {
+    input: z.object({ query: z.string().trim().min(1).max(200) }).strict(),
+    output: z.object({
+      threads: z.array(
+        z.object({
+          threadId: z.string(),
+          title: z.string(),
+          project: z.string(),
+          boundTo: z.string().nullable(),
+        }),
+      ),
+    }),
   },
   "stars.list": {
     input: z.object({ slug }).strict(),

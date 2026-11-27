@@ -60,7 +60,13 @@ export function AgentHeaderTitle({ subPath }: { subPath: string }) {
         className="flex min-w-0 items-center gap-2 rounded-md hover:opacity-80"
         aria-label={`${agent.name}: settings`}
       >
-        <Avatar slug={agent.slug} name={agent.name} avatar={agent.avatar} size={28} />
+        <Avatar
+          slug={agent.slug}
+          name={agent.name}
+          avatar={agent.avatar}
+          size={28}
+          activity={agent.activity}
+        />
         <span className="truncate font-medium">{agent.name}</span>
       </button>
       {parts.length ? (

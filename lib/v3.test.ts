@@ -26,7 +26,7 @@ import {
   wrapperDocument,
 } from "./vis.ts";
 
-const ru = (n: number) => "Я".repeat(n - 1) + "!";
+const ru = (n: number) => `${"Я".repeat(n - 1)}!`;
 const seedInput = (over: Partial<Parameters<typeof buildSeed>[0]> = {}) => ({
   name: "Sandbox",
   identity: "",

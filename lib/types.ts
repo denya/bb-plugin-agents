@@ -63,7 +63,7 @@ export interface AgentJson {
   pendingRoute?: PendingRoute | null;
 }
 
-export type RouteRule = "reply" | "known" | "title" | "confirmed";
+export type RouteRule = "reply" | "bound" | "known" | "title" | "confirmed";
 
 export interface RouteInfo {
   threadId: string;
@@ -428,4 +428,19 @@ export interface ArtifactsJson {
 export interface StarredJson {
   schema: 1;
   items: Array<{ key: string; at: string }>;
+}
+
+// ----- spec v3 19.2: bindings.json -------------------------------------------
+
+export interface ThreadBinding {
+  /** null: the user removed the binding by hand (keeps ownership from binding again). */
+  agent: string | null;
+  by: "user" | "project";
+  at: string;
+}
+
+export interface BindingsJson {
+  schema: 1;
+  threads: Record<string, ThreadBinding>;
+  projects: Record<string, { agent: string; since: string }>;
 }

@@ -8,6 +8,12 @@ import {
   TaskTab,
   useAgentsBadge,
 } from "./ui/AgentsApp.tsx";
+import {
+  ThreadAgentHeaderRow,
+  ThreadAgentInfoRow,
+  threadAgentAction,
+  threadAgentRowMark,
+} from "./ui/ThreadAgent.tsx";
 
 export default definePluginApp((app) => {
   app.slots.navPanel({
@@ -39,4 +45,17 @@ export default definePluginApp((app) => {
     component: AgentTab,
     layout: "flush",
   });
+  // v3 19.3: the agent of a thread, on BB's own thread surfaces.
+  app.slots.experimental_threadAction(threadAgentAction);
+  app.slots.experimental_threadHeaderRow({
+    id: "agent",
+    order: 50,
+    component: ThreadAgentHeaderRow,
+  });
+  app.slots.experimental_threadInfoRow({
+    id: "agent",
+    group: "1_thread",
+    component: ThreadAgentInfoRow,
+  });
+  app.slots.experimental_threadRowMetadata(threadAgentRowMark);
 });
