@@ -784,7 +784,7 @@ function AgentChat({
   const [reply, setReply] = useState<{ ref: string; title: string } | null>(null);
   const [pane, setPane] = useState<{ threadId: string; title: string } | null>(null);
   const [flash, setFlash] = useState("");
-  const endRef = useRef<HTMLDivElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
   const entries: PublicEntry[] = chat.data?.entries ?? [];
   const items = useMemo(() => streamItems(entries), [entries]);
   const taskByRef = useMemo(
@@ -793,11 +793,22 @@ function AgentChat({
   );
   const lastId = entries[entries.length - 1]?.id;
 
+  // Keep the newest entry in view; rendered Markdown can grow after the
+  // first paint, so scroll again once it settles.
   useEffect(() => {
     if (!lastId) return;
-    endRef.current?.scrollIntoView({ block: "end" });
+    const toEnd = () => {
+      const el = scrollRef.current;
+      if (el) el.scrollTop = el.scrollHeight;
+    };
+    const frame = requestAnimationFrame(toEnd);
+    const late = setTimeout(toEnd, 400);
     if (document.visibilityState === "visible")
       void rpc.call("chat.markRead", { slug, entryId: lastId }).catch(() => undefined);
+    return () => {
+      cancelAnimationFrame(frame);
+      clearTimeout(late);
+    };
   }, [lastId, slug, rpc]);
 
   const say = (msg: string) => {
@@ -876,7 +887,7 @@ function AgentChat({
   return (
     <div className="flex h-full min-h-0">
       <div className="flex min-h-0 flex-1 flex-col">
-        <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3 md:px-6">
+        <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto px-4 py-3 md:px-6">
           <div className="mx-auto w-full max-w-3xl">
             {chat.isLoading ? <p className="text-sm text-muted-foreground">Loading…</p> : null}
             {!chat.isLoading && entries.length === 0 ? (
@@ -893,7 +904,6 @@ function AgentChat({
                 {flash}
               </p>
             ) : null}
-            <div ref={endRef} />
           </div>
         </div>
         <div className="mx-auto w-full max-w-3xl">
