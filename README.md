@@ -1,0 +1,103 @@
+# Agents — a BB plugin
+
+Long-running topic agents inside BB. Each agent is a topic (money, one client,
+one product) with its own chat, memory and background work. You write or
+dictate into the chat; the agent answers in a line, runs the work in hidden
+child threads and puts each result into the same chat as a card. No task IDs
+are shown anywhere.
+
+Spec: `chat bot-design/final/spec-v2.md` (Neon audit PASS). This repository
+implements it; deviations forced by the installed BB are listed under
+"Implementation notes".
+
+## Install, disable, remove
+
+```sh
+bun install
+bun run check                 # biome + tsc + bun test
+bb plugin install ~/code/bb-plugin-agents --yes
+```
+
+Open **Agents** in BB's navigation (robot icon), create an agent, send it a
+message. The first message starts the agent's hidden front-desk thread.
+
+- Disable: `bb plugin disable agents` — the page, tools, skills and
+  instructions go away; existing threads stay as hidden BB threads; files
+  under `~/.bb/agents` stay. Enable again with `bb plugin enable agents`;
+  results that arrived meanwhile are published once.
+- Remove: `bb plugin remove agents`. `~/.bb/agents` stays until you delete it.
+- After changing code: `bb plugin build . && bb plugin reload agents`.
+
+## Where things live
+
+```
+~/.bb/agents/<slug>/
+  agent.json  tasks.json  chat.jsonl  IDENTITY.md  MEMORY.md  STATE.md  log/YYYY-MM.md
+```
+
+Plain files, one writer (the plugin), no database. `IDENTITY.md` may be edited
+by hand; it reaches the agent after its next context reset.
+
+## Settings (`bb plugin config agents set <key> <value>`)
+
+| Key | Default |
+|---|---|
+| `frontDeskProvider` / `frontDeskModel` / `frontDeskReasoning` | `claude-code` / `claude-sonnet-5-5` / `low` |
+| `frontDeskPermissionMode` | `accept-edits` (gate G10 passed) |
+| `defaultWorkerProvider` / `defaultWorkerModel` | `claude-code` / `claude-fable-5-2` |
+| `workerPermissionMode` | `auto` |
+| `maxWorkers` | `2` |
+| `resetGrowthTokens` | `30000` |
+| `chatTailEntries` | `12` |
+| `notifyResults` / `notifyNeedsYou` | `true` / `true` |
+| `showDiagnostics` | `false` |
+
+Model routing comes from `~/.bb/AGENTS.md` (the front desk reads it); the
+plugin validates each provider/model pair against BB's catalog.
+
+## CLI
+
+`bb agents list | create <name> --role … [--project <id>]… [--path <dir>]… |
+show <slug> | say <slug> <text> | tasks <slug> | reset <slug> | archive <slug> |
+doctor` — all take `--json`.
+
+## Layout
+
+- `server.ts` — settings, configure, tools, RPC, CLI, events, schedule
+- `contract.ts` — RPC contract shared with the page
+- `lib/` — `store` (files), `roles` (role map, spawn tickets), `seed`,
+  `stateblock`, `turns` (turn reducer, result envelope), `files`, `scrub`,
+  `reset`, `runtime` (everything that talks to BB), `tasks`, `find`,
+  `sessions`, `ops`
+- `ui/` — the page, cards, composer, task and memory tabs
+- `skills/` — `agents`, `agent-dispatch`, `agent-worker`, `agent-discovery`,
+  `agent-memory`
+
+## Implementation notes (deviations from spec-v2, forced by BB 0.50.1)
+
+1. **Scratch and read workers share the front desk's personal workspace.**
+   BB folds a Personal-project child that asks for a personal workspace into
+   its parent's folder and refuses unmanaged folders in the Personal project
+   (`resolveCreateThreadEnvironment`, "Personal project threads must use a
+   personal workspace"). Each task's brief names its own `work-*` subfolder;
+   read mode names the folder as read-only (the workspace sandbox blocks
+   writes outside the workspace). Edit mode uses a managed worktree as
+   specified.
+2. **Event pages are capped at 100 rows**; the tracker pages.
+3. **Failed turns** carry the error in a preceding `provider/error` event
+   (`data.detail`), not on `turn/completed`; the reducer reads it.
+4. **Dispatched input** for the correlation search (7.8 step 5) is the
+   `client/turn/requested` event (`data.input`) (gate G8).
+5. **`threads.get` does not include the environment**; the plugin reads
+   `environments.get` (archive check, hosts, reuse).
+6. **Send modes**: user messages `auto`; follow-ups `steer-if-active` /
+   `queue-if-active`; wakes `queue-if-active` (BB has no plain `queue`).
+   With BB's steer-on-Enter default, a message sent while the front desk is
+   busy usually joins the running turn instead of queueing.
+7. **Front-desk sends carry the current model setting**, and Retry re-sends
+   the last message when the model changed since the failure (BB's
+   `threads.retry` replays the failed turn with its recorded model).
+8. **Bindings and identity edits** reach the live front desk after its next
+   context reset (instructions apply at session build).
+9. Seed rule 3 gained one sentence: messages that arrive together are all
+   answered.
