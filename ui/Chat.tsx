@@ -429,7 +429,10 @@ export function AgentChat({
   defaultModel: ModelValue;
   onOpenFiles: () => void;
 }) {
-  const chat = useChat(slug);
+  // v3 10.3: null shows the newest page; `around` shows a window of older entries.
+  const [win, setWin] = useState<{ around: string } | null>(null);
+  const [target, setTarget] = useState<{ anchor: string; flash: boolean } | null>(null);
+  const chat = useChat(slug, win ?? {});
   const tasks = useTasks(slug);
   const rpc = useRpc<typeof rpcContract>();
   const panel = useAppPanel();
@@ -439,27 +442,26 @@ export function AgentChat({
   const [flash, setFlash] = useState("");
   const [menu, setMenu] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
-  // v3 10.3: a star or a file in the Agent panel scrolls here and flashes the entry.
+  // v3 10.3: a star or a file in the Agent panel scrolls here and flashes the
+  // entry; an entry older than the loaded page opens a window around it.
   const scrollReq = useScrollRequest(slug);
+  const reveal = useCallback((anchor: string, flash: boolean): boolean => {
+    const el = scrollRef.current?.querySelector<HTMLElement>(`[data-entry="${anchor}"]`);
+    if (!el) return false;
+    el.scrollIntoView({ block: "center", behavior: flash ? "smooth" : "auto" });
+    if (!flash) return true;
+    const ring = ["ring-2", "ring-brand/60", "ring-offset-4", "ring-offset-background"];
+    el.classList.add("rounded-xl", ...ring);
+    setTimeout(() => el.classList.remove(...ring), 1600);
+    return true;
+  }, []);
   useEffect(() => {
     if (!scrollReq) return;
-    const el = scrollRef.current?.querySelector<HTMLElement>(`[data-entry="${scrollReq.anchor}"]`);
-    if (!el) return;
-    el.scrollIntoView({ block: "center", behavior: "smooth" });
-    el.classList.add(
-      "rounded-xl",
-      "ring-2",
-      "ring-brand/60",
-      "ring-offset-4",
-      "ring-offset-background",
-    );
-    const t = setTimeout(
-      () =>
-        el.classList.remove("ring-2", "ring-brand/60", "ring-offset-4", "ring-offset-background"),
-      1600,
-    );
-    return () => clearTimeout(t);
-  }, [scrollReq]);
+    if (!reveal(scrollReq.anchor, true)) {
+      setTarget({ anchor: scrollReq.anchor, flash: true });
+      setWin({ around: scrollReq.anchor });
+    }
+  }, [scrollReq, reveal]);
   const entries: PublicEntry[] = chat.data?.entries ?? [];
   const starred = useMemo(() => new Set(chat.data?.starred ?? []), [chat.data]);
   const taskByRef = useMemo(
@@ -473,9 +475,20 @@ export function AgentChat({
     return m;
   }, [entries]);
 
-  // Keep the newest entry in view; Markdown and frames grow after first paint.
+  // A window just loaded: show the entry it was opened for.
   useEffect(() => {
-    if (!lastId) return;
+    if (!target || chat.isFetching) return;
+    const t = target;
+    const frame = requestAnimationFrame(() => {
+      if (reveal(t.anchor, t.flash)) setTarget(null);
+    });
+    return () => cancelAnimationFrame(frame);
+  });
+
+  // Keep the newest entry in view; Markdown and frames grow after first paint.
+  // In a window of older entries the view stays put and nothing is marked read.
+  useEffect(() => {
+    if (!lastId || win) return;
     const toEnd = () => {
       const el = scrollRef.current;
       if (el) el.scrollTop = el.scrollHeight;
@@ -488,7 +501,7 @@ export function AgentChat({
       cancelAnimationFrame(frame);
       clearTimeout(late);
     };
-  }, [lastId, slug, rpc]);
+  }, [lastId, slug, rpc, win]);
 
   const say = (msg: string) => {
     setFlash(msg);
@@ -690,7 +703,39 @@ export function AgentChat({
                 Write the first message. {agentName} starts when you send it.
               </p>
             ) : null}
+            {chat.data?.hasMore && entries[0] ? (
+              <div className="mb-2 text-center">
+                <button
+                  type="button"
+                  className="rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground"
+                  onClick={() => {
+                    const first = entries[0]?.id;
+                    if (!first) return;
+                    setTarget({ anchor: first, flash: false });
+                    setWin({ around: first });
+                  }}
+                >
+                  Show earlier
+                </button>
+              </div>
+            ) : null}
             {rows}
+            {win && chat.data?.hasNewer ? (
+              <div className="mt-2 text-center">
+                <button
+                  type="button"
+                  className="rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground"
+                  onClick={() => {
+                    const last = entries[entries.length - 1]?.id;
+                    if (!last) return;
+                    setTarget({ anchor: last, flash: false });
+                    setWin({ around: last });
+                  }}
+                >
+                  Show later
+                </button>
+              </div>
+            ) : null}
             {agent?.working ? (
               <p className="my-3 flex items-center gap-2 text-xs text-muted-foreground">
                 <Icon name="Spinner" className="size-3.5 animate-spin" /> {agentName} is writing…
@@ -703,6 +748,19 @@ export function AgentChat({
             ) : null}
           </div>
         </div>
+        {win ? (
+          <div className="mx-auto flex w-full max-w-3xl items-center gap-2 px-4 pt-1 text-xs text-muted-foreground md:px-6">
+            <span>Earlier messages</span>
+            <span>·</span>
+            <button
+              type="button"
+              className="font-medium text-foreground hover:underline"
+              onClick={() => setWin(null)}
+            >
+              Jump to latest
+            </button>
+          </div>
+        ) : null}
         <Composer
           slug={slug}
           agentName={agentName}

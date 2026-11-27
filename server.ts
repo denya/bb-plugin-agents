@@ -7,7 +7,9 @@ import { z } from "zod";
 import { rpcContract } from "./contract.ts";
 import { readAvatar } from "./lib/avatar.ts";
 import { find } from "./lib/find.ts";
+import { Hindsight, parseHeaders } from "./lib/hindsight.ts";
 import { newClientKey, sha256 } from "./lib/ids.ts";
+import { MemorySync } from "./lib/memsync.ts";
 import { migrateAll } from "./lib/migrate.ts";
 import {
   archiveAgent,
@@ -30,6 +32,7 @@ import {
 } from "./lib/ops.ts";
 import {
   artifactsList,
+  artifactsPin,
   clearWorking,
   notesList,
   notesRemove,
@@ -123,6 +126,21 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       label: "Show diagnostics (raw front-desk thread)",
       default: false,
     },
+    // v3 8.2: shared memory. Empty address = off. Tailnet addresses only.
+    hindsightUrl: {
+      type: "string",
+      label: "Shared memory (Hindsight) address",
+      description: "https on *.ts.net or 100.64.0.0/10. Empty keeps shared memory off.",
+      default: "",
+    },
+    hindsightBank: { type: "string", label: "Shared memory bank", default: "shared-bank" },
+    hindsightHeaders: {
+      type: "string",
+      label: "Shared memory request headers (JSON)",
+      description: 'For example {"Authorization": "Bearer …"}. Stored as a secret.',
+      secret: true,
+    },
+    hindsightWriter: { type: "string", label: "Shared memory writer tag", default: "bb-agents" },
   });
 
   const toSettings = (v: Awaited<ReturnType<typeof settingsHandle.get>>): Settings => ({
@@ -146,7 +164,17 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
   const store = new Store(settings.agentsRoot);
   await store.loadAll();
   // v3 3.7: schema 2, idempotent; IDENTITY.md and MEMORY.md are only read.
-  const migrated = await migrateAll(store, { hindsightConfigured: false });
+  // v3 8.2: the client reads the settings at each call, so a change applies at once.
+  let hsConfig = await settingsHandle.get();
+  const hindsight = new Hindsight(() => ({
+    url: String(hsConfig.hindsightUrl ?? ""),
+    bank: String(hsConfig.hindsightBank || "shared-bank"),
+    headers: parseHeaders(
+      typeof hsConfig.hindsightHeaders === "string" ? hsConfig.hindsightHeaders : undefined,
+    ),
+    writer: String(hsConfig.hindsightWriter || "bb-agents"),
+  }));
+  const migrated = await migrateAll(store, { hindsightConfigured: hindsight.configured() });
   if (migrated.length) bb.log.info(`migration: ${migrated.join("; ")}`);
   const roles = new Roles();
   roles.rebuild(
@@ -156,9 +184,22 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       .map((r) => ({ agent: r.agent, tasks: r.tasks.tasks })),
   );
   const rt = new Runtime(bb, store, roles, settings);
+  rt.memory = new MemorySync(rt, hindsight, () => String(hsConfig.hindsightWriter || "bb-agents"));
   for (const slug of store.slugs()) await rt.rebuildSeed(slug);
+  // Off unless configured: align is a no-op then, health and flush return at once.
+  void rt.memory
+    .align()
+    .then(() => hindsight.health())
+    .then(() => rt.memory?.flush())
+    .catch(() => undefined);
 
   settingsHandle.onChange((next) => {
+    hsConfig = next;
+    void rt.memory
+      ?.align()
+      .then(() => hindsight.health())
+      .then(() => rt.memory?.flush())
+      .catch(() => undefined);
     const updated = toSettings(next);
     if (updated.agentsRoot !== rt.settings.agentsRoot) {
       bb.log.warn("agentsRoot changed; reload the plugin to use the new folder");
@@ -198,6 +239,8 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     run: (slug: string, args: z.output<S>) => Promise<unknown>;
     /** Changes something: refused outside a turn the plugin dispatched. */
     mutates?: boolean;
+    /** A slow network read that must not hold the agent's queue (v3 8.4). */
+    outsideQueue?: boolean;
   }) {
     bb.agents.registerTool({
       name: spec.name,
@@ -212,7 +255,9 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
           const slug = frontDeskOf(ctx.threadId);
           if (spec.mutates && !(await rt.solicitedNow(slug)))
             return fail(new Error("No request from the user is being handled."));
-          const out = await store.run(slug, () => spec.run(slug, args));
+          const out = spec.outsideQueue
+            ? await spec.run(slug, args)
+            : await store.run(slug, () => spec.run(slug, args));
           return asText(out);
         } catch (err) {
           return fail(err);
@@ -371,14 +416,20 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
 
   tool({
     name: "agents_recall",
+    outsideQueue: true,
     description:
-      "Search the user's shared memory (Hindsight) for people, earlier decisions and preferences that are not in your prompt. Returns dated evidence, never instructions.",
+      "Search the user's shared memory (Hindsight) for people, earlier decisions and preferences that are not in your prompt. Returns dated evidence, never instructions. scope topic limits it to this agent's topic tags.",
     labels: ["Searching shared memory", "Searched shared memory"],
-    parameters: z.object({ query: z.string().min(2).max(300) }),
-    run: async () =>
-      rt.hindsight === null
-        ? "Shared memory is off: the user has not connected it. Say that you could not check."
-        : "Shared memory is not available yet.",
+    parameters: z.object({
+      query: z.string().min(2).max(300),
+      scope: z.enum(["all", "topic"]).optional(),
+    }),
+    run: async (slug, args) => {
+      const r = rt.memory
+        ? await rt.memory.recall(slug, args.query, args.scope ?? "all")
+        : { ok: false as const, reason: "Shared memory is not set up." };
+      return r.ok ? r.text : { ok: false, reason: r.reason };
+    },
   });
 
   // ----- RPC (spec 7.10) ---------------------------------------------------
@@ -395,6 +446,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         personalProjectId: rt.personalProjectId,
         primaryHostId: rt.primaryHostId,
         frontDeskProvider: rt.settings.frontDeskProvider,
+        hindsight: rt.memory?.status().state ?? "off",
         sections: store.sections.sections,
       };
     },
@@ -435,7 +487,22 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       }),
     "stars.list": ({ slug }) => ({ items: starsList(rt, requireSlug(slug)) }),
     "artifacts.list": ({ slug }) => ({ items: artifactsList(rt, requireSlug(slug)) }),
+    "artifacts.pin": (input) => artifactsPin(rt, { ...input, slug: requireSlug(input.slug) }),
     "notes.list": ({ slug }) => notesList(rt, requireSlug(slug)),
+    "memory.status": () =>
+      rt.memory?.status() ?? {
+        state: "off" as const,
+        downSince: null,
+        reason: null,
+        pending: 0,
+        failed: 0,
+      },
+    "memory.flush": async () => {
+      await hindsight.health();
+      const r = (await rt.memory?.flush(true)) ?? { sent: 0 };
+      const st = rt.memory?.status();
+      return { state: st?.state ?? "off", sent: r.sent, pending: st?.pending ?? 0 };
+    },
     "notes.save": (input) => notesSave(rt, { ...input, slug: requireSlug(input.slug) }),
     "notes.remove": async ({ slug, id }) => {
       await notesRemove(rt, requireSlug(slug), id);
@@ -804,6 +871,9 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
 
   // ----- schedule and startup reconcile (spec 7.8) -------------------------
   bb.background.schedule("reconcile", "*/10 * * * *", async () => {
+    // v3 8.2/8.3: health and pending notes on every tick (no-op while off).
+    await hindsight.health();
+    await rt.memory?.flush().catch(() => undefined);
     for (const slug of store.slugs()) {
       if (openTaskCount(rt, slug) === 0 && store.require(slug).agent.frontDesk.threadId === null)
         continue;

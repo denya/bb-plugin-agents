@@ -74,54 +74,97 @@ function useAct() {
 
 // ----- Files (10.1) -----------------------------------------------------------------
 
+const FILE_ICONS: Record<string, string> = {
+  link: "Link",
+  image: "File",
+  table: "ListTodo",
+  document: "File",
+  code: "Code",
+  other: "File",
+};
+
 function FilesPart({ slug }: { slug: string }) {
+  const rpc = useRpc<typeof rpcContract>();
   const q = useRpcQuery({ contract: rpcContract, method: "artifacts.list", input: { slug } });
+  const [notes, setNotes] = useState<Record<string, string>>({});
   const items = q.data?.items ?? [];
   if (!items.length)
     return (
       <p className="py-6 text-center text-sm text-muted-foreground">
-        No files yet. Files and links from finished work appear here.
+        Files and links the agent makes will be listed here.
       </p>
     );
-  const cls = "truncate text-sm text-foreground hover:underline";
-  return (
-    <ul className="divide-y divide-border">
-      {items.map((a) => (
-        <li key={a.id} className="flex items-center gap-2.5 py-2">
-          <Icon
-            name={a.kind === "link" ? "Link" : "File"}
-            className="size-4 shrink-0 text-muted-foreground"
-          />
-          <div className="min-w-0 flex-1">
-            {a.missing ? (
-              <span className="truncate text-sm text-muted-foreground line-through">{a.label}</span>
-            ) : a.url ? (
-              <UrlLink href={a.url} className={cls}>
-                {a.label}
-              </UrlLink>
-            ) : a.target ? (
-              <FileLink target={a.target} className={cls}>
-                {a.label}
-              </FileLink>
-            ) : (
-              <span className="truncate text-sm">{a.label}</span>
-            )}
-            <p className="truncate text-xs text-muted-foreground">
-              {a.taskTitle} · {day(a.ts)}
-              {a.missing ? " · no longer there" : ""}
-            </p>
-          </div>
-          <button
-            type="button"
-            className={btn}
-            title="Show in the chat"
-            onClick={() => requestScroll(slug, a.anchor)}
-          >
-            <Icon name="ChevronRight" className="size-3.5" />
+  const pin = (id: string, pinned: boolean) =>
+    void rpc
+      .call("artifacts.pin", { slug, id, pinned })
+      .then((r) => {
+        if (r.copied === false && r.reason)
+          setNotes((n) => ({ ...n, [id]: `Pinned without a copy: ${r.reason}.` }));
+        return q.refetch();
+      })
+      .catch((err) => setNotes((n) => ({ ...n, [id]: errorText(err) })));
+  const cls = "block truncate text-sm text-foreground hover:underline";
+  const pinned = items.filter((a) => a.pinned);
+  const recent = items.filter((a) => !a.pinned);
+  const row = (a: (typeof items)[number]) => (
+    <li key={a.id} className="group/file py-2">
+      <div className="flex items-center gap-2.5">
+        <Icon
+          name={FILE_ICONS[a.icon] ?? "File"}
+          className={`size-4 shrink-0 ${a.missing ? "text-muted-foreground/50" : "text-muted-foreground"}`}
+        />
+        <div className="min-w-0 flex-1">
+          {a.missing ? (
+            <span className="block truncate text-sm text-muted-foreground">{a.label}</span>
+          ) : a.url ? (
+            <UrlLink href={a.url} className={cls}>
+              {a.label}
+            </UrlLink>
+          ) : a.open ? (
+            <FileLink target={a.open} className={cls}>
+              {a.label}
+            </FileLink>
+          ) : (
+            <span className="block truncate text-sm">{a.label}</span>
+          )}
+          <p className="truncate text-xs text-muted-foreground">
+            {a.missing ? "The workspace of this file was closed." : `${a.taskTitle} · ${day(a.ts)}`}
+          </p>
+        </div>
+        {a.pinned ? (
+          <Icon name="Pin" className="size-3.5 text-muted-foreground group-hover/file:hidden" />
+        ) : null}
+        <span className="hidden gap-0.5 group-focus-within/file:flex group-hover/file:flex">
+          <button type="button" className={btn} onClick={() => pin(a.id, !a.pinned)}>
+            {a.pinned ? "Unpin" : "Pin"}
           </button>
-        </li>
-      ))}
-    </ul>
+          <button type="button" className={btn} onClick={() => requestScroll(slug, a.anchor)}>
+            Show in chat
+          </button>
+        </span>
+      </div>
+      {notes[a.id] ? (
+        <p className="mt-1 pl-6 text-xs text-muted-foreground">{notes[a.id]}</p>
+      ) : null}
+    </li>
+  );
+  return (
+    <div className="space-y-3">
+      {pinned.length ? (
+        <div>
+          <h3 className="text-xs font-medium text-muted-foreground">Pinned</h3>
+          <ul className="divide-y divide-border">{pinned.map(row)}</ul>
+        </div>
+      ) : null}
+      {recent.length ? (
+        <div>
+          {pinned.length ? (
+            <h3 className="text-xs font-medium text-muted-foreground">Recent</h3>
+          ) : null}
+          <ul className="divide-y divide-border">{recent.map(row)}</ul>
+        </div>
+      ) : null}
+    </div>
   );
 }
 
@@ -134,7 +177,7 @@ function StarredPart({ slug }: { slug: string }) {
   if (!items.length)
     return (
       <p className="py-6 text-center text-sm text-muted-foreground">
-        Nothing starred yet. Hover a message and press the star.
+        Star a message or a result to keep it at hand.
       </p>
     );
   return (
@@ -172,6 +215,49 @@ function StarredPart({ slug }: { slug: string }) {
 
 // ----- Memory (7.4) -------------------------------------------------------------------
 
+/** One line at the bottom of the notes (7.4). */
+function SharedMemoryLine() {
+  const rpc = useRpc<typeof rpcContract>();
+  const q = useRpcQuery({ contract: rpcContract, method: "memory.status", input: null });
+  const [busy, setBusy] = useState(false);
+  const st = q.data;
+  const cls =
+    "mt-3 flex items-center gap-2 border-t border-border pt-3 text-xs text-muted-foreground";
+  if (!st || st.state === "off") return <p className={cls}>Shared memory is off.</p>;
+  if (st.state === "ok")
+    return (
+      <p className={cls}>
+        Shared memory: connected.{" "}
+        {st.pending ? `${st.pending} notes are waiting to be sent.` : "All notes are saved there."}
+      </p>
+    );
+  const since = st.downSince
+    ? new Date(st.downSince).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })
+    : "";
+  return (
+    <p className={cls}>
+      <span className="flex-1">
+        Shared memory can't be reached{since ? ` since ${since}` : ""}.
+        {st.pending ? ` ${st.pending} notes will be sent when it is back.` : ""}
+      </span>
+      <button
+        type="button"
+        className={btn}
+        disabled={busy}
+        onClick={() => {
+          setBusy(true);
+          void rpc
+            .call("memory.flush", null)
+            .then(() => q.refetch())
+            .finally(() => setBusy(false));
+        }}
+      >
+        Try now
+      </button>
+    </p>
+  );
+}
+
 function NoteRow({
   slug,
   note,
@@ -203,7 +289,7 @@ function NoteRow({
         <Icon name="AlertTriangle" className="size-3.5 text-warning-text" />
       </span>
     ) : note.sync.state === "local-only" ? (
-      <span title="Kept only here: it looks like a number or a secret.">
+      <span title="Kept on this Mac only: it looks like a number or a secret.">
         <Icon name="Lock" className="size-3.5" />
       </span>
     ) : null;
@@ -314,9 +400,7 @@ function MemoryPart({ slug, name }: { slug: string; name: string }) {
           ))}
         </ul>
       )}
-      <p className="mt-3 border-t border-border pt-3 text-xs text-muted-foreground">
-        Shared memory is off.
-      </p>
+      <SharedMemoryLine />
       {data?.working.trim() ? (
         <div className="mt-3 rounded-lg bg-secondary/60 px-3 py-2">
           <div className="flex items-center gap-2">
@@ -617,6 +701,64 @@ function WhereItWorks({ agent }: { agent: AgentSummary }) {
   );
 }
 
+/** Shown only when Hindsight is configured (7.5 item 6). */
+function SharedMemorySettings({ agent }: { agent: AgentSummary }) {
+  const rpc = useRpc<typeof rpcContract>();
+  const [tag, setTag] = useState("");
+  const { act, line } = useAct();
+  const setTags = (tags: string[]) =>
+    act(() => rpc.call("agents.update", { slug: agent.slug, hindsightTags: tags }));
+  return (
+    <Section title="Shared memory">
+      <label className="flex items-center gap-2 text-sm">
+        <input
+          type="checkbox"
+          checked={agent.hindsightSync}
+          onChange={(e) =>
+            void act(() =>
+              rpc.call("agents.update", { slug: agent.slug, hindsightSync: e.target.checked }),
+            )
+          }
+        />
+        Copy this agent's notes to shared memory
+      </label>
+      <div className="flex flex-wrap items-center gap-1.5">
+        {agent.hindsightTags.map((t) => (
+          <span
+            key={t}
+            className="flex items-center gap-1 rounded-md bg-secondary px-2 py-0.5 text-xs"
+          >
+            {t}
+            <button
+              type="button"
+              aria-label={`Remove ${t}`}
+              onClick={() => void setTags(agent.hindsightTags.filter((x) => x !== t))}
+              className="text-muted-foreground hover:text-foreground"
+            >
+              <Icon name="X" className="size-3" />
+            </button>
+          </span>
+        ))}
+        {agent.hindsightTags.length < 5 ? (
+          <input
+            value={tag}
+            onChange={(e) => setTag(e.target.value)}
+            onKeyDown={(e) => {
+              const v = tag.trim().toLowerCase();
+              if (e.key !== "Enter" || !v) return;
+              void setTags([...agent.hindsightTags, v]).then(() => setTag(""));
+            }}
+            placeholder="topic:name, then Enter"
+            className={`${field} w-44 py-0.5 text-xs`}
+            aria-label="Add a topic tag"
+          />
+        ) : null}
+      </div>
+      {line}
+    </Section>
+  );
+}
+
 function Routes({ slug }: { slug: string }) {
   const rpc = useRpc<typeof rpcContract>();
   const q = useRpcQuery({ contract: rpcContract, method: "routes.list", input: { slug } });
@@ -724,6 +866,7 @@ function SettingsPart({ agent }: { agent: AgentSummary }) {
       </Section>
       <Instructions slug={agent.slug} />
       <WhereItWorks agent={agent} />
+      {data?.hindsight && data.hindsight !== "off" ? <SharedMemorySettings agent={agent} /> : null}
       <Routes slug={agent.slug} />
       <Section title="Advanced">
         <div className="space-y-2">

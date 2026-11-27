@@ -1,0 +1,197 @@
+// The note flusher (spec v3 8.3): one for all agents. Network calls run
+// outside the agents' queues; each result is written inside the queue.
+
+import {
+  type Hindsight,
+  HindsightError,
+  noteItem,
+  recallBlock,
+  retractionItem,
+} from "./hindsight.ts";
+import { alignSync } from "./notes.ts";
+import type { Runtime } from "./runtime.ts";
+
+const BATCH = 20;
+
+interface Sent {
+  slug: string;
+  kind: "note" | "retraction";
+  id: string;
+  rev: number;
+  text: string;
+  item: Record<string, unknown>;
+}
+
+export interface MemoryStatus {
+  state: "off" | "ok" | "down";
+  downSince: string | null;
+  reason: string | null;
+  pending: number;
+  failed: number;
+}
+
+export class MemorySync {
+  private running: Promise<{ sent: number }> | null = null;
+
+  constructor(
+    private readonly rt: Runtime,
+    readonly hs: Hindsight,
+    private readonly writer: () => string,
+  ) {}
+
+  /** Agents whose notes are copied: configured, switch on. */
+  private sendingSlugs(): string[] {
+    if (!this.hs.configured()) return [];
+    return this.rt.store.slugs().filter((s) => this.rt.hindsightSending(s));
+  }
+
+  /** Brings every agent's notes in line with whether it sends (8.6). */
+  async align(): Promise<void> {
+    const on = this.hs.configured();
+    for (const slug of this.rt.store.slugs()) {
+      await this.rt.store.run(slug, async () => {
+        const record = this.rt.store.require(slug);
+        if (alignSync(record.notes, on && record.agent.hindsightSync))
+          await this.rt.store.saveNotes(slug);
+      });
+    }
+  }
+
+  status(): MemoryStatus {
+    let pending = 0;
+    let failed = 0;
+    for (const slug of this.rt.store.slugs()) {
+      const n = this.rt.store.require(slug).notes;
+      pending += n.notes.filter((x) => x.sync.state === "pending").length;
+      pending += n.retractions.filter((x) => x.sync.state === "pending").length;
+      failed += n.notes.filter((x) => x.sync.state === "failed").length;
+    }
+    const configured = this.hs.configured();
+    return {
+      state: configured ? this.hs.state : "off",
+      downSince: configured ? this.hs.downSince : null,
+      reason: this.hs.reason,
+      pending,
+      failed,
+    };
+  }
+
+  private collect(): Sent[] {
+    const out: Sent[] = [];
+    const writer = this.writer();
+    for (const slug of this.sendingSlugs()) {
+      const record = this.rt.store.require(slug);
+      const agent = { slug, name: record.agent.name, tags: record.agent.hindsightTags };
+      for (const n of record.notes.notes)
+        if (n.sync.state === "pending")
+          out.push({
+            slug,
+            kind: "note",
+            id: n.id,
+            rev: n.rev,
+            text: n.text,
+            item: noteItem(n, agent, writer),
+          });
+      for (const r of record.notes.retractions)
+        if (r.sync.state === "pending")
+          out.push({
+            slug,
+            kind: "retraction",
+            id: r.id,
+            rev: r.lastRev,
+            text: r.text,
+            item: retractionItem(r, agent, writer),
+          });
+    }
+    return out.sort((a, b) =>
+      String(a.item.timestamp ?? "").localeCompare(String(b.item.timestamp ?? "")),
+    );
+  }
+
+  private async record(
+    s: Sent,
+    outcome: { ok: true } | { ok: false; reason: string },
+  ): Promise<void> {
+    await this.rt.store.run(s.slug, async () => {
+      const file = this.rt.store.require(s.slug).notes;
+      const now = new Date().toISOString();
+      if (s.kind === "retraction") {
+        const r = file.retractions.find((x) => x.id === s.id);
+        if (!r) return;
+        r.sync = outcome.ok
+          ? { state: "synced", at: now, error: null }
+          : { state: "failed", at: r.sync.at, error: outcome.reason };
+      } else {
+        const n = file.notes.find((x) => x.id === s.id);
+        if (!n) return;
+        if (outcome.ok) {
+          // The revision that reached Hindsight; an edit made meanwhile stays pending.
+          n.sync = {
+            state: n.rev === s.rev ? "synced" : n.sync.state,
+            rev: s.rev,
+            at: now,
+            error: null,
+            text: s.text,
+          };
+        } else if (n.rev === s.rev) {
+          n.sync = { ...n.sync, state: "failed", error: outcome.reason };
+        }
+      }
+      await this.rt.store.saveNotes(s.slug);
+      this.rt.signal(s.slug, "notes");
+    });
+  }
+
+  /** Sends pending notes, 20 per request; a 4xx batch is retried one by one. */
+  flush(force = false): Promise<{ sent: number }> {
+    if (this.running) return this.running;
+    this.running = (async () => {
+      let sent = 0;
+      try {
+        if (!this.hs.configured()) return { sent };
+        if (this.hs.state === "down" && !force) return { sent };
+        const queue = this.collect();
+        while (queue.length) {
+          const batch = queue.splice(0, BATCH);
+          try {
+            await this.hs.retain(batch.map((b) => b.item));
+            for (const b of batch) await this.record(b, { ok: true });
+            sent += batch.length;
+          } catch (err) {
+            if (!(err instanceof HindsightError) || err.kind !== "refused") break; // down: keep pending
+            for (const b of batch) {
+              try {
+                await this.hs.retain([b.item]);
+                await this.record(b, { ok: true });
+                sent += 1;
+              } catch (one) {
+                if (one instanceof HindsightError && one.kind === "refused")
+                  await this.record(b, { ok: false, reason: one.message });
+                else return { sent };
+              }
+            }
+          }
+        }
+        return { sent };
+      } finally {
+        this.running = null;
+      }
+    })();
+    return this.running;
+  }
+
+  /** agents_recall (8.4): outside the agent's queue. */
+  async recall(
+    slug: string,
+    query: string,
+    scope: "all" | "topic",
+  ): Promise<{ ok: true; text: string } | { ok: false; reason: string }> {
+    if (!this.hs.configured()) return { ok: false, reason: "Shared memory is not set up." };
+    const tags = scope === "topic" ? this.rt.store.require(slug).agent.hindsightTags : [];
+    try {
+      return { ok: true, text: recallBlock(await this.hs.recall(query, tags)).slice(0, 4000) };
+    } catch {
+      return { ok: false, reason: "Shared memory can't be reached right now." };
+    }
+  }
+}

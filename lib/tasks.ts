@@ -1,6 +1,7 @@
 // Task operations behind the front-desk tools and the page (spec 7.3, 7.10).
 
 import { z } from "zod";
+import { markMissing } from "./artifacts.ts";
 import { sourceLines } from "./find.ts";
 import { newTaskRef, sha256 } from "./ids.ts";
 import { addNote, notesUsed, removeNote, replaceNote } from "./notes.ts";
@@ -133,6 +134,8 @@ async function briefFooter(rt: Runtime, slug: string, args: StartArgs): Promise<
     );
   lines.push(
     `Authorised outside actions: ${args.authorised?.length ? args.authorised.map((a) => `«${a}»`).join("; ") : "none"}`,
+    // v3 8.4: workers reach shared memory through the user's own skill.
+    "Background about the user and his affairs: use the my-memory skill to recall. Save to it only if the task says so.",
   );
   const records = rt.attachmentRecords(slug);
   const names = (args.attachments ?? []).map((h) => records.get(h)?.name).filter(Boolean);
@@ -469,6 +472,13 @@ export async function closeTask(
       await rt.sdk.threads.archive({ threadId: task.threadId }).catch((err) => {
         kept = `could not archive: ${errMessage(err)}`;
       });
+      // v3 10.1: its workspace is retired with the thread; uncopied files go missing.
+      if (
+        !kept &&
+        task.environmentId &&
+        markMissing(rt.store.require(slug).artifacts, task.environmentId)
+      )
+        await rt.store.saveArtifacts(slug);
     } else {
       kept = check.reason;
     }
@@ -617,6 +627,7 @@ export async function remember(
     await rt.store.saveNotes(slug);
     await rt.rebuildSeed(slug);
     rt.signal(slug, "notes");
+    rt.notesChanged();
     return { used: notesUsed(file.notes), limit: LIMITS.notes };
   }
   const res =
@@ -629,6 +640,7 @@ export async function remember(
     // The agent has its own note in its session: no seedDirty (7.6).
     await rt.rebuildSeed(slug);
     rt.signal(slug, "notes");
+    rt.notesChanged();
   }
   return { id: res.note.id, used: notesUsed(file.notes), limit: LIMITS.notes };
 }

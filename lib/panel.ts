@@ -1,7 +1,8 @@
 // The Agent panel's data (spec v3 section 7): notes, working notes, starred
 // rows and the files list. Writes run inside the agent's queue.
 
-import { orderedArtifacts } from "./artifacts.ts";
+import { join } from "node:path";
+import { fileIcon, keepCopy, MAX_KEPT_BYTES, mayCopy, orderedArtifacts } from "./artifacts.ts";
 import { addNote, notesUsed, removeNote, replaceNote } from "./notes.ts";
 import type { Runtime } from "./runtime.ts";
 import { starRows } from "./stars.ts";
@@ -33,6 +34,7 @@ async function userChanged(rt: Runtime, slug: string): Promise<void> {
   await rt.store.saveAgent(slug);
   await rt.rebuildSeed(slug);
   rt.signal(slug, "notes");
+  rt.notesChanged();
 }
 
 export function notesSave(
@@ -87,5 +89,64 @@ export function artifactsList(rt: Runtime, slug: string) {
     ts: a.ts,
     pinned: a.pinnedAt !== null,
     missing: a.missing,
+    icon: a.kind === "link" ? "link" : fileIcon(a.label),
+    // A kept copy opens instead of the original (10.1).
+    open:
+      a.kept && rt.primaryHostId
+        ? { kind: "host" as const, hostId: rt.primaryHostId, path: a.kept.path }
+        : a.target,
   }));
+}
+
+/**
+ * Pin or unpin a file or link (10.1). Pinning a file copies it to the
+ * agent's kept/ when the copy guard allows, it is on this machine and at
+ * most 50 MB; otherwise it is pinned without a copy and the reason returned.
+ */
+export function artifactsPin(
+  rt: Runtime,
+  input: { slug: string; id: string; pinned: boolean },
+): Promise<{ copied?: boolean; reason?: string }> {
+  return rt.store.run(input.slug, async () => {
+    const record = rt.store.require(input.slug);
+    const item = record.artifacts.items.find((a) => a.id === input.id);
+    if (!item) throw new Error("That file is no longer in the list.");
+    const done = async (out: { copied?: boolean; reason?: string }) => {
+      await rt.store.saveArtifacts(input.slug);
+      rt.signal(input.slug, "artifacts");
+      return out;
+    };
+    if (!input.pinned) {
+      item.pinnedAt = null;
+      return done({});
+    }
+    item.pinnedAt = new Date().toISOString();
+    if (item.kind !== "file" || !item.target || item.kept) return done({});
+    let path: string | null = null;
+    let reason: string | null = null;
+    const t = item.target;
+    if (t.kind === "workspace") {
+      const env = await rt.sdk.environments
+        .get({ environmentId: t.environmentId })
+        .catch(() => null);
+      if (!env?.path) reason = "not found";
+      else if (env.hostId && rt.primaryHostId && env.hostId !== rt.primaryHostId)
+        reason = "on another machine";
+      else path = join(env.path, t.path);
+    } else if (t.kind === "host") {
+      if (rt.primaryHostId && t.hostId !== rt.primaryHostId) reason = "on another machine";
+      else path = t.path;
+    } else {
+      // Thread storage lives under ~/.bb, which the copy guard never copies from.
+      reason = "this file is not copied";
+    }
+    if (!path) return done({ copied: false, reason: reason ?? "not found" });
+    const dir = rt.store.dir(input.slug);
+    const guard = await mayCopy(path, rt.store.root, join(dir, "kept"));
+    if (!guard.ok) return done({ copied: false, reason: guard.reason });
+    if (guard.size > MAX_KEPT_BYTES) return done({ copied: false, reason: "larger than 50 MB" });
+    item.kept = await keepCopy(guard.real, dir, item.id);
+    item.missing = false;
+    return done({ copied: true });
+  });
 }

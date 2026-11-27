@@ -142,3 +142,18 @@ export const fileIcon = (label: string): string => {
   if (["ts", "tsx", "js", "py", "json", "sh", "rb", "go", "rs"].includes(ext)) return "code";
   return "other";
 };
+
+/**
+ * Files whose workspace was retired and that have no kept copy are missing
+ * (10.1). `environmentId` null: every workspace file (the agent is archived).
+ */
+export function markMissing(file: ArtifactsJson, environmentId: string | null): boolean {
+  let changed = false;
+  for (const a of file.items) {
+    if (a.kind !== "file" || a.kept || a.missing || a.target?.kind !== "workspace") continue;
+    if (environmentId !== null && a.target.environmentId !== environmentId) continue;
+    a.missing = true;
+    changed = true;
+  }
+  return changed;
+}

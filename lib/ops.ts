@@ -1,8 +1,10 @@
 // Agent-level operations shared by RPC (page) and CLI (spec 7.10, 7.11).
 
 import { randomBytes } from "node:crypto";
+import { markMissing } from "./artifacts.ts";
 import { clearAvatar, decodeDataUrl, isSingleEmoji, writeAvatar } from "./avatar.ts";
 import { chatNum, sha256, slugify } from "./ids.ts";
+import { alignSync } from "./notes.ts";
 import { takeBack } from "./route.ts";
 import { errMessage, type Runtime } from "./runtime.ts";
 import { scrub } from "./scrub.ts";
@@ -37,6 +39,8 @@ export interface AgentSummary {
   defaultModel: { providerId: string; model: string; reasoningLevel: string };
   /** The agent has its own model (agent.json model), not the plugin default. */
   ownModel: boolean;
+  hindsightSync: boolean;
+  hindsightTags: string[];
   role: string;
   bindings: Array<{ projectId?: string; path?: string; note: string; label: string }>;
 }
@@ -87,6 +91,8 @@ export function summarize(rt: Runtime, slug: string): AgentSummary {
     },
     role: rt.roleLine(slug),
     ownModel: record.agent.model !== null,
+    hindsightSync: record.agent.hindsightSync,
+    hindsightTags: record.agent.hindsightTags,
     bindings: record.agent.bindings.map((b) => ({
       ...b,
       label: b.projectId ? (rt.projectName(b.projectId) ?? "A project") : (b.path ?? ""),
@@ -175,7 +181,13 @@ export async function updateAgent(rt: Runtime, input: AgentUpdate): Promise<Agen
       if (bad) throw new Error(`Tag "${bad}" must look like topic:name.`);
       a.hindsightTags = input.hindsightTags.slice(0, 5);
     }
-    if (input.hindsightSync !== undefined) a.hindsightSync = input.hindsightSync;
+    if (input.hindsightSync !== undefined && input.hindsightSync !== a.hindsightSync) {
+      a.hindsightSync = input.hindsightSync;
+      // v3 7.5: on marks existing notes pending; off stops sending, retracts nothing.
+      if (alignSync(record.notes, rt.hindsightSending(input.slug)))
+        await rt.store.saveNotes(input.slug);
+      rt.notesChanged();
+    }
     if (seedChanged) a.seedDirty = a.frontDesk.threadId !== null;
     await rt.store.saveAgent(input.slug);
     if (seedChanged) await rt.rebuildSeed(input.slug);
@@ -323,6 +335,8 @@ export async function archiveAgent(
     // Mark archived before the cascade: children archived with the front desk
     // trigger onThreadGone → drain, which must not start anything.
     record.agent.archivedAt = new Date().toISOString();
+    // v3 10.1: the agent's workspaces retire with it; uncopied files go missing.
+    if (markMissing(record.artifacts, null)) await rt.store.saveArtifacts(slug);
     await rt.store.saveTasks(slug);
     await rt.store.saveAgent(slug);
     const kept: Array<{ title: string; path: string; reason: string }> = [];

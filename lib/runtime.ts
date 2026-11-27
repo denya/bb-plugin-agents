@@ -10,6 +10,7 @@ import { z } from "zod";
 import { addArtifactsFromEntry } from "./artifacts.ts";
 import { type FileContext, fileLinks } from "./files.ts";
 import { chatNum, newAttachmentHandle, newTicket } from "./ids.ts";
+import type { MemorySync } from "./memsync.ts";
 import { resetDecision } from "./reset.ts";
 import type { RoleInfo, Roles } from "./roles.ts";
 import {
@@ -218,12 +219,19 @@ export class Runtime {
     }
   }
 
-  /** v3 8: the Hindsight client once the user configured it; null means off. */
-  hindsight: { configured: true } | null = null;
+  /** v3 8: the note flusher and recall; set by the server, off until configured. */
+  memory: MemorySync | null = null;
 
   /** Whether this agent's notes are copied to shared memory (v3 8.3). */
   hindsightSending(slug: string): boolean {
-    return this.hindsight !== null && this.store.require(slug).agent.hindsightSync === true;
+    return (
+      this.memory?.hs.configured() === true && this.store.require(slug).agent.hindsightSync === true
+    );
+  }
+
+  /** A note changed: send it soon, outside the agent's queue (v3 8.3). */
+  notesChanged(): void {
+    if (this.memory) void this.memory.flush().catch(() => undefined);
   }
 
   /** v3 8.7: note ids of this agent, for the scrubber. */

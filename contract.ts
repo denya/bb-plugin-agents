@@ -29,6 +29,7 @@ export const rpcContract = defineRpcContract({
       personalProjectId: z.string().nullable(),
       primaryHostId: z.string().nullable(),
       frontDeskProvider: z.string(),
+      hindsight: z.enum(["off", "ok", "down"]),
       sections: z.array(z.object({ id: z.string(), name: z.string(), collapsed: z.boolean() })),
     }),
     tags: () => ["agents"],
@@ -230,6 +231,29 @@ export const rpcContract = defineRpcContract({
     input: z.object({ slug }).strict(),
     output: z.object({ items: z.array(json<ReturnType<typeof artifactsList>[number]>()) }),
     tags: ({ slug }) => [`artifacts:${slug}`, `chat:${slug}`],
+  },
+  "artifacts.pin": {
+    input: z.object({ slug, id: z.string(), pinned: z.boolean() }).strict(),
+    output: z.object({ copied: z.boolean().optional(), reason: z.string().optional() }),
+  },
+  "memory.status": {
+    input: z.null(),
+    output: z.object({
+      state: z.enum(["off", "ok", "down"]),
+      downSince: z.string().nullable(),
+      reason: z.string().nullable(),
+      pending: z.number(),
+      failed: z.number(),
+    }),
+    tags: () => ["memory"],
+  },
+  "memory.flush": {
+    input: z.null(),
+    output: z.object({
+      state: z.enum(["off", "ok", "down"]),
+      sent: z.number(),
+      pending: z.number(),
+    }),
   },
   "notes.list": {
     input: z.object({ slug }).strict(),
