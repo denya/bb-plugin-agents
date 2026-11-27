@@ -460,11 +460,13 @@ export class Runtime {
   }
 
   /** A front-desk turn is in flight, queued in BB, or the thread is not idle. */
-  private async frontDeskBusy(slug: string): Promise<boolean> {
+  private async frontDeskBusy(slug: string, trustAwaiting = true): Promise<boolean> {
     const fd = this.store.require(slug).agent.frontDesk;
     if (!fd.threadId) return false;
     const since = this.awaiting.get(slug);
-    if (since !== undefined && Date.now() - since < 15 * 60_000) return true;
+    // Reconcile passes trustAwaiting=false: BB's own status decides, so a
+    // missed thread.idle cannot stall the outbox.
+    if (trustAwaiting && since !== undefined && Date.now() - since < 15 * 60_000) return true;
     if (this.working.has(slug)) return true;
     try {
       const thread = await this.sdk.threads.get({ threadId: fd.threadId });
@@ -494,9 +496,9 @@ export class Runtime {
   }
 
   /** Sends the next held item when the front desk is free. Inside the queue. */
-  async drainOutbox(slug: string): Promise<void> {
+  async drainOutbox(slug: string, trustAwaiting = true): Promise<void> {
     const next = this.nextHeld(slug);
-    if (!next || (await this.frontDeskBusy(slug))) return;
+    if (!next || (await this.frontDeskBusy(slug, trustAwaiting))) return;
     if (next.wake) {
       await this.sendWake(slug, next.wake);
       return;
@@ -518,9 +520,19 @@ export class Runtime {
       historyFor: built.historyFor,
       tasksHash: built.tasksHash,
     });
-    const fresh = this.store.entry(slug, entry.id) as UserEntry;
-    if (!fd.threadId) await this.spawnFrontDesk(slug, fresh, built.items);
-    else await this.sendNow(slug, fresh, built.items);
+    if (!fd.threadId) {
+      // A new front desk takes this message as its first input: it leaves the
+      // outbox now, or the next drain would send it a second time.
+      await this.store.patch(slug, entry.id, {
+        delivery: "pending",
+        held: false,
+        queuedMessageId: null,
+        intentSeq: null,
+      });
+      await this.spawnFrontDesk(slug, this.store.entry(slug, entry.id) as UserEntry, built.items);
+      return;
+    }
+    await this.sendNow(slug, this.store.entry(slug, entry.id) as UserEntry, built.items);
   }
 
   private dropFrontDesk(slug: string): void {
@@ -535,6 +547,7 @@ export class Runtime {
     fd.pendingReset = null;
     fd.lastOpenTasksHash = null;
     this.working.delete(slug);
+    this.awaiting.delete(slug);
   }
 
   private async spawnFrontDesk(slug: string, entry: UserEntry, items: TextItem[]): Promise<void> {
@@ -1369,7 +1382,7 @@ export class Runtime {
       if (info.role === "front-desk") {
         // The turn is over (idle or failed): the next held message may go.
         this.awaiting.delete(info.slug);
-        this.working.delete(info.slug);
+        if (this.working.delete(info.slug)) this.signal(info.slug, "front-desk-idle");
         await this.drainOutbox(info.slug);
       }
     });
@@ -1527,6 +1540,11 @@ export class Runtime {
           wd.delivery = "failed";
         }
         await this.store.saveTasks(slug);
+      }
+      if (kind === "cancelled" && (user || wake)) {
+        // The row the plugin was waiting on will never run: free the outbox.
+        this.awaiting.delete(slug);
+        await this.drainOutbox(slug);
       }
     });
   }
@@ -1714,7 +1732,7 @@ export class Runtime {
     notes.push(...(await this.reconcileSends(slug)));
     // 8. Start queued tasks; send the next held message if the desk is free.
     await this.drain(slug);
-    await this.drainOutbox(slug);
+    await this.drainOutbox(slug, false);
     if (full) notes.push(...(await this.strayThreads(slug)));
     this.signal(slug, "reconcile");
     return notes;

@@ -57,15 +57,20 @@ export async function fakeRuntime(
     threads: { events: { list: async () => [] }, ...threads },
     ...extraSdk,
   };
+  const signals: unknown[] = [];
   const bb = {
     sdk,
     pluginId: "agents",
     log: { info() {}, warn() {}, error() {}, debug() {} },
     rpc: { experimental_invalidate() {} },
-    realtime: { publish() {} },
+    realtime: {
+      publish(_channel: string, payload: unknown) {
+        signals.push(payload);
+      },
+    },
   } as unknown as BbPluginApi;
   const rt = new Runtime(bb, store, roles, testSettings);
   rt.personalProjectId = "proj_personal";
   rt.primaryHostId = "host_1";
-  return { rt, store, root };
+  return { rt, store, root, signals };
 }
