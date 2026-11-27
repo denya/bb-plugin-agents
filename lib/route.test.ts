@@ -333,3 +333,34 @@ test("63b: a turn BB dispatched for the user's queued message and ours together 
     turnId: "t_shared",
   });
 });
+
+test("Neon 2: a steer before the start does not stall binding; a late rejection still counts", () => {
+  const steer = {
+    seq: 41,
+    type: "client/turn/requested",
+    scope: { kind: "thread" },
+    data: { originPluginId: null, requestId: "creq_s", target: { kind: "steer" }, input: [] },
+  };
+  expect(
+    bindRoute([req(40, text, "agents"), steer, started(42, "t_ours")], { head, footer }),
+  ).toMatchObject({
+    state: "bound",
+    turnId: "t_ours",
+  });
+  const rejected = {
+    seq: 52,
+    type: "client/turn/rejected",
+    scope: { kind: "thread" },
+    data: { requestId: "creq_r", reason: "busy" },
+  };
+  expect(
+    bindRoute([req(50, text, "agents", "creq_r"), req(51, "сам", null), rejected], {
+      head,
+      footer,
+    }),
+  ).toEqual({
+    state: "rejected",
+    requestSeq: 50,
+    reason: "busy",
+  });
+});

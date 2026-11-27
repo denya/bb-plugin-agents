@@ -246,13 +246,16 @@ export function turnRequests(rows: readonly EventRowLike[], turnId: string): Eve
 }
 
 /**
- * Input that comes from another thread: not sent by this plugin, and either
- * carrying a sender thread or BB's "[bb message from thread:" prefix. BB's
+ * Input that comes from elsewhere: another plugin's request, or one that
+ * carries a sender thread or BB's "[bb message from thread:" prefix. BB's
  * own requests (a "Please continue." after a failed turn) have no origin and
  * no sender, and are not foreign.
  */
 export function foreignRequest(r: EventRowLike, pluginId = "agents"): boolean {
-  if (requestOrigin(r) === pluginId) return false;
+  const origin = requestOrigin(r);
+  if (origin === pluginId) return false;
+  // Another plugin's message is never the user's request (Neon 3).
+  if (origin !== null) return true;
   const d = rec(r.data);
   if (typeof d.senderThreadId === "string" && d.senderThreadId) return true;
   const input = Array.isArray(d.input) ? d.input : [];

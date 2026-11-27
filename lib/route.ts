@@ -302,6 +302,8 @@ export function bindRoute(
   const req = rows[reqIdx] as EventRowLike;
   const requestId =
     typeof rec(req.data).requestId === "string" ? (rec(req.data).requestId as string) : null;
+  // A rejection of our request counts wherever it comes (Neon 2).
+  let blocked = false;
   for (let i = reqIdx + 1; i < rows.length; i++) {
     const r = rows[i] as EventRowLike;
     if (r.type === "client/turn/rejected" && requestId && rec(r.data).requestId === requestId) {
@@ -315,7 +317,13 @@ export function bindRoute(
         reason: reason ?? "BB rejected the message.",
       };
     }
-    if (r.type === "client/turn/requested") break; // a later request came first
+    if (blocked) continue;
+    // A later request for a new turn came first: the next start may be its.
+    // A steer (target.kind "steer") joins a turn and does not block (Neon 2).
+    if (r.type === "client/turn/requested") {
+      if (rec(rec(r.data).target).kind !== "steer") blocked = true;
+      continue;
+    }
     if (isRootStart(r)) {
       const turnId = turnIdOf(r);
       if (turnId) return { state: "bound", requestSeq: req.seq, requestId, turnId };
@@ -404,8 +412,9 @@ export function parseThreadSource(source: string): string | null {
  * of thread ids), only those threads can receive a routed message. Used
  * while acceptance tests run, so no real thread of the user can be written to.
  */
-function testAllowProblem(rt: Runtime, threadId: string): string | null {
-  const file = join(rt.settings.agentsRoot, "route-test-allow.json");
+export function testAllowProblem(rt: Runtime, threadId: string): string | null {
+  // store.root is the expanded folder; settings.agentsRoot may be "~/…" (Neon 1).
+  const file = join(rt.store.root, "route-test-allow.json");
   if (!existsSync(file)) return null;
   try {
     const ids = JSON.parse(readFileSync(file, "utf8")) as unknown;
@@ -847,6 +856,11 @@ async function checkStillWaiting(rt: Runtime, slug: string, task: Task): Promise
 /** The thread was archived or deleted before it answered (18.6). */
 export async function routeGone(rt: Runtime, slug: string, task: Task): Promise<void> {
   const r = task.route as NonNullable<Task["route"]>;
+  // Our own row must not dispatch if the thread is ever restored.
+  if (r.queuedMessageId && r.requestSeq === null && !r.held)
+    await rt.sdk.threads.queuedMessages
+      .delete({ threadId: r.threadId, queuedMessageId: r.queuedMessageId })
+      .catch(() => undefined);
   task.state = "closed";
   task.closedAt = nowIso();
   task.finishedAt = task.finishedAt ?? task.closedAt;

@@ -56,6 +56,12 @@ test("turns started or steered by foreign input are unsolicited", () => {
   expect(solicitedTurn(rows, "t2")).toBe(false);
   expect(mixedTurn(rows, "t2")).toBe(true);
   expect(solicitedTurn(rows, "t3")).toBe(true);
+  // Another plugin's message is foreign even without a sender (Neon 3).
+  const other = {
+    ...req(4, null, true),
+    data: { ...req(4, null, true).data, originPluginId: "side-chat" },
+  };
+  expect(solicitedTurn([other, started(5, "t9")], "t9")).toBe(false);
   // BB's own "Please continue." after a failed turn is not foreign.
   const cont = [
     req(1, "agents"),

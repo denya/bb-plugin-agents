@@ -2,8 +2,17 @@
 // time) and 72 (archived in between), on a fake SDK that records every call.
 
 import { expect, test } from "bun:test";
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { fakeRuntime } from "./fakes.ts";
-import { routeGone, routeInteraction, threadSend, trackRoute } from "./route.ts";
+import {
+  routeGone,
+  routeInteraction,
+  takeBack,
+  testAllowProblem,
+  threadSend,
+  trackRoute,
+} from "./route.ts";
 import type { Task, UserEntry } from "./types.ts";
 
 const FOREIGN = "thr_bar";
@@ -25,7 +34,8 @@ interface Row {
   data: Record<string, unknown>;
 }
 
-async function setup() {
+async function setup(opts: { busy?: boolean } = {}) {
+  let sends = 0;
   const calls: Array<{ method: string; args: Record<string, unknown> }> = [];
   const rows: Row[] = [];
   const rec =
@@ -60,6 +70,8 @@ async function setup() {
     },
     send: async (a: Record<string, unknown>) => {
       rec("threads.send")(a);
+      sends += 1;
+      if (opts.busy) return { delivery: "queued", queuedMessage: { id: `qmsg_${sends}` } };
       const text = ((a.input as Array<{ text?: string }>)[0]?.text ?? "") as string;
       const seq = rows.length + 1;
       rows.push({
@@ -68,7 +80,8 @@ async function setup() {
         scope: { kind: "thread" },
         data: {
           originPluginId: "agents",
-          requestId: "creq_1",
+          requestId: `creq_${sends}`,
+          target: { kind: "new-turn" },
           input: [{ type: "text", text: `[bb message from thread:thr_fd]\n\n${text}` }],
         },
       });
@@ -241,4 +254,58 @@ test("the thread gets the user's words and files verbatim, nothing the dispatche
     "пользователь написал своему агенту «S» про «бар»; это дело ведётся в этом треде. Его сообщение дословно:",
   );
   expect(input).toHaveLength(1); // the entry had no files; the forged handle is ignored
+});
+
+test("Neon 4: when the first routed turn ends, the held second message is sent", async () => {
+  const { rt, calls, turn } = await setup();
+  await threadSend(rt, "s", { source: `src:thread:${FOREIGN}`, key: "бар" });
+  await threadSend(rt, "s", { source: `src:thread:${FOREIGN}`, key: "бар" });
+  const [first, second] = routedTask(rt);
+  if (!first || !second) throw new Error("two routed tasks expected");
+  expect(second.route?.held).toBe(true);
+  turn("t1", "completed", "Итог: готово.");
+  await trackRoute(rt, "s", first);
+  expect(first.state).toBe("done");
+  expect(calls.filter((c) => c.method === "threads.send")).toHaveLength(2);
+  expect(second.route?.held).toBe(false);
+  expect(second.state).toBe("queued");
+});
+
+test("Neon 4 / test 62: Take back deletes only the plugin's own queue row", async () => {
+  const { rt, calls } = await setup({ busy: true });
+  await threadSend(rt, "s", { source: `src:thread:${FOREIGN}`, key: "бар" });
+  const [task] = routedTask(rt);
+  if (!task) throw new Error("no routed task");
+  expect(task.route?.queuedMessageId).toBe("qmsg_1");
+  await takeBack(rt, "s", task.ref);
+  const deletes = calls.filter((c) => c.method === "threads.queuedMessages.delete");
+  expect(deletes).toEqual([
+    {
+      method: "threads.queuedMessages.delete",
+      args: { threadId: FOREIGN, queuedMessageId: "qmsg_1" },
+    },
+  ]);
+  expect(task.state).toBe("stopped");
+});
+
+test("an archived thread loses the plugin's waiting row, nothing else", async () => {
+  const { rt, calls } = await setup({ busy: true });
+  await threadSend(rt, "s", { source: `src:thread:${FOREIGN}`, key: "бар" });
+  const [task] = routedTask(rt);
+  if (!task) throw new Error("no routed task");
+  await routeGone(rt, "s", task);
+  expect(
+    calls.filter((c) => c.method === "threads.queuedMessages.delete").map((c) => c.args),
+  ).toEqual([{ threadId: FOREIGN, queuedMessageId: "qmsg_1" }]);
+});
+
+test("Neon 1: the test allowlist works with the default '~/.bb/agents' setting", async () => {
+  const { rt, calls } = await setup();
+  rt.settings = { ...rt.settings, agentsRoot: "~/.bb/agents" };
+  await writeFile(join(rt.store.root, "route-test-allow.json"), JSON.stringify(["thr_only_this"]));
+  expect(testAllowProblem(rt, FOREIGN)).toMatch(/test threads/);
+  expect(testAllowProblem(rt, "thr_only_this")).toBeNull();
+  const out = await threadSend(rt, "s", { source: `src:thread:${FOREIGN}`, key: "бар" });
+  expect(out).toEqual({ refused: "Routing is limited to test threads right now." });
+  expect(calls.some((c) => c.method === "threads.send")).toBe(false);
 });
