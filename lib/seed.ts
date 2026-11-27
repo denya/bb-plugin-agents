@@ -26,6 +26,13 @@ export interface SeedInput {
   projectName: (projectId: string) => string | null;
 }
 
+/** the user's answer style for every agent and worker (one shared block). */
+export const ANSWER_STYLE = `## Answer style
+- Short. Facts and the outcome first, then only what supports them.
+- Bullets and tables over paragraphs; numbers with units and dates.
+- Use a table or a simple chart when it makes the answer clearer.
+- Write in the user's language. No filler, no restating the question.`;
+
 export const SEED_MAX_CHARS = 32_000;
 
 export function buildSeed(input: SeedInput): string {
@@ -84,6 +91,8 @@ ${fence(cut(input.identity, FILE_LIMITS.identity))}
     sessions, use agents_find. Load the agent-discovery skill first.
 13. If nothing needs to be said, reply exactly [[silent]].
 
+${ANSWER_STYLE}
+
 ## Memory
 ${fence(cut(input.memory, FILE_LIMITS.memory) || "(empty)")}
 
@@ -107,6 +116,8 @@ yourself. Do not start other threads or delegate.
   do only those listed as authorised. For any other, stop and ask.
 - Send no progress messages.
 - Save long output in files in your workspace or in $BB_THREAD_STORAGE.
+
+${ANSWER_STYLE}
 
 End every turn with a result in exactly this form:
 
