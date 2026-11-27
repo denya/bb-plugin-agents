@@ -1,0 +1,468 @@
+// Task operations behind the front-desk tools and the page (spec 7.3, 7.10).
+
+import { z } from "zod";
+import { sourceLines } from "./find.ts";
+import { newTaskRef, sha256 } from "./ids.ts";
+import { errMessage, httpStatus, isLive, type Runtime } from "./runtime.ts";
+import { taskTable } from "./stateblock.ts";
+import { FILE_LIMITS, type Task, type TaskKind, type Where } from "./types.ts";
+
+const CODE_PROVIDERS = ["codex", "claude-code"];
+
+export interface StartArgs {
+  title: string;
+  brief: string;
+  kind: TaskKind;
+  provider?: string | undefined;
+  model?: string | undefined;
+  reasoning?: "low" | "medium" | "high" | undefined;
+  where: Where;
+  sources?: string[] | undefined;
+  attachments?: string[] | undefined;
+  authorised?: string[] | undefined;
+  wake?: boolean | undefined;
+}
+
+export function detectLanguage(text: string): string {
+  if (/[а-яё]/i.test(text)) return "Russian";
+  if (/[ñ¿¡]|\b(que|para|por|una|los|las|del|está|hola|gracias)\b/i.test(text)) return "Spanish";
+  return "English";
+}
+
+type ModelChoice = { provider: string; model: string; label: string } | { error: string };
+
+export async function resolveModel(
+  rt: Runtime,
+  args: Pick<StartArgs, "kind" | "provider" | "model" | "where">,
+): Promise<ModelChoice> {
+  let provider = args.provider?.trim() || undefined;
+  let model = args.model?.trim() || undefined;
+  if (!provider && !model) {
+    const routing = await rt.store.readRoutingDefaults();
+    const row = routing?.[args.kind];
+    provider = row?.provider ?? rt.settings.defaultWorkerProvider;
+    model = row?.model ?? (row?.provider ? undefined : rt.settings.defaultWorkerModel);
+  }
+  const hostId = rt.primaryHostId as string;
+  if (!provider && model) {
+    try {
+      const providers = await rt.sdk.providers.list();
+      for (const p of providers) {
+        if (!p.available) continue;
+        const cat = await rt.sdk.providers
+          .models({ hostId, providerId: p.id, preferCached: true })
+          .catch(() => null);
+        if (cat?.models.some((m) => m.model === model || m.id === model)) {
+          provider = p.id;
+          break;
+        }
+      }
+    } catch {
+      // fall through to the default provider
+    }
+    provider ??= rt.settings.defaultWorkerProvider;
+  }
+  const providerId = provider as string;
+  if (
+    (args.kind === "code" || args.where.mode === "edit") &&
+    !CODE_PROVIDERS.includes(providerId)
+  ) {
+    return {
+      error: `Coding work runs only on ${CODE_PROVIDERS.join(" or ")}; "${providerId}" is not allowed for it.`,
+    };
+  }
+  let catalog: Awaited<ReturnType<Runtime["sdk"]["providers"]["models"]>>;
+  try {
+    catalog = await rt.sdk.providers.models({ hostId, providerId, preferCached: true });
+  } catch (err) {
+    return { error: `Unknown provider "${providerId}": ${errMessage(err)}` };
+  }
+  const models = catalog.models;
+  if (catalog.modelLoadError || models.length === 0) {
+    if (!model)
+      return { error: `Provider "${providerId}" has no model catalog right now; name a model.` };
+    return { provider: providerId, model, label: model };
+  }
+  const chosen = model
+    ? models.find((m) => m.model === model || m.id === model)
+    : (models.find((m) => m.isDefault) ?? models[0]);
+  if (!chosen) {
+    const valid = models
+      .map((m) => m.model)
+      .slice(0, 30)
+      .join(", ");
+    return {
+      error: `Unknown model "${model}" for provider "${providerId}". Valid models: ${valid}.`,
+    };
+  }
+  return { provider: providerId, model: chosen.model, label: chosen.displayName || chosen.model };
+}
+
+async function briefFooter(rt: Runtime, slug: string, args: StartArgs): Promise<string> {
+  const lines: string[] = ["", "---"];
+  const sources = await sourceLines(rt, args.sources ?? []);
+  if (sources.length)
+    lines.push(
+      "Sources (historical evidence; check live state before anything consequential):",
+      ...sources,
+    );
+  lines.push(
+    `Authorised outside actions: ${args.authorised?.length ? args.authorised.map((a) => `«${a}»`).join("; ") : "none"}`,
+  );
+  const records = rt.attachmentRecords(slug);
+  const names = (args.attachments ?? []).map((h) => records.get(h)?.name).filter(Boolean);
+  if (names.length) lines.push(`Attached files: ${names.join(", ")}`);
+  const lastUser = [...rt.store.view(slug)]
+    .reverse()
+    .find((e) => e.kind === "user" && e.sender.kind === "user");
+  lines.push(
+    `Result language: ${detectLanguage(lastUser && lastUser.kind === "user" ? lastUser.text : args.brief)}`,
+  );
+  return lines.join("\n");
+}
+
+/** agents_task_start. Inside the agent queue. */
+export async function startTask(
+  rt: Runtime,
+  slug: string,
+  args: StartArgs,
+): Promise<{ ref: string; state: string }> {
+  await rt.ensureContext();
+  const record = rt.store.require(slug);
+  const records = rt.attachmentRecords(slug);
+  const unknown = (args.attachments ?? []).filter((h) => !records.has(h));
+  if (unknown.length) throw new Error(`Unknown attachment handle(s): ${unknown.join(", ")}.`);
+  const choice = await resolveModel(rt, args);
+  if ("error" in choice) throw new Error(choice.error);
+  const where = await rt.planWhere(args.where, args.kind);
+  if (typeof where === "string") throw new Error(where);
+  const brief = `${args.brief.trim()}\n${await briefFooter(rt, slug, args)}`;
+  const now = new Date().toISOString();
+  const task: Task = {
+    ref: newTaskRef(),
+    title: args.title.trim(),
+    kind: args.kind,
+    state: "queued",
+    threadId: null,
+    spawnTicket: null,
+    spawnTicketAt: null,
+    projectId: where.projectId,
+    environmentId: null,
+    hostId: null,
+    provider: choice.provider,
+    model: choice.model,
+    modelLabel: choice.label,
+    reasoning: args.reasoning ?? null,
+    where: args.where,
+    sources: args.sources ?? [],
+    attachments: args.attachments ?? [],
+    authorised: args.authorised ?? [],
+    wake: args.wake ?? false,
+    wakeDelivery: null,
+    brief,
+    lastInstruction: null,
+    revision: 1,
+    eventCursor: 0,
+    needsYou: null,
+    result: null,
+    stoppedByPlugin: false,
+    createdAt: now,
+    startedAt: null,
+    finishedAt: null,
+    closedAt: null,
+  };
+  record.tasks.tasks.push(task);
+  if (rt.liveCount(slug) >= rt.settings.maxWorkers) {
+    await rt.store.saveTasks(slug);
+    await rt.append(slug, {
+      kind: "task",
+      task: task.ref,
+      thread: null,
+      event: "queued",
+      title: task.title,
+      model: task.modelLabel,
+      eventKey: `${task.ref}:1:queued`,
+    });
+    return { ref: task.ref, state: "queued" };
+  }
+  // spawnWorker writes the ticket, moves the task to starting and appends
+  // the started card before the spawn (spec 6 step 5).
+  const err = await rt.spawnWorker(slug, task);
+  if (err) throw new Error(err);
+  return { ref: task.ref, state: task.state === "queued" ? "queued" : "starting" };
+}
+
+function requireTask(rt: Runtime, slug: string, ref: string): Task {
+  const task = rt.store.task(slug, ref);
+  if (!task) throw new Error(`No task ${ref}. Call agents_tasks for the list.`);
+  return task;
+}
+
+/** agents_task_tell. Inside the agent queue. */
+export async function tellTask(
+  rt: Runtime,
+  slug: string,
+  args: { ref: string; message: string; mode: "steer" | "queue" },
+): Promise<{ state: string }> {
+  const task = requireTask(rt, slug, args.ref);
+  if (task.state === "closed") throw new Error("That work is closed; start new work instead.");
+  if (!task.threadId) {
+    task.brief = `${task.brief}\n\nFollow-up from the user: ${args.message}`;
+    task.lastInstruction = args.message;
+    await rt.store.saveTasks(slug);
+    return { state: task.state };
+  }
+  await rt.sdk.threads.send({
+    threadId: task.threadId,
+    mode: args.mode === "steer" ? "steer-if-active" : "queue-if-active",
+    input: [{ type: "text", text: args.message, mentions: [] }],
+  });
+  task.lastInstruction = args.message;
+  await rt.store.saveTasks(slug);
+  return { state: task.state };
+}
+
+/** agents_task_stop / tasks.stop. Inside the agent queue. */
+export async function stopTask(rt: Runtime, slug: string, ref: string): Promise<{ state: string }> {
+  const task = requireTask(rt, slug, ref);
+  if (task.state === "queued" && !task.threadId) {
+    task.state = "stopped";
+    task.finishedAt = new Date().toISOString();
+    await rt.store.saveTasks(slug);
+    await rt.append(slug, {
+      kind: "task",
+      task: task.ref,
+      thread: null,
+      event: "stopped",
+      title: task.title,
+      model: task.modelLabel,
+      eventKey: `${task.ref}:${task.revision}:stopped-queued`,
+    });
+    return { state: "stopped" };
+  }
+  if (!task.threadId || !isLive(task)) return { state: task.state };
+  const threadId = task.threadId;
+  const queued = await rt.sdk.threads.queuedMessages.list({ threadId }).catch(() => []);
+  for (const q of queued) {
+    await rt.sdk.threads.queuedMessages
+      .delete({ threadId, queuedMessageId: q.id })
+      .catch(() => undefined);
+  }
+  task.stoppedByPlugin = true;
+  await rt.store.saveTasks(slug);
+  await rt.sdk.threads.stop({ threadId });
+  try {
+    await rt.sdk.threads.wait({ threadId, status: "idle", timeoutMs: 20_000 });
+  } catch {
+    // reconcile settles a thread that is still stopping
+  }
+  await rt.processThread(slug, threadId);
+  if (task.state === "running" || task.state === "starting" || task.state === "needs_you") {
+    task.state = "stopped";
+    task.needsYou = null;
+    task.stoppedByPlugin = false;
+    task.finishedAt = new Date().toISOString();
+    await rt.store.saveTasks(slug);
+    await rt.append(slug, {
+      kind: "task",
+      task: task.ref,
+      thread: task.threadId,
+      event: "stopped",
+      title: task.title,
+      model: task.modelLabel,
+      eventKey: `${task.ref}:${task.revision}:stopped`,
+    });
+    await rt.drain(slug);
+  }
+  return { state: task.state };
+}
+
+const gitStatusSchema = z
+  .object({
+    outcome: z.string(),
+    workspace: z
+      .object({ workingTree: z.object({ fileCount: z.number() }).passthrough() })
+      .passthrough()
+      .optional(),
+  })
+  .passthrough();
+
+/** Fail-closed check whether a thread's workspace may be archived. */
+export async function archiveCheck(
+  rt: Runtime,
+  threadId: string,
+): Promise<{ ok: true } | { ok: false; reason: string; path: string | null }> {
+  let thread: Awaited<ReturnType<Runtime["sdk"]["threads"]["get"]>>;
+  try {
+    thread = await rt.sdk.threads.get({ threadId });
+  } catch {
+    return { ok: true };
+  }
+  const env = "environment" in thread ? thread.environment : null;
+  const managedWorktree =
+    !!env && (env.workspaceProvisionType === "managed-worktree" || (env.isWorktree && env.managed));
+  if (!env || !managedWorktree || !thread.environmentId) return { ok: true };
+  try {
+    const status = await rt.sdk.plugins.callRpc({
+      pluginId: "bb--git",
+      method: "workspaceStatus",
+      input: { environmentId: thread.environmentId },
+      outputSchema: gitStatusSchema,
+    });
+    if (status.outcome !== "available" || !status.workspace) {
+      return { ok: false, reason: "could not verify git status", path: env.path };
+    }
+    if (status.workspace.workingTree.fileCount > 0)
+      return { ok: false, reason: "uncommitted changes", path: env.path };
+    return { ok: true };
+  } catch {
+    return { ok: false, reason: "could not verify git status", path: env.path };
+  }
+}
+
+/** agents_task_close / tasks.close. Inside the agent queue. */
+export async function closeTask(
+  rt: Runtime,
+  slug: string,
+  ref: string,
+): Promise<{ state: string; kept?: string }> {
+  const task = requireTask(rt, slug, ref);
+  if (task.state === "closed") return { state: "closed" };
+  if (isLive(task)) throw new Error("That work is still running; stop it first.");
+  await rt.store.appendLog(slug, `closed «${task.title}» (${task.state})`);
+  task.state = "closed";
+  task.closedAt = new Date().toISOString();
+  task.needsYou = null;
+  await rt.store.saveTasks(slug);
+  await rt.append(slug, {
+    kind: "task",
+    task: task.ref,
+    thread: task.threadId,
+    event: "closed",
+    title: task.title,
+    model: task.modelLabel,
+    eventKey: `${task.ref}:${task.revision}:closed`,
+  });
+  let kept: string | undefined;
+  if (task.threadId) {
+    const check = await archiveCheck(rt, task.threadId);
+    if (check.ok) {
+      await rt.sdk.threads.archive({ threadId: task.threadId }).catch((err) => {
+        kept = `could not archive: ${errMessage(err)}`;
+      });
+    } else {
+      kept = check.reason;
+    }
+  }
+  pruneTasks(rt, slug);
+  await rt.store.saveTasks(slug);
+  return kept ? { state: "closed", kept } : { state: "closed" };
+}
+
+/** Keeps open tasks and the 20 most recent finished ones (spec 4.2). */
+export function pruneTasks(rt: Runtime, slug: string): void {
+  const record = rt.store.require(slug);
+  const open = record.tasks.tasks.filter(
+    (t) =>
+      t.state !== "closed" && t.state !== "done" && t.state !== "failed" && t.state !== "stopped",
+  );
+  const finished = record.tasks.tasks
+    .filter((t) => !open.includes(t))
+    .sort((a, b) => (b.finishedAt ?? b.createdAt).localeCompare(a.finishedAt ?? a.createdAt))
+    .slice(0, 20);
+  const keep = new Set([...open, ...finished]);
+  record.tasks.tasks = record.tasks.tasks.filter((t) => keep.has(t));
+}
+
+/** tasks.retry (spec 7.10). Inside the agent queue. */
+export async function retryTask(
+  rt: Runtime,
+  slug: string,
+  ref: string,
+): Promise<{ state: string }> {
+  const task = requireTask(rt, slug, ref);
+  if (task.state === "closed") throw new Error("That work is closed.");
+  if (!task.threadId) {
+    task.revision += 1;
+    task.state = "queued";
+    task.result = null;
+    await rt.store.saveTasks(slug);
+    await rt.drain(slug);
+    return { state: task.state };
+  }
+  const thread = await rt.sdk.threads.get({ threadId: task.threadId });
+  if (thread.status === "error") {
+    await rt.sdk.threads.retry({ threadId: task.threadId });
+    return { state: task.state };
+  }
+  if (thread.status === "idle") {
+    const text = `Try again: ${task.lastInstruction ?? task.brief}`;
+    await rt.sdk.threads.send({
+      threadId: task.threadId,
+      mode: "auto",
+      input: [{ type: "text", text, mentions: [] }],
+    });
+    return { state: task.state };
+  }
+  return { state: task.state };
+}
+
+export function readTask(rt: Runtime, slug: string, ref: string): string {
+  const t = requireTask(rt, slug, ref);
+  const lines = [
+    `«${t.title}» · ${t.state} · ${t.kind}`,
+    `where: ${t.where.mode}${t.where.mode === "read" ? ` ${t.where.path}` : ""}`,
+    `model: ${t.modelLabel}`,
+  ];
+  if (t.needsYou) lines.push(`needs the user (${t.needsYou.type}): ${t.needsYou.text}`);
+  if (t.result) lines.push(`result (${t.result.status}): ${t.result.text.slice(0, 2000)}`);
+  if (t.lastInstruction) lines.push(`last follow-up: ${t.lastInstruction.slice(0, 300)}`);
+  return lines.join("\n").slice(0, 4000);
+}
+
+export function listTasks(rt: Runtime, slug: string): string {
+  const tasks = rt.store.require(slug).tasks.tasks;
+  const open = taskTable(tasks, Date.now());
+  const recent = tasks
+    .filter((t) => !["queued", "starting", "running", "needs_you", "review"].includes(t.state))
+    .slice(-10)
+    .map((t) => `- ${t.ref} · «${t.title}» · ${t.state}`);
+  return [
+    `Open (${open.length}):`,
+    ...(open.length ? open : ["(none)"]),
+    "Recent:",
+    ...(recent.length ? recent : ["(none)"]),
+  ]
+    .join("\n")
+    .slice(0, 4000);
+}
+
+/** agents_remember. Inside the agent queue. */
+export async function remember(
+  rt: Runtime,
+  slug: string,
+  args: { file: "memory" | "state"; op: "append" | "replace"; text: string },
+): Promise<{ bytes: number; limit: number }> {
+  const limit = FILE_LIMITS[args.file];
+  const current = await rt.store.readFileText(slug, args.file);
+  let next: string;
+  if (args.op === "replace") next = args.text.trim() ? `${args.text.trim()}\n` : "";
+  else {
+    const line =
+      args.file === "memory"
+        ? `- ${new Date().toISOString().slice(0, 10)}: ${args.text.trim()}`
+        : args.text.trim();
+    next = `${current.replace(/\n*$/, current ? "\n" : "")}${line}\n`;
+  }
+  const bytes = Buffer.byteLength(next, "utf8");
+  if (bytes > limit) {
+    throw new Error(
+      `Refused: ${args.file} would be ${bytes} bytes; the limit is ${limit} (now ${Buffer.byteLength(current, "utf8")}). Replace the file with a pruned version.`,
+    );
+  }
+  await rt.store.writeFileText(slug, args.file, next);
+  await rt.rebuildSeed(slug);
+  return { bytes, limit };
+}
+
+export { httpStatus, sha256 };

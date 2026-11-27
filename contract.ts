@@ -1,0 +1,142 @@
+// RPC contract shared by server.ts and app.tsx (spec 7.10).
+
+import { defineRpcContract } from "@get-bb/plugin-sdk";
+import { z } from "zod";
+import type { AgentSummary, TaskView } from "./lib/ops.ts";
+import type { PublicEntry } from "./lib/types.ts";
+
+const slug = z.string().min(1).max(64);
+const json = <T>() => z.custom<T>((v) => v !== null && typeof v === "object");
+const binding = z
+  .object({
+    projectId: z.string().min(1).optional(),
+    path: z.string().min(1).optional(),
+    note: z.string().max(200).default(""),
+  })
+  .strict();
+const file = z.enum(["identity", "memory", "state"]);
+const ok = z.object({ ok: z.literal(true) });
+
+export const rpcContract = defineRpcContract({
+  "agents.list": {
+    input: z.null(),
+    output: z.object({ agents: z.array(json<AgentSummary>()), diagnostics: z.boolean() }),
+    tags: () => ["agents"],
+  },
+  "agents.create": {
+    input: z
+      .object({
+        name: z.string().trim().min(1).max(80),
+        role: z.string().max(4000),
+        bindings: z.array(binding).max(20),
+      })
+      .strict(),
+    output: json<AgentSummary>(),
+  },
+  "agents.update": {
+    input: z
+      .object({
+        slug,
+        name: z.string().trim().min(1).max(80).optional(),
+        bindings: z.array(binding).max(20).optional(),
+      })
+      .strict(),
+    output: json<AgentSummary>(),
+  },
+  "agents.archive": {
+    input: z.object({ slug }).strict(),
+    output: z.object({
+      archived: z.boolean(),
+      kept: z.array(z.object({ title: z.string(), path: z.string(), reason: z.string() })),
+    }),
+  },
+  "agents.unarchive": { input: z.object({ slug }).strict(), output: json<AgentSummary>() },
+  "chat.list": {
+    input: z
+      .object({ slug, before: z.string().optional(), limit: z.number().int().min(1).max(500) })
+      .strict(),
+    output: z.object({
+      entries: z.array(json<PublicEntry>()),
+      hasMore: z.boolean(),
+      working: z.boolean(),
+    }),
+    tags: ({ slug }) => [`chat:${slug}`],
+  },
+  "chat.send": {
+    input: z
+      .object({
+        slug,
+        clientKey: z.string().regex(/^ck_[a-z0-9]{16}$/),
+        text: z.string().trim().min(1).max(20000),
+        attachments: z
+          .array(
+            z.object({
+              type: z.enum(["localFile", "localImage"]),
+              path: z.string().min(1),
+              name: z.string().min(1).max(300),
+              mimeType: z.string().nullable(),
+            }),
+          )
+          .max(20)
+          .default([]),
+        replyTo: z.string().nullable().default(null),
+      })
+      .strict(),
+    output: json<PublicEntry>(),
+  },
+  "chat.retrySend": {
+    input: z.object({ slug, entryId: z.string() }).strict(),
+    output: json<PublicEntry>(),
+  },
+  "chat.markRead": { input: z.object({ slug, entryId: z.string() }).strict(), output: ok },
+  "tasks.list": {
+    input: z.object({ slug }).strict(),
+    output: z.object({ tasks: z.array(json<TaskView>()) }),
+    tags: ({ slug }) => [`tasks:${slug}`],
+  },
+  "tasks.stop": {
+    input: z.object({ slug, task: z.string() }).strict(),
+    output: z.object({ state: z.string() }),
+  },
+  "tasks.close": {
+    input: z.object({ slug, task: z.string() }).strict(),
+    output: z.object({ state: z.string(), kept: z.string().optional() }),
+  },
+  "tasks.retry": {
+    input: z.object({ slug, task: z.string() }).strict(),
+    output: z.object({ state: z.string() }),
+  },
+  "files.read": {
+    input: z.object({ slug, file }).strict(),
+    output: z.object({ content: z.string(), sha256: z.string() }),
+    tags: ({ slug }) => [`chat:${slug}`],
+  },
+  "files.write": {
+    input: z
+      .object({ slug, file, content: z.string().max(8192), expectedSha256: z.string() })
+      .strict(),
+    output: z.union([
+      z.object({ sha256: z.string() }),
+      z.object({ conflict: z.literal(true), currentSha256: z.string() }),
+    ]),
+  },
+  "agent.reset": {
+    input: z.object({ slug }).strict(),
+    output: z.object({ cleared: z.boolean(), reason: z.string().optional() }),
+  },
+  "frontdesk.retry": { input: z.object({ slug }).strict(), output: ok },
+  "frontdesk.thread": {
+    input: z.object({ slug, purpose: z.enum(["diagnostics", "interaction"]) }).strict(),
+    output: z.object({ threadId: z.string().nullable() }),
+  },
+  doctor: {
+    input: z.null(),
+    output: z.object({
+      agents: z.array(
+        z.object({ slug: z.string(), frontDesk: z.string(), notes: z.array(z.string()) }),
+      ),
+    }),
+  },
+});
+
+export type RpcContract = typeof rpcContract;

@@ -1,0 +1,1611 @@
+// The plugin runtime: everything that talks to BB through bb.sdk. Pure logic
+// lives in the sibling modules; this file sequences it inside each agent's
+// queue (spec 4, write rules) and owns the event handlers.
+
+import { homedir } from "node:os";
+import { join } from "node:path";
+import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import { z } from "zod";
+import { type FileContext, fileLinks } from "./files.ts";
+import { chatNum, newAttachmentHandle, newTicket } from "./ids.ts";
+import { resetDecision } from "./reset.ts";
+import type { RoleInfo, Roles } from "./roles.ts";
+import { scrub } from "./scrub.ts";
+import { buildSeed, WORKER_RULES } from "./seed.ts";
+import { buildFrontDeskInput, correlationKeyOf, type TextItem } from "./stateblock.ts";
+import type { Store } from "./store.ts";
+import {
+  type EventRowLike,
+  parseEnvelope,
+  reduceTurns,
+  TURN_EVENT_TYPES,
+  type TurnOutcome,
+} from "./turns.ts";
+import type {
+  AgentFile,
+  AttachmentRecord,
+  NeedsYou,
+  NewEntry,
+  Settings,
+  Task,
+  TaskEvent,
+  UserEntry,
+  WakeDelivery,
+} from "./types.ts";
+
+export type Sdk = BbPluginApi["sdk"];
+type ThreadDto = Awaited<ReturnType<Sdk["threads"]["get"]>>;
+type QueuedRow = Awaited<ReturnType<Sdk["threads"]["queuedMessages"]["list"]>>[number];
+type Interaction = Awaited<ReturnType<Sdk["threads"]["interactions"]["list"]>>[number];
+
+export const FRONT_DESK_TOOLS = [
+  "agents_task_start",
+  "agents_task_tell",
+  "agents_task_stop",
+  "agents_task_close",
+  "agents_task_read",
+  "agents_tasks",
+  "agents_find",
+  "agents_remember",
+] as const;
+export const FRONT_DESK_SKILLS = ["agent-dispatch", "agent-discovery", "agent-memory"];
+export const WORKER_SKILLS = ["agent-worker"];
+export const OTHER_SKILLS = ["agents"];
+
+export function httpStatus(err: unknown): number | null {
+  if (err && typeof err === "object") {
+    const s = (err as { status?: unknown }).status;
+    if (typeof s === "number") return s;
+  }
+  return null;
+}
+
+export function errMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+const nowIso = () => new Date().toISOString();
+
+/** Live worker per spec 7.9 "Cap". */
+export function isLive(t: Task): boolean {
+  if (t.state === "starting" || t.state === "running") return true;
+  return t.state === "needs_you" && !!t.needsYou?.interactionId && t.needsYou.type !== "question";
+}
+
+export interface WorkerPlan {
+  projectId: string;
+  environment: Parameters<Sdk["threads"]["spawn"]>[0]["environment"];
+  input: Array<
+    TextItem | { type: "localFile" | "localImage"; path: string; sourceProjectId: string }
+  >;
+}
+
+export function expandPath(path: string): string {
+  if (path === "~") return homedir();
+  if (path.startsWith("~/")) return join(homedir(), path.slice(2));
+  return path.replace(/\/+$/, "") || "/";
+}
+
+export interface DoctorReport {
+  agents: Array<{
+    slug: string;
+    frontDesk: string;
+    notes: string[];
+  }>;
+}
+
+export class Runtime {
+  readonly seeds = new Map<string, string>();
+  personalProjectId: string | null = null;
+  primaryHostId: string | null = null;
+  /** G 2 outcome: false sends the blocks as plain text items. */
+  agentOnly = true;
+  /** Front desks whose turn is running (drives the "working…" line). */
+  readonly working = new Set<string>();
+  private readonly storageRoots = new Map<string, string | null>();
+  private readonly projectNames = new Map<string, string>();
+  private readonly loggedOrigins = new Set<string>();
+  private lastInteractionCheck = new Map<string, number>();
+
+  constructor(
+    readonly bb: BbPluginApi,
+    readonly store: Store,
+    readonly roles: Roles,
+    public settings: Settings,
+  ) {}
+
+  get sdk(): Sdk {
+    return this.bb.sdk;
+  }
+
+  // ----- context ---------------------------------------------------------
+
+  async ensureContext(): Promise<void> {
+    if (!this.personalProjectId) {
+      const projects = await this.sdk.projects.list({ includePersonal: true });
+      for (const p of projects) {
+        this.projectNames.set(p.id, p.name);
+        if (p.kind === "personal") this.personalProjectId = p.id;
+      }
+    }
+    if (!this.primaryHostId) {
+      const config = await this.sdk.system.config();
+      this.primaryHostId = config.primaryHostId;
+    }
+    if (!this.personalProjectId) throw new Error("BB has no Personal project.");
+    if (!this.primaryHostId) throw new Error("BB has no primary host.");
+  }
+
+  projectName(id: string): string | null {
+    return this.projectNames.get(id) ?? null;
+  }
+
+  async refreshProjectNames(): Promise<void> {
+    try {
+      const projects = await this.sdk.projects.list({ includePersonal: true });
+      for (const p of projects) this.projectNames.set(p.id, p.name);
+    } catch (err) {
+      this.bb.log.warn(`projects.list failed: ${errMessage(err)}`);
+    }
+  }
+
+  signal(slug: string, what: string): void {
+    try {
+      this.bb.rpc.experimental_invalidate(["agents", `chat:${slug}`, `tasks:${slug}`]);
+      this.bb.realtime.publish("agents", { slug, what });
+    } catch (err) {
+      this.bb.log.warn(`signal failed: ${errMessage(err)}`);
+    }
+  }
+
+  titleOf(slug: string) {
+    return (ref: string) =>
+      this.store.get(slug)?.tasks.tasks.find((t) => t.ref === ref)?.title ?? null;
+  }
+
+  // ----- seed and configure (spec 7.2) ------------------------------------
+
+  async rebuildSeed(slug: string): Promise<void> {
+    const record = this.store.require(slug);
+    const [identity, memory, state] = await Promise.all([
+      this.store.readFileText(slug, "identity"),
+      this.store.readFileText(slug, "memory"),
+      this.store.readFileText(slug, "state"),
+    ]);
+    record.fileMtimes = await this.store.fileMtimes(slug);
+    this.seeds.set(
+      slug,
+      buildSeed({
+        name: record.agent.name,
+        identity,
+        memory,
+        state,
+        bindings: record.agent.bindings,
+        projectName: (id) => this.projectName(id),
+      }),
+    );
+  }
+
+  async refreshSeedIfChanged(slug: string): Promise<void> {
+    const record = this.store.require(slug);
+    const now = await this.store.fileMtimes(slug);
+    const changed = (Object.keys(now) as AgentFile[]).some((k) => now[k] !== record.fileMtimes[k]);
+    if (changed || !this.seeds.has(slug)) await this.rebuildSeed(slug);
+  }
+
+  configure(context: Parameters<Parameters<BbPluginApi["agents"]["configure"]>[0]>[0]): {
+    tools: string[];
+    skills: string[];
+    instructions?: string;
+  } {
+    const threadId = context.thread.id;
+    let info: RoleInfo | undefined = this.roles.get(threadId);
+    if (!info && context.origin.pluginId === this.bb.pluginId) {
+      if (!this.loggedOrigins.has(threadId)) {
+        this.loggedOrigins.add(threadId);
+        this.bb.log.info(
+          `configure: unbound own thread origin=${JSON.stringify(context.origin)} metadataKeys=${Object.keys(context.pluginMetadata).join(",")}`,
+        );
+      }
+      info = this.roles.bindFromTicket(
+        threadId,
+        context.origin.pluginId,
+        this.bb.pluginId,
+        context.pluginMetadata,
+      );
+      if (info) this.bb.log.info(`configure: bound ${info.role} for ${info.slug} by ticket`);
+    }
+    if (info?.role === "front-desk") {
+      const seed = this.seeds.get(info.slug);
+      return {
+        tools: [...FRONT_DESK_TOOLS],
+        skills: FRONT_DESK_SKILLS,
+        ...(seed ? { instructions: seed } : {}),
+      };
+    }
+    if (info?.role === "worker")
+      return { tools: [], skills: WORKER_SKILLS, instructions: WORKER_RULES };
+    return { tools: [], skills: OTHER_SKILLS };
+  }
+
+  // ----- chat entries ------------------------------------------------------
+
+  async append(slug: string, entry: NewEntry): Promise<void> {
+    const added = await this.store.append(slug, entry);
+    if (added) this.signal(slug, entry.kind);
+  }
+
+  private async newestSeq(threadId: string): Promise<number | null> {
+    try {
+      const rows = (await this.sdk.threads.events.list({
+        threadId,
+        order: "desc",
+        limit: "1",
+      })) as unknown as EventRowLike[];
+      return rows[0]?.seq ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Records delivery of a front-desk input: stateCursor only moves forward. */
+  private async applyDelivery(
+    slug: string,
+    d: { stateRange: [string, string] | null; historyFor: number | null; tasksHash: string | null },
+  ): Promise<void> {
+    const agent = this.store.require(slug).agent;
+    if (d.stateRange && chatNum(d.stateRange[1]) > chatNum(agent.stateCursor))
+      agent.stateCursor = d.stateRange[1];
+    if (d.historyFor !== null && d.historyFor > agent.frontDesk.historySentForGeneration)
+      agent.frontDesk.historySentForGeneration = d.historyFor;
+    if (d.tasksHash !== null) agent.frontDesk.lastOpenTasksHash = d.tasksHash;
+    await this.store.saveAgent(slug);
+  }
+
+  private buildInput(
+    slug: string,
+    opts: {
+      sender: UserEntry["sender"];
+      replyToRef: string | null;
+      attachments: readonly AttachmentRecord[];
+      key: string;
+      wakeRef: string | null;
+      text: string | null;
+    },
+  ) {
+    const record = this.store.require(slug);
+    return buildFrontDeskInput({
+      agent: record.agent,
+      entries: this.store.view(slug),
+      tasks: record.tasks.tasks,
+      tailEntries: this.settings.chatTailEntries,
+      now: Date.now(),
+      sender: opts.sender,
+      replyToRef: opts.replyToRef,
+      attachments: opts.attachments,
+      correlationKey: opts.key,
+      wakeRef: opts.wakeRef,
+      userText: opts.text,
+      agentOnly: this.agentOnly,
+    });
+  }
+
+  // ----- chat.send (spec 6) -----------------------------------------------
+
+  async chatSend(
+    slug: string,
+    input: {
+      clientKey: string;
+      text: string;
+      attachments: Array<{
+        type: "localFile" | "localImage";
+        path: string;
+        name: string;
+        mimeType: string | null;
+      }>;
+      replyTo: string | null;
+      sender: UserEntry["sender"];
+    },
+  ): Promise<UserEntry> {
+    return this.store.run(slug, async () => {
+      const existing = this.store
+        .view(slug)
+        .find((e) => e.kind === "user" && e.clientKey === input.clientKey);
+      if (existing && existing.kind === "user") return existing;
+      await this.ensureContext();
+      await this.refreshSeedIfChanged(slug);
+      const record = this.store.require(slug);
+      const attachments: AttachmentRecord[] = input.attachments.map((a) => ({
+        handle: newAttachmentHandle(),
+        type: a.type,
+        path: a.path,
+        name: a.name,
+        mimeType: a.mimeType,
+        sourceProjectId: this.personalProjectId ?? "",
+      }));
+      const replyToRef =
+        input.replyTo && this.store.task(slug, input.replyTo) ? input.replyTo : null;
+      const built = this.buildInput(slug, {
+        sender: input.sender,
+        replyToRef,
+        attachments,
+        key: input.clientKey,
+        wakeRef: null,
+        text: input.text,
+      });
+      const threadId = record.agent.frontDesk.threadId;
+      const intentSeq = threadId ? await this.newestSeq(threadId) : null;
+      const added = await this.store.append(slug, {
+        kind: "user",
+        text: input.text,
+        clientKey: input.clientKey,
+        sender: input.sender,
+        replyTo: replyToRef,
+        attachments,
+        delivery: "pending",
+        queuedMessageId: null,
+        messageSequence: null,
+        intentSeq,
+        stateRange: built.stateRange,
+        historyFor: built.historyFor,
+        tasksHash: built.tasksHash,
+      });
+      const entry = added as UserEntry;
+      this.signal(slug, "user");
+      await this.deliver(slug, entry, built.items);
+      return this.store.entry(slug, entry.id) as UserEntry;
+    });
+  }
+
+  async retrySend(slug: string, entryId: string): Promise<UserEntry> {
+    return this.store.run(slug, async () => {
+      const entry = this.store.entry(slug, entryId);
+      if (entry?.kind !== "user") throw new Error("No such message.");
+      if (entry.delivery !== "failed") return entry;
+      await this.ensureContext();
+      const built = this.buildInput(slug, {
+        sender: entry.sender,
+        replyToRef: entry.replyTo,
+        attachments: entry.attachments,
+        key: entry.clientKey,
+        wakeRef: null,
+        text: entry.text,
+      });
+      const fd = this.store.require(slug).agent.frontDesk;
+      const intentSeq = fd.threadId ? await this.newestSeq(fd.threadId) : null;
+      await this.store.patch(slug, entry.id, {
+        delivery: "pending",
+        queuedMessageId: null,
+        intentSeq,
+        stateRange: built.stateRange,
+        historyFor: built.historyFor,
+        tasksHash: built.tasksHash,
+      });
+      const fresh = this.store.entry(slug, entry.id) as UserEntry;
+      await this.deliver(slug, fresh, built.items);
+      return this.store.entry(slug, entry.id) as UserEntry;
+    });
+  }
+
+  /** Inside the agent queue: spawn the front desk or send to it. */
+  private async deliver(slug: string, entry: UserEntry, items: TextItem[]): Promise<void> {
+    const record = this.store.require(slug);
+    const fd = record.agent.frontDesk;
+    if (!fd.threadId) {
+      await this.spawnFrontDesk(slug, entry, items);
+      return;
+    }
+    try {
+      const result = await this.sdk.threads.send({
+        threadId: fd.threadId,
+        mode: "auto",
+        input: items,
+      });
+      if (result.delivery === "sent") {
+        await this.store.patch(slug, entry.id, {
+          delivery: "sent",
+          messageSequence: result.messageSequence,
+        });
+        await this.applyDelivery(slug, entry);
+      } else {
+        await this.store.patch(slug, entry.id, {
+          delivery: "queued",
+          queuedMessageId: result.queuedMessage.id,
+        });
+      }
+    } catch (err) {
+      const status = httpStatus(err);
+      const definite = status !== null && status >= 400 && status < 500;
+      this.bb.log.warn(`front-desk send failed (${status ?? "no status"}): ${errMessage(err)}`);
+      if (status === 404) {
+        // The front desk is gone: forget it so the next send spawns a new one.
+        this.dropFrontDesk(slug);
+        await this.store.saveAgent(slug);
+      }
+      await this.store.patch(slug, entry.id, { delivery: definite ? "failed" : "uncertain" });
+    }
+    this.signal(slug, "delivery");
+  }
+
+  private dropFrontDesk(slug: string): void {
+    const fd = this.store.require(slug).agent.frontDesk;
+    if (fd.threadId) this.roles.delete(fd.threadId);
+    fd.threadId = null;
+    fd.generation += 1;
+    fd.baselineTokens = null;
+    fd.turnsSinceReset = 0;
+    fd.eventCursor = 0;
+    fd.countedTurns = [];
+    fd.pendingReset = null;
+    fd.lastOpenTasksHash = null;
+    this.working.delete(slug);
+  }
+
+  private async spawnFrontDesk(slug: string, entry: UserEntry, items: TextItem[]): Promise<void> {
+    await this.ensureContext();
+    const record = this.store.require(slug);
+    const fd = record.agent.frontDesk;
+    const ticket = newTicket();
+    fd.spawnTicket = ticket;
+    fd.spawnTicketAt = nowIso();
+    await this.store.saveAgent(slug);
+    this.roles.addTicket(ticket, { slug, role: "front-desk", ref: null });
+    await this.rebuildSeed(slug);
+    try {
+      const thread = await this.sdk.threads.spawn({
+        projectId: this.personalProjectId as string,
+        environment: {
+          type: "host",
+          hostId: this.primaryHostId as string,
+          workspace: { type: "personal" },
+        },
+        providerId: this.settings.frontDeskProvider,
+        model: this.settings.frontDeskModel,
+        reasoningLevel: this.settings.frontDeskReasoning,
+        permissionMode: this.settings.frontDeskPermissionMode,
+        visibility: "hidden",
+        title: `Agent · ${record.agent.name}`,
+        pluginMetadata: { ticket, role: "front-desk", agent: slug },
+        input: items,
+      });
+      this.attachFrontDesk(slug, thread.id);
+      await this.store.saveAgent(slug);
+      // Spawn proves creation, not dispatch: the entry stays pending until
+      // the first turn/started (or message.queued) of this thread.
+    } catch (err) {
+      this.bb.log.warn(`front-desk spawn failed: ${errMessage(err)}`);
+      const found = await this.findOwnThreadByTicket(ticket);
+      if (found) {
+        this.attachFrontDesk(slug, found);
+        await this.store.saveAgent(slug);
+        return;
+      }
+      const status = httpStatus(err);
+      if (status !== null && status >= 400 && status < 500) {
+        fd.spawnTicket = null;
+        fd.spawnTicketAt = null;
+        this.roles.dropTicket(ticket);
+        await this.store.saveAgent(slug);
+        await this.store.patch(slug, entry.id, { delivery: "failed" });
+        await this.append(slug, {
+          kind: "notice",
+          level: "error",
+          text: `The agent could not start: ${scrub(errMessage(err))}`,
+        });
+      } else {
+        await this.store.patch(slug, entry.id, { delivery: "uncertain" });
+      }
+    }
+  }
+
+  private attachFrontDesk(slug: string, threadId: string): void {
+    const fd = this.store.require(slug).agent.frontDesk;
+    if (fd.spawnTicket) this.roles.dropTicket(fd.spawnTicket);
+    fd.threadId = threadId;
+    fd.spawnTicket = null;
+    fd.spawnTicketAt = null;
+    fd.eventCursor = 0;
+    this.roles.set(threadId, { slug, role: "front-desk", ref: null });
+  }
+
+  async findOwnThreadByTicket(ticket: string): Promise<string | null> {
+    try {
+      const own = await this.sdk.threads.list({
+        originPluginId: this.bb.pluginId,
+        includeHidden: true,
+        limit: 200,
+      });
+      const ids = own.map((t) => t.id);
+      for (let i = 0; i < ids.length; i += 200) {
+        const meta = await this.sdk.threads.experimental_listPluginMetadata({
+          threadIds: ids.slice(i, i + 200),
+        });
+        const hit = meta.threads.find((m) => m.metadata.ticket === ticket);
+        if (hit) return hit.threadId;
+      }
+    } catch (err) {
+      this.bb.log.warn(`ticket search failed: ${errMessage(err)}`);
+    }
+    return null;
+  }
+
+  // ----- wake (spec 7.5) ---------------------------------------------------
+
+  async sendWake(slug: string, task: Task): Promise<void> {
+    const fd = this.store.require(slug).agent.frontDesk;
+    if (!fd.threadId) return;
+    const key = `wake:${task.ref}:${task.revision}`;
+    const built = this.buildInput(slug, {
+      sender: { kind: "user" },
+      replyToRef: null,
+      attachments: [],
+      key,
+      wakeRef: task.ref,
+      text: null,
+    });
+    const wd: WakeDelivery = {
+      key,
+      delivery: "pending",
+      queuedMessageId: null,
+      stateRange: built.stateRange,
+      historyFor: built.historyFor,
+      tasksHash: built.tasksHash,
+      intentSeq: await this.newestSeq(fd.threadId),
+    };
+    task.wakeDelivery = wd;
+    await this.store.saveTasks(slug);
+    try {
+      const result = await this.sdk.threads.send({
+        threadId: fd.threadId,
+        mode: "queue-if-active",
+        input: built.items,
+      });
+      if (result.delivery === "sent") {
+        wd.delivery = "sent";
+        await this.applyDelivery(slug, wd);
+      } else {
+        wd.delivery = "queued";
+        wd.queuedMessageId = result.queuedMessage.id;
+      }
+    } catch (err) {
+      const status = httpStatus(err);
+      wd.delivery = status !== null && status >= 400 && status < 500 ? "failed" : "uncertain";
+      this.bb.log.warn(`wake failed: ${errMessage(err)}`);
+    }
+    await this.store.saveTasks(slug);
+  }
+
+  // ----- reading turns (spec 7.4) -------------------------------------------
+
+  private async readRows(threadId: string, afterSeq: number): Promise<EventRowLike[]> {
+    const rows: EventRowLike[] = [];
+    let cursor = afterSeq;
+    for (let page = 0; page < 50; page++) {
+      const batch = (await this.sdk.threads.events.list({
+        threadId,
+        afterSeq: String(cursor),
+        types: [...TURN_EVENT_TYPES],
+        order: "asc",
+        limit: "500",
+      })) as unknown as EventRowLike[];
+      if (batch.length === 0) break;
+      rows.push(...batch);
+      cursor = batch[batch.length - 1]?.seq ?? cursor;
+      if (batch.length < 500) break;
+    }
+    return rows;
+  }
+
+  /** Processes finished turns of a thread of this plugin. Call inside the queue. */
+  async processThread(
+    slug: string,
+    threadId: string,
+    failure?: { error: string | null },
+  ): Promise<void> {
+    const info = this.roles.get(threadId);
+    if (!info || info.slug !== slug) return;
+    const record = this.store.require(slug);
+    const task = info.ref ? record.tasks.tasks.find((t) => t.ref === info.ref) : undefined;
+    const cursor =
+      info.role === "front-desk" ? record.agent.frontDesk.eventCursor : (task?.eventCursor ?? 0);
+    let rows: EventRowLike[];
+    try {
+      rows = await this.readRows(threadId, cursor);
+    } catch (err) {
+      this.bb.log.warn(`events.list failed for ${threadId}: ${errMessage(err)}`);
+      return;
+    }
+    const outcomes = reduceTurns(rows);
+    if (outcomes.length === 0 && failure && !rows.some((r) => r.type === "turn/started")) {
+      const at = rows[rows.length - 1]?.seq ?? cursor;
+      outcomes.push({ turnId: "start", status: "failed", text: "", error: failure.error, seq: at });
+    }
+    if (failure) {
+      const last = outcomes[outcomes.length - 1];
+      if (last && last.status === "failed" && !last.error) last.error = failure.error;
+    }
+    for (const outcome of outcomes) {
+      if (info.role === "front-desk") await this.onFrontDeskOutcome(slug, threadId, outcome);
+      else if (task) await this.onWorkerOutcome(slug, task, outcome);
+    }
+    if (info.role === "front-desk" && outcomes.length > 0) {
+      const anyStarted = rows.some((r) => r.type === "turn/started");
+      if (anyStarted) await this.markFirstSendSent(slug);
+      this.working.delete(slug);
+      this.signal(slug, "front-desk-idle");
+      const last = outcomes[outcomes.length - 1];
+      if (last?.status === "completed") await this.resetCheck(slug, false);
+    }
+  }
+
+  /** The message that spawned the front desk becomes sent on its first turn. */
+  private async markFirstSendSent(slug: string): Promise<void> {
+    for (const e of this.store.view(slug)) {
+      if (e.kind === "user" && e.delivery === "pending" && e.intentSeq === null) {
+        await this.store.patch(slug, e.id, { delivery: "sent" });
+        await this.applyDelivery(slug, e);
+      }
+    }
+  }
+
+  private async onFrontDeskOutcome(slug: string, threadId: string, o: TurnOutcome): Promise<void> {
+    const fd = this.store.require(slug).agent.frontDesk;
+    if (o.status === "completed") {
+      const text = scrub(o.text, this.titleOf(slug));
+      if (text !== "[[silent]]" && text !== "") {
+        await this.append(slug, { kind: "agent", text, eventKey: `${threadId}:${o.turnId}:agent` });
+      }
+      if (!fd.countedTurns.includes(o.turnId)) {
+        fd.countedTurns.push(o.turnId);
+        if (fd.countedTurns.length > 50) fd.countedTurns.splice(0, fd.countedTurns.length - 50);
+        fd.turnsSinceReset += 1;
+      }
+    } else if (o.status === "failed") {
+      await this.append(slug, {
+        kind: "notice",
+        level: "error",
+        text: `The agent's turn failed${o.error ? `: ${scrub(o.error).slice(0, 300)}` : "."}`,
+        action: "retry-front-desk",
+        eventKey: `${threadId}:${o.turnId}:failed`,
+      });
+    } else if (o.status === "interrupted") {
+      await this.append(slug, {
+        kind: "notice",
+        level: "info",
+        text: "The agent was stopped.",
+        eventKey: `${threadId}:${o.turnId}:interrupted`,
+      });
+    }
+    fd.eventCursor = Math.max(fd.eventCursor, o.seq);
+    await this.store.saveAgent(slug);
+  }
+
+  private async taskEntry(
+    slug: string,
+    task: Task,
+    event: TaskEvent,
+    key: string,
+    extra: {
+      text?: string;
+      needsType?: NeedsYou["type"];
+      files?: ReturnType<typeof fileLinks>;
+    } = {},
+  ): Promise<void> {
+    await this.append(slug, {
+      kind: "task",
+      task: task.ref,
+      thread: task.threadId,
+      event,
+      title: scrub(task.title, this.titleOf(slug)),
+      model: task.modelLabel,
+      ...(extra.text !== undefined ? { text: scrub(extra.text, this.titleOf(slug)) } : {}),
+      ...(extra.needsType ? { needsType: extra.needsType } : {}),
+      ...(extra.files ? { files: extra.files } : {}),
+      eventKey: key,
+    });
+  }
+
+  private async fileContext(task: Task): Promise<FileContext> {
+    const threadId = task.threadId as string;
+    if (!this.storageRoots.has(threadId)) {
+      try {
+        const loc = await this.sdk.threads.storageLocation({ threadId });
+        this.storageRoots.set(threadId, loc.storageRootPath);
+      } catch {
+        this.storageRoots.set(threadId, null);
+      }
+    }
+    return {
+      threadId,
+      hostId: task.hostId,
+      environmentId: task.environmentId,
+      storageRoot: this.storageRoots.get(threadId) ?? null,
+    };
+  }
+
+  private async onWorkerOutcome(slug: string, task: Task, o: TurnOutcome): Promise<void> {
+    const threadId = task.threadId as string;
+    const key = (what: string) => `${threadId}:${o.turnId}:${what}`;
+    let terminal = true;
+    if (o.status === "completed") {
+      const env = parseEnvelope(o.text);
+      if (env.status === "done") {
+        const files = fileLinks(env.files, await this.fileContext(task));
+        task.state = "done";
+        task.result = { status: "done", text: env.text, turnId: o.turnId };
+        task.needsYou = null;
+        await this.taskEntry(slug, task, "result", key("result"), { text: env.text, files });
+        await this.notify(slug, task, env.text, "result");
+      } else if (env.status === "question") {
+        task.state = "needs_you";
+        task.result = { status: "question", text: env.text, turnId: o.turnId };
+        task.needsYou = { type: "question", text: env.text, interactionId: null };
+        await this.taskEntry(slug, task, "needs_you", key("needs_you"), {
+          text: env.text,
+          needsType: "question",
+        });
+        await this.notify(slug, task, env.text, "needs_you");
+      } else if (env.status === "failed") {
+        task.state = "failed";
+        task.result = { status: "failed", text: env.text, turnId: o.turnId };
+        task.needsYou = null;
+        await this.taskEntry(slug, task, "failed", key("failed"), { text: env.text });
+      } else {
+        task.state = "review";
+        task.result = { status: "unclassified", text: env.text, turnId: o.turnId };
+        task.needsYou = null;
+        await this.taskEntry(slug, task, "review", key("review"), { text: env.text });
+        await this.notify(slug, task, env.text, "review");
+      }
+    } else if (o.status === "empty") {
+      terminal = false;
+    } else if (o.status === "failed") {
+      task.state = "failed";
+      task.needsYou = null;
+      const text = o.error ? scrub(o.error).slice(0, 500) : "The work failed.";
+      task.result = { status: "failed", text, turnId: o.turnId };
+      await this.taskEntry(slug, task, "failed", key("failed"), { text });
+    } else {
+      task.needsYou = null;
+      if (task.stoppedByPlugin) {
+        task.state = "stopped";
+        await this.taskEntry(slug, task, "stopped", key("stopped"));
+      } else {
+        task.state = "failed";
+        task.result = { status: "failed", text: "interrupted", turnId: o.turnId };
+        await this.taskEntry(slug, task, "failed", key("failed"), { text: "interrupted" });
+      }
+    }
+    task.eventCursor = Math.max(task.eventCursor, o.seq);
+    if (terminal) {
+      task.finishedAt = nowIso();
+      task.stoppedByPlugin = false;
+    }
+    await this.store.saveTasks(slug);
+    if (terminal) {
+      await this.drain(slug);
+      if (
+        task.wake &&
+        (task.state === "done" || task.state === "failed" || task.state === "review")
+      ) {
+        await this.sendWake(slug, task);
+      }
+    }
+  }
+
+  // ----- notifications (spec 7.12) ------------------------------------------
+
+  private async notify(
+    slug: string,
+    task: Task,
+    text: string,
+    kind: "result" | "review" | "needs_you",
+  ) {
+    if (kind === "needs_you" ? !this.settings.notifyNeedsYou : !this.settings.notifyResults) return;
+    const record = this.store.require(slug);
+    const firstLine =
+      scrub(text, this.titleOf(slug))
+        .split("\n")
+        .find((l) => l.trim()) ?? "";
+    const title = scrub(record.agent.name).slice(0, 80);
+    const prefix =
+      kind === "needs_you" ? "Needs you · " : kind === "review" ? "Reply to check · " : "";
+    const body = `${prefix}${scrub(task.title)} — ${firstLine}`.slice(0, 180);
+    try {
+      await this.sdk.plugins.callRpc({
+        pluginId: "push-notifications",
+        method: "notifications.send",
+        input: { title, body },
+        outputSchema: z.object({ ok: z.literal(true) }).passthrough(),
+      });
+    } catch (err) {
+      this.bb.log.info(`push skipped: ${errMessage(err)}`);
+    }
+  }
+
+  // ----- worker spawn and cap (spec 7.9) -------------------------------------
+
+  liveCount(slug: string): number {
+    return this.store.require(slug).tasks.tasks.filter(isLive).length;
+  }
+
+  /** Starts queued tasks while slots are free. Inside the queue. */
+  async drain(slug: string): Promise<void> {
+    const record = this.store.require(slug);
+    for (;;) {
+      if (this.liveCount(slug) >= this.settings.maxWorkers) return;
+      const next = record.tasks.tasks
+        .filter((t) => t.state === "queued")
+        .sort((a, b) => a.createdAt.localeCompare(b.createdAt))[0];
+      if (!next) return;
+      const err = await this.spawnWorker(slug, next);
+      if (err) this.bb.log.warn(`queued task failed to start: ${err}`);
+    }
+  }
+
+  /** Spawns the worker of a task; returns an error sentence or null. Inside the queue. */
+  async spawnWorker(slug: string, task: Task): Promise<string | null> {
+    await this.ensureContext();
+    const record = this.store.require(slug);
+    const fd = record.agent.frontDesk;
+    const ticket = newTicket();
+    const wasQueued = task.state === "queued";
+    task.state = "starting";
+    task.spawnTicket = ticket;
+    task.spawnTicketAt = nowIso();
+    task.startedAt = nowIso();
+    await this.store.saveTasks(slug);
+    this.roles.addTicket(ticket, { slug, role: "worker", ref: task.ref });
+    if (wasQueued)
+      await this.taskEntry(slug, task, "started", `${task.ref}:${task.revision}:started`);
+    const plan = await this.planWorker(slug, task);
+    if (typeof plan === "string") {
+      this.roles.dropTicket(ticket);
+      task.spawnTicket = null;
+      task.state = "failed";
+      task.result = { status: "failed", text: plan, turnId: null };
+      task.finishedAt = nowIso();
+      await this.store.saveTasks(slug);
+      await this.taskEntry(slug, task, "failed", `${task.ref}:${task.revision}:plan-failed`, {
+        text: plan,
+      });
+      return plan;
+    }
+    const resolved = plan;
+    try {
+      const thread = await this.sdk.threads.spawn({
+        projectId: resolved.projectId,
+        environment: resolved.environment,
+        providerId: task.provider,
+        model: task.model,
+        ...(task.reasoning ? { reasoningLevel: task.reasoning } : {}),
+        permissionMode: this.settings.workerPermissionMode,
+        visibility: "hidden",
+        ...(fd.threadId
+          ? { parentThreadId: fd.threadId, parentNotifications: "off" as const }
+          : {}),
+        title: task.title,
+        pluginMetadata: { ticket, role: "worker", agent: slug, task: task.ref },
+        input: resolved.input,
+      });
+      await this.attachWorker(slug, task, thread.id);
+      return null;
+    } catch (err) {
+      this.bb.log.warn(`worker spawn failed: ${errMessage(err)}`);
+      const found = await this.findOwnThreadByTicket(ticket);
+      if (found) {
+        await this.attachWorker(slug, task, found);
+        return null;
+      }
+      const status = httpStatus(err);
+      if (status === null) {
+        // Outcome unknown: stays starting; reconciliation settles it (7.8 step 4).
+        return null;
+      }
+      this.roles.dropTicket(ticket);
+      task.spawnTicket = null;
+      task.state = "failed";
+      task.result = {
+        status: "failed",
+        text: `could not start: ${scrub(errMessage(err))}`,
+        turnId: null,
+      };
+      task.finishedAt = nowIso();
+      await this.store.saveTasks(slug);
+      await this.taskEntry(slug, task, "failed", `${task.ref}:${task.revision}:spawn-failed`, {
+        text: "could not start",
+      });
+      return `could not start: ${errMessage(err)}`;
+    }
+  }
+
+  /** Environment and input for a task's worker, from its saved fields (7.9). */
+  async planWorker(slug: string, task: Task): Promise<WorkerPlan | string> {
+    await this.ensureContext();
+    const where = await this.planWhere(task.where, task.kind);
+    if (typeof where === "string") return where;
+    const input: WorkerPlan["input"] = [{ type: "text", text: task.brief, mentions: [] }];
+    const records = this.attachmentRecords(slug);
+    for (const handle of task.attachments) {
+      const rec = records.get(handle);
+      if (!rec) continue;
+      input.push({ type: rec.type, path: rec.path, sourceProjectId: rec.sourceProjectId });
+    }
+    return { ...where, input };
+  }
+
+  attachmentRecords(slug: string): Map<string, AttachmentRecord> {
+    const map = new Map<string, AttachmentRecord>();
+    for (const e of this.store.view(slug)) {
+      if (e.kind === "user") for (const a of e.attachments) map.set(a.handle, a);
+    }
+    return map;
+  }
+
+  /** Resolves where a worker runs; a string is a refusal for the front desk. */
+  async planWhere(
+    where: Task["where"],
+    kind: Task["kind"],
+  ): Promise<Omit<WorkerPlan, "input"> | string> {
+    void kind;
+    const personal = this.personalProjectId as string;
+    const host = this.primaryHostId as string;
+    switch (where.mode) {
+      case "scratch":
+        return {
+          projectId: personal,
+          environment: { type: "host", hostId: host, workspace: { type: "personal" } },
+        };
+      case "read": {
+        const path = expandPath(where.path);
+        if (!path.startsWith("/")) return "The folder must be an absolute path.";
+        for (const deny of AGENTS_ROOT_DENY(this.store.root)) {
+          if (path === deny || path.startsWith(`${deny}/`))
+            return "That folder is not allowed for a task.";
+        }
+        try {
+          const exists = await this.sdk.hosts.pathsExist({ hostId: host, paths: [path] });
+          if (!exists.existence[path]) return `The folder ${path} does not exist.`;
+        } catch (err) {
+          return `Could not check the folder: ${errMessage(err)}`;
+        }
+        if (await this.pathBusy(host, path))
+          return "Another thread is working in that folder right now; one writer per workspace.";
+        return {
+          projectId: personal,
+          environment: { type: "host", hostId: host, workspace: { type: "unmanaged", path } },
+        };
+      }
+      case "edit": {
+        let project: Awaited<ReturnType<Sdk["projects"]["get"]>>;
+        try {
+          project = await this.sdk.projects.get({ projectId: where.projectId });
+        } catch {
+          return "That project does not exist. Use agents_find to list projects.";
+        }
+        const hosts = [...new Set(project.sources.map((s) => s.hostId))];
+        if (hosts.length === 0) return "That project has no source folder on any machine.";
+        let hostId: string | undefined = hosts.includes(host)
+          ? host
+          : hosts.length === 1
+            ? hosts[0]
+            : undefined;
+        if (!hostId) {
+          const all = await this.sdk.hosts.list().catch(() => []);
+          const names = hosts.map((h) => all.find((x) => x.id === h)?.name ?? "a machine");
+          return `The project is on several machines (${names.join(", ")}); ask the user which one.`;
+        }
+        const hostInfo = await this.sdk.hosts.get({ hostId }).catch(() => null);
+        if (hostInfo && hostInfo.status !== "connected")
+          return "The machine with that project is not connected.";
+        hostId = hostId as string;
+        return {
+          projectId: project.id,
+          environment: {
+            type: "host",
+            hostId,
+            workspace: {
+              type: "managed-worktree",
+              baseBranch: where.branch
+                ? { kind: "named", name: where.branch }
+                : { kind: "default" },
+            },
+          },
+        };
+      }
+      case "reuse": {
+        const m = /^src:thread:(.+)$/.exec(where.source);
+        if (!m?.[1])
+          return "To continue in a thread's workspace, pass a src:thread handle from agents_find.";
+        let thread: ThreadDto;
+        try {
+          thread = await this.sdk.threads.get({ threadId: m[1] });
+        } catch {
+          return "That thread does not exist.";
+        }
+        const env = "environment" in thread ? thread.environment : null;
+        if (!thread.environmentId || !env) return "That thread has no workspace.";
+        if (env.status !== "ready" || env.lifecycle.phase !== "active")
+          return "That thread's workspace is not active.";
+        const running = await this.sdk.threads
+          .list({ environmentId: thread.environmentId, includeHidden: true, limit: 100 })
+          .catch(() => []);
+        if (running.some((t) => t.status === "active"))
+          return "Another thread is working in that workspace right now; one writer per workspace.";
+        return {
+          projectId: thread.projectId,
+          environment: { type: "reuse", environmentId: thread.environmentId },
+        };
+      }
+    }
+  }
+
+  private async pathBusy(hostId: string, path: string): Promise<boolean> {
+    try {
+      const envs = await this.sdk.environments.list({ hostId, path });
+      for (const env of envs) {
+        const threads = await this.sdk.threads.list({
+          environmentId: env.id,
+          includeHidden: true,
+          limit: 100,
+        });
+        if (threads.some((t) => t.status === "active")) return true;
+      }
+    } catch {
+      return false;
+    }
+    return false;
+  }
+
+  async attachWorker(slug: string, task: Task, threadId: string): Promise<void> {
+    if (task.spawnTicket) this.roles.dropTicket(task.spawnTicket);
+    task.threadId = threadId;
+    task.spawnTicket = null;
+    task.spawnTicketAt = null;
+    this.roles.set(threadId, { slug, role: "worker", ref: task.ref });
+    try {
+      const thread = await this.sdk.threads.get({ threadId });
+      task.environmentId = thread.environmentId;
+      task.projectId = thread.projectId;
+      const env = "environment" in thread ? thread.environment : null;
+      task.hostId = env?.hostId ?? this.primaryHostId;
+      if (thread.status === "active" && task.state === "starting") task.state = "running";
+    } catch (err) {
+      this.bb.log.warn(`threads.get after spawn failed: ${errMessage(err)}`);
+    }
+    await this.store.saveTasks(slug);
+    // The card for a task that started directly was written by the start tool.
+    this.signal(slug, "task");
+  }
+
+  // ----- lifecycle events ----------------------------------------------------
+
+  onThreadActive(thread: ThreadDto): void {
+    const info = this.roles.get(thread.id);
+    if (!info) return;
+    void this.store.run(info.slug, async () => {
+      if (info.role === "front-desk") {
+        this.working.add(info.slug);
+        this.signal(info.slug, "front-desk-active");
+        return;
+      }
+      const task = this.store.task(info.slug, info.ref ?? "");
+      if (!task) return;
+      if (task.state === "starting") {
+        task.state = "running";
+      } else if (
+        task.state === "done" ||
+        task.state === "review" ||
+        task.state === "failed" ||
+        task.state === "stopped" ||
+        (task.state === "needs_you" && task.needsYou?.type === "question")
+      ) {
+        task.state = "running";
+        task.needsYou = null;
+        task.revision += 1;
+        task.startedAt = nowIso();
+        task.finishedAt = null;
+        await this.taskEntry(info.slug, task, "started", `${task.ref}:${task.revision}:started`);
+      } else {
+        return;
+      }
+      await this.store.saveTasks(info.slug);
+      this.signal(info.slug, "task");
+    });
+  }
+
+  onThreadSettled(thread: ThreadDto, failure?: { error: string | null }): void {
+    const info = this.roles.get(thread.id);
+    if (!info) return;
+    void this.store.run(info.slug, () => this.processThread(info.slug, thread.id, failure));
+  }
+
+  onThreadGone(thread: ThreadDto): void {
+    const info = this.roles.get(thread.id);
+    if (!info) return;
+    void this.store.run(info.slug, async () => {
+      if (info.role === "front-desk") {
+        const fd = this.store.require(info.slug).agent.frontDesk;
+        if (fd.threadId !== thread.id) return;
+        this.dropFrontDesk(info.slug);
+        await this.store.saveAgent(info.slug);
+        this.signal(info.slug, "front-desk-gone");
+        return;
+      }
+      const task = this.store.task(info.slug, info.ref ?? "");
+      if (!task || task.state === "closed") return;
+      task.state = "closed";
+      task.closedAt = nowIso();
+      task.needsYou = null;
+      await this.store.appendLog(info.slug, `closed «${task.title}» (thread gone)`);
+      await this.store.saveTasks(info.slug);
+      await this.taskEntry(info.slug, task, "closed", `${task.ref}:${task.revision}:closed`);
+      await this.drain(info.slug);
+    });
+  }
+
+  onInteractionPending(thread: ThreadDto, interaction: Interaction): void {
+    const info = this.roles.get(thread.id);
+    if (!info) return;
+    void this.store.run(info.slug, async () => {
+      if (interaction.status !== "pending") return;
+      if (info.role === "front-desk") {
+        await this.append(info.slug, {
+          kind: "notice",
+          level: "info",
+          text: "The agent is waiting for your approval.",
+          action: "open-front-desk-interaction",
+          eventKey: `${interaction.id}:needs_you`,
+        });
+        return;
+      }
+      const task = this.store.task(info.slug, info.ref ?? "");
+      if (!task || task.state === "closed") return;
+      const kind = interaction.payload.kind;
+      const type: NeedsYou["type"] = kind === "approval" ? "approval" : "native-question";
+      const text = describeInteraction(interaction);
+      task.state = "needs_you";
+      task.needsYou = { type, text, interactionId: interaction.id };
+      await this.store.saveTasks(info.slug);
+      await this.taskEntry(info.slug, task, "needs_you", `${interaction.id}:needs_you`, {
+        text,
+        needsType: type,
+      });
+      await this.notify(info.slug, task, text, "needs_you");
+    });
+  }
+
+  /** Resolution check for tasks waiting on a native interaction (7.4). */
+  async checkInteractions(slug: string): Promise<void> {
+    const record = this.store.require(slug);
+    let changed = false;
+    for (const task of record.tasks.tasks) {
+      if (task.state !== "needs_you" || !task.needsYou?.interactionId || !task.threadId) continue;
+      try {
+        const pending = await this.sdk.threads.interactions.list({ threadId: task.threadId });
+        const still = pending.some(
+          (i) => i.id === task.needsYou?.interactionId && i.status === "pending",
+        );
+        if (!still) {
+          task.state = "running";
+          task.needsYou = null;
+          changed = true;
+          await this.taskEntry(
+            slug,
+            task,
+            "started",
+            `${task.ref}:${task.revision}:resumed:${Date.now()}`,
+          );
+        }
+      } catch (err) {
+        this.bb.log.warn(`interactions.list failed: ${errMessage(err)}`);
+      }
+    }
+    if (changed) {
+      await this.store.saveTasks(slug);
+      this.signal(slug, "task");
+    }
+  }
+
+  onThreadEvents(thread: ThreadDto): void {
+    const info = this.roles.get(thread.id);
+    if (info?.role !== "worker") return;
+    const task = this.store.task(info.slug, info.ref ?? "");
+    if (task?.state !== "needs_you" || !task.needsYou?.interactionId) return;
+    const last = this.lastInteractionCheck.get(thread.id) ?? 0;
+    if (Date.now() - last < 1500) return;
+    this.lastInteractionCheck.set(thread.id, Date.now());
+    void this.store.run(info.slug, () => this.checkInteractions(info.slug));
+  }
+
+  // ----- queue events (front desk) ------------------------------------------
+
+  private findByQueued(slug: string, row: QueuedRow): { user?: UserEntry; wake?: Task } {
+    const key = correlationKeyOf(row.content);
+    const user = this.store
+      .view(slug)
+      .find(
+        (e): e is UserEntry =>
+          e.kind === "user" &&
+          (e.queuedMessageId === row.id || (key !== null && e.clientKey === key)),
+      );
+    if (user) return { user };
+    const wake = this.store
+      .require(slug)
+      .tasks.tasks.find(
+        (t) =>
+          t.wakeDelivery &&
+          (t.wakeDelivery.queuedMessageId === row.id || t.wakeDelivery.key === key),
+      );
+    return wake ? { wake } : {};
+  }
+
+  onQueueEvent(kind: "queued" | "dispatched" | "cancelled", row: QueuedRow): void {
+    const info = this.roles.get(row.threadId);
+    if (info?.role !== "front-desk") return;
+    void this.store.run(info.slug, async () => {
+      const slug = info.slug;
+      const { user, wake } = this.findByQueued(slug, row);
+      if (user) {
+        if (kind === "queued" && user.delivery !== "sent") {
+          await this.store.patch(
+            slug,
+            user.id,
+            { delivery: "queued", queuedMessageId: row.id },
+            `${row.id}:queued:${row.updatedAt}`,
+          );
+        } else if (kind === "dispatched" && user.delivery !== "sent") {
+          await this.store.patch(slug, user.id, { delivery: "sent" }, `${row.id}:dispatched`);
+          await this.applyDelivery(slug, user);
+        } else if (kind === "cancelled" && user.delivery !== "sent") {
+          await this.store.patch(slug, user.id, { delivery: "failed" }, `${row.id}:cancelled`);
+        }
+        this.signal(slug, "delivery");
+      } else if (wake?.wakeDelivery) {
+        const wd = wake.wakeDelivery;
+        if (kind === "queued") {
+          wd.delivery = "queued";
+          wd.queuedMessageId = row.id;
+        } else if (kind === "dispatched") {
+          wd.delivery = "sent";
+          await this.applyDelivery(slug, wd);
+        } else {
+          wd.delivery = "failed";
+        }
+        await this.store.saveTasks(slug);
+      }
+    });
+  }
+
+  // ----- context reset (spec 7.7) -------------------------------------------
+
+  /** Inside the queue. Returns whether the context was cleared. */
+  async resetCheck(slug: string, manual: boolean): Promise<{ cleared: boolean; reason?: string }> {
+    const record = this.store.require(slug);
+    const fd = record.agent.frontDesk;
+    const threadId = fd.threadId;
+    if (!threadId) return { cleared: false, reason: "no front desk yet" };
+    let thread: ThreadDto;
+    try {
+      thread = await this.sdk.threads.get({ threadId });
+    } catch (err) {
+      return { cleared: false, reason: `thread unavailable: ${errMessage(err)}` };
+    }
+    if (thread.status !== "idle") return { cleared: false, reason: "the agent is busy" };
+    let usage: { usedTokens: number; modelContextWindow: number } | null = null;
+    try {
+      const ctx = await this.sdk.threads.context({ threadId });
+      usage = ctx.usage
+        ? { usedTokens: ctx.usage.usedTokens, modelContextWindow: ctx.usage.modelContextWindow }
+        : null;
+    } catch {
+      usage = null;
+    }
+    if (!usage && !manual) return { cleared: false, reason: "usage unknown" };
+    const decision = resetDecision({
+      usage,
+      baselineTokens: fd.baselineTokens,
+      turnsSinceReset: fd.turnsSinceReset,
+      resetGrowthTokens: this.settings.resetGrowthTokens,
+      manual,
+    });
+    if (decision.action === "set-baseline") {
+      fd.baselineTokens = decision.baselineTokens;
+      await this.store.saveAgent(slug);
+      return { cleared: false, reason: "baseline recorded" };
+    }
+    if (decision.action === "none") return { cleared: false, reason: decision.reason };
+    const queued = await this.sdk.threads.queuedMessages.list({ threadId }).catch(() => []);
+    if (queued.length > 0) return { cleared: false, reason: "messages are queued" };
+    const pending = await this.sdk.threads.interactions.list({ threadId }).catch(() => []);
+    if (pending.some((i) => i.status === "pending"))
+      return { cleared: false, reason: "an interaction is pending" };
+    await this.rebuildSeed(slug);
+    fd.pendingReset = {
+      generation: fd.generation,
+      preClearSeq: (await this.newestSeq(threadId)) ?? 0,
+    };
+    await this.store.saveAgent(slug);
+    try {
+      await this.sdk.threads.clearContext({ threadId });
+    } catch (err) {
+      fd.pendingReset = null;
+      await this.store.saveAgent(slug);
+      return {
+        cleared: false,
+        reason: httpStatus(err) === 409 ? "the agent became busy" : errMessage(err),
+      };
+    }
+    await this.completeReset(slug, decision.reason);
+    return { cleared: true };
+  }
+
+  private async completeReset(slug: string, reason: string): Promise<void> {
+    const fd = this.store.require(slug).agent.frontDesk;
+    fd.generation += 1;
+    fd.baselineTokens = null;
+    fd.turnsSinceReset = 0;
+    fd.countedTurns = [];
+    fd.lastOpenTasksHash = null;
+    fd.pendingReset = null;
+    await this.store.saveAgent(slug);
+    await this.store.appendLog(slug, `context reset to generation ${fd.generation} (${reason})`);
+  }
+
+  // ----- reconcile (spec 7.8) -------------------------------------------------
+
+  async reconcile(slug: string, full: boolean): Promise<string[]> {
+    const notes: string[] = [];
+    const record = this.store.require(slug);
+    const fd = record.agent.frontDesk;
+    if (full) {
+      // 1. Front desk.
+      if (fd.threadId) {
+        try {
+          const t = await this.sdk.threads.get({ threadId: fd.threadId });
+          if (t.archivedAt !== null || t.deletedAt !== null) {
+            notes.push(
+              "front desk was archived or deleted; a new one starts with the next message",
+            );
+            this.dropFrontDesk(slug);
+          }
+        } catch (err) {
+          if (httpStatus(err) === 404) {
+            notes.push("front desk is missing; a new one starts with the next message");
+            this.dropFrontDesk(slug);
+          }
+        }
+      } else if (fd.spawnTicket) {
+        const found = await this.findOwnThreadByTicket(fd.spawnTicket);
+        if (found) {
+          this.attachFrontDesk(slug, found);
+          notes.push("attached the front desk found by its ticket");
+        } else if (Date.now() - Date.parse(fd.spawnTicketAt ?? nowIso()) > 120_000) {
+          this.roles.dropTicket(fd.spawnTicket);
+          fd.spawnTicket = null;
+          fd.spawnTicketAt = null;
+        }
+      }
+      await this.store.saveAgent(slug);
+      // 6. Pending reset.
+      if (fd.pendingReset && fd.threadId) {
+        const happened = await this.clearHappened(fd.threadId, fd.pendingReset.preClearSeq);
+        if (happened) {
+          await this.completeReset(slug, "recovered");
+          notes.push("recovered a context reset");
+        } else {
+          fd.pendingReset = null;
+          await this.store.saveAgent(slug);
+        }
+      }
+      // 4. Tasks starting without a thread.
+      for (const task of record.tasks.tasks) {
+        if (task.state !== "starting" || task.threadId || !task.spawnTicket) continue;
+        const found = await this.findOwnThreadByTicket(task.spawnTicket);
+        if (found) {
+          await this.attachWorker(slug, task, found);
+          notes.push(`attached «${task.title}» by its ticket`);
+        } else if (Date.now() - Date.parse(task.spawnTicketAt ?? nowIso()) > 120_000) {
+          this.roles.dropTicket(task.spawnTicket);
+          task.spawnTicket = null;
+          task.state = "failed";
+          task.result = { status: "failed", text: "could not start", turnId: null };
+          await this.store.saveTasks(slug);
+          await this.taskEntry(slug, task, "failed", `${task.ref}:${task.revision}:not-started`, {
+            text: "could not start",
+          });
+          notes.push(`«${task.title}» could not start`);
+        }
+      }
+    }
+    // 3. Tasks with a thread: run the tracker; check interactions.
+    if (fd.threadId) await this.processThread(slug, fd.threadId);
+    for (const task of record.tasks.tasks) {
+      if (!task.threadId || task.state === "closed") continue;
+      await this.processThread(slug, task.threadId);
+    }
+    await this.checkInteractions(slug);
+    // 5. Unconfirmed sends.
+    notes.push(...(await this.reconcileSends(slug)));
+    // 8. Start queued tasks.
+    await this.drain(slug);
+    if (full) notes.push(...(await this.strayThreads(slug)));
+    this.signal(slug, "reconcile");
+    return notes;
+  }
+
+  private async clearHappened(threadId: string, afterSeq: number): Promise<boolean> {
+    try {
+      const rows = (await this.sdk.threads.events.list({
+        threadId,
+        afterSeq: String(afterSeq),
+        order: "asc",
+        limit: "500",
+      })) as unknown as EventRowLike[];
+      return rows.some((r) => {
+        const d = (r.data ?? {}) as Record<string, unknown>;
+        return (
+          r.type === "system/operation" &&
+          d.operation === "context_clear" &&
+          d.status === "completed"
+        );
+      });
+    } catch {
+      return false;
+    }
+  }
+
+  private async reconcileSends(slug: string): Promise<string[]> {
+    const notes: string[] = [];
+    const fd = this.store.require(slug).agent.frontDesk;
+    const threadId = fd.threadId;
+    const waiting = this.store
+      .view(slug)
+      .filter(
+        (e): e is UserEntry =>
+          e.kind === "user" &&
+          (e.delivery === "pending" || e.delivery === "queued" || e.delivery === "uncertain"),
+      );
+    if (!threadId || waiting.length === 0) return notes;
+    const queue = await this.sdk.threads.queuedMessages
+      .list({ threadId })
+      .catch(() => [] as QueuedRow[]);
+    let thread: ThreadDto | null = null;
+    try {
+      thread = await this.sdk.threads.get({ threadId });
+    } catch {
+      thread = null;
+    }
+    for (const entry of waiting) {
+      const inQueue = queue.find(
+        (q) => correlationKeyOf(q.content) === entry.clientKey || q.id === entry.queuedMessageId,
+      );
+      if (inQueue) {
+        if (entry.delivery !== "queued" || entry.queuedMessageId !== inQueue.id)
+          await this.store.patch(slug, entry.id, {
+            delivery: "queued",
+            queuedMessageId: inQueue.id,
+          });
+        continue;
+      }
+      const seq = await this.findDispatched(threadId, entry.clientKey, entry.intentSeq ?? 0);
+      if (seq !== null) {
+        await this.store.patch(slug, entry.id, { delivery: "sent", messageSequence: seq });
+        await this.applyDelivery(slug, entry);
+        notes.push("a message was confirmed as delivered");
+        continue;
+      }
+      if (thread && thread.status === "idle" && queue.length === 0) {
+        await this.store.patch(slug, entry.id, { delivery: "failed" });
+        notes.push("a message was not delivered; it can be retried");
+      } else if (entry.delivery !== "uncertain") {
+        await this.store.patch(slug, entry.id, { delivery: "uncertain" });
+      }
+    }
+    return notes;
+  }
+
+  /** Searches dispatched input (client/turn/requested, gate G 8) for a key. */
+  private async findDispatched(
+    threadId: string,
+    key: string,
+    afterSeq: number,
+  ): Promise<number | null> {
+    try {
+      const rows = (await this.sdk.threads.events.list({
+        threadId,
+        afterSeq: String(Math.max(0, afterSeq)),
+        order: "asc",
+        limit: "500",
+        types: ["client/turn/requested"],
+      })) as unknown as EventRowLike[];
+      for (const r of rows) {
+        const input = ((r.data ?? {}) as { input?: unknown[] }).input ?? [];
+        if (correlationKeyOf(input) === key) return r.seq;
+      }
+    } catch (err) {
+      this.bb.log.warn(`dispatched search failed: ${errMessage(err)}`);
+    }
+    return null;
+  }
+
+  private async strayThreads(slug: string): Promise<string[]> {
+    try {
+      const own = await this.sdk.threads.list({
+        originPluginId: this.bb.pluginId,
+        includeHidden: true,
+        limit: 200,
+      });
+      if (own.length === 0) return [];
+      const meta = await this.sdk.threads.experimental_listPluginMetadata({
+        threadIds: own.map((t) => t.id).slice(0, 200),
+      });
+      const known = new Set(this.roles.threadsOf(slug));
+      const stray = meta.threads.filter(
+        (m) => m.metadata.agent === slug && m.metadata.role === "worker" && !known.has(m.threadId),
+      );
+      return stray.length
+        ? [`${stray.length} worker thread(s) of this agent are not in its task list (left alone)`]
+        : [];
+    } catch {
+      return [];
+    }
+  }
+
+  async reconcileAll(full: boolean): Promise<DoctorReport> {
+    const report: DoctorReport = { agents: [] };
+    for (const slug of this.store.slugs()) {
+      const notes = await this.store
+        .run(slug, () => this.reconcile(slug, full))
+        .catch((err) => [`reconcile failed: ${errMessage(err)}`]);
+      const fd = this.store.require(slug).agent.frontDesk;
+      if (fd.baselineTokens !== null && fd.threadId) {
+        try {
+          const ctx = await this.sdk.threads.context({ threadId: fd.threadId });
+          if (ctx.usage && fd.baselineTokens >= 0.6 * ctx.usage.modelContextWindow)
+            notes.push(
+              "the provider's starting context is above 60% of the window; only growth triggers a reset",
+            );
+        } catch {
+          // usage unknown; nothing to report
+        }
+      }
+      report.agents.push({
+        slug,
+        frontDesk: fd.threadId ? `present, generation ${fd.generation}` : "not started",
+        notes,
+      });
+    }
+    return report;
+  }
+}
+
+function describeInteraction(i: Interaction): string {
+  const p = i.payload;
+  switch (p.kind) {
+    case "approval": {
+      const s = p.subject;
+      if (s.kind === "command") return `approval: run \`${s.command.slice(0, 200)}\``;
+      if (s.kind === "file_change") return "approval: change files";
+      if (s.kind === "plan") return "approval: a plan";
+      if (s.kind === "tool_use") return `approval: use ${s.tool}`;
+      return "approval: permissions";
+    }
+    case "user_question":
+      return (
+        p.questions
+          .map((q) => q.prompt)
+          .join(" / ")
+          .slice(0, 300) || "a question"
+      );
+    default:
+      return "a question in the task";
+  }
+}
+
+export const AGENTS_ROOT_DENY = (agentsRoot: string): string[] => [
+  agentsRoot,
+  join(homedir(), ".ssh"),
+  join(homedir(), ".gnupg"),
+  join(homedir(), "Library", "Keychains"),
+];

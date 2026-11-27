@@ -1,0 +1,16 @@
+---
+name: agent-worker
+description: How to work as an agent's background worker and report the result.
+---
+
+# Working as a background worker
+
+1. The rules in your instructions apply. This skill adds how to read sources.
+2. *A BB thread:* `bb thread log <id> --format minimal --limit 20` for the conversation, `bb thread output <id>` for its last answer.
+3. *A Claude Code transcript:* a `.jsonl` file, one JSON record per line. Read the tail first (`tail -c 200000 <file>`), not the whole file.
+4. *A Codex rollout:* a `.jsonl` file, or `.jsonl.zst` read with `zstd -dc <file> | tail -c 200000`.
+5. Always say in your result when you read only part of a source.
+6. *Examples.*
+   - `STATUS: done` then "Сравнил три предложения: дешевле всего B (€90/мес), но без IVA-отчётности. Не проверял отзывы." then `FILES:` and `quotes.md`.
+   - `STATUS: question` then "За какой период нужна выписка: за 2025 год или с января 2026?".
+   - `STATUS: failed` then "Не открылся портал AEAT: требует сертификат, которого у меня нет."

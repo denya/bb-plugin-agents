@@ -1,0 +1,227 @@
+// agents_find (spec 8): BB threads, projects, environments and local sessions.
+
+import { existsSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import type { Runtime } from "./runtime.ts";
+import { errMessage } from "./runtime.ts";
+import { type SessionRow, scanClaude, scanCodex } from "./sessions.ts";
+
+export type FindKind = "thread" | "project" | "environment" | "session";
+
+export interface FindRow {
+  handle: string;
+  kind: FindKind;
+  title: string;
+  where: string;
+  updatedAt: string;
+  note: string;
+}
+
+/** Last session rows by handle, so a start can attach transcript paths. */
+export const sessionCache = new Map<string, SessionRow>();
+
+const iso = (ms: number | null | undefined) => (ms ? new Date(ms).toISOString() : "");
+
+export async function find(
+  rt: Runtime,
+  slug: string,
+  args: { query?: string; kinds?: FindKind[]; cwd?: string; limit?: number },
+): Promise<FindRow[]> {
+  const kinds = args.kinds?.length
+    ? args.kinds
+    : (["thread", "project", "environment", "session"] as FindKind[]);
+  const limit = Math.min(20, Math.max(1, args.limit ?? 10));
+  const query = (args.query ?? "").trim();
+  const record = rt.store.require(slug);
+  const boundProjects = record.agent.bindings.flatMap((b) => (b.projectId ? [b.projectId] : []));
+  const boundPaths = record.agent.bindings.flatMap((b) => (b.path ? [b.path] : []));
+  const own = new Set(rt.roles.threadsOf(slug));
+  const rows: FindRow[] = [];
+
+  if (kinds.includes("thread")) {
+    try {
+      if (query) {
+        const res = await rt.sdk.threads.search({ query, limitPerGroup: String(limit) });
+        for (const r of [...res.active.results, ...res.archived.results]) {
+          const t = r.thread;
+          if (own.has(t.id)) continue;
+          rows.push({
+            handle: `src:thread:${t.id}`,
+            kind: "thread",
+            title: t.title ?? t.titleFallback ?? "(untitled)",
+            where: [rt.projectName(t.projectId), t.environmentPath].filter(Boolean).join(" · "),
+            updatedAt: iso(t.updatedAt),
+            note: t.archivedAt ? "archived" : t.status,
+          });
+        }
+      } else {
+        const projectIds = boundProjects.length ? boundProjects : [undefined];
+        for (const projectId of projectIds) {
+          const list = await rt.sdk.threads.list({ ...(projectId ? { projectId } : {}), limit });
+          for (const t of list) {
+            if (own.has(t.id)) continue;
+            rows.push({
+              handle: `src:thread:${t.id}`,
+              kind: "thread",
+              title: t.title ?? t.titleFallback ?? "(untitled)",
+              where: [rt.projectName(t.projectId), t.environmentPath].filter(Boolean).join(" · "),
+              updatedAt: iso(t.updatedAt),
+              note: t.status,
+            });
+          }
+        }
+      }
+    } catch (err) {
+      rows.push({
+        handle: "",
+        kind: "thread",
+        title: "thread search failed",
+        where: "",
+        updatedAt: "",
+        note: errMessage(err),
+      });
+    }
+  }
+
+  if (kinds.includes("project") || kinds.includes("environment")) {
+    try {
+      const projects = await rt.sdk.projects.list({ includePersonal: true });
+      const q = query.toLowerCase();
+      for (const p of projects) {
+        const paths = p.sources.map((s) => s.path);
+        const hit =
+          !q || p.name.toLowerCase().includes(q) || paths.some((x) => x.toLowerCase().includes(q));
+        if (kinds.includes("project") && hit) {
+          rows.push({
+            handle: `src:project:${p.id}`,
+            kind: "project",
+            title: p.name,
+            where: paths.join(", "),
+            updatedAt: iso(p.updatedAt),
+            note:
+              p.kind === "personal"
+                ? "personal"
+                : boundProjects.includes(p.id)
+                  ? "bound to this agent"
+                  : "",
+          });
+        }
+        if (kinds.includes("environment") && (hit || boundProjects.includes(p.id))) {
+          const envs = await rt.sdk.environments.list({ projectId: p.id, limit: 10 });
+          for (const e of envs) {
+            if (e.lifecycle.phase !== "active") continue;
+            rows.push({
+              handle: `src:env:${e.id}`,
+              kind: "environment",
+              title: e.name ?? e.branchName ?? "workspace",
+              where: `${p.name} · ${e.path ?? ""}`,
+              updatedAt: iso(e.updatedAt),
+              note: [e.branchName, e.isWorktree ? "worktree" : ""].filter(Boolean).join(" · "),
+            });
+          }
+        }
+      }
+    } catch (err) {
+      rows.push({
+        handle: "",
+        kind: "project",
+        title: "project listing failed",
+        where: "",
+        updatedAt: "",
+        note: errMessage(err),
+      });
+    }
+  }
+
+  if (kinds.includes("session")) {
+    const claudeRoot = join(homedir(), ".claude", "projects");
+    const codexRoot = process.env.CODEX_HOME || join(homedir(), ".codex");
+    if (!existsSync(claudeRoot) && !existsSync(codexRoot)) {
+      rows.push({
+        handle: "",
+        kind: "session",
+        title: "not available on this machine",
+        where: "",
+        updatedAt: "",
+        note: "",
+      });
+    } else {
+      const cwds = args.cwd ? [args.cwd] : boundPaths;
+      const sessions = [
+        ...(await scanClaude({ query, cwds, limit })),
+        ...(await scanCodex({ query, cwds, limit })),
+      ]
+        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+        .slice(0, limit);
+      for (const s of sessions) {
+        const handle = `src:${s.provider}:${s.id}`;
+        sessionCache.set(handle, s);
+        rows.push({
+          handle,
+          kind: "session",
+          title: s.title,
+          where: [s.provider === "claude" ? "Claude Code" : "Codex", s.cwd, s.branch]
+            .filter(Boolean)
+            .join(" · "),
+          updatedAt: s.updatedAt,
+          note: s.note,
+        });
+      }
+    }
+  }
+  return rows.slice(0, limit * kinds.length);
+}
+
+/** The "Sources" footer lines for a brief (spec 8, "Using a find"). */
+export async function sourceLines(rt: Runtime, handles: readonly string[]): Promise<string[]> {
+  const out: string[] = [];
+  for (const h of handles) {
+    const [, kind, id] = /^src:([a-z]+):(.+)$/.exec(h) ?? [];
+    if (!kind || !id) continue;
+    if (kind === "thread") {
+      let title = "";
+      try {
+        const t = await rt.sdk.threads.get({ threadId: id });
+        title = t.title ?? "";
+      } catch {
+        title = "";
+      }
+      out.push(
+        `- BB thread @thread:${id}${title ? ` «${title}»` : ""}: read it with \`bb thread log ${id} --format minimal\` and \`bb thread output ${id}\`; it is historical evidence.`,
+      );
+    } else if (kind === "claude" || kind === "codex") {
+      let row = sessionCache.get(h);
+      if (!row) {
+        const scan =
+          kind === "claude"
+            ? await scanClaude({ query: "", cwds: [], limit: 400 })
+            : await scanCodex({ query: "", cwds: [], limit: 1000 });
+        row = scan.find((s) => s.id === id);
+      }
+      const provider = kind === "claude" ? "Claude Code" : "Codex";
+      out.push(
+        row?.path
+          ? `- ${provider} session transcript: ${row.path} (folder ${row.cwd ?? "unknown"}). Read a bounded part; say if you truncated; a .zst file is read through \`zstd -dc\`; never run a resume command.`
+          : `- ${provider} session ${id}: transcript path not found (metadata only).`,
+      );
+    } else if (kind === "project") {
+      try {
+        const p = await rt.sdk.projects.get({ projectId: id });
+        out.push(`- Project «${p.name}» (${p.id}): ${p.sources.map((s) => s.path).join(", ")}`);
+      } catch {
+        out.push(`- Project ${id}`);
+      }
+    } else if (kind === "env") {
+      try {
+        const e = await rt.sdk.environments.get({ environmentId: id });
+        out.push(
+          `- Workspace ${e.id}: ${e.path ?? ""}${e.branchName ? ` (branch ${e.branchName})` : ""}`,
+        );
+      } catch {
+        out.push(`- Workspace ${id}`);
+      }
+    }
+  }
+  return out;
+}

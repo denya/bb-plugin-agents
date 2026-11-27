@@ -1,5 +1,568 @@
+// Agents plugin backend (spec sections 5–8).
+
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import { cliCommand, defineCli, PluginCliError } from "@get-bb/plugin-sdk";
+import { z } from "zod";
+import { rpcContract } from "./contract.ts";
+import { find } from "./lib/find.ts";
+import { newClientKey } from "./lib/ids.ts";
+import {
+  archiveAgent,
+  chatList,
+  createAgent,
+  filesRead,
+  filesWrite,
+  frontDeskRetry,
+  listAgents,
+  markRead,
+  openTaskCount,
+  summarize,
+  tasksList,
+  unarchiveAgent,
+  updateAgent,
+} from "./lib/ops.ts";
+import { Roles } from "./lib/roles.ts";
+import { errMessage, Runtime } from "./lib/runtime.ts";
+import { Store } from "./lib/store.ts";
+import {
+  closeTask,
+  listTasks,
+  readTask,
+  remember,
+  retryTask,
+  startTask,
+  stopTask,
+  tellTask,
+} from "./lib/tasks.ts";
+import type { Settings, UserEntry } from "./lib/types.ts";
+
+export { rpcContract };
+
+const mode = z.enum(["auto", "accept-edits"]);
 
 export default async function plugin(bb: BbPluginApi): Promise<void> {
-  bb.log.info("agents: scaffold");
+  const settingsHandle = bb.settings.define({
+    agentsRoot: { type: "string", label: "Agents folder", default: "~/.bb/agents" },
+    frontDeskProvider: { type: "string", label: "Front-desk provider", default: "claude-code" },
+    frontDeskModel: { type: "string", label: "Front-desk model", default: "claude-sonnet-5-5" },
+    frontDeskReasoning: { type: "string", label: "Front-desk reasoning level", default: "low" },
+    frontDeskPermissionMode: {
+      type: "select",
+      label: "Front-desk permission mode",
+      options: ["auto", "accept-edits"],
+      default: "auto",
+    },
+    defaultWorkerProvider: {
+      type: "string",
+      label: "Worker provider when no routing row fits",
+      default: "claude-code",
+    },
+    defaultWorkerModel: {
+      type: "string",
+      label: "Worker model when no routing row fits",
+      default: "claude-fable-5-2",
+    },
+    workerPermissionMode: {
+      type: "select",
+      label: "Worker permission mode",
+      options: ["auto", "accept-edits"],
+      default: "auto",
+    },
+    maxWorkers: {
+      type: "number",
+      label: "Running workers per agent",
+      default: 2,
+      experimental_schema: z.number().int().min(1).max(5),
+    },
+    resetGrowthTokens: {
+      type: "number",
+      label: "Context growth that triggers a reset (tokens)",
+      default: 30000,
+      experimental_schema: z.number().int().min(1000).max(2_000_000),
+    },
+    chatTailEntries: {
+      type: "number",
+      label: "Recent messages given to a fresh session",
+      default: 12,
+      experimental_schema: z.number().int().min(0).max(50),
+    },
+    notifyResults: { type: "boolean", label: "Push on a result", default: true },
+    notifyNeedsYou: { type: "boolean", label: "Push when work needs you", default: true },
+    showDiagnostics: {
+      type: "boolean",
+      label: "Show diagnostics (raw front-desk thread)",
+      default: false,
+    },
+  });
+
+  const toSettings = (v: Awaited<ReturnType<typeof settingsHandle.get>>): Settings => ({
+    agentsRoot: v.agentsRoot,
+    frontDeskProvider: v.frontDeskProvider,
+    frontDeskModel: v.frontDeskModel,
+    frontDeskReasoning: v.frontDeskReasoning,
+    frontDeskPermissionMode: mode.catch("auto").parse(v.frontDeskPermissionMode),
+    defaultWorkerProvider: v.defaultWorkerProvider,
+    defaultWorkerModel: v.defaultWorkerModel,
+    workerPermissionMode: mode.catch("auto").parse(v.workerPermissionMode),
+    maxWorkers: v.maxWorkers,
+    resetGrowthTokens: v.resetGrowthTokens,
+    chatTailEntries: v.chatTailEntries,
+    notifyResults: v.notifyResults,
+    notifyNeedsYou: v.notifyNeedsYou,
+    showDiagnostics: v.showDiagnostics,
+  });
+
+  const settings = toSettings(await settingsHandle.get());
+  const store = new Store(settings.agentsRoot);
+  await store.loadAll();
+  const roles = new Roles();
+  roles.rebuild(
+    store
+      .slugs()
+      .map((s) => store.require(s))
+      .map((r) => ({ agent: r.agent, tasks: r.tasks.tasks })),
+  );
+  const rt = new Runtime(bb, store, roles, settings);
+  for (const slug of store.slugs()) await rt.rebuildSeed(slug);
+
+  settingsHandle.onChange((next) => {
+    const updated = toSettings(next);
+    if (updated.agentsRoot !== rt.settings.agentsRoot) {
+      bb.log.warn("agentsRoot changed; reload the plugin to use the new folder");
+    }
+    rt.settings = { ...updated, agentsRoot: rt.settings.agentsRoot };
+    bb.rpc.experimental_invalidateAll();
+  });
+
+  // ----- session configuration (spec 7.2) ---------------------------------
+  bb.agents.configure((context) => {
+    try {
+      return rt.configure(context);
+    } catch (err) {
+      bb.log.error(`configure failed: ${errMessage(err)}`);
+      return { tools: [], skills: [] };
+    }
+  });
+
+  // ----- front-desk tools (spec 7.3) ---------------------------------------
+  const fail = (err: unknown) => ({
+    content: [{ type: "text" as const, text: errMessage(err).slice(0, 4000) }],
+    isError: true,
+  });
+  const asText = (value: unknown) =>
+    (typeof value === "string" ? value : JSON.stringify(value)).slice(0, 4000);
+  function frontDeskOf(threadId: string): string {
+    const info = roles.get(threadId);
+    if (info?.role !== "front-desk")
+      throw new Error("Only an agent's front desk can use this tool.");
+    return info.slug;
+  }
+  function tool<S extends z.ZodType>(spec: {
+    name: string;
+    description: string;
+    labels: [string, string];
+    parameters: S;
+    run: (slug: string, args: z.output<S>) => Promise<unknown>;
+  }) {
+    bb.agents.registerTool({
+      name: spec.name,
+      description: spec.description,
+      presentation: {
+        suppress: true,
+        label: { pending: spec.labels[0], completed: spec.labels[1] },
+      },
+      parameters: spec.parameters,
+      async execute(args, ctx) {
+        try {
+          const slug = frontDeskOf(ctx.threadId);
+          const out = await store.run(slug, () => spec.run(slug, args));
+          return asText(out);
+        } catch (err) {
+          return fail(err);
+        }
+      },
+    });
+  }
+
+  const where = z.discriminatedUnion("mode", [
+    z.object({ mode: z.literal("scratch") }),
+    z.object({ mode: z.literal("read"), path: z.string().min(1) }),
+    z.object({
+      mode: z.literal("edit"),
+      projectId: z.string().min(1),
+      branch: z.string().min(1).optional(),
+    }),
+    z.object({ mode: z.literal("reuse"), source: z.string().min(1) }),
+  ]);
+
+  tool({
+    name: "agents_task_start",
+    description:
+      "Start background work for the user in a new worker thread. Returns { ref, state }. The plugin shows the result to the user; you do not.",
+    labels: ["Starting work", "Started work"],
+    parameters: z.object({
+      title: z.string().min(1).max(80).describe("Shown to the user, in his language"),
+      brief: z.string().min(1).max(6000).describe("Full instructions for the worker"),
+      kind: z.enum(["text", "code", "architecture", "judge", "ui", "image", "other"]),
+      provider: z.string().optional(),
+      model: z.string().optional(),
+      reasoning: z.enum(["low", "medium", "high"]).optional(),
+      where: where.default({ mode: "scratch" }),
+      sources: z.array(z.string()).max(8).optional().describe("src: handles from agents_find"),
+      attachments: z
+        .array(z.string())
+        .max(20)
+        .optional()
+        .describe("att_ handles from the state block"),
+      authorised: z
+        .array(z.string().max(300))
+        .max(10)
+        .optional()
+        .describe("Outside actions the user already approved"),
+      wake: z.boolean().optional().describe("true: you get the result and act on it yourself"),
+    }),
+    run: (slug, args) => startTask(rt, slug, args),
+  });
+  tool({
+    name: "agents_task_tell",
+    description:
+      "Send a follow-up to existing work (also answers its plain question). steer = now, queue = after its current step.",
+    labels: ["Passing on a follow-up", "Passed on a follow-up"],
+    parameters: z.object({
+      ref: z.string(),
+      message: z.string().min(1).max(4000),
+      mode: z.enum(["steer", "queue"]).default("steer"),
+    }),
+    run: (slug, args) => tellTask(rt, slug, args),
+  });
+  tool({
+    name: "agents_task_stop",
+    description: "Stop running or queued work.",
+    labels: ["Stopping work", "Stopped work"],
+    parameters: z.object({ ref: z.string() }),
+    run: (slug, args) => stopTask(rt, slug, args.ref),
+  });
+  tool({
+    name: "agents_task_close",
+    description:
+      "Close finished work. Reports kept workspaces (uncommitted changes, or status not verifiable).",
+    labels: ["Closing work", "Closed work"],
+    parameters: z.object({ ref: z.string() }),
+    run: (slug, args) => closeTask(rt, slug, args.ref),
+  });
+  tool({
+    name: "agents_task_read",
+    description: "Read one piece of work: state, where, model, result text, what it waits on.",
+    labels: ["Reading work", "Read work"],
+    parameters: z.object({ ref: z.string() }),
+    run: async (slug, args) => readTask(rt, slug, args.ref),
+  });
+  tool({
+    name: "agents_tasks",
+    description: "List open and recent work with refs, titles, states, ages.",
+    labels: ["Listing work", "Listed work"],
+    parameters: z.object({}),
+    run: async (slug) => listTasks(rt, slug),
+  });
+  tool({
+    name: "agents_find",
+    description:
+      "Find existing BB threads, projects, workspaces and local Claude Code / Codex sessions (metadata only). Returns rows with an opaque handle for sources/where.",
+    labels: ["Looking for existing work", "Looked for existing work"],
+    parameters: z.object({
+      query: z.string().max(200).optional(),
+      kinds: z.array(z.enum(["thread", "project", "environment", "session"])).optional(),
+      cwd: z.string().max(1024).optional(),
+      limit: z.number().int().min(1).max(20).optional(),
+    }),
+    run: (slug, args) => find(rt, slug, args),
+  });
+  tool({
+    name: "agents_remember",
+    description:
+      "Write memory (lasting rules and facts, 4096 bytes) or state notes (where each line of work stands, 2048 bytes).",
+    labels: ["Updating notes", "Updated notes"],
+    parameters: z.object({
+      file: z.enum(["memory", "state"]),
+      op: z.enum(["append", "replace"]),
+      text: z.string().max(4096),
+    }),
+    run: (slug, args) => remember(rt, slug, args),
+  });
+
+  // ----- RPC (spec 7.10) ---------------------------------------------------
+  const requireSlug = (slug: string) => {
+    store.require(slug);
+    return slug;
+  };
+  bb.rpc.register(rpcContract, {
+    "agents.list": () => ({ agents: listAgents(rt), diagnostics: rt.settings.showDiagnostics }),
+    "agents.create": async (input) =>
+      createAgent(rt, { ...input, bindings: input.bindings.map((b) => ({ ...b })) }),
+    "agents.update": (input) => updateAgent(rt, input),
+    "agents.archive": ({ slug }) => archiveAgent(rt, requireSlug(slug)),
+    "agents.unarchive": ({ slug }) => unarchiveAgent(rt, requireSlug(slug)),
+    "chat.list": (input) => chatList(rt, { ...input, slug: requireSlug(input.slug) }),
+    "chat.send": (input) =>
+      rt.chatSend(requireSlug(input.slug), {
+        clientKey: input.clientKey,
+        text: input.text,
+        attachments: input.attachments,
+        replyTo: input.replyTo,
+        sender: { kind: "user" },
+      }),
+    "chat.retrySend": ({ slug, entryId }) => rt.retrySend(requireSlug(slug), entryId),
+    "chat.markRead": async ({ slug, entryId }) => {
+      await markRead(rt, requireSlug(slug), entryId);
+      return { ok: true as const };
+    },
+    "tasks.list": ({ slug }) => ({ tasks: tasksList(rt, requireSlug(slug)) }),
+    "tasks.stop": ({ slug, task }) => store.run(requireSlug(slug), () => stopTask(rt, slug, task)),
+    "tasks.close": ({ slug, task }) =>
+      store.run(requireSlug(slug), () => closeTask(rt, slug, task)),
+    "tasks.retry": ({ slug, task }) =>
+      store.run(requireSlug(slug), () => retryTask(rt, slug, task)),
+    "files.read": ({ slug, file }) => filesRead(rt, requireSlug(slug), file),
+    "files.write": (input) => filesWrite(rt, { ...input, slug: requireSlug(input.slug) }),
+    "agent.reset": ({ slug }) => store.run(requireSlug(slug), () => rt.resetCheck(slug, true)),
+    "frontdesk.retry": async ({ slug }) => {
+      await frontDeskRetry(rt, requireSlug(slug));
+      return { ok: true as const };
+    },
+    "frontdesk.thread": ({ slug, purpose }) => {
+      const record = store.require(slug);
+      if (purpose === "diagnostics" && !rt.settings.showDiagnostics) return { threadId: null };
+      return { threadId: record.agent.frontDesk.threadId };
+    },
+    doctor: () => rt.reconcileAll(true),
+  });
+
+  // ----- CLI (spec 7.11) ---------------------------------------------------
+  const json = { type: "boolean" as const, description: "Emit machine-readable JSON" };
+  const out = (asJson: boolean | undefined, value: unknown, text: string) => ({
+    exitCode: 0,
+    stdout: asJson ? JSON.stringify(value) : text,
+  });
+  const needAgent = (slug: string) => {
+    if (!store.get(slug))
+      throw new PluginCliError(`No agent "${slug}".`, {
+        code: "agent_not_found",
+        hint: "Run `bb agents list`.",
+      });
+    return slug;
+  };
+  bb.cli.register(
+    defineCli({
+      name: "agents",
+      summary: "Talk to the user's agents and inspect them",
+      commands: {
+        list: cliCommand({
+          summary: "List agents",
+          options: { json },
+          run: async ({ options }) => {
+            const agents = listAgents(rt);
+            const text = agents.length
+              ? agents
+                  .map(
+                    (a) =>
+                      `${a.slug}  ${a.name}${a.archived ? " (archived)" : ""}  running ${a.running} · needs you ${a.needsYou}${a.lastLine ? `\n    ${a.lastLine}` : ""}`,
+                  )
+                  .join("\n")
+              : "No agents.";
+            return out(options.json, agents, text);
+          },
+        }),
+        create: cliCommand({
+          summary: "Create an agent (folder only; the first message starts it)",
+          positionals: [{ name: "name", description: "Agent name", required: true }],
+          options: {
+            role: {
+              type: "string",
+              required: true,
+              description: "One or two sentences; becomes IDENTITY.md",
+            },
+            project: {
+              type: "string",
+              repeatable: true,
+              description: "Bound project id (repeatable)",
+            },
+            path: { type: "string", repeatable: true, description: "Bound folder (repeatable)" },
+            json,
+          },
+          run: async ({ positionals, options }) => {
+            const bindings = [
+              ...(options.project ?? []).map((projectId) => ({ projectId, note: "" })),
+              ...(options.path ?? []).map((path) => ({ path, note: "" })),
+            ];
+            const agent = await createAgent(rt, {
+              name: positionals.name,
+              role: options.role,
+              bindings,
+            });
+            return out(options.json, agent, `Created ${agent.name} (${agent.slug}).`);
+          },
+        }),
+        show: cliCommand({
+          summary: "Show one agent",
+          positionals: [{ name: "slug", description: "Agent slug", required: true }],
+          options: { json },
+          run: async ({ positionals, options }) => {
+            const slug = needAgent(positionals.slug);
+            const s = summarize(rt, slug);
+            const tail = chatList(rt, { slug, limit: 8 })
+              .entries.map((e) =>
+                e.kind === "user"
+                  ? `> ${e.text.slice(0, 200)}`
+                  : e.kind === "agent"
+                    ? `  ${e.text.slice(0, 200)}`
+                    : e.kind === "task"
+                      ? `  [${e.event}] ${e.title}${e.text ? ` — ${e.text.slice(0, 160)}` : ""}`
+                      : `  (${e.text})`,
+              )
+              .join("\n");
+            return out(
+              options.json,
+              { ...s, recent: chatList(rt, { slug, limit: 8 }).entries },
+              `${s.name}\n${tail}`,
+            );
+          },
+        }),
+        say: cliCommand({
+          summary: "Send a message to an agent (marked as coming from you, not the user)",
+          positionals: [
+            { name: "slug", description: "Agent slug", required: true },
+            { name: "text", description: "Message", required: true, variadic: true },
+          ],
+          options: { json },
+          run: async ({ positionals, options }, ctx) => {
+            const slug = needAgent(positionals.slug);
+            const text = positionals.text.join(" ").trim();
+            if (!text) throw new PluginCliError("Nothing to send.", { code: "empty" });
+            const sender: UserEntry["sender"] = ctx.threadId
+              ? { kind: "agent-thread", threadId: ctx.threadId }
+              : { kind: "user" };
+            const entry = await rt.chatSend(slug, {
+              clientKey: newClientKey(),
+              text,
+              attachments: [],
+              replyTo: null,
+              sender,
+            });
+            return out(options.json, { delivery: entry.delivery }, `Sent (${entry.delivery}).`);
+          },
+        }),
+        tasks: cliCommand({
+          summary: "Show what an agent is working on",
+          positionals: [{ name: "slug", description: "Agent slug", required: true }],
+          options: { json },
+          run: async ({ positionals, options }) => {
+            const slug = needAgent(positionals.slug);
+            const tasks = tasksList(rt, slug);
+            const text = tasks.length
+              ? tasks
+                  .map((t) => `${t.state.padEnd(9)} ${t.title}  (${t.modelLabel}, ${t.whereLabel})`)
+                  .join("\n")
+              : "No work.";
+            return out(
+              options.json,
+              tasks.map(({ ref: _r, threadId: _t, interactionId: _i, ...rest }) => rest),
+              text,
+            );
+          },
+        }),
+        reset: cliCommand({
+          summary: "Reset an agent's context now (keeps memory, rules and recent chat)",
+          positionals: [{ name: "slug", description: "Agent slug", required: true }],
+          options: { json },
+          run: async ({ positionals, options }) => {
+            const slug = needAgent(positionals.slug);
+            const res = await store.run(slug, () => rt.resetCheck(slug, true));
+            return out(
+              options.json,
+              res,
+              res.cleared ? "Context cleared." : `Not cleared: ${res.reason ?? ""}`,
+            );
+          },
+        }),
+        archive: cliCommand({
+          summary: "Archive an agent and its threads (keeps worktrees with uncommitted changes)",
+          positionals: [{ name: "slug", description: "Agent slug", required: true }],
+          options: { json },
+          run: async ({ positionals, options }) => {
+            const slug = needAgent(positionals.slug);
+            const res = await archiveAgent(rt, slug);
+            const text = res.kept.length
+              ? `Archived the agent; kept ${res.kept.length} workspace(s):\n${res.kept.map((k) => `- ${k.title}: ${k.path} (${k.reason})`).join("\n")}`
+              : "Archived.";
+            return out(options.json, res, text);
+          },
+        }),
+        doctor: cliCommand({
+          summary: "Check and repair task state",
+          options: { json },
+          run: async ({ options }) => {
+            const report = await rt.reconcileAll(true);
+            const text = report.agents.length
+              ? report.agents
+                  .map(
+                    (a) =>
+                      `${a.slug}: front desk ${a.frontDesk}${a.notes.length ? `\n  - ${a.notes.join("\n  - ")}` : ""}`,
+                  )
+                  .join("\n")
+              : "No agents.";
+            return out(options.json, report, text);
+          },
+        }),
+      },
+    }),
+  );
+
+  // ----- events (spec 7.4) -------------------------------------------------
+  bb.events.on("thread.active", ({ thread }) => rt.onThreadActive(thread));
+  bb.events.on("thread.idle", ({ thread }) => rt.onThreadSettled(thread));
+  bb.events.on("thread.failed", ({ thread, error }) => rt.onThreadSettled(thread, { error }));
+  bb.events.on("thread.archived", ({ thread }) => rt.onThreadGone(thread));
+  bb.events.on("thread.deleted", ({ thread }) => rt.onThreadGone(thread));
+  bb.events.on("interaction.pending", ({ thread, interaction }) =>
+    rt.onInteractionPending(thread, interaction),
+  );
+  bb.events.on("message.queued", ({ entry }) => rt.onQueueEvent("queued", entry));
+  bb.events.on("message.dispatched", ({ entry }) => rt.onQueueEvent("dispatched", entry));
+  bb.events.on("message.cancelled", ({ entry }) => rt.onQueueEvent("cancelled", entry));
+  bb.events.on("experimental_thread.events", ({ thread }) => rt.onThreadEvents(thread));
+
+  // ----- schedule and startup reconcile (spec 7.8) -------------------------
+  bb.background.schedule("reconcile", "*/10 * * * *", async () => {
+    for (const slug of store.slugs()) {
+      if (openTaskCount(rt, slug) === 0 && store.require(slug).agent.frontDesk.threadId === null)
+        continue;
+      await store
+        .run(slug, () => rt.reconcile(slug, false))
+        .catch((err) => {
+          bb.log.warn(`scheduled reconcile failed for ${slug}: ${errMessage(err)}`);
+        });
+    }
+  });
+
+  let disposed = false;
+  const startup = setTimeout(() => {
+    void (async () => {
+      if (disposed) return;
+      try {
+        await rt.ensureContext();
+        await rt.refreshProjectNames();
+        for (const slug of store.slugs()) await rt.rebuildSeed(slug);
+        const report = await rt.reconcileAll(true);
+        const notes = report.agents.flatMap((a) => a.notes.map((n) => `${a.slug}: ${n}`));
+        bb.log.info(`startup reconcile done${notes.length ? `: ${notes.join("; ")}` : ""}`);
+      } catch (err) {
+        bb.log.warn(`startup reconcile failed: ${errMessage(err)}`);
+      }
+    })();
+  }, 1500);
+  bb.onDispose(() => {
+    disposed = true;
+    clearTimeout(startup);
+  });
+  bb.log.info(`loaded ${store.slugs().length} agent(s) from ${store.root}`);
 }
