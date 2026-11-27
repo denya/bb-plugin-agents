@@ -290,7 +290,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       kind: z.enum(["text", "code", "architecture", "judge", "ui", "image", "other"]),
       provider: z.string().optional(),
       model: z.string().optional(),
-      reasoning: z.enum(["low", "medium", "high"]).optional(),
+      reasoning: z.string().min(1).max(20).optional().describe("A level the model lists"),
       where: where.default({ mode: "scratch" }),
       sources: z.array(z.string()).max(8).optional().describe("src: handles from agents_find"),
       attachments: z

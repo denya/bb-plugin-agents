@@ -27,7 +27,8 @@ export interface StartArgs {
   kind: TaskKind;
   provider?: string | undefined;
   model?: string | undefined;
-  reasoning?: "low" | "medium" | "high" | undefined;
+  /** Any level the model's catalog entry lists (v3 6.3). */
+  reasoning?: string | undefined;
   where: Where;
   sources?: string[] | undefined;
   attachments?: string[] | undefined;
@@ -188,6 +189,16 @@ export async function startTask(
   const records = rt.attachmentRecords(slug);
   const unknown = (args.attachments ?? []).filter((h) => !records.has(h));
   if (unknown.length) throw new Error(`Unknown attachment handle(s): ${unknown.join(", ")}.`);
+  // v3 6.3: the user's pick for this turn replaces provider, model and reasoning
+  // (not for images, which follow the routing table); the task keeps the pick.
+  const turnPick = record.agent.frontDesk.turnPick;
+  if (turnPick && args.kind !== "image")
+    args = {
+      ...args,
+      provider: turnPick.provider,
+      model: turnPick.model,
+      reasoning: turnPick.reasoning,
+    };
   const choice = await resolveModel(rt, args);
   if ("error" in choice) throw new Error(choice.error);
   const ref = newTaskRef();
@@ -210,6 +221,7 @@ export async function startTask(
     model: choice.model,
     modelLabel: choice.label,
     reasoning: args.reasoning ?? null,
+    pick: turnPick ?? null,
     where: args.where,
     sources: args.sources ?? [],
     attachments: args.attachments ?? [],
@@ -263,7 +275,7 @@ export async function tellTask(
   rt: Runtime,
   slug: string,
   args: { ref: string; message: string; mode: "steer" | "queue" },
-): Promise<{ state: string }> {
+): Promise<{ state: string; note?: string }> {
   const task = requireTask(rt, slug, args.ref);
   if (task.route)
     throw new Error(
@@ -280,15 +292,28 @@ export async function tellTask(
     await rt.store.saveTasks(slug);
     return { state: task.state };
   }
+  // v3 6.3: every send names the model, because a model passed once stays the
+  // thread's model. A pick on the worker's provider applies to this follow-up only.
+  const pick = rt.store.require(slug).agent.frontDesk.turnPick;
+  const usePick = pick !== null && pick.provider === task.provider;
   await rt.sdk.threads.send({
     threadId: task.threadId,
     mode: args.mode === "steer" ? "steer-if-active" : "queue-if-active",
+    model: usePick ? pick.model : task.model,
+    ...((usePick ? pick.reasoning : task.reasoning)
+      ? { reasoningLevel: (usePick ? pick.reasoning : task.reasoning) as string }
+      : {}),
     input: [{ type: "text", text: args.message, mentions: [] }],
   });
   task.lastInstruction = args.message;
   await markRevived(rt, slug, task);
   await rt.store.saveTasks(slug);
-  return { state: task.state };
+  return pick && !usePick
+    ? {
+        state: task.state,
+        note: `This work runs on ${task.modelLabel || task.model} and kept it; the user's choice applies only to new work.`,
+      }
+    : { state: task.state };
 }
 
 /**
