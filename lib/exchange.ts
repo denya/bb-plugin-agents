@@ -264,6 +264,9 @@ export async function ask(
 // return key make a replay a no-op.
 
 let draining: Promise<void> | null = null;
+let drainingSince = 0;
+/** A drain that has not settled in this time no longer blocks a new one. */
+const DRAIN_STALE_MS = 60_000;
 
 /** How a drain is started after the receiver's step: a separate macrotask. */
 let scheduleDrain = (run: () => void) => {
@@ -284,15 +287,25 @@ async function queueReturn(rt: Runtime, receiver: string, r: PendingReturn): Pro
 
 /** Delivers every agent's undelivered returns (also at start and on each tick). */
 export function drainReturns(rt: Runtime): Promise<void> {
-  if (draining) return draining;
-  draining = (async () => {
+  if (draining && Date.now() - drainingSince < DRAIN_STALE_MS) return draining;
+  drainingSince = Date.now();
+  const self: { p: Promise<void> | null } = { p: null };
+  const mine: Promise<void> = (async () => {
+    await Promise.resolve(); // let the caller record `draining` first
     try {
       for (let pass = 0; pass < 3; pass++) {
         let any = false;
         for (const receiver of rt.store.slugs()) {
           for (const r of [...(rt.store.require(receiver).exchanges.outbox ?? [])]) {
             any = true;
-            await deliverReturn(rt, r);
+            try {
+              await deliverReturn(rt, r);
+            } catch (err) {
+              rt.bb.log.warn(
+                `return ${r.key} not delivered: ${err instanceof Error ? err.message : String(err)}`,
+              );
+              continue; // stays in the outbox for the next drain
+            }
             await rt.store.run(receiver, async () => {
               const file = rt.store.require(receiver).exchanges;
               file.outbox = (file.outbox ?? []).filter((x) => x.key !== r.key);
@@ -303,10 +316,12 @@ export function drainReturns(rt: Runtime): Promise<void> {
         if (!any) break;
       }
     } finally {
-      draining = null;
+      if (draining === self.p) draining = null;
     }
   })();
-  return draining;
+  self.p = mine;
+  draining = mine;
+  return mine;
 }
 
 const clientKeyFor = (key: string) => `ck_${sha256(key).slice(0, 16)}`;

@@ -369,3 +369,16 @@ test("returns survive a crash: kept in the receiver's file, replayed once", asyn
   expect(results).toHaveLength(1);
   expect(rt.store.require("sandbox-a").exchanges.items[0]?.results).toBe(1);
 });
+
+test("an empty drain does not block the next one", async () => {
+  const rt = await world();
+  await drainReturns(rt); // nothing to do
+  await userSays(rt, "sandbox-a", "Попроси B.");
+  await ask(rt, "sandbox-a", { agent: "sandbox-b", request: "Ответь." });
+  runTurn(rt, "sandbox-b", lastUser(rt, "sandbox-b").id);
+  await rt.store.run("sandbox-b", () =>
+    returnFor(rt, "sandbox-b", { kind: "answer", text: "да", turnId: "t" }),
+  );
+  await drainReturns(rt);
+  expect(rt.store.view("sandbox-a").some((e) => e.kind === "user" && e.text === "да")).toBe(true);
+});
