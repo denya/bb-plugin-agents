@@ -7,6 +7,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
+import { addArtifactsFromEntry } from "./artifacts.ts";
 import { type FileContext, fileLinks } from "./files.ts";
 import { chatNum, newAttachmentHandle, newTicket } from "./ids.ts";
 import { resetDecision } from "./reset.ts";
@@ -16,6 +17,7 @@ import { buildSeed, WORKER_RULES } from "./seed.ts";
 import { buildFrontDeskInput, correlationKeysOf, type TextItem } from "./stateblock.ts";
 import type { Store } from "./store.ts";
 import {
+  cutResult,
   type EventRowLike,
   parseEnvelope,
   reduceTurns,
@@ -25,14 +27,18 @@ import {
 import type {
   AgentFile,
   AttachmentRecord,
+  ChatEntry,
+  ModelPick,
   NeedsYou,
   NewEntry,
   Settings,
   Task,
+  TaskEntry,
   TaskEvent,
   UserEntry,
   WakeDelivery,
 } from "./types.ts";
+import { extractVis, MAX_VIS_FILE_BYTES, withoutVis, writeVisFiles } from "./vis.ts";
 
 export type Sdk = BbPluginApi["sdk"];
 type ThreadDto = Awaited<ReturnType<Sdk["threads"]["get"]>>;
@@ -97,6 +103,7 @@ export interface DoctorReport {
 
 export class Runtime {
   readonly seeds = new Map<string, string>();
+  private readonly roleLines = new Map<string, string>();
   personalProjectId: string | null = null;
   primaryHostId: string | null = null;
   /** G 2 outcome: false sends the blocks as plain text items. */
@@ -170,18 +177,22 @@ export class Runtime {
 
   async rebuildSeed(slug: string): Promise<void> {
     const record = this.store.require(slug);
-    const [identity, memory, state] = await Promise.all([
+    const [identity, state] = await Promise.all([
       this.store.readFileText(slug, "identity"),
-      this.store.readFileText(slug, "memory"),
       this.store.readFileText(slug, "state"),
     ]);
     record.fileMtimes = await this.store.fileMtimes(slug);
+    const first = identity
+      .split("\n")
+      .map((l) => l.replace(/^#+\s*/, "").trim())
+      .find((l) => l && l.toLowerCase() !== record.agent.name.toLowerCase());
+    this.roleLines.set(slug, (first ?? "").slice(0, 120));
     this.seeds.set(
       slug,
       buildSeed({
         name: record.agent.name,
         identity,
-        memory,
+        notes: record.notes.notes,
         state,
         bindings: record.agent.bindings,
         projectName: (id) => this.projectName(id),
@@ -274,10 +285,12 @@ export class Runtime {
       key: string;
       wakeRef: string | null;
       text: string | null;
+      pickLabel?: string | null;
     },
   ) {
     const record = this.store.require(slug);
     return buildFrontDeskInput({
+      pickLabel: opts.pickLabel ?? null,
       agent: record.agent,
       entries: this.store.view(slug),
       tasks: record.tasks.tasks,
@@ -308,6 +321,7 @@ export class Runtime {
       }>;
       replyTo: string | null;
       sender: UserEntry["sender"];
+      pick?: ModelPick | null;
     },
   ): Promise<UserEntry> {
     return this.store.run(slug, async () => {
@@ -328,16 +342,6 @@ export class Runtime {
       }));
       const replyToRef =
         input.replyTo && this.store.task(slug, input.replyTo) ? input.replyTo : null;
-      const built = this.buildInput(slug, {
-        sender: input.sender,
-        replyToRef,
-        attachments,
-        key: input.clientKey,
-        wakeRef: null,
-        text: input.text,
-      });
-      const threadId = record.agent.frontDesk.threadId;
-      const intentSeq = threadId ? await this.newestSeq(threadId) : null;
       const added = await this.store.append(slug, {
         kind: "user",
         text: input.text,
@@ -348,14 +352,16 @@ export class Runtime {
         delivery: "pending",
         queuedMessageId: null,
         messageSequence: null,
-        intentSeq,
-        stateRange: built.stateRange,
-        historyFor: built.historyFor,
-        tasksHash: built.tasksHash,
+        intentSeq: null,
+        stateRange: null,
+        historyFor: null,
+        tasksHash: null,
+        pick: input.pick ?? null,
       });
       const entry = added as UserEntry;
       this.signal(slug, "user");
-      await this.deliver(slug, entry, built.items);
+      void record;
+      await this.dispatchEntry(slug, entry, true);
       return this.store.entry(slug, entry.id) as UserEntry;
     });
   }
@@ -366,26 +372,7 @@ export class Runtime {
       if (entry?.kind !== "user") throw new Error("No such message.");
       if (entry.delivery !== "failed") return entry;
       await this.ensureContext();
-      const built = this.buildInput(slug, {
-        sender: entry.sender,
-        replyToRef: entry.replyTo,
-        attachments: entry.attachments,
-        key: entry.clientKey,
-        wakeRef: null,
-        text: entry.text,
-      });
-      const fd = this.store.require(slug).agent.frontDesk;
-      const intentSeq = fd.threadId ? await this.newestSeq(fd.threadId) : null;
-      await this.store.patch(slug, entry.id, {
-        delivery: "pending",
-        queuedMessageId: null,
-        intentSeq,
-        stateRange: built.stateRange,
-        historyFor: built.historyFor,
-        tasksHash: built.tasksHash,
-      });
-      const fresh = this.store.entry(slug, entry.id) as UserEntry;
-      await this.deliver(slug, fresh, built.items);
+      await this.dispatchEntry(slug, entry, true);
       return this.store.entry(slug, entry.id) as UserEntry;
     });
   }
@@ -394,16 +381,14 @@ export class Runtime {
    * Inside the agent queue: spawn the front desk, send to it, or hold the
    * message in the outbox. One message per front-desk turn: a message sent
    * while a turn is in flight would be steered into that turn (or grouped
-   * with other queued rows) and get no answer of its own.
+   * with other queued rows) and get no answer of its own. A pending
+   * instructions change resets the session first (spec v3 7.6): after the
+   * busy check, before the input is built, so the message carries the
+   * history block of the new session.
    */
-  private async deliver(slug: string, entry: UserEntry, items: TextItem[]): Promise<void> {
-    const record = this.store.require(slug);
-    const fd = record.agent.frontDesk;
-    if (!fd.threadId) {
-      await this.spawnFrontDesk(slug, entry, items);
-      return;
-    }
-    if (await this.frontDeskBusy(slug)) {
+  private async dispatchEntry(slug: string, entry: UserEntry, checkBusy: boolean): Promise<void> {
+    const fd = this.store.require(slug).agent.frontDesk;
+    if (fd.threadId && checkBusy && (await this.frontDeskBusy(slug))) {
       await this.store.patch(slug, entry.id, {
         delivery: "queued",
         held: true,
@@ -412,7 +397,106 @@ export class Runtime {
       this.signal(slug, "delivery");
       return;
     }
-    await this.sendNow(slug, entry, items);
+    if (fd.threadId) await this.resetIfDirty(slug);
+    const built = this.buildInput(slug, {
+      sender: entry.sender,
+      replyToRef: entry.replyTo,
+      attachments: entry.attachments,
+      key: entry.clientKey,
+      wakeRef: null,
+      text: entry.text,
+      pickLabel: entry.pick?.label ?? null,
+    });
+    const threadId = fd.threadId;
+    const intentSeq = threadId ? await this.newestSeq(threadId) : null;
+    await this.store.patch(slug, entry.id, {
+      delivery: "pending",
+      held: false,
+      queuedMessageId: null,
+      intentSeq,
+      stateRange: built.stateRange,
+      historyFor: built.historyFor,
+      tasksHash: built.tasksHash,
+    });
+    await this.beginTurn(slug, entry.id, entry.pick ?? null);
+    const fresh = this.store.entry(slug, entry.id) as UserEntry;
+    if (!threadId) await this.spawnFrontDesk(slug, fresh, built.items);
+    else await this.sendNow(slug, fresh, built.items);
+  }
+
+  /** v3 6.3: the entry (or wake) whose turn runs and its pick, persisted. */
+  private async beginTurn(slug: string, id: string, pick: ModelPick | null): Promise<void> {
+    const fd = this.store.require(slug).agent.frontDesk;
+    fd.turnEntryId = id;
+    fd.turnPick = pick;
+    await this.store.saveAgent(slug);
+  }
+
+  private async endTurn(slug: string): Promise<void> {
+    const fd = this.store.require(slug).agent.frontDesk;
+    if (fd.turnEntryId === null && fd.turnPick === null) return;
+    fd.turnEntryId = null;
+    fd.turnPick = null;
+    await this.store.saveAgent(slug);
+  }
+
+  /** The dispatcher's model for a turn: pick on its provider › agent › settings. */
+  deskModel(slug: string, pick: ModelPick | null): { model: string; reasoning: string } {
+    const a = this.store.require(slug).agent;
+    if (pick && pick.provider === this.settings.frontDeskProvider)
+      return { model: pick.model, reasoning: pick.reasoning };
+    return {
+      model: a.model?.model ?? this.settings.frontDeskModel,
+      reasoning: a.model?.reasoning ?? this.settings.frontDeskReasoning,
+    };
+  }
+
+  /** First line of the instructions, for the list and the panel (v3 11.2). */
+  roleLine(slug: string): string {
+    return this.roleLines.get(slug) ?? "";
+  }
+
+  /** v3 6.3: a pick from the page or CLI, checked against the catalog. */
+  async validatePick(p: {
+    providerId: string;
+    model: string;
+    reasoningLevel: string;
+  }): Promise<ModelPick> {
+    await this.ensureContext();
+    let catalog: Awaited<ReturnType<Sdk["providers"]["models"]>>;
+    try {
+      catalog = await this.sdk.providers.models({
+        hostId: this.primaryHostId as string,
+        providerId: p.providerId,
+        preferCached: true,
+      });
+    } catch {
+      throw new Error(`Unknown provider "${p.providerId}".`);
+    }
+    const m = catalog.models.find((x) => x.model === p.model || x.id === p.model);
+    if (!m) throw new Error(`Unknown model "${p.model}" for ${p.providerId}.`);
+    const levels = m.supportedReasoningEfforts.map((r) => r.reasoningEffort);
+    if (levels.length && !levels.includes(p.reasoningLevel))
+      throw new Error(`${m.displayName} has no reasoning level "${p.reasoningLevel}".`);
+    return {
+      provider: p.providerId,
+      model: m.model,
+      reasoning: p.reasoningLevel,
+      label: `${m.displayName || m.model} · ${p.reasoningLevel}`,
+    };
+  }
+
+  /** v3 7.6: one reset before the next dispatch after the user changed the seed. */
+  private async resetIfDirty(slug: string): Promise<void> {
+    const agent = this.store.require(slug).agent;
+    if (!agent.seedDirty || !agent.frontDesk.threadId) return;
+    await this.rebuildSeed(slug);
+    const res = await this.resetCheck(slug, true);
+    if (res.cleared) {
+      agent.seedDirty = false;
+      await this.store.saveAgent(slug);
+      await this.store.appendLog(slug, "fresh session for changed instructions or memory");
+    }
   }
 
   private async sendNow(slug: string, entry: UserEntry, items: TextItem[]): Promise<void> {
@@ -420,11 +504,12 @@ export class Runtime {
     const threadId = fd.threadId as string;
     this.awaiting.set(slug, Date.now());
     try {
+      const desk = this.deskModel(slug, fd.turnPick);
       const result = await this.sdk.threads.send({
         threadId,
         mode: "queue-if-active",
-        model: this.settings.frontDeskModel,
-        reasoningLevel: this.settings.frontDeskReasoning,
+        model: desk.model,
+        reasoningLevel: desk.reasoning,
         input: items,
       });
       if (result.delivery === "sent") {
@@ -503,36 +588,7 @@ export class Runtime {
       await this.sendWake(slug, next.wake);
       return;
     }
-    const entry = next.entry as UserEntry;
-    const fd = this.store.require(slug).agent.frontDesk;
-    const built = this.buildInput(slug, {
-      sender: entry.sender,
-      replyToRef: entry.replyTo,
-      attachments: entry.attachments,
-      key: entry.clientKey,
-      wakeRef: null,
-      text: entry.text,
-    });
-    const intentSeq = fd.threadId ? await this.newestSeq(fd.threadId) : null;
-    await this.store.patch(slug, entry.id, {
-      intentSeq,
-      stateRange: built.stateRange,
-      historyFor: built.historyFor,
-      tasksHash: built.tasksHash,
-    });
-    if (!fd.threadId) {
-      // A new front desk takes this message as its first input: it leaves the
-      // outbox now, or the next drain would send it a second time.
-      await this.store.patch(slug, entry.id, {
-        delivery: "pending",
-        held: false,
-        queuedMessageId: null,
-        intentSeq: null,
-      });
-      await this.spawnFrontDesk(slug, this.store.entry(slug, entry.id) as UserEntry, built.items);
-      return;
-    }
-    await this.sendNow(slug, this.store.entry(slug, entry.id) as UserEntry, built.items);
+    await this.dispatchEntry(slug, next.entry as UserEntry, false);
   }
 
   private dropFrontDesk(slug: string): void {
@@ -569,8 +625,8 @@ export class Runtime {
           workspace: { type: "personal" },
         },
         providerId: this.settings.frontDeskProvider,
-        model: this.settings.frontDeskModel,
-        reasoningLevel: this.settings.frontDeskReasoning,
+        model: this.deskModel(slug, entry.pick ?? null).model,
+        reasoningLevel: this.deskModel(slug, entry.pick ?? null).reasoning,
         permissionMode: this.settings.frontDeskPermissionMode,
         visibility: "hidden",
         title: `Agent · ${record.agent.name}`,
@@ -669,31 +725,15 @@ export class Runtime {
       const entry = [...this.store.view(slug)]
         .reverse()
         .find((e): e is UserEntry => e.kind === "user" && e.delivery !== "failed");
-      if (!lastModel || lastModel === this.settings.frontDeskModel || !entry) {
+      // Compare with the model resolved for that entry (pick › agent › settings).
+      const want = entry ? this.deskModel(slug, entry.pick ?? null).model : null;
+      if (!lastModel || !entry || lastModel === want) {
         await this.sdk.threads.retry({ threadId });
         return;
       }
-      const built = this.buildInput(slug, {
-        sender: entry.sender,
-        replyToRef: entry.replyTo,
-        attachments: entry.attachments,
-        key: entry.clientKey,
-        wakeRef: null,
-        text: entry.text,
-      });
-      // Re-sent as a fresh delivery: new state range, history and table hash,
-      // so stateCursor moves by what this send actually carried.
-      const intentSeq = await this.newestSeq(threadId);
-      await this.store.patch(slug, entry.id, {
-        delivery: "pending",
-        held: false,
-        queuedMessageId: null,
-        intentSeq,
-        stateRange: built.stateRange,
-        historyFor: built.historyFor,
-        tasksHash: built.tasksHash,
-      });
-      await this.deliver(slug, this.store.entry(slug, entry.id) as UserEntry, built.items);
+      // Re-sent as a fresh delivery: dispatchEntry rebuilds the state range,
+      // history and table hash, so stateCursor moves by what this send carried.
+      await this.dispatchEntry(slug, entry, false);
     });
   }
 
@@ -718,6 +758,10 @@ export class Runtime {
       await this.store.saveTasks(slug);
       return;
     }
+    await this.resetIfDirty(slug);
+    // v3 6.3: a wake's turn follows the pick its task was started under.
+    const pick = task.pick ?? null;
+    await this.beginTurn(slug, key, pick);
     const built = this.buildInput(slug, {
       sender: { kind: "user" },
       replyToRef: null,
@@ -725,6 +769,7 @@ export class Runtime {
       key,
       wakeRef: task.ref,
       text: null,
+      pickLabel: pick?.label ?? null,
     });
     const wd: WakeDelivery = {
       key,
@@ -740,11 +785,12 @@ export class Runtime {
     await this.store.saveTasks(slug);
     this.awaiting.set(slug, Date.now());
     try {
+      const desk = this.deskModel(slug, pick);
       const result = await this.sdk.threads.send({
         threadId: fd.threadId,
         mode: "queue-if-active",
-        model: this.settings.frontDeskModel,
-        reasoningLevel: this.settings.frontDeskReasoning,
+        model: desk.model,
+        reasoningLevel: desk.reasoning,
         input: built.items,
       });
       if (result.delivery === "sent") {
@@ -851,9 +897,18 @@ export class Runtime {
   private async onFrontDeskOutcome(slug: string, threadId: string, o: TurnOutcome): Promise<void> {
     const fd = this.store.require(slug).agent.frontDesk;
     if (o.status === "completed") {
-      const text = scrub(o.text, this.titleOf(slug));
-      if (text !== "[[silent]]" && text !== "") {
-        await this.append(slug, { kind: "agent", text, eventKey: `${threadId}:${o.turnId}:agent` });
+      if (o.text.trim() !== "[[silent]]") {
+        const eventKey = `${threadId}:${o.turnId}:agent`;
+        const ex = await this.extract(slug, o.text, eventKey, null);
+        const text = scrub(ex.text, this.titleOf(slug));
+        if (text !== "") {
+          await this.append(slug, {
+            kind: "agent",
+            text,
+            ...(ex.ids.length ? { vis: ex.ids } : {}),
+            eventKey,
+          });
+        }
       }
       if (!fd.countedTurns.includes(o.turnId)) {
         fd.countedTurns.push(o.turnId);
@@ -889,9 +944,11 @@ export class Runtime {
       text?: string;
       needsType?: NeedsYou["type"];
       files?: ReturnType<typeof fileLinks>;
+      vis?: string[];
+      ranMs?: number | undefined;
     } = {},
-  ): Promise<void> {
-    await this.append(slug, {
+  ): Promise<TaskEntry | null> {
+    return this.appendEntry(slug, {
       kind: "task",
       task: task.ref,
       thread: task.threadId,
@@ -901,8 +958,48 @@ export class Runtime {
       ...(extra.text !== undefined ? { text: scrub(extra.text, this.titleOf(slug)) } : {}),
       ...(extra.needsType ? { needsType: extra.needsType } : {}),
       ...(extra.files ? { files: extra.files } : {}),
+      ...(extra.vis?.length ? { vis: extra.vis } : {}),
+      ...(extra.ranMs !== undefined ? { ranMs: extra.ranMs } : {}),
       eventKey: key,
+    }) as Promise<TaskEntry | null>;
+  }
+
+  private async appendEntry(slug: string, entry: NewEntry): Promise<ChatEntry | null> {
+    const added = await this.store.append(slug, entry);
+    if (added) this.signal(slug, entry.kind);
+    return added;
+  }
+
+  /**
+   * v3 10.5: strip forged markers, move visualizations into vis/ files and
+   * leave `::agents-vis` lines in the text. Worker directives read the file
+   * from the worker's workspace or thread storage.
+   */
+  private async extract(slug: string, raw: string, eventKey: string, task: Task | null) {
+    const ctx = task?.threadId ? await this.fileContext(task) : null;
+    const ex = await extractVis(raw, eventKey, async (path, source) => {
+      if (!ctx) return null;
+      const root = source === "thread-storage" ? ctx.storageRoot : ctx.workspacePath;
+      if (!root) return null;
+      try {
+        const f = await this.sdk.files.read({ path: `${root}/${path}`, rootPath: root });
+        if (f.sizeBytes > MAX_VIS_FILE_BYTES) return null;
+        return f.contentEncoding === "base64"
+          ? Buffer.from(f.content, "base64").toString("utf8")
+          : f.content;
+      } catch {
+        return null;
+      }
     });
+    await writeVisFiles(this.store.dir(slug), ex.html);
+    return ex;
+  }
+
+  /** Text, visualizations and the 6,000-character cut of a result (v3 10.4). */
+  private async resultText(slug: string, raw: string, eventKey: string, task: Task) {
+    const ex = await this.extract(slug, raw, eventKey, task);
+    const text = cutResult(ex.text);
+    return { text, vis: ex.ids.filter((id) => text.includes(id)), plain: withoutVis(text) };
   }
 
   private async fileContext(task: Task): Promise<FileContext> {
@@ -957,33 +1054,63 @@ export class Runtime {
     let terminal = true;
     if (o.status === "completed") {
       const env = parseEnvelope(o.text);
+      const what =
+        env.status === "done"
+          ? "result"
+          : env.status === "question"
+            ? "needs_you"
+            : env.status === "failed"
+              ? "failed"
+              : "review";
+      const r = await this.resultText(slug, env.text, key(what), task);
+      const ranMs = o.ranMs;
       if (env.status === "done") {
         const files = fileLinks(env.files, await this.fileContext(task));
         task.state = "done";
-        task.result = { status: "done", text: env.text, turnId: o.turnId };
+        task.result = { status: "done", text: r.plain, turnId: o.turnId };
         task.needsYou = null;
-        await this.taskEntry(slug, task, "result", key("result"), { text: env.text, files });
-        await this.notify(slug, task, env.text, "result");
+        const entry = await this.taskEntry(slug, task, "result", key("result"), {
+          text: r.text,
+          files,
+          vis: r.vis,
+          ranMs,
+        });
+        if (entry && addArtifactsFromEntry(this.store.require(slug).artifacts, entry))
+          await this.store.saveArtifacts(slug);
+        await this.notify(slug, task, r.plain, "result");
       } else if (env.status === "question") {
         task.state = "needs_you";
-        task.result = { status: "question", text: env.text, turnId: o.turnId };
-        task.needsYou = { type: "question", text: env.text, interactionId: null };
+        task.result = { status: "question", text: r.plain, turnId: o.turnId };
+        task.needsYou = { type: "question", text: r.plain, interactionId: null };
         await this.taskEntry(slug, task, "needs_you", key("needs_you"), {
-          text: env.text,
+          text: r.text,
           needsType: "question",
+          vis: r.vis,
         });
-        await this.notify(slug, task, env.text, "needs_you");
+        await this.notify(slug, task, r.plain, "needs_you");
       } else if (env.status === "failed") {
         task.state = "failed";
-        task.result = { status: "failed", text: env.text, turnId: o.turnId };
+        task.result = { status: "failed", text: r.plain, turnId: o.turnId };
         task.needsYou = null;
-        await this.taskEntry(slug, task, "failed", key("failed"), { text: env.text });
+        await this.taskEntry(slug, task, "failed", key("failed"), {
+          text: r.text,
+          vis: r.vis,
+          ranMs,
+        });
       } else {
         task.state = "review";
-        task.result = { status: "unclassified", text: env.text, turnId: o.turnId };
+        task.result = { status: "unclassified", text: r.plain, turnId: o.turnId };
         task.needsYou = null;
-        await this.taskEntry(slug, task, "review", key("review"), { text: env.text });
-        await this.notify(slug, task, env.text, "review");
+        const files = fileLinks(env.files, await this.fileContext(task));
+        const entry = await this.taskEntry(slug, task, "review", key("review"), {
+          text: r.text,
+          files,
+          vis: r.vis,
+          ranMs,
+        });
+        if (entry && addArtifactsFromEntry(this.store.require(slug).artifacts, entry))
+          await this.store.saveArtifacts(slug);
+        await this.notify(slug, task, r.plain, "review");
       }
     } else if (o.status === "empty") {
       terminal = false;
@@ -992,7 +1119,7 @@ export class Runtime {
       task.needsYou = null;
       const text = o.error ? scrub(o.error).slice(0, 500) : "The work failed.";
       task.result = { status: "failed", text, turnId: o.turnId };
-      await this.taskEntry(slug, task, "failed", key("failed"), { text });
+      await this.taskEntry(slug, task, "failed", key("failed"), { text, ranMs: o.ranMs });
     } else {
       task.needsYou = null;
       if (task.stoppedByPlugin) {
@@ -1191,8 +1318,8 @@ export class Runtime {
   async planWhere(
     where: Task["where"],
     kind: Task["kind"],
-    slug?: string,
-    ref?: string,
+    _slug?: string,
+    _ref?: string,
   ): Promise<Omit<WorkerPlan, "input"> | string> {
     void kind;
     const personal = this.personalProjectId as string;
@@ -1382,6 +1509,7 @@ export class Runtime {
       if (info.role === "front-desk") {
         // The turn is over (idle or failed): the next held message may go.
         this.awaiting.delete(info.slug);
+        await this.endTurn(info.slug);
         if (this.working.delete(info.slug)) this.signal(info.slug, "front-desk-idle");
         await this.drainOutbox(info.slug);
       }

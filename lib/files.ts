@@ -21,12 +21,34 @@ function looksLikePath(line: string): boolean {
   return /^[~./\w@-][\w@./~ +()-]*$/u.test(line) || isAbsolute(line);
 }
 
+/** `path | label` → [path, label] (spec v3 10.1). */
+function splitLabel(raw: string): [string, string | null] {
+  const at = raw.lastIndexOf(" | ");
+  if (at < 0) return [raw.trim(), null];
+  const label = raw.slice(at + 3).trim();
+  return [raw.slice(0, at).trim(), label ? label.slice(0, 120) : null];
+}
+
+function linkLabel(url: URL): string {
+  const seg = url.pathname.split("/").filter(Boolean).pop();
+  return seg ? `${url.hostname} · ${decodeURIComponent(seg)}` : url.hostname;
+}
+
 export function fileLinks(lines: readonly string[], ctx: FileContext): FileLinkRecord[] {
   const out: FileLinkRecord[] = [];
   for (const rawLine of lines) {
-    const line = rawLine.trim();
+    const [line, given] = splitLabel(rawLine.trim());
+    if (/^https?:\/\//i.test(line)) {
+      try {
+        const url = new URL(line);
+        out.push({ label: scrub(given ?? linkLabel(url)) || url.hostname, url: url.toString() });
+      } catch {
+        // not a link
+      }
+      continue;
+    }
     if (!looksLikePath(line)) continue;
-    const label = scrub(basename(line) || line) || "file";
+    const label = scrub(given ?? (basename(line) || line)) || "file";
     if (isAbsolute(line)) {
       const path = normalize(line);
       if (ctx.storageRoot) {

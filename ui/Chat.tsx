@@ -1,0 +1,635 @@
+// The chat (spec v3 10.2–10.4): user bubbles, agent replies and results as
+// native messages, one status line per running task, a hover action bar.
+
+import {
+  experimental_copyToClipboard as copyToClipboard,
+  experimental_FileLink as FileLink,
+  ThreadChat,
+  UrlLink,
+  experimental_useAppPanel as useAppPanel,
+  useRpc,
+} from "@get-bb/plugin-sdk/app";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Button } from "@/components/ui/button";
+import { Icon } from "@/components/ui/icon";
+import type { rpcContract } from "../contract.ts";
+import type { TaskView } from "../lib/ops.ts";
+import type {
+  FileLinkRecord,
+  NoticeEntry,
+  PublicEntry,
+  TaskEntry,
+  UserEntry,
+} from "../lib/types.ts";
+import { Composer, type ModelValue, type ReplyTarget } from "./Composer.tsx";
+import { dayLabel, elapsed, timeLabel } from "./format.ts";
+import { errorText, TASK_TAB, useChat, useTasks } from "./shared.ts";
+import { plainText, RichText } from "./Vis.tsx";
+
+const MESSAGE_EVENTS = new Set(["result", "review", "failed"]);
+
+function isMessageTask(e: TaskEntry): boolean {
+  return MESSAGE_EVENTS.has(e.event) || (e.event === "needs_you" && e.needsType === "question");
+}
+
+function duration(ms: number | undefined): string {
+  if (ms === undefined) return "";
+  const s = Math.round(ms / 1000);
+  if (s < 60) return `${s}s`;
+  const m = Math.round(s / 60);
+  return m < 60 ? `${m} min` : `${Math.round(m / 6) / 10} h`;
+}
+
+// ----- hover action bar (spec 10.2) -----------------------------------------------
+
+function ActionBar({
+  starred,
+  onStar,
+  onCopy,
+  onReply,
+  align,
+}: {
+  starred: boolean;
+  onStar: () => void;
+  onCopy: () => void;
+  onReply?: (() => void) | undefined;
+  align: "left" | "right";
+}) {
+  const [copied, setCopied] = useState(false);
+  const btn =
+    "flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-state-hover hover:text-foreground focus-visible:opacity-100";
+  return (
+    <div
+      className={`pointer-events-none absolute -top-3 z-10 flex gap-0.5 rounded-lg border border-border bg-background p-0.5 opacity-0 shadow-sm transition-opacity group-focus-within/msg:pointer-events-auto group-focus-within/msg:opacity-100 group-hover/msg:pointer-events-auto group-hover/msg:opacity-100 [@media(pointer:coarse)]:pointer-events-auto [@media(pointer:coarse)]:opacity-60 ${align === "right" ? "right-0" : "right-0"}`}
+    >
+      <button
+        type="button"
+        className={btn}
+        aria-label={starred ? "Unstar" : "Star"}
+        aria-pressed={starred}
+        title={starred ? "Unstar" : "Star"}
+        onClick={onStar}
+      >
+        <Icon
+          name="Star"
+          className={`size-3.5 ${starred ? "fill-current text-warning-text" : ""}`}
+        />
+      </button>
+      <button
+        type="button"
+        className={btn}
+        aria-label="Copy text"
+        title={copied ? "Copied" : "Copy text"}
+        onClick={() => {
+          onCopy();
+          setCopied(true);
+          setTimeout(() => setCopied(false), 1200);
+        }}
+      >
+        <Icon name={copied ? "Check" : "Copy"} className="size-3.5" />
+      </button>
+      {onReply ? (
+        <button type="button" className={btn} aria-label="Reply" title="Reply" onClick={onReply}>
+          <Icon name="CornerUpLeft" className="size-3.5" />
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
+// ----- user message -------------------------------------------------------------------
+
+function UserMessage({
+  entry,
+  starred,
+  onStar,
+  replyTitle,
+  onRetry,
+}: {
+  entry: UserEntry;
+  starred: boolean;
+  onStar: () => void;
+  replyTitle: string | null;
+  onRetry: () => void;
+}) {
+  return (
+    <div className="group/msg relative my-3 flex justify-end" data-entry={entry.id}>
+      <div className="flex max-w-[85%] flex-col items-end gap-1">
+        {entry.sender.kind === "agent-thread" ? (
+          <span className="text-xs text-muted-foreground">from another agent</span>
+        ) : null}
+        {replyTitle ? (
+          <span className="flex items-center gap-1 text-xs text-muted-foreground">
+            <Icon name="CornerDownRight" className="size-3" />
+            {replyTitle}
+          </span>
+        ) : null}
+        <div className="relative">
+          <div className="whitespace-pre-wrap break-words rounded-2xl bg-secondary px-3.5 py-2 text-sm leading-6 text-secondary-foreground">
+            {entry.text}
+          </div>
+          <ActionBar
+            align="right"
+            starred={starred}
+            onStar={onStar}
+            onCopy={() => void copyToClipboard({ text: entry.text })}
+          />
+        </div>
+        {entry.attachments.length ? (
+          <div className="flex flex-wrap justify-end gap-1">
+            {entry.attachments.map((a) => (
+              <span
+                key={a.handle}
+                className="flex items-center gap-1 rounded-md border border-border px-1.5 text-xs text-muted-foreground"
+              >
+                <Icon name={a.type === "localImage" ? "Image" : "File"} className="size-3" />
+                {a.name}
+              </span>
+            ))}
+          </div>
+        ) : null}
+        <span className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+          {starred ? <Icon name="Star" className="size-3 fill-current text-warning-text" /> : null}
+          {entry.pick ? <span>{entry.pick.label}</span> : null}
+          {entry.delivery === "queued" ? <span>queued</span> : null}
+          {entry.delivery === "uncertain" ? <span>checking delivery…</span> : null}
+          {entry.delivery === "failed" ? (
+            <span className="text-destructive-text">
+              failed ·{" "}
+              <button type="button" className="underline" onClick={onRetry}>
+                Retry
+              </button>
+            </span>
+          ) : null}
+          <span title={new Date(entry.ts).toLocaleString()}>{timeLabel(entry.ts)}</span>
+        </span>
+      </div>
+    </div>
+  );
+}
+
+// ----- agent reply and result (one component, spec 10.4) ------------------------------------------
+
+function FilesLine({ files, onMore }: { files: readonly FileLinkRecord[]; onMore: () => void }) {
+  if (!files.length) return null;
+  const shown = files.slice(0, 3);
+  const rest = files.length - shown.length;
+  return (
+    <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+      {shown.map((f) =>
+        "url" in f ? (
+          <UrlLink
+            key={f.url}
+            href={f.url}
+            className="inline-flex items-center gap-1 text-foreground underline decoration-border underline-offset-2 hover:decoration-foreground"
+          >
+            <Icon name="Link" className="size-3.5 text-muted-foreground" />
+            {f.label}
+          </UrlLink>
+        ) : (
+          <FileLink
+            key={`${f.target.kind}:${f.target.path}`}
+            target={f.target}
+            className="inline-flex items-center gap-1 text-foreground underline decoration-border underline-offset-2 hover:decoration-foreground"
+          >
+            <Icon name="File" className="size-3.5 text-muted-foreground" />
+            {f.label}
+          </FileLink>
+        ),
+      )}
+      {rest > 0 ? (
+        <button
+          type="button"
+          className="text-xs text-muted-foreground hover:text-foreground"
+          onClick={onMore}
+        >
+          and {rest} more
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
+function AgentMessage({
+  slug,
+  entry,
+  starred,
+  onStar,
+  caption,
+  warning,
+  footer,
+  onReply,
+}: {
+  slug: string;
+  entry: PublicEntry & { text: string; vis?: string[] };
+  starred: boolean;
+  onStar: () => void;
+  caption?: ReactNode;
+  warning?: boolean;
+  footer?: ReactNode;
+  onReply?: (() => void) | undefined;
+}) {
+  return (
+    <div className="group/msg relative my-3" data-entry={entry.id}>
+      <div className={warning ? "border-l-2 border-warning pl-3" : ""}>
+        {caption ? (
+          <div className="mb-0.5 flex items-center gap-1.5 text-xs text-muted-foreground">
+            {starred ? (
+              <Icon name="Star" className="size-3 fill-current text-warning-text" />
+            ) : null}
+            {caption}
+          </div>
+        ) : null}
+        <div className="min-w-0 text-sm leading-6">
+          <RichText slug={slug} text={entry.text} vis={entry.vis} />
+        </div>
+        {footer}
+      </div>
+      <ActionBar
+        align="left"
+        starred={starred}
+        onStar={onStar}
+        onCopy={() => void copyToClipboard({ text: plainText(entry.text) })}
+        onReply={onReply}
+      />
+    </div>
+  );
+}
+
+// ----- status line (spec 10.4) ---------------------------------------------------------------
+
+function StatusLine({
+  entry,
+  task,
+  onStop,
+  onRetry,
+  onOpen,
+}: {
+  entry: TaskEntry;
+  task: TaskView | undefined;
+  onStop: () => void;
+  onRetry: () => void;
+  onOpen: () => void;
+}) {
+  const approval = entry.event === "needs_you";
+  const running = entry.event === "started" || entry.event === "queued";
+  const label =
+    entry.event === "queued"
+      ? "waiting for a free slot"
+      : entry.event === "started"
+        ? `working${task?.startedAt ? ` · ${elapsed(task.startedAt)}` : ""}`
+        : entry.event === "stopped"
+          ? "stopped"
+          : entry.needsType === "approval"
+            ? "approval needed"
+            : "question in the work";
+  const btn =
+    "rounded px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground";
+  return (
+    <div
+      className={`my-2 flex items-center gap-2 text-xs ${approval ? "text-warning-text" : "text-muted-foreground"}`}
+      data-entry={entry.id}
+    >
+      {running ? (
+        <Icon name="Loader" className="size-3.5 animate-spin" />
+      ) : (
+        <Icon name={approval ? "CircleAlert" : "CircleStop"} className="size-3.5" />
+      )}
+      <span className="min-w-0 truncate font-medium">{entry.title}</span>
+      <span className="shrink-0">· {label}</span>
+      <span className="ml-auto flex shrink-0 gap-0.5">
+        {running ? (
+          <button type="button" className={btn} onClick={onStop}>
+            Stop
+          </button>
+        ) : null}
+        {entry.event === "stopped" ? (
+          <button type="button" className={btn} onClick={onRetry}>
+            Retry
+          </button>
+        ) : null}
+        {entry.thread || task?.threadId ? (
+          <button type="button" className={btn} onClick={onOpen}>
+            Open
+          </button>
+        ) : null}
+      </span>
+    </div>
+  );
+}
+
+function Notice({ entry, onAction }: { entry: NoticeEntry; onAction: (e: NoticeEntry) => void }) {
+  return (
+    <div
+      className={`my-2 flex items-center gap-2 text-xs ${entry.level === "error" ? "text-destructive-text" : "text-muted-foreground"}`}
+    >
+      <Icon name={entry.level === "error" ? "CircleAlert" : "Info"} className="size-3.5 shrink-0" />
+      <span className="flex-1">{entry.text}</span>
+      {entry.action === "retry-front-desk" ? (
+        <Button size="sm" variant="ghost" onClick={() => onAction(entry)}>
+          Retry
+        </Button>
+      ) : null}
+      {entry.action === "open-front-desk-interaction" ? (
+        <Button size="sm" variant="ghost" onClick={() => onAction(entry)}>
+          Open
+        </Button>
+      ) : null}
+    </div>
+  );
+}
+
+function Pane({
+  threadId,
+  title,
+  onClose,
+}: {
+  threadId: string;
+  title: string;
+  onClose: () => void;
+}) {
+  return (
+    <aside className="flex min-h-0 w-1/2 flex-col border-l border-border" aria-label={title}>
+      <div className="flex items-center gap-2 border-b border-border px-3 py-2 text-sm">
+        <span className="flex-1 truncate font-medium">{title}</span>
+        <Button size="sm" variant="ghost" aria-label="Close" onClick={onClose}>
+          <Icon name="X" />
+        </Button>
+      </div>
+      <div className="min-h-0 flex-1">
+        <ThreadChat threadId={threadId} variant="compact" />
+      </div>
+    </aside>
+  );
+}
+
+// ----- the chat -----------------------------------------------------------------------------
+
+export function AgentChat({
+  slug,
+  agentName,
+  personalProjectId,
+  hostId,
+  defaultModel,
+  onOpenFiles,
+}: {
+  slug: string;
+  agentName: string;
+  personalProjectId: string | null;
+  hostId: string | null;
+  defaultModel: ModelValue;
+  onOpenFiles: () => void;
+}) {
+  const chat = useChat(slug);
+  const tasks = useTasks(slug);
+  const rpc = useRpc<typeof rpcContract>();
+  const panel = useAppPanel();
+  const [reply, setReply] = useState<ReplyTarget | null>(null);
+  const [pane, setPane] = useState<{ threadId: string; title: string } | null>(null);
+  const [flash, setFlash] = useState("");
+  const [menu, setMenu] = useState<string | null>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const entries: PublicEntry[] = chat.data?.entries ?? [];
+  const starred = useMemo(() => new Set(chat.data?.starred ?? []), [chat.data]);
+  const taskByRef = useMemo(
+    () => new Map((tasks.data?.tasks ?? []).map((t) => [t.ref, t])),
+    [tasks.data],
+  );
+  const lastId = entries[entries.length - 1]?.id;
+  const latestOfTask = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const e of entries) if (e.kind === "task") m.set(e.task, e.id);
+    return m;
+  }, [entries]);
+
+  // Keep the newest entry in view; Markdown and frames grow after first paint.
+  useEffect(() => {
+    if (!lastId) return;
+    const toEnd = () => {
+      const el = scrollRef.current;
+      if (el) el.scrollTop = el.scrollHeight;
+    };
+    const frame = requestAnimationFrame(toEnd);
+    const late = setTimeout(toEnd, 400);
+    if (document.visibilityState === "visible")
+      void rpc.call("chat.markRead", { slug, entryId: lastId }).catch(() => undefined);
+    return () => {
+      cancelAnimationFrame(frame);
+      clearTimeout(late);
+    };
+  }, [lastId, slug, rpc]);
+
+  const say = (msg: string) => {
+    setFlash(msg);
+    setTimeout(() => setFlash(""), 6000);
+  };
+  const act = useCallback(async (work: () => Promise<unknown>) => {
+    try {
+      await work();
+    } catch (err) {
+      say(errorText(err));
+    }
+  }, []);
+  const star = (id: string) =>
+    void act(() =>
+      rpc.call("stars.set", { slug, key: `e:${id}`, starred: !starred.has(`e:${id}`) }),
+    );
+  const open = (ref: string, title: string, thread: string | null) => {
+    const ok = panel.openTab({ tab: TASK_TAB, params: { slug, task: ref, thread, title }, title });
+    if (!ok && thread) setPane({ threadId: thread, title });
+  };
+  const onNotice = (e: NoticeEntry) => {
+    if (e.action === "retry-front-desk") void act(() => rpc.call("frontdesk.retry", { slug }));
+    if (e.action === "open-front-desk-interaction")
+      void act(async () => {
+        const r = await rpc.call("frontdesk.thread", { slug, purpose: "interaction" });
+        if (r.threadId) setPane({ threadId: r.threadId, title: "Agent approval" });
+      });
+  };
+
+  let lastDay = "";
+  const rows: ReactNode[] = [];
+  for (const e of entries) {
+    const day = dayLabel(e.ts);
+    if (day && day !== lastDay) {
+      lastDay = day;
+      rows.push(
+        <div key={`day:${e.id}`} className="my-4 text-center text-xs text-muted-foreground">
+          {day}
+        </div>,
+      );
+    }
+    if (e.kind === "user") {
+      rows.push(
+        <UserMessage
+          key={e.id}
+          entry={e}
+          starred={starred.has(`e:${e.id}`)}
+          onStar={() => star(e.id)}
+          replyTitle={e.replyTo ? (taskByRef.get(e.replyTo)?.title ?? null) : null}
+          onRetry={() => void act(() => rpc.call("chat.retrySend", { slug, entryId: e.id }))}
+        />,
+      );
+    } else if (e.kind === "agent") {
+      rows.push(
+        <AgentMessage
+          key={e.id}
+          slug={slug}
+          entry={e}
+          starred={starred.has(`e:${e.id}`)}
+          onStar={() => star(e.id)}
+          caption={starred.has(`e:${e.id}`) ? <span>{agentName}</span> : undefined}
+        />,
+      );
+    } else if (e.kind === "task") {
+      const task = taskByRef.get(e.task);
+      const latest = latestOfTask.get(e.task) === e.id;
+      if (isMessageTask(e)) {
+        const suffix =
+          e.event === "review"
+            ? " · reply to check"
+            : e.event === "failed"
+              ? " · failed"
+              : e.event === "needs_you"
+                ? " · needs your answer"
+                : "";
+        const thread = task?.threadId ?? e.thread;
+        const canManage = latest && !!task && task.state !== "closed";
+        const footer = (
+          <div className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground opacity-60 transition-opacity group-focus-within/msg:opacity-100 group-hover/msg:opacity-100">
+            {e.model ? <span>{e.model}</span> : null}
+            {e.ranMs !== undefined ? <span>· {duration(e.ranMs)}</span> : null}
+            <span>· {timeLabel(e.ts)}</span>
+            {thread ? (
+              <button
+                type="button"
+                className="rounded px-1 hover:bg-state-hover hover:text-foreground"
+                onClick={() => open(e.task, e.title, thread)}
+              >
+                Open
+              </button>
+            ) : null}
+            {canManage ? (
+              <span className="relative">
+                <button
+                  type="button"
+                  aria-label="More"
+                  className="rounded px-1 hover:bg-state-hover hover:text-foreground"
+                  onClick={() => setMenu(menu === e.id ? null : e.id)}
+                >
+                  ⋯
+                </button>
+                {menu === e.id ? (
+                  <span className="absolute bottom-6 left-0 z-20 flex min-w-28 flex-col rounded-md border border-border bg-popover p-1 text-popover-foreground shadow-md">
+                    <button
+                      type="button"
+                      className="rounded px-2 py-1 text-left hover:bg-state-hover"
+                      onClick={() => {
+                        setMenu(null);
+                        void act(async () => {
+                          const r = await rpc.call("tasks.close", { slug, task: e.task });
+                          if (r.kept) say(`Closed; the workspace was kept: ${r.kept}.`);
+                        });
+                      }}
+                    >
+                      Close
+                    </button>
+                    {e.event === "failed" ? (
+                      <button
+                        type="button"
+                        className="rounded px-2 py-1 text-left hover:bg-state-hover"
+                        onClick={() => {
+                          setMenu(null);
+                          void act(() => rpc.call("tasks.retry", { slug, task: e.task }));
+                        }}
+                      >
+                        Retry
+                      </button>
+                    ) : null}
+                  </span>
+                ) : null}
+              </span>
+            ) : null}
+          </div>
+        );
+        rows.push(
+          <AgentMessage
+            key={e.id}
+            slug={slug}
+            entry={{ ...e, text: e.text ?? "" }}
+            starred={starred.has(`e:${e.id}`)}
+            onStar={() => star(e.id)}
+            caption={
+              <span className={`truncate ${e.event === "needs_you" ? "text-warning-text" : ""}`}>
+                {e.title}
+                {suffix}
+              </span>
+            }
+            warning={e.event === "needs_you"}
+            footer={
+              <>
+                <FilesLine files={e.files ?? []} onMore={onOpenFiles} />
+                {footer}
+              </>
+            }
+            onReply={() => setReply({ ref: e.task, title: e.title })}
+          />,
+        );
+      } else if (latest && e.event !== "closed") {
+        rows.push(
+          <StatusLine
+            key={e.id}
+            entry={e}
+            task={task}
+            onStop={() => void act(() => rpc.call("tasks.stop", { slug, task: e.task }))}
+            onRetry={() => void act(() => rpc.call("tasks.retry", { slug, task: e.task }))}
+            onOpen={() => open(e.task, e.title, task?.threadId ?? e.thread)}
+          />,
+        );
+      }
+    } else if (e.kind === "notice") {
+      rows.push(<Notice key={e.id} entry={e} onAction={onNotice} />);
+    }
+  }
+
+  const agent = chat.data;
+  return (
+    <div className="flex h-full min-h-0">
+      <div className="flex min-h-0 flex-1 flex-col">
+        <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto">
+          <div className="mx-auto w-full max-w-3xl px-4 py-4 md:px-6">
+            {chat.isLoading ? <p className="text-sm text-muted-foreground">Loading…</p> : null}
+            {!chat.isLoading && entries.length === 0 ? (
+              <p className="mt-12 text-center text-sm text-muted-foreground">
+                Write the first message. {agentName} starts when you send it.
+              </p>
+            ) : null}
+            {rows}
+            {agent?.working ? (
+              <p className="my-3 flex items-center gap-2 text-xs text-muted-foreground">
+                <Icon name="Loader" className="size-3.5 animate-spin" /> {agentName} is writing…
+              </p>
+            ) : null}
+            {flash ? (
+              <p className="my-2 text-xs text-muted-foreground" role="status">
+                {flash}
+              </p>
+            ) : null}
+          </div>
+        </div>
+        <Composer
+          slug={slug}
+          agentName={agentName}
+          personalProjectId={personalProjectId}
+          hostId={hostId}
+          defaultModel={defaultModel}
+          reply={reply}
+          setReply={setReply}
+        />
+      </div>
+      {pane ? (
+        <Pane threadId={pane.threadId} title={pane.title} onClose={() => setPane(null)} />
+      ) : null}
+    </div>
+  );
+}

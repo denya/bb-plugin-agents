@@ -7,7 +7,7 @@ import { join } from "node:path";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { Roles } from "./roles.ts";
 import { Runtime } from "./runtime.ts";
-import { emptyFrontDesk, Store } from "./store.ts";
+import { emptyFrontDesk, newAgentJson, Store } from "./store.ts";
 import type { Settings } from "./types.ts";
 
 export const testSettings: Settings = {
@@ -35,20 +35,7 @@ export async function fakeRuntime(
   const store = new Store(root);
   await store.loadAll();
   const fd = { ...emptyFrontDesk(), threadId: "thr_fd", historySentForGeneration: 0 };
-  await store.create(
-    {
-      schema: 1,
-      slug: "s",
-      name: "S",
-      createdAt: "",
-      archivedAt: null,
-      frontDesk: fd,
-      bindings: [],
-      stateCursor: null,
-      readCursor: null,
-    },
-    "",
-  );
+  await store.create({ ...newAgentJson({ slug: "s", name: "S" }), frontDesk: fd }, "");
   const roles = new Roles();
   roles.set("thr_fd", { slug: "s", role: "front-desk", ref: null });
   const sdk = {

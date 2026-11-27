@@ -1,0 +1,156 @@
+// Inline visualizations inside a message (spec v3 10.5). Model-written HTML is
+// never placed in BB's page: it runs in a sandboxed frame served by the
+// plugin, which itself frames the HTML once more (wrapper → body).
+
+import { Markdown, useRpc } from "@get-bb/plugin-sdk/app";
+import { useEffect, useRef, useState } from "react";
+import type { rpcContract } from "../contract.ts";
+import { VIS_THEME_VARS } from "../lib/style.ts";
+
+const MARKER = /^\s*::agents-vis\{id="(v_[0-9a-f]{12}_[0-9])"\}\s*$/;
+
+function themeVars(): Record<string, string> {
+  const css = getComputedStyle(document.documentElement);
+  const out: Record<string, string> = {};
+  for (const name of VIS_THEME_VARS) {
+    const v = css.getPropertyValue(name).trim();
+    if (v) out[name] = v;
+  }
+  return out;
+}
+
+function VisFrame({ slug, id }: { slug: string; id: string }) {
+  const ref = useRef<HTMLIFrameElement>(null);
+  const [height, setHeight] = useState<number | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [source, setSource] = useState<string | null>(null);
+  const rpc = useRpc<typeof rpcContract>();
+  const src = `/api/v1/plugins/agents/http/vis?slug=${encodeURIComponent(slug)}&id=${encodeURIComponent(id)}&o=${encodeURIComponent(window.location.origin)}`;
+
+  useEffect(() => {
+    const frame = ref.current;
+    if (!frame) return;
+    const sendTheme = () =>
+      frame.contentWindow?.postMessage({ type: "agents-vis-theme", vars: themeVars() }, "*");
+    const onMessage = (e: MessageEvent) => {
+      if (e.source !== frame.contentWindow) return;
+      const d = e.data as { type?: unknown; height?: unknown } | null;
+      if (
+        d?.type !== "agents-vis-height" ||
+        typeof d.height !== "number" ||
+        !Number.isFinite(d.height)
+      )
+        return;
+      setHeight(Math.max(40, Math.min(2000, Math.ceil(d.height))));
+    };
+    window.addEventListener("message", onMessage);
+    frame.addEventListener("load", sendTheme);
+    const observer = new MutationObserver(sendTheme);
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["class", "style", "data-theme"],
+    });
+    const timer = setTimeout(() => setFailed((f) => f || height === null), 15_000);
+    return () => {
+      window.removeEventListener("message", onMessage);
+      frame.removeEventListener("load", sendTheme);
+      observer.disconnect();
+      clearTimeout(timer);
+    };
+  }, [height]);
+
+  if (source !== null)
+    return (
+      <div className="group/vis relative my-2">
+        <Markdown content={`\`\`\`html\n${source}\n\`\`\``} />
+        <button
+          type="button"
+          className="absolute right-2 top-2 text-xs text-muted-foreground hover:text-foreground"
+          onClick={() => setSource(null)}
+        >
+          Show chart
+        </button>
+      </div>
+    );
+  if (failed && height === null)
+    return (
+      <p className="my-2 text-xs text-muted-foreground">The visualization could not be loaded.</p>
+    );
+  return (
+    <div className="group/vis relative my-2">
+      {height === null ? <div className="h-[120px] animate-pulse rounded-md bg-muted/40" /> : null}
+      <iframe
+        ref={ref}
+        src={src}
+        sandbox="allow-scripts"
+        referrerPolicy="no-referrer"
+        loading="lazy"
+        title="Visualization"
+        className="block w-full border-0"
+        style={{
+          height: height ?? 0,
+          overflow: height !== null && height >= 2000 ? "auto" : "hidden",
+        }}
+      />
+      <button
+        type="button"
+        className="absolute right-0 top-0 rounded bg-background/80 px-1.5 py-0.5 text-[11px] text-muted-foreground opacity-0 transition-opacity hover:text-foreground group-hover/vis:opacity-100 focus:opacity-100"
+        onClick={() =>
+          void rpc
+            .call("vis.source", { slug, id })
+            .then((r) => setSource(r.html))
+            .catch(() => undefined)
+        }
+      >
+        Show source
+      </button>
+    </div>
+  );
+}
+
+/** Markdown with visualizations where the text names them (only ids in `vis`). */
+export function RichText({
+  slug,
+  text,
+  vis,
+}: {
+  slug: string;
+  text: string;
+  vis: readonly string[] | undefined;
+}) {
+  const allowed = new Set(vis ?? []);
+  const parts: Array<{ kind: "md"; text: string } | { kind: "vis"; id: string }> = [];
+  let buf: string[] = [];
+  for (const line of text.split("\n")) {
+    const m = MARKER.exec(line);
+    if (m) {
+      if (buf.length) parts.push({ kind: "md", text: buf.join("\n") });
+      buf = [];
+      // A marker that is not this entry's own draws nothing (audit finding 5).
+      if (m[1] && allowed.has(m[1])) parts.push({ kind: "vis", id: m[1] });
+      continue;
+    }
+    buf.push(line);
+  }
+  if (buf.length) parts.push({ kind: "md", text: buf.join("\n") });
+  return (
+    <>
+      {parts.map((p, i) =>
+        p.kind === "md" ? (
+          p.text.trim() ? (
+            <Markdown key={`md${i}`} content={p.text} />
+          ) : null
+        ) : (
+          <VisFrame key={p.id} slug={slug} id={p.id} />
+        ),
+      )}
+    </>
+  );
+}
+
+export const plainText = (text: string) =>
+  text
+    .split("\n")
+    .filter((l) => !MARKER.test(l))
+    .join("\n")
+    .trim();

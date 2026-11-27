@@ -134,9 +134,15 @@ describe("fileLinks", () => {
       { label: "a.md", target: { kind: "workspace", environmentId: "env_1", path: "out/a.md" } },
     ]);
   });
-  test("maps the three kinds and drops non-paths", () => {
+  test("maps the three kinds and links, drops non-paths", () => {
     const links = fileLinks(
-      ["quotes.md", "/Users/x/out.pdf", "/store/thr/a/b.txt", "not a path  really", "https://x.y"],
+      [
+        "quotes.md",
+        "/Users/x/out.pdf",
+        "/store/thr/a/b.txt",
+        "not a path  really",
+        "https://x.y/docs/report | Report",
+      ],
       {
         threadId: "thr_1",
         hostId: "host_1",
@@ -151,6 +157,7 @@ describe("fileLinks", () => {
       },
       { label: "out.pdf", target: { kind: "host", hostId: "host_1", path: "/Users/x/out.pdf" } },
       { label: "b.txt", target: { kind: "thread-storage", threadId: "thr_1", path: "a/b.txt" } },
+      { label: "Report", url: "https://x.y/docs/report" },
     ]);
   });
 });
@@ -236,7 +243,7 @@ describe("misc", () => {
     const seed = buildSeed({
       name: "Budget",
       identity: "role ```x```",
-      memory: "",
+      notes: [],
       state: "",
       bindings: [],
       projectName: () => null,
@@ -279,7 +286,7 @@ test("an identity of Budget's size reaches the seed uncut", () => {
   const seed = buildSeed({
     name: "Budget",
     identity,
-    memory: "",
+    notes: [],
     state: "",
     bindings: [],
     projectName: () => null,

@@ -26,10 +26,23 @@ export interface FrontDesk {
   lastOpenTasksHash: string | null;
   /** Turn ids already counted toward turnsSinceReset in this generation. */
   countedTurns: string[];
+  /** v3 6.3: the user entry (or wake key) whose turn runs now, and its pick. */
+  turnEntryId: string | null;
+  turnPick: ModelPick | null;
 }
 
+/** A model chosen by the user for one message (spec v3 6.3). */
+export interface ModelPick {
+  provider: string;
+  model: string;
+  reasoning: string;
+  label: string;
+}
+
+export type Avatar = { kind: "image"; file: string; v: number } | { kind: "emoji"; value: string };
+
 export interface AgentJson {
-  schema: 1;
+  schema: 1 | 2;
   slug: string;
   name: string;
   createdAt: string;
@@ -38,6 +51,14 @@ export interface AgentJson {
   bindings: Binding[];
   stateCursor: string | null;
   readCursor: string | null;
+  // schema 2 (spec v3 3.2)
+  sectionId: string | null;
+  order: number;
+  avatar: Avatar | null;
+  model: { model: string; reasoning: string } | null;
+  hindsightTags: string[];
+  hindsightSync: boolean;
+  seedDirty: boolean;
 }
 
 export type TaskKind = "text" | "code" | "architecture" | "judge" | "ui" | "image" | "other";
@@ -106,6 +127,10 @@ export interface Task {
   authorised: string[];
   wake: boolean;
   wakeDelivery: WakeDelivery | null;
+  /** v3 6.3: the pick the task was started under (also for image tasks). */
+  pick?: ModelPick | null;
+  /** v3 9: a generated avatar. */
+  purpose?: "avatar" | null;
   brief: string;
   lastInstruction: string | null;
   revision: number;
@@ -140,10 +165,8 @@ export type FileTarget =
   | { kind: "host"; hostId: string; path: string }
   | { kind: "thread-storage"; threadId: string; path: string };
 
-export interface FileLinkRecord {
-  label: string;
-  target: FileTarget;
-}
+/** A file or link a result declared (v3 10.1). */
+export type FileLinkRecord = { label: string; target: FileTarget } | { label: string; url: string };
 
 export type TaskEvent =
   | "queued"
@@ -177,11 +200,14 @@ export interface UserEntry extends ChatBase {
   tasksHash: string | null;
   /** Held in the plugin's outbox until the front desk's current turn ends. */
   held?: boolean;
+  /** v3 6.3: model chosen for this message. */
+  pick?: ModelPick | null;
 }
 
 export interface AgentEntry extends ChatBase {
   kind: "agent";
   text: string;
+  vis?: string[];
 }
 
 export interface TaskEntry extends ChatBase {
@@ -194,6 +220,10 @@ export interface TaskEntry extends ChatBase {
   text?: string;
   needsType?: NeedsYou["type"];
   files?: FileLinkRecord[];
+  /** v3 10.5: visualizations of this entry, in text order. */
+  vis?: string[];
+  /** v3 10.4: how long the work ran, for result, review and failed. */
+  ranMs?: number;
 }
 
 export interface NoticeEntry extends ChatBase {
@@ -236,7 +266,29 @@ export interface Settings {
   showDiagnostics: boolean;
 }
 
-export const FILE_LIMITS = { identity: 16384, memory: 16384, state: 2048 } as const;
+/**
+ * Limits in characters (spec v3 3.6). The parts add up to the whole seed, so
+ * nothing is cut while each part is within its limit.
+ */
+export const LIMITS = {
+  identity: 16_000,
+  notes: 5_000,
+  noteText: 500,
+  state: 2_000,
+  bindings: 2_000,
+  frame: 6_500,
+  seed: 31_500,
+} as const;
+
+/** Per-file limits in characters; MEMORY.md is no longer written (v3 3.7). */
+export const FILE_LIMITS = {
+  identity: LIMITS.identity,
+  memory: LIMITS.notes,
+  state: LIMITS.state,
+} as const;
+
+/** Characters as the user counts them (code points, not UTF-16 units or bytes). */
+export const charCount = (text: string): number => [...text].length;
 export type AgentFile = keyof typeof FILE_LIMITS;
 export const FILE_NAMES: Record<AgentFile, string> = {
   identity: "IDENTITY.md",
@@ -251,3 +303,69 @@ export const OPEN_STATES: readonly TaskState[] = [
   "needs_you",
   "review",
 ];
+
+// ----- schema 2 files (spec v3 section 3) ------------------------------------
+
+export interface Section {
+  id: string;
+  name: string;
+  collapsed: boolean;
+}
+
+export interface SectionsJson {
+  schema: 1;
+  sections: Section[];
+}
+
+export type NoteKind = "preference" | "decision" | "state" | "method";
+export type SyncState = "off" | "pending" | "synced" | "failed" | "local-only";
+
+export interface Note {
+  id: string;
+  text: string;
+  kind: NoteKind;
+  by: "agent" | "user";
+  createdAt: string;
+  updatedAt: string;
+  rev: number;
+  sync: { state: SyncState; rev: number; at: string | null; error: string | null; text?: string };
+}
+
+export interface Retraction {
+  id: string;
+  text: string;
+  removedAt: string;
+  lastRev: number;
+  sync: { state: "pending" | "synced" | "failed"; at: string | null; error: string | null };
+}
+
+export interface NotesJson {
+  schema: 1;
+  notes: Note[];
+  retractions: Retraction[];
+}
+
+export interface Artifact {
+  id: string;
+  kind: "file" | "link";
+  label: string;
+  target: FileTarget | null;
+  url: string | null;
+  task: string;
+  taskTitle: string;
+  entryId: string;
+  ts: string;
+  pinnedAt: string | null;
+  kept: { path: string; copiedAt: string } | null;
+  missing: boolean;
+}
+
+export interface ArtifactsJson {
+  schema: 1;
+  items: Artifact[];
+}
+
+export interface StarredJson {
+  schema: 1;
+  items: Array<{ key: string; at: string }>;
+}

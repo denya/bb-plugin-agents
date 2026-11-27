@@ -3,17 +3,19 @@
 import { chatNum, sha256, slugify } from "./ids.ts";
 import { errMessage, type Runtime } from "./runtime.ts";
 import { scrub } from "./scrub.ts";
-import { emptyFrontDesk } from "./store.ts";
+import { newAgentJson } from "./store.ts";
 import { archiveCheck } from "./tasks.ts";
 import {
   type AgentFile,
   type AgentJson,
   type Binding,
+  charCount,
   FILE_LIMITS,
   OPEN_STATES,
   type PublicEntry,
   type Task,
 } from "./types.ts";
+import { withoutVis } from "./vis.ts";
 
 export interface AgentSummary {
   slug: string;
@@ -25,13 +27,19 @@ export interface AgentSummary {
   archived: boolean;
   working: boolean;
   hasFrontDesk: boolean;
+  sectionId: string | null;
+  order: number;
+  avatar: AgentJson["avatar"];
+  defaultModel: { providerId: string; model: string; reasoningLevel: string };
+  role: string;
 }
 
 function lastPublicLine(entries: readonly PublicEntry[]): string {
   for (let i = entries.length - 1; i >= 0; i--) {
     const e = entries[i];
     if (!e) continue;
-    if (e.kind === "agent" || e.kind === "user") return e.text.split("\n")[0]?.slice(0, 120) ?? "";
+    if (e.kind === "agent" || e.kind === "user")
+      return withoutVis(e.text).split("\n")[0]?.slice(0, 120) ?? "";
     if (e.kind === "task") return `${e.title}`.slice(0, 120);
   }
   return "";
@@ -62,6 +70,15 @@ export function summarize(rt: Runtime, slug: string): AgentSummary {
     archived: record.agent.archivedAt !== null,
     working: rt.working.has(slug),
     hasFrontDesk: record.agent.frontDesk.threadId !== null,
+    sectionId: record.agent.sectionId ?? null,
+    order: record.agent.order ?? 0,
+    avatar: record.agent.avatar ?? null,
+    defaultModel: {
+      providerId: rt.settings.frontDeskProvider,
+      model: rt.deskModel(slug, null).model,
+      reasoningLevel: rt.deskModel(slug, null).reasoning,
+    },
+    role: rt.roleLine(slug),
   };
 }
 
@@ -71,26 +88,25 @@ export function listAgents(rt: Runtime): AgentSummary[] {
 
 export async function createAgent(
   rt: Runtime,
-  input: { name: string; role: string; bindings: Binding[] },
+  input: { name: string; role: string; bindings: Binding[]; sectionId?: string | null },
 ): Promise<AgentSummary> {
   const name = input.name.trim();
   if (!name) throw new Error("An agent needs a name.");
   let slug = slugify(name);
   for (let i = 2; rt.store.get(slug); i++) slug = `${slugify(name)}-${i}`;
   const identity = input.role.trim() ? `${input.role.trim()}\n` : "";
-  if (Buffer.byteLength(identity, "utf8") > FILE_LIMITS.identity)
-    throw new Error("The role is too long.");
-  const agent: AgentJson = {
-    schema: 1,
+  if (charCount(identity) > FILE_LIMITS.identity)
+    throw new Error(
+      `The instructions are too long: ${charCount(identity)} of ${FILE_LIMITS.identity} characters.`,
+    );
+  const agent: AgentJson = newAgentJson({
     slug,
     name,
-    createdAt: new Date().toISOString(),
-    archivedAt: null,
-    frontDesk: emptyFrontDesk(),
     bindings: input.bindings.map((b) => ({ ...b, note: b.note ?? "" })),
-    stateCursor: null,
-    readCursor: null,
-  };
+    order: rt.store.slugs().length + 1,
+    sectionId: input.sectionId ?? null,
+  });
+
   await rt.store.create(agent, identity);
   await rt.rebuildSeed(slug);
   rt.signal(slug, "created");
@@ -198,16 +214,44 @@ export async function unarchiveAgent(rt: Runtime, slug: string): Promise<AgentSu
 
 export function chatList(
   rt: Runtime,
-  input: { slug: string; before?: string | undefined; limit: number },
-): { entries: PublicEntry[]; hasMore: boolean; working: boolean } {
+  input: {
+    slug: string;
+    before?: string | undefined;
+    around?: string | undefined;
+    after?: string | undefined;
+    limit: number;
+  },
+): {
+  entries: PublicEntry[];
+  hasMore: boolean;
+  hasNewer: boolean;
+  working: boolean;
+  starred: string[];
+} {
   const all = rt.store.view(input.slug);
-  const end = input.before ? all.findIndex((e) => e.id === input.before) : all.length;
-  const stop = end < 0 ? all.length : end;
-  const start = Math.max(0, stop - input.limit);
+  let start: number;
+  let stop: number;
+  const at = (id: string | undefined) => (id ? all.findIndex((e) => e.id === id) : -1);
+  if (input.around && at(input.around) >= 0) {
+    // v3 10.3: a window centred on an older entry.
+    const i = at(input.around);
+    start = Math.max(0, i - Math.floor(input.limit / 2));
+    stop = Math.min(all.length, start + input.limit);
+    start = Math.max(0, stop - input.limit);
+  } else if (input.after && at(input.after) >= 0) {
+    start = at(input.after) + 1;
+    stop = Math.min(all.length, start + input.limit);
+  } else {
+    const end = input.before ? at(input.before) : all.length;
+    stop = end < 0 ? all.length : end;
+    start = Math.max(0, stop - input.limit);
+  }
   return {
     entries: all.slice(start, stop),
     hasMore: start > 0,
+    hasNewer: stop < all.length,
     working: rt.working.has(input.slug),
+    starred: rt.store.require(input.slug).starred.items.map((i) => i.key),
   };
 }
 

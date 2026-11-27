@@ -1,11 +1,13 @@
 // Agents plugin backend (spec sections 5–8).
 
+import { randomBytes } from "node:crypto";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { cliCommand, defineCli, PluginCliError } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { rpcContract } from "./contract.ts";
 import { find } from "./lib/find.ts";
 import { newClientKey } from "./lib/ids.ts";
+import { migrateAll } from "./lib/migrate.ts";
 import {
   archiveAgent,
   chatList,
@@ -23,6 +25,7 @@ import {
 } from "./lib/ops.ts";
 import { Roles } from "./lib/roles.ts";
 import { errMessage, Runtime } from "./lib/runtime.ts";
+import { setStar } from "./lib/stars.ts";
 import { Store } from "./lib/store.ts";
 import {
   closeTask,
@@ -35,6 +38,18 @@ import {
   tellTask,
 } from "./lib/tasks.ts";
 import { FILE_LIMITS, type Settings, type UserEntry } from "./lib/types.ts";
+import {
+  BODY_CSP,
+  bodyDocument,
+  checkOrigin,
+  htmlResponse,
+  notFound,
+  readVis,
+  VIS_ID,
+  VisTokens,
+  wrapperCsp,
+  wrapperDocument,
+} from "./lib/vis.ts";
 
 export { rpcContract };
 
@@ -44,8 +59,8 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
   const settingsHandle = bb.settings.define({
     agentsRoot: { type: "string", label: "Agents folder", default: "~/.bb/agents" },
     frontDeskProvider: { type: "string", label: "Front-desk provider", default: "claude-code" },
-    frontDeskModel: { type: "string", label: "Front-desk model", default: "claude-sonnet-5-5" },
-    frontDeskReasoning: { type: "string", label: "Front-desk reasoning level", default: "low" },
+    frontDeskModel: { type: "string", label: "Front-desk model", default: "claude-opus-5-5" },
+    frontDeskReasoning: { type: "string", label: "Front-desk reasoning level", default: "medium" },
     frontDeskPermissionMode: {
       type: "select",
       label: "Front-desk permission mode",
@@ -115,6 +130,9 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
   const settings = toSettings(await settingsHandle.get());
   const store = new Store(settings.agentsRoot);
   await store.loadAll();
+  // v3 3.7: schema 2, idempotent; IDENTITY.md and MEMORY.md are only read.
+  const migrated = await migrateAll(store, { hindsightConfigured: false });
+  if (migrated.length) bb.log.info(`migration: ${migrated.join("; ")}`);
   const roles = new Roles();
   roles.rebuild(
     store
@@ -301,6 +319,8 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         agents: listAgents(rt),
         diagnostics: rt.settings.showDiagnostics,
         personalProjectId: rt.personalProjectId,
+        primaryHostId: rt.primaryHostId,
+        frontDeskProvider: rt.settings.frontDeskProvider,
       };
     },
     "agents.create": async (input) =>
@@ -309,14 +329,28 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     "agents.archive": ({ slug }) => archiveAgent(rt, requireSlug(slug)),
     "agents.unarchive": ({ slug }) => unarchiveAgent(rt, requireSlug(slug)),
     "chat.list": (input) => chatList(rt, { ...input, slug: requireSlug(input.slug) }),
-    "chat.send": (input) =>
+    "chat.send": async (input) =>
       rt.chatSend(requireSlug(input.slug), {
         clientKey: input.clientKey,
         text: input.text,
         attachments: input.attachments,
         replyTo: input.replyTo,
         sender: { kind: "user" },
+        pick: input.pick ? await rt.validatePick(input.pick) : null,
       }),
+    "stars.set": ({ slug, key, starred }) =>
+      store.run(requireSlug(slug), async () => {
+        if (setStar(store.require(slug).starred, key, starred)) {
+          await store.saveStarred(slug);
+          rt.signal(slug, "stars");
+        }
+        return { ok: true as const };
+      }),
+    "vis.source": async ({ slug, id }) => {
+      const html = await readVis(store.dir(requireSlug(slug)), id);
+      if (html === null) throw new Error("No such visualization.");
+      return { html };
+    },
     "chat.retrySend": ({ slug, entryId }) => rt.retrySend(requireSlug(slug), entryId),
     "chat.markRead": async ({ slug, entryId }) => {
       await markRead(rt, requireSlug(slug), entryId);
@@ -521,6 +555,47 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         }),
       },
     }),
+  );
+
+  // ----- inline visualizations (spec v3 10.5) ------------------------------
+  const visTokens = new VisTokens();
+  const q = (c: { req: { query(k: string): string | undefined } }, k: string) =>
+    c.req.query(k) ?? "";
+  bb.http.route(
+    "GET",
+    "/vis",
+    async (c) => {
+      const slug = q(c, "slug");
+      const id = q(c, "id");
+      if (!store.get(slug) || !VIS_ID.test(id) || (await readVis(store.dir(slug), id)) === null)
+        return notFound();
+      const forwarded = c.req.header("x-forwarded-host")?.split(",")[0]?.trim() ?? null;
+      const origin = checkOrigin(q(c, "o") || null, c.req.header("host") ?? null, forwarded);
+      if (!origin) return new Response("Bad origin", { status: 400 });
+      const nonce = randomBytes(16).toString("base64");
+      return htmlResponse(wrapperDocument(slug, id, visTokens.issue(slug, id), nonce), 200, {
+        "Content-Security-Policy": wrapperCsp(origin, nonce),
+        "Cache-Control": "no-store",
+      });
+    },
+    { auth: "local" },
+  );
+  bb.http.route(
+    "GET",
+    "/vis-body",
+    async (c) => {
+      const slug = q(c, "slug");
+      const id = q(c, "id");
+      if (!store.get(slug) || !VIS_ID.test(id) || !visTokens.verify(q(c, "t"), slug, id))
+        return notFound();
+      const html = await readVis(store.dir(slug), id);
+      if (html === null) return notFound();
+      return htmlResponse(bodyDocument(html), 200, {
+        "Content-Security-Policy": BODY_CSP,
+        "Cache-Control": "private, max-age=300",
+      });
+    },
+    { auth: "none" },
   );
 
   // ----- events (spec 7.4) -------------------------------------------------

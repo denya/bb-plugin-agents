@@ -1,0 +1,87 @@
+// Migration to schema 2 (spec v3 3.7). Runs on plugin start, per agent folder,
+// inside the agent's queue. Each step is skipped when its target exists, so a
+// second run changes nothing. IDENTITY.md and MEMORY.md are only read.
+
+import { addArtifactsFromEntry } from "./artifacts.ts";
+import { notesFromMemory } from "./notes.ts";
+import { emptyFrontDesk, type Store } from "./store.ts";
+
+export interface MigrationOptions {
+  /** Hindsight configured (address on the tailnet). */
+  hindsightConfigured: boolean;
+}
+
+export async function migrateAll(store: Store, opts: MigrationOptions): Promise<string[]> {
+  const notes: string[] = [];
+  if (!(await store.sectionsFileExists())) {
+    store.sections = { schema: 1, sections: [] };
+    await store.saveSections();
+    notes.push("created sections.json");
+  }
+  // order: rank by createdAt among all agents (step 1).
+  const ranked = store
+    .slugs()
+    .map((s) => store.require(s).agent)
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+    .map((a) => a.slug);
+  for (const slug of store.slugs()) {
+    const done = await store.run(slug, () =>
+      migrateAgent(store, slug, ranked.indexOf(slug) + 1, opts),
+    );
+    if (done.length) notes.push(`${slug}: ${done.join(", ")}`);
+  }
+  return notes;
+}
+
+export async function migrateAgent(
+  store: Store,
+  slug: string,
+  rank: number,
+  opts: MigrationOptions,
+): Promise<string[]> {
+  const record = store.require(slug);
+  const a = record.agent;
+  const done: string[] = [];
+  if (a.schema !== 2) {
+    const sync = a.archivedAt === null && !slug.startsWith("sandbox");
+    a.sectionId = a.sectionId ?? null;
+    a.order = typeof a.order === "number" ? a.order : rank;
+    a.avatar = a.avatar ?? null;
+    a.model = a.model ?? null;
+    a.hindsightTags = Array.isArray(a.hindsightTags) ? a.hindsightTags : [];
+    a.hindsightSync = typeof a.hindsightSync === "boolean" ? a.hindsightSync : sync;
+    // A live dispatcher session still advertises the old agents_remember
+    // shape; rebuild it before its next message (implementation note).
+    a.seedDirty = a.frontDesk.threadId !== null;
+    a.frontDesk = { ...emptyFrontDesk(), ...a.frontDesk, turnEntryId: null, turnPick: null };
+    a.schema = 2;
+    await store.saveAgent(slug);
+    done.push("agent.json schema 2");
+  }
+  if (!(await store.exists(slug, "notes.json"))) {
+    const memory = await store.readFileText(slug, "memory");
+    const sending = opts.hindsightConfigured && a.hindsightSync;
+    record.notes = {
+      schema: 1,
+      notes: notesFromMemory(memory, sending, a.createdAt),
+      retractions: [],
+    };
+    await store.saveNotes(slug);
+    done.push(`notes.json (${record.notes.notes.length} notes)`);
+  }
+  if (!(await store.exists(slug, "artifacts.json"))) {
+    record.artifacts = { schema: 1, items: [] };
+    for (const e of store.view(slug)) {
+      if (e.kind === "task" && (e.event === "result" || e.event === "review"))
+        addArtifactsFromEntry(record.artifacts, e);
+    }
+    await store.saveArtifacts(slug);
+    done.push(`artifacts.json (${record.artifacts.items.length} items)`);
+  }
+  if (!(await store.exists(slug, "starred.json"))) {
+    record.starred = { schema: 1, items: [] };
+    await store.saveStarred(slug);
+    done.push("starred.json");
+  }
+  return done;
+}

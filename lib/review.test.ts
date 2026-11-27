@@ -4,7 +4,7 @@ import { appendFile, mkdir, mkdtemp, symlink } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fakeRuntime } from "./fakes.ts";
-import { Store } from "./store.ts";
+import { newAgentJson, Store } from "./store.ts";
 import { startTask } from "./tasks.ts";
 
 test("a clearContext with an unknown outcome is recovered from the context_clear event", async () => {
@@ -87,21 +87,7 @@ test("a corrupt chat line does not hide the lines after it", async () => {
   const root = await mkdtemp(join(tmpdir(), "agents-corrupt-"));
   const store = new Store(root);
   await store.loadAll();
-  const { emptyFrontDesk } = await import("./store.ts");
-  await store.create(
-    {
-      schema: 1,
-      slug: "s",
-      name: "S",
-      createdAt: "",
-      archivedAt: null,
-      frontDesk: emptyFrontDesk(),
-      bindings: [],
-      stateCursor: null,
-      readCursor: null,
-    },
-    "",
-  );
+  await store.create(newAgentJson({ slug: "s", name: "S" }), "");
   await store.append("s", { kind: "agent", text: "one" });
   await appendFile(join(root, "s", "chat.jsonl"), '{"id":"c_000002","kind":"ag\n');
   const reopened = new Store(root);

@@ -24,6 +24,8 @@ export const rpcContract = defineRpcContract({
       agents: z.array(json<AgentSummary>()),
       diagnostics: z.boolean(),
       personalProjectId: z.string().nullable(),
+      primaryHostId: z.string().nullable(),
+      frontDeskProvider: z.string(),
     }),
     tags: () => ["agents"],
   },
@@ -57,12 +59,20 @@ export const rpcContract = defineRpcContract({
   "agents.unarchive": { input: z.object({ slug }).strict(), output: json<AgentSummary>() },
   "chat.list": {
     input: z
-      .object({ slug, before: z.string().optional(), limit: z.number().int().min(1).max(500) })
+      .object({
+        slug,
+        before: z.string().optional(),
+        around: z.string().optional(),
+        after: z.string().optional(),
+        limit: z.number().int().min(1).max(500),
+      })
       .strict(),
     output: z.object({
       entries: z.array(json<PublicEntry>()),
       hasMore: z.boolean(),
+      hasNewer: z.boolean(),
       working: z.boolean(),
+      starred: z.array(z.string()),
     }),
     tags: ({ slug }) => [`chat:${slug}`],
   },
@@ -84,6 +94,14 @@ export const rpcContract = defineRpcContract({
           .max(20)
           .default([]),
         replyTo: z.string().nullable().default(null),
+        pick: z
+          .object({
+            providerId: z.string().min(1),
+            model: z.string().min(1),
+            reasoningLevel: z.string().min(1),
+          })
+          .nullable()
+          .default(null),
       })
       .strict(),
     output: json<PublicEntry>(),
@@ -137,6 +155,14 @@ export const rpcContract = defineRpcContract({
   "frontdesk.thread": {
     input: z.object({ slug, purpose: z.enum(["diagnostics", "interaction"]) }).strict(),
     output: z.object({ threadId: z.string().nullable() }),
+  },
+  "stars.set": {
+    input: z.object({ slug, key: z.string().regex(/^e:c_\d{6}$/), starred: z.boolean() }).strict(),
+    output: ok,
+  },
+  "vis.source": {
+    input: z.object({ slug, id: z.string().regex(/^v_[0-9a-f]{12}_[0-9]$/) }).strict(),
+    output: z.object({ html: z.string() }),
   },
   doctor: {
     input: z.null(),

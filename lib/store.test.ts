@@ -3,21 +3,11 @@ import { appendFile, mkdtemp, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildFrontDeskInput } from "./stateblock.ts";
-import { emptyFrontDesk, Store } from "./store.ts";
+import { newAgentJson, Store } from "./store.ts";
 import type { AgentJson, Task } from "./types.ts";
 
 function agent(slug: string): AgentJson {
-  return {
-    schema: 1,
-    slug,
-    name: "Sandbox",
-    createdAt: "2026-11-27T00:00:00Z",
-    archivedAt: null,
-    frontDesk: emptyFrontDesk(),
-    bindings: [],
-    stateCursor: null,
-    readCursor: null,
-  };
+  return newAgentJson({ slug, name: "Sandbox" });
 }
 
 describe("Store", () => {

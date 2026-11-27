@@ -17,11 +17,16 @@ import { chatId, chatNum, sha256 } from "./ids.ts";
 import {
   type AgentFile,
   type AgentJson,
+  type ArtifactsJson,
   type ChatEntry,
+  charCount,
   FILE_LIMITS,
   FILE_NAMES,
   type NewEntry,
+  type NotesJson,
   type PublicEntry,
+  type SectionsJson,
+  type StarredJson,
   type Task,
   type TasksJson,
 } from "./types.ts";
@@ -39,7 +44,14 @@ export interface AgentRecord {
   keys: Set<string>;
   nextNum: number;
   fileMtimes: Record<AgentFile, number>;
+  notes: NotesJson;
+  artifacts: ArtifactsJson;
+  starred: StarredJson;
 }
+
+export const emptyNotes = (): NotesJson => ({ schema: 1, notes: [], retractions: [] });
+export const emptyArtifacts = (): ArtifactsJson => ({ schema: 1, items: [] });
+export const emptyStarred = (): StarredJson => ({ schema: 1, items: [] });
 
 /** Test hooks (acceptance tests 25 and 35); never set in normal operation. */
 export const testHooks: {
@@ -81,6 +93,36 @@ export function emptyFrontDesk(): AgentJson["frontDesk"] {
     historySentForGeneration: -1,
     lastOpenTasksHash: null,
     countedTurns: [],
+    turnEntryId: null,
+    turnPick: null,
+  };
+}
+
+/** A new agent record in schema 2 (spec v3 3.2). */
+export function newAgentJson(fields: {
+  slug: string;
+  name: string;
+  bindings?: AgentJson["bindings"];
+  order?: number;
+  sectionId?: string | null;
+}): AgentJson {
+  return {
+    schema: 2,
+    slug: fields.slug,
+    name: fields.name,
+    createdAt: new Date().toISOString(),
+    archivedAt: null,
+    frontDesk: emptyFrontDesk(),
+    bindings: fields.bindings ?? [],
+    stateCursor: null,
+    readCursor: null,
+    sectionId: fields.sectionId ?? null,
+    order: fields.order ?? 1,
+    avatar: null,
+    model: null,
+    hindsightTags: [],
+    hindsightSync: false,
+    seedDirty: false,
   };
 }
 
@@ -106,6 +148,7 @@ export class Store {
   readonly root: string;
   private readonly records = new Map<string, AgentRecord>();
   private readonly queues = new Map<string, Promise<unknown>>();
+  sections: SectionsJson = { schema: 1, sections: [] };
   /** Corrupt chat lines skipped while loading (reported by doctor). */
   skippedLines = 0;
 
@@ -144,6 +187,10 @@ export class Store {
 
   async loadAll(): Promise<void> {
     await mkdir(this.root, { recursive: true });
+    this.sections = (await readJson<SectionsJson>(join(this.root, "sections.json"))) ?? {
+      schema: 1,
+      sections: [],
+    };
     const names = await readdir(this.root, { withFileTypes: true });
     for (const entry of names) {
       if (!entry.isDirectory()) continue;
@@ -172,7 +219,53 @@ export class Store {
       keys,
       nextNum: maxNum + 1,
       fileMtimes: await this.fileMtimes(slug),
+      notes: (await readJson<NotesJson>(join(dir, "notes.json"))) ?? emptyNotes(),
+      artifacts: (await readJson<ArtifactsJson>(join(dir, "artifacts.json"))) ?? emptyArtifacts(),
+      starred: (await readJson<StarredJson>(join(dir, "starred.json"))) ?? emptyStarred(),
     };
+  }
+
+  /** Whether a schema-2 file exists on disk (migration steps are skipped then). */
+  async exists(slug: string, file: string): Promise<boolean> {
+    try {
+      await stat(join(this.dir(slug), file));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async saveNotes(slug: string): Promise<void> {
+    await this.saveJson(slug, "notes.json", this.require(slug).notes);
+  }
+
+  async saveArtifacts(slug: string): Promise<void> {
+    await this.saveJson(slug, "artifacts.json", this.require(slug).artifacts);
+  }
+
+  async saveStarred(slug: string): Promise<void> {
+    await this.saveJson(slug, "starred.json", this.require(slug).starred);
+  }
+
+  private async saveJson(slug: string, name: string, value: unknown): Promise<void> {
+    await atomicWrite(join(this.dir(slug), name), `${JSON.stringify(value, null, 2)}\n`);
+  }
+
+  /** sections.json is written inside one global queue (spec v3 3). */
+  async saveSections(): Promise<void> {
+    await atomicWrite(
+      join(this.root, "sections.json"),
+      `${JSON.stringify(this.sections, null, 2)}\n`,
+    );
+  }
+
+  async sectionsFileExists(): Promise<boolean> {
+    try {
+      await stat(join(this.root, "sections.json"));
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   private async loadChat(path: string): Promise<ChatEntry[]> {
@@ -236,8 +329,14 @@ export class Store {
       keys: new Set(),
       nextNum: 1,
       fileMtimes: await this.fileMtimes(agent.slug),
+      notes: emptyNotes(),
+      artifacts: emptyArtifacts(),
+      starred: emptyStarred(),
     };
     this.records.set(agent.slug, record);
+    await this.saveNotes(agent.slug);
+    await this.saveArtifacts(agent.slug);
+    await this.saveStarred(agent.slug);
     return record;
   }
 
@@ -308,8 +407,11 @@ export class Store {
   }
 
   async writeFileText(slug: string, file: AgentFile, content: string): Promise<string> {
-    if (Buffer.byteLength(content, "utf8") > FILE_LIMITS[file]) {
-      throw new Error(`${FILE_NAMES[file]} is limited to ${FILE_LIMITS[file]} bytes.`);
+    const used = charCount(content);
+    if (used > FILE_LIMITS[file]) {
+      throw new Error(
+        `Too long: ${used.toLocaleString("en")} of ${FILE_LIMITS[file].toLocaleString("en")} characters.`,
+      );
     }
     await atomicWrite(join(this.dir(slug), FILE_NAMES[file]), content);
     const record = this.require(slug);

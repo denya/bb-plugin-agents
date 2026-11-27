@@ -4,6 +4,7 @@
 export interface EventRowLike {
   seq: number;
   type: string;
+  createdAt?: number | string;
   scope?: { kind: string; turnId?: string } | null;
   data?: unknown;
 }
@@ -17,7 +18,18 @@ export interface TurnOutcome {
   error: string | null;
   /** seq of the turn/completed row: the cursor after handling this outcome. */
   seq: number;
+  /** v3 10.4: how long the turn ran (turn/completed minus turn/started), when known. */
+  ranMs?: number;
 }
+
+const msOf = (v: unknown): number | null => {
+  if (typeof v === "number" && Number.isFinite(v)) return v;
+  if (typeof v === "string") {
+    const t = Date.parse(v);
+    return Number.isFinite(t) ? t : null;
+  }
+  return null;
+};
 
 export const TURN_EVENT_TYPES = [
   "turn/started",
@@ -50,7 +62,10 @@ function errorText(data: Record<string, unknown>): string | null {
  * not reported; the caller keeps the cursor before it.
  */
 export function reduceTurns(rows: readonly EventRowLike[]): TurnOutcome[] {
-  const open = new Map<string, { text: string | null; error: string | null }>();
+  const open = new Map<
+    string,
+    { text: string | null; error: string | null; start: number | null }
+  >();
   const outcomes: TurnOutcome[] = [];
   for (const row of rows) {
     const turnId = turnIdOf(row);
@@ -58,7 +73,7 @@ export function reduceTurns(rows: readonly EventRowLike[]): TurnOutcome[] {
     const data = rec(row.data);
     if (row.type === "turn/started") {
       if (data.parentToolCallId !== undefined && data.parentToolCallId !== null) continue;
-      open.set(turnId, { text: null, error: null });
+      open.set(turnId, { text: null, error: null, start: msOf(row.createdAt) });
       continue;
     }
     const turn = open.get(turnId);
@@ -78,6 +93,9 @@ export function reduceTurns(rows: readonly EventRowLike[]): TurnOutcome[] {
     }
     if (row.type === "turn/completed") {
       open.delete(turnId);
+      const end = msOf(row.createdAt);
+      const ran =
+        turn.start !== null && end !== null && end >= turn.start ? { ranMs: end - turn.start } : {};
       const status = typeof data.status === "string" ? data.status : "completed";
       if (status === "completed") {
         const text = (turn.text ?? "").trim();
@@ -87,9 +105,17 @@ export function reduceTurns(rows: readonly EventRowLike[]): TurnOutcome[] {
           text,
           error: null,
           seq: row.seq,
+          ...ran,
         });
       } else if (status === "interrupted" || status === "cancelled" || status === "stopped") {
-        outcomes.push({ turnId, status: "interrupted", text: "", error: null, seq: row.seq });
+        outcomes.push({
+          turnId,
+          status: "interrupted",
+          text: "",
+          error: null,
+          seq: row.seq,
+          ...ran,
+        });
       } else {
         outcomes.push({
           turnId,
@@ -97,6 +123,7 @@ export function reduceTurns(rows: readonly EventRowLike[]): TurnOutcome[] {
           text: "",
           error: errorText(data) ?? turn.error,
           seq: row.seq,
+          ...ran,
         });
       }
     }
@@ -130,11 +157,11 @@ export interface WorkerEnvelope {
 export function parseEnvelope(raw: string): WorkerEnvelope {
   const lines = raw.replace(/\r\n/g, "\n").split("\n");
   const at = lines.findIndex((l) => /^\s*\**STATUS:/i.test(l));
-  if (at < 0) return { status: null, text: raw.trim().slice(0, 2000), files: [] };
+  if (at < 0) return { status: null, text: raw.trim(), files: [] };
   const header = (lines[at] ?? "").replace(/\*/g, "");
   const m = /STATUS:\s*(done|question|failed)\b/i.exec(header);
   const status = m ? ((m[1] ?? "").toLowerCase() as WorkerEnvelope["status"]) : null;
-  if (!status) return { status: null, text: raw.trim().slice(0, 2000), files: [] };
+  if (!status) return { status: null, text: raw.trim(), files: [] };
   const rest = lines.slice(at + 1);
   const filesAt = rest.findIndex((l) => /^\s*\**FILES:\**\s*$/i.test(l));
   const body = (filesAt < 0 ? rest : rest.slice(0, filesAt)).join("\n").trim();
@@ -150,5 +177,33 @@ export function parseEnvelope(raw: string): WorkerEnvelope {
               .replace(/^`|`$/g, ""),
           )
           .filter((l) => l.length > 0);
-  return { status, text: body.slice(0, 2000), files };
+  return { status, text: body, files };
+}
+
+export const RESULT_MAX_CHARS = 6_000;
+
+/**
+ * Cuts a result's text (visualization markers do not count) at the last
+ * paragraph end before the limit (spec v3 10.4). The marker lines survive.
+ */
+export function cutResult(text: string, limit = RESULT_MAX_CHARS): string {
+  const visible = text
+    .split("\n")
+    .filter((l) => !/^\s*::agents-vis\b/.test(l))
+    .join("\n");
+  if ([...visible].length <= limit) return text;
+  const lines = text.split("\n");
+  const out: string[] = [];
+  let count = 0;
+  let lastParagraphEnd = 0;
+  for (const line of lines) {
+    const isVis = /^\s*::agents-vis\b/.test(line);
+    const add = isVis ? 0 : [...line].length + 1;
+    if (count + add > limit) break;
+    out.push(line);
+    count += add;
+    if (line.trim() === "") lastParagraphEnd = out.length;
+  }
+  const kept = lastParagraphEnd > 0 ? out.slice(0, lastParagraphEnd) : out;
+  return `${kept.join("\n").trimEnd()}\n\nThe rest is in the work — Open`;
 }
