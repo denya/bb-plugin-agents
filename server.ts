@@ -6,6 +6,7 @@ import { cliCommand, defineCli, PluginCliError } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { rpcContract } from "./contract.ts";
 import { readAvatar } from "./lib/avatar.ts";
+import { v3Commands } from "./lib/cli3.ts";
 import { find } from "./lib/find.ts";
 import { Hindsight, parseHeaders } from "./lib/hindsight.ts";
 import { newClientKey, sha256 } from "./lib/ids.ts";
@@ -587,6 +588,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       name: "agents",
       summary: "Talk to the user's agents and inspect them",
       commands: {
+        ...v3Commands(rt, needAgent),
         list: cliCommand({
           summary: "List agents",
           options: { json },
@@ -709,10 +711,23 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
             { name: "slug", description: "Agent slug", required: true },
             { name: "text", description: "Message", required: true, variadic: true },
           ],
-          options: { json },
+          options: {
+            provider: { type: "string", description: "Model for this message: provider id" },
+            model: { type: "string", description: "Model for this message: model id" },
+            reasoning: { type: "string", description: "Model for this message: reasoning level" },
+            json,
+          },
           run: async ({ positionals, options }, ctx) => {
             const slug = needAgent(positionals.slug);
             const text = positionals.text.join(" ").trim();
+            // v3 6.3: a pick for this one message, checked against the catalog.
+            const pick = options.model
+              ? await rt.validatePick({
+                  providerId: options.provider ?? rt.settings.frontDeskProvider,
+                  model: options.model,
+                  reasoningLevel: options.reasoning ?? "medium",
+                })
+              : null;
             if (!text) throw new PluginCliError("Nothing to send.", { code: "empty" });
             const sender: UserEntry["sender"] = ctx.threadId
               ? { kind: "agent-thread", threadId: ctx.threadId }
@@ -723,6 +738,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
               attachments: [],
               replyTo: null,
               sender,
+              pick,
             });
             return out(options.json, { delivery: entry.delivery }, `Sent (${entry.delivery}).`);
           },
@@ -778,15 +794,41 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
           options: { json },
           run: async ({ options }) => {
             const report = await rt.reconcileAll(true);
-            const text = report.agents.length
-              ? report.agents
-                  .map(
-                    (a) =>
-                      `${a.slug}: front desk ${a.frontDesk}${a.notes.length ? `\n  - ${a.notes.join("\n  - ")}` : ""}`,
-                  )
-                  .join("\n")
-              : "No agents.";
-            return out(options.json, report, text);
+            // v3 11.4: what the panel cannot show at a glance.
+            const week = Date.now() - 7 * 86_400_000;
+            const mem = rt.memory?.status();
+            const checks: string[] = [
+              `shared memory: ${mem?.state ?? "off"}${mem?.reason ? ` (${mem.reason})` : ""}`,
+            ];
+            for (const slug of store.slugs()) {
+              const r = store.require(slug);
+              const a = r.agent;
+              const ident = await store.readFileText(slug, "identity");
+              if ([...ident].length > LIMITS.identity)
+                checks.push(
+                  `${a.name}: instructions are ${[...ident].length} of ${LIMITS.identity} characters; the end does not reach the agent`,
+                );
+              const old = r.notes.notes.filter(
+                (n) => n.sync.state === "pending" && Date.parse(n.updatedAt) < week,
+              );
+              if (old.length)
+                checks.push(`${a.name}: ${old.length} notes pending for more than 7 days`);
+              if (a.avatar?.kind === "image" && !(await readAvatar(store.dir(slug), a)))
+                checks.push(`${a.name}: the picture file is missing`);
+              if (a.sectionId && !store.sections.sections.some((x) => x.id === a.sectionId))
+                checks.push(`${a.name}: its section no longer exists (shown under Unassigned)`);
+            }
+            const text =
+              `${checks.join("\n")}\n` +
+              (report.agents.length
+                ? report.agents
+                    .map(
+                      (a) =>
+                        `${a.slug}: front desk ${a.frontDesk}${a.notes.length ? `\n  - ${a.notes.join("\n  - ")}` : ""}`,
+                    )
+                    .join("\n")
+                : "No agents.");
+            return out(options.json, { ...report, checks }, text);
           },
         }),
       },

@@ -1,0 +1,282 @@
+// `bb agents` verbs added by spec v3 (11.4). Human output shows names and
+// titles, never ids; every verb takes --json.
+
+import { readFile } from "node:fs/promises";
+import { cliCommand, PluginCliError } from "@get-bb/plugin-sdk";
+import { removeAvatar, saveSections, setAvatar, updateAgent } from "./ops.ts";
+import { artifactsList, notesList, notesRemove, notesSave, starsList } from "./panel.ts";
+import type { Runtime } from "./runtime.ts";
+
+const json = { type: "boolean" as const, description: "Emit machine-readable JSON" };
+const out = (asJson: boolean | undefined, value: unknown, text: string) => ({
+  exitCode: 0,
+  stdout: asJson ? JSON.stringify(value) : text,
+});
+const day = (iso: string) => iso.slice(0, 10);
+
+export function v3Commands(rt: Runtime, needAgent: (slug: string) => string) {
+  const sectionByName = (name: string) => {
+    const s = rt.store.sections.sections.find(
+      (x) => x.name.toLowerCase() === name.trim().toLowerCase(),
+    );
+    if (!s)
+      throw new PluginCliError(`No section "${name}".`, {
+        code: "section_not_found",
+        hint: "Run `bb agents sections`.",
+      });
+    return s;
+  };
+  return {
+    sections: cliCommand({
+      summary: "List sections; add <name> · rename <name> <new name> · rm <name> · order <name>…",
+      positionals: [
+        { name: "action", description: "add | rename | rm | order", required: false },
+        { name: "names", description: "Section names", required: false, variadic: true },
+      ],
+      options: { json },
+      run: async ({ positionals, options }) => {
+        const list = rt.store.sections.sections.map((s) => ({ ...s }));
+        const names = positionals.names ?? [];
+        const action = positionals.action;
+        if (action === "add") {
+          const name = names.join(" ").trim();
+          await saveSections(rt, [...list, { name, collapsed: false }]);
+          return out(options.json, { added: name }, `Added «${name}».`);
+        }
+        if (action === "rename") {
+          const [from, ...rest] = names;
+          const s = sectionByName(from ?? "");
+          const to = rest.join(" ").trim();
+          await saveSections(
+            rt,
+            list.map((x) => (x.id === s.id ? { ...x, name: to } : x)),
+          );
+          return out(options.json, { renamed: to }, `Renamed to «${to}».`);
+        }
+        if (action === "rm") {
+          const s = sectionByName(names.join(" "));
+          await saveSections(
+            rt,
+            list.filter((x) => x.id !== s.id),
+          );
+          return out(
+            options.json,
+            { removed: s.name },
+            `Removed «${s.name}»; its agents are unassigned.`,
+          );
+        }
+        if (action === "order") {
+          const ordered = names.map((n) => sectionByName(n));
+          const rest = list.filter((x) => !ordered.some((o) => o.id === x.id));
+          await saveSections(rt, [...ordered, ...rest]);
+          return out(
+            options.json,
+            { order: [...ordered, ...rest].map((s) => s.name) },
+            "Order saved.",
+          );
+        }
+        if (action) throw new PluginCliError(`Unknown action "${action}".`, { code: "usage" });
+        const rows = list.map((s) => ({
+          name: s.name,
+          collapsed: s.collapsed,
+          agents: rt.store
+            .slugs()
+            .map((x) => rt.store.require(x).agent)
+            .filter((a) => a.sectionId === s.id && !a.archivedAt)
+            .sort((a, b) => a.order - b.order)
+            .map((a) => a.name),
+        }));
+        const text = rows.length
+          ? rows
+              .map(
+                (r) => `${r.name}${r.collapsed ? " (folded)" : ""}: ${r.agents.join(", ") || "—"}`,
+              )
+              .join("\n")
+          : "No sections.";
+        return out(options.json, rows, text);
+      },
+    }),
+    set: cliCommand({
+      summary:
+        "Change an agent: --section <name> | --no-section, --model, --reasoning, --emoji, --tags, --sync on|off",
+      positionals: [{ name: "slug", description: "Agent slug", required: true }],
+      options: {
+        section: { type: "string", description: "Section name" },
+        "no-section": { type: "boolean", description: "Move to Unassigned" },
+        model: { type: "string", description: "Default model id ('default' = the plugin default)" },
+        reasoning: { type: "string", description: "Reasoning level for --model" },
+        emoji: { type: "string", description: "One emoji as the picture" },
+        tags: { type: "string", description: "Shared-memory topic tags, comma-separated" },
+        sync: { type: "string", description: "Copy notes to shared memory: on | off" },
+        json,
+      },
+      run: async ({ positionals, options }) => {
+        const slug = needAgent(positionals.slug);
+        const sectionId = options["no-section"]
+          ? null
+          : options.section
+            ? sectionByName(options.section).id
+            : undefined;
+        const model =
+          options.model === "default"
+            ? null
+            : options.model
+              ? { model: options.model, reasoning: options.reasoning ?? "medium" }
+              : undefined;
+        if (options.sync && options.sync !== "on" && options.sync !== "off")
+          throw new PluginCliError("--sync takes on or off.", { code: "usage" });
+        const a = await updateAgent(rt, {
+          slug,
+          ...(sectionId !== undefined ? { sectionId } : {}),
+          ...(model !== undefined ? { model } : {}),
+          ...(options.emoji ? { emoji: options.emoji } : {}),
+          ...(options.tags !== undefined
+            ? {
+                hindsightTags: options.tags
+                  .split(",")
+                  .map((t) => t.trim())
+                  .filter(Boolean),
+              }
+            : {}),
+          ...(options.sync ? { hindsightSync: options.sync === "on" } : {}),
+        });
+        return out(options.json, a, `Saved ${a.name}.`);
+      },
+    }),
+    avatar: cliCommand({
+      summary: "Set the picture: --file <png|jpg|webp ≤512 KB> | --clear",
+      positionals: [{ name: "slug", description: "Agent slug", required: true }],
+      options: {
+        file: { type: "string", description: "Image file" },
+        clear: { type: "boolean", description: "Back to initials" },
+        generate: { type: "boolean", description: "Not available yet" },
+        json,
+      },
+      run: async ({ positionals, options }) => {
+        const slug = needAgent(positionals.slug);
+        if (options.generate)
+          throw new PluginCliError(
+            "Generating a picture is not built yet; use --file or an emoji.",
+            { code: "not_built" },
+          );
+        if (options.clear) {
+          await removeAvatar(rt, slug);
+          return out(options.json, { cleared: true }, "Picture removed.");
+        }
+        if (!options.file) throw new PluginCliError("Give --file or --clear.", { code: "usage" });
+        const bytes = await readFile(options.file);
+        const mime = bytes[0] === 0x89 ? "png" : bytes[0] === 0xff ? "jpeg" : "webp";
+        const v = await setAvatar(
+          rt,
+          slug,
+          `data:image/${mime};base64,${bytes.toString("base64")}`,
+        );
+        return out(options.json, { v }, "Picture set.");
+      },
+    }),
+    notes: cliCommand({
+      summary: "List notes; add <text> · rm <number>",
+      positionals: [
+        { name: "slug", description: "Agent slug", required: true },
+        { name: "action", description: "add | rm", required: false },
+        { name: "rest", description: "Text or number", required: false, variadic: true },
+      ],
+      options: { json },
+      run: async ({ positionals, options }) => {
+        const slug = needAgent(positionals.slug);
+        const rest = (positionals.rest ?? []).join(" ").trim();
+        if (positionals.action === "add") {
+          const n = await notesSave(rt, { slug, text: rest });
+          return out(options.json, n, "Note saved.");
+        }
+        const view = await notesList(rt, slug);
+        if (positionals.action === "rm") {
+          const note = view.notes[Number(rest) - 1];
+          if (!note) throw new PluginCliError(`No note number ${rest}.`, { code: "not_found" });
+          await notesRemove(rt, slug, note.id);
+          return out(options.json, { removed: note.text }, "Note removed.");
+        }
+        if (positionals.action)
+          throw new PluginCliError("Use add <text> or rm <number>.", { code: "usage" });
+        const text = view.notes.length
+          ? view.notes
+              .map(
+                (n, i) =>
+                  `${i + 1}. ${n.text}  (${day(n.createdAt)}, ${n.by === "user" ? "you" : "agent"}, ${n.sync.state})`,
+              )
+              .join("\n")
+          : "No notes.";
+        return out(
+          options.json,
+          { ...view, notes: view.notes.map(({ id: _id, ...n }) => n) },
+          `${text}\n${view.used} of ${view.limit} characters`,
+        );
+      },
+    }),
+    files: cliCommand({
+      summary: "Files and links from results (--pinned: only pinned)",
+      positionals: [{ name: "slug", description: "Agent slug", required: true }],
+      options: { pinned: { type: "boolean", description: "Only pinned" }, json },
+      run: async ({ positionals, options }) => {
+        const slug = needAgent(positionals.slug);
+        const items = artifactsList(rt, slug).filter((a) => !options.pinned || a.pinned);
+        const text = items.length
+          ? items
+              .map(
+                (a) =>
+                  `${a.pinned ? "📌 " : ""}${a.label}  — ${a.taskTitle}, ${day(a.ts)}${a.missing ? " (missing)" : ""}`,
+              )
+              .join("\n")
+          : "No files.";
+        return out(
+          options.json,
+          items.map(({ id: _i, anchor: _a, ...a }) => a),
+          text,
+        );
+      },
+    }),
+    starred: cliCommand({
+      summary: "Starred messages and results",
+      positionals: [{ name: "slug", description: "Agent slug", required: true }],
+      options: { json },
+      run: async ({ positionals, options }) => {
+        const slug = needAgent(positionals.slug);
+        const rows = starsList(rt, slug);
+        const text = rows.length
+          ? rows
+              .map((r) => `★ ${r.text.split("\n")[0]}\n  ${r.title ?? r.by} · ${day(r.ts)}`)
+              .join("\n")
+          : "Nothing starred.";
+        return out(
+          options.json,
+          rows.map(({ key: _k, anchor: _a, ...r }) => r),
+          text,
+        );
+      },
+    }),
+    memory: cliCommand({
+      summary: "Shared memory status (--flush: send pending notes now)",
+      options: { flush: { type: "boolean", description: "Send pending notes now" }, json },
+      run: async ({ options }) => {
+        if (options.flush && rt.memory) {
+          await rt.memory.hs.health();
+          await rt.memory.flush(true);
+        }
+        const st = rt.memory?.status() ?? {
+          state: "off",
+          downSince: null,
+          reason: null,
+          pending: 0,
+          failed: 0,
+        };
+        const head =
+          st.state === "off"
+            ? `Shared memory is off${st.reason ? `: ${st.reason}` : ""}.`
+            : st.state === "ok"
+              ? "Shared memory: connected."
+              : `Shared memory can't be reached since ${st.downSince ?? "?"}${st.reason ? ` (${st.reason})` : ""}.`;
+        return out(options.json, st, `${head}\nPending: ${st.pending} · failed: ${st.failed}`);
+      },
+    }),
+  };
+}
