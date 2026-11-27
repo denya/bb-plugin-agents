@@ -399,6 +399,8 @@ export class Runtime {
       const result = await this.sdk.threads.send({
         threadId: fd.threadId,
         mode: "auto",
+        model: this.settings.frontDeskModel,
+        reasoningLevel: this.settings.frontDeskReasoning,
         input: items,
       });
       if (result.delivery === "sent") {
@@ -529,6 +531,38 @@ export class Runtime {
     return null;
   }
 
+  /**
+   * Notice "Retry" (spec 7.4, test 23). BB's threads.retry replays the failed
+   * turn with its recorded model, so a model fixed in settings since then
+   * would fail again; in that case the last message is sent again instead.
+   */
+  async retryFrontDesk(slug: string): Promise<void> {
+    await this.store.run(slug, async () => {
+      const fd = this.store.require(slug).agent.frontDesk;
+      if (!fd.threadId) throw new Error("The agent has no conversation yet.");
+      const threadId = fd.threadId;
+      const rows = await this.listEvents(threadId, 0, ["client/turn/requested"], 10_000);
+      const last = rows[rows.length - 1];
+      const lastModel = ((last?.data ?? {}) as { execution?: { model?: string } }).execution?.model;
+      const entry = [...this.store.view(slug)]
+        .reverse()
+        .find((e): e is UserEntry => e.kind === "user" && e.delivery !== "failed");
+      if (!lastModel || lastModel === this.settings.frontDeskModel || !entry) {
+        await this.sdk.threads.retry({ threadId });
+        return;
+      }
+      const built = this.buildInput(slug, {
+        sender: entry.sender,
+        replyToRef: entry.replyTo,
+        attachments: entry.attachments,
+        key: entry.clientKey,
+        wakeRef: null,
+        text: entry.text,
+      });
+      await this.deliver(slug, entry, built.items);
+    });
+  }
+
   // ----- wake (spec 7.5) ---------------------------------------------------
 
   async sendWake(slug: string, task: Task): Promise<void> {
@@ -558,6 +592,8 @@ export class Runtime {
       const result = await this.sdk.threads.send({
         threadId: fd.threadId,
         mode: "queue-if-active",
+        model: this.settings.frontDeskModel,
+        reasoningLevel: this.settings.frontDeskReasoning,
         input: built.items,
       });
       if (result.delivery === "sent") {
