@@ -3,7 +3,7 @@
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { isRoutedOpen, occurs, whyNotSendable } from "./route.ts";
+import { isRoutedOpen, occurs, testAllowProblem, whyNotSendable } from "./route.ts";
 import type { Runtime } from "./runtime.ts";
 import { errMessage } from "./runtime.ts";
 import { type SessionRow, scanClaude, scanCodex } from "./sessions.ts";
@@ -68,7 +68,7 @@ export async function find(
         if (own.has(t.id)) return;
         const title = t.title ?? t.titleFallback ?? "(untitled)";
         const route = routes.find((r) => r.threadId === t.id);
-        const why = whyNotSendable(t, plugin);
+        const why = whyNotSendable(t, plugin) ?? testAllowProblem(rt, t.id);
         const inFlight = record.tasks.tasks.some(
           (x) => x.route?.threadId === t.id && isRoutedOpen(x),
         );

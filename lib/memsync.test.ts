@@ -77,7 +77,7 @@ test("a refused note fails alone; the others are sent", async () => {
   expect(file.notes.map((n) => n.sync.state)).toEqual(["synced", "failed"]);
 });
 
-test("a server error or a redirect keeps notes pending and marks shared memory down", async () => {
+test("a server error, a redirect or a refused credential keeps notes pending; memory is down", async () => {
   for (const answer of [
     { status: 503 },
     { status: 302 },

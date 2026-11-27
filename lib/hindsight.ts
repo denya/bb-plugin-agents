@@ -128,6 +128,11 @@ export class Hindsight {
       this.markDown(`HTTP ${res.status}`);
       throw new HindsightError("down", `HTTP ${res.status}`);
     }
+    // A refused credential is the connection's fault, not one note's: keep notes pending.
+    if (res.status === 401 || res.status === 403) {
+      this.markDown("the server refused the credentials");
+      throw new HindsightError("down", `HTTP ${res.status}`);
+    }
     if (res.status >= 400) {
       this.markOk();
       const text = (await res.text().catch(() => "")).slice(0, 200);

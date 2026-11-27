@@ -412,17 +412,18 @@ export function parseThreadSource(source: string): string | null {
  * of thread ids), only those threads can receive a routed message. Used
  * while acceptance tests run, so no real thread of the user can be written to.
  */
+export const ROUTING_OFF =
+  "Passing messages into the user's own threads is switched off for now. Tell him you cannot pass it on, and offer to start work instead.";
+
 export function testAllowProblem(rt: Runtime, threadId: string): string | null {
   // store.root is the expanded folder; settings.agentsRoot may be "~/…" (Neon 1).
   const file = join(rt.store.root, "route-test-allow.json");
   if (!existsSync(file)) return null;
   try {
     const ids = JSON.parse(readFileSync(file, "utf8")) as unknown;
-    return Array.isArray(ids) && ids.includes(threadId)
-      ? null
-      : "Routing is limited to test threads right now.";
+    return Array.isArray(ids) && ids.includes(threadId) ? null : ROUTING_OFF;
   } catch {
-    return "Routing is limited to test threads right now.";
+    return ROUTING_OFF;
   }
 }
 

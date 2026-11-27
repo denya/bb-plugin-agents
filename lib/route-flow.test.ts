@@ -6,6 +6,7 @@ import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fakeRuntime } from "./fakes.ts";
 import {
+  ROUTING_OFF,
   routeGone,
   routeInteraction,
   takeBack,
@@ -303,9 +304,26 @@ test("Neon 1: the test allowlist works with the default '~/.bb/agents' setting",
   const { rt, calls } = await setup();
   rt.settings = { ...rt.settings, agentsRoot: "~/.bb/agents" };
   await writeFile(join(rt.store.root, "route-test-allow.json"), JSON.stringify(["thr_only_this"]));
-  expect(testAllowProblem(rt, FOREIGN)).toMatch(/test threads/);
+  expect(testAllowProblem(rt, FOREIGN)).toBe(ROUTING_OFF);
   expect(testAllowProblem(rt, "thr_only_this")).toBeNull();
   const out = await threadSend(rt, "s", { source: `src:thread:${FOREIGN}`, key: "бар" });
-  expect(out).toEqual({ refused: "Routing is limited to test threads right now." });
+  expect(out).toEqual({ refused: ROUTING_OFF });
   expect(calls.some((c) => c.method === "threads.send")).toBe(false);
+});
+
+test("while routing is off, agents_find says so in the row", async () => {
+  const { rt } = await setup();
+  await writeFile(join(rt.store.root, "route-test-allow.json"), JSON.stringify([]));
+  const { find } = await import("./find.ts");
+  rt.store.require("s").routes.routes.push({
+    threadId: FOREIGN,
+    title: "Продажа бара",
+    keys: ["бар"],
+    count: 1,
+    lastAt: new Date().toISOString(),
+    confirmedByUser: true,
+  });
+  const rows = await find(rt, "s", { kinds: ["thread"] });
+  const row = rows.find((r) => r.handle === `src:thread:${FOREIGN}`);
+  expect(row).toMatchObject({ sendable: false, whyNot: ROUTING_OFF });
 });
