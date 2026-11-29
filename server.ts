@@ -58,6 +58,14 @@ import {
 import { DEFAULT_PRESET, PRESETS } from "./lib/presets.ts";
 import { Roles } from "./lib/roles.ts";
 import { forgetRoute, parseThreadSource, takeBack, threadSend } from "./lib/route.ts";
+import {
+  listRoutines,
+  routineDo,
+  routineRefusal,
+  saveRoutine,
+  settleRun,
+  sweepRoutines,
+} from "./lib/routines.ts";
 import { errMessage, Runtime } from "./lib/runtime.ts";
 import { STAR_IMAGE_TYPES, setStar, starImagePath } from "./lib/stars.ts";
 import { Store } from "./lib/store.ts";
@@ -180,6 +188,31 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     },
     agentAsksPerHour: { type: "number", label: "Asks one agent may send per hour", default: 6 },
     agentAsksPerDay: { type: "number", label: "Asks one agent may send per day", default: 20 },
+    // Routines (automations design §3, §8).
+    routineTimezone: {
+      type: "string",
+      label: "Time zone of routines",
+      description: "An IANA zone such as Europe/Madrid. Empty: the computer's zone.",
+      default: "",
+    },
+    routinesPerAgent: {
+      type: "number",
+      label: "Routines per agent",
+      default: 12,
+      experimental_schema: z.number().int().min(1).max(50),
+    },
+    routineRunsPerAgentDay: {
+      type: "number",
+      label: "Routine runs per agent in 24 hours",
+      default: 30,
+      experimental_schema: z.number().int().min(1).max(200),
+    },
+    routineRunsPerDay: {
+      type: "number",
+      label: "Routine runs of all agents in 24 hours",
+      default: 60,
+      experimental_schema: z.number().int().min(1).max(500),
+    },
   });
 
   const toSettings = (v: Awaited<ReturnType<typeof settingsHandle.get>>): Settings => ({
@@ -200,6 +233,10 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     showDiagnostics: v.showDiagnostics,
     agentAsksPerHour: Number(v.agentAsksPerHour ?? 6),
     agentAsksPerDay: Number(v.agentAsksPerDay ?? 20),
+    routineTimezone: String(v.routineTimezone ?? ""),
+    routinesPerAgent: Number(v.routinesPerAgent ?? 12),
+    routineRunsPerAgentDay: Number(v.routineRunsPerAgentDay ?? 30),
+    routineRunsPerDay: Number(v.routineRunsPerDay ?? 60),
   });
 
   const settings = toSettings(await settingsHandle.get());
@@ -227,6 +264,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       .map((r) => ({ agent: r.agent, tasks: r.tasks.tasks })),
   );
   const rt = new Runtime(bb, store, roles, settings);
+  rt.onRoutineSettled = (slug, task) => settleRun(rt, slug, task);
   rt.memory = new MemorySync(rt, hindsight, () => String(hsConfig.hindsightWriter || "bb-agents"));
   for (const slug of store.slugs()) await rt.rebuildSeed(slug);
   // First install: one friendly agent to talk to, created once. The marker keeps
@@ -330,7 +368,9 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
             return fail(new Error("No request from the user is being handled."));
           // v3 19.5: in a turn that answers another agent the plugin refuses what needs the user.
           if (spec.mutates) {
-            const refusal = exchangeRefusal(rt, slug, spec.name, args as Record<string, unknown>);
+            const refusal =
+              exchangeRefusal(rt, slug, spec.name, args as Record<string, unknown>) ??
+              routineRefusal(rt, slug, spec.name, args as Record<string, unknown>);
             if (refusal) return fail(new Error(refusal));
           }
           const out = spec.outsideQueue
@@ -523,6 +563,93 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         : { ok: false as const, reason: "Shared memory is not set up." };
       return r.ok ? r.text : { ok: false, reason: r.reason };
     },
+  });
+
+  // ----- routines (automations design §4) -----------------------------------
+  const when = z.discriminatedUnion("type", [
+    z.object({
+      type: z.literal("cron"),
+      cron: z
+        .string()
+        .min(9)
+        .max(120)
+        .describe('Five fields, e.g. "0 9 * * 0" for Sundays at 9:00'),
+      timezone: z.string().max(64).optional().describe("IANA zone; leave out for the user's zone"),
+    }),
+    z.object({
+      type: z.literal("once"),
+      at: z
+        .string()
+        .max(40)
+        .optional()
+        .describe('Local wall time "2026-11-30T18:30" (read in the zone) or an ISO instant'),
+      inMinutes: z.number().int().min(1).max(527_040).optional().describe("Instead of at"),
+      timezone: z.string().max(64).optional(),
+    }),
+    z.object({
+      type: z.literal("interval"),
+      everyMinutes: z.number().int().min(15).max(44_640),
+    }),
+  ]);
+  tool({
+    name: "agents_routine_save",
+    mutates: true,
+    description:
+      "Create a routine (work this agent runs on a schedule by itself), or change one when id is given. Only in the user's own message. Runs read and draft only. Returns { id, next: three run times, timezone } or { needsConfirmation, preview }. Load the agent-routines skill first.",
+    labels: ["Saving a routine", "Saved a routine"],
+    parameters: z.object({
+      id: z.string().max(20).optional().describe("The routine to change; leave out to create"),
+      title: z.string().min(1).max(80).describe("Shown to the user, in his language"),
+      label: z
+        .string()
+        .min(1)
+        .max(120)
+        .describe('The schedule in the user\'s words: "каждое воскресенье в 9:00"'),
+      when,
+      brief: z
+        .string()
+        .min(1)
+        .max(4000)
+        .describe("What each run does: goal, sources, what counts as worth reporting"),
+      kind: z.enum(["text", "architecture", "judge", "ui", "other"]).optional(),
+      where: z
+        .discriminatedUnion("mode", [
+          z.object({ mode: z.literal("scratch") }),
+          z.object({ mode: z.literal("read"), path: z.string().min(1) }),
+        ])
+        .optional()
+        .describe("scratch (default), or read a folder bound to this agent"),
+      provider: z.string().optional(),
+      model: z.string().optional(),
+      reasoning: z.string().min(1).max(20).optional(),
+      report: z
+        .enum(["when-something", "always"])
+        .optional()
+        .describe("when-something (default): a run that finds nothing leaves no card"),
+      wake: z.boolean().optional().describe("default true: you get each result and act on it"),
+      confirmed: z.boolean().optional().describe("true only after the user said yes to the preview"),
+    }),
+    run: (slug, args) => saveRoutine(rt, slug, args),
+  });
+  tool({
+    name: "agents_routines",
+    description:
+      "List this agent's routines: id, title, schedule, on or paused and why, next and last run, runs in 24 h, budgets.",
+    labels: ["Listing routines", "Listed routines"],
+    parameters: z.object({}),
+    run: async (slug) => listRoutines(rt, slug),
+  });
+  tool({
+    name: "agents_routine_do",
+    mutates: true,
+    description:
+      "pause, resume, delete or run (now, once; the schedule stays) a routine. Only in the user's own message, except pause.",
+    labels: ["Changing a routine", "Changed a routine"],
+    parameters: z.object({
+      id: z.string().min(1).max(20),
+      action: z.enum(["pause", "resume", "delete", "run"]),
+    }),
+    run: (slug, args) => routineDo(rt, slug, args),
   });
 
   // ----- RPC (spec 7.10) ---------------------------------------------------
@@ -1112,6 +1239,28 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
           bb.log.warn(`scheduled reconcile failed for ${slug}: ${errMessage(err)}`);
         });
     }
+  });
+
+  // Routines' own clock (design §2): a 20 s loop, not BB's minute schedule,
+  // which runs every plugin's schedules one after another and can be paused.
+  bb.background.service("routines", {
+    async start(signal) {
+      while (!signal.aborted) {
+        await new Promise<void>((resolve) => {
+          const t = setTimeout(resolve, 20_000);
+          signal.addEventListener(
+            "abort",
+            () => {
+              clearTimeout(t);
+              resolve();
+            },
+            { once: true },
+          );
+        });
+        if (signal.aborted) break;
+        await sweepRoutines(rt).catch((err) => bb.log.warn(`routines sweep: ${errMessage(err)}`));
+      }
+    },
   });
 
   let disposed = false;

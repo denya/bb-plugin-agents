@@ -34,7 +34,7 @@ message. The first message starts the agent's hidden front-desk thread.
 ~/.bb/agents/sections.json
 ~/.bb/agents/<slug>/
   agent.json  tasks.json  chat.jsonl  IDENTITY.md  STATE.md  log/YYYY-MM.md
-  notes.json  routes.json  artifacts.json  starred.json  vis/  kept/  avatar.*
+  notes.json  routes.json  artifacts.json  starred.json  routines.json  vis/  kept/  avatar.*
   MEMORY.md   (v2 file; read once by the schema-2 migration, never written)
 ```
 
@@ -58,6 +58,9 @@ message (one context reset at dispatch, however many saves).
 | `hindsightEnabled` | `false` — shared memory (Hindsight) is optional. Off: no `agents_recall` tool, no recall rule in the front-desk prompt, no memory line in worker briefs, no requests. |
 | `hindsightUrl` | `""` — used only when `hindsightEnabled` is on. Only `https` on `*.ts.net` or `100.64.0.0/10`. |
 | `hindsightBank` / `hindsightWriter` | `shared-bank` / `bb-agents` |
+| `routineTimezone` | `""` — zone of routines without their own; empty: the computer's zone |
+| `routinesPerAgent` | `12` |
+| `routineRunsPerAgentDay` / `routineRunsPerDay` | `30` / `60` — routine runs in a rolling 24 h, per agent and across all agents |
 | `hindsightHeaders` | secret, JSON object of request headers (set it before the address) |
 
 Turning shared memory on copies every note of every agent whose switch is on

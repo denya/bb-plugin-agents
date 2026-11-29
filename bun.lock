@@ -6,6 +6,7 @@
       "name": "bb-plugin-agents",
       "dependencies": {
         "@radix-ui/react-slot": "^1.5.0",
+        "cron-parser": "^5.5.0",
         "zod": "^4.6.5",
       },
       "devDependencies": {
@@ -29,7 +30,6 @@
         "@types/react-dom": "^19.0.0",
         "class-variance-authority": "^0.7.1",
         "clsx": "^2.1.1",
-        "cron-parser": "^5.5.0",
         "hono": "^4.11.9",
         "sonner": "^1.7.4",
         "tailwind-merge": "^3.7.0",

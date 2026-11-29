@@ -15,6 +15,7 @@ import {
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { chatId, chatNum, sha256 } from "./ids.ts";
+import { emptyRoutines, parseRoutinesFile } from "./routines-file.ts";
 import {
   type AgentFile,
   type AgentJson,
@@ -29,6 +30,7 @@ import {
   type NotesJson,
   type PublicEntry,
   type RoutesJson,
+  type RoutinesJson,
   type SectionsJson,
   type StarredJson,
   type Task,
@@ -53,6 +55,9 @@ export interface AgentRecord {
   exchanges: ExchangesJson;
   artifacts: ArtifactsJson;
   starred: StarredJson;
+  routines: RoutinesJson;
+  /** A broken or future-schema routines.json moved aside at load (path), for one notice. */
+  routinesQuarantined?: string | null;
 }
 
 export const emptyNotes = (): NotesJson => ({ schema: 1, notes: [], retractions: [] });
@@ -87,6 +92,29 @@ async function mtime(path: string): Promise<number> {
   } catch {
     return 0;
   }
+}
+
+/**
+ * routines.json (automations design §3): missing → empty; broken or of a
+ * future schema → moved aside as routines.json.broken-<ts>, never overwritten.
+ */
+async function loadRoutines(
+  dir: string,
+): Promise<{ routines: RoutinesJson; routinesQuarantined: string | null }> {
+  const path = join(dir, "routines.json");
+  let text: string;
+  try {
+    text = await readFile(path, "utf8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT")
+      return { routines: emptyRoutines(), routinesQuarantined: null };
+    throw err;
+  }
+  const parsed = parseRoutinesFile(text);
+  if (parsed) return { routines: parsed, routinesQuarantined: null };
+  const aside = `${path}.broken-${new Date().toISOString().replace(/[:.]/g, "-")}`;
+  await rename(path, aside);
+  return { routines: emptyRoutines(), routinesQuarantined: aside };
 }
 
 export function emptyFrontDesk(): AgentJson["frontDesk"] {
@@ -244,7 +272,24 @@ export class Store {
       exchanges: (await readJson<ExchangesJson>(join(dir, "exchanges.json"))) ?? emptyExchanges(),
       artifacts: (await readJson<ArtifactsJson>(join(dir, "artifacts.json"))) ?? emptyArtifacts(),
       starred: (await readJson<StarredJson>(join(dir, "starred.json"))) ?? emptyStarred(),
+      ...(await loadRoutines(dir)),
     };
+  }
+
+  /** With `now` (fireRoutine's clock) charges older than 24 h are dropped. */
+  async saveRoutines(slug: string, now?: number): Promise<void> {
+    const file = this.require(slug).routines;
+    const open = (r: { status: string }) => r.status === "reserved" || r.status === "running";
+    const closed = file.runs.filter((r) => !open(r));
+    if (closed.length > 100) {
+      const drop = new Set(closed.slice(0, closed.length - 100));
+      file.runs = file.runs.filter((r) => !drop.has(r));
+    }
+    if (now !== undefined) {
+      const cutoff = now - 86_400_000;
+      file.charges = file.charges.filter((c) => Date.parse(c.at) > cutoff);
+    }
+    await this.saveJson(slug, "routines.json", file);
   }
 
   /** Whether a schema-2 file exists on disk (migration steps are skipped then). */
@@ -374,12 +419,14 @@ export class Store {
       exchanges: emptyExchanges(),
       artifacts: emptyArtifacts(),
       starred: emptyStarred(),
+      routines: emptyRoutines(),
     };
     this.records.set(agent.slug, record);
     await this.saveNotes(agent.slug);
     await this.saveRoutes(agent.slug);
     await this.saveArtifacts(agent.slug);
     await this.saveStarred(agent.slug);
+    await this.saveRoutines(agent.slug);
     return record;
   }
 

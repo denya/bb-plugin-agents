@@ -28,6 +28,10 @@ export const testSettings: Settings = {
   showDiagnostics: false,
   agentAsksPerHour: 6,
   agentAsksPerDay: 20,
+  routineTimezone: "Europe/Madrid",
+  routinesPerAgent: 12,
+  routineRunsPerAgentDay: 30,
+  routineRunsPerDay: 60,
 };
 
 export async function fakeRuntime(

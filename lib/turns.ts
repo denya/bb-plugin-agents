@@ -150,7 +150,8 @@ export function hasTurnStarted(rows: readonly EventRowLike[]): boolean {
 }
 
 export interface WorkerEnvelope {
-  status: "done" | "question" | "failed" | null;
+  /** `nothing`: a routine run found nothing to report (automations design §5). */
+  status: "done" | "question" | "failed" | "nothing" | null;
   text: string;
   files: string[];
 }
@@ -161,7 +162,7 @@ export function parseEnvelope(raw: string): WorkerEnvelope {
   const at = lines.findIndex((l) => /^\s*\**STATUS:/i.test(l));
   if (at < 0) return { status: null, text: raw.trim(), files: [] };
   const header = (lines[at] ?? "").replace(/\*/g, "");
-  const m = /STATUS:\s*(done|question|failed)\b/i.exec(header);
+  const m = /STATUS:\s*(done|question|failed|nothing)\b/i.exec(header);
   const status = m ? ((m[1] ?? "").toLowerCase() as WorkerEnvelope["status"]) : null;
   if (!status) return { status: null, text: raw.trim(), files: [] };
   const rest = lines.slice(at + 1);

@@ -21,7 +21,7 @@ const newExchangeId = () =>
   `x_${Array.from(randomBytes(6), (b) => "abcdefghijklmnopqrstuvwxyz0123456789"[b % 36]).join("")}`;
 
 /** The entry whose turn runs now, if it is a user entry. */
-function turnEntry(rt: Runtime, slug: string): UserEntry | null {
+export function turnEntry(rt: Runtime, slug: string): UserEntry | null {
   const id = rt.store.require(slug).agent.frontDesk.turnEntryId;
   const e = id ? rt.store.entry(slug, id) : undefined;
   return e?.kind === "user" ? (e as UserEntry) : null;
@@ -74,6 +74,9 @@ export function exchangeRefusal(
       return `${why}: nothing goes into the user's own threads from here.`;
     case "agents_remember":
       return args.target === "note" ? `${why}: another agent cannot set a standing rule.` : null;
+    case "agents_routine_save":
+    case "agents_routine_do":
+      return `${why}: routines are made and changed only in the user's own message.`;
     default:
       return null;
   }

@@ -101,5 +101,27 @@ export async function migrateAgent(
     await store.saveStarred(slug);
     done.push("starred.json");
   }
+  // Routines (automations design §10): a new optional file. A live front desk
+  // is rebuilt once before its next message so it gets the routine tools.
+  if (!(await store.exists(slug, "routines.json"))) {
+    const aside = record.routinesQuarantined ?? null;
+    await store.saveRoutines(slug);
+    if (aside) {
+      record.routinesQuarantined = null;
+      await store.append(slug, {
+        kind: "notice",
+        level: "error",
+        text: `The routines file could not be read and was kept aside (${aside.split("/").pop()}); no routine runs until they are made again.`,
+        eventKey: `routines-quarantine:${aside}`,
+      });
+      done.push("routines.json quarantined");
+    } else {
+      if (a.frontDesk.threadId !== null && !a.seedDirty) {
+        a.seedDirty = true;
+        await store.saveAgent(slug);
+      }
+      done.push("routines.json");
+    }
+  }
   return done;
 }
