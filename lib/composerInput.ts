@@ -3,34 +3,98 @@
 
 export interface EnterKey {
   key: string;
+  /** KeyboardEvent.code: "Enter" or "NumpadEnter" for a physical key. */
+  code?: string;
   shiftKey: boolean;
   metaKey: boolean;
   ctrlKey: boolean;
+  altKey?: boolean;
   /** KeyboardEvent.isComposing: an IME or dictation is still composing text. */
   isComposing: boolean;
   /** 229 while an IME owns the key (Safari sends Enter after compositionend with it). */
   keyCode: number;
 }
 
-/**
- * What Enter does: "send" or nothing (the textarea adds a new line).
- * Desktop: Enter sends, Shift+Enter is a new line, Cmd/Ctrl+Enter sends.
- * Touch: Enter is a new line; the send button sends.
- * A composing IME or dictation never sends.
- */
-export function enterSends(e: EnterKey, touch: boolean): boolean {
-  if (e.key !== "Enter") return false;
-  if (e.isComposing || e.keyCode === 229) return false;
-  if (e.metaKey || e.ctrlKey) return true;
-  if (touch || e.shiftKey) return false;
-  return true;
+export interface EnterContext {
+  /** BB's touch test: `(pointer: coarse)`. */
+  touch: boolean;
+  /** Command is the Mod key (macOS, iOS); elsewhere it is Control. */
+  mac: boolean;
+  /** Safari on an iPad, where BB gives a physical Enter key the desktop rules. */
+  ipad?: boolean;
+  /** Milliseconds since the last compositionend (Infinity if none). */
+  sinceCompositionEnd?: number;
 }
 
-/** The on-screen keyboard's Enter label. */
+/**
+ * What a key does in the composer:
+ * "send" sends the message; "newline" inserts a line break; "none" does
+ * nothing (BB binds nothing to that combination); "default" leaves the key to
+ * the browser (not Enter, or an IME owns it).
+ */
+export type EnterAction = "send" | "newline" | "none" | "default";
+
+/** BB ignores a physical Enter on an iPad this long after an IME commit. */
+export const IPAD_COMPOSITION_GUARD_MS = 500;
+
+/**
+ * BB's own composer rules (bundled bb--composer; measured in BB 2026-11-30).
+ * Desktop: Enter, Cmd/Ctrl+Enter and Alt+Enter send; Shift+Enter is a new
+ * line; Shift with another modifier does nothing.
+ * Touch (`pointer: coarse`): nothing sends. Enter and Shift+Enter are new
+ * lines, Mod+Enter (Cmd on Apple, Ctrl elsewhere) too, other modifiers do
+ * nothing. Safari on an iPad gives a physical Enter key the desktop rules.
+ * A composing IME or dictation never sends.
+ * BB's Cmd+Enter runs a second action only on a running thread (queue or
+ * steer, swapped by its steerActiveThreadOnEnter setting). The agent chat has
+ * one Send, so here, as in an idle BB thread, Cmd+Enter sends like Enter.
+ */
+export function enterAction(e: EnterKey, ctx: EnterContext): EnterAction {
+  if (e.key !== "Enter") return "default";
+  if (e.isComposing || e.keyCode === 229) return "default";
+  const ipadKey = !!ctx.ipad && (e.code === "Enter" || e.code === "NumpadEnter");
+  if (ipadKey && (ctx.sinceCompositionEnd ?? Number.POSITIVE_INFINITY) < IPAD_COMPOSITION_GUARD_MS)
+    return "default";
+  const desktop = !ctx.touch || ipadKey;
+  const alt = !!e.altKey;
+  const plain = !e.metaKey && !e.ctrlKey && !alt;
+  if (plain && (e.shiftKey || !desktop)) return "newline";
+  if (desktop) return e.shiftKey ? "none" : "send";
+  // Touch with a modifier: only Mod+Enter alone adds a line.
+  const modOnly = ctx.mac
+    ? e.metaKey && !e.ctrlKey && !alt && !e.shiftKey
+    : e.ctrlKey && !e.metaKey && !alt && !e.shiftKey;
+  return modOnly ? "newline" : "none";
+}
+
+/** Shorthand: does this key send? */
+export function enterSends(e: EnterKey, touch: boolean, mac = true): boolean {
+  return enterAction(e, { touch, mac }) === "send";
+}
+
+export interface NavigatorLike {
+  vendor: string;
+  userAgent: string;
+  platform: string;
+  maxTouchPoints: number;
+}
+
+/** Safari on an iPad (also one that reports itself as a Mac), as BB tests it. */
+export function isIPadSafari(nav: NavigatorLike): boolean {
+  const safari = /Apple Computer/u.test(nav.vendor) && /\bAppleWebKit\//u.test(nav.userAgent);
+  const ipad = nav.platform === "iPad" || (nav.platform === "MacIntel" && nav.maxTouchPoints > 2);
+  return safari && ipad;
+}
+
+/** Command is the Mod key on Apple platforms, as in BB's keymap. */
+export const isApplePlatform = (platform: string): boolean =>
+  /Mac|iPhone|iPad|iPod/u.test(platform);
+
+/** The on-screen keyboard's Enter label (BB: "enter" on touch, "send" otherwise). */
 export const enterKeyHint = (touch: boolean): "enter" | "send" => (touch ? "enter" : "send");
 
-/** A phone or tablet without a mouse: no hover and a coarse pointer. */
-export const TOUCH_QUERY = "(hover: none) and (pointer: coarse)";
+/** A coarse pointer (phone, tablet): BB's own test for its mobile composer. */
+export const TOUCH_QUERY = "(pointer: coarse)";
 
 /**
  * Paste: files become attachments only when the clipboard carries no text.

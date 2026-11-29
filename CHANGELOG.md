@@ -2,6 +2,12 @@
 
 ## 0.2.0 — first public release (unreleased)
 
+- Composer keys exactly as in BB's own composer (measured in BB): on a
+  desktop Enter, Cmd/Ctrl+Enter and Alt+Enter send, Shift+Enter is a new line,
+  Cmd+Shift+Enter does nothing; on a phone (`pointer: coarse`) nothing sends
+  from the keyboard (Enter, Shift+Enter and Cmd+Enter make a line), except a
+  physical Enter on an iPad, which follows the desktop rules. Escape leaves
+  the box; the box takes the cursor when a chat opens on a desktop.
 - Display name **Front Desk Agents**; the plugin id stays `agents`.
 - README with screenshots, `docs/REFERENCE.md`, and `demo/`: an isolated BB with made-up agents for screenshots.
 - Presets: **Floquet** (the first agent, created once on install), **Manetes**

@@ -28,8 +28,10 @@ import {
   COLLAPSE_MS,
   COMPOSER_MAX_HEIGHT,
   composerHeight,
+  enterAction,
   enterKeyHint,
-  enterSends,
+  isApplePlatform,
+  isIPadSafari,
   isTap,
   pasteTakesFiles,
   restoreDraft,
@@ -68,6 +70,19 @@ function useTouch(): boolean {
 }
 
 const REDUCED_MOTION = "(prefers-reduced-motion: reduce)";
+
+/** Which key is Mod, and whether a physical Enter on an iPad counts as on a desktop. */
+const platform =
+  typeof navigator === "undefined"
+    ? { mac: true, ipad: false }
+    : { mac: isApplePlatform(navigator.platform), ipad: isIPadSafari(navigator) };
+
+/** A line break at the cursor, kept in the undo history like typed text. */
+function insertLineBreak(el: HTMLTextAreaElement) {
+  if (el.ownerDocument.execCommand?.("insertText", false, "\n")) return;
+  el.setRangeText("\n", el.selectionStart, el.selectionEnd, "end");
+  el.dispatchEvent(new Event("input", { bubbles: true }));
+}
 
 /**
  * After a touch send on lift, swallow the click iOS synthesises from the same
@@ -181,6 +196,8 @@ export function Composer({
     };
   }, []);
   const touch = useTouch();
+  // When the last IME composition ended (event time), for BB's iPad Enter guard.
+  const compositionEndAt = useRef(Number.NEGATIVE_INFINITY);
   const canSend = !voice && sendEnabled({ text, voice, uploading });
   const sendState = { text, voice, uploading };
   // Send pressed while recording: the text when it was pressed, until the transcript lands.
@@ -206,6 +223,13 @@ export function Composer({
     setText((t) => t.replace(/@([^\s@]*)$/, `@${name} `));
     textRef.current?.focus();
   };
+
+  // As BB's composer: the cursor is in the box when a chat opens, except on a
+  // phone, where focus would pop up the keyboard.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: once per opened agent
+  useEffect(() => {
+    if (!touch) textRef.current?.focus({ preventScroll: true });
+  }, [slug]);
 
   // Restore this agent's reply chip once, then mirror text and chip.
   useEffect(() => {
@@ -404,24 +428,46 @@ export function Composer({
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (
-      enterSends(
-        {
-          key: e.key,
-          shiftKey: e.shiftKey,
-          metaKey: e.metaKey,
-          ctrlKey: e.ctrlKey,
-          isComposing: e.nativeEvent.isComposing,
-          keyCode: e.nativeEvent.keyCode,
-        },
+    const action = enterAction(
+      {
+        key: e.key,
+        code: e.nativeEvent.code,
+        shiftKey: e.shiftKey,
+        metaKey: e.metaKey,
+        ctrlKey: e.ctrlKey,
+        altKey: e.altKey,
+        isComposing: e.nativeEvent.isComposing,
+        keyCode: e.nativeEvent.keyCode,
+      },
+      {
         touch,
-      )
-    ) {
+        mac: platform.mac,
+        ipad: platform.ipad,
+        sinceCompositionEnd: e.nativeEvent.timeStamp - compositionEndAt.current,
+      },
+    );
+    if (action === "send") {
       e.preventDefault();
       press();
-    } else if (e.key === "Escape" && !text && reply) {
+    } else if (action === "none") {
       e.preventDefault();
-      setReply(null);
+    } else if (action === "newline" && (e.metaKey || e.ctrlKey || e.altKey)) {
+      // The browser adds no line for a modified Enter; BB's editor does.
+      e.preventDefault();
+      insertLineBreak(e.currentTarget);
+    } else if (
+      action === "default" &&
+      e.key === "Enter" &&
+      !e.nativeEvent.isComposing &&
+      e.nativeEvent.keyCode !== 229
+    ) {
+      // An IME commit on an iPad: BB lets it through once, then Enter counts again.
+      compositionEndAt.current = Number.NEGATIVE_INFINITY;
+    } else if (e.key === "Escape" && !voice) {
+      // As in BB: Escape leaves the box; with an empty box it first drops the reply.
+      e.preventDefault();
+      if (!text && reply) setReply(null);
+      else e.currentTarget.blur();
     }
   };
 
@@ -518,6 +564,9 @@ export function Composer({
                 onVoiceInputActiveChange={setVoice}
                 onKeyDown={onKeyDown}
                 onPaste={onPaste}
+                onCompositionEnd={(e) => {
+                  compositionEndAt.current = e.nativeEvent.timeStamp;
+                }}
                 // Typing cancels a waiting voice send: only the transcript may
                 // trigger it, and BB delivers that without an input event.
                 onInput={() => {
