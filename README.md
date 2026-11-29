@@ -65,7 +65,7 @@ describe in a sentence or two.
   coding provider. Change either in the plugin settings; each provider and
   model pair is checked against BB's catalog.
 - Every message and every worker is an ordinary BB thread on that provider and
-  counts against its quota. At most `maxWorkers` (2) workers run per agent.
+  counts against its quota. At most `maxWorkers` (5, up to 10) workers run per agent.
 - Workers run in permission mode `auto` by default (`workerPermissionMode`);
   set `accept-edits` to approve each change.
 
@@ -98,7 +98,7 @@ before its next message.
 | `frontDeskPermissionMode` | `accept-edits` |
 | `defaultWorkerProvider` / `defaultWorkerModel` / `defaultWorkerReasoning` | empty: the first available coding provider, its default model and level. Also on the settings page, or `bb agents worker-model set <provider> [model] [reasoning]` / `reset` |
 | `workerPermissionMode` | `auto` |
-| `maxWorkers` | `2` |
+| `maxWorkers` | `5` |
 | `resetAtTokens` | `128000` — the front desk starts a fresh context at this size |
 | `chatTailEntries` | `12` — recent messages given to a fresh context |
 | `notifyResults` / `notifyNeedsYou` | `true` / `true` |
