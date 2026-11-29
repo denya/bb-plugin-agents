@@ -136,9 +136,12 @@ async function briefFooter(rt: Runtime, slug: string, args: StartArgs): Promise<
     );
   lines.push(
     `Authorised outside actions: ${args.authorised?.length ? args.authorised.map((a) => `«${a}»`).join("; ") : "none"}`,
-    // v3 8.4: workers reach shared memory through the user's own skill.
-    "Background about the user and his affairs: use the my-memory skill to recall. Save to it only if the task says so.",
   );
+  // v3 8.4: workers reach shared memory through the user's own skill, only when it is on.
+  if (rt.memoryOn())
+    lines.push(
+      "Background about the user and his affairs: use the my-memory skill to recall. Save to it only if the task says so.",
+    );
   const records = rt.attachmentRecords(slug);
   const names = (args.attachments ?? []).map((h) => records.get(h)?.name).filter(Boolean);
   if (names.length) lines.push(`Attached files: ${names.join(", ")}`);

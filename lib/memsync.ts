@@ -145,39 +145,44 @@ export class MemorySync {
   /** Sends pending notes, 20 per request; a 4xx batch is retried one by one. */
   flush(force = false): Promise<{ sent: number }> {
     if (this.running) return this.running;
-    this.running = (async () => {
-      let sent = 0;
+    // The guard is cleared from a .finally callback, which always runs after
+    // the assignment below. A try/finally inside the async body ran before it
+    // whenever a flush finished without an await (off, or nothing pending),
+    // and left a settled promise as the guard: every later flush sent nothing.
+    const run = this.send(force).finally(() => {
+      if (this.running === run) this.running = null;
+    });
+    this.running = run;
+    return run;
+  }
+
+  private async send(force: boolean): Promise<{ sent: number }> {
+    let sent = 0;
+    if (!this.hs.configured()) return { sent };
+    if (this.hs.state === "down" && !force) return { sent };
+    const queue = this.collect();
+    while (queue.length) {
+      const batch = queue.splice(0, BATCH);
       try {
-        if (!this.hs.configured()) return { sent };
-        if (this.hs.state === "down" && !force) return { sent };
-        const queue = this.collect();
-        while (queue.length) {
-          const batch = queue.splice(0, BATCH);
+        await this.hs.retain(batch.map((b) => b.item));
+        for (const b of batch) await this.record(b, { ok: true });
+        sent += batch.length;
+      } catch (err) {
+        if (!(err instanceof HindsightError) || err.kind !== "refused") break; // down: keep pending
+        for (const b of batch) {
           try {
-            await this.hs.retain(batch.map((b) => b.item));
-            for (const b of batch) await this.record(b, { ok: true });
-            sent += batch.length;
-          } catch (err) {
-            if (!(err instanceof HindsightError) || err.kind !== "refused") break; // down: keep pending
-            for (const b of batch) {
-              try {
-                await this.hs.retain([b.item]);
-                await this.record(b, { ok: true });
-                sent += 1;
-              } catch (one) {
-                if (one instanceof HindsightError && one.kind === "refused")
-                  await this.record(b, { ok: false, reason: one.message });
-                else return { sent };
-              }
-            }
+            await this.hs.retain([b.item]);
+            await this.record(b, { ok: true });
+            sent += 1;
+          } catch (one) {
+            if (one instanceof HindsightError && one.kind === "refused")
+              await this.record(b, { ok: false, reason: one.message });
+            else return { sent };
           }
         }
-        return { sent };
-      } finally {
-        this.running = null;
       }
-    })();
-    return this.running;
+    }
+    return { sent };
   }
 
   /** agents_recall (8.4): outside the agent's queue. */

@@ -240,9 +240,7 @@ export class Runtime {
 
   /** Whether this agent's notes are copied to shared memory (v3 8.3). */
   hindsightSending(slug: string): boolean {
-    return (
-      this.memory?.hs.configured() === true && this.store.require(slug).agent.hindsightSync === true
-    );
+    return this.memoryOn() && this.store.require(slug).agent.hindsightSync === true;
   }
 
   /** A note changed: send it soon, outside the agent's queue (v3 8.3). */
@@ -283,8 +281,14 @@ export class Runtime {
         state,
         bindings: record.agent.bindings,
         projectName: (id) => this.projectName(id),
+        sharedMemory: this.memoryOn(),
       }),
     );
+  }
+
+  /** Shared memory is set up and switched on (v3 8.2); off means no recall tool or prompt line. */
+  memoryOn(): boolean {
+    return this.memory?.hs.configured() === true;
   }
 
   async refreshSeedIfChanged(slug: string): Promise<void> {
@@ -319,7 +323,7 @@ export class Runtime {
     if (info?.role === "front-desk") {
       const seed = this.seeds.get(info.slug);
       return {
-        tools: [...FRONT_DESK_TOOLS],
+        tools: FRONT_DESK_TOOLS.filter((t) => t !== "agents_recall" || this.memoryOn()),
         skills: FRONT_DESK_SKILLS,
         ...(seed ? { instructions: seed } : {}),
       };

@@ -148,7 +148,16 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       label: "Show diagnostics (raw front-desk thread)",
       default: false,
     },
-    // v3 8.2: shared memory. Empty address = off. Tailnet addresses only.
+    // v3 8.2: shared memory is optional and off by default. It runs only with
+    // this switch on and a tailnet address; without it no tool, prompt line
+    // or request mentions Hindsight.
+    hindsightEnabled: {
+      type: "boolean",
+      label: "Use shared memory (Hindsight)",
+      description:
+        "Off by default. Needs a Hindsight server on your tailnet and its address below.",
+      default: false,
+    },
     hindsightUrl: {
       type: "string",
       label: "Shared memory (Hindsight) address",
@@ -206,6 +215,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       typeof hsConfig.hindsightHeaders === "string" ? hsConfig.hindsightHeaders : undefined,
     ),
     writer: String(hsConfig.hindsightWriter || "bb-agents"),
+    enabled: hsConfig.hindsightEnabled === true,
   }));
   const migrated = await migrateAll(store, { hindsightConfigured: hindsight.configured() });
   if (migrated.length) bb.log.info(`migration: ${migrated.join("; ")}`);
@@ -242,7 +252,22 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     .catch(() => undefined);
 
   settingsHandle.onChange((next) => {
+    const memoryWasOn = hindsight.configured();
     hsConfig = next;
+    // The front-desk prompt and tool list name agents_recall only while shared
+    // memory is on: a live session is rebuilt before its next message (7.6).
+    if (hindsight.configured() !== memoryWasOn)
+      for (const slug of store.slugs())
+        void store
+          .run(slug, async () => {
+            const a = store.require(slug).agent;
+            if (a.frontDesk.threadId !== null && !a.seedDirty) {
+              a.seedDirty = true;
+              await store.saveAgent(slug);
+            }
+            await rt.rebuildSeed(slug);
+          })
+          .catch((err) => bb.log.warn(`seed: ${errMessage(err)}`));
     void rt.memory
       ?.align()
       .then(() => hindsight.health())

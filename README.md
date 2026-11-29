@@ -55,13 +55,15 @@ message (one context reset at dispatch, however many saves).
 | `chatTailEntries` | `12` |
 | `notifyResults` / `notifyNeedsYou` | `true` / `true` |
 | `showDiagnostics` | `false` |
-| `hindsightUrl` | `""` — shared memory off. Only `https` on `*.ts.net` or `100.64.0.0/10`. |
+| `hindsightEnabled` | `false` — shared memory (Hindsight) is optional. Off: no `agents_recall` tool, no recall rule in the front-desk prompt, no memory line in worker briefs, no requests. |
+| `hindsightUrl` | `""` — used only when `hindsightEnabled` is on. Only `https` on `*.ts.net` or `100.64.0.0/10`. |
 | `hindsightBank` / `hindsightWriter` | `shared-bank` / `bb-agents` |
 | `hindsightHeaders` | secret, JSON object of request headers (set it before the address) |
 
 Turning shared memory on copies every note of every agent whose switch is on
 (all non-sandbox agents by default) to the bank at once. For a first test set
-`hindsightBank` to a scratch bank and the headers first, then the address.
+`hindsightBank` to a scratch bank and the headers first, then the address,
+then `hindsightEnabled`.
 
 Model routing comes from `~/.bb/AGENTS.md` (the front desk reads it); the
 plugin validates each provider/model pair against BB's catalog.

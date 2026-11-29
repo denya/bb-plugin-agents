@@ -5,6 +5,7 @@ import { fakeRuntime } from "./fakes.ts";
 import { Hindsight } from "./hindsight.ts";
 import { MemorySync } from "./memsync.ts";
 import { addNote, removeNote, replaceNote } from "./notes.ts";
+import { startTask } from "./tasks.ts";
 
 type Answer = { status: number; body?: unknown } | Error;
 
@@ -152,4 +153,81 @@ test("a retraction leaves notes.json once it reached Hindsight", async () => {
   expect(file.retractions).toHaveLength(1);
   await sync.flush();
   expect(file.retractions).toHaveLength(0);
+});
+
+test("a flush that finds nothing to send does not block the next one", async () => {
+  let url = "";
+  const calls: string[] = [];
+  const hs = new Hindsight(
+    () => ({ url, bank: "bb-agents-test", headers: {}, writer: "bb-agents" }),
+    async (u) => {
+      calls.push(u);
+      return new Response("{}", { status: 200 });
+    },
+  );
+  const { rt } = await fakeRuntime({});
+  rt.memory = new MemorySync(rt, hs, () => "bb-agents");
+  rt.store.require("s").agent.hindsightSync = true;
+  // Off at start, then nothing pending: both finish without an await.
+  expect(await rt.memory.flush()).toEqual({ sent: 0 });
+  url = TS;
+  expect(await rt.memory.flush()).toEqual({ sent: 0 });
+  addNote(rt.store.require("s").notes, { text: "Заметка после включения.", by: "user" }, true);
+  expect(await rt.memory.flush()).toEqual({ sent: 1 });
+  expect(calls).toHaveLength(1);
+});
+
+test("off: the front desk gets no agents_recall and workers no memory line; on: both", async () => {
+  let enabled = false;
+  const hs = new Hindsight(() => ({
+    url: TS,
+    bank: "bb-agents-test",
+    headers: {},
+    writer: "bb-agents",
+    enabled,
+  }));
+  const models = async () => ({
+    models: [{ id: "m-1", model: "m-1", displayName: "M", isDefault: true }],
+    modelLoadError: null,
+  });
+  const { rt } = await fakeRuntime({}, { providers: { models, list: async () => [] } });
+  rt.memory = new MemorySync(rt, hs, () => "bb-agents");
+  rt.settings = { ...rt.settings, maxWorkers: 0 }; // keep tasks queued: no spawn in a unit test
+  const frontDesk = () =>
+    rt.configure({
+      thread: { id: "thr_fd" },
+      pluginMetadata: {},
+      origin: { kind: "user", pluginId: null },
+    } as unknown as Parameters<typeof rt.configure>[0]);
+  const brief = {
+    title: "Work",
+    brief: "Do it.",
+    kind: "text" as const,
+    provider: "claude-code",
+    model: "m-1",
+    where: { mode: "scratch" as const },
+  };
+  await startTask(rt, "s", brief);
+  expect(frontDesk().tools).not.toContain("agents_recall");
+  expect(frontDesk().tools).toContain("agents_remember");
+  expect(rt.store.require("s").tasks.tasks.at(-1)?.brief).not.toContain("my-memory");
+  enabled = true;
+  await startTask(rt, "s", brief);
+  expect(frontDesk().tools).toContain("agents_recall");
+  expect(rt.store.require("s").tasks.tasks.at(-1)?.brief).toContain("my-memory");
+});
+
+test("shared memory stays off until it is enabled, even with an address", async () => {
+  let enabled = false;
+  const hs = new Hindsight(() => ({
+    url: TS,
+    bank: "bb-agents-test",
+    headers: {},
+    writer: "bb-agents",
+    enabled,
+  }));
+  expect(hs.configured()).toBe(false);
+  expect(hs.reason).toBeNull();
+  enabled = true;
+  expect(hs.configured()).toBe(true);
 });

@@ -10,6 +10,8 @@ export interface HindsightConfig {
   bank: string;
   headers: Record<string, string>;
   writer: string;
+  /** The explicit on switch (setting hindsightEnabled); false keeps it off whatever the address. */
+  enabled?: boolean;
 }
 
 /** spec 8.2: https, host in *.ts.net or 100.64.0.0/10, no credentials. */
@@ -76,7 +78,8 @@ export class Hindsight {
   /** Base URL when configured and on the tailnet; else null (state "off"). */
   base(): string | null {
     const cfg = this.config();
-    const b = hindsightBase(cfg.url);
+    const b =
+      cfg.enabled === false ? { ok: false as const, reason: "off" } : hindsightBase(cfg.url);
     if (!b.ok) {
       this.state = "off";
       this.reason = b.reason === "off" ? null : b.reason;
