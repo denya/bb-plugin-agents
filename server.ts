@@ -1562,15 +1562,16 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     async start(signal) {
       while (!signal.aborted) {
         await new Promise<void>((resolve) => {
-          const t = setTimeout(resolve, 20_000);
-          signal.addEventListener(
-            "abort",
-            () => {
-              clearTimeout(t);
-              resolve();
-            },
-            { once: true },
-          );
+          // The listener goes with the tick, so 20 s ticks do not pile them up.
+          const onAbort = () => {
+            clearTimeout(t);
+            resolve();
+          };
+          const t = setTimeout(() => {
+            signal.removeEventListener("abort", onAbort);
+            resolve();
+          }, 20_000);
+          signal.addEventListener("abort", onAbort, { once: true });
         });
         if (signal.aborted) break;
         await sweepRoutines(rt).catch((err) => bb.log.warn(`routines sweep: ${errMessage(err)}`));

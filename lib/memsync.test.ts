@@ -238,3 +238,15 @@ test("shared memory stays off until it is enabled, even with an address", async 
   enabled = true;
   expect(hs.configured()).toBe(true);
 });
+
+test("a retraction the bank refused counts as failed in the status", async () => {
+  const { rt, sync } = await setup(TS, () => ({ status: 200 }));
+  rt.store.require("s").notes.retractions.push({
+    id: "n_aaaaaa",
+    text: "Old rule.",
+    removedAt: new Date().toISOString(),
+    lastRev: 1,
+    sync: { state: "failed", at: null, error: "refused" },
+  });
+  expect(sync.status()).toMatchObject({ failed: 1 });
+});

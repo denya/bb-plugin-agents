@@ -620,9 +620,12 @@ export async function retryTask(
   }
   if (thread.status === "idle") {
     const text = `Try again: ${task.lastInstruction ?? task.brief}`;
+    // A model passed once stays the thread's model, so the retry names the task's own.
     await rt.sdk.threads.send({
       threadId: task.threadId,
       mode: "auto",
+      model: task.model,
+      ...(task.reasoning ? { reasoningLevel: task.reasoning } : {}),
       input: [{ type: "text", text, mentions: [] }],
     });
     await markRevived(rt, slug, task);

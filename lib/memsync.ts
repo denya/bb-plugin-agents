@@ -65,6 +65,7 @@ export class MemorySync {
       pending += n.notes.filter((x) => x.sync.state === "pending").length;
       pending += n.retractions.filter((x) => x.sync.state === "pending").length;
       failed += n.notes.filter((x) => x.sync.state === "failed").length;
+      failed += n.retractions.filter((x) => x.sync.state === "failed").length;
     }
     const configured = this.hs.configured();
     return {
