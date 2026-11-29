@@ -1,5 +1,5 @@
 // Optional link to the Agent VM plugin (plugin id "vm"): each agent gets its own browser place,
-// a real Chrome with a persistent profile and a screen the owner can watch and take over.
+// a real Chrome with a persistent profile and a screen the user can watch and take over.
 // No import in either direction: everything goes through bb.sdk.plugins.callRpc, and a missing or
 // unconfigured VM plugin only means `computer` work is refused with a plain reason.
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
@@ -91,7 +91,7 @@ export async function agentPlace(sdk: RpcCaller, slug: string) {
 
 export function computerBriefLines(p: PlaceForTask): string[] {
   return [
-    `Browser: you have this agent's own place "${p.place}", a real Chrome with a persistent profile, through the browser_* tools. the owner can watch it at ${p.screenPath}.`,
+    `Browser: you have this agent's own place "${p.place}", a real Chrome with a persistent profile, through the browser_* tools. The user can watch it at ${p.screenPath}.`,
     "For a login, captcha, 2FA code or payment: call browser_need_human with one short reason, end your turn with STATUS: question, and continue when you are told the browser is back.",
   ];
 }
