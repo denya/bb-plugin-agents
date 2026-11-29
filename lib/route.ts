@@ -251,7 +251,7 @@ const cyrillic = (s: string) => /[Ѐ-ӿ]/.test(s);
 
 export function routedFooter(agentName: string, userText: string): string {
   return cyrillic(userText)
-    ? `— От агента пользователя «${agentName}», по его сообщению в чате агента. Ответь здесь, как обычно, и закончи коротким итогом (до 8 строк): его увидит пользователь в чате агента. Не отвечай через \`bb thread tell\`.`
+    ? `— От агента пользователя «${agentName}», по сообщению пользователя в чате агента. Ответь здесь, как обычно, и закончи коротким итогом (до 8 строк): пользователь увидит его в чате агента. Не отвечай через \`bb thread tell\`.`
     : `— From the user's agent «${agentName}», about their message in the agent chat. Answer here as usual and end with a short summary (up to 8 lines): the user will see it in the agent chat. Do not answer through \`bb thread tell\`.`;
 }
 
@@ -270,8 +270,8 @@ export function routedHeader(
   const k = (key ?? "").replace(/[\r\n]+/g, " ").trim();
   if (cyrillic(userText))
     return rule === "reply"
-      ? `пользователь ответил своему агенту «${name}» на ваш ответ в этом треде. Его сообщение дословно:`
-      : `пользователь написал своему агенту «${name}» про «${k}»; это дело ведётся в этом треде. Его сообщение дословно:`;
+      ? `Пользователь ответил своему агенту «${name}» на ваш ответ в этом треде. Сообщение пользователя дословно:`
+      : `Пользователь написал своему агенту «${name}» про «${k}»; это дело ведётся в этом треде. Сообщение пользователя дословно:`;
   return rule === "reply"
     ? `The user replied to their agent «${name}» about your answer in this thread. Their message, word for word:`
     : `The user wrote to their agent «${name}» about «${k}», which is handled in this thread. Their message, word for word:`;

@@ -249,10 +249,10 @@ test("the thread gets the user's words and files verbatim, nothing the dispatche
   const send = calls.find((c) => c.method === "threads.send");
   const input = send?.args.input as Array<{ type: string; text?: string }>;
   const text = input[0]?.text ?? "";
-  expect(text).toContain("Его сообщение дословно:\n\nПришли новые документы по бару\n\n");
+  expect(text).toContain("Сообщение пользователя дословно:\n\nПришли новые документы по бару\n\n");
   expect(text).not.toContain("расписку");
   expect(text.split("\n")[0]).toBe(
-    "пользователь написал своему агенту «S» про «бар»; это дело ведётся в этом треде. Его сообщение дословно:",
+    "Пользователь написал своему агенту «S» про «бар»; это дело ведётся в этом треде. Сообщение пользователя дословно:",
   );
   expect(input).toHaveLength(1); // the entry had no files; the forged handle is ignored
 });

@@ -263,7 +263,7 @@ const started = (seq: number, turnId: string) => ({
 
 test("73: the routed turn is the one its own request started", () => {
   const rows = [
-    req(10, "пользователь печатает сам", null),
+    req(10, "Пользователь печатает сам", null),
     started(11, "t_user"),
     {
       seq: 20,
@@ -321,13 +321,17 @@ test("the result keeps the end of a long answer", () => {
 });
 
 test("the routed text carries the user's words and the footer", () => {
-  expect(text).toContain("Его сообщение дословно:\n\nПришли новые документы по бару");
+  expect(text).toContain("Сообщение пользователя дословно:\n\nПришли новые документы по бару");
   expect(text.endsWith(footer)).toBe(true);
   expect(routedFooter("Budget", "news on the bar")).toContain("Do not answer through");
 });
 
 test("63b: a turn BB dispatched for the user's queued message and ours together is ours", () => {
-  const both = req(30, `пользователь: ещё одно\n\n[bb message from thread:thr_fd]\n\n${text}`, "agents");
+  const both = req(
+    30,
+    `Пользователь: ещё одно\n\n[bb message from thread:thr_fd]\n\n${text}`,
+    "agents",
+  );
   expect(bindRoute([both, started(31, "t_shared")], { head, footer })).toMatchObject({
     state: "bound",
     turnId: "t_shared",

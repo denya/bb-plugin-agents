@@ -267,7 +267,13 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     if (updated.agentsRoot !== rt.settings.agentsRoot) {
       bb.log.warn("agentsRoot changed; reload the plugin to use the new folder");
     }
+    const ownerChanged = updated.ownerName !== rt.settings.ownerName;
     rt.settings = { ...updated, agentsRoot: rt.settings.agentsRoot };
+    if (ownerChanged) {
+      void (async () => {
+        for (const slug of store.slugs()) await rt.rebuildSeed(slug);
+      })().catch((err) => bb.log.warn(`seed rebuild: ${errMessage(err)}`));
+    }
     bb.rpc.experimental_invalidateAll();
   });
 

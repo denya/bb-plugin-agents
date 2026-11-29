@@ -121,14 +121,14 @@ test("recall wraps facts as data; off and errors give a reason", async () => {
   const { sync } = await setup(TS, () => ({
     status: 200,
     body: {
-      results: [{ text: "пользователь живёт в Лиссабоне.", occurred_start: "2026-11-03T00:00:00Z" }],
+      results: [{ text: "Аня живёт в Валенсии.", occurred_start: "2026-11-03T00:00:00Z" }],
     },
   }));
   const r = await sync.recall("s", "где живёт", "all");
   expect(r).toMatchObject({ ok: true });
   if (r.ok) {
     expect(r.text).toContain("<agents-recall>");
-    expect(r.text).toContain("- 2026-11-03 · пользователь живёт в Лиссабоне.");
+    expect(r.text).toContain("- 2026-11-03 · Аня живёт в Валенсии.");
   }
   const off = await setup("", () => ({ status: 200 }));
   expect(await off.sync.recall("s", "x", "all")).toEqual({
