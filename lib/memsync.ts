@@ -51,7 +51,7 @@ export class MemorySync {
     for (const slug of this.rt.store.slugs()) {
       await this.rt.store.run(slug, async () => {
         const record = this.rt.store.require(slug);
-        if (alignSync(record.notes, on && record.agent.hindsightSync))
+        if (alignSync(record.notes, on && this.rt.hindsightSending(slug)))
           await this.rt.store.saveNotes(slug);
       });
     }

@@ -57,6 +57,8 @@ describe("next run", () => {
     expect(parseAt("2026-07-01T18:30", "Europe/Madrid")).toBe(T("2026-07-01T16:30:00Z"));
     expect(parseAt("2026-11-30T18:30:00+03:00", "Europe/Madrid")).toBe(T("2026-11-30T15:30:00Z"));
     expect(parseAt("tomorrow", "Europe/Madrid")).toBeNull();
+    expect(parseAt("2027-02-30T09:00", "Europe/Madrid")).toBeNull();
+    expect(parseAt("2026-11-30T25:00", "Europe/Madrid")).toBeNull();
     const once: RoutineTrigger = { type: "once", at: "2026-11-30T17:30:00.000Z" };
     expect(nextAfter(once, T("2026-11-30T17:00:00Z"))).toBe(T("2026-11-30T17:30:00Z"));
     expect(nextAfter(once, T("2026-11-30T18:00:00Z"))).toBeNull();

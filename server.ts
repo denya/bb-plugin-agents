@@ -356,7 +356,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
   for (const slug of store.slugs()) await rt.rebuildSeed(slug);
   // First install: one friendly agent to talk to, created once. The marker keeps
   // it from coming back after the user archives or removes every agent.
-  const welcomeMarker = join(rt.settings.agentsRoot, ".welcome-agent");
+  const welcomeMarker = join(store.root, ".welcome-agent");
   if (!store.slugs().length && !existsSync(welcomeMarker)) {
     try {
       await createAgent(rt, { name: "", role: "", bindings: [], preset: DEFAULT_PRESET });
@@ -693,9 +693,10 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       scope: z.enum(["all", "topic"]).optional(),
     }),
     run: async (slug, args) => {
-      const r = rt.memory
-        ? await rt.memory.recall(slug, args.query, args.scope ?? "all")
-        : { ok: false as const, reason: "Shared memory is not set up." };
+      const r =
+        rt.memory && rt.memoryOn(slug)
+          ? await rt.memory.recall(slug, args.query, args.scope ?? "all")
+          : { ok: false as const, reason: "Shared memory is not set up." };
       return r.ok ? r.text : { ok: false, reason: r.reason };
     },
   });

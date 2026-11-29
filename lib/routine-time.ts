@@ -97,6 +97,10 @@ export function parseAt(at: string, tz: string): number | null {
     Number(se ?? 0),
   );
   if (!Number.isFinite(guess)) return null;
+  // Date.UTC rolls 30 February over into March; a date that does not exist is unreadable.
+  const back = new Date(guess);
+  if (back.getUTCMonth() !== Number(mo) - 1 || back.getUTCDate() !== Number(d)) return null;
+  if (Number(h) > 23 || Number(mi) > 59 || Number(se ?? 0) > 59) return null;
   const first = guess - tzOffsetMs(guess, tz);
   const second = guess - tzOffsetMs(first, tz);
   return second;

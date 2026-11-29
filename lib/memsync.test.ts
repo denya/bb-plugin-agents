@@ -5,6 +5,7 @@ import { fakeRuntime } from "./fakes.ts";
 import { Hindsight } from "./hindsight.ts";
 import { MemorySync } from "./memsync.ts";
 import { addNote, removeNote, replaceNote } from "./notes.ts";
+import { newAgentJson } from "./store.ts";
 import { startTask } from "./tasks.ts";
 
 type Answer = { status: number; body?: unknown } | Error;
@@ -249,4 +250,16 @@ test("a retraction the bank refused counts as failed in the status", async () =>
     sync: { state: "failed", at: null, error: "refused" },
   });
   expect(sync.status()).toMatchObject({ failed: 1 });
+});
+
+test("a test agent neither recalls from nor sends to shared memory", async () => {
+  const { rt, calls, sync } = await setup(TS, () => ({ status: 200 }));
+  await rt.store.create(newAgentJson({ slug: "sandbox-t", name: "T" }), "");
+  const record = rt.store.require("sandbox-t");
+  record.agent.hindsightSync = true;
+  addNote(record.notes, { text: "Тестовое правило.", by: "user" }, true);
+  await sync.flush();
+  expect(calls.filter((c) => JSON.stringify(c.body).includes("Тестовое"))).toEqual([]);
+  expect(rt.memoryOn("sandbox-t")).toBe(false);
+  expect(rt.memoryOn("s")).toBe(true);
 });

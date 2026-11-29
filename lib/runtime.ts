@@ -282,7 +282,7 @@ export class Runtime {
 
   /** Whether this agent's notes are copied to shared memory (v3 8.3). */
   hindsightSending(slug: string): boolean {
-    return this.memoryOn() && this.store.require(slug).agent.hindsightSync === true;
+    return this.memoryOn(slug) && this.store.require(slug).agent.hindsightSync === true;
   }
 
   /** A note changed: send it soon, outside the agent's queue (v3 8.3). */
@@ -324,14 +324,18 @@ export class Runtime {
         bindings: record.agent.bindings,
         projectName: (id) => this.projectName(id),
         ownerName: this.settings.ownerName,
-        sharedMemory: this.memoryOn(),
+        sharedMemory: this.memoryOn(slug),
         skills: record.agent.skills ?? [],
       }),
     );
   }
 
-  /** Shared memory is set up and switched on (v3 8.2); off means no recall tool or prompt line. */
-  memoryOn(): boolean {
+  /**
+   * Shared memory is set up and switched on; off means no recall tool or prompt
+   * line. Test agents never use it (PRINCIPLES, "Test agents and switches").
+   */
+  memoryOn(slug?: string): boolean {
+    if (slug !== undefined && isSandbox(slug)) return false;
     return this.memory?.hs.configured() === true;
   }
 
@@ -367,7 +371,7 @@ export class Runtime {
     if (info?.role === "front-desk") {
       const seed = this.seeds.get(info.slug);
       return {
-        tools: FRONT_DESK_TOOLS.filter((t) => t !== "agents_recall" || this.memoryOn()),
+        tools: FRONT_DESK_TOOLS.filter((t) => t !== "agents_recall" || this.memoryOn(info.slug)),
         skills: FRONT_DESK_SKILLS,
         ...(seed ? { instructions: seed } : {}),
       };
