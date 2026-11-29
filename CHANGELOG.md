@@ -2,6 +2,13 @@
 
 ## 0.2.0 — first public release (unreleased)
 
+- Chat header: two icon buttons and a ⋯ menu instead of four buttons.
+  Starred (star) and Artifacts (shapes, was Files with a folder) stay one tap
+  away; ⋯ holds Settings, Memory (brain) and Routines with the active count.
+  The Agent tab has three tabs, Starred · Artifacts · Settings, with General,
+  Memory and Routines under Settings, and opens on Starred. At 360 px the
+  header is one row and the "N working" line hides, so the name stays
+  readable. Own `agents-*` icons, since BB lacks these lucide names.
 - Composer keys exactly as in BB's own composer (measured in BB): on a
   desktop Enter, Cmd/Ctrl+Enter and Alt+Enter send, Shift+Enter is a new line,
   Cmd+Shift+Enter does nothing; on a phone (`pointer: coarse`) nothing sends

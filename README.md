@@ -41,8 +41,10 @@ waits for your yes before it sends anything.
 
 ### Keep what matters
 
-Star a result or a photo and find it on the agent's Starred tab. Files the
-workers made are on the Files tab.
+Star a result or a photo and find it on the agent's Starred tab. Files and
+links the workers made are on the Artifacts tab. Both open from the star and
+shapes buttons in the chat header; settings, memory and routines are in its
+⋯ menu.
 
 ![The Starred tab with a quote table and a photo of a boiler label](docs/screenshots/starred.png)
 

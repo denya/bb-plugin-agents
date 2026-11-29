@@ -2,11 +2,14 @@
 // both are components of one bundle, so a module-level store is enough.
 
 import { useSyncExternalStore } from "react";
+import { DEFAULT_PART, type PanelPart, topTabOf } from "../lib/agentNav.ts";
 
-export type PanelPart = "files" | "starred" | "memory" | "routines" | "settings";
+export type { PanelPart };
 
 interface State {
   parts: ReadonlyMap<string, PanelPart>;
+  /** The Settings sub-tab each agent showed last (General, Memory, Routines). */
+  lastSettings: ReadonlyMap<string, PanelPart>;
   /** A request to scroll the chat to an entry; `n` makes repeats distinct. */
   scroll: { slug: string; anchor: string; n: number } | null;
   /** The chat was opened from a Starred card: it offers the way back. */
@@ -15,7 +18,13 @@ interface State {
   focus: { slug: string; key: string; n: number } | null;
 }
 
-let state: State = { parts: new Map(), scroll: null, back: null, focus: null };
+let state: State = {
+  parts: new Map(),
+  lastSettings: new Map(),
+  scroll: null,
+  back: null,
+  focus: null,
+};
 const listeners = new Set<() => void>();
 const emit = (next: State) => {
   state = next;
@@ -29,11 +38,20 @@ const subscribe = (l: () => void) => {
 export function setPanelPart(slug: string, part: PanelPart): void {
   const parts = new Map(state.parts);
   parts.set(slug, part);
-  emit({ ...state, parts });
+  const lastSettings =
+    topTabOf(part) === "settings"
+      ? new Map(state.lastSettings).set(slug, part)
+      : state.lastSettings;
+  emit({ ...state, parts, lastSettings });
 }
 
 export function usePanelPart(slug: string): PanelPart {
-  return useSyncExternalStore(subscribe, () => state.parts.get(slug) ?? "memory");
+  return useSyncExternalStore(subscribe, () => state.parts.get(slug) ?? DEFAULT_PART);
+}
+
+/** The Settings sub-tab to reopen for this agent; General at first. */
+export function useLastSettingsPart(slug: string): PanelPart {
+  return useSyncExternalStore(subscribe, () => state.lastSettings.get(slug) ?? "settings");
 }
 
 export function requestScroll(slug: string, anchor: string): void {

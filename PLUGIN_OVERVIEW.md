@@ -12,7 +12,7 @@ A topic you work on for weeks soon has a dozen BB threads, each with a huge cont
 - Routines: work an agent runs by itself on a schedule, once later, or when one of your threads fails. A run only reads and drafts; it waits for your yes before it sends anything.
 - Memory for each agent: rules and preferences you state are kept as notes and apply to every later message.
 - Agents that ask each other. A request from another agent never counts as your permission.
-- Starred results and a Files tab for what the workers made.
+- Starred results and an Artifacts tab for what the workers made.
 - Ready-made agents: Floquet, a general assistant created on install; Manetes, a developer agent that improves this plugin; Scout, a researcher that answers with sources.
 - Works at phone width, and from the terminal with `bb agents`.
 

@@ -1,4 +1,5 @@
-// The Agent tab (spec v3 section 7): one fixed tab with four parts.
+// The Agent tab (spec v3 section 7): one fixed tab. Top tabs Starred,
+// Artifacts and Settings; Memory and Routines are sub-tabs of Settings.
 
 import {
   experimental_copyToClipboard as copyToClipboard,
@@ -21,6 +22,7 @@ import {
 } from "react";
 import { Icon } from "@/components/ui/icon";
 import { rpcContract } from "../contract.ts";
+import { PARTS, routinesLabel, SETTINGS_TABS, TOP_TABS, topTabOf } from "../lib/agentNav.ts";
 import type { AgentSummary } from "../lib/ops.ts";
 import type { StarImage, StarRow } from "../lib/stars.ts";
 import { Avatar } from "./Avatar.tsx";
@@ -29,9 +31,9 @@ import { Menu, type MenuItem } from "./Menu.tsx";
 import {
   isNarrow,
   jumpFromStar,
-  type PanelPart,
   requestScroll,
   setPanelPart,
+  useLastSettingsPart,
   usePanelPart,
   useStarFocus,
 } from "./panelState.ts";
@@ -1387,23 +1389,17 @@ function SettingsPart({ agent }: { agent: AgentSummary }) {
 
 // ----- the tab ------------------------------------------------------------------------
 
-const PARTS: Array<{ id: PanelPart; label: string }> = [
-  { id: "files", label: "Files" },
-  { id: "starred", label: "Starred" },
-  { id: "memory", label: "Memory" },
-  { id: "routines", label: "Routines" },
-  { id: "settings", label: "Settings" },
-];
-
 export function AgentTab({ subPath }: { subPath: string }) {
   const { data } = useAgents();
   const slug = decodeSlug(subPath.split("/")[0] ?? "");
   const agent = data?.agents.find((a) => a.slug === slug);
   const part = usePanelPart(slug);
+  const top = topTabOf(part);
+  const lastSettings = useLastSettingsPart(slug);
   if (!agent)
     return (
       <p className="p-4 text-sm text-muted-foreground">
-        Open an agent to see its files, stars and memory.
+        Open an agent to see its stars, artifacts and settings.
       </p>
     );
   return (
@@ -1422,20 +1418,51 @@ export function AgentTab({ subPath }: { subPath: string }) {
           </p>
         </div>
       </div>
-      <div className="mx-4 grid grid-cols-5 gap-0.5 rounded-lg bg-secondary p-0.5" role="tablist">
-        {PARTS.map((p) => (
+      <div
+        className="mx-4 grid grid-cols-3 gap-0.5 rounded-lg bg-secondary p-0.5"
+        role="tablist"
+        aria-label="Agent"
+      >
+        {TOP_TABS.map((t) => (
           <button
-            key={p.id}
+            key={t.id}
             type="button"
             role="tab"
-            aria-selected={part === p.id}
-            onClick={() => setPanelPart(slug, p.id)}
-            className={`rounded-md py-1 text-xs font-medium transition-colors ${part === p.id ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"}`}
+            aria-selected={top === t.id}
+            onClick={() => {
+              // Settings reopens on the sub-tab last shown, General at first.
+              if (t.id !== top) setPanelPart(slug, t.id === "settings" ? lastSettings : t.id);
+            }}
+            className={`flex items-center justify-center gap-1.5 rounded-md py-1 text-xs font-medium transition-colors ${top === t.id ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"}`}
           >
-            {p.label}
+            <Icon name={PARTS[t.id].icon} fallback={PARTS[t.id].fallback} className="size-3.5" />
+            {t.label}
           </button>
         ))}
       </div>
+      {top === "settings" ? (
+        <div className="mx-4 mt-2 flex flex-wrap gap-1" role="tablist" aria-label="Settings">
+          {SETTINGS_TABS.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              role="tab"
+              aria-selected={part === t.id}
+              onClick={() => setPanelPart(slug, t.id)}
+              className={`flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs transition-colors ${part === t.id ? "bg-secondary text-foreground" : "text-muted-foreground hover:text-foreground"}`}
+            >
+              {t.id === "settings" ? null : (
+                <Icon
+                  name={PARTS[t.id].icon}
+                  fallback={PARTS[t.id].fallback}
+                  className="size-3.5"
+                />
+              )}
+              {t.id === "routines" && agent.routines ? routinesLabel(agent.routines) : t.label}
+            </button>
+          ))}
+        </div>
+      ) : null}
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
         {part === "files" ? <FilesPart slug={slug} /> : null}
         {part === "starred" ? <StarredPart slug={slug} /> : null}

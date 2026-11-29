@@ -13,9 +13,11 @@ import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
 import { rpcContract } from "../contract.ts";
+import { HEADER_PARTS, MENU_PARTS, PARTS, routinesLabel } from "../lib/agentNav.ts";
 import { Avatar } from "./Avatar.tsx";
 import { AgentChat } from "./Chat.tsx";
 import { decodeSlug, elapsed } from "./format.ts";
+import { Menu, type MenuItem } from "./Menu.tsx";
 import { AgentsOverview } from "./Overview.tsx";
 import { type PanelPart, setPanelPart } from "./panelState.ts";
 import {
@@ -82,7 +84,9 @@ export function AgentHeaderTitle({ subPath }: { subPath: string }) {
         <span className="truncate font-medium">{agent.name}</span>
       </button>
       {parts.length ? (
-        <span className="truncate text-xs text-muted-foreground">{parts.join(" · ")}</span>
+        <span className="hidden shrink-[2] truncate text-xs text-muted-foreground sm:inline">
+          {parts.join(" · ")}
+        </span>
       ) : null}
     </span>
   );
@@ -90,6 +94,7 @@ export function AgentHeaderTitle({ subPath }: { subPath: string }) {
 
 export function AgentHeaderActions({ subPath }: { subPath: string }) {
   const panel = useAppPanel();
+  const [menu, setMenu] = useState(false);
   const agent = useCurrentAgent(subPath);
   if (!agent) return null;
   const slug = agent.slug;
@@ -97,33 +102,44 @@ export function AgentHeaderActions({ subPath }: { subPath: string }) {
     setPanelPart(slug, part);
     panel.openTab({ tab: AGENT_TAB });
   };
-  const items: Array<{ part: PanelPart; icon: string; label: string }> = [
-    { part: "files", icon: "FolderOpen", label: "Files" },
-    { part: "starred", icon: "Star", label: "Starred" },
-    { part: "memory", icon: "ListTodo", label: "Memory" },
-    {
-      part: "routines",
-      icon: "Clock",
-      label: agent.routines ? `Routines: ${agent.routines} active` : "Routines",
-    },
-  ];
+  const btn =
+    "flex size-8 items-center justify-center rounded-md text-muted-foreground hover:bg-state-hover hover:text-foreground";
+  const icon = (part: PanelPart) => (
+    <Icon name={PARTS[part].icon} fallback={PARTS[part].fallback} className="size-4" />
+  );
+  // Starred and Artifacts stay one tap away; the rest is in the ⋯ menu.
+  const items: MenuItem[] = MENU_PARTS.map((part) => ({
+    label: part === "routines" ? routinesLabel(agent.routines) : PARTS[part].label,
+    icon: icon(part),
+    onSelect: () => open(part),
+  }));
   return (
-    <div className="flex items-center gap-0.5">
-      {items.map((i) => (
+    <div className="flex shrink-0 items-center gap-0.5">
+      {HEADER_PARTS.map((part) => (
         <button
-          key={i.part}
+          key={part}
           type="button"
-          aria-label={i.label}
-          title={i.label}
-          onClick={() => open(i.part)}
-          className="flex h-8 min-w-8 items-center justify-center rounded-md px-1.5 text-muted-foreground hover:bg-state-hover hover:text-foreground"
+          aria-label={PARTS[part].label}
+          title={PARTS[part].label}
+          onClick={() => open(part)}
+          className={btn}
         >
-          <Icon name={i.icon} className="size-4" />
-          {i.part === "routines" && agent.routines ? (
-            <span className="ml-0.5 text-[11px] tabular-nums">{agent.routines}</span>
-          ) : null}
+          {icon(part)}
         </button>
       ))}
+      <Menu open={menu} onClose={() => setMenu(false)} items={items}>
+        <button
+          type="button"
+          aria-label="Settings, memory, routines"
+          aria-haspopup="menu"
+          aria-expanded={menu}
+          title="Settings, memory, routines"
+          onClick={() => setMenu((m) => !m)}
+          className={btn}
+        >
+          <Icon name="Ellipsis" fallback="MoreHorizontal" className="size-4" />
+        </button>
+      </Menu>
     </div>
   );
 }

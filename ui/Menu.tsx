@@ -18,6 +18,8 @@ export interface MenuItem {
   /** A muted heading line, not clickable. */
   heading?: boolean;
   checked?: boolean;
+  /** A host icon in place of the check column. */
+  icon?: ReactNode;
 }
 
 export function Menu({
@@ -103,7 +105,15 @@ export function Menu({
                 }}
                 className={`flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-state-hover focus:bg-state-hover focus:outline-none disabled:opacity-40 ${item.danger ? "text-destructive-text" : ""}`}
               >
-                <span className="w-3 text-xs">{item.checked ? "✓" : ""}</span>
+                {item.icon ? (
+                  <span
+                    className={`flex w-4 shrink-0 justify-center ${item.danger ? "" : "text-muted-foreground"}`}
+                  >
+                    {item.icon}
+                  </span>
+                ) : (
+                  <span className="w-3 text-xs">{item.checked ? "✓" : ""}</span>
+                )}
                 <span className="truncate">{item.label}</span>
               </button>
             ),

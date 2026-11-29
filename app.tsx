@@ -8,6 +8,7 @@ import {
   TaskTab,
   useAgentsBadge,
 } from "./ui/AgentsApp.tsx";
+import { AGENT_ICONS } from "./ui/icons.tsx";
 import {
   ThreadAgentHeaderRow,
   ThreadAgentInfoRow,
@@ -17,6 +18,7 @@ import {
 import { WorkerDefaultSettings } from "./ui/WorkerDefaultSettings.tsx";
 
 export default definePluginApp((app) => {
+  for (const icon of AGENT_ICONS) app.experimental_icons.register(icon);
   app.slots.navPanel({
     id: "home",
     title: "Agents",
