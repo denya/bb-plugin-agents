@@ -60,6 +60,7 @@ import { Roles } from "./lib/roles.ts";
 import { forgetRoute, parseThreadSource, takeBack, threadSend } from "./lib/route.ts";
 import {
   listRoutines,
+  onThreadFailed,
   routineDo,
   routineRefusal,
   saveRoutine,
@@ -590,12 +591,27 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       type: z.literal("interval"),
       everyMinutes: z.number().int().min(15).max(44_640),
     }),
+    z
+      .object({ type: z.literal("hook") })
+      .describe(
+        "No schedule: runs only when fired with `bb agents routine fire` (a script, launchd, a BB automation)",
+      ),
+    z
+      .object({
+        type: z.literal("thread"),
+        thread: z
+          .string()
+          .min(1)
+          .max(200)
+          .describe("A thread bound to this agent: its id (thr_…) or a piece of its title"),
+      })
+      .describe("Runs when that thread ends in an error; at most once an hour"),
   ]);
   tool({
     name: "agents_routine_save",
     mutates: true,
     description:
-      "Create a routine (work this agent runs on a schedule by itself), or change one when id is given. Only in the user's own message. Runs read and draft only. Returns { id, next: three run times, timezone } or { needsConfirmation, preview }. Load the agent-routines skill first.",
+      "Create a routine (work this agent runs by itself: on a schedule, when fired from the command line, or when a bound thread fails), or change one when id is given. Only in the user's own message. Runs read and draft only. Returns { id, next: three run times, timezone, note? } or { needsConfirmation, preview }. Load the agent-routines skill first.",
     labels: ["Saving a routine", "Saved a routine"],
     parameters: z.object({
       id: z.string().max(20).optional().describe("The routine to change; leave out to create"),
@@ -1193,7 +1209,13 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
   // ----- events (spec 7.4) -------------------------------------------------
   bb.events.on("thread.active", ({ thread }) => rt.onThreadActive(thread));
   bb.events.on("thread.idle", ({ thread }) => rt.onThreadSettled(thread));
-  bb.events.on("thread.failed", ({ thread, error }) => rt.onThreadSettled(thread, { error }));
+  bb.events.on("thread.failed", ({ thread, error }) => {
+    rt.onThreadSettled(thread, { error });
+    // Routines watching a bound thread (design §6); plugin threads never count.
+    void onThreadFailed(rt, thread, error).catch((err) =>
+      bb.log.warn(`routine thread trigger: ${errMessage(err)}`),
+    );
+  });
   bb.events.on("thread.archived", ({ thread }) => {
     rt.onThreadGone(thread);
     void bindingGone(rt, thread.id).catch(() => undefined);

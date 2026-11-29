@@ -9,7 +9,20 @@ export type RoutineTrigger =
   /** An instant (ISO, UTC). */
   | { type: "once"; at: string }
   /** anchor + k·period: no drift. */
-  | { type: "interval"; everyMinutes: number; anchor: string };
+  | { type: "interval"; everyMinutes: number; anchor: string }
+  /** Fired only from outside: `bb agents routine fire` (design §6). */
+  | { type: "hook" }
+  /** Fired when one named thread bound to the agent fails (design §6, step 10). */
+  | { type: "thread"; threadId: string; on: "failed" };
+
+/** A trigger with no calendar: it never comes due on the clock. */
+export const isEventTrigger = (
+  t: RoutineTrigger,
+): t is Extract<RoutineTrigger, { type: "hook" | "thread" }> =>
+  t.type === "hook" || t.type === "thread";
+
+/** Planned daily runs of an event trigger at save: unknown, counted as one. */
+export const EVENT_PLANNED_PER_DAY = 1;
 
 export const MINUTE = 60_000;
 export const HOUR = 60 * MINUTE;
@@ -126,6 +139,9 @@ function cronAfter(
 export function occurrencesAfter(t: RoutineTrigger, after: number, n: number): number[] {
   if (n <= 0) return [];
   switch (t.type) {
+    case "hook":
+    case "thread":
+      return [];
     case "cron":
       return cronAfter(t, after, n);
     case "once": {
@@ -148,7 +164,7 @@ export function nextAfter(t: RoutineTrigger, after: number): number | null {
 
 /** Smallest gap between consecutive runs over the next samples (Infinity for once). */
 export function minGapMinutes(t: RoutineTrigger, now: number, samples = FLOOR_SAMPLES): number {
-  if (t.type === "once") return Number.POSITIVE_INFINITY;
+  if (t.type === "once" || isEventTrigger(t)) return Number.POSITIVE_INFINITY;
   if (t.type === "interval") return t.everyMinutes;
   const times = occurrencesAfter(t, now, samples + 1);
   let min = Number.POSITIVE_INFINITY;
@@ -159,6 +175,7 @@ export function minGapMinutes(t: RoutineTrigger, now: number, samples = FLOOR_SA
 
 /** Most runs in any 24 h window over the next week: what a save is budgeted at. */
 export function plannedPerDay(t: RoutineTrigger, now: number): number {
+  if (isEventTrigger(t)) return EVENT_PLANNED_PER_DAY;
   if (t.type === "once") {
     const at = Date.parse(t.at);
     return Number.isFinite(at) && at > now ? 1 : 0;
@@ -177,6 +194,9 @@ export function plannedPerDay(t: RoutineTrigger, now: number): number {
 /** The last run time at or before `now`, in one step (no walk over missed slots). */
 export function latestAtOrBefore(t: RoutineTrigger, now: number): number | null {
   switch (t.type) {
+    case "hook":
+    case "thread":
+      return null;
     case "once": {
       const at = Date.parse(t.at);
       return Number.isFinite(at) && at <= now ? at : null;
@@ -219,7 +239,7 @@ export interface DueDecision {
  * several. The next run is the first occurrence after now.
  */
 export function decideDue(t: RoutineTrigger, nextRunAt: number, now: number): DueDecision | null {
-  if (nextRunAt > now) return null;
+  if (nextRunAt > now || isEventTrigger(t)) return null;
   const latest = Math.max(nextRunAt, latestAtOrBefore(t, now) ?? nextRunAt);
   const after = t.type === "once" ? null : nextAfter(t, latest);
   const period =

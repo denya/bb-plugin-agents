@@ -77,7 +77,21 @@ plugin validates each provider/model pair against BB's catalog.
 show <slug> | say <slug> <text> [--model <id> --provider <id> --reasoning <l>] |
 tasks <slug> | reset <slug> | archive <slug> | doctor | sections … | set <slug> … |
 avatar <slug> --file <img>|--clear | notes <slug> [add|rm] | files <slug> |
-starred <slug> | routes <slug> [rm n] | memory [--flush]` — all take `--json`.
+starred <slug> | routes <slug> [rm n] | memory [--flush] |
+routine list <slug> | routine fire <slug> <title|id> [--key k] [--data text]` — all take `--json`.
+
+`routine fire` goes through the same `fireRoutine()` checks as the clock:
+paused → `routine_paused`, under the floor → `routine_too_soon`, daily budget
+→ `routine_budget`, a run still open → `routine_busy`, scope or binding changed
+→ `routine_blocked`. It is refused from the plugin's own threads (best effort:
+the CLI context names the calling thread only when BB passes it).
+
+Thread-failure routines (`when: {type:"thread"}`) listen to `thread.failed`.
+The event carries no turn id, so one failure is the thread id plus its
+`updatedAt`; failures of one thread within 60 s of a recorded one are dropped,
+and event routines run at most once an hour. Failures that happen while BB or
+the plugin is down are not replayed. The plugin's own threads (front desks,
+workers, routine runs) never trigger, so a run that fails cannot set itself off.
 
 ## Layout
 

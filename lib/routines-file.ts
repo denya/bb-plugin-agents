@@ -27,6 +27,12 @@ const trigger = z.discriminatedUnion("type", [
     everyMinutes: z.number().int().positive(),
     anchor: iso,
   }),
+  z.object({ type: z.literal("hook") }),
+  z.object({
+    type: z.literal("thread"),
+    threadId: z.string().regex(/^thr_[a-z0-9]+$/),
+    on: z.literal("failed"),
+  }),
 ]);
 
 const routine = z.object({
@@ -66,7 +72,7 @@ const run = z.object({
   routine: z.string(),
   rev: z.number().int(),
   slot: z.string(),
-  cause: z.enum(["schedule", "catch-up", "manual"]),
+  cause: z.enum(["schedule", "catch-up", "manual", "cli", "thread"]),
   scheduledFor: iso.nullable(),
   firedAt: iso,
   task: z.string().nullable(),
