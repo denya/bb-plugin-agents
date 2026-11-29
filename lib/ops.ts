@@ -30,6 +30,8 @@ export interface AgentSummary {
   slug: string;
   name: string;
   lastLine: string;
+  /** When the entry behind lastLine was written; null for an empty chat. */
+  lastAt: string | null;
   running: number;
   needsYou: number;
   unread: boolean;
@@ -54,15 +56,15 @@ export interface AgentSummary {
   routines: number;
 }
 
-function lastPublicLine(entries: readonly PublicEntry[]): string {
+function lastPublic(entries: readonly PublicEntry[]): { line: string; at: string | null } {
   for (let i = entries.length - 1; i >= 0; i--) {
     const e = entries[i];
     if (!e) continue;
     if (e.kind === "agent" || e.kind === "user")
-      return withoutVis(e.text).split("\n")[0]?.slice(0, 120) ?? "";
-    if (e.kind === "task") return `${e.title}`.slice(0, 120);
+      return { line: withoutVis(e.text).split("\n")[0]?.slice(0, 120) ?? "", at: e.ts };
+    if (e.kind === "task") return { line: `${e.title}`.slice(0, 120), at: e.ts };
   }
-  return "";
+  return { line: "", at: null };
 }
 
 export function summarize(rt: Runtime, slug: string): AgentSummary {
@@ -71,10 +73,12 @@ export function summarize(rt: Runtime, slug: string): AgentSummary {
   const tasks = record.tasks.tasks;
   const newest = entries[entries.length - 1];
   const unread = unreadSummary(entries, readStateOf(record.agent)).count > 0;
+  const last = lastPublic(entries);
   return {
     slug,
     name: record.agent.name,
-    lastLine: lastPublicLine(entries),
+    lastLine: last.line,
+    lastAt: last.at,
     running: tasks.filter(
       (t) => t.state === "running" || t.state === "starting" || t.state === "queued",
     ).length,

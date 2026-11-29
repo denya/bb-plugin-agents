@@ -1,7 +1,10 @@
 // Shared constants and data hooks for the Agents page.
 
 import { useRealtime, experimental_useRpcQuery as useRpcQuery } from "@get-bb/plugin-sdk/app";
+import { useSyncExternalStore } from "react";
 import { rpcContract } from "../contract.ts";
+import type { AgentSummary } from "../lib/ops.ts";
+import { decodeSlug } from "./format.ts";
 
 export const PANEL_ID = "home";
 export const TASK_TAB = {
@@ -28,6 +31,45 @@ export function errorText(err: unknown): string {
 
 const forSlug = (slug: string) => (payload: unknown) =>
   (payload as { slug?: string } | null)?.slug === slug;
+
+/** Phone width: BB folds the sidebar into a drawer below Tailwind's md. */
+const COMPACT_QUERY = "(max-width: 767px)";
+
+function subscribeCompact(onChange: () => void): () => void {
+  const query = window.matchMedia?.(COMPACT_QUERY);
+  query?.addEventListener("change", onChange);
+  return () => query?.removeEventListener("change", onChange);
+}
+
+const compactNow = () =>
+  typeof window !== "undefined" && !!window.matchMedia?.(COMPACT_QUERY).matches;
+
+export function useCompactViewport(): boolean {
+  return useSyncExternalStore(subscribeCompact, compactNow, () => false);
+}
+
+/**
+ * The agent a subPath shows, the same for the page and the header. With no
+ * known slug a phone shows the overview (null); a wider screen, which has the
+ * agent list beside it, shows the first live agent.
+ */
+export function resolveAgent(
+  agents: readonly AgentSummary[],
+  slug: string,
+  compact: boolean,
+): AgentSummary | null {
+  const named = slug ? agents.find((a) => a.slug === slug) : undefined;
+  if (named) return named;
+  if (compact) return null;
+  return agents.find((a) => !a.archived) ?? agents[0] ?? null;
+}
+
+/** The agent the panel at this subPath shows; null on the overview or while loading. */
+export function useCurrentAgent(subPath: string): AgentSummary | null {
+  const { data } = useAgents();
+  const compact = useCompactViewport();
+  return resolveAgent(data?.agents ?? [], decodeSlug(subPath), compact);
+}
 
 export function useAgents() {
   const q = useRpcQuery({ contract: rpcContract, method: "agents.list", input: null });

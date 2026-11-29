@@ -16,8 +16,18 @@ import { rpcContract } from "../contract.ts";
 import { Avatar } from "./Avatar.tsx";
 import { AgentChat } from "./Chat.tsx";
 import { decodeSlug, elapsed } from "./format.ts";
+import { AgentsOverview } from "./Overview.tsx";
 import { type PanelPart, setPanelPart } from "./panelState.ts";
-import { AGENT_TAB, errorText, PANEL_ID, useAgents, useTasks } from "./shared.ts";
+import {
+  AGENT_TAB,
+  errorText,
+  PANEL_ID,
+  resolveAgent,
+  useAgents,
+  useCompactViewport,
+  useCurrentAgent,
+  useTasks,
+} from "./shared.ts";
 
 export { useAgents };
 
@@ -40,11 +50,12 @@ export { AgentList } from "./Sidebar.tsx";
 
 // ----- header -------------------------------------------------------------------
 
+// The header resolves its agent like the page (useCurrentAgent): reading only
+// the subPath left it bare whenever the page fell back to an agent, as on the
+// panel root that the Agents tab opens.
 export function AgentHeaderTitle({ subPath }: { subPath: string }) {
-  const { data } = useAgents();
   const panel = useAppPanel();
-  const slug = decodeSlug(subPath);
-  const agent = data?.agents.find((a) => a.slug === slug);
+  const agent = useCurrentAgent(subPath);
   if (!agent) return <span className="font-medium">Agents</span>;
   const parts = [
     agent.running > 0 ? `${agent.running} working` : "",
@@ -78,11 +89,10 @@ export function AgentHeaderTitle({ subPath }: { subPath: string }) {
 }
 
 export function AgentHeaderActions({ subPath }: { subPath: string }) {
-  const slug = decodeSlug(subPath.split("/")[0] ?? "");
-  const { data } = useAgents();
   const panel = useAppPanel();
-  const agent = data?.agents.find((a) => a.slug === slug);
+  const agent = useCurrentAgent(subPath);
   if (!agent) return null;
+  const slug = agent.slug;
   const open = (part: PanelPart) => {
     setPanelPart(slug, part);
     panel.openTab({ tab: AGENT_TAB });
@@ -264,6 +274,7 @@ export function AgentsPage({ subPath }: { subPath: string }) {
   const navigate = useBbNavigate();
   const [first, second] = subPath.split("/");
   const slug = decodeSlug(first ?? "");
+  const compact = useCompactViewport();
   const agents = data?.agents ?? [];
   if (isLoading && !data) return <p className="p-4 text-sm text-muted-foreground">Loading…</p>;
   if (slug === "new" || agents.length === 0)
@@ -273,8 +284,15 @@ export function AgentsPage({ subPath }: { subPath: string }) {
         onCreated={(s) => navigate.toPluginPanel(PANEL_ID, { subPath: s, replace: true })}
       />
     );
-  const agent = agents.find((a) => a.slug === slug) ?? agents.find((a) => !a.archived) ?? agents[0];
-  if (!agent) return null;
+  const agent = resolveAgent(agents, slug, compact);
+  if (!agent)
+    return compact ? (
+      <AgentsOverview
+        agents={agents}
+        sections={data?.sections ?? []}
+        onOpen={(s) => navigate.toPluginPanel(PANEL_ID, { subPath: s })}
+      />
+    ) : null;
   if (second === "diagnostics") return <Diagnostics slug={agent.slug} />;
   return (
     <AgentChat

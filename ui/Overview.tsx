@@ -1,0 +1,130 @@
+// The phone overview: the Agents tab's root at compact width. One row per live
+// agent, in the user's sections and order (order never follows activity): who
+// waits on the user, what is running, unread, the last line and its time.
+// A tap opens the agent; the tab opens this list again.
+
+import type { AgentSummary } from "../lib/ops.ts";
+import { Avatar } from "./Avatar.tsx";
+import { dayLabel, timeLabel } from "./format.ts";
+
+interface SectionView {
+  id: string;
+  name: string;
+}
+
+function whenLabel(iso: string | null): string {
+  if (!iso) return "";
+  const day = dayLabel(iso);
+  return day === "Today" ? timeLabel(iso) : day;
+}
+
+function OverviewRow({ agent, onOpen }: { agent: AgentSummary; onOpen: () => void }) {
+  const when = whenLabel(agent.lastAt);
+  return (
+    <button
+      type="button"
+      onClick={onOpen}
+      className="flex w-full min-w-0 items-center gap-3 rounded-xl px-3 py-2.5 text-left hover:bg-state-hover active:bg-state-active"
+    >
+      <Avatar
+        slug={agent.slug}
+        name={agent.name}
+        avatar={agent.avatar}
+        size={40}
+        activity={agent.activity}
+      />
+      <span className="min-w-0 flex-1">
+        <span className="flex min-w-0 items-baseline gap-2">
+          <span
+            className={`min-w-0 flex-1 truncate text-[15px] leading-5 ${agent.unread ? "font-semibold" : "font-medium"}`}
+          >
+            {agent.name}
+          </span>
+          {when ? (
+            <span
+              className={`shrink-0 text-xs tabular-nums ${agent.unread ? "text-brand" : "text-muted-foreground"}`}
+            >
+              {when}
+            </span>
+          ) : null}
+        </span>
+        <span className="mt-0.5 flex min-w-0 items-center gap-1.5">
+          {agent.needsYou > 0 ? (
+            <span className="shrink-0 rounded-full bg-warning/20 px-1.5 text-[11px] font-medium leading-5 text-warning-text">
+              {agent.needsYou} need{agent.needsYou === 1 ? "s" : ""} you
+            </span>
+          ) : null}
+          {agent.running > 0 ? (
+            <span className="shrink-0 rounded-full bg-muted px-1.5 text-[11px] leading-5 text-muted-foreground">
+              {agent.running} working
+            </span>
+          ) : null}
+          <span
+            className={`min-w-0 flex-1 truncate text-[13px] leading-5 ${agent.unread ? "text-foreground" : "text-muted-foreground"}`}
+          >
+            {agent.lastLine || agent.role || " "}
+          </span>
+          {agent.unread ? (
+            <span className="block size-2 shrink-0 rounded-full bg-brand" title="New results" />
+          ) : null}
+        </span>
+      </span>
+    </button>
+  );
+}
+
+export function AgentsOverview({
+  agents,
+  sections,
+  onOpen,
+}: {
+  agents: readonly AgentSummary[];
+  sections: readonly SectionView[];
+  onOpen: (slug: string) => void;
+}) {
+  const live = agents.filter((a) => !a.archived).sort((a, b) => a.order - b.order);
+  const known = new Set(sections.map((s) => s.id));
+  const groups = [
+    ...sections.map((s) => ({
+      id: s.id,
+      name: s.name,
+      agents: live.filter((a) => a.sectionId === s.id),
+    })),
+    {
+      id: "",
+      name: sections.length ? "Unassigned" : "",
+      agents: live.filter((a) => !a.sectionId || !known.has(a.sectionId)),
+    },
+  ].filter((g) => g.agents.length > 0);
+  const needs = live.reduce((n, a) => n + a.needsYou, 0);
+  const running = live.reduce((n, a) => n + a.running, 0);
+  const summary = [needs ? `${needs} need you` : "", running ? `${running} working` : ""]
+    .filter(Boolean)
+    .join(" · ");
+  return (
+    <div className="h-full min-h-0 overflow-y-auto overflow-x-hidden">
+      <div className="mx-auto w-full max-w-xl px-1 pb-[calc(1rem+var(--bb-content-bottom-inset,env(safe-area-inset-bottom)))] pt-2">
+        {summary ? <p className="px-3 pb-1 text-xs text-muted-foreground">{summary}</p> : null}
+        {groups.map((g) => (
+          <section key={g.id || "other"} className="pb-2">
+            {g.name ? (
+              <h3 className="px-3 pb-1 pt-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
+                {g.name}
+              </h3>
+            ) : null}
+            {g.agents.map((a) => (
+              <OverviewRow key={a.slug} agent={a} onOpen={() => onOpen(a.slug)} />
+            ))}
+          </section>
+        ))}
+        <button
+          type="button"
+          onClick={() => onOpen("new")}
+          className="mx-3 mt-2 flex h-11 w-[calc(100%-1.5rem)] items-center justify-center rounded-xl border border-dashed border-border text-sm text-muted-foreground hover:bg-state-hover"
+        >
+          New agent
+        </button>
+      </div>
+    </div>
+  );
+}

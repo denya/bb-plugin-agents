@@ -7,9 +7,8 @@ import { Icon } from "@/components/ui/icon";
 import type { rpcContract } from "../contract.ts";
 import type { AgentSummary } from "../lib/ops.ts";
 import { Avatar } from "./Avatar.tsx";
-import { decodeSlug } from "./format.ts";
 import { Menu, type MenuItem } from "./Menu.tsx";
-import { errorText, PANEL_ID, useAgents } from "./shared.ts";
+import { errorText, PANEL_ID, useAgents, useCurrentAgent } from "./shared.ts";
 
 interface SectionView {
   id: string;
@@ -182,7 +181,8 @@ export function AgentList({ subPath }: { subPath: string }) {
   const { data, refetch } = useAgents();
   const rpc = useRpc<typeof rpcContract>();
   const navigate = useBbNavigate();
-  const current = decodeSlug(subPath.split("/")[0] ?? "");
+  // The row the page shows, also when it fell back from the panel root.
+  const current = useCurrentAgent(subPath)?.slug ?? "";
   const [error, setError] = useState("");
   const [showArchived, setShowArchived] = useState(false);
   const [renaming, setRenaming] = useState<string | null>(null);
