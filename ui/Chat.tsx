@@ -23,6 +23,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import type { rpcContract } from "../contract.ts";
+import { followNewest, isAtBottom, SENT_FOLLOW_MS } from "../lib/chatScroll.ts";
 import type { TaskView } from "../lib/ops.ts";
 import type {
   FileLinkRecord,
@@ -537,22 +538,72 @@ export function AgentChat({
   });
 
   // Keep the newest entry in view; Markdown and frames grow after first paint.
-  // In a window of older entries the view stays put and nothing is marked read.
+  // Only when the user expects it: first show, "Jump to latest", he was already
+  // at the newest message, or he just sent one. Reading further up, the view
+  // stays put when an agent writes. In a window of older entries the view
+  // stays put and nothing is marked read.
+  const atBottom = useRef(true);
+  const sentAt = useRef(0);
+  const shown = useRef<{ slug: string; win: boolean; lastId?: string } | null>(null);
+  // Our own scroll to the end fires a scroll event a frame later; content
+  // still growing then must not count as "he scrolled away".
+  const ownScrollUntil = useRef(0);
+  const unread = useRef<string | null>(null);
+  const markRead = useCallback(
+    (entryId: string) => {
+      unread.current = null;
+      if (document.visibilityState === "visible")
+        void rpc.call("chat.markRead", { slug, entryId }).catch(() => undefined);
+    },
+    [rpc, slug],
+  );
+  const onListScroll = () => {
+    const el = scrollRef.current;
+    if (!el || Date.now() < ownScrollUntil.current) return;
+    atBottom.current = isAtBottom(el.scrollTop, el.scrollHeight, el.clientHeight);
+    // He scrolled down to what arrived while he read above.
+    if (atBottom.current && unread.current && !win) markRead(unread.current);
+  };
   useEffect(() => {
-    if (!lastId || win) return;
+    if (win) {
+      shown.current = { slug, win: true, lastId };
+      return;
+    }
+    // Still loading: keep what was shown before, so "first show" and "Jump
+    // to latest" survive until the entries arrive.
+    if (!lastId) return;
+    const prev = shown.current;
+    shown.current = { slug, win: false, lastId };
+    // Nothing new (a re-render): leave the view alone.
+    if (prev && prev.slug === slug && !prev.win && prev.lastId === lastId) return;
+    const follow = followNewest({
+      firstShow: prev?.slug !== slug,
+      backToLatest: prev?.slug === slug && prev.win,
+      wasAtBottom: atBottom.current,
+      justSent: Date.now() - sentAt.current < SENT_FOLLOW_MS,
+    });
+    sentAt.current = 0;
+    if (!follow) {
+      // Reading further up: the view stays, and the new entry is read when he scrolls to it.
+      unread.current = lastId;
+      return;
+    }
+    atBottom.current = true;
     const toEnd = () => {
       const el = scrollRef.current;
-      if (el) el.scrollTop = el.scrollHeight;
+      if (!el) return;
+      ownScrollUntil.current = Date.now() + 150;
+      el.scrollTop = el.scrollHeight;
     };
     const frame = requestAnimationFrame(toEnd);
-    const late = setTimeout(toEnd, 400);
-    if (document.visibilityState === "visible")
-      void rpc.call("chat.markRead", { slug, entryId: lastId }).catch(() => undefined);
+    // Late growth (Markdown, frames) follows only if he has not scrolled away.
+    const late = setTimeout(() => atBottom.current && toEnd(), 400);
+    markRead(lastId);
     return () => {
       cancelAnimationFrame(frame);
       clearTimeout(late);
     };
-  }, [lastId, slug, rpc, win]);
+  }, [lastId, slug, win, markRead]);
 
   const say = (msg: string) => {
     setFlash(msg);
@@ -849,7 +900,11 @@ export function AgentChat({
               </div>
             </div>
           ) : null}
-          <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden">
+          <div
+            ref={scrollRef}
+            onScroll={onListScroll}
+            className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden"
+          >
             <div className="mx-auto w-full min-w-0 max-w-3xl px-4 py-4 md:px-6">
               {chat.isLoading ? <p className="text-sm text-muted-foreground">Loading…</p> : null}
               {!chat.isLoading && entries.length === 0 ? (
@@ -923,6 +978,14 @@ export function AgentChat({
             defaultModel={defaultModel}
             reply={reply}
             setReply={setReply}
+            onSend={() => {
+              sentAt.current = Date.now();
+              // Sent from older entries: go to the newest, where it lands.
+              setWin(null);
+            }}
+            onSendFailed={() => {
+              sentAt.current = 0;
+            }}
           />
         </div>
         {pane ? (

@@ -48,3 +48,42 @@ export const COMPOSER_MAX_HEIGHT = "calc(var(--bb-shell-height, 100dvh) * 0.4)";
 export function composerHeight(scrollHeight: number, maxHeight: number): number {
   return Math.min(scrollHeight, maxHeight);
 }
+
+/** How far a finger may slide on the Send button and still count as a tap (BB's own value). */
+export const TAP_SLOP_PX = 10;
+
+export interface Point {
+  x: number;
+  y: number;
+}
+
+export interface Box {
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+}
+
+/**
+ * A touch on the Send button that should send: the finger moved no more than
+ * TAP_SLOP_PX and was lifted inside the button. Sending on lift, not on the
+ * click that iOS synthesises later, is what makes one tap enough.
+ */
+export function isTap(start: Point, end: Point, box: Box): boolean {
+  if (Math.hypot(end.x - start.x, end.y - start.y) > TAP_SLOP_PX) return false;
+  return end.x >= box.left && end.x < box.right && end.y >= box.top && end.y < box.bottom;
+}
+
+/**
+ * A send failed: put its text back without losing what was typed meanwhile.
+ * The failed text comes first, the newer text after a blank line.
+ */
+export function restoreDraft(failed: string, current: string): string {
+  if (!current.trim()) return failed;
+  if (!failed.trim()) return current;
+  return `${failed}\n\n${current}`;
+}
+
+/** The collapse after a send: quick and gentle, and none at all with reduced motion. */
+export const COLLAPSE_MS = 180;
+export const COLLAPSE_EASE = "cubic-bezier(0.2, 0, 0, 1)";

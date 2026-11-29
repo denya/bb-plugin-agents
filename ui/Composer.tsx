@@ -13,6 +13,7 @@ import {
   type ClipboardEvent,
   type DragEvent,
   type KeyboardEvent,
+  type PointerEvent,
   useCallback,
   useEffect,
   useRef,
@@ -21,11 +22,16 @@ import {
 import { Icon } from "@/components/ui/icon";
 import type { rpcContract } from "../contract.ts";
 import {
+  COLLAPSE_EASE,
+  COLLAPSE_MS,
   COMPOSER_MAX_HEIGHT,
   composerHeight,
   enterKeyHint,
   enterSends,
+  isTap,
   pasteTakesFiles,
+  restoreDraft,
+  TAP_SLOP_PX,
   TOUCH_QUERY,
 } from "../lib/composerInput.ts";
 import { errorText, randomKey, useAgents } from "./shared.ts";
@@ -51,6 +57,31 @@ function useTouch(): boolean {
     return () => query.removeEventListener("change", on);
   }, []);
   return touch;
+}
+
+const REDUCED_MOTION = "(prefers-reduced-motion: reduce)";
+
+/**
+ * After a touch send on lift, swallow the click iOS synthesises from the same
+ * tap so the message is not sent twice (as BB's own Send button does).
+ */
+function swallowNextClick(doc: Document) {
+  const done = () => {
+    window.clearTimeout(timer);
+    doc.removeEventListener("click", onClick, true);
+    doc.removeEventListener("pointerdown", done, true);
+    doc.removeEventListener("keydown", done, true);
+  };
+  const onClick = (e: MouseEvent) => {
+    if (e.detail === 0) return; // keyboard activation, not the tap
+    done();
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  };
+  const timer = window.setTimeout(done, 1000);
+  doc.addEventListener("click", onClick, true);
+  doc.addEventListener("pointerdown", done, true);
+  doc.addEventListener("keydown", done, true);
 }
 
 export interface ModelValue {
@@ -104,6 +135,8 @@ export function Composer({
   defaultModel,
   reply,
   setReply,
+  onSend,
+  onSendFailed,
 }: {
   slug: string;
   agentName: string;
@@ -112,6 +145,10 @@ export function Composer({
   defaultModel: ModelValue;
   reply: ReplyTarget | null;
   setReply: (r: ReplyTarget | null) => void;
+  /** Called as a message goes out, so the chat follows it to the end. */
+  onSend?: () => void;
+  /** Called when that message did not go out. */
+  onSendFailed?: () => void;
 }) {
   const rpc = useRpc<typeof rpcContract>();
   const sdk = useSdk();
@@ -124,6 +161,17 @@ export function Composer({
   const [dragging, setDragging] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const textRef = useRef<HTMLTextAreaElement>(null);
+  const sending = useRef(false);
+  const collapseNext = useRef(false);
+  const tapStart = useRef<{ id: number; x: number; y: number } | null>(null);
+  const touchHandled = useRef(false);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const touch = useTouch();
   const canSend = text.trim().length > 0 && !voice && uploading === 0;
   // v3 19.5: "@" opens the list of agents this one may ask.
@@ -154,13 +202,40 @@ export function Composer({
   // Grow with the text up to 40 % of the window, then scroll (spec 5.2).
   // Fit again when the window changes: an on-screen keyboard over a long
   // draft shrinks the cap, and the text must scroll instead of being cut.
+  //
+  // Measuring needs height:auto for a moment. The wrapper keeps its height
+  // meanwhile, so the message list above never sees a one-line composer:
+  // otherwise the browser clamps the list's scroll position on every key and
+  // what the user is reading slides away.
   const fit = useCallback(() => {
     const el = textRef.current;
     if (!el) return;
+    const wrap = el.parentElement;
+    const before = el.offsetHeight;
+    if (wrap) wrap.style.minHeight = `${wrap.offsetHeight}px`;
+    el.style.transition = "";
     el.style.height = "auto";
     const max = Number.parseFloat(getComputedStyle(el).maxHeight) || Number.POSITIVE_INFINITY;
-    el.style.height = `${composerHeight(el.scrollHeight, max)}px`;
-    el.style.overflowY = el.scrollHeight > max ? "auto" : "hidden";
+    const scrollHeight = el.scrollHeight;
+    const next = composerHeight(scrollHeight, max);
+    el.style.overflowY = scrollHeight > max ? "auto" : "hidden";
+    const animate =
+      collapseNext.current && next < before && !window.matchMedia?.(REDUCED_MOTION).matches;
+    collapseNext.current = false;
+    if (animate) {
+      // After a send: from the old height down to one line, height only.
+      el.style.height = `${before}px`;
+      void el.offsetHeight;
+      el.style.transition = `height ${COLLAPSE_MS}ms ${COLLAPSE_EASE}`;
+      const clear = () => {
+        el.style.transition = "";
+        el.removeEventListener("transitionend", clear);
+      };
+      el.addEventListener("transitionend", clear);
+      window.setTimeout(clear, COLLAPSE_MS + 100);
+    }
+    el.style.height = `${next}px`;
+    if (wrap) wrap.style.minHeight = "";
   }, []);
   useEffect(() => fit(), [text, fit]);
   useEffect(() => {
@@ -196,11 +271,21 @@ export function Composer({
   };
 
   const send = async () => {
-    if (!canSend) return;
+    // One message per tap: a touch send on lift and a late click, or Enter
+    // pressed twice in one frame, cannot send it again. The lock lasts only
+    // until React has cleared the text; a follow-up can be sent while the
+    // first message is still going out.
+    if (!canSend || sending.current) return;
+    sending.current = true;
+    queueMicrotask(() => {
+      sending.current = false;
+    });
     const body = text;
     const attachments = files;
     const target = reply;
     const chosen = pick;
+    collapseNext.current = true;
+    onSend?.();
     setText("");
     setFiles([]);
     setReply(null);
@@ -216,12 +301,50 @@ export function Composer({
         pick: chosen,
       });
     } catch (err) {
-      setText(body);
-      setFiles(attachments);
-      setReply(target);
-      setPick(chosen);
+      onSendFailed?.();
+      // Nothing is lost: the text comes back, ahead of anything typed since.
+      if (!mounted.current) {
+        // He switched to another agent meanwhile: put it back in that draft.
+        const d = loadDraft(slug);
+        saveDraft(slug, { text: restoreDraft(body, d.text), reply: d.reply ?? target });
+        return;
+      }
+      setText((now) => restoreDraft(body, now));
+      setFiles((now) => [...attachments, ...now.filter((f) => !attachments.includes(f))]);
+      if (target) setReply(target);
+      setPick((now) => now ?? chosen);
       setError(errorText(err));
     }
+  };
+
+  // Send button on a phone (as BB's own composer): the press never takes
+  // focus from the text, so the keyboard stays and nothing moves under the
+  // finger; the message goes on lift, and the click iOS sends later is eaten.
+  const onSendPointerDown = (e: PointerEvent<HTMLButtonElement>) => {
+    touchHandled.current = false;
+    tapStart.current =
+      e.pointerType === "touch" && e.isPrimary && e.button === 0
+        ? { id: e.pointerId, x: e.clientX, y: e.clientY }
+        : null;
+  };
+  const onSendPointerMove = (e: PointerEvent<HTMLButtonElement>) => {
+    const start = tapStart.current;
+    if (!start || start.id !== e.pointerId) return;
+    // Only the slide counts while the finger is down; where it lifts is checked on lift.
+    if (Math.hypot(e.clientX - start.x, e.clientY - start.y) > TAP_SLOP_PX) {
+      tapStart.current = null;
+      touchHandled.current = true;
+    }
+  };
+  const onSendPointerUp = (e: PointerEvent<HTMLButtonElement>) => {
+    const start = tapStart.current;
+    tapStart.current = null;
+    if (!start || start.id !== e.pointerId) return;
+    touchHandled.current = true;
+    if (!isTap(start, { x: e.clientX, y: e.clientY }, e.currentTarget.getBoundingClientRect()))
+      return;
+    swallowNextClick(e.currentTarget.ownerDocument);
+    void send();
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -406,7 +529,18 @@ export function Composer({
             <button
               type="button"
               aria-label="Send"
-              onClick={() => void send()}
+              onPointerDown={onSendPointerDown}
+              onPointerMove={onSendPointerMove}
+              onPointerUp={onSendPointerUp}
+              onPointerCancel={() => {
+                if (tapStart.current) touchHandled.current = true;
+                tapStart.current = null;
+              }}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={(e) => {
+                if (touchHandled.current && e.detail > 0) return;
+                void send();
+              }}
               disabled={!canSend}
               className="ml-auto flex size-8 shrink-0 items-center justify-center rounded-md bg-foreground text-background transition-colors hover:bg-foreground/90 disabled:opacity-50 pointer-coarse:size-10"
             >
