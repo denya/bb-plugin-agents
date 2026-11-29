@@ -81,13 +81,15 @@ export const rpcContract = defineRpcContract({
   "agents.create": {
     input: z
       .object({
-        name: z.string().trim().min(1).max(80),
+        // A preset brings its own name, so the page sends a blank one with it.
+        name: z.string().trim().max(80),
         role: z.string().max(FILE_LIMITS.identity),
         bindings: z.array(binding).max(20),
         sectionId: z.string().nullable().optional(),
         preset: z.string().max(40).nullable().optional(),
       })
-      .strict(),
+      .strict()
+      .refine((v) => v.name !== "" || !!v.preset, { message: "An agent needs a name." }),
     output: json<AgentSummary>(),
   },
   "agents.skills.add": {

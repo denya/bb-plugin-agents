@@ -2,11 +2,19 @@
 // plugin expert, the plugin's own source folder.
 
 import { describe, expect, test } from "bun:test";
+import { rpcContract } from "../contract.ts";
 import { fakeRuntime } from "./fakes.ts";
 import { createAgent } from "./ops.ts";
 import { isOwnCheckout, pluginSourceDir } from "./presets.ts";
 
 describe("presets", () => {
+  test("the page's preset request passes the contract; a blank name without a preset does not", () => {
+    const input = rpcContract["agents.create"].input;
+    const page = { name: "", role: "", bindings: [], sectionId: null };
+    expect(input.safeParse({ ...page, preset: "plugin-expert" }).success).toBe(true);
+    expect(input.safeParse(page).success).toBe(false);
+  });
+
   test("the plugin expert starts bound to the plugin source with its instructions", async () => {
     const { rt } = await fakeRuntime({});
     const made = await createAgent(rt, {
