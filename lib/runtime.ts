@@ -215,6 +215,8 @@ export class Runtime {
         `chat:${slug}`,
         `tasks:${slug}`,
         `routines:${slug}`,
+        // The all-agents budget on every open Routines screen.
+        ...(what === "routines" ? ["routines"] : []),
       ]);
       this.bb.realtime.publish("agents", { slug, what });
     } catch (err) {

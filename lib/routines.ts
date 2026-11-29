@@ -559,6 +559,9 @@ export async function changeRoutine(
       const event = isEventTrigger(r.trigger);
       if (next === null && !event)
         throw new Error("Its time has passed. Save it again with a new time.");
+      // A block holds until its cause is gone (a binding restored); else the next fire re-blocks.
+      const still = blockedReason(rt, slug, r);
+      if (still) throw new Error(`Still blocked: ${still}. Save it again in the chat.`);
       r.paused = null;
       r.pausedNote = null;
       r.failures = 0;
@@ -637,6 +640,21 @@ function recordRun(file: { runs: RoutineRun[] }, run: RoutineRun): RoutineRun {
 }
 
 /**
+ * Why a routine may not run as saved (design §9.4), or null. Synchronous on
+ * purpose: fireRoutine calls it with no await before the budget charge.
+ */
+export function blockedReason(rt: Runtime, slug: string, r: Routine): string | null {
+  return (
+    (scopeHashOf(r) !== r.scopeHash ? "its saved scope changed outside the chat" : null) ??
+    (r.authorised.length ? "it carries approvals, which v1 does not allow" : null) ??
+    (r.action.where.mode === "read" ? readPathAllowed(rt, slug, r.action.where.path) : null) ??
+    (r.trigger.type === "thread" && boundAgent(rt, r.trigger.threadId) !== slug
+      ? "its thread is no longer bound to this agent"
+      : null)
+  );
+}
+
+/**
  * The one entry point of every trigger (design §5). Inside the agent queue.
  * The run is reserved (run record, charge, last start) before the task exists.
  */
@@ -705,13 +723,7 @@ export async function fireRoutine(
       );
   }
   // Checked at fire (design §9.4): a hand edit of the file or a removed binding blocks.
-  const blockedBy =
-    (scopeHashOf(r) !== r.scopeHash ? "its saved scope changed outside the chat" : null) ??
-    (r.authorised.length ? "it carries approvals, which v1 does not allow" : null) ??
-    (r.action.where.mode === "read" ? readPathAllowed(rt, slug, r.action.where.path) : null) ??
-    (r.trigger.type === "thread" && boundAgent(rt, r.trigger.threadId) !== slug
-      ? "its thread is no longer bound to this agent"
-      : null);
+  const blockedBy = blockedReason(rt, slug, r);
   if (blockedBy) {
     r.paused = "blocked";
     r.pausedNote = blockedBy;

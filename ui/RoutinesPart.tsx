@@ -35,14 +35,25 @@ function useShowInChat(slug: string) {
   };
 }
 
-function RunLine({ slug, run, prefix }: { slug: string; run: RunView; prefix?: string }) {
+function RunLine({
+  slug,
+  run,
+  prefix,
+  suffix,
+}: {
+  slug: string;
+  run: RunView;
+  prefix?: string;
+  suffix?: string;
+}) {
   const show = useShowInChat(slug);
   const bad = run.status === "failed" || run.status === "missed";
   return (
     <p className="flex flex-wrap items-center gap-x-1.5 text-xs text-muted-foreground">
       <span className={bad ? "text-destructive-text" : ""}>
         {prefix ? `${prefix} ` : ""}
-        {run.when} · {run.cause} · {run.outcome}
+        {run.when}
+        {suffix ?? ""} · {run.cause} · {run.outcome}
       </span>
       {run.anchor ? (
         <button type="button" className={link} onClick={() => show(run.anchor as string)}>
@@ -54,22 +65,23 @@ function RunLine({ slug, run, prefix }: { slug: string; run: RunView; prefix?: s
   );
 }
 
-function RoutineRow({ slug, r }: { slug: string; r: View }) {
+function RoutineRow({ slug, r, zone }: { slug: string; r: View; zone: string }) {
+  const zoneNote = r.zone !== zone ? ` (${r.zone})` : "";
   const rpc = useRpc<typeof rpcContract>();
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState(false);
   const [history, setHistory] = useState(false);
   const [msg, setMsg] = useState<{ text: string; error: boolean } | null>(null);
   const look = STATE_LOOK[r.state];
-  // A note ("Started…") answers one press and fades; a refusal stays until
-  // the routine moves on (a run, a pause, a resume).
+  // A note ("Started…") answers one press and fades; any note or refusal goes
+  // when the routine moves on (a run starts or ends, a pause, a resume).
   useEffect(() => {
     if (!msg || msg.error) return;
     const t = setTimeout(() => setMsg(null), 8000);
     return () => clearTimeout(t);
   }, [msg]);
-  const moved = `${r.state}:${r.last?.id ?? ""}`;
-  useEffect(() => setMsg((m) => (m?.error ? null : m)), [moved]);
+  const moved = `${r.state}:${r.last?.id ?? ""}:${r.last?.status ?? ""}`;
+  useEffect(() => setMsg(null), [moved]);
   const lastOpen = r.last?.status === "running" || r.last?.status === "reserved";
   const act = async (a: "pause" | "resume" | "delete" | "run") => {
     setBusy(true);
@@ -111,9 +123,14 @@ function RoutineRow({ slug, r }: { slug: string; r: View }) {
             Running now
           </p>
         ) : null}
-        {r.next ? <p className="text-xs text-muted-foreground">Next: {r.next.when}</p> : null}
+        {r.next ? (
+          <p className="text-xs text-muted-foreground">
+            Next: {r.next.when}
+            {zoneNote}
+          </p>
+        ) : null}
         {r.last ? (
-          <RunLine slug={slug} run={r.last} prefix="Last:" />
+          <RunLine slug={slug} run={r.last} prefix="Last:" suffix={zoneNote} />
         ) : (
           <p className="text-xs text-muted-foreground">Has not run yet.</p>
         )}
@@ -129,6 +146,9 @@ function RoutineRow({ slug, r }: { slug: string; r: View }) {
           <p className="text-xs">
             Delete «{r.title}»? It will not run again. To get it back, ask the agent to set it up
             anew.
+            {r.running
+              ? " A run is going now: it finishes unless you stop it as work in the chat."
+              : ""}
           </p>
           <div className="mt-2 flex flex-wrap gap-2">
             <button
@@ -258,7 +278,7 @@ export function RoutinesPart({ slug, name }: { slug: string; name: string }) {
       ) : (
         <ul className="mt-1 divide-y divide-border">
           {data?.routines.map((r) => (
-            <RoutineRow key={r.id} slug={slug} r={r} />
+            <RoutineRow key={r.id} slug={slug} r={r} zone={data.zone} />
           ))}
         </ul>
       )}

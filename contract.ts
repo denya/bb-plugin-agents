@@ -43,6 +43,7 @@ const routineView = z.object({
   title: z.string(),
   label: z.string(),
   trigger: z.string(),
+  zone: z.string(),
   kind: z.enum(["cron", "once", "interval", "hook", "thread"]),
   state: z.enum(["active", "paused", "blocked", "done"]),
   why: z.string().nullable(),
@@ -254,7 +255,7 @@ export const rpcContract = defineRpcContract({
       all: budget,
       routines: z.array(routineView),
     }),
-    tags: ({ slug }) => [`routines:${slug}`, `tasks:${slug}`],
+    tags: ({ slug }) => [`routines:${slug}`, `tasks:${slug}`, "routines"],
   },
   "routines.do": {
     input: z

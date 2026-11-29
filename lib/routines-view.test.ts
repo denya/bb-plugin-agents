@@ -292,6 +292,49 @@ describe("routines.do", () => {
     expect(rt.store.require("s").routines.runs.at(-1)?.status).toBe("skipped");
     expect(routinesSignals()).toBeGreaterThan(before);
   });
+  test("a blocked routine resumes only once its cause is gone; resume shows no tool note", async () => {
+    const { rt } = await setup();
+    const [, , thread] = await seed(rt);
+    delete rt.store.bindings.threads[BOUND];
+    const run = await panelRoutineDo(rt, "s", { id: thread, action: "run" }, NOW);
+    expect(run).toMatchObject({ ok: false, code: "blocked" });
+    expect((await routinesView(rt, "s", NOW)).routines[2]).toMatchObject({
+      state: "blocked",
+      why: "Blocked: its thread is no longer bound to this agent",
+    });
+    const still = await panelRoutineDo(rt, "s", { id: thread, action: "resume" }, NOW);
+    expect(still).toMatchObject({ ok: false, code: "still-blocked" });
+    expect(still.ok ? "" : still.text).toMatch(/^Still blocked: its thread is no longer bound/);
+    expect(rt.store.require("s").routines.routines[2]?.paused).toBe("blocked");
+    rt.store.bindings.threads[BOUND] = { agent: "s", by: "user", at: new Date(NOW).toISOString() };
+    expect(await panelRoutineDo(rt, "s", { id: thread, action: "resume" }, NOW)).toEqual({
+      ok: true,
+      state: "on",
+      note: null,
+    });
+  });
+  test("each row names the zone of its times", async () => {
+    const { rt } = await setup();
+    await userTurn(rt);
+    await saveRoutine(
+      rt,
+      "s",
+      {
+        title: "NY",
+        label: "NY",
+        brief,
+        when: { type: "cron", cron: "0 9 * * 1-5", timezone: "America/New_York" },
+      },
+      NOW,
+    );
+    const view = await routinesView(rt, "s", NOW);
+    expect(view.routines[0]).toMatchObject({
+      zone: "America/New_York",
+      trigger: "every weekday 9:00 America/New_York",
+      next: { when: "tomorrow 9:00" },
+    });
+    expect(view.zone).toBe(TZ);
+  });
   test("the contract checks the id and the action", () => {
     const input = rpcContract["routines.do"].input;
     expect(input.safeParse({ slug: "s", id: "rt_abcd1234", action: "run" }).success).toBe(true);

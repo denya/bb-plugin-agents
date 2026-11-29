@@ -11,9 +11,11 @@ import {
   isEventTrigger,
   MIN_GAP_MINUTES,
   MINUTE,
+  nextAfter,
   type RoutineTrigger,
 } from "./routine-time.ts";
 import {
+  blockedReason,
   changeRoutine,
   EVENT_GAP_MINUTES,
   type FireCode,
@@ -227,6 +229,8 @@ export interface RoutineView {
   /** The schedule in the user's words, as the agent saved it. */
   label: string;
   trigger: string;
+  /** The zone of next and last times: the routine's own (cron) or the default. */
+  zone: string;
   kind: RoutineTrigger["type"];
   state: RoutineState;
   /** Why it is not active, in words; null when active. */
@@ -328,6 +332,7 @@ export async function routinesView(
         title: r.title,
         label: r.label,
         trigger: triggerWords(r.trigger, zone, now, title),
+        zone: tz,
         kind: r.trigger.type,
         state,
         why,
@@ -353,7 +358,7 @@ export type PanelAction = "pause" | "resume" | "delete" | "run";
 
 export type PanelDoResult =
   | { ok: true; state: string; note: string | null }
-  | { ok: false; code: FireCode | "expired"; text: string };
+  | { ok: false; code: FireCode | "expired" | "still-blocked" | "failed"; text: string };
 
 /** Why "Run now" did not start, in words the user reads on the screen. */
 function refusalText(
@@ -425,15 +430,31 @@ export async function panelRoutineDo(
       const code = res.code ?? "start-failed";
       return { ok: false, code, text: refusalText(rt, r, code, res.note, now) };
     }
+    if (args.action === "resume") {
+      if (
+        r.paused === "expired" ||
+        (!isEventTrigger(r.trigger) && nextAfter(r.trigger, now) === null)
+      )
+        return {
+          ok: false,
+          code: "expired",
+          text: "Its time has passed. Ask the agent in chat for a new time.",
+        };
+      const still = blockedReason(rt, slug, r);
+      if (still)
+        return {
+          ok: false,
+          code: "still-blocked",
+          text: `Still blocked: ${still}. Fix that (for a thread: bind it again in Settings), or ask the agent in chat to save the routine again.`,
+        };
+    }
     try {
       const out = await changeRoutine(rt, slug, { id: r.id, action: args.action }, now);
-      return {
-        ok: true,
-        state: String(out.state),
-        note: typeof out.note === "string" ? out.note : null,
-      };
+      // The tool's notes name commands and ids; the row already says how it starts.
+      const note = args.action === "resume" ? null : out.note;
+      return { ok: true, state: String(out.state), note: typeof note === "string" ? note : null };
     } catch (err) {
-      return { ok: false, code: "expired", text: errMessage(err) };
+      return { ok: false, code: "failed", text: errMessage(err) };
     }
   });
 }
