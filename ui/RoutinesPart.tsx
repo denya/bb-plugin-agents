@@ -7,7 +7,7 @@ import {
   useRpc,
   experimental_useRpcQuery as useRpcQuery,
 } from "@get-bb/plugin-sdk/app";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Icon } from "@/components/ui/icon";
 import { rpcContract } from "../contract.ts";
 import type { RoutineRunView as RunView, RoutineView as View } from "../lib/routines-view.ts";
@@ -61,6 +61,16 @@ function RoutineRow({ slug, r }: { slug: string; r: View }) {
   const [history, setHistory] = useState(false);
   const [msg, setMsg] = useState<{ text: string; error: boolean } | null>(null);
   const look = STATE_LOOK[r.state];
+  // A note ("Started…") answers one press and fades; a refusal stays until
+  // the routine moves on (a run, a pause, a resume).
+  useEffect(() => {
+    if (!msg || msg.error) return;
+    const t = setTimeout(() => setMsg(null), 8000);
+    return () => clearTimeout(t);
+  }, [msg]);
+  const moved = `${r.state}:${r.last?.id ?? ""}`;
+  useEffect(() => setMsg((m) => (m?.error ? null : m)), [moved]);
+  const lastOpen = r.last?.status === "running" || r.last?.status === "reserved";
   const act = async (a: "pause" | "resume" | "delete" | "run") => {
     setBusy(true);
     setMsg(null);
@@ -95,7 +105,7 @@ function RoutineRow({ slug, r }: { slug: string; r: View }) {
         {r.why && r.state !== "active" ? (
           <p className={`break-words text-xs ${look.text}`}>{r.why}</p>
         ) : null}
-        {r.running ? (
+        {r.running && !lastOpen ? (
           <p className="flex items-center gap-1.5 text-xs text-foreground">
             <Icon name="Loader" className="size-3 animate-spin" />
             Running now
