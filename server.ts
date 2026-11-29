@@ -179,7 +179,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       type: "boolean",
       label: "Use shared memory (Hindsight)",
       description:
-        "Off by default. Needs a Hindsight server on your tailnet and its address below.",
+        "Off by default. Gives front desks a recall tool and copies their notes to a Hindsight server on your tailnet (address and bank below). Off: no tool, no prompt line, no requests.",
       default: false,
     },
     hindsightUrl: {
@@ -212,9 +212,9 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     },
     workerMemoryHint: {
       type: "string",
-      label: "Extra line in every worker brief (optional)",
+      label: "Memory skill line for workers (optional)",
       description:
-        "For example: which memory skill workers may use to recall background. Empty adds nothing.",
+        'Plugs your own memory into background work: one line added to every worker brief and routine run, for example "Background about the user: use the my-memory skill to recall." Empty: workers get no memory line.',
       default: "",
     },
     // Routines (automations design §3, §8).
