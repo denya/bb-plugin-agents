@@ -1,8 +1,9 @@
 // Agents plugin backend (spec sections 5–8).
 
 import { randomBytes } from "node:crypto";
-import { readFile, stat } from "node:fs/promises";
-import { extname } from "node:path";
+import { existsSync } from "node:fs";
+import { readFile, stat, writeFile } from "node:fs/promises";
+import { extname, join } from "node:path";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { cliCommand, defineCli, PluginCliError } from "@get-bb/plugin-sdk";
 import { z } from "zod";
@@ -54,6 +55,7 @@ import {
   notesSave,
   starsList,
 } from "./lib/panel.ts";
+import { DEFAULT_PRESET, PRESETS } from "./lib/presets.ts";
 import { Roles } from "./lib/roles.ts";
 import { forgetRoute, parseThreadSource, takeBack, threadSend } from "./lib/route.ts";
 import { errMessage, Runtime } from "./lib/runtime.ts";
@@ -217,6 +219,19 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
   const rt = new Runtime(bb, store, roles, settings);
   rt.memory = new MemorySync(rt, hindsight, () => String(hsConfig.hindsightWriter || "bb-agents"));
   for (const slug of store.slugs()) await rt.rebuildSeed(slug);
+  // First install: one friendly agent to talk to, created once. The marker keeps
+  // it from coming back after the user archives or removes every agent.
+  const welcomeMarker = join(rt.settings.agentsRoot, ".welcome-agent");
+  if (!store.slugs().length && !existsSync(welcomeMarker)) {
+    try {
+      await createAgent(rt, { name: "", role: "", bindings: [], preset: DEFAULT_PRESET });
+      await writeFile(welcomeMarker, `${new Date().toISOString()}\n`);
+    } catch (err) {
+      bb.log.warn(`welcome agent: ${errMessage(err)}`);
+    }
+  } else if (!existsSync(welcomeMarker)) {
+    await writeFile(welcomeMarker, `${new Date().toISOString()}\n`).catch(() => undefined);
+  }
   void reconcileBindings(rt).catch((err) => bb.log.warn(`bindings reconcile: ${errMessage(err)}`));
   void drainReturns(rt).catch((err) => bb.log.warn(`returns: ${errMessage(err)}`));
   // Off unless configured: align is a no-op then, health and flush return at once.
@@ -505,6 +520,9 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     },
     "agents.create": async (input) =>
       createAgent(rt, { ...input, bindings: input.bindings.map((b) => ({ ...b })) }),
+    "presets.list": () => ({
+      items: PRESETS.map(({ id, name, emoji, blurb }) => ({ id, name, emoji, blurb })),
+    }),
     "agents.update": (input) => updateAgent(rt, input),
     "agents.archive": ({ slug }) => archiveAgent(rt, requireSlug(slug)),
     "agents.unarchive": ({ slug }) => unarchiveAgent(rt, requireSlug(slug)),
@@ -687,12 +705,17 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         }),
         create: cliCommand({
           summary: "Create an agent (folder only; the first message starts it)",
-          positionals: [{ name: "name", description: "Agent name", required: true }],
+          positionals: [
+            { name: "name", description: "Agent name (optional with --preset)", required: false },
+          ],
           options: {
             role: {
               type: "string",
-              required: true,
-              description: "One or two sentences; becomes IDENTITY.md",
+              description: "One or two sentences; becomes IDENTITY.md (optional with --preset)",
+            },
+            preset: {
+              type: "string",
+              description: `Start from a ready agent: ${PRESETS.map((p) => p.id).join(", ")}`,
             },
             project: {
               type: "string",
@@ -707,10 +730,13 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
               ...(options.project ?? []).map((projectId) => ({ projectId, note: "" })),
               ...(options.path ?? []).map((path) => ({ path, note: "" })),
             ];
+            if (!options.preset && !options.role)
+              throw new PluginCliError("Give --role, or --preset to start from a ready agent.");
             const agent = await createAgent(rt, {
-              name: positionals.name,
-              role: options.role,
+              name: positionals.name ?? "",
+              role: options.role ?? "",
               bindings,
+              preset: options.preset ?? null,
             });
             return out(options.json, agent, `Created ${agent.name} (${agent.slug}).`);
           },

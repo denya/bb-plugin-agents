@@ -6,6 +6,7 @@ import { clearAvatar, decodeDataUrl, isSingleEmoji, writeAvatar } from "./avatar
 import { type Activity, activityOf } from "./bindings.ts";
 import { chatNum, sha256, slugify } from "./ids.ts";
 import { alignSync } from "./notes.ts";
+import { findPreset, pluginSourceDir } from "./presets.ts";
 import { takeBack } from "./route.ts";
 import { errMessage, type Runtime } from "./runtime.ts";
 import { scrub } from "./scrub.ts";
@@ -114,13 +115,26 @@ export function listAgents(rt: Runtime): AgentSummary[] {
 
 export async function createAgent(
   rt: Runtime,
-  input: { name: string; role: string; bindings: Binding[]; sectionId?: string | null },
+  input: {
+    name: string;
+    role: string;
+    bindings: Binding[];
+    sectionId?: string | null;
+    preset?: string | null;
+  },
 ): Promise<AgentSummary> {
-  const name = input.name.trim();
+  const preset = input.preset ? findPreset(input.preset) : undefined;
+  if (input.preset && !preset) throw new Error(`No preset "${input.preset}".`);
+  const name = input.name.trim() || preset?.name || "";
   if (!name) throw new Error("An agent needs a name.");
   let slug = slugify(name);
   for (let i = 2; rt.store.get(slug); i++) slug = `${slugify(name)}-${i}`;
-  const identity = input.role.trim() ? `${input.role.trim()}\n` : "";
+  const role = input.role.trim() || preset?.identity.trim() || "";
+  const identity = role ? `${role}\n` : "";
+  const bindings = input.bindings.map((b) => ({ ...b, note: b.note ?? "" }));
+  const source = preset?.bindPluginSource ? pluginSourceDir() : null;
+  if (source && !bindings.some((b) => b.path === source))
+    bindings.push({ path: source, note: "The Agents plugin source" });
   if (charCount(identity) > FILE_LIMITS.identity)
     throw new Error(
       `The instructions are too long: ${charCount(identity)} of ${FILE_LIMITS.identity} characters.`,
@@ -128,7 +142,7 @@ export async function createAgent(
   const agent: AgentJson = newAgentJson({
     slug,
     name,
-    bindings: input.bindings.map((b) => ({ ...b, note: b.note ?? "" })),
+    bindings,
     order: rt.store.slugs().length + 1,
     sectionId:
       input.sectionId && rt.store.sections.sections.some((x) => x.id === input.sectionId)
@@ -136,6 +150,7 @@ export async function createAgent(
         : null,
   });
 
+  if (preset && isSingleEmoji(preset.emoji)) agent.avatar = { kind: "emoji", value: preset.emoji };
   await rt.store.create(agent, identity);
   await rt.rebuildSeed(slug);
   rt.signal(slug, "created");

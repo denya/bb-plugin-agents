@@ -12,6 +12,7 @@ Agents are long-running topic assistants on the Agents page. `bb agents list` sh
 - `bb agents show <slug>` shows the agent and its recent conversation.
 - `bb agents doctor` checks and repairs task state.
 - `bb agents create <name> --role "<text>" [--project <id>]… [--path <dir>]…` creates an agent (folder only; its first message starts it).
+- `bb agents create --preset <companion|plugin-expert|researcher> [<name>]` creates a ready-made agent (Mochi, Forge, Scout).
 - `bb agents reset <slug>` clears an agent's context now; `bb agents archive <slug>` archives it.
 - `bb agents say <slug> "<text>" --model <id> [--provider <id>] [--reasoning <level>]` sends with a model chosen for that one message.
 - `bb agents sections [add <name> | rename <name> <new> | rm <name> | order <name>…]` lists or changes the sections of the list.

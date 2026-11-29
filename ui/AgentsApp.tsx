@@ -6,12 +6,13 @@ import {
   experimental_useAppPanel as useAppPanel,
   useBbNavigate,
   useRpc,
+  experimental_useRpcQuery as useRpcQuery,
 } from "@get-bb/plugin-sdk/app";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
-import type { rpcContract } from "../contract.ts";
+import { rpcContract } from "../contract.ts";
 import { Avatar } from "./Avatar.tsx";
 import { AgentChat } from "./Chat.tsx";
 import { decodeSlug, elapsed } from "./format.ts";
@@ -124,6 +125,25 @@ function NewAgent({
   const [paths, setPaths] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const presets = useRpcQuery({ contract: rpcContract, method: "presets.list", input: null });
+  const fromPreset = async (preset: string) => {
+    setBusy(true);
+    setError("");
+    try {
+      const agent = await rpc.call("agents.create", {
+        name: "",
+        role: "",
+        bindings: [],
+        sectionId,
+        preset,
+      });
+      onCreated(agent.slug);
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  };
   const submit = async () => {
     setBusy(true);
     setError("");
@@ -148,6 +168,29 @@ function NewAgent({
         An agent is a topic: money, one client, one product. It keeps its own chat, memory and
         background work.
       </p>
+      {presets.data?.items.length ? (
+        <div className="space-y-2">
+          <p className="text-xs font-medium text-muted-foreground">Start from a ready agent</p>
+          <div className="grid gap-2 sm:grid-cols-3">
+            {presets.data.items.map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                disabled={busy}
+                onClick={() => void fromPreset(p.id)}
+                className="flex items-start gap-2.5 rounded-xl border border-border p-3 text-left hover:bg-state-hover disabled:opacity-50"
+              >
+                <span className="text-2xl leading-none">{p.emoji}</span>
+                <span className="min-w-0">
+                  <span className="block text-sm font-medium">{p.name}</span>
+                  <span className="block text-xs text-muted-foreground">{p.blurb}</span>
+                </span>
+              </button>
+            ))}
+          </div>
+          <p className="pt-2 text-xs font-medium text-muted-foreground">Or make your own</p>
+        </div>
+      ) : null}
       <label className="block space-y-1 text-sm" htmlFor="agents-new-name">
         <span>Name</span>
         <Input

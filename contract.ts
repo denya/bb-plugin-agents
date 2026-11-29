@@ -42,9 +42,18 @@ export const rpcContract = defineRpcContract({
         role: z.string().max(FILE_LIMITS.identity),
         bindings: z.array(binding).max(20),
         sectionId: z.string().nullable().optional(),
+        preset: z.string().max(40).nullable().optional(),
       })
       .strict(),
     output: json<AgentSummary>(),
+  },
+  "presets.list": {
+    input: z.null(),
+    output: z.object({
+      items: z.array(
+        z.object({ id: z.string(), name: z.string(), emoji: z.string(), blurb: z.string() }),
+      ),
+    }),
   },
   "agents.update": {
     input: z
