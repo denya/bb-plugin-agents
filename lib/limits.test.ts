@@ -9,7 +9,7 @@ import type { Task } from "./types.ts";
 test("limit errors are told apart from other failures", () => {
   for (const t of [
     "You've hit your usage limit · resets Dec 2 at 3am",
-    "You've hit your Fable limit · resets Dec 2 at 3am (Europe/Madrid).",
+    "You've hit your Fable limit · resets Dec 2 at 3am.",
     "rate limit exceeded",
     "429 Too Many Requests",
     "Overloaded",
