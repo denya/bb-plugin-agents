@@ -87,3 +87,74 @@ export function restoreDraft(failed: string, current: string): string {
 /** The collapse after a send: quick and gentle, and none at all with reduced motion. */
 export const COLLAPSE_MS = 180;
 export const COLLAPSE_EASE = "cubic-bezier(0.2, 0, 0, 1)";
+
+// Voice input, as in BB's own composer: while it records, Send stays the one
+// primary button. Pressing it stops the recording and sends the text with the
+// transcript; the separate Stop button only adds the transcript to the text.
+
+export interface SendInput {
+  text: string;
+  /** BB's voice input is recording or transcribing. */
+  voice: boolean;
+  uploading: number;
+}
+
+/** Send is enabled with text, or while voice input runs (it then stops and sends). */
+export function sendEnabled(s: SendInput): boolean {
+  if (s.uploading > 0) return false;
+  return s.voice || s.text.trim().length > 0;
+}
+
+/** What pressing Send does now: send the text, or stop voice input and send after it. */
+export function sendAction(s: SendInput): "send" | "stop-and-send" | "none" {
+  if (!sendEnabled(s)) return "none";
+  return s.voice ? "stop-and-send" : "send";
+}
+
+/**
+ * Label of the Send button, BB's own words from its recording bar: "Send voice
+ * input" while recording, "Transcribing and sending" once pressed.
+ */
+export function sendLabel(voice: boolean, sendingVoice: boolean): string {
+  if (sendingVoice) return "Transcribing and sending";
+  return voice ? "Send voice input" : "Send";
+}
+
+/** BB's voice textarea names its Stop button so; while transcribing, the second name. */
+export const BB_VOICE_STOP_LABEL = "Stop and add text";
+export const BB_VOICE_TRANSCRIBING_LABEL = "Transcribing voice input";
+
+/**
+ * What Send does with BB's Stop button found in the composer (its aria-label,
+ * whether it is disabled): press it, wait for the transcript already on its
+ * way, or give up because BB's controls changed (then nothing is armed, so
+ * Send is never a dead button).
+ */
+export function stopPlan(
+  found: { label: string; disabled: boolean } | null,
+): "click" | "wait" | "missing" {
+  if (!found) return "missing";
+  if (found.label === BB_VOICE_TRANSCRIBING_LABEL) return "wait";
+  if (found.label === BB_VOICE_STOP_LABEL) return found.disabled ? "wait" : "click";
+  return "missing";
+}
+
+/**
+ * Send was pressed while recording; voice input has now finished. Send only
+ * when the transcript arrived (the text changed and is not empty). A failed or
+ * cancelled recording leaves the text as it was: then nothing goes out, and
+ * The user sees BB's failed-recording row with Retry.
+ */
+export function voiceSendReady(textAtStop: string, now: string): boolean {
+  return now !== textAtStop && now.trim().length > 0;
+}
+
+/**
+ * Bottom padding of the textarea. At rest BB's microphone sits at the right
+ * of the single line, so the text keeps only a little room below. While
+ * recording, BB draws a full-width bar (Cancel ×, level, Stop) along the
+ * bottom: the textarea then keeps BB's own padding (undefined), so the bar
+ * sits under the text and never covers the placeholder.
+ */
+export const textareaPaddingBottom = (voice: boolean): string | undefined =>
+  voice ? undefined : "0.5rem";
