@@ -36,10 +36,10 @@ weekday at 9 check the inbox and tell me what needs me".
 
 ## Install
 
-From the BB marketplace, search for **Front Desk Agents**, or:
+From GitHub (the plugin is not in the BB marketplace yet):
 
 ```sh
-bb plugin install git:https://github.com/denya/bb-plugin-agents.git@^0.2.0 --yes
+bb plugin install git:https://github.com/denya/bb-plugin-agents.git@main --yes
 ```
 
 From a local checkout (to develop it):
