@@ -1,11 +1,11 @@
-// Release guard: what the public export ships must hold no owner data, and the
+// Release guard: the public repository must hold no owner data, and the
 // marketplace listing fields must pass the crawler's rules (get-bb/marketplace
 // scripts/crawl-lib.mjs, 2026-11-29). Stands in for `bb plugin publish --check`,
 // which the installed BB CLI does not have.
 //
 // Exact private values (names, hosts) are never written here: put them, one per
-// line, in `.private-denylist` at the repository root (gitignored, never
-// exported). Without that file only the generic patterns below run.
+// line, in `.private-denylist` at the repository root (gitignored). Without
+// that file only the generic patterns below run.
 
 import { expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
@@ -15,20 +15,25 @@ import { join } from "node:path";
 const root = join(import.meta.dir, "..");
 const read = (p: string) => readFileSync(join(root, p), "utf8");
 
-const excluded = read("scripts/public-exclude.txt")
-  .split("\n")
-  .map((l) => l.trim())
-  .filter((l) => l && !l.startsWith("#"));
-
-/** Tracked files that the public export ships (text only). */
+/** Tracked text files: the repository is public, so every one of them ships. */
 function publicFiles(): string[] {
   const out = execFileSync("git", ["ls-files", "-z"], { cwd: root, encoding: "utf8" });
   return out
     .split("\0")
     .filter(Boolean)
-    .filter((f) => !excluded.some((x) => f === x || f.startsWith(x)))
     .filter((f) => f !== "bun.lock" && !/\.(png|jpe?g|webp|ico)$/i.test(f))
     .filter((f) => existsSync(join(root, f)));
+}
+
+/**
+ * The author's name and the repository's own address may appear (LICENSE,
+ * package.json, install lines). They come from package.json, so no private
+ * value is written here; they are cut from a file before it is checked.
+ */
+function allowedSpans(): string[] {
+  const pkg = JSON.parse(read("package.json"));
+  const repo = String(pkg.repository?.url ?? "").match(/github\.com\/[^/]+\/[^/.]+/)?.[0];
+  return [String(pkg.author ?? ""), repo ?? ""].filter((v) => v.length > 0);
 }
 
 const GENERIC: { why: string; re: RegExp }[] = [
@@ -46,14 +51,14 @@ test("public files hold no owner data", () => {
         .filter((l) => l && !l.startsWith("#"))
     : [];
   const hits: string[] = [];
+  const allowed = allowedSpans();
   for (const f of publicFiles()) {
-    const text = read(f);
+    const text = allowed.reduce((t, span) => t.split(span).join(""), read(f));
     for (const { why, re } of GENERIC) {
       for (const m of text.matchAll(re)) hits.push(`${f}: ${why}: ${m[0]}`);
     }
     for (const v of privateValues) {
-      // Whole word, case-sensitive: persisted data tokens such as sender kind
-      // "user" and confirmedByUser are a known leftover (see the plan, Q8).
+      // Whole word, case-sensitive.
       const esc = v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
       if (new RegExp(`(?<![\\p{L}\\p{N}_])${esc}(?![\\p{L}\\p{N}_])`, "u").test(text))
         hits.push(`${f}: a private value (${v.length} chars)`);

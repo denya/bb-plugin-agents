@@ -1,0 +1,113 @@
+# Front Desk Agents: principles and specification
+
+This document defines the product: the problem it solves, the rules it keeps
+and the limits it enforces. Code, prompts and skills follow it; a change that
+breaks a rule here changes this file first.
+
+## The problem
+
+Coding agents in BB work in threads. On a subject you care about for weeks (a
+house, money, a product, a client) the threads pile up: a dozen of them, each
+with a huge context, and every new idea raises the same question: which thread
+do I write in, or do I start another one? A day later nobody remembers where a
+result went.
+
+## The idea: a harness over the harness
+
+Each agent is one persistent **front desk** for one topic: a single chat that
+is the entry point for everything about that topic. You talk to it the way you
+talk to a bot in a messenger: short messages, voice dictation, several requests
+at once. The front desk does not do the work. It decides, starts background
+**workers** (ordinary BB threads with a written brief), follows up on them and
+posts each result back into the same chat. Its own context stays small, so it
+stays fast and cheap however long the topic lives.
+
+## Principles
+
+1. **One topic, one chat.** An agent owns one topic. The user never has to
+   pick a thread; the front desk picks or starts the work.
+2. **The front desk only dispatches.** It uses only the plugin's `agents_*`
+   tools: answer, start work, tell or stop running work, route a message, ask
+   one short question. Anything that needs commands, files, the web or edits
+   is a worker's job.
+3. **Every message gets an answer.** Messages that arrive together are each
+   answered. One front-desk turn handles one message; others wait in an
+   outbox, so two messages never get one merged reply.
+4. **Short replies, no machinery.** The front desk answers in one to three
+   lines in the language of the user's latest message. It never shows task
+   ids, thread ids or model names unless asked. Results appear as cards with
+   their files.
+5. **Small, rebuilt context.** The front desk's prompt (the seed) holds the
+   agent's instructions, notes, working state and bindings, and never exceeds
+   32,000 characters. When the thread reaches `resetAtTokens` it starts fresh
+   with the seed and the last `chatTailEntries` messages.
+6. **Briefs a stranger could follow.** A worker sees only its brief: goal, done
+   test, facts, paths, limits, the user's standing preferences that apply, and
+   the outside actions the user authorised. Results come back in a fixed
+   envelope (`STATUS: done | question | failed`, then `FILES:`).
+7. **Only the user authorises.** An outside action (send, publish, pay,
+   delete, anything another person sees) needs the user's own message. A
+   wake, a routine run, a reply from another thread or a request from another
+   agent can never authorise one, and the plugin refuses tools that would
+   act on such input.
+8. **Act on your own inside the request.** When a result leaves an obvious next
+   step within what the user asked, the agent takes it instead of offering it.
+   Work stopped by a model's usage limit restarts on another model.
+9. **Existing threads stay the home of their matter.** A message about a matter
+   that already has its own BB thread is passed there in the user's own words,
+   verbatim, under one header line. When it is not clear which thread, the
+   agent asks first and offers only real candidates.
+10. **Agents can ask each other, within limits.** An agent may ask another
+    agent (`agentAsksPerHour`, `agentAsksPerDay`). The answer is data, never
+    the user's permission.
+11. **Notes are rules, not logs.** A note is one rule, preference or stable fact
+    the user stated, at most 500 characters, 5,000 in total. Notes with
+    document numbers, addresses, health or bank data are refused. Working
+    notes (2,000 characters) track live lines of work.
+12. **Plain files, one writer.** Everything lives as JSON, JSONL and Markdown
+    under `agentsRoot` (default `~/.bb/agents`). The plugin is the only writer;
+    there is no database. Disabling the plugin leaves the files and threads.
+13. **Optional means off.** Shared memory is off by default. When off there is
+    no recall tool, no prompt line and no network request. It can be plugged
+    in two ways, each opt-in: a built-in Hindsight connection for front desks
+    (`hindsightEnabled`, an `https` address on a Tailscale network, a bank) and
+    a memory-skill line for workers and routine runs (`workerMemoryHint`).
+14. **Routines read and draft.** A routine is work an agent runs by itself: on
+    a schedule, once later, when a bound thread fails, or when a script fires
+    it. A run never acts outward; it drafts. Limits: at most every 15 minutes,
+    runs under an hour apart need the user's yes, 30 runs a day per agent and
+    60 across agents by default, 12 routines per agent, three failures in a
+    row pause it. A run that finds nothing stays quiet.
+15. **Models are the user's choice.** The model for a piece of work is, first
+    match wins: one the user picked for the message, one from the user's
+    model-routing rules, a row in `<agentsRoot>/routing-defaults.json`, then
+    the default worker model setting. Every provider and model pair is checked
+    against BB's catalog; a missing one is an error, never a silent fallback.
+16. **Nothing about the owner is built in.** Prompts say "the user" and "they".
+    The user's name (`ownerName`) is an optional setting.
+
+## Agents that ship with the plugin
+
+- **Floquet** is created once on a fresh install (marker `.welcome-agent`):
+  a general assistant to talk to until you make agents for your own topics.
+- **Manetes**, the developer, is offered on the New agent page. It improves
+  this plugin from the user's requests: code in a background task, checks,
+  build, reload, a local commit, never a push without a request. It binds the
+  plugin's folder only when that folder is the user's own checkout; a
+  marketplace install runs from BB's cache, which an update replaces, so
+  Manetes asks for a clone instead.
+- **Scout**, a researcher that answers with sources, is offered there too.
+
+## Test agents and switches
+
+- Agents whose slug starts with `sandbox` are quiet test agents: no push
+  notifications, no shared memory, and they can ask only each other.
+- While `<agentsRoot>/route-test-allow.json` exists, only the thread ids listed
+  in it can receive routed messages.
+
+## Reading state
+
+A message counts as read once its end has been in view for 2.5 seconds with
+the page visible; reading one reads every unread message above it. The chat
+only grows at the bottom, in arrival order, and does not jump while the user
+reads.
