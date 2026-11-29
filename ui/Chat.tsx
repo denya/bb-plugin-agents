@@ -10,7 +10,16 @@ import {
   useBbNavigate,
   useRpc,
 } from "@get-bb/plugin-sdk/app";
-import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  createContext,
+  type ReactNode,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import type { rpcContract } from "../contract.ts";
@@ -25,9 +34,35 @@ import type {
 import { Avatar } from "./Avatar.tsx";
 import { Composer, type ModelValue, type ReplyTarget } from "./Composer.tsx";
 import { dayLabel, elapsed, timeLabel } from "./format.ts";
-import { useScrollRequest } from "./panelState.ts";
-import { errorText, PANEL_ID, TASK_TAB, useAgents, useChat, useTasks } from "./shared.ts";
+import { clearBack, focusStar, useBack, useScrollRequest } from "./panelState.ts";
+import {
+  AGENT_TAB,
+  errorText,
+  PANEL_ID,
+  TASK_TAB,
+  useAgents,
+  useChat,
+  useTasks,
+} from "./shared.ts";
 import { plainText, RichText } from "./Vis.tsx";
+
+/** Opens an entry's star in the Starred part of the Agent panel. */
+const ShowStar = createContext<(entryId: string) => void>(() => undefined);
+
+function StarMark({ entryId }: { entryId: string }) {
+  const show = useContext(ShowStar);
+  return (
+    <button
+      type="button"
+      aria-label="Show in Starred"
+      title="Show in Starred"
+      onClick={() => show(entryId)}
+      className="inline-flex items-center rounded-sm hover:opacity-70"
+    >
+      <Icon name="Star" className="size-3 fill-current text-warning-text" />
+    </button>
+  );
+}
 
 const MESSAGE_EVENTS = new Set(["result", "review", "failed"]);
 
@@ -160,7 +195,7 @@ function UserMessage({
           </div>
         ) : null}
         <span className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-          {starred ? <Icon name="Star" className="size-3 fill-current text-warning-text" /> : null}
+          {starred ? <StarMark entryId={entry.id} /> : null}
           {entry.pick ? <span>{entry.pick.label}</span> : null}
           {entry.delivery === "queued" ? <span>queued</span> : null}
           {entry.delivery === "uncertain" ? <span>checking delivery…</span> : null}
@@ -245,9 +280,7 @@ function AgentMessage({
       <div className={warning ? "border-l-2 border-warning pl-3" : ""}>
         {caption ? (
           <div className="mb-0.5 flex items-center gap-1.5 text-xs text-muted-foreground">
-            {starred ? (
-              <Icon name="Star" className="size-3 fill-current text-warning-text" />
-            ) : null}
+            {starred ? <StarMark entryId={entry.id} /> : null}
             {caption}
           </div>
         ) : null}
@@ -462,6 +495,7 @@ export function AgentChat({
   // v3 10.3: a star or a file in the Agent panel scrolls here and flashes the
   // entry; an entry older than the loaded page opens a window around it.
   const scrollReq = useScrollRequest(slug);
+  const back = useBack(slug);
   const reveal = useCallback((anchor: string, flash: boolean): boolean => {
     const el = scrollRef.current?.querySelector<HTMLElement>(`[data-entry="${anchor}"]`);
     if (!el) return false;
@@ -782,88 +816,119 @@ export function AgentChat({
   }
 
   const agent = chat.data;
+  const showStar = (entryId: string) => {
+    focusStar(slug, `e:${entryId}`);
+    panel.openTab({ tab: AGENT_TAB });
+  };
   return (
-    <div className="relative flex h-full min-h-0 min-w-0">
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden">
-          <div className="mx-auto w-full min-w-0 max-w-3xl px-4 py-4 md:px-6">
-            {chat.isLoading ? <p className="text-sm text-muted-foreground">Loading…</p> : null}
-            {!chat.isLoading && entries.length === 0 ? (
-              <p className="mt-12 text-center text-sm text-muted-foreground">
-                Write the first message. {agentName} starts when you send it.
-              </p>
-            ) : null}
-            {chat.data?.hasMore && entries[0] ? (
-              <div className="mb-2 text-center">
+    <ShowStar.Provider value={showStar}>
+      <div className="relative flex h-full min-h-0 min-w-0">
+        <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+          {back ? (
+            <div className="pointer-events-none absolute inset-x-0 top-2 z-10 flex justify-center px-4">
+              <div className="pointer-events-auto flex items-center rounded-full border border-border bg-background/95 shadow-sm backdrop-blur">
                 <button
                   type="button"
-                  className="rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground"
                   onClick={() => {
-                    const first = entries[0]?.id;
-                    if (!first) return;
-                    setTarget({ anchor: first, flash: false });
-                    setWin({ around: first });
+                    focusStar(slug, back.key);
+                    panel.openTab({ tab: AGENT_TAB });
                   }}
+                  className="flex h-8 items-center gap-1.5 rounded-l-full pl-3 pr-2 text-xs font-medium hover:bg-state-hover"
                 >
-                  Show earlier
+                  <Icon name="ArrowLeft" className="size-3.5" />
+                  Back to Starred
                 </button>
-              </div>
-            ) : null}
-            {rows}
-            {win && chat.data?.hasNewer ? (
-              <div className="mt-2 text-center">
                 <button
                   type="button"
-                  className="rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground"
-                  onClick={() => {
-                    const last = entries[entries.length - 1]?.id;
-                    if (!last) return;
-                    setTarget({ anchor: last, flash: false });
-                    setWin({ around: last });
-                  }}
+                  aria-label="Dismiss"
+                  onClick={clearBack}
+                  className="flex size-8 items-center justify-center rounded-r-full text-muted-foreground hover:bg-state-hover hover:text-foreground"
                 >
-                  Show later
+                  <Icon name="X" className="size-3.5" />
                 </button>
               </div>
-            ) : null}
-            {agent?.working ? (
-              <p className="my-3 flex items-center gap-2 text-xs text-muted-foreground">
-                <Icon name="Spinner" className="size-3.5 animate-spin" /> {agentName} is writing…
-              </p>
-            ) : null}
-            {flash ? (
-              <p className="my-2 text-xs text-muted-foreground" role="status">
-                {flash}
-              </p>
-            ) : null}
+            </div>
+          ) : null}
+          <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden">
+            <div className="mx-auto w-full min-w-0 max-w-3xl px-4 py-4 md:px-6">
+              {chat.isLoading ? <p className="text-sm text-muted-foreground">Loading…</p> : null}
+              {!chat.isLoading && entries.length === 0 ? (
+                <p className="mt-12 text-center text-sm text-muted-foreground">
+                  Write the first message. {agentName} starts when you send it.
+                </p>
+              ) : null}
+              {chat.data?.hasMore && entries[0] ? (
+                <div className="mb-2 text-center">
+                  <button
+                    type="button"
+                    className="rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground"
+                    onClick={() => {
+                      const first = entries[0]?.id;
+                      if (!first) return;
+                      setTarget({ anchor: first, flash: false });
+                      setWin({ around: first });
+                    }}
+                  >
+                    Show earlier
+                  </button>
+                </div>
+              ) : null}
+              {rows}
+              {win && chat.data?.hasNewer ? (
+                <div className="mt-2 text-center">
+                  <button
+                    type="button"
+                    className="rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground"
+                    onClick={() => {
+                      const last = entries[entries.length - 1]?.id;
+                      if (!last) return;
+                      setTarget({ anchor: last, flash: false });
+                      setWin({ around: last });
+                    }}
+                  >
+                    Show later
+                  </button>
+                </div>
+              ) : null}
+              {agent?.working ? (
+                <p className="my-3 flex items-center gap-2 text-xs text-muted-foreground">
+                  <Icon name="Spinner" className="size-3.5 animate-spin" /> {agentName} is writing…
+                </p>
+              ) : null}
+              {flash ? (
+                <p className="my-2 text-xs text-muted-foreground" role="status">
+                  {flash}
+                </p>
+              ) : null}
+            </div>
           </div>
+          {win ? (
+            <div className="mx-auto flex w-full max-w-3xl items-center gap-2 px-4 pt-1 text-xs text-muted-foreground md:px-6">
+              <span>Earlier messages</span>
+              <span>·</span>
+              <button
+                type="button"
+                className="font-medium text-foreground hover:underline"
+                onClick={() => setWin(null)}
+              >
+                Jump to latest
+              </button>
+            </div>
+          ) : null}
+          <Composer
+            slug={slug}
+            agentName={agentName}
+            personalProjectId={personalProjectId}
+            hostId={hostId}
+            defaultModel={defaultModel}
+            reply={reply}
+            setReply={setReply}
+          />
         </div>
-        {win ? (
-          <div className="mx-auto flex w-full max-w-3xl items-center gap-2 px-4 pt-1 text-xs text-muted-foreground md:px-6">
-            <span>Earlier messages</span>
-            <span>·</span>
-            <button
-              type="button"
-              className="font-medium text-foreground hover:underline"
-              onClick={() => setWin(null)}
-            >
-              Jump to latest
-            </button>
-          </div>
+        {pane ? (
+          <Pane threadId={pane.threadId} title={pane.title} onClose={() => setPane(null)} />
         ) : null}
-        <Composer
-          slug={slug}
-          agentName={agentName}
-          personalProjectId={personalProjectId}
-          hostId={hostId}
-          defaultModel={defaultModel}
-          reply={reply}
-          setReply={setReply}
-        />
       </div>
-      {pane ? (
-        <Pane threadId={pane.threadId} title={pane.title} onClose={() => setPane(null)} />
-      ) : null}
-    </div>
+    </ShowStar.Provider>
   );
 }

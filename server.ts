@@ -1,6 +1,8 @@
 // Agents plugin backend (spec sections 5–8).
 
 import { randomBytes } from "node:crypto";
+import { readFile, stat } from "node:fs/promises";
+import { extname } from "node:path";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { cliCommand, defineCli, PluginCliError } from "@get-bb/plugin-sdk";
 import { z } from "zod";
@@ -55,7 +57,7 @@ import {
 import { Roles } from "./lib/roles.ts";
 import { forgetRoute, parseThreadSource, takeBack, threadSend } from "./lib/route.ts";
 import { errMessage, Runtime } from "./lib/runtime.ts";
-import { setStar } from "./lib/stars.ts";
+import { STAR_IMAGE_TYPES, setStar, starImagePath } from "./lib/stars.ts";
 import { Store } from "./lib/store.ts";
 import {
   closeTask,
@@ -930,6 +932,41 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
           "X-Content-Type-Options": "nosniff",
         },
       });
+    },
+    { auth: "local" },
+  );
+
+  // ----- images of starred messages (Starred cards) -----------------------
+  // Only a path an entry itself records as an image attachment or a host
+  // result file is served; never an arbitrary path from the query.
+  bb.http.route(
+    "GET",
+    "/star-image",
+    async (c) => {
+      const slug = c.req.query("slug") ?? "";
+      if (!store.get(slug)) return notFound();
+      const fileQ = c.req.query("file");
+      const path = starImagePath(store.view(slug), c.req.query("entry") ?? "", {
+        handle: c.req.query("handle") || undefined,
+        file: fileQ !== undefined && /^\d{1,3}$/.test(fileQ) ? Number(fileQ) : undefined,
+      });
+      const type = path ? STAR_IMAGE_TYPES[extname(path).toLowerCase()] : undefined;
+      if (!path || !type) return notFound();
+      try {
+        const info = await stat(path);
+        if (!info.isFile() || info.size > 25 * 1024 * 1024) return notFound();
+        return new Response(new Uint8Array(await readFile(path)), {
+          status: 200,
+          headers: {
+            "Content-Type": type,
+            "Cache-Control": "private, max-age=86400",
+            "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "default-src 'none'",
+          },
+        });
+      } catch {
+        return notFound();
+      }
     },
     { auth: "local" },
   );

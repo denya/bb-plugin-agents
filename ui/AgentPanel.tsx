@@ -1,23 +1,42 @@
 // The Agent tab (spec v3 section 7): one fixed tab with four parts.
 
 import {
+  experimental_copyToClipboard as copyToClipboard,
   experimental_FileLink as FileLink,
   Markdown,
   experimental_ProviderModelPicker as ProviderModelPicker,
   UrlLink,
+  experimental_useAppPanel as useAppPanel,
   useBbNavigate,
   useRpc,
   experimental_useRpcQuery as useRpcQuery,
 } from "@get-bb/plugin-sdk/app";
-import { type ChangeEvent, type KeyboardEvent, type ReactNode, useRef, useState } from "react";
+import {
+  type ChangeEvent,
+  type KeyboardEvent,
+  type ReactNode,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { Icon } from "@/components/ui/icon";
 import { rpcContract } from "../contract.ts";
 import type { AgentSummary } from "../lib/ops.ts";
+import type { StarImage, StarRow } from "../lib/stars.ts";
 import { Avatar } from "./Avatar.tsx";
 import { decodeSlug } from "./format.ts";
 import { Menu, type MenuItem } from "./Menu.tsx";
-import { type PanelPart, requestScroll, setPanelPart, usePanelPart } from "./panelState.ts";
+import {
+  isNarrow,
+  jumpFromStar,
+  type PanelPart,
+  requestScroll,
+  setPanelPart,
+  usePanelPart,
+  useStarFocus,
+} from "./panelState.ts";
 import { errorText, PANEL_ID, useAgents } from "./shared.ts";
+import { plainText, RichText } from "./Vis.tsx";
 
 const INSTRUCTIONS_LIMIT = 16_000;
 const chars = (s: string) => [...s].length;
@@ -170,10 +189,243 @@ function FilesPart({ slug }: { slug: string }) {
 
 // ----- Starred (10.2) -----------------------------------------------------------------
 
-function StarredPart({ slug }: { slug: string }) {
+type StarItem = StarRow;
+
+function starImageSrc(slug: string, s: StarItem, img: StarImage): string {
+  if (img.kind === "url") return img.url;
+  const base = `/api/v1/plugins/agents/http/star-image?slug=${encodeURIComponent(slug)}&entry=${encodeURIComponent(s.anchor)}`;
+  return img.kind === "attachment"
+    ? `${base}&handle=${encodeURIComponent(img.handle)}`
+    : `${base}&file=${img.index}`;
+}
+
+function StarThumbs({
+  slug,
+  star,
+  large,
+  onOpen,
+}: {
+  slug: string;
+  star: StarItem;
+  large: boolean;
+  onOpen: (src: string) => void;
+}) {
+  if (!star.images.length) return null;
+  return (
+    <div className={large ? "mt-2 grid grid-cols-2 gap-1.5" : "mt-1.5 flex gap-1.5"}>
+      {star.images.map((img, i) => {
+        const src = starImageSrc(slug, star, img);
+        return (
+          <button
+            key={i}
+            type="button"
+            aria-label={img.name || "Image"}
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpen(src);
+            }}
+            className={`overflow-hidden rounded-md border border-border bg-secondary ${large ? "aspect-[4/3] w-full" : "size-14 shrink-0"}`}
+          >
+            <img
+              src={src}
+              alt={img.name}
+              loading="lazy"
+              className="size-full object-cover"
+              draggable={false}
+            />
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function StarCard({
+  slug,
+  star,
+  open,
+  onToggle,
+  onImage,
+}: {
+  slug: string;
+  star: StarItem;
+  open: boolean;
+  onToggle: () => void;
+  onImage: (src: string) => void;
+}) {
   const rpc = useRpc<typeof rpcContract>();
+  const panel = useAppPanel();
+  const [copied, setCopied] = useState(false);
+  const jump = () => {
+    jumpFromStar(slug, star.key, star.anchor);
+    if (isNarrow()) panel.close();
+  };
+  const icon =
+    star.kind === "user" ? "MessageSquare" : star.kind === "result" ? "CircleCheck" : "Sparkles";
+  const chips = star.attachments.length + star.files.length;
+  const action =
+    "inline-flex h-8 items-center gap-1.5 rounded-md px-2.5 text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground";
+  return (
+    <li
+      data-star={star.key}
+      className={`rounded-xl border transition-colors ${open ? "border-border bg-secondary/40" : "border-transparent hover:bg-state-hover"}`}
+    >
+      <div className="flex items-start gap-1">
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={onToggle}
+          className="min-w-0 flex-1 px-2.5 py-2 text-left"
+        >
+          <p className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+            <Icon name={icon} fallback="Star" className="size-3.5 shrink-0" />
+            <span className="shrink-0 font-medium text-foreground/80">{star.by}</span>
+            <span className="shrink-0">· {day(star.ts)}</span>
+            {star.title ? <span className="truncate">· {star.title}</span> : null}
+          </p>
+          {open ? null : (
+            <>
+              {star.text ? (
+                <p className="mt-0.5 line-clamp-3 whitespace-pre-line text-sm [overflow-wrap:anywhere]">
+                  {star.text}
+                </p>
+              ) : null}
+              <StarThumbs slug={slug} star={star} large={false} onOpen={onImage} />
+              {chips ? (
+                <p className="mt-1 flex items-center gap-1 text-xs text-muted-foreground">
+                  <Icon name="Paperclip" className="size-3" />
+                  {chips === 1 ? "1 file" : `${chips} files`}
+                </p>
+              ) : null}
+            </>
+          )}
+        </button>
+        <button
+          type="button"
+          aria-label="Open in chat"
+          title="Open in chat"
+          onClick={jump}
+          className="mr-1 mt-1.5 flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-state-hover hover:text-foreground"
+        >
+          <Icon name="ArrowUpRight" className="size-4" />
+        </button>
+      </div>
+      {open ? (
+        <div className="px-2.5 pb-2">
+          {star.body.trim() ? (
+            <div className="min-w-0 text-sm leading-6 [overflow-wrap:anywhere] [&_img]:max-w-full [&_pre]:max-w-full [&_pre]:overflow-x-auto">
+              <RichText slug={slug} text={star.body} vis={star.vis} />
+            </div>
+          ) : null}
+          <StarThumbs slug={slug} star={star} large onOpen={onImage} />
+          {star.files.length || star.attachments.length ? (
+            <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-sm">
+              {star.files.map((f) =>
+                "url" in f ? (
+                  <UrlLink
+                    key={f.url}
+                    href={f.url}
+                    className="inline-flex items-center gap-1 underline decoration-border underline-offset-2"
+                  >
+                    <Icon name="Link" className="size-3.5 text-muted-foreground" />
+                    {f.label}
+                  </UrlLink>
+                ) : (
+                  <FileLink
+                    key={`${f.target.kind}:${f.target.path}`}
+                    target={f.target}
+                    className="inline-flex items-center gap-1 underline decoration-border underline-offset-2"
+                  >
+                    <Icon name="File" className="size-3.5 text-muted-foreground" />
+                    {f.label}
+                  </FileLink>
+                ),
+              )}
+              {star.attachments.map((name) => (
+                <span key={name} className="inline-flex items-center gap-1 text-muted-foreground">
+                  <Icon name="File" className="size-3.5" />
+                  {name}
+                </span>
+              ))}
+            </div>
+          ) : null}
+          <div className="-mx-1 mt-2 flex flex-wrap items-center gap-0.5 border-t border-border pt-1.5">
+            <button type="button" className={action} onClick={jump}>
+              <Icon name="ArrowUpRight" className="size-3.5" />
+              Open in chat
+            </button>
+            <button
+              type="button"
+              className={action}
+              onClick={() => {
+                void copyToClipboard({ text: plainText(star.body) });
+                setCopied(true);
+                setTimeout(() => setCopied(false), 1500);
+              }}
+            >
+              <Icon name={copied ? "Check" : "Copy"} className="size-3.5" />
+              {copied ? "Copied" : "Copy"}
+            </button>
+            <button
+              type="button"
+              className={`${action} ml-auto`}
+              onClick={() =>
+                void rpc.call("stars.set", {
+                  slug,
+                  key: star.key as `e:${string}`,
+                  starred: false,
+                })
+              }
+            >
+              <Icon name="StarOff" className="size-3.5" />
+              Unstar
+            </button>
+          </div>
+        </div>
+      ) : null}
+    </li>
+  );
+}
+
+function ImageViewer({ src, onClose }: { src: string; onClose: () => void }) {
+  return (
+    // biome-ignore lint/a11y/noStaticElementInteractions: a backdrop
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
+      onClick={onClose}
+      onKeyDown={(e) => e.key === "Escape" && onClose()}
+    >
+      <img src={src} alt="" className="max-h-full max-w-full rounded-lg object-contain" />
+      <button
+        type="button"
+        aria-label="Close"
+        onClick={onClose}
+        className="absolute right-3 top-[max(0.75rem,env(safe-area-inset-top))] flex size-9 items-center justify-center rounded-full bg-black/60 text-white"
+      >
+        <Icon name="X" className="size-5" />
+      </button>
+    </div>
+  );
+}
+
+function StarredPart({ slug }: { slug: string }) {
   const q = useRpcQuery({ contract: rpcContract, method: "stars.list", input: { slug } });
   const items = q.data?.items ?? [];
+  const [open, setOpen] = useState<string | null>(null);
+  const [viewer, setViewer] = useState<string | null>(null);
+  const listRef = useRef<HTMLUListElement>(null);
+  const focus = useStarFocus(slug);
+  // Asked from the chat: expand that card and bring it into view.
+  useEffect(() => {
+    if (!focus) return;
+    setOpen(focus.key);
+    const frame = requestAnimationFrame(() =>
+      listRef.current
+        ?.querySelector(`[data-star="${CSS.escape(focus.key)}"]`)
+        ?.scrollIntoView({ block: "nearest", behavior: "smooth" }),
+    );
+    return () => cancelAnimationFrame(frame);
+  }, [focus]);
   if (!items.length)
     return (
       <p className="py-6 text-center text-sm text-muted-foreground">
@@ -181,35 +433,21 @@ function StarredPart({ slug }: { slug: string }) {
       </p>
     );
   return (
-    <ul className="space-y-1">
-      {items.map((s) => (
-        <li key={s.key} className="group/star relative">
-          <button
-            type="button"
-            onClick={() => requestScroll(slug, s.anchor)}
-            className="w-full rounded-lg px-2.5 py-2 text-left hover:bg-state-hover"
-          >
-            <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
-              <span className="font-medium text-foreground/80">{s.by}</span>
-              <span>· {day(s.ts)}</span>
-              {s.title ? <span className="truncate">· {s.title}</span> : null}
-            </p>
-            <p className="mt-0.5 line-clamp-2 whitespace-pre-line text-sm">{s.text}</p>
-          </button>
-          <button
-            type="button"
-            aria-label="Remove the star"
-            title="Remove the star"
-            onClick={() =>
-              void rpc.call("stars.set", { slug, key: s.key as `e:${string}`, starred: false })
-            }
-            className="absolute right-1.5 top-1.5 flex size-6 items-center justify-center rounded-md text-muted-foreground opacity-0 hover:bg-state-hover hover:text-foreground focus:opacity-100 group-hover/star:opacity-100"
-          >
-            <Icon name="X" className="size-3.5" />
-          </button>
-        </li>
-      ))}
-    </ul>
+    <>
+      <ul ref={listRef} className="space-y-1">
+        {items.map((s) => (
+          <StarCard
+            key={s.key}
+            slug={slug}
+            star={s}
+            open={open === s.key}
+            onToggle={() => setOpen(open === s.key ? null : s.key)}
+            onImage={setViewer}
+          />
+        ))}
+      </ul>
+      {viewer ? <ImageViewer src={viewer} onClose={() => setViewer(null)} /> : null}
+    </>
   );
 }
 
