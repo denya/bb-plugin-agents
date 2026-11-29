@@ -43,3 +43,64 @@ test("a failed send puts its text back without dropping newer text", () => {
   expect(restoreDraft("long draft", "  ")).toBe("long draft");
   expect(restoreDraft("long draft", "typed since")).toBe("long draft\n\ntyped since");
 });
+
+// A new entry while the user reads: follow only when he was at the
+// bottom just before it was laid out; otherwise keep what he sees in place.
+import {
+  anchorCorrection,
+  followsOwnSend,
+  landing,
+  pickAnchor,
+  SENT_FOLLOW_MS,
+  wasAtBottomBefore,
+} from "./chatScroll.ts";
+
+const arrival = { firstShow: false, backToLatest: false, justSent: false, hasUnreadLine: true };
+
+test("reading further up when a message arrives: the list stays, measured before it lands", () => {
+  // 3000 px of chat, 600 px list, he is at 1500: far from the end.
+  const before = { scrollTop: 1500, scrollHeight: 3000, clientHeight: 600 };
+  const at = wasAtBottomBefore(before, 900);
+  expect(at).toBe(false);
+  expect(landing({ ...arrival, wasAtBottom: at })).toBe("stay");
+});
+
+test("content grew below him without a scroll (the stale-flag case): still not at the bottom", () => {
+  // He landed at the end of a short chat, then Markdown grew it by 800 px.
+  const before = { scrollTop: 400, scrollHeight: 1800, clientHeight: 600 };
+  expect(wasAtBottomBefore(before, 800)).toBe(false);
+});
+
+test("at the bottom before it arrived: follows, even with «is writing…» below the last entry", () => {
+  expect(wasAtBottomBefore({ scrollTop: 2400, scrollHeight: 3000, clientHeight: 600 }, -40)).toBe(
+    true,
+  );
+  // The writing line pushed the end 36 px down, but the last entry still showed.
+  expect(wasAtBottomBefore({ scrollTop: 2364, scrollHeight: 3000, clientHeight: 600 }, -4)).toBe(
+    true,
+  );
+  expect(landing({ ...arrival, wasAtBottom: true })).toBe("end");
+});
+
+test("anchor: the first entry he sees stays where it was", () => {
+  const rows = [
+    { id: "a", top: -300, bottom: -20 },
+    { id: "b", top: -10, bottom: 400 },
+    { id: "c", top: 410, bottom: 900 },
+  ];
+  const anchor = pickAnchor(rows, 0);
+  expect(anchor).toEqual({ id: "b", offset: -10 });
+  // The browser kept it in place (Chrome): nothing to do.
+  expect(anchorCorrection(anchor, -10)).toBe(0);
+  // A 43 px line above it went away and nothing anchored (Safari): scroll back 43 px.
+  expect(anchorCorrection(anchor, -53)).toBe(-43);
+  expect(anchorCorrection(null, 5)).toBe(0);
+});
+
+test("his own send follows; an agent reply or status line in the send window does not", () => {
+  const now = 100_000;
+  expect(followsOwnSend(true, now - 1000, now)).toBe(true);
+  expect(followsOwnSend(false, now - 1000, now)).toBe(false);
+  expect(followsOwnSend(true, now - SENT_FOLLOW_MS - 1, now)).toBe(false);
+  expect(followsOwnSend(true, 0, now)).toBe(false);
+});

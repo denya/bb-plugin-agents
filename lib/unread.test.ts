@@ -6,12 +6,13 @@ import {
   advanceRead,
   countBelow,
   countsForUnread,
-  DwellClock,
   dividerLabel,
   endInView,
   newWord,
   nextDivider,
+  placement,
   READ_DWELL_MS,
+  ReadClock,
   unreadSummary,
 } from "./unread.ts";
 
@@ -48,16 +49,19 @@ describe("countsForUnread", () => {
 
 describe("advanceRead", () => {
   const entries = [agent(1), mine(2), agent(3), task(4, "started"), agent(5), agent(6)];
-  test("a seen entry below a skipped one is kept ahead; the skipped one stays unread", () => {
+  test("reading a lower entry reads every unread one above it (the user, 2026-11-29)", () => {
     const r = advanceRead(entries, { cursor: null, ahead: [] }, [id(5)]);
-    expect(r).toEqual({ cursor: null, ahead: [id(5)] });
-    expect(unreadSummary(entries, r)).toEqual({ count: 3, firstId: id(1), firstTs: agent(1).ts });
-  });
-  test("the cursor moves over a contiguous run and non-counting entries", () => {
-    let r = advanceRead(entries, { cursor: null, ahead: [] }, [id(5)]);
-    r = advanceRead(entries, r, [id(1), id(3)]);
     expect(r).toEqual({ cursor: id(5), ahead: [] });
-    expect(unreadSummary(entries, r).count).toBe(1);
+    expect(unreadSummary(entries, r)).toEqual({ count: 1, firstId: id(6), firstTs: agent(6).ts });
+  });
+  test("old state with entries read ahead of a skipped one: the read below clears it", () => {
+    const r = advanceRead(entries, { cursor: null, ahead: [id(5)] }, [id(3)]);
+    expect(r).toEqual({ cursor: id(5), ahead: [] });
+  });
+  test("the cursor moves over a following run of non-counting entries", () => {
+    const r = advanceRead(entries, { cursor: null, ahead: [] }, [id(3)]);
+    expect(r).toEqual({ cursor: id(4), ahead: [] });
+    expect(unreadSummary(entries, r).count).toBe(2);
   });
   test("never moves back; ignores unknown, old and non-counting ids", () => {
     const r = advanceRead(entries, { cursor: id(3), ahead: [] }, [id(1), id(4), "c_999999", "x"]);
@@ -119,28 +123,40 @@ describe("nextDivider", () => {
   });
 });
 
-describe("DwellClock", () => {
-  test("read after uninterrupted view while active", () => {
-    const c = new DwellClock(2500);
-    c.setInView("a", true, 0);
+describe("ReadClock basics", () => {
+  const list = { top: 0, bottom: 600 };
+  const shown = placement({ top: 100, bottom: 200 }, list);
+  const away = placement({ top: 900, bottom: 1000 }, list);
+  test("read after its end stayed in view while active", () => {
+    const c = new ReadClock(2500);
+    c.observe("a", shown, 0);
     expect(c.tick(2000, true)).toEqual([]);
     expect(c.tick(2500, true)).toEqual(["a"]);
     expect(c.tick(5000, true)).toEqual([]);
   });
   test("jumping in and out does not read", () => {
-    const c = new DwellClock(2500);
-    c.setInView("a", true, 0);
-    c.setInView("a", false, 1000);
-    c.setInView("a", true, 2000);
+    const c = new ReadClock(2500);
+    c.observe("a", shown, 0);
+    c.observe("a", away, 1000);
+    c.observe("a", shown, 2000);
     expect(c.tick(4000, true)).toEqual([]);
     expect(c.tick(4500, true)).toEqual(["a"]);
   });
   test("a hidden or unfocused page restarts the clock", () => {
-    const c = new DwellClock(2500);
-    c.setInView("a", true, 0);
+    const c = new ReadClock(2500);
+    c.observe("a", shown, 0);
     expect(c.tick(2000, false)).toEqual([]);
     expect(c.tick(4000, true)).toEqual([]);
     expect(c.tick(4500, true)).toEqual(["a"]);
+  });
+  test("a hidden panel measures 0 × 0: nothing is anywhere, nothing is read", () => {
+    const zero = { top: 0, bottom: 0 };
+    expect(placement(zero, zero, 0)).toEqual({ onScreen: false, endIn: false, passed: false });
+    const c = new ReadClock(2500);
+    for (let t = 0; t <= 10_000; t += 250) {
+      c.observe("a", placement(zero, zero, 0), t);
+      expect(c.tick(t, true)).toEqual([]);
+    }
   });
 });
 
@@ -156,30 +172,12 @@ describe("landing", () => {
   });
 });
 
-test("advanceRead: past the ahead limit the oldest fall off as read", () => {
+test("advanceRead: old state past the ahead limit drops the oldest as read", () => {
   const many = [agent(1), ...Array.from({ length: AHEAD_LIMIT + 3 }, (_, i) => agent(i + 2))];
-  const r = advanceRead(
-    many,
-    { cursor: null, ahead: [] },
-    many.slice(1).map((e) => e.id),
-  );
-  expect(r.ahead).toHaveLength(0);
-  expect(r.cursor).toBe(id(AHEAD_LIMIT + 4));
-  // 1 and 2 skipped, the rest read: the three oldest of them fall off and
-  // take 1 and 2 with them; the cursor then runs over the contiguous rest.
-  const skipTwo = advanceRead(
-    many,
-    { cursor: null, ahead: [] },
-    many.slice(2).map((e) => e.id),
-  );
-  expect(skipTwo).toEqual({ cursor: id(AHEAD_LIMIT + 4), ahead: [] });
-  const gap = [...many, agent(AHEAD_LIMIT + 5), agent(AHEAD_LIMIT + 6)];
-  const withGap = advanceRead(gap, { cursor: null, ahead: [] }, [
-    ...many.slice(2).map((e) => e.id),
-    id(AHEAD_LIMIT + 6),
-  ]);
-  expect(withGap.cursor).toBe(id(AHEAD_LIMIT + 4));
-  expect(withGap.ahead).toEqual([id(AHEAD_LIMIT + 6)]);
+  const ahead = many.slice(1).map((e) => e.id);
+  const r = advanceRead(many, { cursor: null, ahead }, []);
+  // 1 stays skipped, but the oldest of the rest fall off as read and take it along.
+  expect(r).toEqual({ cursor: id(AHEAD_LIMIT + 4), ahead: [] });
 });
 
 describe("read only to the end (the user, 2026-11-29)", () => {
@@ -187,17 +185,17 @@ describe("read only to the end (the user, 2026-11-29)", () => {
   const list = { top: 0, bottom: 600 };
   // One tick of the page: where the entry is now, and whether the page is active.
   const step = (
-    c: DwellClock,
+    c: ReadClock,
     entry: { top: number; bottom: number },
     now: number,
     active = true,
   ) => {
-    c.setInView("m", endInView(entry, list), now);
+    c.observe("m", placement(entry, list), now);
     return c.tick(now, active);
   };
 
   test("a short message fully on screen: the dwell alone reads it", () => {
-    const c = new DwellClock(READ_DWELL_MS);
+    const c = new ReadClock(READ_DWELL_MS);
     const short = { top: 200, bottom: 280 };
     expect(step(c, short, 0)).toEqual([]);
     expect(step(c, short, READ_DWELL_MS - 250)).toEqual([]);
@@ -205,7 +203,7 @@ describe("read only to the end (the user, 2026-11-29)", () => {
   });
 
   test("a tall message read only at the top is never read", () => {
-    const c = new DwellClock(READ_DWELL_MS);
+    const c = new ReadClock(READ_DWELL_MS);
     // 2000 px tall; its top and the first 600 px fill the list.
     const top = { top: 0, bottom: 2000 };
     for (let t = 0; t <= 60_000; t += 250) expect(step(c, top, t)).toEqual([]);
@@ -215,7 +213,7 @@ describe("read only to the end (the user, 2026-11-29)", () => {
   });
 
   test("a tall message scrolled to its end is read after the dwell there", () => {
-    const c = new DwellClock(READ_DWELL_MS);
+    const c = new ReadClock(READ_DWELL_MS);
     expect(step(c, { top: 0, bottom: 2000 }, 0)).toEqual([]);
     expect(step(c, { top: -1000, bottom: 1000 }, 5000)).toEqual([]);
     const end = { top: -1500, bottom: 500 };
@@ -225,7 +223,7 @@ describe("read only to the end (the user, 2026-11-29)", () => {
   });
 
   test("scrolled back up before the dwell ends: not read, the clock restarts", () => {
-    const c = new DwellClock(READ_DWELL_MS);
+    const c = new ReadClock(READ_DWELL_MS);
     const end = { top: -1500, bottom: 500 };
     const back = { top: -500, bottom: 1500 };
     expect(step(c, end, 0)).toEqual([]);
@@ -237,7 +235,7 @@ describe("read only to the end (the user, 2026-11-29)", () => {
   });
 
   test("window unfocused or hidden: nothing is read, and the clock restarts on return", () => {
-    const c = new DwellClock(READ_DWELL_MS);
+    const c = new ReadClock(READ_DWELL_MS);
     const short = { top: 200, bottom: 280 };
     for (let t = 0; t <= 10_000; t += 250) expect(step(c, short, t, false)).toEqual([]);
     expect(step(c, short, 10_250)).toEqual([]);
@@ -256,5 +254,70 @@ describe("read only to the end (the user, 2026-11-29)", () => {
     expect(endInView({ top: 0, bottom: 2000 }, list, 2012)).toBe(false);
     // A nested element is not "the next message".
     expect(endInView({ top: 0, bottom: 2000 }, list, 40)).toBe(false);
+  });
+});
+
+describe("continuous scrolling counts as reading (the user, 2026-11-29)", () => {
+  const list = { top: 0, bottom: 600 };
+  // A message of `h` px whose top is at `y`, moved up `speed` px per 250 ms tick.
+  const scrollPast = (h: number, speed: number) => {
+    const c = new ReadClock(READ_DWELL_MS);
+    const read: number[] = [];
+    for (let t = 0, y = 650; y + h > -400; t += 250, y -= speed) {
+      c.observe("m", placement({ top: y, bottom: y + h }, list), t);
+      if (c.tick(t, true).length) read.push(t);
+    }
+    return read;
+  };
+
+  test("a short message on screen long enough while he scrolls on is read", () => {
+    // 80 px tall, 30 px per tick: about 5 s on screen.
+    expect(scrollPast(80, 30).length).toBe(1);
+  });
+
+  test("a tall message scrolled through steadily is read once he scrolls past its end", () => {
+    // 2000 px tall, 100 px per tick: its end shows for about 1.5 s only,
+    // but it was on screen for about 6.5 s with its end seen.
+    const read = scrollPast(2000, 100);
+    expect(read.length).toBe(1);
+  });
+
+  test("flicked past too fast: not read", () => {
+    expect(scrollPast(80, 300)).toEqual([]);
+    expect(scrollPast(2000, 900)).toEqual([]);
+  });
+
+  test("a jump that carries the end past without it ever showing: not read", () => {
+    const c = new ReadClock(READ_DWELL_MS);
+    // The top of a tall message for 10 s, then a jump far below it.
+    for (let t = 0; t <= 10_000; t += 250) {
+      c.observe("m", placement({ top: 0, bottom: 2000 }, list), t);
+      expect(c.tick(t, true)).toEqual([]);
+    }
+    c.observe("m", placement({ top: -5000, bottom: -3000 }, list), 10_250);
+    expect(c.tick(10_250, true)).toEqual([]);
+  });
+
+  test("scrolled back up so the end leaves through the bottom, then away: not read", () => {
+    const c = new ReadClock(READ_DWELL_MS);
+    c.observe("m", placement({ top: -1500, bottom: 500 }, list), 0);
+    expect(c.tick(1000, true)).toEqual([]);
+    c.observe("m", placement({ top: -200, bottom: 1800 }, list), 1500);
+    c.observe("m", placement({ top: 700, bottom: 2700 }, list), 2000);
+    expect(c.tick(5000, true)).toEqual([]);
+  });
+
+  test("unfocused while scrolling past: not read", () => {
+    const c = new ReadClock(READ_DWELL_MS);
+    for (let t = 0, y = 650; y + 80 > -50; t += 250, y -= 30) {
+      c.observe("m", placement({ top: y, bottom: y + 80 }, list), t);
+      expect(c.tick(t, false)).toEqual([]);
+    }
+  });
+
+  test("marking the scrolled-past message reads everything above it", () => {
+    const entries = [agent(1), agent(2), mine(3), agent(4), agent(5)];
+    const r = advanceRead(entries, { cursor: null, ahead: [] }, [id(4)]);
+    expect(unreadSummary(entries, r)).toEqual({ count: 1, firstId: id(5), firstTs: agent(5).ts });
   });
 });

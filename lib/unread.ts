@@ -1,11 +1,9 @@
 // What the user has not read yet, as pure rules shared by the server (sidebar
 // dot, chat.list) and the page (tint, the "N новых" line, the jump button).
 //
-// Read state is a cursor plus a short list ahead of it: everything up to the
-// cursor is read; an entry after it is read only if it is in `ahead`. So a
-// message he looked at below one he skipped is remembered without clearing
-// the skipped one. The cursor moves forward over a contiguous run of read
-// entries and over entries that never count.
+// Read state is a cursor: everything up to it is read. Reading an entry
+// reads everything above it too (the user, 2026-11-29), so the cursor jumps to
+// it. `ahead` (entries read past the cursor) is kept only from older state.
 
 import { chatNum } from "./chatNum.ts";
 import type { PublicEntry } from "./types.ts";
@@ -24,10 +22,7 @@ export interface UnreadSummary {
 /** Entries kept ahead of the cursor at most; older ones fall off (as read). */
 export const AHEAD_LIMIT = 500;
 
-/**
- * How long an entry's end must stay in view, page visible and focused, to
- * count as read.
- */
+/** How long an entry must be viewed, page visible and focused, to count as read (ReadClock). */
 export const READ_DWELL_MS = 2500;
 
 /**
@@ -71,27 +66,26 @@ export function unreadSummary(entries: readonly PublicEntry[], read: ReadState):
 }
 
 /**
- * Adds entries the user has seen and moves the cursor over the contiguous run
- * of read (or never counting) entries. Unknown ids and ids at or before the
- * cursor are ignored.
+ * Marks entries the user has read. Reading one means he read everything above
+ * it too (the user, 2026-11-29), so the cursor moves to the newest of them and
+ * then over the contiguous run of read (or never counting) entries after it.
+ * Unknown ids, non-counting ids and ids at or before the cursor are ignored;
+ * the cursor never moves back. `ahead` is only carried over from older state.
  */
 export function advanceRead(
   entries: readonly PublicEntry[],
   read: ReadState,
   seen: readonly string[],
 ): ReadState {
-  const cursorNum = chatNum(read.cursor);
   const known = new Map(entries.map((e) => [e.id, e]));
-  const ahead = new Set(read.ahead.filter((id) => chatNum(id) > cursorNum));
+  let cursor = read.cursor;
   for (const id of seen) {
     const e = known.get(id);
-    if (e && countsForUnread(e) && chatNum(id) > cursorNum) ahead.add(id);
+    if (e && countsForUnread(e) && chatNum(id) > chatNum(cursor)) cursor = id;
   }
-  let cursor = read.cursor;
+  const ahead = new Set(read.ahead.filter((id) => chatNum(id) > chatNum(cursor)));
   const sorted = [...ahead].sort((x, y) => chatNum(x) - chatNum(y));
   if (sorted.length > AHEAD_LIMIT) {
-    // Too many read ahead of a skipped one: the oldest fall off as read,
-    // and the cursor moves to the newest of them.
     const dropped = sorted.slice(0, sorted.length - AHEAD_LIMIT);
     for (const id of dropped) ahead.delete(id);
     cursor = dropped[dropped.length - 1] ?? cursor;
@@ -106,6 +100,13 @@ export function advanceRead(
   // A trailing run of non-counting entries (his own message, a status line)
   // is passed too, which is harmless: they never count.
   return { cursor, ahead: [...ahead].sort((x, y) => chatNum(x) - chatNum(y)) };
+}
+
+/** The newest of these ids, by chat order (null when there are none). */
+export function newestId(ids: Iterable<string>): string | null {
+  let best: string | null = null;
+  for (const id of ids) if (best === null || chatNum(id) > chatNum(best)) best = id;
+  return best;
 }
 
 // ----- the "3 новых · 14:32" line -------------------------------------------
@@ -180,39 +181,7 @@ export function countBelow(entries: readonly PublicEntry[], fromId: string): num
 
 // ----- dwell: read only after real viewing ------------------------------------
 
-/**
- * Tracks how long each entry's end has been in view (endInView). An entry
- * counts as read after `ms` of uninterrupted view while the page is active
- * (visible and focused). Scrolling its end out of view, hiding the page or
- * losing focus restarts its clock, so jumping in and out reads nothing.
- */
-export class DwellClock {
-  private readonly since = new Map<string, number>();
-  constructor(private readonly ms: number = READ_DWELL_MS) {}
-
-  setInView(id: string, inView: boolean, now: number): void {
-    if (!inView) this.since.delete(id);
-    else if (!this.since.has(id)) this.since.set(id, now);
-  }
-
-  /** Ids read by now; they stop being tracked. */
-  tick(now: number, active: boolean): string[] {
-    const done: string[] = [];
-    for (const [id, at] of this.since) {
-      if (!active) this.since.set(id, now);
-      else if (now - at >= this.ms) done.push(id);
-    }
-    for (const id of done) this.since.delete(id);
-    return done;
-  }
-
-  /** Stops tracking everything but these ids (the ones still unread on the page). */
-  retain(ids: ReadonlySet<string>): void {
-    for (const id of [...this.since.keys()]) if (!ids.has(id)) this.since.delete(id);
-  }
-}
-
-/** Sub-pixel slack when the bottom edge sits exactly on the list's edge. */
+/** Sub-pixel slack when an edge sits exactly on the list's edge. */
 export const END_SLACK_PX = 2;
 
 /** A vertical span on screen: an entry, or the visible list. */
@@ -221,14 +190,97 @@ export interface Span {
   bottom: number;
 }
 
+/** Where an entry is relative to the visible list. */
+export interface Placement {
+  /** Some part of it shows. */
+  onScreen: boolean;
+  /** Its end shows: its bottom edge, or the next entry's top. */
+  endIn: boolean;
+  /** Its end is above the list: he has scrolled past it. */
+  passed: boolean;
+}
+
+const NOWHERE: Placement = { onScreen: false, endIn: false, passed: false };
+
 /**
- * Read to the end (the user, 2026-11-29): the entry's bottom edge is inside the
- * visible list, or the next entry's top is. Seeing only the beginning or the
- * middle of a long message never counts. A short message that fits on
- * screen shows its end at once, so the dwell alone reads it.
+ * Where the entry stands. A collapsed list or entry (a hidden panel measures
+ * 0 × 0) is nowhere, so nothing is read while it cannot be seen.
  */
-export function endInView(entry: Span, list: Span, nextTop: number | null = null): boolean {
+export function placement(entry: Span, list: Span, nextTop: number | null = null): Placement {
+  if (list.bottom - list.top <= END_SLACK_PX || entry.bottom <= entry.top) return NOWHERE;
   const inside = (y: number) => y >= list.top - END_SLACK_PX && y <= list.bottom + END_SLACK_PX;
-  if (entry.bottom > entry.top && inside(entry.bottom)) return true;
-  return nextTop !== null && nextTop >= entry.bottom - END_SLACK_PX && inside(nextTop);
+  const onScreen = entry.bottom > list.top && entry.top < list.bottom;
+  const endIn =
+    inside(entry.bottom) ||
+    (nextTop !== null && nextTop >= entry.bottom - END_SLACK_PX && inside(nextTop));
+  const passed = !endIn && entry.bottom < list.top;
+  return { onScreen, endIn, passed };
+}
+
+/** Read to the end: the entry's end is inside the visible list. */
+export function endInView(entry: Span, list: Span, nextTop: number | null = null): boolean {
+  return placement(entry, list, nextTop).endIn;
+}
+
+/**
+ * When the user has read an entry (the user, 2026-11-29), with the page visible
+ * and focused all the while:
+ *
+ * - at rest: its end (bottom edge, or the next entry's top) stayed in view
+ *   for `ms`. A short message shows its end at once, so the dwell alone
+ *   reads it; a tall one only once he reaches its end. If its end leaves
+ *   through the bottom (he scrolled back up) the clock restarts.
+ * - scrolling on: it stayed on screen for `ms` in one continuous stretch,
+ *   its end was seen during that stretch, and he scrolled on past it (its
+ *   end left through the top).
+ *
+ * Seeing only the top of a tall message never reads it; neither does a
+ * jump that carries its end past without it ever showing.
+ */
+export class ReadClock {
+  private readonly state = new Map<string, { on: number; end: number | null; endSeen: boolean }>();
+  private readonly passedRead = new Set<string>();
+  constructor(private readonly ms: number = READ_DWELL_MS) {}
+
+  observe(id: string, p: Placement, now: number): void {
+    const s = this.state.get(id);
+    if (p.endIn) {
+      if (!s) this.state.set(id, { on: now, end: now, endSeen: true });
+      else {
+        s.end ??= now;
+        s.endSeen = true;
+      }
+    } else if (p.onScreen) {
+      if (!s) this.state.set(id, { on: now, end: null, endSeen: false });
+      else s.end = null;
+    } else {
+      if (p.passed && s?.endSeen && now - s.on >= this.ms) this.passedRead.add(id);
+      this.state.delete(id);
+    }
+  }
+
+  /** Ids read by now; they stop being tracked. */
+  tick(now: number, active: boolean): string[] {
+    const done = new Set<string>();
+    if (!active) {
+      this.passedRead.clear();
+      for (const s of this.state.values()) {
+        s.on = now;
+        if (s.end !== null) s.end = now;
+        s.endSeen = s.end !== null;
+      }
+      return [];
+    }
+    for (const id of this.passedRead) done.add(id);
+    this.passedRead.clear();
+    for (const [id, s] of this.state) if (s.end !== null && now - s.end >= this.ms) done.add(id);
+    for (const id of done) this.state.delete(id);
+    return [...done];
+  }
+
+  /** Stops tracking everything but these ids (the ones still unread on the page). */
+  retain(ids: ReadonlySet<string>): void {
+    for (const id of [...this.state.keys()]) if (!ids.has(id)) this.state.delete(id);
+    for (const id of [...this.passedRead]) if (!ids.has(id)) this.passedRead.delete(id);
+  }
 }
