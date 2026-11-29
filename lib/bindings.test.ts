@@ -173,12 +173,14 @@ test("unbinding removes the agent's route to that thread", async () => {
 });
 
 test("96: activity marks and the accessible name", () => {
-  expect(activityMarks("Budget", { thinking: 1, working: 2, waiting: 1, needsYou: 0 }, 40)).toEqual({
-    ring: true,
-    dots: ["work", "work", "wait"],
-    plus: false,
-    label: "Budget: thinking, 2 working, 1 waiting",
-  });
+  expect(activityMarks("Budget", { thinking: 1, working: 2, waiting: 1, needsYou: 0 }, 40)).toEqual(
+    {
+      ring: true,
+      dots: ["work", "work", "wait"],
+      plus: false,
+      label: "Budget: thinking, 2 working, 1 waiting",
+    },
+  );
   expect(
     activityMarks("Budget", { thinking: 0, working: 4, waiting: 1, needsYou: 1 }, 40),
   ).toMatchObject({
