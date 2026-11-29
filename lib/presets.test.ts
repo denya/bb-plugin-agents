@@ -2,6 +2,9 @@
 // plugin expert, the plugin's own source folder.
 
 import { describe, expect, test } from "bun:test";
+import { mkdir, mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { rpcContract } from "../contract.ts";
 import { fakeRuntime } from "./fakes.ts";
 import { createAgent } from "./ops.ts";
@@ -34,8 +37,14 @@ describe("presets", () => {
     );
   });
 
-  test("a folder in BB's plugin cache is not the user's checkout", () => {
-    expect(isOwnCheckout("/x/.bb/plugins/cache/git/github.com/o/r")).toBe(false);
+  test("a folder in BB's plugin cache is not the user's checkout", async () => {
+    const home = await mkdtemp(join(tmpdir(), "agents-cache-"));
+    const cached = join(home, ".bb", "plugins", "cache", "git", "github.com", "o", "r");
+    const own = join(home, "code", "r");
+    await mkdir(join(cached, ".git"), { recursive: true });
+    await mkdir(join(own, ".git"), { recursive: true });
+    expect(isOwnCheckout(cached)).toBe(false);
+    expect(isOwnCheckout(own)).toBe(true);
     expect(isOwnCheckout("/nonexistent/checkout")).toBe(false);
     const source = pluginSourceDir();
     if (source) expect(isOwnCheckout(source)).toBe(true);

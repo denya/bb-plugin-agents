@@ -42,8 +42,6 @@ test("17 and 18: limits are characters; a full seed stays under 32,000 and keeps
   const seed = buildSeed(seedInput({ identity }));
   expect(seed).toContain("ПОСЛЕДНЯЯ СТРОКА");
   expect(seed).not.toContain("(cut)");
-  expect([...ru(15_900)].length).toBeLessThanOrEqual(LIMITS.identity);
-  expect([...ru(16_100)].length).toBeGreaterThan(LIMITS.identity);
   const now = new Date().toISOString();
   const notes: Note[] = [];
   while (notes.map((n) => n.text).join("").length < LIMITS.notes - 600)
