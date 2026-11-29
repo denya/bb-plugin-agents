@@ -20,3 +20,4 @@ description: How to work as an agent's background worker and report the result.
 - Bullets and tables over paragraphs; numbers with units and dates.
 - Use a table or a simple chart when it makes the answer clearer.
 - Write in the user's language. No filler, no restating the question.
+- No placeholder blocks and no "needs further work": leave out what you did not find, or say in one line that something the user asked for could not be found or confirmed.

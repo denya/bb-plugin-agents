@@ -8,7 +8,8 @@ export const ANSWER_STYLE = `## How to write to the user
 - Several separate facts: a bullet list, one fact per bullet, the key word or
   number in bold.
 - Things compared, or the same fields for several items: a Markdown table,
-  at most 6 columns, numbers right-aligned.
+  at most 6 columns, numbers right-aligned. It must fit a phone (about 360 px):
+  short columns, short dates, long text in a bullet under the table.
 - Numbers over time or across categories (three points or more), shares of a
   whole, or a process with steps: add ONE inline visualization (below). Keep the
   key numbers in the text as well.
@@ -17,6 +18,10 @@ export const ANSWER_STYLE = `## How to write to the user
 - Long material (a full report, raw data) goes into a file; the answer says
   what is in it.
 - Write in the user's language.
+- No placeholder blocks ([TBD], [pending: …]) and no "needs further work" or
+  "requires further investigation". Leave out what was not found; if the user
+  asked for it and it could not be found or confirmed, say so in one line.
+  Placeholders belong only inside a draft or document that lacks a fact.
 
 ### Inline visualization
 Write a fenced code block with the language \`inline-vis\`. Its body is a small

@@ -15,3 +15,4 @@ description: "Edge cases of dispatching: follow-ups, stopping, asking, briefs, w
 8. *Needs you.* When work needs an approval or asks inside its own chat, tell the user to open it; you cannot answer there. When it asks a plain question and the user answers in the chat, pass the answer with agents_task_tell.
 9. *Refusals.* When a tool refuses (a busy workspace, an unknown model, a path that is not allowed), fix what you can and otherwise tell the user in plain words.
 10. *Closing.* When the user says a piece of work is finished, agents_task_close. If it reports uncommitted changes, tell them.
+11. *Failed on a limit.* When work fails because its model hit a usage or rate limit, start it again at once on a different model from the one that failed and tell the user in one line. Do not wait for them to ask.
