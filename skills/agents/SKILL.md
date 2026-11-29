@@ -21,6 +21,9 @@ Agents are long-running topic assistants on the Agents page. `bb agents list` sh
 - `bb agents notes <slug> [add <text> | rm <number>]`, `bb agents files <slug> [--pinned]`, `bb agents starred <slug>` show what it remembers, its files and the starred messages.
 - `bb agents routes <slug> [rm <number>]` shows the threads of the user's it writes to.
 - `bb agents memory [--flush]` shows the shared-memory status.
+- `bb agents bind <slug> --thread <id>` and `bb agents unbind --thread <id>` set or remove a thread's agent; `bb agents threads <slug>` lists the threads bound to it.
+- `bb agents own <slug> --project <id> [--existing]` makes an agent the owner of a project (new threads there are bound to it; `--existing` also binds the current ones); `bb agents disown --project <id>` removes the owner.
+- `bb agents worker-model [set <provider> [model] [reasoning]]` shows or sets the default worker model.
 - `bb agents routine list <slug>` lists an agent's routines (title, schedule, state, next and last run).
 - `bb agents routine fire <slug> <title or id> [--key <k>] [--data <text>]` runs a routine now with the same checks as its clock: a paused routine, the floor (15 min; 60 min for fire-only and thread-failure routines), the daily budgets and the worker slots all refuse it with a clear error (`routine_paused`, `routine_too_soon`, `routine_budget`, `routine_busy`, `routine_blocked`, `routine_not_found`). The same `--key` runs once. `--data` reaches the run as data. Refused from the Agents plugin's own threads. Routines are created only in the agent's chat.
 

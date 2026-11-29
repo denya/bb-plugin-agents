@@ -757,7 +757,7 @@ function recordRun(file: { runs: RoutineRun[] }, run: RoutineRun): RoutineRun {
 export function blockedReason(rt: Runtime, slug: string, r: Routine): string | null {
   return (
     (scopeHashOf(r) !== r.scopeHash ? "its saved scope changed outside the chat" : null) ??
-    (r.authorised.length ? "it carries approvals, which v1 does not allow" : null) ??
+    (r.authorised.length ? "it carries approvals, and runs only read and draft" : null) ??
     (r.action.where.mode === "read" ? readPathAllowed(rt, slug, r.action.where.path) : null) ??
     (r.trigger.type === "thread" && boundAgent(rt, r.trigger.threadId) !== slug
       ? "its thread is no longer bound to this agent"

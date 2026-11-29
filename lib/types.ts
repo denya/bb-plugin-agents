@@ -627,7 +627,7 @@ export interface Routine {
   label: string;
   trigger: RoutineTrigger;
   action: RoutineAction;
-  /** Always empty in v1: runs read and draft only. */
+  /** Always empty: runs read and draft only. */
   authorised: string[];
   paused: RoutinePause | null;
   pausedNote: string | null;

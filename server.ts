@@ -1184,8 +1184,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
           },
         }),
         routes: cliCommand({
-          summary:
-            "Threads of the user's this agent writes to (v3 18.3); `rm <number>` forgets one",
+          summary: "Threads of the user's this agent writes to; `rm <number>` forgets one",
           positionals: [
             { name: "slug", description: "Agent slug", required: true },
             { name: "action", description: "rm", required: false },
