@@ -216,6 +216,8 @@ export function v3Commands(rt: Runtime, needAgent: (slug: string) => string) {
             : options.model
               ? { model: options.model, reasoning: options.reasoning ?? "medium" }
               : undefined;
+        if (options.reasoning && !options.model)
+          throw new PluginCliError("--reasoning goes with --model.", { code: "usage" });
         if (options.sync && options.sync !== "on" && options.sync !== "off")
           throw new PluginCliError("--sync takes on or off.", { code: "usage" });
         const a = await updateAgent(rt, {

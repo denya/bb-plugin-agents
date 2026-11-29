@@ -187,6 +187,24 @@ export async function updateAgent(rt: Runtime, input: AgentUpdate): Promise<Agen
   return rt.store.run(input.slug, async () => {
     const record = rt.store.require(input.slug);
     const a = record.agent;
+    // Every check comes before the first change, so a refused update changes nothing.
+    if (
+      input.sectionId !== undefined &&
+      input.sectionId !== null &&
+      !rt.store.sections.sections.some((x) => x.id === input.sectionId)
+    )
+      throw new Error("No such section.");
+    if (input.emoji && !isSingleEmoji(input.emoji)) throw new Error("Choose one emoji.");
+    const badTag = input.hindsightTags?.find((t) => !/^[a-z-]+:[a-z0-9-]+$/.test(t));
+    if (badTag) throw new Error(`Tag "${badTag}" must look like topic:name.`);
+    // PRINCIPLES 15: the agent's front-desk model is checked against BB's catalog.
+    const model = input.model
+      ? await rt.validatePick({
+          providerId: rt.settings.frontDeskProvider,
+          model: input.model.model,
+          reasoningLevel: input.model.reasoning,
+        })
+      : input.model;
     let seedChanged = false;
     if (input.name?.trim() && input.name.trim() !== a.name) {
       a.name = input.name.trim();
@@ -196,27 +214,18 @@ export async function updateAgent(rt: Runtime, input: AgentUpdate): Promise<Agen
       a.bindings = input.bindings;
       seedChanged = true;
     }
-    if (input.sectionId !== undefined) {
-      if (
-        input.sectionId !== null &&
-        !rt.store.sections.sections.some((x) => x.id === input.sectionId)
-      )
-        throw new Error("No such section.");
-      a.sectionId = input.sectionId;
-    }
+    if (input.sectionId !== undefined) a.sectionId = input.sectionId;
     if (input.emoji !== undefined) {
       if (input.emoji === null) {
         if (a.avatar?.kind === "emoji") a.avatar = null;
       } else {
-        if (!isSingleEmoji(input.emoji)) throw new Error("Choose one emoji.");
         if (a.avatar?.kind === "image") await clearAvatar(rt.store.dir(input.slug), a);
         a.avatar = { kind: "emoji", value: input.emoji };
       }
     }
-    if (input.model !== undefined) a.model = input.model;
+    if (model !== undefined)
+      a.model = model ? { model: model.model, reasoning: model.reasoning } : null;
     if (input.hindsightTags !== undefined) {
-      const bad = input.hindsightTags.find((t) => !/^[a-z-]+:[a-z0-9-]+$/.test(t));
-      if (bad) throw new Error(`Tag "${bad}" must look like topic:name.`);
       a.hindsightTags = input.hindsightTags.slice(0, 5);
     }
     if (input.mayAsk !== undefined) a.mayAsk = input.mayAsk;

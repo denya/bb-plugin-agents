@@ -2,6 +2,7 @@
 
 import { expect, test } from "bun:test";
 import { fakeRuntime } from "./fakes.ts";
+import { updateAgent } from "./ops.ts";
 import { startTask, tellTask } from "./tasks.ts";
 import type { ModelPick, Task } from "./types.ts";
 
@@ -115,4 +116,32 @@ test("49: a wake carries the task's pick into the dispatcher's turn", async () =
   }
   // Same provider as the dispatcher: the pick's model; another provider: the default.
   expect(sends.map((s) => s.model)).toEqual(["claude-fable-5-2", "m"]);
+});
+
+test("an agent's model is checked against the catalog; a refused update changes nothing", async () => {
+  const models = async () => ({
+    models: [
+      {
+        id: "claude-sonnet-5-5",
+        model: "claude-sonnet-5-5",
+        displayName: "Sonnet 5.5",
+        isDefault: true,
+        supportedReasoningEfforts: [{ reasoningEffort: "low" }, { reasoningEffort: "medium" }],
+      },
+    ],
+    modelLoadError: null,
+  });
+  const { rt } = await fakeRuntime({}, { providers: { models, list: async () => [] } });
+  await expect(
+    updateAgent(rt, { slug: "s", name: "Renamed", model: { model: "nope", reasoning: "low" } }),
+  ).rejects.toThrow(/Unknown model/);
+  await expect(
+    updateAgent(rt, { slug: "s", model: { model: "claude-sonnet-5-5", reasoning: "max" } }),
+  ).rejects.toThrow(/no reasoning level/);
+  expect(rt.store.require("s").agent).toMatchObject({ name: "S", model: null });
+  await updateAgent(rt, { slug: "s", model: { model: "claude-sonnet-5-5", reasoning: "low" } });
+  expect(rt.store.require("s").agent.model).toEqual({
+    model: "claude-sonnet-5-5",
+    reasoning: "low",
+  });
 });

@@ -1244,6 +1244,10 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
           run: async ({ positionals, options }, ctx) => {
             const slug = needAgent(positionals.slug);
             const text = positionals.text.join(" ").trim();
+            if ((options.provider || options.reasoning) && !options.model)
+              throw new PluginCliError("--provider and --reasoning go with --model.", {
+                code: "usage",
+              });
             // v3 6.3: a pick for this one message, checked against the catalog.
             const pick = options.model
               ? await rt.validatePick({
