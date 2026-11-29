@@ -433,7 +433,7 @@ export async function saveRoutine(
     next: nextText,
     ...(event
       ? {
-          note: `${triggerText(trigger)}; at most once every ${EVENT_GAP_MINUTES} minutes.`,
+          note: `${triggerText(trigger)}; at most once every ${EVENT_GAP_MINUTES} minutes.${trigger.type === "hook" ? ` Command: bb agents routine fire ${slug} "${r.title.replace(/["\\$`]/g, "")}"` : ""}`,
         }
       : {}),
   };

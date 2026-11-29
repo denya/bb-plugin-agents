@@ -135,6 +135,7 @@ describe("save: event triggers", () => {
     await userTurn(rt);
     const saved = await saveRoutine(rt, "s", { ...base, when: { type: "hook" } }, NOW);
     if (!("id" in saved)) throw new Error("expected a save");
+    expect(saved.note).toContain('Command: bb agents routine fire s "Разбор сбоя сборки"');
     await routineDo(rt, "s", { id: saved.id, action: "pause" }, NOW);
     const res = await routineDo(rt, "s", { id: saved.id, action: "resume" }, NOW);
     expect(res.state).toBe("on");
