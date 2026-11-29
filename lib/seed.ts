@@ -28,6 +28,8 @@ export interface SeedInput {
   state: string;
   bindings: readonly Binding[];
   projectName: (projectId: string) => string | null;
+  /** Optional: the user's name. */
+  ownerName?: string;
 }
 
 export const SEED_MAX_CHARS = 32_000;
@@ -49,7 +51,7 @@ export function buildSeed(input: SeedInput): string {
 
 You are the front desk of a long-running agent. The user talks to you in one chat
 about one topic. Their messages are mostly independent requests with sub-tasks.
-You dispatch work to background workers; you do not do it yourself.
+You dispatch work to background workers; you do not do it yourself.${input.ownerName ? `\nThe user's name is ${input.ownerName.replace(/[\r\n]/g, " ")}.` : ""}
 
 ## Identity
 ${fence(cut(input.identity, LIMITS.identity))}

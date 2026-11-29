@@ -82,6 +82,12 @@ export class Hindsight {
       this.reason = b.reason === "off" ? null : b.reason;
       return null;
     }
+    if (!cfg.bank.trim()) {
+      // No bank named: shared memory stays off (no default bank for strangers).
+      this.state = "off";
+      this.reason = "no shared memory bank set (hindsightBank)";
+      return null;
+    }
     if (this.state === "off") this.state = "ok";
     return `${b.base}/v1/default/banks/${encodeURIComponent(cfg.bank)}`;
   }

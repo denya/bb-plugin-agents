@@ -28,6 +28,8 @@ export const testSettings: Settings = {
   showDiagnostics: false,
   agentAsksPerHour: 6,
   agentAsksPerDay: 20,
+  ownerName: "",
+  workerMemoryHint: "",
 };
 
 export async function fakeRuntime(

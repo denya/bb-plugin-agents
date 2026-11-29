@@ -354,6 +354,10 @@ export interface Settings {
   /** v3 19.5 */
   agentAsksPerHour: number;
   agentAsksPerDay: number;
+  /** Optional: the user's name, given once in the front-desk seed. Empty: "the user". */
+  ownerName: string;
+  /** Optional extra line in every worker brief (for example a memory skill hint). */
+  workerMemoryHint: string;
 }
 
 /**

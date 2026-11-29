@@ -283,6 +283,7 @@ export class Runtime {
         state,
         bindings: record.agent.bindings,
         projectName: (id) => this.projectName(id),
+        ownerName: this.settings.ownerName,
       }),
     );
   }

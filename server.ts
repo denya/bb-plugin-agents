@@ -155,7 +155,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       description: "https on *.ts.net or 100.64.0.0/10. Empty keeps shared memory off.",
       default: "",
     },
-    hindsightBank: { type: "string", label: "Shared memory bank", default: "shared-bank" },
+    hindsightBank: { type: "string", label: "Shared memory bank", default: "" },
     hindsightHeaders: {
       type: "string",
       label: "Shared memory request headers (JSON)",
@@ -171,6 +171,19 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     },
     agentAsksPerHour: { type: "number", label: "Asks one agent may send per hour", default: 6 },
     agentAsksPerDay: { type: "number", label: "Asks one agent may send per day", default: 20 },
+    ownerName: {
+      type: "string",
+      label: "Your name (optional)",
+      description: 'Agents learn it once. Empty: they call you "the user".',
+      default: "",
+    },
+    workerMemoryHint: {
+      type: "string",
+      label: "Extra line in every worker brief (optional)",
+      description:
+        "For example: which memory skill workers may use to recall background. Empty adds nothing.",
+      default: "",
+    },
   });
 
   const toSettings = (v: Awaited<ReturnType<typeof settingsHandle.get>>): Settings => ({
@@ -191,6 +204,8 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     showDiagnostics: v.showDiagnostics,
     agentAsksPerHour: Number(v.agentAsksPerHour ?? 6),
     agentAsksPerDay: Number(v.agentAsksPerDay ?? 20),
+    ownerName: String(v.ownerName ?? "").trim(),
+    workerMemoryHint: String(v.workerMemoryHint ?? "").trim(),
   });
 
   const settings = toSettings(await settingsHandle.get());
@@ -201,7 +216,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
   let hsConfig = await settingsHandle.get();
   const hindsight = new Hindsight(() => ({
     url: String(hsConfig.hindsightUrl ?? ""),
-    bank: String(hsConfig.hindsightBank || "shared-bank"),
+    bank: String(hsConfig.hindsightBank ?? ""),
     headers: parseHeaders(
       typeof hsConfig.hindsightHeaders === "string" ? hsConfig.hindsightHeaders : undefined,
     ),
