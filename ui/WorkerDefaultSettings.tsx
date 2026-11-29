@@ -37,6 +37,11 @@ export function WorkerDefaultSettings() {
       <p className="text-sm text-muted-foreground">{q.error ? errorText(q.error) : "Loading…"}</p>
     );
   const unset = !d.provider && !d.model && !d.reasoning;
+  const alert =
+    error ??
+    (d.effective && d.effectiveError
+      ? `The saved model does not work now: ${d.effectiveError} Pick another one.`
+      : null);
   return (
     <div className="min-w-0 space-y-2">
       <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -77,9 +82,9 @@ export function WorkerDefaultSettings() {
           ? "Not chosen: BB uses the first available coding provider and its default model."
           : `Saved: ${d.summary}`}
       </p>
-      {error ? (
-        <p className="text-xs text-destructive-text" role="alert">
-          {error}
+      {alert ? (
+        <p className="break-words text-xs text-destructive-text" role="alert">
+          {alert}
         </p>
       ) : null}
     </div>
