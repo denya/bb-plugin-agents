@@ -62,7 +62,7 @@ export default definePluginApp((app) => {
   app.slots.settingsSection({
     id: "worker-model",
     title: "Default worker model",
-    description: "Provider, model and reasoning level for background work",
+    description: "Background work runs on it when a task names no model and no routing row fits.",
     component: WorkerDefaultSettings,
   });
 });

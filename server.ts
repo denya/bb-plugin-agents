@@ -728,24 +728,39 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     "workerDefault.get": async () => {
       await rt.ensureContext().catch(() => undefined);
       const d = workerDefaultOf(await settingsHandle.get());
-      const now = await resolveModel(
-        rt,
-        { kind: "text", where: { mode: "scratch" } },
-        { skipRouting: true },
-      ).catch(() => null);
+      const preview = (setting: { provider: string; model: string }) =>
+        resolveModel(
+          rt,
+          { kind: "text", where: { mode: "scratch" } },
+          { skipRouting: true, setting },
+        ).catch((err) => ({ error: errMessage(err) }));
+      const saved = await preview(d);
+      // A saved default that does not resolve still gets a working picker,
+      // seeded with what BB would pick, and the reason in words.
+      const now = "error" in saved ? await preview({ provider: "", model: "" }) : saved;
       return {
         ...d,
         effective:
-          now && !("error" in now)
-            ? { provider: now.provider, model: now.model, label: now.label, reasoning: d.reasoning }
-            : null,
+          "error" in now
+            ? null
+            : {
+                provider: now.provider,
+                model: now.model,
+                label: now.label,
+                reasoning: ("error" in saved ? "" : d.reasoning) || now.defaultReasoning || "",
+              },
+        effectiveError: "error" in saved ? saved.error : null,
         primaryHostId: rt.primaryHostId,
         shipped: SHIPPED_WORKER_DEFAULT,
         summary: describeWorkerDefault(d),
       };
     },
-    "workerDefault.set": async (input) =>
-      workerDefaultOf(await settingsHandle.experimental_set(toSettingFields(input))),
+    "workerDefault.set": async (input) => {
+      const fields = toSettingFields(input);
+      const next = await settingsHandle.experimental_set(fields);
+      rt.settings = { ...toSettings(next), agentsRoot: rt.settings.agentsRoot };
+      return workerDefaultOf(next);
+    },
     "agents.archive": ({ slug }) => archiveAgent(rt, requireSlug(slug)),
     "agents.unarchive": ({ slug }) => unarchiveAgent(rt, requireSlug(slug)),
     "chat.list": (input) => chatList(rt, { ...input, slug: requireSlug(input.slug) }),
@@ -938,6 +953,12 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
                   { code: "usage" },
                 );
               await rt.ensureContext();
+              const known = (await rt.sdk.providers.list()).map((p) => p.id);
+              if (!known.includes(provider))
+                throw new PluginCliError(
+                  `Unknown provider "${provider}". Providers: ${known.join(", ")}.`,
+                  { code: "invalid" },
+                );
               const check = await resolveModel(rt, {
                 kind: "text",
                 provider,

@@ -51,8 +51,15 @@ export function workerDefaultMigration(
 ): Partial<WorkerDefault> | null {
   if (opts.done || !opts.existingInstall) return null;
   const patch: Partial<WorkerDefault> = {};
-  for (const key of ["provider", "model", "reasoning"] as const)
+  // A provider of the user's own other than the old one: its model and level
+  // were never the old Opus defaults' to fill (they would not resolve there).
+  const ownProvider =
+    current.provider !== SHIPPED_WORKER_DEFAULT.provider &&
+    current.provider !== LEGACY_WORKER_DEFAULT.provider;
+  for (const key of ["provider", "model", "reasoning"] as const) {
+    if (key !== "provider" && ownProvider) continue;
     if (current[key] === SHIPPED_WORKER_DEFAULT[key]) patch[key] = LEGACY_WORKER_DEFAULT[key];
+  }
   return Object.keys(patch).length ? patch : null;
 }
 
@@ -80,10 +87,13 @@ export function workerDefaultOf(v: Record<SettingKey, string | undefined>): Work
   };
 }
 
-export function toSettingFields(d: Partial<WorkerDefault>): Partial<Record<SettingKey, string>> {
-  const out: Partial<Record<SettingKey, string>> = {};
+/** Setting fields for a write; an empty value unsets the field (null). */
+export function toSettingFields(
+  d: Partial<WorkerDefault>,
+): Partial<Record<SettingKey, string | null>> {
+  const out: Partial<Record<SettingKey, string | null>> = {};
   for (const [k, key] of Object.entries(KEYS) as [keyof WorkerDefault, SettingKey][])
-    if (d[k] !== undefined) out[key] = (d[k] as string).trim();
+    if (d[k] !== undefined) out[key] = (d[k] as string).trim() || null;
   return out;
 }
 
@@ -94,7 +104,7 @@ export function toSettingFields(d: Partial<WorkerDefault>): Partial<Record<Setti
  */
 export async function migrateWorkerDefault(deps: {
   get: () => Promise<Record<SettingKey, string | undefined>>;
-  set: (fields: Partial<Record<SettingKey, string>>) => Promise<unknown>;
+  set: (fields: Partial<Record<SettingKey, string | null>>) => Promise<unknown>;
   kv: { get<T>(key: string): Promise<T | undefined>; set(key: string, v: unknown): Promise<void> };
   existingInstall: boolean;
 }): Promise<string | null> {

@@ -39,9 +39,6 @@ export function WorkerDefaultSettings() {
   const unset = !d.provider && !d.model && !d.reasoning;
   return (
     <div className="min-w-0 space-y-2">
-      <p className="text-sm text-muted-foreground">
-        Background work runs on this model when the task names none and no routing row fits.
-      </p>
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         {d.effective ? (
           <ProviderModelPicker
@@ -60,7 +57,9 @@ export function WorkerDefaultSettings() {
             align="start"
           />
         ) : (
-          <span className="text-sm text-muted-foreground">No provider is available right now.</span>
+          <span className="text-sm text-muted-foreground">
+            {d.effectiveError ?? "No provider is available right now."}
+          </span>
         )}
         {unset ? null : (
           <button

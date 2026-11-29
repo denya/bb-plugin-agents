@@ -45,13 +45,24 @@ export function detectLanguage(text: string): string {
 }
 
 type ModelChoice =
-  | { provider: string; model: string; label: string; source: ModelSource }
+  | {
+      provider: string;
+      model: string;
+      label: string;
+      source: ModelSource;
+      /** The catalog's default level for the model, when it lists one. */
+      defaultReasoning?: string;
+    }
   | { error: string };
 
 export async function resolveModel(
   rt: Runtime,
   args: Pick<StartArgs, "kind" | "provider" | "model" | "where">,
-  opts: { skipRouting?: boolean } = {},
+  opts: {
+    skipRouting?: boolean;
+    /** Resolve this default instead of rt.settings' (settings page preview). */
+    setting?: { provider: string; model: string };
+  } = {},
 ): Promise<ModelChoice> {
   let provider = args.provider?.trim() || undefined;
   let model = args.model?.trim() || undefined;
@@ -59,21 +70,27 @@ export async function resolveModel(
   if (!provider && !model) {
     const routing = opts.skipRouting ? null : await rt.store.readRoutingDefaults();
     const row = routing?.[args.kind];
-    if (row?.provider || row?.model) {
+    const rowProvider = row?.provider?.trim() || undefined;
+    const rowModel = row?.model?.trim() || undefined;
+    const setting = opts.setting ?? {
+      provider: rt.settings.defaultWorkerProvider,
+      model: rt.settings.defaultWorkerModel,
+    };
+    if (rowProvider || rowModel) {
       source = "routing";
-      provider = row.provider?.trim() || rt.settings.defaultWorkerProvider.trim() || undefined;
-      model = row.model?.trim() || undefined;
-      // A model-only row names its own model: search the catalogs for it.
-      if (!row.provider && model) provider = undefined;
+      // A model-only row names its own model: the catalogs are searched for it.
+      provider = rowProvider;
+      model = rowModel;
     } else {
       source = "default";
-      provider = rt.settings.defaultWorkerProvider.trim() || undefined;
-      model = rt.settings.defaultWorkerModel.trim() || undefined;
+      provider = setting.provider.trim() || undefined;
+      model = setting.model.trim() || undefined;
     }
   }
   const hostId = rt.primaryHostId as string;
   if (!provider) {
     const coding = args.kind === "code" || args.where.mode === "edit";
+    let listed = false;
     try {
       const providers = (await rt.sdk.providers.list()).filter((p) => p.available);
       if (model) {
@@ -88,12 +105,19 @@ export async function resolveModel(
         }
       }
       const ids = providers.map((p) => p.id);
+      listed = true;
       provider ??= preferredProvider(
         coding ? ids.filter((id) => CODE_PROVIDERS.includes(id)) : ids,
       );
     } catch {
-      // fall through to the first coding provider
+      // the provider list failed: try Claude Code below
     }
+    if (!provider && listed)
+      return {
+        error: coding
+          ? `No coding provider (${CODE_PROVIDERS.join(" or ")}) is available.`
+          : "No provider is available.",
+      };
     provider ??= "claude-code";
   }
   const providerId = provider as string;
@@ -134,6 +158,7 @@ export async function resolveModel(
     model: chosen.model,
     label: chosen.displayName || chosen.model,
     source,
+    ...(chosen.defaultReasoningEffort ? { defaultReasoning: chosen.defaultReasoningEffort } : {}),
   };
 }
 

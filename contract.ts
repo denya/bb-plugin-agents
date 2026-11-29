@@ -416,6 +416,8 @@ export const rpcContract = defineRpcContract({
           reasoning: z.string(),
         })
         .nullable(),
+      /** Why the saved default does not resolve now; the picker then shows BB's pick. */
+      effectiveError: z.string().nullable(),
     }),
     tags: () => ["workerDefault"],
   },

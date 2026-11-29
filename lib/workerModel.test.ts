@@ -142,6 +142,47 @@ describe("worker model precedence: explicit > routing > default setting", () => 
     });
   });
 
+  test("whitespace-only routing fields do not count as a row", async () => {
+    const r = rt({ settings: opus, routing: { text: { provider: " ", model: " " } } });
+    expect(await resolveModel(r, { kind: "text", where: scratch })).toMatchObject({
+      provider: "claude-code",
+      model: "claude-opus-5-5",
+      source: "default",
+    });
+    const m = rt({ settings: opus, routing: { text: { provider: " ", model: "gpt-x" } } });
+    expect(await resolveModel(m, { kind: "text", where: scratch })).toMatchObject({
+      provider: "codex",
+      source: "routing",
+    });
+  });
+
+  test("no available provider: a clear error, not a guess", async () => {
+    const r = rt({
+      settings: { defaultWorkerProvider: "", defaultWorkerModel: "" },
+      available: [],
+    });
+    expect(await resolveModel(r, { kind: "text", where: scratch })).toEqual({
+      error: "No provider is available.",
+    });
+    const code = rt({
+      settings: { defaultWorkerProvider: "", defaultWorkerModel: "" },
+      available: ["acp-antigravity"],
+    });
+    expect(await resolveModel(code, { kind: "code", where: scratch })).toMatchObject({
+      error: expect.stringContaining("No coding provider"),
+    });
+  });
+
+  test("setting override resolves a given default (settings page preview)", async () => {
+    const r = rt({ settings: opus });
+    const c = await resolveModel(
+      r,
+      { kind: "text", where: scratch },
+      { skipRouting: true, setting: { provider: "codex", model: "" } },
+    );
+    expect(c).toMatchObject({ provider: "codex", model: "gpt-x", source: "default" });
+  });
+
   test("the default reasoning applies only to the default source", () => {
     expect(defaultReasoning("default", { reasoning: "medium" })).toBe("medium");
     expect(defaultReasoning("default", { reasoning: " " })).toBeNull();
@@ -192,6 +233,21 @@ describe("worker default migration", () => {
     ).toEqual({ provider: "claude-code", reasoning: "medium" });
   });
 
+  test("a provider of the user's own keeps its own model and level (no Opus on Codex)", () => {
+    expect(
+      workerDefaultMigration(
+        { provider: "codex", model: "", reasoning: "" },
+        { done: false, existingInstall: true },
+      ),
+    ).toBeNull();
+    expect(
+      workerDefaultMigration(
+        { provider: "claude-code", model: "", reasoning: "" },
+        { done: false, existingInstall: true },
+      ),
+    ).toEqual({ model: "claude-opus-5-5", reasoning: "medium" });
+  });
+
   function deps(stored: Record<string, string>, existingInstall: boolean) {
     const kv = new Map<string, unknown>();
     const values = {
@@ -207,9 +263,9 @@ describe("worker default migration", () => {
       writes,
       d: {
         get: async () => ({ ...values }),
-        set: async (f: Record<string, string>) => {
+        set: async (f: Record<string, string | null>) => {
           writes.push(f);
-          Object.assign(values, f);
+          for (const [k, v] of Object.entries(f)) Object.assign(values, { [k]: v ?? "" });
         },
         kv: {
           get: async <T>(k: string) => kv.get(k) as T | undefined,
