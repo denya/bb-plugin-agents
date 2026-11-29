@@ -104,6 +104,7 @@ before its next message.
 | `notifyResults` / `notifyNeedsYou` | `true` / `true` |
 | `showDiagnostics` | `false` |
 | `showAgentInThread` | `true` |
+| `showAgentInSidebar` | `false` — one emoji on the thread row, name on hover; bb puts it on a second row line |
 | `agentAsksPerHour` / `agentAsksPerDay` | `6` / `20` |
 | `routineTimezone` | empty: the computer's zone |
 | `routinesPerAgent` | `12` |

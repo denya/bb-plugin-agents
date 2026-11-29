@@ -17,6 +17,9 @@
   work that reads and drafts only.
 - Default worker model is a setting with the host's model list.
 - The plugin SDK is a runtime dependency, so a Git install builds.
+- Thread list: the agent mark is off by default (`showAgentInSidebar`); when
+  on it is one emoji with the name on hover. bb draws plugin row marks on a
+  second line, so rows with an agent grow taller.
 - README, `PLUGIN_OVERVIEW.md`, `docs/PRINCIPLES.md`, MIT license.
 
 ## 0.1.0 — private

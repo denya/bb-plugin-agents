@@ -4,6 +4,7 @@
 
 import {
   experimental_DetailRow as DetailRow,
+  type ExperimentalThreadRowMetadataRegistration,
   type ExperimentalThreadHeaderRowProps as HeaderRowProps,
   type PluginThreadActionRegistration,
   useBbNavigate,
@@ -15,6 +16,7 @@ import { useState } from "react";
 import { Icon } from "@/components/ui/icon";
 import { rpcContract } from "../contract.ts";
 import type { AgentSummary } from "../lib/ops.ts";
+import { rowMark } from "../lib/rowMark.ts";
 import { Avatar, initials } from "./Avatar.tsx";
 import { Menu, type MenuItem } from "./Menu.tsx";
 import { PANEL_ID, useAgents } from "./shared.ts";
@@ -162,24 +164,36 @@ export function ThreadAgentInfoRow({ threadId }: { threadId: string }) {
 }
 
 // ----- sidebar row mark -------------------------------------------------------------
+// bb puts row marks on a second line under the title, so the mark is opt-in
+// (showAgentInSidebar) and, when on, one glyph with the name in the tooltip.
 
-export const threadAgentRowMark = {
+type RowMarkData = { enabled: boolean; rows: ReturnType<typeof useThreadRows> };
+
+export const threadAgentRowMark: ExperimentalThreadRowMetadataRegistration<RowMarkData> = {
   id: "agent",
   order: 50,
-  useData({ threads }: { threads: ReadonlyArray<{ id: string }> }) {
-    return useThreadRows(threads.map((t) => t.id));
+  useData({ threads }) {
+    const settings = useSettings();
+    const enabled = settings.values?.showAgentInSidebar === true;
+    const q = useRpcKeyedQuery({
+      contract: rpcContract,
+      method: "bindings.forThreads",
+      keys: enabled ? threads.map((t) => t.id) : [],
+      enabled: enabled && threads.length > 0,
+    });
+    return { enabled, rows: q.data ?? {} };
   },
-  component({ thread, data }: { thread: { id: string }; data: ReturnType<typeof useThreadRows> }) {
-    const agent = data?.[thread.id]?.agent;
-    if (!agent) return null;
-    const short =
-      [...agent.name].length > 12 ? `${[...agent.name].slice(0, 11).join("")}…` : agent.name;
+  component({ thread, data }) {
+    const mark = rowMark(data.rows[thread.id]?.agent, data.enabled, initials);
+    if (!mark) return null;
     return (
-      <span className="inline-flex items-center gap-1" title={`Agent: ${agent.name}`}>
-        <span className="flex size-3.5 items-center justify-center rounded-full bg-secondary text-[8px] font-semibold leading-none">
-          {agent.emoji ?? initials(agent.name)}
-        </span>
-        <span>{short}</span>
+      <span
+        role="img"
+        aria-label={mark.label}
+        title={mark.label}
+        className="flex size-4 shrink-0 items-center justify-center rounded-full bg-secondary text-[9px] font-semibold leading-none"
+      >
+        {mark.glyph}
       </span>
     );
   },

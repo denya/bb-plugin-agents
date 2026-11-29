@@ -202,6 +202,13 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       label: "Show a thread's agent under its header",
       default: true,
     },
+    showAgentInSidebar: {
+      type: "boolean",
+      label: "Mark a thread's agent in the thread list",
+      description:
+        "One emoji on the row, the name on hover. bb draws plugin marks on a second line under the title (Organize → Rows → Metadata), so rows with an agent grow taller.",
+      default: false,
+    },
     agentAsksPerHour: { type: "number", label: "Asks one agent may send per hour", default: 6 },
     agentAsksPerDay: { type: "number", label: "Asks one agent may send per day", default: 20 },
     ownerName: {
