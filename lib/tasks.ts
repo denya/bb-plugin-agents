@@ -3,7 +3,7 @@
 import { z } from "zod";
 import { markMissing } from "./artifacts.ts";
 import { computerBriefLines, ensurePlace, type PlaceForTask, whyNoComputer } from "./computer.ts";
-import { EXCHANGE_BRIEF_LINE, exchangeOfTurn } from "./exchange.ts";
+import { EXCHANGE_BRIEF_LINE, exchangeOfTurn, turnEntry } from "./exchange.ts";
 import { sourceLines } from "./find.ts";
 import { newTaskRef, sha256 } from "./ids.ts";
 import { addNote, notesUsed, removeNote, replaceNote } from "./notes.ts";
@@ -11,15 +11,7 @@ import { isRoutedOpen, takeBack } from "./route.ts";
 import { errMessage, httpStatus, isLive, type Runtime } from "./runtime.ts";
 import { scrub } from "./scrub.ts";
 import { taskTable } from "./stateblock.ts";
-import {
-  charCount,
-  LIMITS,
-  type NoteKind,
-  type Task,
-  type TaskKind,
-  type UserEntry,
-  type Where,
-} from "./types.ts";
+import { charCount, LIMITS, type NoteKind, type Task, type TaskKind, type Where } from "./types.ts";
 import { defaultReasoning, type ModelSource, preferredProvider } from "./workerModel.ts";
 
 const CODE_PROVIDERS = ["codex", "claude-code"];
@@ -211,33 +203,21 @@ async function briefFooter(
   return lines.join("\n");
 }
 
-/** agents_task_start. Inside the agent queue. */
-/**
- * The message that started the front desk's current turn: with the outbox
- * (one turn per message) it is the latest user message that went out.
- */
-export function currentTrigger(rt: Runtime, slug: string): UserEntry | null {
-  const users = rt.store
-    .view(slug)
-    .filter((e): e is UserEntry => e.kind === "user" && e.held !== true && e.delivery !== "failed");
-  return users[users.length - 1] ?? null;
-}
-
-/** Spec 7.11 / test 39: only the user can authorise outside actions. */
+/** Only the user can authorise outside actions: the running turn must be their own message. */
 export function assertMayAuthorise(
   rt: Runtime,
   slug: string,
   authorised: readonly string[] | undefined,
 ): void {
   if (!authorised?.length) return;
-  const trigger = currentTrigger(rt, slug);
-  if (trigger?.sender.kind === "agent-thread") {
+  if (turnEntry(rt, slug)?.sender.kind !== "user") {
     throw new Error(
-      "Refused: this turn comes from another agent thread, not the user, so it cannot authorise outside actions. Start the work without `authorised`, or ask the user.",
+      "Refused: this turn is not the user's own message (a wake, another agent or another thread), so it cannot authorise outside actions. Start the work without `authorised`, or ask the user.",
     );
   }
 }
 
+/** agents_task_start. Inside the agent queue. */
 export async function startTask(
   rt: Runtime,
   slug: string,

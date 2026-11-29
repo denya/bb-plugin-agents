@@ -1,0 +1,64 @@
+// PRINCIPLES 7: only the user's own message authorises outside actions; a wake never does.
+import { expect, test } from "bun:test";
+import { fakeRuntime } from "./fakes.ts";
+import { assertMayAuthorise } from "./tasks.ts";
+
+async function withUserMessage() {
+  const { rt, store } = await fakeRuntime({});
+  const entry = await store.append("s", {
+    kind: "user",
+    text: "send the email to Ann",
+    clientKey: "ck_aaaaaaaaaaaaaaaa",
+    sender: { kind: "user" },
+    replyTo: null,
+    attachments: [],
+    delivery: "sent",
+    queuedMessageId: null,
+    messageSequence: 1,
+    intentSeq: null,
+    stateRange: null,
+    historyFor: null,
+    tasksHash: null,
+  });
+  if (!entry) throw new Error("append failed");
+  return { rt, store, entryId: entry.id };
+}
+
+const authorised = ["send the email to Ann"];
+
+test("the user's own turn may authorise outside actions", async () => {
+  const { rt, store, entryId } = await withUserMessage();
+  store.require("s").agent.frontDesk.turnEntryId = entryId;
+  expect(() => assertMayAuthorise(rt, "s", authorised)).not.toThrow();
+});
+
+test("a wake turn cannot authorise, even right after a user message", async () => {
+  const { rt, store } = await withUserMessage();
+  store.require("s").agent.frontDesk.turnEntryId = "wake:t_aaaaaa:1";
+  expect(() => assertMayAuthorise(rt, "s", authorised)).toThrow(/cannot authorise/);
+});
+
+test("with no running turn nothing is authorised", async () => {
+  const { rt, store } = await withUserMessage();
+  store.require("s").agent.frontDesk.turnEntryId = null;
+  expect(() => assertMayAuthorise(rt, "s", authorised)).toThrow(/cannot authorise/);
+});
+
+test("a message BB refused leaves no running turn behind", async () => {
+  const { rt, store } = await fakeRuntime({
+    get: async () => ({ id: "thr_fd", status: "idle", queuedMessageCount: 0 }),
+    send: async () => {
+      throw Object.assign(new Error("bad request"), { status: 400 });
+    },
+  });
+  await rt.chatSend("s", {
+    clientKey: "ck_0000000000000001",
+    text: "send the email to Ann",
+    attachments: [],
+    replyTo: null,
+    sender: { kind: "user" },
+  });
+  await store.run("s", async () => undefined);
+  expect(store.require("s").agent.frontDesk.turnEntryId).toBeNull();
+  expect(() => assertMayAuthorise(rt, "s", authorised)).toThrow(/cannot authorise/);
+});

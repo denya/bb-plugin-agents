@@ -747,6 +747,8 @@ export class Runtime {
         delivery: definite ? "failed" : "uncertain",
         held: false,
       });
+      // A refused send started no turn: drop its entry and pick.
+      if (definite) await this.endTurn(slug);
     }
     this.signal(slug, "delivery");
   }
@@ -1025,6 +1027,7 @@ export class Runtime {
       const status = httpStatus(err);
       wd.delivery = status !== null && status >= 400 && status < 500 ? "failed" : "uncertain";
       this.bb.log.warn(`wake failed: ${errMessage(err)}`);
+      if (wd.delivery === "failed") await this.endTurn(slug);
     }
     await this.store.saveTasks(slug);
   }
