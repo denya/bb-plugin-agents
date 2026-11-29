@@ -1,5 +1,7 @@
 // Shared data shapes for the plain-file store (spec section 4).
 
+import type { RoutineTrigger } from "./routine-time.ts";
+
 export type Role = "front-desk" | "worker";
 
 export interface Binding {
@@ -51,6 +53,8 @@ export interface AgentJson {
   bindings: Binding[];
   stateCursor: string | null;
   readCursor: string | null;
+  /** Read entries after readCursor (see lib/unread.ts). */
+  readAhead?: string[];
   // schema 2 (spec v3 3.2)
   sectionId: string | null;
   order: number;
@@ -194,6 +198,8 @@ export interface Task {
   route?: RouteInfo;
   /** v3 19.5: started in an exchange turn; its wake carries the lineage on. */
   exchange?: ExchangeRef;
+  /** A run of a routine (automations design §5): quiet cards, its own wake line. */
+  routine?: TaskRoutine;
   brief: string;
   lastInstruction: string | null;
   revision: number;
@@ -358,6 +364,11 @@ export interface Settings {
   ownerName: string;
   /** Optional extra line in every worker brief (for example a memory skill hint). */
   workerMemoryHint: string;
+  /** Routines (automations design §3): "" means the server's zone. */
+  routineTimezone: string;
+  routinesPerAgent: number;
+  routineRunsPerAgentDay: number;
+  routineRunsPerDay: number;
 }
 
 /**
@@ -520,4 +531,95 @@ export interface ExchangesJson {
   items: ExchangeItem[];
   /** Receiver side: returns not yet delivered; replayed at reconcile. */
   outbox?: PendingReturn[];
+}
+
+// ----- routines (automations design §3) --------------------------------------
+
+export type { RoutineTrigger };
+
+export interface TaskRoutine {
+  id: string;
+  run: string;
+  rev: number;
+  title: string;
+  report: "always" | "when-something";
+  /** The run found nothing (`STATUS: nothing`): no card, no wake, thread archived. */
+  quiet?: boolean;
+}
+
+export interface RoutineAction {
+  kind: "work";
+  brief: string;
+  taskKind: TaskKind;
+  where: { mode: "scratch" } | { mode: "read"; path: string };
+  provider?: string;
+  model?: string;
+  reasoning?: string;
+  report: "always" | "when-something";
+  wake: boolean;
+}
+
+export type RoutinePause = "user" | "failures" | "expired" | "blocked";
+
+export interface Routine {
+  id: string;
+  title: string;
+  /** The schedule in the user's words, as the agent echoed it. */
+  label: string;
+  trigger: RoutineTrigger;
+  action: RoutineAction;
+  /** Always empty in v1: runs read and draft only. */
+  authorised: string[];
+  paused: RoutinePause | null;
+  pausedNote: string | null;
+  rev: number;
+  /** Hash of trigger, action and authorised; a mismatch at fire blocks the routine. */
+  scopeHash: string;
+  nextRunAt: string | null;
+  lastStartAt: string | null;
+  failures: number;
+  createdAt: string;
+  updatedAt: string;
+  createdEntryId: string | null;
+}
+
+export type RoutineRunStatus =
+  | "reserved"
+  | "running"
+  | "reported"
+  | "quiet"
+  | "failed"
+  | "skipped"
+  | "missed";
+
+export interface RoutineRun {
+  id: string;
+  routine: string;
+  rev: number;
+  /**
+   * One run per slot: `${id}:${rev}:${scheduledFor}`, `${id}:manual:${firedAt}`,
+   * `${id}:cli:${key|firedAt}`, `${id}:panel:${firedAt}` or `${id}:thread:${threadId}:${failedAt}`.
+   */
+  slot: string;
+  /**
+   * cli: `bb agents routine fire`; thread: a bound thread failed (design §6);
+   * panel: "Run now" on the agent's Routines screen (the CLI's checks).
+   */
+  cause: "schedule" | "catch-up" | "manual" | "cli" | "thread" | "panel";
+  scheduledFor: string | null;
+  firedAt: string;
+  task: string | null;
+  status: RoutineRunStatus;
+  note: string | null;
+}
+
+export interface RoutinesJson {
+  schema: 1;
+  routines: Routine[];
+  /** Newest last; finished runs beyond 100 are dropped, open ones never. */
+  runs: RoutineRun[];
+  /** Rolling 24 h budget, one per started run. */
+  charges: Array<{ at: string; routine: string }>;
+  /** When the last "budget reached" line was posted (one per window). */
+  quotaNoticeAt?: string | null;
 }

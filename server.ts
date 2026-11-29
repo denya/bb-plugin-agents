@@ -58,6 +58,16 @@ import {
 import { DEFAULT_PRESET, PRESETS } from "./lib/presets.ts";
 import { Roles } from "./lib/roles.ts";
 import { forgetRoute, parseThreadSource, takeBack, threadSend } from "./lib/route.ts";
+import {
+  listRoutines,
+  onThreadFailed,
+  routineDo,
+  routineRefusal,
+  saveRoutine,
+  settleRun,
+  sweepRoutines,
+} from "./lib/routines.ts";
+import { panelRoutineDo, routinesView } from "./lib/routines-view.ts";
 import { errMessage, Runtime } from "./lib/runtime.ts";
 import { STAR_IMAGE_TYPES, setStar, starImagePath } from "./lib/stars.ts";
 import { Store } from "./lib/store.ts";
@@ -67,6 +77,7 @@ import {
   readTask,
   remember,
   rememberArgs,
+  resolveModel,
   retryTask,
   startTask,
   stopTask,
@@ -85,6 +96,13 @@ import {
   wrapperCsp,
   wrapperDocument,
 } from "./lib/vis.ts";
+import {
+  describeWorkerDefault,
+  migrateWorkerDefault,
+  SHIPPED_WORKER_DEFAULT,
+  toSettingFields,
+  workerDefaultOf,
+} from "./lib/workerModel.ts";
 
 export { rpcContract };
 
@@ -102,20 +120,26 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       options: ["auto", "accept-edits"],
       default: "accept-edits",
     },
+    // The default worker model (lib/workerModel.ts). Empty: BB picks. The
+    // Agents settings section edits these three with the host's model list.
     defaultWorkerProvider: {
       type: "string",
-      label: "Worker provider when no routing row fits",
-      default: "claude-code",
+      label: "Default worker provider",
+      description:
+        "Used when a task names no model and no routing row fits. Empty: the first available coding provider.",
+      default: SHIPPED_WORKER_DEFAULT.provider,
     },
     defaultWorkerModel: {
       type: "string",
-      label: "Worker model when no routing row fits",
-      default: "claude-opus-5-5",
+      label: "Default worker model",
+      description: "A model id the provider lists. Empty: the provider's default model.",
+      default: SHIPPED_WORKER_DEFAULT.model,
     },
     defaultWorkerReasoning: {
       type: "string",
-      label: "Reasoning level for the default worker model",
-      default: "medium",
+      label: "Default worker reasoning level",
+      description: "A level the model lists, such as medium. Empty: the model's default.",
+      default: SHIPPED_WORKER_DEFAULT.reasoning,
     },
     workerPermissionMode: {
       type: "select",
@@ -148,7 +172,16 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       label: "Show diagnostics (raw front-desk thread)",
       default: false,
     },
-    // v3 8.2: shared memory. Empty address = off. Tailnet addresses only.
+    // v3 8.2: shared memory is optional and off by default. It runs only with
+    // this switch on and a tailnet address; without it no tool, prompt line
+    // or request mentions Hindsight.
+    hindsightEnabled: {
+      type: "boolean",
+      label: "Use shared memory (Hindsight)",
+      description:
+        "Off by default. Needs a Hindsight server on your tailnet and its address below.",
+      default: false,
+    },
     hindsightUrl: {
       type: "string",
       label: "Shared memory (Hindsight) address",
@@ -184,6 +217,31 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         "For example: which memory skill workers may use to recall background. Empty adds nothing.",
       default: "",
     },
+    // Routines (automations design §3, §8).
+    routineTimezone: {
+      type: "string",
+      label: "Time zone of routines",
+      description: "An IANA zone such as Europe/Madrid. Empty: the computer's zone.",
+      default: "",
+    },
+    routinesPerAgent: {
+      type: "number",
+      label: "Routines per agent",
+      default: 12,
+      experimental_schema: z.number().int().min(1).max(50),
+    },
+    routineRunsPerAgentDay: {
+      type: "number",
+      label: "Routine runs per agent in 24 hours",
+      default: 30,
+      experimental_schema: z.number().int().min(1).max(200),
+    },
+    routineRunsPerDay: {
+      type: "number",
+      label: "Routine runs of all agents in 24 hours",
+      default: 60,
+      experimental_schema: z.number().int().min(1).max(500),
+    },
   });
 
   const toSettings = (v: Awaited<ReturnType<typeof settingsHandle.get>>): Settings => ({
@@ -206,11 +264,33 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     agentAsksPerDay: Number(v.agentAsksPerDay ?? 20),
     ownerName: String(v.ownerName ?? "").trim(),
     workerMemoryHint: String(v.workerMemoryHint ?? "").trim(),
+    routineTimezone: String(v.routineTimezone ?? ""),
+    routinesPerAgent: Number(v.routinesPerAgent ?? 12),
+    routineRunsPerAgentDay: Number(v.routineRunsPerAgentDay ?? 30),
+    routineRunsPerDay: Number(v.routineRunsPerDay ?? 60),
   });
 
   const settings = toSettings(await settingsHandle.get());
   const store = new Store(settings.agentsRoot);
   await store.loadAll();
+  // Upgrade: an install with agents keeps the worker model it ran on before
+  // the shipped default became "BB picks" (lib/workerModel.ts).
+  try {
+    const note = await migrateWorkerDefault({
+      get: () => settingsHandle.get(),
+      set: (fields) => settingsHandle.experimental_set(fields),
+      kv: bb.storage.kv,
+      existingInstall: store.slugs().length > 0,
+    });
+    if (note) {
+      bb.log.info(`migration: ${note}`);
+      Object.assign(settings, toSettings(await settingsHandle.get()), {
+        agentsRoot: settings.agentsRoot,
+      });
+    }
+  } catch (err) {
+    bb.log.warn(`migration: default worker model: ${errMessage(err)}`);
+  }
   // v3 3.7: schema 2, idempotent; IDENTITY.md and MEMORY.md are only read.
   // v3 8.2: the client reads the settings at each call, so a change applies at once.
   let hsConfig = await settingsHandle.get();
@@ -221,6 +301,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       typeof hsConfig.hindsightHeaders === "string" ? hsConfig.hindsightHeaders : undefined,
     ),
     writer: String(hsConfig.hindsightWriter || "bb-agents"),
+    enabled: hsConfig.hindsightEnabled === true,
   }));
   const migrated = await migrateAll(store, { hindsightConfigured: hindsight.configured() });
   if (migrated.length) bb.log.info(`migration: ${migrated.join("; ")}`);
@@ -232,6 +313,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       .map((r) => ({ agent: r.agent, tasks: r.tasks.tasks })),
   );
   const rt = new Runtime(bb, store, roles, settings);
+  rt.onRoutineSettled = (slug, task) => settleRun(rt, slug, task);
   rt.memory = new MemorySync(rt, hindsight, () => String(hsConfig.hindsightWriter || "bb-agents"));
   for (const slug of store.slugs()) await rt.rebuildSeed(slug);
   // First install: one friendly agent to talk to, created once. The marker keeps
@@ -257,7 +339,22 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     .catch(() => undefined);
 
   settingsHandle.onChange((next) => {
+    const memoryWasOn = hindsight.configured();
     hsConfig = next;
+    // The front-desk prompt and tool list name agents_recall only while shared
+    // memory is on: a live session is rebuilt before its next message (7.6).
+    if (hindsight.configured() !== memoryWasOn)
+      for (const slug of store.slugs())
+        void store
+          .run(slug, async () => {
+            const a = store.require(slug).agent;
+            if (a.frontDesk.threadId !== null && !a.seedDirty) {
+              a.seedDirty = true;
+              await store.saveAgent(slug);
+            }
+            await rt.rebuildSeed(slug);
+          })
+          .catch((err) => bb.log.warn(`seed: ${errMessage(err)}`));
     void rt.memory
       ?.align()
       .then(() => hindsight.health())
@@ -326,7 +423,9 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
             return fail(new Error("No request from the user is being handled."));
           // v3 19.5: in a turn that answers another agent the plugin refuses what needs the user.
           if (spec.mutates) {
-            const refusal = exchangeRefusal(rt, slug, spec.name, args as Record<string, unknown>);
+            const refusal =
+              exchangeRefusal(rt, slug, spec.name, args as Record<string, unknown>) ??
+              routineRefusal(rt, slug, spec.name, args as Record<string, unknown>);
             if (refusal) return fail(new Error(refusal));
           }
           const out = spec.outsideQueue
@@ -521,6 +620,111 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     },
   });
 
+  // ----- routines (automations design §4) -----------------------------------
+  const when = z.discriminatedUnion("type", [
+    z.object({
+      type: z.literal("cron"),
+      cron: z
+        .string()
+        .min(9)
+        .max(120)
+        .describe('Five fields, e.g. "0 9 * * 0" for Sundays at 9:00'),
+      timezone: z.string().max(64).optional().describe("IANA zone; leave out for the user's zone"),
+    }),
+    z.object({
+      type: z.literal("once"),
+      at: z
+        .string()
+        .max(40)
+        .optional()
+        .describe('Local wall time "2026-11-30T18:30" (read in the zone) or an ISO instant'),
+      inMinutes: z.number().int().min(1).max(527_040).optional().describe("Instead of at"),
+      timezone: z.string().max(64).optional(),
+    }),
+    z.object({
+      type: z.literal("interval"),
+      everyMinutes: z.number().int().min(15).max(44_640),
+    }),
+    z
+      .object({ type: z.literal("hook") })
+      .describe(
+        "No schedule: runs only when fired with `bb agents routine fire` (a script, launchd, a BB automation)",
+      ),
+    z
+      .object({
+        type: z.literal("thread"),
+        thread: z
+          .string()
+          .min(1)
+          .max(200)
+          .describe("A thread bound to this agent: its id (thr_…) or a piece of its title"),
+      })
+      .describe("Runs when that thread ends in an error; at most once an hour"),
+  ]);
+  tool({
+    name: "agents_routine_save",
+    mutates: true,
+    description:
+      "Create a routine (work this agent runs by itself: on a schedule, when fired from the command line, or when a bound thread fails), or change one when id is given. Only in the user's own message. Runs read and draft only. Returns { id, next: three run times, timezone, note? } or { needsConfirmation, preview }. Load the agent-routines skill first.",
+    labels: ["Saving a routine", "Saved a routine"],
+    parameters: z.object({
+      id: z.string().max(20).optional().describe("The routine to change; leave out to create"),
+      title: z.string().min(1).max(80).describe("Shown to the user, in their language"),
+      label: z
+        .string()
+        .min(1)
+        .max(120)
+        .describe('The schedule in the user\'s words: "каждое воскресенье в 9:00"'),
+      when,
+      brief: z
+        .string()
+        .min(1)
+        .max(4000)
+        .describe("What each run does: goal, sources, what counts as worth reporting"),
+      kind: z.enum(["text", "architecture", "judge", "ui", "other"]).optional(),
+      where: z
+        .discriminatedUnion("mode", [
+          z.object({ mode: z.literal("scratch") }),
+          z.object({ mode: z.literal("read"), path: z.string().min(1) }),
+        ])
+        .optional()
+        .describe("scratch (default), or read a folder bound to this agent"),
+      provider: z.string().optional(),
+      model: z.string().optional(),
+      reasoning: z.string().min(1).max(20).optional(),
+      report: z
+        .enum(["when-something", "always"])
+        .optional()
+        .describe("when-something (default): a run that finds nothing leaves no card"),
+      wake: z.boolean().optional().describe("default true: you get each result and act on it"),
+      confirmed: z
+        .boolean()
+        .optional()
+        .describe("true only after the user said yes to the preview"),
+    }),
+    run: (slug, args) => saveRoutine(rt, slug, args),
+  });
+  tool({
+    name: "agents_routines",
+    description:
+      "List this agent's routines: id, title, schedule, on or paused and why, next and last run, runs in 24 h, budgets.",
+    labels: ["Listing routines", "Listed routines"],
+    parameters: z.object({}),
+    run: async (slug) => listRoutines(rt, slug),
+  });
+  tool({
+    name: "agents_routine_do",
+    mutates: true,
+    description:
+      "pause, resume, delete or run (now, once; the schedule stays) a routine. Only in the user's own message, except pause.",
+    labels: ["Changing a routine", "Changed a routine"],
+    parameters: z.object({
+      id: z.string().min(1).max(20),
+      action: z.enum(["pause", "resume", "delete", "run"]),
+    }),
+    run: (slug, args) => routineDo(rt, slug, args),
+  });
+
   // ----- RPC (spec 7.10) ---------------------------------------------------
   const requireSlug = (slug: string) => {
     store.require(slug);
@@ -545,6 +749,42 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       items: PRESETS.map(({ id, name, emoji, blurb }) => ({ id, name, emoji, blurb })),
     }),
     "agents.update": (input) => updateAgent(rt, input),
+    "workerDefault.get": async () => {
+      await rt.ensureContext().catch(() => undefined);
+      const d = workerDefaultOf(await settingsHandle.get());
+      const preview = (setting: { provider: string; model: string }) =>
+        resolveModel(
+          rt,
+          { kind: "text", where: { mode: "scratch" } },
+          { skipRouting: true, setting },
+        ).catch((err) => ({ error: errMessage(err) }));
+      const saved = await preview(d);
+      // A saved default that does not resolve still gets a working picker,
+      // seeded with what BB would pick, and the reason in words.
+      const now = "error" in saved ? await preview({ provider: "", model: "" }) : saved;
+      return {
+        ...d,
+        effective:
+          "error" in now
+            ? null
+            : {
+                provider: now.provider,
+                model: now.model,
+                label: now.label,
+                reasoning: ("error" in saved ? "" : d.reasoning) || now.defaultReasoning || "",
+              },
+        effectiveError: "error" in saved ? saved.error : null,
+        primaryHostId: rt.primaryHostId,
+        shipped: SHIPPED_WORKER_DEFAULT,
+        summary: describeWorkerDefault(d),
+      };
+    },
+    "workerDefault.set": async (input) => {
+      const fields = toSettingFields(input);
+      const next = await settingsHandle.experimental_set(fields);
+      rt.settings = { ...toSettings(next), agentsRoot: rt.settings.agentsRoot };
+      return workerDefaultOf(next);
+    },
     "agents.archive": ({ slug }) => archiveAgent(rt, requireSlug(slug)),
     "agents.unarchive": ({ slug }) => unarchiveAgent(rt, requireSlug(slug)),
     "chat.list": (input) => chatList(rt, { ...input, slug: requireSlug(input.slug) }),
@@ -638,8 +878,8 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       return { html };
     },
     "chat.retrySend": ({ slug, entryId }) => rt.retrySend(requireSlug(slug), entryId),
-    "chat.markRead": async ({ slug, entryId }) => {
-      await markRead(rt, requireSlug(slug), entryId);
+    "chat.markRead": async ({ slug, entryIds }) => {
+      await markRead(rt, requireSlug(slug), entryIds);
       return { ok: true as const };
     },
     "tasks.list": ({ slug }) => ({ tasks: tasksList(rt, requireSlug(slug)) }),
@@ -660,6 +900,8 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         lastAt: r.lastAt,
       })),
     }),
+    "routines.list": ({ slug }) => routinesView(rt, requireSlug(slug)),
+    "routines.do": ({ slug, id, action }) => panelRoutineDo(rt, requireSlug(slug), { id, action }),
     "routes.remove": async ({ slug, key }) => {
       await store.run(requireSlug(slug), async () => {
         const record = store.require(slug);
@@ -708,6 +950,62 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       summary: "Talk to the user's agents and inspect them",
       commands: {
         ...v3Commands(rt, needAgent),
+        "worker-model": cliCommand({
+          summary:
+            "Show or change the default worker model: `set <provider> [model] [reasoning]`, or `reset` (BB picks)",
+          positionals: [
+            { name: "action", description: "set | reset", required: false },
+            { name: "provider", description: "Provider id, such as claude-code", required: false },
+            { name: "model", description: "Model id the provider lists", required: false },
+            { name: "reasoning", description: "Reasoning level, such as medium", required: false },
+          ],
+          options: { json },
+          run: async ({ positionals, options }) => {
+            const action = positionals.action;
+            if (action === "reset") {
+              await settingsHandle.experimental_set({
+                defaultWorkerProvider: null,
+                defaultWorkerModel: null,
+                defaultWorkerReasoning: null,
+              });
+            } else if (action === "set") {
+              const provider = positionals.provider?.trim() ?? "";
+              const model = positionals.model?.trim() ?? "";
+              if (!provider)
+                throw new PluginCliError(
+                  "Use: bb agents worker-model set <provider> [model] [reasoning]",
+                  { code: "usage" },
+                );
+              await rt.ensureContext();
+              const known = (await rt.sdk.providers.list()).map((p) => p.id);
+              if (!known.includes(provider))
+                throw new PluginCliError(
+                  `Unknown provider "${provider}". Providers: ${known.join(", ")}.`,
+                  { code: "invalid" },
+                );
+              const check = await resolveModel(rt, {
+                kind: "text",
+                provider,
+                model: model || undefined,
+                where: { mode: "scratch" },
+              });
+              if ("error" in check) throw new PluginCliError(check.error, { code: "invalid" });
+              await settingsHandle.experimental_set(
+                toSettingFields({
+                  provider,
+                  model: model ? check.model : "",
+                  reasoning: positionals.reasoning ?? "",
+                }),
+              );
+            } else if (action) {
+              throw new PluginCliError("Use: bb agents worker-model [set … | reset]", {
+                code: "usage",
+              });
+            }
+            const d = workerDefaultOf(await settingsHandle.get());
+            return out(options.json, d, `Default worker model: ${describeWorkerDefault(d)}`);
+          },
+        }),
         list: cliCommand({
           summary: "List agents",
           options: { json },
@@ -1063,7 +1361,13 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
   // ----- events (spec 7.4) -------------------------------------------------
   bb.events.on("thread.active", ({ thread }) => rt.onThreadActive(thread));
   bb.events.on("thread.idle", ({ thread }) => rt.onThreadSettled(thread));
-  bb.events.on("thread.failed", ({ thread, error }) => rt.onThreadSettled(thread, { error }));
+  bb.events.on("thread.failed", ({ thread, error }) => {
+    rt.onThreadSettled(thread, { error });
+    // Routines watching a bound thread (design §6); plugin threads never count.
+    void onThreadFailed(rt, thread, error).catch((err) =>
+      bb.log.warn(`routine thread trigger: ${errMessage(err)}`),
+    );
+  });
   bb.events.on("thread.archived", ({ thread }) => {
     rt.onThreadGone(thread);
     void bindingGone(rt, thread.id).catch(() => undefined);
@@ -1109,6 +1413,28 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
           bb.log.warn(`scheduled reconcile failed for ${slug}: ${errMessage(err)}`);
         });
     }
+  });
+
+  // Routines' own clock (design §2): a 20 s loop, not BB's minute schedule,
+  // which runs every plugin's schedules one after another and can be paused.
+  bb.background.service("routines", {
+    async start(signal) {
+      while (!signal.aborted) {
+        await new Promise<void>((resolve) => {
+          const t = setTimeout(resolve, 20_000);
+          signal.addEventListener(
+            "abort",
+            () => {
+              clearTimeout(t);
+              resolve();
+            },
+            { once: true },
+          );
+        });
+        if (signal.aborted) break;
+        await sweepRoutines(rt).catch((err) => bb.log.warn(`routines sweep: ${errMessage(err)}`));
+      }
+    },
   });
 
   let disposed = false;

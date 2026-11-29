@@ -19,6 +19,7 @@ import {
   type UserEntry,
   type Where,
 } from "./types.ts";
+import { defaultReasoning, type ModelSource, preferredProvider } from "./workerModel.ts";
 
 const CODE_PROVIDERS = ["codex", "claude-code"];
 
@@ -43,38 +44,81 @@ export function detectLanguage(text: string): string {
   return "English";
 }
 
-type ModelChoice = { provider: string; model: string; label: string } | { error: string };
+type ModelChoice =
+  | {
+      provider: string;
+      model: string;
+      label: string;
+      source: ModelSource;
+      /** The catalog's default level for the model, when it lists one. */
+      defaultReasoning?: string;
+    }
+  | { error: string };
 
 export async function resolveModel(
   rt: Runtime,
   args: Pick<StartArgs, "kind" | "provider" | "model" | "where">,
+  opts: {
+    skipRouting?: boolean;
+    /** Resolve this default instead of rt.settings' (settings page preview). */
+    setting?: { provider: string; model: string };
+  } = {},
 ): Promise<ModelChoice> {
   let provider = args.provider?.trim() || undefined;
   let model = args.model?.trim() || undefined;
+  let source: ModelSource = "explicit";
   if (!provider && !model) {
-    const routing = await rt.store.readRoutingDefaults();
+    const routing = opts.skipRouting ? null : await rt.store.readRoutingDefaults();
     const row = routing?.[args.kind];
-    provider = row?.provider ?? rt.settings.defaultWorkerProvider;
-    model = row?.model ?? (row?.provider ? undefined : rt.settings.defaultWorkerModel);
+    const rowProvider = row?.provider?.trim() || undefined;
+    const rowModel = row?.model?.trim() || undefined;
+    const setting = opts.setting ?? {
+      provider: rt.settings.defaultWorkerProvider,
+      model: rt.settings.defaultWorkerModel,
+    };
+    if (rowProvider || rowModel) {
+      source = "routing";
+      // A model-only row names its own model: the catalogs are searched for it.
+      provider = rowProvider;
+      model = rowModel;
+    } else {
+      source = "default";
+      provider = setting.provider.trim() || undefined;
+      model = setting.model.trim() || undefined;
+    }
   }
   const hostId = rt.primaryHostId as string;
-  if (!provider && model) {
+  if (!provider) {
+    const coding = args.kind === "code" || args.where.mode === "edit";
+    let listed = false;
     try {
-      const providers = await rt.sdk.providers.list();
-      for (const p of providers) {
-        if (!p.available) continue;
-        const cat = await rt.sdk.providers
-          .models({ hostId, providerId: p.id, preferCached: true })
-          .catch(() => null);
-        if (cat?.models.some((m) => m.model === model || m.id === model)) {
-          provider = p.id;
-          break;
+      const providers = (await rt.sdk.providers.list()).filter((p) => p.available);
+      if (model) {
+        for (const p of providers) {
+          const cat = await rt.sdk.providers
+            .models({ hostId, providerId: p.id, preferCached: true })
+            .catch(() => null);
+          if (cat?.models.some((m) => m.model === model || m.id === model)) {
+            provider = p.id;
+            break;
+          }
         }
       }
+      const ids = providers.map((p) => p.id);
+      listed = true;
+      provider ??= preferredProvider(
+        coding ? ids.filter((id) => CODE_PROVIDERS.includes(id)) : ids,
+      );
     } catch {
-      // fall through to the default provider
+      // the provider list failed: try Claude Code below
     }
-    provider ??= rt.settings.defaultWorkerProvider;
+    if (!provider && listed)
+      return {
+        error: coding
+          ? `No coding provider (${CODE_PROVIDERS.join(" or ")}) is available.`
+          : "No provider is available.",
+      };
+    provider ??= "claude-code";
   }
   const providerId = provider as string;
   if (
@@ -95,7 +139,7 @@ export async function resolveModel(
   if (catalog.modelLoadError || models.length === 0) {
     if (!model)
       return { error: `Provider "${providerId}" has no model catalog right now; name a model.` };
-    return { provider: providerId, model, label: model };
+    return { provider: providerId, model, label: model, source };
   }
   const chosen = model
     ? models.find((m) => m.model === model || m.id === model)
@@ -109,7 +153,13 @@ export async function resolveModel(
       error: `Unknown model "${model}" for provider "${providerId}". Valid models: ${valid}.`,
     };
   }
-  return { provider: providerId, model: chosen.model, label: chosen.displayName || chosen.model };
+  return {
+    provider: providerId,
+    model: chosen.model,
+    label: chosen.displayName || chosen.model,
+    source,
+    ...(chosen.defaultReasoningEffort ? { defaultReasoning: chosen.defaultReasoningEffort } : {}),
+  };
 }
 
 /** Subfolder for one task inside the shared personal workspace (no ids in it). */
@@ -226,9 +276,7 @@ export async function startTask(
     modelLabel: choice.label,
     reasoning:
       args.reasoning ??
-      (choice.model === rt.settings.defaultWorkerModel
-        ? rt.settings.defaultWorkerReasoning || null
-        : null),
+      defaultReasoning(choice.source, { reasoning: rt.settings.defaultWorkerReasoning }),
     pick: turnPick ?? null,
     ...(exchange ? { exchange } : {}),
     where: args.where,

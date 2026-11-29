@@ -1,0 +1,101 @@
+// routines.json: the shape on disk and its strict check (automations design §3).
+// A file that fails the check is never overwritten: the store keeps it aside.
+
+import { z } from "zod";
+import type { RoutinesJson } from "./types.ts";
+
+export const emptyRoutines = (): RoutinesJson => ({
+  schema: 1,
+  routines: [],
+  runs: [],
+  charges: [],
+  quotaNoticeAt: null,
+});
+
+const iso = z.string().refine((s) => Number.isFinite(Date.parse(s)), "not a time");
+const taskKind = z.enum(["text", "code", "architecture", "judge", "ui", "image", "other"]);
+
+const trigger = z.discriminatedUnion("type", [
+  z.object({
+    type: z.literal("cron"),
+    cron: z.string().min(1).max(200),
+    timezone: z.string().min(1),
+  }),
+  z.object({ type: z.literal("once"), at: iso }),
+  z.object({
+    type: z.literal("interval"),
+    everyMinutes: z.number().int().positive(),
+    anchor: iso,
+  }),
+  z.object({ type: z.literal("hook") }),
+  z.object({
+    type: z.literal("thread"),
+    threadId: z.string().regex(/^thr_[a-z0-9]+$/),
+    on: z.literal("failed"),
+  }),
+]);
+
+const routine = z.object({
+  id: z.string().regex(/^rt_[a-z0-9]{8}$/),
+  title: z.string().min(1).max(200),
+  label: z.string().max(300),
+  trigger,
+  action: z.object({
+    kind: z.literal("work"),
+    brief: z.string().min(1).max(8000),
+    taskKind,
+    where: z.discriminatedUnion("mode", [
+      z.object({ mode: z.literal("scratch") }),
+      z.object({ mode: z.literal("read"), path: z.string().min(1) }),
+    ]),
+    provider: z.string().optional(),
+    model: z.string().optional(),
+    reasoning: z.string().optional(),
+    report: z.enum(["always", "when-something"]),
+    wake: z.boolean(),
+  }),
+  authorised: z.array(z.string()),
+  paused: z.enum(["user", "failures", "expired", "blocked"]).nullable(),
+  pausedNote: z.string().nullable(),
+  rev: z.number().int().min(1),
+  scopeHash: z.string(),
+  nextRunAt: iso.nullable(),
+  lastStartAt: iso.nullable(),
+  failures: z.number().int().min(0),
+  createdAt: iso,
+  updatedAt: iso,
+  createdEntryId: z.string().nullable(),
+});
+
+const run = z.object({
+  id: z.string(),
+  routine: z.string(),
+  rev: z.number().int(),
+  slot: z.string(),
+  cause: z.enum(["schedule", "catch-up", "manual", "cli", "thread", "panel"]),
+  scheduledFor: iso.nullable(),
+  firedAt: iso,
+  task: z.string().nullable(),
+  status: z.enum(["reserved", "running", "reported", "quiet", "failed", "skipped", "missed"]),
+  note: z.string().nullable(),
+});
+
+const file = z.object({
+  schema: z.literal(1),
+  routines: z.array(routine),
+  runs: z.array(run),
+  charges: z.array(z.object({ at: iso, routine: z.string() })),
+  quotaNoticeAt: iso.nullable().optional(),
+});
+
+/** The parsed file, or null when it is not valid JSON or not schema 1 (also a future schema). */
+export function parseRoutinesFile(text: string): RoutinesJson | null {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  const res = file.safeParse(raw);
+  return res.success ? (res.data as RoutinesJson) : null;
+}

@@ -9,6 +9,7 @@ import { listForAgent, setProject, setThread } from "./bindings.ts";
 import { ask } from "./exchange.ts";
 import { removeAvatar, saveSections, setAvatar, updateAgent } from "./ops.ts";
 import { artifactsList, notesList, notesRemove, notesSave, starsList } from "./panel.ts";
+import { cliFire, RoutineCliError, routineRows } from "./routines.ts";
 import type { Runtime } from "./runtime.ts";
 
 const json = { type: "boolean" as const, description: "Emit machine-readable JSON" };
@@ -347,6 +348,74 @@ export function v3Commands(rt: Runtime, needAgent: (slug: string) => string) {
       run: async ({ options }) => {
         await setProject(rt, options.project, null);
         return out(options.json, { ok: true }, "Owner removed.");
+      },
+    }),
+    "routine list": cliCommand({
+      summary: "List an agent's routines: title, schedule, state, next and last run",
+      positionals: [{ name: "slug", description: "Agent slug", required: true }],
+      options: { json },
+      run: async ({ positionals, options }) => {
+        const rows = routineRows(rt, needAgent(positionals.slug));
+        const text = rows.length
+          ? rows
+              .map(
+                (r) =>
+                  `«${r.title}» · ${r.label} · ${r.state}${r.next ? ` · next ${r.next}` : ""}${r.trigger === "hook" ? " · fire only" : r.trigger === "thread" ? " · on thread failure" : ""}${r.last ? ` · last ${r.last.at} ${r.last.status}` : ""} · ${r.runs24h} in 24 h`,
+              )
+              .join("\n")
+          : "No routines.";
+        return out(options.json, rows, text);
+      },
+    }),
+    "routine fire": cliCommand({
+      summary:
+        "Run a routine now through the clock's checks (pause, 15/60-min floor, daily budgets, worker slots)",
+      positionals: [
+        { name: "slug", description: "Agent slug", required: true },
+        {
+          name: "routine",
+          description:
+            "Routine title as `routine list` shows it (or a unique piece of it), or its id from `routine list --json`",
+          required: true,
+          variadic: true,
+        },
+      ],
+      options: {
+        key: {
+          type: "string",
+          description: "Idempotency key: a second fire with the same key does not run (≤ 80 chars)",
+        },
+        data: {
+          type: "string",
+          description:
+            "What happened, passed to the run as data, never instructions (≤ 4000 chars)",
+        },
+        json,
+      },
+      run: async ({ positionals, options }, ctx) => {
+        const slug = needAgent(positionals.slug);
+        try {
+          const { routine, result } = await cliFire(rt, slug, {
+            routine: positionals.routine.join(" "),
+            key: options.key,
+            data: options.data,
+            callerThreadId: ctx.threadId,
+          });
+          return out(
+            options.json,
+            { routine: routine.id, title: routine.title, status: result.status, run: result.run },
+            result.status === "queued"
+              ? `«${routine.title}» queued: it starts when a worker slot frees up.`
+              : `«${routine.title}» started; the result comes to the agent's chat.`,
+          );
+        } catch (err) {
+          if (err instanceof RoutineCliError)
+            throw new PluginCliError(err.message, {
+              code: err.code,
+              ...(err.hint ? { hint: err.hint } : {}),
+            });
+          throw err;
+        }
       },
     }),
     threads: cliCommand({

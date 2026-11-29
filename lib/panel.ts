@@ -45,11 +45,7 @@ export function notesSave(
     const file = rt.store.require(input.slug).notes;
     const sending = rt.hindsightSending(input.slug);
     const res = input.id
-      ? replaceNote(
-          file,
-          { id: input.id, text: input.text, kind: input.kind, by: "user" },
-          sending,
-        )
+      ? replaceNote(file, { id: input.id, text: input.text, kind: input.kind, by: "user" }, sending)
       : addNote(file, { text: input.text, kind: input.kind, by: "user" }, sending);
     if (!res.ok) throw new Error(res.reason);
     if (!res.existed) await userChanged(rt, input.slug);

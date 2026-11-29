@@ -30,6 +30,10 @@ export const testSettings: Settings = {
   agentAsksPerDay: 20,
   ownerName: "",
   workerMemoryHint: "",
+  routineTimezone: "Europe/Madrid",
+  routinesPerAgent: 12,
+  routineRunsPerAgentDay: 30,
+  routineRunsPerDay: 60,
 };
 
 export async function fakeRuntime(

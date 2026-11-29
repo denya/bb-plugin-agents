@@ -16,6 +16,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -23,6 +24,17 @@ import {
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import type { rpcContract } from "../contract.ts";
+import { chatNum } from "../lib/chatNum.ts";
+import {
+  type Anchor,
+  anchorCorrection,
+  followsOwnSend,
+  isAtBottom,
+  LINE_TOP_GAP_PX,
+  landing,
+  pickAnchor,
+  wasAtBottomBefore,
+} from "../lib/chatScroll.ts";
 import type { TaskView } from "../lib/ops.ts";
 import type {
   FileLinkRecord,
@@ -31,6 +43,19 @@ import type {
   TaskEntry,
   UserEntry,
 } from "../lib/types.ts";
+import {
+  countBelow,
+  countsForUnread,
+  type Divider,
+  dividerLabel,
+  isRead,
+  newestId,
+  nextDivider,
+  placement,
+  READ_DWELL_MS,
+  ReadClock,
+  unreadEntries,
+} from "../lib/unread.ts";
 import { Avatar } from "./Avatar.tsx";
 import { Composer, type ModelValue, type ReplyTarget } from "./Composer.tsx";
 import { dayLabel, elapsed, timeLabel } from "./format.ts";
@@ -87,6 +112,14 @@ function duration(ms: number | undefined): string {
  */
 const CONTAIN =
   "[overflow-wrap:anywhere] [&_table]:[overflow-wrap:normal] [&_td]:min-w-10 [&_th]:whitespace-nowrap [&_td]:px-1.5 [&_th]:px-1.5 [&_td]:py-1 [&_th]:py-1 max-sm:[&_table]:text-[13px] [&_pre]:max-w-full [&_pre]:overflow-x-auto [&_img]:max-w-full";
+
+/**
+ * An unread message: a faint accent (ring) tint that fades once he has read it. The
+ * padding is there read or not, so nothing moves when the tint goes.
+ */
+function tint(unread: boolean | undefined): string {
+  return `rounded-xl px-3 py-1.5 -mx-3 transition-colors duration-700 motion-reduce:transition-none ${unread ? "bg-ring/[0.08]" : "bg-transparent"}`;
+}
 
 // ----- hover action bar (spec 10.2) -----------------------------------------------
 
@@ -153,15 +186,23 @@ function UserMessage({
   onStar,
   replyTitle,
   onRetry,
+  unread,
 }: {
   entry: UserEntry;
   starred: boolean;
   onStar: () => void;
   replyTitle: string | null;
   onRetry: () => void;
+  unread?: boolean | undefined;
 }) {
+  // Only a message from another agent's thread can be unread; the user's own never.
+  const fromElsewhere = entry.sender.kind !== "user";
   return (
-    <div className="group/msg relative my-3 flex justify-end" data-entry={entry.id}>
+    <div
+      className={`group/msg relative flex justify-end ${fromElsewhere ? `my-1.5 ${tint(unread)}` : "my-3"}`}
+      data-entry={entry.id}
+      data-unread={unread ? "1" : undefined}
+    >
       <div className="flex min-w-0 max-w-[85%] flex-col items-end gap-1">
         {entry.sender.kind === "agent-thread" ? (
           <span className="text-xs text-muted-foreground">from another agent</span>
@@ -267,6 +308,7 @@ function AgentMessage({
   warning,
   footer,
   onReply,
+  unread,
 }: {
   slug: string;
   entry: PublicEntry & { text: string; vis?: string[] };
@@ -276,9 +318,14 @@ function AgentMessage({
   warning?: boolean;
   footer?: ReactNode;
   onReply?: (() => void) | undefined;
+  unread?: boolean | undefined;
 }) {
   return (
-    <div className="group/msg relative my-3" data-entry={entry.id}>
+    <div
+      className={`group/msg relative my-1.5 ${tint(unread)}`}
+      data-entry={entry.id}
+      data-unread={unread ? "1" : undefined}
+    >
       <div className={warning ? "border-l-2 border-warning pl-3" : ""}>
         {caption ? (
           <div className="mb-0.5 flex items-center gap-1.5 text-xs text-muted-foreground">
@@ -522,6 +569,8 @@ export function AgentChat({
     [tasks.data],
   );
   const lastId = entries[entries.length - 1]?.id;
+  const entriesRef = useRef(entries);
+  entriesRef.current = entries;
   const latestOfTask = useMemo(() => {
     const m = new Map<string, string>();
     for (const e of entries) if (e.kind === "task") m.set(e.task, e.id);
@@ -538,23 +587,324 @@ export function AgentChat({
     return () => cancelAnimationFrame(frame);
   });
 
-  // Keep the newest entry in view; Markdown and frames grow after first paint.
-  // In a window of older entries the view stays put and nothing is marked read.
+  // v3 10.3 + unread: what the user has not read. The server keeps
+  // a cursor; `seen` holds what this page read since, until the server's
+  // answer catches up. Reading one reads everything above it too.
+  const read = chat.data?.read ?? null;
+  const serverUnread = chat.data?.unread ?? null;
+  const [seen, setSeen] = useState<ReadonlySet<string>>(() => new Set());
+  const seenTop = useMemo(() => newestId(seen), [seen]);
+  const effRead = useMemo(
+    () =>
+      read
+        ? {
+            cursor: chatNum(seenTop) > chatNum(read.cursor) ? seenTop : read.cursor,
+            ahead: read.ahead,
+          }
+        : null,
+    [read, seenTop],
+  );
+  const unreadHere = useMemo(
+    () => (effRead ? unreadEntries(entries, effRead) : []),
+    [entries, effRead],
+  );
+  const unreadIds = useMemo(() => new Set(unreadHere.map((e) => e.id)), [unreadHere]);
+  const unreadIdsRef = useRef(unreadIds);
+  useLayoutEffect(() => {
+    unreadIdsRef.current = unreadIds;
+  }, [unreadIds]);
+  // Unread outside the loaded page: before it, or after it in a window of
+  // older entries. Reading anything on the page reads those before it.
+  const hasNewer = !!chat.data?.hasNewer;
+  const firstLoaded = entries[0]?.id ?? null;
+  const coversBefore = !!seenTop && !!firstLoaded && chatNum(seenTop) >= chatNum(firstLoaded);
+  const liveCount = useMemo(() => {
+    if (!serverUnread || !read) return 0;
+    const onPage = entries.filter((e) => countsForUnread(e) && !isRead(e, read)).length;
+    const elsewhere = Math.max(0, serverUnread.count - onPage);
+    return unreadHere.length + (coversBefore && !hasNewer ? 0 : elsewhere);
+  }, [entries, read, serverUnread, unreadHere, coversBefore, hasNewer]);
+  // The first unread may sit before the loaded page.
+  const outside =
+    serverUnread?.firstId &&
+    liveCount > unreadHere.length &&
+    chatNum(serverUnread.firstId) < chatNum(firstLoaded) &&
+    !coversBefore
+      ? { id: serverUnread.firstId, ts: serverUnread.firstTs ?? "" }
+      : null;
+  const firstLive =
+    outside ?? (unreadHere[0] ? { id: unreadHere[0].id, ts: unreadHere[0].ts } : null);
+  // The "N новых" line stays where it was put for the visit (lib/unread.ts).
+  // Derived during render so the first landing already finds it in the DOM.
+  // React's "derived state" pattern: a setState during render re-renders
+  // before commit, so the landing effect already finds the line.
+  const [line, setLine] = useState<{ divider: Divider | null; count: number }>({
+    divider: null,
+    count: 0,
+  });
+  if (chat.data) {
+    const next = nextDivider(line.divider, {
+      slug,
+      unread: { count: liveCount, firstId: firstLive?.id ?? null, firstTs: firstLive?.ts ?? null },
+      prevCount: line.count,
+    });
+    if (next !== line.divider || liveCount !== line.count)
+      setLine({ divider: next, count: liveCount });
+  }
+  const divider = line.divider;
+
+  // Read only after real viewing, page visible and
+  // focused: the message's end stays in view READ_DWELL_MS, or he scrolls on
+  // past it after it stayed on screen that long with its end seen
+  // (lib/unread.ts ReadClock). The top of a long message alone never reads
+  // it. Reading one reads everything above it.
+  const clock = useRef(new ReadClock(READ_DWELL_MS));
+  const commitRead = useCallback(
+    (ids: string[]) => {
+      setSeen((prev) => new Set([...prev, ...ids]));
+      // Not saved: they turn unread again and are read on the next look.
+      void rpc
+        .call("chat.markRead", { slug, entryIds: ids })
+        .catch(() => setSeen((prev) => new Set([...prev].filter((id) => !ids.includes(id)))));
+    },
+    [rpc, slug],
+  );
+  // Measured on every tick and every scroll, so a scroll away and back
+  // between two ticks still counts, and continuous scrolling is followed.
+  const measureRead = useCallback(() => {
+    const root = scrollRef.current;
+    if (!root) return;
+    const now = Date.now();
+    const ids = unreadIdsRef.current;
+    clock.current.retain(ids);
+    if (ids.size === 0) return;
+    const box = root.getBoundingClientRect();
+    const all = Array.from(root.querySelectorAll<HTMLElement>("[data-entry]"));
+    all.forEach((el, i) => {
+      const id = el.dataset.entry;
+      if (!id || el.dataset.unread !== "1") return;
+      // The next entry, not one nested inside this one.
+      const next = all.slice(i + 1).find((n) => !el.contains(n));
+      const nextTop = next ? next.getBoundingClientRect().top : null;
+      clock.current.observe(id, placement(el.getBoundingClientRect(), box, nextTop), now);
+    });
+  }, []);
   useEffect(() => {
-    if (!lastId || win) return;
-    const toEnd = () => {
-      const el = scrollRef.current;
-      if (el) el.scrollTop = el.scrollHeight;
+    const active = () => document.visibilityState === "visible" && document.hasFocus();
+    const timer = setInterval(() => {
+      measureRead();
+      const ids = unreadIdsRef.current;
+      const done = clock.current.tick(Date.now(), active()).filter((id) => ids.has(id));
+      if (done.length) commitRead(done);
+    }, 250);
+    // Leaving or coming back to the window or the tab restarts every clock.
+    const restart = () => clock.current.tick(Date.now(), false);
+    window.addEventListener("blur", restart);
+    window.addEventListener("focus", restart);
+    document.addEventListener("visibilitychange", restart);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener("blur", restart);
+      window.removeEventListener("focus", restart);
+      document.removeEventListener("visibilitychange", restart);
     };
-    const frame = requestAnimationFrame(toEnd);
-    const late = setTimeout(toEnd, 400);
-    if (document.visibilityState === "visible")
-      void rpc.call("chat.markRead", { slug, entryId: lastId }).catch(() => undefined);
+  }, [commitRead, measureRead]);
+
+  // "К непрочитанным": shown while no unread message is in view.
+  const [jump, setJump] = useState<"up" | "down" | null>(null);
+  const jumpTarget = useCallback((): HTMLElement | null => {
+    const el = scrollRef.current;
+    if (!el || !firstLive) return null;
+    if (divider && divider.id === firstLive.id) {
+      const line = el.querySelector<HTMLElement>("[data-unread-line]");
+      if (line) return line;
+    }
+    return el.querySelector<HTMLElement>(`[data-entry="${firstLive.id}"]`);
+  }, [divider, firstLive]);
+  const updateJump = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el || liveCount === 0) return setJump(null);
+    const box = el.getBoundingClientRect();
+    for (const n of Array.from(el.querySelectorAll<HTMLElement>('[data-unread="1"]'))) {
+      const r = n.getBoundingClientRect();
+      if (r.bottom > box.top + 8 && r.top < box.bottom - 8) return setJump(null);
+    }
+    const t = jumpTarget();
+    setJump(!t || t.getBoundingClientRect().top < box.top ? "up" : "down");
+  }, [liveCount, jumpTarget]);
+  useEffect(() => {
+    const frame = requestAnimationFrame(updateJump);
+    return () => cancelAnimationFrame(frame);
+  });
+  const toUnread = () => {
+    const el = scrollRef.current;
+    const t = jumpTarget();
+    if (!el || !firstLive) return;
+    if (!t) {
+      // Before the loaded page: open a window around it.
+      setTarget({ anchor: firstLive.id, flash: false });
+      setWin({ around: firstLive.id });
+      return;
+    }
+    const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const top = el.scrollTop + t.getBoundingClientRect().top - el.getBoundingClientRect().top;
+    el.scrollTo({ top: top - LINE_TOP_GAP_PX, behavior: reduce ? "auto" : "smooth" });
+  };
+
+  // Keep the newest entry in view; Markdown and frames grow after first paint.
+  // Only when the user expects it: first show, "Jump to latest", they were already
+  // at the newest message, or he just sent one. Opening a chat with unread
+  // messages lands on the "N новых" line instead. Reading further up, the
+  // view stays put when an agent writes. Nothing here marks anything read:
+  // the dwell clock above does.
+  const atBottom = useRef(true);
+  const sentAt = useRef(0);
+  // A new entry arrives: measured while the old content
+  // is still on screen, i.e. during the render that brings it, before React
+  // writes it to the page. Following to the end then depends on where he
+  // really was, and when he was reading further up the first entry he saw
+  // stays where it was (lib/chatScroll.ts).
+  const committedLast = useRef<string | undefined>(undefined);
+  const beforeArrival = useRef<{ atBottom: boolean; anchor: Anchor | null } | null>(null);
+  {
+    const el = scrollRef.current;
+    if (el && lastId !== committedLast.current && !beforeArrival.current && committedLast.current) {
+      const box = el.getBoundingClientRect();
+      const rows = Array.from(el.querySelectorAll<HTMLElement>("[data-entry]")).map((n) => {
+        const r = n.getBoundingClientRect();
+        return { id: n.dataset.entry ?? "", top: r.top, bottom: r.bottom };
+      });
+      const last = rows[rows.length - 1];
+      beforeArrival.current = {
+        atBottom: wasAtBottomBefore(el, last ? last.bottom - box.bottom : null),
+        anchor: box.height > 0 ? pickAnchor(rows, box.top) : null,
+      };
+    }
+  }
+  // New entries that arrived below while he read further up: a small hint.
+  const [newBelow, setNewBelow] = useState<string | null>(null);
+  const shown = useRef<{ slug: string; win: boolean; lastId?: string } | null>(null);
+  // Our own scroll to the end fires a scroll event a frame later; content
+  // still growing then must not count as "he scrolled away".
+  const ownScrollUntil = useRef(0);
+  const movedSinceLanding = useRef(false);
+  const jumpFrame = useRef(0);
+  const onListScroll = () => {
+    measureRead();
+    cancelAnimationFrame(jumpFrame.current);
+    jumpFrame.current = requestAnimationFrame(updateJump);
+    const el = scrollRef.current;
+    if (!el || Date.now() < ownScrollUntil.current) return;
+    movedSinceLanding.current = true;
+    atBottom.current = isAtBottom(el.scrollTop, el.scrollHeight, el.clientHeight);
+    if (newBelow) {
+      const n = el.querySelector<HTMLElement>(`[data-entry="${newBelow}"]`);
+      const box = el.getBoundingClientRect();
+      if (atBottom.current || (n && n.getBoundingClientRect().top < box.bottom - 24))
+        setNewBelow(null);
+    }
+  };
+  const hasLine = !!divider;
+  // Keep what he sees in place when an entry arrives and he is not at the
+  // end. Where the browser anchors the scroll itself this is a no-op.
+  const arrivedAtBottom = useRef(true);
+  useLayoutEffect(() => {
+    const prevLast = committedLast.current;
+    committedLast.current = lastId;
+    const snap = beforeArrival.current;
+    beforeArrival.current = null;
+    if (!snap || !prevLast || win) return;
+    arrivedAtBottom.current = snap.atBottom;
+    if (snap.atBottom || !snap.anchor) return;
+    const el = scrollRef.current;
+    const n = el?.querySelector<HTMLElement>(`[data-entry="${snap.anchor.id}"]`);
+    if (!el || !n) return;
+    const shift = anchorCorrection(
+      snap.anchor,
+      n.getBoundingClientRect().top - el.getBoundingClientRect().top,
+    );
+    if (shift) el.scrollTop += shift;
+  }, [lastId, win]);
+  useEffect(() => {
+    if (win) {
+      shown.current = { slug, win: true, lastId };
+      return;
+    }
+    // Still loading: keep what was shown before, so "first show" and "Jump
+    // to latest" survive until the entries arrive.
+    if (!lastId) return;
+    const prev = shown.current;
+    shown.current = { slug, win: false, lastId };
+    // Nothing new (a re-render): leave the view alone.
+    if (prev && prev.slug === slug && !prev.win && prev.lastId === lastId) return;
+    const prevNum = chatNum(prev?.lastId ?? null);
+    const arrived = entriesRef.current.filter((e) => chatNum(e.id) > prevNum);
+    const justSent = followsOwnSend(
+      arrived.some((e) => e.kind === "user" && e.sender.kind === "user"),
+      sentAt.current,
+      Date.now(),
+    );
+    if (justSent) sentAt.current = 0;
+    const where = landing({
+      firstShow: prev?.slug !== slug,
+      backToLatest: prev?.slug === slug && prev.win,
+      wasAtBottom: arrivedAtBottom.current,
+      justSent,
+      hasUnreadLine: hasLine,
+    });
+    arrivedAtBottom.current = true;
+    // Reading further up: the view stays; new entries wait, tinted, below,
+    // with a small hint.
+    if (where === "stay") {
+      // The first new entry that shows on the page (status lines that do not
+      // render are skipped).
+      const shownIds = new Set(
+        Array.from(
+          scrollRef.current?.querySelectorAll<HTMLElement>("[data-entry]") ?? [],
+          (n) => n.dataset.entry,
+        ),
+      );
+      const firstNew = arrived.find((e) => shownIds.has(e.id));
+      if (firstNew) setNewBelow((cur) => cur ?? firstNew.id);
+      return;
+    }
+    setNewBelow(null);
+    movedSinceLanding.current = false;
+    const go = () => {
+      const el = scrollRef.current;
+      if (!el) return;
+      ownScrollUntil.current = Date.now() + 150;
+      const line = where === "line" ? el.querySelector<HTMLElement>("[data-unread-line]") : null;
+      if (line) {
+        const top =
+          el.scrollTop + line.getBoundingClientRect().top - el.getBoundingClientRect().top;
+        el.scrollTop = top - LINE_TOP_GAP_PX;
+      } else el.scrollTop = el.scrollHeight;
+      atBottom.current = isAtBottom(el.scrollTop, el.scrollHeight, el.clientHeight);
+    };
+    atBottom.current = where === "end";
+    const frame = requestAnimationFrame(go);
+    // Late growth (Markdown, frames) follows only if he has not scrolled away.
+    const late = setTimeout(() => !movedSinceLanding.current && go(), 400);
     return () => {
       cancelAnimationFrame(frame);
       clearTimeout(late);
     };
-  }, [lastId, slug, rpc, win]);
+  }, [lastId, slug, win, hasLine]);
+
+  const toNewBelow = () => {
+    const el = scrollRef.current;
+    const id = newBelow;
+    setNewBelow(null);
+    const n = id ? el?.querySelector<HTMLElement>(`[data-entry="${id}"]`) : null;
+    if (!el) return;
+    const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    // Gone from the page (a newer page dropped it): the newest message.
+    const top = n
+      ? el.scrollTop + n.getBoundingClientRect().top - el.getBoundingClientRect().top
+      : el.scrollHeight;
+    el.scrollTo({ top: top - LINE_TOP_GAP_PX, behavior: reduce ? "auto" : "smooth" });
+  };
 
   const say = (msg: string) => {
     setFlash(msg);
@@ -596,6 +946,26 @@ export function AgentChat({
         </div>,
       );
     }
+    if (divider && divider.id === e.id) {
+      const below = countBelow(entries, divider.id);
+      // In a window of older entries the newer ones are not loaded.
+      const label = dividerLabel(
+        chat.data?.hasNewer ? Math.max(below, liveCount) : below,
+        divider.ts,
+      );
+      rows.push(
+        <div
+          key="unread-line"
+          data-unread-line=""
+          className="my-4 flex items-center gap-3 text-[11px] font-medium tabular-nums text-ring"
+        >
+          <span aria-hidden className="h-0 flex-1 border-t border-dashed border-ring/60" />
+          <span className="shrink-0">{label}</span>
+          <span aria-hidden className="h-0 flex-1 border-t border-dashed border-ring/60" />
+        </div>,
+      );
+    }
+    const isUnread = unreadIds.has(e.id);
     if (e.kind === "user" && e.sender.kind === "agent") {
       // v3 19.5: another agent's ask, or its answer/result for our ask.
       const peer = peers.get(e.sender.slug);
@@ -607,6 +977,7 @@ export function AgentChat({
           entry={e}
           starred={starred.has(`e:${e.id}`)}
           onStar={() => star(e.id)}
+          unread={isUnread}
           caption={
             <span className="flex items-center gap-1.5">
               <Avatar
@@ -649,6 +1020,7 @@ export function AgentChat({
           entry={e}
           starred={starred.has(`e:${e.id}`)}
           onStar={() => star(e.id)}
+          unread={isUnread}
           caption={
             e.dir === "out" ? (
               <span>→ {peer?.name ?? e.peer}</span>
@@ -676,6 +1048,7 @@ export function AgentChat({
           entry={e}
           starred={starred.has(`e:${e.id}`)}
           onStar={() => star(e.id)}
+          unread={isUnread}
           replyTitle={e.replyTo ? (taskByRef.get(e.replyTo)?.title ?? null) : null}
           onRetry={() => void act(() => rpc.call("chat.retrySend", { slug, entryId: e.id }))}
         />,
@@ -688,6 +1061,7 @@ export function AgentChat({
           entry={e}
           starred={starred.has(`e:${e.id}`)}
           onStar={() => star(e.id)}
+          unread={isUnread}
           caption={starred.has(`e:${e.id}`) ? <span>{agentName}</span> : undefined}
         />,
       );
@@ -782,6 +1156,7 @@ export function AgentChat({
             entry={{ ...e, text: e.text ?? "" }}
             starred={starred.has(`e:${e.id}`)}
             onStar={() => star(e.id)}
+            unread={isUnread}
             caption={
               <span className={`truncate ${e.event === "needs_you" ? "text-warning-text" : ""}`}>
                 {link ? `↗ ${link.title}` : e.title}
@@ -851,58 +1226,98 @@ export function AgentChat({
               </div>
             </div>
           ) : null}
-          <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden">
-            <div className="mx-auto w-full min-w-0 max-w-3xl px-4 py-4 md:px-6">
-              {chat.isLoading ? <p className="text-sm text-muted-foreground">Loading…</p> : null}
-              {!chat.isLoading && entries.length === 0 ? (
-                <p className="mt-12 text-center text-sm text-muted-foreground">
-                  Write the first message. {agentName} starts when you send it.
-                </p>
-              ) : null}
-              {chat.data?.hasMore && entries[0] ? (
-                <div className="mb-2 text-center">
-                  <button
-                    type="button"
-                    className="rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground"
-                    onClick={() => {
-                      const first = entries[0]?.id;
-                      if (!first) return;
-                      setTarget({ anchor: first, flash: false });
-                      setWin({ around: first });
-                    }}
-                  >
-                    Show earlier
-                  </button>
-                </div>
-              ) : null}
-              {rows}
-              {win && chat.data?.hasNewer ? (
-                <div className="mt-2 text-center">
-                  <button
-                    type="button"
-                    className="rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground"
-                    onClick={() => {
-                      const last = entries[entries.length - 1]?.id;
-                      if (!last) return;
-                      setTarget({ anchor: last, flash: false });
-                      setWin({ around: last });
-                    }}
-                  >
-                    Show later
-                  </button>
-                </div>
-              ) : null}
-              {agent?.working ? (
-                <p className="my-3 flex items-center gap-2 text-xs text-muted-foreground">
-                  <Icon name="Spinner" className="size-3.5 animate-spin" /> {agentName} is writing…
-                </p>
-              ) : null}
-              {flash ? (
-                <p className="my-2 text-xs text-muted-foreground" role="status">
-                  {flash}
-                </p>
-              ) : null}
+          {/* The jump button floats over the list: in flow it would change the
+              list's height and clamp its scroll position (see 58ea061). */}
+          <div className="relative flex min-h-0 flex-1 flex-col">
+            <div
+              ref={scrollRef}
+              onScroll={onListScroll}
+              className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden"
+            >
+              <div className="mx-auto w-full min-w-0 max-w-3xl px-4 py-4 md:px-6">
+                {chat.isLoading ? <p className="text-sm text-muted-foreground">Loading…</p> : null}
+                {!chat.isLoading && entries.length === 0 ? (
+                  <p className="mt-12 text-center text-sm text-muted-foreground">
+                    Write the first message. {agentName} starts when you send it.
+                  </p>
+                ) : null}
+                {chat.data?.hasMore && entries[0] ? (
+                  <div className="mb-2 text-center">
+                    <button
+                      type="button"
+                      className="rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground"
+                      onClick={() => {
+                        const first = entries[0]?.id;
+                        if (!first) return;
+                        setTarget({ anchor: first, flash: false });
+                        setWin({ around: first });
+                      }}
+                    >
+                      Show earlier
+                    </button>
+                  </div>
+                ) : null}
+                {rows}
+                {win && chat.data?.hasNewer ? (
+                  <div className="mt-2 text-center">
+                    <button
+                      type="button"
+                      className="rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground"
+                      onClick={() => {
+                        const last = entries[entries.length - 1]?.id;
+                        if (!last) return;
+                        setTarget({ anchor: last, flash: false });
+                        setWin({ around: last });
+                      }}
+                    >
+                      Show later
+                    </button>
+                  </div>
+                ) : null}
+                {agent?.working ? (
+                  <p className="my-3 flex items-center gap-2 text-xs text-muted-foreground">
+                    <Icon name="Spinner" className="size-3.5 animate-spin" /> {agentName} is
+                    writing…
+                  </p>
+                ) : null}
+                {flash ? (
+                  <p className="my-2 text-xs text-muted-foreground" role="status">
+                    {flash}
+                  </p>
+                ) : null}
+              </div>
             </div>
+            {newBelow && !(jump && liveCount > 0) ? (
+              <div className="pointer-events-none absolute inset-x-0 bottom-3 z-10 flex justify-center px-4">
+                <button
+                  type="button"
+                  onClick={toNewBelow}
+                  className="pointer-events-auto flex h-8 items-center gap-1.5 rounded-full border border-border bg-background/95 pl-2.5 pr-3 text-xs font-medium text-foreground shadow-sm backdrop-blur hover:bg-state-hover [@media(hover:none)_and_(pointer:coarse)]:h-10 [@media(hover:none)_and_(pointer:coarse)]:px-4"
+                >
+                  <Icon name="ArrowDown" className="size-3.5 text-muted-foreground" />
+                  Новые сообщения
+                </button>
+              </div>
+            ) : null}
+            {jump && liveCount > 0 ? (
+              <div className="pointer-events-none absolute inset-x-0 bottom-3 z-10 flex justify-center px-4">
+                <button
+                  type="button"
+                  onClick={toUnread}
+                  aria-label={`К непрочитанным: ${liveCount}`}
+                  className="pointer-events-auto flex h-8 items-center gap-1.5 rounded-full border border-ring/50 bg-background/95 pl-2.5 pr-3 text-xs font-medium text-foreground shadow-sm backdrop-blur hover:bg-state-hover [@media(hover:none)_and_(pointer:coarse)]:h-10 [@media(hover:none)_and_(pointer:coarse)]:px-4"
+                >
+                  <Icon
+                    name={jump === "up" ? "ArrowUp" : "ArrowDown"}
+                    className="size-3.5 text-ring"
+                  />
+                  К непрочитанным
+                  <span className="min-w-5 rounded-full bg-ring/15 px-1.5 text-center text-[11px] font-semibold leading-5 tabular-nums text-ring">
+                    {liveCount}
+                  </span>
+                </button>
+              </div>
+            ) : null}
           </div>
           {win ? (
             <div className="mx-auto flex w-full max-w-3xl items-center gap-2 px-4 pt-1 text-xs text-muted-foreground md:px-6">
@@ -925,6 +1340,14 @@ export function AgentChat({
             defaultModel={defaultModel}
             reply={reply}
             setReply={setReply}
+            onSend={() => {
+              sentAt.current = Date.now();
+              // Sent from older entries: go to the newest, where it lands.
+              setWin(null);
+            }}
+            onSendFailed={() => {
+              sentAt.current = 0;
+            }}
           />
         </div>
         {pane ? (

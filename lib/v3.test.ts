@@ -63,11 +63,24 @@ test("17 and 18: limits are characters; a full seed stays under 32,000 and keeps
   }));
   bindings.push({ path: "/LAST/BINDING", note: "" });
   const full = buildSeed(
-    seedInput({ identity: ru(LIMITS.identity), notes, state: ru(LIMITS.state), bindings }),
+    seedInput({
+      identity: ru(LIMITS.identity),
+      notes,
+      state: ru(LIMITS.state),
+      bindings,
+      sharedMemory: true,
+    }),
   );
   expect(full.length).toBeLessThanOrEqual(SEED_MAX_CHARS);
   expect(full).toContain("/LAST/BINDING");
   expect(seedFrameChars()).toBeLessThan(7_000);
+});
+
+test("shared memory off: the seed never names agents_recall; on: rule 14 does", () => {
+  const off = buildSeed(seedInput());
+  expect(off).not.toContain("agents_recall");
+  expect(off).toContain("14. When the user refers to something");
+  expect(buildSeed(seedInput({ sharedMemory: true }))).toContain("call\n    agents_recall");
 });
 
 test("43: the answer-style block is in the dispatcher seed and the worker rules, unchanged", () => {

@@ -58,7 +58,8 @@ hidden front-desk thread.
 ~/.bb/agents/.welcome-agent        (first-install marker: Mochi is created once)
 ~/.bb/agents/<slug>/
   agent.json  tasks.json  chat.jsonl  IDENTITY.md  STATE.md  log/YYYY-MM.md
-  notes.json  routes.json  artifacts.json  starred.json  vis/  kept/  avatar.*
+  notes.json  routes.json  artifacts.json  starred.json  routines.json  vis/  kept/  avatar.*
+  MEMORY.md   (v2 file; read once by the schema-2 migration, never written)
 ```
 
 Plain files, one writer (the plugin), no database. Edit the instructions on the
@@ -70,51 +71,56 @@ message.
 | Key | Default |
 |---|---|
 | `frontDeskProvider` / `frontDeskModel` / `frontDeskReasoning` | `claude-code` / `claude-opus-5-5` / `medium` |
-| `frontDeskPermissionMode` | `accept-edits` |
-| `defaultWorkerProvider` / `defaultWorkerModel` / `defaultWorkerReasoning` | `claude-code` / `claude-opus-5-5` / `medium` |
+| `frontDeskPermissionMode` | `accept-edits` (gate G10 passed) |
+| `defaultWorkerProvider` / `defaultWorkerModel` / `defaultWorkerReasoning` | `""` / `""` / `""` — the default worker model. Empty: the first available coding provider (Claude Code, then Codex), its default model and level. Set it on the plugin's settings page (model list from the host) or with `bb agents worker-model set <provider> [model] [reasoning]` / `reset`. An install upgraded from 0.1.0 keeps `claude-code` / `claude-opus-5-5` / `medium` (stored once at start). |
 | `workerPermissionMode` | `auto` |
 | `maxWorkers` | `2` |
 | `resetAtTokens` | `128000` — reset the front desk's context at this many tokens; never sooner than 4 turns after the last reset |
 | `chatTailEntries` | `12` |
 | `notifyResults` / `notifyNeedsYou` | `true` / `true` |
 | `showDiagnostics` | `false` |
-| `ownerName` | `""` — your name, given once to every front desk; empty means agents say "the user" |
-| `workerMemoryHint` | `""` — one extra line added to every worker brief, for example which memory skill a worker may use |
-| `hindsightUrl` | `""` — shared memory off. Only `https` on `*.ts.net` or `100.64.0.0/10` (Tailscale). |
-| `hindsightBank` / `hindsightWriter` | `""` / `bb-agents` — shared memory also stays off until a bank is named |
+| `hindsightEnabled` | `false` — shared memory (Hindsight) is optional. Off: no `agents_recall` tool, no recall rule in the front-desk prompt, no memory line in worker briefs, no requests. |
+| `hindsightUrl` | `""` — used only when `hindsightEnabled` is on. Only `https` on `*.ts.net` or `100.64.0.0/10`. |
+| `hindsightBank` / `hindsightWriter` | `shared-bank` / `bb-agents` |
+| `routineTimezone` | `""` — zone of routines without their own; empty: the computer's zone |
+| `routinesPerAgent` | `12` |
+| `routineRunsPerAgentDay` / `routineRunsPerDay` | `30` / `60` — routine runs in a rolling 24 h, per agent and across all agents |
 | `hindsightHeaders` | secret, JSON object of request headers (set it before the address) |
 | `showAgentInThread` | `true` |
 | `agentAsksPerHour` / `agentAsksPerDay` | `6` / `20` |
 
-Model routing: the front desk follows any model-routing rules in your BB
-instructions (custom instructions or `AGENTS.md`); without them it uses the
-defaults above.
+Turning shared memory on copies every note of every agent whose switch is on
+(all non-sandbox agents by default) to the bank at once. For a first test set
+`hindsightBank` to a scratch bank and the headers first, then the address,
+then `hindsightEnabled`.
 
-### Optional: shared memory (Hindsight)
-
-Agents can copy their notes to a self-hosted Hindsight
-server reachable over Tailscale, and recall from it. Turning it on copies every
-note of every agent whose switch is on to the bank at once. For a first test
-set `hindsightBank` to a scratch bank and the headers first, then the address.
-
-### Test agents and the routing allowlist
-
-- Agents whose slug starts with `sandbox` are quiet test agents: they never
-  send push notifications, never copy notes to shared memory, and can ask only
-  each other.
-- While `<agentsRoot>/route-test-allow.json` exists, only the thread ids listed
-  in it can receive routed messages. Without the file, routing works normally:
-  when it is not clear which of your threads a message belongs to, the agent
-  asks you first.
+Model of a worker task, first match wins: a model named for the task (the user's
+pick in the composer, or one the front desk passes from the routing in
+`~/.bb/AGENTS.md`); a row for the task kind in `<agentsRoot>/routing-defaults.json`;
+the default worker model above. Its reasoning level applies only in the last
+case. The plugin validates each provider/model pair against BB's catalog.
 
 ## CLI
 
-`bb agents list | create [<name>] [--role …] [--preset companion|plugin-expert|researcher]
-[--project <id>]… [--path <dir>]… | show <slug> | say <slug> <text> [--model <id>
---provider <id> --reasoning <l>] | tasks <slug> | reset <slug> | archive <slug> |
-doctor | sections … | set <slug> … | avatar <slug> --file <img>|--clear |
-notes <slug> [add|rm] | files <slug> | starred <slug> | routes <slug> [rm n] |
-memory [--flush]` — all take `--json`.
+`bb agents list | create <name> --role … [--project <id>]… [--path <dir>]… |
+show <slug> | say <slug> <text> [--model <id> --provider <id> --reasoning <l>] |
+tasks <slug> | reset <slug> | archive <slug> | doctor | sections … | set <slug> … |
+avatar <slug> --file <img>|--clear | notes <slug> [add|rm] | files <slug> |
+starred <slug> | routes <slug> [rm n] | memory [--flush] |
+routine list <slug> | routine fire <slug> <title|id> [--key k] [--data text]` — all take `--json`.
+
+`routine fire` goes through the same `fireRoutine()` checks as the clock:
+paused → `routine_paused`, under the floor → `routine_too_soon`, daily budget
+→ `routine_budget`, a run still open → `routine_busy`, scope or binding changed
+→ `routine_blocked`. It is refused from the plugin's own threads (best effort:
+the CLI context names the calling thread only when BB passes it).
+
+Thread-failure routines (`when: {type:"thread"}`) listen to `thread.failed`.
+The event carries no turn id, so one failure is the thread id plus its
+`updatedAt`; failures of one thread within 60 s of a recorded one are dropped,
+and event routines run at most once an hour. Failures that happen while BB or
+the plugin is down are not replayed. The plugin's own threads (front desks,
+workers, routine runs) never trigger, so a run that fails cannot set itself off.
 
 ## Layout
 

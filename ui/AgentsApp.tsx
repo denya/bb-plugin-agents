@@ -91,6 +91,11 @@ export function AgentHeaderActions({ subPath }: { subPath: string }) {
     { part: "files", icon: "FolderOpen", label: "Files" },
     { part: "starred", icon: "Star", label: "Starred" },
     { part: "memory", icon: "ListTodo", label: "Memory" },
+    {
+      part: "routines",
+      icon: "Clock",
+      label: agent.routines ? `Routines: ${agent.routines} active` : "Routines",
+    },
   ];
   return (
     <div className="flex items-center gap-0.5">
@@ -101,9 +106,12 @@ export function AgentHeaderActions({ subPath }: { subPath: string }) {
           aria-label={i.label}
           title={i.label}
           onClick={() => open(i.part)}
-          className="flex size-8 items-center justify-center rounded-md text-muted-foreground hover:bg-state-hover hover:text-foreground"
+          className="flex h-8 min-w-8 items-center justify-center rounded-md px-1.5 text-muted-foreground hover:bg-state-hover hover:text-foreground"
         >
           <Icon name={i.icon} className="size-4" />
+          {i.part === "routines" && agent.routines ? (
+            <span className="ml-0.5 text-[11px] tabular-nums">{agent.routines}</span>
+          ) : null}
         </button>
       ))}
     </div>

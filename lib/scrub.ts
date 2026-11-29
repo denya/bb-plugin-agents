@@ -9,6 +9,8 @@ const INTERNAL: RegExp[] = [
   /src:[^\s)\]»"'`,;]+/g,
   /\benv_[a-z0-9]+\b/g,
   /\bproj_[a-z0-9]+\b/g,
+  /\brt_[a-z0-9]{8}\b/g,
+  /\brr_[a-z0-9]{8}\b/g,
 ];
 
 /** The pattern of acceptance test 9: nothing public may match it. */

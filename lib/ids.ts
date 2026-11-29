@@ -15,15 +15,14 @@ export const newTicket = (): string => randomBytes(16).toString("hex");
 export const newTaskRef = (): string => `t_${randomAlnum(6)}`;
 /** Client key `ck_` + sixteen characters (spec 4.3). */
 export const newClientKey = (): string => `ck_${randomAlnum(16)}`;
+/** Routine id `rt_` + eight characters (automations design §3). */
+export const newRoutineId = (): string => `rt_${randomAlnum(8)}`;
+/** Routine run id `rr_` + eight characters. */
+export const newRunId = (): string => `rr_${randomAlnum(8)}`;
 /** Attachment handle. */
 export const newAttachmentHandle = (): string => `att_${randomAlnum(6)}`;
 
-export const chatId = (n: number): string => `c_${String(n).padStart(6, "0")}`;
-export const chatNum = (id: string | null | undefined): number => {
-  if (!id) return 0;
-  const m = /^c_(\d+)$/.exec(id);
-  return m ? Number(m[1]) : 0;
-};
+export { chatId, chatNum } from "./chatNum.ts";
 
 export const sha256 = (text: string): string => createHash("sha256").update(text).digest("hex");
 

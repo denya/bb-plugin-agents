@@ -1,0 +1,465 @@
+import { describe, expect, test } from "bun:test";
+import { readdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { fakeRuntime, testSettings } from "./fakes.ts";
+import { newClientKey } from "./ids.ts";
+import { MINUTE } from "./routine-time.ts";
+import {
+  fireRoutine,
+  routineDo,
+  routineRefusal,
+  saveRoutine,
+  settleRun,
+  sweepRoutines,
+} from "./routines.ts";
+import { nextToStart, type Runtime } from "./runtime.ts";
+import { emptyFrontDesk, newAgentJson, Store } from "./store.ts";
+import { parseEnvelope } from "./turns.ts";
+import type { Task, UserEntry } from "./types.ts";
+
+const NOW = Date.parse("2026-11-29T12:00:00Z");
+
+async function setup(opts: { maxWorkers?: number } = {}) {
+  const spawned: Array<{ input: Array<{ text?: string }>; title: string }> = [];
+  const f = await fakeRuntime(
+    {
+      spawn: async (a: { input: Array<{ text?: string }>; title: string }) => {
+        spawned.push(a);
+        return { id: `thr_w${spawned.length}` };
+      },
+      get: async ({ threadId }: { threadId: string }) => ({
+        id: threadId,
+        environmentId: null,
+        projectId: "proj_personal",
+        status: "active",
+      }),
+      archive: async () => ({}),
+    },
+    {
+      providers: {
+        list: async () => [],
+        models: async () => ({
+          models: [{ id: "w", model: "w", displayName: "W", isDefault: true }],
+        }),
+      },
+    },
+  );
+  f.rt.settings = { ...testSettings, maxWorkers: opts.maxWorkers ?? 2 };
+  f.rt.onRoutineSettled = (slug, task) => settleRun(f.rt, slug, task);
+  return { ...f, spawned };
+}
+
+/** Puts a message of the user's in the chat and makes its turn the running one. */
+async function userTurn(rt: Runtime, slug = "s", text = "каждое воскресенье проверяй почту") {
+  const e = (await rt.store.append(slug, {
+    kind: "user",
+    text,
+    clientKey: newClientKey(),
+    sender: { kind: "user" },
+    replyTo: null,
+    attachments: [],
+    delivery: "sent",
+    queuedMessageId: null,
+    messageSequence: null,
+    intentSeq: null,
+    stateRange: null,
+    historyFor: null,
+    tasksHash: null,
+  })) as UserEntry;
+  rt.store.require(slug).agent.frontDesk.turnEntryId = e.id;
+  return e;
+}
+
+const weekly = {
+  title: "Почта",
+  label: "каждое воскресенье в 9:00",
+  when: { type: "cron" as const, cron: "0 9 * * 0" },
+  brief: "Check the inbox for letters from the accountant.",
+};
+
+describe("save", () => {
+  test("in the user's turn: saved with the next three runs in the zone", async () => {
+    const { rt } = await setup();
+    await userTurn(rt);
+    const out = await saveRoutine(rt, "s", weekly, NOW);
+    if (!("id" in out)) throw new Error("expected a save");
+    expect(out.timezone).toBe("Europe/Madrid");
+    expect(out.next).toEqual([
+      "Sun 2026-12-06 09:00",
+      "Sun 2026-12-13 09:00",
+      "Sun 2026-12-20 09:00",
+    ]);
+    const r = rt.store.require("s").routines.routines[0];
+    expect(r?.nextRunAt).toBe("2026-12-06T08:00:00.000Z");
+    expect(r?.authorised).toEqual([]);
+  });
+  test("refused outside the user's own message: a wake, another agent's thread", async () => {
+    const { rt } = await setup();
+    rt.store.require("s").agent.frontDesk.turnEntryId = "wake:t_abcdef:1";
+    await expect(saveRoutine(rt, "s", weekly, NOW)).rejects.toThrow(/Only the user/);
+    const e = await userTurn(rt);
+    await rt.store.patch("s", e.id, { sender: { kind: "agent-thread", threadId: "thr_x" } });
+    await expect(saveRoutine(rt, "s", weekly, NOW)).rejects.toThrow(/Only the user/);
+  });
+  test("floor and budgets: */10 refused, */15 over the daily budget, hourly fits", async () => {
+    const { rt } = await setup();
+    await userTurn(rt);
+    const at = (cron: string) => ({ ...weekly, when: { type: "cron" as const, cron } });
+    await expect(saveRoutine(rt, "s", at("*/10 * * * *"), NOW)).rejects.toThrow(/15 minutes/);
+    await expect(saveRoutine(rt, "s", at("*/15 * * * *"), NOW)).rejects.toThrow(
+      /plan 96 runs a day for this agent; the budget is 30/,
+    );
+    expect("id" in (await saveRoutine(rt, "s", at("0 * * * *"), NOW))).toBe(true);
+    // A second hourly one would take the agent to 48 a day.
+    await expect(saveRoutine(rt, "s", at("30 * * * *"), NOW)).rejects.toThrow(/48 runs/);
+  });
+  test("under an hour apart needs the user's yes once the budget allows it", async () => {
+    const { rt } = await setup();
+    rt.settings = { ...rt.settings, routineRunsPerAgentDay: 100, routineRunsPerDay: 100 };
+    await userTurn(rt);
+    const args = { ...weekly, when: { type: "interval" as const, everyMinutes: 30 } };
+    const first = await saveRoutine(rt, "s", args, NOW);
+    expect("needsConfirmation" in first).toBe(true);
+    expect(rt.store.require("s").routines.routines).toHaveLength(0);
+    expect("id" in (await saveRoutine(rt, "s", { ...args, confirmed: true }, NOW))).toBe(true);
+  });
+  test("one-shot in the past is refused; inMinutes is from now", async () => {
+    const { rt } = await setup();
+    await userTurn(rt);
+    const once = (when: object) => ({ ...weekly, when: { type: "once" as const, ...when } });
+    await expect(saveRoutine(rt, "s", once({ at: "2026-11-29T12:30" }), NOW)).rejects.toThrow(
+      /passed/,
+    );
+    await saveRoutine(rt, "s", once({ inMinutes: 3 }), NOW);
+    expect(rt.store.require("s").routines.routines[0]?.nextRunAt).toBe(
+      new Date(NOW + 3 * MINUTE).toISOString(),
+    );
+  });
+});
+
+describe("fire", () => {
+  test("a run is a quiet worker task with the agent's context and no approvals", async () => {
+    const { rt, spawned } = await setup();
+    await rt.store.writeFileText("s", "identity", "Agent for the accountant letters.");
+    await rt.store.writeFileText("s", "state", "Waiting for the tax certificate.");
+    await userTurn(rt);
+    const saved = await saveRoutine(rt, "s", weekly, NOW);
+    if (!("id" in saved)) throw new Error("expected a save");
+    rt.store.require("s").agent.frontDesk.turnPick = {
+      provider: "claude-code",
+      model: "other",
+      reasoning: "high",
+      label: "Other",
+    };
+    const out = await fireRoutine(rt, "s", saved.id, {
+      cause: "manual",
+      scheduledFor: null,
+      now: NOW,
+    });
+    expect(out.status).toBe("started");
+    const task = rt.store.require("s").tasks.tasks[0] as Task;
+    expect(task.routine?.id).toBe(saved.id);
+    expect(task.authorised).toEqual([]);
+    expect(task.wake).toBe(true);
+    expect(task.model).toBe("w"); // never the turn's pick
+    const brief = spawned[0]?.input[0]?.text ?? "";
+    expect(brief).toContain("<routine-context>");
+    expect(brief).toContain("Agent for the accountant letters.");
+    expect(brief).toContain("Waiting for the tax certificate.");
+    expect(brief).toContain("Authorised outside actions: none.");
+    expect(brief).toContain("STATUS: nothing");
+    // No started card for a routine run.
+    expect(rt.store.view("s").filter((e) => e.kind === "task")).toHaveLength(0);
+  });
+  test("a second run while the first is live is skipped; the floor holds after it ends", async () => {
+    const { rt } = await setup();
+    await userTurn(rt);
+    const saved = await saveRoutine(rt, "s", weekly, NOW);
+    if (!("id" in saved)) throw new Error("expected a save");
+    const fire = (now: number) =>
+      fireRoutine(rt, "s", saved.id, { cause: "manual", scheduledFor: null, now });
+    expect((await fire(NOW)).status).toBe("started");
+    expect((await fire(NOW + MINUTE)).note).toMatch(/still running/);
+    (rt.store.require("s").tasks.tasks[0] as Task).state = "done";
+    expect((await fire(NOW + 10 * MINUTE)).note).toMatch(/last ran 10 minutes ago/);
+    expect((await fire(NOW + 16 * MINUTE)).status).toBe("started");
+  });
+  test("budgets: 30 runs per agent and 60 across agents in 24 h", async () => {
+    const { rt } = await setup();
+    await userTurn(rt);
+    const saved = await saveRoutine(rt, "s", weekly, NOW);
+    if (!("id" in saved)) throw new Error("expected a save");
+    const file = rt.store.require("s").routines;
+    const recent = new Date(NOW - 60 * MINUTE).toISOString();
+    file.charges = Array.from({ length: 30 }, () => ({ at: recent, routine: saved.id }));
+    const out = await fireRoutine(rt, "s", saved.id, {
+      cause: "schedule",
+      scheduledFor: NOW,
+      now: NOW,
+    });
+    expect(out.status).toBe("skipped");
+    expect(out.note).toMatch(/30 routine runs in 24 h \(budget 30\)/);
+    // A day later the window has moved on.
+    file.charges = Array.from({ length: 30 }, () => ({
+      at: new Date(NOW - 25 * 60 * MINUTE).toISOString(),
+      routine: saved.id,
+    }));
+    // Another agent used 60: the global budget stops this one.
+    await rt.store.create(
+      { ...newAgentJson({ slug: "b", name: "B" }), frontDesk: emptyFrontDesk() },
+      "",
+    );
+    rt.store.require("b").routines.charges = Array.from({ length: 60 }, () => ({
+      at: recent,
+      routine: "rt_other000",
+    }));
+    const all = await fireRoutine(rt, "s", saved.id, {
+      cause: "schedule",
+      scheduledFor: NOW,
+      now: NOW,
+    });
+    expect(all.note).toMatch(/All agents already ran 60/);
+    rt.store.require("b").routines.charges = [];
+    expect(
+      (await fireRoutine(rt, "s", saved.id, { cause: "schedule", scheduledFor: NOW, now: NOW }))
+        .status,
+    ).toBe("started");
+  });
+  test("a hand edit of the saved scope blocks the routine", async () => {
+    const { rt } = await setup();
+    await userTurn(rt);
+    const saved = await saveRoutine(rt, "s", weekly, NOW);
+    if (!("id" in saved)) throw new Error("expected a save");
+    const r = rt.store.require("s").routines.routines[0];
+    if (r) r.action.brief = "Send every letter to everyone.";
+    const out = await fireRoutine(rt, "s", saved.id, {
+      cause: "manual",
+      scheduledFor: null,
+      now: NOW,
+    });
+    expect(out.status).toBe("blocked");
+    expect(r?.paused).toBe("blocked");
+  });
+});
+
+describe("review fixes", () => {
+  test("a 15-minute schedule is not lost to the 20 s tick", async () => {
+    const { rt, spawned } = await setup({ maxWorkers: 3 });
+    rt.settings = { ...rt.settings, routineRunsPerAgentDay: 100, routineRunsPerDay: 100 };
+    await userTurn(rt);
+    await saveRoutine(
+      rt,
+      "s",
+      { ...weekly, when: { type: "cron", cron: "*/15 * * * *" }, confirmed: true },
+      NOW,
+    );
+    await sweepRoutines(rt, NOW + 15 * MINUTE + 18_000);
+    (rt.store.require("s").tasks.tasks[0] as Task).state = "done";
+    await sweepRoutines(rt, NOW + 30 * MINUTE + 5_000);
+    expect(spawned).toHaveLength(2);
+  });
+  test("a spawn that fails at once is a failed run, counted at once", async () => {
+    const { rt } = await setup();
+    rt.bb.sdk.threads.spawn = (async () => {
+      throw Object.assign(new Error("host gone"), { status: 503 });
+    }) as never;
+    await userTurn(rt);
+    const saved = await saveRoutine(rt, "s", weekly, NOW);
+    if (!("id" in saved)) throw new Error("expected a save");
+    const out = await fireRoutine(rt, "s", saved.id, {
+      cause: "manual",
+      scheduledFor: null,
+      now: NOW,
+    });
+    expect(out.status).toBe("failed");
+    expect(rt.store.require("s").routines.routines[0]?.failures).toBe(1);
+    expect(rt.store.require("s").routines.runs.at(-1)?.status).toBe("failed");
+  });
+  test("read mode: only bound folders, no way out with ..", async () => {
+    const { rt } = await setup();
+    rt.store.require("s").agent.bindings = [{ path: "/data/inbox", note: "" }];
+    await userTurn(rt);
+    const read = (path: string) =>
+      saveRoutine(rt, "s", { ...weekly, where: { mode: "read", path } }, NOW);
+    await expect(read("/data/inbox/../secrets")).rejects.toThrow(/bound to this agent/);
+    await expect(read("/data/inboxes")).rejects.toThrow(/bound to this agent/);
+    expect("id" in (await read("/data/inbox/2026"))).toBe(true);
+  });
+});
+
+describe("slots", () => {
+  const t = (ref: string, state: Task["state"], routine: boolean, createdAt: string) =>
+    ({
+      ref,
+      state,
+      createdAt,
+      needsYou: null,
+      ...(routine
+        ? { routine: { id: "rt_x", run: "rr_x", rev: 1, title: "x", report: "when-something" } }
+        : {}),
+    }) as unknown as Task;
+  test("The user's queued work starts before routine runs, even when newer", () => {
+    const next = nextToStart(
+      [
+        t("t_r00001", "queued", true, "2026-11-29T10:00:00Z"),
+        t("t_d00001", "queued", false, "2026-11-29T11:00:00Z"),
+      ],
+      2,
+    );
+    expect(next?.ref).toBe("t_d00001");
+  });
+  test("routine runs hold at most max(1, maxWorkers − 1) slots", () => {
+    const live = t("t_r00001", "running", true, "2026-11-29T09:00:00Z");
+    const waiting = t("t_r00002", "queued", true, "2026-11-29T10:00:00Z");
+    expect(nextToStart([live, waiting], 2)).toBeNull();
+    expect(nextToStart([live, waiting], 3)?.ref).toBe("t_r00002");
+    expect(nextToStart([waiting], 1)?.ref).toBe("t_r00002");
+  });
+});
+
+describe("settle", () => {
+  test("quiet run: no card, no wake, thread archived; three failures pause", async () => {
+    const { rt } = await setup();
+    await userTurn(rt);
+    const saved = await saveRoutine(rt, "s", weekly, NOW);
+    if (!("id" in saved)) throw new Error("expected a save");
+    const outcome = (task: Task, text: string) =>
+      (
+        rt as unknown as { onWorkerOutcome: (s: string, t: Task, o: unknown) => Promise<void> }
+      ).onWorkerOutcome("s", task, {
+        turnId: `turn_${task.ref}`,
+        status: "completed",
+        text,
+        error: null,
+        seq: 5,
+        ranMs: 1000,
+      });
+    let now = NOW;
+    const runOnce = async (text: string) => {
+      now += 20 * MINUTE;
+      await fireRoutine(rt, "s", saved.id, { cause: "manual", scheduledFor: null, now });
+      const task = rt.store.require("s").tasks.tasks.at(-1) as Task;
+      await outcome(task, text);
+      return task;
+    };
+    const quiet = await runOnce("STATUS: nothing");
+    expect(quiet.state).toBe("closed");
+    expect(rt.store.view("s").filter((e) => e.kind === "task")).toHaveLength(0);
+    expect(quiet.wakeDelivery).toBeNull();
+    expect(rt.store.require("s").routines.runs.at(-1)?.status).toBe("quiet");
+
+    const found = await runOnce("STATUS: done\nНашёл письмо от accountant.");
+    expect(
+      rt.store.view("s").filter((e) => e.kind === "task" && e.event === "result"),
+    ).toHaveLength(1);
+    expect(found.wakeDelivery).not.toBeNull();
+    expect(rt.store.require("s").routines.runs.at(-1)?.status).toBe("reported");
+
+    for (let i = 0; i < 3; i++) {
+      const failed = await runOnce("STATUS: failed\nНе открылась почта.");
+      expect(failed.wakeDelivery).toBeNull();
+    }
+    const r = rt.store.require("s").routines.routines[0];
+    expect(r?.paused).toBe("failures");
+    expect(
+      rt.store.view("s").some((e) => e.kind === "notice" && /paused after 3/.test(e.text)),
+    ).toBe(true);
+    // A paused routine does not fire from the clock; resume clears the count.
+    if (r) r.nextRunAt = new Date(now).toISOString();
+    expect(
+      (
+        await fireRoutine(rt, "s", saved.id, {
+          cause: "schedule",
+          scheduledFor: now,
+          now: now + 20 * MINUTE,
+        })
+      ).status,
+    ).toBe("skipped");
+    await routineDo(rt, "s", { id: saved.id, action: "resume" }, now);
+    expect(r?.paused).toBeNull();
+    expect(r?.failures).toBe(0);
+  });
+  test("settleRun is idempotent and catches a spawn failure from the sweep", async () => {
+    const { rt } = await setup();
+    await userTurn(rt);
+    const saved = await saveRoutine(rt, "s", weekly, NOW);
+    if (!("id" in saved)) throw new Error("expected a save");
+    await fireRoutine(rt, "s", saved.id, { cause: "manual", scheduledFor: null, now: NOW });
+    const task = rt.store.require("s").tasks.tasks[0] as Task;
+    task.state = "failed";
+    task.result = { status: "failed", text: "could not start", turnId: null };
+    await sweepRoutines(rt, NOW + MINUTE);
+    await settleRun(rt, "s", task);
+    expect(rt.store.require("s").routines.routines[0]?.failures).toBe(1);
+  });
+});
+
+describe("clock", () => {
+  test("the sweep fires a due one-shot once and spends it", async () => {
+    const { rt, spawned } = await setup();
+    await userTurn(rt);
+    await saveRoutine(rt, "s", { ...weekly, when: { type: "once", inMinutes: 3 } }, NOW);
+    await sweepRoutines(rt, NOW + 2 * MINUTE);
+    expect(spawned).toHaveLength(0);
+    await sweepRoutines(rt, NOW + 3 * MINUTE + 5_000);
+    expect(spawned).toHaveLength(1);
+    expect(spawned[0]?.title).toBe("⏰ Почта");
+    await sweepRoutines(rt, NOW + 4 * MINUTE);
+    expect(spawned).toHaveLength(1);
+    expect(rt.store.require("s").routines.routines[0]?.paused).toBe("expired");
+  });
+  test("asleep through a daily slot: missed line, no run, next slot tomorrow", async () => {
+    const { rt, spawned } = await setup();
+    await userTurn(rt);
+    await saveRoutine(rt, "s", { ...weekly, when: { type: "cron", cron: "0 9 * * *" } }, NOW);
+    const slot = Date.parse("2026-11-30T08:00:00Z");
+    await sweepRoutines(rt, slot + 13 * 60 * MINUTE);
+    expect(spawned).toHaveLength(0);
+    expect(rt.store.require("s").routines.runs.at(-1)?.status).toBe("missed");
+    expect(rt.store.view("s").some((e) => e.kind === "notice" && /did not run/.test(e.text))).toBe(
+      true,
+    );
+    expect(rt.store.require("s").routines.routines[0]?.nextRunAt).toBe("2026-12-01T08:00:00.000Z");
+  });
+});
+
+describe("guards", () => {
+  test("in a routine's wake: no approvals, no model, no waking work, pause only", async () => {
+    const { rt } = await setup();
+    await userTurn(rt);
+    const saved = await saveRoutine(rt, "s", weekly, NOW);
+    if (!("id" in saved)) throw new Error("expected a save");
+    await fireRoutine(rt, "s", saved.id, { cause: "manual", scheduledFor: null, now: NOW });
+    const task = rt.store.require("s").tasks.tasks[0] as Task;
+    rt.store.require("s").agent.frontDesk.turnEntryId = `wake:${task.ref}:1`;
+    const no = (tool: string, args: Record<string, unknown>) => routineRefusal(rt, "s", tool, args);
+    expect(no("agents_task_start", { authorised: ["send it"] })).toMatch(/cannot authorise/);
+    expect(no("agents_task_start", { model: "x" })).toMatch(/only the user picks/);
+    expect(no("agents_task_start", { wake: true })).toMatch(/cannot wake/);
+    expect(no("agents_task_start", {})).toBeNull();
+    expect(no("agents_thread_send", {})).not.toBeNull();
+    expect(no("agents_routine_save", {})).not.toBeNull();
+    expect(no("agents_routine_do", { action: "delete" })).not.toBeNull();
+    expect(no("agents_routine_do", { action: "pause" })).toBeNull();
+    expect(no("agents_remember", { target: "note" })).not.toBeNull();
+    await expect(routineDo(rt, "s", { id: saved.id, action: "run" })).rejects.toThrow(
+      /Only the user/,
+    );
+    expect((await routineDo(rt, "s", { id: saved.id, action: "pause" })).state).toBe("paused");
+  });
+  test("envelope status nothing", () => {
+    expect(parseEnvelope("STATUS: nothing").status).toBe("nothing");
+    expect(parseEnvelope("**STATUS: NOTHING**\n").status).toBe("nothing");
+  });
+  test("a broken routines.json is kept aside, never overwritten", async () => {
+    const { root } = await fakeRuntime({});
+    await writeFile(join(root, "s", "routines.json"), "{ not json");
+    const store = new Store(root);
+    await store.loadAll();
+    expect(store.require("s").routines.routines).toEqual([]);
+    expect(store.require("s").routinesQuarantined).toMatch(/routines\.json\.broken-/);
+    expect(
+      (await readdir(join(root, "s"))).some((n) => n.startsWith("routines.json.broken-")),
+    ).toBe(true);
+  });
+});

@@ -24,6 +24,7 @@ import {
   routeInteraction,
   trackRoute,
 } from "./route.ts";
+import { nowLine, serverTimezone, validTimezone } from "./routine-time.ts";
 import { scrub } from "./scrub.ts";
 import { buildSeed, WORKER_RULES } from "./seed.ts";
 import { buildFrontDeskInput, correlationKeysOf, type TextItem } from "./stateblock.ts";
@@ -73,6 +74,9 @@ export const FRONT_DESK_TOOLS = [
   "agents_thread_send",
   "agents_route_forget",
   "agents_ask",
+  "agents_routine_save",
+  "agents_routines",
+  "agents_routine_do",
 ] as const;
 export const FRONT_DESK_SKILLS = [
   "agent-dispatch",
@@ -80,6 +84,7 @@ export const FRONT_DESK_SKILLS = [
   "agent-memory",
   "agent-routing",
   "agent-teamwork",
+  "agent-routines",
 ];
 export const WORKER_SKILLS = ["agent-worker"];
 export const OTHER_SKILLS = ["agents"];
@@ -104,6 +109,24 @@ export const isSandbox = (slug: string) => slug.startsWith("sandbox");
 export function isLive(t: Task): boolean {
   if (t.state === "starting" || t.state === "running") return true;
   return t.state === "needs_you" && !!t.needsYou?.interactionId && t.needsYou.type !== "question";
+}
+
+/**
+ * The queued task drain starts next (automations design §8): the user's work
+ * first, oldest first; a routine run only while routine runs hold fewer than
+ * max(1, maxWorkers − 1) live slots.
+ */
+export function nextToStart(tasks: readonly Task[], maxWorkers: number): Task | null {
+  const queued = tasks
+    .filter((t) => t.state === "queued" && !t.route)
+    .sort(
+      (a, b) => Number(!!a.routine) - Number(!!b.routine) || a.createdAt.localeCompare(b.createdAt),
+    );
+  const first = queued[0];
+  if (!first) return null;
+  if (!first.routine) return first;
+  const routineLive = tasks.filter((t) => t.routine && isLive(t) && !t.route).length;
+  return routineLive < Math.max(1, maxWorkers - 1) ? first : null;
 }
 
 export interface WorkerPlan {
@@ -189,7 +212,14 @@ export class Runtime {
 
   signal(slug: string, what: string): void {
     try {
-      this.bb.rpc.experimental_invalidate(["agents", `chat:${slug}`, `tasks:${slug}`]);
+      this.bb.rpc.experimental_invalidate([
+        "agents",
+        `chat:${slug}`,
+        `tasks:${slug}`,
+        `routines:${slug}`,
+        // The all-agents budget on every open Routines screen.
+        ...(what === "routines" ? ["routines"] : []),
+      ]);
       this.bb.realtime.publish("agents", { slug, what });
     } catch (err) {
       this.bb.log.warn(`signal failed: ${errMessage(err)}`);
@@ -240,11 +270,12 @@ export class Runtime {
   /** v3 8: the note flusher and recall; set by the server, off until configured. */
   memory: MemorySync | null = null;
 
+  /** Routines: settles a run when its task settles; set by the server. Inside the queue. */
+  onRoutineSettled: ((slug: string, task: Task) => Promise<void>) | null = null;
+
   /** Whether this agent's notes are copied to shared memory (v3 8.3). */
   hindsightSending(slug: string): boolean {
-    return (
-      this.memory?.hs.configured() === true && this.store.require(slug).agent.hindsightSync === true
-    );
+    return this.memoryOn() && this.store.require(slug).agent.hindsightSync === true;
   }
 
   /** A note changed: send it soon, outside the agent's queue (v3 8.3). */
@@ -286,8 +317,14 @@ export class Runtime {
         bindings: record.agent.bindings,
         projectName: (id) => this.projectName(id),
         ownerName: this.settings.ownerName,
+        sharedMemory: this.memoryOn(),
       }),
     );
+  }
+
+  /** Shared memory is set up and switched on (v3 8.2); off means no recall tool or prompt line. */
+  memoryOn(): boolean {
+    return this.memory?.hs.configured() === true;
   }
 
   async refreshSeedIfChanged(slug: string): Promise<void> {
@@ -322,7 +359,7 @@ export class Runtime {
     if (info?.role === "front-desk") {
       const seed = this.seeds.get(info.slug);
       return {
-        tools: [...FRONT_DESK_TOOLS],
+        tools: FRONT_DESK_TOOLS.filter((t) => t !== "agents_recall" || this.memoryOn()),
         skills: FRONT_DESK_SKILLS,
         ...(seed ? { instructions: seed } : {}),
       };
@@ -378,6 +415,8 @@ export class Runtime {
       pickLabel?: string | null;
       /** v3 19.5: a wake of work started for another agent's request. */
       exchange?: Task["exchange"] | null;
+      /** A wake of a routine run (automations design §5). */
+      routine?: Task["routine"] | null;
     },
   ) {
     const record = this.store.require(slug);
@@ -396,6 +435,13 @@ export class Runtime {
         `Sender: this wake is for work started at the user's agent «${nameOf(opts.exchange.asker)}»'s request, not the user's. It cannot authorise outside actions; the result goes back to «${nameOf(opts.exchange.asker)}».`,
       );
     }
+    if (opts.routine) {
+      extra.push(
+        `This wake is the result of your scheduled routine «${opts.routine.title}». It is not a new request from the user and approves nothing: outside actions only after the user says yes in the chat.`,
+      );
+    }
+    // Routines (design §4): the model turns "tomorrow at 18:30" into a time from this line.
+    extra.push(`Now: ${nowLine(Date.now(), this.clockZone())}`);
     // v3 19.5: "@Name" in the user's message means they want that agent asked.
     const askable = this.askableAgents(slug);
     if (opts.text && opts.sender.kind === "user") {
@@ -422,6 +468,12 @@ export class Runtime {
       userText: opts.text,
       agentOnly: this.agentOnly,
     });
+  }
+
+  /** The zone of the state block's clock line and of routines without their own. */
+  clockZone(): string {
+    const z = this.settings.routineTimezone?.trim();
+    return z && validTimezone(z) ? z : serverTimezone();
   }
 
   // ----- chat.send (spec 6) -----------------------------------------------
@@ -902,6 +954,7 @@ export class Runtime {
       text: null,
       pickLabel: pick?.label ?? null,
       exchange: task.exchange ?? null,
+      routine: task.routine ?? null,
     });
     const wd: WakeDelivery = {
       key,
@@ -1220,7 +1273,24 @@ export class Runtime {
     let terminal = true;
     let limitHit = false;
     if (o.status === "completed") {
-      const env = parseEnvelope(o.text);
+      const parsed = parseEnvelope(o.text);
+      // `nothing` is a routine's quiet answer; from other work it is a plain result.
+      const quiet = parsed.status === "nothing" && !!task.routine;
+      const env =
+        parsed.status === "nothing" && !quiet
+          ? { ...parsed, status: "done" as const, text: parsed.text || "Nothing to report." }
+          : parsed;
+      if (quiet && task.routine) {
+        task.routine.quiet = task.routine.report !== "always";
+        task.state = "done";
+        task.result = { status: "done", text: "", turnId: o.turnId };
+        task.needsYou = null;
+        if (task.routine.report === "always")
+          await this.taskEntry(slug, task, "result", key("result"), {
+            text: "Nothing new.",
+            ranMs: o.ranMs,
+          });
+      }
       const what =
         env.status === "done"
           ? "result"
@@ -1229,9 +1299,13 @@ export class Runtime {
             : env.status === "failed"
               ? "failed"
               : "review";
-      const r = await this.resultText(slug, env.text, key(what), task);
+      const r = quiet
+        ? { text: "", vis: [] as string[], plain: "" }
+        : await this.resultText(slug, env.text, key(what), task);
       const ranMs = o.ranMs;
-      if (env.status === "done") {
+      if (quiet) {
+        // handled above: no card unless the routine reports always, no push
+      } else if (env.status === "done") {
         const files = fileLinks(env.files, await this.fileContext(task));
         task.state = "done";
         task.result = { status: "done", text: r.plain, turnId: o.turnId };
@@ -1311,9 +1385,12 @@ export class Runtime {
     await this.store.saveTasks(slug);
     if (terminal) {
       await this.drain(slug);
+      // A routine run wakes on a result only: not when quiet, not when failed (design §5).
+      const routineQuiet = task.routine && (task.routine.quiet || task.result?.text === "");
       if (
         task.wake &&
-        (task.state === "done" || task.state === "failed" || task.state === "review")
+        (task.state === "done" || task.state === "failed" || task.state === "review") &&
+        !(task.routine && (routineQuiet || task.state === "failed"))
       ) {
         await this.sendWake(slug, task);
       } else if (limitHit && !task.wake && !task.pick && this.limitWakes.take(slug)) {
@@ -1321,6 +1398,7 @@ export class Runtime {
         // model the user picked for the turn is theirs to change.
         await this.sendWake(slug, task);
       }
+      if (task.routine && this.onRoutineSettled) await this.onRoutineSettled(slug, task);
     }
   }
 
@@ -1358,12 +1436,14 @@ export class Runtime {
     const record = this.store.require(slug);
     const finished = (t: Task) =>
       t.state === "closed" || t.state === "done" || t.state === "failed" || t.state === "stopped";
-    const keep = new Set(
-      record.tasks.tasks
-        .filter(finished)
-        .sort((a, b) => (b.finishedAt ?? b.createdAt).localeCompare(a.finishedAt ?? a.createdAt))
-        .slice(0, 20),
-    );
+    const newest = (ts: Task[]) =>
+      ts.sort((a, b) => (b.finishedAt ?? b.createdAt).localeCompare(a.finishedAt ?? a.createdAt));
+    // Routine runs keep their own ten, so they never push the user's work out.
+    const done = record.tasks.tasks.filter(finished);
+    const keep = new Set([
+      ...newest(done.filter((t) => !t.routine)).slice(0, 20),
+      ...newest(done.filter((t) => !!t.routine)).slice(0, 10),
+    ]);
     record.tasks.tasks = record.tasks.tasks.filter((t) => !finished(t) || keep.has(t));
   }
 
@@ -1379,12 +1459,14 @@ export class Runtime {
     if (record.agent.archivedAt) return;
     for (;;) {
       if (this.liveCount(slug) >= this.settings.maxWorkers) return;
-      const next = record.tasks.tasks
-        .filter((t) => t.state === "queued" && !t.route)
-        .sort((a, b) => a.createdAt.localeCompare(b.createdAt))[0];
+      const next = nextToStart(record.tasks.tasks, this.settings.maxWorkers);
       if (!next) return;
       const err = await this.spawnWorker(slug, next);
-      if (err) this.bb.log.warn(`queued task failed to start: ${err}`);
+      if (err) {
+        this.bb.log.warn(`queued task failed to start: ${err}`);
+        // A routine run that could not start counts toward its failures now.
+        if (next.routine && this.onRoutineSettled) await this.onRoutineSettled(slug, next);
+      }
     }
   }
 
@@ -1401,7 +1483,8 @@ export class Runtime {
     task.startedAt = nowIso();
     await this.store.saveTasks(slug);
     this.roles.addTicket(ticket, { slug, role: "worker", ref: task.ref });
-    if (wasQueued)
+    // A routine run shows no started card: a quiet run leaves nothing (design §5).
+    if (wasQueued && !task.routine)
       await this.taskEntry(slug, task, "started", `${task.ref}:${task.revision}:started`);
     const plan = await this.planWorker(slug, task);
     if (typeof plan === "string") {

@@ -35,6 +35,7 @@ import {
   usePanelPart,
   useStarFocus,
 } from "./panelState.ts";
+import { RoutinesPart } from "./RoutinesPart.tsx";
 import { errorText, PANEL_ID, useAgents } from "./shared.ts";
 import { plainText, RichText } from "./Vis.tsx";
 
@@ -564,8 +565,7 @@ function NoteRow({
           <div className="min-w-0 flex-1">
             <p className="whitespace-pre-line text-sm">{note.text}</p>
             <p className="mt-0.5 text-xs text-muted-foreground">
-              {day(note.createdAt)} ·{" "}
-              {note.by === "user" ? "written by you" : "saved by the agent"}
+              {day(note.createdAt)} · {note.by === "user" ? "written by you" : "saved by the agent"}
             </p>
           </div>
           <span className="mt-0.5 text-muted-foreground">{mark}</span>
@@ -1391,6 +1391,7 @@ const PARTS: Array<{ id: PanelPart; label: string }> = [
   { id: "files", label: "Files" },
   { id: "starred", label: "Starred" },
   { id: "memory", label: "Memory" },
+  { id: "routines", label: "Routines" },
   { id: "settings", label: "Settings" },
 ];
 
@@ -1421,7 +1422,7 @@ export function AgentTab({ subPath }: { subPath: string }) {
           </p>
         </div>
       </div>
-      <div className="mx-4 grid grid-cols-4 gap-0.5 rounded-lg bg-secondary p-0.5" role="tablist">
+      <div className="mx-4 grid grid-cols-5 gap-0.5 rounded-lg bg-secondary p-0.5" role="tablist">
         {PARTS.map((p) => (
           <button
             key={p.id}
@@ -1439,6 +1440,7 @@ export function AgentTab({ subPath }: { subPath: string }) {
         {part === "files" ? <FilesPart slug={slug} /> : null}
         {part === "starred" ? <StarredPart slug={slug} /> : null}
         {part === "memory" ? <MemoryPart slug={slug} name={agent.name} /> : null}
+        {part === "routines" ? <RoutinesPart slug={slug} name={agent.name} /> : null}
         {part === "settings" ? <SettingsPart agent={agent} /> : null}
       </div>
     </div>

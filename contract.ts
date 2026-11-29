@@ -20,6 +20,46 @@ const file = z.enum(["identity", "memory", "state"]);
 // v3 3.6: only the instructions are written from the page.
 const writableFile = z.enum(["identity"]);
 const ok = z.object({ ok: z.literal(true) });
+const runStatus = z.enum([
+  "reserved",
+  "running",
+  "reported",
+  "quiet",
+  "failed",
+  "skipped",
+  "missed",
+]);
+const routineRun = z.object({
+  id: z.string(),
+  at: z.string(),
+  when: z.string(),
+  cause: z.string(),
+  status: runStatus,
+  outcome: z.string(),
+  anchor: z.string().nullable(),
+});
+const routineView = z.object({
+  id: z.string(),
+  title: z.string(),
+  label: z.string(),
+  trigger: z.string(),
+  zone: z.string(),
+  kind: z.enum(["cron", "once", "interval", "hook", "thread"]),
+  state: z.enum(["active", "paused", "blocked", "done"]),
+  why: z.string().nullable(),
+  next: z.object({ at: z.string(), when: z.string() }).nullable(),
+  running: z.boolean(),
+  last: routineRun.nullable(),
+  recent: z.array(routineRun).max(5),
+  runs24h: z.number().int(),
+});
+// The default worker model setting; empty fields mean "BB picks".
+const workerDefault = z.object({
+  provider: z.string().max(80),
+  model: z.string().max(120),
+  reasoning: z.string().max(20),
+});
+const budget = z.object({ used: z.number().int(), limit: z.number().int() });
 
 export const rpcContract = defineRpcContract({
   "agents.list": {
@@ -130,6 +170,12 @@ export const rpcContract = defineRpcContract({
       hasNewer: z.boolean(),
       working: z.boolean(),
       starred: z.array(z.string()),
+      read: z.object({ cursor: z.string().nullable(), ahead: z.array(z.string()) }),
+      unread: z.object({
+        count: z.number().int(),
+        firstId: z.string().nullable(),
+        firstTs: z.string().nullable(),
+      }),
     }),
     tags: ({ slug }) => [`chat:${slug}`],
   },
@@ -167,7 +213,10 @@ export const rpcContract = defineRpcContract({
     input: z.object({ slug, entryId: z.string() }).strict(),
     output: json<PublicEntry>(),
   },
-  "chat.markRead": { input: z.object({ slug, entryId: z.string() }).strict(), output: ok },
+  "chat.markRead": {
+    input: z.object({ slug, entryIds: z.array(z.string()).min(1).max(200) }).strict(),
+    output: ok,
+  },
   "tasks.list": {
     input: z.object({ slug }).strict(),
     output: z.object({ tasks: z.array(json<TaskView>()) }),
@@ -202,6 +251,31 @@ export const rpcContract = defineRpcContract({
     tags: ({ slug }) => [`routes:${slug}`],
   },
   "routes.remove": { input: z.object({ slug, key: z.string() }).strict(), output: ok },
+  // Automations design §7, step 3: the agent's Routines screen.
+  "routines.list": {
+    input: z.object({ slug }).strict(),
+    output: z.object({
+      zone: z.string(),
+      now: z.string(),
+      agent: budget,
+      all: budget,
+      routines: z.array(routineView),
+    }),
+    tags: ({ slug }) => [`routines:${slug}`, `tasks:${slug}`, "routines"],
+  },
+  "routines.do": {
+    input: z
+      .object({
+        slug,
+        id: z.string().regex(/^rt_[a-z0-9]{8}$/),
+        action: z.enum(["pause", "resume", "delete", "run"]),
+      })
+      .strict(),
+    output: z.discriminatedUnion("ok", [
+      z.object({ ok: z.literal(true), state: z.string(), note: z.string().nullable() }),
+      z.object({ ok: z.literal(false), code: z.string(), text: z.string() }),
+    ]),
+  },
   "files.read": {
     input: z.object({ slug, file }).strict(),
     output: z.object({ content: z.string(), sha256: z.string() }),
@@ -326,6 +400,30 @@ export const rpcContract = defineRpcContract({
   "vis.source": {
     input: z.object({ slug, id: z.string().regex(/^v_[0-9a-f]{12}_[0-9]$/) }).strict(),
     output: z.object({ html: z.string() }),
+  },
+  "workerDefault.get": {
+    input: z.null(),
+    output: workerDefault.extend({
+      primaryHostId: z.string().nullable(),
+      shipped: workerDefault,
+      summary: z.string(),
+      /** What a task with no pick would run on now; null when nothing resolves. */
+      effective: z
+        .object({
+          provider: z.string(),
+          model: z.string(),
+          label: z.string(),
+          reasoning: z.string(),
+        })
+        .nullable(),
+      /** Why the saved default does not resolve now; the picker then shows BB's pick. */
+      effectiveError: z.string().nullable(),
+    }),
+    tags: () => ["workerDefault"],
+  },
+  "workerDefault.set": {
+    input: workerDefault.partial().strict(),
+    output: workerDefault,
   },
   doctor: {
     input: z.null(),
