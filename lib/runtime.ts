@@ -14,6 +14,7 @@ import { type FileContext, fileLinks } from "./files.ts";
 import { chatNum, newAttachmentHandle, newTicket } from "./ids.ts";
 import { isLimitError, LimitWakes } from "./limits.ts";
 import type { MemorySync } from "./memsync.ts";
+import { quoteOf, replyLine, turnOfKeys, turnWork, workOf } from "./reply.ts";
 import { resetDecision } from "./reset.ts";
 import type { RoleInfo, Roles } from "./roles.ts";
 import {
@@ -40,6 +41,7 @@ import {
   solicitedTurn,
   TURN_EVENT_TYPES,
   type TurnOutcome,
+  turnRequests,
 } from "./turns.ts";
 import type {
   AgentFile,
@@ -409,6 +411,7 @@ export class Runtime {
     opts: {
       sender: UserEntry["sender"];
       replyToRef: string | null;
+      replyQuote?: string | null;
       attachments: readonly AttachmentRecord[];
       key: string;
       wakeRef: string | null;
@@ -463,6 +466,7 @@ export class Runtime {
       now: Date.now(),
       sender: opts.sender,
       replyToRef: opts.replyToRef,
+      replyQuote: opts.replyQuote ?? null,
       attachments: opts.attachments,
       correlationKey: opts.key,
       wakeRef: opts.wakeRef,
@@ -491,6 +495,8 @@ export class Runtime {
         mimeType: string | null;
       }>;
       replyTo: string | null;
+      /** The chat entry replied to: its task and quote are taken from it here. */
+      replyEntry?: string | null;
       sender: UserEntry["sender"];
       pick?: ModelPick | null;
     },
@@ -511,14 +517,23 @@ export class Runtime {
         mimeType: a.mimeType,
         sourceProjectId: this.personalProjectId ?? "",
       }));
-      const replyToRef =
-        input.replyTo && this.store.task(slug, input.replyTo) ? input.replyTo : null;
+      // A reply names the entry; its task and quote come from the server's copy.
+      const quoted = input.replyEntry ? this.store.entry(slug, input.replyEntry) : undefined;
+      const quote = quoted ? quoteOf(quoted) : null;
+      const fromEntry = quoted && quote ? workOf(quoted, record.tasks.tasks) : null;
+      // A bare task ref only from callers that name no entry (old drafts, agents).
+      const replyToRef = input.replyEntry
+        ? fromEntry
+        : input.replyTo && this.store.task(slug, input.replyTo)
+          ? input.replyTo
+          : null;
       const added = await this.store.append(slug, {
         kind: "user",
         text: input.text,
         clientKey: input.clientKey,
         sender: input.sender,
         replyTo: replyToRef,
+        ...(quoted && quote ? { replyEntry: quoted.id, quote } : {}),
         attachments,
         delivery: "pending",
         queuedMessageId: null,
@@ -572,6 +587,12 @@ export class Runtime {
     const built = this.buildInput(slug, {
       sender: entry.sender,
       replyToRef: entry.replyTo,
+      replyQuote: entry.quote
+        ? replyLine(
+            entry.quote,
+            entry.replyEntry ? (this.store.entry(slug, entry.replyEntry)?.ts ?? null) : null,
+          )
+        : null,
       attachments: entry.attachments,
       key: entry.clientKey,
       wakeRef: null,
@@ -1063,6 +1084,15 @@ export class Runtime {
           // synthetic "start" outcome (spawn failed) is the plugin's own.
           solicited: outcome.turnId === "start" || solicitedTurn(rows, outcome.turnId),
           mixed: mixedTurn(rows, outcome.turnId),
+          // What this turn answered, from its own requests: the running turn's
+          // entry only when this is the one live outcome (not a replayed batch).
+          turnEntryId:
+            turnOfKeys(
+              turnRequests(rows, outcome.turnId).flatMap((r) =>
+                correlationKeysOf(((r.data ?? {}) as { input?: unknown[] }).input ?? []),
+              ),
+              this.store.view(slug),
+            ) ?? (outcomes.length === 1 ? record.agent.frontDesk.turnEntryId : null),
         });
       else if (task) await this.onWorkerOutcome(slug, task, outcome);
     }
@@ -1090,7 +1120,10 @@ export class Runtime {
     slug: string,
     threadId: string,
     o: TurnOutcome,
-    who: { solicited: boolean; mixed: boolean } = { solicited: true, mixed: false },
+    who: { solicited: boolean; mixed: boolean; turnEntryId?: string | null } = {
+      solicited: true,
+      mixed: false,
+    },
   ): Promise<void> {
     const fd = this.store.require(slug).agent.frontDesk;
     if (!who.solicited) {
@@ -1116,10 +1149,18 @@ export class Runtime {
         const ex = await this.extract(slug, o.text, eventKey, null);
         const text = scrub(ex.text, this.titleOf(slug), this.noteIdOf(slug));
         if (text !== "") {
+          // A reply to this message continues the work its turn was about.
+          const turnId = who.turnEntryId === undefined ? fd.turnEntryId : who.turnEntryId;
+          const about = turnWork(
+            turnId,
+            turnId ? this.store.entry(slug, turnId) : undefined,
+            this.store.require(slug).tasks.tasks,
+          );
           await this.append(slug, {
             kind: "agent",
             text,
             ...(ex.ids.length ? { vis: ex.ids } : {}),
+            ...(about ? { about } : {}),
             eventKey,
           });
           // v3 19.5: an answer to another agent's ask goes back to it.

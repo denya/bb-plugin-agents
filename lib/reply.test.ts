@@ -1,0 +1,356 @@
+// Replies to an earlier message: the quote, the work it continues, the
+// front-desk lines, and chat.send end to end on a fake SDK.
+
+import { expect, test } from "bun:test";
+import { fakeRuntime } from "./fakes.ts";
+import {
+  canQuote,
+  QUOTE_MAX,
+  quoteOf,
+  replyLine,
+  SWIPE_REPLY_PX,
+  swipeAxis,
+  swipeOffset,
+  turnOfKeys,
+  turnWork,
+  workOf,
+} from "./reply.ts";
+import { buildFrontDeskInput } from "./stateblock.ts";
+import { newAgentJson } from "./store.ts";
+import type { AgentEntry, PublicEntry, Task, TaskEntry, UserEntry } from "./types.ts";
+
+const task = (ref: string, extra: Partial<Task> = {}): Task =>
+  ({ ref, title: `Task ${ref}`, state: "done", ...extra }) as Task;
+
+const user = (id: string, extra: Partial<UserEntry> = {}): UserEntry => ({
+  id,
+  ts: "2026-11-29T10:00:00.000Z",
+  kind: "user",
+  text: "hello",
+  clientKey: "ck_aaaaaaaaaaaaaaaa",
+  sender: { kind: "user" },
+  replyTo: null,
+  attachments: [],
+  delivery: "sent",
+  queuedMessageId: null,
+  messageSequence: null,
+  intentSeq: null,
+  stateRange: null,
+  historyFor: null,
+  tasksHash: null,
+  ...extra,
+});
+
+const agentMsg = (id: string, about?: string): AgentEntry => ({
+  id,
+  ts: "2026-11-29T10:01:00.000Z",
+  kind: "agent",
+  text: "The accountant answered.\n::agents-vis v_1\nSee above.",
+  ...(about ? { about } : {}),
+});
+
+const card = (id: string, ref: string, text = "B is cheapest"): TaskEntry => ({
+  id,
+  ts: "2026-11-29T10:02:00.000Z",
+  kind: "task",
+  task: ref,
+  thread: null,
+  event: "result",
+  title: "Compare quotes",
+  model: "m",
+  text,
+});
+
+test("quotes keep one line of text, at most QUOTE_MAX, without vis markers", () => {
+  expect(quoteOf(agentMsg("c_000002"))).toEqual({
+    by: "agent",
+    label: "",
+    text: "The accountant answered. See above.",
+  });
+  const long = quoteOf(user("c_000001", { text: "x".repeat(QUOTE_MAX + 50) }));
+  expect(long?.text.length).toBe(QUOTE_MAX);
+  expect(long?.text.endsWith("…")).toBe(true);
+  expect(quoteOf(card("c_000003", "t_aaaaaa"))).toEqual({
+    by: "task",
+    label: "Compare quotes",
+    text: "B is cheapest",
+  });
+  const fromAgent = user("c_000004", {
+    sender: {
+      kind: "agent",
+      slug: "manetes",
+      exchange: { id: "x", asker: "s", depth: 1, chain: [] },
+    },
+  });
+  expect(quoteOf(fromAgent)).toMatchObject({ by: "relay", label: "manetes" });
+});
+
+test("status lines and notices cannot be quoted", () => {
+  const started = {
+    ...card("c_000005", "t_aaaaaa"),
+    event: "started",
+    text: undefined,
+  } as TaskEntry;
+  expect(canQuote(started)).toBe(false);
+  const notice: PublicEntry = {
+    id: "c_000006",
+    ts: "",
+    kind: "notice",
+    level: "info",
+    text: "The agent was stopped.",
+  };
+  expect(canQuote(notice)).toBe(false);
+  expect(quoteOf(notice)).toBeNull();
+});
+
+test("the work of a message: card → its task, agent → about, user → its reply target", () => {
+  const tasks = [task("t_aaaaaa"), task("t_bbbbbb")];
+  expect(workOf(card("c_000003", "t_aaaaaa"), tasks)).toBe("t_aaaaaa");
+  expect(workOf(agentMsg("c_000002", "t_bbbbbb"), tasks)).toBe("t_bbbbbb");
+  expect(workOf(agentMsg("c_000002"), tasks)).toBeNull();
+  expect(workOf(user("c_000001", { replyTo: "t_aaaaaa" }), tasks)).toBe("t_aaaaaa");
+  // A task that no longer exists is no target.
+  expect(workOf(card("c_000003", "t_gone00"), tasks)).toBeNull();
+});
+
+test("an agent message is about its turn's wake, reply target, or the one task it started", () => {
+  const tasks = [
+    task("t_aaaaaa", { turn: "c_000010" }),
+    task("t_bbbbbb", { turn: "c_000011" }),
+    task("t_cccccc", { turn: "c_000011" }),
+  ];
+  expect(turnWork("wake:t_bbbbbb:2", undefined, tasks)).toBe("t_bbbbbb");
+  expect(turnWork("wake:t_zzzzzz:2", undefined, tasks)).toBeNull();
+  expect(turnWork("c_000012", user("c_000012", { replyTo: "t_cccccc" }), tasks)).toBe("t_cccccc");
+  expect(turnWork("c_000010", user("c_000010"), tasks)).toBe("t_aaaaaa");
+  // Two tasks started in one turn: a reply to its message cannot pick one.
+  expect(turnWork("c_000011", user("c_000011"), tasks)).toBeNull();
+  expect(turnWork(null, undefined, tasks)).toBeNull();
+});
+
+test("the front desk gets Reply target and the quoted message", () => {
+  const line = replyLine(
+    { by: "agent", label: "", text: "The accountant answered." },
+    "2026-11-29T10:01:00.000Z",
+  );
+  expect(line).toBe("Replying to your message (2026-11-29 10:01 UTC): «The accountant answered.»");
+  expect(replyLine({ by: "task", label: "Compare quotes", text: "B" }, null)).toBe(
+    "Replying to the result card «Compare quotes»: «B»",
+  );
+  const agent = newAgentJson({ slug: "s", name: "S" });
+  agent.frontDesk.historySentForGeneration = agent.frontDesk.generation;
+  const built = buildFrontDeskInput({
+    agent,
+    entries: [],
+    tasks: [],
+    tailEntries: 0,
+    now: Date.now(),
+    sender: { kind: "user" },
+    replyToRef: "t_aaaaaa",
+    replyQuote: line,
+    attachments: [],
+    correlationKey: "k",
+    wakeRef: null,
+    userText: "ok",
+    agentOnly: true,
+  });
+  const state = built.items.map((i) => i.text).join("\n");
+  expect(state).toContain(`Reply target: t_aaaaaa\n${line}`);
+});
+
+test("swipe: the axis is fixed after 8 px; only a sideways drag to the left is a reply", () => {
+  expect(swipeAxis(-5, 1)).toBeNull();
+  expect(swipeAxis(-30, 2)).toBe("x");
+  expect(swipeAxis(30, 0)).toBe("y");
+  expect(swipeAxis(-30, -40)).toBe("y");
+  expect(swipeAxis(2, 12)).toBe("y");
+  expect(swipeOffset(-30)).toBe(-30);
+  expect(swipeOffset(20)).toBe(0);
+  expect(swipeOffset(-500)).toBeLessThanOrEqual(-SWIPE_REPLY_PX);
+  expect(swipeOffset(-500)).toBe(-72);
+});
+
+test("cards the chat shows as messages can be quoted, also without text", () => {
+  const filesOnly = { ...card("c_000007", "t_aaaaaa"), text: "" } as TaskEntry;
+  expect(canQuote(filesOnly)).toBe(true);
+  const question = {
+    ...card("c_000008", "t_aaaaaa", "Which bank?"),
+    event: "needs_you",
+    needsType: "question",
+  } as TaskEntry;
+  expect(quoteOf(question)).toMatchObject({ by: "task", event: "needs_you" });
+  expect(replyLine(quoteOf(question) as NonNullable<ReturnType<typeof quoteOf>>, null)).toBe(
+    "Replying to the question card «Compare quotes»: «Which bank?»",
+  );
+  const approval = { ...question, needsType: "approval" } as TaskEntry;
+  expect(canQuote(approval)).toBe(false);
+});
+
+test("a finished turn's entry comes from its own request keys, the latest first", () => {
+  const entries = [user("c_000010"), user("c_000012", { clientKey: "ck_bbbbbbbbbbbbbbbb" })];
+  expect(turnOfKeys(["ck_aaaaaaaaaaaaaaaa"], entries)).toBe("c_000010");
+  expect(turnOfKeys(["ck_aaaaaaaaaaaaaaaa", "ck_bbbbbbbbbbbbbbbb"], entries)).toBe("c_000012");
+  expect(turnOfKeys(["wake:t_aaaaaa:3"], entries)).toBe("wake:t_aaaaaa:3");
+  expect(turnOfKeys(["ck_unknown000000000"], entries)).toBeNull();
+  expect(turnOfKeys([], entries)).toBeNull();
+});
+
+// ----- chat.send end to end ----------------------------------------------------------
+
+type Rt = Awaited<ReturnType<typeof fakeRuntime>>["rt"];
+const setBusy = (rt: Rt, busy: boolean) => {
+  (rt as unknown as { frontDeskBusy: () => Promise<boolean> }).frontDeskBusy = async () => busy;
+};
+
+async function sendSetup() {
+  const sent: Array<Array<{ text?: string }>> = [];
+  const { rt, store } = await fakeRuntime({
+    get: async () => ({ id: "thr_fd", status: "idle", archivedAt: null, deletedAt: null }),
+    send: async (a: { input: Array<{ text?: string }> }) => {
+      sent.push(a.input);
+      return { delivery: "sent", messageSequence: sent.length };
+    },
+    queuedMessages: { list: async () => [] },
+  });
+  setBusy(rt, false);
+  const rec = store.require("s");
+  rec.tasks.tasks.push(
+    task("t_aaaaaa", { title: "Compare quotes", state: "done" }),
+    task("t_bbbbbb", {
+      title: "Bar sale",
+      state: "running",
+      route: { threadId: "thr_bar", title: "Bar sale" } as Task["route"],
+    }),
+  );
+  return { rt, store, sent };
+}
+
+const stateOf = (input: Array<{ text?: string }> | undefined) =>
+  (input ?? []).map((i) => i.text ?? "").join("\n");
+
+test("chat.send: a reply to an agent notice continues the task it was about", async () => {
+  const { rt, store, sent } = await sendSetup();
+  const notice = (await store.append("s", {
+    kind: "agent",
+    text: "Accountant sent the tax certificate.",
+    about: "t_aaaaaa",
+  })) as AgentEntry;
+  const out = await rt.chatSend("s", {
+    clientKey: "ck_bbbbbbbbbbbbbbbb",
+    text: "Forward it to the client",
+    attachments: [],
+    replyTo: null,
+    replyEntry: notice.id,
+    sender: { kind: "user" },
+  });
+  expect(out.replyTo).toBe("t_aaaaaa");
+  expect(out.replyEntry).toBe(notice.id);
+  expect(out.quote).toEqual({
+    by: "agent",
+    label: "",
+    text: "Accountant sent the tax certificate.",
+  });
+  const state = stateOf(sent.at(-1));
+  expect(state).toContain("Reply target: t_aaaaaa");
+  expect(state).toContain("Replying to your message");
+  expect(state).toContain("«Accountant sent the tax certificate.»");
+});
+
+test("chat.send: the server's entry decides the target, not the client's ref", async () => {
+  const { rt, store, sent } = await sendSetup();
+  const routed = (await store.append(
+    "s",
+    card("", "t_bbbbbb", "Buyer asked for the lease"),
+  )) as TaskEntry;
+  const out = await rt.chatSend("s", {
+    clientKey: "ck_cccccccccccccccc",
+    text: "Tell them yes",
+    attachments: [],
+    replyTo: "t_aaaaaa",
+    replyEntry: routed.id,
+    sender: { kind: "user" },
+  });
+  // The routed message's task, so agents_thread_send sees its thread (route.ts replyThreadId).
+  expect(out.replyTo).toBe("t_bbbbbb");
+  expect(store.require("s").tasks.tasks.find((t) => t.ref === out.replyTo)?.route?.threadId).toBe(
+    "thr_bar",
+  );
+  expect(stateOf(sent.at(-1))).toContain("Reply target: t_bbbbbb");
+
+  // A named entry that cannot be quoted does not let the client's ref through.
+  const forged = await rt.chatSend("s", {
+    clientKey: "ck_gggggggggggggggg",
+    text: "x",
+    attachments: [],
+    replyTo: "t_aaaaaa",
+    replyEntry: "c_999999",
+    sender: { kind: "user" },
+  });
+  expect(forged.replyTo).toBeNull();
+  // Without an entry (an old draft's task chip) the ref of an existing task still counts.
+  const legacy = await rt.chatSend("s", {
+    clientKey: "ck_hhhhhhhhhhhhhhhh",
+    text: "y",
+    attachments: [],
+    replyTo: "t_aaaaaa",
+    sender: { kind: "user" },
+  });
+  expect(legacy.replyTo).toBe("t_aaaaaa");
+});
+
+test("chat.send: a reply to a message with no work still quotes it; unknown entries are dropped", async () => {
+  const { rt, store, sent } = await sendSetup();
+  const plain = (await store.append("s", {
+    kind: "agent",
+    text: "Morning summary.",
+  })) as AgentEntry;
+  const out = await rt.chatSend("s", {
+    clientKey: "ck_dddddddddddddddd",
+    text: "More on point 2",
+    attachments: [],
+    replyTo: null,
+    replyEntry: plain.id,
+    sender: { kind: "user" },
+  });
+  expect(out.replyTo).toBeNull();
+  expect(out.quote?.text).toBe("Morning summary.");
+  const state = stateOf(sent.at(-1));
+  expect(state).not.toContain("Reply target:");
+  expect(state).toContain("«Morning summary.»");
+
+  const ghost = await rt.chatSend("s", {
+    clientKey: "ck_eeeeeeeeeeeeeeee",
+    text: "?",
+    attachments: [],
+    replyTo: null,
+    replyEntry: "c_999999",
+    sender: { kind: "user" },
+  });
+  expect(ghost.replyEntry).toBeUndefined();
+  expect(ghost.quote).toBeUndefined();
+});
+
+test("a held message keeps its reply when it goes out later", async () => {
+  const { rt, store, sent } = await sendSetup();
+  const notice = (await store.append("s", {
+    kind: "agent",
+    text: "Done with the quotes.",
+    about: "t_aaaaaa",
+  })) as AgentEntry;
+  setBusy(rt, true);
+  const held = await rt.chatSend("s", {
+    clientKey: "ck_ffffffffffffffff",
+    text: "Which was cheapest?",
+    attachments: [],
+    replyTo: null,
+    replyEntry: notice.id,
+    sender: { kind: "user" },
+  });
+  expect(held.delivery).toBe("queued");
+  expect(sent.length).toBe(0);
+  setBusy(rt, false);
+  await rt.drainOutbox("s");
+  const state = stateOf(sent.at(-1));
+  expect(state).toContain("Reply target: t_aaaaaa");
+  expect(state).toContain("«Done with the quotes.»");
+});

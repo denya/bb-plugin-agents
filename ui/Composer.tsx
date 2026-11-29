@@ -114,8 +114,30 @@ export interface ModelValue {
 }
 
 export interface ReplyTarget {
-  ref: string;
-  title: string;
+  /** The chat entry replied to; null only in a draft saved before replies to any message. */
+  entryId: string | null;
+  /** The task of a task card, for such old drafts. */
+  ref: string | null;
+  /** Who wrote it, as shown: "You", the agent's name, a task title. */
+  by: string;
+  /** One line of its text. */
+  text: string;
+}
+
+/** A saved draft's chip; drafts from before entry replies held `{ref, title}`. */
+function readReply(v: unknown): ReplyTarget | null {
+  if (!v || typeof v !== "object") return null;
+  const r = v as Record<string, unknown>;
+  const str = (x: unknown) => (typeof x === "string" ? x : null);
+  const entryId = str(r.entryId);
+  const ref = str(r.ref);
+  if (!entryId && !ref) return null;
+  return {
+    entryId,
+    ref,
+    by: str(r.by) ?? str(r.title) ?? "",
+    text: str(r.text) ?? "",
+  };
 }
 
 interface Draft {
@@ -133,7 +155,7 @@ function loadDraft(slug: string): Draft {
     const raw = localStorage.getItem(draftKey(slug));
     if (raw) {
       const v = JSON.parse(raw) as Draft;
-      if (typeof v.text === "string") return { text: v.text, reply: v.reply ?? null };
+      if (typeof v.text === "string") return { text: v.text, reply: readReply(v.reply) };
     }
   } catch {
     // storage unavailable
@@ -237,6 +259,12 @@ export function Composer({
     if (d.reply && !reply) setReply(d.reply);
   }, [slug]);
   useEffect(() => saveDraft(slug, { text, reply }), [slug, text, reply]);
+  // Choosing a message to reply to puts the cursor in the box (not on a phone,
+  // where focus opens the keyboard, and not while voice input records).
+  const replyKey = reply ? (reply.entryId ?? reply.ref) : null;
+  useEffect(() => {
+    if (replyKey && !touch && !voice) textRef.current?.focus();
+  }, [replyKey]);
 
   // Grow with the text up to 40 % of the window, then scroll (spec 5.2).
   // Fit again when the window changes: an on-screen keyboard over a long
@@ -338,6 +366,7 @@ export function Composer({
         text: body,
         attachments,
         replyTo: target?.ref ?? null,
+        replyEntry: target?.entryId ?? null,
         pick: chosen,
       });
     } catch (err) {
@@ -499,22 +528,28 @@ export function Composer({
           onDragLeave={() => setDragging(false)}
           onDrop={onDrop}
         >
-          {reply || files.length || uploading ? (
+          {reply ? (
+            <div className="flex min-w-0 items-center gap-2 px-3 pt-2.5" data-reply-preview="">
+              <Icon name="CornerDownLeft" className="size-4 shrink-0 text-brand" />
+              <div className="min-w-0 flex-1 border-l-2 border-brand pl-2 text-xs leading-4">
+                <div className="truncate font-medium text-brand">{reply.by}</div>
+                {reply.text ? (
+                  <div className="truncate text-muted-foreground">{reply.text}</div>
+                ) : null}
+              </div>
+              <button
+                type="button"
+                aria-label="Cancel reply"
+                title="Cancel reply"
+                onClick={() => setReply(null)}
+                className="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-state-hover hover:text-foreground [@media(hover:none)_and_(pointer:coarse)]:size-9"
+              >
+                <Icon name="X" className="size-3.5" />
+              </button>
+            </div>
+          ) : null}
+          {files.length || uploading ? (
             <div className="flex flex-wrap gap-1.5 px-3 pt-2.5">
-              {reply ? (
-                <span className="flex max-w-full items-center gap-1 rounded-md bg-secondary px-2 py-0.5 text-xs text-secondary-foreground">
-                  <Icon name="CornerDownRight" className="size-3" />
-                  <span className="truncate">{reply.title}</span>
-                  <button
-                    type="button"
-                    aria-label="Cancel reply"
-                    onClick={() => setReply(null)}
-                    className="text-muted-foreground hover:text-foreground"
-                  >
-                    <Icon name="X" className="size-3" />
-                  </button>
-                </span>
-              ) : null}
               {files.map((f) => (
                 <span
                   key={f.path}

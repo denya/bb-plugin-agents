@@ -13,6 +13,7 @@ import {
 import {
   createContext,
   type ReactNode,
+  type TouchEvent,
   useCallback,
   useContext,
   useEffect,
@@ -36,6 +37,7 @@ import {
   wasAtBottomBefore,
 } from "../lib/chatScroll.ts";
 import type { TaskView } from "../lib/ops.ts";
+import { SWIPE_REPLY_PX, swipeAxis, swipeOffset } from "../lib/reply.ts";
 import type {
   FileLinkRecord,
   NoticeEntry,
@@ -121,6 +123,116 @@ function tint(unread: boolean | undefined): string {
   return `rounded-xl px-3 py-1.5 -mx-3 transition-colors duration-700 motion-reduce:transition-none ${unread ? "bg-ring/[0.08]" : "bg-transparent"}`;
 }
 
+// ----- reply: swipe on touch screens, quote above a reply -------------------------
+
+/**
+ * Swipe a message left to reply, as in messengers. A drag that starts in
+ * something that scrolls sideways (a table, code) is left alone.
+ */
+function useSwipeReply(onReply: (() => void) | undefined) {
+  const drag = useRef<{
+    x: number;
+    y: number;
+    id: number;
+    axis: "x" | "y" | null;
+    dx: number;
+  } | null>(null);
+  const [dx, setDx] = useState(0);
+  if (!onReply) return { handlers: {}, style: undefined, dx: 0 };
+  const reset = () => {
+    drag.current = null;
+    setDx(0);
+  };
+  const handlers = {
+    // The browser pans only vertically from a message; a drag to the left is
+    // ours, not BB's swipe to the side panel (swipe right still opens the sidebar).
+    style: { touchAction: "pan-y" } as const,
+    "data-no-secondary-panel-swipe": "",
+    onTouchStart: (e: TouchEvent) => {
+      const t = e.touches[0];
+      // On iOS the target can be a text node.
+      const node = e.target as Node | null;
+      const el = node instanceof Element ? node : (node?.parentElement ?? null);
+      if (!t || e.touches.length > 1 || el?.closest("pre, table, .overflow-x-auto, button, a")) {
+        drag.current = null;
+        return;
+      }
+      drag.current = { x: t.clientX, y: t.clientY, id: t.identifier, axis: null, dx: 0 };
+    },
+    onTouchMove: (e: TouchEvent) => {
+      const d = drag.current;
+      const t = d ? Array.from(e.touches).find((x) => x.identifier === d.id) : undefined;
+      if (!d || !t || d.axis === "y") return;
+      const mx = t.clientX - d.x;
+      d.axis ??= swipeAxis(mx, t.clientY - d.y);
+      if (d.axis !== "x") return;
+      // A reply swipe is this message's: BB's own sideways gestures must not see it.
+      e.stopPropagation();
+      d.dx = swipeOffset(mx);
+      setDx(d.dx);
+    },
+    onTouchEnd: () => {
+      const fire = (drag.current?.dx ?? 0) <= -SWIPE_REPLY_PX;
+      reset();
+      if (fire) {
+        navigator.vibrate?.(10);
+        onReply();
+      }
+    },
+    onTouchCancel: reset,
+  };
+  const style = dx ? { transform: `translateX(${dx}px)` } : undefined;
+  return { handlers, style, dx };
+}
+
+/** The arrow that shows behind a message while it is swiped. */
+function SwipeHint({ dx }: { dx: number }) {
+  if (!dx) return null;
+  const ready = dx <= -SWIPE_REPLY_PX;
+  return (
+    <span
+      aria-hidden="true"
+      className={`pointer-events-none absolute right-1 top-1/2 flex size-7 -translate-y-1/2 items-center justify-center rounded-full ${ready ? "bg-brand text-brand-foreground" : "bg-secondary text-muted-foreground"}`}
+      style={{ opacity: Math.min(1, -dx / SWIPE_REPLY_PX) }}
+    >
+      <Icon name="CornerDownLeft" className="size-3.5" />
+    </span>
+  );
+}
+
+/** The quoted message above a reply; a click shows the original. */
+function QuoteBlock({
+  by,
+  text,
+  onClick,
+}: {
+  by: string;
+  text: string;
+  onClick: (() => void) | null;
+}) {
+  const body = (
+    <>
+      <span className="block truncate font-medium text-brand">{by}</span>
+      {text ? <span className="block truncate text-muted-foreground">{text}</span> : null}
+    </>
+  );
+  const cls =
+    "block w-full min-w-0 max-w-full rounded-md border-l-2 border-brand bg-foreground/5 px-2 py-1 text-left text-xs leading-4";
+  return onClick ? (
+    <button
+      type="button"
+      className={`${cls} hover:bg-state-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring`}
+      title="Show the original message"
+      aria-label={`Show the original message from ${by}${text ? `: ${text}` : ""}`}
+      onClick={onClick}
+    >
+      {body}
+    </button>
+  ) : (
+    <span className={cls}>{body}</span>
+  );
+}
+
 // ----- hover action bar (spec 10.2) -----------------------------------------------
 
 function ActionBar({
@@ -184,37 +296,44 @@ function UserMessage({
   entry,
   starred,
   onStar,
-  replyTitle,
+  quote,
+  onQuote,
+  onReply,
   onRetry,
   unread,
 }: {
   entry: UserEntry;
   starred: boolean;
   onStar: () => void;
-  replyTitle: string | null;
+  /** The replied message as shown above the bubble. */
+  quote: { by: string; text: string } | null;
+  onQuote: (() => void) | null;
+  onReply: () => void;
   onRetry: () => void;
   unread?: boolean | undefined;
 }) {
   // Only a message from another agent's thread can be unread; the user's own never.
   const fromElsewhere = entry.sender.kind !== "user";
+  const swipe = useSwipeReply(onReply);
   return (
     <div
       className={`group/msg relative flex justify-end ${fromElsewhere ? `my-1.5 ${tint(unread)}` : "my-3"}`}
       data-entry={entry.id}
       data-unread={unread ? "1" : undefined}
+      {...swipe.handlers}
     >
-      <div className="flex min-w-0 max-w-[85%] flex-col items-end gap-1">
+      <SwipeHint dx={swipe.dx} />
+      <div className="flex min-w-0 max-w-[85%] flex-col items-end gap-1" style={swipe.style}>
         {entry.sender.kind === "agent-thread" ? (
           <span className="text-xs text-muted-foreground">from another agent</span>
         ) : null}
-        {replyTitle ? (
-          <span className="flex items-center gap-1 text-xs text-muted-foreground">
-            <Icon name="CornerDownRight" className="size-3" />
-            {replyTitle}
-          </span>
-        ) : null}
         <div className="relative min-w-0 max-w-full">
           <div className="whitespace-pre-wrap rounded-2xl bg-secondary px-3.5 py-2 text-sm leading-6 text-secondary-foreground [overflow-wrap:anywhere]">
+            {quote ? (
+              <div className="mb-1.5 whitespace-normal">
+                <QuoteBlock by={quote.by} text={quote.text} onClick={onQuote} />
+              </div>
+            ) : null}
             {entry.text}
           </div>
           <ActionBar
@@ -222,6 +341,7 @@ function UserMessage({
             starred={starred}
             onStar={onStar}
             onCopy={() => void copyToClipboard({ text: entry.text })}
+            onReply={onReply}
           />
         </div>
         {entry.attachments.length ? (
@@ -320,13 +440,16 @@ function AgentMessage({
   onReply?: (() => void) | undefined;
   unread?: boolean | undefined;
 }) {
+  const swipe = useSwipeReply(onReply);
   return (
     <div
       className={`group/msg relative my-1.5 ${tint(unread)}`}
       data-entry={entry.id}
       data-unread={unread ? "1" : undefined}
+      {...swipe.handlers}
     >
-      <div className={warning ? "border-l-2 border-warning pl-3" : ""}>
+      <SwipeHint dx={swipe.dx} />
+      <div className={warning ? "border-l-2 border-warning pl-3" : ""} style={swipe.style}>
         {caption ? (
           <div className="mb-0.5 flex items-center gap-1.5 text-xs text-muted-foreground">
             {starred ? <StarMark entryId={entry.id} /> : null}
@@ -576,6 +699,60 @@ export function AgentChat({
     for (const e of entries) if (e.kind === "task") m.set(e.task, e.id);
     return m;
   }, [entries]);
+
+  // Replies (Telegram-style): who wrote a message, the chip for the composer,
+  // and a jump to the original, loading a window around it when it is older.
+  const authorOf = (e: PublicEntry): string => {
+    if (e.kind === "user")
+      return e.sender.kind === "agent"
+        ? (peers.get(e.sender.slug)?.name ?? e.sender.slug)
+        : e.sender.kind === "user"
+          ? "You"
+          : "Another agent";
+    if (e.kind === "relay")
+      return e.dir === "out"
+        ? `→ ${peers.get(e.peer)?.name ?? e.peer}`
+        : (peers.get(e.peer)?.name ?? e.peer);
+    if (e.kind === "task") return e.link?.title ?? e.title;
+    return agentName;
+  };
+  const oneLine = (s: string) => plainText(s).replace(/\s+/g, " ").trim().slice(0, 160);
+  const replyTo = (e: PublicEntry) => {
+    const text = "text" in e && typeof e.text === "string" ? e.text : "";
+    setReply({
+      entryId: e.id,
+      ref: e.kind === "task" ? e.task : null,
+      by: authorOf(e),
+      text: oneLine(text),
+    });
+  };
+  const jumpTo = (id: string) => {
+    if (!reveal(id, true)) {
+      setTarget({ anchor: id, flash: true });
+      setWin({ around: id });
+    }
+  };
+  const quoteFor = (e: UserEntry): { by: string; text: string; jump: string | null } | null => {
+    if (e.quote) {
+      const original = e.replyEntry ? entries.find((x) => x.id === e.replyEntry) : undefined;
+      const by = original
+        ? authorOf(original)
+        : e.quote.by === "user"
+          ? "You"
+          : e.quote.by === "agent"
+            ? agentName
+            : e.quote.by === "relay"
+              ? peers.get(e.quote.label)?.name || e.quote.label || "Another agent"
+              : e.quote.label;
+      return { by, text: e.quote.text, jump: e.replyEntry ?? null };
+    }
+    // A reply from before quotes: the task card's title, jumping to its latest card.
+    if (e.replyTo) {
+      const title = taskByRef.get(e.replyTo)?.title;
+      return title ? { by: title, text: "", jump: latestOfTask.get(e.replyTo) ?? null } : null;
+    }
+    return null;
+  };
 
   // A window just loaded: show the entry it was opened for.
   useEffect(() => {
@@ -978,6 +1155,7 @@ export function AgentChat({
           starred={starred.has(`e:${e.id}`)}
           onStar={() => star(e.id)}
           unread={isUnread}
+          onReply={() => replyTo(e)}
           caption={
             <span className="flex items-center gap-1.5">
               <Avatar
@@ -1021,6 +1199,7 @@ export function AgentChat({
           starred={starred.has(`e:${e.id}`)}
           onStar={() => star(e.id)}
           unread={isUnread}
+          onReply={() => replyTo(e)}
           caption={
             e.dir === "out" ? (
               <span>→ {peer?.name ?? e.peer}</span>
@@ -1042,6 +1221,8 @@ export function AgentChat({
         />,
       );
     } else if (e.kind === "user") {
+      const quote = quoteFor(e);
+      const jump = quote?.jump ?? null;
       rows.push(
         <UserMessage
           key={e.id}
@@ -1049,7 +1230,9 @@ export function AgentChat({
           starred={starred.has(`e:${e.id}`)}
           onStar={() => star(e.id)}
           unread={isUnread}
-          replyTitle={e.replyTo ? (taskByRef.get(e.replyTo)?.title ?? null) : null}
+          quote={quote}
+          onQuote={jump ? () => jumpTo(jump) : null}
+          onReply={() => replyTo(e)}
           onRetry={() => void act(() => rpc.call("chat.retrySend", { slug, entryId: e.id }))}
         />,
       );
@@ -1062,6 +1245,7 @@ export function AgentChat({
           starred={starred.has(`e:${e.id}`)}
           onStar={() => star(e.id)}
           unread={isUnread}
+          onReply={() => replyTo(e)}
           caption={starred.has(`e:${e.id}`) ? <span>{agentName}</span> : undefined}
         />,
       );
@@ -1170,7 +1354,7 @@ export function AgentChat({
                 {footer}
               </>
             }
-            onReply={() => setReply({ ref: e.task, title: e.title })}
+            onReply={() => replyTo(e)}
           />,
         );
       } else if (latest && e.event !== "closed") {

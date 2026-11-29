@@ -197,6 +197,12 @@ export const rpcContract = defineRpcContract({
           .max(20)
           .default([]),
         replyTo: z.string().nullable().default(null),
+        /** The chat entry this message replies to; the server derives the task from it. */
+        replyEntry: z
+          .string()
+          .regex(/^c_[0-9]{6,}$/)
+          .nullable()
+          .default(null),
         pick: z
           .object({
             providerId: z.string().min(1),

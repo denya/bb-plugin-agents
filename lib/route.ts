@@ -643,6 +643,7 @@ export async function threadSend(rt: Runtime, slug: string, args: SendArgs): Pro
     title,
     kind: "other",
     state: "queued",
+    turn: fd.turnEntryId ?? null,
     threadId: null,
     spawnTicket: null,
     spawnTicketAt: null,

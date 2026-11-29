@@ -298,6 +298,7 @@ export async function startTask(
       defaultReasoning(choice.source, { reasoning: rt.settings.defaultWorkerReasoning }),
     pick: turnPick ?? null,
     ...(exchange ? { exchange } : {}),
+    turn: record.agent.frontDesk.turnEntryId ?? null,
     where: args.where,
     sources: args.sources ?? [],
     attachments: args.attachments ?? [],

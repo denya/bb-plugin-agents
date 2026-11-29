@@ -808,6 +808,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         text: input.text,
         attachments: input.attachments,
         replyTo: input.replyTo,
+        replyEntry: input.replyEntry,
         sender: { kind: "user" },
         pick: input.pick ? await rt.validatePick(input.pick) : null,
       }),

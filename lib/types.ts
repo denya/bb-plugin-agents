@@ -200,6 +200,8 @@ export interface Task {
   route?: RouteInfo;
   /** v3 19.5: started in an exchange turn; its wake carries the lineage on. */
   exchange?: ExchangeRef;
+  /** The front-desk turn (user entry id or wake key) that started it. */
+  turn?: string | null;
   /** A run of a routine (automations design §5): quiet cards, its own wake line. */
   routine?: TaskRoutine;
   brief: string;
@@ -269,7 +271,11 @@ export interface UserEntry extends ChatBase {
         exchange: ExchangeRef;
         returnOf?: { kind: "answer" | "result"; title: string | null };
       };
+  /** The task ref this message continues (from the replied message or a task card). */
   replyTo: string | null;
+  /** The chat entry the user replied to, and its quote as it was then. */
+  replyEntry?: string | null;
+  quote?: ReplyQuote | null;
   attachments: AttachmentRecord[];
   delivery: Delivery;
   queuedMessageId: string | null;
@@ -288,6 +294,19 @@ export interface AgentEntry extends ChatBase {
   kind: "agent";
   text: string;
   vis?: string[];
+  /** The task this reply is about: its turn's wake, reply target or the one task it started. */
+  about?: string;
+}
+
+/** A replied message, kept on the reply so it shows and reaches the agent unchanged. */
+export interface ReplyQuote {
+  /** Who wrote it: "user", "agent", "task" or "relay" (another agent). */
+  by: "user" | "agent" | "task" | "relay";
+  /** A task title or another agent's name; empty when `by` says it all. */
+  label: string;
+  text: string;
+  /** A task card other than a result: which kind it was. */
+  event?: "review" | "failed" | "needs_you";
 }
 
 export interface TaskEntry extends ChatBase {

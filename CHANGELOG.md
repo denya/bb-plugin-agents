@@ -34,6 +34,13 @@
 - Thread list: the agent mark is off by default (`showAgentInSidebar`); when
   on it is one emoji with the name on hover. bb draws plugin row marks on a
   second line, so rows with an agent grow taller.
+- Reply to any message, as in Telegram: Reply in the hover bar (always shown
+  on a phone) or swipe a message left. The composer shows the quoted message
+  with ✕; the sent reply carries a quote block that jumps to the original.
+  The server derives the work from the replied message (a card's task, the
+  task an agent message was about, a reply's own target) and gives the front
+  desk `Reply target` plus the quoted text; a reply to a routed message's
+  card goes to that thread.
 - README, `PLUGIN_OVERVIEW.md`, `docs/PRINCIPLES.md`, MIT license.
 
 ## 0.1.0 — private
