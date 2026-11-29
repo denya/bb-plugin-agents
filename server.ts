@@ -642,8 +642,8 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       return { html };
     },
     "chat.retrySend": ({ slug, entryId }) => rt.retrySend(requireSlug(slug), entryId),
-    "chat.markRead": async ({ slug, entryId }) => {
-      await markRead(rt, requireSlug(slug), entryId);
+    "chat.markRead": async ({ slug, entryIds }) => {
+      await markRead(rt, requireSlug(slug), entryIds);
       return { ok: true as const };
     },
     "tasks.list": ({ slug }) => ({ tasks: tasksList(rt, requireSlug(slug)) }),

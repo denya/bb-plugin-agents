@@ -130,6 +130,12 @@ export const rpcContract = defineRpcContract({
       hasNewer: z.boolean(),
       working: z.boolean(),
       starred: z.array(z.string()),
+      read: z.object({ cursor: z.string().nullable(), ahead: z.array(z.string()) }),
+      unread: z.object({
+        count: z.number().int(),
+        firstId: z.string().nullable(),
+        firstTs: z.string().nullable(),
+      }),
     }),
     tags: ({ slug }) => [`chat:${slug}`],
   },
@@ -167,7 +173,10 @@ export const rpcContract = defineRpcContract({
     input: z.object({ slug, entryId: z.string() }).strict(),
     output: json<PublicEntry>(),
   },
-  "chat.markRead": { input: z.object({ slug, entryId: z.string() }).strict(), output: ok },
+  "chat.markRead": {
+    input: z.object({ slug, entryIds: z.array(z.string()).min(1).max(200) }).strict(),
+    output: ok,
+  },
   "tasks.list": {
     input: z.object({ slug }).strict(),
     output: z.object({ tasks: z.array(json<TaskView>()) }),

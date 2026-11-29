@@ -29,3 +29,16 @@ export function followNewest(s: FollowState): boolean {
 
 /** How long after a send the next new entry still scrolls the list to the end. */
 export const SENT_FOLLOW_MS = 15_000;
+
+/**
+ * Where the list goes when the newest entry changes. Opening a chat with
+ * unread messages lands on the "N новых" line, not the end; otherwise the
+ * rules of followNewest decide between the end and staying put.
+ */
+export function landing(s: FollowState & { hasUnreadLine: boolean }): "line" | "end" | "stay" {
+  if (s.firstShow && s.hasUnreadLine) return "line";
+  return followNewest(s) ? "end" : "stay";
+}
+
+/** Space left above the "N новых" line when the list lands on it. */
+export const LINE_TOP_GAP_PX = 12;

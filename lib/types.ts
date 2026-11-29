@@ -51,6 +51,8 @@ export interface AgentJson {
   bindings: Binding[];
   stateCursor: string | null;
   readCursor: string | null;
+  /** Read entries after readCursor (see lib/unread.ts). */
+  readAhead?: string[];
   // schema 2 (spec v3 3.2)
   sectionId: string | null;
   order: number;

@@ -160,6 +160,7 @@ export class Store {
   readonly root: string;
   private readonly records = new Map<string, AgentRecord>();
   private readonly queues = new Map<string, Promise<unknown>>();
+  private readonly appends = new Map<string, Promise<unknown>>();
   sections: SectionsJson = { schema: 1, sections: [] };
   /** v3 19.2: which agent each thread and project belongs to. */
   bindings: BindingsJson = { schema: 1, threads: {}, projects: {} };
@@ -402,21 +403,35 @@ export class Store {
     return this.require(slug).keys.has(key);
   }
 
-  /** Appends one chat line; a line whose eventKey exists is skipped (returns null). */
-  async append(slug: string, entry: NewEntry): Promise<ChatEntry | null> {
-    const record = this.require(slug);
-    if (entry.eventKey && record.keys.has(entry.eventKey)) return null;
-    const full = {
-      ...entry,
-      id: chatId(record.nextNum),
-      ts: new Date().toISOString(),
-    } as ChatEntry;
-    await appendFile(join(this.dir(slug), "chat.jsonl"), `${JSON.stringify(full)}\n`, "utf8");
-    record.nextNum += 1;
-    record.chat.push(full);
-    if (full.eventKey) record.keys.add(full.eventKey);
-    testHooks.afterChatAppend?.(full);
-    return full;
+  /**
+   * Appends one chat line; a line whose eventKey exists is skipped (returns null).
+   * The chat only grows at the end, in the order appends are called: id, key
+   * check, file write and the in-memory line are one step per agent, on a
+   * chain of their own (not `run`, which callers already hold).
+   */
+  append(slug: string, entry: NewEntry): Promise<ChatEntry | null> {
+    const work = async (): Promise<ChatEntry | null> => {
+      const record = this.require(slug);
+      if (entry.eventKey && record.keys.has(entry.eventKey)) return null;
+      const full = {
+        ...entry,
+        id: chatId(record.nextNum),
+        ts: new Date().toISOString(),
+      } as ChatEntry;
+      await appendFile(join(this.dir(slug), "chat.jsonl"), `${JSON.stringify(full)}\n`, "utf8");
+      record.nextNum += 1;
+      record.chat.push(full);
+      if (full.eventKey) record.keys.add(full.eventKey);
+      testHooks.afterChatAppend?.(full);
+      return full;
+    };
+    const prev = this.appends.get(slug) ?? Promise.resolve();
+    const next = prev.then(work, work);
+    this.appends.set(
+      slug,
+      next.catch(() => undefined),
+    );
+    return next;
   }
 
   async patch(

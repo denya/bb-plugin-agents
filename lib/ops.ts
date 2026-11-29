@@ -4,7 +4,7 @@ import { randomBytes } from "node:crypto";
 import { markMissing } from "./artifacts.ts";
 import { clearAvatar, decodeDataUrl, isSingleEmoji, writeAvatar } from "./avatar.ts";
 import { type Activity, activityOf } from "./bindings.ts";
-import { chatNum, sha256, slugify } from "./ids.ts";
+import { sha256, slugify } from "./ids.ts";
 import { alignSync } from "./notes.ts";
 import { findPreset, pluginSourceDir } from "./presets.ts";
 import { takeBack } from "./route.ts";
@@ -23,6 +23,7 @@ import {
   type Section,
   type Task,
 } from "./types.ts";
+import { advanceRead, type ReadState, type UnreadSummary, unreadSummary } from "./unread.ts";
 import { withoutVis } from "./vis.ts";
 
 export interface AgentSummary {
@@ -67,14 +68,7 @@ export function summarize(rt: Runtime, slug: string): AgentSummary {
   const entries = rt.store.view(slug);
   const tasks = record.tasks.tasks;
   const newest = entries[entries.length - 1];
-  const readNum = chatNum(record.agent.readCursor);
-  const unread = entries.some(
-    (e) =>
-      chatNum(e.id) > readNum &&
-      (e.kind === "agent" ||
-        (e.kind === "task" &&
-          (e.event === "result" || e.event === "review" || e.event === "needs_you"))),
-  );
+  const unread = unreadSummary(entries, readStateOf(record.agent)).count > 0;
   return {
     slug,
     name: record.agent.name,
@@ -433,6 +427,8 @@ export function chatList(
   hasNewer: boolean;
   working: boolean;
   starred: string[];
+  read: ReadState;
+  unread: UnreadSummary;
 } {
   const all = rt.store.view(input.slug);
   let start: number;
@@ -452,12 +448,16 @@ export function chatList(
     stop = end < 0 ? all.length : end;
     start = Math.max(0, stop - input.limit);
   }
+  const record = rt.store.require(input.slug);
+  const read = readStateOf(record.agent);
   return {
     entries: all.slice(start, stop),
     hasMore: start > 0,
     hasNewer: stop < all.length,
     working: rt.working.has(input.slug),
-    starred: rt.store.require(input.slug).starred.items.map((i) => i.key),
+    starred: record.starred.items.map((i) => i.key),
+    read,
+    unread: unreadSummary(all, read),
   };
 }
 
@@ -568,14 +568,21 @@ export async function filesWrite(
   });
 }
 
-export async function markRead(rt: Runtime, slug: string, entryId: string): Promise<void> {
+export function readStateOf(agent: AgentJson): ReadState {
+  return { cursor: agent.readCursor, ahead: agent.readAhead ?? [] };
+}
+
+/** Entries the user has viewed long enough (lib/unread.ts); the state only grows. */
+export async function markRead(rt: Runtime, slug: string, entryIds: string[]): Promise<void> {
   await rt.store.run(slug, async () => {
     const agent = rt.store.require(slug).agent;
-    if (chatNum(entryId) > chatNum(agent.readCursor)) {
-      agent.readCursor = entryId;
-      await rt.store.saveAgent(slug);
-      rt.signal(slug, "read");
-    }
+    const before = readStateOf(agent);
+    const after = advanceRead(rt.store.view(slug), before, entryIds);
+    if (after.cursor === before.cursor && after.ahead.join() === before.ahead.join()) return;
+    agent.readCursor = after.cursor;
+    agent.readAhead = after.ahead;
+    await rt.store.saveAgent(slug);
+    rt.signal(slug, "read");
   });
 }
 
