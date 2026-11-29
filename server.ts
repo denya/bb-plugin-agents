@@ -67,6 +67,7 @@ import {
   settleRun,
   sweepRoutines,
 } from "./lib/routines.ts";
+import { panelRoutineDo, routinesView } from "./lib/routines-view.ts";
 import { errMessage, Runtime } from "./lib/runtime.ts";
 import { STAR_IMAGE_TYPES, setStar, starImagePath } from "./lib/stars.ts";
 import { Store } from "./lib/store.ts";
@@ -807,6 +808,8 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         lastAt: r.lastAt,
       })),
     }),
+    "routines.list": ({ slug }) => routinesView(rt, requireSlug(slug)),
+    "routines.do": ({ slug, id, action }) => panelRoutineDo(rt, requireSlug(slug), { id, action }),
     "routes.remove": async ({ slug, key }) => {
       await store.run(requireSlug(slug), async () => {
         const record = store.require(slug);

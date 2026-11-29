@@ -20,6 +20,39 @@ const file = z.enum(["identity", "memory", "state"]);
 // v3 3.6: only the instructions are written from the page.
 const writableFile = z.enum(["identity"]);
 const ok = z.object({ ok: z.literal(true) });
+const runStatus = z.enum([
+  "reserved",
+  "running",
+  "reported",
+  "quiet",
+  "failed",
+  "skipped",
+  "missed",
+]);
+const routineRun = z.object({
+  id: z.string(),
+  at: z.string(),
+  when: z.string(),
+  cause: z.string(),
+  status: runStatus,
+  outcome: z.string(),
+  anchor: z.string().nullable(),
+});
+const routineView = z.object({
+  id: z.string(),
+  title: z.string(),
+  label: z.string(),
+  trigger: z.string(),
+  kind: z.enum(["cron", "once", "interval", "hook", "thread"]),
+  state: z.enum(["active", "paused", "blocked", "done"]),
+  why: z.string().nullable(),
+  next: z.object({ at: z.string(), when: z.string() }).nullable(),
+  running: z.boolean(),
+  last: routineRun.nullable(),
+  recent: z.array(routineRun).max(5),
+  runs24h: z.number().int(),
+});
+const budget = z.object({ used: z.number().int(), limit: z.number().int() });
 
 export const rpcContract = defineRpcContract({
   "agents.list": {
@@ -211,6 +244,31 @@ export const rpcContract = defineRpcContract({
     tags: ({ slug }) => [`routes:${slug}`],
   },
   "routes.remove": { input: z.object({ slug, key: z.string() }).strict(), output: ok },
+  // Automations design §7, step 3: the agent's Routines screen.
+  "routines.list": {
+    input: z.object({ slug }).strict(),
+    output: z.object({
+      zone: z.string(),
+      now: z.string(),
+      agent: budget,
+      all: budget,
+      routines: z.array(routineView),
+    }),
+    tags: ({ slug }) => [`routines:${slug}`, `tasks:${slug}`],
+  },
+  "routines.do": {
+    input: z
+      .object({
+        slug,
+        id: z.string().regex(/^rt_[a-z0-9]{8}$/),
+        action: z.enum(["pause", "resume", "delete", "run"]),
+      })
+      .strict(),
+    output: z.discriminatedUnion("ok", [
+      z.object({ ok: z.literal(true), state: z.string(), note: z.string().nullable() }),
+      z.object({ ok: z.literal(false), code: z.string(), text: z.string() }),
+    ]),
+  },
   "files.read": {
     input: z.object({ slug, file }).strict(),
     output: z.object({ content: z.string(), sha256: z.string() }),

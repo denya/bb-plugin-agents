@@ -50,6 +50,8 @@ export interface AgentSummary {
   mayBeAsked: boolean;
   role: string;
   bindings: Array<{ projectId?: string; path?: string; note: string; label: string }>;
+  /** Routines that are on (not paused, blocked or spent), for the header button. */
+  routines: number;
 }
 
 function lastPublicLine(entries: readonly PublicEntry[]): string {
@@ -100,6 +102,7 @@ export function summarize(rt: Runtime, slug: string): AgentSummary {
       ...b,
       label: b.projectId ? (rt.projectName(b.projectId) ?? "A project") : (b.path ?? ""),
     })),
+    routines: record.routines.routines.filter((r) => r.paused === null).length,
   };
 }
 

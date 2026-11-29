@@ -210,7 +210,12 @@ export class Runtime {
 
   signal(slug: string, what: string): void {
     try {
-      this.bb.rpc.experimental_invalidate(["agents", `chat:${slug}`, `tasks:${slug}`]);
+      this.bb.rpc.experimental_invalidate([
+        "agents",
+        `chat:${slug}`,
+        `tasks:${slug}`,
+        `routines:${slug}`,
+      ]);
       this.bb.realtime.publish("agents", { slug, what });
     } catch (err) {
       this.bb.log.warn(`signal failed: ${errMessage(err)}`);

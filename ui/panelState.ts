@@ -3,7 +3,7 @@
 
 import { useSyncExternalStore } from "react";
 
-export type PanelPart = "files" | "starred" | "memory" | "settings";
+export type PanelPart = "files" | "starred" | "memory" | "routines" | "settings";
 
 interface State {
   parts: ReadonlyMap<string, PanelPart>;

@@ -512,6 +512,27 @@ export async function routineDo(
     throw new Error("Only the user can resume, delete or run a routine, in his own message.");
   if (args.action === "pause" && !userTurn(rt, slug) && !routineWakeTask(rt, slug))
     throw new Error("Only the user can pause a routine, in his own message.");
+  if (args.action === "run") {
+    const r = rt.store.require(slug).routines.routines.find((x) => x.id === args.id);
+    if (!r) throw new Error("No such routine. Call agents_routines for the list.");
+    const out = await fireRoutine(rt, slug, r.id, { cause: "manual", scheduledFor: null, now });
+    if (out.status === "skipped" || out.status === "blocked" || out.status === "failed")
+      throw new Error(out.note ?? "The routine did not run.");
+    return { state: out.status };
+  }
+  return changeRoutine(rt, slug, { id: args.id, action: args.action }, now);
+}
+
+/**
+ * Pause, resume or delete, with no check of who asks: the agent tool checks
+ * the turn first, the Routines screen is the user himself. Inside the agent queue.
+ */
+export async function changeRoutine(
+  rt: Runtime,
+  slug: string,
+  args: { id: string; action: "pause" | "resume" | "delete" },
+  now = Date.now(),
+): Promise<Record<string, unknown>> {
   const file = rt.store.require(slug).routines;
   const r = file.routines.find((x) => x.id === args.id);
   if (!r) throw new Error("No such routine. Call agents_routines for the list.");
@@ -562,12 +583,6 @@ export async function routineDo(
           : {}),
       };
     }
-    case "run": {
-      const out = await fireRoutine(rt, slug, r.id, { cause: "manual", scheduledFor: null, now });
-      if (out.status === "skipped" || out.status === "blocked" || out.status === "failed")
-        throw new Error(out.note ?? "The routine did not run.");
-      return { state: out.status };
-    }
   }
 }
 
@@ -602,7 +617,9 @@ export interface FireResult {
   code?: FireCode;
 }
 
-const eventCause = (c: RoutineRun["cause"]) => c === "cli" || c === "thread";
+const eventCause = (c: RoutineRun["cause"]) => c === "cli" || c === "thread" || c === "panel";
+/** Causes whose refusals are shown to the one who asked, not kept as skipped runs. */
+const askedNow = (c: RoutineRun["cause"]) => c === "manual" || c === "panel";
 
 async function notice(
   rt: Runtime,
@@ -641,7 +658,7 @@ export async function fireRoutine(
         ? `${r.id}:${opts.cause}:${opts.slotKey ?? iso(now)}`
         : `${r.id}:${r.rev}:${iso(opts.scheduledFor ?? now)}`;
   const skipped = async (note: string, code: FireCode): Promise<FireResult> => {
-    if (r && opts.cause !== "manual") {
+    if (r && !askedNow(opts.cause)) {
       recordRun(file, {
         id: newRunId(),
         routine: r.id,
@@ -655,6 +672,7 @@ export async function fireRoutine(
         note,
       });
       await rt.store.saveRoutines(slug);
+      rt.signal(slug, "routines");
     }
     return { status: "skipped", note, run: null, code };
   };
@@ -720,7 +738,7 @@ export async function fireRoutine(
       ? `This agent already ran ${mine} routine runs in 24 h (budget ${rt.settings.routineRunsPerAgentDay}).`
       : `All agents already ran ${all} routine runs in 24 h (budget ${rt.settings.routineRunsPerDay}).`;
     const lastNotice = file.quotaNoticeAt ? Date.parse(file.quotaNoticeAt) : 0;
-    if (opts.cause !== "manual" && now - lastNotice > DAY) {
+    if (!askedNow(opts.cause) && now - lastNotice > DAY) {
       file.quotaNoticeAt = iso(now);
       await notice(
         rt,
@@ -758,6 +776,7 @@ export async function fireRoutine(
     run.note = note.slice(0, 300);
     await countFailure(rt, slug, r, note, null);
     await rt.store.saveRoutines(slug);
+    rt.signal(slug, "routines");
     return { status: "failed", note, run: run.id, code: "start-failed" };
   }
   record.tasks.tasks.push(task);
@@ -805,6 +824,7 @@ const STARTED_BY: Record<RoutineRun["cause"], string> = {
   "catch-up": "started by the system on its schedule (late)",
   manual: "started now at the user's request",
   cli: "started from the command line (`bb agents routine fire`)",
+  panel: "started now by the user from the agent's Routines screen",
   thread: "started because a thread bound to the agent failed",
 };
 
@@ -1002,6 +1022,7 @@ async function settleOpen(rt: Runtime, slug: string, now: number): Promise<void>
     run.status = run.status === "reserved" ? "failed" : "reported";
     run.note = run.status === "failed" ? "did not start" : "its work is no longer listed";
     await rt.store.saveRoutines(slug);
+    rt.signal(slug, "routines");
   }
 }
 
@@ -1027,6 +1048,7 @@ async function handleDue(rt: Runtime, slug: string, id: string, now: number): Pr
     const cause = d.lateMs > 2 * MINUTE ? "catch-up" : "schedule";
     const out = await fireRoutine(rt, slug, r.id, { cause, scheduledFor: d.fire, now });
     await spend();
+    rt.signal(slug, "routines");
     rt.bb.log.info(
       `routine ${slug}/${r.id} ${cause}: ${out.status}${out.note ? ` (${out.note})` : ""}`,
     );
@@ -1047,6 +1069,7 @@ async function handleDue(rt: Runtime, slug: string, id: string, now: number): Pr
   });
   await rt.store.saveRoutines(slug);
   await spend();
+  rt.signal(slug, "routines");
   // One line for routines that run daily or less often, and one-time ones.
   const after = r.trigger.type === "once" ? null : nextAfter(r.trigger, missed);
   if (after === null || after - missed >= DAY) {
@@ -1083,7 +1106,10 @@ export async function sweepRoutines(rt: Runtime, now = Date.now()): Promise<void
           record.routines.routines = record.routines.routines.filter(
             (r) => !(r.paused === "expired" && now - Date.parse(r.updatedAt) > 7 * DAY),
           );
-          if (record.routines.routines.length !== before) await rt.store.saveRoutines(slug);
+          if (record.routines.routines.length !== before) {
+            await rt.store.saveRoutines(slug);
+            rt.signal(slug, "routines");
+          }
         })
         .catch((err) => rt.bb.log.warn(`routines settle ${slug}: ${errMessage(err)}`));
       if (record.agent.archivedAt) continue;

@@ -1,0 +1,439 @@
+// The agent's Routines screen (automations design §7, step 3): what the page
+// shows of routines.json, in plain words, and the four buttons. Times are
+// formatted here, in the routine's zone, so the page never guesses one.
+//
+// Queue rule as in routines.ts: panelRoutineDo takes the agent's queue itself.
+
+import { listForAgent } from "./bindings.ts";
+import {
+  chargesInDay,
+  DAY,
+  isEventTrigger,
+  MIN_GAP_MINUTES,
+  MINUTE,
+  type RoutineTrigger,
+} from "./routine-time.ts";
+import {
+  changeRoutine,
+  EVENT_GAP_MINUTES,
+  type FireCode,
+  fireRoutine,
+  routineZone,
+} from "./routines.ts";
+import type { Runtime } from "./runtime.ts";
+import { errMessage, isLive } from "./runtime.ts";
+import type { Routine, RoutineRun, RoutineRunStatus } from "./types.ts";
+
+// ----- words (pure) --------------------------------------------------------------
+
+const DAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+const DAY_ALIASES: Record<string, number> = {
+  sun: 0,
+  mon: 1,
+  tue: 2,
+  wed: 3,
+  thu: 4,
+  fri: 5,
+  sat: 6,
+};
+
+const pad = (n: number) => String(n).padStart(2, "0");
+
+/** The days of a cron day-of-week field, or null when it is not a plain list. */
+function cronDays(field: string): Set<number> | null {
+  if (field === "*" || field === "?") return new Set([0, 1, 2, 3, 4, 5, 6]);
+  const out = new Set<number>();
+  const one = (s: string): number | null => {
+    const low = s.toLowerCase();
+    if (low in DAY_ALIASES) return DAY_ALIASES[low] as number;
+    if (!/^\d$/.test(s)) return null;
+    const n = Number(s);
+    return n === 7 ? 0 : n <= 6 ? n : null;
+  };
+  for (const part of field.split(",")) {
+    const range = part.split("-");
+    if (range.length === 1) {
+      const n = one(part);
+      if (n === null) return null;
+      out.add(n);
+    } else if (range.length === 2) {
+      const a = one(range[0] as string);
+      // "5-7" means Fri..Sun: 7 is Sunday at the end of a range.
+      const bRaw = range[1] as string;
+      const b = bRaw === "7" ? 7 : one(bRaw);
+      if (a === null || b === null || b < a) return null;
+      for (let d = a; d <= b; d++) out.add(d % 7);
+    } else return null;
+  }
+  return out;
+}
+
+function daysWords(days: Set<number>): string {
+  const list = [...days].sort((a, b) => a - b);
+  const key = list.join(",");
+  if (key === "0,1,2,3,4,5,6") return "every day";
+  if (key === "1,2,3,4,5") return "every weekday";
+  if (key === "0,6") return "every Saturday and Sunday";
+  if (list.length === 1) return `every ${DAY_NAMES[list[0] as number]}`;
+  // Monday first, as people say it.
+  const ordered = [...list.filter((d) => d !== 0), ...list.filter((d) => d === 0)];
+  return `every ${ordered.map((d) => (DAY_NAMES[d] as string).slice(0, 3)).join(", ")}`;
+}
+
+/** A five-field cron in words ("every weekday 9:00"), or null for shapes it does not know. */
+export function cronWords(cron: string): string | null {
+  const f = cron.trim().split(/\s+/);
+  if (f.length !== 5) return null;
+  const [mi, h, dom, mon, dow] = f as [string, string, string, string, string];
+  const restAny = dom === "*" && mon === "*" && dow === "*";
+  const step = (s: string) => /^\*\/(\d+)$/.exec(s)?.[1];
+  const num = (s: string, max: number) => /^\d+$/.test(s) && Number(s) <= max;
+  if (step(mi) && h === "*" && restAny) return `every ${step(mi)} minutes`;
+  if (num(mi, 59) && h === "*" && restAny)
+    return Number(mi) === 0 ? "every hour" : `every hour at :${pad(Number(mi))}`;
+  if (num(mi, 59) && step(h) && restAny)
+    return `every ${step(h)} hours${Number(mi) ? ` at :${pad(Number(mi))}` : ""}`;
+  if (!num(mi, 59) || mon !== "*") return null;
+  const hours = h.split(",");
+  if (!hours.every((x) => num(x, 23))) return null;
+  const times = hours.map((x) => `${Number(x)}:${pad(Number(mi))}`).join(", ");
+  if (dom === "*") {
+    const days = cronDays(dow);
+    return days ? `${daysWords(days)} ${times}` : null;
+  }
+  if (num(dom, 31) && Number(dom) >= 1 && dow === "*")
+    return `on day ${Number(dom)} of every month ${times}`;
+  return null;
+}
+
+/** Y-M-D of an instant in a zone, as a UTC midnight (for counting days). */
+function localDay(ms: number, tz: string): number {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: tz,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date(ms));
+  return Date.parse(`${parts}T00:00:00Z`);
+}
+
+/** "today 18:30", "tomorrow 9:00", "yesterday 7:05", "Mon 7 Dec 9:00", "Fri 1 Jan 2027 9:00". */
+export function whenWords(ms: number, tz: string, now: number): string {
+  const time = new Intl.DateTimeFormat("en-GB", {
+    timeZone: tz,
+    hour: "numeric",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).format(new Date(ms));
+  const days = Math.round((localDay(ms, tz) - localDay(now, tz)) / DAY);
+  if (days === 0) return `today ${time}`;
+  if (days === 1) return `tomorrow ${time}`;
+  if (days === -1) return `yesterday ${time}`;
+  const sameYear =
+    new Date(localDay(ms, tz)).getUTCFullYear() === new Date(localDay(now, tz)).getUTCFullYear();
+  const date = new Intl.DateTimeFormat("en-GB", {
+    timeZone: tz,
+    weekday: "short",
+    day: "numeric",
+    month: "short",
+    ...(sameYear ? {} : { year: "numeric" }),
+  }).format(new Date(ms));
+  return `${date.replace(",", "")} ${time}`;
+}
+
+/** "every 15 minutes", "every 4 hours", "every 2 days", "every 1 h 30 min". */
+export function everyWords(minutes: number): string {
+  if (minutes % (24 * 60) === 0) {
+    const d = minutes / (24 * 60);
+    return d === 1 ? "every day" : `every ${d} days`;
+  }
+  if (minutes % 60 === 0) {
+    const h = minutes / 60;
+    return h === 1 ? "every hour" : `every ${h} hours`;
+  }
+  if (minutes < 60) return `every ${minutes} minutes`;
+  return `every ${Math.floor(minutes / 60)} h ${minutes % 60} min`;
+}
+
+/** How a routine starts, in words, with its zone where a clock time is shown. */
+export function triggerWords(
+  t: RoutineTrigger,
+  zone: string,
+  now: number,
+  threadTitle?: string | null,
+): string {
+  switch (t.type) {
+    case "cron":
+      return `${cronWords(t.cron) ?? `on the schedule “${t.cron}”`} ${t.timezone}`;
+    case "once":
+      return `once ${whenWords(Date.parse(t.at), zone, now)} ${zone}`;
+    case "interval":
+      return everyWords(t.everyMinutes);
+    case "hook":
+      return "when fired from the command line";
+    case "thread":
+      return `when the thread «${threadTitle?.trim() || t.threadId}» fails`;
+  }
+}
+
+export const CAUSE_WORDS: Record<RoutineRun["cause"], string> = {
+  schedule: "on schedule",
+  "catch-up": "on schedule, late",
+  manual: "asked in chat",
+  cli: "from the command line",
+  thread: "the thread failed",
+  panel: "Run now",
+};
+
+/** A run's outcome in words; the note is added where it says why. */
+export function outcomeWords(status: RoutineRunStatus, note: string | null): string {
+  const why = note?.trim() ? `: ${note.trim()}` : "";
+  switch (status) {
+    case "reserved":
+      return "starting";
+    case "running":
+      return "running now";
+    case "reported":
+      return note === "stopped" ? "stopped" : "result in chat";
+    case "quiet":
+      return "nothing to report";
+    case "failed":
+      return `failed${why}`;
+    case "skipped":
+      return `skipped${why}`;
+    case "missed":
+      return `did not run: the computer was asleep or BB was closed${note?.trim() ? ` (${note.trim()})` : ""}`;
+  }
+}
+
+// ----- the view ---------------------------------------------------------------------
+
+export type RoutineState = "active" | "paused" | "blocked" | "done";
+
+export interface RoutineRunView {
+  id: string;
+  at: string;
+  when: string;
+  cause: string;
+  status: RoutineRunStatus;
+  outcome: string;
+  /** The chat entry of the run's card ("Show in chat"); null when there is none. */
+  anchor: string | null;
+}
+
+export interface RoutineView {
+  id: string;
+  title: string;
+  /** The schedule in the user's words, as the agent saved it. */
+  label: string;
+  trigger: string;
+  kind: RoutineTrigger["type"];
+  state: RoutineState;
+  /** Why it is not active, in words; null when active. */
+  why: string | null;
+  next: { at: string; when: string } | null;
+  running: boolean;
+  last: RoutineRunView | null;
+  /** Newest first, at most five. */
+  recent: RoutineRunView[];
+  runs24h: number;
+}
+
+export interface RoutinesView {
+  zone: string;
+  now: string;
+  agent: { used: number; limit: number };
+  all: { used: number; limit: number };
+  routines: RoutineView[];
+}
+
+function stateOf(r: Routine): { state: RoutineState; why: string | null } {
+  switch (r.paused) {
+    case null:
+      return { state: "active", why: null };
+    case "user":
+      return { state: "paused", why: "Paused" };
+    case "failures":
+      return { state: "paused", why: "Paused after 3 failed runs in a row" };
+    case "expired":
+      return { state: "done", why: "Done: it was a one-time routine" };
+    case "blocked":
+      return { state: "blocked", why: `Blocked${r.pausedNote ? `: ${r.pausedNote}` : ""}` };
+  }
+}
+
+const CARD_EVENTS = new Set(["result", "review", "failed", "needs_you", "stopped"]);
+
+/** Task ref → the chat entry of its card: the result card, else the newest one. */
+function cardsByTask(rt: Runtime, slug: string): Map<string, string> {
+  const result = new Map<string, string>();
+  const any = new Map<string, string>();
+  for (const e of rt.store.view(slug)) {
+    if (e.kind !== "task") continue;
+    any.set(e.task, e.id);
+    if (CARD_EVENTS.has(e.event)) result.set(e.task, e.id);
+  }
+  for (const [k, v] of any) if (!result.has(k)) result.set(k, v);
+  return result;
+}
+
+async function threadTitles(rt: Runtime, slug: string, routines: Routine[]) {
+  const out = new Map<string, string>();
+  if (!routines.some((r) => r.trigger.type === "thread")) return out;
+  try {
+    const { threads } = await listForAgent(rt, slug);
+    for (const t of threads) out.set(t.threadId, t.title);
+  } catch (err) {
+    rt.bb.log.warn(`routines view: thread titles: ${errMessage(err)}`);
+  }
+  return out;
+}
+
+/** routines.list: everything the Routines screen shows. */
+export async function routinesView(
+  rt: Runtime,
+  slug: string,
+  now = Date.now(),
+): Promise<RoutinesView> {
+  const record = rt.store.require(slug);
+  const file = record.routines;
+  const zone = routineZone(rt);
+  const titles = await threadTitles(rt, slug, file.routines);
+  const cards = cardsByTask(rt, slug);
+  const all = rt.store
+    .slugs()
+    .reduce((n, s) => n + chargesInDay(rt.store.get(s)?.routines.charges ?? [], now), 0);
+  const runView = (x: RoutineRun, tz: string): RoutineRunView => ({
+    id: x.id,
+    at: x.firedAt,
+    when: whenWords(Date.parse(x.firedAt), tz, now),
+    cause: CAUSE_WORDS[x.cause],
+    status: x.status,
+    outcome: outcomeWords(x.status, x.note),
+    anchor: x.task && x.status !== "quiet" ? (cards.get(x.task) ?? null) : null,
+  });
+  return {
+    zone,
+    now: new Date(now).toISOString(),
+    agent: { used: chargesInDay(file.charges, now), limit: rt.settings.routineRunsPerAgentDay },
+    all: { used: all, limit: rt.settings.routineRunsPerDay },
+    routines: file.routines.map((r) => {
+      const tz = r.trigger.type === "cron" ? r.trigger.timezone : zone;
+      const runs = file.runs.filter((x) => x.routine === r.id).reverse();
+      const recent = runs.slice(0, 5).map((x) => runView(x, tz));
+      const { state, why } = stateOf(r);
+      const title = r.trigger.type === "thread" ? titles.get(r.trigger.threadId) : null;
+      return {
+        id: r.id,
+        title: r.title,
+        label: r.label,
+        trigger: triggerWords(r.trigger, zone, now, title),
+        kind: r.trigger.type,
+        state,
+        why,
+        next:
+          r.nextRunAt && r.paused === null
+            ? { at: r.nextRunAt, when: whenWords(Date.parse(r.nextRunAt), tz, now) }
+            : null,
+        running: record.tasks.tasks.some(
+          (t) => t.routine?.id === r.id && (t.state === "queued" || isLive(t)),
+        ),
+        last: recent[0] ?? null,
+        recent,
+        runs24h: file.charges.filter((c) => c.routine === r.id && Date.parse(c.at) > now - DAY)
+          .length,
+      };
+    }),
+  };
+}
+
+// ----- the buttons --------------------------------------------------------------------
+
+export type PanelAction = "pause" | "resume" | "delete" | "run";
+
+export type PanelDoResult =
+  | { ok: true; state: string; note: string | null }
+  | { ok: false; code: FireCode | "expired"; text: string };
+
+/** Why "Run now" did not start, in words the user reads on the screen. */
+function refusalText(
+  rt: Runtime,
+  r: Routine,
+  code: FireCode,
+  note: string | null,
+  now: number,
+): string {
+  switch (code) {
+    case "paused":
+      return r.paused === "expired"
+        ? "This one-time routine has already run. Ask the agent in chat for a new time."
+        : r.paused === "failures"
+          ? "It is paused after 3 failed runs. Resume it first, then run it."
+          : "It is paused. Resume it first, then run it.";
+    case "too-soon": {
+      const gap = isEventTrigger(r.trigger) ? EVENT_GAP_MINUTES : MIN_GAP_MINUTES;
+      const last = r.lastStartAt ? Date.parse(r.lastStartAt) : now;
+      const tz = r.trigger.type === "cron" ? r.trigger.timezone : routineZone(rt);
+      const ago = Math.max(0, Math.round((now - last) / MINUTE));
+      return `Too soon: it last ran ${ago === 0 ? "less than a minute" : `${ago} min`} ago and may run at most once every ${gap} minutes. Next possible: ${whenWords(last + gap * MINUTE, tz, now)}.`;
+    }
+    case "budget":
+      return `Daily limit reached. ${note ?? ""} Wait for the 24-hour window, or raise the limit in the plugin settings.`.replace(
+        /\s+/g,
+        " ",
+      );
+    case "busy":
+      return "The previous run is still going. Wait for its result.";
+    case "blocked":
+      return `Blocked: ${note ?? "its saved scope is no longer valid"}. Ask the agent in chat to save it again.`;
+    case "archived":
+      return "The agent is archived.";
+    case "missing":
+      return "This routine no longer exists.";
+    case "duplicate":
+      return "That run already happened.";
+    case "start-failed":
+      return `Could not start: ${note ?? "unknown error"}.`;
+  }
+}
+
+/**
+ * routines.do: the buttons of the Routines screen. the user presses them himself,
+ * so no turn check; Run now takes the CLI's path through fireRoutine (pause,
+ * floor, budgets, open run, scope and binding check, slot cap). Refusals come
+ * back as data, in words. Takes the agent's queue.
+ */
+export async function panelRoutineDo(
+  rt: Runtime,
+  slug: string,
+  args: { id: string; action: PanelAction },
+  now = Date.now(),
+): Promise<PanelDoResult> {
+  return rt.store.run(slug, async (): Promise<PanelDoResult> => {
+    const r = rt.store.require(slug).routines.routines.find((x) => x.id === args.id);
+    if (!r) return { ok: false, code: "missing", text: "This routine no longer exists." };
+    if (args.action === "run") {
+      const res = await fireRoutine(rt, slug, r.id, { cause: "panel", scheduledFor: null, now });
+      if (res.status === "started")
+        return { ok: true, state: "started", note: "Started. The result will come to the chat." };
+      if (res.status === "queued")
+        return {
+          ok: true,
+          state: "queued",
+          note: "Queued: it starts when a worker slot is free.",
+        };
+      const code = res.code ?? "start-failed";
+      return { ok: false, code, text: refusalText(rt, r, code, res.note, now) };
+    }
+    try {
+      const out = await changeRoutine(rt, slug, { id: r.id, action: args.action }, now);
+      return {
+        ok: true,
+        state: String(out.state),
+        note: typeof out.note === "string" ? out.note : null,
+      };
+    } catch (err) {
+      return { ok: false, code: "expired", text: errMessage(err) };
+    }
+  });
+}

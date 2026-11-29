@@ -72,7 +72,7 @@ const run = z.object({
   routine: z.string(),
   rev: z.number().int(),
   slot: z.string(),
-  cause: z.enum(["schedule", "catch-up", "manual", "cli", "thread"]),
+  cause: z.enum(["schedule", "catch-up", "manual", "cli", "thread", "panel"]),
   scheduledFor: iso.nullable(),
   firedAt: iso,
   task: z.string().nullable(),

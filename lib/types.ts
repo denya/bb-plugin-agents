@@ -594,11 +594,14 @@ export interface RoutineRun {
   rev: number;
   /**
    * One run per slot: `${id}:${rev}:${scheduledFor}`, `${id}:manual:${firedAt}`,
-   * `${id}:cli:${key|firedAt}` or `${id}:thread:${threadId}:${failedAt}`.
+   * `${id}:cli:${key|firedAt}`, `${id}:panel:${firedAt}` or `${id}:thread:${threadId}:${failedAt}`.
    */
   slot: string;
-  /** cli: `bb agents routine fire`; thread: a bound thread failed (design §6). */
-  cause: "schedule" | "catch-up" | "manual" | "cli" | "thread";
+  /**
+   * cli: `bb agents routine fire`; thread: a bound thread failed (design §6);
+   * panel: "Run now" on the agent's Routines screen (the CLI's checks).
+   */
+  cause: "schedule" | "catch-up" | "manual" | "cli" | "thread" | "panel";
   scheduledFor: string | null;
   firedAt: string;
   task: string | null;
