@@ -380,6 +380,8 @@ export interface Settings {
   notifyResults: boolean;
   notifyNeedsYou: boolean;
   showDiagnostics: boolean;
+  /** The agent list: the user's drag order, or the latest message first. */
+  agentListOrder: "manual" | "recent";
   /** v3 19.5 */
   agentAsksPerHour: number;
   agentAsksPerDay: number;

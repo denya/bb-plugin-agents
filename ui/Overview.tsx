@@ -1,26 +1,21 @@
 // The phone overview: the Agents tab's root at compact width. One row per live
-// agent, in the user's sections and order (order never follows activity): who
-// waits on the user, what is running, unread, the last line and its time.
-// A tap opens the agent; the tab opens this list again.
+// agent, in the user's sections, ordered as the sidebar (setting
+// agentListOrder, lib/agentOrder.ts): who waits on the user, what is running,
+// unread, the last line and its time. A tap opens the agent; the tab opens
+// this list again.
 
 import { useState } from "react";
+import { type ListOrder, lastWhen, sortAgents } from "../lib/agentOrder.ts";
 import type { AgentSummary } from "../lib/ops.ts";
 import { Avatar } from "./Avatar.tsx";
-import { dayLabel, timeLabel } from "./format.ts";
 
 interface SectionView {
   id: string;
   name: string;
 }
 
-function whenLabel(iso: string | null): string {
-  if (!iso) return "";
-  const day = dayLabel(iso);
-  return day === "Today" ? timeLabel(iso) : day;
-}
-
 function OverviewRow({ agent, onOpen }: { agent: AgentSummary; onOpen: () => void }) {
-  const when = whenLabel(agent.lastAt);
+  const when = lastWhen(agent.lastAt);
   return (
     <button
       type="button"
@@ -43,9 +38,10 @@ function OverviewRow({ agent, onOpen }: { agent: AgentSummary; onOpen: () => voi
           </span>
           {when ? (
             <span
+              title={when.full}
               className={`shrink-0 text-xs tabular-nums ${agent.unread ? "text-brand" : "text-muted-foreground"}`}
             >
-              {when}
+              {when.short}
             </span>
           ) : null}
         </span>
@@ -77,14 +73,19 @@ function OverviewRow({ agent, onOpen }: { agent: AgentSummary; onOpen: () => voi
 export function AgentsOverview({
   agents,
   sections,
+  order,
   onOpen,
 }: {
   agents: readonly AgentSummary[];
   sections: readonly SectionView[];
+  order: ListOrder;
   onOpen: (slug: string) => void;
 }) {
   const [showArchived, setShowArchived] = useState(false);
-  const live = agents.filter((a) => !a.archived).sort((a, b) => a.order - b.order);
+  const live = sortAgents(
+    agents.filter((a) => !a.archived),
+    order,
+  );
   const archived = agents.filter((a) => a.archived);
   const known = new Set(sections.map((s) => s.id));
   const groups = [

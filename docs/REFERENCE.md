@@ -48,6 +48,7 @@ before its next message.
 | `chatTailEntries` | `12` — recent messages given to a fresh context |
 | `notifyResults` / `notifyNeedsYou` | `true` / `true` |
 | `showDiagnostics` | `false` |
+| `agentListOrder` | `manual` — the drag order; `recent`: inside each section, unread agents first, then the newest message. Dragging is off in `recent`; the drag order is kept |
 | `showAgentInThread` | `true` |
 | `showAgentInSidebar` | `false` — one emoji on the thread row, name on hover; bb puts it on a second row line |
 | `agentAsksPerHour` / `agentAsksPerDay` | `6` / `20` |

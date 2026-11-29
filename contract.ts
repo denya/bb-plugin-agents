@@ -67,6 +67,7 @@ export const rpcContract = defineRpcContract({
     output: z.object({
       agents: z.array(json<AgentSummary>()),
       diagnostics: z.boolean(),
+      listOrder: z.enum(["manual", "recent"]),
       personalProjectId: z.string().nullable(),
       primaryHostId: z.string().nullable(),
       frontDeskProvider: z.string(),

@@ -1,10 +1,13 @@
 // The agent list (spec v3 section 4): sections the user orders, rows
-// with avatars, a row menu, drag and drop. Order never follows activity.
+// with avatars, a row menu, drag and drop. Inside a section the rows follow
+// the setting agentListOrder: the drag order, or the latest message first
+// (lib/agentOrder.ts). In that mode dragging is off, so the drag order stays.
 
 import { useBbNavigate, useRpc } from "@get-bb/plugin-sdk/app";
 import { type DragEvent, type KeyboardEvent, useState } from "react";
 import { Icon } from "@/components/ui/icon";
 import type { rpcContract } from "../contract.ts";
+import { lastWhen, sortAgents } from "../lib/agentOrder.ts";
 import type { AgentSummary } from "../lib/ops.ts";
 import { Avatar } from "./Avatar.tsx";
 import { Menu, type MenuItem } from "./Menu.tsx";
@@ -20,8 +23,6 @@ interface DropAt {
   sectionId: string | null;
   before: string | null;
 }
-
-const byOrder = (a: AgentSummary, b: AgentSummary) => a.order - b.order;
 
 function RightMark({ agent }: { agent: AgentSummary }) {
   if (agent.needsYou > 0)
@@ -74,6 +75,7 @@ function AgentRow({
   active,
   sections,
   dropBefore,
+  draggable,
   onOpen,
   onMove,
   onNewSectionFor,
@@ -86,6 +88,7 @@ function AgentRow({
   active: boolean;
   sections: SectionView[];
   dropBefore: boolean;
+  draggable: boolean;
   onOpen: () => void;
   onMove: (sectionId: string | null) => void;
   onNewSectionFor: () => void;
@@ -95,6 +98,7 @@ function AgentRow({
   onDragEnd: () => void;
 }) {
   const [menu, setMenu] = useState(false);
+  const when = lastWhen(agent.lastAt);
   const here =
     agent.sectionId && sections.some((s) => s.id === agent.sectionId) ? agent.sectionId : null;
   const items: MenuItem[] = [
@@ -122,8 +126,9 @@ function AgentRow({
     // biome-ignore lint/a11y/noStaticElementInteractions: drag source and drop target
     <div
       className="group/row relative"
-      draggable
+      draggable={draggable}
       onDragStart={(e) => {
+        if (!draggable) return;
         e.dataTransfer.effectAllowed = "move";
         e.dataTransfer.setData("text/plain", agent.slug);
         onDragStart();
@@ -152,7 +157,19 @@ function AgentRow({
           activity={agent.activity}
         />
         <span className="min-w-0 flex-1">
-          <span className="block truncate text-sm font-medium leading-5">{agent.name}</span>
+          <span className="flex min-w-0 items-baseline gap-1.5">
+            <span className="min-w-0 flex-1 truncate text-sm font-medium leading-5">
+              {agent.name}
+            </span>
+            {when ? (
+              <span
+                title={when.full}
+                className={`shrink-0 text-[11px] tabular-nums leading-5 ${agent.unread ? "text-brand" : "text-muted-foreground"}`}
+              >
+                {when.short}
+              </span>
+            ) : null}
+          </span>
           <span className="block truncate text-xs leading-4 text-muted-foreground">
             {agent.lastLine || agent.role || " "}
           </span>
@@ -194,7 +211,11 @@ export function AgentList({ subPath }: { subPath: string }) {
   const sections: SectionView[] = data?.sections ?? [];
   const known = new Set(sections.map((s) => s.id));
   const agents = data?.agents ?? [];
-  const live = agents.filter((a) => !a.archived).sort(byOrder);
+  const order = data?.listOrder ?? "manual";
+  const live = sortAgents(
+    agents.filter((a) => !a.archived),
+    order,
+  );
   const archived = agents.filter((a) => a.archived);
   const groups: Array<{ section: SectionView | null; agents: AgentSummary[] }> = [
     ...sections.map((s) => ({ section: s, agents: live.filter((a) => a.sectionId === s.id) })),
@@ -380,6 +401,7 @@ export function AgentList({ subPath }: { subPath: string }) {
                     active={a.slug === current}
                     sections={sections}
                     dropBefore={!!dragging && drop?.sectionId === sid && drop.before === a.slug}
+                    draggable={order === "manual"}
                     onOpen={() => navigate.toPluginPanel(PANEL_ID, { subPath: a.slug })}
                     onMove={(to) => void move(a.slug, to)}
                     onNewSectionFor={() => setAdding({ moveSlug: a.slug })}

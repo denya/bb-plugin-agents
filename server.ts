@@ -8,6 +8,7 @@ import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { cliCommand, defineCli, PluginCliError } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { rpcContract } from "./contract.ts";
+import { LIST_ORDERS, listOrderOf } from "./lib/agentOrder.ts";
 import { readAvatar } from "./lib/avatar.ts";
 import {
   onThreadGone as bindingGone,
@@ -174,6 +175,15 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       label: "Show diagnostics (raw front-desk thread)",
       default: false,
     },
+    agentListOrder: {
+      type: "select",
+      label: "Agent list order",
+      description:
+        "Manual: the order you drag. Latest message: inside each section, unread agents first, then the newest message. Your manual order is kept for when you switch back.",
+      options: [...LIST_ORDERS],
+      experimental_optionLabels: { manual: "Manual (drag to reorder)", recent: "Latest message" },
+      default: "manual",
+    },
     // v3 8.2: shared memory is optional and off by default. It runs only with
     // this switch on and a tailnet address; without it no tool, prompt line
     // or request mentions Hindsight.
@@ -269,6 +279,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     notifyResults: v.notifyResults,
     notifyNeedsYou: v.notifyNeedsYou,
     showDiagnostics: v.showDiagnostics,
+    agentListOrder: listOrderOf(v.agentListOrder),
     agentAsksPerHour: Number(v.agentAsksPerHour ?? 6),
     agentAsksPerDay: Number(v.agentAsksPerDay ?? 20),
     ownerName: String(v.ownerName ?? "").trim(),
@@ -751,6 +762,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       return {
         agents: listAgents(rt),
         diagnostics: rt.settings.showDiagnostics,
+        listOrder: rt.settings.agentListOrder,
         personalProjectId: rt.personalProjectId,
         primaryHostId: rt.primaryHostId,
         frontDeskProvider: rt.settings.frontDeskProvider,

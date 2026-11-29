@@ -306,6 +306,7 @@ export function AgentsPage({ subPath }: { subPath: string }) {
       <AgentsOverview
         agents={agents}
         sections={data?.sections ?? []}
+        order={data?.listOrder ?? "manual"}
         onOpen={(s) => navigate.toPluginPanel(PANEL_ID, { subPath: s })}
       />
     ) : null;

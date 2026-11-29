@@ -2,6 +2,14 @@
 
 ## 0.2.0 — first public release (unreleased)
 
+- Agent list order: a setting, Agent list order (`agentListOrder`).
+  Manual keeps the drag order. Latest message sorts each section with unread
+  agents first, then by the newest message; dragging is off then, and the
+  drag order comes back unchanged on switching back. The change applies
+  without a reload, in the sidebar and the phone overview. Each row shows
+  when its last message was written: "12:40" today, "вчера"/"yesterday" by
+  the browser's language, "28.11" this year, "28.11.25" before; the full
+  date and time on hover.
 - Delete an archived agent: Settings → Advanced → Delete agent, with an
   in-app confirmation, or `bb agents delete <slug>`. A deep archive: the
   folder stays on disk with `deletedAt` in agent.json and is never loaded, so

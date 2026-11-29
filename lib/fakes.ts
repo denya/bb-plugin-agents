@@ -26,6 +26,7 @@ export const testSettings: Settings = {
   notifyResults: false,
   notifyNeedsYou: false,
   showDiagnostics: false,
+  agentListOrder: "manual",
   agentAsksPerHour: 6,
   agentAsksPerDay: 20,
   ownerName: "",
