@@ -90,7 +90,7 @@ import {
   stopTask,
   tellTask,
 } from "./lib/tasks.ts";
-import { LIMITS, type Settings, type UserEntry } from "./lib/types.ts";
+import { charCount, LIMITS, type Settings, type UserEntry } from "./lib/types.ts";
 import {
   BODY_CSP,
   bodyDocument,
@@ -1165,8 +1165,9 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
           run: async ({ positionals, options }) => {
             const slug = needAgent(positionals.slug);
             const s = summarize(rt, slug);
-            const tail = chatList(rt, { slug, limit: 8 })
-              .entries.map((e) =>
+            const recent = chatList(rt, { slug, limit: 8 }).entries;
+            const tail = recent
+              .map((e) =>
                 e.kind === "user"
                   ? `> ${e.text.slice(0, 200)}`
                   : e.kind === "agent"
@@ -1176,11 +1177,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
                       : `  (${e.text})`,
               )
               .join("\n");
-            return out(
-              options.json,
-              { ...s, recent: chatList(rt, { slug, limit: 8 }).entries },
-              `${s.name}\n${tail}`,
-            );
+            return out(options.json, { ...s, recent }, `${s.name}\n${tail}`);
           },
         }),
         routes: cliCommand({
@@ -1370,9 +1367,9 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
               const r = store.require(slug);
               const a = r.agent;
               const ident = await store.readFileText(slug, "identity");
-              if ([...ident].length > LIMITS.identity)
+              if (charCount(ident) > LIMITS.identity)
                 checks.push(
-                  `${a.name}: instructions are ${[...ident].length} of ${LIMITS.identity} characters; the end does not reach the agent`,
+                  `${a.name}: instructions are ${charCount(ident)} of ${LIMITS.identity} characters; the end does not reach the agent`,
                 );
               const old = r.notes.notes.filter(
                 (n) => n.sync.state === "pending" && Date.parse(n.updatedAt) < week,

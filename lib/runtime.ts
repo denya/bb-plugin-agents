@@ -1816,7 +1816,7 @@ export class Runtime {
   ): void {
     const hits = routedOpenFor(this, threadId);
     for (const slug of new Set(hits.map((h) => h.slug))) {
-      void this.store.run(slug, async () => {
+      this.queue(slug, async () => {
         const tasks = this.store
           .require(slug)
           .tasks.tasks.filter((t) => t.route?.threadId === threadId && isRoutedOpen(t));
@@ -1841,7 +1841,7 @@ export class Runtime {
       this.onRoutedThread(thread.id, "events");
       return;
     }
-    void this.store.run(info.slug, async () => {
+    this.queue(info.slug, async () => {
       if (info.role === "front-desk") {
         this.working.add(info.slug);
         this.signal(info.slug, "front-desk-active");
@@ -1872,13 +1872,18 @@ export class Runtime {
     });
   }
 
+  /** Event-handler work in the agent's queue; a failure is logged, never unhandled. */
+  private queue(slug: string, work: () => Promise<unknown>): void {
+    this.store.run(slug, work).catch((err) => this.bb.log.warn(`${slug}: ${errMessage(err)}`));
+  }
+
   onThreadSettled(thread: ThreadDto, failure?: { error: string | null }): void {
     const info = this.roles.get(thread.id);
     if (!info) {
       this.onRoutedThread(thread.id, "events");
       return;
     }
-    void this.store.run(info.slug, async () => {
+    this.queue(info.slug, async () => {
       await this.processThread(info.slug, thread.id, failure);
       if (info.role === "front-desk") {
         // The turn is over (idle or failed): the next held message may go.
@@ -1896,7 +1901,7 @@ export class Runtime {
       this.onRoutedThread(thread.id, "gone");
       return;
     }
-    void this.store.run(info.slug, async () => {
+    this.queue(info.slug, async () => {
       if (info.role === "front-desk") {
         const fd = this.store.require(info.slug).agent.frontDesk;
         if (fd.threadId !== thread.id) return;
@@ -1923,7 +1928,7 @@ export class Runtime {
       this.onRoutedThread(thread.id, "interaction", interaction);
       return;
     }
-    void this.store.run(info.slug, async () => {
+    this.queue(info.slug, async () => {
       if (interaction.status !== "pending") return;
       if (info.role === "front-desk") {
         await this.append(info.slug, {
@@ -1995,7 +2000,7 @@ export class Runtime {
     const last = this.lastInteractionCheck.get(thread.id) ?? 0;
     if (Date.now() - last < 1500) return;
     this.lastInteractionCheck.set(thread.id, Date.now());
-    void this.store.run(info.slug, () => this.checkInteractions(info.slug));
+    this.queue(info.slug, () => this.checkInteractions(info.slug));
   }
 
   // ----- queue events (front desk) ------------------------------------------
@@ -2026,7 +2031,7 @@ export class Runtime {
       return;
     }
     if (info?.role !== "front-desk") return;
-    void this.store.run(info.slug, async () => {
+    this.queue(info.slug, async () => {
       const slug = info.slug;
       const { user, wake } = this.findByQueued(slug, row);
       if (user) {

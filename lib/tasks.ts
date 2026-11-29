@@ -11,7 +11,15 @@ import { isRoutedOpen, takeBack } from "./route.ts";
 import { errMessage, httpStatus, isLive, type Runtime } from "./runtime.ts";
 import { scrub } from "./scrub.ts";
 import { taskTable } from "./stateblock.ts";
-import { charCount, LIMITS, type NoteKind, type Task, type TaskKind, type Where } from "./types.ts";
+import {
+  charCount,
+  LIMITS,
+  type NoteKind,
+  OPEN_STATES,
+  type Task,
+  type TaskKind,
+  type Where,
+} from "./types.ts";
 import { defaultReasoning, type ModelSource, preferredProvider } from "./workerModel.ts";
 
 const CODE_PROVIDERS = ["codex", "claude-code"];
@@ -647,7 +655,7 @@ export function listTasks(rt: Runtime, slug: string): string {
   const tasks = rt.store.require(slug).tasks.tasks;
   const open = taskTable(tasks, Date.now());
   const recent = tasks
-    .filter((t) => !["queued", "starting", "running", "needs_you", "review"].includes(t.state))
+    .filter((t) => !OPEN_STATES.includes(t.state))
     .slice(-10)
     .map((t) => `- ${t.ref} · «${t.title}» · ${t.state}`);
   return [
