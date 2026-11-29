@@ -53,6 +53,12 @@ const routineView = z.object({
   recent: z.array(routineRun).max(5),
   runs24h: z.number().int(),
 });
+// The default worker model setting; empty fields mean "BB picks".
+const workerDefault = z.object({
+  provider: z.string().max(80),
+  model: z.string().max(120),
+  reasoning: z.string().max(20),
+});
 const budget = z.object({ used: z.number().int(), limit: z.number().int() });
 
 export const rpcContract = defineRpcContract({
@@ -394,6 +400,28 @@ export const rpcContract = defineRpcContract({
   "vis.source": {
     input: z.object({ slug, id: z.string().regex(/^v_[0-9a-f]{12}_[0-9]$/) }).strict(),
     output: z.object({ html: z.string() }),
+  },
+  "workerDefault.get": {
+    input: z.null(),
+    output: workerDefault.extend({
+      primaryHostId: z.string().nullable(),
+      shipped: workerDefault,
+      summary: z.string(),
+      /** What a task with no pick would run on now; null when nothing resolves. */
+      effective: z
+        .object({
+          provider: z.string(),
+          model: z.string(),
+          label: z.string(),
+          reasoning: z.string(),
+        })
+        .nullable(),
+    }),
+    tags: () => ["workerDefault"],
+  },
+  "workerDefault.set": {
+    input: workerDefault.partial().strict(),
+    output: workerDefault,
   },
   doctor: {
     input: z.null(),

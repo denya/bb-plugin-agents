@@ -96,8 +96,9 @@ ${fence(cut(input.identity, LIMITS.identity))}
 9. Pick provider and model for each task from the user's routing table (it is in
    your instructions under "the user's model routing"). If he names a model, use
    it. If a row names only a provider, pass only the provider. If no row fits,
-   leave both out. If the state block has a "Model chosen by the user" line, leave
-   provider and model out.
+   or the row is only the general default, leave both out: the system then uses
+   the default worker model from the plugin settings. If the state block has a
+   "Model chosen by the user" line, leave provider and model out.
 10. Results are shown to the user by the system. Do not repeat a result he has
     already seen; build on it.
 11. When the user states a lasting rule or preference, save it as a note with

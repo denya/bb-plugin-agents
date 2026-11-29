@@ -43,6 +43,7 @@ import {
   type Task,
   type TaskKind,
 } from "./types.ts";
+import { defaultReasoning } from "./workerModel.ts";
 
 export const ROUTINE_TITLE_PREFIX = "⏰ ";
 const MAX_BRIEF = 4000;
@@ -920,9 +921,7 @@ async function routineTask(
     modelLabel: choice.label,
     reasoning:
       (choice.model === r.action.model ? r.action.reasoning : undefined) ??
-      (choice.model === rt.settings.defaultWorkerModel
-        ? rt.settings.defaultWorkerReasoning || null
-        : null),
+      defaultReasoning(choice.source, { reasoning: rt.settings.defaultWorkerReasoning }),
     pick: null,
     routine: { id: r.id, run: run.id, rev: r.rev, title: r.title, report: r.action.report },
     where,

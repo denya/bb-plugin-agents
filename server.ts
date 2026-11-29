@@ -77,6 +77,7 @@ import {
   readTask,
   remember,
   rememberArgs,
+  resolveModel,
   retryTask,
   startTask,
   stopTask,
@@ -95,6 +96,13 @@ import {
   wrapperCsp,
   wrapperDocument,
 } from "./lib/vis.ts";
+import {
+  describeWorkerDefault,
+  migrateWorkerDefault,
+  SHIPPED_WORKER_DEFAULT,
+  toSettingFields,
+  workerDefaultOf,
+} from "./lib/workerModel.ts";
 
 export { rpcContract };
 
@@ -112,20 +120,26 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       options: ["auto", "accept-edits"],
       default: "accept-edits",
     },
+    // The default worker model (lib/workerModel.ts). Empty: BB picks. The
+    // Agents settings section edits these three with the host's model list.
     defaultWorkerProvider: {
       type: "string",
-      label: "Worker provider when no routing row fits",
-      default: "claude-code",
+      label: "Default worker provider",
+      description:
+        "Used when a task names no model and no routing row fits. Empty: the first available coding provider.",
+      default: SHIPPED_WORKER_DEFAULT.provider,
     },
     defaultWorkerModel: {
       type: "string",
-      label: "Worker model when no routing row fits",
-      default: "claude-opus-5-5",
+      label: "Default worker model",
+      description: "A model id the provider lists. Empty: the provider's default model.",
+      default: SHIPPED_WORKER_DEFAULT.model,
     },
     defaultWorkerReasoning: {
       type: "string",
-      label: "Reasoning level for the default worker model",
-      default: "medium",
+      label: "Default worker reasoning level",
+      description: "A level the model lists, such as medium. Empty: the model's default.",
+      default: SHIPPED_WORKER_DEFAULT.reasoning,
     },
     workerPermissionMode: {
       type: "select",
@@ -244,6 +258,24 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
   const settings = toSettings(await settingsHandle.get());
   const store = new Store(settings.agentsRoot);
   await store.loadAll();
+  // Upgrade: an install with agents keeps the worker model it ran on before
+  // the shipped default became "BB picks" (lib/workerModel.ts).
+  try {
+    const note = await migrateWorkerDefault({
+      get: () => settingsHandle.get(),
+      set: (fields) => settingsHandle.experimental_set(fields),
+      kv: bb.storage.kv,
+      existingInstall: store.slugs().length > 0,
+    });
+    if (note) {
+      bb.log.info(`migration: ${note}`);
+      Object.assign(settings, toSettings(await settingsHandle.get()), {
+        agentsRoot: settings.agentsRoot,
+      });
+    }
+  } catch (err) {
+    bb.log.warn(`migration: default worker model: ${errMessage(err)}`);
+  }
   // v3 3.7: schema 2, idempotent; IDENTITY.md and MEMORY.md are only read.
   // v3 8.2: the client reads the settings at each call, so a change applies at once.
   let hsConfig = await settingsHandle.get();
@@ -693,6 +725,27 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       items: PRESETS.map(({ id, name, emoji, blurb }) => ({ id, name, emoji, blurb })),
     }),
     "agents.update": (input) => updateAgent(rt, input),
+    "workerDefault.get": async () => {
+      await rt.ensureContext().catch(() => undefined);
+      const d = workerDefaultOf(await settingsHandle.get());
+      const now = await resolveModel(
+        rt,
+        { kind: "text", where: { mode: "scratch" } },
+        { skipRouting: true },
+      ).catch(() => null);
+      return {
+        ...d,
+        effective:
+          now && !("error" in now)
+            ? { provider: now.provider, model: now.model, label: now.label, reasoning: d.reasoning }
+            : null,
+        primaryHostId: rt.primaryHostId,
+        shipped: SHIPPED_WORKER_DEFAULT,
+        summary: describeWorkerDefault(d),
+      };
+    },
+    "workerDefault.set": async (input) =>
+      workerDefaultOf(await settingsHandle.experimental_set(toSettingFields(input))),
     "agents.archive": ({ slug }) => archiveAgent(rt, requireSlug(slug)),
     "agents.unarchive": ({ slug }) => unarchiveAgent(rt, requireSlug(slug)),
     "chat.list": (input) => chatList(rt, { ...input, slug: requireSlug(input.slug) }),
@@ -858,6 +911,56 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       summary: "Talk to the user's agents and inspect them",
       commands: {
         ...v3Commands(rt, needAgent),
+        "worker-model": cliCommand({
+          summary:
+            "Show or change the default worker model: `set <provider> [model] [reasoning]`, or `reset` (BB picks)",
+          positionals: [
+            { name: "action", description: "set | reset", required: false },
+            { name: "provider", description: "Provider id, such as claude-code", required: false },
+            { name: "model", description: "Model id the provider lists", required: false },
+            { name: "reasoning", description: "Reasoning level, such as medium", required: false },
+          ],
+          options: { json },
+          run: async ({ positionals, options }) => {
+            const action = positionals.action;
+            if (action === "reset") {
+              await settingsHandle.experimental_set({
+                defaultWorkerProvider: null,
+                defaultWorkerModel: null,
+                defaultWorkerReasoning: null,
+              });
+            } else if (action === "set") {
+              const provider = positionals.provider?.trim() ?? "";
+              const model = positionals.model?.trim() ?? "";
+              if (!provider)
+                throw new PluginCliError(
+                  "Use: bb agents worker-model set <provider> [model] [reasoning]",
+                  { code: "usage" },
+                );
+              await rt.ensureContext();
+              const check = await resolveModel(rt, {
+                kind: "text",
+                provider,
+                model: model || undefined,
+                where: { mode: "scratch" },
+              });
+              if ("error" in check) throw new PluginCliError(check.error, { code: "invalid" });
+              await settingsHandle.experimental_set(
+                toSettingFields({
+                  provider,
+                  model: model ? check.model : "",
+                  reasoning: positionals.reasoning ?? "",
+                }),
+              );
+            } else if (action) {
+              throw new PluginCliError("Use: bb agents worker-model [set … | reset]", {
+                code: "usage",
+              });
+            }
+            const d = workerDefaultOf(await settingsHandle.get());
+            return out(options.json, d, `Default worker model: ${describeWorkerDefault(d)}`);
+          },
+        }),
         list: cliCommand({
           summary: "List agents",
           options: { json },

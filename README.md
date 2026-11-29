@@ -48,7 +48,7 @@ message (one context reset at dispatch, however many saves).
 |---|---|
 | `frontDeskProvider` / `frontDeskModel` / `frontDeskReasoning` | `claude-code` / `claude-opus-5-5` / `medium` |
 | `frontDeskPermissionMode` | `accept-edits` (gate G10 passed) |
-| `defaultWorkerProvider` / `defaultWorkerModel` | `claude-code` / `claude-fable-5-2` |
+| `defaultWorkerProvider` / `defaultWorkerModel` / `defaultWorkerReasoning` | `""` / `""` / `""` — the default worker model. Empty: the first available coding provider (Claude Code, then Codex), its default model and level. Set it on the plugin's settings page (model list from the host) or with `bb agents worker-model set <provider> [model] [reasoning]` / `reset`. An install upgraded from 0.1.0 keeps `claude-code` / `claude-opus-5-5` / `medium` (stored once at start). |
 | `workerPermissionMode` | `auto` |
 | `maxWorkers` | `2` |
 | `resetAtTokens` | `128000` — reset the front desk's context when it reaches this many tokens (for example `256000` for a bigger window); never sooner than 4 turns after the last reset |
@@ -68,8 +68,11 @@ Turning shared memory on copies every note of every agent whose switch is on
 `hindsightBank` to a scratch bank and the headers first, then the address,
 then `hindsightEnabled`.
 
-Model routing comes from `~/.bb/AGENTS.md` (the front desk reads it); the
-plugin validates each provider/model pair against BB's catalog.
+Model of a worker task, first match wins: a model named for the task (the user's
+pick in the composer, or one the front desk passes from the routing in
+`~/.bb/AGENTS.md`); a row for the task kind in `<agentsRoot>/routing-defaults.json`;
+the default worker model above. Its reasoning level applies only in the last
+case. The plugin validates each provider/model pair against BB's catalog.
 
 ## CLI
 

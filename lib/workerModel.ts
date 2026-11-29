@@ -1,0 +1,112 @@
+// The default worker model: a plugin setting (provider, model, reasoning).
+// Order for a worker task: an explicit pick > a row of routing-defaults.json
+// for the task kind > this setting. Empty fields mean "let BB choose": the
+// first available coding provider and its catalog default model.
+
+export interface WorkerDefault {
+  provider: string;
+  model: string;
+  reasoning: string;
+}
+
+/** Shipped default for new installs: nothing chosen, BB picks. */
+export const SHIPPED_WORKER_DEFAULT: WorkerDefault = { provider: "", model: "", reasoning: "" };
+
+/** What plugin versions up to 0.1.0 shipped as the default; kept on upgrade. */
+export const LEGACY_WORKER_DEFAULT: WorkerDefault = {
+  provider: "claude-code",
+  model: "claude-opus-5-5",
+  reasoning: "medium",
+};
+
+/** kv key: set once the upgrade below has run on this install. */
+export const WORKER_DEFAULT_MIGRATION_KEY = "migration.workerDefault.v1";
+
+export type ModelSource = "explicit" | "routing" | "default";
+
+const PREFERRED = ["claude-code", "codex"];
+
+/** Provider when the setting names none: a coding provider first, else any available. */
+export function preferredProvider(available: readonly string[]): string | undefined {
+  return PREFERRED.find((p) => available.includes(p)) ?? available[0];
+}
+
+/** Reasoning of a new worker task when the caller names no level. */
+export function defaultReasoning(
+  source: ModelSource,
+  setting: Pick<WorkerDefault, "reasoning">,
+): string | null {
+  return source === "default" ? setting.reasoning.trim() || null : null;
+}
+
+/**
+ * Upgrade from the version whose descriptor default was LEGACY_WORKER_DEFAULT.
+ * An install that already has agents and never stored its own value relied on
+ * that default; keep it by storing it. Returns the fields to store, or null.
+ * A field that differs from the shipped default was stored by the user: kept.
+ */
+export function workerDefaultMigration(
+  current: WorkerDefault,
+  opts: { done: boolean; existingInstall: boolean },
+): Partial<WorkerDefault> | null {
+  if (opts.done || !opts.existingInstall) return null;
+  const patch: Partial<WorkerDefault> = {};
+  for (const key of ["provider", "model", "reasoning"] as const)
+    if (current[key] === SHIPPED_WORKER_DEFAULT[key]) patch[key] = LEGACY_WORKER_DEFAULT[key];
+  return Object.keys(patch).length ? patch : null;
+}
+
+/** One line for people: "claude-code · claude-opus-5-5 · medium", empty parts named. */
+export function describeWorkerDefault(d: WorkerDefault): string {
+  return [
+    d.provider || "provider: BB picks",
+    d.model || "model: provider default",
+    d.reasoning || "reasoning: model default",
+  ].join(" · ");
+}
+
+type SettingKey = "defaultWorkerProvider" | "defaultWorkerModel" | "defaultWorkerReasoning";
+const KEYS: Record<keyof WorkerDefault, SettingKey> = {
+  provider: "defaultWorkerProvider",
+  model: "defaultWorkerModel",
+  reasoning: "defaultWorkerReasoning",
+};
+
+export function workerDefaultOf(v: Record<SettingKey, string | undefined>): WorkerDefault {
+  return {
+    provider: String(v.defaultWorkerProvider ?? ""),
+    model: String(v.defaultWorkerModel ?? ""),
+    reasoning: String(v.defaultWorkerReasoning ?? ""),
+  };
+}
+
+export function toSettingFields(d: Partial<WorkerDefault>): Partial<Record<SettingKey, string>> {
+  const out: Partial<Record<SettingKey, string>> = {};
+  for (const [k, key] of Object.entries(KEYS) as [keyof WorkerDefault, SettingKey][])
+    if (d[k] !== undefined) out[key] = (d[k] as string).trim();
+  return out;
+}
+
+/**
+ * Runs the upgrade once per install: stores LEGACY_WORKER_DEFAULT for fields an
+ * existing install never set, then marks it done. A failed write leaves the
+ * mark unset, so the next start tries again. Returns a log line or null.
+ */
+export async function migrateWorkerDefault(deps: {
+  get: () => Promise<Record<SettingKey, string | undefined>>;
+  set: (fields: Partial<Record<SettingKey, string>>) => Promise<unknown>;
+  kv: { get<T>(key: string): Promise<T | undefined>; set(key: string, v: unknown): Promise<void> };
+  existingInstall: boolean;
+}): Promise<string | null> {
+  const done = (await deps.kv.get<boolean>(WORKER_DEFAULT_MIGRATION_KEY)) === true;
+  if (done) return null;
+  const patch = workerDefaultMigration(workerDefaultOf(await deps.get()), {
+    done,
+    existingInstall: deps.existingInstall,
+  });
+  if (patch) await deps.set(toSettingFields(patch));
+  await deps.kv.set(WORKER_DEFAULT_MIGRATION_KEY, true);
+  return patch
+    ? `default worker model kept from the previous version: ${Object.keys(patch).join(", ")}`
+    : null;
+}

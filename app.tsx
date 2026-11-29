@@ -14,6 +14,7 @@ import {
   threadAgentAction,
   threadAgentRowMark,
 } from "./ui/ThreadAgent.tsx";
+import { WorkerDefaultSettings } from "./ui/WorkerDefaultSettings.tsx";
 
 export default definePluginApp((app) => {
   app.slots.navPanel({
@@ -58,4 +59,10 @@ export default definePluginApp((app) => {
     component: ThreadAgentInfoRow,
   });
   app.slots.experimental_threadRowMetadata(threadAgentRowMark);
+  app.slots.settingsSection({
+    id: "worker-model",
+    title: "Default worker model",
+    description: "Provider, model and reasoning level for background work",
+    component: WorkerDefaultSettings,
+  });
 });
