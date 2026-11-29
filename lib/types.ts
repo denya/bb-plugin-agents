@@ -49,6 +49,8 @@ export interface AgentJson {
   name: string;
   createdAt: string;
   archivedAt: string | null;
+  /** Deleted (deep archive): kept on disk, never loaded. See lib/deepArchive.ts. */
+  deletedAt?: string | null;
   frontDesk: FrontDesk;
   bindings: Binding[];
   stateCursor: string | null;

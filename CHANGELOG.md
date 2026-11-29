@@ -2,6 +2,13 @@
 
 ## 0.2.0 — first public release (unreleased)
 
+- Delete an archived agent: Settings → Advanced → Delete agent, with an
+  in-app confirmation, or `bb agents delete <slug>`. A deep archive: the
+  folder stays on disk with `deletedAt` in agent.json and is never loaded, so
+  the agent leaves every list and agents_ask, and its routines, triggers and
+  threads never run. `bb agents deleted` lists them, `bb agents restore
+  <slug>` brings one back archived. The phone overview shows archived agents
+  under a collapsed "Archived · N".
 - Chat header: two icon buttons and a ⋯ menu instead of four buttons.
   Starred (star) and Artifacts (shapes, was Files with a folder) stay one tap
   away; ⋯ holds Settings, Memory (brain) and Routines with the active count.

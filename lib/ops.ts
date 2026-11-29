@@ -129,7 +129,7 @@ export async function createAgent(
   const name = input.name.trim() || preset?.name || "";
   if (!name) throw new Error("An agent needs a name.");
   let slug = slugify(name);
-  for (let i = 2; rt.store.get(slug); i++) slug = `${slugify(name)}-${i}`;
+  for (let i = 2; rt.store.taken(slug); i++) slug = `${slugify(name)}-${i}`;
   const role = input.role.trim() || preset?.identity.trim() || "";
   const identity = role ? `${role}\n` : "";
   const bindings = input.bindings.map((b) => ({ ...b, note: b.note ?? "" }));

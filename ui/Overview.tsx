@@ -3,6 +3,7 @@
 // waits on the user, what is running, unread, the last line and its time.
 // A tap opens the agent; the tab opens this list again.
 
+import { useState } from "react";
 import type { AgentSummary } from "../lib/ops.ts";
 import { Avatar } from "./Avatar.tsx";
 import { dayLabel, timeLabel } from "./format.ts";
@@ -82,7 +83,9 @@ export function AgentsOverview({
   sections: readonly SectionView[];
   onOpen: (slug: string) => void;
 }) {
+  const [showArchived, setShowArchived] = useState(false);
   const live = agents.filter((a) => !a.archived).sort((a, b) => a.order - b.order);
+  const archived = agents.filter((a) => a.archived);
   const known = new Set(sections.map((s) => s.id));
   const groups = [
     ...sections.map((s) => ({
@@ -124,6 +127,23 @@ export function AgentsOverview({
         >
           New agent
         </button>
+        {archived.length > 0 ? (
+          <section className="pt-3">
+            <button
+              type="button"
+              className="px-3 py-2 text-xs text-muted-foreground hover:text-foreground"
+              onClick={() => setShowArchived(!showArchived)}
+              aria-expanded={showArchived}
+            >
+              Archived · {archived.length}
+            </button>
+            {showArchived
+              ? archived.map((a) => (
+                  <OverviewRow key={a.slug} agent={a} onOpen={() => onOpen(a.slug)} />
+                ))
+              : null}
+          </section>
+        ) : null}
       </div>
     </div>
   );

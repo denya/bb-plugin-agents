@@ -189,6 +189,8 @@ export class Store {
   private readonly records = new Map<string, AgentRecord>();
   private readonly queues = new Map<string, Promise<unknown>>();
   private readonly appends = new Map<string, Promise<unknown>>();
+  /** Deleted agents (deep archive): folders kept on disk, never loaded. */
+  private readonly deletedSlugs = new Set<string>();
   sections: SectionsJson = { schema: 1, sections: [] };
   /** v3 19.2: which agent each thread and project belongs to. */
   bindings: BindingsJson = { schema: 1, threads: {}, projects: {} };
@@ -222,6 +224,44 @@ export class Store {
     return this.records.get(slug);
   }
 
+  /** Slugs of deleted agents (deep archive), sorted. */
+  deleted(): string[] {
+    return [...this.deletedSlugs].sort();
+  }
+
+  /** A slug a new agent may not take: a loaded or deleted agent has its folder. */
+  taken(slug: string): boolean {
+    return this.records.has(slug) || this.deletedSlugs.has(slug);
+  }
+
+  /**
+   * Deep archive: marks agent.json deleted and forgets the agent. Every list,
+   * routine sweep, event and tool goes through `slugs()`/`get()`, so nothing of
+   * it runs or shows again. Run inside the agent's queue.
+   */
+  async markDeleted(slug: string, at: string): Promise<void> {
+    const record = this.require(slug);
+    record.agent.deletedAt = at;
+    await this.saveAgent(slug);
+    this.records.delete(slug);
+    this.deletedSlugs.add(slug);
+  }
+
+  /** Undoes markDeleted: clears the mark and loads the agent again. */
+  async restoreDeleted(slug: string): Promise<AgentRecord> {
+    if (!this.deletedSlugs.has(slug)) throw new Error(`No deleted agent "${slug}".`);
+    const file = join(this.dir(slug), "agent.json");
+    const agent = await readJson<AgentJson>(file);
+    if (!agent || agent.slug !== slug) throw new Error(`Cannot read ${file}.`);
+    agent.deletedAt = null;
+    await atomicWrite(file, `${JSON.stringify(agent, null, 2)}\n`);
+    this.deletedSlugs.delete(slug);
+    const record = await this.load(slug);
+    if (!record) throw new Error(`Cannot load "${slug}".`);
+    this.records.set(slug, record);
+    return record;
+  }
+
   require(slug: string): AgentRecord {
     const record = this.records.get(slug);
     if (!record) throw new Error(`No agent "${slug}".`);
@@ -241,7 +281,7 @@ export class Store {
     };
     const names = await readdir(this.root, { withFileTypes: true });
     for (const entry of names) {
-      if (!entry.isDirectory()) continue;
+      if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
       const record = await this.load(entry.name);
       if (record) this.records.set(entry.name, record);
     }
@@ -251,6 +291,10 @@ export class Store {
     const dir = this.dir(slug);
     const agent = await readJson<AgentJson>(join(dir, "agent.json"));
     if (!agent || agent.slug !== slug) return null;
+    if (agent.deletedAt) {
+      this.deletedSlugs.add(slug);
+      return null;
+    }
     agent.frontDesk = { ...emptyFrontDesk(), ...agent.frontDesk };
     const tasks = (await readJson<TasksJson>(join(dir, "tasks.json"))) ?? { schema: 1, tasks: [] };
     const chat = await this.loadChat(join(dir, "chat.jsonl"));

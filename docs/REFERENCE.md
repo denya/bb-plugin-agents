@@ -93,10 +93,27 @@ independent switches:
 `bb agents list | create [<name>] [--role …] [--preset companion|plugin-expert|researcher]
 [--project <id>]… [--path <dir>]… | show <slug> | say <slug> <text> [--model <id>
 --provider <id> --reasoning <l>] | tasks <slug> | reset <slug> | archive <slug> |
+delete <slug> | deleted | restore <slug> |
 doctor | sections … | set <slug> … | avatar <slug> --file <img>|--clear |
 notes <slug> [add|rm] | files <slug> | starred <slug> | routes <slug> [rm n] |
 memory [--flush] | worker-model … | routine list <slug> | routine fire <slug>
 <title|id> [--key k] [--data text]` — all take `--json`.
+
+### Deleting an agent
+
+Delete works only on an archived agent (Settings → Advanced → Delete agent,
+with a confirmation, or `bb agents delete <slug>`). It is a deep archive, not
+a wipe: `agent.json` gets `deletedAt`, the folder stays under `<agentsRoot>`,
+and the plugin never loads the agent again. It leaves every list, the
+agents_ask list, the routine clock, thread-failure triggers and event
+handling; its thread and project bindings move into `deleted.json` in its
+folder. A new agent with the same name gets another slug.
+
+Restore: `bb agents deleted` lists deleted agents; `bb agents restore <slug>`
+brings one back archived, with the bindings nobody took meanwhile; then
+Restore agent in the app unarchives it. By hand: set `"deletedAt": null` in
+`<agentsRoot>/<slug>/agent.json` and run `bb plugin reload agents` (bindings
+then stay in `deleted.json`).
 
 `routine fire` runs the same checks as the clock: paused, too soon, over the
 daily budget, a run still open, or a changed scope each give an error code.

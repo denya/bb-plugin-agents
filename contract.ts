@@ -154,6 +154,11 @@ export const rpcContract = defineRpcContract({
     }),
   },
   "agents.unarchive": { input: z.object({ slug }).strict(), output: json<AgentSummary>() },
+  /** Deep archive of an archived agent: hidden everywhere, kept on disk (lib/deepArchive.ts). */
+  "agents.delete": {
+    input: z.object({ slug }).strict(),
+    output: z.object({ deleted: z.literal(true) }),
+  },
   "chat.list": {
     input: z
       .object({

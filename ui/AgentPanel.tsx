@@ -26,6 +26,7 @@ import { PARTS, routinesLabel, SETTINGS_TABS, TOP_TABS, topTabOf } from "../lib/
 import type { AgentSummary } from "../lib/ops.ts";
 import type { StarImage, StarRow } from "../lib/stars.ts";
 import { Avatar } from "./Avatar.tsx";
+import { DeleteAgent } from "./DeleteAgent.tsx";
 import { decodeSlug } from "./format.ts";
 import { Menu, type MenuItem } from "./Menu.tsx";
 import {
@@ -1352,7 +1353,9 @@ function SettingsPart({ agent }: { agent: AgentSummary }) {
             >
               Restore agent
             </button>
-          ) : (
+          ) : null}
+          <DeleteAgent agent={agent} />
+          {agent.archived ? null : (
             <button
               type="button"
               className={`${btn} hover:text-destructive-text`}

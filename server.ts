@@ -21,6 +21,7 @@ import {
   whyNotBindable,
 } from "./lib/bindings.ts";
 import { v3Commands } from "./lib/cli3.ts";
+import { deleteAgent, listDeleted, restoreAgent } from "./lib/deepArchive.ts";
 import { ask, drainReturns, exchangeRefusal } from "./lib/exchange.ts";
 import { find } from "./lib/find.ts";
 import { Hindsight, parseHeaders } from "./lib/hindsight.ts";
@@ -801,6 +802,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     },
     "agents.archive": ({ slug }) => archiveAgent(rt, requireSlug(slug)),
     "agents.unarchive": ({ slug }) => unarchiveAgent(rt, requireSlug(slug)),
+    "agents.delete": ({ slug }) => deleteAgent(rt, requireSlug(slug)),
     "chat.list": (input) => chatList(rt, { ...input, slug: requireSlug(input.slug) }),
     "chat.send": async (input) =>
       rt.chatSend(requireSlug(input.slug), {
@@ -1228,6 +1230,45 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
               ? `Archived the agent; kept ${res.kept.length} workspace(s):\n${res.kept.map((k) => `- ${k.title}: ${k.path} (${k.reason})`).join("\n")}`
               : "Archived.";
             return out(options.json, res, text);
+          },
+        }),
+        delete: cliCommand({
+          summary: "Delete an archived agent: hidden everywhere, kept on disk (undo: restore)",
+          positionals: [{ name: "slug", description: "Agent slug", required: true }],
+          options: { json },
+          run: async ({ positionals, options }) => {
+            const slug = needAgent(positionals.slug);
+            const res = await deleteAgent(rt, slug);
+            return out(options.json, res, `Deleted. Undo: bb agents restore ${slug}`);
+          },
+        }),
+        deleted: cliCommand({
+          summary: "List deleted agents (deep archive)",
+          options: { json },
+          run: async ({ options }) => {
+            const list = await listDeleted(rt);
+            return out(
+              options.json,
+              { agents: list },
+              list.length
+                ? list.map((a) => `${a.slug}  ${a.name}  deleted ${a.deletedAt ?? "?"}`).join("\n")
+                : "No deleted agents.",
+            );
+          },
+        }),
+        restore: cliCommand({
+          summary: "Bring a deleted agent back (it returns archived; unarchive it in the app)",
+          positionals: [{ name: "slug", description: "Slug of a deleted agent", required: true }],
+          options: { json },
+          run: async ({ positionals, options }) => {
+            const slug = String(positionals.slug);
+            if (!store.deleted().includes(slug))
+              throw new PluginCliError(`No deleted agent "${slug}".`, {
+                code: "agent_not_found",
+                hint: "Run `bb agents deleted`.",
+              });
+            const res = await restoreAgent(rt, slug);
+            return out(options.json, res, `Restored «${res.name}» as archived.`);
           },
         }),
         doctor: cliCommand({

@@ -12,10 +12,13 @@ export interface RoleInfo {
 export class Roles {
   private readonly byThread = new Map<string, RoleInfo>();
   private readonly tickets = new Map<string, RoleInfo>();
+  /** Threads of deleted agents: still the plugin's, but nothing handles them. */
+  private readonly retired = new Set<string>();
 
   rebuild(agents: ReadonlyArray<{ agent: AgentJson; tasks: readonly Task[] }>): void {
     this.byThread.clear();
     this.tickets.clear();
+    this.retired.clear();
     for (const { agent, tasks } of agents) this.addAgent(agent, tasks);
   }
 
@@ -78,7 +81,17 @@ export class Roles {
 
   /** Every thread this plugin created and still knows (v3 18.4). */
   allThreadIds(): string[] {
-    return [...this.byThread.keys()];
+    return [...this.byThread.keys(), ...this.retired];
+  }
+
+  /** A deleted agent: its threads and tickets lead nowhere from now on. */
+  retire(slug: string): void {
+    for (const [id, info] of [...this.byThread]) {
+      if (info.slug !== slug) continue;
+      this.byThread.delete(id);
+      this.retired.add(id);
+    }
+    for (const [t, info] of [...this.tickets]) if (info.slug === slug) this.tickets.delete(t);
   }
 
   threadsOf(slug: string): string[] {
