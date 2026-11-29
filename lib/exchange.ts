@@ -26,7 +26,8 @@ export function turnEntry(rt: Runtime, slug: string): UserEntry | null {
   return e?.kind === "user" ? (e as UserEntry) : null;
 }
 
-function wakeTask(rt: Runtime, slug: string): Task | null {
+/** The task whose wake is the running turn, if any. */
+export function wakeTask(rt: Runtime, slug: string): Task | null {
   const id = rt.store.require(slug).agent.frontDesk.turnEntryId ?? "";
   const ref = /^wake:(t_[a-z0-9]{6}):/.exec(id)?.[1];
   return ref ? (rt.store.require(slug).tasks.tasks.find((t) => t.ref === ref) ?? null) : null;

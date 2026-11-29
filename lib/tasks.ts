@@ -3,7 +3,7 @@
 import { z } from "zod";
 import { markMissing } from "./artifacts.ts";
 import { computerBriefLines, ensurePlace, type PlaceForTask, whyNoComputer } from "./computer.ts";
-import { EXCHANGE_BRIEF_LINE, exchangeOfTurn, turnEntry } from "./exchange.ts";
+import { EXCHANGE_BRIEF_LINE, exchangeOfTurn, turnEntry, wakeTask } from "./exchange.ts";
 import { sourceLines } from "./find.ts";
 import { newTaskRef } from "./ids.ts";
 import { addNote, notesUsed, removeNote, replaceNote } from "./notes.ts";
@@ -211,18 +211,29 @@ async function briefFooter(
   return lines.join("\n");
 }
 
-/** Only the user can authorise outside actions: the running turn must be their own message. */
+/**
+ * Only the user can authorise outside actions: the running turn must be their
+ * own message. A wake may carry on only what the user already authorised for
+ * the woken work (a restart on another model); it never adds to it.
+ */
 export function assertMayAuthorise(
   rt: Runtime,
   slug: string,
   authorised: readonly string[] | undefined,
 ): void {
   if (!authorised?.length) return;
-  if (turnEntry(rt, slug)?.sender.kind !== "user") {
+  if (turnEntry(rt, slug)?.sender.kind === "user") return;
+  const woken = wakeTask(rt, slug);
+  if (woken && !woken.exchange && !woken.routine) {
+    const allowed = woken.authorised ?? [];
+    if (authorised.every((a) => allowed.includes(a))) return;
     throw new Error(
-      "Refused: this turn is not the user's own message (a wake, another agent or another thread), so it cannot authorise outside actions. Start the work without `authorised`, or ask the user.",
+      `Refused: a wake turn can only carry on outside actions the user already authorised for ${woken.ref}: ${allowed.length ? allowed.map((a) => `"${a}"`).join(", ") : "none"}. Start the work without the others, or ask the user.`,
     );
   }
+  throw new Error(
+    "Refused: this turn is not the user's own message (a wake, another agent or another thread), so it cannot authorise outside actions. Start the work without `authorised`, or ask the user.",
+  );
 }
 
 /** agents_task_start. Inside the agent queue. */

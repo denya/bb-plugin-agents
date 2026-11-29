@@ -2,6 +2,7 @@
 import { expect, test } from "bun:test";
 import { fakeRuntime } from "./fakes.ts";
 import { assertMayAuthorise } from "./tasks.ts";
+import type { Task } from "./types.ts";
 
 async function withUserMessage() {
   const { rt, store } = await fakeRuntime({});
@@ -36,6 +37,16 @@ test("a wake turn cannot authorise, even right after a user message", async () =
   const { rt, store } = await withUserMessage();
   store.require("s").agent.frontDesk.turnEntryId = "wake:t_aaaaaa:1";
   expect(() => assertMayAuthorise(rt, "s", authorised)).toThrow(/cannot authorise/);
+});
+
+test("a wake may carry on what the user authorised for the woken work, nothing more", async () => {
+  const { rt, store } = await withUserMessage();
+  store.require("s").tasks.tasks.push({ ref: "t_bbbbbb", authorised } as unknown as Task);
+  store.require("s").agent.frontDesk.turnEntryId = "wake:t_bbbbbb:1";
+  expect(() => assertMayAuthorise(rt, "s", authorised)).not.toThrow();
+  expect(() => assertMayAuthorise(rt, "s", [...authorised, "pay the invoice"])).toThrow(
+    /already authorised/,
+  );
 });
 
 test("with no running turn nothing is authorised", async () => {
