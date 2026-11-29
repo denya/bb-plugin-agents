@@ -1,4 +1,4 @@
-// History, state, correlation and wake blocks for front-desk input (spec 7.5).
+// History, state, correlation and wake blocks for front-desk input.
 
 import { chatNum, sha256 } from "./ids.ts";
 import type { AgentJson, AttachmentRecord, PublicEntry, Task, UserEntry } from "./types.ts";
@@ -25,13 +25,13 @@ export interface BuildInput {
   correlationKey: string;
   wakeRef: string | null;
   userText: string | null;
-  /** G 2 fallback: when false, blocks go as plain text items. */
+  /** When false, blocks go as plain text items. */
   agentOnly: boolean;
-  /** v3 6.3: label of the model the user chose for this message. */
+  /** Label of the model the user chose for this message. */
   pickLabel?: string | null;
-  /** v3 19.5: one line naming the agents that may be asked (history block). */
+  /** One line naming the agents that may be asked (history block). */
   otherAgents?: string | null;
-  /** v3 19.5: sender and mention lines written by the plugin. */
+  /** Sender and mention lines written by the plugin. */
   extraLines?: readonly string[];
 }
 
@@ -63,7 +63,7 @@ function waitsOn(task: Task): string {
     return ` · waits on the user: ${task.needsYou.type === "approval" ? "approval in its own chat" : "question in its own chat"}`;
   }
   if (task.route) {
-    // v3 18: a message in the user's own thread, not a worker.
+    // A message in the user's own thread, not a worker.
     if (task.state === "queued")
       return task.route.held
         ? ` · waits behind your earlier message to «${one(task.route.title)}»`

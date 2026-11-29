@@ -1,4 +1,4 @@
-// Front-desk seed (spec 10.1) and worker rules (spec 10.2).
+// Front-desk seed and worker rules.
 
 import { renderNotes } from "./notes.ts";
 import { ANSWER_STYLE } from "./style.ts";
@@ -7,7 +7,7 @@ import { charCount, LIMITS } from "./types.ts";
 
 export { ANSWER_STYLE };
 
-/** Cuts by characters (code points) and says so (spec v3 3.6). */
+/** Cuts by characters (code points) and says so. */
 export function cut(text: string, limit: number): string {
   if (charCount(text) <= limit) return text;
   return `${[...text].slice(0, limit).join("")}\n(cut)`;
@@ -171,7 +171,7 @@ ${fence(list)}
 `;
 }
 
-/** The seed's fixed frame (rules, headings, style) with empty texts (spec 3.6). */
+/** The seed's fixed frame (rules, headings, style) with empty texts. */
 export function seedFrameChars(): number {
   return buildSeed({
     name: "",

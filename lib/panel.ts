@@ -1,4 +1,4 @@
-// The Agent panel's data (spec v3 section 7): notes, working notes, starred
+// The Agent panel's data: notes, working notes, starred
 // rows and the files list. Writes run inside the agent's queue.
 
 import { join } from "node:path";
@@ -26,7 +26,7 @@ export async function notesList(rt: Runtime, slug: string): Promise<NotesView> {
   };
 }
 
-/** A note written or changed by the user: the agent learns it before its next message (7.6). */
+/** A note written or changed by the user: the agent learns it before its next message. */
 async function userChanged(rt: Runtime, slug: string): Promise<void> {
   const a = rt.store.require(slug).agent;
   if (a.frontDesk.threadId) a.seedDirty = true;
@@ -77,7 +77,7 @@ export function starsList(rt: Runtime, slug: string) {
   return starRows(record.starred, rt.store.view(slug), record.agent.name);
 }
 
-/** Files and links of results, pinned first; ids never leave as text (10.1). */
+/** Files and links of results, pinned first; ids never leave as text. */
 export function artifactsList(rt: Runtime, slug: string) {
   return orderedArtifacts(rt.store.require(slug).artifacts.items).map((a) => ({
     id: a.id,
@@ -91,7 +91,7 @@ export function artifactsList(rt: Runtime, slug: string) {
     pinned: a.pinnedAt !== null,
     missing: a.missing,
     icon: a.kind === "link" ? "link" : fileIcon(a.label),
-    // A kept copy opens instead of the original (10.1).
+    // A kept copy opens instead of the original.
     open:
       a.kept && rt.primaryHostId
         ? { kind: "host" as const, hostId: rt.primaryHostId, path: a.kept.path }
@@ -100,7 +100,7 @@ export function artifactsList(rt: Runtime, slug: string) {
 }
 
 /**
- * Pin or unpin a file or link (10.1). Pinning a file copies it to the
+ * Pin or unpin a file or link. Pinning a file copies it to the
  * agent's kept/ when the copy guard allows, it is on this machine and at
  * most 50 MB; otherwise it is pinned without a copy and the reason returned.
  */

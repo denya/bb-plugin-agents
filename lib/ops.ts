@@ -1,4 +1,4 @@
-// Agent-level operations shared by RPC (page) and CLI (spec 7.10, 7.11).
+// Agent-level operations shared by RPC (page) and CLI.
 
 import { randomBytes } from "node:crypto";
 import { readSkillRef, refreshSkillRefs, withoutSkill, withSkill } from "./agentSkills.ts";
@@ -51,7 +51,7 @@ export interface AgentSummary {
   ownModel: boolean;
   hindsightSync: boolean;
   hindsightTags: string[];
-  /** v3 19.6: what the avatar shows. */
+  /** What the avatar shows. */
   activity: Activity;
   mayAsk: boolean;
   mayBeAsked: boolean;
@@ -232,7 +232,7 @@ export async function updateAgent(rt: Runtime, input: AgentUpdate): Promise<Agen
     if (input.mayBeAsked !== undefined) a.mayBeAsked = input.mayBeAsked;
     if (input.hindsightSync !== undefined && input.hindsightSync !== a.hindsightSync) {
       a.hindsightSync = input.hindsightSync;
-      // v3 7.5: on marks existing notes pending; off stops sending, retracts nothing.
+      // On marks existing notes pending; off stops sending, retracts nothing.
       if (alignSync(record.notes, rt.hindsightSending(input.slug)))
         await rt.store.saveNotes(input.slug);
       rt.notesChanged();
@@ -289,7 +289,7 @@ async function skillsChanged(rt: Runtime, slug: string): Promise<void> {
   rt.signal(slug, "updated");
 }
 
-// ----- sections (spec v3 3.1, 4) ------------------------------------------------------
+// ----- sections ------------------------------------------------------
 
 let sectionsQueue: Promise<unknown> = Promise.resolve();
 const inSections = <T>(work: () => Promise<T>): Promise<T> => {
@@ -428,7 +428,7 @@ export async function archiveAgent(
     // Mark archived before the cascade: children archived with the front desk
     // trigger onThreadGone → drain, which must not start anything.
     record.agent.archivedAt = new Date().toISOString();
-    // v3 10.1: the agent's workspaces retire with it; uncopied files go missing.
+    // The agent's workspaces retire with it; uncopied files go missing.
     if (markMissing(record.artifacts, null)) await rt.store.saveArtifacts(slug);
     await rt.store.saveTasks(slug);
     await rt.store.saveAgent(slug);
@@ -507,7 +507,7 @@ export function chatList(
   let stop: number;
   const at = (id: string | undefined) => (id ? all.findIndex((e) => e.id === id) : -1);
   if (input.around && at(input.around) >= 0) {
-    // v3 10.3: a window centred on an older entry.
+    // A window centred on an older entry.
     const i = at(input.around);
     start = Math.max(0, i - Math.floor(input.limit / 2));
     stop = Math.min(all.length, start + input.limit);
@@ -548,7 +548,7 @@ export interface TaskView {
   threadId: string | null;
   interactionId: string | null;
   open: boolean;
-  /** v3 18: a routed message into the user's thread. */
+  /** A routed message into the user's thread. */
   routed: {
     threadId: string;
     title: string;
@@ -628,7 +628,7 @@ export async function filesWrite(
     if (currentSha !== input.expectedSha256)
       return { conflict: true as const, currentSha256: currentSha };
     const sha = await rt.store.writeFileText(input.slug, input.file, input.content);
-    // v3 7.6: new instructions reach the agent before its next message.
+    // New instructions reach the agent before its next message.
     const agent = rt.store.require(input.slug).agent;
     if (input.file === "identity" && agent.frontDesk.threadId) {
       agent.seedDirty = true;

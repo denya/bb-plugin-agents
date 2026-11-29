@@ -1,4 +1,4 @@
-// routines.json: the shape on disk and its strict check (automations design §3).
+// routines.json: the shape on disk and its strict check.
 // A file that fails the check is never overwritten: the store keeps it aside.
 
 import { z } from "zod";

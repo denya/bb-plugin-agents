@@ -1,4 +1,4 @@
-// Step 2 of routines (automations design §6): `bb agents routine fire|list`
+// Step 2 of routines: `bb agents routine fire|list`
 // and the trigger on failure of a bound thread, with its debounce and loop guard.
 
 import { describe, expect, test } from "bun:test";

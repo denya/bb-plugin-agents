@@ -1,5 +1,4 @@
-// Context-reset decision (spec 7.7, guards 2–6, with the user's absolute
-// threshold): reset when the front desk's context reaches resetAtTokens.
+// Context-reset decision (with the user's absolute threshold): reset when the front desk's context reaches resetAtTokens.
 // Pure; the runtime does the I/O (idle check, queue/interaction check,
 // clearContext, recovery).
 

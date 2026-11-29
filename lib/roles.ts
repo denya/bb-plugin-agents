@@ -1,4 +1,4 @@
-// In-memory role map built from the plugin's own files (spec 3, role lookup),
+// In-memory role map built from the plugin's own files,
 // plus pending one-use spawn tickets for first-turn binding.
 
 import type { AgentJson, Role, Task } from "./types.ts";
@@ -79,7 +79,7 @@ export class Roles {
     return info;
   }
 
-  /** Every thread this plugin created and still knows (v3 18.4). */
+  /** Every thread this plugin created and still knows. */
   allThreadIds(): string[] {
     return [...this.byThread.keys(), ...this.retired];
   }

@@ -1,4 +1,4 @@
-// Agent avatar (spec v3 section 9): image › emoji › initials on one of
+// Agent avatar: image › emoji › initials on one of
 // eight hues chosen by the slug.
 
 import { type ActivityCounts, activityMarks } from "../lib/activity.ts";
@@ -26,7 +26,7 @@ export const avatarUrl = (slug: string, v: number) =>
 
 type Size = 20 | 28 | 40 | 72 | 96;
 
-/** The avatar with its activity marks (19.6): ring, up to three dots, "+". */
+/** The avatar with its activity marks: ring, up to three dots, "+". */
 export function Avatar({
   slug,
   name,

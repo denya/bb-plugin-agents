@@ -1,4 +1,4 @@
-// Regression proofs for the bugs fixed after Neon's review (findings 2, 3, 4, 8).
+// Regression proofs: reset recovery, read-mode folder guard, authority, corrupt chat lines.
 import { expect, test } from "bun:test";
 import { appendFile, mkdir, mkdtemp, symlink } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";

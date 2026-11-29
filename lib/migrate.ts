@@ -1,4 +1,4 @@
-// Migration to schema 2 (spec v3 3.7). Runs on plugin start, per agent folder,
+// Migration to schema 2. Runs on plugin start, per agent folder,
 // inside the agent's queue. Each step is skipped when its target exists, so a
 // second run changes nothing. IDENTITY.md and MEMORY.md are only read.
 
@@ -78,13 +78,13 @@ export async function migrateAgent(
     await store.saveArtifacts(slug);
     done.push(`artifacts.json (${record.artifacts.items.length} items)`);
   }
-  // v3 18.9: added after schema 2 shipped, so checked on its own.
+  // Added after schema 2 shipped, so checked on its own.
   if (a.pendingRoute === undefined) {
     a.pendingRoute = null;
     await store.saveAgent(slug);
     done.push("pendingRoute");
   }
-  // v3 19.5: talk switches, on by default.
+  // Talk switches, on by default.
   if (a.mayAsk === undefined || a.mayBeAsked === undefined) {
     a.mayAsk = a.mayAsk ?? true;
     a.mayBeAsked = a.mayBeAsked ?? true;
@@ -101,7 +101,7 @@ export async function migrateAgent(
     await store.saveStarred(slug);
     done.push("starred.json");
   }
-  // Routines (automations design §10): a new optional file. A live front desk
+  // Routines: a new optional file. A live front desk
   // is rebuilt once before its next message so it gets the routine tools.
   if (!(await store.exists(slug, "routines.json"))) {
     const aside = record.routinesQuarantined ?? null;

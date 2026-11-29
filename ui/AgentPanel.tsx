@@ -1,4 +1,4 @@
-// The Agent tab (spec v3 section 7): one fixed tab. Top tabs Starred,
+// The Agent tab: one fixed tab. Top tabs Starred,
 // Artifacts, Routines and Settings; Settings has General, Memory, Skills
 // and Threads.
 
@@ -97,7 +97,7 @@ function useAct() {
   return { act, line };
 }
 
-// ----- Files (10.1) -----------------------------------------------------------------
+// ----- Files -----------------------------------------------------------------
 
 const FILE_ICONS: Record<string, string> = {
   link: "Link",
@@ -193,7 +193,7 @@ function FilesPart({ slug }: { slug: string }) {
   );
 }
 
-// ----- Starred (10.2) -----------------------------------------------------------------
+// ----- Starred -----------------------------------------------------------------
 
 type StarItem = StarRow;
 
@@ -457,9 +457,9 @@ function StarredPart({ slug }: { slug: string }) {
   );
 }
 
-// ----- Memory (7.4) -------------------------------------------------------------------
+// ----- Memory -------------------------------------------------------------------
 
-/** One line at the bottom of the notes (7.4). */
+/** One line at the bottom of the notes. */
 function SharedMemoryLine() {
   const rpc = useRpc<typeof rpcContract>();
   const q = useRpcQuery({ contract: rpcContract, method: "memory.status", input: null });
@@ -675,9 +675,9 @@ function MemoryPart({ slug, name }: { slug: string; name: string }) {
   );
 }
 
-// ----- Settings (7.5) -----------------------------------------------------------------
+// ----- Settings -----------------------------------------------------------------
 
-/** Centre square, 256 × 256, PNG data URL (spec 9). */
+/** Centre square, 256 × 256, PNG data URL. */
 async function squareDataUrl(file: File): Promise<string> {
   const bitmap = await createImageBitmap(file);
   const side = Math.min(bitmap.width, bitmap.height);
@@ -1078,7 +1078,7 @@ function SharedMemorySettings({ agent }: { agent: AgentSummary }) {
   );
 }
 
-/** v3 19.3–19.4: threads bound to this agent, and projects it owns. */
+/** Threads bound to this agent, and projects it owns. */
 function ThreadsOfAgent({ agent }: { agent: AgentSummary }) {
   const rpc = useRpc<typeof rpcContract>();
   const navigate = useBbNavigate();

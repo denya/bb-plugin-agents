@@ -1,4 +1,4 @@
-// Spec v3 18.11, unit parts of tests 63, 65, 66, 73, 74.
+// Routing decisions and the routed message text.
 
 import { expect, test } from "bun:test";
 import {
@@ -52,21 +52,21 @@ test("the match test: word start, case-folded", () => {
   expect(occurs("ПЁТР", "петр")).toBe(true);
 });
 
-test("58: one title sends without a question and teaches nothing", () => {
+test("one title sends without a question and teaches nothing", () => {
   const d = decide(
     base({ key: "бар", turn: turn("Пришли новые документы по бару: договор и выписка") }),
   );
   expect(d).toMatchObject({ send: true, rule: "title", key: "бар", teach: false });
 });
 
-test("59: two titles hold the name, so the agent asks", () => {
+test("two titles hold the name, so the agent asks", () => {
   const d = decide(
     base({ threadId: "thr_vnz", key: "иванов", turn: turn("Пришли новые документы по Иванову") }),
   );
   expect(d).toEqual({ ask: true, candidates: ["thr_vnz", "thr_prod"] });
 });
 
-test("65: keys, confirmations and replies", () => {
+test("keys, confirmations and replies", () => {
   const text = "Пришли новые документы по Иванову";
   // A key that is not in the user's message, and generic keys.
   expect(decide(base({ key: "сидоров", turn: turn(text) }))).toHaveProperty("refused");
@@ -176,7 +176,7 @@ test("65: keys, confirmations and replies", () => {
   ).toHaveProperty("ask");
 });
 
-test("60: a route the user chose sends the next message; forgetting it asks again", () => {
+test("a route the user chose sends the next message; forgetting it asks again", () => {
   const routes = emptyRoutes();
   recordRoute(routes, {
     threadId: "thr_k14",
@@ -195,7 +195,7 @@ test("60: a route the user chose sends the next message; forgetting it asks agai
   expect(decide({ ...input, routes: routes.routes })).toHaveProperty("ask");
 });
 
-test("66: never sendable, under every rule", () => {
+test("never sendable, under every rule", () => {
   const plugin = new Set(["thr_fd", "thr_worker"]);
   const cases = [
     { id: "thr_h", title: "x", visibility: "hidden" },
@@ -223,7 +223,7 @@ test("66: never sendable, under every rule", () => {
   ).toBeNull();
 });
 
-test("74: which fields a call needs; a wake cannot route", () => {
+test("which fields a call needs; a wake cannot route", () => {
   expect(decide(base({ key: undefined, turn: turn("по бару") }))).toEqual({
     refused: expect.stringContaining("key is missing"),
   });
@@ -261,7 +261,7 @@ const started = (seq: number, turnId: string) => ({
   data: {},
 });
 
-test("73: the routed turn is the one its own request started", () => {
+test("the routed turn is the one its own request started", () => {
   const rows = [
     req(10, "Пользователь печатает сам", null),
     started(11, "t_user"),
@@ -326,7 +326,7 @@ test("the routed text carries the user's words and the footer", () => {
   expect(routedFooter("Budget", "news on the bar")).toContain("Do not answer through");
 });
 
-test("63b: a turn BB dispatched for the user's queued message and ours together is ours", () => {
+test("a turn BB dispatched for the user's queued message and ours together is ours", () => {
   const both = req(
     30,
     `Пользователь: ещё одно\n\n[bb message from thread:thr_fd]\n\n${text}`,
@@ -338,7 +338,7 @@ test("63b: a turn BB dispatched for the user's queued message and ours together 
   });
 });
 
-test("Neon 2: a steer before the start does not stall binding; a late rejection still counts", () => {
+test("a steer before the start does not stall binding; a late rejection still counts", () => {
   const steer = {
     seq: 41,
     type: "client/turn/requested",

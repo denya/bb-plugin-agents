@@ -1,5 +1,5 @@
-// Spec v3 section 13, the unit parts not covered elsewhere: 11, 17, 18,
-// 25, 26/51, 27, 34, 43, 45/55, 47, 50, 52, 53, 57.
+// Seed limits, sensitive patterns, chat windows, visualizations and the copy
+// guard: the unit checks not covered in the other files.
 
 import { expect, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, symlink, writeFile } from "node:fs/promises";
@@ -37,7 +37,7 @@ const seedInput = (over: Partial<Parameters<typeof buildSeed>[0]> = {}) => ({
   ...over,
 });
 
-test("17 and 18: limits are characters; a full seed stays under 32,000 and keeps its ends", () => {
+test("limits are characters; a full seed stays under 32,000 and keeps its ends", () => {
   const identity = `${"Правило про бюджет. ".repeat(599)}ПОСЛЕДНЯЯ СТРОКА`; // ~12,000 chars, ~22,000 bytes
   const seed = buildSeed(seedInput({ identity }));
   expect(seed).toContain("ПОСЛЕДНЯЯ СТРОКА");
@@ -81,12 +81,12 @@ test("shared memory off: the seed never names agents_recall; on: rule 14 does", 
   expect(buildSeed(seedInput({ sharedMemory: true }))).toContain("call\n    agents_recall");
 });
 
-test("43: the answer-style block is in the dispatcher seed and the worker rules, unchanged", () => {
+test("the answer-style block is in the dispatcher seed and the worker rules, unchanged", () => {
   expect(buildSeed(seedInput())).toContain(ANSWER_STYLE);
   expect(WORKER_RULES).toContain(ANSWER_STYLE);
 });
 
-test("25 and 52: sensitive patterns; links, UUIDs and long file names are fine", () => {
+test("sensitive patterns; links, UUIDs and long file names are fine", () => {
   for (const bad of [
     "IBAN ES9121000418450200051332",
     "карта 4111 1111 1111 1111",
@@ -109,7 +109,7 @@ test("25 and 52: sensitive patterns; links, UUIDs and long file names are fine",
     expect(sensitiveKind(ok), ok).toBeNull();
 });
 
-test("26 and 51: only https on the tailnet; no credentials; trailing dot handled", () => {
+test("only https on the tailnet; no credentials; trailing dot handled", () => {
   for (const bad of [
     "https://example.com",
     "http://host.example.ts.net",
@@ -126,7 +126,7 @@ test("26 and 51: only https on the tailnet; no credentials; trailing dot handled
   expect(hindsightBase("https://100.100.100.100")).toMatchObject({ ok: true });
 });
 
-test("50: a local-only note edited to clean text sends one document without 'replaces'", () => {
+test("a local-only note edited to clean text sends one document without 'replaces'", () => {
   const file = { schema: 1 as const, notes: [] as Note[], retractions: [] };
   const a = addNote(file, { text: "IBAN ES9121000418450200051332 для аренды", by: "user" }, true);
   if (!a.ok) throw new Error("add");
@@ -143,7 +143,7 @@ test("50: a local-only note edited to clean text sends one document without 'rep
   expect(String(item.content)).not.toContain("ES91");
 });
 
-test("27: MEMORY.md becomes dated notes; files unchanged; a second start changes nothing; sandbox stays off", async () => {
+test("MEMORY.md becomes dated notes; files unchanged; a second start changes nothing; sandbox stays off", async () => {
   const root = await mkdtemp(join(tmpdir(), "agents-mig-"));
   const store = new Store(root);
   await store.loadAll();
@@ -185,7 +185,7 @@ test("27: MEMORY.md becomes dated notes; files unchanged; a second start changes
   expect(await migrateAll(store, { hindsightConfigured: true })).toEqual([]);
 });
 
-test("11: the turn's pick is on disk, so a restart keeps it", async () => {
+test("the turn's pick is on disk, so a restart keeps it", async () => {
   const { rt, root } = await fakeRuntime({});
   const fd = rt.store.require("s").agent.frontDesk;
   fd.turnEntryId = "c_000003";
@@ -201,7 +201,7 @@ test("11: the turn's pick is on disk, so a restart keeps it", async () => {
   expect(again.require("s").agent.frontDesk.turnPick?.model).toBe("claude-fable-5-2");
 });
 
-test("34: chat.list opens a window around an old entry and reports what is beyond it", async () => {
+test("chat.list opens a window around an old entry and reports what is beyond it", async () => {
   const { rt } = await fakeRuntime({});
   for (let i = 0; i < 400; i++)
     await rt.store.append("s", { kind: "notice", level: "info", text: `n${i}`, eventKey: `k${i}` });
@@ -217,7 +217,7 @@ test("34: chat.list opens a window around an old entry and reports what is beyon
   expect(newest.hasMore).toBe(true);
 });
 
-test("45 and 55: tokens, origins and policies of the visualization routes", () => {
+test("tokens, origins and policies of the visualization routes", () => {
   const t = new VisTokens(60_000);
   const tok = t.issue("s", "v_0123456789ab_0", 1_000);
   expect(t.verify(tok, "s", "v_0123456789ab_0", 2_000)).toBe(true);
@@ -240,7 +240,7 @@ test("45 and 55: tokens, origins and policies of the visualization routes", () =
   expect(wrapperDocument("s", "v_0123456789ab_0", tok, "abc")).not.toContain("<svg");
 });
 
-test("47 and 53: broken or extra visualizations stay text; forged markers are dropped", async () => {
+test("broken or extra visualizations stay text; forged markers are dropped", async () => {
   const none = async () => null;
   const unclosed = await extractVis("Итог\n```inline-vis\n<div>x</div>\n", "k1", none);
   expect(unclosed.ids).toEqual([]);
@@ -254,7 +254,7 @@ test("47 and 53: broken or extra visualizations stay text; forged markers are dr
   expect(stripMarkers(forged)).toBe("Ответ\nконец");
 });
 
-test("57: the copy guard refuses symlinks into ~/.ssh, other agents' folders and .env", async () => {
+test("the copy guard refuses symlinks into ~/.ssh, other agents' folders and .env", async () => {
   const dir = await mkdtemp(join(tmpdir(), "agents-guard-"));
   const root = join(dir, "agents");
   await mkdir(join(root, "other"), { recursive: true });

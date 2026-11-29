@@ -1,4 +1,4 @@
-// Hindsight (spec v3 section 8): tailnet guard, stats / retain / recall, the
+// Hindsight: tailnet guard, stats / retain / recall, the
 // note documents and the flusher. Only these three calls are ever made.
 
 import type { Note, Retraction } from "./types.ts";
@@ -14,7 +14,7 @@ export interface HindsightConfig {
   enabled?: boolean;
 }
 
-/** spec 8.2: https, host in *.ts.net or 100.64.0.0/10, no credentials. */
+/** Only https, a host in *.ts.net or 100.64.0.0/10, no credentials. */
 export function hindsightBase(
   url: string,
 ): { ok: true; base: string } | { ok: false; reason: string } {
@@ -111,7 +111,7 @@ export class Hindsight {
     this.reason = null;
   }
 
-  /** One request; never follows a redirect (spec 8.2). Throws HindsightError. */
+  /** One request; never follows a redirect. Throws HindsightError. */
   private async call(path: string, body: unknown, timeoutMs: number): Promise<unknown> {
     const base = this.base();
     if (!base) throw new HindsightError("off", "Shared memory is not set up.");
@@ -193,7 +193,7 @@ export class HindsightError extends Error {
   }
 }
 
-// ----- documents (spec 8.3) -----------------------------------------------------
+// ----- documents -----------------------------------------------------
 
 const horizonOf = (kind: Note["kind"]) => (kind === "state" ? "working" : "durable");
 
@@ -207,7 +207,7 @@ export function noteItem(
     note.by === "agent"
       ? "by the agent from the user's words in its chat."
       : "written by the user on the Agents page.";
-  // "replaces" only from a revision that reached Hindsight (audit finding 2).
+  // "replaces" only from a revision that reached Hindsight.
   // sync.rev / sync.text describe the last revision that reached Hindsight;
   // the sentence is written only when that was exactly the previous one.
   const replaces =

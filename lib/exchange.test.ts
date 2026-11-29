@@ -1,4 +1,4 @@
-// Spec v3 19.10, tests 88, 88a, 88b, 88c, 89, 90, 91, 94 (unit).
+// Agents talking to each other: asks, answers, returns and their limits.
 
 import { expect, test } from "bun:test";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -95,7 +95,7 @@ async function userSays(rt: Rt, slug: string, text: string) {
 const lastUser = (rt: Rt, slug: string) =>
   [...rt.store.view(slug)].reverse().find((e) => e.kind === "user") as UserEntry;
 
-test("88a: the source goes word for word; a second hop is labelled as an agent's request", async () => {
+test("the source goes word for word; a second hop is labelled as an agent's request", async () => {
   const rt = await world();
   await userSays(rt, "sandbox-a", "Ника подтвердила два заказа: 3 и 5 штук.");
   expect(
@@ -120,7 +120,7 @@ test("88a: the source goes word for word; a second hop is labelled as an agent's
   );
 });
 
-test("89 and 88c: depth, cycles and lineage through work and wakes", async () => {
+test("depth, cycles and lineage through work and wakes", async () => {
   const rt = await world();
   await userSays(rt, "sandbox-a", "Сделай.");
   await ask(rt, "sandbox-a", { agent: "sandbox-b", request: "B, сделай." });
@@ -162,7 +162,7 @@ test("89 and 88c: depth, cycles and lineage through work and wakes", async () =>
   });
 });
 
-test("88: in an exchange turn the plugin refuses what needs the user", async () => {
+test("in an exchange turn the plugin refuses what needs the user", async () => {
   const rt = await world();
   await userSays(rt, "sandbox-a", "Попроси B.");
   const userTask = { ref: "t_dddddd", authorised: ["send email"] } as unknown as Task;
@@ -176,7 +176,7 @@ test("88: in an exchange turn the plugin refuses what needs the user", async () 
     exchangeRefusal(rt, "sandbox-b", tool, args);
   expect(r("agents_task_start", { authorised: ["send the email"] })).not.toBeNull();
   expect(r("agents_task_start", {})).toBeNull();
-  // Neon §19 #1: only the user picks a model; an exchange turn cannot.
+  // Only the user picks a model; an exchange turn cannot.
   for (const pick of [{ provider: "codex" }, { model: "gpt-6.2-sol" }, { reasoning: "xhigh" }])
     expect(r("agents_task_start", pick)).toContain("only the user picks the model");
   expect(r("agents_thread_send", {})).not.toBeNull();
@@ -191,7 +191,7 @@ test("88: in an exchange turn the plugin refuses what needs the user", async () 
   expect(EXCHANGE_BRIEF_LINE).toContain("No exemption from confirmation");
 });
 
-test("90: pair, hour and day limits with a fake clock", async () => {
+test("pair, hour and day limits with a fake clock", async () => {
   const rt = await world([
     "sandbox-a",
     "sandbox-b",
@@ -230,7 +230,7 @@ test("90: pair, hour and day limits with a fake clock", async () => {
   expect(await go("sandbox-h", 24 * 60 + 200)).toEqual({ state: "sent" });
 });
 
-test("91: switches and the sandbox wall", async () => {
+test("switches and the sandbox wall", async () => {
   const rt = await world(["sandbox-a", "sandbox-b", "budget-x"]);
   rt.store.require("sandbox-b").agent.mayBeAsked = false;
   expect(
@@ -247,7 +247,7 @@ test("91: switches and the sandbox wall", async () => {
   ).toHaveProperty("refused");
 });
 
-test("94: one answer and at most three results return; the rest stay", async () => {
+test("one answer and at most three results return; the rest stay", async () => {
   const rt = await world();
   await userSays(rt, "sandbox-a", "Попроси B посчитать.");
   await ask(rt, "sandbox-a", { agent: "sandbox-b", request: "Посчитай четыре вещи." });
@@ -291,7 +291,7 @@ test("94: one answer and at most three results return; the rest stay", async () 
   ); // cycle
 });
 
-test("88b: crossing asks and returns never nest two agents' queues", async () => {
+test("crossing asks and returns never nest two agents' queues", async () => {
   const rt = await world();
   const jobs: Promise<unknown>[] = [];
   for (let i = 0; i < 100; i++) {
@@ -386,7 +386,7 @@ test("an empty drain does not block the next one", async () => {
   expect(rt.store.view("sandbox-a").some((e) => e.kind === "user" && e.text === "да")).toBe(true);
 });
 
-test("Neon §19 #4: a retried task's new revision returns again; the same revision once", async () => {
+test("a retried task's new revision returns again; the same revision once", async () => {
   const rt = await world();
   await userSays(rt, "sandbox-a", "Попроси B.");
   await ask(rt, "sandbox-a", { agent: "sandbox-b", request: "Сделай." });
@@ -409,7 +409,7 @@ test("Neon §19 #4: a retried task's new revision returns again; the same revisi
   expect(results[1]).toContain("rev 2");
 });
 
-test("Neon §19 #2: an archived asker gets nothing; one failed return does not stop the rest", async () => {
+test("an archived asker gets nothing; one failed return does not stop the rest", async () => {
   const rt = await world();
   await userSays(rt, "sandbox-a", "Попроси B.");
   await ask(rt, "sandbox-a", { agent: "sandbox-b", request: "Ответь A." });
@@ -444,7 +444,7 @@ test("Neon §19 #2: an archived asker gets nothing; one failed return does not s
   expect(rt.store.require("sandbox-b").exchanges.outbox ?? []).toEqual([]);
 });
 
-test("Neon §19 #5: a wake of exchange work does not say the user sent it", async () => {
+test("a wake of exchange work does not say the user sent it", async () => {
   const sends: Array<Record<string, unknown>> = [];
   const { rt } = await fakeRuntime({
     get: async () => ({ id: "thr_fd", status: "idle", queuedMessageCount: 0 }),

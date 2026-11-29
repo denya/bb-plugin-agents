@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-// Plain-file store (spec section 4): one folder per agent, one writer, a
+// Plain-file store: one folder per agent, one writer, a
 // per-agent queue, atomic JSON/Markdown writes and an append-only chat.
 
 import {
@@ -95,7 +95,7 @@ async function mtime(path: string): Promise<number> {
 }
 
 /**
- * routines.json (automations design §3): missing → empty; broken or of a
+ * routines.json: missing → empty; broken or of a
  * future schema → moved aside as routines.json.broken-<ts>, never overwritten.
  */
 async function loadRoutines(
@@ -135,7 +135,7 @@ export function emptyFrontDesk(): AgentJson["frontDesk"] {
   };
 }
 
-/** A new agent record in schema 2 (spec v3 3.2). */
+/** A new agent record in schema 2. */
 export function newAgentJson(fields: {
   slug: string;
   name: string;
@@ -192,7 +192,7 @@ export class Store {
   /** Deleted agents (deep archive): folders kept on disk, never loaded. */
   private readonly deletedSlugs = new Set<string>();
   sections: SectionsJson = { schema: 1, sections: [] };
-  /** v3 19.2: which agent each thread and project belongs to. */
+  /** Which agent each thread and project belongs to. */
   bindings: BindingsJson = { schema: 1, threads: {}, projects: {} };
   /** Corrupt chat lines skipped while loading (reported by doctor). */
   skippedLines = 0;
@@ -205,7 +205,7 @@ export class Store {
     return join(this.root, slug);
   }
 
-  /** Serialises all work for one agent (spec 4, write rules). */
+  /** Serialises all work for one agent. */
   run<T>(slug: string, work: () => Promise<T>): Promise<T> {
     const prev = this.queues.get(slug) ?? Promise.resolve();
     const next = prev.then(work, work);
@@ -380,7 +380,7 @@ export class Store {
     );
   }
 
-  /** sections.json is written inside one global queue (spec v3 3). */
+  /** sections.json is written inside one global queue. */
   async saveSections(): Promise<void> {
     await atomicWrite(
       join(this.root, "sections.json"),

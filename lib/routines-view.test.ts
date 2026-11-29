@@ -1,4 +1,4 @@
-// Step 3 of routines (automations design §7): the agent's Routines screen —
+// Step 3 of routines: the agent's Routines screen —
 // trigger words, the view behind routines.list, and the buttons behind routines.do.
 
 import { describe, expect, test } from "bun:test";

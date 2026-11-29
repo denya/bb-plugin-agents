@@ -1,4 +1,4 @@
-// Turn tracker (spec 7.4): reduces threads.events.list rows to finished
+// Turn tracker: reduces threads.events.list rows to finished
 // root-turn outcomes. Pure; the SDK paging lives in the runtime.
 
 export interface EventRowLike {
@@ -18,7 +18,7 @@ export interface TurnOutcome {
   error: string | null;
   /** seq of the turn/completed row: the cursor after handling this outcome. */
   seq: number;
-  /** v3 10.4: how long the turn ran (turn/completed minus turn/started), when known. */
+  /** How long the turn ran (turn/completed minus turn/started), when known. */
   ranMs?: number;
 }
 
@@ -135,13 +135,13 @@ export function reduceTurns(rows: readonly EventRowLike[]): TurnOutcome[] {
 
 /** True when the rows contain a root turn that started but did not finish. */
 export interface WorkerEnvelope {
-  /** `nothing`: a routine run found nothing to report (automations design §5). */
+  /** `nothing`: a routine run found nothing to report. */
   status: "done" | "question" | "failed" | "nothing" | null;
   text: string;
   files: string[];
 }
 
-/** Parses the worker result envelope of spec 10.2. */
+/** Parses the worker result envelope (STATUS, then FILES). */
 export function parseEnvelope(raw: string): WorkerEnvelope {
   const lines = raw.replace(/\r\n/g, "\n").split("\n");
   const at = lines.findIndex((l) => /^\s*\**STATUS:/i.test(l));
@@ -172,7 +172,7 @@ export const RESULT_MAX_CHARS = 6_000;
 
 /**
  * Cuts a result's text (visualization markers do not count) at the last
- * paragraph end before the limit (spec v3 10.4). The marker lines survive.
+ * paragraph end before the limit. The marker lines survive.
  */
 export function cutResult(text: string, limit = RESULT_MAX_CHARS): string {
   const visible = text
@@ -196,7 +196,7 @@ export function cutResult(text: string, limit = RESULT_MAX_CHARS): string {
   return `${kept.join("\n").trimEnd()}\n\nThe rest is in the work — Open`;
 }
 
-// ----- whose turn is it (v3 18.5) ------------------------------------------
+// ----- whose turn is it ------------------------------------------
 
 const isRootStart = (r: EventRowLike) =>
   r.type === "turn/started" &&
@@ -240,7 +240,7 @@ export function turnRequests(rows: readonly EventRowLike[], turnId: string): Eve
 export function foreignRequest(r: EventRowLike, pluginId = "agents"): boolean {
   const origin = requestOrigin(r);
   if (origin === pluginId) return false;
-  // Another plugin's message is never the user's request (Neon 3).
+  // Another plugin's message is never the user's request.
   if (origin !== null) return true;
   const d = rec(r.data);
   if (typeof d.senderThreadId === "string" && d.senderThreadId) return true;

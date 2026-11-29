@@ -46,7 +46,7 @@ export function timeLabel(iso: string): string {
 }
 
 /**
- * One card per task, drawn from its latest event (spec 4.3, last rule) and
+ * One card per task, drawn from its latest event and
  * placed where that latest event happened, so a new result shows at the end.
  */
 export interface StreamItem {

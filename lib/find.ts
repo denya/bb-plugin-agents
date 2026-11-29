@@ -1,4 +1,4 @@
-// agents_find (spec 8): BB threads, projects, environments and local sessions.
+// agents_find: BB threads, projects, environments and local sessions.
 
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
@@ -17,7 +17,7 @@ export interface FindRow {
   where: string;
   updatedAt: string;
   note: string;
-  // v3 18.3, threads only
+  // Threads only.
   titleMatch?: boolean;
   snippets?: string[];
   routedBefore?: number;
@@ -25,7 +25,7 @@ export interface FindRow {
   routeKeys?: string[];
   sendable?: boolean;
   whyNot?: string | null;
-  /** v3 19.3: "you", another agent's name, or absent. */
+  /** "you", another agent's name, or absent. */
   boundTo?: string;
 }
 
@@ -242,7 +242,7 @@ export async function find(
   return rows.slice(0, limit * kinds.length);
 }
 
-/** The "Sources" footer lines for a brief (spec 8, "Using a find"). */
+/** The "Sources" footer lines for a brief. */
 export async function sourceLines(rt: Runtime, handles: readonly string[]): Promise<string[]> {
   const out: string[] = [];
   for (const h of handles) {

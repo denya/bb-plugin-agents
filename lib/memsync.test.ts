@@ -1,4 +1,4 @@
-// Spec v3 8.2–8.6 on a fake fetch: what is sent, when, and what is never sent.
+// Shared memory on a fake fetch: what is sent, when, and what is never sent.
 
 import { expect, test } from "bun:test";
 import { fakeRuntime } from "./fakes.ts";

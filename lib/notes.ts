@@ -1,4 +1,4 @@
-// Agent memory notes (spec v3 3.3, 7.4, 8.3, 8.7): operations, the seed
+// Agent memory notes: operations, the seed
 // rendering and the size rule. Callers run these inside the agent's queue.
 
 import { randomBytes } from "node:crypto";
@@ -30,7 +30,7 @@ export type NoteResult =
 
 const norm = (t: string) => t.trim().replace(/\s+/g, " ").toLocaleLowerCase();
 
-/** Sync state for a new revision (spec 8.5, 8.6). */
+/** Sync state for a new revision. */
 function syncFor(text: string, sending: boolean): Note["sync"]["state"] {
   if (!sending) return "off";
   return sensitiveKind(text) ? "local-only" : "pending";
@@ -152,7 +152,7 @@ export function alignSync(file: NotesJson, sending: boolean): boolean {
   return changed;
 }
 
-/** One note per non-empty MEMORY.md line, dates from `- YYYY-MM-DD: ` (spec 3.7). */
+/** One note per non-empty MEMORY.md line, dates from `- YYYY-MM-DD: `. */
 export function notesFromMemory(memory: string, sending: boolean, fallbackDate: string): Note[] {
   const out: Note[] = [];
   for (const rawLine of memory.split("\n")) {

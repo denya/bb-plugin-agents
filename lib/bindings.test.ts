@@ -1,4 +1,4 @@
-// Spec v3 19.10, unit parts of tests 77, 78, 79, 84, 85 and 96.
+// Thread and project bindings, and the activity marks on an avatar.
 
 import { expect, test } from "bun:test";
 import { activityMarks } from "./activity.ts";
@@ -56,7 +56,7 @@ async function setup(threads: ReturnType<typeof T>[]) {
   return { rt, byId };
 }
 
-test("78: hidden, plugin-made and archived threads cannot be bound", async () => {
+test("hidden, plugin-made and archived threads cannot be bound", async () => {
   const { rt } = await setup([
     T("thr_hidden", { visibility: "hidden" }),
     T("thr_worker", { originPluginId: "agents" }),
@@ -70,7 +70,7 @@ test("78: hidden, plugin-made and archived threads cannot be bound", async () =>
   expect(rt.store.bindings.threads.thr_ok).toMatchObject({ agent: "s", by: "user" });
 });
 
-test("79 and 85: reconcile drops gone threads and keeps the user's 'none' mark", async () => {
+test("reconcile drops gone threads and keeps the user's 'none' mark", async () => {
   const { rt, byId } = await setup([T("thr_a"), T("thr_b")]);
   await setThread(rt, "thr_a", "s");
   await setThread(rt, "thr_b", null);
@@ -84,7 +84,7 @@ test("79 and 85: reconcile drops gone threads and keeps the user's 'none' mark",
   expect(shouldBindByProject(rt, T("thr_b"))).toBeNull();
 });
 
-test("83 and 84: the owner binds new root threads only; existing ones only on request", async () => {
+test("the owner binds new root threads only; existing ones only on request", async () => {
   const { rt } = await setup([
     T("thr_old1"),
     T("thr_old2"),
@@ -124,7 +124,7 @@ const base = (over: Partial<DecideInput>): DecideInput => ({
   ...over,
 });
 
-test("77: Bound beats the title rule; two bound ask; another agent's thread asks", () => {
+test("Bound beats the title rule; two bound ask; another agent's thread asks", () => {
   const mine = (m: Array<[string, "user" | "project"]>) => ({
     mine: new Map(m),
     other: new Map<string, string>(),
@@ -178,7 +178,7 @@ test("unbinding removes the agent's route to that thread", async () => {
   expect(rt.store.require("s").routes.routes).toEqual([]);
 });
 
-test("96: activity marks and the accessible name", () => {
+test("activity marks and the accessible name", () => {
   expect(activityMarks("Budget", { thinking: 1, working: 2, waiting: 1, needsYou: 0 }, 40)).toEqual(
     {
       ring: true,
@@ -201,7 +201,7 @@ test("96: activity marks and the accessible name", () => {
   ).toBe("");
 });
 
-test("Neon §19 #3: reconcile drops a binding whose thread the list returns archived or hidden", async () => {
+test("reconcile drops a binding whose thread the list returns archived or hidden", async () => {
   const { rt, byId } = await setup([T("thr_a"), T("thr_b"), T("thr_c")]);
   for (const id of ["thr_a", "thr_b", "thr_c"]) await setThread(rt, id, "s");
   const a = byId.get("thr_a");

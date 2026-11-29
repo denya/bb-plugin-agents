@@ -1,4 +1,4 @@
-// FILES: lines → file link targets (spec 9, "File links").
+// FILES: lines → file link targets.
 
 import { basename, isAbsolute, normalize, relative } from "node:path";
 import { scrub } from "./scrub.ts";
@@ -21,7 +21,7 @@ function looksLikePath(line: string): boolean {
   return /^[~./\w@-][\w@./~ +()-]*$/u.test(line) || isAbsolute(line);
 }
 
-/** `path | label` → [path, label] (spec v3 10.1). */
+/** `path | label` → [path, label]. */
 function splitLabel(raw: string): [string, string | null] {
   const at = raw.lastIndexOf(" | ");
   if (at < 0) return [raw.trim(), null];

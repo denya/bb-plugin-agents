@@ -1,4 +1,4 @@
-// The agent list (spec v3 section 4): sections the user orders, rows
+// The agent list: sections the user orders, rows
 // with avatars, a row menu, drag and drop. Inside a section the rows follow
 // the setting agentListOrder: the drag order, or the latest message first
 // (lib/agentOrder.ts). In that mode dragging is off, so the drag order stays.
@@ -35,7 +35,7 @@ function RightMark({ agent }: { agent: AgentSummary }) {
         {agent.needsYou}
       </span>
     );
-  // v3 19.6: the avatar's ring and dots show work; the column keeps the count and unread.
+  // The avatar's ring and dots show work; the column keeps the count and unread.
   if (agent.unread)
     return <span className="block size-2 rounded-full bg-brand" title="New results" />;
   return null;

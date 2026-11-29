@@ -1,4 +1,4 @@
-// State shared by the Agents page and the Agent tab (spec v3 7.1, G 15):
+// State shared by the Agents page and the Agent tab:
 // both are components of one bundle, so a module-level store is enough.
 
 import { useSyncExternalStore } from "react";

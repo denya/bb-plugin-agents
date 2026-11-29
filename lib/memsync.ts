@@ -1,4 +1,4 @@
-// The note flusher (spec v3 8.3): one for all agents. Network calls run
+// The note flusher: one for all agents. Network calls run
 // outside the agents' queues; each result is written inside the queue.
 
 import {
@@ -45,7 +45,7 @@ export class MemorySync {
     return this.rt.store.slugs().filter((s) => this.rt.hindsightSending(s));
   }
 
-  /** Brings every agent's notes in line with whether it sends (8.6). */
+  /** Brings every agent's notes in line with whether it sends. */
   async align(): Promise<void> {
     const on = this.hs.configured();
     for (const slug of this.rt.store.slugs()) {
@@ -119,7 +119,7 @@ export class MemorySync {
       if (s.kind === "retraction") {
         const r = file.retractions.find((x) => x.id === s.id);
         if (!r) return;
-        // spec 3.3: a retraction leaves notes.json once it reached Hindsight.
+        // A retraction leaves notes.json once it reached Hindsight.
         if (outcome.ok) file.retractions = file.retractions.filter((x) => x !== r);
         else r.sync = { state: "failed", at: r.sync.at, error: outcome.reason };
       } else {
@@ -186,7 +186,7 @@ export class MemorySync {
     return { sent };
   }
 
-  /** agents_recall (8.4): outside the agent's queue. */
+  /** agents_recall: outside the agent's queue. */
   async recall(
     slug: string,
     query: string,

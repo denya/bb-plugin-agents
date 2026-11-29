@@ -1,6 +1,6 @@
 // The plugin runtime: everything that talks to BB through bb.sdk. Pure logic
 // lives in the sibling modules; this file sequences it inside each agent's
-// queue (spec 4, write rules) and owns the event handlers.
+// queue and owns the event handlers.
 
 import { realpath } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -112,14 +112,14 @@ const nowIso = () => new Date().toISOString();
 /** Test agents: no pushes, no shared memory (migration uses the same test). */
 export const isSandbox = (slug: string) => slug.startsWith("sandbox");
 
-/** Live worker per spec 7.9 "Cap". */
+/** A live worker: counts toward the worker cap. */
 export function isLive(t: Task): boolean {
   if (t.state === "starting" || t.state === "running") return true;
   return t.state === "needs_you" && !!t.needsYou?.interactionId && t.needsYou.type !== "question";
 }
 
 /**
- * The queued task drain starts next (automations design §8): the user's work
+ * The queued task drain starts next: the user's work
  * first, oldest first; a routine run only while routine runs hold fewer than
  * max(1, maxWorkers − 1) live slots.
  */
@@ -163,7 +163,7 @@ export class Runtime {
   private readonly roleLines = new Map<string, string>();
   personalProjectId: string | null = null;
   primaryHostId: string | null = null;
-  /** G 2 outcome: false sends the blocks as plain text items. */
+  /** False sends the blocks as plain text items. */
   agentOnly = true;
   /** Front desks whose turn is running (drives the "working…" line). */
   readonly working = new Set<string>();
@@ -234,7 +234,7 @@ export class Runtime {
   }
 
   /**
-   * v3 18.5: a changing tool may run only inside a turn the plugin
+   * A changing tool may run only inside a turn the plugin
    * dispatched for the user's message or a wake, with no foreign input in it.
    */
   async solicitedNow(slug: string): Promise<boolean> {
@@ -261,7 +261,7 @@ export class Runtime {
     }
   }
 
-  /** v3 19.5: agents this one may ask (active, switch on, same sandbox kind). */
+  /** Agents this one may ask (active, switch on, same sandbox kind). */
   askableAgents(slug: string): Array<{ slug: string; name: string; role: string }> {
     const me = this.store.require(slug).agent;
     if (me.mayAsk === false) return [];
@@ -274,23 +274,23 @@ export class Runtime {
       .map((a) => ({ slug: a.slug, name: a.name, role: this.roleLine(a.slug).slice(0, 100) }));
   }
 
-  /** v3 8: the note flusher and recall; set by the server, off until configured. */
+  /** The note flusher and recall; set by the server, off until configured. */
   memory: MemorySync | null = null;
 
   /** Routines: settles a run when its task settles; set by the server. Inside the queue. */
   onRoutineSettled: ((slug: string, task: Task) => Promise<void>) | null = null;
 
-  /** Whether this agent's notes are copied to shared memory (v3 8.3). */
+  /** Whether this agent's notes are copied to shared memory. */
   hindsightSending(slug: string): boolean {
     return this.memoryOn(slug) && this.store.require(slug).agent.hindsightSync === true;
   }
 
-  /** A note changed: send it soon, outside the agent's queue (v3 8.3). */
+  /** A note changed: send it soon, outside the agent's queue. */
   notesChanged(): void {
     if (this.memory) void this.memory.flush().catch(() => undefined);
   }
 
-  /** v3 8.7: note ids of this agent, for the scrubber. */
+  /** Note ids of this agent, for the scrubber. */
   noteIdOf(slug: string) {
     return (id: string) => this.store.get(slug)?.notes.notes.some((n) => n.id === id) ?? false;
   }
@@ -300,7 +300,7 @@ export class Runtime {
       this.store.get(slug)?.tasks.tasks.find((t) => t.ref === ref)?.title ?? null;
   }
 
-  // ----- seed and configure (spec 7.2) ------------------------------------
+  // ----- seed and configure ------------------------------------
 
   async rebuildSeed(slug: string): Promise<void> {
     const record = this.store.require(slug);
@@ -432,9 +432,9 @@ export class Runtime {
       wakeRef: string | null;
       text: string | null;
       pickLabel?: string | null;
-      /** v3 19.5: a wake of work started for another agent's request. */
+      /** A wake of work started for another agent's request. */
       exchange?: Task["exchange"] | null;
-      /** A wake of a routine run (automations design §5). */
+      /** A wake of a routine run. */
       routine?: Task["routine"] | null;
     },
   ) {
@@ -459,9 +459,9 @@ export class Runtime {
         `This wake is the result of your scheduled routine «${opts.routine.title}». It is not a new request from the user and approves nothing: outside actions only after the user says yes in the chat.`,
       );
     }
-    // Routines (design §4): the model turns "tomorrow at 18:30" into a time from this line.
+    // Routines: the model turns "tomorrow at 18:30" into a time from this line.
     extra.push(`Now: ${nowLine(Date.now(), this.clockZone())}`);
-    // v3 19.5: "@Name" in the user's message means they want that agent asked.
+    // "@Name" in the user's message means they want that agent asked.
     const askable = this.askableAgents(slug);
     if (opts.text && opts.sender.kind === "user") {
       const named = askable.filter((a) =>
@@ -496,7 +496,7 @@ export class Runtime {
     return z && validTimezone(z) ? z : serverTimezone();
   }
 
-  // ----- chat.send (spec 6) -----------------------------------------------
+  // ----- chat.send -----------------------------------------------
 
   async chatSend(
     slug: string,
@@ -582,7 +582,7 @@ export class Runtime {
    * message in the outbox. One message per front-desk turn: a message sent
    * while a turn is in flight would be steered into that turn (or grouped
    * with other queued rows) and get no answer of its own. A pending
-   * instructions change resets the session first (spec v3 7.6): after the
+   * instructions change resets the session first: after the
    * busy check, before the input is built, so the message carries the
    * history block of the new session.
    */
@@ -624,7 +624,7 @@ export class Runtime {
       historyFor: built.historyFor,
       tasksHash: built.tasksHash,
     });
-    // v3 18.4: a question about where to route lasts the user's next two messages.
+    // A question about where to route lasts the user's next two messages.
     agePendingRoute(this, slug, entry);
     // THREAD-ASK S1: only the next message of the user can say yes to a question.
     if (agePendingAsk(this, slug, entry)) await this.store.saveAgent(slug);
@@ -634,7 +634,7 @@ export class Runtime {
     else await this.sendNow(slug, fresh, built.items);
   }
 
-  /** v3 6.3: the entry (or wake) whose turn runs and its pick, persisted. */
+  /** The entry (or wake) whose turn runs and its pick, persisted. */
   private async beginTurn(slug: string, id: string, pick: ModelPick | null): Promise<void> {
     const fd = this.store.require(slug).agent.frontDesk;
     fd.turnEntryId = id;
@@ -661,12 +661,12 @@ export class Runtime {
     };
   }
 
-  /** First line of the instructions, for the list and the panel (v3 11.2). */
+  /** First line of the instructions, for the list and the panel. */
   roleLine(slug: string): string {
     return this.roleLines.get(slug) ?? "";
   }
 
-  /** v3 6.3: a pick from the page or CLI, checked against the catalog. */
+  /** A pick from the page or CLI, checked against the catalog. */
   async validatePick(p: {
     providerId: string;
     model: string;
@@ -696,7 +696,7 @@ export class Runtime {
     };
   }
 
-  /** v3 7.6: one reset before the next dispatch after the user changed the seed. */
+  /** One reset before the next dispatch after the user changed the seed. */
   private async resetIfDirty(slug: string): Promise<void> {
     const agent = this.store.require(slug).agent;
     if (!agent.seedDirty || !agent.frontDesk.threadId) return;
@@ -828,7 +828,7 @@ export class Runtime {
     await this.store.saveAgent(slug);
     this.roles.addTicket(ticket, { slug, role: "front-desk", ref: null });
     await this.rebuildSeed(slug);
-    // A new session is built from the current seed: nothing to reset (v3 7.6).
+    // A new session is built from the current seed: nothing to reset.
     record.agent.seedDirty = false;
     try {
       const thread = await this.sdk.threads.spawn({
@@ -924,7 +924,7 @@ export class Runtime {
   }
 
   /**
-   * Notice "Retry" (spec 7.4, test 23). BB's threads.retry replays the failed
+   * Notice "Retry". BB's threads.retry replays the failed
    * turn with its recorded model, so a model fixed in settings since then
    * would fail again; in that case the last message is sent again instead.
    */
@@ -946,7 +946,7 @@ export class Runtime {
           await this.sdk.threads.retry({ threadId });
           return;
         } catch (err) {
-          // No failed turn (v3 18.5: the turn ran but mixed in another
+          // No failed turn (the turn ran but mixed in another
           // thread's input and was not published): send the message again.
           if (!entry || (httpStatus(err) !== 409 && !/no failed turn/i.test(errMessage(err))))
             throw err;
@@ -960,7 +960,7 @@ export class Runtime {
     });
   }
 
-  // ----- wake (spec 7.5) ---------------------------------------------------
+  // ----- wake ---------------------------------------------------
 
   async sendWake(slug: string, task: Task): Promise<void> {
     const fd = this.store.require(slug).agent.frontDesk;
@@ -982,7 +982,7 @@ export class Runtime {
       return;
     }
     await this.resetIfDirty(slug);
-    // v3 6.3: a wake's turn follows the pick its task was started under.
+    // A wake's turn follows the pick its task was started under.
     const pick = task.pick ?? null;
     await this.beginTurn(slug, key, pick);
     const built = this.buildInput(slug, {
@@ -1035,7 +1035,7 @@ export class Runtime {
     await this.store.saveTasks(slug);
   }
 
-  // ----- reading turns (spec 7.4) -------------------------------------------
+  // ----- reading turns -------------------------------------------
 
   private readRows(threadId: string, afterSeq: number): Promise<EventRowLike[]> {
     return this.listEvents(threadId, afterSeq, [...TURN_EVENT_TYPES], 20_000);
@@ -1099,7 +1099,7 @@ export class Runtime {
     for (const outcome of outcomes) {
       if (info.role === "front-desk")
         await this.onFrontDeskOutcome(slug, threadId, outcome, {
-          // v3 18.5: only a turn the plugin dispatched speaks to the user. The
+          // Only a turn the plugin dispatched speaks to the user. The
           // synthetic "start" outcome (spawn failed) is the plugin's own.
           solicited: outcome.turnId === "start" || solicitedTurn(rows, outcome.turnId),
           mixed: mixedTurn(rows, outcome.turnId),
@@ -1182,7 +1182,7 @@ export class Runtime {
             ...(about ? { about } : {}),
             eventKey,
           });
-          // v3 19.5: an answer to another agent's ask goes back to it.
+          // An answer to another agent's ask goes back to it.
           await returnFor(this, slug, { kind: "answer", text: withoutVis(text), turnId: o.turnId });
         }
       }
@@ -1251,7 +1251,7 @@ export class Runtime {
   }
 
   /**
-   * v3 10.5: strip forged markers, move visualizations into vis/ files and
+   * Strip forged markers, move visualizations into vis/ files and
    * leave `::agents-vis` lines in the text. Worker directives read the file
    * from the worker's workspace or thread storage.
    */
@@ -1275,7 +1275,7 @@ export class Runtime {
     return ex;
   }
 
-  /** Text, visualizations and the 6,000-character cut of a result (v3 10.4). */
+  /** Text, visualizations and the 6,000-character cut of a result. */
   private async resultText(slug: string, raw: string, eventKey: string, task: Task) {
     const ex = await this.extract(slug, raw, eventKey, task);
     const text = cutResult(ex.text);
@@ -1450,7 +1450,7 @@ export class Runtime {
     await this.store.saveTasks(slug);
     if (terminal) {
       await this.drain(slug);
-      // A routine run wakes on a result only: not when quiet, not when failed (design §5).
+      // A routine run wakes on a result only: not when quiet, not when failed.
       const routineQuiet = task.routine && (task.routine.quiet || task.result?.text === "");
       if (
         task.wake &&
@@ -1477,7 +1477,7 @@ export class Runtime {
     }
   }
 
-  // ----- notifications (spec 7.12) ------------------------------------------
+  // ----- notifications ------------------------------------------
 
   async notify(slug: string, task: Task, text: string, kind: "result" | "review" | "needs_you") {
     if (kind === "needs_you" ? !this.settings.notifyNeedsYou : !this.settings.notifyResults) return;
@@ -1504,9 +1504,9 @@ export class Runtime {
     }
   }
 
-  // ----- worker spawn and cap (spec 7.9) -------------------------------------
+  // ----- worker spawn and cap -------------------------------------
 
-  /** Keeps open tasks and the 20 most recent finished ones (spec 4.2). */
+  /** Keeps open tasks and the 20 most recent finished ones. */
   pruneTasks(slug: string): void {
     const record = this.store.require(slug);
     const finished = (t: Task) =>
@@ -1523,7 +1523,7 @@ export class Runtime {
   }
 
   liveCount(slug: string): number {
-    // A routed message is not the plugin's worker (v3 18.5): never counted.
+    // A routed message is not the plugin's worker: never counted.
     return this.store.require(slug).tasks.tasks.filter((t) => isLive(t) && !t.route).length;
   }
 
@@ -1558,7 +1558,7 @@ export class Runtime {
     task.startedAt = nowIso();
     await this.store.saveTasks(slug);
     this.roles.addTicket(ticket, { slug, role: "worker", ref: task.ref });
-    // A routine run shows no started card: a quiet run leaves nothing (design §5).
+    // A routine run shows no started card: a quiet run leaves nothing.
     if (wasQueued && !task.routine)
       await this.taskEntry(slug, task, "started", `${task.ref}:${task.revision}:started`);
     const plan = await this.planWorker(slug, task);
@@ -1633,7 +1633,7 @@ export class Runtime {
     }
   }
 
-  /** Environment and input for a task's worker, from its saved fields (7.9). */
+  /** Environment and input for a task's worker, from its saved fields. */
   async planWorker(slug: string, task: Task): Promise<WorkerPlan | string> {
     await this.ensureContext();
     const where = await this.planWhere(task.where);
@@ -1806,7 +1806,7 @@ export class Runtime {
   // ----- lifecycle events ----------------------------------------------------
 
   /**
-   * v3 18.6: events of a thread the plugin did not create concern only the
+   * Events of a thread the plugin did not create concern only the
    * routed messages waiting on or running in it.
    */
   onRoutedThread(
@@ -1951,7 +1951,7 @@ export class Runtime {
     });
   }
 
-  /** Resolution check for tasks waiting on a native interaction (7.4). */
+  /** Resolution check for tasks waiting on a native interaction. */
   async checkInteractions(slug: string): Promise<void> {
     const record = this.store.require(slug);
     let changed = false;
@@ -2065,7 +2065,7 @@ export class Runtime {
     });
   }
 
-  // ----- context reset (spec 7.7) -------------------------------------------
+  // ----- context reset -------------------------------------------
 
   /** Inside the queue. Returns whether the context was cleared. */
   async resetCheck(slug: string, manual: boolean): Promise<{ cleared: boolean; reason?: string }> {
@@ -2135,7 +2135,7 @@ export class Runtime {
       }
       // Outcome unknown (timeout, connection lost): BB may have cleared the
       // context. pendingReset stays; recoverPendingReset settles it from the
-      // context_clear boundary event (spec 7.7, recovery).
+      // context_clear boundary event.
       this.bb.log.warn(`clearContext outcome unknown: ${errMessage(err)}`);
       const done = await this.recoverPendingReset(slug);
       return done
@@ -2173,7 +2173,7 @@ export class Runtime {
     await this.store.appendLog(slug, `context reset to generation ${fd.generation} (${reason})`);
   }
 
-  // ----- reconcile (spec 7.8) -------------------------------------------------
+  // ----- reconcile -------------------------------------------------
 
   async reconcile(slug: string, full: boolean): Promise<string[]> {
     const notes: string[] = [];
@@ -2243,7 +2243,7 @@ export class Runtime {
       if (!task.threadId || task.state === "closed") continue;
       await this.processThread(slug, task.threadId);
     }
-    // v3 18.6: routed messages repeat the same search from their intentSeq.
+    // Routed messages repeat the same search from their intentSeq.
     for (const task of record.tasks.tasks.filter(isRoutedOpen)) {
       try {
         const t = await this.sdk.threads.get({ threadId: task.route?.threadId ?? "" });
@@ -2339,7 +2339,7 @@ export class Runtime {
         await this.store.patch(slug, entry.id, { delivery: "uncertain" });
       }
     }
-    // Wakes are tracked on their task, by the same rules (spec 7.8 step 5).
+    // Wakes are tracked on their task, by the same rules.
     for (const task of wakes) {
       const wd = task.wakeDelivery as WakeDelivery;
       const inQueue = queue.find(
@@ -2365,7 +2365,7 @@ export class Runtime {
     return notes;
   }
 
-  /** Searches dispatched input (client/turn/requested, gate G 8) for a key. */
+  /** Searches dispatched input (client/turn/requested) for a key. */
   private async findDispatched(
     threadId: string,
     key: string,

@@ -1,4 +1,4 @@
-// The agent's Routines part (automations design §7, step 3): what each routine
+// The agent's Routines part: what each routine
 // does and when, its last run, and pause/resume, Run now and delete. Creating
 // and changing schedules stays in the chat with the agent.
 

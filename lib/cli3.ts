@@ -1,4 +1,4 @@
-// `bb agents` verbs added by spec v3 (11.4). Human output shows names and
+// More `bb agents` verbs. Human output shows names and
 // titles, never ids; every verb takes --json.
 
 import { readFile } from "node:fs/promises";

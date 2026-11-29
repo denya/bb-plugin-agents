@@ -1,4 +1,4 @@
-// The agent of a thread, on BB's own thread surfaces (spec v3 19.3): a menu
+// The agent of a thread, on BB's own thread surfaces: a menu
 // entry, a row under the header, a row in Info and a mark on the sidebar row.
 // All read one keyed query, so a change in one place shows in the others.
 

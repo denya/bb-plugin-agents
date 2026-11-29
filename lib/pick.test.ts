@@ -1,4 +1,4 @@
-// Spec v3 6.3, tests 48 and 49: a pick reaches work, follow-ups and wakes.
+// A model pick reaches work, follow-ups and wakes.
 
 import { expect, test } from "bun:test";
 import { fakeRuntime } from "./fakes.ts";
@@ -58,7 +58,7 @@ test("a picked turn starts work on the pick, except images; the task stores the 
   expect(image?.pick).toEqual(FABLE);
 });
 
-test("48: follow-ups always name the model; a pick on another provider is not applied", async () => {
+test("follow-ups always name the model; a pick on another provider is not applied", async () => {
   const sends: Array<Record<string, unknown>> = [];
   const { rt } = await fakeRuntime({ send: async (a: Record<string, unknown>) => sends.push(a) });
   const task = {
@@ -90,7 +90,7 @@ test("48: follow-ups always name the model; a pick on another provider is not ap
   expect(other.note).toContain("kept it");
 });
 
-test("49: a wake carries the task's pick into the dispatcher's turn", async () => {
+test("a wake carries the task's pick into the dispatcher's turn", async () => {
   const sends: Array<Record<string, unknown>> = [];
   const { rt } = await fakeRuntime({
     get: async () => ({ id: "thr_fd", status: "idle", queuedMessageCount: 0 }),

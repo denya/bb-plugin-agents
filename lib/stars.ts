@@ -1,4 +1,4 @@
-// Starred messages and results (spec v3 10.2).
+// Starred messages and results.
 
 import type { FileLinkRecord, PublicEntry, StarredJson } from "./types.ts";
 import { withoutVis } from "./vis.ts";
@@ -69,7 +69,7 @@ export function isImageName(name: string, mime?: string | null): boolean {
   return (mime ?? "").startsWith("image/") || IMAGE_EXT.test(name);
 }
 
-/** Rows newest star first; keys whose entry is gone are dropped (spec 10.2). */
+/** Rows newest star first; keys whose entry is gone are dropped. */
 export function starRows(
   file: StarredJson,
   entries: readonly PublicEntry[],

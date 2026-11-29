@@ -1,4 +1,4 @@
-// The composer (spec v3 section 5): one card as wide as the message column,
+// The composer: one card as wide as the message column,
 // BB's voice textarea and BB's model picker inside it. It wears BB's own
 // composer tokens and keys: Enter sends on a desktop, makes a new line on a
 // phone; the text grows to 40 % of the window, then scrolls.
@@ -145,7 +145,7 @@ interface Draft {
   reply: ReplyTarget | null;
 }
 
-// Drafts survive switching agents while BB runs (spec 5.3).
+// Drafts survive switching agents while BB runs.
 const drafts = new Map<string, Draft>();
 const draftKey = (slug: string) => `agents:draft:${slug}`;
 function loadDraft(slug: string): Draft {
@@ -225,7 +225,7 @@ export function Composer({
   // Send pressed while recording: the text when it was pressed, until the transcript lands.
   const voiceSend = useRef<{ textAtStop: string } | null>(null);
   const [sendingVoice, setSendingVoice] = useState(false);
-  // v3 19.5: "@" opens the list of agents this one may ask.
+  // "@" opens the list of agents this one may ask.
   const { data: agentsData } = useAgents();
   const mention = /(^|\s)@([^\s@]*)$/.exec(text);
   const mentionable = mention
@@ -266,7 +266,7 @@ export function Composer({
     if (replyKey && !touch && !voice) textRef.current?.focus();
   }, [replyKey]);
 
-  // Grow with the text up to 40 % of the window, then scroll (spec 5.2).
+  // Grow with the text up to 40 % of the window, then scroll.
   // Fit again when the window changes: an on-screen keyboard over a long
   // draft shrinks the cap, and the text must scroll instead of being cut.
   //

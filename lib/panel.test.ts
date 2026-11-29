@@ -1,4 +1,4 @@
-// Spec v3 10.1: pinning keeps a copy only through the copy guard; files of a
+// Pinning keeps a copy only through the copy guard; files of a
 // retired workspace without a copy become missing.
 
 import { expect, test } from "bun:test";
@@ -82,7 +82,7 @@ test("files of a retired workspace without a copy go missing", () => {
   expect(file.items.map((a) => a.missing)).toEqual([true, true, false]);
 });
 
-test("Neon: a file in a BB worktree under ~/.bb is copied; escapes and secrets are not", async () => {
+test("a file in a BB worktree under ~/.bb is copied; escapes and secrets are not", async () => {
   const home = await mkdtemp(join(tmpdir(), "agents-home-"));
   const ws = join(
     home,

@@ -9,13 +9,13 @@ function randomAlnum(length: number): string {
   return out;
 }
 
-/** One-use spawn ticket, 32 hex characters (spec 3). */
+/** One-use spawn ticket, 32 hex characters. */
 export const newTicket = (): string => randomBytes(16).toString("hex");
-/** Task reference `t_` + six characters (spec 4.2). */
+/** Task reference `t_` + six characters. */
 export const newTaskRef = (): string => `t_${randomAlnum(6)}`;
-/** Client key `ck_` + sixteen characters (spec 4.3). */
+/** Client key `ck_` + sixteen characters. */
 export const newClientKey = (): string => `ck_${randomAlnum(16)}`;
-/** Routine id `rt_` + eight characters (automations design §3). */
+/** Routine id `rt_` + eight characters. */
 export const newRoutineId = (): string => `rt_${randomAlnum(8)}`;
 /** Routine run id `rr_` + eight characters. */
 export const newRunId = (): string => `rr_${randomAlnum(8)}`;

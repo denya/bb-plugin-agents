@@ -1,4 +1,4 @@
-// Avatars (spec v3 section 9): set from bytes, clear, serve.
+// Avatars: set from bytes, clear, serve.
 
 import { readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -7,7 +7,7 @@ import type { AgentJson } from "./types.ts";
 export const MAX_AVATAR_BYTES = 512 * 1024;
 export type ImageExt = "png" | "jpg" | "webp";
 
-/** Image type by magic bytes; null for anything else (spec 9). */
+/** Image type by magic bytes; null for anything else. */
 export function imageType(buf: Uint8Array): ImageExt | null {
   if (buf.length >= 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47)
     return "png";
@@ -64,7 +64,7 @@ export async function clearAvatar(agentDir: string, agent: AgentJson): Promise<v
   agent.avatar = null;
 }
 
-/** One grapheme cluster (spec 9, "Emoji…"). */
+/** One grapheme cluster. */
 export function isSingleEmoji(value: string): boolean {
   const Seg = (
     Intl as unknown as {

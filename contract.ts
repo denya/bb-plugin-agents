@@ -1,4 +1,4 @@
-// RPC contract shared by server.ts and app.tsx (spec 7.10).
+// RPC contract shared by server.ts and app.tsx.
 
 import { defineRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";
@@ -17,7 +17,7 @@ const binding = z
   })
   .strict();
 const file = z.enum(["identity", "memory", "state"]);
-// v3 3.6: only the instructions are written from the page.
+// Only the instructions are written from the page.
 const writableFile = z.enum(["identity"]);
 const ok = z.object({ ok: z.literal(true) });
 const runStatus = z.enum([
@@ -276,7 +276,7 @@ export const rpcContract = defineRpcContract({
     tags: ({ slug }) => [`routes:${slug}`],
   },
   "routes.remove": { input: z.object({ slug, key: z.string() }).strict(), output: ok },
-  // Automations design §7, step 3: the agent's Routines screen.
+  // The agent's Routines screen.
   "routines.list": {
     input: z.object({ slug }).strict(),
     output: z.object({
@@ -333,7 +333,7 @@ export const rpcContract = defineRpcContract({
     input: z.object({ slug, key: z.string().regex(/^e:c_\d{6}$/), starred: z.boolean() }).strict(),
     output: ok,
   },
-  // v3 19.3–19.4: thread and project bindings.
+  // Thread and project bindings.
   "bindings.forThreads": {
     input: z.object({ keys: z.array(z.string()).max(500) }).strict(),
     output: z.record(z.string(), json<Awaited<ReturnType<typeof forThreads>>[string]>()),

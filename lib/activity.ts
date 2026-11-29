@@ -1,4 +1,4 @@
-// Activity marks on an avatar (spec v3 19.6), as a pure function so the
+// Activity marks on an avatar, as a pure function so the
 // rules are unit-tested apart from the drawing.
 
 export interface ActivityCounts {

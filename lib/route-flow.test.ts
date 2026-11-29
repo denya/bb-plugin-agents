@@ -1,5 +1,5 @@
-// Spec v3 18.11, tests 67 (hands off), 64b (attach condition), 69 (one at a
-// time) and 72 (archived in between), on a fake SDK that records every call.
+// Routed messages end to end: hand-off, attach condition, one at a time and an
+// archived thread in between, on a fake SDK that records every call.
 
 import { expect, test } from "bun:test";
 import { writeFile } from "node:fs/promises";
@@ -190,7 +190,7 @@ for (const [status, expected] of [
   });
 }
 
-test("64b: an approval attaches only to the bound, running routed turn", async () => {
+test("an approval attaches only to the bound, running routed turn", async () => {
   const { rt, rows } = await setup();
   await threadSend(rt, "s", { source: `src:thread:${FOREIGN}`, key: "бар" });
   const [task] = routedTask(rt);
@@ -219,7 +219,7 @@ test("64b: an approval attaches only to the bound, running routed turn", async (
   expect(task.state).toBe("needs_you");
 });
 
-test("69 and 72: a second message waits; an archived thread closes both", async () => {
+test("a second message waits; an archived thread closes both", async () => {
   const { rt, calls } = await setup();
   const first = await threadSend(rt, "s", {
     source: `src:thread:${FOREIGN}`,
@@ -257,7 +257,7 @@ test("the thread gets the user's words and files verbatim, nothing the dispatche
   expect(input).toHaveLength(1); // the entry had no files; the forged handle is ignored
 });
 
-test("Neon 4: when the first routed turn ends, the held second message is sent", async () => {
+test("when the first routed turn ends, the held second message is sent", async () => {
   const { rt, calls, turn } = await setup();
   await threadSend(rt, "s", { source: `src:thread:${FOREIGN}`, key: "бар" });
   await threadSend(rt, "s", { source: `src:thread:${FOREIGN}`, key: "бар" });
@@ -272,7 +272,7 @@ test("Neon 4: when the first routed turn ends, the held second message is sent",
   expect(second.state).toBe("queued");
 });
 
-test("Neon 4 / test 62: Take back deletes only the plugin's own queue row", async () => {
+test("Take back deletes only the plugin's own queue row", async () => {
   const { rt, calls } = await setup({ busy: true });
   await threadSend(rt, "s", { source: `src:thread:${FOREIGN}`, key: "бар" });
   const [task] = routedTask(rt);
@@ -300,7 +300,7 @@ test("an archived thread loses the plugin's waiting row, nothing else", async ()
   ).toEqual([{ threadId: FOREIGN, queuedMessageId: "qmsg_1" }]);
 });
 
-test("Neon 1: the test allowlist works with the default '~/.bb/agents' setting", async () => {
+test("the test allowlist works with the default '~/.bb/agents' setting", async () => {
   const { rt, calls } = await setup();
   rt.settings = { ...rt.settings, agentsRoot: "~/.bb/agents" };
   await writeFile(join(rt.store.root, "route-test-allow.json"), JSON.stringify(["thr_only_this"]));

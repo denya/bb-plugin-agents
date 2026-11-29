@@ -189,7 +189,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       experimental_optionLabels: { manual: "Manual (drag to reorder)", recent: "Latest message" },
       default: "manual",
     },
-    // v3 8.2: shared memory is optional and off by default. It runs only with
+    // Shared memory is optional and off by default. It runs only with
     // this switch on and a tailnet address; without it no tool, prompt line
     // or request mentions Hindsight.
     hindsightEnabled: {
@@ -213,7 +213,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       secret: true,
     },
     hindsightWriter: { type: "string", label: "Shared memory writer tag", default: "bb-agents" },
-    // v3 19.3, 19.5
+    // Bindings and agents talking to each other.
     showAgentInThread: {
       type: "boolean",
       label: "Show a thread's agent under its header",
@@ -251,7 +251,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         'Plugs your own memory into background work: one line added to every worker brief and routine run, for example "Background about the user: use the my-memory skill to recall." Empty: workers get no memory line.',
       default: "",
     },
-    // Routines (automations design §3, §8).
+    // Routines.
     routineTimezone: {
       type: "string",
       label: "Time zone of routines",
@@ -327,8 +327,8 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
   } catch (err) {
     bb.log.warn(`migration: default worker model: ${errMessage(err)}`);
   }
-  // v3 3.7: schema 2, idempotent; IDENTITY.md and MEMORY.md are only read.
-  // v3 8.2: the client reads the settings at each call, so a change applies at once.
+  // Schema 2, idempotent; IDENTITY.md and MEMORY.md are only read.
+  // The client reads the settings at each call, so a change applies at once.
   let hsConfig = await settingsHandle.get();
   const hindsight = new Hindsight(() => ({
     url: String(hsConfig.hindsightUrl ?? ""),
@@ -412,7 +412,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     bb.rpc.experimental_invalidateAll();
   });
 
-  // ----- session configuration (spec 7.2) ---------------------------------
+  // ----- session configuration ---------------------------------
   bb.agents.configure((context) => {
     try {
       return rt.configure(context);
@@ -422,7 +422,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     }
   });
 
-  // ----- front-desk tools (spec 7.3) ---------------------------------------
+  // ----- front-desk tools ---------------------------------------
   const fail = (err: unknown) => ({
     content: [{ type: "text" as const, text: errMessage(err).slice(0, 4000) }],
     isError: true,
@@ -443,7 +443,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     run: (slug: string, args: z.output<S>) => Promise<unknown>;
     /** Changes something: refused outside a turn the plugin dispatched. */
     mutates?: boolean;
-    /** A slow network read that must not hold the agent's queue (v3 8.4). */
+    /** A slow network read that must not hold the agent's queue. */
     outsideQueue?: boolean;
   }) {
     bb.agents.registerTool({
@@ -459,7 +459,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
           const slug = frontDeskOf(ctx.threadId);
           if (spec.mutates && !(await rt.solicitedNow(slug)))
             return fail(new Error("No request from the user is being handled."));
-          // v3 19.5: in a turn that answers another agent the plugin refuses what needs the user.
+          // In a turn that answers another agent the plugin refuses what needs the user.
           if (spec.mutates) {
             const refusal =
               exchangeRefusal(rt, slug, spec.name, args as Record<string, unknown>) ??
@@ -700,7 +700,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     },
   });
 
-  // ----- routines (automations design §4) -----------------------------------
+  // ----- routines -----------------------------------
   const when = z.discriminatedUnion("type", [
     z.object({
       type: z.literal("cron"),
@@ -805,7 +805,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     run: (slug, args) => routineDo(rt, slug, args),
   });
 
-  // ----- RPC (spec 7.10) ---------------------------------------------------
+  // ----- RPC ---------------------------------------------------
   const requireSlug = (slug: string) => {
     store.require(slug);
     return slug;
@@ -988,7 +988,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       await store.run(requireSlug(slug), () => takeBack(rt, slug, task));
       return { ok: true as const };
     },
-    // v3 18.3: the opaque row key is a hash of the thread id; ids never reach the page.
+    // The opaque row key is a hash of the thread id; ids never reach the page.
     "routes.list": ({ slug }) => ({
       routes: store.require(requireSlug(slug)).routes.routes.map((r) => ({
         key: sha256(`route:${r.threadId}`).slice(0, 16),
@@ -1028,7 +1028,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     doctor: () => rt.reconcileAll(true),
   });
 
-  // ----- CLI (spec 7.11) ---------------------------------------------------
+  // ----- CLI ---------------------------------------------------
   const json = { type: "boolean" as const, description: "Emit machine-readable JSON" };
   const out = (asJson: boolean | undefined, value: unknown, text: string) => ({
     exitCode: 0,
@@ -1247,7 +1247,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
               throw new PluginCliError("--provider and --reasoning go with --model.", {
                 code: "usage",
               });
-            // v3 6.3: a pick for this one message, checked against the catalog.
+            // A pick for this one message, checked against the catalog.
             const pick = options.model
               ? await rt.validatePick({
                   providerId: options.provider ?? rt.settings.frontDeskProvider,
@@ -1360,7 +1360,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
           options: { json },
           run: async ({ options }) => {
             const report = await rt.reconcileAll(true);
-            // v3 11.4: what the panel cannot show at a glance.
+            // What the panel cannot show at a glance.
             const week = Date.now() - 7 * 86_400_000;
             const mem = rt.memory?.status();
             const checks: string[] = [
@@ -1401,7 +1401,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     }),
   );
 
-  // ----- avatars (spec v3 9) -----------------------------------------------
+  // ----- avatars -----------------------------------------------
   bb.http.route(
     "GET",
     "/avatar",
@@ -1457,7 +1457,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     { auth: "local" },
   );
 
-  // ----- inline visualizations (spec v3 10.5) ------------------------------
+  // ----- inline visualizations ------------------------------
   const visTokens = new VisTokens();
   const q = (c: { req: { query(k: string): string | undefined } }, k: string) =>
     c.req.query(k) ?? "";
@@ -1498,12 +1498,12 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     { auth: "none" },
   );
 
-  // ----- events (spec 7.4) -------------------------------------------------
+  // ----- events -------------------------------------------------
   bb.events.on("thread.active", ({ thread }) => rt.onThreadActive(thread));
   bb.events.on("thread.idle", ({ thread }) => rt.onThreadSettled(thread));
   bb.events.on("thread.failed", ({ thread, error }) => {
     rt.onThreadSettled(thread, { error });
-    // Routines watching a bound thread (design §6); plugin threads never count.
+    // Routines watching a bound thread; plugin threads never count.
     void onThreadFailed(rt, thread, error).catch((err) =>
       bb.log.warn(`routine thread trigger: ${errMessage(err)}`),
     );
@@ -1516,7 +1516,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     rt.onThreadGone(thread);
     void bindingGone(rt, thread.id).catch(() => undefined);
   });
-  // v3 19.4, G 24: a new thread in an owned project is bound to its owner.
+  // A new thread in an owned project is bound to its owner.
   bb.events.on("thread.created", ({ thread }) => {
     bb.log.info(
       `thread.created ${thread.id} project=${thread.projectId} parent=${thread.parentThreadId ?? "-"} visibility=${thread.visibility} origin=${thread.originPluginId ?? "-"}`,
@@ -1533,15 +1533,15 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
   bb.events.on("message.cancelled", ({ entry }) => rt.onQueueEvent("cancelled", entry));
   bb.events.on("experimental_thread.events", ({ thread }) => rt.onThreadEvents(thread));
 
-  // ----- schedule and startup reconcile (spec 7.8) -------------------------
+  // ----- schedule and startup reconcile -------------------------
   bb.background.schedule("reconcile", "*/10 * * * *", async () => {
-    // v3 19.5: hand over returns a crash or a busy moment left behind.
+    // Hand over returns a crash or a busy moment left behind.
     await drainReturns(rt).catch((err) => bb.log.warn(`returns: ${errMessage(err)}`));
-    // v3 19.2/19.4: drop stale bindings, bind threads the events missed.
+    // Drop stale bindings, bind threads the events missed.
     await reconcileBindings(rt).catch((err) =>
       bb.log.warn(`bindings reconcile: ${errMessage(err)}`),
     );
-    // v3 8.2/8.3: health and pending notes on every tick (no-op while off).
+    // Health and pending notes on every tick (no-op while off).
     await hindsight.health();
     await rt.memory?.flush().catch(() => undefined);
     for (const slug of store.slugs()) {
@@ -1555,7 +1555,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     }
   });
 
-  // Routines' own clock (design §2): a 20 s loop, not BB's minute schedule,
+  // Routines' own clock: a 20 s loop, not BB's minute schedule,
   // which runs every plugin's schedules one after another and can be paused.
   bb.background.service("routines", {
     async start(signal) {

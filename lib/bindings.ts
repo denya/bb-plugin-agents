@@ -1,4 +1,4 @@
-// Bound threads and owner agents (spec v3 19.2–19.4). One file at the root,
+// Bound threads and owner agents. One file at the root,
 // written inside one global queue; agent folders are touched only through
 // their own queues, never while another agent's queue is held.
 
@@ -23,7 +23,7 @@ export interface BindableFacts {
 }
 
 /**
- * A visible, unarchived thread that no plugin created (19.2). An inherited
+ * A visible, unarchived thread that no plugin created. An inherited
  * subthread may be hidden: `bb thread spawn` children often are (THREAD-ASK).
  */
 export function whyNotBindable(
@@ -87,7 +87,7 @@ async function dropRoute(rt: Runtime, slug: string, threadId: string): Promise<v
   });
 }
 
-/** bindings.setThread: the user binds or unbinds by hand (19.3). */
+/** bindings.setThread: the user binds or unbinds by hand. */
 export function setThread(rt: Runtime, threadId: string, slug: string | null): Promise<void> {
   return inBindings(async () => {
     const t = await rt.sdk.threads.get({ threadId }).catch(() => null);
@@ -209,7 +209,7 @@ export function setTrusted(
   });
 }
 
-/** True when the project-owner rule should bind this new thread (19.4). */
+/** True when the project-owner rule should bind this new thread. */
 export function shouldBindByProject(
   rt: Runtime,
   t: BindableFacts & { projectId: string; parentThreadId?: string | null },
@@ -223,7 +223,7 @@ export function shouldBindByProject(
   return rec && !rec.agent.archivedAt ? owner.agent : null;
 }
 
-/** thread.created (G 24). */
+/** thread.created. */
 export function onThreadCreated(
   rt: Runtime,
   t: BindableFacts & { projectId: string; parentThreadId?: string | null },
@@ -318,7 +318,7 @@ async function childThreads(rt: Runtime): Promise<ListedThread[]> {
   return out;
 }
 
-/** bindings.setProject (19.4). */
+/** bindings.setProject. */
 export function setProject(
   rt: Runtime,
   projectId: string,
@@ -367,11 +367,11 @@ export async function unboundRootCount(rt: Runtime, projectId: string): Promise<
 }
 
 /**
- * Reconcile (19.2, 19.4): drop bindings to gone threads and agents and to
+ * Reconcile: drop bindings to gone threads and agents and to
  * gone projects; bind new root threads of owned projects the events missed.
  */
 export async function reconcileBindings(rt: Runtime): Promise<string[]> {
-  // The slow listing runs outside the lock (Neon 11); only the writes hold it.
+  // The slow listing runs outside the lock; only the writes hold it.
   const children = await childThreads(rt).catch(() => [] as ListedThread[]);
   return inBindings(async () => {
     const notes: string[] = [];
@@ -522,7 +522,7 @@ export async function forThreads(rt: Runtime, threadIds: readonly string[]) {
   return out;
 }
 
-/** bindings.listForAgent: the agent's threads and its projects (19.3, 19.4). */
+/** bindings.listForAgent: the agent's threads and its projects. */
 export async function listForAgent(rt: Runtime, slug: string) {
   const rec = rt.store.require(slug);
   const bound = boundThreadsOf(rt, slug);

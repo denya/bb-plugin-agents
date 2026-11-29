@@ -1,4 +1,4 @@
-// Inline visualizations (spec v3 10.5): extraction from message text, the
+// Inline visualizations: extraction from message text, the
 // per-agent vis/ files, and the two sandboxed HTTP routes.
 
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
@@ -23,7 +23,7 @@ export interface Extracted {
   html: Map<string, string>;
 }
 
-/** vis id: v_ + 12 hex of sha256(eventKey) + _ + ordinal (spec 10.5 step 3). */
+/** vis id: v_ + 12 hex of sha256(eventKey) + _ + ordinal. */
 export function visId(eventKey: string, ordinal: number): string {
   return `v_${createHash("sha256").update(eventKey).digest("hex").slice(0, 12)}_${ordinal}`;
 }
@@ -196,7 +196,7 @@ export class VisTokens {
 
 const ORIGIN = /^https?:\/\/[a-z0-9.-]+(:\d{1,5})?$/;
 
-/** `o` must name exactly the host this request was sent to (spec 10.5). */
+/** `o` must name exactly the host this request was sent to. */
 export function checkOrigin(
   o: string | null,
   host: string | null,
@@ -261,7 +261,7 @@ function start(){post();if(window.ResizeObserver)new ResizeObserver(post).observ
 if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",start);else start();
 window.addEventListener("load",post);})();</script>`;
 
-/** Full document (by its first characters) or fragment (spec 10.5). */
+/** Full document (by its first characters) or fragment. */
 export function bodyDocument(stored: string): string {
   const head = `${BASE_STYLE}${REPORTER}`;
   const start = stored.trimStart().slice(0, 20).toLowerCase();

@@ -1,4 +1,4 @@
-// The Agents page (spec 9): agent list, one chat per agent, task cards,
+// The Agents page: agent list, one chat per agent, task cards,
 // composer, task drill-down tab; the Agent tab is in AgentPanel.tsx.
 
 import {
@@ -41,7 +41,7 @@ import {
 
 export { useAgents };
 
-/** Navigation badge (spec 7.12). */
+/** Navigation badge. */
 export function useAgentsBadge() {
   const { data } = useAgents();
   const agents = data?.agents ?? [];

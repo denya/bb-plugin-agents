@@ -1,4 +1,4 @@
-// Task operations behind the front-desk tools and the page (spec 7.3, 7.10).
+// Task operations behind the front-desk tools and the page.
 
 import { z } from "zod";
 import { markMissing } from "./artifacts.ts";
@@ -22,7 +22,7 @@ export interface StartArgs {
   kind: TaskKind;
   provider?: string | undefined;
   model?: string | undefined;
-  /** Any level the model's catalog entry lists (v3 6.3). */
+  /** Any level the model's catalog entry lists. */
   reasoning?: string | undefined;
   where: Where;
   sources?: string[] | undefined;
@@ -188,7 +188,7 @@ async function briefFooter(
   lines.push(
     `Authorised outside actions: ${args.authorised?.length ? args.authorised.map((a) => `«${a}»`).join("; ") : "none"}`,
   );
-  // v3 8.4: workers reach shared memory through a skill the user names in settings.
+  // Workers reach shared memory through a skill the user names in settings.
   if (rt.settings.workerMemoryHint) lines.push(rt.settings.workerMemoryHint);
   const records = rt.attachmentRecords(slug);
   const names = (args.attachments ?? []).map((h) => records.get(h)?.name).filter(Boolean);
@@ -229,7 +229,7 @@ export async function startTask(
   const records = rt.attachmentRecords(slug);
   const unknown = (args.attachments ?? []).filter((h) => !records.has(h));
   if (unknown.length) throw new Error(`Unknown attachment handle(s): ${unknown.join(", ")}.`);
-  // v3 6.3: the user's pick for this turn replaces provider, model and reasoning
+  // The user's pick for this turn replaces provider, model and reasoning
   // (not for images, which follow the routing table); the task keeps the pick.
   const turnPick = record.agent.frontDesk.turnPick;
   if (turnPick && args.kind !== "image")
@@ -244,7 +244,7 @@ export async function startTask(
   const ref = newTaskRef();
   const where = await rt.planWhere(args.where);
   if (typeof where === "string") throw new Error(where);
-  // v3 19.5: work started while answering another agent carries the lineage
+  // Work started while answering another agent carries the lineage
   // and a line that no confirmation exemption applies.
   const exchange = exchangeOfTurn(rt, slug);
   // Agent VM link: the agent's own place, refused with a plain reason when the plugin is absent.
@@ -313,7 +313,7 @@ export async function startTask(
     return { ref: task.ref, state: "queued" };
   }
   // spawnWorker writes the ticket, moves the task to starting and appends
-  // the started card before the spawn (spec 6 step 5).
+  // the started card before the spawn.
   const err = await rt.spawnWorker(slug, task);
   if (err) throw new Error(err);
   return { ref: task.ref, state: task.state === "queued" ? "queued" : "starting" };
@@ -350,7 +350,7 @@ export async function tellTask(
     await rt.store.saveTasks(slug);
     return { state: task.state };
   }
-  // v3 6.3: every send names the model, because a model passed once stays the
+  // Every send names the model, because a model passed once stays the
   // thread's model. A pick on the worker's provider applies to this follow-up only.
   const pick = rt.store.require(slug).agent.frontDesk.turnPick;
   const usePick = pick !== null && pick.provider === task.provider;
@@ -408,7 +408,7 @@ async function markRevived(rt: Runtime, slug: string, task: Task): Promise<void>
 export async function stopTask(rt: Runtime, slug: string, ref: string): Promise<{ state: string }> {
   const task = requireTask(rt, slug, ref);
   if (task.route) {
-    // v3 18.8: the plugin never stops the user's thread; it can only take back its own queued row.
+    // The plugin never stops the user's thread; it can only take back its own queued row.
     if (task.state !== "queued")
       throw new Error(
         "You cannot stop the user's thread. If they want that, they open the thread.",
@@ -571,7 +571,7 @@ export async function closeTask(
       await rt.sdk.threads.archive({ threadId: task.threadId }).catch((err) => {
         kept = `could not archive: ${errMessage(err)}`;
       });
-      // v3 10.1: its workspace is retired with the thread; uncopied files go missing.
+      // Its workspace is retired with the thread; uncopied files go missing.
       if (
         !kept &&
         task.environmentId &&
@@ -587,7 +587,7 @@ export async function closeTask(
   return kept ? { state: "closed", kept } : { state: "closed" };
 }
 
-/** tasks.retry (spec 7.10). Inside the agent queue. */
+/** tasks.retry. Inside the agent queue. */
 export async function retryTask(
   rt: Runtime,
   slug: string,
@@ -660,7 +660,7 @@ export function listTasks(rt: Runtime, slug: string): string {
     .slice(0, 4000);
 }
 
-/** agents_remember (v3 8.7). Inside the agent queue. */
+/** agents_remember. Inside the agent queue. */
 export type RememberArgs =
   | { target: "note"; op: "add"; text: string; kind?: NoteKind | undefined }
   | { target: "note"; op: "replace"; id: string; text: string; kind?: NoteKind | undefined }
@@ -736,7 +736,7 @@ export async function remember(
   if (!res.ok) return { used: res.used, limit: res.limit, refused: res.reason };
   if (!res.existed) {
     await rt.store.saveNotes(slug);
-    // The agent has its own note in its session: no seedDirty (7.6).
+    // The agent has its own note in its session: no seedDirty.
     await rt.rebuildSeed(slug);
     rt.signal(slug, "notes");
     rt.notesChanged();

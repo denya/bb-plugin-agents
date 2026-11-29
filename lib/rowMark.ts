@@ -1,4 +1,4 @@
-// The agent mark on a sidebar thread row (spec v3 19.3).
+// The agent mark on a sidebar thread row.
 // bb draws plugin row marks on a metadata line under the title and grows the
 // row to two lines for it; no plugin slot sits on the title line. So the mark
 // is opt-in (`showAgentInSidebar`, off by default) and, when on, takes the

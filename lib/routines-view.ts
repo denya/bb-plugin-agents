@@ -1,4 +1,4 @@
-// The agent's Routines screen (automations design §7, step 3): what the page
+// The agent's Routines screen: what the page
 // shows of routines.json, in plain words, and the four buttons. Times are
 // formatted here, in the routine's zone, so the page never guesses one.
 //

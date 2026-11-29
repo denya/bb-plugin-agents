@@ -1,4 +1,4 @@
-// v3 18.5 (test 71, unit part): input the plugin did not send never acts
+// Input the plugin did not send never acts
 // with the user's authority. Event shapes are the ones recorded live on BB
 // 0.50.1: a `bb thread tell` request has no originPluginId; one sent while
 // a turn runs is steered into it (no new turn/started).
@@ -56,7 +56,7 @@ test("turns started or steered by foreign input are unsolicited", () => {
   expect(solicitedTurn(rows, "t2")).toBe(false);
   expect(mixedTurn(rows, "t2")).toBe(true);
   expect(solicitedTurn(rows, "t3")).toBe(true);
-  // Another plugin's message is foreign even without a sender (Neon 3).
+  // Another plugin's message is foreign even without a sender.
   const other = {
     ...req(4, null, true),
     data: { ...req(4, null, true).data, originPluginId: "side-chat" },

@@ -1,4 +1,4 @@
-// Removes internal identifiers from any text that is shown (spec 7.6).
+// Removes internal identifiers from any text that is shown.
 
 const TASK_REF = /\bt_[a-z0-9]{6}\b/g;
 const INTERNAL: RegExp[] = [
@@ -28,7 +28,7 @@ export function scrub(
     const title = titleOf(ref);
     return title ? `«${title}»` : "";
   });
-  // v3 8.7: only ids of this agent's existing notes; ordinary words stay.
+  // Only ids of this agent's existing notes; ordinary words stay.
   out = out.replace(NOTE_REF, (id) => (isNote(id) ? "" : id));
   for (const pattern of INTERNAL) out = out.replace(pattern, "");
   // Tidy what removal leaves behind: empty brackets, doubled spaces.

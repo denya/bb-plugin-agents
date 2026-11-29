@@ -1,10 +1,10 @@
-// Routed messages into the user's own threads (spec v3 section 18).
+// Routed messages into the user's own threads.
 //
 // This is the only module that holds a foreign thread's id and calls the SDK
 // with it. It calls exactly: threads.send (queue-if-active, no model or
 // permission fields), threads.get, threads.list, threads.events.list,
 // threads.interactions.list, threads.queuedMessages.list and
-// threads.queuedMessages.delete for the plugin's own row (18.8).
+// threads.queuedMessages.delete for the plugin's own row.
 
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -25,7 +25,7 @@ import type {
 
 type BindingBy = ThreadBinding["by"];
 
-// ----- the match test (18.4) -------------------------------------------------
+// ----- the match test -------------------------------------------------
 
 /** Case folding for the match test: lower case, ё as е. */
 export const fold = (s: string) => s.toLocaleLowerCase("ru").replace(/ё/g, "е");
@@ -98,7 +98,7 @@ export function whyNotSendable(t: ThreadFacts, pluginThreads: ReadonlySet<string
   return null;
 }
 
-// ----- the confidence rule (18.4) ----------------------------------------------
+// ----- the confidence rule ----------------------------------------------
 
 export interface DecideInput {
   /** The entry whose turn runs; null for a wake. */
@@ -119,7 +119,7 @@ export interface DecideInput {
   /** Visible, unarchived threads of the user (not the plugin's), id and title. */
   titles: ReadonlyArray<{ id: string; title: string }>;
   /**
-   * v3 19.3: bindings. `mine` maps this agent's bound threads to how they were
+   * Bindings. `mine` maps this agent's bound threads to how they were
    * bound; `other` maps threads bound to another agent to that agent's name.
    */
   bound?: {
@@ -194,7 +194,7 @@ export function decide(d: DecideInput): Decision {
     occurs(d.titles.find((t) => t.id === id)?.title ?? "", key) ||
     d.routes.some((r) => r.threadId === id && r.keys.some((k) => occurs(key, k) || occurs(k, key)));
 
-  // Bound (19.3): among this agent's own threads, the only one that holds the key.
+  // Bound: among this agent's own threads, the only one that holds the key.
   const boundHits = [...mine.keys()].filter(keyOf);
   if (mine.has(d.threadId) && keyOf(d.threadId)) {
     if (boundHits.length === 1)
@@ -248,7 +248,7 @@ export function decide(d: DecideInput): Decision {
   return { ask: true, candidates };
 }
 
-// ----- the text that goes into the thread (18.5) ------------------------------
+// ----- the text that goes into the thread ------------------------------
 
 const cyrillic = (s: string) => /[Ѐ-ӿ]/.test(s);
 
@@ -287,7 +287,7 @@ export function routedText(header: string, userText: string, footer: string): st
 /** The first 200 characters, for finding the request in the thread's events. */
 export const headOf = (text: string) => text.slice(0, 200);
 
-// ----- binding the turn (18.6) ---------------------------------------------------
+// ----- binding the turn ---------------------------------------------------
 
 const rec = (v: unknown): Record<string, unknown> =>
   v !== null && typeof v === "object" ? (v as Record<string, unknown>) : {};
@@ -339,7 +339,7 @@ export function bindRoute(
   const req = rows[reqIdx] as EventRowLike;
   const requestId =
     typeof rec(req.data).requestId === "string" ? (rec(req.data).requestId as string) : null;
-  // A rejection of our request counts wherever it comes (Neon 2).
+  // A rejection of our request counts wherever it comes.
   let blocked = false;
   for (let i = reqIdx + 1; i < rows.length; i++) {
     const r = rows[i] as EventRowLike;
@@ -356,7 +356,7 @@ export function bindRoute(
     }
     if (blocked) continue;
     // A later request for a new turn came first: the next start may be its.
-    // A steer (target.kind "steer") joins a turn and does not block (Neon 2).
+    // A steer (target.kind "steer") joins a turn and does not block.
     if (r.type === "client/turn/requested") {
       if (rec(rec(r.data).target).kind !== "steer") blocked = true;
       continue;
@@ -369,7 +369,7 @@ export function bindRoute(
   return { state: "requested", requestSeq: req.seq, requestId };
 }
 
-// ----- the result text (18.6) ------------------------------------------------------
+// ----- the result text ------------------------------------------------------
 
 export const ROUTED_RESULT_MAX = 1500;
 
@@ -391,7 +391,7 @@ export function routedResultText(text: string): string {
   return `…\n\n${kept.join("\n\n")}`;
 }
 
-// ----- route memory (18.3) -----------------------------------------------------------
+// ----- route memory -----------------------------------------------------------
 
 export const emptyRoutes = (): RoutesJson => ({ schema: 1, routes: [] });
 
@@ -432,7 +432,7 @@ export function forgetRoute(file: RoutesJson, threadId: string): boolean {
   return file.routes.length !== before;
 }
 
-// ===== SDK side: send, track, finish (18.5, 18.6) =================================
+// ===== SDK side: send, track, finish =================================
 
 type Interaction = Awaited<ReturnType<Sdk["threads"]["interactions"]["list"]>>[number];
 
@@ -440,7 +440,7 @@ const nowIso = () => new Date().toISOString();
 const ROUTED_OPEN = new Set<Task["state"]>(["queued", "running", "needs_you"]);
 export const isRoutedOpen = (t: Task) => !!t.route && ROUTED_OPEN.has(t.state);
 
-/** v3 19.3: this agent's bound threads and threads bound to other active agents. */
+/** This agent's bound threads and threads bound to other active agents. */
 export function boundMaps(rt: Runtime, slug: string) {
   const mine = new Map<string, BindingBy>();
   const other = new Map<string, string>();
@@ -470,7 +470,7 @@ export const ROUTING_OFF =
   "Passing messages into the user's own threads is switched off for now. Tell them you cannot pass it on, and offer to start work instead.";
 
 export function testAllowProblem(rt: Runtime, threadId: string): string | null {
-  // store.root is the expanded folder; settings.agentsRoot may be "~/…" (Neon 1).
+  // store.root is the expanded folder; settings.agentsRoot may be "~/…".
   const file = join(rt.store.root, "route-test-allow.json");
   if (!existsSync(file)) return null;
   try {
@@ -483,7 +483,7 @@ export function testAllowProblem(rt: Runtime, threadId: string): string | null {
 
 const pluginThreads = (rt: Runtime) => new Set(rt.roles.allThreadIds());
 
-/** The user's visible, unarchived threads (not any plugin's), cached 60 s (18.4). */
+/** The user's visible, unarchived threads (not any plugin's), cached 60 s. */
 let titleCache: { at: number; rows: Array<{ id: string; title: string }> } | null = null;
 export async function visibleTitles(rt: Runtime): Promise<Array<{ id: string; title: string }>> {
   if (titleCache && Date.now() - titleCache.at < 60_000) return titleCache.rows;
@@ -628,7 +628,7 @@ export async function threadSend(rt: Runtime, slug: string, args: SendArgs): Pro
 
   const pending = d.fromPending ? (agent.pendingRoute ?? null) : null;
   const userText = pending?.userText ?? turn?.text ?? "";
-  // The user's files from the message that is sent (18.5); the dispatcher does not choose.
+  // The user's files from the message that is sent; the dispatcher does not choose.
   const handles = pending?.attachments ?? user?.attachments.map((a) => a.handle) ?? [];
   const records = rt.attachmentRecords(slug);
   const unknown = handles.filter((h) => !records.has(h));
@@ -728,7 +728,7 @@ export async function threadSend(rt: Runtime, slug: string, args: SendArgs): Pro
   };
 }
 
-/** Sends a routed message (18.5). Inside the agent queue. */
+/** Sends a routed message. Inside the agent queue. */
 export async function deliver(rt: Runtime, slug: string, task: Task): Promise<void> {
   const r = task.route as NonNullable<Task["route"]>;
   const record = rt.store.require(slug);
@@ -810,7 +810,7 @@ async function finish(
   await releaseHeld(rt, slug, r.threadId);
 }
 
-/** Reads the routed turn from the thread's events and moves the task on (18.6). */
+/** Reads the routed turn from the thread's events and moves the task on. */
 export async function trackRoute(rt: Runtime, slug: string, task: Task): Promise<void> {
   const r = task.route;
   if (!r || r.held || !isRoutedOpen(task)) return;
@@ -874,7 +874,7 @@ export async function trackRoute(rt: Runtime, slug: string, task: Task): Promise
   }
 }
 
-/** An approval of the routed turn: the user answers it in the thread (18.6). */
+/** An approval of the routed turn: the user answers it in the thread. */
 export async function routeInteraction(
   rt: Runtime,
   slug: string,
@@ -917,7 +917,7 @@ async function checkStillWaiting(rt: Runtime, slug: string, task: Task): Promise
   rt.signal(slug, "task");
 }
 
-/** The thread was archived or deleted before it answered (18.6). */
+/** The thread was archived or deleted before it answered. */
 export async function routeGone(rt: Runtime, slug: string, task: Task): Promise<void> {
   const r = task.route as NonNullable<Task["route"]>;
   // Our own row must not dispatch if the thread is ever restored.
@@ -943,7 +943,7 @@ export async function routeGone(rt: Runtime, slug: string, task: Task): Promise<
   await rt.store.saveRoutes(slug);
 }
 
-/** The user cancelled the plugin's queue row in BB (18.5). */
+/** The user cancelled the plugin's queue row in BB. */
 export async function routeCancelled(rt: Runtime, slug: string, task: Task): Promise<void> {
   await finish(rt, slug, task, "stopped", "Cancelled in the thread.");
 }
@@ -965,7 +965,7 @@ export async function takeBack(rt: Runtime, slug: string, ref: string): Promise<
   await finish(rt, slug, task, "stopped", "Taken back.");
 }
 
-/** Counts the user's messages after a question and drops it after two (18.4). */
+/** Counts the user's messages after a question and drops it after two. */
 export function agePendingRoute(rt: Runtime, slug: string, entry: UserEntry): boolean {
   const a = rt.store.require(slug).agent;
   const p = a.pendingRoute;

@@ -1,5 +1,4 @@
-// Routines: procedures an agent runs on its own clock (automations design
-// §3–§9, step 1 of the plan). Every trigger goes through fireRoutine(); a run
+// Routines: procedures an agent runs on its own clock. Every trigger goes through fireRoutine(); a run
 // is an ordinary worker task with the agent's context and no approvals. The
 // pure time and limit logic lives in routine-time.ts.
 //
@@ -46,7 +45,7 @@ import { defaultReasoning } from "./workerModel.ts";
 
 export const ROUTINE_TITLE_PREFIX = "⏰ ";
 const MAX_BRIEF = 4000;
-/** Per tick: at most one due routine per agent and three in all (design §6). */
+/** Per tick: at most one due routine per agent and three in all. */
 const SWEEP_PER_AGENT = 1;
 const SWEEP_TOTAL = 3;
 /** A run reserved this long ago with no task did not start (crash between the two writes). */
@@ -73,7 +72,7 @@ export function routineWakeTask(rt: Runtime, slug: string): Task | null {
   return task?.routine ? task : null;
 }
 
-/** Refusals in the wake turn of a routine run (design §9.4). */
+/** Refusals in the wake turn of a routine run. */
 export function routineRefusal(
   rt: Runtime,
   slug: string,
@@ -142,7 +141,7 @@ export function allRunsLimit(rt: Runtime): number {
   return Math.max(rt.settings.routineRunsPerDay, RUNS_PER_ACTIVE_AGENT * active);
 }
 
-/** Why turning this trigger on would break a daily budget, or null (design §8). */
+/** Why turning this trigger on would break a daily budget, or null. */
 function plannedBudgetProblem(
   rt: Runtime,
   slug: string,
@@ -240,7 +239,7 @@ export function triggerOf(
  * kept by a floor instead of a confirmation.
  */
 export const EVENT_GAP_MINUTES = CONFIRM_BELOW_MINUTES;
-/** Failures of one bound thread closer than this count as one (design §6). */
+/** Failures of one bound thread closer than this count as one. */
 export const THREAD_DEBOUNCE = MINUTE;
 const MAX_TRIGGER_DATA = 4000;
 
@@ -431,7 +430,7 @@ async function storeRoutine(
     });
     if ("error" in choice) throw new Error(choice.error);
   }
-  // Budgets at save (design §8): the planned daily runs must fit both. A paused
+  // Budgets at save: the planned daily runs must fit both. A paused
   // import plans nothing yet; the check runs when the user turns it on.
   const perDay = plannedPerDay(trigger, now);
   if (via === "chat") {
@@ -598,7 +597,7 @@ export async function routineDo(
   args: { id: string; action: "pause" | "resume" | "delete" | "run" },
   now = Date.now(),
 ): Promise<Record<string, unknown>> {
-  // Pause is allowed in a routine's own wake (design §9.4); the rest only for the user.
+  // Pause is allowed in a routine's own wake; the rest only for the user.
   if (args.action !== "pause" && !userTurn(rt, slug))
     throw new Error("Only the user can resume, delete or run a routine, in their own message.");
   if (args.action === "pause" && !userTurn(rt, slug) && !routineWakeTask(rt, slug))
@@ -751,7 +750,7 @@ function recordRun(file: { runs: RoutineRun[] }, run: RoutineRun): RoutineRun {
 }
 
 /**
- * Why a routine may not run as saved (design §9.4), or null. Synchronous on
+ * Why a routine may not run as saved, or null. Synchronous on
  * purpose: fireRoutine calls it with no await before the budget charge.
  */
 export function blockedReason(rt: Runtime, slug: string, r: Routine): string | null {
@@ -766,7 +765,7 @@ export function blockedReason(rt: Runtime, slug: string, r: Routine): string | n
 }
 
 /**
- * The one entry point of every trigger (design §5). Inside the agent queue.
+ * The one entry point of every trigger. Inside the agent queue.
  * The run is reserved (run record, charge, last start) before the task exists.
  */
 export async function fireRoutine(
@@ -833,7 +832,7 @@ export async function fireRoutine(
         "too-soon",
       );
   }
-  // Checked at fire (design §9.4): a hand edit of the file or a removed binding blocks.
+  // Checked at fire: a hand edit of the file or a removed binding blocks.
   const blockedBy = blockedReason(rt, slug, r);
   if (blockedBy) {
     r.paused = "blocked";
@@ -920,7 +919,7 @@ export async function fireRoutine(
   return { status: task.state === "queued" ? "queued" : "started", note: null, run: run.id };
 }
 
-/** The agent's role, notes, working state and bindings for a run (design §5). */
+/** The agent's role, notes, working state and bindings for a run. */
 export async function routineContext(rt: Runtime, slug: string): Promise<string> {
   const record = rt.store.require(slug);
   const [identity, state] = await Promise.all([
@@ -1074,7 +1073,7 @@ async function countFailure(
 }
 
 /**
- * Takes a run's status from its task (design §5 table). Idempotent: called
+ * Takes a run's status from its task. Idempotent: called
  * when the worker settles and again by the sweep, which also catches spawn
  * failures and gone threads. Inside the agent queue.
  */
@@ -1206,7 +1205,7 @@ async function handleDue(rt: Runtime, slug: string, id: string, now: number): Pr
 let sweeping = false;
 
 /**
- * One clock tick (design §2, §6): settle open runs, drop old one-time
+ * One clock tick: settle open runs, drop old one-time
  * routines, then fire at most one due routine per agent and three in all,
  * oldest first. Outside any queue; takes each agent's queue in turn.
  */
@@ -1250,7 +1249,7 @@ export async function sweepRoutines(rt: Runtime, now = Date.now()): Promise<void
   }
 }
 
-// ----- event triggers (design §6: CLI fire, failure of a bound thread) ---------
+// ----- event triggers ---------
 
 /** What a thread.failed event carries that the trigger needs. */
 export interface FailedThread {
@@ -1262,7 +1261,7 @@ export interface FailedThread {
 }
 
 /**
- * thread.failed → the routines watching that thread (design §6). Outside any
+ * thread.failed → the routines watching that thread. Outside any
  * queue; takes the owning agent's queue. Never fires for a thread the plugin
  * runs itself (front desk, workers, so a routine's own run cannot set it off
  * again), for a thread no longer bound to the agent, or twice for one failure:

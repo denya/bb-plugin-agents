@@ -48,7 +48,7 @@ export default definePluginApp((app) => {
     component: AgentTab,
     layout: "flush",
   });
-  // v3 19.3: the agent of a thread, on BB's own thread surfaces.
+  // The agent of a thread, on BB's own thread surfaces.
   app.slots.experimental_threadAction(threadAgentAction);
   app.slots.experimental_threadHeaderRow({
     id: "agent",

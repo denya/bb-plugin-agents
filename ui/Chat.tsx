@@ -1,4 +1,4 @@
-// The chat (spec v3 10.2–10.4): user bubbles, agent replies and results as
+// The chat: user bubbles, agent replies and results as
 // native messages, one status line per running task, a hover action bar.
 
 import {
@@ -241,7 +241,7 @@ function QuoteBlock({
   );
 }
 
-// ----- hover action bar (spec 10.2) -----------------------------------------------
+// ----- hover action bar -----------------------------------------------
 
 function ActionBar({
   starred,
@@ -385,7 +385,7 @@ function UserMessage({
   );
 }
 
-// ----- agent reply and result (one component, spec 10.4) ------------------------------------------
+// ----- agent reply and result (one component) ------------------------------------------
 
 function FilesLine({ files, onMore }: { files: readonly FileLinkRecord[]; onMore: () => void }) {
   if (!files.length) return null;
@@ -480,7 +480,7 @@ function AgentMessage({
   );
 }
 
-// ----- status line (spec 10.4) ---------------------------------------------------------------
+// ----- status line ---------------------------------------------------------------
 
 function StatusLine({
   entry,
@@ -505,7 +505,7 @@ function StatusLine({
   const btn =
     "rounded px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground";
   if (routed) {
-    // v3 18.6: a message in the user's own thread. No Stop or Retry: the thread is theirs.
+    // A message in the user's own thread. No Stop or Retry: the thread is theirs.
     const w = task?.routed?.waiting;
     const label =
       entry.event === "needs_you"
@@ -717,7 +717,7 @@ export function AgentChat({
   defaultModel: ModelValue;
   onOpenFiles: () => void;
 }) {
-  // v3 10.3: null shows the newest page; `around` shows a window of older entries.
+  // Null shows the newest page; `around` shows a window of older entries.
   const [win, setWin] = useState<{ around: string } | null>(null);
   const [target, setTarget] = useState<{ anchor: string; flash: boolean } | null>(null);
   const chat = useChat(slug, win ?? {});
@@ -736,7 +736,7 @@ export function AgentChat({
   const [flash, setFlash] = useState("");
   const [menu, setMenu] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
-  // v3 10.3: a star or a file in the Agent panel scrolls here and flashes the
+  // A star or a file in the Agent panel scrolls here and flashes the
   // entry; an entry older than the loaded page opens a window around it.
   const scrollReq = useScrollRequest(slug);
   const back = useBack(slug);
@@ -836,7 +836,7 @@ export function AgentChat({
     return () => cancelAnimationFrame(frame);
   });
 
-  // v3 10.3 + unread: what the user has not read. The server keeps
+  // What the user has not read. The server keeps
   // a cursor; `seen` holds what this page read since, until the server's
   // answer catches up. Reading one reads everything above it too.
   const read = chat.data?.read ?? null;
@@ -1216,7 +1216,7 @@ export function AgentChat({
     }
     const isUnread = unreadIds.has(e.id);
     if (e.kind === "user" && e.sender.kind === "agent") {
-      // v3 19.5: another agent's ask, or its answer/result for our ask.
+      // Another agent's ask, or its answer/result for our ask.
       const peer = peers.get(e.sender.slug);
       const ret = e.sender.returnOf;
       rows.push(

@@ -1,4 +1,4 @@
-// What never goes to Hindsight (spec v3 8.5): numbers and secrets in a note.
+// What never goes to Hindsight: numbers and secrets in a note.
 
 const UUID = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
 const URL = /https?:\/\/\S+/gi;

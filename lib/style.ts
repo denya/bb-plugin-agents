@@ -1,4 +1,4 @@
-// The one shared answer-style text (spec v3 10.5), used verbatim in the
+// The one shared answer-style text, used verbatim in the
 // dispatcher seed and in the worker rules.
 
 export const ANSWER_STYLE = `## How to write to the user
@@ -45,7 +45,7 @@ self-contained HTML fragment:
 - These rules replace those of BB's own inline-vis skill wherever they differ:
   a chart that loads a library from the internet shows up empty here.`;
 
-/** Variables the page passes into a visualization frame (spec 10.5). */
+/** Variables the page passes into a visualization frame. */
 export const VIS_THEME_VARS = [
   "--foreground",
   "--muted-foreground",

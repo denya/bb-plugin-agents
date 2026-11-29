@@ -1,4 +1,4 @@
-// Pure time and limit logic of routines (automations design §6, §8). Every
+// Pure time and limit logic of routines. Every
 // function takes `now` (ms) so tests are deterministic; nothing here reads the
 // clock, the store or BB.
 
@@ -10,9 +10,9 @@ export type RoutineTrigger =
   | { type: "once"; at: string }
   /** anchor + k·period: no drift. */
   | { type: "interval"; everyMinutes: number; anchor: string }
-  /** Fired only from outside: `bb agents routine fire` (design §6). */
+  /** Fired only from outside: `bb agents routine fire`. */
   | { type: "hook" }
-  /** Fired when one named thread bound to the agent fails (design §6, step 10). */
+  /** Fired when one named thread bound to the agent fails. */
   | { type: "thread"; threadId: string; on: "failed" };
 
 /** A trigger with no calendar: it never comes due on the clock. */
@@ -27,9 +27,9 @@ export const EVENT_PLANNED_PER_DAY = 1;
 export const MINUTE = 60_000;
 export const HOUR = 60 * MINUTE;
 export const DAY = 24 * HOUR;
-/** Hard floor between two runs of one routine (design §8). */
+/** Hard floor between two runs of one routine. */
 export const MIN_GAP_MINUTES = 15;
-/** Below this a save needs the user's yes (design §4). */
+/** Below this a save needs the user's yes. */
 export const CONFIRM_BELOW_MINUTES = 60;
 /** How many future cron times the floor is checked on at save. */
 const FLOOR_SAMPLES = 20;
@@ -237,8 +237,8 @@ export interface DueDecision {
 }
 
 /**
- * What the sweep does with a routine whose nextRunAt has come (design §8,
- * "Missed runs"): run once if the latest eligible occurrence is late by at
+ * What the sweep does with a routine whose nextRunAt has come (missed runs):
+ * run once if the latest eligible occurrence is late by at
  * most min(period / 2, 24 h); otherwise skip it as missed. Never a replay of
  * several. The next run is the first occurrence after now.
  */

@@ -1,4 +1,4 @@
-// Inline visualizations inside a message (spec v3 10.5). Model-written HTML is
+// Inline visualizations inside a message. Model-written HTML is
 // never placed in BB's page: it runs in a sandboxed frame served by the
 // plugin, which itself frames the HTML once more (wrapper → body).
 
@@ -156,7 +156,7 @@ export function RichText({
     if (m) {
       if (buf.length) parts.push({ kind: "md", text: buf.join("\n") });
       buf = [];
-      // A marker that is not this entry's own draws nothing (audit finding 5).
+      // A marker that is not this entry's own draws nothing.
       if (m[1] && allowed.has(m[1])) parts.push({ kind: "vis", id: m[1] });
       continue;
     }

@@ -1,4 +1,4 @@
-// Files and links from results (spec v3 10.1): items, pins, the copy guard.
+// Files and links from results: items, pins, the copy guard.
 
 import { randomBytes } from "node:crypto";
 import { copyFile, mkdir, realpath, rename, stat } from "node:fs/promises";
@@ -22,7 +22,7 @@ const keyOf = (a: Artifact): string =>
     ? `link:${a.url}`
     : artifactKey({ label: a.label, target: a.target as NonNullable<Artifact["target"]> });
 
-/** Adds or updates the items of one published result entry (spec 3.4). */
+/** Adds or updates the items of one published result entry. */
 export function addArtifactsFromEntry(file: ArtifactsJson, entry: TaskEntry): boolean {
   let changed = false;
   for (const link of entry.files ?? []) {
@@ -57,7 +57,7 @@ export function addArtifactsFromEntry(file: ArtifactsJson, entry: TaskEntry): bo
   return changed;
 }
 
-/** Pinned first (newest pin first), then the others newest first (spec 10.1). */
+/** Pinned first (newest pin first), then the others newest first. */
 export function orderedArtifacts(items: readonly Artifact[]): Artifact[] {
   const pinned = items
     .filter((a) => a.pinnedAt)
@@ -66,7 +66,7 @@ export function orderedArtifacts(items: readonly Artifact[]): Artifact[] {
   return [...pinned, ...rest];
 }
 
-// ----- copy guard (spec 10.1 step 1; audit finding 7) -------------------------------
+// ----- copy guard -------------------------------
 
 async function canonical(p: string): Promise<string> {
   const r = resolve(p);
@@ -128,7 +128,7 @@ export async function mayCopy(
 
 export const MAX_KEPT_BYTES = 50 * 1024 * 1024;
 
-/** Copies a pinned file to <agent>/kept/ (spec 10.1 step 2). */
+/** Copies a pinned file to <agent>/kept/. */
 export async function keepCopy(
   real: string,
   agentDir: string,
@@ -153,8 +153,8 @@ export const fileIcon = (label: string): string => {
 };
 
 /**
- * Files whose workspace was retired and that have no kept copy are missing
- * (10.1). `environmentId` null: every workspace file (the agent is archived).
+ * Files whose workspace was retired and that have no kept copy are missing.
+ * `environmentId` null: every workspace file (the agent is archived).
  */
 export function markMissing(file: ArtifactsJson, environmentId: string | null): boolean {
   let changed = false;

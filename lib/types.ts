@@ -1,4 +1,4 @@
-// Shared data shapes for the plain-file store (spec section 4).
+// Shared data shapes for the plain-file store.
 
 import type { RoutineTrigger } from "./routine-time.ts";
 
@@ -28,12 +28,12 @@ export interface FrontDesk {
   lastOpenTasksHash: string | null;
   /** Turn ids already counted toward turnsSinceReset in this generation. */
   countedTurns: string[];
-  /** v3 6.3: the user entry (or wake key) whose turn runs now, and its pick. */
+  /** The user entry (or wake key) whose turn runs now, and its pick. */
   turnEntryId: string | null;
   turnPick: ModelPick | null;
 }
 
-/** A model chosen by the user for one message (spec v3 6.3). */
+/** A model chosen by the user for one message. */
 export interface ModelPick {
   provider: string;
   model: string;
@@ -57,7 +57,7 @@ export interface AgentJson {
   readCursor: string | null;
   /** Read entries after readCursor (see lib/unread.ts). */
   readAhead?: string[];
-  // schema 2 (spec v3 3.2)
+  // schema 2
   sectionId: string | null;
   order: number;
   avatar: Avatar | null;
@@ -65,11 +65,11 @@ export interface AgentJson {
   hindsightTags: string[];
   hindsightSync: boolean;
   seedDirty: boolean;
-  /** v3 18.4: the question asked before routing, waiting for the user. */
+  /** The question asked before routing, waiting for the user. */
   pendingRoute?: PendingRoute | null;
   /** THREAD-ASK S1: the agent's own question waiting for the user's yes. */
   pendingAsk?: PendingAsk | null;
-  /** v3 19.5: talk switches. */
+  /** Talk switches. */
   mayAsk?: boolean;
   mayBeAsked?: boolean;
   /** Skills of this agent: references to skill folders outside BB (lib/agentSkills.ts). */
@@ -91,7 +91,7 @@ export interface RouteInfo {
   title: string;
   key: string | null;
   rule: RouteRule;
-  /** What was sent: the start of the text and the footer, for binding (18.6). */
+  /** What was sent: the start of the text and the footer, for binding. */
   head: string;
   footer: string;
   /** Held by the plugin while another routed message of this agent is in flight. */
@@ -167,7 +167,7 @@ export type Where =
   | { mode: "read"; path: string }
   | { mode: "edit"; projectId: string; branch?: string }
   | { mode: "reuse"; source: string }
-  /** v3 18: a routed message into one of the user's own threads. */
+  /** A routed message into one of the user's own threads. */
   | { mode: "thread" };
 
 export interface NeedsYou {
@@ -184,7 +184,7 @@ export interface TaskResult {
   turnId: string | null;
 }
 
-/** Delivery record of a wake message sent to the front desk (7.5). */
+/** Delivery record of a wake message sent to the front desk. */
 export interface WakeDelivery {
   key: string;
   delivery: Delivery;
@@ -221,17 +221,17 @@ export interface Task {
   /** The worker drives this agent's browser place in the Agent VM plugin. */
   computer?: { place: string } | null;
   wakeDelivery: WakeDelivery | null;
-  /** v3 6.3: the pick the task was started under (also for image tasks). */
+  /** The pick the task was started under (also for image tasks). */
   pick?: ModelPick | null;
-  /** v3 9: a generated avatar. */
+  /** A generated avatar. */
   purpose?: "avatar" | null;
-  /** v3 18.5: a routed message; `threadId` stays null (not the plugin's thread). */
+  /** A routed message; `threadId` stays null (not the plugin's thread). */
   route?: RouteInfo;
-  /** v3 19.5: started in an exchange turn; its wake carries the lineage on. */
+  /** Started in an exchange turn; its wake carries the lineage on. */
   exchange?: ExchangeRef;
   /** The front-desk turn (user entry id or wake key) that started it. */
   turn?: string | null;
-  /** A run of a routine (automations design §5): quiet cards, its own wake line. */
+  /** A run of a routine: quiet cards, its own wake line. */
   routine?: TaskRoutine;
   brief: string;
   lastInstruction: string | null;
@@ -267,7 +267,7 @@ export type FileTarget =
   | { kind: "host"; hostId: string; path: string }
   | { kind: "thread-storage"; threadId: string; path: string };
 
-/** A file or link a result declared (v3 10.1). */
+/** A file or link a result declared. */
 export type FileLinkRecord = { label: string; target: FileTarget } | { label: string; url: string };
 
 export type TaskEvent =
@@ -293,7 +293,7 @@ export interface UserEntry extends ChatBase {
   sender:
     | { kind: "user" }
     | { kind: "agent-thread"; threadId: string }
-    /** v3 19.5: another of the user's agents asked, or this is its answer to our ask. */
+    /** Another of the user's agents asked, or this is its answer to our ask. */
     | {
         kind: "agent";
         slug: string;
@@ -315,7 +315,7 @@ export interface UserEntry extends ChatBase {
   tasksHash: string | null;
   /** Held in the plugin's outbox until the front desk's current turn ends. */
   held?: boolean;
-  /** v3 6.3: model chosen for this message. */
+  /** Model chosen for this message. */
   pick?: ModelPick | null;
 }
 
@@ -348,11 +348,11 @@ export interface TaskEntry extends ChatBase {
   text?: string;
   needsType?: NeedsYou["type"];
   files?: FileLinkRecord[];
-  /** v3 10.5: visualizations of this entry, in text order. */
+  /** Visualizations of this entry, in text order. */
   vis?: string[];
-  /** v3 10.4: how long the work ran, for result, review and failed. */
+  /** How long the work ran, for result, review and failed. */
   ranMs?: number;
-  /** v3 18.6: a routed message's thread; never shown as text. */
+  /** A routed message's thread; never shown as text. */
   link?: { threadId: string; title: string };
 }
 
@@ -369,7 +369,7 @@ export interface PatchEntry extends ChatBase {
   set: Record<string, unknown>;
 }
 
-/** v3 19.5: the asker's own outgoing ask, or a return shown without a wake. */
+/** The asker's own outgoing ask, or a return shown without a wake. */
 export interface RelayEntry extends ChatBase {
   kind: "relay";
   dir: "out" | "in";
@@ -409,14 +409,14 @@ export interface Settings {
   showDiagnostics: boolean;
   /** The agent list: the user's drag order, or the latest message first. */
   agentListOrder: "manual" | "recent";
-  /** v3 19.5 */
+  /** Agents talking to each other. */
   agentAsksPerHour: number;
   agentAsksPerDay: number;
   /** Optional: the user's name, given once in the front-desk seed. Empty: "the user". */
   ownerName: string;
   /** Optional extra line in every worker brief (for example a memory skill hint). */
   workerMemoryHint: string;
-  /** Routines (automations design §3): "" means the server's zone. */
+  /** Routines: "" means the server's zone. */
   routineTimezone: string;
   routinesPerAgent: number;
   routineRunsPerAgentDay: number;
@@ -424,7 +424,7 @@ export interface Settings {
 }
 
 /**
- * Limits in characters (spec v3 3.6). The parts add up to the whole seed, so
+ * Limits in characters. The parts add up to the whole seed, so
  * nothing is cut while each part is within its limit.
  */
 export const LIMITS = {
@@ -437,7 +437,7 @@ export const LIMITS = {
   seed: 31_500,
 } as const;
 
-/** Per-file limits in characters; MEMORY.md is no longer written (v3 3.7). */
+/** Per-file limits in characters; MEMORY.md is no longer written. */
 export const FILE_LIMITS = {
   identity: LIMITS.identity,
   memory: LIMITS.notes,
@@ -461,7 +461,7 @@ export const OPEN_STATES: readonly TaskState[] = [
   "review",
 ];
 
-// ----- schema 2 files (spec v3 section 3) ------------------------------------
+// ----- schema 2 files ------------------------------------
 
 export interface Section {
   id: string;
@@ -527,7 +527,7 @@ export interface StarredJson {
   items: Array<{ key: string; at: string }>;
 }
 
-// ----- spec v3 19.2: bindings.json -------------------------------------------
+// ----- bindings.json -------------------------------------------
 
 export interface ThreadBinding {
   /** null: the user removed the binding by hand (keeps ownership from binding again). */
@@ -549,7 +549,7 @@ export interface BindingsJson {
   projects: Record<string, { agent: string; since: string }>;
 }
 
-// ----- spec v3 19.5: agents talking ------------------------------------------
+// ----- agents talking ------------------------------------------
 
 /** The same four fields everywhere (19.13 finding 4). */
 export interface ExchangeRef {
@@ -574,7 +574,7 @@ export interface ExchangeItem {
   delivered?: string[];
 }
 
-/** A return the receiver produced and has not yet handed to the asker (19.5). */
+/** A return the receiver produced and has not yet handed to the asker. */
 export interface PendingReturn {
   asker: string;
   from: string;
@@ -592,7 +592,7 @@ export interface ExchangesJson {
   outbox?: PendingReturn[];
 }
 
-// ----- routines (automations design §3) --------------------------------------
+// ----- routines --------------------------------------
 
 export type { RoutineTrigger };
 
@@ -667,7 +667,7 @@ export interface RoutineRun {
    */
   slot: string;
   /**
-   * cli: `bb agents routine fire`; thread: a bound thread failed (design §6);
+   * cli: `bb agents routine fire`; thread: a bound thread failed;
    * panel: "Run now" on the agent's Routines screen (the CLI's checks).
    */
   cause: "schedule" | "catch-up" | "manual" | "cli" | "thread" | "panel";
