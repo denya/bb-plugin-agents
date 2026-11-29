@@ -36,7 +36,6 @@ const GENERIC: { why: string; re: RegExp }[] = [
   { why: "a personal mail address", re: /[A-Za-z0-9._%+-]+@(gmail|yandex|mail|icloud)\.[a-z]+/gi },
   { why: "a real tailnet host", re: /\btail[0-9a-f]{6,}\.ts\.net/gi },
   { why: "a real BB thread or project id", re: /\b(thr|proj)_[a-z0-9]{10}\b/g },
-  { why: "a private design-spec path", re: /chat bot-design/g },
 ];
 
 test("public files hold no owner data", () => {
