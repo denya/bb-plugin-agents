@@ -320,7 +320,7 @@ export function Composer({
       onSendFailed?.();
       // Nothing is lost: the text comes back, ahead of anything typed since.
       if (!mounted.current) {
-        // He switched to another agent meanwhile: put it back in that draft.
+        // They switched to another agent meanwhile: put it back in that draft.
         const d = loadDraft(slug);
         saveDraft(slug, { text: restoreDraft(body, d.text), reply: d.reply ?? target });
         return;

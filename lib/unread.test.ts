@@ -25,7 +25,7 @@ const task = (n: number, event: string, needsType?: string) =>
   ({ id: id(n), ts: "", kind: "task", task: "t", event, title: "T", needsType }) as PublicEntry;
 
 describe("countsForUnread", () => {
-  test("replies, results and questions count; his messages and status lines do not", () => {
+  test("replies, results and questions count; their messages and status lines do not", () => {
     expect(countsForUnread(agent(1))).toBe(true);
     expect(countsForUnread(mine(1))).toBe(false);
     expect(countsForUnread(task(1, "result"))).toBe(true);
@@ -165,7 +165,7 @@ describe("landing", () => {
   test("opening with unread lands on the line; otherwise followNewest decides", () => {
     expect(landing({ ...s, firstShow: true, hasUnreadLine: true })).toBe("line");
     expect(landing({ ...s, firstShow: true, hasUnreadLine: false })).toBe("end");
-    // Already open: a new message never yanks him to the line.
+    // Already open: a new message never yanks them to the line.
     expect(landing({ ...s, wasAtBottom: true, hasUnreadLine: true })).toBe("end");
     expect(landing({ ...s, hasUnreadLine: true })).toBe("stay");
     expect(landing({ ...s, justSent: true, hasUnreadLine: true })).toBe("end");
@@ -270,12 +270,12 @@ describe("continuous scrolling counts as reading", () => {
     return read;
   };
 
-  test("a short message on screen long enough while he scrolls on is read", () => {
+  test("a short message on screen long enough while they scroll on is read", () => {
     // 80 px tall, 30 px per tick: about 5 s on screen.
     expect(scrollPast(80, 30).length).toBe(1);
   });
 
-  test("a tall message scrolled through steadily is read once he scrolls past its end", () => {
+  test("a tall message scrolled through steadily is read once they scroll past its end", () => {
     // 2000 px tall, 100 px per tick: its end shows for about 1.5 s only,
     // but it was on screen for about 6.5 s with its end seen.
     const read = scrollPast(2000, 100);

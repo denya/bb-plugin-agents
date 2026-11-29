@@ -28,7 +28,7 @@ export const READ_DWELL_MS = 2500;
 /**
  * Entries written to the user that they are expected to read: agent replies,
  * worker results, reviews, failures and questions, other agents' messages.
- * His own messages, status lines and notices never count.
+ * Their own messages, status lines and notices never count.
  */
 export function countsForUnread(e: PublicEntry): boolean {
   switch (e.kind) {
@@ -97,7 +97,7 @@ export function advanceRead(
     ahead.delete(e.id);
     cursor = e.id;
   }
-  // A trailing run of non-counting entries (his own message, a status line)
+  // A trailing run of non-counting entries (their own message, a status line)
   // is passed too, which is harmless: they never count.
   return { cursor, ahead: [...ahead].sort((x, y) => chatNum(x) - chatNum(y)) };
 }
@@ -196,7 +196,7 @@ export interface Placement {
   onScreen: boolean;
   /** Its end shows: its bottom edge, or the next entry's top. */
   endIn: boolean;
-  /** Its end is above the list: he has scrolled past it. */
+  /** Its end is above the list: they have scrolled past it. */
   passed: boolean;
 }
 
@@ -228,10 +228,10 @@ export function endInView(entry: Span, list: Span, nextTop: number | null = null
  *
  * - at rest: its end (bottom edge, or the next entry's top) stayed in view
  *   for `ms`. A short message shows its end at once, so the dwell alone
- *   reads it; a tall one only once he reaches its end. If its end leaves
- *   through the bottom (he scrolled back up) the clock restarts.
+ *   reads it; a tall one only once they reach its end. If its end leaves
+ *   through the bottom (they scrolled back up) the clock restarts.
  * - scrolling on: it stayed on screen for `ms` in one continuous stretch,
- *   its end was seen during that stretch, and he scrolled on past it (its
+ *   its end was seen during that stretch, and they scrolled on past it (its
  *   end left through the top).
  *
  * Seeing only the top of a tall message never reads it; neither does a
@@ -251,7 +251,7 @@ export class ReadClock {
         s.endSeen = true;
       }
     } else if (p.onScreen) {
-      // Its end is below the list: not reached yet, or he went back up.
+      // Its end is below the list: not reached yet, or they went back up.
       if (!s) this.state.set(id, { on: now, end: null, endSeen: false });
       else {
         s.end = null;

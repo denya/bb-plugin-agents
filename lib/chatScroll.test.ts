@@ -18,7 +18,7 @@ test("reading further up: a new agent entry does not move the view", () => {
   expect(followNewest(state)).toBe(false);
 });
 
-test("follows on first show, back to latest, at the bottom, or after his own send", () => {
+test("follows on first show, back to latest, at the bottom, or after their own send", () => {
   expect(followNewest({ ...state, firstShow: true })).toBe(true);
   expect(followNewest({ ...state, backToLatest: true })).toBe(true);
   expect(followNewest({ ...state, wasAtBottom: true })).toBe(true);
@@ -45,7 +45,7 @@ test("a failed send puts its text back without dropping newer text", () => {
 });
 
 // A new entry while the user reads: follow only when they were at the
-// bottom just before it was laid out; otherwise keep what he sees in place.
+// bottom just before it was laid out; otherwise keep what they see in place.
 import {
   anchorCorrection,
   followsOwnSend,
@@ -58,15 +58,15 @@ import {
 const arrival = { firstShow: false, backToLatest: false, justSent: false, hasUnreadLine: true };
 
 test("reading further up when a message arrives: the list stays, measured before it lands", () => {
-  // 3000 px of chat, 600 px list, he is at 1500: far from the end.
+  // 3000 px of chat, 600 px list, they are at 1500: far from the end.
   const before = { scrollTop: 1500, scrollHeight: 3000, clientHeight: 600 };
   const at = wasAtBottomBefore(before, 900);
   expect(at).toBe(false);
   expect(landing({ ...arrival, wasAtBottom: at })).toBe("stay");
 });
 
-test("content grew below him without a scroll (the stale-flag case): still not at the bottom", () => {
-  // He landed at the end of a short chat, then Markdown grew it by 800 px.
+test("content grew below them without a scroll (the stale-flag case): still not at the bottom", () => {
+  // They landed at the end of a short chat, then Markdown grew it by 800 px.
   const before = { scrollTop: 400, scrollHeight: 1800, clientHeight: 600 };
   expect(wasAtBottomBefore(before, 800)).toBe(false);
 });
@@ -82,7 +82,7 @@ test("at the bottom before it arrived: follows, even with «is writing…» belo
   expect(landing({ ...arrival, wasAtBottom: true })).toBe("end");
 });
 
-test("anchor: the first entry he sees stays where it was", () => {
+test("anchor: the first entry they see stays where it was", () => {
   const rows = [
     { id: "a", top: -300, bottom: -20 },
     { id: "b", top: -10, bottom: 400 },
@@ -97,7 +97,7 @@ test("anchor: the first entry he sees stays where it was", () => {
   expect(anchorCorrection(null, 5)).toBe(0);
 });
 
-test("his own send follows; an agent reply or status line in the send window does not", () => {
+test("their own send follows; an agent reply or status line in the send window does not", () => {
   const now = 100_000;
   expect(followsOwnSend(true, now - 1000, now)).toBe(true);
   expect(followsOwnSend(false, now - 1000, now)).toBe(false);

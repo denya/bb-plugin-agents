@@ -45,8 +45,8 @@ export const LINE_TOP_GAP_PX = 12;
 
 // ----- a new entry arrives while the user reads -------------------
 //
-// Follow to the bottom only when he was at the bottom just before the entry
-// was laid out. The flag kept from his last scroll is not enough: content
+// Follow to the bottom only when they were at the bottom just before the entry
+// was laid out. The flag kept from their last scroll is not enough: content
 // that grows without a scroll (Markdown, frames, the "N новых" line) leaves
 // it stale. So the list is measured right before the new entry renders.
 
@@ -77,7 +77,7 @@ export function pickAnchor(rows: readonly Row[], listTop: number): Anchor | null
 }
 
 /**
- * How far to scroll so the anchor stays where he saw it. Zero where the
+ * How far to scroll so the anchor stays where they saw it. Zero where the
  * browser already anchored the scroll (Chrome); the fix where it did not
  * (Safari), or where content above it changed.
  */
@@ -88,9 +88,9 @@ export function anchorCorrection(before: Anchor | null, afterOffset: number | nu
 }
 
 /**
- * He was at the newest message just before the new entry was laid out: the
+ * They were at the newest message just before the new entry was laid out: the
  * list was scrolled to its end, or the last entry's bottom showed (a line
- * below it, such as "is writing…", does not count against him).
+ * below it, such as "is writing…", does not count against them).
  * `lastEntryGap` is how far that bottom was below the list's bottom.
  */
 export function wasAtBottomBefore(g: ListGeometry | null, lastEntryGap: number | null): boolean {
@@ -102,8 +102,8 @@ export function wasAtBottomBefore(g: ListGeometry | null, lastEntryGap: number |
 }
 
 /**
- * His own send moves the list to the end: the new entry is his message and
- * he sent it moments ago. An agent's reply or a status line never does.
+ * Their own send moves the list to the end: the new entry is their message and
+ * they sent it moments ago. An agent's reply or a status line never does.
  */
 export function followsOwnSend(newestIsHis: boolean, sentAt: number, now: number): boolean {
   return newestIsHis && sentAt > 0 && now - sentAt < SENT_FOLLOW_MS;

@@ -114,7 +114,7 @@ const CONTAIN =
   "[overflow-wrap:anywhere] [&_table]:[overflow-wrap:normal] [&_td]:min-w-10 [&_th]:whitespace-nowrap [&_td]:px-1.5 [&_th]:px-1.5 [&_td]:py-1 [&_th]:py-1 max-sm:[&_table]:text-[13px] [&_pre]:max-w-full [&_pre]:overflow-x-auto [&_img]:max-w-full";
 
 /**
- * An unread message: a faint accent (ring) tint that fades once he has read it. The
+ * An unread message: a faint accent (ring) tint that fades once they have read it. The
  * padding is there read or not, so nothing moves when the tint goes.
  */
 function tint(unread: boolean | undefined): string {
@@ -654,7 +654,7 @@ export function AgentChat({
   const divider = line.divider;
 
   // Read only after real viewing, page visible and
-  // focused: the message's end stays in view READ_DWELL_MS, or he scrolls on
+  // focused: the message's end stays in view READ_DWELL_MS, or they scroll on
   // past it after it stayed on screen that long with its end seen
   // (lib/unread.ts ReadClock). The top of a long message alone never reads
   // it. Reading one reads everything above it.
@@ -753,7 +753,7 @@ export function AgentChat({
 
   // Keep the newest entry in view; Markdown and frames grow after first paint.
   // Only when the user expects it: first show, "Jump to latest", they were already
-  // at the newest message, or he just sent one. Opening a chat with unread
+  // at the newest message, or they just sent one. Opening a chat with unread
   // messages lands on the "N новых" line instead. Reading further up, the
   // view stays put when an agent writes. Nothing here marks anything read:
   // the dwell clock above does.
@@ -761,8 +761,8 @@ export function AgentChat({
   const sentAt = useRef(0);
   // A new entry arrives: measured while the old content
   // is still on screen, i.e. during the render that brings it, before React
-  // writes it to the page. Following to the end then depends on where he
-  // really was, and when he was reading further up the first entry he saw
+  // writes it to the page. Following to the end then depends on where they
+  // really were, and when they were reading further up the first entry they saw
   // stays where it was (lib/chatScroll.ts).
   const committedLast = useRef<string | undefined>(undefined);
   const beforeArrival = useRef<{ atBottom: boolean; anchor: Anchor | null } | null>(null);
@@ -781,11 +781,11 @@ export function AgentChat({
       };
     }
   }
-  // New entries that arrived below while he read further up: a small hint.
+  // New entries that arrived below while they read further up: a small hint.
   const [newBelow, setNewBelow] = useState<string | null>(null);
   const shown = useRef<{ slug: string; win: boolean; lastId?: string } | null>(null);
   // Our own scroll to the end fires a scroll event a frame later; content
-  // still growing then must not count as "he scrolled away".
+  // still growing then must not count as "they scrolled away".
   const ownScrollUntil = useRef(0);
   const movedSinceLanding = useRef(false);
   const jumpFrame = useRef(0);
@@ -805,7 +805,7 @@ export function AgentChat({
     }
   };
   const hasLine = !!divider;
-  // Keep what he sees in place when an entry arrives and he is not at the
+  // Keep what they see in place when an entry arrives and they are not at the
   // end. Where the browser anchors the scroll itself this is a no-op.
   const arrivedAtBottom = useRef(true);
   useLayoutEffect(() => {
@@ -884,7 +884,7 @@ export function AgentChat({
     };
     atBottom.current = where === "end";
     const frame = requestAnimationFrame(go);
-    // Late growth (Markdown, frames) follows only if he has not scrolled away.
+    // Late growth (Markdown, frames) follows only if they have not scrolled away.
     const late = setTimeout(() => !movedSinceLanding.current && go(), 400);
     return () => {
       cancelAnimationFrame(frame);

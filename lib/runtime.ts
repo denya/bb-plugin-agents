@@ -1393,9 +1393,16 @@ export class Runtime {
         !(task.routine && (routineQuiet || task.state === "failed"))
       ) {
         await this.sendWake(slug, task);
-      } else if (limitHit && !task.wake && !task.pick && this.limitWakes.take(slug)) {
+      } else if (
+        limitHit &&
+        !task.wake &&
+        !task.pick &&
+        !task.routine &&
+        this.limitWakes.take(slug)
+      ) {
         // The front desk restarts it on another model (agent-dispatch 11). A
-        // model the user picked for the turn is theirs to change.
+        // model the user picked for the turn is theirs to change; a routine
+        // run cannot pick a model, so its failure counts toward its pause.
         await this.sendWake(slug, task);
       }
       if (task.routine && this.onRoutineSettled) await this.onRoutineSettled(slug, task);

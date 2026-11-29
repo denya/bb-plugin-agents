@@ -64,4 +64,8 @@ test("a worker that fails on a model limit wakes the front desk", async () => {
       pick: { provider: "p", model: "m", reasoning: "high", label: "M" },
     }),
   ).toBe(0);
+  // A routine run cannot restart on another model: no wake, the failure counts.
+  expect(
+    await failWith("rate limit", { routine: { id: "rt_aaaaaaaa", quiet: false } } as Partial<Task>),
+  ).toBe(0);
 });

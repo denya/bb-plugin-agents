@@ -80,7 +80,8 @@ export function pluginSourceDir(from: string = import.meta.url): string | null {
 /**
  * Whether a source folder is the user's own checkout. A marketplace or Git
  * install runs from BB's plugin cache (…/plugins/cache/…), which an update
- * replaces: edits there would be lost, so the developer preset never binds it.
+ * replaces (BB's own worktrees also live under ~/.bb/plugins/, so only the
+ * cache is excluded): edits there would be lost, so the developer preset never binds it.
  */
 export function isOwnCheckout(dir: string): boolean {
   return existsSync(join(dir, ".git")) && !/[\\/]plugins[\\/]cache[\\/]/.test(dir);

@@ -83,7 +83,7 @@ test("read state persists: reading a lower entry reads those above; the sidebar 
   const ids = store.view("s").map((e) => e.id);
   let page = chatList(rt, { slug: "s", limit: 300 });
   expect(page.unread).toMatchObject({ count: 3, firstId: ids[0] });
-  // He read the second one: the first counts as read too.
+  // They read the second one: the first counts as read too.
   await markRead(rt, "s", [ids[1] as string]);
   page = chatList(rt, { slug: "s", limit: 300 });
   expect(page.unread).toMatchObject({ count: 1, firstId: ids[2] });

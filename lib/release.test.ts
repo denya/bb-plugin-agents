@@ -26,14 +26,16 @@ function publicFiles(): string[] {
 }
 
 /**
- * The author's name and the repository's own address may appear (LICENSE,
- * package.json, install lines). They come from package.json, so no private
+ * The author's name may appear in LICENSE and package.json, the repository's
+ * own address anywhere (install lines). They come from package.json, so no private
  * value is written here; they are cut from a file before it is checked.
  */
-function allowedSpans(): string[] {
+function allowedSpans(file: string): string[] {
   const pkg = JSON.parse(read("package.json"));
   const repo = String(pkg.repository?.url ?? "").match(/github\.com\/[^/]+\/[^/.]+/)?.[0];
-  return [String(pkg.author ?? ""), repo ?? ""].filter((v) => v.length > 0);
+  // The author's name only where it belongs: the license and the package author.
+  const author = file === "LICENSE" || file === "package.json" ? String(pkg.author ?? "") : "";
+  return [author, repo ?? ""].filter((v) => v.length > 0);
 }
 
 const GENERIC: { why: string; re: RegExp }[] = [
@@ -51,9 +53,8 @@ test("public files hold no owner data", () => {
         .filter((l) => l && !l.startsWith("#"))
     : [];
   const hits: string[] = [];
-  const allowed = allowedSpans();
   for (const f of publicFiles()) {
-    const text = allowed.reduce((t, span) => t.split(span).join(""), read(f));
+    const text = allowedSpans(f).reduce((t, span) => t.split(span).join(""), read(f));
     for (const { why, re } of GENERIC) {
       for (const m of text.matchAll(re)) hits.push(`${f}: ${why}: ${m[0]}`);
     }
@@ -67,9 +68,9 @@ test("public files hold no owner data", () => {
   expect(hits).toEqual([]);
 });
 
-test("prompts and skills use they, not he/his/him, for the user", () => {
+test("prompts, skills, code and docs use they, not he/his/him, for the user", () => {
   const promptFiles = publicFiles().filter(
-    (f) => f.startsWith("skills/") || f === "lib/seed.ts" || f === "lib/style.ts",
+    (f) => /\.(ts|tsx|md)$/.test(f) && f !== "lib/release.test.ts",
   );
   const hits: string[] = [];
   for (const f of promptFiles) {
