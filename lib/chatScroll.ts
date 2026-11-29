@@ -95,6 +95,8 @@ export function anchorCorrection(before: Anchor | null, afterOffset: number | nu
  */
 export function wasAtBottomBefore(g: ListGeometry | null, lastEntryGap: number | null): boolean {
   if (!g) return true;
+  // A hidden list measures 0 × 0: not at the bottom, so nothing moves.
+  if (g.clientHeight <= 0) return false;
   if (isAtBottom(g.scrollTop, g.scrollHeight, g.clientHeight)) return true;
   return lastEntryGap !== null && lastEntryGap <= AT_BOTTOM_SLACK_PX;
 }

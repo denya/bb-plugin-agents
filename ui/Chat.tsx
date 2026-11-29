@@ -835,9 +835,10 @@ export function AgentChat({
     shown.current = { slug, win: false, lastId };
     // Nothing new (a re-render): leave the view alone.
     if (prev && prev.slug === slug && !prev.win && prev.lastId === lastId) return;
-    const newest = entriesRef.current[entriesRef.current.length - 1];
+    const prevNum = chatNum(prev?.lastId ?? null);
+    const arrived = entriesRef.current.filter((e) => chatNum(e.id) > prevNum);
     const justSent = followsOwnSend(
-      newest?.kind === "user" && newest.sender.kind === "user",
+      arrived.some((e) => e.kind === "user" && e.sender.kind === "user"),
       sentAt.current,
       Date.now(),
     );
@@ -853,8 +854,15 @@ export function AgentChat({
     // Reading further up: the view stays; new entries wait, tinted, below,
     // with a small hint.
     if (where === "stay") {
-      const prevNum = chatNum(prev?.lastId ?? null);
-      const firstNew = entriesRef.current.find((e) => chatNum(e.id) > prevNum);
+      // The first new entry that shows on the page (status lines that do not
+      // render are skipped).
+      const shownIds = new Set(
+        Array.from(
+          scrollRef.current?.querySelectorAll<HTMLElement>("[data-entry]") ?? [],
+          (n) => n.dataset.entry,
+        ),
+      );
+      const firstNew = arrived.find((e) => shownIds.has(e.id));
       if (firstNew) setNewBelow((cur) => cur ?? firstNew.id);
       return;
     }
@@ -887,9 +895,12 @@ export function AgentChat({
     const id = newBelow;
     setNewBelow(null);
     const n = id ? el?.querySelector<HTMLElement>(`[data-entry="${id}"]`) : null;
-    if (!el || !n) return;
+    if (!el) return;
     const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const top = el.scrollTop + n.getBoundingClientRect().top - el.getBoundingClientRect().top;
+    // Gone from the page (a newer page dropped it): the newest message.
+    const top = n
+      ? el.scrollTop + n.getBoundingClientRect().top - el.getBoundingClientRect().top
+      : el.scrollHeight;
     el.scrollTo({ top: top - LINE_TOP_GAP_PX, behavior: reduce ? "auto" : "smooth" });
   };
 

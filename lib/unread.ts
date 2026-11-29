@@ -251,8 +251,12 @@ export class ReadClock {
         s.endSeen = true;
       }
     } else if (p.onScreen) {
+      // Its end is below the list: not reached yet, or he went back up.
       if (!s) this.state.set(id, { on: now, end: null, endSeen: false });
-      else s.end = null;
+      else {
+        s.end = null;
+        s.endSeen = false;
+      }
     } else {
       if (p.passed && s?.endSeen && now - s.on >= this.ms) this.passedRead.add(id);
       this.state.delete(id);

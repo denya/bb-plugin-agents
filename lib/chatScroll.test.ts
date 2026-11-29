@@ -104,3 +104,7 @@ test("his own send follows; an agent reply or status line in the send window doe
   expect(followsOwnSend(true, now - SENT_FOLLOW_MS - 1, now)).toBe(false);
   expect(followsOwnSend(true, 0, now)).toBe(false);
 });
+
+test("a hidden list (0 × 0) is never at the bottom, so an arrival does not move it", () => {
+  expect(wasAtBottomBefore({ scrollTop: 0, scrollHeight: 0, clientHeight: 0 }, 0)).toBe(false);
+});

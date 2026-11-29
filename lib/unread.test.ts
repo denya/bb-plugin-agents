@@ -321,3 +321,13 @@ describe("continuous scrolling counts as reading (the user, 2026-11-29)", () => 
     expect(unreadSummary(entries, r)).toEqual({ count: 1, firstId: id(5), firstTs: agent(5).ts });
   });
 });
+
+test("end touched, back up to the middle, then a jump past: not read (Neon nit)", () => {
+  const list = { top: 0, bottom: 600 };
+  const c = new ReadClock(READ_DWELL_MS);
+  c.observe("m", placement({ top: -1500, bottom: 500 }, list), 0);
+  c.observe("m", placement({ top: -500, bottom: 1500 }, list), 500);
+  expect(c.tick(3000, true)).toEqual([]);
+  c.observe("m", placement({ top: -5000, bottom: -3000 }, list), 3250);
+  expect(c.tick(3250, true)).toEqual([]);
+});
