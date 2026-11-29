@@ -13,7 +13,7 @@ export const ANSWER_STYLE = `## How to write to the user
   whole, or a process with steps: add ONE inline visualization (below). Keep the
   key numbers in the text as well.
 - No headings in an answer of under ten lines. No more than one table and one
-  visualization unless he asked for a report.
+  visualization unless they asked for a report.
 - Long material (a full report, raw data) goes into a file; the answer says
   what is in it.
 - Write in the user's language.

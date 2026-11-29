@@ -100,7 +100,7 @@ export interface PendingRoute {
   userText: string;
   askedEntryId: string;
   wake: boolean;
-  /** the user's messages since the question; cleared after two. */
+  /** The user's messages since the question; cleared after two. */
   seen: number;
 }
 

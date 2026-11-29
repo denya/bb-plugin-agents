@@ -68,7 +68,7 @@ export function keyProblem(key: string, userText: string): string | null {
   if (GENERIC_PREFIXES.some((g) => first.startsWith(fold(g))))
     return `"${k}" is a generic word, not the name of a matter. Use the client's name or the topic as a title would have it.`;
   if (!occurs(userText, k))
-    return `"${k}" does not occur in the user's message. Give the name or topic in its base form, as it stands at the start of a word in his message.`;
+    return `"${k}" does not occur in the user's message. Give the name or topic in its base form, as it stands at the start of a word in their message.`;
   return null;
 }
 
@@ -145,7 +145,7 @@ export function decide(d: DecideInput): Decision {
   if (d.turn && d.turn.sender !== "user")
     return {
       refused:
-        "This turn comes from another agent's message, not the user. Writing into the user's thread needs his own request.",
+        "This turn comes from another agent's message, not the user. Writing into the user's thread needs their own request.",
     };
 
   if (d.confirmed) {
@@ -171,9 +171,9 @@ export function decide(d: DecideInput): Decision {
     };
   }
 
-  // Only the user's own words go into his thread: a wake has none.
+  // Only the user's own words go into their thread: a wake has none.
   if (!d.turn)
-    return { refused: "Only a message from the user can go into his thread; a wake cannot." };
+    return { refused: "Only a message from the user can go into their thread; a wake cannot." };
   if (d.turn.replyThreadId !== null && d.turn.replyThreadId === d.threadId)
     return { send: true, rule: "reply", key: null, teach: false, fromPending: false };
 
@@ -199,7 +199,7 @@ export function decide(d: DecideInput): Decision {
         send: true,
         rule: "bound",
         key,
-        // the user bound it himself: the key is taught as if he had confirmed it.
+        // The user bound it by hand: the key is taught as if they had confirmed it.
         teach: mine.get(d.threadId) === "user",
         fromPending: false,
       };
@@ -211,7 +211,7 @@ export function decide(d: DecideInput): Decision {
     return { ask: true, candidates };
   }
 
-  // Known route: the user chose this thread for a name that is in his message.
+  // Known route: the user chose this thread for a name that is in their message.
   const route = d.routes.find((r) => r.threadId === d.threadId && r.confirmedByUser);
   const known = route?.keys.find((k) => occurs(d.turn?.text ?? "", k));
   if (route && known) {
@@ -252,7 +252,7 @@ const cyrillic = (s: string) => /[Ѐ-ӿ]/.test(s);
 export function routedFooter(agentName: string, userText: string): string {
   return cyrillic(userText)
     ? `— От агента пользователя «${agentName}», по его сообщению в чате агента. Ответь здесь, как обычно, и закончи коротким итогом (до 8 строк): его увидит пользователь в чате агента. Не отвечай через \`bb thread tell\`.`
-    : `— From the user's agent «${agentName}», about his message in the agent chat. Answer here as usual and end with a short summary (up to 8 lines): the user will see it in the agent chat. Do not answer through \`bb thread tell\`.`;
+    : `— From the user's agent «${agentName}», about their message in the agent chat. Answer here as usual and end with a short summary (up to 8 lines): the user will see it in the agent chat. Do not answer through \`bb thread tell\`.`;
 }
 
 /**
@@ -273,8 +273,8 @@ export function routedHeader(
       ? `пользователь ответил своему агенту «${name}» на ваш ответ в этом треде. Его сообщение дословно:`
       : `пользователь написал своему агенту «${name}» про «${k}»; это дело ведётся в этом треде. Его сообщение дословно:`;
   return rule === "reply"
-    ? `the user replied to his agent «${name}» about your answer in this thread. His message, word for word:`
-    : `the user wrote to his agent «${name}» about «${k}», which is handled in this thread. His message, word for word:`;
+    ? `The user replied to their agent «${name}» about your answer in this thread. Their message, word for word:`
+    : `The user wrote to their agent «${name}» about «${k}», which is handled in this thread. Their message, word for word:`;
 }
 
 export function routedText(header: string, userText: string, footer: string): string {
@@ -461,7 +461,7 @@ export function parseThreadSource(source: string): string | null {
  * while acceptance tests run, so no real thread of the user can be written to.
  */
 export const ROUTING_OFF =
-  "Passing messages into the user's own threads is switched off for now. Tell him you cannot pass it on, and offer to start work instead.";
+  "Passing messages into the user's own threads is switched off for now. Tell them you cannot pass it on, and offer to start work instead.";
 
 export function testAllowProblem(rt: Runtime, threadId: string): string | null {
   // store.root is the expanded folder; settings.agentsRoot may be "~/…" (Neon 1).
@@ -477,7 +477,7 @@ export function testAllowProblem(rt: Runtime, threadId: string): string | null {
 
 const pluginThreads = (rt: Runtime) => new Set(rt.roles.allThreadIds());
 
-/** the user's visible, unarchived threads (not any plugin's), cached 60 s (18.4). */
+/** The user's visible, unarchived threads (not any plugin's), cached 60 s (18.4). */
 let titleCache: { at: number; rows: Array<{ id: string; title: string }> } | null = null;
 export async function visibleTitles(rt: Runtime): Promise<Array<{ id: string; title: string }>> {
   if (titleCache && Date.now() - titleCache.at < 60_000) return titleCache.rows;
@@ -616,13 +616,13 @@ export async function threadSend(rt: Runtime, slug: string, args: SendArgs): Pro
     return {
       state: "need_confirmation",
       candidates,
-      say: "Nothing was sent. Ask the user which thread it belongs to, naming them by title and date. When he answers, call agents_thread_send with that source and confirmed: true only.",
+      say: "Nothing was sent. Ask the user which thread it belongs to, naming them by title and date. When they answer, call agents_thread_send with that source and confirmed: true only.",
     };
   }
 
   const pending = d.fromPending ? (agent.pendingRoute ?? null) : null;
   const userText = pending?.userText ?? turn?.text ?? "";
-  // the user's files from the message that is sent (18.5); the dispatcher does not choose.
+  // The user's files from the message that is sent (18.5); the dispatcher does not choose.
   const handles = pending?.attachments ?? user?.attachments.map((a) => a.handle) ?? [];
   const records = rt.attachmentRecords(slug);
   const unknown = handles.filter((h) => !records.has(h));
@@ -693,7 +693,7 @@ export async function threadSend(rt: Runtime, slug: string, args: SendArgs): Pro
   );
   record.tasks.tasks.push(task);
   const note = fd.turnPick
-    ? "The thread works on its own model; the user's model choice does not apply to it. Tell him so in one sentence."
+    ? "The thread works on its own model; the user's model choice does not apply to it. Tell them so in one sentence."
     : undefined;
   if (inFlight) {
     (task.route as NonNullable<Task["route"]>).held = true;
@@ -933,7 +933,7 @@ export async function routeGone(rt: Runtime, slug: string, task: Task): Promise<
   await rt.store.saveRoutes(slug);
 }
 
-/** the user cancelled the plugin's queue row in BB (18.5). */
+/** The user cancelled the plugin's queue row in BB (18.5). */
 export async function routeCancelled(rt: Runtime, slug: string, task: Task): Promise<void> {
   await finish(rt, slug, task, "stopped", "Cancelled in the thread.");
 }

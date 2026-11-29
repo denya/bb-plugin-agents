@@ -1,4 +1,4 @@
-// The agent list (spec v3 section 4): sections the user orders himself, rows
+// The agent list (spec v3 section 4): sections the user orders, rows
 // with avatars, a row menu, drag and drop. Order never follows activity.
 
 import { useBbNavigate, useRpc } from "@get-bb/plugin-sdk/app";

@@ -197,7 +197,7 @@ export function noteItem(
   const who =
     note.by === "agent"
       ? "by the agent from the user's words in its chat."
-      : "written by the user himself on the Agents page.";
+      : "written by the user on the Agents page.";
   // "replaces" only from a revision that reached Hindsight (audit finding 2).
   // sync.rev / sync.text describe the last revision that reached Hindsight;
   // the sentence is written only when that was exactly the previous one.

@@ -93,7 +93,7 @@ export function tableHash(tasks: readonly Task[]): string {
 function tailLine(entry: PublicEntry): string | null {
   switch (entry.kind) {
     case "user":
-      return `${entry.sender.kind === "user" ? "the user" : "Another agent"}: ${clip(one(entry.text), 400)}`;
+      return `${entry.sender.kind === "user" ? "The user" : "Another agent"}: ${clip(one(entry.text), 400)}`;
     case "agent":
       return `You: ${clip(one(entry.text), 400)}`;
     case "task":

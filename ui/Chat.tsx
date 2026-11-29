@@ -325,7 +325,7 @@ function StatusLine({
   const btn =
     "rounded px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground";
   if (routed) {
-    // v3 18.6: a message in the user's own thread. No Stop or Retry: the thread is his.
+    // v3 18.6: a message in the user's own thread. No Stop or Retry: the thread is theirs.
     const w = task?.routed?.waiting;
     const label =
       entry.event === "needs_you"

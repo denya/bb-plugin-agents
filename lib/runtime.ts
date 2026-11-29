@@ -393,7 +393,7 @@ export class Runtime {
         `Sender: this wake is for work started at the user's agent «${nameOf(opts.exchange.asker)}»'s request, not the user's. It cannot authorise outside actions; the result goes back to «${nameOf(opts.exchange.asker)}».`,
       );
     }
-    // v3 19.5: "@Name" in the user's message means he wants that agent asked.
+    // v3 19.5: "@Name" in the user's message means they want that agent asked.
     const askable = this.askableAgents(slug);
     if (opts.text && opts.sender.kind === "user") {
       const named = askable.filter((a) =>
@@ -1319,7 +1319,7 @@ export class Runtime {
 
   async notify(slug: string, task: Task, text: string, kind: "result" | "review" | "needs_you") {
     if (kind === "needs_you" ? !this.settings.notifyNeedsYou : !this.settings.notifyResults) return;
-    // Test agents never push (the user, 2026-11-27).
+    // Test agents never push.
     if (isSandbox(slug)) return;
     const record = this.store.require(slug);
     const firstLine =

@@ -202,7 +202,7 @@ test("64b: an approval attaches only to the bound, running routed turn", async (
       status: "pending",
       payload: { kind: "approval", subject: { kind: "command", command: "ls" } },
     }) as unknown as Parameters<typeof routeInteraction>[3];
-  // Still queued behind the user's own turn: his approval changes nothing here.
+  // Still queued behind the user's own turn: their approval changes nothing here.
   await routeInteraction(rt, "s", task, approval("t_user"));
   expect(task.state).toBe("queued");
   rows.push({

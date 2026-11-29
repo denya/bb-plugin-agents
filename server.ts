@@ -337,7 +337,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       "Start background work for the user in a new worker thread. Returns { ref, state }. The plugin shows the result to the user; you do not.",
     labels: ["Starting work", "Started work"],
     parameters: z.object({
-      title: z.string().min(1).max(80).describe("Shown to the user, in his language"),
+      title: z.string().min(1).max(80).describe("Shown to the user, in their language"),
       brief: z.string().min(1).max(6000).describe("Full instructions for the worker"),
       kind: z.enum(["text", "code", "architecture", "judge", "ui", "image", "other"]),
       provider: z.string().optional(),
@@ -421,7 +421,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     name: "agents_thread_send",
     mutates: true,
     description:
-      "Pass the user's current message into one of his own BB threads (a client's case, a sale, a draft) that the matter belongs to. The system sends his words verbatim with his files, under a one-line header it writes itself; you add nothing. It decides whether it may go without asking and may answer need_confirmation with candidates. Load the agent-routing skill first.",
+      "Pass the user's current message into one of their own BB threads (a client's case, a sale, a draft) that the matter belongs to. The system sends their words verbatim with their files, under a one-line header it writes itself; you add nothing. It decides whether it may go without asking and may answer need_confirmation with candidates. Load the agent-routing skill first.",
     labels: ["Passing it to the thread", "Passed it to the thread"],
     parameters: z.object({
       source: z.string().describe("src:thread handle from agents_find"),
@@ -767,7 +767,8 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
           },
         }),
         routes: cliCommand({
-          summary: "Threads of the user's this agent writes to (v3 18.3); `rm <number>` forgets one",
+          summary:
+            "Threads of the user's this agent writes to (v3 18.3); `rm <number>` forgets one",
           positionals: [
             { name: "slug", description: "Agent slug", required: true },
             { name: "action", description: "rm", required: false },

@@ -137,12 +137,12 @@ async function briefFooter(rt: Runtime, slug: string, args: StartArgs): Promise<
   lines.push(
     `Authorised outside actions: ${args.authorised?.length ? args.authorised.map((a) => `«${a}»`).join("; ") : "none"}`,
     // v3 8.4: workers reach shared memory through the user's own skill.
-    "Background about the user and his affairs: use the my-memory skill to recall. Save to it only if the task says so.",
+    "Background about the user and their affairs: use the my-memory skill to recall. Save to it only if the task says so.",
   );
   const records = rt.attachmentRecords(slug);
   const names = (args.attachments ?? []).map((h) => records.get(h)?.name).filter(Boolean);
   if (names.length) lines.push(`Attached files: ${names.join(", ")}`);
-  // the user's latest message sets the language; without one, the latest message
+  // The user's latest message sets the language; without one, the latest message
   // of any sender (an agent writing for the user), then the brief.
   const users = [...rt.store.view(slug)].reverse().filter((e) => e.kind === "user");
   const source = users.find((e) => e.kind === "user" && e.sender.kind === "user") ?? users[0];
@@ -361,7 +361,9 @@ export async function stopTask(rt: Runtime, slug: string, ref: string): Promise<
   if (task.route) {
     // v3 18.8: the plugin never stops the user's thread; it can only take back its own queued row.
     if (task.state !== "queued")
-      throw new Error("You cannot stop the user's thread. If he wants that, he opens the thread.");
+      throw new Error(
+        "You cannot stop the user's thread. If they want that, they open the thread.",
+      );
     await takeBack(rt, slug, ref);
     return { state: task.state };
   }
@@ -533,7 +535,8 @@ export async function retryTask(
   ref: string,
 ): Promise<{ state: string }> {
   const task = requireTask(rt, slug, ref);
-  if (task.route) throw new Error("A routed message is not retried; send it again if the user wants.");
+  if (task.route)
+    throw new Error("A routed message is not retried; send it again if the user wants.");
   if (task.state === "closed") throw new Error("That work is closed.");
   if (!task.threadId && task.state === "starting") {
     throw new Error("That work is still starting; its outcome is being checked.");
