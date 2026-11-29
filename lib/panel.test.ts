@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { markMissing, mayCopy } from "./artifacts.ts";
 import { fakeRuntime } from "./fakes.ts";
-import { artifactsPin } from "./panel.ts";
+import { artifactsPin, clearWorking } from "./panel.ts";
 import type { Artifact } from "./types.ts";
 
 const item = (id: string, path: string, over: Partial<Artifact> = {}): Artifact => ({
@@ -115,4 +115,12 @@ test("Neon: a file in a BB worktree under ~/.bb is copied; escapes and secrets a
   expect(await mayCopy(join(ws, "out", "report.md"), agents, kept, { home })).toMatchObject({
     ok: false,
   });
+});
+
+test("clearing working notes reaches a live front desk at its next message", async () => {
+  const { rt, store } = await fakeRuntime({});
+  await store.writeFileText("s", "state", "- waiting for the bank");
+  store.require("s").agent.seedDirty = false;
+  await clearWorking(rt, "s");
+  expect(store.require("s").agent.seedDirty).toBe(true);
 });

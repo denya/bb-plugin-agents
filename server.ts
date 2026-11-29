@@ -366,23 +366,28 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     .then(() => rt.memory?.flush())
     .catch(() => undefined);
 
+  // A setting the seed carries changed: rebuild every seed, and a live session
+  // starts fresh with it before its next message.
+  const reseedAll = () => {
+    for (const slug of store.slugs())
+      void store
+        .run(slug, async () => {
+          const a = store.require(slug).agent;
+          if (a.frontDesk.threadId !== null && !a.seedDirty) {
+            a.seedDirty = true;
+            await store.saveAgent(slug);
+          }
+          await rt.rebuildSeed(slug);
+        })
+        .catch((err) => bb.log.warn(`seed: ${errMessage(err)}`));
+  };
+
   settingsHandle.onChange((next) => {
     const memoryWasOn = hindsight.configured();
     hsConfig = next;
     // The front-desk prompt and tool list name agents_recall only while shared
-    // memory is on: a live session is rebuilt before its next message (7.6).
-    if (hindsight.configured() !== memoryWasOn)
-      for (const slug of store.slugs())
-        void store
-          .run(slug, async () => {
-            const a = store.require(slug).agent;
-            if (a.frontDesk.threadId !== null && !a.seedDirty) {
-              a.seedDirty = true;
-              await store.saveAgent(slug);
-            }
-            await rt.rebuildSeed(slug);
-          })
-          .catch((err) => bb.log.warn(`seed: ${errMessage(err)}`));
+    // memory is on.
+    const memoryChanged = hindsight.configured() !== memoryWasOn;
     void rt.memory
       ?.align()
       .then(() => hindsight.health())
@@ -394,11 +399,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     }
     const ownerChanged = updated.ownerName !== rt.settings.ownerName;
     rt.settings = { ...updated, agentsRoot: rt.settings.agentsRoot };
-    if (ownerChanged) {
-      void (async () => {
-        for (const slug of store.slugs()) await rt.rebuildSeed(slug);
-      })().catch((err) => bb.log.warn(`seed rebuild: ${errMessage(err)}`));
-    }
+    if (memoryChanged || ownerChanged) reseedAll();
     bb.rpc.experimental_invalidateAll();
   });
 

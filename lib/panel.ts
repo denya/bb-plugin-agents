@@ -62,6 +62,11 @@ export function notesRemove(rt: Runtime, slug: string, id: string): Promise<void
 export function clearWorking(rt: Runtime, slug: string): Promise<void> {
   return rt.store.run(slug, async () => {
     await rt.store.writeFileText(slug, "state", "");
+    const a = rt.store.require(slug).agent;
+    if (a.frontDesk.threadId && !a.seedDirty) {
+      a.seedDirty = true;
+      await rt.store.saveAgent(slug);
+    }
     await rt.rebuildSeed(slug);
     rt.signal(slug, "notes");
   });
