@@ -11,6 +11,7 @@ import { addArtifactsFromEntry } from "./artifacts.ts";
 import { returnFor } from "./exchange.ts";
 import { type FileContext, fileLinks } from "./files.ts";
 import { chatNum, newAttachmentHandle, newTicket } from "./ids.ts";
+import { isLimitError, LimitWakes } from "./limits.ts";
 import type { MemorySync } from "./memsync.ts";
 import { resetDecision } from "./reset.ts";
 import type { RoleInfo, Roles } from "./roles.ts";
@@ -138,6 +139,7 @@ export class Runtime {
   readonly working = new Set<string>();
   /** Agents with a front-desk turn the plugin started and not yet settled. */
   readonly awaiting = new Map<string, number>();
+  private readonly limitWakes = new LimitWakes();
   private readonly storageRoots = new Map<string, string | null>();
   private readonly projectNames = new Map<string, string>();
   private readonly loggedOrigins = new Set<string>();
@@ -1216,6 +1218,7 @@ export class Runtime {
     const threadId = task.threadId as string;
     const key = (what: string) => `${threadId}:${o.turnId}:${what}`;
     let terminal = true;
+    let limitHit = false;
     if (o.status === "completed") {
       const env = parseEnvelope(o.text);
       const what =
@@ -1285,6 +1288,7 @@ export class Runtime {
       task.state = "failed";
       task.needsYou = null;
       const text = o.error ? scrub(o.error).slice(0, 500) : "The work failed.";
+      limitHit = isLimitError(o.error);
       task.result = { status: "failed", text, turnId: o.turnId };
       await this.taskEntry(slug, task, "failed", key("failed"), { text, ranMs: o.ranMs });
     } else {
@@ -1311,6 +1315,10 @@ export class Runtime {
         task.wake &&
         (task.state === "done" || task.state === "failed" || task.state === "review")
       ) {
+        await this.sendWake(slug, task);
+      } else if (limitHit && !task.wake && !task.pick && this.limitWakes.take(slug)) {
+        // The front desk restarts it on another model (agent-dispatch 11). A
+        // model the user picked for the turn is theirs to change.
         await this.sendWake(slug, task);
       }
     }

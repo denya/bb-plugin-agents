@@ -100,9 +100,10 @@ function VisFrame({ slug, id }: { slug: string; id: string }) {
           overflow: height !== null && height >= 2000 ? "auto" : "hidden",
         }}
       />
+      {/* On a touch screen the button sits under the chart, not over its corner. */}
       <button
         type="button"
-        className="absolute right-0 top-0 rounded bg-background/80 px-1.5 py-0.5 text-[11px] text-muted-foreground opacity-0 transition-opacity hover:text-foreground group-hover/vis:opacity-100 focus:opacity-100 [@media(hover:none)_and_(pointer:coarse)]:opacity-100"
+        className="absolute right-0 top-0 rounded bg-background/80 px-1.5 py-0.5 text-[11px] text-muted-foreground opacity-0 transition-opacity hover:text-foreground group-hover/vis:opacity-100 focus:opacity-100 [@media(hover:none)_and_(pointer:coarse)]:static [@media(hover:none)_and_(pointer:coarse)]:ml-auto [@media(hover:none)_and_(pointer:coarse)]:block [@media(hover:none)_and_(pointer:coarse)]:bg-transparent [@media(hover:none)_and_(pointer:coarse)]:opacity-100"
         onClick={() =>
           void rpc
             .call("vis.source", { slug, id })

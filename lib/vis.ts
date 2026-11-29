@@ -240,8 +240,17 @@ else if(e.source===parent&&d.type==="agents-vis-theme"&&d.vars&&typeof d.vars===
 /** Color schemes a frame may take from the page, so it stays transparent in dark mode. */
 const SCHEME_RE = "/^(normal|light|dark|light dark|dark light)$/";
 
+/**
+ * Fallback theme for a client that passes no colour variables (seen on the
+ * iPhone app): charts keep visible colours. Values the page posts override these.
+ */
+const FALLBACK_VARS =
+  ":root{--foreground:CanvasText;--muted-foreground:GrayText;--border:color-mix(in srgb,CanvasText 18%,transparent);--card:transparent;--brand:#6366f1;--success:#16a34a;--warning:#d97706;--destructive:#dc2626;--chart-1:#6366f1;--chart-2:#0891b2;--chart-3:#d97706;--chart-4:#a855f7;--chart-5:#e11d48;--chart-6:#65a30d;--radius:6px}";
+
 const BASE_STYLE =
-  "<style>html,body{margin:0;padding:0}body{background:transparent;color:var(--foreground);font:14px/1.5 var(--font-sans,system-ui,sans-serif);overflow-x:auto;overflow-y:hidden}</style>";
+  "<style>" +
+  FALLBACK_VARS +
+  "html,body{margin:0;padding:0}body{background:transparent;color:var(--foreground);font:14px/1.5 var(--font-sans,system-ui,sans-serif);overflow-x:auto;overflow-y:hidden}</style>";
 
 const REPORTER = `<script>(function(){
 function post(){var b=document.body;if(!b)return;var h=Math.ceil(Math.max(b.scrollHeight,b.getBoundingClientRect().height));parent.postMessage({type:"agents-vis-height",height:h},"*");}

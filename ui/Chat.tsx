@@ -80,11 +80,13 @@ function duration(ms: number | undefined): string {
 
 /**
  * Nothing in a message is wider than the column: long words and links wrap.
- * BB's Markdown already scrolls tables and code sideways in their own block;
- * cells keep a readable width, so a wide table scrolls instead of squeezing.
+ * BB's Markdown already scrolls tables and code sideways in their own block.
+ * Tables are compact so five short columns fit a phone (390 px): small cell
+ * padding, a modest minimum width and 13 px text on narrow screens; text
+ * wraps, nothing is cut, and a wider table still scrolls.
  */
 const CONTAIN =
-  "[overflow-wrap:anywhere] [&_table]:[overflow-wrap:normal] [&_td]:min-w-24 [&_th]:whitespace-nowrap [&_pre]:max-w-full [&_pre]:overflow-x-auto [&_img]:max-w-full";
+  "[overflow-wrap:anywhere] [&_table]:[overflow-wrap:normal] [&_td]:min-w-10 [&_th]:whitespace-nowrap [&_td]:px-1.5 [&_th]:px-1.5 [&_td]:py-1 [&_th]:py-1 max-sm:[&_table]:text-[13px] [&_pre]:max-w-full [&_pre]:overflow-x-auto [&_img]:max-w-full";
 
 // ----- hover action bar (spec 10.2) -----------------------------------------------
 
