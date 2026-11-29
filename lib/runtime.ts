@@ -8,6 +8,7 @@ import { join, resolve } from "node:path";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { addArtifactsFromEntry } from "./artifacts.ts";
+import { bindPlace, prebindPlace } from "./computer.ts";
 import { returnFor } from "./exchange.ts";
 import { type FileContext, fileLinks } from "./files.ts";
 import { chatNum, newAttachmentHandle, newTicket } from "./ids.ts";
@@ -1507,6 +1508,11 @@ export class Runtime {
       return plan;
     }
     const resolved = plan;
+    // Agent VM link: let the worker's first session already have the browser tools.
+    if (task.computer && fd.threadId)
+      await prebindPlace(this.sdk, slug, fd.threadId).catch((e) =>
+        this.bb.log.warn(`vm prebind failed: ${errMessage(e)}`),
+      );
     try {
       const thread = await this.sdk.threads.spawn({
         projectId: resolved.projectId,
@@ -1523,6 +1529,10 @@ export class Runtime {
         pluginMetadata: { ticket, role: "worker", agent: slug, task: task.ref },
         input: resolved.input,
       });
+      if (task.computer)
+        await bindPlace(this.sdk, slug, thread.id).catch((e) =>
+          this.bb.log.warn(`vm bind failed: ${errMessage(e)}`),
+        );
       await this.attachWorker(slug, task, thread.id);
       return null;
     } catch (err) {

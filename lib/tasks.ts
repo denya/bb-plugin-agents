@@ -2,6 +2,7 @@
 
 import { z } from "zod";
 import { markMissing } from "./artifacts.ts";
+import { computerBriefLines, ensurePlace, type PlaceForTask, whyNoComputer } from "./computer.ts";
 import { EXCHANGE_BRIEF_LINE, exchangeOfTurn } from "./exchange.ts";
 import { sourceLines } from "./find.ts";
 import { newTaskRef, sha256 } from "./ids.ts";
@@ -36,6 +37,8 @@ export interface StartArgs {
   attachments?: string[] | undefined;
   authorised?: string[] | undefined;
   wake?: boolean | undefined;
+  /** The worker drives this agent's own browser place (Agent VM plugin). */
+  computer?: boolean | undefined;
 }
 
 export function detectLanguage(text: string): string {
@@ -168,8 +171,14 @@ export function workDirName(now = new Date()): string {
   return `work-${stamp}-${Math.random().toString(36).slice(2, 5)}`;
 }
 
-async function briefFooter(rt: Runtime, slug: string, args: StartArgs): Promise<string> {
+async function briefFooter(
+  rt: Runtime,
+  slug: string,
+  args: StartArgs,
+  place: PlaceForTask | null = null,
+): Promise<string> {
   const lines: string[] = ["", "---"];
+  if (place) lines.push(...computerBriefLines(place));
   if (args.where.mode === "scratch" || args.where.mode === "read") {
     lines.push(
       `Your workspace is shared with other work of this agent. Put every file you create under ./${workDirName()}/ and list those paths under FILES:.`,
@@ -258,7 +267,17 @@ export async function startTask(
   // v3 19.5: work started while answering another agent carries the lineage
   // and a line that no confirmation exemption applies.
   const exchange = exchangeOfTurn(rt, slug);
-  const brief = `${args.brief.trim()}\n${await briefFooter(rt, slug, args)}${exchange ? `\n${EXCHANGE_BRIEF_LINE}` : ""}`;
+  // Agent VM link: the agent's own place, refused with a plain reason when the plugin is absent.
+  let place: PlaceForTask | null = null;
+  if (args.computer) {
+    const why = await whyNoComputer(rt.sdk);
+    if (why)
+      throw new Error(
+        `Cannot start browser work: ${why}. Start it without computer, or ask the user.`,
+      );
+    place = await ensurePlace(rt.sdk, slug);
+  }
+  const brief = `${args.brief.trim()}\n${await briefFooter(rt, slug, args, place)}${exchange ? `\n${EXCHANGE_BRIEF_LINE}` : ""}`;
   const now = new Date().toISOString();
   const task: Task = {
     ref,
@@ -284,6 +303,7 @@ export async function startTask(
     attachments: args.attachments ?? [],
     authorised: args.authorised ?? [],
     wake: args.wake ?? false,
+    ...(place ? { computer: { place: place.place } } : {}),
     wakeDelivery: null,
     brief,
     lastInstruction: null,

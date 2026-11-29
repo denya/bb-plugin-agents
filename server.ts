@@ -484,6 +484,12 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         .optional()
         .describe("Outside actions the user already approved"),
       wake: z.boolean().optional().describe("true: you get the result and act on it yourself"),
+      computer: z
+        .boolean()
+        .optional()
+        .describe(
+          "true: the worker gets this agent's own browser (a real Chrome with saved logins that the user can watch and take over); needs the Agent VM plugin",
+        ),
     }),
     run: (slug, args) => startTask(rt, slug, args),
   });

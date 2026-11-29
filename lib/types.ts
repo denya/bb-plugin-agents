@@ -189,6 +189,8 @@ export interface Task {
   attachments: string[];
   authorised: string[];
   wake: boolean;
+  /** The worker drives this agent's browser place in the Agent VM plugin. */
+  computer?: { place: string } | null;
   wakeDelivery: WakeDelivery | null;
   /** v3 6.3: the pick the task was started under (also for image tasks). */
   pick?: ModelPick | null;
