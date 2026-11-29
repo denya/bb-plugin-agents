@@ -1,28 +1,27 @@
+## What it is
+
+A front desk for your long-running agents. Each agent owns one topic, such as a house, money or a product, and has one chat. You write or dictate there. The agent replies in a line, hands the work to background threads and posts each result back as a card with its tables, charts and files.
+
 ## Why
 
-A subject you care about for weeks (a house, money, a product, a client) grows a dozen BB threads, each with a huge context, and every new idea raises the same question: which thread do I write in? Front Desk Agents gives each topic one agent with one chat. That chat is the only place you write to about the topic; the agent does the sorting.
+A topic you work on for weeks soon has a dozen BB threads, each with a huge context, and you no longer know which one to write in. With an agent, the chat is the only place you write to about that topic. Its context stays small, so it stays quick however long the topic lives.
 
 ## What you get
 
-- An **Agents** page in BB's navigation. Each agent owns one topic and keeps its own chat, notes and instructions.
-- **Floquet**, a general assistant, ready on first install. Presets on the New agent page: **Manetes**, a developer agent that improves this plugin from your requests, and **Scout**, a researcher that answers with sources. Or describe your own agent in a sentence or two.
-- Work in the background. The agent answers in a line, starts hidden worker threads and posts each result into the chat as a card with its files, tables and charts. Several requests in one message become several pieces of work; up to two run per agent at once.
-- Notes: when you state a rule or preference, the agent saves it and applies it to every later message. You can edit notes on the agent's page.
-- Routines: "every weekday at 9 check the inbox and tell me what needs me". Runs only read and draft; anything outward waits for your yes in the chat.
-- Routing into your own threads: when a message is about a matter that already has a BB thread, the agent passes your words there, verbatim, and asks first when the thread is not clear.
-- Agents can ask each other within hourly and daily limits. A request from another agent never counts as your permission.
-- A `bb agents` command for listing, messaging and inspecting agents from the terminal.
+- Workers on any provider you have in BB: Claude Code, Codex, Grok, Gemini, Cursor and others. You can pick a model for each message.
+- Routines: work an agent runs by itself on a schedule, once later, or when one of your threads fails. A run only reads and drafts; it waits for your yes before it sends anything.
+- Memory for each agent: rules and preferences you state are kept as notes and apply to every later message.
+- Agents that ask each other. A request from another agent never counts as your permission.
+- Starred results and a Files tab for what the workers made.
+- Ready-made agents: Floquet, a general assistant created on install; Manetes, a developer agent that improves this plugin; Scout, a researcher that answers with sources.
+- Works at phone width, and from the terminal with `bb agents`.
 
-## How it works
+## Costs and safety
 
-Every agent has a hidden front-desk thread that reads your message and decides: answer, start work, follow up on running work, route it, or ask one short question. Its context is rebuilt from the agent's instructions, notes and recent messages, so it stays small. Workers are ordinary BB threads with a written brief; their results return to the agent's chat. Your data stays in plain files under `~/.bb/agents`.
-
-## Requirements and costs
-
-- A provider in BB for the front desk and the workers. The front desk defaults to Claude Code with `claude-opus-5-5`; workers default to the first available coding provider. Any provider and model from BB's catalog can be set in the plugin settings.
-- Each message and each worker is a BB thread on that provider and uses its quota.
-- Workers run in permission mode `auto` by default; switch to `accept-edits` in the settings to approve each change.
-- Optional and off by default: shared memory, through a memory skill line for workers or a self-hosted Hindsight server reachable over Tailscale.
+- Every message and every worker is a normal BB thread, so it uses your provider's quota. Up to five workers run per agent at a time.
+- Workers run in permission mode `auto`. Switch to `accept-edits` in the settings to approve each change.
+- Shared memory is off unless you turn it on.
+- Your data stays in plain files under `~/.bb/agents`.
 
 ## Source
 

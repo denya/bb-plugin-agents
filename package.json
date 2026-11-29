@@ -4,16 +4,17 @@
   "type": "module",
   "private": true,
   "license": "MIT",
-  "description": "Front Desk Agents for BB: one chat per topic that hands work to background threads and posts each result back.",
+  "description": "A front desk for your long-running BB agents: one chat per topic, while background threads do the work.",
   "keywords": [
     "bb-plugin",
     "agents",
     "front-desk",
     "background-workers",
+    "routines",
+    "memory",
     "delegation",
     "orchestration",
     "assistant",
-    "routines",
     "chat"
   ],
   "engines": {
@@ -22,7 +23,7 @@
   },
   "bb": {
     "name": "Front Desk Agents",
-    "description": "One agent per topic, one chat each. When a subject piles up a dozen threads, its agent becomes the single place you write to: it answers in a line, hands the work to background threads and posts each result back as a card. Ready on install: Floquet, a first agent to talk to; Manetes, a developer agent for this plugin, is one click away. Workers run on the providers you already use in BB and count against their quota. Shared memory is optional and off.",
+    "description": "A front desk for your long-running agents: one chat per topic, while background threads do the work. You write or dictate; the agent replies in a line, starts workers on Claude Code, Codex, Grok, Gemini or any other provider in BB, and posts each result back as a card. Each agent has its own memory, runs routines on a schedule or when a thread fails, and can ask your other agents. Floquet, a first agent, is ready on install. Shared memory is off unless you turn it on.",
     "branding": {
       "icon": "Bot"
     },
@@ -36,6 +37,14 @@
     "category": "agents-and-providers",
     "secondaryCategories": [
       "tasks-and-workflows"
+    ],
+    "screenshots": [
+      "docs/screenshots/hero.png",
+      "docs/screenshots/chat-chart.png",
+      "docs/screenshots/routines.png",
+      "docs/screenshots/starred.png",
+      "docs/screenshots/phone.png",
+      "docs/screenshots/presets.png"
     ]
   },
   "scripts": {
