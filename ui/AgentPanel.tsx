@@ -76,12 +76,14 @@ function Section({ title, hint, children }: { title: string; hint?: string; chil
 
 function useAct() {
   const [msg, setMsg] = useState<{ text: string; error: boolean } | null>(null);
-  const act = async (work: () => Promise<unknown>, done?: string) => {
+  const act = async (work: () => Promise<unknown>, done?: string): Promise<boolean> => {
     try {
       await work();
       setMsg(done ? { text: done, error: false } : null);
+      return true;
     } catch (err) {
       setMsg({ text: errorText(err), error: true });
+      return false;
     }
   };
   const line = msg ? (
@@ -942,6 +944,82 @@ function WhereItWorks({ agent }: { agent: AgentSummary }) {
   );
 }
 
+function AgentSkills({ agent }: { agent: AgentSummary }) {
+  const rpc = useRpc<typeof rpcContract>();
+  const [adding, setAdding] = useState("");
+  const [busy, setBusy] = useState(false);
+  const { act, line } = useAct();
+  const add = async () => {
+    const v = adding.trim();
+    if (!v || busy) return;
+    setBusy(true);
+    const ok = await act(() => rpc.call("agents.skills.add", { slug: agent.slug, path: v }));
+    setBusy(false);
+    if (ok) setAdding("");
+  };
+  return (
+    <Section
+      title="Skills"
+      hint="Skill folders its workers read when a task matches. Other agents do not get them."
+    >
+      {agent.skills.length ? (
+        <ul className="space-y-1.5">
+          {agent.skills.map((s) => (
+            <li
+              key={s.path}
+              className="flex items-start gap-2 rounded-lg border border-border px-2.5 py-1.5"
+            >
+              <Icon name="File" className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+              <div className="min-w-0 flex-1">
+                <p className="text-sm">{s.name}</p>
+                <p className="break-words text-xs text-muted-foreground">{s.description}</p>
+                <p className="break-all font-mono text-[11px] text-muted-foreground/80">{s.path}</p>
+              </div>
+              <button
+                type="button"
+                className={btn}
+                aria-label={`Remove ${s.name}`}
+                onClick={() =>
+                  void act(() =>
+                    rpc.call("agents.skills.remove", { slug: agent.slug, name: s.name }),
+                  )
+                }
+              >
+                <Icon name="X" className="size-3.5" />
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="text-xs text-muted-foreground">No skills of its own.</p>
+      )}
+      <div className="flex items-center gap-2">
+        <input
+          value={adding}
+          onChange={(e) => setAdding(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") void add();
+          }}
+          disabled={busy}
+          placeholder="Skill folder with SKILL.md"
+          className={field}
+          aria-label="Add a skill folder"
+        />
+        <button
+          type="button"
+          className={btn}
+          disabled={busy || !adding.trim()}
+          aria-label="Add the skill"
+          onClick={() => void add()}
+        >
+          <Icon name={busy ? "Spinner" : "Plus"} className="size-3.5" />
+        </button>
+      </div>
+      {line}
+    </Section>
+  );
+}
+
 /** Shown only when Hindsight is configured (7.5 item 6). */
 function SharedMemorySettings({ agent }: { agent: AgentSummary }) {
   const rpc = useRpc<typeof rpcContract>();
@@ -1301,6 +1379,7 @@ function SettingsPart({ agent }: { agent: AgentSummary }) {
       </Section>
       <Instructions slug={agent.slug} />
       <WhereItWorks agent={agent} />
+      <AgentSkills agent={agent} />
       {data?.hindsight && data.hindsight !== "off" ? <SharedMemorySettings agent={agent} /> : null}
       <ThreadsOfAgent agent={agent} />
       <Routes slug={agent.slug} />

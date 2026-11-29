@@ -4,10 +4,18 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { cliCommand, PluginCliError } from "@get-bb/plugin-sdk";
+import { skillsText } from "./agentSkills.ts";
 import { mayCopy } from "./artifacts.ts";
 import { listForAgent, setProject, setThread } from "./bindings.ts";
 import { ask } from "./exchange.ts";
-import { removeAvatar, saveSections, setAvatar, updateAgent } from "./ops.ts";
+import {
+  addAgentSkill,
+  removeAgentSkill,
+  removeAvatar,
+  saveSections,
+  setAvatar,
+  updateAgent,
+} from "./ops.ts";
 import { artifactsList, notesList, notesRemove, notesSave, starsList } from "./panel.ts";
 import { cliFire, RoutineCliError, routineRows } from "./routines.ts";
 import type { Runtime } from "./runtime.ts";
@@ -221,6 +229,40 @@ export function v3Commands(rt: Runtime, needAgent: (slug: string) => string) {
           { ...view, notes: view.notes.map(({ id: _id, ...n }) => n) },
           `${text}\n${view.used} of ${view.limit} characters`,
         );
+      },
+    }),
+    skills: cliCommand({
+      summary: "Skills of an agent, which its workers read: add <folder with SKILL.md> · rm <name>",
+      positionals: [
+        { name: "slug", description: "Agent slug", required: true },
+        { name: "action", description: "add | rm", required: false },
+        { name: "rest", description: "Skill folder or name", required: false, variadic: true },
+      ],
+      options: { json },
+      run: async ({ positionals, options }) => {
+        const slug = needAgent(positionals.slug);
+        const rest = (positionals.rest ?? []).join(" ").trim();
+        try {
+          if (positionals.action === "add") {
+            if (!rest) throw new PluginCliError("Give the skill folder.", { code: "usage" });
+            const ref = await addAgentSkill(rt, slug, rest);
+            return out(options.json, ref, `Skill ${ref.name} added: ${ref.path}`);
+          }
+          if (positionals.action === "rm") {
+            if (!rest) throw new PluginCliError("Give the skill name.", { code: "usage" });
+            await removeAgentSkill(rt, slug, rest);
+            return out(options.json, { removed: rest }, `Skill ${rest} removed.`);
+          }
+        } catch (err) {
+          if (err instanceof PluginCliError) throw err;
+          throw new PluginCliError(err instanceof Error ? err.message : String(err), {
+            code: "invalid",
+          });
+        }
+        if (positionals.action)
+          throw new PluginCliError("Use add <folder> or rm <name>.", { code: "usage" });
+        const skills = rt.store.require(slug).agent.skills ?? [];
+        return out(options.json, { skills }, skillsText(skills));
       },
     }),
     files: cliCommand({

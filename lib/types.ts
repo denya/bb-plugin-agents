@@ -70,6 +70,16 @@ export interface AgentJson {
   /** v3 19.5: talk switches. */
   mayAsk?: boolean;
   mayBeAsked?: boolean;
+  /** Skills of this agent: references to skill folders outside BB (lib/agentSkills.ts). */
+  skills?: AgentSkill[];
+}
+
+export interface AgentSkill {
+  /** Absolute skill folder holding SKILL.md. */
+  path: string;
+  name: string;
+  description: string;
+  addedAt: string;
 }
 
 export type RouteRule = "reply" | "bound" | "known" | "title" | "confirmed";

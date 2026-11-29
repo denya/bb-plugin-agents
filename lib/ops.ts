@@ -1,6 +1,7 @@
 // Agent-level operations shared by RPC (page) and CLI (spec 7.10, 7.11).
 
 import { randomBytes } from "node:crypto";
+import { readSkillRef, refreshSkillRefs, withoutSkill, withSkill } from "./agentSkills.ts";
 import { markMissing } from "./artifacts.ts";
 import { clearAvatar, decodeDataUrl, isSingleEmoji, writeAvatar } from "./avatar.ts";
 import { type Activity, activityOf } from "./bindings.ts";
@@ -8,13 +9,14 @@ import { sha256, slugify } from "./ids.ts";
 import { alignSync } from "./notes.ts";
 import { findPreset, isOwnCheckout, pluginSourceDir } from "./presets.ts";
 import { takeBack } from "./route.ts";
-import { errMessage, type Runtime } from "./runtime.ts";
+import { AGENTS_ROOT_DENY, errMessage, type Runtime } from "./runtime.ts";
 import { scrub } from "./scrub.ts";
 import { newAgentJson } from "./store.ts";
 import { archiveCheck } from "./tasks.ts";
 import {
   type AgentFile,
   type AgentJson,
+  type AgentSkill,
   type Binding,
   charCount,
   FILE_LIMITS,
@@ -54,6 +56,8 @@ export interface AgentSummary {
   bindings: Array<{ projectId?: string; path?: string; note: string; label: string }>;
   /** Routines that are on (not paused, blocked or spent), for the header button. */
   routines: number;
+  /** Skills of this agent (lib/agentSkills.ts). */
+  skills: AgentSkill[];
 }
 
 function lastPublic(entries: readonly PublicEntry[]): { line: string; at: string | null } {
@@ -107,6 +111,7 @@ export function summarize(rt: Runtime, slug: string): AgentSummary {
       label: b.projectId ? (rt.projectName(b.projectId) ?? "A project") : (b.path ?? ""),
     })),
     routines: record.routines.routines.filter((r) => r.paused === null).length,
+    skills: record.agent.skills ?? [],
   };
 }
 
@@ -223,6 +228,50 @@ export async function updateAgent(rt: Runtime, input: AgentUpdate): Promise<Agen
     rt.signal(input.slug, "updated");
     return summarize(rt, input.slug);
   });
+}
+
+// ----- per-agent skills ----------------------------------------------------------
+
+/** Attaches a skill folder by reference; the same path again refreshes it. */
+export async function addAgentSkill(rt: Runtime, slug: string, path: string): Promise<AgentSkill> {
+  rt.store.require(slug);
+  const ref = await readSkillRef(path, AGENTS_ROOT_DENY(rt.store.root), new Date().toISOString());
+  return rt.store.run(slug, async () => {
+    const a = rt.store.require(slug).agent;
+    a.skills = withSkill(a.skills ?? [], ref);
+    await skillsChanged(rt, slug);
+    return ref;
+  });
+}
+
+export async function removeAgentSkill(rt: Runtime, slug: string, name: string): Promise<void> {
+  await rt.store.run(slug, async () => {
+    const a = rt.store.require(slug).agent;
+    a.skills = withoutSkill(a.skills ?? [], name);
+    await skillsChanged(rt, slug);
+  });
+}
+
+/** At start: each agent's skills re-read from their SKILL.md files, in memory. */
+export async function refreshAllSkills(rt: Runtime): Promise<void> {
+  for (const slug of rt.store.slugs()) {
+    const a = rt.store.require(slug).agent;
+    if (!a.skills?.length) continue;
+    const next = await refreshSkillRefs(a.skills, AGENTS_ROOT_DENY(rt.store.root));
+    if (JSON.stringify(next) === JSON.stringify(a.skills)) continue;
+    a.skills = next;
+    a.seedDirty = a.frontDesk.threadId !== null;
+    await rt.store.saveAgent(slug);
+  }
+}
+
+/** Workers pick the list up at their next start; the front desk's seed is rebuilt and reset. */
+async function skillsChanged(rt: Runtime, slug: string): Promise<void> {
+  const a = rt.store.require(slug).agent;
+  a.seedDirty = a.frontDesk.threadId !== null;
+  await rt.store.saveAgent(slug);
+  await rt.rebuildSeed(slug);
+  rt.signal(slug, "updated");
 }
 
 // ----- sections (spec v3 3.1, 4) ------------------------------------------------------

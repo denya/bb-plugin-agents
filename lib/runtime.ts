@@ -7,6 +7,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
+import { skillsBlock } from "./agentSkills.ts";
 import { addArtifactsFromEntry } from "./artifacts.ts";
 import { bindPlace, prebindPlace, unprebindPlace } from "./computer.ts";
 import { returnFor } from "./exchange.ts";
@@ -321,6 +322,7 @@ export class Runtime {
         projectName: (id) => this.projectName(id),
         ownerName: this.settings.ownerName,
         sharedMemory: this.memoryOn(),
+        skills: record.agent.skills ?? [],
       }),
     );
   }
@@ -367,8 +369,14 @@ export class Runtime {
         ...(seed ? { instructions: seed } : {}),
       };
     }
+    // The agent's own skills, from memory only: this callback is synchronous.
+    const own = info?.role === "worker" ? skillsBlock(this.store.get(info.slug)?.agent.skills) : "";
     if (info?.role === "worker")
-      return { tools: [], skills: WORKER_SKILLS, instructions: WORKER_RULES };
+      return {
+        tools: [],
+        skills: WORKER_SKILLS,
+        instructions: own ? `${WORKER_RULES}\n\n${own}` : WORKER_RULES,
+      };
     return { tools: [], skills: OTHER_SKILLS };
   }
 

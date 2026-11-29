@@ -88,6 +88,14 @@ export const rpcContract = defineRpcContract({
       .strict(),
     output: json<AgentSummary>(),
   },
+  "agents.skills.add": {
+    input: z.object({ slug, path: z.string().trim().min(1).max(1000) }).strict(),
+    output: json<AgentSummary>(),
+  },
+  "agents.skills.remove": {
+    input: z.object({ slug, name: z.string().min(1).max(64) }).strict(),
+    output: json<AgentSummary>(),
+  },
   "presets.list": {
     input: z.null(),
     output: z.object({

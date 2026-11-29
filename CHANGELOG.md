@@ -2,6 +2,14 @@
 
 ## 0.2.0 — first public release (unreleased)
 
+- Skills of an agent: attach skill folders (a `SKILL.md` with name and
+  description) to one agent in Settings → Skills or with `bb agents skills
+  <agent> add <folder>` / `rm <name>`. Stored as references in agent.json,
+  never copied, so a skill that uses its repo's scripts keeps working. The
+  agent's workers get each skill's name, description and SKILL.md path in
+  their instructions and read it when the task matches; its front desk gets
+  the names to put in briefs. Other agents get nothing. Paths inside the
+  agents folder, ~/.ssh, ~/.gnupg or the Keychains are refused.
 - Agent list order: a setting, Agent list order (`agentListOrder`).
   Manual keeps the drag order. Latest message sorts each section with unread
   agents first, then by the newest message; dragging is off then, and the

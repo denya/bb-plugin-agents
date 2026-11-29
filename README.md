@@ -48,6 +48,12 @@ shapes buttons in the chat header; settings, memory and routines are in its
 
 ![The Starred tab with a quote table and a photo of a boiler label](docs/screenshots/starred.png)
 
+### Give an agent its own skills
+
+Attach a skill folder to one agent (Settings → Skills, or `bb agents skills
+<agent> add <folder>`). Its workers read that skill when a task matches;
+other agents never see it. The folder stays where it is, nothing is copied.
+
 ### Use it from your phone
 
 The same chats work at phone width, so you can dictate a task on the go.

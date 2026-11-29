@@ -30,6 +30,7 @@ import { newClientKey, sha256 } from "./lib/ids.ts";
 import { MemorySync } from "./lib/memsync.ts";
 import { migrateAll } from "./lib/migrate.ts";
 import {
+  addAgentSkill,
   archiveAgent,
   chatList,
   createAgent,
@@ -40,6 +41,8 @@ import {
   markRead,
   moveAgent,
   openTaskCount,
+  refreshAllSkills,
+  removeAgentSkill,
   removeAvatar,
   saveSections,
   setAvatar,
@@ -335,6 +338,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
   const rt = new Runtime(bb, store, roles, settings);
   rt.onRoutineSettled = (slug, task) => settleRun(rt, slug, task);
   rt.memory = new MemorySync(rt, hindsight, () => String(hsConfig.hindsightWriter || "bb-agents"));
+  await refreshAllSkills(rt);
   for (const slug of store.slugs()) await rt.rebuildSeed(slug);
   // First install: one friendly agent to talk to, created once. The marker keeps
   // it from coming back after the user archives or removes every agent.
@@ -776,6 +780,14 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       items: PRESETS.map(({ id, name, emoji, blurb }) => ({ id, name, emoji, blurb })),
     }),
     "agents.update": (input) => updateAgent(rt, input),
+    "agents.skills.add": async (input) => {
+      await addAgentSkill(rt, input.slug, input.path);
+      return summarize(rt, input.slug);
+    },
+    "agents.skills.remove": async (input) => {
+      await removeAgentSkill(rt, input.slug, input.name);
+      return summarize(rt, input.slug);
+    },
     "workerDefault.get": async () => {
       await rt.ensureContext().catch(() => undefined);
       const d = workerDefaultOf(await settingsHandle.get());
