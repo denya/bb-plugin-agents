@@ -93,6 +93,49 @@ export function useStarFocus(slug: string) {
   return f && f.slug === slug ? f : null;
 }
 
+// ----- the background-work panel beside the chat --------------------------------
+// One flag for all agents, like a messenger's info pane. A wide window
+// remembers it; on a phone the panel is a sheet and always starts closed.
+
+const BG_KEY = "agents:background-open";
+let bgOpen = (() => {
+  try {
+    return !isNarrow() && localStorage.getItem(BG_KEY) === "1";
+  } catch {
+    return false;
+  }
+})();
+const bgListeners = new Set<() => void>();
+const bgSubscribe = (l: () => void) => {
+  bgListeners.add(l);
+  return () => bgListeners.delete(l);
+};
+
+export function setBackgroundOpen(open: boolean): void {
+  if (open === bgOpen) return;
+  bgOpen = open;
+  if (!isNarrow()) {
+    try {
+      localStorage.setItem(BG_KEY, open ? "1" : "0");
+    } catch {
+      // Storage off: the choice lasts for this window only.
+    }
+  }
+  for (const l of bgListeners) l();
+}
+
+export function toggleBackground(): void {
+  setBackgroundOpen(!bgOpen);
+}
+
+export function useBackgroundOpen(): boolean {
+  return useSyncExternalStore(
+    bgSubscribe,
+    () => bgOpen,
+    () => false,
+  );
+}
+
 /** A phone-width window, where the side panel covers the chat. */
 export function isNarrow(): boolean {
   return typeof window !== "undefined" && window.matchMedia("(max-width: 767px)").matches;

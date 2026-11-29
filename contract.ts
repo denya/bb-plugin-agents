@@ -239,7 +239,7 @@ export const rpcContract = defineRpcContract({
   },
   "tasks.list": {
     input: z.object({ slug }).strict(),
-    output: z.object({ tasks: z.array(json<TaskView>()) }),
+    output: z.object({ tasks: z.array(json<TaskView>()), maxWorkers: z.number().int() }),
     tags: ({ slug }) => [`tasks:${slug}`],
   },
   "tasks.stop": {

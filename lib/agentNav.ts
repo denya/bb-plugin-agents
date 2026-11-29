@@ -50,6 +50,23 @@ export function topTabOf(part: PanelPart): TopTab {
 /** The part the Agent tab shows before the user picks one. */
 export const DEFAULT_PART: PanelPart = "starred";
 
+/**
+ * The background-work panel beside the chat. Not a header icon of its own:
+ * the "N working" status in the title toggles it (a count on a phone, shown
+ * only while work runs), and the ⋯ menu always has it, first.
+ */
+export const BACKGROUND: PartInfo = {
+  label: "Background work",
+  icon: "agents-background",
+  fallback: "Loader",
+};
+
+/** The background line in the ⋯ menu, with what runs or waits now. */
+export function backgroundLabel(open: boolean, live: number): string {
+  const base = open ? "Hide background work" : BACKGROUND.label;
+  return live > 0 ? `${base} · ${live}` : base;
+}
+
 /** The routines line in the ⋯ menu, with the active count. */
 export function routinesLabel(active: number): string {
   return active > 0 ? `Routines · ${active} active` : "Routines";

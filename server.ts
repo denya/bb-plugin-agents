@@ -923,7 +923,10 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       await markRead(rt, requireSlug(slug), entryIds);
       return { ok: true as const };
     },
-    "tasks.list": ({ slug }) => ({ tasks: tasksList(rt, requireSlug(slug)) }),
+    "tasks.list": ({ slug }) => ({
+      tasks: tasksList(rt, requireSlug(slug)),
+      maxWorkers: rt.settings.maxWorkers,
+    }),
     "tasks.stop": ({ slug, task }) => store.run(requireSlug(slug), () => stopTask(rt, slug, task)),
     "tasks.close": ({ slug, task }) =>
       store.run(requireSlug(slug), () => closeTask(rt, slug, task)),

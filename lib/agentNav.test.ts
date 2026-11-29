@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  backgroundLabel,
   DEFAULT_PART,
   HEADER_PARTS,
   MENU_PARTS,
@@ -29,6 +30,12 @@ describe("agent header", () => {
   test("artifacts do not use a folder icon", () => {
     expect(PARTS.files.icon).not.toMatch(/folder/i);
     expect(PARTS.files.label).toBe("Artifacts");
+  });
+  test("background work adds no header icon; the ⋯ menu line carries the live count", () => {
+    expect([...HEADER_PARTS]).not.toContain("background");
+    expect(backgroundLabel(false, 0)).toBe("Background work");
+    expect(backgroundLabel(false, 4)).toBe("Background work · 4");
+    expect(backgroundLabel(true, 4)).toBe("Hide background work · 4");
   });
   test("routines label carries the active count", () => {
     expect(routinesLabel(0)).toBe("Routines");

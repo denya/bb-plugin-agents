@@ -13,13 +13,21 @@ import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
 import { rpcContract } from "../contract.ts";
-import { HEADER_PARTS, MENU_PARTS, PARTS, routinesLabel } from "../lib/agentNav.ts";
+import {
+  BACKGROUND,
+  backgroundLabel,
+  HEADER_PARTS,
+  MENU_PARTS,
+  PARTS,
+  routinesLabel,
+} from "../lib/agentNav.ts";
+import { toggleLabel } from "../lib/background.ts";
 import { Avatar } from "./Avatar.tsx";
 import { AgentChat } from "./Chat.tsx";
 import { decodeSlug, elapsed } from "./format.ts";
 import { Menu, type MenuItem } from "./Menu.tsx";
 import { AgentsOverview } from "./Overview.tsx";
-import { type PanelPart, setPanelPart } from "./panelState.ts";
+import { type PanelPart, setPanelPart, toggleBackground, useBackgroundOpen } from "./panelState.ts";
 import {
   AGENT_TAB,
   errorText,
@@ -58,11 +66,10 @@ export { AgentList } from "./Sidebar.tsx";
 export function AgentHeaderTitle({ subPath }: { subPath: string }) {
   const panel = useAppPanel();
   const agent = useCurrentAgent(subPath);
+  const bgOpen = useBackgroundOpen();
   if (!agent) return <span className="font-medium">Agents</span>;
-  const parts = [
-    agent.running > 0 ? `${agent.running} working` : "",
-    agent.needsYou > 0 ? `${agent.needsYou} need you` : "",
-  ].filter(Boolean);
+  const status = toggleLabel(agent.running, agent.needsYou);
+  const live = agent.running + agent.needsYou;
   return (
     <span className="flex min-w-0 items-center gap-2">
       <button
@@ -83,10 +90,22 @@ export function AgentHeaderTitle({ subPath }: { subPath: string }) {
         />
         <span className="truncate font-medium">{agent.name}</span>
       </button>
-      {parts.length ? (
-        <span className="hidden shrink-[2] truncate text-xs text-muted-foreground sm:inline">
-          {parts.join(" · ")}
-        </span>
+      {status ? (
+        // The status toggles the background-work panel: no extra header icon.
+        <button
+          type="button"
+          onClick={toggleBackground}
+          aria-pressed={bgOpen}
+          aria-label={`${status}: ${bgOpen ? "hide" : "show"} background work`}
+          title={bgOpen ? "Hide background work" : "Show background work"}
+          className={`flex h-7 min-w-0 shrink-[2] items-center gap-1 rounded-full px-2 text-xs hover:bg-state-hover hover:text-foreground ${
+            bgOpen ? "bg-state-hover text-foreground" : "text-muted-foreground"
+          } ${agent.needsYou > 0 ? "text-warning-text" : ""}`}
+        >
+          <Icon name="agents-background" fallback="Loader" className="size-3.5 shrink-0" />
+          <span className="hidden truncate sm:inline">{status}</span>
+          <span className="tabular-nums sm:hidden">{live}</span>
+        </button>
       ) : null}
     </span>
   );
@@ -96,6 +115,7 @@ export function AgentHeaderActions({ subPath }: { subPath: string }) {
   const panel = useAppPanel();
   const [menu, setMenu] = useState(false);
   const agent = useCurrentAgent(subPath);
+  const bgOpen = useBackgroundOpen();
   if (!agent) return null;
   const slug = agent.slug;
   const open = (part: PanelPart) => {
@@ -108,11 +128,19 @@ export function AgentHeaderActions({ subPath }: { subPath: string }) {
     <Icon name={PARTS[part].icon} fallback={PARTS[part].fallback} className="size-4" />
   );
   // Starred and Artifacts stay one tap away; the rest is in the ⋯ menu.
-  const items: MenuItem[] = MENU_PARTS.map((part) => ({
-    label: part === "routines" ? routinesLabel(agent.routines) : PARTS[part].label,
-    icon: icon(part),
-    onSelect: () => open(part),
-  }));
+  const items: MenuItem[] = [
+    // Always here, also when nothing runs and the title shows no status.
+    {
+      label: backgroundLabel(bgOpen, agent.running + agent.needsYou),
+      icon: <Icon name={BACKGROUND.icon} fallback={BACKGROUND.fallback} className="size-4" />,
+      onSelect: toggleBackground,
+    },
+    ...MENU_PARTS.map((part) => ({
+      label: part === "routines" ? routinesLabel(agent.routines) : PARTS[part].label,
+      icon: icon(part),
+      onSelect: () => open(part),
+    })),
+  ];
   return (
     <div className="flex shrink-0 items-center gap-0.5">
       {HEADER_PARTS.map((part) => (
@@ -130,10 +158,10 @@ export function AgentHeaderActions({ subPath }: { subPath: string }) {
       <Menu open={menu} onClose={() => setMenu(false)} items={items}>
         <button
           type="button"
-          aria-label="Settings, memory, routines"
+          aria-label="Background work, settings, memory, routines"
           aria-haspopup="menu"
           aria-expanded={menu}
-          title="Settings, memory, routines"
+          title="Background work, settings, memory, routines"
           onClick={() => setMenu((m) => !m)}
           className={btn}
         >

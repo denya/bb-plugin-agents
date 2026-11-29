@@ -2,6 +2,19 @@
 
 ## 0.2.0 — first public release (unreleased)
 
+- Background work panel beside an agent's chat: what runs for that agent
+  now. Needs you (with the worker's question or approval text), Running
+  (model, time), Queued (waits for a free slot, with "N of M busy", or for
+  your own thread's turn) and Routines with the next run ("next today 09:00
+  · in 25 min"), running ones first, paused and blocked muted. The header
+  gets no new icon: the "N working · N need you" status in the title toggles
+  it (on a phone a small count, shown only while work runs), and the ⋯ menu
+  always has "Background work". A worker opens its Task tab; a routine opens
+  Settings → Routines. Live: it refetches on every change and ticks every
+  30 s. A wide window keeps it open across agents and reloads; on a phone it
+  is a sheet over the chat (up to 360 px) that closes on a tap beside it, on
+  Escape or after opening an item. `tasks.list` now returns `maxWorkers`.
+
 - Skills of an agent: attach skill folders (a `SKILL.md` with name and
   description) to one agent in Settings → Skills or with `bb agents skills
   <agent> add <folder>` / `rm <name>`. Stored as references in agent.json,

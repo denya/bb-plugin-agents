@@ -59,9 +59,16 @@ import {
   unreadEntries,
 } from "../lib/unread.ts";
 import { Avatar } from "./Avatar.tsx";
+import { BackgroundPanel } from "./BackgroundPanel.tsx";
 import { Composer, type ModelValue, type ReplyTarget } from "./Composer.tsx";
 import { dayLabel, elapsed, timeLabel } from "./format.ts";
-import { clearBack, focusStar, useBack, useScrollRequest } from "./panelState.ts";
+import {
+  clearBack,
+  focusStar,
+  useBack,
+  useBackgroundOpen,
+  useScrollRequest,
+} from "./panelState.ts";
 import {
   AGENT_TAB,
   errorText,
@@ -661,6 +668,7 @@ export function AgentChat({
   );
   const [reply, setReply] = useState<ReplyTarget | null>(null);
   const [pane, setPane] = useState<{ threadId: string; title: string } | null>(null);
+  const backgroundOpen = useBackgroundOpen();
   const [flash, setFlash] = useState("");
   const [menu, setMenu] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -1536,6 +1544,9 @@ export function AgentChat({
         </div>
         {pane ? (
           <Pane threadId={pane.threadId} title={pane.title} onClose={() => setPane(null)} />
+        ) : backgroundOpen ? (
+          // One panel at a time beside the chat: an open thread pane wins.
+          <BackgroundPanel slug={slug} agentName={agentName} onOpenTask={open} />
         ) : null}
       </div>
     </ShowStar.Provider>
