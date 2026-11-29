@@ -23,6 +23,7 @@ import { Icon } from "@/components/ui/icon";
 import type { rpcContract } from "../contract.ts";
 import {
   BB_VOICE_STOP_LABEL,
+  BB_VOICE_TRANSCRIBING_LABEL,
   COLLAPSE_EASE,
   COLLAPSE_MS,
   COMPOSER_MAX_HEIGHT,
@@ -35,6 +36,7 @@ import {
   sendAction,
   sendEnabled,
   sendLabel,
+  stopPlan,
   TAP_SLOP_PX,
   TOUCH_QUERY,
   textareaPaddingBottom,
@@ -184,6 +186,7 @@ export function Composer({
   const sendState = { text, voice, uploading };
   // Send pressed while recording: the text when it was pressed, until the transcript lands.
   const voiceSend = useRef<{ textAtStop: string; timer: number | null } | null>(null);
+  const [sendingVoice, setSendingVoice] = useState(false);
   // v3 19.5: "@" opens the list of agents this one may ask.
   const { data: agentsData } = useAgents();
   const mention = /(^|\s)@([^\s@]*)$/.exec(text);
@@ -330,15 +333,28 @@ export function Composer({
 
   // Send while recording (as BB's own composer): stop the recording with BB's
   // Stop button, then send once the transcript is in the text.
+  const dropVoiceSend = useCallback(() => {
+    const t = voiceSend.current?.timer;
+    if (t != null) window.clearTimeout(t);
+    voiceSend.current = null;
+    setSendingVoice(false);
+  }, []);
   const stopAndSend = () => {
     if (voiceSend.current) return;
-    voiceSend.current = { textAtStop: text, timer: null };
     const wrap = textRef.current?.parentElement;
-    const stop = wrap?.querySelector<HTMLButtonElement>(
-      `button[aria-label="${BB_VOICE_STOP_LABEL}"]`,
+    const button = wrap?.querySelector<HTMLButtonElement>(
+      `button[aria-label="${BB_VOICE_STOP_LABEL}"], button[aria-label="${BB_VOICE_TRANSCRIBING_LABEL}"]`,
     );
-    // Already transcribing: the button is disabled and the transcript is on its way.
-    if (stop && !stop.disabled) stop.click();
+    const plan = stopPlan(
+      button ? { label: button.getAttribute("aria-label") ?? "", disabled: button.disabled } : null,
+    );
+    if (plan === "missing") {
+      setError("Could not stop voice input. Press Stop, then Send.");
+      return;
+    }
+    voiceSend.current = { textAtStop: text, timer: null };
+    setSendingVoice(true);
+    if (plan === "click") button?.click();
   };
   const press = () => {
     const action = sendAction(sendState);
@@ -349,24 +365,17 @@ export function Composer({
     const pending = voiceSend.current;
     if (!pending || voice) return;
     if (voiceSendReady(pending.textAtStop, text)) {
-      if (pending.timer !== null) window.clearTimeout(pending.timer);
-      voiceSend.current = null;
+      dropVoiceSend();
       void send();
       return;
     }
     // No transcript yet: wait briefly for it, then give up (failed or cancelled).
     if (pending.timer === null)
       pending.timer = window.setTimeout(() => {
-        if (voiceSend.current === pending) voiceSend.current = null;
+        if (voiceSend.current === pending) dropVoiceSend();
       }, VOICE_SEND_GRACE_MS);
   }, [voice, text]);
-  useEffect(
-    () => () => {
-      const t = voiceSend.current?.timer;
-      if (t != null) window.clearTimeout(t);
-    },
-    [],
-  );
+  useEffect(() => dropVoiceSend, [dropVoiceSend]);
 
   // Send button on a phone (as BB's own composer): the press never takes
   // focus from the text, so the keyboard stays and nothing moves under the
@@ -513,6 +522,11 @@ export function Composer({
                 onVoiceInputActiveChange={setVoice}
                 onKeyDown={onKeyDown}
                 onPaste={onPaste}
+                // Typing cancels a waiting voice send: only the transcript may
+                // trigger it, and BB delivers that without an input event.
+                onInput={() => {
+                  if (voiceSend.current) dropVoiceSend();
+                }}
                 rows={1}
                 enterKeyHint={enterKeyHint(touch)}
                 placeholder={`Message ${agentName}…`}
@@ -582,8 +596,8 @@ export function Composer({
             ) : null}
             <button
               type="button"
-              aria-label={sendLabel(voice)}
-              title={voice ? "Stop recording and send" : undefined}
+              aria-label={sendLabel(voice, sendingVoice)}
+              title={voice && !sendingVoice ? "Stop recording and send" : undefined}
               onPointerDown={onSendPointerDown}
               onPointerMove={onSendPointerMove}
               onPointerUp={onSendPointerUp}
@@ -596,10 +610,14 @@ export function Composer({
                 if (touchHandled.current && e.detail > 0) return;
                 press();
               }}
-              disabled={!sendEnabled(sendState)}
+              disabled={sendingVoice || !sendEnabled(sendState)}
               className="ml-auto flex size-8 shrink-0 items-center justify-center rounded-md bg-foreground text-background transition-colors hover:bg-foreground/90 disabled:opacity-50 pointer-coarse:size-10"
             >
-              <Icon name="ArrowUp" className="size-4" />
+              {sendingVoice ? (
+                <Icon name="Spinner" className="size-4 animate-spin" />
+              ) : (
+                <Icon name="ArrowUp" className="size-4" />
+              )}
             </button>
           </div>
         </div>

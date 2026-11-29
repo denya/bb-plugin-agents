@@ -2,11 +2,14 @@
 // one primary button while recording) and the recording bar below the text.
 
 import { expect, test } from "bun:test";
+import { readdir, readFile } from "node:fs/promises";
 import {
   BB_VOICE_STOP_LABEL,
+  BB_VOICE_TRANSCRIBING_LABEL,
   sendAction,
   sendEnabled,
   sendLabel,
+  stopPlan,
   textareaPaddingBottom,
   voiceSendReady,
 } from "./composerInput.ts";
@@ -33,11 +36,28 @@ test("an upload in progress holds Send in every state", () => {
   expect(sendAction(s("", true, 1))).toBe("none");
 });
 
-test("the button says what it does", () => {
-  expect(sendLabel(false)).toBe("Send");
-  expect(sendLabel(true)).toBe("Stop and send");
-  // BB's own Stop button, which the composer presses for Send while recording.
-  expect(BB_VOICE_STOP_LABEL).toBe("Stop and add text");
+test("the button says what it does, in BB's own words", () => {
+  expect(sendLabel(false, false)).toBe("Send");
+  expect(sendLabel(true, false)).toBe("Send voice input");
+  expect(sendLabel(true, true)).toBe("Transcribing and sending");
+  expect(sendLabel(false, true)).toBe("Transcribing and sending");
+});
+
+test("Send while recording presses BB's Stop, waits while transcribing, never arms blind", () => {
+  expect(stopPlan({ label: BB_VOICE_STOP_LABEL, disabled: false })).toBe("click");
+  expect(stopPlan({ label: BB_VOICE_STOP_LABEL, disabled: true })).toBe("wait");
+  expect(stopPlan({ label: BB_VOICE_TRANSCRIBING_LABEL, disabled: true })).toBe("wait");
+  // BB renamed or removed its button: nothing is armed, so Send is not a dead button.
+  expect(stopPlan(null)).toBe("missing");
+  expect(stopPlan({ label: "Something else", disabled: false })).toBe("missing");
+});
+
+test("the names match BB's voice textarea in the installed bb.app", async () => {
+  const bundle = await findBbBundle();
+  if (!bundle) return; // no bb.app on this machine (CI): nothing to compare with
+  expect(bundle).toContain(
+    `"aria-label":h.isProcessing?\`${BB_VOICE_TRANSCRIBING_LABEL}\`:\`${BB_VOICE_STOP_LABEL}\``,
+  );
 });
 
 test("after Stop and send: sends only once the transcript is in", () => {
@@ -54,3 +74,18 @@ test("the recording bar gets BB's room below the text; at rest the line stays co
   expect(textareaPaddingBottom(false)).toBe("0.5rem");
   expect(textareaPaddingBottom(true)).toBeUndefined();
 });
+
+const ASSETS =
+  "/Applications/bb.app/Contents/Resources/app.asar.unpacked/node_modules/bb-app/app/dist/assets";
+async function findBbBundle(): Promise<string | null> {
+  try {
+    for (const f of await readdir(ASSETS)) {
+      if (!f.startsWith("plugin-frontend-") || !f.endsWith(".js")) continue;
+      const text = await readFile(`${ASSETS}/${f}`, "utf8");
+      if (text.includes("onVoiceInputActiveChange")) return text;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}

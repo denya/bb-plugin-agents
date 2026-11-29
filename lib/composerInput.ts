@@ -111,11 +111,33 @@ export function sendAction(s: SendInput): "send" | "stop-and-send" | "none" {
   return s.voice ? "stop-and-send" : "send";
 }
 
-/** Label of the Send button in each state. */
-export const sendLabel = (voice: boolean): string => (voice ? "Stop and send" : "Send");
+/**
+ * Label of the Send button, BB's own words from its recording bar: "Send voice
+ * input" while recording, "Transcribing and sending" once pressed.
+ */
+export function sendLabel(voice: boolean, sendingVoice: boolean): string {
+  if (sendingVoice) return "Transcribing and sending";
+  return voice ? "Send voice input" : "Send";
+}
 
-/** Name BB gives its own button that stops recording and adds the transcript. */
+/** BB's voice textarea names its Stop button so; while transcribing, the second name. */
 export const BB_VOICE_STOP_LABEL = "Stop and add text";
+export const BB_VOICE_TRANSCRIBING_LABEL = "Transcribing voice input";
+
+/**
+ * What Send does with BB's Stop button found in the composer (its aria-label,
+ * whether it is disabled): press it, wait for the transcript already on its
+ * way, or give up because BB's controls changed (then nothing is armed, so
+ * Send is never a dead button).
+ */
+export function stopPlan(
+  found: { label: string; disabled: boolean } | null,
+): "click" | "wait" | "missing" {
+  if (!found) return "missing";
+  if (found.label === BB_VOICE_TRANSCRIBING_LABEL) return "wait";
+  if (found.label === BB_VOICE_STOP_LABEL) return found.disabled ? "wait" : "click";
+  return "missing";
+}
 
 /**
  * Send was pressed while recording; voice input has now finished. Send only
