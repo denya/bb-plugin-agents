@@ -7,7 +7,7 @@ import {
   useRpc,
   experimental_useRpcQuery as useRpcQuery,
 } from "@get-bb/plugin-sdk/app";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Icon } from "@/components/ui/icon";
 import { rpcContract } from "../contract.ts";
 import type { RoutineRunView as RunView, RoutineView as View } from "../lib/routines-view.ts";
@@ -73,16 +73,21 @@ function RoutineRow({ slug, r, zone }: { slug: string; r: View; zone: string }) 
   const [history, setHistory] = useState(false);
   const [msg, setMsg] = useState<{ text: string; error: boolean } | null>(null);
   const look = STATE_LOOK[r.state];
-  // A note ("Started…") answers one press and fades; any note or refusal goes
-  // when the routine moves on (a run starts or ends, a pause, a resume).
+  const lastOpen = r.last?.status === "running" || r.last?.status === "reserved";
+  // A note ("Started…") answers one press and fades after 8 s, or when the
+  // run it speaks of ends. A refusal stays until the routine moves on.
   useEffect(() => {
     if (!msg || msg.error) return;
     const t = setTimeout(() => setMsg(null), 8000);
     return () => clearTimeout(t);
   }, [msg]);
   const moved = `${r.state}:${r.last?.id ?? ""}:${r.last?.status ?? ""}`;
-  useEffect(() => setMsg(null), [moved]);
-  const lastOpen = r.last?.status === "running" || r.last?.status === "reserved";
+  useEffect(() => setMsg((m) => (m?.error ? null : m)), [moved]);
+  const wasOpen = useRef(lastOpen);
+  useEffect(() => {
+    if (wasOpen.current && !lastOpen) setMsg(null);
+    wasOpen.current = lastOpen;
+  }, [lastOpen]);
   const act = async (a: "pause" | "resume" | "delete" | "run") => {
     setBusy(true);
     setMsg(null);
@@ -238,7 +243,7 @@ function RoutineRow({ slug, r, zone }: { slug: string; r: View; zone: string }) 
         <ul className="mt-2 space-y-1 border-l border-border pl-3">
           {r.recent.map((x) => (
             <li key={x.id}>
-              <RunLine slug={slug} run={x} />
+              <RunLine slug={slug} run={x} suffix={zoneNote} />
             </li>
           ))}
         </ul>
