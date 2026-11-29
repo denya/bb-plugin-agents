@@ -102,7 +102,7 @@ function RoutineRow({ slug, r }: { slug: string; r: View }) {
         </span>
       </div>
       <div className="mt-1.5 space-y-0.5">
-        {r.why && r.state !== "active" ? (
+        {r.why && r.state !== "active" && r.why !== look.label ? (
           <p className={`break-words text-xs ${look.text}`}>{r.why}</p>
         ) : null}
         {r.running && !lastOpen ? (
