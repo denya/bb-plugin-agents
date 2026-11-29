@@ -8,7 +8,7 @@ import { join, resolve } from "node:path";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { addArtifactsFromEntry } from "./artifacts.ts";
-import { bindPlace, prebindPlace } from "./computer.ts";
+import { bindPlace, prebindPlace, unprebindPlace } from "./computer.ts";
 import { returnFor } from "./exchange.ts";
 import { type FileContext, fileLinks } from "./files.ts";
 import { chatNum, newAttachmentHandle, newTicket } from "./ids.ts";
@@ -1571,13 +1571,15 @@ export class Runtime {
         input: resolved.input,
       });
       if (task.computer)
-        await bindPlace(this.sdk, slug, thread.id).catch((e) =>
+        await bindPlace(this.sdk, slug, thread.id, fd.threadId ?? null).catch((e) =>
           this.bb.log.warn(`vm bind failed: ${errMessage(e)}`),
         );
       await this.attachWorker(slug, task, thread.id);
       return null;
     } catch (err) {
       this.bb.log.warn(`worker spawn failed: ${errMessage(err)}`);
+      if (task.computer && fd.threadId)
+        await unprebindPlace(this.sdk, slug, fd.threadId).catch(() => null);
       const found = await this.findOwnThreadByTicket(ticket);
       if (found) {
         await this.attachWorker(slug, task, found);

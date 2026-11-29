@@ -52,10 +52,14 @@ describe("Agent VM link", () => {
       calls,
     );
     expect((await ensurePlace(sdk, "home-base")).place).toBe("home-base");
-    await bindPlace(sdk, "home-base", "thr_1");
+    await bindPlace(sdk, "home-base", "thr_1", "thr_fd");
     expect(calls.map((c) => [c.pluginId, c.method, c.input])).toEqual([
       ["vm", "owner_ensure_place", { key: "home-base" }],
-      ["vm", "owner_bind_thread", { key: "home-base", threadId: "thr_1" }],
+      [
+        "vm",
+        "owner_bind_thread",
+        { key: "home-base", threadId: "thr_1", parentThreadId: "thr_fd" },
+      ],
     ]);
   });
 });

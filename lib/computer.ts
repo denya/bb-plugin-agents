@@ -59,9 +59,26 @@ export async function prebindPlace(sdk: RpcCaller, slug: string, parentThreadId:
   return call(sdk, "owner_prebind", { key: slug, parentThreadId }, bound);
 }
 
-/** After spawning: the worker thread may drive the agent's place. */
-export async function bindPlace(sdk: RpcCaller, slug: string, threadId: string) {
-  return call(sdk, "owner_bind_thread", { key: slug, threadId }, bound);
+/** After spawning: the worker thread may drive the agent's place; the prebind is used up. */
+export async function bindPlace(
+  sdk: RpcCaller,
+  slug: string,
+  threadId: string,
+  parentThreadId: string | null,
+) {
+  const input: Record<string, string> = { key: slug, threadId };
+  if (parentThreadId) input.parentThreadId = parentThreadId;
+  return call(sdk, "owner_bind_thread", input, bound);
+}
+
+/** The spawn failed: no later child of this parent may inherit the place. */
+export async function unprebindPlace(sdk: RpcCaller, slug: string, parentThreadId: string) {
+  return call(
+    sdk,
+    "owner_unprebind",
+    { key: slug, parentThreadId },
+    z.object({ dropped: z.boolean() }),
+  );
 }
 
 export async function agentPlace(sdk: RpcCaller, slug: string) {
