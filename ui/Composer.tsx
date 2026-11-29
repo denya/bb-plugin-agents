@@ -40,7 +40,6 @@ import {
   TAP_SLOP_PX,
   TOUCH_QUERY,
   textareaPaddingBottom,
-  VOICE_SEND_GRACE_MS,
   voiceSendReady,
 } from "../lib/composerInput.ts";
 import { errorText, randomKey, useAgents } from "./shared.ts";
@@ -185,7 +184,7 @@ export function Composer({
   const canSend = !voice && sendEnabled({ text, voice, uploading });
   const sendState = { text, voice, uploading };
   // Send pressed while recording: the text when it was pressed, until the transcript lands.
-  const voiceSend = useRef<{ textAtStop: string; timer: number | null } | null>(null);
+  const voiceSend = useRef<{ textAtStop: string } | null>(null);
   const [sendingVoice, setSendingVoice] = useState(false);
   // v3 19.5: "@" opens the list of agents this one may ask.
   const { data: agentsData } = useAgents();
@@ -201,6 +200,9 @@ export function Composer({
       )
     : [];
   const insertMention = (name: string) => {
+    // Only a transcript may trigger a waiting voice send.
+    voiceSend.current = null;
+    setSendingVoice(false);
     setText((t) => t.replace(/@([^\s@]*)$/, `@${name} `));
     textRef.current?.focus();
   };
@@ -334,8 +336,6 @@ export function Composer({
   // Send while recording (as BB's own composer): stop the recording with BB's
   // Stop button, then send once the transcript is in the text.
   const dropVoiceSend = useCallback(() => {
-    const t = voiceSend.current?.timer;
-    if (t != null) window.clearTimeout(t);
     voiceSend.current = null;
     setSendingVoice(false);
   }, []);
@@ -352,28 +352,24 @@ export function Composer({
       setError("Could not stop voice input. Press Stop, then Send.");
       return;
     }
-    voiceSend.current = { textAtStop: text, timer: null };
+    voiceSend.current = { textAtStop: text };
     setSendingVoice(true);
     if (plan === "click") button?.click();
   };
   const press = () => {
+    if (voiceSend.current) return; // the voice send already on its way decides
     const action = sendAction(sendState);
     if (action === "send") void send();
     else if (action === "stop-and-send") stopAndSend();
   };
+  // BB puts the transcript into the text before it reports voice input over,
+  // so the moment it is over decides: transcript in, send; failed or
+  // cancelled, nothing armed stays behind for a later recording or Retry.
   useEffect(() => {
     const pending = voiceSend.current;
     if (!pending || voice) return;
-    if (voiceSendReady(pending.textAtStop, text)) {
-      dropVoiceSend();
-      void send();
-      return;
-    }
-    // No transcript yet: wait briefly for it, then give up (failed or cancelled).
-    if (pending.timer === null)
-      pending.timer = window.setTimeout(() => {
-        if (voiceSend.current === pending) dropVoiceSend();
-      }, VOICE_SEND_GRACE_MS);
+    dropVoiceSend();
+    if (voiceSendReady(pending.textAtStop, text)) void send();
   }, [voice, text]);
   useEffect(() => dropVoiceSend, [dropVoiceSend]);
 
@@ -611,7 +607,7 @@ export function Composer({
                 press();
               }}
               disabled={sendingVoice || !sendEnabled(sendState)}
-              className="ml-auto flex size-8 shrink-0 items-center justify-center rounded-md bg-foreground text-background transition-colors hover:bg-foreground/90 disabled:opacity-50 pointer-coarse:size-10"
+              className={`ml-auto flex size-8 shrink-0 items-center justify-center rounded-md bg-foreground text-background transition-colors hover:bg-foreground/90 pointer-coarse:size-10 ${sendingVoice ? "disabled:opacity-100" : "disabled:opacity-50"}`}
             >
               {sendingVoice ? (
                 <Icon name="Spinner" className="size-4 animate-spin" />

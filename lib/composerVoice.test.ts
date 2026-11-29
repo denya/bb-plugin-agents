@@ -55,8 +55,9 @@ test("Send while recording presses BB's Stop, waits while transcribing, never ar
 test("the names match BB's voice textarea in the installed bb.app", async () => {
   const bundle = await findBbBundle();
   if (!bundle) return; // no bb.app on this machine (CI): nothing to compare with
-  expect(bundle).toContain(
-    `"aria-label":h.isProcessing?\`${BB_VOICE_TRANSCRIBING_LABEL}\`:\`${BB_VOICE_STOP_LABEL}\``,
+  // Whatever the minifier names the hook, the Stop button carries these two labels.
+  expect(bundle).toMatch(
+    new RegExp(`isProcessing\\?\`${BB_VOICE_TRANSCRIBING_LABEL}\`:\`${BB_VOICE_STOP_LABEL}\``),
   );
 });
 

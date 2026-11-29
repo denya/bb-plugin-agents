@@ -149,9 +149,6 @@ export function voiceSendReady(textAtStop: string, now: string): boolean {
   return now !== textAtStop && now.trim().length > 0;
 }
 
-/** How long a pending voice send waits for the transcript after recording ends. */
-export const VOICE_SEND_GRACE_MS = 1500;
-
 /**
  * Bottom padding of the textarea. At rest BB's microphone sits at the right
  * of the single line, so the text keeps only a little room below. While
