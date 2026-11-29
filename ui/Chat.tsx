@@ -39,10 +39,10 @@ import {
   type Divider,
   DwellClock,
   dividerLabel,
+  endInView,
   isRead,
   nextDivider,
   READ_DWELL_MS,
-  readableInView,
   unreadEntries,
 } from "../lib/unread.ts";
 import { Avatar } from "./Avatar.tsx";
@@ -622,7 +622,10 @@ export function AgentChat({
   }
   const divider = line.divider;
 
-  // Read only after real viewing: READ_DWELL_MS in view, page visible and focused.
+  // Read only after real viewing (the user, 2026-11-29): the message's end (its
+  // bottom edge, or the next message's top) stays in view READ_DWELL_MS while
+  // the page is visible and focused. The top of a long message alone never
+  // reads it; scrolling its end out again restarts its clock.
   const clock = useRef(new DwellClock(READ_DWELL_MS));
   const commitRead = useCallback(
     (ids: string[]) => {
@@ -634,25 +637,30 @@ export function AgentChat({
     },
     [rpc, slug],
   );
+  // Measured on every tick and every scroll, so a scroll away and back
+  // between two ticks still restarts the clock.
+  const measureRead = useCallback(() => {
+    const root = scrollRef.current;
+    if (!root) return;
+    const now = Date.now();
+    const box = root.getBoundingClientRect();
+    const ids = unreadIdsRef.current;
+    clock.current.retain(ids);
+    const all = Array.from(root.querySelectorAll<HTMLElement>("[data-entry]"));
+    all.forEach((el, i) => {
+      const id = el.dataset.entry;
+      if (!id || el.dataset.unread !== "1") return;
+      const next = all[i + 1];
+      const nextTop = next ? next.getBoundingClientRect().top : null;
+      clock.current.setInView(id, endInView(el.getBoundingClientRect(), box, nextTop), now);
+    });
+  }, []);
   useEffect(() => {
     const active = () => document.visibilityState === "visible" && document.hasFocus();
     const timer = setInterval(() => {
-      const root = scrollRef.current;
-      if (!root) return;
-      const now = Date.now();
-      const box = root.getBoundingClientRect();
+      measureRead();
       const ids = unreadIdsRef.current;
-      clock.current.retain(ids);
-      // Measured each tick, so a message taller than the list counts too.
-      for (const el of Array.from(root.querySelectorAll<HTMLElement>('[data-unread="1"]'))) {
-        const id = el.dataset.entry;
-        if (!id) continue;
-        const r = el.getBoundingClientRect();
-        const visible = Math.max(0, Math.min(r.bottom, box.bottom) - Math.max(r.top, box.top));
-        const ratio = r.height > 0 ? visible / r.height : 0;
-        clock.current.setInView(id, readableInView(ratio, visible, box.height), now);
-      }
-      const done = clock.current.tick(now, active()).filter((id) => ids.has(id));
+      const done = clock.current.tick(Date.now(), active()).filter((id) => ids.has(id));
       if (done.length) commitRead(done);
     }, 250);
     // Leaving or coming back to the window or the tab restarts every clock.
@@ -666,7 +674,7 @@ export function AgentChat({
       window.removeEventListener("focus", restart);
       document.removeEventListener("visibilitychange", restart);
     };
-  }, [commitRead]);
+  }, [commitRead, measureRead]);
 
   // "К непрочитанным": shown while no unread message is in view.
   const [jump, setJump] = useState<"up" | "down" | null>(null);
@@ -724,6 +732,7 @@ export function AgentChat({
   const movedSinceLanding = useRef(false);
   const jumpFrame = useRef(0);
   const onListScroll = () => {
+    measureRead();
     cancelAnimationFrame(jumpFrame.current);
     jumpFrame.current = requestAnimationFrame(updateJump);
     const el = scrollRef.current;

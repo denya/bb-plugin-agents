@@ -8,9 +8,10 @@ import {
   countsForUnread,
   DwellClock,
   dividerLabel,
+  endInView,
   newWord,
   nextDivider,
-  readableInView,
+  READ_DWELL_MS,
   unreadSummary,
 } from "./unread.ts";
 
@@ -141,11 +142,6 @@ describe("DwellClock", () => {
     expect(c.tick(4000, true)).toEqual([]);
     expect(c.tick(4500, true)).toEqual(["a"]);
   });
-  test("readableInView: mostly visible, or a tall entry filling the list", () => {
-    expect(readableInView(0.7, 100, 600)).toBe(true);
-    expect(readableInView(0.3, 100, 600)).toBe(false);
-    expect(readableInView(0.2, 400, 600)).toBe(true);
-  });
 });
 
 describe("landing", () => {
@@ -184,4 +180,81 @@ test("advanceRead: past the ahead limit the oldest fall off as read", () => {
   ]);
   expect(withGap.cursor).toBe(id(AHEAD_LIMIT + 4));
   expect(withGap.ahead).toEqual([id(AHEAD_LIMIT + 6)]);
+});
+
+describe("read only to the end (the user, 2026-11-29)", () => {
+  // The list shows y 0..600 on screen.
+  const list = { top: 0, bottom: 600 };
+  // One tick of the page: where the entry is now, and whether the page is active.
+  const step = (
+    c: DwellClock,
+    entry: { top: number; bottom: number },
+    now: number,
+    active = true,
+  ) => {
+    c.setInView("m", endInView(entry, list), now);
+    return c.tick(now, active);
+  };
+
+  test("a short message fully on screen: the dwell alone reads it", () => {
+    const c = new DwellClock(READ_DWELL_MS);
+    const short = { top: 200, bottom: 280 };
+    expect(step(c, short, 0)).toEqual([]);
+    expect(step(c, short, READ_DWELL_MS - 250)).toEqual([]);
+    expect(step(c, short, READ_DWELL_MS)).toEqual(["m"]);
+  });
+
+  test("a tall message read only at the top is never read", () => {
+    const c = new DwellClock(READ_DWELL_MS);
+    // 2000 px tall; its top and the first 600 px fill the list.
+    const top = { top: 0, bottom: 2000 };
+    for (let t = 0; t <= 60_000; t += 250) expect(step(c, top, t)).toEqual([]);
+    // The middle only: still not read.
+    const middle = { top: -700, bottom: 1300 };
+    for (let t = 60_000; t <= 70_000; t += 250) expect(step(c, middle, t)).toEqual([]);
+  });
+
+  test("a tall message scrolled to its end is read after the dwell there", () => {
+    const c = new DwellClock(READ_DWELL_MS);
+    expect(step(c, { top: 0, bottom: 2000 }, 0)).toEqual([]);
+    expect(step(c, { top: -1000, bottom: 1000 }, 5000)).toEqual([]);
+    const end = { top: -1500, bottom: 500 };
+    expect(step(c, end, 6000)).toEqual([]);
+    expect(step(c, end, 6000 + READ_DWELL_MS - 250)).toEqual([]);
+    expect(step(c, end, 6000 + READ_DWELL_MS)).toEqual(["m"]);
+  });
+
+  test("scrolled back up before the dwell ends: not read, the clock restarts", () => {
+    const c = new DwellClock(READ_DWELL_MS);
+    const end = { top: -1500, bottom: 500 };
+    const back = { top: -500, bottom: 1500 };
+    expect(step(c, end, 0)).toEqual([]);
+    expect(step(c, back, 2000)).toEqual([]);
+    expect(step(c, back, 4000)).toEqual([]);
+    expect(step(c, end, 5000)).toEqual([]);
+    expect(step(c, end, 5000 + READ_DWELL_MS - 250)).toEqual([]);
+    expect(step(c, end, 5000 + READ_DWELL_MS)).toEqual(["m"]);
+  });
+
+  test("window unfocused or hidden: nothing is read, and the clock restarts on return", () => {
+    const c = new DwellClock(READ_DWELL_MS);
+    const short = { top: 200, bottom: 280 };
+    for (let t = 0; t <= 10_000; t += 250) expect(step(c, short, t, false)).toEqual([]);
+    expect(step(c, short, 10_250)).toEqual([]);
+    expect(step(c, short, 10_000 + READ_DWELL_MS - 250)).toEqual([]);
+    expect(step(c, short, 10_000 + READ_DWELL_MS)).toEqual(["m"]);
+  });
+
+  test("endInView: the bottom edge or the next message's top inside the list", () => {
+    expect(endInView({ top: 100, bottom: 300 }, list)).toBe(true);
+    expect(endInView({ top: 0, bottom: 601 }, list)).toBe(true); // sub-pixel slack
+    expect(endInView({ top: 0, bottom: 610 }, list)).toBe(false);
+    expect(endInView({ top: -900, bottom: -10 }, list)).toBe(false); // scrolled past
+    // The end sits just above the list, the next message starts inside it.
+    expect(endInView({ top: -900, bottom: -10 }, list, 4)).toBe(true);
+    // The next message below the list does not count.
+    expect(endInView({ top: 0, bottom: 2000 }, list, 2012)).toBe(false);
+    // A nested element is not "the next message".
+    expect(endInView({ top: 0, bottom: 2000 }, list, 40)).toBe(false);
+  });
 });

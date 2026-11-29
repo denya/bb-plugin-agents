@@ -24,7 +24,10 @@ export interface UnreadSummary {
 /** Entries kept ahead of the cursor at most; older ones fall off (as read). */
 export const AHEAD_LIMIT = 500;
 
-/** How long an entry must stay in view, page visible and focused, to count as read. */
+/**
+ * How long an entry's end must stay in view, page visible and focused, to
+ * count as read.
+ */
 export const READ_DWELL_MS = 2500;
 
 /**
@@ -178,10 +181,10 @@ export function countBelow(entries: readonly PublicEntry[], fromId: string): num
 // ----- dwell: read only after real viewing ------------------------------------
 
 /**
- * Tracks how long each entry has been in view. An entry counts as read after
- * `ms` of uninterrupted view while the page is active (visible and focused).
- * Leaving the view, hiding the page or losing focus restarts its clock, so
- * jumping in and out does not read anything.
+ * Tracks how long each entry's end has been in view (endInView). An entry
+ * counts as read after `ms` of uninterrupted view while the page is active
+ * (visible and focused). Scrolling its end out of view, hiding the page or
+ * losing focus restarts its clock, so jumping in and out reads nothing.
  */
 export class DwellClock {
   private readonly since = new Map<string, number>();
@@ -209,10 +212,23 @@ export class DwellClock {
   }
 }
 
+/** Sub-pixel slack when the bottom edge sits exactly on the list's edge. */
+export const END_SLACK_PX = 2;
+
+/** A vertical span on screen: an entry, or the visible list. */
+export interface Span {
+  top: number;
+  bottom: number;
+}
+
 /**
- * In view for reading: most of the entry shows, or a tall entry fills most
- * of the list.
+ * Read to the end (the user, 2026-11-29): the entry's bottom edge is inside the
+ * visible list, or the next entry's top is. Seeing only the beginning or the
+ * middle of a long message never counts. A short message that fits on
+ * screen shows its end at once, so the dwell alone reads it.
  */
-export function readableInView(ratio: number, visibleHeight: number, rootHeight: number): boolean {
-  return ratio >= 0.6 || (rootHeight > 0 && visibleHeight >= 0.5 * rootHeight);
+export function endInView(entry: Span, list: Span, nextTop: number | null = null): boolean {
+  const inside = (y: number) => y >= list.top - END_SLACK_PX && y <= list.bottom + END_SLACK_PX;
+  if (entry.bottom > entry.top && inside(entry.bottom)) return true;
+  return nextTop !== null && nextTop >= entry.bottom - END_SLACK_PX && inside(nextTop);
 }
