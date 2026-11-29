@@ -4,7 +4,7 @@
 import { describe, expect, test } from "bun:test";
 import { fakeRuntime } from "./fakes.ts";
 import { createAgent } from "./ops.ts";
-import { pluginSourceDir } from "./presets.ts";
+import { isOwnCheckout, pluginSourceDir } from "./presets.ts";
 
 describe("presets", () => {
   test("the plugin expert starts bound to the plugin source with its instructions", async () => {
@@ -16,12 +16,21 @@ describe("presets", () => {
       preset: "plugin-expert",
     });
     const agent = rt.store.require(made.slug).agent;
-    expect(agent.name).toBe("Forge");
-    expect(agent.avatar).toEqual({ kind: "emoji", value: "🔧" });
+    expect(agent.name).toBe("Manetes");
+    expect(agent.avatar).toEqual({ kind: "emoji", value: "🛠️" });
     const source = pluginSourceDir();
     expect(source).not.toBeNull();
     expect(agent.bindings.map((b) => b.path)).toEqual([source ?? ""]);
-    expect(await rt.store.readFileText(made.slug, "identity")).toContain("Agents plugin");
+    expect(await rt.store.readFileText(made.slug, "identity")).toContain(
+      "developer of this Front Desk",
+    );
+  });
+
+  test("a folder in BB's plugin cache is not the user's checkout", () => {
+    expect(isOwnCheckout("/x/.bb/plugins/cache/git/github.com/o/r")).toBe(false);
+    expect(isOwnCheckout("/nonexistent/checkout")).toBe(false);
+    const source = pluginSourceDir();
+    if (source) expect(isOwnCheckout(source)).toBe(true);
   });
 
   test("a typed name and role win over the preset's", async () => {

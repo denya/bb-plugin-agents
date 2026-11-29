@@ -6,7 +6,7 @@ import { clearAvatar, decodeDataUrl, isSingleEmoji, writeAvatar } from "./avatar
 import { type Activity, activityOf } from "./bindings.ts";
 import { sha256, slugify } from "./ids.ts";
 import { alignSync } from "./notes.ts";
-import { findPreset, pluginSourceDir } from "./presets.ts";
+import { findPreset, isOwnCheckout, pluginSourceDir } from "./presets.ts";
 import { takeBack } from "./route.ts";
 import { errMessage, type Runtime } from "./runtime.ts";
 import { scrub } from "./scrub.ts";
@@ -129,9 +129,10 @@ export async function createAgent(
   const role = input.role.trim() || preset?.identity.trim() || "";
   const identity = role ? `${role}\n` : "";
   const bindings = input.bindings.map((b) => ({ ...b, note: b.note ?? "" }));
-  const source = preset?.bindPluginSource ? pluginSourceDir() : null;
+  const found = preset?.bindPluginSource ? pluginSourceDir() : null;
+  const source = found && isOwnCheckout(found) ? found : null;
   if (source && !bindings.some((b) => b.path === source))
-    bindings.push({ path: source, note: "The Agents plugin source" });
+    bindings.push({ path: source, note: "The plugin's source checkout" });
   if (charCount(identity) > FILE_LIMITS.identity)
     throw new Error(
       `The instructions are too long: ${charCount(identity)} of ${FILE_LIMITS.identity} characters.`,

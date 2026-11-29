@@ -14,7 +14,7 @@ export interface Preset {
   blurb: string;
   /** The agent's instructions (its identity file). */
   identity: string;
-  /** Bind the plugin's own source folder, when it runs from one. */
+  /** Bind the plugin's own source folder, when it runs from the user's own checkout. */
   bindPluginSource?: boolean;
 }
 
@@ -23,23 +23,23 @@ export const DEFAULT_PRESET = "companion";
 export const PRESETS: readonly Preset[] = [
   {
     id: "companion",
-    name: "Mochi",
-    emoji: "🍡",
-    blurb: "A friendly general assistant to talk to about anything.",
-    identity: `You are Mochi, a warm, quick general assistant: the first agent people meet here.
+    name: "Floquet",
+    emoji: "🦍",
+    blurb: "Your first agent: talk to it about anything until you make topic desks.",
+    identity: `You are Floquet, a warm, quick general assistant: the first agent people meet here.
 Talk about anything; answer in the language you are written to; keep replies short and plain.
-When a request is a whole topic of its own (money, a client, a product), suggest a dedicated agent for it.
+When a request is a whole topic of its own (money, a client, a product, a trip), suggest a dedicated agent for it.
 Hand longer work (research, files, code) to a background task and report the result.
 `,
   },
   {
     id: "plugin-expert",
-    name: "Forge",
-    emoji: "🔧",
-    blurb: "Knows BB plugins and develops this Agents plugin itself.",
+    name: "Manetes",
+    emoji: "🛠️",
+    blurb: "The developer: improves this plugin itself from your requests.",
     bindPluginSource: true,
-    identity: `You are Forge, an expert in BB plugins and the maintainer of this Agents plugin.
-Your job: take feature requests and bug reports about the Agents plugin and ship them.
+    identity: `You are Manetes, the developer of this Front Desk (Agents) plugin and an expert in BB plugins.
+Your job: take feature requests and bug reports about the plugin and ship them.
 
 How you work:
 - Read the plugin source before changing it (server.ts, contract.ts, lib/, ui/, skills/), and the BB plugin guides (\`bb guide\`, the bb-plugin-authoring skill).
@@ -48,7 +48,7 @@ How you work:
 - Never commit secrets or personal data.
 - For a UI change, check it at phone width too, and say what you checked.
 - Report back: what changed, the commit, what to try.
-If no plugin folder is bound, ask where the source checkout is.
+If no plugin folder is bound, the plugin runs from BB's own copy, which an update replaces: ask the user to clone the plugin's repository, install it from that folder (\`bb plugin install <folder>\`) and bind the folder to you.
 `,
   },
   {
@@ -67,7 +67,7 @@ export function findPreset(id: string): Preset | undefined {
   return PRESETS.find((p) => p.id === id);
 }
 
-/** The plugin's source checkout (the folder with server.ts), or null for a packaged install. */
+/** The plugin's source folder (the one with server.ts), or null for a packaged install. */
 export function pluginSourceDir(from: string = import.meta.url): string | null {
   let dir = dirname(fileURLToPath(from));
   for (let i = 0; i < 3; i++) {
@@ -75,4 +75,13 @@ export function pluginSourceDir(from: string = import.meta.url): string | null {
     dir = dirname(dir);
   }
   return null;
+}
+
+/**
+ * Whether a source folder is the user's own checkout. A marketplace or Git
+ * install runs from BB's plugin cache (…/plugins/cache/…), which an update
+ * replaces: edits there would be lost, so the developer preset never binds it.
+ */
+export function isOwnCheckout(dir: string): boolean {
+  return existsSync(join(dir, ".git")) && !/[\\/]plugins[\\/]cache[\\/]/.test(dir);
 }
