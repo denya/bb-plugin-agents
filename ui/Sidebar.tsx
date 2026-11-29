@@ -9,6 +9,7 @@ import { Icon } from "@/components/ui/icon";
 import type { rpcContract } from "../contract.ts";
 import { lastWhen, sortAgents } from "../lib/agentOrder.ts";
 import type { AgentSummary } from "../lib/ops.ts";
+import { waitingLabel } from "../lib/waiting.ts";
 import { Avatar } from "./Avatar.tsx";
 import { Menu, type MenuItem } from "./Menu.tsx";
 import { errorText, PANEL_ID, useAgents, useCurrentAgent } from "./shared.ts";
@@ -29,7 +30,7 @@ function RightMark({ agent }: { agent: AgentSummary }) {
     return (
       <span
         className="rounded-full bg-warning/20 px-1.5 text-[11px] font-medium leading-5 text-warning-text"
-        title={`${agent.needsYou} need${agent.needsYou === 1 ? "s" : ""} you`}
+        title={waitingLabel(agent.waiting)}
       >
         {agent.needsYou}
       </span>
@@ -364,7 +365,10 @@ export function AgentList({ subPath }: { subPath: string }) {
                       />
                     ) : null}
                     {folded && flag === "needs" ? (
-                      <span className="ml-1 size-1.5 rounded-full bg-warning" title="Needs you" />
+                      <span
+                        className="ml-1 size-1.5 rounded-full bg-warning"
+                        title="Waiting on you: open the agent to see what"
+                      />
                     ) : folded && flag === "unread" ? (
                       <span className="ml-1 size-1.5 rounded-full bg-brand" title="New results" />
                     ) : null}

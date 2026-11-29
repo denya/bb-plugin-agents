@@ -27,6 +27,7 @@ import {
 } from "./types.ts";
 import { advanceRead, type ReadState, type UnreadSummary, unreadSummary } from "./unread.ts";
 import { withoutVis } from "./vis.ts";
+import { type WaitingItem, waitingOfAgent } from "./waiting.ts";
 
 export interface AgentSummary {
   slug: string;
@@ -35,7 +36,9 @@ export interface AgentSummary {
   /** When the entry behind lastLine was written; null for an empty chat. */
   lastAt: string | null;
   running: number;
+  /** What waits on the user (lib/waiting.ts); needsYou is its length. */
   needsYou: number;
+  waiting: WaitingItem[];
   unread: boolean;
   archived: boolean;
   working: boolean;
@@ -76,7 +79,9 @@ export function summarize(rt: Runtime, slug: string): AgentSummary {
   const entries = rt.store.view(slug);
   const tasks = record.tasks.tasks;
   const newest = entries[entries.length - 1];
-  const unread = unreadSummary(entries, readStateOf(record.agent)).count > 0;
+  const read = readStateOf(record.agent);
+  const unread = unreadSummary(entries, read).count > 0;
+  const waiting = waitingOfAgent(record.agent, tasks, entries);
   const last = lastPublic(entries);
   return {
     slug,
@@ -86,7 +91,8 @@ export function summarize(rt: Runtime, slug: string): AgentSummary {
     running: tasks.filter(
       (t) => t.state === "running" || t.state === "starting" || t.state === "queued",
     ).length,
-    needsYou: tasks.filter((t) => t.state === "needs_you").length,
+    needsYou: waiting.length,
+    waiting,
     unread: unread && !!newest,
     archived: record.agent.archivedAt !== null,
     working: rt.working.has(slug),

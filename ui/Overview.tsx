@@ -7,6 +7,7 @@
 import { useState } from "react";
 import { type ListOrder, lastWhen, sortAgents } from "../lib/agentOrder.ts";
 import type { AgentSummary } from "../lib/ops.ts";
+import { waitingLabel } from "../lib/waiting.ts";
 import { Avatar } from "./Avatar.tsx";
 
 interface SectionView {
@@ -47,8 +48,11 @@ function OverviewRow({ agent, onOpen }: { agent: AgentSummary; onOpen: () => voi
         </span>
         <span className="mt-0.5 flex min-w-0 items-center gap-1.5">
           {agent.needsYou > 0 ? (
-            <span className="shrink-0 rounded-full bg-warning/20 px-1.5 text-[11px] font-medium leading-5 text-warning-text">
-              {agent.needsYou} need{agent.needsYou === 1 ? "s" : ""} you
+            <span
+              title={waitingLabel(agent.waiting)}
+              className="shrink-0 rounded-full bg-warning/20 px-1.5 text-[11px] font-medium leading-5 text-warning-text"
+            >
+              {agent.needsYou} wait{agent.needsYou === 1 ? "s" : ""} on you
             </span>
           ) : null}
           {agent.running > 0 ? (
@@ -102,7 +106,10 @@ export function AgentsOverview({
   ].filter((g) => g.agents.length > 0);
   const needs = live.reduce((n, a) => n + a.needsYou, 0);
   const running = live.reduce((n, a) => n + a.running, 0);
-  const summary = [needs ? `${needs} need you` : "", running ? `${running} working` : ""]
+  const summary = [
+    needs ? `${needs} wait${needs === 1 ? "s" : ""} on you` : "",
+    running ? `${running} working` : "",
+  ]
     .filter(Boolean)
     .join(" · ");
   return (

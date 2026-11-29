@@ -36,7 +36,7 @@ export function activityMarks(
     a.thinking ? "thinking" : "",
     a.working ? `${a.working} working` : "",
     a.waiting ? `${a.waiting} waiting` : "",
-    a.needsYou ? `${a.needsYou} needs you` : "",
+    a.needsYou ? `${a.needsYou} waiting on you` : "",
   ].filter(Boolean);
   return {
     ring: a.thinking > 0,

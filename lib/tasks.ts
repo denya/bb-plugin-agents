@@ -539,6 +539,20 @@ export async function archiveCheck(
   }
 }
 
+/**
+ * tasks.dismissNeeds: the user takes the "waiting on you" mark off this task's
+ * current question or approval (lib/waiting.ts). The task keeps its state, so
+ * a worker blocked on an approval stays blocked; a later question shows again.
+ * Inside the agent queue.
+ */
+export async function dismissNeeds(rt: Runtime, slug: string, ref: string): Promise<void> {
+  const task = requireTask(rt, slug, ref);
+  if (task.state !== "needs_you" || !task.needsYou || task.needsYou.dismissedAt) return;
+  task.needsYou.dismissedAt = new Date().toISOString();
+  await rt.store.saveTasks(slug);
+  rt.signal(slug, "task");
+}
+
 /** agents_task_close / tasks.close. Inside the agent queue. */
 export async function closeTask(
   rt: Runtime,

@@ -58,6 +58,7 @@ import {
   ReadClock,
   unreadEntries,
 } from "../lib/unread.ts";
+import type { WaitingItem } from "../lib/waiting.ts";
 import { Avatar } from "./Avatar.tsx";
 import { BackgroundPanel } from "./BackgroundPanel.tsx";
 import { Composer, type ModelValue, type ReplyTarget } from "./Composer.tsx";
@@ -585,6 +586,69 @@ function StatusLine({
         ) : null}
       </span>
     </div>
+  );
+}
+
+// ----- what waits on the user (lib/waiting.ts) ------------------------------------------------
+
+/**
+ * The yellow mark explained where it can be acted on: what waits, where Open
+ * leads, and Dismiss. Visible text, not a tooltip, so it works on a phone.
+ */
+function WaitingBar({
+  items,
+  onShow,
+  onOpen,
+  onDismiss,
+}: {
+  items: readonly WaitingItem[];
+  onShow: (i: WaitingItem) => void;
+  onOpen: (i: WaitingItem) => void;
+  onDismiss: (i: WaitingItem) => void;
+}) {
+  if (items.length === 0) return null;
+  const btn =
+    "rounded px-1.5 py-0.5 font-medium text-foreground hover:bg-state-hover [@media(hover:none)_and_(pointer:coarse)]:px-2.5 [@media(hover:none)_and_(pointer:coarse)]:py-1.5";
+  return (
+    <section
+      aria-label="Waiting on you"
+      className="mx-auto mt-1 flex w-full max-w-3xl flex-col gap-1 px-4 md:px-6"
+    >
+      {items.map((i) => (
+        <div
+          key={i.ref}
+          className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 rounded-md border-l-2 border-warning bg-warning/10 py-1 pl-2 pr-1 text-xs text-warning-text"
+        >
+          <Icon name="AlertCircle" className="size-3.5 shrink-0" />
+          <span className="min-w-0 flex-1 basis-48">
+            <span className="font-medium">Waiting on you:</span>{" "}
+            {i.type === "question"
+              ? `a question from «${i.title}». Answer it here in the chat; reading it clears this mark.`
+              : `${i.type === "approval" ? "an approval" : "a question"} in «${i.title}». Open goes to that thread to answer it.`}
+          </span>
+          <span className="flex shrink-0 gap-0.5">
+            {i.entryId ? (
+              <button type="button" className={btn} onClick={() => onShow(i)}>
+                {i.type === "question" ? "Answer" : "Show"}
+              </button>
+            ) : null}
+            {i.threadId ? (
+              <button type="button" className={btn} onClick={() => onOpen(i)}>
+                Open thread
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className={btn}
+              onClick={() => onDismiss(i)}
+              title="Take the mark off; the work keeps its state"
+            >
+              Dismiss
+            </button>
+          </span>
+        </div>
+      ))}
+    </section>
   );
 }
 
@@ -1511,6 +1575,21 @@ export function AgentChat({
               </div>
             ) : null}
           </div>
+          <WaitingBar
+            items={peers.get(slug)?.waiting ?? []}
+            onShow={(i) => {
+              if (!i.entryId) return;
+              const e = entries.find((x) => x.id === i.entryId);
+              if (e && i.type === "question") replyTo(e);
+              jumpTo(i.entryId);
+            }}
+            onOpen={(i) => {
+              if (!i.threadId) return;
+              if (i.routed) navigate.toThread(i.threadId);
+              else open(i.ref, i.title, i.threadId);
+            }}
+            onDismiss={(i) => void act(() => rpc.call("tasks.dismissNeeds", { slug, task: i.ref }))}
+          />
           {win ? (
             <div className="mx-auto flex w-full max-w-3xl items-center gap-2 px-4 pt-1 text-xs text-muted-foreground md:px-6">
               <span>Earlier messages</span>

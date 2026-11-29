@@ -50,7 +50,7 @@ export function useAgentsBadge() {
     return {
       count: needs,
       tone: "warning" as const,
-      label: `${needs} need${needs === 1 ? "s" : ""} you`,
+      label: `${needs} wait${needs === 1 ? "s" : ""} on you`,
     };
   if (agents.some((a) => !a.archived && a.unread)) return { label: "New results" };
   return null;

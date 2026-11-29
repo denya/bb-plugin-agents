@@ -5,6 +5,7 @@
 import { forgetRoute, isRoutedOpen } from "./route.ts";
 import type { Runtime } from "./runtime.ts";
 import type { AgentJson, ThreadBinding } from "./types.ts";
+import { waitingOfAgent } from "./waiting.ts";
 
 let queue: Promise<unknown> = Promise.resolve();
 function inBindings<T>(work: () => Promise<T>): Promise<T> {
@@ -67,7 +68,8 @@ export function activityOf(rt: Runtime, slug: string): Activity {
       (t) => (!t.route && (t.state === "starting" || t.state === "running")) || routedRunning(t),
     ).length,
     waiting: tasks.filter((t) => t.state === "queued").length,
-    needsYou: tasks.filter((t) => t.state === "needs_you").length,
+    // The same rule as the summary's pill (lib/waiting.ts), so the dot clears with it.
+    needsYou: waitingOfAgent(rt.store.require(slug).agent, tasks, rt.store.view(slug)).length,
   };
 }
 

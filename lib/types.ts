@@ -159,6 +159,8 @@ export interface NeedsYou {
   type: "approval" | "native-question" | "question";
   text: string;
   interactionId: string | null;
+  /** The user dismissed this mark (tasks.dismissNeeds); the task keeps its state. */
+  dismissedAt?: string | null;
 }
 
 export interface TaskResult {

@@ -2,6 +2,16 @@
 
 ## 0.2.0 — first public release (unreleased)
 
+- "Waiting on you" mark (the yellow pill and avatar dot): it counted every
+  task in `needs_you`, so a worker's question stayed marked forever once the
+  answer went through the agent chat or was never needed. Now one rule
+  (`lib/waiting.ts`) drives the pill, the dot, the overview and the nav
+  badge: a question in the work clears once it is read in the agent chat,
+  answered, or dismissed; an approval in a worker's thread stays until it is
+  answered there or dismissed. Inside the agent a "Waiting on you" bar says
+  what waits and where Open leads, with Answer/Show, Open thread and
+  Dismiss (`tasks.dismissNeeds`; the task keeps its state, a new question
+  shows again). The pill's tooltip names the work.
 - Background work panel beside an agent's chat: what runs for that agent
   now. Needs you (with the worker's question or approval text), Running
   (model, time), Queued (waits for a free slot, with "N of M busy", or for

@@ -78,6 +78,7 @@ import { STAR_IMAGE_TYPES, setStar, starImagePath } from "./lib/stars.ts";
 import { Store } from "./lib/store.ts";
 import {
   closeTask,
+  dismissNeeds,
   listTasks,
   readTask,
   remember,
@@ -930,6 +931,10 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     "tasks.stop": ({ slug, task }) => store.run(requireSlug(slug), () => stopTask(rt, slug, task)),
     "tasks.close": ({ slug, task }) =>
       store.run(requireSlug(slug), () => closeTask(rt, slug, task)),
+    "tasks.dismissNeeds": async ({ slug, task }) => {
+      await store.run(requireSlug(slug), () => dismissNeeds(rt, slug, task));
+      return { ok: true as const };
+    },
     "tasks.takeBack": async ({ slug, task }) => {
       await store.run(requireSlug(slug), () => takeBack(rt, slug, task));
       return { ok: true as const };

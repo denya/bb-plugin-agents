@@ -255,6 +255,7 @@ export const rpcContract = defineRpcContract({
     output: z.object({ state: z.string() }),
   },
   "tasks.takeBack": { input: z.object({ slug, task: z.string() }).strict(), output: ok },
+  "tasks.dismissNeeds": { input: z.object({ slug, task: z.string() }).strict(), output: ok },
   "routes.list": {
     input: z.object({ slug }).strict(),
     output: z.object({
