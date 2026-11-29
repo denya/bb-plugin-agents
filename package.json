@@ -4,15 +4,16 @@
   "type": "module",
   "private": true,
   "license": "MIT",
-  "description": "Long-running topic agents for BB: one chat per agent, background workers, results inline.",
+  "description": "Front Desk Agents for BB: one chat per topic that hands work to background threads and posts each result back.",
   "keywords": [
     "bb-plugin",
     "agents",
-    "topic-agents",
+    "front-desk",
     "background-workers",
     "delegation",
     "orchestration",
     "assistant",
+    "routines",
     "chat"
   ],
   "engines": {
@@ -20,8 +21,8 @@
     "bbPluginSdk": ">=0.6.157"
   },
   "bb": {
-    "name": "Agents",
-    "description": "Gives each topic its own long-running agent: you chat, it hands the work to background threads and posts each result back in the chat. A first agent, Mochi, is ready on install; Forge and Scout presets are one click away. Workers run on the providers you already use in BB (Claude Code by default) and count against their quota. Shared memory on a self-hosted Hindsight server is optional and off.",
+    "name": "Front Desk Agents",
+    "description": "One agent per topic, one chat each. When a subject piles up a dozen threads, its agent becomes the single place you write to: it answers in a line, hands the work to background threads and posts each result back as a card. Ready on install: Floquet, a first agent to talk to; Manetes, a developer agent for this plugin, is one click away. Workers run on the providers you already use in BB and count against their quota. Shared memory is optional and off.",
     "branding": {
       "icon": "Bot"
     },
@@ -76,5 +77,11 @@
     "sonner": "^1.7.4",
     "tailwind-merge": "^3.7.0",
     "vaul": "^1.1.2"
-  }
+  },
+  "author": "Denis Moskalets",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/denya/bb-plugin-agents.git"
+  },
+  "homepage": "https://github.com/denya/bb-plugin-agents#readme"
 }

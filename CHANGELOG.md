@@ -2,15 +2,24 @@
 
 ## 0.2.0 — first public release (unreleased)
 
+- Display name **Front Desk Agents**; the plugin id stays `agents`.
+- Presets: **Floquet** (the first agent, created once on install), **Manetes**
+  (the developer agent for this plugin; binds the plugin folder only when it
+  is your own checkout, never BB's plugin cache) and **Scout** (research).
 - Prompts, skills, tool descriptions and UI copy refer to "the user" (they).
-  New optional setting `ownerName` gives the front desk your name.
-- New optional setting `workerMemoryHint`: one extra line in every worker brief.
-- `hindsightBank` defaults to empty; shared memory stays off until both an
-  address and a bank are set.
+  Optional setting `ownerName` gives the front desk your name.
+- Files store the person as `"user"` (`sender.kind`, a note's and a binding's
+  `by`, `confirmedByUser`, `userText`).
+- Shared memory is opt-in: `hindsightEnabled` (off) for the built-in Hindsight
+  connection, `workerMemoryHint` (empty) for a memory-skill line in worker
+  briefs and routine runs. `hindsightBank` defaults to empty.
+- Routines: per-agent scheduled, one-time, thread-failure and command-line
+  work that reads and drafts only.
+- Default worker model is a setting with the host's model list.
 - The plugin SDK is a runtime dependency, so a Git install builds.
-- README for new users, `PLUGIN_OVERVIEW.md`, MIT license.
+- README, `PLUGIN_OVERVIEW.md`, `docs/PRINCIPLES.md`, MIT license.
 
 ## 0.1.0 — private
 
 - Topic agents with front desk, background workers, notes, routing into the
-  user's threads, agent-to-agent asks, presets (Mochi, Forge, Scout).
+  user's threads, agent-to-agent asks and presets.
