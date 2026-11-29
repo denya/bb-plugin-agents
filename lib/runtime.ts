@@ -1330,6 +1330,8 @@ export class Runtime {
     const key = (what: string) => `${threadId}:${o.turnId}:${what}`;
     let terminal = true;
     let limitHit = false;
+    // A thread that failed or was interrupted: told to the asking agent unless retried.
+    let failedText: string | null = null;
     if (o.status === "completed") {
       const parsed = parseEnvelope(o.text);
       // `nothing` is a routine's quiet answer; from other work it is a plain result.
@@ -1423,6 +1425,7 @@ export class Runtime {
       limitHit = isLimitError(o.error);
       task.result = { status: "failed", text, turnId: o.turnId };
       await this.taskEntry(slug, task, "failed", key("failed"), { text, ranMs: o.ranMs });
+      failedText = text;
     } else {
       task.needsYou = null;
       if (task.stoppedByPlugin) {
@@ -1432,6 +1435,7 @@ export class Runtime {
         task.state = "failed";
         task.result = { status: "failed", text: "interrupted", turnId: o.turnId };
         await this.taskEntry(slug, task, "failed", key("failed"), { text: "interrupted" });
+        failedText = "interrupted";
       }
     }
     task.eventCursor = Math.max(task.eventCursor, o.seq);
@@ -1462,7 +1466,10 @@ export class Runtime {
         // model the user picked for the turn is theirs to change; a routine
         // run cannot pick a model, so its failure counts toward its pause.
         await this.sendWake(slug, task);
+        failedText = null;
       }
+      if (failedText !== null)
+        await returnFor(this, slug, { kind: "result", task, text: failedText });
       if (task.routine && this.onRoutineSettled) await this.onRoutineSettled(slug, task);
     }
   }

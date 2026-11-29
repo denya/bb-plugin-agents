@@ -470,3 +470,32 @@ test("Neon §19 #5: a wake of exchange work does not say the user sent it", asyn
   expect(forAgent).toContain("at the user's agent «sandbox-a»'s request, not the user's");
   expect(forUser).not.toContain("not the user's");
 });
+
+test("work for another agent that fails in its thread still returns to the asker", async () => {
+  const rt = await world();
+  await userSays(rt, "sandbox-a", "Попроси B.");
+  await ask(rt, "sandbox-a", { agent: "sandbox-b", request: "Ответь." });
+  runTurn(rt, "sandbox-b", lastUser(rt, "sandbox-b").id);
+  const x = exchangeOfTurn(rt, "sandbox-b");
+  const task = {
+    ref: "t_r00002",
+    revision: 1,
+    title: "R",
+    state: "running",
+    threadId: "thr_w",
+    eventCursor: 0,
+    exchange: x,
+    wake: false,
+  } as unknown as Task;
+  rt.store.require("sandbox-b").tasks.tasks.push(task);
+  const outcome = { turnId: "u1", status: "failed", text: "", error: "boom", seq: 5, ranMs: 1 };
+  await rt.store.run("sandbox-b", () =>
+    (rt as unknown as { onWorkerOutcome: (...a: unknown[]) => Promise<void> }).onWorkerOutcome(
+      "sandbox-b",
+      task,
+      outcome,
+    ),
+  );
+  const outbox = rt.store.require("sandbox-b").exchanges.outbox ?? [];
+  expect(outbox.map((r) => [r.kind, r.asker])).toEqual([["result", "sandbox-a"]]);
+});
