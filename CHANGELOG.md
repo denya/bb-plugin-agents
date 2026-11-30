@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.3
+
+- After the plugin is reloaded, the old instance no longer sends held
+  messages with its stale connection; before, such messages could show as
+  "uncertain" although the new instance delivered them.
+
 ## 0.2.2
 
 - Workers answer in the language the user mostly writes in to that agent
