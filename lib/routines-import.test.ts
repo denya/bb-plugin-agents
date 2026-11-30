@@ -17,6 +17,7 @@ import {
   settleRun,
   sweepRoutines,
 } from "./routines.ts";
+import { parseRoutinesFile } from "./routines-file.ts";
 import { importItems, importRoutines } from "./routines-import.ts";
 import { panelRoutineDo } from "./routines-view.ts";
 import type { Runtime } from "./runtime.ts";
@@ -99,6 +100,9 @@ describe("routine add (CLI import)", () => {
     expect(r?.approvedAt).toBeNull();
     expect(routineRows(rt, "s", NOW)[0]?.approved).toBe(false);
     expect(routineRows(rt, "s", NOW)[0]?.next).toBeNull();
+    // approvedAt: null survives the file round trip.
+    const back = parseRoutinesFile(JSON.stringify(rt.store.require("s").routines));
+    expect(back?.routines[0]?.approvedAt).toBeNull();
   });
 
   test("the clock, Run now and the agent's manual run do not start it", async () => {
@@ -145,9 +149,14 @@ describe("turning an imported routine on", () => {
     expect(rt.store.require("s").routines.routines[0]?.paused).toBe("user");
     // Nor can it save an enabled copy under the same title.
     await expect(rt.store.run("s", () => saveRoutine(rt, "s", daily, NOW))).rejects.toThrow(
-      /do not save a copy/,
+      /Routines panel/,
     );
+    // Nor save it again by id, which would turn it on.
+    await expect(
+      rt.store.run("s", () => saveRoutine(rt, "s", { ...daily, id }, NOW)),
+    ).rejects.toThrow(/Routines panel/);
     expect(rt.store.require("s").routines.routines).toHaveLength(1);
+    expect(rt.store.require("s").routines.routines[0]?.paused).toBe("user");
   });
 
   test("the panel turns it on and approves it; then CLI disable and enable work", async () => {

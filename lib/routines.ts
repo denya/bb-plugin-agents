@@ -386,15 +386,16 @@ async function storeRoutine(
   const file = record.routines;
   const existing = args.id ? file.routines.find((r) => r.id === args.id) : undefined;
   if (args.id && !existing) throw new Error("No such routine. Call agents_routines for the list.");
-  // A copy saved from the chat would run at once and skip the user's Turn on.
+  // A save from the chat would turn it on and skip the user's Turn on; so would a copy.
+  const wanted = scrub(args.title.trim()).slice(0, 80).toLowerCase();
   const twin = existing
-    ? undefined
-    : file.routines.find(
-        (r) => unapproved(r) && r.title.toLowerCase() === args.title.trim().toLowerCase(),
-      );
+    ? unapproved(existing)
+      ? existing
+      : undefined
+    : file.routines.find((r) => unapproved(r) && r.title.toLowerCase() === wanted);
   if (twin && via === "chat")
     throw new Error(
-      `«${twin.title}» is already there, added from the command line and off. The user turns it on in the Routines panel; do not save a copy.`,
+      `«${twin.title}» was added from the command line and is off. The user turns it on in the Routines panel; that is their approval. Do not save it or a copy of it from the chat.`,
     );
   if (!existing && file.routines.length >= rt.settings.routinesPerAgent)
     throw new Error(
@@ -485,8 +486,6 @@ async function storeRoutine(
     existing.scopeHash = scopeHashOf(existing);
     existing.nextRunAt = nextRunAt;
     existing.updatedAt = at;
-    // Saved again in the user's own message: that is their yes.
-    if (existing.approvedAt === null) existing.approvedAt = at;
     r = existing;
   } else {
     const imported = via === "import";
