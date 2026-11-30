@@ -101,6 +101,17 @@ export async function migrateAgent(
     await store.saveStarred(slug);
     done.push("starred.json");
   }
+  // State files that did not parse were moved aside while loading; say so where the user looks.
+  for (const aside of store.quarantined) {
+    if (!aside.startsWith(`${store.dir(slug)}/`)) continue;
+    const name = aside.split("/").pop() ?? aside;
+    await store.append(slug, {
+      kind: "notice",
+      level: "error",
+      text: `A file of this agent could not be read and was kept aside as ${name}; it started empty. \`bb agents doctor\` lists such files.`,
+      eventKey: `state-quarantine:${aside}`,
+    });
+  }
   // Routines: a new optional file. A live front desk
   // is rebuilt once before its next message so it gets the routine tools.
   if (!(await store.exists(slug, "routines.json"))) {

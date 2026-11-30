@@ -1449,6 +1449,14 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
             const checks: string[] = [
               `shared memory: ${mem?.state ?? "off"}${mem?.reason ? ` (${mem.reason})` : ""}`,
             ];
+            for (const aside of store.quarantined)
+              checks.push(`${aside}: did not parse; kept aside, the agent started that file empty`);
+            for (const slug of store.unreadable)
+              checks.push(
+                `${slug}: agent.json does not parse; the agent is not loaded, its folder is untouched`,
+              );
+            if (store.skippedLines > 0)
+              checks.push(`${store.skippedLines} corrupt chat line(s) skipped while loading`);
             for (const slug of store.slugs()) {
               const r = store.require(slug);
               const a = r.agent;

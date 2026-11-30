@@ -13,7 +13,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { chatId, chatNum, sha256 } from "./ids.ts";
 import { emptyRoutines, parseRoutinesFile } from "./routines-file.ts";
 import {
@@ -78,10 +78,39 @@ async function atomicWrite(path: string, content: string): Promise<void> {
   await rename(tmp, path);
 }
 
+/** For files the plugin never writes (user inputs): any failure reads as absent. */
 async function readJson<T>(path: string): Promise<T | null> {
   try {
     return JSON.parse(await readFile(path, "utf8")) as T;
   } catch {
+    return null;
+  }
+}
+
+/** Where a state file that does not parse is moved, so no later save replaces it. */
+const brokenPath = (path: string) =>
+  `${path}.broken-${new Date().toISOString().replace(/[:.]/g, "-")}`;
+
+/**
+ * Reads a state file the plugin writes. Missing → null. Present but not JSON →
+ * moved aside (its path pushed to `aside`) and null, so the caller's empty
+ * default is saved next to the kept bytes, never over them. Other read errors
+ * (permissions, I/O) are thrown: an empty default would overwrite the file.
+ */
+async function readState<T>(path: string, aside: string[]): Promise<T | null> {
+  let text: string;
+  try {
+    text = await readFile(path, "utf8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw err;
+  }
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    const to = brokenPath(path);
+    await rename(path, to);
+    aside.push(to);
     return null;
   }
 }
@@ -112,7 +141,7 @@ async function loadRoutines(
   }
   const parsed = parseRoutinesFile(text);
   if (parsed) return { routines: parsed, routinesQuarantined: null };
-  const aside = `${path}.broken-${new Date().toISOString().replace(/[:.]/g, "-")}`;
+  const aside = brokenPath(path);
   await rename(path, aside);
   return { routines: emptyRoutines(), routinesQuarantined: aside };
 }
@@ -196,6 +225,13 @@ export class Store {
   bindings: BindingsJson = { schema: 1, threads: {}, projects: {} };
   /** Corrupt chat lines skipped while loading (reported by doctor). */
   skippedLines = 0;
+  /** State files that did not parse and were moved aside while loading (reported by doctor). */
+  readonly quarantined: string[] = [];
+  /**
+   * Agents whose agent.json exists but does not parse: not loaded, folder left
+   * as it is, slug kept taken so a new agent cannot write over its files.
+   */
+  readonly unreadable: string[] = [];
 
   constructor(root: string) {
     this.root = expandHome(root);
@@ -231,7 +267,7 @@ export class Store {
 
   /** A slug a new agent may not take: a loaded or deleted agent has its folder. */
   taken(slug: string): boolean {
-    return this.records.has(slug) || this.deletedSlugs.has(slug);
+    return this.records.has(slug) || this.deletedSlugs.has(slug) || this.unreadable.includes(slug);
   }
 
   /**
@@ -270,11 +306,12 @@ export class Store {
 
   async loadAll(): Promise<void> {
     await mkdir(this.root, { recursive: true });
-    this.sections = (await readJson<SectionsJson>(join(this.root, "sections.json"))) ?? {
+    const q = this.quarantined;
+    this.sections = (await readState<SectionsJson>(join(this.root, "sections.json"), q)) ?? {
       schema: 1,
       sections: [],
     };
-    this.bindings = (await readJson<BindingsJson>(join(this.root, "bindings.json"))) ?? {
+    this.bindings = (await readState<BindingsJson>(join(this.root, "bindings.json"), q)) ?? {
       schema: 1,
       threads: {},
       projects: {},
@@ -289,14 +326,28 @@ export class Store {
 
   private async load(slug: string): Promise<AgentRecord | null> {
     const dir = this.dir(slug);
-    const agent = await readJson<AgentJson>(join(dir, "agent.json"));
+    let agent: AgentJson | null;
+    try {
+      agent = JSON.parse(await readFile(join(dir, "agent.json"), "utf8")) as AgentJson;
+    } catch (err) {
+      // A folder without agent.json is not an agent; one that does not parse is kept as it is.
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
+      if (!(err instanceof SyntaxError)) throw err;
+      this.unreadable.push(slug);
+      return null;
+    }
     if (!agent || agent.slug !== slug) return null;
     if (agent.deletedAt) {
       this.deletedSlugs.add(slug);
       return null;
     }
     agent.frontDesk = { ...emptyFrontDesk(), ...agent.frontDesk };
-    const tasks = (await readJson<TasksJson>(join(dir, "tasks.json"))) ?? { schema: 1, tasks: [] };
+    const q = this.quarantined;
+    const before = q.length;
+    const tasks = (await readState<TasksJson>(join(dir, "tasks.json"), q)) ?? {
+      schema: 1,
+      tasks: [],
+    };
     const chat = await this.loadChat(join(dir, "chat.jsonl"));
     const keys = new Set<string>();
     let maxNum = 0;
@@ -304,20 +355,30 @@ export class Store {
       if (line.eventKey) keys.add(line.eventKey);
       maxNum = Math.max(maxNum, chatNum(line.id));
     }
-    return {
+    const record: AgentRecord = {
       agent,
       tasks,
       chat,
       keys,
       nextNum: maxNum + 1,
       fileMtimes: await this.fileMtimes(slug),
-      notes: (await readJson<NotesJson>(join(dir, "notes.json"))) ?? emptyNotes(),
-      routes: (await readJson<RoutesJson>(join(dir, "routes.json"))) ?? emptyRoutesFile(),
-      exchanges: (await readJson<ExchangesJson>(join(dir, "exchanges.json"))) ?? emptyExchanges(),
-      artifacts: (await readJson<ArtifactsJson>(join(dir, "artifacts.json"))) ?? emptyArtifacts(),
-      starred: (await readJson<StarredJson>(join(dir, "starred.json"))) ?? emptyStarred(),
+      notes: (await readState<NotesJson>(join(dir, "notes.json"), q)) ?? emptyNotes(),
+      routes: (await readState<RoutesJson>(join(dir, "routes.json"), q)) ?? emptyRoutesFile(),
+      exchanges:
+        (await readState<ExchangesJson>(join(dir, "exchanges.json"), q)) ?? emptyExchanges(),
+      artifacts:
+        (await readState<ArtifactsJson>(join(dir, "artifacts.json"), q)) ?? emptyArtifacts(),
+      starred: (await readState<StarredJson>(join(dir, "starred.json"), q)) ?? emptyStarred(),
       ...(await loadRoutines(dir)),
     };
+    // Write the empty default of each file moved aside now, so migration does
+    // not take the missing file for an old agent and rebuild it from MEMORY.md.
+    for (const aside of q.slice(before)) {
+      const name = basename(aside).replace(/\.broken-.*$/, "");
+      const key = name.replace(/\.json$/, "") as keyof AgentRecord;
+      await this.saveJson(slug, name, record[key]);
+    }
+    return record;
   }
 
   /** With `now` (fireRoutine's clock) charges older than 24 h are dropped. */

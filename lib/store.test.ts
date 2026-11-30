@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { appendFile, mkdtemp, readFile } from "node:fs/promises";
+import { appendFile, mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildFrontDeskInput } from "./stateblock.ts";
@@ -39,6 +39,48 @@ describe("Store", () => {
         .split("\n")
         .every((l) => JSON.parse(l)),
     ).toBe(true);
+  });
+
+  test("a state file that does not parse is kept aside and never overwritten", async () => {
+    const root = await mkdtemp(join(tmpdir(), "agents-broken-"));
+    const first = new Store(root);
+    await first.loadAll();
+    await first.create(agent("sandbox"), "role");
+    for (const name of ["notes.json", "tasks.json", "exchanges.json", "starred.json"])
+      await writeFile(join(root, "sandbox", name), `{ "broken": ${name}`);
+    await writeFile(join(root, "bindings.json"), "{ broken bindings");
+    const store = new Store(root);
+    await store.loadAll();
+    await store.saveNotes("sandbox");
+    await store.saveTasks("sandbox");
+    await store.saveExchanges("sandbox");
+    await store.saveStarred("sandbox");
+    await store.saveBindings();
+    const files = await readdir(join(root, "sandbox"));
+    for (const name of ["notes.json", "tasks.json", "exchanges.json", "starred.json"]) {
+      const aside = files.find((n) => n.startsWith(`${name}.broken-`));
+      expect(aside).toBeDefined();
+      expect(await readFile(join(root, "sandbox", aside ?? ""), "utf8")).toBe(
+        `{ "broken": ${name}`,
+      );
+    }
+    const top = await readdir(root);
+    expect(top.some((n) => n.startsWith("bindings.json.broken-"))).toBe(true);
+    expect(store.quarantined).toHaveLength(5);
+  });
+
+  test("an agent whose agent.json does not parse keeps its folder and slug", async () => {
+    const root = await mkdtemp(join(tmpdir(), "agents-broken-agent-"));
+    const first = new Store(root);
+    await first.loadAll();
+    await first.create(agent("sandbox"), "the old role\n");
+    await writeFile(join(root, "sandbox", "agent.json"), "{ torn");
+    const store = new Store(root);
+    await store.loadAll();
+    expect(store.get("sandbox")).toBeUndefined();
+    expect(store.taken("sandbox")).toBe(true);
+    expect(store.unreadable).toEqual(["sandbox"]);
+    expect(await readFile(join(root, "sandbox", "agent.json"), "utf8")).toBe("{ torn");
   });
 
   test("queue serialises work", async () => {
