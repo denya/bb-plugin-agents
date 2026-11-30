@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.14
+
+- Board: a Kanban of the agents' work in BB's rail (one click). Columns
+  Backlog, Next, In progress, Waiting on you and Done (recent). Open and
+  recently finished tasks of every agent come from the plugin's own state; a
+  developer backlog in the checkout's `.dev/backlog.md` and `.dev/done.md`
+  (local, never committed) adds its items with id, priority and owner. Read
+  each time the board opens, every 30 s and when an agent changes.
+
 ## 0.2.13
 
 - «Jump to unread» no longer shows «1» on a chat that is fully read: a

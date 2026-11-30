@@ -31,6 +31,12 @@ agent keeps what you tell it as memory, and agents can ask each other.
 
 ![A travel agent's chat with a day plan and a cost chart](docs/screenshots/chat-chart.png)
 
+### See all the work on one board
+
+The Board icon in BB's rail shows every agent's work as a Kanban: in
+progress, waiting on you, and done in the last day. A tap opens the work's
+thread.
+
 ### Let it work on a schedule
 
 Routines are work an agent runs by itself: every Monday at 9:00, once

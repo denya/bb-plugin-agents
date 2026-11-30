@@ -3,6 +3,7 @@
 import { defineRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import type { forThreads, listForAgent } from "./lib/bindings.ts";
+import type { BoardView } from "./lib/board.ts";
 import type { AgentSummary, TaskView } from "./lib/ops.ts";
 import type { artifactsList, NotesView, starsList } from "./lib/panel.ts";
 import { FILE_LIMITS, type Note, type PublicEntry } from "./lib/types.ts";
@@ -484,6 +485,8 @@ export const rpcContract = defineRpcContract({
     input: workerDefault.partial().strict(),
     output: workerDefault,
   },
+  // The product board: the developer backlog and the agents' live work.
+  "board.get": { input: z.null(), output: json<BoardView>(), tags: () => ["board"] },
   doctor: {
     input: z.null(),
     output: z.object({
