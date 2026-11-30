@@ -10,7 +10,14 @@ import { newTaskRef } from "./ids.ts";
 import { addNote, notesUsed, removeNote, replaceNote } from "./notes.ts";
 import { isRoutedOpen, takeBack } from "./route.ts";
 import { routineWakeTask } from "./routines.ts";
-import { browserHolder, errMessage, httpStatus, isLive, type Runtime } from "./runtime.ts";
+import {
+  browserHolder,
+  errMessage,
+  httpStatus,
+  isLive,
+  isSandbox,
+  type Runtime,
+} from "./runtime.ts";
 import { scrub } from "./scrub.ts";
 import { recentTable, recentTasks, taskTable } from "./stateblock.ts";
 import { charCount, LIMITS, type NoteKind, type Task, type TaskKind, type Where } from "./types.ts";
@@ -205,7 +212,8 @@ async function briefFooter(
     `Authorised outside actions: ${args.authorised?.length ? args.authorised.map((a) => `«${a}»`).join("; ") : "none"}`,
   );
   // Workers reach shared memory through a skill the user names in settings.
-  if (rt.settings.workerMemoryHint) lines.push(rt.settings.workerMemoryHint);
+  // Never for sandbox agents: they have no shared memory.
+  if (rt.settings.workerMemoryHint && !isSandbox(slug)) lines.push(rt.settings.workerMemoryHint);
   const records = rt.attachmentRecords(slug);
   const names = (args.attachments ?? []).map((h) => records.get(h)?.name).filter(Boolean);
   if (names.length) lines.push(`Attached files: ${names.join(", ")}`);

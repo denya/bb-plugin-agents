@@ -223,6 +223,10 @@ test("off: the front desk gets no agents_recall and workers no memory line; on: 
   };
   await startTask(rt, "s", brief);
   expect(rt.store.require("s").tasks.tasks.at(-1)?.brief).toContain("my-memory");
+  // A test agent's worker gets no memory line.
+  await rt.store.create(newAgentJson({ slug: "sandbox-w", name: "W" }), "");
+  await startTask(rt, "sandbox-w", brief);
+  expect(rt.store.require("sandbox-w").tasks.tasks.at(-1)?.brief).not.toContain("my-memory");
 });
 
 test("shared memory stays off until it is enabled, even with an address", async () => {

@@ -29,7 +29,7 @@ import {
   validTimezone,
 } from "./routine-time.ts";
 import type { Runtime } from "./runtime.ts";
-import { errMessage, expandPath, isLive } from "./runtime.ts";
+import { errMessage, expandPath, isLive, isSandbox } from "./runtime.ts";
 import { scrub } from "./scrub.ts";
 import { cut, fence, renderBindings } from "./seed.ts";
 import { archiveCheck, detectLanguage, resolveModel, workDirName } from "./tasks.ts";
@@ -976,7 +976,7 @@ async function routineBrief(
   );
   if (r.action.where.mode === "read")
     lines.push(`Folder to read (read-only; change nothing there): ${r.action.where.path}`);
-  if (rt.settings.workerMemoryHint) lines.push(rt.settings.workerMemoryHint);
+  if (rt.settings.workerMemoryHint && !isSandbox(slug)) lines.push(rt.settings.workerMemoryHint);
   const fromUser = [...rt.store.view(slug)]
     .reverse()
     .find((e) => e.kind === "user" && e.sender.kind === "user");
