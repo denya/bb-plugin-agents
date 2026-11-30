@@ -71,7 +71,7 @@ stays fast and cheap however long the topic lives.
    question, marked as the agent's (docs/THREAD-ASK.md). Neither waits for the
    user's yes: a separate model checks each message first (right thread,
    coherent, no repeat or loop, no other client's data, no unapproved outside
-   action) and a stopped one waits for the user's "Send anyway" (ADR-0019).
+   action) and a stopped one waits for the user's "Send anyway".
    Messages to people outside BB stay drafts. Subthreads of a bound thread
    belong to the same agent.
 10. **Agents can ask each other, within limits.** An agent may ask another
