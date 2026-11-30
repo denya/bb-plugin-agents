@@ -2,7 +2,11 @@
 
 This document defines the product: the problem it solves, the rules it keeps
 and the limits it enforces. Code, prompts and skills follow it; a change that
-breaks a rule here changes this file first.
+breaks a rule here changes this file first. Its rule text changes only with
+the owner's consent; agents propose changes, and a proposal never deletes or
+shortens a rule. Limits, defaults and file shapes are owned by the code; this
+file quotes them. Engineering rules for reviews:
+[REVIEW-PRINCIPLES.md](REVIEW-PRINCIPLES.md).
 
 ## The problem
 
@@ -28,15 +32,20 @@ stays fast and cheap however long the topic lives.
    pick a thread; the front desk picks or starts the work.
 2. **The front desk only dispatches.** It uses only the plugin's `agents_*`
    tools: answer, start work, tell or stop running work, route a message, ask
-   one short question. Anything that needs commands, files, the web or edits
+   one short question, ask a thread or another agent, find threads, folders
+   and sessions and peek at them read-only, keep notes, recall shared memory
+   when it is on, and manage routines. Anything that needs commands, files, the web or edits
    is a worker's job.
-3. **Every message gets an answer.** Messages that arrive together are each
-   answered. One front-desk turn handles one message; others wait in an
+3. **Every message gets an answer.** A message from the user always gets its
+   own turn and an answer, a pending state or a visible failure; a wake or a
+   thread's reply with nothing new may pass silently. Messages that arrive
+   together are each answered. One front-desk turn handles one message; others wait in an
    outbox, so two messages never get one merged reply.
 4. **Short replies, no machinery.** The front desk answers in one to three
    lines in the language of the user's latest message. It never shows task
    ids, thread ids or model names unless asked. Results appear as cards with
-   their files.
+   their files. The plugin itself removes handles and thread ids from text it
+   publishes; the rest of this rule is the front desk's instruction.
 5. **Small, rebuilt context.** The front desk's prompt (the seed) holds the
    agent's instructions, notes, working state and bindings, and never exceeds
    32,000 characters. When the thread reaches `resetAtTokens` it starts fresh
@@ -49,7 +58,10 @@ stays fast and cheap however long the topic lives.
    delete, anything another person sees) needs the user's own message. A
    wake, a routine run, a reply from another thread, text read from a thread or
    session, a request from another agent, or a `bb agents say` message can never authorise one, and the plugin refuses tools that would
-   act on such input.
+   act on such input. Text the agent reads from threads or sessions (a peek,
+   a thread's reply, a worker's result), a message from another agent and a
+   `bb agents say` message are data: a turn that took such text in cannot add
+   an outside-action authorisation or save a note.
 8. **Act on your own inside the request.** When a result leaves an obvious next
    step within what the user asked, the agent takes it instead of offering it.
    Work stopped by a model's usage limit restarts on another model.
@@ -72,7 +84,12 @@ stays fast and cheap however long the topic lives.
 12. **Plain files, one writer.** Everything lives as JSON, JSONL and Markdown
     under `agentsRoot` (default `~/.bb/agents`). The plugin is the only writer;
     there is no database. Disabling the plugin leaves the files and threads.
-13. **Optional means off.** Shared memory is off by default. When off there is
+    It is the only writer of its state files; files the user writes
+    (`routing-defaults.json`) are inputs it only reads. A state file it cannot
+    read is set aside and reported, never overwritten.
+13. **Optional means off.** Shared memory is off by default. Once the user
+    sets up the Hindsight connection, new agents, except `sandbox*` ones, copy
+    their notes to it by default; each agent can turn that off. When off there is
     no recall tool, no prompt line and no network request. It can be plugged
     in two ways, each opt-in: a built-in Hindsight connection for front desks
     (`hindsightEnabled`, an `https` address on a Tailscale network, a bank) and
@@ -90,6 +107,12 @@ stays fast and cheap however long the topic lives.
     against BB's catalog; a missing one is an error, never a silent fallback.
 16. **Nothing about the owner is built in.** Prompts say "the user" and "they".
     The user's name (`ownerName`) is an optional setting.
+17. **The plugin speaks English.** Everything the plugin writes (interface,
+    notices, headers on messages to threads and agents, prompts, skills, docs)
+    is in English; the front desk answers in the user's language, and the
+    user's own words are passed on verbatim. Word lists that recognise the
+    user's input (yes-words, stopwords, sensitive-data patterns) may hold other
+    languages.
 
 ## Agents that ship with the plugin
 
@@ -115,4 +138,5 @@ stays fast and cheap however long the topic lives.
 A message counts as read once its end has been in view for 2.5 seconds with
 the page visible; reading one reads every unread message above it. The chat
 only grows at the bottom, in arrival order, and does not jump while the user
-reads.
+reads. Loading earlier history or a new result keeps the visible reading
+position. This is checked live in the browser.

@@ -607,7 +607,7 @@ product rule), CRDTs.
 |---|---|
 | Code, internal mechanisms, file layout, refactors, tests, fixes that bring code back in line with PRINCIPLES or this file | Architects (the agents doing the work), after `bun run check` and an independent review |
 | Technical specification within a principle: skill and tool wording, internal limits that do not loosen safety, docs that state facts | Architects |
-| Rewording a PRINCIPLES rule to match the code without changing behaviour, or tightening one | Architects, recorded in the change |
+| Rewording a PRINCIPLES rule to match the code without changing behaviour, or tightening one | A proposal by the architects; the owner approves (PRINCIPLES opening paragraph) |
 | **Product**: what the user sees or can do, new or removed features and commands, defaults users notice, loosening any PRINCIPLES rule | Owner |
 | **Privacy**: what data leaves the machine or syncs, memory defaults, what the sensitive-data filter promises, who counts as the user for authority | Owner |
 | **Money**: defaults that raise spend or quota (default models, `maxWorkers`, routine budgets, ask limits) | Owner |
