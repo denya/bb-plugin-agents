@@ -685,7 +685,12 @@ export interface PendingReturn {
   text: string;
   title: string | null;
   key: string;
-  /** The answering turn had read another thread or session (a peek). */
+  /**
+   * An answer keeps how the request it answers began (ExchangeRef.origin), so
+   * that a request sent from someone else's text does not come back clean.
+   */
+  origin?: ExchangeRef["origin"];
+  /** The asking turn or the answering turn had read another thread or session (a peek). */
   tainted?: boolean;
   /**
    * An answer given while the receiver's work for this request is still open:

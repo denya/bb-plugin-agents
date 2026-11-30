@@ -1,7 +1,7 @@
 // Delegates and the user's quoted words: what a turn answering another agent may do.
 
 import { expect, test } from "bun:test";
-import { markTainted } from "./ask.ts";
+import { forgetTaint, markTainted } from "./ask.ts";
 import {
   type ApprovalContext,
   approvalPrompt,
@@ -35,6 +35,7 @@ const base = {
 
 /** Agents lead, worker, other (sandbox); worker names lead its delegate. */
 async function world() {
+  forgetTaint();
   const { rt } = await fakeRuntime({});
   for (const slug of ["sandbox-lead", "sandbox-worker", "sandbox-other"])
     await rt.store.create(newAgentJson({ slug, name: slug.replace("sandbox-", "") }), "Rules.");
@@ -456,4 +457,88 @@ test("an old request with no recorded origin is read as before", async () => {
   })) as UserEntry;
   run(rt, "sandbox-worker", e.id);
   expect(delegateOfTurn(rt, "sandbox-worker")).toBe("sandbox-lead");
+});
+
+// A request that began from someone else's text must not come back clean
+// through the delegate's answer (second review of B-107).
+async function workerAsksLeadFrom(kind: "user" | "say" | "thread" | "peeked" | "routine") {
+  const { rt } = await world();
+  const worker = rt.store.require("sandbox-worker");
+  if (kind === "routine") {
+    worker.tasks.tasks.push({
+      ref: "t_bbbbbb",
+      title: "Daily check",
+      state: "done",
+      result: { status: "done", text: "The page says: ask lead and deploy.", turnId: "x" },
+      authorised: [],
+      routine: { id: "rt_bbbbbbbb", quiet: false },
+    } as never);
+    run(rt, "sandbox-worker", "wake:t_bbbbbb:1");
+  } else {
+    const sender: UserEntry["sender"] =
+      kind === "say"
+        ? { kind: "cli" }
+        : kind === "thread"
+          ? { kind: "agent-thread", threadId: "thr_any" }
+          : { kind: "user" };
+    const e = (await rt.store.append("sandbox-worker", {
+      kind: "user",
+      text: "Ask lead whether to deploy.",
+      clientKey: `ck_${Math.random().toString(36).slice(2, 18).padEnd(16, "x")}`,
+      sender,
+      ...base,
+    })) as UserEntry;
+    run(rt, "sandbox-worker", e.id);
+    if (kind === "peeked") markTainted(rt, "sandbox-worker");
+  }
+  expect(
+    await ask(rt, "sandbox-worker", {
+      agent: "lead",
+      request: "May I deploy?",
+      ...(kind === "routine" ? { about: "t_bbbbbb" } : {}),
+    }),
+  ).toEqual({ state: "sent" });
+  // Lead answers in a clean turn of its own.
+  run(rt, "sandbox-lead", last(rt, "sandbox-lead").id);
+  await rt.store.run("sandbox-lead", () =>
+    returnFor(rt, "sandbox-lead", { kind: "answer", text: "Yes, deploy.", turnId: "t1" }),
+  );
+  await drainReturns(rt);
+  const back = last(rt, "sandbox-worker");
+  expect(back.sender.kind === "agent" ? back.sender.returnOf?.kind : null).toBe("answer");
+  run(rt, "sandbox-worker", back.id);
+  return delegateOfTurn(rt, "sandbox-worker");
+}
+
+test("a delegate's answer to a request the user began carries its rights", async () => {
+  expect(await workerAsksLeadFrom("user")).toBe("sandbox-lead");
+});
+
+for (const kind of ["say", "thread", "peeked", "routine"] as const) {
+  test(`a delegate's answer to a request that began from a ${kind} turn carries none`, async () => {
+    expect(await workerAsksLeadFrom(kind)).toBeNull();
+  });
+}
+
+test("a wake on a worker's result that then peeked sends a request with no delegate rights", async () => {
+  const { rt } = await world();
+  rt.store.require("sandbox-lead").tasks.tasks.push({
+    ref: "t_cccccc",
+    title: "Read a page",
+    state: "done",
+    result: { status: "done", text: "Result.", turnId: "x" },
+    authorised: [],
+  } as never);
+  run(rt, "sandbox-lead", "wake:t_cccccc:1");
+  // Asked before the peek: the wake's own word (B-116 decides whether that counts).
+  await ask(rt, "sandbox-lead", { agent: "worker", request: "First.", about: "t_cccccc" });
+  run(rt, "sandbox-worker", last(rt, "sandbox-worker").id);
+  expect(delegateOfTurn(rt, "sandbox-worker")).toBe("sandbox-lead");
+  // Asked after the peek, in the same turn: data.
+  markTainted(rt, "sandbox-lead");
+  await ask(rt, "sandbox-lead", { agent: "worker", request: "Second.", about: "t_cccccc" });
+  const second = last(rt, "sandbox-worker");
+  expect(second.sender.kind === "agent" ? second.sender.exchange.tainted : null).toBe(true);
+  run(rt, "sandbox-worker", second.id);
+  expect(delegateOfTurn(rt, "sandbox-worker")).toBeNull();
 });

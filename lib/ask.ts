@@ -226,6 +226,11 @@ export function isTainted(rt: Runtime, slug: string): boolean {
   return !!id && tainted.get(slug) === id;
 }
 
+/** Tests only: taint lives for the process, and every test world numbers its entries from the start. */
+export function forgetTaint(): void {
+  tainted.clear();
+}
+
 /** The routed task whose wake runs this turn, if any. */
 function routedWakeTask(rt: Runtime, slug: string): Task | null {
   const id = rt.store.require(slug).agent.frontDesk.turnEntryId ?? "";

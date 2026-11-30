@@ -57,8 +57,13 @@ export function turnEntry(rt: Runtime, slug: string): UserEntry | null {
 /** What started the running turn (see ExchangeRef.origin). */
 export function turnOrigin(rt: Runtime, slug: string): NonNullable<ExchangeRef["origin"]> {
   const e = turnEntry(rt, slug);
-  // No message is being answered: a wake, of a routine run or of other work.
-  if (!e) return wakeTask(rt, slug)?.routine ? "routine" : "wake";
+  // No message is being answered: a wake. Of a routine run, of a thread's
+  // reply to a routed message (that reply is thread text), or of other work.
+  if (!e) {
+    const woken = wakeTask(rt, slug);
+    if (woken?.routine) return "routine";
+    return woken?.route ? "thread" : "wake";
+  }
   switch (e.sender.kind) {
     case "user":
       return "user";
@@ -474,6 +479,7 @@ async function deliverReturn(rt: Runtime, r: PendingReturn): Promise<void> {
         asker: r.asker,
         depth: decided.depth,
         chain: decided.chain,
+        ...(r.origin ? { origin: r.origin } : {}),
         ...(r.tainted ? { tainted: true } : {}),
       },
       returnOf: { kind: r.kind, title: r.title },
@@ -515,8 +521,12 @@ export async function returnFor(
       title: null,
       key: `${x.id}:answer`,
       ...(receipt ? { receipt: true } : {}),
-      // An answer written after reading another thread is data, whoever wrote it.
-      ...(isTainted(rt, slug) ? { tainted: true } : {}),
+      // The answer goes back with how the request began: a request sent from
+      // say, a thread, a routine run or a peeked turn must not return as a
+      // clean word of the delegate. An answer written after reading another
+      // thread is data too, whoever wrote it.
+      ...(x.origin ? { origin: x.origin } : {}),
+      ...(x.tainted || isTainted(rt, slug) ? { tainted: true } : {}),
     });
     return;
   }
