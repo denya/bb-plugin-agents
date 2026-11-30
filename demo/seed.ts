@@ -26,6 +26,7 @@ import type {
   TaskEvent,
   TaskKind,
   TaskState,
+  UserEntry,
 } from "../lib/types.ts";
 import { extractVis, writeVisFiles } from "../lib/vis.ts";
 
@@ -139,6 +140,38 @@ class ChatBuilder {
 
   notice(min: number, text: string) {
     this.lines.push({ ...this.next(ago(min)), kind: "notice", level: "info", text });
+  }
+
+  /** A message from another agent (an ask) or from another BB thread. */
+  from(min: number, sender: UserEntry["sender"], text: string) {
+    this.lines.push({
+      ...this.next(ago(min)),
+      kind: "user",
+      text,
+      clientKey: `demo-${this.slug}-${this.n}`,
+      sender,
+      replyTo: null,
+      attachments: [],
+      delivery: "sent",
+      queuedMessageId: null,
+      messageSequence: this.n,
+      intentSeq: null,
+      stateRange: null,
+      historyFor: null,
+      tasksHash: null,
+    });
+  }
+
+  /** This agent's answer to another agent's ask: it folds to one line. */
+  answer(min: number, asker: string, text: string) {
+    const base = this.next(ago(min));
+    this.lines.push({
+      ...base,
+      kind: "agent",
+      text,
+      answers: asker,
+      eventKey: `demo:${this.slug}:${base.id}`,
+    });
   }
 
   relay(min: number, dir: "out" | "in", peer: string, text: string, title: string | null) {
@@ -724,6 +757,25 @@ Eating out is over for the **second month running**. Food under budget covers it
 - February budget has **€700** free after fixed costs.
 - The other **€261** can come from the travel pot (€1,850 now).
 - Savings goal for June stays on track if eating out holds at €180.`,
+  );
+  c.from(
+    30,
+    {
+      kind: "agent",
+      slug: "atlas",
+      exchange: { id: "x_demo_boiler", asker: "atlas", depth: 0, chain: ["atlas"] },
+    },
+    "Atlas asks: Is the €120 boiler service in the November budget, or should I book it for December?\n\nSource, word for word — the user's message:\n«book the boiler service when money allows»",
+  );
+  c.answer(
+    29,
+    "atlas",
+    "Book it for December. November's Home line has only €7 left; December now holds €120 for the boiler under Home.",
+  );
+  c.from(
+    25,
+    { kind: "agent-thread", threadId: "thr_demo_export" },
+    "[bb message from thread:thr_demo_export]\n\nDone. The December 1–15 bank export has 41 transactions, two of them in USD; the file is Budget/2026-12-export.csv.",
   );
   c.task({
     ref: "t2",

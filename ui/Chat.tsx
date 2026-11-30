@@ -501,8 +501,9 @@ function PeerLine({
   entryId,
   open,
   onToggle,
-  from,
-  to,
+  self,
+  other,
+  outgoing,
   avatar,
   tag,
   summary,
@@ -515,8 +516,10 @@ function PeerLine({
   entryId: string | null;
   open: boolean;
   onToggle: () => void;
-  from: string;
-  to: string;
+  /** This chat's agent; on a narrow chat the row names only the other side. */
+  self: string;
+  other: string;
+  outgoing: boolean;
   avatar: { slug: string; name: string; avatar: AvatarValue | null } | null;
   tag: string | null;
   summary: string;
@@ -528,7 +531,7 @@ function PeerLine({
 }) {
   return (
     <div
-      className={open ? "my-0.5" : `my-0.5 ${tint(unread)}`}
+      className={`@container my-0.5 ${open ? "" : tint(unread)}`}
       data-entry={entryId ?? undefined}
       data-unread={entryId && unread ? "1" : undefined}
     >
@@ -541,12 +544,25 @@ function PeerLine({
       >
         <Icon name={open ? "ChevronDown" : "ChevronRight"} className="size-3 shrink-0" />
         {avatar ? (
-          <span className="shrink-0">
+          <span className="hidden shrink-0 @lg:inline-flex">
             <Avatar slug={avatar.slug} name={avatar.name} avatar={avatar.avatar} size={20} />
           </span>
         ) : null}
-        <span className="max-w-[45%] shrink-0 truncate font-medium text-foreground/80">
-          {from} → {to}
+        {/* A phone-width chat drops this agent's own name, the avatar and the
+            time, so the summary keeps room: "→ Juniper", "Juniper →". */}
+        <span
+          className="max-w-[40%] shrink-0 truncate font-medium text-foreground/80"
+          title={outgoing ? `${self} → ${other}` : `${other} → ${self}`}
+        >
+          {outgoing ? (
+            <>
+              <span className="hidden @lg:inline">{self} </span>→ {other}
+            </>
+          ) : (
+            <>
+              {other} →<span className="hidden @lg:inline"> {self}</span>
+            </>
+          )}
         </span>
         {tag ? (
           <span
@@ -559,7 +575,10 @@ function PeerLine({
         {starred ? (
           <Icon name="Star" className="size-3 shrink-0 fill-current text-warning-text" />
         ) : null}
-        <span className="shrink-0 tabular-nums" title={new Date(ts).toLocaleString()}>
+        <span
+          className="hidden shrink-0 tabular-nums @lg:inline"
+          title={new Date(ts).toLocaleString()}
+        >
           {timeLabel(ts)}
         </span>
       </button>
@@ -951,7 +970,7 @@ export function AgentChat({
           ? "You"
           : e.sender.kind === "cli"
             ? "Command line"
-            : "Another agent";
+            : "Another thread";
     if (e.kind === "relay")
       return e.dir === "out"
         ? `→ ${peers.get(e.peer)?.name ?? e.peer}`
@@ -1503,7 +1522,7 @@ export function AgentChat({
             ? (peer?.name ?? peerSlug)
             : e.kind === "user" && e.sender.kind === "cli"
               ? "Command line"
-              : "Another agent";
+              : "Another thread";
       const text = "text" in e && typeof e.text === "string" ? e.text : "";
       const title = fold.title ? `${fold.title}: ` : "";
       return (
@@ -1512,8 +1531,9 @@ export function AgentChat({
           entryId={open ? null : e.id}
           open={open}
           onToggle={() => toggleFold(e.id)}
-          from={fold.from === "self" ? agentName : other}
-          to={fold.from === "self" ? other : agentName}
+          self={agentName}
+          other={other}
+          outgoing={fold.from === "self"}
           avatar={
             peerSlug
               ? { slug: peerSlug, name: peer?.name ?? peerSlug, avatar: peer?.avatar ?? null }
