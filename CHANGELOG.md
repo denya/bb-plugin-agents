@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.9
+
+- A switch «Agents' threads» (eye icon in BB's sidebar footer; also Settings →
+  Agents): on, BB's own thread list stops hiding the threads agents start for
+  their work; they sit in their usual place, tinted grey, with a chip naming
+  the agent (Organize → Rows → Metadata). Off hides again only the threads the
+  switch showed. Off by default.
+- «Agents' history» (the clock icon list) is gone.
+
 ## 0.2.8
 
 - BB's sidebar footer has «Agents' history»: the newest hidden work threads

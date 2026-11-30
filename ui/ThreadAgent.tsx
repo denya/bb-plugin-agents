@@ -8,6 +8,7 @@ import {
   type ExperimentalThreadHeaderRowProps as HeaderRowProps,
   type PluginThreadActionRegistration,
   useBbNavigate,
+  experimental_usePluginId as usePluginId,
   useRpc,
   experimental_useRpcKeyedQuery as useRpcKeyedQuery,
   useSettings,
@@ -178,27 +179,49 @@ export function ThreadAgentInfoRow({ threadId }: { threadId: string }) {
 }
 
 // ----- sidebar row mark -------------------------------------------------------------
-// bb puts row marks on a second line under the title, so the mark is opt-in
-// (showAgentInSidebar) and, when on, one glyph with the name in the tooltip.
+// bb puts row marks on a second line under the title (Organize → Rows → Metadata).
+// An agent's work thread, when BB's list shows it, gets a chip with the agent's
+// name and a grey tint on the whole row. A bound thread gets one glyph, opt-in
+// (showAgentInSidebar). No SDK slot colours a row, so the tint is a style rule
+// keyed on the chip inside BB's row element (B-080).
 
-type RowMarkData = { enabled: boolean; rows: ReturnType<typeof useThreadRows> };
+type RowMarkData = { showBound: boolean; rows: ReturnType<typeof useThreadRows> };
+
+const WORKER_TINT = `[data-sidebar-rename-row]:has([data-agents-worker-chip]){background-image:linear-gradient(color-mix(in oklab,var(--foreground) 6%,transparent),color-mix(in oklab,var(--foreground) 6%,transparent))}`;
 
 export const threadAgentRowMark: ExperimentalThreadRowMetadataRegistration<RowMarkData> = {
   id: "agent",
   order: 50,
   useData({ threads }) {
     const settings = useSettings();
-    const enabled = settings.values?.showAgentInSidebar === true;
+    const pluginId = usePluginId();
+    const showBound = settings.values?.showAgentInSidebar === true;
+    // Work threads are this plugin's threads that BB's list shows.
+    const keys = threads
+      .filter((t) => showBound || (t.originPluginId === pluginId && !t.isHidden))
+      .map((t) => t.id);
     const q = useRpcKeyedQuery({
       contract: rpcContract,
       method: "bindings.forThreads",
-      keys: enabled ? threads.map((t) => t.id) : [],
-      enabled: enabled && threads.length > 0,
+      keys,
+      enabled: keys.length > 0,
     });
-    return { enabled, rows: q.data ?? {} };
+    return { showBound, rows: q.data ?? {} };
   },
   component({ thread, data }) {
-    const mark = rowMark(data.rows[thread.id]?.agent, data.enabled, initials);
+    const row = data.rows[thread.id];
+    if (row?.worker)
+      return (
+        <span
+          data-agents-worker-chip=""
+          title={`Work thread of ${row.worker.name}`}
+          className="inline-flex h-4 max-w-[9rem] shrink-0 items-center truncate rounded-full bg-secondary px-1.5 text-[10px] font-medium leading-none text-secondary-foreground"
+        >
+          <style>{WORKER_TINT}</style>
+          {row.worker.name}
+        </span>
+      );
+    const mark = rowMark(row?.agent, data.showBound, initials);
     if (!mark) return null;
     return (
       <span

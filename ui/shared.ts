@@ -1,7 +1,6 @@
 // Shared constants and data hooks for the Agents page.
 
 import { useRealtime, experimental_useRpcQuery as useRpcQuery } from "@get-bb/plugin-sdk/app";
-import { useRef } from "react";
 import { rpcContract } from "../contract.ts";
 import { shownAgent } from "../lib/homeAgent.ts";
 import type { AgentSummary } from "../lib/ops.ts";
@@ -81,21 +80,6 @@ export function useTasks(slug: string) {
   const mine = forSlug(slug);
   useRealtime("agents", (payload) => {
     if (mine(payload)) void q.refetch();
-  });
-  return q;
-}
-
-// ----- History in BB's sidebar footer ---------------------------------------------------
-
-/** The newest hidden work threads of all agents; mounted only while History is open. */
-export function useHistoryThreads() {
-  const q = useRpcQuery({ contract: rpcContract, method: "threads.hidden", input: null });
-  // Agent events come often; the list follows them at most every 10 s.
-  const last = useRef(0);
-  useRealtime("agents", () => {
-    if (Date.now() - last.current < 10_000) return;
-    last.current = Date.now();
-    void q.refetch();
   });
   return q;
 }

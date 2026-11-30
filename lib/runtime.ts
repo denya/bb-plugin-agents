@@ -71,6 +71,7 @@ import type {
 } from "./types.ts";
 import { threadVerifier, type Verifier, verifierThreads } from "./verify.ts";
 import { extractVis, MAX_VIS_FILE_BYTES, withoutVis, writeVisFiles } from "./vis.ts";
+import { rememberRevealed } from "./workerVisibility.ts";
 
 export type Sdk = BbPluginApi["sdk"];
 type ThreadDto = Awaited<ReturnType<Sdk["threads"]["get"]>>;
@@ -2092,9 +2093,15 @@ export class Runtime {
         ...(resolved.sessionOptions ? { sessionOptions: resolved.sessionOptions } : {}),
         // B-077: with a sidebar section the worker starts visible in it, never
         // hidden first: a later hidden→visible switch may not reach an open window.
+        // With "Show agents' work threads" on it starts visible and is remembered,
+        // so turning the switch off hides it again (lib/workerVisibility.ts).
         ...(task.section
           ? { visibility: "visible" as const, sectionId: task.section.id }
-          : { visibility: "hidden" as const }),
+          : {
+              visibility: this.settings.showWorkerThreads
+                ? ("visible" as const)
+                : ("hidden" as const),
+            }),
         ...(fd.threadId
           ? { parentThreadId: fd.threadId, parentNotifications: "off" as const }
           : {}),
@@ -2102,6 +2109,10 @@ export class Runtime {
         pluginMetadata: { ticket, role: "worker", agent: slug, task: task.ref },
         input: resolved.input,
       });
+      if (!task.section && this.settings.showWorkerThreads)
+        await rememberRevealed(this, thread.id).catch((e) =>
+          this.bb.log.warn(`remember shown worker: ${errMessage(e)}`),
+        );
       if (task.computer)
         await bindPlace(this.sdk, slug, thread.id, fd.threadId ?? null).catch((e) =>
           this.bb.log.warn(`vm bind failed: ${errMessage(e)}`),

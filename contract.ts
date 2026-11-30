@@ -3,7 +3,6 @@
 import { defineRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import type { forThreads, listForAgent } from "./lib/bindings.ts";
-import type { hiddenThreads } from "./lib/hiddenThreads.ts";
 import type { AgentSummary, TaskView } from "./lib/ops.ts";
 import type { artifactsList, NotesView, starsList } from "./lib/panel.ts";
 import { FILE_LIMITS, type Note, type PublicEntry } from "./lib/types.ts";
@@ -377,9 +376,9 @@ export const rpcContract = defineRpcContract({
     output: json<Awaited<ReturnType<typeof listForAgent>>>(),
     tags: () => ["agents"],
   },
-  "threads.hidden": {
-    input: z.null(),
-    output: json<Awaited<ReturnType<typeof hiddenThreads>>>(),
+  "workers.setShown": {
+    input: z.object({ on: z.boolean() }).strict(),
+    output: json<{ on: boolean }>(),
     tags: () => ["agents"],
   },
   "bindings.setProject": {

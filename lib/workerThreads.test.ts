@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { Task } from "./types.ts";
-import { historyCandidates, historyRows, workerThreads } from "./workerThreads.ts";
+import { workerThreads } from "./workerThreads.ts";
 
 const task = (ref: string, extra: Partial<Task> = {}) =>
   ({
@@ -41,42 +41,4 @@ test("the list is capped, the total is not", () => {
   expect(out.rows).toHaveLength(50);
   expect(out.total).toBe(60);
   expect(out.rows[0]?.title).toBe("t59");
-});
-
-test("history: all agents' work threads in one list, newest first, with the agent", () => {
-  const out = historyCandidates([
-    { slug: "a", name: "Alpha", tasks: [task("a1", { finishedAt: "2026-11-30T12:00:00.000Z" })] },
-    {
-      slug: "b",
-      name: "Beta",
-      tasks: [
-        task("b1", { finishedAt: "2026-11-30T13:00:00.000Z" }),
-        task("b2", { finishedAt: "2026-11-30T11:00:00.000Z" }),
-      ],
-    },
-  ]);
-  expect(out.map((r) => [r.threadId, r.agent, r.slug])).toEqual([
-    ["thr_b1", "Beta", "b"],
-    ["thr_a1", "Alpha", "a"],
-    ["thr_b2", "Beta", "b"],
-  ]);
-});
-
-test("history: only threads BB lists and keeps hidden, capped after the filter", () => {
-  const candidates = historyCandidates([
-    {
-      slug: "a",
-      name: "A",
-      tasks: ["1", "2", "3", "4"].map((n) =>
-        task(n, { finishedAt: `2026-11-30T1${n}:00:00.000Z` }),
-      ),
-    },
-  ]);
-  const listed = new Map([
-    ["thr_4", { id: "thr_4", visibility: "visible" }],
-    ["thr_3", { id: "thr_3", visibility: "hidden" }],
-    ["thr_1", { id: "thr_1", visibility: "hidden" }],
-  ]);
-  expect(historyRows(candidates, listed).map((r) => r.threadId)).toEqual(["thr_3", "thr_1"]);
-  expect(historyRows(candidates, listed, 1).map((r) => r.threadId)).toEqual(["thr_3"]);
 });

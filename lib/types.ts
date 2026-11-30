@@ -470,6 +470,8 @@ export interface Settings {
   notifyResults: boolean;
   notifyNeedsYou: boolean;
   showDiagnostics: boolean;
+  /** Agents' work threads shown in BB's thread list (lib/workerVisibility.ts). */
+  showWorkerThreads: boolean;
   /** The agent list: the user's drag order, or the latest message first. */
   agentListOrder: "manual" | "recent";
   /** Agents talking to each other. */

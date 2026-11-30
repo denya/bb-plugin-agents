@@ -7,6 +7,7 @@ import type { Runtime } from "./runtime.ts";
 import type { AgentJson, ThreadBinding } from "./types.ts";
 import { waitingOfAgent } from "./waiting.ts";
 import { workerThreads } from "./workerThreads.ts";
+import { workerOwners } from "./workerVisibility.ts";
 
 let queue: Promise<unknown> = Promise.resolve();
 function inBindings<T>(work: () => Promise<T>): Promise<T> {
@@ -516,8 +517,11 @@ export async function forThreads(rt: Runtime, threadIds: readonly string[]) {
       /** Why it cannot be bound, in a few words; null when it can. */
       blocked: string | null;
       hereWorking: boolean;
+      /** The agent whose work thread this is (a task's worker), or null. */
+      worker: { slug: string; name: string } | null;
     }
   > = {};
+  const owners = workerOwners(rt);
   for (const id of threadIds) {
     const t = listed.get(id);
     const slug = boundAgent(rt, id);
@@ -538,9 +542,15 @@ export async function forThreads(rt: Runtime, threadIds: readonly string[]) {
       hereWorking: rec
         ? rec.tasks.tasks.some((x) => x.route?.threadId === id && isRoutedOpen(x))
         : false,
+      worker: workerOf(rt, owners.get(id)),
     };
   }
   return out;
+}
+
+function workerOf(rt: Runtime, slug: string | undefined): { slug: string; name: string } | null {
+  const rec = slug ? rt.store.get(slug) : null;
+  return rec ? { slug: rec.agent.slug, name: rec.agent.name } : null;
 }
 
 /** bindings.listForAgent: the agent's threads and its projects. */

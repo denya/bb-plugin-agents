@@ -9,7 +9,6 @@ import {
   useAgentsBadge,
 } from "./ui/AgentsApp.tsx";
 import { AGENT_ICONS } from "./ui/icons.tsx";
-import { SidebarHistory } from "./ui/SidebarHistory.tsx";
 import {
   ThreadAgentHeaderRow,
   ThreadAgentInfoRow,
@@ -17,6 +16,7 @@ import {
   threadAgentRowMark,
 } from "./ui/ThreadAgent.tsx";
 import { WorkerDefaultSettings } from "./ui/WorkerDefaultSettings.tsx";
+import { WorkerToggle } from "./ui/WorkerToggle.tsx";
 
 export default definePluginApp((app) => {
   for (const icon of AGENT_ICONS) app.experimental_icons.register(icon);
@@ -62,13 +62,13 @@ export default definePluginApp((app) => {
     component: ThreadAgentInfoRow,
   });
   app.slots.experimental_threadRowMetadata(threadAgentRowMark);
-  // History of the agents' hidden work threads, in BB's own sidebar (footer).
+  // One switch in BB's sidebar footer: agents' work threads in BB's own list.
   app.experimental_sidebarFooter.register({
     kind: "disclosure",
-    id: "history",
-    label: "Agents' history",
-    icon: "agents-history",
-    component: SidebarHistory,
+    id: "worker-threads",
+    label: "Agents' threads",
+    icon: "agents-eye",
+    component: WorkerToggle,
   });
   app.slots.settingsSection({
     id: "worker-model",

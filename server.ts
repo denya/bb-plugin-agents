@@ -26,7 +26,6 @@ import { moreCommands } from "./lib/cliMore.ts";
 import { deleteAgent, listDeleted, restoreAgent } from "./lib/deepArchive.ts";
 import { ask, drainReturns, exchangeRefusal } from "./lib/exchange.ts";
 import { find } from "./lib/find.ts";
-import { hiddenThreads } from "./lib/hiddenThreads.ts";
 import { Hindsight, parseHeaders } from "./lib/hindsight.ts";
 import { newClientKey, sha256 } from "./lib/ids.ts";
 import { MemorySync } from "./lib/memsync.ts";
@@ -113,6 +112,7 @@ import {
   toSettingFields,
   workerDefaultOf,
 } from "./lib/workerModel.ts";
+import { syncWorkerVisibility } from "./lib/workerVisibility.ts";
 
 export { rpcContract };
 
@@ -221,6 +221,13 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       type: "boolean",
       label: "Show a thread's agent under its header",
       default: true,
+    },
+    showWorkerThreads: {
+      type: "boolean",
+      label: "Show agents' work threads in the thread list",
+      description:
+        "Off: the threads agents start for their work stay hidden. On: they show in BB's thread list in their usual place, tinted, with the agent's name (Organize → Rows → Metadata). Off again hides only the ones this switch showed.",
+      default: false,
     },
     showAgentInSidebar: {
       type: "boolean",
@@ -340,6 +347,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     notifyResults: v.notifyResults,
     notifyNeedsYou: v.notifyNeedsYou,
     showDiagnostics: v.showDiagnostics,
+    showWorkerThreads: v.showWorkerThreads === true,
     agentListOrder: listOrderOf(v.agentListOrder),
     agentAsksPerHour: Number(v.agentAsksPerHour ?? 6),
     agentAsksPerDay: Number(v.agentAsksPerDay ?? 20),
@@ -444,7 +452,13 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         .catch((err) => bb.log.warn(`seed: ${errMessage(err)}`));
   };
 
-  settingsHandle.onChange((next) => {
+  settingsHandle.onChange((next, prev) => {
+    if ((next.showWorkerThreads === true) !== (prev.showWorkerThreads === true))
+      void syncWorkerVisibility(rt, next.showWorkerThreads === true)
+        .then((n) =>
+          bb.log.info(`work threads ${next.showWorkerThreads ? "shown" : "hidden"}: ${n}`),
+        )
+        .catch((err) => bb.log.warn(`work thread visibility: ${errMessage(err)}`));
     const memoryWasOn = hindsight.configured();
     hsConfig = next;
     // The front-desk prompt and tool list name agents_recall only while shared
@@ -1025,7 +1039,10 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       return { ok: true as const };
     },
     "bindings.listForAgent": ({ slug }) => listForAgent(rt, requireSlug(slug)),
-    "threads.hidden": () => hiddenThreads(rt),
+    "workers.setShown": async ({ on }) => {
+      await settingsHandle.experimental_set({ showWorkerThreads: on });
+      return { on };
+    },
     "bindings.setProject": async ({ projectId, agent, bindExisting }) => ({
       ok: true as const,
       ...(await setProject(rt, projectId, agent, bindExisting ?? false)),
@@ -1715,6 +1732,9 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         const report = await rt.reconcileAll(true);
         const notes = report.agents.flatMap((a) => a.notes.map((n) => `${a.slug}: ${n}`));
         bb.log.info(`startup reconcile done${notes.length ? `: ${notes.join("; ")}` : ""}`);
+        // The switch and BB's list agree after a crash or a change while unloaded.
+        const shown = await syncWorkerVisibility(rt, rt.settings.showWorkerThreads);
+        if (shown) bb.log.info(`startup: work threads aligned with the switch: ${shown}`);
       } catch (err) {
         bb.log.warn(`startup reconcile failed: ${errMessage(err)}`);
       }
