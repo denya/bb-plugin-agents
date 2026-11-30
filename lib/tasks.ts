@@ -493,6 +493,7 @@ export async function tellTask(
       : []),
     `Result language: ${agentLanguage(rt, slug, args.message)}`,
   ];
+  task.language = agentLanguage(rt, slug, args.message);
   const text = `${args.message}\n\n${tail.join("\n")}`;
   const grant = () => {
     if (granted.length) task.authorised = [...new Set([...task.authorised, ...granted])];

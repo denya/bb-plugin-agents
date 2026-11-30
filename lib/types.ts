@@ -277,6 +277,10 @@ export interface Task {
   routine?: TaskRoutine;
   brief: string;
   lastInstruction: string | null;
+  /** The result language of the latest follow-up; else the brief's line. */
+  language?: string;
+  /** The revision whose result was sent back once for the wrong script (plan step 4). */
+  languageRetried?: number;
   revision: number;
   eventCursor: number;
   needsYou: NeedsYou | null;

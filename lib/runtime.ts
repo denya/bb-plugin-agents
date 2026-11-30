@@ -22,7 +22,7 @@ import { type ApprovalChecker, delegatesOf, threadApprovalChecker } from "./dele
 import { askerOfTurn, returnFor } from "./exchange.ts";
 import { type FileContext, fileLinks } from "./files.ts";
 import { chatNum, newAttachmentHandle, newTicket } from "./ids.ts";
-import { conversationLanguage } from "./language.ts";
+import { conversationLanguage, expectedLanguage, wrongScript } from "./language.ts";
 import { isLimitError, LimitWakes } from "./limits.ts";
 import type { MemorySync } from "./memsync.ts";
 import { type PermissionMode, spawnModeFor } from "./permission.ts";
@@ -1719,6 +1719,18 @@ export class Runtime {
         parsed.status === "nothing" && !quiet
           ? { ...parsed, status: "done" as const, text: parsed.text || "Nothing to report." }
           : parsed;
+      if (
+        !quiet &&
+        (env.status === "done" || env.status === null) &&
+        task.languageRetried !== task.revision &&
+        wrongScript(env.text, expectedLanguage(task)) &&
+        (await this.askAgainInLanguage(slug, task, expectedLanguage(task) as string))
+      ) {
+        // Not published: the worker writes it again once (plan step 4).
+        task.eventCursor = Math.max(task.eventCursor, o.seq);
+        await this.store.saveTasks(slug);
+        return;
+      }
       if (quiet && task.routine) {
         task.routine.quiet = task.routine.report !== "always";
         task.state = "done";
@@ -1885,6 +1897,34 @@ export class Runtime {
   }
 
   // ----- notifications ------------------------------------------
+
+  /**
+   * One automatic follow-up when a result came in the wrong script: the same
+   * answer again in the task's language. False when it could not be sent.
+   */
+  private async askAgainInLanguage(slug: string, task: Task, language: string): Promise<boolean> {
+    if (!task.threadId) return false;
+    task.languageRetried = task.revision;
+    try {
+      await this.sdk.threads.send({
+        threadId: task.threadId,
+        mode: "queue-if-active",
+        model: task.model,
+        ...(task.reasoning ? { reasoningLevel: task.reasoning } : {}),
+        input: [
+          {
+            type: "text",
+            text: `Your result is not in ${language}. Write the same result again in ${language}, in the same form (STATUS line, answer, FILES:). Change nothing else.`,
+            mentions: [],
+          },
+        ],
+      });
+      return true;
+    } catch (err) {
+      this.bb.log.warn(`language retry failed: ${errMessage(err)}`);
+      return false;
+    }
+  }
 
   /**
    * Wakes the front desk to ask a worker's question. A wake not yet sent (held
