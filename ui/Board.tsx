@@ -46,7 +46,7 @@ const COLUMNS: { id: BoardColumn; title: string; hint: string }[] = [
 const ACCENT: Record<BoardColumn, string> = {
   waiting: "bg-warning",
   progress: "bg-success",
-  next: "bg-brand",
+  next: "bg-foreground/70",
   backlog: "bg-muted-foreground/40",
   done: "bg-muted-foreground/60",
 };
@@ -139,7 +139,7 @@ function LinkButton({ onClick, children }: { onClick: () => void; children: Reac
         onClick();
       }}
       onKeyDown={stop}
-      className="inline-flex items-center gap-1 rounded text-left text-brand underline-offset-2 hover:underline"
+      className="inline-flex items-center gap-1 rounded text-left text-foreground underline decoration-muted-foreground/50 underline-offset-2 hover:decoration-foreground"
     >
       {children}
     </button>
@@ -249,7 +249,7 @@ function Answer({ board, card, ask }: { board: string; card: BoardCard; ask: Boa
           type="button"
           disabled={busy || !text.trim()}
           onClick={() => void send(text)}
-          className="rounded-md bg-brand px-3 py-1 text-xs font-medium text-background disabled:opacity-40"
+          className="rounded-md bg-foreground px-3 py-1 text-xs font-medium text-background disabled:opacity-40"
         >
           {busy ? "Sending…" : "Send"}
         </button>
@@ -282,7 +282,7 @@ function Card({ board, card }: { board: string; card: BoardCard }) {
           go();
         }
       }}
-      className={`w-full cursor-pointer rounded-lg border bg-background p-2.5 text-left shadow-xs transition-colors hover:bg-state-hover focus-visible:outline-2 focus-visible:outline-brand ${
+      className={`w-full cursor-pointer rounded-lg border bg-background p-2.5 text-left shadow-xs transition-colors hover:bg-state-hover focus-visible:outline-2 focus-visible:outline-foreground ${
         ask ? "border-warning/60" : ""
       }`}
     >
@@ -525,7 +525,7 @@ function Settings({ onDone }: { onDone: () => void }) {
                       })
                     }
                     className={`rounded-full border px-2 py-0.5 ${
-                      on ? "border-brand bg-brand/10 text-foreground" : "hover:bg-state-hover"
+                      on ? "border-foreground bg-secondary text-foreground" : "hover:bg-state-hover"
                     }`}
                   >
                     {a.name}
@@ -565,7 +565,7 @@ function Settings({ onDone }: { onDone: () => void }) {
           type="button"
           disabled={busy}
           onClick={() => void save()}
-          className="rounded-md bg-brand px-3 py-1 text-sm font-medium text-background disabled:opacity-50"
+          className="rounded-md bg-foreground px-3 py-1 text-sm font-medium text-background disabled:opacity-50"
         >
           {busy ? "Saving…" : "Save"}
         </button>
