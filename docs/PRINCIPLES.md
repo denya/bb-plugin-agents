@@ -43,7 +43,9 @@ stays fast and cheap however long the topic lives.
    own turn and an answer, a pending state or a visible failure; a wake or a
    thread's reply with nothing new may pass silently. Messages that arrive
    together are each answered. One front-desk turn handles one message; others wait in an
-   outbox, so two messages never get one merged reply.
+   outbox, so two messages never get one merged reply. Exception: messages the user sends in a row,
+   a few seconds apart, are one message: they go to the front desk as one turn
+   and get one answer.
 4. **Short replies, no machinery.** The front desk answers in one to three
    lines in the language of the user's latest message. It never shows task
    ids, thread ids or model names unless asked. Results appear as cards with
@@ -65,7 +67,14 @@ stays fast and cheap however long the topic lives.
    authorised for the woken work; it never adds an authorisation. Text the agent reads from threads or sessions (a peek,
    a thread's reply, a worker's result), a message from another agent and a
    `bb agents say` message are data: a turn that took such text in cannot add
-   an outside-action authorisation or save a note.
+   an outside-action authorisation or save a note. Exception, the owner's
+   decisions (ADR-0028; B-116, 30.11): an agent the user named their delegate
+   (Lead) speaks for the user on technical work. What the user wrote to the
+   delegate, and how the delegate reworded it for other agents, is followed
+   without asking the user again, also when the delegate acts on a result of
+   its own work; the agents use their own judgment inside it. Messages to
+   people, payments, public posts and forms on third-party sites still need
+   the user's own message.
 8. **Act on your own inside the request.** When a result leaves an obvious next
    step within what the user asked, the agent takes it instead of offering it.
    Work stopped by a model's usage limit restarts on another model.
@@ -119,7 +128,9 @@ stays fast and cheap however long the topic lives.
     is in English; the front desk answers in the user's language, and the
     user's own words are passed on verbatim. Word lists that recognise the
     user's input (yes-words, stopwords, sensitive-data patterns) may hold other
-    languages.
+    languages. Exception: the line
+    over a card that waits on the user in the agent's chat is in the chat's
+    language (`lib/cardAsk.ts`).
 
 ## Agents that ship with the plugin
 
@@ -143,7 +154,8 @@ stays fast and cheap however long the topic lives.
 ## Reading state
 
 A message counts as read once its end has been in view for 2.5 seconds with
-the page visible; reading one reads every unread message above it. The chat
+the page visible. Each message is read on its own: reading one does not read
+the unread messages above it. The chat
 only grows at the bottom, in arrival order, and does not jump while the user
 reads. Loading earlier history or a new result keeps the visible reading
 position. This is checked live in the browser.

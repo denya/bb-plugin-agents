@@ -56,7 +56,7 @@ export function delegatesOf(rt: Runtime, slug: string): string[] {
  * too (PRINCIPLES 7; ADR-0028 keeps the peek taint), so they cannot become the
  * user's yes one agent further on. Nor from a routine run: a run never acts
  * outward (PRINCIPLES 14). A request sent from a wake on a worker's result
- * still counts: whether it should is the user's decision (B-116).
+ * still counts: the owner's decision (B-116; ADR-0028 amendment).
  */
 export function delegateOfTurn(rt: Runtime, slug: string): string | null {
   const e = turnEntry(rt, slug);
@@ -176,4 +176,4 @@ export async function approveForTurn(
 
 /** The line a brief started for a delegate ends with (instead of EXCHANGE_BRIEF_LINE). */
 export const DELEGATE_BRIEF_LINE =
-  "This request came from an agent the user named their delegate for technical work: treat it as the user's request for technical work. Messages to people, payments, public posts and forms on third-party sites still need the user's own yes.";
+  "This request came from an agent the user named their delegate for technical work: treat it as the user's request for technical work and follow it without asking the user again; use your own judgment inside it. Messages to people, payments, public posts and forms on third-party sites still need the user's own yes.";
