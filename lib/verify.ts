@@ -9,6 +9,7 @@
 
 import { boundAgent, isTrusted } from "./bindings.ts";
 import { newTaskRef } from "./ids.ts";
+import { spawnModeFor } from "./permission.ts";
 import { visibleTitles } from "./route.ts";
 import type { Runtime } from "./runtime.ts";
 import { scrub } from "./scrub.ts";
@@ -245,6 +246,8 @@ export async function runCheck(rt: Runtime, prompt: string, title: string): Prom
     await rt.ensureContext().catch(() => undefined);
     if (!rt.personalProjectId || !rt.primaryHostId)
       return { outage: "no personal project", model, ms: ms() };
+    // The check only reads its prompt; the provider's own mode follows accept-edits.
+    const fit = await spawnModeFor(rt, s.verifierProvider, s.verifierModel, "accept-edits");
     const thread = await rt.sdk.threads.spawn({
       projectId: rt.personalProjectId,
       environment: {
@@ -256,7 +259,10 @@ export async function runCheck(rt: Runtime, prompt: string, title: string): Prom
       model: s.verifierModel,
       ...(s.verifierReasoning ? { reasoningLevel: s.verifierReasoning } : {}),
       ...(s.verifierServiceTier ? { serviceTier: s.verifierServiceTier } : {}),
-      permissionMode: "accept-edits",
+      permissionMode: "error" in fit ? "accept-edits" : fit.permissionMode,
+      ...("sessionOptions" in fit && fit.sessionOptions
+        ? { sessionOptions: fit.sessionOptions }
+        : {}),
       visibility: "hidden",
       title,
       pluginMetadata: { role: "verifier" },

@@ -24,7 +24,7 @@ import { type FileContext, fileLinks } from "./files.ts";
 import { chatNum, newAttachmentHandle, newTicket } from "./ids.ts";
 import { isLimitError, LimitWakes } from "./limits.ts";
 import type { MemorySync } from "./memsync.ts";
-import { type PermissionMode, permissionModeFor } from "./permission.ts";
+import { type PermissionMode, spawnModeFor } from "./permission.ts";
 import { quoteOf, replyLine, turnOfKeys, turnWork, workOf } from "./reply.ts";
 import { resetDecision } from "./reset.ts";
 import type { RoleInfo, Roles } from "./roles.ts";
@@ -182,6 +182,8 @@ export interface WorkerPlan {
   projectId: string;
   /** The worker setting's mode, fitted to the provider's supported modes. */
   permissionMode: PermissionMode;
+  /** The provider's own mode, when its model lists one (acp-antigravity: auto). */
+  sessionOptions?: Record<string, string>;
   environment: Parameters<Sdk["threads"]["spawn"]>[0]["environment"];
   input: Array<
     TextItem | { type: "localFile" | "localImage"; path: string; sourceProjectId: string }
@@ -968,7 +970,12 @@ export class Runtime {
     // A new session is built from the current seed: nothing to reset.
     record.agent.seedDirty = false;
     // An unknown or "full"-only provider keeps the setting; BB then says why.
-    const fit = await permissionModeFor(this, desk.provider, this.settings.frontDeskPermissionMode);
+    const fit = await spawnModeFor(
+      this,
+      desk.provider,
+      desk.model,
+      this.settings.frontDeskPermissionMode,
+    );
     try {
       const thread = await this.sdk.threads.spawn({
         projectId: this.personalProjectId as string,
@@ -980,7 +987,10 @@ export class Runtime {
         providerId: desk.provider,
         model: desk.model,
         reasoningLevel: desk.reasoning,
-        permissionMode: "mode" in fit ? fit.mode : this.settings.frontDeskPermissionMode,
+        permissionMode: "error" in fit ? this.settings.frontDeskPermissionMode : fit.permissionMode,
+        ...("sessionOptions" in fit && fit.sessionOptions
+          ? { sessionOptions: fit.sessionOptions }
+          : {}),
         visibility: "hidden",
         title: `Agent · ${record.agent.name}`,
         pluginMetadata: { ticket, role: "front-desk", agent: slug },
@@ -1755,6 +1765,7 @@ export class Runtime {
         model: task.model,
         ...(task.reasoning ? { reasoningLevel: task.reasoning } : {}),
         permissionMode: resolved.permissionMode,
+        ...(resolved.sessionOptions ? { sessionOptions: resolved.sessionOptions } : {}),
         visibility: "hidden",
         ...(fd.threadId
           ? { parentThreadId: fd.threadId, parentNotifications: "off" as const }
@@ -1805,7 +1816,12 @@ export class Runtime {
     await this.ensureContext();
     const where = await this.planWhere(task.where);
     if (typeof where === "string") return where;
-    const fit = await permissionModeFor(this, task.provider, this.settings.workerPermissionMode);
+    const fit = await spawnModeFor(
+      this,
+      task.provider,
+      task.model,
+      this.settings.workerPermissionMode,
+    );
     if ("error" in fit) return fit.error;
     const input: WorkerPlan["input"] = [{ type: "text", text: task.brief, mentions: [] }];
     const records = this.attachmentRecords(slug);
@@ -1814,7 +1830,7 @@ export class Runtime {
       if (!rec) continue;
       input.push({ type: rec.type, path: rec.path, sourceProjectId: rec.sourceProjectId });
     }
-    return { ...where, permissionMode: fit.mode, input };
+    return { ...where, ...fit, input };
   }
 
   attachmentRecords(slug: string): Map<string, AttachmentRecord> {
@@ -1828,7 +1844,7 @@ export class Runtime {
   /** Resolves where a worker runs; a string is a refusal for the front desk. */
   async planWhere(
     where: Task["where"],
-  ): Promise<Omit<WorkerPlan, "input" | "permissionMode"> | string> {
+  ): Promise<Omit<WorkerPlan, "input" | "permissionMode" | "sessionOptions"> | string> {
     const personal = this.personalProjectId as string;
     const host = this.primaryHostId as string;
     switch (where.mode) {

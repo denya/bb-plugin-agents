@@ -9,6 +9,7 @@ import { sourceLines } from "./find.ts";
 import { findFollowupTarget, followupRefusal } from "./followup.ts";
 import { newTaskRef } from "./ids.ts";
 import { addNote, notesUsed, removeNote, replaceNote } from "./notes.ts";
+import { syncSessionMode } from "./permission.ts";
 import { isRoutedOpen, takeBack } from "./route.ts";
 import { routineWakeTask } from "./routines.ts";
 import {
@@ -440,6 +441,13 @@ export async function tellTask(
   // thread's model. A pick on the worker's provider applies to this follow-up only.
   const pick = rt.store.require(slug).agent.frontDesk.turnPick;
   const usePick = pick !== null && pick.provider === task.provider;
+  await syncSessionMode(
+    rt,
+    task.threadId,
+    task.provider,
+    usePick ? pick.model : task.model,
+    rt.settings.workerPermissionMode,
+  );
   await rt.sdk.threads.send({
     threadId: task.threadId,
     mode: args.mode === "steer" ? "steer-if-active" : "queue-if-active",
@@ -716,6 +724,13 @@ export async function retryTask(
   if (thread.status === "idle") {
     const text = `Try again: ${task.lastInstruction ?? task.brief}`;
     // A model passed once stays the thread's model, so the retry names the task's own.
+    await syncSessionMode(
+      rt,
+      task.threadId,
+      task.provider,
+      task.model,
+      rt.settings.workerPermissionMode,
+    );
     await rt.sdk.threads.send({
       threadId: task.threadId,
       mode: "auto",

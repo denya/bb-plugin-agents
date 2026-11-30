@@ -2,6 +2,14 @@
 // BB lists each provider's modes (providers.list → capabilities.permissionModes);
 // an ACP provider such as acp-antigravity has no "auto", and a spawn with an
 // unsupported mode fails with HTTP 400.
+//
+// BB's mode alone does not stop an ACP agent from asking: in accept-edits the
+// agent's own session mode stays "default", and Antigravity then asks before
+// every shell command and file read (B-050: ~25 approvals on 2026-11-30). Such
+// a model lists its own mode as a session option (category "mode", values
+// default / accept-edits / auto / plan). The spawn sets that option to the
+// wanted mode when the model offers it: Antigravity's "auto" approves edits and
+// safe commands and still asks before irreversible actions. Never "full".
 
 import type { Runtime } from "./runtime.ts";
 
@@ -9,6 +17,11 @@ export type PermissionMode = "accept-edits" | "auto" | "full";
 
 /** Modes the plugin may fall back to, least privileged first. "full" never. */
 const FALLBACK: readonly PermissionMode[] = ["accept-edits", "auto"];
+
+/** "full" is never used, even if a setting asks for it: it falls to accept-edits. */
+function safeMode(wanted: PermissionMode): Exclude<PermissionMode, "full"> {
+  return wanted === "full" ? "accept-edits" : wanted;
+}
 
 /**
  * The setting's mode when the provider supports it (or its modes are unknown);
@@ -19,8 +32,7 @@ export function fitPermissionMode(
   wanted: PermissionMode,
   supported: readonly string[] | null,
 ): { mode: PermissionMode } | { error: string } {
-  // "full" is never used, even if a setting asks for it: it falls to accept-edits.
-  const safe: PermissionMode = wanted === "full" ? "accept-edits" : wanted;
+  const safe = safeMode(wanted);
   if (!supported?.length || supported.includes(safe)) return { mode: safe };
   const mode = FALLBACK.find((m) => supported.includes(m));
   if (mode) return { mode };
@@ -49,4 +61,98 @@ export async function permissionModeFor(
   wanted: PermissionMode,
 ): Promise<{ mode: PermissionMode } | { error: string }> {
   return fitPermissionMode(providerId, wanted, await providerPermissionModes(rt, providerId));
+}
+
+/** A session option as the model catalog lists it. */
+export interface SessionOptionLike {
+  id: string;
+  type: string;
+  category?: string | null;
+  values?: ReadonlyArray<{ id: string }>;
+}
+
+/**
+ * The model's own mode option set to the wanted mode, when the model offers
+ * that value; null otherwise (claude-code and codex list none; acp-cursor's
+ * modes are agent / plan / ask).
+ */
+export function sessionModeOption(
+  wanted: PermissionMode,
+  options: readonly SessionOptionLike[] | null | undefined,
+): Record<string, string> | null {
+  const want = safeMode(wanted);
+  for (const o of options ?? []) {
+    if (o.type !== "select" || (o.category !== "mode" && o.id !== "mode")) continue;
+    if (o.values?.some((v) => v.id === want)) return { [o.id]: want };
+  }
+  return null;
+}
+
+/** Session options the model lists; null when the catalog is unavailable. */
+export async function modelSessionOptions(
+  rt: Pick<Runtime, "sdk" | "primaryHostId">,
+  providerId: string,
+  model: string | null | undefined,
+): Promise<readonly SessionOptionLike[] | null> {
+  try {
+    const catalog = await rt.sdk.providers.models(
+      rt.primaryHostId
+        ? { hostId: rt.primaryHostId, providerId, preferCached: true }
+        : { providerId, preferCached: true },
+    );
+    const models = catalog.models as ReadonlyArray<{
+      id: string;
+      model: string;
+      isDefault?: boolean;
+      sessionOptions?: readonly SessionOptionLike[] | null;
+    }>;
+    const m =
+      (model ? models.find((x) => x.model === model || x.id === model) : undefined) ??
+      models.find((x) => x.isDefault) ??
+      models[0];
+    return m?.sessionOptions ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export interface SpawnMode {
+  permissionMode: PermissionMode;
+  /** The provider's own mode option, e.g. { mode: "auto" } on acp-antigravity. */
+  sessionOptions?: Record<string, string>;
+}
+
+/**
+ * BB permission mode and the provider's own session mode for a new thread;
+ * an error sentence when the provider has no mode short of "full".
+ */
+export async function spawnModeFor(
+  rt: Pick<Runtime, "sdk" | "primaryHostId">,
+  providerId: string,
+  model: string | null | undefined,
+  wanted: PermissionMode,
+): Promise<SpawnMode | { error: string }> {
+  const fit = await permissionModeFor(rt, providerId, wanted);
+  if ("error" in fit) return fit;
+  const session = sessionModeOption(wanted, await modelSessionOptions(rt, providerId, model));
+  return session
+    ? { permissionMode: fit.mode, sessionOptions: session }
+    : { permissionMode: fit.mode };
+}
+
+/**
+ * Before a follow-up to an existing worker thread: puts the provider's own
+ * mode back to the wanted one (a thread started before B-050 sits in
+ * "default"). BB applies it on the thread's next turn. Best effort.
+ */
+export async function syncSessionMode(
+  rt: Pick<Runtime, "sdk" | "primaryHostId">,
+  threadId: string,
+  providerId: string,
+  model: string | null | undefined,
+  wanted: PermissionMode,
+): Promise<void> {
+  const session = sessionModeOption(wanted, await modelSessionOptions(rt, providerId, model));
+  if (!session) return;
+  await rt.sdk.threads.update({ threadId, sessionOptions: session }).catch(() => undefined);
 }
