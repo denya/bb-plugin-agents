@@ -25,6 +25,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import type { rpcContract } from "../contract.ts";
+import { edgeLoad, nextWaiting, showToEnd, waitingInChat } from "../lib/chatNav.ts";
 import { chatNum } from "../lib/chatNum.ts";
 import {
   type Anchor,
@@ -600,54 +601,102 @@ function WaitingBar({
   onShow,
   onOpen,
   onDismiss,
+  onNext,
 }: {
   items: readonly WaitingItem[];
   onShow: (i: WaitingItem) => void;
   onOpen: (i: WaitingItem) => void;
   onDismiss: (i: WaitingItem) => void;
+  /** Shows the next waiting card in the chat; returns its place, 1-based, or 0. */
+  onNext: () => number;
 }) {
+  // Two or more: one line with the count and "Next", the list on demand, so
+  // the bar never takes over a phone screen.
+  const [open, setOpen] = useState(false);
+  const [at, setAt] = useState(0);
   if (items.length === 0) return null;
   const btn =
     "rounded px-1.5 py-0.5 font-medium text-foreground hover:bg-state-hover [@media(hover:none)_and_(pointer:coarse)]:px-2.5 [@media(hover:none)_and_(pointer:coarse)]:py-1.5";
+  const inChat = waitingInChat(items).length;
+  const many = items.length > 1;
   return (
     <section
       aria-label="Waiting on you"
       className="mx-auto mt-1 flex w-full max-w-3xl flex-col gap-1 px-4 md:px-6"
     >
-      {items.map((i) => (
-        <div
-          key={i.ref}
-          className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 rounded-md border-l-2 border-warning bg-warning/10 py-1 pl-2 pr-1 text-xs text-warning-text"
-        >
+      {many ? (
+        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 rounded-md border-l-2 border-warning bg-warning/10 py-1 pl-2 pr-1 text-xs text-warning-text">
           <Icon name="AlertCircle" className="size-3.5 shrink-0" />
-          <span className="min-w-0 flex-1 basis-48">
-            <span className="font-medium">Waiting on you:</span>{" "}
-            {i.type === "question"
-              ? `a question from «${i.title}». Answer it here in the chat; reading it clears this mark.`
-              : `${i.type === "approval" ? "an approval" : "a question"} in «${i.title}». Open goes to that thread to answer it.`}
+          <span className="min-w-0 flex-1 basis-32 font-medium">
+            {items.length} waiting on you
+            {at > 0 && inChat > 0 ? (
+              <span className="font-normal tabular-nums">
+                {" "}
+                · {Math.min(at, inChat)}/{inChat}
+              </span>
+            ) : null}
           </span>
           <span className="flex shrink-0 gap-0.5">
-            {i.entryId ? (
-              <button type="button" className={btn} onClick={() => onShow(i)}>
-                {i.type === "question" ? "Answer" : "Show"}
-              </button>
-            ) : null}
-            {i.threadId ? (
-              <button type="button" className={btn} onClick={() => onOpen(i)}>
-                Open thread
+            {inChat > 0 ? (
+              <button
+                type="button"
+                className={`${btn} flex items-center gap-1`}
+                title="Go to the next card that waits on you"
+                onClick={() => setAt(onNext())}
+              >
+                Next
+                <Icon name="ArrowDown" className="size-3" />
               </button>
             ) : null}
             <button
               type="button"
               className={btn}
-              onClick={() => onDismiss(i)}
-              title="Take the mark off; the work keeps its state"
+              aria-expanded={open}
+              onClick={() => setOpen(!open)}
             >
-              Dismiss
+              {open ? "Hide" : "List"}
             </button>
           </span>
         </div>
-      ))}
+      ) : null}
+      {many && !open ? null : (
+        <div className={many ? "flex max-h-40 flex-col gap-1 overflow-y-auto" : "contents"}>
+          {items.map((i) => (
+            <div
+              key={i.ref}
+              className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 rounded-md border-l-2 border-warning bg-warning/10 py-1 pl-2 pr-1 text-xs text-warning-text"
+            >
+              <Icon name="AlertCircle" className="size-3.5 shrink-0" />
+              <span className="min-w-0 flex-1 basis-48">
+                <span className="font-medium">Waiting on you:</span>{" "}
+                {i.type === "question"
+                  ? `a question from «${i.title}». Answer it here in the chat; reading it clears this mark.`
+                  : `${i.type === "approval" ? "an approval" : "a question"} in «${i.title}». Open goes to that thread to answer it.`}
+              </span>
+              <span className="flex shrink-0 gap-0.5">
+                {i.entryId ? (
+                  <button type="button" className={btn} onClick={() => onShow(i)}>
+                    {i.type === "question" ? "Answer" : "Show"}
+                  </button>
+                ) : null}
+                {i.threadId ? (
+                  <button type="button" className={btn} onClick={() => onOpen(i)}>
+                    Open thread
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  className={btn}
+                  onClick={() => onDismiss(i)}
+                  title="Take the mark off; the work keeps its state"
+                >
+                  Dismiss
+                </button>
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
     </section>
   );
 }
@@ -724,8 +773,21 @@ export function AgentChat({
 }) {
   // Null shows the newest page; `around` shows a window of older entries.
   const [win, setWin] = useState<{ around: string } | null>(null);
-  const [target, setTarget] = useState<{ anchor: string; flash: boolean } | null>(null);
+  // `keep`: the anchor goes back to this distance from the list's top (a page
+  // loaded at an edge); without it the anchor is centred (a jump).
+  const [target, setTarget] = useState<{ anchor: string; flash: boolean; keep?: number } | null>(
+    null,
+  );
   const chat = useChat(slug, win ?? {});
+  // Paging between windows of older entries: the old page stays
+  // on screen until the next one arrives, so the list never empties and the
+  // reading position survives. Only between windows: "Jump to latest" keeps
+  // its own landing rules, which start from an empty list.
+  const held = useRef<{ slug: string; data: NonNullable<typeof chat.data> } | null>(null);
+  if (chat.data) held.current = { slug, data: chat.data };
+  const chatData =
+    chat.data ?? (win && held.current?.slug === slug ? held.current.data : undefined);
+  const chatLoading = !chatData && chat.isLoading;
   const tasks = useTasks(slug);
   const rpc = useRpc<typeof rpcContract>();
   const panel = useAppPanel();
@@ -745,10 +807,12 @@ export function AgentChat({
   // entry; an entry older than the loaded page opens a window around it.
   const scrollReq = useScrollRequest(slug);
   const back = useBack(slug);
-  const reveal = useCallback((anchor: string, flash: boolean): boolean => {
+  // `smooth` only within the loaded page: in a page that just loaded the
+  // entry may be thousands of pixels away, and the flash would end mid-scroll.
+  const reveal = useCallback((anchor: string, flash: boolean, smooth = flash): boolean => {
     const el = scrollRef.current?.querySelector<HTMLElement>(`[data-entry="${anchor}"]`);
     if (!el) return false;
-    el.scrollIntoView({ block: "center", behavior: flash ? "smooth" : "auto" });
+    el.scrollIntoView({ block: "center", behavior: smooth ? "smooth" : "auto" });
     if (!flash) return true;
     const ring = ["ring-2", "ring-brand/60", "ring-offset-4", "ring-offset-background"];
     el.classList.add("rounded-xl", ...ring);
@@ -762,8 +826,8 @@ export function AgentChat({
       setWin({ around: scrollReq.anchor });
     }
   }, [scrollReq, reveal]);
-  const entries: PublicEntry[] = chat.data?.entries ?? [];
-  const starred = useMemo(() => new Set(chat.data?.starred ?? []), [chat.data]);
+  const entries: PublicEntry[] = chatData?.entries ?? [];
+  const starred = useMemo(() => new Set(chatData?.starred ?? []), [chatData]);
   const taskByRef = useMemo(
     () => new Map((tasks.data?.tasks ?? []).map((t) => [t.ref, t])),
     [tasks.data],
@@ -831,21 +895,52 @@ export function AgentChat({
     return null;
   };
 
-  // A window just loaded: show the entry it was opened for.
+  // A window just loaded: show the entry it was opened for. A page loaded at
+  // an edge keeps the entry they were looking at where it was.
   useEffect(() => {
     if (!target || chat.isFetching) return;
     const t = target;
     const frame = requestAnimationFrame(() => {
-      if (reveal(t.anchor, t.flash)) setTarget(null);
+      const el = scrollRef.current;
+      if (t.keep !== undefined && el) {
+        const n = el.querySelector<HTMLElement>(`[data-entry="${t.anchor}"]`);
+        // Loaded, yet not on the page: nothing to keep in place; never wait on it.
+        if (!n) return setTarget(null);
+        const top = n.getBoundingClientRect().top - el.getBoundingClientRect().top;
+        ownScrollUntil.current = Date.now() + 150;
+        el.scrollTop += top - t.keep;
+        setTarget(null);
+        return;
+      }
+      if (reveal(t.anchor, t.flash, false)) setTarget(null);
     });
     return () => cancelAnimationFrame(frame);
   });
 
+  // Pages beyond the loaded one: scrolling near the top loads
+  // older entries, near the bottom of a window the newer ones; "Show earlier"
+  // and "Show later" do the same. What they were reading stays in place.
+  const loadPage = (dir: "older" | "newer") => {
+    const el = scrollRef.current;
+    if (!el) return;
+    // The first or last entry on screen: not every entry renders (an old
+    // task's status line does not), and the anchor must be found again.
+    const shown = Array.from(el.querySelectorAll<HTMLElement>("[data-entry]")).filter(
+      (n) => !n.parentElement?.closest("[data-entry]"),
+    );
+    const n = dir === "older" ? shown[0] : shown[shown.length - 1];
+    const id = n?.dataset.entry;
+    if (!n || !id) return;
+    const keep = n.getBoundingClientRect().top - el.getBoundingClientRect().top;
+    setTarget({ anchor: id, flash: false, keep });
+    setWin({ around: id });
+  };
+
   // What the user has not read. The server keeps
   // a cursor; `seen` holds what this page read since, until the server's
   // answer catches up. Reading one reads everything above it too.
-  const read = chat.data?.read ?? null;
-  const serverUnread = chat.data?.unread ?? null;
+  const read = chatData?.read ?? null;
+  const serverUnread = chatData?.unread ?? null;
   const [seen, setSeen] = useState<ReadonlySet<string>>(() => new Set());
   const seenTop = useMemo(() => newestId(seen), [seen]);
   const effRead = useMemo(
@@ -869,7 +964,7 @@ export function AgentChat({
   }, [unreadIds]);
   // Unread outside the loaded page: before it, or after it in a window of
   // older entries. Reading anything on the page reads those before it.
-  const hasNewer = !!chat.data?.hasNewer;
+  const hasNewer = !!chatData?.hasNewer;
   const firstLoaded = entries[0]?.id ?? null;
   const coversBefore = !!seenTop && !!firstLoaded && chatNum(seenTop) >= chatNum(firstLoaded);
   const liveCount = useMemo(() => {
@@ -896,7 +991,7 @@ export function AgentChat({
     divider: null,
     count: 0,
   });
-  if (chat.data) {
+  if (chatData) {
     const next = nextDivider(line.divider, {
       slug,
       unread: { count: liveCount, firstId: firstLive?.id ?? null, firstTs: firstLive?.ts ?? null },
@@ -1043,12 +1138,33 @@ export function AgentChat({
   const ownScrollUntil = useRef(0);
   const movedSinceLanding = useRef(false);
   const jumpFrame = useRef(0);
+  const lastTop = useRef(0);
+  // The round "to the newest" button; set only when it flips, so scrolling
+  // does not re-render the list.
+  const [toEnd, setToEnd] = useState(false);
   const onListScroll = () => {
     measureRead();
     cancelAnimationFrame(jumpFrame.current);
     jumpFrame.current = requestAnimationFrame(updateJump);
     const el = scrollRef.current;
-    if (!el || Date.now() < ownScrollUntil.current) return;
+    if (!el) return;
+    const dy = el.scrollTop - lastTop.current;
+    lastTop.current = el.scrollTop;
+    setToEnd(showToEnd(el, !!win));
+    const own = Date.now() >= ownScrollUntil.current;
+    const edge = edgeLoad({
+      scrollTop: el.scrollTop,
+      scrollHeight: el.scrollHeight,
+      clientHeight: el.clientHeight,
+      hasMore: !!chatData?.hasMore,
+      hasNewer: !!chatData?.hasNewer,
+      inWindow: !!win,
+      busy: chat.isFetching || !!target,
+      ownScroll: own,
+      dy,
+    });
+    if (edge) loadPage(edge);
+    if (!own) return;
     movedSinceLanding.current = true;
     atBottom.current = isAtBottom(el.scrollTop, el.scrollHeight, el.clientHeight);
     if (newBelow) {
@@ -1058,6 +1174,11 @@ export function AgentChat({
         setNewBelow(null);
     }
   };
+  // A window opened or closed, or the page changed, without a scroll.
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (el) setToEnd(showToEnd(el, !!win));
+  }, [win, lastId]);
   const hasLine = !!divider;
   // Keep what they see in place when an entry arrives and they are not at the
   // end. Where the browser anchors the scroll itself this is a no-op.
@@ -1146,6 +1267,43 @@ export function AgentChat({
     };
   }, [lastId, slug, win, hasLine]);
 
+  // The newest message: in a window of older entries the newest page loads
+  // ("Jump to latest"); otherwise the list scrolls to its end.
+  const toLatest = () => {
+    setNewBelow(null);
+    if (win) return setWin(null);
+    const el = scrollRef.current;
+    if (!el) return;
+    const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    el.scrollTo({ top: el.scrollHeight, behavior: reduce ? "auto" : "smooth" });
+  };
+  const newCount = newBelow ? countBelow(entries, newBelow) : 0;
+
+  // "Waiting on you": Next goes through the waiting cards in
+  // chat order and flashes each; a card older than the page loads around it.
+  const waiting = peers.get(slug)?.waiting ?? [];
+  const lastWaiting = useRef<string | null>(null);
+  const toNextWaiting = (): number => {
+    const next = nextWaiting(waiting, lastWaiting.current);
+    if (!next) return 0;
+    lastWaiting.current = next.entryId;
+    jumpTo(next.entryId);
+    return waitingInChat(waiting).findIndex((i) => i.ref === next.ref) + 1;
+  };
+  // From the Background panel: the task's waiting card, else its newest
+  // "needs you" card on the page. False when there is none to show.
+  const showTaskInChat = (ref: string): boolean => {
+    const fromWaiting = waiting.find((i) => i.ref === ref)?.entryId;
+    const onPage = [...entries]
+      .reverse()
+      .find((e) => e.kind === "task" && e.task === ref && e.event === "needs_you")?.id;
+    const id = fromWaiting ?? onPage;
+    if (!id) return false;
+    lastWaiting.current = id;
+    jumpTo(id);
+    return true;
+  };
+
   const toNewBelow = () => {
     const el = scrollRef.current;
     const id = newBelow;
@@ -1208,7 +1366,7 @@ export function AgentChat({
       const below = countBelow(entries, divider.id);
       // In a window of older entries the newer ones are not loaded.
       const label = dividerLabel(
-        chat.data?.hasNewer ? Math.max(below, liveCount) : below,
+        chatData?.hasNewer ? Math.max(below, liveCount) : below,
         divider.ts,
       );
       rows.push(
@@ -1457,7 +1615,7 @@ export function AgentChat({
     }
   }
 
-  const agent = chat.data;
+  const agent = chatData;
   const showStar = (entryId: string) => {
     focusStar(slug, `e:${entryId}`);
     panel.openTab({ tab: AGENT_TAB });
@@ -1500,40 +1658,30 @@ export function AgentChat({
               className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden"
             >
               <div className="mx-auto w-full min-w-0 max-w-3xl px-4 py-4 md:px-6">
-                {chat.isLoading ? <p className="text-sm text-muted-foreground">Loading…</p> : null}
-                {!chat.isLoading && entries.length === 0 ? (
+                {chatLoading ? <p className="text-sm text-muted-foreground">Loading…</p> : null}
+                {!chatLoading && entries.length === 0 ? (
                   <p className="mt-12 text-center text-sm text-muted-foreground">
                     Write the first message. {agentName} starts when you send it.
                   </p>
                 ) : null}
-                {chat.data?.hasMore && entries[0] ? (
+                {chatData?.hasMore && entries[0] ? (
                   <div className="mb-2 text-center">
                     <button
                       type="button"
                       className="rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground"
-                      onClick={() => {
-                        const first = entries[0]?.id;
-                        if (!first) return;
-                        setTarget({ anchor: first, flash: false });
-                        setWin({ around: first });
-                      }}
+                      onClick={() => loadPage("older")}
                     >
                       Show earlier
                     </button>
                   </div>
                 ) : null}
                 {rows}
-                {win && chat.data?.hasNewer ? (
+                {win && chatData?.hasNewer ? (
                   <div className="mt-2 text-center">
                     <button
                       type="button"
                       className="rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground"
-                      onClick={() => {
-                        const last = entries[entries.length - 1]?.id;
-                        if (!last) return;
-                        setTarget({ anchor: last, flash: false });
-                        setWin({ around: last });
-                      }}
+                      onClick={() => loadPage("newer")}
                     >
                       Show later
                     </button>
@@ -1552,7 +1700,26 @@ export function AgentChat({
                 ) : null}
               </div>
             </div>
-            {newBelow && !(jump && liveCount > 0) ? (
+            {toEnd ? (
+              // Telegram-style, at the right: clear of the centred pills at 360 px.
+              <button
+                type="button"
+                onClick={toLatest}
+                aria-label={
+                  newCount ? `To the newest message: ${newCount} new` : "To the newest message"
+                }
+                title="To the newest message"
+                className="absolute bottom-3 right-3 z-10 flex size-9 items-center justify-center rounded-full border border-border bg-background/95 text-muted-foreground shadow-sm backdrop-blur hover:bg-state-hover hover:text-foreground md:right-5 [@media(hover:none)_and_(pointer:coarse)]:size-11"
+              >
+                <Icon name="ArrowDown" className="size-4" />
+                {newCount ? (
+                  <span className="absolute -top-1.5 -right-1 min-w-5 rounded-full bg-ring px-1 text-center text-[11px] font-semibold leading-5 tabular-nums text-background">
+                    {newCount}
+                  </span>
+                ) : null}
+              </button>
+            ) : null}
+            {newBelow && !toEnd && !(jump && liveCount > 0) ? (
               <div className="pointer-events-none absolute inset-x-0 bottom-3 z-10 flex justify-center px-4">
                 <button
                   type="button"
@@ -1585,7 +1752,8 @@ export function AgentChat({
             ) : null}
           </div>
           <WaitingBar
-            items={peers.get(slug)?.waiting ?? []}
+            items={waiting}
+            onNext={toNextWaiting}
             onShow={(i) => {
               if (!i.entryId) return;
               const e = entries.find((x) => x.id === i.entryId);
@@ -1634,7 +1802,12 @@ export function AgentChat({
           <Pane threadId={pane.threadId} title={pane.title} onClose={() => setPane(null)} />
         ) : backgroundOpen ? (
           // One panel at a time beside the chat: an open thread pane wins.
-          <BackgroundPanel slug={slug} agentName={agentName} onOpenTask={open} />
+          <BackgroundPanel
+            slug={slug}
+            agentName={agentName}
+            onOpenTask={open}
+            onShowInChat={showTaskInChat}
+          />
         ) : null}
       </div>
     </ShowStar.Provider>

@@ -73,10 +73,13 @@ function WorkerRow({
   item,
   now,
   onOpen,
+  onShow,
 }: {
   item: WorkerItem;
   now: number;
   onOpen: (item: WorkerItem) => void;
+  /** "Needs you": the row shows its card in the chat; Open opens the task. */
+  onShow?: (item: WorkerItem) => void;
 }) {
   const icon =
     item.group === "running" ? (
@@ -95,8 +98,13 @@ function WorkerRow({
     );
   const time = elapsed(item.since, now);
   return (
-    <li>
-      <button type="button" className={rowClass} onClick={() => onOpen(item)}>
+    <li className="flex items-start gap-0.5">
+      <button
+        type="button"
+        className={rowClass}
+        onClick={() => (onShow ? onShow(item) : onOpen(item))}
+        title={onShow ? "Show in the chat" : undefined}
+      >
         {icon}
         <span className="min-w-0 flex-1">
           <span className="block break-words text-sm leading-snug">{item.title}</span>
@@ -111,6 +119,15 @@ function WorkerRow({
           ) : null}
         </span>
       </button>
+      {onShow ? (
+        <button
+          type="button"
+          onClick={() => onOpen(item)}
+          className="mt-0.5 shrink-0 rounded-md px-2 py-1.5 text-xs font-medium text-muted-foreground hover:bg-state-hover hover:text-foreground"
+        >
+          Open
+        </button>
+      ) : null}
     </li>
   );
 }
@@ -148,10 +165,13 @@ export function BackgroundPanel({
   slug,
   agentName,
   onOpenTask,
+  onShowInChat,
 }: {
   slug: string;
   agentName: string;
   onOpenTask: (ref: string, title: string, threadId: string | null) => void;
+  /** Scrolls the chat to the task's "needs you" card; false when it has none. */
+  onShowInChat?: (ref: string) => boolean;
 }) {
   const panel = useAppPanel();
   const tasks = useTasks(slug);
@@ -203,6 +223,11 @@ export function BackgroundPanel({
   };
   const openWorker = (item: WorkerItem) => {
     onOpenTask(item.ref, item.title, item.threadId);
+    afterOpen();
+  };
+  // A sheet over the chat closes first, or the highlight would flash behind it.
+  const showWorker = (item: WorkerItem) => {
+    if (!onShowInChat?.(item.ref)) return openWorker(item);
     afterOpen();
   };
   const openRoutines = () => {
@@ -276,7 +301,13 @@ export function BackgroundPanel({
           {bg.needs.length ? (
             <Section title="Needs you" count={bg.needs.length} tone="warning">
               {bg.needs.map((w) => (
-                <WorkerRow key={w.ref} item={w} now={now} onOpen={openWorker} />
+                <WorkerRow
+                  key={w.ref}
+                  item={w}
+                  now={now}
+                  onOpen={openWorker}
+                  {...(onShowInChat ? { onShow: showWorker } : {})}
+                />
               ))}
             </Section>
           ) : null}
