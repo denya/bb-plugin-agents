@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.41
+
+- A brief started for the user's delegate says to follow the request without
+  asking the user again and to use one's own judgment (B-116). Messages to
+  people, payments, public posts and third-party forms still need the user.
+- PRINCIPLES now records what already shipped: messages sent in a row are one
+  turn, each message is read on its own, the delegate exception, and the card
+  line in the chat's language.
+- The dispatch skill tells the user that a waiting card is here in the chat,
+  not in the worker's thread.
+
 ## 0.2.40
 
 - «Move to» in the agent menu opens a submenu of your sections, with
