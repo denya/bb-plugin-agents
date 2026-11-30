@@ -118,5 +118,6 @@ export function computerBriefLines(p: PlaceForTask): string[] {
     "Your task runs alone in this browser: no other task of this agent uses it until yours ends. Keep your work in one tab and close tabs you opened when you finish.",
     "A login: fill a password from 1Password only with browser_fill_secret (browser_secret_items lists the allowed items); never read a secret into your own context and never run the 1Password CLI (op) yourself. Type a password with browser_act only when the task itself gives it.",
     `For a captcha, 2FA code, payment or anything only the user can do on screen: first switch to the tab that shows it (browser_tabs), then call browser_need_human with one short reason, and end your turn with STATUS: question. Put the screen link as a Markdown link, [open the live view](${link}), and say in 1-3 lines what to do on that page. Continue when you are told the browser is back.`,
+    "To upload files from the Mac use browser_upload_file {ref, path}; ask with browser_request_files only if you have doubts about the file or the site, and always for files in ~/Library or hidden folders.",
   ];
 }

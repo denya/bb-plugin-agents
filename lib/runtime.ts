@@ -1530,13 +1530,19 @@ export class Runtime {
           r.text = withScreenLink(r.text, task.computer.place, link);
           r.plain = withScreenLink(r.plain, task.computer.place, link);
         }
+        // A card the worker opened (an upload approval) may still wait: keep it, so the
+        // question clears when the card settles.
+        const card = await this.stillPending(task.threadId, task.needsYou?.interactionId);
         task.state = "needs_you";
         task.result = { status: "question", text: r.plain, turnId: o.turnId };
-        task.needsYou = { type: "question", text: r.plain, interactionId: null };
+        task.needsYou = { type: "question", text: r.plain, interactionId: card };
         await this.taskEntry(slug, task, "needs_you", key("needs_you"), {
           text: r.text,
           needsType: "question",
           vis: r.vis,
+          ...(card && task.threadId
+            ? { link: { threadId: task.threadId, title: task.title } }
+            : {}),
         });
         await this.notify(slug, task, r.plain, "needs_you");
       } else if (env.status === "failed") {
@@ -2112,9 +2118,21 @@ export class Runtime {
       await this.taskEntry(info.slug, task, "needs_you", `${interaction.id}:needs_you`, {
         text,
         needsType: type,
+        link: { threadId: thread.id, title: task.title },
       });
+      this.signal(info.slug, "task");
       await this.notify(info.slug, task, text, "needs_you");
     });
+  }
+
+  /** The interaction's id while it is still pending in the thread, else null. */
+  private async stillPending(
+    threadId: string | null,
+    id: string | null | undefined,
+  ): Promise<string | null> {
+    if (!threadId || !id) return null;
+    const pending = await this.sdk.threads.interactions.list({ threadId }).catch(() => []);
+    return pending.some((i) => i.id === id && i.status === "pending") ? id : null;
   }
 
   /** Resolution check for tasks waiting on a native interaction. */
@@ -2618,8 +2636,14 @@ export function describeInteraction(i: Interaction): string {
           .slice(0, 300) || "a question"
       );
     default:
-      return "a question in the task";
+      return isUploadCard(i) ? "Approve the files in the card" : "a question in the task";
   }
+}
+
+/** The Agent VM plugin's card that asks the user to approve a batch of Mac files to upload. */
+export function isUploadCard(i: Interaction): boolean {
+  const o = (i as { origin?: { kind?: string; pluginId?: string; rendererId?: string } }).origin;
+  return o?.kind === "plugin" && o.pluginId === "vm" && o.rendererId === "upload-approval";
 }
 
 /** Absolute, normalised, symlinks resolved where the path exists. */
