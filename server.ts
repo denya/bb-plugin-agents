@@ -479,6 +479,22 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
   });
   const asText = (value: unknown) =>
     (typeof value === "string" ? value : JSON.stringify(value)).slice(0, 4000);
+  /** A follow-up that carries approvals is held to the same checks as a start with them. */
+  function tellAuthorisedRefusal(
+    r: Runtime,
+    slug: string,
+    name: string,
+    args: Record<string, unknown>,
+  ): string | null {
+    if (name !== "agents_task_tell") return null;
+    if (!Array.isArray(args.authorised) || args.authorised.length === 0) return null;
+    const as = { authorised: args.authorised };
+    return (
+      exchangeRefusal(r, slug, "agents_task_start", as) ??
+      routineRefusal(r, slug, "agents_task_start", as) ??
+      threadTextRefusal(r, slug, "agents_task_start", as)
+    );
+  }
   function frontDeskOf(threadId: string): string {
     const info = roles.get(threadId);
     if (info?.role !== "front-desk")
@@ -514,7 +530,8 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
             const refusal =
               exchangeRefusal(rt, slug, spec.name, args as Record<string, unknown>) ??
               routineRefusal(rt, slug, spec.name, args as Record<string, unknown>) ??
-              threadTextRefusal(rt, slug, spec.name, args as Record<string, unknown>);
+              threadTextRefusal(rt, slug, spec.name, args as Record<string, unknown>) ??
+              tellAuthorisedRefusal(rt, slug, spec.name, args as Record<string, unknown>);
             if (refusal) return fail(new Error(refusal));
           }
           const out = spec.outsideQueue
@@ -571,6 +588,12 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         .describe(
           "true: the worker gets this agent's own browser (a real Chrome with saved logins that the user can watch and take over); needs the Agent VM plugin",
         ),
+      separate: z
+        .boolean()
+        .optional()
+        .describe(
+          "true when the plugin asked whether this is a follow-up and it is not: another client or matter, or it needs files, sources, another model or a wake that a follow-up cannot carry",
+        ),
     }),
     run: (slug, args) => startTask(rt, slug, args),
   });
@@ -578,12 +601,17 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     name: "agents_task_tell",
     mutates: true,
     description:
-      "Send a follow-up to existing work (also answers its plain question). steer = now, queue = after its current step.",
+      "Send a follow-up to existing work: running, or finished (done, failed, stopped), which it reopens with its context. Corrections, additions and next steps on the same matter go here, not to a new task. Also answers its plain question. steer = now, queue = after its current step.",
     labels: ["Passing on a follow-up", "Passed on a follow-up"],
     parameters: z.object({
       ref: z.string(),
       message: z.string().min(1).max(4000),
       mode: z.enum(["steer", "queue"]).default("steer"),
+      authorised: z
+        .array(z.string().max(300))
+        .max(10)
+        .optional()
+        .describe("Outside actions the user approved for this follow-up"),
     }),
     run: (slug, args) => tellTask(rt, slug, args),
   });

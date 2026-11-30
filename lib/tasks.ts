@@ -5,21 +5,15 @@ import { markMissing } from "./artifacts.ts";
 import { computerBriefLines, ensurePlace, type PlaceForTask, whyNoComputer } from "./computer.ts";
 import { EXCHANGE_BRIEF_LINE, exchangeOfTurn, turnEntry, wakeTask } from "./exchange.ts";
 import { sourceLines } from "./find.ts";
+import { findFollowupTarget, followupRefusal } from "./followup.ts";
 import { newTaskRef } from "./ids.ts";
 import { addNote, notesUsed, removeNote, replaceNote } from "./notes.ts";
 import { isRoutedOpen, takeBack } from "./route.ts";
+import { routineWakeTask } from "./routines.ts";
 import { errMessage, httpStatus, isLive, type Runtime } from "./runtime.ts";
 import { scrub } from "./scrub.ts";
-import { taskTable } from "./stateblock.ts";
-import {
-  charCount,
-  LIMITS,
-  type NoteKind,
-  OPEN_STATES,
-  type Task,
-  type TaskKind,
-  type Where,
-} from "./types.ts";
+import { recentTable, recentTasks, taskTable } from "./stateblock.ts";
+import { charCount, LIMITS, type NoteKind, type Task, type TaskKind, type Where } from "./types.ts";
 import { defaultReasoning, type ModelSource, preferredProvider } from "./workerModel.ts";
 
 const CODE_PROVIDERS = ["codex", "claude-code"];
@@ -39,6 +33,8 @@ export interface StartArgs {
   wake?: boolean | undefined;
   /** The worker drives this agent's own browser place (Agent VM plugin). */
   computer?: boolean | undefined;
+  /** true: new work even though recent work looks like the same matter. */
+  separate?: boolean | undefined;
 }
 
 export function detectLanguage(text: string): string {
@@ -243,8 +239,28 @@ export async function startTask(
   args: StartArgs,
 ): Promise<{ ref: string; state: string }> {
   assertMayAuthorise(rt, slug, args.authorised);
-  await rt.ensureContext();
   const record = rt.store.require(slug);
+  // A follow-up on recent work goes to that work (agents_task_tell), not to a new worker.
+  // Not in a turn for another agent or a routine: those may only change their own work.
+  // Nor when the start carries what a follow-up cannot: files, sources, a wake, a model.
+  const tellCarries =
+    !args.attachments?.length &&
+    !args.sources?.length &&
+    !args.wake &&
+    !args.provider &&
+    !args.model &&
+    !record.agent.frontDesk.turnPick;
+  if (tellCarries && !args.separate && !exchangeOfTurn(rt, slug) && !routineWakeTask(rt, slug)) {
+    const match = findFollowupTarget(
+      record.tasks.tasks,
+      args,
+      record.agent.frontDesk.turnEntryId ?? null,
+      Date.now(),
+      rt.settings.ownerName,
+    );
+    if (match) throw new Error(followupRefusal(match));
+  }
+  await rt.ensureContext();
   const records = rt.attachmentRecords(slug);
   const unknown = (args.attachments ?? []).filter((h) => !records.has(h));
   if (unknown.length) throw new Error(`Unknown attachment handle(s): ${unknown.join(", ")}.`);
@@ -351,8 +367,20 @@ function requireTask(rt: Runtime, slug: string, ref: string): Task {
 export async function tellTask(
   rt: Runtime,
   slug: string,
-  args: { ref: string; message: string; mode: "steer" | "queue" },
+  args: {
+    ref: string;
+    message: string;
+    mode: "steer" | "queue";
+    /** Outside actions the user approved for this follow-up (checked like a start). */
+    authorised?: string[] | undefined;
+  },
 ): Promise<{ state: string; note?: string }> {
+  // Approvals travel on a follow-up only from the user's own message, never from a
+  // wake (it could move one task's approval to another).
+  if (args.authorised?.length && turnEntry(rt, slug)?.sender.kind !== "user")
+    throw new Error(
+      "Refused: this turn is not the user's own message, so a follow-up cannot carry outside actions. Send it without `authorised`, or ask the user.",
+    );
   const task = requireTask(rt, slug, args.ref);
   if (task.route)
     throw new Error(
@@ -363,8 +391,16 @@ export async function tellTask(
     // Starting: the brief may already be on its way; a change here would be lost.
     throw new Error("That work is still starting; send the follow-up once it runs.");
   }
+  const granted = (args.authorised ?? []).map((a) => a.trim()).filter(Boolean);
+  const text = granted.length
+    ? `${args.message}\n\nAuthorised outside actions for this follow-up: ${granted.map((a) => `«${a}»`).join("; ")}`
+    : args.message;
+  const grant = () => {
+    if (granted.length) task.authorised = [...new Set([...task.authorised, ...granted])];
+  };
   if (!task.threadId) {
-    task.brief = `${task.brief}\n\nFollow-up from the user: ${args.message}`;
+    grant();
+    task.brief = `${task.brief}\n\nFollow-up from the user: ${text}`;
     task.lastInstruction = args.message;
     await rt.store.saveTasks(slug);
     return { state: task.state };
@@ -380,8 +416,10 @@ export async function tellTask(
     ...((usePick ? pick.reasoning : task.reasoning)
       ? { reasoningLevel: (usePick ? pick.reasoning : task.reasoning) as string }
       : {}),
-    input: [{ type: "text", text: args.message, mentions: [] }],
+    input: [{ type: "text", text, mentions: [] }],
   });
+  // Stored only once the worker has it: a failed send leaves nothing to carry on.
+  grant();
   task.lastInstruction = args.message;
   await markRevived(rt, slug, task);
   await rt.store.saveTasks(slug);
@@ -664,11 +702,20 @@ export function readTask(rt: Runtime, slug: string, ref: string): string {
 
 export function listTasks(rt: Runtime, slug: string): string {
   const tasks = rt.store.require(slug).tasks.tasks;
-  const open = taskTable(tasks, Date.now());
-  const recent = tasks
-    .filter((t) => !OPEN_STATES.includes(t.state))
-    .slice(-10)
+  const now = Date.now();
+  const entries = rt.store.view(slug);
+  const open = taskTable(tasks, now, entries);
+  const fresh = recentTable(tasks, now, entries);
+  const shown = new Set(recentTasks(tasks, now).map((t) => t.ref));
+  const older = tasks
+    .filter(
+      (t) =>
+        !["queued", "starting", "running", "needs_you", "review"].includes(t.state) &&
+        !shown.has(t.ref),
+    )
+    .slice(-Math.max(0, 10 - shown.size))
     .map((t) => `- ${t.ref} · «${t.title}» · ${t.state}`);
+  const recent = [...fresh, ...older];
   return [
     `Open (${open.length}):`,
     ...(open.length ? open : ["(none)"]),
