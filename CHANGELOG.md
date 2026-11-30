@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.40
+
+- «Move to» in the agent menu opens a submenu of your sections, with
+  «New section…» at its end.
+- «Mark as read» in the agent menu clears all of that agent's unread at once:
+  the dot and count in the list and the tint in the chat.
+
 ## 0.2.39
 
 - `bb agents probes check` reads every probe source once, as a probe does:
