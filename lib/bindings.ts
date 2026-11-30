@@ -62,7 +62,7 @@ export interface Activity {
   needsYou: number;
 }
 
-/** 19.6: what the avatar shows. */
+/** What the avatar shows. */
 export function activityOf(rt: Runtime, slug: string): Activity {
   const tasks = rt.store.require(slug).tasks.tasks;
   const routedRunning = (t: (typeof tasks)[number]) => !!t.route && t.state === "running";

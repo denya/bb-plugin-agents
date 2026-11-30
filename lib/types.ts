@@ -585,7 +585,7 @@ export interface BindingsJson {
 
 // ----- agents talking ------------------------------------------
 
-/** The same four fields everywhere (19.13 finding 4). */
+/** The same four fields everywhere. */
 export interface ExchangeRef {
   id: string;
   asker: string;

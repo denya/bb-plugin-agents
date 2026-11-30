@@ -210,7 +210,7 @@ export function askText(agentName: string, question: string): string {
   return `${askHeader(agentName)}\n\n${question.trim()}\n\n${askFooter(agentName)}`;
 }
 
-// ----- taint and wake guards (Neon 2, 3) -------------------------------------------
+// ----- taint and wake guards ---------------------------------------------
 
 /** Turns (front-desk turn entry ids) that read a thread or session through a peek. */
 const tainted = new Map<string, string>();

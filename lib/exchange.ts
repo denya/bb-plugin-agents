@@ -37,7 +37,7 @@ export function wakeTask(rt: Runtime, slug: string): Task | null {
 
 /**
  * The exchange of the running turn: an agent's ask or a return (its entry),
- * or a wake of work started in an exchange turn (19.5 "Authority").
+ * or a wake of work started in an exchange turn.
  */
 export function exchangeOfTurn(rt: Runtime, slug: string): ExchangeRef | null {
   const e = turnEntry(rt, slug);
@@ -45,7 +45,7 @@ export function exchangeOfTurn(rt: Runtime, slug: string): ExchangeRef | null {
   return wakeTask(rt, slug)?.exchange ?? null;
 }
 
-/** Plugin-side refusals in an exchange turn (test 88). */
+/** Plugin-side refusals in an exchange turn. */
 export function exchangeRefusal(
   rt: Runtime,
   slug: string,
@@ -94,7 +94,7 @@ const fmtDate = (iso: string) => {
   return `${String(d.getDate()).padStart(2, "0")}.${String(d.getMonth() + 1).padStart(2, "0")}, ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 };
 
-/** Source of an ask: what the user or the work actually said, labelled by who wrote it (88a). */
+/** Source of an ask: what the user or the work actually said, labelled by who wrote it. */
 function sourceOf(
   rt: Runtime,
   from: string,
@@ -156,7 +156,7 @@ export interface AskArgs {
   wake?: boolean | undefined;
 }
 
-/** agents_ask. Outside the queues; takes the asker's, then the receiver's (19.5 "Queues"). */
+/** agents_ask. Outside the queues; takes the asker's, then the receiver's. */
 export async function ask(
   rt: Runtime,
   from: string,
@@ -400,7 +400,7 @@ export function askerOfTurn(rt: Runtime, slug: string): string | null {
   return e.sender.exchange.asker === slug ? null : e.sender.exchange.asker;
 }
 
-/** A published answer or result of the receiver, if it belongs to an ask (19.5 steps 4–5). */
+/** A published answer or result of the receiver, if it belongs to an ask. */
 export async function returnFor(
   rt: Runtime,
   slug: string,

@@ -39,7 +39,7 @@ export function occurs(text: string, key: string): boolean {
   return new RegExp(`(^|[^\\p{L}\\p{N}])${escapeRe(k)}`, "u").test(fold(text));
 }
 
-/** First words that make a key generic (18.4, "The key"). */
+/** First words that make a key generic. */
 export const GENERIC_PREFIXES = [
   "документ",
   "док",
@@ -75,7 +75,7 @@ export function keyProblem(key: string, userText: string): string | null {
   return null;
 }
 
-// ----- which threads may receive (18.4, "Never sendable") ----------------------
+// ----- which threads may receive ------------------------
 
 export interface ThreadFacts {
   id: string;
@@ -208,7 +208,7 @@ export function decide(d: DecideInput): Decision {
       };
     return { ask: true, candidates: boundHits.slice(0, 3) };
   }
-  // A thread of another agent is never chosen without the user (D15).
+  // A thread of another agent is never chosen without the user.
   if (other.has(d.threadId)) {
     const candidates = [d.threadId, ...boundHits].slice(0, 3);
     return { ask: true, candidates };
@@ -257,7 +257,7 @@ export function routedFooter(agentName: string): string {
 /**
  * One line rendered by the plugin from fields: who writes and why this
  * thread. The dispatcher writes nothing that reaches the thread (the user's
- * words go verbatim; coordinator ruling on 18.5).
+ * words go verbatim).
  */
 export function routedHeader(agentName: string, rule: RouteRule, key: string | null): string {
   const name = agentName.replace(/[\r\n]+/g, " ").trim();

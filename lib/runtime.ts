@@ -1697,7 +1697,7 @@ export class Runtime {
       }
       const status = httpStatus(err);
       if (status === null) {
-        // Outcome unknown: stays starting; reconciliation settles it (7.8 step 4).
+        // Outcome unknown: stays starting; reconciliation settles it.
         return null;
       }
       this.roles.dropTicket(ticket);
