@@ -132,6 +132,9 @@ export function permanentStartError(status: number | null, message: string): boo
 /** Plan refusals that a later start may not meet (a busy folder, a machine offline). */
 const TRANSIENT_PLAN = /right now|not connected|not active|Could not check/i;
 
+/** How long a spawn with an unknown outcome is looked up by its ticket before it counts as not started. */
+const SPAWN_TICKET_MS = 120_000;
+
 export const PERMANENT_START_NOTE =
   "This error is permanent: starting the same work again fails the same way. Do not retry it; tell the user, or change the provider, model or place.";
 
@@ -262,6 +265,14 @@ export class Runtime {
   /** The pending wait of each agent; drainOutbox leaves held messages alone meanwhile. */
   private holdTimers = new Map<string, ReturnType<typeof setTimeout>>();
   /**
+   * How often a front-desk spawn with an unknown outcome is looked up again by
+   * its ticket, until the thread is found or the ticket is given up. The
+   * scheduled reconcile skips an agent with no front desk and no open work, so
+   * without this the message would say "checking delivery…" until a reload.
+   */
+  spawnCheckMs = 20_000;
+  private spawnChecks = new Map<string, ReturnType<typeof setTimeout>>();
+  /**
    * Set when the plugin is reloaded or disabled. The old instance can still get
    * a thread event or a timer; it must not send or write delivery states then
    * (its API handle is stale, so a send fails and marks messages uncertain).
@@ -272,6 +283,8 @@ export class Runtime {
     this.disposed = true;
     for (const t of this.holdTimers.values()) clearTimeout(t);
     this.holdTimers.clear();
+    for (const t of this.spawnChecks.values()) clearTimeout(t);
+    this.spawnChecks.clear();
   }
   /** The send check; tests put a fake here. */
   verifier: Verifier = threadVerifier;
@@ -1191,9 +1204,65 @@ export class Runtime {
           text: `The agent could not start: ${scrub(errMessage(err))}`,
         });
       } else {
+        // Outcome unknown: the thread may still appear. Looked up again by its
+        // ticket until it is found or the ticket is given up (checkSpawn).
         await this.store.patch(slug, entry.id, { delivery: "uncertain" });
+        this.scheduleSpawnCheck(slug);
       }
     }
+  }
+
+  /**
+   * A front-desk spawn whose outcome was unknown: attach the thread found by
+   * its ticket, or give the ticket up two minutes after the spawn.
+   */
+  private async settleSpawnTicket(slug: string, notes: string[] = []): Promise<void> {
+    const fd = this.store.require(slug).agent.frontDesk;
+    if (fd.threadId || !fd.spawnTicket) return;
+    const found = await this.findOwnThreadByTicket(fd.spawnTicket);
+    if (found) {
+      this.attachFrontDesk(slug, found);
+      notes.push("attached the front desk found by its ticket");
+    } else if (Date.now() - Date.parse(fd.spawnTicketAt ?? nowIso()) > SPAWN_TICKET_MS) {
+      this.roles.dropTicket(fd.spawnTicket);
+      fd.spawnTicket = null;
+      fd.spawnTicketAt = null;
+    } else {
+      return;
+    }
+    await this.store.saveAgent(slug);
+  }
+
+  private scheduleSpawnCheck(slug: string): void {
+    const old = this.spawnChecks.get(slug);
+    if (old) clearTimeout(old);
+    const timer = setTimeout(() => {
+      if (this.spawnChecks.get(slug) !== timer) return;
+      this.spawnChecks.delete(slug);
+      if (this.disposed) return;
+      void this.store
+        .run(slug, () => this.checkSpawn(slug))
+        .catch((err) => this.bb.log.warn(`spawn check failed for ${slug}: ${errMessage(err)}`));
+    }, this.spawnCheckMs);
+    this.spawnChecks.set(slug, timer);
+  }
+
+  /**
+   * Inside the agent queue: settles a front-desk spawn that was left in doubt.
+   * A thread found by the ticket is attached and the message is tracked in it;
+   * once the ticket is given up, the message turns "failed" with Retry.
+   */
+  async checkSpawn(slug: string): Promise<void> {
+    const record = this.store.get(slug);
+    if (!record) return;
+    await this.settleSpawnTicket(slug);
+    const fd = record.agent.frontDesk;
+    if (!fd.threadId && fd.spawnTicket) {
+      this.scheduleSpawnCheck(slug);
+      return;
+    }
+    await this.reconcileSends(slug);
+    this.signal(slug, "reconcile");
   }
 
   private attachFrontDesk(slug: string, threadId: string): void {
@@ -2890,15 +2959,9 @@ export class Runtime {
           }
         }
       } else if (fd.spawnTicket) {
-        const found = await this.findOwnThreadByTicket(fd.spawnTicket);
-        if (found) {
-          this.attachFrontDesk(slug, found);
-          notes.push("attached the front desk found by its ticket");
-        } else if (Date.now() - Date.parse(fd.spawnTicketAt ?? nowIso()) > 120_000) {
-          this.roles.dropTicket(fd.spawnTicket);
-          fd.spawnTicket = null;
-          fd.spawnTicketAt = null;
-        }
+        await this.settleSpawnTicket(slug, notes);
+        // Still in doubt (under two minutes old): looked up again without a reload.
+        if (!fd.threadId && fd.spawnTicket) this.scheduleSpawnCheck(slug);
       }
       await this.store.saveAgent(slug);
       // 4. Tasks starting without a thread.
@@ -2908,7 +2971,7 @@ export class Runtime {
         if (found) {
           await this.attachWorker(slug, task, found);
           notes.push(`attached «${task.title}» by its ticket`);
-        } else if (Date.now() - Date.parse(task.spawnTicketAt ?? nowIso()) > 120_000) {
+        } else if (Date.now() - Date.parse(task.spawnTicketAt ?? nowIso()) > SPAWN_TICKET_MS) {
           this.roles.dropTicket(task.spawnTicket);
           task.spawnTicket = null;
           task.state = "failed";
@@ -2996,7 +3059,19 @@ export class Runtime {
             t.wakeDelivery.delivery === "queued" ||
             t.wakeDelivery.delivery === "uncertain"),
       );
-    if (!threadId || (waiting.length === 0 && wakes.length === 0)) return notes;
+    if (!threadId) {
+      // No front desk, and no spawn still in doubt: nothing can deliver these
+      // any more (the spawn never produced a thread, or the desk is gone).
+      // "failed" gives the message its Retry; "uncertain" would stay for good.
+      if (!fd.spawnTicket) {
+        for (const entry of waiting) {
+          await this.store.patch(slug, entry.id, { delivery: "failed", queuedMessageId: null });
+          notes.push("a message was not delivered; it can be retried");
+        }
+      }
+      return notes;
+    }
+    if (waiting.length === 0 && wakes.length === 0) return notes;
     const queue = await this.sdk.threads.queuedMessages
       .list({ threadId })
       .catch(() => [] as QueuedRow[]);
