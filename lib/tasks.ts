@@ -397,7 +397,10 @@ export async function startTask(
     return e?.sender.kind === "agent" ? e.sender.slug : (exchange?.asker ?? slug);
   })();
   const askerName = rt.store.get(sentBy)?.agent.name ?? sentBy;
-  const brief = `${args.brief.trim()}\n${await briefFooter(rt, slug, args, place)}${exchange ? `\n${technicalDelegateOfTurn(rt, slug) ? delegateBriefLine(askerName) : exchangeBriefLine(askerName)}` : ""}`;
+  // B-142: says where a question goes only where questionTarget routes it.
+  const routed =
+    !!exchange && exchange.asker !== slug && sentBy === exchange.asker && !args.computer;
+  const brief = `${args.brief.trim()}\n${await briefFooter(rt, slug, args, place)}${exchange ? `\n${technicalDelegateOfTurn(rt, slug) ? delegateBriefLine(askerName, routed) : exchangeBriefLine(askerName, routed)}` : ""}`;
   const now = new Date().toISOString();
   const task: Task = {
     ref,

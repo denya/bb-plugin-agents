@@ -623,7 +623,7 @@ function PeerLine({
 
 /**
  * A worker's question that waits on another agent, or that is settled: a
- * status line «question → Lead · waiting» / «question · answered by Lead»,
+ * status line «question → <agent> · waiting» / «question · answered by <agent>»,
  * with the question's text behind a toggle. Never unread, never yellow.
  */
 function QuestionLine({ entry, onOpen }: { entry: TaskEntry; onOpen: () => void }) {

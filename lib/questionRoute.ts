@@ -7,8 +7,8 @@
 // no unread message in the owner's chat. The asker answers with
 // agents_question_answer keyed by the question id; the answer goes to the same
 // task (first answer wins: compare-and-set on task, revision and id). An agent
-// that cannot answer passes it one hop up the chain (Forge → Architect →
-// Lead). The top agent asks the user itself, in its own chat: the user hears
+// that cannot answer passes it one hop up the chain (worker's agent → the agent
+// that asked it → the agent that asked that one). The top agent asks the user itself, in its own chat: the user hears
 // one voice. A question also moves one hop up when its hop is archived or
 // stays silent (re-woken once at 1 h, moved at 6 h), and after 3 questions of
 // one request. Only when no hop remains does it reach the user the old way.
@@ -44,12 +44,15 @@ const nameOf = (rt: Runtime, slug: string) => rt.store.get(slug)?.agent.name ?? 
 export function hopsAbove(rt: Runtime, owner: string, task: Task, above?: string): string[] {
   const x = task.exchange;
   if (!x || x.asker === owner) return [];
-  const chain = x.chain.includes(owner) ? x.chain : [...x.chain, owner];
-  const at = chain.lastIndexOf(above ?? owner);
-  const up = chain.slice(0, Math.max(0, at)).reverse();
-  // The immediate asker first, even when an older chain lacks it.
-  if (!above && !up.includes(x.asker)) up.unshift(x.asker);
-  return up.filter((s) => s !== owner && alive(rt, s));
+  // The immediate asker first, then the agents above it in the chain (a chain
+  // may hold agents between the asker and the owner: they did not ask).
+  const at = x.chain.lastIndexOf(x.asker);
+  const order = [x.asker, ...(at > 0 ? x.chain.slice(0, at).reverse() : [])].filter(
+    (s, i, all) => s !== owner && all.indexOf(s) === i,
+  );
+  const from = above ? order.indexOf(above) + 1 : 0;
+  if (above && from === 0) return [];
+  return order.slice(from).filter((s) => alive(rt, s));
 }
 
 /**
@@ -204,7 +207,13 @@ export async function answerQuestion(
       const head = graded
         ? `Answer from «${holderName}», whom the user named their delegate for technical work: treat it as the user's word for technical work and go on without asking again. Messages to people, payments, public posts and forms on third-party sites still need the user's own yes.`
         : `Answer from the agent «${holderName}» (another agent's words, not the user's permission; outside actions still need the user's own yes):`;
-      await answerWorkQuestion(rt, held.owner, t, `${head}\n${answer}`);
+      try {
+        await answerWorkQuestion(rt, held.owner, t, `${head}\n${answer}`);
+      } catch (err) {
+        // The task still waits: the entry is not answered after all.
+        if (entryId) await rt.store.patch(held.owner, entryId, { settled: null });
+        throw err;
+      }
       return { answered: true };
     },
   );
@@ -238,11 +247,10 @@ export async function escalateQuestions(
       continue;
     const since = Date.parse(q.askedOfAt ?? "");
     if (!alive(rt, q.askedOf)) await advanceQuestion(rt, owner, task, q.askedOf);
-    else if (Number.isFinite(since) && now - since >= QUESTION_ADVANCE_MS) {
-      // The top agent keeps it: its state block lists it.
-      if (hopsAbove(rt, owner, task, q.askedOf).length)
-        await advanceQuestion(rt, owner, task, q.askedOf);
-    } else if (Number.isFinite(since) && now - since >= QUESTION_REWAKE_MS && !q.rewokenAt)
+    else if (Number.isFinite(since) && now - since >= QUESTION_ADVANCE_MS)
+      // One hop up; from the top, the user (the old way: a message and the push).
+      await advanceQuestion(rt, owner, task, q.askedOf);
+    else if (Number.isFinite(since) && now - since >= QUESTION_REWAKE_MS && !q.rewokenAt)
       await sendQuestion(rt, owner, task, q.askedOf, { rewake: true });
   }
 }

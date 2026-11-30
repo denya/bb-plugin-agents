@@ -159,13 +159,13 @@ routine run never acts outward.
 
 A worker of work started for another agent that ends with `STATUS: question`
 and no card asks that agent, not the user: no push, no unread message; the
-agent's chat shows a status line «question → Lead · waiting». The asking agent
+agent's chat shows a status line «question → <agent> · waiting». The asking agent
 gets the question as a message of the worker's agent and answers it with
 `agents_question_answer { id, answer }`; the answer goes to the same task, which
 continues (a delegate's answer counts as the user's word for technical work;
 anyone else's is data). The first answer wins; a later one gets «already
 settled». An agent that cannot answer passes it one hop up (`pass: true`,
-Forge → Architect → Lead); the top agent asks the user itself. A question also
+to the agent that asked the asker); the top agent asks the user itself. A question also
 moves one hop up when its hop is archived, after 6 h of silence (one re-wake at
 1 h) and after 3 questions of one request; with no agent hop left it reaches the
 user the old way. A question with a card, browser work, routine runs and routed
@@ -174,7 +174,7 @@ messages keep the old path. An asker may steer work it asked for earlier with
 
 A question in the chat settles by itself when its work resumes, finishes, is
 stopped, closed, pruned or dismissed, or an answer arrives: a patch line marks it
-(«question · answered by Lead», «question · work went on»), it stops counting as
+(«question · answered by <agent>», «question · work went on»), it stops counting as
 unread, and its text and the read position stay as they were. Every save of
 tasks.json and every reconcile runs the sweep.
 

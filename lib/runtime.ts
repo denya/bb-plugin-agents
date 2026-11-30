@@ -332,11 +332,10 @@ export class Runtime {
     how: QuestionSettled["how"],
     by?: string,
   ): Promise<boolean> {
-    if (this.store.hasKey(slug, `settle:${entryId}`)) return false;
     const e = this.store.entry(slug, entryId);
     if (e?.kind !== "task" || e.settled) return false;
     const settled: QuestionSettled = { how, at: nowIso(), ...(by ? { by } : {}) };
-    await this.store.patch(slug, entryId, { settled }, `settle:${entryId}`);
+    await this.store.patch(slug, entryId, { settled });
     this.signal(slug, "task");
     return true;
   }
@@ -2268,6 +2267,8 @@ export class Runtime {
       `${task.ref}:${task.revision}:${task.result?.turnId ?? ""}:question-shown`,
       { text: q.text, needsType: "question" },
     );
+    // B-142: the shown message is now the question the task waits on.
+    if (added) q.entryId = added.id;
     if (added) await this.notify(slug, task, q.text, "needs_you");
   }
 

@@ -3,14 +3,14 @@
 ## 0.2.44
 
 - A question from work another agent asked for goes to that agent, not to
-  you: no push and no unread message. It moves up the chain (Forge →
-  Architect → Lead) when an agent cannot answer, is archived or stays silent;
-  the top agent asks you itself (B-142).
+  you: no push and no unread message. It moves one agent up the chain
+  when an agent cannot answer, is archived or stays silent; the top agent asks
+  you itself, and only a question nobody above answers reaches you (B-142).
 - The agent's answer continues the same work instead of starting a new one;
   the first answer wins.
 - A question in the chat settles by itself once the work goes on, finishes,
   is stopped or closed, or is answered, and shows as one quiet line
-  «question · answered by Lead» or «question · work went on». Old questions
+  «question · answered by <agent>» or «question · work went on». Old questions
   that were left hanging are settled the same way.
 - A brief started for your delegate's request from its routine or from a
   result says to follow it without asking you again; the line «show the user

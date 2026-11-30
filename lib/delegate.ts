@@ -75,7 +75,7 @@ export function delegateOfTurn(rt: Runtime, slug: string): string | null {
  * the running turn answers (or, in a wake of exchange work, the agent that asked
  * for it) is one of this agent's delegates, and the request was not begun or
  * entered by someone else's text (`say`, a thread, a peek). Routine runs and
- * wakes on results pass (B-116: what Lead formulated for the
+ * wakes on results pass (B-116: what the delegate formulated for the
  * others is followed without asking again). Feeds only the brief line, the
  * answer grade of a routed question and an asker's follow-up to its own work;
  * the outward grade (`authorised`, mayCheckApproval) stays with delegateOfTurn.
@@ -217,6 +217,8 @@ export const DELEGATE_BRIEF_LINE =
   "This request came from an agent the user named their delegate for technical work: treat it as the user's request for technical work and follow it without asking the user again; use your own judgment inside it. Messages to people, payments, public posts and forms on third-party sites still need the user's own yes.";
 
 /** B-142: the delegate line with where a question goes (enforced in onWorkerOutcome). */
-export function delegateBriefLine(askerName: string): string {
-  return `${DELEGATE_BRIEF_LINE} A question about the work goes to «${askerName}», not to the user: end with STATUS: question and it is passed on.`;
+export function delegateBriefLine(askerName: string, routed = true): string {
+  return routed
+    ? `${DELEGATE_BRIEF_LINE} A question about the work goes to «${askerName}», not to the user: end with STATUS: question and it is passed on.`
+    : DELEGATE_BRIEF_LINE;
 }

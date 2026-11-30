@@ -6,6 +6,7 @@ import { expect, test } from "bun:test";
 import { fakeRuntime } from "./fakes.ts";
 import type { TurnOutcome } from "./turns.ts";
 import type { Task, TaskEntry } from "./types.ts";
+import { unreadSummary } from "./unread.ts";
 import { waitingOnUser } from "./waiting.ts";
 
 interface Row {
@@ -151,6 +152,12 @@ test("the agent's question gets the one push; a silent wake shows the worker's q
   expect(b.questionCards()).toHaveLength(1);
   expect(b.questionCards()[0]?.text).toContain("Какой банк?");
   expect(b.pushes).toEqual(["Какой банк?"]);
+  // B-142: the shown message is the live question: not settled, still unread.
+  await b.rt.store.saveTasks("s");
+  expect(b.questionCards()[0]?.settled).toBeUndefined();
+  expect(
+    unreadSummary(b.rt.store.view("s"), { cursor: null, ahead: [] }).count,
+  ).toBeGreaterThanOrEqual(1);
   // The same events again: still one card.
   b.rt.store.require("s").agent.frontDesk.eventCursor = 0;
   await b.rt.processThread("s", "thr_fd");

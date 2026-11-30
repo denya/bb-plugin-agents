@@ -1,5 +1,5 @@
 // B-142: a plain question of work another agent asked for goes back up the
-// chain (Forge → Architect → Lead), never to the owner's push; question
+// chain (Builder → Planner → Chief), never to the owner's push; question
 // entries settle by themselves; the one-time sweep is safe on old chats.
 
 import { expect, test } from "bun:test";
@@ -49,9 +49,9 @@ async function world(opts: { pending?: string } = {}) {
     queuedMessages: { list: async () => [], delete: async () => ({}) },
   });
   for (const [slug, name] of [
-    [LEAD, "Lead"],
-    [ARCH, "Architect"],
-    [TINK, "Forge"],
+    [LEAD, "Chief"],
+    [ARCH, "Planner"],
+    [TINK, "Builder"],
     [HUB, "Hub"],
   ] as const)
     await rt.store.create(newAgentJson({ slug, name }), "Rules.");
@@ -97,7 +97,7 @@ async function world(opts: { pending?: string } = {}) {
   };
   const onOutcome = (rt as unknown as { onWorkerOutcome: Outcome }).onWorkerOutcome.bind(rt);
   let n = 0;
-  /** Work of Forge for a request with this lineage. */
+  /** Work of Builder for a request with this lineage. */
   const work = async (x: Partial<ExchangeRef> & { asker: string }, over: Partial<Task> = {}) => {
     n += 1;
     const ref = `t_q0000${n}`;
@@ -172,10 +172,10 @@ async function world(opts: { pending?: string } = {}) {
 const unread = (entries: readonly PublicEntry[]) =>
   unreadSummary(entries, { cursor: null, ahead: [] }).count;
 
-test("a question of Lead → Forge work goes to Lead: no push, not unread, Lead holds it", async () => {
+test("a question of Chief → Builder work goes to Chief: no push, not unread, Chief holds it", async () => {
   const w = await world();
   const t = await w.work({ asker: LEAD, origin: "routine" });
-  // Lead's own record of the ask: its answer and result slots stay untouched.
+  // Chief's own record of the ask: its answer and result slots stay untouched.
   w.rt.store.require(LEAD).exchanges.items.push({
     id: t.exchange?.id as string,
     to: TINK,
@@ -192,7 +192,7 @@ test("a question of Lead → Forge work goes to Lead: no push, not unread, Lead 
   expect(w.pushes).toEqual([]);
   expect(t.needsYou?.askedOf).toBe(LEAD);
   const [entry] = w.qEntries();
-  expect(entry?.askedOf).toBe("Lead");
+  expect(entry?.askedOf).toBe("Chief");
   expect(isMessageTask(entry as TaskEntry)).toBe(false);
   expect(unread(w.rt.store.view(TINK))).toBe(0);
   await drainReturns(w.rt);
@@ -222,9 +222,9 @@ test("the answer revives the same task as rev 2 with the delegate line; a second
   expect(w.sends.at(-1)?.text).toContain("b142");
   const [entry] = w.qEntries();
   expect(entry?.settled?.how).toBe("answered");
-  expect(entry?.settled?.by).toBe("Lead");
+  expect(entry?.settled?.by).toBe("Chief");
   expect(settledLabel(entry?.settled as NonNullable<TaskEntry["settled"]>)).toBe(
-    "answered by Lead",
+    "answered by Chief",
   );
   // A second answer, from the same or another holder: no new work.
   const again = await answerQuestion(w.rt, LEAD, { id, answer: "main" });
@@ -244,7 +244,7 @@ test("an answer of an agent that is not a delegate is data", async () => {
   expect(w.sends.at(-1)?.text).not.toContain("delegate for technical work");
 });
 
-test("depth 2: Forge asks Architect, Architect passes, Lead answers the same task", async () => {
+test("depth 2: Builder asks Planner, Planner passes, Chief answers the same task", async () => {
   const w = await world();
   const t = await w.work({ asker: ARCH, depth: 2, chain: [LEAD, ARCH, TINK] });
   await w.asks(t, "Ship as P1?");
@@ -254,20 +254,50 @@ test("depth 2: Forge asks Architect, Architect passes, Lead answers the same tas
   const id = t.needsYou?.questionId as string;
   expect(await answerQuestion(w.rt, ARCH, { id, pass: true })).toEqual({
     state: "passed",
-    to: "Lead",
+    to: "Chief",
   });
   expect(t.needsYou?.askedOf).toBe(LEAD);
-  expect(w.qEntries()[0]?.askedOf).toBe("Lead");
+  expect(w.qEntries()[0]?.askedOf).toBe("Chief");
   await drainReturns(w.rt);
   expect(w.inbox(LEAD)?.text).toContain("Ship as P1?");
-  // Lead is at the top: it cannot pass further.
+  // Chief is at the top: it cannot pass further.
   await expect(answerQuestion(w.rt, LEAD, { id, pass: true })).rejects.toThrow("No agent is above");
   expect(await answerQuestion(w.rt, LEAD, { id, answer: "yes" })).toEqual({ state: "answered" });
   expect(t.revision).toBe(2);
   expect(w.heldOf(ARCH)[0]?.state).toBe("passed");
   expect(w.heldOf(LEAD)[0]?.state).toBe("answered");
-  expect(w.qEntries()[0]?.settled?.by).toBe("Lead");
+  expect(w.qEntries()[0]?.settled?.by).toBe("Chief");
   expect(w.pushes).toEqual([]);
+});
+
+test("the immediate asker comes first even when the chain holds an agent between", async () => {
+  // Chief asked Builder from a turn woken by Planner's return: chain [Chief, Planner, Builder].
+  const w = await world();
+  const t = await w.work({ asker: LEAD, depth: 2, chain: [LEAD, ARCH, TINK] });
+  await w.asks(t, "q");
+  expect(t.needsYou?.askedOf).toBe(LEAD);
+  // Chief is the top: no pass, and Planner (who did not ask) is never asked.
+  await drainReturns(w.rt);
+  w.inbox(LEAD);
+  await expect(
+    answerQuestion(w.rt, LEAD, { id: t.needsYou?.questionId as string, pass: true }),
+  ).rejects.toThrow("No agent is above");
+});
+
+test("a failed send to the work takes the «answered» mark back", async () => {
+  const w = await world();
+  const t = await w.work({ asker: LEAD });
+  await w.asks(t, "q");
+  await drainReturns(w.rt);
+  w.inbox(LEAD);
+  (w.rt.sdk.threads as unknown as { send: () => Promise<never> }).send = async () => {
+    throw new Error("thread gone");
+  };
+  await expect(
+    answerQuestion(w.rt, LEAD, { id: t.needsYou?.questionId as string, answer: "a" }),
+  ).rejects.toThrow("thread gone");
+  expect(t.state).toBe("needs_you");
+  expect(w.qEntries()[0]?.settled ?? null).toBeNull();
 });
 
 test("a question with a pending card goes to the owner the old way", async () => {
@@ -312,10 +342,12 @@ test("an archived hop, a silent hop and the fourth question each move exactly on
   expect(outbox().filter((k) => k.endsWith(":rewake")).length).toBe(1);
   await w3.rt.store.run(TINK, () => escalateQuestions(w3.rt, TINK, t0 + QUESTION_ADVANCE_MS));
   expect(c.needsYou?.askedOf).toBe(LEAD);
-  const t1 = Date.parse(c.needsYou?.askedOfAt as string);
-  await w3.rt.store.run(TINK, () => escalateQuestions(w3.rt, TINK, t1 + 2 * QUESTION_ADVANCE_MS));
-  expect(c.needsYou?.askedOf).toBe(LEAD);
   expect(w3.pushes).toEqual([]);
+  // The top stays silent too: only now the owner, the old way.
+  const t1 = Date.parse(c.needsYou?.askedOfAt as string);
+  await w3.rt.store.run(TINK, () => escalateQuestions(w3.rt, TINK, t1 + QUESTION_ADVANCE_MS));
+  expect(c.needsYou?.askedOf).toBeUndefined();
+  expect(w3.pushes.length).toBe(1);
 
   // The fourth question of one request goes one hop further up.
   const w4 = await world();
@@ -337,7 +369,7 @@ test("an archived hop, a silent hop and the fourth question each move exactly on
   expect(isMessageTask(w5.qEntries()[0] as TaskEntry)).toBe(true);
 });
 
-test("Lead's new ask may steer its earlier task; another agent may not", async () => {
+test("Chief's new ask may steer its earlier task; another agent may not", async () => {
   const w = await world();
   const t = await w.work({ asker: LEAD });
   const turn = async (from: string) => {
@@ -362,7 +394,7 @@ test("Lead's new ask may steer its earlier task; another agent may not", async (
     })) as UserEntry;
     w.rt.store.require(TINK).agent.frontDesk.turnEntryId = e.id;
   };
-  // Lead is a delegate: allowed anyway. Take delegates away to test the asker rule itself.
+  // Chief is a delegate: allowed anyway. Take delegates away to test the asker rule itself.
   w.rt.store.require(TINK).agent.delegates = [];
   await turn(LEAD);
   expect(exchangeRefusal(w.rt, TINK, "agents_task_tell", { ref: t.ref })).toBeNull();
@@ -371,7 +403,7 @@ test("Lead's new ask may steer its earlier task; another agent may not", async (
   expect(exchangeRefusal(w.rt, TINK, "agents_task_tell", { ref: t.ref })).not.toBeNull();
 });
 
-test("the graded origin: Lead's routine and result wakes are technical; say, threads and others are not", async () => {
+test("the graded origin: Chief's routine and result wakes are technical; say, threads and others are not", async () => {
   const w = await world();
   const at = async (from: string, x: Partial<ExchangeRef>, returnOf?: "result") => {
     const e = (await w.rt.store.append(TINK, {
@@ -405,7 +437,7 @@ test("the graded origin: Lead's routine and result wakes are technical; say, thr
   expect(await at(LEAD, { origin: "thread" })).toBeNull();
   expect(await at(LEAD, { origin: "user", tainted: true })).toBeNull();
   expect(await at(HUB, { origin: "user" })).toBeNull();
-  // Lead's request passed on by Architect is Architect's (owner decision pending).
+  // Chief's request passed on by Planner is Planner's (owner decision pending).
   expect(await at(ARCH, { origin: "agent", depth: 2, chain: [LEAD, ARCH, TINK] })).toBeNull();
 });
 
