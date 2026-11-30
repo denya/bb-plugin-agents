@@ -758,6 +758,7 @@ export const APPROVAL_WAIT_MS = 2 * 60 * 60 * 1000;
  */
 async function stopBlocked(rt: Runtime, slug: string, task: Task, why: string): Promise<void> {
   const revision = task.revision;
+  task.stoppedFor = "approval";
   await stopTask(rt, slug, task.ref);
   await rt.append(slug, {
     kind: "notice",

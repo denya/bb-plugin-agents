@@ -147,3 +147,33 @@ test("rows from before B-051 (no `since`) start the clock when first seen, not a
   await store.run("s", () => expireApprovals(rt, "s", now + APPROVAL_WAIT_MS));
   expect(fresh.state).toBe("stopped");
 });
+
+// B-110: the plugin's own stop on an approval is marked, so a routine run that
+// ends this way counts as failed; a Stop pressed by the user leaves no mark.
+test("a stop for a dismissed or expired approval is marked on the task", async () => {
+  const { rt, store } = await runtime();
+  const now = Date.now();
+  const dismissed = addTask(
+    rt,
+    "t_cccccc",
+    { type: "approval", text: "run git show", interactionId: "pint_3" },
+    new Date(now).toISOString(),
+  );
+  await store.run("s", () => dismissNeeds(rt, "s", dismissed.ref));
+  expect(dismissed.state).toBe("stopped");
+  expect(dismissed.stoppedFor).toBe("approval");
+  const expired = addTask(
+    rt,
+    "t_dddddd",
+    {
+      type: "approval",
+      text: "run git log",
+      interactionId: "pint_4",
+      since: new Date(now - APPROVAL_WAIT_MS - HOUR).toISOString(),
+    },
+    new Date(now - 3 * HOUR).toISOString(),
+  );
+  await store.run("s", () => expireApprovals(rt, "s", now));
+  expect(expired.state).toBe("stopped");
+  expect(expired.stoppedFor).toBe("approval");
+});

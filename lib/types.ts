@@ -281,6 +281,12 @@ export interface Task {
   purpose?: "avatar" | null;
   /** A routed message; `threadId` stays null (not the plugin's thread). */
   route?: RouteInfo;
+  /**
+   * The plugin stopped it because an approval it waited on was dismissed or
+   * went unanswered: for a routine run that is a failed run, unlike the
+   * user's own Stop (B-110).
+   */
+  stoppedFor?: "approval";
   /** Started in an exchange turn; its wake carries the lineage on. */
   exchange?: ExchangeRef;
   /** The revision whose result (or end without one) went back to the asker. */

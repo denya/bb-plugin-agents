@@ -20,6 +20,7 @@ import { emptyFrontDesk, newAgentJson, Store } from "./store.ts";
 import { dismissNeeds } from "./tasks.ts";
 import { parseEnvelope } from "./turns.ts";
 import type { Task, UserEntry } from "./types.ts";
+import { waitingOnUser } from "./waiting.ts";
 
 const NOW = Date.parse("2026-11-29T12:00:00Z");
 
@@ -493,6 +494,11 @@ describe("a run's open question (B-052)", () => {
     // The question is no longer holding the routine.
     const next = await fireAt(rt, saved.id, since + ROUTINE_QUESTION_MS + 2 * MINUTE);
     expect(next.status).toBe("started");
+    // Nor waiting on the user: the run is over (B-110).
+    expect(task.needsYou?.dismissedAt).toBeTruthy();
+    expect(
+      waitingOnUser([task], rt.store.view("s"), { cursor: null, ahead: [] }).map((w) => w.ref),
+    ).toEqual([]);
   });
 
   test("dismissing the question ends the run and lets the routine run again", async () => {
@@ -591,5 +597,47 @@ describe("guards", () => {
     expect(
       (await readdir(join(root, "s"))).some((n) => n.startsWith("routines.json.broken-")),
     ).toBe(true);
+  });
+});
+
+// B-110: a run the plugin stopped because an approval was dismissed or went
+// unanswered is a failed run. It was "skipped", so the routine never paused:
+// each run held a worker for two hours and ended with a push.
+describe("a run stopped on an approval (B-110)", () => {
+  const stopped = async (stoppedFor?: "approval") => {
+    const { rt } = await setup();
+    await userTurn(rt);
+    const saved = await saveRoutine(rt, "s", weekly, NOW);
+    if (!("id" in saved)) throw new Error("expected a save");
+    const runs: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      await fireRoutine(rt, "s", saved.id, {
+        cause: "manual",
+        scheduledFor: null,
+        now: NOW + i * 90 * MINUTE,
+      });
+      const task = rt.store.require("s").tasks.tasks.at(-1) as Task;
+      task.state = "stopped";
+      task.result = null;
+      if (stoppedFor) task.stoppedFor = stoppedFor;
+      await settleRun(rt, "s", task, NOW + i * 90 * MINUTE + MINUTE);
+      const run = rt.store.require("s").routines.runs.find((x) => x.id === task.routine?.run);
+      runs.push(run?.status ?? "");
+    }
+    return { runs, routine: rt.store.require("s").routines.routines[0] };
+  };
+
+  test("three such runs in a row pause the routine", async () => {
+    const { runs, routine } = await stopped("approval");
+    expect(runs).toEqual(["failed", "failed", "failed"]);
+    expect(routine?.failures).toBe(3);
+    expect(routine?.paused).toBe("failures");
+  });
+
+  test("the user's own Stop is not a failure", async () => {
+    const { runs, routine } = await stopped();
+    expect(runs).toEqual(["skipped", "skipped", "skipped"]);
+    expect(routine?.failures).toBe(0);
+    expect(routine?.paused).toBeNull();
   });
 });

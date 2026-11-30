@@ -1176,6 +1176,9 @@ export async function settleRun(
       if (now - questionSince(task) < ROUTINE_QUESTION_MS) return;
       run.status = "failed";
       run.note = "its question went unanswered for 24 h";
+      // The run is over: its question no longer waits on the user.
+      task.needsYou.dismissedAt = iso(now);
+      await rt.store.saveTasks(slug);
       if (r) await countFailure(rt, slug, r, run.note, task);
       break;
     }
@@ -1196,6 +1199,15 @@ export async function settleRun(
       break;
     case "stopped":
     case "closed":
+      // Stopped by the plugin on an approval nobody gave: a run that cannot
+      // work unattended. It counts, so three in a row pause the routine
+      // instead of a stop and a push on every run. The user's own Stop does not.
+      if (task.stoppedFor === "approval") {
+        run.status = "failed";
+        run.note = "stopped: an approval was dismissed or went unanswered";
+        if (r) await countFailure(rt, slug, r, run.note, task);
+        break;
+      }
       run.status = task.routine.quiet ? "quiet" : task.result ? "reported" : "skipped";
       run.note = task.result ? null : "stopped";
       break;
