@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { cliCommand, PluginCliError } from "@get-bb/plugin-sdk";
 import { skillsText } from "./agentSkills.ts";
 import { mayCopy } from "./artifacts.ts";
-import { listForAgent, setProject, setThread } from "./bindings.ts";
+import { listForAgent, setProject, setThread, setTrusted } from "./bindings.ts";
 import { ask } from "./exchange.ts";
 import {
   addAgentSkill,
@@ -356,6 +356,34 @@ export function v3Commands(rt: Runtime, needAgent: (slug: string) => string) {
       run: async ({ positionals, options }) => {
         await setThread(rt, options.thread, needAgent(positionals.slug));
         return out(options.json, { ok: true }, "Bound.");
+      },
+    }),
+    trust: cliCommand({
+      summary:
+        "Let an agent ask a thread you bound to it (and its subthreads) without asking you first (--off undoes)",
+      positionals: [{ name: "slug", description: "Agent slug", required: true }],
+      options: {
+        thread: { type: "string", required: true, description: "Thread id" },
+        off: { type: "boolean", description: "Ask me again before each message" },
+        yes: { type: "boolean", description: "Confirm: never use it for a client's thread" },
+        json,
+      },
+      run: async ({ positionals, options }) => {
+        const slug = needAgent(positionals.slug);
+        const on = !options.off;
+        if (on && !options.yes) {
+          const t = await rt.sdk.threads.get({ threadId: options.thread }).catch(() => null);
+          throw new PluginCliError(
+            `«${t?.title ?? t?.titleFallback ?? options.thread}» (${rt.projectName(t?.projectId ?? "") ?? "?"}): the agent and its subthreads' questions would go there without your yes. Never for a client's thread. Run again with --yes.`,
+            { code: "usage" },
+          );
+        }
+        const r = await setTrusted(rt, slug, options.thread, on);
+        return out(
+          options.json,
+          { ok: true, trusted: on, title: r.title },
+          on ? `«${r.title}» is trusted.` : `«${r.title}»: asks need your yes again.`,
+        );
       },
     }),
     unbind: cliCommand({

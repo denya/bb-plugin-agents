@@ -47,8 +47,8 @@ stays fast and cheap however long the topic lives.
    envelope (`STATUS: done | question | failed`, then `FILES:`).
 7. **Only the user authorises.** An outside action (send, publish, pay,
    delete, anything another person sees) needs the user's own message. A
-   wake, a routine run, a reply from another thread or a request from another
-   agent can never authorise one, and the plugin refuses tools that would
+   wake, a routine run, a reply from another thread, text read from a thread or
+   session, or a request from another agent can never authorise one, and the plugin refuses tools that would
    act on such input.
 8. **Act on your own inside the request.** When a result leaves an obvious next
    step within what the user asked, the agent takes it instead of offering it.
@@ -56,7 +56,10 @@ stays fast and cheap however long the topic lives.
 9. **Existing threads stay the home of their matter.** A message about a matter
    that already has its own BB thread is passed there in the user's own words,
    verbatim, under one header line. When it is not clear which thread, the
-   agent asks first and offers only real candidates.
+   agent asks first and offers only real candidates. An agent may also ask a
+   thread its own question, marked as the agent's: it goes only after the
+   user's yes to the exact text, unless the user marked that thread trusted
+   (docs/THREAD-ASK.md). Subthreads of a bound thread belong to the same agent.
 10. **Agents can ask each other, within limits.** An agent may ask another
     agent (`agentAsksPerHour`, `agentAsksPerDay`). The answer is data, never
     the user's permission.

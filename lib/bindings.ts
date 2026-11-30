@@ -22,14 +22,18 @@ export interface BindableFacts {
   deletedAt?: number | string | null;
 }
 
-/** A visible, unarchived thread that no plugin created (19.2). */
+/**
+ * A visible, unarchived thread that no plugin created (19.2). An inherited
+ * subthread may be hidden: `bb thread spawn` children often are (THREAD-ASK).
+ */
 export function whyNotBindable(
   t: BindableFacts,
   pluginThreads: ReadonlySet<string>,
+  inherited = false,
 ): string | null {
   if (t.deletedAt) return "That thread was deleted.";
   if (t.archivedAt) return "That thread is archived.";
-  if (t.visibility && t.visibility !== "visible") return "That thread is hidden.";
+  if (!inherited && t.visibility && t.visibility !== "visible") return "That thread is hidden.";
   if (pluginThreads.has(t.id) || t.originPluginId) return "That thread belongs to a plugin.";
   return null;
 }
@@ -100,10 +104,108 @@ export function setThread(rt: Runtime, threadId: string, slug: string | null): P
       by: "user",
       at: new Date().toISOString(),
     };
+    // Subthreads below it follow: moved with it, dropped when it is unbound.
+    const moved: Array<{ id: string; from: string | null }> = [];
+    for (const id of inheritedBelow(rt, threadId)) {
+      const b = rt.store.bindings.threads[id] as ThreadBinding;
+      moved.push({ id, from: b.agent });
+      if (slug) {
+        b.agent = slug;
+        b.via = threadId;
+      } else delete rt.store.bindings.threads[id];
+    }
     await rt.store.saveBindings();
     // Moving or removing a binding also removes the old agent's route there.
     if (prev && prev !== slug) await dropRoute(rt, prev, threadId);
+    for (const m of moved) if (m.from && m.from !== slug) await dropRoute(rt, m.from, m.id);
     rt.signal("", "bindings");
+  });
+}
+
+/** Inherited rows below a thread, at any depth (by `parent`, or `via` for old rows). */
+export function inheritedBelow(rt: Runtime, threadId: string): string[] {
+  const rows = rt.store.bindings.threads;
+  const found = new Set<string>();
+  let frontier = new Set([threadId]);
+  for (let depth = 0; frontier.size && depth < PARENT_DEPTH + 1; depth++) {
+    const next = new Set<string>();
+    for (const [id, b] of Object.entries(rows)) {
+      if (b.by !== "parent" || found.has(id) || id === threadId) continue;
+      const up = b.parent ?? b.via;
+      if (up && frontier.has(up)) next.add(id);
+    }
+    for (const id of next) found.add(id);
+    frontier = next;
+  }
+  return [...found];
+}
+
+/**
+ * The live binding a new subthread inherits: the nearest bound ancestor, at
+ * most PARENT_DEPTH parents up. A tombstone (agent null) on the way stops it.
+ */
+export const PARENT_DEPTH = 4;
+
+export function inheritedFrom(
+  rt: Runtime,
+  parentOf: (id: string) => string | null | undefined,
+  parentId: string | null | undefined,
+): { agent: string; via: string } | null {
+  let id = parentId ?? null;
+  for (let depth = 0; id && depth < PARENT_DEPTH; depth++) {
+    const b = rt.store.bindings.threads[id];
+    if (b) {
+      if (!b.agent) return null;
+      const r = rt.store.get(b.agent);
+      if (!r || r.agent.archivedAt) return null;
+      return { agent: b.agent, via: b.by === "parent" && b.via ? b.via : id };
+    }
+    id = parentOf(id) ?? null;
+  }
+  return null;
+}
+
+/** THREAD-ASK S2: the root binding that decides trust for a thread. */
+export function rootBindingOf(
+  rt: Runtime,
+  threadId: string,
+): { rootId: string; binding: ThreadBinding } | null {
+  const b = rt.store.bindings.threads[threadId];
+  if (!b?.agent) return null;
+  if (b.by !== "parent") return { rootId: threadId, binding: b };
+  const root = b.via ? rt.store.bindings.threads[b.via] : undefined;
+  if (!root || root.agent !== b.agent || root.by === "parent") return null;
+  return { rootId: b.via as string, binding: root };
+}
+
+/** True when the user marked this thread (or its root) trusted for this agent. */
+export function isTrusted(rt: Runtime, slug: string, threadId: string): boolean {
+  const r = rootBindingOf(rt, threadId);
+  return !!r && r.binding.agent === slug && r.binding.by === "user" && r.binding.trusted === true;
+}
+
+/** `bb agents trust`: only the user, only a thread they bound to that agent by hand. */
+export function setTrusted(
+  rt: Runtime,
+  slug: string,
+  threadId: string,
+  on: boolean,
+): Promise<{ title: string; projectId: string }> {
+  return inBindings(async () => {
+    const b = rt.store.bindings.threads[threadId];
+    if (!b || b.agent !== slug)
+      throw new Error("That thread is not bound to this agent. Bind it first: bb agents bind.");
+    if (b.by !== "user")
+      throw new Error(
+        "Only a thread you bound by hand can be trusted; a subthread follows its root.",
+      );
+    const t = await rt.sdk.threads.get({ threadId }).catch(() => null);
+    if (!t) throw new Error("That thread does not exist.");
+    if (on) b.trusted = true;
+    else delete b.trusted;
+    await rt.store.saveBindings();
+    rt.signal("", "bindings");
+    return { title: t.title ?? t.titleFallback ?? "(untitled)", projectId: t.projectId };
   });
 }
 
@@ -127,6 +229,7 @@ export function onThreadCreated(
   t: BindableFacts & { projectId: string; parentThreadId?: string | null },
 ): Promise<boolean> {
   return inBindings(async () => {
+    if (t.parentThreadId) return bindSubthread(rt, t);
     const owner = shouldBindByProject(rt, t);
     if (!owner) return false;
     rt.store.bindings.threads[t.id] = { agent: owner, by: "project", at: new Date().toISOString() };
@@ -136,13 +239,46 @@ export function onThreadCreated(
   });
 }
 
+/** Inside the bindings queue: a new subthread takes its bound ancestor's agent. */
+async function bindSubthread(
+  rt: Runtime,
+  t: BindableFacts & { parentThreadId?: string | null },
+): Promise<boolean> {
+  if (rt.store.bindings.threads[t.id]) return false;
+  if (whyNotBindable(t, pluginThreads(rt), true)) return false;
+  const parents = new Map<string, string | null>();
+  let id = t.parentThreadId ?? null;
+  for (let d = 0; id && d < PARENT_DEPTH && !rt.store.bindings.threads[id]; d++) {
+    const p = await rt.sdk.threads.get({ threadId: id }).catch(() => null);
+    const up = p?.parentThreadId ?? null;
+    parents.set(id, up);
+    id = up;
+  }
+  const from = inheritedFrom(rt, (x) => parents.get(x), t.parentThreadId);
+  if (!from) return false;
+  rt.store.bindings.threads[t.id] = {
+    agent: from.agent,
+    by: "parent",
+    via: from.via,
+    parent: t.parentThreadId as string,
+    at: new Date().toISOString(),
+  };
+  await rt.store.saveBindings();
+  rt.signal("", "bindings");
+  return true;
+}
+
 type ListedThread = Awaited<ReturnType<Runtime["sdk"]["threads"]["list"]>>[number];
 
 async function listByIds(rt: Runtime, ids: readonly string[]): Promise<Map<string, ListedThread>> {
   const out = new Map<string, ListedThread>();
   for (let i = 0; i < ids.length; i += 200) {
     const chunk = ids.slice(i, i + 200);
-    for (const t of await rt.sdk.threads.list({ threadIds: chunk, limit: chunk.length }))
+    for (const t of await rt.sdk.threads.list({
+      threadIds: chunk,
+      limit: chunk.length,
+      includeHidden: true,
+    }))
       out.set(t.id, t);
   }
   return out;
@@ -156,6 +292,28 @@ async function rootThreadsOf(rt: Runtime, projectId: string): Promise<ListedThre
     if (!page.length) break;
     offset += page.length;
     out.push(...page.filter((t) => !t.parentThreadId));
+  }
+  return out;
+}
+
+/**
+ * Unarchived child threads (hidden included), newest pages first, at most
+ * 10 pages. Children of a bound thread are found among them in memory.
+ */
+async function childThreads(rt: Runtime): Promise<ListedThread[]> {
+  if (!Object.values(rt.store.bindings.threads).some((b) => b.agent)) return [];
+  const out: ListedThread[] = [];
+  for (let offset = 0, pages = 0; pages < 10; pages++) {
+    const page = await rt.sdk.threads.list({
+      hasParent: true,
+      includeHidden: true,
+      archived: false,
+      limit: 200,
+      offset,
+    });
+    if (!page.length) break;
+    offset += page.length;
+    out.push(...page.filter((t) => !!t.parentThreadId));
   }
   return out;
 }
@@ -212,7 +370,9 @@ export async function unboundRootCount(rt: Runtime, projectId: string): Promise<
  * Reconcile (19.2, 19.4): drop bindings to gone threads and agents and to
  * gone projects; bind new root threads of owned projects the events missed.
  */
-export function reconcileBindings(rt: Runtime): Promise<string[]> {
+export async function reconcileBindings(rt: Runtime): Promise<string[]> {
+  // The slow listing runs outside the lock (Neon 11); only the writes hold it.
+  const children = await childThreads(rt).catch(() => [] as ListedThread[]);
   return inBindings(async () => {
     const notes: string[] = [];
     const b = rt.store.bindings;
@@ -228,11 +388,53 @@ export function reconcileBindings(rt: Runtime): Promise<string[]> {
       const entry = b.threads[id] as ThreadBinding;
       // The list may return archived or hidden threads: check each one.
       const t = listed.get(id);
-      if (!t || whyNotBindable(t, mine) || !live(entry.agent)) {
+      const inherited = entry.by === "parent";
+      if (!t || whyNotBindable(t, mine, inherited) || !live(entry.agent)) {
         if (entry.agent) await dropRoute(rt, entry.agent, id);
         delete b.threads[id];
         notes.push(`binding of ${id} dropped`);
       }
+    }
+    // Inherited rows whose root or parent is gone or moved away go too (THREAD-ASK).
+    for (let pass = 0, changed = true; changed && pass < PARENT_DEPTH + 1; pass++) {
+      changed = false;
+      for (const [id, entry] of Object.entries(b.threads)) {
+        if (entry.by !== "parent") continue;
+        const root = entry.via ? b.threads[entry.via] : undefined;
+        const up = entry.parent && entry.parent !== entry.via ? b.threads[entry.parent] : root;
+        if (
+          root?.agent &&
+          root.agent === entry.agent &&
+          root.by !== "parent" &&
+          up?.agent === entry.agent
+        )
+          continue;
+        if (entry.agent) await dropRoute(rt, entry.agent, id);
+        delete b.threads[id];
+        changed = true;
+        notes.push(`inherited binding of ${id} dropped`);
+      }
+    }
+    // Subthreads the events missed, from the one listing of all child threads.
+    const parentOf = new Map(children.map((c) => [c.id, c.parentThreadId ?? null]));
+    for (const c of children) {
+      const have = b.threads[c.id];
+      // Rows from before `parent` was kept get it now.
+      if (have?.by === "parent" && !have.parent && c.parentThreadId) {
+        have.parent = c.parentThreadId;
+        notes.push(`parent of ${c.id} noted`);
+      }
+      if (have || whyNotBindable(c, mine, true)) continue;
+      const from = inheritedFrom(rt, (x) => parentOf.get(x), c.parentThreadId);
+      if (!from) continue;
+      b.threads[c.id] = {
+        agent: from.agent,
+        by: "parent",
+        via: from.via,
+        parent: c.parentThreadId as string,
+        at: new Date().toISOString(),
+      };
+      notes.push(`bound ${c.id} by parent`);
     }
     const projects = new Set(
       (await rt.sdk.projects.list({ includePersonal: true })).map((p) => p.id),
@@ -264,9 +466,15 @@ export function onThreadGone(rt: Runtime, threadId: string): Promise<void> {
   return inBindings(async () => {
     const entry = rt.store.bindings.threads[threadId];
     if (!entry) return;
+    const below = inheritedBelow(rt, threadId).map((id) => ({
+      id,
+      agent: rt.store.bindings.threads[id]?.agent ?? null,
+    }));
     delete rt.store.bindings.threads[threadId];
+    for (const x of below) delete rt.store.bindings.threads[x.id];
     await rt.store.saveBindings();
     if (entry.agent) await dropRoute(rt, entry.agent, threadId);
+    for (const x of below) if (x.agent) await dropRoute(rt, x.agent, x.id);
     rt.signal("", "bindings");
   });
 }
@@ -332,6 +540,7 @@ export async function listForAgent(rt: Runtime, slug: string) {
         project: rt.projectName(t.projectId) ?? "",
         updatedAt: new Date(t.updatedAt).toISOString(),
         by: binding.by,
+        trusted: isTrusted(rt, slug, threadId),
       };
     })
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));

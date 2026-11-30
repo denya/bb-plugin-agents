@@ -67,6 +67,8 @@ export interface AgentJson {
   seedDirty: boolean;
   /** v3 18.4: the question asked before routing, waiting for the user. */
   pendingRoute?: PendingRoute | null;
+  /** THREAD-ASK S1: the agent's own question waiting for the user's yes. */
+  pendingAsk?: PendingAsk | null;
   /** v3 19.5: talk switches. */
   mayAsk?: boolean;
   mayBeAsked?: boolean;
@@ -82,7 +84,7 @@ export interface AgentSkill {
   addedAt: string;
 }
 
-export type RouteRule = "reply" | "bound" | "known" | "title" | "confirmed";
+export type RouteRule = "reply" | "bound" | "known" | "title" | "confirmed" | "ask";
 
 export interface RouteInfo {
   threadId: string;
@@ -118,6 +120,19 @@ export interface PendingRoute {
   wake: boolean;
   /** The user's messages since the question; cleared after two. */
   seen: number;
+}
+
+/** THREAD-ASK S1: the exact text an agent wants to write into a thread. */
+export interface PendingAsk {
+  threadId: string;
+  title: string;
+  /** The question as the agent gave it (scrubbed), sent unchanged on confirm. */
+  question: string;
+  askedEntryId: string;
+  /** The user's first message after the question: the only one that can confirm. */
+  answerEntryId?: string | null;
+  at: string;
+  wake: boolean;
 }
 
 export interface Route {
@@ -517,8 +532,15 @@ export interface StarredJson {
 export interface ThreadBinding {
   /** null: the user removed the binding by hand (keeps ownership from binding again). */
   agent: string | null;
-  by: "user" | "project";
+  /** "parent": inherited from the bound ancestor named in `via` (THREAD-ASK). */
+  by: "user" | "project" | "parent";
   at: string;
+  /** The root binding an inherited row follows. */
+  via?: string;
+  /** An inherited row's direct parent, so unbinding any ancestor reaches it. */
+  parent?: string;
+  /** Set only by the user (CLI): the agent may ask here without confirmation. */
+  trusted?: boolean;
 }
 
 export interface BindingsJson {

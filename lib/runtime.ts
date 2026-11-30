@@ -9,6 +9,7 @@ import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { skillsBlock } from "./agentSkills.ts";
 import { addArtifactsFromEntry } from "./artifacts.ts";
+import { agePendingAsk } from "./ask.ts";
 import { bindPlace, prebindPlace, unprebindPlace } from "./computer.ts";
 import { returnFor } from "./exchange.ts";
 import { type FileContext, fileLinks } from "./files.ts";
@@ -76,6 +77,8 @@ export const FRONT_DESK_TOOLS = [
   "agents_remember",
   "agents_recall",
   "agents_thread_send",
+  "agents_thread_ask",
+  "agents_peek",
   "agents_route_forget",
   "agents_ask",
   "agents_routine_save",
@@ -620,6 +623,8 @@ export class Runtime {
     });
     // v3 18.4: a question about where to route lasts the user's next two messages.
     agePendingRoute(this, slug, entry);
+    // THREAD-ASK S1: only the next message of the user can say yes to a question.
+    if (agePendingAsk(this, slug, entry)) await this.store.saveAgent(slug);
     await this.beginTurn(slug, entry.id, entry.pick ?? null);
     const fresh = this.store.entry(slug, entry.id) as UserEntry;
     if (!threadId) await this.spawnFrontDesk(slug, fresh, built.items);

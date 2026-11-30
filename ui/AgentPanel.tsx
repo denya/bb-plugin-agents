@@ -1129,6 +1129,8 @@ function ThreadsOfAgent({ agent }: { agent: AgentSummary }) {
                   {t.project ? `${t.project} · ` : ""}
                   {day(t.updatedAt)}
                   {t.by === "project" ? " · by project" : ""}
+                  {t.by === "parent" ? " · subthread" : ""}
+                  {t.trusted ? " · trusted" : ""}
                 </p>
               </button>
               <button

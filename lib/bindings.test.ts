@@ -95,7 +95,13 @@ test("83 and 84: the owner binds new root threads only; existing ones only on re
   expect(await onThreadCreated(rt, T("thr_new"))).toBe(true);
   expect(rt.store.bindings.threads.thr_new).toMatchObject({ agent: "s", by: "project" });
   expect(await onThreadCreated(rt, T("thr_h", { visibility: "hidden" }))).toBe(false);
-  expect(await onThreadCreated(rt, T("thr_c", { parentThreadId: "thr_new" }))).toBe(false);
+  // THREAD-ASK: a subthread follows its bound parent, not the project rule.
+  expect(await onThreadCreated(rt, T("thr_c", { parentThreadId: "thr_new" }))).toBe(true);
+  expect(rt.store.bindings.threads.thr_c).toMatchObject({
+    agent: "s",
+    by: "parent",
+    via: "thr_new",
+  });
   expect(await onThreadCreated(rt, T("thr_w", { originPluginId: "agents" }))).toBe(false);
   const r = await setProject(rt, "proj_a", "s", true);
   expect(r.bound).toBe(2); // thr_old1, thr_old2; the child is skipped

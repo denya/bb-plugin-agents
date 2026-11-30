@@ -70,6 +70,7 @@ export function exchangeRefusal(
         : `${why}: only work started for this request can be changed. The user's other work stays as it is.`;
     }
     case "agents_thread_send":
+    case "agents_thread_ask":
     case "agents_route_forget":
       return `${why}: nothing goes into the user's own threads from here.`;
     case "agents_remember":

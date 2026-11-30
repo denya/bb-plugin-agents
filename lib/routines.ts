@@ -110,6 +110,7 @@ export function routineRefusal(
         : `${why}: only this routine's own work can be changed.`;
     }
     case "agents_thread_send":
+    case "agents_thread_ask":
     case "agents_route_forget":
       return `${why}: nothing goes into the user's own threads from here.`;
     case "agents_routine_save":

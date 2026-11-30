@@ -19,8 +19,11 @@ import type {
   RouteRule,
   RoutesJson,
   Task,
+  ThreadBinding,
   UserEntry,
 } from "./types.ts";
+
+type BindingBy = ThreadBinding["by"];
 
 // ----- the match test (18.4) -------------------------------------------------
 
@@ -120,7 +123,7 @@ export interface DecideInput {
    * bound; `other` maps threads bound to another agent to that agent's name.
    */
   bound?: {
-    mine: ReadonlyMap<string, "user" | "project">;
+    mine: ReadonlyMap<string, BindingBy>;
     other: ReadonlyMap<string, string>;
   };
   /** Threads whose messages matched the key, best first (from search). */
@@ -185,7 +188,7 @@ export function decide(d: DecideInput): Decision {
 
   const others = d.titles.filter((t) => t.id !== d.threadId);
   const self = d.titles.find((t) => t.id === d.threadId);
-  const mine = d.bound?.mine ?? new Map<string, "user" | "project">();
+  const mine = d.bound?.mine ?? new Map<string, BindingBy>();
   const other = d.bound?.other ?? new Map<string, string>();
   const keyOf = (id: string) =>
     occurs(d.titles.find((t) => t.id === id)?.title ?? "", key) ||
@@ -439,7 +442,7 @@ export const isRoutedOpen = (t: Task) => !!t.route && ROUTED_OPEN.has(t.state);
 
 /** v3 19.3: this agent's bound threads and threads bound to other active agents. */
 export function boundMaps(rt: Runtime, slug: string) {
-  const mine = new Map<string, "user" | "project">();
+  const mine = new Map<string, BindingBy>();
   const other = new Map<string, string>();
   for (const [id, b] of Object.entries(rt.store.bindings.threads)) {
     if (!b.agent) continue;
@@ -723,7 +726,7 @@ export async function threadSend(rt: Runtime, slug: string, args: SendArgs): Pro
 }
 
 /** Sends a routed message (18.5). Inside the agent queue. */
-async function deliver(rt: Runtime, slug: string, task: Task): Promise<void> {
+export async function deliver(rt: Runtime, slug: string, task: Task): Promise<void> {
   const r = task.route as NonNullable<Task["route"]>;
   const record = rt.store.require(slug);
   const fd = record.agent.frontDesk;
@@ -738,13 +741,16 @@ async function deliver(rt: Runtime, slug: string, task: Task): Promise<void> {
     });
     if (res.delivery === "sent") r.deliverySeq = res.messageSequence;
     else r.queuedMessageId = res.queuedMessage.id;
-    recordRoute(record.routes, {
-      threadId: r.threadId,
-      title: r.title,
-      key: r.key,
-      teach: r.teach,
-    });
-    await rt.store.saveRoutes(slug);
+    // An agent's own question does not make the thread the home of a matter.
+    if (r.rule !== "ask") {
+      recordRoute(record.routes, {
+        threadId: r.threadId,
+        title: r.title,
+        key: r.key,
+        teach: r.teach,
+      });
+      await rt.store.saveRoutes(slug);
+    }
     await rt.store.saveTasks(slug);
     await rt.taskEntry(slug, task, "queued", `${task.ref}:route:queued`, {
       link: { threadId: r.threadId, title: r.title },

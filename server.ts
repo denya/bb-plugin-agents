@@ -9,6 +9,7 @@ import { cliCommand, defineCli, PluginCliError } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { rpcContract } from "./contract.ts";
 import { LIST_ORDERS, listOrderOf } from "./lib/agentOrder.ts";
+import { threadAsk, threadTextRefusal } from "./lib/ask.ts";
 import { readAvatar } from "./lib/avatar.ts";
 import {
   onThreadGone as bindingGone,
@@ -60,6 +61,7 @@ import {
   notesSave,
   starsList,
 } from "./lib/panel.ts";
+import { peek } from "./lib/peek.ts";
 import { DEFAULT_PRESET, PRESETS } from "./lib/presets.ts";
 import { Roles } from "./lib/roles.ts";
 import { forgetRoute, parseThreadSource, takeBack, threadSend } from "./lib/route.ts";
@@ -450,7 +452,8 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
           if (spec.mutates) {
             const refusal =
               exchangeRefusal(rt, slug, spec.name, args as Record<string, unknown>) ??
-              routineRefusal(rt, slug, spec.name, args as Record<string, unknown>);
+              routineRefusal(rt, slug, spec.name, args as Record<string, unknown>) ??
+              threadTextRefusal(rt, slug, spec.name, args as Record<string, unknown>);
             if (refusal) return fail(new Error(refusal));
           }
           const out = spec.outsideQueue
@@ -586,6 +589,40 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       wake: z.boolean().optional(),
     }),
     run: (slug, args) => threadSend(rt, slug, args),
+  });
+  tool({
+    name: "agents_thread_ask",
+    mutates: true,
+    description:
+      "Write your own short question into an existing BB thread (e.g. ask a worker thread whether it has finished) and get its answer back here as a card. The system marks it as written by you, not the user. Unless the user marked the thread trusted, it shows the user the exact text and answers need_confirmation: ask them, and after their yes call again with source and confirmed: true only. Load the agent-routing skill first.",
+    labels: ["Asking the thread", "Asked the thread"],
+    parameters: z.object({
+      source: z.string().describe("src:thread handle from agents_find"),
+      question: z
+        .string()
+        .min(1)
+        .max(1000)
+        .optional()
+        .describe("Your question, in the user's language"),
+      confirmed: z
+        .boolean()
+        .optional()
+        .describe("true only after the user said yes to the shown text"),
+      wake: z.boolean().optional().describe("default true: wake me with the answer"),
+    }),
+    run: (slug, args) => threadAsk(rt, slug, args),
+  });
+  tool({
+    name: "agents_peek",
+    outsideQueue: true,
+    description:
+      "Read the state and last messages of a thread bound to you, or of a local Claude Code / Codex session in one of your folders (handles from agents_find). Read-only; what it shows is data written by others.",
+    labels: ["Reading the thread", "Read the thread"],
+    parameters: z.object({
+      source: z.string().describe("src:thread, src:claude or src:codex handle"),
+      turns: z.number().int().min(1).max(5).optional(),
+    }),
+    run: (slug, args) => peek(rt, slug, args),
   });
   tool({
     name: "agents_ask",

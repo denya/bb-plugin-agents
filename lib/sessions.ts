@@ -1,5 +1,6 @@
 // Read-only scanner of local Claude Code and Codex sessions (spec 8).
-// Metadata only: no message text leaves this module.
+// Metadata only: no message text leaves this module. The read-only peek at a
+// transcript (agents_peek) lives in peek.ts, under its own folder checks.
 
 import { open, readdir, readFile, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
