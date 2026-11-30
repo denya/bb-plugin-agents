@@ -4,7 +4,7 @@
 // returns are queued in memory and delivered after the receiver's step.
 
 import { randomBytes } from "node:crypto";
-import { newClientKey, sha256 } from "./ids.ts";
+import { sha256 } from "./ids.ts";
 import { isSandbox, type Runtime } from "./runtime.ts";
 import type { ExchangeItem, ExchangeRef, PendingReturn, Task, UserEntry } from "./types.ts";
 

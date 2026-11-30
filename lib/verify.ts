@@ -203,7 +203,8 @@ export function titlePattern(setting: string): RegExp | null {
   try {
     return new RegExp(setting, "iu");
   } catch {
-    return null;
+    // A pattern that does not compile protects every thread rather than none.
+    return /^/;
   }
 }
 

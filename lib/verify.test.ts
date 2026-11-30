@@ -72,7 +72,8 @@ test("policy: pass sends, fail blocks; down: client and tainted wait, others go 
 test("client settings: agent list and title pattern", () => {
   expect([...clientAgents(" movers, bike-sale ")]).toEqual(["movers", "bike-sale"]);
   expect(titlePattern("")).toBeNull();
-  expect(titlePattern("(")).toBeNull();
+  // A pattern that does not compile protects every thread (fail closed).
+  expect(titlePattern("(")?.test("Any title")).toBe(true);
   expect(titlePattern("^\\[case\\]")?.test("[Case] Иванов")).toBe(true);
 });
 
