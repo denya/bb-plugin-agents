@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.39
+
+- `bb agents probes check` reads every probe source once, as a probe does:
+  the WhatsApp store, each Telegram archive and Gmail through gws. It shows
+  counts and ages only.
+
 ## 0.2.38
 
 - Probes read Gmail too: a `gmail` source with sender addresses or @domains
