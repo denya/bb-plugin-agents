@@ -868,6 +868,7 @@ export function AgentChat({
   personalProjectId,
   hostId,
   defaultModel,
+  keptPick,
   onOpenFiles,
 }: {
   slug: string;
@@ -875,6 +876,8 @@ export function AgentChat({
   personalProjectId: string | null;
   hostId: string | null;
   defaultModel: ModelValue;
+  /** The composer's pick kept for the agent; null: the default model. */
+  keptPick: ModelValue | null;
   onOpenFiles: () => void;
 }) {
   // Null shows the newest page; `around` shows a window of older entries.
@@ -1958,6 +1961,7 @@ export function AgentChat({
             personalProjectId={personalProjectId}
             hostId={hostId}
             defaultModel={defaultModel}
+            keptPick={keptPick}
             reply={reply}
             setReply={setReply}
             onSend={() => {

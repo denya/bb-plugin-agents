@@ -108,6 +108,22 @@ export const rpcContract = defineRpcContract({
       ),
     }),
   },
+  /** The composer's model pick, kept for the agent until the user clears it (null). */
+  "agents.pick": {
+    input: z
+      .object({
+        slug,
+        pick: z
+          .object({
+            providerId: z.string().min(1).max(80),
+            model: z.string().min(1).max(120),
+            reasoningLevel: z.string().min(1).max(40),
+          })
+          .nullable(),
+      })
+      .strict(),
+    output: json<AgentSummary>(),
+  },
   "agents.update": {
     input: z
       .object({
@@ -117,7 +133,12 @@ export const rpcContract = defineRpcContract({
         sectionId: z.string().nullable().optional(),
         emoji: z.string().max(32).nullable().optional(),
         model: z
-          .object({ model: z.string().min(1), reasoning: z.string().min(1) })
+          .object({
+            /** Provider id; missing: the front-desk provider in settings. */
+            provider: z.string().min(1).max(80).optional(),
+            model: z.string().min(1),
+            reasoning: z.string().min(1),
+          })
           .nullable()
           .optional(),
         hindsightTags: z.array(z.string().max(60)).max(5).optional(),

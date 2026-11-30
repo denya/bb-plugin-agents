@@ -178,6 +178,7 @@ export function Composer({
   personalProjectId,
   hostId,
   defaultModel,
+  keptPick,
   reply,
   setReply,
   onSend,
@@ -188,6 +189,8 @@ export function Composer({
   personalProjectId: string | null;
   hostId: string | null;
   defaultModel: ModelValue;
+  /** The pick kept for the agent on the server; it stays until cleared. */
+  keptPick: ModelValue | null;
   reply: ReplyTarget | null;
   setReply: (r: ReplyTarget | null) => void;
   /** Called as a message goes out, so the chat follows it to the end. */
@@ -201,7 +204,19 @@ export function Composer({
   const [voice, setVoice] = useState(false);
   const [files, setFiles] = useState<Attachment[]>([]);
   const [uploading, setUploading] = useState(0);
-  const [pick, setPick] = useState<ModelValue | null>(null);
+  const [pick, setPickState] = useState<ModelValue | null>(keptPick);
+  // The server's copy wins when it changes (another tab, a reload, a clear).
+  const keptKey = keptPick
+    ? `${keptPick.providerId}|${keptPick.model}|${keptPick.reasoningLevel}`
+    : "";
+  useEffect(() => {
+    setPickState(keptPick);
+  }, [keptKey]);
+  /** A pick is kept for the agent until the user clears it. */
+  const setPick = (next: ModelValue | null) => {
+    setPickState(next);
+    rpc.call("agents.pick", { slug, pick: next }).catch((err) => setError(errorText(err)));
+  };
   const [error, setError] = useState("");
   const [dragging, setDragging] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -362,7 +377,6 @@ export function Composer({
     setText("");
     setFiles([]);
     setReply(null);
-    setPick(null);
     setError("");
     try {
       await rpc.call("chat.send", {
@@ -387,7 +401,6 @@ export function Composer({
       setText((now) => restoreDraft(body, now));
       setFiles((now) => [...attachments, ...now.filter((f) => !attachments.includes(f))]);
       if (target) setReply(target);
-      setPick((now) => now ?? chosen);
       setError(errorText(err));
     }
   };
@@ -650,7 +663,7 @@ export function Composer({
               className={`min-w-0 overflow-hidden rounded-md ${pick ? "ring-1 ring-brand" : ""}`}
               title={
                 pick
-                  ? "For this message: the work runs on this model."
+                  ? "Kept for this agent: its replies and work run on this model until you clear it."
                   : "Agent default. Work is assigned by your routing table."
               }
             >
@@ -672,8 +685,8 @@ export function Composer({
             {pick ? (
               <button
                 type="button"
-                aria-label="Back to automatic"
-                title="Back to automatic"
+                aria-label="Back to the agent's default model"
+                title="Back to the agent's default model"
                 onClick={() => setPick(null)}
                 className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-state-hover hover:text-foreground"
               >

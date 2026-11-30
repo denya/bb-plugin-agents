@@ -61,8 +61,14 @@ before its next message.
 | `hindsightUrl` / `hindsightBank` / `hindsightWriter` | empty / empty / `bb-agents` |
 | `hindsightHeaders` | secret: JSON object of request headers |
 
-Which model runs a piece of work, first match wins: a model you picked for the
-message in the composer; one from model-routing rules in your BB instructions
+The agent's own conversation (its front desk) runs on, first match wins: the
+model picked in the composer; the agent's default model (settings page, any
+provider); `frontDeskProvider` / `frontDeskModel`. A composer pick stays for
+the agent until you clear it with ×. BB cannot move a thread to another
+provider, so a new provider starts a new session, which gets the recent chat.
+
+Which model runs a piece of work, first match wins: the model picked in the
+composer; one from model-routing rules in your BB instructions
 (custom instructions or `AGENTS.md`); a row for the task kind in
 `<agentsRoot>/routing-defaults.json`; the default worker model.
 

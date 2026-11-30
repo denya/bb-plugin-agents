@@ -362,6 +362,7 @@ export function AgentsPage({ subPath }: { subPath: string }) {
       personalProjectId={data?.personalProjectId ?? null}
       hostId={data?.primaryHostId ?? null}
       defaultModel={agent.defaultModel}
+      keptPick={agent.pick}
       onOpenFiles={() => {
         setPanelPart(agent.slug, "files");
         panel.openTab({ tab: AGENT_TAB });

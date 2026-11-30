@@ -45,6 +45,7 @@ import {
   removeAgentSkill,
   removeAvatar,
   saveSections,
+  setAgentPick,
   setAvatar,
   summarize,
   tasksList,
@@ -914,6 +915,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       items: PRESETS.map(({ id, name, emoji, blurb }) => ({ id, name, emoji, blurb })),
     }),
     "agents.update": (input) => updateAgent(rt, input),
+    "agents.pick": (input) => setAgentPick(rt, requireSlug(input.slug), input.pick),
     "agents.skills.add": async (input) => {
       await addAgentSkill(rt, input.slug, input.path);
       return summarize(rt, input.slug);
@@ -1336,7 +1338,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
             // A pick for this one message, checked against the catalog.
             const pick = options.model
               ? await rt.validatePick({
-                  providerId: options.provider ?? rt.settings.frontDeskProvider,
+                  providerId: options.provider ?? rt.deskModel(slug, null).provider,
                   model: options.model,
                   reasoningLevel: options.reasoning ?? "medium",
                 })

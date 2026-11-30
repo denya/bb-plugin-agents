@@ -1,0 +1,189 @@
+// The agent's front desk on any provider, and a composer pick that stays.
+import { expect, test } from "bun:test";
+import { fakeRuntime } from "./fakes.ts";
+import { setAgentPick, summarize, updateAgent } from "./ops.ts";
+import { Store } from "./store.ts";
+import type { ModelPick, UserEntry } from "./types.ts";
+
+const SOL: ModelPick = {
+  provider: "codex",
+  model: "gpt-6.2-sol",
+  reasoning: "high",
+  label: "GPT-6.2-Sol · high",
+};
+
+const catalog = async ({ providerId }: { providerId: string }) => ({
+  models:
+    providerId === "codex"
+      ? [
+          {
+            id: "gpt-6.2-sol",
+            model: "gpt-6.2-sol",
+            displayName: "GPT-6.2-Sol",
+            isDefault: true,
+            supportedReasoningEfforts: [{ reasoningEffort: "high" }],
+          },
+        ]
+      : [
+          {
+            id: "claude-opus-5-5",
+            model: "claude-opus-5-5",
+            displayName: "Opus 5.5",
+            isDefault: true,
+            supportedReasoningEfforts: [],
+          },
+        ],
+  modelLoadError: null,
+});
+
+const key = (n: number) => `ck_${String(n).padStart(16, "0")}`;
+
+/** A runtime whose front desk thr_fd (claude-code, old record) is idle. */
+async function setup() {
+  const sends: Array<Record<string, unknown>> = [];
+  const spawns: Array<Record<string, unknown>> = [];
+  const made = await fakeRuntime(
+    {
+      get: async ({ threadId }: { threadId: string }) => ({
+        id: threadId,
+        status: "idle",
+        queuedMessageCount: 0,
+      }),
+      send: async (a: Record<string, unknown>) => {
+        sends.push(a);
+        return { ok: true, delivery: "sent", messageSequence: sends.length };
+      },
+      spawn: async (a: Record<string, unknown>) => {
+        spawns.push(a);
+        return { id: `thr_new${spawns.length}` };
+      },
+    },
+    { providers: { models: catalog, list: async () => [] } },
+  );
+  const say = async (n: number) => {
+    // Each turn ends before the next message: the desk is free again.
+    (made.rt as unknown as { awaiting: Map<string, number> }).awaiting.clear();
+    return made.rt.chatSend("s", {
+      clientKey: key(n),
+      text: `m${n}`,
+      attachments: [],
+      replyTo: null,
+      sender: { kind: "user" },
+    });
+  };
+  return { ...made, sends, spawns, say };
+}
+
+test("deskModel: message pick › kept pick › agent model › settings; old records keep the settings provider", async () => {
+  const { rt } = await setup();
+  const a = rt.store.require("s").agent;
+  expect(rt.deskModel("s", null)).toEqual({
+    provider: "claude-code",
+    model: "m",
+    reasoning: "low",
+  });
+  a.model = { model: "claude-opus-5-5", reasoning: "max" }; // no provider: an old record
+  expect(rt.deskModel("s", null).provider).toBe("claude-code");
+  a.model = { provider: "codex", model: "gpt-6.2-sol", reasoning: "high" };
+  expect(rt.deskModel("s", null)).toEqual({
+    provider: "codex",
+    model: "gpt-6.2-sol",
+    reasoning: "high",
+  });
+  a.pick = { ...SOL, model: "gpt-6.1-sol" };
+  expect(rt.deskModel("s", null).model).toBe("gpt-6.1-sol");
+  expect(rt.deskModel("s", SOL).model).toBe("gpt-6.2-sol");
+  // The front desk's own provider: old records have none.
+  expect(rt.deskProvider("s")).toBe("claude-code");
+});
+
+test("an agent's model on another provider is saved and moves the front desk to it", async () => {
+  const { rt, sends, spawns, say } = await setup();
+  const summary = await updateAgent(rt, {
+    slug: "s",
+    model: { provider: "codex", model: "gpt-6.2-sol", reasoning: "high" },
+  });
+  expect(summary.defaultModel).toEqual({
+    providerId: "codex",
+    model: "gpt-6.2-sol",
+    reasoningLevel: "high",
+  });
+  expect(rt.store.require("s").agent.model?.provider).toBe("codex");
+
+  await say(1);
+  // BB cannot change a thread's provider: a new session on codex.
+  expect(sends).toHaveLength(0);
+  expect(spawns.map((s) => [s.providerId, s.model, s.reasoningLevel])).toEqual([
+    ["codex", "gpt-6.2-sol", "high"],
+  ]);
+  const fd = rt.store.require("s").agent.frontDesk;
+  expect([fd.threadId, fd.provider]).toEqual(["thr_new1", "codex"]);
+
+  await say(2);
+  await say(3);
+  // The next turns stay there: same thread, same model.
+  expect(spawns).toHaveLength(1);
+  expect(sends.map((s) => [s.threadId, s.model])).toEqual([
+    ["thr_new1", "gpt-6.2-sol"],
+    ["thr_new1", "gpt-6.2-sol"],
+  ]);
+});
+
+test("a composer pick stays for the next messages, survives a reload and is cleared by null", async () => {
+  const { rt, root, sends, spawns, say } = await setup();
+  const kept = await setAgentPick(rt, "s", {
+    providerId: "codex",
+    model: "gpt-6.2-sol",
+    reasoningLevel: "high",
+  });
+  expect(kept.pick).toEqual({ providerId: "codex", model: "gpt-6.2-sol", reasoningLevel: "high" });
+
+  // Saved to disk: a fresh store (a reload) still has it.
+  const again = new Store(root);
+  await again.loadAll();
+  expect(again.require("s").agent.pick).toMatchObject({ provider: "codex", model: "gpt-6.2-sol" });
+
+  await say(1);
+  await say(2);
+  await say(3);
+  const users = rt.store.view("s").filter((e): e is UserEntry => e.kind === "user");
+  expect(users.map((e) => e.pick?.model)).toEqual(["gpt-6.2-sol", "gpt-6.2-sol", "gpt-6.2-sol"]);
+  expect(spawns.map((s) => s.providerId)).toEqual(["codex"]);
+  expect(sends.map((s) => s.model)).toEqual(["gpt-6.2-sol", "gpt-6.2-sol"]);
+
+  const cleared = await setAgentPick(rt, "s", null);
+  expect(cleared.pick).toBeNull();
+  expect(summarize(rt, "s").defaultModel.providerId).toBe("claude-code");
+  await say(4);
+  // Back to the default provider: one more new session, on claude-code.
+  expect(spawns.map((s) => [s.providerId, s.model])).toEqual([
+    ["codex", "gpt-6.2-sol"],
+    ["claude-code", "m"],
+  ]);
+  // The new session gets the conversation so far.
+  const text = JSON.stringify(spawns[1]?.input);
+  expect(text).toContain("m1");
+  expect(text).toContain("m3");
+});
+
+test("a pick is checked against the catalog; a refused pick changes nothing", async () => {
+  const { rt } = await setup();
+  await expect(
+    setAgentPick(rt, "s", { providerId: "codex", model: "nope", reasoningLevel: "high" }),
+  ).rejects.toThrow(/Unknown model/);
+  await expect(
+    updateAgent(rt, { slug: "s", model: { provider: "codex", model: "nope", reasoning: "high" } }),
+  ).rejects.toThrow(/Unknown model/);
+  expect(rt.store.require("s").agent.pick ?? null).toBeNull();
+  expect(rt.store.require("s").agent.model).toBeNull();
+});
+
+test("a wake never moves the session: on another provider the thread keeps its model", async () => {
+  const { rt, sends, spawns } = await setup();
+  const task = { ref: "t_cccccc", revision: 1, title: "R", pick: SOL } as never;
+  rt.store.require("s").tasks.tasks = [task];
+  await rt.sendWake("s", task);
+  expect(spawns).toHaveLength(0);
+  // The agent's own model is on the thread's provider: it is used.
+  expect(sends.map((s) => [s.threadId, s.model])).toEqual([["thr_fd", "m"]]);
+});

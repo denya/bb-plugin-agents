@@ -141,6 +141,7 @@ test("an agent's model is checked against the catalog; a refused update changes 
   expect(rt.store.require("s").agent).toMatchObject({ name: "S", model: null });
   await updateAgent(rt, { slug: "s", model: { model: "claude-sonnet-5-5", reasoning: "low" } });
   expect(rt.store.require("s").agent.model).toEqual({
+    provider: "claude-code",
     model: "claude-sonnet-5-5",
     reasoning: "low",
   });

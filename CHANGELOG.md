@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- An agent's default model can be on any provider BB has (Codex,
+  Antigravity and others), not only Claude Code; the settings picker shows
+  their tabs. A new provider starts a new session for the agent, with the
+  recent chat. Before, only Claude Code models were offered, and a pick on
+  another provider never reached the agent's own turns (it ran on Opus).
+- A model picked in the composer stays for the agent until × clears it,
+  across messages and reloads (kept on the server). Before, it applied to
+  one message and the next one went back to the default.
 - Messages between agents fold to one line in the chat: who wrote to whom
   and the first sentence. Folded: another agent's asks, answers and
   results, our own asks, the agent's answer to an ask, messages from other

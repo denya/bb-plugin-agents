@@ -615,7 +615,8 @@ export class Runtime {
         stateRange: null,
         historyFor: null,
         tasksHash: null,
-        pick: input.pick ?? null,
+        // The user's kept composer pick applies to their messages without one.
+        pick: input.pick ?? (input.sender.kind === "user" ? (record.agent.pick ?? null) : null),
       });
       const entry = added as UserEntry;
       this.signal(slug, "user");
@@ -655,6 +656,7 @@ export class Runtime {
       this.signal(slug, "delivery");
       return;
     }
+    await this.switchDeskIfNeeded(slug, entry.pick ?? null);
     if (fd.threadId) await this.resetIfDirty(slug);
     const built = this.buildInput(slug, {
       sender: entry.sender,
@@ -708,15 +710,75 @@ export class Runtime {
     await this.store.saveAgent(slug);
   }
 
-  /** The dispatcher's model for a turn: pick on its provider › agent › settings. */
-  deskModel(slug: string, pick: ModelPick | null): { model: string; reasoning: string } {
+  /**
+   * The dispatcher's provider and model for a turn: the message's pick › the
+   * agent's kept pick › the agent's own model › settings. Any provider: a
+   * provider other than the front desk's starts a new session (switchDeskIfNeeded).
+   */
+  deskModel(
+    slug: string,
+    pick: ModelPick | null,
+  ): { provider: string; model: string; reasoning: string } {
     const a = this.store.require(slug).agent;
-    if (pick && pick.provider === this.settings.frontDeskProvider)
-      return { model: pick.model, reasoning: pick.reasoning };
+    const chosen = pick ?? a.pick ?? null;
+    if (chosen)
+      return { provider: chosen.provider, model: chosen.model, reasoning: chosen.reasoning };
+    return this.agentModel(slug);
+  }
+
+  /** The agent's own model, or the settings' one: no pick. */
+  private agentModel(slug: string): { provider: string; model: string; reasoning: string } {
+    const a = this.store.require(slug).agent;
+    if (a.model)
+      return {
+        provider: a.model.provider || this.settings.frontDeskProvider,
+        model: a.model.model,
+        reasoning: a.model.reasoning,
+      };
     return {
-      model: a.model?.model ?? this.settings.frontDeskModel,
-      reasoning: a.model?.reasoning ?? this.settings.frontDeskReasoning,
+      provider: this.settings.frontDeskProvider,
+      model: this.settings.frontDeskModel,
+      reasoning: this.settings.frontDeskReasoning,
     };
+  }
+
+  /** The provider the front-desk thread runs on (old records: the settings provider). */
+  deskProvider(slug: string): string {
+    return this.store.require(slug).agent.frontDesk.provider || this.settings.frontDeskProvider;
+  }
+
+  /**
+   * A send to the running thread: the model resolved for the turn when it is
+   * on the thread's provider, else the agent's own model when that is, else
+   * the thread keeps its model (a wake never moves the session).
+   */
+  private threadModel(
+    slug: string,
+    pick: ModelPick | null,
+  ): { model: string | undefined; reasoning: string | undefined } {
+    const on = this.deskProvider(slug);
+    for (const want of [this.deskModel(slug, pick), this.agentModel(slug)])
+      if (want.provider === on) return { model: want.model, reasoning: want.reasoning };
+    return { model: undefined, reasoning: undefined };
+  }
+
+  /**
+   * The provider chosen for this turn differs from the front desk's: BB
+   * cannot change a thread's provider, so the session is dropped and the
+   * message starts a new one on the chosen provider (history included, as
+   * after a reset). The old thread stays as it is (hidden): running workers
+   * are its children. Inside the queue, with the front desk idle.
+   */
+  private async switchDeskIfNeeded(slug: string, pick: ModelPick | null): Promise<void> {
+    const fd = this.store.require(slug).agent.frontDesk;
+    if (!fd.threadId) return;
+    const want = this.deskModel(slug, pick).provider;
+    const was = this.deskProvider(slug);
+    if (want === was) return;
+    const old = fd.threadId;
+    this.dropFrontDesk(slug);
+    await this.store.saveAgent(slug);
+    await this.store.appendLog(slug, `new session on ${want} (was ${was}, thread ${old})`);
   }
 
   /** First line of the instructions, for the list and the panel. */
@@ -772,7 +834,7 @@ export class Runtime {
     const threadId = fd.threadId as string;
     this.awaiting.set(slug, Date.now());
     try {
-      const desk = this.deskModel(slug, fd.turnPick);
+      const desk = this.threadModel(slug, fd.turnPick);
       const result = await this.sdk.threads.send({
         threadId,
         mode: "queue-if-active",
@@ -881,19 +943,18 @@ export class Runtime {
     const record = this.store.require(slug);
     const fd = record.agent.frontDesk;
     const ticket = newTicket();
+    const desk = this.deskModel(slug, entry.pick ?? null);
     fd.spawnTicket = ticket;
     fd.spawnTicketAt = nowIso();
+    // Saved with the ticket: a thread found by it later runs on this provider.
+    fd.provider = desk.provider;
     await this.store.saveAgent(slug);
     this.roles.addTicket(ticket, { slug, role: "front-desk", ref: null });
     await this.rebuildSeed(slug);
     // A new session is built from the current seed: nothing to reset.
     record.agent.seedDirty = false;
     // An unknown or "full"-only provider keeps the setting; BB then says why.
-    const fit = await permissionModeFor(
-      this,
-      this.settings.frontDeskProvider,
-      this.settings.frontDeskPermissionMode,
-    );
+    const fit = await permissionModeFor(this, desk.provider, this.settings.frontDeskPermissionMode);
     try {
       const thread = await this.sdk.threads.spawn({
         projectId: this.personalProjectId as string,
@@ -902,9 +963,9 @@ export class Runtime {
           hostId: this.primaryHostId as string,
           workspace: { type: "personal" },
         },
-        providerId: this.settings.frontDeskProvider,
-        model: this.deskModel(slug, entry.pick ?? null).model,
-        reasoningLevel: this.deskModel(slug, entry.pick ?? null).reasoning,
+        providerId: desk.provider,
+        model: desk.model,
+        reasoningLevel: desk.reasoning,
         permissionMode: "mode" in fit ? fit.mode : this.settings.frontDeskPermissionMode,
         visibility: "hidden",
         title: `Agent · ${record.agent.name}`,
@@ -1004,8 +1065,10 @@ export class Runtime {
         .reverse()
         .find((e): e is UserEntry => e.kind === "user" && e.delivery !== "failed");
       // Compare with the model resolved for that entry (pick › agent › settings).
-      const want = entry ? this.deskModel(slug, entry.pick ?? null).model : null;
-      if (!lastModel || !entry || lastModel === want) {
+      const want = entry ? this.deskModel(slug, entry.pick ?? null) : null;
+      const same =
+        want !== null && want.provider === this.deskProvider(slug) && lastModel === want.model;
+      if (!lastModel || !entry || same) {
         try {
           await this.sdk.threads.retry({ threadId });
           return;
@@ -1074,7 +1137,7 @@ export class Runtime {
     await this.store.saveTasks(slug);
     this.awaiting.set(slug, Date.now());
     try {
-      const desk = this.deskModel(slug, pick);
+      const desk = this.threadModel(slug, pick);
       const result = await this.sdk.threads.send({
         threadId: fd.threadId,
         mode: "queue-if-active",

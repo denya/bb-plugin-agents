@@ -1347,7 +1347,7 @@ function SettingsPart({ agent }: { agent: AgentSummary }) {
       </Section>
       <Section
         title="Default model"
-        hint="The model that reads your messages. A pick in the composer overrides it for one message."
+        hint="The model that reads your messages. Any provider: a new provider starts a new conversation session. A pick in the composer overrides it until you clear it."
       >
         <div className="flex items-center gap-2">
           {hostId ? (
@@ -1357,12 +1357,15 @@ function SettingsPart({ agent }: { agent: AgentSummary }) {
                 void act(() =>
                   rpc.call("agents.update", {
                     slug: agent.slug,
-                    model: { model: v.model, reasoning: v.reasoningLevel },
+                    model: {
+                      provider: v.providerId,
+                      model: v.model,
+                      reasoning: v.reasoningLevel,
+                    },
                   }),
                 )
               }
               routing={{ kind: "host", hostId }}
-              allowProviderChange={false}
               align="start"
             />
           ) : null}

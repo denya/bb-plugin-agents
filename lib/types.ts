@@ -31,6 +31,8 @@ export interface FrontDesk {
   /** The user entry (or wake key) whose turn runs now, and its pick. */
   turnEntryId: string | null;
   turnPick: ModelPick | null;
+  /** Provider the front-desk thread was spawned on; missing on old records (the settings provider). */
+  provider?: string | null;
 }
 
 /** A model chosen by the user for one message. */
@@ -61,7 +63,10 @@ export interface AgentJson {
   sectionId: string | null;
   order: number;
   avatar: Avatar | null;
-  model: { model: string; reasoning: string } | null;
+  /** The agent's own front-desk model; no provider on old records (the settings provider). */
+  model: { provider?: string; model: string; reasoning: string } | null;
+  /** The model the user chose in the composer; it stays until they clear it. */
+  pick?: ModelPick | null;
   hindsightTags: string[];
   hindsightSync: boolean;
   seedDirty: boolean;

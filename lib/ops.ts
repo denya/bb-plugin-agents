@@ -47,6 +47,8 @@ export interface AgentSummary {
   order: number;
   avatar: AgentJson["avatar"];
   defaultModel: { providerId: string; model: string; reasoningLevel: string };
+  /** The composer's kept pick; null: the agent's default model. */
+  pick: { providerId: string; model: string; reasoningLevel: string } | null;
   /** The agent has its own model (agent.json model), not the plugin default. */
   ownModel: boolean;
   hindsightSync: boolean;
@@ -100,11 +102,14 @@ export function summarize(rt: Runtime, slug: string): AgentSummary {
     sectionId: record.agent.sectionId ?? null,
     order: record.agent.order ?? 0,
     avatar: record.agent.avatar ?? null,
-    defaultModel: {
-      providerId: rt.settings.frontDeskProvider,
-      model: rt.deskModel(slug, null).model,
-      reasoningLevel: rt.deskModel(slug, null).reasoning,
-    },
+    defaultModel: defaultModelOf(rt, record.agent),
+    pick: record.agent.pick
+      ? {
+          providerId: record.agent.pick.provider,
+          model: record.agent.pick.model,
+          reasoningLevel: record.agent.pick.reasoning,
+        }
+      : null,
     role: rt.roleLine(slug),
     ownModel: record.agent.model !== null,
     hindsightSync: record.agent.hindsightSync,
@@ -193,11 +198,44 @@ export interface AgentUpdate {
   bindings?: Binding[] | undefined;
   sectionId?: string | null | undefined;
   emoji?: string | null | undefined;
-  model?: { model: string; reasoning: string } | null | undefined;
+  model?: { provider?: string; model: string; reasoning: string } | null | undefined;
   hindsightTags?: string[] | undefined;
   hindsightSync?: boolean | undefined;
   mayAsk?: boolean | undefined;
   mayBeAsked?: boolean | undefined;
+}
+
+/** The agent's default front-desk model, without the composer's pick. */
+function defaultModelOf(
+  rt: Runtime,
+  a: AgentJson,
+): { providerId: string; model: string; reasoningLevel: string } {
+  if (a.model)
+    return {
+      providerId: a.model.provider || rt.settings.frontDeskProvider,
+      model: a.model.model,
+      reasoningLevel: a.model.reasoning,
+    };
+  return {
+    providerId: rt.settings.frontDeskProvider,
+    model: rt.settings.frontDeskModel,
+    reasoningLevel: rt.settings.frontDeskReasoning,
+  };
+}
+
+/** Keeps (or clears) the composer's pick for the agent's next messages. */
+export async function setAgentPick(
+  rt: Runtime,
+  slug: string,
+  pick: { providerId: string; model: string; reasoningLevel: string } | null,
+): Promise<AgentSummary> {
+  const checked = pick ? await rt.validatePick(pick) : null;
+  return rt.store.run(slug, async () => {
+    const a = rt.store.require(slug).agent;
+    a.pick = checked;
+    await rt.store.saveAgent(slug);
+    return summarize(rt, slug);
+  });
 }
 
 export async function updateAgent(rt: Runtime, input: AgentUpdate): Promise<AgentSummary> {
@@ -217,7 +255,7 @@ export async function updateAgent(rt: Runtime, input: AgentUpdate): Promise<Agen
     // PRINCIPLES 15: the agent's front-desk model is checked against BB's catalog.
     const model = input.model
       ? await rt.validatePick({
-          providerId: rt.settings.frontDeskProvider,
+          providerId: input.model.provider || rt.settings.frontDeskProvider,
           model: input.model.model,
           reasoningLevel: input.model.reasoning,
         })
@@ -241,7 +279,9 @@ export async function updateAgent(rt: Runtime, input: AgentUpdate): Promise<Agen
       }
     }
     if (model !== undefined)
-      a.model = model ? { model: model.model, reasoning: model.reasoning } : null;
+      a.model = model
+        ? { provider: model.provider, model: model.model, reasoning: model.reasoning }
+        : null;
     if (input.hindsightTags !== undefined) {
       a.hindsightTags = input.hindsightTags.slice(0, 5);
     }
