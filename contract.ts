@@ -4,7 +4,7 @@ import { defineRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import type { forThreads, listForAgent } from "./lib/bindings.ts";
 import type { BoardView } from "./lib/board.ts";
-import { type BoardConfig, boardConfigsSchema } from "./lib/boardConfig.ts";
+import { type BoardConfig, boardConfigsSchema } from "./lib/boardSchema.ts";
 import type { AgentSummary, TaskView } from "./lib/ops.ts";
 import type { artifactsList, NotesView, starsList } from "./lib/panel.ts";
 import { FILE_LIMITS, type Note, type PublicEntry } from "./lib/types.ts";

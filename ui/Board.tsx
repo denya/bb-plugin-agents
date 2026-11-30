@@ -28,7 +28,7 @@ import type {
   BoardWorker,
   LoopSide,
 } from "../lib/board.ts";
-import type { BoardConfig } from "../lib/boardConfig.ts";
+import type { BoardConfig } from "../lib/boardSchema.ts";
 import { PANEL_ID } from "./shared.ts";
 
 const BOARD_PATH = "board";
