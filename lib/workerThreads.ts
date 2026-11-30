@@ -36,80 +36,54 @@ export function workerThreads(
   return { rows: unique.slice(0, limit), total: unique.length };
 }
 
-/** A thread as BB lists it: only the fields the house list reads. */
+/** A thread as BB lists it: only the fields the History list reads. */
 export interface ListedLite {
   id: string;
-  parentThreadId?: string | null;
-  title?: string | null;
-  titleFallback?: string | null;
-  createdAt?: number | string | null;
-  updatedAt?: number | string | null;
   visibility?: string | null;
 }
 
-/** One row of the house list: a work thread, or a subthread under it. */
-export interface HiddenThreadRow {
-  threadId: string;
-  title: string;
-  /** The task's state; null for a subthread (fork or subagent). */
-  state: TaskState | null;
-  at: string;
-  routine: boolean;
-  /** 0 for the work thread, 1+ for its subthreads. */
-  depth: number;
-  /** Hidden in BB's thread list; unknown counts as hidden. */
-  hidden: boolean;
+/** One row of the sidebar History: an agent's work thread hidden from BB's list. */
+export interface HistoryRow extends WorkerThreadRow {
+  slug: string;
+  agent: string;
 }
 
-export const HOUSE_ROWS = 15;
-const MAX_DEPTH = 4;
-
-const iso = (v: number | string | null | undefined): string =>
-  v === null || v === undefined ? "" : new Date(v).toISOString();
+/** Rows the server returns at most; the sidebar shows 5 and grows on Show more. */
+export const HISTORY_ROWS = 50;
 
 /**
- * Work threads with their subthreads (forks, subagents) right under them, as
- * the house list shows them. `listed` gives what BB knows of the work threads;
- * `children` are BB's child threads, hidden included.
+ * Every live agent's work threads, newest first, as History candidates.
+ * Over-fetch: visibility is known only after BB lists them.
  */
-export function withSubthreads(
-  rows: readonly WorkerThreadRow[],
+export function historyCandidates(
+  agents: ReadonlyArray<{ slug: string; name: string; tasks: readonly Task[] }>,
+  limit = HISTORY_ROWS * 2,
+): HistoryRow[] {
+  return agents
+    .flatMap((a) =>
+      workerThreads(a.tasks, Number.MAX_SAFE_INTEGER).rows.map((r) => ({
+        ...r,
+        slug: a.slug,
+        agent: a.name,
+      })),
+    )
+    .sort((a, b) => b.at.localeCompare(a.at))
+    .slice(0, limit);
+}
+
+/**
+ * The History rows: candidates BB still knows and keeps out of its thread list
+ * (a thread shown in the list, or deleted, is left out).
+ */
+export function historyRows(
+  candidates: readonly HistoryRow[],
   listed: ReadonlyMap<string, ListedLite>,
-  children: readonly ListedLite[],
-): HiddenThreadRow[] {
-  const byParent = new Map<string, ListedLite[]>();
-  for (const c of children) {
-    if (!c.parentThreadId) continue;
-    const list = byParent.get(c.parentThreadId) ?? [];
-    list.push(c);
-    byParent.set(c.parentThreadId, list);
-  }
-  for (const list of byParent.values())
-    list.sort((a, b) => iso(a.createdAt).localeCompare(iso(b.createdAt)));
-  const out: HiddenThreadRow[] = [];
-  const seen = new Set<string>();
-  const walk = (parent: string, depth: number) => {
-    if (depth > MAX_DEPTH) return;
-    for (const c of byParent.get(parent) ?? []) {
-      if (seen.has(c.id)) continue;
-      seen.add(c.id);
-      out.push({
-        threadId: c.id,
-        title: c.title || c.titleFallback || "(untitled)",
-        state: null,
-        at: iso(c.updatedAt ?? c.createdAt),
-        routine: false,
-        depth,
-        hidden: c.visibility !== "visible",
-      });
-      walk(c.id, depth + 1);
-    }
-  };
-  for (const r of rows) {
-    if (seen.has(r.threadId)) continue;
-    seen.add(r.threadId);
-    out.push({ ...r, depth: 0, hidden: listed.get(r.threadId)?.visibility !== "visible" });
-    walk(r.threadId, 1);
-  }
-  return out;
+  limit = HISTORY_ROWS,
+): HistoryRow[] {
+  return candidates
+    .filter((r) => {
+      const t = listed.get(r.threadId);
+      return !!t && t.visibility !== "visible";
+    })
+    .slice(0, limit);
 }

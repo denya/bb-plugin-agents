@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { Task } from "./types.ts";
-import { withSubthreads, workerThreads } from "./workerThreads.ts";
+import { historyCandidates, historyRows, workerThreads } from "./workerThreads.ts";
 
 const task = (ref: string, extra: Partial<Task> = {}) =>
   ({
@@ -43,41 +43,40 @@ test("the list is capped, the total is not", () => {
   expect(out.rows[0]?.title).toBe("t59");
 });
 
-test("house rows: subthreads sit under their work thread, deeper ones indented, hidden flagged", () => {
-  const { rows } = workerThreads([
-    task("w1", { finishedAt: "2026-11-30T12:00:00.000Z" }),
-    task("w2", { finishedAt: "2026-11-30T11:00:00.000Z" }),
+test("history: all agents' work threads in one list, newest first, with the agent", () => {
+  const out = historyCandidates([
+    { slug: "a", name: "Alpha", tasks: [task("a1", { finishedAt: "2026-11-30T12:00:00.000Z" })] },
+    {
+      slug: "b",
+      name: "Beta",
+      tasks: [
+        task("b1", { finishedAt: "2026-11-30T13:00:00.000Z" }),
+        task("b2", { finishedAt: "2026-11-30T11:00:00.000Z" }),
+      ],
+    },
   ]);
-  const listed = new Map([
-    ["thr_w1", { id: "thr_w1", visibility: "visible" }],
-    ["thr_w2", { id: "thr_w2", visibility: "hidden" }],
+  expect(out.map((r) => [r.threadId, r.agent, r.slug])).toEqual([
+    ["thr_b1", "Beta", "b"],
+    ["thr_a1", "Alpha", "a"],
+    ["thr_b2", "Beta", "b"],
   ]);
-  const children = [
-    { id: "thr_b", parentThreadId: "thr_w1", title: "B", createdAt: 2, visibility: "hidden" },
-    { id: "thr_a", parentThreadId: "thr_w1", title: "A", createdAt: 1, visibility: "visible" },
-    { id: "thr_a1", parentThreadId: "thr_a", titleFallback: "A1", createdAt: 3 },
-    { id: "thr_x", parentThreadId: "thr_other", title: "X", createdAt: 1 },
-  ];
-  const out = withSubthreads(rows, listed, children);
-  expect(out.map((r) => [r.threadId, r.depth, r.hidden])).toEqual([
-    ["thr_w1", 0, false],
-    ["thr_a", 1, false],
-    ["thr_a1", 2, true],
-    ["thr_b", 1, true],
-    ["thr_w2", 0, true],
-  ]);
-  expect(out[2]?.title).toBe("A1");
-  expect(out[1]?.state).toBeNull();
 });
 
-test("house rows: a work thread BB did not list counts as hidden; a cycle stops", () => {
-  const { rows } = workerThreads([task("w")]);
-  const out = withSubthreads(rows, new Map(), [
-    { id: "thr_c", parentThreadId: "thr_w", title: "C" },
-    { id: "thr_w", parentThreadId: "thr_c", title: "loop" },
+test("history: only threads BB lists and keeps hidden, capped after the filter", () => {
+  const candidates = historyCandidates([
+    {
+      slug: "a",
+      name: "A",
+      tasks: ["1", "2", "3", "4"].map((n) =>
+        task(n, { finishedAt: `2026-11-30T1${n}:00:00.000Z` }),
+      ),
+    },
   ]);
-  expect(out.map((r) => [r.threadId, r.hidden])).toEqual([
-    ["thr_w", true],
-    ["thr_c", true],
+  const listed = new Map([
+    ["thr_4", { id: "thr_4", visibility: "visible" }],
+    ["thr_3", { id: "thr_3", visibility: "hidden" }],
+    ["thr_1", { id: "thr_1", visibility: "hidden" }],
   ]);
+  expect(historyRows(candidates, listed).map((r) => r.threadId)).toEqual(["thr_3", "thr_1"]);
+  expect(historyRows(candidates, listed, 1).map((r) => r.threadId)).toEqual(["thr_3"]);
 });

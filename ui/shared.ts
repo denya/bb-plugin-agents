@@ -1,7 +1,7 @@
 // Shared constants and data hooks for the Agents page.
 
 import { useRealtime, experimental_useRpcQuery as useRpcQuery } from "@get-bb/plugin-sdk/app";
-import { useRef, useSyncExternalStore } from "react";
+import { useRef } from "react";
 import { rpcContract } from "../contract.ts";
 import { shownAgent } from "../lib/homeAgent.ts";
 import type { AgentSummary } from "../lib/ops.ts";
@@ -85,55 +85,15 @@ export function useTasks(slug: string) {
   return q;
 }
 
-// ----- "Show hidden threads" in the house ----------------------------------------------
-// One switch for the agent list and the phone overview; kept per viewer.
+// ----- History in BB's sidebar footer ---------------------------------------------------
 
-const HIDDEN_KEY = "agents.showHiddenThreads";
-const hiddenListeners = new Set<() => void>();
-
-function readShowHidden(): boolean {
-  try {
-    return window.localStorage.getItem(HIDDEN_KEY) === "1";
-  } catch {
-    return false;
-  }
-}
-
-let showHiddenNow = typeof window !== "undefined" ? readShowHidden() : false;
-
-export function setShowHidden(on: boolean): void {
-  showHiddenNow = on;
-  try {
-    window.localStorage.setItem(HIDDEN_KEY, on ? "1" : "0");
-  } catch {
-    // Storage blocked: the switch still works for this window.
-  }
-  for (const l of hiddenListeners) l();
-}
-
-export function useShowHidden(): boolean {
-  return useSyncExternalStore(
-    (onChange) => {
-      hiddenListeners.add(onChange);
-      return () => hiddenListeners.delete(onChange);
-    },
-    () => showHiddenNow,
-    () => showHiddenNow,
-  );
-}
-
-/** Each live agent's hidden work threads, fetched only while the switch is on. */
-export function useHiddenThreads(enabled: boolean) {
-  const q = useRpcQuery({
-    contract: rpcContract,
-    method: "threads.hidden",
-    input: null,
-    enabled,
-  });
+/** The newest hidden work threads of all agents; mounted only while History is open. */
+export function useHistoryThreads() {
+  const q = useRpcQuery({ contract: rpcContract, method: "threads.hidden", input: null });
   // Agent events come often; the list follows them at most every 10 s.
   const last = useRef(0);
   useRealtime("agents", () => {
-    if (!enabled || Date.now() - last.current < 10_000) return;
+    if (Date.now() - last.current < 10_000) return;
     last.current = Date.now();
     void q.refetch();
   });

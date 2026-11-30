@@ -9,6 +9,7 @@ import {
   useAgentsBadge,
 } from "./ui/AgentsApp.tsx";
 import { AGENT_ICONS } from "./ui/icons.tsx";
+import { SidebarHistory } from "./ui/SidebarHistory.tsx";
 import {
   ThreadAgentHeaderRow,
   ThreadAgentInfoRow,
@@ -61,6 +62,14 @@ export default definePluginApp((app) => {
     component: ThreadAgentInfoRow,
   });
   app.slots.experimental_threadRowMetadata(threadAgentRowMark);
+  // History of the agents' hidden work threads, in BB's own sidebar (footer).
+  app.experimental_sidebarFooter.register({
+    kind: "disclosure",
+    id: "history",
+    label: "Agents' history",
+    icon: "History",
+    component: SidebarHistory,
+  });
   app.slots.settingsSection({
     id: "worker-model",
     title: "Default worker model",
