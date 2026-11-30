@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.32
+
+- A chat opens on its newest message (or on the «N new» line) even when its
+  cards and charts load a moment later. Before, the list could stop up to
+  600 px short of its end with nothing pointing down; on a phone with a slow
+  connection this happened on every open. The chat now keeps its landing
+  place while it loads, until you scroll it yourself or open a folded
+  message.
+
 ## 0.2.31
 
 - The «⋯» menu on a result card closes when you tap elsewhere or press
