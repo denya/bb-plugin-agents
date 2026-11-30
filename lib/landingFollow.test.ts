@@ -108,4 +108,8 @@ test("a press that changes the content's height ends the follow; one that change
   // A star, a menu, a tap on plain text: the follow goes on.
   expect(pressChangedContent(1844, 1844)).toBe(false);
   expect(pressChangedContent(1844, 1844.4)).toBe(false);
+  // The edge: one whole pixel either way is a change; less is not.
+  expect(pressChangedContent(1844, 1845)).toBe(true);
+  expect(pressChangedContent(1844, 1843)).toBe(true);
+  expect(pressChangedContent(1844, 1844.9)).toBe(false);
 });

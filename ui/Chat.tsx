@@ -1648,12 +1648,17 @@ export function AgentChat({
     // from under the finger. The height is compared one frame later, which is
     // before the observer below hears of the change.
     let pressFrame = 0;
+    // The height before the first press of a frame: a second click in the same
+    // frame (a label passing its click on) must not measure after the first.
+    let pressBefore: number | null = null;
     const pressed = () => {
       if (!following.current) return;
-      const before = content.getBoundingClientRect().height;
+      if (pressBefore === null) pressBefore = content.getBoundingClientRect().height;
       cancelAnimationFrame(pressFrame);
       pressFrame = requestAnimationFrame(() => {
-        if (!following.current) return;
+        const before = pressBefore;
+        pressBefore = null;
+        if (before === null || !following.current) return;
         if (!pressChangedContent(before, content.getBoundingClientRect().height)) return;
         following.current = null;
         ownScrollUntil.current = 0;
@@ -1681,6 +1686,7 @@ export function AgentChat({
       for (const t of OWN_SCROLL_INPUTS) el.removeEventListener(t, stop);
       el.removeEventListener("click", pressed);
       cancelAnimationFrame(pressFrame);
+      pressBefore = null;
     };
   }, [landOn]);
   useEffect(() => {
