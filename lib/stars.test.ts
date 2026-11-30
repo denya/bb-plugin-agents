@@ -103,6 +103,16 @@ describe("plainPreview (D1)", () => {
     );
   });
 
+  test("keeps the text of code, addresses and identifiers with underscores", () => {
+    expect(plainPreview("call `__init__` in foo__bar__baz")).toBe("call __init__ in foo__bar__baz");
+    expect(plainPreview("see https://x.io/a/__init__/b and https://x.io/_foo_/c")).toBe(
+      "see https://x.io/a/__init__/b and https://x.io/_foo_/c",
+    );
+    expect(plainPreview("foo_bar_baz and __bold__ words")).toBe("foo_bar_baz and bold words");
+    expect(plainPreview("a | b\n|\n![](https://x.io/c.png)\nlast")).toBe("a | b\n|");
+    expect(plainPreview("one\ntwo\nthree **never** read")).toBe("one\ntwo");
+  });
+
   test("keeps plain text, snake_case, list marks and lone stars as they are", () => {
     expect(plainPreview("Look at this\n\nsecond line\nthird line")).toBe(
       "Look at this\nsecond line",

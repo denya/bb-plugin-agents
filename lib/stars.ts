@@ -73,19 +73,41 @@ export function isImageName(name: string, mime?: string | null): boolean {
 const NO_TEXT_LINE =
   /^\s*(\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?|([-*_]\s*){3,}|(`{3,}|~{3,}).*)\s*$/;
 
-/** One Markdown line as plain text: no marks, link syntax or table pipes. */
+const CODE_SPAN = /(`[^`]+`)/;
+const BARE_URL = /(https?:\/\/[^\s<>()\]]+)/;
+
+/** Emphasis and strike marks off a stretch of prose. Underscores inside a word stay (snake_case, __init__). */
+function unmark(s: string): string {
+  return s
+    .replace(/\*\*(?=\S)(.+?)(?<=\S)\*\*/g, "$1")
+    .replace(/(^|[^\w])__(?=\S)(.+?)(?<=\S)__(?!\w)/g, "$1$2")
+    .replace(/~~(?=\S)(.+?)(?<=\S)~~/g, "$1")
+    .replace(/(^|[^\w*])\*(?=\S)([^*]+?)(?<=\S)\*(?![\w*])/g, "$1$2")
+    .replace(/(^|[^\w])_(?=\S)([^_]+?)(?<=\S)_(?!\w)/g, "$1$2");
+}
+
+/**
+ * One Markdown line as plain text: no marks, link syntax or table pipes. The
+ * text of a code span and a bare address are kept as they are: `__init__`
+ * and https://x.io/_a_/b are not emphasis.
+ */
 function plainLine(line: string): string {
   let s = line
     .replace(/^\s{0,3}#{1,6}\s+/, "")
     .replace(/^\s*(>\s?)+/, "")
-    .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
-    .replace(/<(https?:\/\/[^>\s]+)>/g, "$1")
-    .replace(/`([^`]+)`/g, "$1")
-    .replace(/(\*\*|__)(?=\S)(.+?)(?<=\S)\1/g, "$2")
-    .replace(/~~(?=\S)(.+?)(?<=\S)~~/g, "$1")
-    .replace(/(^|[^\w*])\*(?=\S)([^*]+?)(?<=\S)\*(?![\w*])/g, "$1$2")
-    .replace(/(^|[^\w])_(?=\S)([^_]+?)(?<=\S)_(?!\w)/g, "$1$2");
+    .split(CODE_SPAN)
+    .map((part, i) =>
+      i % 2 === 1
+        ? part.slice(1, -1)
+        : part
+            .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
+            .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+            .replace(/<(https?:\/\/[^>\s]+)>/g, "$1")
+            .split(BARE_URL)
+            .map((text, j) => (j % 2 === 1 ? text : unmark(text)))
+            .join(""),
+    )
+    .join("");
   if (/^\s*\|.*\|\s*$/.test(s))
     s = s
       .trim()
@@ -99,13 +121,14 @@ function plainLine(line: string): string {
 
 /** The first two lines with words, as plain text, for a collapsed star (D1). */
 export function plainPreview(markdown: string): string {
-  return markdown
-    .split("\n")
-    .filter((l) => l.trim() && !NO_TEXT_LINE.test(l))
-    .map(plainLine)
-    .filter(Boolean)
-    .slice(0, 2)
-    .join("\n");
+  const out: string[] = [];
+  for (const line of markdown.split("\n")) {
+    if (!line.trim() || NO_TEXT_LINE.test(line)) continue;
+    const text = plainLine(line);
+    if (text) out.push(text);
+    if (out.length === 2) break;
+  }
+  return out.join("\n");
 }
 
 /** Rows newest star first; keys whose entry is gone are dropped. */

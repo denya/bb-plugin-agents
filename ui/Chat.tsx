@@ -605,8 +605,8 @@ function StatusLine({
   task: TaskView | undefined;
   /** A needs_you line the task still waits on (lib/waiting.ts needsCardLive). */
   live: boolean;
-  /** Resolves false when the call failed. */
-  onStop: () => Promise<boolean>;
+  /** Resolves to the task's state after the call, or null when the call failed. */
+  onStop: () => Promise<string | null>;
   onRetry: () => void;
   onOpen: () => void;
   onTakeBack: () => void;
@@ -706,8 +706,12 @@ function StatusLine({
             disabled={stopping}
             onClick={() => {
               setStopping(true);
-              void onStop().then((ok) => {
-                if (!ok) setStopping(false);
+              const before = taskState;
+              void onStop().then((after) => {
+                // The call failed, or it is over and nothing changed (the work
+                // was not running any more, or is still stopping): the control
+                // comes back. A changed state reaches this line with the next data.
+                if (after === null || after === before) setStopping(false);
               });
             }}
           >
@@ -2080,7 +2084,13 @@ export function AgentChat({
             entry={e}
             task={task}
             live={live}
-            onStop={() => act(() => rpc.call("tasks.stop", { slug, task: e.task }))}
+            onStop={async () => {
+              let after: string | null = null;
+              const ok = await act(async () => {
+                after = (await rpc.call("tasks.stop", { slug, task: e.task })).state;
+              });
+              return ok ? after : null;
+            }}
             onRetry={() => void act(() => rpc.call("tasks.retry", { slug, task: e.task }))}
             onOpen={() => open(e.task, e.title, task?.threadId ?? e.thread)}
             onTakeBack={() => void act(() => rpc.call("tasks.takeBack", { slug, task: e.task }))}
