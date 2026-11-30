@@ -210,12 +210,16 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
     }),
     set: cliCommand({
       summary:
-        "Change an agent: --section <name> | --no-section, --model, --reasoning, --emoji, --tags, --sync on|off",
+        "Change an agent: --section <name> | --no-section, --model, --provider, --reasoning, --emoji, --tags, --sync on|off",
       positionals: [{ name: "slug", description: "Agent slug", required: true }],
       options: {
         section: { type: "string", description: "Section name" },
         "no-section": { type: "boolean", description: "Move to Unassigned" },
         model: { type: "string", description: "Default model id ('default' = the plugin default)" },
+        provider: {
+          type: "string",
+          description: "Provider id for --model, such as codex (default: the front-desk provider)",
+        },
         reasoning: { type: "string", description: "Reasoning level for --model" },
         emoji: { type: "string", description: "One emoji as the picture" },
         tags: { type: "string", description: "Shared-memory topic tags, comma-separated" },
@@ -233,10 +237,16 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
           options.model === "default"
             ? null
             : options.model
-              ? { model: options.model, reasoning: options.reasoning ?? "medium" }
+              ? {
+                  ...(options.provider ? { provider: options.provider } : {}),
+                  model: options.model,
+                  reasoning: options.reasoning ?? "medium",
+                }
               : undefined;
-        if (options.reasoning && !options.model)
-          throw new PluginCliError("--reasoning goes with --model.", { code: "usage" });
+        if ((options.reasoning || options.provider) && !options.model)
+          throw new PluginCliError("--provider and --reasoning go with --model.", {
+            code: "usage",
+          });
         if (options.sync && options.sync !== "on" && options.sync !== "off")
           throw new PluginCliError("--sync takes on or off.", { code: "usage" });
         const a = await updateAgent(rt, {
