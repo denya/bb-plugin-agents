@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.4
+
+- Quieter, shorter chat: workers do everything they are sure of and make a
+  requested reversible change instead of offering it; a question comes last,
+  in one line with the default option. A direct command is the approval.
+- A worker's question is asked by the agent itself in the chat: a status
+  line "question asked" instead of a card, one push, a card only as fallback.
+- A result in the wrong script (for example English in a Russian chat) is
+  sent back once with "again in <language>" before it is published.
+- The language fallback follows the agent's identity when the user's
+  messages show no language.
+
 ## 0.2.3
 
 - After the plugin is reloaded, the old instance no longer sends held
