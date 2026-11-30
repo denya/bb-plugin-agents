@@ -1109,7 +1109,21 @@ export class Runtime {
   /** Sends the next held item when the front desk is free. Inside the queue. */
   async drainOutbox(slug: string, trustAwaiting = true): Promise<void> {
     if (this.disposed) return;
-    const next = this.nextHeld(slug);
+    let next = this.nextHeld(slug);
+    // With no front desk a held wake has nothing to wake, and sendWake would
+    // return at once: it would sit at the head of the outbox and keep the
+    // user's held messages behind it. It is given up (its result is in the
+    // chat) and the questions waiting for it are shown.
+    const fd = this.store.require(slug).agent.frontDesk;
+    while (next?.wake?.wakeDelivery && !fd.threadId) {
+      const wd = next.wake.wakeDelivery;
+      wd.held = false;
+      wd.delivery = "failed";
+      this.claimQuestions(slug, wd.key);
+      await this.store.saveTasks(slug);
+      await this.wakeLost(slug, wd.key);
+      next = this.nextHeld(slug);
+    }
     if (!next || (await this.frontDeskBusy(slug, trustAwaiting))) return;
     if (next.wake) {
       await this.sendWake(slug, next.wake);
@@ -1203,6 +1217,8 @@ export class Runtime {
           level: "error",
           text: `The agent could not start: ${scrub(errMessage(err))}`,
         });
+        // A refused spawn started no turn: drop its entry and pick (as sendNow does).
+        await this.endTurn(slug);
       } else {
         // Outcome unknown: the thread may still appear. Looked up again by its
         // ticket until it is found or the ticket is given up (checkSpawn).
@@ -1375,9 +1391,7 @@ export class Runtime {
     const pick = task.pick ?? null;
     await this.beginTurn(slug, key, pick);
     // Every open question of the work rides on this wake (plan step 3).
-    for (const t of this.store.require(slug).tasks.tasks)
-      if (t.state === "needs_you" && t.needsYou?.viaAgent && !t.needsYou.askedAt)
-        t.needsYou.wakeKey = key;
+    this.claimQuestions(slug, key);
     const built = this.buildInput(slug, {
       sender: { kind: "user" },
       replyToRef: null,
@@ -1642,9 +1656,17 @@ export class Runtime {
     await this.store.saveTasks(slug);
   }
 
+  /** Puts every question the agent has not asked yet on the wake `key`. */
+  private claimQuestions(slug: string, key: string): void {
+    for (const t of this.store.require(slug).tasks.tasks)
+      if (t.state === "needs_you" && t.needsYou?.viaAgent && !t.needsYou.askedAt)
+        t.needsYou.wakeKey = key;
+  }
+
   /**
    * A wake that will never run: the send was refused, its queued row was
-   * cancelled, or a reconcile found it undelivered. The workers' questions
+   * cancelled, there is no front desk left to wake, or a reconcile found it
+   * undelivered. The workers' questions
    * that rode on it were never asked, and a question the agent has not asked
    * is not in "Waiting on you": each is shown to the user as it is, with the
    * push, exactly as after a silent wake turn.
@@ -2575,10 +2597,20 @@ export class Runtime {
     }
     this.queue(info.slug, async () => {
       if (info.role === "front-desk") {
-        const fd = this.store.require(info.slug).agent.frontDesk;
+        const record = this.store.require(info.slug);
+        const fd = record.agent.frontDesk;
         if (fd.threadId !== thread.id) return;
         this.dropFrontDesk(info.slug);
         await this.store.saveAgent(info.slug);
+        // The turn that ran there is over. What still waited for that thread
+        // can no longer arrive and gets its Retry; what was held behind it goes
+        // to a new front desk now, not at the next message or reload. An
+        // archived agent starts nothing.
+        await this.endTurn(info.slug);
+        if (!record.agent.archivedAt) {
+          await this.reconcileSends(info.slug);
+          await this.drainOutbox(info.slug);
+        }
         this.signal(info.slug, "front-desk-gone");
         return;
       }
@@ -3082,6 +3114,8 @@ export class Runtime {
         for (const entry of waiting) {
           await this.store.patch(slug, entry.id, { delivery: "failed", queuedMessageId: null });
           notes.push("a message was not delivered; it can be retried");
+          // Its turn never ran: it must not stay the current one.
+          if (fd.turnEntryId === entry.id) await this.endTurn(slug);
         }
       }
       return notes;

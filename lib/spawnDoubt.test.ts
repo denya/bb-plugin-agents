@@ -1,12 +1,19 @@
+// Dead ends of delivery around a front desk that is missing (principle 3: an
+// answer, a pending state or a visible failure).
+//
 // A front-desk spawn whose outcome is unknown (a network error, a timeout, a
 // 5xx) leaves the message "checking delivery…". It must not stay there: the
 // thread is looked up by its ticket, and once the ticket is given up the
-// message turns "failed" with Retry (principle 3: a visible failure).
+// message turns "failed" with Retry.
+//
+// A front desk whose thread goes away (archived, deleted) leaves messages that
+// waited for it and messages held behind them: the first get Retry, the second
+// go to a new front desk at once. A held wake cannot block them.
 
 import { afterEach, expect, test } from "bun:test";
 import { fakeRuntime } from "./fakes.ts";
 import type { Runtime } from "./runtime.ts";
-import type { UserEntry } from "./types.ts";
+import type { Task, TaskEntry, UserEntry } from "./types.ts";
 
 const live: Runtime[] = [];
 afterEach(() => {
@@ -15,11 +22,24 @@ afterEach(() => {
 
 const key = (n: number) => `ck_${String(n).padStart(16, "0")}`;
 
-/** An agent with no front desk yet; `spawn` fails with no HTTP status until told otherwise. */
-async function setup() {
+const textOf = (a: { input: Array<{ text: string; visibility?: string }> }) =>
+  a.input
+    .filter((i) => !i.visibility)
+    .map((i) => i.text)
+    .join("");
+
+/**
+ * An agent with no front desk yet (`desk: true` keeps thr_fd); `spawn` fails
+ * with no HTTP status until told otherwise.
+ */
+async function setup(opts: { desk?: boolean } = {}) {
   const world = {
     spawnWorks: false,
+    /** What a failing spawn throws. */
+    spawnError: new Error("socket hang up") as Error,
     spawns: 0,
+    /** The user's text each successful spawn carried. */
+    spawned: [] as string[],
     /** Threads of this plugin that BB lists, with their plugin metadata. */
     own: [] as Array<{ threadId: string; metadata: Record<string, unknown> }>,
     status: "active",
@@ -33,11 +53,14 @@ async function setup() {
         archivedAt: null,
         deletedAt: null,
       }),
-      spawn: async () => {
+      spawn: async (a: { input: Array<{ text: string; visibility?: string }> }) => {
         world.spawns += 1;
-        if (!world.spawnWorks) throw new Error("socket hang up");
+        if (!world.spawnWorks) throw world.spawnError;
+        world.spawned.push(textOf(a));
         return { id: `thr_new${world.spawns}` };
       },
+      // A message to the existing front desk waits in BB's queue.
+      send: async () => ({ delivery: "queued", queuedMessage: { id: "qm_1" } }),
       list: async ({ archived, offset }: { archived: boolean; offset: number }) =>
         archived || offset > 0 ? [] : world.own.map((t) => ({ id: t.threadId })),
       experimental_listPluginMetadata: async () => ({ threads: world.own }),
@@ -54,7 +77,7 @@ async function setup() {
   // No timer fires inside a test: each check is called by hand.
   made.rt.spawnCheckMs = 3_600_000;
   const fd = made.store.require("s").agent.frontDesk;
-  fd.threadId = null;
+  if (!opts.desk) fd.threadId = null;
   const say = (n: number) =>
     made.rt.chatSend("s", {
       clientKey: key(n),
@@ -117,4 +140,101 @@ test("a reconcile with no front desk and no ticket fails what waits for delivery
   const notes = await store.run("s", () => rt.reconcile("s", false));
   expect(user(1).delivery).toBe("failed");
   expect(notes).toContain("a message was not delivered; it can be retried");
+});
+
+test("a spawn the server refuses ends its turn: the message is failed, nothing stays current", async () => {
+  const { world, fd, say, user } = await setup();
+  world.spawnError = Object.assign(new Error("bad model"), { status: 400 });
+  await say(1);
+  expect(user(1).delivery).toBe("failed");
+  expect(fd.spawnTicket).toBeNull();
+  expect(fd.turnEntryId).toBeNull();
+});
+
+test("the front desk's thread goes away: what waited there gets Retry, what was held goes to a new one", async () => {
+  const { rt, store, world, fd, say, user } = await setup({ desk: true });
+  world.status = "idle";
+  await say(1); // waits in the thread's queue
+  await say(2); // held behind it
+  expect([user(1).delivery, user(1).held ?? false]).toEqual(["queued", false]);
+  expect([user(2).delivery, user(2).held ?? false]).toEqual(["queued", true]);
+
+  world.spawnWorks = true;
+  rt.onThreadGone({ id: "thr_fd" } as never);
+  await store.run("s", async () => undefined);
+
+  expect(user(1).delivery).toBe("failed");
+  expect(world.spawned).toEqual(["m2"]);
+  expect(fd.threadId).toBe("thr_new1");
+  expect(fd.turnEntryId).toBe(user(2).id);
+  expect(user(2).held ?? false).toBe(false);
+});
+
+test("an archived agent starts nothing when its front desk goes away", async () => {
+  const { rt, store, world, fd, say, user } = await setup({ desk: true });
+  world.status = "idle";
+  await say(1);
+  await say(2);
+  world.spawnWorks = true;
+  store.require("s").agent.archivedAt = new Date().toISOString();
+  rt.onThreadGone({ id: "thr_fd" } as never);
+  await store.run("s", async () => undefined);
+  expect(world.spawns).toBe(0);
+  expect(fd.threadId).toBeNull();
+  expect(user(2).held).toBe(true);
+});
+
+test("a held wake with no front desk left does not keep the user's held message behind it", async () => {
+  const { rt, store, world, fd, say, user } = await setup({ desk: true });
+  world.status = "idle";
+  await say(1);
+  // A worker asked while the front desk was busy: its wake is held, older than m2.
+  const task = {
+    ref: "t_aaaaa1",
+    revision: 1,
+    title: "Work",
+    state: "needs_you",
+    threadId: "thr_w1",
+    environmentId: "env_x",
+    eventCursor: 0,
+    wake: false,
+    pick: null,
+    brief: "b",
+    kind: "scratch",
+    createdAt: new Date().toISOString(),
+    needsYou: { type: "question", text: "Какой банк?", viaAgent: true },
+    result: { status: "question", text: "Какой банк?", turnId: "u1" },
+    wakeDelivery: {
+      key: "wake:t_aaaaa1:1",
+      delivery: "pending",
+      queuedMessageId: null,
+      stateRange: null,
+      historyFor: null,
+      tasksHash: null,
+      intentSeq: null,
+      held: true,
+      heldAt: new Date().toISOString(),
+    },
+  } as unknown as Task;
+  store.require("s").tasks.tasks = [task];
+  await new Promise((r) => setTimeout(r, 5));
+  await say(2);
+  const pushes: string[] = [];
+  rt.notify = async (_slug, _task, text) => {
+    pushes.push(text);
+  };
+
+  world.spawnWorks = true;
+  rt.onThreadGone({ id: "thr_fd" } as never);
+  await store.run("s", async () => undefined);
+
+  expect(task.wakeDelivery?.delivery).toBe("failed");
+  expect(task.wakeDelivery?.held).toBe(false);
+  const shown = store
+    .view("s")
+    .filter((e): e is TaskEntry => e.kind === "task" && e.event === "needs_you" && !e.askedBy);
+  expect(shown.map((e) => e.text)).toEqual(["Какой банк?"]);
+  expect(pushes).toEqual(["Какой банк?"]);
+  expect(world.spawned).toEqual(["m2"]);
+  expect(fd.turnEntryId).toBe(user(2).id);
 });
