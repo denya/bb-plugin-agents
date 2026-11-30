@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.6
+
+- Workers can be placed in a sidebar section: `section` (a `sec_…` id or the
+  exact name) on agents_task_start and agents_task_tell shows the worker's
+  thread in that section at once; an unknown section is refused.
+- The Agents house has «Show hidden threads»: under each agent its 15
+  latest hidden work threads, forks indented, on a wide screen and in the
+  phone overview.
+
 ## 0.2.5
 
 - The Agents tab (the house) no longer opens an agent by itself: it shows the
