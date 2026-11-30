@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.29
+
+- The send check no longer stops two things as «the same message went to
+  this thread»: your own second «да» (or any repeated short reply) passed on
+  to the same thread within the hour, and the retry of a message that failed
+  before the thread took it. An agent repeating its own question is still
+  stopped.
+
 ## 0.2.28
 
 - A trusted delegate's word counts only when the delegate acted on your own
