@@ -41,6 +41,8 @@ export interface AgentSummary {
   needsYou: number;
   waiting: WaitingItem[];
   unread: boolean;
+  /** Unread entries in the agent's chat (lib/unread.ts); 0 when unread is false. */
+  unreadCount: number;
   archived: boolean;
   working: boolean;
   hasFrontDesk: boolean;
@@ -85,7 +87,7 @@ export function summarize(rt: Runtime, slug: string): AgentSummary {
   const tasks = record.tasks.tasks;
   const newest = entries[entries.length - 1];
   const read = readStateOf(record.agent);
-  const unread = unreadSummary(entries, read).count > 0;
+  const unreadCount = newest ? unreadSummary(entries, read).count : 0;
   const waiting = waitingOfAgent(record.agent, tasks, entries);
   const last = lastPublic(entries);
   return {
@@ -98,7 +100,8 @@ export function summarize(rt: Runtime, slug: string): AgentSummary {
     ).length,
     needsYou: waiting.length,
     waiting,
-    unread: unread && !!newest,
+    unread: unreadCount > 0,
+    unreadCount,
     archived: record.agent.archivedAt !== null,
     working: rt.working.has(slug),
     hasFrontDesk: record.agent.frontDesk.threadId !== null,

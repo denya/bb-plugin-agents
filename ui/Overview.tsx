@@ -1,4 +1,4 @@
-// The phone overview: the Agents tab's root at compact width. One row per live
+// The overview: the Agents tab's root (the house) on every width. One row per live
 // agent, in the user's sections, ordered as the sidebar (setting
 // agentListOrder, lib/agentOrder.ts): who waits on the user, what is running,
 // unread, the last line and its time. A tap opens the agent; the tab opens
@@ -9,6 +9,7 @@ import { type ListOrder, lastWhen, sortAgents } from "../lib/agentOrder.ts";
 import type { AgentSummary } from "../lib/ops.ts";
 import { waitingLabel } from "../lib/waiting.ts";
 import { Avatar } from "./Avatar.tsx";
+import { UnreadMark } from "./UnreadMark.tsx";
 
 interface SectionView {
   id: string;
@@ -40,7 +41,7 @@ function OverviewRow({ agent, onOpen }: { agent: AgentSummary; onOpen: () => voi
           {when ? (
             <span
               title={when.full}
-              className={`shrink-0 text-xs tabular-nums ${agent.unread ? "text-brand" : "text-muted-foreground"}`}
+              className={`shrink-0 text-xs tabular-nums ${agent.unread ? "text-ring" : "text-muted-foreground"}`}
             >
               {when.short}
             </span>
@@ -65,9 +66,7 @@ function OverviewRow({ agent, onOpen }: { agent: AgentSummary; onOpen: () => voi
           >
             {agent.lastLine || agent.role || " "}
           </span>
-          {agent.unread ? (
-            <span className="block size-2 shrink-0 rounded-full bg-brand" title="New results" />
-          ) : null}
+          <UnreadMark unreadCount={agent.unreadCount} />
         </span>
       </span>
     </button>

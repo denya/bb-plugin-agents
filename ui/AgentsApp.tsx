@@ -32,10 +32,8 @@ import {
   AGENT_TAB,
   errorText,
   PANEL_ID,
-  rememberOpenedAgent,
   resolveAgent,
   useAgents,
-  useCompactViewport,
   useCurrentAgent,
   useTasks,
 } from "./shared.ts";
@@ -61,9 +59,8 @@ export { AgentList } from "./Sidebar.tsx";
 
 // ----- header -------------------------------------------------------------------
 
-// The header resolves its agent like the page (useCurrentAgent): reading only
-// the subPath left it bare whenever the page fell back to an agent, as on the
-// panel root that the Agents tab opens.
+// The header resolves its agent like the page (useCurrentAgent); on the panel
+// root (the house) there is none and it reads "Agents".
 export function AgentHeaderTitle({ subPath }: { subPath: string }) {
   const panel = useAppPanel();
   const agent = useCurrentAgent(subPath);
@@ -334,12 +331,7 @@ export function AgentsPage({ subPath }: { subPath: string }) {
   const navigate = useBbNavigate();
   const [first, second] = subPath.split("/");
   const slug = decodeSlug(first ?? "");
-  const compact = useCompactViewport();
   const agents = data?.agents ?? [];
-  const shown = slug === "new" ? null : resolveAgent(data, slug, compact);
-  useEffect(() => {
-    if (shown) rememberOpenedAgent(shown.slug);
-  }, [shown?.slug]);
   if (isLoading && !data) return <p className="p-4 text-sm text-muted-foreground">Loading…</p>;
   if (slug === "new" || agents.length === 0)
     return (
@@ -348,16 +340,17 @@ export function AgentsPage({ subPath }: { subPath: string }) {
         onCreated={(s) => navigate.toPluginPanel(PANEL_ID, { subPath: s, replace: true })}
       />
     );
-  const agent = shown;
+  // The house selects no agent: the list of agents, on a phone and a wide screen alike.
+  const agent = resolveAgent(data, slug);
   if (!agent)
-    return compact ? (
+    return (
       <AgentsOverview
         agents={agents}
         sections={data?.sections ?? []}
         order={data?.listOrder ?? "manual"}
         onOpen={(s) => navigate.toPluginPanel(PANEL_ID, { subPath: s })}
       />
-    ) : null;
+    );
   if (second === "diagnostics") return <Diagnostics slug={agent.slug} />;
   return (
     <AgentChat

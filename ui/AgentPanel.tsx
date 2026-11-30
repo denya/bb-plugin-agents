@@ -1539,9 +1539,8 @@ function SettingsPart({ agent }: { agent: AgentSummary }) {
 
 export function AgentTab({ subPath }: { subPath: string }) {
   const { data } = useAgents();
-  // The same agent the page and its header show: on the panel root a wide
-  // window falls back to the first agent, and every header button opened
-  // this tab on "Open an agent" there.
+  // The same agent the page and its header show; none on the panel root (the
+  // house), where this tab asks to open an agent.
   const agent = useCurrentAgent(subPath.split("/")[0] ?? "");
   const slug = agent?.slug ?? "";
   const part = usePanelPart(slug);

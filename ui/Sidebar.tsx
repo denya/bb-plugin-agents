@@ -14,6 +14,7 @@ import { waitingLabel } from "../lib/waiting.ts";
 import { Avatar } from "./Avatar.tsx";
 import { Menu, type MenuItem } from "./Menu.tsx";
 import { errorText, PANEL_ID, useAgents, useCurrentAgent } from "./shared.ts";
+import { UnreadMark } from "./UnreadMark.tsx";
 
 interface SectionView {
   id: string;
@@ -27,19 +28,20 @@ interface DropAt {
 }
 
 function RightMark({ agent }: { agent: AgentSummary }) {
-  if (agent.needsYou > 0)
-    return (
-      <span
-        className="rounded-full bg-warning/20 px-1.5 text-[11px] font-medium leading-5 text-warning-text"
-        title={waitingLabel(agent.waiting)}
-      >
-        {agent.needsYou}
-      </span>
-    );
-  // The avatar's ring and dots show work; the column keeps the count and unread.
-  if (agent.unread)
-    return <span className="block size-2 rounded-full bg-brand" title="New results" />;
-  return null;
+  // The avatar's ring and dots show work; the column keeps what waits and the unread count.
+  return (
+    <>
+      {agent.needsYou > 0 ? (
+        <span
+          className="rounded-full bg-warning/20 px-1.5 text-[11px] font-medium leading-5 text-warning-text"
+          title={waitingLabel(agent.waiting)}
+        >
+          {agent.needsYou}
+        </span>
+      ) : null}
+      <UnreadMark unreadCount={agent.unreadCount} />
+    </>
+  );
 }
 
 function NameField({
@@ -166,7 +168,7 @@ function AgentRow({
             {when ? (
               <span
                 title={when.full}
-                className={`shrink-0 text-[11px] tabular-nums leading-5 ${agent.unread ? "text-brand" : "text-muted-foreground"}`}
+                className={`shrink-0 text-[11px] tabular-nums leading-5 ${agent.unread ? "text-ring" : "text-muted-foreground"}`}
               >
                 {when.short}
               </span>
@@ -176,7 +178,7 @@ function AgentRow({
             {agent.lastLine || agent.role || " "}
           </span>
         </span>
-        <span className="flex w-5 shrink-0 justify-center group-focus-within/row:invisible group-hover/row:invisible">
+        <span className="flex min-w-5 shrink-0 items-center justify-end gap-1 group-focus-within/row:invisible group-hover/row:invisible">
           <RightMark agent={agent} />
         </span>
       </button>
@@ -200,7 +202,7 @@ export function AgentList({ subPath }: { subPath: string }) {
   const { data, refetch } = useAgents();
   const rpc = useRpc<typeof rpcContract>();
   const navigate = useBbNavigate();
-  // The row the page shows, also when it fell back from the panel root.
+  // The row the page shows; none on the panel root (the house).
   const current = useCurrentAgent(subPath)?.slug ?? "";
   const [error, setError] = useState("");
   const [showArchived, setShowArchived] = useState(false);
@@ -362,7 +364,7 @@ export function AgentList({ subPath }: { subPath: string }) {
                         title="Waiting on you: open the agent to see what"
                       />
                     ) : folded && flag === "unread" ? (
-                      <span className="ml-1 size-1.5 rounded-full bg-brand" title="New results" />
+                      <span className="ml-1 size-1.5 rounded-full bg-ring" title="New results" />
                     ) : null}
                   </button>
                 )}

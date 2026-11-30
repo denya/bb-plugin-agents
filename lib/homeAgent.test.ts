@@ -1,10 +1,13 @@
-// The Agents "house": opens the agent last opened here, else Lead, else the
-// sidebar's first row, never the alphabetically first slug.
+// The Agents "house" selects no agent (ADR-0033); the sidebar groups agents
+// by section; a row's unread mark carries the count.
 
 import { expect, test } from "bun:test";
-import { homeAgent, sidebarGroups } from "./homeAgent.ts";
+import { shownAgent, sidebarGroups, unreadMark } from "./homeAgent.ts";
 
-const A = (slug: string, extra: Partial<Parameters<typeof homeAgent>[0][number]> = {}) => ({
+const A = (
+  slug: string,
+  extra: Partial<{ archived: boolean; sectionId: string | null; order: number }> = {},
+) => ({
   slug,
   archived: false,
   sectionId: null as string | null,
@@ -14,7 +17,6 @@ const A = (slug: string, extra: Partial<Parameters<typeof homeAgent>[0][number]>
   ...extra,
 });
 
-// Alphabetical order puts "architect" first; the sidebar does not.
 const agents = [
   A("architect", { sectionId: "s_work", order: 2 }),
   A("home", { sectionId: "s_family", order: 1 }),
@@ -23,29 +25,20 @@ const agents = [
   A("old", { archived: true }),
 ];
 const sections = [{ id: "s_family" }, { id: "s_work" }];
-const opts = (lastOpened: string | null) => ({ lastOpened, sections, order: "manual" as const });
 
-test("opens the agent last opened", () => {
-  expect(homeAgent(agents, opts("money"))?.slug).toBe("money");
+test("the house selects no agent: not Lead, not the first row, not the alphabetically first", () => {
+  expect(shownAgent(agents, "")).toBeNull();
+  expect(shownAgent([A("only")], "")).toBeNull();
+  expect(shownAgent([], "")).toBeNull();
 });
 
-test("falls back to Lead when nothing, a deleted or an archived agent was last opened", () => {
-  expect(homeAgent(agents, opts(null))?.slug).toBe("lead");
-  expect(homeAgent(agents, opts("gone"))?.slug).toBe("lead");
-  expect(homeAgent(agents, opts("old"))?.slug).toBe("lead");
+test("a slug that names no agent selects none either", () => {
+  expect(shownAgent(agents, "gone")).toBeNull();
 });
 
-test("with no Lead, the sidebar's first row, not the alphabetically first", () => {
-  const noLead = agents.filter((a) => a.slug !== "lead");
-  expect(homeAgent(noLead, opts(null))?.slug).toBe("home");
-  expect(homeAgent(noLead, { lastOpened: null, sections: [], order: "manual" })?.slug).toBe("home");
-});
-
-test("an archived Lead is skipped; only archived agents leave the first one", () => {
-  const archivedLead = agents.map((a) => (a.slug === "lead" ? { ...a, archived: true } : a));
-  expect(homeAgent(archivedLead, opts(null))?.slug).toBe("home");
-  expect(homeAgent([A("x", { archived: true })], opts(null))?.slug).toBe("x");
-  expect(homeAgent([], opts(null))).toBeNull();
+test("a named agent opens, archived ones too", () => {
+  expect(shownAgent(agents, "money")?.slug).toBe("money");
+  expect(shownAgent(agents, "old")?.slug).toBe("old");
 });
 
 test("sidebar groups: sections in their order, then the loose agents; archived left out", () => {
@@ -55,4 +48,11 @@ test("sidebar groups: sections in their order, then the loose agents; archived l
     ["s_work", ["money", "architect"]],
     [null, ["lead"]],
   ]);
+});
+
+test("unread mark: none when all is read, else the count", () => {
+  expect(unreadMark({ unreadCount: 0 })).toBeNull();
+  expect(unreadMark({ unreadCount: 1 })).toEqual({ count: "1", label: "1 unread" });
+  expect(unreadMark({ unreadCount: 7 })).toEqual({ count: "7", label: "7 unread" });
+  expect(unreadMark({ unreadCount: 140 })).toEqual({ count: "99+", label: "140 unread" });
 });

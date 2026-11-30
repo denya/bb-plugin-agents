@@ -1,6 +1,6 @@
-// Which agent the Agents "house" (the panel with no agent named) opens on a
-// wide screen: the one last opened on this device, else Lead, else the first
-// row of the sidebar. The sidebar's grouping lives here too, so both agree.
+// The Agents "house" (the panel with no agent named) selects no agent: it
+// shows the list of agents on every width (ADR-0033). The sidebar's grouping
+// lives here too, so the sidebar and the house list agree.
 
 import { type ListOrder, sortAgents } from "./agentOrder.ts";
 
@@ -12,9 +12,6 @@ export interface ListedAgent {
   unread: boolean;
   lastAt: string | null;
 }
-
-/** The agent the house falls back to when none was opened yet. */
-export const LEAD_SLUG = "lead";
 
 /** Live agents grouped as the sidebar shows them: sections first, then the loose ones. */
 export function sidebarGroups<A extends ListedAgent, S extends { id: string }>(
@@ -36,17 +33,23 @@ export function sidebarGroups<A extends ListedAgent, S extends { id: string }>(
   return groups;
 }
 
-export function homeAgent<A extends ListedAgent>(
+/**
+ * The agent a subPath's slug names, or null: the house (no slug, or one that
+ * names no agent) selects none, on a phone and on a wide screen alike.
+ */
+export function shownAgent<A extends { slug: string }>(
   agents: readonly A[],
-  opts: { lastOpened: string | null; sections: readonly { id: string }[]; order: ListOrder },
+  slug: string,
 ): A | null {
-  const live = (slug: string | null) =>
-    slug ? agents.find((a) => a.slug === slug && !a.archived) : undefined;
-  return (
-    live(opts.lastOpened) ??
-    live(LEAD_SLUG) ??
-    sidebarGroups(agents, opts.sections, opts.order).flatMap((g) => g.agents)[0] ??
-    agents[0] ??
-    null
-  );
+  if (!slug) return null;
+  return agents.find((a) => a.slug === slug) ?? null;
+}
+
+/** The unread mark of a row: BB's blue dot and the count; null when all is read. */
+export function unreadMark(agent: {
+  unreadCount: number;
+}): { count: string; label: string } | null {
+  const n = agent.unreadCount;
+  if (n <= 0) return null;
+  return { count: n > 99 ? "99+" : String(n), label: `${n} unread` };
 }

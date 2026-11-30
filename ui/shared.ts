@@ -1,9 +1,8 @@
 // Shared constants and data hooks for the Agents page.
 
 import { useRealtime, experimental_useRpcQuery as useRpcQuery } from "@get-bb/plugin-sdk/app";
-import { useSyncExternalStore } from "react";
 import { rpcContract } from "../contract.ts";
-import { homeAgent } from "../lib/homeAgent.ts";
+import { shownAgent } from "../lib/homeAgent.ts";
 import type { AgentSummary } from "../lib/ops.ts";
 import { decodeSlug } from "./format.ts";
 
@@ -33,70 +32,22 @@ export function errorText(err: unknown): string {
 const forSlug = (slug: string) => (payload: unknown) =>
   (payload as { slug?: string } | null)?.slug === slug;
 
-/** Phone width: BB folds the sidebar into a drawer below Tailwind's md. */
-const COMPACT_QUERY = "(max-width: 767px)";
-
-function subscribeCompact(onChange: () => void): () => void {
-  const query = window.matchMedia?.(COMPACT_QUERY);
-  query?.addEventListener("change", onChange);
-  return () => query?.removeEventListener("change", onChange);
-}
-
-const compactNow = () =>
-  typeof window !== "undefined" && !!window.matchMedia?.(COMPACT_QUERY).matches;
-
-export function useCompactViewport(): boolean {
-  return useSyncExternalStore(subscribeCompact, compactNow, () => false);
-}
-
-const LAST_KEY = "agents:last-opened";
-
-/** The agent last opened on this device, or null (storage off or never set). */
-export function lastOpenedAgent(): string | null {
-  try {
-    return localStorage.getItem(LAST_KEY);
-  } catch {
-    return null;
-  }
-}
-
-export function rememberOpenedAgent(slug: string): void {
-  try {
-    if (localStorage.getItem(LAST_KEY) !== slug) localStorage.setItem(LAST_KEY, slug);
-  } catch {
-    // Storage off: the house falls back to Lead.
-  }
-}
-
-type AgentsData = NonNullable<ReturnType<typeof useAgents>["data"]>;
-
 /**
- * The agent a subPath shows, the same for the page and the header. With no
- * known slug a phone shows the overview (null); a wider screen, which has the
- * agent list beside it, shows the agent last opened here, else Lead, else the
- * sidebar's first row.
+ * The agent a subPath shows, the same for the page and the header. The
+ * house (no known slug) shows none on any width: the list of agents
+ * (ADR-0033).
  */
 export function resolveAgent(
-  data: Pick<AgentsData, "agents" | "sections" | "listOrder"> | undefined,
+  data: { agents: readonly AgentSummary[] } | undefined,
   slug: string,
-  compact: boolean,
 ): AgentSummary | null {
-  const agents = data?.agents ?? [];
-  const named = slug ? agents.find((a) => a.slug === slug) : undefined;
-  if (named) return named;
-  if (compact) return null;
-  return homeAgent(agents, {
-    lastOpened: lastOpenedAgent(),
-    sections: data?.sections ?? [],
-    order: data?.listOrder ?? "manual",
-  });
+  return shownAgent(data?.agents ?? [], slug);
 }
 
 /** The agent the panel at this subPath shows; null on the overview or while loading. */
 export function useCurrentAgent(subPath: string): AgentSummary | null {
   const { data } = useAgents();
-  const compact = useCompactViewport();
-  return resolveAgent(data, decodeSlug(subPath), compact);
+  return resolveAgent(data, decodeSlug(subPath));
 }
 
 export function useAgents() {
