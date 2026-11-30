@@ -1,7 +1,7 @@
 // Starred cards: images and the files the /star-image route may serve.
 
 import { describe, expect, test } from "bun:test";
-import { starImagePath, starRows } from "./stars.ts";
+import { plainPreview, starImagePath, starRows } from "./stars.ts";
 import type { PublicEntry, StarredJson, TaskEntry, UserEntry } from "./types.ts";
 
 const user: UserEntry = {
@@ -87,5 +87,27 @@ describe("star cards", () => {
     expect(starImagePath(entries, "c_000002", { file: 1 })).toBeNull();
     expect(starImagePath(entries, "c_000002", { file: 2 })).toBeNull();
     expect(starImagePath(entries, "c_999999", { handle: "h_img" })).toBeNull();
+  });
+});
+
+describe("plainPreview (D1)", () => {
+  test("drops Markdown marks, heading marks, link syntax and table pipes", () => {
+    expect(
+      plainPreview("## **November** budget\nSee [the sheet](https://x.io/s) and `total`"),
+    ).toBe("November budget\nSee the sheet and total");
+    expect(plainPreview("| Category | Spent |\n|---|:---:|\n| Food | 420 € |")).toBe(
+      "Category · Spent\nFood · 420 €",
+    );
+    expect(plainPreview("> *quoted* and __bold__ ~~old~~\n---\n![chart](https://x.io/c.png)")).toBe(
+      "quoted and bold old\nchart",
+    );
+  });
+
+  test("keeps plain text, snake_case, list marks and lone stars as they are", () => {
+    expect(plainPreview("Look at this\n\nsecond line\nthird line")).toBe(
+      "Look at this\nsecond line",
+    );
+    expect(plainPreview("- run my_task_name\n2 * 3 = 6")).toBe("- run my_task_name\n2 * 3 = 6");
+    expect(plainPreview("```ts\nconst a = 1;\n```")).toBe("const a = 1;");
   });
 });

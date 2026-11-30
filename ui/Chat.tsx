@@ -73,6 +73,7 @@ import { Avatar } from "./Avatar.tsx";
 import { BackgroundPanel } from "./BackgroundPanel.tsx";
 import { Composer, type ModelValue, type ReplyTarget } from "./Composer.tsx";
 import { dayLabel, elapsed, timeLabel } from "./format.ts";
+import { Menu } from "./Menu.tsx";
 import {
   clearBack,
   focusStar,
@@ -604,7 +605,8 @@ function StatusLine({
   task: TaskView | undefined;
   /** A needs_you line the task still waits on (lib/waiting.ts needsCardLive). */
   live: boolean;
-  onStop: () => void;
+  /** Resolves false when the call failed. */
+  onStop: () => Promise<boolean>;
   onRetry: () => void;
   onOpen: () => void;
   onTakeBack: () => void;
@@ -616,6 +618,11 @@ function StatusLine({
   const settledLabel = task?.needsDismissed ? "dismissed" : "answered";
   const running = entry.event === "started" || entry.event === "queued";
   const routed = entry.link ?? null;
+  // A stop can take up to 20 s: the control says so until the task's state
+  // changes or the call fails (H5).
+  const [stopping, setStopping] = useState(false);
+  const taskState = task?.state;
+  useEffect(() => setStopping(false), [taskState]);
   const btn =
     "rounded px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground";
   if (routed) {
@@ -677,11 +684,11 @@ function StatusLine({
               : "question in the work";
   return (
     <div
-      className={`my-2 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs ${approval ? "text-warning-text" : "text-muted-foreground"}`}
+      className={`my-2 flex items-center gap-x-2 text-xs ${approval ? "text-warning-text" : "text-muted-foreground"}`}
       data-entry={entry.id}
     >
       {running ? (
-        <Icon name="Spinner" className="size-3.5 animate-spin" />
+        <Icon name="Spinner" className="size-3.5 shrink-0 animate-spin" />
       ) : (
         <Icon
           name={entry.askedBy ? "MessageSquare" : approval ? "AlertCircle" : "CircleX"}
@@ -689,11 +696,22 @@ function StatusLine({
         />
       )}
       <span className="min-w-0 truncate font-medium">{entry.title}</span>
-      <span className="min-w-0">· {label}</span>
+      <span className="shrink-0 whitespace-nowrap">· {label}</span>
       <span className="ml-auto flex shrink-0 gap-0.5">
         {running ? (
-          <button type="button" className={btn} onClick={onStop}>
-            Stop
+          <button
+            type="button"
+            // 44 px to the touch, the line's height unchanged (D2).
+            className={`${btn} disabled:hover:bg-transparent [@media(hover:none)_and_(pointer:coarse)]:-my-3.5 [@media(hover:none)_and_(pointer:coarse)]:px-2.5 [@media(hover:none)_and_(pointer:coarse)]:py-3.5`}
+            disabled={stopping}
+            onClick={() => {
+              setStopping(true);
+              void onStop().then((ok) => {
+                if (!ok) setStopping(false);
+              });
+            }}
+          >
+            {stopping ? "stopping…" : "Stop"}
           </button>
         ) : null}
         {entry.event === "stopped" ? (
@@ -1070,7 +1088,10 @@ export function AgentChat({
   const [reply, setReply] = useState<ReplyTarget | null>(null);
   const [pane, setPane] = useState<{ threadId: string; title: string } | null>(null);
   const backgroundOpen = useBackgroundOpen();
-  const [flash, setFlash] = useState("");
+  // One line above the composer, always in view: the outcome of an action
+  // started from anywhere in the chat, an error in red (H4).
+  const [flash, setFlash] = useState<{ text: string; error: boolean } | null>(null);
+  const flashTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [menu, setMenu] = useState<string | null>(null);
   // Opened messages between agents, per agent: entry ids repeat across chats.
   const [folds, setFolds] = useState<{ slug: string; ids: ReadonlySet<string> }>({
@@ -1121,6 +1142,11 @@ export function AgentChat({
   const latestOfTask = useMemo(() => {
     const m = new Map<string, string>();
     for (const e of entries) if (e.kind === "task") m.set(e.task, e.id);
+    return m;
+  }, [entries]);
+  const lastCardOfTask = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const e of entries) if (e.kind === "task" && isMessageTask(e)) m.set(e.task, e.id);
     return m;
   }, [entries]);
 
@@ -1675,17 +1701,30 @@ export function AgentChat({
     el.scrollTo({ top: top - LINE_TOP_GAP_PX, behavior: reduce ? "auto" : "smooth" });
   };
 
-  const say = (msg: string) => {
-    setFlash(msg);
-    setTimeout(() => setFlash(""), 6000);
-  };
-  const act = useCallback(async (work: () => Promise<unknown>) => {
-    try {
-      await work();
-    } catch (err) {
-      say(errorText(err));
-    }
+  const say = useCallback((text: string, error = true) => {
+    if (flashTimer.current) clearTimeout(flashTimer.current);
+    setFlash({ text, error });
+    flashTimer.current = setTimeout(() => setFlash(null), 6000);
   }, []);
+  useEffect(
+    () => () => {
+      if (flashTimer.current) clearTimeout(flashTimer.current);
+    },
+    [],
+  );
+  /** Runs an action; false when it failed (the error is on the strip). */
+  const act = useCallback(
+    async (work: () => Promise<unknown>): Promise<boolean> => {
+      try {
+        await work();
+        return true;
+      } catch (err) {
+        say(errorText(err));
+        return false;
+      }
+    },
+    [say],
+  );
   const star = (id: string) =>
     void act(() =>
       rpc.call("stars.set", { slug, key: `e:${id}`, starred: !starred.has(`e:${id}`) }),
@@ -1935,6 +1974,8 @@ export function AgentChat({
         const thread = task?.threadId ?? e.thread;
         const link = e.link ?? null;
         const canManage = !link && latest && !!task && task.state !== "closed";
+        // The task's last card says it was closed: its "closed" line itself is hidden.
+        const closedHere = !link && task?.state === "closed" && lastCardOfTask.get(e.task) === e.id;
         const footer = link ? (
           <div className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground opacity-60 transition-opacity group-focus-within/msg:opacity-100 group-hover/msg:opacity-100">
             <button
@@ -1967,45 +2008,44 @@ export function AgentChat({
               </button>
             ) : null}
             {canManage ? (
-              <span className="relative">
+              // The plugin's popup menu: an outside tap or Escape closes it (H2).
+              <Menu
+                open={menu === e.id}
+                onClose={() => setMenu(null)}
+                align="start"
+                items={[
+                  {
+                    label: "Close this work",
+                    onSelect: () =>
+                      void act(async () => {
+                        const r = await rpc.call("tasks.close", { slug, task: e.task });
+                        if (r.kept) say(`Closed; the workspace was kept: ${r.kept}.`, false);
+                      }),
+                  },
+                  ...(e.event === "failed"
+                    ? [
+                        {
+                          label: "Retry",
+                          onSelect: () =>
+                            void act(() => rpc.call("tasks.retry", { slug, task: e.task })),
+                        },
+                      ]
+                    : []),
+                ]}
+              >
                 <button
                   type="button"
                   aria-label="More"
+                  aria-haspopup="menu"
+                  aria-expanded={menu === e.id}
                   className="rounded px-1 hover:bg-state-hover hover:text-foreground"
                   onClick={() => setMenu(menu === e.id ? null : e.id)}
                 >
                   ⋯
                 </button>
-                {menu === e.id ? (
-                  <span className="absolute bottom-6 left-0 z-20 flex min-w-28 flex-col rounded-md border border-border bg-popover p-1 text-popover-foreground shadow-md">
-                    <button
-                      type="button"
-                      className="rounded px-2 py-1 text-left hover:bg-state-hover"
-                      onClick={() => {
-                        setMenu(null);
-                        void act(async () => {
-                          const r = await rpc.call("tasks.close", { slug, task: e.task });
-                          if (r.kept) say(`Closed; the workspace was kept: ${r.kept}.`);
-                        });
-                      }}
-                    >
-                      Close
-                    </button>
-                    {e.event === "failed" ? (
-                      <button
-                        type="button"
-                        className="rounded px-2 py-1 text-left hover:bg-state-hover"
-                        onClick={() => {
-                          setMenu(null);
-                          void act(() => rpc.call("tasks.retry", { slug, task: e.task }));
-                        }}
-                      >
-                        Retry
-                      </button>
-                    ) : null}
-                  </span>
-                ) : null}
-              </span>
+              </Menu>
+            ) : closedHere ? (
+              <span>· closed</span>
             ) : null}
           </div>
         );
@@ -2040,7 +2080,7 @@ export function AgentChat({
             entry={e}
             task={task}
             live={live}
-            onStop={() => void act(() => rpc.call("tasks.stop", { slug, task: e.task }))}
+            onStop={() => act(() => rpc.call("tasks.stop", { slug, task: e.task }))}
             onRetry={() => void act(() => rpc.call("tasks.retry", { slug, task: e.task }))}
             onOpen={() => open(e.task, e.title, task?.threadId ?? e.thread)}
             onTakeBack={() => void act(() => rpc.call("tasks.takeBack", { slug, task: e.task }))}
@@ -2136,11 +2176,6 @@ export function AgentChat({
                     writing…
                   </p>
                 ) : null}
-                {flash ? (
-                  <p className="my-2 text-xs text-muted-foreground" role="status">
-                    {flash}
-                  </p>
-                ) : null}
               </div>
             </div>
             {toEnd ? (
@@ -2220,6 +2255,22 @@ export function AgentChat({
                 onClick={() => setWin(null)}
               >
                 Jump to latest
+              </button>
+            </div>
+          ) : null}
+          {flash ? (
+            <div
+              role={flash.error ? "alert" : "status"}
+              className={`mx-auto flex w-full max-w-3xl items-start gap-2 px-4 pt-1.5 text-xs md:px-6 ${flash.error ? "text-destructive-text" : "text-muted-foreground"}`}
+            >
+              <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{flash.text}</span>
+              <button
+                type="button"
+                aria-label="Dismiss"
+                onClick={() => setFlash(null)}
+                className="-my-0.5 flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-state-hover hover:text-foreground [@media(hover:none)_and_(pointer:coarse)]:-my-2.5 [@media(hover:none)_and_(pointer:coarse)]:size-9"
+              >
+                <Icon name="X" className="size-3.5" />
               </button>
             </div>
           ) : null}

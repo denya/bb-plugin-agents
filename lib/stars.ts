@@ -49,7 +49,7 @@ export type StarImage =
 export interface StarRow {
   key: string;
   kind: "user" | "agent" | "result";
-  /** The first two non-empty lines, for the collapsed card and the CLI. */
+  /** The first two lines with words, plain text (plainPreview), for the collapsed card and the CLI. */
   text: string;
   /** The whole message as Markdown (vis markers kept), for the expanded card. */
   body: string;
@@ -69,6 +69,45 @@ export function isImageName(name: string, mime?: string | null): boolean {
   return (mime ?? "").startsWith("image/") || IMAGE_EXT.test(name);
 }
 
+// A table's separator row, a horizontal rule, a code fence: no words to show.
+const NO_TEXT_LINE =
+  /^\s*(\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?|([-*_]\s*){3,}|(`{3,}|~{3,}).*)\s*$/;
+
+/** One Markdown line as plain text: no marks, link syntax or table pipes. */
+function plainLine(line: string): string {
+  let s = line
+    .replace(/^\s{0,3}#{1,6}\s+/, "")
+    .replace(/^\s*(>\s?)+/, "")
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/<(https?:\/\/[^>\s]+)>/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/(\*\*|__)(?=\S)(.+?)(?<=\S)\1/g, "$2")
+    .replace(/~~(?=\S)(.+?)(?<=\S)~~/g, "$1")
+    .replace(/(^|[^\w*])\*(?=\S)([^*]+?)(?<=\S)\*(?![\w*])/g, "$1$2")
+    .replace(/(^|[^\w])_(?=\S)([^_]+?)(?<=\S)_(?!\w)/g, "$1$2");
+  if (/^\s*\|.*\|\s*$/.test(s))
+    s = s
+      .trim()
+      .slice(1, -1)
+      .split("|")
+      .map((c) => c.trim())
+      .filter(Boolean)
+      .join(" · ");
+  return s.trim();
+}
+
+/** The first two lines with words, as plain text, for a collapsed star (D1). */
+export function plainPreview(markdown: string): string {
+  return markdown
+    .split("\n")
+    .filter((l) => l.trim() && !NO_TEXT_LINE.test(l))
+    .map(plainLine)
+    .filter(Boolean)
+    .slice(0, 2)
+    .join("\n");
+}
+
 /** Rows newest star first; keys whose entry is gone are dropped. */
 export function starRows(
   file: StarredJson,
@@ -82,11 +121,7 @@ export function starRows(
     const e = id ? byId.get(id) : undefined;
     if (!e || e.kind === "notice") continue;
     const raw = e.text ?? "";
-    const text = withoutVis(raw)
-      .split("\n")
-      .filter((l) => l.trim())
-      .slice(0, 2)
-      .join("\n");
+    const text = plainPreview(withoutVis(raw));
     const images: StarImage[] = [];
     for (const m of raw.matchAll(MD_IMAGE))
       images.push({ kind: "url", url: m[2] ?? "", name: m[1] ?? "" });

@@ -157,9 +157,13 @@ function FilesPart({ slug }: { slug: string }) {
           </p>
         </div>
         {a.pinned ? (
-          <Icon name="Pin" className="size-3.5 text-muted-foreground group-hover/file:hidden" />
+          <Icon
+            name="Pin"
+            className="size-3.5 text-muted-foreground group-hover/file:hidden [@media(hover:none)_and_(pointer:coarse)]:hidden"
+          />
         ) : null}
-        <span className="hidden gap-0.5 group-focus-within/file:flex group-hover/file:flex">
+        {/* Hover-only on desktop; always there on touch, which has no hover (D3). */}
+        <span className="hidden gap-0.5 group-focus-within/file:flex group-hover/file:flex [@media(hover:none)_and_(pointer:coarse)]:flex">
           <button type="button" className={btn} onClick={() => pin(a.id, !a.pinned)}>
             {a.pinned ? "Unpin" : "Pin"}
           </button>
@@ -574,7 +578,7 @@ function NoteRow({
             </p>
           </div>
           <span className="mt-0.5 text-muted-foreground">{mark}</span>
-          <span className="flex opacity-0 focus-within:opacity-100 group-hover/note:opacity-100">
+          <span className="flex opacity-0 focus-within:opacity-100 group-hover/note:opacity-100 [@media(hover:none)_and_(pointer:coarse)]:opacity-100">
             <button
               type="button"
               className={btn}
