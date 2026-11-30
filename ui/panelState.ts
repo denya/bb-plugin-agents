@@ -8,7 +8,7 @@ export type { PanelPart };
 
 interface State {
   parts: ReadonlyMap<string, PanelPart>;
-  /** The Settings sub-tab each agent showed last (General, Memory, Routines). */
+  /** The Settings sub-tab each agent showed last (General, Memory, Skills, Threads). */
   lastSettings: ReadonlyMap<string, PanelPart>;
   /** A request to scroll the chat to an entry; `n` makes repeats distinct. */
   scroll: { slug: string; anchor: string; n: number } | null;

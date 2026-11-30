@@ -2,6 +2,17 @@
 
 ## 0.2.0 — first public release (unreleased)
 
+- Agent header: the ⋯ menu opened nowhere where BB's page header became a
+  containing block for `position: fixed` (the popup was offset by the
+  header and clipped). Menus now portal to the page body with BB's overlay
+  marks. Routines are back on top: header Starred · Artifacts · Routines ·
+  ⋯, and the Agent tab has Starred · Artifacts · Routines · Settings.
+  Settings has General, Memory, Skills and Threads (threads of this agent
+  and threads it writes to); ⋯ holds Background work and those four. On a
+  phone the header buttons are 28 px and the avatar is hidden, so the name
+  stays readable at 360 px; a dot on ⋯ marks running work. On the panel
+  root the Agent tab now shows the agent the page shows instead of "Open an
+  agent".
 - "Waiting on you" mark (the yellow pill and avatar dot): it counted every
   task in `needs_you`, so a worker's question stayed marked forever once the
   answer went through the agent chat or was never needed. Now one rule

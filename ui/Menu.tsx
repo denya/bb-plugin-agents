@@ -2,15 +2,14 @@
 // Escape or a choice. Items are buttons, so Tab and Enter work.
 //
 // The popup is portaled to <body>. Rendered in place, `position: fixed`
-// is fixed to the nearest ancestor that contains layout (container-type,
-// contain, transform, filter) instead of the window. BB's page header is
-// such a container (`@container/page-header`), and engines that give
-// container queries layout containment (Safari on a phone, older Chromium
-// as in the desktop app) then placed the ⋯ menu off by the header's own
-// offset and clipped it in the overflow-hidden chat column: the button
-// looked dead. The portal also carries BB's overlay marks, so the desktop
-// app's window-drag header does not swallow clicks on it and BB counts it as
-// inside this plugin.
+// is fixed to the nearest ancestor that is a containing block (contain,
+// transform, filter; container-type where the engine gives it layout
+// containment) instead of the window. BB's page header is a
+// `@container/page-header`; when it became such a block, the ⋯ menu sat
+// off by the header's own offset and was clipped by the overflow-hidden
+// chat column, so the button looked dead. The portal also carries BB's
+// overlay marks, so the desktop app's window-drag header does not swallow
+// clicks on it and BB counts it as inside this plugin.
 
 import {
   type CSSProperties,
@@ -85,17 +84,13 @@ export function Menu({
       e.stopImmediatePropagation();
       close.current();
     };
-    const away = () => close.current();
     document.addEventListener("pointerdown", down, true);
     window.addEventListener("keydown", key, true);
-    // The popup does not follow its trigger: close when the page moves.
-    window.addEventListener("resize", away);
     // Focus the first item so the keyboard can continue.
     pop.current?.querySelector<HTMLButtonElement>("[role=menuitem]:not(:disabled)")?.focus();
     return () => {
       document.removeEventListener("pointerdown", down, true);
       window.removeEventListener("keydown", key, true);
-      window.removeEventListener("resize", away);
     };
   }, [open]);
   return (

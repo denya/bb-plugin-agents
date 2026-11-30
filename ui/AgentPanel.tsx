@@ -1,5 +1,6 @@
 // The Agent tab (spec v3 section 7): one fixed tab. Top tabs Starred,
-// Artifacts and Settings; Memory and Routines are sub-tabs of Settings.
+// Artifacts, Routines and Settings; Settings has General, Memory, Skills
+// and Threads.
 
 import {
   experimental_copyToClipboard as copyToClipboard,

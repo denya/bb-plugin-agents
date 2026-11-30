@@ -43,8 +43,9 @@ waits for your yes before it sends anything.
 
 Star a result or a photo and find it on the agent's Starred tab. Files and
 links the workers made are on the Artifacts tab. Both open from the star and
-shapes buttons in the chat header; settings, memory and routines are in its
-⋯ menu. To see what runs in the background right now (workers, the ones
+shapes buttons in the chat header, routines from the clock button beside
+them; settings, memory, skills and the agent's threads are in its ⋯ menu.
+To see what runs in the background right now (workers, the ones
 waiting for a slot or for your answer, routines and their next run), tap the
 "working" status next to the agent's name, or ⋯ → Background work (on a
 phone, only ⋯).
