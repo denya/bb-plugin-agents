@@ -66,7 +66,7 @@ export default definePluginApp((app) => {
   app.experimental_sidebarFooter.register({
     kind: "disclosure",
     id: "worker-threads",
-    label: "Agents' threads",
+    label: "Show or hide agents' threads",
     icon: "agents-eye",
     component: WorkerToggle,
   });

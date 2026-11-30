@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.11
+
+- The eye icon in BB's sidebar footer flips agents' work threads in the list
+  with one click (show, hide, show…); no panel with a switch any more.
+
 ## 0.2.10
 
 - A worker's card or question shows in the agent's chat: one line in the
