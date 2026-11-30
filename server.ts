@@ -37,7 +37,6 @@ import {
   createAgent,
   filesRead,
   filesWrite,
-  frontDeskRetry,
   listAgents,
   markRead,
   moveAgent,
@@ -1018,7 +1017,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     "files.write": (input) => filesWrite(rt, { ...input, slug: requireSlug(input.slug) }),
     "agent.reset": ({ slug }) => store.run(requireSlug(slug), () => rt.resetCheck(slug, true)),
     "frontdesk.retry": async ({ slug }) => {
-      await frontDeskRetry(rt, requireSlug(slug));
+      await rt.retryFrontDesk(requireSlug(slug));
       return { ok: true as const };
     },
     "frontdesk.thread": ({ slug, purpose }) => {

@@ -265,10 +265,10 @@ export class Runtime {
   askableAgents(slug: string): Array<{ slug: string; name: string; role: string }> {
     const me = this.store.require(slug).agent;
     if (me.mayAsk === false) return [];
-    const sandbox = slug.startsWith("sandbox");
+    const sandbox = isSandbox(slug);
     return this.store
       .slugs()
-      .filter((x) => x !== slug && x.startsWith("sandbox") === sandbox)
+      .filter((x) => x !== slug && isSandbox(x) === sandbox)
       .map((x) => this.store.require(x).agent)
       .filter((a) => !a.archivedAt && a.mayBeAsked !== false)
       .map((a) => ({ slug: a.slug, name: a.name, role: this.roleLine(a.slug).slice(0, 100) }));
@@ -561,7 +561,6 @@ export class Runtime {
       });
       const entry = added as UserEntry;
       this.signal(slug, "user");
-      void record;
       await this.dispatchEntry(slug, entry, true);
       return this.store.entry(slug, entry.id) as UserEntry;
     });
@@ -1637,7 +1636,7 @@ export class Runtime {
   /** Environment and input for a task's worker, from its saved fields (7.9). */
   async planWorker(slug: string, task: Task): Promise<WorkerPlan | string> {
     await this.ensureContext();
-    const where = await this.planWhere(task.where, task.kind, slug, task.ref);
+    const where = await this.planWhere(task.where);
     if (typeof where === "string") return where;
     const input: WorkerPlan["input"] = [{ type: "text", text: task.brief, mentions: [] }];
     const records = this.attachmentRecords(slug);
@@ -1658,13 +1657,7 @@ export class Runtime {
   }
 
   /** Resolves where a worker runs; a string is a refusal for the front desk. */
-  async planWhere(
-    where: Task["where"],
-    kind: Task["kind"],
-    _slug?: string,
-    _ref?: string,
-  ): Promise<Omit<WorkerPlan, "input"> | string> {
-    void kind;
+  async planWhere(where: Task["where"]): Promise<Omit<WorkerPlan, "input"> | string> {
     const personal = this.personalProjectId as string;
     const host = this.primaryHostId as string;
     switch (where.mode) {

@@ -29,5 +29,3 @@ export function sensitiveKind(text: string): string | null {
   }
   return null;
 }
-
-export const looksSensitive = (text: string): boolean => sensitiveKind(text) !== null;

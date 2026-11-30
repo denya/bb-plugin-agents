@@ -11,8 +11,6 @@ export function newNoteId(): string {
   return `n_${Array.from(b, (x) => ALNUM[x % ALNUM.length]).join("")}`;
 }
 
-export const NOTE_ID = /\bn_[a-z0-9]{6}\b/g;
-
 /** The Memory block of the seed: oldest first, `- n_id · date · text`. */
 export function renderNotes(notes: readonly Note[]): string {
   return [...notes]

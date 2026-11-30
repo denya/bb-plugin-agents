@@ -5,7 +5,7 @@ import { markMissing } from "./artifacts.ts";
 import { computerBriefLines, ensurePlace, type PlaceForTask, whyNoComputer } from "./computer.ts";
 import { EXCHANGE_BRIEF_LINE, exchangeOfTurn, turnEntry } from "./exchange.ts";
 import { sourceLines } from "./find.ts";
-import { newTaskRef, sha256 } from "./ids.ts";
+import { newTaskRef } from "./ids.ts";
 import { addNote, notesUsed, removeNote, replaceNote } from "./notes.ts";
 import { isRoutedOpen, takeBack } from "./route.ts";
 import { errMessage, httpStatus, isLive, type Runtime } from "./runtime.ts";
@@ -242,7 +242,7 @@ export async function startTask(
   const choice = await resolveModel(rt, args);
   if ("error" in choice) throw new Error(choice.error);
   const ref = newTaskRef();
-  const where = await rt.planWhere(args.where, args.kind, slug, ref);
+  const where = await rt.planWhere(args.where);
   if (typeof where === "string") throw new Error(where);
   // v3 19.5: work started while answering another agent carries the lineage
   // and a line that no confirmation exemption applies.
@@ -582,13 +582,9 @@ export async function closeTask(
       kept = check.reason;
     }
   }
-  pruneTasks(rt, slug);
+  rt.pruneTasks(slug);
   await rt.store.saveTasks(slug);
   return kept ? { state: "closed", kept } : { state: "closed" };
-}
-
-export function pruneTasks(rt: Runtime, slug: string): void {
-  rt.pruneTasks(slug);
 }
 
 /** tasks.retry (spec 7.10). Inside the agent queue. */
@@ -747,5 +743,3 @@ export async function remember(
   }
   return { id: res.note.id, used: notesUsed(file.notes), limit: LIMITS.notes };
 }
-
-export { httpStatus, sha256 };

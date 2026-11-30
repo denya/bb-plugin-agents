@@ -5,8 +5,6 @@ import { join } from "node:path";
 import type { AgentJson } from "./types.ts";
 
 export const MAX_AVATAR_BYTES = 512 * 1024;
-export const MAX_GENERATED_BYTES = 2 * 1024 * 1024;
-
 export type ImageExt = "png" | "jpg" | "webp";
 
 /** Image type by magic bytes; null for anything else (spec 9). */

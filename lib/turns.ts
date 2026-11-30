@@ -134,21 +134,6 @@ export function reduceTurns(rows: readonly EventRowLike[]): TurnOutcome[] {
 }
 
 /** True when the rows contain a root turn that started but did not finish. */
-export function hasOpenTurn(rows: readonly EventRowLike[]): boolean {
-  const open = new Set<string>();
-  for (const row of rows) {
-    const id = turnIdOf(row);
-    if (!id) continue;
-    if (row.type === "turn/started" && rec(row.data).parentToolCallId == null) open.add(id);
-    if (row.type === "turn/completed") open.delete(id);
-  }
-  return open.size > 0;
-}
-
-export function hasTurnStarted(rows: readonly EventRowLike[]): boolean {
-  return rows.some((r) => r.type === "turn/started");
-}
-
 export interface WorkerEnvelope {
   /** `nothing`: a routine run found nothing to report (automations design §5). */
   status: "done" | "question" | "failed" | "nothing" | null;

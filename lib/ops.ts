@@ -658,10 +658,6 @@ export async function markRead(rt: Runtime, slug: string, entryIds: string[]): P
   });
 }
 
-export async function frontDeskRetry(rt: Runtime, slug: string): Promise<void> {
-  await rt.retryFrontDesk(slug);
-}
-
 export function openTaskCount(rt: Runtime, slug: string): number {
   return rt.store.require(slug).tasks.tasks.filter((t) => OPEN_STATES.includes(t.state)).length;
 }

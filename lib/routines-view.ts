@@ -21,7 +21,6 @@ import {
   EVENT_GAP_MINUTES,
   type FireCode,
   fireRoutine,
-  routineZone,
   unapproved,
 } from "./routines.ts";
 import type { Runtime } from "./runtime.ts";
@@ -312,7 +311,7 @@ export async function routinesView(
 ): Promise<RoutinesView> {
   const record = rt.store.require(slug);
   const file = record.routines;
-  const zone = routineZone(rt);
+  const zone = rt.clockZone();
   const titles = await threadTitles(rt, slug, file.routines);
   const cards = cardsByTask(rt, slug);
   const all = rt.store
@@ -391,7 +390,7 @@ function refusalText(
     case "too-soon": {
       const gap = isEventTrigger(r.trigger) ? EVENT_GAP_MINUTES : MIN_GAP_MINUTES;
       const last = r.lastStartAt ? Date.parse(r.lastStartAt) : now;
-      const tz = r.trigger.type === "cron" ? r.trigger.timezone : routineZone(rt);
+      const tz = r.trigger.type === "cron" ? r.trigger.timezone : rt.clockZone();
       const ago = Math.max(0, Math.round((now - last) / MINUTE));
       return `Too soon: it last ran ${ago === 0 ? "less than a minute" : `${ago} min`} ago and may run at most once every ${gap} minutes. Next possible: ${whenWords(last + gap * MINUTE, tz, now)}.`;
     }

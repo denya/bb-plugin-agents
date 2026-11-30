@@ -27,7 +27,6 @@ import {
   parseAt,
   plannedPerDay,
   type RoutineTrigger,
-  serverTimezone,
   validTimezone,
 } from "./routine-time.ts";
 import type { Runtime } from "./runtime.ts";
@@ -56,15 +55,6 @@ const RESERVE_TIMEOUT = 2 * MINUTE;
 const TICK_TOLERANCE = MINUTE;
 
 const iso = (ms: number) => new Date(ms).toISOString();
-
-/** Zone for a routine without its own: the plugin setting, else the server's. */
-export function routineZone(rt: Runtime): string {
-  const z = rt.settings.routineTimezone?.trim();
-  return z && validTimezone(z) ? z : serverTimezone();
-}
-
-/** Routine runs may hold at most this many of the agent's worker slots (design §8). */
-export const routineCap = (maxWorkers: number): number => Math.max(1, maxWorkers - 1);
 
 export function scopeHashOf(r: Pick<Routine, "trigger" | "action" | "authorised">): string {
   return sha256(JSON.stringify([r.trigger, r.action, r.authorised])).slice(0, 16);
@@ -406,7 +396,7 @@ async function storeRoutine(
   if (!title) throw new Error("A routine needs a title.");
   if (!brief) throw new Error("A routine needs a brief: what the run should do.");
   if (brief.length > MAX_BRIEF) throw new Error(`A brief holds at most ${MAX_BRIEF} characters.`);
-  const zone = routineZone(rt);
+  const zone = rt.clockZone();
   const trigger: RoutineTrigger | string =
     args.when.type === "thread"
       ? {
@@ -573,7 +563,7 @@ function stateOf(r: Routine): string {
 /** agents_routines. */
 export function listRoutines(rt: Runtime, slug: string, now = Date.now()): string {
   const file = rt.store.require(slug).routines;
-  const zone = routineZone(rt);
+  const zone = rt.clockZone();
   const lines = [
     `Now: ${fmtLocal(now, zone)} (${zone})`,
     `Runs in the last 24 h: this agent ${agentRuns(rt, slug, now)} of ${rt.settings.routineRunsPerAgentDay}, all agents ${allRuns(rt, now)} of ${allRunsLimit(rt)}.`,
@@ -691,7 +681,7 @@ export async function changeRoutine(
         first ? `routine approved and turned on «${r.title}»` : `routine resumed «${r.title}»`,
       );
       rt.signal(slug, "routines");
-      const tz = r.trigger.type === "cron" ? r.trigger.timezone : routineZone(rt);
+      const tz = r.trigger.type === "cron" ? r.trigger.timezone : rt.clockZone();
       if (next === null) return { state: "on", note: triggerText(r.trigger) };
       return { state: "on", next: fmtLocal(next, tz), timezone: tz };
     }
@@ -830,7 +820,7 @@ export async function fireRoutine(
     };
   if (record.tasks.tasks.some((t) => t.routine?.id === r.id && (t.state === "queued" || isLive(t))))
     return skipped("The previous run is still running.", "busy");
-  const tz = r.trigger.type === "cron" ? r.trigger.timezone : routineZone(rt);
+  const tz = r.trigger.type === "cron" ? r.trigger.timezone : rt.clockZone();
   if (r.lastStartAt) {
     const since = now - Date.parse(r.lastStartAt);
     // Clock runs may start a tick early; event routines keep an hourly floor.
@@ -1020,7 +1010,7 @@ async function routineTask(
     choice = await resolveModel(rt, { kind: r.action.taskKind, where });
   }
   if ("error" in choice) throw new Error(choice.error);
-  const planned = await rt.planWhere(where, r.action.taskKind, slug, ref);
+  const planned = await rt.planWhere(where);
   if (typeof planned === "string") throw new Error(planned);
   const now = iso(Date.now());
   return {
@@ -1202,7 +1192,7 @@ async function handleDue(rt: Runtime, slug: string, id: string, now: number): Pr
   // One line for routines that run daily or less often, and one-time ones.
   const after = r.trigger.type === "once" ? null : nextAfter(r.trigger, missed);
   if (after === null || after - missed >= DAY) {
-    const tz = r.trigger.type === "cron" ? r.trigger.timezone : routineZone(rt);
+    const tz = r.trigger.type === "cron" ? r.trigger.timezone : rt.clockZone();
     await notice(
       rt,
       slug,
@@ -1313,7 +1303,7 @@ export async function onThreadFailed(
       const title = (thread.title || thread.titleFallback || "(untitled)").replace(/[\r\n]+/g, " ");
       const payload = [
         `Thread: «${title}» (${thread.id})`,
-        `Failed at: ${fmtLocal(failedAt, routineZone(rt))} (${routineZone(rt)})`,
+        `Failed at: ${fmtLocal(failedAt, rt.clockZone())} (${rt.clockZone()})`,
         `Error: ${error?.trim() ? cut(error.trim(), 1500) : "(no error text)"}`,
         `Read it with: bb thread log ${thread.id}`,
       ].join("\n");
@@ -1488,7 +1478,7 @@ export async function cliToggle(
 /** `bb agents routine list`: what the CLI shows and accepts. */
 export function routineRows(rt: Runtime, slug: string, now = Date.now()) {
   const file = rt.store.require(slug).routines;
-  const zone = routineZone(rt);
+  const zone = rt.clockZone();
   return file.routines.map((r) => {
     const tz = r.trigger.type === "cron" ? r.trigger.timezone : zone;
     const last = [...file.runs].reverse().find((x) => x.routine === r.id);

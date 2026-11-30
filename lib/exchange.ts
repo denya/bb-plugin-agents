@@ -5,7 +5,7 @@
 
 import { randomBytes } from "node:crypto";
 import { newClientKey, sha256 } from "./ids.ts";
-import type { Runtime } from "./runtime.ts";
+import { isSandbox, type Runtime } from "./runtime.ts";
 import type { ExchangeItem, ExchangeRef, PendingReturn, Task, UserEntry } from "./types.ts";
 
 const MAX_DEPTH = 2;
@@ -16,7 +16,6 @@ const DAY = 24 * HOUR;
 const MAX_RESULTS = 3;
 const SOURCE_MAX = 1500;
 
-const isSandbox = (slug: string) => slug.startsWith("sandbox");
 const newExchangeId = () =>
   `x_${Array.from(randomBytes(6), (b) => "abcdefghijklmnopqrstuvwxyz0123456789"[b % 36]).join("")}`;
 

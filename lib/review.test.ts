@@ -43,15 +43,15 @@ test("read mode refuses '..' and symlinks that reach a denied folder", async () 
     {},
     { hosts: { pathsExist: async () => ({ existence: {} }) } },
   );
-  const viaDots = await rt.planWhere(
-    { mode: "read", path: join(homedir(), "nonexistent-x", "..", ".ssh") },
-    "text",
-  );
+  const viaDots = await rt.planWhere({
+    mode: "read",
+    path: join(homedir(), "nonexistent-x", "..", ".ssh"),
+  });
   expect(viaDots).toBe("That folder is not allowed for a task.");
   const links = await mkdtemp(join(tmpdir(), "agents-link-"));
   await mkdir(join(root, "s"), { recursive: true });
   await symlink(root, join(links, "to-agents"));
-  const viaLink = await rt.planWhere({ mode: "read", path: join(links, "to-agents", "s") }, "text");
+  const viaLink = await rt.planWhere({ mode: "read", path: join(links, "to-agents", "s") });
   expect(viaLink).toBe("That folder is not allowed for a task.");
 });
 
