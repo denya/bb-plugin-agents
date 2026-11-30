@@ -863,6 +863,12 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         .optional()
         .describe("when-something (default): a run that finds nothing leaves no card"),
       wake: z.boolean().optional().describe("default true: you get each result and act on it"),
+      computer: z
+        .boolean()
+        .optional()
+        .describe(
+          "true: each run gets this agent's own browser (a real Chrome with saved logins; logins from the user's 1Password vault); needs the Agent VM plugin",
+        ),
       confirmed: z
         .boolean()
         .optional()

@@ -53,6 +53,7 @@ const routine = z.object({
     reasoning: z.string().optional(),
     report: z.enum(["always", "when-something"]),
     wake: z.boolean(),
+    computer: z.boolean().optional(),
   }),
   authorised: z.array(z.string()),
   paused: z.enum(["user", "failures", "expired", "blocked"]).nullable(),

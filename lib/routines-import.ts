@@ -41,6 +41,7 @@ const spec = z.object({
   reasoning: z.string().min(1).max(20).optional(),
   report: z.enum(["when-something", "always"]).optional(),
   wake: z.boolean().optional(),
+  computer: z.boolean().optional(),
 });
 
 /** One item: the spec itself, or `{ agent, args: spec }` (also `{ agent, ...spec }`). */
