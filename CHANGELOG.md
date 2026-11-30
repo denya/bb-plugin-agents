@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.37
+
+- The agent menu (right-click on an agent, or its "…" button) is drawn with
+  BB's own menu components: the same spacing, icons and keyboard as BB's
+  thread menus. On a phone a long press opens it as a sheet.
+
 ## 0.2.36
 
 - Routines can watch named chats without a model. A routine saved with a
