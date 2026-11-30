@@ -253,6 +253,18 @@ export class Runtime {
   holdFilesMs = 20_000;
   /** The pending wait of each agent; drainOutbox leaves held messages alone meanwhile. */
   private holdTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  /**
+   * Set when the plugin is reloaded or disabled. The old instance can still get
+   * a thread event or a timer; it must not send or write delivery states then
+   * (its API handle is stale, so a send fails and marks messages uncertain).
+   */
+  disposed = false;
+
+  dispose(): void {
+    this.disposed = true;
+    for (const t of this.holdTimers.values()) clearTimeout(t);
+    this.holdTimers.clear();
+  }
   /** The send check; tests put a fake here. */
   verifier: Verifier = threadVerifier;
   /** The approval check for delegates and quoted user words; tests put a fake here. */
@@ -796,6 +808,7 @@ export class Runtime {
 
   /** (Re)starts the wait before held messages go to the front desk. */
   private holdFor(slug: string, ms: number): void {
+    if (this.disposed) return;
     const old = this.holdTimers.get(slug);
     if (old) clearTimeout(old);
     const timer = setTimeout(() => {
@@ -1043,6 +1056,7 @@ export class Runtime {
 
   /** Sends the next held item when the front desk is free. Inside the queue. */
   async drainOutbox(slug: string, trustAwaiting = true): Promise<void> {
+    if (this.disposed) return;
     const next = this.nextHeld(slug);
     if (!next || (await this.frontDeskBusy(slug, trustAwaiting))) return;
     if (next.wake) {

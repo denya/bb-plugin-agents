@@ -221,3 +221,28 @@ test("the user's messages wait for the next one and go to the front desk as one 
     Array.from({ length: 4 }, () => ["sent", false]),
   );
 });
+
+test("a disposed runtime (plugin reloaded) leaves held messages alone", async () => {
+  const sent: string[] = [];
+  const { rt, store } = await fakeRuntime({
+    get: async () => ({ id: "thr_fd", status: "idle", queuedMessageCount: 0 }),
+    send: async (args: { input: Array<{ text: string; visibility?: string }> }) => {
+      sent.push(textOf(args));
+      return { ok: true, delivery: "sent", messageSequence: sent.length };
+    },
+  });
+  rt.holdMs = 30;
+  await rt.chatSend("s", {
+    clientKey: key(1),
+    text: "hello",
+    attachments: [],
+    replyTo: null,
+    sender: { kind: "user" },
+  });
+  rt.dispose();
+  await new Promise((r) => setTimeout(r, 80));
+  await store.run("s", () => rt.drainOutbox("s"));
+  expect(sent).toEqual([]);
+  const user = store.view("s").find((e): e is UserEntry => e.kind === "user");
+  expect([user?.delivery, user?.held]).toEqual(["queued", true]);
+});

@@ -1698,6 +1698,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
   bb.onDispose(() => {
     disposed = true;
     clearTimeout(startup);
+    rt.dispose();
   });
   bb.log.info(`loaded ${store.slugs().length} agent(s) from ${store.root}`);
 }
