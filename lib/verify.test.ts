@@ -1,11 +1,13 @@
 // The send check's pure parts and the checker thread, on a fake SDK.
 
 import { expect, test } from "bun:test";
-import { fakeRuntime } from "./fakes.ts";
+import { fakeRuntime, userTurn } from "./fakes.ts";
 import type { Task } from "./types.ts";
 import {
   clientAgents,
+  contextLists,
   duplicateProblem,
+  gate,
   parseVerdict,
   policy,
   threadVerifier,
@@ -193,4 +195,75 @@ test("duplicate: the user's own words again in another message of theirs are a n
   expect(duplicateProblem([sent], "thr_a", "Иванову: да", now, "c_000010")).toBeTruthy();
   // Not the user's words passed on (an agent's own question): compared by text as before.
   expect(duplicateProblem([sent], "thr_a", "Иванову: да", now, null)).toBeTruthy();
+});
+
+test("duplicate: an old task with no turn recorded keeps the strict rule; a delivery at sequence 0 did leave", () => {
+  const now = Date.now();
+  const base = {
+    brief: "Иванову: да",
+    createdAt: new Date(now - 60_000).toISOString(),
+  };
+  const old = {
+    ...base,
+    state: "done",
+    route: { threadId: "thr_a", turnId: "t1", deliverySeq: 3 },
+  } as unknown as Task;
+  expect(duplicateProblem([old], "thr_a", "Иванову: да", now, "c_000014")).toBeTruthy();
+  const atZero = {
+    ...base,
+    state: "failed",
+    route: { threadId: "thr_a", turnId: null, deliverySeq: 0 },
+  } as unknown as Task;
+  expect(duplicateProblem([atZero], "thr_a", "Иванову: да", now)).toBeTruthy();
+});
+
+test("the gate: the user's own words again pass on their own message; an agent's repeat does not; a send that never left is not shown to the checker", async () => {
+  const { rt } = await fakeRuntime({ list: async () => [] });
+  const seen: VerifyContext[] = [];
+  rt.verifier = async (_rt, c) => {
+    seen.push(c);
+    return { verdict: { ok: true }, model: "fake/check", ms: 0 };
+  };
+  const record = rt.store.require("s");
+  const sent = {
+    ref: "t_aaaaa1",
+    brief: "Иванову: да",
+    state: "done",
+    turn: "c_000900",
+    createdAt: new Date().toISOString(),
+    route: { threadId: "thr_a", turnId: "t1", deliverySeq: 3 },
+  } as unknown as Task;
+  const neverLeft = {
+    ref: "t_aaaaa2",
+    brief: "Не ушло",
+    state: "failed",
+    turn: "c_000900",
+    createdAt: new Date().toISOString(),
+    route: { threadId: "thr_a", turnId: null, deliverySeq: null },
+  } as unknown as Task;
+  record.tasks.tasks = [sent, neverLeft];
+  const input = {
+    threadId: "thr_a",
+    title: "Иванов",
+    projectId: "proj_personal",
+    text: "Иванову: да",
+    userRequest: "Иванову: да",
+    similar: [],
+    tainted: false,
+  };
+  // The user's own new message with the same words.
+  const mine = await userTurn(rt.store, "s", "Иванову: да");
+  expect(mine).not.toBe("c_000900");
+  expect(await gate(rt, "s", { ...input, kind: "verbatim" })).toMatchObject({ send: true });
+  expect(seen[0]?.recent).toEqual(["Иванову: да"]);
+  // The agent's own question with the same text: a repeat.
+  expect(await gate(rt, "s", { ...input, kind: "ask" })).toMatchObject({
+    block: expect.stringContaining("same message"),
+  });
+  // On a wake nothing of the user's is being passed on: a repeat too.
+  record.agent.frontDesk.turnEntryId = "wake:t_aaaaa1:1";
+  expect(await gate(rt, "s", { ...input, kind: "verbatim" })).toMatchObject({
+    block: expect.stringContaining("same message"),
+  });
+  expect((await contextLists(rt, "s", "thr_a")).recent).toEqual(["Иванову: да"]);
 });

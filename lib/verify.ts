@@ -127,6 +127,10 @@ export function parseVerdict(text: string): Verdict {
 
 const norm = (s: string) => oneLine(s).toLocaleLowerCase();
 
+/** A routed message that failed before the thread took it: it never went. */
+const neverLeft = (x: Task) =>
+  x.state === "failed" && !x.route?.turnId && (x.route?.deliverySeq ?? null) === null;
+
 /**
  * The same text from this agent into this thread within the hour: stopped
  * without a model. Two things are not a repeat:
@@ -144,8 +148,6 @@ export function duplicateProblem(
   verbatimTurn: string | null = null,
 ): string | null {
   const t = norm(text);
-  const neverLeft = (x: Task) =>
-    x.state === "failed" && !x.route?.turnId && (x.route?.deliverySeq ?? null) === null;
   const dup = tasks.some(
     (x) =>
       x.route?.threadId === threadId &&
@@ -326,8 +328,10 @@ export async function contextLists(
   threadId: string,
 ): Promise<{ recent: string[]; siblings: string[]; owner: string | null }> {
   const tasks = rt.store.require(slug).tasks.tasks;
+  // What did go into the thread: a send that never left is not one of them,
+  // or the checker would call its retry a repeat.
   const recent = tasks
-    .filter((t) => t.route?.threadId === threadId)
+    .filter((t) => t.route?.threadId === threadId && !neverLeft(t))
     .slice(-3)
     .map((t) => t.brief);
   const ownerSlug = boundAgent(rt, threadId);
