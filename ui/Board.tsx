@@ -310,7 +310,7 @@ function Card({ board, card }: { board: string; card: BoardCard }) {
             #{card.pick.order} → {card.pick.agent}
           </span>
         ) : null}
-        {card.at ? (
+        {card.at && !card.pick ? (
           <span className="ml-auto whitespace-nowrap text-muted-foreground">{time(card.at)}</span>
         ) : null}
       </div>
@@ -394,23 +394,45 @@ function LoopItem({ job, side }: { job: string; side: LoopSide | null }) {
   );
 }
 
+function wide(): boolean {
+  try {
+    return window.matchMedia("(min-width: 640px)").matches;
+  } catch {
+    return true;
+  }
+}
+
 function Loop({ view }: { view: BoardView }) {
   const { loop } = view;
+  // Open on a wide window; one line on a phone, so «Waiting on you» stays in view.
+  const [open, setOpen] = useState(wide);
   if (!loop.builder && !loop.designer && !loop.lead) return null;
   const b = loop.builder?.agent ?? "the builder";
   const l = loop.lead?.agent ?? "the lead";
   const d = loop.designer?.agent ?? "the designer";
+  const now = (s: LoopSide | null) => (s ? `${s.agent}: ${s.now ? "working" : "idle"}` : null);
   return (
     <section aria-label="Work loop" className="px-4 pb-2">
-      <div className="mb-1 text-xs text-muted-foreground">
-        Loop: {b} takes Next in order and reports to {l}; {d} checks UI before release; {l} refills
-        Next ({loop.next} there now).
-      </div>
-      <div className="grid gap-2 sm:grid-cols-3">
-        <LoopItem job="builds" side={loop.builder} />
-        <LoopItem job="checks UI" side={loop.designer} />
-        <LoopItem job="decides, refills Next" side={loop.lead} />
-      </div>
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+        className="mb-1 flex w-full items-start gap-1 rounded text-left text-xs text-muted-foreground hover:text-foreground"
+      >
+        <span aria-hidden="true">{open ? "▾" : "▸"}</span>
+        <span>
+          {open
+            ? `Loop: ${b} takes Next in order and reports to ${l}; ${d} checks UI before release; ${l} refills Next (${loop.next} there now).`
+            : `Loop · ${[now(loop.builder), now(loop.designer), now(loop.lead)].filter(Boolean).join(" · ")} · Next ${loop.next}`}
+        </span>
+      </button>
+      {open ? (
+        <div className="grid gap-2 sm:grid-cols-3">
+          <LoopItem job="builds" side={loop.builder} />
+          <LoopItem job="checks UI" side={loop.designer} />
+          <LoopItem job="decides, refills Next" side={loop.lead} />
+        </div>
+      ) : null}
     </section>
   );
 }
