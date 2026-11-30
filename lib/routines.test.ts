@@ -6,14 +6,18 @@ import { newClientKey } from "./ids.ts";
 import { MINUTE } from "./routine-time.ts";
 import {
   fireRoutine,
+  listRoutines,
+  ROUTINE_QUESTION_MS,
   routineDo,
   routineRefusal,
   saveRoutine,
   settleRun,
   sweepRoutines,
 } from "./routines.ts";
+import { routinesView } from "./routines-view.ts";
 import { nextToStart, type Runtime } from "./runtime.ts";
 import { emptyFrontDesk, newAgentJson, Store } from "./store.ts";
+import { dismissNeeds } from "./tasks.ts";
 import { parseEnvelope } from "./turns.ts";
 import type { Task, UserEntry } from "./types.ts";
 
@@ -442,6 +446,81 @@ describe("settle", () => {
     await sweepRoutines(rt, NOW + MINUTE);
     await settleRun(rt, "s", task);
     expect(rt.store.require("s").routines.routines[0]?.failures).toBe(1);
+  });
+});
+
+describe("a run's open question (B-052)", () => {
+  const ask = async (rt: Runtime, savedId: string, now: number) => {
+    await fireRoutine(rt, "s", savedId, { cause: "manual", scheduledFor: null, now });
+    const task = rt.store.require("s").tasks.tasks.at(-1) as Task;
+    await (
+      rt as unknown as { onWorkerOutcome: (s: string, t: Task, o: unknown) => Promise<void> }
+    ).onWorkerOutcome("s", task, {
+      turnId: `turn_${task.ref}`,
+      status: "completed",
+      text: "STATUS: question\nНет логина к порталу. Сохрани доступ.",
+      error: null,
+      seq: 5,
+      ranMs: 1000,
+    });
+    return task;
+  };
+  const fireAt = (rt: Runtime, id: string, now: number) =>
+    fireRoutine(rt, "s", id, { cause: "schedule", scheduledFor: now, now });
+
+  test("no new run asks again while the question waits; the run fails after 24 h", async () => {
+    const { rt, spawned } = await setup();
+    await userTurn(rt);
+    const saved = await saveRoutine(rt, "s", weekly, NOW);
+    if (!("id" in saved)) throw new Error("expected a save");
+    const task = await ask(rt, saved.id, NOW);
+    expect(task.state).toBe("needs_you");
+    expect(task.needsYou?.since).toBeTruthy();
+    // Next scheduled runs (13:25, the next day…) are skipped, with no second question.
+    const later = await fireAt(rt, saved.id, NOW + 6 * 60 * MINUTE);
+    expect(later.code).toBe("waiting");
+    expect(spawned).toHaveLength(1);
+    expect(listRoutines(rt, "s", NOW + 6 * 60 * MINUTE)).toContain("waits for the user's answer");
+    expect((await routinesView(rt, "s", NOW + 6 * 60 * MINUTE)).routines[0]?.waitingAnswer).toBe(
+      true,
+    );
+    // Unanswered for 24 h: the run fails and counts toward the 3-failure pause.
+    const since = Date.parse(task.needsYou?.since as string);
+    await sweepRoutines(rt, since + ROUTINE_QUESTION_MS + MINUTE);
+    const run = rt.store.require("s").routines.runs.find((x) => x.id === task.routine?.run);
+    expect(run?.status).toBe("failed");
+    expect(rt.store.require("s").routines.routines[0]?.failures).toBe(1);
+    // The question is no longer holding the routine.
+    const next = await fireAt(rt, saved.id, since + ROUTINE_QUESTION_MS + 2 * MINUTE);
+    expect(next.status).toBe("started");
+  });
+
+  test("dismissing the question ends the run and lets the routine run again", async () => {
+    const { rt, spawned } = await setup();
+    await userTurn(rt);
+    const saved = await saveRoutine(rt, "s", weekly, NOW);
+    if (!("id" in saved)) throw new Error("expected a save");
+    const task = await ask(rt, saved.id, NOW);
+    await rt.store.run("s", () => dismissNeeds(rt, "s", task.ref));
+    await sweepRoutines(rt, NOW + MINUTE);
+    const run = rt.store.require("s").routines.runs.find((x) => x.id === task.routine?.run);
+    expect(run?.status).toBe("reported");
+    expect((await fireAt(rt, saved.id, NOW + 60 * MINUTE)).status).toBe("started");
+    expect(spawned).toHaveLength(2);
+  });
+
+  test("the user's own Run goes ahead even while a question waits", async () => {
+    const { rt } = await setup();
+    await userTurn(rt);
+    const saved = await saveRoutine(rt, "s", weekly, NOW);
+    if (!("id" in saved)) throw new Error("expected a save");
+    await ask(rt, saved.id, NOW);
+    const manual = await fireRoutine(rt, "s", saved.id, {
+      cause: "manual",
+      scheduledFor: null,
+      now: NOW + 30 * MINUTE,
+    });
+    expect(manual.status).toBe("started");
   });
 });
 

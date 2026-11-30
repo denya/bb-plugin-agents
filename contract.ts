@@ -49,6 +49,7 @@ const routineView = z.object({
   why: z.string().nullable(),
   next: z.object({ at: z.string(), when: z.string() }).nullable(),
   running: z.boolean(),
+  waitingAnswer: z.boolean(),
   last: routineRun.nullable(),
   recent: z.array(routineRun).max(5),
   runs24h: z.number().int(),

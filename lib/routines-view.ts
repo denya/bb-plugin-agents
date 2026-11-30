@@ -21,6 +21,7 @@ import {
   EVENT_GAP_MINUTES,
   type FireCode,
   fireRoutine,
+  openQuestion,
   unapproved,
 } from "./routines.ts";
 import type { Runtime } from "./runtime.ts";
@@ -238,6 +239,8 @@ export interface RoutineView {
   why: string | null;
   next: { at: string; when: string } | null;
   running: boolean;
+  /** An earlier run's question waits: scheduled runs skip until it is answered (B-052). */
+  waitingAnswer: boolean;
   last: RoutineRunView | null;
   /** Newest first, at most five. */
   recent: RoutineRunView[];
@@ -353,6 +356,7 @@ export async function routinesView(
         running: record.tasks.tasks.some(
           (t) => t.routine?.id === r.id && (t.state === "queued" || isLive(t)),
         ),
+        waitingAnswer: openQuestion(rt, slug, r.id, now),
         last: recent[0] ?? null,
         recent,
         runs24h: file.charges.filter((c) => c.routine === r.id && Date.parse(c.at) > now - DAY)
@@ -401,6 +405,8 @@ function refusalText(
       );
     case "busy":
       return "The previous run is still going. Wait for its result.";
+    case "waiting":
+      return "An earlier run asked you a question. Answer or dismiss it first.";
     case "blocked":
       return `Blocked: ${note ?? "its saved scope is no longer valid"}. Ask the agent in chat to save it again.`;
     case "archived":

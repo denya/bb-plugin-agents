@@ -132,6 +132,12 @@ function RoutineRow({ slug, r, zone }: { slug: string; r: View; zone: string }) 
             Running now
           </p>
         ) : null}
+        {r.waitingAnswer ? (
+          <p className="break-words text-xs text-foreground">
+            Waits for your answer to its last question. Scheduled runs skip until you answer or
+            dismiss it.
+          </p>
+        ) : null}
         {r.next ? (
           <p className="text-xs text-muted-foreground">
             Next: {r.next.when}

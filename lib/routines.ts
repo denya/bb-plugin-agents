@@ -585,6 +585,7 @@ export function listRoutines(rt: Runtime, slug: string, now = Date.now()): strin
           : "") +
         (last ? ` · last ${fmtLocal(Date.parse(last.firedAt), tz)} ${last.status}` : "") +
         (busy ? " · running now" : "") +
+        (!busy && openQuestion(rt, slug, r.id, now) ? " · waits for the user's answer" : "") +
         ` · ${today} runs in 24 h`,
     );
   }
@@ -720,6 +721,7 @@ export type FireCode =
   | "blocked"
   | "duplicate"
   | "busy"
+  | "waiting"
   | "too-soon"
   | "budget"
   | "start-failed";
@@ -820,6 +822,10 @@ export async function fireRoutine(
     };
   if (record.tasks.tasks.some((t) => t.routine?.id === r.id && (t.state === "queued" || isLive(t))))
     return skipped("The previous run is still running.", "busy");
+  // An earlier run's question still waits: a new run would only ask it again (B-052).
+  // The user's own Run goes ahead.
+  if (!askedNow(opts.cause) && openQuestion(rt, slug, r.id, now))
+    return skipped("An earlier run's question still waits for the user's answer.", "waiting");
   const tz = r.trigger.type === "cron" ? r.trigger.timezone : rt.clockZone();
   if (r.lastStartAt) {
     const since = now - Date.parse(r.lastStartAt);
@@ -1073,11 +1079,39 @@ async function countFailure(
 }
 
 /**
+ * How long a run's question keeps the routine from running again (B-052).
+ * Past it the run counts as failed, so a question nobody answers ends in the
+ * 3-failure pause instead of holding the routine silently forever.
+ */
+export const ROUTINE_QUESTION_MS = 24 * 60 * 60 * 1000;
+
+/** A run of this routine that ended with a question the user has not answered or dismissed. */
+export function openQuestion(rt: Runtime, slug: string, routineId: string, now: number): boolean {
+  const record = rt.store.require(slug);
+  return record.tasks.tasks.some((t) => {
+    if (t.routine?.id !== routineId || t.state !== "needs_you") return false;
+    if (t.needsYou?.type !== "question" || t.needsYou.dismissedAt) return false;
+    const run = record.routines.runs.find((x) => x.id === t.routine?.run);
+    if (run && run.status !== "reserved" && run.status !== "running") return false;
+    return now - questionSince(t) < ROUTINE_QUESTION_MS;
+  });
+}
+
+function questionSince(t: Task): number {
+  return Date.parse(t.needsYou?.since ?? t.finishedAt ?? t.startedAt ?? t.createdAt);
+}
+
+/**
  * Takes a run's status from its task. Idempotent: called
  * when the worker settles and again by the sweep, which also catches spawn
  * failures and gone threads. Inside the agent queue.
  */
-export async function settleRun(rt: Runtime, slug: string, task: Task): Promise<void> {
+export async function settleRun(
+  rt: Runtime,
+  slug: string,
+  task: Task,
+  now = Date.now(),
+): Promise<void> {
   if (!task.routine) return;
   const file = rt.store.require(slug).routines;
   const run = file.runs.find((x) => x.id === task.routine?.run);
@@ -1087,8 +1121,22 @@ export async function settleRun(rt: Runtime, slug: string, task: Task): Promise<
     case "queued":
     case "starting":
     case "running":
-    case "needs_you":
       return;
+    case "needs_you": {
+      // A question ends the run once the user dismisses it, or as a failure
+      // once it waited ROUTINE_QUESTION_MS; till then new runs wait (B-052).
+      if (task.needsYou?.type !== "question") return;
+      if (task.needsYou.dismissedAt) {
+        run.status = "reported";
+        run.note = "question dismissed";
+        break;
+      }
+      if (now - questionSince(task) < ROUTINE_QUESTION_MS) return;
+      run.status = "failed";
+      run.note = "its question went unanswered for 24 h";
+      if (r) await countFailure(rt, slug, r, run.note, task);
+      break;
+    }
     case "done":
       run.status = task.routine.quiet ? "quiet" : "reported";
       if (r) r.failures = 0;
@@ -1133,7 +1181,7 @@ async function settleOpen(rt: Runtime, slug: string, now: number): Promise<void>
     if (run.status !== "reserved" && run.status !== "running") continue;
     const task = run.task ? rt.store.task(slug, run.task) : undefined;
     if (task) {
-      await settleRun(rt, slug, task);
+      await settleRun(rt, slug, task, now);
       continue;
     }
     if (run.status === "reserved" && now - Date.parse(run.firedAt) < RESERVE_TIMEOUT) continue;
@@ -1363,6 +1411,7 @@ const CLI_CODES: Record<FireCode, string> = {
   blocked: "routine_blocked",
   duplicate: "routine_duplicate",
   busy: "routine_busy",
+  waiting: "routine_waiting",
   "too-soon": "routine_too_soon",
   budget: "routine_budget",
   "start-failed": "routine_start_failed",
