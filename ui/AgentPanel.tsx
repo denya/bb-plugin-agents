@@ -1500,7 +1500,8 @@ export function AgentTab({ subPath }: { subPath: string }) {
             <p className="line-clamp-2 text-xs text-muted-foreground">{agent.role}</p>
           ) : null}
           <p className="mt-0.5 text-xs text-muted-foreground">
-            {modelName(agent.defaultModel.model)} · {agent.defaultModel.reasoningLevel}
+            {modelName((agent.pick ?? agent.defaultModel).model)} ·{" "}
+            {(agent.pick ?? agent.defaultModel).reasoningLevel}
           </p>
         </div>
       </div>

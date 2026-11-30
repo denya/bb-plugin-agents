@@ -130,13 +130,16 @@ test("an agent's model on another provider is saved and moves the front desk to 
 });
 
 test("a composer pick stays for the next messages, survives a reload and is cleared by null", async () => {
-  const { rt, root, sends, spawns, say } = await setup();
+  const { rt, root, sends, spawns, say, signals } = await setup();
+  const before = signals.length;
   const kept = await setAgentPick(rt, "s", {
     providerId: "codex",
     model: "gpt-6.2-sol",
     reasoningLevel: "high",
   });
   expect(kept.pick).toEqual({ providerId: "codex", model: "gpt-6.2-sol", reasoningLevel: "high" });
+  // Open pages refresh: the same signal as any other change of the agent.
+  expect(JSON.stringify(signals.slice(before))).toContain("updated");
 
   // Saved to disk: a fresh store (a reload) still has it.
   const again = new Store(root);

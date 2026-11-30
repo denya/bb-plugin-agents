@@ -234,6 +234,8 @@ export async function setAgentPick(
     const a = rt.store.require(slug).agent;
     a.pick = checked;
     await rt.store.saveAgent(slug);
+    // Other open pages (and the panel header) refresh as after any change.
+    rt.signal(slug, "updated");
     return summarize(rt, slug);
   });
 }
