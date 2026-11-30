@@ -81,6 +81,10 @@ stays fast and cheap however long the topic lives.
     the user stated, at most 500 characters, 5,000 in total. Notes with
     document numbers, addresses, health or bank data are refused. Working
     notes (2,000 characters) track live lines of work.
+    Exception (): an agent the user switches `healthNotes` on for
+    (`bb agents set <slug> --health-notes on`) may keep health facts in its own
+    notes. Such notes stay local-only: never sent to shared memory, Notion or
+    any other outside service. Every other kind is still refused there.
 12. **Plain files, one writer.** Everything lives as JSON, JSONL and Markdown
     under `agentsRoot` (default `~/.bb/agents`). The plugin is the only writer;
     there is no database. Disabling the plugin leaves the files and threads.

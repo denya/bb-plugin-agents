@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.19
+
+- Health notes: `bb agents set <slug> --health-notes on` lets that agent keep
+  health facts in its own notes (exception to PRINCIPLES 11). Such notes stay
+  local-only and never go to shared memory; other sensitive data is still
+  refused. Off by default.
+
 ## 0.2.18
 
 - Board on a phone: the loop strip folds to one line, so «Waiting on you» is

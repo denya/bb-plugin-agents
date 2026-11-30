@@ -1,6 +1,10 @@
 // What a note may not hold (PRINCIPLES 11): document numbers, addresses,
 // health or bank data, and secrets. Patterns match English, Spanish and Russian
 // input: notes are the user's words, whatever language they write in.
+// Exception (): an agent the user switched `healthNotes` on for may
+// keep health facts in its own notes; callers pass { allowHealth: true } for the
+// refusal only. Sync still uses the full check, so such a note stays local-only
+// and never reaches shared memory or any outside service.
 
 const UUID = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
 const URL = /https?:\/\/\S+/gi;
@@ -31,9 +35,18 @@ const PATTERNS: Array<[string, RegExp]> = [
   ],
 ];
 
-/** Returns the name of the first pattern that matches, or null. */
-export function sensitiveKind(text: string): string | null {
-  for (const [name, re] of PATTERNS) if (re.test(text)) return name;
+/**
+ * Returns the name of the first pattern that matches, or null. allowHealth
+ * skips only the health pattern; every other kind still counts.
+ */
+export function sensitiveKind(
+  text: string,
+  opts: { allowHealth?: boolean | undefined } = {},
+): string | null {
+  for (const [name, re] of PATTERNS) {
+    if (opts.allowHealth && name === "health") continue;
+    if (re.test(text)) return name;
+  }
   // A long mixed-case token with a digit, after links and UUIDs are removed.
   const stripped = text.replace(URL, " ").replace(UUID, " ");
   for (const m of stripped.matchAll(/[A-Za-z0-9_-]{32,}/g)) {

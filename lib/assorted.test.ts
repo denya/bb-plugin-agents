@@ -324,3 +324,35 @@ test("the copy guard refuses symlinks into other agents' folders and .env", asyn
   for (const p of [join(dir, "agent-link"), join(dir, ".env")])
     expect(await mayCopy(p, root, kept), p).toMatchObject({ ok: false });
 });
+
+test("healthNotes lets an agent keep a health fact as a local-only note; other kinds still refuse", () => {
+  // Exception to PRINCIPLES 11 (). Made-up examples.
+  const health = "Takes 20 mg of sertraline for depression";
+  const file = { schema: 1 as const, notes: [] as Note[], retractions: [] };
+  const ok = addNote(file, { text: health, by: "agent", allowHealth: true }, true);
+  expect(ok.ok).toBe(true);
+  if (!ok.ok) throw new Error("add");
+  expect(ok.note.sync.state).toBe("local-only");
+  for (const text of [
+    "IBAN ES9121000418450200051332 для аренды",
+    "Диагноз: диабет, адрес: ул. Ленина, д. 5, кв. 12",
+    "NIE X1234567L",
+  ]) {
+    const r = addNote(file, { text, by: "user", allowHealth: true }, true);
+    expect(r.ok, text).toBe(false);
+  }
+  const edit = replaceNote(
+    file,
+    { id: ok.note.id, text: "Диагноз: диабет второго типа", by: "user", allowHealth: true },
+    true,
+  );
+  expect(edit.ok).toBe(true);
+  // Without the switch the same edit is refused.
+  const refused = replaceNote(
+    file,
+    { id: ok.note.id, text: "Аллергия на пенициллин", by: "user" },
+    true,
+  );
+  expect(refused.ok).toBe(false);
+  expect(file.notes).toHaveLength(1);
+});

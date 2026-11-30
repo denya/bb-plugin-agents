@@ -36,6 +36,14 @@ function syncFor(text: string, sending: boolean): Note["sync"]["state"] {
   return sensitiveKind(text) ? "local-only" : "pending";
 }
 
+/**
+ * Whether a note may be saved. allowHealth: the agent's `healthNotes` switch
+ * (exception to PRINCIPLES 11,); other sensitive kinds still refuse.
+ */
+function refusedSensitive(text: string, allowHealth: boolean | undefined): boolean {
+  return sensitiveKind(text, { allowHealth }) !== null;
+}
+
 function checkText(text: string): string | null {
   const t = text.trim();
   if (!t) return "A note needs some text.";
@@ -45,7 +53,12 @@ function checkText(text: string): string | null {
 
 export function addNote(
   file: NotesJson,
-  input: { text: string; kind?: NoteKind | undefined; by: "agent" | "user" },
+  input: {
+    text: string;
+    kind?: NoteKind | undefined;
+    by: "agent" | "user";
+    allowHealth?: boolean | undefined;
+  },
   sending: boolean,
   now = new Date().toISOString(),
 ): NoteResult {
@@ -53,7 +66,7 @@ export function addNote(
   const bad = checkText(text);
   const used = notesUsed(file.notes);
   if (bad) return { ok: false, reason: bad, used, limit: LIMITS.notes };
-  if (sensitiveKind(text))
+  if (refusedSensitive(text, input.allowHealth))
     return { ok: false, reason: SENSITIVE_REFUSAL, used, limit: LIMITS.notes };
   const same = file.notes.find((n) => norm(n.text) === norm(text));
   if (same) return { ok: true, note: same, existed: true };
@@ -81,7 +94,13 @@ export function addNote(
 
 export function replaceNote(
   file: NotesJson,
-  input: { id: string; text: string; kind?: NoteKind | undefined; by: "agent" | "user" },
+  input: {
+    id: string;
+    text: string;
+    kind?: NoteKind | undefined;
+    by: "agent" | "user";
+    allowHealth?: boolean | undefined;
+  },
   sending: boolean,
   now = new Date().toISOString(),
 ): NoteResult {
@@ -91,7 +110,7 @@ export function replaceNote(
   const text = input.text.trim();
   const bad = checkText(text);
   if (bad) return { ok: false, reason: bad, used, limit: LIMITS.notes };
-  if (sensitiveKind(text))
+  if (refusedSensitive(text, input.allowHealth))
     return { ok: false, reason: SENSITIVE_REFUSAL, used, limit: LIMITS.notes };
   const next: Note = {
     ...note,

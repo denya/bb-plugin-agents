@@ -44,9 +44,14 @@ export function notesSave(
   return rt.store.run(input.slug, async () => {
     const file = rt.store.require(input.slug).notes;
     const sending = rt.hindsightSending(input.slug);
+    const allowHealth = rt.store.require(input.slug).agent.healthNotes === true;
     const res = input.id
-      ? replaceNote(file, { id: input.id, text: input.text, kind: input.kind, by: "user" }, sending)
-      : addNote(file, { text: input.text, kind: input.kind, by: "user" }, sending);
+      ? replaceNote(
+          file,
+          { id: input.id, text: input.text, kind: input.kind, by: "user", allowHealth },
+          sending,
+        )
+      : addNote(file, { text: input.text, kind: input.kind, by: "user", allowHealth }, sending);
     if (!res.ok) throw new Error(res.reason);
     if (!res.existed) await userChanged(rt, input.slug);
     return res.note;

@@ -210,7 +210,7 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
     }),
     set: cliCommand({
       summary:
-        "Change an agent: --section <name> | --no-section, --model, --provider, --reasoning, --emoji, --tags, --sync on|off, --delegates <agents> | --no-delegates",
+        "Change an agent: --section <name> | --no-section, --model, --provider, --reasoning, --emoji, --tags, --sync on|off, --delegates <agents> | --no-delegates, --health-notes on|off",
       positionals: [{ name: "slug", description: "Agent slug", required: true }],
       options: {
         section: { type: "string", description: "Section name" },
@@ -230,6 +230,10 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
             "Agent slugs, comma-separated, whose requests count as yours for technical work",
         },
         "no-delegates": { type: "boolean", description: "Remove all delegates" },
+        "health-notes": {
+          type: "string",
+          description: "Let this agent keep health facts in its notes (local only): on | off",
+        },
         json,
       },
       run: async ({ positionals, options }, ctx) => {
@@ -256,6 +260,9 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
           });
         if (options.sync && options.sync !== "on" && options.sync !== "off")
           throw new PluginCliError("--sync takes on or off.", { code: "usage" });
+        const hn = options["health-notes"];
+        if (hn && hn !== "on" && hn !== "off")
+          throw new PluginCliError("--health-notes takes on or off.", { code: "usage" });
         const a = await updateAgent(rt, {
           slug,
           ...(sectionId !== undefined ? { sectionId } : {}),
@@ -270,6 +277,7 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
               }
             : {}),
           ...(options.sync ? { hindsightSync: options.sync === "on" } : {}),
+          ...(hn ? { healthNotes: hn === "on" } : {}),
           ...(options["no-delegates"]
             ? { delegates: [] }
             : options.delegates !== undefined

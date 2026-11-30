@@ -117,6 +117,15 @@ note in the log, except into a client thread (`clientAgents`,
 `bb agents check <slug> --thread <id> [--request <text>] <question>` runs the
 check on a question without sending it (for tests).
 
+### Health notes
+
+Notes refuse health data (PRINCIPLES 11). `bb agents set <slug> --health-notes on`
+(refused from the plugin's own threads; no tool can set it) lets that agent keep
+health facts in its own notes, from the agent or the panel (). Such a
+note is local-only: it is never sent to shared memory. Document numbers,
+addresses, bank data and secrets are still refused. `--health-notes off` turns it
+back off; notes already saved stay.
+
 ### Delegates
 
 In an agent's Settings → Other agents → Trusted delegates (or `bb agents set

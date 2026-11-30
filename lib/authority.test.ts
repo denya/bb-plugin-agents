@@ -114,3 +114,19 @@ test("bindings, trust, owners and notes cannot be changed through the CLI from t
   expect(() => refuseFromPluginThread(rt, "thr_someone_elses", "Trust")).not.toThrow();
   expect(() => refuseFromPluginThread(rt, undefined, "Trust")).not.toThrow();
 });
+
+test("a health note is kept only by an agent with healthNotes on ()", async () => {
+  // Made-up example.
+  const note = { target: "note", op: "add", text: "Takes 20 mg of sertraline daily" } as const;
+  const on = await withUserMessage();
+  on.store.require("s").agent.frontDesk.turnEntryId = on.entryId;
+  on.store.require("s").agent.healthNotes = true;
+  const kept = await remember(on.rt, "s", note);
+  expect(kept.refused).toBeUndefined();
+  expect(on.store.require("s").notes.notes).toHaveLength(1);
+  const off = await withUserMessage();
+  off.store.require("s").agent.frontDesk.turnEntryId = off.entryId;
+  const res = await remember(off.rt, "s", note);
+  expect(res.refused).toMatch(/health/);
+  expect(off.store.require("s").notes.notes).toHaveLength(0);
+});

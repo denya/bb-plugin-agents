@@ -218,6 +218,8 @@ export interface AgentUpdate {
   mayBeAsked?: boolean | undefined;
   /** Delegate agents (slugs); [] clears. */
   delegates?: string[] | undefined;
+  /** Health facts allowed in this agent's notes (). */
+  healthNotes?: boolean | undefined;
 }
 
 /** The agent's default front-desk model, without the composer's pick. */
@@ -304,6 +306,10 @@ export async function updateAgent(rt: Runtime, input: AgentUpdate): Promise<Agen
     }
     if (input.mayAsk !== undefined) a.mayAsk = input.mayAsk;
     if (input.mayBeAsked !== undefined) a.mayBeAsked = input.mayBeAsked;
+    if (input.healthNotes !== undefined) {
+      if (input.healthNotes) a.healthNotes = true;
+      else delete a.healthNotes;
+    }
     if (input.delegates !== undefined) {
       const list = [...new Set(input.delegates.map((d) => d.trim()).filter(Boolean))];
       const bad = list.filter((d) => d === input.slug || !rt.store.get(d));
