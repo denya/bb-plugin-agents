@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.10
+
+- A worker's card or question shows in the agent's chat: one line in the
+  chat's language, the card itself under it (Show card / Hide card), and the
+  outcome after (done, declined, cancelled, timed out, dismissed). «Open
+  thread» on a worker message opens the thread beside the chat.
+
 ## 0.2.9
 
 - A switch «Agents' threads» (eye icon in BB's sidebar footer; also Settings →
