@@ -84,7 +84,8 @@ Or describe your own agent in a sentence or two.
   plugin settings to approve each change.
 - Shared memory is off unless you turn it on. You can point workers to your
   own memory skill, or connect a [Hindsight](https://github.com/vectorize-io/hindsight)
-  server, which works well with it.
+  server, which works well with it. Once Hindsight is connected, each new agent
+  copies its notes there; you can switch that off for any agent.
 - Everything is stored as plain files in `~/.bb/agents`.
 
 Settings, commands and files: [docs/REFERENCE.md](docs/REFERENCE.md).

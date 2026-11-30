@@ -79,8 +79,11 @@ independent switches:
   connection works well here. Set `hindsightHeaders`, `hindsightBank` (start
   with a scratch bank), then `hindsightUrl` (only `https` on `*.ts.net` or
   `100.64.0.0/10`, that is, over Tailscale), then `hindsightEnabled`. Front
-  desks get a recall tool, and every note of every non-sandbox agent is copied
-  to the bank.
+  desks get a recall tool, and notes are copied to the bank. A new non-sandbox
+  agent copies its notes when shared memory is set up at the time it is
+  created; turn it off per agent in its settings (`Copy this agent's notes to shared
+  memory`) or with `bb agents set <slug> --sync off`. Agents created earlier
+  keep their own switch.
 
 ### Test agents
 

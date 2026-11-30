@@ -18,6 +18,16 @@ describe("presets", () => {
     expect(input.safeParse(page).success).toBe(false);
   });
 
+  test("a new agent copies notes to shared memory when it is set up; sandbox agents never", async () => {
+    const { rt } = await fakeRuntime({});
+    const make = async (name: string) =>
+      rt.store.require((await createAgent(rt, { name, role: "", bindings: [] })).slug).agent;
+    expect((await make("Off")).hindsightSync).toBe(false);
+    rt.memory = { hs: { configured: () => true } } as unknown as typeof rt.memory;
+    expect((await make("Ann")).hindsightSync).toBe(true);
+    expect((await make("sandbox-new")).hindsightSync).toBe(false);
+  });
+
   test("the plugin expert starts bound to the plugin source with its instructions", async () => {
     const { rt } = await fakeRuntime({});
     const made = await createAgent(rt, {

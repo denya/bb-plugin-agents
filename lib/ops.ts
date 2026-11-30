@@ -163,6 +163,8 @@ export async function createAgent(
         : null,
   });
 
+  // Shared memory on by default when it is configured; sandbox agents never.
+  agent.hindsightSync = rt.memoryOn(slug);
   if (preset && isSingleEmoji(preset.emoji)) agent.avatar = { kind: "emoji", value: preset.emoji };
   await rt.store.create(agent, identity);
   await rt.rebuildSeed(slug);
