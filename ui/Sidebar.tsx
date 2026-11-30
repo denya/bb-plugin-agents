@@ -12,8 +12,16 @@ import { sidebarGroups } from "../lib/homeAgent.ts";
 import type { AgentSummary } from "../lib/ops.ts";
 import { waitingLabel } from "../lib/waiting.ts";
 import { Avatar } from "./Avatar.tsx";
+import { HiddenThreadRows, ShowHiddenToggle } from "./HiddenThreads.tsx";
 import { Menu, type MenuItem } from "./Menu.tsx";
-import { errorText, PANEL_ID, useAgents, useCurrentAgent } from "./shared.ts";
+import {
+  errorText,
+  PANEL_ID,
+  useAgents,
+  useCurrentAgent,
+  useHiddenThreads,
+  useShowHidden,
+} from "./shared.ts";
 import { UnreadMark } from "./UnreadMark.tsx";
 
 interface SectionView {
@@ -211,6 +219,8 @@ export function AgentList({ subPath }: { subPath: string }) {
   const [sectionMenu, setSectionMenu] = useState<string | null>(null);
   const [dragging, setDragging] = useState<string | null>(null);
   const [drop, setDrop] = useState<DropAt | null>(null);
+  const showHidden = useShowHidden();
+  const hidden = useHiddenThreads(showHidden).data;
 
   const sections: SectionView[] = data?.sections ?? [];
   const agents = data?.agents ?? [];
@@ -393,24 +403,31 @@ export function AgentList({ subPath }: { subPath: string }) {
             {folded
               ? null
               : list.map((a, i) => (
-                  <AgentRow
-                    key={a.slug}
-                    agent={a}
-                    active={a.slug === current}
-                    sections={sections}
-                    dropBefore={!!dragging && drop?.sectionId === sid && drop.before === a.slug}
-                    draggable={order === "manual"}
-                    onOpen={() => navigate.toPluginPanel(PANEL_ID, { subPath: a.slug })}
-                    onMove={(to) => void move(a.slug, to)}
-                    onNewSectionFor={() => setAdding({ moveSlug: a.slug })}
-                    onArchive={() => void act(() => rpc.call("agents.archive", { slug: a.slug }))}
-                    onDragStart={() => setDragging(a.slug)}
-                    onDragOverRow={rowDragOver(sid, list, i)}
-                    onDragEnd={() => {
-                      setDragging(null);
-                      setDrop(null);
-                    }}
-                  />
+                  <div key={a.slug}>
+                    <AgentRow
+                      agent={a}
+                      active={a.slug === current}
+                      sections={sections}
+                      dropBefore={!!dragging && drop?.sectionId === sid && drop.before === a.slug}
+                      draggable={order === "manual"}
+                      onOpen={() => navigate.toPluginPanel(PANEL_ID, { subPath: a.slug })}
+                      onMove={(to) => void move(a.slug, to)}
+                      onNewSectionFor={() => setAdding({ moveSlug: a.slug })}
+                      onArchive={() => void act(() => rpc.call("agents.archive", { slug: a.slug }))}
+                      onDragStart={() => setDragging(a.slug)}
+                      onDragOverRow={rowDragOver(sid, list, i)}
+                      onDragEnd={() => {
+                        setDragging(null);
+                        setDrop(null);
+                      }}
+                    />
+                    {showHidden && hidden?.[a.slug] ? (
+                      <HiddenThreadRows
+                        rows={hidden[a.slug]?.rows ?? []}
+                        total={hidden[a.slug]?.total ?? 0}
+                      />
+                    ) : null}
+                  </div>
                 ))}
             {endLine && !folded ? <div className="mx-2 h-0.5 rounded bg-brand" /> : null}
           </div>
@@ -448,6 +465,7 @@ export function AgentList({ subPath }: { subPath: string }) {
           <Icon name="Plus" className="size-4" /> New section
         </button>
       </div>
+      <ShowHiddenToggle className="h-8 self-start" />
       {error ? (
         <p className="px-2 text-xs text-destructive-text" role="alert">
           {error}

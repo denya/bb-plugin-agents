@@ -26,6 +26,7 @@ import { moreCommands } from "./lib/cliMore.ts";
 import { deleteAgent, listDeleted, restoreAgent } from "./lib/deepArchive.ts";
 import { ask, drainReturns, exchangeRefusal } from "./lib/exchange.ts";
 import { find } from "./lib/find.ts";
+import { hiddenThreads } from "./lib/hiddenThreads.ts";
 import { Hindsight, parseHeaders } from "./lib/hindsight.ts";
 import { newClientKey, sha256 } from "./lib/ids.ts";
 import { MemorySync } from "./lib/memsync.ts";
@@ -1024,6 +1025,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       return { ok: true as const };
     },
     "bindings.listForAgent": ({ slug }) => listForAgent(rt, requireSlug(slug)),
+    "threads.hidden": () => hiddenThreads(rt),
     "bindings.setProject": async ({ projectId, agent, bindExisting }) => ({
       ok: true as const,
       ...(await setProject(rt, projectId, agent, bindExisting ?? false)),

@@ -9,6 +9,8 @@ import { type ListOrder, lastWhen, sortAgents } from "../lib/agentOrder.ts";
 import type { AgentSummary } from "../lib/ops.ts";
 import { waitingLabel } from "../lib/waiting.ts";
 import { Avatar } from "./Avatar.tsx";
+import { HiddenThreadRows, ShowHiddenToggle } from "./HiddenThreads.tsx";
+import { useHiddenThreads, useShowHidden } from "./shared.ts";
 import { UnreadMark } from "./UnreadMark.tsx";
 
 interface SectionView {
@@ -85,6 +87,8 @@ export function AgentsOverview({
   onOpen: (slug: string) => void;
 }) {
   const [showArchived, setShowArchived] = useState(false);
+  const showHidden = useShowHidden();
+  const hidden = useHiddenThreads(showHidden).data;
   const live = sortAgents(
     agents.filter((a) => !a.archived),
     order,
@@ -114,7 +118,10 @@ export function AgentsOverview({
   return (
     <div className="h-full min-h-0 overflow-y-auto overflow-x-hidden">
       <div className="mx-auto w-full max-w-xl px-1 pb-[calc(1rem+var(--bb-content-bottom-inset,env(safe-area-inset-bottom)))] pt-2">
-        {summary ? <p className="px-3 pb-1 text-xs text-muted-foreground">{summary}</p> : null}
+        <div className="flex min-w-0 items-center gap-2 px-1 pb-1">
+          <p className="min-w-0 flex-1 truncate px-2 text-xs text-muted-foreground">{summary}</p>
+          <ShowHiddenToggle className="h-8 shrink-0" />
+        </div>
         {groups.map((g) => (
           <section key={g.id || "other"} className="pb-2">
             {g.name ? (
@@ -123,7 +130,16 @@ export function AgentsOverview({
               </h3>
             ) : null}
             {g.agents.map((a) => (
-              <OverviewRow key={a.slug} agent={a} onOpen={() => onOpen(a.slug)} />
+              <div key={a.slug}>
+                <OverviewRow agent={a} onOpen={() => onOpen(a.slug)} />
+                {showHidden && hidden?.[a.slug] ? (
+                  <HiddenThreadRows
+                    rows={hidden[a.slug]?.rows ?? []}
+                    total={hidden[a.slug]?.total ?? 0}
+                    roomy
+                  />
+                ) : null}
+              </div>
             ))}
           </section>
         ))}
