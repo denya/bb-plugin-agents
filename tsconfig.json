@@ -13,5 +13,5 @@
     "noUncheckedIndexedAccess": true,
     "allowImportingTsExtensions": true
   },
-  "include": ["server.ts", "app.tsx", "contract.ts", "lib", "ui", "components", "hooks"]
+  "include": ["server.ts", "app.tsx", "contract.ts", "lib", "ui", "components", "hooks", "scripts"]
 }
