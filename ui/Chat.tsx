@@ -509,6 +509,7 @@ function PeerLine({
   ts,
   starred,
   unread,
+  children,
 }: {
   /** Set while folded, so jumps and the unread line find the row. */
   entryId: string | null;
@@ -522,10 +523,12 @@ function PeerLine({
   ts: string;
   starred: boolean;
   unread?: boolean | undefined;
+  /** The whole message, while open; the row stays the same element, so focus stays. */
+  children?: ReactNode;
 }) {
   return (
     <div
-      className={`my-0.5 ${tint(unread)}`}
+      className={open ? "my-0.5" : `my-0.5 ${tint(unread)}`}
       data-entry={entryId ?? undefined}
       data-unread={entryId && unread ? "1" : undefined}
     >
@@ -560,6 +563,7 @@ function PeerLine({
           {timeLabel(ts)}
         </span>
       </button>
+      {children}
     </div>
   );
 }
@@ -1483,7 +1487,7 @@ export function AgentChat({
     // Messages between agents fold to one line; a click opens the whole one.
     const fold = peerFold(e, answered);
     const foldStart = rows.length;
-    const foldLine = (open: boolean) => {
+    const foldLine = (open: boolean, full?: ReactNode) => {
       if (!fold) return null;
       const peerSlug =
         e.kind === "relay"
@@ -1504,7 +1508,7 @@ export function AgentChat({
       const title = fold.title ? `${fold.title}: ` : "";
       return (
         <PeerLine
-          key={open ? `fold:${e.id}` : e.id}
+          key={e.id}
           entryId={open ? null : e.id}
           open={open}
           onToggle={() => toggleFold(e.id)}
@@ -1520,7 +1524,9 @@ export function AgentChat({
           ts={e.ts}
           starred={starred.has(`e:${e.id}`)}
           unread={open ? false : isUnread}
-        />
+        >
+          {full}
+        </PeerLine>
       );
     };
     if (fold && !opened.has(e.id)) {
@@ -1758,7 +1764,7 @@ export function AgentChat({
     } else if (e.kind === "notice") {
       rows.push(<Notice key={e.id} entry={e} onAction={onNotice} />);
     }
-    if (fold && rows.length > foldStart) rows.splice(foldStart, 0, foldLine(true));
+    if (fold && rows.length > foldStart) rows.push(foldLine(true, rows.splice(foldStart)));
   }
 
   const agent = chatData;
