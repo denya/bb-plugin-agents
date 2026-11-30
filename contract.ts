@@ -4,6 +4,7 @@ import { defineRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import type { forThreads, listForAgent } from "./lib/bindings.ts";
 import type { BoardView } from "./lib/board.ts";
+import { type BoardConfig, boardConfigsSchema } from "./lib/boardConfig.ts";
 import type { AgentSummary, TaskView } from "./lib/ops.ts";
 import type { artifactsList, NotesView, starsList } from "./lib/panel.ts";
 import { FILE_LIMITS, type Note, type PublicEntry } from "./lib/types.ts";
@@ -486,7 +487,37 @@ export const rpcContract = defineRpcContract({
     output: workerDefault,
   },
   // The product board: the developer backlog and the agents' live work.
-  "board.get": { input: z.null(), output: json<BoardView>(), tags: () => ["board"] },
+  "board.get": {
+    input: z.object({ board: z.string().max(40).nullable() }).strict(),
+    output: json<BoardView>(),
+    tags: () => ["board"],
+  },
+  "board.answer": {
+    input: z
+      .object({
+        board: z.string().max(40),
+        key: z.string().min(1).max(200),
+        text: z.string().trim().min(1).max(4000),
+      })
+      .strict(),
+    output: z.object({
+      sentTo: z.enum(["thread", "chat"]),
+      slug: z.string(),
+      threadId: z.string().nullable(),
+    }),
+  },
+  "board.config": {
+    input: z.null(),
+    output: z.object({
+      boards: z.array(json<BoardConfig>()),
+      agents: z.array(z.object({ slug: z.string(), name: z.string() })),
+    }),
+    tags: () => ["board"],
+  },
+  "board.configSave": {
+    input: z.object({ boards: boardConfigsSchema }).strict(),
+    output: z.object({ boards: z.array(json<BoardConfig>()) }),
+  },
   doctor: {
     input: z.null(),
     output: z.object({

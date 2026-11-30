@@ -22,7 +22,7 @@ import {
   setThread,
   whyNotBindable,
 } from "./lib/bindings.ts";
-import { buildBoard, devDir } from "./lib/board.ts";
+import { boardAnswer, boardConfigs, boardGet, saveBoardConfigs } from "./lib/boardServer.ts";
 import { moreCommands } from "./lib/cliMore.ts";
 import { deleteAgent, listDeleted, restoreAgent } from "./lib/deepArchive.ts";
 import { ask, drainReturns, exchangeRefusal } from "./lib/exchange.ts";
@@ -63,7 +63,7 @@ import {
   starsList,
 } from "./lib/panel.ts";
 import { peek } from "./lib/peek.ts";
-import { DEFAULT_PRESET, PRESETS, pluginSourceDir } from "./lib/presets.ts";
+import { DEFAULT_PRESET, PRESETS } from "./lib/presets.ts";
 import { Roles } from "./lib/roles.ts";
 import { forgetRoute, parseThreadSource, sendAnyway, takeBack, threadSend } from "./lib/route.ts";
 import {
@@ -950,16 +950,21 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         sections: store.sections.sections,
       };
     },
-    "board.get": () =>
-      buildBoard(
-        devDir(pluginSourceDir()),
-        store
-          .slugs()
-          .filter((s) => !s.startsWith("sandbox"))
-          .map((s) => store.require(s))
-          .filter((r) => r.agent.archivedAt === null)
-          .map((r) => ({ slug: r.agent.slug, name: r.agent.name, tasks: r.tasks.tasks })),
-      ),
+    "board.get": ({ board }) => boardGet(rt, board),
+    "board.answer": async (input) => {
+      const r = await boardAnswer(rt, input);
+      bb.rpc.experimental_invalidate(["board"]);
+      return r;
+    },
+    "board.config": async () => ({
+      boards: await boardConfigs(rt),
+      agents: store
+        .slugs()
+        .map((s) => store.require(s).agent)
+        .filter((a) => a.archivedAt === null)
+        .map((a) => ({ slug: a.slug, name: a.name })),
+    }),
+    "board.configSave": async ({ boards }) => ({ boards: await saveBoardConfigs(rt, boards) }),
     "agents.create": async (input) =>
       createAgent(rt, { ...input, bindings: input.bindings.map((b) => ({ ...b })) }),
     "presets.list": () => ({

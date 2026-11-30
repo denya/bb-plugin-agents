@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.2.16
+
+- Board v2, made to act on. «Waiting on you» comes first: each card says
+  which agent waits (with its worker thread), why, what exactly is asked and
+  why it needs you, and takes the answer on the card (quick buttons or a
+  reply box). A worker's question goes into the worker's thread; a backlog
+  decision goes to the waiting agent's chat and is noted under the entry.
+- Every card opens its worker thread or, without one, the owning agent's chat.
+- «In progress» lists the workers on each item: agent, state (running, stuck,
+  waiting), last activity and a thread link; a stale one is flagged stuck.
+- «Next» shows the order and who picks each item up (`Owner:` in the backlog,
+  else the board's builder).
+- One board per project, chosen at the top; «Boards» sets each board's
+  backlog file, agents, and the loop's roles (lead, builder, designer). The
+  loop strip shows what the builder is on, what it delivered last, and the
+  designer's and lead's current work.
+
 ## 0.2.15
 
 - Board: a result that came back without a status line waits in «Waiting on

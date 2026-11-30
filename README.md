@@ -33,9 +33,10 @@ agent keeps what you tell it as memory, and agents can ask each other.
 
 ### See all the work on one board
 
-The Board icon in BB's rail shows every agent's work as a Kanban: in
-progress, waiting on you, and done in the last hours. A tap opens the work's
-thread.
+The Board icon in BB's rail shows your agents' work as a Kanban, one board
+per project. «Waiting on you» says who asks what and why, and you answer on
+the card; every card opens its worker thread or the agent's chat. A board can
+also read a project's backlog file (Markdown, «### B-NNN title» entries).
 
 ### Let it work on a schedule
 
