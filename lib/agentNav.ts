@@ -52,8 +52,9 @@ export const DEFAULT_PART: PanelPart = "starred";
 
 /**
  * The background-work panel beside the chat. Not a header icon of its own:
- * the "N working" status in the title toggles it (a count on a phone, shown
- * only while work runs), and the ⋯ menu always has it, first.
+ * the "N working" status in the title toggles it on a wide window (shown only
+ * while work runs; a phone has no room for it), and the ⋯ menu always has
+ * it, first.
  */
 export const BACKGROUND: PartInfo = {
   label: "Background work",

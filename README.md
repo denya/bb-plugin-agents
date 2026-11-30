@@ -46,7 +46,8 @@ links the workers made are on the Artifacts tab. Both open from the star and
 shapes buttons in the chat header; settings, memory and routines are in its
 ⋯ menu. To see what runs in the background right now (workers, the ones
 waiting for a slot or for your answer, routines and their next run), tap the
-"working" status next to the agent's name, or ⋯ → Background work.
+"working" status next to the agent's name, or ⋯ → Background work (on a
+phone, only ⋯).
 
 ![The Starred tab with a quote table and a photo of a boiler label](docs/screenshots/starred.png)
 

@@ -166,6 +166,16 @@ export function toggleLabel(running: number, needsYou: number): string {
     .join(" · ");
 }
 
+/**
+ * Below this width of the chat area the panel covers the chat as a sheet
+ * instead of taking a column: a 288 px column would leave the chat too thin.
+ */
+export const OVERLAY_BELOW_PX = 720;
+
+export function panelOverlays(chatAreaWidth: number): boolean {
+  return chatAreaWidth > 0 && chatAreaWidth < OVERLAY_BELOW_PX;
+}
+
 /** "in 5 min", "in 2 h", "" for past or far times. Used to refresh `next`. */
 export function untilWords(at: string | null, now: number): string {
   if (!at) return "";

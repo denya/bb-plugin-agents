@@ -18,12 +18,13 @@
   your own thread's turn) and Routines with the next run ("next today 09:00
   · in 25 min"), running ones first, paused and blocked muted. The header
   gets no new icon: the "N working · N need you" status in the title toggles
-  it (on a phone a small count, shown only while work runs), and the ⋯ menu
-  always has "Background work". A worker opens its Task tab; a routine opens
-  Settings → Routines. Live: it refetches on every change and ticks every
-  30 s. A wide window keeps it open across agents and reloads; on a phone it
-  is a sheet over the chat (up to 360 px) that closes on a tap beside it, on
-  Escape or after opening an item. `tasks.list` now returns `maxWorkers`.
+  it on a wide window (shown only while work runs; hidden on a phone, where
+  it squeezed the name), and the ⋯ menu always has "Background work · N". A
+  worker opens its Task tab; a routine opens Settings → Routines. Live: it
+  refetches on every change and ticks every 30 s. A wide window keeps it open
+  across agents and reloads. When the chat area is under 720 px (a phone, or
+  BB's side panel open beside the chat) it is a sheet over the chat, up to
+  360 px, that closes on a tap beside it, on Escape or after opening an item. `tasks.list` now returns `maxWorkers`.
 
 - Skills of an agent: attach skill folders (a `SKILL.md` with name and
   description) to one agent in Settings → Skills or with `bb agents skills

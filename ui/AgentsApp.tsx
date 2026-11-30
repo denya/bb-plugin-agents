@@ -69,7 +69,6 @@ export function AgentHeaderTitle({ subPath }: { subPath: string }) {
   const bgOpen = useBackgroundOpen();
   if (!agent) return <span className="font-medium">Agents</span>;
   const status = toggleLabel(agent.running, agent.needsYou);
-  const live = agent.running + agent.needsYou;
   return (
     <span className="flex min-w-0 items-center gap-2">
       <button
@@ -98,13 +97,12 @@ export function AgentHeaderTitle({ subPath }: { subPath: string }) {
           aria-pressed={bgOpen}
           aria-label={`${status}: ${bgOpen ? "hide" : "show"} background work`}
           title={bgOpen ? "Hide background work" : "Show background work"}
-          className={`flex h-7 min-w-0 shrink-[2] items-center gap-1 rounded-full px-2 text-xs hover:bg-state-hover hover:text-foreground ${
+          className={`hidden h-7 min-w-0 shrink-[2] items-center gap-1 rounded-full px-2 text-xs hover:bg-state-hover hover:text-foreground sm:flex ${
             bgOpen ? "bg-state-hover text-foreground" : "text-muted-foreground"
           } ${agent.needsYou > 0 ? "text-warning-text" : ""}`}
         >
           <Icon name="agents-background" fallback="Loader" className="size-3.5 shrink-0" />
-          <span className="hidden truncate sm:inline">{status}</span>
-          <span className="tabular-nums sm:hidden">{live}</span>
+          <span className="truncate">{status}</span>
         </button>
       ) : null}
     </span>

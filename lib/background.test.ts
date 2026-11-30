@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   background,
+  panelOverlays,
   type RoutineLite,
   routineItem,
   toggleLabel,
@@ -147,6 +148,17 @@ describe("background panel", () => {
     expect(routineItem(routine({ id: "hook", label: "when a bound thread fails" }))?.detail).toBe(
       "when a bound thread fails",
     );
+  });
+});
+
+describe("panel placement", () => {
+  test("a column beside a wide chat, a sheet over a narrow one", () => {
+    expect(panelOverlays(1100)).toBe(false);
+    expect(panelOverlays(720)).toBe(false);
+    expect(panelOverlays(480)).toBe(true);
+    expect(panelOverlays(360)).toBe(true);
+    // Not measured yet: no sheet flash on the first frame.
+    expect(panelOverlays(0)).toBe(false);
   });
 });
 

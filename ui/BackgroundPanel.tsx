@@ -8,10 +8,16 @@ import {
   useRealtime,
   experimental_useRpcQuery as useRpcQuery,
 } from "@get-bb/plugin-sdk/app";
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Icon } from "@/components/ui/icon";
 import { rpcContract } from "../contract.ts";
-import { background, type RoutineItem, untilWords, type WorkerItem } from "../lib/background.ts";
+import {
+  background,
+  panelOverlays,
+  type RoutineItem,
+  untilWords,
+  type WorkerItem,
+} from "../lib/background.ts";
 import { elapsed } from "./format.ts";
 import { isNarrow, setBackgroundOpen, setPanelPart } from "./panelState.ts";
 import { AGENT_TAB, errorText, useTasks } from "./shared.ts";
@@ -178,8 +184,22 @@ export function BackgroundPanel({
     return () => window.removeEventListener("keydown", key, true);
   }, []);
 
+  // Beside the chat while the chat keeps room; over it when the space is
+  // narrow (a phone, or BB's own side panel open next to the chat).
+  const asideRef = useRef<HTMLElement>(null);
+  const [overlay, setOverlay] = useState(isNarrow);
+  useLayoutEffect(() => {
+    const host = asideRef.current?.parentElement;
+    if (!host) return;
+    const fit = () => setOverlay(isNarrow() || panelOverlays(host.clientWidth));
+    fit();
+    const ro = new ResizeObserver(fit);
+    ro.observe(host);
+    return () => ro.disconnect();
+  }, []);
+
   const afterOpen = () => {
-    if (isNarrow()) close();
+    if (overlay) close();
   };
   const openWorker = (item: WorkerItem) => {
     onOpenTask(item.ref, item.title, item.threadId);
@@ -197,17 +217,24 @@ export function BackgroundPanel({
 
   return (
     <>
-      {/* Phone: the panel is a sheet over the chat; a tap beside it closes it. */}
-      <button
-        type="button"
-        aria-label="Close background work"
-        tabIndex={-1}
-        onClick={close}
-        className="absolute inset-0 z-20 hidden bg-black/30 max-md:block"
-      />
+      {/* As a sheet over the chat, a tap beside it closes it. */}
+      {overlay ? (
+        <button
+          type="button"
+          aria-label="Close background work"
+          tabIndex={-1}
+          onClick={close}
+          className="absolute inset-0 z-20 bg-black/30"
+        />
+      ) : null}
       <aside
+        ref={asideRef}
         aria-label={`${agentName}: background work`}
-        className="flex min-h-0 w-72 shrink-0 flex-col border-l border-border bg-background lg:w-80 max-md:absolute max-md:inset-y-0 max-md:right-0 max-md:z-30 max-md:w-[min(360px,100%)] max-md:shadow-xl"
+        className={`flex min-h-0 flex-col border-l border-border bg-background ${
+          overlay
+            ? "absolute inset-y-0 right-0 z-30 w-[min(360px,100%)] shadow-xl"
+            : "w-72 shrink-0 xl:w-80"
+        }`}
       >
         <div className="flex items-center gap-2 border-b border-border px-3 py-2">
           <Icon
