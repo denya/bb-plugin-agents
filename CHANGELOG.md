@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.2.5
+
+- The Agents tab (the house) no longer opens an agent by itself: it shows the
+  list of agents, on a phone and on a wide screen.
+- Agents with unread messages show BB's own unread dot and how many messages
+  are unread, in the sidebar and in the list. The old unread dots never
+  showed at all.
+- The «Agent» entry of a thread's menu no longer disappears: hidden work
+  threads can be bound by hand; threads that cannot be bound show it greyed
+  with the reason; while data loads it shows greyed with «…».
+- Settings → Threads of an agent: a switch shows its hidden work threads.
+- Routines with the computer flag give each run the agent's own browser;
+  the routine list marks them, and a first login points to
+  browser_request_login.
+- 1Password cards from the Agent VM plugin read as plain asks in the chat.
+
 ## 0.2.4
 
 - Quieter, shorter chat: workers do everything they are sure of and make a
