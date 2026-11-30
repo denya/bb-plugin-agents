@@ -1,0 +1,149 @@
+// B-051: a worker blocked on an approval does not hold a slot unseen. Dismissing
+// the approval stops it; an approval left unanswered for APPROVAL_WAIT_MS stops it
+// and shows the stop.
+
+import { expect, test } from "bun:test";
+import { fakeRuntime } from "./fakes.ts";
+import type { Runtime } from "./runtime.ts";
+import { APPROVAL_WAIT_MS, dismissNeeds, expireApprovals } from "./tasks.ts";
+import type { NeedsYou, NoticeEntry, Task } from "./types.ts";
+
+const HOUR = 3_600_000;
+
+function addTask(rt: Runtime, ref: string, needsYou: NeedsYou, startedAt: string): Task {
+  const task = {
+    ref,
+    title: `Work ${ref}`,
+    kind: "text",
+    where: { mode: "scratch" },
+    state: "needs_you",
+    threadId: `thr_${ref}`,
+    modelLabel: "m",
+    brief: "",
+    lastInstruction: null,
+    revision: 1,
+    eventCursor: 0,
+    needsYou,
+    result: null,
+    stoppedByPlugin: false,
+    createdAt: startedAt,
+    startedAt,
+    finishedAt: null,
+    closedAt: null,
+  } as unknown as Task;
+  rt.store.require("s").tasks.tasks.push(task);
+  return task;
+}
+
+async function runtime() {
+  const stopped: string[] = [];
+  const { rt, store } = await fakeRuntime({
+    queuedMessages: { list: async () => [], delete: async () => undefined },
+    stop: async ({ threadId }: { threadId: string }) => {
+      stopped.push(threadId);
+    },
+    wait: async () => undefined,
+  });
+  return { rt, store, stopped };
+}
+
+const stopNotice = (rt: Runtime, title: string) =>
+  rt.store
+    .view("s")
+    .find((e): e is NoticeEntry => e.kind === "notice" && e.text.includes(`«${title}»`));
+
+test("dismissing an approval stops the worker and frees its slot", async () => {
+  const { rt, store, stopped } = await runtime();
+  const t = addTask(
+    rt,
+    "t_aaaaaa",
+    { type: "approval", text: "run git show", interactionId: "pint_1" },
+    new Date().toISOString(),
+  );
+  expect(rt.liveCount("s")).toBe(1);
+  await store.run("s", () => dismissNeeds(rt, "s", t.ref));
+  expect(stopped).toEqual(["thr_t_aaaaaa"]);
+  expect(t.state).toBe("stopped");
+  expect(rt.liveCount("s")).toBe(0);
+  expect(stopNotice(rt, t.title)?.text).toContain("dismissed");
+});
+
+test("dismissing a question keeps the task as it is", async () => {
+  const { rt, store, stopped } = await runtime();
+  const t = addTask(
+    rt,
+    "t_bbbbbb",
+    { type: "question", text: "Which year?", interactionId: null },
+    new Date().toISOString(),
+  );
+  await store.run("s", () => dismissNeeds(rt, "s", t.ref));
+  expect(stopped).toEqual([]);
+  expect(t.state).toBe("needs_you");
+  expect(t.needsYou?.dismissedAt).toBeTruthy();
+});
+
+test("an approval unanswered past the timeout is stopped and shown; a fresh one waits", async () => {
+  const { rt, store, stopped } = await runtime();
+  const now = Date.now();
+  const old = addTask(
+    rt,
+    "t_cccccc",
+    {
+      type: "approval",
+      text: "approval: run `git show --stat 2f40ce4`",
+      interactionId: "pint_old",
+      since: new Date(now - APPROVAL_WAIT_MS - 60_000).toISOString(),
+    },
+    new Date(now - 3 * HOUR).toISOString(),
+  );
+  const fresh = addTask(
+    rt,
+    "t_dddddd",
+    {
+      type: "approval",
+      text: "run ls",
+      interactionId: "pint_new",
+      since: new Date(now - 10 * 60_000).toISOString(),
+    },
+    new Date(now - 3 * HOUR).toISOString(),
+  );
+  await store.run("s", () => expireApprovals(rt, "s", now));
+  expect(stopped).toEqual(["thr_t_cccccc"]);
+  expect(old.state).toBe("stopped");
+  expect(stopNotice(rt, old.title)?.text).toContain("unanswered");
+  expect(stopNotice(rt, old.title)?.text).toContain("git show");
+  expect(fresh.state).toBe("needs_you");
+});
+
+test("rows from before B-051 (no `since`) start the clock when first seen, not at the task start", async () => {
+  const { rt, store, stopped } = await runtime();
+  const now = Date.now();
+  // A fresh approval on a task that has run for 3 h: not stopped at the first reconcile.
+  const fresh = addTask(
+    rt,
+    "t_ffffff",
+    { type: "approval", text: "run ls", interactionId: "pint_f" },
+    new Date(now - 3 * HOUR).toISOString(),
+  );
+  // Like forge t_sample: dismissed at 07:54, still live; its clock starts at the dismissal.
+  const dismissed = addTask(
+    rt,
+    "t_eeeeee",
+    {
+      type: "approval",
+      text: "approval: run git",
+      interactionId: "pint_i2",
+      dismissedAt: new Date(now - APPROVAL_WAIT_MS - 60_000).toISOString(),
+    },
+    new Date(now - 3 * HOUR).toISOString(),
+  );
+  expect(rt.liveCount("s")).toBe(2);
+  await store.run("s", () => expireApprovals(rt, "s", now));
+  expect(fresh.state).toBe("needs_you");
+  expect(fresh.needsYou?.since).toBe(new Date(now).toISOString());
+  expect(stopped).toEqual(["thr_t_eeeeee"]);
+  expect(dismissed.state).toBe("stopped");
+  expect(rt.liveCount("s")).toBe(1);
+  await store.run("s", () => expireApprovals(rt, "s", now + APPROVAL_WAIT_MS));
+  expect(fresh.state).toBe("stopped");
+});

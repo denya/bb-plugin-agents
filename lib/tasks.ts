@@ -625,18 +625,91 @@ export async function archiveCheck(
   }
 }
 
+/** An approval or native question in a worker's thread: the worker is blocked on it. */
+export function blocksWorker(task: Task): boolean {
+  return (
+    task.state === "needs_you" &&
+    !task.route &&
+    !!task.threadId &&
+    !!task.needsYou?.interactionId &&
+    task.needsYou.type !== "question"
+  );
+}
+
+/**
+ * How long a worker may wait on an unanswered approval or native question
+ * before it is stopped and shown again (B-051): it holds a worker slot.
+ */
+export const APPROVAL_WAIT_MS = 2 * 60 * 60 * 1000;
+
+/**
+ * Stops a worker blocked on its approval and says so in the chat. The stopped
+ * card itself comes from the interrupted turn (onWorkerOutcome), so the reason
+ * is a notice of its own. Inside the agent queue.
+ */
+async function stopBlocked(rt: Runtime, slug: string, task: Task, why: string): Promise<void> {
+  const revision = task.revision;
+  await stopTask(rt, slug, task.ref);
+  await rt.append(slug, {
+    kind: "notice",
+    level: "info",
+    text: `Stopped «${task.title}»: ${why}`,
+    eventKey: `${task.ref}:${revision}:approval-stopped`,
+  });
+}
+
 /**
  * tasks.dismissNeeds: the user takes the "waiting on you" mark off this task's
- * current question or approval (lib/waiting.ts). The task keeps its state, so
- * a worker blocked on an approval stays blocked; a later question shows again.
+ * current question or approval (lib/waiting.ts). A question keeps the task's
+ * state; a later question shows again. An approval or native question blocks
+ * the worker and holds a slot, so dismissing it stops the worker (B-051).
  * Inside the agent queue.
  */
 export async function dismissNeeds(rt: Runtime, slug: string, ref: string): Promise<void> {
   const task = requireTask(rt, slug, ref);
   if (task.state !== "needs_you" || !task.needsYou || task.needsYou.dismissedAt) return;
+  const blocked = blocksWorker(task);
   task.needsYou.dismissedAt = new Date().toISOString();
   await rt.store.saveTasks(slug);
   rt.signal(slug, "task");
+  if (!blocked) return;
+  try {
+    await stopBlocked(rt, slug, task, "its approval was dismissed.");
+  } catch (err) {
+    // The mark stays dismissed; the approval timeout stops it later.
+    rt.bb.log.warn(`stop after dismiss ${ref}: ${errMessage(err)}`);
+  }
+}
+
+/**
+ * Workers blocked on an approval past APPROVAL_WAIT_MS, dismissed or not:
+ * stopped, and the stop is shown and notified, so nothing waits unseen
+ * (B-051). Runs on every reconcile. Inside the agent queue.
+ */
+export async function expireApprovals(rt: Runtime, slug: string, now = Date.now()): Promise<void> {
+  const blocked = rt.store.require(slug).tasks.tasks.filter(blocksWorker);
+  // Rows from before B-051 have no `since`: the clock starts when first seen
+  // (or at the dismissal), never at the task's start.
+  let stamped = false;
+  for (const t of blocked) {
+    if (!t.needsYou || t.needsYou.since) continue;
+    t.needsYou.since = t.needsYou.dismissedAt ?? new Date(now).toISOString();
+    stamped = true;
+  }
+  if (stamped) await rt.store.saveTasks(slug);
+  const stale = blocked.filter(
+    (t) => now - Date.parse(t.needsYou?.since as string) >= APPROVAL_WAIT_MS,
+  );
+  for (const task of stale) {
+    const asked = (task.needsYou?.text ?? "").replace(/\s+/g, " ").slice(0, 200);
+    const why = `an approval waited ${Math.round(APPROVAL_WAIT_MS / 3_600_000)} h unanswered${asked ? ` (${asked})` : ""}. Retry starts it again.`;
+    try {
+      await stopBlocked(rt, slug, task, why);
+      await rt.notify(slug, task, `Stopped: ${why}`, "needs_you");
+    } catch (err) {
+      rt.bb.log.warn(`approval expiry ${task.ref}: ${errMessage(err)}`);
+    }
+  }
 }
 
 /** agents_task_close / tasks.close. Inside the agent queue. */

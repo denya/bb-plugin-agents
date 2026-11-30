@@ -206,8 +206,10 @@ export interface NeedsYou {
   type: "approval" | "native-question" | "question";
   text: string;
   interactionId: string | null;
-  /** The user dismissed this mark (tasks.dismissNeeds); the task keeps its state. */
+  /** The user dismissed this mark (tasks.dismissNeeds). */
   dismissedAt?: string | null;
+  /** When it was raised (B-051: approvals time out). Missing on older rows. */
+  since?: string;
 }
 
 export interface TaskResult {

@@ -810,9 +810,13 @@ function WaitingBar({
                   type="button"
                   className={btn}
                   onClick={() => onDismiss(i)}
-                  title="Take the mark off; the work keeps its state"
+                  title={
+                    i.type === "question" || i.routed
+                      ? "Take the mark off; the work keeps its state"
+                      : "Take the mark off and stop the work waiting on it"
+                  }
                 >
-                  Dismiss
+                  {i.type === "question" || i.routed ? "Dismiss" : "Dismiss and stop"}
                 </button>
               </span>
             </div>

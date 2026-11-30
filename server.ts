@@ -81,6 +81,7 @@ import { Store } from "./lib/store.ts";
 import {
   closeTask,
   dismissNeeds,
+  expireApprovals,
   listTasks,
   readTask,
   remember,
@@ -1644,7 +1645,11 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       if (openTaskCount(rt, slug) === 0 && store.require(slug).agent.frontDesk.threadId === null)
         continue;
       await store
-        .run(slug, () => rt.reconcile(slug, false))
+        .run(slug, async () => {
+          await rt.reconcile(slug, false);
+          // After the interaction check: an answered approval is not expired.
+          await expireApprovals(rt, slug);
+        })
         .catch((err) => {
           bb.log.warn(`scheduled reconcile failed for ${slug}: ${errMessage(err)}`);
         });

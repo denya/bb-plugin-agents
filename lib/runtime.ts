@@ -1549,7 +1549,7 @@ export class Runtime {
         const card = await this.stillPending(task.threadId, task.needsYou?.interactionId);
         task.state = "needs_you";
         task.result = { status: "question", text: r.plain, turnId: o.turnId };
-        task.needsYou = { type: "question", text: r.plain, interactionId: card };
+        task.needsYou = { type: "question", text: r.plain, interactionId: card, since: nowIso() };
         await this.taskEntry(slug, task, "needs_you", key("needs_you"), {
           text: r.text,
           needsType: "question",
@@ -2140,7 +2140,7 @@ export class Runtime {
       const type: NeedsYou["type"] = kind === "approval" ? "approval" : "native-question";
       const text = describeInteraction(interaction);
       task.state = "needs_you";
-      task.needsYou = { type, text, interactionId: interaction.id };
+      task.needsYou = { type, text, interactionId: interaction.id, since: nowIso() };
       await this.store.saveTasks(info.slug);
       await this.taskEntry(info.slug, task, "needs_you", `${interaction.id}:needs_you`, {
         text,

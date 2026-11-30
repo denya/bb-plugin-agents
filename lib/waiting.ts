@@ -7,7 +7,8 @@
 //   the agent chat, answer it (the follow-up revives the task) or dismiss it;
 // - an approval or a native question in the worker's thread blocks the
 //   worker, so reading the card does not handle it: it waits until it is
-//   answered in that thread (checkInteractions) or dismissed.
+//   answered in that thread (checkInteractions) or dismissed. Dismissing it,
+//   or leaving it unanswered for APPROVAL_WAIT_MS, stops the worker (B-051).
 // Dismissing marks only the current question (`needsYou.dismissedAt`): the
 // next question of the same task sets a fresh `needsYou` and shows again.
 // The yellow card in the chat follows the same task state (needsCardLive), so
