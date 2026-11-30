@@ -52,6 +52,7 @@ import {
 } from "../lib/chatScroll.ts";
 import type { TaskView } from "../lib/ops.ts";
 import { answeredAsks, peerFold, peerSummary } from "../lib/peerLine.ts";
+import { settledLabel } from "../lib/questions.ts";
 import { SWIPE_REPLY_PX, swipeAxis, swipeOffset } from "../lib/reply.ts";
 import type {
   Avatar as AvatarValue,
@@ -614,6 +615,53 @@ function PeerLine({
         </span>
       </button>
       {children}
+    </div>
+  );
+}
+
+// ----- question line (B-142) -------------------------------------------------------
+
+/**
+ * A worker's question that waits on another agent, or that is settled: a
+ * status line «question → Lead · waiting» / «question · answered by Lead»,
+ * with the question's text behind a toggle. Never unread, never yellow.
+ */
+function QuestionLine({ entry, onOpen }: { entry: TaskEntry; onOpen: () => void }) {
+  const [shown, setShown] = useState(false);
+  const label = entry.settled
+    ? `question · ${settledLabel(entry.settled)}`
+    : `question → ${entry.askedOf} · waiting`;
+  const btn =
+    "rounded px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground";
+  return (
+    <div className="my-2 text-xs text-muted-foreground" data-entry={entry.id}>
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+        <Icon name={entry.settled ? "Check" : "MessageSquare"} className="size-3.5 shrink-0" />
+        <span className="min-w-0 max-w-full truncate font-medium">{entry.title}</span>
+        <span className="min-w-0">· {label}</span>
+        <span className="ml-auto flex shrink-0 gap-0.5">
+          {entry.text ? (
+            <button
+              type="button"
+              className={btn}
+              aria-expanded={shown}
+              onClick={() => setShown((v) => !v)}
+            >
+              {shown ? "Hide" : "Show"}
+            </button>
+          ) : null}
+          {entry.thread ? (
+            <button type="button" className={btn} onClick={onOpen}>
+              Open
+            </button>
+          ) : null}
+        </span>
+      </div>
+      {shown && entry.text ? (
+        <div className="mt-1 whitespace-pre-wrap break-words border-l border-border pl-2">
+          {entry.text.replace(/^\s*::agents-vis\b.*$/gm, "").trim()}
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -2241,6 +2289,16 @@ export function AgentChat({
               </>
             }
             onReply={() => replyTo(e)}
+          />,
+        );
+      } else if (e.event === "needs_you" && (e.settled || e.askedOf)) {
+        // B-142: a question that went to the asking agent, or is settled: one
+        // quiet line, shown wherever it sits (not only as the task's newest).
+        rows.push(
+          <QuestionLine
+            key={e.id}
+            entry={e}
+            onOpen={() => open(e.task, e.title, task?.threadId ?? e.thread)}
           />,
         );
       } else if (latest && e.event !== "closed") {

@@ -57,6 +57,8 @@ const MESSAGE_EVENTS = new Set(["result", "review", "failed"]);
  */
 export function isMessageTask(e: TaskEntry): boolean {
   if (e.askedBy === "agent") return false;
+  // B-142: a settled question, or one sent to the asking agent, is a status line.
+  if (e.event === "needs_you" && (e.settled || e.askedOf)) return false;
   return MESSAGE_EVENTS.has(e.event) || (e.event === "needs_you" && e.needsType === "question");
 }
 

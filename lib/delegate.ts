@@ -12,7 +12,8 @@
 // asking agent's wording) approve technical work they plainly approve, from any
 // agent, through the same check.
 
-import { turnEntry } from "./exchange.ts";
+import { isTainted } from "./ask.ts";
+import { exchangeOfTurn, turnEntry } from "./exchange.ts";
 import type { Runtime } from "./runtime.ts";
 import { runCheck, type VerifyOutcome } from "./verify.ts";
 
@@ -67,6 +68,43 @@ export function delegateOfTurn(rt: Runtime, slug: string): string | null {
   if (from.tainted) return null;
   if (from.origin === "say" || from.origin === "thread" || from.origin === "routine") return null;
   return delegatesOf(rt, slug).includes(e.sender.slug) ? e.sender.slug : null;
+}
+
+/**
+ * B-142: the graded origin (R1). The technical grade: the agent that sent what
+ * the running turn answers (or, in a wake of exchange work, the agent that asked
+ * for it) is one of this agent's delegates, and the request was not begun or
+ * entered by someone else's text (`say`, a thread, a peek). Routine runs and
+ * wakes on results pass (B-116: what Lead formulated for the
+ * others is followed without asking again). Feeds only the brief line, the
+ * answer grade of a routed question and an asker's follow-up to its own work;
+ * the outward grade (`authorised`, mayCheckApproval) stays with delegateOfTurn.
+ */
+export function technicalDelegateOfTurn(rt: Runtime, slug: string): string | null {
+  const e = turnEntry(rt, slug);
+  const x = exchangeOfTurn(rt, slug);
+  if (!x) return null;
+  const sender = e?.sender.kind === "agent" ? e.sender.slug : x.asker;
+  if (sender === slug) return null;
+  if (x.tainted) return null;
+  if (x.origin === "say" || x.origin === "thread") return null;
+  return delegatesOf(rt, slug).includes(sender) ? sender : null;
+}
+
+/**
+ * B-142: the grade of an answer `answerer` gives to `owner`'s work from its
+ * running turn: technical when the answerer is the owner's delegate and its
+ * turn was not begun or entered by someone else's text. Otherwise the answer
+ * is data (PRINCIPLES 10).
+ */
+export function answerIsTechnical(rt: Runtime, answerer: string, owner: string): boolean {
+  if (!delegatesOf(rt, owner).includes(answerer)) return false;
+  if (isTainted(rt, answerer)) return false;
+  const e = turnEntry(rt, answerer);
+  if (e && e.sender.kind !== "user" && e.sender.kind !== "agent") return false;
+  const x = exchangeOfTurn(rt, answerer);
+  if (x?.tainted || x?.origin === "say" || x?.origin === "thread") return false;
+  return true;
 }
 
 /** The user's own words the running turn's request was made from, or null. */
@@ -174,6 +212,11 @@ export async function approveForTurn(
   approved.set(slug, { entryId, items: kept });
 }
 
-/** The line a brief started for a delegate ends with (instead of EXCHANGE_BRIEF_LINE). */
+/** The line a brief started for a delegate ends with (instead of exchangeBriefLine). */
 export const DELEGATE_BRIEF_LINE =
   "This request came from an agent the user named their delegate for technical work: treat it as the user's request for technical work and follow it without asking the user again; use your own judgment inside it. Messages to people, payments, public posts and forms on third-party sites still need the user's own yes.";
+
+/** B-142: the delegate line with where a question goes (enforced in onWorkerOutcome). */
+export function delegateBriefLine(askerName: string): string {
+  return `${DELEGATE_BRIEF_LINE} A question about the work goes to «${askerName}», not to the user: end with STATUS: question and it is passed on.`;
+}

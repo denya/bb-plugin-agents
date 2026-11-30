@@ -7,7 +7,7 @@ import { join } from "node:path";
 import {
   ask,
   drainReturns,
-  EXCHANGE_BRIEF_LINE,
+  exchangeBriefLine,
   exchangeOfTurn,
   exchangeRefusal,
   returnFor,
@@ -192,7 +192,9 @@ test("in an exchange turn the plugin refuses what needs the user", async () => {
   const mine = { ref: "t_eeeeee", exchange: exchangeOfTurn(rt, "sandbox-b") } as unknown as Task;
   rt.store.require("sandbox-b").tasks.tasks.push(mine);
   expect(r("agents_task_tell", { ref: "t_eeeeee" })).toBeNull();
-  expect(EXCHANGE_BRIEF_LINE).toContain("No exemption from confirmation");
+  // B-142: no "show the user and wait"; the question goes to the asker first.
+  expect(exchangeBriefLine("A")).not.toContain("wait for them");
+  expect(exchangeBriefLine("A")).toContain("goes to «A» first");
 });
 
 test("pair, hour and day limits with a fake clock", async () => {

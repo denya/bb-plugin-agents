@@ -1,0 +1,564 @@
+// B-142: a plain question of work another agent asked for goes back up the
+// chain (Forge → Architect → Lead), never to the owner's push; question
+// entries settle by themselves; the one-time sweep is safe on old chats.
+
+import { expect, test } from "bun:test";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { technicalDelegateOfTurn } from "./delegate.ts";
+import { drainReturns, exchangeRefusal, setReturnScheduler } from "./exchange.ts";
+import { fakeRuntime } from "./fakes.ts";
+import {
+  answerQuestion,
+  escalateQuestions,
+  QUESTION_ADVANCE_MS,
+  QUESTION_REWAKE_MS,
+} from "./questionRoute.ts";
+import { settledLabel } from "./questions.ts";
+import { newAgentJson } from "./store.ts";
+import { dismissNeeds } from "./tasks.ts";
+import type { TurnOutcome } from "./turns.ts";
+import type { ExchangeRef, PublicEntry, Task, TaskEntry, UserEntry } from "./types.ts";
+import { isMessageTask, unreadSummary } from "./unread.ts";
+
+type Rt = Awaited<ReturnType<typeof fakeRuntime>>["rt"];
+type Outcome = (slug: string, task: Task, o: TurnOutcome) => Promise<void>;
+
+const LEAD = "sandbox-lead";
+const ARCH = "sandbox-arch";
+const TINK = "sandbox-forge";
+const HUB = "sandbox-hub";
+
+async function world(opts: { pending?: string } = {}) {
+  const sends: Array<{ threadId: string; text: string }> = [];
+  const { rt } = await fakeRuntime({
+    get: async (a: Record<string, unknown>) => ({ id: a.threadId, environmentId: null }),
+    storageLocation: async () => ({ storageRootPath: "/nowhere" }),
+    send: async (a: Record<string, unknown>) => {
+      const items = a.input as Array<{ text?: string }>;
+      sends.push({
+        threadId: String(a.threadId),
+        text: items.map((i) => i.text ?? "").join("\n"),
+      });
+      return { delivery: "sent", messageSequence: sends.length };
+    },
+    interactions: {
+      list: async () => (opts.pending ? [{ id: opts.pending, status: "pending" }] : []),
+    },
+    queuedMessages: { list: async () => [], delete: async () => ({}) },
+  });
+  for (const [slug, name] of [
+    [LEAD, "Lead"],
+    [ARCH, "Architect"],
+    [TINK, "Forge"],
+    [HUB, "Hub"],
+  ] as const)
+    await rt.store.create(newAgentJson({ slug, name }), "Rules.");
+  rt.store.require(TINK).agent.delegates = [LEAD];
+  setReturnScheduler(() => undefined);
+  // No store.run inside another agent's (lib/exchange.ts rule).
+  const held = new AsyncLocalStorage<string>();
+  const origRun = rt.store.run.bind(rt.store);
+  rt.store.run = ((slug: string, work: () => Promise<unknown>) => {
+    const outer = held.getStore();
+    if (outer && outer !== slug)
+      return Promise.reject(new Error(`nested queues: ${outer} → ${slug}`));
+    return origRun(slug, () => held.run(slug, work));
+  }) as typeof rt.store.run;
+  rt.chatSend = (async (
+    slug: string,
+    input: { text: string; sender: UserEntry["sender"]; clientKey: string },
+  ) =>
+    rt.store.run(slug, async () => {
+      const same = rt.store
+        .view(slug)
+        .find((e) => e.kind === "user" && e.clientKey === input.clientKey);
+      if (same) return same;
+      return rt.store.append(slug, {
+        kind: "user",
+        text: input.text,
+        clientKey: input.clientKey,
+        sender: input.sender,
+        replyTo: null,
+        attachments: [],
+        delivery: "sent",
+        queuedMessageId: null,
+        messageSequence: 1,
+        intentSeq: 0,
+        stateRange: null,
+        historyFor: null,
+        tasksHash: null,
+      });
+    })) as unknown as Rt["chatSend"];
+  const pushes: string[] = [];
+  rt.notify = async (slug, _task, text) => {
+    pushes.push(`${slug}: ${text}`);
+  };
+  const onOutcome = (rt as unknown as { onWorkerOutcome: Outcome }).onWorkerOutcome.bind(rt);
+  let n = 0;
+  /** Work of Forge for a request with this lineage. */
+  const work = async (x: Partial<ExchangeRef> & { asker: string }, over: Partial<Task> = {}) => {
+    n += 1;
+    const ref = `t_q0000${n}`;
+    const t = {
+      ref,
+      revision: 1,
+      title: `Work ${n}`,
+      kind: "scratch",
+      state: "running",
+      threadId: `thr_${ref}`,
+      environmentId: "env_x",
+      eventCursor: 0,
+      wake: false,
+      pick: null,
+      brief: "b",
+      model: "m",
+      modelLabel: "M",
+      provider: "p",
+      reasoning: null,
+      authorised: [],
+      needsYou: null,
+      result: null,
+      createdAt: new Date().toISOString(),
+      exchange: { id: `x_${ref}`, depth: 1, chain: [x.asker, TINK], ...x },
+      ...over,
+    } as unknown as Task;
+    rt.store.require(TINK).tasks.tasks.push(t);
+    await rt.store.saveTasks(TINK);
+    return t;
+  };
+  const asks = (t: Task, text: string, turnId = `u${Math.random()}`) =>
+    rt.store.run(TINK, () =>
+      onOutcome(TINK, t, {
+        turnId,
+        status: "completed",
+        text: `STATUS: question\n${text}`,
+        error: null,
+        seq: 5,
+        ranMs: 1,
+      } as TurnOutcome),
+    );
+  const finishes = (t: Task) =>
+    rt.store.run(TINK, () =>
+      onOutcome(TINK, t, {
+        turnId: `d${Math.random()}`,
+        status: "completed",
+        text: "STATUS: done\nDone.",
+        error: null,
+        seq: 9,
+        ranMs: 1,
+      } as TurnOutcome),
+    );
+  const qEntries = () =>
+    rt.store
+      .view(TINK)
+      .filter(
+        (e): e is TaskEntry =>
+          e.kind === "task" && e.event === "needs_you" && e.needsType === "question",
+      );
+  /** The newest message an agent got from another agent; it becomes its running turn. */
+  const inbox = (slug: string) => {
+    const e = [...rt.store.view(slug)]
+      .reverse()
+      .find((x): x is UserEntry => x.kind === "user" && x.sender.kind === "agent");
+    if (e) rt.store.require(slug).agent.frontDesk.turnEntryId = e.id;
+    return e;
+  };
+  const heldOf = (slug: string) => rt.store.require(slug).exchanges.questions ?? [];
+  return { rt, sends, pushes, work, asks, finishes, qEntries, inbox, heldOf };
+}
+
+const unread = (entries: readonly PublicEntry[]) =>
+  unreadSummary(entries, { cursor: null, ahead: [] }).count;
+
+test("a question of Lead → Forge work goes to Lead: no push, not unread, Lead holds it", async () => {
+  const w = await world();
+  const t = await w.work({ asker: LEAD, origin: "routine" });
+  // Lead's own record of the ask: its answer and result slots stay untouched.
+  w.rt.store.require(LEAD).exchanges.items.push({
+    id: t.exchange?.id as string,
+    to: TINK,
+    text: "build it",
+    depth: 1,
+    chain: [LEAD, TINK],
+    wake: true,
+    state: "sent",
+    askedAt: new Date().toISOString(),
+    answered: false,
+    results: 0,
+  });
+  await w.asks(t, "Which branch, main or b142?");
+  expect(w.pushes).toEqual([]);
+  expect(t.needsYou?.askedOf).toBe(LEAD);
+  const [entry] = w.qEntries();
+  expect(entry?.askedOf).toBe("Lead");
+  expect(isMessageTask(entry as TaskEntry)).toBe(false);
+  expect(unread(w.rt.store.view(TINK))).toBe(0);
+  await drainReturns(w.rt);
+  const got = w.inbox(LEAD);
+  expect(got?.sender.kind === "agent" && got.sender.returnOf?.kind).toBe("question");
+  expect(got?.text).toContain("Which branch, main or b142?");
+  expect(got?.text).toContain(t.needsYou?.questionId as string);
+  expect(w.heldOf(LEAD).map((h) => h.state)).toEqual(["open"]);
+  const item = w.rt.store.require(LEAD).exchanges.items[0];
+  expect(item?.answered).toBe(false);
+  expect(item?.results).toBe(0);
+});
+
+test("the answer revives the same task as rev 2 with the delegate line; a second answer is settled", async () => {
+  const w = await world();
+  const t = await w.work({ asker: LEAD, origin: "routine" });
+  await w.asks(t, "main or b142?");
+  await drainReturns(w.rt);
+  w.inbox(LEAD);
+  const id = t.needsYou?.questionId as string;
+  expect(await answerQuestion(w.rt, LEAD, { id, answer: "b142" })).toEqual({ state: "answered" });
+  expect(t.revision).toBe(2);
+  expect(t.state).toBe("running");
+  expect(w.rt.store.require(TINK).tasks.tasks.length).toBe(1); // no duplicate
+  expect(w.sends.at(-1)?.threadId).toBe(t.threadId as string);
+  expect(w.sends.at(-1)?.text).toContain("delegate for technical work");
+  expect(w.sends.at(-1)?.text).toContain("b142");
+  const [entry] = w.qEntries();
+  expect(entry?.settled?.how).toBe("answered");
+  expect(entry?.settled?.by).toBe("Lead");
+  expect(settledLabel(entry?.settled as NonNullable<TaskEntry["settled"]>)).toBe(
+    "answered by Lead",
+  );
+  // A second answer, from the same or another holder: no new work.
+  const again = await answerQuestion(w.rt, LEAD, { id, answer: "main" });
+  expect(again.state).toStartWith("already settled");
+  expect(t.revision).toBe(2);
+  expect(w.sends.length).toBe(1);
+});
+
+test("an answer of an agent that is not a delegate is data", async () => {
+  const w = await world();
+  const t = await w.work({ asker: HUB });
+  await w.asks(t, "Which list?");
+  await drainReturns(w.rt);
+  w.inbox(HUB);
+  await answerQuestion(w.rt, HUB, { id: t.needsYou?.questionId as string, answer: "groceries" });
+  expect(w.sends.at(-1)?.text).toContain("not the user's permission");
+  expect(w.sends.at(-1)?.text).not.toContain("delegate for technical work");
+});
+
+test("depth 2: Forge asks Architect, Architect passes, Lead answers the same task", async () => {
+  const w = await world();
+  const t = await w.work({ asker: ARCH, depth: 2, chain: [LEAD, ARCH, TINK] });
+  await w.asks(t, "Ship as P1?");
+  expect(t.needsYou?.askedOf).toBe(ARCH);
+  await drainReturns(w.rt);
+  w.inbox(ARCH);
+  const id = t.needsYou?.questionId as string;
+  expect(await answerQuestion(w.rt, ARCH, { id, pass: true })).toEqual({
+    state: "passed",
+    to: "Lead",
+  });
+  expect(t.needsYou?.askedOf).toBe(LEAD);
+  expect(w.qEntries()[0]?.askedOf).toBe("Lead");
+  await drainReturns(w.rt);
+  expect(w.inbox(LEAD)?.text).toContain("Ship as P1?");
+  // Lead is at the top: it cannot pass further.
+  await expect(answerQuestion(w.rt, LEAD, { id, pass: true })).rejects.toThrow("No agent is above");
+  expect(await answerQuestion(w.rt, LEAD, { id, answer: "yes" })).toEqual({ state: "answered" });
+  expect(t.revision).toBe(2);
+  expect(w.heldOf(ARCH)[0]?.state).toBe("passed");
+  expect(w.heldOf(LEAD)[0]?.state).toBe("answered");
+  expect(w.qEntries()[0]?.settled?.by).toBe("Lead");
+  expect(w.pushes).toEqual([]);
+});
+
+test("a question with a pending card goes to the owner the old way", async () => {
+  const w = await world({ pending: "int_1" });
+  const t = await w.work({ asker: LEAD }, {});
+  t.needsYou = { type: "question", text: "x", interactionId: "int_1" };
+  await w.asks(t, "Approve the upload?");
+  expect(t.needsYou?.askedOf).toBeUndefined();
+  expect(w.pushes.length).toBe(1);
+  expect(w.qEntries()[0]?.askedOf).toBeUndefined();
+});
+
+test("an archived hop, a silent hop and the fourth question each move exactly one hop up", async () => {
+  // Archived at the start: the question skips it.
+  const w = await world();
+  w.rt.store.require(ARCH).agent.archivedAt = new Date().toISOString();
+  const a = await w.work({ asker: ARCH, depth: 2, chain: [LEAD, ARCH, TINK] });
+  await w.asks(a, "q1");
+  expect(a.needsYou?.askedOf).toBe(LEAD);
+
+  // Archived later: reconcile moves it up one hop.
+  const w2 = await world();
+  const b = await w2.work({ asker: ARCH, depth: 2, chain: [LEAD, ARCH, TINK] });
+  await w2.asks(b, "q2");
+  expect(b.needsYou?.askedOf).toBe(ARCH);
+  w2.rt.store.require(ARCH).agent.archivedAt = new Date().toISOString();
+  await w2.rt.store.run(TINK, () => escalateQuestions(w2.rt, TINK));
+  expect(b.needsYou?.askedOf).toBe(LEAD);
+  expect(w2.pushes).toEqual([]);
+
+  // Silent: one re-wake at 1 h, one hop up at 6 h, the top keeps it.
+  const w3 = await world();
+  const c = await w3.work({ asker: ARCH, depth: 2, chain: [LEAD, ARCH, TINK] });
+  await w3.asks(c, "q3");
+  const t0 = Date.parse(c.needsYou?.askedOfAt as string);
+  await w3.rt.store.run(TINK, () => escalateQuestions(w3.rt, TINK, t0 + QUESTION_REWAKE_MS));
+  expect(c.needsYou?.askedOf).toBe(ARCH);
+  expect(c.needsYou?.rewokenAt).toBeDefined();
+  const outbox = () => (w3.rt.store.require(TINK).exchanges.outbox ?? []).map((r) => r.key);
+  expect(outbox().filter((k) => k.endsWith(":rewake")).length).toBe(1);
+  await w3.rt.store.run(TINK, () => escalateQuestions(w3.rt, TINK, t0 + QUESTION_REWAKE_MS + 1));
+  expect(outbox().filter((k) => k.endsWith(":rewake")).length).toBe(1);
+  await w3.rt.store.run(TINK, () => escalateQuestions(w3.rt, TINK, t0 + QUESTION_ADVANCE_MS));
+  expect(c.needsYou?.askedOf).toBe(LEAD);
+  const t1 = Date.parse(c.needsYou?.askedOfAt as string);
+  await w3.rt.store.run(TINK, () => escalateQuestions(w3.rt, TINK, t1 + 2 * QUESTION_ADVANCE_MS));
+  expect(c.needsYou?.askedOf).toBe(LEAD);
+  expect(w3.pushes).toEqual([]);
+
+  // The fourth question of one request goes one hop further up.
+  const w4 = await world();
+  const d = await w4.work(
+    { asker: ARCH, depth: 2, chain: [LEAD, ARCH, TINK] },
+    { questionsRouted: 3 },
+  );
+  await w4.asks(d, "q4");
+  expect(d.needsYou?.askedOf).toBe(LEAD);
+
+  // No hop left (the only asker archived): the owner, the old way.
+  const w5 = await world();
+  const e = await w5.work({ asker: HUB });
+  await w5.asks(e, "q5");
+  w5.rt.store.require(HUB).agent.archivedAt = new Date().toISOString();
+  await w5.rt.store.run(TINK, () => escalateQuestions(w5.rt, TINK));
+  expect(e.needsYou?.askedOf).toBeUndefined();
+  expect(w5.pushes.length).toBe(1);
+  expect(isMessageTask(w5.qEntries()[0] as TaskEntry)).toBe(true);
+});
+
+test("Lead's new ask may steer its earlier task; another agent may not", async () => {
+  const w = await world();
+  const t = await w.work({ asker: LEAD });
+  const turn = async (from: string) => {
+    const e = (await w.rt.store.append(TINK, {
+      kind: "user",
+      text: "go",
+      clientKey: `ck_${Math.random().toString(36).slice(2, 18).padEnd(16, "x")}`,
+      sender: {
+        kind: "agent",
+        slug: from,
+        exchange: { id: `x_new${from.length}`, asker: from, depth: 1, chain: [from, TINK] },
+      },
+      replyTo: null,
+      attachments: [],
+      delivery: "sent",
+      queuedMessageId: null,
+      messageSequence: 1,
+      intentSeq: 0,
+      stateRange: null,
+      historyFor: null,
+      tasksHash: null,
+    })) as UserEntry;
+    w.rt.store.require(TINK).agent.frontDesk.turnEntryId = e.id;
+  };
+  // Lead is a delegate: allowed anyway. Take delegates away to test the asker rule itself.
+  w.rt.store.require(TINK).agent.delegates = [];
+  await turn(LEAD);
+  expect(exchangeRefusal(w.rt, TINK, "agents_task_tell", { ref: t.ref })).toBeNull();
+  expect(exchangeRefusal(w.rt, TINK, "agents_task_stop", { ref: t.ref })).not.toBeNull();
+  await turn(HUB);
+  expect(exchangeRefusal(w.rt, TINK, "agents_task_tell", { ref: t.ref })).not.toBeNull();
+});
+
+test("the graded origin: Lead's routine and result wakes are technical; say, threads and others are not", async () => {
+  const w = await world();
+  const at = async (from: string, x: Partial<ExchangeRef>, returnOf?: "result") => {
+    const e = (await w.rt.store.append(TINK, {
+      kind: "user",
+      text: "do it",
+      clientKey: `ck_${Math.random().toString(36).slice(2, 18).padEnd(16, "x")}`,
+      sender: {
+        kind: "agent",
+        slug: from,
+        exchange: { id: "x_g", asker: from, depth: 1, chain: [from, TINK], ...x },
+        ...(returnOf ? { returnOf: { kind: returnOf, title: null } } : {}),
+      },
+      replyTo: null,
+      attachments: [],
+      delivery: "sent",
+      queuedMessageId: null,
+      messageSequence: 1,
+      intentSeq: 0,
+      stateRange: null,
+      historyFor: null,
+      tasksHash: null,
+    })) as UserEntry;
+    w.rt.store.require(TINK).agent.frontDesk.turnEntryId = e.id;
+    return technicalDelegateOfTurn(w.rt, TINK);
+  };
+  expect(await at(LEAD, { origin: "routine" })).toBe(LEAD);
+  expect(await at(LEAD, { origin: "wake" })).toBe(LEAD);
+  expect(await at(LEAD, { origin: "agent", depth: 2, chain: [LEAD, "x", TINK] })).toBe(LEAD);
+  expect(await at(LEAD, { origin: "user" }, "result")).toBe(LEAD);
+  expect(await at(LEAD, { origin: "say" })).toBeNull();
+  expect(await at(LEAD, { origin: "thread" })).toBeNull();
+  expect(await at(LEAD, { origin: "user", tainted: true })).toBeNull();
+  expect(await at(HUB, { origin: "user" })).toBeNull();
+  // Lead's request passed on by Architect is Architect's (owner decision pending).
+  expect(await at(ARCH, { origin: "agent", depth: 2, chain: [LEAD, ARCH, TINK] })).toBeNull();
+});
+
+test("auto-close on each trigger: done, revived, stopped, closed, pruned, dismissed", async () => {
+  const w = await world();
+  const how = async (t: Task) =>
+    w.qEntries().find((e) => e.task === t.ref && e.settled)?.settled?.how;
+  // done
+  const a = await w.work({ asker: HUB });
+  await w.asks(a, "qa");
+  expect(await how(a)).toBeUndefined();
+  await w.finishes(a);
+  expect(await how(a)).toBe("moved on");
+  // revived by a second question (the earlier one is settled, the new one waits)
+  const b = await w.work({ asker: HUB });
+  await w.asks(b, "qb1");
+  b.state = "running";
+  b.revision = 2;
+  b.needsYou = null;
+  await w.asks(b, "qb2");
+  const bEntries = w.qEntries().filter((e) => e.task === b.ref);
+  expect(bEntries.map((e) => e.settled?.how ?? "open")).toEqual(["moved on", "open"]);
+  // stopped
+  const c = await w.work({ asker: HUB });
+  await w.asks(c, "qc");
+  c.state = "stopped";
+  c.needsYou = null;
+  await w.rt.store.saveTasks(TINK);
+  expect(await how(c)).toBe("stopped");
+  // closed
+  const d = await w.work({ asker: HUB });
+  await w.asks(d, "qd");
+  d.state = "closed";
+  d.needsYou = null;
+  await w.rt.store.saveTasks(TINK);
+  expect(await how(d)).toBe("closed");
+  // pruned
+  const e = await w.work({ asker: HUB });
+  await w.asks(e, "qe");
+  const tasks = w.rt.store.require(TINK).tasks;
+  tasks.tasks = tasks.tasks.filter((x) => x !== e);
+  await w.rt.store.saveTasks(TINK);
+  expect(await how(e)).toBe("pruned");
+  // dismissed
+  const f = await w.work({ asker: HUB });
+  await w.asks(f, "qf");
+  await w.rt.store.run(TINK, () => dismissNeeds(w.rt, TINK, f.ref));
+  expect(await how(f)).toBe("dismissed");
+  // Settled questions never count as unread.
+  expect(unread(w.rt.store.view(TINK))).toBe(1); // only a's result
+});
+
+test("first answer wins: the owner's follow-up and the asker's answer give one revision", async () => {
+  const w = await world();
+  const t = await w.work({ asker: LEAD });
+  await w.asks(t, "main?");
+  await drainReturns(w.rt);
+  w.inbox(LEAD);
+  const id = t.needsYou?.questionId as string;
+  // The owner answered in the worker's chat first (a follow-up revives the task).
+  t.state = "running";
+  t.revision = 2;
+  t.needsYou = null;
+  await w.rt.store.saveTasks(TINK);
+  const r = await answerQuestion(w.rt, LEAD, { id, answer: "yes" });
+  expect(r.state).toStartWith("already settled");
+  expect(t.revision).toBe(2);
+  expect(w.sends.length).toBe(0);
+  expect(w.heldOf(LEAD)[0]?.state).toBe("settled");
+  // Two answers at once from the holder: exactly one goes through.
+  const w2 = await world();
+  const t2 = await w2.work({ asker: LEAD });
+  await w2.asks(t2, "main?");
+  await drainReturns(w2.rt);
+  w2.inbox(LEAD);
+  const id2 = t2.needsYou?.questionId as string;
+  const both = await Promise.all([
+    answerQuestion(w2.rt, LEAD, { id: id2, answer: "a" }),
+    answerQuestion(w2.rt, LEAD, { id: id2, answer: "b" }),
+  ]);
+  expect(both.filter((x) => x.state === "answered").length).toBe(1);
+  expect(t2.revision).toBe(2);
+  expect(w2.sends.length).toBe(1);
+});
+
+test("the one-time sweep: dry run writes nothing; apply settles moved-on bubbles only, once", async () => {
+  const w = await world();
+  const store = w.rt.store;
+  const entry = (task: string, extra: Record<string, unknown> = {}) =>
+    store.append(TINK, {
+      kind: "task",
+      task,
+      thread: `thr_${task}`,
+      event: "needs_you",
+      title: task,
+      model: "M",
+      text: `question of ${task}`,
+      needsType: "question",
+      ...extra,
+    } as never);
+  // Synthetic old chat: three questions of work that moved on, one pruned,
+  // one live wait, one the agent asked in its own words, one card.
+  const tasks = store.require(TINK).tasks;
+  const mk = (ref: string, state: Task["state"], needs: boolean) =>
+    ({
+      ref,
+      revision: 1,
+      title: ref,
+      state,
+      threadId: `thr_${ref}`,
+      needsYou: needs ? { type: "question", text: "q", interactionId: null } : null,
+    }) as unknown as Task;
+  tasks.tasks = [
+    mk("t_done01", "done", false),
+    mk("t_done02", "done", false),
+    mk("t_run003", "running", false),
+    mk("t_live04", "needs_you", true),
+    mk("t_self05", "done", false),
+    mk("t_card06", "done", false),
+  ];
+  for (const r of ["t_done01", "t_done02", "t_run003", "t_gone00", "t_live04"]) await entry(r);
+  await entry("t_self05", { askedBy: "agent" });
+  await entry("t_card06", { cardId: "int_x" });
+  store.require(TINK).agent.readCursor = null;
+  const chatFile = join(store.dir(TINK), "chat.jsonl");
+  const before = await readFile(chatFile, "utf8");
+  const tasksBefore = JSON.stringify(tasks);
+  const dry = await w.rt.sweepQuestions(TINK, { dryRun: true });
+  expect(dry.map((i) => `${i.task}:${i.how}`).sort()).toEqual([
+    "t_done01:moved on",
+    "t_done02:moved on",
+    "t_gone00:pruned",
+    "t_run003:moved on",
+  ]);
+  expect(await readFile(chatFile, "utf8")).toBe(before);
+  expect(unread(store.view(TINK))).toBe(5);
+  await w.rt.sweepQuestions(TINK);
+  expect(JSON.stringify(tasks)).toBe(tasksBefore);
+  expect(store.require(TINK).agent.readCursor).toBeNull();
+  const after = store.view(TINK);
+  expect(unread(after)).toBe(1); // the live wait only
+  const live = after.find((e) => e.kind === "task" && e.task === "t_live04") as TaskEntry;
+  expect(live.settled).toBeUndefined();
+  // Text unchanged; lines only appended.
+  const text = await readFile(chatFile, "utf8");
+  expect(text.startsWith(before)).toBe(true);
+  expect(after.filter((e) => e.kind === "task").map((e) => (e as TaskEntry).text)).toEqual(
+    store
+      .view(TINK)
+      .filter((e) => e.kind === "task")
+      .map((e) => (e as TaskEntry).text),
+  );
+  // A second run changes nothing.
+  expect(await w.rt.sweepQuestions(TINK)).toEqual([]);
+  expect(await readFile(chatFile, "utf8")).toBe(text);
+});

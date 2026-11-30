@@ -65,6 +65,7 @@ import {
 import { peek } from "./lib/peek.ts";
 import { DEFAULT_PRESET, PRESETS } from "./lib/presets.ts";
 import { probeRunSettled, stopWaWatches, sweepProbes } from "./lib/probes.ts";
+import { answerQuestion } from "./lib/questionRoute.ts";
 import { Roles } from "./lib/roles.ts";
 import { forgetRoute, parseThreadSource, sendAnyway, takeBack, threadSend } from "./lib/route.ts";
 import {
@@ -824,6 +825,23 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       wake: z.boolean().optional().describe("default true: wake me with its answer and results"),
     }),
     run: (slug, args) => ask(rt, slug, args),
+  });
+  tool({
+    name: "agents_question_answer",
+    mutates: true,
+    outsideQueue: true,
+    description:
+      "Answer a question that work you asked another agent for sent back to you (its id is in the message and in your state block). The answer goes to that same work, which continues. pass: true sends it one hop up instead (to the agent that asked you); at the top, ask the user yourself first.",
+    labels: ["Answering a question", "Answered a question"],
+    parameters: z.object({
+      id: z
+        .string()
+        .regex(/^q_[a-z0-9]{8}$/)
+        .describe("The question id, q_…"),
+      answer: z.string().min(1).max(4000).optional(),
+      pass: z.boolean().optional().describe("Send it one hop up instead of answering"),
+    }),
+    run: (slug, args) => answerQuestion(rt, slug, args),
   });
   tool({
     name: "agents_route_forget",

@@ -4,8 +4,14 @@ import { resolve } from "node:path";
 import { z } from "zod";
 import { markMissing } from "./artifacts.ts";
 import { computerBriefLines, ensurePlace, type PlaceForTask, whyNoComputer } from "./computer.ts";
-import { approvedInTurn, approveForTurn, DELEGATE_BRIEF_LINE, delegateOfTurn } from "./delegate.ts";
-import { EXCHANGE_BRIEF_LINE, exchangeOfTurn, turnEntry, wakeTask } from "./exchange.ts";
+import {
+  approvedInTurn,
+  approveForTurn,
+  delegateBriefLine,
+  delegateOfTurn,
+  technicalDelegateOfTurn,
+} from "./delegate.ts";
+import { exchangeBriefLine, exchangeOfTurn, turnEntry, wakeTask } from "./exchange.ts";
 import { sourceLines } from "./find.ts";
 import { findFollowupTarget, followupRefusal } from "./followup.ts";
 import { newTaskRef } from "./ids.ts";
@@ -385,7 +391,13 @@ export async function startTask(
       );
     place = await ensurePlace(rt.sdk, slug);
   }
-  const brief = `${args.brief.trim()}\n${await briefFooter(rt, slug, args, place)}${exchange ? `\n${delegateOfTurn(rt, slug) ? DELEGATE_BRIEF_LINE : EXCHANGE_BRIEF_LINE}` : ""}`;
+  // Who the request came from: the asker, or in a return turn the agent that returned.
+  const sentBy = (() => {
+    const e = turnEntry(rt, slug);
+    return e?.sender.kind === "agent" ? e.sender.slug : (exchange?.asker ?? slug);
+  })();
+  const askerName = rt.store.get(sentBy)?.agent.name ?? sentBy;
+  const brief = `${args.brief.trim()}\n${await briefFooter(rt, slug, args, place)}${exchange ? `\n${technicalDelegateOfTurn(rt, slug) ? delegateBriefLine(askerName) : exchangeBriefLine(askerName)}` : ""}`;
   const now = new Date().toISOString();
   const task: Task = {
     ref,
@@ -577,6 +589,39 @@ export async function tellTask(
         note: `This work runs on ${task.modelLabel || task.model} and kept it; the user's choice applies only to new work.`,
       }
     : { state: task.state };
+}
+
+/**
+ * B-142: an agent's answer to the work's routed question, sent to the same
+ * task (never a new one). Inside the owner's queue; the caller has checked the
+ * question is still the one the task waits on.
+ */
+export async function answerWorkQuestion(
+  rt: Runtime,
+  slug: string,
+  task: Task,
+  text: string,
+): Promise<void> {
+  if (!task.threadId) throw new Error("That work has no thread any more.");
+  refuseIfBrowserBusy(rt, slug, task);
+  const language = task.language ?? agentLanguage(rt, slug, text);
+  await syncSessionMode(
+    rt,
+    task.threadId,
+    task.provider,
+    task.model,
+    rt.settings.workerPermissionMode,
+  );
+  await rt.sdk.threads.send({
+    threadId: task.threadId,
+    mode: "queue-if-active",
+    model: task.model,
+    ...(task.reasoning ? { reasoningLevel: task.reasoning } : {}),
+    input: [{ type: "text", text: `${text}\n\nResult language: ${language}`, mentions: [] }],
+  });
+  task.lastInstruction = text;
+  await markRevived(rt, slug, task);
+  await rt.store.saveTasks(slug);
 }
 
 /** Reopening a browser task while another task of the agent holds the browser would share its page. */

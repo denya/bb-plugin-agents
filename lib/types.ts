@@ -226,6 +226,38 @@ export interface NeedsYou {
   askedAt?: string;
   /** The wake whose input carried it. */
   wakeKey?: string;
+  /** B-142: this question's id (task + revision + count), the key answers are matched on. */
+  questionId?: string;
+  /** B-142: the chat entry that shows it. */
+  entryId?: string;
+  /**
+   * B-142: a card-less question of work another agent asked for waits on that
+   * agent (its slug), not on the user. Moves one hop up the chain on `pass`,
+   * an archived hop or long silence.
+   */
+  askedOf?: string;
+  /** Its name when it was asked (for the state block). */
+  askedOfName?: string;
+  /** When it went to `askedOf` (silence is counted from here). */
+  askedOfAt?: string;
+  /** The one re-wake of a silent hop was sent. */
+  rewokenAt?: string;
+}
+
+/** B-142: how a question shown in the chat was settled. */
+export type QuestionSettleHow =
+  | "answered"
+  | "moved on"
+  | "stopped"
+  | "closed"
+  | "pruned"
+  | "dismissed";
+
+export interface QuestionSettled {
+  how: QuestionSettleHow;
+  /** Who answered: an agent's name or "you". */
+  by?: string;
+  at: string;
 }
 
 export interface TaskResult {
@@ -291,6 +323,8 @@ export interface Task {
   exchange?: ExchangeRef;
   /** The revision whose result (or end without one) went back to the asker. */
   exchangeReturned?: number;
+  /** B-142: questions of this work sent to agents (cap 3 per exchange, with siblings). */
+  questionsRouted?: number;
   /** The front-desk turn (user entry id or wake key) that started it. */
   turn?: string | null;
   /** A run of a routine: quiet cards, its own wake line. */
@@ -366,7 +400,7 @@ export interface UserEntry extends ChatBase {
         kind: "agent";
         slug: string;
         exchange: ExchangeRef;
-        returnOf?: { kind: "answer" | "result"; title: string | null };
+        returnOf?: { kind: "answer" | "result" | "question"; title: string | null };
         /**
          * The user's own message the request was made from, as the plugin quoted it
          * (never the asking agent's wording): it may approve technical work it plainly approves.
@@ -440,6 +474,10 @@ export interface TaskEntry extends ChatBase {
   cardId?: string;
   /** How that card ended; unset while it waits. */
   cardOutcome?: "done" | "declined" | "cancelled" | "expired" | "closed" | "dismissed";
+  /** B-142: a question that went to the asking agent (its name), not to the user. */
+  askedOf?: string;
+  /** B-142: the question is settled (a patch line sets it; the text never changes). */
+  settled?: QuestionSettled;
 }
 
 export interface NoticeEntry extends ChatBase {
@@ -692,6 +730,31 @@ export interface ExchangeItem {
   results: number;
   /** Return keys already delivered here (replay is then a no-op). */
   delivered?: string[];
+  /** B-142: the exchange of the turn this ask was sent from (one hop up), if any. */
+  parent?: { id: string; asker: string };
+  /** B-142: questions the receiver's work sent back on this ask (cap 3). */
+  questions?: number;
+}
+
+/** B-142: a worker's question routed to an agent. */
+export interface QuestionRef {
+  id: string;
+  /** The agent whose work asks, and the task. */
+  owner: string;
+  task: string;
+  revision: number;
+  /** The exchange the holder answers on. */
+  exchange: string;
+}
+
+/** B-142: a question an agent holds for another agent's work. */
+export interface HeldQuestion extends QuestionRef {
+  title: string;
+  text: string;
+  /** The agent it came from (the worker's agent, or the hop below on a pass). */
+  from: string;
+  at: string;
+  state: "open" | "answered" | "passed" | "settled";
 }
 
 /** A return the receiver produced and has not yet handed to the asker. */
@@ -699,10 +762,12 @@ export interface PendingReturn {
   asker: string;
   from: string;
   exchange: string;
-  kind: "answer" | "result";
+  kind: "answer" | "result" | "question";
   text: string;
   title: string | null;
   key: string;
+  /** B-142, kind "question": the question's id and where it lives. */
+  question?: QuestionRef;
   /**
    * An answer keeps how the request it answers began (ExchangeRef.origin), so
    * that a request sent from someone else's text does not come back clean.
@@ -723,6 +788,8 @@ export interface ExchangesJson {
   items: ExchangeItem[];
   /** Receiver side: returns not yet delivered; replayed at reconcile. */
   outbox?: PendingReturn[];
+  /** B-142, asker side: questions of other agents' work this agent holds. */
+  questions?: HeldQuestion[];
 }
 
 // ----- routines --------------------------------------

@@ -60,7 +60,10 @@ function age(task: Task, now: number): string {
 
 function waitsOn(task: Task): string {
   if (task.state === "needs_you" && task.needsYou) {
-    if (task.needsYou.type === "question") return ` · waits on the user: question`;
+    if (task.needsYou.type === "question")
+      return task.needsYou.askedOf
+        ? ` · waits on «${task.needsYou.askedOfName ?? task.needsYou.askedOf}»: question (goes back to the work by itself)`
+        : ` · waits on the user: question`;
     return ` · waits on the user: ${task.needsYou.type === "approval" ? "approval in its own chat" : "question in its own chat"}`;
   }
   if (task.route) {
@@ -138,7 +141,10 @@ export function recentTable(
 
 export function tableHash(tasks: readonly Task[], now?: number): string {
   const open = openTasks(tasks)
-    .map((t) => `${t.ref}:${t.state}:${t.needsYou?.type ?? ""}:${t.revision}`)
+    .map(
+      (t) =>
+        `${t.ref}:${t.state}:${t.needsYou?.type ?? ""}:${t.needsYou?.askedOf ?? ""}:${t.revision}`,
+    )
     .join("|");
   // Recent refs, not their ages: the block comes again when the set changes.
   const recent =

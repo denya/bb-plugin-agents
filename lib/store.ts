@@ -623,7 +623,12 @@ export class Store {
       join(this.dir(slug), "tasks.json"),
       `${JSON.stringify(record.tasks, null, 2)}\n`,
     );
+    // B-142: tasks.json is the commit point; questions it no longer waits on settle.
+    if (this.afterTasksSaved) await this.afterTasksSaved(slug);
   }
+
+  /** Set by the runtime: runs after every tasks.json write (lib/questions.ts sweep). */
+  afterTasksSaved: ((slug: string) => Promise<void>) | null = null;
 
   hasKey(slug: string, key: string): boolean {
     return this.require(slug).keys.has(key);
