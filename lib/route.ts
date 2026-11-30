@@ -6,6 +6,7 @@
 // threads.interactions.list, threads.queuedMessages.list and
 // threads.queuedMessages.delete for the plugin's own row.
 
+import { isTainted } from "./ask.ts";
 import { chatNum, newTaskRef } from "./ids.ts";
 import { describeInteraction, errMessage, type Runtime, type Sdk } from "./runtime.ts";
 import { scrub } from "./scrub.ts";
@@ -696,7 +697,7 @@ export async function threadSend(rt: Runtime, slug: string, args: SendArgs): Pro
     text,
     userRequest: userText,
     similar,
-    tainted: false,
+    tainted: isTainted(rt, slug),
   });
   (task.route as NonNullable<Task["route"]>).check = g.check;
   if ("block" in g) {
