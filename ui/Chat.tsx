@@ -335,6 +335,8 @@ function UserMessage({
       <div className="flex min-w-0 max-w-[85%] flex-col items-end gap-1" style={swipe.style}>
         {entry.sender.kind === "agent-thread" ? (
           <span className="text-xs text-muted-foreground">from another agent</span>
+        ) : entry.sender.kind === "cli" ? (
+          <span className="text-xs text-muted-foreground">from the command line</span>
         ) : null}
         <div className="relative min-w-0 max-w-full">
           <div className="whitespace-pre-wrap rounded-2xl bg-secondary px-3.5 py-2 text-sm leading-6 text-secondary-foreground [overflow-wrap:anywhere]">
@@ -849,7 +851,9 @@ export function AgentChat({
         ? (peers.get(e.sender.slug)?.name ?? e.sender.slug)
         : e.sender.kind === "user"
           ? "You"
-          : "Another agent";
+          : e.sender.kind === "cli"
+            ? "Command line"
+            : "Another agent";
     if (e.kind === "relay")
       return e.dir === "out"
         ? `→ ${peers.get(e.peer)?.name ?? e.peer}`

@@ -1311,7 +1311,8 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
           },
         }),
         say: cliCommand({
-          summary: "Send a message to an agent (marked as coming from you, not the user)",
+          summary:
+            "Send a message to an agent (never the user's own message: it cannot authorise outside actions)",
           positionals: [
             { name: "slug", description: "Agent slug", required: true },
             { name: "text", description: "Message", required: true, variadic: true },
@@ -1340,7 +1341,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
             if (!text) throw new PluginCliError("Nothing to send.", { code: "empty" });
             const sender: UserEntry["sender"] = ctx.threadId
               ? { kind: "agent-thread", threadId: ctx.threadId }
-              : { kind: "user" };
+              : { kind: "cli" };
             const entry = await rt.chatSend(slug, {
               clientKey: newClientKey(),
               text,

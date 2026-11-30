@@ -2,15 +2,15 @@
 import { expect, test } from "bun:test";
 import { fakeRuntime } from "./fakes.ts";
 import { assertMayAuthorise } from "./tasks.ts";
-import type { Task } from "./types.ts";
+import type { Task, UserEntry } from "./types.ts";
 
-async function withUserMessage() {
+async function withUserMessage(sender: UserEntry["sender"] = { kind: "user" }) {
   const { rt, store } = await fakeRuntime({});
   const entry = await store.append("s", {
     kind: "user",
     text: "send the email to Ann",
     clientKey: "ck_aaaaaaaaaaaaaaaa",
-    sender: { kind: "user" },
+    sender,
     replyTo: null,
     attachments: [],
     delivery: "sent",
@@ -31,6 +31,14 @@ test("the user's own turn may authorise outside actions", async () => {
   const { rt, store, entryId } = await withUserMessage();
   store.require("s").agent.frontDesk.turnEntryId = entryId;
   expect(() => assertMayAuthorise(rt, "s", authorised)).not.toThrow();
+});
+
+test("a bb agents say message cannot authorise, from a terminal or a BB thread", async () => {
+  for (const sender of [{ kind: "cli" }, { kind: "agent-thread", threadId: "thr_x" }] as const) {
+    const { rt, store, entryId } = await withUserMessage(sender);
+    store.require("s").agent.frontDesk.turnEntryId = entryId;
+    expect(() => assertMayAuthorise(rt, "s", authorised)).toThrow(/cannot authorise/);
+  }
 });
 
 test("a wake turn cannot authorise, even right after a user message", async () => {

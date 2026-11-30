@@ -147,7 +147,7 @@ export function decide(d: DecideInput): Decision {
   if (d.turn && d.turn.sender !== "user")
     return {
       refused:
-        "This turn comes from another agent's message, not the user. Writing into the user's thread needs their own request.",
+        "This turn is not the user's own message (another agent, another thread or the bb agents say command). Writing into the user's thread needs their own request.",
     };
 
   if (d.confirmed) {

@@ -74,8 +74,9 @@ the thread's title and asks for `--yes` in every project.
 - Only a turn that answers the user's own message (`sender: user`) may ask.
   Refused: a wake (including the wake that carries a thread's answer), a
   routine run, an exchange turn from another agent, a message relayed from a
-  thread. So one user message gives at most one hop, and an answer can never
-  trigger another question by itself.
+  thread, a `bb agents say` message (from a BB thread or a terminal). So one
+  user message gives at most one hop, and an answer can never trigger another
+  question by itself.
 - Never targets: this plugin's own threads (front desks, workers, routines),
   threads made by any other plugin, archived, deleted or error threads, and
   threads bound to another agent (the agent asks that agent with `agents_ask`).

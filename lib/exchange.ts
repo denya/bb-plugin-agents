@@ -120,6 +120,8 @@ function sourceOf(
         quote: e.text,
       };
     }
+    if (e.sender.kind === "cli")
+      return { label: "a bb agents say message, not the user's words", quote: e.text };
     return { label: "сообщение из другого треда BB, не слова пользователя", quote: e.text };
   }
   return result(wakeTask(rt, from) ?? undefined);

@@ -228,7 +228,7 @@ export function assertMayAuthorise(
     );
   }
   throw new Error(
-    "Refused: this turn is not the user's own message (a wake, another agent or another thread), so it cannot authorise outside actions. Start the work without `authorised`, or ask the user.",
+    "Refused: this turn is not the user's own message (a wake, another agent, another thread or the bb agents say command), so it cannot authorise outside actions. Start the work without `authorised`, or ask the user.",
   );
 }
 

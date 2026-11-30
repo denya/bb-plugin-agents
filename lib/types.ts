@@ -315,6 +315,8 @@ export interface UserEntry extends ChatBase {
   sender:
     | { kind: "user" }
     | { kind: "agent-thread"; threadId: string }
+    /** `bb agents say` from outside a BB thread: never the user. */
+    | { kind: "cli" }
     /** Another of the user's agents asked, or this is its answer to our ask. */
     | {
         kind: "agent";
