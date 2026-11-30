@@ -76,14 +76,18 @@ const NO_TEXT_LINE =
 const CODE_SPAN = /(`[^`]+`)/;
 const BARE_URL = /(https?:\/\/[^\s<>()\]]+)/;
 
-/** Emphasis and strike marks off a stretch of prose. Underscores inside a word stay (snake_case, __init__). */
+/**
+ * Emphasis and strike marks off a stretch of prose. Underscores inside a word
+ * stay (snake_case, __init__, отчёт_2026_финал.md): a word is letters and
+ * digits of any script, not only Latin ones.
+ */
 function unmark(s: string): string {
   return s
     .replace(/\*\*(?=\S)(.+?)(?<=\S)\*\*/g, "$1")
-    .replace(/(^|[^\w])__(?=\S)(.+?)(?<=\S)__(?!\w)/g, "$1$2")
+    .replace(/(^|[^\p{L}\p{N}_])__(?=\S)(.+?)(?<=\S)__(?![\p{L}\p{N}_])/gu, "$1$2")
     .replace(/~~(?=\S)(.+?)(?<=\S)~~/g, "$1")
-    .replace(/(^|[^\w*])\*(?=\S)([^*]+?)(?<=\S)\*(?![\w*])/g, "$1$2")
-    .replace(/(^|[^\w])_(?=\S)([^_]+?)(?<=\S)_(?!\w)/g, "$1$2");
+    .replace(/(^|[^\p{L}\p{N}_*])\*(?=\S)([^*]+?)(?<=\S)\*(?![\p{L}\p{N}_*])/gu, "$1$2")
+    .replace(/(^|[^\p{L}\p{N}_])_(?=\S)([^_]+?)(?<=\S)_(?![\p{L}\p{N}_])/gu, "$1$2");
 }
 
 /**

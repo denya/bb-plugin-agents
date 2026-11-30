@@ -113,6 +113,20 @@ describe("plainPreview (D1)", () => {
     expect(plainPreview("one\ntwo\nthree **never** read")).toBe("one\ntwo");
   });
 
+  test("a word is a word in any script: Cyrillic names keep their underscores", () => {
+    // The designer's recheck: «отчёт_2026_финал.md» lost both underscores.
+    expect(plainPreview("файл отчёт_2026_финал.md, _курсив_ и __жирный__")).toBe(
+      "файл отчёт_2026_финал.md, курсив и жирный",
+    );
+    expect(plainPreview("**Итог:** 1 074 € из 1 080 €, *почти* всё")).toBe(
+      "Итог: 1 074 € из 1 080 €, почти всё",
+    );
+    expect(plainPreview("имя__с__двойным и слово*внутри*слова")).toBe(
+      "имя__с__двойным и слово*внутри*слова",
+    );
+    expect(plainPreview("informe_año_2026.pdf y _cursiva_")).toBe("informe_año_2026.pdf y cursiva");
+  });
+
   test("keeps plain text, snake_case, list marks and lone stars as they are", () => {
     expect(plainPreview("Look at this\n\nsecond line\nthird line")).toBe(
       "Look at this\nsecond line",

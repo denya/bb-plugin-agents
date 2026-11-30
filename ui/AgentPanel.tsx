@@ -110,6 +110,7 @@ const FILE_ICONS: Record<string, string> = {
 
 function FilesPart({ slug }: { slug: string }) {
   const rpc = useRpc<typeof rpcContract>();
+  const panel = useAppPanel();
   const q = useRpcQuery({ contract: rpcContract, method: "artifacts.list", input: { slug } });
   const [notes, setNotes] = useState<Record<string, string>>({});
   const items = q.data?.items ?? [];
@@ -167,7 +168,15 @@ function FilesPart({ slug }: { slug: string }) {
           <button type="button" className={btn} onClick={() => pin(a.id, !a.pinned)}>
             {a.pinned ? "Unpin" : "Pin"}
           </button>
-          <button type="button" className={btn} onClick={() => requestScroll(slug, a.anchor)}>
+          <button
+            type="button"
+            className={btn}
+            onClick={() => {
+              requestScroll(slug, a.anchor);
+              // On a phone the panel covers the chat: step aside, as a star's jump does.
+              if (isNarrow()) panel.close();
+            }}
+          >
             Show in chat
           </button>
         </span>
