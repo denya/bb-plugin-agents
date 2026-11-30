@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.30
+
+- A routine whose runs stop on an approval nobody gives now pauses after
+  three such runs, like any other failure. Before, each run held a worker for
+  two hours, was stopped with a push, and the routine carried on the same way
+  for good. Your own Stop on a run is not counted.
+- A routine run's question left unanswered for 24 hours no longer stays in
+  «Waiting on you» after the run has failed.
+
 ## 0.2.29
 
 - The send check no longer stops two things as «the same message went to
