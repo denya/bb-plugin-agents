@@ -86,7 +86,7 @@ test("the summary is the first sentence without markup", () => {
     peerSummary(
       "[bb message from thread:thr_ab]\n\n## Done\n**Build passes** on main. Next I deploy.",
     ),
-  ).toBe("Done Build passes on main.");
+  ).toBe("Done: Build passes on main. Next I deploy.");
   expect(peerSummary("OK. The [report](https://x.y/r) is ready.")).toBe("OK. The report is ready.");
   expect(peerSummary("Lead asks: Fix _the_ build in thr_ab_cd.\n\nSource")).toBe(
     "Fix the build in thr_ab_cd.",
@@ -131,4 +131,24 @@ test("the agent's answer to another agent's ask folds; its replies to the user s
     id: "c_000030",
   };
   expect(answeredAsks([ret, agent("c_000031")]).size).toBe(0);
+});
+
+test("a short first sentence takes the next one", () => {
+  expect(peerSummary("Bug for the backlog. The model picker drops the provider. More here.")).toBe(
+    "Bug for the backlog. The model picker drops the provider.",
+  );
+  expect(peerSummary("OK.")).toBe("OK.");
+});
+
+test("a long history summarises fast", () => {
+  const text = `${"Word ".repeat(5000)}end.`;
+  const t = performance.now();
+  for (let i = 0; i < 1000; i++) peerSummary(text);
+  expect(performance.now() - t).toBeLessThan(500);
+});
+
+test("a heading alone takes the next paragraph", () => {
+  expect(peerSummary("## Status\n\nAll three fixes are merged.")).toBe(
+    "Status: All three fixes are merged.",
+  );
 });

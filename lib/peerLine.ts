@@ -6,6 +6,8 @@ import type { PublicEntry } from "./types.ts";
 
 /** Longest summary kept; the row cuts it further to its width. */
 export const PEER_SUMMARY_MAX = 160;
+/** A first sentence shorter than this takes the next one too. */
+const PEER_SUMMARY_MIN = 40;
 
 const VIS_LINE = /^\s*::agents-vis\{[^}]*\}\s*$/;
 const ASK_PREFIX = /^\s*[^:\n]{1,60} (?:asks|просит):\s*/;
@@ -65,24 +67,46 @@ export function peerFold(
 /** One line of a message: its first sentence, without markup. */
 export function peerSummary(text: string, max = PEER_SUMMARY_MAX): string {
   // Only the head is read: a long message costs the same as a short one.
-  const flat = text
+  const paras = text
     .slice(0, 2000)
     .replace(BB_PREFIX, "")
     // composeAsk's "<Name> asks:": the row names the sender already.
     .replace(ASK_PREFIX, "")
-    .split("\n")
-    .filter((l) => !VIS_LINE.test(l) && !/^\s*```/.test(l))
-    .map((l) => l.replace(/^\s{0,3}(#{1,6}\s+|>\s?|[-*+]\s+|\d+[.)]\s+)/, ""))
-    .join(" ")
-    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
-    .replace(/\*+|~~|`+|(^|\s)_+|_+(?=\s|$)/g, "$1")
-    .replace(/\s+/g, " ")
-    .trim();
-  // The first sentence, if it says something on its own (not "OK.").
-  const m = /^(.{12,}?[.!?…])(\s|$)/.exec(flat);
-  const first = m?.[1] ?? flat;
+    .split(/\n[ \t]*\n/)
+    .map(flatten)
+    .filter(Boolean);
+  // The first sentence; a short one ("Bug for the backlog.") takes the next
+  // ones of its paragraph, and a heading alone takes the next paragraph.
+  const sentence = /^.+?[.!?…](?=\s|$)/;
+  let first = "";
+  for (const para of paras) {
+    if (first && !first.endsWith(":")) break;
+    let rest = para;
+    while (rest && (first.length < PEER_SUMMARY_MIN || first.endsWith(":"))) {
+      const part = sentence.exec(rest)?.[0] ?? rest;
+      first = first ? `${first} ${part}` : part;
+      rest = rest.slice(part.length).trimStart();
+    }
+  }
   if (first.length <= max) return first;
   const cut = first.slice(0, max);
   const space = cut.lastIndexOf(" ");
   return `${(space > max * 0.6 ? cut.slice(0, space) : cut).replace(/[\s,;:.-]+$/, "")}…`;
+}
+
+/** One paragraph on one line, without markup. */
+function flatten(para: string): string {
+  return (
+    para
+      .split("\n")
+      .filter((l) => !VIS_LINE.test(l) && !/^\s*```/.test(l))
+      // A heading leads into its text: "## Done" + "Build passes." reads "Done: Build passes."
+      .map((l) => l.replace(/^\s{0,3}#{1,6}\s+(.*?[^\s.!?…:])\s*$/, "$1:"))
+      .map((l) => l.replace(/^\s{0,3}(#{1,6}\s+|>\s?|[-*+]\s+|\d+[.)]\s+)/, ""))
+      .join(" ")
+      .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+      .replace(/\*+|~~|`+|(^|\s)_+|_+(?=\s|$)/g, "$1")
+      .replace(/\s+/g, " ")
+      .trim()
+  );
 }
