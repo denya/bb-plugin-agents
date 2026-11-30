@@ -44,7 +44,7 @@ const BACKLOG = `# Backlog
 
 describe("parseBacklog", () => {
   const owners = new Map([["thr_testowner", "Forge"]]);
-  const cards = parseBacklog(BACKLOG, owners);
+  const cards = parseBacklog(BACKLOG, owners, ["Forge"]);
   const by = (key: string) => cards.find((c) => c.key === key);
 
   test("one card per heading, duplicates kept apart", () => {
@@ -68,7 +68,10 @@ describe("parseBacklog", () => {
     expect(by("B-107#7")?.column).toBe("next");
     expect(by("B-108#8")?.badge).toBe("waits on BB");
   });
-  test("owner from a task thread or a named agent", () => {
+  test("owner from the status only: a task thread or «<agent> task»", () => {
+    expect(
+      parseBacklog("### B-1 X\n- Status: open\n- Source: thr_testowner\n", owners)[0]?.owner,
+    ).toBeNull();
     expect(by("B-104#3")?.owner).toBe("Forge");
     expect(by("B-101#0")?.owner).toBe("Forge");
     expect(by("B-102#1")?.owner).toBeNull();
@@ -124,6 +127,7 @@ describe("taskCards", () => {
               needsYou: { type: "question", text: "Which one?" } as Task["needsYou"],
             }),
             task({ ref: "t_c", state: "done", finishedAt: "2026-11-30T11:00:00.000Z" }),
+            task({ ref: "t_r", state: "review", finishedAt: "2026-11-30T11:30:00.000Z" }),
             task({ ref: "t_d", state: "done", finishedAt: "2026-11-28T11:00:00.000Z" }),
           ],
         },
@@ -133,6 +137,7 @@ describe("taskCards", () => {
     expect(cards.map((c) => [c.id, c.column])).toEqual([
       ["t_a", "progress"],
       ["t_b", "waiting"],
+      ["t_r", "waiting"],
       ["t_c", "done"],
     ]);
     expect(cards[1]?.status).toBe("Which one?");

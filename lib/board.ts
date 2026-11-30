@@ -109,7 +109,11 @@ export function priorityOf(body: string[], section: string | null): string | nul
   return m ? m[0] : section;
 }
 
-export function parseBacklog(md: string, owners: Map<string, string>): BoardCard[] {
+export function parseBacklog(
+  md: string,
+  owners: Map<string, string>,
+  names: readonly string[] = [],
+): BoardCard[] {
   // Section priority from `## P1 — …` headings, as a fallback.
   const sectionOf = new Map<number, string>();
   let section: string | null = null;
@@ -135,13 +139,12 @@ export function parseBacklog(md: string, owners: Map<string, string>): BoardCard
     const priority = priorityOf(e.body, headingSection.get(key) ?? null);
     const status = plain(field(e.body, "Status") ?? "open");
     const { column, badge } = columnOf(status, priority);
-    const text = e.body.join("\n");
     cards.push({
       key,
       id: e.id,
       title: clip(plain(e.title), TITLE_MAX),
       priority,
-      owner: ownerOf(text, owners),
+      owner: ownerOf(status, owners, names),
       column,
       source: "backlog",
       status: clip(status, STATUS_MAX),
@@ -154,14 +157,21 @@ export function parseBacklog(md: string, owners: Map<string, string>): BoardCard
   return cards;
 }
 
-/** Who works on an entry: a thread of a known agent's task, or the agent the text names. */
-export function ownerOf(text: string, owners: Map<string, string>): string | null {
-  for (const m of text.matchAll(/\bthr_[a-z0-9]{6,}\b/g)) {
+/**
+ * Who works on an entry, from its status only (the body names reporters too):
+ * an agent whose task runs in a thread the status names, or «<agent> task».
+ */
+export function ownerOf(
+  status: string,
+  owners: Map<string, string>,
+  names: readonly string[] = [],
+): string | null {
+  for (const m of status.matchAll(/\bthr_[a-z0-9]{6,}\b/g)) {
     const who = owners.get(m[0]);
     if (who) return who;
   }
-  const named = /\b(Forge|Lead) task\b/.exec(text) ?? /\bLead\b/.exec(text);
-  return named?.[1] ?? null;
+  for (const name of names) if (status.includes(`${name} task`)) return name;
+  return null;
 }
 
 /** Shipped entries (`### S-0xx`) dated within `days` of `now`, newest first as written. */
@@ -227,7 +237,10 @@ export function taskCards(agents: readonly AgentTasks[], now: Date): BoardCard[]
           status: clip(plain(t.needsYou?.text ?? "needs you"), STATUS_MAX),
           at: t.startedAt ?? t.createdAt,
         });
-      } else if (["queued", "starting", "running", "review", "needs_you"].includes(t.state)) {
+      } else if (t.state === "review") {
+        // Finished with a result that carries no status line: the user looks at it.
+        cards.push({ ...base, column: "waiting", status: "result to review", at: t.finishedAt });
+      } else if (["queued", "starting", "running", "needs_you"].includes(t.state)) {
         cards.push({
           ...base,
           column: "progress",
@@ -292,7 +305,13 @@ export function buildBoard(
     } catch {}
   }
   const cards = [
-    ...(backlogMd ? parseBacklog(backlogMd, owners) : []),
+    ...(backlogMd
+      ? parseBacklog(
+          backlogMd,
+          owners,
+          agents.map((a) => a.name),
+        )
+      : []),
     ...(doneMd ? parseDone(doneMd, now).slice(0, SHIPPED_MAX) : []),
     ...taskCards(agents, now),
   ];

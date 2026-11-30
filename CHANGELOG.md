@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.15
+
+- Board: a result that came back without a status line waits in «Waiting on
+  you», not in «In progress». A backlog card's owner comes from its status
+  only, so the person who reported it is not shown as the owner.
+
 ## 0.2.14
 
 - Board: a Kanban of the agents' work in BB's rail (one click). Columns
