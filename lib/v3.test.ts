@@ -126,11 +126,30 @@ test("only https on the tailnet; no credentials; trailing dot handled", () => {
   expect(hindsightBase("https://100.100.100.100")).toMatchObject({ ok: true });
 });
 
+test("notes with document numbers, addresses, health or bank data are refused, typed by hand too", () => {
+  for (const by of ["agent", "user"] as const)
+    for (const text of [
+      "IBAN ES9121000418450200051332 для аренды",
+      "NIE X1234567L",
+      "Lives at Calle Mallorca 245, 3º 2ª",
+      "Адрес: ул. Ленина, д. 5, кв. 12",
+      "Takes 20 mg of sertraline for depression",
+      "Диагноз: диабет второго типа",
+    ]) {
+      const file = { schema: 1 as const, notes: [] as Note[], retractions: [] };
+      const r = addNote(file, { text, by }, true);
+      expect(r.ok, `${by}: ${text}`).toBe(false);
+      expect(file.notes).toHaveLength(0);
+    }
+});
+
 test("a local-only note edited to clean text sends one document without 'replaces'", () => {
+  // A note saved before refusals covered hand-typed notes.
   const file = { schema: 1 as const, notes: [] as Note[], retractions: [] };
-  const a = addNote(file, { text: "IBAN ES9121000418450200051332 для аренды", by: "user" }, true);
+  const a = addNote(file, { text: "Аренду платить вовремя.", by: "user" }, true);
   if (!a.ok) throw new Error("add");
-  expect(a.note.sync.state).toBe("local-only");
+  a.note.text = "IBAN ES9121000418450200051332 для аренды";
+  a.note.sync.state = "local-only";
   const b = replaceNote(
     file,
     { id: a.note.id, text: "Аренду платить до 5-го числа.", by: "user" },

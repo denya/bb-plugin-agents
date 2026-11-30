@@ -1,4 +1,6 @@
-// What never goes to Hindsight: numbers and secrets in a note.
+// What a note may not hold (PRINCIPLES 11): document numbers, addresses,
+// health or bank data, and secrets. Patterns match English, Spanish and Russian
+// input: notes are the user's words, whatever language they write in.
 
 const UUID = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
 const URL = /https?:\/\/\S+/gi;
@@ -16,6 +18,15 @@ const PATTERNS: Array<[string, RegExp]> = [
   ],
   ["jwt", /\beyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]*/],
   ["bearer", /\bBearer\s+\S{20,}/],
+  // A street word next to a house number, either order, or a postal-code line.
+  [
+    "address",
+    /(?<!\p{L})(street|st\.|avenue|ave\.|road|rd\.|lane|calle|c\/|avda\.?|avenida|plaza|pza\.|paseo|carrer|passeig|ronda|travesía|улица|ул\.|проспект|пр-т|переулок|пер\.|шоссе|бульвар)(?!\p{L})[^\n\d]{0,40}\d{1,4}|(?<!\d)\d{1,4}\s*,?\s*(?:[\p{L}.'-]+\s+){0,3}(street|avenue|road|lane)(?!\p{L})|(?<!\p{L})(кв\.|квартира|piso|puerta|apt\.|apartment)\s*\d|(?<!\p{L})(c\.?p\.?|zip|postcode|индекс)\s*:?\s*\d{5,6}(?!\d)/iu,
+  ],
+  [
+    "health",
+    /(?<!\p{L})(diagnos\p{L}*|medication\p{L}*|prescri\p{L}*|allerg\p{L}*|antidepressant\p{L}*|insulin|chemotherapy|pregnan\p{L}*|diabet\p{L}*|cancer|tumou?r|hiv|depression|anxiety disorder|adhd|surgery|blood pressure|diagnóstico|medicación|medicamento\p{L}*|receta médica|alergi\p{L}*|embarazad\p{L}*|cáncer|depresión|cirugía|диагноз\p{L}*|лекарств\p{L}*|антидепрессант\p{L}*|аллерги\p{L}*|беременн\p{L}*|диабет\p{L}*|онколог\p{L}*|депресси\p{L}*|вич|инсулин\p{L}*|химиотерапи\p{L}*|операци[яиюей] на|давлени[ея] \d)(?!\p{L})|\b\d+(?:[.,]\d+)?\s?(mg|мг)(?!\p{L})/iu,
+  ],
 ];
 
 /** Returns the name of the first pattern that matches, or null. */

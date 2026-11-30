@@ -22,7 +22,7 @@ export function renderNotes(notes: readonly Note[]): string {
 export const notesUsed = (notes: readonly Note[]): number => charCount(renderNotes(notes));
 
 export const SENSITIVE_REFUSAL =
-  "This looks like a number or a secret. Notes hold rules and preferences, not such data.";
+  "This looks like a document number, an address, health or bank data, or a secret. Notes hold rules and preferences, not such data.";
 
 export type NoteResult =
   | { ok: true; note: Note; existed?: boolean }
@@ -53,7 +53,7 @@ export function addNote(
   const bad = checkText(text);
   const used = notesUsed(file.notes);
   if (bad) return { ok: false, reason: bad, used, limit: LIMITS.notes };
-  if (input.by === "agent" && sensitiveKind(text))
+  if (sensitiveKind(text))
     return { ok: false, reason: SENSITIVE_REFUSAL, used, limit: LIMITS.notes };
   const same = file.notes.find((n) => norm(n.text) === norm(text));
   if (same) return { ok: true, note: same, existed: true };
@@ -91,7 +91,7 @@ export function replaceNote(
   const text = input.text.trim();
   const bad = checkText(text);
   if (bad) return { ok: false, reason: bad, used, limit: LIMITS.notes };
-  if (input.by === "agent" && sensitiveKind(text))
+  if (sensitiveKind(text))
     return { ok: false, reason: SENSITIVE_REFUSAL, used, limit: LIMITS.notes };
   const next: Note = {
     ...note,
