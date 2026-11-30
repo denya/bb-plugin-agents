@@ -84,6 +84,36 @@ describe("Store", () => {
     expect(await readFile(join(root, "sandbox", "agent.json"), "utf8")).toBe("{ torn");
   });
 
+  test("trimming exchanges keeps every open one and the last day's", async () => {
+    const root = await mkdtemp(join(tmpdir(), "agents-ex-"));
+    const store = new Store(root);
+    await store.loadAll();
+    await store.create(agent("sandbox"), "");
+    const old = new Date(Date.now() - 3 * 86_400_000).toISOString();
+    const item = (id: string, state: "sent" | "answered", askedAt: string) =>
+      ({
+        id,
+        to: "o",
+        text: "q",
+        depth: 1,
+        chain: ["o"],
+        wake: true,
+        state,
+        askedAt,
+        answered: false,
+        results: 0,
+      }) as never;
+    const items = store.require("sandbox").exchanges.items;
+    items.push(item("x_open", "sent", old));
+    for (let i = 0; i < 60; i++) items.push(item(`x_${i}`, "answered", old));
+    await store.saveExchanges("sandbox");
+    const kept = store.require("sandbox").exchanges.items.map((x) => x.id);
+    expect(kept).toContain("x_open");
+    expect(kept).not.toContain("x_0");
+    expect(kept).toContain("x_59");
+    expect(kept).toHaveLength(51);
+  });
+
   test("queue serialises work", async () => {
     const store = new Store(await mkdtemp(join(tmpdir(), "agents-q-")));
     const order: number[] = [];

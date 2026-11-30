@@ -20,6 +20,8 @@ const newExchangeId = () =>
   `x_${Array.from(randomBytes(6), (b) => "abcdefghijklmnopqrstuvwxyz0123456789"[b % 36]).join("")}`;
 
 /** The entry whose turn runs now, if it is a user entry. */
+const clientKeyFor = (key: string) => `ck_${sha256(key).slice(0, 16)}`;
+
 export function turnEntry(rt: Runtime, slug: string): UserEntry | null {
   const id = rt.store.require(slug).agent.frontDesk.turnEntryId;
   const e = id ? rt.store.entry(slug, id) : undefined;
@@ -237,7 +239,8 @@ export async function ask(
   // Step 2, receiver's queue (chatSend takes it): the incoming message and the outbox.
   try {
     await rt.chatSend(item.to, {
-      clientKey: newClientKey(),
+      // Keyed by the exchange: a repeat of this send is the same message, never a second one.
+      clientKey: clientKeyFor(`ask:${item.id}`),
       text,
       attachments: [],
       replyTo: null,
@@ -335,8 +338,6 @@ export function drainReturns(rt: Runtime): Promise<void> {
   draining = mine;
   return mine;
 }
-
-const clientKeyFor = (key: string) => `ck_${sha256(key).slice(0, 16)}`;
 
 async function deliverReturn(rt: Runtime, r: PendingReturn): Promise<void> {
   const asker = rt.store.get(r.asker);

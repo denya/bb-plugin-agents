@@ -424,7 +424,15 @@ export class Store {
 
   async saveExchanges(slug: string): Promise<void> {
     const file = this.require(slug).exchanges;
-    if (file.items.length > 50) file.items = file.items.slice(-50);
+    if (file.items.length > 50) {
+      // An open exchange still waits for its answer, and the ask caps count the last day:
+      // only closed items older than a day and outside the last 50 are dropped.
+      const day = Date.now() - 86_400_000;
+      const keepFrom = file.items.length - 50;
+      file.items = file.items.filter(
+        (x, i) => i >= keepFrom || x.state === "sent" || Date.parse(x.askedAt) > day,
+      );
+    }
     await this.saveJson(slug, "exchanges.json", file);
   }
 
