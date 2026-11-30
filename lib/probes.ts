@@ -14,14 +14,22 @@
 // Queue rule (as routines.ts): functions marked "inside the queue" never call
 // store.run; the sweep takes each agent's queue in turn.
 
+import { type FSWatcher, watch } from "node:fs";
 import { readFile, realpath, rename } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { z } from "zod";
 import { sha256 } from "./ids.ts";
 import {
   chatKey,
   chatNames,
+  chatsOf,
   checkSource,
+  expandTilde,
+  GMAIL_KEY,
+  GmailProbeError,
+  type GwsRunner,
+  gwsBinary,
+  gwsJson,
   MAX_SOURCES,
   type ProbeSource,
   readSource,
@@ -48,7 +56,7 @@ export interface ProbePending {
   task: string | null;
   /** The marks read when the run was fired: the cursor once it settles. */
   cursorAfter: Record<string, string>;
-  /** WhatsApp rows the run covers, for the seen ring. */
+  /** WhatsApp rows and Gmail messages the run covers, for the seen ring. */
   seenAdd: string[];
   firedAt: string;
 }
@@ -65,7 +73,7 @@ export interface Probe {
   wakeGapMinutes: number;
   wakesPerDay: number;
   cursor: Record<string, string>;
-  /** WhatsApp `chat|id` of rows covered by settled runs, newest last (≤ 300). */
+  /** WhatsApp `chat|id` rows and Gmail `gmail|id` messages covered by settled runs, newest last (≤ 300). */
   seen: string[];
   coveredUntil: string | null;
   pending: ProbePending | null;
@@ -108,6 +116,7 @@ const sourceZ = z.discriminatedUnion("kind", [
     chatIds: z.array(z.string()).min(1),
     staleMinutes: z.number().int().min(10).max(1440),
   }),
+  z.object({ kind: z.literal("gmail"), from: z.array(z.string()), terms: z.array(z.string()) }),
 ]);
 const probeZ = z.object({
   id: z.string().regex(/^pb_[a-z0-9]{8}$/),
@@ -398,8 +407,71 @@ export function settlePending(rt: Runtime, slug: string, p: Probe, now: number):
 
 // ----- one check ---------------------------------------------------------------------
 
-/** Test seam: the SQL runner every probe read goes through. */
-export const probeIO: { sql: SqlRunner } = { sql: sqliteJson };
+/** Test seam: the SQL and gws runners every probe read goes through. */
+export const probeIO: { sql: SqlRunner; gws: GwsRunner } = { sql: sqliteJson, gws: gwsJson };
+
+// ----- wake on a WhatsApp write --------------------------------------------------------
+
+/** A write to the WhatsApp store marks its probes due this long after the last write. */
+export const WA_WATCH_DEBOUNCE_MS = 20_000;
+/** A watched write never makes a WhatsApp store read more often than this. */
+const WA_MIN_READ_MS = 60_000;
+const waWatchers = new Map<string, FSWatcher>();
+const waTimers = new Map<string, ReturnType<typeof setTimeout>>();
+/** WhatsApp store path → when a write was last seen (after the debounce). */
+const waWritten = new Map<string, number>();
+
+/**
+ * Watches the folder of a WhatsApp store: the bridge writes `messages.db` and
+ * its `-wal`. A write marks the store's probes due after a 20 s quiet spell;
+ * the grid stays as the fallback when the watch misses one.
+ */
+export function watchWaStore(path: string, clock: () => number = Date.now): void {
+  if (waWatchers.has(path)) return;
+  const name = basename(path);
+  try {
+    const w = watch(dirname(path), (_type, file) => {
+      if (file && !String(file).startsWith(name)) return;
+      clearTimeout(waTimers.get(path));
+      waTimers.set(
+        path,
+        setTimeout(() => waWritten.set(path, clock()), WA_WATCH_DEBOUNCE_MS),
+      );
+    });
+    w.on("error", () => {
+      w.close();
+      waWatchers.delete(path);
+    });
+    w.unref?.();
+    waWatchers.set(path, w);
+  } catch {
+    // No watch (folder missing): the grid still checks.
+  }
+}
+
+/** Test seam and shutdown: stop every watch. */
+export function stopWaWatches(): void {
+  for (const w of waWatchers.values()) w.close();
+  for (const t of waTimers.values()) clearTimeout(t);
+  waWatchers.clear();
+  waTimers.clear();
+  waWritten.clear();
+}
+
+/** Test seam: a write seen at this time. */
+export function noteWaWrite(path: string, at: number): void {
+  waWritten.set(path, at);
+}
+
+function waWriteDue(p: Probe, last: number | null, now: number): boolean {
+  for (const s of p.sources) {
+    if (s.kind !== "wa-db") continue;
+    const at = waWritten.get(s.path);
+    if (at === undefined) continue;
+    if (last === null || (at > last && now - last >= WA_MIN_READ_MS)) return true;
+  }
+  return false;
+}
 
 async function postNotice(
   rt: Runtime,
@@ -443,24 +515,45 @@ function agentProbesToday(file: ProbesJson, now: number): number {
 
 /** Retry after a failed read: +1, +5, +15 min, then hourly. */
 const RETRY_MIN = [1, 5, 15];
+/** Per source of a probe (memory only): failures in a row and when to read it again. */
+const sourceFails = new Map<string, number>();
+const sourceRetry = new Map<string, number>();
 
-function chatList(p: Probe, keys: Iterable<string>): string {
-  const counts = new Map<string, number>();
-  for (const k of keys) counts.set(k, (counts.get(k) ?? 0) + 1);
+/**
+ * The run's batch, per chat: how many new incoming messages, and the range
+ * «after X up to Y» (cursor → the marks read now); Gmail lists the message ids.
+ * Never message text.
+ */
+export function chatList(
+  p: Pick<Probe, "sources" | "names" | "cursor">,
+  fresh: ReadonlyArray<{ key: string; id: string }>,
+  upTo: Record<string, string>,
+): string {
+  const byKey = new Map<string, string[]>();
+  for (const f of fresh) byKey.set(f.key, [...(byKey.get(f.key) ?? []), f.id]);
   const lines: string[] = [];
   for (const s of p.sources) {
-    const chats = s.kind === "wa-db" ? s.jids : s.chatIds;
-    for (const c of chats) {
+    for (const c of chatsOf(s)) {
       const key = chatKey(s, c);
-      const n = counts.get(key);
-      if (!n) continue;
-      const name = p.names[key] ? `«${p.names[key]}» ` : "";
+      const ids = byKey.get(key);
+      if (!ids?.length) continue;
+      const n = ids.length;
+      const name = p.names[key] && s.kind !== "gmail" ? `«${p.names[key]}» ` : "";
+      const after = p.cursor[key] ?? "0";
+      const to = upTo[key] ?? after;
+      if (s.kind === "gmail") {
+        lines.push(
+          `- Gmail: ${n} new incoming message${n === 1 ? "" : "s"} from watched senders or terms (history ${after} up to ${to}), ids: ${ids.map((i) => i.replace(/^gmail\|/, "")).join(", ")}`,
+        );
+        continue;
+      }
       const where =
         s.kind === "wa-db"
           ? `WhatsApp ${name}(${c})`
           : `Telegram ${name}(chat ${c}, archive ${s.path})`;
+      const unit = s.kind === "wa-db" ? "row" : "message_id";
       lines.push(
-        `- ${where}: ${n}${n >= 500 ? "+" : ""} new incoming after ${s.kind === "wa-db" ? "row" : "message_id"} ${p.cursor[key] ?? "0"}`,
+        `- ${where}: ${n}${n >= 500 ? "+" : ""} new incoming, ${unit} after ${after} up to ${to}`,
       );
     }
   }
@@ -522,7 +615,7 @@ export async function checkProbe(
   }
   // Due: the grid, a poke, a settled run, a new Telegram snapshot, or a retry time.
   const last = lastCheck.get(p.id) ?? null;
-  let due = why === "poke" || gridDue(p.everyMinutes, last, now);
+  let due = why === "poke" || gridDue(p.everyMinutes, last, now) || waWriteDue(p, last, now);
   if (!due && (p.dirty || p.pokedAt) && !p.pending && p.retryAt && Date.parse(p.retryAt) <= now)
     due = true;
   if (!due)
@@ -551,26 +644,56 @@ export async function checkProbe(
     return { status: "skipped", note: "probe cap" };
   }
   lastCheck.set(p.id, now);
-  // Read every source.
+  // Read every source; one that fails waits for its own retry and does not stop the others.
   const reads: SourceRead[] = [];
-  try {
-    const seen = new Set(p.seen);
-    for (const s of p.sources)
+  const failed: Array<{ source: ProbeSource; err: unknown }> = [];
+  let skipped = 0;
+  const seen = new Set(p.seen);
+  for (const s of p.sources) {
+    const rk = `${p.id}:${chatKey(s, chatsOf(s)[0] ?? "")}`;
+    if (why !== "poke" && (sourceRetry.get(rk) ?? 0) > now) {
+      skipped += 1;
+      continue;
+    }
+    try {
       reads.push(
         await readSource(
           s,
-          { cursor: p.cursor, seen, coveredUntil: p.coveredUntil },
+          { cursor: p.cursor, seen, coveredUntil: p.coveredUntil, since: p.createdAt },
           now,
           probeIO.sql,
+          probeIO.gws,
         ),
       );
-  } catch (err) {
+      sourceRetry.delete(rk);
+      sourceFails.delete(rk);
+    } catch (err) {
+      const auth = err instanceof GmailProbeError && err.kind === "auth";
+      const n = auth ? RETRY_MIN.length + 1 : (sourceFails.get(rk) ?? 0) + 1;
+      sourceFails.set(rk, n);
+      sourceRetry.set(rk, now + (RETRY_MIN[n - 1] ?? 60) * MINUTE);
+      failed.push({ source: s, err });
+    }
+  }
+  if (failed.length) {
+    const auth = failed.find((f) => f.err instanceof GmailProbeError && f.err.kind === "auth");
     p.failures += 1;
     p.state = "failing";
-    p.note = errMessage(err).slice(0, 200);
-    p.retryAt = iso(now + (RETRY_MIN[p.failures - 1] ?? 60) * MINUTE);
+    p.note = failed
+      .map((f) => `${sourceName(f.source)}: ${errMessage(f.err)}`)
+      .join("; ")
+      .slice(0, 200);
     p.updatedAt = iso(now);
-    if (p.failures === 3)
+    if (auth)
+      await postNotice(
+        rt,
+        slug,
+        p,
+        "gmail-auth",
+        `Probe of «${r.title}» cannot read Gmail: ${errMessage(auth.err)}. Run \`gws auth login\` in a terminal; the other chats are still checked.`,
+        now,
+      );
+    else if (p.failures === RETRY_MIN.length)
       await postNotice(
         rt,
         slug,
@@ -579,14 +702,26 @@ export async function checkProbe(
         `Probe of «${r.title}» cannot read its chats (${p.note}). It keeps trying every hour; scheduled runs go on.`,
         now,
       );
-    rt.bb.log.warn(`probe ${slug}/${p.id}: read failed (${p.failures})`);
-    await save(true);
-    return { status: "failed", note: p.note };
+    rt.bb.log.warn(
+      `probe ${slug}/${p.id}: read failed (${p.failures}; ${failed.length} of ${p.sources.length} sources)`,
+    );
   }
+  if (!reads.length) {
+    // Nothing read: the whole probe waits for the earliest source retry.
+    if (failed.length) p.retryAt = iso(now + (RETRY_MIN[p.failures - 1] ?? 60) * MINUTE);
+    await save(failed.length > 0);
+    return failed.length
+      ? { status: "failed", note: p.note ?? "read failed" }
+      : { status: "skipped", note: "sources wait to retry" };
+  }
+  if (failed.length || skipped) p.retryAt = null;
   const wasState = p.state;
-  p.failures = 0;
-  p.state = "active";
-  p.note = null;
+  if (!failed.length && !skipped) {
+    p.failures = 0;
+    p.state = "active";
+    p.note = null;
+    p.retryAt = null;
+  }
   // Staleness: a Telegram snapshot that stopped updating; a WhatsApp store nobody writes.
   const stale = reads.find((x) => x.stale);
   for (const [i, s] of p.sources.entries())
@@ -618,7 +753,7 @@ export async function checkProbe(
         now,
       );
     }
-  if (p.state !== wasState) dirtyFile = true;
+  if (p.state !== wasState || failed.length) dirtyFile = true;
   // Chats with nothing fresh move to their highest row: those rows are outgoing,
   // old back-fill, seen rewrites or Telegram rows a run already read.
   const fresh = reads.flatMap((x) => x.fresh);
@@ -667,14 +802,13 @@ export async function checkProbe(
   // Fire. The marks read now become the cursor once the run settles.
   const cursorAfter: Record<string, string> = {};
   for (const x of reads) Object.assign(cursorAfter, mergeMarks(cursorAfter, x.max));
-  const seenAdd = fresh.filter((f) => f.key.startsWith("wa:")).map((f) => f.id);
+  const seenAdd = fresh
+    .filter((f) => f.key.startsWith("wa:") || f.key === GMAIL_KEY)
+    .map((f) => f.id);
   const firedAt = iso(now);
   const payload = [
-    "New incoming messages in the chats this routine watches (found by a check without a model; read them with your own tools, the archive or MCP):",
-    chatList(
-      p,
-      fresh.map((f) => f.key),
-    ) || "- none listed",
+    "New incoming messages in the chats this routine watches (found by a check without a model; read them with your own tools, the archive, MCP or gws). This run covers this batch; anything newer comes in the next run:",
+    chatList(p, fresh, cursorAfter) || "- none listed",
     ...(p.pokedAt
       ? [
           `Woken from outside (bb agents routine poke)${p.pokeKeys.length ? `: ${p.pokeKeys.join(", ")}` : ""}.`,
@@ -729,6 +863,7 @@ let sweeping = false;
 export async function sweepProbes(rt: Runtime, now = Date.now()): Promise<void> {
   if (sweeping || rt.disposed) return;
   sweeping = true;
+  gwsBinary.path = expandTilde(rt.settings.gwsBinary);
   try {
     // Load every agent first: the all-agents cap is counted synchronously at fire.
     for (const slug of rt.store.slugs())
@@ -739,6 +874,8 @@ export async function sweepProbes(rt: Runtime, now = Date.now()): Promise<void> 
     for (const slug of rt.store.slugs()) {
       const file = cachedProbes(rt, slug);
       if (!file?.probes.length) continue;
+      for (const p of file.probes)
+        for (const s of p.sources) if (s.kind === "wa-db") watchWaStore(s.path);
       if (budget <= 0) break;
       await rt.store
         .run(slug, async () => {
@@ -772,6 +909,8 @@ export interface ProbeArgs {
     jids?: string[] | undefined;
     chatIds?: Array<string | number> | undefined;
     staleMinutes?: number | undefined;
+    from?: string[] | undefined;
+    terms?: string[] | undefined;
   }>;
   everyMinutes?: number | undefined;
   wakeGapMinutes?: number | undefined;
@@ -796,6 +935,7 @@ export async function planProbe(
   now = Date.now(),
 ): Promise<ProbePlan> {
   const s = rt.settings;
+  gwsBinary.path = expandTilde(s.gwsBinary);
   if (!args.sources?.length) throw new Error("A probe needs at least one source.");
   if (args.sources.length > MAX_SOURCES)
     throw new Error(`A probe has at most ${MAX_SOURCES} sources.`);
@@ -831,6 +971,7 @@ export async function planProbe(
         { cursor: {}, seen: new Set(), coveredUntil: null },
         now,
         probeIO.sql,
+        probeIO.gws,
       );
     } catch (err) {
       throw new Error(`Cannot read the ${sourceName(src)} source: ${errMessage(err)}`);
@@ -906,7 +1047,7 @@ export async function storeProbe(
   // Chats already watched keep their cursor; new ones start at what is there now.
   const keep: Record<string, string> = {};
   for (const src of plan.sources)
-    for (const c of src.kind === "wa-db" ? src.jids : src.chatIds) {
+    for (const c of chatsOf(src)) {
       const k = chatKey(src, c);
       keep[k] = p.cursor[k] ?? plan.max[k] ?? "0";
     }
@@ -943,7 +1084,9 @@ export async function dropProbe(rt: Runtime, slug: string, routineId: string, no
 /** Counts only, for logs and lists: never chat names. */
 export function probeSummary(p: Probe): string {
   const parts = p.sources.map((s) => {
-    const n = s.kind === "wa-db" ? s.jids.length : s.chatIds.length;
+    if (s.kind === "gmail")
+      return `Gmail ${s.from.length} sender${s.from.length === 1 ? "" : "s"}, ${s.terms.length} term${s.terms.length === 1 ? "" : "s"}`;
+    const n = chatsOf(s).length;
     return `${sourceName(s)} ${n} chat${n === 1 ? "" : "s"}`;
   });
   return `${parts.join(", ")} every ${p.everyMinutes} min`;
@@ -952,7 +1095,11 @@ export function probeSummary(p: Probe): string {
 /** The save echo: which chats, how often, that no model runs for a check. */
 export function probeEcho(p: Probe): string {
   const by = p.sources.map((s) => {
-    const chats = (s.kind === "wa-db" ? s.jids : s.chatIds).map((c) => p.names[chatKey(s, c)] ?? c);
+    if (s.kind === "gmail") {
+      const what = [...s.from, ...s.terms.map((t) => `«${t}»`)];
+      return `Gmail — ${what.length ? what.join(", ") : "any incoming mail"}`;
+    }
+    const chats = chatsOf(s).map((c) => p.names[chatKey(s, c)] ?? c);
     return `${sourceName(s)} — ${chats.join(", ")}`;
   });
   return `Checks every ${p.everyMinutes} min without a model: ${by.join("; ")}. A run starts only on a new incoming message (gap ${p.wakeGapMinutes} min, at most ${p.wakesPerDay} runs a day; no confirmation needed).`;

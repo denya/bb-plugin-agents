@@ -63,7 +63,7 @@ import {
 } from "./lib/panel.ts";
 import { peek } from "./lib/peek.ts";
 import { DEFAULT_PRESET, PRESETS } from "./lib/presets.ts";
-import { probeRunSettled, sweepProbes } from "./lib/probes.ts";
+import { probeRunSettled, stopWaWatches, sweepProbes } from "./lib/probes.ts";
 import { Roles } from "./lib/roles.ts";
 import { forgetRoute, parseThreadSource, sendAnyway, takeBack, threadSend } from "./lib/route.ts";
 import {
@@ -324,6 +324,13 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         "Comma-separated paths of telegram-archive archives (…/imported/latest.db); * matches part of a folder name. Read-only.",
       default: "~/tg-archive-data*/imported/latest.db",
     },
+    gwsBinary: {
+      type: "string",
+      label: "gws CLI for Gmail probes",
+      description:
+        "The Google Workspace CLI a Gmail probe runs to see new mail (message ids only, read-only), as the account gws is logged in to.",
+      default: "/opt/homebrew/bin/gws",
+    },
     // The send check before an agent writes into one of your threads.
     verifierProvider: {
       type: "string",
@@ -402,6 +409,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       "~/Library/Application Support/whatsapp-mcp/messages.db",
     telegramArchives:
       String(v.telegramArchives ?? "").trim() || "~/tg-archive-data*/imported/latest.db",
+    gwsBinary: String(v.gwsBinary ?? "").trim() || "/opt/homebrew/bin/gws",
     verifierProvider: String(v.verifierProvider ?? "codex").trim() || "codex",
     verifierModel: String(v.verifierModel ?? "gpt-6.2-astra").trim() || "gpt-6.2-astra",
     verifierReasoning: String(v.verifierReasoning ?? "").trim(),
@@ -965,6 +973,19 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
                   kind: z.literal("wa-db"),
                   jids: z.array(z.string().max(80)).min(1).max(20),
                   path: z.string().max(400).optional(),
+                }),
+                z.object({
+                  kind: z.literal("gmail"),
+                  from: z
+                    .array(z.string().max(200))
+                    .max(20)
+                    .optional()
+                    .describe("sender addresses or @domains"),
+                  terms: z
+                    .array(z.string().max(40))
+                    .max(10)
+                    .optional()
+                    .describe("words or phrases matched anywhere in the mail"),
                 }),
                 z.object({
                   kind: z.literal("tg-archive"),
@@ -1827,6 +1848,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
   bb.onDispose(() => {
     disposed = true;
     clearTimeout(startup);
+    stopWaWatches();
     rt.dispose();
   });
   bb.log.info(`loaded ${store.slugs().length} agent(s) from ${store.root}`);

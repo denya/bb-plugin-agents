@@ -41,6 +41,7 @@ export const testSettings: Settings = {
   probeWakesCeilingDay: 1500,
   whatsappMessagesDb: "~/Library/Application Support/whatsapp-mcp/messages.db",
   telegramArchives: "~/tg-archive-data*/imported/latest.db",
+  gwsBinary: "/opt/homebrew/bin/gws",
   verifierProvider: "codex",
   verifierModel: "gpt-6.2-astra",
   verifierReasoning: "low",
