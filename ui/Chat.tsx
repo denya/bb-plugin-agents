@@ -1913,7 +1913,11 @@ export function AgentChat({
         );
       }
     } else if (e.kind === "notice") {
-      rows.push(<Notice key={e.id} entry={e} onAction={onNotice} />);
+      // A settled system line (an approval already answered, a turn the user
+      // stopped) is noise in the agent chat: only lines that still
+      // ask for something, or report an error, show.
+      if (!e.settled && !(e.level === "info" && e.text === "The agent was stopped."))
+        rows.push(<Notice key={e.id} entry={e} onAction={onNotice} />);
     }
     if (fold && rows.length > foldStart) rows.push(foldLine(true, rows.splice(foldStart)));
   }
