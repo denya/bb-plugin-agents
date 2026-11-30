@@ -38,6 +38,7 @@ import {
   filesRead,
   filesWrite,
   listAgents,
+  markAllRead,
   markRead,
   moveAgent,
   openTaskCount,
@@ -1183,6 +1184,10 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     "chat.retrySend": ({ slug, entryId }) => rt.retrySend(requireSlug(slug), entryId),
     "chat.markRead": async ({ slug, entryIds }) => {
       await markRead(rt, requireSlug(slug), entryIds);
+      return { ok: true as const };
+    },
+    "chat.markAllRead": async ({ slug }) => {
+      await markAllRead(rt, requireSlug(slug));
       return { ok: true as const };
     },
     "tasks.list": ({ slug }) => ({

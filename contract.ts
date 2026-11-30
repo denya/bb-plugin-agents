@@ -267,6 +267,7 @@ export const rpcContract = defineRpcContract({
     input: z.object({ slug, entryIds: z.array(z.string()).min(1).max(200) }).strict(),
     output: ok,
   },
+  "chat.markAllRead": { input: z.object({ slug }).strict(), output: ok },
   "tasks.list": {
     input: z.object({ slug }).strict(),
     output: z.object({ tasks: z.array(json<TaskView>()), maxWorkers: z.number().int() }),

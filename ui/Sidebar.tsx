@@ -91,6 +91,7 @@ function AgentRow({
   onMove,
   onNewSectionFor,
   onArchive,
+  onMarkRead,
   onDragStart,
   onDragOverRow,
   onDragEnd,
@@ -104,6 +105,7 @@ function AgentRow({
   onMove: (sectionId: string | null) => void;
   onNewSectionFor: () => void;
   onArchive: () => void;
+  onMarkRead: () => void;
   onDragStart: () => void;
   onDragOverRow: (e: DragEvent<HTMLDivElement>) => void;
   onDragEnd: () => void;
@@ -111,7 +113,15 @@ function AgentRow({
   const when = lastWhen(agent.lastAt);
   const here =
     agent.sectionId && sections.some((s) => s.id === agent.sectionId) ? agent.sectionId : null;
-  const menu: AgentMenuProps = { sections, here, onMove, onNewSectionFor, onArchive };
+  const menu: AgentMenuProps = {
+    sections,
+    here,
+    onMove,
+    onNewSectionFor,
+    onArchive,
+    unread: agent.unreadCount,
+    onMarkRead,
+  };
   const [open, setOpen] = useState(false);
   return (
     <AgentMenuArea title={agent.name} menu={menu} onLongPress={() => setOpen(true)}>
@@ -391,6 +401,9 @@ export function AgentList({ subPath }: { subPath: string }) {
                     onMove={(to) => void move(a.slug, to)}
                     onNewSectionFor={() => setAdding({ moveSlug: a.slug })}
                     onArchive={() => void act(() => rpc.call("agents.archive", { slug: a.slug }))}
+                    onMarkRead={() =>
+                      void act(() => rpc.call("chat.markAllRead", { slug: a.slug }))
+                    }
                     onDragStart={() => setDragging(a.slug)}
                     onDragOverRow={rowDragOver(sid, list, i)}
                     onDragEnd={() => {

@@ -113,6 +113,17 @@ export function advanceRead(
   return { cursor, ahead: [...ahead].sort((x, y) => chatNum(x) - chatNum(y)) };
 }
 
+/**
+ * Everything read at once («Mark as read» in the agent menu, B-095): the
+ * cursor moves to the newest entry and nothing is kept ahead of it. The
+ * cursor never moves back, so an empty or older chat leaves it where it is.
+ */
+export function readAll(entries: readonly PublicEntry[], read: ReadState): ReadState {
+  const newest = newestId(entries.map((e) => e.id));
+  const cursor = newest !== null && chatNum(newest) > chatNum(read.cursor) ? newest : read.cursor;
+  return { cursor, ahead: read.ahead.filter((id) => chatNum(id) > chatNum(cursor)) };
+}
+
 /** The newest of these ids, by chat order (null when there are none). */
 export function newestId(ids: Iterable<string>): string | null {
   let best: string | null = null;

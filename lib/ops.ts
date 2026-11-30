@@ -26,7 +26,13 @@ import {
   type Section,
   type Task,
 } from "./types.ts";
-import { advanceRead, type ReadState, type UnreadSummary, unreadSummary } from "./unread.ts";
+import {
+  advanceRead,
+  type ReadState,
+  readAll,
+  type UnreadSummary,
+  unreadSummary,
+} from "./unread.ts";
 import { withoutVis } from "./vis.ts";
 import { type WaitingItem, waitingOfAgent } from "./waiting.ts";
 
@@ -746,6 +752,20 @@ export async function markRead(rt: Runtime, slug: string, entryIds: string[]): P
     const agent = rt.store.require(slug).agent;
     const before = readStateOf(agent);
     const after = advanceRead(rt.store.view(slug), before, entryIds);
+    if (after.cursor === before.cursor && after.ahead.join() === before.ahead.join()) return;
+    agent.readCursor = after.cursor;
+    agent.readAhead = after.ahead;
+    await rt.store.saveAgent(slug);
+    rt.signal(slug, "read");
+  });
+}
+
+/** Everything in the agent's chat read at once (B-095): the dot, the count and the tint go. */
+export async function markAllRead(rt: Runtime, slug: string): Promise<void> {
+  await rt.store.run(slug, async () => {
+    const agent = rt.store.require(slug).agent;
+    const before = readStateOf(agent);
+    const after = readAll(rt.store.view(slug), before);
     if (after.cursor === before.cursor && after.ahead.join() === before.ahead.join()) return;
     agent.readCursor = after.cursor;
     agent.readAhead = after.ahead;

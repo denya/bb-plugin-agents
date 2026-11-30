@@ -17,7 +17,11 @@ import {
   ContextMenuContent,
   ContextMenuItem,
   ContextMenuLabel,
+  ContextMenuPortal,
   ContextMenuSeparator,
+  ContextMenuSub,
+  ContextMenuSubContent,
+  ContextMenuSubTrigger,
   ContextMenuTrigger,
 } from "../components/ui/context-menu.tsx";
 import {
@@ -26,7 +30,11 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuLabel,
+  DropdownMenuPortal,
   DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "../components/ui/dropdown-menu.tsx";
 
@@ -39,6 +47,9 @@ export interface AgentMenuProps {
   onMove: (sectionId: string | null) => void;
   onNewSectionFor: () => void;
   onArchive: () => void;
+  /** Unread entries in the agent's chat; «Mark as read» is off at 0. */
+  unread: number;
+  onMarkRead: () => void;
 }
 
 const PARTS = {
@@ -48,6 +59,10 @@ const PARTS = {
     Check: DropdownMenuCheckboxItem,
     Label: DropdownMenuLabel,
     Separator: DropdownMenuSeparator,
+    Sub: DropdownMenuSub,
+    SubTrigger: DropdownMenuSubTrigger,
+    SubContent: DropdownMenuSubContent,
+    Portal: DropdownMenuPortal,
   },
   context: {
     Content: ContextMenuContent,
@@ -55,6 +70,10 @@ const PARTS = {
     Check: ContextMenuCheckboxItem,
     Label: ContextMenuLabel,
     Separator: ContextMenuSeparator,
+    Sub: ContextMenuSub,
+    SubTrigger: ContextMenuSubTrigger,
+    SubContent: ContextMenuSubContent,
+    Portal: ContextMenuPortal,
   },
 } as const;
 
@@ -66,8 +85,11 @@ export function AgentMenuContent({
   onMove,
   onNewSectionFor,
   onArchive,
+  unread,
+  onMarkRead,
 }: AgentMenuProps & { kind: keyof typeof PARTS; title: string }) {
-  const { Content, Item, Check, Label, Separator } = PARTS[kind];
+  const { Content, Item, Check, Label, Separator, Sub, SubTrigger, SubContent, Portal } =
+    PARTS[kind];
   // «New section…» opens a name field. While the menu plays its closing
   // animation it still holds focus, so the field opens once the menu is gone
   // (on a phone the sheet has no such step and the field opens at once).
@@ -83,6 +105,30 @@ export function AgentMenuContent({
     kind === "dropdown"
       ? { side: "right" as const, align: "start" as const, mobileTitle: title }
       : {};
+  const sheet = kind === "dropdown" && compact;
+  const sectionItems = targets.map((s) => (
+    <Check
+      key={s.id ?? ""}
+      // Text in line with the icon rows; the check sits on the right.
+      className="pl-8"
+      checked={here === s.id}
+      disabled={here === s.id}
+      onSelect={() => onMove(s.id)}
+    >
+      {s.name}
+    </Check>
+  ));
+  const newSection = (
+    <Item
+      onSelect={() => {
+        if (sheet) onNewSectionFor();
+        else newSectionAfterClose.current = true;
+      }}
+    >
+      <Icon name="FolderPlus" fallback="Plus" />
+      New section…
+    </Item>
+  );
   return (
     <Content
       {...placement}
@@ -100,28 +146,37 @@ export function AgentMenuContent({
         onNewSectionFor();
       }}
     >
-      <Label inset>Move to</Label>
-      {targets.map((s) => (
-        <Check
-          key={s.id ?? ""}
-          // Text in line with the icon rows; the check sits on the right.
-          className="pl-8"
-          checked={here === s.id}
-          disabled={here === s.id}
-          onSelect={() => onMove(s.id)}
-        >
-          {s.name}
-        </Check>
-      ))}
-      <Item
-        onSelect={() => {
-          if (kind === "dropdown" && compact) onNewSectionFor();
-          else newSectionAfterClose.current = true;
-        }}
-      >
-        <Icon name="FolderPlus" fallback="Plus" />
-        New section…
+      <Item disabled={unread === 0} onSelect={onMarkRead}>
+        <Icon name="CircleCheck" fallback="Check" />
+        Mark as read
       </Item>
+      {
+        // «Move to» is a submenu of the sections (B-094), as BB's «Move to
+        // project». A phone's sheet has no submenus: there the sections are
+        // listed in place under a «Move to» label.
+        sheet ? (
+          <>
+            <Separator />
+            <Label inset>Move to</Label>
+            {sectionItems}
+            {newSection}
+          </>
+        ) : (
+          <Sub>
+            <SubTrigger>
+              <Icon name="FolderOpen" fallback="Folder" />
+              Move to
+            </SubTrigger>
+            <Portal>
+              <SubContent>
+                {sectionItems}
+                {targets.length ? <Separator /> : null}
+                {newSection}
+              </SubContent>
+            </Portal>
+          </Sub>
+        )
+      }
       <Separator />
       <Item onSelect={onArchive}>
         <Icon name="Archive" />

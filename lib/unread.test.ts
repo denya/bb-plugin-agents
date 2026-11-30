@@ -14,6 +14,7 @@ import {
   placement,
   READ_DWELL_MS,
   ReadClock,
+  readAll,
   unreadSummary,
 } from "./unread.ts";
 
@@ -424,4 +425,20 @@ test("end touched, back up to the middle, then a jump past: not read (Neon nit)"
   expect(c.tick(3000, true)).toEqual([]);
   c.observe("m", placement({ top: -5000, bottom: -3000 }, list), 3250);
   expect(c.tick(3250, true)).toEqual([]);
+});
+
+describe("readAll (B-095)", () => {
+  test("moves the cursor to the newest entry and drops what was read ahead", () => {
+    const entries = [agent(1), mine(2), agent(3), agent(4)];
+    const r = readAll(entries, { cursor: id(1), ahead: [id(4)] });
+    expect(r).toEqual({ cursor: id(4), ahead: [] });
+    expect(unreadSummary(entries, r).count).toBe(0);
+  });
+  test("never moves the cursor back", () => {
+    expect(readAll([agent(1)], { cursor: id(5), ahead: [id(7)] })).toEqual({
+      cursor: id(5),
+      ahead: [id(7)],
+    });
+    expect(readAll([], { cursor: null, ahead: [] })).toEqual({ cursor: null, ahead: [] });
+  });
 });
