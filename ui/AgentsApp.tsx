@@ -32,6 +32,7 @@ import {
   AGENT_TAB,
   errorText,
   PANEL_ID,
+  rememberOpenedAgent,
   resolveAgent,
   useAgents,
   useCompactViewport,
@@ -335,6 +336,10 @@ export function AgentsPage({ subPath }: { subPath: string }) {
   const slug = decodeSlug(first ?? "");
   const compact = useCompactViewport();
   const agents = data?.agents ?? [];
+  const shown = slug === "new" ? null : resolveAgent(data, slug, compact);
+  useEffect(() => {
+    if (shown) rememberOpenedAgent(shown.slug);
+  }, [shown?.slug]);
   if (isLoading && !data) return <p className="p-4 text-sm text-muted-foreground">Loading…</p>;
   if (slug === "new" || agents.length === 0)
     return (
@@ -343,7 +348,7 @@ export function AgentsPage({ subPath }: { subPath: string }) {
         onCreated={(s) => navigate.toPluginPanel(PANEL_ID, { subPath: s, replace: true })}
       />
     );
-  const agent = resolveAgent(agents, slug, compact);
+  const agent = shown;
   if (!agent)
     return compact ? (
       <AgentsOverview

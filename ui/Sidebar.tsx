@@ -7,7 +7,8 @@ import { useBbNavigate, useRpc } from "@get-bb/plugin-sdk/app";
 import { type DragEvent, type KeyboardEvent, useState } from "react";
 import { Icon } from "@/components/ui/icon";
 import type { rpcContract } from "../contract.ts";
-import { lastWhen, sortAgents } from "../lib/agentOrder.ts";
+import { lastWhen } from "../lib/agentOrder.ts";
+import { sidebarGroups } from "../lib/homeAgent.ts";
 import type { AgentSummary } from "../lib/ops.ts";
 import { waitingLabel } from "../lib/waiting.ts";
 import { Avatar } from "./Avatar.tsx";
@@ -210,19 +211,10 @@ export function AgentList({ subPath }: { subPath: string }) {
   const [drop, setDrop] = useState<DropAt | null>(null);
 
   const sections: SectionView[] = data?.sections ?? [];
-  const known = new Set(sections.map((s) => s.id));
   const agents = data?.agents ?? [];
   const order = data?.listOrder ?? "manual";
-  const live = sortAgents(
-    agents.filter((a) => !a.archived),
-    order,
-  );
   const archived = agents.filter((a) => a.archived);
-  const groups: Array<{ section: SectionView | null; agents: AgentSummary[] }> = [
-    ...sections.map((s) => ({ section: s, agents: live.filter((a) => a.sectionId === s.id) })),
-  ];
-  const loose = live.filter((a) => !a.sectionId || !known.has(a.sectionId));
-  if (sections.length === 0 || loose.length > 0) groups.push({ section: null, agents: loose });
+  const groups = sidebarGroups(agents, sections, order);
 
   const act = async (work: () => Promise<unknown>) => {
     setError("");
@@ -435,8 +427,11 @@ export function AgentList({ subPath }: { subPath: string }) {
         <button
           type="button"
           onClick={() => {
-            const open = live.find((a) => a.slug === current);
-            const sid = open?.sectionId && known.has(open.sectionId) ? open.sectionId : "";
+            const open = agents.find((a) => a.slug === current && !a.archived);
+            const sid =
+              open?.sectionId && sections.some((s) => s.id === open.sectionId)
+                ? open.sectionId
+                : "";
             navigate.toPluginPanel(PANEL_ID, { subPath: sid ? `new/${sid}` : "new" });
           }}
           className="flex h-8 items-center gap-1.5 rounded-md px-2 text-sm text-muted-foreground hover:bg-state-hover hover:text-foreground"

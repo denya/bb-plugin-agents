@@ -3,6 +3,7 @@
 import { useRealtime, experimental_useRpcQuery as useRpcQuery } from "@get-bb/plugin-sdk/app";
 import { useSyncExternalStore } from "react";
 import { rpcContract } from "../contract.ts";
+import { homeAgent } from "../lib/homeAgent.ts";
 import type { AgentSummary } from "../lib/ops.ts";
 import { decodeSlug } from "./format.ts";
 
@@ -48,27 +49,54 @@ export function useCompactViewport(): boolean {
   return useSyncExternalStore(subscribeCompact, compactNow, () => false);
 }
 
+const LAST_KEY = "agents:last-opened";
+
+/** The agent last opened on this device, or null (storage off or never set). */
+export function lastOpenedAgent(): string | null {
+  try {
+    return localStorage.getItem(LAST_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function rememberOpenedAgent(slug: string): void {
+  try {
+    if (localStorage.getItem(LAST_KEY) !== slug) localStorage.setItem(LAST_KEY, slug);
+  } catch {
+    // Storage off: the house falls back to Lead.
+  }
+}
+
+type AgentsData = NonNullable<ReturnType<typeof useAgents>["data"]>;
+
 /**
  * The agent a subPath shows, the same for the page and the header. With no
  * known slug a phone shows the overview (null); a wider screen, which has the
- * agent list beside it, shows the first live agent.
+ * agent list beside it, shows the agent last opened here, else Lead, else the
+ * sidebar's first row.
  */
 export function resolveAgent(
-  agents: readonly AgentSummary[],
+  data: Pick<AgentsData, "agents" | "sections" | "listOrder"> | undefined,
   slug: string,
   compact: boolean,
 ): AgentSummary | null {
+  const agents = data?.agents ?? [];
   const named = slug ? agents.find((a) => a.slug === slug) : undefined;
   if (named) return named;
   if (compact) return null;
-  return agents.find((a) => !a.archived) ?? agents[0] ?? null;
+  return homeAgent(agents, {
+    lastOpened: lastOpenedAgent(),
+    sections: data?.sections ?? [],
+    order: data?.listOrder ?? "manual",
+  });
 }
 
 /** The agent the panel at this subPath shows; null on the overview or while loading. */
 export function useCurrentAgent(subPath: string): AgentSummary | null {
   const { data } = useAgents();
   const compact = useCompactViewport();
-  return resolveAgent(data?.agents ?? [], decodeSlug(subPath), compact);
+  return resolveAgent(data, decodeSlug(subPath), compact);
 }
 
 export function useAgents() {
