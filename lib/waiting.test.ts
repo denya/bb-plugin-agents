@@ -8,7 +8,14 @@ import { markRead, summarize, tasksList } from "./ops.ts";
 import type { Runtime } from "./runtime.ts";
 import { dismissNeeds } from "./tasks.ts";
 import type { NeedsYou, Task, TaskEntry } from "./types.ts";
-import { latestTaskEntry, needsCardLive, waitingLabel } from "./waiting.ts";
+import {
+  latestTaskEntry,
+  needsCardLive,
+  type WaitingItem,
+  waitingKey,
+  waitingLabel,
+  withoutHidden,
+} from "./waiting.ts";
 
 type ThreadDto = Parameters<Runtime["onThreadActive"]>[0];
 
@@ -216,6 +223,14 @@ test("a question answered in the worker's thread clears even when thread.active 
   await store.run("s", async () => {});
   expect(t.state).toBe("running");
   expect(t.needsYou).toBeNull();
+  // The same transition as thread.active: a new revision, fresh times.
+  expect(t.revision).toBe(2);
+  expect(t.startedAt).not.toBe(now);
+  expect(t.finishedAt).toBeNull();
+  // thread.active arriving after it changes nothing more.
+  rt.onThreadActive({ id: "thr_t_iiiiii" } as ThreadDto);
+  await store.run("s", async () => {});
+  expect(t.revision).toBe(2);
 });
 
 test("a question with no message after it in the thread keeps waiting", async () => {
@@ -243,4 +258,30 @@ test("the front desk's approval notice loses its Open once the turn is over", as
   await store.run("s", async () => {});
   const notice = rt.store.view("s").find((e) => e.kind === "notice");
   expect(notice?.kind === "notice" && notice.settled).toBe(true);
+});
+
+test("Dismiss waits behind the agent's queue; the bar hides it at once on the click", async () => {
+  const { rt, store } = await fakeRuntime({});
+  const t = addTask(rt, "t_kkkkkk", { type: "approval", text: "Run ls?", interactionId: "i1" });
+  await ask(rt, t, "k1");
+  // Other work of the agent holds its queue (a send check can take up to 45 s).
+  let release = () => {};
+  const busy = store.run("s", () => new Promise<void>((r) => (release = r)));
+  let done = false;
+  const dismissed = store.run("s", () => dismissNeeds(rt, "s", t.ref)).then(() => (done = true));
+  await new Promise((r) => setTimeout(r, 30));
+  expect(done).toBe(false);
+  expect(counts(rt)).toEqual({ pill: 1, dot: 1 });
+  // What the page shows meanwhile: the clicked item is gone right away.
+  const items = summarize(rt, "s").waiting;
+  const hidden = new Set([waitingKey(items[0] as WaitingItem)]);
+  expect(withoutHidden(items, hidden)).toEqual([]);
+  release();
+  await busy;
+  await dismissed;
+  expect(counts(rt)).toEqual({ pill: 0, dot: 0 });
+  // A later approval of the same task is a new item: the old click does not hide it.
+  t.needsYou = { type: "approval", text: "Run git?", interactionId: "i2" };
+  await ask(rt, t, "k2");
+  expect(withoutHidden(summarize(rt, "s").waiting, hidden)).toHaveLength(1);
 });

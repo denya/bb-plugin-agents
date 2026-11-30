@@ -62,7 +62,7 @@ import {
   ReadClock,
   unreadEntries,
 } from "../lib/unread.ts";
-import { needsCardLive, type WaitingItem } from "../lib/waiting.ts";
+import { needsCardLive, type WaitingItem, waitingKey, withoutHidden } from "../lib/waiting.ts";
 import { Avatar } from "./Avatar.tsx";
 import { BackgroundPanel } from "./BackgroundPanel.tsx";
 import { Composer, type ModelValue, type ReplyTarget } from "./Composer.tsx";
@@ -1414,7 +1414,29 @@ export function AgentChat({
 
   // "Waiting on you": Next goes through the waiting cards in
   // chat order and flashes each; a card older than the page loads around it.
-  const waiting = peers.get(slug)?.waiting ?? [];
+  // Dismissed on this page: hidden on the click, before the agent's queue
+  // gets to it (lib/waiting.ts withoutHidden, B-044).
+  const [hiddenWaiting, setHiddenWaiting] = useState<ReadonlySet<string>>(() => new Set());
+  const allWaiting = peers.get(slug)?.waiting ?? [];
+  const waiting = withoutHidden(allWaiting, hiddenWaiting);
+  const hiddenCards = new Set(
+    allWaiting.filter((i) => hiddenWaiting.has(waitingKey(i))).map((i) => i.entryId),
+  );
+  const dismiss = (i: WaitingItem) => {
+    const key = waitingKey(i);
+    const toggle = (on: boolean) =>
+      setHiddenWaiting((h) => {
+        const next = new Set(h);
+        if (on) next.add(key);
+        else next.delete(key);
+        return next;
+      });
+    toggle(true);
+    void rpc.call("tasks.dismissNeeds", { slug, task: i.ref }).catch((err) => {
+      toggle(false);
+      say(errorText(err));
+    });
+  };
   const lastWaiting = useRef<string | null>(null);
   const toNextWaiting = (): number => {
     const next = nextWaiting(waiting, lastWaiting.current);
@@ -1675,7 +1697,8 @@ export function AgentChat({
       const task = taskByRef.get(e.task);
       const latest = latestOfTask.get(e.task) === e.id;
       // Yellow only while the task still waits on this card (B-044).
-      const live = needsCardLive(e, task, latestOfTask.get(e.task) ?? null);
+      const live =
+        needsCardLive(e, task, latestOfTask.get(e.task) ?? null) && !hiddenCards.has(e.id);
       if (isMessageTask(e)) {
         const suffix =
           e.event === "review"
@@ -1956,7 +1979,7 @@ export function AgentChat({
               if (i.routed) navigate.toThread(i.threadId);
               else open(i.ref, i.title, i.threadId);
             }}
-            onDismiss={(i) => void act(() => rpc.call("tasks.dismissNeeds", { slug, task: i.ref }))}
+            onDismiss={dismiss}
           />
           {win ? (
             <div className="mx-auto flex w-full max-w-3xl items-center gap-2 px-4 pt-1 text-xs text-muted-foreground md:px-6">

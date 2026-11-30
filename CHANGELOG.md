@@ -73,7 +73,9 @@
   throttle, and on every reconcile). The bar shows the approval's command,
   so a new approval right after an answered one is told apart. The front
   desk's "waiting for your approval" notice loses Open when its turn ends;
-  the Background panel marks a dismissed item.
+  the Background panel marks a dismissed item. Dismiss hides the item on
+  the click: the server side waits in the agent's queue, which another
+  agent's ask (its send check) can hold for many seconds.
 
 ## 0.2.1
 

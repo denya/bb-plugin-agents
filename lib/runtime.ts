@@ -2029,12 +2029,7 @@ export class Runtime {
         task.state === "stopped" ||
         (task.state === "needs_you" && task.needsYou?.type === "question")
       ) {
-        task.state = "running";
-        task.needsYou = null;
-        task.revision += 1;
-        task.startedAt = nowIso();
-        task.finishedAt = null;
-        await this.taskEntry(info.slug, task, "started", `${task.ref}:${task.revision}:started`);
+        await this.startNewRevision(info.slug, task);
       } else {
         return;
       }
@@ -2169,9 +2164,14 @@ export class Runtime {
           ? await this.interactionSettled(task.threadId, task.needsYou.interactionId)
           : await this.answeredInThread(task.threadId, task.eventCursor);
         if (!settled) continue;
+        changed = true;
+        if (!task.needsYou.interactionId) {
+          // The same transition as thread.active, whichever sees it first.
+          await this.startNewRevision(slug, task);
+          continue;
+        }
         task.state = "running";
         task.needsYou = null;
-        changed = true;
         await this.taskEntry(
           slug,
           task,
@@ -2186,6 +2186,16 @@ export class Runtime {
       await this.store.saveTasks(slug);
       this.signal(slug, "task");
     }
+  }
+
+  /** The worker took new input (a follow-up or the user's message in its thread). */
+  private async startNewRevision(slug: string, task: Task): Promise<void> {
+    task.state = "running";
+    task.needsYou = null;
+    task.revision += 1;
+    task.startedAt = nowIso();
+    task.finishedAt = null;
+    await this.taskEntry(slug, task, "started", `${task.ref}:${task.revision}:started`);
   }
 
   private async interactionSettled(threadId: string, interactionId: string): Promise<boolean> {
