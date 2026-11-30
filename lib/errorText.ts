@@ -16,9 +16,10 @@ const NO_ANSWER = [
 
 /**
  * Says only what is known: no answer came. The action may still have reached
- * the server; the next refresh shows the true state.
+ * the server, so the line does not say "try again": a second «Run now» or a
+ * second «Create» is not always harmless. The next refresh shows the true state.
  */
-export const NO_ANSWER_TEXT = "No answer from the server. Try again.";
+export const NO_ANSWER_TEXT = "No answer from the server. Check the connection.";
 
 export function errorText(err: unknown): string {
   const text = err instanceof Error ? err.message : String(err);

@@ -12,6 +12,10 @@ test("a request that got no answer reads the same plain line in every browser", 
     "The network connection was lost.",
     "The Internet connection appears to be offline.",
     "  load failed ",
+    // With and without the final dot, whichever way the browser writes it.
+    "Failed to fetch.",
+    "Load failed.",
+    "NetworkError when attempting to fetch resource",
   ]) {
     expect(errorText(new TypeError(words))).toBe(NO_ANSWER_TEXT);
     expect(errorText(words)).toBe(NO_ANSWER_TEXT);
@@ -28,4 +32,13 @@ test("the plugin's own errors pass through word for word", () => {
     "Thread refused: Load failed for image.png",
   );
   expect(errorText(404)).toBe("404");
+  // Nothing to say stays nothing to say: no invented text.
+  expect(errorText(new Error(""))).toBe("");
+  expect(errorText(null)).toBe("null");
+  expect(errorText(undefined)).toBe("undefined");
+});
+
+test("the line gives no advice that could repeat an action", () => {
+  // The request may have reached the server; only the answer was lost.
+  expect(NO_ANSWER_TEXT).not.toMatch(/again|retry/i);
 });
