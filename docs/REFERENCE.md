@@ -54,7 +54,7 @@ before its next message.
 | `agentListOrder` | `manual` — the drag order; `recent`: inside each section, unread agents first, then the newest message. Dragging is off in `recent`; the drag order is kept |
 | `showAgentInThread` | `true` |
 | `showAgentInSidebar` | `false` — one emoji on the thread row, name on hover; bb puts it on a second row line |
-| `agentAsksPerHour` / `agentAsksPerDay` | `6` / `20` |
+| `agentAsksPerHour` / `agentAsksPerDay` | `60` / `200` |
 | `routineTimezone` | empty: the computer's zone |
 | `routinesPerAgent` | `12` |
 | `routineRunsPerAgentDay` / `routineRunsPerDay` | `30` / `60` — the all-agents budget is never below 10 runs per non-archived agent |

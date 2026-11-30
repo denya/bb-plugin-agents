@@ -12,6 +12,20 @@ import type { ExchangeItem, ExchangeRef, PendingReturn, Task, UserEntry } from "
 const MAX_DEPTH = 2;
 const PAIR_WINDOW = 10 * 60_000;
 const PAIR_MAX = 3;
+const HOUR_SETTING = "«Asks one agent may send per hour» (agentAsksPerHour)";
+const DAY_SETTING = "«Asks one agent may send per day» (agentAsksPerDay)";
+
+/**
+ * The hour and day caps are the user's settings. The refusal tells the agent to
+ * report it right away with the numbers, so a cap never stalls work silently.
+ */
+export function capRefusal(when: string, used: number, cap: number, setting: string): string {
+  return (
+    `Too many requests to other agents ${when}: ${used} of ${cap} used. ` +
+    `Tell the user now, in this reply: you hit the cap (${used}/${cap}), ` +
+    `it is the Agents setting ${setting} and they can raise it. Then stop.`
+  );
+}
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 const MAX_RESULTS = 3;
@@ -213,10 +227,14 @@ export async function ask(
         return {
           refused: `You asked «${other.name}» three times in ten minutes; wait before asking again.`,
         };
-      if (since(HOUR).length >= rt.settings.agentAsksPerHour)
-        return { refused: "Too many requests to other agents this hour; tell the user and stop." };
-      if (since(DAY).length >= rt.settings.agentAsksPerDay)
-        return { refused: "Too many requests to other agents today; tell the user and stop." };
+      const hour = since(HOUR).length;
+      if (hour >= rt.settings.agentAsksPerHour)
+        return {
+          refused: capRefusal("this hour", hour, rt.settings.agentAsksPerHour, HOUR_SETTING),
+        };
+      const day = since(DAY).length;
+      if (day >= rt.settings.agentAsksPerDay)
+        return { refused: capRefusal("today", day, rt.settings.agentAsksPerDay, DAY_SETTING) };
       const src = sourceOf(rt, from, args.about, opts.direct ? args.request : null);
       if (!src)
         return {

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.20
+
+- Asks between agents: the caps are 10 times higher, 60 an hour and 200 a
+  day by default (were 6 and 20); the settings now go up to 1000 and 10000.
+  A refusal at a cap gives the count (for example 20 of 20) and the setting's
+  name, and tells the agent to report it to the user in the same reply.
+
 ## 0.2.19
 
 - Health notes: `bb agents set <slug> --health-notes on` lets that agent keep

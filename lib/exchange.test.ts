@@ -217,7 +217,7 @@ test("pair, hour and day limits with a fake clock", async () => {
   expect(await go("sandbox-c", 14)).toEqual({ state: "sent" });
   expect(await go("sandbox-d", 15)).toEqual({ state: "sent" }); // 6 this hour
   expect(await go("sandbox-e", 16)).toMatchObject({
-    refused: expect.stringContaining("this hour"),
+    refused: expect.stringContaining("this hour: 6 of 6 used"),
   });
   // Day: keep under the hour limit, reach 20 within the day.
   let min = 70;
@@ -228,9 +228,12 @@ test("pair, hour and day limits with a fake clock", async () => {
     sent += 1;
     min += 11;
   }
-  expect(await go("sandbox-h", min + 11)).toMatchObject({
-    refused: expect.stringContaining("today"),
-  });
+  const capped = await go("sandbox-h", min + 11);
+  const refusal = "refused" in capped ? capped.refused : "";
+  expect(refusal).toContain("today: 20 of 20 used");
+  // Never a silent stall: the agent reports the numbers and names the setting.
+  expect(refusal).toContain("Tell the user now");
+  expect(refusal).toContain("agentAsksPerDay");
   expect(await go("sandbox-h", 24 * 60 + 200)).toEqual({ state: "sent" });
 });
 
