@@ -620,8 +620,18 @@ async function markRevived(rt: Runtime, slug: string, task: Task): Promise<void>
   });
 }
 
-/** agents_task_stop / tasks.stop. Inside the agent queue. */
-export async function stopTask(rt: Runtime, slug: string, ref: string): Promise<{ state: string }> {
+/**
+ * agents_task_stop / tasks.stop. Inside the agent queue. A stop the plugin makes
+ * by itself (`keepOthersRows`, B-134) deletes only the queued rows the plugin put
+ * in the thread: a message the user typed there stays queued and is returned in
+ * `kept` (its first line) so the stop notice can name it.
+ */
+export async function stopTask(
+  rt: Runtime,
+  slug: string,
+  ref: string,
+  opts: { keepOthersRows?: boolean } = {},
+): Promise<{ state: string; kept?: string[] }> {
   const task = requireTask(rt, slug, ref);
   if (task.route) {
     // The plugin never stops the user's thread; it can only take back its own queued row.
@@ -650,7 +660,12 @@ export async function stopTask(rt: Runtime, slug: string, ref: string): Promise<
   if (!task.threadId || !isLive(task)) return { state: task.state };
   const threadId = task.threadId;
   const queued = await rt.sdk.threads.queuedMessages.list({ threadId }).catch(() => []);
+  const kept: string[] = [];
   for (const q of queued) {
+    if (opts.keepOthersRows && !isOwnQueuedRow(rt, q)) {
+      kept.push(firstLine(q.content));
+      continue;
+    }
     await rt.sdk.threads.queuedMessages
       .delete({ threadId, queuedMessageId: q.id })
       .catch(() => undefined);
@@ -681,7 +696,27 @@ export async function stopTask(rt: Runtime, slug: string, ref: string): Promise<
     });
     await rt.drain(slug);
   }
-  return { state: task.state };
+  return kept.length > 0 ? { state: task.state, kept } : { state: task.state };
+}
+
+/** A queued row this plugin put in the thread; anything else (the user's own words) is not. */
+function isOwnQueuedRow(rt: Runtime, q: { origin?: unknown; originPluginId?: unknown }): boolean {
+  return q.origin === "plugin" && q.originPluginId === rt.bb.pluginId;
+}
+
+/** The first non-empty line of a queued row's text, cut at 120 characters. */
+function firstLine(content: readonly unknown[]): string {
+  for (const item of content) {
+    if (!item || typeof item !== "object" || (item as { type?: unknown }).type !== "text") continue;
+    const text = (item as { text?: unknown }).text;
+    if (typeof text !== "string") continue;
+    const line = text
+      .split("\n")
+      .map((l) => l.trim())
+      .find((l) => l.length > 0);
+    if (line) return line.length > 120 ? `${line.slice(0, 119)}…` : line;
+  }
+  return "(no text)";
 }
 
 const gitStatusSchema = z
@@ -757,25 +792,32 @@ export const APPROVAL_WAIT_MS = 2 * 60 * 60 * 1000;
  * card itself comes from the interrupted turn (onWorkerOutcome), so the reason
  * is a notice of its own. Inside the agent queue.
  */
-async function stopBlocked(rt: Runtime, slug: string, task: Task, why: string): Promise<void> {
+async function stopBlocked(rt: Runtime, slug: string, task: Task, why: string): Promise<string> {
   const revision = task.revision;
   // Marked for the stop only: a stop that fails, or leaves the work running,
   // must not make the user's own later Stop look like this one.
   task.stoppedFor = "approval";
+  let kept: string[] = [];
   try {
-    await stopTask(rt, slug, task.ref);
+    // The user's own queued words in the thread are kept, never deleted (B-134).
+    kept = (await stopTask(rt, slug, task.ref, { keepOthersRows: true })).kept ?? [];
   } finally {
     if (task.state !== "stopped") {
       delete task.stoppedFor;
       await rt.store.saveTasks(slug).catch(() => undefined);
     }
   }
+  const keptNote =
+    kept.length === 0
+      ? ""
+      : ` Your message${kept.length === 1 ? "" : `s (${kept.length})`} still queued in its thread ${kept.length === 1 ? "was" : "were"} kept: ${kept.map((l) => `«${l}»`).join(", ")}.`;
   await rt.append(slug, {
     kind: "notice",
     level: "info",
-    text: `Stopped «${task.title}»: ${why}`,
+    text: `Stopped «${task.title}»: ${why}${keptNote}`,
     eventKey: `${task.ref}:${revision}:approval-stopped`,
   });
+  return keptNote;
 }
 
 /**
@@ -824,8 +866,8 @@ export async function expireApprovals(rt: Runtime, slug: string, now = Date.now(
     const asked = (task.needsYou?.text ?? "").replace(/\s+/g, " ").slice(0, 200);
     const why = `an approval waited ${Math.round(APPROVAL_WAIT_MS / 3_600_000)} h unanswered${asked ? ` (${asked})` : ""}. Retry starts it again.`;
     try {
-      await stopBlocked(rt, slug, task, why);
-      await rt.notify(slug, task, `Stopped: ${why}`, "needs_you");
+      const keptNote = await stopBlocked(rt, slug, task, why);
+      await rt.notify(slug, task, `Stopped: ${why}${keptNote}`, "needs_you");
     } catch (err) {
       rt.bb.log.warn(`approval expiry ${task.ref}: ${errMessage(err)}`);
     }

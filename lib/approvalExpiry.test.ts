@@ -224,3 +224,82 @@ test("the mark does not outlive a stop that failed, a retry, or the user's own S
   expect(c.state).toBe("running");
   expect(c.stoppedFor).toBeUndefined();
 });
+
+// B-134: the expiry stop deleted every queued row of the worker's thread, the
+// user's own words with them.
+async function runtimeWithQueue() {
+  type Row = {
+    id: string;
+    origin: string | null;
+    originPluginId: string | null;
+    content: unknown[];
+  };
+  const rows: Row[] = [
+    {
+      id: "q_user",
+      origin: "app",
+      originPluginId: null,
+      content: [
+        { type: "text", text: "\nAlso check the March invoice\nand the April one", mentions: [] },
+      ],
+    },
+    {
+      id: "q_plugin",
+      origin: "plugin",
+      originPluginId: "agents",
+      content: [{ type: "text", text: "Follow-up from the desk", mentions: [] }],
+    },
+  ];
+  const { rt, store } = await fakeRuntime({
+    queuedMessages: {
+      list: async () => [...rows],
+      delete: async ({ queuedMessageId }: { queuedMessageId: string }) => {
+        rows.splice(
+          rows.findIndex((r) => r.id === queuedMessageId),
+          1,
+        );
+      },
+    },
+    stop: async () => undefined,
+    wait: async () => undefined,
+  });
+  return { rt, store, rows };
+}
+
+test("the 2-hour expiry stop keeps the user's queued message and names it; the plugin's row goes", async () => {
+  const { rt, store, rows } = await runtimeWithQueue();
+  const now = Date.now();
+  const t = addTask(
+    rt,
+    "t_qqqqqq",
+    {
+      type: "approval",
+      text: "run git push",
+      interactionId: "pint_q",
+      since: new Date(now).toISOString(),
+    },
+    new Date(now).toISOString(),
+  );
+  await store.run("s", () => expireApprovals(rt, "s", now + APPROVAL_WAIT_MS - 60_000));
+  expect(t.state).toBe("needs_you");
+  await store.run("s", () => expireApprovals(rt, "s", now + APPROVAL_WAIT_MS));
+  expect(t.state).toBe("stopped");
+  expect(rows.map((r) => r.id)).toEqual(["q_user"]);
+  const text = stopNotice(rt, t.title)?.text ?? "";
+  expect(text).toContain("2 h unanswered");
+  expect(text).toContain("«Also check the March invoice»");
+  expect(text).not.toContain("Follow-up from the desk");
+});
+
+test("a Stop the user asked for still clears the thread's queue", async () => {
+  const { rt, store, rows } = await runtimeWithQueue();
+  const t = addTask(
+    rt,
+    "t_rrrrrr",
+    { type: "approval", text: "run git push", interactionId: "pint_r" },
+    new Date().toISOString(),
+  );
+  await store.run("s", () => stopTask(rt, "s", t.ref));
+  expect(t.state).toBe("stopped");
+  expect(rows).toEqual([]);
+});
