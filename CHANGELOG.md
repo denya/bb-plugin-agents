@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.22
+
+- An open chat asks the server far less. Each change on the server (a new
+  message, a worker's step, a star) made every part of the page reload the
+  agent list on its own, twice: 12 `agents.list` requests for one change with
+  a chat open, plus two of the chat and two of the tasks. It is now one of
+  each. Nothing looks different; the page does less work while agents run.
+
 ## 0.2.21
 
 - Workers no longer wake their agent with their own result. With parent
