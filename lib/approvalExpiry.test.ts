@@ -5,7 +5,7 @@
 import { expect, test } from "bun:test";
 import { fakeRuntime } from "./fakes.ts";
 import type { Runtime } from "./runtime.ts";
-import { APPROVAL_WAIT_MS, dismissNeeds, expireApprovals } from "./tasks.ts";
+import { APPROVAL_WAIT_MS, dismissNeeds, expireApprovals, stopTask } from "./tasks.ts";
 import type { NeedsYou, NoticeEntry, Task } from "./types.ts";
 
 const HOUR = 3_600_000;
@@ -176,4 +176,51 @@ test("a stop for a dismissed or expired approval is marked on the task", async (
   await store.run("s", () => expireApprovals(rt, "s", now));
   expect(expired.state).toBe("stopped");
   expect(expired.stoppedFor).toBe("approval");
+});
+
+test("the mark does not outlive a stop that failed, a retry, or the user's own Stop", async () => {
+  // The stop fails: the work is still there, unmarked.
+  const failing = await fakeRuntime({
+    queuedMessages: { list: async () => [], delete: async () => undefined },
+    stop: async () => {
+      throw new Error("socket hang up");
+    },
+    wait: async () => undefined,
+  });
+  const a = addTask(
+    failing.rt,
+    "t_eeeeee",
+    { type: "approval", text: "run git show", interactionId: "pint_5" },
+    new Date().toISOString(),
+  );
+  await failing.store.run("s", () => dismissNeeds(failing.rt, "s", a.ref));
+  expect(a.state).not.toBe("stopped");
+  expect(a.stoppedFor).toBeUndefined();
+
+  // The user's own Stop leaves no mark.
+  const { rt, store } = await runtime();
+  const b = addTask(
+    rt,
+    "t_ffffff",
+    { type: "approval", text: "run git show", interactionId: "pint_6" },
+    new Date().toISOString(),
+  );
+  await store.run("s", () => stopTask(rt, "s", b.ref));
+  expect(b.state).toBe("stopped");
+  expect(b.stoppedFor).toBeUndefined();
+
+  // A stop for an approval, then the work starts again: the mark is gone.
+  const c = addTask(
+    rt,
+    "t_gggggg",
+    { type: "approval", text: "run git log", interactionId: "pint_7" },
+    new Date().toISOString(),
+  );
+  await store.run("s", () => dismissNeeds(rt, "s", c.ref));
+  expect(c.stoppedFor).toBe("approval");
+  await (
+    rt as unknown as { startNewRevision(slug: string, task: Task): Promise<void> }
+  ).startNewRevision("s", c);
+  expect(c.state).toBe("running");
+  expect(c.stoppedFor).toBeUndefined();
 });

@@ -604,6 +604,7 @@ async function markRevived(rt: Runtime, slug: string, task: Task): Promise<void>
   if (!idle) return;
   task.state = "running";
   task.needsYou = null;
+  delete task.stoppedFor;
   task.revision += 1;
   task.startedAt = new Date().toISOString();
   task.finishedAt = null;
@@ -758,8 +759,17 @@ export const APPROVAL_WAIT_MS = 2 * 60 * 60 * 1000;
  */
 async function stopBlocked(rt: Runtime, slug: string, task: Task, why: string): Promise<void> {
   const revision = task.revision;
+  // Marked for the stop only: a stop that fails, or leaves the work running,
+  // must not make the user's own later Stop look like this one.
   task.stoppedFor = "approval";
-  await stopTask(rt, slug, task.ref);
+  try {
+    await stopTask(rt, slug, task.ref);
+  } finally {
+    if (task.state !== "stopped") {
+      delete task.stoppedFor;
+      await rt.store.saveTasks(slug).catch(() => undefined);
+    }
+  }
   await rt.append(slug, {
     kind: "notice",
     level: "info",

@@ -1179,6 +1179,7 @@ export async function settleRun(
       // The run is over: its question no longer waits on the user.
       task.needsYou.dismissedAt = iso(now);
       await rt.store.saveTasks(slug);
+      rt.signal(slug, "task");
       if (r) await countFailure(rt, slug, r, run.note, task);
       break;
     }

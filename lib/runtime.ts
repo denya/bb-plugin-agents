@@ -2885,6 +2885,7 @@ export class Runtime {
   private async startNewRevision(slug: string, task: Task): Promise<void> {
     task.state = "running";
     task.needsYou = null;
+    delete task.stoppedFor;
     task.revision += 1;
     task.startedAt = nowIso();
     task.finishedAt = null;
