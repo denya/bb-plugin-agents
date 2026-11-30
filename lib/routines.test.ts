@@ -138,6 +138,44 @@ describe("save", () => {
 });
 
 describe("fire", () => {
+  test("a saved model that is gone fails the run instead of running on another model", async () => {
+    const { rt, spawned } = await setup();
+    const models = rt.sdk.providers as { models: unknown };
+    const entry = (m: string) => ({ id: m, model: m, displayName: m, isDefault: m === "w" });
+    models.models = async () => ({ models: [entry("w"), entry("w2")] });
+    await userTurn(rt);
+    const saved = await saveRoutine(
+      rt,
+      "s",
+      { ...weekly, provider: "claude-code", model: "w2" },
+      NOW,
+    );
+    if (!("id" in saved)) throw new Error("expected a save");
+    // The saved model leaves the catalog; the default worker model is still there.
+    models.models = async () => ({ models: [entry("w")] });
+    const out = await fireRoutine(rt, "s", saved.id, {
+      cause: "manual",
+      scheduledFor: null,
+      now: NOW,
+    });
+    expect(out).toMatchObject({ status: "failed", code: "start-failed" });
+    expect(spawned).toHaveLength(0);
+  });
+
+  test("a routine with a provider and reasoning but no model keeps its reasoning", async () => {
+    const { rt } = await setup();
+    await userTurn(rt);
+    const saved = await saveRoutine(
+      rt,
+      "s",
+      { ...weekly, provider: "claude-code", reasoning: "low" },
+      NOW,
+    );
+    if (!("id" in saved)) throw new Error(`expected a save: ${JSON.stringify(saved)}`);
+    await fireRoutine(rt, "s", saved.id, { cause: "manual", scheduledFor: null, now: NOW });
+    expect(rt.store.require("s").tasks.tasks[0]?.reasoning).toBe("low");
+  });
+
   test("a run is a quiet worker task with the agent's context and no approvals", async () => {
     const { rt, spawned } = await setup();
     await rt.store.writeFileText("s", "identity", "Agent for the accountant letters.");

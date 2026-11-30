@@ -110,7 +110,6 @@ export async function resolveModel(
   const hostId = rt.primaryHostId as string;
   if (!provider) {
     const coding = needsCodeProvider(args);
-    let listed = false;
     try {
       const providers = (await rt.sdk.providers.list()).filter((p) => p.available);
       if (model) {
@@ -125,20 +124,19 @@ export async function resolveModel(
         }
       }
       const ids = providers.map((p) => p.id);
-      listed = true;
       provider ??= preferredProvider(
         coding ? ids.filter((id) => CODE_PROVIDERS.includes(id)) : ids,
       );
-    } catch {
-      // the provider list failed: try Claude Code below
+    } catch (err) {
+      // Never a silent fallback to a provider the user did not choose.
+      return { error: `The provider list could not be read: ${errMessage(err)}` };
     }
-    if (!provider && listed)
+    if (!provider)
       return {
         error: coding
           ? `No coding provider (${CODE_PROVIDERS.join(" or ")}) is available.`
           : "No provider is available.",
       };
-    provider ??= "claude-code";
   }
   const providerId = provider as string;
   if (needsCodeProvider(args) && !CODE_PROVIDERS.includes(providerId)) {

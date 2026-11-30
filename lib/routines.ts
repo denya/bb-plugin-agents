@@ -998,16 +998,13 @@ async function routineTask(
 ): Promise<Task> {
   await rt.ensureContext();
   const where = r.action.where;
-  let choice = await resolveModel(rt, {
+  // A saved model that is gone fails the run; it never falls back to another quota.
+  const choice = await resolveModel(rt, {
     kind: r.action.taskKind,
     provider: r.action.provider,
     model: r.action.model,
     where,
   });
-  if ("error" in choice && (r.action.provider || r.action.model)) {
-    rt.bb.log.warn(`routine ${r.id}: saved model unusable (${choice.error}); default worker`);
-    choice = await resolveModel(rt, { kind: r.action.taskKind, where });
-  }
   if ("error" in choice) throw new Error(choice.error);
   const planned = await rt.planWhere(where);
   if (typeof planned === "string") throw new Error(planned);
@@ -1027,7 +1024,9 @@ async function routineTask(
     model: choice.model,
     modelLabel: choice.label,
     reasoning:
-      (choice.model === r.action.model ? r.action.reasoning : undefined) ??
+      (r.action.model === undefined || choice.model === r.action.model
+        ? r.action.reasoning
+        : undefined) ??
       defaultReasoning(choice.source, { reasoning: rt.settings.defaultWorkerReasoning }),
     pick: null,
     routine: { id: r.id, run: run.id, rev: r.rev, title: r.title, report: r.action.report },
