@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.37
+## 0.2.38
 
 - Probes read Gmail too: a `gmail` source with sender addresses or @domains
   and words, read through the gws CLI (the account gws is logged in to). The
