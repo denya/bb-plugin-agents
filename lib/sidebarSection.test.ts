@@ -1,0 +1,128 @@
+// B-077: `section` on agents_task_start / agents_task_tell puts the worker's
+// thread into a BB sidebar section and shows it; an unknown section is refused.
+
+import { expect, test } from "bun:test";
+import { fakeRuntime } from "./fakes.ts";
+import { resolveSidebarSection } from "./sidebarSection.ts";
+import { startTask, tellTask } from "./tasks.ts";
+
+const sections = [
+  { id: "sec_alpha00001", name: "Clients General" },
+  { id: "sec_beta000002", name: "Clients WIP" },
+  { id: "sec_dup1", name: "Twice" },
+  { id: "sec_dup2", name: "Twice" },
+];
+const threadSections = { list: async () => sections };
+
+test("a section resolves by id, exact name, or name ignoring case and spaces", async () => {
+  const sdk = { threadSections } as never;
+  expect(await resolveSidebarSection(sdk, "sec_beta000002")).toEqual(sections[1] as never);
+  expect((await resolveSidebarSection(sdk, "Clients General")).id).toBe("sec_alpha00001");
+  expect((await resolveSidebarSection(sdk, "  Clients   general ")).id).toBe("sec_alpha00001");
+  await expect(resolveSidebarSection(sdk, "General")).rejects.toThrow(/No sidebar section/);
+  await expect(resolveSidebarSection(sdk, "Twice")).rejects.toThrow(/Pass the id/);
+  await expect(resolveSidebarSection(sdk, " ")).rejects.toThrow(/empty/);
+});
+
+const models = {
+  providers: {
+    list: async () => [],
+    models: async () => ({
+      models: [{ id: "w", model: "w", displayName: "W", isDefault: true }],
+      modelLoadError: null,
+    }),
+  },
+};
+
+async function setup() {
+  const spawns: Array<Record<string, unknown>> = [];
+  const updates: Array<Record<string, unknown>> = [];
+  const sends: unknown[] = [];
+  const f = await fakeRuntime(
+    {
+      spawn: async (args: Record<string, unknown>) => {
+        spawns.push(args);
+        return { id: `thr_w${spawns.length}` };
+      },
+      list: async () => [],
+      get: async ({ threadId }: { threadId: string }) => ({ id: threadId, status: "idle" }),
+      update: async (args: Record<string, unknown>) => {
+        updates.push(args);
+        return {};
+      },
+      send: async (args: unknown) => {
+        sends.push(args);
+        return {};
+      },
+    },
+    { ...models, threadSections },
+  );
+  return { ...f, spawns, updates, sends };
+}
+
+const brief = {
+  title: "Разбор кейса",
+  brief: "Review.",
+  kind: "text" as const,
+  where: { mode: "scratch" as const },
+  separate: true,
+};
+
+test("start with a section spawns the worker visible in it, not hidden", async () => {
+  const { rt, spawns } = await setup();
+  const out = await startTask(rt, "s", { ...brief, section: "Clients General" });
+  expect(spawns).toHaveLength(1);
+  expect(spawns[0]?.visibility).toBe("visible");
+  expect(spawns[0]?.sectionId).toBe("sec_alpha00001");
+  expect(rt.store.task("s", out.ref)?.section).toEqual({
+    id: "sec_alpha00001",
+    name: "Clients General",
+  });
+});
+
+test("start without a section keeps the worker hidden", async () => {
+  const { rt, spawns } = await setup();
+  await startTask(rt, "s", brief);
+  expect(spawns[0]?.visibility).toBe("hidden");
+  expect(spawns[0]?.sectionId).toBeUndefined();
+});
+
+test("an unknown section refuses the start and creates no task", async () => {
+  const { rt, spawns } = await setup();
+  await expect(startTask(rt, "s", { ...brief, section: "Nope" })).rejects.toThrow(
+    /No sidebar section «Nope»/,
+  );
+  expect(spawns).toHaveLength(0);
+  expect(rt.store.require("s").tasks.tasks).toHaveLength(0);
+});
+
+test("tell with a section moves the running worker's thread and shows it", async () => {
+  const { rt, updates, sends } = await setup();
+  const { ref } = await startTask(rt, "s", brief);
+  const task = rt.store.task("s", ref);
+  if (!task) throw new Error("no task");
+  task.threadId = "thr_w1";
+  task.state = "running";
+  await tellTask(rt, "s", { ref, message: "go on", mode: "queue", section: "sec_beta000002" });
+  expect(updates).toContainEqual({
+    threadId: "thr_w1",
+    sectionId: "sec_beta000002",
+    visibility: "visible",
+  });
+  expect(task.section?.id).toBe("sec_beta000002");
+  expect(sends).toHaveLength(1);
+});
+
+test("tell with an unknown section sends nothing", async () => {
+  const { rt, updates, sends } = await setup();
+  const { ref } = await startTask(rt, "s", brief);
+  const task = rt.store.task("s", ref);
+  if (!task) throw new Error("no task");
+  task.threadId = "thr_w1";
+  task.state = "running";
+  await expect(
+    tellTask(rt, "s", { ref, message: "go on", mode: "queue", section: "Nope" }),
+  ).rejects.toThrow(/No sidebar section/);
+  expect(updates).toHaveLength(0);
+  expect(sends).toHaveLength(0);
+});

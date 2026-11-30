@@ -262,6 +262,8 @@ export interface Task {
   wake: boolean;
   /** The worker drives this agent's browser place in the Agent VM plugin. */
   computer?: { place: string } | null;
+  /** B-077: the BB sidebar section the worker thread is shown in (visible, not hidden). */
+  section?: { id: string; name: string } | null;
   wakeDelivery: WakeDelivery | null;
   /** The pick the task was started under (also for image tasks). */
   pick?: ModelPick | null;

@@ -2090,7 +2090,11 @@ export class Runtime {
         ...(task.reasoning ? { reasoningLevel: task.reasoning } : {}),
         permissionMode: resolved.permissionMode,
         ...(resolved.sessionOptions ? { sessionOptions: resolved.sessionOptions } : {}),
-        visibility: "hidden",
+        // B-077: with a sidebar section the worker starts visible in it, never
+        // hidden first: a later hidden→visible switch may not reach an open window.
+        ...(task.section
+          ? { visibility: "visible" as const, sectionId: task.section.id }
+          : { visibility: "hidden" as const }),
         ...(fd.threadId
           ? { parentThreadId: fd.threadId, parentNotifications: "off" as const }
           : {}),

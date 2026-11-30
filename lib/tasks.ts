@@ -22,6 +22,7 @@ import {
   type Runtime,
 } from "./runtime.ts";
 import { scrub } from "./scrub.ts";
+import { resolveSidebarSection, showInSection } from "./sidebarSection.ts";
 import { recentTable, recentTasks, taskTable } from "./stateblock.ts";
 import { charCount, LIMITS, type NoteKind, type Task, type TaskKind, type Where } from "./types.ts";
 import { defaultReasoning, type ModelSource, preferredProvider } from "./workerModel.ts";
@@ -62,6 +63,8 @@ export interface StartArgs {
   computer?: boolean | undefined;
   /** true: new work even though recent work looks like the same matter. */
   separate?: boolean | undefined;
+  /** BB sidebar section (id or name): the worker thread shows there instead of hidden. */
+  section?: string | undefined;
 }
 
 export { conversationLanguage, detectLanguage, languageOf };
@@ -338,6 +341,8 @@ export async function startTask(
       `Not started: the same work («${failedBefore.title}», ${failedBefore.ref}) already failed to start in this turn ${ago} min ago with an error a retry does not fix: ${failedBefore.result?.text ?? "could not start"}. Tell the user, or change the provider, model or place.`,
     );
   }
+  // Checked before anything is created: an unknown section creates no task.
+  const section = args.section ? await resolveSidebarSection(rt.sdk, args.section) : null;
   const ref = newTaskRef();
   const where = await rt.planWhere(args.where);
   if (typeof where === "string") throw new Error(where);
@@ -382,6 +387,7 @@ export async function startTask(
     authorised: args.authorised ?? [],
     wake: args.wake ?? false,
     ...(place ? { computer: { place: place.place } } : {}),
+    ...(section ? { section } : {}),
     wakeDelivery: null,
     brief,
     lastInstruction: null,
@@ -461,6 +467,8 @@ export async function tellTask(
     mode: "steer" | "queue";
     /** Outside actions the user approved for this follow-up (checked like a start). */
     authorised?: string[] | undefined;
+    /** BB sidebar section (id or name) to show the worker thread in. */
+    section?: string | undefined;
   },
 ): Promise<{ state: string; note?: string }> {
   // Approvals travel on a follow-up only from the user's own message, never from a
@@ -483,6 +491,12 @@ export async function tellTask(
   if (!task.threadId && task.state !== "queued") {
     // Starting: the brief may already be on its way; a change here would be lost.
     throw new Error("That work is still starting; send the follow-up once it runs.");
+  }
+  // An unknown section refuses the whole follow-up, before anything is sent.
+  const section = args.section ? await resolveSidebarSection(rt.sdk, args.section) : null;
+  if (section) {
+    if (task.threadId) await showInSection(rt.sdk, task.threadId, section);
+    task.section = section;
   }
   const granted = (args.authorised ?? []).map((a) => a.trim()).filter(Boolean);
   const tail = [

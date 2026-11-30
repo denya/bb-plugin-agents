@@ -597,6 +597,14 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         .describe(
           "true when the plugin asked whether this is a follow-up and it is not: another client or matter, or it needs files, sources, another model or a wake that a follow-up cannot carry",
         ),
+      section: z
+        .string()
+        .min(1)
+        .max(120)
+        .optional()
+        .describe(
+          "BB sidebar section, id (sec_…) or exact name: the worker's thread is shown there instead of hidden. Errors if no such section. Do not ask the worker to move its own thread",
+        ),
     }),
     run: (slug, args) => startTask(rt, slug, args),
   });
@@ -615,6 +623,14 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         .max(10)
         .optional()
         .describe("Outside actions the user approved for this follow-up"),
+      section: z
+        .string()
+        .min(1)
+        .max(120)
+        .optional()
+        .describe(
+          "BB sidebar section, id (sec_…) or exact name: moves the work's thread there and makes it visible. Errors if no such section",
+        ),
     }),
     run: (slug, args) => tellTask(rt, slug, args),
   });
