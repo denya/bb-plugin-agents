@@ -25,9 +25,7 @@ export function randomKey(): string {
   return `ck_${Array.from(bytes, (b) => alphabet[b % alphabet.length]).join("")}`;
 }
 
-export function errorText(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
-}
+export { errorText } from "../lib/errorText.ts";
 
 /**
  * The agent a subPath shows, the same for the page and the header. The
