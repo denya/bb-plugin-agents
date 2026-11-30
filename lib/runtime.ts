@@ -22,6 +22,7 @@ import { type ApprovalChecker, delegatesOf, threadApprovalChecker } from "./dele
 import { askerOfTurn, returnFor } from "./exchange.ts";
 import { type FileContext, fileLinks } from "./files.ts";
 import { chatNum, newAttachmentHandle, newTicket } from "./ids.ts";
+import { conversationLanguage } from "./language.ts";
 import { isLimitError, LimitWakes } from "./limits.ts";
 import type { MemorySync } from "./memsync.ts";
 import { type PermissionMode, spawnModeFor } from "./permission.ts";
@@ -553,6 +554,13 @@ export class Runtime {
     }
     // Routines: the model turns "tomorrow at 18:30" into a time from this line.
     extra.push(`Now: ${nowLine(Date.now(), this.clockZone())}`);
+    // The language the user mostly writes in here; rule 4 answers in it.
+    const own: string[] = [];
+    for (const e of [...this.store.view(slug)].reverse()) {
+      if (e.kind === "user" && e.sender.kind === "user") own.push(e.text);
+      if (own.length >= 50) break;
+    }
+    extra.push(`Chat language: ${conversationLanguage(own.reverse(), opts.text ?? "")}`);
     // "@Name" in the user's message means they want that agent asked.
     const askable = this.askableAgents(slug);
     if (opts.text && opts.sender.kind === "user") {
