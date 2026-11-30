@@ -5,7 +5,6 @@
 
 import {
   experimental_useAppPanel as useAppPanel,
-  useRealtime,
   experimental_useRpcQuery as useRpcQuery,
 } from "@get-bb/plugin-sdk/app";
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -22,12 +21,9 @@ import { elapsed } from "./format.ts";
 import { isNarrow, setBackgroundOpen, setPanelPart } from "./panelState.ts";
 import { AGENT_TAB, errorText, useTasks } from "./shared.ts";
 
+// Refreshed by its contract tags (Runtime.signal), not by a refetch here.
 function useRoutines(slug: string) {
-  const q = useRpcQuery({ contract: rpcContract, method: "routines.list", input: { slug } });
-  useRealtime("agents", (payload) => {
-    if ((payload as { slug?: string } | null)?.slug === slug) void q.refetch();
-  });
-  return q;
+  return useRpcQuery({ contract: rpcContract, method: "routines.list", input: { slug } });
 }
 
 /** Re-renders every `ms` so elapsed times and countdowns move. */

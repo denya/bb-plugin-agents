@@ -1,6 +1,6 @@
 // Shared constants and data hooks for the Agents page.
 
-import { useRealtime, experimental_useRpcQuery as useRpcQuery } from "@get-bb/plugin-sdk/app";
+import { experimental_useRpcQuery as useRpcQuery } from "@get-bb/plugin-sdk/app";
 import { rpcContract } from "../contract.ts";
 import { shownAgent } from "../lib/homeAgent.ts";
 import type { AgentSummary } from "../lib/ops.ts";
@@ -29,9 +29,6 @@ export function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-const forSlug = (slug: string) => (payload: unknown) =>
-  (payload as { slug?: string } | null)?.slug === slug;
-
 /**
  * The agent a subPath shows, the same for the page and the header. The
  * house (no known slug) shows none on any width: the list of agents
@@ -50,36 +47,29 @@ export function useCurrentAgent(subPath: string): AgentSummary | null {
   return resolveAgent(data, decodeSlug(subPath));
 }
 
+// These reads refresh by their contract tags: the server marks them stale in
+// Runtime.signal (bb.rpc.experimental_invalidate) wherever the data changes.
+// No hook refetches by hand on the "agents" realtime signal: that doubled every
+// read, once per mounted hook (B-060: one change made 12 agents.list calls).
+
 export function useAgents() {
-  const q = useRpcQuery({ contract: rpcContract, method: "agents.list", input: null });
-  useRealtime("agents", () => void q.refetch());
-  return q;
+  return useRpcQuery({ contract: rpcContract, method: "agents.list", input: null });
 }
 
 export function useChat(slug: string, window: { around?: string; after?: string } = {}) {
-  const q = useRpcQuery({
+  return useRpcQuery({
     contract: rpcContract,
     method: "chat.list",
     input: { slug, limit: window.around ? 200 : 300, ...window },
     enabled: slug !== "",
   });
-  const mine = forSlug(slug);
-  useRealtime("agents", (payload) => {
-    if (mine(payload)) void q.refetch();
-  });
-  return q;
 }
 
 export function useTasks(slug: string) {
-  const q = useRpcQuery({
+  return useRpcQuery({
     contract: rpcContract,
     method: "tasks.list",
     input: { slug },
     enabled: slug !== "",
   });
-  const mine = forSlug(slug);
-  useRealtime("agents", (payload) => {
-    if (mine(payload)) void q.refetch();
-  });
-  return q;
 }
