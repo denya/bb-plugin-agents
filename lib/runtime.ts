@@ -392,6 +392,14 @@ export class Runtime {
 
   // ----- seed and configure ------------------------------------
 
+  /** Each agent's identity text as of its last seed build: the language fallback. */
+  private readonly identities = new Map<string, string>();
+
+  /** The agent's identity text (empty before its seed is built). */
+  identityOf(slug: string): string {
+    return this.identities.get(slug) ?? "";
+  }
+
   async rebuildSeed(slug: string): Promise<void> {
     const record = this.store.require(slug);
     const [identity, state] = await Promise.all([
@@ -404,6 +412,7 @@ export class Runtime {
       .map((l) => l.replace(/^#+\s*/, "").trim())
       .find((l) => l && l.toLowerCase() !== record.agent.name.toLowerCase());
     this.roleLines.set(slug, (first ?? "").slice(0, 120));
+    this.identities.set(slug, identity);
     this.seeds.set(
       slug,
       buildSeed({
@@ -570,7 +579,9 @@ export class Runtime {
       if (e.kind === "user" && e.sender.kind === "user") own.push(e.text);
       if (own.length >= 50) break;
     }
-    extra.push(`Chat language: ${conversationLanguage(own.reverse(), opts.text ?? "")}`);
+    extra.push(
+      `Chat language: ${conversationLanguage(own.reverse(), `${this.identityOf(slug)}\n${opts.text ?? ""}`)}`,
+    );
     // "@Name" in the user's message means they want that agent asked.
     const askable = this.askableAgents(slug);
     if (opts.text && opts.sender.kind === "user") {

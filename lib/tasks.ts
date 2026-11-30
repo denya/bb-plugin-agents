@@ -8,7 +8,7 @@ import { EXCHANGE_BRIEF_LINE, exchangeOfTurn, turnEntry, wakeTask } from "./exch
 import { sourceLines } from "./find.ts";
 import { findFollowupTarget, followupRefusal } from "./followup.ts";
 import { newTaskRef } from "./ids.ts";
-import { conversationLanguage, detectLanguage } from "./language.ts";
+import { conversationLanguage, detectLanguage, languageOf } from "./language.ts";
 import { addNote, notesUsed, removeNote, replaceNote } from "./notes.ts";
 import { syncSessionMode } from "./permission.ts";
 import { isRoutedOpen, takeBack } from "./route.ts";
@@ -64,7 +64,7 @@ export interface StartArgs {
   separate?: boolean | undefined;
 }
 
-export { conversationLanguage, detectLanguage };
+export { conversationLanguage, detectLanguage, languageOf };
 
 /** How many of the user's latest messages set an agent's language. */
 const LANGUAGE_WINDOW = 50;
@@ -80,10 +80,15 @@ export function recentUserTexts(rt: Runtime, slug: string): string[] {
 }
 
 /** The agent's chat language, from the user's recent messages. */
-export function agentLanguage(rt: Runtime, slug: string, fallback: string): string {
+export function agentLanguage(rt: Runtime, slug: string, text: string): string {
+  // Nothing decisive from the user: the agent's identity, then the given text.
+  const fallback = `${rt.identityOf(slug)}\n${text}`;
   const own = recentUserTexts(rt, slug);
   if (own.length) return conversationLanguage(own, fallback);
-  // No message of the user's own: an agent writing for the user, then the fallback.
+  // No message of the user's own: the identity's language, before another
+  // agent's message (often English) and the given text.
+  const mine = languageOf(rt.identityOf(slug));
+  if (mine) return mine;
   const any = [...rt.store.view(slug)].reverse().find((e) => e.kind === "user");
   return conversationLanguage(any?.kind === "user" ? [any.text] : [], fallback);
 }
