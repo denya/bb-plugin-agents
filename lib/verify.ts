@@ -1,4 +1,4 @@
-// The send check (docs/REFERENCE.md "The send check", ADR-0019). Before a message from
+// The send check (docs/REFERENCE.md "The send check"). Before a message from
 // an agent goes into one of the user's BB threads, a separate model reads it:
 // right thread, coherent, not a repeat or a loop, no other client's data, no
 // outside action the user did not ask for. Pass: it goes at once. Fail: it is

@@ -13,7 +13,7 @@ const INTERNAL: RegExp[] = [
   /\brr_[a-z0-9]{8}\b/g,
 ];
 
-/** The pattern of acceptance test 9: nothing public may match it. */
+/** Internal ids: nothing the plugin publishes may match it. */
 export const PUBLIC_ID_PATTERN =
   /t_[a-z0-9]{6}|thr_[a-z0-9]+|att_[a-z0-9]+|ck_[a-z0-9]+|src:|env_|proj_/;
 

@@ -1,8 +1,8 @@
 # Agents and existing threads: asking, subthreads, peeking
 
-Status: design, 2026-11-30. Extends PRINCIPLES 7 and 9 and spec v3 sections 18–19.
+Status: implemented. Extends PRINCIPLES 7 and 9.
 
-> **Update 2026-11-30 (ADR-0019, the owner).** S1 (the user's yes), S2's "no
+> **Update 2026-11-30 (the send check).** S1 (the user's yes), S2's "no
 > confirmation" meaning of trust, S3 and the `route-test-allow.json` gate in S4
 > are superseded: every agent-written message, and every verbatim routed one,
 > goes after an automatic send check by a separate model (default
@@ -84,7 +84,7 @@ the thread's title and asks for `--yes` in every project.
   inherited), and threads bound to no agent. A hidden thread is allowed only
   when its binding is inherited (`bb thread spawn` children are often hidden).
 - ~~`route-test-allow.json` still gates every write, ask included.~~ Removed
-  2026-11-30 (ADR-0019): the send check runs before every write instead.
+  2026-11-30: the send check runs before every write instead.
 
 ### S4a. Text from threads is data (Neon 2, 3)
 
@@ -124,7 +124,7 @@ One message per agent and thread is in flight at a time; later ones wait
 
 ### S7. Limits (fixed, counted from saved tasks so a reload does not reset them)
 
-| Limit | Value (2026-11-30, ADR-0019; n = agents not archived) |
+| Limit | Value (2026-11-30; n = agents not archived) |
 |---|---|
 | Asks per agent per hour | 10 (was 6) |
 | Asks per agent per day | 60 (was 30) |
@@ -142,7 +142,7 @@ between, so two agents cannot race past them. Peeks keep an in-memory count
 for a read.
 
 ~~The global caps do not grow with the number of agents.~~ Since 2026-11-30
-they do (the owner expects 20–50 agents): 50 agents share 300 asks an hour, and a
+they do (an install may run 20–50 agents): 50 agents share 300 asks an hour, and a
 thread takes at most 12 an hour from all of them; one agent may ask one thread
 only 3 times an hour, so two parties cannot loop.
 

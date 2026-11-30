@@ -32,7 +32,7 @@ export const PARTS: Record<PanelPart, PartInfo> = {
 
 /**
  * Icon buttons in the chat header, left to right; the ⋯ menu follows them.
- * Routines are top level: the owner looks at them often.
+ * Routines are top level: the user looks at them often.
  */
 export const HEADER_PARTS: readonly PanelPart[] = ["starred", "files", "routines"];
 

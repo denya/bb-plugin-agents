@@ -66,7 +66,7 @@ export const emptyExchanges = (): ExchangesJson => ({ schema: 1, items: [] });
 export const emptyArtifacts = (): ArtifactsJson => ({ schema: 1, items: [] });
 export const emptyStarred = (): StarredJson => ({ schema: 1, items: [] });
 
-/** Test hooks (acceptance tests 25 and 35); never set in normal operation. */
+/** Test hooks; never set in normal operation. */
 export const testHooks: {
   afterChatAppend?: (entry: ChatEntry) => void;
 } = {};

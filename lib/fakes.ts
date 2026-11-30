@@ -75,7 +75,7 @@ export async function fakeRuntime(
     },
   } as unknown as BbPluginApi;
   const rt = new Runtime(bb, store, roles, testSettings);
-  // ADR-0019: the send check passes unless a test says otherwise.
+  // The send check passes unless a test says otherwise.
   rt.verifier = async () => ({ verdict: { ok: true }, model: "fake/check", ms: 0 });
   rt.personalProjectId = "proj_personal";
   rt.primaryHostId = "host_1";

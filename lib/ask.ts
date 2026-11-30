@@ -35,7 +35,7 @@ export const ASK_LIMITS = {
 } as const;
 
 /**
- * ADR-0019: the shared caps grow with the number of agents that are not
+ * The shared caps grow with the number of agents that are not
  * archived (20–50 expected): 6 asks an hour per agent in all, and one thread
  * may take a question from every fourth agent, up to 12 an hour.
  */
@@ -190,7 +190,7 @@ export function decideAsk(d: AskInput): AskDecision {
   if (!q) return { refused: "question is missing." };
   if ([...q].length > ASK_LIMITS.questionMax)
     return { refused: `The question is longer than ${ASK_LIMITS.questionMax} characters.` };
-  // ADR-0019: no yes from the user; the send check reads it before it goes.
+  // No yes from the user; the send check reads it before it goes.
   return { send: true, question: q, fromPending: false };
 }
 
@@ -394,7 +394,7 @@ export async function threadAsk(rt: Runtime, slug: string, args: AskArgs): Promi
       teach: false,
     },
   };
-  // ADR-0019: the send check instead of the user's yes. A turn that peeked is
+  // The send check instead of the user's yes. A turn that peeked is
   // marked for the checker, and waits for the user if the checker is down.
   const g = await gate(rt, slug, {
     kind: "ask",

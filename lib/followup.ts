@@ -254,7 +254,7 @@ export function findFollowupTarget(
   const topic = topicWords(tasks, now);
   for (const w of ownerName.split(/\s+/)) {
     const n = w.length >= 3 ? w.toLowerCase() : "";
-    // The name and its case forms (the owner, the owner's; владелец, владельца, владельцу).
+    // The name and its case forms (Ivan, Ivan's; Иван, Ивана, Ивану).
     if (n)
       for (const k of [n, `${n}'s`, `${n}а`, `${n}у`, `${n}a`]) {
         topic.add(k);

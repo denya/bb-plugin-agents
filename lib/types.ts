@@ -69,7 +69,7 @@ export interface AgentJson {
   pendingRoute?: PendingRoute | null;
   /** THREAD-ASK S1: the agent's own question waiting for the user's yes. */
   pendingAsk?: PendingAsk | null;
-  /** ADR-0019: messages the send check stopped, waiting for "Send anyway" (24 h, at most 10). */
+  /** Messages the send check stopped, waiting for "Send anyway" (24 h, at most 10). */
   blockedSends?: BlockedSend[];
   /** Talk switches. */
   mayAsk?: boolean;
@@ -86,10 +86,10 @@ export interface AgentSkill {
   addedAt: string;
 }
 
-/** "checked": several threads fit; the agent chose and the send check agreed (ADR-0019). */
+/** "checked": several threads fit; the agent chose and the send check agreed. */
 export type RouteRule = "reply" | "bound" | "known" | "title" | "confirmed" | "checked" | "ask";
 
-/** ADR-0019: the send check's result for a routed message, set before it is sent. */
+/** The send check's result for a routed message, set before it is sent. */
 export interface SendCheck {
   /** outage: the checker was down and the policy let it go; override: the user pressed Send anyway. */
   result: "pass" | "fail" | "outage" | "override";
@@ -98,7 +98,7 @@ export interface SendCheck {
   reason?: string;
 }
 
-/** ADR-0019: a message the check stopped, kept for "Send anyway". */
+/** A message the check stopped, kept for "Send anyway". */
 export interface BlockedSend {
   id: string;
   at: string;
@@ -128,7 +128,7 @@ export interface RouteInfo {
   turnId: string | null;
   /** Whether the user chose this thread for the key (a Confirmed send). */
   teach: boolean;
-  /** ADR-0019: set by the send check; deliver() sends nothing without it. */
+  /** Set by the send check; deliver() sends nothing without it. */
   check?: SendCheck;
 }
 
@@ -449,7 +449,7 @@ export interface Settings {
   routinesPerAgent: number;
   routineRunsPerAgentDay: number;
   routineRunsPerDay: number;
-  /** ADR-0019: the model that checks a message before it goes into a thread. */
+  /** The model that checks a message before it goes into a thread. */
   verifierProvider: string;
   verifierModel: string;
   verifierReasoning: string;

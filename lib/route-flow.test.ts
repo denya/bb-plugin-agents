@@ -139,7 +139,7 @@ async function setup(opts: { busy?: boolean } = {}) {
       { seq: s + 3, type: "turn/completed", scope: { kind: "turn", turnId: id }, data: { status } },
     );
   };
-  // ADR-0019: a second send of the same words within the hour is a repeat; a new message is not.
+  // A second send of the same words within the hour is a repeat; a new message is not.
   const next = () => {
     user.text = "Ещё документы по бару";
   };
@@ -301,7 +301,7 @@ test("an archived thread loses the plugin's waiting row, nothing else", async ()
   ).toEqual([{ threadId: FOREIGN, queuedMessageId: "qmsg_1" }]);
 });
 
-test("ADR-0019: the old test allowlist file no longer gates anything", async () => {
+test("The old test allowlist file no longer gates anything", async () => {
   const { rt, calls } = await setup();
   await writeFile(join(rt.store.root, "route-test-allow.json"), JSON.stringify(["thr_only_this"]));
   const out = await threadSend(rt, "s", { source: `src:thread:${FOREIGN}`, key: "бар" });
@@ -309,7 +309,7 @@ test("ADR-0019: the old test allowlist file no longer gates anything", async () 
   expect(calls.filter((c) => c.method === "threads.send")).toHaveLength(1);
 });
 
-test("ADR-0019: several threads fit: the agent's choice goes to the check, not to the user", async () => {
+test("Several threads fit: the agent's choice goes to the check, not to the user", async () => {
   const { rt, calls } = await setup();
   const seen: VerifyContext[] = [];
   rt.verifier = async (_rt, ctx) => {
@@ -330,7 +330,7 @@ test("ADR-0019: several threads fit: the agent's choice goes to the check, not t
   expect(calls.filter((c) => c.method === "threads.send")).toHaveLength(1);
 });
 
-test("ADR-0019: a failed check sends nothing; deliver refuses an unchecked task", async () => {
+test("A failed check sends nothing; deliver refuses an unchecked task", async () => {
   const { rt, calls } = await setup();
   rt.verifier = async () => ({
     verdict: { ok: false, reason: "Не тот тред." },

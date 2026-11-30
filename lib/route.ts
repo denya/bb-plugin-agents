@@ -447,7 +447,7 @@ export function parseThreadSource(source: string): string | null {
   return /^src:thread:(thr_[a-z0-9]+)$/.exec(source.trim())?.[1] ?? null;
 }
 
-// ADR-0019: the test allowlist (`route-test-allow.json`) and the user's yes
+// The test allowlist (`route-test-allow.json`) and the user's yes
 // before a send are gone; the send check (verify.ts) runs before every send.
 
 const pluginThreads = (rt: Runtime) => new Set(rt.roles.allThreadIds());
@@ -493,7 +493,7 @@ export interface SendArgs {
   wake?: boolean | undefined;
 }
 
-/** What the agent is told when the send check stopped a message (ADR-0019). */
+/** What the agent is told when the send check stopped a message. */
 export const BLOCKED_SAY =
   "Nothing was sent: the send check stopped it, and the user sees the reason with a Send anyway button. Tell them the reason in one line. Do not send it again yourself.";
 
@@ -566,7 +566,7 @@ export async function threadSend(rt: Runtime, slug: string, args: SendArgs): Pro
     bound: boundMaps(rt, slug),
   });
   if ("refused" in decided) return decided;
-  // ADR-0019: several threads fit. The agent's choice goes to the send check
+  // Several threads fit. The agent's choice goes to the send check
   // with the other names, instead of a question to the user.
   let similar: string[] = [];
   let d = decided;
@@ -687,7 +687,7 @@ export async function threadSend(rt: Runtime, slug: string, args: SendArgs): Pro
       teach: d.teach,
     },
   };
-  // ADR-0019: the send check, before anything is saved or sent.
+  // The send check, before anything is saved or sent.
   const g = await gate(rt, slug, {
     kind: "verbatim",
     threadId,
@@ -747,7 +747,7 @@ export async function deliver(rt: Runtime, slug: string, task: Task): Promise<vo
   const r = task.route as NonNullable<Task["route"]>;
   const record = rt.store.require(slug);
   const fd = record.agent.frontDesk;
-  // ADR-0019: the one place a message leaves; nothing goes unchecked.
+  // The one place a message leaves; nothing goes unchecked.
   if (!r.check || r.check.result === "fail") {
     task.state = "failed";
     task.finishedAt = nowIso();
@@ -801,7 +801,7 @@ export async function deliver(rt: Runtime, slug: string, task: Task): Promise<vo
 }
 
 /**
- * "Send anyway" (ADR-0019): the user's button on a stopped message. Sends the
+ * "Send anyway": the user's button on a stopped message. Sends the
  * kept text unchanged, never one an agent passes in. Inside the agent queue.
  */
 export async function sendAnyway(

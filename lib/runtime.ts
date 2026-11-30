@@ -217,7 +217,7 @@ export class Runtime {
   private readonly projectNames = new Map<string, string>();
   private readonly loggedOrigins = new Set<string>();
   private lastInteractionCheck = new Map<string, number>();
-  /** ADR-0019: the send check; tests put a fake here. */
+  /** The send check; tests put a fake here. */
   verifier: Verifier = threadVerifier;
 
   constructor(
@@ -397,7 +397,7 @@ export class Runtime {
     instructions?: string;
   } {
     const threadId = context.thread.id;
-    // ADR-0019: a send check reads text and answers; it gets no tools or skills.
+    // A send check reads text and answers; it gets no tools or skills.
     if (
       context.origin.pluginId === this.bb.pluginId &&
       (verifierThreads.has(threadId) || context.pluginMetadata.role === "verifier")

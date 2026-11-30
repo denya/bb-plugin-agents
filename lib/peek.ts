@@ -147,7 +147,7 @@ async function inside(dir: string, path: string): Promise<boolean> {
 
 const peeks: Array<{ slug: string; at: number }> = [];
 
-/** ADR-0019: the shared cap grows with the agents: at least 150, 10 an hour per agent. */
+/** The shared cap grows with the agents: at least 150, 10 an hour per agent. */
 export const peekGlobalCap = (agents: number) =>
   Math.max(PEEK_LIMITS.globalHour, 10 * Math.max(1, Math.floor(agents)));
 

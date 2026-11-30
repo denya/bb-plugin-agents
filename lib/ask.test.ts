@@ -150,7 +150,7 @@ async function setup(threads: ReturnType<typeof T>[]) {
 
 const SRC = "src:thread:thr_arch";
 
-test("ADR-0019: an ask goes without the user's yes once the send check passes", async () => {
+test("An ask goes without the user's yes once the send check passes", async () => {
   const { rt, sent, say, answer } = await setup([T("thr_arch")]);
   await setThread(rt, "thr_arch", "s");
   const seen: VerifyContext[] = [];
@@ -185,7 +185,7 @@ test("ADR-0019: an ask goes without the user's yes once the send check passes", 
   expect(rt.store.require("s").routes.routes).toHaveLength(0);
 });
 
-test("ADR-0019: a failed check keeps the message; Send anyway sends the kept text", async () => {
+test("A failed check keeps the message; Send anyway sends the kept text", async () => {
   const { rt, sent, say } = await setup([T("thr_arch")]);
   await setThread(rt, "thr_arch", "s");
   rt.verifier = async () => ({
@@ -214,7 +214,7 @@ test("ADR-0019: a failed check keeps the message; Send anyway sends the kept tex
   await expect(sendAnyway(rt, "s", notice.blockedId as string)).rejects.toThrow();
 });
 
-test("ADR-0019: a refused Send anyway keeps the message; kept messages survive a reload", async () => {
+test("A refused Send anyway keeps the message; kept messages survive a reload", async () => {
   const { rt, byId, say } = await setup([T("thr_arch")]);
   await setThread(rt, "thr_arch", "s");
   rt.verifier = async () => ({ verdict: { ok: false, reason: "Нет." }, model: "m", ms: 1 });
@@ -231,7 +231,7 @@ test("ADR-0019: a refused Send anyway keeps the message; kept messages survive a
   expect(rt.store.require("s").agent.blockedSends?.map((b) => b.id)).toEqual([id]);
 });
 
-test("ADR-0019: checker down: a client thread waits, another goes with a note, a peeked turn waits", async () => {
+test("Checker down: a client thread waits, another goes with a note, a peeked turn waits", async () => {
   const { rt, sent, say } = await setup([T("thr_arch"), T("thr_cli", { title: "[Case] Иванов" })]);
   await setThread(rt, "thr_arch", "s");
   await setThread(rt, "thr_cli", "s");
@@ -264,7 +264,7 @@ test("ADR-0019: checker down: a client thread waits, another goes with a note, a
   });
 });
 
-test("ADR-0019: the same text into the same thread within the hour stops without a model", async () => {
+test("The same text into the same thread within the hour stops without a model", async () => {
   const { rt, sent, say } = await setup([T("thr_arch")]);
   await setThread(rt, "thr_arch", "s");
   let calls = 0;
@@ -395,7 +395,7 @@ test("S7: limits per message, agent, thread and in all", () => {
   expect(askLimitProblem(mk(3, { threadId: "thr_z" }), q, now)).toContain("that thread 3 times");
 });
 
-test("ADR-0019: the shared caps grow with the number of agents", () => {
+test("The shared caps grow with the number of agents", () => {
   expect(askCaps(1)).toEqual({ perThreadHour: 4, globalHour: 60 });
   expect(askCaps(20)).toEqual({ perThreadHour: 5, globalHour: 120 });
   expect(askCaps(50)).toEqual({ perThreadHour: 12, globalHour: 300 });

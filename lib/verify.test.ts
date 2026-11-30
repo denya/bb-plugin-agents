@@ -1,4 +1,4 @@
-// ADR-0019: the send check's pure parts and the checker thread, on a fake SDK.
+// The send check's pure parts and the checker thread, on a fake SDK.
 
 import { expect, test } from "bun:test";
 import { fakeRuntime } from "./fakes.ts";

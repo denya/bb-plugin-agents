@@ -277,7 +277,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       default: 60,
       experimental_schema: z.number().int().min(1).max(500),
     },
-    // ADR-0019: the send check before an agent writes into one of your threads.
+    // The send check before an agent writes into one of your threads.
     verifierProvider: {
       type: "string",
       label: "Send check: provider",
