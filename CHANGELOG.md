@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Reading further up in a chat, the text stays still when anything above
+  it changes height, not only when a new message arrives: a chart's frame,
+  a status line, the "N new" line. On iPhone and in Safari the text used to
+  jump by up to ~400 px and jump back at the next message; Chrome and the
+  desktop app already held it. Charts above the view no longer turn into
+  "The visualization could not be loaded" 15 s after the chat opens: the
+  wait starts once the chart is in view.
 - Trusted delegates: in an agent's settings the user can name other agents
   whose requests count as theirs for technical work. A delegate's request may
   change any of the agent's work, pick the model and save notes, and approve

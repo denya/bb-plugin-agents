@@ -21,8 +21,23 @@ function themeVars(): Record<string, string> {
 
 function VisFrame({ slug, id }: { slug: string; id: string }) {
   const ref = useRef<HTMLIFrameElement>(null);
+  const box = useRef<HTMLDivElement>(null);
   const [height, setHeight] = useState<number | null>(null);
   const [failed, setFailed] = useState(false);
+  // A lazy frame far from the view has not started loading (B-045,
+  // 2026-11-30): the 15 s wait for it starts once it is in view. Counted from
+  // mount, every chart above the reading position turned into the one-line
+  // "could not be loaded" 15 s after the chat opened, and the text jumped.
+  const [inView, setInView] = useState(false);
+  useEffect(() => {
+    const el = box.current;
+    if (!el || inView) return;
+    const io = new IntersectionObserver((seen) => {
+      if (seen.some((s) => s.isIntersecting)) setInView(true);
+    });
+    io.observe(el);
+    return () => io.disconnect();
+  }, [inView]);
   const [source, setSource] = useState<string | null>(null);
   const rpc = useRpc<typeof rpcContract>();
   const src = `/api/v1/plugins/agents/http/vis?slug=${encodeURIComponent(slug)}&id=${encodeURIComponent(id)}&o=${encodeURIComponent(window.location.origin)}`;
@@ -58,14 +73,16 @@ function VisFrame({ slug, id }: { slug: string; id: string }) {
       attributes: true,
       attributeFilter: ["class", "style", "data-theme"],
     });
-    const timer = setTimeout(() => setFailed((f) => f || height === null), 15_000);
+    const timer = inView
+      ? setTimeout(() => setFailed((f) => f || height === null), 15_000)
+      : undefined;
     return () => {
       window.removeEventListener("message", onMessage);
       frame.removeEventListener("load", sendTheme);
       observer.disconnect();
       clearTimeout(timer);
     };
-  }, [height]);
+  }, [height, inView]);
 
   if (source !== null)
     return (
@@ -85,7 +102,7 @@ function VisFrame({ slug, id }: { slug: string; id: string }) {
       <p className="my-2 text-xs text-muted-foreground">The visualization could not be loaded.</p>
     );
   return (
-    <div className="group/vis relative my-2">
+    <div ref={box} className="group/vis relative my-2">
       {height === null ? <div className="h-[120px] animate-pulse rounded-md bg-muted/40" /> : null}
       <iframe
         ref={ref}

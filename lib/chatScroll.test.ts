@@ -82,19 +82,50 @@ test("at the bottom before it arrived: follows, even with «is writing…» belo
   expect(landing({ ...arrival, wasAtBottom: true })).toBe("end");
 });
 
-test("anchor: the first entry they see stays where it was", () => {
+test("anchor: the first entry that starts in view stays where it was", () => {
   const rows = [
     { id: "a", top: -300, bottom: -20 },
     { id: "b", top: -10, bottom: 400 },
     { id: "c", top: 410, bottom: 900 },
   ];
-  const anchor = pickAnchor(rows, 0);
-  expect(anchor).toEqual({ id: "b", offset: -10 });
+  const anchor = pickAnchor(rows, 0, 700);
+  expect(anchor).toEqual({ id: "c", offset: 410 });
   // The browser kept it in place (Chrome): nothing to do.
-  expect(anchorCorrection(anchor, -10)).toBe(0);
+  expect(anchorCorrection(anchor, 410)).toBe(0);
   // A 43 px line above it went away and nothing anchored (Safari): scroll back 43 px.
-  expect(anchorCorrection(anchor, -53)).toBe(-43);
+  expect(anchorCorrection(anchor, 367)).toBe(-43);
   expect(anchorCorrection(null, 5)).toBe(0);
+});
+
+// B-045: a chart's frame inside the entry cut by the top edge
+// shrank above the view. Chrome keeps the text in view still and moves that
+// entry's top; the anchor is the next entry, so nothing undoes Chrome's fix.
+test("anchor: not the entry cut by the top edge when another starts in view", () => {
+  const rows = [
+    { id: "card", top: -900, bottom: 200 },
+    { id: "next", top: 210, bottom: 500 },
+  ];
+  const anchor = pickAnchor(rows, 0, 700);
+  expect(anchor?.id).toBe("next");
+  // Chrome scrolled 104 px for the frame: the card's top moved, "next" did not.
+  expect(anchorCorrection(anchor, 210)).toBe(0);
+});
+
+test("anchor: one entry taller than the view is kept by its own top", () => {
+  const rows = [
+    { id: "long", top: -2000, bottom: 1500 },
+    { id: "after", top: 1510, bottom: 1600 },
+  ];
+  expect(pickAnchor(rows, 0, 700)).toEqual({ id: "long", offset: -2000 });
+  expect(pickAnchor([], 0, 700)).toBeNull();
+});
+
+test("anchor: an entry that starts exactly at the list's top is in view", () => {
+  const rows = [
+    { id: "a", top: -100, bottom: 0 },
+    { id: "b", top: 0, bottom: 300 },
+  ];
+  expect(pickAnchor(rows, 0, 700)).toEqual({ id: "b", offset: 0 });
 });
 
 test("their own send follows; an agent reply or status line in the send window does not", () => {

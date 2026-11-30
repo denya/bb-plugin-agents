@@ -884,6 +884,18 @@ function Pane({
 
 // ----- the chat -----------------------------------------------------------------------------
 
+/** The reading position: the entry to keep in place and the scroll position it was measured at (B-045). */
+function measureReading(el: HTMLElement): { anchor: Anchor; top: number } | null {
+  if (el.clientHeight <= 0) return null;
+  const box = el.getBoundingClientRect();
+  const rows = Array.from(el.querySelectorAll<HTMLElement>("[data-entry]"), (n) => {
+    const r = n.getBoundingClientRect();
+    return { id: n.dataset.entry ?? "", top: r.top, bottom: r.bottom };
+  });
+  const anchor = pickAnchor(rows, box.top, box.bottom);
+  return anchor ? { anchor, top: el.scrollTop } : null;
+}
+
 export function AgentChat({
   slug,
   agentName,
@@ -1263,10 +1275,21 @@ export function AgentChat({
       const last = rows[rows.length - 1];
       beforeArrival.current = {
         atBottom: wasAtBottomBefore(el, last ? last.bottom - box.bottom : null),
-        anchor: box.height > 0 ? pickAnchor(rows, box.top) : null,
+        anchor: box.height > 0 ? pickAnchor(rows, box.top, box.bottom) : null,
       };
     }
   }
+  // The reading position (B-045, 2026-11-30): the first entry that starts in
+  // view and its distance from the list's top, measured on every scroll.
+  // Content that changes height with no new entry and no scroll of theirs (a
+  // chart's frame loading or giving up, a status line, the "N new" line) is
+  // put back under it before the frame is painted. Chrome anchors the scroll
+  // itself and the shift is then zero; WebKit (iPhone, Safari) did it late or
+  // not at all, so the text jumped and jumped back at the next message.
+  // `top` is the scroll position it was measured at: a scroll since then
+  // (ours, whose event comes a frame later, or Chrome's anchoring) means
+  // measure again, never move back.
+  const reading = useRef<{ anchor: Anchor; top: number } | null>(null);
   // New entries that arrived below while they read further up: a small hint.
   const [newBelow, setNewBelow] = useState<string | null>(null);
   const shown = useRef<{ slug: string; win: boolean; lastId?: string } | null>(null);
@@ -1285,6 +1308,7 @@ export function AgentChat({
     jumpFrame.current = requestAnimationFrame(updateJump);
     const el = scrollRef.current;
     if (!el) return;
+    reading.current = measureReading(el);
     const dy = el.scrollTop - lastTop.current;
     lastTop.current = el.scrollTop;
     setToEnd(showToEnd(el, !!win));
@@ -1337,6 +1361,35 @@ export function AgentChat({
     );
     if (shift) el.scrollTop += shift;
   }, [lastId, win]);
+  // Any other change of the content's height while they read further up
+  // (B-045): put the reading position back. A ResizeObserver runs after
+  // layout and before paint, so the shift is never seen. At the bottom the
+  // follow rules above decide instead.
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    const content = el?.firstElementChild;
+    if (!el || !content) return;
+    const ro = new ResizeObserver(() => {
+      const r = reading.current;
+      if (!r || atBottom.current || el.clientHeight <= 0) return;
+      if (Math.abs(el.scrollTop - r.top) > 0.5) {
+        reading.current = measureReading(el);
+        return;
+      }
+      const n = el.querySelector<HTMLElement>(`[data-entry="${r.anchor.id}"]`);
+      if (!n) return;
+      const shift = anchorCorrection(
+        r.anchor,
+        n.getBoundingClientRect().top - el.getBoundingClientRect().top,
+      );
+      if (!shift) return;
+      ownScrollUntil.current = Date.now() + 150;
+      el.scrollTop += shift;
+      r.top = el.scrollTop;
+    });
+    ro.observe(content);
+    return () => ro.disconnect();
+  }, []);
   useEffect(() => {
     if (win) {
       shown.current = { slug, win: true, lastId };

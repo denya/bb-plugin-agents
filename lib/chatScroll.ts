@@ -70,10 +70,27 @@ export interface Row {
   bottom: number;
 }
 
-/** The entry to keep in place: the first one whose bottom is below the list's top. */
-export function pickAnchor(rows: readonly Row[], listTop: number): Anchor | null {
-  for (const r of rows) if (r.bottom > listTop) return { id: r.id, offset: r.top - listTop };
-  return null;
+/**
+ * The entry to keep in place: the first one that starts in view (2026-11-30,
+ * B-045), else the one that covers the list's top. Not the entry cut by the
+ * top edge when another one starts below it: a part of that entry above the
+ * view (a chart's frame, a status line) may change height, Chrome then keeps
+ * the text in view in place by itself, and an anchor at that entry's top
+ * would undo it.
+ */
+export function pickAnchor(
+  rows: readonly Row[],
+  listTop: number,
+  listBottom = Number.POSITIVE_INFINITY,
+): Anchor | null {
+  let cover: Anchor | null = null;
+  for (const r of rows) {
+    if (r.bottom <= listTop) continue;
+    if (r.top >= listTop - 0.5 && r.top < listBottom) return { id: r.id, offset: r.top - listTop };
+    cover ??= { id: r.id, offset: r.top - listTop };
+    if (r.top >= listBottom) break;
+  }
+  return cover;
 }
 
 /**
