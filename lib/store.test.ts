@@ -84,6 +84,36 @@ describe("Store", () => {
     expect(await readFile(join(root, "sandbox", "agent.json"), "utf8")).toBe("{ torn");
   });
 
+  test("an agent.json that is null, or names another slug, keeps its slug too; the other agents load", async () => {
+    const root = await mkdtemp(join(tmpdir(), "agents-odd-agent-"));
+    const first = new Store(root);
+    await first.loadAll();
+    for (const slug of ["sandbox-a", "sandbox-b", "sandbox-c"]) await first.create(agent(slug), "");
+    await writeFile(join(root, "sandbox-a", "agent.json"), "null");
+    await writeFile(join(root, "sandbox-b", "agent.json"), JSON.stringify(agent("other")));
+    const store = new Store(root);
+    await store.loadAll();
+    expect(store.unreadable.sort()).toEqual(["sandbox-a", "sandbox-b"]);
+    expect(store.taken("sandbox-a") && store.taken("sandbox-b")).toBe(true);
+    expect(store.get("sandbox-c")).toBeDefined();
+  });
+
+  test("one agent whose folder cannot be read does not stop the others loading", async () => {
+    const root = await mkdtemp(join(tmpdir(), "agents-eisdir-"));
+    const first = new Store(root);
+    await first.loadAll();
+    await first.create(agent("sandbox-a"), "");
+    await first.create(agent("sandbox-b"), "");
+    // A directory where notes.json should be: reading it fails with EISDIR, not ENOENT.
+    const { rm, mkdir: mk } = await import("node:fs/promises");
+    await rm(join(root, "sandbox-a", "notes.json"));
+    await mk(join(root, "sandbox-a", "notes.json"));
+    const store = new Store(root);
+    await store.loadAll();
+    expect(store.unreadable).toEqual(["sandbox-a"]);
+    expect(store.get("sandbox-b")).toBeDefined();
+  });
+
   test("trimming exchanges keeps every open one and the last day's", async () => {
     const root = await mkdtemp(join(tmpdir(), "agents-ex-"));
     const store = new Store(root);

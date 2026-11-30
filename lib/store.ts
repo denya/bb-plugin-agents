@@ -330,8 +330,14 @@ export class Store {
     const names = await readdir(this.root, { withFileTypes: true });
     for (const entry of names) {
       if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
-      const record = await this.load(entry.name);
-      if (record) this.records.set(entry.name, record);
+      try {
+        const record = await this.load(entry.name);
+        if (record) this.records.set(entry.name, record);
+      } catch {
+        // One agent's unreadable file (permissions, I/O) must not stop the others loading;
+        // its folder is left as it is and its slug stays taken.
+        this.unreadable.push(entry.name);
+      }
     }
   }
 
@@ -347,7 +353,11 @@ export class Store {
       this.unreadable.push(slug);
       return null;
     }
-    if (!agent || agent.slug !== slug) return null;
+    if (!agent || typeof agent !== "object" || agent.slug !== slug) {
+      // Parsed but not this agent's record: keep the folder and its slug, as for bad JSON.
+      this.unreadable.push(slug);
+      return null;
+    }
     if (agent.deletedAt) {
       this.deletedSlugs.add(slug);
       return null;
