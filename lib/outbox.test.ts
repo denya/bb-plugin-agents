@@ -151,3 +151,28 @@ test("a settle without a new turn still clears the working line", async () => {
   expect(rt.working.has("s")).toBe(false);
   expect(signals).toContainEqual({ slug: "s", what: "front-desk-idle" });
 });
+
+test("a cancelled queued message leaves no running turn behind", async () => {
+  const { rt, store } = await fakeRuntime({
+    get: async () => ({ id: "thr_fd", status: "idle", queuedMessageCount: 0 }),
+    send: async () => ({ ok: true, delivery: "queued", queuedMessage: { id: "qm1" } }),
+    queuedMessages: { list: async () => [] },
+    interactions: { list: async () => [] },
+  });
+  await rt.chatSend("s", {
+    clientKey: key(1),
+    text: "m1",
+    attachments: [],
+    replyTo: null,
+    sender: { kind: "user" },
+  });
+  expect(store.require("s").agent.frontDesk.turnEntryId).not.toBeNull();
+  rt.onQueueEvent("cancelled", {
+    id: "qm1",
+    threadId: "thr_fd",
+    content: [],
+    updatedAt: 1,
+  } as never);
+  await store.run("s", async () => undefined);
+  expect(store.require("s").agent.frontDesk.turnEntryId).toBeNull();
+});

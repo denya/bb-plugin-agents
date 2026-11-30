@@ -2144,7 +2144,11 @@ export class Runtime {
         await this.store.saveTasks(slug);
       }
       if (kind === "cancelled" && (user || wake)) {
-        // The row the plugin was waiting on will never run: free the outbox.
+        // The row the plugin was waiting on will never run: end its turn and free the outbox.
+        const fd = this.store.require(slug).agent.frontDesk;
+        const turn = fd.turnEntryId ?? "";
+        if (turn === user?.id || (wake && turn.startsWith(`wake:${wake.ref}:`)))
+          await this.endTurn(slug);
         this.awaiting.delete(slug);
         await this.drainOutbox(slug);
       }
@@ -2305,6 +2309,7 @@ export class Runtime {
           this.roles.dropTicket(task.spawnTicket);
           task.spawnTicket = null;
           task.state = "failed";
+          task.finishedAt = nowIso();
           task.result = { status: "failed", text: "could not start", turnId: null };
           await this.store.saveTasks(slug);
           await this.taskEntry(slug, task, "failed", `${task.ref}:${task.revision}:not-started`, {
