@@ -689,6 +689,12 @@ Nothing below is applied; PRINCIPLES.md holds as written until a change is
 accepted. Backers in brackets. "Architects" means a rewording without a change
 in behaviour; "owner" means a product, privacy or money decision.
 
+Status, 2026-11-30: rows #1, #2, #3, #4, #9, #13, #14, #18 and #19 are applied
+to PRINCIPLES.md (additions only, worded by a vote of the three reviewers);
+#8 was applied with D4; #12 was settled by D1 (the text stays, the filter was
+widened); #10 is moot after D6. #5 and #16 are code fixes. #6, #7, #11, #15
+and #17 stay proposals.
+
 | # | Where and quote | Problem | Proposal | Decides |
 |---|---|---|---|---|
 | 1 | Opening: "a change that breaks a rule here changes this file first" | Does not say who may change the file or what wins for non-invariant facts [O A] | Add: "Loosening a rule needs the owner's approval; tightening it or rewording it to match the code does not. Limits, defaults and shapes are owned by the code; this file quotes them. Engineering rules: REVIEW-PRINCIPLES.md." | Owner |
