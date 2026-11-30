@@ -338,6 +338,9 @@ export function Composer({
     }
   };
 
+  // The key of a send that failed, with its text: sending the same text again
+  // reuses it, so a send the server took before its answer was lost is not doubled.
+  const failedSend = useRef<{ body: string; key: string } | null>(null);
   const send = async () => {
     // One message per tap: a touch send on lift and a late click, or Enter
     // pressed twice in one frame, cannot send it again. The lock lasts only
@@ -352,6 +355,8 @@ export function Composer({
     const attachments = files;
     const target = reply;
     const chosen = pick;
+    const clientKey = failedSend.current?.body === body ? failedSend.current.key : randomKey();
+    failedSend.current = null;
     collapseNext.current = true;
     onSend?.();
     setText("");
@@ -362,7 +367,7 @@ export function Composer({
     try {
       await rpc.call("chat.send", {
         slug,
-        clientKey: randomKey(),
+        clientKey,
         text: body,
         attachments,
         replyTo: target?.ref ?? null,
@@ -370,6 +375,7 @@ export function Composer({
         pick: chosen,
       });
     } catch (err) {
+      failedSend.current = { body, key: clientKey };
       onSendFailed?.();
       // Nothing is lost: the text comes back, ahead of anything typed since.
       if (!mounted.current) {
