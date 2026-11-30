@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.7
+
+- A browser screenshot shows in the agent's chat: a worker copies the
+  ready `::inline-vis{file=…}` line from `browser_screenshot` (JPEG, PNG,
+  WebP or GIF up to 512 KB); workers no longer paste base64.
+- With Agent VM: files in the worker's own workspace and thread storage go up
+  to a site with no approval card; other hidden folders still ask.
+
 ## 0.2.6
 
 - Workers can be placed in a sidebar section: `section` (a `sec_…` id or the
