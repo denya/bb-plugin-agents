@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.2.24
+
+No message and no question is left hanging when a thread fails to start, goes
+away or never runs its turn.
+
+- A message whose agent could not be started said «checking delivery…» for
+  good. It now turns «failed» with Retry within two minutes, or goes to the
+  agent's thread once that is found. A second message sent meanwhile waits
+  for the outcome instead of starting a second thread.
+- An agent whose thread was archived or deleted: what waited for it gets
+  Retry, and what was held behind it goes to a new thread at once, not at the
+  next message.
+- A worker's question that the agent was to ask is shown to you when the
+  agent never got to ask it: its wake was refused, cancelled, lost, or mixed
+  with another thread's message.
+- An agent's turn that ended with no message, or was cut short, leaves «The
+  agent did not answer this message» with Retry instead of nothing.
+- A task whose start is in doubt no longer stays «starting» until a reload,
+  holding a worker slot and refusing Stop, Retry and Close: within ten
+  minutes it is attached to its thread or fails with «could not start».
+
 ## 0.2.23
 
 - The Board is removed (it came in 0.2.14–0.2.18): a project Kanban does not
