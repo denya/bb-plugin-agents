@@ -8,7 +8,7 @@
 // row opens the same items as a bottom sheet.
 
 import { Slot } from "@radix-ui/react-slot";
-import { type ReactNode, useRef } from "react";
+import { type ReactNode, type SyntheticEvent, useRef } from "react";
 import { useIsCompactViewport } from "@/components/ui/hooks/use-compact-viewport";
 import { Icon } from "@/components/ui/icon";
 import {
@@ -76,14 +76,23 @@ export function AgentMenuContent({
   const targets: { id: string | null; name: string }[] = sections.length
     ? [...sections, { id: null, name: "Unassigned" }]
     : [];
-  // The "…" menu hangs from the button's right edge and, on a phone, its
-  // sheet is titled with the agent; a right-click menu opens at the pointer.
-  const placement = kind === "dropdown" ? { align: "end" as const, mobileTitle: title } : {};
+  // As BB's thread "…" menu: beside the button, top edges aligned; on a
+  // phone the sheet is titled with the agent. A right-click menu opens at the
+  // pointer.
+  const placement =
+    kind === "dropdown"
+      ? { side: "right" as const, align: "start" as const, mobileTitle: title }
+      : {};
   return (
     <Content
       {...placement}
-      // React bubbles portal events to the row: a click must not open the agent.
+      // React bubbles portal events to the row: a click must not open the
+      // agent, a right-click inside the "…" menu must not open the row's menu.
       onClick={(e) => e.stopPropagation()}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+      }}
       onCloseAutoFocus={(e) => {
         if (!newSectionAfterClose.current) return;
         newSectionAfterClose.current = false;
@@ -152,12 +161,16 @@ export function AgentMenuArea({
     if (press.current.timer !== null) window.clearTimeout(press.current.timer);
     press.current.timer = null;
   };
+  // The "…" menu is portaled out of the row but React still bubbles its
+  // events here; only presses on the row itself count.
+  const onRow = (e: SyntheticEvent) =>
+    e.target instanceof Node && e.currentTarget.contains(e.target);
   if (compact) {
     return (
       <Slot
         onPointerDown={(e) => {
           press.current.fired = false;
-          if (e.pointerType === "mouse") return;
+          if (e.pointerType === "mouse" || !onRow(e)) return;
           cancel();
           press.current.x = e.clientX;
           press.current.y = e.clientY;
@@ -176,13 +189,14 @@ export function AgentMenuArea({
         onClickCapture={(e) => {
           if (!press.current.fired) return;
           press.current.fired = false;
+          if (!onRow(e)) return;
           e.preventDefault();
           e.stopPropagation();
         }}
         onContextMenu={(e) => {
           // Android also reports the long press as a context menu.
           e.preventDefault();
-          if (press.current.fired) return;
+          if (press.current.fired || !onRow(e)) return;
           cancel();
           press.current.fired = true;
           onLongPress();
