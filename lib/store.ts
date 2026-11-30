@@ -302,10 +302,11 @@ export class Store {
     if (!agent || agent.slug !== slug) throw new Error(`Cannot read ${file}.`);
     agent.deletedAt = null;
     await atomicWrite(file, `${JSON.stringify(agent, null, 2)}\n`);
-    this.deletedSlugs.delete(slug);
+    // The slug stays taken until the agent is loaded: a failed load must not free it.
     const record = await this.load(slug);
     if (!record) throw new Error(`Cannot load "${slug}".`);
     this.records.set(slug, record);
+    this.deletedSlugs.delete(slug);
     return record;
   }
 
