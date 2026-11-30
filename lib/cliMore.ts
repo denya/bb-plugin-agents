@@ -226,7 +226,8 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
         sync: { type: "string", description: "Copy notes to shared memory: on | off" },
         json,
       },
-      run: async ({ positionals, options }) => {
+      run: async ({ positionals, options }, ctx) => {
+        refuseFromPluginThread(rt, ctx.threadId, "An agent's settings");
         const slug = needAgent(positionals.slug);
         const sectionId = options["no-section"]
           ? null
@@ -352,9 +353,11 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
         { name: "rest", description: "Skill folder or name", required: false, variadic: true },
       ],
       options: { json },
-      run: async ({ positionals, options }) => {
+      run: async ({ positionals, options }, ctx) => {
         const slug = needAgent(positionals.slug);
         const rest = (positionals.rest ?? []).join(" ").trim();
+        if (positionals.action === "add" || positionals.action === "rm")
+          refuseFromPluginThread(rt, ctx.threadId, "Skills");
         try {
           if (positionals.action === "add") {
             if (!rest) throw new PluginCliError("Give the skill folder.", { code: "usage" });
