@@ -113,6 +113,19 @@ describe("save", () => {
     // A second hourly one would take the agent to 48 a day.
     await expect(saveRoutine(rt, "s", at("30 * * * *"), NOW)).rejects.toThrow(/48 runs/);
   });
+  test("an archived agent's routines do not count against the all-agents budget", async () => {
+    const { rt } = await setup();
+    rt.settings = { ...rt.settings, routineRunsPerAgentDay: 30, routineRunsPerDay: 30 };
+    await rt.store.create(newAgentJson({ slug: "old", name: "Old" }), "");
+    await userTurn(rt, "old");
+    const hourly = { ...weekly, when: { type: "cron" as const, cron: "0 * * * *" } };
+    expect("id" in (await saveRoutine(rt, "old", hourly, NOW))).toBe(true);
+    await userTurn(rt);
+    // 24 planned by the live agent "old" leave no room for 24 more here.
+    await expect(saveRoutine(rt, "s", hourly, NOW)).rejects.toThrow(/across all agents/);
+    rt.store.require("old").agent.archivedAt = new Date(NOW).toISOString();
+    expect("id" in (await saveRoutine(rt, "s", hourly, NOW))).toBe(true);
+  });
   test("under an hour apart needs the user's yes once the budget allows it", async () => {
     const { rt } = await setup();
     rt.settings = { ...rt.settings, routineRunsPerAgentDay: 100, routineRunsPerDay: 100 };

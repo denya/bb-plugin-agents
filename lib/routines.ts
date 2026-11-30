@@ -153,7 +153,8 @@ function plannedBudgetProblem(
   const allPlanned =
     rt.store
       .slugs()
-      .filter((s) => s !== slug)
+      // Archived agents' routines never fire, as allRunsLimit does not count those agents.
+      .filter((s) => s !== slug && !rt.store.get(s)?.agent.archivedAt)
       .reduce((n, s) => n + plannedFor(rt, s, now, null), 0) + agentPlanned;
   if (agentPlanned > rt.settings.routineRunsPerAgentDay)
     return `This would plan ${agentPlanned} runs a day for this agent; the budget is ${rt.settings.routineRunsPerAgentDay}. Run it less often, or the user raises routineRunsPerAgentDay.`;
