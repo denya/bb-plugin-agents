@@ -1110,6 +1110,8 @@ function ThreadsOfAgent({ agent }: { agent: AgentSummary }) {
     });
   const threads = q.data?.threads ?? [];
   const projects = q.data?.projects ?? [];
+  const workers = q.data?.workers ?? { rows: [], total: 0 };
+  const [showWorkers, setShowWorkers] = useState(false);
   return (
     <Section
       title="Threads of this agent"
@@ -1152,6 +1154,40 @@ function ThreadsOfAgent({ agent }: { agent: AgentSummary }) {
       ) : (
         <p className="text-xs text-muted-foreground">None yet.</p>
       )}
+      {workers.total ? (
+        <label className="flex items-center gap-2 text-sm">
+          <input
+            type="checkbox"
+            checked={showWorkers}
+            onChange={(e) => setShowWorkers(e.target.checked)}
+          />
+          Show its hidden work threads ({workers.total})
+        </label>
+      ) : null}
+      {showWorkers && workers.rows.length ? (
+        <ul className="divide-y divide-border">
+          {workers.rows.map((w) => (
+            <li key={w.threadId}>
+              <button
+                type="button"
+                onClick={() => navigate.toThread(w.threadId)}
+                className="w-full py-1.5 text-left"
+              >
+                <p className="truncate text-sm hover:underline">{w.title}</p>
+                <p className="truncate text-xs text-muted-foreground">
+                  {w.state.replace("_", " ")} · {day(w.at)}
+                  {w.routine ? " · routine" : ""}
+                </p>
+              </button>
+            </li>
+          ))}
+          {workers.total > workers.rows.length ? (
+            <li className="py-1.5 text-xs text-muted-foreground">
+              The newest {workers.rows.length} of {workers.total}.
+            </li>
+          ) : null}
+        </ul>
+      ) : null}
       <input
         value={query}
         onChange={(e) => setQuery(e.target.value)}

@@ -6,6 +6,7 @@ import { forgetRoute, isRoutedOpen } from "./route.ts";
 import type { Runtime } from "./runtime.ts";
 import type { AgentJson, ThreadBinding } from "./types.ts";
 import { waitingOfAgent } from "./waiting.ts";
+import { workerThreads } from "./workerThreads.ts";
 
 let queue: Promise<unknown> = Promise.resolve();
 function inBindings<T>(work: () => Promise<T>): Promise<T> {
@@ -578,5 +579,5 @@ export async function listForAgent(rt: Runtime, slug: string) {
         owner?.agent === slug ? await unboundRootCount(rt, bnd.projectId).catch(() => 0) : 0,
     });
   }
-  return { threads, projects };
+  return { threads, projects, workers: workerThreads(rec.tasks.tasks) };
 }
