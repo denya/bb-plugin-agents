@@ -546,7 +546,7 @@ function NoteRow({
         <Icon name="AlertTriangle" className="size-3.5 text-warning-text" />
       </span>
     ) : note.sync.state === "local-only" ? (
-      <span title="Kept on this Mac only: it looks like a number or a secret.">
+      <span title="Kept on this machine only: it looks like an address or a health fact.">
         <Icon name="Lock" className="size-3.5" />
       </span>
     ) : null;

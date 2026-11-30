@@ -9,7 +9,7 @@ import { mayCopy } from "./artifacts.ts";
 import { fakeRuntime } from "./fakes.ts";
 import { hindsightBase, noteItem } from "./hindsight.ts";
 import { migrateAll } from "./migrate.ts";
-import { addNote, alignSync, replaceNote } from "./notes.ts";
+import { addNote, alignSync, notesFromMemory, replaceNote } from "./notes.ts";
 import { chatList } from "./ops.ts";
 import { buildSeed, SEED_MAX_CHARS, seedFrameChars, WORKER_RULES } from "./seed.ts";
 import { refusedKind, sensitiveKind } from "./sensitive.ts";
@@ -172,6 +172,9 @@ test("notes with a secret or a card, account or document number are refused, typ
       // An address or a health fact does not carry a secret through.
       "Адрес: ул. Ленина, д. 5, кв. 12, IBAN ES9121000418450200051332",
       "Диагноз: диабет; пароль: hunter2",
+      // Nor a long token that matches no named pattern.
+      "Lives at Calle Mallorca 245, key Ab3dEf6hIj9kLm2nOp5qRs8tUv1wXy4zA7bC0dE",
+      "Takes 20 mg of sertraline; key Ab3dEf6hIj9kLm2nOp5qRs8tUv1wXy4zA7bC0dE",
     ]) {
       const file = { schema: 1 as const, notes: [] as Note[], retractions: [] };
       const r = addNote(file, { text, by }, true);
@@ -404,4 +407,34 @@ test("a health note edits freely and stays local-only; a secret added to it refu
   const plain = replaceNote(file, { id: ok.note.id, text: "Короткие ответы.", by: "user" }, true);
   expect(plain.ok).toBe(true);
   if (plain.ok) expect(plain.note.sync.state).toBe("pending");
+});
+
+test("a note already in shared memory, edited to an address or a health fact, stops there", () => {
+  for (const was of ["pending", "synced"] as const) {
+    const file = { schema: 1 as const, notes: [] as Note[], retractions: [] };
+    const a = addNote(file, { text: "Счета оплачивать до 5-го числа.", by: "user" }, true);
+    if (!a.ok) throw new Error("add");
+    a.note.sync.state = was;
+    const b = replaceNote(
+      file,
+      { id: a.note.id, text: "Счета приходят на ул. Ленина, д. 5, кв. 12", by: "user" },
+      true,
+    );
+    expect(b.ok, was).toBe(true);
+    // Not pending: the sender takes only pending notes, so the new text never leaves.
+    if (b.ok) expect(b.note.sync.state, was).toBe("local-only");
+  }
+});
+
+test("lines of an old MEMORY.md that look like an address or a health fact come in local-only", () => {
+  const notes = notesFromMemory(
+    [
+      "- 2026-11-01: Короткие ответы, без вступлений.",
+      "- 2026-11-02: Адрес: ул. Ленина, д. 5, кв. 12",
+      "- 2026-11-03: Takes 20 mg of sertraline for depression",
+    ].join("\n"),
+    true,
+    "2026-11-30T00:00:00.000Z",
+  );
+  expect(notes.map((n) => n.sync.state)).toEqual(["pending", "local-only", "local-only"]);
 });

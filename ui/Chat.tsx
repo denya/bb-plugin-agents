@@ -265,19 +265,26 @@ function ActionBar({
   onCopy,
   onReply,
   align,
+  anchor = "right",
 }: {
   starred: boolean;
   onStar: () => void;
   onCopy: () => void;
   onReply?: (() => void) | undefined;
   align: "left" | "right";
+  /**
+   * The edge of its box the hover bar hangs from. A short bubble on the
+   * incoming side takes "left": hung from its right edge, the bar would reach
+   * past the list's left edge.
+   */
+  anchor?: "left" | "right";
 }) {
   const [copied, setCopied] = useState(false);
   const btn =
     "flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-state-hover hover:text-foreground focus-visible:opacity-100 [@media(hover:none)_and_(pointer:coarse)]:size-9";
   return (
     <div
-      className={`pointer-events-none absolute -top-3 right-0 z-10 flex gap-0.5 rounded-lg border border-border bg-background p-0.5 opacity-0 shadow-sm transition-opacity group-focus-within/msg:pointer-events-auto group-focus-within/msg:opacity-100 group-hover/msg:pointer-events-auto group-hover/msg:opacity-100 [@media(hover:none)_and_(pointer:coarse)]:pointer-events-auto [@media(hover:none)_and_(pointer:coarse)]:static [@media(hover:none)_and_(pointer:coarse)]:mt-1 [@media(hover:none)_and_(pointer:coarse)]:w-fit [@media(hover:none)_and_(pointer:coarse)]:border-0 [@media(hover:none)_and_(pointer:coarse)]:bg-transparent [@media(hover:none)_and_(pointer:coarse)]:p-0 [@media(hover:none)_and_(pointer:coarse)]:opacity-100 [@media(hover:none)_and_(pointer:coarse)]:shadow-none ${align === "right" ? "[@media(hover:none)_and_(pointer:coarse)]:ml-auto" : "[@media(hover:none)_and_(pointer:coarse)]:-ml-1.5"}`}
+      className={`pointer-events-none absolute -top-3 ${anchor === "left" ? "left-0" : "right-0"} z-10 flex gap-0.5 rounded-lg border border-border bg-background p-0.5 opacity-0 shadow-sm transition-opacity group-focus-within/msg:pointer-events-auto group-focus-within/msg:opacity-100 group-hover/msg:pointer-events-auto group-hover/msg:opacity-100 [@media(hover:none)_and_(pointer:coarse)]:pointer-events-auto [@media(hover:none)_and_(pointer:coarse)]:static [@media(hover:none)_and_(pointer:coarse)]:mt-1 [@media(hover:none)_and_(pointer:coarse)]:w-fit [@media(hover:none)_and_(pointer:coarse)]:border-0 [@media(hover:none)_and_(pointer:coarse)]:bg-transparent [@media(hover:none)_and_(pointer:coarse)]:p-0 [@media(hover:none)_and_(pointer:coarse)]:opacity-100 [@media(hover:none)_and_(pointer:coarse)]:shadow-none ${align === "right" ? "[@media(hover:none)_and_(pointer:coarse)]:ml-auto" : "[@media(hover:none)_and_(pointer:coarse)]:-ml-1.5"}`}
     >
       <button
         type="button"
@@ -374,6 +381,7 @@ function UserMessage({
           </div>
           <ActionBar
             align={fromElsewhere ? "left" : "right"}
+            anchor={fromElsewhere ? "left" : "right"}
             starred={starred}
             onStar={onStar}
             onCopy={() => void copyToClipboard({ text: entry.text })}

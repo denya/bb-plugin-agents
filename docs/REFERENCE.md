@@ -125,8 +125,8 @@ passwords, tokens, card and account numbers, document numbers (PRINCIPLES 11).
 A note that looks like an address or a health fact is saved like any other,
 from the agent or the panel, for every agent. Such a note is local-only: it is
 never sent to shared memory, also when the agent copies its other notes there.
-`bb agents set <slug> --health-notes on|off` is no longer needed and changes
-nothing; it is accepted so older commands do not fail.
+`bb agents set <slug> --health-notes on|off` is no longer needed: it still
+stores the switch, which nothing reads, so older commands do not fail.
 
 ### Delegates
 

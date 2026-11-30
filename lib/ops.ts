@@ -218,7 +218,7 @@ export interface AgentUpdate {
   mayBeAsked?: boolean | undefined;
   /** Delegate agents (slugs); [] clears. */
   delegates?: string[] | undefined;
-  /** Health facts allowed in this agent's notes (). */
+  /** Stored, no longer read: every agent may keep health facts (lib/sensitive.ts). */
   healthNotes?: boolean | undefined;
 }
 
