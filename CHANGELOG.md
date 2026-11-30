@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.2.33
+
+- Notes may hold addresses and health facts, for every agent. Such a note is
+  saved like any other and stays on this machine: it is never copied to
+  shared memory. Passwords, tokens and card, account or document numbers are
+  refused as before. `--health-notes` is no longer needed.
+- A message that another agent, another thread or the command line wrote into
+  an agent's chat is drawn as an incoming message, on the other side, with a
+  line saying where it came from. Opened, it used to sit on your side in your
+  own bubble.
+- PRINCIPLES: the agents doing the work may edit the rule text themselves and
+  take anything important to the owner first; a wake carries forward only what
+  the user already authorised.
+
 ## 0.2.32
 
 - A chat opens on its newest message (or on the «N new» line) even when its
