@@ -2845,8 +2845,17 @@ export function describeInteraction(i: Interaction): string {
           .slice(0, 300) || "a question"
       );
     default:
-      return isUploadCard(i) ? "Approve the files in the card" : "a question in the task";
+      if (isUploadCard(i)) return "Approve the files in the card";
+      if (vmCard(i) === "secrets-connect") return "Connect 1Password in the card";
+      if (vmCard(i) === "secret-login") return "Save the login in the card";
+      return "a question in the task";
   }
+}
+
+/** The renderer of an Agent VM plugin card, or null. */
+function vmCard(i: Interaction): string | null {
+  const o = (i as { origin?: { kind?: string; pluginId?: string; rendererId?: string } }).origin;
+  return o?.kind === "plugin" && o.pluginId === "vm" ? (o.rendererId ?? null) : null;
 }
 
 /** The Agent VM plugin's card that asks the user to approve a batch of Mac files to upload. */
