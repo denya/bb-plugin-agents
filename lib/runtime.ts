@@ -114,6 +114,24 @@ export function httpStatus(err: unknown): number | null {
   return null;
 }
 
+/**
+ * A start error that a retry of the same start does not fix (B-053): a bad
+ * request, missing rights or object, or a checkout with no git branch. A busy
+ * conflict (409), a timeout (408), a rate limit (429) and server errors pass.
+ */
+export function permanentStartError(status: number | null, message: string): boolean {
+  if (status === null) return false;
+  if (status === 409) return /no usable git branch/i.test(message);
+  if (status === 408 || status === 429) return false;
+  return status >= 400 && status < 500;
+}
+
+/** Plan refusals that a later start may not meet (a busy folder, a machine offline). */
+const TRANSIENT_PLAN = /right now|not connected|Could not check/i;
+
+export const PERMANENT_START_NOTE =
+  "This error is permanent: starting the same work again fails the same way. Do not retry it; tell the user, or change the provider, model or place.";
+
 export function errMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
@@ -1743,13 +1761,19 @@ export class Runtime {
       this.roles.dropTicket(ticket);
       task.spawnTicket = null;
       task.state = "failed";
-      task.result = { status: "failed", text: plan, turnId: null };
+      const permanent = !TRANSIENT_PLAN.test(plan);
+      task.result = {
+        status: "failed",
+        text: plan,
+        turnId: null,
+        ...(permanent ? { permanent } : {}),
+      };
       task.finishedAt = nowIso();
       await this.store.saveTasks(slug);
       await this.taskEntry(slug, task, "failed", `${task.ref}:${task.revision}:plan-failed`, {
         text: plan,
       });
-      return plan;
+      return permanent ? `${plan} ${PERMANENT_START_NOTE}` : plan;
     }
     const resolved = plan;
     // Agent VM link: let the worker's first session already have the browser tools.
@@ -1797,17 +1821,19 @@ export class Runtime {
       this.roles.dropTicket(ticket);
       task.spawnTicket = null;
       task.state = "failed";
+      const permanent = permanentStartError(status, errMessage(err));
       task.result = {
         status: "failed",
         text: `could not start: ${scrub(errMessage(err))}`,
         turnId: null,
+        ...(permanent ? { permanent } : {}),
       };
       task.finishedAt = nowIso();
       await this.store.saveTasks(slug);
       await this.taskEntry(slug, task, "failed", `${task.ref}:${task.revision}:spawn-failed`, {
         text: "could not start",
       });
-      return `could not start: ${errMessage(err)}`;
+      return `could not start: ${errMessage(err)}${permanent ? ` ${PERMANENT_START_NOTE}` : ""}`;
     }
   }
 

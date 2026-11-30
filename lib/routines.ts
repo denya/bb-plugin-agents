@@ -1101,6 +1101,26 @@ function questionSince(t: Task): number {
   return Date.parse(t.needsYou?.since ?? t.finishedAt ?? t.startedAt ?? t.createdAt);
 }
 
+/** A run that could not start for a reason no retry fixes pauses its routine at once (B-053). */
+async function pauseOnPermanent(
+  rt: Runtime,
+  slug: string,
+  r: Routine,
+  note: string,
+  task: Task,
+): Promise<void> {
+  r.failures += 1;
+  if (r.paused !== null) return;
+  r.paused = "failures";
+  r.pausedNote = note.slice(0, 200);
+  r.updatedAt = iso(Date.now());
+  const text = `Routine «${r.title}» is paused: its run could not start, and running it again fails the same way (${note.slice(0, 200)}). Ask the agent to resume it when the cause is fixed.`;
+  await notice(rt, slug, text, `routine-paused:${r.id}:${r.rev}:${r.updatedAt}`, "error");
+  await rt.store.appendLog(slug, `routine paused on a permanent start error «${r.title}»`);
+  await rt.notify(slug, task, text, "needs_you");
+  rt.signal(slug, "routines");
+}
+
 /**
  * Takes a run's status from its task. Idempotent: called
  * when the worker settles and again by the sweep, which also catches spawn
@@ -1148,7 +1168,9 @@ export async function settleRun(
     case "failed":
       run.status = "failed";
       run.note = (task.result?.text ?? "failed").slice(0, 300);
-      if (r) await countFailure(rt, slug, r, run.note, task);
+      // A start error no retry fixes pauses the routine now, not after 3 runs (B-053).
+      if (r && task.result?.permanent) await pauseOnPermanent(rt, slug, r, run.note, task);
+      else if (r) await countFailure(rt, slug, r, run.note, task);
       break;
     case "stopped":
     case "closed":

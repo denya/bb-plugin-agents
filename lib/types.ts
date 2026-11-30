@@ -216,6 +216,8 @@ export interface TaskResult {
   status: "done" | "question" | "failed" | "unclassified";
   text: string;
   turnId: string | null;
+  /** A start error a retry does not fix (B-053): the same start is refused. */
+  permanent?: boolean;
 }
 
 /** Delivery record of a wake message sent to the front desk. */

@@ -302,6 +302,23 @@ export async function startTask(
     };
   const choice = await resolveModel(rt, args);
   if ("error" in choice) throw new Error(choice.error);
+  const failedBefore = samePermanentFailure(
+    record.tasks.tasks,
+    args,
+    choice,
+    record.agent.frontDesk.turnEntryId ?? null,
+  );
+  if (failedBefore) {
+    const ago = Math.max(
+      0,
+      Math.round(
+        (Date.now() - Date.parse(failedBefore.finishedAt ?? failedBefore.createdAt)) / 60_000,
+      ),
+    );
+    throw new Error(
+      `Not started: the same work («${failedBefore.title}», ${failedBefore.ref}) already failed to start in this turn ${ago} min ago with an error a retry does not fix: ${failedBefore.result?.text ?? "could not start"}. Tell the user, or change the provider, model or place.`,
+    );
+  }
   const ref = newTaskRef();
   const where = await rt.planWhere(args.where);
   if (typeof where === "string") throw new Error(where);
@@ -378,6 +395,32 @@ export async function startTask(
   const err = await rt.spawnWorker(slug, task);
   if (err) throw new Error(err);
   return { ref: task.ref, state: task.state === "queued" ? "queued" : "starting" };
+}
+
+/**
+ * A task of this same turn that failed to start with a permanent error and
+ * would start the same way: same title, provider, model and place. Starting
+ * it again would only add another failed card (B-053). A later turn may try
+ * again: the user may have fixed the cause.
+ */
+export function samePermanentFailure(
+  tasks: readonly Task[],
+  args: Pick<StartArgs, "title" | "where">,
+  choice: { provider: string; model: string },
+  turn: string | null,
+): Task | null {
+  if (!turn) return null;
+  const title = scrub(args.title.trim()) || "Work";
+  const where = JSON.stringify(args.where);
+  for (let i = tasks.length - 1; i >= 0; i--) {
+    const t = tasks[i] as Task;
+    if (t.state !== "failed" || !t.result?.permanent || t.route || t.routine) continue;
+    if (t.turn !== turn || t.title !== title) continue;
+    if (t.provider !== choice.provider || t.model !== choice.model) continue;
+    if (JSON.stringify(t.where) !== where) continue;
+    return t;
+  }
+  return null;
 }
 
 function requireTask(rt: Runtime, slug: string, ref: string): Task {
