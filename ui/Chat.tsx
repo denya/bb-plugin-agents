@@ -61,6 +61,7 @@ import {
   isMessageTask,
   isRead,
   jumpDirection,
+  LINE_FADE_MS,
   nextDivider,
   placement,
   READ_DWELL_MS,
@@ -1265,16 +1266,27 @@ export function AgentChat({
     divider: null,
     count: 0,
   });
+  const [fading, setFading] = useState<Divider | null>(null);
   if (chatData) {
     const next = nextDivider(line.divider, {
       slug,
       unread: { count: liveCount, firstId: firstLive?.id ?? null, firstTs: firstLive?.ts ?? null },
       prevCount: line.count,
     });
-    if (next !== line.divider || liveCount !== line.count)
+    if (next !== line.divider || liveCount !== line.count) {
+      // Everything under it was read (B-097): the line fades out, then goes.
+      if (line.divider && !next && line.divider.slug === slug) setFading(line.divider);
       setLine({ divider: next, count: liveCount });
+    }
   }
   const divider = line.divider;
+  useEffect(() => {
+    if (!fading) return;
+    const t = setTimeout(() => setFading(null), LINE_FADE_MS);
+    return () => clearTimeout(t);
+  }, [fading]);
+  // The line on screen: the live one, else the one fading out.
+  const shownLine = divider ?? (fading?.slug === slug ? fading : null);
 
   // Read only after real viewing, page visible and
   // focused: the message's end stays in view READ_DWELL_MS, or they scroll on
@@ -1707,18 +1719,18 @@ export function AgentChat({
         </div>,
       );
     }
-    if (divider && divider.id === e.id) {
-      const below = countBelow(entries, divider.id);
+    if (shownLine && shownLine.id === e.id) {
+      const below = countBelow(entries, shownLine.id);
       // In a window of older entries the newer ones are not loaded.
       const label = dividerLabel(
         chatData?.hasNewer ? Math.max(below, liveCount) : below,
-        divider.ts,
+        shownLine.ts,
       );
       rows.push(
         <div
           key="unread-line"
-          data-unread-line=""
-          className="my-4 flex items-center gap-3 text-[11px] font-medium tabular-nums text-ring"
+          data-unread-line={divider ? "" : undefined}
+          className={`my-4 flex items-center gap-3 text-[11px] font-medium tabular-nums text-ring transition-opacity duration-700 motion-reduce:transition-none ${divider ? "opacity-100" : "opacity-0"}`}
         >
           <span aria-hidden className="h-0 flex-1 border-t border-dashed border-ring/60" />
           <span className="shrink-0">{label}</span>

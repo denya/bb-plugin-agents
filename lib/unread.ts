@@ -160,10 +160,11 @@ export interface Divider {
 }
 
 /**
- * The line stays where it was put for the whole visit, so nothing shifts
- * under the reader as messages turn read. It is placed when the chat opens
- * with unread entries, and moved only when everything was read and something
- * new arrives.
+ * The line stays where it was put while anything under it is unread, so
+ * nothing shifts under the reader as messages turn read. It is placed when
+ * the chat opens with unread entries, goes once everything was read (B-097,
+ * 2026-11-30: it stayed until they left the chat), and comes back above the
+ * first new one when something new arrives.
  */
 export function nextDivider(
   prev: Divider | null,
@@ -174,8 +175,12 @@ export function nextDivider(
     unread.firstId && unread.firstTs ? { slug, id: unread.firstId, ts: unread.firstTs } : null;
   if (!prev || prev.slug !== slug) return fresh;
   if (now.prevCount === 0 && unread.count > 0) return fresh;
+  if (unread.count === 0) return null;
   return prev;
 }
+
+/** How long the line takes to fade out once everything under it was read (B-097). */
+export const LINE_FADE_MS = 700;
 
 /** Entries counted under the line: those that count, from the line down. */
 export function countBelow(entries: readonly PublicEntry[], fromId: string): number {

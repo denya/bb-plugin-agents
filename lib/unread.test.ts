@@ -200,13 +200,14 @@ describe("nextDivider", () => {
     firstId: n === null ? null : id(n),
     firstTs: n === null ? null : "t",
   });
-  test("placed on open, kept while messages turn read, moved only after all were read", () => {
+  test("placed on open, kept while messages turn read, gone once all were read", () => {
     let d = nextDivider(null, { slug: "s", unread: u(3, 5), prevCount: 0 });
     expect(d).toEqual({ slug: "s", id: id(5), ts: "t" });
     d = nextDivider(d, { slug: "s", unread: u(1, 7), prevCount: 3 });
     expect(d?.id).toBe(id(5));
+    // B-097: the last one read, the line goes live, with no navigation.
     d = nextDivider(d, { slug: "s", unread: u(0, null), prevCount: 1 });
-    expect(d?.id).toBe(id(5));
+    expect(d).toBeNull();
     d = nextDivider(d, { slug: "s", unread: u(1, 9), prevCount: 0 });
     expect(d?.id).toBe(id(9));
     expect(nextDivider(d, { slug: "other", unread: u(0, null), prevCount: 0 })).toBeNull();

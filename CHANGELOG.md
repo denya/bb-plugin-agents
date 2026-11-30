@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.17
+
+- The dashed «N new» line fades out as soon as everything under it was
+  read; before, it stayed until you left the chat and came back.
+
 ## 0.2.16
 
 - Board v2, made to act on. «Waiting on you» comes first: each card says
