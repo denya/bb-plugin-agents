@@ -132,6 +132,10 @@ test("recall wraps facts as data; off and errors give a reason", async () => {
     expect(r.text).toContain("<agents-recall>");
     expect(r.text).toContain("- 2026-11-03 · Аня живёт в Валенсии.");
   }
+  // A topic search with no topic tags is refused, never widened to the whole bank.
+  const calls = await setup(TS, () => ({ status: 200, body: { results: [] } }));
+  expect(await calls.sync.recall("s", "x", "topic")).toMatchObject({ ok: false });
+  expect(calls.calls.filter((c) => JSON.stringify(c).includes("recall"))).toEqual([]);
   const off = await setup("", () => ({ status: 200 }));
   expect(await off.sync.recall("s", "x", "all")).toEqual({
     ok: false,

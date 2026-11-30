@@ -194,6 +194,9 @@ export class MemorySync {
   ): Promise<{ ok: true; text: string } | { ok: false; reason: string }> {
     if (!this.hs.configured()) return { ok: false, reason: "Shared memory is not set up." };
     const tags = scope === "topic" ? this.rt.store.require(slug).agent.hindsightTags : [];
+    // A topic search without topic tags would search the whole bank: refuse instead of widening.
+    if (scope === "topic" && tags.length === 0)
+      return { ok: false, reason: "This agent has no topic tags; search with scope all." };
     try {
       return { ok: true, text: recallBlock(await this.hs.recall(query, tags)).slice(0, 4000) };
     } catch {
