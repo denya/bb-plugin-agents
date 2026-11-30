@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.42
+
+- When a work asks you a question and waits, the header and the house say
+  «1 working · 1 asks you», and the agent's row shows the question, in
+  neutral colours, until you answer. Reading the question no longer makes it
+  disappear.
+
 ## 0.2.41
 
 - A brief started for the user's delegate says to follow the request without
