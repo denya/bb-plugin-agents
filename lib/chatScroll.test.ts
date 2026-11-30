@@ -1,7 +1,7 @@
 // iOS composer fixes 2026-11-29: the message list follows the newest entry
 // only when the user expects it; the Send tap and a failed send's text.
 
-import { expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { AT_BOTTOM_SLACK_PX, followNewest, isAtBottom } from "./chatScroll.ts";
 import { isTap, restoreDraft, TAP_SLOP_PX } from "./composerInput.ts";
 
@@ -48,8 +48,11 @@ test("a failed send puts its text back without dropping newer text", () => {
 // bottom just before it was laid out; otherwise keep what they see in place.
 import {
   anchorCorrection,
+  atBottomOnArrival,
   findAnchor,
   followsOwnSend,
+  JUMP_SETTLE_MS,
+  jumping,
   landing,
   SENT_FOLLOW_MS,
   wasAtBottomBefore,
@@ -161,4 +164,34 @@ test("their own send follows; an agent reply or status line in the send window d
 
 test("a hidden list (0 × 0) is never at the bottom, so an arrival does not move it", () => {
   expect(wasAtBottomBefore({ scrollTop: 0, scrollHeight: 0, clientHeight: 0 }, 0)).toBe(false);
+});
+
+describe("a jump of ours under way (Jump to unread lands on the oldest, 2026-11-30)", () => {
+  test("an entry arriving mid-jump does not follow to the newest", () => {
+    const now = 10_000;
+    const jumpUntil = now + JUMP_SETTLE_MS;
+    // Still measured at the bottom in the jump's first frames.
+    const measured = wasAtBottomBefore(
+      { scrollTop: 3600, scrollHeight: 4100, clientHeight: 480 },
+      0,
+    );
+    expect(measured).toBe(true);
+    const at = atBottomOnArrival(measured, jumpUntil, now + 50);
+    expect(at).toBe(false);
+    expect(
+      landing({
+        firstShow: false,
+        backToLatest: false,
+        wasAtBottom: at,
+        justSent: false,
+        hasUnreadLine: true,
+      }),
+    ).toBe("stay");
+  });
+  test("once the jump settled, arrivals at the bottom follow again", () => {
+    const jumpUntil = 10_000 + JUMP_SETTLE_MS;
+    expect(jumping(jumpUntil, jumpUntil)).toBe(false);
+    expect(atBottomOnArrival(true, jumpUntil, jumpUntil + 1)).toBe(true);
+    expect(atBottomOnArrival(true, 0, 5)).toBe(true);
+  });
 });

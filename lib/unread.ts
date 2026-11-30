@@ -7,7 +7,7 @@
 // those above it, so opening a chat at the bottom leaves them unread.
 
 import { chatNum } from "./chatNum.ts";
-import type { PublicEntry } from "./types.ts";
+import type { PublicEntry, TaskEntry } from "./types.ts";
 
 export interface ReadState {
   cursor: string | null;
@@ -40,15 +40,24 @@ export function countsForUnread(e: PublicEntry): boolean {
     case "relay":
       return e.dir === "in";
     case "task":
-      return (
-        e.event === "result" ||
-        e.event === "review" ||
-        e.event === "failed" ||
-        (e.event === "needs_you" && e.needsType === "question")
-      );
+      // A worker's card has no unread tint, so it could never be read.
+      return !e.cardId && isMessageTask(e);
     default:
       return false;
   }
+}
+
+const MESSAGE_EVENTS = new Set(["result", "review", "failed"]);
+
+/**
+ * A task entry the chat shows as a message (with the unread tint) rather
+ * than a status line. A question the agent asked in its own words is a
+ * status line, shown only while it is the task's newest entry (2026-11-30:
+ * it was counted, never read, and kept "Jump to unread 1" on a read chat).
+ */
+export function isMessageTask(e: TaskEntry): boolean {
+  if (e.askedBy === "agent") return false;
+  return MESSAGE_EVENTS.has(e.event) || (e.event === "needs_you" && e.needsType === "question");
 }
 
 export function isRead(e: PublicEntry, read: ReadState): boolean {

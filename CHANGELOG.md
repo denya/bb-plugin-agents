@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.13
+
+- «Jump to unread» no longer shows «1» on a chat that is fully read: a
+  worker's question the agent asked in its own words (shown only as a status
+  line) and a worker's card no longer count as unread.
+- «Jump to unread» lands on the oldest unread message even when a worker's
+  status line arrives during the scroll; before, the list followed it back
+  to the newest message.
+
 ## 0.2.12
 
 - A folder bound to an agent can be marked «Write» (Where it works). Its

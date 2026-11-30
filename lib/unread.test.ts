@@ -48,6 +48,29 @@ describe("countsForUnread", () => {
   });
 });
 
+describe("hidden lines never count (stale 'Jump to unread 1', 2026-11-30)", () => {
+  // A worker's question the agent asked in its own words shows only as a
+  // status line (or not at all once the task moved on); a worker's card has
+  // no unread tint. Neither can ever be read, so neither may count.
+  const askedByAgent = {
+    ...task(2, "needs_you", "question"),
+    askedBy: "agent",
+  } as PublicEntry;
+  const card = { ...task(3, "needs_you", "question"), cardId: "i_1" } as PublicEntry;
+  test("a question asked by the agent and a worker's card do not count", () => {
+    expect(countsForUnread(askedByAgent)).toBe(false);
+    expect(countsForUnread(card)).toBe(false);
+  });
+  test("a chat whose last counted entry is such a line reads as fully read", () => {
+    const entries = [agent(1), askedByAgent, card, agent(4)];
+    const r = advanceRead(entries, { cursor: null, ahead: [] }, [id(1), id(4)]);
+    expect(r).toEqual({ cursor: id(4), ahead: [] });
+    expect(unreadSummary(entries, r).count).toBe(0);
+    // State saved before the fix (cursor stuck before the hidden line).
+    expect(unreadSummary(entries, { cursor: id(1), ahead: [id(4)] }).count).toBe(0);
+  });
+});
+
 describe("advanceRead", () => {
   const entries = [agent(1), mine(2), agent(3), task(4, "started"), agent(5), agent(6)];
   test("reading a lower entry leaves the unread ones above it unread", () => {

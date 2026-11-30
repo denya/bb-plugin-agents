@@ -30,9 +30,12 @@ import { edgeLoad, nextWaiting, showToEnd, waitingInChat } from "../lib/chatNav.
 import { chatNum } from "../lib/chatNum.ts";
 import {
   anchorCorrection,
+  atBottomOnArrival,
   findAnchor,
   followsOwnSend,
   isAtBottom,
+  JUMP_SETTLE_MS,
+  jumping,
   LINE_TOP_GAP_PX,
   landing,
   type Placed,
@@ -55,6 +58,7 @@ import {
   type Divider,
   dividerLabel,
   firstUnread,
+  isMessageTask,
   isRead,
   jumpDirection,
   nextDivider,
@@ -105,14 +109,6 @@ function StarMark({ entryId }: { entryId: string }) {
 }
 
 const NO_IDS: ReadonlySet<string> = new Set();
-
-const MESSAGE_EVENTS = new Set(["result", "review", "failed"]);
-
-function isMessageTask(e: TaskEntry): boolean {
-  // A question the agent asks in its own words is a status line (plan step 3).
-  if (e.askedBy === "agent") return false;
-  return MESSAGE_EVENTS.has(e.event) || (e.event === "needs_you" && e.needsType === "question");
-}
 
 function duration(ms: number | undefined): string {
   if (ms === undefined) return "";
@@ -1364,10 +1360,15 @@ export function AgentChat({
     const frame = requestAnimationFrame(updateJump);
     return () => cancelAnimationFrame(frame);
   });
+  // Set while our jump scrolls (lib/chatScroll.ts JUMP_SETTLE_MS): an entry
+  // arriving meanwhile must not pull the list back to the newest one.
+  const jumpUntil = useRef(0);
   const toUnread = () => {
     const el = scrollRef.current;
     const t = jumpTarget();
     if (!el || !firstLive) return;
+    // On the page but not drawn: nothing to scroll to, and no window to open.
+    if (!t && firstLive.at === "page") return;
     if (!t) {
       // Off the loaded page: open a window around it.
       setTarget({ anchor: firstLive.id, flash: false });
@@ -1376,6 +1377,8 @@ export function AgentChat({
     }
     const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     const top = el.scrollTop + t.getBoundingClientRect().top - el.getBoundingClientRect().top;
+    jumpUntil.current = Date.now() + JUMP_SETTLE_MS;
+    atBottom.current = false;
     el.scrollTo({ top: top - LINE_TOP_GAP_PX, behavior: reduce ? "auto" : "smooth" });
   };
 
@@ -1404,7 +1407,11 @@ export function AgentChat({
       });
       const last = rows[rows.length - 1];
       beforeArrival.current = {
-        atBottom: wasAtBottomBefore(el, last ? last.bottom - box.bottom : null),
+        atBottom: atBottomOnArrival(
+          wasAtBottomBefore(el, last ? last.bottom - box.bottom : null),
+          jumpUntil.current,
+          Date.now(),
+        ),
         reading: box.height > 0 ? measureReading(el) : null,
       };
     }
@@ -1451,7 +1458,7 @@ export function AgentChat({
       hasNewer: !!chatData?.hasNewer,
       inWindow: !!win,
       busy: chat.isFetching || !!target,
-      ownScroll: own,
+      ownScroll: own && !jumping(jumpUntil.current, Date.now()),
       dy,
     });
     if (edge) loadPage(edge);
@@ -1558,7 +1565,7 @@ export function AgentChat({
     movedSinceLanding.current = false;
     const go = () => {
       const el = scrollRef.current;
-      if (!el) return;
+      if (!el || jumping(jumpUntil.current, Date.now())) return;
       ownScrollUntil.current = Date.now() + 150;
       const line = where === "line" ? el.querySelector<HTMLElement>("[data-unread-line]") : null;
       if (line) {

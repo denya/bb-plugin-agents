@@ -113,6 +113,27 @@ export function wasAtBottomBefore(g: ListGeometry | null, lastEntryGap: number |
   return lastEntryGap !== null && lastEntryGap <= AT_BOTTOM_SLACK_PX;
 }
 
+// ----- our own jump under way --------------------------------------
+//
+// "Jump to unread" scrolls smoothly up from the bottom. An entry arriving in
+// its first frames (a worker's status line) measured the list as still at
+// the bottom and followed it to the end, so the jump landed on the newest
+// message. While a jump settles the list is never at the bottom, no landing
+// moves it, and its scroll events load no page.
+
+/** How long a jump of ours owns the scroll. */
+export const JUMP_SETTLE_MS = 1500;
+
+/** A jump of ours still owns the scroll. */
+export function jumping(jumpUntil: number, now: number): boolean {
+  return now < jumpUntil;
+}
+
+/** At the bottom before an entry arrived, unless a jump of ours is under way. */
+export function atBottomOnArrival(measured: boolean, jumpUntil: number, now: number): boolean {
+  return measured && !jumping(jumpUntil, now);
+}
+
 /**
  * Their own send moves the list to the end: the new entry is their message and
  * they sent it moments ago. An agent's reply or a status line never does.
