@@ -13,6 +13,7 @@ import {
   RoutineCliError,
   routineDo,
   routineRows,
+  saveRoutine,
   settleRun,
   sweepRoutines,
 } from "./routines.ts";
@@ -142,6 +143,11 @@ describe("turning an imported routine on", () => {
       rt.store.run("s", () => routineDo(rt, "s", { id, action: "resume" }, NOW)),
     ).rejects.toThrow(/Routines panel/);
     expect(rt.store.require("s").routines.routines[0]?.paused).toBe("user");
+    // Nor can it save an enabled copy under the same title.
+    await expect(rt.store.run("s", () => saveRoutine(rt, "s", daily, NOW))).rejects.toThrow(
+      /do not save a copy/,
+    );
+    expect(rt.store.require("s").routines.routines).toHaveLength(1);
   });
 
   test("the panel turns it on and approves it; then CLI disable and enable work", async () => {

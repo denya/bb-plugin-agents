@@ -386,6 +386,16 @@ async function storeRoutine(
   const file = record.routines;
   const existing = args.id ? file.routines.find((r) => r.id === args.id) : undefined;
   if (args.id && !existing) throw new Error("No such routine. Call agents_routines for the list.");
+  // A copy saved from the chat would run at once and skip the user's Turn on.
+  const twin = existing
+    ? undefined
+    : file.routines.find(
+        (r) => unapproved(r) && r.title.toLowerCase() === args.title.trim().toLowerCase(),
+      );
+  if (twin && via === "chat")
+    throw new Error(
+      `«${twin.title}» is already there, added from the command line and off. The user turns it on in the Routines panel; do not save a copy.`,
+    );
   if (!existing && file.routines.length >= rt.settings.routinesPerAgent)
     throw new Error(
       `This agent has ${file.routines.length} routines, the limit is ${rt.settings.routinesPerAgent}. Delete one first.`,
