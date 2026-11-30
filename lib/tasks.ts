@@ -1,5 +1,6 @@
 // Task operations behind the front-desk tools and the page.
 
+import { resolve } from "node:path";
 import { z } from "zod";
 import { markMissing } from "./artifacts.ts";
 import { computerBriefLines, ensurePlace, type PlaceForTask, whyNoComputer } from "./computer.ts";
@@ -16,6 +17,7 @@ import { routineWakeTask } from "./routines.ts";
 import {
   browserHolder,
   errMessage,
+  expandPath,
   httpStatus,
   isLive,
   isSandbox,
@@ -36,12 +38,12 @@ const CODE_PROVIDERS = ["codex", "claude-code"];
  */
 export function needsCodeProvider(args: Pick<StartArgs, "kind" | "where">): boolean {
   if (args.kind === "code") return true;
-  return args.where.mode === "edit" && args.kind !== "judge";
+  return (args.where.mode === "edit" || args.where.mode === "write") && args.kind !== "judge";
 }
 
 /** Brief line of a review: it reads and reports, whatever its permission mode. */
 export function judgeBriefLine(where: Where): string {
-  return where.mode === "edit"
+  return where.mode === "edit" || where.mode === "write"
     ? "This is a review: read and report. Write nothing in the project; no edits, commits or pushes."
     : "This is a review: read and report. Change nothing you review; write only your own result files.";
 }
@@ -209,6 +211,21 @@ export async function resolveModel(
   };
 }
 
+/**
+ * where: write is only for a folder bound to the agent with write access, the
+ * folder itself (not a subfolder): its workers then run in that folder.
+ */
+export function writePathRefusal(
+  bindings: ReadonlyArray<{ path?: string | undefined; write?: boolean | undefined }>,
+  path: string,
+): string | null {
+  const want = resolve(expandPath(path));
+  const ok = bindings.some((b) => b.write && b.path && resolve(expandPath(b.path)) === want);
+  return ok
+    ? null
+    : "where: write needs a folder bound to this agent with write access; use where: edit (a worktree) or read.";
+}
+
 /** Subfolder for one task inside the shared personal workspace (no ids in it). */
 export function workDirName(now = new Date()): string {
   const stamp = now.toISOString().replace(/[-:]/g, "").replace("T", "-").slice(0, 15);
@@ -231,6 +248,11 @@ async function briefFooter(
   if (args.kind === "judge") lines.push(judgeBriefLine(args.where));
   if (args.where.mode === "read") {
     lines.push(`Folder to read (read-only; change nothing there): ${args.where.path}`);
+  }
+  if (args.where.mode === "write" && args.kind !== "judge") {
+    lines.push(
+      `You work in the live folder ${args.where.path} with write access: merge, build, reload and push yourself, do not hand off. Others may have uncommitted edits there: never stash, reset, clean or overwrite files you did not change. Make changes on a branch (a git worktree of this repository is fine) and bring them to the main branch only by merge.`,
+    );
   }
   const sources = await sourceLines(rt, args.sources ?? []);
   if (sources.length)
@@ -312,6 +334,10 @@ export async function startTask(
   const records = rt.attachmentRecords(slug);
   const unknown = (args.attachments ?? []).filter((h) => !records.has(h));
   if (unknown.length) throw new Error(`Unknown attachment handle(s): ${unknown.join(", ")}.`);
+  if (args.where.mode === "write") {
+    const refusal = writePathRefusal(record.agent.bindings, args.where.path);
+    if (refusal) throw new Error(refusal);
+  }
   // The user's pick for this turn replaces provider, model and reasoning
   // (not for images, which follow the routing table); the task keeps the pick.
   const turnPick = record.agent.frontDesk.turnPick;
@@ -911,7 +937,7 @@ export function readTask(rt: Runtime, slug: string, ref: string): string {
   const t = requireTask(rt, slug, ref);
   const lines = [
     `«${t.title}» · ${t.state} · ${t.kind}`,
-    `where: ${t.where.mode}${t.where.mode === "read" ? ` ${t.where.path}` : ""}`,
+    `where: ${t.where.mode}${t.where.mode === "read" || t.where.mode === "write" ? ` ${t.where.path}` : ""}`,
     `model: ${t.modelLabel}`,
   ];
   if (t.needsYou) lines.push(`needs the user (${t.needsYou.type}): ${t.needsYou.text}`);

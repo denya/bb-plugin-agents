@@ -571,6 +571,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       projectId: z.string().min(1),
       branch: z.string().min(1).optional(),
     }),
+    z.object({ mode: z.literal("write"), path: z.string().min(1) }),
     z.object({ mode: z.literal("reuse"), source: z.string().min(1) }),
   ]);
 

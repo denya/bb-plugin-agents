@@ -285,6 +285,10 @@ export function findFollowupTarget(
       if (args.where.mode !== t.where.mode) continue;
       if (args.where.projectId !== (t.where as { projectId?: string }).projectId) continue;
     }
+    if (args.where.mode === "write" || t.where.mode === "write") {
+      if (args.where.mode !== t.where.mode) continue;
+      if (args.where.path !== (t.where as { path?: string }).path) continue;
+    }
     const theirStems = titleStems(t.title);
     for (const a of anchors(t.title)) theirStems.add(a);
     const stems = [...myStems].filter((s) => theirStems.has(s));

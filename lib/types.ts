@@ -8,6 +8,8 @@ export interface Binding {
   projectId?: string;
   path?: string;
   note: string;
+  /** A folder whose workers may work in place (where: write), not only read it. */
+  write?: boolean;
 }
 
 export interface PendingReset {
@@ -198,6 +200,8 @@ export type Where =
   | { mode: "scratch" }
   | { mode: "read"; path: string }
   | { mode: "edit"; projectId: string; branch?: string }
+  /** In place in a folder bound to the agent with write access (the checkout itself). */
+  | { mode: "write"; path: string }
   | { mode: "reuse"; source: string }
   /** A routed message into one of the user's own threads. */
   | { mode: "thread" };

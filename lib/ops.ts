@@ -63,7 +63,13 @@ export interface AgentSummary {
   /** Agents whose requests count as the user's for technical work (lib/delegate.ts). */
   delegates: string[];
   role: string;
-  bindings: Array<{ projectId?: string; path?: string; note: string; label: string }>;
+  bindings: Array<{
+    projectId?: string;
+    path?: string;
+    note: string;
+    write?: boolean;
+    label: string;
+  }>;
   /** Routines that are on (not paused, blocked or spent), for the header button. */
   routines: number;
   /** Skills of this agent (lib/agentSkills.ts). */
@@ -647,6 +653,8 @@ export function whereLabel(t: Task, projectName: (id: string) => string | null):
       return `reads ${scrub(t.where.path)}`;
     case "edit":
       return `edits ${projectName(t.where.projectId) ?? "a project"}${t.where.branch ? ` (${t.where.branch})` : ""}`;
+    case "write":
+      return `edits ${scrub(t.where.path)} in place`;
     case "reuse":
       return "continues an existing workspace";
     case "thread":

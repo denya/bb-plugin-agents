@@ -2245,6 +2245,37 @@ export class Runtime {
           environment: { type: "host", hostId: host, workspace: { type: "personal" } },
         };
       }
+      case "write": {
+        // In place: the thread's workspace is the folder itself (BB "unmanaged"),
+        // so the worker's sandbox lets it write there. startTask has checked that
+        // the folder is bound to the agent with write access.
+        const expanded = expandPath(where.path);
+        if (!expanded.startsWith("/")) return "The folder must be an absolute path.";
+        const path = await canonicalPath(expanded);
+        for (const denied of AGENTS_ROOT_DENY(this.store.root)) {
+          const deny = await canonicalPath(denied);
+          if (path === deny || path.startsWith(`${deny}/`))
+            return "That folder is not allowed for a task.";
+        }
+        let projectId: string | undefined;
+        try {
+          for (const p of await this.sdk.projects.list({ includePersonal: false })) {
+            for (const s of p.sources) {
+              if (s.hostId === host && (await canonicalPath(s.path)) === path) projectId = p.id;
+            }
+          }
+        } catch (err) {
+          return `Could not list projects: ${errMessage(err)}`;
+        }
+        if (!projectId)
+          return `No BB project has ${path} as its folder; the user adds it as a project first.`;
+        if (await this.pathBusy(host, path))
+          return "Another thread is working in that folder right now; one writer per workspace. Use where: edit (a worktree) instead, or wait.";
+        return {
+          projectId,
+          environment: { type: "host", hostId: host, workspace: { type: "unmanaged", path } },
+        };
+      }
       case "edit": {
         let project: Awaited<ReturnType<Sdk["projects"]["get"]>>;
         try {

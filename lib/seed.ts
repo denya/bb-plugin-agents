@@ -59,7 +59,11 @@ export function renderBindings(
           const where = b.projectId
             ? `project «${projectName(b.projectId) ?? "unknown project"}» (projectId for edit tasks: ${b.projectId})`
             : `folder ${b.path ?? ""}`;
-          return `- ${where}${b.note ? ` — ${b.note}` : ""}`;
+          const write =
+            b.path && b.write
+              ? ` (writable: for changes here start workers with where {mode: "write", path: "${b.path}"}; they work in the live folder and can merge, build and push)`
+              : "";
+          return `- ${where}${write}${b.note ? ` — ${b.note}` : ""}`;
         })
         .join("\n");
 }

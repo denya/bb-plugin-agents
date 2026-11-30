@@ -14,6 +14,7 @@ const binding = z
     projectId: z.string().min(1).optional(),
     path: z.string().min(1).optional(),
     note: z.string().max(200).default(""),
+    write: z.boolean().optional(),
   })
   .strict();
 const file = z.enum(["identity", "memory", "state"]);

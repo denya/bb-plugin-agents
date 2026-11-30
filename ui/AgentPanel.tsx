@@ -912,6 +912,25 @@ function WhereItWorks({ agent }: { agent: AgentSummary }) {
                   aria-label="Note"
                 />
               </div>
+              {b.path ? (
+                <label
+                  className="flex shrink-0 items-center gap-1 text-xs text-muted-foreground"
+                  title="Its workers may change files here, merge, build and push"
+                >
+                  <input
+                    type="checkbox"
+                    checked={!!b.write}
+                    onChange={(e) =>
+                      void save(
+                        plain.map((x, j) =>
+                          j === i ? { ...x, write: e.target.checked || undefined } : x,
+                        ),
+                      )
+                    }
+                  />
+                  Write
+                </label>
+              ) : null}
               <button
                 type="button"
                 className={btn}

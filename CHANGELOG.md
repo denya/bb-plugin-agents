@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.12
+
+- A folder bound to an agent can be marked «Write» (Where it works). Its
+  workers then start with `where: write` in that folder itself, so they can
+  change files there, merge, build, reload and push without handing off.
+  Only the bound folder itself, only if it is a BB project; one writer at a time.
+
 ## 0.2.11
 
 - The eye icon in BB's sidebar footer flips agents' work threads in the list
