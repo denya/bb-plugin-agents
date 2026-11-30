@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.28
+
+- A trusted delegate's word counts only when the delegate acted on your own
+  message or on its own work. A request the delegate sent because of a
+  `bb agents say` message, a message from another thread or a routine run, or
+  after it had read another thread, no longer carries delegate rights at the
+  agent that receives it; nor does the delegate's answer to a request that
+  began that way. Your own quoted words still approve what they plainly
+  approve, through the same check.
+
 ## 0.2.27
 
 - A plugin reload no longer lets the old copy of the plugin overwrite newer
