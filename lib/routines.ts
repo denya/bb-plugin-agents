@@ -206,7 +206,7 @@ export function triggerOf(
       return { type: "hook" };
     case "cron": {
       const tz = when.timezone?.trim() || zone;
-      const problem = cronProblem(when.cron, tz);
+      const problem = cronProblem(when.cron, tz, now);
       if (problem) return problem;
       return { type: "cron", cron: when.cron.trim().split(/\s+/).join(" "), timezone: tz };
     }

@@ -59,6 +59,13 @@ describe("next run", () => {
     expect(parseAt("tomorrow", "Europe/Madrid")).toBeNull();
     expect(parseAt("2027-02-30T09:00", "Europe/Madrid")).toBeNull();
     expect(parseAt("2026-11-30T25:00", "Europe/Madrid")).toBeNull();
+    // A wall time the clock skips moves forward by the gap, east and west of UTC alike.
+    expect(parseAt("2027-03-28T02:30", "Europe/Madrid")).toBe(T("2027-03-28T01:30:00Z")); // 03:30 CEST
+    expect(parseAt("2027-03-14T02:30", "America/New_York")).toBe(T("2027-03-14T07:30:00Z")); // 03:30 EDT
+    // Around the gap and in a fold nothing moves.
+    expect(parseAt("2027-03-14T01:30", "America/New_York")).toBe(T("2027-03-14T06:30:00Z"));
+    expect(parseAt("2027-03-14T03:30", "America/New_York")).toBe(T("2027-03-14T07:30:00Z"));
+    expect(parseAt("2027-11-07T01:30", "America/New_York")).not.toBeNull();
     const once: RoutineTrigger = { type: "once", at: "2026-11-30T17:30:00.000Z" };
     expect(nextAfter(once, T("2026-11-30T17:00:00Z"))).toBe(T("2026-11-30T17:30:00Z"));
     expect(nextAfter(once, T("2026-11-30T18:00:00Z"))).toBeNull();

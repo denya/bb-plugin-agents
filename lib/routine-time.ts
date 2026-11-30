@@ -103,17 +103,21 @@ export function parseAt(at: string, tz: string): number | null {
   if (Number(h) > 23 || Number(mi) > 59 || Number(se ?? 0) > 59) return null;
   const first = guess - tzOffsetMs(guess, tz);
   const second = guess - tzOffsetMs(first, tz);
-  return second;
+  const shows = (ms: number) => ms + tzOffsetMs(ms, tz) === guess;
+  if (shows(second)) return second;
+  if (shows(first)) return first;
+  // A wall time the clock skips (spring forward) moves forward by the gap, east or west of UTC.
+  return guess - Math.min(tzOffsetMs(first, tz), tzOffsetMs(second, tz));
 }
 
 /** Five plain fields only: no seconds, no @aliases, no year. */
-export function cronProblem(cron: string, tz: string): string | null {
+export function cronProblem(cron: string, tz: string, now: number): string | null {
   const fields = cron.trim().split(/\s+/);
   if (fields.length !== 5)
     return "A cron expression needs exactly five fields (minute hour day month weekday).";
   if (!validTimezone(tz)) return `Unknown time zone "${tz}".`;
   try {
-    CronExpressionParser.parse(cron, { tz, currentDate: new Date() }).next();
+    CronExpressionParser.parse(cron, { tz, currentDate: new Date(now) }).next();
     return null;
   } catch (err) {
     return `Invalid cron expression: ${err instanceof Error ? err.message : String(err)}`;
