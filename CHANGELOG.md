@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.18
+
+- Board on a phone: the loop strip folds to one line, so «Waiting on you» is
+  in view; the reply box does not zoom the page on iOS; columns snap with a
+  16 px gutter. A card's date stays on its first line; links look like BB's
+  own (no underline). A worker's question shows as Markdown.
+
 ## 0.2.17
 
 - The dashed «N new» line fades out as soon as everything under it was
