@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.23
+
+- The Board is removed (it came in 0.2.14–0.2.18): a project Kanban does not
+  belong in an agents plugin. Use BB's bundled Tasks plugin for project
+  boards; agents feed it with `bb tasks`. No data is lost: the Board only read
+  files and agents' tasks.
+
 ## 0.2.22
 
 - An open chat asks the server far less. Each change on the server (a new

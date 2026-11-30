@@ -31,13 +31,6 @@ agent keeps what you tell it as memory, and agents can ask each other.
 
 ![A travel agent's chat with a day plan and a cost chart](docs/screenshots/chat-chart.png)
 
-### See all the work on one board
-
-The Board icon in BB's rail shows your agents' work as a Kanban, one board
-per project. «Waiting on you» says who asks what and why, and you answer on
-the card; every card opens its worker thread or the agent's chat. A board can
-also read a project's backlog file (Markdown, «### B-NNN title» entries).
-
 ### Let it work on a schedule
 
 Routines are work an agent runs by itself: every Monday at 9:00, once

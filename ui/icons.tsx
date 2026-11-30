@@ -82,20 +82,7 @@ function Eye({ className }: { className?: string }) {
   );
 }
 
-/** Lucide "square-kanban": the product board. */
-function Board({ className }: { className?: string }) {
-  return (
-    <Svg className={className}>
-      <rect width="18" height="18" x="3" y="3" rx="2" />
-      <path d="M8 7v7" />
-      <path d="M12 7v4" />
-      <path d="M16 7v9" />
-    </Svg>
-  );
-}
-
 export const AGENT_ICONS = [
-  { name: "agents-board", component: Board },
   { name: "agents-eye", component: Eye },
   { name: "agents-background", component: Background },
   { name: "agents-artifacts", component: Artifacts },

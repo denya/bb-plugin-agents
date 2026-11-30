@@ -22,7 +22,6 @@ import {
   setThread,
   whyNotBindable,
 } from "./lib/bindings.ts";
-import { boardAnswer, boardConfigs, boardGet, saveBoardConfigs } from "./lib/boardServer.ts";
 import { moreCommands } from "./lib/cliMore.ts";
 import { deleteAgent, listDeleted, restoreAgent } from "./lib/deepArchive.ts";
 import { ask, drainReturns, exchangeRefusal } from "./lib/exchange.ts";
@@ -950,21 +949,6 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         sections: store.sections.sections,
       };
     },
-    "board.get": ({ board }) => boardGet(rt, board),
-    "board.answer": async (input) => {
-      const r = await boardAnswer(rt, input);
-      bb.rpc.experimental_invalidate(["board"]);
-      return r;
-    },
-    "board.config": async () => ({
-      boards: await boardConfigs(rt),
-      agents: store
-        .slugs()
-        .map((s) => store.require(s).agent)
-        .filter((a) => a.archivedAt === null)
-        .map((a) => ({ slug: a.slug, name: a.name })),
-    }),
-    "board.configSave": async ({ boards }) => ({ boards: await saveBoardConfigs(rt, boards) }),
     "agents.create": async (input) =>
       createAgent(rt, { ...input, bindings: input.bindings.map((b) => ({ ...b })) }),
     "presets.list": () => ({

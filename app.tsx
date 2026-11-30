@@ -8,7 +8,6 @@ import {
   TaskTab,
   useAgentsBadge,
 } from "./ui/AgentsApp.tsx";
-import { BoardPage } from "./ui/Board.tsx";
 import { AGENT_ICONS } from "./ui/icons.tsx";
 import {
   ThreadAgentHeaderRow,
@@ -31,14 +30,6 @@ export default definePluginApp((app) => {
     experimental_headerTitle: AgentHeaderTitle,
     headerContent: AgentHeaderActions,
     experimental_useBadge: useAgentsBadge,
-  });
-  // The product board: backlog and the agents' live work, one click in the rail.
-  app.slots.navPanel({
-    id: "board",
-    title: "Board",
-    icon: "agents-board",
-    path: "board",
-    component: BoardPage,
   });
   app.slots.experimental_tab({
     context: { kind: "nav-panel", panelId: "home" },
