@@ -62,7 +62,9 @@ export const threadAgentAction: PluginThreadActionRegistration<ActionData> = {
   item({ thread, data }) {
     const row = data?.rows[thread.id];
     const entry = data ? agentMenuEntry(row) : null;
-    if (!data || !row || !entry) return null;
+    // While the row loads the entry is there, greyed, instead of missing.
+    if (!data || !row || !entry)
+      return { label: "Agent", detail: "…", icon: "Bot", disabled: true, run: () => {} };
     if (entry.kind === "disabled")
       return { label: "Agent", detail: entry.detail, icon: "Bot", disabled: true, run: () => {} };
     const current = row.agent?.slug ?? null;
@@ -104,18 +106,26 @@ export function ThreadAgentHeaderRow({ threadId }: HeaderRowProps) {
   const row = rows[threadId];
   if (!row?.agent || settings.values?.showAgentInThread === false) return null;
   const agent = row.agent;
-  const items: MenuItem[] = [
-    { label: "Agent of this thread", heading: true },
-    ...pickable(data?.agents ?? [], data?.diagnostics ?? false, agent.slug).map((a) => ({
-      label: labelOf(a),
-      checked: a.slug === agent.slug,
-      onSelect: () => void rpc.call("bindings.setThread", { threadId, agent: a.slug }),
-    })),
-    {
-      label: "None",
-      onSelect: () => void rpc.call("bindings.setThread", { threadId, agent: null }),
-    },
-  ];
+  // The same check as the menu entry: a thread that cannot be bound offers no change.
+  const entry = agentMenuEntry(row);
+  const items: MenuItem[] =
+    entry?.kind === "disabled"
+      ? [
+          { label: "Agent of this thread", heading: true },
+          { label: entry.detail, heading: true },
+        ]
+      : [
+          { label: "Agent of this thread", heading: true },
+          ...pickable(data?.agents ?? [], data?.diagnostics ?? false, agent.slug).map((a) => ({
+            label: labelOf(a),
+            checked: a.slug === agent.slug,
+            onSelect: () => void rpc.call("bindings.setThread", { threadId, agent: a.slug }),
+          })),
+          {
+            label: "None",
+            onSelect: () => void rpc.call("bindings.setThread", { threadId, agent: null }),
+          },
+        ];
   return (
     <div className="flex h-7 items-center gap-2 border-b border-border px-3 text-xs text-muted-foreground">
       <Avatar
