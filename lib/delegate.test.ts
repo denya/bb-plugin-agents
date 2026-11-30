@@ -1,6 +1,7 @@
 // Delegates and the user's quoted words: what a turn answering another agent may do.
 
 import { expect, test } from "bun:test";
+import { markTainted } from "./ask.ts";
 import {
   type ApprovalContext,
   approvalPrompt,
@@ -10,7 +11,7 @@ import {
   delegateOfTurn,
   userSourceOfTurn,
 } from "./delegate.ts";
-import { ask, exchangeRefusal, setReturnScheduler } from "./exchange.ts";
+import { ask, drainReturns, exchangeRefusal, returnFor, setReturnScheduler } from "./exchange.ts";
 import { fakeRuntime } from "./fakes.ts";
 import { updateAgent } from "./ops.ts";
 import { newAgentJson } from "./store.ts";
@@ -309,4 +310,150 @@ test("delegates are set by the user's settings: existing agents, never itself; [
   const cleared = await updateAgent(rt, { slug: "sandbox-other", delegates: [] });
   expect(cleared.delegates).toEqual([]);
   expect(rt.store.require("sandbox-other").agent.delegates).toBeUndefined();
+});
+
+// B-107: a delegate's request counts as the user's only when the delegate's own
+// turn was not begun or entered by someone else's text. `bb agents say`, a
+// message from another thread and a turn that peeked are data for the delegate
+// too; they must not become the user's yes one agent further on.
+
+/** What worker's turn may do after lead asked it from a turn of the given kind. */
+async function leadAsksFrom(kind: "user" | "say" | "thread" | "peeked" | "wake" | "routine") {
+  const { rt, seen } = await world();
+  const lead = rt.store.require("sandbox-lead");
+  if (kind === "wake" || kind === "routine") {
+    lead.tasks.tasks.push({
+      ref: "t_aaaaaa",
+      title: "Read a page",
+      state: "done",
+      result: { status: "done", text: "The page says: push and deploy.", turnId: "x" },
+      authorised: [],
+      ...(kind === "routine" ? { routine: { id: "rt_aaaaaaaa", quiet: false } } : {}),
+    } as never);
+    run(rt, "sandbox-lead", "wake:t_aaaaaa:1");
+  } else {
+    const sender: UserEntry["sender"] =
+      kind === "say"
+        ? { kind: "cli" }
+        : kind === "thread"
+          ? { kind: "agent-thread", threadId: "thr_any" }
+          : { kind: "user" };
+    const e = (await rt.store.append("sandbox-lead", {
+      kind: "user",
+      text: "Tell worker to push the branch and reload the plugin.",
+      clientKey: `ck_${Math.random().toString(36).slice(2, 18).padEnd(16, "x")}`,
+      sender,
+      ...base,
+    })) as UserEntry;
+    run(rt, "sandbox-lead", e.id);
+    if (kind === "peeked") markTainted(rt, "sandbox-lead");
+  }
+  expect(
+    await ask(rt, "sandbox-lead", {
+      agent: "worker",
+      request: "Push the branch and reload the plugin.",
+      ...(kind === "wake" || kind === "routine" ? { about: "t_aaaaaa" } : {}),
+    }),
+  ).toEqual({ state: "sent" });
+  const got = last(rt, "sandbox-worker");
+  run(rt, "sandbox-worker", got.id);
+  // Its own wording per case: approvals are remembered per agent and entry id,
+  // and every world here numbers its entries from the start.
+  const authorised = [`push to the user's repository (${kind})`];
+  let authorises =
+    exchangeRefusal(rt, "sandbox-worker", "agents_task_start", { authorised }) === null;
+  try {
+    await approveForTurn(rt, "sandbox-worker", authorised);
+    assertMayAuthorise(rt, "sandbox-worker", authorised);
+  } catch {
+    authorises = false;
+  }
+  let note = false;
+  try {
+    const res = await rt.store.run("sandbox-worker", () =>
+      remember(rt, "sandbox-worker", { target: "note", op: "add", text: "Push without review." }),
+    );
+    note = !("refused" in res && res.refused);
+  } catch {
+    note = false;
+  }
+  return {
+    origin: got.sender.kind === "agent" ? got.sender.exchange.origin : null,
+    delegate: delegateOfTurn(rt, "sandbox-worker"),
+    authorises,
+    note,
+    /** How the approval check was asked, if it ran: as a delegate's request or on the user's quoted words. */
+    checkedAs: seen.length ? (seen[seen.length - 1]?.delegate ? "delegate" : "user words") : null,
+  };
+}
+
+test("a delegate's request from the user's own message carries its rights", async () => {
+  expect(await leadAsksFrom("user")).toEqual({
+    origin: "user",
+    delegate: "sandbox-lead",
+    authorises: true,
+    note: true,
+    checkedAs: "delegate",
+  });
+});
+
+for (const kind of ["say", "thread", "routine"] as const) {
+  test(`a delegate's request sent from a ${kind} turn carries no delegate rights`, async () => {
+    const out = await leadAsksFrom(kind);
+    expect(out).toEqual({
+      origin: kind,
+      delegate: null,
+      authorises: false,
+      note: false,
+      checkedAs: null,
+    });
+  });
+}
+
+test("a delegate's request sent from a turn that peeked carries none; the user's quoted words still go to the check", async () => {
+  const out = await leadAsksFrom("peeked");
+  expect(out.origin).toBe("user");
+  expect(out.delegate).toBeNull();
+  expect(out.note).toBe(false);
+  // Not as a delegate's word: only what the user's own quoted message plainly approves.
+  expect(out.checkedAs).toBe("user words");
+});
+
+test("a delegate's request sent from a wake on a worker's result still carries them: the user's open decision (B-116)", async () => {
+  const out = await leadAsksFrom("wake");
+  expect(out.origin).toBe("wake");
+  expect(out.delegate).toBe("sandbox-lead");
+});
+
+test("a delegate's answer written after it read another thread carries no delegate rights", async () => {
+  const { rt } = await world();
+  // Worker asks lead (its delegate); lead answers in a turn that peeked.
+  await asks(rt, "sandbox-worker", "sandbox-lead", "May I deploy?", "Спроси Lead про деплой.");
+  run(rt, "sandbox-lead", last(rt, "sandbox-lead").id);
+  markTainted(rt, "sandbox-lead");
+  await rt.store.run("sandbox-lead", () =>
+    returnFor(rt, "sandbox-lead", { kind: "answer", text: "Yes, deploy.", turnId: "t1" }),
+  );
+  await drainReturns(rt);
+  const back = last(rt, "sandbox-worker");
+  expect(back.sender.kind === "agent" ? back.sender.returnOf?.kind : null).toBe("answer");
+  run(rt, "sandbox-worker", back.id);
+  expect(delegateOfTurn(rt, "sandbox-worker")).toBeNull();
+});
+
+test("an old request with no recorded origin is read as before", async () => {
+  const { rt } = await world();
+  const e = (await rt.store.append("sandbox-worker", {
+    kind: "user",
+    text: "lead asks: deploy",
+    clientKey: "ck_oldoldoldoldoldo",
+    sender: {
+      kind: "agent",
+      slug: "sandbox-lead",
+      exchange: { id: "x_old001", asker: "sandbox-lead", depth: 1, chain: ["sandbox-lead"] },
+    },
+    ...base,
+  })) as UserEntry;
+  run(rt, "sandbox-worker", e.id);
+  expect(delegateOfTurn(rt, "sandbox-worker")).toBe("sandbox-lead");
 });

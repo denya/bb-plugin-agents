@@ -649,6 +649,16 @@ export interface ExchangeRef {
   asker: string;
   depth: number;
   chain: string[];
+  /**
+   * What started the turn the request was sent from, recorded by the plugin on
+   * the asker's side: the user's own message, a wake on a worker's result, a
+   * wake of a routine run, another agent's request, a `bb agents say` message,
+   * or a message from another thread. Absent on requests sent before it was
+   * recorded.
+   */
+  origin?: "user" | "wake" | "routine" | "agent" | "say" | "thread";
+  /** The sending turn had read another thread or session (a peek): its text is data. */
+  tainted?: boolean;
 }
 
 export interface ExchangeItem {
@@ -675,6 +685,8 @@ export interface PendingReturn {
   text: string;
   title: string | null;
   key: string;
+  /** The answering turn had read another thread or session (a peek). */
+  tainted?: boolean;
   /**
    * An answer given while the receiver's work for this request is still open:
    * a receipt ("taken, starting"). It is shown in the asker's chat and does

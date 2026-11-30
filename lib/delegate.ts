@@ -49,12 +49,23 @@ export function delegatesOf(rt: Runtime, slug: string): string[] {
  * request (depth 1: the delegate asked from its own turn) or the delegate's
  * answer to this agent's ask; a work result it returns is data, and a request
  * another agent passed through the delegate is that agent's.
+ *
+ * Nor a request the delegate sent from a turn that someone else's text began
+ * or entered: a `bb agents say` message, a message from another thread, or a
+ * turn that read another thread or session. Those are data for the delegate
+ * too (PRINCIPLES 7; ADR-0028 keeps the peek taint), so they cannot become the
+ * user's yes one agent further on. Nor from a routine run: a run never acts
+ * outward (PRINCIPLES 14). A request sent from a wake on a worker's result
+ * still counts: whether it should is the user's decision (B-116).
  */
 export function delegateOfTurn(rt: Runtime, slug: string): string | null {
   const e = turnEntry(rt, slug);
   if (e?.sender.kind !== "agent") return null;
   if (e.sender.exchange.depth !== 1) return null;
   if (e.sender.returnOf?.kind === "result") return null;
+  const from = e.sender.exchange;
+  if (from.tainted) return null;
+  if (from.origin === "say" || from.origin === "thread" || from.origin === "routine") return null;
   return delegatesOf(rt, slug).includes(e.sender.slug) ? e.sender.slug : null;
 }
 

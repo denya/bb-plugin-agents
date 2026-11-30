@@ -4,6 +4,7 @@
 // returns are queued in memory and delivered after the receiver's step.
 
 import { randomBytes } from "node:crypto";
+import { isTainted } from "./ask.ts";
 import { delegateOfTurn, mayCheckApproval } from "./delegate.ts";
 import { sha256 } from "./ids.ts";
 import { isSandbox, type Runtime } from "./runtime.ts";
@@ -51,6 +52,23 @@ export function turnEntry(rt: Runtime, slug: string): UserEntry | null {
   const id = rt.store.require(slug).agent.frontDesk.turnEntryId;
   const e = id ? rt.store.entry(slug, id) : undefined;
   return e?.kind === "user" ? (e as UserEntry) : null;
+}
+
+/** What started the running turn (see ExchangeRef.origin). */
+export function turnOrigin(rt: Runtime, slug: string): NonNullable<ExchangeRef["origin"]> {
+  const e = turnEntry(rt, slug);
+  // No message is being answered: a wake, of a routine run or of other work.
+  if (!e) return wakeTask(rt, slug)?.routine ? "routine" : "wake";
+  switch (e.sender.kind) {
+    case "user":
+      return "user";
+    case "cli":
+      return "say";
+    case "agent-thread":
+      return "thread";
+    default:
+      return "agent";
+  }
 }
 
 /** The task whose wake is the running turn, if any. */
@@ -210,7 +228,12 @@ export async function ask(
     from,
     async (): Promise<
       | { refused: string }
-      | { item: ExchangeItem; text: string; userSource: { text: string; ts: string } | null }
+      | {
+          item: ExchangeItem;
+          text: string;
+          userSource: { text: string; ts: string } | null;
+          sent: Pick<ExchangeRef, "origin" | "tainted">;
+        }
     > => {
       const me = rt.store.require(from).agent;
       if (!to) return { refused: `There is no agent called «${args.agent}».` };
@@ -277,11 +300,21 @@ export async function ask(
         exchange: item.id,
         eventKey: `${item.id}:out`,
       });
-      return { item, text: composeAsk(me.name, args.request, src), userSource: src.user ?? null };
+      // How this turn began goes with the request: the receiver's delegate
+      // rights depend on it (lib/delegate.ts). A direct test call has no turn.
+      const sent: Pick<ExchangeRef, "origin" | "tainted"> = opts.direct
+        ? {}
+        : { origin: turnOrigin(rt, from), ...(isTainted(rt, from) ? { tainted: true } : {}) };
+      return {
+        item,
+        text: composeAsk(me.name, args.request, src),
+        userSource: src.user ?? null,
+        sent,
+      };
     },
   );
   if ("refused" in step1) return step1;
-  const { item, text, userSource } = step1;
+  const { item, text, userSource, sent } = step1;
   // Step 2, receiver's queue (chatSend takes it): the incoming message and the outbox.
   try {
     await rt.chatSend(item.to, {
@@ -293,7 +326,7 @@ export async function ask(
       sender: {
         kind: "agent",
         slug: from,
-        exchange: { id: item.id, asker: from, depth: item.depth, chain: item.chain },
+        exchange: { id: item.id, asker: from, depth: item.depth, chain: item.chain, ...sent },
         ...(userSource ? { userSource } : {}),
       },
     });
@@ -436,7 +469,13 @@ async function deliverReturn(rt: Runtime, r: PendingReturn): Promise<void> {
     sender: {
       kind: "agent",
       slug: r.from,
-      exchange: { id: r.exchange, asker: r.asker, depth: decided.depth, chain: decided.chain },
+      exchange: {
+        id: r.exchange,
+        asker: r.asker,
+        depth: decided.depth,
+        chain: decided.chain,
+        ...(r.tainted ? { tainted: true } : {}),
+      },
       returnOf: { kind: r.kind, title: r.title },
     },
   });
@@ -476,6 +515,8 @@ export async function returnFor(
       title: null,
       key: `${x.id}:answer`,
       ...(receipt ? { receipt: true } : {}),
+      // An answer written after reading another thread is data, whoever wrote it.
+      ...(isTainted(rt, slug) ? { tainted: true } : {}),
     });
     return;
   }
