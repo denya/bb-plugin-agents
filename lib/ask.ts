@@ -109,14 +109,19 @@ export type AskDecision =
 const entryNum = (id: string) => Number(/(\d+)$/.exec(id)?.[1] ?? 0);
 
 /** A short yes from the user, checked by the plugin, not judged by the model (S1). */
-export const YES =
-  /^\s*(да|ага|угу|ок|окей|давай|отправ\p{L}*|шли|пиши|можно|yes|yep|ok|okay|sure|send( it)?|go( ahead)?|s[ií]|vale|dale)(?![\p{L}\p{N}])[\s\p{P}\p{L}]{0,30}$/iu;
+const YES_WORDS =
+  "да|ага|угу|ок|окей|давай|отправь|отправляй|шли|пиши|можно|конечно|yes|yep|ok|okay|sure|send|go|sí|si|vale|dale";
+const YES_TAIL = "отправь|отправляй|давай|конечно|пиши|шли|можно|пожалуйста|it|ahead|please";
+
+/**
+ * A short yes from the user, checked by the plugin, not judged by the model
+ * (S1): the whole message is one yes-word, at most one more from a fixed list,
+ * and punctuation. «да, но позже» or «ок, подожди» are not a yes.
+ */
+export const YES = new RegExp(`^\\s*(${YES_WORDS})(?:[\\s,]+(${YES_TAIL}))?[\\s.!)]*$`, "iu");
 
 export function isYes(text: string): boolean {
-  const t = text.trim();
-  return (
-    [...t].length <= 40 && YES.test(t) && !/(^|[^\p{L}])(не|нет|no|not|don'?t)(?![\p{L}])/iu.test(t)
-  );
+  return YES.test(text.trim());
 }
 
 export function decideAsk(d: AskInput): AskDecision {

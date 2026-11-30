@@ -2,6 +2,9 @@
 // inheritance and peeks, on a fake SDK.
 
 import { expect, test } from "bun:test";
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   ASK_LIMITS,
   type AskCount,
@@ -23,8 +26,9 @@ import {
   setTrusted,
 } from "./bindings.ts";
 import { fakeRuntime } from "./fakes.ts";
+import { sessionCache } from "./find.ts";
 import { capItems, peek, sessionLineItem, threadItems } from "./peek.ts";
-import { trackRoute } from "./route.ts";
+import { dropTitleCache, threadSend, trackRoute } from "./route.ts";
 import { newAgentJson } from "./store.ts";
 import type { Task, UserEntry } from "./types.ts";
 
@@ -267,14 +271,19 @@ test("decideAsk: confirm needs the same thread; trusted and tainted", () => {
   expect(decideAsk({ ...base, turn: null })).toHaveProperty("refused");
 });
 
-test("isYes: short yes words only", () => {
+test("isYes: the whole message is a yes, nothing qualified", () => {
   for (const y of ["да", "Да, отправь", "ок", "yes", "send it", "vale", "давай!"])
     expect(isYes(y)).toBe(true);
   for (const n of [
     "нет",
     "не отправляй",
     "no",
-    "да, но сначала покажи файл целиком и ещё подумай",
+    "да, но позже",
+    "ок, подожди",
+    "отправь в другой тред",
+    "пиши по-другому",
+    "можно позже",
+    "ok but change it",
     "подумаю",
   ])
     expect(isYes(n)).toBe(false);
@@ -443,4 +452,48 @@ test("peek helpers: thread items, session lines without tools, caps", () => {
   expect(capped.length).toBeLessThanOrEqual(6);
   expect(capped.map((c) => c.text).join("").length).toBeLessThanOrEqual(3000);
   expect(capped.at(-1)?.text.startsWith("19")).toBe(true);
+});
+
+test("verbatim routing ignores inherited subthreads: a bound root still goes directly", async () => {
+  const { rt, byId, sent, say } = await setup([
+    T("thr_root", { title: "Продажа бара" }),
+    T("thr_kid", { title: "Продажа бара: документы", parentThreadId: "thr_root" }),
+  ]);
+  dropTitleCache();
+  await setThread(rt, "thr_root", "s");
+  await onThreadCreated(rt, byId.get("thr_kid") as ReturnType<typeof T>);
+  expect(rt.store.bindings.threads.thr_kid?.by).toBe("parent");
+  await say("Пришли новые документы по бару");
+  const r = await threadSend(rt, "s", { source: "src:thread:thr_root", key: "бар" });
+  expect(r).toMatchObject({ state: "sent" });
+  expect(sent).toHaveLength(1);
+  dropTitleCache(); // the cache is module-wide: leave none for other files
+});
+
+test("peek: a local session needs a bound folder that holds its cwd", async () => {
+  const { rt, say } = await setup([]);
+  await say("Что в сессии?");
+  const mine = await mkdtemp(join(tmpdir(), "peek-mine-"));
+  const other = await mkdtemp(join(tmpdir(), "peek-other-"));
+  const handle = "src:claude:0000aaaa-1111-2222-3333-444455556666";
+  sessionCache.set(handle, {
+    provider: "claude",
+    id: "0000aaaa-1111-2222-3333-444455556666",
+    title: "t",
+    cwd: other,
+    branch: null,
+    updatedAt: new Date().toISOString(),
+    path: join(other, "x.jsonl"),
+    note: "",
+  });
+  expect(await peek(rt, "s", { source: handle })).toContain("no bound folders");
+  rt.store.require("s").agent.bindings = [{ path: mine, note: "" }];
+  expect(await peek(rt, "s", { source: handle })).toContain("outside your bound folders");
+  // In the folder, but the transcript is not under Claude Code's own folder.
+  const row = sessionCache.get(handle);
+  if (row) row.cwd = mine;
+  expect(await peek(rt, "s", { source: handle })).toContain("outside your bound folders");
+  // A handle that agents_find did not return, or a bad id, is refused.
+  expect(await peek(rt, "s", { source: "src:claude:../../etc" })).toContain("refused");
+  expect(await peek(rt, "s", { source: "src:codex:0000bbbb-1111" })).toContain("agents_find");
 });

@@ -27,8 +27,9 @@ Every agent-written message needs the user's yes, unless the target is
    agent chat itself, as a notice: target title plus the text exactly as it
    would go. The user confirms what will be sent, not the agent's paraphrase.
 3. Only the user's **next** message can confirm, and the plugin itself checks
-   that it is a short yes ("да", "ок", "отправь", "yes", "vale"; at most 40
-   characters, no "не"/"no"). The model cannot self-certify: on any other
+   that the whole message is a yes ("да", "ок, отправь", "yes", "vale"): one
+   yes-word, at most one more from a fixed list, punctuation. «да, но позже»
+   is not a yes. The model cannot self-certify: on any other
    answer `confirmed: true` is refused. The plugin then sends the stored text,
    never a text passed in the confirming call, and runs every S4 check and the
    test gate again first.
@@ -150,8 +151,10 @@ same 60 asks an hour, and a thread takes at most 4 an hour from all of them.
 - Reconcile drops an inherited row whose root or direct parent no longer has
   the same agent; the walk up stops at a tombstone. The child listing runs
   outside the bindings lock.
-- Verbatim routing (`agents_thread_send`) treats inherited children as bound
-  (rule `bound`, never taught), but still does not send to hidden threads.
+- Verbatim routing (`agents_thread_send`) treats inherited children as it did
+  before: ordinary threads, not bound ones, so a bound root with a child of the
+  same name still takes the user's message directly. It never sends to hidden
+  threads.
 
 ## Peek (read-only)
 
@@ -196,7 +199,8 @@ Live check (done 2026-11-30): a non-user turn (`bb agents say`) was refused
 by `agents_thread_ask`; `agents_peek` read a bound test thread (it found BB's
 100-events-a-page cap, now paged); reconcile bound the dev thread's 5
 subthreads, hidden ones included, to its agent; `trust` without `--yes` was
-refused. Planned: only against the dev thread `thr_xxxxxxxxxx` and its subthreads
+refused; `agents_peek` read a Claude Code session and a Codex session in a
+bound folder. Planned: only against the dev thread and its subthreads
 already in `route-test-allow.json`, from a sandbox agent; test threads hidden
 or archived after.
 

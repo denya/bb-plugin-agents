@@ -448,8 +448,11 @@ export function boundMaps(rt: Runtime, slug: string) {
     if (!b.agent) continue;
     const rec = rt.store.get(b.agent);
     if (!rec || rec.agent.archivedAt) continue;
-    if (b.agent === slug) mine.set(id, b.by);
-    else other.set(id, rec.agent.name);
+    // Inherited subthreads do not count for verbatim routing (THREAD-ASK):
+    // they stay ordinary threads there, as before they were bound.
+    if (b.agent === slug) {
+      if (b.by !== "parent") mine.set(id, b.by);
+    } else other.set(id, rec.agent.name);
   }
   return { mine, other };
 }
