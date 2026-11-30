@@ -12,7 +12,10 @@ Settings, files and commands of Front Desk Agents. The rules the plugin keeps ar
 - Every message and every worker is an ordinary BB thread on that provider and
   counts against its quota. At most `maxWorkers` (5, up to 10) workers run per agent.
 - Workers run in permission mode `auto` by default (`workerPermissionMode`);
-  set `accept-edits` to approve each change.
+  set `accept-edits` to approve each change. A provider with no `auto` in BB
+  (Antigravity, Grok, Cursor) runs in `accept-edits`; when the model lists its
+  own mode option, the spawn sets it to the wanted mode (Antigravity: `auto`).
+  `full` is never used.
 
 ## Disable or remove
 

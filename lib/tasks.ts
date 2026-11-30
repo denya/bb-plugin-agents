@@ -717,6 +717,13 @@ export async function retryTask(
   refuseIfBrowserBusy(rt, slug, task);
   const thread = await rt.sdk.threads.get({ threadId: task.threadId });
   if (thread.status === "error") {
+    await syncSessionMode(
+      rt,
+      task.threadId,
+      task.provider,
+      task.model,
+      rt.settings.workerPermissionMode,
+    );
     await rt.sdk.threads.retry({ threadId: task.threadId });
     await markRevived(rt, slug, task);
     return { state: task.state };

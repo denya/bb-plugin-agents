@@ -93,12 +93,13 @@ export async function modelSessionOptions(
   rt: Pick<Runtime, "sdk" | "primaryHostId">,
   providerId: string,
   model: string | null | undefined,
+  preferCached = true,
 ): Promise<readonly SessionOptionLike[] | null> {
   try {
     const catalog = await rt.sdk.providers.models(
       rt.primaryHostId
-        ? { hostId: rt.primaryHostId, providerId, preferCached: true }
-        : { providerId, preferCached: true },
+        ? { hostId: rt.primaryHostId, providerId, preferCached }
+        : { providerId, preferCached },
     );
     const models = catalog.models as ReadonlyArray<{
       id: string;
@@ -134,7 +135,11 @@ export async function spawnModeFor(
 ): Promise<SpawnMode | { error: string }> {
   const fit = await permissionModeFor(rt, providerId, wanted);
   if ("error" in fit) return fit;
-  const session = sessionModeOption(wanted, await modelSessionOptions(rt, providerId, model));
+  let session = sessionModeOption(wanted, await modelSessionOptions(rt, providerId, model));
+  // The provider fell short of the wanted mode and the cached catalog showed no
+  // own mode: read the catalog once more, uncached, before starting in "default".
+  if (!session && fit.mode !== safeMode(wanted))
+    session = sessionModeOption(wanted, await modelSessionOptions(rt, providerId, model, false));
   return session
     ? { permissionMode: fit.mode, sessionOptions: session }
     : { permissionMode: fit.mode };

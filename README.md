@@ -81,7 +81,9 @@ Or describe your own agent in a sentence or two.
 - Every message and every worker is a normal BB thread, so it uses your
   provider's quota. Up to five workers run per agent at a time.
 - Workers run in permission mode `auto`. Switch to `accept-edits` in the
-  plugin settings to approve each change.
+  plugin settings to approve each change. A provider with no `auto` in BB, such
+  as Antigravity, runs in `accept-edits` with its own auto mode when the model
+  offers one. The plugin never uses `full`.
 - Shared memory is off unless you turn it on. You can point workers to your
   own memory skill, or connect a [Hindsight](https://github.com/vectorize-io/hindsight)
   server, which works well with it. Once Hindsight is connected, each new agent

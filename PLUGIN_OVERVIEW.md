@@ -19,7 +19,7 @@ A topic you work on for weeks soon has a dozen BB threads, each with a huge cont
 ## Costs and safety
 
 - Every message and every worker is a normal BB thread, so it uses your provider's quota. Up to five workers run per agent at a time.
-- Workers run in permission mode `auto`. Switch to `accept-edits` in the settings to approve each change.
+- Workers run in permission mode `auto`. Switch to `accept-edits` in the settings to approve each change. A provider with no `auto` in BB runs in `accept-edits` with its own auto mode when the model offers one; never `full`.
 - Shared memory is off unless you turn it on.
 - Your data stays in plain files under `~/.bb/agents`.
 

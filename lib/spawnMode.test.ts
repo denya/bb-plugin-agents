@@ -104,6 +104,32 @@ describe("spawn mode per provider", () => {
     });
   });
 
+  test("a cached catalog without the mode is read again, uncached", async () => {
+    const calls: boolean[] = [];
+    const flaky = {
+      sdk: {
+        providers: {
+          list: providers.list,
+          models: async (a: { providerId: string; preferCached?: boolean }) => {
+            calls.push(a.preferCached ?? true);
+            return a.preferCached === false
+              ? providers.models(a)
+              : { models: [{ id: "gemini-4-neon", model: "gemini-4-neon" }], modelLoadError: null };
+          },
+        },
+      },
+      primaryHostId: "host_1",
+    } as unknown as Runtime;
+    expect(await spawnModeFor(flaky, "acp-antigravity", "gemini-4-neon", "auto")).toEqual({
+      permissionMode: "accept-edits",
+      sessionOptions: { mode: "auto" },
+    });
+    expect(calls).toEqual([true, false]);
+    calls.length = 0;
+    await spawnModeFor(flaky, "claude-code", "claude-opus-5-5", "auto");
+    expect(calls).toEqual([true]);
+  });
+
   test("unknown modes and catalog keep auto", async () => {
     const down = {
       sdk: {
@@ -223,6 +249,7 @@ describe("a told or retried worker gets its mode back", () => {
     test(`${provider}: tell and retry`, async () => {
       const calls: string[] = [];
       const updates: unknown[] = [];
+      let threadStatus = "idle";
       const { rt } = await fakeRuntime(
         {
           send: async () => calls.push("send"),
@@ -230,7 +257,8 @@ describe("a told or retried worker gets its mode back", () => {
             calls.push("update");
             updates.push(a.sessionOptions);
           },
-          get: async () => ({ id: "thr_w", status: "idle" }),
+          get: async () => ({ id: "thr_w", status: threadStatus }),
+          retry: async () => calls.push("retry"),
         },
         { providers },
       );
@@ -239,9 +267,12 @@ describe("a told or retried worker gets its mode back", () => {
       await tellTask(rt, "s", { ref: t.ref, message: "more", mode: "queue" });
       t.state = "failed";
       await retryTask(rt, "s", t.ref);
+      threadStatus = "error";
+      t.state = "failed";
+      await retryTask(rt, "s", t.ref);
       if (want.sessionOptions) {
-        expect(calls).toEqual(["update", "send", "update", "send"]);
-        expect(updates).toEqual([want.sessionOptions, want.sessionOptions]);
-      } else expect(calls).toEqual(["send", "send"]);
+        expect(calls).toEqual(["update", "send", "update", "send", "update", "retry"]);
+        expect(updates).toEqual([want.sessionOptions, want.sessionOptions, want.sessionOptions]);
+      } else expect(calls).toEqual(["send", "send", "retry"]);
     });
 });
