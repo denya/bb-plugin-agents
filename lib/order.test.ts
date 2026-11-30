@@ -77,18 +77,19 @@ test("worker results land at the bottom in the order they finish", async () => {
   );
 });
 
-test("read state persists: reading a lower entry reads those above; the sidebar dot follows", async () => {
+test("read state persists: each entry is read on its own; the sidebar dot follows", async () => {
   const { rt, store } = await fakeRuntime({});
   for (const t of ["r1", "r2", "r3"]) await rt.append("s", { kind: "agent", text: t });
   const ids = store.view("s").map((e) => e.id);
   let page = chatList(rt, { slug: "s", limit: 300 });
   expect(page.unread).toMatchObject({ count: 3, firstId: ids[0] });
-  // They read the second one: the first counts as read too.
+  // They read the second one only: the first stays unread.
   await markRead(rt, "s", [ids[1] as string]);
   page = chatList(rt, { slug: "s", limit: 300 });
-  expect(page.unread).toMatchObject({ count: 1, firstId: ids[2] });
-  expect(page.read).toEqual({ cursor: ids[1] as string, ahead: [] });
-  await markRead(rt, "s", [ids[2] as string]);
+  expect(page.unread).toMatchObject({ count: 2, firstId: ids[0] });
+  expect(page.read).toEqual({ cursor: null, ahead: [ids[1] as string] });
+  // Reading the first moves the cursor over both.
+  await markRead(rt, "s", [ids[0] as string, ids[2] as string]);
   page = chatList(rt, { slug: "s", limit: 300 });
   expect(page.unread.count).toBe(0);
   expect(page.read).toEqual({ cursor: ids[2] as string, ahead: [] });

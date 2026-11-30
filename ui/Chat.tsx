@@ -53,8 +53,9 @@ import {
   countsForUnread,
   type Divider,
   dividerLabel,
+  firstUnread,
   isRead,
-  newestId,
+  jumpDirection,
   nextDivider,
   placement,
   READ_DWELL_MS,
@@ -1077,22 +1078,16 @@ export function AgentChat({
     setWin({ around: id });
   };
 
-  // What the user has not read. The server keeps
-  // a cursor; `seen` holds what this page read since, until the server's
-  // answer catches up. Reading one reads everything above it too.
+  // What the user has not read. The server keeps a cursor and the entries
+  // read past it; `seen` holds what this page read since, until the
+  // server's answer catches up. Each entry is read on its own:
+  // reading one never reads those above it.
   const read = chatData?.read ?? null;
   const serverUnread = chatData?.unread ?? null;
   const [seen, setSeen] = useState<ReadonlySet<string>>(() => new Set());
-  const seenTop = useMemo(() => newestId(seen), [seen]);
   const effRead = useMemo(
-    () =>
-      read
-        ? {
-            cursor: chatNum(seenTop) > chatNum(read.cursor) ? seenTop : read.cursor,
-            ahead: read.ahead,
-          }
-        : null,
-    [read, seenTop],
+    () => (read ? { cursor: read.cursor, ahead: [...read.ahead, ...seen] } : null),
+    [read, seen],
   );
   const unreadHere = useMemo(
     () => (effRead ? unreadEntries(entries, effRead) : []),
@@ -1104,26 +1099,22 @@ export function AgentChat({
     unreadIdsRef.current = unreadIds;
   }, [unreadIds]);
   // Unread outside the loaded page: before it, or after it in a window of
-  // older entries. Reading anything on the page reads those before it.
-  const hasNewer = !!chatData?.hasNewer;
-  const firstLoaded = entries[0]?.id ?? null;
-  const coversBefore = !!seenTop && !!firstLoaded && chatNum(seenTop) >= chatNum(firstLoaded);
+  // older entries.
   const liveCount = useMemo(() => {
     if (!serverUnread || !read) return 0;
     const onPage = entries.filter((e) => countsForUnread(e) && !isRead(e, read)).length;
-    const elsewhere = Math.max(0, serverUnread.count - onPage);
-    return unreadHere.length + (coversBefore && !hasNewer ? 0 : elsewhere);
-  }, [entries, read, serverUnread, unreadHere, coversBefore, hasNewer]);
-  // The first unread may sit before the loaded page.
-  const outside =
-    serverUnread?.firstId &&
-    liveCount > unreadHere.length &&
-    chatNum(serverUnread.firstId) < chatNum(firstLoaded) &&
-    !coversBefore
-      ? { id: serverUnread.firstId, ts: serverUnread.firstTs ?? "" }
-      : null;
-  const firstLive =
-    outside ?? (unreadHere[0] ? { id: unreadHere[0].id, ts: unreadHere[0].ts } : null);
+    return unreadHere.length + Math.max(0, serverUnread.count - onPage);
+  }, [entries, read, serverUnread, unreadHere]);
+  const firstLive = useMemo(
+    () =>
+      firstUnread({
+        pageIds: entries.map((e) => e.id),
+        unreadOnPage: unreadHere,
+        server: serverUnread,
+        readHere: seen,
+      }),
+    [entries, unreadHere, serverUnread, seen],
+  );
   // The "N new" line stays where it was put for the visit (lib/unread.ts).
   // Derived during render so the first landing already finds it in the DOM.
   // React's "derived state" pattern: a setState during render re-renders
@@ -1147,7 +1138,7 @@ export function AgentChat({
   // focused: the message's end stays in view READ_DWELL_MS, or they scroll on
   // past it after it stayed on screen that long with its end seen
   // (lib/unread.ts ReadClock). The top of a long message alone never reads
-  // it. Reading one reads everything above it.
+  // it. Only that entry is read.
   const clock = useRef(new ReadClock(READ_DWELL_MS));
   const commitRead = useCallback(
     (ids: string[]) => {
@@ -1200,11 +1191,12 @@ export function AgentChat({
     };
   }, [commitRead, measureRead]);
 
-  // "Jump to unread": shown while no unread message is in view.
+  // "Jump to unread": points to the first unread entry, up or
+  // down, and hides only while that entry is in view (lib/unread.ts).
   const [jump, setJump] = useState<"up" | "down" | null>(null);
   const jumpTarget = useCallback((): HTMLElement | null => {
     const el = scrollRef.current;
-    if (!el || !firstLive) return null;
+    if (!el || !firstLive || firstLive.at !== "page") return null;
     if (divider && divider.id === firstLive.id) {
       const line = el.querySelector<HTMLElement>("[data-unread-line]");
       if (line) return line;
@@ -1213,15 +1205,15 @@ export function AgentChat({
   }, [divider, firstLive]);
   const updateJump = useCallback(() => {
     const el = scrollRef.current;
-    if (!el || liveCount === 0) return setJump(null);
+    if (!el || liveCount === 0 || !firstLive) return setJump(null);
     const box = el.getBoundingClientRect();
-    for (const n of Array.from(el.querySelectorAll<HTMLElement>('[data-unread="1"]'))) {
-      const r = n.getBoundingClientRect();
-      if (r.bottom > box.top + 8 && r.top < box.bottom - 8) return setJump(null);
-    }
-    const t = jumpTarget();
-    setJump(!t || t.getBoundingClientRect().top < box.top ? "up" : "down");
-  }, [liveCount, jumpTarget]);
+    if (firstLive.at !== "page") return setJump(jumpDirection({ at: firstLive.at }, box));
+    // The entry itself decides whether it is in view; the line above it only
+    // where the jump lands.
+    const n = el.querySelector<HTMLElement>(`[data-entry="${firstLive.id}"]`);
+    const r = n?.getBoundingClientRect() ?? null;
+    setJump(jumpDirection({ at: "page", rect: r }, box));
+  }, [liveCount, firstLive]);
   useEffect(() => {
     const frame = requestAnimationFrame(updateJump);
     return () => cancelAnimationFrame(frame);
@@ -1231,7 +1223,7 @@ export function AgentChat({
     const t = jumpTarget();
     if (!el || !firstLive) return;
     if (!t) {
-      // Before the loaded page: open a window around it.
+      // Off the loaded page: open a window around it.
       setTarget({ anchor: firstLive.id, flash: false });
       setWin({ around: firstLive.id });
       return;

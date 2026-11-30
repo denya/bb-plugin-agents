@@ -90,14 +90,14 @@ test("a question waits until it is read; the dot and the pill agree", async () =
   expect(t.state).toBe("needs_you");
 });
 
-test("reading a later message reads the question above it too", async () => {
+test("reading a later message leaves the question above it unread", async () => {
   const { rt } = await fakeRuntime({});
   const t = addTask(rt, "t_bbbbbb", question());
   await ask(rt, t, "k1");
   await rt.append("s", { kind: "agent", text: "Something else." });
   const entries = rt.store.view("s");
   await markRead(rt, "s", [entries[entries.length - 1]?.id as string]);
-  expect(counts(rt)).toEqual({ pill: 0, dot: 0 });
+  expect(counts(rt)).toEqual({ pill: 1, dot: 1 });
 });
 
 test("answering it in the worker's thread clears the mark", async () => {

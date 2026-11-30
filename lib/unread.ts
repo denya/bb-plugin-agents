@@ -1,9 +1,10 @@
 // What the user has not read yet, as pure rules shared by the server (sidebar
 // dot, chat.list) and the page (tint, the "N new" line, the jump button).
 //
-// Read state is a cursor: everything up to it is read. Reading an entry
-// reads everything above it too, so the cursor jumps to
-// it. `ahead` (entries read past the cursor) is kept only from older state.
+// Read state is a cursor plus `ahead`: everything up to the cursor is read,
+// and `ahead` lists entries read past it. An entry is read only once it was
+// really in view: reading a lower one no longer reads
+// those above it, so opening a chat at the bottom leaves them unread.
 
 import { chatNum } from "./chatNum.ts";
 import type { PublicEntry } from "./types.ts";
@@ -66,11 +67,12 @@ export function unreadSummary(entries: readonly PublicEntry[], read: ReadState):
 }
 
 /**
- * Marks entries the user has read. Reading one means they read everything above
- * it too, so the cursor moves to the newest of them and
- * then over the contiguous run of read (or never counting) entries after it.
- * Unknown ids, non-counting ids and ids at or before the cursor are ignored;
- * the cursor never moves back. `ahead` is only carried over from older state.
+ * Marks entries the user has read, each on its own: seen ids
+ * after the cursor go to `ahead`, and the cursor then moves over the
+ * contiguous run of read (or never counting) entries after it. Unknown ids,
+ * non-counting ids and ids at or before the cursor are ignored; the cursor
+ * never moves back. Past AHEAD_LIMIT the oldest of `ahead` fall off and the
+ * cursor moves to them, reading what is skipped below (a bound on the state).
  */
 export function advanceRead(
   entries: readonly PublicEntry[],
@@ -79,11 +81,11 @@ export function advanceRead(
 ): ReadState {
   const known = new Map(entries.map((e) => [e.id, e]));
   let cursor = read.cursor;
+  const ahead = new Set(read.ahead.filter((id) => chatNum(id) > chatNum(cursor)));
   for (const id of seen) {
     const e = known.get(id);
-    if (e && countsForUnread(e) && chatNum(id) > chatNum(cursor)) cursor = id;
+    if (e && countsForUnread(e) && chatNum(id) > chatNum(cursor)) ahead.add(id);
   }
-  const ahead = new Set(read.ahead.filter((id) => chatNum(id) > chatNum(cursor)));
   const sorted = [...ahead].sort((x, y) => chatNum(x) - chatNum(y));
   if (sorted.length > AHEAD_LIMIT) {
     const dropped = sorted.slice(0, sorted.length - AHEAD_LIMIT);
@@ -280,4 +282,66 @@ export class ReadClock {
     for (const id of [...this.state.keys()]) if (!ids.has(id)) this.state.delete(id);
     for (const id of [...this.passedRead]) if (!ids.has(id)) this.passedRead.delete(id);
   }
+}
+
+// ----- the "Jump to unread" button ------------------------------------------
+
+/** Where the first unread entry is, seen from the loaded page. */
+export type FirstUnreadAt =
+  | { at: "page"; rect: Span | null }
+  | { at: "before" }
+  | { at: "after" }
+  | { at: "none" };
+
+/** An entry this close to the list's edge does not count as in view. */
+export const JUMP_EDGE_PX = 8;
+
+/**
+ * Which way the button points, or null when it hides: it hides
+ * only while the first unread entry itself is in view, and points to it
+ * otherwise. Other unread entries in view do not hide it: opening a chat at
+ * the bottom with unread messages higher up shows ↑.
+ */
+export function jumpDirection(first: FirstUnreadAt, list: Span): "up" | "down" | null {
+  switch (first.at) {
+    case "none":
+      return null;
+    case "before":
+      return "up";
+    case "after":
+      return "down";
+    case "page": {
+      const r = first.rect;
+      // On the page but not drawn (no element): it is above what shows.
+      if (!r || r.bottom <= r.top) return "up";
+      if (r.bottom <= list.top + JUMP_EDGE_PX) return "up";
+      if (r.top >= list.bottom - JUMP_EDGE_PX) return "down";
+      return null;
+    }
+  }
+}
+
+/**
+ * The first unread entry for the button and the "N new" line: the server's
+ * oldest unread when it is off the loaded page and not read here since,
+ * else the first unread entry on the page.
+ */
+export function firstUnread(input: {
+  pageIds: readonly string[];
+  unreadOnPage: readonly { id: string; ts: string }[];
+  server: UnreadSummary | null;
+  readHere: ReadonlySet<string>;
+}): { id: string; ts: string; at: "page" | "before" | "after" } | null {
+  const { pageIds, unreadOnPage, server, readHere } = input;
+  const first = pageIds[0];
+  const last = pageIds[pageIds.length - 1];
+  const off = server?.firstId;
+  if (off && server.count > 0 && !readHere.has(off) && !pageIds.includes(off)) {
+    const ts = server.firstTs ?? "";
+    if (!first || chatNum(off) < chatNum(first)) return { id: off, ts, at: "before" };
+    if (chatNum(off) > chatNum(last ?? null) && !unreadOnPage[0])
+      return { id: off, ts, at: "after" };
+  }
+  const p = unreadOnPage[0];
+  return p ? { id: p.id, ts: p.ts, at: "page" } : null;
 }

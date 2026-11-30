@@ -8,6 +8,8 @@ import {
   countsForUnread,
   dividerLabel,
   endInView,
+  firstUnread,
+  jumpDirection,
   nextDivider,
   placement,
   READ_DWELL_MS,
@@ -48,19 +50,25 @@ describe("countsForUnread", () => {
 
 describe("advanceRead", () => {
   const entries = [agent(1), mine(2), agent(3), task(4, "started"), agent(5), agent(6)];
-  test("reading a lower entry reads every unread one above it", () => {
+  test("reading a lower entry leaves the unread ones above it unread", () => {
     const r = advanceRead(entries, { cursor: null, ahead: [] }, [id(5)]);
-    expect(r).toEqual({ cursor: id(5), ahead: [] });
-    expect(unreadSummary(entries, r)).toEqual({ count: 1, firstId: id(6), firstTs: agent(6).ts });
+    expect(r).toEqual({ cursor: null, ahead: [id(5)] });
+    expect(unreadSummary(entries, r)).toEqual({ count: 3, firstId: id(1), firstTs: agent(1).ts });
   });
-  test("old state with entries read ahead of a skipped one: the read below clears it", () => {
-    const r = advanceRead(entries, { cursor: null, ahead: [id(5)] }, [id(3)]);
+  test("opening at the bottom: only what was in view is read", () => {
+    const r = advanceRead(entries, { cursor: null, ahead: [] }, [id(5), id(6)]);
+    expect(unreadSummary(entries, r)).toEqual({ count: 2, firstId: id(1), firstTs: agent(1).ts });
+  });
+  test("reading the skipped one moves the cursor over everything read after it", () => {
+    const r = advanceRead(entries, { cursor: id(2), ahead: [id(5)] }, [id(3)]);
     expect(r).toEqual({ cursor: id(5), ahead: [] });
   });
   test("the cursor moves over a following run of non-counting entries", () => {
-    const r = advanceRead(entries, { cursor: null, ahead: [] }, [id(3)]);
-    expect(r).toEqual({ cursor: id(4), ahead: [] });
-    expect(unreadSummary(entries, r).count).toBe(2);
+    const r = advanceRead(entries, { cursor: null, ahead: [] }, [id(1)]);
+    expect(r).toEqual({ cursor: id(2), ahead: [] });
+    const r2 = advanceRead(entries, r, [id(3)]);
+    expect(r2).toEqual({ cursor: id(4), ahead: [] });
+    expect(unreadSummary(entries, r2).count).toBe(2);
   });
   test("never moves back; ignores unknown, old and non-counting ids", () => {
     const r = advanceRead(entries, { cursor: id(3), ahead: [] }, [id(1), id(4), "c_999999", "x"]);
@@ -68,6 +76,82 @@ describe("advanceRead", () => {
   });
   test("a legacy cursor alone means everything up to it is read", () => {
     expect(unreadSummary(entries, { cursor: id(5), ahead: [] }).count).toBe(1);
+  });
+});
+
+describe("jumpDirection", () => {
+  const list = { top: 100, bottom: 700 };
+  test("first unread above the view: up, even with other unread in view", () => {
+    expect(jumpDirection({ at: "page", rect: { top: -900, bottom: -700 } }, list)).toBe("up");
+    expect(jumpDirection({ at: "page", rect: { top: 20, bottom: 104 } }, list)).toBe("up");
+  });
+  test("first unread below the view: down", () => {
+    expect(jumpDirection({ at: "page", rect: { top: 1500, bottom: 1600 } }, list)).toBe("down");
+    expect(jumpDirection({ at: "page", rect: { top: 696, bottom: 800 } }, list)).toBe("down");
+  });
+  test("first unread in view: hidden", () => {
+    expect(jumpDirection({ at: "page", rect: { top: 300, bottom: 400 } }, list)).toBeNull();
+    expect(jumpDirection({ at: "page", rect: { top: -2000, bottom: 2000 } }, list)).toBeNull();
+  });
+  test("off the page: before is up, after is down; none hides", () => {
+    expect(jumpDirection({ at: "before" }, list)).toBe("up");
+    expect(jumpDirection({ at: "after" }, list)).toBe("down");
+    expect(jumpDirection({ at: "none" }, list)).toBeNull();
+  });
+  test("on the page but not drawn: up", () => {
+    expect(jumpDirection({ at: "page", rect: null }, list)).toBe("up");
+    expect(jumpDirection({ at: "page", rect: { top: 0, bottom: 0 } }, list)).toBe("up");
+  });
+});
+
+describe("firstUnread", () => {
+  const page = [id(10), id(11), id(12), id(13)];
+  const on = (n: number) => ({ id: id(n), ts: `t${n}` });
+  const server = (n: number, count = 3) => ({ count, firstId: id(n), firstTs: `t${n}` });
+  test("the server's oldest unread before the page wins", () => {
+    expect(
+      firstUnread({
+        pageIds: page,
+        unreadOnPage: [on(12)],
+        server: server(4),
+        readHere: new Set(),
+      }),
+    ).toEqual({ id: id(4), ts: "t4", at: "before" });
+  });
+  test("on the page: the first unread there", () => {
+    expect(
+      firstUnread({
+        pageIds: page,
+        unreadOnPage: [on(11), on(13)],
+        server: server(11),
+        readHere: new Set(),
+      }),
+    ).toEqual({ id: id(11), ts: "t11", at: "page" });
+  });
+  test("a window of older entries with the unread after it: after", () => {
+    expect(
+      firstUnread({ pageIds: page, unreadOnPage: [], server: server(40), readHere: new Set() }),
+    ).toEqual({ id: id(40), ts: "t40", at: "after" });
+  });
+  test("read here since the server answered: not first any more", () => {
+    expect(
+      firstUnread({
+        pageIds: page,
+        unreadOnPage: [on(13)],
+        server: server(4),
+        readHere: new Set([id(4)]),
+      }),
+    ).toEqual({ id: id(13), ts: "t13", at: "page" });
+  });
+  test("nothing unread: null", () => {
+    expect(
+      firstUnread({
+        pageIds: page,
+        unreadOnPage: [],
+        server: { count: 0, firstId: null, firstTs: null },
+        readHere: new Set(),
+      }),
+    ).toBeNull();
   });
 });
 
@@ -301,10 +385,10 @@ describe("continuous scrolling counts as reading", () => {
     }
   });
 
-  test("marking the scrolled-past message reads everything above it", () => {
+  test("marking the scrolled-past message reads only that one", () => {
     const entries = [agent(1), agent(2), mine(3), agent(4), agent(5)];
     const r = advanceRead(entries, { cursor: null, ahead: [] }, [id(4)]);
-    expect(unreadSummary(entries, r)).toEqual({ count: 1, firstId: id(5), firstTs: agent(5).ts });
+    expect(unreadSummary(entries, r)).toEqual({ count: 3, firstId: id(1), firstTs: agent(1).ts });
   });
 });
 
