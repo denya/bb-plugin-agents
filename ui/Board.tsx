@@ -140,7 +140,7 @@ function LinkButton({ onClick, children }: { onClick: () => void; children: Reac
         onClick();
       }}
       onKeyDown={stop}
-      className="inline-flex items-center gap-1 rounded text-left text-foreground underline decoration-muted-foreground/50 underline-offset-2 hover:decoration-foreground"
+      className="inline-flex items-center gap-1 rounded text-left text-foreground no-underline underline-offset-2 hover:underline"
     >
       {children}
     </button>
@@ -243,7 +243,7 @@ function Answer({ board, card, ask }: { board: string; card: BoardCard; ask: Boa
         rows={2}
         placeholder="Your answer…"
         aria-label={`Answer to ${card.id}`}
-        className="w-full resize-y rounded-md border bg-background px-2 py-1.5 text-sm text-foreground placeholder:text-muted-foreground"
+        className="w-full resize-y rounded-md border bg-background px-2 py-1.5 text-base text-foreground placeholder:text-muted-foreground sm:text-sm"
       />
       <div className="flex flex-wrap items-center gap-2">
         <button
@@ -287,31 +287,35 @@ function Card({ board, card }: { board: string; card: BoardCard }) {
         ask ? "border-warning/60" : ""
       }`}
     >
-      <div className="flex flex-wrap items-center gap-1.5 text-xs">
-        <span className="font-mono text-muted-foreground">{card.id}</span>
-        {card.priority ? (
-          <Chip className={`font-medium ${PRIORITY[card.priority] ?? PRIORITY.P3}`}>
-            {card.priority}
-          </Chip>
-        ) : null}
-        {card.badge ? (
-          <Chip
-            className={
-              card.badge === "stuck" || card.badge === "no worker"
-                ? "bg-destructive/15 text-destructive"
-                : "bg-secondary text-muted-foreground"
-            }
-          >
-            {card.badge}
-          </Chip>
-        ) : null}
-        {card.pick ? (
-          <span className="font-medium text-foreground">
-            #{card.pick.order} → {card.pick.agent}
-          </span>
-        ) : null}
+      <div className="flex items-start gap-1.5 text-xs">
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+          <span className="font-mono text-muted-foreground">{card.id}</span>
+          {card.priority ? (
+            <Chip className={`font-medium ${PRIORITY[card.priority] ?? PRIORITY.P3}`}>
+              {card.priority}
+            </Chip>
+          ) : null}
+          {card.badge ? (
+            <Chip
+              className={
+                card.badge === "stuck" || card.badge === "no worker"
+                  ? "bg-destructive/15 text-destructive"
+                  : "bg-secondary text-muted-foreground"
+              }
+            >
+              {card.badge}
+            </Chip>
+          ) : null}
+          {card.pick ? (
+            <span className="font-medium text-foreground">
+              #{card.pick.order} → {card.pick.agent}
+            </span>
+          ) : null}
+        </div>
         {card.at && !card.pick ? (
-          <span className="ml-auto whitespace-nowrap text-muted-foreground">{time(card.at)}</span>
+          <span className="ml-auto shrink-0 whitespace-nowrap text-muted-foreground">
+            {time(card.at)}
+          </span>
         ) : null}
       </div>
       <div className="mt-1 text-sm font-medium leading-snug text-foreground [overflow-wrap:anywhere]">
@@ -669,7 +673,7 @@ export function BoardPage({ subPath }: { subPath: string }) {
       ) : (
         <>
           <Loop view={view} />
-          <div className="flex min-h-0 flex-1 snap-x snap-mandatory gap-3 overflow-x-auto px-4 pb-4">
+          <div className="flex min-h-0 flex-1 snap-x snap-mandatory scroll-px-4 gap-3 overflow-x-auto px-4 pb-4">
             {COLUMNS.map((col) => {
               const cards = view.cards.filter((c) => c.column === col.id);
               return (
