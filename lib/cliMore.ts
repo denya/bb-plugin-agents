@@ -17,11 +17,28 @@ import {
   updateAgent,
 } from "./ops.ts";
 import { artifactsList, notesList, notesRemove, notesSave, starsList } from "./panel.ts";
-import { cliFire, cliToggle, RoutineCliError, routineRows } from "./routines.ts";
+import { cliFire, cliToggle, pluginThread, RoutineCliError, routineRows } from "./routines.ts";
 import { type ImportRow, importItems, importRoutines } from "./routines-import.ts";
 import type { Runtime } from "./runtime.ts";
 import { scrub } from "./scrub.ts";
 import { gate } from "./verify.ts";
+
+/**
+ * Commands that change what an agent may do or know (bindings, trust, owners, notes)
+ * are refused from the plugin's own threads: a front desk, worker or routine run
+ * must not grant itself more through the CLI.
+ */
+export function refuseFromPluginThread(
+  rt: Runtime,
+  threadId: string | undefined,
+  what: string,
+): void {
+  if (threadId && pluginThread(rt, threadId))
+    throw new PluginCliError(
+      `${what} cannot be changed from the Agents plugin's own threads (front desks, workers, routine runs). Ask the user to run it.`,
+      { code: "forbidden" },
+    );
+}
 
 const json = { type: "boolean" as const, description: "Emit machine-readable JSON" };
 const out = (asJson: boolean | undefined, value: unknown, text: string) => ({
@@ -284,9 +301,11 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
         { name: "rest", description: "Text or number", required: false, variadic: true },
       ],
       options: { json },
-      run: async ({ positionals, options }) => {
+      run: async ({ positionals, options }, ctx) => {
         const slug = needAgent(positionals.slug);
         const rest = (positionals.rest ?? []).join(" ").trim();
+        if (positionals.action === "add" || positionals.action === "rm")
+          refuseFromPluginThread(rt, ctx.threadId, "Notes");
         if (positionals.action === "add") {
           const n = await notesSave(rt, { slug, text: rest });
           return out(options.json, n, "Note saved.");
@@ -458,7 +477,8 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
       summary: "Bind a thread to an agent",
       positionals: [{ name: "slug", description: "Agent slug", required: true }],
       options: { thread: { type: "string", required: true, description: "Thread id" }, json },
-      run: async ({ positionals, options }) => {
+      run: async ({ positionals, options }, ctx) => {
+        refuseFromPluginThread(rt, ctx.threadId, "Bindings");
         await setThread(rt, options.thread, needAgent(positionals.slug));
         return out(options.json, { ok: true }, "Bound.");
       },
@@ -473,7 +493,8 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
         yes: { type: "boolean", description: "Confirm" },
         json,
       },
-      run: async ({ positionals, options }) => {
+      run: async ({ positionals, options }, ctx) => {
+        refuseFromPluginThread(rt, ctx.threadId, "Trust");
         const slug = needAgent(positionals.slug);
         const on = !options.off;
         if (on && !options.yes) {
@@ -496,7 +517,8 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
     unbind: cliCommand({
       summary: "Remove a thread's agent",
       options: { thread: { type: "string", required: true, description: "Thread id" }, json },
-      run: async ({ options }) => {
+      run: async ({ options }, ctx) => {
+        refuseFromPluginThread(rt, ctx.threadId, "Bindings");
         await setThread(rt, options.thread, null);
         return out(options.json, { ok: true }, "Unbound.");
       },
@@ -509,7 +531,8 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
         existing: { type: "boolean", description: "Also bind the existing root threads" },
         json,
       },
-      run: async ({ positionals, options }) => {
+      run: async ({ positionals, options }, ctx) => {
+        refuseFromPluginThread(rt, ctx.threadId, "Project owners");
         const r = await setProject(
           rt,
           options.project,
@@ -522,7 +545,8 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
     disown: cliCommand({
       summary: "Remove a project's owner",
       options: { project: { type: "string", required: true, description: "Project id" }, json },
-      run: async ({ options }) => {
+      run: async ({ options }, ctx) => {
+        refuseFromPluginThread(rt, ctx.threadId, "Project owners");
         await setProject(rt, options.project, null);
         return out(options.json, { ok: true }, "Owner removed.");
       },

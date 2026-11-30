@@ -1,5 +1,6 @@
 // PRINCIPLES 7: only the user's own message authorises outside actions; a wake never does.
 import { expect, test } from "bun:test";
+import { refuseFromPluginThread } from "./cliMore.ts";
 import { fakeRuntime } from "./fakes.ts";
 import { assertMayAuthorise, remember } from "./tasks.ts";
 import type { Task, UserEntry } from "./types.ts";
@@ -105,4 +106,11 @@ test("a standing note is saved only from the user's own message", async () => {
   await expect(
     remember(woken.rt, "s", { target: "working", op: "append", text: "draft sent" } as never),
   ).resolves.toBeDefined();
+});
+
+test("bindings, trust, owners and notes cannot be changed through the CLI from the plugin's own threads", async () => {
+  const { rt } = await fakeRuntime({});
+  expect(() => refuseFromPluginThread(rt, "thr_fd", "Trust")).toThrow(/plugin's own threads/);
+  expect(() => refuseFromPluginThread(rt, "thr_someone_elses", "Trust")).not.toThrow();
+  expect(() => refuseFromPluginThread(rt, undefined, "Trust")).not.toThrow();
 });
