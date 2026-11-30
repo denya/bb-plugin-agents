@@ -3035,31 +3035,36 @@ export class Runtime {
             this.dropFrontDesk(slug);
           }
         }
-      } else if (fd.spawnTicket) {
-        await this.settleSpawnTicket(slug, notes);
-        // Still in doubt (under two minutes old): looked up again without a reload.
-        if (!fd.threadId && fd.spawnTicket) this.scheduleSpawnCheck(slug);
       }
       await this.store.saveAgent(slug);
-      // 4. Tasks starting without a thread.
-      for (const task of record.tasks.tasks) {
-        if (task.state !== "starting" || task.threadId || !task.spawnTicket) continue;
-        const found = await this.findOwnThreadByTicket(task.spawnTicket);
-        if (found) {
-          await this.attachWorker(slug, task, found);
-          notes.push(`attached «${task.title}» by its ticket`);
-        } else if (Date.now() - Date.parse(task.spawnTicketAt ?? nowIso()) > SPAWN_TICKET_MS) {
-          this.roles.dropTicket(task.spawnTicket);
-          task.spawnTicket = null;
-          task.state = "failed";
-          task.finishedAt = nowIso();
-          task.result = { status: "failed", text: "could not start", turnId: null };
-          await this.store.saveTasks(slug);
-          await this.taskEntry(slug, task, "failed", `${task.ref}:${task.revision}:not-started`, {
-            text: "could not start",
-          });
-          notes.push(`«${task.title}» could not start`);
-        }
+    }
+    // 2. Spawns whose outcome was unknown, on every pass and not only at
+    // start: the thread may appear, or the two minutes run out, at any time.
+    // Left to the next reload, a task stayed "starting" for good: it held a
+    // worker slot, and Stop, Retry and Close all refused it.
+    if (!fd.threadId && fd.spawnTicket) {
+      await this.settleSpawnTicket(slug, notes);
+      // Still in doubt (under two minutes old): looked up again before the next pass.
+      if (!fd.threadId && fd.spawnTicket) this.scheduleSpawnCheck(slug);
+    }
+    // 4. Tasks starting without a thread.
+    for (const task of record.tasks.tasks) {
+      if (task.state !== "starting" || task.threadId || !task.spawnTicket) continue;
+      const found = await this.findOwnThreadByTicket(task.spawnTicket);
+      if (found) {
+        await this.attachWorker(slug, task, found);
+        notes.push(`attached «${task.title}» by its ticket`);
+      } else if (Date.now() - Date.parse(task.spawnTicketAt ?? nowIso()) > SPAWN_TICKET_MS) {
+        this.roles.dropTicket(task.spawnTicket);
+        task.spawnTicket = null;
+        task.state = "failed";
+        task.finishedAt = nowIso();
+        task.result = { status: "failed", text: "could not start", turnId: null };
+        await this.store.saveTasks(slug);
+        await this.taskEntry(slug, task, "failed", `${task.ref}:${task.revision}:not-started`, {
+          text: "could not start",
+        });
+        notes.push(`«${task.title}» could not start`);
       }
     }
     // 6. Pending reset (also on the schedule, for a clear whose outcome was

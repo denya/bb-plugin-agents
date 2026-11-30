@@ -364,3 +364,100 @@ test("a start-up reconcile keeps looking for a spawn that is still in doubt", as
   expect(fd.spawnTicket).not.toBeNull();
   expect(timers.size).toBe(1);
 });
+
+// The same for a worker: a spawn with no HTTP status leaves the task "starting".
+// Only a plugin start settled it; until then it held a worker slot and Stop,
+// Retry and Close refused it.
+test("a task left starting by a spawn of unknown outcome is settled by the scheduled reconcile", async () => {
+  const { rt, store, world } = await setup({ desk: true });
+  world.status = "idle";
+  const old = new Date(Date.now() - 10 * 60_000).toISOString();
+  const task = {
+    ref: "t_ccccc1",
+    title: "Work",
+    kind: "text",
+    state: "starting",
+    threadId: null,
+    spawnTicket: "tk_1",
+    spawnTicketAt: old,
+    projectId: "proj_personal",
+    environmentId: null,
+    hostId: null,
+    provider: "claude-code",
+    model: "w",
+    modelLabel: "w",
+    reasoning: null,
+    where: { mode: "scratch" },
+    sources: [],
+    attachments: [],
+    authorised: [],
+    wake: false,
+    wakeDelivery: null,
+    brief: "x",
+    lastInstruction: null,
+    revision: 1,
+    eventCursor: 0,
+    needsYou: null,
+    result: null,
+    stoppedByPlugin: false,
+    createdAt: old,
+    startedAt: old,
+    finishedAt: null,
+    closedAt: null,
+  } as unknown as Task;
+  store.require("s").tasks.tasks.push(task);
+  expect(rt.liveCount("s")).toBe(1);
+  // What the 10-minute schedule runs.
+  await store.run("s", () => rt.reconcile("s", false));
+  expect(task.state).toBe("failed");
+  expect(task.spawnTicket).toBeNull();
+  expect(rt.liveCount("s")).toBe(0);
+  const card = store
+    .view("s")
+    .find((e): e is TaskEntry => e.kind === "task" && e.task === task.ref && e.event === "failed");
+  expect(card?.text).toBe("could not start");
+});
+
+test("a task whose thread appears by its ticket is attached by the scheduled reconcile", async () => {
+  const { rt, store, world } = await setup({ desk: true });
+  world.status = "idle";
+  const now = new Date().toISOString();
+  const task = {
+    ref: "t_ccccc2",
+    title: "Work",
+    kind: "text",
+    state: "starting",
+    threadId: null,
+    spawnTicket: "tk_2",
+    spawnTicketAt: now,
+    projectId: "proj_personal",
+    environmentId: null,
+    hostId: null,
+    provider: "claude-code",
+    model: "w",
+    modelLabel: "w",
+    reasoning: null,
+    where: { mode: "scratch" },
+    sources: [],
+    attachments: [],
+    authorised: [],
+    wake: false,
+    wakeDelivery: null,
+    brief: "x",
+    lastInstruction: null,
+    revision: 1,
+    eventCursor: 0,
+    needsYou: null,
+    result: null,
+    stoppedByPlugin: false,
+    createdAt: now,
+    startedAt: now,
+    finishedAt: null,
+    closedAt: null,
+  } as unknown as Task;
+  store.require("s").tasks.tasks.push(task);
+  world.own = [{ threadId: "thr_w9", metadata: { ticket: "tk_2", role: "worker" } }];
+  await store.run("s", () => rt.reconcile("s", false));
+  expect(task.threadId).toBe("thr_w9");
+  expect(task.spawnTicket).toBeNull();
+});
