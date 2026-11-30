@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.35
+
+- `bun run build` refuses to build from a working tree with uncommitted
+  changes, so a live build is always exactly a commit. `bun run build:dev`
+  builds local work without going live.
+- When an approval expires and the worker stops, the message you queued in
+  the worker's thread stays there instead of being deleted.
+
 ## 0.2.34
 
 - The memory skill no longer tells an agent that a note with an address or a
