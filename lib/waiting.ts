@@ -3,8 +3,10 @@
 // the "Waiting on you" bar inside the agent.
 //
 // A task in `needs_you` waits on the user until they handle it:
-// - a question in the work (STATUS: question) is handled once they read it in
-//   the agent chat, answer it (the follow-up revives the task) or dismiss it;
+// - a question in the work (STATUS: question) is an ordinary agent message,
+//   one short line the user answers in the chat: no yellow mark, no bar
+//. Only a question that keeps a card open
+//   in the worker's thread (an upload approval) still waits;
 // - an approval or a native question in the worker's thread blocks the
 //   worker, so reading the card does not handle it: it waits until it is
 //   answered in that thread (checkInteractions) or dismissed. Dismissing it,
@@ -56,6 +58,7 @@ export function waitingOnUser(
   for (const t of tasks) {
     if (t.state !== "needs_you" || !t.needsYou || t.needsYou.dismissedAt) continue;
     const entry = asked.get(t.ref) ?? null;
+    if (t.needsYou.type === "question" && !t.needsYou.interactionId) continue;
     if (t.needsYou.type === "question" && entry && isRead(entry, read)) continue;
     out.push({
       ref: t.ref,
@@ -108,12 +111,14 @@ export function latestTaskEntry(entries: readonly PublicEntry[], ref: string): s
  * dismissed one is history and loses the yellow (B-044).
  */
 export function needsCardLive(
-  entry: Pick<TaskEntry, "id" | "event">,
+  entry: Pick<TaskEntry, "id" | "event" | "needsType">,
   task: Pick<TaskView, "state" | "needsDismissed"> | undefined,
   latestId: string | null,
 ): boolean {
   return (
     entry.event === "needs_you" &&
+    // A question in the work is a plain message, never a yellow card.
+    entry.needsType !== "question" &&
     latestId === entry.id &&
     task?.state === "needs_you" &&
     !task.needsDismissed

@@ -73,41 +73,29 @@ const question = (text = "Which year?"): NeedsYou => ({
   interactionId: null,
 });
 
-test("a question waits until it is read; the dot and the pill agree", async () => {
+test("a question in the work is a plain message: no mark, the task still waits", async () => {
   const { rt } = await fakeRuntime({});
   const t = addTask(rt, "t_aaaaaa", question());
   const id = await ask(rt, t, "k1");
-  expect(counts(rt)).toEqual({ pill: 1, dot: 1 });
-  const s = summarize(rt, "s");
-  expect(s.waiting).toEqual([
-    {
-      ref: "t_aaaaaa",
-      title: "Work t_aaaaaa",
-      type: "question",
-      entryId: id,
-      threadId: "thr_t_aaaaaa",
-      routed: false,
-      text: "Which year?",
-    },
-  ]);
-  expect(waitingLabel(s.waiting)).toContain("a question from «Work t_aaaaaa»");
-  await markRead(rt, "s", [id]);
   expect(counts(rt)).toEqual({ pill: 0, dot: 0 });
-  // The task itself still waits for an answer: only the mark is gone.
+  expect(summarize(rt, "s").waiting).toEqual([]);
+  const entry = rt.store.view("s").find((e) => e.id === id) as TaskEntry;
+  const view = tasksList(rt, "s").find((v) => v.ref === t.ref);
+  expect(needsCardLive(entry, view, latestTaskEntry(rt.store.view("s"), t.ref))).toBe(false);
   expect(t.state).toBe("needs_you");
 });
 
-test("reading a later message leaves the question above it unread", async () => {
+test("a question that keeps a card open in the thread still waits until read", async () => {
   const { rt } = await fakeRuntime({});
-  const t = addTask(rt, "t_bbbbbb", question());
-  await ask(rt, t, "k1");
-  await rt.append("s", { kind: "agent", text: "Something else." });
-  const entries = rt.store.view("s");
-  await markRead(rt, "s", [entries[entries.length - 1]?.id as string]);
+  const t = addTask(rt, "t_bbbbbb", { ...question(), interactionId: "int_card" });
+  const id = await ask(rt, t, "k1");
   expect(counts(rt)).toEqual({ pill: 1, dot: 1 });
+  expect(waitingLabel(summarize(rt, "s").waiting)).toContain("a question from «Work t_bbbbbb»");
+  await markRead(rt, "s", [id]);
+  expect(counts(rt)).toEqual({ pill: 0, dot: 0 });
 });
 
-test("answering it in the worker's thread clears the mark", async () => {
+test("answering it in the worker's thread revives the work", async () => {
   const { rt, store } = await fakeRuntime({});
   const t = addTask(rt, "t_cccccc", question());
   await ask(rt, t, "k1");
@@ -118,14 +106,14 @@ test("answering it in the worker's thread clears the mark", async () => {
   expect(counts(rt)).toEqual({ pill: 0, dot: 0 });
 });
 
-test("dismiss takes the mark off; the next question shows again", async () => {
+test("dismiss takes the mark off; the next approval shows again", async () => {
   const { rt } = await fakeRuntime({});
-  const t = addTask(rt, "t_dddddd", question());
+  const t = addTask(rt, "t_dddddd", { type: "approval", text: "Run ls?", interactionId: "i1" });
   await ask(rt, t, "k1");
   await rt.store.run("s", () => dismissNeeds(rt, "s", "t_dddddd"));
   expect(counts(rt)).toEqual({ pill: 0, dot: 0 });
   expect(t.state).toBe("needs_you");
-  t.needsYou = question("And which month?");
+  t.needsYou = { type: "approval", text: "Run git?", interactionId: "i2" };
   await ask(rt, t, "k2");
   expect(counts(rt)).toEqual({ pill: 1, dot: 1 });
 });

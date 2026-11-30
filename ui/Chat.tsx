@@ -1794,7 +1794,7 @@ export function AgentChat({
             ? " · reply to check"
             : e.event === "failed"
               ? " · failed"
-              : e.event === "needs_you"
+              : e.event === "needs_you" && e.needsType !== "question"
                 ? live
                   ? " · needs your answer"
                   : latest && task?.needsDismissed
