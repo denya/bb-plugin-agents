@@ -8,6 +8,7 @@ import {
   followTakenOver,
   OWN_SCROLL_INPUTS,
   ownScrollEvent,
+  pressChangedContent,
   scrollsByInput,
 } from "./chatScroll.ts";
 
@@ -96,4 +97,15 @@ test("followTakenOver: their scroll with no change of size ends the follow", () 
 test("ownScrollEvent: the window ends at its last millisecond", () => {
   expect(ownScrollEvent(1149, 1150, null)).toBe(false);
   expect(ownScrollEvent(1150, 1150, null)).toBe(true);
+});
+
+test("a press that changes the content's height ends the follow; one that changes nothing does not", () => {
+  // The designer's check: a folded message opened under a following landing
+  // grew the chat by 293 px and the tapped row jumped 287 px up.
+  expect(pressChangedContent(1844, 2137)).toBe(true);
+  // Folding it back is theirs too.
+  expect(pressChangedContent(2137, 1844)).toBe(true);
+  // A star, a menu, a tap on plain text: the follow goes on.
+  expect(pressChangedContent(1844, 1844)).toBe(false);
+  expect(pressChangedContent(1844, 1844.4)).toBe(false);
 });

@@ -153,7 +153,8 @@ export function followsOwnSend(newestIsHis: boolean, sentAt: number, now: number
 // size until they scroll the list themselves (a wheel, a moving finger, a
 // scrolling key, or a scroll that changed no size); until then no scroll
 // event is theirs. A press or a resting finger does not end it: a tap while
-// a slow chat still loads must not leave it short of its end.
+// a slow chat still loads must not leave it short of its end. A press that
+// itself changes the content's height does (pressChangedContent).
 
 /** Where a landing keeps the list while it follows: the end or the "N new" line. */
 export type LandingFollow = "end" | "line" | null;
@@ -181,6 +182,17 @@ const SCROLL_KEYS = new Set([
 export function scrollsByInput(type: string, key?: string | null): boolean {
   if (type === "wheel" || type === "touchmove") return true;
   return type === "keydown" && SCROLL_KEYS.has(key ?? "");
+}
+
+/**
+ * Their press changed the content's height (a folded message opened, a fold
+ * line): that change is theirs, not late growth. The follow ends there, or
+ * the list would land again and carry the control away from under the
+ * finger. Heights are the content's, just before the press and one frame
+ * after it; a press that changes nothing leaves the follow on.
+ */
+export function pressChangedContent(before: number, after: number): boolean {
+  return Math.abs(after - before) >= 1;
 }
 
 /**

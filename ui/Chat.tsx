@@ -46,6 +46,7 @@ import {
   OWN_SCROLL_INPUTS,
   ownScrollEvent,
   type Placed,
+  pressChangedContent,
   scrollsByInput,
   wasAtBottomBefore,
 } from "../lib/chatScroll.ts";
@@ -1623,9 +1624,10 @@ export function AgentChat({
   // The landing follows late growth (B-124): every change of the content's
   // or the list's size lands again, until they scroll the list themselves
   // (a wheel, a moving finger, a scrolling key; a press or a resting finger
-  // does not count). The reading keeper above stands aside meanwhile and
-  // takes over from what is on screen when they scroll. Growth also updates
-  // the round "to the newest" button.
+  // does not count, unless the press itself changes the content's height).
+  // The reading keeper above stands aside meanwhile and takes over from what
+  // is on screen when they scroll. Growth also updates the round "to the
+  // newest" button.
   useLayoutEffect(() => {
     const el = scrollRef.current;
     const content = el?.firstElementChild;
@@ -1641,6 +1643,25 @@ export function AgentChat({
       reading.current = measureReading(el);
     };
     for (const t of OWN_SCROLL_INPUTS) el.addEventListener(t, stop, { passive: true });
+    // A press of theirs that changes the content's height (a folded message
+    // opened): the list must not land again and carry what they pressed away
+    // from under the finger. The height is compared one frame later, which is
+    // before the observer below hears of the change.
+    let pressFrame = 0;
+    const pressed = () => {
+      if (!following.current) return;
+      const before = content.getBoundingClientRect().height;
+      cancelAnimationFrame(pressFrame);
+      pressFrame = requestAnimationFrame(() => {
+        if (!following.current) return;
+        if (!pressChangedContent(before, content.getBoundingClientRect().height)) return;
+        following.current = null;
+        ownScrollUntil.current = 0;
+        atBottom.current = isAtBottom(el.scrollTop, el.scrollHeight, el.clientHeight);
+        reading.current = measureReading(el);
+      });
+    };
+    el.addEventListener("click", pressed, { passive: true });
     const ro = new ResizeObserver(() => {
       const step = followStep(following.current, {
         jumping: jumping(jumpUntil.current, Date.now()),
@@ -1658,6 +1679,8 @@ export function AgentChat({
     return () => {
       ro.disconnect();
       for (const t of OWN_SCROLL_INPUTS) el.removeEventListener(t, stop);
+      el.removeEventListener("click", pressed);
+      cancelAnimationFrame(pressFrame);
     };
   }, [landOn]);
   useEffect(() => {
