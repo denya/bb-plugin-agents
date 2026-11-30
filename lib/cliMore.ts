@@ -17,7 +17,7 @@ import {
   updateAgent,
 } from "./ops.ts";
 import { artifactsList, notesList, notesRemove, notesSave, starsList } from "./panel.ts";
-import { cliPoke } from "./probes.ts";
+import { cliPoke, probeSourcesHealth } from "./probes.ts";
 import { cliFire, cliToggle, pluginThread, RoutineCliError, routineRows } from "./routines.ts";
 import { type ImportRow, importItems, importRoutines } from "./routines-import.ts";
 import type { Runtime } from "./runtime.ts";
@@ -740,6 +740,18 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
             });
           throw err;
         }
+      },
+    }),
+    "probes check": cliCommand({
+      summary:
+        "Read every probe source once, as a probe does (WhatsApp store, Telegram archives, Gmail through gws): counts and ages only",
+      options: { json },
+      run: async ({ options }) => {
+        const rows = await probeSourcesHealth(rt);
+        const text = rows
+          .map((r) => `${r.ok ? "ok  " : "FAIL"} ${r.source}: ${r.detail}`)
+          .join("\n");
+        return out(options.json, rows, text);
       },
     }),
     threads: cliCommand({

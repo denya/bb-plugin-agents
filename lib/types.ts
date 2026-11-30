@@ -523,6 +523,8 @@ export interface Settings {
   whatsappMessagesDb: string;
   /** Telegram archives a tg-archive probe may read: comma-separated, `*` in folder names. */
   telegramArchives: string;
+  /** The gws CLI a gmail probe runs (read-only Gmail of the account gws is logged in to). */
+  gwsBinary: string;
   /** The model that checks a message before it goes into a thread. */
   verifierProvider: string;
   verifierModel: string;

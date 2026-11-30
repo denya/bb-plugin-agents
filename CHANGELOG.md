@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.2.39
+
+- `bb agents probes check` reads every probe source once, as a probe does:
+  the WhatsApp store, each Telegram archive and Gmail through gws. It shows
+  counts and ages only.
+
+## 0.2.38
+
+- Probes read Gmail too: a `gmail` source with sender addresses or @domains
+  and words, read through the gws CLI (the account gws is logged in to). The
+  probe sees message ids only; a run starts only when mail from a watched
+  sender or with a watched word arrived. Setting `gwsBinary`.
+- A probe that cannot read one source (say, gws is logged out) says so once
+  and keeps checking the others.
+- A new WhatsApp message wakes the probe about 20 seconds after the bridge
+  writes it, instead of waiting for the next check.
+- The run is told exactly which batch it covers: per chat «after X up to Y»,
+  and the Gmail message ids. Newer messages come in the next run.
+
 ## 0.2.37
 
 - The agent menu (right-click on an agent, or its "…" button) is drawn with

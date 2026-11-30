@@ -11,6 +11,7 @@ import {
   currentGapMinutes,
   gridDue,
   loadProbes,
+  noteWaWrite,
   type ProbeArgs,
   probeIO,
   probeRunSettled,
@@ -418,5 +419,111 @@ describe("poke", () => {
     for (let i = 0; i < 31; i++)
       last = (await cliPoke(f.rt, "s", { routine: "Покупатели" }, T0 + 2 * MINUTE)).status;
     expect(last).toBe("muted");
+  });
+});
+
+// ----- Gmail, the batch, the WhatsApp write wake (Architect's additions) -----------------
+
+describe("additions", () => {
+  type Reply = { exit?: number; json: unknown };
+  function gws(by: Record<string, Reply[]>) {
+    return async (args: string[]) => {
+      const method = args.slice(0, args.indexOf("--params")).join(" ");
+      const one = by[method]?.shift();
+      if (!one) throw new Error(`unexpected ${method}`);
+      return { exit: one.exit ?? 0, json: one.json };
+    };
+  }
+  const PROFILE = "gmail users getProfile";
+  const HIST = "gmail users history list";
+  const LIST = "gmail users messages list";
+  const gmail = { kind: "gmail", from: ["buyer@example.org"], terms: ["Cafe"] };
+
+  test("Gmail not logged in: one notice naming gws auth login; WhatsApp still wakes the run with its batch", async () => {
+    const { rt, wa, spawned } = await setup();
+    const real = probeIO.gws;
+    probeIO.gws = gws({
+      [PROFILE]: [{ json: { historyId: "100" } }],
+      [HIST]: [{ exit: 1, json: { error: { code: 401, reason: "authError" } } }],
+    });
+    try {
+      await saveWatcher(
+        rt,
+        { sources: [{ kind: "wa-db", jids: [A] }, gmail], everyMinutes: 5 },
+        T0,
+      );
+      wa.add("n1", A, T0 + MINUTE);
+      await sweepProbes(rt, T0 + 5 * MINUTE);
+    } finally {
+      probeIO.gws = real;
+    }
+    expect(spawned).toHaveLength(1);
+    const p = await probeOf(rt);
+    expect(p.state).toBe("failing");
+    expect(p.note).toContain("Gmail");
+    const notices = rt.store.require("s").chat.filter((e) => e.kind === "notice");
+    expect(notices.some((e) => "text" in e && String(e.text).includes("gws auth login"))).toBe(
+      true,
+    );
+    const brief = String(routineTasks(rt)[0]?.brief ?? "");
+    expect(brief).toContain("row after 0 up to 1");
+    expect(brief).toContain("anything newer comes in the next run");
+  });
+
+  test("new mail from a watched sender: the run gets the message ids; the seen ring takes them at settle", async () => {
+    const { rt, spawned } = await setup();
+    const real = probeIO.gws;
+    probeIO.gws = gws({
+      [PROFILE]: [{ json: { historyId: "100" } }],
+      [HIST]: [
+        {
+          json: {
+            history: [
+              { id: "101", messagesAdded: [{ message: { id: "abcdef01", labelIds: ["INBOX"] } }] },
+            ],
+            historyId: "105",
+          },
+        },
+      ],
+      [LIST]: [{ json: { messages: [{ id: "abcdef01" }] } }],
+    });
+    try {
+      await saveWatcher(rt, { sources: [gmail], everyMinutes: 2 }, T0);
+      await sweepProbes(rt, T0 + 2 * MINUTE);
+    } finally {
+      probeIO.gws = real;
+    }
+    expect(spawned).toHaveLength(1);
+    const brief = String(routineTasks(rt)[0]?.brief ?? "");
+    expect(brief).toContain("ids: abcdef01");
+    expect(brief).toContain("history 100 up to 105");
+    await finish(rt, routineTasks(rt)[0] as Task);
+    const p = await probeOf(rt);
+    expect(p.cursor["gmail:me"]).toBe("105");
+    expect(p.seen).toContain("gmail|abcdef01");
+  });
+
+  test("a write to the WhatsApp store makes the probe due before its grid; at most one read a minute", async () => {
+    const { rt, wa } = await setup();
+    await saveWatcher(rt, { sources: [{ kind: "wa-db", jids: [A] }], everyMinutes: 15 }, T0);
+    let reads = 0;
+    const real = probeIO.sql;
+    probeIO.sql = (path, sql) => {
+      reads += 1;
+      return real(path, sql);
+    };
+    try {
+      await sweepProbes(rt, T0 + 2 * MINUTE); // inside the grid step: not due
+      expect(reads).toBe(0);
+      noteWaWrite(wa.path, T0 + 2 * MINUTE);
+      await sweepProbes(rt, T0 + 2 * MINUTE + 20_000);
+      expect(reads).toBeGreaterThan(0);
+      const after = reads;
+      noteWaWrite(wa.path, T0 + 2 * MINUTE + 30_000);
+      await sweepProbes(rt, T0 + 2 * MINUTE + 40_000); // under a minute since the last read
+      expect(reads).toBe(after);
+    } finally {
+      probeIO.sql = real;
+    }
   });
 });
