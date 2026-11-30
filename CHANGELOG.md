@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.26
+
+- An agent that asks another agent is no longer woken by «taken, starting».
+  When the other agent starts work for the request, its answer is shown as a
+  line in the asker's chat and the asker is woken by the result. An answer
+  with no work behind it wakes the asker as before.
+- If that work ends with no result (it was stopped, closed, or could not
+  start), the asker is told so once, instead of waiting for good.
+
 ## 0.2.25
 
 - Messages you send in a row are passed on together. They already reached
