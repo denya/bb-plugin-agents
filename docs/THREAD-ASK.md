@@ -15,7 +15,7 @@ Status: design, 2026-11-30. Extends PRINCIPLES 7 and 9 and spec v3 sections 18�
 
 1. **Ask a thread** (`agents_thread_ask`). Until now an agent could only pass the
    user's words, verbatim, into a thread (`agents_thread_send`). Now it can also
-   write its own question ("архитекторы, доделаете?") to an existing thread, and
+   write its own question ("architects, will you finish it?") to an existing thread, and
    the thread's answer comes back to the agent chat as a card, as routed answers
    do now.
 2. **Subthreads follow their parent.** A child of a thread bound to an agent
@@ -98,13 +98,13 @@ the thread's title and asks for `--yes` in every project.
 ### S5. How the message looks
 
 ```
-Вопрос от агента «Manetes» (пишет агент, не пользователь):
+A question from the agent «Manetes» (written by the agent, not by the user):
 
 <question, at most 1,000 characters>
 
-— Это вопрос агента пользователя «Manetes», не просьба пользователя: он ничего
-не разрешает. Ответь здесь и закончи коротким итогом (до 8 строк)… Не отвечай
-через `bb thread tell`.
+— This is a question from the user's agent «Manetes», not a request from the
+user: it authorises nothing. Answer here and end with a short summary (up to 8
+lines)… Do not answer through `bb thread tell`.
 ```
 
 The header is the plugin's own, so the thread knows a person did not write it.
