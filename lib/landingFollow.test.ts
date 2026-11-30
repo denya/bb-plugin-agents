@@ -1,8 +1,15 @@
-// B-124: a chat's landing follows late growth until the user's first own
-// input; scroll events meanwhile are never theirs.
+// B-124: a chat's landing follows late growth until the user scrolls the
+// list; scroll events meanwhile are never theirs.
 
 import { expect, test } from "bun:test";
-import { followStep, followTakenOver, OWN_INPUT_EVENTS, ownScrollEvent } from "./chatScroll.ts";
+import {
+  firstFrameLands,
+  followStep,
+  followTakenOver,
+  OWN_SCROLL_INPUTS,
+  ownScrollEvent,
+  scrollsByInput,
+} from "./chatScroll.ts";
 
 const free = { jumping: false, lineOnPage: true };
 
@@ -32,8 +39,40 @@ test("ownScrollEvent: no scroll is theirs while a landing follows", () => {
   expect(ownScrollEvent(1100, 1150, null)).toBe(false);
 });
 
-test("the user's own inputs that end the follow", () => {
-  expect([...OWN_INPUT_EVENTS].sort()).toEqual(["keydown", "pointerdown", "touchstart", "wheel"]);
+test("only an input that scrolls ends the follow: a tap or a press never does", () => {
+  // No touchstart and no pointerdown: a finger resting on a chat that still
+  // loads, or a tap on a card's button, must not leave it short of its end.
+  expect([...OWN_SCROLL_INPUTS].sort()).toEqual(["keydown", "touchmove", "wheel"]);
+  expect(scrollsByInput("wheel")).toBe(true);
+  expect(scrollsByInput("touchmove")).toBe(true);
+  expect(scrollsByInput("touchstart")).toBe(false);
+  expect(scrollsByInput("pointerdown")).toBe(false);
+  for (const key of ["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "])
+    expect(scrollsByInput("keydown", key)).toBe(true);
+  for (const key of ["Tab", "Enter", "Escape", "a", "Shift", null])
+    expect(scrollsByInput("keydown", key)).toBe(false);
+});
+
+test("once they scrolled, a scroll right after a landing is theirs (the window is reset)", () => {
+  // The landing set its 150 ms window at 1000; their scroll came at 1030.
+  // While the window stood the event was not theirs, "at the end" stayed
+  // stale and the reading keeper stood aside. Ending the follow resets it.
+  expect(ownScrollEvent(1030, 1150, null)).toBe(false);
+  expect(ownScrollEvent(1030, 0, null)).toBe(true);
+});
+
+test("firstFrameLands: the first frame of a landing scrolls only if nothing took the view", () => {
+  const free = { navTookOver: false, jumping: false, stillFollowing: true, firstShow: false };
+  expect(firstFrameLands(free)).toBe(true);
+  // A reveal, a jump or a window of ours began in between: never, first show or not.
+  expect(firstFrameLands({ ...free, navTookOver: true })).toBe(false);
+  expect(firstFrameLands({ ...free, navTookOver: true, firstShow: true })).toBe(false);
+  expect(firstFrameLands({ ...free, jumping: true })).toBe(false);
+  expect(firstFrameLands({ ...free, jumping: true, firstShow: true })).toBe(false);
+  // They scrolled before the frame: an arrival does not pull them back…
+  expect(firstFrameLands({ ...free, stillFollowing: false })).toBe(false);
+  // …but a chat they have not seen yet lands once: not left at the top of its page.
+  expect(firstFrameLands({ ...free, stillFollowing: false, firstShow: true })).toBe(true);
 });
 
 test("followTakenOver: their scroll with no change of size ends the follow", () => {

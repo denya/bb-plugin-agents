@@ -150,14 +150,56 @@ export function followsOwnSend(newestIsHis: boolean, sentAt: number, now: number
 // its scroll event came after our 150 ms window and counted as theirs, so
 // the second landing pass at +400 ms was cancelled and the reading keeper
 // held the list 500 px above its end. Now the landing follows every change of
-// size until their own first input (wheel, touch, a key, a press on the
-// list); until then no scroll event is theirs.
+// size until they scroll the list themselves (a wheel, a moving finger, a
+// scrolling key, or a scroll that changed no size); until then no scroll
+// event is theirs. A press or a resting finger does not end it: a tap while
+// a slow chat still loads must not leave it short of its end.
 
 /** Where a landing keeps the list while it follows: the end or the "N new" line. */
 export type LandingFollow = "end" | "line" | null;
 
-/** The inputs that are theirs: the first one ends the landing's follow. */
-export const OWN_INPUT_EVENTS = ["wheel", "touchstart", "pointerdown", "keydown"] as const;
+/** The events that may carry a scroll of theirs (scrollsByInput decides). */
+export const OWN_SCROLL_INPUTS = ["wheel", "touchmove", "keydown"] as const;
+
+const SCROLL_KEYS = new Set([
+  "ArrowUp",
+  "ArrowDown",
+  "PageUp",
+  "PageDown",
+  "Home",
+  "End",
+  " ",
+  "Spacebar",
+]);
+
+/**
+ * Whether an input of theirs means to scroll the list: the first such input
+ * ends the landing's follow. A wheel and a moving finger do; a key only if
+ * it scrolls. A tap, a press and a resting finger never reach this (they are
+ * not listened for), so the follow goes on under them.
+ */
+export function scrollsByInput(type: string, key?: string | null): boolean {
+  if (type === "wheel" || type === "touchmove") return true;
+  return type === "keydown" && SCROLL_KEYS.has(key ?? "");
+}
+
+/**
+ * Whether a landing's first frame still scrolls the list. A navigation of
+ * ours that began since the landing was decided, or a jump under way, owns
+ * the view: never (a follow left armed through a jump would land after it).
+ * Their own scroll since then: only a chat shown for the first time lands,
+ * once and without following. They have seen nothing of it yet, and a finger
+ * moving while a slow chat opens must not leave it at the top of its page.
+ */
+export function firstFrameLands(s: {
+  navTookOver: boolean;
+  jumping: boolean;
+  stillFollowing: boolean;
+  firstShow: boolean;
+}): boolean {
+  if (s.navTookOver || s.jumping) return false;
+  return s.stillFollowing || s.firstShow;
+}
 
 /**
  * What the landing does when the content changes size: land again on its
@@ -191,7 +233,8 @@ export function ownScrollEvent(
 /**
  * While a landing follows, a scroll that came with no change of size and
  * moved the list off where the landing left it is theirs, though it sent no
- * input we listen for (find in page, focus moving into the list). Growth and
+ * input we listen for (the scrollbar, find in page, focus moving into the
+ * list, a selection dragged past the edge). Growth and
  * the browser's anchoring always change a size, and the observer lands again
  * before their scroll event, so they never count.
  */
