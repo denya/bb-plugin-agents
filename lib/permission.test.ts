@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { fakeRuntime } from "./fakes.ts";
 import { fitPermissionMode, permissionModeFor } from "./permission.ts";
 import type { Runtime } from "./runtime.ts";
-import { needsCodeProvider, resolveModel } from "./tasks.ts";
+import { judgeBriefLine, needsCodeProvider, resolveModel } from "./tasks.ts";
 import type { Task } from "./types.ts";
 
 // Modes BB reported live on 2026-11-30 (bb provider list --json).
@@ -73,6 +73,11 @@ describe("coding providers: judging is not coding", () => {
     expect(needsCodeProvider({ kind: "other", where: edit })).toBe(true);
     expect(needsCodeProvider({ kind: "judge", where: edit })).toBe(false);
     expect(needsCodeProvider({ kind: "judge", where: { mode: "read", path: "/x" } })).toBe(false);
+  });
+
+  test("a judge brief says read-only; in a project it names no work folder", () => {
+    expect(judgeBriefLine({ mode: "scratch" })).toContain("read and report");
+    expect(judgeBriefLine(edit)).toContain("Write nothing in the project");
   });
 
   test("a judge on acp-antigravity in a project resolves; other edit work is refused", async () => {

@@ -36,8 +36,11 @@ export function needsCodeProvider(args: Pick<StartArgs, "kind" | "where">): bool
 }
 
 /** Brief line of a review: it reads and reports, whatever its permission mode. */
-export const JUDGE_BRIEF_LINE =
-  "This is a review: read and report. Change nothing you review; write only your own result files.";
+export function judgeBriefLine(where: Where): string {
+  return where.mode === "edit"
+    ? "This is a review: read and report. Write nothing in the project; no edits, commits or pushes."
+    : "This is a review: read and report. Change nothing you review; write only your own result files.";
+}
 
 export interface StartArgs {
   title: string;
@@ -196,7 +199,7 @@ async function briefFooter(
       `Your workspace is shared with other work of this agent. Put every file you create under ./${workDirName()}/ and list those paths under FILES:.`,
     );
   }
-  if (args.kind === "judge") lines.push(JUDGE_BRIEF_LINE);
+  if (args.kind === "judge") lines.push(judgeBriefLine(args.where));
   if (args.where.mode === "read") {
     lines.push(`Folder to read (read-only; change nothing there): ${args.where.path}`);
   }
