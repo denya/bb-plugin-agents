@@ -1310,6 +1310,67 @@ function Routes({ slug }: { slug: string }) {
   );
 }
 
+/** Agents whose requests count as the user's for technical work (lib/delegate.ts). */
+function Delegates({ agent, others }: { agent: AgentSummary; others: readonly AgentSummary[] }) {
+  const rpc = useRpc<typeof rpcContract>();
+  const { act, line } = useAct();
+  const save = (delegates: string[]) =>
+    void act(() => rpc.call("agents.update", { slug: agent.slug, delegates }));
+  const nameOf = (slug: string) => others.find((a) => a.slug === slug)?.name ?? slug;
+  const addable = others.filter((a) => !a.archived && !agent.delegates.includes(a.slug));
+  return (
+    <div className="space-y-1.5 pt-2">
+      <div className="text-sm">Trusted delegates</div>
+      <p className="text-xs text-muted-foreground/80">
+        Their requests count as yours for technical work: changing any of this agent's work, picking
+        the model, saving notes, and approving builds, reloads, deploys, pushes to your own
+        repositories, your VM and your BB threads. Messages to people, payments, public posts and
+        forms on other sites still need your own yes.
+      </p>
+      {agent.delegates.length ? (
+        <div className="flex flex-wrap gap-1.5">
+          {agent.delegates.map((d) => (
+            <span
+              key={d}
+              className="inline-flex max-w-full items-center gap-1 rounded-md border border-border px-2 py-0.5 text-xs"
+            >
+              <span className="truncate">{nameOf(d)}</span>
+              <button
+                type="button"
+                className="text-muted-foreground hover:text-foreground"
+                aria-label={`Remove ${nameOf(d)}`}
+                onClick={() => save(agent.delegates.filter((x) => x !== d))}
+              >
+                ×
+              </button>
+            </span>
+          ))}
+        </div>
+      ) : (
+        <p className="text-xs text-muted-foreground">None: no agent can approve for you.</p>
+      )}
+      {addable.length ? (
+        <select
+          value=""
+          onChange={(e) => {
+            if (e.target.value) save([...agent.delegates, e.target.value]);
+          }}
+          className={`${field} appearance-auto`}
+          aria-label="Add a delegate"
+        >
+          <option value="">Add a delegate…</option>
+          {addable.map((a) => (
+            <option key={a.slug} value={a.slug}>
+              {a.name}
+            </option>
+          ))}
+        </select>
+      ) : null}
+      {line}
+    </div>
+  );
+}
+
 function SettingsPart({ agent }: { agent: AgentSummary }) {
   const rpc = useRpc<typeof rpcContract>();
   const navigate = useBbNavigate();
@@ -1386,7 +1447,7 @@ function SettingsPart({ agent }: { agent: AgentSummary }) {
       <WhereItWorks agent={agent} />
       <Section
         title="Other agents"
-        hint="Agents can ask each other. A request from an agent never stands in for the user's permission."
+        hint="Agents can ask each other. A request from an agent stands in for your permission only if you name it a delegate below."
       >
         {(["mayAsk", "mayBeAsked"] as const).map((k) => (
           <label key={k} className="flex items-center gap-2 text-sm">
@@ -1402,6 +1463,10 @@ function SettingsPart({ agent }: { agent: AgentSummary }) {
             {k === "mayAsk" ? "May ask other agents" : "May be asked by other agents"}
           </label>
         ))}
+        <Delegates
+          agent={agent}
+          others={(data?.agents ?? []).filter((a) => a.slug !== agent.slug)}
+        />
       </Section>
       <Section title="Advanced">
         <div className="space-y-2">

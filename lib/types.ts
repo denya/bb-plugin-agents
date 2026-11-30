@@ -79,6 +79,11 @@ export interface AgentJson {
   /** Talk switches. */
   mayAsk?: boolean;
   mayBeAsked?: boolean;
+  /**
+   * Agents (slugs) whose direct requests count as the user's for technical work
+   * (lib/delegate.ts). Set only by the user: the panel or the CLI, never a tool.
+   */
+  delegates?: string[];
   /** Skills of this agent: references to skill folders outside BB (lib/agentSkills.ts). */
   skills?: AgentSkill[];
 }
@@ -328,6 +333,11 @@ export interface UserEntry extends ChatBase {
         slug: string;
         exchange: ExchangeRef;
         returnOf?: { kind: "answer" | "result"; title: string | null };
+        /**
+         * The user's own message the request was made from, as the plugin quoted it
+         * (never the asking agent's wording): it may approve technical work it plainly approves.
+         */
+        userSource?: { text: string; ts: string };
       };
   /** The task ref this message continues (from the replied message or a task card). */
   replyTo: string | null;

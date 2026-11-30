@@ -223,8 +223,11 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 /** Verifier threads this plugin started, never a send target. */
 export const verifierThreads = new Set<string>();
 
-/** The default checker: a fresh hidden thread on the configured model, one turn. */
-export const threadVerifier: Verifier = async (rt, ctx) => {
+/**
+ * One check: a fresh hidden thread on the configured checker model, one turn,
+ * no tools, archived after. Also used by the approval check (lib/delegate.ts).
+ */
+export async function runCheck(rt: Runtime, prompt: string, title: string): Promise<VerifyOutcome> {
   const s = rt.settings;
   const model = `${s.verifierProvider}/${s.verifierModel}`;
   const start = Date.now();
@@ -255,9 +258,9 @@ export const threadVerifier: Verifier = async (rt, ctx) => {
       ...(s.verifierServiceTier ? { serviceTier: s.verifierServiceTier } : {}),
       permissionMode: "accept-edits",
       visibility: "hidden",
-      title: "Agents · send check",
+      title,
       pluginMetadata: { role: "verifier" },
-      input: [{ type: "text", text: verifierPrompt(ctx), mentions: [] }],
+      input: [{ type: "text", text: prompt, mentions: [] }],
     });
     threadId = thread.id;
     verifierThreads.add(thread.id);
@@ -289,7 +292,11 @@ export const threadVerifier: Verifier = async (rt, ctx) => {
       void rt.sdk.threads.archive({ threadId: id }).catch(() => undefined);
     }
   }
-};
+}
+
+/** The default send checker. */
+export const threadVerifier: Verifier = (rt, ctx) =>
+  runCheck(rt, verifierPrompt(ctx), "Agents · send check");
 
 // ----- the gate, as the send paths call it ---------------------------------------------
 

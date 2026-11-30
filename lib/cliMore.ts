@@ -210,7 +210,7 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
     }),
     set: cliCommand({
       summary:
-        "Change an agent: --section <name> | --no-section, --model, --provider, --reasoning, --emoji, --tags, --sync on|off",
+        "Change an agent: --section <name> | --no-section, --model, --provider, --reasoning, --emoji, --tags, --sync on|off, --delegates <agents> | --no-delegates",
       positionals: [{ name: "slug", description: "Agent slug", required: true }],
       options: {
         section: { type: "string", description: "Section name" },
@@ -224,6 +224,12 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
         emoji: { type: "string", description: "One emoji as the picture" },
         tags: { type: "string", description: "Shared-memory topic tags, comma-separated" },
         sync: { type: "string", description: "Copy notes to shared memory: on | off" },
+        delegates: {
+          type: "string",
+          description:
+            "Agent slugs, comma-separated, whose requests count as yours for technical work",
+        },
+        "no-delegates": { type: "boolean", description: "Remove all delegates" },
         json,
       },
       run: async ({ positionals, options }, ctx) => {
@@ -264,6 +270,17 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
               }
             : {}),
           ...(options.sync ? { hindsightSync: options.sync === "on" } : {}),
+          ...(options["no-delegates"]
+            ? { delegates: [] }
+            : options.delegates !== undefined
+              ? {
+                  delegates: options.delegates
+                    .split(",")
+                    .map((d) => d.trim())
+                    .filter(Boolean)
+                    .map(needAgent),
+                }
+              : {}),
         });
         return out(options.json, a, `Saved ${a.name}.`);
       },

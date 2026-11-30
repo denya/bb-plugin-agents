@@ -145,6 +145,7 @@ export const rpcContract = defineRpcContract({
         hindsightSync: z.boolean().optional(),
         mayAsk: z.boolean().optional(),
         mayBeAsked: z.boolean().optional(),
+        delegates: z.array(z.string().min(1).max(80)).max(10).optional(),
       })
       .strict(),
     output: json<AgentSummary>(),

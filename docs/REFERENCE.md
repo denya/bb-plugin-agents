@@ -114,6 +114,24 @@ note in the log, except into a client thread (`clientAgents`,
 `bb agents check <slug> --thread <id> [--request <text>] <question>` runs the
 check on a question without sending it (for tests).
 
+### Delegates
+
+In an agent's Settings → Other agents → Trusted delegates (or `bb agents set
+<slug> --delegates <slug,…>` / `--no-delegates`, refused from the plugin's own
+threads) the user names agents whose requests count as theirs for technical
+work. In a turn that answers a delegate's direct request (not one passed
+through it, not a work result it returns) the agent may tell, steer, stop or
+close any of its work, pick provider and model, and save notes. Outside actions
+it passes in `authorised` go to an approval check first: the send check's model,
+in a fresh hidden thread, confirms each is technical work on the user's own
+systems (build, reload, deploy, push to their own repository, their VM, their
+BB threads). Messages to people, payments, bookings, public posts and forms on
+third-party sites never pass; a check that is down refuses. A request whose
+source is the user's own message, quoted by the plugin (never the asking
+agent's wording), approves through the same check what that message plainly
+approves, from any agent. Routines and writes into the user's threads stay with
+the user's own message.
+
 ## CLI
 
 `bb agents list | create [<name>] [--role …] [--preset companion|plugin-expert|researcher]

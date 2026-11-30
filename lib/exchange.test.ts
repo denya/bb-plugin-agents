@@ -176,7 +176,9 @@ test("in an exchange turn the plugin refuses what needs the user", async () => {
   runTurn(rt, "sandbox-b", lastUser(rt, "sandbox-b").id);
   const r = (tool: string, args: Record<string, unknown>) =>
     exchangeRefusal(rt, "sandbox-b", tool, args);
-  expect(r("agents_task_start", { authorised: ["send the email"] })).not.toBeNull();
+  // The request quotes the user's own message: `authorised` goes to the approval
+  // check in startTask (lib/delegate.test.ts), not a refusal here.
+  expect(r("agents_task_start", { authorised: ["send the email"] })).toBeNull();
   expect(r("agents_task_start", {})).toBeNull();
   // Only the user picks a model; an exchange turn cannot.
   for (const pick of [{ provider: "codex" }, { model: "gpt-6.2-sol" }, { reasoning: "xhigh" }])

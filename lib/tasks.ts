@@ -3,6 +3,7 @@
 import { z } from "zod";
 import { markMissing } from "./artifacts.ts";
 import { computerBriefLines, ensurePlace, type PlaceForTask, whyNoComputer } from "./computer.ts";
+import { approvedInTurn, approveForTurn, DELEGATE_BRIEF_LINE, delegateOfTurn } from "./delegate.ts";
 import { EXCHANGE_BRIEF_LINE, exchangeOfTurn, turnEntry, wakeTask } from "./exchange.ts";
 import { sourceLines } from "./find.ts";
 import { findFollowupTarget, followupRefusal } from "./followup.ts";
@@ -240,6 +241,8 @@ export function assertMayAuthorise(
 ): void {
   if (!authorised?.length) return;
   if (turnEntry(rt, slug)?.sender.kind === "user") return;
+  // A delegate's request, or the user's quoted words, after the approval check passed.
+  if (approvedInTurn(rt, slug, authorised)) return;
   const woken = wakeTask(rt, slug);
   if (woken && !woken.exchange && !woken.routine) {
     const allowed = woken.authorised ?? [];
@@ -259,6 +262,7 @@ export async function startTask(
   slug: string,
   args: StartArgs,
 ): Promise<{ ref: string; state: string }> {
+  await approveForTurn(rt, slug, args.authorised);
   assertMayAuthorise(rt, slug, args.authorised);
   const record = rt.store.require(slug);
   // A follow-up on recent work goes to that work (agents_task_tell), not to a new worker.
@@ -313,7 +317,7 @@ export async function startTask(
       );
     place = await ensurePlace(rt.sdk, slug);
   }
-  const brief = `${args.brief.trim()}\n${await briefFooter(rt, slug, args, place)}${exchange ? `\n${EXCHANGE_BRIEF_LINE}` : ""}`;
+  const brief = `${args.brief.trim()}\n${await briefFooter(rt, slug, args, place)}${exchange ? `\n${delegateOfTurn(rt, slug) ? DELEGATE_BRIEF_LINE : EXCHANGE_BRIEF_LINE}` : ""}`;
   const now = new Date().toISOString();
   const task: Task = {
     ref,
@@ -398,7 +402,12 @@ export async function tellTask(
 ): Promise<{ state: string; note?: string }> {
   // Approvals travel on a follow-up only from the user's own message, never from a
   // wake (it could move one task's approval to another).
-  if (args.authorised?.length && turnEntry(rt, slug)?.sender.kind !== "user")
+  await approveForTurn(rt, slug, args.authorised);
+  if (
+    args.authorised?.length &&
+    turnEntry(rt, slug)?.sender.kind !== "user" &&
+    !approvedInTurn(rt, slug, args.authorised)
+  )
     throw new Error(
       "Refused: this turn is not the user's own message, so a follow-up cannot carry outside actions. Send it without `authorised`, or ask the user.",
     );
@@ -817,8 +826,9 @@ export async function remember(
     await rt.rebuildSeed(slug);
     return { used, limit };
   }
-  // A standing rule is the user's: a wake (a worker's web text), another agent or `say` cannot set one.
-  if (turnEntry(rt, slug)?.sender.kind !== "user")
+  // A standing rule is the user's: a wake (a worker's web text), another agent or `say`
+  // cannot set one. A delegate the user named can (lib/delegate.ts).
+  if (turnEntry(rt, slug)?.sender.kind !== "user" && !delegateOfTurn(rt, slug))
     throw new Error(
       "Refused: a standing note needs the user's own message; this turn is a wake, another agent, another thread or the bb agents say command. Keep it in working notes or ask the user.",
     );

@@ -4,6 +4,7 @@
 // returns are queued in memory and delivered after the receiver's step.
 
 import { randomBytes } from "node:crypto";
+import { delegateOfTurn, mayCheckApproval } from "./delegate.ts";
 import { sha256 } from "./ids.ts";
 import { isSandbox, type Runtime } from "./runtime.ts";
 import type { ExchangeItem, ExchangeRef, PendingReturn, Task, UserEntry } from "./types.ts";
@@ -45,7 +46,12 @@ export function exchangeOfTurn(rt: Runtime, slug: string): ExchangeRef | null {
   return wakeTask(rt, slug)?.exchange ?? null;
 }
 
-/** Plugin-side refusals in an exchange turn. */
+/**
+ * Plugin-side refusals in an exchange turn. A turn that answers one of the
+ * agent's delegates (lib/delegate.ts) may change any work, pick the model and
+ * save notes; its `authorised` and those carried by the user's quoted words go
+ * to the approval check in startTask and tellTask instead of a refusal here.
+ */
 export function exchangeRefusal(
   rt: Runtime,
   slug: string,
@@ -55,17 +61,20 @@ export function exchangeRefusal(
   const x = exchangeOfTurn(rt, slug);
   if (!x) return null;
   const why = "This turn answers another agent, not the user";
+  const delegate = delegateOfTurn(rt, slug) !== null;
+  const authorises = Array.isArray(args.authorised) && args.authorised.length > 0;
   switch (tool) {
     case "agents_task_start":
-      if (Array.isArray(args.authorised) && args.authorised.length)
+      if (authorises && !mayCheckApproval(rt, slug))
         return `${why}: it cannot authorise outside actions. Start the work without them, or ask the user.`;
-      // Only the user picks a model; work for another agent runs on the default.
-      if (args.provider || args.model || args.reasoning)
+      // Only the user (or their delegate) picks a model; work for another agent runs on the default.
+      if (!delegate && (args.provider || args.model || args.reasoning))
         return `${why}: only the user picks the model. Start the work without provider, model or reasoning.`;
       return null;
     case "agents_task_tell":
     case "agents_task_stop":
     case "agents_task_close": {
+      if (delegate) return null;
       const task = rt.store.require(slug).tasks.tasks.find((t) => t.ref === args.ref);
       return task?.exchange?.id === x.id
         ? null
@@ -76,7 +85,9 @@ export function exchangeRefusal(
     case "agents_route_forget":
       return `${why}: nothing goes into the user's own threads from here.`;
     case "agents_remember":
-      return args.target === "note" ? `${why}: another agent cannot set a standing rule.` : null;
+      return args.target === "note" && !delegate
+        ? `${why}: another agent cannot set a standing rule.`
+        : null;
     case "agents_routine_save":
     case "agents_routine_do":
       return `${why}: routines are made and changed only in the user's own message.`;
@@ -100,7 +111,7 @@ function sourceOf(
   from: string,
   about: string | undefined,
   direct: string | null,
-): { label: string; quote: string } | null {
+): { label: string; quote: string; user?: { text: string; ts: string } } | null {
   const name = rt.store.require(from).agent.name;
   const result = (t: Task | undefined) =>
     t?.result?.text
@@ -117,6 +128,7 @@ function sourceOf(
       return {
         label: `the user's message in the chat of ${name} (${fmtDate(e.ts)})`,
         quote: e.text,
+        user: { text: e.text.slice(0, SOURCE_MAX), ts: e.ts },
       };
     if (e.sender.kind === "agent") {
       const asker = rt.store.get(e.sender.slug)?.agent.name ?? e.sender.slug;
@@ -169,7 +181,10 @@ export async function ask(
   // Step 1, asker's queue: checks, the item, the outgoing line.
   const step1 = await rt.store.run(
     from,
-    async (): Promise<{ refused: string } | { item: ExchangeItem; text: string }> => {
+    async (): Promise<
+      | { refused: string }
+      | { item: ExchangeItem; text: string; userSource: { text: string; ts: string } | null }
+    > => {
       const me = rt.store.require(from).agent;
       if (!to) return { refused: `There is no agent called «${args.agent}».` };
       if (to === from) return { refused: "That is you." };
@@ -231,11 +246,11 @@ export async function ask(
         exchange: item.id,
         eventKey: `${item.id}:out`,
       });
-      return { item, text: composeAsk(me.name, args.request, src) };
+      return { item, text: composeAsk(me.name, args.request, src), userSource: src.user ?? null };
     },
   );
   if ("refused" in step1) return step1;
-  const { item, text } = step1;
+  const { item, text, userSource } = step1;
   // Step 2, receiver's queue (chatSend takes it): the incoming message and the outbox.
   try {
     await rt.chatSend(item.to, {
@@ -248,6 +263,7 @@ export async function ask(
         kind: "agent",
         slug: from,
         exchange: { id: item.id, asker: from, depth: item.depth, chain: item.chain },
+        ...(userSource ? { userSource } : {}),
       },
     });
     return { state: "sent" };

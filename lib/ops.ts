@@ -5,6 +5,7 @@ import { readSkillRef, refreshSkillRefs, withoutSkill, withSkill } from "./agent
 import { markMissing } from "./artifacts.ts";
 import { clearAvatar, decodeDataUrl, isSingleEmoji, writeAvatar } from "./avatar.ts";
 import { type Activity, activityOf } from "./bindings.ts";
+import { delegatesOf } from "./delegate.ts";
 import { sha256, slugify } from "./ids.ts";
 import { alignSync } from "./notes.ts";
 import { findPreset, isOwnCheckout, pluginSourceDir } from "./presets.ts";
@@ -57,6 +58,8 @@ export interface AgentSummary {
   activity: Activity;
   mayAsk: boolean;
   mayBeAsked: boolean;
+  /** Agents whose requests count as the user's for technical work (lib/delegate.ts). */
+  delegates: string[];
   role: string;
   bindings: Array<{ projectId?: string; path?: string; note: string; label: string }>;
   /** Routines that are on (not paused, blocked or spent), for the header button. */
@@ -116,6 +119,7 @@ export function summarize(rt: Runtime, slug: string): AgentSummary {
     activity: activityOf(rt, slug),
     mayAsk: record.agent.mayAsk !== false,
     mayBeAsked: record.agent.mayBeAsked !== false,
+    delegates: delegatesOf(rt, slug),
     hindsightTags: record.agent.hindsightTags,
     bindings: record.agent.bindings.map((b) => ({
       ...b,
@@ -203,6 +207,8 @@ export interface AgentUpdate {
   hindsightSync?: boolean | undefined;
   mayAsk?: boolean | undefined;
   mayBeAsked?: boolean | undefined;
+  /** Delegate agents (slugs); [] clears. */
+  delegates?: string[] | undefined;
 }
 
 /** The agent's default front-desk model, without the composer's pick. */
@@ -289,6 +295,17 @@ export async function updateAgent(rt: Runtime, input: AgentUpdate): Promise<Agen
     }
     if (input.mayAsk !== undefined) a.mayAsk = input.mayAsk;
     if (input.mayBeAsked !== undefined) a.mayBeAsked = input.mayBeAsked;
+    if (input.delegates !== undefined) {
+      const list = [...new Set(input.delegates.map((d) => d.trim()).filter(Boolean))];
+      const bad = list.filter((d) => d === input.slug || !rt.store.get(d));
+      if (bad.length)
+        throw new Error(
+          `Not a delegate: ${bad.join(", ")} (an agent cannot be its own delegate; name existing agents).`,
+        );
+      if (list.length > 10) throw new Error("At most 10 delegates.");
+      if (list.length) a.delegates = list;
+      else delete a.delegates;
+    }
     if (input.hindsightSync !== undefined && input.hindsightSync !== a.hindsightSync) {
       a.hindsightSync = input.hindsightSync;
       // On marks existing notes pending; off stops sending, retracts nothing.

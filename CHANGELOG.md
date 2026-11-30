@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Trusted delegates: in an agent's settings the user can name other agents
+  whose requests count as theirs for technical work. A delegate's request may
+  change any of the agent's work, pick the model and save notes, and approve
+  builds, reloads, deploys and pushes to the user's own repositories; a
+  separate model checks each approval first. Messages to people, payments,
+  public posts and forms on other sites still need the user. The user's own
+  words, quoted by the plugin in another agent's request, approve technical
+  work they plainly approve, through the same check. Before, any request from
+  another agent was refused these, and approved work got stuck.
 - An agent's default model can be on any provider BB has (Codex,
   Antigravity and others), not only Claude Code; the settings picker shows
   their tabs. A new provider starts a new session for the agent, with the
