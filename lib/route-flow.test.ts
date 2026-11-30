@@ -4,6 +4,7 @@
 import { expect, test } from "bun:test";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { markTainted } from "./ask.ts";
 import { setThread } from "./bindings.ts";
 import { fakeRuntime } from "./fakes.ts";
 import { deliver, routeGone, routeInteraction, takeBack, threadSend, trackRoute } from "./route.ts";
@@ -349,5 +350,14 @@ test("A failed check sends nothing; deliver refuses an unchecked task", async ()
   rt.store.require("s").tasks.tasks.push(task);
   await deliver(rt, "s", task);
   expect(task.state).toBe("failed");
+  expect(calls.some((c) => c.method === "threads.send")).toBe(false);
+});
+
+test("Checker down: a verbatim forward from a turn that peeked waits instead of going unchecked", async () => {
+  const { rt, calls } = await setup();
+  rt.verifier = async () => ({ outage: "no answer in 45 s", model: "fake/check", ms: 45_000 });
+  markTainted(rt, "s");
+  const out = await threadSend(rt, "s", { source: `src:thread:${FOREIGN}`, key: "бар" });
+  expect(out).toMatchObject({ state: "blocked" });
   expect(calls.some((c) => c.method === "threads.send")).toBe(false);
 });
