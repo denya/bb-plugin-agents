@@ -25,6 +25,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import type { rpcContract } from "../contract.ts";
+import { cardLive, outcomeLabel } from "../lib/cardAsk.ts";
 import { edgeLoad, nextWaiting, showToEnd, waitingInChat } from "../lib/chatNav.ts";
 import { chatNum } from "../lib/chatNum.ts";
 import {
@@ -710,6 +711,88 @@ function StatusLine({
         ) : null}
       </span>
     </div>
+  );
+}
+
+// ----- a worker's card, in the agent's chat (B-078) -------------------------------------------
+
+/**
+ * A card in a worker's thread that waits on the user (a login, an upload, an
+ * approval, a question), shown where the user talks to the agent: one line of
+ * what is needed, in the chat's language, and the card itself under it (the
+ * worker thread's own view, where BB renders the card and its buttons). Once
+ * the card is answered the line stays, folded, with how it ended.
+ */
+function CardAsk({
+  entry,
+  task,
+  live,
+  expanded,
+  onToggle,
+  onOpen,
+}: {
+  entry: TaskEntry;
+  task: TaskView | undefined;
+  live: boolean;
+  expanded: boolean;
+  onToggle: () => void;
+  onOpen: () => void;
+}) {
+  const threadId = task?.threadId ?? entry.thread;
+  const btn =
+    "rounded px-1.5 py-0.5 text-xs font-medium text-foreground hover:bg-state-hover [@media(hover:none)_and_(pointer:coarse)]:px-2.5 [@media(hover:none)_and_(pointer:coarse)]:py-1.5";
+  if (!live) {
+    const outcome =
+      entry.cardOutcome ??
+      (task?.needsDismissed && task.interactionId === entry.cardId ? "dismissed" : null);
+    return (
+      <div
+        className="my-2 flex min-w-0 items-start gap-2 text-xs text-muted-foreground"
+        data-entry={entry.id}
+      >
+        <Icon name={outcome === "done" ? "Check" : "CircleX"} className="mt-px size-3.5 shrink-0" />
+        <span className="min-w-0 flex-1 break-words">
+          {entry.text ?? entry.title}
+          <span className="whitespace-nowrap"> · {outcome ? outcomeLabel(outcome) : "closed"}</span>
+        </span>
+        {threadId ? (
+          <button
+            type="button"
+            className={`${btn} shrink-0 text-muted-foreground`}
+            onClick={onOpen}
+          >
+            Open
+          </button>
+        ) : null}
+      </div>
+    );
+  }
+  return (
+    <section
+      aria-label="Waiting on you"
+      className="my-2 rounded-md border-l-2 border-warning bg-warning/10 py-1.5 pl-2 pr-1"
+      data-entry={entry.id}
+    >
+      <div className="flex min-w-0 items-start gap-2">
+        <Icon name="AlertCircle" className="mt-0.5 size-4 shrink-0 text-warning-text" />
+        <div className="min-w-0 flex-1">
+          <p className="break-words text-sm text-foreground">{entry.text ?? entry.title}</p>
+          <p className="truncate text-xs text-muted-foreground">{entry.title}</p>
+        </div>
+        <span className="flex shrink-0 flex-wrap justify-end gap-0.5">
+          {threadId ? (
+            <button type="button" className={btn} onClick={onToggle} aria-expanded={expanded}>
+              {expanded ? "Hide card" : "Show card"}
+            </button>
+          ) : null}
+        </span>
+      </div>
+      {expanded && threadId ? (
+        <div className="mt-1.5 mr-1 h-[min(420px,55vh)] overflow-hidden rounded-md border border-border bg-background">
+          <ThreadChat threadId={threadId} variant="compact" />
+        </div>
+      ) : null}
+    </section>
   );
 }
 
@@ -1517,6 +1600,11 @@ export function AgentChat({
   const hiddenCards = new Set(
     allWaiting.filter((i) => hiddenWaiting.has(waitingKey(i))).map((i) => i.entryId),
   );
+  // Worker cards in the chat (B-078): the newest that waits opens by itself.
+  const [cardOpen, setCardOpen] = useState<Record<string, boolean>>({});
+  let newestLiveCard: string | null = null;
+  for (const e of entries)
+    if (e.kind === "task" && e.cardId && cardLive(e, taskByRef.get(e.task))) newestLiveCard = e.id;
   const dismiss = (i: WaitingItem) => {
     const key = waitingKey(i);
     const toggle = (on: boolean) =>
@@ -1788,6 +1876,24 @@ export function AgentChat({
           caption={starred.has(`e:${e.id}`) ? <span>{agentName}</span> : undefined}
         />,
       );
+    } else if (e.kind === "task" && e.cardId) {
+      // A worker's card: shown whether or not it is the task's newest entry (B-078).
+      const task = taskByRef.get(e.task);
+      const live = cardLive(e, task) && !hiddenCards.has(e.id);
+      const thread = task?.threadId ?? e.thread;
+      rows.push(
+        <CardAsk
+          key={e.id}
+          entry={e}
+          task={task}
+          live={live}
+          expanded={live && (cardOpen[e.id] ?? e.id === newestLiveCard)}
+          onToggle={() =>
+            setCardOpen((m) => ({ ...m, [e.id]: !(m[e.id] ?? e.id === newestLiveCard) }))
+          }
+          onOpen={() => open(e.task, e.title, thread)}
+        />,
+      );
     } else if (e.kind === "task") {
       const task = taskByRef.get(e.task);
       const latest = latestOfTask.get(e.task) === e.id;
@@ -1815,7 +1921,12 @@ export function AgentChat({
             <button
               type="button"
               className="rounded px-1 hover:bg-state-hover hover:text-foreground"
-              onClick={() => navigate.toThread(link.threadId)}
+              onClick={() =>
+                // A worker's own thread opens beside the chat; a routed one is the user's.
+                task?.routed
+                  ? navigate.toThread(link.threadId)
+                  : open(e.task, e.title, link.threadId)
+              }
             >
               Open thread
             </button>

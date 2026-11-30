@@ -413,6 +413,10 @@ export interface TaskEntry extends ChatBase {
   link?: { threadId: string; title: string };
   /** A worker's question the agent asks in its own words: a status line only. */
   askedBy?: "agent";
+  /** A card in the worker's thread this line shows in the chat (B-078, lib/cardAsk.ts). */
+  cardId?: string;
+  /** How that card ended; unset while it waits. */
+  cardOutcome?: "done" | "declined" | "cancelled" | "expired" | "closed" | "dismissed";
 }
 
 export interface NoticeEntry extends ChatBase {

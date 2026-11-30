@@ -10,6 +10,7 @@ import { z } from "zod";
 import { skillsBlock } from "./agentSkills.ts";
 import { addArtifactsFromEntry } from "./artifacts.ts";
 import { agePendingAsk } from "./ask.ts";
+import { type CardLike, cardAsk, cardOutcome } from "./cardAsk.ts";
 import {
   agentPlace,
   bindPlace,
@@ -607,14 +608,24 @@ export class Runtime {
     // Routines: the model turns "tomorrow at 18:30" into a time from this line.
     extra.push(`Now: ${nowLine(Date.now(), this.clockZone())}`);
     // The language the user mostly writes in here; rule 4 answers in it.
-    const own: string[] = [];
-    for (const e of [...this.store.view(slug)].reverse()) {
-      if (e.kind === "user" && e.sender.kind === "user") own.push(e.text);
-      if (own.length >= 50) break;
-    }
-    extra.push(
-      `Chat language: ${conversationLanguage(own.reverse(), `${this.identityOf(slug)}\n${opts.text ?? ""}`)}`,
+    extra.push(`Chat language: ${this.chatLanguage(slug, opts.text ?? "")}`);
+    // Cards in workers' threads that wait on the user (B-078): the chat shows
+    // each with its line and the card itself, so the agent points there.
+    const cards = record.tasks.tasks.filter(
+      (t) =>
+        t.state === "needs_you" &&
+        !!t.needsYou?.interactionId &&
+        !t.needsYou.dismissedAt &&
+        !t.route,
     );
+    if (cards.length)
+      extra.push(
+        "Cards from your work wait on the user. This chat shows each one right here, with one line of what is needed and the card itself, so the user acts in this chat. When you mention one, say it is here in the chat just above; never only «a card came in BB».",
+        ...cards.map(
+          (t) =>
+            `- card · «${t.title.replace(/\s+/g, " ").slice(0, 80)}» ${t.ref}: ${(t.needsYou?.text ?? "").replace(/\s+/g, " ").slice(0, 200)}`,
+        ),
+      );
     // "@Name" in the user's message means they want that agent asked.
     const askable = this.askableAgents(slug);
     if (opts.text && opts.sender.kind === "user") {
@@ -1586,6 +1597,16 @@ export class Runtime {
     });
   }
 
+  /** The language the user mostly writes in, in this agent's chat. */
+  chatLanguage(slug: string, text = ""): string {
+    const own: string[] = [];
+    for (const e of [...this.store.view(slug)].reverse()) {
+      if (e.kind === "user" && e.sender.kind === "user") own.push(e.text);
+      if (own.length >= 50) break;
+    }
+    return conversationLanguage(own.reverse(), `${this.identityOf(slug)}\n${text}`);
+  }
+
   async taskEntry(
     slug: string,
     task: Task,
@@ -1599,6 +1620,7 @@ export class Runtime {
       ranMs?: number | undefined;
       link?: { threadId: string; title: string };
       askedBy?: "agent";
+      cardId?: string;
     } = {},
   ): Promise<TaskEntry | null> {
     return this.appendEntry(slug, {
@@ -1617,6 +1639,7 @@ export class Runtime {
       ...(extra.ranMs !== undefined ? { ranMs: extra.ranMs } : {}),
       ...(extra.link ? { link: extra.link } : {}),
       ...(extra.askedBy ? { askedBy: extra.askedBy } : {}),
+      ...(extra.cardId ? { cardId: extra.cardId } : {}),
       eventKey: key,
     }) as Promise<TaskEntry | null>;
   }
@@ -2480,16 +2503,21 @@ export class Runtime {
       const kind = interaction.payload.kind;
       const type: NeedsYou["type"] = kind === "approval" ? "approval" : "native-question";
       const text = describeInteraction(interaction);
+      // The line the chat shows, in the chat's language (B-078).
+      const ask = cardAsk(interaction as CardLike, this.chatLanguage(info.slug));
       task.state = "needs_you";
       task.needsYou = { type, text, interactionId: interaction.id, since: nowIso() };
       await this.store.saveTasks(info.slug);
       await this.taskEntry(info.slug, task, "needs_you", `${interaction.id}:needs_you`, {
-        text,
+        text: ask,
         needsType: type,
-        link: { threadId: thread.id, title: task.title },
+        cardId: interaction.id,
+        ...(task.route ? { link: { threadId: thread.id, title: task.title } } : {}),
       });
+      // An earlier card of the same task that is over gets its outcome.
+      await this.settleCards(info.slug);
       this.signal(info.slug, "task");
-      await this.notify(info.slug, task, text, "needs_you");
+      await this.notify(info.slug, task, ask, "needs_you");
     });
   }
 
@@ -2541,6 +2569,42 @@ export class Runtime {
     }
     if (changed) {
       await this.store.saveTasks(slug);
+      this.signal(slug, "task");
+    }
+    await this.settleCards(slug);
+  }
+
+  /**
+   * Card lines in the chat (B-078) whose card no longer waits get how it
+   * ended: submitted, declined, cancelled, timed out, or dismissed by the
+   * user. A line whose card the task still waits on is left alone.
+   */
+  async settleCards(slug: string): Promise<void> {
+    const record = this.store.require(slug);
+    for (const e of this.store.view(slug)) {
+      if (e.kind !== "task" || !e.cardId || e.cardOutcome) continue;
+      const task = record.tasks.tasks.find((t) => t.ref === e.task);
+      const threadId = task?.threadId ?? e.thread;
+      const waiting = task?.state === "needs_you" && task.needsYou?.interactionId === e.cardId;
+      if (waiting && !task?.needsYou?.dismissedAt) continue;
+      let outcome: TaskEntry["cardOutcome"] | null = null;
+      if (waiting) outcome = "dismissed";
+      else if (threadId) {
+        try {
+          const card = await this.sdk.threads.interactions.get({
+            threadId,
+            interactionId: e.cardId,
+          });
+          outcome = cardOutcome(card as CardLike);
+        } catch {
+          // A failed read may be passing: try again at the next check, unless
+          // the work is gone, when the card cannot wait any more.
+          if (task && task.state !== "closed") continue;
+          outcome = "closed";
+        }
+      } else outcome = "closed";
+      if (!outcome) continue;
+      await this.store.patch(slug, e.id, { cardOutcome: outcome }, `${e.id}:card-${outcome}`);
       this.signal(slug, "task");
     }
   }
