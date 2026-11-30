@@ -37,6 +37,14 @@ const seedInput = (over: Partial<Parameters<typeof buildSeed>[0]> = {}) => ({
   ...over,
 });
 
+test("an oversized seed is cut within 32,000 UTF-16 units, marker included, on a whole character", () => {
+  const identity = "😀".repeat(15_999); // 15,999 characters, 31,998 UTF-16 units
+  const seed = buildSeed(seedInput({ identity, state: "s".repeat(1_500) }));
+  expect(seed.length).toBeLessThanOrEqual(32_000);
+  expect(seed.endsWith("\n(cut)")).toBe(true);
+  expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(seed)).toBe(false);
+});
+
 test("limits are characters; a full seed stays under 32,000 and keeps its ends", () => {
   const identity = `${"Правило про бюджет. ".repeat(599)}ПОСЛЕДНЯЯ СТРОКА`; // ~12,000 chars, ~22,000 bytes
   const seed = buildSeed(seedInput({ identity }));

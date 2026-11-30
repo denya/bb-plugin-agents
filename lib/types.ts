@@ -462,18 +462,13 @@ export interface Settings {
   clientThreadPattern: string;
 }
 
-/**
- * Limits in characters. The parts add up to the whole seed, so
- * nothing is cut while each part is within its limit.
- */
+/** Limits in characters of the seed's parts; the whole seed is capped by SEED_MAX_CHARS (lib/seed.ts). */
 export const LIMITS = {
   identity: 16_000,
   notes: 5_000,
   noteText: 500,
   state: 2_000,
   bindings: 2_000,
-  frame: 6_500,
-  seed: 31_500,
 } as const;
 
 /** Per-file limits in characters; MEMORY.md is no longer written. */

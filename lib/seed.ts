@@ -7,10 +7,12 @@ import { charCount, LIMITS } from "./types.ts";
 
 export { ANSWER_STYLE };
 
-/** Cuts by characters (code points) and says so. */
+const CUT_MARK = "\n(cut)";
+
+/** Cuts by characters (code points) and says so; the result, marker included, is within `limit`. */
 export function cut(text: string, limit: number): string {
   if (charCount(text) <= limit) return text;
-  return `${[...text].slice(0, limit).join("")}\n(cut)`;
+  return `${[...text].slice(0, Math.max(0, limit - CUT_MARK.length)).join("")}${CUT_MARK}`;
 }
 
 /** Fenced as data: a fence longer than any backtick run in the content. */
@@ -146,7 +148,14 @@ ${fence(cut(input.state, LIMITS.state) || "(empty)")}
 ${cut(bindings, LIMITS.bindings)}
 `;
   // BB cuts configure instructions at 32,768 characters; stay below it.
-  return seed.length > SEED_MAX_CHARS ? `${seed.slice(0, SEED_MAX_CHARS)}\n(cut)` : seed;
+  // Counted in UTF-16 units (what BB counts) and cut on a whole code point, marker included.
+  if (seed.length <= SEED_MAX_CHARS) return seed;
+  let out = "";
+  for (const ch of seed) {
+    if (out.length + ch.length > SEED_MAX_CHARS - CUT_MARK.length) break;
+    out += ch;
+  }
+  return `${out}${CUT_MARK}`;
 }
 
 const SKILLS_LIST_MAX = 3_000;
