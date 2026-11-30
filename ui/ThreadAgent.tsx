@@ -187,7 +187,8 @@ export function ThreadAgentInfoRow({ threadId }: { threadId: string }) {
 
 type RowMarkData = { showBound: boolean; rows: ReturnType<typeof useThreadRows> };
 
-const WORKER_TINT = `[data-sidebar-rename-row]:has([data-agents-worker-chip]){background-image:linear-gradient(color-mix(in oklab,var(--foreground) 6%,transparent),color-mix(in oklab,var(--foreground) 6%,transparent))}`;
+// Only the innermost row: sections and parent rows are rename rows too.
+const WORKER_TINT = `[data-sidebar-rename-row]:has([data-agents-worker-chip]):not(:has([data-sidebar-rename-row] [data-agents-worker-chip])){background-image:linear-gradient(color-mix(in oklab,var(--foreground) 6%,transparent),color-mix(in oklab,var(--foreground) 6%,transparent))}`;
 
 export const threadAgentRowMark: ExperimentalThreadRowMetadataRegistration<RowMarkData> = {
   id: "agent",
