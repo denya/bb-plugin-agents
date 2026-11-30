@@ -72,7 +72,19 @@ function Background({ className }: { className?: string }) {
   );
 }
 
+/** Lucide "history": the agents' hidden work threads in BB's sidebar footer. */
+function History({ className }: { className?: string }) {
+  return (
+    <Svg className={className}>
+      <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+      <path d="M3 3v5h5" />
+      <path d="M12 7v5l4 2" />
+    </Svg>
+  );
+}
+
 export const AGENT_ICONS = [
+  { name: "agents-history", component: History },
   { name: "agents-background", component: Background },
   { name: "agents-artifacts", component: Artifacts },
   { name: "agents-memory", component: Memory },

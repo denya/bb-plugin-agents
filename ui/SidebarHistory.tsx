@@ -13,7 +13,8 @@ const FIRST = 5;
 const STEP = 10;
 
 function meta(r: HistoryRow): string {
-  const when = r.at ? `${dayLabel(r.at)} ${timeLabel(r.at)}` : "";
+  const day = r.at ? dayLabel(r.at) : "";
+  const when = !r.at ? "" : day === "Today" ? timeLabel(r.at) : `${day} ${timeLabel(r.at)}`;
   return [r.agent, r.state.replace("_", " "), when, r.routine ? "routine" : ""]
     .filter(Boolean)
     .join(" · ");

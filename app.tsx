@@ -67,7 +67,7 @@ export default definePluginApp((app) => {
     kind: "disclosure",
     id: "history",
     label: "Agents' history",
-    icon: "History",
+    icon: "agents-history",
     component: SidebarHistory,
   });
   app.slots.settingsSection({
