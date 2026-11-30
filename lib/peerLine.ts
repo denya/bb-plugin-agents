@@ -1,5 +1,5 @@
-// Messages between agents show folded to one line in the chat (the owner,
-// 2026-11-30: "otherwise it multiplies spam endlessly"). No Node imports: the
+// Messages between agents show folded to one line in the chat (the owner's
+// request: otherwise it multiplies spam endlessly). No Node imports: the
 // page uses this. The summary is a cheap heuristic, never a model call.
 
 import type { PublicEntry } from "./types.ts";
