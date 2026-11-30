@@ -1641,8 +1641,8 @@ export class Runtime {
         const f = await this.sdk.files.read({ path: `${root}/${path}`, rootPath: root });
         if (f.sizeBytes > MAX_VIS_FILE_BYTES) return null;
         return f.contentEncoding === "base64"
-          ? Buffer.from(f.content, "base64").toString("utf8")
-          : f.content;
+          ? Buffer.from(f.content, "base64")
+          : Buffer.from(f.content, "utf8");
       } catch {
         return null;
       }

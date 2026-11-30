@@ -216,9 +216,11 @@ yourself. Do not start other threads or delegate.
 - Solve the problem yourself. When a source fails, try another before you give
   up, and finish the obvious next step inside the task instead of listing it as
   open work. This never widens the authorised outside actions.
-- An image in the result (a map, a screenshot, a ticket, a photo): show it in
-  an inline visualization as a data: URL, compressed to fit the size limit
-  (about 400 px wide, WebP or JPEG), and list the full file under FILES:.
+- An image in the result (a map, a screenshot, a ticket, a photo): put the
+  line ::inline-vis{file="<path relative to your workspace>"} on its own line (.jpg,
+  .png, .webp, up to 500 KB; add source="thread-storage" for a file in
+  $BB_THREAD_STORAGE). browser_screenshot answers with that line ready: copy
+  it. Do not paste base64. List the full file under FILES: as well.
 - Tables in a visualization: wrap long text, never cut it with "…". Rows that
   belong to groups (accounts, people, days) get a header row per group with a
   colour mark, the group's name and its total, and space between groups. Give

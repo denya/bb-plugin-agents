@@ -38,6 +38,26 @@ export function stripMarkers(text: string): string {
 
 const DIRECTIVE = /^\s*::inline-vis\{([^}]*)\}\s*$/;
 
+/** Picture files a directive may name; the plugin wraps them in an <img>. */
+const IMAGE_TYPES: Record<string, string> = {
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  png: "image/png",
+  webp: "image/webp",
+  gif: "image/gif",
+};
+
+function imageType(file: string): string | null {
+  const ext = /\.([a-z]+)$/i.exec(file)?.[1]?.toLowerCase() ?? "";
+  return IMAGE_TYPES[ext] ?? null;
+}
+
+/** A picture as a visualization: fluid width, so it fits a phone. */
+export function imageVis(bytes: Buffer, mimeType: string, alt: string): string {
+  const a = alt.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`).slice(0, 200);
+  return `<img src="data:${mimeType};base64,${bytes.toString("base64")}" alt="${a}" style="display:block;max-width:100%;max-height:1600px;width:auto;height:auto;border-radius:var(--radius)">`;
+}
+
 function directiveAttrs(body: string): Record<string, string> {
   const out: Record<string, string> = {};
   for (const m of body.matchAll(/([a-z-]+)="([^"]*)"/g))
@@ -48,13 +68,14 @@ function directiveAttrs(body: string): Record<string, string> {
 /**
  * Finds closed ```inline-vis fences and ::inline-vis{file=…} directive lines
  * outside other code fences, at most three; returns the text with a marker per
- * accepted visualization. `resolveFile` reads a directive's file (null: not
- * found or not allowed).
+ * accepted visualization. A directive names an .html file or a picture (.jpg,
+ * .png, .webp, .gif: a screenshot or a photo), which is shown as an image.
+ * `resolveFile` reads a directive's file (null: not found or not allowed).
  */
 export async function extractVis(
   raw: string,
   eventKey: string,
-  resolveFile: (path: string, source: "workspace" | "thread-storage") => Promise<string | null>,
+  resolveFile: (path: string, source: "workspace" | "thread-storage") => Promise<Buffer | null>,
 ): Promise<Extracted> {
   const lines = stripMarkers(raw).split("\n");
   const out: string[] = [];
@@ -108,12 +129,19 @@ export async function extractVis(
       const attrs = directiveAttrs(dir[1] ?? "");
       const file = attrs.file ?? "";
       const source = attrs.source === "thread-storage" ? "thread-storage" : "workspace";
+      const image = imageType(file);
       const ok =
         file !== "" &&
         !file.startsWith("/") &&
         !file.split("/").includes("..") &&
-        /\.html?$/i.test(file);
-      const content = ok ? await resolveFile(file, source) : null;
+        (/\.html?$/i.test(file) || image !== null);
+      const bytes = ok ? await resolveFile(file, source) : null;
+      const content =
+        bytes && bytes.length > 0
+          ? image
+            ? imageVis(bytes, image, attrs.alt ?? file.split("/").pop() ?? "")
+            : bytes.toString("utf8")
+          : null;
       if (content?.trim()) {
         const id = visId(eventKey, ids.length);
         ids.push(id);

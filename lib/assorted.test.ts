@@ -281,6 +281,37 @@ test("broken or extra visualizations stay text; forged markers are dropped", asy
   expect(stripMarkers(forged)).toBe("Ответ\nконец");
 });
 
+test("a directive may name a screenshot or photo: shown as a fluid <img>", async () => {
+  const jpg = Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
+  const asked: string[] = [];
+  const files = async (path: string, source: string) => {
+    asked.push(`${source}:${path}`);
+    return path.endsWith("missing.png") ? null : jpg;
+  };
+  const text = [
+    "Экран оплаты:",
+    '::inline-vis{file="screenshots/20261130-125001-ab12.jpg" source="thread-storage"}',
+    '::inline-vis{file="crop.webp" alt="<face>"}',
+    '::inline-vis{file="missing.png"}',
+    '::inline-vis{file="run.sh"}',
+    '::inline-vis{file="/etc/a.jpg"}',
+  ].join("\n");
+  const ex = await extractVis(text, "k-img", files);
+  expect(ex.ids).toHaveLength(2);
+  expect(asked).toEqual([
+    "thread-storage:screenshots/20261130-125001-ab12.jpg",
+    "workspace:crop.webp",
+    "workspace:missing.png",
+  ]);
+  const [first, second] = ex.ids.map((id) => ex.html.get(id) ?? "");
+  expect(first).toBe(
+    '<img src="data:image/jpeg;base64,/9j/2Q==" alt="20261130-125001-ab12.jpg" style="display:block;max-width:100%;max-height:1600px;width:auto;height:auto;border-radius:var(--radius)">',
+  );
+  expect(second).toContain("data:image/webp;base64,");
+  expect(second).toContain('alt="&#60;face&#62;"');
+  expect(ex.text.split("\n").filter((l) => l === "(visualization file not found)")).toHaveLength(3);
+});
+
 // ~/.ssh and ~/.bb are covered on a fake home in panel.test.ts; this one never touches the real home.
 test("the copy guard refuses symlinks into other agents' folders and .env", async () => {
   const dir = await mkdtemp(join(tmpdir(), "agents-guard-"));
