@@ -742,7 +742,10 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       const id = parseThreadSource(args.source);
       const record = store.require(slug);
       const removed = id ? forgetRoute(record.routes, id) : false;
-      if (removed) await store.saveRoutes(slug);
+      if (removed) {
+        await store.saveRoutes(slug);
+        rt.signal(slug, "routes");
+      }
       return { removed };
     },
   });

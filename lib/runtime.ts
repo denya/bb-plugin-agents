@@ -269,8 +269,15 @@ export class Runtime {
         `chat:${slug}`,
         `tasks:${slug}`,
         `routines:${slug}`,
+        // Every per-agent panel query: a change from the chat, the CLI or a tool reaches an open panel.
+        `notes:${slug}`,
+        `routes:${slug}`,
+        `stars:${slug}`,
+        `artifacts:${slug}`,
         // The all-agents budget on every open Routines screen.
         ...(what === "routines" ? ["routines"] : []),
+        // The shared-memory status counts notes waiting to sync.
+        ...(what === "notes" ? ["memory"] : []),
       ]);
       this.bb.realtime.publish("agents", { slug, what });
     } catch (err) {
