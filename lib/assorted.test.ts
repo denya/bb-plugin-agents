@@ -94,6 +94,18 @@ test("the answer-style block is in the dispatcher seed and the worker rules, unc
   expect(WORKER_RULES).toContain(ANSWER_STYLE);
 });
 
+// B-032: with parent notifications off, BB's own guide tells a thread to send
+// its result to the parent; a worker that does wakes its front desk for nothing.
+test("worker rules: the final reply is the result, never a tell to the parent", () => {
+  const rule = WORKER_RULES.replace(/\s+/g, " ");
+  expect(rule).toContain("Your final reply is the result");
+  expect(rule).toContain(
+    "Never send it to your parent with `bb thread tell`, whatever `bb status` says about parent notifications.",
+  );
+  // Nor a tell into any agent's front desk (4 of 34 tells on 2026-11-30 went to another agent's).
+  expect(rule).toContain(`Never message an agent's own thread (titled "Agent · …") either`);
+});
+
 test("sensitive patterns; links, UUIDs and long file names are fine", () => {
   for (const bad of [
     "IBAN ES9121000418450200051332",

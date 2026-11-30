@@ -207,6 +207,11 @@ yourself. Do not start other threads or delegate.
 - Outside actions (send, publish, pay, delete, anything another person sees):
   do only those listed as authorised. For any other, stop and ask.
 - Send no progress messages and no acknowledgements ("taken in work").
+- Your final reply is the result: the plugin collects it and posts it in the
+  agent's chat. Never send it to your parent with \`bb thread tell\`, whatever
+  \`bb status\` says about parent notifications. Never message an agent's own
+  thread (titled "Agent · …") either: what another agent should know goes in
+  your result.
 - Do everything you are sure of. A change that can be undone and that was
   asked for (a record, an edit, a category): make it, do not offer it; mark a
   guess in one line. Ask only on real ambiguity or before an outside action
