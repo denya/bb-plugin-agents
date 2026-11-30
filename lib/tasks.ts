@@ -10,7 +10,7 @@ import { newTaskRef } from "./ids.ts";
 import { addNote, notesUsed, removeNote, replaceNote } from "./notes.ts";
 import { isRoutedOpen, takeBack } from "./route.ts";
 import { routineWakeTask } from "./routines.ts";
-import { errMessage, httpStatus, isLive, type Runtime } from "./runtime.ts";
+import { browserHolder, errMessage, httpStatus, isLive, type Runtime } from "./runtime.ts";
 import { scrub } from "./scrub.ts";
 import { recentTable, recentTasks, taskTable } from "./stateblock.ts";
 import { charCount, LIMITS, type NoteKind, type Task, type TaskKind, type Where } from "./types.ts";
@@ -405,6 +405,7 @@ export async function tellTask(
     await rt.store.saveTasks(slug);
     return { state: task.state };
   }
+  refuseIfBrowserBusy(rt, slug, task);
   // Every send names the model, because a model passed once stays the
   // thread's model. A pick on the worker's provider applies to this follow-up only.
   const pick = rt.store.require(slug).agent.frontDesk.turnPick;
@@ -429,6 +430,16 @@ export async function tellTask(
         note: `This work runs on ${task.modelLabel || task.model} and kept it; the user's choice applies only to new work.`,
       }
     : { state: task.state };
+}
+
+/** Reopening a browser task while another task of the agent holds the browser would share its page. */
+function refuseIfBrowserBusy(rt: Runtime, slug: string, task: Task): void {
+  if (!task.computer) return;
+  const holder = browserHolder(rt.store.require(slug).tasks.tasks, task);
+  if (holder)
+    throw new Error(
+      `The agent's browser is busy with «${holder.title}» (${holder.ref}). Send this after that task ends, or close it first.`,
+    );
 }
 
 /**
@@ -665,6 +676,7 @@ export async function retryTask(
     await rt.drain(slug);
     return { state: task.state };
   }
+  refuseIfBrowserBusy(rt, slug, task);
   const thread = await rt.sdk.threads.get({ threadId: task.threadId });
   if (thread.status === "error") {
     await rt.sdk.threads.retry({ threadId: task.threadId });

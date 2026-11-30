@@ -10,7 +10,14 @@ import { z } from "zod";
 import { skillsBlock } from "./agentSkills.ts";
 import { addArtifactsFromEntry } from "./artifacts.ts";
 import { agePendingAsk } from "./ask.ts";
-import { bindPlace, prebindPlace, unprebindPlace } from "./computer.ts";
+import {
+  agentPlace,
+  bindPlace,
+  prebindPlace,
+  screenLink,
+  unprebindPlace,
+  withScreenLink,
+} from "./computer.ts";
 import { returnFor } from "./exchange.ts";
 import { type FileContext, fileLinks } from "./files.ts";
 import { chatNum, newAttachmentHandle, newTicket } from "./ids.ts";
@@ -119,14 +126,46 @@ export function isLive(t: Task): boolean {
   return t.state === "needs_you" && !!t.needsYou?.interactionId && t.needsYou.type !== "question";
 }
 
+/** How long an unanswered browser question keeps the agent's browser for its task. */
+export const BROWSER_HOLD_MS = 2 * 60 * 60 * 1000;
+
+/**
+ * A browser (`computer`) task holds its agent's one browser place: one browser
+ * task per agent at a time, so no task takes over another's page. It holds while
+ * it starts or runs, and while its question waits for the user (the page must stay
+ * as the worker left it), until the mark is dismissed or BROWSER_HOLD_MS passes.
+ */
+export function holdsBrowser(t: Task, now = Date.now()): boolean {
+  if (!t.computer || t.route) return false;
+  if (t.state === "starting" || t.state === "running") return true;
+  if (t.state !== "needs_you" || t.needsYou?.dismissedAt) return false;
+  const since = Date.parse(t.finishedAt ?? t.startedAt ?? t.createdAt);
+  return !Number.isFinite(since) || now - since < BROWSER_HOLD_MS;
+}
+
+/** The task that holds the agent's browser now, other than `self`. */
+export function browserHolder(
+  tasks: readonly Task[],
+  self: Task | null = null,
+  now = Date.now(),
+): Task | null {
+  return tasks.find((t) => t !== self && t.ref !== self?.ref && holdsBrowser(t, now)) ?? null;
+}
+
 /**
  * The queued task drain starts next: the user's work
  * first, oldest first; a routine run only while routine runs hold fewer than
- * max(1, maxWorkers − 1) live slots.
+ * max(1, maxWorkers − 1) live slots. A browser task waits while another holds
+ * the agent's browser.
  */
-export function nextToStart(tasks: readonly Task[], maxWorkers: number): Task | null {
+export function nextToStart(
+  tasks: readonly Task[],
+  maxWorkers: number,
+  now = Date.now(),
+): Task | null {
+  const browserBusy = browserHolder(tasks, null, now) !== null;
   const queued = tasks
-    .filter((t) => t.state === "queued" && !t.route)
+    .filter((t) => t.state === "queued" && !t.route && !(t.computer && browserBusy))
     .sort(
       (a, b) => Number(!!a.routine) - Number(!!b.routine) || a.createdAt.localeCompare(b.createdAt),
     );
@@ -1393,6 +1432,13 @@ export class Runtime {
         await this.notify(slug, task, r.plain, "result");
         await returnFor(this, slug, { kind: "result", task, text: r.plain });
       } else if (env.status === "question") {
+        if (task.computer) {
+          // A browser question always carries the live view of the agent's place.
+          const view = await agentPlace(this.sdk, slug);
+          const link = view ? screenLink(view) : null;
+          r.text = withScreenLink(r.text, task.computer.place, link);
+          r.plain = withScreenLink(r.plain, task.computer.place, link);
+        }
         task.state = "needs_you";
         task.result = { status: "question", text: r.plain, turnId: o.turnId };
         task.needsYou = { type: "question", text: r.plain, interactionId: null };
@@ -1559,6 +1605,17 @@ export class Runtime {
     await this.ensureContext();
     const record = this.store.require(slug);
     const fd = record.agent.frontDesk;
+    // One browser task per agent: this one waits in the queue; drain starts it later.
+    if (task.computer && browserHolder(record.tasks.tasks, task)) {
+      if (task.state !== "queued") {
+        task.state = "queued";
+        await this.store.saveTasks(slug);
+      }
+      await this.taskEntry(slug, task, "queued", `${task.ref}:${task.revision}:queued`, {
+        text: "Waits for the browser: another task of this agent is using it.",
+      });
+      return null;
+    }
     const ticket = newTicket();
     const wasQueued = task.state === "queued";
     task.state = "starting";

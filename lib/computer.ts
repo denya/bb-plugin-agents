@@ -11,11 +11,18 @@ export const VM_PLUGIN_ID = "vm";
 export type RpcCaller = { plugins: Pick<BbPluginApi["sdk"]["plugins"], "callRpc"> };
 
 const info = z.object({ api: z.number(), configured: z.boolean(), reachable: z.boolean() });
-const ensured = z.object({ place: z.string(), created: z.boolean(), screenPath: z.string() });
+const ensured = z.object({
+  place: z.string(),
+  created: z.boolean(),
+  screenPath: z.string(),
+  /** Absolute screen link (newer VM plugins); older ones send only the path. */
+  screenUrl: z.string().optional(),
+});
 const bound = z.object({ place: z.string() });
 const owned = z.object({
   place: z.string().nullable(),
   screenPath: z.string().nullable(),
+  screenUrl: z.string().nullable().optional(),
   view: z
     .object({ running: z.boolean(), mode: z.string(), needsHuman: z.string().nullable() })
     .passthrough()
@@ -25,6 +32,21 @@ const owned = z.object({
 export interface PlaceForTask {
   place: string;
   screenPath: string;
+  screenUrl?: string | undefined;
+}
+
+/** The link the user opens: absolute when the VM plugin knows BB's address, else the path. */
+export function screenLink(p: {
+  screenPath: string | null;
+  screenUrl?: string | null | undefined;
+}) {
+  return p.screenUrl || p.screenPath || null;
+}
+
+/** The screen link as a Markdown line, added to a browser task's question when it is missing. */
+export function withScreenLink(text: string, place: string, link: string | null): string {
+  if (!link || text.includes(link)) return text;
+  return `${text.trimEnd()}\n\nBrowser screen «${place}»: [open the live view](${link})`;
 }
 
 function call<T>(
@@ -90,8 +112,11 @@ export async function agentPlace(sdk: RpcCaller, slug: string) {
 }
 
 export function computerBriefLines(p: PlaceForTask): string[] {
+  const link = screenLink(p) ?? p.screenPath;
   return [
-    `Browser: you have this agent's own place "${p.place}", a real Chrome with a persistent profile, through the browser_* tools. The user can watch it at ${p.screenPath}.`,
-    "For a login, captcha, 2FA code or payment: call browser_need_human with one short reason, end your turn with STATUS: question, and continue when you are told the browser is back.",
+    `Browser: you have this agent's own place "${p.place}", a real Chrome with a persistent profile, through the browser_* tools. The user can watch it at ${link}.`,
+    "Your task runs alone in this browser: no other task of this agent uses it until yours ends. Keep your work in one tab and close tabs you opened when you finish.",
+    "A login: fill a password from 1Password only with browser_fill_secret (browser_secret_items lists the allowed items); never read a secret into your own context and never run the 1Password CLI (op) yourself. Type a password with browser_act only when the task itself gives it.",
+    `For a captcha, 2FA code, payment or anything only the user can do on screen: first switch to the tab that shows it (browser_tabs), then call browser_need_human with one short reason, and end your turn with STATUS: question. Put the screen link as a Markdown link, [open the live view](${link}), and say in 1-3 lines what to do on that page. Continue when you are told the browser is back.`,
   ];
 }
