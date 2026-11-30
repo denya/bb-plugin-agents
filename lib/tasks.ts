@@ -18,6 +18,20 @@ import { defaultReasoning, type ModelSource, preferredProvider } from "./workerM
 
 const CODE_PROVIDERS = ["codex", "claude-code"];
 
+/**
+ * Work held to the coding providers: code, and anything in a project worktree
+ * except a review. A judge only reads there (its brief says so), so any
+ * provider may judge, Neon included.
+ */
+export function needsCodeProvider(args: Pick<StartArgs, "kind" | "where">): boolean {
+  if (args.kind === "code") return true;
+  return args.where.mode === "edit" && args.kind !== "judge";
+}
+
+/** Brief line of a review: it reads and reports, whatever its permission mode. */
+export const JUDGE_BRIEF_LINE =
+  "This is a review: read and report. Change nothing you review; write only your own result files.";
+
 export interface StartArgs {
   title: string;
   brief: string;
@@ -88,7 +102,7 @@ export async function resolveModel(
   }
   const hostId = rt.primaryHostId as string;
   if (!provider) {
-    const coding = args.kind === "code" || args.where.mode === "edit";
+    const coding = needsCodeProvider(args);
     let listed = false;
     try {
       const providers = (await rt.sdk.providers.list()).filter((p) => p.available);
@@ -120,10 +134,7 @@ export async function resolveModel(
     provider ??= "claude-code";
   }
   const providerId = provider as string;
-  if (
-    (args.kind === "code" || args.where.mode === "edit") &&
-    !CODE_PROVIDERS.includes(providerId)
-  ) {
+  if (needsCodeProvider(args) && !CODE_PROVIDERS.includes(providerId)) {
     return {
       error: `Coding work runs only on ${CODE_PROVIDERS.join(" or ")}; "${providerId}" is not allowed for it.`,
     };
@@ -180,6 +191,7 @@ async function briefFooter(
       `Your workspace is shared with other work of this agent. Put every file you create under ./${workDirName()}/ and list those paths under FILES:.`,
     );
   }
+  if (args.kind === "judge") lines.push(JUDGE_BRIEF_LINE);
   if (args.where.mode === "read") {
     lines.push(`Folder to read (read-only; change nothing there): ${args.where.path}`);
   }
