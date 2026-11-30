@@ -232,6 +232,12 @@ export class Runtime {
   agentOnly = true;
   /** Front desks whose turn is running (drives the "working…" line). */
   readonly working = new Set<string>();
+  /**
+   * Per agent: the entry whose front-desk turn runs and whether a changing
+   * agents_* tool succeeded in it. A turn that answered the user's message
+   * with [[silent]] and did nothing leaves a notice (principle 3).
+   */
+  readonly turnActs = new Map<string, { entryId: string; acted: boolean }>();
   /** Agents with a front-desk turn the plugin started and not yet settled. */
   readonly awaiting = new Map<string, number>();
   private readonly limitWakes = new LimitWakes();
@@ -841,7 +847,14 @@ export class Runtime {
     const fd = this.store.require(slug).agent.frontDesk;
     fd.turnEntryId = id;
     fd.turnPick = pick;
+    this.turnActs.set(slug, { entryId: id, acted: false });
     await this.store.saveAgent(slug);
+  }
+
+  /** A changing agents_* tool succeeded in the running front-desk turn. */
+  noteAction(slug: string): void {
+    const acts = this.turnActs.get(slug);
+    if (acts) acts.acted = true;
   }
 
   private async endTurn(slug: string): Promise<void> {
@@ -1444,7 +1457,8 @@ export class Runtime {
       return;
     }
     if (o.status === "completed") {
-      if (o.text.trim() !== "[[silent]]") {
+      if (o.text.trim() === "[[silent]]") await this.silentWithoutAction(slug, threadId, o, who);
+      else {
         const eventKey = `${threadId}:${o.turnId}:agent`;
         const ex = await this.extract(slug, o.text, eventKey, null);
         const text = scrub(ex.text, this.titleOf(slug), this.noteIdOf(slug));
@@ -1492,6 +1506,33 @@ export class Runtime {
     }
     fd.eventCursor = Math.max(fd.eventCursor, o.seq);
     await this.store.saveAgent(slug);
+  }
+
+  /**
+   * A [[silent]] turn on the user's own message that changed nothing (no work
+   * started or told, no note, no send) would leave the message unanswered
+   * without a trace: show a notice with Retry. Unknown after a restart: no notice.
+   */
+  private async silentWithoutAction(
+    slug: string,
+    threadId: string,
+    o: TurnOutcome,
+    who: { turnEntryId?: string | null },
+  ): Promise<void> {
+    const fd = this.store.require(slug).agent.frontDesk;
+    const entryId = who.turnEntryId === undefined ? fd.turnEntryId : who.turnEntryId;
+    if (!entryId) return;
+    const acts = this.turnActs.get(slug);
+    if (!acts || acts.entryId !== entryId || acts.acted) return;
+    const entry = this.store.entry(slug, entryId);
+    if (!entry || entry.kind !== "user" || entry.sender.kind !== "user") return;
+    await this.append(slug, {
+      kind: "notice",
+      level: "info",
+      text: "The agent did not answer this message.",
+      action: "retry-front-desk",
+      eventKey: `${threadId}:${o.turnId}:unanswered`,
+    });
   }
 
   async taskEntry(

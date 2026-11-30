@@ -539,6 +539,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
           const out = spec.outsideQueue
             ? await spec.run(slug, args)
             : await store.run(slug, () => spec.run(slug, args));
+          if (spec.mutates) rt.noteAction(slug);
           return asText(out);
         } catch (err) {
           return fail(err);
