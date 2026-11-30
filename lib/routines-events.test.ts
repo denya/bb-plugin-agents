@@ -3,7 +3,7 @@
 
 import { describe, expect, test } from "bun:test";
 import { defineCli } from "@get-bb/plugin-sdk";
-import { v3Commands } from "./cli3.ts";
+import { moreCommands } from "./cliMore.ts";
 import { fakeRuntime, testSettings } from "./fakes.ts";
 import { newClientKey } from "./ids.ts";
 import { MINUTE } from "./routine-time.ts";
@@ -414,7 +414,7 @@ describe("CLI routine fire", () => {
       if (!rt.store.get(slug)) throw new Error(`No agent "${slug}".`);
       return slug;
     };
-    const cli = defineCli({ name: "agents", summary: "t", commands: v3Commands(rt, needAgent) });
+    const cli = defineCli({ name: "agents", summary: "t", commands: moreCommands(rt, needAgent) });
     const ctx = { signal: new AbortController().signal };
     const list = await cli.run(["routine", "list", "s"], ctx);
     expect(list.stdout).toContain("«Утренний разбор»");

@@ -68,7 +68,7 @@ function importOut(asJson: boolean | undefined, rows: ImportRow[]) {
   return { exitCode: failed ? 1 : 0, stdout: asJson ? JSON.stringify(rows) : text };
 }
 
-export function v3Commands(rt: Runtime, needAgent: (slug: string) => string) {
+export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
   const toggleCommand = (enable: boolean) =>
     cliCommand({
       summary: enable
@@ -261,7 +261,7 @@ export function v3Commands(rt: Runtime, needAgent: (slug: string) => string) {
           return out(options.json, { cleared: true }, "Picture removed.");
         }
         if (!options.file) throw new PluginCliError("Give --file or --clear.", { code: "usage" });
-        // v3 test 57: the same guard as a pinned file; keys, agent data and .env are never read.
+        // The same guard as a pinned file; keys, agent data and .env are never read.
         const guard = await mayCopy(options.file, rt.store.root, join(rt.store.dir(slug), "kept"));
         if (!guard.ok) throw new PluginCliError(`Not read: ${guard.reason}.`, { code: "refused" });
         if (guard.size > 512 * 1024)

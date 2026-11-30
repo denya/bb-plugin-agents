@@ -22,7 +22,7 @@ import {
   setThread,
   whyNotBindable,
 } from "./lib/bindings.ts";
-import { v3Commands } from "./lib/cli3.ts";
+import { moreCommands } from "./lib/cliMore.ts";
 import { deleteAgent, listDeleted, restoreAgent } from "./lib/deepArchive.ts";
 import { ask, drainReturns, exchangeRefusal } from "./lib/exchange.ts";
 import { find } from "./lib/find.ts";
@@ -1132,7 +1132,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       name: "agents",
       summary: "Talk to the user's agents and inspect them",
       commands: {
-        ...v3Commands(rt, needAgent),
+        ...moreCommands(rt, needAgent),
         "worker-model": cliCommand({
           summary:
             "Show or change the default worker model: `set <provider> [model] [reasoning]`, or `reset` (BB picks)",
