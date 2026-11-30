@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.8
+
+- BB's sidebar footer has «Agents' history»: the newest hidden work threads
+  of all agents, five at first, Show more / Show less; a row opens the
+  thread. The full list per agent stays in the agent's Threads settings.
+- «Show hidden threads» is gone from the Agents house (wide screen and
+  phone overview).
+
 ## 0.2.7
 
 - A browser screenshot shows in the agent's chat: a worker copies the
