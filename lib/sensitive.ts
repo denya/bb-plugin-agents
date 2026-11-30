@@ -18,14 +18,16 @@ const PATTERNS: Array<[string, RegExp]> = [
   ],
   ["jwt", /\beyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]*/],
   ["bearer", /\bBearer\s+\S{20,}/],
-  // A street word next to a house number, either order, or a postal-code line.
+  // A street word, a capitalised name and a house number ("Calle Mallorca 245",
+  // "ул. Ленина, д. 5"), or the reverse ("221 Baker Street"); a flat or a
+  // postal code with its number.
   [
     "address",
-    /(?<!\p{L})(street|st\.|avenue|ave\.|road|rd\.|lane|calle|c\/|avda\.?|avenida|plaza|pza\.|paseo|carrer|passeig|ronda|travesía|улица|ул\.|проспект|пр-т|переулок|пер\.|шоссе|бульвар)(?!\p{L})[^\n\d]{0,40}\d{1,4}|(?<!\d)\d{1,4}\s*,?\s*(?:[\p{L}.'-]+\s+){0,3}(street|avenue|road|lane)(?!\p{L})|(?<!\p{L})(кв\.|квартира|piso|puerta|apt\.|apartment)\s*\d|(?<!\p{L})(c\.?p\.?|zip|postcode|индекс)\s*:?\s*\d{5,6}(?!\d)/iu,
+    /(?<!\p{L})(?:[Ss]treet|St\.|[Aa]venue|Ave\.|[Rr]oad|Rd\.|[Ll]ane|[Cc]alle|C\/|[Aa]vda\.?|[Aa]venida|[Pp]laza|[Pp]za\.|[Pp]aseo|[Cc]arrer|[Pp]asseig|[Rr]onda|[Tt]ravesía|[Уу]лица|ул\.|[Пп]роспект|пр-т|[Пп]ереулок|пер\.|[Шш]оссе|[Бб]ульвар)\s+(?:(?:de|del|de la|dels|d'|la)\s*)?(?:\p{Lu}[\p{L}'.-]*\s*){1,4},?\s*(?:(?:д\.|дом|no\.|nº|n\.º)\s*)?\d{1,3}[A-Za-z]?(?!\d)|(?<!\d)\d{1,4}\s+(?:\p{Lu}[\p{L}'.-]*\s+){1,3}(?:Street|Avenue|Road|Lane|St\.|Ave\.|Rd\.)(?!\p{L})|(?<!\p{L})(?:кв\.|квартира|apt\.|apartment)\s*\d|(?<!\p{L})(?:C\.P\.|CP|c\.p\.|cp|ZIP|[Zz]ip|[Pp]ostcode|[Ии]ндекс)\s*:?\s*\d{5,6}(?!\d)/u,
   ],
   [
     "health",
-    /(?<!\p{L})(diagnos\p{L}*|medication\p{L}*|prescri\p{L}*|allerg\p{L}*|antidepressant\p{L}*|insulin|chemotherapy|pregnan\p{L}*|diabet\p{L}*|cancer|tumou?r|hiv|depression|anxiety disorder|adhd|surgery|blood pressure|diagnóstico|medicación|medicamento\p{L}*|receta médica|alergi\p{L}*|embarazad\p{L}*|cáncer|depresión|cirugía|диагноз\p{L}*|лекарств\p{L}*|антидепрессант\p{L}*|аллерги\p{L}*|беременн\p{L}*|диабет\p{L}*|онколог\p{L}*|депресси\p{L}*|вич|инсулин\p{L}*|химиотерапи\p{L}*|операци[яиюей] на|давлени[ея] \d)(?!\p{L})|\b\d+(?:[.,]\d+)?\s?(mg|мг)(?!\p{L})/iu,
+    /(?<!\p{L})(diagnosis|diagnosed|medication\p{L}*|prescription\p{L}*|allerg\p{L}*|antidepressant\p{L}*|insulin|chemotherapy|pregnan\p{L}*|diabet\p{L}*|cancer|tumou?r|hiv|depression|anxiety disorder|adhd|surgery|blood pressure|diagnóstico|medicación|medicamento\p{L}*|receta médica|alergi\p{L}*|embarazad\p{L}*|cáncer|depresión|cirugía|диагноз\p{L}*|лекарств\p{L}*|антидепрессант\p{L}*|аллерги\p{L}*|беременн\p{L}*|диабет\p{L}*|онколог\p{L}*|депресси\p{L}*|вич|инсулин\p{L}*|химиотерапи\p{L}*|операци[яиюей] на|давлени[ея] \d)(?!\p{L})|\b\d+(?:[.,]\d+)?\s?(mg|мг)(?!\p{L})/iu,
   ],
 ];
 
