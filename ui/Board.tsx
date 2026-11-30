@@ -5,6 +5,7 @@
 // it up and in what order. One board per project, chosen at the top.
 
 import {
+  Markdown,
   useBbNavigate,
   useRealtime,
   useRpc,
@@ -328,7 +329,11 @@ function Card({ board, card }: { board: string; card: BoardCard }) {
             ) : null}
           </div>
           {ask.question ? (
-            <p className="text-sm leading-snug text-foreground">{ask.question}</p>
+            // biome-ignore lint/a11y/noStaticElementInteractions: links in the question open, not the card
+            // biome-ignore lint/a11y/useKeyWithClickEvents: keys are stopped by the links themselves
+            <div className="text-sm leading-snug text-foreground" onClick={stop}>
+              <Markdown content={ask.question} />
+            </div>
           ) : null}
           {ask.whyYou ? (
             <p className="text-muted-foreground">

@@ -499,8 +499,12 @@ export function buildBoard(input: BuildInput): BoardView {
             whoSlug: a.slug,
             threadId: t.route ? null : t.threadId,
             why: w.why,
+            // Markdown, line breaks kept: the page renders it.
             question: clip(
-              plain(t.state === "review" ? (t.result?.text ?? t.title) : (t.needsYou?.text ?? "")),
+              (t.state === "review"
+                ? (t.result?.text ?? t.title)
+                : (t.needsYou?.text ?? "")
+              ).trim(),
               TEXT_MAX,
             ),
             whyYou: w.whyYou,
