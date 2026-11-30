@@ -404,6 +404,8 @@ export interface NoticeEntry extends ChatBase {
   action?: "retry-front-desk" | "open-front-desk-interaction" | "send-anyway";
   /** With action "send-anyway": the kept message (AgentJson.blockedSends). */
   blockedId?: string;
+  /** The front-desk approval it announced is over: its turn ended (B-044). */
+  settled?: boolean;
 }
 
 export interface PatchEntry extends ChatBase {

@@ -61,7 +61,7 @@ import {
   ReadClock,
   unreadEntries,
 } from "../lib/unread.ts";
-import type { WaitingItem } from "../lib/waiting.ts";
+import { needsCardLive, type WaitingItem } from "../lib/waiting.ts";
 import { Avatar } from "./Avatar.tsx";
 import { BackgroundPanel } from "./BackgroundPanel.tsx";
 import { Composer, type ModelValue, type ReplyTarget } from "./Composer.tsx";
@@ -592,6 +592,7 @@ function PeerLine({
 function StatusLine({
   entry,
   task,
+  live,
   onStop,
   onRetry,
   onOpen,
@@ -600,13 +601,18 @@ function StatusLine({
 }: {
   entry: TaskEntry;
   task: TaskView | undefined;
+  /** A needs_you line the task still waits on (lib/waiting.ts needsCardLive). */
+  live: boolean;
   onStop: () => void;
   onRetry: () => void;
   onOpen: () => void;
   onTakeBack: () => void;
   onOpenThread: (threadId: string) => void;
 }) {
-  const approval = entry.event === "needs_you";
+  const approval = entry.event === "needs_you" && live;
+  // A needs_you line that no longer waits: dismissed, or settled in the thread.
+  const settled = entry.event === "needs_you" && !live;
+  const settledLabel = task?.needsDismissed ? "dismissed" : "answered";
   const running = entry.event === "started" || entry.event === "queued";
   const routed = entry.link ?? null;
   const btn =
@@ -616,9 +622,11 @@ function StatusLine({
     const w = task?.routed?.waiting;
     const label =
       entry.event === "needs_you"
-        ? entry.needsType === "approval"
-          ? "needs you: an approval in the thread"
-          : "needs you: a question in the thread"
+        ? settled
+          ? `${entry.needsType === "approval" ? "approval" : "question"} in the thread · ${settledLabel}`
+          : entry.needsType === "approval"
+            ? "needs you: an approval in the thread"
+            : "needs you: a question in the thread"
         : entry.event === "started"
           ? `working${task?.startedAt ? ` · ${elapsed(task.startedAt)}` : ""}`
           : entry.event === "stopped"
@@ -660,9 +668,11 @@ function StatusLine({
         ? `working${task?.startedAt ? ` · ${elapsed(task.startedAt)}` : ""}`
         : entry.event === "stopped"
           ? "stopped"
-          : entry.needsType === "approval"
-            ? "approval needed"
-            : "question in the work";
+          : settled
+            ? `${entry.needsType === "approval" ? "approval" : "question"} · ${settledLabel}`
+            : entry.needsType === "approval"
+              ? "approval needed"
+              : "question in the work";
   return (
     <div
       className={`my-2 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs ${approval ? "text-warning-text" : "text-muted-foreground"}`}
@@ -778,6 +788,11 @@ function WaitingBar({
                 {i.type === "question"
                   ? `a question from «${i.title}». Answer it here in the chat; reading it clears this mark.`
                   : `${i.type === "approval" ? "an approval" : "a question"} in «${i.title}». Open goes to that thread to answer it.`}
+                {i.type !== "question" && i.text ? (
+                  <span className="mt-0.5 block break-words font-mono text-[11px] opacity-80">
+                    {i.text}
+                  </span>
+                ) : null}
               </span>
               <span className="flex shrink-0 gap-0.5">
                 {i.entryId ? (
@@ -813,13 +828,15 @@ function Notice({ entry, onAction }: { entry: NoticeEntry; onAction: (e: NoticeE
       className={`my-2 flex items-center gap-2 text-xs ${entry.level === "error" ? "text-destructive-text" : "text-muted-foreground"}`}
     >
       <Icon name={entry.level === "error" ? "AlertCircle" : "Info"} className="size-3.5 shrink-0" />
-      <span className="flex-1">{entry.text}</span>
+      <span className="flex-1">
+        {entry.settled ? `${entry.text.replace(/\.$/, "")}: answered.` : entry.text}
+      </span>
       {entry.action === "retry-front-desk" ? (
         <Button size="sm" variant="ghost" onClick={() => onAction(entry)}>
           Retry
         </Button>
       ) : null}
-      {entry.action === "open-front-desk-interaction" ? (
+      {entry.action === "open-front-desk-interaction" && !entry.settled ? (
         <Button size="sm" variant="ghost" onClick={() => onAction(entry)}>
           Open
         </Button>
@@ -1665,6 +1682,8 @@ export function AgentChat({
     } else if (e.kind === "task") {
       const task = taskByRef.get(e.task);
       const latest = latestOfTask.get(e.task) === e.id;
+      // Yellow only while the task still waits on this card (B-044).
+      const live = needsCardLive(e, task, latestOfTask.get(e.task) ?? null);
       if (isMessageTask(e)) {
         const suffix =
           e.event === "review"
@@ -1672,7 +1691,11 @@ export function AgentChat({
             : e.event === "failed"
               ? " · failed"
               : e.event === "needs_you"
-                ? " · needs your answer"
+                ? live
+                  ? " · needs your answer"
+                  : latest && task?.needsDismissed
+                    ? " · dismissed"
+                    : " · question"
                 : "";
         const thread = task?.threadId ?? e.thread;
         const link = e.link ?? null;
@@ -1755,12 +1778,12 @@ export function AgentChat({
             onStar={() => star(e.id)}
             unread={isUnread}
             caption={
-              <span className={`truncate ${e.event === "needs_you" ? "text-warning-text" : ""}`}>
+              <span className={`truncate ${live ? "text-warning-text" : ""}`}>
                 {link ? `↗ ${link.title}` : e.title}
                 {suffix}
               </span>
             }
-            warning={e.event === "needs_you"}
+            warning={live}
             footer={
               <>
                 {link ? null : <FilesLine files={e.files ?? []} onMore={onOpenFiles} />}
@@ -1776,6 +1799,7 @@ export function AgentChat({
             key={e.id}
             entry={e}
             task={task}
+            live={live}
             onStop={() => void act(() => rpc.call("tasks.stop", { slug, task: e.task }))}
             onRetry={() => void act(() => rpc.call("tasks.retry", { slug, task: e.task }))}
             onOpen={() => open(e.task, e.title, task?.threadId ?? e.thread)}

@@ -4,11 +4,11 @@
 import { expect, test } from "bun:test";
 import { activityOf } from "./bindings.ts";
 import { fakeRuntime } from "./fakes.ts";
-import { markRead, summarize } from "./ops.ts";
+import { markRead, summarize, tasksList } from "./ops.ts";
 import type { Runtime } from "./runtime.ts";
 import { dismissNeeds } from "./tasks.ts";
-import type { NeedsYou, Task } from "./types.ts";
-import { waitingLabel } from "./waiting.ts";
+import type { NeedsYou, Task, TaskEntry } from "./types.ts";
+import { latestTaskEntry, needsCardLive, waitingLabel } from "./waiting.ts";
 
 type ThreadDto = Parameters<Runtime["onThreadActive"]>[0];
 
@@ -19,6 +19,7 @@ function addTask(rt: Runtime, ref: string, needsYou: NeedsYou): Task {
     ref,
     title: `Work ${ref}`,
     kind: "text",
+    where: { mode: "scratch" },
     state: "needs_you",
     threadId: `thr_${ref}`,
     modelLabel: "m",
@@ -79,6 +80,7 @@ test("a question waits until it is read; the dot and the pill agree", async () =
       entryId: id,
       threadId: "thr_t_aaaaaa",
       routed: false,
+      text: "Which year?",
     },
   ]);
   expect(waitingLabel(s.waiting)).toContain("a question from «Work t_aaaaaa»");
@@ -136,4 +138,109 @@ test("an approval is not cleared by reading, only by dismiss or an answer", asyn
   expect(waitingLabel(summarize(rt, "s").waiting)).toContain("Open leads to that thread");
   await rt.store.run("s", () => dismissNeeds(rt, "s", "t_eeeeee"));
   expect(counts(rt)).toEqual({ pill: 0, dot: 0 });
+});
+
+// ----- B-044: Dismiss and the cards; the mark clears from the thread's own state ---------------
+
+test("the bar names what is asked, so a new approval does not look like the old one", async () => {
+  const { rt } = await fakeRuntime({});
+  addTask(rt, "t_ffffff", {
+    type: "approval",
+    text: "approval: run `git show`",
+    interactionId: "i1",
+  });
+  expect(summarize(rt, "s").waiting[0]?.text).toBe("approval: run `git show`");
+});
+
+test("a waiting card is yellow only while its task still waits on it", async () => {
+  const { rt } = await fakeRuntime({});
+  const t = addTask(rt, "t_gggggg", { type: "approval", text: "Run ls?", interactionId: "i1" });
+  const first = await ask(rt, t, "k1");
+  const card = (id: string) => {
+    const entries = rt.store.view("s");
+    const entry = entries.find((e) => e.id === id) as TaskEntry;
+    const view = tasksList(rt, "s").find((v) => v.ref === t.ref);
+    return needsCardLive(entry, view, latestTaskEntry(entries, t.ref));
+  };
+  expect(card(first)).toBe(true);
+  // Dismiss takes the colour off the card too, not only the bar above it.
+  await rt.store.run("s", () => dismissNeeds(rt, "s", t.ref));
+  expect(card(first)).toBe(false);
+  // A second approval: the new card waits, the old one does not.
+  t.needsYou = { type: "approval", text: "Run git?", interactionId: "i2" };
+  const second = await ask(rt, t, "k2");
+  expect(card(first)).toBe(false);
+  expect(card(second)).toBe(true);
+  // Answered in the thread: the task runs again and no card waits.
+  t.state = "running";
+  t.needsYou = null;
+  expect(card(second)).toBe(false);
+});
+
+test("an approval answered between two thread events still clears (no dropped re-check)", async () => {
+  let pending = true;
+  const { rt, store } = await fakeRuntime({
+    interactions: {
+      list: async () => (pending ? [{ id: "i1", status: "pending" }] : []),
+    },
+  });
+  rt.interactionCheckMs = 30;
+  const t = addTask(rt, "t_hhhhhh", { type: "approval", text: "Run ls?", interactionId: "i1" });
+  rt.roles.set("thr_t_hhhhhh", { slug: "s", role: "worker", ref: t.ref });
+  rt.onThreadEvents({ id: "thr_t_hhhhhh" } as ThreadDto);
+  await store.run("s", async () => {});
+  expect(t.state).toBe("needs_you");
+  // The answer lands, and its event comes inside the throttle window.
+  pending = false;
+  rt.onThreadEvents({ id: "thr_t_hhhhhh" } as ThreadDto);
+  await new Promise((r) => setTimeout(r, 80));
+  await store.run("s", async () => {});
+  expect(t.state).toBe("running");
+  expect(counts(rt)).toEqual({ pill: 0, dot: 0 });
+});
+
+test("a question answered in the worker's thread clears even when thread.active was missed", async () => {
+  const { rt, store } = await fakeRuntime({
+    events: {
+      list: async ({ afterSeq }: { afterSeq?: number }) =>
+        (afterSeq ?? 0) < 12 ? [{ seq: 12, type: "client/turn/requested", data: {} }] : [],
+    },
+    interactions: { list: async () => [] },
+  });
+  const t = addTask(rt, "t_iiiiii", question());
+  t.eventCursor = 10;
+  await ask(rt, t, "k1");
+  rt.roles.set("thr_t_iiiiii", { slug: "s", role: "worker", ref: t.ref });
+  // Only the events signal arrives (as after a restart or a lost event).
+  rt.onThreadEvents({ id: "thr_t_iiiiii" } as ThreadDto);
+  await store.run("s", async () => {});
+  expect(t.state).toBe("running");
+  expect(t.needsYou).toBeNull();
+});
+
+test("a question with no message after it in the thread keeps waiting", async () => {
+  const { rt, store } = await fakeRuntime({
+    events: { list: async () => [] },
+    interactions: { list: async () => [] },
+  });
+  const t = addTask(rt, "t_jjjjjj", question());
+  t.eventCursor = 10;
+  await ask(rt, t, "k1");
+  await store.run("s", () => rt.checkInteractions("s"));
+  expect(t.state).toBe("needs_you");
+});
+
+test("the front desk's approval notice loses its Open once the turn is over", async () => {
+  const { rt, store } = await fakeRuntime({});
+  await rt.append("s", {
+    kind: "notice",
+    level: "info",
+    text: "The agent is waiting for your approval.",
+    action: "open-front-desk-interaction",
+    eventKey: "pint_1:needs_you",
+  });
+  rt.onThreadSettled({ id: "thr_fd" } as ThreadDto);
+  await store.run("s", async () => {});
+  const notice = rt.store.view("s").find((e) => e.kind === "notice");
+  expect(notice?.kind === "notice" && notice.settled).toBe(true);
 });

@@ -9,6 +9,7 @@ const item = (ref: string, entryId: string | null): WaitingItem => ({
   entryId,
   threadId: `thr_${ref}`,
   routed: false,
+  text: "",
 });
 
 test("nextWaiting goes through the cards in chat order and wraps round", () => {

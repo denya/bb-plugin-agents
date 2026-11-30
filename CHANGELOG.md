@@ -63,6 +63,17 @@
   what waits and where Open leads, with Answer/Show, Open thread and
   Dismiss (`tasks.dismissNeeds`; the task keeps its state, a new question
   shows again). The pill's tooltip names the work.
+- "Waiting on you", stale marks (B-044): Dismiss removed the bar but left
+  the yellow card in the chat, so it looked as if nothing happened. The
+  card's colour now follows the task: dismissed, answered or superseded
+  cards turn grey and say so. The mark also clears from the worker thread's
+  own state: a question followed by the user's message in that thread, or
+  an approval no longer pending there, even when the thread's event was
+  missed (checked on its events, with a trailing re-check after the
+  throttle, and on every reconcile). The bar shows the approval's command,
+  so a new approval right after an answered one is told apart. The front
+  desk's "waiting for your approval" notice loses Open when its turn ends;
+  the Background panel marks a dismissed item.
 
 ## 0.2.1
 

@@ -66,7 +66,8 @@ export function workerItem(t: TaskView, slots: { used: number; max: number }): W
     return {
       ...base,
       group: "needs",
-      detail: what,
+      // Dismissed: still blocked, but no longer counted as waiting on you (B-044).
+      detail: t.needsDismissed ? `${what} · dismissed` : what,
       question: t.needsText?.trim() || null,
       since: t.startedAt ?? t.createdAt,
     };

@@ -218,6 +218,10 @@ export class Runtime {
   private readonly projectNames = new Map<string, string>();
   private readonly loggedOrigins = new Set<string>();
   private lastInteractionCheck = new Map<string, number>();
+  /** Threads with a re-check pending after the throttle window. */
+  private trailingInteractionCheck = new Set<string>();
+  /** Throttle for interaction checks per worker thread (tests shorten it). */
+  interactionCheckMs = 1500;
   /** The send check; tests put a fake here. */
   verifier: Verifier = threadVerifier;
   /** The approval check for delegates and quoted user words; tests put a fake here. */
@@ -2039,6 +2043,17 @@ export class Runtime {
     });
   }
 
+  /**
+   * A front-desk turn that ended cannot still wait on an approval: the
+   * "waiting for your approval" notices of the agent lose their Open (B-044).
+   */
+  async settleDeskApprovals(slug: string): Promise<void> {
+    for (const e of this.store.view(slug)) {
+      if (e.kind !== "notice" || e.action !== "open-front-desk-interaction" || e.settled) continue;
+      await this.store.patch(slug, e.id, { settled: true }, `${e.id}:settled`);
+    }
+  }
+
   /** Event-handler work in the agent's queue; a failure is logged, never unhandled. */
   private queue(slug: string, work: () => Promise<unknown>): void {
     this.store.run(slug, work).catch((err) => this.bb.log.warn(`${slug}: ${errMessage(err)}`));
@@ -2055,6 +2070,7 @@ export class Runtime {
       if (info.role === "front-desk") {
         // The turn is over (idle or failed): the next held message may go.
         this.awaiting.delete(info.slug);
+        await this.settleDeskApprovals(info.slug);
         await this.endTurn(info.slug);
         if (this.working.delete(info.slug)) this.signal(info.slug, "front-desk-idle");
         await this.drainOutbox(info.slug);
@@ -2136,35 +2152,51 @@ export class Runtime {
   }
 
   /** Resolution check for tasks waiting on a native interaction. */
+  /**
+   * Settles "waiting on you" from the worker thread's own state (B-044): an
+   * approval or native question no longer pending there, or a question
+   * (STATUS: question) followed by a user message in that thread. Runs on the
+   * thread's events and on every reconcile, so a missed thread.active or a
+   * dropped event does not leave the mark up.
+   */
   async checkInteractions(slug: string): Promise<void> {
     const record = this.store.require(slug);
     let changed = false;
     for (const task of record.tasks.tasks) {
-      if (task.state !== "needs_you" || !task.needsYou?.interactionId || !task.threadId) continue;
+      if (task.state !== "needs_you" || !task.needsYou || !task.threadId) continue;
       try {
-        const pending = await this.sdk.threads.interactions.list({ threadId: task.threadId });
-        const still = pending.some(
-          (i) => i.id === task.needsYou?.interactionId && i.status === "pending",
+        const settled = task.needsYou.interactionId
+          ? await this.interactionSettled(task.threadId, task.needsYou.interactionId)
+          : await this.answeredInThread(task.threadId, task.eventCursor);
+        if (!settled) continue;
+        task.state = "running";
+        task.needsYou = null;
+        changed = true;
+        await this.taskEntry(
+          slug,
+          task,
+          "started",
+          `${task.ref}:${task.revision}:resumed:${Date.now()}`,
         );
-        if (!still) {
-          task.state = "running";
-          task.needsYou = null;
-          changed = true;
-          await this.taskEntry(
-            slug,
-            task,
-            "started",
-            `${task.ref}:${task.revision}:resumed:${Date.now()}`,
-          );
-        }
       } catch (err) {
-        this.bb.log.warn(`interactions.list failed: ${errMessage(err)}`);
+        this.bb.log.warn(`interaction check failed: ${errMessage(err)}`);
       }
     }
     if (changed) {
       await this.store.saveTasks(slug);
       this.signal(slug, "task");
     }
+  }
+
+  private async interactionSettled(threadId: string, interactionId: string): Promise<boolean> {
+    const pending = await this.sdk.threads.interactions.list({ threadId });
+    return !pending.some((i) => i.id === interactionId && i.status === "pending");
+  }
+
+  /** A user message dispatched in the thread after the question's turn. */
+  private async answeredInThread(threadId: string, afterSeq: number): Promise<boolean> {
+    const rows = await this.listEvents(threadId, afterSeq, ["client/turn/requested"], 50);
+    return rows.some((r) => r.type === "client/turn/requested" && r.seq > afterSeq);
   }
 
   onThreadEvents(thread: ThreadDto): void {
@@ -2175,9 +2207,20 @@ export class Runtime {
     }
     if (info.role !== "worker") return;
     const task = this.store.task(info.slug, info.ref ?? "");
-    if (task?.state !== "needs_you" || !task.needsYou?.interactionId) return;
-    const last = this.lastInteractionCheck.get(thread.id) ?? 0;
-    if (Date.now() - last < 1500) return;
+    if (task?.state !== "needs_you" || !task.needsYou) return;
+    const wait =
+      (this.lastInteractionCheck.get(thread.id) ?? 0) + this.interactionCheckMs - Date.now();
+    if (wait > 0) {
+      // Inside the window: one check when it ends, so the event that carried
+      // the answer is never the one dropped (B-044).
+      if (this.trailingInteractionCheck.has(thread.id)) return;
+      this.trailingInteractionCheck.add(thread.id);
+      setTimeout(() => {
+        this.trailingInteractionCheck.delete(thread.id);
+        this.onThreadEvents(thread);
+      }, wait);
+      return;
+    }
     this.lastInteractionCheck.set(thread.id, Date.now());
     this.queue(info.slug, () => this.checkInteractions(info.slug));
   }

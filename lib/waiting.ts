@@ -10,7 +10,10 @@
 //   answered in that thread (checkInteractions) or dismissed.
 // Dismissing marks only the current question (`needsYou.dismissedAt`): the
 // next question of the same task sets a fresh `needsYou` and shows again.
+// The yellow card in the chat follows the same task state (needsCardLive), so
+// Dismiss or an answer in the thread takes the colour off it too (B-044).
 
+import type { TaskView } from "./ops.ts";
 import type { AgentJson, NeedsYou, PublicEntry, Task, TaskEntry } from "./types.ts";
 import { isRead, type ReadState } from "./unread.ts";
 
@@ -24,6 +27,15 @@ export interface WaitingItem {
   threadId: string | null;
   /** True for a routed message in the user's own thread. */
   routed: boolean;
+  /** What is asked (the approval's command, the question), cut to one line. */
+  text: string;
+}
+
+const TEXT_MAX = 140;
+
+function oneLine(text: string): string {
+  const line = text.replace(/\s+/g, " ").trim();
+  return line.length > TEXT_MAX ? `${line.slice(0, TEXT_MAX - 1)}…` : line;
 }
 
 /** The newest needs_you entry of each task, by chat order. */
@@ -51,6 +63,7 @@ export function waitingOnUser(
       entryId: entry?.id ?? null,
       threadId: t.route?.threadId ?? t.threadId,
       routed: !!t.route,
+      text: oneLine(t.needsYou.text),
     });
   }
   return out;
@@ -76,4 +89,32 @@ export function waitingLabel(items: readonly WaitingItem[]): string {
         : `a question in «${i.title}»: Open leads to that thread`;
   const head = `Waiting on you (${items.length}): `;
   return head + items.map(one).join("; ");
+}
+
+/** The newest chat entry of a task, by chat order. */
+export function latestTaskEntry(entries: readonly PublicEntry[], ref: string): string | null {
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const e = entries[i];
+    if (e?.kind === "task" && e.task === ref) return e.id;
+  }
+  return null;
+}
+
+/**
+ * Whether a needs_you card in the chat still waits on the user: it is the
+ * task's newest entry, the task is still in needs_you and the mark was not
+ * dismissed. An earlier question, an answered one (the task moved on) or a
+ * dismissed one is history and loses the yellow (B-044).
+ */
+export function needsCardLive(
+  entry: Pick<TaskEntry, "id" | "event">,
+  task: Pick<TaskView, "state" | "needsDismissed"> | undefined,
+  latestId: string | null,
+): boolean {
+  return (
+    entry.event === "needs_you" &&
+    latestId === entry.id &&
+    task?.state === "needs_you" &&
+    !task.needsDismissed
+  );
 }

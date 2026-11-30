@@ -20,6 +20,7 @@ function task(over: Partial<TaskView> & { ref: string; state: TaskView["state"] 
     finishedAt: null,
     needsType: null,
     needsText: null,
+    needsDismissed: false,
     threadId: `thr_${over.ref}`,
     interactionId: null,
     open: true,
@@ -121,6 +122,15 @@ describe("background panel", () => {
       "Asks you in its thread",
     ]);
     expect(bg.needs[1]?.question).toBeNull();
+  });
+
+  test("a dismissed approval stays listed (the worker is blocked) and says it was dismissed", () => {
+    const bg = background(
+      [task({ ref: "a", state: "needs_you", needsType: "approval", needsDismissed: true })],
+      [],
+      5,
+    );
+    expect(bg.needs[0]?.detail).toBe("Waits for your approval · dismissed");
   });
 
   test("routines: running first, then by next run; paused and blocked last; done hidden", () => {

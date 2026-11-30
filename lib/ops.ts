@@ -621,6 +621,8 @@ export interface TaskView {
   finishedAt: string | null;
   needsType: string | null;
   needsText: string | null;
+  /** The user dismissed the current mark (lib/waiting.ts). */
+  needsDismissed: boolean;
   threadId: string | null;
   interactionId: string | null;
   open: boolean;
@@ -662,6 +664,7 @@ export function tasksList(rt: Runtime, slug: string): TaskView[] {
     finishedAt: t.finishedAt,
     needsType: t.needsYou?.type ?? null,
     needsText: t.needsYou?.text ?? null,
+    needsDismissed: !!t.needsYou?.dismissedAt,
     threadId: t.threadId,
     interactionId: t.needsYou?.interactionId ?? null,
     open: OPEN_STATES.includes(t.state),
