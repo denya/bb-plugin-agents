@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.27
+
+- A plugin reload no longer lets the old copy of the plugin overwrite newer
+  state. After a reload the old copy still received thread events and saved
+  its older picture of an agent (what you have read, the turn in progress)
+  over the files the new copy had already loaded; it could also start a
+  routine run it could no longer record. It now starts nothing and writes
+  nothing. With many reloads a day this is the likely source of read marks
+  and waiting marks that came back.
+
 ## 0.2.26
 
 - An agent that asks another agent is no longer woken by «taken, starting».
