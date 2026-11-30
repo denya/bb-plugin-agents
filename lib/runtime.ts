@@ -127,7 +127,7 @@ export function permanentStartError(status: number | null, message: string): boo
 }
 
 /** Plan refusals that a later start may not meet (a busy folder, a machine offline). */
-const TRANSIENT_PLAN = /right now|not connected|Could not check/i;
+const TRANSIENT_PLAN = /right now|not connected|not active|Could not check/i;
 
 export const PERMANENT_START_NOTE =
   "This error is permanent: starting the same work again fails the same way. Do not retry it; tell the user, or change the provider, model or place.";
@@ -1761,7 +1761,9 @@ export class Runtime {
       this.roles.dropTicket(ticket);
       task.spawnTicket = null;
       task.state = "failed";
-      const permanent = !TRANSIENT_PLAN.test(plan);
+      // Only for the front desk's same-turn refusal: a routine counts a plan
+      // refusal as an ordinary failure (a lookup blip reads like a missing project).
+      const permanent = !task.routine && !TRANSIENT_PLAN.test(plan);
       task.result = {
         status: "failed",
         text: plan,

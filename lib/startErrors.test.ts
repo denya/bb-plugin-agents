@@ -124,3 +124,18 @@ test("a routine whose run hits a permanent start error pauses at once", async ()
   expect(notices.some((x) => x.kind === "notice" && /fails the same way/.test(x.text))).toBe(true);
   expect(notices.some((x) => x.kind === "notice" && /after 3 failed/.test(x.text))).toBe(false);
 });
+
+test("a routine run refused by its plan counts as an ordinary failure, not an instant pause", async () => {
+  const { rt } = await failing(400, "unused");
+  const task = { routine: { id: "rt_x" } } as unknown as Task;
+  (rt as unknown as { planWorker: () => Promise<string> }).planWorker = async () =>
+    "That project does not exist. Use agents_find to list projects.";
+  const err = await rt.spawnWorker("s", {
+    ...task,
+    ref: "t_pppppp",
+    title: "Run",
+    state: "queued",
+    revision: 1,
+  } as Task);
+  expect(err).not.toMatch(/permanent/);
+});
