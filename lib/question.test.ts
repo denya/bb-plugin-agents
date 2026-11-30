@@ -278,3 +278,99 @@ test("a queued wake whose row is cancelled: the question is shown", async () => 
   expect(questionCards().map((e) => e.text)).toEqual(["Какой банк?"]);
   expect(pushes).toEqual(["Какой банк?"]);
 });
+
+test("a wake turn that another thread's message was steered into: the question is shown, no Retry for the user", async () => {
+  const rows: Row[] = [];
+  const { rt } = await fakeRuntime({
+    get: async (a: Record<string, unknown>) => ({
+      id: a.threadId,
+      environmentId: null,
+      status: "idle",
+      queuedMessageCount: 0,
+    }),
+    storageLocation: async () => ({ storageRootPath: "/nowhere" }),
+    send: async () => ({ delivery: "sent", messageSequence: 1 }),
+    events: {
+      list: async (a: Record<string, unknown>) =>
+        a.threadId === "thr_fd" ? rows.filter((r) => r.seq > Number(a.afterSeq ?? 0)) : [],
+    },
+    interactions: { list: async () => [] },
+    queuedMessages: { list: async () => [], delete: async () => ({}) },
+  });
+  const pushes: string[] = [];
+  rt.notify = async (_slug, _task, text) => {
+    pushes.push(text);
+  };
+  const t = {
+    ref: "t_qqqqqc",
+    revision: 1,
+    title: "BudgetApp",
+    state: "running",
+    threadId: "thr_w1",
+    environmentId: "env_x",
+    eventCursor: 0,
+    wake: false,
+    pick: null,
+    brief: "Внеси скриншоты в BudgetApp",
+    kind: "scratch",
+    createdAt: new Date().toISOString(),
+  } as unknown as Task;
+  rt.store.require("s").tasks.tasks = [t];
+  const onOutcome = (rt as unknown as { onWorkerOutcome: Outcome }).onWorkerOutcome.bind(rt);
+  await onOutcome("s", t, {
+    turnId: "w1",
+    status: "completed",
+    text: "STATUS: question\nВ какую категорию записать Taxi?",
+    error: null,
+    seq: 5,
+  });
+  const key = t.wakeDelivery?.key ?? "";
+  expect(key).toStartWith("wake:");
+  // The wake turn runs; another thread's tell is steered into it.
+  rows.push(
+    {
+      seq: 1,
+      type: "client/turn/requested",
+      scope: { kind: "thread" },
+      data: {
+        originPluginId: "agents",
+        target: { kind: "new-turn" },
+        input: [{ type: "text", text: `<agents-key>${key}</agents-key>` }],
+      },
+    },
+    { seq: 2, type: "turn/started", scope: { kind: "turn", turnId: "t1" }, data: {} },
+    {
+      seq: 3,
+      type: "client/turn/requested",
+      scope: { kind: "thread" },
+      data: {
+        senderThreadId: "thr_other",
+        target: { kind: "steer" },
+        input: [{ type: "text", text: "[bb message from thread: thr_other] done" }],
+      },
+    },
+    {
+      seq: 4,
+      type: "item/completed",
+      scope: { kind: "turn", turnId: "t1" },
+      data: { item: { type: "agentMessage", text: "В какую категорию записать Taxi?" } },
+    },
+    {
+      seq: 5,
+      type: "turn/completed",
+      scope: { kind: "turn", turnId: "t1" },
+      data: { status: "completed" },
+    },
+  );
+  rt.onThreadSettled({ id: "thr_fd" } as never);
+  await rt.store.run("s", async () => undefined);
+  const chat = rt.store.view("s");
+  const cards = chat.filter(
+    (e): e is TaskEntry => e.kind === "task" && e.event === "needs_you" && !e.askedBy,
+  );
+  expect(cards.map((e) => e.text)).toEqual(["В какую категорию записать Taxi?"]);
+  expect(pushes).toEqual(["В какую категорию записать Taxi?"]);
+  expect(
+    chat.filter((e) => e.kind === "notice" && e.text.includes("was not answered")),
+  ).toHaveLength(0);
+});

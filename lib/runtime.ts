@@ -1589,7 +1589,13 @@ export class Runtime {
       // Input the plugin did not send (a `bb thread tell` from another
       // thread) is never published. If it was steered into the user's turn,
       // that answer mixed foreign text: the user gets a Retry instead.
-      if (who.mixed)
+      const mixedKey = who.turnEntryId === undefined ? fd.turnEntryId : who.turnEntryId;
+      if (who.mixed && mixedKey?.startsWith("wake:")) {
+        // A wake's turn, not a message of the user's: there is nothing of
+        // theirs to retry. What the agent said is not published, so the
+        // workers' questions the wake carried are shown as they are.
+        await this.afterWake(slug, mixedKey, null);
+      } else if (who.mixed)
         await this.append(slug, {
           kind: "notice",
           level: "error",
@@ -1630,6 +1636,8 @@ export class Runtime {
           // An answer to another agent's ask goes back to it.
           await returnFor(this, slug, { kind: "answer", text: withoutVis(text), turnId: o.turnId });
         }
+        // Nothing left to show after cleaning: the same as a silent turn.
+        else await this.silentWithoutAction(slug, threadId, o, who);
       }
       if (!fd.countedTurns.includes(o.turnId)) {
         fd.countedTurns.push(o.turnId);
@@ -1651,6 +1659,13 @@ export class Runtime {
         text: "The agent was stopped.",
         eventKey: `${threadId}:${o.turnId}:interrupted`,
       });
+      // The chat hides that line. A turn cut short on the user's own message
+      // (BB restarted, the thread was stopped) with nothing done would leave
+      // the message "sent" and nothing after it: a visible notice with Retry.
+      await this.silentWithoutAction(slug, threadId, o, who);
+    } else if (o.status === "empty") {
+      // A turn that ended with no message at all, the same.
+      await this.silentWithoutAction(slug, threadId, o, who);
     }
     const turnKey = who.turnEntryId === undefined ? fd.turnEntryId : who.turnEntryId;
     if (turnKey?.startsWith("wake:")) await this.afterWake(slug, turnKey, said);

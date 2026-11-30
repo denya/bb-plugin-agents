@@ -91,3 +91,65 @@ test("a spoken answer, a wake, or a turn unknown after a restart leaves no notic
   await rt.processThread("s", "thr_fd");
   expect(notices()).toHaveLength(0);
 });
+
+// A turn that ends with no message at all, or is cut short, on the user's own
+// message: the same notice. Without it the message says "sent" and nothing
+// follows (the chat hides "The agent was stopped.").
+async function ended(status: "completed" | "interrupted", text: string | null) {
+  const rows: Row[] = [];
+  const { rt, store } = await fakeRuntime({
+    events: {
+      list: async (a: Record<string, unknown>) =>
+        rows.filter((r) => r.seq > Number(a.afterSeq ?? 0)),
+    },
+  });
+  rows.push(
+    {
+      seq: 1,
+      type: "client/turn/requested",
+      scope: { kind: "thread" },
+      data: { originPluginId: "agents", target: { kind: "new-turn" }, input: [] },
+    },
+    { seq: 2, type: "turn/started", scope: { kind: "turn", turnId: "t1" }, data: {} },
+    ...(text === null
+      ? []
+      : [
+          {
+            seq: 3,
+            type: "item/completed",
+            scope: { kind: "turn", turnId: "t1" },
+            data: { item: { type: "agentMessage", text } },
+          },
+        ]),
+    { seq: 4, type: "turn/completed", scope: { kind: "turn", turnId: "t1" }, data: { status } },
+  );
+  const unanswered = () =>
+    rt.store.view("s").filter((e) => e.kind === "notice" && e.text.includes("did not answer"));
+  return { rt, store, unanswered };
+}
+
+test("a turn that ends with no message on the user's message leaves the notice with Retry", async () => {
+  const { rt, store, unanswered } = await ended("completed", null);
+  const id = await userTurn(store, "s", "Что с визой Иванова?");
+  rt.turnActs.set("s", { entryId: id, acted: false });
+  await rt.processThread("s", "thr_fd");
+  expect(unanswered()).toHaveLength(1);
+  expect(unanswered()[0]).toMatchObject({ action: "retry-front-desk" });
+  await rt.processThread("s", "thr_fd");
+  expect(unanswered()).toHaveLength(1);
+});
+
+test("a turn cut short on the user's message leaves the notice too; after an action it does not", async () => {
+  const a = await ended("interrupted", null);
+  const id = await userTurn(a.store, "s", "Что с визой Иванова?");
+  a.rt.turnActs.set("s", { entryId: id, acted: false });
+  await a.rt.processThread("s", "thr_fd");
+  expect(a.unanswered()).toHaveLength(1);
+
+  const b = await ended("interrupted", null);
+  const id2 = await userTurn(b.store, "s", "Внеси три скриншота");
+  b.rt.turnActs.set("s", { entryId: id2, acted: false });
+  b.rt.noteAction("s");
+  await b.rt.processThread("s", "thr_fd");
+  expect(b.unanswered()).toHaveLength(0);
+});
