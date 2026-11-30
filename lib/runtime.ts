@@ -20,7 +20,7 @@ import {
   withScreenLink,
 } from "./computer.ts";
 import { type ApprovalChecker, delegatesOf, threadApprovalChecker } from "./delegate.ts";
-import { askerOfTurn, returnFor } from "./exchange.ts";
+import { askerOfTurn, returnFor, returnForEnded } from "./exchange.ts";
 import { type FileContext, fileLinks } from "./files.ts";
 import { chatNum, newAttachmentHandle, newTicket } from "./ids.ts";
 import { conversationLanguage, expectedLanguage, wrongScript } from "./language.ts";
@@ -535,7 +535,29 @@ export class Runtime {
 
   async append(slug: string, entry: NewEntry): Promise<void> {
     const added = await this.store.append(slug, entry);
-    if (added) this.signal(slug, entry.kind);
+    if (added) {
+      this.signal(slug, entry.kind);
+      await this.afterEntry(slug, entry);
+    }
+  }
+
+  /**
+   * A task that ends as stopped or closed returns no result. If it was started
+   * for another agent's request, that agent is told here, in the one place
+   * every such end passes through (its chat entry).
+   */
+  private async afterEntry(slug: string, entry: NewEntry): Promise<void> {
+    if (entry.kind !== "task" || (entry.event !== "stopped" && entry.event !== "closed")) return;
+    const task = this.store.task(slug, entry.task);
+    if (!task) return;
+    await returnForEnded(
+      this,
+      slug,
+      task,
+      entry.event === "stopped"
+        ? "was stopped before it finished"
+        : "was closed before it finished",
+    );
   }
 
   async newestSeq(threadId: string): Promise<number | null> {
@@ -1814,7 +1836,10 @@ export class Runtime {
 
   private async appendEntry(slug: string, entry: NewEntry): Promise<ChatEntry | null> {
     const added = await this.store.append(slug, entry);
-    if (added) this.signal(slug, entry.kind);
+    if (added) {
+      this.signal(slug, entry.kind);
+      await this.afterEntry(slug, entry);
+    }
     return added;
   }
 
@@ -2265,6 +2290,9 @@ export class Runtime {
       await this.taskEntry(slug, task, "failed", `${task.ref}:${task.revision}:plan-failed`, {
         text: plan,
       });
+      // Started later from the queue: no turn hears this error, so the agent
+      // that asked for the work is told (in the starting turn the front desk is).
+      if (wasQueued) await returnForEnded(this, slug, task, `could not start: ${plan}`);
       return permanent ? `${plan} ${PERMANENT_START_NOTE}` : plan;
     }
     const resolved = plan;
@@ -2339,6 +2367,7 @@ export class Runtime {
       await this.taskEntry(slug, task, "failed", `${task.ref}:${task.revision}:spawn-failed`, {
         text: "could not start",
       });
+      if (wasQueued) await returnForEnded(this, slug, task, "could not start");
       return `could not start: ${errMessage(err)}${permanent ? ` ${PERMANENT_START_NOTE}` : ""}`;
     }
   }
@@ -3114,6 +3143,7 @@ export class Runtime {
         await this.taskEntry(slug, task, "failed", `${task.ref}:${task.revision}:not-started`, {
           text: "could not start",
         });
+        await returnForEnded(this, slug, task, "could not start");
         notes.push(`«${task.title}» could not start`);
       }
     }

@@ -481,6 +481,7 @@ export async function returnFor(
   }
   const x = what.task.exchange;
   if (!x || x.asker === slug) return;
+  what.task.exchangeReturned = what.task.revision;
   await queueReturn(rt, slug, {
     asker: x.asker,
     from: slug,
@@ -490,4 +491,27 @@ export async function returnFor(
     title: what.task.title,
     key: `${x.id}:result:${what.task.ref}:${what.task.revision}`,
   });
+}
+
+/**
+ * Work started for another agent's request ended with no result: it was
+ * stopped, closed, lost its thread or never started. The asker may hold only a
+ * receipt for it ("taken, starting") and would wait for good, so it is told
+ * now, once per revision (R9: each end tells whoever waits on it).
+ */
+export async function returnForEnded(
+  rt: Runtime,
+  slug: string,
+  task: Task,
+  how: string,
+): Promise<void> {
+  const x = task.exchange;
+  if (!x || x.asker === slug) return;
+  if (task.exchangeReturned === task.revision) return;
+  await returnFor(rt, slug, {
+    kind: "result",
+    task,
+    text: `«${task.title}» ${how}. It returned no result.`,
+  });
+  await rt.store.saveTasks(slug);
 }

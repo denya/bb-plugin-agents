@@ -575,3 +575,123 @@ test("an answer with no work behind it still wakes the asker", async () => {
     );
   expect(back.map((e) => e.text)).toEqual(["€40."]);
 });
+
+// The other half of B-033: an asker that got only a receipt must hear about
+// work that ends with no result (R9: each end tells whoever waits on it).
+test("work for another agent that is stopped or closed with no result tells the asker, once", async () => {
+  const rt = await world();
+  await userSays(rt, "sandbox-a", "Попроси B починить сборку.");
+  await ask(rt, "sandbox-a", { agent: "sandbox-b", request: "Почини сборку." });
+  runTurn(rt, "sandbox-b", lastUser(rt, "sandbox-b").id);
+  const x = exchangeOfTurn(rt, "sandbox-b");
+  const work = {
+    ref: "t_w00002",
+    revision: 1,
+    title: "Fix the build",
+    state: "stopped",
+    threadId: null,
+    modelLabel: "",
+    exchange: x,
+  } as unknown as Task;
+  rt.store.require("sandbox-b").tasks.tasks = [work];
+  const event = (name: "stopped" | "closed") =>
+    rt.store.run("sandbox-b", () =>
+      rt.append("sandbox-b", {
+        kind: "task",
+        task: work.ref,
+        thread: null,
+        event: name,
+        title: work.title,
+        model: "",
+        eventKey: `${work.ref}:1:${name}`,
+      }),
+    );
+  const results = () =>
+    rt.store
+      .view("sandbox-a")
+      .filter(
+        (e): e is UserEntry =>
+          e.kind === "user" && e.sender.kind === "agent" && e.sender.returnOf?.kind === "result",
+      )
+      .map((e) => e.text);
+  await event("stopped");
+  await drainReturns(rt);
+  expect(results()).toEqual([
+    "«Fix the build» was stopped before it finished. It returned no result.",
+  ]);
+  // Closing it afterwards says nothing new.
+  work.state = "closed";
+  await event("closed");
+  await drainReturns(rt);
+  expect(results()).toHaveLength(1);
+});
+
+test("closing work whose result already went back tells the asker nothing", async () => {
+  const rt = await world();
+  await userSays(rt, "sandbox-a", "Попроси B посчитать.");
+  await ask(rt, "sandbox-a", { agent: "sandbox-b", request: "Посчитай." });
+  runTurn(rt, "sandbox-b", lastUser(rt, "sandbox-b").id);
+  const x = exchangeOfTurn(rt, "sandbox-b");
+  const work = {
+    ref: "t_w00003",
+    revision: 1,
+    title: "Count",
+    state: "done",
+    threadId: null,
+    modelLabel: "",
+    exchange: x,
+  } as unknown as Task;
+  rt.store.require("sandbox-b").tasks.tasks = [work];
+  await rt.store.run("sandbox-b", () =>
+    returnFor(rt, "sandbox-b", { kind: "result", task: work, text: "4" }),
+  );
+  await drainReturns(rt);
+  work.state = "closed";
+  await rt.store.run("sandbox-b", () =>
+    rt.append("sandbox-b", {
+      kind: "task",
+      task: work.ref,
+      thread: null,
+      event: "closed",
+      title: work.title,
+      model: "",
+      eventKey: `${work.ref}:1:closed`,
+    }),
+  );
+  await drainReturns(rt);
+  const back = rt.store
+    .view("sandbox-a")
+    .filter(
+      (e): e is UserEntry => e.kind === "user" && e.sender.kind === "agent" && !!e.sender.returnOf,
+    )
+    .map((e) => e.text);
+  expect(back).toEqual(["4"]);
+});
+
+test("a receipt replayed after a crash is still one line and no wake", async () => {
+  const rt = await world();
+  await userSays(rt, "sandbox-a", "Попроси B.");
+  await ask(rt, "sandbox-a", { agent: "sandbox-b", request: "Сделай." });
+  runTurn(rt, "sandbox-b", lastUser(rt, "sandbox-b").id);
+  const x = exchangeOfTurn(rt, "sandbox-b");
+  const receipt = {
+    asker: "sandbox-a",
+    from: "sandbox-b",
+    exchange: x?.id ?? "",
+    kind: "answer" as const,
+    text: "Взял.",
+    title: null,
+    key: `${x?.id}:answer`,
+    receipt: true,
+  };
+  for (let i = 0; i < 2; i++) {
+    rt.store.require("sandbox-b").exchanges.outbox = [receipt];
+    await drainReturns(rt);
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  const inA = rt.store.view("sandbox-a");
+  expect(inA.filter((e) => e.kind === "relay" && e.dir === "in")).toHaveLength(1);
+  expect(
+    inA.filter((e) => e.kind === "user" && e.sender.kind === "agent" && !!e.sender.returnOf),
+  ).toHaveLength(0);
+});

@@ -283,6 +283,8 @@ export interface Task {
   route?: RouteInfo;
   /** Started in an exchange turn; its wake carries the lineage on. */
   exchange?: ExchangeRef;
+  /** The revision whose result (or end without one) went back to the asker. */
+  exchangeReturned?: number;
   /** The front-desk turn (user entry id or wake key) that started it. */
   turn?: string | null;
   /** A run of a routine: quiet cards, its own wake line. */
