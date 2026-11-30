@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { Runtime } from "./runtime.ts";
-import { archiveCheck, detectLanguage } from "./tasks.ts";
+import { archiveCheck, conversationLanguage, detectLanguage } from "./tasks.ts";
 
 function fakeRt(opts: { env: Record<string, unknown>; git: () => Promise<unknown> }): Runtime {
   return {
@@ -70,4 +70,16 @@ test("detectLanguage", () => {
   expect(detectLanguage("Привет")).toBe("Russian");
   expect(detectLanguage("hola, qué tal")).toBe("Spanish");
   expect(detectLanguage("hello")).toBe("English");
+});
+
+test("conversationLanguage: the majority of recent messages, not the latest", () => {
+  const ru = ["внеси траты", "по категориям", "да"];
+  expect(conversationLanguage([...ru, "BudgetApp redot"], "")).toBe("Russian");
+  expect(conversationLanguage([...ru, "", "🙂", "12.50"], "")).toBe("Russian");
+  expect(conversationLanguage(["hello there", "please add", "внеси"], "")).toBe("English");
+  // A tie goes to the latest decisive message.
+  expect(conversationLanguage(["hello", "привет"], "")).toBe("Russian");
+  // No text at all: the fallback decides.
+  expect(conversationLanguage(["", "1"], "Сделай отчёт")).toBe("Russian");
+  expect(conversationLanguage([], "make a report")).toBe("English");
 });

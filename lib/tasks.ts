@@ -69,6 +69,49 @@ export function detectLanguage(text: string): string {
   return "English";
 }
 
+/**
+ * The language of a conversation: the majority over the user's recent messages
+ * that have letters, so a short Latin word ("BudgetApp redot") or a bare screenshot
+ * does not switch it. A tie goes to the latest decisive message. Without any
+ * text, the fallback text decides.
+ */
+export function conversationLanguage(texts: readonly string[], fallback: string): string {
+  const counts = new Map<string, number>();
+  let latest = "";
+  for (const t of texts) {
+    if (!/\p{L}{2,}/u.test(t)) continue;
+    const lang = detectLanguage(t);
+    counts.set(lang, (counts.get(lang) ?? 0) + 1);
+    latest = lang;
+  }
+  if (!counts.size) return detectLanguage(fallback);
+  let best = latest;
+  for (const [lang, n] of counts) if (n > (counts.get(best) ?? 0)) best = lang;
+  return best;
+}
+
+/** How many of the user's latest messages set an agent's language. */
+const LANGUAGE_WINDOW = 50;
+
+/** Texts of the user's own latest messages in an agent's chat, oldest first. */
+export function recentUserTexts(rt: Runtime, slug: string): string[] {
+  const out: string[] = [];
+  for (const e of [...rt.store.view(slug)].reverse()) {
+    if (e.kind === "user" && e.sender.kind === "user") out.push(e.text);
+    if (out.length >= LANGUAGE_WINDOW) break;
+  }
+  return out.reverse();
+}
+
+/** The agent's chat language, from the user's recent messages. */
+export function agentLanguage(rt: Runtime, slug: string, fallback: string): string {
+  const own = recentUserTexts(rt, slug);
+  if (own.length) return conversationLanguage(own, fallback);
+  // No message of the user's own: an agent writing for the user, then the fallback.
+  const any = [...rt.store.view(slug)].reverse().find((e) => e.kind === "user");
+  return conversationLanguage(any?.kind === "user" ? [any.text] : [], fallback);
+}
+
 type ModelChoice =
   | {
       provider: string;
@@ -220,13 +263,8 @@ async function briefFooter(
   const records = rt.attachmentRecords(slug);
   const names = (args.attachments ?? []).map((h) => records.get(h)?.name).filter(Boolean);
   if (names.length) lines.push(`Attached files: ${names.join(", ")}`);
-  // The user's latest message sets the language; without one, the latest message
-  // of any sender (an agent writing for the user), then the brief.
-  const users = [...rt.store.view(slug)].reverse().filter((e) => e.kind === "user");
-  const source = users.find((e) => e.kind === "user" && e.sender.kind === "user") ?? users[0];
-  lines.push(
-    `Result language: ${detectLanguage(source?.kind === "user" ? source.text : args.brief)}`,
-  );
+  // The language the user mostly writes in to this agent, not their latest message.
+  lines.push(`Result language: ${agentLanguage(rt, slug, args.brief)}`);
   return lines.join("\n");
 }
 
@@ -466,9 +504,15 @@ export async function tellTask(
     throw new Error("That work is still starting; send the follow-up once it runs.");
   }
   const granted = (args.authorised ?? []).map((a) => a.trim()).filter(Boolean);
-  const text = granted.length
-    ? `${args.message}\n\nAuthorised outside actions for this follow-up: ${granted.map((a) => `«${a}»`).join("; ")}`
-    : args.message;
+  const tail = [
+    ...(granted.length
+      ? [
+          `Authorised outside actions for this follow-up: ${granted.map((a) => `«${a}»`).join("; ")}`,
+        ]
+      : []),
+    `Result language: ${agentLanguage(rt, slug, args.message)}`,
+  ];
+  const text = `${args.message}\n\n${tail.join("\n")}`;
   const grant = () => {
     if (granted.length) task.authorised = [...new Set([...task.authorised, ...granted])];
   };
