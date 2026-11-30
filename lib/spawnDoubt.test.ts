@@ -238,3 +238,129 @@ test("a held wake with no front desk left does not keep the user's held message 
   expect(world.spawned).toEqual(["m2"]);
   expect(fd.turnEntryId).toBe(user(2).id);
 });
+
+const question = (ref: string, wake: Record<string, unknown>) =>
+  ({
+    ref,
+    revision: 1,
+    title: "Work",
+    state: "needs_you",
+    threadId: `thr_${ref}`,
+    environmentId: "env_x",
+    eventCursor: 0,
+    wake: false,
+    pick: null,
+    brief: "b",
+    kind: "scratch",
+    createdAt: new Date().toISOString(),
+    needsYou: { type: "question", text: "Какой банк?", viaAgent: true, wakeKey: `wake:${ref}:1` },
+    result: { status: "question", text: "Какой банк?", turnId: "u1" },
+    wakeDelivery: {
+      key: `wake:${ref}:1`,
+      queuedMessageId: null,
+      stateRange: null,
+      historyFor: null,
+      tasksHash: null,
+      intentSeq: null,
+      held: false,
+      ...wake,
+    },
+  }) as unknown as Task;
+
+const shownQuestions = (store: { view(slug: string): unknown[] }) =>
+  (store.view("s") as TaskEntry[])
+    .filter((e) => e.kind === "task" && e.event === "needs_you" && !e.askedBy)
+    .map((e) => e.text);
+
+for (const delivery of ["queued", "uncertain"] as const) {
+  test(`a ${delivery} wake on its way to a front desk that goes away: its question is shown`, async () => {
+    const { rt, store, fd } = await setup({ desk: true });
+    const task = question("t_bbbbb1", { delivery, queuedMessageId: "qm_w" });
+    store.require("s").tasks.tasks = [task];
+    fd.turnEntryId = "wake:t_bbbbb1:1";
+    const pushes: string[] = [];
+    rt.notify = async (_slug, _task, text) => {
+      pushes.push(text);
+    };
+    rt.onThreadGone({ id: "thr_fd" } as never);
+    await store.run("s", async () => undefined);
+    expect(task.wakeDelivery?.delivery).toBe("failed");
+    expect(shownQuestions(store)).toEqual(["Какой банк?"]);
+    expect(pushes).toEqual(["Какой банк?"]);
+    expect(fd.turnEntryId).toBeNull();
+  });
+}
+
+test("a second message while the spawn is in doubt waits; it goes to a new front desk once the first is given up", async () => {
+  const { world, fd, say, check, user } = await setup();
+  await say(1);
+  await say(2);
+  // One spawn, not two: the first may still have started.
+  expect(world.spawns).toBe(1);
+  expect([user(1).delivery, user(2).delivery, user(2).held]).toEqual(["uncertain", "queued", true]);
+
+  world.spawnWorks = true;
+  fd.spawnTicketAt = new Date(Date.now() - 121_000).toISOString();
+  await check();
+  expect(user(1).delivery).toBe("failed");
+  expect(world.spawned).toEqual(["m2"]);
+  expect(fd.threadId).toBe("thr_new2");
+  expect(user(2).held ?? false).toBe(false);
+});
+
+test("a ticket that nothing settled cannot hold the outbox for good", async () => {
+  const { world, fd, say } = await setup();
+  await say(1);
+  // As if the checks never ran: four minutes on, the ticket is still there.
+  fd.spawnTicketAt = new Date(Date.now() - 240_000).toISOString();
+  world.spawnWorks = true;
+  await say(2);
+  expect(world.spawned).toEqual(["m2"]);
+});
+
+test("a thread found late is read at once and what was held goes on", async () => {
+  const { rt, world, fd, say, check, user } = await setup();
+  await say(1);
+  await say(2);
+  const read: string[] = [];
+  const processThread = rt.processThread.bind(rt);
+  rt.processThread = async (slug: string, threadId: string) => {
+    read.push(threadId);
+    return processThread(slug, threadId);
+  };
+  world.own = [{ threadId: "thr_late", metadata: { ticket: fd.spawnTicket, role: "front-desk" } }];
+  world.status = "idle";
+  await check();
+  expect(fd.threadId).toBe("thr_late");
+  expect(read).toEqual(["thr_late"]);
+  // The idle thread has no trace of m1: it gets Retry; m2 goes to that thread.
+  expect(user(1).delivery).toBe("failed");
+  expect(user(2).held ?? false).toBe(false);
+  expect(world.spawns).toBe(1);
+});
+
+test("after a reload nothing is armed or written by the old instance", async () => {
+  const { rt, store, fd, say, check, user } = await setup();
+  await say(1);
+  const timers = (rt as unknown as { spawnChecks: Map<string, unknown> }).spawnChecks;
+  expect(timers.size).toBe(1);
+  rt.dispose();
+  expect(timers.size).toBe(0);
+  fd.spawnTicketAt = new Date(Date.now() - 121_000).toISOString();
+  await check();
+  // Still as the old instance left it: the new one settles it at its start.
+  expect(user(1).delivery).toBe("uncertain");
+  expect(timers.size).toBe(0);
+  expect(store.require("s").agent.frontDesk.spawnTicket).not.toBeNull();
+});
+
+test("a start-up reconcile keeps looking for a spawn that is still in doubt", async () => {
+  const { rt, store, fd, say } = await setup();
+  await say(1);
+  const timers = (rt as unknown as { spawnChecks: Map<string, unknown> }).spawnChecks;
+  for (const t of timers.values()) clearTimeout(t as ReturnType<typeof setTimeout>);
+  timers.clear();
+  await store.run("s", () => rt.reconcile("s", true));
+  expect(fd.spawnTicket).not.toBeNull();
+  expect(timers.size).toBe(1);
+});

@@ -782,7 +782,9 @@ export class Runtime {
     extras: readonly UserEntry[] = [],
   ): Promise<void> {
     const fd = this.store.require(slug).agent.frontDesk;
-    if (fd.threadId && checkBusy && (await this.frontDeskBusy(slug))) {
+    // Busy also means a front-desk spawn still in doubt: a second spawn now
+    // could leave two front desks if the first one did start.
+    if (checkBusy && (await this.frontDeskBusy(slug))) {
       await this.store.patch(slug, entry.id, {
         delivery: "queued",
         held: true,
@@ -1070,10 +1072,25 @@ export class Runtime {
     this.signal(slug, "delivery");
   }
 
-  /** A front-desk turn is in flight, queued in BB, or the thread is not idle. */
+  /**
+   * A front-desk spawn whose outcome is still unknown: no thread yet and a
+   * ticket that checkSpawn has not settled. Bounded by the ticket's age, so a
+   * check that never ran cannot hold the outbox for good.
+   */
+  private spawnInDoubt(slug: string): boolean {
+    const fd = this.store.require(slug).agent.frontDesk;
+    if (fd.threadId || !fd.spawnTicket) return false;
+    const age = Date.now() - Date.parse(fd.spawnTicketAt ?? "");
+    return age <= SPAWN_TICKET_MS + 60_000;
+  }
+
+  /**
+   * A front-desk turn is in flight, queued in BB, or the thread is not idle;
+   * with no front desk yet, its spawn is still in doubt.
+   */
   private async frontDeskBusy(slug: string, trustAwaiting = true): Promise<boolean> {
     const fd = this.store.require(slug).agent.frontDesk;
-    if (!fd.threadId) return false;
+    if (!fd.threadId) return this.spawnInDoubt(slug);
     const since = this.awaiting.get(slug);
     // Reconcile passes trustAwaiting=false: BB's own status decides, so a
     // missed thread.idle cannot stall the outbox.
@@ -1115,7 +1132,7 @@ export class Runtime {
     // user's held messages behind it. It is given up (its result is in the
     // chat) and the questions waiting for it are shown.
     const fd = this.store.require(slug).agent.frontDesk;
-    while (next?.wake?.wakeDelivery && !fd.threadId) {
+    while (next?.wake?.wakeDelivery && !fd.threadId && !this.spawnInDoubt(slug)) {
       const wd = next.wake.wakeDelivery;
       wd.held = false;
       wd.delivery = "failed";
@@ -1250,6 +1267,7 @@ export class Runtime {
   }
 
   private scheduleSpawnCheck(slug: string): void {
+    if (this.disposed) return;
     const old = this.spawnChecks.get(slug);
     if (old) clearTimeout(old);
     const timer = setTimeout(() => {
@@ -1270,19 +1288,31 @@ export class Runtime {
    */
   async checkSpawn(slug: string): Promise<void> {
     const record = this.store.get(slug);
-    if (!record) return;
+    if (!record || this.disposed) return;
     await this.settleSpawnTicket(slug);
+    // A reload in the meantime: the new instance settles it at its start.
+    if (this.disposed) return;
     const fd = record.agent.frontDesk;
     if (!fd.threadId && fd.spawnTicket) {
       this.scheduleSpawnCheck(slug);
       return;
     }
+    // A thread found late may have run its turn before it was known here:
+    // read it now, not at the next scheduled reconcile.
+    if (fd.threadId) await this.processThread(slug, fd.threadId);
     await this.reconcileSends(slug);
+    // Messages held while the spawn was in doubt go on now.
+    if (!record.agent.archivedAt) await this.drainOutbox(slug);
     this.signal(slug, "reconcile");
   }
 
   private attachFrontDesk(slug: string, threadId: string): void {
     const fd = this.store.require(slug).agent.frontDesk;
+    const check = this.spawnChecks.get(slug);
+    if (check) {
+      clearTimeout(check);
+      this.spawnChecks.delete(slug);
+    }
     if (fd.spawnTicket) this.roles.dropTicket(fd.spawnTicket);
     fd.threadId = threadId;
     fd.spawnTicket = null;
@@ -3116,6 +3146,17 @@ export class Runtime {
           notes.push("a message was not delivered; it can be retried");
           // Its turn never ran: it must not stay the current one.
           if (fd.turnEntryId === entry.id) await this.endTurn(slug);
+        }
+        // A wake that was on its way to the lost thread: the questions that
+        // rode on it were never asked.
+        for (const task of wakes) {
+          const wd = task.wakeDelivery as WakeDelivery;
+          wd.delivery = "failed";
+          wd.queuedMessageId = null;
+          notes.push(`a wake for «${task.title}» was not delivered`);
+          if (fd.turnEntryId === wd.key) await this.endTurn(slug);
+          await this.wakeLost(slug, wd.key);
+          await this.store.saveTasks(slug);
         }
       }
       return notes;
