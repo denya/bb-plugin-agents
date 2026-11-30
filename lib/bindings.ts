@@ -20,11 +20,13 @@ export interface BindableFacts {
   originPluginId?: string | null;
   archivedAt?: number | string | null;
   deletedAt?: number | string | null;
+  parentThreadId?: string | null;
 }
 
 /**
- * A visible, unarchived thread that no plugin created. An inherited
- * subthread may be hidden: `bb thread spawn` children often are (THREAD-ASK).
+ * An unarchived thread that no plugin created, visible unless it is a
+ * subthread: `bb thread spawn` children are often hidden (THREAD-ASK), and the
+ * user may rebind or unbind them by hand like any other thread.
  */
 export function whyNotBindable(
   t: BindableFacts,
@@ -33,9 +35,20 @@ export function whyNotBindable(
 ): string | null {
   if (t.deletedAt) return "That thread was deleted.";
   if (t.archivedAt) return "That thread is archived.";
-  if (!inherited && t.visibility && t.visibility !== "visible") return "That thread is hidden.";
+  const hidden = !!t.visibility && t.visibility !== "visible";
+  if (hidden && !inherited && !t.parentThreadId) return "That thread is hidden.";
   if (pluginThreads.has(t.id) || t.originPluginId) return "That thread belongs to a plugin.";
   return null;
+}
+
+/** The few words a disabled "Agent" menu entry shows for a refusal. */
+export function shortWhy(why: string | null): string | null {
+  if (!why) return null;
+  if (why.includes("deleted")) return "Deleted thread";
+  if (why.includes("archived")) return "Archived thread";
+  if (why.includes("hidden")) return "Hidden thread";
+  if (why.includes("plugin")) return "Plugin thread";
+  return "Can't bind";
 }
 
 /** The active agent a thread is bound to, or null. */
@@ -496,6 +509,8 @@ export async function forThreads(rt: Runtime, threadIds: readonly string[]) {
         emoji: string | null;
       } | null;
       bindable: boolean;
+      /** Why it cannot be bound, in a few words; null when it can. */
+      blocked: string | null;
       hereWorking: boolean;
     }
   > = {};
@@ -503,6 +518,7 @@ export async function forThreads(rt: Runtime, threadIds: readonly string[]) {
     const t = listed.get(id);
     const slug = boundAgent(rt, id);
     const rec = slug ? rt.store.require(slug) : null;
+    const blocked = t ? shortWhy(whyNotBindable(t, mine)) : "Thread not found";
     out[id] = {
       agent: rec
         ? {
@@ -513,7 +529,8 @@ export async function forThreads(rt: Runtime, threadIds: readonly string[]) {
             emoji: rec.agent.avatar?.kind === "emoji" ? rec.agent.avatar.value : null,
           }
         : null,
-      bindable: !!t && !whyNotBindable(t, mine),
+      bindable: !blocked,
+      blocked,
       hereWorking: rec
         ? rec.tasks.tasks.some((x) => x.route?.threadId === id && isRoutedOpen(x))
         : false,

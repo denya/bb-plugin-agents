@@ -2,7 +2,9 @@
 
 import { expect, test } from "bun:test";
 import { activityMarks } from "./activity.ts";
+import { agentMenuEntry } from "./agentMenu.ts";
 import {
+  forThreads,
   onThreadCreated,
   reconcileBindings,
   setProject,
@@ -11,6 +13,7 @@ import {
 } from "./bindings.ts";
 import { fakeRuntime } from "./fakes.ts";
 import { type DecideInput, decide, emptyRoutes, recordRoute } from "./route.ts";
+import { newAgentJson } from "./store.ts";
 
 const T = (id: string, extra: Record<string, unknown> = {}) => ({
   id,
@@ -213,4 +216,62 @@ test("reconcile drops a binding whose thread the list returns archived or hidden
     q.offset ? [] : [...byId.values()].filter((t) => q.threadIds?.includes(t.id))) as never;
   await reconcileBindings(rt);
   expect(Object.keys(rt.store.bindings.threads)).toEqual(["thr_c"]);
+});
+
+// The "Agent" menu entry: inherited hidden subthreads (since 14bb1a1) and
+// plugin workers (since a65f784) lost it without a word.
+test("the Agent entry shows for inherited hidden subthreads, and rebinding them holds", async () => {
+  const { rt, byId } = await setup([
+    T("thr_root"),
+    T("thr_kid", { parentThreadId: "thr_root", visibility: "hidden" }),
+    T("thr_hidden", { visibility: "hidden" }),
+    T("thr_worker", { originPluginId: "agents" }),
+    T("thr_user"),
+  ]);
+  await rt.store.create(newAgentJson({ slug: "t", name: "T" }), "");
+  // The list returns asked-for threads whatever their state, as BB's does.
+  rt.sdk.threads.list = (async (q: {
+    threadIds?: string[];
+    hasParent?: boolean;
+    offset?: number;
+  }) => {
+    if (q.offset) return [];
+    const all = [...byId.values()].filter((t) => !t.archivedAt);
+    if (q.threadIds) return all.filter((t) => q.threadIds?.includes(t.id));
+    return q.hasParent ? all.filter((t) => t.parentThreadId) : all;
+  }) as never;
+  await setThread(rt, "thr_root", "s");
+  expect(await onThreadCreated(rt, byId.get("thr_kid") as ReturnType<typeof T>)).toBe(true);
+
+  const ids = ["thr_kid", "thr_hidden", "thr_worker", "thr_user", "thr_gone"];
+  let rows = await forThreads(rt, ids);
+  expect(rows.thr_kid).toMatchObject({ agent: { slug: "s" }, bindable: true, blocked: null });
+  expect(rows.thr_user).toMatchObject({ agent: null, bindable: true, blocked: null });
+  expect(rows.thr_hidden).toMatchObject({ bindable: false, blocked: "Hidden thread" });
+  expect(rows.thr_worker).toMatchObject({ bindable: false, blocked: "Plugin thread" });
+  expect(rows.thr_gone).toMatchObject({ bindable: false, blocked: "Thread not found" });
+  // Every loaded row gets an entry: a choice list, or greyed with the reason.
+  expect(agentMenuEntry(rows.thr_kid)).toEqual({ kind: "pick", detail: "S" });
+  expect(agentMenuEntry(rows.thr_user)).toEqual({ kind: "pick", detail: "None" });
+  expect(agentMenuEntry(rows.thr_worker)).toEqual({ kind: "disabled", detail: "Plugin thread" });
+  expect(agentMenuEntry(rows.thr_hidden)).toEqual({ kind: "disabled", detail: "Hidden thread" });
+  expect(agentMenuEntry(undefined)).toBeNull();
+
+  // Rebinding the hidden subthread by hand works and survives reconcile.
+  await setThread(rt, "thr_kid", "t");
+  expect(rt.store.bindings.threads.thr_kid).toMatchObject({ agent: "t", by: "user" });
+  await reconcileBindings(rt);
+  expect(rt.store.bindings.threads.thr_kid).toMatchObject({ agent: "t", by: "user" });
+  rows = await forThreads(rt, ["thr_kid"]);
+  expect(rows.thr_kid?.agent?.slug).toBe("t");
+  // So does "None": reconcile neither drops the mark nor binds it again by parent.
+  await setThread(rt, "thr_kid", null);
+  await reconcileBindings(rt);
+  expect(rt.store.bindings.threads.thr_kid).toMatchObject({ agent: null, by: "user" });
+  // A visible user thread binds and rebinds as before; a hidden root still does not.
+  await setThread(rt, "thr_user", "s");
+  await setThread(rt, "thr_user", "t");
+  expect(rt.store.bindings.threads.thr_user?.agent).toBe("t");
+  await expect(setThread(rt, "thr_hidden", "s")).rejects.toThrow("hidden");
+  await expect(setThread(rt, "thr_worker", "s")).rejects.toThrow("plugin");
 });

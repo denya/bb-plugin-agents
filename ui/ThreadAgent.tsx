@@ -15,6 +15,7 @@ import {
 import { useState } from "react";
 import { Icon } from "@/components/ui/icon";
 import { rpcContract } from "../contract.ts";
+import { agentMenuEntry } from "../lib/agentMenu.ts";
 import type { AgentSummary } from "../lib/ops.ts";
 import { rowMark } from "../lib/rowMark.ts";
 import { Avatar, initials } from "./Avatar.tsx";
@@ -60,11 +61,14 @@ export const threadAgentAction: PluginThreadActionRegistration<ActionData> = {
   useData: useActionData,
   item({ thread, data }) {
     const row = data?.rows[thread.id];
-    if (!data || !row?.bindable) return null;
+    const entry = data ? agentMenuEntry(row) : null;
+    if (!data || !row || !entry) return null;
+    if (entry.kind === "disabled")
+      return { label: "Agent", detail: entry.detail, icon: "Bot", disabled: true, run: () => {} };
     const current = row.agent?.slug ?? null;
     return {
       label: "Agent",
-      detail: row.agent?.name ?? "None",
+      detail: entry.detail,
       icon: "Bot",
       choices: {
         heading: "Agent of this thread",
