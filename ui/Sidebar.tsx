@@ -11,6 +11,14 @@ import { lastWhen } from "../lib/agentOrder.ts";
 import { sidebarGroups } from "../lib/homeAgent.ts";
 import type { AgentSummary } from "../lib/ops.ts";
 import { waitingLabel } from "../lib/waiting.ts";
+import {
+  AgentMenuContent,
+  type AgentMenuProps,
+  ContextMenu,
+  ContextMenuTrigger,
+  DropdownMenu,
+  DropdownMenuTrigger,
+} from "./AgentMenu.tsx";
 import { Avatar } from "./Avatar.tsx";
 import { Menu, type MenuItem } from "./Menu.tsx";
 import { errorText, PANEL_ID, useAgents, useCurrentAgent } from "./shared.ts";
@@ -101,100 +109,82 @@ function AgentRow({
   onDragOverRow: (e: DragEvent<HTMLDivElement>) => void;
   onDragEnd: () => void;
 }) {
-  const [menu, setMenu] = useState(false);
   const when = lastWhen(agent.lastAt);
   const here =
     agent.sectionId && sections.some((s) => s.id === agent.sectionId) ? agent.sectionId : null;
-  const items: MenuItem[] = [
-    { label: "Move to", heading: true },
-    ...sections.map((s) => ({
-      label: s.name,
-      checked: here === s.id,
-      disabled: here === s.id,
-      onSelect: () => onMove(s.id),
-    })),
-    ...(sections.length
-      ? [
-          {
-            label: "Unassigned",
-            checked: here === null,
-            disabled: here === null,
-            onSelect: () => onMove(null),
-          },
-        ]
-      : []),
-    { label: "New section…", onSelect: onNewSectionFor },
-    { label: "Archive", danger: true, onSelect: onArchive },
-  ];
+  const menu: AgentMenuProps = { sections, here, onMove, onNewSectionFor, onArchive };
   return (
-    // biome-ignore lint/a11y/noStaticElementInteractions: drag source and drop target
-    <div
-      className="group/row relative"
-      draggable={draggable}
-      onDragStart={(e) => {
-        if (!draggable) return;
-        e.dataTransfer.effectAllowed = "move";
-        e.dataTransfer.setData("text/plain", agent.slug);
-        onDragStart();
-      }}
-      onDragOver={onDragOverRow}
-      onDragEnd={onDragEnd}
-      onContextMenu={(e) => {
-        e.preventDefault();
-        setMenu(true);
-      }}
-    >
-      {dropBefore ? (
-        <div className="absolute -top-px left-2 right-2 z-10 h-0.5 rounded bg-brand" />
-      ) : null}
-      <button
-        type="button"
-        onClick={onOpen}
-        aria-current={active ? "page" : undefined}
-        className={`flex h-14 w-full items-center gap-2.5 rounded-lg px-2 text-left hover:bg-state-hover ${active ? "bg-state-active" : ""}`}
-      >
-        <Avatar
-          slug={agent.slug}
-          name={agent.name}
-          avatar={agent.avatar}
-          size={40}
-          activity={agent.activity}
-        />
-        <span className="min-w-0 flex-1">
-          <span className="flex min-w-0 items-baseline gap-1.5">
-            <span className="min-w-0 flex-1 truncate text-sm font-medium leading-5">
-              {agent.name}
-            </span>
-            {when ? (
-              <span
-                title={when.full}
-                className={`shrink-0 text-[11px] tabular-nums leading-5 ${agent.unread ? "text-ring" : "text-muted-foreground"}`}
-              >
-                {when.short}
-              </span>
-            ) : null}
-          </span>
-          <span className="block truncate text-xs leading-4 text-muted-foreground">
-            {agent.lastLine || agent.role || " "}
-          </span>
-        </span>
-        <span className="flex min-w-5 shrink-0 items-center justify-end gap-1 group-focus-within/row:invisible group-hover/row:invisible">
-          <RightMark agent={agent} />
-        </span>
-      </button>
-      <div className="absolute inset-y-0 right-1.5 flex items-center opacity-0 focus-within:opacity-100 group-hover/row:opacity-100">
-        <Menu open={menu} onClose={() => setMenu(false)} items={items}>
+    <ContextMenu>
+      <ContextMenuTrigger asChild>
+        {/* biome-ignore lint/a11y/noStaticElementInteractions: drag source and drop target */}
+        <div
+          className="group/row relative"
+          draggable={draggable}
+          onDragStart={(e) => {
+            if (!draggable) return;
+            e.dataTransfer.effectAllowed = "move";
+            e.dataTransfer.setData("text/plain", agent.slug);
+            onDragStart();
+          }}
+          onDragOver={onDragOverRow}
+          onDragEnd={onDragEnd}
+        >
+          {dropBefore ? (
+            <div className="absolute -top-px left-2 right-2 z-10 h-0.5 rounded bg-brand" />
+          ) : null}
           <button
             type="button"
-            aria-label={`${agent.name}: menu`}
-            onClick={() => setMenu(!menu)}
-            className="flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-state-hover hover:text-foreground"
+            onClick={onOpen}
+            aria-current={active ? "page" : undefined}
+            className={`flex h-14 w-full items-center gap-2.5 rounded-lg px-2 text-left hover:bg-state-hover ${active ? "bg-state-active" : ""}`}
           >
-            <Icon name="MoreHorizontal" className="size-4" />
+            <Avatar
+              slug={agent.slug}
+              name={agent.name}
+              avatar={agent.avatar}
+              size={40}
+              activity={agent.activity}
+            />
+            <span className="min-w-0 flex-1">
+              <span className="flex min-w-0 items-baseline gap-1.5">
+                <span className="min-w-0 flex-1 truncate text-sm font-medium leading-5">
+                  {agent.name}
+                </span>
+                {when ? (
+                  <span
+                    title={when.full}
+                    className={`shrink-0 text-[11px] tabular-nums leading-5 ${agent.unread ? "text-ring" : "text-muted-foreground"}`}
+                  >
+                    {when.short}
+                  </span>
+                ) : null}
+              </span>
+              <span className="block truncate text-xs leading-4 text-muted-foreground">
+                {agent.lastLine || agent.role || " "}
+              </span>
+            </span>
+            <span className="flex min-w-5 shrink-0 items-center justify-end gap-1 group-focus-within/row:invisible group-hover/row:invisible">
+              <RightMark agent={agent} />
+            </span>
           </button>
-        </Menu>
-      </div>
-    </div>
+          <div className="absolute inset-y-0 right-1.5 flex items-center opacity-0 focus-within:opacity-100 group-hover/row:opacity-100 has-[[data-state=open]]:opacity-100">
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <button
+                  type="button"
+                  aria-label={`${agent.name}: menu`}
+                  className="flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-state-hover hover:text-foreground data-[state=open]:bg-state-hover data-[state=open]:text-foreground"
+                >
+                  <Icon name="MoreHorizontal" className="size-4" />
+                </button>
+              </DropdownMenuTrigger>
+              <AgentMenuContent kind="dropdown" title={agent.name} {...menu} />
+            </DropdownMenu>
+          </div>
+        </div>
+      </ContextMenuTrigger>
+      <AgentMenuContent kind="context" title={agent.name} {...menu} />
+    </ContextMenu>
   );
 }
 
