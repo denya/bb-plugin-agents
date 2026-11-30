@@ -58,7 +58,9 @@ export function waitingOnUser(
   for (const t of tasks) {
     if (t.state !== "needs_you" || !t.needsYou || t.needsYou.dismissedAt) continue;
     const entry = asked.get(t.ref) ?? null;
-    if (t.needsYou.type === "question" && !t.needsYou.interactionId) continue;
+    // Routines and routed threads keep their mark (plan step 3).
+    if (t.needsYou.type === "question" && !t.needsYou.interactionId && !t.routine && !t.route)
+      continue;
     if (t.needsYou.type === "question" && entry && isRead(entry, read)) continue;
     out.push({
       ref: t.ref,

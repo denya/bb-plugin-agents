@@ -210,6 +210,12 @@ export interface NeedsYou {
   dismissedAt?: string | null;
   /** When it was raised (B-051: approvals time out). Missing on older rows. */
   since?: string;
+  /** A worker's question the front desk was woken to ask (plan step 3). */
+  viaAgent?: boolean;
+  /** The agent asked it, or it was shown: later wakes leave it alone. */
+  askedAt?: string;
+  /** The wake whose input carried it. */
+  wakeKey?: string;
 }
 
 export interface TaskResult {
@@ -399,6 +405,8 @@ export interface TaskEntry extends ChatBase {
   ranMs?: number;
   /** A routed message's thread; never shown as text. */
   link?: { threadId: string; title: string };
+  /** A worker's question the agent asks in its own words: a status line only. */
+  askedBy?: "agent";
 }
 
 export interface NoticeEntry extends ChatBase {

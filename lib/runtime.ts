@@ -564,6 +564,20 @@ export class Runtime {
     const record = this.store.require(slug);
     const nameOf = (x: string) => this.store.get(x)?.agent.name ?? x;
     const extra: string[] = [];
+    if (opts.wakeRef) {
+      // Workers' questions the user has not seen: the agent asks them (plan step 3).
+      const asks = record.tasks.tasks.filter(
+        (t) => t.state === "needs_you" && t.needsYou?.viaAgent && !t.needsYou.askedAt,
+      );
+      if (asks.length)
+        extra.push(
+          "The work asks the user; they have not seen it. If your notes or the chat answer it, answer the work with agents_task_tell and say nothing. Otherwise ask the user yourself: one short line per question in the chat language, with the option you would pick by default.",
+          ...asks.map(
+            (t) =>
+              `- question · «${t.title.replace(/\s+/g, " ").slice(0, 80)}» ${t.ref}: ${(t.needsYou?.text ?? "").replace(/\s+/g, " ").slice(0, 400)}`,
+          ),
+        );
+    }
     if (opts.sender.kind === "agent") {
       const s = opts.sender;
       const delegate =
@@ -1279,6 +1293,10 @@ export class Runtime {
     // A wake's turn follows the pick its task was started under.
     const pick = task.pick ?? null;
     await this.beginTurn(slug, key, pick);
+    // Every open question of the work rides on this wake (plan step 3).
+    for (const t of this.store.require(slug).tasks.tasks)
+      if (t.state === "needs_you" && t.needsYou?.viaAgent && !t.needsYou.askedAt)
+        t.needsYou.wakeKey = key;
     const built = this.buildInput(slug, {
       sender: { kind: "user" },
       replyToRef: null,
@@ -1456,6 +1474,7 @@ export class Runtime {
       await this.store.saveAgent(slug);
       return;
     }
+    let said: string | null = null;
     if (o.status === "completed") {
       if (o.text.trim() === "[[silent]]") await this.silentWithoutAction(slug, threadId, o, who);
       else {
@@ -1479,6 +1498,7 @@ export class Runtime {
             ...(answers ? { answers } : {}),
             eventKey,
           });
+          said = withoutVis(text);
           // An answer to another agent's ask goes back to it.
           await returnFor(this, slug, { kind: "answer", text: withoutVis(text), turnId: o.turnId });
         }
@@ -1504,8 +1524,38 @@ export class Runtime {
         eventKey: `${threadId}:${o.turnId}:interrupted`,
       });
     }
+    const turnKey = who.turnEntryId === undefined ? fd.turnEntryId : who.turnEntryId;
+    if (turnKey?.startsWith("wake:")) await this.afterWake(slug, turnKey, said);
     fd.eventCursor = Math.max(fd.eventCursor, o.seq);
     await this.store.saveAgent(slug);
+  }
+
+  /**
+   * After a wake turn, the workers' questions it was woken to ask: when the
+   * agent spoke, one push with its words; when it said nothing (or the turn
+   * failed) and the question is still open, the worker's question is shown.
+   */
+  private async afterWake(slug: string, wakeKey: string, said: string | null): Promise<void> {
+    const open = this.store
+      .require(slug)
+      .tasks.tasks.filter(
+        (t) =>
+          t.state === "needs_you" &&
+          t.needsYou?.type === "question" &&
+          t.needsYou.viaAgent &&
+          t.needsYou.wakeKey === wakeKey &&
+          !t.needsYou.askedAt,
+      );
+    if (open.length === 0) return;
+    let pushed = false;
+    for (const t of open) {
+      if (said !== null) {
+        if (!pushed) await this.notify(slug, t, said, "needs_you");
+        pushed = true;
+      } else await this.showQuestion(slug, t);
+      if (t.needsYou) t.needsYou.askedAt = nowIso();
+    }
+    await this.store.saveTasks(slug);
   }
 
   /**
@@ -1547,6 +1597,7 @@ export class Runtime {
       vis?: string[];
       ranMs?: number | undefined;
       link?: { threadId: string; title: string };
+      askedBy?: "agent";
     } = {},
   ): Promise<TaskEntry | null> {
     return this.appendEntry(slug, {
@@ -1564,6 +1615,7 @@ export class Runtime {
       ...(extra.vis?.length ? { vis: extra.vis } : {}),
       ...(extra.ranMs !== undefined ? { ranMs: extra.ranMs } : {}),
       ...(extra.link ? { link: extra.link } : {}),
+      ...(extra.askedBy ? { askedBy: extra.askedBy } : {}),
       eventKey: key,
     }) as Promise<TaskEntry | null>;
   }
@@ -1718,9 +1770,24 @@ export class Runtime {
         // A card the worker opened (an upload approval) may still wait: keep it, so the
         // question clears when the card settles.
         const card = await this.stillPending(task.threadId, task.needsYou?.interactionId);
+        // Work started in the chat: the agent asks the question in one line of
+        // its own (plan step 3); the chat keeps a status line, no card, no push.
+        const viaAgent =
+          !card &&
+          !task.routine &&
+          !task.route &&
+          !task.computer &&
+          !task.exchange &&
+          !!this.store.require(slug).agent.frontDesk.threadId;
         task.state = "needs_you";
         task.result = { status: "question", text: r.plain, turnId: o.turnId };
-        task.needsYou = { type: "question", text: r.plain, interactionId: card, since: nowIso() };
+        task.needsYou = {
+          type: "question",
+          text: r.plain,
+          interactionId: card,
+          since: nowIso(),
+          ...(viaAgent ? { viaAgent: true } : {}),
+        };
         await this.taskEntry(slug, task, "needs_you", key("needs_you"), {
           text: r.text,
           needsType: "question",
@@ -1728,8 +1795,9 @@ export class Runtime {
           ...(card && task.threadId
             ? { link: { threadId: task.threadId, title: task.title } }
             : {}),
+          ...(viaAgent ? { askedBy: "agent" as const } : {}),
         });
-        await this.notify(slug, task, r.plain, "needs_you");
+        if (!viaAgent) await this.notify(slug, task, r.plain, "needs_you");
       } else if (env.status === "failed") {
         task.state = "failed";
         task.result = { status: "failed", text: r.plain, turnId: o.turnId };
@@ -1795,6 +1863,8 @@ export class Runtime {
         !(task.routine && (routineQuiet || task.state === "failed"))
       ) {
         await this.sendWake(slug, task);
+      } else if (task.state === "needs_you" && task.needsYou?.viaAgent) {
+        await this.wakeForQuestion(slug, task);
       } else if (
         limitHit &&
         !task.wake &&
@@ -1815,6 +1885,41 @@ export class Runtime {
   }
 
   // ----- notifications ------------------------------------------
+
+  /**
+   * Wakes the front desk to ask a worker's question. A wake not yet sent (held
+   * behind a running turn) carries every open question in its state block, so
+   * a second question rides on it. If no wake can go, the question is shown.
+   */
+  async wakeForQuestion(slug: string, task: Task): Promise<void> {
+    const held = this.store
+      .require(slug)
+      .tasks.tasks.some(
+        (t) => t !== task && t.wakeDelivery?.held === true && t.wakeDelivery.delivery === "pending",
+      );
+    if (held) return;
+    await this.sendWake(slug, task);
+    if (task.wakeDelivery?.delivery === "failed" || !task.wakeDelivery)
+      await this.showQuestion(slug, task);
+  }
+
+  /**
+   * The fallback: the worker's question as an ordinary message, once per
+   * question, with the push. Used when the agent did not ask it.
+   */
+  async showQuestion(slug: string, task: Task): Promise<void> {
+    const q = task.needsYou;
+    if (task.state !== "needs_you" || !q?.viaAgent || q.type !== "question") return;
+    q.askedAt = nowIso();
+    const added = await this.taskEntry(
+      slug,
+      task,
+      "needs_you",
+      `${task.ref}:${task.revision}:${task.result?.turnId ?? ""}:question-shown`,
+      { text: q.text, needsType: "question" },
+    );
+    if (added) await this.notify(slug, task, q.text, "needs_you");
+  }
 
   async notify(slug: string, task: Task, text: string, kind: "result" | "review" | "needs_you") {
     if (kind === "needs_you" ? !this.settings.notifyNeedsYou : !this.settings.notifyResults) return;

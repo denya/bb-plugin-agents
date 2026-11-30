@@ -108,6 +108,8 @@ const NO_IDS: ReadonlySet<string> = new Set();
 const MESSAGE_EVENTS = new Set(["result", "review", "failed"]);
 
 function isMessageTask(e: TaskEntry): boolean {
+  // A question the agent asks in its own words is a status line (plan step 3).
+  if (e.askedBy === "agent") return false;
   return MESSAGE_EVENTS.has(e.event) || (e.event === "needs_you" && e.needsType === "question");
 }
 
@@ -662,8 +664,9 @@ function StatusLine({
       </div>
     );
   }
-  const label =
-    entry.event === "queued"
+  const label = entry.askedBy
+    ? "question asked"
+    : entry.event === "queued"
       ? "waiting for a free slot"
       : entry.event === "started"
         ? `working${task?.startedAt ? ` · ${elapsed(task.startedAt)}` : ""}`
@@ -682,7 +685,10 @@ function StatusLine({
       {running ? (
         <Icon name="Spinner" className="size-3.5 animate-spin" />
       ) : (
-        <Icon name={approval ? "AlertCircle" : "CircleX"} className="size-3.5" />
+        <Icon
+          name={entry.askedBy ? "MessageSquare" : approval ? "AlertCircle" : "CircleX"}
+          className="size-3.5"
+        />
       )}
       <span className="min-w-0 truncate font-medium">{entry.title}</span>
       <span className="min-w-0">· {label}</span>
