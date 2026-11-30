@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.2.31
+
+- The «⋯» menu on a result card closes when you tap elsewhere or press
+  Escape, and Escape there no longer leaves Agents. Its item now reads
+  «Close this work», and the last card of a closed work says «closed».
+- When an action fails (Star, Stop, Retry, Close, Take back), the reason
+  shows in a red line right above the message box. Before, it was written at
+  the end of the chat, which could be far off the screen. A dropped
+  connection reads «No answer from the server. Check the connection.», not
+  the browser's «Load failed».
+- Stop stays on the work's line on a phone and is easier to hit. After a
+  press it reads «stopping…» until the work stops or the call fails.
+- Starred previews show plain text, not raw Markdown. File names keep their
+  underscores, Russian ones too.
+- On a phone, the actions that showed only under a mouse pointer are always
+  visible: Pin and «Show in chat» in Artifacts, Edit and Delete in Memory.
+  «Show in chat» closes the panel there, so the chat is what you see.
+
 ## 0.2.30
 
 - A routine whose runs stop on an approval nobody gives now pauses after
