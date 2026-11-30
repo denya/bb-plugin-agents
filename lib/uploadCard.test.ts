@@ -55,8 +55,9 @@ describe("upload card in a worker thread", () => {
     });
     const entry = cards(rt).at(-1);
     expect(entry?.event).toBe("needs_you");
-    expect(entry?.text).toBe("Approve the files in the card");
-    expect(entry?.link?.threadId).toBe("thr_w");
+    // The chat line is the card's ask in the chat's language, tied to the card (B-078).
+    expect(entry?.text).toBe("Approve the file upload: the card is below.");
+    expect((entry as { cardId?: string } | undefined)?.cardId).toBe("int_card");
   });
 
   test("the state clears when the card settles", async () => {
