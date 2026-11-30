@@ -157,7 +157,7 @@ export function BoardPage() {
             <section
               key={col.id}
               aria-label={col.title}
-              className="flex min-h-0 w-[calc(100vw-48px)] max-w-[340px] shrink-0 snap-start flex-col rounded-xl bg-secondary/40 sm:w-auto sm:min-w-[220px] sm:max-w-none sm:flex-1"
+              className="flex min-h-0 w-[calc(100vw-48px)] max-w-[340px] shrink-0 snap-start flex-col rounded-xl bg-secondary/40 sm:w-auto sm:min-w-[180px] sm:max-w-none sm:flex-1"
             >
               <header className="flex items-center gap-2 px-3 pt-2.5 pb-2 text-sm font-medium text-foreground">
                 <span className={`size-2 rounded-full ${ACCENT[col.id]}`} aria-hidden="true" />

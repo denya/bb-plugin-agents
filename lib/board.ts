@@ -196,13 +196,16 @@ export interface AgentTasks {
   tasks: readonly Task[];
 }
 
-const RECENT_MS = 24 * 3_600_000;
+const RECENT_MS = 12 * 3_600_000;
+/** Newest finished tasks on the board. */
+const FINISHED_MAX = 20;
 /** Newest shipped entries on the board; the full list stays in done.md. */
 const SHIPPED_MAX = 12;
 
-/** Live work of the agents: open tasks, and tasks that ended in the last day. */
+/** Live work of the agents: open tasks, and the newest tasks that ended in the last 12 hours. */
 export function taskCards(agents: readonly AgentTasks[], now: Date): BoardCard[] {
   const cards: BoardCard[] = [];
+  const finished: BoardCard[] = [];
   for (const a of agents) {
     for (const t of a.tasks) {
       if (t.purpose === "avatar") continue;
@@ -232,11 +235,12 @@ export function taskCards(agents: readonly AgentTasks[], now: Date): BoardCard[]
           at: t.startedAt ?? t.createdAt,
         });
       } else if (t.finishedAt && now.getTime() - Date.parse(t.finishedAt) < RECENT_MS) {
-        cards.push({ ...base, column: "done", status: t.state, at: t.finishedAt });
+        finished.push({ ...base, column: "done", status: t.state, at: t.finishedAt });
       }
     }
   }
-  return cards;
+  finished.sort((a, b) => (b.at ?? "").localeCompare(a.at ?? ""));
+  return [...cards, ...finished.slice(0, FINISHED_MAX)];
 }
 
 /**

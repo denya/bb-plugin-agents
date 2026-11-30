@@ -34,7 +34,7 @@ agent keeps what you tell it as memory, and agents can ask each other.
 ### See all the work on one board
 
 The Board icon in BB's rail shows every agent's work as a Kanban: in
-progress, waiting on you, and done in the last day. A tap opens the work's
+progress, waiting on you, and done in the last hours. A tap opens the work's
 thread.
 
 ### Let it work on a schedule
