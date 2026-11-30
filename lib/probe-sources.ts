@@ -428,11 +428,10 @@ export const gwsJson: GwsRunner = (args) =>
 
 /** "auth": needs `gws auth login` (no retries every few minutes); the rest retry. */
 export class GmailProbeError extends Error {
-  constructor(
-    readonly kind: "auth" | "transient",
-    message: string,
-  ) {
+  readonly kind: "auth" | "transient";
+  constructor(kind: "auth" | "transient", message: string) {
     super(message);
+    this.kind = kind;
   }
 }
 

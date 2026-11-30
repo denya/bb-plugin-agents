@@ -422,31 +422,45 @@ const waTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const waWritten = new Map<string, number>();
 
 /**
- * Watches the folder of a WhatsApp store: the bridge writes `messages.db` and
- * its `-wal`. A write marks the store's probes due after a 20 s quiet spell;
- * the grid stays as the fallback when the watch misses one.
+ * Watches a WhatsApp store: the bridge keeps its connection open and appends
+ * to `messages.db-wal`, so the files themselves are watched (a folder watch on
+ * macOS coalesces those writes), plus the folder for a WAL that is recreated.
+ * A write marks the store's probes due after a 20 s quiet spell; the grid stays
+ * as the fallback. Called every tick: a watch that closed is armed again.
  */
 export function watchWaStore(path: string, clock: () => number = Date.now): void {
-  if (waWatchers.has(path)) return;
+  const bump = () => {
+    clearTimeout(waTimers.get(path));
+    const t = setTimeout(() => waWritten.set(path, clock()), WA_WATCH_DEBOUNCE_MS);
+    t.unref?.();
+    waTimers.set(path, t);
+  };
   const name = basename(path);
-  try {
-    const w = watch(dirname(path), (_type, file) => {
-      if (file && !String(file).startsWith(name)) return;
-      clearTimeout(waTimers.get(path));
-      waTimers.set(
-        path,
-        setTimeout(() => waWritten.set(path, clock()), WA_WATCH_DEBOUNCE_MS),
-      );
-    });
-    w.on("error", () => {
-      w.close();
-      waWatchers.delete(path);
-    });
-    w.unref?.();
-    waWatchers.set(path, w);
-  } catch {
-    // No watch (folder missing): the grid still checks.
-  }
+  const arm = (target: string, isDir: boolean) => {
+    if (waWatchers.has(target)) return;
+    try {
+      const w = watch(target, (type, file) => {
+        if (isDir && file && !String(file).startsWith(name)) return;
+        bump();
+        // A replaced file needs a new watch: drop this one, the next tick arms it.
+        if (!isDir && type === "rename") {
+          w.close();
+          waWatchers.delete(target);
+        }
+      });
+      w.on("error", () => {
+        w.close();
+        waWatchers.delete(target);
+      });
+      w.unref?.();
+      waWatchers.set(target, w);
+    } catch {
+      // Not there (yet): the next tick tries again; the grid still checks.
+    }
+  };
+  arm(dirname(path), true);
+  arm(path, false);
+  arm(`${path}-wal`, false);
 }
 
 /** Test seam and shutdown: stop every watch. */
