@@ -506,3 +506,72 @@ test("work for another agent that fails in its thread still returns to the asker
   const outbox = rt.store.require("sandbox-b").exchanges.outbox ?? [];
   expect(outbox.map((r) => [r.kind, r.asker])).toEqual([["result", "sandbox-a"]]);
 });
+
+// B-033: an answer given while the receiver's work for the request is still
+// running is a receipt. It shows in the asker's chat and starts no turn there;
+// the result that follows wakes the asker.
+test("an answer with work still running is a line in the asker's chat, not a wake; the result wakes", async () => {
+  const rt = await world();
+  await userSays(rt, "sandbox-a", "Попроси B починить сборку.");
+  await ask(rt, "sandbox-a", { agent: "sandbox-b", request: "Почини сборку." });
+  runTurn(rt, "sandbox-b", lastUser(rt, "sandbox-b").id);
+  const x = exchangeOfTurn(rt, "sandbox-b");
+  const work = {
+    ref: "t_w00001",
+    revision: 1,
+    title: "Fix the build",
+    state: "running",
+    exchange: x,
+  } as unknown as Task;
+  rt.store.require("sandbox-b").tasks.tasks = [work];
+  const inQueue = (w: () => Promise<void>) => rt.store.run("sandbox-b", w);
+  await inQueue(() =>
+    returnFor(rt, "sandbox-b", { kind: "answer", text: "Взял, запускаю.", turnId: "t1" }),
+  );
+  await drainReturns(rt);
+  const returns = () =>
+    rt.store
+      .view("sandbox-a")
+      .filter(
+        (e): e is UserEntry =>
+          e.kind === "user" && e.sender.kind === "agent" && !!e.sender.returnOf,
+      );
+  const lines = () =>
+    rt.store.view("sandbox-a").filter((e) => e.kind === "relay" && e.dir === "in");
+  expect(returns()).toHaveLength(0);
+  expect(lines().map((e) => (e.kind === "relay" ? e.text : ""))).toEqual(["Взял, запускаю."]);
+  const item = rt.store.require("sandbox-a").exchanges.items.find((i) => i.id === x?.id);
+  expect(item?.state).toBe("answered");
+
+  // The work finishes: its result is the message that wakes the asker.
+  work.state = "done";
+  await inQueue(() => returnFor(rt, "sandbox-b", { kind: "result", task: work, text: "Готово." }));
+  await drainReturns(rt);
+  expect(
+    returns().map((e) => [e.text, e.sender.kind === "agent" && e.sender.returnOf?.kind]),
+  ).toEqual([["Готово.", "result"]]);
+  expect(lines()).toHaveLength(1);
+});
+
+test("an answer with no work behind it still wakes the asker", async () => {
+  const rt = await world();
+  await userSays(rt, "sandbox-a", "Спроси у B, сколько стоит.");
+  await ask(rt, "sandbox-a", { agent: "sandbox-b", request: "Сколько стоит?" });
+  runTurn(rt, "sandbox-b", lastUser(rt, "sandbox-b").id);
+  const x = exchangeOfTurn(rt, "sandbox-b");
+  // Work of another request, and work of this one that already ended, do not make it a receipt.
+  rt.store.require("sandbox-b").tasks.tasks = [
+    { ref: "t_o00001", revision: 1, title: "Other", state: "running" },
+    { ref: "t_o00002", revision: 1, title: "Done", state: "done", exchange: x },
+  ] as unknown as Task[];
+  await rt.store.run("sandbox-b", () =>
+    returnFor(rt, "sandbox-b", { kind: "answer", text: "€40.", turnId: "t1" }),
+  );
+  await drainReturns(rt);
+  const back = rt.store
+    .view("sandbox-a")
+    .filter(
+      (e): e is UserEntry => e.kind === "user" && e.sender.kind === "agent" && !!e.sender.returnOf,
+    );
+  expect(back.map((e) => e.text)).toEqual(["€40."]);
+});

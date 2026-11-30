@@ -8,7 +8,14 @@ import { delegateOfTurn, mayCheckApproval } from "./delegate.ts";
 import { sha256 } from "./ids.ts";
 import { isSandbox, type Runtime } from "./runtime.ts";
 import { runText } from "./turnRun.ts";
-import type { ExchangeItem, ExchangeRef, PendingReturn, Task, UserEntry } from "./types.ts";
+import type {
+  ExchangeItem,
+  ExchangeRef,
+  PendingReturn,
+  Task,
+  TaskState,
+  UserEntry,
+} from "./types.ts";
 
 const MAX_DEPTH = 2;
 const PAIR_WINDOW = 10 * 60_000;
@@ -31,6 +38,8 @@ const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 const MAX_RESULTS = 3;
 const SOURCE_MAX = 1500;
+/** Work that has not produced its result yet. */
+const IN_WORK: readonly TaskState[] = ["queued", "starting", "running", "needs_you"];
 
 const newExchangeId = () =>
   `x_${Array.from(randomBytes(6), (b) => "abcdefghijklmnopqrstuvwxyz0123456789"[b % 36]).join("")}`;
@@ -399,7 +408,9 @@ async function deliverReturn(rt: Runtime, r: PendingReturn): Promise<void> {
       delivered.push(r.key);
       await rt.store.saveExchanges(r.asker);
     }
-    if (!item.wake) {
+    // No wake was asked for, or the answer is a receipt for work still running
+    // (its result will wake the asker): a line in the chat, no turn.
+    if (!item.wake || r.receipt) {
       // eventKey dedupes a replayed relay line.
       await rt.append(r.asker, {
         kind: "relay",
@@ -451,6 +462,11 @@ export async function returnFor(
     if (e?.sender.kind !== "agent" || e.sender.returnOf) return;
     const x = e.sender.exchange;
     if (x.asker === slug) return;
+    // Work started for this request has no result yet: the answer only says so.
+    // Waking the asker for it costs a turn that restates the receipt (B-033).
+    const receipt = rt.store
+      .require(slug)
+      .tasks.tasks.some((t) => t.exchange?.id === x.id && IN_WORK.includes(t.state));
     await queueReturn(rt, slug, {
       asker: x.asker,
       from: slug,
@@ -459,6 +475,7 @@ export async function returnFor(
       text: what.text,
       title: null,
       key: `${x.id}:answer`,
+      ...(receipt ? { receipt: true } : {}),
     });
     return;
   }

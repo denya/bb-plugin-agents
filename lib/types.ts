@@ -673,6 +673,12 @@ export interface PendingReturn {
   text: string;
   title: string | null;
   key: string;
+  /**
+   * An answer given while the receiver's work for this request is still open:
+   * a receipt ("taken, starting"). It is shown in the asker's chat and does
+   * not wake the asker; the result that follows does (B-033).
+   */
+  receipt?: boolean;
 }
 
 export interface ExchangesJson {
