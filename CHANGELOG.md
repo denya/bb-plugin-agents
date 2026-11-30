@@ -1,11 +1,17 @@
 # Changelog
 
+## 0.2.34
+
+- The memory skill no longer tells an agent that a note with an address or a
+  health fact stays on this machine. Only the ones the filter recognises by
+  keywords do; the reference says so too.
+
 ## 0.2.33
 
-- Notes may hold addresses and health facts, for every agent. Such a note is
-  saved like any other and stays on this machine: it is never copied to
-  shared memory. Passwords, tokens and card, account or document numbers are
-  refused as before. `--health-notes` is no longer needed.
+- Notes may hold addresses and health facts, for every agent. A note the
+  filter recognises as one of these (by keywords) stays on this machine: it is
+  not copied to shared memory. Passwords, tokens and card, account or document
+  numbers are refused as before. `--health-notes` is no longer needed.
 - A message that another agent, another thread or the command line wrote into
   an agent's chat is drawn as an incoming message, on the other side, with a
   line saying where it came from. Opened, it used to sit on your side in your
