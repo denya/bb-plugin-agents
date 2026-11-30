@@ -294,8 +294,8 @@ export function RoutinesPart({ slug, name }: { slug: string; name: string }) {
         <div className="py-6 text-center">
           <p className="text-sm text-muted-foreground">No routines yet.</p>
           <p className="mx-auto mt-1 max-w-xs text-xs text-muted-foreground">
-            Ask {name} in the chat to set one up, for example: «каждый будний день в 9:00 проверяй
-            почту и пиши, что ждёт моего ответа».
+            Ask {name} in the chat to set one up, for example: «every weekday at 9:00 check my mail
+            and tell me what is waiting for my answer».
           </p>
         </div>
       ) : (

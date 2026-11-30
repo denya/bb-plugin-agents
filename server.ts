@@ -835,7 +835,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         .string()
         .min(1)
         .max(120)
-        .describe('The schedule in the user\'s words: "каждое воскресенье в 9:00"'),
+        .describe('The schedule in the user\'s words: "every Sunday at 9:00"'),
       when,
       brief: z
         .string()

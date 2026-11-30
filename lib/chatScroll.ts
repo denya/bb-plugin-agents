@@ -32,7 +32,7 @@ export const SENT_FOLLOW_MS = 15_000;
 
 /**
  * Where the list goes when the newest entry changes. Opening a chat with
- * unread messages lands on the "N новых" line, not the end; otherwise the
+ * unread messages lands on the "N new" line, not the end; otherwise the
  * rules of followNewest decide between the end and staying put.
  */
 export function landing(s: FollowState & { hasUnreadLine: boolean }): "line" | "end" | "stay" {
@@ -40,14 +40,14 @@ export function landing(s: FollowState & { hasUnreadLine: boolean }): "line" | "
   return followNewest(s) ? "end" : "stay";
 }
 
-/** Space left above the "N новых" line when the list lands on it. */
+/** Space left above the "N new" line when the list lands on it. */
 export const LINE_TOP_GAP_PX = 12;
 
 // ----- a new entry arrives while the user reads -------------------
 //
 // Follow to the bottom only when they were at the bottom just before the entry
 // was laid out. The flag kept from their last scroll is not enough: content
-// that grows without a scroll (Markdown, frames, the "N новых" line) leaves
+// that grows without a scroll (Markdown, frames, the "N new" line) leaves
 // it stale. So the list is measured right before the new entry renders.
 
 /** The list's scroll geometry. */

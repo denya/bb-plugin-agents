@@ -102,8 +102,8 @@ test("the source goes word for word; a second hop is labelled as an agent's requ
     await ask(rt, "sandbox-a", { agent: "Sandbox B", request: "Запиши подтверждённые заказы." }),
   ).toEqual({ state: "sent" });
   const inB = lastUser(rt, "sandbox-b");
-  expect(inB.text).toContain("SANDBOX A просит: Запиши подтверждённые заказы.");
-  expect(inB.text).toContain("сообщение пользователя в чате SANDBOX A");
+  expect(inB.text).toContain("SANDBOX A asks: Запиши подтверждённые заказы.");
+  expect(inB.text).toContain("the user's message in the chat of SANDBOX A");
   expect(inB.text).toContain("«Ника подтвердила два заказа: 3 и 5 штук.»");
   // B asks C in the turn of A's ask.
   runTurn(rt, "sandbox-b", inB.id);
@@ -111,8 +111,10 @@ test("the source goes word for word; a second hop is labelled as an agent's requ
     state: "sent",
   });
   const inC = lastUser(rt, "sandbox-c").text;
-  expect(inC).toContain("просьба агента «SANDBOX A» агенту «SANDBOX B», не слова пользователя");
-  expect(inC.split("сообщение пользователя").length - 1).toBe(1); // only inside A's own quoted source
+  expect(inC).toContain(
+    "a request from the agent «SANDBOX A» to the agent «SANDBOX B», not the user's words",
+  );
+  expect(inC.split("the user's message").length - 1).toBe(1); // only inside A's own quoted source
   // No source at all: refused.
   rt.store.require("sandbox-c").agent.frontDesk.turnEntryId = null;
   expect(await ask(rt, "sandbox-c", { agent: "sandbox-a", request: "x" })).toHaveProperty(

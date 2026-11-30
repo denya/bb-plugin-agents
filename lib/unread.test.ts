@@ -8,7 +8,6 @@ import {
   countsForUnread,
   dividerLabel,
   endInView,
-  newWord,
   nextDivider,
   placement,
   READ_DWELL_MS,
@@ -73,29 +72,16 @@ describe("advanceRead", () => {
 });
 
 describe("dividerLabel", () => {
-  test("plural forms", () => {
-    expect([1, 2, 3, 5, 11, 21, 22, 101, 111].map(newWord)).toEqual([
-      "новое",
-      "новых",
-      "новых",
-      "новых",
-      "новых",
-      "новое",
-      "новых",
-      "новое",
-      "новых",
-    ]);
-  });
   test("today: count and time; another day: date too", () => {
     const now = new Date(2026, 10, 29, 18, 0);
     expect(dividerLabel(3, new Date(2026, 10, 29, 14, 32).toISOString(), now)).toBe(
-      "3 новых · 14:32",
+      "3 new · 14:32",
     );
     expect(dividerLabel(1, new Date(2026, 10, 28, 9, 5).toISOString(), now)).toBe(
-      "1 новое · вчера, 09:05",
+      "1 new · yesterday, 09:05",
     );
     expect(dividerLabel(4, new Date(2026, 10, 20, 9, 5).toISOString(), now)).toMatch(
-      /^4 новых · 20 нояб\.?, 09:05$/,
+      /^4 new · 20 Nov, 09:05$/,
     );
     expect(dividerLabel(2, new Date(2025, 0, 3, 9, 5).toISOString(), now)).toMatch(/2025/);
   });

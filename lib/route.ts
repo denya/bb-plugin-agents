@@ -249,12 +249,8 @@ export function decide(d: DecideInput): Decision {
 
 // ----- the text that goes into the thread ------------------------------
 
-const cyrillic = (s: string) => /[Ѐ-ӿ]/.test(s);
-
-export function routedFooter(agentName: string, userText: string): string {
-  return cyrillic(userText)
-    ? `— От агента пользователя «${agentName}», по сообщению пользователя в чате агента. Ответь здесь, как обычно, и закончи коротким итогом (до 8 строк): пользователь увидит его в чате агента. Не отвечай через \`bb thread tell\`.`
-    : `— From the user's agent «${agentName}», about their message in the agent chat. Answer here as usual and end with a short summary (up to 8 lines): the user will see it in the agent chat. Do not answer through \`bb thread tell\`.`;
+export function routedFooter(agentName: string): string {
+  return `— From the user's agent «${agentName}», about their message in the agent chat. Answer here as usual and end with a short summary (up to 8 lines): the user will see it in the agent chat. Do not answer through \`bb thread tell\`.`;
 }
 
 /**
@@ -262,18 +258,9 @@ export function routedFooter(agentName: string, userText: string): string {
  * thread. The dispatcher writes nothing that reaches the thread (the user's
  * words go verbatim; coordinator ruling on 18.5).
  */
-export function routedHeader(
-  agentName: string,
-  rule: RouteRule,
-  key: string | null,
-  userText: string,
-): string {
+export function routedHeader(agentName: string, rule: RouteRule, key: string | null): string {
   const name = agentName.replace(/[\r\n]+/g, " ").trim();
   const k = (key ?? "").replace(/[\r\n]+/g, " ").trim();
-  if (cyrillic(userText))
-    return rule === "reply"
-      ? `Пользователь ответил своему агенту «${name}» на ваш ответ в этом треде. Сообщение пользователя дословно:`
-      : `Пользователь написал своему агенту «${name}» про «${k}»; это дело ведётся в этом треде. Сообщение пользователя дословно:`;
   return rule === "reply"
     ? `The user replied to their agent «${name}» about your answer in this thread. Their message, word for word:`
     : `The user wrote to their agent «${name}» about «${k}», which is handled in this thread. Their message, word for word:`;
@@ -641,8 +628,8 @@ export async function threadSend(rt: Runtime, slug: string, args: SendArgs): Pro
   agent.pendingRoute = null;
   await rt.store.saveAgent(slug);
 
-  const footer = routedFooter(agent.name, userText);
-  const text = routedText(routedHeader(agent.name, d.rule, d.key, userText), userText, footer);
+  const footer = routedFooter(agent.name);
+  const text = routedText(routedHeader(agent.name, d.rule, d.key), userText, footer);
   const input: NonNullable<Task["route"]>["input"] = [{ type: "text", text, mentions: [] }];
   for (const h of handles) {
     const a = records.get(h);

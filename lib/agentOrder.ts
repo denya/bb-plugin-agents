@@ -46,23 +46,14 @@ function sameDay(a: Date, b: Date): boolean {
   );
 }
 
-function yesterdayWord(locale: string | undefined): string {
-  try {
-    return new Intl.RelativeTimeFormat(locale, { numeric: "auto" }).format(-1, "day");
-  } catch {
-    return "yesterday";
-  }
-}
-
 /**
  * When the last message was written, for a list row: "12:40" today,
- * "вчера"/"yesterday" the calendar day before, "28.11" this year,
+ * "yesterday" the calendar day before, "28.11" this year,
  * "28.11.25" before. `full` is the hover text with date and time.
  */
 export function lastWhen(
   iso: string | null,
   now: Date = new Date(),
-  locale?: string,
 ): { short: string; full: string } | null {
   if (!iso) return null;
   const d = new Date(iso);
@@ -72,12 +63,12 @@ export function lastWhen(
   const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
   let short: string;
   if (sameDay(d, now)) short = hm;
-  else if (sameDay(d, yesterday)) short = yesterdayWord(locale);
+  else if (sameDay(d, yesterday)) short = "yesterday";
   else if (d.getFullYear() === now.getFullYear()) short = dm;
   else short = `${dm}.${String(d.getFullYear()).slice(-2)}`;
   let full: string;
   try {
-    full = d.toLocaleString(locale, { dateStyle: "full", timeStyle: "short" });
+    full = d.toLocaleString("en-GB", { dateStyle: "full", timeStyle: "short" });
   } catch {
     full = `${dm}.${d.getFullYear()} ${hm}`;
   }

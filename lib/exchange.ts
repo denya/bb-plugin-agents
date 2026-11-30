@@ -103,7 +103,7 @@ function sourceOf(
   const result = (t: Task | undefined) =>
     t?.result?.text
       ? {
-          label: `результат работы «${t.title}» агента ${name}`,
+          label: `the result of the work «${t.title}» of the agent ${name}`,
           quote: t.result.text.slice(0, SOURCE_MAX),
         }
       : null;
@@ -112,17 +112,20 @@ function sourceOf(
   const e = turnEntry(rt, from);
   if (e) {
     if (e.sender.kind === "user")
-      return { label: `сообщение пользователя в чате ${name} (${fmtDate(e.ts)})`, quote: e.text };
+      return {
+        label: `the user's message in the chat of ${name} (${fmtDate(e.ts)})`,
+        quote: e.text,
+      };
     if (e.sender.kind === "agent") {
       const asker = rt.store.get(e.sender.slug)?.agent.name ?? e.sender.slug;
       return {
-        label: `просьба агента «${asker}» агенту «${name}», не слова пользователя`,
+        label: `a request from the agent «${asker}» to the agent «${name}», not the user's words`,
         quote: e.text,
       };
     }
     if (e.sender.kind === "cli")
       return { label: "a bb agents say message, not the user's words", quote: e.text };
-    return { label: "сообщение из другого треда BB, не слова пользователя", quote: e.text };
+    return { label: "a message from another BB thread, not the user's words", quote: e.text };
   }
   return result(wakeTask(rt, from) ?? undefined);
 }
@@ -132,7 +135,7 @@ export function composeAsk(
   request: string,
   src: { label: string; quote: string },
 ): string {
-  return `${fromName} просит: ${request.trim()}\n\nИсточник дословно — ${src.label}:\n«${src.quote.trim()}»`;
+  return `${fromName} asks: ${request.trim()}\n\nSource, word for word — ${src.label}:\n«${src.quote.trim()}»`;
 }
 
 function findAgent(rt: Runtime, nameOrSlug: string): string | null {

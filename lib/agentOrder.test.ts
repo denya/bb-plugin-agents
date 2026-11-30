@@ -8,25 +8,25 @@ const now = new Date(2026, 10, 30, 12, 40);
 
 describe("lastWhen", () => {
   test("today: hours and minutes", () => {
-    expect(lastWhen(iso(2026, 10, 30, 9, 5), now, "ru")?.short).toBe("09:05");
-    expect(lastWhen(iso(2026, 10, 30, 0, 1), now, "en")?.short).toBe("00:01");
+    expect(lastWhen(iso(2026, 10, 30, 9, 5), now)?.short).toBe("09:05");
+    expect(lastWhen(iso(2026, 10, 30, 0, 1), now)?.short).toBe("00:01");
   });
-  test("yesterday by calendar day, in the locale's word", () => {
-    expect(lastWhen(iso(2026, 10, 29, 23, 59), now, "ru")?.short).toBe("вчера");
-    expect(lastWhen(iso(2026, 10, 29, 0, 1), now, "en")?.short).toBe("yesterday");
+  test("yesterday by calendar day, in English", () => {
+    expect(lastWhen(iso(2026, 10, 29, 23, 59), now)?.short).toBe("yesterday");
+    expect(lastWhen(iso(2026, 10, 29, 0, 1), now)?.short).toBe("yesterday");
     // 13 hours ago, but still yesterday at 00:10
     const early = new Date(2026, 10, 30, 0, 10);
-    expect(lastWhen(iso(2026, 10, 29, 11, 0), early, "ru")?.short).toBe("вчера");
+    expect(lastWhen(iso(2026, 10, 29, 11, 0), early)?.short).toBe("yesterday");
   });
   test("earlier this year: day.month", () => {
-    expect(lastWhen(iso(2026, 10, 28, 18, 0), now, "ru")?.short).toBe("28.11");
-    expect(lastWhen(iso(2026, 0, 3), now, "en")?.short).toBe("03.01");
+    expect(lastWhen(iso(2026, 10, 28, 18, 0), now)?.short).toBe("28.11");
+    expect(lastWhen(iso(2026, 0, 3), now)?.short).toBe("03.01");
   });
   test("another year: day.month.yy", () => {
-    expect(lastWhen(iso(2025, 11, 31), now, "ru")?.short).toBe("31.12.25");
+    expect(lastWhen(iso(2025, 11, 31), now)?.short).toBe("31.12.25");
   });
   test("full date and time for the hover", () => {
-    const full = lastWhen(iso(2026, 10, 28, 18, 7), now, "en")?.full ?? "";
+    const full = lastWhen(iso(2026, 10, 28, 18, 7), now)?.full ?? "";
     expect(full).toContain("November");
     expect(full).toContain("28");
     expect(full).toContain("2026");
@@ -38,7 +38,7 @@ describe("lastWhen", () => {
   });
   test("labels stay short enough for a phone row", () => {
     for (const d of [iso(2026, 10, 30, 12), iso(2026, 10, 29), iso(2026, 4, 1), iso(2024, 1, 2)])
-      expect((lastWhen(d, now, "ru")?.short ?? "").length).toBeLessThanOrEqual(9);
+      expect((lastWhen(d, now)?.short ?? "").length).toBeLessThanOrEqual(9);
   });
 });
 

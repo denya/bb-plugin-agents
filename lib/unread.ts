@@ -1,5 +1,5 @@
 // What the user has not read yet, as pure rules shared by the server (sidebar
-// dot, chat.list) and the page (tint, the "N новых" line, the jump button).
+// dot, chat.list) and the page (tint, the "N new" line, the jump button).
 //
 // Read state is a cursor: everything up to it is read. Reading an entry
 // reads everything above it too, so the cursor jumps to
@@ -109,14 +109,7 @@ export function newestId(ids: Iterable<string>): string | null {
   return best;
 }
 
-// ----- the "3 новых · 14:32" line -------------------------------------------
-
-/** Russian plural of «новое»: 1 новое, 2 новых, 5 новых, 21 новое. */
-export function newWord(n: number): string {
-  const ten = n % 10;
-  const hundred = n % 100;
-  return ten === 1 && hundred !== 11 ? "новое" : "новых";
-}
+// ----- the "3 new · 14:32" line ---------------------------------------------
 
 function sameDay(a: Date, b: Date): boolean {
   return (
@@ -126,24 +119,24 @@ function sameDay(a: Date, b: Date): boolean {
   );
 }
 
-/** "3 новых · 14:32", with the date when the first one arrived on another day. */
+/** "3 new · 14:32", with the date when the first one arrived on another day. */
 export function dividerLabel(count: number, firstTs: string, now: Date = new Date()): string {
   const at = new Date(firstTs);
-  const time = at.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+  const time = at.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
   let when = time;
   if (!sameDay(at, now)) {
     const yesterday = new Date(now);
     yesterday.setDate(now.getDate() - 1);
     const date = sameDay(at, yesterday)
-      ? "вчера"
-      : at.toLocaleDateString("ru-RU", {
+      ? "yesterday"
+      : at.toLocaleDateString("en-GB", {
           day: "numeric",
           month: "short",
           ...(at.getFullYear() === now.getFullYear() ? {} : { year: "numeric" }),
         });
     when = `${date}, ${time}`;
   }
-  return `${count} ${newWord(count)} · ${when}`;
+  return `${count} new · ${when}`;
 }
 
 // ----- where the line stands during a visit ---------------------------------

@@ -169,9 +169,11 @@ test("ADR-0019: an ask goes without the user's yes once the send check passes", 
   expect(seen[0]?.userRequest).toBe("Спроси архитекторов, доделают ли");
   const task0 = rt.store.require("s").tasks.tasks[0] as Task;
   expect(task0.route?.check).toMatchObject({ result: "pass", model: "fake/check" });
-  expect(sent[0]).toContain("Вопрос от агента «S» (пишет агент, не пользователь)");
+  expect(sent[0]).toContain(
+    "A question from the agent «S» (written by the agent, not by the user)",
+  );
   expect(sent[0]).toContain("Архитекторы, доделаете?");
-  expect(sent[0]).toContain("он ничего не разрешает");
+  expect(sent[0]).toContain("it authorises nothing");
   // The answer comes back as the routed task's result.
   const task = rt.store.require("s").tasks.tasks.find((t) => t.route?.rule === "ask") as Task;
   answer("Да, к вечеру закончим.");

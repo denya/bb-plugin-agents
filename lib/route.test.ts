@@ -241,9 +241,9 @@ test("which fields a call needs; a wake cannot route", () => {
 
 // ----- 73: turn binding on recorded rows ----------------------------------------
 
-const footer = routedFooter("Sandbox", "по бару");
+const footer = routedFooter("Sandbox");
 const text = routedText(
-  routedHeader("Sandbox", "title", "бар", "по бару"),
+  routedHeader("Sandbox", "title", "бар"),
   "Пришли новые документы по бару",
   footer,
 );
@@ -321,9 +321,9 @@ test("the result keeps the end of a long answer", () => {
 });
 
 test("the routed text carries the user's words and the footer", () => {
-  expect(text).toContain("Сообщение пользователя дословно:\n\nПришли новые документы по бару");
+  expect(text).toContain("Their message, word for word:\n\nПришли новые документы по бару");
   expect(text.endsWith(footer)).toBe(true);
-  expect(routedFooter("Budget", "news on the bar")).toContain("Do not answer through");
+  expect(routedFooter("Budget")).toContain("Do not answer through");
 });
 
 test("a turn BB dispatched for the user's queued message and ours together is ours", () => {

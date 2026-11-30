@@ -987,7 +987,7 @@ export function AgentChat({
       : null;
   const firstLive =
     outside ?? (unreadHere[0] ? { id: unreadHere[0].id, ts: unreadHere[0].ts } : null);
-  // The "N новых" line stays where it was put for the visit (lib/unread.ts).
+  // The "N new" line stays where it was put for the visit (lib/unread.ts).
   // Derived during render so the first landing already finds it in the DOM.
   // React's "derived state" pattern: a setState during render re-renders
   // before commit, so the landing effect already finds the line.
@@ -1063,7 +1063,7 @@ export function AgentChat({
     };
   }, [commitRead, measureRead]);
 
-  // "К непрочитанным": shown while no unread message is in view.
+  // "Jump to unread": shown while no unread message is in view.
   const [jump, setJump] = useState<"up" | "down" | null>(null);
   const jumpTarget = useCallback((): HTMLElement | null => {
     const el = scrollRef.current;
@@ -1107,7 +1107,7 @@ export function AgentChat({
   // Keep the newest entry in view; Markdown and frames grow after first paint.
   // Only when the user expects it: first show, "Jump to latest", they were already
   // at the newest message, or they just sent one. Opening a chat with unread
-  // messages lands on the "N новых" line instead. Reading further up, the
+  // messages lands on the "N new" line instead. Reading further up, the
   // view stays put when an agent writes. Nothing here marks anything read:
   // the dwell clock above does.
   const atBottom = useRef(true);
@@ -1731,7 +1731,7 @@ export function AgentChat({
                   className="pointer-events-auto flex h-8 items-center gap-1.5 rounded-full border border-border bg-background/95 pl-2.5 pr-3 text-xs font-medium text-foreground shadow-sm backdrop-blur hover:bg-state-hover [@media(hover:none)_and_(pointer:coarse)]:h-10 [@media(hover:none)_and_(pointer:coarse)]:px-4"
                 >
                   <Icon name="ArrowDown" className="size-3.5 text-muted-foreground" />
-                  Новые сообщения
+                  New messages
                 </button>
               </div>
             ) : null}
@@ -1740,14 +1740,14 @@ export function AgentChat({
                 <button
                   type="button"
                   onClick={toUnread}
-                  aria-label={`К непрочитанным: ${liveCount}`}
+                  aria-label={`Jump to unread: ${liveCount}`}
                   className="pointer-events-auto flex h-8 items-center gap-1.5 rounded-full border border-ring/50 bg-background/95 pl-2.5 pr-3 text-xs font-medium text-foreground shadow-sm backdrop-blur hover:bg-state-hover [@media(hover:none)_and_(pointer:coarse)]:h-10 [@media(hover:none)_and_(pointer:coarse)]:px-4"
                 >
                   <Icon
                     name={jump === "up" ? "ArrowUp" : "ArrowDown"}
                     className="size-3.5 text-ring"
                   />
-                  К непрочитанным
+                  Jump to unread
                   <span className="min-w-5 rounded-full bg-ring/15 px-1.5 text-center text-[11px] font-semibold leading-5 tabular-nums text-ring">
                     {liveCount}
                   </span>

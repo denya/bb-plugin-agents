@@ -634,7 +634,7 @@ function MemoryPart({ slug, name }: { slug: string; name: string }) {
       ) : null}
       {data && !data.notes.length ? (
         <p className="py-6 text-center text-sm text-muted-foreground">
-          Nothing yet. Tell the agent «запомни…», or add a note.
+          Nothing yet. Tell the agent «remember…», or add a note.
         </p>
       ) : (
         <ul className="mt-1 divide-y divide-border">
