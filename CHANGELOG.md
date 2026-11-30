@@ -2,6 +2,19 @@
 
 ## 0.2.37
 
+- Probes read Gmail too: a `gmail` source with sender addresses or @domains
+  and words, read through the gws CLI (the account gws is logged in to). The
+  probe sees message ids only; a run starts only when mail from a watched
+  sender or with a watched word arrived. Setting `gwsBinary`.
+- A probe that cannot read one source (say, gws is logged out) says so once
+  and keeps checking the others.
+- A new WhatsApp message wakes the probe about 20 seconds after the bridge
+  writes it, instead of waiting for the next check.
+- The run is told exactly which batch it covers: per chat «after X up to Y»,
+  and the Gmail message ids. Newer messages come in the next run.
+
+## 0.2.37
+
 - The agent menu (right-click on an agent, or its "…" button) is drawn with
   BB's own menu components: the same spacing, icons and keyboard as BB's
   thread menus. On a phone a long press opens it as a sheet.
