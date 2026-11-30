@@ -683,6 +683,8 @@ export interface RoutineAction {
   reasoning?: string;
   report: "always" | "when-something";
   wake: boolean;
+  /** true: each run gets the agent's own browser (Agent VM). Absent in routines saved before it. */
+  computer?: boolean;
 }
 
 export type RoutinePause = "user" | "failures" | "expired" | "blocked";

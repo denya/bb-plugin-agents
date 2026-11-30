@@ -7,6 +7,7 @@
 
 import { resolve } from "node:path";
 import { boundAgent, listForAgent } from "./bindings.ts";
+import { computerBriefLines, ensurePlace, type PlaceForTask, whyNoComputer } from "./computer.ts";
 import { turnEntry } from "./exchange.ts";
 import { newRoutineId, newRunId, newTaskRef, sha256 } from "./ids.ts";
 import { renderNotes } from "./notes.ts";
@@ -199,6 +200,8 @@ export interface SaveArgs {
   reasoning?: string | undefined;
   report?: RoutineAction["report"] | undefined;
   wake?: boolean | undefined;
+  /** true: each run gets the agent's own browser (needs the Agent VM plugin). */
+  computer?: boolean | undefined;
   confirmed?: boolean | undefined;
 }
 
@@ -428,6 +431,10 @@ async function storeRoutine(
   const kind = args.kind ?? "text";
   if (kind === "code" || kind === "image")
     throw new Error("A routine reads and drafts; it cannot run code or image work.");
+  if (args.computer && via === "chat") {
+    const why = await whyNoComputer(rt.sdk);
+    if (why) throw new Error(`A browser routine needs the Agent VM plugin: ${why}.`);
+  }
   if (args.provider || args.model) {
     const choice = await resolveModel(rt, {
       kind,
@@ -463,6 +470,7 @@ async function storeRoutine(
     ...(args.reasoning ? { reasoning: args.reasoning } : {}),
     report: args.report ?? "when-something",
     wake: args.wake ?? true,
+    ...(args.computer ? { computer: true } : {}),
   };
   const at = iso(now);
   const label = scrub(args.label.trim()).slice(0, 120);
@@ -590,6 +598,7 @@ export function listRoutines(rt: Runtime, slug: string, now = Date.now()): strin
           ? ` · next ${fmtLocal(Date.parse(r.nextRunAt), tz)}`
           : "") +
         (last ? ` · last ${fmtLocal(Date.parse(last.firedAt), tz)} ${last.status}` : "") +
+        (r.action.computer ? " · browser (keep computer: true when changing it)" : "") +
         (busy ? " · running now" : "") +
         (!busy && openQuestion(rt, slug, r.id, now) ? " · waits for the user's answer" : "") +
         ` · ${today} runs in 24 h`,
@@ -970,6 +979,7 @@ async function routineBrief(
   r: Routine,
   cause: RoutineRun["cause"],
   payload: string | null,
+  place: PlaceForTask | null = null,
 ): Promise<string> {
   const lines = [r.action.brief, "", await routineContext(rt, slug)];
   if (payload?.trim())
@@ -989,6 +999,7 @@ async function routineBrief(
   );
   if (r.action.where.mode === "read")
     lines.push(`Folder to read (read-only; change nothing there): ${r.action.where.path}`);
+  if (place) lines.push(...computerBriefLines(place));
   if (rt.settings.workerMemoryHint && !isSandbox(slug)) lines.push(rt.settings.workerMemoryHint);
   const identity = await rt.store.readFileText(slug, "identity");
   lines.push(
@@ -1018,6 +1029,13 @@ async function routineTask(
   if ("error" in choice) throw new Error(choice.error);
   const planned = await rt.planWhere(where);
   if (typeof planned === "string") throw new Error(planned);
+  // A browser routine gets the agent's own place, like a computer task; no VM: the run fails plainly.
+  let place: PlaceForTask | null = null;
+  if (r.action.computer) {
+    const why = await whyNoComputer(rt.sdk);
+    if (why) throw new Error(`Cannot start browser work: ${why}.`);
+    place = await ensurePlace(rt.sdk, slug);
+  }
   const now = iso(Date.now());
   return {
     ref,
@@ -1045,8 +1063,9 @@ async function routineTask(
     attachments: [],
     authorised: [],
     wake: r.action.wake,
+    ...(place ? { computer: { place: place.place } } : {}),
     wakeDelivery: null,
-    brief: await routineBrief(rt, slug, r, run.cause, payload),
+    brief: await routineBrief(rt, slug, r, run.cause, payload, place),
     lastInstruction: null,
     revision: 1,
     eventCursor: 0,

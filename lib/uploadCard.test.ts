@@ -108,3 +108,18 @@ test("the computer brief says how to upload Mac files", () => {
   expect(text).toContain("browser_request_files only if you have doubts");
   expect(text).toContain("~/Library or hidden folders");
 });
+
+describe("1Password cards in a worker thread", () => {
+  test("Connect and login cards read as plain asks in the agent chat", async () => {
+    for (const [renderer, text] of [
+      ["secrets-connect", "Connect 1Password in the card"],
+      ["secret-login", "Save the login in the card"],
+    ] as const) {
+      const c = { ...card(), origin: { kind: "plugin", pluginId: "vm", rendererId: renderer } };
+      const { rt, task } = await setup([c]);
+      rt.onInteractionPending({ id: "thr_w" } as never, c as never);
+      await settle(rt);
+      expect(task.needsYou?.text).toBe(text);
+    }
+  });
+});
