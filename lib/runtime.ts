@@ -1253,6 +1253,8 @@ export class Runtime {
     const fd = this.store.require(slug).agent.frontDesk;
     if (fd.threadId || !fd.spawnTicket) return;
     const found = await this.findOwnThreadByTicket(fd.spawnTicket);
+    // Reloaded while the lookup ran: the new instance owns the files now.
+    if (this.disposed) return;
     if (found) {
       this.attachFrontDesk(slug, found);
       notes.push("attached the front desk found by its ticket");
@@ -3066,6 +3068,8 @@ export class Runtime {
     for (const task of record.tasks.tasks) {
       if (task.state !== "starting" || task.threadId || !task.spawnTicket) continue;
       const found = await this.findOwnThreadByTicket(task.spawnTicket);
+      // Reloaded while the lookup ran: the new instance settles it.
+      if (this.disposed) return notes;
       if (found) {
         await this.attachWorker(slug, task, found);
         notes.push(`attached «${task.title}» by its ticket`);

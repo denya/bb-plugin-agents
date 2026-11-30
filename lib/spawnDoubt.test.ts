@@ -461,3 +461,41 @@ test("a task whose thread appears by its ticket is attached by the scheduled rec
   expect(task.threadId).toBe("thr_w9");
   expect(task.spawnTicket).toBeNull();
 });
+
+test("a reload while the ticket lookup runs: the old instance changes nothing", async () => {
+  const { rt, store, world, fd, say, check, user } = await setup();
+  await say(1);
+  const ticket = fd.spawnTicket;
+  fd.spawnTicketAt = new Date(Date.now() - 121_000).toISOString();
+  // The lookup is in flight when the plugin is reloaded.
+  const list = (rt.sdk.threads as unknown as { list: (a: unknown) => Promise<unknown[]> }).list;
+  (rt.sdk.threads as unknown as { list: unknown }).list = async (a: unknown) => {
+    rt.dispose();
+    return list(a);
+  };
+  world.own = [];
+  await check();
+  expect(fd.spawnTicket).toBe(ticket);
+  expect(user(1).delivery).toBe("uncertain");
+  expect(store.require("s").agent.frontDesk.threadId).toBeNull();
+});
+
+test("a held wake waits while the spawn is in doubt and is given up once it is", async () => {
+  const { store, fd, say, check } = await setup();
+  await say(1);
+  const task = question("t_ddddd1", {
+    delivery: "pending",
+    held: true,
+    heldAt: new Date().toISOString(),
+  });
+  delete (task.needsYou as { wakeKey?: string }).wakeKey;
+  store.require("s").tasks.tasks = [task];
+  await check();
+  // Still in doubt: nothing is given up.
+  expect(task.wakeDelivery?.held).toBe(true);
+  expect(shownQuestions(store)).toEqual([]);
+  fd.spawnTicketAt = new Date(Date.now() - 121_000).toISOString();
+  await check();
+  expect(task.wakeDelivery?.delivery).toBe("failed");
+  expect(shownQuestions(store)).toEqual(["Какой банк?"]);
+});

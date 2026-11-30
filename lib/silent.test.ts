@@ -153,3 +153,17 @@ test("a turn cut short on the user's message leaves the notice too; after an act
   await b.rt.processThread("s", "thr_fd");
   expect(b.unanswered()).toHaveLength(0);
 });
+
+test("a turn cut short leaves no notice on a wake or when the turn is unknown after a restart", async () => {
+  // After a restart nothing is known about the turn: no notice.
+  const a = await ended("interrupted", null);
+  await userTurn(a.store, "s", "Что с визой Иванова?");
+  await a.rt.processThread("s", "thr_fd");
+  expect(a.unanswered()).toHaveLength(0);
+  // A wake's turn is not a message of the user's.
+  const b = await ended("completed", null);
+  b.store.require("s").agent.frontDesk.turnEntryId = "wake:t_aaaaaa:1";
+  b.rt.turnActs.set("s", { entryId: "wake:t_aaaaaa:1", acted: false });
+  await b.rt.processThread("s", "thr_fd");
+  expect(b.unanswered()).toHaveLength(0);
+});
