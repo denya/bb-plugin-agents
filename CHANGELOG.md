@@ -1,6 +1,25 @@
 # Changelog
 
-## Unreleased
+## 0.2.2
+
+- Workers answer in the language the user mostly writes in to that agent
+  (the majority of their last 50 messages), not the language of the latest
+  message: "BudgetApp redot" or a bare screenshot no longer turns a Russian chat's
+  results English. Follow-ups to running work carry the language too.
+- Shorter, calmer chat: the agent no longer posts bare acknowledgements
+  ("taken in work"); work it only started shows as its card. Workers do a
+  step that can be undone at once when they are sure, ask only on real
+  ambiguity or before an outside action that cannot be undone, one short
+  question at a time, and never through AskUserQuestion. Results usually run
+  3 to 6 lines.
+- A worker's question is an ordinary message in the agent chat, answered
+  there: no yellow card, no "Waiting on you" bar, no yellow mark in the
+  sidebar. Approvals and questions in a worker's own thread keep the mark.
+- Messages sent in a row are one request: the agent waits 4 s for the next
+  message (20 s after files with no text) and gets them as one turn. Three
+  screenshots and "add them" are one task, not four.
+- Settled system lines (an approval already answered, "The agent was
+  stopped.") no longer show in the chat.
 
 - Reading further up in a chat, the text stays still when anything above
   it changes height, not only when a new message arrives: a chart's frame,
