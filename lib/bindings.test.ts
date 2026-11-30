@@ -257,6 +257,9 @@ test("the Agent entry shows for inherited hidden subthreads, and rebinding them 
   expect(agentMenuEntry(rows.thr_hidden)).toEqual({ kind: "disabled", detail: "Hidden thread" });
   expect(agentMenuEntry(undefined)).toBeNull();
 
+  // Re-picking the inherited agent leaves the row inherited.
+  await setThread(rt, "thr_kid", "s");
+  expect(rt.store.bindings.threads.thr_kid).toMatchObject({ agent: "s", by: "parent" });
   // Rebinding the hidden subthread by hand works and survives reconcile.
   await setThread(rt, "thr_kid", "t");
   expect(rt.store.bindings.threads.thr_kid).toMatchObject({ agent: "t", by: "user" });

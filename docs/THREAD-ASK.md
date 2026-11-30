@@ -83,6 +83,9 @@ the thread's title and asks for `--yes` in every project.
 - Allowed targets: threads bound to this agent (by user, by project, or
   inherited), and threads bound to no agent. A hidden thread is allowed only
   when its binding is inherited (`bb thread spawn` children are often hidden).
+  The user may rebind or unbind a hidden subthread by hand (thread menu,
+  2026-11-30); that row is then the user's, so asks and routing refuse it
+  while it stays hidden.
 - ~~`route-test-allow.json` still gates every write, ask included.~~ Removed
   2026-11-30: the send check runs before every write instead.
 

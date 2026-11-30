@@ -112,6 +112,9 @@ export function setThread(rt: Runtime, threadId: string, slug: string | null): P
       if (!rec || rec.agent.archivedAt) throw new Error("No such active agent.");
     }
     const prev = rt.store.bindings.threads[threadId]?.agent ?? null;
+    // Picking the agent an inherited row already has changes nothing: the row
+    // stays inherited, so asks may still reach it while it is hidden.
+    if (slug && slug === prev && rt.store.bindings.threads[threadId]?.by === "parent") return;
     rt.store.bindings.threads[threadId] = {
       agent: slug,
       by: "user",
