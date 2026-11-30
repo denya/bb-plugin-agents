@@ -125,6 +125,11 @@ describe("plainPreview (D1)", () => {
       "имя__с__двойным и слово*внутри*слова",
     );
     expect(plainPreview("informe_año_2026.pdf y _cursiva_")).toBe("informe_año_2026.pdf y cursiva");
+    expect(plainPreview("_начало_ строки и 🔥 _жар_ 🔥")).toBe("начало строки и 🔥 жар 🔥");
+    // A macOS file name: «й» and «ё» as a letter plus a combining mark.
+    const nfd = "новый_2026_.md".normalize("NFD");
+    expect(nfd).not.toBe("новый_2026_.md");
+    expect(plainPreview(`файл ${nfd} готов`)).toBe(`файл ${nfd} готов`);
   });
 
   test("keeps plain text, snake_case, list marks and lone stars as they are", () => {

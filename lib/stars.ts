@@ -79,15 +79,16 @@ const BARE_URL = /(https?:\/\/[^\s<>()\]]+)/;
 /**
  * Emphasis and strike marks off a stretch of prose. Underscores inside a word
  * stay (snake_case, __init__, отчёт_2026_финал.md): a word is letters and
- * digits of any script, not only Latin ones.
+ * digits of any script, not only Latin ones, with their combining marks (a
+ * macOS file name spells «й» as «и» plus a mark).
  */
 function unmark(s: string): string {
   return s
     .replace(/\*\*(?=\S)(.+?)(?<=\S)\*\*/g, "$1")
-    .replace(/(^|[^\p{L}\p{N}_])__(?=\S)(.+?)(?<=\S)__(?![\p{L}\p{N}_])/gu, "$1$2")
+    .replace(/(^|[^\p{L}\p{M}\p{N}_])__(?=\S)(.+?)(?<=\S)__(?![\p{L}\p{M}\p{N}_])/gu, "$1$2")
     .replace(/~~(?=\S)(.+?)(?<=\S)~~/g, "$1")
-    .replace(/(^|[^\p{L}\p{N}_*])\*(?=\S)([^*]+?)(?<=\S)\*(?![\p{L}\p{N}_*])/gu, "$1$2")
-    .replace(/(^|[^\p{L}\p{N}_])_(?=\S)([^_]+?)(?<=\S)_(?![\p{L}\p{N}_])/gu, "$1$2");
+    .replace(/(^|[^\p{L}\p{M}\p{N}_*])\*(?=\S)([^*]+?)(?<=\S)\*(?![\p{L}\p{M}\p{N}_*])/gu, "$1$2")
+    .replace(/(^|[^\p{L}\p{M}\p{N}_])_(?=\S)([^_]+?)(?<=\S)_(?![\p{L}\p{M}\p{N}_])/gu, "$1$2");
 }
 
 /**
