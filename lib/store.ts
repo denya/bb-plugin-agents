@@ -227,6 +227,27 @@ export class Store {
   sections: SectionsJson = { schema: 1, sections: [] };
   /** Which agent each thread and project belongs to. */
   bindings: BindingsJson = { schema: 1, threads: {}, projects: {} };
+  /**
+   * Set when the plugin instance that owns this store was reloaded or disabled.
+   * The new instance has read the files since: this one's copy is older, and
+   * a late event must not write it over theirs (B-109). Every write is a no-op.
+   */
+  private closed = false;
+
+  close(): void {
+    this.closed = true;
+  }
+
+  private async write(path: string, content: string): Promise<void> {
+    if (this.closed) return;
+    await atomicWrite(path, content);
+  }
+
+  private async appendTo(path: string, text: string, encoding?: "utf8"): Promise<void> {
+    if (this.closed) return;
+    await appendFile(path, text, encoding ?? "utf8");
+  }
+
   /** Corrupt chat lines skipped while loading (reported by doctor). */
   skippedLines = 0;
   /** State files that did not parse and were moved aside while loading (reported by doctor). */
@@ -301,7 +322,7 @@ export class Store {
     const agent = await readJson<AgentJson>(file);
     if (!agent || agent.slug !== slug) throw new Error(`Cannot read ${file}.`);
     agent.deletedAt = null;
-    await atomicWrite(file, `${JSON.stringify(agent, null, 2)}\n`);
+    await this.write(file, `${JSON.stringify(agent, null, 2)}\n`);
     // The slug stays taken until the agent is loaded: a failed load must not free it.
     const record = await this.load(slug);
     if (!record) throw new Error(`Cannot load "${slug}".`);
@@ -460,12 +481,12 @@ export class Store {
   }
 
   private async saveJson(slug: string, name: string, value: unknown): Promise<void> {
-    await atomicWrite(join(this.dir(slug), name), `${JSON.stringify(value, null, 2)}\n`);
+    await this.write(join(this.dir(slug), name), `${JSON.stringify(value, null, 2)}\n`);
   }
 
   /** bindings.json, written inside the global queue of lib/bindings.ts. */
   async saveBindings(): Promise<void> {
-    await atomicWrite(
+    await this.write(
       join(this.root, "bindings.json"),
       `${JSON.stringify(this.bindings, null, 2)}\n`,
     );
@@ -473,7 +494,7 @@ export class Store {
 
   /** sections.json is written inside one global queue. */
   async saveSections(): Promise<void> {
-    await atomicWrite(
+    await this.write(
       join(this.root, "sections.json"),
       `${JSON.stringify(this.sections, null, 2)}\n`,
     );
@@ -522,7 +543,7 @@ export class Store {
         out.push(entry);
         // Valid but unterminated: terminate it so the next append starts clean.
         // A failure here is thrown, never answered by cutting a valid line.
-        await appendFile(path, "\n", "utf8");
+        await this.appendTo(path, "\n", "utf8");
       }
     }
     return out;
@@ -540,15 +561,15 @@ export class Store {
   async create(agent: AgentJson, identity: string): Promise<AgentRecord> {
     const dir = this.dir(agent.slug);
     await mkdir(join(dir, "log"), { recursive: true });
-    await atomicWrite(join(dir, "agent.json"), `${JSON.stringify(agent, null, 2)}\n`);
-    await atomicWrite(
+    await this.write(join(dir, "agent.json"), `${JSON.stringify(agent, null, 2)}\n`);
+    await this.write(
       join(dir, "tasks.json"),
       `${JSON.stringify({ schema: 1, tasks: [] }, null, 2)}\n`,
     );
-    await atomicWrite(join(dir, FILE_NAMES.identity), identity);
-    await atomicWrite(join(dir, FILE_NAMES.memory), "");
-    await atomicWrite(join(dir, FILE_NAMES.state), "");
-    await appendFile(join(dir, "chat.jsonl"), "");
+    await this.write(join(dir, FILE_NAMES.identity), identity);
+    await this.write(join(dir, FILE_NAMES.memory), "");
+    await this.write(join(dir, FILE_NAMES.state), "");
+    await this.appendTo(join(dir, "chat.jsonl"), "");
     const record: AgentRecord = {
       agent,
       tasks: { schema: 1, tasks: [] },
@@ -574,7 +595,7 @@ export class Store {
 
   async saveAgent(slug: string): Promise<void> {
     const record = this.require(slug);
-    await atomicWrite(
+    await this.write(
       join(this.dir(slug), "agent.json"),
       `${JSON.stringify(record.agent, null, 2)}\n`,
     );
@@ -582,7 +603,7 @@ export class Store {
 
   async saveTasks(slug: string): Promise<void> {
     const record = this.require(slug);
-    await atomicWrite(
+    await this.write(
       join(this.dir(slug), "tasks.json"),
       `${JSON.stringify(record.tasks, null, 2)}\n`,
     );
@@ -607,7 +628,7 @@ export class Store {
         id: chatId(record.nextNum),
         ts: new Date().toISOString(),
       } as ChatEntry;
-      await appendFile(join(this.dir(slug), "chat.jsonl"), `${JSON.stringify(full)}\n`, "utf8");
+      await this.appendTo(join(this.dir(slug), "chat.jsonl"), `${JSON.stringify(full)}\n`, "utf8");
       record.nextNum += 1;
       record.chat.push(full);
       if (full.eventKey) record.keys.add(full.eventKey);
@@ -659,7 +680,7 @@ export class Store {
         `Too long: ${used.toLocaleString("en")} of ${FILE_LIMITS[file].toLocaleString("en")} characters.`,
       );
     }
-    await atomicWrite(join(this.dir(slug), FILE_NAMES[file]), content);
+    await this.write(join(this.dir(slug), FILE_NAMES[file]), content);
     const record = this.require(slug);
     record.fileMtimes = await this.fileMtimes(slug);
     return sha256(content);
@@ -669,7 +690,7 @@ export class Store {
     const now = new Date();
     const month = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, "0")}`;
     await mkdir(join(this.dir(slug), "log"), { recursive: true });
-    await appendFile(
+    await this.appendTo(
       join(this.dir(slug), "log", `${month}.md`),
       `- ${now.toISOString()} ${line}\n`,
       "utf8",

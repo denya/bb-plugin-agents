@@ -291,6 +291,8 @@ export class Runtime {
     this.holdTimers.clear();
     for (const t of this.spawnChecks.values()) clearTimeout(t);
     this.spawnChecks.clear();
+    // Work already running may still reach a save: it writes nothing.
+    this.store.close();
   }
   /** The send check; tests put a fake here. */
   verifier: Verifier = threadVerifier;
@@ -2687,6 +2689,9 @@ export class Runtime {
 
   /** Event-handler work in the agent's queue; a failure is logged, never unhandled. */
   private queue(slug: string, work: () => Promise<unknown>): void {
+    // A reloaded plugin's old instance still gets thread events. Its copy of
+    // the state is older than the files by then: it starts no work (B-109).
+    if (this.disposed) return;
     this.store.run(slug, work).catch((err) => this.bb.log.warn(`${slug}: ${errMessage(err)}`));
   }
 
