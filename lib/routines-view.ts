@@ -5,6 +5,7 @@
 // Queue rule as in routines.ts: panelRoutineDo takes the agent's queue itself.
 
 import { listForAgent } from "./bindings.ts";
+import { loadProbes, probeLine, probeRuns24h } from "./probes.ts";
 import {
   chargesInDay,
   DAY,
@@ -187,6 +188,7 @@ export const CAUSE_WORDS: Record<RoutineRun["cause"], string> = {
   cli: "from the command line",
   thread: "the thread failed",
   panel: "Run now",
+  probe: "new messages",
 };
 
 /** A run's outcome in words; the note is added where it says why. */
@@ -249,6 +251,8 @@ export interface RoutineView {
   approved: boolean;
   /** What a run does, so the user sees what they turn on. */
   brief: string;
+  /** Its probe in one line (chats checked without a model, probe runs in 24 h); null without one. */
+  probe: string | null;
 }
 
 export interface RoutinesView {
@@ -316,6 +320,9 @@ export async function routinesView(
   const file = record.routines;
   const zone = rt.clockZone();
   const titles = await threadTitles(rt, slug, file.routines);
+  await loadProbes(rt, slug).catch((err) =>
+    rt.bb.log.warn(`routines view: probes: ${errMessage(err)}`),
+  );
   const cards = cardsByTask(rt, slug);
   const all = rt.store
     .slugs()
@@ -359,10 +366,13 @@ export async function routinesView(
         waitingAnswer: openQuestion(rt, slug, r.id, now),
         last: recent[0] ?? null,
         recent,
-        runs24h: file.charges.filter((c) => c.routine === r.id && Date.parse(c.at) > now - DAY)
-          .length,
+        // Clock runs and probe-started runs alike: the user counts runs, not budgets.
+        runs24h:
+          file.charges.filter((c) => c.routine === r.id && Date.parse(c.at) > now - DAY).length +
+          probeRuns24h(rt, slug, r.id, now),
         approved: !unapproved(r),
         brief: r.action.brief.slice(0, 4000),
+        probe: probeLine(rt, slug, r.id, now),
       };
     }),
   };

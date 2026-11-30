@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+- Routines can watch named chats without a model. A routine saved with a
+  probe checks the WhatsApp chats (the WhatsApp MCP store) and Telegram chats
+  (a telegram-archive archive) it names every few minutes, read-only, and starts
+  its run only when one of them got a new incoming message. A quiet day costs
+  no model call. Probe runs have their own limits (5 min apart, slower from
+  4 an hour, 48 a day per routine, 96 per agent) outside the routine budget,
+  no night pause and no confirmation. A message is never lost to a limit or a
+  failed run: the probe moves on only after a run covering it finished.
+  `bb agents routine poke` lets an outside script wake a probe. New settings:
+  probeWakesPerAgentDay, probeWakesCeilingDay, probesPerAgentDay,
+  whatsappMessagesDb, telegramArchives.
+- `routines.json` is written as schema 2 while it holds a probe run. A build
+  older than this one puts such a file aside and shows no routines, so do not
+  go back to an older version once a probe has run.
+
 ## 0.2.35
 
 - `bun run build` refuses to build from a working tree with uncommitted

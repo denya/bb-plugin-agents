@@ -11,6 +11,7 @@ import { computerBriefLines, ensurePlace, type PlaceForTask, whyNoComputer } fro
 import { turnEntry } from "./exchange.ts";
 import { newRoutineId, newRunId, newTaskRef, sha256 } from "./ids.ts";
 import { renderNotes } from "./notes.ts";
+import { dropProbe, type ProbeArgs, planProbe, probeLine, storeProbe } from "./probes.ts";
 import {
   CONFIRM_BELOW_MINUTES,
   chargesInDay,
@@ -203,6 +204,8 @@ export interface SaveArgs {
   /** true: each run gets the agent's own browser (needs the Agent VM plugin). */
   computer?: boolean | undefined;
   confirmed?: boolean | undefined;
+  /** Watch named chats without a model; a run starts only on a new message. null removes it. */
+  probe?: ProbeArgs | null | undefined;
 }
 
 /** The trigger for `when`, or a refusal sentence. `thread` is resolved by the caller. */
@@ -314,6 +317,8 @@ export type SaveResult =
       timezone: string;
       next: string[];
       note?: string;
+      /** The probe's echo: which chats, how often. */
+      probe?: string;
     }
   | { needsConfirmation: true; preview: string };
 
@@ -326,7 +331,13 @@ export async function saveRoutine(
 ): Promise<SaveResult> {
   if (!userTurn(rt, slug))
     throw new Error("Only the user can create or change a routine, in their own message.");
-  return (await storeRoutine(rt, slug, args, now, "chat")) as SaveResult;
+  // The probe is checked and read once before anything is stored: a bad source refuses the save.
+  const plan = args.probe ? await planProbe(rt, args.probe, now) : null;
+  const out = (await storeRoutine(rt, slug, args, now, "chat")) as SaveResult;
+  if ("needsConfirmation" in out) return out;
+  if (plan) return { ...out, probe: await storeProbe(rt, slug, out.id, plan, now) };
+  if (args.probe === null) await dropProbe(rt, slug, out.id, now);
+  return out;
 }
 
 /** What `routine add` / `routine import` takes for one routine. */
@@ -349,6 +360,11 @@ export async function addRoutine(
   args: AddArgs,
   now = Date.now(),
 ): Promise<AddResult> {
+  // A probe reads the user's chats: it is saved only from the chat, in the user's own message.
+  if (args.probe)
+    throw new Error(
+      "A probe cannot be added from the command line. Add the routine without it, then ask the agent in the chat to watch the chats.",
+    );
   return rt.store.run(slug, async () => {
     const title = scrub(String(args.title ?? "").trim()).slice(0, 80);
     const same = rt.store
@@ -601,7 +617,8 @@ export function listRoutines(rt: Runtime, slug: string, now = Date.now()): strin
         (r.action.computer ? " · browser (keep computer: true when changing it)" : "") +
         (busy ? " · running now" : "") +
         (!busy && openQuestion(rt, slug, r.id, now) ? " · waits for the user's answer" : "") +
-        ` · ${today} runs in 24 h`,
+        ` · ${today} runs in 24 h` +
+        (probeLine(rt, slug, r.id, now) ? ` · ${probeLine(rt, slug, r.id, now)}` : ""),
     );
   }
   return lines.join("\n").slice(0, 4000);
@@ -726,6 +743,12 @@ export interface FireOptions {
   slotKey?: string | null;
   /** cli and thread runs: what happened, fenced into the brief as data. */
   payload?: string | null;
+  /**
+   * probe runs (lib/probes.ts): the probe's own guard replaces the clock's floor
+   * and daily budget. `admit` checks and charges it synchronously (null = go);
+   * `reserved` gets the run row before the task starts.
+   */
+  probe?: { admit: () => string | null; reserved: (run: RoutineRun) => void } | null;
 }
 
 /** Why a fire did not start a run; the CLI maps it to its error codes. */
@@ -748,7 +771,8 @@ export interface FireResult {
   code?: FireCode;
 }
 
-const eventCause = (c: RoutineRun["cause"]) => c === "cli" || c === "thread" || c === "panel";
+const eventCause = (c: RoutineRun["cause"]) =>
+  c === "cli" || c === "thread" || c === "panel" || c === "probe";
 /** Causes whose refusals are shown to the one who asked, not kept as skipped runs. */
 const askedNow = (c: RoutineRun["cause"]) => c === "manual" || c === "panel";
 
@@ -804,7 +828,8 @@ export async function fireRoutine(
         ? `${r.id}:${opts.cause}:${opts.slotKey ?? iso(now)}`
         : `${r.id}:${r.rev}:${iso(opts.scheduledFor ?? now)}`;
   const skipped = async (note: string, code: FireCode): Promise<FireResult> => {
-    if (r && !askedNow(opts.cause)) {
+    // A probe keeps its own state and retries: a skip row per tick would flush the run history.
+    if (r && !askedNow(opts.cause) && opts.cause !== "probe") {
       recordRun(file, {
         id: newRunId(),
         routine: r.id,
@@ -839,10 +864,12 @@ export async function fireRoutine(
     return skipped("The previous run is still running.", "busy");
   // An earlier run's question still waits: a new run would only ask it again (B-052).
   // The user's own Run goes ahead.
-  if (!askedNow(opts.cause) && openQuestion(rt, slug, r.id, now))
+  // Probe runs are exempt: new messages are new data, not a repeat of the question.
+  if (!askedNow(opts.cause) && opts.cause !== "probe" && openQuestion(rt, slug, r.id, now))
     return skipped("An earlier run's question still waits for the user's answer.", "waiting");
   const tz = r.trigger.type === "cron" ? r.trigger.timezone : rt.clockZone();
-  if (r.lastStartAt) {
+  // Probe runs keep the probe's own gap (lib/probes.ts wakeGate), not the clock's floor.
+  if (r.lastStartAt && opts.cause !== "probe") {
     const since = now - Date.parse(r.lastStartAt);
     // Clock runs may start a tick early; event routines keep an hourly floor.
     const gapMin =
@@ -873,11 +900,16 @@ export async function fireRoutine(
   }
   // Budgets: counted and charged with no await in between (one process, one
   // event loop), so two agents cannot both take the last run of the day.
-  const mine = agentRuns(rt, slug, now);
-  const all = allRuns(rt, now);
+  // A probe run is charged to its probe, outside the clock's budget.
+  if (opts.cause === "probe") {
+    const refused = opts.probe ? opts.probe.admit() : "a probe run needs its probe";
+    if (refused) return skipped(refused, "budget");
+  }
+  const mine = opts.cause === "probe" ? 0 : agentRuns(rt, slug, now);
+  const all = opts.cause === "probe" ? 0 : allRuns(rt, now);
   const overAgent = mine >= rt.settings.routineRunsPerAgentDay;
   const allLimit = allRunsLimit(rt);
-  const overAll = all >= allLimit;
+  const overAll = opts.cause !== "probe" && all >= allLimit;
   if (overAgent || overAll) {
     const note = overAgent
       ? `This agent already ran ${mine} routine runs in 24 h (budget ${rt.settings.routineRunsPerAgentDay}).`
@@ -908,7 +940,8 @@ export async function fireRoutine(
     status: "reserved",
     note: null,
   });
-  file.charges.push({ at: iso(now), routine: r.id });
+  if (opts.cause === "probe") opts.probe?.reserved(run);
+  else file.charges.push({ at: iso(now), routine: r.id });
   r.lastStartAt = iso(now);
   await rt.store.saveRoutines(slug, now);
   await rt.store.appendLog(slug, `routine fired «${r.title}» (${opts.cause})`);
@@ -971,6 +1004,8 @@ const STARTED_BY: Record<RoutineRun["cause"], string> = {
   cli: "started from the command line (`bb agents routine fire`)",
   panel: "started now by the user from the agent's Routines screen",
   thread: "started because a thread bound to the agent failed",
+  probe:
+    "started because a check without a model found new incoming messages in the chats this routine watches",
 };
 
 async function routineBrief(

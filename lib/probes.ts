@@ -1,0 +1,1056 @@
+// Probes: a routine that watches named chats checks them every few minutes
+// without a model and starts its run only when a watched chat got a new
+// incoming message (B-139; the shared first part of RFC-0003 watchers).
+//
+// - State lives in <agent>/probes.json, never in routines.json: a strict
+//   older parser of routines.json would quarantine every routine for a field it
+//   does not know. A broken probes.json is moved aside; routines keep running.
+// - The cursor advances only when the run it started settles as done, quiet or
+//   with a question: a skip, a refusal or a failed run leaves it, so the next
+//   run covers the same messages. Nothing is lost when a gate says no.
+// - Probe-started runs have their own guard (gap, slow-down, daily caps), are
+//   charged here, not in routines.json, and never need the user's yes.
+//
+// Queue rule (as routines.ts): functions marked "inside the queue" never call
+// store.run; the sweep takes each agent's queue in turn.
+
+import { readFile, realpath, rename } from "node:fs/promises";
+import { join } from "node:path";
+import { z } from "zod";
+import { sha256 } from "./ids.ts";
+import {
+  chatKey,
+  chatNames,
+  checkSource,
+  MAX_SOURCES,
+  type ProbeSource,
+  readSource,
+  type SourceRead,
+  type SqlRunner,
+  sourceName,
+  sqliteJson,
+  waSilent,
+} from "./probe-sources.ts";
+import { DAY, MINUTE } from "./routine-time.ts";
+import { findRoutine, fireRoutine, pluginThread, RoutineCliError } from "./routines.ts";
+import type { Runtime } from "./runtime.ts";
+import { errMessage } from "./runtime.ts";
+import type { AgentRecord } from "./store.ts";
+import type { RoutineRun, Task } from "./types.ts";
+
+const HOUR = 60 * MINUTE;
+const iso = (ms: number) => new Date(ms).toISOString();
+
+// ----- shape -----------------------------------------------------------------
+
+export interface ProbePending {
+  run: string;
+  task: string | null;
+  /** The marks read when the run was fired: the cursor once it settles. */
+  cursorAfter: Record<string, string>;
+  /** WhatsApp rows the run covers, for the seen ring. */
+  seenAdd: string[];
+  firedAt: string;
+}
+
+export type ProbeState = "active" | "stale" | "failing" | "blocked";
+
+export interface Probe {
+  id: string;
+  routineId: string;
+  sources: ProbeSource[];
+  /** Chat key → chat name, as read at save; for the echo and the run's payload. */
+  names: Record<string, string>;
+  everyMinutes: number;
+  wakeGapMinutes: number;
+  wakesPerDay: number;
+  cursor: Record<string, string>;
+  /** WhatsApp `chat|id` of rows covered by settled runs, newest last (≤ 300). */
+  seen: string[];
+  coveredUntil: string | null;
+  pending: ProbePending | null;
+  /** Probe-started runs, rolling 24 h. */
+  charges: string[];
+  /** A change was seen that no settled run has covered yet. */
+  dirty: boolean;
+  /** A poke waits to be covered by a run. */
+  pokedAt: string | null;
+  pokeKeys: string[];
+  /** Pokes in the last hour; over POKES_PER_HOUR they are ignored for an hour. */
+  pokes: string[];
+  pokesMutedUntil: string | null;
+  state: ProbeState;
+  note: string | null;
+  failures: number;
+  retryAt: string | null;
+  lastProbeAt: string | null;
+  lastChangeAt: string | null;
+  scopeHash: string;
+  counters: { day: string; probes: number; changes: number; wakes: number };
+  /** Notice kind → when it was last posted (one a day each). */
+  notices: Record<string, string>;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ProbesJson {
+  schema: 1;
+  probes: Probe[];
+}
+
+const isoZ = z.string().refine((s) => Number.isFinite(Date.parse(s)), "not a time");
+const marks = z.record(z.string(), z.string().regex(/^\d{1,20}$/));
+const sourceZ = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("wa-db"), path: z.string().min(1), jids: z.array(z.string()).min(1) }),
+  z.object({
+    kind: z.literal("tg-archive"),
+    path: z.string().min(1),
+    chatIds: z.array(z.string()).min(1),
+    staleMinutes: z.number().int().min(10).max(1440),
+  }),
+]);
+const probeZ = z.object({
+  id: z.string().regex(/^pb_[a-z0-9]{8}$/),
+  routineId: z.string().regex(/^rt_[a-z0-9]{8}$/),
+  sources: z.array(sourceZ).min(1).max(MAX_SOURCES),
+  names: z.record(z.string(), z.string()),
+  everyMinutes: z.number().int().min(1).max(60),
+  wakeGapMinutes: z.number().int().min(1).max(120),
+  wakesPerDay: z.number().int().min(1).max(500),
+  cursor: marks,
+  seen: z.array(z.string()),
+  coveredUntil: isoZ.nullable(),
+  pending: z
+    .object({
+      run: z.string(),
+      task: z.string().nullable(),
+      cursorAfter: marks,
+      seenAdd: z.array(z.string()),
+      firedAt: isoZ,
+    })
+    .nullable(),
+  charges: z.array(isoZ),
+  dirty: z.boolean(),
+  pokedAt: isoZ.nullable(),
+  pokeKeys: z.array(z.string()),
+  pokes: z.array(isoZ),
+  pokesMutedUntil: isoZ.nullable(),
+  state: z.enum(["active", "stale", "failing", "blocked"]),
+  note: z.string().nullable(),
+  failures: z.number().int().min(0),
+  retryAt: isoZ.nullable(),
+  lastProbeAt: isoZ.nullable(),
+  lastChangeAt: isoZ.nullable(),
+  scopeHash: z.string(),
+  counters: z.object({
+    day: z.string(),
+    probes: z.number().int().min(0),
+    changes: z.number().int().min(0),
+    wakes: z.number().int().min(0),
+  }),
+  notices: z.record(z.string(), isoZ),
+  createdAt: isoZ,
+  updatedAt: isoZ,
+});
+const fileZ = z.object({ schema: z.literal(1), probes: z.array(probeZ) });
+
+export function parseProbesFile(text: string): ProbesJson | null {
+  try {
+    const res = fileZ.safeParse(JSON.parse(text));
+    return res.success ? (res.data as ProbesJson) : null;
+  } catch {
+    return null;
+  }
+}
+
+export const probeScopeHash = (p: Pick<Probe, "routineId" | "sources">): string =>
+  sha256(JSON.stringify([p.routineId, p.sources])).slice(0, 16);
+
+// ----- the file ----------------------------------------------------------------
+
+const files = new WeakMap<AgentRecord, ProbesJson>();
+
+/** The agent's probes, read from disk once per loaded record. */
+export async function loadProbes(rt: Runtime, slug: string): Promise<ProbesJson> {
+  const record = rt.store.require(slug);
+  const have = files.get(record);
+  if (have) return have;
+  const path = join(rt.store.dir(slug), "probes.json");
+  let text: string | null = null;
+  try {
+    text = await readFile(path, "utf8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+  }
+  let file: ProbesJson = { schema: 1, probes: [] };
+  if (text !== null) {
+    const parsed = parseProbesFile(text);
+    if (parsed) file = parsed;
+    else {
+      // Broken or of a future schema: kept aside, never overwritten. Probes stop; routines run on.
+      const aside = `${path}.broken-${iso(Date.now()).replace(/[:.]/g, "-")}`;
+      await rename(path, aside);
+      rt.bb.log.warn(`probes ${slug}: probes.json did not parse; moved aside`);
+      await rt
+        .append(slug, {
+          kind: "notice",
+          level: "error",
+          text: "The probes file of this agent did not read and was put aside; its probes are off until the agent saves them again. Routines run as before.",
+          eventKey: `probes-broken:${aside}`,
+        })
+        .catch(() => {});
+    }
+  }
+  files.set(record, file);
+  return file;
+}
+
+/** Cached probes, or null when this agent's file was not read yet. Synchronous. */
+export function cachedProbes(rt: Runtime, slug: string): ProbesJson | null {
+  const record = rt.store.get(slug);
+  return record ? (files.get(record) ?? null) : null;
+}
+
+export async function saveProbes(rt: Runtime, slug: string, now = Date.now()): Promise<void> {
+  const file = await loadProbes(rt, slug);
+  for (const p of file.probes) {
+    p.charges = p.charges.filter((c) => Date.parse(c) > now - DAY);
+    p.pokes = p.pokes.filter((c) => Date.parse(c) > now - HOUR);
+    if (p.seen.length > SEEN_RING) p.seen = p.seen.slice(-SEEN_RING);
+  }
+  await rt.store.saveProbesFile(slug, file);
+  lastSaved.set(slug, now);
+}
+
+const SEEN_RING = 300;
+/** Probes never write more often than this when nothing changed (counters only). */
+const QUIET_SAVE_MS = HOUR;
+const lastSaved = new Map<string, number>();
+/** Last check per probe id (memory only: a restart checks at once). */
+const lastCheck = new Map<string, number>();
+/** Last Telegram snapshot file per probe source path: a new one means "check now". */
+const lastSnapshot = new Map<string, string>();
+
+// ----- guard ---------------------------------------------------------------------
+
+/** From this many probe-started runs in the last hour the gap doubles per run. */
+export const SLOW_FROM_PER_HOUR = 4;
+export const MAX_GAP_MINUTES = 60;
+export const POKES_PER_HOUR = 30;
+
+export interface Caps {
+  /** Probe-started runs of this agent's probes in 24 h, and the cap. */
+  agent: { used: number; limit: number };
+  /** All agents, and the ceiling. */
+  all: { used: number; limit: number };
+}
+
+export type Gate =
+  | { ok: true }
+  | {
+      ok: false;
+      code: "gap" | "routine-cap" | "agent-cap" | "all-cap";
+      until: number;
+      why: string;
+    };
+
+const inLast = (list: readonly string[], now: number, ms: number) =>
+  list.filter((c) => {
+    const t = Date.parse(c);
+    return t > now - ms && t <= now;
+  });
+
+/** The gap before the next probe-started run: the base, doubled per run past 3 in the last hour. */
+export function currentGapMinutes(
+  p: Pick<Probe, "charges" | "wakeGapMinutes">,
+  now: number,
+): number {
+  const n = inLast(p.charges, now, HOUR).length;
+  if (n < SLOW_FROM_PER_HOUR) return p.wakeGapMinutes;
+  return Math.min(MAX_GAP_MINUTES, p.wakeGapMinutes * 2 ** (n - SLOW_FROM_PER_HOUR + 1));
+}
+
+/** Whether a probe may start a run now. Pure; counted from the durable charges. */
+export function wakeGate(
+  p: Pick<Probe, "charges" | "wakeGapMinutes" | "wakesPerDay">,
+  now: number,
+  caps: Caps,
+): Gate {
+  const day = inLast(p.charges, now, DAY).sort();
+  const last = day.length ? Date.parse(day[day.length - 1] as string) : null;
+  const gap = currentGapMinutes(p, now);
+  if (last !== null && now - last < gap * MINUTE)
+    return {
+      ok: false,
+      code: "gap",
+      until: last + gap * MINUTE,
+      why: `the last probe run started ${Math.round((now - last) / MINUTE)} min ago; the gap now is ${gap} min`,
+    };
+  const oldestEnd = (list: string[]) => Date.parse(list[0] as string) + DAY;
+  if (day.length >= p.wakesPerDay)
+    return {
+      ok: false,
+      code: "routine-cap",
+      until: oldestEnd(day),
+      why: `${day.length} probe runs of this routine in 24 h (limit ${p.wakesPerDay})`,
+    };
+  if (caps.agent.used >= caps.agent.limit)
+    return {
+      ok: false,
+      code: "agent-cap",
+      until: now + 15 * MINUTE,
+      why: `${caps.agent.used} probe runs of this agent in 24 h (limit ${caps.agent.limit}, probeWakesPerAgentDay)`,
+    };
+  if (caps.all.used >= caps.all.limit)
+    return {
+      ok: false,
+      code: "all-cap",
+      until: now + 15 * MINUTE,
+      why: `${caps.all.used} probe runs of all agents in 24 h (limit ${caps.all.limit}, probeWakesCeilingDay)`,
+    };
+  return { ok: true };
+}
+
+/**
+ * Due on a fixed grid of `everyMinutes`, not "last + interval": with 20 s ticks
+ * the latter drifts to fewer checks a day than promised.
+ */
+export function gridDue(everyMinutes: number, last: number | null, now: number): boolean {
+  if (last === null) return true;
+  const step = everyMinutes * MINUTE;
+  return Math.floor(now / step) > Math.floor(last / step);
+}
+
+function capsFor(rt: Runtime, slug: string, now: number): Caps {
+  const s = rt.settings;
+  let agentUsed = 0;
+  let allUsed = 0;
+  let withProbe = 0;
+  for (const other of rt.store.slugs()) {
+    const f = cachedProbes(rt, other);
+    if (!f?.probes.length) continue;
+    const n = f.probes.reduce((k, p) => k + inLast(p.charges, now, DAY).length, 0);
+    allUsed += n;
+    if (other === slug) agentUsed = n;
+    if (!rt.store.get(other)?.agent.archivedAt) withProbe += 1;
+  }
+  return {
+    agent: { used: agentUsed, limit: s.probeWakesPerAgentDay },
+    all: {
+      used: allUsed,
+      limit: Math.min(s.probeWakesCeilingDay, s.probeWakesPerAgentDay * Math.max(1, withProbe)),
+    },
+  };
+}
+
+// ----- cursor ----------------------------------------------------------------------
+
+const maxMark = (a: string | undefined, b: string | undefined): string =>
+  String(Math.max(Number(a ?? 0), Number(b ?? 0)));
+
+/** Marks merged upward: a cursor never moves back. */
+export function mergeMarks(
+  cursor: Record<string, string>,
+  more: Record<string, string>,
+): Record<string, string> {
+  const out = { ...cursor };
+  for (const [k, v] of Object.entries(more)) out[k] = maxMark(out[k], v);
+  return out;
+}
+
+type Outcome = "advance" | "drop" | "wait";
+
+/** What a pending run means for the cursor, from its run row and task. */
+export function pendingOutcome(rt: Runtime, slug: string, pend: ProbePending): Outcome {
+  const record = rt.store.require(slug);
+  const run = record.routines.runs.find((x) => x.id === pend.run);
+  const task = pend.task ? rt.store.task(slug, pend.task) : undefined;
+  // A question to the user: the run did read the messages (design §4, step 5).
+  if (task?.state === "needs_you" && task.needsYou?.type === "question") return "advance";
+  if (!run) return "drop";
+  if (run.status === "reported" || run.status === "quiet") return "advance";
+  if (run.status === "reserved" || run.status === "running") return "wait";
+  return "drop";
+}
+
+/** Settles a probe's pending run into its cursor. Inside the queue. Returns whether it changed. */
+export function settlePending(rt: Runtime, slug: string, p: Probe, now: number): boolean {
+  if (!p.pending) return false;
+  const out = pendingOutcome(rt, slug, p.pending);
+  if (out === "wait") return false;
+  if (out === "advance") {
+    p.cursor = mergeMarks(p.cursor, p.pending.cursorAfter);
+    p.seen = [...p.seen, ...p.pending.seenAdd].slice(-SEEN_RING);
+    p.coveredUntil = p.pending.firedAt;
+    // A poke after the run was fired still waits.
+    if (p.pokedAt && Date.parse(p.pokedAt) <= Date.parse(p.pending.firedAt)) {
+      p.pokedAt = null;
+      p.pokeKeys = [];
+    }
+    p.dirty = p.pokedAt !== null;
+  } else p.dirty = true;
+  p.pending = null;
+  p.updatedAt = iso(now);
+  // Re-check at once: anything newer wakes the next run after the gap.
+  lastCheck.delete(p.id);
+  return true;
+}
+
+// ----- one check ---------------------------------------------------------------------
+
+/** Test seam: the SQL runner every probe read goes through. */
+export const probeIO: { sql: SqlRunner } = { sql: sqliteJson };
+
+async function postNotice(
+  rt: Runtime,
+  slug: string,
+  p: Probe,
+  kind: string,
+  text: string,
+  now: number,
+  every = DAY,
+): Promise<void> {
+  const last = p.notices[kind] ? Date.parse(p.notices[kind] as string) : 0;
+  if (now - last < every) return;
+  p.notices[kind] = iso(now);
+  await rt
+    .append(slug, {
+      kind: "notice",
+      level: "info",
+      text,
+      eventKey: `probe-${kind}:${p.id}:${iso(now)}`,
+    })
+    .catch((err) => rt.bb.log.warn(`probe notice: ${errMessage(err)}`));
+}
+
+function dayOf(now: number): string {
+  return iso(now).slice(0, 10);
+}
+
+function countProbe(p: Probe, now: number, changed: boolean): void {
+  if (p.counters.day !== dayOf(now))
+    p.counters = { day: dayOf(now), probes: 0, changes: 0, wakes: 0 };
+  p.counters.probes += 1;
+  if (changed) p.counters.changes += 1;
+}
+
+function agentProbesToday(file: ProbesJson, now: number): number {
+  return file.probes.reduce(
+    (n, p) => n + (p.counters.day === dayOf(now) ? p.counters.probes : 0),
+    0,
+  );
+}
+
+/** Retry after a failed read: +1, +5, +15 min, then hourly. */
+const RETRY_MIN = [1, 5, 15];
+
+function chatList(p: Probe, keys: Iterable<string>): string {
+  const counts = new Map<string, number>();
+  for (const k of keys) counts.set(k, (counts.get(k) ?? 0) + 1);
+  const lines: string[] = [];
+  for (const s of p.sources) {
+    const chats = s.kind === "wa-db" ? s.jids : s.chatIds;
+    for (const c of chats) {
+      const key = chatKey(s, c);
+      const n = counts.get(key);
+      if (!n) continue;
+      const name = p.names[key] ? `«${p.names[key]}» ` : "";
+      const where =
+        s.kind === "wa-db"
+          ? `WhatsApp ${name}(${c})`
+          : `Telegram ${name}(chat ${c}, archive ${s.path})`;
+      lines.push(
+        `- ${where}: ${n}${n >= 500 ? "+" : ""} new incoming after ${s.kind === "wa-db" ? "row" : "message_id"} ${p.cursor[key] ?? "0"}`,
+      );
+    }
+  }
+  return lines.join("\n");
+}
+
+export type CheckWhy = "clock" | "poke";
+
+export interface CheckResult {
+  status: "skipped" | "quiet" | "changed" | "waiting" | "held" | "fired" | "failed" | "gone";
+  note?: string;
+}
+
+/**
+ * One probe: settle its pending run, read its sources if due, and start the
+ * routine's run when a watched chat moved and the guard allows. Inside the queue.
+ */
+export async function checkProbe(
+  rt: Runtime,
+  slug: string,
+  p: Probe,
+  why: CheckWhy,
+  now: number,
+): Promise<CheckResult> {
+  const file = await loadProbes(rt, slug);
+  const record = rt.store.require(slug);
+  const r = record.routines.routines.find((x) => x.id === p.routineId);
+  if (!r) {
+    file.probes = file.probes.filter((x) => x !== p);
+    await saveProbes(rt, slug, now);
+    rt.bb.log.info(`probe ${slug}/${p.id}: its routine is gone; probe removed`);
+    return { status: "gone" };
+  }
+  let dirtyFile = settlePending(rt, slug, p, now);
+  const save = async (force = false) => {
+    if (force || dirtyFile || now - (lastSaved.get(slug) ?? 0) >= QUIET_SAVE_MS)
+      await saveProbes(rt, slug, now);
+  };
+  if (record.agent.archivedAt || r.paused !== null) {
+    await save();
+    return { status: "skipped", note: "routine off" };
+  }
+  if (probeScopeHash(p) !== p.scopeHash) {
+    if (p.state !== "blocked") {
+      p.state = "blocked";
+      p.note = "its saved watch list changed outside the chat";
+      await postNotice(
+        rt,
+        slug,
+        p,
+        "blocked",
+        `Probe of «${r.title}» is blocked: its watch list changed outside the chat. Ask the agent to save the routine's probe again.`,
+        now,
+      );
+      dirtyFile = true;
+    }
+    await save();
+    return { status: "skipped", note: "blocked" };
+  }
+  // Due: the grid, a poke, a settled run, a new Telegram snapshot, or a retry time.
+  const last = lastCheck.get(p.id) ?? null;
+  let due = why === "poke" || gridDue(p.everyMinutes, last, now);
+  if (!due && (p.dirty || p.pokedAt) && !p.pending && p.retryAt && Date.parse(p.retryAt) <= now)
+    due = true;
+  if (!due)
+    for (const s of p.sources)
+      if (s.kind === "tg-archive") {
+        const seen = lastSnapshot.get(s.path);
+        const nowFile = await realpath(s.path).catch(() => null);
+        if (nowFile && seen && nowFile !== seen) due = true;
+      }
+  if (p.state === "failing" && p.retryAt && Date.parse(p.retryAt) > now && why !== "poke")
+    due = false;
+  if (!due) {
+    await save();
+    return { status: "skipped", note: "not due" };
+  }
+  if (agentProbesToday(file, now) >= rt.settings.probesPerAgentDay) {
+    await postNotice(
+      rt,
+      slug,
+      p,
+      "probe-cap",
+      `Probes of this agent stopped for today: ${rt.settings.probesPerAgentDay} checks in a day (setting probesPerAgentDay).`,
+      now,
+    );
+    await save();
+    return { status: "skipped", note: "probe cap" };
+  }
+  lastCheck.set(p.id, now);
+  // Read every source.
+  const reads: SourceRead[] = [];
+  try {
+    const seen = new Set(p.seen);
+    for (const s of p.sources)
+      reads.push(
+        await readSource(
+          s,
+          { cursor: p.cursor, seen, coveredUntil: p.coveredUntil },
+          now,
+          probeIO.sql,
+        ),
+      );
+  } catch (err) {
+    p.failures += 1;
+    p.state = "failing";
+    p.note = errMessage(err).slice(0, 200);
+    p.retryAt = iso(now + (RETRY_MIN[p.failures - 1] ?? 60) * MINUTE);
+    p.updatedAt = iso(now);
+    if (p.failures === 3)
+      await postNotice(
+        rt,
+        slug,
+        p,
+        "failing",
+        `Probe of «${r.title}» cannot read its chats (${p.note}). It keeps trying every hour; scheduled runs go on.`,
+        now,
+      );
+    rt.bb.log.warn(`probe ${slug}/${p.id}: read failed (${p.failures})`);
+    await save(true);
+    return { status: "failed", note: p.note };
+  }
+  const wasState = p.state;
+  p.failures = 0;
+  p.state = "active";
+  p.note = null;
+  // Staleness: a Telegram snapshot that stopped updating; a WhatsApp store nobody writes.
+  const stale = reads.find((x) => x.stale);
+  for (const [i, s] of p.sources.entries())
+    if (s.kind === "tg-archive" && reads[i]?.snapshot)
+      lastSnapshot.set(s.path, reads[i].snapshot.file);
+  if (stale?.snapshot) {
+    p.state = "stale";
+    p.note = `the Telegram archive is ${Math.round(stale.snapshot.ageMs / MINUTE)} min old`;
+    if (stale.snapshot.ageMs > 60 * MINUTE)
+      await postNotice(
+        rt,
+        slug,
+        p,
+        "stale",
+        `Probe of «${r.title}»: the Telegram archive has not updated for ${Math.round(stale.snapshot.ageMs / MINUTE)} min. Checks go on; new messages wait until it updates.`,
+        now,
+      );
+  }
+  for (const s of p.sources)
+    if (s.kind === "wa-db" && (await waSilent(s.path, now))) {
+      p.state = "stale";
+      p.note = "the WhatsApp store was not written for 6 h";
+      await postNotice(
+        rt,
+        slug,
+        p,
+        "wa-silent",
+        `Probe of «${r.title}»: WhatsApp messages have not been written for 6 hours; the WhatsApp bridge may be down.`,
+        now,
+      );
+    }
+  if (p.state !== wasState) dirtyFile = true;
+  // Chats with nothing fresh move to their highest row: those rows are outgoing,
+  // old back-fill, seen rewrites or Telegram rows a run already read.
+  const fresh = reads.flatMap((x) => x.fresh);
+  const freshKeys = new Set(fresh.map((f) => f.key));
+  const before = JSON.stringify(p.cursor);
+  for (const x of reads)
+    for (const [k, v] of Object.entries(x.max))
+      if (!freshKeys.has(k)) p.cursor[k] = maxMark(p.cursor[k], v);
+  if (JSON.stringify(p.cursor) !== before) dirtyFile = true;
+  const changed = fresh.length > 0 || p.pokedAt !== null;
+  countProbe(p, now, changed);
+  p.lastProbeAt = iso(now);
+  if (!changed) {
+    if (p.dirty) {
+      p.dirty = false;
+      dirtyFile = true;
+    }
+    await save();
+    return { status: "quiet" };
+  }
+  p.lastChangeAt = iso(now);
+  if (!p.dirty) dirtyFile = true;
+  p.dirty = true;
+  if (p.pending) {
+    await save();
+    return { status: "waiting", note: "a run is live" };
+  }
+  const caps = capsFor(rt, slug, now);
+  const gate = wakeGate(p, now, caps);
+  if (!gate.ok) {
+    p.retryAt = iso(gate.until);
+    if (gate.code !== "gap") {
+      const n = fresh.length;
+      await postNotice(
+        rt,
+        slug,
+        p,
+        "wake-cap",
+        `«${r.title}»: ${n || "new"} new message${n === 1 ? "" : "s"} in watched chats, but the limit of probe runs is reached (${gate.why}). The run starts when the window frees up; nothing is lost.`,
+        now,
+      );
+    }
+    await save(true);
+    return { status: "held", note: gate.why };
+  }
+  // Fire. The marks read now become the cursor once the run settles.
+  const cursorAfter: Record<string, string> = {};
+  for (const x of reads) Object.assign(cursorAfter, mergeMarks(cursorAfter, x.max));
+  const seenAdd = fresh.filter((f) => f.key.startsWith("wa:")).map((f) => f.id);
+  const firedAt = iso(now);
+  const payload = [
+    "New incoming messages in the chats this routine watches (found by a check without a model; read them with your own tools, the archive or MCP):",
+    chatList(
+      p,
+      fresh.map((f) => f.key),
+    ) || "- none listed",
+    ...(p.pokedAt
+      ? [
+          `Woken from outside (bb agents routine poke)${p.pokeKeys.length ? `: ${p.pokeKeys.join(", ")}` : ""}.`,
+        ]
+      : []),
+  ].join("\n");
+  let pendingSet = false;
+  const res = await fireRoutine(rt, slug, r.id, {
+    cause: "probe",
+    scheduledFor: null,
+    now,
+    payload,
+    probe: {
+      // Checked and charged with no await in between, as the clock's budget.
+      admit: () => {
+        const g = wakeGate(p, now, capsFor(rt, slug, now));
+        if (!g.ok) return g.why;
+        p.charges.push(firedAt);
+        p.counters.wakes += 1;
+        return null;
+      },
+      reserved: (run: RoutineRun) => {
+        p.pending = { run: run.id, task: run.task, cursorAfter, seenAdd, firedAt };
+        pendingSet = true;
+      },
+    },
+  });
+  p.updatedAt = iso(now);
+  rt.bb.log.info(`probe ${slug}/${p.id}: ${fresh.length} new, run ${res.status}`);
+  if (!pendingSet) {
+    // Not started (busy, paused, blocked): the change waits; try again in a minute.
+    p.retryAt = iso(now + MINUTE);
+    await save(true);
+    return { status: "held", note: res.note ?? res.status };
+  }
+  p.retryAt = null;
+  await save(true);
+  return { status: "fired", note: res.status };
+}
+
+// ----- the clock -----------------------------------------------------------------------
+
+/** Per tick at most this many probes are read in all. */
+const SWEEP_PROBES = 20;
+let sweeping = false;
+
+/**
+ * One tick of probes, after sweepRoutines in the same 20 s loop. Not bound by
+ * the routine sweep's worker caps: a probe that finds nothing starts nothing.
+ * Outside any queue; takes each agent's queue in turn.
+ */
+export async function sweepProbes(rt: Runtime, now = Date.now()): Promise<void> {
+  if (sweeping || rt.disposed) return;
+  sweeping = true;
+  try {
+    // Load every agent first: the all-agents cap is counted synchronously at fire.
+    for (const slug of rt.store.slugs())
+      await loadProbes(rt, slug).catch((err) =>
+        rt.bb.log.warn(`probes ${slug}: ${errMessage(err)}`),
+      );
+    let budget = SWEEP_PROBES;
+    for (const slug of rt.store.slugs()) {
+      const file = cachedProbes(rt, slug);
+      if (!file?.probes.length) continue;
+      if (budget <= 0) break;
+      await rt.store
+        .run(slug, async () => {
+          for (const p of [...file.probes]) {
+            if (budget <= 0) break;
+            const out = await checkProbe(rt, slug, p, "clock", now);
+            if (out.status !== "skipped" && out.status !== "gone") budget -= 1;
+          }
+        })
+        .catch((err) => rt.bb.log.warn(`probes sweep ${slug}: ${errMessage(err)}`));
+    }
+  } finally {
+    sweeping = false;
+  }
+}
+
+/** A routine run settled: move its probe's cursor now, not at the next tick. Inside the queue. */
+export async function probeRunSettled(rt: Runtime, slug: string, task: Task): Promise<void> {
+  if (!task.routine) return;
+  const file = await loadProbes(rt, slug);
+  const p = file.probes.find((x) => x.pending?.run === task.routine?.run);
+  if (p && settlePending(rt, slug, p, Date.now())) await saveProbes(rt, slug);
+}
+
+// ----- save from the chat ----------------------------------------------------------------
+
+export interface ProbeArgs {
+  sources: Array<{
+    kind: string;
+    path?: string | undefined;
+    jids?: string[] | undefined;
+    chatIds?: Array<string | number> | undefined;
+    staleMinutes?: number | undefined;
+  }>;
+  everyMinutes?: number | undefined;
+  wakeGapMinutes?: number | undefined;
+  wakesPerDay?: number | undefined;
+}
+
+/** A probe checked and read once, not yet stored: what saveRoutine stores after the routine. */
+export interface ProbePlan {
+  sources: ProbeSource[];
+  names: Record<string, string>;
+  max: Record<string, string>;
+  seen: string[];
+  everyMinutes: number;
+  wakeGapMinutes: number;
+  wakesPerDay: number;
+}
+
+/** Validates the sources and reads them once (schema, marks, names). Throws a refusal. */
+export async function planProbe(
+  rt: Runtime,
+  args: ProbeArgs,
+  now = Date.now(),
+): Promise<ProbePlan> {
+  const s = rt.settings;
+  if (!args.sources?.length) throw new Error("A probe needs at least one source.");
+  if (args.sources.length > MAX_SOURCES)
+    throw new Error(`A probe has at most ${MAX_SOURCES} sources.`);
+  const sources: ProbeSource[] = [];
+  for (const raw of args.sources) {
+    const src = checkSource(raw, s);
+    if (typeof src === "string") throw new Error(src);
+    sources.push(src);
+  }
+  const everyMinutes = Math.round(args.everyMinutes ?? 5);
+  if (!(everyMinutes >= 1 && everyMinutes <= 60))
+    throw new Error("everyMinutes is between 1 and 60.");
+  const wakeGapMinutes = Math.round(args.wakeGapMinutes ?? 5);
+  if (!(wakeGapMinutes >= 1 && wakeGapMinutes <= 120))
+    throw new Error("wakeGapMinutes is between 1 and 120.");
+  const wakesPerDay = Math.round(args.wakesPerDay ?? Math.min(48, s.probeWakesPerAgentDay));
+  if (!(wakesPerDay >= 1) || wakesPerDay > s.probeWakesPerAgentDay)
+    throw new Error(
+      `wakesPerDay is between 1 and ${s.probeWakesPerAgentDay} (probeWakesPerAgentDay); asked ${wakesPerDay}.`,
+    );
+  if (wakesPerDay > s.probeWakesCeilingDay)
+    throw new Error(
+      `wakesPerDay ${wakesPerDay} is over the all-agents ceiling ${s.probeWakesCeilingDay}.`,
+    );
+  const max: Record<string, string> = {};
+  const names: Record<string, string> = {};
+  const seen: string[] = [];
+  for (const src of sources) {
+    let read: SourceRead;
+    try {
+      read = await readSource(
+        src,
+        { cursor: {}, seen: new Set(), coveredUntil: null },
+        now,
+        probeIO.sql,
+      );
+    } catch (err) {
+      throw new Error(`Cannot read the ${sourceName(src)} source: ${errMessage(err)}`);
+    }
+    Object.assign(max, read.max);
+    if (src.kind === "wa-db") seen.push(...read.fresh.map((f) => f.id));
+    const found = await chatNames(src, probeIO.sql).catch(() => ({}) as Record<string, string>);
+    for (const [c, n] of Object.entries(found)) names[chatKey(src, c)] = n;
+  }
+  return {
+    sources,
+    names,
+    max,
+    seen: seen.slice(-SEEN_RING),
+    everyMinutes,
+    wakeGapMinutes,
+    wakesPerDay,
+  };
+}
+
+function newProbeId(file: ProbesJson): string {
+  const ids = new Set(file.probes.map((p) => p.id));
+  for (;;) {
+    const id = `pb_${sha256(`${Math.random()}${Date.now()}`).slice(0, 8)}`;
+    if (!ids.has(id)) return id;
+  }
+}
+
+/** Stores a planned probe on a routine (one per routine). Inside the queue. Returns the echo. */
+export async function storeProbe(
+  rt: Runtime,
+  slug: string,
+  routineId: string,
+  plan: ProbePlan,
+  now = Date.now(),
+): Promise<string> {
+  const file = await loadProbes(rt, slug);
+  let p = file.probes.find((x) => x.routineId === routineId);
+  const at = iso(now);
+  if (!p) {
+    p = {
+      id: newProbeId(file),
+      routineId,
+      sources: plan.sources,
+      names: plan.names,
+      everyMinutes: plan.everyMinutes,
+      wakeGapMinutes: plan.wakeGapMinutes,
+      wakesPerDay: plan.wakesPerDay,
+      cursor: {},
+      seen: [],
+      coveredUntil: null,
+      pending: null,
+      charges: [],
+      dirty: false,
+      pokedAt: null,
+      pokeKeys: [],
+      pokes: [],
+      pokesMutedUntil: null,
+      state: "active",
+      note: null,
+      failures: 0,
+      retryAt: null,
+      lastProbeAt: iso(now),
+      lastChangeAt: null,
+      scopeHash: "",
+      counters: { day: dayOf(now), probes: 1, changes: 0, wakes: 0 },
+      notices: {},
+      createdAt: at,
+      updatedAt: at,
+    };
+    file.probes.push(p);
+  }
+  // Chats already watched keep their cursor; new ones start at what is there now.
+  const keep: Record<string, string> = {};
+  for (const src of plan.sources)
+    for (const c of src.kind === "wa-db" ? src.jids : src.chatIds) {
+      const k = chatKey(src, c);
+      keep[k] = p.cursor[k] ?? plan.max[k] ?? "0";
+    }
+  p.sources = plan.sources;
+  p.names = plan.names;
+  p.everyMinutes = plan.everyMinutes;
+  p.wakeGapMinutes = plan.wakeGapMinutes;
+  p.wakesPerDay = plan.wakesPerDay;
+  p.cursor = keep;
+  p.seen = [...new Set([...p.seen, ...plan.seen])].slice(-SEEN_RING);
+  p.state = "active";
+  p.note = null;
+  p.failures = 0;
+  p.retryAt = null;
+  p.scopeHash = probeScopeHash(p);
+  p.updatedAt = at;
+  lastCheck.set(p.id, now);
+  await saveProbes(rt, slug, now);
+  await rt.store.appendLog(slug, `probe saved on routine ${routineId}: ${probeSummary(p)}`);
+  return probeEcho(p);
+}
+
+/** Removes a routine's probe. Inside the queue. */
+export async function dropProbe(rt: Runtime, slug: string, routineId: string, now = Date.now()) {
+  const file = await loadProbes(rt, slug);
+  const before = file.probes.length;
+  file.probes = file.probes.filter((p) => p.routineId !== routineId);
+  if (file.probes.length !== before) {
+    await saveProbes(rt, slug, now);
+    await rt.store.appendLog(slug, `probe removed from routine ${routineId}`);
+  }
+}
+
+/** Counts only, for logs and lists: never chat names. */
+export function probeSummary(p: Probe): string {
+  const parts = p.sources.map((s) => {
+    const n = s.kind === "wa-db" ? s.jids.length : s.chatIds.length;
+    return `${sourceName(s)} ${n} chat${n === 1 ? "" : "s"}`;
+  });
+  return `${parts.join(", ")} every ${p.everyMinutes} min`;
+}
+
+/** The save echo: which chats, how often, that no model runs for a check. */
+export function probeEcho(p: Probe): string {
+  const by = p.sources.map((s) => {
+    const chats = (s.kind === "wa-db" ? s.jids : s.chatIds).map((c) => p.names[chatKey(s, c)] ?? c);
+    return `${sourceName(s)} — ${chats.join(", ")}`;
+  });
+  return `Checks every ${p.everyMinutes} min without a model: ${by.join("; ")}. A run starts only on a new incoming message (gap ${p.wakeGapMinutes} min, at most ${p.wakesPerDay} runs a day; no confirmation needed).`;
+}
+
+/** Probe-started runs of this routine in the last 24 h (0 without a probe). */
+export function probeRuns24h(
+  rt: Runtime,
+  slug: string,
+  routineId: string,
+  now = Date.now(),
+): number {
+  const p = cachedProbes(rt, slug)?.probes.find((x) => x.routineId === routineId);
+  return p ? inLast(p.charges, now, DAY).length : 0;
+}
+
+/** One line for agents_routines and the Routines screen; null without a probe. */
+export function probeLine(
+  rt: Runtime,
+  slug: string,
+  routineId: string,
+  now = Date.now(),
+): string | null {
+  const p = cachedProbes(rt, slug)?.probes.find((x) => x.routineId === routineId);
+  if (!p) return null;
+  const runs = inLast(p.charges, now, DAY).length;
+  const state = p.state === "active" ? "" : ` · ${p.state}${p.note ? `: ${p.note}` : ""}`;
+  return `Probe: ${probeSummary(p)}, no model · ${runs} of ${p.wakesPerDay} probe runs in 24 h${p.pending ? " · run live" : p.dirty ? " · new messages wait" : ""}${state}`;
+}
+
+// ----- poke --------------------------------------------------------------------------------
+
+/**
+ * `bb agents routine poke`: an outside script says "something changed". It
+ * marks the probe and goes through the same guard; it reads no data and runs
+ * no agent code. Refused from the plugin's own threads. Takes the agent's queue.
+ */
+export async function cliPoke(
+  rt: Runtime,
+  slug: string,
+  args: { routine: string; key?: string | undefined; callerThreadId?: string | undefined },
+  now = Date.now(),
+): Promise<{
+  routine: string;
+  title: string;
+  status: CheckResult["status"] | "muted";
+  note: string | null;
+}> {
+  if (args.callerThreadId && pluginThread(rt, args.callerThreadId))
+    throw new RoutineCliError(
+      "Routines cannot be poked from the Agents plugin's own threads (front desks, workers, routine runs).",
+      "routine_poke_refused",
+      "Run the command from a terminal or an outside script.",
+    );
+  const key = args.key?.trim();
+  if (key !== undefined && !/^[\w.:-]{1,80}$/.test(key))
+    throw new RoutineCliError("--key: 1–80 letters, digits, '.', ':', '_' or '-'.", "usage");
+  await loadProbes(rt, slug);
+  return rt.store.run(slug, async () => {
+    const found = findRoutine(rt, slug, args.routine);
+    if (typeof found === "string")
+      throw new RoutineCliError(
+        found,
+        "routine_not_found",
+        `Run \`bb agents routine list ${slug}\`.`,
+      );
+    const file = await loadProbes(rt, slug);
+    const p = file.probes.find((x) => x.routineId === found.id);
+    if (!p)
+      throw new RoutineCliError(
+        `«${found.title}» has no probe.`,
+        "routine_no_probe",
+        "Use `bb agents routine fire` for a routine without a probe, or ask the agent to add a probe.",
+      );
+    const base = { routine: found.id, title: found.title };
+    if (p.pokesMutedUntil && Date.parse(p.pokesMutedUntil) > now)
+      return {
+        ...base,
+        status: "muted" as const,
+        note: `pokes are ignored until ${p.pokesMutedUntil}`,
+      };
+    p.pokes = [...inLast(p.pokes, now, HOUR), iso(now)];
+    if (p.pokes.length > POKES_PER_HOUR) {
+      p.pokesMutedUntil = iso(now + HOUR);
+      await postNotice(
+        rt,
+        slug,
+        p,
+        "pokes",
+        `«${found.title}» was poked more than ${POKES_PER_HOUR} times in an hour; pokes are ignored for an hour.`,
+        now,
+      );
+      await saveProbes(rt, slug, now);
+      return { ...base, status: "muted" as const, note: "more than 30 pokes in an hour" };
+    }
+    p.pokedAt = iso(now);
+    if (key && !p.pokeKeys.includes(key)) p.pokeKeys = [...p.pokeKeys, key].slice(-10);
+    const out = await checkProbe(rt, slug, p, "poke", now);
+    return { ...base, status: out.status, note: out.note ?? null };
+  });
+}

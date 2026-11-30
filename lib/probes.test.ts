@@ -1,0 +1,422 @@
+// Probe-gated routines (B-139) on synthetic databases: guard, cursor, clock, poke.
+import { describe, expect, test } from "bun:test";
+import { mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fakeRuntime, testSettings } from "./fakes.ts";
+import { newClientKey } from "./ids.ts";
+import { tgArchive, waDb } from "./probe-fixtures.ts";
+import {
+  cliPoke,
+  currentGapMinutes,
+  gridDue,
+  loadProbes,
+  type ProbeArgs,
+  probeIO,
+  probeRunSettled,
+  sweepProbes,
+  wakeGate,
+} from "./probes.ts";
+import { MINUTE } from "./routine-time.ts";
+import {
+  addRoutine,
+  fireRoutine,
+  listRoutines,
+  saveRoutine,
+  settleRun,
+  sweepRoutines,
+} from "./routines.ts";
+import { parseRoutinesFile } from "./routines-file.ts";
+import type { Runtime } from "./runtime.ts";
+import type { Task, UserEntry } from "./types.ts";
+
+const HOUR = 60 * MINUTE;
+const T0 = Date.parse("2026-11-30T00:00:00Z");
+const A = "34600000001@s.whatsapp.net";
+const B = "34600000002@s.whatsapp.net";
+
+const caps = (agent = 0, all = 0) => ({
+  agent: { used: agent, limit: 96 },
+  all: { used: all, limit: 1500 },
+});
+const at = (ms: number) => new Date(ms).toISOString();
+
+describe("guard", () => {
+  const p = (charges: number[], extra = {}) => ({
+    charges: charges.map(at),
+    wakeGapMinutes: 5,
+    wakesPerDay: 48,
+    ...extra,
+  });
+  test("gap of 5 min between probe runs", () => {
+    expect(wakeGate(p([T0 - 4 * MINUTE]), T0, caps())).toMatchObject({ ok: false, code: "gap" });
+    expect(wakeGate(p([T0 - 5 * MINUTE]), T0, caps())).toEqual({ ok: true });
+  });
+  test("slow-down from 4 runs in an hour: 10, 20, 40, then 60 min at most", () => {
+    const runs = (n: number) => p(Array.from({ length: n }, (_, i) => T0 - (50 - i * 5) * MINUTE));
+    expect(currentGapMinutes(runs(3), T0)).toBe(5);
+    expect(currentGapMinutes(runs(4), T0)).toBe(10);
+    expect(currentGapMinutes(runs(5), T0)).toBe(20);
+    expect(currentGapMinutes(runs(6), T0)).toBe(40);
+    expect(currentGapMinutes(runs(8), T0)).toBe(60);
+    // An hour with no run: back to the base.
+    expect(currentGapMinutes(runs(8), T0 + 61 * MINUTE)).toBe(5);
+  });
+  test("48 a day per routine, 96 per agent, the all-agents ceiling; no quiet hours", () => {
+    const day = Array.from({ length: 48 }, (_, i) => T0 - (i + 1) * 25 * MINUTE);
+    expect(wakeGate(p(day), T0, caps())).toMatchObject({ ok: false, code: "routine-cap" });
+    expect(wakeGate(p(day.slice(1)), T0, caps())).toEqual({ ok: true });
+    expect(wakeGate(p([]), T0, caps(96))).toMatchObject({ ok: false, code: "agent-cap" });
+    expect(wakeGate(p([]), T0, caps(10, 1500))).toMatchObject({ ok: false, code: "all-cap" });
+    // 03:00 at night is like any other hour.
+    expect(wakeGate(p([]), Date.parse("2026-11-30T02:00:00Z"), caps())).toEqual({ ok: true });
+  });
+  test("a fixed grid: 20 s ticks over 24 h at 15 min give 96 checks", () => {
+    let last: number | null = T0;
+    let n = 0;
+    for (let t = T0 + 20_000; t <= T0 + 24 * HOUR; t += 20_000)
+      if (gridDue(15, last, t)) {
+        n += 1;
+        last = t;
+      }
+    expect(n).toBe(96);
+  });
+});
+
+// ----- with a runtime --------------------------------------------------------------
+
+async function setup() {
+  const spawned: string[] = [];
+  const f = await fakeRuntime(
+    {
+      spawn: async (a: { title: string }) => {
+        spawned.push(a.title);
+        return { id: `thr_w${spawned.length}` };
+      },
+      get: async ({ threadId }: { threadId: string }) => ({
+        id: threadId,
+        environmentId: null,
+        projectId: "proj_personal",
+        status: "active",
+      }),
+      archive: async () => ({}),
+    },
+    {
+      providers: {
+        list: async () => [],
+        models: async () => ({
+          models: [{ id: "w", model: "w", displayName: "W", isDefault: true }],
+        }),
+      },
+    },
+  );
+  const dir = await mkdtemp(join(tmpdir(), "probe-data-"));
+  const wa = await waDb(join(dir, "wa"));
+  const tg = await tgArchive(dir);
+  f.rt.settings = {
+    ...testSettings,
+    maxWorkers: 4,
+    whatsappMessagesDb: wa.path,
+    telegramArchives: `${dir}/tg-archive-data*/imported/latest.db`,
+  };
+  f.rt.onRoutineSettled = async (slug, task) => {
+    await settleRun(f.rt, slug, task);
+    await probeRunSettled(f.rt, slug, task);
+  };
+  return { ...f, spawned, wa, tg, dir };
+}
+
+async function userTurn(rt: Runtime, text = "проверяй чаты покупателей каждые 15 минут") {
+  const e = (await rt.store.append("s", {
+    kind: "user",
+    text,
+    clientKey: newClientKey(),
+    sender: { kind: "user" },
+    replyTo: null,
+    attachments: [],
+    delivery: "sent",
+    queuedMessageId: null,
+    messageSequence: null,
+    intentSeq: null,
+    stateRange: null,
+    historyFor: null,
+    tasksHash: null,
+  })) as UserEntry;
+  rt.store.require("s").agent.frontDesk.turnEntryId = e.id;
+}
+
+const routine = (probe: ProbeArgs) => ({
+  title: "Покупатели",
+  label: "проверка чатов покупателей каждые 15 минут",
+  when: { type: "hook" as const },
+  brief: "Read new buyer messages and draft replies.",
+  probe,
+});
+
+async function saveWatcher(rt: Runtime, probe: ProbeArgs, now: number) {
+  await userTurn(rt);
+  const out = await saveRoutine(rt, "s", routine(probe), now);
+  if (!("id" in out)) throw new Error(`expected a save: ${JSON.stringify(out)}`);
+  return out;
+}
+
+const probeOf = async (rt: Runtime) => {
+  const p = (await loadProbes(rt, "s")).probes[0];
+  if (!p) throw new Error("no probe");
+  return p;
+};
+const routineTasks = (rt: Runtime) => rt.store.require("s").tasks.tasks.filter((t) => t.routine);
+const finish = async (rt: Runtime, t: Task, state: Task["state"] = "done") => {
+  t.state = state;
+  t.result = {
+    text: state === "failed" ? "boom" : "drafted",
+    files: [],
+  } as unknown as Task["result"];
+  await rt.onRoutineSettled?.("s", t);
+};
+
+describe("save", () => {
+  test("a probe routine saves at once: no confirmation, an echo with the chat names", async () => {
+    const { rt, wa } = await setup();
+    wa.add("m1", A, T0 - HOUR);
+    const out = await saveWatcher(
+      rt,
+      { sources: [{ kind: "wa-db", jids: [A, B] }], everyMinutes: 15 },
+      T0,
+    );
+    expect(out.state).toBe("on");
+    expect(out.probe).toContain("Buyer One");
+    expect(out.probe).toContain("every 15 min without a model");
+    const p = await probeOf(rt);
+    // Existing history is behind the cursor: saving wakes nothing.
+    expect(p.cursor[`wa:${A}`]).toBe("1");
+    expect(listRoutines(rt, "s", T0)).toContain("Probe: WhatsApp 2 chats every 15 min");
+  });
+  test("the Cafe shape: a 3-hour heartbeat cron plus a probe saves on, no confirmation", async () => {
+    const { rt } = await setup();
+    await userTurn(rt);
+    const out = await saveRoutine(
+      rt,
+      "s",
+      {
+        ...routine({ sources: [{ kind: "wa-db", jids: [A] }], everyMinutes: 5 }),
+        when: { type: "cron", cron: "0 9-21/3 * * *", timezone: "Europe/Madrid" },
+      },
+      T0,
+    );
+    expect(out).toMatchObject({ state: "on" });
+    expect("needsConfirmation" in out).toBe(false);
+  });
+  test("a probe from the command line is refused, not dropped", async () => {
+    const { rt } = await setup();
+    await expect(
+      addRoutine(rt, "s", routine({ sources: [{ kind: "wa-db", jids: [A] }] })),
+    ).rejects.toThrow(/command line/);
+    expect(rt.store.require("s").routines.routines).toHaveLength(0);
+  });
+  test("refused: the key store, a path outside the settings, a bad id", async () => {
+    const { rt, wa, dir } = await setup();
+    await userTurn(rt);
+    const bad = [
+      { kind: "wa-db", path: wa.path.replace("messages.db", "whatsapp.db"), jids: [A] },
+      { kind: "tg-archive", path: join(dir, "elsewhere/imported/latest.db"), chatIds: [1] },
+      { kind: "wa-db", jids: ["1' OR '1'='1"] },
+    ];
+    for (const s of bad)
+      await expect(saveRoutine(rt, "s", routine({ sources: [s] }), T0)).rejects.toThrow();
+    expect(rt.store.require("s").routines.routines).toHaveLength(0);
+  });
+});
+
+describe("clock", () => {
+  test("24 h at 15 min: 96 checks, no run without a new message, one run per burst", async () => {
+    const { rt, wa, spawned } = await setup();
+    await saveWatcher(rt, { sources: [{ kind: "wa-db", jids: [A] }], everyMinutes: 15 }, T0);
+    let reads = 0;
+    const real = probeIO.sql;
+    probeIO.sql = (path, sql) => {
+      reads += 1;
+      return real(path, sql);
+    };
+    try {
+      for (let t = T0 + 20_000; t <= T0 + 24 * HOUR; t += 20_000) {
+        if (t === T0 + 10 * HOUR) {
+          wa.add("b1", A, t - 30_000);
+          wa.add("b2", A, t - 20_000);
+        }
+        await sweepRoutines(rt, t);
+        await sweepProbes(rt, t);
+        // The run finishes 6 min after it started.
+        for (const task of routineTasks(rt))
+          if (
+            (task.state === "running" || task.state === "starting") &&
+            t - Date.parse(task.createdAt) >= 0
+          )
+            if (t >= T0 + 10 * HOUR + 6 * MINUTE) await finish(rt, task);
+      }
+    } finally {
+      probeIO.sql = real;
+    }
+    expect(reads).toBeGreaterThanOrEqual(96);
+    expect(spawned).toHaveLength(1);
+    const p = await probeOf(rt);
+    expect(p.cursor[`wa:${A}`]).toBe("2");
+    expect(p.pending).toBeNull();
+    expect(p.charges).toHaveLength(1);
+    // Probe runs stay outside the clock budget of routines.json.
+    expect(rt.store.require("s").routines.charges).toHaveLength(0);
+    expect(rt.store.require("s").routines.runs.at(-1)?.cause).toBe("probe");
+  });
+});
+
+describe("cursor", () => {
+  async function fired() {
+    const f = await setup();
+    await saveWatcher(f.rt, { sources: [{ kind: "wa-db", jids: [A] }], everyMinutes: 5 }, T0);
+    f.wa.add("n1", A, T0 + MINUTE);
+    await sweepProbes(f.rt, T0 + 5 * MINUTE);
+    expect(f.spawned).toHaveLength(1);
+    const task = routineTasks(f.rt)[0] as Task;
+    return { ...f, task };
+  }
+  test("a failed run leaves the cursor; the next run after the gap covers the same messages", async () => {
+    const { rt, task, spawned } = await fired();
+    await finish(rt, task, "failed");
+    const p = await probeOf(rt);
+    expect(p.cursor[`wa:${A}`]).toBe("0");
+    expect(p.pending).toBeNull();
+    expect(p.dirty).toBe(true);
+    await sweepProbes(rt, T0 + 7 * MINUTE); // inside the 5-min gap
+    expect(spawned).toHaveLength(1);
+    await sweepProbes(rt, T0 + 10 * MINUTE);
+    expect(spawned).toHaveLength(2);
+    expect((await probeOf(rt)).pending?.cursorAfter[`wa:${A}`]).toBe("1");
+  });
+  test("a run ending with a question advances the cursor and does not hold the next probe run", async () => {
+    const { rt, task, wa, spawned } = await fired();
+    task.state = "needs_you";
+    task.needsYou = {
+      type: "question",
+      text: "Reply to the buyer?",
+      interactionId: null,
+      since: at(T0 + 6 * MINUTE),
+    };
+    await sweepRoutines(rt, T0 + 7 * MINUTE);
+    await sweepProbes(rt, T0 + 7 * MINUTE);
+    const p = await probeOf(rt);
+    expect(p.cursor[`wa:${A}`]).toBe("1");
+    expect(p.pending).toBeNull();
+    wa.add("n2", A, T0 + 8 * MINUTE);
+    await sweepProbes(rt, T0 + 10 * MINUTE);
+    expect(spawned).toHaveLength(2);
+  });
+  test("a busy routine holds the wake; the next run starts after the live one settles", async () => {
+    const f = await setup();
+    const saved = await saveWatcher(
+      f.rt,
+      { sources: [{ kind: "wa-db", jids: [A] }], everyMinutes: 5 },
+      T0,
+    );
+    // A run of the same routine from elsewhere is live.
+    await fireRoutine(f.rt, "s", saved.id, {
+      cause: "manual",
+      scheduledFor: null,
+      now: T0 + MINUTE,
+    });
+    f.wa.add("n1", A, T0 + 2 * MINUTE);
+    await sweepProbes(f.rt, T0 + 5 * MINUTE);
+    expect(f.spawned).toHaveLength(1);
+    expect((await probeOf(f.rt)).dirty).toBe(true);
+    await finish(f.rt, routineTasks(f.rt)[0] as Task);
+    await sweepProbes(f.rt, T0 + 6 * MINUTE + 10_000);
+    expect(f.spawned).toHaveLength(2);
+  });
+  test("a probe skip writes no skipped run row", async () => {
+    const { rt, wa } = await fired();
+    wa.add("n2", A, T0 + 6 * MINUTE);
+    for (let t = T0 + 6 * MINUTE; t < T0 + 30 * MINUTE; t += 20_000) await sweepProbes(rt, t);
+    expect(rt.store.require("s").routines.runs.filter((r) => r.status === "skipped")).toHaveLength(
+      0,
+    );
+  });
+  test("Telegram: a message the run read ahead through MCP does not wake a second run", async () => {
+    const f = await setup();
+    f.tg.add(100, 1, T0 - HOUR);
+    await f.tg.touch(T0);
+    await saveWatcher(
+      f.rt,
+      { sources: [{ kind: "tg-archive", path: f.tg.path, chatIds: [100] }] },
+      T0,
+    );
+    f.tg.add(100, 2, T0 + MINUTE);
+    await f.tg.touch(T0 + 4 * MINUTE);
+    await sweepProbes(f.rt, T0 + 5 * MINUTE);
+    expect(f.spawned).toHaveLength(1);
+    await finish(f.rt, routineTasks(f.rt)[0] as Task);
+    // The next snapshot brings a message from 2 min before the run: the run read it via MCP.
+    f.tg.add(100, 3, T0 + 3 * MINUTE);
+    await f.tg.touch(T0 + 14 * MINUTE);
+    await sweepProbes(f.rt, T0 + 15 * MINUTE);
+    expect(f.spawned).toHaveLength(1);
+    expect((await probeOf(f.rt)).cursor[`tg:${f.tg.path}:100`]).toBe("3");
+    // A message after the run wakes the next one.
+    f.tg.add(100, 4, T0 + 16 * MINUTE);
+    await sweepProbes(f.rt, T0 + 20 * MINUTE);
+    expect(f.spawned).toHaveLength(2);
+  });
+});
+
+describe("files", () => {
+  test("charges are counted from disk after a reload", async () => {
+    const { rt, store } = await setupFired();
+    await store.loadAll(); // new records: the probes cache is read again from probes.json
+    const p = await probeOf(rt);
+    expect(p.charges).toHaveLength(1);
+    expect(wakeGate(p, T0 + 6 * MINUTE, caps(1))).toMatchObject({ ok: false, code: "gap" });
+  });
+  test("routines.json is schema 2 only while it holds a probe run, and reads back", async () => {
+    const { rt, root } = await setupFired();
+    const text = await readFile(join(root, "s", "routines.json"), "utf8");
+    expect(JSON.parse(text).schema).toBe(2);
+    expect(parseRoutinesFile(text)?.runs.at(-1)?.cause).toBe("probe");
+    expect(rt.store.require("s").routines.schema).toBe(2);
+  });
+  test("a broken probes.json is put aside; routines keep working", async () => {
+    const { rt, root, store } = await setupFired();
+    await writeFile(join(root, "s", "probes.json"), "{ not json");
+    await store.loadAll();
+    expect((await loadProbes(rt, "s")).probes).toHaveLength(0);
+    expect((await readdir(join(root, "s"))).some((n) => n.startsWith("probes.json.broken-"))).toBe(
+      true,
+    );
+    expect(rt.store.require("s").routines.routines).toHaveLength(1);
+    await sweepProbes(rt, T0 + HOUR);
+  });
+});
+
+async function setupFired() {
+  const f = await setup();
+  await saveWatcher(f.rt, { sources: [{ kind: "wa-db", jids: [A] }] }, T0);
+  f.wa.add("n1", A, T0 + MINUTE);
+  await sweepProbes(f.rt, T0 + 5 * MINUTE);
+  expect(f.spawned).toHaveLength(1);
+  return f;
+}
+
+describe("poke", () => {
+  test("a poke starts the run through the guard; refused from plugin threads; muted over 30 an hour", async () => {
+    const f = await setup();
+    await saveWatcher(f.rt, { sources: [{ kind: "wa-db", jids: [A] }] }, T0);
+    await expect(
+      cliPoke(f.rt, "s", { routine: "Покупатели", callerThreadId: "thr_fd" }, T0 + MINUTE),
+    ).rejects.toThrow(/own threads/);
+    const out = await cliPoke(f.rt, "s", { routine: "Покупатели", key: "gmail:new" }, T0 + MINUTE);
+    expect(out.status).toBe("fired");
+    expect(f.spawned).toHaveLength(1);
+    expect(routineTasks(f.rt)[0]?.brief).toContain("gmail:new");
+    let last = out.status as string;
+    for (let i = 0; i < 31; i++)
+      last = (await cliPoke(f.rt, "s", { routine: "Покупатели" }, T0 + 2 * MINUTE)).status;
+    expect(last).toBe("muted");
+  });
+});

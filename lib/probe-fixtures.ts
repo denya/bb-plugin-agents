@@ -1,0 +1,51 @@
+// Synthetic WhatsApp and Telegram stores for probe tests: no real chat data.
+import { Database } from "bun:sqlite";
+import { mkdir, symlink, utimes } from "node:fs/promises";
+import { join } from "node:path";
+
+export const BUYER_A = "34600000001@s.whatsapp.net";
+export const BUYER_B = "34600000002@s.whatsapp.net";
+
+/** `2026-11-30 18:42:32+01:00`, as the WhatsApp bridge writes it. */
+const waTime = (ms: number) => {
+  const d = new Date(ms + 3_600_000).toISOString();
+  return `${d.slice(0, 10)} ${d.slice(11, 19)}+01:00`;
+};
+
+export async function waDb(dir: string) {
+  await mkdir(dir, { recursive: true });
+  const path = join(dir, "messages.db");
+  const db = new Database(path);
+  db.run("CREATE TABLE chats (jid TEXT PRIMARY KEY, name TEXT, last_message_time TIMESTAMP)");
+  db.run(`CREATE TABLE messages (id TEXT, chat_jid TEXT, sender TEXT, content TEXT,
+    timestamp TIMESTAMP, is_from_me BOOLEAN, media_type TEXT, PRIMARY KEY (id, chat_jid))`);
+  db.run("INSERT INTO chats VALUES (?, 'Buyer One', NULL), (?, 'Buyer Two', NULL)", [
+    BUYER_A,
+    BUYER_B,
+  ]);
+  const add = (id: string, chat: string, at: number, mine = 0) =>
+    db.run(
+      "INSERT OR REPLACE INTO messages (id, chat_jid, sender, content, timestamp, is_from_me) VALUES (?, ?, 'x', 'synthetic', ?, ?)",
+      [id, chat, waTime(at), mine],
+    );
+  return { path, db, add };
+}
+
+export async function tgArchive(root: string, account = "tg-archive-data") {
+  const dir = join(root, account, "imported");
+  await mkdir(dir, { recursive: true });
+  const file = join(dir, "messages-snapshot.db");
+  const db = new Database(file);
+  db.run(`CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, message_id INTEGER NOT NULL,
+    chat_id INTEGER NOT NULL, message_text TEXT, message_date TEXT NOT NULL, chat_title TEXT,
+    is_outgoing INTEGER DEFAULT 0, UNIQUE(chat_id, message_id))`);
+  const link = join(dir, "latest.db");
+  await symlink(file, link);
+  const add = (chat: number, mid: number, at: number, out = 0) =>
+    db.run(
+      "INSERT INTO messages (message_id, chat_id, message_text, message_date, chat_title, is_outgoing) VALUES (?, ?, 'synthetic', ?, 'Buyer TG', ?)",
+      [mid, chat, new Date(at).toISOString().replace(".000Z", "+00:00"), out],
+    );
+  const touch = (ms: number) => utimes(file, ms / 1000, ms / 1000);
+  return { path: link, file, db, add, touch };
+}

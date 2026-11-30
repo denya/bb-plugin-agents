@@ -116,6 +116,7 @@ function RoutineRow({ slug, r, zone }: { slug: string; r: View; zone: string }) 
           <p className="break-words text-xs text-muted-foreground" title={r.label || undefined}>
             {r.trigger}
           </p>
+          {r.probe ? <p className="break-words text-xs text-muted-foreground">{r.probe}</p> : null}
         </div>
         <span className={`mt-0.5 inline-flex shrink-0 items-center gap-1.5 text-xs ${look.text}`}>
           <span className={`size-2 rounded-full ${look.dot}`} aria-hidden />

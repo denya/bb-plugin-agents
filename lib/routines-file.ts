@@ -74,7 +74,7 @@ const run = z.object({
   routine: z.string(),
   rev: z.number().int(),
   slot: z.string(),
-  cause: z.enum(["schedule", "catch-up", "manual", "cli", "thread", "panel"]),
+  cause: z.enum(["schedule", "catch-up", "manual", "cli", "thread", "panel", "probe"]),
   scheduledFor: iso.nullable(),
   firedAt: iso,
   task: z.string().nullable(),
@@ -83,14 +83,22 @@ const run = z.object({
 });
 
 const file = z.object({
-  schema: z.literal(1),
+  schema: z.union([z.literal(1), z.literal(2)]),
   routines: z.array(routine),
   runs: z.array(run),
   charges: z.array(z.object({ at: iso, routine: z.string() })),
   quotaNoticeAt: iso.nullable().optional(),
 });
 
-/** The parsed file, or null when it is not valid JSON or not schema 1 (also a future schema). */
+/**
+ * Schema 2 differs only by run cause "probe". A file is written as 2 only while
+ * it holds such a run, so a build that knows only 1 keeps reading every other file.
+ */
+export function schemaFor(file: Pick<RoutinesJson, "runs">): 1 | 2 {
+  return file.runs.some((r) => r.cause === "probe") ? 2 : 1;
+}
+
+/** The parsed file, or null when it is not valid JSON or not schema 1 or 2 (also a future schema). */
 export function parseRoutinesFile(text: string): RoutinesJson | null {
   let raw: unknown;
   try {

@@ -513,6 +513,16 @@ export interface Settings {
   routinesPerAgent: number;
   routineRunsPerAgentDay: number;
   routineRunsPerDay: number;
+  /** Probes (lib/probes.ts): checks without a model, per agent in 24 h (a sanity cap). */
+  probesPerAgentDay: number;
+  /** Runs started by probes, per agent in 24 h (outside routineRunsPerAgentDay). */
+  probeWakesPerAgentDay: number;
+  /** Runs started by probes, all agents in 24 h: at most this. */
+  probeWakesCeilingDay: number;
+  /** The WhatsApp MCP message store a wa-db probe may read (only a file named messages.db). */
+  whatsappMessagesDb: string;
+  /** Telegram archives a tg-archive probe may read: comma-separated, `*` in folder names. */
+  telegramArchives: string;
   /** The model that checks a message before it goes into a thread. */
   verifierProvider: string;
   verifierModel: string;
@@ -791,9 +801,10 @@ export interface RoutineRun {
   slot: string;
   /**
    * cli: `bb agents routine fire`; thread: a bound thread failed;
-   * panel: "Run now" on the agent's Routines screen (the CLI's checks).
+   * panel: "Run now" on the agent's Routines screen (the CLI's checks);
+   * probe: a probe saw new messages in a watched chat (lib/probes.ts).
    */
-  cause: "schedule" | "catch-up" | "manual" | "cli" | "thread" | "panel";
+  cause: "schedule" | "catch-up" | "manual" | "cli" | "thread" | "panel" | "probe";
   scheduledFor: string | null;
   firedAt: string;
   task: string | null;
@@ -802,7 +813,8 @@ export interface RoutineRun {
 }
 
 export interface RoutinesJson {
-  schema: 1;
+  /** 2 only while a run of cause "probe" is in the file; older builds read 1. */
+  schema: 1 | 2;
   routines: Routine[];
   /** Newest last; finished runs beyond 100 are dropped, open ones never. */
   runs: RoutineRun[];

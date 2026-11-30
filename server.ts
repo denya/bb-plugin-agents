@@ -63,6 +63,7 @@ import {
 } from "./lib/panel.ts";
 import { peek } from "./lib/peek.ts";
 import { DEFAULT_PRESET, PRESETS } from "./lib/presets.ts";
+import { probeRunSettled, sweepProbes } from "./lib/probes.ts";
 import { Roles } from "./lib/roles.ts";
 import { forgetRoute, parseThreadSource, sendAnyway, takeBack, threadSend } from "./lib/route.ts";
 import {
@@ -287,6 +288,42 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       default: 60,
       experimental_schema: z.number().int().min(1).max(500),
     },
+    // Probes: routines that check named chats without a model (B-139).
+    probeWakesPerAgentDay: {
+      type: "number",
+      label: "Runs started by probes, per agent in 24 hours",
+      description:
+        "A probe checks the chats a routine watches every few minutes without a model and starts the routine's run only when a new message came. These runs are counted here, not in the routine budget.",
+      default: 96,
+      experimental_schema: z.number().int().min(1).max(500),
+    },
+    probeWakesCeilingDay: {
+      type: "number",
+      label: "Runs started by probes, all agents in 24 hours",
+      default: 1500,
+      experimental_schema: z.number().int().min(1).max(5000),
+    },
+    probesPerAgentDay: {
+      type: "number",
+      label: "Probe checks per agent in 24 hours",
+      description: "A sanity cap; a check costs no model call.",
+      default: 2000,
+      experimental_schema: z.number().int().min(100).max(20000),
+    },
+    whatsappMessagesDb: {
+      type: "string",
+      label: "WhatsApp message store for probes",
+      description:
+        "The WhatsApp MCP bridge's messages.db; probes read ids and dates from it, read-only.",
+      default: "~/Library/Application Support/whatsapp-mcp/messages.db",
+    },
+    telegramArchives: {
+      type: "string",
+      label: "Telegram archives for probes",
+      description:
+        "Comma-separated paths of telegram-archive archives (…/imported/latest.db); * matches part of a folder name. Read-only.",
+      default: "~/tg-archive-data*/imported/latest.db",
+    },
     // The send check before an agent writes into one of your threads.
     verifierProvider: {
       type: "string",
@@ -357,6 +394,14 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     routinesPerAgent: Number(v.routinesPerAgent ?? 12),
     routineRunsPerAgentDay: Number(v.routineRunsPerAgentDay ?? 30),
     routineRunsPerDay: Number(v.routineRunsPerDay ?? 60),
+    probesPerAgentDay: Number(v.probesPerAgentDay ?? 2000),
+    probeWakesPerAgentDay: Number(v.probeWakesPerAgentDay ?? 96),
+    probeWakesCeilingDay: Number(v.probeWakesCeilingDay ?? 1500),
+    whatsappMessagesDb:
+      String(v.whatsappMessagesDb ?? "").trim() ||
+      "~/Library/Application Support/whatsapp-mcp/messages.db",
+    telegramArchives:
+      String(v.telegramArchives ?? "").trim() || "~/tg-archive-data*/imported/latest.db",
     verifierProvider: String(v.verifierProvider ?? "codex").trim() || "codex",
     verifierModel: String(v.verifierModel ?? "gpt-6.2-astra").trim() || "gpt-6.2-astra",
     verifierReasoning: String(v.verifierReasoning ?? "").trim(),
@@ -410,7 +455,12 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       .map((r) => ({ agent: r.agent, tasks: r.tasks.tasks })),
   );
   const rt = new Runtime(bb, store, roles, settings);
-  rt.onRoutineSettled = (slug, task) => settleRun(rt, slug, task);
+  rt.onRoutineSettled = async (slug, task) => {
+    await settleRun(rt, slug, task);
+    await probeRunSettled(rt, slug, task).catch((err) =>
+      bb.log.warn(`probe settle: ${errMessage(err)}`),
+    );
+  };
   rt.memory = new MemorySync(rt, hindsight, () => String(hsConfig.hindsightWriter || "bb-agents"));
   await refreshAllSkills(rt);
   for (const slug of store.slugs()) await rt.rebuildSeed(slug);
@@ -906,6 +956,38 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         .boolean()
         .optional()
         .describe("true only after the user said yes to the preview"),
+      probe: z
+        .object({
+          sources: z
+            .array(
+              z.discriminatedUnion("kind", [
+                z.object({
+                  kind: z.literal("wa-db"),
+                  jids: z.array(z.string().max(80)).min(1).max(20),
+                  path: z.string().max(400).optional(),
+                }),
+                z.object({
+                  kind: z.literal("tg-archive"),
+                  path: z.string().max(400).describe("…/imported/latest.db of the account"),
+                  chatIds: z
+                    .array(z.union([z.string().max(24), z.number().int()]))
+                    .min(1)
+                    .max(20),
+                  staleMinutes: z.number().int().min(10).max(1440).optional(),
+                }),
+              ]),
+            )
+            .min(1)
+            .max(3),
+          everyMinutes: z.number().int().min(1).max(60).optional().describe("default 5"),
+          wakeGapMinutes: z.number().int().min(1).max(120).optional().describe("default 5"),
+          wakesPerDay: z.number().int().min(1).max(500).optional().describe("default 48"),
+        })
+        .nullable()
+        .optional()
+        .describe(
+          "Watch named chats without a model: checked every few minutes, a run starts only when a watched chat got a new incoming message. Use with when: hook (or a slow cron as a heartbeat). null removes it",
+        ),
     }),
     run: (slug, args) => saveRoutine(rt, slug, args),
   });
@@ -1718,6 +1800,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         });
         if (signal.aborted) break;
         await sweepRoutines(rt).catch((err) => bb.log.warn(`routines sweep: ${errMessage(err)}`));
+        await sweepProbes(rt).catch((err) => bb.log.warn(`probes sweep: ${errMessage(err)}`));
       }
     },
   });

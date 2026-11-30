@@ -42,6 +42,8 @@ const spec = z.object({
   report: z.enum(["when-something", "always"]).optional(),
   wake: z.boolean().optional(),
   computer: z.boolean().optional(),
+  // Kept so addRoutine refuses it loudly instead of zod dropping it silently.
+  probe: z.any().optional(),
 });
 
 /** One item: the spec itself, or `{ agent, args: spec }` (also `{ agent, ...spec }`). */

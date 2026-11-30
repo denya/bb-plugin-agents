@@ -15,7 +15,7 @@ import {
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { chatId, chatNum, sha256 } from "./ids.ts";
-import { emptyRoutines, parseRoutinesFile } from "./routines-file.ts";
+import { emptyRoutines, parseRoutinesFile, schemaFor } from "./routines-file.ts";
 import {
   type AgentFile,
   type AgentJson,
@@ -447,6 +447,7 @@ export class Store {
       const cutoff = now - 86_400_000;
       file.charges = file.charges.filter((c) => Date.parse(c.at) > cutoff);
     }
+    file.schema = schemaFor(file);
     await this.saveJson(slug, "routines.json", file);
   }
 
@@ -492,6 +493,11 @@ export class Store {
 
   private async saveJson(slug: string, name: string, value: unknown): Promise<void> {
     await this.write(join(this.dir(slug), name), `${JSON.stringify(value, null, 2)}\n`);
+  }
+
+  /** probes.json (lib/probes.ts owns its shape and its check). */
+  async saveProbesFile(slug: string, value: unknown): Promise<void> {
+    await this.saveJson(slug, "probes.json", value);
   }
 
   /** bindings.json, written inside the global queue of lib/bindings.ts. */

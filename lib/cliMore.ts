@@ -17,6 +17,7 @@ import {
   updateAgent,
 } from "./ops.ts";
 import { artifactsList, notesList, notesRemove, notesSave, starsList } from "./panel.ts";
+import { cliPoke } from "./probes.ts";
 import { cliFire, cliToggle, pluginThread, RoutineCliError, routineRows } from "./routines.ts";
 import { type ImportRow, importItems, importRoutines } from "./routines-import.ts";
 import type { Runtime } from "./runtime.ts";
@@ -684,6 +685,53 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
               ? `«${routine.title}» queued: it starts when a worker slot frees up.`
               : `«${routine.title}» started; the result comes to the agent's chat.`,
           );
+        } catch (err) {
+          if (err instanceof RoutineCliError)
+            throw new PluginCliError(err.message, {
+              code: err.code,
+              ...(err.hint ? { hint: err.hint } : {}),
+            });
+          throw err;
+        }
+      },
+    }),
+    "routine poke": cliCommand({
+      summary:
+        "Tell a routine's probe that something changed (for an outside script): it starts the run through the probe's guard; reads no data",
+      positionals: [
+        { name: "slug", description: "Agent slug", required: true },
+        {
+          name: "routine",
+          description:
+            "Routine title (or a unique piece of it) or id; the routine must have a probe",
+          required: true,
+          variadic: true,
+        },
+      ],
+      options: {
+        key: {
+          type: "string",
+          description: "What changed, as a short key passed to the run (≤ 80 chars); pokes merge",
+        },
+        json,
+      },
+      run: async ({ positionals, options }, ctx) => {
+        const slug = needAgent(positionals.slug);
+        try {
+          const r = await cliPoke(rt, slug, {
+            routine: positionals.routine.join(" "),
+            key: options.key,
+            callerThreadId: ctx.threadId,
+          });
+          const text =
+            r.status === "fired"
+              ? `«${r.title}» started; the result comes to the agent's chat.`
+              : r.status === "muted"
+                ? `«${r.title}»: poke ignored (${r.note}).`
+                : r.status === "waiting"
+                  ? `«${r.title}»: a run is live; the next one covers this poke.`
+                  : `«${r.title}»: poke noted (${r.note ?? r.status}); the run starts when the probe's guard allows.`;
+          return out(options.json, r, text);
         } catch (err) {
           if (err instanceof RoutineCliError)
             throw new PluginCliError(err.message, {
