@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.2.25
+
+- Messages you send in a row are passed on together. They already reached
+  the agent as one request, but only the first was passed further: a photo
+  followed by «pass this to the thread» went to the thread as the photo with
+  no words (or the words with no photo), and a request to another agent
+  quoted only your first message. Every text and every file of the request
+  now goes, and the send check reads all of it.
+- A reply to an earlier message, or a message with another model picked, is
+  answered on its own turn. Merged into the message before it, it lost its
+  reply target and its model.
+- The second of two merged messages no longer says «queued» for up to ten
+  minutes after it was delivered.
+
 ## 0.2.24
 
 No message and no question is left hanging when a thread fails to start, goes
