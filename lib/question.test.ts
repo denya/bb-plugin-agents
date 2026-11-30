@@ -199,3 +199,82 @@ test("no front desk: the worker's question is shown as before", async () => {
   expect(questionCards()).toHaveLength(1);
   expect(pushes).toEqual(["Какой банк?"]);
 });
+
+// A wake that never runs must not take the questions down with it: a question
+// the agent has not asked is not in "Waiting on you", so the user would never
+// see it (review 2026-11-30).
+
+type Threads = { send: unknown; get: unknown };
+const refuse = (status: number | null) => async () => {
+  throw status === null
+    ? new Error("socket hang up")
+    : Object.assign(new Error("gone"), { status });
+};
+
+test("a held wake the front desk refuses: every question that rode on it is shown", async () => {
+  const { rt, sends, pushes, task, ask, questionCards, setBusy } = await setup({ busy: true });
+  const t1 = task("t_qqqqq8");
+  const t2 = task("t_qqqqq9");
+  rt.store.require("s").tasks.tasks = [t1, t2];
+  await ask(t1, "Bank A: какой месяц?");
+  await ask(t2, "Bank B: какой месяц?");
+  (rt.sdk.threads as unknown as Threads).send = refuse(404);
+  setBusy(false);
+  await rt.drainOutbox("s");
+  expect(sends).toHaveLength(0);
+  expect(questionCards().map((e) => e.text)).toEqual([
+    "Bank A: какой месяц?",
+    "Bank B: какой месяц?",
+  ]);
+  expect(pushes).toEqual(["Bank A: какой месяц?", "Bank B: какой месяц?"]);
+  // The turn the refused wake opened is over.
+  expect(rt.store.require("s").agent.frontDesk.turnEntryId).toBeNull();
+});
+
+test("a wake of unknown outcome that a reconcile finds undelivered: the question is shown", async () => {
+  const { rt, pushes, task, ask, questionCards } = await setup();
+  const t = task("t_qqqqqa");
+  rt.store.require("s").tasks.tasks = [t];
+  (rt.sdk.threads as unknown as Threads).send = refuse(null);
+  await ask(t, "Какой банк?");
+  expect(t.wakeDelivery?.delivery).toBe("uncertain");
+  expect(questionCards()).toHaveLength(0);
+  // Later the thread is idle with an empty queue and no trace of the wake.
+  (rt.sdk.threads as unknown as Threads).get = async (a: { threadId: string }) => ({
+    id: a.threadId,
+    status: "idle",
+    queuedMessageCount: 0,
+    environmentId: null,
+  });
+  const reconcileSends = (
+    rt as unknown as { reconcileSends(slug: string): Promise<string[]> }
+  ).reconcileSends.bind(rt);
+  const notes = await reconcileSends("s");
+  expect(notes.join(" ")).toContain("was not delivered");
+  expect(t.wakeDelivery?.delivery).toBe("failed");
+  expect(questionCards().map((e) => e.text)).toEqual(["Какой банк?"]);
+  expect(pushes).toEqual(["Какой банк?"]);
+  expect(rt.store.require("s").agent.frontDesk.turnEntryId).toBeNull();
+  // Once more: still one card, one push.
+  await reconcileSends("s");
+  expect(questionCards()).toHaveLength(1);
+  expect(pushes).toHaveLength(1);
+});
+
+test("a queued wake whose row is cancelled: the question is shown", async () => {
+  const { rt, pushes, task, ask, questionCards } = await setup();
+  const t = task("t_qqqqqb");
+  rt.store.require("s").tasks.tasks = [t];
+  (rt.sdk.threads as unknown as Threads).send = async () => ({
+    delivery: "queued",
+    queuedMessage: { id: "qm_1" },
+  });
+  await ask(t, "Какой банк?");
+  expect(t.wakeDelivery?.delivery).toBe("queued");
+  expect(questionCards()).toHaveLength(0);
+  rt.onQueueEvent("cancelled", { id: "qm_1", threadId: "thr_fd", content: [] } as never);
+  await rt.store.run("s", async () => undefined);
+  expect(t.wakeDelivery?.delivery).toBe("failed");
+  expect(questionCards().map((e) => e.text)).toEqual(["Какой банк?"]);
+  expect(pushes).toEqual(["Какой банк?"]);
+});

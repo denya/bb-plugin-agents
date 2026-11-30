@@ -1423,7 +1423,10 @@ export class Runtime {
       const status = httpStatus(err);
       wd.delivery = status !== null && status >= 400 && status < 500 ? "failed" : "uncertain";
       this.bb.log.warn(`wake failed: ${errMessage(err)}`);
-      if (wd.delivery === "failed") await this.endTurn(slug);
+      if (wd.delivery === "failed") {
+        await this.endTurn(slug);
+        await this.wakeLost(slug, key);
+      }
     }
     await this.store.saveTasks(slug);
   }
@@ -1637,6 +1640,17 @@ export class Runtime {
       if (t.needsYou) t.needsYou.askedAt = nowIso();
     }
     await this.store.saveTasks(slug);
+  }
+
+  /**
+   * A wake that will never run: the send was refused, its queued row was
+   * cancelled, or a reconcile found it undelivered. The workers' questions
+   * that rode on it were never asked, and a question the agent has not asked
+   * is not in "Waiting on you": each is shown to the user as it is, with the
+   * push, exactly as after a silent wake turn.
+   */
+  private async wakeLost(slug: string, wakeKey: string): Promise<void> {
+    await this.afterWake(slug, wakeKey, null);
   }
 
   /**
@@ -2812,6 +2826,7 @@ export class Runtime {
           await this.applyDelivery(slug, wd);
         } else {
           wd.delivery = "failed";
+          await this.wakeLost(slug, wd.key);
         }
         await this.store.saveTasks(slug);
       }
@@ -3125,6 +3140,9 @@ export class Runtime {
         } else if (thread && thread.status === "idle" && queue.length === 0) {
           wd.delivery = "failed";
           notes.push(`a wake for «${task.title}» was not delivered`);
+          // The turn this wake opened never ran: it must not stay the current one.
+          if (fd.turnEntryId === wd.key) await this.endTurn(slug);
+          await this.wakeLost(slug, wd.key);
         } else {
           wd.delivery = "uncertain";
         }
