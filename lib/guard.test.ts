@@ -4,7 +4,7 @@
 // a turn runs is steered into it (no new turn/started).
 
 import { expect, test } from "bun:test";
-import { fakeRuntime } from "./fakes.ts";
+import { fakeRuntime, userTurn } from "./fakes.ts";
 import { remember, rememberArgs } from "./tasks.ts";
 import { mixedTurn, runningTurn, solicitedTurn } from "./turns.ts";
 
@@ -95,7 +95,8 @@ test("changing tools are allowed only in a turn the plugin dispatched", async ()
 });
 
 test("agents_remember writes notes.json; duplicates and bad calls change nothing", async () => {
-  const { rt } = await fakeRuntime({});
+  const { rt, store } = await fakeRuntime({});
+  await userTurn(store);
   const add = await remember(
     rt,
     "s",

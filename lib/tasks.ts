@@ -808,6 +808,11 @@ export async function remember(
     await rt.rebuildSeed(slug);
     return { used, limit };
   }
+  // A standing rule is the user's: a wake (a worker's web text), another agent or `say` cannot set one.
+  if (turnEntry(rt, slug)?.sender.kind !== "user")
+    throw new Error(
+      "Refused: a standing note needs the user's own message; this turn is a wake, another agent, another thread or the bb agents say command. Keep it in working notes or ask the user.",
+    );
   const sending = rt.hindsightSending(slug);
   const file = record.notes;
   if (args.op === "remove") {

@@ -81,3 +81,25 @@ export async function fakeRuntime(
   rt.primaryHostId = "host_1";
   return { rt, store, root, signals };
 }
+
+/** Starts a front-desk turn for a message from the user, as dispatch does. */
+export async function userTurn(store: Store, slug = "s", text = "a message"): Promise<string> {
+  const entry = await store.append(slug, {
+    kind: "user",
+    text,
+    clientKey: `ck_${Math.random().toString(36).slice(2, 18).padEnd(16, "0")}`,
+    sender: { kind: "user" },
+    replyTo: null,
+    attachments: [],
+    delivery: "sent",
+    queuedMessageId: null,
+    messageSequence: 1,
+    intentSeq: null,
+    stateRange: null,
+    historyFor: null,
+    tasksHash: null,
+  });
+  if (!entry) throw new Error("append failed");
+  store.require(slug).agent.frontDesk.turnEntryId = entry.id;
+  return entry.id;
+}

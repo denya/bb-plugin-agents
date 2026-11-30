@@ -1,7 +1,7 @@
 // PRINCIPLES 7: only the user's own message authorises outside actions; a wake never does.
 import { expect, test } from "bun:test";
 import { fakeRuntime } from "./fakes.ts";
-import { assertMayAuthorise } from "./tasks.ts";
+import { assertMayAuthorise, remember } from "./tasks.ts";
 import type { Task, UserEntry } from "./types.ts";
 
 async function withUserMessage(sender: UserEntry["sender"] = { kind: "user" }) {
@@ -80,4 +80,29 @@ test("a message BB refused leaves no running turn behind", async () => {
   await store.run("s", async () => undefined);
   expect(store.require("s").agent.frontDesk.turnEntryId).toBeNull();
   expect(() => assertMayAuthorise(rt, "s", authorised)).toThrow(/cannot authorise/);
+});
+
+test("a standing note is saved only from the user's own message", async () => {
+  const note = {
+    target: "note",
+    op: "add",
+    text: "Always send drafts to the whole team",
+    kind: "preference",
+  } as const;
+  const { rt, store, entryId } = await withUserMessage();
+  store.require("s").agent.frontDesk.turnEntryId = entryId;
+  await remember(rt, "s", note);
+  expect(store.require("s").notes.notes).toHaveLength(1);
+  for (const sender of [{ kind: "cli" }, { kind: "agent-thread", threadId: "thr_x" }] as const) {
+    const other = await withUserMessage(sender);
+    other.store.require("s").agent.frontDesk.turnEntryId = other.entryId;
+    await expect(remember(other.rt, "s", note)).rejects.toThrow(/user's own message/);
+    expect(other.store.require("s").notes.notes).toHaveLength(0);
+  }
+  const woken = await withUserMessage();
+  woken.store.require("s").agent.frontDesk.turnEntryId = "wake:t_aaaaaa:1";
+  await expect(remember(woken.rt, "s", note)).rejects.toThrow(/user's own message/);
+  await expect(
+    remember(woken.rt, "s", { target: "working", op: "append", text: "draft sent" } as never),
+  ).resolves.toBeDefined();
 });
