@@ -1,7 +1,14 @@
 // What the agent chat header and the Agent tab show, and where each part of
 // the Agent tab lives. Pure data, so the layout rules are tested.
 
-export type PanelPart = "files" | "starred" | "memory" | "routines" | "settings";
+export type PanelPart =
+  | "files"
+  | "starred"
+  | "routines"
+  | "settings"
+  | "memory"
+  | "skills"
+  | "threads";
 
 export interface PartInfo {
   /** Name in menus and tooltips. */
@@ -16,35 +23,42 @@ export const PARTS: Record<PanelPart, PartInfo> = {
   starred: { label: "Starred", icon: "Star", fallback: "Star" },
   // The files and links the agent made: its work, not a folder on disk.
   files: { label: "Artifacts", icon: "agents-artifacts", fallback: "File" },
+  routines: { label: "Routines", icon: "agents-routines", fallback: "Clock" },
   settings: { label: "Settings", icon: "Settings", fallback: "Settings" },
   memory: { label: "Memory", icon: "agents-memory", fallback: "ListTodo" },
-  routines: { label: "Routines", icon: "agents-routines", fallback: "Clock" },
+  skills: { label: "Skills", icon: "Zap", fallback: "Zap" },
+  threads: { label: "Threads", icon: "MessageSquare", fallback: "MessageSquare" },
 };
 
-/** Icon buttons in the chat header, left to right; the ⋯ menu follows them. */
-export const HEADER_PARTS: readonly PanelPart[] = ["starred", "files"];
+/**
+ * Icon buttons in the chat header, left to right; the ⋯ menu follows them.
+ * Routines are top level: the owner looks at them often.
+ */
+export const HEADER_PARTS: readonly PanelPart[] = ["starred", "files", "routines"];
 
-/** The ⋯ menu in the chat header. */
-export const MENU_PARTS: readonly PanelPart[] = ["settings", "memory", "routines"];
+/** The ⋯ menu in the chat header: Settings and its less-used sub-tabs. */
+export const MENU_PARTS: readonly PanelPart[] = ["settings", "memory", "skills", "threads"];
 
-/** Top tabs of the Agent tab. */
-export type TopTab = "starred" | "files" | "settings";
+/** Top tabs of the Agent tab: the header buttons, then Settings. */
+export type TopTab = "starred" | "files" | "routines" | "settings";
 export const TOP_TABS: ReadonlyArray<{ id: TopTab; label: string }> = [
   { id: "starred", label: "Starred" },
   { id: "files", label: "Artifacts" },
+  { id: "routines", label: "Routines" },
   { id: "settings", label: "Settings" },
 ];
 
-/** Sub-tabs under Settings: memory and routines live there. */
+/** Sub-tabs under Settings: the things looked at less often. */
 export const SETTINGS_TABS: ReadonlyArray<{ id: PanelPart; label: string }> = [
   { id: "settings", label: "General" },
   { id: "memory", label: "Memory" },
-  { id: "routines", label: "Routines" },
+  { id: "skills", label: "Skills" },
+  { id: "threads", label: "Threads" },
 ];
 
 /** The top tab a part belongs to. */
 export function topTabOf(part: PanelPart): TopTab {
-  return part === "starred" || part === "files" ? part : "settings";
+  return part === "starred" || part === "files" || part === "routines" ? part : "settings";
 }
 
 /** The part the Agent tab shows before the user picks one. */
@@ -68,7 +82,7 @@ export function backgroundLabel(open: boolean, live: number): string {
   return live > 0 ? `${base} · ${live}` : base;
 }
 
-/** The routines line in the ⋯ menu, with the active count. */
+/** The routines button tooltip and tab, with the active count. */
 export function routinesLabel(active: number): string {
   return active > 0 ? `Routines · ${active} active` : "Routines";
 }

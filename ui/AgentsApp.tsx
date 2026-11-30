@@ -70,7 +70,7 @@ export function AgentHeaderTitle({ subPath }: { subPath: string }) {
   if (!agent) return <span className="font-medium">Agents</span>;
   const status = toggleLabel(agent.running, agent.needsYou);
   return (
-    <span className="flex min-w-0 items-center gap-2">
+    <span className="flex min-w-0 items-center gap-1.5 sm:gap-2">
       <button
         type="button"
         onClick={() => {
@@ -80,13 +80,17 @@ export function AgentHeaderTitle({ subPath }: { subPath: string }) {
         className="flex min-w-0 items-center gap-2 rounded-md hover:opacity-80"
         aria-label={`${agent.name}: settings`}
       >
-        <Avatar
-          slug={agent.slug}
-          name={agent.name}
-          avatar={agent.avatar}
-          size={28}
-          activity={agent.activity}
-        />
+        {/* No avatar on a phone: at 360 px it left the name three letters.
+            The ⋯ button carries a dot for running work there instead. */}
+        <span className="hidden shrink-0 sm:flex">
+          <Avatar
+            slug={agent.slug}
+            name={agent.name}
+            avatar={agent.avatar}
+            size={28}
+            activity={agent.activity}
+          />
+        </span>
         <span className="truncate font-medium">{agent.name}</span>
       </button>
       {status ? (
@@ -121,32 +125,36 @@ export function AgentHeaderActions({ subPath }: { subPath: string }) {
     panel.openTab({ tab: AGENT_TAB });
   };
   const btn =
-    "flex size-8 items-center justify-center rounded-md text-muted-foreground hover:bg-state-hover hover:text-foreground";
+    // 28 px on a phone, so the agent name keeps room at 360 px.
+    "flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-state-hover hover:text-foreground sm:size-8";
   const icon = (part: PanelPart) => (
     <Icon name={PARTS[part].icon} fallback={PARTS[part].fallback} className="size-4" />
   );
-  // Starred and Artifacts stay one tap away; the rest is in the ⋯ menu.
+  // Starred, Artifacts and Routines stay one tap away; settings are in ⋯.
+  const live = agent.running + agent.needsYou;
   const items: MenuItem[] = [
     // Always here, also when nothing runs and the title shows no status.
     {
-      label: backgroundLabel(bgOpen, agent.running + agent.needsYou),
+      label: backgroundLabel(bgOpen, live),
       icon: <Icon name={BACKGROUND.icon} fallback={BACKGROUND.fallback} className="size-4" />,
       onSelect: toggleBackground,
     },
     ...MENU_PARTS.map((part) => ({
-      label: part === "routines" ? routinesLabel(agent.routines) : PARTS[part].label,
+      label: PARTS[part].label,
       icon: icon(part),
       onSelect: () => open(part),
     })),
   ];
+  const label = (part: PanelPart) =>
+    part === "routines" ? routinesLabel(agent.routines) : PARTS[part].label;
   return (
-    <div className="flex shrink-0 items-center gap-0.5">
+    <div className="flex shrink-0 items-center sm:gap-0.5">
       {HEADER_PARTS.map((part) => (
         <button
           key={part}
           type="button"
-          aria-label={PARTS[part].label}
-          title={PARTS[part].label}
+          aria-label={label(part)}
+          title={label(part)}
           onClick={() => open(part)}
           className={btn}
         >
@@ -156,14 +164,23 @@ export function AgentHeaderActions({ subPath }: { subPath: string }) {
       <Menu open={menu} onClose={() => setMenu(false)} items={items}>
         <button
           type="button"
-          aria-label="Background work, settings, memory, routines"
+          aria-label="More: background work, settings"
           aria-haspopup="menu"
           aria-expanded={menu}
-          title="Background work, settings, memory, routines"
+          title="Background work, settings, memory, skills, threads"
           onClick={() => setMenu((m) => !m)}
-          className={btn}
+          className={`${btn} relative`}
         >
           <Icon name="Ellipsis" fallback="MoreHorizontal" className="size-4" />
+          {live > 0 ? (
+            // A phone hides the status in the title: the dot says work runs.
+            <span
+              aria-hidden
+              className={`absolute right-0.5 top-0.5 size-1.5 rounded-full bg-current sm:hidden ${
+                agent.needsYou > 0 ? "text-warning-text" : "text-foreground"
+              }`}
+            />
+          ) : null}
         </button>
       </Menu>
     </div>

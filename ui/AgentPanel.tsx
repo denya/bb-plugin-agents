@@ -27,7 +27,6 @@ import type { AgentSummary } from "../lib/ops.ts";
 import type { StarImage, StarRow } from "../lib/stars.ts";
 import { Avatar } from "./Avatar.tsx";
 import { DeleteAgent } from "./DeleteAgent.tsx";
-import { decodeSlug } from "./format.ts";
 import { Menu, type MenuItem } from "./Menu.tsx";
 import {
   isNarrow,
@@ -39,7 +38,7 @@ import {
   useStarFocus,
 } from "./panelState.ts";
 import { RoutinesPart } from "./RoutinesPart.tsx";
-import { errorText, PANEL_ID, useAgents } from "./shared.ts";
+import { errorText, PANEL_ID, useAgents, useCurrentAgent } from "./shared.ts";
 import { plainText, RichText } from "./Vis.tsx";
 
 const INSTRUCTIONS_LIMIT = 16_000;
@@ -1381,10 +1380,6 @@ function SettingsPart({ agent }: { agent: AgentSummary }) {
       </Section>
       <Instructions slug={agent.slug} />
       <WhereItWorks agent={agent} />
-      <AgentSkills agent={agent} />
-      {data?.hindsight && data.hindsight !== "off" ? <SharedMemorySettings agent={agent} /> : null}
-      <ThreadsOfAgent agent={agent} />
-      <Routes slug={agent.slug} />
       <Section
         title="Other agents"
         hint="Agents can ask each other. A request from an agent never stands in for the user's permission."
@@ -1475,8 +1470,11 @@ function SettingsPart({ agent }: { agent: AgentSummary }) {
 
 export function AgentTab({ subPath }: { subPath: string }) {
   const { data } = useAgents();
-  const slug = decodeSlug(subPath.split("/")[0] ?? "");
-  const agent = data?.agents.find((a) => a.slug === slug);
+  // The same agent the page and its header show: on the panel root a wide
+  // window falls back to the first agent, and every header button opened
+  // this tab on "Open an agent" there.
+  const agent = useCurrentAgent(subPath.split("/")[0] ?? "");
+  const slug = agent?.slug ?? "";
   const part = usePanelPart(slug);
   const top = topTabOf(part);
   const lastSettings = useLastSettingsPart(slug);
@@ -1503,7 +1501,8 @@ export function AgentTab({ subPath }: { subPath: string }) {
         </div>
       </div>
       <div
-        className="mx-4 grid grid-cols-3 gap-0.5 rounded-lg bg-secondary p-0.5"
+        // Icons only where four labels and icons fit (container ≥ 24rem).
+        className="@container mx-4 grid grid-cols-4 gap-0.5 rounded-lg bg-secondary p-0.5"
         role="tablist"
         aria-label="Agent"
       >
@@ -1517,10 +1516,18 @@ export function AgentTab({ subPath }: { subPath: string }) {
               // Settings reopens on the sub-tab last shown, General at first.
               if (t.id !== top) setPanelPart(slug, t.id === "settings" ? lastSettings : t.id);
             }}
-            className={`flex items-center justify-center gap-1.5 rounded-md py-1 text-xs font-medium transition-colors ${top === t.id ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"}`}
+            title={t.id === "routines" ? routinesLabel(agent.routines) : t.label}
+            className={`flex min-w-0 items-center justify-center gap-1 rounded-md px-1 py-1 text-xs font-medium transition-colors ${top === t.id ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"}`}
           >
-            <Icon name={PARTS[t.id].icon} fallback={PARTS[t.id].fallback} className="size-3.5" />
-            {t.label}
+            <Icon
+              name={PARTS[t.id].icon}
+              fallback={PARTS[t.id].fallback}
+              className="hidden size-3.5 shrink-0 @sm:block"
+            />
+            <span className="truncate">{t.label}</span>
+            {t.id === "routines" && agent.routines ? (
+              <span className="text-[10px] tabular-nums opacity-70">{agent.routines}</span>
+            ) : null}
           </button>
         ))}
       </div>
@@ -1542,7 +1549,7 @@ export function AgentTab({ subPath }: { subPath: string }) {
                   className="size-3.5"
                 />
               )}
-              {t.id === "routines" && agent.routines ? routinesLabel(agent.routines) : t.label}
+              {t.label}
             </button>
           ))}
         </div>
@@ -1550,7 +1557,21 @@ export function AgentTab({ subPath }: { subPath: string }) {
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
         {part === "files" ? <FilesPart slug={slug} /> : null}
         {part === "starred" ? <StarredPart slug={slug} /> : null}
-        {part === "memory" ? <MemoryPart slug={slug} name={agent.name} /> : null}
+        {part === "memory" ? (
+          <>
+            <MemoryPart slug={slug} name={agent.name} />
+            {data?.hindsight && data.hindsight !== "off" ? (
+              <SharedMemorySettings agent={agent} />
+            ) : null}
+          </>
+        ) : null}
+        {part === "skills" ? <AgentSkills agent={agent} /> : null}
+        {part === "threads" ? (
+          <>
+            <ThreadsOfAgent agent={agent} />
+            <Routes slug={slug} />
+          </>
+        ) : null}
         {part === "routines" ? <RoutinesPart slug={slug} name={agent.name} /> : null}
         {part === "settings" ? <SettingsPart agent={agent} /> : null}
       </div>

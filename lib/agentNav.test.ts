@@ -9,23 +9,30 @@ import {
   routinesLabel,
   SETTINGS_TABS,
   TOP_TABS,
+  type TopTab,
   topTabOf,
 } from "./agentNav.ts";
 
 const ALL = Object.keys(PARTS) as PanelPart[];
 
 describe("agent header", () => {
-  test("keeps two icon buttons, Starred then Artifacts", () => {
-    expect([...HEADER_PARTS]).toEqual(["starred", "files"]);
+  test("three icon buttons: Starred, Artifacts, Routines", () => {
+    expect([...HEADER_PARTS]).toEqual(["starred", "files", "routines"]);
   });
-  test("memory and routines are not header buttons", () => {
-    expect(HEADER_PARTS).not.toContain("memory");
-    expect(HEADER_PARTS).not.toContain("routines");
+  test("the ⋯ menu holds Settings and its sub-tabs", () => {
+    expect([...MENU_PARTS]).toEqual(["settings", "memory", "skills", "threads"]);
+    for (const part of MENU_PARTS) expect(topTabOf(part)).toBe("settings");
   });
   test("every part is reachable from the header or its menu, once", () => {
     const reach = [...HEADER_PARTS, ...MENU_PARTS];
     expect(new Set(reach).size).toBe(reach.length);
     expect([...reach].sort()).toEqual([...ALL].sort());
+  });
+  test("each header button opens its own top tab, under the same name", () => {
+    for (const part of HEADER_PARTS) {
+      expect(topTabOf(part)).toBe(part as TopTab);
+      expect(TOP_TABS.find((t) => t.id === part)?.label).toBe(PARTS[part].label);
+    }
   });
   test("artifacts do not use a folder icon", () => {
     expect(PARTS.files.icon).not.toMatch(/folder/i);
@@ -44,19 +51,22 @@ describe("agent header", () => {
 });
 
 describe("agent tab", () => {
-  test("three top tabs; memory and routines sit under Settings", () => {
-    expect(TOP_TABS.map((t) => t.id)).toEqual(["starred", "files", "settings"]);
+  test("four top tabs; Routines is top level, the rest under Settings", () => {
+    expect(TOP_TABS.map((t) => t.id)).toEqual(["starred", "files", "routines", "settings"]);
+    expect(topTabOf("routines")).toBe("routines");
     expect(topTabOf("memory")).toBe("settings");
-    expect(topTabOf("routines")).toBe("settings");
+    expect(topTabOf("skills")).toBe("settings");
+    expect(topTabOf("threads")).toBe("settings");
     expect(topTabOf("settings")).toBe("settings");
     expect(topTabOf("files")).toBe("files");
-    expect(SETTINGS_TABS.map((t) => t.id)).toEqual(["settings", "memory", "routines"]);
+    expect(SETTINGS_TABS.map((t) => t.id)).toEqual(["settings", "memory", "skills", "threads"]);
   });
-  test("every part has a tab", () => {
-    const shown = new Set<PanelPart>([
+  test("every part has exactly one tab", () => {
+    const shown = [
       ...TOP_TABS.map((t) => t.id).filter((id) => id !== "settings"),
       ...SETTINGS_TABS.map((t) => t.id),
-    ]);
+    ];
+    expect(new Set(shown).size).toBe(shown.length);
     expect([...shown].sort()).toEqual([...ALL].sort());
   });
   test("opens on Starred, not Memory", () => {
