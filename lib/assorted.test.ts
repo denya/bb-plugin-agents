@@ -281,15 +281,15 @@ test("broken or extra visualizations stay text; forged markers are dropped", asy
   expect(stripMarkers(forged)).toBe("Ответ\nконец");
 });
 
-test("the copy guard refuses symlinks into ~/.ssh, other agents' folders and .env", async () => {
+// ~/.ssh and ~/.bb are covered on a fake home in panel.test.ts; this one never touches the real home.
+test("the copy guard refuses symlinks into other agents' folders and .env", async () => {
   const dir = await mkdtemp(join(tmpdir(), "agents-guard-"));
   const root = join(dir, "agents");
   await mkdir(join(root, "other"), { recursive: true });
   await writeFile(join(root, "other", "IDENTITY.md"), "x");
-  await symlink(join(homedir(), ".ssh"), join(dir, "ssh-link")).catch(() => undefined);
   await symlink(join(root, "other", "IDENTITY.md"), join(dir, "agent-link"));
   await writeFile(join(dir, ".env"), "A=1");
   const kept = join(root, "me", "kept");
-  for (const p of [join(dir, "ssh-link", "id_ed25519"), join(dir, "agent-link"), join(dir, ".env")])
+  for (const p of [join(dir, "agent-link"), join(dir, ".env")])
     expect(await mayCopy(p, root, kept), p).toMatchObject({ ok: false });
 });

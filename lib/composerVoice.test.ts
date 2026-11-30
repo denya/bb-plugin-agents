@@ -2,6 +2,7 @@
 // one primary button while recording) and the recording bar below the text.
 
 import { expect, test } from "bun:test";
+import { existsSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import {
   BB_VOICE_STOP_LABEL,
@@ -23,6 +24,9 @@ test("at rest: Send needs text", () => {
   expect(sendAction(s("hi"))).toBe("send");
   expect(sendAction(s(""))).toBe("none");
 });
+
+const ASSETS =
+  "/Applications/bb.app/Contents/Resources/app.asar.unpacked/node_modules/bb-app/app/dist/assets";
 
 test("recording: Send is enabled even with no text, and stops then sends", () => {
   expect(sendEnabled(s("", true))).toBe(true);
@@ -52,14 +56,19 @@ test("Send while recording presses BB's Stop, waits while transcribing, never ar
   expect(stopPlan({ label: "Something else", disabled: false })).toBe("missing");
 });
 
-test("the names match BB's voice textarea in the installed bb.app", async () => {
-  const bundle = await findBbBundle();
-  if (!bundle) return; // no bb.app on this machine (CI): nothing to compare with
-  // Whatever the minifier names the hook, the Stop button carries these two labels.
-  expect(bundle).toMatch(
-    new RegExp(`isProcessing\\?\`${BB_VOICE_TRANSCRIBING_LABEL}\`:\`${BB_VOICE_STOP_LABEL}\``),
-  );
-});
+// Skipped, not passed, on a machine without bb.app (CI).
+test.skipIf(!existsSync(ASSETS))(
+  "the names match BB's voice textarea in the installed bb.app",
+  async () => {
+    const bundle = await findBbBundle();
+    expect(bundle).not.toBeNull();
+    if (!bundle) return;
+    // Whatever the minifier names the hook, the Stop button carries these two labels.
+    expect(bundle).toMatch(
+      new RegExp(`isProcessing\\?\`${BB_VOICE_TRANSCRIBING_LABEL}\`:\`${BB_VOICE_STOP_LABEL}\``),
+    );
+  },
+);
 
 test("after Stop and send: sends only once the transcript is in", () => {
   expect(voiceSendReady("", "hello")).toBe(true);
@@ -76,8 +85,6 @@ test("the recording bar gets BB's room below the text; at rest the line stays co
   expect(textareaPaddingBottom(true)).toBeUndefined();
 });
 
-const ASSETS =
-  "/Applications/bb.app/Contents/Resources/app.asar.unpacked/node_modules/bb-app/app/dist/assets";
 async function findBbBundle(): Promise<string | null> {
   try {
     for (const f of await readdir(ASSETS)) {
