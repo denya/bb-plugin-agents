@@ -193,7 +193,7 @@ describe("save", () => {
     expect(p.cursor[`wa:${A}`]).toBe("1");
     expect(listRoutines(rt, "s", T0)).toContain("Probe: WhatsApp 2 chats every 15 min");
   });
-  test("the Cafe shape: a 3-hour heartbeat cron plus a probe saves on, no confirmation", async () => {
+  test("a buyers' watch: a 3-hour heartbeat cron plus a probe saves on, no confirmation", async () => {
     const { rt } = await setup();
     await userTurn(rt);
     const out = await saveRoutine(
@@ -437,7 +437,7 @@ describe("additions", () => {
   const PROFILE = "gmail users getProfile";
   const HIST = "gmail users history list";
   const LIST = "gmail users messages list";
-  const gmail = { kind: "gmail", from: ["buyer@example.org"], terms: ["Cafe"] };
+  const gmail = { kind: "gmail", from: ["buyer@example.org"], terms: ["Acme"] };
 
   test("Gmail not logged in: one notice naming gws auth login; WhatsApp still wakes the run with its batch", async () => {
     const { rt, wa, spawned } = await setup();

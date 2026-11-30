@@ -16,7 +16,7 @@ const NOW = Date.parse("2026-11-30T18:00:00Z");
 const src: GmailSource = {
   kind: "gmail",
   from: ["buyer@example.org", "@lawfirm.example"],
-  terms: ["Cafe"],
+  terms: ["Acme"],
 };
 const st = (
   cursor: Record<string, string> = {},
@@ -59,14 +59,14 @@ describe("Gmail source", () => {
         {
           kind: "gmail",
           from: ["A@Example.org", "a@example.org", "@x.es"],
-          terms: ["Santa  Caterina"],
+          terms: ["Main  Street"],
         },
         { whatsappMessagesDb: "", telegramArchives: "" },
       ),
     ).toEqual({
       kind: "gmail",
       from: ["a@example.org", "@x.es"],
-      terms: ["Santa Caterina"],
+      terms: ["Main Street"],
     });
     expect(
       checkSource(
@@ -83,7 +83,7 @@ describe("Gmail source", () => {
   });
   test("the query is built from validated fields only", () => {
     expect(gmailQuery(src, 1000)).toBe(
-      'in:inbox -in:drafts after:1000 (from:buyer@example.org OR from:@lawfirm.example OR "Cafe")',
+      'in:inbox -in:drafts after:1000 (from:buyer@example.org OR from:@lawfirm.example OR "Acme")',
     );
     expect(gmailQuery({ kind: "gmail", from: [], terms: [] }, 5)).toBe(
       "in:inbox -in:drafts after:5 -from:me",
