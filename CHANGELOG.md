@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.21
+
+- Workers no longer wake their agent with their own result. With parent
+  notifications off, BB's guide tells a thread to send its result with
+  `bb thread tell`; a worker that did so started a second front-desk turn
+  for a result the plugin had already posted, and such a message arriving
+  mid-turn voided the answer in progress. The worker rules now say that the
+  final reply is the result and that an agent's own thread is never messaged.
+
 ## 0.2.20
 
 - Asks between agents: the caps are 10 times higher, 60 an hour and 200 a
