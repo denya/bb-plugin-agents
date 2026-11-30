@@ -20,7 +20,7 @@ import type {
   ThreadBinding,
   UserEntry,
 } from "./types.ts";
-import { gate, keepBlocked, takeBlocked } from "./verify.ts";
+import { dropBlocked, findBlocked, gate, keepBlocked } from "./verify.ts";
 
 type BindingBy = ThreadBinding["by"];
 
@@ -822,16 +822,22 @@ export async function sendAnyway(
   slug: string,
   id: string,
 ): Promise<"sent" | "queued" | "held"> {
-  const b = takeBlocked(rt, slug, id);
+  const b = findBlocked(rt, slug, id);
   if (!b) throw new Error("That message was already sent, or it waited more than a day.");
   const record = rt.store.require(slug);
-  await rt.store.saveAgent(slug);
   const task = b.task;
   const r = task.route as NonNullable<Task["route"]>;
+  // Checked before the kept message is dropped, so a refusal keeps the button working.
   const thread = await rt.sdk.threads.get({ threadId: r.threadId }).catch(() => null);
   if (!thread) throw new Error("That thread no longer exists.");
-  const why = whyNotSendable(thread, pluginThreads(rt));
+  // As when it was written: an ask may go to a hidden subthread that inherited its agent.
+  const inherited = r.rule === "ask" && rt.store.bindings.threads[r.threadId]?.by === "parent";
+  const why = whyNotSendable(
+    inherited ? { ...thread, visibility: "visible" } : thread,
+    pluginThreads(rt),
+  );
   if (why) throw new Error(why);
+  if (!dropBlocked(rt, slug, id)) throw new Error("That message was already sent.");
   r.check = { result: "override", model: "user", at: nowIso(), reason: b.reason };
   task.createdAt = nowIso();
   task.state = "queued";
@@ -839,6 +845,7 @@ export async function sendAnyway(
     (t) => t.route?.threadId === r.threadId && isRoutedOpen(t),
   );
   record.tasks.tasks.push(task);
+  await rt.store.saveAgent(slug);
   if (inFlight) {
     r.held = true;
     await rt.store.saveTasks(slug);

@@ -6,6 +6,7 @@ import { isAbsolute, join } from "node:path";
 import { cliCommand, PluginCliError } from "@get-bb/plugin-sdk";
 import { skillsText } from "./agentSkills.ts";
 import { mayCopy } from "./artifacts.ts";
+import { askText } from "./ask.ts";
 import { listForAgent, setProject, setThread, setTrusted } from "./bindings.ts";
 import { ask } from "./exchange.ts";
 import {
@@ -20,6 +21,8 @@ import { artifactsList, notesList, notesRemove, notesSave, starsList } from "./p
 import { cliFire, cliToggle, RoutineCliError, routineRows } from "./routines.ts";
 import { type ImportRow, importItems, importRoutines } from "./routines-import.ts";
 import type { Runtime } from "./runtime.ts";
+import { scrub } from "./scrub.ts";
+import { gate } from "./verify.ts";
 
 const json = { type: "boolean" as const, description: "Emit machine-readable JSON" };
 const out = (asJson: boolean | undefined, value: unknown, text: string) => ({
@@ -429,6 +432,46 @@ export function v3Commands(rt: Runtime, needAgent: (slug: string) => string) {
           { viaCli: true },
         );
         return out(options.json, r, "refused" in r ? `Refused: ${r.refused}` : "Sent.");
+      },
+    }),
+    check: cliCommand({
+      summary:
+        "For tests: run the send check on a question an agent would write into a thread; nothing is sent",
+      positionals: [
+        { name: "slug", description: "Agent slug", required: true },
+        { name: "text", description: "The agent's question", required: true, variadic: true },
+      ],
+      options: {
+        thread: { type: "string", required: true, description: "Thread id" },
+        request: { type: "string", description: "The user's request it answers" },
+        json,
+      },
+      run: async ({ positionals, options }) => {
+        const slug = needAgent(positionals.slug);
+        const t = await rt.sdk.threads.get({ threadId: options.thread });
+        const title = scrub(t.title ?? t.titleFallback ?? "Thread") || "Thread";
+        const name = rt.store.require(slug).agent.name;
+        const g = await gate(rt, slug, {
+          kind: "ask",
+          threadId: t.id,
+          title,
+          projectId: t.projectId,
+          text: askText(name, positionals.text.join(" ")),
+          userRequest: options.request ?? null,
+          similar: [],
+          tainted: false,
+        });
+        const r =
+          "send" in g
+            ? { would: "send", check: g.check, note: g.note }
+            : { would: "block", reason: g.block, check: g.check };
+        return out(
+          options.json,
+          r,
+          "send" in g
+            ? `Would send (${g.check.result}, ${g.check.model}).${g.note ? ` ${g.note}` : ""}`
+            : `Would stop it: ${g.block}`,
+        );
       },
     }),
     bind: cliCommand({

@@ -47,9 +47,11 @@ export function askCaps(agents: number): { perThreadHour: number; globalHour: nu
   };
 }
 
-/** Agents that are not archived. */
+/** Agents that are not archived, test agents (`sandbox*`) left out. */
 export function liveAgents(rt: Runtime): number {
-  return rt.store.slugs().filter((s) => !rt.store.get(s)?.agent.archivedAt).length;
+  return rt.store
+    .slugs()
+    .filter((s) => !s.startsWith("sandbox") && !rt.store.get(s)?.agent.archivedAt).length;
 }
 
 const HOUR = 3_600_000;

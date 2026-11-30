@@ -30,7 +30,7 @@ import { fakeRuntime } from "./fakes.ts";
 import { sessionCache } from "./find.ts";
 import { capItems, peek, peekGlobalCap, sessionLineItem, threadItems } from "./peek.ts";
 import { dropTitleCache, sendAnyway, threadSend, trackRoute } from "./route.ts";
-import { newAgentJson } from "./store.ts";
+import { newAgentJson, Store } from "./store.ts";
 import type { Task, UserEntry } from "./types.ts";
 import type { VerifyContext } from "./verify.ts";
 
@@ -210,6 +210,23 @@ test("ADR-0019: a failed check keeps the message; Send anyway sends the kept tex
   expect(task.route?.check?.result).toBe("override");
   // Once only.
   await expect(sendAnyway(rt, "s", notice.blockedId as string)).rejects.toThrow();
+});
+
+test("ADR-0019: a refused Send anyway keeps the message; kept messages survive a reload", async () => {
+  const { rt, byId, say } = await setup([T("thr_arch")]);
+  await setThread(rt, "thr_arch", "s");
+  rt.verifier = async () => ({ verdict: { ok: false, reason: "Нет." }, model: "m", ms: 1 });
+  await say("Спроси");
+  await threadAsk(rt, "s", { source: SRC, question: "Готово?" });
+  const id = rt.store.require("s").agent.blockedSends?.[0]?.id as string;
+  // On disk: a fresh store reads it back.
+  const again = new Store(rt.store.root);
+  await again.loadAll();
+  expect(again.require("s").agent.blockedSends?.[0]?.id).toBe(id);
+  // The thread is archived: refused, and the button still has its message.
+  (byId.get("thr_arch") as { archivedAt: number | null }).archivedAt = Date.now();
+  await expect(sendAnyway(rt, "s", id)).rejects.toThrow();
+  expect(rt.store.require("s").agent.blockedSends?.map((b) => b.id)).toEqual([id]);
 });
 
 test("ADR-0019: checker down: a client thread waits, another goes with a note, a peeked turn waits", async () => {

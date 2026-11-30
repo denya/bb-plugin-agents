@@ -102,6 +102,8 @@ is unavailable (`verifierTimeoutSec`, default 45 s), the message goes with a
 note in the log, except into a client thread (`clientAgents`,
 `clientThreadPattern`) or from a turn that peeked; those wait for the button.
 `bb agents trust` now means: send even while the checker is down.
+`bb agents check <slug> --thread <id> [--request <text>] <question>` runs the
+check on a question without sending it (for tests).
 
 ## CLI
 

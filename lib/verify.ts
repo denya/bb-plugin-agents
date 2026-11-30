@@ -83,7 +83,9 @@ export function verifierPrompt(c: VerifyContext): string {
     c.tainted ? "Note: in this turn the agent read another thread or session." : "",
     "",
     "Message:",
-    cut(c.message, 4000),
+    [...c.message].length > 4000
+      ? `${cut(c.message, 4000)}\n(The program shortened this copy for you; the real message is whole. Do not judge it as cut off.)`
+      : c.message.trim(),
     "",
     "User's request in the agent chat:",
     c.userRequest ? cut(c.userRequest, 1500) : "(none: the agent wrote this on its own)",
@@ -235,6 +237,8 @@ export const threadVerifier: Verifier = async (rt, ctx) => {
   running += 1;
   let threadId: string | null = null;
   try {
+    // After a reload the ids are set only once something needed them.
+    await rt.ensureContext().catch(() => undefined);
     if (!rt.personalProjectId || !rt.primaryHostId)
       return { outage: "no personal project", model, ms: ms() };
     const thread = await rt.sdk.threads.spawn({
@@ -399,13 +403,18 @@ export async function keepBlocked(
   return b;
 }
 
-/** Takes a kept message out for "Send anyway"; null when it was sent or expired. */
-export function takeBlocked(rt: Runtime, slug: string, id: string): BlockedSend | null {
+/** A kept message for "Send anyway"; null when it was sent or expired. */
+export function findBlocked(rt: Runtime, slug: string, id: string): BlockedSend | null {
+  const b = (rt.store.require(slug).agent.blockedSends ?? []).find((x) => x.id === id);
+  if (!b || Date.now() - Date.parse(b.at) >= BLOCKED_TTL_MS) return null;
+  return b;
+}
+
+/** Drops a kept message once it goes; false when it was already gone. */
+export function dropBlocked(rt: Runtime, slug: string, id: string): boolean {
   const agent = rt.store.require(slug).agent;
   const list = agent.blockedSends ?? [];
-  const b = list.find((x) => x.id === id);
-  if (!b) return null;
+  if (!list.some((x) => x.id === id)) return false;
   agent.blockedSends = list.filter((x) => x.id !== id);
-  if (Date.now() - Date.parse(b.at) >= BLOCKED_TTL_MS) return null;
-  return b;
+  return true;
 }
