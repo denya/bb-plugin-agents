@@ -9,10 +9,10 @@ import { mayCopy } from "./artifacts.ts";
 import { fakeRuntime } from "./fakes.ts";
 import { hindsightBase, noteItem } from "./hindsight.ts";
 import { migrateAll } from "./migrate.ts";
-import { addNote, replaceNote } from "./notes.ts";
+import { addNote, alignSync, replaceNote } from "./notes.ts";
 import { chatList } from "./ops.ts";
 import { buildSeed, SEED_MAX_CHARS, seedFrameChars, WORKER_RULES } from "./seed.ts";
-import { sensitiveKind } from "./sensitive.ts";
+import { refusedKind, sensitiveKind } from "./sensitive.ts";
 import { newAgentJson, Store } from "./store.ts";
 import { ANSWER_STYLE } from "./style.ts";
 import { LIMITS, type Note } from "./types.ts";
@@ -118,15 +118,20 @@ test("sensitive patterns; links, UUIDs and long file names are fine", () => {
     "ghp_abcdefghijklmnopqrstuvwxyz0123456789",
     "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abc",
     "key Ab3dEf6hIj9kLm2nOp5qRs8tUv1wXy4zA7bC0dE",
-  ])
+  ]) {
     expect(sensitiveKind(bad), bad).not.toBeNull();
+    // Each of these is a secret or a number: refused, not only kept local.
+    expect(refusedKind(bad), bad).not.toBeNull();
+  }
   for (const ok of [
     "id 123e4567-e89b-12d3-a456-426614174000",
     "см. https://www.notion.so/Clients-Ab3dEf6hIj9kLm2nOp5qRs8tUv1wXy4z?pvs=4",
     "файл weekly-report-for-the-accountant-november-2026-final.md",
     "Показывать таблицу «было → станет» перед правками в бюджете.",
-  ])
+  ]) {
     expect(sensitiveKind(ok), ok).toBeNull();
+    expect(refusedKind(ok), ok).toBeNull();
+  }
 });
 
 test("only https on the tailnet; no credentials; trailing dot handled", () => {
@@ -146,20 +151,55 @@ test("only https on the tailnet; no credentials; trailing dot handled", () => {
   expect(hindsightBase("https://100.100.100.100")).toMatchObject({ ok: true });
 });
 
-test("notes with document numbers, addresses, health or bank data are refused, typed by hand too", () => {
+// Made-up examples, here and below.
+const ADDRESS_AND_HEALTH = [
+  "Lives at Calle Mallorca 245, 3º 2ª",
+  "Адрес: ул. Ленина, д. 5, кв. 12",
+  "Takes 20 mg of sertraline for depression",
+  "Диагноз: диабет второго типа",
+  "Alergia a la penicilina",
+];
+
+test("notes with a secret or a card, account or document number are refused, typed by hand too", () => {
   for (const by of ["agent", "user"] as const)
     for (const text of [
       "IBAN ES9121000418450200051332 для аренды",
+      "карта 4111 1111 1111 1111",
       "NIE X1234567L",
-      "Lives at Calle Mallorca 245, 3º 2ª",
-      "Адрес: ул. Ленина, д. 5, кв. 12",
-      "Takes 20 mg of sertraline for depression",
-      "Диагноз: диабет второго типа",
+      "паспорт AB1234567",
+      "пароль: hunter2",
+      "ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+      // An address or a health fact does not carry a secret through.
+      "Адрес: ул. Ленина, д. 5, кв. 12, IBAN ES9121000418450200051332",
+      "Диагноз: диабет; пароль: hunter2",
     ]) {
       const file = { schema: 1 as const, notes: [] as Note[], retractions: [] };
       const r = addNote(file, { text, by }, true);
       expect(r.ok, `${by}: ${text}`).toBe(false);
+      if (!r.ok)
+        expect(r.reason).toMatch(/password, a token, or a card, account or document number/);
       expect(file.notes).toHaveLength(0);
+    }
+});
+
+test("an address or a health fact is saved by any agent and by hand, and never queued for shared memory", () => {
+  for (const by of ["agent", "user"] as const)
+    for (const text of ADDRESS_AND_HEALTH) {
+      // The filter still knows them: that is what keeps them on this machine.
+      expect(sensitiveKind(text), text).toMatch(/^(address|health)$/);
+      expect(refusedKind(text), text).toBeNull();
+      // Shared memory on: saved, local-only, never pending.
+      const sending = { schema: 1 as const, notes: [] as Note[], retractions: [] };
+      const a = addNote(sending, { text, by }, true);
+      expect(a.ok, `${by}: ${text}`).toBe(true);
+      if (a.ok) expect(a.note.sync.state, text).toBe("local-only");
+      // Shared memory off, then switched on for the agent: still not queued.
+      const later = { schema: 1 as const, notes: [] as Note[], retractions: [] };
+      const b = addNote(later, { text, by }, false);
+      expect(b.ok, `${by}: ${text}`).toBe(true);
+      if (b.ok) expect(b.note.sync.state).toBe("off");
+      expect(alignSync(later, true)).toBe(true);
+      expect(later.notes.map((n) => n.sync.state)).toEqual(["local-only"]);
     }
 });
 
@@ -337,34 +377,31 @@ test("the copy guard refuses symlinks into other agents' folders and .env", asyn
     expect(await mayCopy(p, root, kept), p).toMatchObject({ ok: false });
 });
 
-test("healthNotes lets an agent keep a health fact as a local-only note; other kinds still refuse", () => {
-  // Exception to PRINCIPLES 11 (). Made-up examples.
-  const health = "Takes 20 mg of sertraline for depression";
+test("a health note edits freely and stays local-only; a secret added to it refuses the edit", () => {
   const file = { schema: 1 as const, notes: [] as Note[], retractions: [] };
-  const ok = addNote(file, { text: health, by: "agent", allowHealth: true }, true);
+  const ok = addNote(file, { text: "Takes 20 mg of sertraline for depression", by: "agent" }, true);
   expect(ok.ok).toBe(true);
   if (!ok.ok) throw new Error("add");
   expect(ok.note.sync.state).toBe("local-only");
-  for (const text of [
-    "IBAN ES9121000418450200051332 для аренды",
-    "Диагноз: диабет, адрес: ул. Ленина, д. 5, кв. 12",
-    "NIE X1234567L",
-  ]) {
-    const r = addNote(file, { text, by: "user", allowHealth: true }, true);
-    expect(r.ok, text).toBe(false);
-  }
+  // An edit to another health fact, with an address: kept, still local-only.
   const edit = replaceNote(
     file,
-    { id: ok.note.id, text: "Диагноз: диабет второго типа", by: "user", allowHealth: true },
+    { id: ok.note.id, text: "Диагноз: диабет, адрес: ул. Ленина, д. 5, кв. 12", by: "user" },
     true,
   );
   expect(edit.ok).toBe(true);
-  // Without the switch the same edit is refused.
+  if (edit.ok) expect(edit.note.sync.state).toBe("local-only");
+  // A number in the edit: refused, the note keeps its text.
   const refused = replaceNote(
     file,
-    { id: ok.note.id, text: "Аллергия на пенициллин", by: "user" },
+    { id: ok.note.id, text: "Аллергия на пенициллин, NIE X1234567L", by: "user" },
     true,
   );
   expect(refused.ok).toBe(false);
   expect(file.notes).toHaveLength(1);
+  expect(file.notes[0]?.text).toBe("Диагноз: диабет, адрес: ул. Ленина, д. 5, кв. 12");
+  // Edited to plain text it goes to shared memory like any other note.
+  const plain = replaceNote(file, { id: ok.note.id, text: "Короткие ответы.", by: "user" }, true);
+  expect(plain.ok).toBe(true);
+  if (plain.ok) expect(plain.note.sync.state).toBe("pending");
 });

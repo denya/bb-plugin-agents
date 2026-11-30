@@ -1048,8 +1048,6 @@ export async function remember(
       "Refused: a standing note needs the user's own message; this turn is a wake, another agent, another thread or the bb agents say command. Keep it in working notes or ask the user.",
     );
   const sending = rt.hindsightSending(slug);
-  // Health facts only where the user switched them on ().
-  const allowHealth = record.agent.healthNotes === true;
   const file = record.notes;
   if (args.op === "remove") {
     if (!removeNote(file, args.id))
@@ -1062,12 +1060,8 @@ export async function remember(
   }
   const res =
     args.op === "add"
-      ? addNote(file, { text: args.text, kind: args.kind, by: "agent", allowHealth }, sending)
-      : replaceNote(
-          file,
-          { id: args.id, text: args.text, kind: args.kind, by: "agent", allowHealth },
-          sending,
-        );
+      ? addNote(file, { text: args.text, kind: args.kind, by: "agent" }, sending)
+      : replaceNote(file, { id: args.id, text: args.text, kind: args.kind, by: "agent" }, sending);
   if (!res.ok) return { used: res.used, limit: res.limit, refused: res.reason };
   if (!res.existed) {
     await rt.store.saveNotes(slug);

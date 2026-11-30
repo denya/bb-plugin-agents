@@ -89,9 +89,9 @@ export interface AgentJson {
   /** Skills of this agent: references to skill folders outside BB (lib/agentSkills.ts). */
   skills?: AgentSkill[];
   /**
-   * The agent may keep health facts in its own notes (exception to PRINCIPLES 11,
-   *). Such notes stay local-only. Set only by the user: the CLI,
-   * never a tool. Off when missing.
+   * No longer read. It once let one agent keep health facts in its notes; now
+   * every agent may, and such notes stay local-only (lib/sensitive.ts). Kept
+   * so agent files that carry it and `bb agents set --health-notes` still work.
    */
   healthNotes?: boolean;
 }

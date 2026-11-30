@@ -1,10 +1,10 @@
-// What a note may not hold (PRINCIPLES 11): document numbers, addresses,
-// health or bank data, and secrets. Patterns match English, Spanish and Russian
-// input: notes are the user's words, whatever language they write in.
-// Exception (): an agent the user switched `healthNotes` on for may
-// keep health facts in its own notes; callers pass { allowHealth: true } for the
-// refusal only. Sync still uses the full check, so such a note stays local-only
-// and never reaches shared memory or any outside service.
+// What a note may not hold, and what it may hold but never sends (PRINCIPLES
+// 11). Refused: secrets and the numbers that identify money or a document
+// (passwords, tokens, card and account numbers, document numbers). Kept on
+// this machine: a note that looks like an address or a health fact is saved
+// like any other, and is never copied to shared memory. Patterns match
+// English, Spanish and Russian input: notes are the user's words, whatever
+// language they write in.
 
 const UUID = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
 const URL = /https?:\/\/\S+/gi;
@@ -35,23 +35,39 @@ const PATTERNS: Array<[string, RegExp]> = [
   ],
 ];
 
-/**
- * Returns the name of the first pattern that matches, or null. allowHealth
- * skips only the health pattern; every other kind still counts.
- */
-export function sensitiveKind(
-  text: string,
-  opts: { allowHealth?: boolean | undefined } = {},
-): string | null {
-  for (const [name, re] of PATTERNS) {
-    if (opts.allowHealth && name === "health") continue;
-    if (re.test(text)) return name;
-  }
-  // A long mixed-case token with a digit, after links and UUIDs are removed.
+/** Kinds a note may hold: they only keep it off shared memory. */
+const KEPT_LOCAL: ReadonlySet<string> = new Set(["address", "health"]);
+
+/** A long mixed-case token with a digit, after links and UUIDs are removed. */
+function looksLikeToken(text: string): boolean {
   const stripped = text.replace(URL, " ").replace(UUID, " ");
   for (const m of stripped.matchAll(/[A-Za-z0-9_-]{32,}/g)) {
     const t = m[0];
-    if (/[a-z]/.test(t) && /[A-Z]/.test(t) && /\d/.test(t)) return "token";
+    if (/[a-z]/.test(t) && /[A-Z]/.test(t) && /\d/.test(t)) return true;
   }
-  return null;
+  return false;
+}
+
+/**
+ * Why a note is refused, or null: the name of the first secret or number
+ * pattern that matches. An address or a health fact never refuses a note, but
+ * a note that also holds a secret is still refused.
+ */
+export function refusedKind(text: string): string | null {
+  for (const [name, re] of PATTERNS) {
+    if (!KEPT_LOCAL.has(name) && re.test(text)) return name;
+  }
+  return looksLikeToken(text) ? "token" : null;
+}
+
+/**
+ * Why a note stays on this machine, or null: the name of the first pattern of
+ * any kind that matches. Wider than refusedKind on purpose: whatever looks
+ * sensitive is never copied to shared memory.
+ */
+export function sensitiveKind(text: string): string | null {
+  for (const [name, re] of PATTERNS) {
+    if (re.test(text)) return name;
+  }
+  return looksLikeToken(text) ? "token" : null;
 }

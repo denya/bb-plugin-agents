@@ -339,22 +339,32 @@ function UserMessage({
   // Only a message from another agent's thread can be unread; the user's own never.
   const fromElsewhere = entry.sender.kind !== "user";
   const swipe = useSwipeReply(onReply);
+  // The user's own words sit on their side, in their bubble. A message another
+  // agent, another thread or the command line wrote is an incoming one: on the
+  // other side, outlined, with a line saying where it came from. It must
+  // never look like something the user wrote.
   return (
     <div
-      className={`group/msg relative flex justify-end ${fromElsewhere ? `my-1.5 ${tint(unread)}` : "my-3"}`}
+      className={`group/msg relative flex ${fromElsewhere ? `my-1.5 justify-start ${tint(unread)}` : "my-3 justify-end"}`}
       data-entry={entry.id}
       data-unread={unread ? "1" : undefined}
+      data-sender={entry.sender.kind}
       {...swipe.handlers}
     >
       <SwipeHint dx={swipe.dx} />
-      <div className="flex min-w-0 max-w-[85%] flex-col items-end gap-1" style={swipe.style}>
+      <div
+        className={`flex min-w-0 max-w-[85%] flex-col gap-1 ${fromElsewhere ? "items-start" : "items-end"}`}
+        style={swipe.style}
+      >
         {entry.sender.kind === "agent-thread" ? (
-          <span className="text-xs text-muted-foreground">from another agent</span>
+          <span className="text-xs text-muted-foreground">From another thread, not from you</span>
         ) : entry.sender.kind === "cli" ? (
-          <span className="text-xs text-muted-foreground">from the command line</span>
+          <span className="text-xs text-muted-foreground">From the command line, not from you</span>
         ) : null}
         <div className="relative min-w-0 max-w-full">
-          <div className="whitespace-pre-wrap rounded-2xl bg-secondary px-3.5 py-2 text-sm leading-6 text-secondary-foreground [overflow-wrap:anywhere]">
+          <div
+            className={`whitespace-pre-wrap rounded-2xl px-3.5 py-2 text-sm leading-6 [overflow-wrap:anywhere] ${fromElsewhere ? "border border-border bg-background text-foreground" : "bg-secondary text-secondary-foreground"}`}
+          >
             {quote ? (
               <div className="mb-1.5 whitespace-normal">
                 <QuoteBlock by={quote.by} text={quote.text} onClick={onQuote} />
@@ -363,7 +373,7 @@ function UserMessage({
             {entry.text}
           </div>
           <ActionBar
-            align="right"
+            align={fromElsewhere ? "left" : "right"}
             starred={starred}
             onStar={onStar}
             onCopy={() => void copyToClipboard({ text: entry.text })}
@@ -371,7 +381,9 @@ function UserMessage({
           />
         </div>
         {entry.attachments.length ? (
-          <div className="flex flex-wrap justify-end gap-1">
+          <div
+            className={`flex flex-wrap gap-1 ${fromElsewhere ? "justify-start" : "justify-end"}`}
+          >
             {entry.attachments.map((a) => (
               <span
                 key={a.handle}

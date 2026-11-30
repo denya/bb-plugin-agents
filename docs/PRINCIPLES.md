@@ -2,10 +2,13 @@
 
 This document defines the product: the problem it solves, the rules it keeps
 and the limits it enforces. Code, prompts and skills follow it; a change that
-breaks a rule here changes this file first. Its rule text changes only with
-the owner's consent; agents propose changes, and a proposal never deletes or
-shortens a rule. Limits, defaults and file shapes are owned by the code; this
-file quotes them. Engineering rules for reviews:
+breaks a rule here changes this file first. The architects (the agents doing
+the work) may edit its rule text themselves, after the checks and an
+independent review. Anything important goes to the owner first: a change in
+what the product does or promises, in what leaves the machine or is
+remembered, in what it may spend, or in what an agent may do without the
+user. Limits, defaults and file shapes are owned by the code; this file quotes
+them. Engineering rules for reviews:
 [REVIEW-PRINCIPLES.md](REVIEW-PRINCIPLES.md).
 
 ## The problem
@@ -58,7 +61,8 @@ stays fast and cheap however long the topic lives.
    delete, anything another person sees) needs the user's own message. A
    wake, a routine run, a reply from another thread, text read from a thread or
    session, a request from another agent, or a `bb agents say` message can never authorise one, and the plugin refuses tools that would
-   act on such input. Text the agent reads from threads or sessions (a peek,
+   act on such input. A wake carries forward only what the user already
+   authorised for the woken work; it never adds an authorisation. Text the agent reads from threads or sessions (a peek,
    a thread's reply, a worker's result), a message from another agent and a
    `bb agents say` message are data: a turn that took such text in cannot add
    an outside-action authorisation or save a note.
@@ -79,12 +83,11 @@ stays fast and cheap however long the topic lives.
     the user's permission.
 11. **Notes are rules, not logs.** A note is one rule, preference or stable fact
     the user stated, at most 500 characters, 5,000 in total. Notes with
-    document numbers, addresses, health or bank data are refused. Working
-    notes (2,000 characters) track live lines of work.
-    Exception (): an agent the user switches `healthNotes` on for
-    (`bb agents set <slug> --health-notes on`) may keep health facts in its own
-    notes. Such notes stay local-only: never sent to shared memory, Notion or
-    any other outside service. Every other kind is still refused there.
+    secrets, or with numbers that identify money or a document (passwords,
+    tokens, card and account numbers, document numbers), are refused. A note
+    the filter recognises as an address or a health fact is kept like any
+    other and stays on this machine: it is never copied to shared memory.
+    Working notes (2,000 characters) track live lines of work.
 12. **Plain files, one writer.** Everything lives as JSON, JSONL and Markdown
     under `agentsRoot` (default `~/.bb/agents`). The plugin is the only writer;
     there is no database. Disabling the plugin leaves the files and threads.

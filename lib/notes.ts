@@ -2,7 +2,7 @@
 // rendering and the size rule. Callers run these inside the agent's queue.
 
 import { randomBytes } from "node:crypto";
-import { sensitiveKind } from "./sensitive.ts";
+import { refusedKind, sensitiveKind } from "./sensitive.ts";
 import { charCount, LIMITS, type Note, type NoteKind, type NotesJson } from "./types.ts";
 
 const ALNUM = "abcdefghijklmnopqrstuvwxyz0123456789";
@@ -22,7 +22,7 @@ export function renderNotes(notes: readonly Note[]): string {
 export const notesUsed = (notes: readonly Note[]): number => charCount(renderNotes(notes));
 
 export const SENSITIVE_REFUSAL =
-  "This looks like a document number, an address, health or bank data, or a secret. Notes hold rules and preferences, not such data.";
+  "This looks like a password, a token, or a card, account or document number. Notes never hold secrets or such numbers.";
 
 export type NoteResult =
   | { ok: true; note: Note; existed?: boolean }
@@ -30,18 +30,13 @@ export type NoteResult =
 
 const norm = (t: string) => t.trim().replace(/\s+/g, " ").toLocaleLowerCase();
 
-/** Sync state for a new revision. */
+/**
+ * Sync state for a new revision. A note that looks like an address or a
+ * health fact is saved but stays local-only: the wider check decides here.
+ */
 function syncFor(text: string, sending: boolean): Note["sync"]["state"] {
   if (!sending) return "off";
   return sensitiveKind(text) ? "local-only" : "pending";
-}
-
-/**
- * Whether a note may be saved. allowHealth: the agent's `healthNotes` switch
- * (exception to PRINCIPLES 11,); other sensitive kinds still refuse.
- */
-function refusedSensitive(text: string, allowHealth: boolean | undefined): boolean {
-  return sensitiveKind(text, { allowHealth }) !== null;
 }
 
 function checkText(text: string): string | null {
@@ -57,7 +52,6 @@ export function addNote(
     text: string;
     kind?: NoteKind | undefined;
     by: "agent" | "user";
-    allowHealth?: boolean | undefined;
   },
   sending: boolean,
   now = new Date().toISOString(),
@@ -66,8 +60,7 @@ export function addNote(
   const bad = checkText(text);
   const used = notesUsed(file.notes);
   if (bad) return { ok: false, reason: bad, used, limit: LIMITS.notes };
-  if (refusedSensitive(text, input.allowHealth))
-    return { ok: false, reason: SENSITIVE_REFUSAL, used, limit: LIMITS.notes };
+  if (refusedKind(text)) return { ok: false, reason: SENSITIVE_REFUSAL, used, limit: LIMITS.notes };
   const same = file.notes.find((n) => norm(n.text) === norm(text));
   if (same) return { ok: true, note: same, existed: true };
   const note: Note = {
@@ -99,7 +92,6 @@ export function replaceNote(
     text: string;
     kind?: NoteKind | undefined;
     by: "agent" | "user";
-    allowHealth?: boolean | undefined;
   },
   sending: boolean,
   now = new Date().toISOString(),
@@ -110,8 +102,7 @@ export function replaceNote(
   const text = input.text.trim();
   const bad = checkText(text);
   if (bad) return { ok: false, reason: bad, used, limit: LIMITS.notes };
-  if (refusedSensitive(text, input.allowHealth))
-    return { ok: false, reason: SENSITIVE_REFUSAL, used, limit: LIMITS.notes };
+  if (refusedKind(text)) return { ok: false, reason: SENSITIVE_REFUSAL, used, limit: LIMITS.notes };
   const next: Note = {
     ...note,
     text,

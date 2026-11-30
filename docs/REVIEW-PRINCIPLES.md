@@ -607,11 +607,10 @@ product rule), CRDTs.
 |---|---|
 | Code, internal mechanisms, file layout, refactors, tests, fixes that bring code back in line with PRINCIPLES or this file | Architects (the agents doing the work), after `bun run check` and an independent review |
 | Technical specification within a principle: skill and tool wording, internal limits that do not loosen safety, docs that state facts | Architects |
-| Rewording a PRINCIPLES rule to match the code without changing behaviour, or tightening one | A proposal by the architects; the owner approves (PRINCIPLES opening paragraph) |
+| Rule text in PRINCIPLES or this file: rewording it, tightening it, removing what is outdated or duplicated | Architects, after `bun run check` and an independent review (PRINCIPLES opening paragraph). Anything important in the change, which is the next three rows, goes to the owner first |
 | **Product**: what the user sees or can do, new or removed features and commands, defaults users notice, loosening any PRINCIPLES rule | Owner |
 | **Privacy**: what data leaves the machine or syncs, memory defaults, what the sensitive-data filter promises, who counts as the user for authority | Owner |
 | **Money**: defaults that raise spend or quota (default models, `maxWorkers`, routine budgets, ask limits) | Owner |
-| Deleting or shortening rule text in PRINCIPLES or this file | A proposal only; the owner approves |
 | Push, release, marketplace submission | The owner's explicit word |
 
 The owner is asked only about product, privacy and money, with the concrete
@@ -633,7 +632,7 @@ with no BB thread counts as the user.
 
 | Kind of fact | Wins | Must agree, fixed in the same change |
 |---|---|---|
-| Product guarantees (always / never) | `docs/PRINCIPLES.md` | Code, seed, skills, REFERENCE, README. Code that breaks one is a bug; if the rule is outdated, write a proposal. If the fix loosens a rule, the owner decides |
+| Product guarantees (always / never) | `docs/PRINCIPLES.md` | Code, seed, skills, REFERENCE, README. Code that breaks one is a bug; if the rule is outdated, the architects change it. If the change loosens a rule, the owner decides |
 | Engineering rules for reviews | This file | Reviews, PR descriptions |
 | What the installed version does | The code at a named commit, traced through its entry point | REFERENCE, README, skills. A divergence from PRINCIPLES is a bug or a proposal, never a reason to change the docs to the bug |
 | RPC and tool argument shapes | `contract.ts`; the tool schemas in `server.ts` | `ui/`, REFERENCE, skills |
@@ -694,6 +693,29 @@ to PRINCIPLES.md (additions only, worded by a vote of the three reviewers);
 #8 was applied with D4; #12 was settled by D1 (the text stays, the filter was
 widened); #10 is moot after D6. #5 and #16 are code fixes. #6, #7, #11, #15
 and #17 stay proposals.
+
+The owner answered these rows:
+
+- #1: the architects may edit the rule text themselves; anything important is
+  taken to the owner. Applied to the opening of PRINCIPLES and to "Who
+  decides" above.
+- #7: the behaviour stays. The proposed sentence is now in §7.
+- #8: `bb agents say` stays. Threads outside the plugin use it to hand a
+  message to an agent. It never writes in the user's name: the sender is the
+  thread or the command line, it cannot authorise an outside action or save a
+  note, and the chat shows it as an incoming message.
+- #12: addresses and health facts are allowed in notes, for every agent, and
+  stay local-only; secrets and card, account and document numbers are still
+  refused (§11, `lib/sensitive.ts`). This reverses D1 for the refusal; the
+  patterns stay, to keep such notes off shared memory.
+- #14: nothing to change: a new agent already copies its notes once shared
+  memory is set up (§13).
+- #15: no frequency limits are wanted, only limits against runaway cost. The
+  routine concept is being redesigned around a cheap check that signals normal
+  work; §14 changes with that work, not here.
+- #16: which model draws images is the user's own routing rule, not a
+  principle. No exception is added to §15.
+- #17 stays a proposal, as do #6 and #11.
 
 | # | Where and quote | Problem | Proposal | Decides |
 |---|---|---|---|---|

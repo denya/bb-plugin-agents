@@ -88,7 +88,8 @@ independent switches:
   connection works well here. Set `hindsightHeaders`, `hindsightBank` (start
   with a scratch bank), then `hindsightUrl` (only `https` on `*.ts.net` or
   `100.64.0.0/10`, that is, over Tailscale), then `hindsightEnabled`. Front
-  desks get a recall tool, and notes are copied to the bank. A new non-sandbox
+  desks get a recall tool, and notes are copied to the bank, except those that
+  look like an address or a health fact (below). A new non-sandbox
   agent copies its notes when shared memory is set up at the time it is
   created; turn it off per agent in its settings (`Copy this agent's notes to shared
   memory`) or with `bb agents set <slug> --sync off`. Agents created earlier
@@ -117,14 +118,15 @@ note in the log, except into a client thread (`clientAgents`,
 `bb agents check <slug> --thread <id> [--request <text>] <question>` runs the
 check on a question without sending it (for tests).
 
-### Health notes
+### What notes refuse, and what stays on this machine
 
-Notes refuse health data (PRINCIPLES 11). `bb agents set <slug> --health-notes on`
-(refused from the plugin's own threads; no tool can set it) lets that agent keep
-health facts in its own notes, from the agent or the panel (). Such a
-note is local-only: it is never sent to shared memory. Document numbers,
-addresses, bank data and secrets are still refused. `--health-notes off` turns it
-back off; notes already saved stay.
+Notes refuse secrets and the numbers that identify money or a document:
+passwords, tokens, card and account numbers, document numbers (PRINCIPLES 11).
+A note that looks like an address or a health fact is saved like any other,
+from the agent or the panel, for every agent. Such a note is local-only: it is
+never sent to shared memory, also when the agent copies its other notes there.
+`bb agents set <slug> --health-notes on|off` is no longer needed and changes
+nothing; it is accepted so older commands do not fail.
 
 ### Delegates
 

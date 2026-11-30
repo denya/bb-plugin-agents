@@ -115,18 +115,23 @@ test("bindings, trust, owners and notes cannot be changed through the CLI from t
   expect(() => refuseFromPluginThread(rt, undefined, "Trust")).not.toThrow();
 });
 
-test("a health note is kept only by an agent with healthNotes on ()", async () => {
+test("a health note is kept by any agent: the old healthNotes switch no longer decides", async () => {
   // Made-up example.
   const note = { target: "note", op: "add", text: "Takes 20 mg of sertraline daily" } as const;
-  const on = await withUserMessage();
-  on.store.require("s").agent.frontDesk.turnEntryId = on.entryId;
-  on.store.require("s").agent.healthNotes = true;
-  const kept = await remember(on.rt, "s", note);
-  expect(kept.refused).toBeUndefined();
-  expect(on.store.require("s").notes.notes).toHaveLength(1);
-  const off = await withUserMessage();
-  off.store.require("s").agent.frontDesk.turnEntryId = off.entryId;
-  const res = await remember(off.rt, "s", note);
-  expect(res.refused).toMatch(/health/);
-  expect(off.store.require("s").notes.notes).toHaveLength(0);
+  for (const switched of [true, false]) {
+    const a = await withUserMessage();
+    a.store.require("s").agent.frontDesk.turnEntryId = a.entryId;
+    if (switched) a.store.require("s").agent.healthNotes = true;
+    const kept = await remember(a.rt, "s", note);
+    expect(kept.refused, `healthNotes ${switched}`).toBeUndefined();
+    expect(a.store.require("s").notes.notes).toHaveLength(1);
+    // A secret is refused all the same.
+    const secret = await remember(a.rt, "s", {
+      target: "note",
+      op: "add",
+      text: "пароль: hunter2",
+    });
+    expect(secret.refused, `healthNotes ${switched}`).toMatch(/password, a token/);
+    expect(a.store.require("s").notes.notes).toHaveLength(1);
+  }
 });

@@ -210,7 +210,7 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
     }),
     set: cliCommand({
       summary:
-        "Change an agent: --section <name> | --no-section, --model, --provider, --reasoning, --emoji, --tags, --sync on|off, --delegates <agents> | --no-delegates, --health-notes on|off",
+        "Change an agent: --section <name> | --no-section, --model, --provider, --reasoning, --emoji, --tags, --sync on|off, --delegates <agents> | --no-delegates",
       positionals: [{ name: "slug", description: "Agent slug", required: true }],
       options: {
         section: { type: "string", description: "Section name" },
@@ -232,7 +232,8 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
         "no-delegates": { type: "boolean", description: "Remove all delegates" },
         "health-notes": {
           type: "string",
-          description: "Let this agent keep health facts in its notes (local only): on | off",
+          description:
+            "No longer needed: every agent keeps health facts in its notes, on this machine only. Accepted so older commands do not fail: on | off",
         },
         json,
       },
