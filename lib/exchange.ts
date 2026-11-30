@@ -97,7 +97,7 @@ function sourceOf(
   rt: Runtime,
   from: string,
   about: string | undefined,
-  viaCli: string | null,
+  direct: string | null,
 ): { label: string; quote: string } | null {
   const name = rt.store.require(from).agent.name;
   const result = (t: Task | undefined) =>
@@ -108,8 +108,7 @@ function sourceOf(
         }
       : null;
   if (about) return result(rt.store.require(from).tasks.tasks.find((t) => t.ref === about));
-  if (viaCli !== null)
-    return { label: "команда bb agents ask (тест), не слова пользователя", quote: viaCli };
+  if (direct !== null) return { label: "a direct test call, not the user's words", quote: direct };
   const e = turnEntry(rt, from);
   if (e) {
     if (e.sender.kind === "user")
@@ -155,7 +154,8 @@ export async function ask(
   rt: Runtime,
   from: string,
   args: AskArgs,
-  opts: { now?: number; viaCli?: boolean } = {},
+  // `direct`: tests only; calls ask() with no asking turn behind it.
+  opts: { now?: number; direct?: boolean } = {},
 ): Promise<{ state: "sent" } | { refused: string }> {
   const now = opts.now ?? Date.now();
   const to = findAgent(rt, args.agent);
@@ -173,7 +173,7 @@ export async function ask(
         return { refused: `«${other.name}» does not take requests from other agents.` };
       if (isSandbox(from) !== isSandbox(to))
         return { refused: `«${other.name}» cannot be asked from here.` };
-      const ctx = opts.viaCli ? null : exchangeOfTurn(rt, from);
+      const ctx = opts.direct ? null : exchangeOfTurn(rt, from);
       const depth = ctx ? ctx.depth + 1 : 1;
       const chain = ctx ? ctx.chain : [from];
       if (depth > MAX_DEPTH)
@@ -195,7 +195,7 @@ export async function ask(
         return { refused: "Too many requests to other agents this hour; tell the user and stop." };
       if (since(DAY).length >= rt.settings.agentAsksPerDay)
         return { refused: "Too many requests to other agents today; tell the user and stop." };
-      const src = sourceOf(rt, from, args.about, opts.viaCli ? args.request : null);
+      const src = sourceOf(rt, from, args.about, opts.direct ? args.request : null);
       if (!src)
         return {
           refused:

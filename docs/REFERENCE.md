@@ -117,9 +117,7 @@ memory [--flush] | worker-model … | routine list <slug> | routine fire <slug>
 <title|id> [--key k] [--data text] | routine add <slug> --file <abs path>|--spec
 <json> | routine import <abs path> | routine enable|disable <slug> <title|id> |
 bind <slug> --thread <id> | unbind --thread <id> | own <slug> --project <id>
-[--existing] | disown --project <id> | threads <slug> | ask <from> <to> …` — all
-take `--json`. `ask` exists for tests: one agent asks another with the same
-checks as `agents_ask`.
+[--existing] | disown --project <id> | threads <slug>` — all take `--json`.
 
 ### Adding routines from a file
 

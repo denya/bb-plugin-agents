@@ -8,7 +8,6 @@ import { skillsText } from "./agentSkills.ts";
 import { mayCopy } from "./artifacts.ts";
 import { askText } from "./ask.ts";
 import { listForAgent, setProject, setThread, setTrusted } from "./bindings.ts";
-import { ask } from "./exchange.ts";
 import {
   addAgentSkill,
   removeAgentSkill,
@@ -413,25 +412,6 @@ export function v3Commands(rt: Runtime, needAgent: (slug: string) => string) {
               ? "Shared memory: connected."
               : `Shared memory can't be reached since ${st.downSince ?? "?"}${st.reason ? ` (${st.reason})` : ""}.`;
         return out(options.json, st, `${head}\nPending: ${st.pending} · failed: ${st.failed}`);
-      },
-    }),
-    ask: cliCommand({
-      summary: "For tests: agent <from> asks agent <to>, with the same checks as agents_ask",
-      positionals: [
-        { name: "from", description: "Asking agent", required: true },
-        { name: "to", description: "Asked agent (name or slug)", required: true },
-        { name: "text", description: "Request", required: true, variadic: true },
-      ],
-      options: { json },
-      run: async ({ positionals, options }) => {
-        const from = needAgent(positionals.from);
-        const r = await ask(
-          rt,
-          from,
-          { agent: positionals.to, request: positionals.text.join(" ") },
-          { viaCli: true },
-        );
-        return out(options.json, r, "refused" in r ? `Refused: ${r.refused}` : "Sent.");
       },
     }),
     check: cliCommand({

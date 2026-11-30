@@ -204,7 +204,7 @@ test("pair, hour and day limits with a fake clock", async () => {
   ]);
   const t0 = Date.parse("2026-11-27T10:00:00Z");
   const go = (to: string, min: number) =>
-    ask(rt, "sandbox-a", { agent: to, request: "x" }, { now: t0 + min * 60_000, viaCli: true });
+    ask(rt, "sandbox-a", { agent: to, request: "x" }, { now: t0 + min * 60_000, direct: true });
   for (let i = 0; i < 3; i++) expect(await go("sandbox-b", i)).toEqual({ state: "sent" });
   expect(await go("sandbox-b", 3)).toMatchObject({
     refused: expect.stringContaining("three times"),
@@ -234,16 +234,16 @@ test("switches and the sandbox wall", async () => {
   const rt = await world(["sandbox-a", "sandbox-b", "budget-x"]);
   rt.store.require("sandbox-b").agent.mayBeAsked = false;
   expect(
-    await ask(rt, "sandbox-a", { agent: "sandbox-b", request: "x" }, { viaCli: true }),
+    await ask(rt, "sandbox-a", { agent: "sandbox-b", request: "x" }, { direct: true }),
   ).toMatchObject({
     refused: expect.stringContaining("SANDBOX B"),
   });
   expect(rt.askableAgents("sandbox-a").map((a) => a.slug)).not.toContain("sandbox-b");
   expect(
-    await ask(rt, "sandbox-a", { agent: "budget-x", request: "x" }, { viaCli: true }),
+    await ask(rt, "sandbox-a", { agent: "budget-x", request: "x" }, { direct: true }),
   ).toHaveProperty("refused");
   expect(
-    await ask(rt, "budget-x", { agent: "sandbox-a", request: "x" }, { viaCli: true }),
+    await ask(rt, "budget-x", { agent: "sandbox-a", request: "x" }, { direct: true }),
   ).toHaveProperty("refused");
 });
 
@@ -302,7 +302,7 @@ test("crossing asks and returns never nest two agents' queues", async () => {
           rt,
           "sandbox-a",
           { agent: "sandbox-b", request: `a${i}` },
-          { viaCli: true, now: i * 3_600_000 * 2 },
+          { direct: true, now: i * 3_600_000 * 2 },
         ),
       ),
     );
@@ -312,7 +312,7 @@ test("crossing asks and returns never nest two agents' queues", async () => {
           rt,
           "sandbox-b",
           { agent: "sandbox-a", request: `b${i}` },
-          { viaCli: true, now: i * 3_600_000 * 2 },
+          { direct: true, now: i * 3_600_000 * 2 },
         ),
       ),
     );
