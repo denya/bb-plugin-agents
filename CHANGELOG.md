@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- Notes with an address or health data are refused, typed by hand too
+  (PRINCIPLES 11); before, only numbers and secrets were caught, and only
+  in notes the agent saved.
+- `bb agents say` is never the user's own message: from a terminal the
+  sender is `cli` ("from the command line" in the chat), so it cannot
+  authorise outside actions, write into threads or approve routines.
+- `bb agents ask` (a test command) is removed.
+- When several threads fit, the agent sends to the best one and asks only
+  with the candidates the plugin returns; `agent-discovery` now says so.
+- New agents copy their notes to shared memory when Hindsight is set up;
+  switch it off per agent. Existing agents keep their switch.
+- English only: the chat's unread line and buttons, thread and agent-ask
+  templates, dates and skill examples no longer switch to Russian.
+- `lib/cli3.ts` is now `lib/cliMore.ts`; `lib/v3.test.ts` is
+  `lib/assorted.test.ts`.
 - Agent header: the ⋯ menu opened nowhere where BB's page header became a
   containing block for `position: fixed` (the popup was offset by the
   header and clipped). Menus now portal to the page body with BB's overlay
