@@ -1118,6 +1118,10 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       await store.run(requireSlug(slug), () => takeBack(rt, slug, task));
       return { ok: true as const };
     },
+    "route.sendAnyway": async ({ slug, id }) => {
+      const state = await store.run(requireSlug(slug), () => sendAnyway(rt, slug, id));
+      return { state };
+    },
     // The opaque row key is a hash of the thread id; ids never reach the page.
     "routes.list": ({ slug }) => ({
       routes: store.require(requireSlug(slug)).routes.routes.map((r) => ({
@@ -1146,10 +1150,6 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     "files.read": ({ slug, file }) => filesRead(rt, requireSlug(slug), file),
     "files.write": (input) => filesWrite(rt, { ...input, slug: requireSlug(input.slug) }),
     "agent.reset": ({ slug }) => store.run(requireSlug(slug), () => rt.resetCheck(slug, true)),
-    "route.sendAnyway": async ({ slug, id }) => {
-      const state = await store.run(requireSlug(slug), () => sendAnyway(rt, slug, id));
-      return { state };
-    },
     "frontdesk.retry": async ({ slug }) => {
       await rt.retryFrontDesk(requireSlug(slug));
       return { ok: true as const };

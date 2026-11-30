@@ -93,6 +93,7 @@ export function AgentHeaderTitle({ subPath }: { subPath: string }) {
       </button>
       {status ? (
         // The status toggles the background-work panel: no extra header icon.
+        // Hidden on a phone, where it would squeeze the name: ⋯ has it there.
         <button
           type="button"
           onClick={toggleBackground}
