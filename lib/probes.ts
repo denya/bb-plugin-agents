@@ -15,7 +15,7 @@
 // store.run; the sweep takes each agent's queue in turn.
 
 import { type FSWatcher, watch } from "node:fs";
-import { readFile, realpath, rename } from "node:fs/promises";
+import { readdir, readFile, realpath, rename, stat } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { z } from "zod";
 import { sha256 } from "./ids.ts";
@@ -1214,4 +1214,96 @@ export async function cliPoke(
     const out = await checkProbe(rt, slug, p, "poke", now);
     return { ...base, status: out.status, note: out.note ?? null };
   });
+}
+
+// ----- live check of the sources -------------------------------------------------------
+
+export interface SourceHealth {
+  source: string;
+  ok: boolean;
+  /** Counts and ages only: never a chat name, a sender or text. */
+  detail: string;
+}
+
+/**
+ * `bb agents probes check`: reads every configured source once from the plugin
+ * process, the way a probe does (read-only). WhatsApp: the store's newest row
+ * and age; each Telegram archive: snapshot age and newest message id; Gmail:
+ * whether gws answers and the mailbox's history id.
+ */
+export async function probeSourcesHealth(rt: Runtime, now = Date.now()): Promise<SourceHealth[]> {
+  const s = rt.settings;
+  gwsBinary.path = expandTilde(s.gwsBinary);
+  const out: SourceHealth[] = [];
+  const wa = expandTilde(s.whatsappMessagesDb);
+  try {
+    const rows = await probeIO.sql(
+      wa,
+      "SELECT max(rowid) AS r, count(DISTINCT chat_jid) AS c, max(timestamp) AS t FROM messages",
+    );
+    const r = rows[0] ?? {};
+    const age = Math.round((now - Date.parse(String(r.t).replace(" ", "T"))) / MINUTE);
+    out.push({
+      source: "WhatsApp",
+      ok: true,
+      detail: `newest row ${String(r.r)}, ${String(r.c)} chats, newest message ${Number.isFinite(age) ? `${age} min ago` : "unknown"}`,
+    });
+  } catch (err) {
+    out.push({ source: "WhatsApp", ok: false, detail: errMessage(err) });
+  }
+  for (const path of await telegramArchivePaths(s.telegramArchives)) {
+    try {
+      const file = await realpath(path);
+      const ageMin = Math.round((now - (await stat(file)).mtimeMs) / MINUTE);
+      const rows = await probeIO.sql(file, "SELECT max(message_id) AS r FROM messages");
+      out.push({
+        source: `Telegram ${path}`,
+        ok: true,
+        detail: `snapshot ${ageMin} min old, newest message_id ${String(rows[0]?.r)}`,
+      });
+    } catch (err) {
+      out.push({ source: `Telegram ${path}`, ok: false, detail: errMessage(err) });
+    }
+  }
+  try {
+    const r = await readSource(
+      { kind: "gmail", from: [], terms: [] },
+      { cursor: {}, seen: new Set(), coveredUntil: null },
+      now,
+      probeIO.sql,
+      probeIO.gws,
+    );
+    out.push({ source: "Gmail (gws)", ok: true, detail: `history id ${r.max[GMAIL_KEY] ?? "?"}` });
+  } catch (err) {
+    out.push({ source: "Gmail (gws)", ok: false, detail: errMessage(err) });
+  }
+  return out;
+}
+
+/** The archives the setting names, with `*` expanded over existing folders. */
+async function telegramArchivePaths(setting: string): Promise<string[]> {
+  const found: string[] = [];
+  for (const raw of setting
+    .split(",")
+    .map((x) => x.trim())
+    .filter(Boolean)) {
+    const full = expandTilde(raw);
+    const parts = full.split("/");
+    const i = parts.findIndex((x) => x.includes("*"));
+    if (i < 0) {
+      found.push(full);
+      continue;
+    }
+    const parent = parts.slice(0, i).join("/") || "/";
+    const re = new RegExp(
+      `^${parts[i]
+        ?.split("*")
+        .map((x) => x.replace(/[.+?^${}()|[\]\\]/g, "\\$&"))
+        .join(".*")}$`,
+    );
+    const names = await readdir(parent).catch(() => [] as string[]);
+    for (const n of names.sort())
+      if (re.test(n)) found.push([parent, n, ...parts.slice(i + 1)].join("/"));
+  }
+  return found;
 }
