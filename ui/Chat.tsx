@@ -1614,7 +1614,11 @@ export function AgentChat({
   // The "N new" line left (everything under it read): a landing on it stops
   // before the resize, so the reading keeper puts back what they read.
   useLayoutEffect(() => {
-    if (!hasLine && following.current === "line") following.current = null;
+    if (hasLine || following.current !== "line") return;
+    following.current = null;
+    // The follow is over, and with it our own scroll's window: a scroll of
+    // theirs in what was left of it would not have counted.
+    ownScrollUntil.current = 0;
   }, [hasLine]);
   // The landing follows late growth (B-124): every change of the content's
   // or the list's size lands again, until they scroll the list themselves
@@ -1642,8 +1646,11 @@ export function AgentChat({
         jumping: jumping(jumpUntil.current, Date.now()),
         lineOnPage: !!el.querySelector("[data-unread-line]"),
       });
-      if (step === "stop") following.current = null;
-      else if (step !== "wait" && el.clientHeight > 0) landOn(el, step);
+      if (step === "stop") {
+        // The line left the page: the follow and our own scroll's window end.
+        if (following.current) ownScrollUntil.current = 0;
+        following.current = null;
+      } else if (step !== "wait" && el.clientHeight > 0) landOn(el, step);
       setToEnd(showToEnd(el, inWindow.current));
     });
     ro.observe(content);

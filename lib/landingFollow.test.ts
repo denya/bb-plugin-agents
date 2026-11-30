@@ -47,7 +47,7 @@ test("only an input that scrolls ends the follow: a tap or a press never does", 
   expect(scrollsByInput("touchmove")).toBe(true);
   expect(scrollsByInput("touchstart")).toBe(false);
   expect(scrollsByInput("pointerdown")).toBe(false);
-  for (const key of ["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "])
+  for (const key of ["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " ", "Spacebar"])
     expect(scrollsByInput("keydown", key)).toBe(true);
   for (const key of ["Tab", "Enter", "Escape", "a", "Shift", null])
     expect(scrollsByInput("keydown", key)).toBe(false);
@@ -87,4 +87,13 @@ test("followTakenOver: their scroll with no change of size ends the follow", () 
   expect(followTakenOver(landed, { ...landed, scrollTop: 1100, clientHeight: 600 })).toBe(false);
   // Before the first landing frame there is nothing to compare with.
   expect(followTakenOver(null, landed)).toBe(false);
+  // The edges: one pixel of drift is not a scroll; content that shrank is a change of size.
+  expect(followTakenOver(landed, { ...landed, scrollTop: 1167 })).toBe(false);
+  expect(followTakenOver(landed, { ...landed, scrollTop: 1166.9 })).toBe(true);
+  expect(followTakenOver(landed, { ...landed, scrollTop: 1000, scrollHeight: 1700 })).toBe(false);
+});
+
+test("ownScrollEvent: the window ends at its last millisecond", () => {
+  expect(ownScrollEvent(1149, 1150, null)).toBe(false);
+  expect(ownScrollEvent(1150, 1150, null)).toBe(true);
 });
