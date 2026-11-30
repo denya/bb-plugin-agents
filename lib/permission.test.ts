@@ -44,6 +44,20 @@ describe("permission mode fitted to the provider", () => {
     });
   });
 
+  test("never full: a full setting becomes accept-edits on every provider", () => {
+    for (const id of ["acp-antigravity", "acp-grok", "claude-code", "codex"])
+      expect(fitPermissionMode(id, "full", MODES[id] ?? null)).toEqual({ mode: "accept-edits" });
+    expect(fitPermissionMode("x", "full", null)).toEqual({ mode: "accept-edits" });
+    const r = fitPermissionMode("only-full", "full", ["full"]);
+    expect("error" in r && r.error).toContain("does not start threads");
+  });
+
+  test("Neon and other accept-edits/full providers get accept-edits for any setting", () => {
+    for (const wanted of ["auto", "accept-edits", "full"] as const)
+      for (const id of ["acp-antigravity", "acp-grok"])
+        expect(fitPermissionMode(id, wanted, MODES[id] ?? null)).toEqual({ mode: "accept-edits" });
+  });
+
   test("never falls back to full", () => {
     const r = fitPermissionMode("only-full", "auto", ["full"]);
     expect("error" in r && r.error).toContain("only-full");

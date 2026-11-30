@@ -19,7 +19,9 @@ export function fitPermissionMode(
   wanted: PermissionMode,
   supported: readonly string[] | null,
 ): { mode: PermissionMode } | { error: string } {
-  if (!supported?.length || supported.includes(wanted)) return { mode: wanted };
+  // "full" is never used, even if a setting asks for it: it falls to accept-edits.
+  const safe: PermissionMode = wanted === "full" ? "accept-edits" : wanted;
+  if (!supported?.length || supported.includes(safe)) return { mode: safe };
   const mode = FALLBACK.find((m) => supported.includes(m));
   if (mode) return { mode };
   return {
