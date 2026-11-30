@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.0 — first public release (unreleased)
+## Unreleased
 
 - Agent header: the ⋯ menu opened nowhere where BB's page header became a
   containing block for `position: fixed` (the popup was offset by the
@@ -23,6 +23,9 @@
   what waits and where Open leads, with Answer/Show, Open thread and
   Dismiss (`tasks.dismissNeeds`; the task keeps its state, a new question
   shows again). The pill's tooltip names the work.
+
+## 0.2.1
+
 - Background work panel beside an agent's chat: what runs for that agent
   now. Needs you (with the worker's question or approval text), Running
   (model, time), Queued (waits for a free slot, with "N of M busy", or for
@@ -36,7 +39,6 @@
   across agents and reloads. When the chat area is under 720 px (a phone, or
   BB's side panel open beside the chat) it is a sheet over the chat, up to
   360 px, that closes on a tap beside it, on Escape or after opening an item. `tasks.list` now returns `maxWorkers`.
-
 - Skills of an agent: attach skill folders (a `SKILL.md` with name and
   description) to one agent in Settings → Skills or with `bb agents skills
   <agent> add <folder>` / `rm <name>`. Stored as references in agent.json,
@@ -67,6 +69,25 @@
   Memory and Routines under Settings, and opens on Starred. At 360 px the
   header is one row and the "N working" line hides, so the name stays
   readable. Own `agents-*` icons, since BB lacks these lucide names.
+- Reply to any message, as in Telegram: Reply in the hover bar (always shown
+  on a phone) or swipe a message left. The composer shows the quoted message
+  with ✕; the sent reply carries a quote block that jumps to the original.
+  The server derives the work from the replied message (a card's task, the
+  task an agent message was about, a reply's own target) and gives the front
+  desk `Reply target` plus the quoted text; a reply to a routed message's
+  card goes to that thread.
+- Agents tab on a phone: the panel root shows an overview of all live
+  agents in your sections and order (name, unread, last line and its time,
+  how many need you and how many are working); a tap opens the agent. The
+  header no longer goes bare over the first agent's chat: page, header and
+  sidebar share one resolver. `agents.list` summaries carry `lastAt`.
+- Agent VM link: `agents_task_start` takes `computer: true`. With the Agent
+  VM plugin (id `vm`) installed and its VM reachable, the agent gets its own
+  browser place (created on first use) and the worker starts with the
+  `browser_*` tools; without it the call is refused with a plain reason.
+
+## 0.2.0 — first public release
+
 - Composer keys exactly as in BB's own composer (measured in BB): on a
   desktop Enter, Cmd/Ctrl+Enter and Alt+Enter send, Shift+Enter is a new line,
   Cmd+Shift+Enter does nothing; on a phone (`pointer: coarse`) nothing sends
@@ -92,13 +113,6 @@
 - Thread list: the agent mark is off by default (`showAgentInSidebar`); when
   on it is one emoji with the name on hover. bb draws plugin row marks on a
   second line, so rows with an agent grow taller.
-- Reply to any message, as in Telegram: Reply in the hover bar (always shown
-  on a phone) or swipe a message left. The composer shows the quoted message
-  with ✕; the sent reply carries a quote block that jumps to the original.
-  The server derives the work from the replied message (a card's task, the
-  task an agent message was about, a reply's own target) and gives the front
-  desk `Reply target` plus the quoted text; a reply to a routed message's
-  card goes to that thread.
 - README, `PLUGIN_OVERVIEW.md`, `docs/PRINCIPLES.md`, MIT license.
 
 ## 0.1.0 — private
