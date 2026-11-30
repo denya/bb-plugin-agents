@@ -157,3 +157,40 @@ test("a spawn error is an outage, not a pass", async () => {
   const out = await threadVerifier(rt, ctx);
   expect(out).toMatchObject({ outage: "provider down" });
 });
+
+// B-108: a send that never left, and the user's own words again in another
+// message of theirs, are not repeats.
+test("duplicate: a send that never left is not one; a failure after the thread took it still is", () => {
+  const now = Date.now();
+  const t = (route: Record<string, unknown>, state: string) =>
+    ({
+      brief: "Готово?",
+      state,
+      createdAt: new Date(now - 60_000).toISOString(),
+      route: { threadId: "thr_a", turnId: null, deliverySeq: null, ...route },
+    }) as unknown as Task;
+  // Refused or failed before the thread took it: sending again is the retry.
+  expect(duplicateProblem([t({}, "failed")], "thr_a", "Готово?", now)).toBeNull();
+  // Delivered, then the thread's turn failed: it did go.
+  expect(duplicateProblem([t({ deliverySeq: 7 }, "failed")], "thr_a", "Готово?", now)).toBeTruthy();
+  expect(duplicateProblem([t({ turnId: "t1" }, "failed")], "thr_a", "Готово?", now)).toBeTruthy();
+  // Still on its way: a repeat.
+  expect(duplicateProblem([t({}, "queued")], "thr_a", "Готово?", now)).toBeTruthy();
+});
+
+test("duplicate: the user's own words again in another message of theirs are a new message", () => {
+  const now = Date.now();
+  const sent = {
+    brief: "Иванову: да",
+    state: "done",
+    turn: "c_000010",
+    createdAt: new Date(now - 60_000).toISOString(),
+    route: { threadId: "thr_a", turnId: "t1", deliverySeq: 3 },
+  } as unknown as Task;
+  // Another message of the user's with the same words: goes.
+  expect(duplicateProblem([sent], "thr_a", "Иванову: да", now, "c_000014")).toBeNull();
+  // The same message routed twice in its own turn: a repeat.
+  expect(duplicateProblem([sent], "thr_a", "Иванову: да", now, "c_000010")).toBeTruthy();
+  // Not the user's words passed on (an agent's own question): compared by text as before.
+  expect(duplicateProblem([sent], "thr_a", "Иванову: да", now, null)).toBeTruthy();
+});

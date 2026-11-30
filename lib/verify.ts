@@ -127,20 +127,33 @@ export function parseVerdict(text: string): Verdict {
 
 const norm = (s: string) => oneLine(s).toLocaleLowerCase();
 
-/** The same text from this agent into this thread within the hour: stopped without a model. */
+/**
+ * The same text from this agent into this thread within the hour: stopped
+ * without a model. Two things are not a repeat:
+ * - a send that never left (it was refused, or failed before the thread took
+ *   it): sending it again is the retry, not a second copy;
+ * - the user's own words passed on verbatim from another message of theirs
+ *   (`verbatimTurn`, the turn that sends them now): a second «да» into the
+ *   same thread is a new message of the user's, not the agent repeating itself.
+ */
 export function duplicateProblem(
   tasks: readonly Task[],
   threadId: string,
   text: string,
   now = Date.now(),
+  verbatimTurn: string | null = null,
 ): string | null {
   const t = norm(text);
+  const neverLeft = (x: Task) =>
+    x.state === "failed" && !x.route?.turnId && (x.route?.deliverySeq ?? null) === null;
   const dup = tasks.some(
     (x) =>
       x.route?.threadId === threadId &&
       x.state !== "stopped" &&
+      !neverLeft(x) &&
       now - Date.parse(x.createdAt) < 3_600_000 &&
-      norm(x.brief) === t,
+      norm(x.brief) === t &&
+      !(verbatimTurn !== null && !!x.turn && x.turn !== verbatimTurn),
   );
   return dup ? "The same message went to this thread less than an hour ago." : null;
 }
@@ -350,7 +363,21 @@ export async function gate(
   },
 ): Promise<Gate> {
   const at = new Date().toISOString();
-  const dup = duplicateProblem(rt.store.require(slug).tasks.tasks, input.threadId, input.text);
+  // The user's own message being passed on: which message of theirs it is.
+  const record = rt.store.require(slug);
+  const turnId = record.agent.frontDesk.turnEntryId;
+  const turn = turnId ? rt.store.entry(slug, turnId) : undefined;
+  const verbatimTurn =
+    input.kind === "verbatim" && turn?.kind === "user" && turn.sender.kind === "user"
+      ? turn.id
+      : null;
+  const dup = duplicateProblem(
+    record.tasks.tasks,
+    input.threadId,
+    input.text,
+    Date.now(),
+    verbatimTurn,
+  );
   if (dup) return { block: dup, check: { result: "fail", model: "code", at, reason: dup } };
   const lists = await contextLists(rt, slug, input.threadId);
   const ctx: VerifyContext = {
