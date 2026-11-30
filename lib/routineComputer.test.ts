@@ -98,14 +98,25 @@ describe("browser routines", () => {
     expect(calls).toContain("owner_bind_thread");
   });
 
-  test("1Password not connected: no login line in the brief", async () => {
+  test("1Password not connected: the brief points to browser_request_login, not to a fill", async () => {
     const { rt, spawned } = await setup({ secrets: false });
     const saved = await saveRoutine(rt, "s", { ...daily, computer: true }, NOW);
     if (!("id" in saved)) throw new Error("expected a save");
     await fireRoutine(rt, "s", saved.id, { cause: "manual", scheduledFor: null, now: NOW });
     const brief = spawned[0]?.input[0]?.text ?? "";
     expect(brief).toContain('own place "agent-s"');
-    expect(brief).not.toContain("browser_fill_secret");
+    expect(brief).toContain("1Password is not connected yet");
+    expect(brief).toContain("browser_request_login");
+  });
+
+  test("an older VM plugin (no secrets field): no mention of browser_request_login", async () => {
+    const { rt, spawned } = await setup({});
+    const saved = await saveRoutine(rt, "s", { ...daily, computer: true }, NOW);
+    if (!("id" in saved)) throw new Error("expected a save");
+    await fireRoutine(rt, "s", saved.id, { cause: "manual", scheduledFor: null, now: NOW });
+    const brief = spawned[0]?.input[0]?.text ?? "";
+    expect(brief).toContain("browser_fill_secret");
+    expect(brief).not.toContain("browser_request_login");
   });
 
   test("saving a browser routine without the VM plugin is refused with the reason", async () => {

@@ -598,6 +598,7 @@ export function listRoutines(rt: Runtime, slug: string, now = Date.now()): strin
           ? ` · next ${fmtLocal(Date.parse(r.nextRunAt), tz)}`
           : "") +
         (last ? ` · last ${fmtLocal(Date.parse(last.firedAt), tz)} ${last.status}` : "") +
+        (r.action.computer ? " · browser (keep computer: true when changing it)" : "") +
         (busy ? " · running now" : "") +
         (!busy && openQuestion(rt, slug, r.id, now) ? " · waits for the user's answer" : "") +
         ` · ${today} runs in 24 h`,

@@ -120,11 +120,12 @@ export function computerBriefLines(p: PlaceForTask): string[] {
   return [
     `Browser: you have this agent's own place "${p.place}", a real Chrome with a persistent profile, through the browser_* tools. The user can watch it at ${link}.`,
     "Your task runs alone in this browser: no other task of this agent uses it until yours ends. Keep your work in one tab and close tabs you opened when you finish.",
-    ...(p.secrets === false
-      ? []
-      : [
-          "A login: fill a password from 1Password only with browser_fill_secret (browser_secret_items lists the logins you may use); never read a secret into your own context and never run the 1Password CLI (op) yourself. Type a password with browser_act only when the task itself gives it. If the login you need is not listed, call browser_request_login {site, item} once: it asks the user to save it, then fill.",
-        ]),
+    // secrets: undefined is an older VM plugin without browser_request_login.
+    p.secrets === undefined
+      ? "A login: fill a password from 1Password only with browser_fill_secret (browser_secret_items lists the allowed items); never read a secret into your own context and never run the 1Password CLI (op) yourself. Type a password with browser_act only when the task itself gives it."
+      : p.secrets
+        ? "A login: fill it only with browser_fill_secret (browser_secret_items lists the logins you may use). If the one you need is not listed, call browser_request_login {site, item} once: it asks the user to save it, then fill. Never read a secret into your own context, never ask for a password in chat and never run the 1Password CLI (op)."
+        : "A login: 1Password is not connected yet. Call browser_request_login {site, item} once: it asks the user to connect and save the login, then fill it with browser_fill_secret. Never ask for a password in chat and never run the 1Password CLI (op).",
     `For a captcha, 2FA code, payment or anything only the user can do on screen: first switch to the tab that shows it (browser_tabs), then call browser_need_human with one short reason, and end your turn with STATUS: question. Put the screen link as a Markdown link, [open the live view](${link}), and say in 1-3 lines what to do on that page. Continue when you are told the browser is back.`,
     "To upload files from the Mac use browser_upload_file {ref, path}; ask with browser_request_files only if you have doubts about the file or the site, and always for files in ~/Library or hidden folders.",
   ];
