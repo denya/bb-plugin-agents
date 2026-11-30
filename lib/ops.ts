@@ -34,7 +34,7 @@ import {
   unreadSummary,
 } from "./unread.ts";
 import { withoutVis } from "./vis.ts";
-import { type WaitingItem, waitingOfAgent } from "./waiting.ts";
+import { asksOfAgent, type WaitingItem, waitingOfAgent } from "./waiting.ts";
 
 export interface AgentSummary {
   slug: string;
@@ -46,6 +46,10 @@ export interface AgentSummary {
   /** What waits on the user (lib/waiting.ts); needsYou is its length. */
   needsYou: number;
   waiting: WaitingItem[];
+  /** Plain questions of the work not answered yet (lib/waiting.ts asksOfAgent). */
+  asks: number;
+  /** The newest such question, one line; null when none. */
+  askLine: string | null;
   unread: boolean;
   /** Unread entries in the agent's chat (lib/unread.ts); 0 when unread is false. */
   unreadCount: number;
@@ -101,6 +105,7 @@ export function summarize(rt: Runtime, slug: string): AgentSummary {
   const read = readStateOf(record.agent);
   const unreadCount = newest ? unreadSummary(entries, read).count : 0;
   const waiting = waitingOfAgent(record.agent, tasks, entries);
+  const asks = asksOfAgent(tasks);
   const last = lastPublic(entries);
   return {
     slug,
@@ -112,6 +117,8 @@ export function summarize(rt: Runtime, slug: string): AgentSummary {
     ).length,
     needsYou: waiting.length,
     waiting,
+    asks: asks.length,
+    askLine: asks.at(-1)?.text ?? null,
     unread: unreadCount > 0,
     unreadCount,
     archived: record.agent.archivedAt !== null,

@@ -61,10 +61,16 @@ function OverviewRow({ agent, onOpen }: { agent: AgentSummary; onOpen: () => voi
               {agent.running} working
             </span>
           ) : null}
+          {agent.asks > 0 ? (
+            <span className="shrink-0 rounded-full bg-muted px-1.5 text-[11px] leading-5 text-muted-foreground">
+              asks you
+            </span>
+          ) : null}
           <span
             className={`min-w-0 flex-1 truncate text-[13px] leading-5 ${agent.unread ? "text-foreground" : "text-muted-foreground"}`}
+            title={agent.askLine ?? undefined}
           >
-            {agent.lastLine || agent.role || " "}
+            {agent.askLine || agent.lastLine || agent.role || " "}
           </span>
           <UnreadMark unreadCount={agent.unreadCount} />
         </span>
@@ -105,9 +111,11 @@ export function AgentsOverview({
   ].filter((g) => g.agents.length > 0);
   const needs = live.reduce((n, a) => n + a.needsYou, 0);
   const running = live.reduce((n, a) => n + a.running, 0);
+  const asks = live.reduce((n, a) => n + a.asks, 0);
   const summary = [
     needs ? `${needs} wait${needs === 1 ? "s" : ""} on you` : "",
     running ? `${running} working` : "",
+    asks ? `${asks} ask${asks === 1 ? "s" : ""} you` : "",
   ]
     .filter(Boolean)
     .join(" · ");

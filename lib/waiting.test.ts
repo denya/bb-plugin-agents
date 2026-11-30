@@ -273,3 +273,31 @@ test("Dismiss waits behind the agent's queue; the bar hides it at once on the cl
   await ask(rt, t, "k2");
   expect(withoutHidden(summarize(rt, "s").waiting, hidden)).toHaveLength(1);
 });
+
+test("an unanswered question in the work: «asks you» and its text for the agent's row, read or not; gone once the work moves on (B-126)", async () => {
+  const { rt } = await fakeRuntime({});
+  const t = addTask(rt, "t_bbbbbb", question("Draft the December budget with   the new rent?"));
+  const id = await ask(rt, t, "k1");
+  let s = summarize(rt, "s");
+  expect(s.asks).toBe(1);
+  expect(s.askLine).toBe("Draft the December budget with the new rent?");
+  // Still no yellow mark.
+  expect(s.needsYou).toBe(0);
+  await markRead(rt, "s", [id]);
+  expect(summarize(rt, "s").asks).toBe(1);
+  t.state = "running";
+  t.needsYou = null;
+  s = summarize(rt, "s");
+  expect(s.asks).toBe(0);
+  expect(s.askLine).toBeNull();
+});
+
+test("an approval is not an «asks you»: it keeps its own mark", async () => {
+  const { rt } = await fakeRuntime({});
+  addTask(rt, "t_cccccc", {
+    type: "approval",
+    text: "git push",
+    interactionId: "int_1",
+  } as NeedsYou);
+  expect(summarize(rt, "s").asks).toBe(0);
+});

@@ -176,6 +176,8 @@ describe("header toggle and countdown", () => {
   test("toggle words", () => {
     expect(toggleLabel(0, 0)).toBe("");
     expect(toggleLabel(3, 0)).toBe("3 working");
+    expect(toggleLabel(1, 0, 1)).toBe("1 working · 1 asks you");
+    expect(toggleLabel(0, 1, 2)).toBe("2 ask you · 1 needs you");
     expect(toggleLabel(2, 1)).toBe("2 working · 1 needs you");
     expect(toggleLabel(0, 2)).toBe("2 need you");
   });

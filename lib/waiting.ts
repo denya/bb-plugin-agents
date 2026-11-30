@@ -144,3 +144,28 @@ export function withoutHidden(
 ): WaitingItem[] {
   return hidden.size === 0 ? [...items] : items.filter((i) => !hidden.has(waitingKey(i)));
 }
+
+/**
+ * A plain question in the work (STATUS: question) that the user has not
+ * answered yet. It gets no yellow mark (no banners), but the work waits on it,
+ * so the status says «asks you» and the agent's row shows the question, in
+ * neutral colours, until the work moves on.
+ */
+export interface AskItem {
+  ref: string;
+  title: string;
+  /** The question, cut to one line. */
+  text: string;
+}
+
+export function asksOfAgent(tasks: readonly Task[]): AskItem[] {
+  const out: AskItem[] = [];
+  for (const t of tasks) {
+    const n = t.needsYou;
+    if (t.state !== "needs_you" || !n || n.dismissedAt || n.type !== "question") continue;
+    // A question with an open card, of a routine or a routed thread waits as before (waitingOnUser).
+    if (n.interactionId || t.routine || t.route) continue;
+    out.push({ ref: t.ref, title: t.title, text: oneLine(n.text) });
+  }
+  return out;
+}

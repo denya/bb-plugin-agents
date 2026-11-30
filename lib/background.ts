@@ -157,10 +157,11 @@ export function background(
   return out;
 }
 
-/** The header toggle's words: "3 working · 1 needs you", or "" when idle. */
-export function toggleLabel(running: number, needsYou: number): string {
+/** The header toggle's words: "3 working · 1 asks you · 1 needs you", or "" when idle. */
+export function toggleLabel(running: number, needsYou: number, asks = 0): string {
   return [
     running > 0 ? `${running} working` : "",
+    asks > 0 ? `${asks} ask${asks === 1 ? "s" : ""} you` : "",
     needsYou > 0 ? `${needsYou} need${needsYou === 1 ? "s" : ""} you` : "",
   ]
     .filter(Boolean)
