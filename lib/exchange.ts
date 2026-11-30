@@ -511,7 +511,7 @@ export async function returnForEnded(
   await returnFor(rt, slug, {
     kind: "result",
     task,
-    text: `«${task.title}» ${how}. It returned no result.`,
+    text: `«${task.title}» ${how.replace(/[.\s]+$/, "")}. It returned no result.`,
   });
   await rt.store.saveTasks(slug);
 }

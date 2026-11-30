@@ -542,6 +542,27 @@ export class Runtime {
   }
 
   /**
+   * Work for another agent's request could not start. From the queue no turn
+   * hears the error, so the asker is told. In the starting turn the front desk
+   * hears it and answers the asker itself: nothing more goes back, now or when
+   * the failed task is closed later.
+   */
+  private async startFailedFor(
+    slug: string,
+    task: Task,
+    fromQueue: boolean,
+    how: string,
+  ): Promise<void> {
+    if (!task.exchange) return;
+    if (fromQueue) {
+      await returnForEnded(this, slug, task, how);
+      return;
+    }
+    task.exchangeReturned = task.revision;
+    await this.store.saveTasks(slug);
+  }
+
+  /**
    * A task that ends as stopped or closed returns no result. If it was started
    * for another agent's request, that agent is told here, in the one place
    * every such end passes through (its chat entry).
@@ -550,14 +571,19 @@ export class Runtime {
     if (entry.kind !== "task" || (entry.event !== "stopped" && entry.event !== "closed")) return;
     const task = this.store.task(slug, entry.task);
     if (!task) return;
-    await returnForEnded(
-      this,
-      slug,
-      task,
-      entry.event === "stopped"
-        ? "was stopped before it finished"
-        : "was closed before it finished",
-    );
+    try {
+      await returnForEnded(
+        this,
+        slug,
+        task,
+        entry.event === "stopped"
+          ? "was stopped before it finished"
+          : "was closed before it finished",
+      );
+    } catch (err) {
+      // The entry is written; a failed note to the asker must not undo the caller's own work.
+      this.bb.log.warn(`return for ended «${task.title}» of ${slug}: ${errMessage(err)}`);
+    }
   }
 
   async newestSeq(threadId: string): Promise<number | null> {
@@ -2235,7 +2261,7 @@ export class Runtime {
       if (this.liveCount(slug) >= this.settings.maxWorkers) return;
       const next = nextToStart(record.tasks.tasks, this.settings.maxWorkers);
       if (!next) return;
-      const err = await this.spawnWorker(slug, next);
+      const err = await this.spawnWorker(slug, next, true);
       if (err) {
         this.bb.log.warn(`queued task failed to start: ${err}`);
         // A routine run that could not start counts toward its failures now.
@@ -2244,8 +2270,12 @@ export class Runtime {
     }
   }
 
-  /** Spawns the worker of a task; returns an error sentence or null. Inside the queue. */
-  async spawnWorker(slug: string, task: Task): Promise<string | null> {
+  /**
+   * Spawns the worker of a task; returns an error sentence or null. Inside the
+   * queue. `fromQueue`: started later by drain, with no front-desk turn to hear
+   * an error (a start in the turn itself reports it to the front desk).
+   */
+  async spawnWorker(slug: string, task: Task, fromQueue = false): Promise<string | null> {
     await this.ensureContext();
     const record = this.store.require(slug);
     const fd = record.agent.frontDesk;
@@ -2290,9 +2320,7 @@ export class Runtime {
       await this.taskEntry(slug, task, "failed", `${task.ref}:${task.revision}:plan-failed`, {
         text: plan,
       });
-      // Started later from the queue: no turn hears this error, so the agent
-      // that asked for the work is told (in the starting turn the front desk is).
-      if (wasQueued) await returnForEnded(this, slug, task, `could not start: ${plan}`);
+      await this.startFailedFor(slug, task, fromQueue, `could not start: ${plan}`);
       return permanent ? `${plan} ${PERMANENT_START_NOTE}` : plan;
     }
     const resolved = plan;
@@ -2367,7 +2395,7 @@ export class Runtime {
       await this.taskEntry(slug, task, "failed", `${task.ref}:${task.revision}:spawn-failed`, {
         text: "could not start",
       });
-      if (wasQueued) await returnForEnded(this, slug, task, "could not start");
+      await this.startFailedFor(slug, task, fromQueue, "could not start");
       return `could not start: ${errMessage(err)}${permanent ? ` ${PERMANENT_START_NOTE}` : ""}`;
     }
   }

@@ -695,3 +695,54 @@ test("a receipt replayed after a crash is still one line and no wake", async () 
     inA.filter((e) => e.kind === "user" && e.sender.kind === "agent" && !!e.sender.returnOf),
   ).toHaveLength(0);
 });
+
+test("work for another agent that cannot start: from the queue the asker is told; in the starting turn it is not", async () => {
+  for (const fromQueue of [true, false]) {
+    const rt = await world();
+    await userSays(rt, "sandbox-a", "Попроси B починить сборку.");
+    await ask(rt, "sandbox-a", { agent: "sandbox-b", request: "Почини сборку." });
+    runTurn(rt, "sandbox-b", lastUser(rt, "sandbox-b").id);
+    const x = exchangeOfTurn(rt, "sandbox-b");
+    (rt as unknown as { planWorker: () => Promise<string> }).planWorker = async () =>
+      "That project does not exist.";
+    const work = {
+      ref: fromQueue ? "t_w00004" : "t_w00005",
+      revision: 1,
+      title: "Fix the build",
+      state: "queued",
+      threadId: null,
+      modelLabel: "",
+      exchange: x,
+    } as unknown as Task;
+    rt.store.require("sandbox-b").tasks.tasks = [work];
+    const err = await rt.store.run("sandbox-b", () => rt.spawnWorker("sandbox-b", work, fromQueue));
+    expect(err).toContain("does not exist");
+    expect(work.state).toBe("failed");
+    // Closing the failed task later adds nothing either way.
+    work.state = "closed";
+    await rt.store.run("sandbox-b", () =>
+      rt.append("sandbox-b", {
+        kind: "task",
+        task: work.ref,
+        thread: null,
+        event: "closed",
+        title: work.title,
+        model: "",
+        eventKey: `${work.ref}:1:closed`,
+      }),
+    );
+    await drainReturns(rt);
+    const back = rt.store
+      .view("sandbox-a")
+      .filter(
+        (e): e is UserEntry =>
+          e.kind === "user" && e.sender.kind === "agent" && e.sender.returnOf?.kind === "result",
+      )
+      .map((e) => e.text);
+    expect(back).toEqual(
+      fromQueue
+        ? ["«Fix the build» could not start: That project does not exist. It returned no result."]
+        : [],
+    );
+  }
+});
