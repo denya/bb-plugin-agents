@@ -7,6 +7,7 @@ import { randomBytes } from "node:crypto";
 import { delegateOfTurn, mayCheckApproval } from "./delegate.ts";
 import { sha256 } from "./ids.ts";
 import { isSandbox, type Runtime } from "./runtime.ts";
+import { runText } from "./turnRun.ts";
 import type { ExchangeItem, ExchangeRef, PendingReturn, Task, UserEntry } from "./types.ts";
 
 const MAX_DEPTH = 2;
@@ -138,12 +139,15 @@ function sourceOf(
   if (direct !== null) return { label: "a direct test call, not the user's words", quote: direct };
   const e = turnEntry(rt, from);
   if (e) {
-    if (e.sender.kind === "user")
+    if (e.sender.kind === "user") {
+      // Messages sent as one turn are one source (lib/turnRun.ts).
+      const said = runText(rt, from, e);
       return {
         label: `the user's message in the chat of ${name} (${fmtDate(e.ts)})`,
-        quote: e.text,
-        user: { text: e.text.slice(0, SOURCE_MAX), ts: e.ts },
+        quote: said,
+        user: { text: said.slice(0, SOURCE_MAX), ts: e.ts },
       };
+    }
     if (e.sender.kind === "agent") {
       const asker = rt.store.get(e.sender.slug)?.agent.name ?? e.sender.slug;
       return {

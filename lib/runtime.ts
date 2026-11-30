@@ -44,6 +44,7 @@ import { scrub } from "./scrub.ts";
 import { buildSeed, WORKER_RULES } from "./seed.ts";
 import { buildFrontDeskInput, correlationKeysOf, type TextItem } from "./stateblock.ts";
 import type { Store } from "./store.ts";
+import { runOf } from "./turnRun.ts";
 import {
   cutResult,
   type EventRowLike,
@@ -128,6 +129,11 @@ export function permanentStartError(status: number | null, message: string): boo
   if (status === 408 || status === 429) return false;
   return status >= 400 && status < 500;
 }
+
+const samePick = (a: ModelPick | null | undefined, b: ModelPick | null | undefined) =>
+  (a?.provider ?? null) === (b?.provider ?? null) &&
+  (a?.model ?? null) === (b?.model ?? null) &&
+  (a?.reasoning ?? null) === (b?.reasoning ?? null);
 
 /** Plan refusals that a later start may not meet (a busy folder, a machine offline). */
 const TRANSIENT_PLAN = /right now|not connected|not active|Could not check/i;
@@ -831,6 +837,8 @@ export class Runtime {
       stateRange: built.stateRange,
       historyFor: built.historyFor,
       tasksHash: built.tasksHash,
+      // The messages that share this turn (lib/turnRun.ts); null on a turn of its own.
+      turnWith: extras.length ? extras.map((x) => x.id) : null,
     });
     // A question about where to route lasts the user's next two messages.
     agePendingRoute(this, slug, entry);
@@ -878,6 +886,14 @@ export class Runtime {
       }
       if (!after || e.kind !== "user") continue;
       if (e.sender.kind !== "user" || e.held !== true || e.delivery !== "queued") break;
+      // A reply to something, or another model: the turn carries one reply
+      // target and one pick (the first message's), so this one gets its own turn.
+      if (
+        e.quote ||
+        (e.replyTo ?? null) !== (first.replyTo ?? null) ||
+        !samePick(e.pick, first.pick)
+      )
+        break;
       out.push(e);
     }
     return out;
@@ -2881,18 +2897,33 @@ export class Runtime {
       const slug = info.slug;
       const { user, wake } = this.findByQueued(slug, row);
       if (user) {
+        // Messages sent with it as one turn share the row: they show the same state.
+        const rest = runOf(this, slug, user).slice(1);
         if (kind === "queued" && user.delivery !== "sent") {
-          await this.store.patch(
-            slug,
-            user.id,
-            { delivery: "queued", queuedMessageId: row.id },
-            `${row.id}:queued:${row.updatedAt}`,
-          );
+          for (const e of [user, ...rest])
+            await this.store.patch(
+              slug,
+              e.id,
+              { delivery: "queued", queuedMessageId: row.id },
+              `${row.id}:queued:${row.updatedAt}:${e.id}`,
+            );
         } else if (kind === "dispatched" && user.delivery !== "sent") {
-          await this.store.patch(slug, user.id, { delivery: "sent" }, `${row.id}:dispatched`);
+          for (const e of [user, ...rest])
+            await this.store.patch(
+              slug,
+              e.id,
+              { delivery: "sent" },
+              `${row.id}:dispatched:${e.id}`,
+            );
           await this.applyDelivery(slug, user);
         } else if (kind === "cancelled" && user.delivery !== "sent") {
-          await this.store.patch(slug, user.id, { delivery: "failed" }, `${row.id}:cancelled`);
+          for (const e of [user, ...rest])
+            await this.store.patch(
+              slug,
+              e.id,
+              { delivery: "failed" },
+              `${row.id}:cancelled:${e.id}`,
+            );
         }
         this.signal(slug, "delivery");
       } else if (wake?.wakeDelivery) {

@@ -15,6 +15,7 @@ import {
 } from "./route.ts";
 import type { Runtime, Sdk } from "./runtime.ts";
 import { scrub } from "./scrub.ts";
+import { runText } from "./turnRun.ts";
 import type { PendingAsk, Task, UserEntry } from "./types.ts";
 import { gate, keepBlocked } from "./verify.ts";
 
@@ -315,7 +316,7 @@ export async function threadAsk(rt: Runtime, slug: string, args: AskArgs): Promi
   const user = exchangeOfTurn(rt, slug) ? null : userTurn(rt, slug);
   const owner = boundAgent(rt, threadId);
   const d = decideAsk({
-    turn: user ? { entryId: user.id, text: user.text } : null,
+    turn: user ? { entryId: user.id, text: runText(rt, slug, user) } : null,
     threadId,
     whyNot: whyNotAskable(rt, thread),
     boundTo: owner,
@@ -402,7 +403,7 @@ export async function threadAsk(rt: Runtime, slug: string, args: AskArgs): Promi
     title,
     projectId: thread.projectId,
     text,
-    userRequest: user?.text ?? null,
+    userRequest: user ? runText(rt, slug, user) : null,
     similar: [],
     tainted: isTainted(rt, slug),
   });

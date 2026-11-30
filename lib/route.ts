@@ -10,6 +10,7 @@ import { isTainted } from "./ask.ts";
 import { chatNum, newTaskRef } from "./ids.ts";
 import { describeInteraction, errMessage, type Runtime, type Sdk } from "./runtime.ts";
 import { scrub } from "./scrub.ts";
+import { runAttachments, runText } from "./turnRun.ts";
 import { type EventRowLike, reduceTurns, TURN_EVENT_TYPES } from "./turns.ts";
 import type {
   NeedsYou,
@@ -528,11 +529,13 @@ export async function threadSend(rt: Runtime, slug: string, args: SendArgs): Pro
   const wakeRef = /^wake:(t_[a-z0-9]{6}):/.exec(fd.turnEntryId ?? "")?.[1];
   const taskOf = (ref: string | null | undefined) =>
     ref ? record.tasks.tasks.find((t) => t.ref === ref) : undefined;
+  // Messages sent as one turn go as one: every text and every file (lib/turnRun.ts).
+  const userFiles = user ? runAttachments(rt, slug, user).map((a) => a.handle) : null;
   const turn = user
     ? {
         entryId: user.id,
         sender: user.sender.kind === "user" ? ("user" as const) : ("agent" as const),
-        text: user.text,
+        text: runText(rt, slug, user),
         replyThreadId: taskOf(user.replyTo)?.route?.threadId ?? null,
       }
     : null;
@@ -589,7 +592,7 @@ export async function threadSend(rt: Runtime, slug: string, args: SendArgs): Pro
       candidates: d.candidates,
       message: "",
       key: (args.key ?? "").trim(),
-      attachments: user?.attachments.map((a) => a.handle) ?? [],
+      attachments: userFiles ?? [],
       userText: turn?.text ?? "",
       askedEntryId: turn?.entryId ?? "",
       wake: args.wake === true,
@@ -622,7 +625,7 @@ export async function threadSend(rt: Runtime, slug: string, args: SendArgs): Pro
   const pending = d.fromPending ? (agent.pendingRoute ?? null) : null;
   const userText = pending?.userText ?? turn?.text ?? "";
   // The user's files from the message that is sent; the dispatcher does not choose.
-  const handles = pending?.attachments ?? user?.attachments.map((a) => a.handle) ?? [];
+  const handles = pending?.attachments ?? userFiles ?? [];
   const records = rt.attachmentRecords(slug);
   const unknown = handles.filter((h) => !records.has(h));
   if (unknown.length) return { refused: `Unknown attachment handle(s): ${unknown.join(", ")}.` };

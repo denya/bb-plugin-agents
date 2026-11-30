@@ -382,6 +382,11 @@ export interface UserEntry extends ChatBase {
   held?: boolean;
   /** Model chosen for this message. */
   pick?: ModelPick | null;
+  /**
+   * The user's messages sent with this one as one front-desk turn (they came
+   * within the wait): their ids, in order. See lib/turnRun.ts.
+   */
+  turnWith?: string[] | null;
 }
 
 export interface AgentEntry extends ChatBase {
