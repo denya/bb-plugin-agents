@@ -79,3 +79,14 @@ describe("presets", () => {
     ).rejects.toThrow("No preset");
   });
 });
+
+test("two agents created at once with one name get two slugs and keep their own instructions", async () => {
+  const { rt } = await fakeRuntime({});
+  const [a, b] = await Promise.all([
+    createAgent(rt, { name: "Budget", role: "First", bindings: [] }),
+    createAgent(rt, { name: "Budget", role: "Second", bindings: [] }),
+  ]);
+  expect(new Set([a.slug, b.slug]).size).toBe(2);
+  expect((await rt.store.readFileText(a.slug, "identity")).trim()).toBe("First");
+  expect((await rt.store.readFileText(b.slug, "identity")).trim()).toBe("Second");
+});

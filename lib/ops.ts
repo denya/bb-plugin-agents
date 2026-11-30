@@ -141,6 +141,21 @@ export async function createAgent(
   if (!name) throw new Error("An agent needs a name.");
   let slug = slugify(name);
   for (let i = 2; rt.store.taken(slug); i++) slug = `${slugify(name)}-${i}`;
+  rt.store.reserved.add(slug);
+  try {
+    return await createReserved(rt, input, preset, name, slug);
+  } finally {
+    rt.store.reserved.delete(slug);
+  }
+}
+
+async function createReserved(
+  rt: Runtime,
+  input: Parameters<typeof createAgent>[1],
+  preset: ReturnType<typeof findPreset>,
+  name: string,
+  slug: string,
+): Promise<AgentSummary> {
   const role = input.role.trim() || preset?.identity.trim() || "";
   const identity = role ? `${role}\n` : "";
   const bindings = input.bindings.map((b) => ({ ...b, note: b.note ?? "" }));

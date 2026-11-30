@@ -236,6 +236,8 @@ export class Store {
    * as it is, slug kept taken so a new agent cannot write over its files.
    */
   readonly unreadable: string[] = [];
+  /** Slugs chosen by a create that has not finished: taken from the choice on, with no await between. */
+  readonly reserved = new Set<string>();
 
   constructor(root: string) {
     this.root = expandHome(root);
@@ -271,7 +273,12 @@ export class Store {
 
   /** A slug a new agent may not take: a loaded or deleted agent has its folder. */
   taken(slug: string): boolean {
-    return this.records.has(slug) || this.deletedSlugs.has(slug) || this.unreadable.includes(slug);
+    return (
+      this.records.has(slug) ||
+      this.deletedSlugs.has(slug) ||
+      this.unreadable.includes(slug) ||
+      this.reserved.has(slug)
+    );
   }
 
   /**
