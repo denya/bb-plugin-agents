@@ -28,13 +28,13 @@ import type { rpcContract } from "../contract.ts";
 import { edgeLoad, nextWaiting, showToEnd, waitingInChat } from "../lib/chatNav.ts";
 import { chatNum } from "../lib/chatNum.ts";
 import {
-  type Anchor,
   anchorCorrection,
+  findAnchor,
   followsOwnSend,
   isAtBottom,
   LINE_TOP_GAP_PX,
   landing,
-  pickAnchor,
+  type Placed,
   wasAtBottomBefore,
 } from "../lib/chatScroll.ts";
 import type { TaskView } from "../lib/ops.ts";
@@ -884,16 +884,57 @@ function Pane({
 
 // ----- the chat -----------------------------------------------------------------------------
 
-/** The reading position: the entry to keep in place and the scroll position it was measured at (B-045). */
-function measureReading(el: HTMLElement): { anchor: Anchor; top: number } | null {
-  if (el.clientHeight <= 0) return null;
+/**
+ * The reading position (B-045): the element at the list's top edge (lib/chatScroll.ts
+ * findAnchor), then the next few rows that start in view in case it leaves
+ * the page (a "working…" line goes when its result comes), each with its
+ * distance from the list's top; and the scroll position it was measured at.
+ */
+interface Reading {
+  top: number;
+  anchors: Array<{ node: Element; offset: number }>;
+}
+
+/** The children of an element as laid out; a wrapper with no box of its own is looked through. */
+function placedChildren(of: Element): Placed<Element>[] {
+  const out: Placed<Element>[] = [];
+  for (const c of Array.from(of.children)) {
+    const r = c.getBoundingClientRect();
+    if (r.width === 0 && r.height === 0) {
+      if (c.children.length) out.push(...placedChildren(c));
+      continue;
+    }
+    out.push({ node: c, top: r.top, bottom: r.bottom });
+  }
+  return out;
+}
+
+function measureReading(el: HTMLElement): Reading | null {
+  const content = el.firstElementChild;
+  if (!content || el.clientHeight <= 0) return null;
   const box = el.getBoundingClientRect();
-  const rows = Array.from(el.querySelectorAll<HTMLElement>("[data-entry]"), (n) => {
-    const r = n.getBoundingClientRect();
-    return { id: n.dataset.entry ?? "", top: r.top, bottom: r.bottom };
-  });
-  const anchor = pickAnchor(rows, box.top, box.bottom);
-  return anchor ? { anchor, top: el.scrollTop } : null;
+  const rows = placedChildren(content);
+  const first = findAnchor<Element>((of) => (of ? placedChildren(of) : rows), box.top, box.bottom);
+  if (!first) return null;
+  const anchors = [{ node: first.node, offset: first.top - box.top }];
+  for (const r of rows) {
+    if (anchors.length >= 4) break;
+    if (r.top > first.top && r.top < box.bottom && !r.node.contains(first.node))
+      anchors.push({ node: r.node, offset: r.top - box.top });
+  }
+  return { top: el.scrollTop, anchors };
+}
+
+/** How far to scroll so what they read is back where it was: the first anchor still on the page decides. */
+function readingShift(el: HTMLElement, r: Reading): number {
+  const top = el.getBoundingClientRect().top;
+  for (const a of r.anchors) {
+    if (!a.node.isConnected) continue;
+    const box = a.node.getBoundingClientRect();
+    if (box.width === 0 && box.height === 0) continue;
+    return anchorCorrection(a.offset, box.top - top);
+  }
+  return 0;
 }
 
 export function AgentChat({
@@ -1263,7 +1304,7 @@ export function AgentChat({
   // really were, and when they were reading further up the first entry they saw
   // stays where it was (lib/chatScroll.ts).
   const committedLast = useRef<string | undefined>(undefined);
-  const beforeArrival = useRef<{ atBottom: boolean; anchor: Anchor | null } | null>(null);
+  const beforeArrival = useRef<{ atBottom: boolean; reading: Reading | null } | null>(null);
   {
     const el = scrollRef.current;
     if (el && lastId !== committedLast.current && !beforeArrival.current && committedLast.current) {
@@ -1275,12 +1316,12 @@ export function AgentChat({
       const last = rows[rows.length - 1];
       beforeArrival.current = {
         atBottom: wasAtBottomBefore(el, last ? last.bottom - box.bottom : null),
-        anchor: box.height > 0 ? pickAnchor(rows, box.top, box.bottom) : null,
+        reading: box.height > 0 ? measureReading(el) : null,
       };
     }
   }
-  // The reading position (B-045, 2026-11-30): the first entry that starts in
-  // view and its distance from the list's top, measured on every scroll.
+  // The reading position (B-045, 2026-11-30): what sits at the list's top
+  // edge and its distance from the list's top, measured on every scroll.
   // Content that changes height with no new entry and no scroll of theirs (a
   // chart's frame loading or giving up, a status line, the "N new" line) is
   // put back under it before the frame is painted. Chrome anchors the scroll
@@ -1289,7 +1330,7 @@ export function AgentChat({
   // `top` is the scroll position it was measured at: a scroll since then
   // (ours, whose event comes a frame later, or Chrome's anchoring) means
   // measure again, never move back.
-  const reading = useRef<{ anchor: Anchor; top: number } | null>(null);
+  const reading = useRef<Reading | null>(null);
   // New entries that arrived below while they read further up: a small hint.
   const [newBelow, setNewBelow] = useState<string | null>(null);
   const shown = useRef<{ slug: string; win: boolean; lastId?: string } | null>(null);
@@ -1351,14 +1392,10 @@ export function AgentChat({
     beforeArrival.current = null;
     if (!snap || !prevLast || win) return;
     arrivedAtBottom.current = snap.atBottom;
-    if (snap.atBottom || !snap.anchor) return;
+    if (snap.atBottom || !snap.reading) return;
     const el = scrollRef.current;
-    const n = el?.querySelector<HTMLElement>(`[data-entry="${snap.anchor.id}"]`);
-    if (!el || !n) return;
-    const shift = anchorCorrection(
-      snap.anchor,
-      n.getBoundingClientRect().top - el.getBoundingClientRect().top,
-    );
+    if (!el) return;
+    const shift = readingShift(el, snap.reading);
     if (shift) el.scrollTop += shift;
   }, [lastId, win]);
   // Any other change of the content's height while they read further up
@@ -1376,12 +1413,7 @@ export function AgentChat({
         reading.current = measureReading(el);
         return;
       }
-      const n = el.querySelector<HTMLElement>(`[data-entry="${r.anchor.id}"]`);
-      if (!n) return;
-      const shift = anchorCorrection(
-        r.anchor,
-        n.getBoundingClientRect().top - el.getBoundingClientRect().top,
-      );
+      const shift = readingShift(el, r);
       if (!shift) return;
       ownScrollUntil.current = Date.now() + 150;
       el.scrollTop += shift;

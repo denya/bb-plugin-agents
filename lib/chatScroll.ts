@@ -57,40 +57,35 @@ export interface ListGeometry {
   clientHeight: number;
 }
 
-/** The first entry showing in the list, and how far its top is from the list's top. */
-export interface Anchor {
-  id: string;
-  offset: number;
-}
-
-/** An entry's place on screen. */
-export interface Row {
-  id: string;
+/** An element's place on screen. */
+export interface Placed<T> {
+  node: T;
   top: number;
   bottom: number;
 }
 
 /**
- * The entry to keep in place: the first one that starts in view (2026-11-30,
- * B-045), else the one that covers the list's top. Not the entry cut by the
- * top edge when another one starts below it: a part of that entry above the
- * view (a chart's frame, a status line) may change height, Chrome then keeps
- * the text in view in place by itself, and an anchor at that entry's top
- * would undo it.
+ * What to keep in place while they read (2026-11-30, B-045): the element at
+ * the list's top edge, found as Chrome's scroll anchoring finds it. Through
+ * the children in order, the first one that starts in view; one cut by the top
+ * edge is entered and searched the same way, and is itself the anchor when
+ * nothing inside it starts in view. So a change in the part of an entry above
+ * the view, or in view below the anchor, never moves what they read, and the
+ * anchor never undoes Chrome's own.
  */
-export function pickAnchor(
-  rows: readonly Row[],
+export function findAnchor<T>(
+  children: (of: T | null) => readonly Placed<T>[],
   listTop: number,
-  listBottom = Number.POSITIVE_INFINITY,
-): Anchor | null {
-  let cover: Anchor | null = null;
-  for (const r of rows) {
-    if (r.bottom <= listTop) continue;
-    if (r.top >= listTop - 0.5 && r.top < listBottom) return { id: r.id, offset: r.top - listTop };
-    cover ??= { id: r.id, offset: r.top - listTop };
-    if (r.top >= listBottom) break;
+  listBottom: number,
+  of: T | null = null,
+): Placed<T> | null {
+  for (const c of children(of)) {
+    if (c.bottom <= listTop) continue;
+    if (c.top >= listBottom) return null;
+    if (c.top >= listTop - 0.5) return c;
+    return findAnchor(children, listTop, listBottom, c.node) ?? c;
   }
-  return cover;
+  return null;
 }
 
 /**
@@ -98,9 +93,9 @@ export function pickAnchor(
  * browser already anchored the scroll (Chrome); the fix where it did not
  * (Safari), or where content above it changed.
  */
-export function anchorCorrection(before: Anchor | null, afterOffset: number | null): number {
-  if (!before || afterOffset === null) return 0;
-  const d = afterOffset - before.offset;
+export function anchorCorrection(before: number | null, after: number | null): number {
+  if (before === null || after === null) return 0;
+  const d = after - before;
   return Math.abs(d) < 1 ? 0 : d;
 }
 

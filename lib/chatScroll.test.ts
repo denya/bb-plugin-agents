@@ -48,9 +48,9 @@ test("a failed send puts its text back without dropping newer text", () => {
 // bottom just before it was laid out; otherwise keep what they see in place.
 import {
   anchorCorrection,
+  findAnchor,
   followsOwnSend,
   landing,
-  pickAnchor,
   SENT_FOLLOW_MS,
   wasAtBottomBefore,
 } from "./chatScroll.ts";
@@ -82,50 +82,73 @@ test("at the bottom before it arrived: follows, even with «is writing…» belo
   expect(landing({ ...arrival, wasAtBottom: true })).toBe("end");
 });
 
+// A tree of laid-out elements for findAnchor: name → [top, bottom, children].
+type Tree = Record<string, [number, number, string[]]>;
+const kidsOf = (t: Tree) => (of: string | null) =>
+  (of === null ? (t.root?.[2] ?? []) : (t[of]?.[2] ?? [])).map((n) => ({
+    node: n,
+    top: t[n]?.[0] ?? 0,
+    bottom: t[n]?.[1] ?? 0,
+  }));
+
 test("anchor: the first entry that starts in view stays where it was", () => {
-  const rows = [
-    { id: "a", top: -300, bottom: -20 },
-    { id: "b", top: -10, bottom: 400 },
-    { id: "c", top: 410, bottom: 900 },
-  ];
-  const anchor = pickAnchor(rows, 0, 700);
-  expect(anchor).toEqual({ id: "c", offset: 410 });
+  const t: Tree = {
+    root: [0, 0, ["a", "b", "c"]],
+    a: [-300, -20, []],
+    b: [-10, 400, []],
+    c: [410, 900, []],
+  };
+  // "b" is cut by the top edge and has nothing inside: it is the anchor.
+  const anchor = findAnchor(kidsOf(t), 0, 700);
+  expect(anchor?.node).toBe("b");
   // The browser kept it in place (Chrome): nothing to do.
-  expect(anchorCorrection(anchor, 410)).toBe(0);
+  expect(anchorCorrection(-10, -10)).toBe(0);
   // A 43 px line above it went away and nothing anchored (Safari): scroll back 43 px.
-  expect(anchorCorrection(anchor, 367)).toBe(-43);
+  expect(anchorCorrection(-10, -53)).toBe(-43);
   expect(anchorCorrection(null, 5)).toBe(0);
+  expect(anchorCorrection(5, null)).toBe(0);
 });
 
 // B-045: a chart's frame inside the entry cut by the top edge
-// shrank above the view. Chrome keeps the text in view still and moves that
-// entry's top; the anchor is the next entry, so nothing undoes Chrome's fix.
-test("anchor: not the entry cut by the top edge when another starts in view", () => {
-  const rows = [
-    { id: "card", top: -900, bottom: 200 },
-    { id: "next", top: 210, bottom: 500 },
-  ];
-  const anchor = pickAnchor(rows, 0, 700);
-  expect(anchor?.id).toBe("next");
-  // Chrome scrolled 104 px for the frame: the card's top moved, "next" did not.
-  expect(anchorCorrection(anchor, 210)).toBe(0);
+// shrank above the view, or grew in view. The anchor is the paragraph at the
+// top edge, as in Chrome: neither change moves what they read, and nothing
+// undoes Chrome's own anchoring.
+test("anchor: inside the entry cut by the top edge, the first block in view", () => {
+  const t: Tree = {
+    root: [0, 0, ["card", "next"]],
+    card: [-900, 200, ["chart", "p1", "p2"]],
+    chart: [-900, -300, []],
+    p1: [-280, 20, []],
+    p2: [40, 190, []],
+    next: [210, 500, []],
+  };
+  const anchor = findAnchor(kidsOf(t), 0, 700);
+  // p1 is cut too and has nothing inside: it is what sits at the top edge.
+  expect(anchor?.node).toBe("p1");
+  const t2: Tree = { ...t, p1: [-280, -10, []] };
+  expect(findAnchor(kidsOf(t2), 0, 700)?.node).toBe("p2");
 });
 
-test("anchor: one entry taller than the view is kept by its own top", () => {
-  const rows = [
-    { id: "long", top: -2000, bottom: 1500 },
-    { id: "after", top: 1510, bottom: 1600 },
-  ];
-  expect(pickAnchor(rows, 0, 700)).toEqual({ id: "long", offset: -2000 });
-  expect(pickAnchor([], 0, 700)).toBeNull();
+test("anchor: one entry taller than the view, or nothing in view", () => {
+  const t: Tree = {
+    root: [0, 0, ["long", "after"]],
+    long: [-2000, 1500, []],
+    after: [1510, 1600, []],
+  };
+  expect(findAnchor(kidsOf(t), 0, 700)).toEqual({ node: "long", top: -2000, bottom: 1500 });
+  expect(findAnchor(kidsOf({ root: [0, 0, []] }), 0, 700)).toBeNull();
+  const below: Tree = { root: [0, 0, ["x"]], x: [800, 900, []] };
+  expect(findAnchor(kidsOf(below), 0, 700)).toBeNull();
 });
 
 test("anchor: an entry that starts exactly at the list's top is in view", () => {
-  const rows = [
-    { id: "a", top: -100, bottom: 0 },
-    { id: "b", top: 0, bottom: 300 },
-  ];
-  expect(pickAnchor(rows, 0, 700)).toEqual({ id: "b", offset: 0 });
+  const t: Tree = {
+    root: [0, 0, ["a", "b"]],
+    a: [-100, 0, []],
+    b: [0, 300, ["b1"]],
+    b1: [10, 50, []],
+  };
+  expect(findAnchor(kidsOf(t), 0, 700)?.node).toBe("b");
 });
 
 test("their own send follows; an agent reply or status line in the send window does not", () => {
