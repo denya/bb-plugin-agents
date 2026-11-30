@@ -1892,7 +1892,8 @@ export class Runtime {
         return null;
       }
     });
-    await writeVisFiles(this.store.dir(slug), ex.html);
+    // A turn still being read when the plugin was reloaded writes no files.
+    if (!this.disposed) await writeVisFiles(this.store.dir(slug), ex.html);
     return ex;
   }
 

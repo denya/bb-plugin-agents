@@ -71,6 +71,14 @@ export const testHooks: {
   afterChatAppend?: (entry: ChatEntry) => void;
 } = {};
 
+/** A write through a store whose plugin instance was reloaded or disabled. */
+export class StoreClosedError extends Error {
+  constructor() {
+    super("The plugin was reloaded while this was running; the change was not saved. Try again.");
+    this.name = "StoreClosedError";
+  }
+}
+
 async function atomicWrite(path: string, content: string): Promise<void> {
   // Unique per write: two writes of one file in the same millisecond must not share a temp file.
   const tmp = `${path}.tmp-${process.pid}-${Date.now()}-${randomBytes(4).toString("hex")}`;
@@ -230,7 +238,9 @@ export class Store {
   /**
    * Set when the plugin instance that owns this store was reloaded or disabled.
    * The new instance has read the files since: this one's copy is older, and
-   * a late event must not write it over theirs (B-109). Every write is a no-op.
+   * a late event must not write it over theirs (B-109). A write then throws
+   * StoreClosedError: a silent no-op would tell a caller that was mid-way (a
+   * message being sent, a file being saved) that its change was kept.
    */
   private closed = false;
 
@@ -239,12 +249,12 @@ export class Store {
   }
 
   private async write(path: string, content: string): Promise<void> {
-    if (this.closed) return;
+    if (this.closed) throw new StoreClosedError();
     await atomicWrite(path, content);
   }
 
   private async appendTo(path: string, text: string, encoding?: "utf8"): Promise<void> {
-    if (this.closed) return;
+    if (this.closed) throw new StoreClosedError();
     await appendFile(path, text, encoding ?? "utf8");
   }
 

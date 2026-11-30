@@ -1366,6 +1366,8 @@ export async function onThreadFailed(
   error: string | null,
   now = Date.now(),
 ): Promise<FireResult[]> {
+  // A reloaded plugin's old instance still gets events: it fires nothing (B-109).
+  if (rt.disposed) return [];
   if (pluginThread(rt, thread.id, thread.originPluginId)) return [];
   const slug = boundAgent(rt, thread.id);
   if (!slug) return [];

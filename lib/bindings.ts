@@ -246,6 +246,8 @@ export function onThreadCreated(
   rt: Runtime,
   t: BindableFacts & { projectId: string; parentThreadId?: string | null },
 ): Promise<boolean> {
+  // A reloaded plugin's old instance still gets events: it binds nothing (B-109).
+  if (rt.disposed) return Promise.resolve(false);
   return inBindings(async () => {
     if (t.parentThreadId) return bindSubthread(rt, t);
     const owner = shouldBindByProject(rt, t);
@@ -481,6 +483,7 @@ export async function reconcileBindings(rt: Runtime): Promise<string[]> {
 
 /** A bound thread lost: archived or deleted (thread.archived / thread.deleted). */
 export function onThreadGone(rt: Runtime, threadId: string): Promise<void> {
+  if (rt.disposed) return Promise.resolve();
   return inBindings(async () => {
     const entry = rt.store.bindings.threads[threadId];
     if (!entry) return;

@@ -5,7 +5,10 @@
 import { expect, test } from "bun:test";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { onThreadGone as bindingGone, onThreadCreated } from "./bindings.ts";
 import { fakeRuntime, userTurn } from "./fakes.ts";
+import { onThreadFailed } from "./routines.ts";
+import { StoreClosedError } from "./store.ts";
 
 async function setup() {
   const made = await fakeRuntime({
@@ -39,7 +42,7 @@ test("a late thread event after a reload writes nothing over the new instance's 
   expect(after.frontDesk.turnEntryId).toBe("c_000042");
 });
 
-test("work that was already running when the plugin was reloaded saves nothing", async () => {
+test("work that was already running when the plugin was reloaded saves nothing, and says so", async () => {
   const { rt, store, onDisk } = await setup();
   await store.saveAgent("s");
   const before = await onDisk();
@@ -52,15 +55,39 @@ test("work that was already running when the plugin was reloaded saves nothing",
     await gate;
     store.require("s").agent.readCursor = "c_000001";
     await store.saveAgent("s");
-    await store.saveTasks("s");
-    await store.append("s", { kind: "notice", level: "info", text: "late" });
   });
   rt.dispose();
   release();
-  await job;
+  // Not a silent no-op: a caller that was mid-way must not think its change was kept.
+  await expect(job).rejects.toBeInstanceOf(StoreClosedError);
   expect(await onDisk()).toEqual(before);
+  for (const write of [
+    () => store.saveTasks("s"),
+    () => store.saveExchanges("s"),
+    () => store.append("s", { kind: "notice", level: "info", text: "late" }),
+    () => store.writeFileText("s", "state", "late"),
+  ])
+    await expect(write()).rejects.toBeInstanceOf(StoreClosedError);
   const chat = await readFile(join(rt.store.dir("s"), "chat.jsonl"), "utf8");
   expect(chat).not.toContain("late");
+});
+
+test("a late thread failure or a new thread reaches nothing on the old instance", async () => {
+  const { rt } = await setup();
+  rt.store.bindings.threads.thr_bound = { agent: "s", by: "user" } as never;
+  rt.dispose();
+  expect(
+    await onThreadFailed(rt, { id: "thr_bound", originPluginId: null } as never, "boom"),
+  ).toEqual([]);
+  expect(
+    await onThreadCreated(rt, {
+      id: "thr_new",
+      projectId: "proj_personal",
+      parentThreadId: "thr_bound",
+    } as never),
+  ).toBe(false);
+  await bindingGone(rt, "thr_bound");
+  expect(rt.store.bindings.threads.thr_bound).toBeDefined();
 });
 
 test("before a reload the same event does save", async () => {
