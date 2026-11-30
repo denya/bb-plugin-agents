@@ -660,7 +660,7 @@ export function Composer({
               }}
             />
             <div
-              className={`min-w-0 overflow-hidden rounded-md ${pick ? "ring-1 ring-brand" : ""}`}
+              className={`min-w-0 overflow-hidden rounded-md ${pick ? "bg-ring/10 ring-1 ring-ring" : ""}`}
               title={
                 pick
                   ? "Kept for this agent: its replies and work run on this model until you clear it."
@@ -688,7 +688,7 @@ export function Composer({
                 aria-label="Back to the agent's default model"
                 title="Back to the agent's default model"
                 onClick={() => setPick(null)}
-                className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-state-hover hover:text-foreground"
+                className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-state-hover hover:text-foreground pointer-coarse:size-8"
               >
                 <Icon name="X" className="size-3.5" />
               </button>
