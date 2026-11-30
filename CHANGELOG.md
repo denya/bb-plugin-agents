@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.36
 
 - Routines can watch named chats without a model. A routine saved with a
   probe checks the WhatsApp chats (the WhatsApp MCP store) and Telegram chats
