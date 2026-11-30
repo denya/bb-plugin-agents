@@ -243,6 +243,16 @@ export class Runtime {
   private trailingInteractionCheck = new Set<string>();
   /** Throttle for interaction checks per worker thread (tests shorten it). */
   interactionCheckMs = 1500;
+  /**
+   * How long the user's message waits for the next one before the front desk
+   * gets them, as one turn: screenshots and "add them" are one request
+   *. Each new message restarts the wait; a message with files
+   * and no text waits longer, for the text that usually follows. 0: no wait.
+   */
+  holdMs = 4_000;
+  holdFilesMs = 20_000;
+  /** The pending wait of each agent; drainOutbox leaves held messages alone meanwhile. */
+  private holdTimers = new Map<string, ReturnType<typeof setTimeout>>();
   /** The send check; tests put a fake here. */
   verifier: Verifier = threadVerifier;
   /** The approval check for delegates and quoted user words; tests put a fake here. */
@@ -662,7 +672,16 @@ export class Runtime {
       });
       const entry = added as UserEntry;
       this.signal(slug, "user");
-      await this.dispatchEntry(slug, entry, true);
+      const wait = !input.text.trim() && attachments.length ? this.holdFilesMs : this.holdMs;
+      if (input.sender.kind === "user" && wait > 0) {
+        await this.store.patch(slug, entry.id, {
+          delivery: "queued",
+          held: true,
+          queuedMessageId: null,
+        });
+        this.signal(slug, "delivery");
+        this.holdFor(slug, wait);
+      } else await this.dispatchEntry(slug, entry, true);
       return this.store.entry(slug, entry.id) as UserEntry;
     });
   }
@@ -687,7 +706,13 @@ export class Runtime {
    * busy check, before the input is built, so the message carries the
    * history block of the new session.
    */
-  private async dispatchEntry(slug: string, entry: UserEntry, checkBusy: boolean): Promise<void> {
+  private async dispatchEntry(
+    slug: string,
+    entry: UserEntry,
+    checkBusy: boolean,
+    /** Held messages of the user right after `entry`, sent with it as one turn. */
+    extras: readonly UserEntry[] = [],
+  ): Promise<void> {
     const fd = this.store.require(slug).agent.frontDesk;
     if (fd.threadId && checkBusy && (await this.frontDeskBusy(slug))) {
       await this.store.patch(slug, entry.id, {
@@ -709,12 +734,23 @@ export class Runtime {
             entry.replyEntry ? (this.store.entry(slug, entry.replyEntry)?.ts ?? null) : null,
           )
         : null,
-      attachments: entry.attachments,
+      attachments: [entry, ...extras].flatMap((e) => e.attachments),
       key: entry.clientKey,
       wakeRef: null,
-      text: entry.text,
+      text: [entry, ...extras]
+        .map((e) => e.text.trim())
+        .filter(Boolean)
+        .join("\n\n"),
       pickLabel: entry.pick?.label ?? null,
     });
+    // Each merged message keeps its own key in the input, so a reconcile finds it.
+    const keyItem = built.items.find((i) => i.text.startsWith("<agents-key>"));
+    if (keyItem)
+      for (const x of extras)
+        built.items.splice(built.items.indexOf(keyItem) + 1, 0, {
+          ...keyItem,
+          text: `<agents-key>${x.clientKey}</agents-key>`,
+        });
     const threadId = fd.threadId;
     const intentSeq = threadId ? await this.newestSeq(threadId) : null;
     await this.store.patch(slug, entry.id, {
@@ -734,6 +770,46 @@ export class Runtime {
     const fresh = this.store.entry(slug, entry.id) as UserEntry;
     if (!threadId) await this.spawnFrontDesk(slug, fresh, built.items);
     else await this.sendNow(slug, fresh, built.items);
+    // The merged messages share the turn: they show the same delivery.
+    const after = this.store.entry(slug, entry.id) as UserEntry;
+    for (const x of extras)
+      await this.store.patch(slug, x.id, {
+        delivery: after.delivery,
+        held: false,
+        queuedMessageId: after.queuedMessageId,
+        messageSequence: after.messageSequence,
+        intentSeq: after.intentSeq,
+      });
+    if (extras.length) this.signal(slug, "delivery");
+  }
+
+  /** (Re)starts the wait before held messages go to the front desk. */
+  private holdFor(slug: string, ms: number): void {
+    const old = this.holdTimers.get(slug);
+    if (old) clearTimeout(old);
+    const timer = setTimeout(() => {
+      if (this.holdTimers.get(slug) !== timer) return;
+      this.holdTimers.delete(slug);
+      this.queue(slug, () => this.drainOutbox(slug));
+    }, ms);
+    this.holdTimers.set(slug, timer);
+  }
+
+  /** The user's held messages right after `first`, up to the next other sender or wake. */
+  private heldRun(slug: string, first: UserEntry): UserEntry[] {
+    if (first.sender.kind !== "user") return [];
+    const out: UserEntry[] = [];
+    let after = false;
+    for (const e of this.store.view(slug)) {
+      if (e.id === first.id) {
+        after = true;
+        continue;
+      }
+      if (!after || e.kind !== "user") continue;
+      if (e.sender.kind !== "user" || e.held !== true || e.delivery !== "queued") break;
+      out.push(e);
+    }
+    return out;
   }
 
   /** The entry (or wake) whose turn runs and its pick, persisted. */
@@ -962,7 +1038,10 @@ export class Runtime {
       await this.sendWake(slug, next.wake);
       return;
     }
-    await this.dispatchEntry(slug, next.entry as UserEntry, false);
+    // The user may still be adding to it: the wait's end drains it.
+    if (this.holdTimers.has(slug)) return;
+    const entry = next.entry as UserEntry;
+    await this.dispatchEntry(slug, entry, false, this.heldRun(slug, entry));
   }
 
   private dropFrontDesk(slug: string): void {

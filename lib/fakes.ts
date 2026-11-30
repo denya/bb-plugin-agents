@@ -78,6 +78,9 @@ export async function fakeRuntime(
   // The send check passes unless a test says otherwise.
   rt.verifier = async () => ({ verdict: { ok: true }, model: "fake/check", ms: 0 });
   rt.personalProjectId = "proj_personal";
+  // Tests send at once; the hold-window tests set it themselves.
+  rt.holdMs = 0;
+  rt.holdFilesMs = 0;
   rt.primaryHostId = "host_1";
   return { rt, store, root, signals };
 }

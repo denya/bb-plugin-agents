@@ -4,7 +4,7 @@ import { expect, test } from "bun:test";
 import { fakeRuntime } from "./fakes.ts";
 import type { UserEntry } from "./types.ts";
 
-test("messages sent while the front desk works each get their own turn, in order", async () => {
+test("messages sent in a row while the front desk works go as one turn", async () => {
   let status = "idle";
   const sent: string[] = [];
   const { rt, store } = await fakeRuntime({
@@ -45,11 +45,9 @@ test("messages sent while the front desk works each get their own turn, in order
     await store.run("s", async () => undefined);
   };
   await settle();
-  expect(sent).toEqual(["m1", "m2"]);
+  expect(sent).toEqual(["m1", "m2\n\nm3"]);
   await settle();
-  expect(sent).toEqual(["m1", "m2", "m3"]);
-  await settle();
-  expect(sent).toEqual(["m1", "m2", "m3"]);
+  expect(sent).toEqual(["m1", "m2\n\nm3"]);
   const users = store.view("s").filter((e): e is UserEntry => e.kind === "user");
   expect(users.map((e) => [e.text, e.delivery, e.held ?? false])).toEqual([
     ["m1", "sent", false],
@@ -175,4 +173,51 @@ test("a cancelled queued message leaves no running turn behind", async () => {
   } as never);
   await store.run("s", async () => undefined);
   expect(store.require("s").agent.frontDesk.turnEntryId).toBeNull();
+});
+
+test("the user's messages wait for the next one and go to the front desk as one turn", async () => {
+  const sent: string[] = [];
+  const inputs: Array<Array<{ text: string }>> = [];
+  const { rt, store } = await fakeRuntime({
+    get: async () => ({ id: "thr_fd", status: "idle", queuedMessageCount: 0 }),
+    send: async (args: { input: Array<{ text: string; visibility?: string }> }) => {
+      sent.push(textOf(args));
+      inputs.push(args.input);
+      return { ok: true, delivery: "sent", messageSequence: sent.length };
+    },
+  });
+  rt.holdMs = 40;
+  rt.holdFilesMs = 80;
+  const shot = (n: number) =>
+    rt.chatSend("s", {
+      clientKey: key(n),
+      text: "",
+      attachments: [
+        { type: "localImage", path: `/tmp/s${n}.png`, name: `s${n}.png`, mimeType: "image/png" },
+      ],
+      replyTo: null,
+      sender: { kind: "user" },
+    });
+  await shot(1);
+  await shot(2);
+  await shot(3);
+  await rt.chatSend("s", {
+    clientKey: key(4),
+    text: "внеси",
+    attachments: [],
+    replyTo: null,
+    sender: { kind: "user" },
+  });
+  expect(sent).toEqual([]);
+  await new Promise((r) => setTimeout(r, 120));
+  await store.run("s", async () => undefined);
+  expect(sent).toEqual(["внеси"]);
+  const all = inputs[0]?.map((i) => i.text).join("\n") ?? "";
+  for (const n of [1, 2, 3, 4]) expect(all).toContain(key(n));
+  expect(all).toContain("s1.png");
+  expect(all).toContain("s3.png");
+  const users = store.view("s").filter((e): e is UserEntry => e.kind === "user");
+  expect(users.map((e) => [e.delivery, e.held ?? false])).toEqual(
+    Array.from({ length: 4 }, () => ["sent", false]),
+  );
 });
