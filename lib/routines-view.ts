@@ -15,12 +15,14 @@ import {
   type RoutineTrigger,
 } from "./routine-time.ts";
 import {
+  allRunsLimit,
   blockedReason,
   changeRoutine,
   EVENT_GAP_MINUTES,
   type FireCode,
   fireRoutine,
   routineZone,
+  unapproved,
 } from "./routines.ts";
 import type { Runtime } from "./runtime.ts";
 import { errMessage, isLive } from "./runtime.ts";
@@ -241,6 +243,10 @@ export interface RoutineView {
   /** Newest first, at most five. */
   recent: RoutineRunView[];
   runs24h: number;
+  /** false: added from the command line and never turned on; Turn on is the approval. */
+  approved: boolean;
+  /** What a run does, so the user sees what they turn on. */
+  brief: string;
 }
 
 export interface RoutinesView {
@@ -256,7 +262,12 @@ function stateOf(r: Routine): { state: RoutineState; why: string | null } {
     case null:
       return { state: "active", why: null };
     case "user":
-      return { state: "paused", why: "Paused" };
+      return unapproved(r)
+        ? {
+            state: "paused",
+            why: "New, not started yet. Read what it does, then Turn on: that is your approval.",
+          }
+        : { state: "paused", why: "Paused" };
     case "failures":
       return { state: "paused", why: "Paused after 3 failed runs in a row" };
     case "expired":
@@ -320,7 +331,7 @@ export async function routinesView(
     zone,
     now: new Date(now).toISOString(),
     agent: { used: chargesInDay(file.charges, now), limit: rt.settings.routineRunsPerAgentDay },
-    all: { used: all, limit: rt.settings.routineRunsPerDay },
+    all: { used: all, limit: allRunsLimit(rt) },
     routines: file.routines.map((r) => {
       const tz = r.trigger.type === "cron" ? r.trigger.timezone : zone;
       const runs = file.runs.filter((x) => x.routine === r.id).reverse();
@@ -347,6 +358,8 @@ export async function routinesView(
         recent,
         runs24h: file.charges.filter((c) => c.routine === r.id && Date.parse(c.at) > now - DAY)
           .length,
+        approved: !unapproved(r),
+        brief: r.action.brief.slice(0, 4000),
       };
     }),
   };

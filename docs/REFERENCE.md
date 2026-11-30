@@ -54,7 +54,7 @@ before its next message.
 | `agentAsksPerHour` / `agentAsksPerDay` | `6` / `20` |
 | `routineTimezone` | empty: the computer's zone |
 | `routinesPerAgent` | `12` |
-| `routineRunsPerAgentDay` / `routineRunsPerDay` | `30` / `60` |
+| `routineRunsPerAgentDay` / `routineRunsPerDay` | `30` / `60` — the all-agents budget is never below 10 runs per non-archived agent |
 | `ownerName` | empty — your name, given once to every front desk; empty means "the user" |
 | `workerMemoryHint` | empty — memory-skill line for workers and routine runs (see below) |
 | `hindsightEnabled` | `false` |
@@ -98,7 +98,25 @@ delete <slug> | deleted | restore <slug> |
 doctor | sections … | set <slug> … | avatar <slug> --file <img>|--clear |
 notes <slug> [add|rm] | files <slug> | starred <slug> | routes <slug> [rm n] |
 memory [--flush] | worker-model … | routine list <slug> | routine fire <slug>
-<title|id> [--key k] [--data text]` — all take `--json`.
+<title|id> [--key k] [--data text] | routine add <slug> --file <abs path>|--spec
+<json> | routine import <abs path> | routine enable|disable <slug> <title|id>` —
+all take `--json`.
+
+### Adding routines from a file
+
+`routine add` and `routine import` take the fields of `agents_routine_save`
+(`title`, `label`, `when`, `brief`, optional `kind`, `where`, `report`,
+`wake`, …): one object or an array; for `import`, each item is
+`{ "agent": "<slug>", "args": { … } }`. The same checks run as in the chat
+(cron, 15-minute floor, brief size, routines per agent), but each routine is
+created **off and unapproved**: nothing runs, not even "Run now". The user
+turns it on in the agent's Routines panel (New · off → What it does → Turn
+on); that click is the approval, and the daily budgets are checked then. A
+title the agent already has is left as it is, so re-running an import adds
+nothing. After the first Turn on, `routine disable` / `routine enable` work
+from a terminal; `enable` is refused from the plugin's own threads (front
+desks, workers, routine runs), and the agent's chat cannot give the first
+approval either.
 
 ### Deleting an agent
 

@@ -26,6 +26,8 @@ const STATE_LOOK: Record<View["state"], { label: string; dot: string; text: stri
   blocked: { label: "Blocked", dot: "bg-destructive", text: "text-destructive-text" },
   done: { label: "Done", dot: "bg-muted-foreground/40", text: "text-muted-foreground" },
 };
+// Added from the command line and never turned on.
+const NEW_LOOK = { label: "New · off", dot: "bg-muted-foreground/40", text: "text-foreground" };
 
 function useShowInChat(slug: string) {
   const panel = useAppPanel();
@@ -71,8 +73,10 @@ function RoutineRow({ slug, r, zone }: { slug: string; r: View; zone: string }) 
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState(false);
   const [history, setHistory] = useState(false);
+  // A new routine shows what it does: turning it on is the user's approval.
+  const [showBrief, setShowBrief] = useState(!r.approved);
   const [msg, setMsg] = useState<{ text: string; error: boolean } | null>(null);
-  const look = STATE_LOOK[r.state];
+  const look = r.approved || r.state !== "paused" ? STATE_LOOK[r.state] : NEW_LOOK;
   const lastOpen = r.last?.status === "running" || r.last?.status === "reserved";
   // A note ("Started…") answers one press and fades after 8 s, or when the
   // run it speaks of ends. A refusal stays until the routine moves on.
@@ -180,7 +184,7 @@ function RoutineRow({ slug, r, zone }: { slug: string; r: View; zone: string }) 
               onClick={() => void act("resume")}
             >
               <Icon name="Play" className="size-3.5" />
-              Resume
+              {r.approved ? "Resume" : "Turn on"}
             </button>
           ) : (
             <button
@@ -205,6 +209,15 @@ function RoutineRow({ slug, r, zone }: { slug: string; r: View; zone: string }) 
               Run now
             </button>
           )}
+          <button
+            type="button"
+            className={action}
+            aria-expanded={showBrief}
+            onClick={() => setShowBrief(!showBrief)}
+          >
+            <Icon name={showBrief ? "ChevronDown" : "ChevronRight"} className="size-3.5" />
+            What it does
+          </button>
           {r.recent.length > 1 ? (
             <button
               type="button"
@@ -237,6 +250,11 @@ function RoutineRow({ slug, r, zone }: { slug: string; r: View; zone: string }) 
           role={msg.error ? "alert" : "status"}
         >
           {msg.text}
+        </p>
+      ) : null}
+      {showBrief ? (
+        <p className="mt-2 whitespace-pre-wrap break-words border-l border-border pl-3 text-xs text-muted-foreground">
+          {r.brief}
         </p>
       ) : null}
       {history ? (

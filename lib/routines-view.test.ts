@@ -234,8 +234,9 @@ describe("routines.do", () => {
       0,
     );
     // Budget.
-    rt.settings = { ...rt.settings, routineRunsPerAgentDay: 2 };
+    // Resume checks the planned runs against the budget, so turn it on first.
     await panelRoutineDo(rt, "s", { id: mail, action: "resume" }, NOW + 61 * MINUTE);
+    rt.settings = { ...rt.settings, routineRunsPerAgentDay: 2 };
     const over = await panelRoutineDo(rt, "s", { id: mail, action: "run" }, NOW + 90 * MINUTE);
     expect(over).toMatchObject({ ok: false, code: "budget" });
     expect(over.ok ? "" : over.text).toMatch(

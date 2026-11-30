@@ -1,0 +1,244 @@
+// Routines added from the CLI: created paused and unapproved, turned on first
+// only from the Routines panel, then enable/disable from the CLI too.
+
+import { describe, expect, test } from "bun:test";
+import { fakeRuntime, testSettings } from "./fakes.ts";
+import { newClientKey } from "./ids.ts";
+import { MINUTE } from "./routine-time.ts";
+import {
+  addRoutine,
+  allRunsLimit,
+  cliToggle,
+  fireRoutine,
+  RoutineCliError,
+  routineDo,
+  routineRows,
+  settleRun,
+  sweepRoutines,
+} from "./routines.ts";
+import { importItems, importRoutines } from "./routines-import.ts";
+import { panelRoutineDo } from "./routines-view.ts";
+import type { Runtime } from "./runtime.ts";
+import type { UserEntry } from "./types.ts";
+
+const NOW = Date.parse("2026-11-29T12:00:00Z");
+
+async function setup() {
+  const spawned: string[] = [];
+  const f = await fakeRuntime(
+    {
+      spawn: async (a: { title: string }) => {
+        spawned.push(a.title);
+        return { id: `thr_w${spawned.length}` };
+      },
+      get: async ({ threadId }: { threadId: string }) => ({
+        id: threadId,
+        environmentId: null,
+        projectId: "proj_personal",
+        status: "active",
+      }),
+      archive: async () => ({}),
+    },
+    {
+      providers: {
+        list: async () => [],
+        models: async () => ({
+          models: [{ id: "w", model: "w", displayName: "W", isDefault: true }],
+        }),
+      },
+    },
+  );
+  f.rt.settings = { ...testSettings };
+  f.rt.onRoutineSettled = (slug, task) => settleRun(f.rt, slug, task);
+  return { ...f, spawned };
+}
+
+async function userTurn(rt: Runtime, slug = "s") {
+  const e = (await rt.store.append(slug, {
+    kind: "user",
+    text: "включи",
+    clientKey: newClientKey(),
+    sender: { kind: "user" },
+    replyTo: null,
+    attachments: [],
+    delivery: "sent",
+    queuedMessageId: null,
+    messageSequence: null,
+    intentSeq: null,
+    stateRange: null,
+    historyFor: null,
+    tasksHash: null,
+  })) as UserEntry;
+  rt.store.require(slug).agent.frontDesk.turnEntryId = e.id;
+}
+
+const daily = {
+  title: "Утренняя сводка",
+  label: "каждый день в 9:10",
+  when: { type: "cron" as const, cron: "10 9 * * *", timezone: "Europe/Madrid" },
+  brief: "Who waits for an answer. Nothing to say: stay quiet.",
+};
+
+const code = async (p: Promise<unknown>) => {
+  try {
+    await p;
+    return null;
+  } catch (err) {
+    return err instanceof RoutineCliError ? err.code : String(err);
+  }
+};
+
+describe("routine add (CLI import)", () => {
+  test("creates the routine paused and unapproved, with no user turn", async () => {
+    const { rt } = await setup();
+    const out = await addRoutine(rt, "s", daily, NOW);
+    expect(out.state).toBe("paused");
+    const r = rt.store.require("s").routines.routines[0];
+    expect(r?.paused).toBe("user");
+    expect(r?.approvedAt).toBeNull();
+    expect(routineRows(rt, "s", NOW)[0]?.approved).toBe(false);
+    expect(routineRows(rt, "s", NOW)[0]?.next).toBeNull();
+  });
+
+  test("the clock, Run now and the agent's manual run do not start it", async () => {
+    const { rt, spawned } = await setup();
+    await addRoutine(rt, "s", daily, NOW);
+    const id = rt.store.require("s").routines.routines[0]?.id as string;
+    await sweepRoutines(rt, NOW + 2 * 24 * 60 * MINUTE);
+    const manual = await rt.store.run("s", () =>
+      fireRoutine(rt, "s", id, { cause: "manual", scheduledFor: null, now: NOW }),
+    );
+    expect(manual.code).toBe("paused");
+    const panel = await panelRoutineDo(rt, "s", { id, action: "run" }, NOW);
+    expect(panel.ok).toBe(false);
+    expect(spawned).toHaveLength(0);
+  });
+
+  test("a second import of the same title adds nothing", async () => {
+    const { rt } = await setup();
+    await addRoutine(rt, "s", daily, NOW);
+    const again = await addRoutine(rt, "s", { ...daily, brief: "other" }, NOW);
+    expect(again.state).toBe("exists");
+    expect(rt.store.require("s").routines.routines).toHaveLength(1);
+  });
+
+  test("keeps the save checks: a bad cron is refused", async () => {
+    const { rt } = await setup();
+    const bad = { ...daily, when: { type: "cron" as const, cron: "61 9 * * *" } };
+    await expect(addRoutine(rt, "s", bad, NOW)).rejects.toThrow();
+  });
+});
+
+describe("turning an imported routine on", () => {
+  test("the CLI and the agent's chat cannot give the first approval", async () => {
+    const { rt } = await setup();
+    await addRoutine(rt, "s", daily, NOW);
+    const id = rt.store.require("s").routines.routines[0]?.id as string;
+    expect(await code(cliToggle(rt, "s", { routine: daily.title, enable: true }, NOW))).toBe(
+      "routine_needs_approval",
+    );
+    await userTurn(rt);
+    await expect(
+      rt.store.run("s", () => routineDo(rt, "s", { id, action: "resume" }, NOW)),
+    ).rejects.toThrow(/Routines panel/);
+    expect(rt.store.require("s").routines.routines[0]?.paused).toBe("user");
+  });
+
+  test("the panel turns it on and approves it; then CLI disable and enable work", async () => {
+    const { rt } = await setup();
+    await addRoutine(rt, "s", daily, NOW);
+    const id = rt.store.require("s").routines.routines[0]?.id as string;
+    const on = await panelRoutineDo(rt, "s", { id, action: "resume" }, NOW);
+    expect(on.ok).toBe(true);
+    const r = () => rt.store.require("s").routines.routines[0];
+    expect(r()?.paused).toBeNull();
+    expect(r()?.approvedAt).toBe(new Date(NOW).toISOString());
+    expect(r()?.nextRunAt).not.toBeNull();
+
+    const off = await cliToggle(rt, "s", { routine: daily.title, enable: false }, NOW);
+    expect(off.result.state).toBe("paused");
+    expect(r()?.paused).toBe("user");
+
+    const again = await cliToggle(rt, "s", { routine: daily.title, enable: true }, NOW);
+    expect(again.result.state).toBe("on");
+    expect(r()?.paused).toBeNull();
+  });
+
+  test("enable is refused from the plugin's own threads", async () => {
+    const { rt } = await setup();
+    await addRoutine(rt, "s", daily, NOW);
+    const id = rt.store.require("s").routines.routines[0]?.id as string;
+    await panelRoutineDo(rt, "s", { id, action: "resume" }, NOW);
+    await cliToggle(rt, "s", { routine: daily.title, enable: false }, NOW);
+    expect(
+      await code(
+        cliToggle(rt, "s", { routine: daily.title, enable: true, callerThreadId: "thr_fd" }, NOW),
+      ),
+    ).toBe("routine_enable_refused");
+    // Disable stays possible from anywhere.
+    await panelRoutineDo(rt, "s", { id, action: "resume" }, NOW);
+    const off = await cliToggle(
+      rt,
+      "s",
+      { routine: daily.title, enable: false, callerThreadId: "thr_fd" },
+      NOW,
+    );
+    expect(off.result.state).toBe("paused");
+  });
+
+  test("the daily budget is checked when it is turned on, not when it is added", async () => {
+    const { rt } = await setup();
+    rt.settings = { ...rt.settings, routineRunsPerAgentDay: 3 };
+    const hourly = {
+      ...daily,
+      title: "Каждый час",
+      when: { type: "cron" as const, cron: "0 * * * *" },
+    };
+    const added = await addRoutine(rt, "s", hourly, NOW);
+    expect(added.state).toBe("paused");
+    const id = rt.store.require("s").routines.routines[0]?.id as string;
+    const on = await panelRoutineDo(rt, "s", { id, action: "resume" }, NOW);
+    expect(on.ok).toBe(false);
+    if (!on.ok) expect(on.text).toMatch(/budget is 3/);
+    expect(rt.store.require("s").routines.routines[0]?.paused).toBe("user");
+  });
+});
+
+describe("importRoutines", () => {
+  test("reads {agent, args} items; bad items fail alone, a rerun adds nothing", async () => {
+    const { rt } = await setup();
+    const text = JSON.stringify([
+      { agent: "s", source: "chat", args: daily },
+      { agent: "nobody", args: { ...daily, title: "X" } },
+      { agent: "s", args: { ...daily, title: "Y", when: { type: "cron", cron: "bad" } } },
+    ]);
+    const resolve = (a: string) => {
+      if (!rt.store.get(a)) throw new Error(`No agent "${a}".`);
+      return a;
+    };
+    const rows = await importRoutines(rt, importItems(text), resolve, null, NOW);
+    expect(rows.map((r) => r.state)).toEqual(["paused", "error", "error"]);
+    const again = await importRoutines(rt, importItems(text), resolve, null, NOW);
+    expect(again[0]?.state).toBe("exists");
+    expect(rt.store.require("s").routines.routines).toHaveLength(1);
+    // `routine add <slug>`: an item naming another agent is refused.
+    const other = await importRoutines(
+      rt,
+      importItems(JSON.stringify({ agent: "t", ...daily, title: "Z" })),
+      resolve,
+      "s",
+      NOW,
+    );
+    expect(other[0]?.state).toBe("error");
+  });
+});
+
+describe("all-agents budget", () => {
+  test("grows with the number of agents", async () => {
+    const { rt } = await setup();
+    rt.settings = { ...rt.settings, routineRunsPerDay: 5 };
+    expect(allRunsLimit(rt)).toBe(10);
+    rt.settings = { ...rt.settings, routineRunsPerDay: 60 };
+    expect(allRunsLimit(rt)).toBe(60);
+  });
+});

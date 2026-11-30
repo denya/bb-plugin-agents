@@ -143,6 +143,37 @@ function plannedFor(rt: Runtime, slug: string, now: number, except: string | nul
     .reduce((n, r) => n + plannedPerDay(r.trigger, now), 0);
 }
 
+/** The all-agents budget grows with the agents: at least this many runs a day each. */
+export const RUNS_PER_ACTIVE_AGENT = 10;
+
+/** Runs of all agents in 24 h: the setting, or 10 per non-archived agent when that is more. */
+export function allRunsLimit(rt: Runtime): number {
+  const active = rt.store.slugs().filter((s) => !rt.store.get(s)?.agent.archivedAt).length;
+  return Math.max(rt.settings.routineRunsPerDay, RUNS_PER_ACTIVE_AGENT * active);
+}
+
+/** Why turning this trigger on would break a daily budget, or null (design §8). */
+function plannedBudgetProblem(
+  rt: Runtime,
+  slug: string,
+  trigger: RoutineTrigger,
+  except: string | null,
+  now: number,
+): string | null {
+  const agentPlanned = plannedFor(rt, slug, now, except) + plannedPerDay(trigger, now);
+  const allPlanned =
+    rt.store
+      .slugs()
+      .filter((s) => s !== slug)
+      .reduce((n, s) => n + plannedFor(rt, s, now, null), 0) + agentPlanned;
+  if (agentPlanned > rt.settings.routineRunsPerAgentDay)
+    return `This would plan ${agentPlanned} runs a day for this agent; the budget is ${rt.settings.routineRunsPerAgentDay}. Run it less often, or the user raises routineRunsPerAgentDay.`;
+  const limit = allRunsLimit(rt);
+  if (allPlanned > limit)
+    return `This would plan ${allPlanned} runs a day across all agents; the budget is ${limit}. Run it less often, or the user raises routineRunsPerDay.`;
+  return null;
+}
+
 // ----- save ------------------------------------------------------------------
 
 export type When =
@@ -296,6 +327,60 @@ export async function saveRoutine(
 ): Promise<SaveResult> {
   if (!userTurn(rt, slug))
     throw new Error("Only the user can create or change a routine, in their own message.");
+  return (await storeRoutine(rt, slug, args, now, "chat")) as SaveResult;
+}
+
+/** What `routine add` / `routine import` takes for one routine. */
+export type AddArgs = Omit<SaveArgs, "id" | "confirmed">;
+
+export type AddResult =
+  | { id: string; title: string; state: "paused"; label: string; timezone: string; next: string[] }
+  | { id: string; title: string; state: "exists" };
+
+/**
+ * `bb agents routine add` / `import`: the same checks as the chat save, but the
+ * routine starts paused and unapproved (approvedAt null). Nothing runs until
+ * the user turns it on in the Routines panel; that click is the approval, and
+ * the budget check runs then. A routine with the same title already on the
+ * agent is left as it is (re-running an import adds nothing). Takes the agent's queue.
+ */
+export async function addRoutine(
+  rt: Runtime,
+  slug: string,
+  args: AddArgs,
+  now = Date.now(),
+): Promise<AddResult> {
+  return rt.store.run(slug, async () => {
+    const title = scrub(String(args.title ?? "").trim()).slice(0, 80);
+    const same = rt.store
+      .require(slug)
+      .routines.routines.find((r) => r.title.toLowerCase() === title.toLowerCase());
+    if (title && same) return { id: same.id, title: same.title, state: "exists" as const };
+    const out = await storeRoutine(rt, slug, { ...args, id: undefined }, now, "import");
+    if ("needsConfirmation" in out || out.state !== "paused")
+      throw new Error("A routine added from the command line starts paused.");
+    return {
+      id: out.id,
+      title,
+      state: "paused" as const,
+      label: out.label,
+      timezone: out.timezone,
+      next: out.next,
+    };
+  });
+}
+
+type StoreResult =
+  | SaveResult
+  | { id: string; state: "paused"; label: string; timezone: string; next: string[] };
+
+async function storeRoutine(
+  rt: Runtime,
+  slug: string,
+  args: SaveArgs,
+  now: number,
+  via: "chat" | "import",
+): Promise<StoreResult> {
   const record = rt.store.require(slug);
   if (record.agent.archivedAt) throw new Error("This agent is archived.");
   const file = record.routines;
@@ -345,26 +430,18 @@ export async function saveRoutine(
     });
     if ("error" in choice) throw new Error(choice.error);
   }
-  // Budgets at save (design §8): the planned daily runs must fit both.
+  // Budgets at save (design §8): the planned daily runs must fit both. A paused
+  // import plans nothing yet; the check runs when the user turns it on.
   const perDay = plannedPerDay(trigger, now);
-  const agentPlanned = plannedFor(rt, slug, now, existing?.id ?? null) + perDay;
-  const allPlanned =
-    rt.store
-      .slugs()
-      .filter((s) => s !== slug)
-      .reduce((n, s) => n + plannedFor(rt, s, now, null), 0) + agentPlanned;
-  if (agentPlanned > rt.settings.routineRunsPerAgentDay)
-    throw new Error(
-      `This would plan ${agentPlanned} runs a day for this agent; the budget is ${rt.settings.routineRunsPerAgentDay}. Run it less often, or the user raises routineRunsPerAgentDay.`,
-    );
-  if (allPlanned > rt.settings.routineRunsPerDay)
-    throw new Error(
-      `This would plan ${allPlanned} runs a day across all agents; the budget is ${rt.settings.routineRunsPerDay}. Run it less often, or the user raises routineRunsPerDay.`,
-    );
+  if (via === "chat") {
+    const over = plannedBudgetProblem(rt, slug, trigger, existing?.id ?? null, now);
+    if (over) throw new Error(over);
+  }
   const tz = trigger.type === "cron" ? trigger.timezone : zone;
   const nextText = next.map((t) => fmtLocal(t, tz));
   const nextRunAt = next[0] === undefined ? null : iso(next[0]);
-  if (gap < CONFIRM_BELOW_MINUTES && args.confirmed !== true)
+  // Turning an import on in the panel is the user's yes to its pace.
+  if (via === "chat" && gap < CONFIRM_BELOW_MINUTES && args.confirmed !== true)
     return {
       needsConfirmation: true,
       preview: `«${title}» would run every ${Math.round(gap)} minutes or so (up to ${perDay} runs a day), next ${nextText.join(", ")} (${tz}). Ask the user; call again with confirmed: true only after their yes.`,
@@ -398,8 +475,11 @@ export async function saveRoutine(
     existing.scopeHash = scopeHashOf(existing);
     existing.nextRunAt = nextRunAt;
     existing.updatedAt = at;
+    // Saved again in the user's own message: that is their yes.
+    if (existing.approvedAt === null) existing.approvedAt = at;
     r = existing;
   } else {
+    const imported = via === "import";
     r = {
       id: newRoutineIdUnique(rt, slug),
       title,
@@ -407,7 +487,7 @@ export async function saveRoutine(
       trigger,
       action,
       authorised: [],
-      paused: null,
+      paused: imported ? "user" : null,
       pausedNote: null,
       rev: 1,
       scopeHash: "",
@@ -416,7 +496,8 @@ export async function saveRoutine(
       failures: 0,
       createdAt: at,
       updatedAt: at,
-      createdEntryId: record.agent.frontDesk.turnEntryId,
+      createdEntryId: imported ? null : record.agent.frontDesk.turnEntryId,
+      approvedAt: imported ? null : at,
     };
     r.scopeHash = scopeHashOf(r);
     file.routines.push(r);
@@ -424,9 +505,13 @@ export async function saveRoutine(
   await rt.store.saveRoutines(slug);
   await rt.store.appendLog(
     slug,
-    `routine ${existing ? "changed" : "created"} «${r.title}» (${r.label}); ${event ? triggerText(trigger) : `next ${nextText[0]} (${tz})`}`,
+    via === "import"
+      ? `routine added paused from the command line «${r.title}» (${r.label}); waits for the user to turn it on`
+      : `routine ${existing ? "changed" : "created"} «${r.title}» (${r.label}); ${event ? triggerText(trigger) : `next ${nextText[0]} (${tz})`}`,
   );
   rt.signal(slug, "routines");
+  if (via === "import")
+    return { id: r.id, state: "paused", label: r.label, timezone: tz, next: nextText };
   return {
     id: r.id,
     state: "on",
@@ -458,8 +543,13 @@ export function triggerText(t: RoutineTrigger): string {
   return t.type;
 }
 
+/** Added from the CLI and never turned on by the user. */
+export const unapproved = (r: Routine): boolean => r.approvedAt === null;
+
 function stateOf(r: Routine): string {
   if (r.paused === null) return "on";
+  if (r.paused === "user" && unapproved(r))
+    return "off: new, waits for the user to turn it on in the Routines panel";
   const why =
     r.paused === "user"
       ? "paused by the user"
@@ -477,7 +567,7 @@ export function listRoutines(rt: Runtime, slug: string, now = Date.now()): strin
   const zone = routineZone(rt);
   const lines = [
     `Now: ${fmtLocal(now, zone)} (${zone})`,
-    `Runs in the last 24 h: this agent ${agentRuns(rt, slug, now)} of ${rt.settings.routineRunsPerAgentDay}, all agents ${allRuns(rt, now)} of ${rt.settings.routineRunsPerDay}.`,
+    `Runs in the last 24 h: this agent ${agentRuns(rt, slug, now)} of ${rt.settings.routineRunsPerAgentDay}, all agents ${allRuns(rt, now)} of ${allRunsLimit(rt)}.`,
   ];
   if (file.routines.length === 0) lines.push("No routines.");
   for (const r of file.routines) {
@@ -522,22 +612,29 @@ export async function routineDo(
       throw new Error(out.note ?? "The routine did not run.");
     return { state: out.status };
   }
-  return changeRoutine(rt, slug, { id: args.id, action: args.action }, now);
+  return changeRoutine(rt, slug, { id: args.id, action: args.action, by: "chat" }, now);
 }
+
+/** Who turns a routine on: only the panel may approve a new one. */
+export type ChangeBy = "panel" | "chat" | "cli";
 
 /**
  * Pause, resume or delete, with no check of who asks: the agent tool checks
- * the turn first, the Routines screen is the user themselves. Inside the agent queue.
+ * the turn first, the Routines screen is the user themselves, the CLI refuses
+ * the plugin's own threads. A routine added from the CLI is resumed for the
+ * first time only from the panel (`by: "panel"`): that click is the user's
+ * approval. Resume checks the daily budgets. Inside the agent queue.
  */
 export async function changeRoutine(
   rt: Runtime,
   slug: string,
-  args: { id: string; action: "pause" | "resume" | "delete" },
+  args: { id: string; action: "pause" | "resume" | "delete"; by?: ChangeBy },
   now = Date.now(),
 ): Promise<Record<string, unknown>> {
   const file = rt.store.require(slug).routines;
   const r = file.routines.find((x) => x.id === args.id);
   if (!r) throw new Error("No such routine. Call agents_routines for the list.");
+  const by = args.by ?? "panel";
   const running = rt.store
     .require(slug)
     .tasks.tasks.some((t) => t.routine?.id === r.id && (t.state === "queued" || isLive(t)));
@@ -564,13 +661,26 @@ export async function changeRoutine(
       // A block holds until its cause is gone (a binding restored); else the next fire re-blocks.
       const still = blockedReason(rt, slug, r);
       if (still) throw new Error(`Still blocked: ${still}. Save it again in the chat.`);
+      const first = unapproved(r);
+      if (first && by !== "panel")
+        throw new Error(
+          "This routine was added from the command line and has never been turned on. The user turns it on in the agent's Routines panel; that is their approval.",
+        );
+      if (r.paused !== null) {
+        const over = plannedBudgetProblem(rt, slug, r.trigger, r.id, now);
+        if (over) throw new Error(over);
+      }
       r.paused = null;
       r.pausedNote = null;
       r.failures = 0;
       r.nextRunAt = next === null ? null : iso(next);
       r.updatedAt = iso(now);
+      if (first) r.approvedAt = iso(now);
       await rt.store.saveRoutines(slug);
-      await rt.store.appendLog(slug, `routine resumed «${r.title}»`);
+      await rt.store.appendLog(
+        slug,
+        first ? `routine approved and turned on «${r.title}»` : `routine resumed «${r.title}»`,
+      );
       rt.signal(slug, "routines");
       const tz = r.trigger.type === "cron" ? r.trigger.timezone : routineZone(rt);
       if (next === null) return { state: "on", note: triggerText(r.trigger) };
@@ -700,7 +810,7 @@ export async function fireRoutine(
   if (record.agent.archivedAt) return skipped("The agent is archived.", "archived");
   if (r.paused === "blocked")
     return skipped(`The routine is blocked${r.pausedNote ? `: ${r.pausedNote}` : ""}.`, "blocked");
-  if (opts.cause !== "manual" && r.paused !== null)
+  if ((opts.cause !== "manual" || unapproved(r)) && r.paused !== null)
     return skipped(`The routine is ${stateOf(r)}.`, "paused");
   if (file.runs.some((x) => x.slot === slot && x.status !== "skipped"))
     return {
@@ -746,11 +856,12 @@ export async function fireRoutine(
   const mine = agentRuns(rt, slug, now);
   const all = allRuns(rt, now);
   const overAgent = mine >= rt.settings.routineRunsPerAgentDay;
-  const overAll = all >= rt.settings.routineRunsPerDay;
+  const allLimit = allRunsLimit(rt);
+  const overAll = all >= allLimit;
   if (overAgent || overAll) {
     const note = overAgent
       ? `This agent already ran ${mine} routine runs in 24 h (budget ${rt.settings.routineRunsPerAgentDay}).`
-      : `All agents already ran ${all} routine runs in 24 h (budget ${rt.settings.routineRunsPerDay}).`;
+      : `All agents already ran ${all} routine runs in 24 h (budget ${allLimit}).`;
     const lastNotice = file.quotaNoticeAt ? Date.parse(file.quotaNoticeAt) : 0;
     if (!askedNow(opts.cause) && now - lastNotice > DAY) {
       file.quotaNoticeAt = iso(now);
@@ -1307,11 +1418,61 @@ export async function cliFire(
       `«${found.title}» did not run: ${result.note ?? result.status}`,
       code,
       code === "routine_paused"
-        ? "Ask the agent to resume it, in its chat."
+        ? "Turn it on in the agent's Routines panel, or `bb agents routine enable`."
         : code === "routine_budget"
           ? "Wait for the 24 h window, or raise routineRunsPerAgentDay / routineRunsPerDay."
           : undefined,
     );
+  });
+}
+
+/**
+ * `bb agents routine enable|disable`. Disable works from anywhere. Enable is
+ * refused from the plugin's own threads (an agent cannot turn on its own
+ * routine) and for a routine never turned on: the first time is the user's
+ * click in the Routines panel. Takes the agent's queue.
+ */
+export async function cliToggle(
+  rt: Runtime,
+  slug: string,
+  args: { routine: string; enable: boolean; callerThreadId?: string | undefined },
+  now = Date.now(),
+): Promise<{ routine: Routine; result: Record<string, unknown> }> {
+  if (args.enable && args.callerThreadId && pluginThread(rt, args.callerThreadId))
+    throw new RoutineCliError(
+      "Routines cannot be turned on from the Agents plugin's own threads (front desks, workers, routine runs).",
+      "routine_enable_refused",
+      "The user turns it on in the agent's Routines panel.",
+    );
+  return rt.store.run(slug, async () => {
+    const found = findRoutine(rt, slug, args.routine);
+    if (typeof found === "string")
+      throw new RoutineCliError(
+        found,
+        "routine_not_found",
+        `Run \`bb agents routine list ${slug}\`.`,
+      );
+    if (args.enable && unapproved(found))
+      throw new RoutineCliError(
+        `«${found.title}» has never been turned on. The first time is the user's approval, in the agent's Routines panel.`,
+        "routine_needs_approval",
+        "Open the agent, Routines, and press Turn on.",
+      );
+    if (!args.enable && found.paused !== null)
+      return { routine: found, result: { state: "paused", note: "It was already off." } };
+    if (args.enable && found.paused === null)
+      return { routine: found, result: { state: "on", note: "It was already on." } };
+    try {
+      const result = await changeRoutine(
+        rt,
+        slug,
+        { id: found.id, action: args.enable ? "resume" : "pause", by: "cli" },
+        now,
+      );
+      return { routine: found, result };
+    } catch (err) {
+      throw new RoutineCliError(errMessage(err), "routine_not_changed");
+    }
   });
 }
 
@@ -1329,6 +1490,7 @@ export function routineRows(rt: Runtime, slug: string, now = Date.now()) {
       trigger: r.trigger.type,
       ...(r.trigger.type === "thread" ? { threadId: r.trigger.threadId } : {}),
       state: stateOf(r),
+      approved: !unapproved(r),
       next: r.nextRunAt && r.paused === null ? fmtLocal(Date.parse(r.nextRunAt), tz) : null,
       last: last ? { at: fmtLocal(Date.parse(last.firedAt), tz), status: last.status } : null,
       runs24h: file.charges.filter((c) => c.routine === r.id && Date.parse(c.at) > now - DAY)

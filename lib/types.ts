@@ -640,6 +640,12 @@ export interface Routine {
   createdAt: string;
   updatedAt: string;
   createdEntryId: string | null;
+  /**
+   * When the user approved it. null: added from the CLI and never turned on;
+   * it starts paused and only the Routines panel turns it on. Missing: saved
+   * before this field existed, or saved in the user's own message (approved).
+   */
+  approvedAt?: string | null;
 }
 
 export type RoutineRunStatus =

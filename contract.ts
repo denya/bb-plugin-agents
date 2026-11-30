@@ -52,6 +52,8 @@ const routineView = z.object({
   last: routineRun.nullable(),
   recent: z.array(routineRun).max(5),
   runs24h: z.number().int(),
+  approved: z.boolean(),
+  brief: z.string().max(4000),
 });
 // The default worker model setting; empty fields mean "BB picks".
 const workerDefault = z.object({

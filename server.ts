@@ -264,6 +264,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     routineRunsPerDay: {
       type: "number",
       label: "Routine runs of all agents in 24 hours",
+      description: "Never below 10 runs per agent that is not archived.",
       default: 60,
       experimental_schema: z.number().int().min(1).max(500),
     },

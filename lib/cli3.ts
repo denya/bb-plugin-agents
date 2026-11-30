@@ -2,7 +2,7 @@
 // titles, never ids; every verb takes --json.
 
 import { readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { cliCommand, PluginCliError } from "@get-bb/plugin-sdk";
 import { skillsText } from "./agentSkills.ts";
 import { mayCopy } from "./artifacts.ts";
@@ -17,7 +17,8 @@ import {
   updateAgent,
 } from "./ops.ts";
 import { artifactsList, notesList, notesRemove, notesSave, starsList } from "./panel.ts";
-import { cliFire, RoutineCliError, routineRows } from "./routines.ts";
+import { cliFire, cliToggle, RoutineCliError, routineRows } from "./routines.ts";
+import { type ImportRow, importItems, importRoutines } from "./routines-import.ts";
 import type { Runtime } from "./runtime.ts";
 
 const json = { type: "boolean" as const, description: "Emit machine-readable JSON" };
@@ -27,7 +28,86 @@ const out = (asJson: boolean | undefined, value: unknown, text: string) => ({
 });
 const day = (iso: string) => iso.slice(0, 10);
 
+async function readSpecs(o: { file?: string | undefined; spec?: string | undefined }) {
+  if (!!o.file === !!o.spec)
+    throw new PluginCliError("Give the routines as --file <path> or --spec '<json>'.", {
+      code: "usage",
+    });
+  // The plugin server reads the file, from its own folder: a relative path would miss.
+  if (o.file && !isAbsolute(o.file))
+    throw new PluginCliError(`Give the file as an absolute path: ${o.file}`, { code: "usage" });
+  let text: string;
+  try {
+    text = o.file ? await readFile(o.file, "utf8") : (o.spec as string);
+  } catch (err) {
+    throw new PluginCliError(`Cannot read ${o.file}: ${(err as Error).message}`, {
+      code: "file_unreadable",
+    });
+  }
+  try {
+    return importItems(text);
+  } catch (err) {
+    throw new PluginCliError(`Not valid JSON: ${(err as Error).message}`, { code: "bad_json" });
+  }
+}
+
+function importOut(asJson: boolean | undefined, rows: ImportRow[]) {
+  const failed = rows.filter((r) => r.state === "error").length;
+  const text = [
+    ...rows.map((r) =>
+      r.state === "error"
+        ? `✗ ${r.agent ?? "?"} · «${r.title}»: ${r.error}`
+        : r.state === "exists"
+          ? `= ${r.agent} · «${r.title}» already there, left as it is`
+          : `+ ${r.agent} · «${r.title}» · ${r.label} · off until turned on${r.next[0] ? ` · first run would be ${r.next[0]}` : ""}`,
+    ),
+    `${rows.filter((r) => r.state === "paused").length} added (off), ${rows.filter((r) => r.state === "exists").length} already there, ${failed} failed. Turn each on in the agent's Routines panel.`,
+  ].join("\n");
+  return { exitCode: failed ? 1 : 0, stdout: asJson ? JSON.stringify(rows) : text };
+}
+
 export function v3Commands(rt: Runtime, needAgent: (slug: string) => string) {
+  const toggleCommand = (enable: boolean) =>
+    cliCommand({
+      summary: enable
+        ? "Turn a routine back on (one never turned on is turned on first in the Routines panel)"
+        : "Turn a routine off; it keeps its schedule and comes back with enable",
+      positionals: [
+        { name: "slug", description: "Agent slug", required: true },
+        {
+          name: "routine",
+          description:
+            "Routine title as `routine list` shows it (or a unique piece of it), or its id",
+          required: true,
+          variadic: true,
+        },
+      ],
+      options: { json },
+      run: async ({ positionals, options }, ctx) => {
+        const slug = needAgent(positionals.slug);
+        try {
+          const { routine, result } = await cliToggle(rt, slug, {
+            routine: positionals.routine.join(" "),
+            enable,
+            callerThreadId: ctx.threadId,
+          });
+          const note = typeof result.note === "string" ? ` ${result.note}` : "";
+          const next = typeof result.next === "string" ? ` Next run ${result.next}.` : "";
+          return out(
+            options.json,
+            { routine: routine.id, title: routine.title, ...result },
+            `«${routine.title}» ${result.state === "on" ? "is on." : "is off."}${next}${note}`,
+          );
+        } catch (err) {
+          if (err instanceof RoutineCliError)
+            throw new PluginCliError(err.message, {
+              code: err.code,
+              ...(err.hint ? { hint: err.hint } : {}),
+            });
+          throw err;
+        }
+      },
+    });
   const sectionByName = (name: string) => {
     const s = rt.store.sections.sections.find(
       (x) => x.name.toLowerCase() === name.trim().toLowerCase(),
@@ -437,6 +517,42 @@ export function v3Commands(rt: Runtime, needAgent: (slug: string) => string) {
         return out(options.json, rows, text);
       },
     }),
+    "routine add": cliCommand({
+      summary:
+        "Add routines to an agent from JSON, paused: the user turns each on in the Routines panel",
+      positionals: [{ name: "slug", description: "Agent slug", required: true }],
+      options: {
+        file: {
+          type: "string",
+          description:
+            "JSON file: one routine or an array ({title, label, when, brief, …} as agents_routine_save)",
+        },
+        spec: { type: "string", description: "The same JSON inline, instead of --file" },
+        json,
+      },
+      run: async ({ positionals, options }) => {
+        const slug = needAgent(positionals.slug);
+        const rows = await importRoutines(rt, await readSpecs(options), needAgent, slug);
+        return importOut(options.json, rows);
+      },
+    }),
+    "routine import": cliCommand({
+      summary:
+        "Add routines to several agents from one JSON array ({agent, args} items), all paused",
+      positionals: [{ name: "file", description: "JSON file", required: true }],
+      options: { json },
+      run: async ({ positionals, options }) => {
+        const rows = await importRoutines(
+          rt,
+          await readSpecs({ file: positionals.file }),
+          needAgent,
+          null,
+        );
+        return importOut(options.json, rows);
+      },
+    }),
+    "routine enable": toggleCommand(true),
+    "routine disable": toggleCommand(false),
     "routine fire": cliCommand({
       summary:
         "Run a routine now through the clock's checks (pause, 15/60-min floor, daily budgets, worker slots)",
