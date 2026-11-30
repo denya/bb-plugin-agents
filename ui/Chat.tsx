@@ -32,12 +32,18 @@ import {
   anchorCorrection,
   atBottomOnArrival,
   findAnchor,
+  followStep,
   followsOwnSend,
+  followTakenOver,
   isAtBottom,
   JUMP_SETTLE_MS,
   jumping,
+  type LandingFollow,
   LINE_TOP_GAP_PX,
+  type ListGeometry,
   landing,
+  OWN_INPUT_EVENTS,
+  ownScrollEvent,
   type Placed,
   wasAtBottomBefore,
 } from "../lib/chatScroll.ts";
@@ -1110,6 +1116,14 @@ export function AgentChat({
       return { slug, ids };
     });
   const scrollRef = useRef<HTMLDivElement>(null);
+  // The landing that follows late growth until their first input (B-124,
+  // lib/chatScroll.ts followStep): its target, or null once they act, a jump
+  // of ours starts, or a window of older entries opens.
+  const following = useRef<LandingFollow>(null);
+  // The list's geometry right after the landing's last scroll (followTakenOver).
+  const landed = useRef<ListGeometry | null>(null);
+  const inWindow = useRef(false);
+  inWindow.current = !!win;
   // A star or a file in the Agent panel scrolls here and flashes the
   // entry; an entry older than the loaded page opens a window around it.
   const scrollReq = useScrollRequest(slug);
@@ -1119,6 +1133,7 @@ export function AgentChat({
   const reveal = useCallback((anchor: string, flash: boolean, smooth = flash): boolean => {
     const el = scrollRef.current?.querySelector<HTMLElement>(`[data-entry="${anchor}"]`);
     if (!el) return false;
+    following.current = null;
     el.scrollIntoView({ block: "center", behavior: smooth ? "smooth" : "auto" });
     if (!flash) return true;
     const ring = ["ring-2", "ring-brand/60", "ring-offset-4", "ring-offset-background"];
@@ -1247,6 +1262,7 @@ export function AgentChat({
     const id = n?.dataset.entry;
     if (!n || !id) return;
     const keep = n.getBoundingClientRect().top - el.getBoundingClientRect().top;
+    following.current = null;
     setTarget({ anchor: id, flash: false, keep });
     setWin({ around: id });
   };
@@ -1411,6 +1427,7 @@ export function AgentChat({
     if (!el || !firstLive) return;
     // On the page but not drawn: nothing to scroll to, and no window to open.
     if (!t && firstLive.at === "page") return;
+    following.current = null;
     if (!t) {
       // Off the loaded page: open a window around it.
       setTarget({ anchor: firstLive.id, flash: false });
@@ -1449,8 +1466,10 @@ export function AgentChat({
       });
       const last = rows[rows.length - 1];
       beforeArrival.current = {
+        // A landing that follows the end keeps them there (B-124).
         atBottom: atBottomOnArrival(
-          wasAtBottomBefore(el, last ? last.bottom - box.bottom : null),
+          following.current === "end" ||
+            wasAtBottomBefore(el, last ? last.bottom - box.bottom : null),
           jumpUntil.current,
           Date.now(),
         ),
@@ -1475,7 +1494,6 @@ export function AgentChat({
   // Our own scroll to the end fires a scroll event a frame later; content
   // still growing then must not count as "they scrolled away".
   const ownScrollUntil = useRef(0);
-  const movedSinceLanding = useRef(false);
   const jumpFrame = useRef(0);
   const lastTop = useRef(0);
   // The round "to the newest" button; set only when it flips, so scrolling
@@ -1491,7 +1509,10 @@ export function AgentChat({
     const dy = el.scrollTop - lastTop.current;
     lastTop.current = el.scrollTop;
     setToEnd(showToEnd(el, !!win));
-    const own = Date.now() >= ownScrollUntil.current;
+    // A scroll of theirs that sent no input we listen for (find in page, focus
+    // moving into the list): the sizes did not change, the position did.
+    if (following.current && followTakenOver(landed.current, el)) following.current = null;
+    const own = ownScrollEvent(Date.now(), ownScrollUntil.current, following.current);
     const edge = edgeLoad({
       scrollTop: el.scrollTop,
       scrollHeight: el.scrollHeight,
@@ -1505,7 +1526,6 @@ export function AgentChat({
     });
     if (edge) loadPage(edge);
     if (!own) return;
-    movedSinceLanding.current = true;
     atBottom.current = isAtBottom(el.scrollTop, el.scrollHeight, el.clientHeight);
     if (newBelow) {
       const n = el.querySelector<HTMLElement>(`[data-entry="${newBelow}"]`);
@@ -1514,11 +1534,6 @@ export function AgentChat({
         setNewBelow(null);
     }
   };
-  // A window opened or closed, or the page changed, without a scroll.
-  useEffect(() => {
-    const el = scrollRef.current;
-    if (el) setToEnd(showToEnd(el, !!win));
-  }, [win, lastId]);
   const hasLine = !!divider;
   // Keep what they see in place when an entry arrives and they are not at the
   // end. Where the browser anchors the scroll itself this is a no-op.
@@ -1545,6 +1560,8 @@ export function AgentChat({
     const content = el?.firstElementChild;
     if (!el || !content) return;
     const ro = new ResizeObserver(() => {
+      // A landing that still follows decides instead (B-124, below).
+      if (following.current) return;
       const r = reading.current;
       if (!r || atBottom.current || el.clientHeight <= 0) return;
       if (Math.abs(el.scrollTop - r.top) > 0.5) {
@@ -1560,8 +1577,62 @@ export function AgentChat({
     ro.observe(content);
     return () => ro.disconnect();
   }, []);
+  // Land on the end or on the "N new" line, and note what they read there.
+  const landOn = useCallback((el: HTMLElement, where: "end" | "line") => {
+    ownScrollUntil.current = Date.now() + 150;
+    const line = where === "line" ? el.querySelector<HTMLElement>("[data-unread-line]") : null;
+    if (line) {
+      const top = el.scrollTop + line.getBoundingClientRect().top - el.getBoundingClientRect().top;
+      el.scrollTop = top - LINE_TOP_GAP_PX;
+    } else el.scrollTop = el.scrollHeight;
+    atBottom.current = isAtBottom(el.scrollTop, el.scrollHeight, el.clientHeight);
+    reading.current = measureReading(el);
+    landed.current = {
+      scrollTop: el.scrollTop,
+      scrollHeight: el.scrollHeight,
+      clientHeight: el.clientHeight,
+    };
+    setToEnd(showToEnd(el, inWindow.current));
+  }, []);
+  // The "N new" line left (everything under it read): a landing on it stops
+  // before the resize, so the reading keeper puts back what they read.
+  useLayoutEffect(() => {
+    if (!hasLine && following.current === "line") following.current = null;
+  }, [hasLine]);
+  // The landing follows late growth (B-124): every change of the content's
+  // or the list's size lands again, until their first own input on the list
+  // (wheel, touch, a key, a press, the scrollbar included). The reading
+  // keeper above stands aside meanwhile and takes over from what is on screen
+  // when they act. Growth also updates the round "to the newest" button.
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    const content = el?.firstElementChild;
+    if (!el || !content) return;
+    const stop = () => {
+      if (!following.current) return;
+      following.current = null;
+      reading.current = measureReading(el);
+    };
+    for (const t of OWN_INPUT_EVENTS) el.addEventListener(t, stop, { passive: true });
+    const ro = new ResizeObserver(() => {
+      const step = followStep(following.current, {
+        jumping: jumping(jumpUntil.current, Date.now()),
+        lineOnPage: !!el.querySelector("[data-unread-line]"),
+      });
+      if (step === "stop") following.current = null;
+      else if (step !== "wait" && el.clientHeight > 0) landOn(el, step);
+      setToEnd(showToEnd(el, inWindow.current));
+    });
+    ro.observe(content);
+    ro.observe(el);
+    return () => {
+      ro.disconnect();
+      for (const t of OWN_INPUT_EVENTS) el.removeEventListener(t, stop);
+    };
+  }, [landOn]);
   useEffect(() => {
     if (win) {
+      following.current = null;
       shown.current = { slug, win: true, lastId };
       return;
     }
@@ -1604,33 +1675,31 @@ export function AgentChat({
       return;
     }
     setNewBelow(null);
-    movedSinceLanding.current = false;
-    const go = () => {
+    atBottom.current = where === "end";
+    // Late growth (Markdown, frames, cards whose data comes later) is followed
+    // by the observer above until their first input.
+    following.current = where;
+    landed.current = null;
+    const frame = requestAnimationFrame(() => {
       const el = scrollRef.current;
       if (!el || jumping(jumpUntil.current, Date.now())) return;
-      ownScrollUntil.current = Date.now() + 150;
-      const line = where === "line" ? el.querySelector<HTMLElement>("[data-unread-line]") : null;
-      if (line) {
-        const top =
-          el.scrollTop + line.getBoundingClientRect().top - el.getBoundingClientRect().top;
-        el.scrollTop = top - LINE_TOP_GAP_PX;
-      } else el.scrollTop = el.scrollHeight;
-      atBottom.current = isAtBottom(el.scrollTop, el.scrollHeight, el.clientHeight);
-    };
-    atBottom.current = where === "end";
-    const frame = requestAnimationFrame(go);
-    // Late growth (Markdown, frames) follows only if they have not scrolled away.
-    const late = setTimeout(() => !movedSinceLanding.current && go(), 400);
-    return () => {
-      cancelAnimationFrame(frame);
-      clearTimeout(late);
-    };
-  }, [lastId, slug, win, hasLine]);
+      landOn(el, where);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [lastId, slug, win, hasLine, landOn]);
+  // A window opened or closed, or the page changed, without a scroll. After
+  // the landing effect: a landing under way updates the button itself once
+  // it lands, so "↓" never flashes before the first landing frame.
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (el && !following.current) setToEnd(showToEnd(el, !!win));
+  }, [win, lastId]);
 
   // The newest message: in a window of older entries the newest page loads
   // ("Jump to latest"); otherwise the list scrolls to its end.
   const toLatest = () => {
     setNewBelow(null);
+    following.current = null;
     if (win) return setWin(null);
     const el = scrollRef.current;
     if (!el) return;
@@ -1695,6 +1764,7 @@ export function AgentChat({
     const el = scrollRef.current;
     const id = newBelow;
     setNewBelow(null);
+    following.current = null;
     const n = id ? el?.querySelector<HTMLElement>(`[data-entry="${id}"]`) : null;
     if (!el) return;
     const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;

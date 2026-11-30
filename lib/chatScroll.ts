@@ -141,3 +141,63 @@ export function atBottomOnArrival(measured: boolean, jumpUntil: number, now: num
 export function followsOwnSend(newestIsHis: boolean, sentAt: number, now: number): boolean {
   return newestIsHis && sentAt > 0 && now - sentAt < SENT_FOLLOW_MS;
 }
+
+// ----- the landing follows late growth (2026-11-30, B-124) ----------------------
+//
+// A chat opened on its newest message (or on the "N new" line) and then grew:
+// task cards whose data came a moment later, a chart's frame, Markdown. The
+// browser's own scroll anchoring moved the list to keep what was on screen,
+// its scroll event came after our 150 ms window and counted as theirs, so
+// the second landing pass at +400 ms was cancelled and the reading keeper
+// held the list 500 px above its end. Now the landing follows every change of
+// size until their own first input (wheel, touch, a key, a press on the
+// list); until then no scroll event is theirs.
+
+/** Where a landing keeps the list while it follows: the end or the "N new" line. */
+export type LandingFollow = "end" | "line" | null;
+
+/** The inputs that are theirs: the first one ends the landing's follow. */
+export const OWN_INPUT_EVENTS = ["wheel", "touchstart", "pointerdown", "keydown"] as const;
+
+/**
+ * What the landing does when the content changes size: land again on its
+ * target, wait (a jump of ours owns the scroll), or stop following. A line
+ * that left the page (read, faded) stops it: falling back to the end would
+ * move what they read without a touch of theirs.
+ */
+export function followStep(
+  follow: LandingFollow,
+  s: { jumping: boolean; lineOnPage: boolean },
+): "end" | "line" | "wait" | "stop" {
+  if (!follow) return "stop";
+  if (s.jumping) return "wait";
+  if (follow === "line" && !s.lineOnPage) return "stop";
+  return follow;
+}
+
+/**
+ * A scroll event is theirs only outside our own scroll's window and while
+ * no landing follows: a scroll while it follows is ours or the browser's
+ * anchoring as the content grew.
+ */
+export function ownScrollEvent(
+  now: number,
+  ownScrollUntil: number,
+  follow: LandingFollow,
+): boolean {
+  return now >= ownScrollUntil && !follow;
+}
+
+/**
+ * While a landing follows, a scroll that came with no change of size and
+ * moved the list off where the landing left it is theirs, though it sent no
+ * input we listen for (find in page, focus moving into the list). Growth and
+ * the browser's anchoring always change a size, and the observer lands again
+ * before their scroll event, so they never count.
+ */
+export function followTakenOver(landed: ListGeometry | null, now: ListGeometry): boolean {
+  if (!landed) return false;
+  if (Math.abs(now.scrollHeight - landed.scrollHeight) >= 1) return false;
+  if (Math.abs(now.clientHeight - landed.clientHeight) >= 1) return false;
+  return Math.abs(now.scrollTop - landed.scrollTop) > 1;
+}
