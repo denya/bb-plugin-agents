@@ -18,7 +18,7 @@ import {
   unprebindPlace,
   withScreenLink,
 } from "./computer.ts";
-import { returnFor } from "./exchange.ts";
+import { askerOfTurn, returnFor } from "./exchange.ts";
 import { type FileContext, fileLinks } from "./files.ts";
 import { chatNum, newAttachmentHandle, newTicket } from "./ids.ts";
 import { isLimitError, LimitWakes } from "./limits.ts";
@@ -1223,11 +1223,13 @@ export class Runtime {
             turnId ? this.store.entry(slug, turnId) : undefined,
             this.store.require(slug).tasks.tasks,
           );
+          const answers = askerOfTurn(this, slug);
           await this.append(slug, {
             kind: "agent",
             text,
             ...(ex.ids.length ? { vis: ex.ids } : {}),
             ...(about ? { about } : {}),
+            ...(answers ? { answers } : {}),
             eventKey,
           });
           // An answer to another agent's ask goes back to it.

@@ -1,0 +1,134 @@
+// Folded messages between agents: which entries fold and their one-line summary.
+
+import { expect, test } from "bun:test";
+import { answeredAsks, PEER_SUMMARY_MAX, peerFold, peerSummary } from "./peerLine.ts";
+import type { PublicEntry, UserEntry } from "./types.ts";
+
+const user = (sender: UserEntry["sender"]): PublicEntry => ({
+  id: "c_000001",
+  ts: "2026-11-30T00:00:00.000Z",
+  kind: "user",
+  text: "hi",
+  clientKey: "ck_aaaaaaaaaaaaaaaa",
+  sender,
+  replyTo: null,
+  attachments: [],
+  delivery: "sent",
+  queuedMessageId: null,
+  messageSequence: null,
+  intentSeq: null,
+  stateRange: null,
+  historyFor: null,
+  tasksHash: null,
+});
+const exchange = { id: "x_1" } as never;
+
+test("the user's own messages and the agent's replies stay open", () => {
+  expect(peerFold(user({ kind: "user" }))).toBeNull();
+  expect(
+    peerFold({ id: "c_000002", ts: "", kind: "agent", text: "Done." } as PublicEntry),
+  ).toBeNull();
+});
+
+test("asks, answers, results, thread and CLI messages fold", () => {
+  expect(peerFold(user({ kind: "agent", slug: "forge", exchange }))).toEqual({
+    from: "peer",
+    tag: "ask",
+    title: null,
+  });
+  expect(
+    peerFold(
+      user({
+        kind: "agent",
+        slug: "forge",
+        exchange,
+        returnOf: { kind: "result", title: "Fix the build" },
+      }),
+    ),
+  ).toEqual({ from: "peer", tag: "result", title: "Fix the build" });
+  expect(peerFold(user({ kind: "agent-thread", threadId: "thr_x" }))?.from).toBe("peer");
+  expect(peerFold(user({ kind: "cli" }))?.from).toBe("peer");
+  const relay = (dir: "out" | "in"): PublicEntry => ({
+    id: "c_000003",
+    ts: "",
+    kind: "relay",
+    dir,
+    peer: "forge",
+    text: "x",
+    title: null,
+    exchange: "x_1",
+  });
+  expect(peerFold(relay("out"))?.from).toBe("self");
+  expect(peerFold(relay("in"))?.from).toBe("peer");
+});
+
+test("routed results fold; cards that need the user stay open", () => {
+  const task = (event: string, link: boolean): PublicEntry =>
+    ({
+      id: "c_000004",
+      ts: "",
+      kind: "task",
+      task: "t1",
+      thread: null,
+      event,
+      title: "T",
+      model: "",
+      ...(link ? { link: { threadId: "thr_y", title: "Other thread" } } : {}),
+    }) as PublicEntry;
+  expect(peerFold(task("result", true))).toEqual({ from: "peer", tag: "result", title: null });
+  expect(peerFold(task("failed", true))?.from).toBe("self");
+  expect(peerFold(task("review", true))).toBeNull();
+  expect(peerFold(task("result", false))).toBeNull();
+});
+
+test("the summary is the first sentence without markup", () => {
+  expect(
+    peerSummary(
+      "[bb message from thread:thr_ab]\n\n## Done\n**Build passes** on main. Next I deploy.",
+    ),
+  ).toBe("Done Build passes on main.");
+  expect(peerSummary("OK. The [report](https://x.y/r) is ready.")).toBe("OK. The report is ready.");
+  expect(peerSummary("Lead asks: Fix _the_ build in thr_ab_cd.\n\nSource")).toBe(
+    "Fix the build in thr_ab_cd.",
+  );
+  expect(peerSummary('::agents-vis{id="v_0123456789ab_0"}\n- one\n- two')).toBe("one two");
+});
+
+test("a long summary ends on a word", () => {
+  const s = peerSummary("word ".repeat(100));
+  expect(s.length).toBeLessThanOrEqual(PEER_SUMMARY_MAX + 1);
+  expect(s.endsWith("word…")).toBe(true);
+});
+
+test("the agent's answer to another agent's ask folds; its replies to the user stay open", () => {
+  const ask = { ...user({ kind: "agent", slug: "lead", exchange }), id: "c_000010" };
+  const agent = (id: string, extra = {}) =>
+    ({ id, ts: "", kind: "agent", text: "x", ...extra }) as PublicEntry;
+  const started = { id: "c_000012", ts: "", kind: "task", event: "started" } as PublicEntry;
+  const result = { id: "c_000014", ts: "", kind: "task", event: "result" } as PublicEntry;
+  const entries = [
+    ask,
+    agent("c_000011"),
+    started,
+    agent("c_000013"),
+    result,
+    agent("c_000015"),
+    { ...user({ kind: "user" }), id: "c_000016" },
+    agent("c_000017"),
+  ];
+  const answered = answeredAsks(entries);
+  expect([...answered.keys()]).toEqual(["c_000011", "c_000013"]);
+  expect(peerFold(entries[1] as PublicEntry, answered)).toMatchObject({
+    from: "self",
+    tag: "answer",
+    peer: "lead",
+  });
+  expect(peerFold(entries[5] as PublicEntry, answered)).toBeNull();
+  expect(peerFold(agent("c_000020", { answers: "lead" }))?.peer).toBe("lead");
+  // A return of our own ask wakes us; the reply after it is for the user.
+  const ret = {
+    ...user({ kind: "agent", slug: "lead", exchange, returnOf: { kind: "answer", title: null } }),
+    id: "c_000030",
+  };
+  expect(answeredAsks([ret, agent("c_000031")]).size).toBe(0);
+});

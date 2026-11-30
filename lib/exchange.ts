@@ -392,6 +392,13 @@ async function deliverReturn(rt: Runtime, r: PendingReturn): Promise<void> {
   });
 }
 
+/** The asker whose ask the running turn answers, if it is another agent's ask. */
+export function askerOfTurn(rt: Runtime, slug: string): string | null {
+  const e = turnEntry(rt, slug);
+  if (e?.sender.kind !== "agent" || e.sender.returnOf) return null;
+  return e.sender.exchange.asker === slug ? null : e.sender.exchange.asker;
+}
+
 /** A published answer or result of the receiver, if it belongs to an ask (19.5 steps 4–5). */
 export async function returnFor(
   rt: Runtime,

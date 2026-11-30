@@ -349,6 +349,8 @@ export interface AgentEntry extends ChatBase {
   vis?: string[];
   /** The task this reply is about: its turn's wake, reply target or the one task it started. */
   about?: string;
+  /** The agent whose ask this reply answers (its slug): the reply goes back to it. */
+  answers?: string;
 }
 
 /** A replied message, kept on the reply so it shows and reaches the agent unchanged. */

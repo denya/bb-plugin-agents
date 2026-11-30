@@ -38,8 +38,10 @@ import {
   wasAtBottomBefore,
 } from "../lib/chatScroll.ts";
 import type { TaskView } from "../lib/ops.ts";
+import { answeredAsks, peerFold, peerSummary } from "../lib/peerLine.ts";
 import { SWIPE_REPLY_PX, swipeAxis, swipeOffset } from "../lib/reply.ts";
 import type {
+  Avatar as AvatarValue,
   FileLinkRecord,
   NoticeEntry,
   PublicEntry,
@@ -99,6 +101,8 @@ function StarMark({ entryId }: { entryId: string }) {
     </button>
   );
 }
+
+const NO_IDS: ReadonlySet<string> = new Set();
 
 const MESSAGE_EVENTS = new Set(["result", "review", "failed"]);
 
@@ -483,6 +487,83 @@ function AgentMessage({
   );
 }
 
+// ----- a message between agents: one line, open on click --------------------------
+
+const FOLD_TAG: Record<string, string> = {
+  ask: "asks",
+  answer: "answer",
+  result: "result",
+  failed: "failed",
+};
+
+/** The one-line row of a message between agents; a button that opens it. */
+function PeerLine({
+  entryId,
+  open,
+  onToggle,
+  from,
+  to,
+  avatar,
+  tag,
+  summary,
+  ts,
+  starred,
+  unread,
+}: {
+  /** Set while folded, so jumps and the unread line find the row. */
+  entryId: string | null;
+  open: boolean;
+  onToggle: () => void;
+  from: string;
+  to: string;
+  avatar: { slug: string; name: string; avatar: AvatarValue | null } | null;
+  tag: string | null;
+  summary: string;
+  ts: string;
+  starred: boolean;
+  unread?: boolean | undefined;
+}) {
+  return (
+    <div
+      className={`my-0.5 ${tint(unread)}`}
+      data-entry={entryId ?? undefined}
+      data-unread={entryId && unread ? "1" : undefined}
+    >
+      <button
+        type="button"
+        aria-expanded={open}
+        title={open ? "Fold" : "Show the whole message"}
+        onClick={onToggle}
+        className="flex min-h-8 w-full min-w-0 items-center gap-1.5 rounded-md px-1 text-left text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        <Icon name={open ? "ChevronDown" : "ChevronRight"} className="size-3 shrink-0" />
+        {avatar ? (
+          <span className="shrink-0">
+            <Avatar slug={avatar.slug} name={avatar.name} avatar={avatar.avatar} size={20} />
+          </span>
+        ) : null}
+        <span className="max-w-[45%] shrink-0 truncate font-medium text-foreground/80">
+          {from} → {to}
+        </span>
+        {tag ? (
+          <span
+            className={`shrink-0 rounded px-1 text-[11px] ${tag === "failed" ? "text-destructive-text" : "bg-secondary"}`}
+          >
+            {FOLD_TAG[tag] ?? tag}
+          </span>
+        ) : null}
+        <span className="min-w-0 flex-1 truncate">{open ? "" : summary}</span>
+        {starred ? (
+          <Icon name="Star" className="size-3 shrink-0 fill-current text-warning-text" />
+        ) : null}
+        <span className="shrink-0 tabular-nums" title={new Date(ts).toLocaleString()}>
+          {timeLabel(ts)}
+        </span>
+      </button>
+    </div>
+  );
+}
+
 // ----- status line ---------------------------------------------------------------
 
 function StatusLine({
@@ -804,6 +885,18 @@ export function AgentChat({
   const backgroundOpen = useBackgroundOpen();
   const [flash, setFlash] = useState("");
   const [menu, setMenu] = useState<string | null>(null);
+  // Opened messages between agents, per agent: entry ids repeat across chats.
+  const [folds, setFolds] = useState<{ slug: string; ids: ReadonlySet<string> }>({
+    slug,
+    ids: new Set(),
+  });
+  const opened = folds.slug === slug ? folds.ids : NO_IDS;
+  const toggleFold = (id: string) =>
+    setFolds((f) => {
+      const ids = new Set(f.slug === slug ? f.ids : []);
+      if (!ids.delete(id)) ids.add(id);
+      return { slug, ids };
+    });
   const scrollRef = useRef<HTMLDivElement>(null);
   // A star or a file in the Agent panel scrolls here and flashes the
   // entry; an entry older than the loaded page opens a window around it.
@@ -837,6 +930,7 @@ export function AgentChat({
   const lastId = entries[entries.length - 1]?.id;
   const entriesRef = useRef(entries);
   entriesRef.current = entries;
+  const answered = useMemo(() => answeredAsks(entries), [entries]);
   const latestOfTask = useMemo(() => {
     const m = new Map<string, string>();
     for (const e of entries) if (e.kind === "task") m.set(e.task, e.id);
@@ -1386,6 +1480,53 @@ export function AgentChat({
       );
     }
     const isUnread = unreadIds.has(e.id);
+    // Messages between agents fold to one line; a click opens the whole one.
+    const fold = peerFold(e, answered);
+    const foldStart = rows.length;
+    const foldLine = (open: boolean) => {
+      if (!fold) return null;
+      const peerSlug =
+        e.kind === "relay"
+          ? e.peer
+          : e.kind === "user" && e.sender.kind === "agent"
+            ? e.sender.slug
+            : (fold.peer ?? null);
+      const peer = peerSlug ? peers.get(peerSlug) : undefined;
+      const other =
+        e.kind === "task"
+          ? (e.link?.title ?? e.title)
+          : peerSlug
+            ? (peer?.name ?? peerSlug)
+            : e.kind === "user" && e.sender.kind === "cli"
+              ? "Command line"
+              : "Another agent";
+      const text = "text" in e && typeof e.text === "string" ? e.text : "";
+      const title = fold.title ? `${fold.title}: ` : "";
+      return (
+        <PeerLine
+          key={open ? `fold:${e.id}` : e.id}
+          entryId={open ? null : e.id}
+          open={open}
+          onToggle={() => toggleFold(e.id)}
+          from={fold.from === "self" ? agentName : other}
+          to={fold.from === "self" ? other : agentName}
+          avatar={
+            peerSlug
+              ? { slug: peerSlug, name: peer?.name ?? peerSlug, avatar: peer?.avatar ?? null }
+              : null
+          }
+          tag={fold.tag}
+          summary={open ? "" : `${title}${peerSummary(text)}`}
+          ts={e.ts}
+          starred={starred.has(`e:${e.id}`)}
+          unread={open ? false : isUnread}
+        />
+      );
+    };
+    if (fold && !opened.has(e.id)) {
+      rows.push(foldLine(false));
+      continue;
+    }
     if (e.kind === "user" && e.sender.kind === "agent") {
       // Another agent's ask, or its answer/result for our ask.
       const peer = peers.get(e.sender.slug);
@@ -1617,6 +1758,7 @@ export function AgentChat({
     } else if (e.kind === "notice") {
       rows.push(<Notice key={e.id} entry={e} onAction={onNotice} />);
     }
+    if (fold && rows.length > foldStart) rows.splice(foldStart, 0, foldLine(true));
   }
 
   const agent = chatData;

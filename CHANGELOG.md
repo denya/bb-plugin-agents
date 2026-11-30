@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Messages between agents fold to one line in the chat: who wrote to whom
+  and the first sentence. Folded: another agent's asks, answers and
+  results, our own asks, the agent's answer to an ask, messages from other
+  BB threads or the command line, and a routed thread's reply. A click,
+  tap, Enter or Space opens the whole message; the same row folds it
+  again. The user's messages, the agent's replies to the user and cards
+  that wait on the user stay open. New answers carry `answers` (the
+  asker's slug); older ones are found by their place after the ask.
 - Notes with an address or health data are refused, typed by hand too
   (PRINCIPLES 11); before, only numbers and secrets were caught, and only
   in notes the agent saved.

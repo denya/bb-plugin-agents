@@ -1,0 +1,88 @@
+// Messages between agents show folded to one line in the chat (the owner,
+// 2026-11-30: "otherwise it multiplies spam endlessly"). No Node imports: the
+// page uses this. The summary is a cheap heuristic, never a model call.
+
+import type { PublicEntry } from "./types.ts";
+
+/** Longest summary kept; the row cuts it further to its width. */
+export const PEER_SUMMARY_MAX = 160;
+
+const VIS_LINE = /^\s*::agents-vis\{[^}]*\}\s*$/;
+const ASK_PREFIX = /^\s*[^:\n]{1,60} (?:asks|просит):\s*/;
+const BB_PREFIX = /^\s*\[bb message from thread:[^\]]*\]\s*/;
+
+const NO_ANSWERS: ReadonlyMap<string, string> = new Map();
+
+/**
+ * The agent's replies that answer another agent's ask, by entry id, for
+ * entries written before replies carried `answers`: a reply right after an
+ * ask, until the next message or a task card that reports back.
+ */
+export function answeredAsks(entries: readonly PublicEntry[]): Map<string, string> {
+  const out = new Map<string, string>();
+  let asker: string | null = null;
+  for (const e of entries) {
+    if (e.kind === "user")
+      asker = e.sender.kind === "agent" && !e.sender.returnOf ? e.sender.slug : null;
+    else if (e.kind === "agent") {
+      if (asker) out.set(e.id, asker);
+    } else if (e.kind !== "task" || (e.event !== "queued" && e.event !== "started")) asker = null;
+  }
+  return out;
+}
+
+/**
+ * Who wrote it to whom, for an entry that folds; null for one that stays open:
+ * the user's own messages, the agent's replies to the user, task cards that
+ * need the user, and anything else that is not traffic between agents.
+ */
+export function peerFold(
+  e: PublicEntry,
+  answered: ReadonlyMap<string, string> = NO_ANSWERS,
+): { from: "peer" | "self"; tag: string | null; title: string | null; peer?: string } | null {
+  if (e.kind === "agent") {
+    const peer = e.answers ?? answered.get(e.id);
+    return peer ? { from: "self", tag: "answer", title: null, peer } : null;
+  }
+  if (e.kind === "relay")
+    return { from: e.dir === "out" ? "self" : "peer", tag: null, title: e.title };
+  if (e.kind === "user") {
+    if (e.sender.kind === "user") return null;
+    if (e.sender.kind === "agent") {
+      const ret = e.sender.returnOf;
+      return { from: "peer", tag: ret ? ret.kind : "ask", title: ret?.title ?? null };
+    }
+    // Another BB thread (`bb agents say` inside it) or the command line.
+    return { from: "peer", tag: null, title: null };
+  }
+  // A routed thread's reply, or a routed send that failed. "Reply to check"
+  // and questions wait for the user and stay open.
+  if (e.kind === "task" && e.link && (e.event === "result" || e.event === "failed"))
+    return { from: e.event === "failed" ? "self" : "peer", tag: e.event, title: null };
+  return null;
+}
+
+/** One line of a message: its first sentence, without markup. */
+export function peerSummary(text: string, max = PEER_SUMMARY_MAX): string {
+  // Only the head is read: a long message costs the same as a short one.
+  const flat = text
+    .slice(0, 2000)
+    .replace(BB_PREFIX, "")
+    // composeAsk's "<Name> asks:": the row names the sender already.
+    .replace(ASK_PREFIX, "")
+    .split("\n")
+    .filter((l) => !VIS_LINE.test(l) && !/^\s*```/.test(l))
+    .map((l) => l.replace(/^\s{0,3}(#{1,6}\s+|>\s?|[-*+]\s+|\d+[.)]\s+)/, ""))
+    .join(" ")
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/\*+|~~|`+|(^|\s)_+|_+(?=\s|$)/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+  // The first sentence, if it says something on its own (not "OK.").
+  const m = /^(.{12,}?[.!?…])(\s|$)/.exec(flat);
+  const first = m?.[1] ?? flat;
+  if (first.length <= max) return first;
+  const cut = first.slice(0, max);
+  const space = cut.lastIndexOf(" ");
+  return `${(space > max * 0.6 ? cut.slice(0, space) : cut).replace(/[\s,;:.-]+$/, "")}…`;
+}
