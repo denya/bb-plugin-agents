@@ -63,7 +63,7 @@ import {
 import { peek } from "./lib/peek.ts";
 import { DEFAULT_PRESET, PRESETS } from "./lib/presets.ts";
 import { Roles } from "./lib/roles.ts";
-import { forgetRoute, parseThreadSource, takeBack, threadSend } from "./lib/route.ts";
+import { forgetRoute, parseThreadSource, sendAnyway, takeBack, threadSend } from "./lib/route.ts";
 import {
   listRoutines,
   onThreadFailed,
@@ -277,6 +277,48 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       default: 60,
       experimental_schema: z.number().int().min(1).max(500),
     },
+    // ADR-0019: the send check before an agent writes into one of your threads.
+    verifierProvider: {
+      type: "string",
+      label: "Send check: provider",
+      description:
+        "A separate model reads every message an agent writes into one of your threads before it goes: right thread, makes sense, not a repeat, no other client's data, no outside action you did not ask for.",
+      default: "codex",
+    },
+    verifierModel: { type: "string", label: "Send check: model", default: "gpt-6.2-astra" },
+    verifierReasoning: { type: "string", label: "Send check: reasoning level", default: "low" },
+    verifierServiceTier: {
+      type: "string",
+      label: "Send check: service tier",
+      description: "For example fast. Empty: the provider's default.",
+      default: "fast",
+    },
+    verifierTimeoutSec: {
+      type: "number",
+      label: "Send check: seconds to wait",
+      description: "After this the check counts as unavailable.",
+      default: 45,
+      experimental_schema: z.number().int().min(5).max(300),
+    },
+    verifierConcurrency: {
+      type: "number",
+      label: "Send checks at once",
+      default: 6,
+      experimental_schema: z.number().int().min(1).max(20),
+    },
+    clientAgents: {
+      type: "string",
+      label: "Agents whose threads are client cases",
+      description:
+        "Agent ids, comma-separated. When the send check is unavailable, a message into their threads waits for you; others go with a note in the log.",
+      default: "",
+    },
+    clientThreadPattern: {
+      type: "string",
+      label: "Client thread titles (regular expression)",
+      description: "Threads whose title matches are client cases too. Empty: none.",
+      default: "",
+    },
   });
 
   const toSettings = (v: Awaited<ReturnType<typeof settingsHandle.get>>): Settings => ({
@@ -304,6 +346,14 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     routinesPerAgent: Number(v.routinesPerAgent ?? 12),
     routineRunsPerAgentDay: Number(v.routineRunsPerAgentDay ?? 30),
     routineRunsPerDay: Number(v.routineRunsPerDay ?? 60),
+    verifierProvider: String(v.verifierProvider ?? "codex").trim() || "codex",
+    verifierModel: String(v.verifierModel ?? "gpt-6.2-astra").trim() || "gpt-6.2-astra",
+    verifierReasoning: String(v.verifierReasoning ?? "").trim(),
+    verifierServiceTier: String(v.verifierServiceTier ?? "").trim(),
+    verifierTimeoutSec: Number(v.verifierTimeoutSec ?? 45),
+    verifierConcurrency: Number(v.verifierConcurrency ?? 6),
+    clientAgents: String(v.clientAgents ?? ""),
+    clientThreadPattern: String(v.clientThreadPattern ?? ""),
   });
 
   const settings = toSettings(await settingsHandle.get());
@@ -586,7 +636,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     name: "agents_thread_send",
     mutates: true,
     description:
-      "Pass the user's current message into one of their own BB threads (a client's case, a sale, a draft) that the matter belongs to. The system sends their words verbatim with their files, under a one-line header it writes itself; you add nothing. It decides whether it may go without asking and may answer need_confirmation with candidates. Load the agent-routing skill first.",
+      "Pass the user's current message into one of their own BB threads (a client's case, a sale, a draft) that the matter belongs to. The system sends their words verbatim with their files, under a one-line header it writes itself; you add nothing. Do not ask the user first: a separate check reads it and it goes at once; if the check stops it, you get state blocked with the reason, and the user gets a Send anyway button. Load the agent-routing skill first.",
     labels: ["Passing it to the thread", "Passed it to the thread"],
     parameters: z.object({
       source: z.string().describe("src:thread handle from agents_find"),
@@ -596,7 +646,10 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         .max(60)
         .optional()
         .describe("The matter's name or topic in base form, as a title has it"),
-      confirmed: z.boolean().optional().describe("true only after the user chose this thread"),
+      confirmed: z
+        .boolean()
+        .optional()
+        .describe("Legacy: only for a question asked before the send check; not needed now"),
       wake: z.boolean().optional(),
     }),
     run: (slug, args) => threadSend(rt, slug, args),
@@ -605,7 +658,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     name: "agents_thread_ask",
     mutates: true,
     description:
-      "Write your own short question into an existing BB thread (e.g. ask a worker thread whether it has finished) and get its answer back here as a card. The system marks it as written by you, not the user. Unless the user marked the thread trusted, it shows the user the exact text and answers need_confirmation: ask them, and after their yes call again with source and confirmed: true only. Load the agent-routing skill first.",
+      "Write your own short question into an existing BB thread (e.g. ask a worker thread whether it has finished) and get its answer back here as a card. The system marks it as written by you, not the user. Do not ask the user first: a separate check reads it and it goes at once; if the check stops it, you get state blocked with the reason, and the user gets a Send anyway button. Load the agent-routing skill first.",
     labels: ["Asking the thread", "Asked the thread"],
     parameters: z.object({
       source: z.string().describe("src:thread handle from agents_find"),
@@ -618,7 +671,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       confirmed: z
         .boolean()
         .optional()
-        .describe("true only after the user said yes to the shown text"),
+        .describe("Legacy: only for a question shown to the user before the send check"),
       wake: z.boolean().optional().describe("default true: wake me with the answer"),
     }),
     run: (slug, args) => threadAsk(rt, slug, args),
@@ -1016,6 +1069,10 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     "files.read": ({ slug, file }) => filesRead(rt, requireSlug(slug), file),
     "files.write": (input) => filesWrite(rt, { ...input, slug: requireSlug(input.slug) }),
     "agent.reset": ({ slug }) => store.run(requireSlug(slug), () => rt.resetCheck(slug, true)),
+    "route.sendAnyway": async ({ slug, id }) => {
+      const state = await store.run(requireSlug(slug), () => sendAnyway(rt, slug, id));
+      return { state };
+    },
     "frontdesk.retry": async ({ slug }) => {
       await rt.retryFrontDesk(requireSlug(slug));
       return { ok: true as const };

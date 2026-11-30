@@ -69,6 +69,8 @@ export interface AgentJson {
   pendingRoute?: PendingRoute | null;
   /** THREAD-ASK S1: the agent's own question waiting for the user's yes. */
   pendingAsk?: PendingAsk | null;
+  /** ADR-0019: messages the send check stopped, waiting for "Send anyway" (24 h, at most 10). */
+  blockedSends?: BlockedSend[];
   /** Talk switches. */
   mayAsk?: boolean;
   mayBeAsked?: boolean;
@@ -84,7 +86,25 @@ export interface AgentSkill {
   addedAt: string;
 }
 
-export type RouteRule = "reply" | "bound" | "known" | "title" | "confirmed" | "ask";
+/** "checked": several threads fit; the agent chose and the send check agreed (ADR-0019). */
+export type RouteRule = "reply" | "bound" | "known" | "title" | "confirmed" | "checked" | "ask";
+
+/** ADR-0019: the send check's result for a routed message, set before it is sent. */
+export interface SendCheck {
+  /** outage: the checker was down and the policy let it go; override: the user pressed Send anyway. */
+  result: "pass" | "fail" | "outage" | "override";
+  model: string;
+  at: string;
+  reason?: string;
+}
+
+/** ADR-0019: a message the check stopped, kept for "Send anyway". */
+export interface BlockedSend {
+  id: string;
+  at: string;
+  reason: string;
+  task: Task;
+}
 
 export interface RouteInfo {
   threadId: string;
@@ -108,6 +128,8 @@ export interface RouteInfo {
   turnId: string | null;
   /** Whether the user chose this thread for the key (a Confirmed send). */
   teach: boolean;
+  /** ADR-0019: set by the send check; deliver() sends nothing without it. */
+  check?: SendCheck;
 }
 
 export interface PendingRoute {
@@ -360,7 +382,9 @@ export interface NoticeEntry extends ChatBase {
   kind: "notice";
   level: "info" | "error";
   text: string;
-  action?: "retry-front-desk" | "open-front-desk-interaction";
+  action?: "retry-front-desk" | "open-front-desk-interaction" | "send-anyway";
+  /** With action "send-anyway": the kept message (AgentJson.blockedSends). */
+  blockedId?: string;
 }
 
 export interface PatchEntry extends ChatBase {
@@ -421,6 +445,17 @@ export interface Settings {
   routinesPerAgent: number;
   routineRunsPerAgentDay: number;
   routineRunsPerDay: number;
+  /** ADR-0019: the model that checks a message before it goes into a thread. */
+  verifierProvider: string;
+  verifierModel: string;
+  verifierReasoning: string;
+  verifierServiceTier: string;
+  verifierTimeoutSec: number;
+  verifierConcurrency: number;
+  /** Agents (slugs) whose threads are client cases: held when the check is down. */
+  clientAgents: string;
+  /** A title regex that marks client threads too. Empty: none. */
+  clientThreadPattern: string;
 }
 
 /**

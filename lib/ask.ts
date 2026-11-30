@@ -2,33 +2,55 @@
 // threads and local sessions (docs/THREAD-ASK.md). The send and the answer go
 // through route.ts (deliver, trackRoute): the same matching, the same card.
 
-import { boundAgent, isTrusted } from "./bindings.ts";
+import { boundAgent } from "./bindings.ts";
 import { exchangeOfTurn } from "./exchange.ts";
 import { newTaskRef } from "./ids.ts";
 import {
+  BLOCKED_SAY,
   deliver,
   headOf,
   isRoutedOpen,
   parseThreadSource,
-  testAllowProblem,
   whyNotSendable,
 } from "./route.ts";
 import type { Runtime, Sdk } from "./runtime.ts";
 import { scrub } from "./scrub.ts";
 import type { PendingAsk, Task, UserEntry } from "./types.ts";
+import { gate, keepBlocked } from "./verify.ts";
 
 // ----- limits (S7) -------------------------------------------------------------
 
 export const ASK_LIMITS = {
-  perAgentHour: 6,
-  perAgentDay: 30,
+  perAgentHour: 10,
+  perAgentDay: 60,
   perMessage: 3,
+  /** One agent into one thread: the loop guard. */
+  perPairHour: 3,
+  /** Floors; with more agents the shared caps grow (askCaps). */
   perThreadHour: 4,
   globalHour: 60,
   heldPerThread: 2,
   questionMax: 1000,
   pendingMs: 30 * 60_000,
 } as const;
+
+/**
+ * ADR-0019: the shared caps grow with the number of agents that are not
+ * archived (20–50 expected): 6 asks an hour per agent in all, and one thread
+ * may take a question from every fourth agent, up to 12 an hour.
+ */
+export function askCaps(agents: number): { perThreadHour: number; globalHour: number } {
+  const n = Math.max(1, Math.floor(agents));
+  return {
+    perThreadHour: Math.min(12, Math.max(ASK_LIMITS.perThreadHour, Math.ceil(n / 4))),
+    globalHour: Math.max(ASK_LIMITS.globalHour, 6 * n),
+  };
+}
+
+/** Agents that are not archived. */
+export function liveAgents(rt: Runtime): number {
+  return rt.store.slugs().filter((s) => !rt.store.get(s)?.agent.archivedAt).length;
+}
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
@@ -60,9 +82,11 @@ export function askLimitProblem(
   asks: readonly AskCount[],
   q: { slug: string; threadId: string; turn: string | null },
   now = Date.now(),
+  agents = 1,
 ): string | null {
   const age = (a: AskCount) => now - Date.parse(a.createdAt);
   const hour = asks.filter((a) => age(a) < HOUR);
+  const caps = askCaps(agents);
   if (
     q.turn &&
     asks.filter((a) => a.slug === q.slug && a.turn === q.turn).length >= ASK_LIMITS.perMessage
@@ -72,10 +96,15 @@ export function askLimitProblem(
     return `You asked threads ${ASK_LIMITS.perAgentHour} times this hour; wait or tell the user.`;
   if (asks.filter((a) => a.slug === q.slug && age(a) < DAY).length >= ASK_LIMITS.perAgentDay)
     return `You asked threads ${ASK_LIMITS.perAgentDay} times today; that is the limit.`;
-  if (hour.filter((a) => a.threadId === q.threadId).length >= ASK_LIMITS.perThreadHour)
-    return `That thread was asked ${ASK_LIMITS.perThreadHour} times this hour by the agents; wait.`;
-  if (hour.length >= ASK_LIMITS.globalHour)
-    return `The agents asked threads ${ASK_LIMITS.globalHour} times this hour in all; wait.`;
+  if (
+    hour.filter((a) => a.slug === q.slug && a.threadId === q.threadId).length >=
+    ASK_LIMITS.perPairHour
+  )
+    return `You asked that thread ${ASK_LIMITS.perPairHour} times this hour; wait for its answers or tell the user.`;
+  if (hour.filter((a) => a.threadId === q.threadId).length >= caps.perThreadHour)
+    return `That thread was asked ${caps.perThreadHour} times this hour by the agents; wait.`;
+  if (hour.length >= caps.globalHour)
+    return `The agents asked threads ${caps.globalHour} times this hour in all; wait.`;
   return null;
 }
 
@@ -91,9 +120,6 @@ export interface AskInput {
   boundTo: string | null;
   boundToName: string | null;
   me: string;
-  trusted: boolean;
-  /** THREAD-ASK S4: this turn read a thread or session (peek): no trust applies. */
-  tainted: boolean;
   question: string | undefined;
   confirmed: boolean;
   pending: PendingAsk | null;
@@ -103,7 +129,6 @@ export interface AskInput {
 
 export type AskDecision =
   | { send: true; question: string; fromPending: boolean }
-  | { confirm: true; question: string }
   | { refused: string };
 
 const entryNum = (id: string) => Number(/(\d+)$/.exec(id)?.[1] ?? 0);
@@ -163,8 +188,8 @@ export function decideAsk(d: AskInput): AskDecision {
   if (!q) return { refused: "question is missing." };
   if ([...q].length > ASK_LIMITS.questionMax)
     return { refused: `The question is longer than ${ASK_LIMITS.questionMax} characters.` };
-  if (d.trusted && !d.tainted) return { send: true, question: q, fromPending: false };
-  return { confirm: true, question: q };
+  // ADR-0019: no yes from the user; the send check reads it before it goes.
+  return { send: true, question: q, fromPending: false };
 }
 
 // ----- the text (S5) -------------------------------------------------------------
@@ -255,7 +280,7 @@ const nowIso = () => new Date().toISOString();
 export function whyNotAskable(rt: Runtime, t: ThreadDto): string | null {
   const inherited = rt.store.bindings.threads[t.id]?.by === "parent";
   const facts = inherited ? { ...t, visibility: "visible" } : t;
-  return whyNotSendable(facts, pluginThreads(rt)) ?? testAllowProblem(rt, t.id);
+  return whyNotSendable(facts, pluginThreads(rt));
 }
 
 /** The user's message whose turn runs, or null (wake, routine, another agent). */
@@ -275,8 +300,8 @@ export interface AskArgs {
 }
 
 export type AskResult =
-  | { state: "sent" | "queued" | "held" }
-  | { state: "need_confirmation"; say: string }
+  | { state: "sent" | "queued" | "held"; note?: string }
+  | { state: "blocked"; reason: string; say: string }
   | { refused: string };
 
 /** agents_thread_ask. Inside the agent queue. */
@@ -300,45 +325,24 @@ export async function threadAsk(rt: Runtime, slug: string, args: AskArgs): Promi
     boundTo: owner,
     boundToName: owner ? (rt.store.get(owner)?.agent.name ?? null) : null,
     me: slug,
-    trusted: isTrusted(rt, slug, threadId),
-    tainted: isTainted(rt, slug),
     question: args.question === undefined ? undefined : scrub(args.question),
     confirmed: args.confirmed === true,
     pending: agent.pendingAsk ?? null,
-    limit: askLimitProblem(savedAsks(rt), { slug, threadId, turn: user?.id ?? null }),
+    limit: askLimitProblem(
+      savedAsks(rt),
+      { slug, threadId, turn: user?.id ?? null },
+      Date.now(),
+      liveAgents(rt),
+    ),
     now: Date.now(),
   });
   if ("refused" in d) return d;
   const title = scrub(thread.title ?? thread.titleFallback ?? "Thread") || "Thread";
 
-  if ("confirm" in d) {
-    agent.pendingAsk = {
-      threadId,
-      title,
-      question: d.question,
-      askedEntryId: user?.id ?? "",
-      answerEntryId: null,
-      at: nowIso(),
-      wake: args.wake !== false,
-    };
-    await rt.store.saveAgent(slug);
-    // The user confirms the exact text, posted by the plugin, not a paraphrase.
-    await rt.append(slug, {
-      kind: "notice",
-      level: "info",
-      text: `${cyrillic(d.question) ? "Агент хочет написать в" : "The agent wants to write to"} «${title}»:\n\n${d.question}`,
-      eventKey: `ask:${user?.id ?? "x"}:${threadId}`,
-    });
-    return {
-      state: "need_confirmation",
-      say: "Nothing was sent. The exact text is shown to the user above. Ask them in one line whether to send it. When they say yes, call agents_thread_ask with this source and confirmed: true only.",
-    };
-  }
-
   const pending = d.fromPending ? agent.pendingAsk : null;
   const tasks = record.tasks.tasks;
-  const open = tasks.filter((t) => t.route?.threadId === threadId && isRoutedOpen(t));
-  if (open.filter((t) => t.route?.held).length >= ASK_LIMITS.heldPerThread)
+  const openNow = () => tasks.filter((t) => t.route?.threadId === threadId && isRoutedOpen(t));
+  if (openNow().filter((t) => t.route?.held).length >= ASK_LIMITS.heldPerThread)
     return { refused: "Two messages to that thread are already waiting; wait for its answer." };
 
   const text = askText(agent.name, d.question);
@@ -394,9 +398,32 @@ export async function threadAsk(rt: Runtime, slug: string, args: AskArgs): Promi
       teach: false,
     },
   };
+  // ADR-0019: the send check instead of the user's yes. A turn that peeked is
+  // marked for the checker, and waits for the user if the checker is down.
+  const g = await gate(rt, slug, {
+    kind: "ask",
+    threadId,
+    title,
+    projectId: thread.projectId,
+    text,
+    userRequest: user?.text ?? null,
+    similar: [],
+    tainted: isTainted(rt, slug),
+  });
+  (task.route as NonNullable<Task["route"]>).check = g.check;
+  if ("block" in g) {
+    await keepBlocked(rt, slug, task, g.block);
+    return { state: "blocked", reason: g.block, say: BLOCKED_SAY };
+  }
   // The caps again with no await before the push, so agents cannot race past them.
-  const late = askLimitProblem(savedAsks(rt), { slug, threadId, turn: task.turn ?? null });
+  const late = askLimitProblem(
+    savedAsks(rt),
+    { slug, threadId, turn: task.turn ?? null },
+    Date.now(),
+    liveAgents(rt),
+  );
   if (late) return { refused: late };
+  const open = openNow();
   tasks.push(task);
   agent.pendingAsk = null;
   await rt.store.saveAgent(slug);
@@ -412,7 +439,10 @@ export async function threadAsk(rt: Runtime, slug: string, args: AskArgs): Promi
   await deliver(rt, slug, task);
   if (task.state === "failed")
     return { refused: task.result?.text ?? "The message could not be sent." };
-  return { state: task.route?.queuedMessageId ? "queued" : "sent" };
+  return {
+    state: task.route?.queuedMessageId ? "queued" : "sent",
+    ...(g.note ? { note: g.note } : {}),
+  };
 }
 
 /**

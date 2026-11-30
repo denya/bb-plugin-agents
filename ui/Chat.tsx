@@ -669,6 +669,11 @@ function Notice({ entry, onAction }: { entry: NoticeEntry; onAction: (e: NoticeE
           Open
         </Button>
       ) : null}
+      {entry.action === "send-anyway" && entry.blockedId ? (
+        <Button size="sm" variant="ghost" onClick={() => onAction(entry)}>
+          Send anyway
+        </Button>
+      ) : null}
     </div>
   );
 }
@@ -1176,6 +1181,10 @@ export function AgentChat({
   };
   const onNotice = (e: NoticeEntry) => {
     if (e.action === "retry-front-desk") void act(() => rpc.call("frontdesk.retry", { slug }));
+    if (e.action === "send-anyway" && e.blockedId) {
+      const id = e.blockedId;
+      void act(() => rpc.call("route.sendAnyway", { slug, id }));
+    }
     if (e.action === "open-front-desk-interaction")
       void act(async () => {
         const r = await rpc.call("frontdesk.thread", { slug, purpose: "interaction" });

@@ -5,7 +5,7 @@
 import { open, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { markTainted } from "./ask.ts";
+import { liveAgents, markTainted } from "./ask.ts";
 import { boundAgent } from "./bindings.ts";
 import { exchangeOfTurn } from "./exchange.ts";
 import { sessionCache } from "./find.ts";
@@ -147,11 +147,15 @@ async function inside(dir: string, path: string): Promise<boolean> {
 
 const peeks: Array<{ slug: string; at: number }> = [];
 
-export function peekLimitProblem(slug: string, now = Date.now()): string | null {
+/** ADR-0019: the shared cap grows with the agents: at least 150, 10 an hour per agent. */
+export const peekGlobalCap = (agents: number) =>
+  Math.max(PEEK_LIMITS.globalHour, 10 * Math.max(1, Math.floor(agents)));
+
+export function peekLimitProblem(slug: string, now = Date.now(), agents = 1): string | null {
   while (peeks.length && now - (peeks[0] as { at: number }).at > 3_600_000) peeks.shift();
   if (peeks.filter((p) => p.slug === slug).length >= PEEK_LIMITS.perAgentHour)
     return `You read threads ${PEEK_LIMITS.perAgentHour} times this hour; that is the limit.`;
-  if (peeks.length >= PEEK_LIMITS.globalHour)
+  if (peeks.length >= peekGlobalCap(agents))
     return "The agents read threads too often this hour; wait.";
   peeks.push({ slug, at: now });
   return null;
@@ -169,7 +173,7 @@ const wrap = (body: unknown) =>
 export async function peek(rt: Runtime, slug: string, args: PeekArgs): Promise<string> {
   if (exchangeOfTurn(rt, slug))
     return wrap({ refused: "This turn answers another agent: reading the user's threads is off." });
-  const limit = peekLimitProblem(slug);
+  const limit = peekLimitProblem(slug, Date.now(), liveAgents(rt));
   if (limit) return wrap({ refused: limit });
   const n = Math.min(Math.max(args.turns ?? 3, 1), 5) * 2;
   const titleOf = rt.titleOf(slug);

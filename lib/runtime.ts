@@ -59,6 +59,7 @@ import type {
   UserEntry,
   WakeDelivery,
 } from "./types.ts";
+import { threadVerifier, type Verifier, verifierThreads } from "./verify.ts";
 import { extractVis, MAX_VIS_FILE_BYTES, withoutVis, writeVisFiles } from "./vis.ts";
 
 export type Sdk = BbPluginApi["sdk"];
@@ -174,6 +175,8 @@ export class Runtime {
   private readonly projectNames = new Map<string, string>();
   private readonly loggedOrigins = new Set<string>();
   private lastInteractionCheck = new Map<string, number>();
+  /** ADR-0019: the send check; tests put a fake here. */
+  verifier: Verifier = threadVerifier;
 
   constructor(
     readonly bb: BbPluginApi,
@@ -352,6 +355,12 @@ export class Runtime {
     instructions?: string;
   } {
     const threadId = context.thread.id;
+    // ADR-0019: a send check reads text and answers; it gets no tools or skills.
+    if (
+      context.origin.pluginId === this.bb.pluginId &&
+      (verifierThreads.has(threadId) || context.pluginMetadata.role === "verifier")
+    )
+      return { tools: [], skills: [] };
     let info: RoleInfo | undefined = this.roles.get(threadId);
     const known = info !== undefined;
     if (!info && context.origin.pluginId === this.bb.pluginId) {

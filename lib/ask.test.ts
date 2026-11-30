@@ -9,6 +9,7 @@ import {
   ASK_LIMITS,
   type AskCount,
   agePendingAsk,
+  askCaps,
   askLimitProblem,
   decideAsk,
   isYes,
@@ -27,10 +28,11 @@ import {
 } from "./bindings.ts";
 import { fakeRuntime } from "./fakes.ts";
 import { sessionCache } from "./find.ts";
-import { capItems, peek, sessionLineItem, threadItems } from "./peek.ts";
-import { dropTitleCache, threadSend, trackRoute } from "./route.ts";
+import { capItems, peek, peekGlobalCap, sessionLineItem, threadItems } from "./peek.ts";
+import { dropTitleCache, sendAnyway, threadSend, trackRoute } from "./route.ts";
 import { newAgentJson } from "./store.ts";
 import type { Task, UserEntry } from "./types.ts";
+import type { VerifyContext } from "./verify.ts";
 
 const T = (id: string, extra: Record<string, unknown> = {}) => ({
   id,
@@ -148,35 +150,27 @@ async function setup(threads: ReturnType<typeof T>[]) {
 
 const SRC = "src:thread:thr_arch";
 
-test("S1: an ask needs the user's yes to the exact text, checked by the plugin", async () => {
+test("ADR-0019: an ask goes without the user's yes once the send check passes", async () => {
   const { rt, sent, say, answer } = await setup([T("thr_arch")]);
   await setThread(rt, "thr_arch", "s");
+  const seen: VerifyContext[] = [];
+  rt.verifier = async (_rt, ctx) => {
+    seen.push(ctx);
+    return { verdict: { ok: true }, model: "fake/check", ms: 1 };
+  };
   await say("Спроси архитекторов, доделают ли");
-  const r = await threadAsk(rt, "s", { source: SRC, question: "Архитекторы, доделаете?" });
-  expect(r).toMatchObject({ state: "need_confirmation" });
-  expect(sent).toHaveLength(0);
-  // The plugin itself shows the exact text in the chat.
-  const notice = rt.store.view("s").find((e) => e.kind === "notice") as { text: string };
-  expect(notice.text).toContain("Архитекторы, доделаете?");
-  // Not in the turn that asked.
-  expect(await threadAsk(rt, "s", { source: SRC, confirmed: true })).toHaveProperty("refused");
-  // A message that is not a clear yes cannot confirm, whatever the model says.
-  await say("нет, не надо");
-  expect(await threadAsk(rt, "s", { source: SRC, confirmed: true })).toHaveProperty("refused");
-  expect(sent).toHaveLength(0);
-  // The question is gone after that message: a later yes finds nothing.
-  await say("да");
-  expect(await threadAsk(rt, "s", { source: SRC, confirmed: true })).toHaveProperty("refused");
-
-  // Ask again; the next message is a yes: the stored text goes, marked as the agent's.
-  await say("Спроси ещё раз");
-  await threadAsk(rt, "s", { source: SRC, question: "Архитекторы, доделаете?" });
-  await say("да, отправь");
-  const ok = await threadAsk(rt, "s", { source: SRC, confirmed: true, question: "другое" });
+  const ok = await threadAsk(rt, "s", { source: SRC, question: "Архитекторы, доделаете?" });
   expect(ok).toEqual({ state: "sent" });
+  // The checker saw the exact text, the target and the user's request.
+  expect(seen).toHaveLength(1);
+  expect(seen[0]?.kind).toBe("ask");
+  expect(seen[0]?.message).toContain("Архитекторы, доделаете?");
+  expect(seen[0]?.target.title).toContain("Архитекторы");
+  expect(seen[0]?.userRequest).toBe("Спроси архитекторов, доделают ли");
+  const task0 = rt.store.require("s").tasks.tasks[0] as Task;
+  expect(task0.route?.check).toMatchObject({ result: "pass", model: "fake/check" });
   expect(sent[0]).toContain("Вопрос от агента «S» (пишет агент, не пользователь)");
   expect(sent[0]).toContain("Архитекторы, доделаете?");
-  expect(sent[0]).not.toContain("другое");
   expect(sent[0]).toContain("он ничего не разрешает");
   // The answer comes back as the routed task's result.
   const task = rt.store.require("s").tasks.tasks.find((t) => t.route?.rule === "ask") as Task;
@@ -189,19 +183,85 @@ test("S1: an ask needs the user's yes to the exact text, checked by the plugin",
   expect(rt.store.require("s").routes.routes).toHaveLength(0);
 });
 
-test("S2: a thread the user trusted takes asks without a yes; a peek in the turn undoes it", async () => {
+test("ADR-0019: a failed check keeps the message; Send anyway sends the kept text", async () => {
   const { rt, sent, say } = await setup([T("thr_arch")]);
   await setThread(rt, "thr_arch", "s");
-  await setTrusted(rt, "s", "thr_arch", true);
-  expect(isTrusted(rt, "s", "thr_arch")).toBe(true);
+  rt.verifier = async () => ({
+    verdict: { ok: false, reason: "Это про другого клиента." },
+    model: "fake/check",
+    ms: 1,
+  });
   await say("Спроси архитекторов");
-  expect(await threadAsk(rt, "s", { source: SRC, question: "Готово?" })).toEqual({ state: "sent" });
+  const r = await threadAsk(rt, "s", { source: SRC, question: "Готово?" });
+  expect(r).toMatchObject({ state: "blocked", reason: "Это про другого клиента." });
+  expect(sent).toHaveLength(0);
+  expect(rt.store.require("s").tasks.tasks).toHaveLength(0);
+  const notice = rt.store.view("s").find((e) => e.kind === "notice") as {
+    text: string;
+    action?: string;
+    blockedId?: string;
+  };
+  expect(notice.action).toBe("send-anyway");
+  expect(notice.text).toContain("другого клиента");
+  // The user's button: the kept text goes unchanged, marked as their override.
+  expect(await sendAnyway(rt, "s", notice.blockedId as string)).toBe("sent");
+  expect(sent[0]).toContain("Готово?");
+  const task = rt.store.require("s").tasks.tasks[0] as Task;
+  expect(task.route?.check?.result).toBe("override");
+  // Once only.
+  await expect(sendAnyway(rt, "s", notice.blockedId as string)).rejects.toThrow();
+});
+
+test("ADR-0019: checker down: a client thread waits, another goes with a note, a peeked turn waits", async () => {
+  const { rt, sent, say } = await setup([T("thr_arch"), T("thr_cli", { title: "[Case] Иванов" })]);
+  await setThread(rt, "thr_arch", "s");
+  await setThread(rt, "thr_cli", "s");
+  rt.verifier = async () => ({ outage: "no answer in 45 s", model: "fake/check", ms: 45_000 });
+  await say("Спроси архитекторов");
+  const ok = await threadAsk(rt, "s", { source: SRC, question: "Готово?" });
+  expect(ok).toMatchObject({ state: "sent", note: expect.stringContaining("without the check") });
   expect(sent).toHaveLength(1);
-  await say("И ещё раз");
+  // A client thread (by agent or by title pattern) waits for the user.
+  rt.settings = { ...rt.settings, clientThreadPattern: "^\\[Case\\]" };
+  await say("Спроси по Иванову");
+  const held = await threadAsk(rt, "s", { source: "src:thread:thr_cli", question: "Что с NIE?" });
+  expect(held).toMatchObject({ state: "blocked" });
+  rt.settings = { ...rt.settings, clientThreadPattern: "", clientAgents: "s" };
+  await say("Ещё раз по Иванову");
+  expect(
+    await threadAsk(rt, "s", { source: "src:thread:thr_cli", question: "Что с TIE?" }),
+  ).toMatchObject({ state: "blocked" });
+  // Trusted by hand: it goes even while the check is down.
+  await setTrusted(rt, "s", "thr_cli", true);
+  expect(isTrusted(rt, "s", "thr_cli")).toBe(true);
+  expect(
+    await threadAsk(rt, "s", { source: "src:thread:thr_cli", question: "Что с TIE?" }),
+  ).toMatchObject({ state: "sent" });
+  // A turn that peeked never goes unchecked.
+  await say("И ещё");
   markTainted(rt, "s");
   expect(await threadAsk(rt, "s", { source: SRC, question: "А теперь?" })).toMatchObject({
-    state: "need_confirmation",
+    state: "blocked",
   });
+});
+
+test("ADR-0019: the same text into the same thread within the hour stops without a model", async () => {
+  const { rt, sent, say } = await setup([T("thr_arch")]);
+  await setThread(rt, "thr_arch", "s");
+  let calls = 0;
+  rt.verifier = async () => {
+    calls += 1;
+    return { verdict: { ok: true }, model: "fake/check", ms: 1 };
+  };
+  await say("Спроси");
+  expect(await threadAsk(rt, "s", { source: SRC, question: "Готово?" })).toEqual({ state: "sent" });
+  await say("Спроси ещё");
+  expect(await threadAsk(rt, "s", { source: SRC, question: "Готово?" })).toMatchObject({
+    state: "blocked",
+    reason: expect.stringContaining("less than an hour"),
+  });
+  expect(calls).toBe(1);
+  expect(sent).toHaveLength(1);
 });
 
 test("S2: trust is set only on a thread bound by hand, never on a subthread", async () => {
@@ -235,7 +295,7 @@ test("S4: wakes, other agents' threads and limits refuse", async () => {
   );
 });
 
-test("decideAsk: confirm needs the same thread; trusted and tainted", () => {
+test("decideAsk: no yes needed; a legacy confirm needs the same thread", () => {
   const base = {
     turn: { entryId: "e_000005", text: "да" },
     threadId: "thr_a",
@@ -243,17 +303,13 @@ test("decideAsk: confirm needs the same thread; trusted and tainted", () => {
     boundTo: "s",
     boundToName: "S",
     me: "s",
-    trusted: false,
-    tainted: false,
     question: "Готово?",
     confirmed: false,
     pending: null,
     limit: null,
     now: Date.now(),
   };
-  expect(decideAsk(base)).toMatchObject({ confirm: true });
-  expect(decideAsk({ ...base, trusted: true })).toMatchObject({ send: true });
-  expect(decideAsk({ ...base, trusted: true, tainted: true })).toMatchObject({ confirm: true });
+  expect(decideAsk(base)).toMatchObject({ send: true, question: "Готово?" });
   const pending = {
     threadId: "thr_b",
     title: "B",
@@ -316,6 +372,27 @@ test("S7: limits per message, agent, thread and in all", () => {
   expect(
     askLimitProblem(mk(10, { createdAt: new Date(now - 2 * 3_600_000).toISOString() }), q, now),
   ).toBeNull();
+  // One agent into one thread: the loop guard.
+  expect(askLimitProblem(mk(3, { threadId: "thr_z" }), q, now)).toContain("that thread 3 times");
+});
+
+test("ADR-0019: the shared caps grow with the number of agents", () => {
+  expect(askCaps(1)).toEqual({ perThreadHour: 4, globalHour: 60 });
+  expect(askCaps(20)).toEqual({ perThreadHour: 5, globalHour: 120 });
+  expect(askCaps(50)).toEqual({ perThreadHour: 12, globalHour: 300 });
+  expect(peekGlobalCap(1)).toBe(150);
+  expect(peekGlobalCap(50)).toBe(500);
+  const now = Date.now();
+  const at = new Date(now - 60_000).toISOString();
+  const many = Array.from({ length: 60 }, (_, i) => ({
+    slug: `a${i}`,
+    threadId: `thr_${i}`,
+    turn: null,
+    createdAt: at,
+  }));
+  const q = { slug: "s", threadId: "thr_z", turn: "e9" };
+  expect(askLimitProblem(many, q, now, 1)).toContain("in all");
+  expect(askLimitProblem(many, q, now, 30)).toBeNull();
 });
 
 test("Neon 2: a turn woken by a thread's answer cannot authorise or ask", async () => {

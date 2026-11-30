@@ -6,8 +6,6 @@
 // threads.interactions.list, threads.queuedMessages.list and
 // threads.queuedMessages.delete for the plugin's own row.
 
-import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
 import { chatNum, newTaskRef } from "./ids.ts";
 import { describeInteraction, errMessage, type Runtime, type Sdk } from "./runtime.ts";
 import { scrub } from "./scrub.ts";
@@ -22,6 +20,7 @@ import type {
   ThreadBinding,
   UserEntry,
 } from "./types.ts";
+import { gate, keepBlocked, takeBlocked } from "./verify.ts";
 
 type BindingBy = ThreadBinding["by"];
 
@@ -461,25 +460,8 @@ export function parseThreadSource(source: string): string | null {
   return /^src:thread:(thr_[a-z0-9]+)$/.exec(source.trim())?.[1] ?? null;
 }
 
-/**
- * Test aid: while `<agentsRoot>/route-test-allow.json` exists (a JSON list
- * of thread ids), only those threads can receive a routed message. Used
- * while acceptance tests run, so no real thread of the user can be written to.
- */
-export const ROUTING_OFF =
-  "Passing messages into the user's own threads is switched off for now. Tell them you cannot pass it on, and offer to start work instead.";
-
-export function testAllowProblem(rt: Runtime, threadId: string): string | null {
-  // store.root is the expanded folder; settings.agentsRoot may be "~/…".
-  const file = join(rt.store.root, "route-test-allow.json");
-  if (!existsSync(file)) return null;
-  try {
-    const ids = JSON.parse(readFileSync(file, "utf8")) as unknown;
-    return Array.isArray(ids) && ids.includes(threadId) ? null : ROUTING_OFF;
-  } catch {
-    return ROUTING_OFF;
-  }
-}
+// ADR-0019: the test allowlist (`route-test-allow.json`) and the user's yes
+// before a send are gone; the send check (verify.ts) runs before every send.
 
 const pluginThreads = (rt: Runtime) => new Set(rt.roles.allThreadIds());
 
@@ -524,8 +506,13 @@ export interface SendArgs {
   wake?: boolean | undefined;
 }
 
+/** What the agent is told when the send check stopped a message (ADR-0019). */
+export const BLOCKED_SAY =
+  "Nothing was sent: the send check stopped it, and the user sees the reason with a Send anyway button. Tell them the reason in one line. Do not send it again yourself.";
+
 export type SendResult =
   | { state: "sent" | "queued" | "held"; note?: string }
+  | { state: "blocked"; reason: string; say: string }
   | {
       state: "need_confirmation";
       candidates: Array<{ source: string; title: string; project: string; updatedAt: string }>;
@@ -546,7 +533,7 @@ export async function threadSend(rt: Runtime, slug: string, args: SendArgs): Pro
   } catch {
     return { refused: "That thread does not exist." };
   }
-  const whyNot = whyNotSendable(thread, pluginThreads(rt)) ?? testAllowProblem(rt, threadId);
+  const whyNot = whyNotSendable(thread, pluginThreads(rt));
 
   const current = fd.turnEntryId ? rt.store.entry(slug, fd.turnEntryId) : undefined;
   const user = current?.kind === "user" ? (current as UserEntry) : null;
@@ -579,7 +566,7 @@ export async function threadSend(rt: Runtime, slug: string, args: SendArgs): Pro
     }
   }
   const titles = await visibleTitles(rt);
-  const d = decide({
+  const decided = decide({
     turn,
     threadId,
     whyNot,
@@ -591,7 +578,24 @@ export async function threadSend(rt: Runtime, slug: string, args: SendArgs): Pro
     messageHits,
     bound: boundMaps(rt, slug),
   });
-  if ("refused" in d) return d;
+  if ("refused" in decided) return decided;
+  // ADR-0019: several threads fit. The agent's choice goes to the send check
+  // with the other names, instead of a question to the user.
+  let similar: string[] = [];
+  let d = decided;
+  if ("ask" in decided && turn && decided.candidates.includes(threadId)) {
+    similar = decided.candidates
+      .filter((id) => id !== threadId)
+      .map((id) => titles.find((t) => t.id === id)?.title ?? "")
+      .filter(Boolean);
+    d = {
+      send: true,
+      rule: "checked",
+      key: (args.key ?? "").trim() || null,
+      teach: false,
+      fromPending: false,
+    };
+  }
   if ("ask" in d) {
     agent.pendingRoute = {
       candidates: d.candidates,
@@ -626,6 +630,7 @@ export async function threadSend(rt: Runtime, slug: string, args: SendArgs): Pro
     };
   }
 
+  if (!("send" in d)) return { refused: "Nothing to send." };
   const pending = d.fromPending ? (agent.pendingRoute ?? null) : null;
   const userText = pending?.userText ?? turn?.text ?? "";
   // The user's files from the message that is sent; the dispatcher does not choose.
@@ -695,13 +700,35 @@ export async function threadSend(rt: Runtime, slug: string, args: SendArgs): Pro
       teach: d.teach,
     },
   };
+  // ADR-0019: the send check, before anything is saved or sent.
+  const g = await gate(rt, slug, {
+    kind: "verbatim",
+    threadId,
+    title,
+    projectId: thread.projectId,
+    text,
+    userRequest: userText,
+    similar,
+    tainted: false,
+  });
+  (task.route as NonNullable<Task["route"]>).check = g.check;
+  if ("block" in g) {
+    await keepBlocked(rt, slug, task, g.block);
+    return { state: "blocked", reason: g.block, say: BLOCKED_SAY };
+  }
   const inFlight = record.tasks.tasks.some(
     (t) => t.route?.threadId === threadId && isRoutedOpen(t),
   );
   record.tasks.tasks.push(task);
-  const note = fd.turnPick
-    ? "The thread works on its own model; the user's model choice does not apply to it. Tell them so in one sentence."
-    : undefined;
+  const note =
+    [
+      fd.turnPick
+        ? "The thread works on its own model; the user's model choice does not apply to it. Tell them so in one sentence."
+        : "",
+      g.note ?? "",
+    ]
+      .filter(Boolean)
+      .join(" ") || undefined;
   if (inFlight) {
     (task.route as NonNullable<Task["route"]>).held = true;
     await rt.store.saveTasks(slug);
@@ -733,6 +760,20 @@ export async function deliver(rt: Runtime, slug: string, task: Task): Promise<vo
   const r = task.route as NonNullable<Task["route"]>;
   const record = rt.store.require(slug);
   const fd = record.agent.frontDesk;
+  // ADR-0019: the one place a message leaves; nothing goes unchecked.
+  if (!r.check || r.check.result === "fail") {
+    task.state = "failed";
+    task.finishedAt = nowIso();
+    const text = "Not sent: the send check did not pass it.";
+    task.result = { status: "failed", text, turnId: null };
+    await rt.store.saveTasks(slug);
+    await rt.taskEntry(slug, task, "failed", `${task.ref}:route:unchecked`, {
+      text,
+      link: { threadId: r.threadId, title: r.title },
+    });
+    rt.signal(slug, "task");
+    return;
+  }
   r.held = false;
   r.intentSeq = (await rt.newestSeq(r.threadId)) ?? 0;
   try {
@@ -770,6 +811,47 @@ export async function deliver(rt: Runtime, slug: string, task: Task): Promise<vo
     });
   }
   rt.signal(slug, "task");
+}
+
+/**
+ * "Send anyway" (ADR-0019): the user's button on a stopped message. Sends the
+ * kept text unchanged, never one an agent passes in. Inside the agent queue.
+ */
+export async function sendAnyway(
+  rt: Runtime,
+  slug: string,
+  id: string,
+): Promise<"sent" | "queued" | "held"> {
+  const b = takeBlocked(rt, slug, id);
+  if (!b) throw new Error("That message was already sent, or it waited more than a day.");
+  const record = rt.store.require(slug);
+  await rt.store.saveAgent(slug);
+  const task = b.task;
+  const r = task.route as NonNullable<Task["route"]>;
+  const thread = await rt.sdk.threads.get({ threadId: r.threadId }).catch(() => null);
+  if (!thread) throw new Error("That thread no longer exists.");
+  const why = whyNotSendable(thread, pluginThreads(rt));
+  if (why) throw new Error(why);
+  r.check = { result: "override", model: "user", at: nowIso(), reason: b.reason };
+  task.createdAt = nowIso();
+  task.state = "queued";
+  const inFlight = record.tasks.tasks.some(
+    (t) => t.route?.threadId === r.threadId && isRoutedOpen(t),
+  );
+  record.tasks.tasks.push(task);
+  if (inFlight) {
+    r.held = true;
+    await rt.store.saveTasks(slug);
+    await rt.taskEntry(slug, task, "queued", `${task.ref}:route:held`, {
+      link: { threadId: r.threadId, title: r.title },
+    });
+    rt.signal(slug, "task");
+    return "held";
+  }
+  await deliver(rt, slug, task);
+  if ((task.state as Task["state"]) === "failed")
+    throw new Error(task.result?.text ?? "It could not be sent.");
+  return r.queuedMessageId ? "queued" : "sent";
 }
 
 /** Sends the next held message for a thread once nothing of this agent is in flight there. */

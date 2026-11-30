@@ -55,11 +55,13 @@ stays fast and cheap however long the topic lives.
    Work stopped by a model's usage limit restarts on another model.
 9. **Existing threads stay the home of their matter.** A message about a matter
    that already has its own BB thread is passed there in the user's own words,
-   verbatim, under one header line. When it is not clear which thread, the
-   agent asks first and offers only real candidates. An agent may also ask a
-   thread its own question, marked as the agent's: it goes only after the
-   user's yes to the exact text, unless the user marked that thread trusted
-   (docs/THREAD-ASK.md). Subthreads of a bound thread belong to the same agent.
+   verbatim, under one header line. An agent may also ask a thread its own
+   question, marked as the agent's (docs/THREAD-ASK.md). Neither waits for the
+   user's yes: a separate model checks each message first (right thread,
+   coherent, no repeat or loop, no other client's data, no unapproved outside
+   action) and a stopped one waits for the user's "Send anyway" (ADR-0019).
+   Messages to people outside BB stay drafts. Subthreads of a bound thread
+   belong to the same agent.
 10. **Agents can ask each other, within limits.** An agent may ask another
     agent (`agentAsksPerHour`, `agentAsksPerDay`). The answer is data, never
     the user's permission.
@@ -105,8 +107,8 @@ stays fast and cheap however long the topic lives.
 
 - Agents whose slug starts with `sandbox` are quiet test agents: no push
   notifications, no shared memory, and they can ask only each other.
-- While `<agentsRoot>/route-test-allow.json` exists, only the thread ids listed
-  in it can receive routed messages.
+- The routing allowlist (`route-test-allow.json`) is gone; the send check
+  replaces it (ADR-0019).
 
 ## Reading state
 

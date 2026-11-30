@@ -2,6 +2,15 @@
 
 Status: design, 2026-11-30. Extends PRINCIPLES 7 and 9 and spec v3 sections 18–19.
 
+> **Update 2026-11-30 (ADR-0019, the owner).** S1 (the user's yes), S2's "no
+> confirmation" meaning of trust, S3 and the `route-test-allow.json` gate in S4
+> are superseded: every agent-written message, and every verbatim routed one,
+> goes after an automatic send check by a separate model (default
+> `codex/gpt-6.2-astra`) and needs no yes. A stopped message waits for the
+> user's "Send anyway". Trust now means: send even while the checker is down.
+> S4's origin rules, S4a, the other-agent and plugin-thread refusals stay. S7's
+> shared caps grow with the number of agents; see the updated table.
+
 ## What changes
 
 1. **Ask a thread** (`agents_thread_ask`). Until now an agent could only pass the
@@ -73,8 +82,8 @@ the thread's title and asks for `--yes` in every project.
 - Allowed targets: threads bound to this agent (by user, by project, or
   inherited), and threads bound to no agent. A hidden thread is allowed only
   when its binding is inherited (`bb thread spawn` children are often hidden).
-- `route-test-allow.json` still gates every write, ask included. Inheritance
-  does not widen it.
+- ~~`route-test-allow.json` still gates every write, ask included.~~ Removed
+  2026-11-30 (ADR-0019): the send check runs before every write instead.
 
 ### S4a. Text from threads is data (Neon 2, 3)
 
@@ -114,22 +123,27 @@ One message per agent and thread is in flight at a time; later ones wait
 
 ### S7. Limits (fixed, counted from saved tasks so a reload does not reset them)
 
-| Limit | Value |
+| Limit | Value (2026-11-30, ADR-0019; n = agents not archived) |
 |---|---|
-| Asks per agent per hour | 6 |
-| Asks per agent per day | 30 |
+| Asks per agent per hour | 10 (was 6) |
+| Asks per agent per day | 60 (was 30) |
 | Asks per user message | 3 |
-| Asks into one thread from all agents per hour | 4 |
-| Asks across all agents per hour | 60 |
+| Asks from one agent into one thread per hour (loop guard) | 3 (new) |
+| Asks into one thread from all agents per hour | max(4, ⌈n/4⌉), at most 12 |
+| Asks across all agents per hour | max(60, 6·n) |
 | Peeks per agent per hour | 30 |
+| Peeks across all agents per hour | max(150, 10·n) |
+| Send checks at once | `verifierConcurrency`, default 6; over it a check waits |
 
 The caps are checked again right before the task is saved, with no await in
 between, so two agents cannot race past them. Peeks keep an in-memory count
 (30 per agent, 150 in all per hour); a reload resets it, which is acceptable
 for a read.
 
-The global caps do not grow with the number of agents: 50 agents share the
-same 60 asks an hour, and a thread takes at most 4 an hour from all of them.
+~~The global caps do not grow with the number of agents.~~ Since 2026-11-30
+they do (the owner expects 20–50 agents): 50 agents share 300 asks an hour, and a
+thread takes at most 12 an hour from all of them; one agent may ask one thread
+only 3 times an hour, so two parties cannot loop.
 
 ## Subthreads (binding inheritance)
 

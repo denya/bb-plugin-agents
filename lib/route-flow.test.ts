@@ -4,17 +4,12 @@
 import { expect, test } from "bun:test";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { setThread } from "./bindings.ts";
 import { fakeRuntime } from "./fakes.ts";
-import {
-  ROUTING_OFF,
-  routeGone,
-  routeInteraction,
-  takeBack,
-  testAllowProblem,
-  threadSend,
-  trackRoute,
-} from "./route.ts";
+import { deliver, routeGone, routeInteraction, takeBack, threadSend, trackRoute } from "./route.ts";
+import { newAgentJson } from "./store.ts";
 import type { Task, UserEntry } from "./types.ts";
+import type { VerifyContext } from "./verify.ts";
 
 const FOREIGN = "thr_bar";
 const ALLOWED = new Set([
@@ -144,7 +139,11 @@ async function setup(opts: { busy?: boolean } = {}) {
       { seq: s + 3, type: "turn/completed", scope: { kind: "turn", turnId: id }, data: { status } },
     );
   };
-  return { rt, calls, rows, turn };
+  // ADR-0019: a second send of the same words within the hour is a repeat; a new message is not.
+  const next = () => {
+    user.text = "Ещё документы по бару";
+  };
+  return { rt, calls, rows, turn, next };
 }
 
 const routedTask = (rt: Awaited<ReturnType<typeof setup>>["rt"]) =>
@@ -220,11 +219,12 @@ test("an approval attaches only to the bound, running routed turn", async () => 
 });
 
 test("a second message waits; an archived thread closes both", async () => {
-  const { rt, calls } = await setup();
+  const { rt, calls, next } = await setup();
   const first = await threadSend(rt, "s", {
     source: `src:thread:${FOREIGN}`,
     key: "бар",
   });
+  next();
   const second = await threadSend(rt, "s", {
     source: `src:thread:${FOREIGN}`,
     key: "бар",
@@ -258,8 +258,9 @@ test("the thread gets the user's words and files verbatim, nothing the dispatche
 });
 
 test("when the first routed turn ends, the held second message is sent", async () => {
-  const { rt, calls, turn } = await setup();
+  const { rt, calls, turn, next } = await setup();
   await threadSend(rt, "s", { source: `src:thread:${FOREIGN}`, key: "бар" });
+  next();
   await threadSend(rt, "s", { source: `src:thread:${FOREIGN}`, key: "бар" });
   const [first, second] = routedTask(rt);
   if (!first || !second) throw new Error("two routed tasks expected");
@@ -300,30 +301,53 @@ test("an archived thread loses the plugin's waiting row, nothing else", async ()
   ).toEqual([{ threadId: FOREIGN, queuedMessageId: "qmsg_1" }]);
 });
 
-test("the test allowlist works with the default '~/.bb/agents' setting", async () => {
+test("ADR-0019: the old test allowlist file no longer gates anything", async () => {
   const { rt, calls } = await setup();
-  rt.settings = { ...rt.settings, agentsRoot: "~/.bb/agents" };
   await writeFile(join(rt.store.root, "route-test-allow.json"), JSON.stringify(["thr_only_this"]));
-  expect(testAllowProblem(rt, FOREIGN)).toBe(ROUTING_OFF);
-  expect(testAllowProblem(rt, "thr_only_this")).toBeNull();
   const out = await threadSend(rt, "s", { source: `src:thread:${FOREIGN}`, key: "бар" });
-  expect(out).toEqual({ refused: ROUTING_OFF });
-  expect(calls.some((c) => c.method === "threads.send")).toBe(false);
+  expect(out).toEqual({ state: "sent" });
+  expect(calls.filter((c) => c.method === "threads.send")).toHaveLength(1);
 });
 
-test("while routing is off, agents_find says so in the row", async () => {
-  const { rt } = await setup();
-  await writeFile(join(rt.store.root, "route-test-allow.json"), JSON.stringify([]));
-  const { find } = await import("./find.ts");
-  rt.store.require("s").routes.routes.push({
-    threadId: FOREIGN,
-    title: "Продажа бара",
-    keys: ["бар"],
-    count: 1,
-    lastAt: new Date().toISOString(),
-    confirmedByUser: true,
+test("ADR-0019: several threads fit: the agent's choice goes to the check, not to the user", async () => {
+  const { rt, calls } = await setup();
+  const seen: VerifyContext[] = [];
+  rt.verifier = async (_rt, ctx) => {
+    seen.push(ctx);
+    return { verdict: { ok: true }, model: "fake/check", ms: 1 };
+  };
+  // The thread belongs to another agent: before, this asked the user which thread.
+  await rt.store.create(newAgentJson({ slug: "o", name: "O" }), "");
+  await setThread(rt, FOREIGN, "o");
+  const out = await threadSend(rt, "s", { source: `src:thread:${FOREIGN}`, key: "бар" });
+  expect(out).toEqual({ state: "sent" });
+  const [task] = routedTask(rt);
+  expect(task?.route?.rule).toBe("checked");
+  expect(task?.route?.check?.result).toBe("pass");
+  expect(seen[0]?.kind).toBe("verbatim");
+  expect(seen[0]?.target.owner).toBe("O");
+  expect(seen[0]?.message).toContain("Пришли новые документы по бару");
+  expect(calls.filter((c) => c.method === "threads.send")).toHaveLength(1);
+});
+
+test("ADR-0019: a failed check sends nothing; deliver refuses an unchecked task", async () => {
+  const { rt, calls } = await setup();
+  rt.verifier = async () => ({
+    verdict: { ok: false, reason: "Не тот тред." },
+    model: "fake/check",
+    ms: 1,
   });
-  const rows = await find(rt, "s", { kinds: ["thread"] });
-  const row = rows.find((r) => r.handle === `src:thread:${FOREIGN}`);
-  expect(row).toMatchObject({ sendable: false, whyNot: ROUTING_OFF });
+  const out = await threadSend(rt, "s", { source: `src:thread:${FOREIGN}`, key: "бар" });
+  expect(out).toMatchObject({ state: "blocked", reason: "Не тот тред." });
+  expect(calls.some((c) => c.method === "threads.send")).toBe(false);
+  const kept = rt.store.require("s").agent.blockedSends ?? [];
+  expect(kept).toHaveLength(1);
+  // The one place a message leaves: without a passed check it does not go.
+  const task = { ...(kept[0]?.task as Task) };
+  task.route = { ...(task.route as NonNullable<Task["route"]>) };
+  delete task.route.check;
+  rt.store.require("s").tasks.tasks.push(task);
+  await deliver(rt, "s", task);
+  expect(task.state).toBe("failed");
+  expect(calls.some((c) => c.method === "threads.send")).toBe(false);
 });

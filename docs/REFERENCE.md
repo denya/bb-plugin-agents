@@ -82,12 +82,26 @@ independent switches:
   desks get a recall tool, and every note of every non-sandbox agent is copied
   to the bank.
 
-### Test agents and the routing allowlist
+### Test agents
 
 - Agents whose slug starts with `sandbox` are quiet test agents: no push
   notifications, no shared memory, and they can ask only each other.
-- While `<agentsRoot>/route-test-allow.json` exists, only the thread ids listed
-  in it can receive routed messages.
+- `route-test-allow.json` no longer gates anything (ADR-0019, 2026-11-30).
+
+### The send check
+
+Every message an agent writes into one of your threads (`agents_thread_send`,
+`agents_thread_ask`) is read first by a separate model in a fresh hidden thread
+(settings `verifierProvider` / `verifierModel`, default `codex` /
+`gpt-6.2-astra`, low reasoning, fast tier). It stops the message when it goes
+to the wrong thread, makes no sense, repeats one sent within the hour or loops,
+carries another client's data, or tells the thread to do an outside action you
+did not ask for. Passed: sent at once, no question to you. Stopped: a notice
+with the reason and a **Send anyway** button (kept 24 hours). When the checker
+is unavailable (`verifierTimeoutSec`, default 45 s), the message goes with a
+note in the log, except into a client thread (`clientAgents`,
+`clientThreadPattern`) or from a turn that peeked; those wait for the button.
+`bb agents trust` now means: send even while the checker is down.
 
 ## CLI
 

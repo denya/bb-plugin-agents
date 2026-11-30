@@ -442,12 +442,12 @@ export function v3Commands(rt: Runtime, needAgent: (slug: string) => string) {
     }),
     trust: cliCommand({
       summary:
-        "Let an agent ask a thread you bound to it (and its subthreads) without asking you first (--off undoes)",
+        "Let an agent's messages into a thread you bound to it (and its subthreads) go even while the send check is unavailable (--off undoes)",
       positionals: [{ name: "slug", description: "Agent slug", required: true }],
       options: {
         thread: { type: "string", required: true, description: "Thread id" },
-        off: { type: "boolean", description: "Ask me again before each message" },
-        yes: { type: "boolean", description: "Confirm: never use it for a client's thread" },
+        off: { type: "boolean", description: "Hold messages again while the check is down" },
+        yes: { type: "boolean", description: "Confirm" },
         json,
       },
       run: async ({ positionals, options }) => {
@@ -456,7 +456,7 @@ export function v3Commands(rt: Runtime, needAgent: (slug: string) => string) {
         if (on && !options.yes) {
           const t = await rt.sdk.threads.get({ threadId: options.thread }).catch(() => null);
           throw new PluginCliError(
-            `«${t?.title ?? t?.titleFallback ?? options.thread}» (${rt.projectName(t?.projectId ?? "") ?? "?"}): the agent and its subthreads' questions would go there without your yes. Never for a client's thread. Run again with --yes.`,
+            `«${t?.title ?? t?.titleFallback ?? options.thread}» (${rt.projectName(t?.projectId ?? "") ?? "?"}): the agent's messages would go there even when the send check is down. Run again with --yes.`,
             { code: "usage" },
           );
         }
@@ -464,7 +464,9 @@ export function v3Commands(rt: Runtime, needAgent: (slug: string) => string) {
         return out(
           options.json,
           { ok: true, trusted: on, title: r.title },
-          on ? `«${r.title}» is trusted.` : `«${r.title}»: asks need your yes again.`,
+          on
+            ? `«${r.title}» is trusted: messages go there even when the send check is down.`
+            : `«${r.title}»: messages wait for you again while the send check is down.`,
         );
       },
     }),

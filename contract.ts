@@ -259,6 +259,11 @@ export const rpcContract = defineRpcContract({
     output: z.object({ state: z.string() }),
   },
   "tasks.takeBack": { input: z.object({ slug, task: z.string() }).strict(), output: ok },
+  // ADR-0019: the user's button on a message the send check stopped.
+  "route.sendAnyway": {
+    input: z.object({ slug, id: z.string().regex(/^bs_[a-z0-9]{1,16}$/) }).strict(),
+    output: z.object({ state: z.string() }),
+  },
   "tasks.dismissNeeds": { input: z.object({ slug, task: z.string() }).strict(), output: ok },
   "routes.list": {
     input: z.object({ slug }).strict(),

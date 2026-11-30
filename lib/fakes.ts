@@ -35,6 +35,14 @@ export const testSettings: Settings = {
   routinesPerAgent: 12,
   routineRunsPerAgentDay: 30,
   routineRunsPerDay: 60,
+  verifierProvider: "codex",
+  verifierModel: "gpt-6.2-astra",
+  verifierReasoning: "low",
+  verifierServiceTier: "fast",
+  verifierTimeoutSec: 45,
+  verifierConcurrency: 6,
+  clientAgents: "",
+  clientThreadPattern: "",
 };
 
 export async function fakeRuntime(
@@ -67,6 +75,8 @@ export async function fakeRuntime(
     },
   } as unknown as BbPluginApi;
   const rt = new Runtime(bb, store, roles, testSettings);
+  // ADR-0019: the send check passes unless a test says otherwise.
+  rt.verifier = async () => ({ verdict: { ok: true }, model: "fake/check", ms: 0 });
   rt.personalProjectId = "proj_personal";
   rt.primaryHostId = "host_1";
   return { rt, store, root, signals };
