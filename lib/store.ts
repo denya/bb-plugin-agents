@@ -105,14 +105,18 @@ async function readState<T>(path: string, aside: string[]): Promise<T | null> {
     if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw err;
   }
+  let value: unknown;
   try {
-    return JSON.parse(text) as T;
+    value = JSON.parse(text);
   } catch {
-    const to = brokenPath(path);
-    await rename(path, to);
-    aside.push(to);
-    return null;
+    value = undefined;
   }
+  // Every state file is an object; `null`, a number or an array is as unreadable as bad JSON.
+  if (value !== null && typeof value === "object" && !Array.isArray(value)) return value as T;
+  const to = brokenPath(path);
+  await rename(path, to);
+  aside.push(to);
+  return null;
 }
 
 async function mtime(path: string): Promise<number> {
@@ -462,8 +466,10 @@ export class Store {
     let raw: string;
     try {
       raw = await readFile(path, "utf8");
-    } catch {
-      return [];
+    } catch (err) {
+      // Only a missing chat is empty: a chat read as empty would reuse ids and lose dedup keys.
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
+      throw err;
     }
     const out: ChatEntry[] = [];
     const lines = raw.split("\n");
@@ -479,13 +485,18 @@ export class Store {
       }
     }
     if (torn.trim() !== "") {
+      let entry: ChatEntry | null = null;
       try {
-        out.push(JSON.parse(torn) as ChatEntry);
-        // Valid but unterminated: terminate it so the next append starts clean.
-        await appendFile(path, "\n", "utf8");
+        entry = JSON.parse(torn) as ChatEntry;
       } catch {
         // A torn append (crash mid-write): cut it off so the next line is clean.
         await truncate(path, Buffer.byteLength(raw, "utf8") - Buffer.byteLength(torn, "utf8"));
+      }
+      if (entry) {
+        out.push(entry);
+        // Valid but unterminated: terminate it so the next append starts clean.
+        // A failure here is thrown, never answered by cutting a valid line.
+        await appendFile(path, "\n", "utf8");
       }
     }
     return out;

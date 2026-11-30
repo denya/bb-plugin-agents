@@ -46,8 +46,9 @@ describe("Store", () => {
     const first = new Store(root);
     await first.loadAll();
     await first.create(agent("sandbox"), "role");
-    for (const name of ["notes.json", "tasks.json", "exchanges.json", "starred.json"])
+    for (const name of ["notes.json", "tasks.json", "exchanges.json"])
       await writeFile(join(root, "sandbox", name), `{ "broken": ${name}`);
+    await writeFile(join(root, "sandbox", "starred.json"), "null");
     await writeFile(join(root, "bindings.json"), "{ broken bindings");
     const store = new Store(root);
     await store.loadAll();
@@ -61,7 +62,7 @@ describe("Store", () => {
       const aside = files.find((n) => n.startsWith(`${name}.broken-`));
       expect(aside).toBeDefined();
       expect(await readFile(join(root, "sandbox", aside ?? ""), "utf8")).toBe(
-        `{ "broken": ${name}`,
+        name === "starred.json" ? "null" : `{ "broken": ${name}`,
       );
     }
     const top = await readdir(root);
