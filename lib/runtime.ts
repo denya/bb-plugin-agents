@@ -188,6 +188,29 @@ const stalledText = (quiet: string) =>
   `Your last step was silent for ${quiet} and was stopped. Check its effect before you run it again, then go on and finish with the result envelope.`;
 
 /** «03:00» in the given zone (empty: the server's). */
+/**
+ * B-162: one delivery to the front desk, a user message or a wake, seen the
+ * same way by the queue events and the reconcile. `key` is the correlation key
+ * of the input; a `null` event key means the reconcile drives the change.
+ */
+interface DeliveryTracker {
+  key: string;
+  delivery: string;
+  queuedMessageId: string | null;
+  intentSeq: number | null;
+  /** The reconcile on an idle thread ends the turn this delivery opened (a wake does). */
+  endsTurnWhenLost: boolean;
+  lostNote: string;
+  sentNote: string | null;
+  queued(id: string, eventKey: string | null): Promise<void>;
+  sent(seq: number | null, eventKey: string | null): Promise<void>;
+  /** `clear`: no front desk is left: the queue id goes too. */
+  lost(eventKey: string | null, endTurn: boolean, clear?: boolean): Promise<void>;
+  uncertain(): Promise<void>;
+  done(): Promise<void>;
+  isTurn(turnKey: string): boolean;
+}
+
 export function clock(ms: number, timeZone?: string): string {
   try {
     return new Intl.DateTimeFormat("en-GB", {
@@ -4251,56 +4274,19 @@ export class Runtime {
     this.queue(info.slug, async () => {
       const slug = info.slug;
       const { user, wake } = this.findByQueued(slug, row);
-      if (user) {
-        // Messages sent with it as one turn share the row: they show the same state.
-        const rest = runOf(this, slug, user).slice(1);
-        if (kind === "queued" && user.delivery !== "sent") {
-          for (const e of [user, ...rest])
-            await this.store.patch(
-              slug,
-              e.id,
-              { delivery: "queued", queuedMessageId: row.id },
-              `${row.id}:queued:${row.updatedAt}:${e.id}`,
-            );
-        } else if (kind === "dispatched" && user.delivery !== "sent") {
-          for (const e of [user, ...rest])
-            await this.store.patch(
-              slug,
-              e.id,
-              { delivery: "sent" },
-              `${row.id}:dispatched:${e.id}`,
-            );
-          await this.applyDelivery(slug, user);
-        } else if (kind === "cancelled" && user.delivery !== "sent") {
-          for (const e of [user, ...rest])
-            await this.store.patch(
-              slug,
-              e.id,
-              { delivery: "failed" },
-              `${row.id}:cancelled:${e.id}`,
-            );
-        }
-        this.signal(slug, "delivery");
-      } else if (wake?.wakeDelivery) {
-        const wd = wake.wakeDelivery;
-        if (kind === "queued") {
-          wd.delivery = "queued";
-          wd.queuedMessageId = row.id;
-        } else if (kind === "dispatched") {
-          wd.delivery = "sent";
-          await this.applyDelivery(slug, wd);
-        } else {
-          wd.delivery = "failed";
-          await this.wakeLost(slug, wd.key);
-        }
-        await this.store.saveTasks(slug);
+      // B-162: one tracker for a user message and a wake.
+      const t = user ? this.userTracker(slug, user) : wake ? this.wakeTracker(slug, wake) : null;
+      if (t && t.delivery !== "sent") {
+        if (kind === "queued") await t.queued(row.id, `${row.id}:queued:${row.updatedAt}`);
+        else if (kind === "dispatched") await t.sent(null, `${row.id}:dispatched`);
+        else await t.lost(`${row.id}:cancelled`, false);
       }
+      if (t) await t.done();
       if (kind === "cancelled" && (user || wake)) {
         // The row the plugin was waiting on will never run: end its turn and free the outbox.
         const fd = this.store.require(slug).agent.frontDesk;
         const turn = fd.turnEntryId ?? "";
-        if (turn === user?.id || (wake && turn.startsWith(`wake:${wake.ref}:`)))
-          await this.endTurn(slug);
+        if (t?.isTurn(turn)) await this.endTurn(slug);
         this.awaiting.delete(slug);
         await this.drainOutbox(slug);
       }
@@ -4542,50 +4528,33 @@ export class Runtime {
     const notes: string[] = [];
     const fd = this.store.require(slug).agent.frontDesk;
     const threadId = fd.threadId;
-    const waiting = this.store
-      .view(slug)
-      .filter(
-        (e): e is UserEntry =>
-          e.kind === "user" &&
-          e.held !== true &&
-          (e.delivery === "pending" || e.delivery === "queued" || e.delivery === "uncertain"),
-      );
-    const wakes = this.store
-      .require(slug)
-      .tasks.tasks.filter(
-        (t) =>
-          t.wakeDelivery &&
-          t.wakeDelivery.held !== true &&
-          (t.wakeDelivery.delivery === "pending" ||
-            t.wakeDelivery.delivery === "queued" ||
-            t.wakeDelivery.delivery === "uncertain"),
-      );
+    const open = (d: string) => d === "pending" || d === "queued" || d === "uncertain";
+    // B-162: user messages and wakes through one tracker, by the same rules.
+    const tracked: DeliveryTracker[] = [
+      ...this.store
+        .view(slug)
+        .filter((e): e is UserEntry => e.kind === "user" && e.held !== true && open(e.delivery))
+        .map((e) => this.userTracker(slug, e)),
+      ...this.store
+        .require(slug)
+        .tasks.tasks.filter(
+          (t) => t.wakeDelivery && t.wakeDelivery.held !== true && open(t.wakeDelivery.delivery),
+        )
+        .map((t) => this.wakeTracker(slug, t)),
+    ];
     if (!threadId) {
       // No front desk, and no spawn still in doubt: nothing can deliver these
       // any more (the spawn never produced a thread, or the desk is gone).
       // "failed" gives the message its Retry; "uncertain" would stay for good.
-      if (!fd.spawnTicket) {
-        for (const entry of waiting) {
-          await this.store.patch(slug, entry.id, { delivery: "failed", queuedMessageId: null });
-          notes.push("a message was not delivered; it can be retried");
-          // Its turn never ran: it must not stay the current one.
-          if (fd.turnEntryId === entry.id) await this.endTurn(slug);
+      if (!fd.spawnTicket)
+        for (const t of tracked) {
+          await t.lost(null, true, true);
+          notes.push(t.lostNote);
+          await t.done();
         }
-        // A wake that was on its way to the lost thread: the questions that
-        // rode on it were never asked.
-        for (const task of wakes) {
-          const wd = task.wakeDelivery as WakeDelivery;
-          wd.delivery = "failed";
-          wd.queuedMessageId = null;
-          notes.push(`a wake for «${task.title}» was not delivered`);
-          if (fd.turnEntryId === wd.key) await this.endTurn(slug);
-          await this.wakeLost(slug, wd.key);
-          await this.store.saveTasks(slug);
-        }
-      }
       return notes;
     }
-    if (waiting.length === 0 && wakes.length === 0) return notes;
+    if (tracked.length === 0) return notes;
     const queue = await this.sdk.threads.queuedMessages
       .list({ threadId })
       .catch(() => [] as QueuedRow[]);
@@ -4595,60 +4564,100 @@ export class Runtime {
     } catch {
       thread = null;
     }
-    for (const entry of waiting) {
+    for (const t of tracked) {
       const inQueue = queue.find(
-        (q) =>
-          correlationKeysOf(q.content).includes(entry.clientKey) || q.id === entry.queuedMessageId,
+        (q) => correlationKeysOf(q.content).includes(t.key) || q.id === t.queuedMessageId,
       );
       if (inQueue) {
-        if (entry.delivery !== "queued" || entry.queuedMessageId !== inQueue.id)
-          await this.store.patch(slug, entry.id, {
-            delivery: "queued",
-            queuedMessageId: inQueue.id,
-          });
-        continue;
-      }
-      const seq = await this.findDispatched(threadId, entry.clientKey, entry.intentSeq ?? 0);
-      if (seq !== null) {
-        await this.store.patch(slug, entry.id, { delivery: "sent", messageSequence: seq });
-        await this.applyDelivery(slug, entry);
-        notes.push("a message was confirmed as delivered");
-        continue;
-      }
-      if (thread && thread.status === "idle" && queue.length === 0) {
-        await this.store.patch(slug, entry.id, { delivery: "failed" });
-        notes.push("a message was not delivered; it can be retried");
-      } else if (entry.delivery !== "uncertain") {
-        await this.store.patch(slug, entry.id, { delivery: "uncertain" });
-      }
-    }
-    // Wakes are tracked on their task, by the same rules.
-    for (const task of wakes) {
-      const wd = task.wakeDelivery as WakeDelivery;
-      const inQueue = queue.find(
-        (q) => correlationKeysOf(q.content).includes(wd.key) || q.id === wd.queuedMessageId,
-      );
-      if (inQueue) {
-        wd.delivery = "queued";
-        wd.queuedMessageId = inQueue.id;
+        if (t.delivery !== "queued" || t.queuedMessageId !== inQueue.id)
+          await t.queued(inQueue.id, null);
       } else {
-        const seq = await this.findDispatched(threadId, wd.key, wd.intentSeq ?? 0);
+        const seq = await this.findDispatched(threadId, t.key, t.intentSeq ?? 0);
         if (seq !== null) {
-          wd.delivery = "sent";
-          await this.applyDelivery(slug, wd);
+          await t.sent(seq, null);
+          if (t.sentNote) notes.push(t.sentNote);
         } else if (thread && thread.status === "idle" && queue.length === 0) {
-          wd.delivery = "failed";
-          notes.push(`a wake for «${task.title}» was not delivered`);
-          // The turn this wake opened never ran: it must not stay the current one.
-          if (fd.turnEntryId === wd.key) await this.endTurn(slug);
-          await this.wakeLost(slug, wd.key);
-        } else {
-          wd.delivery = "uncertain";
-        }
+          await t.lost(null, t.endsTurnWhenLost);
+          notes.push(t.lostNote);
+        } else if (t.delivery !== "uncertain") await t.uncertain();
       }
-      await this.store.saveTasks(slug);
+      await t.done();
     }
     return notes;
+  }
+
+  /**
+   * B-162: the delivery of a user message (with the messages sent with it as
+   * one turn) as a tracker. Store patches are keyed when an event drives them.
+   */
+  private userTracker(slug: string, user: UserEntry): DeliveryTracker {
+    const run = () => [user, ...runOf(this, slug, user).slice(1)];
+    const patchAll = async (fields: Partial<UserEntry>, key: string | null) => {
+      for (const e of key ? run() : [user])
+        await this.store.patch(slug, e.id, fields, key ? `${key}:${e.id}` : undefined);
+    };
+    const fd = () => this.store.require(slug).agent.frontDesk;
+    return {
+      key: user.clientKey,
+      delivery: user.delivery,
+      queuedMessageId: user.queuedMessageId,
+      intentSeq: user.intentSeq,
+      endsTurnWhenLost: false,
+      lostNote: "a message was not delivered; it can be retried",
+      sentNote: "a message was confirmed as delivered",
+      queued: (id, key) => patchAll({ delivery: "queued", queuedMessageId: id }, key),
+      sent: async (seq, key) => {
+        await patchAll(
+          seq === null ? { delivery: "sent" } : { delivery: "sent", messageSequence: seq },
+          key,
+        );
+        await this.applyDelivery(slug, user);
+      },
+      lost: async (key, endTurn, clear) => {
+        await patchAll(
+          clear ? { delivery: "failed", queuedMessageId: null } : { delivery: "failed" },
+          key,
+        );
+        if (endTurn && fd().turnEntryId === user.id) await this.endTurn(slug);
+      },
+      uncertain: () => patchAll({ delivery: "uncertain" }, null),
+      done: async () => this.signal(slug, "delivery"),
+      isTurn: (turn) => turn === user.id,
+    };
+  }
+
+  /** B-162: a wake's delivery, kept on its task, as a tracker. */
+  private wakeTracker(slug: string, task: Task): DeliveryTracker {
+    const wd = task.wakeDelivery as WakeDelivery;
+    const fd = () => this.store.require(slug).agent.frontDesk;
+    return {
+      key: wd.key,
+      delivery: wd.delivery,
+      queuedMessageId: wd.queuedMessageId,
+      intentSeq: wd.intentSeq,
+      endsTurnWhenLost: true,
+      lostNote: `a wake for «${task.title}» was not delivered`,
+      sentNote: null,
+      queued: async (id) => {
+        wd.delivery = "queued";
+        wd.queuedMessageId = id;
+      },
+      sent: async () => {
+        wd.delivery = "sent";
+        await this.applyDelivery(slug, wd);
+      },
+      lost: async (_key, endTurn, clear) => {
+        wd.delivery = "failed";
+        if (clear) wd.queuedMessageId = null;
+        if (endTurn && fd().turnEntryId === wd.key) await this.endTurn(slug);
+        await this.wakeLost(slug, wd.key);
+      },
+      uncertain: async () => {
+        wd.delivery = "uncertain";
+      },
+      done: () => this.store.saveTasks(slug),
+      isTurn: (turn) => turn.startsWith(`wake:${task.ref}:`),
+    };
   }
 
   /** Searches dispatched input (client/turn/requested) for a key. */

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.77
+
+- Internal: a message to an agent and a wake of an agent are tracked by one
+  delivery tracker (queued, sent, lost, uncertain), so a delivery fix is made
+  once for both. No visible change.
+
 ## 0.2.76
 
 - A worker whose result is for another agent runs `bb agents handoff
