@@ -2204,6 +2204,11 @@ export class Runtime {
         // B-142: work another agent asked for asks that agent (one hop up the
         // chain), not the user; a card stays the user's (decided on structure only).
         const askedOf = card ? null : questionTarget(this, slug, task);
+        // B-144 / W5: the card it waits on already went to the asking agent.
+        const routedCard =
+          card && task.needsYou?.interactionId === card && task.needsYou.askedOf
+            ? task.needsYou
+            : null;
         task.state = "needs_you";
         task.result = { status: "question", text: r.plain, turnId: o.turnId };
         task.needsYou = {
@@ -2211,8 +2216,15 @@ export class Runtime {
           text: r.plain,
           interactionId: card,
           since: nowIso(),
-          questionId: newQuestionId(),
+          questionId: routedCard?.questionId ?? newQuestionId(),
           ...(viaAgent ? { viaAgent: true } : {}),
+          ...(routedCard
+            ? {
+                askedOf: routedCard.askedOf,
+                ...(routedCard.askedOfName ? { askedOfName: routedCard.askedOfName } : {}),
+                ...(routedCard.askedOfAt ? { askedOfAt: routedCard.askedOfAt } : {}),
+              }
+            : {}),
         };
         const qEntry = await this.taskEntry(slug, task, "needs_you", key("needs_you"), {
           text: r.text,
@@ -2223,12 +2235,15 @@ export class Runtime {
             : {}),
           ...(viaAgent ? { askedBy: "agent" as const } : {}),
           ...(askedOf ? { askedOf: this.store.get(askedOf)?.agent.name ?? askedOf } : {}),
+          ...(routedCard?.askedOf
+            ? { askedOf: this.store.get(routedCard.askedOf)?.agent.name ?? routedCard.askedOf }
+            : {}),
         });
         if (qEntry) task.needsYou.entryId = qEntry.id;
         if (askedOf) {
           task.questionsRouted = (task.questionsRouted ?? 0) + 1;
           await sendQuestion(this, slug, task, askedOf);
-        } else if (!viaAgent) await this.notify(slug, task, r.plain, "needs_you");
+        } else if (!viaAgent && !routedCard) await this.notify(slug, task, r.plain, "needs_you");
       } else if (env.status === "failed") {
         task.state = "failed";
         task.result = { status: "failed", text: r.plain, turnId: o.turnId };
@@ -3589,19 +3604,45 @@ export class Runtime {
       const text = describeInteraction(interaction);
       // The line the chat shows, in the chat's language (B-078).
       const ask = cardAsk(interaction as CardLike, this.chatLanguage(info.slug));
+      // B-144 / B-165 W5: a provider's approval card in work another agent
+      // asked for goes to that agent (it approves technical steps; the
+      // question check keeps money, people and privacy the user's). Decided
+      // on structure only: a provider approval, not a plugin card.
+      const origin = (interaction as { origin?: { kind?: string } | null }).origin;
+      const askedOf =
+        kind === "approval" && origin?.kind !== "plugin"
+          ? questionTarget(this, info.slug, task)
+          : null;
       task.state = "needs_you";
-      task.needsYou = { type, text, interactionId: interaction.id, since: nowIso() };
+      task.needsYou = {
+        type,
+        text,
+        interactionId: interaction.id,
+        since: nowIso(),
+        ...(askedOf ? { questionId: newQuestionId() } : {}),
+      };
       await this.store.saveTasks(info.slug);
-      await this.taskEntry(info.slug, task, "needs_you", `${interaction.id}:needs_you`, {
-        text: ask,
-        needsType: type,
-        cardId: interaction.id,
-        ...(task.route ? { link: { threadId: thread.id, title: task.title } } : {}),
-      });
+      const entry = await this.taskEntry(
+        info.slug,
+        task,
+        "needs_you",
+        `${interaction.id}:needs_you`,
+        {
+          text: ask,
+          needsType: type,
+          cardId: interaction.id,
+          ...(task.route ? { link: { threadId: thread.id, title: task.title } } : {}),
+          ...(askedOf ? { askedOf: this.store.get(askedOf)?.agent.name ?? askedOf } : {}),
+        },
+      );
+      if (entry && task.needsYou) task.needsYou.entryId = entry.id;
       // An earlier card of the same task that is over gets its outcome.
       await this.settleCards(info.slug);
       this.signal(info.slug, "task");
-      await this.notify(info.slug, task, ask, "needs_you");
+      if (askedOf) {
+        task.questionsRouted = (task.questionsRouted ?? 0) + 1;
+        await sendQuestion(this, info.slug, task, askedOf);
+      } else await this.notify(info.slug, task, ask, "needs_you");
     });
   }
 

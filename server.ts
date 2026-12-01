@@ -848,7 +848,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     mutates: true,
     outsideQueue: true,
     description:
-      "Answer a question that work you asked another agent for sent back to you (its id is in the message and in your state block). The answer goes to that same work, which continues. pass: true sends it one hop up instead (to the agent that asked you); at the top, ask the user yourself first.",
+      "Answer a question that work you asked another agent for sent back to you (its id is in the message and in your state block). The answer goes to that same work, which continues. pass: true sends it one hop up instead (to the agent that asked you); at the top, ask the user yourself first. An approval card of that work takes decision allow or deny.",
     labels: ["Answering a question", "Answered a question"],
     parameters: z.object({
       id: z
@@ -857,6 +857,10 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         .describe("The question id, q_…"),
       answer: z.string().min(1).max(4000).optional(),
       pass: z.boolean().optional().describe("Send it one hop up instead of answering"),
+      decision: z
+        .enum(["allow", "deny"])
+        .optional()
+        .describe("For an approval card: allow or deny the step"),
     }),
     run: (slug, args) => answerQuestion(rt, slug, args),
   });

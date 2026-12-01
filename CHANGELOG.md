@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.53
+
+- An approval card in the thread of work one agent asked another for (a
+  command, a file change) goes to the agent that asked, not to your phone. It
+  allows or denies the step; a card left unanswered for 20 minutes is denied.
+  A step about money, messages to people or privacy still comes to you, once.
+- The work card in the chat shows the whole title, wrapped, also on a phone;
+  the reason under it (a model at its limit, a restart) wraps in full and
+  lines up with the title.
+
 ## 0.2.52
 
 - An agent can ask the same agent again once its answer or result came back,

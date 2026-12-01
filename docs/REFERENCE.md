@@ -173,9 +173,13 @@ agent's chat shows a status line «question → <agent> · waiting». The asking
 gets the question as a message of the worker's agent and answers it with
 `agents_question_answer { id, answer }`; the answer goes to the same task, which
 continues (the requester's answer counts for technical steps of that work; a
-delegate's also beyond it). A question behind a card
-(an approval in the worker's thread) still goes to the user; no agent's answer
-settles it. Before an agent's answer is given, a question check (rule 1 and
+delegate's also beyond it). A provider's approval
+card in the worker's thread (a command, a file change) goes to the asking agent
+the same way (B-144, B-165 W5): no push; the agent decides it with
+`agents_question_answer { id, decision: "allow" | "deny" }`, which resolves the
+card; the question check sends money, messages to people and privacy to the
+user once; an unanswered card is denied after 20 minutes. Plugin cards (an
+upload, a 1Password login) still go to the user. Before an agent's answer is given, a question check (rule 1 and
 the never-ok list of the approval check) asks whether it is about money,
 messages to people or privacy; if so, the answer is refused and the question
 goes to the user, once, and no agent's follow-up settles it. The first answer wins; a later one gets «already
