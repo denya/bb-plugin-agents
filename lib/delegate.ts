@@ -19,7 +19,7 @@
 // user's.
 
 import { isTainted } from "./ask.ts";
-import { askerOfTurn, exchangeOfTurn, resultBackLine, turnEntry } from "./exchange.ts";
+import { askerOfTurn, exchangeOfTurn, resultBackLine, turnEntry, turnOrigin } from "./exchange.ts";
 import type { Runtime } from "./runtime.ts";
 import type { Task } from "./types.ts";
 import { dataFence, runCheck, type VerifyOutcome } from "./verify.ts";
@@ -157,6 +157,8 @@ export function answerGrade(
   if (e && e.sender.kind !== "user" && e.sender.kind !== "agent") return "data";
   const x = exchangeOfTurn(rt, answerer);
   if (x?.tainted || x?.origin === "say" || x?.origin === "thread") return "data";
+  // B-197: a routine run's turn (or a wake of work it started) answers as data.
+  if (turnOrigin(rt, answerer) === "routine") return "data";
   if (delegatesOf(rt, owner).includes(answerer)) return "delegate";
   // B-165 W5: the agent's own front desk, holding a card of its own work.
   if (answerer === owner && task?.needsYou?.askedOf === owner && task.needsYou.interactionId)

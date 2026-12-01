@@ -8,7 +8,7 @@
 // Locking (lib/exchange.ts rule): nothing inside store.run(x) calls
 // store.run(y). decideEdit runs outside the queues and takes them in turn.
 
-import { answerGrade, delegateOfTurn, requestersOf } from "./delegate.ts";
+import { answerGrade, delegateOfTurn, requesterOfTurn, requestersOf } from "./delegate.ts";
 import { askerOfTurn, exchangeOfTurn, noteDeadEnd, queueReturn } from "./exchange.ts";
 import { syncSessionMode } from "./permission.ts";
 import { CARD_DENY_MS, hopsAbove } from "./questionRoute.ts";
@@ -44,7 +44,8 @@ export function tellRoute(rt: Runtime, slug: string, task: Task | undefined): Te
   if (delegateOfTurn(rt, slug) !== null) return "direct";
   if (!task) return "direct";
   if (task.exchange?.id === x.id) return "direct";
-  const asker = askerOfTurn(rt, slug);
+  // B-196: only a clean request counts as the requester's (not tainted, not a routine run's).
+  const asker = requesterOfTurn(rt, slug);
   if (asker && requestersOf(slug, task).includes(asker)) return "direct";
   const forAgent = !!task.exchange && task.exchange.asker !== slug;
   if (!forAgent) {

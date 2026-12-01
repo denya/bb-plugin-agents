@@ -4081,7 +4081,9 @@ export class Runtime {
 
   onInteractionPending(thread: ThreadDto, interaction: Interaction): void {
     // B-194: a send or approval check has no business asking for anything.
-    if (verifierThreads.has(thread.id)) {
+    // Also by its metadata: a card can come before spawn() returns the id.
+    const meta = (thread as { pluginMetadata?: { role?: unknown } | null }).pluginMetadata;
+    if (verifierThreads.has(thread.id) || meta?.role === "verifier") {
       void this.sdk.threads.interactions
         .resolve({
           threadId: thread.id,

@@ -325,7 +325,13 @@ export async function runCheck(rt: Runtime, prompt: string, title: string): Prom
       const tool = usedTool(rows);
       if (tool) {
         await rt.sdk.threads.stop({ threadId: thread.id }).catch(() => null);
-        return { outage: `the check used a tool (${tool})`, model, ms: ms() };
+        // Fail closed: a tool call in a check is a failed check, not an outage
+        // (an outage lets some sends through: policy()).
+        return {
+          verdict: { ok: false, reason: `The check used a tool (${tool}).` },
+          model,
+          ms: ms(),
+        };
       }
       const done = reduceTurns(rows)[0];
       if (!done) continue;

@@ -102,3 +102,22 @@ test("B-195: the whole detail counts (folder and reason too), and stays under wh
   expect(cardDetail(ok).length).toBeLessThanOrEqual(CARD_AGENT_MAX);
   expect(CARD_AGENT_MAX).toBeLessThanOrEqual(2000);
 });
+
+test("B-194 follow-up: a check's card is denied by its metadata too, before its id is known", async () => {
+  const { fakeRuntime } = await import("./fakes.ts");
+  const resolves: unknown[] = [];
+  const { rt } = await fakeRuntime({
+    interactions: {
+      resolve: async (a: unknown) => {
+        resolves.push(a);
+        return {};
+      },
+    },
+  });
+  rt.onInteractionPending(
+    { id: "thr_new", pluginMetadata: { role: "verifier" } } as never,
+    { id: "pint_m", status: "pending" } as never,
+  );
+  await new Promise((r) => setTimeout(r, 0));
+  expect(resolves).toHaveLength(1);
+});

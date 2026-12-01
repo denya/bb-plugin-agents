@@ -99,6 +99,13 @@ export async function noteDeadEnd(
   });
 }
 
+/** The `about` of an ask names work of a routine run (or work started in one). */
+function aboutRoutine(rt: Runtime, from: string, about: string | undefined): boolean {
+  if (!about) return false;
+  const t = rt.store.require(from).tasks.tasks.find((x) => x.ref === about);
+  return !!(t?.routine || t?.fromRoutine);
+}
+
 /** What started the running turn (see ExchangeRef.origin). */
 export function turnOrigin(rt: Runtime, slug: string): NonNullable<ExchangeRef["origin"]> {
   const e = turnEntry(rt, slug);
@@ -106,7 +113,7 @@ export function turnOrigin(rt: Runtime, slug: string): NonNullable<ExchangeRef["
   // reply to a routed message (that reply is thread text), or of other work.
   if (!e) {
     const woken = wakeTask(rt, slug);
-    if (woken?.routine) return "routine";
+    if (woken?.routine || woken?.fromRoutine) return "routine";
     return woken?.route ? "thread" : "wake";
   }
   switch (e.sender.kind) {
@@ -444,7 +451,16 @@ export async function ask(
         ? {}
         : opts.handoff
           ? { origin: "wake", tainted: true }
-          : { origin: turnOrigin(rt, from), ...(isTainted(rt, from) ? { tainted: true } : {}) };
+          : {
+              origin: turnOrigin(rt, from),
+              // B-196: a routine run reads outside text by design, and a request
+              // «about» a routine run's work carries that text: data, not a clean ask.
+              ...(isTainted(rt, from) ||
+              turnOrigin(rt, from) === "routine" ||
+              aboutRoutine(rt, from, args.about)
+                ? { tainted: true }
+                : {}),
+            };
       return {
         item,
         text: composeAsk(me.name, args.request, src),

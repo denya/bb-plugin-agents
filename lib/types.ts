@@ -363,6 +363,8 @@ export interface Task {
   turn?: string | null;
   /** A run of a routine: quiet cards, its own wake line. */
   routine?: TaskRoutine;
+  /** B-197: started in a routine run's turn; its wakes keep the routine origin. */
+  fromRoutine?: true;
   brief: string;
   lastInstruction: string | null;
   /** The result language of the latest follow-up; else the brief's line. */

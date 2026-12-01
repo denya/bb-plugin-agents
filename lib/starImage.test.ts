@@ -13,4 +13,9 @@ test("imageBytesMatch: real headers pass; a key or text named .png does not", ()
   expect(imageBytesMatch(key, "image/png")).toBe(false);
   expect(imageBytesMatch(png, "image/jpeg")).toBe(false);
   expect(imageBytesMatch(new Uint8Array(), "image/gif")).toBe(false);
+  expect(imageBytesMatch(new TextEncoder().encode("GIF89a.."), "image/gif")).toBe(true);
+  expect(imageBytesMatch(new TextEncoder().encode("GIF8xx"), "image/gif")).toBe(false);
+  expect(imageBytesMatch(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0, 0, 0, 0]), "image/png")).toBe(
+    false,
+  );
 });

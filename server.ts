@@ -3,7 +3,7 @@
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { readFile, realpath, stat, writeFile } from "node:fs/promises";
-import { extname, join } from "node:path";
+import { extname, join, resolve } from "node:path";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { cliCommand, defineCli, PluginCliError } from "@get-bb/plugin-sdk";
 import { z } from "zod";
@@ -1816,6 +1816,8 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       try {
         // B-198: the real file (after symlinks) must be an image of its own type.
         const real = await realpath(path);
+        // No symlinks at all: the file an entry records is the file served.
+        if (real !== resolve(path)) return notFound();
         const type = STAR_IMAGE_TYPES[extname(real).toLowerCase()];
         if (!type || type !== STAR_IMAGE_TYPES[extname(path).toLowerCase()]) return notFound();
         const info = await stat(real);
