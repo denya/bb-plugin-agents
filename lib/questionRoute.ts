@@ -18,7 +18,7 @@ import { z } from "zod";
 // store.run(y). The answer tool runs outside the queues and takes them one
 // after the other; routing up writes the owner's outbox inside the owner's queue.
 
-import { answerGrade, ROUTINE_CODE_REFUSAL, routineCodeBlocked } from "./delegate.ts";
+import { answerGrade } from "./delegate.ts";
 import { queueReturn } from "./exchange.ts";
 import { decideEdit, editOpen } from "./foreignEdit.ts";
 import { newQuestionId, QUESTION_ID_RE } from "./questions.ts";
@@ -301,14 +301,10 @@ export async function answerQuestion(
       }
       // The agent that requested the work answers its
       // questions and approves its technical steps, delegate or not.
-      // B-214: routine lineage takes no approval from an agent; a plain answer
-      // reaches it as data (answerGrade), so the user gets no card for it.
-      const blocked = routineCodeBlocked(rt, holder, t);
       const grade = answerGrade(rt, holder, held.owner, t);
       if (card) {
-        if (blocked && args.decision === "allow") throw new Error(ROUTINE_CODE_REFUSAL);
         // Only the agent that asked for the work (or a delegate) decides a card.
-        if (!blocked && answerGrade(rt, holder, held.owner, t, false) === "data")
+        if (answerGrade(rt, holder, held.owner, t) === "data")
           throw new Error(
             "Only the agent that asked for this work decides its approval card; pass it up or leave it to the user.",
           );

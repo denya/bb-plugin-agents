@@ -36,7 +36,7 @@ import {
   successorNote,
 } from "./matters.ts";
 import { addNote, notesUsed, removeNote, replaceNote } from "./notes.ts";
-import { syncSessionMode, workerModeFor } from "./permission.ts";
+import { pluginTeamLine, syncSessionMode } from "./permission.ts";
 import { loadProbes } from "./probes.ts";
 import { isRoutedOpen, takeBack } from "./route.ts";
 import { routineBornWake } from "./routines.ts";
@@ -310,6 +310,8 @@ async function briefFooter(
       "Sources (historical evidence; check live state before anything consequential):",
       ...sources,
     );
+  const team = pluginTeamLine(rt.settings, slug);
+  if (team) lines.push(team);
   // B-170: secrets come through the agent's browser login card, never `op` in a worker.
   lines.push(
     "A login or secret comes only through the agent's browser login request (browser_request_login); never run `op` (1Password CLI): it cannot reach the desktop app from here.",
@@ -747,7 +749,7 @@ export async function tellTask(
     task.threadId,
     task.provider,
     usePick ? pick.model : task.model,
-    workerModeFor(rt, task),
+    rt.settings.workerPermissionMode,
   );
   await rt.sdk.threads.send({
     threadId: task.threadId,
@@ -792,7 +794,13 @@ export async function answerWorkQuestion(
   if (!task.threadId) throw new Error("That work has no thread any more.");
   refuseIfBrowserBusy(rt, slug, task);
   const language = task.language ?? agentLanguage(rt, slug, text);
-  await syncSessionMode(rt, task.threadId, task.provider, task.model, workerModeFor(rt, task));
+  await syncSessionMode(
+    rt,
+    task.threadId,
+    task.provider,
+    task.model,
+    rt.settings.workerPermissionMode,
+  );
   await rt.sdk.threads.send({
     threadId: task.threadId,
     mode: "queue-if-active",
@@ -1170,7 +1178,13 @@ export async function retryTask(
   refuseIfBrowserBusy(rt, slug, task);
   const thread = await rt.sdk.threads.get({ threadId: task.threadId });
   if (thread.status === "error") {
-    await syncSessionMode(rt, task.threadId, task.provider, task.model, workerModeFor(rt, task));
+    await syncSessionMode(
+      rt,
+      task.threadId,
+      task.provider,
+      task.model,
+      rt.settings.workerPermissionMode,
+    );
     await rt.sdk.threads.retry({ threadId: task.threadId });
     await markRevived(rt, slug, task);
     return { state: task.state };
@@ -1178,7 +1192,13 @@ export async function retryTask(
   if (thread.status === "idle") {
     const text = `Try again: ${task.lastInstruction ?? task.brief}`;
     // A model passed once stays the thread's model, so the retry names the task's own.
-    await syncSessionMode(rt, task.threadId, task.provider, task.model, workerModeFor(rt, task));
+    await syncSessionMode(
+      rt,
+      task.threadId,
+      task.provider,
+      task.model,
+      rt.settings.workerPermissionMode,
+    );
     await rt.sdk.threads.send({
       threadId: task.threadId,
       mode: "auto",

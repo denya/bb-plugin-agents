@@ -347,6 +347,13 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         "Comma-separated paths of Telegram archives (…/imported/latest.db); * matches part of a folder name. Read-only. Empty: no Telegram probes.",
       default: "",
     },
+    pluginTeam: {
+      type: "string",
+      label: "Plugin team",
+      description:
+        "Agent ids, comma-separated, whose workers may change, commit, release or reload this plugin and the agents' configuration. Every other agent's workers are told to leave them alone. Empty: no agent.",
+      default: "",
+    },
     gwsBinary: {
       type: "string",
       label: "gws CLI for Gmail probes",
@@ -437,6 +444,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     probeWakesCeilingDay: Number(v.probeWakesCeilingDay ?? 1500),
     whatsappMessagesDb: String(v.whatsappMessagesDb ?? "").trim(),
     telegramArchives: String(v.telegramArchives ?? "").trim(),
+    pluginTeam: String(v.pluginTeam ?? "").trim(),
     gwsBinary: String(v.gwsBinary ?? "").trim() || "gws",
     verifierProvider: String(v.verifierProvider ?? "").trim(),
     verifierModel: String(v.verifierModel ?? "").trim(),

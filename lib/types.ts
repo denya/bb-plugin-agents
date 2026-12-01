@@ -663,6 +663,8 @@ export interface Settings {
   whatsappMessagesDb: string;
   /** Telegram archives a tg-archive probe may read: comma-separated, `*` in folder names. */
   telegramArchives: string;
+  /** P0 v2: agent slugs (comma-separated) that may change the Agents plugin. */
+  pluginTeam: string;
   /** The gws CLI a gmail probe runs (read-only Gmail of the account gws is logged in to). */
   gwsBinary: string;
   /** The model that checks a message before it goes into a thread. */

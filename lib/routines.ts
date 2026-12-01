@@ -8,9 +8,10 @@
 import { resolve } from "node:path";
 import { boundAgent, listForAgent } from "./bindings.ts";
 import { computerBriefLines, ensurePlace, type PlaceForTask, whyNoComputer } from "./computer.ts";
-import { routineBannedTask, routineCodeBan, turnEntry } from "./exchange.ts";
+import { turnEntry } from "./exchange.ts";
 import { newRoutineId, newRunId, newTaskRef, sha256 } from "./ids.ts";
 import { renderNotes } from "./notes.ts";
+import { pluginTeamLine } from "./permission.ts";
 import { dropProbe, type ProbeArgs, planProbe, probeLine, storeProbe } from "./probes.ts";
 import {
   CONFIRM_BELOW_MINUTES,
@@ -101,15 +102,6 @@ export function routineRefusal(
   const t = routineBornWake(rt, slug);
   if (!t) return null;
   const why = "This turn reports a scheduled routine run, not a message from the user";
-  // B-214: code work is refused by origin before anything else.
-  if (tool === "agents_task_start") {
-    const ban = routineCodeBan(args.where as { mode?: unknown } | undefined, args.kind);
-    if (ban) return ban;
-  }
-  if (tool === "agents_task_tell" || tool === "agents_task_stop") {
-    const ban = routineBannedTask(rt.store.task(slug, String(args.ref ?? "")));
-    if (ban) return ban;
-  }
   switch (tool) {
     case "agents_task_start":
       if (Array.isArray(args.authorised) && args.authorised.length)
@@ -1066,6 +1058,7 @@ async function routineBrief(
     `This is a run of the routine «${r.title}» (${r.label}), ${STARTED_BY[cause]}, not a new message from the user.`,
     "Authorised outside actions: none. Anything that sends, publishes, pays, deletes or that another person would see: do not do it; draft it in the result and stop.",
     "Do not create BB automations, routines or other threads.",
+    ...[pluginTeamLine(rt.settings, slug)].filter((l): l is string => !!l),
     "If there is nothing worth the user's attention, end with exactly `STATUS: nothing` and no text.",
     `Your workspace is shared with other work of this agent. Put every file you create under ./${workDirName()}/ and list those paths under FILES:.`,
   );

@@ -41,6 +41,7 @@ export const testSettings: Settings = {
   probeWakesCeilingDay: 1500,
   whatsappMessagesDb: "~/wa-bridge/messages.db",
   telegramArchives: "~/tg-archive*/imported/latest.db",
+  pluginTeam: "",
   gwsBinary: "gws",
   verifierProvider: "codex",
   verifierModel: "check-model",
