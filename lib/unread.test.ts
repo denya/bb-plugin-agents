@@ -27,12 +27,12 @@ const task = (n: number, event: string, needsType?: string) =>
   ({ id: id(n), ts: "", kind: "task", task: "t", event, title: "T", needsType }) as PublicEntry;
 
 describe("countsForUnread", () => {
-  test("replies, results and questions count; their messages and status lines do not", () => {
+  test("B-208: replies and questions to the user count; results, their messages and status lines do not", () => {
     expect(countsForUnread(agent(1))).toBe(true);
     expect(countsForUnread(mine(1))).toBe(false);
-    expect(countsForUnread(task(1, "result"))).toBe(true);
-    expect(countsForUnread(task(1, "review"))).toBe(true);
-    expect(countsForUnread(task(1, "failed"))).toBe(true);
+    expect(countsForUnread(task(1, "result"))).toBe(false);
+    expect(countsForUnread(task(1, "review"))).toBe(false);
+    expect(countsForUnread(task(1, "failed"))).toBe(false);
     expect(countsForUnread(task(1, "needs_you", "question"))).toBe(true);
     expect(countsForUnread(task(1, "needs_you", "approval"))).toBe(false);
     expect(countsForUnread(task(1, "started"))).toBe(false);
@@ -440,5 +440,43 @@ describe("readAll (B-095)", () => {
       ahead: [id(7)],
     });
     expect(readAll([], { cursor: null, ahead: [] })).toEqual({ cursor: null, ahead: [] });
+  });
+});
+
+// B-208 (AGT-187): only live messages to the user count.
+describe("agent-to-agent traffic never marks the chat unread", () => {
+  test("20 agent-to-agent messages: count 0; one reply to the user: count 1", () => {
+    const read = { cursor: null, ahead: [] };
+    const traffic: PublicEntry[] = [];
+    for (let i = 1; i <= 20; i++) {
+      const n = i % 4;
+      traffic.push(
+        n === 0
+          ? ({ ...agent(i), answers: "lead" } as PublicEntry)
+          : n === 1
+            ? ({
+                id: id(i),
+                ts: "",
+                kind: "user",
+                text: "Please check the build.",
+                sender: {
+                  kind: "agent",
+                  slug: "lead",
+                  exchange: { id: "x_1", asker: "lead", depth: 1, chain: ["lead", "s"] },
+                },
+              } as unknown as PublicEntry)
+            : n === 2
+              ? task(i, "result")
+              : ({
+                  id: id(i),
+                  ts: "",
+                  kind: "relay",
+                  dir: "in",
+                  text: "x",
+                } as unknown as PublicEntry),
+      );
+    }
+    expect(unreadSummary(traffic, read).count).toBe(0);
+    expect(unreadSummary([...traffic, agent(21)], read).count).toBe(1);
   });
 });

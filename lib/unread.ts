@@ -27,28 +27,26 @@ export const AHEAD_LIMIT = 500;
 export const READ_DWELL_MS = 2500;
 
 /**
- * Entries written to the user that they are expected to read: agent replies,
- * worker results, reviews, failures and questions, other agents' messages.
- * Their own messages, status lines and notices never count.
+ * B-208: only
+ * what the agent writes to the user counts: its replies, and a question its
+ * work asks the user. Agent-to-agent traffic never counts: another agent's
+ * message, the agent's answer to an agent, task results, relays, wakes,
+ * notices and status lines.
  */
 export function countsForUnread(e: PublicEntry): boolean {
   switch (e.kind) {
     case "agent":
-      return true;
-    case "user":
-      // B-174: a proposed change and its outcome are agents' business: no unread.
-      if (
-        e.sender.kind === "agent" &&
-        (e.sender.returnOf?.kind === "verdict" || e.sender.returnOf?.edit)
-      )
-        return false;
-      return e.sender.kind !== "user";
-    case "relay":
-      return e.dir === "in" && !e.edit;
+      // An answer that goes back to the agent that asked is agents' business.
+      return !e.answers;
     case "task":
-      // A worker's card has no unread tint, so it could never be read.
-      // B-144: a result that went back to the agent that asked for it is that agent's to read.
-      return !e.cardId && !e.returnedTo && isMessageTask(e);
+      // A question the user is to answer; results and failures are not counted.
+      return (
+        !e.cardId &&
+        !e.returnedTo &&
+        e.event === "needs_you" &&
+        e.needsType === "question" &&
+        isMessageTask(e)
+      );
     default:
       return false;
   }
