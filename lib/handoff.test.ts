@@ -1,0 +1,110 @@
+// B-181: a worker's result meant for another agent goes there through
+// agents_ask by itself (Designer → Forge), not relayed by the requester.
+
+import { expect, test } from "bun:test";
+import { setReturnScheduler } from "./exchange.ts";
+import { fakeRuntime, waitFor } from "./fakes.ts";
+import { newAgentJson } from "./store.ts";
+import type { TurnOutcome } from "./turns.ts";
+import type { NoticeEntry, Task, UserEntry } from "./types.ts";
+
+type Rt = Awaited<ReturnType<typeof fakeRuntime>>["rt"];
+type Outcome = (slug: string, task: Task, o: TurnOutcome) => Promise<void>;
+const LEAD = "lead-b181";
+const DES = "designer-b181";
+const TINK = "forge-b181";
+
+async function world(handoff: string) {
+  const { rt } = await fakeRuntime({
+    get: async (a: Record<string, unknown>) => ({ id: a.threadId, environmentId: null }),
+    send: async () => ({ delivery: "sent", messageSequence: 1 }),
+  });
+  for (const [slug, name] of [
+    [LEAD, "Lead"],
+    [DES, "Designer"],
+    [TINK, "Forge"],
+  ] as const)
+    await rt.store.create(newAgentJson({ slug, name }), "Rules.");
+  setReturnScheduler(() => undefined);
+  rt.chatSend = (async (
+    slug: string,
+    input: { text: string; sender: UserEntry["sender"]; clientKey: string },
+  ) =>
+    rt.store.run(slug, async () =>
+      rt.store.append(slug, {
+        kind: "user",
+        text: input.text,
+        clientKey: input.clientKey,
+        sender: input.sender,
+        replyTo: null,
+        attachments: [],
+        delivery: "sent",
+        queuedMessageId: null,
+        messageSequence: 1,
+        intentSeq: 0,
+        stateRange: null,
+        historyFor: null,
+        tasksHash: null,
+      }),
+    )) as unknown as Rt["chatSend"];
+  const task = {
+    ref: "t_b18101",
+    revision: 1,
+    title: "UI check of 0.2.61",
+    kind: "ui",
+    state: "running",
+    threadId: "thr_des",
+    environmentId: "env_x",
+    eventCursor: 0,
+    wake: false,
+    brief: "b",
+    model: "m",
+    modelLabel: "M",
+    provider: "p",
+    reasoning: null,
+    authorised: [],
+    needsYou: null,
+    result: null,
+    createdAt: new Date().toISOString(),
+    exchange: { id: "x_lead181", asker: LEAD, depth: 1, chain: [LEAD, DES] },
+    handoff,
+  } as unknown as Task;
+  rt.store.require(DES).tasks.tasks.push(task);
+  const onOutcome = (rt as unknown as { onWorkerOutcome: Outcome }).onWorkerOutcome.bind(rt);
+  await rt.store.run(DES, () =>
+    onOutcome(DES, task, {
+      turnId: "u1",
+      status: "completed",
+      text: "STATUS: done\nB-176: the card footer breaks inside words at 360 px.",
+      error: null,
+      seq: 5,
+      ranMs: 1,
+    } as TurnOutcome),
+  );
+  const notices = () =>
+    rt.store.view(DES).filter((e): e is NoticeEntry => e.kind === "notice") as NoticeEntry[];
+  await waitFor(() => notices().some((n) => /passed to/.test(n.text)));
+  return { rt, task, notices };
+}
+
+test("Designer's worker names Forge: its result reaches Forge as an ask, with the request's lineage", async () => {
+  const { rt, task, notices } = await world(TINK);
+  const inForge = rt.store.view(TINK).filter((e): e is UserEntry => e.kind === "user");
+  expect(inForge).toHaveLength(1);
+  expect(inForge[0]?.text).toContain("the card footer breaks inside words");
+  const sender = inForge[0]?.sender as Extract<UserEntry["sender"], { kind: "agent" }>;
+  expect(sender.slug).toBe(DES);
+  expect(sender.exchange.chain).toEqual([LEAD, DES, TINK]);
+  expect(sender.exchange.depth).toBe(2);
+  // Designer's own ask is recorded; nobody is woken back for it.
+  const item = rt.store.require(DES).exchanges.items[0];
+  expect(item).toMatchObject({ to: TINK, wake: false });
+  expect(notices().at(-1)?.text).toBe("«UI check of 0.2.61» was passed to «Forge».");
+  expect(task.handoff).toBeNull();
+});
+
+test("a hand-off to an agent already in the request is refused with one notice", async () => {
+  const { rt, notices } = await world(LEAD);
+  expect(notices().at(-1)?.text).toContain("was not passed to");
+  expect(rt.store.require(DES).exchanges.items).toHaveLength(0);
+});

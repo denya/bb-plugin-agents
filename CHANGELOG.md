@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.76
+
+- A worker whose result is for another agent runs `bb agents handoff
+  "<agent>"`; when the result is in, the plugin passes it to that agent
+  through the ordinary agent request (its limits and chain apply), so no
+  agent has to relay it. One line in the chat says it went, or why not.
+
 ## 0.2.75
 
 - «New routines wait for you»: each row has «Delete» (tap again to

@@ -34,7 +34,7 @@ import {
   threadApprovalChecker,
   threadQuestionChecker,
 } from "./delegate.ts";
-import { askerOfTurn, returnFor, returnForEnded, returnsTo } from "./exchange.ts";
+import { ask, askerOfTurn, returnFor, returnForEnded, returnsTo } from "./exchange.ts";
 import { chainAfter, type Link, linkKey, nextLink, parseRows } from "./fallback.ts";
 import { type FileContext, fileLinks } from "./files.ts";
 import { settleEdits } from "./foreignEdit.ts";
@@ -2307,6 +2307,8 @@ export class Runtime {
         });
         if (entry && addArtifactsFromEntry(this.store.require(slug).artifacts, entry))
           await this.store.saveArtifacts(slug);
+        // B-181: the worker asked for its result to go to another agent.
+        if (task.handoff) this.handOffLater(slug, task);
         // A standing order goes on by itself: no push and no asker turn per run.
         chainStep = chainAfterRun(task);
         if (chainStep?.kind === "now") {
@@ -2506,6 +2508,43 @@ export class Runtime {
         await returnFor(this, slug, { kind: "result", task, text: failedText });
       if (task.routine && this.onRoutineSettled) await this.onRoutineSettled(slug, task);
     }
+  }
+
+  /**
+   * B-181: passes a finished result to the agent the worker named, through
+   * the ordinary ask (its caps, chain and quoting). Outside the owner's queue:
+   * ask takes it itself. One notice says how it went.
+   */
+  private handOffLater(slug: string, task: Task): void {
+    const to = task.handoff as string;
+    const rev = task.revision;
+    task.handoff = null;
+    this.timers.after(0, () => {
+      void (async () => {
+        const out = await ask(
+          this,
+          slug,
+          {
+            agent: to,
+            request: `The result of «${task.title}» is for you: act on it in your topic.`,
+            about: task.ref,
+            wake: false,
+          },
+          { handoff: task },
+        ).catch((e: unknown) => ({ refused: errMessage(e) }));
+        await this.store.run(slug, () =>
+          this.append(slug, {
+            kind: "notice",
+            level: "refused" in out ? "error" : "info",
+            text:
+              "refused" in out
+                ? `«${task.title}» was not passed to «${to}»: ${out.refused}`
+                : `«${task.title}» was passed to «${this.store.get(to)?.agent.name ?? to}».`,
+            eventKey: `${task.ref}:${rev}:handoff`,
+          }),
+        );
+      })();
+    });
   }
 
   // ----- B-146 watchdog and B-147 fallback ---------------------------------

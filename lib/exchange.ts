@@ -286,7 +286,9 @@ export async function ask(
   from: string,
   args: AskArgs,
   // `direct`: tests only; calls ask() with no asking turn behind it.
-  opts: { now?: number; direct?: boolean } = {},
+  // `handoff`: B-181, a worker's result passed on by the plugin, with the
+  // lineage of the request that work was for (no turn behind it).
+  opts: { now?: number; direct?: boolean; handoff?: Task } = {},
 ): Promise<{ state: "sent" } | { refused: string }> {
   const now = opts.now ?? Date.now();
   const to = findAgent(rt, args.agent);
@@ -312,7 +314,13 @@ export async function ask(
         return { refused: `«${other.name}» does not take requests from other agents.` };
       if (isSandbox(from) !== isSandbox(to))
         return { refused: `«${other.name}» cannot be asked from here.` };
-      const ctx = opts.direct ? null : askContext(rt, from);
+      const ctx = opts.handoff
+        ? opts.handoff.exchange && opts.handoff.exchange.asker !== from
+          ? opts.handoff.exchange
+          : null
+        : opts.direct
+          ? null
+          : askContext(rt, from);
       const depth = ctx ? ctx.depth + 1 : 1;
       const chain = ctx ? ctx.chain : [from];
       if (depth > MAX_DEPTH)
@@ -375,9 +383,10 @@ export async function ask(
       });
       // How this turn began goes with the request: the receiver's delegate
       // rights depend on it (lib/delegate.ts). A direct test call has no turn.
-      const sent: Pick<ExchangeRef, "origin" | "tainted"> = opts.direct
-        ? {}
-        : { origin: turnOrigin(rt, from), ...(isTainted(rt, from) ? { tainted: true } : {}) };
+      const sent: Pick<ExchangeRef, "origin" | "tainted"> =
+        opts.direct || opts.handoff
+          ? {}
+          : { origin: turnOrigin(rt, from), ...(isTainted(rt, from) ? { tainted: true } : {}) };
       return {
         item,
         text: composeAsk(me.name, args.request, src),

@@ -207,7 +207,7 @@ doctor | sections … | set <slug> … | avatar <slug> --file <img>|--clear |
 notes <slug> [add|rm] | files <slug> | starred <slug> | routes <slug> [rm n] |
 memory [--flush] | worker-model … | routine list <slug> | routine fire <slug>
 <title|id> [--key k] [--data text] | routine add <slug> --file <abs path>|--spec
-<json> | routine import <abs path> | import <abs path>… [--dry-run] | routine enable|disable <slug> <title|id> |
+<json> | routine import <abs path> | import <abs path>… [--dry-run] | handoff <agent> (from a worker) | routine enable|disable <slug> <title|id> |
 bind <slug> --thread <id> | unbind --thread <id> | own <slug> --project <id>
 [--existing] | disown --project <id> | threads <slug>` — all take `--json`.
 `say` is never the user's own message, from a BB thread or a terminal: it

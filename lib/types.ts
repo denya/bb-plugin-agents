@@ -332,6 +332,8 @@ export interface Task {
   section?: { id: string; name: string } | null;
   /** Progress lines the worker posted with `bb agents progress`. */
   progress?: { count: number; lastAt: string | null };
+  /** B-181: the agent the worker asked to get its result (`bb agents handoff`). */
+  handoff?: string | null;
   /** B-174: changes other agents proposed to this work, decided by its requester. */
   edits?: ProposedEdit[];
   /** A standing order to go on item after item (lib/chain.ts). */

@@ -688,6 +688,43 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
         return out(options.json, s, statsText(s));
       },
     }),
+    handoff: cliCommand({
+      summary:
+        "From a worker: when your result is in, the plugin passes it to another of the user's agents (agents_ask), so nobody has to relay it",
+      positionals: [
+        { name: "agent", description: "The agent's name or slug", required: true, variadic: true },
+      ],
+      options: { json },
+      run: async ({ positionals, options }, ctx) => {
+        const found = workerTaskOf(rt, ctx.threadId);
+        if (!found)
+          throw new PluginCliError("Only a worker of an agent can hand its result on.", {
+            code: "not_a_worker",
+          });
+        const name = positionals.agent.join(" ").trim();
+        const to = rt.store
+          .slugs()
+          .find(
+            (s) =>
+              s === name.toLowerCase() ||
+              rt.store.require(s).agent.name.toLowerCase() === name.toLowerCase(),
+          );
+        if (!to || to === found.slug)
+          throw new PluginCliError(`There is no other agent called «${name}».`, {
+            code: "no_agent",
+          });
+        await rt.store.run(found.slug, async () => {
+          found.task.handoff = to;
+          await rt.store.saveTasks(found.slug);
+        });
+        const n = rt.store.require(to).agent.name;
+        return out(
+          options.json,
+          { ok: true, to },
+          `Your result will go to «${n}» when you end. Write it for «${n}». Go on with the work.`,
+        );
+      },
+    }),
     progress: cliCommand({
       summary:
         "From a worker of long work: post one line about a finished step to the agent's chat (and the asking agent's) and go on",
