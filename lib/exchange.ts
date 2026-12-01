@@ -4,11 +4,13 @@
 // returns are queued in memory and delivered after the receiver's step.
 
 import { randomBytes } from "node:crypto";
+import { realpathSync } from "node:fs";
+import { isAbsolute, resolve } from "node:path";
 import { isTainted } from "./ask.ts";
 import { delegateOfTurn, delegatesOf, mayCheckApproval, requesterOfTurn } from "./delegate.ts";
 import { tellRoute } from "./foreignEdit.ts";
 import { sha256 } from "./ids.ts";
-import { isSandbox, type Runtime } from "./runtime.ts";
+import { expandPath, isSandbox, type Runtime } from "./runtime.ts";
 import { runText } from "./turnRun.ts";
 import type {
   ExchangeItem,
@@ -132,7 +134,7 @@ export function routineLineage(rt: Runtime, slug: string): boolean {
 // 0.3.2: restored after P0 v2. Workers stay in auto; routine
 // lineage simply never gets code work or a code-capable place.
 export const ROUTINE_CODE_BAN =
-  "A routine run started this turn: it cannot change, commit, release or reload code in any repository. Put what should change in your result as a note for the user or Lead.";
+  "A routine run started this turn: it can do code work only in a folder bound to this routine's agent in its settings (where: write on that folder, or where: edit on the project in it); not in any other folder, another thread's workspace or the personal workspace. Put what should change elsewhere in your result as a note for the user or Lead.";
 
 /**
  * The same ban, worded for a turn that answers an ask: no message from the user
@@ -141,26 +143,103 @@ export const ROUTINE_CODE_BAN =
  * turn» for a stuck flag (01.12, 18:05–18:20).
  */
 export const routineAskBan = (rootName: string) =>
-  `This request traces back to a scheduled routine run of «${rootName}» (it was sent from that run, or from an answer or result of an ask sent from it); no message from the user is behind it, so it cannot change, commit, release or reload code. Tell the asker in one line: code work needs the user's own message.`;
+  `This request traces back to a scheduled routine run of «${rootName}» (it was sent from that run, or from an answer or result of an ask sent from it); no message from the user is behind it, so code work is possible only in a folder bound to «${rootName}» in its settings. Tell the asker in one line: other code work needs the user's own message.`;
 
 /** Sent with an ask from a routine-lineage turn: what the receiver cannot do for it. */
 export const ROUTINE_ASK_NOTE =
   "This turn traces back to a routine run, not to the user: the receiver cannot start, steer or release code for this request. Code work waits for the user's own message.";
 
-/** Work routine lineage may not start or steer: a code kind or a code-capable place. */
-export function routineCodeBan(
-  where: { mode?: unknown } | null | undefined,
-  kind: unknown,
-): string | null {
-  const mode = where?.mode;
-  if (kind === "code" || mode === "edit" || mode === "write" || mode === "reuse")
-    return ROUTINE_CODE_BAN;
-  return null;
+// ----- 0.3.2: a routine may work on code in its own agent's folders -----
+
+/** Canonical path (symlinks and `..` resolved), or null when it is not absolute or does not exist. */
+export function realFolder(path: string): string | null {
+  const p = expandPath(path.trim());
+  if (!p || !isAbsolute(p)) return null;
+  try {
+    return realpathSync(resolve(p));
+  } catch {
+    return null;
+  }
 }
 
-/** A task this lineage may not tell, stop or change: one whose place can hold code. */
-export function routineBannedTask(task: Task | null | undefined): string | null {
-  return task ? routineCodeBan(task.where, task.kind) : null;
+/** `path` (canonical) is one of `folders` (canonical) or inside one. */
+export function insideFolders(path: string, folders: readonly string[]): boolean {
+  return folders.some((f) => path === f || path.startsWith(f === "/" ? "/" : `${f}/`));
+}
+
+/**
+ * The folders bound to an agent in its settings (bindings[].path), canonical.
+ * An archived or unknown agent has none. Only these may hold a routine's code work.
+ */
+export function boundFolders(rt: Runtime, slug: string): string[] {
+  const rec = rt.store.get(slug);
+  if (!rec || rec.agent.archivedAt) return [];
+  const out: string[] = [];
+  for (const b of rec.agent.bindings) {
+    const f = b.path ? realFolder(b.path) : null;
+    // The filesystem root or a home folder is never a «code folder».
+    if (f && f !== "/" && f.split("/").filter(Boolean).length >= 2) out.push(f);
+  }
+  return out;
+}
+
+/**
+ * The agent whose routine a lineage task traces back to: the routine's own
+ * agent for a run or work it started there, the first agent of the chain for
+ * work asked for from a routine turn.
+ */
+export function routineRootOf(owner: string, task: Task | null | undefined): string {
+  const x = task?.exchange;
+  if (x?.origin === "routine") return x.chain[0] ?? x.asker;
+  return owner;
+}
+
+/**
+ * Work routine lineage may not start or steer: a code kind or a code-capable
+ * place, unless the place is a folder bound to the routine's agent (`folders`,
+ * from boundFolders). where: write is checked here on the real path; where:
+ * edit passes here when the agent has folders at all, and planWorker checks
+ * the project's real folders before anything runs. where: reuse (another
+ * thread's workspace) and a code kind anywhere else stay refused.
+ */
+export function routineCodeBan(
+  where: { mode?: unknown; path?: unknown } | null | undefined,
+  kind: unknown,
+  folders: readonly string[] = [],
+  placeFolders?: readonly string[],
+): string | null {
+  const mode = where?.mode;
+  if (!(kind === "code" || mode === "edit" || mode === "write" || mode === "reuse")) return null;
+  if (folders.length && mode === "write" && typeof where?.path === "string") {
+    const p = realFolder(where.path);
+    if (p && insideFolders(p, folders)) return null;
+  }
+  if (folders.length && mode === "edit") {
+    if (!placeFolders) return null;
+    if (placeFolders.length && placeFolders.every((f) => insideFolders(f, folders))) return null;
+  }
+  return ROUTINE_CODE_BAN;
+}
+
+/**
+ * A task this lineage may not tell, stop or change: one whose place can hold
+ * code outside the routine agent's folders. An edit task counts as inside only
+ * when its plan recorded its real folders (placeFolders) and all are inside.
+ */
+export function routineBannedTask(
+  task: Task | null | undefined,
+  folders: readonly string[] = [],
+): string | null {
+  if (!task) return null;
+  return routineCodeBan(task.where, task.kind, folders, task.placeFolders ?? []);
+}
+
+/** The routine's agent behind the running turn, or null when the turn is not routine lineage. */
+export function turnRoutineRoot(rt: Runtime, slug: string): string | null {
+  const woken = wakeTask(rt, slug);
+  if (routineOrigin(woken)) return routineRootOf(slug, woken);
+  const x = exchangeOfTurn(rt, slug);
+  return x?.origin === "routine" ? (x.chain[0] ?? x.asker) : null;
 }
 
 /** What started the running turn (see ExchangeRef.origin). */
@@ -265,9 +344,16 @@ export function exchangeRefusal(
   if (x.origin === "routine") {
     const ban =
       tool === "agents_task_start"
-        ? routineCodeBan(args.where as { mode?: unknown } | undefined, args.kind)
+        ? routineCodeBan(
+            args.where as { mode?: unknown } | undefined,
+            args.kind,
+            boundFolders(rt, x.chain[0] ?? x.asker),
+          )
         : tool === "agents_task_tell" || tool === "agents_task_stop"
-          ? routineBannedTask(rt.store.task(slug, String(args.ref ?? "")))
+          ? routineBannedTask(
+              rt.store.task(slug, String(args.ref ?? "")),
+              boundFolders(rt, x.chain[0] ?? x.asker),
+            )
           : null;
     if (ban) return routineAskBan(nameOfSlug(rt, x.chain[0] ?? x.asker));
   }

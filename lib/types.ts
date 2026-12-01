@@ -324,6 +324,12 @@ export interface Task {
   modelLabel: string;
   reasoning: string | null;
   where: Where;
+  /**
+   * 0.3.2: the real (canonical) folders this task's worker was planned in,
+   * recorded by planWorker for where: edit and write. Routine lineage may tell
+   * or stop an edit task only when all of them are in its agent's folders.
+   */
+  placeFolders?: string[];
   sources: string[];
   attachments: string[];
   authorised: string[];

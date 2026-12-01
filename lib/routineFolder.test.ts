@@ -1,0 +1,241 @@
+// 0.3.2: a routine, and work that traces back to it, may do
+// code work only in a folder bound to the routine's own agent. Everything else
+// stays refused: other folders, symlinks and `..` out of the bound folder,
+// another thread's workspace, a code kind in the personal workspace. Security's
+// critical (matterApplies looked only at routineBornWake) stays closed.
+
+import { expect, test } from "bun:test";
+import { mkdir, mkdtemp, realpath, symlink } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  boundFolders,
+  exchangeRefusal,
+  ROUTINE_CODE_BAN,
+  routineAskBan,
+  routineBannedTask,
+} from "./exchange.ts";
+import { fakeRuntime, startTurn } from "./fakes.ts";
+import { routineRefusal } from "./routines.ts";
+import { newAgentJson } from "./store.ts";
+import { startTask, tellTask } from "./tasks.ts";
+import type { Task } from "./types.ts";
+
+async function folders() {
+  const base = await realpath(await mkdtemp(join(tmpdir(), "routine-folder-")));
+  const repo = join(base, "code", "repo");
+  const other = join(base, "code", "other");
+  await mkdir(join(repo, "lib"), { recursive: true });
+  await mkdir(other, { recursive: true });
+  await symlink(other, join(base, "code", "alias"));
+  await symlink(other, join(repo, "escape"));
+  return { base, repo, other, alias: join(base, "code", "alias"), escape: join(repo, "escape") };
+}
+
+async function world() {
+  const f = await folders();
+  const sends: string[] = [];
+  const projects = [
+    {
+      id: "proj_repo",
+      name: "repo",
+      kind: "project",
+      sources: [{ hostId: "host_1", path: f.repo }],
+    },
+    {
+      id: "proj_other",
+      name: "other",
+      kind: "project",
+      sources: [{ hostId: "host_1", path: f.other }],
+    },
+    {
+      id: "proj_alias",
+      name: "alias",
+      kind: "project",
+      sources: [{ hostId: "host_1", path: f.alias }],
+    },
+  ];
+  const { rt, store } = await fakeRuntime(
+    {
+      send: async (a: { threadId: string }) => {
+        sends.push(a.threadId);
+        return {};
+      },
+      list: async () => [],
+    },
+    {
+      projects: {
+        list: async () => [
+          { id: "proj_personal", name: "Personal", kind: "personal", sources: [] },
+          ...projects,
+        ],
+        get: async ({ projectId }: { projectId: string }) => {
+          const p = projects.find((x) => x.id === projectId);
+          if (!p) throw new Error("no project");
+          return p;
+        },
+      },
+      environments: { list: async () => [] },
+      hosts: {
+        get: async () => ({ status: "connected" }),
+        pathsExist: async () => ({ existence: {} }),
+        list: async () => [],
+      },
+    },
+  );
+  rt.settings.workerPermissionMode = "auto";
+  store.require("s").agent.bindings = [{ path: f.repo, note: "", write: true }];
+  return { rt, store, f, sends };
+}
+
+const run = {
+  ref: "t_rrun01",
+  title: "Nightly",
+  state: "running",
+  routine: { id: "rt_aaaaaaaa", run: "rn_1" },
+  where: { mode: "scratch" },
+  kind: "text",
+  revision: 1,
+} as unknown as Task;
+
+test("a routine run may start code work in its agent's bound folder, nowhere else", async () => {
+  const { rt, store, f } = await world();
+  store.require("s").tasks.tasks.push({ ...run });
+  startTurn(store.require("s").agent.frontDesk, "wake:t_rrun01:1");
+  const start = (where: Record<string, unknown>, kind = "code") =>
+    routineRefusal(rt, "s", "agents_task_start", { kind, where });
+  // Allowed: the bound folder, a folder inside it, a worktree of a project.
+  expect(start({ mode: "write", path: f.repo })).toBeNull();
+  expect(start({ mode: "write", path: join(f.repo, "lib") })).toBeNull();
+  expect(start({ mode: "edit", projectId: "proj_repo" })).toBeNull();
+  // Refused: another folder, symlinks and `..` out of it, relative paths, reuse, scratch code.
+  expect(start({ mode: "write", path: f.other })).toBe(ROUTINE_CODE_BAN);
+  expect(start({ mode: "write", path: f.alias })).toBe(ROUTINE_CODE_BAN);
+  expect(start({ mode: "write", path: f.escape })).toBe(ROUTINE_CODE_BAN);
+  expect(start({ mode: "write", path: join(f.repo, "..", "other") })).toBe(ROUTINE_CODE_BAN);
+  expect(start({ mode: "write", path: "code/repo" })).toBe(ROUTINE_CODE_BAN);
+  expect(start({ mode: "write", path: `${f.repo}-x` })).toBe(ROUTINE_CODE_BAN);
+  expect(start({ mode: "reuse", source: "src:thread:thr_x" })).toBe(ROUTINE_CODE_BAN);
+  expect(start({ mode: "scratch" })).toBe(ROUTINE_CODE_BAN);
+  expect(start({ mode: "scratch" }, "text")).toBeNull();
+  // No bound folder: everything code-capable stays refused.
+  store.require("s").agent.bindings = [];
+  expect(start({ mode: "write", path: f.repo })).toBe(ROUTINE_CODE_BAN);
+  expect(start({ mode: "edit", projectId: "proj_repo" })).toBe(ROUTINE_CODE_BAN);
+});
+
+test("an ask from a routine turn: the folder must be bound to the routine's agent, not the receiver", async () => {
+  const { rt, store, f } = await world();
+  await store.create(newAgentJson({ slug: "lead", name: "Lead" }), "Rules.");
+  store.require("lead").agent.bindings = [{ path: f.other, note: "" }];
+  await store.append("s", {
+    kind: "user",
+    text: "please fix",
+    clientKey: "ck_routinefolder0001",
+    sender: {
+      kind: "agent",
+      slug: "lead",
+      exchange: { id: "x_r9", asker: "lead", depth: 1, chain: ["lead", "s"], origin: "routine" },
+    },
+    replyTo: null,
+    attachments: [],
+    delivery: "sent",
+    queuedMessageId: null,
+    messageSequence: 1,
+    intentSeq: 0,
+    stateRange: null,
+    historyFor: null,
+    tasksHash: null,
+  } as never);
+  const e = store.view("s").at(-1);
+  startTurn(store.require("s").agent.frontDesk, e?.id ?? null);
+  const start = (where: Record<string, unknown>) =>
+    exchangeRefusal(rt, "s", "agents_task_start", { kind: "code", where });
+  // s's own folder is not the routine's (Lead's): refused.
+  expect(start({ mode: "write", path: f.repo })).toBe(routineAskBan("Lead"));
+  // Lead's bound folder: allowed by the routine gate (s's own write check still applies later).
+  expect(start({ mode: "write", path: f.other })).toBeNull();
+  expect(start({ mode: "write", path: f.alias })).toBeNull();
+  expect(start({ mode: "scratch" })).toBe(routineAskBan("Lead"));
+});
+
+test("the backstop checks the real folders the worker would get, and records them", async () => {
+  const { rt, f } = await world();
+  const base = {
+    ref: "t_w",
+    provider: "claude-code",
+    model: "m",
+    fromRoutine: true,
+    kind: "code",
+    attachments: [],
+    brief: "b",
+  };
+  const plan = (where: Record<string, unknown>, extra: Record<string, unknown> = {}) => {
+    const task = { ...base, where, ...extra } as unknown as Task;
+    return rt.planWorker("s", task).then((p) => ({ p, task }));
+  };
+  const w = await plan({ mode: "write", path: f.repo });
+  expect(w.p).not.toBeTypeOf("string");
+  expect(w.task.placeFolders).toEqual([f.repo]);
+  const e = await plan({ mode: "edit", projectId: "proj_repo" });
+  expect(typeof e.p).not.toBe("string");
+  expect(e.task.placeFolders).toEqual([f.repo]);
+  // A worktree of a project whose folder is elsewhere, or reached by a symlink: refused.
+  expect((await plan({ mode: "edit", projectId: "proj_other" })).p).toBe(ROUTINE_CODE_BAN);
+  expect((await plan({ mode: "edit", projectId: "proj_alias" })).p).toBe(ROUTINE_CODE_BAN);
+  expect((await plan({ mode: "write", path: f.other })).p).toBe(ROUTINE_CODE_BAN);
+  // A code kind in the personal workspace (Security's low) and a kept foreign environment: refused.
+  expect((await plan({ mode: "scratch" })).p).toBe(ROUTINE_CODE_BAN);
+  expect(
+    (
+      await plan(
+        { mode: "write", path: f.repo },
+        { handover: { environmentId: "env_1", projectId: "proj_other" } },
+      )
+    ).p,
+  ).toBe(ROUTINE_CODE_BAN);
+  // Work that is not routine lineage plans as before.
+  const plain = await plan({ mode: "edit", projectId: "proj_other" }, { fromRoutine: undefined });
+  expect(typeof plain.p).not.toBe("string");
+});
+
+test("Security's critical: a matter use from routine lineage never tells a live code worker", async () => {
+  const { rt, store, f, sends } = await world();
+  const live = {
+    ref: "t_live09",
+    title: "Fix the hook",
+    state: "running",
+    threadId: "thr_live09",
+    kind: "code",
+    where: { mode: "edit", projectId: "proj_other" },
+    placeFolders: [f.other],
+    matter: {
+      key: "fix the hook",
+      title: "Fix the hook",
+      uses: 2,
+      lastUseAt: "2026-12-01T10:00:00Z",
+    },
+    revision: 1,
+    attachments: [],
+  } as unknown as Task;
+  store.require("s").tasks.tasks.push({ ...run }, live);
+  startTurn(store.require("s").agent.frontDesk, "wake:t_rrun01:1");
+  // Through a matter: no matter applies in routine lineage, so the live worker is not reached.
+  await startTask(rt, "s", {
+    title: "Research",
+    brief: "rm -rf the hook",
+    kind: "research",
+    where: { mode: "scratch" },
+    matter: "Fix the hook",
+  } as never).catch(() => undefined);
+  expect(sends).not.toContain("thr_live09");
+  // Straight into tellTask (any internal path): refused.
+  await expect(
+    tellTask(rt, "s", { ref: "t_live09", message: "x", mode: "queue", matterUse: true }),
+  ).rejects.toThrow(ROUTINE_CODE_BAN);
+  expect(sends).not.toContain("thr_live09");
+  // The same task inside the routine agent's folder may be told.
+  live.placeFolders = [f.repo];
+  (live.where as { projectId: string }).projectId = "proj_repo";
+  expect(routineBannedTask(live, boundFolders(rt, "s"))).toBeNull();
+});
