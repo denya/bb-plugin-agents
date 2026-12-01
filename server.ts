@@ -665,6 +665,19 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       provider: z.string().optional(),
       model: z.string().optional(),
       reasoning: z.string().min(1).max(20).optional().describe("A level the model lists"),
+      avoid: z
+        .array(z.string().max(80))
+        .max(6)
+        .optional()
+        .describe(
+          "provider or provider/model this work must never fall back to on a limit, e.g. the author's model for a judge",
+        ),
+      strictModel: z
+        .boolean()
+        .optional()
+        .describe(
+          "true: on a limit, wait for the reset instead of another model (an ensemble seat)",
+        ),
       where: where.default({ mode: "scratch" }),
       sources: z.array(z.string()).max(8).optional().describe("src: handles from agents_find"),
       attachments: z

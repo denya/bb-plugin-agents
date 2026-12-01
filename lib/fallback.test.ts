@@ -106,3 +106,29 @@ test("the limit book: a model, a provider, an unknown reset of one hour", () => 
   expect(limitModelName("You've hit your Fable limit · resets")).toBe("Fable");
   expect(limitModelName("You've hit your weekly limit · resets")).toBeNull();
 });
+
+test("B-165: avoid skips a provider or a model; strictModel never falls back", () => {
+  const rows = [
+    [
+      { provider: "claude-code", model: "claude-opus-5-5", reasoning: null },
+      { provider: "codex", model: null, reasoning: null },
+      { provider: "acp-antigravity", model: "gemini-4-neon", reasoning: null },
+    ],
+  ];
+  const base = { provider: "claude-code", model: "claude-fable-5-2", kind: "judge" as const };
+  const pick = (task: Record<string, unknown>, scope: "model" | "account" = "account") =>
+    nextLink({ task: { ...base, ...task }, rows, scope, isBooked: () => false });
+  expect(pick({ avoid: ["codex"] }).link).toEqual({
+    provider: "acp-antigravity",
+    model: "gemini-4-neon",
+    reasoning: null,
+  });
+  expect(pick({ avoid: ["codex"] }).skipped).toContain("codex/*: avoided for this work");
+  expect(pick({ avoid: ["acp-antigravity/gemini-4-neon"], scope: "model" }).link?.provider).toBe(
+    "codex",
+  );
+  expect(pick({ strictModel: true })).toMatchObject({
+    link: null,
+    never: expect.stringContaining("strictModel"),
+  });
+});

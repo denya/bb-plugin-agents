@@ -360,6 +360,10 @@ export interface Task {
   recoveryNote?: string | null;
   /** B-165 W7: the turn whose denial loop was already stopped (once per turn). */
   deniedTurn?: string;
+  /** B-165: provider or provider/model a limit fallback never picks (a judge avoids the author's). */
+  avoid?: string[];
+  /** B-165: an ensemble seat: on a limit it parks, never changes model. */
+  strictModel?: boolean;
   /** B-146: the brief and workspace of a replacement thread not started yet (it may queue). */
   handover?: { brief: string; projectId: string | null; environmentId: string | null } | null;
 }

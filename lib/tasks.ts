@@ -74,6 +74,10 @@ export interface StartArgs {
   separate?: boolean | undefined;
   /** BB sidebar section (id or name): the worker thread shows there instead of hidden. */
   section?: string | undefined;
+  /** B-165: provider or provider/model a limit fallback never picks. */
+  avoid?: string[] | undefined;
+  /** B-165: on a limit, park instead of another model. */
+  strictModel?: boolean | undefined;
 }
 
 export { conversationLanguage, detectLanguage, languageOf };
@@ -428,6 +432,8 @@ export async function startTask(
     attachments: args.attachments ?? [],
     authorised: args.authorised ?? [],
     wake: args.wake ?? false,
+    ...(args.avoid?.length ? { avoid: args.avoid.map((a) => a.trim()).filter(Boolean) } : {}),
+    ...(args.strictModel ? { strictModel: true } : {}),
     ...(place ? { computer: { place: place.place } } : {}),
     ...(section ? { section } : {}),
     wakeDelivery: null,

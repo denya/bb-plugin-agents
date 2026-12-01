@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.54
+
+- A worker whose tool calls are refused automatically again and again (five
+  in a row) is stopped once and told to try another way or ask, instead of
+  looping.
+- Work that hits a usage limit when no model of the fallback row is free
+  waits for the reset in its own thread and goes on by itself (the card says
+  when); an unknown reset is tried after 30 minutes and after 2 hours. A
+  reset more than a day away ends the work as before.
+- Work can name models it must never fall back to (a judge avoids the
+  author's model) or keep its model and wait (an ensemble seat).
+
 ## 0.2.53
 
 - An approval card in the thread of work one agent asked another for (a
