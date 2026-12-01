@@ -561,3 +561,40 @@ test("a 10-character edit id: the tool's schema takes it, deny and allow decide 
   for (const bad of ["q_abc", "q_ABCDEFGH", "q_abcdefghijklm", "x_12345678"])
     expect(questionAnswerParams.safeParse({ id: bad, decision: "deny" }).success, bad).toBe(false);
 });
+
+// B-209 (AGT-188), Security's re-check of 1e2ac64: a verdict keeps how the
+// proposal began, so a declined tainted or routine-born proposal wakes the
+// proposer with a tainted exchange, not a clean one.
+test("B-209: a declined tainted or routine proposal wakes the proposer with a tainted exchange", async () => {
+  for (const extra of [{ tainted: true }, { origin: "routine" }, { origin: "say" }] as const) {
+    const w = await world();
+    await w.turnFrom(ARCH, extra as Partial<ExchangeRef>);
+    await w.propose();
+    await drainReturns(w.rt);
+    const id = w.held()[0]?.id as string;
+    await answerQuestion(w.rt, LEAD, { id, decision: "deny", answer: "out of scope" });
+    await drainReturns(w.rt);
+    const woke = w.users(ARCH);
+    expect(woke).toHaveLength(1);
+    expect(woke[0]?.sender).toMatchObject({
+      kind: "agent",
+      exchange: { tainted: true },
+      returnOf: { kind: "verdict" },
+    });
+    if ("origin" in extra)
+      expect(woke[0]?.sender).toMatchObject({ exchange: { origin: extra.origin } });
+  }
+  // A clean proposal's verdict stays clean.
+  const c = await world();
+  await c.turnFrom(ARCH);
+  await c.propose();
+  await drainReturns(c.rt);
+  await answerQuestion(c.rt, LEAD, {
+    id: c.held()[0]?.id as string,
+    decision: "deny",
+    answer: "out of scope",
+  });
+  await drainReturns(c.rt);
+  const clean = c.users(ARCH)[0]?.sender as { exchange?: { tainted?: boolean } };
+  expect(clean?.exchange?.tainted).toBeUndefined();
+});

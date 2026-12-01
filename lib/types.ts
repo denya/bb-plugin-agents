@@ -874,8 +874,10 @@ export interface ProposedEdit {
   askedOfAt: string;
   at: string;
   state: "open" | "accepted" | "declined" | "lapsed";
-  /** The proposing turn was begun or entered by someone else's text. */
+  /** The proposing turn was begun or entered by someone else's text, or by a routine run. */
   tainted?: boolean;
+  /** B-209: how the proposing turn began; the verdict goes back with it. */
+  origin?: ExchangeRef["origin"];
   by?: string;
   why?: string;
   decidedAt?: string;
