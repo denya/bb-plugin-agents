@@ -330,6 +330,8 @@ export interface Task {
   section?: { id: string; name: string } | null;
   /** Progress lines the worker posted with `bb agents progress`. */
   progress?: { count: number; lastAt: string | null };
+  /** A standing order to go on item after item (lib/chain.ts). */
+  chain?: import("./chain.ts").TaskChain | null;
   /** B-168: the lasting matter this work is about; never pruned while open. */
   matter?: TaskMatter;
   wakeDelivery: WakeDelivery | null;

@@ -3,6 +3,7 @@
 import { resolve } from "node:path";
 import { z } from "zod";
 import { markMissing } from "./artifacts.ts";
+import { CHAIN_BRIEF_LINE, newChain } from "./chain.ts";
 import { computerBriefLines, ensurePlace, type PlaceForTask, whyNoComputer } from "./computer.ts";
 import {
   approvedInTurn,
@@ -91,6 +92,8 @@ export interface StartArgs {
   strictModel?: boolean | undefined;
   /** B-168: the lasting matter (client, person, case, project) this work is about. */
   matter?: string | undefined;
+  /** A standing order to go on item after item (lib/chain.ts). */
+  chain?: boolean | undefined;
 }
 
 export { conversationLanguage, detectLanguage, languageOf };
@@ -365,6 +368,7 @@ export async function startTask(
         attachments: args.attachments,
         sources: args.sources,
         wake: args.wake,
+        ...(args.chain ? { chain: true } : {}),
         matterUse: true,
       });
       return {
@@ -472,7 +476,7 @@ export async function startTask(
   // B-142: says where a question goes only where questionTarget routes it.
   const routed =
     !!exchange && exchange.asker !== slug && sentBy === exchange.asker && !args.computer;
-  const brief = `${args.brief.trim()}\n${await briefFooter(rt, slug, args, place)}${exchange ? `\n${technicalDelegateOfTurn(rt, slug) ? delegateBriefLine(askerName, routed) : exchangeBriefLine(askerName, routed, requesterOfTurn(rt, slug) !== null)}` : ""}`;
+  const brief = `${args.brief.trim()}${args.chain ? `\n\n${CHAIN_BRIEF_LINE}` : ""}\n${await briefFooter(rt, slug, args, place)}${exchange ? `\n${technicalDelegateOfTurn(rt, slug) ? delegateBriefLine(askerName, routed) : exchangeBriefLine(askerName, routed, requesterOfTurn(rt, slug) !== null)}` : ""}`;
   const now = new Date().toISOString();
   const task: Task = {
     ref,
@@ -499,6 +503,7 @@ export async function startTask(
     attachments: args.attachments ?? [],
     authorised: args.authorised ?? [],
     wake: args.wake ?? false,
+    ...(args.chain ? { chain: newChain({}) } : {}),
     ...(args.avoid?.length ? { avoid: args.avoid.map((a) => a.trim()).filter(Boolean) } : {}),
     ...(args.strictModel ? { strictModel: true } : {}),
     ...(place ? { computer: { place: place.place } } : {}),
@@ -604,6 +609,8 @@ export async function tellTask(
      * use's own; nothing granted for an earlier use carries over.
      */
     matterUse?: boolean | undefined;
+    /** true: a standing order to go on item after item; false: ends it (lib/chain.ts). */
+    chain?: boolean | undefined;
   },
 ): Promise<{ state: string; note?: string }> {
   // Approvals travel on a follow-up only from the user's own message, never from a
@@ -660,7 +667,11 @@ export async function tellTask(
     `Result language: ${agentLanguage(rt, slug, args.message)}`,
   ];
   task.language = agentLanguage(rt, slug, args.message);
-  const text = `${args.message}\n\n${tail.join("\n")}`;
+  const text = `${args.message}${args.chain ? `\n\n${CHAIN_BRIEF_LINE}` : ""}\n\n${tail.join("\n")}`;
+  const setChain = () => {
+    if (args.chain === true) task.chain = newChain(task);
+    else if (args.chain === false) task.chain = null;
+  };
   // B-168 §5: finished unnamed work told again from a later user turn becomes a matter.
   const finished = ["done", "failed", "stopped", "review"].includes(task.state);
   const current = turnEntry(rt, slug);
@@ -687,6 +698,7 @@ export async function tellTask(
   };
   if (!task.threadId) {
     grant();
+    setChain();
     task.brief = `${task.brief}\n\nFollow-up from the user: ${text}`;
     task.lastInstruction = args.message;
     await rt.store.saveTasks(slug);
@@ -715,6 +727,7 @@ export async function tellTask(
   });
   // Stored only once the worker has it: a failed send leaves nothing to carry on.
   grant();
+  setChain();
   rt.metric(slug, { kind: "reuse", matter: !!task.matter || promote });
   if (promote) promoteToMatter(task);
   if (task.matter && task.matter.uses >= 2)
@@ -780,7 +793,7 @@ function refuseIfBrowserBusy(rt: Runtime, slug: string, task: Task): void {
  * drain before its thread.active cannot exceed maxWorkers (onThreadActive then
  * sees "running" and does not count the revision twice).
  */
-async function markRevived(rt: Runtime, slug: string, task: Task): Promise<void> {
+export async function markRevived(rt: Runtime, slug: string, task: Task): Promise<void> {
   const idle =
     task.state === "done" ||
     task.state === "review" ||
@@ -819,6 +832,11 @@ export async function stopTask(
   opts: { keepOthersRows?: boolean } = {},
 ): Promise<{ state: string; kept?: string[] }> {
   const task = requireTask(rt, slug, ref);
+  // A stop ends a standing order, also between its runs (lib/chain.ts).
+  if (task.chain) {
+    task.chain = null;
+    await rt.store.saveTasks(slug);
+  }
   if (task.route) {
     // The plugin never stops the user's thread; it can only take back its own queued row.
     if (task.state !== "queued")
@@ -1081,6 +1099,7 @@ export async function closeTask(
   task.state = "closed";
   task.closedAt = new Date().toISOString();
   task.needsYou = null;
+  task.chain = null;
   await rt.store.saveTasks(slug);
   await rt.append(slug, {
     kind: "task",

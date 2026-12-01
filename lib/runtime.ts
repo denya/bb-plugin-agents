@@ -12,6 +12,14 @@ import { addArtifactsFromEntry } from "./artifacts.ts";
 import { agePendingAsk } from "./ask.ts";
 import { type CardLike, cardAsk, cardOutcome } from "./cardAsk.ts";
 import {
+  type ChainStep,
+  chainAfterRun,
+  chainDue,
+  chainPausedLine,
+  chainRelay,
+  continueChain,
+} from "./chain.ts";
+import {
   agentPlace,
   bindPlace,
   prebindPlace,
@@ -2139,6 +2147,7 @@ export class Runtime {
     const key = (what: string) => `${threadId}:${o.turnId}:${what}`;
     let terminal = true;
     let limitHit = false;
+    let chainStep: ChainStep | null = null;
     // A thread that failed or was interrupted: told to the asking agent unless retried.
     let failedText: string | null = null;
     if (o.status === "completed") {
@@ -2207,8 +2216,21 @@ export class Runtime {
         });
         if (entry && addArtifactsFromEntry(this.store.require(slug).artifacts, entry))
           await this.store.saveArtifacts(slug);
-        await this.notify(slug, task, r.plain, "result");
-        await returnFor(this, slug, { kind: "result", task, text: r.plain });
+        // A standing order goes on by itself: no push and no asker turn per run.
+        chainStep = chainAfterRun(task);
+        if (chainStep?.kind === "now") {
+          await chainRelay(this, slug, task, `Run ${task.chain?.runs} ended; going on. ${r.plain}`);
+        } else {
+          await this.notify(slug, task, r.plain, "result");
+          await returnFor(this, slug, { kind: "result", task, text: r.plain });
+          if (chainStep?.kind === "pause")
+            await this.append(slug, {
+              kind: "notice",
+              level: "info",
+              text: chainPausedLine(task),
+              eventKey: `${task.ref}:${task.revision}:chain-paused`,
+            });
+        }
       } else if (env.status === "question") {
         if (task.computer) {
           // A browser question always carries the live view of the agent's place.
@@ -2362,9 +2384,13 @@ export class Runtime {
     await this.store.saveTasks(slug);
     if (terminal) {
       await this.drain(slug);
+      // The standing order sends the same worker on; the front desk is not needed.
+      const chained = chainStep?.kind === "now" && (await continueChain(this, slug, task));
       // A routine run wakes on a result only: not when quiet, not when failed.
       const routineQuiet = task.routine && (task.routine.quiet || task.result?.text === "");
-      if (
+      if (chained) {
+        // goes on in the same thread
+      } else if (
         task.wake &&
         (task.state === "done" || task.state === "failed" || task.state === "review") &&
         !(task.routine && (routineQuiet || task.state === "failed"))
@@ -2953,6 +2979,10 @@ export class Runtime {
   async watchTasks(slug: string, now = Date.now()): Promise<string[]> {
     const notes: string[] = [];
     await this.decideLimits(slug, now);
+    // Standing orders whose backoff is over go on (lib/chain.ts).
+    for (const task of [...this.store.require(slug).tasks.tasks])
+      if (chainDue(task, now) && (await continueChain(this, slug, task)))
+        notes.push(`«${task.title}» goes on (standing order)`);
     const record = this.store.require(slug);
     for (const task of [...record.tasks.tasks]) {
       if (task.state !== "running" || !task.threadId || task.route) continue;

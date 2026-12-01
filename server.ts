@@ -686,6 +686,12 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         .optional()
         .describe("Outside actions the user already approved"),
       wake: z.boolean().optional().describe("true: you get the result and act on it yourself"),
+      chain: z
+        .boolean()
+        .optional()
+        .describe(
+          "true for a standing order to do items one after another (a list, a backlog) until the requester says stop: when a run ends with a result, the plugin sends the same worker on to the next item by itself, with no turn of yours. Stop or close ends it",
+        ),
       computer: z
         .boolean()
         .optional()
@@ -739,6 +745,12 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         .optional()
         .describe(
           "BB sidebar section, id (sec_…) or exact name: moves the work's thread there and makes it visible. Errors if no such section",
+        ),
+      chain: z
+        .boolean()
+        .optional()
+        .describe(
+          "true: from now on a standing order to go on item after item; the plugin sends the worker on after each result until stopped (also resumes a paused one). false: ends the standing order",
         ),
     }),
     run: (slug, args) => tellTask(rt, slug, args),

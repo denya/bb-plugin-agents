@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.68
+
+- Standing orders: work started or told with `chain: true` ("work
+  continuously, one item after another") goes on by itself. When a run ends
+  with a result, the plugin sends the same worker on to the next item, with
+  its grants and requester kept and no front-desk turn. A run that finished
+  nothing waits 30 min, then 2 h, then the order pauses and the requester
+  hears it once. Stop, close or `chain: false` end it.
+
 ## 0.2.67
 
 - The plugin keeps a local metrics log in the agents folder (counts and

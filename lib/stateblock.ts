@@ -144,7 +144,7 @@ export function taskTable(
   entries?: readonly PublicEntry[],
 ): string[] {
   return openTasks(tasks).flatMap((t) => [
-    `- ${t.ref} · «${one(t.title)}» · ${t.state} · ${age(t, now)}${waitsOn(t)}`,
+    `- ${t.ref} · «${one(t.title)}» · ${t.state} · ${age(t, now)}${waitsOn(t)}${chainMark(t)}`,
     ...(t.route ? [] : aboutLines(t, entries)),
   ]);
 }
@@ -152,9 +152,18 @@ export function taskTable(
 /** Finished work a follow-up can still go to with agents_task_tell. */
 export function recentTable(tasks: readonly Task[], entries?: readonly PublicEntry[]): string[] {
   return recentTasks(tasks).flatMap((t) => [
-    `- ${t.ref} · «${one(t.title)}» · ${t.state} ${finishedOn(t)}`.trimEnd(),
+    `- ${t.ref} · «${one(t.title)}» · ${t.state} ${finishedOn(t)}${chainMark(t)}`.trimEnd(),
     ...aboutLines(t, entries),
   ]);
+}
+
+/** A standing order (lib/chain.ts): the plugin sends the worker on by itself. */
+function chainMark(t: Task): string {
+  if (!t.chain) return "";
+  if (t.chain.pausedAt) return " · standing order paused";
+  return t.chain.nextAt
+    ? ` · standing order: goes on by itself at ${t.chain.nextAt.slice(11, 16)} UTC`
+    : " · standing order: goes on by itself";
 }
 
 export function tableHash(tasks: readonly Task[], now?: number): string {
