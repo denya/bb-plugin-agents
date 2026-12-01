@@ -3,6 +3,7 @@
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { readFile, realpath, stat, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
 import { extname, join, resolve } from "node:path";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { cliCommand, defineCli, PluginCliError } from "@get-bb/plugin-sdk";
@@ -91,7 +92,13 @@ import {
 } from "./lib/routines-view.ts";
 import { errMessage, Runtime } from "./lib/runtime.ts";
 import { setOwnModel } from "./lib/selfModel.ts";
-import { imageBytesMatch, STAR_IMAGE_TYPES, setStar, starImagePath } from "./lib/stars.ts";
+import {
+  imageBytesMatch,
+  STAR_IMAGE_TYPES,
+  setStar,
+  starFileAllowed,
+  starImagePath,
+} from "./lib/stars.ts";
 import { Store } from "./lib/store.ts";
 import {
   closeTask,
@@ -1823,6 +1830,8 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         const real = await realpath(path);
         // No symlinks at all: the file an entry records is the file served.
         if (real !== resolve(path)) return notFound();
+        if (c.req.query("file") !== undefined && !starFileAllowed(real, homedir()))
+          return notFound();
         const type = STAR_IMAGE_TYPES[extname(real).toLowerCase()];
         if (!type || type !== STAR_IMAGE_TYPES[extname(path).toLowerCase()]) return notFound();
         const info = await stat(real);

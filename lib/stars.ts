@@ -233,3 +233,22 @@ export function starImagePath(
   }
   return null;
 }
+
+/**
+ * Security's re-check of H7: a worker's result file is served only outside the
+ * agents' data, keys and app data. Hidden folders are refused, except BB's
+ * workspaces and thread storage where workers write their files.
+ */
+export function starFileAllowed(real: string, home: string): boolean {
+  const h = home.replace(/\/+$/, "");
+  if (!real.startsWith(`${h}/`)) return !/\/\.[^/]/.test(real);
+  const rel = real.slice(h.length + 1);
+  if (/^\.bb\/(plugins|thread-storage)\//.test(rel)) return true;
+  if (
+    /^Library\/(Keychains|Application Support|Containers|Group Containers|Mail|Messages)\//.test(
+      rel,
+    )
+  )
+    return false;
+  return !/(^|\/)\.[^/]/.test(rel);
+}

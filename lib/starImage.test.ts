@@ -19,3 +19,15 @@ test("imageBytesMatch: real headers pass; a key or text named .png does not", ()
     false,
   );
 });
+
+test("starFileAllowed: workspaces and ordinary folders yes; agent data, keys and app data no", async () => {
+  const { starFileAllowed } = await import("./stars.ts");
+  const h = "/h/x";
+  expect(starFileAllowed(`${h}/.bb/plugins/ws/work/chart.png`, h)).toBe(true);
+  expect(starFileAllowed(`${h}/.bb/thread-storage/thr_a/img.png`, h)).toBe(true);
+  expect(starFileAllowed(`${h}/Desktop/shot.png`, h)).toBe(true);
+  expect(starFileAllowed(`${h}/.bb/agents/s/avatar.png`, h)).toBe(false);
+  expect(starFileAllowed(`${h}/.ssh/id.png`, h)).toBe(false);
+  expect(starFileAllowed(`${h}/Library/Messages/Attachments/a.png`, h)).toBe(false);
+  expect(starFileAllowed("/private/tmp/a.png", h)).toBe(true);
+});
