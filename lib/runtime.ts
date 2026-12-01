@@ -63,7 +63,7 @@ import {
   spawnModeFor,
   syncSessionMode,
 } from "./permission.ts";
-import { probeRunCovered, probeRunKeys, recordTold } from "./probes.ts";
+import { probeRunCovered, probeRunKeys, recordTold, routineRunWakesDesk } from "./probes.ts";
 import {
   escalateQuestions,
   heldQuestionLines,
@@ -2622,14 +2622,14 @@ export class Runtime {
       await this.drain(slug);
       // The standing order sends the same worker on; the front desk is not needed.
       const chained = chainStep?.kind === "now" && (await continueChain(this, slug, task));
-      // A routine run wakes on a result only: not when quiet, not when failed.
-      const routineQuiet = task.routine && (task.routine.quiet || task.result?.text === "");
+      // A routine run wakes on a result only: not when quiet, not when failed
+      // (routineRunWakesDesk, which B-183's metrics record too).
       if (chained) {
         // goes on in the same thread
       } else if (
         task.wake &&
         (task.state === "done" || task.state === "failed" || task.state === "review") &&
-        !(task.routine && (routineQuiet || task.state === "failed"))
+        !(task.routine && !routineRunWakesDesk(task))
       ) {
         await this.sendWake(slug, task);
       } else if (task.state === "needs_you" && task.needsYou?.viaAgent) {

@@ -701,7 +701,7 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
     }),
     stats: cliCommand({
       summary:
-        "Local metrics of the last days: new and reused threads, front-desk context, silent turns, refusals by reason",
+        "Local metrics of the last days: new and reused threads, front-desk context, silent turns, refusals by reason, probe checks, runs, quiet share and cost",
       options: {
         days: { type: "string", description: "How many days back (default 7, at most 90)" },
         json,
@@ -709,7 +709,12 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
       run: async ({ options }) => {
         const days = Math.min(90, Math.max(1, Number(options.days ?? 7) || 7));
         const s = await readStats(rt.store.root, days);
-        return out(options.json, s, statsText(s));
+        // B-183: probe lines name the routine by its title.
+        const names: Record<string, string> = {};
+        for (const slug of rt.store.slugs())
+          for (const r of rt.store.get(slug)?.routines.routines ?? [])
+            names[r.id] = `${rt.store.require(slug).agent.name}: ${r.title}`;
+        return out(options.json, s, statsText(s, names));
       },
     }),
     handoff: cliCommand({

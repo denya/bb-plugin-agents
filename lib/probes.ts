@@ -44,7 +44,7 @@ import { findRoutine, fireRoutine, pluginThread, RoutineCliError } from "./routi
 import type { Runtime } from "./runtime.ts";
 import { errMessage } from "./runtime.ts";
 import type { AgentRecord } from "./store.ts";
-import type { RoutineRun, Task } from "./types.ts";
+import { OPEN_STATES, type RoutineRun, type Task } from "./types.ts";
 
 const HOUR = 60 * MINUTE;
 const iso = (ms: number) => new Date(ms).toISOString();
@@ -61,6 +61,8 @@ export interface ProbePending {
   firedAt: string;
   /** B-191: every fresh message id the run covers, Telegram included. */
   keys?: string[];
+  /** B-183: what started it: the clock's check or a poke. */
+  why?: CheckWhy;
 }
 
 /** B-191: a message id the user was already told about, and by whom (a task ref or `run:<id>`). */
@@ -103,11 +105,17 @@ export interface Probe {
   lastProbeAt: string | null;
   lastChangeAt: string | null;
   scopeHash: string;
-  counters: { day: string; probes: number; changes: number; wakes: number };
+  counters: { day: string; probes: number; changes: number; wakes: number; defers?: number };
   /** Notice kind → when it was last posted (one a day each). */
   notices: Record<string, string>;
   /** B-191: messages already told in the agent's chat, newest last (≤ 600). */
   told?: ToldKey[];
+  /** B-182: fire only after this much quiet in the watched chats (default SETTLE_SECONDS). */
+  settleSeconds?: number;
+  /** B-182: but never wait longer than this for the oldest waiting message (default MAX_WAIT_MINUTES). */
+  maxWaitMinutes?: number;
+  /** B-182: hold while the user wrote in the chat after the last incoming message this recently (default OWNER_QUIET_MINUTES). */
+  ownerQuietMinutes?: number;
   createdAt: string;
   updatedAt: string;
 }
@@ -148,6 +156,7 @@ const probeZ = z.object({
       seenAdd: z.array(z.string()),
       firedAt: isoZ,
       keys: z.array(z.string()).optional(),
+      why: z.enum(["clock", "poke"]).optional(),
     })
     .nullable(),
   charges: z.array(isoZ),
@@ -168,9 +177,13 @@ const probeZ = z.object({
     probes: z.number().int().min(0),
     changes: z.number().int().min(0),
     wakes: z.number().int().min(0),
+    defers: z.number().int().min(0).optional(),
   }),
   notices: z.record(z.string(), isoZ),
   told: z.array(z.object({ k: z.string(), by: z.string(), at: isoZ })).optional(),
+  settleSeconds: z.number().int().min(0).max(3600).optional(),
+  maxWaitMinutes: z.number().int().min(1).max(240).optional(),
+  ownerQuietMinutes: z.number().int().min(0).max(120).optional(),
   createdAt: isoZ,
   updatedAt: isoZ,
 });
@@ -408,6 +421,97 @@ export function wakeGate(
       why: `${caps.all.used} probe runs of all agents in 24 h (limit ${caps.all.limit}, probeWakesCeilingDay)`,
     };
   return { ok: true };
+}
+
+// ----- B-182: settle window and owner-active defer ------------------------------------
+
+export const SETTLE_SECONDS = 120;
+export const MAX_WAIT_MINUTES = 30;
+export const OWNER_QUIET_MINUTES = 10;
+
+export type SettleGate =
+  | { ok: true }
+  | { ok: false; code: "settle" | "owner"; until: number; why: string };
+
+/**
+ * B-182: whether the waiting incoming messages are ready for a run. Timestamps
+ * only, no text. A run waits until the newest waiting message is
+ * `settleSeconds` old, and while the user wrote in that chat after its last
+ * incoming message less than `ownerQuietMinutes` ago; never longer than
+ * `maxWaitMinutes` after the oldest waiting message. Undated rows (Gmail) do
+ * not hold a run.
+ */
+export function settleGate(
+  p: Pick<Probe, "settleSeconds" | "maxWaitMinutes" | "ownerQuietMinutes">,
+  fresh: ReadonlyArray<{ key: string; at?: number | undefined }>,
+  lastOut: Readonly<Record<string, number>>,
+  now: number,
+): SettleGate {
+  // A row dated more than a minute ahead (clock skew, a bad store) never holds a run.
+  const dated = fresh.filter(
+    (f): f is { key: string; at: number } => typeof f.at === "number" && f.at <= now + MINUTE,
+  );
+  if (!dated.length) return { ok: true };
+  const settle = (p.settleSeconds ?? SETTLE_SECONDS) * 1000;
+  const maxWait = (p.maxWaitMinutes ?? MAX_WAIT_MINUTES) * MINUTE;
+  const quiet = (p.ownerQuietMinutes ?? OWNER_QUIET_MINUTES) * MINUTE;
+  const oldest = Math.min(...dated.map((f) => f.at));
+  const deadline = oldest + maxWait;
+  if (now >= deadline) return { ok: true };
+  const lastIn = new Map<string, number>();
+  for (const f of dated) lastIn.set(f.key, Math.max(lastIn.get(f.key) ?? 0, f.at));
+  let ownerUntil = 0;
+  for (const [key, inAt] of lastIn) {
+    const out = lastOut[key];
+    if (out !== undefined && out > inAt && now - out < quiet)
+      ownerUntil = Math.max(ownerUntil, out + quiet);
+  }
+  if (ownerUntil > now)
+    return {
+      ok: false,
+      code: "owner",
+      until: Math.min(ownerUntil, deadline),
+      why: "the user is writing in a watched chat",
+    };
+  const newest = Math.max(...dated.map((f) => f.at));
+  if (now - newest < settle)
+    return {
+      ok: false,
+      code: "settle",
+      until: Math.min(newest + settle, deadline),
+      why: `the newest message is ${Math.round((now - newest) / 1000)} s old; waiting for ${Math.round(settle / 1000)} s of quiet`,
+    };
+  return { ok: true };
+}
+
+/** B-182: the agent's own work the user started, live or finished in the last 15 min (titles only). */
+export function recentUserTasks(tasks: readonly Task[], now: number): string[] {
+  const since = now - 15 * MINUTE;
+  return tasks
+    .filter(
+      (t) =>
+        !t.exchange &&
+        !t.routine &&
+        !t.fromRoutine &&
+        !t.route &&
+        t.purpose !== "avatar" &&
+        !(t.turn ?? "").startsWith("wake:") &&
+        (OPEN_STATES.includes(t.state) || Date.parse(t.finishedAt ?? "") >= since),
+    )
+    .slice(-10)
+    .map((t) => t.title.replace(/\s+/g, " ").trim().slice(0, 120));
+}
+
+/** B-182: the payload lines that end a run quietly when nothing new needs the user. */
+export function quietLines(userTasks: readonly string[]): string[] {
+  return [
+    "If the new messages hold only an acknowledgement, thanks, a greeting or an emoji, with no new fact, question, date, amount, name or document, end with `STATUS: nothing`.",
+    ...(userTasks.length
+      ? [
+          `Work the user started (live or finished in the last 15 min): ${userTasks.map((t) => `«${t}»`).join(", ")}. If one of them already covers these messages, end with \`STATUS: nothing\`.`,
+        ]
+      : []),
+  ];
 }
 
 /**
@@ -669,6 +773,8 @@ export type CheckWhy = "clock" | "poke";
 export interface CheckResult {
   status: "skipped" | "quiet" | "changed" | "waiting" | "held" | "fired" | "failed" | "gone";
   note?: string;
+  /** B-183: why a held run waits. */
+  wait?: "settle" | "owner" | "cap" | "gap";
 }
 
 /**
@@ -676,6 +782,25 @@ export interface CheckResult {
  * routine's run when a watched chat moved and the guard allows. Inside the queue.
  */
 export async function checkProbe(
+  rt: Runtime,
+  slug: string,
+  p: Probe,
+  why: CheckWhy,
+  now: number,
+): Promise<CheckResult> {
+  const res = await checkProbeOnce(rt, slug, p, why, now);
+  // B-183: a check that read its sources, in metrics.jsonl (codes only, never text).
+  if (res.status !== "skipped" && res.status !== "gone")
+    rt.metric(slug, {
+      kind: "probe-check",
+      routine: p.routineId,
+      outcome: res.status,
+      ...(res.wait ? { wait: res.wait } : {}),
+    });
+  return res;
+}
+
+async function checkProbeOnce(
   rt: Runtime,
   slug: string,
   p: Probe,
@@ -899,6 +1024,18 @@ export async function checkProbe(
     await save();
     return { status: "waiting", note: "a run is live" };
   }
+  // B-182: let a conversation settle, and hold while the user is in it. A poke goes now.
+  if (!p.pokedAt) {
+    const lastOut: Record<string, number> = {};
+    for (const x of reads) Object.assign(lastOut, x.lastOut ?? {});
+    const sg = settleGate(p, fresh, lastOut, now);
+    if (!sg.ok) {
+      p.retryAt = iso(sg.until);
+      p.counters.defers = (p.counters.defers ?? 0) + 1;
+      await save(true);
+      return { status: "held", note: sg.why, wait: sg.code };
+    }
+  }
   const caps = capsFor(rt, slug, now);
   const gate = wakeGate(p, now, caps);
   if (!gate.ok) {
@@ -915,7 +1052,7 @@ export async function checkProbe(
       );
     }
     await save(true);
-    return { status: "held", note: gate.why };
+    return { status: "held", note: gate.why, wait: gate.code === "gap" ? "gap" : "cap" };
   }
   // Fire. The marks read now become the cursor once the run settles.
   const cursorAfter: Record<string, string> = {};
@@ -932,6 +1069,7 @@ export async function checkProbe(
           `Woken from outside (bb agents routine poke)${p.pokeKeys.length ? `: ${p.pokeKeys.join(", ")}` : ""}.`,
         ]
       : []),
+    ...quietLines(recentUserTasks(record.tasks.tasks, now)),
   ].join("\n");
   let pendingSet = false;
   const res = await fireRoutine(rt, slug, r.id, {
@@ -956,6 +1094,7 @@ export async function checkProbe(
           seenAdd,
           firedAt,
           keys: fresh.map((f) => f.id),
+          why: p.pokedAt ? "poke" : "clock",
         };
         pendingSet = true;
       },
@@ -1022,7 +1161,61 @@ export async function probeRunSettled(rt: Runtime, slug: string, task: Task): Pr
   if (!task.routine) return;
   const file = await loadProbes(rt, slug);
   const p = file.probes.find((x) => x.pending?.run === task.routine?.run);
-  if (p && settlePending(rt, slug, p, Date.now())) await saveProbes(rt, slug);
+  const cause = p?.pending?.why ?? "clock";
+  if (p && settlePending(rt, slug, p, Date.now())) {
+    await saveProbes(rt, slug);
+    await probeRunMetric(rt, slug, p.routineId, task, cause);
+  }
+}
+
+/**
+ * Whether a routine run's end wakes the agent's front desk (a turn on the
+ * agent's own model): a result that is not quiet and not a failure, or a
+ * question routed to an agent. The same rule onWorkerOutcome follows.
+ */
+export function routineRunWakesDesk(task: Task): boolean {
+  if (task.state === "needs_you") return !!task.needsYou?.viaAgent;
+  if (!task.wake || (task.state !== "done" && task.state !== "review")) return false;
+  return !(task.routine?.quiet || task.result?.text === "");
+}
+
+/** B-183: how a probe-started run ended, and its tokens and cost when BB reports them. */
+export function probeRunOutcome(task: Task): "reported" | "quiet" | "question" | "failed" {
+  if (task.routine?.quiet || task.routine?.covered) return "quiet";
+  if (task.state === "failed" || task.state === "stopped") return "failed";
+  if (task.state === "needs_you") return "question";
+  return "reported";
+}
+
+async function probeRunMetric(
+  rt: Runtime,
+  slug: string,
+  routine: string,
+  task: Task,
+  cause: CheckWhy,
+) {
+  const outcome = probeRunOutcome(task);
+  let usage: { usedTokens?: number; cost?: { amount: number; currency: string } } | null = null;
+  if (task.threadId)
+    // At most 3 s: this runs in the agent's queue, and the numbers are optional.
+    usage = await Promise.race([
+      Promise.resolve()
+        .then(() => rt.sdk.threads.context({ threadId: task.threadId as string }))
+        .then((c) => (c?.usage ?? null) as typeof usage)
+        .catch(() => null),
+      new Promise<null>((r) => setTimeout(() => r(null), 3000).unref?.()),
+    ]);
+  rt.metric(slug, {
+    kind: "probe-run",
+    routine,
+    cause,
+    outcome,
+    desk: routineRunWakesDesk(task),
+    ...(typeof usage?.usedTokens === "number" ? { tokens: usage.usedTokens } : {}),
+    ...(usage?.cost && Number.isFinite(usage.cost.amount)
+      ? { cost: { amount: usage.cost.amount, currency: usage.cost.currency } }
+      : {}),
+  });
 }
 
 // ----- save from the chat ----------------------------------------------------------------

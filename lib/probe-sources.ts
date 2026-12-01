@@ -214,8 +214,10 @@ const q = (s: string) => `'${s.replace(/'/g, "''")}'`;
 export interface SourceRead {
   /** Highest row seen per chat key (rowid / message_id). */
   max: Record<string, string>;
-  /** Incoming rows after the cursor that no run has covered yet. */
-  fresh: Array<{ key: string; id: string }>;
+  /** Incoming rows after the cursor that no run has covered yet; `at` in ms when the store dates it. */
+  fresh: Array<{ key: string; id: string; at?: number }>;
+  /** B-182: per chat key, when the user last wrote there (ms); absent when unknown or the query failed. */
+  lastOut?: Record<string, number>;
   /** Telegram: rows after the cursor dated at or before coveredUntil, per key (highest id). */
   covered: Record<string, string>;
   /** Telegram: the snapshot file the link points at, and its age. */
@@ -253,8 +255,8 @@ async function readWa(
     .join(" OR ");
   const rows = await sql(
     s.path,
-    `SELECT 'max' AS k, chat_jid AS c, max(rowid) AS r, NULL AS id FROM messages WHERE chat_jid IN (${inList}) GROUP BY chat_jid
-     UNION ALL SELECT * FROM (SELECT 'new', chat_jid, rowid, id FROM messages
+    `SELECT 'max' AS k, chat_jid AS c, max(rowid) AS r, NULL AS id, NULL AS t FROM messages WHERE chat_jid IN (${inList}) GROUP BY chat_jid
+     UNION ALL SELECT * FROM (SELECT 'new', chat_jid, rowid, id, CAST(strftime('%s', timestamp) AS INTEGER) FROM messages
        WHERE (${after}) AND is_from_me = 0 AND CAST(strftime('%s', timestamp) AS INTEGER) > ${since}
        ORDER BY rowid LIMIT ${MAX_ROWS})`,
   );
@@ -262,8 +264,24 @@ async function readWa(
   for (const row of rows) {
     const key = chatKey(s, String(row.c));
     if (row.k === "max") out.max[key] = String(row.r);
-    else if (!st.seen.has(`${row.c}|${row.id}`)) out.fresh.push({ key, id: `${row.c}|${row.id}` });
+    else if (!st.seen.has(`${row.c}|${row.id}`))
+      out.fresh.push({ key, id: `${row.c}|${row.id}`, ...secAt(row.t) });
   }
+  // B-182: when the user last wrote in each chat. Timestamps only; a failure means no defer.
+  if (out.fresh.length)
+    out.lastOut = await sql(
+      s.path,
+      `SELECT chat_jid AS c, max(CAST(strftime('%s', timestamp) AS INTEGER)) AS t FROM messages
+       WHERE chat_jid IN (${inList}) AND is_from_me = 1 GROUP BY chat_jid`,
+    )
+      .then((r) =>
+        outMap(
+          r,
+          (c) => chatKey(s, c),
+          (t) => Number(t) * 1000,
+        ),
+      )
+      .catch(() => ({}));
   return out;
 }
 
@@ -304,9 +322,41 @@ async function readTg(
     if (Number.isFinite(at) && at <= until) {
       const prev = Number(out.covered[key] ?? 0);
       out.covered[key] = String(Math.max(prev, Number(row.r)));
-    } else out.fresh.push({ key, id: `${row.c}|${row.r}` });
+    } else out.fresh.push({ key, id: `${row.c}|${row.r}`, ...(Number.isFinite(at) ? { at } : {}) });
   }
+  if (out.fresh.length)
+    out.lastOut = await sql(
+      file,
+      `SELECT chat_id AS c, max(message_date) AS t FROM messages
+       WHERE chat_id IN (${s.chatIds.join(",")}) AND coalesce(is_outgoing, 0) = 1 GROUP BY chat_id`,
+    )
+      .then((r) =>
+        outMap(
+          r,
+          (c) => chatKey(s, c),
+          (t) => Date.parse(String(t)),
+        ),
+      )
+      .catch(() => ({}));
   return out;
+}
+
+const secAt = (t: unknown): { at?: number } => {
+  const n = Number(t);
+  return t !== null && t !== undefined && Number.isFinite(n) && n > 0 ? { at: n * 1000 } : {};
+};
+
+function outMap(
+  rows: Array<Record<string, unknown>>,
+  key: (chat: string) => string,
+  ms: (t: unknown) => number,
+): Record<string, number> {
+  const m: Record<string, number> = {};
+  for (const r of rows) {
+    const v = r.t === null || r.t === undefined ? Number.NaN : ms(r.t);
+    if (Number.isFinite(v) && v > 0) m[key(String(r.c))] = v;
+  }
+  return m;
 }
 
 export function readSource(
