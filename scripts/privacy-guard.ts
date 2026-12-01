@@ -8,7 +8,9 @@
 //   $BB_AGENTS_PRIVATE_DENYLIST
 //   ~/.config/bb-plugin-agents/private-denylist
 //   .private-denylist at the root of this checkout or of the main checkout
-// Without any of them only the generic patterns run. A value matches as a whole
+// Without any of them the hooks refuse (fail closed) and `bun run check` warns
+// and runs the generic patterns only; an empty file means «no private values».
+// File names are checked as well as contents. A value matches as a whole
 // word, ignoring case; letters and digits bound a word, `_` does not (so
 // mcp__name__tool matches). A hit names the file and the value's length,
 // never the value.
@@ -42,21 +44,43 @@ export const GENERIC: { why: string; re: RegExp; skip?: (m: string) => boolean }
     re: /(?<![\d.])100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}(?![\d])/g,
     skip: (m) => NEUTRAL_ADDRESSES.has(m),
   },
+  {
+    // Tailscale's IPv6 range (fd7a:115c:a1e0::/48): every address in it is a tailnet device.
+    why: "a tailnet (fd7a:115c:a1e0::/48) address",
+    re: /(?<![0-9a-f:])fd7a:115c:a1e0(?::[0-9a-f]{0,4}){1,5}(?![0-9a-f:])/gi,
+    // The range's own prefix names no device.
+    skip: (m) => /^fd7a:115c:a1e0::?$/i.test(m),
+  },
   { why: "a real BB thread or project id", re: /\b(thr|proj)_[a-z0-9]{10}\b/g },
 ];
 
-/** The private values from the local denylist files (see the header). */
-export function privateValues(root = repoRoot()): string[] {
+/**
+ * The local denylist files that exist (see the header). A named
+ * $BB_AGENTS_PRIVATE_DENYLIST that does not exist throws: a typo must not turn
+ * the check off. An existing empty file is a deliberate «no private values».
+ */
+export function denylistFiles(root = repoRoot()): string[] {
+  const named = process.env.BB_AGENTS_PRIVATE_DENYLIST ?? "";
+  if (named && !existsSync(named))
+    throw new Error(`privacy guard: BB_AGENTS_PRIVATE_DENYLIST names a missing file`);
   const common = git(root, ["rev-parse", "--git-common-dir"]).trim();
   const mainRoot = dirname(isAbsolute(common) ? common : resolve(root, common));
-  const files = [
-    process.env.BB_AGENTS_PRIVATE_DENYLIST ?? "",
-    join(homedir(), ".config", "bb-plugin-agents", "private-denylist"),
-    join(root, ".private-denylist"),
-    join(mainRoot, ".private-denylist"),
-  ].filter((f) => f && existsSync(f));
+  return [
+    ...new Set(
+      [
+        named,
+        join(homedir(), ".config", "bb-plugin-agents", "private-denylist"),
+        join(root, ".private-denylist"),
+        join(mainRoot, ".private-denylist"),
+      ].filter((f) => f && existsSync(f)),
+    ),
+  ];
+}
+
+/** The private values from the local denylist files. */
+export function privateValues(root = repoRoot()): string[] {
   const out = new Set<string>();
-  for (const f of new Set(files)) {
+  for (const f of denylistFiles(root)) {
     for (const l of readFileSync(f, "utf8").split("\n")) {
       const v = l.trim();
       if (v && !v.startsWith("#")) out.add(v);
@@ -110,19 +134,32 @@ export function publicFiles(root = repoRoot()): string[] {
     .filter((f) => f && !SKIP_FILE(f) && existsSync(join(root, f)));
 }
 
+/** A file's own name and path are public too. */
+const scanName = (f: string, values: readonly string[]) =>
+  scanText(`${f} (file name)`, f, values, []);
+
 export function scanTree(root = repoRoot(), values = privateValues(root)): string[] {
-  return publicFiles(root).flatMap((f) =>
-    scanText(f, readFileSync(join(root, f), "utf8"), values, allowedSpans(root, f)),
-  );
+  const all = git(root, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"])
+    .split("\0")
+    .filter(Boolean);
+  return [
+    ...all.flatMap((f) => scanName(f, values)),
+    ...publicFiles(root).flatMap((f) =>
+      scanText(f, readFileSync(join(root, f), "utf8"), values, allowedSpans(root, f)),
+    ),
+  ];
 }
 
 export function scanStaged(root = repoRoot(), values = privateValues(root)): string[] {
-  const files = git(root, ["diff", "--cached", "--name-only", "-z", "--diff-filter=ACMR"])
+  const names = git(root, ["diff", "--cached", "--name-only", "-z", "--diff-filter=ACMR"])
     .split("\0")
-    .filter((f) => f && !SKIP_FILE(f));
-  return files.flatMap((f) =>
-    scanText(f, git(root, ["show", `:${f}`]), values, allowedSpans(root, f)),
-  );
+    .filter(Boolean);
+  return [
+    ...names.flatMap((f) => scanName(f, values)),
+    ...names
+      .filter((f) => !SKIP_FILE(f))
+      .flatMap((f) => scanText(f, git(root, ["show", `:${f}`]), values, allowedSpans(root, f))),
+  ];
 }
 
 export function scanRange(
@@ -143,6 +180,8 @@ export function scanRange(
       .filter((l) => l.startsWith("+") && !l.startsWith("+++"))
       .join("\n");
     hits.push(...scanText(`${short} diff`, added, values, allowedSpans(root, "")));
+    const names = git(root, ["show", "--format=", "--name-only", "-z", sha]).split("\0");
+    for (const f of names.filter(Boolean)) hits.push(...scanName(`${short} ${f}`, values));
   }
   return hits;
 }
@@ -150,6 +189,34 @@ export function scanRange(
 if (import.meta.main) {
   const [mode, arg] = process.argv.slice(2);
   const root = repoRoot(process.cwd());
+  const hook = mode === "--staged" || mode === "--message" || mode === "--range";
+  if (mode && !hook) {
+    console.error(`privacy guard: unknown mode ${mode}`);
+    process.exit(2);
+  }
+  if ((mode === "--message" || mode === "--range") && !arg) {
+    console.error(`privacy guard: ${mode} needs an argument`);
+    process.exit(2);
+  }
+  let files: string[];
+  try {
+    files = denylistFiles(root);
+  } catch (err) {
+    console.error(err instanceof Error ? err.message : String(err));
+    process.exit(1);
+  }
+  // Fail closed in the hooks: no denylist means the owner's values are not
+  // checked. A contributor without private values points
+  // BB_AGENTS_PRIVATE_DENYLIST at an empty file. `bun run check` only warns.
+  if (!files.length) {
+    const how =
+      "no local denylist (~/.config/bb-plugin-agents/private-denylist, .private-denylist or $BB_AGENTS_PRIVATE_DENYLIST; an empty file means none)";
+    if (hook) {
+      console.error(`privacy guard: ${how}; refusing.`);
+      process.exit(1);
+    }
+    console.warn(`privacy guard: ${how}; generic patterns only.`);
+  }
   const hits =
     mode === "--staged"
       ? scanStaged(root)
