@@ -53,9 +53,11 @@
     "lint": "biome check .",
     "lint:fix": "biome check --write .",
     "test": "bun test lib --rerun-each 2",
-    "check": "bun run lint && bun run typecheck && bun run test",
+    "check": "bun run lint && bun run typecheck && bun run guard && bun run test",
     "build": "bun scripts/clean-tree.ts && bb plugin build",
-    "build:dev": "bb plugin build"
+    "build:dev": "bb plugin build",
+    "hooks": "git config core.hooksPath .githooks",
+    "guard": "bun scripts/privacy-guard.ts"
   },
   "dependencies": {
     "@get-bb/plugin-sdk": "0.6.157",
