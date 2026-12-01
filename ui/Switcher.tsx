@@ -119,7 +119,12 @@ export function SwitcherOverlay() {
     // BB's own Cmd+K from the page body (our intercept skips untrusted keys).
     // Checked live 01.12: sidebar activate("__bb__/search-threads") did nothing
     // on the web; it stays as the fallback when no handler took the key.
-    requestAnimationFrame(() => {
+    // BB ignores Mod+K while a modal is open: wait until ours is gone.
+    const handOver = (tries: number) => {
+      if (document.querySelector('[role="dialog"][aria-label="Switch agent"]') && tries > 0) {
+        setTimeout(() => handOver(tries - 1), 30);
+        return;
+      }
       (document.activeElement as HTMLElement | null)?.blur?.();
       const mac = isMac();
       const key = new KeyboardEvent("keydown", {
@@ -133,7 +138,8 @@ export function SwitcherOverlay() {
       document.body.dispatchEvent(key);
       if (!key.defaultPrevented)
         sidebar.actions.activate("__bb__/search-threads", { target: "current" });
-    });
+    };
+    setTimeout(() => handOver(20), 60);
   };
   const threadSearchRef = useRef(threadSearch);
   threadSearchRef.current = threadSearch;
