@@ -35,3 +35,38 @@ test("each prompt draws its own marker; a forged DATA>>> stays inside the data",
   expect(ap).toMatch(/<<<DATA_[0-9a-f]{12}/);
   expect(typeof verifierPrompt).toBe("function");
 });
+
+// B-194 (Security's audit H9): a check that ran a tool is not trusted.
+test("usedTool: a command or file change in the check's turn is caught; messages and reasoning are not", async () => {
+  const { usedTool } = await import("./verify.ts");
+  const row = (type: string, item: string) => ({ seq: 1, type, data: { item: { type: item } } });
+  expect(
+    usedTool([row("item/completed", "agentMessage"), row("item/completed", "reasoning")] as never),
+  ).toBeNull();
+  expect(usedTool([row("item/started", "commandExecution")] as never)).toBe("commandExecution");
+  expect(usedTool([row("item/completed", "fileChange")] as never)).toBe("fileChange");
+});
+
+test("B-194: any card in a check's thread is denied at once", async () => {
+  const { fakeRuntime } = await import("./fakes.ts");
+  const { verifierThreads } = await import("./verify.ts");
+  const resolves: unknown[] = [];
+  const { rt } = await fakeRuntime({
+    interactions: {
+      resolve: async (a: unknown) => {
+        resolves.push(a);
+        return {};
+      },
+    },
+  });
+  verifierThreads.add("thr_check");
+  rt.onInteractionPending(
+    { id: "thr_check" } as never,
+    { id: "pint_v", status: "pending" } as never,
+  );
+  await new Promise((r) => setTimeout(r, 0));
+  expect(resolves).toEqual([
+    { threadId: "thr_check", interactionId: "pint_v", resolution: { decision: "deny" } },
+  ]);
+  verifierThreads.delete("thr_check");
+});

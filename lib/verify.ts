@@ -255,6 +255,17 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 /** Verifier threads this plugin started, never a send target. */
 export const verifierThreads = new Set<string>();
 
+/** The first tool-like item a check's turn started (a command, a file change, a tool call), or null. */
+export function usedTool(rows: readonly EventRowLike[]): string | null {
+  for (const r of rows) {
+    if (r.type !== "item/completed" && r.type !== "item/started") continue;
+    const item = (r.data as { item?: { type?: string } } | undefined)?.item;
+    const t = item?.type ?? "";
+    if (t && !["agentMessage", "reasoning", "userMessage", "plan"].includes(t)) return t;
+  }
+  return null;
+}
+
 /**
  * One check: a fresh hidden thread on the configured checker model, one turn,
  * no tools, archived after. Also used by the approval check (lib/delegate.ts).
@@ -306,9 +317,16 @@ export async function runCheck(rt: Runtime, prompt: string, title: string): Prom
       const rows = (await rt.listEvents(
         thread.id,
         0,
-        [...TURN_EVENT_TYPES],
+        [...TURN_EVENT_TYPES, "item/started"],
         2_000,
       )) as EventRowLike[];
+      // B-194 (Security's audit H9): a check only reads its prompt. One that ran
+      // a command, edited a file or called a tool is not trusted.
+      const tool = usedTool(rows);
+      if (tool) {
+        await rt.sdk.threads.stop({ threadId: thread.id }).catch(() => null);
+        return { outage: `the check used a tool (${tool})`, model, ms: ms() };
+      }
       const done = reduceTurns(rows)[0];
       if (!done) continue;
       if (done.status === "completed") return { verdict: parseVerdict(done.text), model, ms: ms() };

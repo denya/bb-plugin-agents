@@ -4080,6 +4080,17 @@ export class Runtime {
   }
 
   onInteractionPending(thread: ThreadDto, interaction: Interaction): void {
+    // B-194: a send or approval check has no business asking for anything.
+    if (verifierThreads.has(thread.id)) {
+      void this.sdk.threads.interactions
+        .resolve({
+          threadId: thread.id,
+          interactionId: interaction.id,
+          resolution: { decision: "deny" },
+        } as never)
+        .catch(() => undefined);
+      return;
+    }
     const info = this.roles.get(thread.id);
     if (!info) {
       this.onRoutedThread(thread.id, "interaction", interaction);
