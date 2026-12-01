@@ -93,7 +93,9 @@ stays fast and cheap however long the topic lives.
     agent (`agentAsksPerHour`, `agentAsksPerDay`). An answer or approval from
     the agent that requested the work settles a question of that work and
     counts for its technical steps; it is never the user's permission for
-    money, messages to people or privacy.
+    money, messages to people or privacy. A request goes one agent far: the
+    asked agent answers, does the work with its own workers, or says who can;
+    it never passes the request on to a third agent.
 11. **Notes are rules, not logs.** A note is one rule, preference or stable fact
     the user stated, at most 500 characters, 5,000 in total. Notes with
     secrets, or with numbers that identify money or a document (passwords,

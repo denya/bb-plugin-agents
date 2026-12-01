@@ -95,7 +95,7 @@ async function userSays(rt: Rt, slug: string, text: string) {
 const lastUser = (rt: Rt, slug: string) =>
   [...rt.store.view(slug)].reverse().find((e) => e.kind === "user") as UserEntry;
 
-test("the source goes word for word; a second hop is labelled as an agent's request", async () => {
+test("the source goes word for word; a second hop is refused (B-188)", async () => {
   const rt = await world();
   await userSays(rt, "sandbox-a", "Ника подтвердила два заказа: 3 и 5 штук.");
   expect(
@@ -105,16 +105,12 @@ test("the source goes word for word; a second hop is labelled as an agent's requ
   expect(inB.text).toContain("SANDBOX A asks: Запиши подтверждённые заказы.");
   expect(inB.text).toContain("the user's message in the chat of SANDBOX A");
   expect(inB.text).toContain("«Ника подтвердила два заказа: 3 и 5 штук.»");
-  // B asks C in the turn of A's ask.
+  // B-188: B cannot pass A's request on to C; the refusal names A and C.
   runTurn(rt, "sandbox-b", inB.id);
-  expect(await ask(rt, "sandbox-b", { agent: "sandbox-c", request: "Проверь сумму." })).toEqual({
-    state: "sent",
-  });
-  const inC = lastUser(rt, "sandbox-c").text;
-  expect(inC).toContain(
-    "a request from the agent «SANDBOX A» to the agent «SANDBOX B», not the user's words",
-  );
-  expect(inC.split("the user's message").length - 1).toBe(1); // only inside A's own quoted source
+  const r = await ask(rt, "sandbox-b", { agent: "sandbox-c", request: "Проверь сумму." });
+  expect(JSON.stringify(r)).toContain("one agent far");
+  expect(JSON.stringify(r)).toContain("SANDBOX A");
+  expect(rt.store.view("sandbox-c").some((e) => e.kind === "user")).toBe(false);
   // No source at all: refused.
   startTurn(rt.store.require("sandbox-c").agent.frontDesk, null);
   expect(await ask(rt, "sandbox-c", { agent: "sandbox-a", request: "x" })).toHaveProperty(
@@ -151,16 +147,9 @@ test("depth, cycles and lineage through work and wakes", async () => {
   expect(await ask(rt, "sandbox-b", { agent: "sandbox-a", request: "обратно" })).toHaveProperty(
     "refused",
   );
-  expect(await ask(rt, "sandbox-b", { agent: "sandbox-c", request: "C, проверь." })).toEqual({
-    state: "sent",
-  });
-  const inC = lastUser(rt, "sandbox-c");
-  expect(inC.sender).toMatchObject({
-    exchange: { depth: 2, chain: ["sandbox-a", "sandbox-b", "sandbox-c"] },
-  });
-  runTurn(rt, "sandbox-c", inC.id);
-  expect(await ask(rt, "sandbox-c", { agent: "sandbox-a", request: "дальше" })).toMatchObject({
-    refused: expect.stringContaining("two agents"),
+  // B-188: the wake of work done for A is still A's request: one hop, no further.
+  expect(await ask(rt, "sandbox-b", { agent: "sandbox-c", request: "C, проверь." })).toMatchObject({
+    refused: expect.stringContaining("one agent far"),
   });
 });
 
@@ -791,25 +780,12 @@ test("B-141: a return of failed work lets the asker ask that agent again; a turn
   });
   expect(again.sender.kind === "agent" && again.sender.exchange.id).not.toBe(firstX?.id);
   expect(again.text).toContain("sent back to the agent «SANDBOX A»");
-  // A nested asker (C → A → B) asking B again stays inside C's request: depth 2.
+  // B-188: a nested asker (C → A) cannot pass C's request on to B: one hop.
   await userSays(rt, "sandbox-c", "Попроси A.");
   await ask(rt, "sandbox-c", { agent: "sandbox-a", request: "A, узнай у B." });
   runTurn(rt, "sandbox-a", lastUser(rt, "sandbox-a").id);
-  expect(await ask(rt, "sandbox-a", { agent: "sandbox-b", request: "B?" })).toEqual({
-    state: "sent",
-  });
-  runTurn(rt, "sandbox-b", lastUser(rt, "sandbox-b").id);
-  await rt.store.run("sandbox-b", () =>
-    returnFor(rt, "sandbox-b", { kind: "answer", text: "Не знаю.", turnId: "u9" }),
-  );
-  await drainReturns(rt);
-  runTurn(rt, "sandbox-a", lastUser(rt, "sandbox-a").id);
-  expect(await ask(rt, "sandbox-a", { agent: "sandbox-b", request: "B, ещё?" })).toEqual({
-    state: "sent",
-  });
-  expect(lastUser(rt, "sandbox-b").sender).toMatchObject({
-    exchange: { depth: 2, chain: ["sandbox-c", "sandbox-a", "sandbox-b"] },
-  });
+  const nested = await ask(rt, "sandbox-a", { agent: "sandbox-b", request: "B?" });
+  expect(JSON.stringify(nested)).toContain("one agent far");
   // C, whose request A answers, is still refused.
   expect(await ask(rt, "sandbox-a", { agent: "sandbox-c", request: "C?" })).toMatchObject({
     refused: expect.stringContaining("already part"),

@@ -19,7 +19,10 @@ import type {
   UserEntry,
 } from "./types.ts";
 
-const MAX_DEPTH = 2;
+// B-188: a request goes one agent far.
+// The asked agent answers, does the work with its own workers, or says who
+// can; it never asks, proposes to or hands off to a third agent.
+const MAX_DEPTH = 1;
 const PAIR_WINDOW = 10 * 60_000;
 const PAIR_MAX = 3;
 const HOUR_SETTING = "«Asks one agent may send per hour» (agentAsksPerHour)";
@@ -65,6 +68,8 @@ export function turnEntry(rt: Runtime, slug: string): UserEntry | null {
 export function userCommandTurn(rt: Runtime, slug: string): boolean {
   return turnOrigin(rt, slug) === "user" && !isTainted(rt, slug);
 }
+
+const nameOfSlug = (rt: Runtime, slug: string) => rt.store.get(slug)?.agent.name ?? slug;
 
 /** What started the running turn (see ExchangeRef.origin). */
 export function turnOrigin(rt: Runtime, slug: string): NonNullable<ExchangeRef["origin"]> {
@@ -338,15 +343,18 @@ export async function ask(
           : askContext(rt, from);
       const depth = ctx ? ctx.depth + 1 : 1;
       const chain = ctx ? ctx.chain : [from];
-      if (depth > MAX_DEPTH)
-        return {
-          refused:
-            "This request already passed through two agents; it cannot go further. Answer with what you have.",
-        };
       if (chain.includes(to))
         return {
           refused: `«${other.name}» is already part of this request; your answer goes back by itself. You can ask «${other.name}» again once this request is answered, or in reply to the user's own message.`,
         };
+      if (depth > MAX_DEPTH) {
+        const origin = nameOfSlug(rt, chain[0] ?? "");
+        return {
+          refused: opts.handoff
+            ? `Not passed on: a request goes one agent far. Your result goes back to «${origin}» by itself; say in it who should get it.`
+            : `Not passed on: a request goes one agent far. «${origin}» is told to ask «${other.name}» directly. Reply in one line that this is «${other.name}»'s matter.`,
+        };
+      }
       const items = rt.store.require(from).exchanges.items;
       const since = (ms: number) => items.filter((i) => now - Date.parse(i.askedAt) < ms);
       // B-141: an ask that was never delivered or whose work failed does not count.

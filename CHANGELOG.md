@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.85
+
+- A request goes one agent far: the asked agent answers, works with its own
+  workers or says who can; asking or handing off to a third agent is refused
+  with a line that names who should be asked directly. Work another agent
+  asked for returns to it only (B-188).
+
 ## 0.2.84
 
 - The read-only check is stricter and covers what Neon actually asks for:

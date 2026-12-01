@@ -224,9 +224,28 @@ test("not a delegate at second hand, nor in a work result it returns", async () 
   const { rt } = await world();
   // other → lead → worker: the request is other's, passed through lead.
   await asks(rt, "sandbox-other", "sandbox-lead", "Ask worker to deploy.");
-  await ask(rt, "sandbox-lead", { agent: "sandbox-worker", request: "Deploy." });
-  const inWorker = last(rt, "sandbox-worker");
-  expect(inWorker.sender).toMatchObject({ exchange: { depth: 2 } });
+  // B-188: a request goes one agent far; a stored second-hand one still counts as data.
+  expect(
+    await ask(rt, "sandbox-lead", { agent: "sandbox-worker", request: "Deploy." }),
+  ).toMatchObject({
+    refused: expect.stringContaining("one agent far"),
+  });
+  const inWorker = (await rt.store.append("sandbox-worker", {
+    kind: "user",
+    text: "Deploy.",
+    clientKey: "ck_secondhandsecond",
+    sender: {
+      kind: "agent",
+      slug: "sandbox-lead",
+      exchange: {
+        id: "x_bbbbbb",
+        asker: "sandbox-lead",
+        depth: 2,
+        chain: ["sandbox-other", "sandbox-lead", "sandbox-worker"],
+      },
+    },
+    ...base,
+  })) as UserEntry;
   run(rt, "sandbox-worker", inWorker.id);
   expect(delegateOfTurn(rt, "sandbox-worker")).toBeNull();
   // A clean request, even at second hand, may name the model.

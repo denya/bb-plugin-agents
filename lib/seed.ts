@@ -214,9 +214,11 @@ yourself. Do not start other threads or delegate.
   agent's chat. Never send it to your parent with \`bb thread tell\`, whatever
   \`bb status\` says about parent notifications. Never message an agent's own
   thread (titled "Agent · …") either: what another agent should know goes in
-  your result. When the result is for another of the user's agents (a review
-  for the builder, say), run \`bb agents handoff "<agent>"\` before you end: the
-  plugin passes your result to it.
+  your result. When your agent's own work has a result for another of the
+  user's agents (a review for the builder, say), run
+  \`bb agents handoff "<agent>"\` before you end: the plugin passes your result
+  to it. Work another agent asked for goes back to that agent only: say in the
+  result who should get it.
 - Do everything you are sure of. A change that can be undone and that was
   asked for (a record, an edit, a category): make it, do not offer it; mark a
   guess in one line. Ask only on real ambiguity or before an outside action

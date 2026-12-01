@@ -14,7 +14,7 @@ const LEAD = "lead-b181";
 const DES = "designer-b181";
 const TINK = "forge-b181";
 
-async function world(handoff: string) {
+async function world(handoff: string, ownWork = false) {
   const { rt } = await fakeRuntime({
     get: async (a: Record<string, unknown>) => ({ id: a.threadId, environmentId: null }),
     send: async () => ({ delivery: "sent", messageSequence: 1 }),
@@ -66,7 +66,9 @@ async function world(handoff: string) {
     needsYou: null,
     result: null,
     createdAt: new Date().toISOString(),
-    exchange: { id: "x_lead181", asker: LEAD, depth: 1, chain: [LEAD, DES] },
+    ...(ownWork
+      ? {}
+      : { exchange: { id: "x_lead181", asker: LEAD, depth: 1, chain: [LEAD, DES] } }),
     handoff,
   } as unknown as Task;
   rt.store.require(DES).tasks.tasks.push(task);
@@ -87,20 +89,26 @@ async function world(handoff: string) {
   return { rt, task, notices };
 }
 
-test("Designer's worker names Forge: its result reaches Forge as an ask, with the request's lineage", async () => {
-  const { rt, task, notices } = await world(TINK);
+test("B-188: Designer's own work names Forge: its result reaches Forge as an ask", async () => {
+  const { rt, task, notices } = await world(TINK, true);
   const inForge = rt.store.view(TINK).filter((e): e is UserEntry => e.kind === "user");
   expect(inForge).toHaveLength(1);
   expect(inForge[0]?.text).toContain("the card footer breaks inside words");
   const sender = inForge[0]?.sender as Extract<UserEntry["sender"], { kind: "agent" }>;
   expect(sender.slug).toBe(DES);
-  expect(sender.exchange.chain).toEqual([LEAD, DES, TINK]);
-  expect(sender.exchange.depth).toBe(2);
-  // Designer's own ask is recorded; nobody is woken back for it.
+  expect(sender.exchange.chain).toEqual([DES, TINK]);
+  expect(sender.exchange.depth).toBe(1);
   const item = rt.store.require(DES).exchanges.items[0];
   expect(item).toMatchObject({ to: TINK, wake: false });
   expect(notices().at(-1)?.text).toBe("«UI check of 0.2.61» was passed to «Forge».");
   expect(task.handoff).toBeNull();
+});
+
+test("B-188: work done for Lead is not handed on to Forge: one hop; one notice, Forge gets nothing", async () => {
+  const { rt, notices } = await world(TINK);
+  expect(rt.store.view(TINK).filter((e) => e.kind === "user")).toHaveLength(0);
+  expect(notices().at(-1)?.text).toContain("was not passed to");
+  expect(rt.store.require(DES).exchanges.items).toHaveLength(0);
 });
 
 test("a hand-off to an agent already in the request is refused with one notice", async () => {
