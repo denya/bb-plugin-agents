@@ -2035,7 +2035,8 @@ export function AgentChat({
         say(r.text, !r.ok);
       });
     }
-    if (e.action === "retry-front-desk") void act(() => rpc.call("frontdesk.retry", { slug }));
+    if (e.action === "retry-front-desk")
+      void act(() => rpc.call("frontdesk.retry", { slug, notice: e.id }));
     if (e.action === "send-anyway" && e.blockedId) {
       const id = e.blockedId;
       void act(() => rpc.call("route.sendAnyway", { slug, id }));

@@ -1388,8 +1388,8 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     "files.read": ({ slug, file }) => filesRead(rt, requireSlug(slug), file),
     "files.write": (input) => filesWrite(rt, { ...input, slug: requireSlug(input.slug) }),
     "agent.reset": ({ slug }) => store.run(requireSlug(slug), () => rt.resetCheck(slug, true)),
-    "frontdesk.retry": async ({ slug }) => {
-      await rt.retryFrontDesk(requireSlug(slug));
+    "frontdesk.retry": async ({ slug, notice }) => {
+      await rt.retryFrontDesk(requireSlug(slug), notice);
       return { ok: true as const };
     },
     "frontdesk.thread": ({ slug, purpose }) => {

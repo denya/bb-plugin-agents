@@ -440,7 +440,11 @@ export const rpcContract = defineRpcContract({
     input: z.object({ slug }).strict(),
     output: z.object({ cleared: z.boolean(), reason: z.string().optional() }),
   },
-  "frontdesk.retry": { input: z.object({ slug }).strict(), output: ok },
+  "frontdesk.retry": {
+    // B-013 L1: the notice whose Retry was pressed; its turn's message is resent.
+    input: z.object({ slug, notice: z.string().min(1).max(80).optional() }).strict(),
+    output: ok,
+  },
   "frontdesk.thread": {
     input: z.object({ slug, purpose: z.enum(["diagnostics", "interaction"]) }).strict(),
     output: z.object({ threadId: z.string().nullable() }),

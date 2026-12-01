@@ -1774,7 +1774,7 @@ export class Runtime {
    * turn with its recorded model, so a model fixed in settings since then
    * would fail again; in that case the last message is sent again instead.
    */
-  async retryFrontDesk(slug: string): Promise<void> {
+  async retryFrontDesk(slug: string, noticeId?: string): Promise<void> {
     await this.store.run(slug, async () => {
       const fd = this.store.require(slug).agent.frontDesk;
       if (!fd.threadId) throw new Error("The agent has no conversation yet.");
@@ -1782,9 +1782,18 @@ export class Runtime {
       const rows = await this.listEvents(threadId, 0, ["client/turn/requested"], 10_000);
       const last = rows[rows.length - 1];
       const lastModel = ((last?.data ?? {}) as { execution?: { model?: string } }).execution?.model;
-      const entry = [...this.store.view(slug)]
-        .reverse()
-        .find((e): e is UserEntry => e.kind === "user" && e.delivery !== "failed");
+      // B-013 L1: the message the pressed notice is about, not just the last one.
+      const notice = noticeId ? this.store.entry(slug, noticeId) : undefined;
+      const named =
+        notice?.kind === "notice" && notice.retryEntry
+          ? this.store.entry(slug, notice.retryEntry)
+          : undefined;
+      const entry =
+        named?.kind === "user"
+          ? named
+          : [...this.store.view(slug)]
+              .reverse()
+              .find((e): e is UserEntry => e.kind === "user" && e.delivery !== "failed");
       // Compare with the model resolved for that entry (pick › agent › settings).
       const want = entry ? this.deskModel(slug, entry.pick ?? null) : null;
       const same =
@@ -2042,6 +2051,7 @@ export class Runtime {
           level: "error",
           text: "Your message was not answered: a message from another thread came in during the turn. Retry to send it again.",
           action: "retry-front-desk",
+          ...(mixedKey ? { retryEntry: mixedKey } : {}),
           eventKey: `${threadId}:${o.turnId}:mixed`,
         });
       else this.bb.log.info(`unsolicited front-desk turn ${o.turnId} of ${slug} not published`);
@@ -2108,6 +2118,7 @@ export class Runtime {
           level: "error",
           text: `The agent's turn failed${o.error ? `: ${scrub(o.error).slice(0, 300)}` : "."}`,
           action: "retry-front-desk",
+          ...(turnKey ? { retryEntry: turnKey } : {}),
           eventKey: `${threadId}:${o.turnId}:failed`,
         });
     } else if (o.status === "interrupted") {
@@ -2259,6 +2270,7 @@ export class Runtime {
       level: "info",
       text: "The agent did not answer this message.",
       action: "retry-front-desk",
+      retryEntry: entryId,
       eventKey: `${threadId}:${o.turnId}:unanswered`,
     });
   }

@@ -589,6 +589,8 @@ export interface NoticeEntry extends ChatBase {
   /** With action "routine-edit": the routine and its proposal (Routine.pendingEdit.proposedAt). */
   routineId?: string;
   editAt?: string;
+  /** B-013 L1, with action "retry-front-desk": the message whose turn this notice is about. */
+  retryEntry?: string;
   /** With action "send-anyway": the kept message (AgentJson.blockedSends). */
   blockedId?: string;
   /** The front-desk approval it announced is over: its turn ended (B-044). */
