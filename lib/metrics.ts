@@ -21,7 +21,17 @@ export type MetricEvent =
       kind: "refusal";
       /** B-219: `handoff` is a worker's result another agent's checks sent back; `tool` a front-desk tool's pre-check. */
       check: "send" | "approval" | "followup" | "handoff" | "tool";
-      reason: "fail" | "outage" | "duplicate" | "match" | RefusalCode | "refused" | "undeliverable";
+      reason:
+        | "fail"
+        | "outage"
+        | "duplicate"
+        | "match"
+        | RefusalCode
+        | "refused"
+        | "undeliverable"
+        | "routine"
+        | "cycle"
+        | "redirect";
     }
   /** B-220: one step of a request between agents (codes and counts only). */
   | {

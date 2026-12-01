@@ -88,7 +88,11 @@ async function world(handoff: string, ownWork = false) {
   );
   const notices = () =>
     rt.store.view(DES).filter((e): e is NoticeEntry => e.kind === "notice") as NoticeEntry[];
-  await waitFor(() => notices().some((n) => /passed to|came back from/.test(n.text)));
+  await waitFor(
+    () =>
+      notices().some((n) => /passed to|goes back to|stays here/.test(n.text)) ||
+      metrics.some((m) => m.kind === "refusal"),
+  );
   return { rt, task, notices, metrics };
 }
 
@@ -109,23 +113,33 @@ test("B-188: Designer's own work names Forge: its result reaches Forge as an ask
   expect(task.handoff).toBeNull();
 });
 
-test("B-188: work done for Lead is not handed on to Forge: one hop; one notice, Forge gets nothing", async () => {
-  const { rt, notices } = await world(TINK);
+test("red alerts: work done for Lead names Forge: the result goes back to Lead with a line naming Forge, no refusal", async () => {
+  const { rt, notices, metrics } = await world(TINK);
   expect(rt.store.view(TINK).filter((e) => e.kind === "user")).toHaveLength(0);
-  expect(notices().at(-1)?.text).toContain("came back from «Forge»");
-  expect(rt.store.require(DES).exchanges.items).toHaveLength(0);
-});
-
-test("B-219: a refused hand-off is one grey line, no error notice, one refusal metric", async () => {
-  const { rt, notices, metrics } = await world(LEAD);
-  const handoff = notices().filter((n) => /came back from|passed to/.test(n.text));
-  expect(handoff).toHaveLength(1);
-  expect(handoff[0]).toMatchObject({ level: "info" });
-  expect(handoff[0]?.text).toContain("«UI check of 0.2.61» came back from «Lead»");
+  expect(notices().at(-1)).toMatchObject({
+    level: "info",
+    text: "«UI check of 0.2.61» goes back to «Lead» with its result, naming «Forge».",
+  });
   expect(notices().some((n) => n.level === "error")).toBe(false);
   expect(rt.store.require(DES).exchanges.items).toHaveLength(0);
+  // Lead gets a line naming Forge (no wake: the result itself wakes Lead).
+  const { drainReturns } = await import("./exchange.ts");
+  await drainReturns(rt);
+  const lines = rt.store.view(LEAD).filter((e) => e.kind === "relay");
+  expect(lines.map((e) => (e.kind === "relay" ? e.text : ""))).toEqual([
+    "The work «UI check of 0.2.61» says its result is for «Forge». Ask «Forge» yourself if it should go there.",
+  ]);
+  expect(metrics.filter((m) => m.kind === "refusal")).toEqual([
+    { kind: "refusal", check: "handoff", reason: "redirect" },
+  ]);
+});
+
+test("red alerts: a hand-off to the agent that asked for the work is quiet: no notice, one metric", async () => {
+  const { rt, notices, metrics } = await world(LEAD);
+  expect(notices().filter((n) => /passed|goes back|stays/.test(n.text))).toHaveLength(0);
+  expect(rt.store.require(DES).exchanges.items).toHaveLength(0);
   const refusals = metrics.filter((m) => m.kind === "refusal");
-  expect(refusals).toEqual([{ kind: "refusal", check: "handoff", reason: "refused" }]);
+  expect(refusals).toEqual([{ kind: "refusal", check: "handoff", reason: "cycle" }]);
   // Counts and codes only: no text, names or ids.
   expect(JSON.stringify(refusals)).not.toMatch(/Lead|UI check|t_b181/);
 });
@@ -133,6 +147,26 @@ test("B-219: a refused hand-off is one grey line, no error notice, one refusal m
 test("B-219: a hand-off that goes through writes no refusal metric", async () => {
   const { metrics } = await world(TINK, true);
   expect(metrics.filter((m) => m.kind === "refusal")).toHaveLength(0);
+});
+
+test("red alerts: a routine run's result stays with its agent, quietly", async () => {
+  const { planHandoff } = await import("./handoffPlan.ts");
+  const routine = { routine: { id: "rt_x" }, exchange: undefined } as never;
+  expect(planHandoff(DES, routine, TINK)).toEqual({ kind: "stay", why: "routine" });
+  const born = { fromRoutine: true } as never;
+  expect(planHandoff(DES, born, TINK)).toEqual({ kind: "stay", why: "routine" });
+});
+
+test("red alerts: old «was not passed to» error notices are shown grey; real faults stay red", async () => {
+  const { shownLevel } = await import("./handoffPlan.ts");
+  expect(
+    shownLevel({
+      level: "error",
+      text: "«Agents: блокеры» was not passed to «security»: A routine run's result is not handed on to another agent.",
+    }),
+  ).toBe("info");
+  expect(shownLevel({ level: "error", text: "The agent's turn failed: boom" })).toBe("error");
+  expect(shownLevel({ level: "info", text: "x" })).toBe("info");
 });
 
 test("B-196: a routine run's result is not handed on", async () => {

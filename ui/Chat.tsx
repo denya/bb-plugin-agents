@@ -53,6 +53,7 @@ import {
   scrollsByInput,
   wasAtBottomBefore,
 } from "../lib/chatScroll.ts";
+import { shownLevel } from "../lib/handoffPlan.ts";
 import type { TaskView } from "../lib/ops.ts";
 import { answeredAsks, peerFold, peerSummary } from "../lib/peerLine.ts";
 import { chatLang, groupStacks, type StackItem, stackOpen } from "../lib/peerStack.ts";
@@ -1054,9 +1055,12 @@ function Notice({
   return (
     <div
       // B-177: the text wraps (a URL too) and the buttons move under it on a narrow column.
-      className={`my-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs ${entry.level === "error" ? "text-destructive-text" : "text-muted-foreground"}`}
+      className={`my-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs ${shownLevel(entry) === "error" ? "text-destructive-text" : "text-muted-foreground"}`}
     >
-      <Icon name={entry.level === "error" ? "AlertCircle" : "Info"} className="size-3.5 shrink-0" />
+      <Icon
+        name={shownLevel(entry) === "error" ? "AlertCircle" : "Info"}
+        className="size-3.5 shrink-0"
+      />
       <span className="min-w-[12rem] flex-1 break-words [overflow-wrap:anywhere]">
         {entry.settled ? `${entry.text.replace(/\.$/, "")}: answered.` : entry.text}
       </span>

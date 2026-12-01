@@ -37,6 +37,7 @@ import {
 import {
   ask,
   askerOfTurn,
+  queueReturn,
   ROUTINE_CODE_BAN,
   returnFor,
   returnForEnded,
@@ -46,6 +47,7 @@ import {
 import { chainAfter, type Link, linkKey, nextLink, parseRows } from "./fallback.ts";
 import { type FileContext, fileLinks } from "./files.ts";
 import { settleEdits } from "./foreignEdit.ts";
+import { planHandoff } from "./handoffPlan.ts";
 import { stepLines } from "./handover.ts";
 import { chatNum, newAttachmentHandle, newTicket, wakeRefOf } from "./ids.ts";
 import { conversationLanguage, expectedLanguage, wrongScript } from "./language.ts";
@@ -642,6 +644,26 @@ export class Runtime {
     } catch (err) {
       this.bb.log.warn(`signal failed: ${errMessage(err)}`);
     }
+  }
+
+  /**
+   * Red alerts: a message from another thread or plugin that
+   * reaches an agent's front desk while it answers the user waits until that
+   * turn ends, then runs as its own turn, instead of being steered into the
+   * user's answer ("Your message was not answered"). In-memory only: the
+   * dispatch hook must decide in milliseconds. Null: let it through.
+   */
+  foreignDispatchWait(threadId: string, originPluginId: string | null): string | null {
+    if (originPluginId === this.bb.pluginId) return null;
+    const info = this.roles.get(threadId);
+    if (info?.role !== "front-desk") return null;
+    const fd = this.store.get(info.slug)?.agent.frontDesk;
+    if (!fd || fd.threadId !== threadId || !fd.turnEntryId) return null;
+    const e = this.store.entry(info.slug, fd.turnEntryId);
+    if (e?.kind !== "user" || e.sender.kind !== "user") return null;
+    // A turn mark left behind (a crash) must not hold other threads for good.
+    if (Date.now() - Date.parse(e.ts) > 30 * 60_000) return null;
+    return "The agent is answering the user; this message goes in when that answer ends.";
   }
 
   /**
@@ -2717,6 +2739,42 @@ export class Runtime {
     task.handoff = null;
     this.timers.after(0, () => {
       void (async () => {
+        const target = this.store
+          .slugs()
+          .find(
+            (s) => s === to || this.store.get(s)?.agent.name.toLowerCase() === to.toLowerCase(),
+          );
+        const name = (s: string) => this.store.get(s)?.agent.name ?? s;
+        const key = `${task.ref}:${rev}:handoff`;
+        const plan = planHandoff(slug, task, target ?? null);
+        // Red alerts: no handoff ends in a refusal; each outcome is counted.
+        if (plan.kind === "stay") {
+          this.metric(slug, { kind: "refusal", check: "handoff", reason: plan.why });
+          return;
+        }
+        if (plan.kind === "redirect") {
+          this.metric(slug, { kind: "refusal", check: "handoff", reason: "redirect" });
+          const x = task.exchange;
+          await this.store.run(slug, async () => {
+            if (x)
+              await queueReturn(this, slug, {
+                asker: plan.asker,
+                from: slug,
+                exchange: x.id,
+                kind: "progress",
+                text: `The work «${task.title}» says its result is for «${name(target ?? to)}». Ask «${name(target ?? to)}» yourself if it should go there.`,
+                title: task.title,
+                key: `${key}:named`,
+              });
+            await this.append(slug, {
+              kind: "notice",
+              level: "info",
+              text: `«${task.title}» goes back to «${name(plan.asker)}» with its result, naming «${name(target ?? to)}».`,
+              eventKey: key,
+            });
+          });
+          return;
+        }
         const out = await ask(
           this,
           slug,
@@ -2728,9 +2786,8 @@ export class Runtime {
           },
           { handoff: task },
         ).catch((e: unknown) => ({ refused: errMessage(e), thrown: true as const }));
-        // B-219: another agent's checks sending the result back is a disagreement,
-        // a grey line; only a thrown exception is a fault. A failed delivery
-        // already left its own red notice in ask().
+        // B-219: a refusal is a grey line; only a thrown exception is a fault.
+        // A failed delivery already left its own red notice in ask().
         const thrown = "thrown" in out;
         if ("refused" in out && !thrown)
           this.metric(slug, {
@@ -2738,16 +2795,15 @@ export class Runtime {
             check: "handoff",
             reason: "fault" in out ? "undeliverable" : "refused",
           });
-        const name = this.store.get(to)?.agent.name ?? to;
         await this.store.run(slug, () =>
           this.append(slug, {
             kind: "notice",
             level: thrown ? "error" : "info",
             text:
               "refused" in out
-                ? `«${task.title}» came back from «${name}»: ${out.refused}`
-                : `«${task.title}» was passed to «${name}».`,
-            eventKey: `${task.ref}:${rev}:handoff`,
+                ? `«${task.title}» stays here, not passed to «${name(target ?? to)}»: ${out.refused}`
+                : `«${task.title}» was passed to «${name(target ?? to)}».`,
+            eventKey: key,
           }),
         );
       })();
