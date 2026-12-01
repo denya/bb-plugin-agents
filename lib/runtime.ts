@@ -62,6 +62,7 @@ import {
   sendQuestion,
 } from "./questionRoute.ts";
 import { newQuestionId, questionsToSettle, type ToSettle } from "./questions.ts";
+import { readOnlyCommand } from "./readOnlyCommand.ts";
 import { quoteOf, replyLine, turnOfKeys, turnWork, workOf } from "./reply.ts";
 import { resetDecision } from "./reset.ts";
 import type { RoleInfo, Roles } from "./roles.ts";
@@ -228,6 +229,25 @@ export function ownToolCard(i: {
     /^agents_[a-z_]+$/.test(s.tool ?? "") &&
     (i.payload.availableDecisions ?? ["allow_once"]).includes("allow_once")
   );
+}
+
+/** The command of a provider's approval card for a read-only shell command; null otherwise. */
+export function readOnlyCard(i: {
+  origin?: { kind?: string } | null;
+  payload?: unknown;
+}): string | null {
+  const p = i.payload as
+    | {
+        kind?: string;
+        subject?: { kind?: string; command?: string } | null;
+        availableDecisions?: string[];
+      }
+    | undefined;
+  const s = p?.subject;
+  if (i.origin?.kind !== "provider" || p?.kind !== "approval" || s?.kind !== "command") return null;
+  const decisions = p.availableDecisions ?? [];
+  if (decisions.length && !decisions.includes("allow_once")) return null;
+  return typeof s.command === "string" && readOnlyCommand(s.command) ? s.command : null;
 }
 
 export function clock(ms: number, timeZone?: string): string {
@@ -4031,6 +4051,8 @@ export class Runtime {
       // The plugin's own tools check who may do what
       // themselves; a provider's card for one of them is approved at once.
       if (await this.allowOwnTool(thread.id, interaction)) return;
+      if (info.role !== "front-desk" && (await this.allowWorkerRead(thread.id, interaction)))
+        return;
       if (info.role === "front-desk") {
         await this.append(info.slug, {
           kind: "notice",
@@ -4164,6 +4186,29 @@ export class Runtime {
       return true;
     } catch (err) {
       this.bb.log.warn(`own tool card ${i.id}: ${errMessage(err)}`);
+      return false;
+    }
+  }
+
+  /**
+   * A provider's card asking to run a read-only shell command in a worker that
+   * runs in auto mode: allowed once, with no card (Antigravity's own auto mode
+   * still asks before commands it cannot classify).
+   */
+  private async allowWorkerRead(threadId: string, interaction: Interaction): Promise<boolean> {
+    if (this.settings.workerPermissionMode !== "auto") return false;
+    const command = readOnlyCard(interaction);
+    if (!command) return false;
+    try {
+      await this.sdk.threads.interactions.resolve({
+        threadId,
+        interactionId: interaction.id,
+        resolution: { decision: "allow_once", grantedPermissions: null },
+      } as never);
+      this.bb.log.info(`allowed a read-only command in ${threadId}: ${command.slice(0, 120)}`);
+      return true;
+    } catch (err) {
+      this.bb.log.warn(`read-only card ${interaction.id}: ${errMessage(err)}`);
       return false;
     }
   }

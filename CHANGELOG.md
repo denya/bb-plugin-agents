@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.81
+
+- A worker in auto mode no longer stops on a card for a shell command that
+  only reads (find, rg, ls, cat, git log and the like, no writing, chaining
+  or secret paths): the plugin approves it once. Neon's own auto mode still
+  asked for such commands, and each card woke the agent's chat.
+
 ## 0.2.80
 
 - agents_question_answer takes ids of 8–12 characters: a proposed change's
