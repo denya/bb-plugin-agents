@@ -1,0 +1,4 @@
+#!/bin/sh
+# Privacy guard (scripts/privacy-guard.ts): no owner data in the commit message.
+command -v bun >/dev/null 2>&1 || { echo "privacy guard: bun is not on PATH" >&2; exit 1; }
+exec bun "$(git rev-parse --show-toplevel)/scripts/privacy-guard.ts" --message "$1"

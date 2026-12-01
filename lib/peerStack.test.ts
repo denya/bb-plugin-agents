@@ -80,9 +80,18 @@ test("labels: Russian plurals, names, span, language", () => {
   expect(namesLabel(["Forge", "Architect", "Forge"], "ru")).toBe("Forge, Architect");
   expect(namesLabel(["A", "B", "C", "D"], "ru")).toBe("A, B и ещё 2");
   expect(namesLabel(["A", "B", "C"], "en")).toBe("A, B and 1 more");
-  const t = (iso: string) => iso.slice(11, 16);
-  expect(spanLabel("2026-12-01T14:02:00Z", "2026-12-01T14:31:00Z", t)).toBe("14:02–14:31");
-  expect(spanLabel("2026-12-01T14:02:00Z", "2026-12-01T14:02:40Z", t)).toBe("14:02");
+  const ru = { locale: "ru-RU", timeZone: "UTC" };
+  const us = { locale: "en-US", timeZone: "UTC" };
+  expect(spanLabel("2026-12-01T14:02:00Z", "2026-12-01T14:31:00Z", ru)).toBe("14:02–14:31");
+  expect(spanLabel("2026-12-01T14:02:00Z", "2026-12-01T14:02:40Z", ru)).toBe("14:02");
+  // AGT-183: 12-hour time, numeric hour, one AM/PM at the end.
+  const pm = (s: string) => s.replace(/\s/g, " ");
+  expect(pm(spanLabel("2026-12-01T19:51:00Z", "2026-12-01T21:44:00Z", us))).toBe("7:51–9:44 PM");
+  expect(pm(spanLabel("2026-12-01T11:50:00Z", "2026-12-01T12:26:00Z", us))).toBe(
+    "11:50 AM–12:26 PM",
+  );
+  expect(pm(spanLabel("2026-12-01T09:05:00Z", "2026-12-01T09:05:30Z", us))).toBe("9:05 AM");
+  expect(spanLabel("bad", "2026-12-01T14:31:00Z", ru)).toBe("14:31");
   expect(chatLang(["Hello there", "Привет"])).toBe("ru");
   expect(chatLang(["Привет", "Thanks for the report"])).toBe("en");
   expect(chatLang(["¿Qué tal?"])).toBe("es");

@@ -11,11 +11,17 @@
   routine work for the plugin team too, and lets no routine work send to
   Telegram, WhatsApp or Gmail (drafts only). Re-run
   `scripts/install-protect-plugin.sh`; see docs/PROTECT-PLUGIN.md.
-- Unpublished history no longer holds an address or login of the owner.
+- Unpublished history no longer holds an address, login or machine of the
+  owner; the Telegram live-ids writer is no longer in the repository (the
+  plugin still reads a `live-ids.log` next to an archive when one exists).
+- Privacy guard: `bun run check` and the git hooks (`bun run hooks`:
+  pre-commit, commit-msg, pre-push) refuse tailnet addresses, home paths and
+  the values in a local denylist kept outside git (scripts/privacy-guard.ts).
 - The search button keeps its 44 px hit area at every width (AGT-190).
 - Agent message stacks always show their count and time span, even in a
   narrow column, and folding one at the end of the chat keeps its header in
-  place (AGT-183).
+  place (AGT-183). Below the wide layout the failed and starred marks sit on
+  the first line, and 12-hour time reads «7:51–9:44 PM».
 
 ## 0.3.1 — bugfix
 
