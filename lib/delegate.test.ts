@@ -224,11 +224,10 @@ test("not a delegate at second hand, nor in a work result it returns", async () 
   const { rt } = await world();
   // other → lead → worker: the request is other's, passed through lead.
   await asks(rt, "sandbox-other", "sandbox-lead", "Ask worker to deploy.");
-  // B-188: a request goes one agent far; a stored second-hand one still counts as data.
-  expect(
-    await ask(rt, "sandbox-lead", { agent: "sandbox-worker", request: "Deploy." }),
-  ).toMatchObject({
-    refused: expect.stringContaining("one agent far"),
+  // B-205: the worker's own delegate relays it as a fresh request (its own word);
+  // a stored second-hand entry (depth 2, from before) still counts as data.
+  expect(await ask(rt, "sandbox-lead", { agent: "sandbox-worker", request: "Deploy." })).toEqual({
+    state: "sent",
   });
   const inWorker = (await rt.store.append("sandbox-worker", {
     kind: "user",
