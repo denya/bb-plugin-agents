@@ -59,7 +59,8 @@ function foreignModal(): boolean {
 export function mountSwitcherKey({ signal }: { signal: AbortSignal }): () => void {
   const mac = isMac();
   const onKey = (e: globalThis.KeyboardEvent) => {
-    if (!isSwitcherKey(e, mac)) return;
+    // A synthetic key is the switcher's own hand-over to BB's thread search.
+    if (!e.isTrusted || !isSwitcherKey(e, mac)) return;
     if (document.documentElement.hasAttribute(STEP_ASIDE_MARK)) return;
     if (!focusInPanel() || foreignModal()) return;
     // No overlay mounted (the slot missing or broken): the key stays BB's.
@@ -114,7 +115,25 @@ export function SwitcherOverlay() {
 
   const threadSearch = () => {
     setOpen(false);
-    sidebar.actions.activate("__bb__/search-threads", { target: "current" });
+    before.current = null;
+    // BB's own Cmd+K from the page body (our intercept skips untrusted keys).
+    // Checked live 01.12: sidebar activate("__bb__/search-threads") did nothing
+    // on the web; it stays as the fallback when no handler took the key.
+    requestAnimationFrame(() => {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+      const mac = isMac();
+      const key = new KeyboardEvent("keydown", {
+        key: "k",
+        code: "KeyK",
+        metaKey: mac,
+        ctrlKey: !mac,
+        bubbles: true,
+        cancelable: true,
+      });
+      document.body.dispatchEvent(key);
+      if (!key.defaultPrevented)
+        sidebar.actions.activate("__bb__/search-threads", { target: "current" });
+    });
   };
   const threadSearchRef = useRef(threadSearch);
   threadSearchRef.current = threadSearch;
