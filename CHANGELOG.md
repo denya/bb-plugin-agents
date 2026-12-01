@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.73
+
+- The work card footer wraps between its items (model, matter, duration,
+  time) instead of inside them; a long matter title is cut with «…»; the ⋯
+  menu is a 28 px target (36 px on touch).
+
 ## 0.2.72
 
 - A change to running work from an agent that did not ask for it is no

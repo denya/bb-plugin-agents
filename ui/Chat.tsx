@@ -2233,7 +2233,7 @@ export function AgentChat({
         // The task's last card says it was closed: its "closed" line itself is hidden.
         const closedHere = !link && task?.state === "closed" && lastCardOfTask.get(e.task) === e.id;
         const footer = link ? (
-          <div className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground opacity-60 transition-opacity group-focus-within/msg:opacity-100 group-hover/msg:opacity-100">
+          <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-muted-foreground opacity-60 transition-opacity group-focus-within/msg:opacity-100 group-hover/msg:opacity-100">
             <button
               type="button"
               className="rounded px-1 hover:bg-state-hover hover:text-foreground"
@@ -2246,15 +2246,24 @@ export function AgentChat({
             >
               Open thread
             </button>
-            {e.ranMs !== undefined ? <span>· {duration(e.ranMs)}</span> : null}
-            <span>· {timeLabel(e.ts)}</span>
+            {e.ranMs !== undefined ? (
+              <span className="whitespace-nowrap">· {duration(e.ranMs)}</span>
+            ) : null}
+            <span className="whitespace-nowrap">· {timeLabel(e.ts)}</span>
           </div>
         ) : (
-          <div className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground opacity-60 transition-opacity group-focus-within/msg:opacity-100 group-hover/msg:opacity-100">
-            {e.model ? <span>{e.model}</span> : null}
-            {task?.matter ? <span>· matter: {task.matter.title}</span> : null}
-            {e.ranMs !== undefined ? <span>· {duration(e.ranMs)}</span> : null}
-            <span>· {timeLabel(e.ts)}</span>
+          <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-muted-foreground opacity-60 transition-opacity group-focus-within/msg:opacity-100 group-hover/msg:opacity-100">
+            {e.model ? <span className="whitespace-nowrap">{e.model}</span> : null}
+            {task?.matter ? (
+              // B-176: a long matter title is cut, never broken inside the other items.
+              <span className="min-w-0 max-w-full truncate" title={task.matter.title}>
+                · matter: {task.matter.title}
+              </span>
+            ) : null}
+            {e.ranMs !== undefined ? (
+              <span className="whitespace-nowrap">· {duration(e.ranMs)}</span>
+            ) : null}
+            <span className="whitespace-nowrap">· {timeLabel(e.ts)}</span>
             {thread ? (
               <button
                 type="button"
@@ -2325,7 +2334,8 @@ export function AgentChat({
                   aria-label="More"
                   aria-haspopup="menu"
                   aria-expanded={menu === e.id}
-                  className="rounded px-1 hover:bg-state-hover hover:text-foreground"
+                  // B-176: a real target (28 px, 36 px on touch), not the 20×16 px glyph.
+                  className="-my-1.5 inline-flex h-7 min-w-7 items-center justify-center rounded px-1.5 hover:bg-state-hover hover:text-foreground pointer-coarse:h-9 pointer-coarse:min-w-9"
                   onClick={() => setMenu(menu === e.id ? null : e.id)}
                 >
                   ⋯
