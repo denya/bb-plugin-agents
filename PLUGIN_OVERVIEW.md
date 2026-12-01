@@ -1,27 +1,54 @@
 ## What it is
 
-A front desk for your long-running agents. Each agent owns one topic, such as a house, money or a product, and has one chat. You write or dictate there. The agent replies in a line, hands the work to background threads and posts each result back as a card with its tables, charts and files.
+Agents for everything you do, not only for code. Give each area of your life an agent: money, family, a car sale, a product. You write or dictate in its chat. Under the hood the agent orchestrates an ensemble of BB threads on different models and brings back one answer, with tables, charts and files. You never open those threads.
 
-## Why
+It is a harness on top of the harnesses you already have, like a matryoshka: your computer, your Claude Code and Codex threads, your skills and model rules, with agents above them.
 
-A topic you work on for weeks soon has a dozen BB threads, each with a huge context, and you no longer know which one to write in. With an agent, the chat is the only place you write to about that topic. Its context stays small, so it stays quick however long the topic lives.
+## The problem it solves
+
+An area you work on starts as one BB thread. Soon it is ten threads with sub-threads, and you no longer know where to write. A master thread does not fix this: it starts doing the work instead of managing it, and its context grows with every message.
+
+An agent's context stays small: who it is, its memory and its skills. So it keeps managing, like a chief of staff, and delegates the work.
 
 ## What you get
 
-- Workers on any provider you have in BB: Claude Code, Codex, Grok, Gemini, Cursor and others. You can pick a model for each message.
-- Routines: work an agent runs by itself on a schedule, once later, or when one of your threads fails. A run only reads and drafts; it waits for your yes before it sends anything.
-- Memory for each agent: rules and preferences you state are kept as notes and apply to every later message.
-- Agents that ask each other. A request from another agent never counts as your permission.
-- Starred results and an Artifacts tab for what the workers made.
-- Ready-made agents: Floquet, a general assistant created on install; Manetes, a developer agent that improves this plugin; Scout, a researcher that answers with sources.
-- Works at phone width, and from the terminal with `bb agents`.
+- **One chat per agent.** Ask several things at once. Each becomes its own background work, up to five at a time.
+- **An ensemble of models under the hood.** Each piece of work runs on the model that fits it: your model-routing rules in BB choose, so one model writes, another draws and a third gives a second opinion. Workers run on any provider you have in BB: Claude Code, Codex, Gemini and others.
+- **Routines on a schedule.** Every Monday at 9:00, once tomorrow, every four hours, or when one of your threads fails. Ask in words and the agent sets the routine up and runs it by itself. A run that finds nothing leaves no card.
+- **Identity, memory and skills for each agent.** Rules you state are kept as notes. A skill folder attached to one agent is read only by its workers.
+- **Starred results and pinned files**, sections, a phone layout, and `bb agents` in the terminal.
 
-## Costs and safety
+## Agents that settle things between themselves
 
-- Every message and every worker is a normal BB thread, so it uses your provider's quota. Up to five workers run per agent at a time.
-- Workers run in permission mode `auto`. Switch to `accept-edits` in the settings to approve each change. A provider with no `auto` in BB runs in `accept-edits` with its own auto mode when the model offers one; never `full`.
-- Shared memory is off unless you turn it on.
-- Your data stays in plain files under `~/.bb/agents`.
+Agents ask each other, and their questions do not land on you:
+
+- A question from work that another agent asked for goes to that agent: no push and no unread message for you.
+- The agent's answer goes to the same work, which continues.
+- An agent that cannot answer passes the question one agent up. It also moves up after 6 hours of silence or after 3 questions about one request. Only the top agent asks you.
+- Only a question about money, messages to people or privacy comes straight to you, once.
+- A settled question folds to one quiet line: «question · answered by CTO». So does every exchange between agents.
+
+## Unlike a bot or persona plugin
+
+A bot or persona plugin gives a thread a name, instructions and a model, and you still open and manage every thread. A crew plugin runs a coding team in git worktrees. Here you write to the agent, never to its threads; the work can be about anything, with or without a repository; and agents keep working on a schedule while you are away.
+
+## Coming soon
+
+Instant wake-ups: agents will wake not only on a schedule, but almost at once on an event, such as a new Telegram, WhatsApp or Gmail message. The connectors will come as separate plugins; they are not in this plugin today.
+
+## How to group agents
+
+- **A personal section:** Money, Family, Home, Car Sale, Groceries.
+- **A product team:** CTO, CPO, Product Manager, Code Architect, UX Designer. Ask the CTO; it asks the others and gives one answer.
+
+## From the author
+
+"I built this after Grok Bot, my earlier personal-assistant setup, where each assistant had its own chat, memory and routines. I wanted everything good about it, but inside BB, with my own threads and model rules. I switched at once. In one day my agents created about a hundred threads, and I did not open any of them. I get about five times more done, and less gets lost."
+
+## Costs
+
+- Every message and every worker is a normal BB thread on your provider's quota.
+- Shared memory is off unless you turn it on. Data stays in plain files under `~/.bb/agents`.
 
 ## Source
 

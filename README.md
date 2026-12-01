@@ -1,16 +1,23 @@
-# Front Desk Agents
+# Agents
 
-A front desk for your long-running agents in [BB](https://getbb.app): one chat
-per topic, while background threads do the work.
+Agents that run your [BB](https://getbb.app) threads for you: write in one chat
+per agent, and an ensemble of threads on different models does the work. Not
+only for code: money, family, a car sale, a product.
 
-![An agent's chat with a spending chart and its memory, on desktop and phone](docs/screenshots/hero.png)
+![The Money agent's chat: two background results with a spending chart, and its pinned files](docs/screenshots/hero.png)
 
-A topic you care about for weeks, such as a house, money or a product, soon
-has a dozen threads, and you no longer know which one to write in. Give the
-topic an agent instead. You write or dictate in its chat. The agent replies in
-a line and hands the work to background threads on Claude Code, Codex, Grok,
-Gemini or any other provider you have in BB. Each result comes back to the
-same chat as a card.
+An area you work on, such as money, a car sale or a product, starts as one
+thread. Soon it is ten threads with sub-threads, and you no longer know which
+one to write in. Give the area an agent instead. You write or dictate in its
+chat. The agent answers in a line and hands the work to background threads on
+Claude Code, Codex, Gemini or any other provider you have in BB. Each result
+comes back to the same chat as a card, so you do not open or manage those
+threads.
+
+The plugin is listed in the BB Marketplace as **Agents** (before 0.2.48:
+Front Desk Agents). It was inspired by Grok Bot, the author's earlier
+personal-assistant setup, where each assistant had its own chat, memory and
+routines.
 
 ## Install
 
@@ -23,29 +30,47 @@ there: send it a message.
 
 ## What you can do with it
 
-### Run a topic from one chat
+### Run an area from one chat
 
 Ask several things in one message. Each request becomes its own piece of
 background work, and the answer arrives with tables, charts and files. The
-agent keeps what you tell it as memory, and agents can ask each other.
+agent keeps what you tell it as memory.
 
-![A travel agent's chat with a day plan and a cost chart](docs/screenshots/chat-chart.png)
+### Build a team of agents
 
-### Let it work on a schedule
+Agents ask each other, and a question from work that one agent asked for goes
+to that agent, not to you. Group them in sections: a personal one (Money, Family,
+Home, Car Sale, Groceries) and a product team (CTO, CPO, Product Manager, Code
+Architect, UX Designer). You ask the CTO; it asks the Code Architect and the
+CPO, then gives you one answer. Each exchange folds to one line.
+
+![The CTO's chat with folded exchanges with the Code Architect and the CPO](docs/screenshots/team.png)
+
+### Let it work by itself
 
 Routines are work an agent runs by itself: every Monday at 9:00, once
-tomorrow, or when one of your threads fails. A run only reads and drafts; it
-waits for your yes before it sends anything.
+tomorrow, every four hours, or when one of your threads fails. Ask in words and
+the agent sets the routine up. A run that finds nothing leaves no card.
 
-![Two routines of a budget agent, with their next and last runs](docs/screenshots/routines.png)
+Coming soon: instant wake-ups on an event, such as a new message in Telegram,
+WhatsApp or Gmail. The connectors will come as separate plugins.
+
+![The Car Sale agent's two routines: a daily check of listings and a Friday list of viewings](docs/screenshots/routines.png)
+
+### Use the right model for each piece of work
+
+Which model runs a piece of work: your pick in the composer, then the
+model-routing rules in your BB instructions, then the default worker model.
+
+![Three results in one chat, each from a different model](docs/screenshots/models.png)
 
 ### Keep what matters
 
 Star a result or a photo and find it on the agent's Starred tab. Files and
-links the workers made are on the Artifacts tab. Both open from the star and
-shapes buttons in the chat header, routines from the clock button beside
-them; settings, memory, skills and the agent's threads are in its ⋯ menu.
-To see what runs in the background right now (workers, the ones
+links the workers made are on the Artifacts tab, where you can pin them. Both
+open from the star and shapes buttons in the chat header, routines from the
+clock button beside them; settings, memory, skills and the agent's threads are
+in its ⋯ menu. To see what runs in the background right now (workers, the ones
 waiting for a slot or for your answer, routines and their next run), tap the
 "working" status next to the agent's name, or ⋯ → Background work (on a
 phone, only ⋯).
@@ -62,7 +87,7 @@ other agents never see it. The folder stays where it is, nothing is copied.
 
 The same chats work at phone width, so you can dictate a task on the go.
 
-![Three phone screens: the agent list, a trip plan with a chart, a budget answer](docs/screenshots/phone.png)
+![Three phone screens: the agent list, a budget answer with a chart, the CTO's chat](docs/screenshots/phone.png)
 
 ## Agents you can start from
 
@@ -73,8 +98,6 @@ The same chats work at phone width, so you can dictate a task on the go.
 - **Scout**: a researcher that answers with sources.
 
 Or describe your own agent in a sentence or two.
-
-![The New agent page with the three ready-made agents](docs/screenshots/presets.png)
 
 ## Good to know
 

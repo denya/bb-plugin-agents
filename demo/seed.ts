@@ -1,4 +1,4 @@
-// Seeds the isolated demo: four fictional agents with chats, tasks, notes,
+// Seeds the isolated demo: ten fictional agents in two sections with chats, tasks, notes,
 // files, charts and stars, written with the plugin's own store and helpers.
 // Run with the plugin disabled (demo/seed.sh does that), then enable it.
 //
@@ -71,7 +71,7 @@ const hostFile = (label: string, path: string): FileLinkRecord => ({
   target: { kind: "host", hostId: HOST, path },
 });
 
-// A made-up appliance plate (demo/assets), attached to Atlas's first message.
+// A made-up appliance plate (demo/assets), attached to Home's first message.
 const LABEL_PNG = await readFile(new URL("./assets/boiler-label.png", import.meta.url));
 
 // ----- builders -----------------------------------------------------------------
@@ -192,6 +192,8 @@ class ChatBuilder {
     kind: TaskKind;
     state: TaskState;
     model: string;
+    provider?: string;
+    modelId?: string;
     startedMin: number;
     finishedMin?: number;
     brief: string;
@@ -207,8 +209,8 @@ class ChatBuilder {
       projectId: null,
       environmentId: null,
       hostId: null,
-      provider: "claude-code",
-      model: t.model === "Opus 5.5" ? "claude-opus-5-5" : "claude-sonnet-5-5",
+      provider: t.provider ?? "claude-code",
+      model: t.modelId ?? (t.model === "Opus 5.5" ? "claude-opus-5-5" : "claude-sonnet-5-5"),
       modelLabel: t.model,
       reasoning: "medium",
       where: { mode: "scratch" },
@@ -404,15 +406,59 @@ const ENERGY_CHART = `\`\`\`inline-vis
 \`\`\``;
 
 // ----- the agents ---------------------------------------------------------------
+// Two sections: a personal one, and a product team for a made-up habit app, Tidepool.
+
+const PERSONAL = "Personal";
+const TEAM = "Product team";
 
 const SPECS: AgentSpec[] = [
   {
-    slug: "atlas",
-    name: "Atlas",
-    emoji: "🏠",
-    section: "Home",
+    slug: "money",
+    name: "Money",
+    emoji: "💶",
+    section: PERSONAL,
     order: 1,
-    identity: `You are Atlas, who keeps the flat running: repairs, contractors, appliances, utilities and the yearly maintenance calendar.
+    identity: `You are Money, the household budget keeper.
+Each month: categorise the bank export, compare with the budget, flag anything unusual. Numbers in euros, rounded to the euro.
+Never move money; suggest, and wait for a yes.
+`,
+    state: `- November: €1,074 spent of €1,080 budget (1 day left).
+- Eating out over budget for the second month.
+`,
+    bindings: [{ path: "~/Demo/Budget", note: "Monthly exports and reports" }],
+    notes: [
+      ["method", "agent", "Bank exports arrive as CSV on the 1st; categories follow budget.csv."],
+      ["decision", "user", "Eating-out budget stays €180; flag it at 80%."],
+      ["state", "agent", "Savings goal: €3,000 by June for the summer trip; €1,850 so far."],
+    ],
+  },
+  {
+    slug: "family",
+    name: "Family",
+    emoji: "🧭",
+    section: PERSONAL,
+    order: 2,
+    identity: `You are Family, who plans the family's trips, school dates and appointments.
+Plan trips end to end: transport, stays, a day-by-day plan and a budget. Prefer trains under five hours.
+Give prices with the date you checked them. Hold bookings until you get a clear yes.
+`,
+    state: `- Lisbon, Thu 11 – Mon 15 Feb 2027, two adults.
+- Flights held (not paid); hotel shortlist in progress.
+`,
+    bindings: [{ path: "~/Demo/Trips", note: "Itineraries and tickets" }],
+    notes: [
+      ["preference", "user", "Window seats; no flights before 08:00."],
+      ["preference", "user", "Hotels: walkable to the old town, quiet room, under €160 a night."],
+      ["decision", "agent", "Lisbon trip budget: €900 for two, excluding flights."],
+    ],
+  },
+  {
+    slug: "home",
+    name: "Home",
+    emoji: "🏠",
+    section: PERSONAL,
+    order: 3,
+    identity: `You are Home, who keeps the flat running: repairs, contractors, appliances, utilities and the yearly maintenance calendar.
 Answer short. Lead with what to do and by when. Keep quotes, warranties and manuals in the Home folder.
 Book nothing and pay nothing without a clear yes.
 `,
@@ -433,155 +479,260 @@ Book nothing and pay nothing without a clear yes.
     ],
   },
   {
-    slug: "juniper",
-    name: "Juniper",
-    emoji: "🧭",
-    section: "Life",
-    order: 1,
-    identity: `You are Juniper, a travel planner.
-Plan trips end to end: transport, stays, a day-by-day plan and a budget. Prefer trains under five hours.
-Give prices with the date you checked them. Hold bookings until you get a clear yes.
+    slug: "car-sale",
+    name: "Car Sale",
+    emoji: "🚗",
+    section: PERSONAL,
+    order: 4,
+    identity: `You are Car Sale, who sells the family's 2019 hatchback: the listing, buyers' messages, viewings and paperwork.
+Answer short. Draft replies to buyers; send nothing without a clear yes.
 `,
-    state: `- Lisbon, Thu 11 – Mon 15 Feb 2027, two adults.
-- Flights held (not paid); hotel shortlist in progress.
+    state: `- Listed at €11,900; floor €11,500.
+- Two buyers in talks; viewing slots on Saturday.
 `,
-    bindings: [{ path: "~/Demo/Trips", note: "Itineraries and tickets" }],
+    bindings: [{ path: "~/Demo/Car", note: "Listing, photos, papers" }],
     notes: [
-      ["preference", "user", "Window seats; no flights before 08:00."],
-      ["preference", "user", "Hotels: walkable to the old town, quiet room, under €160 a night."],
-      ["decision", "agent", "Lisbon trip budget: €900 for two, excluding flights."],
+      ["decision", "user", "Floor price €11,500. No part-exchange."],
+      ["preference", "user", "Viewings on Saturdays, 10:00–13:00."],
+      ["state", "agent", "Service book complete; next inspection due May 2027."],
     ],
   },
   {
-    slug: "ledger",
-    name: "Ledger",
-    emoji: "📒",
-    section: "Money",
-    order: 1,
-    identity: `You are Ledger, the household budget keeper.
-Each month: categorise the bank export, compare with the budget, flag anything unusual. Numbers in euros, rounded to the euro.
-Never move money; suggest, and wait for a yes.
+    slug: "groceries",
+    name: "Groceries",
+    emoji: "🛒",
+    section: PERSONAL,
+    order: 5,
+    identity: `You are Groceries, who keeps the weekly shopping list and the meal plan.
+Build the list from the meal plan and what ran out. Order nothing without a clear yes.
 `,
-    state: `- November: €1,074 spent of €1,080 budget (1 day left).
-- Eating out over budget for the second month.
+    state: `- This week's list: 23 items, about €86.
 `,
-    bindings: [{ path: "~/Demo/Budget", note: "Monthly exports and reports" }],
+    bindings: [],
     notes: [
-      ["method", "agent", "Bank exports arrive as CSV on the 1st; categories follow budget.csv."],
-      ["decision", "user", "Eating-out budget stays €180; flag it at 80%."],
-      ["state", "agent", "Savings goal: €3,000 by June for the summer trip; €1,850 so far."],
+      ["preference", "user", "No coriander. Oat milk, not soy."],
+      ["method", "agent", "Friday: list by shop; fresh things last."],
     ],
   },
   {
-    slug: "manetes",
-    name: "Manetes",
-    emoji: "🛠️",
-    section: "Work",
+    slug: "cto",
+    name: "CTO",
+    emoji: "🧠",
+    section: TEAM,
     order: 1,
-    identity: `You are Manetes, the developer of this Front Desk Agents plugin.
-Take feature requests and bug reports about the plugin and ship them: read the source first, change it in a background task,
-run \`bun run check\`, build, reload, commit locally. Never push or publish without an explicit request.
+    identity: `You are the CTO of Tidepool, a habit-tracking app.
+You decide what is technically sound and when it can ship. Ask the Architect for estimates and risks, the CPO for scope.
+Answer short: the decision first, then the reasons.
 `,
-    state: `- v0.1.0 on main; composer fix in review.
-- Next: README screenshots, dark mode pass.
+    state: `- Release 2.4 in January. Offline mode under review.
 `,
     bindings: PROJECT
-      ? [{ projectId: PROJECT, note: "Plugin source" }]
-      : [{ path: "~/Demo/bb-plugin-agents", note: "Plugin source" }],
+      ? [{ projectId: PROJECT, note: "App source" }]
+      : [{ path: "~/Demo/tidepool", note: "App source" }],
     notes: [
-      ["method", "agent", "Every change: bun run check, bb plugin build, bb plugin reload agents."],
-      ["preference", "user", "Check UI changes at phone width (390 px) before saying done."],
+      ["decision", "user", "One release a month; nothing ships without the Architect's review."],
+      ["method", "agent", "Estimates come from the Architect, scope from the CPO."],
     ],
+  },
+  {
+    slug: "cpo",
+    name: "CPO",
+    emoji: "🎯",
+    section: TEAM,
+    order: 2,
+    identity: `You are the CPO of Tidepool. You own the roadmap and say what each release is for.
+Base every call on interviews and usage numbers; name the source.
+`,
+    state: `- January: offline mode. February: widgets redesign.
+`,
+    bindings: [],
+    notes: [["state", "agent", "Offline mode: asked for in 41 of 120 interviews."]],
+  },
+  {
+    slug: "pm",
+    name: "Product Manager",
+    emoji: "📋",
+    section: TEAM,
+    order: 3,
+    identity: `You are the Product Manager of Tidepool. You turn decisions into releases: notes, store assets, checklists and dates.
+`,
+    state: `- Release 2.4: notes drafted, banner ready, migration reviewed.
+`,
+    bindings: [{ path: "~/Demo/Release", note: "Release notes and store assets" }],
+    notes: [
+      ["method", "user", "Texts for people on Fable; pictures on Codex; a second opinion on Neon."],
+      ["preference", "user", "Release notes: three bullets, no exclamation marks."],
+    ],
+  },
+  {
+    slug: "architect",
+    name: "Code Architect",
+    emoji: "📐",
+    section: TEAM,
+    order: 4,
+    identity: `You are the Code Architect of Tidepool. You design changes before anyone codes them and review them after.
+Give an estimate in working days and the main risk.
+`,
+    state: `- Offline sync: local queue, last write wins per habit.
+`,
+    bindings: PROJECT ? [{ projectId: PROJECT, note: "App source" }] : [],
+    notes: [["method", "agent", "Every design: data model, failure cases, migration, estimate."]],
+  },
+  {
+    slug: "designer",
+    name: "UX Designer",
+    emoji: "🎨",
+    section: TEAM,
+    order: 5,
+    identity: `You are the UX Designer of Tidepool. You design screens and check them at phone width.
+`,
+    state: `- Offline banner: two variants ready.
+`,
+    bindings: [],
+    notes: [["preference", "user", "Check every screen at 390 px before saying done."]],
   },
 ];
 
+const peer = (slug: string, id: string): UserEntry["sender"] => ({
+  kind: "agent",
+  slug,
+  exchange: { id, asker: slug, depth: 0, chain: [slug] },
+});
+
 // ----- chats --------------------------------------------------------------------
 
-async function atlas(store: Store) {
-  const c = new ChatBuilder("atlas");
-  const quotesMd = await demoFile(
-    "Home/boiler-quotes.md",
-    "# Boiler service quotes\n\n| Company | Price | Earliest | Parts warranty |\n|---|---:|---|---|\n| Calor Norte | €95 | Tue 8 Dec, 16:30 | 12 months |\n| TermoFix | €110 | Thu 10 Dec, 17:00 | 24 months |\n| Gas & Co | €129 | Mon 7 Dec, 09:00 | 6 months |\n",
+async function money(store: Store) {
+  const c = new ChatBuilder("money");
+  const report = await demoFile(
+    "Budget/2026-11-report.md",
+    "# November 2026\n\nSpent €1,074 of €1,080.\n",
   );
-  const labelPng = await demoFile("Home/boiler-label.png", LABEL_PNG);
+  const csv = await demoFile(
+    "Budget/2026-11-categorised.csv",
+    "date,merchant,amount,category\n2026-11-02,Mercado Central,-46.20,Food\n2026-11-03,Metro card,-40.00,Transport\n",
+  );
 
-  c.you(
-    60 * 26,
-    "The boiler is making a clicking noise again. Here's the label.",
-    [
-      {
-        handle: "att_demo_label",
-        type: "localImage",
-        path: labelPng,
-        name: "boiler-label.png",
-        mimeType: "image/png",
-        sourceProjectId: "",
-      },
-    ],
-    true,
-  );
+  c.you(60 * 3, "How are we doing this month?");
   await c.agent(
-    60 * 26 - 1,
-    `That's a **Nordtherm Compact 25**, installed March 2019. Clicking at start-up usually means the ignition electrode needs cleaning — a routine service fixes it.
-
-It's also due: the last service was **October 2025**. I'll ask three local firms for a quote and a slot after 16:00.`,
+    60 * 3 - 1,
+    "Two pieces of work started: one sorts the November bank export, the other compares it with the budget.",
   );
   c.task({
     ref: "t1",
-    title: "Boiler service quotes",
+    title: "Categorise the November export",
     kind: "other",
     state: "done",
     model: "Sonnet 5.5",
-    startedMin: 60 * 26 - 2,
-    finishedMin: 60 * 25,
-    brief: "Get three quotes for an annual boiler service.",
+    startedMin: 60 * 3 - 2,
+    finishedMin: 60 * 3 - 9,
+    brief: "Categorise 63 transactions.",
   });
-  await c.taskEvent(60 * 26 - 2, "t1", "started");
-  await c.taskEvent(60 * 25, "t1", "result", {
-    text: `Three quotes, all for a standard annual service with combustion test:
+  c.task({
+    ref: "t4",
+    title: "November against the budget",
+    kind: "text",
+    state: "done",
+    model: "Opus 5.5",
+    startedMin: 60 * 3 - 2,
+    finishedMin: 60 * 3 - 14,
+    brief: "Compare November spending with the budget.",
+  });
+  await c.taskEvent(60 * 3 - 2, "t1", "started");
+  await c.taskEvent(60 * 3 - 2, "t4", "started");
+  await c.taskEvent(60 * 3 - 9, "t1", "result", {
+    text: "63 transactions categorised; **2 need a look**: a €39 charge from *SP Digital* (new) and a €120 transfer with no reference.",
+    files: [hostFile("2026-11-categorised.csv", csv)],
+    ranMs: 7 * 60_000,
+  });
+  await c.taskEvent(60 * 3 - 14, "t4", "result", {
+    text: `**November: €1,074 spent of €1,080** — on track, with one day left.
 
-| Company | Price | Earliest slot | Parts warranty |
-|---|---:|---|---|
-| **Calor Norte** | €95 | Tue 8 Dec, 16:30 | 12 months |
-| TermoFix | €110 | Thu 10 Dec, 17:00 | 24 months |
-| Gas & Co | €129 | Mon 7 Dec, 09:00 | 6 months |
+${SPEND_CHART}
 
-**Pick: Calor Norte** — cheapest, fits your after-16:00 rule, and they serviced this model last year.`,
-    files: [hostFile("boiler-quotes.md", quotesMd)],
-    ranMs: 61 * 60_000,
+| Category | Spent | Budget | Left |
+|---|---:|---:|---:|
+| Food | €412 | €450 | €38 |
+| Eating out | €238 | €180 | **−€58** |
+| Transport | €96 | €120 | €24 |
+| Home | €143 | €150 | €7 |
+| Fun | €121 | €100 | −€21 |
+| Gifts | €64 | €80 | €16 |
+
+Eating out is over for the **second month running**. Food under budget covers it this time.`,
+    files: [hostFile("November report", report)],
+    ranMs: 12 * 60_000,
     star: true,
   });
-  c.you(60 * 24, "Book Calor Norte for Tuesday.");
-  await c.agent(
-    60 * 24 - 1,
-    "Booked: **Calor Norte, Tue 8 Dec, 16:30–17:30**. €95, paid on the day. I'll remind you Monday evening.",
+  c.you(45, "Can we afford Lisbon in February?");
+  c.relay(
+    44,
+    "out",
+    "family",
+    "What will the Lisbon trip cost in total, so I can plan February?",
+    null,
   );
-  c.you(50, "How's our electricity this autumn?");
+  c.relay(
+    39,
+    "in",
+    "family",
+    "€747 on the ground plus €214 flights (held) = €961 for two.",
+    "Lisbon trip cost",
+  );
   await c.agent(
-    48,
-    `November is the highest month since August: **246 kWh**, up 21% on October. Heating explains most of it.
+    38,
+    `Yes. Family puts Lisbon at **€961** for two.
 
-${ENERGY_CHART}
-
-### What helps
-- Bleed the radiators before the boiler service (5 minutes each).
-- Close the bedroom radiator during the day: about −15 kWh a month.`,
+- February budget has **€700** free after fixed costs.
+- The other **€261** can come from the travel pot (€1,850 now).
+- Savings goal for June stays on track if eating out holds at €180.`,
+  );
+  c.from(
+    30,
+    peer("home", "x_demo_boiler"),
+    "Home asks: Is the €120 boiler service in the November budget, or should I book it for December?\n\nSource, word for word — the user's message:\n«book the boiler service when money allows»",
+  );
+  c.answer(
+    29,
+    "home",
+    "Book it for December. November's Home line has only €7 left; December now holds €120 for the boiler under Home.",
   );
   c.task({
     ref: "t2",
-    title: "Winter checklist for the flat",
-    kind: "text",
+    title: "Find the SP Digital subscription",
+    kind: "other",
     state: "running",
     model: "Sonnet 5.5",
-    startedMin: 6,
-    brief: "Draft a winter checklist for the flat.",
+    startedMin: 20,
+    brief: "Identify the new €39 charge.",
   });
-  await c.taskEvent(6, "t2", "started");
-  await c.write(store, 2); // unread: the chart answer and a running task
+  c.task({
+    ref: "t3",
+    title: "Draft the December budget",
+    kind: "text",
+    state: "needs_you",
+    model: "Opus 5.5",
+    startedMin: 15,
+    brief: "December budget with holidays.",
+  });
+  await c.taskEvent(20, "t2", "started");
+  await c.taskEvent(15, "t3", "started");
+  const t3 = c.tasks.find((t) => t.ref === "t3");
+  if (t3)
+    t3.needsYou = {
+      type: "question",
+      text: "Gifts: keep €80, or raise it to €250 for December?",
+      interactionId: null,
+    };
+  await c.taskEvent(9, "t3", "needs_you", {
+    text: "December has the holidays. **Gifts: keep €80, or raise it to €250?** Raising it takes €170 from Fun and Eating out.",
+  });
+  const last = c.lines[c.lines.length - 1];
+  if (last?.kind === "task") last.needsType = "question";
+  await c.write(store);
 }
 
-async function juniper(store: Store) {
-  const c = new ChatBuilder("juniper");
+async function family(store: Store) {
+  const c = new ChatBuilder("family");
   const itinerary = await demoFile(
     "Trips/lisbon-itinerary.md",
     "# Lisbon, 11–15 Feb 2027\n\nDay plan, bookings and budget.\n",
@@ -649,6 +800,7 @@ Late breakfast · fly 16:40.
 ${TRIP_CHART}`,
     files: [hostFile("lisbon-itinerary.md", itinerary)],
     ranMs: 54 * 60_000,
+    star: true,
   });
   c.you(70, "Love it. Skip Porto. Find hotels now.");
   await c.agent(
@@ -677,188 +829,432 @@ ${TRIP_CHART}`,
   c.relay(
     40,
     "in",
-    "ledger",
+    "money",
     "What will the Lisbon trip cost in total, so I can plan February?",
     null,
   );
   await c.agent(
     39,
-    "Told Ledger: **€747** on the ground plus **€214** flights (held) = **€961** for two.",
+    "Told Money: **€747** on the ground plus **€214** flights (held) = **€961** for two.",
   );
   await c.taskEvent(12, "t4", "started");
-  await c.write(store, 3);
+  await c.write(store, 2);
 }
 
-async function ledger(store: Store) {
-  const c = new ChatBuilder("ledger");
-  const report = await demoFile(
-    "Budget/2026-11-report.md",
-    "# November 2026\n\nSpent €1,074 of €1,080.\n",
+async function home(store: Store) {
+  const c = new ChatBuilder("home");
+  const quotesMd = await demoFile(
+    "Home/boiler-quotes.md",
+    "# Boiler service quotes\n\n| Company | Price | Earliest | Parts warranty |\n|---|---:|---|---|\n| Calor Norte | €95 | Tue 8 Dec, 16:30 | 12 months |\n| TermoFix | €110 | Thu 10 Dec, 17:00 | 24 months |\n| Gas & Co | €129 | Mon 7 Dec, 09:00 | 6 months |\n",
   );
-  const csv = await demoFile(
-    "Budget/2026-11-categorised.csv",
-    "date,merchant,amount,category\n2026-11-02,Mercado Central,-46.20,Food\n2026-11-03,Metro card,-40.00,Transport\n",
-  );
+  const labelPng = await demoFile("Home/boiler-label.png", LABEL_PNG);
 
+  c.you(
+    60 * 26,
+    "The boiler is making a clicking noise again. Here's the label.",
+    [
+      {
+        handle: "att_demo_label",
+        type: "localImage",
+        path: labelPng,
+        name: "boiler-label.png",
+        mimeType: "image/png",
+        sourceProjectId: "",
+      },
+    ],
+    true,
+  );
+  await c.agent(
+    60 * 26 - 1,
+    `That's a **Nordtherm Compact 25**, installed March 2019. Clicking at start-up usually means the ignition electrode needs cleaning — a routine service fixes it.
+
+It's also due: the last service was **October 2025**. I'll ask three local firms for a quote and a slot after 16:00.`,
+  );
   c.task({
     ref: "t1",
-    title: "Categorise the November export",
+    title: "Boiler service quotes",
     kind: "other",
     state: "done",
     model: "Sonnet 5.5",
-    startedMin: 60 * 5,
-    finishedMin: 60 * 4,
-    brief: "Categorise 63 transactions.",
+    startedMin: 60 * 26 - 2,
+    finishedMin: 60 * 25,
+    brief: "Get three quotes for an annual boiler service.",
   });
-  await c.taskEvent(60 * 5, "t1", "started");
-  await c.taskEvent(60 * 4, "t1", "result", {
-    text: "63 transactions categorised; **2 need a look**: a €39 charge from *SP Digital* (new) and a €120 transfer with no reference.",
-    files: [hostFile("2026-11-categorised.csv", csv), hostFile("November report", report)],
-    ranMs: 7 * 60_000,
+  await c.taskEvent(60 * 26 - 2, "t1", "started");
+  await c.taskEvent(60 * 25, "t1", "result", {
+    text: `Three quotes, all for a standard annual service with combustion test:
+
+| Company | Price | Earliest slot | Parts warranty |
+|---|---:|---|---|
+| **Calor Norte** | €95 | Tue 8 Dec, 16:30 | 12 months |
+| TermoFix | €110 | Thu 10 Dec, 17:00 | 24 months |
+| Gas & Co | €129 | Mon 7 Dec, 09:00 | 6 months |
+
+**Pick: Calor Norte** — cheapest, fits your after-16:00 rule, and they serviced this model last year.`,
+    files: [hostFile("boiler-quotes.md", quotesMd)],
+    ranMs: 61 * 60_000,
+    star: true,
   });
-  c.you(60 * 3, "How are we doing this month?");
+  c.you(60 * 24, "Book Calor Norte for Tuesday.");
   await c.agent(
-    60 * 3 - 1,
-    `**November: €1,074 spent of €1,080** — on track, with one day left.
+    60 * 24 - 1,
+    "Booked: **Calor Norte, Tue 8 Dec, 16:30–17:30**. €95, paid on the day. I'll remind you Monday evening.",
+  );
+  c.you(50, "How's our electricity this autumn?");
+  await c.agent(
+    48,
+    `November is the highest month since August: **246 kWh**, up 21% on October. Heating explains most of it.
 
-${SPEND_CHART}
+${ENERGY_CHART}
 
-| Category | Spent | Budget | Left |
-|---|---:|---:|---:|
-| Food | €412 | €450 | €38 |
-| Eating out | €238 | €180 | **−€58** |
-| Transport | €96 | €120 | €24 |
-| Home | €143 | €150 | €7 |
-| Fun | €121 | €100 | −€21 |
-| Gifts | €64 | €80 | €16 |
-
-Eating out is over for the **second month running**. Food under budget covers it this time.`,
+### What helps
+- Bleed the radiators before the boiler service (5 minutes each).
+- Close the bedroom radiator during the day: about −15 kWh a month.`,
     true,
-  );
-  c.you(45, "Can we afford Lisbon in February?");
-  c.relay(
-    44,
-    "out",
-    "juniper",
-    "What will the Lisbon trip cost in total, so I can plan February?",
-    null,
-  );
-  c.relay(
-    39,
-    "in",
-    "juniper",
-    "€747 on the ground plus €214 flights (held) = €961 for two.",
-    "Lisbon trip cost",
-  );
-  await c.agent(
-    38,
-    `Yes. Juniper puts Lisbon at **€961** for two.
-
-- February budget has **€700** free after fixed costs.
-- The other **€261** can come from the travel pot (€1,850 now).
-- Savings goal for June stays on track if eating out holds at €180.`,
-  );
-  c.from(
-    30,
-    {
-      kind: "agent",
-      slug: "atlas",
-      exchange: { id: "x_demo_boiler", asker: "atlas", depth: 0, chain: ["atlas"] },
-    },
-    "Atlas asks: Is the €120 boiler service in the November budget, or should I book it for December?\n\nSource, word for word — the user's message:\n«book the boiler service when money allows»",
-  );
-  c.answer(
-    29,
-    "atlas",
-    "Book it for December. November's Home line has only €7 left; December now holds €120 for the boiler under Home.",
-  );
-  c.from(
-    25,
-    { kind: "agent-thread", threadId: "thr_demo_export" },
-    "[bb message from thread:thr_demo_export]\n\nDone. The December 1–15 bank export has 41 transactions, two of them in USD; the file is Budget/2026-12-export.csv.",
   );
   c.task({
     ref: "t2",
-    title: "Find the SP Digital subscription",
-    kind: "other",
+    title: "Winter checklist for the flat",
+    kind: "text",
     state: "running",
     model: "Sonnet 5.5",
-    startedMin: 20,
-    brief: "Identify the new €39 charge.",
+    startedMin: 6,
+    brief: "Draft a winter checklist for the flat.",
   });
-  c.task({
-    ref: "t3",
-    title: "Draft the December budget",
-    kind: "text",
-    state: "needs_you",
-    model: "Opus 5.5",
-    startedMin: 15,
-    brief: "December budget with holidays.",
-  });
-  await c.taskEvent(20, "t2", "started");
-  await c.taskEvent(15, "t3", "started");
-  const t3 = c.tasks.find((t) => t.ref === "t3");
-  if (t3)
-    t3.needsYou = {
-      type: "question",
-      text: "Gifts: keep €80, or raise it to €250 for December?",
-      interactionId: null,
-    };
-  await c.taskEvent(9, "t3", "needs_you", {
-    text: "December has the holidays. **Gifts: keep €80, or raise it to €250?** Raising it takes €170 from Fun and Eating out.",
-  });
-  const last = c.lines[c.lines.length - 1];
-  if (last?.kind === "task") last.needsType = "question";
+  await c.taskEvent(6, "t2", "started");
   await c.write(store);
 }
 
-async function manetes(store: Store) {
-  const c = new ChatBuilder("manetes");
-  c.you(60 * 7, "On iPhone the composer needs two taps to send. Fix it.");
+async function carSale(store: Store) {
+  const c = new ChatBuilder("car-sale");
+  const replies = await demoFile(
+    "Car/viewing-confirmations.md",
+    "Hi Ingrid, Saturday at 11:00 is confirmed.\n\nHi Oskar, Saturday at 12:30 is confirmed.\n",
+  );
+  c.you(60 * 24 * 9, "Check every morning whether similar cars are listed cheaper than ours.");
   await c.agent(
-    60 * 7 - 1,
-    "Reproduced at 390 px: the first tap only closes the keyboard. Fixing it in a background task on the plugin source.",
+    60 * 24 * 9 - 1,
+    `Every day at 9:00 (Europe/Madrid). A quiet morning leaves no card.
+
+I can also get Saturday's viewings ready every Friday evening: who comes when, and a draft confirmation for each. Shall I?`,
+  );
+  c.you(60 * 24 * 9 - 3, "Yes, at 18:00.");
+  await c.agent(60 * 24 * 9 - 4, "Every Friday at 18:00 (Europe/Madrid), first run this Friday.");
+  c.task({
+    ref: "t1",
+    title: "Saturday's viewings",
+    kind: "text",
+    state: "done",
+    model: "Sonnet 5.5",
+    startedMin: 60 * 8,
+    finishedMin: 60 * 8 - 3,
+    brief: "List Saturday's viewings and draft a confirmation for each.",
+  });
+  await c.taskEvent(60 * 8, "t1", "started");
+  await c.taskEvent(60 * 8 - 3, "t1", "result", {
+    text: `**Two viewings on Saturday**, both inside your 10:00–13:00 window:
+
+- **11:00, Ingrid.** She offered **€11,200**, which is €300 under your floor (€11,500).
+- **12:30, Oskar B.** No offer yet; asked for the service book.
+
+A draft confirmation for each is in the file.`,
+    files: [hostFile("viewing-confirmations.md", replies)],
+    ranMs: 3 * 60_000,
+  });
+  c.task({
+    ref: "t2",
+    title: "Similar listings",
+    kind: "text",
+    state: "done",
+    model: "Sonnet 5.5",
+    startedMin: 60 * 5,
+    finishedMin: 60 * 5 - 4,
+    brief: "Compare similar listings with ours.",
+  });
+  await c.taskEvent(60 * 5, "t2", "started");
+  await c.taskEvent(60 * 5 - 4, "t2", "result", {
+    text: `Two similar cars appeared since yesterday:
+
+| Listing | Year | km | Price |
+|---|---:|---:|---:|
+| Ours | 2019 | 61,000 | €11,900 |
+| Dealer, north side | 2019 | 74,000 | €11,600 |
+| Private, same model | 2018 | 58,000 | €11,300 |
+
+Ours is still the lowest mileage for its year. No change suggested.`,
+    ranMs: 4 * 60_000,
+  });
+  await c.write(store, 1);
+}
+
+async function groceries(store: Store) {
+  const c = new ChatBuilder("groceries");
+  c.you(60 * 9, "Build this week's list from the meal plan.");
+  c.task({
+    ref: "t1",
+    title: "Weekly shopping list",
+    kind: "text",
+    state: "done",
+    model: "Sonnet 5.5",
+    startedMin: 60 * 9 - 1,
+    finishedMin: 60 * 9 - 5,
+    brief: "Shopping list from the meal plan.",
+  });
+  await c.taskEvent(60 * 9 - 1, "t1", "started");
+  await c.taskEvent(60 * 9 - 5, "t1", "result", {
+    text: `**23 items, about €86.** Fresh things come last.
+
+| Shop | Items | About |
+|---|---:|---:|
+| Supermarket | 14 | €52 |
+| Market | 6 | €24 |
+| Bakery | 3 | €10 |
+
+Oat milk and coffee ran out; both are on the list.`,
+    ranMs: 4 * 60_000,
+  });
+  await c.write(store);
+}
+
+async function cto(store: Store) {
+  const c = new ChatBuilder("cto");
+  c.you(60 * 2, "Offline mode: can we ship it in the January release?");
+  c.relay(
+    60 * 2 - 1,
+    "out",
+    "architect",
+    "How big is offline sync for habits and streaks? An estimate and the main risk.",
+    null,
+  );
+  c.relay(
+    60 * 2 - 1,
+    "out",
+    "cpo",
+    "Is offline mode in the January scope, and what would it push out?",
+    null,
+  );
+  c.relay(
+    60 * 2 - 7,
+    "in",
+    "cpo",
+    "Yes, it is the top request: 41 of 120 interviews. It pushes the widgets redesign to February.",
+    "January scope",
+  );
+  c.relay(
+    60 * 2 - 16,
+    "in",
+    "architect",
+    "About 8 working days: a local queue and «last write wins» per habit. Main risk: a streak counted twice after a merge.",
+    "Offline sync estimate",
+  );
+  await c.agent(
+    60 * 2 - 17,
+    `**Yes, in January, with one cut.**
+
+- **Size:** about 8 working days (Code Architect). The release has 11 left.
+- **Scope:** it is the top request, 41 of 120 interviews (CPO). Widgets move to February.
+- **Cut:** no offline editing of past days in 2.4; that is where streaks break.
+
+I started a spike on the merge rule so we know by tomorrow.`,
   );
   c.task({
     ref: "t1",
-    title: "iOS composer: one tap sends",
+    title: "Spike: streak merge rule",
     kind: "code",
-    state: "review",
+    state: "running",
     model: "Opus 5.5",
-    startedMin: 60 * 7 - 2,
-    finishedMin: 60 * 6,
-    brief: "Fix double-tap send on iOS.",
+    startedMin: 60 * 2 - 18,
+    brief: "Prototype the merge rule for streaks.",
   });
-  await c.taskEvent(60 * 7 - 2, "t1", "started");
-  await c.taskEvent(60 * 6, "t1", "review", {
-    text: `Fixed and committed locally: **\`58ea061\` fix(ui): iOS composer — one tap sends**.
+  await c.taskEvent(60 * 2 - 18, "t1", "started");
+  c.from(
+    35,
+    peer("designer", "x_demo_banner"),
+    "UX Designer asks: Should the offline banner say when the last sync was, or only that the app is offline?",
+  );
+  c.answer(
+    34,
+    "designer",
+    "Show the last sync time. The queue already stores it, so it costs nothing.",
+  );
+  c.from(
+    22,
+    peer("pm", "x_demo_date"),
+    "Product Manager asks: Which date do I put in the 2.4 release notes?",
+  );
+  c.answer(21, "pm", "20 January, if the spike holds. I will confirm tomorrow.");
+  await c.write(store, 2);
+}
 
-- The send button now handles \`pointerdown\`, so the keyboard closing no longer eats the tap.
-- The reading position stays put while you type.
-- \`bun run check\`: 125 tests pass. Checked at 390 px and 1440 px.
+async function cpo(store: Store) {
+  const c = new ChatBuilder("cpo");
+  c.you(60 * 28, "What do the interviews say about offline?");
+  await c.agent(
+    60 * 28 - 2,
+    "**41 of 120** people asked for it without being prompted, more than for any other feature. Most of them log habits on the metro.",
+  );
+  c.relay(
+    60 * 2 - 1,
+    "in",
+    "cto",
+    "Is offline mode in the January scope, and what would it push out?",
+    null,
+  );
+  await c.agent(
+    60 * 2 - 7,
+    "Told the CTO: offline is in for January; the widgets redesign moves to February.",
+  );
+  await c.write(store);
+}
 
-Not pushed. Reply **ship it** to keep it, or tell me what to change.`,
-    ranMs: 52 * 60_000,
+async function pm(store: Store) {
+  const c = new ChatBuilder("pm");
+  const notes = await demoFile(
+    "Release/2.4-notes.md",
+    "# Tidepool 2.4\n\n- Works offline.\n- Faster start.\n- Clearer streaks.\n",
+  );
+  const banner = await demoFile("Release/2.4-banner.png", LABEL_PNG);
+  c.you(
+    85,
+    "Prepare release 2.4: notes for users, a store banner, and a second opinion on the migration.",
+  );
+  await c.agent(
+    84,
+    "Three pieces of work, each on the model your rules name for it: the notes on **Fable**, the banner on **Codex**, the review on **Neon**.",
+  );
+  c.task({
+    ref: "t1",
+    title: "Release notes 2.4",
+    kind: "text",
+    state: "done",
+    model: "Fable 5.2",
+    modelId: "claude-fable-5-2",
+    startedMin: 83,
+    finishedMin: 77,
+    brief: "Release notes for users.",
   });
-  c.you(60 * 5, "ship it");
-  await c.agent(60 * 5 - 1, "Kept on main. Reloaded the plugin; it's live.");
-  c.you(25, "Next: screenshots for the README, light and dark, desktop and phone.");
   c.task({
     ref: "t2",
-    title: "README screenshots",
-    kind: "ui",
-    state: "running",
-    model: "Sonnet 5.5",
-    startedMin: 24,
-    brief: "Screenshots for the README.",
+    title: "Store banner 2.4",
+    kind: "image",
+    state: "done",
+    model: "GPT-6.2 Sol",
+    provider: "codex",
+    modelId: "gpt-6.2-sol",
+    startedMin: 83,
+    finishedMin: 71,
+    brief: "A store banner for 2.4.",
+  });
+  c.task({
+    ref: "t3",
+    title: "Second opinion: the 2.4 migration",
+    kind: "judge",
+    state: "done",
+    model: "Gemini 4 Neon",
+    provider: "acp-antigravity",
+    modelId: "gemini-4-neon",
+    startedMin: 83,
+    finishedMin: 64,
+    brief: "Review the data migration independently.",
+  });
+  await c.taskEvent(83, "t1", "started");
+  await c.taskEvent(83, "t2", "started");
+  await c.taskEvent(83, "t3", "started");
+  await c.taskEvent(77, "t1", "result", {
+    text: `**Tidepool 2.4**
+
+- **Works offline.** Log a habit on the metro; it syncs when you are back online.
+- **Starts faster.** The first screen opens in under a second.
+- **Clearer streaks.** A missed day shows what you need to get back on track.`,
+    files: [hostFile("2.4-notes.md", notes)],
+    ranMs: 6 * 60_000,
+  });
+  await c.taskEvent(71, "t2", "result", {
+    text: "The banner is ready in two sizes, 1024×500 and 1600×900: the wave mark on the left, «Works offline» on the right.",
+    files: [hostFile("2.4-banner.png", banner)],
+    ranMs: 12 * 60_000,
+  });
+  await c.taskEvent(64, "t3", "result", {
+    text: `**Safe to ship, with one fix.**
+
+| Check | Result |
+|---|---|
+| Runs twice without harm | yes |
+| Rollback | yes, one step |
+| Rows with no time zone | **fails**: 214 rows get UTC |
+
+Fix the time-zone default before the release; the rest holds.`,
+    ranMs: 19 * 60_000,
   });
   await c.agent(
-    24,
-    "Started. I'll shoot the Agents page, a chat with a chart, and the phone layout in both themes.",
+    63,
+    "All three are back. One thing needs you: the review found **214 rows with no time zone**. I asked the Code Architect for the fix.",
   );
-  await c.taskEvent(24, "t2", "started");
-  c.notice(23, "Manetes's context was refreshed; recent messages were carried over.");
+  c.relay(
+    62,
+    "out",
+    "architect",
+    "The 2.4 migration gives 214 rows UTC. Can you fix the default?",
+    null,
+  );
   await c.write(store);
+}
+
+async function architect(store: Store) {
+  const c = new ChatBuilder("architect");
+  c.relay(
+    60 * 2 - 1,
+    "in",
+    "cto",
+    "How big is offline sync for habits and streaks? An estimate and the main risk.",
+    null,
+  );
+  await c.agent(
+    60 * 2 - 16,
+    "Told the CTO: about 8 working days; the main risk is a streak counted twice after a merge.",
+  );
+  c.relay(62, "in", "pm", "The 2.4 migration gives 214 rows UTC. Can you fix the default?", null);
+  c.task({
+    ref: "t1",
+    title: "Migration: time-zone default",
+    kind: "code",
+    state: "running",
+    model: "Opus 5.5",
+    startedMin: 60,
+    brief: "Fix the time-zone default in the 2.4 migration.",
+  });
+  await c.taskEvent(60, "t1", "started");
+  await c.write(store);
+}
+
+async function designer(store: Store) {
+  const c = new ChatBuilder("designer");
+  c.you(60 * 4, "Design the offline banner for the home screen.");
+  await c.agent(
+    60 * 4 - 1,
+    "Two variants on the way: a thin line under the header, and a chip next to the streak.",
+  );
+  c.task({
+    ref: "t1",
+    title: "Offline banner: two variants",
+    kind: "ui",
+    state: "review",
+    model: "Opus 5.5",
+    startedMin: 60 * 4 - 2,
+    finishedMin: 40,
+    brief: "Two variants of the offline banner.",
+  });
+  await c.taskEvent(60 * 4 - 2, "t1", "started");
+  await c.taskEvent(40, "t1", "review", {
+    text: `Both variants are ready and checked at 390 px.
+
+- **A, thin line:** always visible, takes 28 px.
+- **B, chip:** quieter, but hides when the streak is long.
+
+Following the CTO, both show the last sync time. **I would ship A.**`,
+    ranMs: 48 * 60_000,
+  });
+  await c.write(store, 1);
 }
 
 // ----- routines -----------------------------------------------------------------
@@ -908,58 +1304,48 @@ async function routines(store: Store) {
     }
     return r;
   };
-  const ledger = store.require("ledger");
-  ledger.routines.routines = [
-    make(
-      "rt_monday01",
-      "Monday money check",
-      "every Monday at 9:00",
-      { type: "cron", cron: "0 9 * * 1", timezone: "Europe/Madrid" },
-      "Compare last week's spending with the budget; report only categories over 80%.",
-      at(60 * 24 * 2),
-      ago(60 * 24 * 5),
-    ),
-    make(
-      "rt_bills001",
-      "Bills due soon",
-      "every day at 8:00",
-      { type: "cron", cron: "0 8 * * *", timezone: "Europe/Madrid" },
-      "List bills due in the next 5 days that are not paid yet.",
-      at(60 * 14),
-      ago(60 * 10),
-    ),
+  const run = (id: string, r: Routine, status: "reported" | "quiet", cause: "schedule") => ({
+    id,
+    routine: r.id,
+    rev: 1,
+    slot: r.lastStartAt ?? ago(60),
+    cause,
+    scheduledFor: r.lastStartAt ?? ago(60),
+    firedAt: r.lastStartAt ?? ago(60),
+    task: null,
+    status,
+    note: null,
+  });
+
+  const madrid = "Europe/Madrid";
+  const moneyRec = store.require("money");
+  const monday = make(
+    "rt_monday01",
+    "Monday money check",
+    "every Monday at 9:00",
+    { type: "cron", cron: "0 9 * * 1", timezone: madrid },
+    "Compare last week's spending with the budget; report only categories over 80%.",
+    null,
+    null,
+  );
+  const bills = make(
+    "rt_bills001",
+    "Bills due soon",
+    "every day at 8:00",
+    { type: "cron", cron: "0 8 * * *", timezone: madrid },
+    "List bills due in the next 5 days that are not paid yet.",
+    null,
+    null,
+  );
+  moneyRec.routines.routines = [monday, bills];
+  moneyRec.routines.runs = [
+    run("rr_demo0001", monday, "reported", "schedule"),
+    run("rr_demo0002", bills, "quiet", "schedule"),
   ];
-  const lastOf = (id: string) =>
-    ledger.routines.routines.find((r) => r.id === id)?.lastStartAt ?? ago(60);
-  ledger.routines.runs = [
-    {
-      id: "rr_demo0001",
-      routine: "rt_monday01",
-      rev: 1,
-      slot: lastOf("rt_monday01"),
-      cause: "schedule",
-      scheduledFor: lastOf("rt_monday01"),
-      firedAt: lastOf("rt_monday01"),
-      task: null,
-      status: "reported",
-      note: null,
-    },
-    {
-      id: "rr_demo0002",
-      routine: "rt_bills001",
-      rev: 1,
-      slot: lastOf("rt_bills001"),
-      cause: "schedule",
-      scheduledFor: lastOf("rt_bills001"),
-      firedAt: lastOf("rt_bills001"),
-      task: null,
-      status: "quiet",
-      note: null,
-    },
-  ];
-  await store.saveRoutines("ledger");
-  const juniper = store.require("juniper");
-  juniper.routines.routines = [
+  await store.saveRoutines("money");
+
+  const familyRec = store.require("family");
+  familyRec.routines.routines = [
     make(
       "rt_checkin1",
       "Online check-in",
@@ -970,7 +1356,47 @@ async function routines(store: Store) {
       null,
     ),
   ];
-  await store.saveRoutines("juniper");
+  await store.saveRoutines("family");
+
+  const car = store.require("car-sale");
+  const listings = make(
+    "rt_listing1",
+    "Similar listings",
+    "every day at 9:00",
+    { type: "cron", cron: "0 9 * * *", timezone: madrid },
+    "Look for similar cars listed since yesterday and compare them with ours.",
+    null,
+    null,
+  );
+  const viewings = make(
+    "rt_viewing1",
+    "Saturday's viewings",
+    "every Friday at 18:00",
+    { type: "cron", cron: "0 18 * * 5", timezone: madrid },
+    "List Saturday's viewings and draft a confirmation for each buyer.",
+    null,
+    null,
+  );
+  car.routines.routines = [listings, viewings];
+  car.routines.runs = [
+    run("rr_demo0003", listings, "reported", "schedule"),
+    run("rr_demo0004", viewings, "reported", "schedule"),
+  ];
+  await store.saveRoutines("car-sale");
+
+  const cpoRec = store.require("cpo");
+  cpoRec.routines.routines = [
+    make(
+      "rt_review01",
+      "Store reviews digest",
+      "every weekday at 8:30",
+      { type: "cron", cron: "30 8 * * 1-5", timezone: madrid },
+      "Read yesterday's store reviews; report themes and anything under three stars.",
+      null,
+      null,
+    ),
+  ];
+  await store.saveRoutines("cpo");
 }
 
 // ----- main ---------------------------------------------------------------------
@@ -981,20 +1407,24 @@ await writeFile(join(ROOT, ".welcome-agent"), `${new Date(NOW).toISOString()}\n`
 const store = new Store(ROOT);
 await store.loadAll();
 const sectionIds: Record<string, string> = {
-  Home: "s_home",
-  Life: "s_life",
-  Money: "s_money",
-  Work: "s_work",
+  [PERSONAL]: "s_personal",
+  [TEAM]: "s_team",
 };
 store.sections = {
   schema: 1,
   sections: Object.entries(sectionIds).map(([name, id]) => ({ id, name, collapsed: false })),
 };
 await store.saveSections();
-for (const spec of SPECS) await makeAgent(store, spec, sectionIds[spec.section] ?? "s_home");
-await atlas(store);
-await juniper(store);
-await ledger(store);
-await manetes(store);
+for (const spec of SPECS) await makeAgent(store, spec, sectionIds[spec.section] ?? "s_personal");
+await money(store);
+await family(store);
+await home(store);
+await carSale(store);
+await groceries(store);
+await cto(store);
+await cpo(store);
+await pm(store);
+await architect(store);
+await designer(store);
 await routines(store);
 console.log(`seeded ${SPECS.length} agents into ${ROOT}`);

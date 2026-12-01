@@ -1,6 +1,6 @@
 # Reference
 
-Settings, files and commands of Front Desk Agents. The rules the plugin keeps are in [PRINCIPLES.md](PRINCIPLES.md).
+Settings, files and commands of the Agents plugin. The rules the plugin keeps are in [PRINCIPLES.md](PRINCIPLES.md).
 
 ## Requirements and costs
 

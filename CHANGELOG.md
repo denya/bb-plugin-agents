@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.48
+
+- The Marketplace listing is new: the plugin is listed as «Agents» (was
+  «Front Desk Agents»), with a new description, overview and keywords, and six
+  new screenshots. Nothing changes in the plugin itself; the id, the commands
+  and the settings keep their names.
+- The demo (`demo/`) now seeds ten made-up agents in two sections, a personal
+  one and a product team, and `demo/shots.mjs` builds the listing screenshots.
+
 ## 0.2.47
 
 - On a phone, a long press on an agent opens its menu in the agents list

@@ -1,29 +1,30 @@
 {
   "name": "bb-plugin-agents",
-  "version": "0.2.47",
+  "version": "0.2.48",
   "type": "module",
   "private": true,
   "license": "MIT",
-  "description": "A front desk for your long-running BB agents: one chat per topic, while background threads do the work.",
+  "description": "Agents for everything you do, not only code: one chat per agent, an ensemble of BB threads on different models, memory, routines and teamwork.",
   "keywords": [
     "bb-plugin",
     "agents",
-    "front-desk",
-    "background-workers",
-    "routines",
-    "memory",
-    "delegation",
+    "multi-agent",
+    "agent-team",
+    "personal-assistant",
+    "background-agents",
     "orchestration",
-    "assistant",
-    "chat"
+    "routines",
+    "delegation",
+    "front-desk",
+    "chief-of-staff"
   ],
   "engines": {
     "bb": ">=0.50.1",
     "bbPluginSdk": ">=0.6.157"
   },
   "bb": {
-    "name": "Front Desk Agents",
-    "description": "A front desk for your long-running agents: one chat per topic, while background threads do the work. You write or dictate; the agent replies in a line, starts workers on Claude Code, Codex, Grok, Gemini or any other provider in BB, and posts each result back as a card. Each agent has its own memory, runs routines on a schedule or when a thread fails, and can ask your other agents. Floquet, a first agent, is ready on install. Shared memory is off unless you turn it on.",
+    "name": "Agents",
+    "description": "Agents for everything you do, not only code: write in one chat, and an ensemble of BB threads on different models does the work. You do not open or manage those threads: each result comes back to the same chat as a card. Each agent has its own identity, memory and skills, runs routines on a schedule, and settles questions with your other agents instead of asking you. A multi-agent team of personal assistants and background agents, like a front desk or a chief of staff: it delegates each task to Claude Code, Codex or any other provider in BB. Inspired by Grok Bot. Workers use your provider's quota; shared memory is off unless you turn it on.",
     "branding": {
       "icon": "Bot"
     },
@@ -40,11 +41,11 @@
     ],
     "screenshots": [
       "docs/screenshots/hero.png",
-      "docs/screenshots/chat-chart.png",
+      "docs/screenshots/team.png",
       "docs/screenshots/routines.png",
+      "docs/screenshots/models.png",
       "docs/screenshots/starred.png",
-      "docs/screenshots/phone.png",
-      "docs/screenshots/presets.png"
+      "docs/screenshots/phone.png"
     ]
   },
   "scripts": {
