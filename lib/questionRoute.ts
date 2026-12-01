@@ -26,6 +26,8 @@ import type { HeldQuestion, Task } from "./types.ts";
 
 /** Questions one request may route to agents; the next one moves a hop up. */
 export const QUESTION_CAP = 3;
+/** B-165 W5: an approval card routed to an agent and left unanswered is denied after this. */
+export const CARD_DENY_MS = 20 * 60_000;
 /** A silent hop is woken once after this… */
 export const QUESTION_REWAKE_MS = 60 * 60_000;
 /** …and the question moves one hop up after this. */
@@ -74,6 +76,13 @@ export function questionTarget(rt: Runtime, owner: string, task: Task): string |
 }
 
 function questionText(rt: Runtime, owner: string, task: Task, id: string, text: string): string {
+  if (task.needsYou?.interactionId)
+    return [
+      `The work «${task.title}» of «${nameOf(rt, owner)}», which you asked for, waits on an approval card (${id}):`,
+      text.trim(),
+      "",
+      `Decide it with agents_question_answer { id: "${id}", decision: "allow" or "deny", answer: "why, in one line" }. You approve technical steps of this work (build, tests, a commit, the user's own repository, VM or BB threads); a step about money, messages to people or privacy goes to the user. If you cannot decide, pass it one hop up with agents_question_answer { id: "${id}", pass: true }. Unanswered for ${CARD_DENY_MS / 60_000} min, it is denied.`,
+    ].join("\n");
   return [
     `The work «${task.title}» of «${nameOf(rt, owner)}», which you asked for, has a question (${id}):`,
     text.trim(),
@@ -144,7 +153,8 @@ async function toUser(rt: Runtime, owner: string, task: Task): Promise<void> {
 const waitsOn = (task: Task | undefined, q: Pick<HeldQuestion, "id" | "revision">) =>
   !!task &&
   task.state === "needs_you" &&
-  task.needsYou?.type === "question" &&
+  (task.needsYou?.type === "question" ||
+    (task.needsYou?.type === "approval" && !!task.needsYou.interactionId)) &&
   task.needsYou.questionId === q.id &&
   task.revision === q.revision &&
   !task.needsYou.dismissedAt;
@@ -169,6 +179,35 @@ export interface AnswerArgs {
   id: string;
   answer?: string | undefined;
   pass?: boolean | undefined;
+  /** An approval card: allow or deny it (B-165 W5). */
+  decision?: "allow" | "deny" | undefined;
+}
+
+/** Resolves a worker's approval card and lets the work go on. Inside the owner's queue. */
+async function decideCard(
+  rt: Runtime,
+  owner: string,
+  task: Task,
+  decision: "allow" | "deny",
+  how: { by: string; settle: "answered" | "moved on" },
+): Promise<void> {
+  const q = task.needsYou;
+  if (!q?.interactionId || !task.threadId) return;
+  await rt.sdk.threads.interactions.resolve({
+    threadId: task.threadId,
+    interactionId: q.interactionId,
+    resolution:
+      decision === "allow"
+        ? { decision: "allow_once", grantedPermissions: null }
+        : { decision: "deny" },
+  });
+  if (q.entryId) await rt.settleQuestionEntry(owner, q.entryId, how.settle, how.by);
+  task.state = "running";
+  task.needsYou = null;
+  await rt.store.saveTasks(owner);
+  await rt.taskEntry(owner, task, "started", `${task.ref}:${task.revision}:resumed:${Date.now()}`);
+  await rt.settleCards(owner);
+  rt.signal(owner, "task");
 }
 
 /** agents_question_answer. Outside the queues; takes the holder's, then the owner's. */
@@ -183,19 +222,28 @@ export async function answerQuestion(
   if (!held) throw new Error(`There is no question ${args.id} for you.`);
   if (held.state !== "open") return { state: `already settled: ${held.state}` };
   const answer = args.answer?.trim() ?? "";
-  if (!args.pass && !answer) throw new Error("Give an answer, or pass: true.");
+  const card = await rt.store.run(held.owner, async () =>
+    Boolean(
+      rt.store.require(held.owner).tasks.tasks.find((t) => t.ref === held.task)?.needsYou
+        ?.interactionId,
+    ),
+  );
+  if (card && !args.pass && !args.decision)
+    throw new Error('This is an approval card: give decision "allow" or "deny", or pass: true.');
+  if (!card && !args.pass && !answer) throw new Error("Give an answer, or pass: true.");
   const holderName = nameOf(rt, holder);
   // Money, messages to people and privacy stay the
   // user's. The check runs outside the queues; the owner's queue re-checks the wait.
   let ownerOnly: string | null = null;
-  if (!args.pass) {
+  // A deny is always the safe side: no check needed.
+  if (!args.pass && !(card && args.decision === "deny")) {
     const asked = rt.store.get(held.owner)?.tasks.tasks.find((t) => t.ref === held.task);
     const o = await rt.questionChecker(rt, {
       agentName: nameOf(rt, held.owner),
       answererName: holderName,
       title: held.title,
       question: asked?.needsYou?.text ?? "",
-      answer,
+      answer: card ? `${args.decision}${answer ? `: ${answer}` : ""}` : answer,
     });
     rt.bb.log.info(
       `question check ${"verdict" in o ? (o.verdict.ok ? "pass" : "fail") : "outage"} (${o.model}, ${o.ms} ms) for ${held.owner}`,
@@ -233,6 +281,18 @@ export async function answerQuestion(
       // The agent that requested the work answers its
       // questions and approves its technical steps, delegate or not.
       const grade = answerGrade(rt, holder, held.owner, t);
+      if (card) {
+        // Only the agent that asked for the work (or a delegate) decides a card.
+        if (grade === "data")
+          throw new Error(
+            "Only the agent that asked for this work decides its approval card; pass it up or leave it to the user.",
+          );
+        await decideCard(rt, held.owner, t, args.decision as "allow" | "deny", {
+          by: holderName,
+          settle: "answered",
+        });
+        return { answered: true };
+      }
       const entryId = t.needsYou?.entryId;
       if (entryId) await rt.settleQuestionEntry(held.owner, entryId, "answered", holderName);
       const head =
@@ -286,9 +346,22 @@ export async function escalateQuestions(
 ): Promise<void> {
   for (const task of rt.store.require(owner).tasks.tasks) {
     const q = task.needsYou;
-    if (task.state !== "needs_you" || q?.type !== "question" || !q.askedOf || q.dismissedAt)
-      continue;
+    if (task.state !== "needs_you" || !q?.askedOf || q.dismissedAt) continue;
     const since = Date.parse(q.askedOfAt ?? "");
+    if (q.type === "approval" && q.interactionId) {
+      // B-165 W5: a routed card is never pushed later; silence denies it.
+      if (q.ownerOnly) continue;
+      if (!alive(rt, q.askedOf)) await advanceQuestion(rt, owner, task, q.askedOf);
+      else if (Number.isFinite(since) && now - since >= CARD_DENY_MS)
+        await decideCard(rt, owner, task, "deny", { by: "no answer", settle: "moved on" }).catch(
+          (err) =>
+            rt.bb.log.warn(
+              `card deny ${task.ref}: ${err instanceof Error ? err.message : String(err)}`,
+            ),
+        );
+      continue;
+    }
+    if (q.type !== "question") continue;
     if (!alive(rt, q.askedOf)) await advanceQuestion(rt, owner, task, q.askedOf);
     else if (Number.isFinite(since) && now - since >= QUESTION_ADVANCE_MS)
       // One hop up; from the top, the user (the old way: a message and the push).

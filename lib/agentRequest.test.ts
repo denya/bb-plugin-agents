@@ -7,12 +7,15 @@ import { expect, test } from "bun:test";
 import { delegateBriefLine } from "./delegate.ts";
 import { drainReturns, exchangeBriefLine, setReturnScheduler } from "./exchange.ts";
 import { fakeRuntime } from "./fakes.ts";
+import { answerQuestion, CARD_DENY_MS, escalateQuestions } from "./questionRoute.ts";
 import { newAgentJson } from "./store.ts";
 import type { TurnOutcome } from "./turns.ts";
 import type { Task, TaskEntry, UserEntry } from "./types.ts";
 import { unreadSummary } from "./unread.ts";
 
 type Rt = Awaited<ReturnType<typeof fakeRuntime>>["rt"];
+const w_roles = (rt: Rt, t: Task) =>
+  rt.roles.set(t.threadId as string, { slug: TINK, role: "worker", ref: t.ref });
 type Outcome = (slug: string, task: Task, o: TurnOutcome) => Promise<void>;
 
 // Not sandbox agents: those never push, and this test counts pushes.
@@ -22,6 +25,7 @@ const TINK = "forge-b144";
 async function world() {
   const pushes: string[] = [];
   const sends: string[] = [];
+  const resolves: Array<Record<string, unknown>> = [];
   const { rt } = await fakeRuntime(
     {
       get: async (a: Record<string, unknown>) => ({ id: a.threadId, environmentId: null }),
@@ -29,7 +33,16 @@ async function world() {
         sends.push(String(a.threadId));
         return { delivery: "sent", messageSequence: sends.length };
       },
-      interactions: { list: async () => [] },
+      interactions: {
+        list: async () => [],
+        resolve: async (a: Record<string, unknown>) => {
+          resolves.push(a);
+          return {};
+        },
+        get: async () => {
+          throw new Error("not in this fake");
+        },
+      },
       queuedMessages: { list: async () => [], delete: async () => ({}) },
     },
     {
@@ -129,7 +142,26 @@ async function world() {
     rt.store
       .view(LEAD)
       .filter((e): e is UserEntry => e.kind === "user" && e.sender.kind === "agent");
-  return { rt, pushes, sends, work, ends, fromForge };
+  /** A provider approval card opens in the worker's thread of `t`. */
+  const card = async (t: Task, id: string, command: string) => {
+    w_roles(rt, t);
+    rt.onInteractionPending(
+      { id: t.threadId } as never,
+      {
+        id,
+        status: "pending",
+        origin: { kind: "provider", providerId: "claude-code" },
+        payload: {
+          kind: "approval",
+          availableDecisions: ["allow_once", "deny"],
+          reason: null,
+          subject: { kind: "command", command, cwd: null, itemId: "i1", actions: [] },
+        },
+      } as never,
+    );
+    await rt.store.run(TINK, async () => undefined);
+  };
+  return { rt, pushes, sends, resolves, work, ends, card, fromForge };
 }
 
 test("B-144: Lead's technical request to Forge: result, review and question go to Lead, zero pushes", async () => {
@@ -186,4 +218,88 @@ test("B-144: the brief of agent-requested work says the result goes back by itse
   // Lead is Forge's delegate: its brief line says the same.
   expect(delegateBriefLine("Lead")).toContain("Your result goes back to «Lead» by itself");
   expect(delegateBriefLine("Lead", false)).toContain("Your result goes back to «Lead» by itself");
+});
+
+test("B-144 / W5: an approval card in Lead-requested work goes to Lead, zero pushes; Lead's allow resolves it", async () => {
+  const w = await world();
+  const t = await w.work(LEAD);
+  await w.card(t, "int_a1", "git push origin main");
+  expect(w.pushes).toEqual([]);
+  expect(t.state).toBe("needs_you");
+  expect(t.needsYou).toMatchObject({ type: "approval", interactionId: "int_a1", askedOf: LEAD });
+  await drainReturns(w.rt);
+  const q = w.fromForge().at(-1);
+  expect(q?.sender.kind === "agent" && q.sender.returnOf?.kind).toBe("question");
+  expect(q?.text).toContain('decision: "allow" or "deny"');
+  // Nothing unread for the user in Forge's chat.
+  expect(unreadSummary(w.rt.store.view(TINK), { cursor: null, ahead: [] }).count).toBe(0);
+  // Lead decides it from the question's turn.
+  w.rt.store.require(LEAD).agent.frontDesk.turnEntryId = q?.id ?? null;
+  const id = t.needsYou?.questionId as string;
+  await expect(answerQuestion(w.rt, LEAD, { id, answer: "ok" })).rejects.toThrow("allow");
+  expect(await answerQuestion(w.rt, LEAD, { id, decision: "allow", answer: "own repo" })).toEqual({
+    state: "answered",
+  });
+  expect(w.resolves).toEqual([
+    {
+      threadId: t.threadId,
+      interactionId: "int_a1",
+      resolution: { decision: "allow_once", grantedPermissions: null },
+    },
+  ]);
+  expect(t.state).toBe("running");
+  expect(w.pushes).toEqual([]);
+  // A second answer finds it settled.
+  expect((await answerQuestion(w.rt, LEAD, { id, decision: "deny" })).state).toStartWith(
+    "already settled",
+  );
+});
+
+test("B-144 / W5: a worker that also ends with a question behind a routed card pushes nothing", async () => {
+  const w = await world();
+  const t = await w.work(LEAD);
+  await w.card(t, "int_q1", "git push origin main");
+  // The card still waits in the thread.
+  w.rt.sdk.threads.interactions.list = (async () => [{ id: "int_q1", status: "pending" }]) as never;
+  await w.ends(t, "STATUS: question\nMay I push to main?");
+  expect(w.pushes).toEqual([]);
+  expect(t.needsYou).toMatchObject({ interactionId: "int_q1", askedOf: LEAD });
+  expect(unreadSummary(w.rt.store.view(TINK), { cursor: null, ahead: [] }).count).toBe(0);
+});
+
+test("B-144 / W5: a card about money goes to the user once; Lead's allow is refused", async () => {
+  const w = await world();
+  w.rt.questionChecker = async (_rt, c) =>
+    /stripe|pay/i.test(c.question)
+      ? { verdict: { ok: false, reason: "A payment." }, model: "fake/check", ms: 0 }
+      : { verdict: { ok: true }, model: "fake/check", ms: 0 };
+  const t = await w.work(LEAD);
+  await w.card(t, "int_m1", "stripe pay --amount 120");
+  expect(w.pushes).toEqual([]);
+  await drainReturns(w.rt);
+  w.rt.store.require(LEAD).agent.frontDesk.turnEntryId = w.fromForge().at(-1)?.id ?? null;
+  const r = await answerQuestion(w.rt, LEAD, {
+    id: t.needsYou?.questionId as string,
+    decision: "allow",
+  });
+  expect(r.state).toStartWith("refused: only the user answers this");
+  expect(w.resolves).toEqual([]);
+  expect(w.pushes).toHaveLength(1);
+  expect(t.needsYou?.ownerOnly).toBe(true);
+});
+
+test("B-144 / W5: an unanswered card is denied after 20 min, never pushed; own work's card still pushes", async () => {
+  const w = await world();
+  const t = await w.work(LEAD);
+  await w.card(t, "int_s1", "bun run build");
+  const at = Date.parse(t.needsYou?.askedOfAt as string);
+  await w.rt.store.run(TINK, () => escalateQuestions(w.rt, TINK, at + CARD_DENY_MS - 1));
+  expect(w.resolves).toEqual([]);
+  await w.rt.store.run(TINK, () => escalateQuestions(w.rt, TINK, at + CARD_DENY_MS));
+  expect(w.resolves.map((r) => r.resolution)).toEqual([{ decision: "deny" }]);
+  expect(t.state).toBe("running");
+  expect(w.pushes).toEqual([]);
+  const own = await w.work(TINK);
+  await w.card(own, "int_o1", "bun run build");
+  expect(w.pushes).toHaveLength(1);
 });
