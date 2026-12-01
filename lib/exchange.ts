@@ -112,8 +112,46 @@ function aboutRoutine(rt: Runtime, from: string, about: string | undefined): boo
   return !!(t?.routine || t?.fromRoutine);
 }
 
+// ----- B-214 (AGT-193, P0): routine provenance, one predicate over stored fields -----
+
+/**
+ * Work a routine run started, directly or one hop on (an ask sent from a
+ * routine turn). Stored fields only, set by the plugin and kept by retry,
+ * handover and chain; never brief text. `tainted` alone does not count.
+ */
+export function routineOrigin(task: Task | null | undefined): boolean {
+  return !!(task?.routine || task?.fromRoutine || task?.exchange?.origin === "routine");
+}
+
+/** The running turn belongs to routine work: a wake of it, or an ask a routine turn sent. */
+export function routineLineage(rt: Runtime, slug: string): boolean {
+  if (routineOrigin(wakeTask(rt, slug))) return true;
+  return exchangeOfTurn(rt, slug)?.origin === "routine";
+}
+
+export const ROUTINE_CODE_BAN =
+  "A routine run started this turn: it cannot change, commit, release or reload code in any repository. Put what should change in your result as a note for the user or Lead.";
+
+/** Work routine lineage may not start or steer: a code kind or a code-capable place. */
+export function routineCodeBan(
+  where: { mode?: unknown } | null | undefined,
+  kind: unknown,
+): string | null {
+  const mode = where?.mode;
+  if (kind === "code" || mode === "edit" || mode === "write" || mode === "reuse")
+    return ROUTINE_CODE_BAN;
+  return null;
+}
+
+/** A task this lineage may not tell, stop or change: one whose place can hold code. */
+export function routineBannedTask(task: Task | null | undefined): string | null {
+  return task ? routineCodeBan(task.where, task.kind) : null;
+}
+
 /** What started the running turn (see ExchangeRef.origin). */
 export function turnOrigin(rt: Runtime, slug: string): NonNullable<ExchangeRef["origin"]> {
+  // B-214: routine lineage first, so an ask sent on from it stays "routine".
+  if (routineLineage(rt, slug)) return "routine";
   const e = turnEntry(rt, slug);
   // No message is being answered: a wake. Of a routine run, of a thread's
   // reply to a routed message (that reply is thread text), or of other work.
@@ -208,6 +246,16 @@ export function exchangeRefusal(
 ): string | null {
   const x = exchangeOfTurn(rt, slug);
   if (!x) return null;
+  // B-214: an ask that came from a routine turn never reaches code.
+  if (x.origin === "routine") {
+    if (tool === "agents_task_start") {
+      const ban = routineCodeBan(args.where as { mode?: unknown } | undefined, args.kind);
+      if (ban) return ban;
+    } else if (tool === "agents_task_tell" || tool === "agents_task_stop") {
+      const ban = routineBannedTask(rt.store.task(slug, String(args.ref ?? "")));
+      if (ban) return ban;
+    }
+  }
   const why = "This turn answers another agent, not the user";
   const delegate = delegateOfTurn(rt, slug) !== null;
   const authorises = Array.isArray(args.authorised) && args.authorised.length > 0;

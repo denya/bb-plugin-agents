@@ -11,7 +11,9 @@
 // wanted mode when the model offers it: Antigravity's "auto" approves edits and
 // safe commands and still asks before irreversible actions. Never "full".
 
+import { routineOrigin } from "./exchange.ts";
 import type { Runtime } from "./runtime.ts";
+import type { Task } from "./types.ts";
 
 export type PermissionMode = "accept-edits" | "auto" | "full";
 
@@ -203,4 +205,17 @@ export async function reportedSessionMode(
 export function modeDrifted(reported: string | null, wanted: PermissionMode): boolean {
   if (!reported) return false;
   return reported !== safeMode(wanted) && reported !== "auto";
+}
+
+/**
+ * B-214 (AGT-193, P0): the permission mode a worker of `task` runs in. Routine
+ * lineage runs in accept-edits, so every step that is not a plain edit raises a
+ * card that the plugin's routine gate decides; everything else keeps the setting.
+ * The only reader of settings.workerPermissionMode for workers.
+ */
+export function workerModeFor(
+  rt: { settings: { workerPermissionMode: "auto" | "accept-edits" } },
+  task: Task,
+): "auto" | "accept-edits" {
+  return routineOrigin(task) ? "accept-edits" : rt.settings.workerPermissionMode;
 }

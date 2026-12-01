@@ -8,7 +8,7 @@
 import { resolve } from "node:path";
 import { boundAgent, listForAgent } from "./bindings.ts";
 import { computerBriefLines, ensurePlace, type PlaceForTask, whyNoComputer } from "./computer.ts";
-import { turnEntry } from "./exchange.ts";
+import { routineBannedTask, routineCodeBan, turnEntry } from "./exchange.ts";
 import { newRoutineId, newRunId, newTaskRef, sha256 } from "./ids.ts";
 import { renderNotes } from "./notes.ts";
 import { dropProbe, type ProbeArgs, planProbe, probeLine, storeProbe } from "./probes.ts";
@@ -100,6 +100,15 @@ export function routineRefusal(
   const t = routineBornWake(rt, slug);
   if (!t) return null;
   const why = "This turn reports a scheduled routine run, not a message from the user";
+  // B-214: code work is refused by origin before anything else.
+  if (tool === "agents_task_start") {
+    const ban = routineCodeBan(args.where as { mode?: unknown } | undefined, args.kind);
+    if (ban) return ban;
+  }
+  if (tool === "agents_task_tell" || tool === "agents_task_stop") {
+    const ban = routineBannedTask(rt.store.task(slug, String(args.ref ?? "")));
+    if (ban) return ban;
+  }
   switch (tool) {
     case "agents_task_start":
       if (Array.isArray(args.authorised) && args.authorised.length)

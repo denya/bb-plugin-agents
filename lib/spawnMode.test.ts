@@ -205,7 +205,9 @@ describe("every path a worker starts by carries the mode", () => {
         expect(plan.sessionOptions).toEqual(want.sessionOptions as never);
       });
 
-  test("a routine run on Neon spawns with accept-edits and the provider's auto", async () => {
+  // B-214 (P0): routine work no longer runs in the provider's auto: accept-edits
+  // on both sides, and the routine gate decides its cards.
+  test("a routine run on Neon spawns in accept-edits, the session too, stamped routineOrigin", async () => {
     const spawns: Array<Record<string, unknown>> = [];
     const { rt } = await fakeRuntime(
       {
@@ -224,7 +226,8 @@ describe("every path a worker starts by carries the mode", () => {
     expect(spawns[0]).toMatchObject({
       providerId: "acp-antigravity",
       permissionMode: "accept-edits",
-      sessionOptions: { mode: "auto" },
+      sessionOptions: { mode: "accept-edits" },
+      pluginMetadata: { routineOrigin: true },
     });
   });
 });

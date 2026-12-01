@@ -13,7 +13,13 @@ import {
   requesterOfTurn,
   technicalDelegateOfTurn,
 } from "./delegate.ts";
-import { exchangeBriefLine, exchangeOfTurn, turnEntry, wakeTask } from "./exchange.ts";
+import {
+  exchangeBriefLine,
+  exchangeOfTurn,
+  routineLineage,
+  turnEntry,
+  wakeTask,
+} from "./exchange.ts";
 import { sourceLines } from "./find.ts";
 import { findFollowupTarget, followupRefusal } from "./followup.ts";
 import { newTaskRef } from "./ids.ts";
@@ -30,7 +36,7 @@ import {
   successorNote,
 } from "./matters.ts";
 import { addNote, notesUsed, removeNote, replaceNote } from "./notes.ts";
-import { syncSessionMode } from "./permission.ts";
+import { syncSessionMode, workerModeFor } from "./permission.ts";
 import { loadProbes } from "./probes.ts";
 import { isRoutedOpen, takeBack } from "./route.ts";
 import { routineBornWake } from "./routines.ts";
@@ -502,7 +508,9 @@ export async function startTask(
   const brief = `${args.brief.trim()}${args.chain ? `\n\n${CHAIN_BRIEF_LINE}` : ""}\n${await briefFooter(rt, slug, args, place)}${exchange ? `\n${technicalDelegateOfTurn(rt, slug) ? delegateBriefLine(askerName, routed) : exchangeBriefLine(askerName, routed, requesterOfTurn(rt, slug) !== null)}` : ""}`;
   const now = new Date().toISOString();
   const task: Task = {
-    ...(routineBornWake(rt, slug) ? { fromRoutine: true as const } : {}),
+    ...(routineBornWake(rt, slug) || routineLineage(rt, slug)
+      ? { fromRoutine: true as const }
+      : {}),
     ref,
     title: scrub(args.title.trim()) || "Work",
     kind: args.kind,
@@ -738,7 +746,7 @@ export async function tellTask(
     task.threadId,
     task.provider,
     usePick ? pick.model : task.model,
-    rt.settings.workerPermissionMode,
+    workerModeFor(rt, task),
   );
   await rt.sdk.threads.send({
     threadId: task.threadId,
@@ -783,13 +791,7 @@ export async function answerWorkQuestion(
   if (!task.threadId) throw new Error("That work has no thread any more.");
   refuseIfBrowserBusy(rt, slug, task);
   const language = task.language ?? agentLanguage(rt, slug, text);
-  await syncSessionMode(
-    rt,
-    task.threadId,
-    task.provider,
-    task.model,
-    rt.settings.workerPermissionMode,
-  );
+  await syncSessionMode(rt, task.threadId, task.provider, task.model, workerModeFor(rt, task));
   await rt.sdk.threads.send({
     threadId: task.threadId,
     mode: "queue-if-active",
@@ -1181,13 +1183,7 @@ export async function retryTask(
   refuseIfBrowserBusy(rt, slug, task);
   const thread = await rt.sdk.threads.get({ threadId: task.threadId });
   if (thread.status === "error") {
-    await syncSessionMode(
-      rt,
-      task.threadId,
-      task.provider,
-      task.model,
-      rt.settings.workerPermissionMode,
-    );
+    await syncSessionMode(rt, task.threadId, task.provider, task.model, workerModeFor(rt, task));
     await rt.sdk.threads.retry({ threadId: task.threadId });
     await markRevived(rt, slug, task);
     return { state: task.state };
@@ -1195,13 +1191,7 @@ export async function retryTask(
   if (thread.status === "idle") {
     const text = `Try again: ${task.lastInstruction ?? task.brief}`;
     // A model passed once stays the thread's model, so the retry names the task's own.
-    await syncSessionMode(
-      rt,
-      task.threadId,
-      task.provider,
-      task.model,
-      rt.settings.workerPermissionMode,
-    );
+    await syncSessionMode(rt, task.threadId, task.provider, task.model, workerModeFor(rt, task));
     await rt.sdk.threads.send({
       threadId: task.threadId,
       mode: "auto",

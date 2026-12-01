@@ -34,7 +34,15 @@ import {
   threadApprovalChecker,
   threadQuestionChecker,
 } from "./delegate.ts";
-import { ask, askerOfTurn, returnFor, returnForEnded, returnsTo } from "./exchange.ts";
+import {
+  ask,
+  askerOfTurn,
+  ROUTINE_CODE_BAN,
+  returnFor,
+  returnForEnded,
+  returnsTo,
+  routineOrigin,
+} from "./exchange.ts";
 import { chainAfter, type Link, linkKey, nextLink, parseRows } from "./fallback.ts";
 import { type FileContext, fileLinks } from "./files.ts";
 import { settleEdits } from "./foreignEdit.ts";
@@ -62,6 +70,7 @@ import {
   sessionModeOption,
   spawnModeFor,
   syncSessionMode,
+  workerModeFor,
 } from "./permission.ts";
 import { probeRunCovered, probeRunKeys, recordTold, routineRunWakesDesk } from "./probes.ts";
 import {
@@ -85,6 +94,7 @@ import {
   trackRoute,
 } from "./route.ts";
 import { nowLine, serverTimezone, validTimezone } from "./routine-time.ts";
+import { routineCardVerdict } from "./routineGate.ts";
 import { maskSecrets, scrub } from "./scrub.ts";
 import { buildSeed, WORKER_RULES } from "./seed.ts";
 import { buildFrontDeskInput, correlationKeysOf, type TextItem } from "./stateblock.ts";
@@ -2596,7 +2606,7 @@ export class Runtime {
           task.threadId,
           task.provider,
           task.model,
-          this.settings.workerPermissionMode,
+          workerModeFor(this, task),
         ).catch(() => undefined);
       await this.sendToWorker(task, HOST_RESTART_TEXT);
     } else {
@@ -3669,7 +3679,14 @@ export class Runtime {
           ? { parentThreadId: fd.threadId, parentNotifications: "off" as const }
           : {}),
         title: task.title,
-        pluginMetadata: { ticket, role: "worker", agent: slug, task: task.ref },
+        pluginMetadata: {
+          ticket,
+          role: "worker",
+          agent: slug,
+          task: task.ref,
+          // B-214: the routine gate knows the thread before roles do.
+          ...(routineOrigin(task) ? { routineOrigin: true } : {}),
+        },
         input: resolved.input,
       });
       if (!task.section && this.settings.showWorkerThreads)
@@ -3756,14 +3773,15 @@ export class Runtime {
             environment: { type: "reuse" as const, environmentId: h.environmentId },
           }
         : null;
+    // B-214 backstop: routine lineage runs only in the personal workspace.
+    if (
+      routineOrigin(task) &&
+      (kept || override.environment || ["edit", "write", "reuse"].includes(task.where.mode))
+    )
+      return ROUTINE_CODE_BAN;
     const where = override.environment ?? kept ?? (await this.planWhere(task.where));
     if (typeof where === "string") return where;
-    const fit = await spawnModeFor(
-      this,
-      task.provider,
-      task.model,
-      this.settings.workerPermissionMode,
-    );
+    const fit = await spawnModeFor(this, task.provider, task.model, workerModeFor(this, task));
     if ("error" in fit) return fit.error;
     const input: WorkerPlan["input"] = [
       { type: "text", text: override.brief ?? h?.brief ?? task.brief, mentions: [] },
@@ -4119,6 +4137,11 @@ export class Runtime {
       return;
     }
     const info = this.roles.get(thread.id);
+    // B-214: a routine-lineage worker's card before roles know the thread: the gate, no roots.
+    if (!info && (meta as { routineOrigin?: unknown } | null | undefined)?.routineOrigin === true) {
+      void this.routineGate(thread.id, null, interaction);
+      return;
+    }
     if (!info) {
       this.onRoutedThread(thread.id, "interaction", interaction);
       return;
@@ -4128,6 +4151,12 @@ export class Runtime {
       // The plugin's own tools check who may do what
       // themselves; a provider's card for one of them is approved at once.
       if (await this.allowOwnTool(thread.id, interaction)) return;
+      // B-214: routine lineage: the plugin decides every approval card, the user sees none.
+      if (info.role !== "front-desk") {
+        const rt0 = this.store.task(info.slug, info.ref ?? "");
+        if (rt0 && routineOrigin(rt0) && (await this.routineGate(thread.id, rt0, interaction)))
+          return;
+      }
       if (info.role !== "front-desk") {
         // Not for routine, routed or computer work: their cards keep their own path.
         const t = this.store.task(info.slug, info.ref ?? "");
@@ -4319,6 +4348,68 @@ export class Runtime {
     }
   }
 
+  private projectRootsCache: { at: number; roots: string[] } | null = null;
+
+  /** BB project source roots on this host (each is a repository), cached for 5 min. */
+  private async projectRoots(): Promise<string[]> {
+    const c = this.projectRootsCache;
+    if (c && Date.now() - c.at < 5 * 60_000) return c.roots;
+    let roots: string[] = [];
+    try {
+      roots = (await this.sdk.projects.list({ includePersonal: false })).flatMap((p) =>
+        (p.sources ?? []).map((s) => s.path),
+      );
+    } catch {
+      roots = c?.roots ?? [];
+    }
+    this.projectRootsCache = { at: Date.now(), roots };
+    return roots;
+  }
+
+  /**
+   * B-214: decide a routine-lineage worker's approval card (lib/routineGate.ts).
+   * Returns false only for cards that are not approvals (questions keep their path).
+   */
+  async routineGate(
+    threadId: string,
+    task: Task | null,
+    interaction: Interaction,
+  ): Promise<boolean> {
+    const payload = interaction.payload as { kind?: string } | undefined;
+    if (payload?.kind !== "approval") return false;
+    let roots: string[] = [];
+    let cwd: string | null = null;
+    if (task?.threadId) {
+      const ctx = await this.fileContext(task).catch(() => null);
+      if (ctx?.workspacePath) {
+        roots.push(ctx.workspacePath);
+        cwd = ctx.workspacePath;
+      }
+      if (ctx?.storageRoot) roots.push(ctx.storageRoot);
+    }
+    roots = roots.filter(Boolean);
+    const verdict = routineCardVerdict(interaction as never, cwd, {
+      roots,
+      deny: AGENTS_ROOT_DENY(this.store.root),
+      projectRoots: await this.projectRoots(),
+    });
+    try {
+      await this.sdk.threads.interactions.resolve({
+        threadId,
+        interactionId: interaction.id,
+        resolution: verdict.allow
+          ? { decision: "allow_once", grantedPermissions: null }
+          : { decision: "deny" },
+      } as never);
+    } catch (err) {
+      this.bb.log.warn(`routine gate ${interaction.id}: ${errMessage(err)}`);
+    }
+    this.bb.log.info(
+      `routine gate ${threadId}: ${verdict.allow ? "allowed" : "denied"} (${verdict.why})`,
+    );
+    return true;
+  }
+
   /** Threads steered back to auto recently: at most once per 5 min each. */
   private modeSteered = new Map<string, number>();
 
@@ -4333,7 +4424,12 @@ export class Runtime {
     task: Task,
     interaction: Interaction,
   ): Promise<boolean> {
-    if (!(task.provider ?? "").startsWith("acp-") || this.settings.workerPermissionMode !== "auto")
+    // B-214: routine lineage stays out of auto; its cards go to the routine gate.
+    if (
+      !(task.provider ?? "").startsWith("acp-") ||
+      routineOrigin(task) ||
+      this.settings.workerPermissionMode !== "auto"
+    )
       return false;
     const last = this.modeSteered.get(threadId) ?? 0;
     if (Date.now() - last < 5 * 60_000) return false;

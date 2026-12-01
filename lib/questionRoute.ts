@@ -301,24 +301,17 @@ export async function answerQuestion(
       }
       // The agent that requested the work answers its
       // questions and approves its technical steps, delegate or not.
-      // B-209 hole 2: routine-born work gets no approval to touch code or config.
-      const blocked = routineCodeBlocked(rt, holder, t, answer);
-      if (blocked && !card) {
-        // The answer is not given: the user decides, and the work waits.
-        if (t.needsYou) t.needsYou.ownerOnly = true;
-        await toUser(rt, held.owner, t);
-        return {
-          user: "a routine run started this work; changing, committing, releasing or reloading code or config needs the user's own yes",
-        };
-      }
-      const grade = answerGrade(rt, holder, held.owner, t, answer);
+      // B-214: routine lineage takes no approval from an agent; a plain answer
+      // reaches it as data (answerGrade), so the user gets no card for it.
+      const blocked = routineCodeBlocked(rt, holder, t);
+      const grade = answerGrade(rt, holder, held.owner, t);
       if (card) {
+        if (blocked && args.decision === "allow") throw new Error(ROUTINE_CODE_REFUSAL);
         // Only the agent that asked for the work (or a delegate) decides a card.
-        if (answerGrade(rt, holder, held.owner, t, answer, false) === "data")
+        if (!blocked && answerGrade(rt, holder, held.owner, t, false) === "data")
           throw new Error(
             "Only the agent that asked for this work decides its approval card; pass it up or leave it to the user.",
           );
-        if (blocked && args.decision === "allow") throw new Error(ROUTINE_CODE_REFUSAL);
         try {
           await decideCard(rt, held.owner, t, args.decision as "allow" | "deny", {
             by: holderName,
