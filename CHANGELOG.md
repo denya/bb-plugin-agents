@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.79
+
+- Agents on Neon (acp-antigravity) and other ACP providers no longer stop
+  on approval cards: their front desks run in the provider's own auto mode,
+  and a provider card for one of the plugin's own agents_* tools is approved
+  at once in the agent's desk and worker threads.
+- An agent asked cleanly by another agent may start a worker on a named
+  provider and model (for example an Opus worker for a security review). A
+  request that began in someone else's text still runs on the default model.
+
 ## 0.2.78
 
 - Proposed changes between agents (0.2.72) finished to the design: a proposal

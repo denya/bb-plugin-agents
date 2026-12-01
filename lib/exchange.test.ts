@@ -180,9 +180,9 @@ test("in an exchange turn the plugin refuses what needs the user", async () => {
   // check in startTask (lib/delegate.test.ts), not a refusal here.
   expect(r("agents_task_start", { authorised: ["send the email"] })).toBeNull();
   expect(r("agents_task_start", {})).toBeNull();
-  // Only the user picks a model; an exchange turn cannot.
+  // A clean request from an agent may name the model.
   for (const pick of [{ provider: "codex" }, { model: "gpt-6.2-sol" }, { reasoning: "xhigh" }])
-    expect(r("agents_task_start", pick)).toContain("only the user picks the model");
+    expect(r("agents_task_start", pick)).toBeNull();
   expect(r("agents_thread_send", {})).not.toBeNull();
   expect(r("agents_route_forget", {})).not.toBeNull();
   expect(r("agents_remember", { target: "note" })).not.toBeNull();

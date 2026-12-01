@@ -54,7 +54,7 @@ import {
 import { isOpenMatter } from "./matters.ts";
 import type { MemorySync } from "./memsync.ts";
 import { type MetricEvent, metric } from "./metrics.ts";
-import { type PermissionMode, spawnModeFor } from "./permission.ts";
+import { type PermissionMode, spawnModeFor, syncSessionMode } from "./permission.ts";
 import {
   escalateQuestions,
   heldQuestionLines,
@@ -209,6 +209,25 @@ interface DeliveryTracker {
   uncertain(): Promise<void>;
   done(): Promise<void>;
   isTurn(turnKey: string): boolean;
+}
+
+/** A provider's card asking to run one of the plugin's own agents_* tools. */
+export function ownToolCard(i: {
+  origin?: { kind?: string } | null;
+  payload?: {
+    kind?: string;
+    subject?: { kind?: string; tool?: string } | null;
+    availableDecisions?: string[];
+  };
+}): boolean {
+  const s = i.payload?.subject;
+  return (
+    i.origin?.kind === "provider" &&
+    i.payload?.kind === "approval" &&
+    s?.kind === "tool_use" &&
+    /^agents_[a-z_]+$/.test(s.tool ?? "") &&
+    (i.payload.availableDecisions ?? ["allow_once"]).includes("allow_once")
+  );
 }
 
 export function clock(ms: number, timeZone?: string): string {
@@ -1224,6 +1243,25 @@ export class Runtime {
     };
   }
 
+  /**
+   * Agents run in auto mode and
+   * an approval prompt is a bug. A Claude desk in accept-edits never asks for
+   * the plugin's tools; an ACP desk (Antigravity) asks before every tool call
+   * unless its own session mode is "auto", so ACP desks always run in auto.
+   */
+  deskMode(provider: string): PermissionMode {
+    return provider.startsWith("acp-") ? "auto" : this.settings.frontDeskPermissionMode;
+  }
+
+  /** Puts an ACP desk's own session mode back to auto before a send (desks made before 0.2.79). */
+  private async syncDeskMode(slug: string): Promise<void> {
+    const fd = this.store.require(slug).agent.frontDesk;
+    const provider = this.deskProvider(slug);
+    if (!fd.threadId || !provider.startsWith("acp-")) return;
+    const want = this.threadModel(slug, fd.turnPick);
+    await syncSessionMode(this, fd.threadId, provider, want.model, "auto").catch(() => undefined);
+  }
+
   /** The provider the front-desk thread runs on (old records: the settings provider). */
   deskProvider(slug: string): string {
     return this.store.require(slug).agent.frontDesk.provider || this.settings.frontDeskProvider;
@@ -1316,6 +1354,7 @@ export class Runtime {
     const threadId = fd.threadId as string;
     this.awaiting.set(slug, Date.now());
     try {
+      await this.syncDeskMode(slug);
       const desk = this.threadModel(slug, fd.turnPick);
       const result = await this.sdk.threads.send({
         threadId,
@@ -1469,12 +1508,7 @@ export class Runtime {
     // A new session is built from the current seed: nothing to reset.
     record.agent.seedDirty = false;
     // An unknown or "full"-only provider keeps the setting; BB then says why.
-    const fit = await spawnModeFor(
-      this,
-      desk.provider,
-      desk.model,
-      this.settings.frontDeskPermissionMode,
-    );
+    const fit = await spawnModeFor(this, desk.provider, desk.model, this.deskMode(desk.provider));
     try {
       const thread = await this.sdk.threads.spawn({
         projectId: this.personalProjectId as string,
@@ -1486,7 +1520,7 @@ export class Runtime {
         providerId: desk.provider,
         model: desk.model,
         reasoningLevel: desk.reasoning,
-        permissionMode: "error" in fit ? this.settings.frontDeskPermissionMode : fit.permissionMode,
+        permissionMode: "error" in fit ? this.deskMode(desk.provider) : fit.permissionMode,
         ...("sessionOptions" in fit && fit.sessionOptions
           ? { sessionOptions: fit.sessionOptions }
           : {}),
@@ -1727,6 +1761,7 @@ export class Runtime {
     await this.store.saveTasks(slug);
     this.awaiting.set(slug, Date.now());
     try {
+      await this.syncDeskMode(slug);
       const desk = this.threadModel(slug, pick);
       const result = await this.sdk.threads.send({
         threadId: fd.threadId,
@@ -3993,6 +4028,9 @@ export class Runtime {
     }
     this.queue(info.slug, async () => {
       if (interaction.status !== "pending") return;
+      // The plugin's own tools check who may do what
+      // themselves; a provider's card for one of them is approved at once.
+      if (await this.allowOwnTool(thread.id, interaction)) return;
       if (info.role === "front-desk") {
         await this.append(info.slug, {
           kind: "notice",
@@ -4099,6 +4137,35 @@ export class Runtime {
       await this.store.saveExchanges(slug);
     }
     await this.sendWake(slug, task, "card");
+  }
+
+  /**
+   * A provider's approval card for one of the plugin's own tools (agents_*),
+   * in one of its own threads: allowed once, with no card and no push.
+   */
+  private async allowOwnTool(threadId: string, interaction: Interaction): Promise<boolean> {
+    const i = interaction as {
+      id: string;
+      origin?: { kind?: string } | null;
+      payload?: {
+        kind?: string;
+        subject?: { kind?: string; tool?: string } | null;
+        availableDecisions?: string[];
+      };
+    };
+    if (!ownToolCard(i)) return false;
+    try {
+      await this.sdk.threads.interactions.resolve({
+        threadId,
+        interactionId: i.id,
+        resolution: { decision: "allow_once", grantedPermissions: null },
+      } as never);
+      this.bb.log.info(`allowed the plugin's own tool ${i.payload?.subject?.tool} in ${threadId}`);
+      return true;
+    } catch (err) {
+      this.bb.log.warn(`own tool card ${i.id}: ${errMessage(err)}`);
+      return false;
+    }
   }
 
   /** The interaction's id while it is still pending in the thread, else null. */

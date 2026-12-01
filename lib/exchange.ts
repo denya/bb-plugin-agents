@@ -5,7 +5,7 @@
 
 import { randomBytes } from "node:crypto";
 import { isTainted } from "./ask.ts";
-import { delegateOfTurn, mayCheckApproval } from "./delegate.ts";
+import { delegateOfTurn, mayCheckApproval, requesterOfTurn } from "./delegate.ts";
 import { tellRoute } from "./foreignEdit.ts";
 import { sha256 } from "./ids.ts";
 import { isSandbox, type Runtime } from "./runtime.ts";
@@ -162,8 +162,14 @@ export function exchangeRefusal(
       // its rule 1 refuses money, people and privacy.
       if (authorises && !mayCheckApproval(rt, slug))
         return `${why}: it cannot authorise outside actions. Start the work without them, or ask the user.`;
-      // Only the user (or their delegate) picks a model; work for another agent runs on the default.
-      if (!delegate && (args.provider || args.model || args.reasoning))
+      // A clean request from another agent (not begun
+      // by someone else's text) may name the model, so an agent can follow its
+      // own instructions (Security's Opus review worker). Tainted turns may not.
+      if (
+        !delegate &&
+        !requesterOfTurn(rt, slug) &&
+        (args.provider || args.model || args.reasoning)
+      )
         return `${why}: only the user picks the model. Start the work without provider, model or reasoning.`;
       return null;
     case "agents_task_tell": {

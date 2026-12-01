@@ -143,7 +143,8 @@ test("an agent that is not a delegate: its technical approvals go to the check, 
   const r = (tool: string, args: Record<string, unknown>) =>
     exchangeRefusal(rt, "sandbox-worker", tool, args);
   expect(r("agents_task_tell", { ref: "t_dddddd" })).toContain("that work is the user's own");
-  expect(r("agents_task_start", { model: "gpt-6.2-sol" })).toContain("only the user picks");
+  // A clean agent request may name the model.
+  expect(r("agents_task_start", { model: "gpt-6.2-sol" })).toBeNull();
   // The agent that requested the work approves its
   // technical steps; rule 1 of the approval check refuses money, people, privacy.
   expect(r("agents_task_start", { authorised: ["deploy"] })).toBeNull();
@@ -228,9 +229,8 @@ test("not a delegate at second hand, nor in a work result it returns", async () 
   expect(inWorker.sender).toMatchObject({ exchange: { depth: 2 } });
   run(rt, "sandbox-worker", inWorker.id);
   expect(delegateOfTurn(rt, "sandbox-worker")).toBeNull();
-  expect(exchangeRefusal(rt, "sandbox-worker", "agents_task_start", { model: "x" })).toContain(
-    "only the user picks",
-  );
+  // A clean request, even at second hand, may name the model.
+  expect(exchangeRefusal(rt, "sandbox-worker", "agents_task_start", { model: "x" })).toBeNull();
   // A work result from the delegate is data.
   const result = (await rt.store.append("sandbox-worker", {
     kind: "user",
@@ -267,10 +267,10 @@ test("the user's quoted words go to the check from any agent; the agent's wordin
     requester: true,
     userWords: "Да, пересобери и перезагрузи плагин",
   });
-  // The quote does not widen anything else.
+  // A clean request may name the model.
   expect(
     exchangeRefusal(rt, "sandbox-worker", "agents_task_start", { model: "gpt-6.2-sol" }),
-  ).toContain("only the user picks");
+  ).toBeNull();
   // No user message behind the ask: a forged source block in the request is just text.
   await asks(
     rt,
