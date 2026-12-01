@@ -8,11 +8,11 @@
 // Locking (lib/exchange.ts rule): nothing inside store.run(x) calls
 // store.run(y). decideEdit runs outside the queues and takes them in turn.
 
-import { createHash } from "node:crypto";
 import { answerGrade, delegateOfTurn, requestersOf } from "./delegate.ts";
 import { askerOfTurn, exchangeOfTurn, queueReturn } from "./exchange.ts";
 import { syncSessionMode } from "./permission.ts";
 import { CARD_DENY_MS, hopsAbove } from "./questionRoute.ts";
+import { newQuestionId } from "./questions.ts";
 import type { Runtime } from "./runtime.ts";
 import type { HeldQuestion, ProposedEdit, Task, TaskState } from "./types.ts";
 
@@ -67,10 +67,7 @@ export function tellRoute(rt: Runtime, slug: string, task: Task | undefined): Te
 }
 
 const editId = (task: Task, from: string, message: string) =>
-  `q_${createHash("sha256")
-    .update(`${task.ref}\u0000${task.revision}\u0000${from}\u0000${message}`)
-    .digest("hex")
-    .slice(0, 10)}`;
+  newQuestionId(`${task.ref}\u0000${task.revision}\u0000${from}\u0000${message}`);
 
 function cardText(rt: Runtime, owner: string, task: Task, e: ProposedEdit): string {
   const p = nameOf(rt, e.from);

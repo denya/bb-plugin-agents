@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.82
+
+- A question or proposed-change id that is already closed answers «already
+  settled» instead of an error; every question id comes from one generator
+  and is checked by one rule (8–12 characters) at every input (B-186).
+
 ## 0.2.81
 
 - A worker in auto mode no longer stops on a card for a shell command that

@@ -739,3 +739,34 @@ test("the one-time sweep: dry run writes nothing; apply settles moved-on bubbles
   expect(await w.rt.sweepQuestions(TINK)).toEqual([]);
   expect(await readFile(chatFile, "utf8")).toBe(text);
 });
+
+// B-186 (AGT-163): one id check at every input; a closed id is «already settled».
+test("B-186: Lead's old edit id q_0123456789 passes the tool's schema; closed, it answers already settled", async () => {
+  const { z } = await import("zod");
+  const { QUESTION_ID_RE, newQuestionId } = await import("./questions.ts");
+  const schema = z.string().regex(QUESTION_ID_RE);
+  expect(schema.safeParse("q_0123456789").success).toBe(true);
+  for (let i = 0; i < 100; i++) expect(schema.safeParse(newQuestionId()).success).toBe(true);
+  expect(schema.safeParse(newQuestionId("t_1\u00002\u0000a\u0000msg")).success).toBe(true);
+  expect(newQuestionId("same")).toBe(newQuestionId("same"));
+  for (const bad of ["q_abc", "q_ABCDEFGH", "q_abcdefghijklm", "x_abcdefgh", "q_abcd-efgh", ""])
+    expect(schema.safeParse(bad).success, bad).toBe(false);
+  const w = await world();
+  w.rt.store.require(LEAD).exchanges.questions = [
+    {
+      edit: true,
+      id: "q_0123456789",
+      owner: TINK,
+      task: "t_gone",
+      revision: 1,
+      exchange: "x_gone",
+      title: "Old work",
+      text: "an old proposed change",
+      from: ARCH,
+      at: "2026-12-01T12:00:00.000Z",
+      state: "settled",
+    },
+  ];
+  const out = await answerQuestion(w.rt, LEAD, { id: "q_0123456789", decision: "allow" });
+  expect(out.state).toStartWith("already settled");
+});

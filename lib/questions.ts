@@ -25,11 +25,15 @@ export function isQuestionEntry(e: PublicEntry): e is TaskEntry {
   );
 }
 
-/** A new question id: `q_` + 8 characters. */
-/** A question or proposed-edit id: q_ and 8–12 letters or digits (edits use 10). */
+/**
+ * A question or proposed-edit id: q_ and 8–12 letters or digits (edits use
+ * 10). The one check for every input that takes such an id (B-186).
+ */
 export const QUESTION_ID_RE = /^q_[a-z0-9]{8,12}$/;
 
-export function newQuestionId(): string {
+/** A new question id: `q_` + 8 characters. With a seed, the same seed gives the same id (q_ + 10). */
+export function newQuestionId(seed?: string): string {
+  if (seed !== undefined) return `q_${fnv(seed)}`;
   // Web crypto: this file is also bundled into the page (settledLabel).
   const bytes = globalThis.crypto.getRandomValues(new Uint8Array(8));
   return `q_${Array.from(bytes, (b) => "abcdefghijklmnopqrstuvwxyz0123456789"[b % 36]).join("")}`;
@@ -108,4 +112,16 @@ export function settledLabel(s: QuestionSettled): string {
 /** Counts per agent and per day for a dry run (B-142 migration report). */
 export function countByDay(items: readonly ToSettle[], day: string): { all: number; day: number } {
   return { all: items.length, day: items.filter((i) => i.ts.startsWith(day)).length };
+}
+
+/** 10 lowercase hex characters of a seed (FNV-1a, two rounds): stable, page-safe. */
+function fnv(seed: string): string {
+  let a = 0x811c9dc5;
+  let b = 0x01000193 ^ seed.length;
+  for (let i = 0; i < seed.length; i++) {
+    const c = seed.charCodeAt(i);
+    a = Math.imul(a ^ c, 0x01000193) >>> 0;
+    b = Math.imul(b ^ c ^ (a >>> 7), 0x01000193) >>> 0;
+  }
+  return (a.toString(16).padStart(8, "0") + b.toString(16).padStart(8, "0")).slice(0, 10);
 }

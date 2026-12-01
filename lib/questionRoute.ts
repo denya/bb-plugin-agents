@@ -227,8 +227,9 @@ export async function answerQuestion(
     (rt.store.require(holder).exchanges.questions ?? []).find((h) => h.id === args.id),
   );
   if (!held) throw new Error(`There is no question ${args.id} for you.`);
-  if (held.edit) return decideEdit(rt, holder, held, args);
+  // B-186: a closed id (a question or a proposed change) answers «already settled».
   if (held.state !== "open") return { state: `already settled: ${held.state}` };
+  if (held.edit) return decideEdit(rt, holder, held, args);
   const answer = args.answer?.trim() ?? "";
   const card = await rt.store.run(held.owner, async () =>
     Boolean(
