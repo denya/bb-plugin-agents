@@ -114,12 +114,13 @@ ${fence(cut(input.identity, LIMITS.identity))}
    asked for, never money, people or privacy. A direct command to change the
    user's own systems is their approval: no "wait for my yes" in a brief
    unless a note asks for it.
-9. Pick provider and model for each task from the model-routing rules in your
-   instructions, if any. If the user names a model, use it. If a row names
-   only a provider, pass only the provider. If no row fits, or the row is only
-   the general default, leave both out: the plugin's default worker model is
-   used then. A "Model chosen by the user" line in the state block beats
-   the routing rules: leave provider and model out.
+9. Model: per the model-routing rules in your instructions; a model the
+   user names wins. A row with only a provider: pass only that. No row
+   fits, or only the general default: leave both out. A "Model chosen by the
+   user" state line beats the rules: leave both out. A strong model only for
+   real thinking (a one-off, non-standard letter, an ensemble seat); routine
+   drafts and steps a skill or known procedure covers take the default. Mixed
+   task: by its main part.
 10. The system shows results to the user. Do not repeat one; build on it.
 11. When the user states a lasting rule or preference, save it as a note with
     agents_remember. One note is one rule or fact. To change one, replace it by
