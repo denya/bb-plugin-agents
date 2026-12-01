@@ -90,6 +90,7 @@ import {
   turnOnMany,
 } from "./lib/routines-view.ts";
 import { errMessage, Runtime } from "./lib/runtime.ts";
+import { maskSecrets } from "./lib/scrub.ts";
 import { setOwnModel } from "./lib/selfModel.ts";
 import {
   imageBytesMatch,
@@ -583,8 +584,9 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     content: [{ type: "text" as const, text: errMessage(err).slice(0, 4000) }],
     isError: true,
   });
+  // B-170: tool results reach the agent with token-shaped secrets masked.
   const asText = (value: unknown) =>
-    (typeof value === "string" ? value : JSON.stringify(value)).slice(0, 4000);
+    maskSecrets(typeof value === "string" ? value : JSON.stringify(value)).slice(0, 4000);
   /** A follow-up that carries approvals is held to the same checks as a start with them. */
   function tellAuthorisedRefusal(
     r: Runtime,

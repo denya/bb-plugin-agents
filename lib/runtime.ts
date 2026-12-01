@@ -85,7 +85,7 @@ import {
   trackRoute,
 } from "./route.ts";
 import { nowLine, serverTimezone, validTimezone } from "./routine-time.ts";
-import { scrub } from "./scrub.ts";
+import { maskSecrets, scrub } from "./scrub.ts";
 import { buildSeed, WORKER_RULES } from "./seed.ts";
 import { buildFrontDeskInput, correlationKeysOf, type TextItem } from "./stateblock.ts";
 import type { Store } from "./store.ts";
@@ -2296,7 +2296,8 @@ export class Runtime {
   /** Text, visualizations and the 6,000-character cut of a result. */
   private async resultText(slug: string, raw: string, eventKey: string, task: Task) {
     const ex = await this.extract(slug, raw, eventKey, task);
-    const text = cutResult(ex.text);
+    // B-170: a token printed by a worker (B-091's ops_ token) is masked.
+    const text = cutResult(maskSecrets(ex.text));
     return { text, vis: ex.ids.filter((id) => text.includes(id)), plain: withoutVis(text) };
   }
 

@@ -303,6 +303,10 @@ async function briefFooter(
       "Sources (historical evidence; check live state before anything consequential):",
       ...sources,
     );
+  // B-170: secrets come through the agent's browser login card, never `op` in a worker.
+  lines.push(
+    "A login or secret comes only through the agent's browser login request (browser_request_login); never run `op` (1Password CLI) yourself: it cannot reach the desktop app from here.",
+  );
   lines.push(
     `Authorised outside actions: ${args.authorised?.length ? args.authorised.map((a) => `«${a}»`).join("; ") : "none"}`,
   );

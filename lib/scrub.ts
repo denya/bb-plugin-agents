@@ -39,3 +39,20 @@ export function scrub(
     .replace(/ +([,.;:!?])/g, "$1")
     .trim();
 }
+
+/** B-170: token shapes that never reach a chat or an agent's tool result in full. */
+const SECRET_SHAPES: RegExp[] = [
+  /\bops_[A-Za-z0-9_-]{20,}/g, // 1Password service account
+  /\b(ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}/g,
+  /\bgithub_pat_[A-Za-z0-9_]{20,}/g,
+  /\bsk-(ant-|proj-)?[A-Za-z0-9_-]{20,}/g,
+  /\bxox[abprs]-[A-Za-z0-9-]{10,}/g,
+  /\bAKIA[0-9A-Z]{16}\b/g,
+];
+
+/** Masks token-shaped secrets, keeping a short prefix so the reader knows what it was. */
+export function maskSecrets(text: string): string {
+  let out = text;
+  for (const re of SECRET_SHAPES) out = out.replace(re, (m) => `${m.slice(0, 6)}…[hidden]`);
+  return out;
+}
