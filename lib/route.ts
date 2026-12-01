@@ -6,7 +6,8 @@
 // threads.interactions.list, threads.queuedMessages.list and
 // threads.queuedMessages.delete for the plugin's own row.
 
-import { isTainted } from "./ask.ts";
+import { askLimitProblem, isTainted, liveAgents, savedAsks } from "./ask.ts";
+import { boundAgent } from "./bindings.ts";
 import { chatNum, newTaskRef } from "./ids.ts";
 import { describeInteraction, errMessage, type Runtime, type Sdk } from "./runtime.ts";
 import { scrub } from "./scrub.ts";
@@ -22,7 +23,7 @@ import type {
   ThreadBinding,
   UserEntry,
 } from "./types.ts";
-import { dropBlocked, findBlocked, gate, keepBlocked } from "./verify.ts";
+import { dropBlocked, findBlocked, gate, keepBlocked, restoreBlocked } from "./verify.ts";
 
 type BindingBy = ThreadBinding["by"];
 
@@ -828,6 +829,21 @@ export async function sendAnyway(
     pluginThreads(rt),
   );
   if (why) throw new Error(why);
+  // B-108: the owner and, for an ask, the caps are checked again: the thread
+  // may have moved to another agent, and a stopped ask was never counted.
+  const owner = ownerProblem(rt, slug, r);
+  if (owner) throw new Error(owner);
+  if (r.rule === "ask") {
+    const limit = askLimitProblem(
+      savedAsks(rt),
+      { slug, threadId: r.threadId, turn: task.turn ?? null },
+      Date.now(),
+      liveAgents(rt),
+    );
+    if (limit) throw new Error(limit);
+  }
+  // A copy as it was kept, so a failed send gives the button back (B-108).
+  const keptCopy = structuredClone(task);
   if (!dropBlocked(rt, slug, id)) throw new Error("That message was already sent.");
   r.check = { result: "override", model: "user", at: nowIso(), reason: b.reason };
   task.createdAt = nowIso();
@@ -847,9 +863,25 @@ export async function sendAnyway(
     return "held";
   }
   await deliver(rt, slug, task);
-  if ((task.state as Task["state"]) === "failed")
+  if ((task.state as Task["state"]) === "failed") {
+    // Nothing left: the kept message comes back for another try.
+    restoreBlocked(rt, slug, { ...b, task: keptCopy });
+    await rt.store.saveAgent(slug);
     throw new Error(task.result?.text ?? "It could not be sent.");
+  }
   return r.queuedMessageId ? "queued" : "sent";
+}
+
+/**
+ * Why a routed message may no longer go: its thread now belongs to another
+ * agent. An ask never goes into another agent's thread; a message the user
+ * placed there themselves (rule «confirmed») still may.
+ */
+function ownerProblem(rt: Runtime, slug: string, r: NonNullable<Task["route"]>): string | null {
+  const owner = boundAgent(rt, r.threadId);
+  if (!owner || owner === slug || r.rule === "confirmed") return null;
+  const name = rt.store.get(owner)?.agent.name ?? "another agent";
+  return `That thread now belongs to ${name}; not sent.`;
 }
 
 /** Sends the next held message for a thread once nothing of this agent is in flight there. */
@@ -859,7 +891,22 @@ async function releaseHeld(rt: Runtime, slug: string, threadId: string): Promise
   const next = tasks
     .filter((t) => t.route?.threadId === threadId && t.route.held && t.state === "queued")
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt))[0];
-  if (next) await deliver(rt, slug, next);
+  if (!next) return;
+  // B-108: the thread may have moved to another agent while this one waited.
+  const owner = ownerProblem(rt, slug, next.route as NonNullable<Task["route"]>);
+  if (owner) {
+    next.state = "failed";
+    next.finishedAt = nowIso();
+    next.result = { status: "failed", text: owner, turnId: null };
+    await rt.store.saveTasks(slug);
+    await rt.taskEntry(slug, next, "failed", `${next.ref}:route:owner`, {
+      text: owner,
+      link: { threadId, title: next.route?.title ?? next.title },
+    });
+    rt.signal(slug, "task");
+    return releaseHeld(rt, slug, threadId);
+  }
+  await deliver(rt, slug, next);
 }
 
 async function finish(

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.56
+
+- «Send anyway» on a stopped message checks again that the thread still
+  belongs to this agent, and for an agent's question also the question
+  limits; a refusal keeps the message and its button.
+- When «Send anyway» fails to send (the thread is busy, the connection
+  drops), the message and its button stay for another try.
+- A message waiting behind an earlier one in the same thread is not sent
+  when that thread moved to another agent in the meantime; its card says so.
+
 ## 0.2.55
 
 - Work that is to start from a branch the project does not have is refused

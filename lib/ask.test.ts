@@ -593,3 +593,78 @@ test("peek: a local session needs a bound folder that holds its cwd", async () =
   expect(await peek(rt, "s", { source: "src:claude:../../etc" })).toContain("refused");
   expect(await peek(rt, "s", { source: "src:codex:0000bbbb-1111" })).toContain("agents_find");
 });
+
+// B-108: Send anyway and a held message check the owner again; a failed send keeps the button.
+const blockOne = async (
+  rt: Awaited<ReturnType<typeof setup>>["rt"],
+  say: (t: string) => Promise<unknown>,
+) => {
+  rt.verifier = async () => ({ verdict: { ok: false, reason: "Нет." }, model: "m", ms: 1 });
+  await say("Спроси");
+  await threadAsk(rt, "s", { source: SRC, question: "Готово?" });
+  return rt.store.require("s").agent.blockedSends?.[0]?.id as string;
+};
+
+test("B-108: a rebind before Send anyway refuses and keeps the message", async () => {
+  const { rt, sent, say } = await setup([T("thr_arch")]);
+  await setThread(rt, "thr_arch", "s");
+  const id = await blockOne(rt, say);
+  await setThread(rt, "thr_arch", "o");
+  await expect(sendAnyway(rt, "s", id)).rejects.toThrow("now belongs to O");
+  expect(sent).toHaveLength(0);
+  expect(rt.store.require("s").agent.blockedSends?.map((b) => b.id)).toEqual([id]);
+});
+
+test("B-108: a failed send keeps the message for another Send anyway", async () => {
+  const { rt, sent, say } = await setup([T("thr_arch")]);
+  await setThread(rt, "thr_arch", "s");
+  const id = await blockOne(rt, say);
+  const threads = rt.sdk.threads as unknown as { send: (a: unknown) => Promise<unknown> };
+  const real = threads.send;
+  threads.send = async () => {
+    throw new Error("HTTP 503: busy");
+  };
+  await expect(sendAnyway(rt, "s", id)).rejects.toThrow("Could not send");
+  expect(rt.store.require("s").agent.blockedSends?.map((b) => b.id)).toEqual([id]);
+  threads.send = real;
+  expect(await sendAnyway(rt, "s", id)).toBe("sent");
+  expect(sent[0]).toContain("Готово?");
+  expect(rt.store.require("s").agent.blockedSends ?? []).toHaveLength(0);
+});
+
+test("B-108: Send anyway of an ask respects the ask caps", async () => {
+  const { rt, say } = await setup([T("thr_arch")]);
+  await setThread(rt, "thr_arch", "s");
+  const id = await blockOne(rt, say);
+  const tasks = rt.store.require("s").tasks.tasks;
+  for (let i = 0; i < ASK_LIMITS.perPairHour; i++)
+    tasks.push({
+      ...(structuredClone(rt.store.require("s").agent.blockedSends?.[0]?.task) as Task),
+      ref: `t_cap00${i}`,
+      turn: null,
+      state: "done",
+      createdAt: new Date().toISOString(),
+    });
+  await expect(sendAnyway(rt, "s", id)).rejects.toThrow();
+  expect(rt.store.require("s").agent.blockedSends?.map((b) => b.id)).toEqual([id]);
+});
+
+test("B-108: a held ask is not sent when its thread moved to another agent", async () => {
+  const { rt, sent, say, answer } = await setup([T("thr_arch")]);
+  await setThread(rt, "thr_arch", "s");
+  await say("Спроси дважды");
+  expect(await threadAsk(rt, "s", { source: SRC, question: "Первое?" })).toMatchObject({
+    state: "sent",
+  });
+  expect(await threadAsk(rt, "s", { source: SRC, question: "Второе?" })).toMatchObject({
+    state: "held",
+  });
+  await setThread(rt, "thr_arch", "o");
+  answer("Ответ");
+  const [first, second] = rt.store.require("s").tasks.tasks as Task[];
+  await trackRoute(rt, "s", first as Task);
+  // The wake to the front desk goes through the same fake send; the question does not.
+  expect(sent.some((t) => t.includes("Второе?"))).toBe(false);
+  expect(second?.state).toBe("failed");
+  expect(second?.result?.text).toContain("now belongs to O");
+});

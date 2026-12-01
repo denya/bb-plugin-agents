@@ -463,3 +463,11 @@ export function dropBlocked(rt: Runtime, slug: string, id: string): boolean {
   agent.blockedSends = list.filter((x) => x.id !== id);
   return true;
 }
+
+/** Puts a kept message back after its send failed, so «Send anyway» works again (B-108). */
+export function restoreBlocked(rt: Runtime, slug: string, b: BlockedSend): void {
+  const agent = rt.store.require(slug).agent;
+  const list = (agent.blockedSends ?? []).filter((x) => x.id !== b.id);
+  list.push(b);
+  agent.blockedSends = list.slice(-BLOCKED_MAX);
+}
