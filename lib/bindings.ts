@@ -6,7 +6,7 @@ import { forgetRoute, isRoutedOpen } from "./route.ts";
 import type { Runtime } from "./runtime.ts";
 import type { AgentJson, ThreadBinding } from "./types.ts";
 import { waitingOfAgent } from "./waiting.ts";
-import { workerThreads } from "./workerThreads.ts";
+import { type MatterRow, matterRows, workerThreads } from "./workerThreads.ts";
 import { workerOwners } from "./workerVisibility.ts";
 
 let queue: Promise<unknown> = Promise.resolve();
@@ -592,5 +592,15 @@ export async function listForAgent(rt: Runtime, slug: string) {
         owner?.agent === slug ? await unboundRootCount(rt, bnd.projectId).catch(() => 0) : 0,
     });
   }
-  return { threads, projects, workers: workerThreads(rec.tasks.tasks) };
+  const m = matterRows(rec.tasks.tasks);
+  const named = (r: MatterRow) => ({
+    ...r,
+    project: r.projectId ? (rt.projectName(r.projectId) ?? "") : "",
+  });
+  return {
+    threads,
+    projects,
+    workers: workerThreads(rec.tasks.tasks),
+    matters: { open: m.open.map(named), archive: m.archive.map(named) },
+  };
 }

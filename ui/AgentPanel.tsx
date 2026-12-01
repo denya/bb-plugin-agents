@@ -1110,6 +1110,153 @@ function SharedMemorySettings({ agent }: { agent: AgentSummary }) {
   );
 }
 
+/** B-068: a status chip for a matter or a work thread. */
+const STATE_CHIP: Record<string, { label: string; tone: string }> = {
+  queued: { label: "waiting", tone: "bg-muted text-muted-foreground" },
+  starting: { label: "working", tone: "bg-ring/15 text-ring" },
+  running: { label: "working", tone: "bg-ring/15 text-ring" },
+  needs_you: { label: "needs you", tone: "bg-warning/20 text-warning-text" },
+  review: { label: "to check", tone: "bg-warning/20 text-warning-text" },
+  done: { label: "done", tone: "bg-muted text-muted-foreground" },
+  failed: { label: "failed", tone: "bg-destructive/15 text-destructive" },
+  stopped: { label: "stopped", tone: "bg-muted text-muted-foreground" },
+  closed: { label: "closed", tone: "bg-muted text-muted-foreground" },
+};
+
+function StateChip({ state }: { state: string }) {
+  const c = STATE_CHIP[state] ?? {
+    label: state.replace("_", " "),
+    tone: "bg-muted text-muted-foreground",
+  };
+  return (
+    <span className={`shrink-0 rounded-full px-1.5 text-[11px] font-medium leading-5 ${c.tone}`}>
+      {c.label}
+    </span>
+  );
+}
+
+interface MatterItem {
+  ref: string;
+  title: string;
+  state: string;
+  threadId: string | null;
+  project: string;
+  at: string;
+  uses: number;
+}
+
+/** B-068: matters as compact rows: title, status, project chip, last use. */
+function MatterRows({ rows, onOpen }: { rows: MatterItem[]; onOpen: (threadId: string) => void }) {
+  return (
+    <ul className="divide-y divide-border">
+      {rows.map((m) => (
+        <li key={m.ref}>
+          <button
+            type="button"
+            disabled={!m.threadId}
+            onClick={() => m.threadId && onOpen(m.threadId)}
+            className="flex w-full items-start gap-2 py-1.5 text-left disabled:cursor-default"
+          >
+            <span className="min-w-0 flex-1">
+              <span className="line-clamp-2 break-words text-sm hover:underline">{m.title}</span>
+              <span className="mt-0.5 flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
+                {m.project ? (
+                  <span className="max-w-[10rem] truncate rounded bg-secondary px-1 leading-4">
+                    {m.project}
+                  </span>
+                ) : null}
+                <span>
+                  {day(m.at)}
+                  {m.uses > 1 ? ` · ${m.uses}×` : ""}
+                </span>
+              </span>
+            </span>
+            <StateChip state={m.state} />
+          </button>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** B-068: the Threads tab: matters, small tasks, the archive, then the user's own threads. */
+function ThreadsTab({ agent }: { agent: AgentSummary }) {
+  const navigate = useBbNavigate();
+  const q = useRpcQuery({
+    contract: rpcContract,
+    method: "bindings.listForAgent",
+    input: { slug: agent.slug },
+  });
+  const [allSmall, setAllSmall] = useState(false);
+  const [showArchive, setShowArchive] = useState(false);
+  const open = q.data?.matters?.open ?? [];
+  const archive = q.data?.matters?.archive ?? [];
+  const small = q.data?.workers ?? { rows: [], total: 0 };
+  const smallRows = allSmall ? small.rows : small.rows.slice(0, 6);
+  const go = (threadId: string) => navigate.toThread(threadId);
+  return (
+    <>
+      <Section
+        title="Matters"
+        hint="Clients, cases and projects this agent keeps coming back to. Each goes on in its own thread."
+      >
+        {open.length ? (
+          <MatterRows rows={open} onOpen={go} />
+        ) : (
+          <p className="text-xs text-muted-foreground">None yet.</p>
+        )}
+      </Section>
+      <Section title={`Small tasks${small.total ? ` · ${small.total}` : ""}`}>
+        {smallRows.length ? (
+          <ul className="divide-y divide-border">
+            {smallRows.map((w) => (
+              <li key={w.threadId}>
+                <button
+                  type="button"
+                  onClick={() => go(w.threadId)}
+                  className="flex w-full items-start gap-2 py-1.5 text-left"
+                >
+                  <span className="min-w-0 flex-1">
+                    <span className="line-clamp-2 break-words text-sm hover:underline">
+                      {w.title}
+                    </span>
+                    <span className="block text-xs text-muted-foreground">
+                      {day(w.at)}
+                      {w.routine ? " · routine" : ""}
+                    </span>
+                  </span>
+                  <StateChip state={w.state} />
+                </button>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="text-xs text-muted-foreground">None yet.</p>
+        )}
+        {small.rows.length > 6 ? (
+          <button type="button" className={btn} onClick={() => setAllSmall(!allSmall)}>
+            {allSmall ? "Show fewer" : `Show all ${small.rows.length}`}
+          </button>
+        ) : null}
+        {small.total > small.rows.length && allSmall ? (
+          <p className="text-xs text-muted-foreground">
+            The newest {small.rows.length} of {small.total}.
+          </p>
+        ) : null}
+      </Section>
+      {archive.length ? (
+        <Section title="Archive">
+          <button type="button" className={btn} onClick={() => setShowArchive(!showArchive)}>
+            {showArchive ? "Hide" : `Show ${archive.length} closed`}
+          </button>
+          {showArchive ? <MatterRows rows={archive} onOpen={go} /> : null}
+        </Section>
+      ) : null}
+      <ThreadsOfAgent agent={agent} />
+    </>
+  );
+}
+
 /** Threads bound to this agent, and projects it owns. */
 function ThreadsOfAgent({ agent }: { agent: AgentSummary }) {
   const rpc = useRpc<typeof rpcContract>();
@@ -1142,11 +1289,9 @@ function ThreadsOfAgent({ agent }: { agent: AgentSummary }) {
     });
   const threads = q.data?.threads ?? [];
   const projects = q.data?.projects ?? [];
-  const workers = q.data?.workers ?? { rows: [], total: 0 };
-  const [showWorkers, setShowWorkers] = useState(false);
   return (
     <Section
-      title="Threads of this agent"
+      title="Your threads"
       hint="Your threads about its topic. A message about one of them goes there first."
     >
       {threads.length ? (
@@ -1186,40 +1331,6 @@ function ThreadsOfAgent({ agent }: { agent: AgentSummary }) {
       ) : (
         <p className="text-xs text-muted-foreground">None yet.</p>
       )}
-      {workers.total ? (
-        <label className="flex items-center gap-2 text-sm">
-          <input
-            type="checkbox"
-            checked={showWorkers}
-            onChange={(e) => setShowWorkers(e.target.checked)}
-          />
-          Show its hidden work threads ({workers.total})
-        </label>
-      ) : null}
-      {showWorkers && workers.rows.length ? (
-        <ul className="divide-y divide-border">
-          {workers.rows.map((w) => (
-            <li key={w.threadId}>
-              <button
-                type="button"
-                onClick={() => navigate.toThread(w.threadId)}
-                className="w-full py-1.5 text-left"
-              >
-                <p className="truncate text-sm hover:underline">{w.title}</p>
-                <p className="truncate text-xs text-muted-foreground">
-                  {w.state.replace("_", " ")} · {day(w.at)}
-                  {w.routine ? " · routine" : ""}
-                </p>
-              </button>
-            </li>
-          ))}
-          {workers.total > workers.rows.length ? (
-            <li className="py-1.5 text-xs text-muted-foreground">
-              The newest {workers.rows.length} of {workers.total}.
-            </li>
-          ) : null}
-        </ul>
-      ) : null}
       <input
         value={query}
         onChange={(e) => setQuery(e.target.value)}
@@ -1638,8 +1749,8 @@ export function AgentTab({ subPath }: { subPath: string }) {
         </div>
       </div>
       <div
-        // Icons only where four labels and icons fit (container ≥ 24rem).
-        className="@container mx-4 grid grid-cols-4 gap-0.5 rounded-lg bg-secondary p-0.5"
+        // Icons only where five labels and icons fit (container ≥ 28rem).
+        className="@container mx-4 grid grid-cols-5 gap-0.5 rounded-lg bg-secondary p-0.5"
         role="tablist"
         aria-label="Agent"
       >
@@ -1659,7 +1770,7 @@ export function AgentTab({ subPath }: { subPath: string }) {
             <Icon
               name={PARTS[t.id].icon}
               fallback={PARTS[t.id].fallback}
-              className="hidden size-3.5 shrink-0 @sm:block"
+              className="hidden size-3.5 shrink-0 @md:block"
             />
             <span className="truncate">{t.label}</span>
             {t.id === "routines" && agent.routines ? (
@@ -1705,7 +1816,7 @@ export function AgentTab({ subPath }: { subPath: string }) {
         {part === "skills" ? <AgentSkills agent={agent} /> : null}
         {part === "threads" ? (
           <>
-            <ThreadsOfAgent agent={agent} />
+            <ThreadsTab agent={agent} />
             <Routes slug={slug} />
           </>
         ) : null}

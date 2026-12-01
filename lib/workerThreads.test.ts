@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { Task } from "./types.ts";
-import { workerThreads } from "./workerThreads.ts";
+import { matterRows, workerThreads } from "./workerThreads.ts";
 
 const task = (ref: string, extra: Partial<Task> = {}) =>
   ({
@@ -41,4 +41,29 @@ test("the list is capped, the total is not", () => {
   expect(out.rows).toHaveLength(50);
   expect(out.total).toBe(60);
   expect(out.rows[0]?.title).toBe("t59");
+});
+
+test("B-068: matters are their own group, newest use first, one row per key; closed ones in the archive", () => {
+  const m = (key: string, at: string, extra: Partial<NonNullable<Task["matter"]>> = {}) => ({
+    key,
+    title: `Matter ${key}`,
+    uses: 2,
+    lastUseAt: at,
+    ...extra,
+  });
+  const tasks = [
+    task("m1", { matter: m("ivanov", "2026-11-30T10:00:00.000Z"), state: "running" }),
+    task("m2", { matter: m("petrov", "2026-11-30T12:00:00.000Z") }),
+    task("m3", { matter: m("ivanov", "2026-11-29T10:00:00.000Z", { closedAt: "x" }) }),
+    task("m4", { matter: m("old", "2026-11-28T10:00:00.000Z", { closedAt: "2026-11-29" }) }),
+    task("s1", {}),
+  ];
+  const rows = matterRows(tasks);
+  expect(rows.open.map((r) => [r.ref, r.title, r.state])).toEqual([
+    ["m2", "Matter petrov", "done"],
+    ["m1", "Matter ivanov", "running"],
+  ]);
+  expect(rows.archive.map((r) => r.ref)).toEqual(["m4"]);
+  // Small tasks leave the matters out.
+  expect(workerThreads(tasks).rows.map((r) => r.title)).toEqual(["s1"]);
 });

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.70
+
+- The Agent tab has a «Threads» top tab: the agent's matters (clients,
+  cases, projects) with their status, project and last use; its small tasks;
+  closed matters under Archive; then your own threads bound to the agent.
+  Statuses change live. Settings keeps General, Memory and Skills.
+
 ## 0.2.69
 
 - An agent whose own model hits its usage limit answers the same message

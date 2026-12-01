@@ -19,9 +19,10 @@ describe("agent header", () => {
   test("three icon buttons: Starred, Artifacts, Routines", () => {
     expect([...HEADER_PARTS]).toEqual(["starred", "files", "routines"]);
   });
-  test("the ⋯ menu holds Settings and its sub-tabs", () => {
-    expect([...MENU_PARTS]).toEqual(["settings", "memory", "skills", "threads"]);
-    for (const part of MENU_PARTS) expect(topTabOf(part)).toBe("settings");
+  test("the ⋯ menu holds Threads, then Settings and its sub-tabs", () => {
+    expect([...MENU_PARTS]).toEqual(["threads", "settings", "memory", "skills"]);
+    expect(topTabOf("threads")).toBe("threads");
+    for (const part of MENU_PARTS.slice(1)) expect(topTabOf(part)).toBe("settings");
   });
   test("every part is reachable from the header or its menu, once", () => {
     const reach = [...HEADER_PARTS, ...MENU_PARTS];
@@ -51,15 +52,21 @@ describe("agent header", () => {
 });
 
 describe("agent tab", () => {
-  test("four top tabs; Routines is top level, the rest under Settings", () => {
-    expect(TOP_TABS.map((t) => t.id)).toEqual(["starred", "files", "routines", "settings"]);
+  test("five top tabs; Routines and Threads are top level (B-068), the rest under Settings", () => {
+    expect(TOP_TABS.map((t) => t.id)).toEqual([
+      "starred",
+      "files",
+      "routines",
+      "threads",
+      "settings",
+    ]);
     expect(topTabOf("routines")).toBe("routines");
     expect(topTabOf("memory")).toBe("settings");
     expect(topTabOf("skills")).toBe("settings");
-    expect(topTabOf("threads")).toBe("settings");
+    expect(topTabOf("threads")).toBe("threads");
     expect(topTabOf("settings")).toBe("settings");
     expect(topTabOf("files")).toBe("files");
-    expect(SETTINGS_TABS.map((t) => t.id)).toEqual(["settings", "memory", "skills", "threads"]);
+    expect(SETTINGS_TABS.map((t) => t.id)).toEqual(["settings", "memory", "skills"]);
   });
   test("every part has exactly one tab", () => {
     const shown = [

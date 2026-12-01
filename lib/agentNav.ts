@@ -36,15 +36,19 @@ export const PARTS: Record<PanelPart, PartInfo> = {
  */
 export const HEADER_PARTS: readonly PanelPart[] = ["starred", "files", "routines"];
 
-/** The ⋯ menu in the chat header: Settings and its less-used sub-tabs. */
-export const MENU_PARTS: readonly PanelPart[] = ["settings", "memory", "skills", "threads"];
+/** The ⋯ menu in the chat header: Threads, then Settings and its less-used sub-tabs. */
+export const MENU_PARTS: readonly PanelPart[] = ["threads", "settings", "memory", "skills"];
 
-/** Top tabs of the Agent tab: the header buttons, then Settings. */
-export type TopTab = "starred" | "files" | "routines" | "settings";
+/**
+ * Top tabs of the Agent tab: the header buttons, Threads (the agent's matters
+ * and work threads, B-068), then Settings.
+ */
+export type TopTab = "starred" | "files" | "routines" | "threads" | "settings";
 export const TOP_TABS: ReadonlyArray<{ id: TopTab; label: string }> = [
   { id: "starred", label: "Starred" },
   { id: "files", label: "Artifacts" },
   { id: "routines", label: "Routines" },
+  { id: "threads", label: "Threads" },
   { id: "settings", label: "Settings" },
 ];
 
@@ -53,12 +57,13 @@ export const SETTINGS_TABS: ReadonlyArray<{ id: PanelPart; label: string }> = [
   { id: "settings", label: "General" },
   { id: "memory", label: "Memory" },
   { id: "skills", label: "Skills" },
-  { id: "threads", label: "Threads" },
 ];
 
 /** The top tab a part belongs to. */
 export function topTabOf(part: PanelPart): TopTab {
-  return part === "starred" || part === "files" || part === "routines" ? part : "settings";
+  return part === "starred" || part === "files" || part === "routines" || part === "threads"
+    ? part
+    : "settings";
 }
 
 /** The part the Agent tab shows before the user picks one. */
