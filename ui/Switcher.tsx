@@ -81,7 +81,7 @@ export function SwitcherButton({ className }: { className: string }) {
       aria-label="Switch agent"
       title="Switch agent (⌘K)"
       onClick={() => toggleSwitcher()}
-      className={`${className} relative before:absolute before:-inset-2 before:content-[''] sm:before:hidden`}
+      className={`${className} relative before:absolute before:-inset-2 before:content-['']`}
     >
       <Icon name="Search" className="size-4" />
     </button>
