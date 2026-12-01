@@ -133,6 +133,39 @@ test("variables, globs on paths and symlinks into a zone", () => {
   expect(bash(`sort -o${REPO}/lib/a.ts /tmp/x`, movers)).toBe(2);
 });
 
+test("globs, braces, ANSI-C quotes, ~user and folders that hold a zone", () => {
+  expect(bash(`rm -rf ${CODE}/bb-plugin-agent*/lib`, movers)).toBe(2);
+  expect(bash(`rm -rf ${CODE}/{bb-plugin-agents,x}/lib`, movers)).toBe(2);
+  expect(bash(`rm $'${CODE}/bb-plugin-\\x61gents/lib/a.ts'`, movers)).toBe(2);
+  expect(bash(`rm -rf ${CODE}`, movers)).toBe(2);
+  expect(bash("mv $HOME/.bb x", movers)).toBe(2);
+  expect(
+    bash(`tar -C ${CODE} -xf /tmp/a.tar`, movers, { dangerouslyDisableSandbox: true }),
+  ).toBe(2);
+  const user = HOME.split("/").pop();
+  expect(bash(`cp /tmp/x ~${user}/.bb/agents/lead/x`, movers)).toBe(2);
+  // Reading such a folder, or writing next to it, stays allowed.
+  expect(bash(`ls ${CODE}`, movers)).toBe(0);
+  expect(bash(`du -sh ${CODE}/*`, movers)).toBe(0);
+  expect(bash(`mkdir -p ${CODE}/other && cp /tmp/x ${CODE}/other/`, movers)).toBe(0);
+});
+
+test("a worker's own place under ~/.bb/plugins/environment-*/host-data is not a zone", () => {
+  const own = `${HOME}/.bb/plugins/environment-git-worktree/host-data/worktrees/thr_x/proj`;
+  expect(bash(`cd ${own} && bun test`, movers)).toBe(0);
+  expect(bash(`cd ${own} && python3 -c 'print(1)' && rm -rf ./dist`, movers)).toBe(0);
+  expect(bash(`ls $X ${own}/x && python3 build.py`, movers)).toBe(0);
+  expect(bash(`cd ${own} && bun test`, { agent: null, pluginTeam: false })).toBe(0);
+  expect(bash(`python3 -c "open('${HOME}/.bb/plugins/agents/x','w')"`, movers)).toBe(2);
+});
+
+test("routine lineage sends no Gmail through gws either", () => {
+  expect(bash("gws gmail +send --to a@b.c --subject x", moversRoutine)).toBe(2);
+  expect(bash("gws gmail users messages send --params '{}'", forgeRoutine)).toBe(2);
+  expect(bash("gws gmail +triage", moversRoutine)).toBe(0);
+  expect(bash("gws gmail +send --to a@b.c", movers)).toBe(0);
+});
+
 test("the cache is gone: a forged file in TMPDIR changes nothing", () => {
   writeFileSync(join(dir, "protect-plugin-thr_test.json"), '{"agent":"zoe","pluginTeam":true}');
   expect(bash(`echo x > ${REPO}/lib/a.ts`, { agent: "zoe", pluginTeam: false })).toBe(2);
