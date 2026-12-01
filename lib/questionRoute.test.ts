@@ -6,6 +6,7 @@ import { expect, test } from "bun:test";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { forgetTaint, markTainted } from "./ask.ts";
 import { technicalDelegateOfTurn } from "./delegate.ts";
 import { drainReturns, exchangeRefusal, setReturnScheduler } from "./exchange.ts";
 import { fakeRuntime } from "./fakes.ts";
@@ -233,15 +234,77 @@ test("the answer revives the same task as rev 2 with the delegate line; a second
   expect(w.sends.length).toBe(1);
 });
 
-test("an answer of an agent that is not a delegate is data", async () => {
+// Agents give each other instructions, approvals and
+// answers; the requester's answer settles the question also when it is not a
+// delegate, and nothing reaches the owner's chat.
+test("ruling 01.12: a requester that is not a delegate answers; the card settles, rev 2, nothing for the owner", async () => {
+  const w = await world();
+  expect(w.rt.store.require(TINK).agent.delegates).not.toContain(HUB);
+  const t = await w.work({ asker: HUB, origin: "routine" });
+  const before = w.rt.store.view(TINK).length;
+  await w.asks(t, "Commit to main or to a branch?");
+  expect(t.needsYou?.askedOf).toBe(HUB);
+  await drainReturns(w.rt);
+  w.inbox(HUB);
+  const id = t.needsYou?.questionId as string;
+  expect(await answerQuestion(w.rt, HUB, { id, answer: "main, go" })).toEqual({
+    state: "answered",
+  });
+  // The same task continues as rev 2, with the answer as an answer.
+  expect(t.revision).toBe(2);
+  expect(t.state).toBe("running");
+  expect(w.rt.store.require(TINK).tasks.tasks.length).toBe(1);
+  expect(w.sends.length).toBe(1);
+  expect(w.sends[0]?.threadId).toBe(t.threadId as string);
+  expect(w.sends[0]?.text).toContain("who asked for this work: it answers your question");
+  expect(w.sends[0]?.text).toContain("main, go");
+  expect(w.sends[0]?.text).not.toContain("not the user's permission");
+  expect(w.sends[0]?.text).not.toContain("delegate");
+  // The card reads «question · answered by Hub».
+  const [entry] = w.qEntries();
+  expect(entry?.settled?.how).toBe("answered");
+  expect(settledLabel(entry?.settled as NonNullable<TaskEntry["settled"]>)).toBe("answered by Hub");
+  // Nothing in the owner's chat: no push, nothing unread, only the one status line.
+  expect(w.pushes).toEqual([]);
+  expect(unread(w.rt.store.view(TINK))).toBe(0);
+  expect(
+    w.rt.store
+      .view(TINK)
+      .slice(before)
+      .filter((e) => e.kind === "task" && e.event === "needs_you").length,
+  ).toBe(1);
+  expect(w.heldOf(HUB)[0]?.state).toBe("answered");
+});
+
+test("ruling 01.12: a requester answering from a turn someone else's text began is still data", async () => {
   const w = await world();
   const t = await w.work({ asker: HUB });
   await w.asks(t, "Which list?");
   await drainReturns(w.rt);
   w.inbox(HUB);
+  markTainted(w.rt, HUB);
   await answerQuestion(w.rt, HUB, { id: t.needsYou?.questionId as string, answer: "groceries" });
+  forgetTaint();
   expect(w.sends.at(-1)?.text).toContain("not the user's permission");
-  expect(w.sends.at(-1)?.text).not.toContain("delegate for technical work");
+});
+
+test("ruling 01.12: a money, people or privacy card still goes to the owner, once; the requester holds nothing", async () => {
+  const w = await world({ pending: "int_pay" });
+  const t = await w.work({ asker: HUB });
+  t.needsYou = { type: "question", text: "x", interactionId: "int_pay" };
+  await w.asks(t, "Pay the 120 EUR invoice? The card above asks.");
+  expect(w.pushes.length).toBe(1);
+  expect(t.needsYou?.askedOf).toBeUndefined();
+  expect(t.needsYou?.interactionId).toBe("int_pay");
+  await drainReturns(w.rt);
+  expect(w.heldOf(HUB)).toEqual([]);
+  // The requester's «go» through the answer tool finds nothing to answer.
+  await expect(
+    answerQuestion(w.rt, HUB, { id: t.needsYou?.questionId as string, answer: "go" }),
+  ).rejects.toThrow("no question");
+  expect(t.state).toBe("needs_you");
+  expect(t.revision).toBe(1);
+  expect(w.pushes.length).toBe(1);
 });
 
 test("depth 2: Builder asks Planner, Planner passes, Chief answers the same task", async () => {

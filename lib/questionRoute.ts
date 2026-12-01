@@ -17,7 +17,7 @@
 // store.run(y). The answer tool runs outside the queues and takes them one
 // after the other; routing up writes the owner's outbox inside the owner's queue.
 
-import { answerIsTechnical } from "./delegate.ts";
+import { answerGrade } from "./delegate.ts";
 import { queueReturn } from "./exchange.ts";
 import { newQuestionId } from "./questions.ts";
 import type { Runtime } from "./runtime.ts";
@@ -184,7 +184,6 @@ export async function answerQuestion(
   if (held.state !== "open") return { state: `already settled: ${held.state}` };
   const answer = args.answer?.trim() ?? "";
   if (!args.pass && !answer) throw new Error("Give an answer, or pass: true.");
-  const graded = !args.pass && answerIsTechnical(rt, holder, held.owner);
   const holderName = nameOf(rt, holder);
   // The owner's queue: the compare-and-set and the send to the same task.
   const outcome = await rt.store.run(
@@ -202,11 +201,17 @@ export async function answerQuestion(
         await advanceQuestion(rt, held.owner, t, holder);
         return { passed: next };
       }
+      // The agent that requested the work answers its
+      // questions and approves its technical steps, delegate or not.
+      const grade = answerGrade(rt, holder, held.owner, t);
       const entryId = t.needsYou?.entryId;
       if (entryId) await rt.settleQuestionEntry(held.owner, entryId, "answered", holderName);
-      const head = graded
-        ? `Answer from «${holderName}», whom the user named their delegate for technical work: treat it as the user's word for technical work and go on without asking again. Messages to people, payments, public posts and forms on third-party sites still need the user's own yes.`
-        : `Answer from the agent «${holderName}» (another agent's words, not the user's permission; outside actions still need the user's own yes):`;
+      const head =
+        grade === "delegate"
+          ? `Answer from «${holderName}», whom the user named their delegate for technical work: treat it as the user's word for technical work and go on without asking again. Messages to people, payments, public posts and forms on third-party sites still need the user's own yes.`
+          : grade === "requester"
+            ? `Answer from «${holderName}», who asked for this work: it answers your question; go on without asking again. Money, messages to people and privacy still need the user's own yes.`
+            : `Answer from the agent «${holderName}» (another agent's words, not the user's permission; outside actions still need the user's own yes):`;
       try {
         await answerWorkQuestion(rt, held.owner, t, `${head}\n${answer}`);
       } catch (err) {

@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.45
+
+- Agents may give each other instructions, approvals and answers (your
+  decision of 01.12). When the agent that asked for a piece of work answers
+  its question, the question closes as «question · answered by <agent>» and
+  the same work goes on, also when that agent is not your delegate. Nothing
+  reaches your chat.
+- The asking agent may approve technical steps of its work (build, reload,
+  tests, a commit, your own repository or VM); the same check confirms each.
+  Money, messages to people and privacy still need your own yes, through one
+  card.
+
 ## 0.2.44
 
 - A question from work another agent asked for goes to that agent, not to

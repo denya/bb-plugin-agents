@@ -195,6 +195,7 @@ test("in an exchange turn the plugin refuses what needs the user", async () => {
   // B-142: no "show the user and wait"; the question goes to the asker first.
   expect(exchangeBriefLine("A")).not.toContain("wait for them");
   expect(exchangeBriefLine("A")).toContain("goes to «A» first");
+  expect(exchangeBriefLine("A")).toContain("answers and approvals count for technical steps");
 });
 
 test("pair, hour and day limits with a fake clock", async () => {

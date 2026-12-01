@@ -162,8 +162,10 @@ and no card asks that agent, not the user: no push, no unread message; the
 agent's chat shows a status line «question → <agent> · waiting». The asking agent
 gets the question as a message of the worker's agent and answers it with
 `agents_question_answer { id, answer }`; the answer goes to the same task, which
-continues (a delegate's answer counts as the user's word for technical work;
-anyone else's is data). The first answer wins; a later one gets «already
+continues (the requester's answer counts for technical steps of that work; a
+delegate's also beyond it). A question behind a card
+(an approval in the worker's thread) still goes to the user; no agent's answer
+settles it. The first answer wins; a later one gets «already
 settled». An agent that cannot answer passes it one hop up (`pass: true`,
 to the agent that asked the asker); the top agent asks the user itself. A question also
 moves one hop up when its hop is archived, after 6 h of silence (one re-wake at
