@@ -32,9 +32,9 @@
 // bb path from it; no environment variable overrides them (tests call decide()).
 
 import { spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 
 export type Who = {
   agent: string | null;
@@ -74,19 +74,43 @@ export function canon(p: string, base: string, home: string): string {
   if (s === "~" || s.startsWith("~/")) s = home + s.slice(1);
   else if (/^~[A-Za-z0-9._-]+(\/|$)/.test(s)) s = join(dirname(home), s.slice(1)); // ~user/…
   s = s.replace(/\$\{HOME\}|\$HOME(?![A-Za-z0-9_])/g, home);
-  const abs = resolve(isAbsolute(s) ? s : resolve(base, s));
-  const rest: string[] = [];
-  let cur = abs;
-  for (;;) {
-    try {
-      return fold(join(realpathSync.native(cur), ...rest));
-    } catch {
-      const up = dirname(cur);
-      if (up === cur) return fold(abs);
-      rest.unshift(basename(cur));
-      cur = up;
+  return fold(walk(isAbsolute(s) ? s : `${base}/${s}`, 0));
+}
+
+/**
+ * A path resolved the way the kernel does: one component at a time, a symlink
+ * followed before a `..` after it applies (l/../x is the link target's parent),
+ * a dangling symlink followed to where it would create; only the part that does
+ * not exist yet is normalised as text.
+ */
+function walk(p: string, depth: number): string {
+  let cur = "/";
+  let exists = true;
+  for (const part of p.split("/")) {
+    if (!part || part === ".") continue;
+    if (part === "..") {
+      cur = dirname(cur);
+      continue;
     }
+    const next = join(cur, part);
+    if (exists) {
+      try {
+        cur = realpathSync.native(next);
+        continue;
+      } catch {
+        try {
+          const t = readlinkSync(next); // a dangling link: writes go to its target
+          if (depth < 16) {
+            cur = walk(isAbsolute(t) ? t : `${cur}/${t}`, depth + 1);
+            continue;
+          }
+        } catch {}
+        exists = false;
+      }
+    }
+    cur = next;
   }
+  return cur;
 }
 
 const under = (p: string, root: string) =>
@@ -836,6 +860,7 @@ const WRAPPERS = new Set([
   "sudo",
   "doas",
   "xargs",
+  "parallel",
   "stdbuf",
   "caffeinate",
 ]);
@@ -847,11 +872,13 @@ const CODE_SENDS =
   /\b(curl|wget|ncat|netcat|ssh|scp|sftp|sendmail|osascript|smtplib|urllib|XMLHttpRequest)\b|\brequests\.(post|put|patch|delete)\b|\bhttp\.client\b|\bfetch\(|\bgit\s+(push|send-email)\b|\bgh\s+\S+\s+(?!view|list|status|diff|checks)\S+/;
 
 /** The program a segment really runs, past keywords, assignments and wrappers. */
-function realProgram(seg: string[]): { name: string; args: string[] } | null {
+function realProgram(seg: string[]): { name: string; args: string[]; via: string[] } | null {
   let i = programIndex(seg);
+  const via: string[] = [];
   for (let guard = 0; guard < 8 && i < seg.length; guard++) {
     const name = basename(seg[i] as string);
-    if (!WRAPPERS.has(name)) return { name, args: seg.slice(i + 1) };
+    if (!WRAPPERS.has(name)) return { name, args: seg.slice(i + 1), via };
+    via.push(name);
     i++;
     let skippedValue = false;
     while (i < seg.length) {
@@ -864,6 +891,70 @@ function realProgram(seg: string[]): { name: string; args: string[] } | null {
       } else break;
     }
   }
+  return null;
+}
+
+/**
+ * Git that routine lineage may run: local reading and local writing only (the
+ * zone rules still decide where it may write). No network, no -c, --config-env,
+ * --exec-path or alias, no GIT_* environment.
+ */
+const GIT_ROUTINE = new Set([
+  "status",
+  "log",
+  "diff",
+  "show",
+  "branch",
+  "rev-parse",
+  "ls-files",
+  "ls-tree",
+  "blame",
+  "grep",
+  "shortlog",
+  "describe",
+  "cat-file",
+  "merge-base",
+  "add",
+  "commit",
+  "checkout",
+  "switch",
+  "restore",
+  "reset",
+  "stash",
+  "merge",
+  "rebase",
+  "cherry-pick",
+  "revert",
+  "tag",
+  "mv",
+  "rm",
+  "worktree",
+  "config",
+]);
+
+/** What routine lineage may not run in this segment: git beyond GIT_ROUTINE, a script or interpreter. */
+function routineRuns(seg: string[]): string | null {
+  const pi = programIndex(seg);
+  const p = realProgram(seg);
+  if (p?.name === "git") {
+    if (seg.slice(0, pi).some((a) => /^GIT_/.test(a)) || p.via.includes("env"))
+      return "git with GIT_* environment";
+    const { args } = p;
+    let i = 0;
+    while (i < args.length && (args[i] as string).startsWith("-")) {
+      const a = args[i] as string;
+      if (/^(-c|--config-env|--exec-path)(=|$)/.test(a)) return `git ${a}`;
+      i += /^(-C|--git-dir|--work-tree|--namespace)$/.test(a) ? 2 : 1;
+    }
+    const sub = args[i] ?? "";
+    if (!GIT_ROUTINE.has(sub)) return `git ${sub || "(no subcommand)"}`;
+    if (sub === "config" && !/^(--get|--get-all|--list|-l|--get-regexp)$/.test(args[i + 1] ?? ""))
+      return "git config (a write can add an alias, a hook or a command)";
+    return null;
+  }
+  // A wrapper around a reading program (xargs wc -l, time cat) runs no code.
+  if (p?.via.length && readsOnly([p.name, ...p.args])) return null;
+  if (opaque(seg)) return "a script or interpreter (it can open a socket)";
   return null;
 }
 
@@ -1066,7 +1157,55 @@ function commandTargets(cmd: string, cwd: string, conf: Conf, unsandboxed: boole
   for (const seg of [...segs, ...bodySegs]) {
     const s = sendOf(seg);
     if (s) out.push({ kind: "send", what: s });
+    const r = routineRuns(seg);
+    if (r) out.push({ kind: "send", what: r });
   }
+  for (const seg of all) {
+    const p = realProgram(seg);
+    if (!p) continue;
+    // A writing program behind xargs or parallel: its arguments are not visible.
+    if (p.via.some((v) => v === "xargs" || v === "parallel") && !readsOnly([p.name, ...p.args]))
+      out.push({
+        kind: "zone",
+        what: `a writing program behind ${p.via.join(" ")} (${p.name}: its arguments are not visible)`,
+      });
+    // ln: the target as the link will see it, from the link's own folder.
+    if (p.name === "ln") {
+      const files = p.args.filter((a) => !a.startsWith("-"));
+      const link = files.at(-1);
+      if (link && files.length > 1)
+        for (const t of files.slice(0, -1))
+          for (const b of bases) {
+            const l = canon(link, b, conf.home);
+            for (const from of [dirname(l), l]) {
+              const c = canon(t, from, conf.home);
+              if (zoneOf(c, conf) || holdsZone(c, conf))
+                out.push({ kind: "zone", what: `a link to a protected path (${t} from ${link})` });
+            }
+          }
+      // A link made now and a .. path in the same command: the hook cannot follow it yet.
+      if (p.args.some((a) => /^-[A-Za-z]*s/.test(a) || a === "--symbolic")) {
+        const dotdot = all.some((sg) => sg.some((w) => /(^|\/)\.\.(\/|$)/.test(w)));
+        if (dotdot)
+          out.push({
+            kind: "zone",
+            what: "a symlink and a .. path in one command (ln -s … && …/l/../…)",
+          });
+      }
+    }
+  }
+  // .git hooks and config run commands later: no writes there from routine lineage.
+  all.forEach((seg) => {
+    const reads = readsOnly(seg);
+    seg.forEach((w, k) => {
+      const redirect = k > 0 && /^[0-9&]*[<>]*>/.test(seg[k - 1] as string);
+      if ((reads && !redirect) || !w.includes(".git")) return;
+      for (const cand of candidates(w))
+        for (const b of bases)
+          if (canon(cand, b, conf.home).split("/").includes(".git"))
+            out.push({ kind: "send", what: GIT_DIR_WRITE });
+    });
+  });
   if (segs.some(opaque) && CODE_SENDS.test(cmd))
     out.push({
       kind: "send",
@@ -1151,8 +1290,8 @@ const WRITE_WORDS =
   /(^|[_-])(send|post|reply|forward|create|update|delete|remove|add|set|mark|invite|share|publish|schedule|respond|edit|move|archive|unarchive|request|upload|copy|trash|label|unlabel|block|unblock|ban|unban|pin|unpin|vote|join|leave|subscribe|clear|import|press|resolve|restore|promote|demote|cancel|spawn|stop|start|complete|link|enable|disable|toggle|apply|merge|submit|like|bookmark|follow|tweet|retweet|quote|react|reaction|duplicate|convert|rename|write|put|patch|run|exec|execute|install|grant|revoke|approve|reject|accept|decline|notify|reorder|mute|unmute|wait)([_-]|$)/i;
 /** Draft tools: save, create, update, read and list drafts only. */
 const DRAFTS = /^((\w+_)?(save|create|update|get|list)_drafts?|slack_send_message_draft)$/i;
-/** Writes that stay inside the owner's own notes and memory. */
-const OWN_WRITES = /^(notion-create-pages|notion-update-page|retain|sync_retain)$/;
+/** Writes that stay inside the owner's own memory (no Notion: its pages are shared). */
+const OWN_WRITES = /^(retain|sync_retain)$/;
 
 /**
  * An MCP tool routine lineage may not call (null: allowed). An allowlist:
@@ -1197,8 +1336,11 @@ export function target(
     case "NotebookEdit": {
       const f = String(ti.file_path ?? ti.notebook_path ?? "");
       if (!f) return [];
-      const z = zoneOf(canon(f, cwd, conf.home), conf);
-      return z ? [{ kind: "zone", what: `${z} (${f})`, zone: ZONE_KIND[z] }] : [];
+      const c = canon(f, cwd, conf.home);
+      const z = zoneOf(c, conf);
+      const out: Target[] = z ? [{ kind: "zone", what: `${z} (${f})`, zone: ZONE_KIND[z] }] : [];
+      if (c.split("/").includes(".git")) out.push({ kind: "send", what: GIT_DIR_WRITE });
+      return out;
     }
     case "Bash":
       return bashTarget(
@@ -1215,12 +1357,18 @@ export function target(
   }
 }
 
-/** The repository sits in one of a routine's bound folders (canonical, case-folded). */
+/**
+ * A routine's bound folder is the repository root or one of its worktree roots
+ * exactly (canonical, case-folded); a folder above it (~/code) does not count.
+ */
 function repoInRoutineFolders(who: Who, conf: Conf): boolean {
   if (!conf.repo) return false;
-  const repo = canon(conf.repo, "/", conf.home);
-  return (who.routineFolders ?? []).some((f) => f && under(repo, canon(f, "/", conf.home)));
+  const roots = [conf.repo, ...conf.worktrees].map((r) => canon(r, "/", conf.home));
+  return (who.routineFolders ?? []).some((f) => f && roots.includes(canon(f, "/", conf.home)));
 }
+
+/** Hooks and config under .git run commands later (send kind: denied for routine lineage). */
+const GIT_DIR_WRITE = "a write into .git (its hooks and config run commands)";
 
 /** The deny reason for this thread, or null to allow. */
 export function verdict(
@@ -1235,7 +1383,7 @@ export function verdict(
       ? `a routine run (or work it started) never sends (${t.what}); save a draft and put it in the result`
       : null;
   if (who.routineOrigin) {
-    // A plugin-team routine bound to a folder that holds the repository may change
+    // A plugin-team routine bound to the repository (or a worktree) root may change
     // the repository and its worktrees; nothing else, and never outside the sandbox.
     if (t.kind === "zone" && t.zone === "repo" && who.pluginTeam && repoInRoutineFolders(who, conf))
       return null;

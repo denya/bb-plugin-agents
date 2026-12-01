@@ -11,7 +11,9 @@ Layers, strongest first:
    in the worker's own workspace and temp folders. It is the only layer that sees
    a path a script computes at run time.
 3. **The PreToolUse hook** (`scripts/protect-plugin.sh` + `.ts`, Claude Code only):
-   canonical paths, default deny inside the protected zones, no scripts or inline
+   canonical paths (resolved component by component as the kernel does: a symlink
+   is followed before a `..` after it, a dangling link to its target), default
+   deny inside the protected zones, no scripts or inline
    code outside the sandbox for agents' workers, no sends from routine lineage.
    It fails closed on what it cannot read: a write target or a writing program's
    argument with `$(…)`, backticks, `<(…)` or an unknown `$VAR` (text after `-m`,
@@ -20,18 +22,29 @@ Layers, strongest first:
    (`CLAUDE.m*`, `~/code/bb-plugin-agen?s/f`); and any folder that holds a zone,
    however short (`/`, `/Users`, `~`), so `rm`, `mv`, `cp`, `chmod`, `ln -s` on it
    are denied. Substitutions inside `${…}` and `$((…))` are checked too; a
-   heredoc body counts as commands when a shell or runner may read it. Known cost: a loop over computed values (`for f in $(ls); do cp …`)
-   is denied for non-team workers.
+   heredoc body counts as commands when a shell or runner may read it. `ln` is
+   checked with its target read from the link's own folder, and a symlink made in
+   the same command as a `..` path is denied. A writing program behind `xargs` or
+   `parallel` is denied (its arguments are not visible). Known costs for non-team
+   workers: a loop over computed values (`for f in $(ls); do cp …`) and
+   `… | xargs rm` are denied.
    For routine lineage, sends are an allowlist: MCP tools pass only by the exact
    Telegram, WhatsApp and Gmail lists, drafts, the Agents plugin's own `agents_*`
-   tools, Notion `create-pages`/`update-page`, Hindsight `retain`, and tools whose
+   tools, Hindsight `retain`, and tools whose
    name reads only (get, list, search, read, fetch, query, find, download, view …,
    with no create, update, send, add, mark … in it). Bash runs no `curl`, `wget`,
    `ssh`, `scp`, remote `rsync`, `nc`, mail, `osascript`, `git push`, `gh` other
-   than `view`/`list`/`status`/`diff`/`checks`/`search`, or `publish`.
+   than `view`/`list`/`status`/`diff`/`checks`/`search`, or `publish`. Notion is
+   read only (pages are shared). Git runs only local subcommands (status, log,
+   diff, show, add, commit, checkout, merge, rebase, stash, tag, worktree …;
+   `config` only to read), never with `-c`, `--config-env`, `--exec-path`, an
+   alias or `GIT_*` variables, and nothing writes into `.git/` (hooks and config
+   run commands). No script or interpreter runs (python, node, bun, sh of a file,
+   `./tool` …): it could open a socket. This includes `bun test`.
    A plugin-team routine may change the plugin repository and its worktrees when
    one of its agent's bound folders (`routineFolders` from `bb agents
-   thread-agent`) is the repository or holds it; agent configuration, the agents
+   thread-agent`) is exactly the repository root or a worktree root (a folder
+   above it, such as `~/code`, does not count); agent configuration, the agents
    folder, `~/.bb/plugins`, sends and steps outside the sandbox stay denied, also
    when one command touches both.
    The hook reads fixed values only: `protect-plugin.conf` next to it (repository,
