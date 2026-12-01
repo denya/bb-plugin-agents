@@ -13,7 +13,7 @@ import {
   setReturnScheduler,
 } from "./exchange.ts";
 import { fakeRuntime, startTurn } from "./fakes.ts";
-import { proposeEdit, settleEdits, tellRoute } from "./foreignEdit.ts";
+import { noteTellDeadEnd, proposeEdit, settleEdits, tellRoute } from "./foreignEdit.ts";
 import { answerQuestion, CARD_DENY_MS, hopsAbove } from "./questionRoute.ts";
 import { newAgentJson } from "./store.ts";
 import type { ExchangeRef, Task, UserEntry } from "./types.ts";
@@ -217,6 +217,12 @@ test("1 DT1: one card at Lead, nothing to the worker; replays add none; the four
   expect(refusal).toContain("«Architect» should ask «Lead» directly");
   await drainReturns(w.rt);
   expect(w.users(LEAD)).toHaveLength(0);
+  // B-190: one line at Architect, twice refused → still one.
+  await noteTellDeadEnd(w.rt, TINK, { ref: w.task.ref });
+  await noteTellDeadEnd(w.rt, TINK, { ref: w.task.ref });
+  const stuck = w.rt.store.view(ARCH).filter((e) => e.kind === "notice" && /Not done/.test(e.text));
+  expect(stuck).toHaveLength(1);
+  expect((stuck[0] as { text: string }).text).toContain("write to «Lead»");
   // A stored edit from before B-189 still settles as before.
   const out = await w.propose();
   expect(out).toMatchObject({ state: "proposed" });

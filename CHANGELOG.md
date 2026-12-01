@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.87
+
+- A request that ends with nobody acting leaves one line in the chat of the
+  agent that asked: what was not done and whom to write instead. No card, no
+  push, once per request (B-190).
+
 ## 0.2.86
 
 - A change to work that another agent asked for is no longer relayed to that

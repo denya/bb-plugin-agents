@@ -906,3 +906,21 @@ test("B-141: a question return does not open a new ask; a wake of work started i
     exchange: { depth: 1, chain: ["sandbox-a", "sandbox-c"] },
   });
 });
+
+// B-190 (AGT-167): a dead end leaves one line in the origin agent's chat.
+test("B-190: B cannot pass A's request on: one notice at A, keyed by the exchange; a replay adds none", async () => {
+  const rt = await world();
+  await userSays(rt, "sandbox-a", "Попроси B проверить сумму.");
+  await ask(rt, "sandbox-a", { agent: "sandbox-b", request: "Проверь сумму счёта." });
+  const inB = lastUser(rt, "sandbox-b");
+  runTurn(rt, "sandbox-b", inB.id);
+  const notices = () =>
+    rt.store.view("sandbox-a").filter((e) => e.kind === "notice" && /Not done/.test(e.text));
+  await ask(rt, "sandbox-b", { agent: "sandbox-c", request: "C, проверь." });
+  await ask(rt, "sandbox-b", { agent: "sandbox-c", request: "C, проверь ещё раз." });
+  expect(notices()).toHaveLength(1);
+  const text = (notices()[0] as { text: string }).text;
+  expect(text).toContain("«Проверь сумму счёта.»");
+  expect(text).toContain("write to «SANDBOX C»");
+  expect(rt.store.view("sandbox-c").some((e) => e.kind === "user")).toBe(false);
+});

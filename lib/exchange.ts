@@ -71,6 +71,34 @@ export function userCommandTurn(rt: Runtime, slug: string): boolean {
 
 const nameOfSlug = (rt: Runtime, slug: string) => rt.store.get(slug)?.agent.name ?? slug;
 
+/**
+ * B-190: a request that ends with nobody acting leaves one line in the chat of
+ * the agent whose own turn started it: no card, no push, not unread. Keyed by
+ * the exchange, so a replay or a second refusal adds nothing. Run it outside
+ * the refusing agent's queue (it takes the origin's).
+ */
+export async function noteDeadEnd(
+  rt: Runtime,
+  x: { id: string; chain: string[] },
+  stuckAt: string,
+  canDo: string,
+): Promise<void> {
+  const origin = x.chain[0];
+  if (!origin || origin === stuckAt || !rt.store.get(origin)) return;
+  await rt.store.run(origin, async () => {
+    const item = rt.store.require(origin).exchanges.items.find((i) => i.id === x.id);
+    const request = (item?.text ?? "").replace(/\s+/g, " ").trim();
+    const short = request.length > 120 ? `${request.slice(0, 119)}…` : request;
+    const who = nameOfSlug(rt, canDo);
+    await rt.append(origin, {
+      kind: "notice",
+      level: "info",
+      text: `Not done${short ? `: «${short}»` : ""}. «${nameOfSlug(rt, stuckAt)}» cannot pass it on; «${who}» can do it: write to «${who}».`,
+      eventKey: `${x.id}:stuck`,
+    });
+  });
+}
+
 /** What started the running turn (see ExchangeRef.origin). */
 export function turnOrigin(rt: Runtime, slug: string): NonNullable<ExchangeRef["origin"]> {
   const e = turnEntry(rt, slug);
@@ -312,6 +340,7 @@ export async function ask(
 ): Promise<{ state: "sent" } | { refused: string }> {
   const now = opts.now ?? Date.now();
   const to = findAgent(rt, args.agent);
+  let deadEnd: { x: ExchangeRef; to: string } | null = null;
   // Step 1, asker's queue: checks, the item, the outgoing line.
   const step1 = await rt.store.run(
     from,
@@ -348,6 +377,7 @@ export async function ask(
           refused: `«${other.name}» is already part of this request; your answer goes back by itself. You can ask «${other.name}» again once this request is answered, or in reply to the user's own message.`,
         };
       if (depth > MAX_DEPTH) {
+        if (ctx && !opts.handoff) deadEnd = { x: ctx, to };
         const origin = nameOfSlug(rt, chain[0] ?? "");
         return {
           refused: opts.handoff
@@ -418,7 +448,11 @@ export async function ask(
       };
     },
   );
-  if ("refused" in step1) return step1;
+  if ("refused" in step1) {
+    const d = deadEnd as { x: ExchangeRef; to: string } | null;
+    if (d) await noteDeadEnd(rt, d.x, from, d.to);
+    return step1;
+  }
   const { item, text, userSource, sent } = step1;
   // Step 2, receiver's queue (chatSend takes it): the incoming message and the outbox.
   try {

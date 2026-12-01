@@ -26,6 +26,7 @@ import { moreCommands, refuseFromPluginThread } from "./lib/cliMore.ts";
 import { deleteAgent, listDeleted, restoreAgent } from "./lib/deepArchive.ts";
 import { ask, drainReturns, exchangeRefusal } from "./lib/exchange.ts";
 import { find } from "./lib/find.ts";
+import { noteTellDeadEnd } from "./lib/foreignEdit.ts";
 import { Hindsight, parseHeaders } from "./lib/hindsight.ts";
 import { newClientKey, sha256 } from "./lib/ids.ts";
 import { MemorySync } from "./lib/memsync.ts";
@@ -623,7 +624,12 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
               routineRefusal(rt, slug, spec.name, args as Record<string, unknown>) ??
               threadTextRefusal(rt, slug, spec.name, args as Record<string, unknown>) ??
               tellAuthorisedRefusal(rt, slug, spec.name, args as Record<string, unknown>);
-            if (refusal) return fail(new Error(refusal));
+            if (refusal) {
+              // B-190: a change refused for another agent's work leaves one line at the asker.
+              if (spec.name === "agents_task_tell")
+                await noteTellDeadEnd(rt, slug, args as Record<string, unknown>);
+              return fail(new Error(refusal));
+            }
           }
           const out = spec.outsideQueue
             ? await spec.run(slug, args)

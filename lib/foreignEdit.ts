@@ -9,7 +9,7 @@
 // store.run(y). decideEdit runs outside the queues and takes them in turn.
 
 import { answerGrade, delegateOfTurn, requestersOf } from "./delegate.ts";
-import { askerOfTurn, exchangeOfTurn, queueReturn } from "./exchange.ts";
+import { askerOfTurn, exchangeOfTurn, noteDeadEnd, queueReturn } from "./exchange.ts";
 import { syncSessionMode } from "./permission.ts";
 import { CARD_DENY_MS, hopsAbove } from "./questionRoute.ts";
 import { newQuestionId } from "./questions.ts";
@@ -396,4 +396,19 @@ export async function settleEdits(rt: Runtime, owner: string, now = Date.now()):
         );
     }
   }
+}
+
+/** B-190: after a refused tell, one line at the agent that asked for the change. */
+export async function noteTellDeadEnd(
+  rt: Runtime,
+  slug: string,
+  args: { ref?: unknown },
+): Promise<void> {
+  const x = exchangeOfTurn(rt, slug);
+  const task = rt.store.require(slug).tasks.tasks.find((t) => t.ref === args.ref);
+  const asker = askerOfTurn(rt, slug);
+  if (!x || !task || !asker || delegateOfTurn(rt, slug) !== null) return;
+  const target = hopsAbove(rt, slug, task).find((s) => s !== asker);
+  if (!target) return;
+  await noteDeadEnd(rt, { id: x.id, chain: [asker, slug] }, slug, target);
 }
