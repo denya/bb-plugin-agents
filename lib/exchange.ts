@@ -4,9 +4,9 @@
 // returns are queued in memory and delivered after the receiver's step.
 
 import { randomBytes } from "node:crypto";
-import { realpathSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, resolve } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import { isTainted } from "./ask.ts";
 import { delegateOfTurn, delegatesOf, mayCheckApproval, requesterOfTurn } from "./delegate.ts";
 import { tellRoute } from "./foreignEdit.ts";
@@ -179,9 +179,10 @@ export function tooBroad(folder: string, home = realFolder(homedir()) ?? homedir
 
 /**
  * The folders bound to an agent in its settings (bindings[].path), canonical.
- * An archived or unknown agent has none; a folder that is the root, the home
- * folder or above it never counts. Only these may hold a routine's code work,
- * and only as themselves (insideFolders), never their subfolders.
+ * An archived or unknown agent has none. Only a git repository root counts
+ * (it holds .git): a folder of repositories such as ~/code, the home folder,
+ * the root or above never does. Only these may
+ * hold a routine's code work, and only as themselves (insideFolders).
  */
 export function boundFolders(rt: Runtime, slug: string): string[] {
   const rec = rt.store.get(slug);
@@ -189,7 +190,7 @@ export function boundFolders(rt: Runtime, slug: string): string[] {
   const out: string[] = [];
   for (const b of rec.agent.bindings) {
     const f = b.path ? realFolder(b.path) : null;
-    if (f && !tooBroad(f)) out.push(f);
+    if (f && !tooBroad(f) && existsSync(join(f, ".git"))) out.push(f);
   }
   return out;
 }
@@ -222,15 +223,20 @@ export function routineCodeBan(
 ): string | null {
   const mode = where?.mode;
   if (!(kind === "code" || mode === "edit" || mode === "write" || mode === "reuse")) return null;
-  if (folders.length && mode === "write" && typeof where?.path === "string") {
-    const p = realFolder(where.path);
-    if (p && insideFolders(p, folders)) return null;
+  if (!folders.length || (mode !== "write" && mode !== "edit")) return ROUTINE_CODE_BAN;
+  // Existing work (tell, stop): only the real folders its plan recorded count,
+  // never the path as written now (a link may have been swapped since).
+  if (placeFolders)
+    return placeFolders.length && placeFolders.every((f) => insideFolders(f, folders))
+      ? null
+      : ROUTINE_CODE_BAN;
+  // A new start: write is checked on its real path now; edit passes here.
+  // planWorker re-checks the real folders the worker gets in both cases.
+  if (mode === "write") {
+    const p = typeof where?.path === "string" ? realFolder(where.path) : null;
+    return p && insideFolders(p, folders) ? null : ROUTINE_CODE_BAN;
   }
-  if (folders.length && mode === "edit") {
-    if (!placeFolders) return null;
-    if (placeFolders.length && placeFolders.every((f) => insideFolders(f, folders))) return null;
-  }
-  return ROUTINE_CODE_BAN;
+  return null;
 }
 
 /**
