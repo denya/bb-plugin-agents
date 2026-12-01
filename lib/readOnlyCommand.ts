@@ -14,9 +14,9 @@ const READERS: Record<string, RegExp | null> = {
   ls: null,
   cat: null,
   head: null,
-  tail: /^-f$|^--follow/,
+  tail: /^-[a-zA-Z]*[fF]|^--follow/,
   wc: null,
-  sort: /^-o|^--output/,
+  sort: /^-[a-zA-Z]*o|^--output|^--compress-program/,
   uniq: null,
   cut: null,
   tr: null,
@@ -32,16 +32,15 @@ const READERS: Record<string, RegExp | null> = {
   printf: null,
   diff: null,
   comm: null,
-  tree: /^-o$/,
+  tree: /^-[a-zA-Z]*o|^--output/,
   grep: null,
   egrep: null,
   fgrep: null,
-  rg: /^--pre(=|$)/,
-  fd: /^(-x|-X|--exec|--exec-batch)$/,
-  find: /^-(exec|execdir|ok|okdir|delete|fprint|fprint0|fprintf|fls)$/,
-  jq: null,
-  sed: /^(-i|--in-place)|^-[a-zA-Z]*i/,
-  awk: null,
+  rg: /^--pre|^--search-zip|^-[a-zA-Z]*z/,
+  fd: /^-[a-zA-Z]*[xX]|^--exec/,
+  find: /^-(exec|execdir|ok|okdir|delete|fprint|fprint0|fprintf|fls)/,
+  jq: /^--(rawfile|slurpfile)/,
+  sed: null,
   git: null,
 };
 
@@ -164,8 +163,11 @@ const SECRET =
 
 /** True when every program of the pipeline only reads. */
 export function readOnlyCommand(command: string): boolean {
-  const text = command.trim();
+  let text = command.trim();
   if (!text || text.length > 2000 || SECRET.test(text)) return false;
+  // One leading `cd <dir> &&`: the usual way a worker reads another folder.
+  const cd = /^cd\s+('[^']*'|"[^"$`]*"|[^\s;&|$`'"]+)\s*&&\s*/.exec(text);
+  if (cd) text = text.slice(cd[0].length);
   const parts = pipeline(text);
   if (!parts) return false;
   for (const part of parts) {
@@ -183,10 +185,22 @@ export function readOnlyCommand(command: string): boolean {
         rest = rest.slice(rest[0] === "-C" ? 2 : 1);
       const sub = rest[0];
       if (!sub || !GIT_READS.has(sub)) return false;
-      if (rest.some((a) => /^--output(=|$)|^--ext-diff$|^--textconv$/.test(a))) return false;
+      if (rest.some((a) => /^--(output|ext-diff|textconv|open-files-in-pager)|^-O/.test(a)))
+        return false;
     }
-    if (prog === "awk" && args.some((a) => /system|print\s*>|getline|\|/.test(a))) return false;
-    if (prog === "sed" && args.some((a) => /(^|[;}\s])[wWe](\s|$)|\/[wWe]\s/.test(a))) return false;
+    // sed only prints lines: `sed -n '<from>,<to>p' files`.
+    if (prog === "sed" && !(args[0] === "-n" && /^[0-9]+(,[0-9$]+)?p$/.test(args[1] ?? "")))
+      return false;
   }
   return true;
+}
+
+/** A provider's own read-only file tools (Antigravity's read, list, search). */
+const READ_TOOLS =
+  /^(read|read_file|view_file|list_dir|list_directory|grep|grep_search|find_by_name|glob|search|codebase_search|ls)$/;
+
+/** True for a tool card that only reads files, on a path that holds no secret. */
+export function readOnlyTool(tool: string, detail: unknown): boolean {
+  if (!READ_TOOLS.test(tool)) return false;
+  return !SECRET.test(JSON.stringify(detail ?? ""));
 }

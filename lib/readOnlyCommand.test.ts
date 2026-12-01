@@ -16,6 +16,10 @@ test("Neon audit cards are read-only", () => {
   expect(readOnlyCommand("git -C /repo log --oneline -5")).toBe(true);
   expect(readOnlyCommand("rg -n 'a|b' lib | head -20")).toBe(true);
   expect(readOnlyCommand("sed -n 1,20p lib/x.ts")).toBe(true);
+  expect(readOnlyCommand("cd /Users/x/code/repo && find lib ui scripts -name '*.ts' | sort")).toBe(
+    true,
+  );
+  expect(readOnlyCommand('cd /Users/x/code/repo && rg -n "Bun\\.spawn|spawn" lib')).toBe(true);
 });
 
 test("anything that writes, runs or chains is not", () => {
@@ -34,6 +38,13 @@ test("anything that writes, runs or chains is not", () => {
     'echo "$(rm x)"',
     "sed -i s/a/b/ f",
     "sed -n 'w out' f",
+    "sed -n '1w out' f",
+    "awk '{print $0 > \"out\"}' f",
+    "fd x --exec=rm",
+    "git grep --open-files-in-pager=sh x",
+    "sort -uo out f",
+    "cd /tmp && rm x",
+    "cd /tmp; ls",
     "sort -o out f",
     "git push",
     "git -C /r commit -m x",
@@ -68,5 +79,20 @@ test("only a provider's approval card for a command qualifies", () => {
   expect(readOnlyCard({ ...card(), origin: { kind: "plugin" } })).toBeNull();
   expect(readOnlyCard(card({ subject: { kind: "command", command: "rm x" } }))).toBeNull();
   expect(readOnlyCard(card({ subject: { kind: "file_change" } }))).toBeNull();
+  expect(
+    readOnlyCard(
+      card({ subject: { kind: "tool_use", tool: "read", presentation: { title: "store.ts" } } }),
+    ),
+  ).toBe("tool read");
+  expect(
+    readOnlyCard(
+      card({
+        subject: { kind: "tool_use", tool: "read", input: { path: "/Users/x/.ssh/id_rsa" } },
+      }),
+    ),
+  ).toBeNull();
+  expect(
+    readOnlyCard(card({ subject: { kind: "tool_use", tool: "write", input: {} } })),
+  ).toBeNull();
   expect(readOnlyCard(card({ availableDecisions: ["deny"] }))).toBeNull();
 });

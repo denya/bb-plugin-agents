@@ -62,7 +62,7 @@ import {
   sendQuestion,
 } from "./questionRoute.ts";
 import { newQuestionId, questionsToSettle, type ToSettle } from "./questions.ts";
-import { readOnlyCommand } from "./readOnlyCommand.ts";
+import { readOnlyCommand, readOnlyTool } from "./readOnlyCommand.ts";
 import { quoteOf, replyLine, turnOfKeys, turnWork, workOf } from "./reply.ts";
 import { resetDecision } from "./reset.ts";
 import type { RoleInfo, Roles } from "./roles.ts";
@@ -243,11 +243,18 @@ export function readOnlyCard(i: {
         availableDecisions?: string[];
       }
     | undefined;
-  const s = p?.subject;
-  if (i.origin?.kind !== "provider" || p?.kind !== "approval" || s?.kind !== "command") return null;
+  const s = p?.subject as
+    | { kind?: string; command?: string; tool?: string; input?: unknown; presentation?: unknown }
+    | null
+    | undefined;
+  if (i.origin?.kind !== "provider" || p?.kind !== "approval") return null;
   const decisions = p.availableDecisions ?? [];
   if (decisions.length && !decisions.includes("allow_once")) return null;
-  return typeof s.command === "string" && readOnlyCommand(s.command) ? s.command : null;
+  if (s?.kind === "command")
+    return typeof s.command === "string" && readOnlyCommand(s.command) ? s.command : null;
+  if (s?.kind === "tool_use" && typeof s.tool === "string")
+    return readOnlyTool(s.tool, s) ? `tool ${s.tool}` : null;
+  return null;
 }
 
 export function clock(ms: number, timeZone?: string): string {
@@ -4051,8 +4058,12 @@ export class Runtime {
       // The plugin's own tools check who may do what
       // themselves; a provider's card for one of them is approved at once.
       if (await this.allowOwnTool(thread.id, interaction)) return;
-      if (info.role !== "front-desk" && (await this.allowWorkerRead(thread.id, interaction)))
-        return;
+      if (info.role !== "front-desk") {
+        // Not for routine, routed or computer work: their cards keep their own path.
+        const t = this.store.task(info.slug, info.ref ?? "");
+        if (t && !t.routine && !t.route && !t.computer)
+          if (await this.allowWorkerRead(thread.id, interaction)) return;
+      }
       if (info.role === "front-desk") {
         await this.append(info.slug, {
           kind: "notice",

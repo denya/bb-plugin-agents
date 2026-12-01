@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.84
+
+- The read-only check is stricter and covers what Neon actually asks for:
+  `cd <folder> && <read-only command>` and the provider's own file-read tool
+  pass; sed only as `sed -n 'N,Mp'`, no awk, and the write or run flags of
+  sort, fd, rg, git and tail are refused. Routine, routed and computer work
+  keep their own card path.
+
 ## 0.2.83
 
 - An agent restarts itself or changes its model only on your own message in
