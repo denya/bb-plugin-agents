@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.92
+
+- The read-only check refuses `uniq IN OUT` (it writes OUT) and approves
+  only the provider's own `read` tool. A worker is steered back to auto only
+  when its model offers an auto mode of its own.
+
 ## 0.2.91
 
 - Fixed a freeze when an open agent chat repeatedly saved the same model selection.

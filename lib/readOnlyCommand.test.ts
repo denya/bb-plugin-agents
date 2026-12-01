@@ -50,6 +50,8 @@ test("anything that writes, runs or chains is not", () => {
     "sort -uo out f",
     "cd /tmp && rm x",
     "cd /tmp; ls",
+    "uniq /a /Users/x/.zshrc",
+    "printf 'x' | uniq - out",
     "ls && rm x",
     "cd /tmp && ls && git push",
     "ls && cd /tmp",

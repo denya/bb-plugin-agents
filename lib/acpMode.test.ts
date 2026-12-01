@@ -109,6 +109,30 @@ test("a worker already in auto, or on claude-code, keeps the usual card path", a
   }
 });
 
+test("an ACP model with no auto mode of its own (acp-cursor: agent / plan / ask) is not steered", async () => {
+  const { rt, calls } = await world("agent", "acp-cursor");
+  (rt.sdk as unknown as { providers: { models: () => Promise<unknown> } }).providers.models =
+    async () => ({
+      models: [
+        {
+          id: "gemini-4-neon",
+          model: "gemini-4-neon",
+          sessionOptions: [
+            {
+              id: "mode",
+              type: "select",
+              category: "mode",
+              values: [{ id: "agent" }, { id: "plan" }],
+            },
+          ],
+        },
+      ],
+    });
+  rt.onInteractionPending({ id: "thr_w" } as never, CARD as never);
+  await rt.store.run("s", async () => undefined);
+  expect(calls.filter((c) => c.what === "send" || c.what === "cancel")).toEqual([]);
+});
+
 test("modeDrifted: default or accept-edits under auto drifts; auto or unknown does not", () => {
   expect(modeDrifted("default", "auto")).toBe(true);
   expect(modeDrifted("accept-edits", "auto")).toBe(true);

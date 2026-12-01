@@ -208,6 +208,9 @@ export function readOnlyCommand(command: string): boolean {
     if (!(prog in READERS)) return false;
     const bad = READERS[prog];
     if (bad && args.some((a) => bad.test(a))) return false;
+    // uniq IN OUT and comm/diff with -o-like forms write: one input file at most for uniq.
+    if (prog === "uniq" && args.filter((a) => a === "-" || !a.startsWith("-")).length > 1)
+      return false;
     if (prog === "git") {
       // git -C <dir> <sub> …; no other global options.
       let rest = args;
@@ -225,7 +228,7 @@ export function readOnlyCommand(command: string): boolean {
   return true;
 }
 
-/** A provider's own read-only file tools (Antigravity's read, list, search). */
+/** A provider's own file-read tool, as Antigravity names it (its card carries only the file's name). */
 const READ_TOOLS =
   /^(read|read_file|view_file|list_dir|list_directory|grep|grep_search|find_by_name|glob|search|codebase_search|ls)$/;
 

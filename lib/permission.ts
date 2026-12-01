@@ -191,7 +191,10 @@ export async function reportedSessionMode(
       return typeof o?.value === "string" ? o.value : null;
     }
     return null;
-  } catch {
+  } catch (err) {
+    (rt as { bb?: { log?: { warn(t: string): void } } }).bb?.log?.warn(
+      `session mode of ${threadId}: ${err instanceof Error ? err.message : String(err)}`,
+    );
     return null;
   }
 }

@@ -56,8 +56,10 @@ import type { MemorySync } from "./memsync.ts";
 import { type MetricEvent, metric } from "./metrics.ts";
 import {
   modeDrifted,
+  modelSessionOptions,
   type PermissionMode,
   reportedSessionMode,
+  sessionModeOption,
   spawnModeFor,
   syncSessionMode,
 } from "./permission.ts";
@@ -4258,6 +4260,9 @@ export class Runtime {
     if (Date.now() - last < 5 * 60_000) return false;
     const reported = await reportedSessionMode(this, threadId);
     if (!modeDrifted(reported, "auto")) return false;
+    // Only a model that offers "auto" as its own mode (acp-cursor's are agent / plan / ask).
+    if (!sessionModeOption("auto", await modelSessionOptions(this, task.provider, task.model)))
+      return false;
     this.modeSteered.set(threadId, Date.now());
     try {
       await syncSessionMode(this, threadId, task.provider, task.model, "auto");
