@@ -17,6 +17,7 @@ import {
   probeRunCovered,
   probeRunSettled,
   recordTold,
+  settleGate,
   sweepProbes,
   wakeGate,
 } from "./probes.ts";
@@ -588,5 +589,126 @@ describe("told ledger", () => {
     const old = JSON.parse(JSON.stringify({ schema: 1, probes: [await probeOf(rt)] }));
     delete old.probes[0].told;
     expect(parseProbesFile(JSON.stringify(old))?.probes[0]?.told).toBeUndefined();
+  });
+});
+
+// ----- B-182: settle window, owner-active defer, task hint, quiet acknowledgements -----
+
+describe("B-182 settle", () => {
+  const P = {};
+  const k = `wa:${A}`;
+  test("fires only after 120 s of quiet, or 30 min after the oldest waiting message", () => {
+    const fresh = [
+      { key: k, at: T0 },
+      { key: k, at: T0 + 60_000 },
+    ];
+    expect(settleGate(P, fresh, {}, T0 + 100_000)).toMatchObject({
+      ok: false,
+      code: "settle",
+      until: T0 + 180_000,
+    });
+    expect(settleGate(P, fresh, {}, T0 + 180_000)).toEqual({ ok: true });
+    // Messages that keep coming: the 30-minute bound still fires.
+    const steady = Array.from({ length: 16 }, (_, i) => ({ key: k, at: T0 + i * 2 * MINUTE }));
+    expect(settleGate(P, steady, {}, T0 + 29 * MINUTE)).toMatchObject({
+      ok: false,
+      code: "settle",
+      until: T0 + 30 * MINUTE,
+    });
+    expect(settleGate(P, steady, {}, T0 + 30 * MINUTE)).toEqual({ ok: true });
+  });
+  test("a newer outgoing row defers; 30 min still fires; undated (Gmail) never holds", () => {
+    const fresh = [{ key: k, at: T0 }];
+    const out = { [k]: T0 + 5 * MINUTE };
+    expect(settleGate(P, fresh, out, T0 + 6 * MINUTE)).toMatchObject({
+      ok: false,
+      code: "owner",
+      until: T0 + 15 * MINUTE,
+    });
+    expect(settleGate(P, fresh, out, T0 + 15 * MINUTE)).toEqual({ ok: true });
+    // The user kept writing: the bound wins.
+    expect(settleGate(P, fresh, { [k]: T0 + 29 * MINUTE }, T0 + 30 * MINUTE)).toEqual({ ok: true });
+    // An outgoing row older than the incoming one is not a defer.
+    expect(
+      settleGate(P, [{ key: k, at: T0 + 2 * MINUTE }], { [k]: T0 + MINUTE }, T0 + 5 * MINUTE),
+    ).toEqual({ ok: true });
+    expect(settleGate(P, [{ key: "gmail:me" }], {}, T0)).toEqual({ ok: true });
+  });
+});
+
+describe("B-182 runs", () => {
+  async function burst(outEvery: number | null) {
+    const f = await setup();
+    await saveWatcher(f.rt, { sources: [{ kind: "wa-db", jids: [A] }], everyMinutes: 1 }, T0);
+    let n = 0;
+    for (let t = T0 + 20_000; t <= T0 + 62 * MINUTE; t += 20_000) {
+      // 30 incoming rows, 2 min apart, over 60 min.
+      if ((t - T0) % (2 * MINUTE) === 0 && n < 30) {
+        n += 1;
+        f.wa.add(`in${n}`, A, t - 1000);
+        if (outEvery && n % outEvery === 0) f.wa.add(`out${n}`, A, t - 500, 1);
+      }
+      await sweepRoutines(f.rt, t);
+      await sweepProbes(f.rt, t);
+      for (const task of routineTasks(f.rt))
+        if (
+          (task.state === "running" || task.state === "starting") &&
+          t - Date.parse(task.createdAt) >= 3 * MINUTE
+        )
+          await finish(f.rt, task);
+    }
+    return f;
+  }
+  test("30 incoming rows 2 min apart over 60 min, no outgoing: at most 3 runs", async () => {
+    const { spawned, rt } = await burst(null);
+    expect(spawned.length).toBeGreaterThan(0);
+    expect(spawned.length).toBeLessThanOrEqual(3);
+    // No message text in probes.json.
+    const p = await probeOf(rt);
+    expect(p.counters.defers ?? 0).toBeGreaterThan(0);
+    const files = (await readdir(rt.store.dir("s"))).filter((x) => x.startsWith("probes"));
+    expect(files).toContain("probes.json");
+    for (const name of files)
+      expect(await readFile(join(rt.store.dir("s"), name), "utf8")).not.toContain("synthetic");
+  });
+  test("the same with an outgoing row after every 3 incoming: at most 2 runs", async () => {
+    const { spawned } = await burst(3);
+    expect(spawned.length).toBeLessThanOrEqual(2);
+  });
+  test("a defer keeps the cursor and loses no row; the run covers them all", async () => {
+    const f = await setup();
+    await saveWatcher(f.rt, { sources: [{ kind: "wa-db", jids: [A] }], everyMinutes: 1 }, T0);
+    f.wa.add("x1", A, T0 + MINUTE);
+    f.wa.add("x2", A, T0 + MINUTE + 30_000);
+    await sweepProbes(f.rt, T0 + 2 * MINUTE);
+    expect(f.spawned).toHaveLength(0);
+    const held = await probeOf(f.rt);
+    expect(held.cursor[`wa:${A}`]).toBe("0");
+    expect(held.dirty).toBe(true);
+    // Read back from disk, as after a restart: the same rows wait.
+    const disk = JSON.parse(await readFile(join(f.rt.store.dir("s"), "probes.json"), "utf8"));
+    expect(disk.probes[0].cursor[`wa:${A}`]).toBe("0");
+    await sweepProbes(f.rt, T0 + 4 * MINUTE);
+    expect(f.spawned).toHaveLength(1);
+    expect((await probeOf(f.rt)).pending?.keys).toHaveLength(2);
+  });
+  test("the payload lists the user's own work of the last 15 min and the quiet rule; no text", async () => {
+    const f = await setup();
+    await saveWatcher(f.rt, { sources: [{ kind: "wa-db", jids: [A] }], everyMinutes: 1 }, T0);
+    f.rt.store.require("s").tasks.tasks.push({
+      ref: "t_user01",
+      title: "Reply to the buyer about the sofa",
+      state: "running",
+      turn: "c_000001",
+      createdAt: at(T0 + 3 * MINUTE),
+      finishedAt: null,
+    } as unknown as Task);
+    f.wa.add("y1", A, T0 + MINUTE);
+    await sweepProbes(f.rt, T0 + 5 * MINUTE);
+    const run = routineTasks(f.rt)[0] as Task;
+    expect(run.brief).toContain("«Reply to the buyer about the sofa»");
+    expect(run.brief).toContain("end with `STATUS: nothing`");
+    expect(run.brief).toContain("acknowledgement, thanks, a greeting or an emoji");
+    expect(run.brief).not.toContain("synthetic");
   });
 });
