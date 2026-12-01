@@ -256,3 +256,21 @@ export function followTakenOver(landed: ListGeometry | null, now: ListGeometry):
   if (Math.abs(now.clientHeight - landed.clientHeight) >= 1) return false;
   return Math.abs(now.scrollTop - landed.scrollTop) > 1;
 }
+
+// B-206 AC5: folding a stack near the end of the chat shrinks the list and the
+// browser clamps the scroll, so the stack's header drops. A spacer under the
+// list takes the lost height. It shrinks by whatever of it is out of view, so
+// it never moves what they see and is gone once they scroll up past it.
+export function holdAfterFold(hold: number, shift: number): number {
+  return shift > 0.5 ? hold + shift : hold;
+}
+
+export function holdTrim(
+  hold: number,
+  scrollTop: number,
+  scrollHeight: number,
+  clientHeight: number,
+): number {
+  const below = scrollHeight - clientHeight - scrollTop;
+  return below > 0 ? Math.max(0, hold - below) : hold;
+}

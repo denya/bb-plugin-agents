@@ -55,6 +55,10 @@ const STACK_CSS = `
 @media (prefers-reduced-transparency: reduce) {
   .agents-peer-stack .ps-front, .agents-peer-stack .ps-layer { background: var(--card); border-color: var(--border);
     backdrop-filter: none; -webkit-backdrop-filter: none; } }
+/* A very narrow column (768 px with the side panel open): the faces give way
+   so the count and the time span still fit. */
+@container (max-width: 16rem) { .agents-peer-stack .ps-faces, .agents-peer-stack .ps-word { display: none; }
+  .agents-peer-stack .ps-front { gap: .375rem; padding-inline: .5rem; } }
 @media (prefers-reduced-motion: reduce) {
   .agents-peer-stack .ps-front, .agents-peer-stack .ps-layer { transition: none; } }
 `;
@@ -77,7 +81,8 @@ export function PeerStack({
 }: {
   members: readonly StackMember[];
   open: boolean;
-  onToggle: () => void;
+  /** Gets the header, so the chat can keep it in place when the stack folds. */
+  onToggle: (head: HTMLButtonElement | null) => void;
   lang: StackLang;
   /** The members' own rows (PeerLines), shown while open. */
   children: ReactNode;
@@ -133,10 +138,10 @@ export function PeerStack({
           aria-expanded={open}
           aria-controls={listId}
           aria-label={label}
-          onClick={onToggle}
+          onClick={() => onToggle(head.current)}
           className="ps-front relative z-[1] flex min-h-14 w-full min-w-0 items-center gap-2.5 rounded-xl px-3 py-2 text-left @lg:min-h-[52px]"
         >
-          <span className="flex shrink-0 -space-x-2">
+          <span className="ps-faces flex shrink-0 -space-x-2">
             {shown.map((a) =>
               a ? (
                 <span key={a.slug} className="rounded-full ring-2 ring-background">
@@ -150,33 +155,41 @@ export function PeerStack({
               </span>
             ) : null}
           </span>
-          <span className="min-w-0 flex-1">
-            <span className="block truncate text-sm font-medium text-foreground">
-              <span className="hidden @lg:inline">{who} · </span>
-              {count}
+          <span className="block min-w-0 flex-1 overflow-hidden">
+            {/* Only the names truncate: the count and the time span always show. */}
+            <span className="flex min-w-0 text-sm font-medium text-foreground">
+              <span className="hidden min-w-0 truncate @lg:inline">{who}</span>
+              <span className="shrink-0 whitespace-nowrap">
+                <span className="hidden @lg:inline">&nbsp;·&nbsp;</span>
+                {count}
+              </span>
             </span>
-            <span className="block truncate text-xs text-muted-foreground">
-              {open ? (
-                w.fold
-              ) : (
-                <>
-                  <span className="@lg:hidden">
-                    {who} · {span}
+            {open ? (
+              <span className="block truncate text-xs text-muted-foreground">{w.fold}</span>
+            ) : (
+              <>
+                <span className="flex min-w-0 text-xs text-muted-foreground @lg:hidden">
+                  <span className="min-w-0 truncate">{who}</span>
+                  <span className="shrink-0 whitespace-nowrap tabular-nums">
+                    &nbsp;·&nbsp;{span}
                   </span>
-                  <span className="hidden @lg:inline">{newest?.summary ?? ""}</span>
-                </>
-              )}
-            </span>
+                </span>
+                <span className="hidden truncate text-xs text-muted-foreground @lg:block">
+                  {newest?.summary ?? ""}
+                </span>
+              </>
+            )}
           </span>
           {failed ? (
-            <span className="shrink-0 text-xs text-destructive-text">
-              ● {failed} {w.failed}
+            <span className="shrink-0 whitespace-nowrap text-xs text-destructive-text">
+              ● {failed}
+              <span className="ps-word"> {w.failed}</span>
             </span>
           ) : null}
           {starred ? (
             <Icon name="Star" className="size-3 shrink-0 fill-current text-warning-text" />
           ) : null}
-          <span className="hidden shrink-0 text-xs tabular-nums text-muted-foreground @lg:inline">
+          <span className="hidden shrink-0 whitespace-nowrap text-xs tabular-nums text-muted-foreground @lg:inline">
             {span}
           </span>
           <Icon
@@ -196,7 +209,7 @@ export function PeerStack({
             <button
               type="button"
               onClick={() => {
-                onToggle();
+                onToggle(head.current);
                 requestAnimationFrame(() => {
                   head.current?.focus();
                   head.current?.scrollIntoView({ block: "nearest" });

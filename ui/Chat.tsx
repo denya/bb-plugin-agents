@@ -37,6 +37,8 @@ import {
   followStep,
   followsOwnSend,
   followTakenOver,
+  holdAfterFold,
+  holdTrim,
   isAtBottom,
   JUMP_SETTLE_MS,
   jumping,
@@ -1652,6 +1654,20 @@ export function AgentChat({
   const ownScrollUntil = useRef(0);
   const jumpFrame = useRef(0);
   const lastTop = useRef(0);
+  // B-206 AC5: the spacer that keeps a folded stack's header in place at the end.
+  const hold = useRef(0);
+  const holdEl = useRef<HTMLDivElement>(null);
+  const setHold = (px: number) => {
+    hold.current = px;
+    if (holdEl.current) holdEl.current.style.height = px ? `${px}px` : "";
+  };
+  // Another agent's chat or a new entry: the list moves anyway, the spacer goes.
+  const holdFor = `${slug}:${entries[entries.length - 1]?.id ?? ""}`;
+  useEffect(() => {
+    if (!holdFor || !hold.current) return;
+    hold.current = 0;
+    if (holdEl.current) holdEl.current.style.height = "";
+  }, [holdFor]);
   // The round "to the newest" button; set only when it flips, so scrolling
   // does not re-render the list.
   const [toEnd, setToEnd] = useState(false);
@@ -1661,6 +1677,8 @@ export function AgentChat({
     jumpFrame.current = requestAnimationFrame(updateJump);
     const el = scrollRef.current;
     if (!el) return;
+    if (hold.current)
+      setHold(holdTrim(hold.current, el.scrollTop, el.scrollHeight, el.clientHeight));
     reading.current = measureReading(el);
     const dy = el.scrollTop - lastTop.current;
     lastTop.current = el.scrollTop;
@@ -2494,7 +2512,18 @@ export function AgentChat({
         members={members}
         open={isOpen}
         lang={lang}
-        onToggle={() => {
+        onToggle={(head) => {
+          // Folding shrinks the list; at the end the browser clamps the scroll
+          // and the header drops. Put it back where it was (AC5).
+          const before = isOpen && head ? head.getBoundingClientRect().top : null;
+          if (before !== null && head)
+            requestAnimationFrame(() => {
+              const el = scrollRef.current;
+              const shift = head.getBoundingClientRect().top - before;
+              if (!el || !head.isConnected || shift <= 0.5) return;
+              setHold(holdAfterFold(hold.current, shift));
+              el.scrollTop += shift;
+            });
           setStack(part.ids, !isOpen);
           if (isOpen)
             setFolds((f) => {
@@ -2588,6 +2617,7 @@ export function AgentChat({
                     writing…
                   </p>
                 ) : null}
+                <div ref={holdEl} aria-hidden />
               </div>
             </div>
             {toEnd ? (
