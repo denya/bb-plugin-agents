@@ -285,7 +285,7 @@ async function briefFooter(
   if (place) lines.push(...computerBriefLines(place));
   if (args.where.mode === "scratch" || args.where.mode === "read") {
     lines.push(
-      `Your workspace is shared with other work of this agent. Put every file you create under ./${workDirName()}/ and list those paths under FILES:.`,
+      `Shared workspace: put every file you create under ./${workDirName()}/ and list those paths under FILES:.`,
     );
   }
   if (args.kind === "judge") lines.push(judgeBriefLine(args.where));
@@ -312,7 +312,7 @@ async function briefFooter(
     );
   // B-170: secrets come through the agent's browser login card, never `op` in a worker.
   lines.push(
-    "A login or secret comes only through the agent's browser login request (browser_request_login); never run `op` (1Password CLI) yourself: it cannot reach the desktop app from here.",
+    "A login or secret comes only through the agent's browser login request (browser_request_login); never run `op` (1Password CLI): it cannot reach the desktop app from here.",
   );
   lines.push(
     `Authorised outside actions: ${args.authorised?.length ? args.authorised.map((a) => `«${a}»`).join("; ") : "none"}`,
