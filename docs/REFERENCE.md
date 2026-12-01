@@ -117,7 +117,8 @@ note in the log, except into a client thread (`clientAgents`,
 `clientThreadPattern`) or from a turn that peeked; those wait for the button.
 `bb agents trust` now means: send even while the checker is down.
 `bb agents check <slug> --thread <id> [--request <text>] <question>` runs the
-check on a question without sending it (for tests).
+check on a question without sending it. It is a test command, so it is not
+listed in `bb agents --help`.
 
 ### What notes refuse, and what stays on this machine
 

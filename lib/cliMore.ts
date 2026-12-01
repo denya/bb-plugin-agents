@@ -510,6 +510,9 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
       },
     }),
     check: cliCommand({
+      // B-029 (ADR-0021 criterion): a test command stays out of the general
+      // help; it is kept because it only reads (nothing is sent, no check skipped).
+      hidden: true,
       summary:
         "For tests: run the send check on a question an agent would write into a thread; nothing is sent",
       positionals: [
