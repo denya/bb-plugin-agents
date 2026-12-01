@@ -99,7 +99,23 @@ import { maskSecrets, scrub } from "./scrub.ts";
 import { buildSeed, WORKER_RULES } from "./seed.ts";
 import { buildFrontDeskInput, correlationKeysOf, type TextItem } from "./stateblock.ts";
 import type { Store } from "./store.ts";
-import { type Effects, end, revive } from "./taskLife.ts";
+import {
+  askQuestion,
+  awaitCard,
+  closeEnded,
+  type Effects,
+  end,
+  enqueue,
+  failWorker,
+  finish,
+  interrupted,
+  markRunning,
+  markStarting,
+  newRevision,
+  resume,
+  revive,
+  startFailed,
+} from "./taskLife.ts";
 import { Timers } from "./timers.ts";
 import { runOf } from "./turnRun.ts";
 import {
@@ -2396,9 +2412,7 @@ export class Runtime {
       }
       if (quiet && task.routine) {
         task.routine.quiet = task.routine.report !== "always";
-        task.state = "done";
-        task.result = { status: "done", text: "", turnId: o.turnId };
-        task.needsYou = null;
+        finish(task, "done", { status: "done", text: "", turnId: o.turnId });
         if (task.routine.report === "always")
           await this.taskEntry(slug, task, "result", key("result"), {
             text: "Nothing new.",
@@ -2429,9 +2443,7 @@ export class Runtime {
         // handled above: no card unless the routine reports always, no push
       } else if (env.status === "done") {
         const files = fileLinks(env.files, await this.fileContext(task));
-        task.state = "done";
-        task.result = { status: "done", text: r.plain, turnId: o.turnId };
-        task.needsYou = null;
+        finish(task, "done", { status: "done", text: r.plain, turnId: o.turnId });
         const entry = await this.taskEntry(slug, task, "result", key("result"), {
           text: r.text,
           files,
@@ -2488,23 +2500,25 @@ export class Runtime {
           card && task.needsYou?.interactionId === card && task.needsYou.askedOf
             ? task.needsYou
             : null;
-        task.state = "needs_you";
-        task.result = { status: "question", text: r.plain, turnId: o.turnId };
-        task.needsYou = {
-          type: "question",
-          text: r.plain,
-          interactionId: card,
-          since: nowIso(),
-          questionId: routedCard?.questionId ?? newQuestionId(),
-          ...(viaAgent ? { viaAgent: true } : {}),
-          ...(routedCard
-            ? {
-                askedOf: routedCard.askedOf,
-                ...(routedCard.askedOfName ? { askedOfName: routedCard.askedOfName } : {}),
-                ...(routedCard.askedOfAt ? { askedOfAt: routedCard.askedOfAt } : {}),
-              }
-            : {}),
-        };
+        askQuestion(
+          task,
+          { status: "question", text: r.plain, turnId: o.turnId },
+          {
+            type: "question",
+            text: r.plain,
+            interactionId: card,
+            since: nowIso(),
+            questionId: routedCard?.questionId ?? newQuestionId(),
+            ...(viaAgent ? { viaAgent: true } : {}),
+            ...(routedCard
+              ? {
+                  askedOf: routedCard.askedOf,
+                  ...(routedCard.askedOfName ? { askedOfName: routedCard.askedOfName } : {}),
+                  ...(routedCard.askedOfAt ? { askedOfAt: routedCard.askedOfAt } : {}),
+                }
+              : {}),
+          },
+        );
         const qEntry = await this.taskEntry(slug, task, "needs_you", key("needs_you"), {
           text: r.text,
           needsType: "question",
@@ -2518,15 +2532,13 @@ export class Runtime {
             ? { askedOf: this.store.get(routedCard.askedOf)?.agent.name ?? routedCard.askedOf }
             : {}),
         });
-        if (qEntry) task.needsYou.entryId = qEntry.id;
+        if (qEntry && task.needsYou) task.needsYou.entryId = qEntry.id;
         if (askedOf) {
           task.questionsRouted = (task.questionsRouted ?? 0) + 1;
           await sendQuestion(this, slug, task, askedOf);
         } else if (!viaAgent && !routedCard) await this.notify(slug, task, r.plain, "needs_you");
       } else if (env.status === "failed") {
-        task.state = "failed";
-        task.result = { status: "failed", text: r.plain, turnId: o.turnId };
-        task.needsYou = null;
+        finish(task, "failed", { status: "failed", text: r.plain, turnId: o.turnId });
         await this.taskEntry(slug, task, "failed", key("failed"), {
           text: r.text,
           vis: r.vis,
@@ -2534,9 +2546,7 @@ export class Runtime {
         });
         await returnFor(this, slug, { kind: "result", task, text: r.plain });
       } else {
-        task.state = "review";
-        task.result = { status: "unclassified", text: r.plain, turnId: o.turnId };
-        task.needsYou = null;
+        finish(task, "review", { status: "unclassified", text: r.plain, turnId: o.turnId });
         const files = fileLinks(env.files, await this.fileContext(task));
         const entry = await this.taskEntry(slug, task, "review", key("review"), {
           text: r.text,
@@ -2560,9 +2570,7 @@ export class Runtime {
         await this.store.saveTasks(slug);
         return;
       }
-      task.state = "failed";
-      task.needsYou = null;
-      task.recovery = null;
+      failWorker(task);
       const base = o.error ? scrub(o.error) : "The work failed.";
       // B-140: a workspace that cannot be made the same way again is a
       // permanent start error, with a hint when its base branch is missing.
@@ -2610,13 +2618,10 @@ export class Runtime {
         ).catch(() => undefined);
       await this.sendToWorker(task, HOST_RESTART_TEXT);
     } else {
-      task.needsYou = null;
-      if (task.stoppedByPlugin) {
-        task.state = "stopped";
+      interrupted(task, o.turnId);
+      if (task.state === "stopped") {
         await this.taskEntry(slug, task, "stopped", key("stopped"));
       } else {
-        task.state = "failed";
-        task.result = { status: "failed", text: "interrupted", turnId: o.turnId };
         await this.taskEntry(slug, task, "failed", key("failed"), { text: "interrupted" });
         failedText = "interrupted";
       }
@@ -2726,9 +2731,7 @@ export class Runtime {
     if (task.state === "closed" || task.state === "stopped") return;
     if (task.threadId) this.roles.delete(task.threadId);
     if (!OPEN_STATES.includes(task.state)) {
-      task.state = "closed";
-      task.closedAt = nowIso();
-      task.needsYou = null;
+      closeEnded(task);
       await this.store.appendLog(slug, `closed «${task.title}» (thread gone)`);
       await this.store.saveTasks(slug);
       await this.taskEntry(slug, task, "closed", `${task.ref}:${task.revision}:closed`);
@@ -3606,7 +3609,7 @@ export class Runtime {
     // One browser task per agent: this one waits in the queue; drain starts it later.
     if (task.computer && browserHolder(record.tasks.tasks, task)) {
       if (task.state !== "queued") {
-        task.state = "queued";
+        enqueue(task);
         await this.store.saveTasks(slug);
       }
       await this.taskEntry(slug, task, "queued", `${task.ref}:${task.revision}:queued`, {
@@ -3618,10 +3621,7 @@ export class Runtime {
     await this.avoidBookedModel(task);
     const ticket = newTicket();
     const wasQueued = task.state === "queued";
-    task.state = "starting";
-    task.spawnTicket = ticket;
-    task.spawnTicketAt = nowIso();
-    task.startedAt = nowIso();
+    markStarting(task, ticket);
     await this.store.saveTasks(slug);
     this.roles.addTicket(ticket, { slug, role: "worker", ref: task.ref });
     // A routine run shows no started card: a quiet run leaves nothing.
@@ -3630,18 +3630,15 @@ export class Runtime {
     const plan = await this.planWorker(slug, task, override);
     if (typeof plan === "string") {
       this.roles.dropTicket(ticket);
-      task.spawnTicket = null;
-      task.state = "failed";
       // Only for the front desk's same-turn refusal: a routine counts a plan
       // refusal as an ordinary failure (a lookup blip reads like a missing project).
       const permanent = !task.routine && !TRANSIENT_PLAN.test(plan);
-      task.result = {
+      startFailed(task, {
         status: "failed",
         text: plan,
         turnId: null,
         ...(permanent ? { permanent } : {}),
-      };
-      task.finishedAt = nowIso();
+      });
       await this.store.saveTasks(slug);
       await this.taskEntry(slug, task, "failed", `${task.ref}:${task.revision}:plan-failed`, {
         text: plan,
@@ -3715,16 +3712,13 @@ export class Runtime {
         return null;
       }
       this.roles.dropTicket(ticket);
-      task.spawnTicket = null;
-      task.state = "failed";
       const permanent = permanentStartError(status, errMessage(err));
-      task.result = {
+      startFailed(task, {
         status: "failed",
         text: `could not start: ${scrub(errMessage(err))}`,
         turnId: null,
         ...(permanent ? { permanent } : {}),
-      };
-      task.finishedAt = nowIso();
+      });
       await this.store.saveTasks(slug);
       await this.taskEntry(slug, task, "failed", `${task.ref}:${task.revision}:spawn-failed`, {
         text: "could not start",
@@ -3979,7 +3973,7 @@ export class Runtime {
         ? await this.sdk.environments.get({ environmentId: thread.environmentId }).catch(() => null)
         : null;
       task.hostId = env?.hostId ?? this.primaryHostId;
-      if (thread.status === "active" && task.state === "starting") task.state = "running";
+      if (thread.status === "active" && task.state === "starting") markRunning(task);
     } catch (err) {
       this.bb.log.warn(`threads.get after spawn failed: ${errMessage(err)}`);
     }
@@ -4035,7 +4029,7 @@ export class Runtime {
       const task = this.store.task(info.slug, info.ref ?? "");
       if (!task) return;
       if (task.state === "starting") {
-        task.state = "running";
+        markRunning(task);
       } else if (
         task.state === "done" ||
         task.state === "review" ||
@@ -4207,8 +4201,7 @@ export class Runtime {
         (!task.exchange || task.exchange.asker === info.slug) &&
         !!this.store.require(info.slug).agent.frontDesk.threadId;
       const askedOf = toAgent ?? (toDesk ? info.slug : null);
-      task.state = "needs_you";
-      task.needsYou = {
+      awaitCard(task, {
         type,
         // A routed card carries its full subject: the asker and the check decide on it.
         text: askedOf ? cardDetail(interaction) : text,
@@ -4222,7 +4215,7 @@ export class Runtime {
               askedOfAt: nowIso(),
             }
           : {}),
-      };
+      });
       await this.store.saveTasks(info.slug);
       const entry = await this.taskEntry(
         info.slug,
@@ -4493,8 +4486,7 @@ export class Runtime {
           await this.startNewRevision(slug, task);
           continue;
         }
-        task.state = "running";
-        task.needsYou = null;
+        resume(task);
         await this.taskEntry(
           slug,
           task,
@@ -4549,12 +4541,7 @@ export class Runtime {
 
   /** The worker took new input (a follow-up or the user's message in its thread). */
   private async startNewRevision(slug: string, task: Task): Promise<void> {
-    task.state = "running";
-    task.needsYou = null;
-    delete task.stoppedFor;
-    task.revision += 1;
-    task.startedAt = nowIso();
-    task.finishedAt = null;
+    newRevision(task);
     await this.taskEntry(slug, task, "started", `${task.ref}:${task.revision}:started`);
   }
 
@@ -4813,10 +4800,7 @@ export class Runtime {
         notes.push(`attached «${task.title}» by its ticket`);
       } else if (Date.now() - Date.parse(task.spawnTicketAt ?? nowIso()) > SPAWN_TICKET_MS) {
         this.roles.dropTicket(task.spawnTicket);
-        task.spawnTicket = null;
-        task.state = "failed";
-        task.finishedAt = nowIso();
-        task.result = { status: "failed", text: "could not start", turnId: null };
+        startFailed(task, { status: "failed", text: "could not start", turnId: null });
         await this.store.saveTasks(slug);
         await this.taskEntry(slug, task, "failed", `${task.ref}:${task.revision}:not-started`, {
           text: "could not start",

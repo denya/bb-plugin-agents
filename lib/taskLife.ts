@@ -156,7 +156,7 @@ export function startRouted(task: Task, now = Date.now()): Effects {
 }
 
 /** The work waits on a card or a question. */
-export function ask(task: Task, needsYou: NonNullable<Task["needsYou"]>): Effects {
+export function awaitCard(task: Task, needsYou: NonNullable<Task["needsYou"]>): Effects {
   task.state = "needs_you";
   task.needsYou = needsYou;
   return { ...none, card: { event: "needs_you", text: needsYou.text } };
@@ -177,4 +177,106 @@ export function closeRoutedMessage(task: Task, now = Date.now()): Effects {
   task.finishedAt = task.finishedAt ?? task.closedAt;
   task.needsYou = null;
   return { ...none, card: { event: "closed", text: "" } };
+}
+
+// ----- B-164 groups 3–5: start, queue, the worker's ends (runtime.ts) -----
+
+/** A worker is being spawned for the task. */
+export function markStarting(task: Task, ticket: string, now = Date.now()): Effects {
+  task.state = "starting";
+  task.spawnTicket = ticket;
+  task.spawnTicketAt = nowIso(now);
+  task.startedAt = nowIso(now);
+  return none;
+}
+
+/** The worker could not be started (plan refusal, spawn error, never appeared). */
+export function startFailed(
+  task: Task,
+  result: NonNullable<Task["result"]>,
+  now = Date.now(),
+): Effects {
+  task.spawnTicket = null;
+  task.state = "failed";
+  task.result = result;
+  task.finishedAt = nowIso(now);
+  return { ...none, card: { event: "failed", text: result.text } };
+}
+
+/** The spawned worker's thread is active. */
+export function markRunning(task: Task): Effects {
+  task.state = "running";
+  return none;
+}
+
+/** The worker took new input in its thread: a new revision, not finished. */
+export function newRevision(task: Task, now = Date.now()): Effects {
+  reviveForFollowup(task, now);
+  task.finishedAt = null;
+  return { ...none, card: { event: "started", text: "" } };
+}
+
+/** Finished work whose thread is gone is closed (not stopped). */
+export function closeEnded(task: Task, now = Date.now()): Effects {
+  task.state = "closed";
+  task.closedAt = nowIso(now);
+  task.needsYou = null;
+  return { ...none, card: { event: "closed", text: "" }, drain: true };
+}
+
+/** The worker's turn ended with a result: done, review or failed (by the envelope). */
+export function finish(
+  task: Task,
+  to: "done" | "review" | "failed",
+  result: NonNullable<Task["result"]>,
+): Effects {
+  task.state = to;
+  task.result = result;
+  task.needsYou = null;
+  const event = to === "done" ? "result" : to;
+  return {
+    ...none,
+    card: { event, text: result.text },
+    returnText: to === "failed" ? result.text : null,
+    drain: true,
+    wake: task.wake,
+    routineSettle: !!task.routine,
+  };
+}
+
+/** The worker's turn ended with a question. */
+export function askQuestion(
+  task: Task,
+  result: NonNullable<Task["result"]>,
+  needsYou: NonNullable<Task["needsYou"]>,
+): Effects {
+  task.state = "needs_you";
+  task.result = result;
+  task.needsYou = needsYou;
+  return { ...none, card: { event: "needs_you", text: needsYou.text } };
+}
+
+/** The worker's turn failed and nothing recovers it; the caller writes the result. */
+export function failWorker(task: Task): Effects {
+  task.state = "failed";
+  task.needsYou = null;
+  task.recovery = null;
+  return { ...none, drain: true, wake: task.wake, routineSettle: !!task.routine };
+}
+
+/** The worker's turn was interrupted: stopped when the plugin stopped it, else failed. */
+export function interrupted(task: Task, turnId: string | null): Effects {
+  task.needsYou = null;
+  if (task.stoppedByPlugin) {
+    task.state = "stopped";
+    return { ...none, card: { event: "stopped", text: "" }, drain: true };
+  }
+  task.state = "failed";
+  task.result = { status: "failed", text: "interrupted", turnId };
+  return {
+    ...none,
+    card: { event: "failed", text: "interrupted" },
+    returnText: "interrupted",
+    drain: true,
+  };
 }

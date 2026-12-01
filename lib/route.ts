@@ -11,7 +11,14 @@ import { boundAgent } from "./bindings.ts";
 import { chatNum, newTaskRef } from "./ids.ts";
 import { describeInteraction, errMessage, type Runtime, type Sdk } from "./runtime.ts";
 import { scrub } from "./scrub.ts";
-import { ask, closeRoutedMessage, enqueue, failRouted, resume, startRouted } from "./taskLife.ts";
+import {
+  awaitCard,
+  closeRoutedMessage,
+  enqueue,
+  failRouted,
+  resume,
+  startRouted,
+} from "./taskLife.ts";
 import { runAttachments, runText } from "./turnRun.ts";
 import { type EventRowLike, reduceTurns, TURN_EVENT_TYPES } from "./turns.ts";
 import type {
@@ -1008,7 +1015,7 @@ export async function routeInteraction(
   const type: NeedsYou["type"] =
     interaction.payload.kind === "approval" ? "approval" : "native-question";
   const text = describeInteraction(interaction);
-  ask(task, { type, text, interactionId: interaction.id });
+  awaitCard(task, { type, text, interactionId: interaction.id });
   await rt.store.saveTasks(slug);
   await rt.taskEntry(slug, task, "needs_you", `${interaction.id}:route:needs_you`, {
     needsType: type,

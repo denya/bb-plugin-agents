@@ -34,6 +34,7 @@ import type { Runtime } from "./runtime.ts";
 import { errMessage, expandPath, isLive, isSandbox } from "./runtime.ts";
 import { scrub } from "./scrub.ts";
 import { cut, fence, renderBindings } from "./seed.ts";
+import { closeEnded } from "./taskLife.ts";
 import {
   archiveCheck,
   conversationLanguage,
@@ -1331,8 +1332,7 @@ export async function settleRun(
   await rt.store.saveRoutines(slug);
   // A quiet run leaves nothing behind: its thread is archived and the task closed.
   if (task.routine.quiet && task.state === "done") {
-    task.state = "closed";
-    task.closedAt = iso(Date.now());
+    closeEnded(task);
     if (task.threadId) {
       const check = await archiveCheck(rt, task.threadId);
       if (check.ok)
