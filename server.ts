@@ -728,7 +728,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     name: "agents_task_tell",
     mutates: true,
     description:
-      "Send a follow-up to existing work: running, or finished (done, failed, stopped), which it reopens with its context. Corrections, additions and next steps on the same matter go here, not to a new task. Also answers its plain question. steer = now, queue = after its current step.",
+      "Send a follow-up to existing work: running, or finished (done, failed, stopped), which it reopens with its context. Corrections, additions and next steps on the same matter go here, not to a new task. Also answers its plain question. steer = now, queue = after its current step. When another agent asks to change work you do for someone else, call this anyway and never refuse on your own: the plugin puts the change to whoever asked for that work and tells you what happened.",
     labels: ["Passing on a follow-up", "Passed on a follow-up"],
     parameters: z.object({
       ref: z.string(),

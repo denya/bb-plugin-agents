@@ -6,6 +6,9 @@
   and its outcome add no unread in any chat, the requester's turn says
   plainly that it decides a proposed change, and a proposal cannot move the
   work's thread to another section. Done tests 1–10 of the design are in.
+- An agent asked by another agent to change work it does for someone else
+  passes the change on (agents_task_tell) instead of refusing it itself; the
+  plugin decides where it goes.
 
 ## 0.2.77
 
