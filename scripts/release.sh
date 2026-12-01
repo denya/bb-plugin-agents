@@ -10,7 +10,7 @@ tag="v$version"
 [ -z "$(git status --porcelain --untracked-files=no)" ] || { echo "working tree not clean" >&2; exit 1; }
 [ "$(git rev-parse --abbrev-ref HEAD)" = main ] || { echo "not on main" >&2; exit 1; }
 git rev-parse -q --verify "refs/tags/$tag" >/dev/null && { echo "$tag exists" >&2; exit 1; }
-grep -q "^## $version\$" CHANGELOG.md || { echo "CHANGELOG has no ## $version" >&2; exit 1; }
+grep -qE "^## $version( |$)" CHANGELOG.md || { echo "CHANGELOG has no ## $version" >&2; exit 1; }
 prev=$(git describe --tags --abbrev=0 2>/dev/null || true)
 bun run check
 bun run build
