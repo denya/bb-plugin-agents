@@ -4135,7 +4135,8 @@ export class Runtime {
       // question check keeps money, people and privacy the user's). Decided
       // on structure only: a provider approval, not a plugin card.
       const origin = (interaction as { origin?: { kind?: string } | null }).origin;
-      const technical = kind === "approval" && origin?.kind !== "plugin";
+      const technical =
+        kind === "approval" && origin?.kind !== "plugin" && !cardTooLong(interaction);
       const toAgent = technical ? questionTarget(this, info.slug, task) : null;
       // B-165 W5, the front-desk half: the same card of the agent's own work
       // goes to its own front desk (it approves technical steps; the question
@@ -4943,6 +4944,24 @@ export class Runtime {
  * B-144 / W5: what an approval card asks, in full enough to decide on: the
  * command (up to 1,500 characters), the tool and its input, the reason.
  */
+/** Longest command or details an agent may judge a card by. */
+const CARD_DETAIL_MAX = 1500;
+
+/**
+ * B-195 (Security's audit H2): a card whose command or details do not fit in
+ * what an agent is shown is not put to an agent at all: the user decides it.
+ */
+export function cardTooLong(i: Interaction): boolean {
+  const p = i.payload as { kind: string; subject?: Record<string, unknown> };
+  if (p.kind !== "approval" || !p.subject) return false;
+  const s = p.subject;
+  if (typeof s.command === "string" && s.command.length > CARD_DETAIL_MAX) return true;
+  const rest = Object.fromEntries(
+    Object.entries(s).filter(([k]) => !["kind", "command", "cwd", "itemId", "actions"].includes(k)),
+  );
+  return JSON.stringify(rest).length > CARD_DETAIL_MAX;
+}
+
 export function cardDetail(i: Interaction): string {
   const p = i.payload as {
     kind: string;
@@ -4953,12 +4972,13 @@ export function cardDetail(i: Interaction): string {
   const s = p.subject;
   const lines = [describeInteraction(i)];
   if (typeof s.command === "string" && s.command.length > 200)
-    lines.push(`Full command: ${s.command.slice(0, 1500)}`);
+    lines.push(`Full command: ${s.command.slice(0, CARD_DETAIL_MAX)}`);
   if (typeof s.cwd === "string" && s.cwd) lines.push(`In: ${s.cwd}`);
   const rest = Object.fromEntries(
     Object.entries(s).filter(([k]) => !["kind", "command", "cwd", "itemId", "actions"].includes(k)),
   );
-  if (Object.keys(rest).length) lines.push(`Details: ${JSON.stringify(rest).slice(0, 1500)}`);
+  if (Object.keys(rest).length)
+    lines.push(`Details: ${JSON.stringify(rest).slice(0, CARD_DETAIL_MAX)}`);
   if (p.reason) lines.push(`Reason given: ${p.reason.slice(0, 500)}`);
   return lines.join("\n");
 }

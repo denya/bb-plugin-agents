@@ -70,3 +70,15 @@ test("B-194: any card in a check's thread is denied at once", async () => {
   ]);
   verifierThreads.delete("thr_check");
 });
+
+// B-195 (Security's audit H2): a card too long to show whole is never put to an agent.
+test("cardTooLong: a long command or long details go to the user", async () => {
+  const { cardTooLong } = await import("./runtime.ts");
+  const card = (subject: Record<string, unknown>) =>
+    ({ id: "pint_l", payload: { kind: "approval", subject } }) as never;
+  expect(cardTooLong(card({ kind: "command", command: "ls" }))).toBe(false);
+  expect(cardTooLong(card({ kind: "command", command: `echo ${"a".repeat(1600)}` }))).toBe(true);
+  expect(
+    cardTooLong(card({ kind: "tool_use", tool: "x", input: { body: "b".repeat(2000) } })),
+  ).toBe(true);
+});
