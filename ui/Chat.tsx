@@ -761,7 +761,7 @@ function StatusLine({
               : "question in the work";
   return (
     <div
-      className={`my-2 flex items-center gap-x-2 text-xs ${approval ? "text-warning-text" : "text-muted-foreground"}`}
+      className={`my-2 flex flex-wrap items-center gap-x-2 text-xs ${approval ? "text-warning-text" : "text-muted-foreground"}`}
       data-entry={entry.id}
     >
       {running ? (
@@ -777,10 +777,10 @@ function StatusLine({
       {/* B-146/B-147: why it was restarted, on another model or ended. */}
       {(running && task?.recoveryNote) || (entry.event === "stopped" && entry.text) ? (
         <span
-          className="min-w-0 truncate"
+          className="order-last min-w-0 basis-full truncate pl-5.5"
           title={(running ? task?.recoveryNote : entry.text) ?? undefined}
         >
-          · {running ? task?.recoveryNote : entry.text}
+          {running ? task?.recoveryNote : entry.text}
         </span>
       ) : null}
       <span className="ml-auto flex shrink-0 gap-0.5">
