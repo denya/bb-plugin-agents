@@ -1602,8 +1602,8 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
           },
           run: async ({ positionals, options }, ctx) => {
             // Security's re-check of H6: not from the plugin's own threads.
-            if (options.provider || options.model || options.reasoning)
-              refuseFromPluginThread(rt, ctx.threadId, "An agent's model");
+            // A worker's word for another agent goes in its result (handoff), not here.
+            refuseFromPluginThread(rt, ctx.threadId, "Messages to agents");
             const slug = needAgent(positionals.slug);
             const text = positionals.text.join(" ").trim();
             if ((options.provider || options.reasoning) && !options.model)

@@ -49,6 +49,7 @@ import {
   type Task,
   type TaskKind,
 } from "./types.ts";
+import { verifierThreads } from "./verify.ts";
 import { defaultReasoning } from "./workerModel.ts";
 
 export const ROUTINE_TITLE_PREFIX = "⏰ ";
@@ -264,9 +265,15 @@ export function pluginThread(
 ): boolean {
   if (originPluginId) return true;
   if (rt.roles.get(threadId)) return true;
-  return rt.store
-    .slugs()
-    .some((s) => rt.store.get(s)?.tasks.tasks.some((t) => t.threadId === threadId));
+  // Security's re-check of H6: checks, retired threads and desks not in the map count too.
+  if (verifierThreads.has(threadId) || rt.roles.allThreadIds().includes(threadId)) return true;
+  return rt.store.slugs().some((s) => {
+    const r = rt.store.get(s);
+    return (
+      r?.agent.frontDesk.threadId === threadId ||
+      !!r?.tasks.tasks.some((t) => t.threadId === threadId)
+    );
+  });
 }
 
 /** `when.thread` (an id or a piece of a title) to one thread bound to this agent. */
