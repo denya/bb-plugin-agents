@@ -287,6 +287,19 @@ export interface WakeDelivery {
   heldAt?: string;
 }
 
+/** B-168: one record per lasting matter; the task keeps it across uses. */
+export interface TaskMatter {
+  /** matterKey(title): NFKC, lower case, no punctuation. */
+  key: string;
+  title: string;
+  uses: number;
+  lastUseAt: string;
+  /** Set when the matter ends (the owner archived its thread). */
+  closedAt?: string;
+  /** Earlier thread ids of this matter, oldest first (successors). */
+  prev?: string[];
+}
+
 export interface Task {
   ref: string;
   title: string;
@@ -311,6 +324,8 @@ export interface Task {
   computer?: { place: string } | null;
   /** B-077: the BB sidebar section the worker thread is shown in (visible, not hidden). */
   section?: { id: string; name: string } | null;
+  /** B-168: the lasting matter this work is about; never pruned while open. */
+  matter?: TaskMatter;
   wakeDelivery: WakeDelivery | null;
   /** The pick the task was started under (also for image tasks). */
   pick?: ModelPick | null;

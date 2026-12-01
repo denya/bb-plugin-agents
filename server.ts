@@ -703,6 +703,14 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         .describe(
           "true when the plugin asked whether this is a follow-up and it is not: another client or matter, or it needs files, sources, another model or a wake that a follow-up cannot carry",
         ),
+      matter: z
+        .string()
+        .min(1)
+        .max(120)
+        .optional()
+        .describe(
+          "The lasting subject this work is about (a client, person, case or project) the user may come back to, e.g. «Ivanov NIE». Work naming a known matter goes on in that matter's own thread, however long ago it was. One-off work gets none",
+        ),
       section: z
         .string()
         .min(1)

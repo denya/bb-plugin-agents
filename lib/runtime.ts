@@ -40,6 +40,7 @@ import {
   readLimitBook,
   writeLimitBook,
 } from "./limits.ts";
+import { isOpenMatter } from "./matters.ts";
 import type { MemorySync } from "./memsync.ts";
 import { type PermissionMode, spawnModeFor } from "./permission.ts";
 import {
@@ -3162,12 +3163,15 @@ export class Runtime {
     const newest = (ts: Task[]) =>
       ts.sort((a, b) => (b.finishedAt ?? b.createdAt).localeCompare(a.finishedAt ?? a.createdAt));
     // Routine runs keep their own ten, so they never push the user's work out.
-    const done = record.tasks.tasks.filter(finished);
+    const done = record.tasks.tasks.filter((t) => finished(t) && !isOpenMatter(t));
     const keep = new Set([
       ...newest(done.filter((t) => !t.routine)).slice(0, 20),
       ...newest(done.filter((t) => !!t.routine)).slice(0, 10),
     ]);
-    record.tasks.tasks = record.tasks.tasks.filter((t) => !finished(t) || keep.has(t));
+    // B-168: an open matter is kept whatever its age; only unnamed work is pruned.
+    record.tasks.tasks = record.tasks.tasks.filter(
+      (t) => !finished(t) || keep.has(t) || isOpenMatter(t),
+    );
   }
 
   liveCount(slug: string): number {

@@ -17,6 +17,7 @@ import { sourceLines } from "./find.ts";
 import { findFollowupTarget, followupRefusal } from "./followup.ts";
 import { newTaskRef } from "./ids.ts";
 import { conversationLanguage, detectLanguage, languageOf } from "./language.ts";
+import { findMatter, matterApplies, matterKey } from "./matters.ts";
 import { addNote, notesUsed, removeNote, replaceNote } from "./notes.ts";
 import { syncSessionMode } from "./permission.ts";
 import { isRoutedOpen, takeBack } from "./route.ts";
@@ -78,6 +79,8 @@ export interface StartArgs {
   avoid?: string[] | undefined;
   /** B-165: on a limit, park instead of another model. */
   strictModel?: boolean | undefined;
+  /** B-168: the lasting matter (client, person, case, project) this work is about. */
+  matter?: string | undefined;
 }
 
 export { conversationLanguage, detectLanguage, languageOf };
@@ -317,10 +320,41 @@ export async function startTask(
   rt: Runtime,
   slug: string,
   args: StartArgs,
-): Promise<{ ref: string; state: string }> {
+): Promise<{ ref: string; state: string; note?: string }> {
   await approveForTurn(rt, slug, args.authorised);
   assertMayAuthorise(rt, slug, args.authorised);
   const record = rt.store.require(slug);
+  // B-168: a known matter goes on in its own record and thread, whenever it comes.
+  const matterTitle =
+    args.matter?.trim() && matterApplies(args.kind, !!routineWakeTask(rt, slug))
+      ? scrub(args.matter.trim()).slice(0, 120)
+      : null;
+  const key = matterTitle ? matterKey(matterTitle) || null : null;
+  if (key) {
+    const known = findMatter(record.tasks.tasks, key);
+    if (known) {
+      const out = await tellTask(rt, slug, {
+        ref: known.ref,
+        message: args.brief,
+        mode: "queue",
+        authorised: args.authorised,
+        attachments: args.attachments,
+        sources: args.sources,
+        wake: args.wake,
+        matterUse: true,
+      });
+      return {
+        ref: known.ref,
+        state: out.state,
+        note: [
+          `Continued matter «${known.matter.title}» (${known.ref}) in its own thread.`,
+          out.note,
+        ]
+          .filter(Boolean)
+          .join(" "),
+      };
+    }
+  }
   // A follow-up on recent work goes to that work (agents_task_tell), not to a new worker.
   // Not in a turn for another agent or a routine: those may only change their own work.
   // Nor when the start carries what a follow-up cannot: files, sources, a wake, a model.
@@ -331,7 +365,13 @@ export async function startTask(
     !args.provider &&
     !args.model &&
     !record.agent.frontDesk.turnPick;
-  if (tellCarries && !args.separate && !exchangeOfTurn(rt, slug) && !routineWakeTask(rt, slug)) {
+  if (
+    tellCarries &&
+    !key &&
+    !args.separate &&
+    !exchangeOfTurn(rt, slug) &&
+    !routineWakeTask(rt, slug)
+  ) {
     const match = findFollowupTarget(
       record.tasks.tasks,
       args,
@@ -436,6 +476,7 @@ export async function startTask(
     ...(args.strictModel ? { strictModel: true } : {}),
     ...(place ? { computer: { place: place.place } } : {}),
     ...(section ? { section } : {}),
+    ...(key && matterTitle ? { matter: { key, title: matterTitle, uses: 1, lastUseAt: now } } : {}),
     wakeDelivery: null,
     brief,
     lastInstruction: null,
@@ -517,6 +558,15 @@ export async function tellTask(
     authorised?: string[] | undefined;
     /** BB sidebar section (id or name) to show the worker thread in. */
     section?: string | undefined;
+    /** B-168: files, sources and a wake of a matter's next use. */
+    attachments?: string[] | undefined;
+    sources?: string[] | undefined;
+    wake?: boolean | undefined;
+    /**
+     * B-168: a new use of a matter: its grants, turn, asker and wake are this
+     * use's own; nothing granted for an earlier use carries over.
+     */
+    matterUse?: boolean | undefined;
   },
 ): Promise<{ state: string; note?: string }> {
   // Approvals travel on a follow-up only from the user's own message, never from a
@@ -547,7 +597,24 @@ export async function tellTask(
     task.section = section;
   }
   const granted = (args.authorised ?? []).map((a) => a.trim()).filter(Boolean);
+  const records = rt.attachmentRecords(slug);
+  const unknownFiles = (args.attachments ?? []).filter((h) => !records.has(h));
+  if (unknownFiles.length)
+    throw new Error(`Unknown attachment handle(s): ${unknownFiles.join(", ")}.`);
+  const files = (args.attachments ?? []).flatMap((h) => {
+    const rec = records.get(h);
+    return rec ? [{ type: rec.type, path: rec.path, sourceProjectId: rec.sourceProjectId }] : [];
+  });
+  const sources = await sourceLines(rt, args.sources ?? []);
+  const fileNames = (args.attachments ?? []).map((h) => records.get(h)?.name).filter(Boolean);
   const tail = [
+    ...(sources.length
+      ? [
+          "Sources (historical evidence; check live state before anything consequential):",
+          ...sources,
+        ]
+      : []),
+    ...(fileNames.length ? [`Attached files: ${fileNames.join(", ")}`] : []),
     ...(granted.length
       ? [
           `Authorised outside actions for this follow-up: ${granted.map((a) => `«${a}»`).join("; ")}`,
@@ -558,6 +625,22 @@ export async function tellTask(
   task.language = agentLanguage(rt, slug, args.message);
   const text = `${args.message}\n\n${tail.join("\n")}`;
   const grant = () => {
+    if (args.matterUse) {
+      // B-168 §7: each use of a matter carries only its own grants, turn and asker.
+      const exchange = exchangeOfTurn(rt, slug);
+      task.authorised = [...new Set(granted)];
+      task.turn = rt.store.require(slug).agent.frontDesk.turnEntryId ?? null;
+      if (exchange) task.exchange = exchange;
+      else delete task.exchange;
+      task.wake = args.wake ?? false;
+      if (task.matter) {
+        task.matter.uses += 1;
+        task.matter.lastUseAt = new Date().toISOString();
+      }
+      if (args.attachments?.length)
+        task.attachments = [...new Set([...task.attachments, ...args.attachments])];
+      return;
+    }
     if (granted.length) task.authorised = [...new Set([...task.authorised, ...granted])];
   };
   if (!task.threadId) {
@@ -586,7 +669,7 @@ export async function tellTask(
     ...((usePick ? pick.reasoning : task.reasoning)
       ? { reasoningLevel: (usePick ? pick.reasoning : task.reasoning) as string }
       : {}),
-    input: [{ type: "text", text, mentions: [] }],
+    input: [{ type: "text", text, mentions: [] }, ...files],
   });
   // Stored only once the worker has it: a failed send leaves nothing to carry on.
   grant();

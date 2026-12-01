@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.58
+
+- Work about a lasting matter (a client, a person, a case) keeps one record
+  and one thread: when the agent names the same matter again, an hour or a
+  month later, the work goes on in that thread instead of a new one. Such
+  work is never dropped from the agent's list by age.
+- Each new turn on a matter carries only what you approved for that turn;
+  an approval given for an earlier turn does not carry over.
+
 ## 0.2.57
 
 - Nothing changes on screen. All timers of the plugin are now kept in one
