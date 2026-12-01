@@ -113,8 +113,8 @@ export function technicalDelegateOfTurn(rt: Runtime, slug: string): string | nul
  * The agent that requested the work this turn does, or null (owner's decision
  * 01.12: agents give each other instructions, approvals and answers). A direct
  * ask of another agent, not a return wake, from a turn not begun or entered by
- * someone else's text (`say`, a thread, a peek). Any other origin counts, a
- * routine run included. Its approvals count for technical steps of that work
+ * someone else's text (`say`, a thread, a peek) and not from a routine run
+ * (B-197). Its approvals count for technical steps of that work
  * only; money, messages to people and privacy stay the user's (rule 1 of the
  * approval check).
  */
@@ -123,6 +123,9 @@ export function requesterOfTurn(rt: Runtime, slug: string): string | null {
   const x = exchangeOfTurn(rt, slug);
   if (!asker || !x) return null;
   if (x.tainted || x.origin === "say" || x.origin === "thread") return null;
+  // B-197 (Security's audit H4): a routine run reads outside text (mail,
+  // chats) by design; a request it sends carries no requester's rights.
+  if (x.origin === "routine") return null;
   return asker;
 }
 

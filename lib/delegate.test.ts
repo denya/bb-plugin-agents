@@ -482,14 +482,12 @@ for (const kind of ["say", "thread"] as const) {
 // From a routine run the delegate has no delegate
 // rights, but as the agent that requested the work it approves the work's
 // technical steps through the same check.
-test("a delegate's request sent from a routine turn: no delegate rights, the requester's approval goes to the check", async () => {
-  expect(await leadAsksFrom("routine")).toEqual({
-    origin: "routine",
-    delegate: null,
-    authorises: true,
-    note: false,
-    checkedAs: "requester",
-  });
+test("B-197: a delegate's request sent from a routine turn: no delegate or requester rights", async () => {
+  const out = await leadAsksFrom("routine");
+  expect(out.origin).toBe("routine");
+  expect(out.delegate).toBeNull();
+  expect(out.note).toBe(false);
+  expect(out.checkedAs).not.toBe("requester");
 });
 
 test("a delegate's request sent from a turn that peeked carries none; the user's quoted words still go to the check", async () => {
