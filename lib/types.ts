@@ -298,6 +298,10 @@ export interface TaskMatter {
   closedAt?: string;
   /** Earlier thread ids of this matter, oldest first (successors). */
   prev?: string[];
+  /** Its thread is shown in the sidebar (use 2 or «Keep as thread»). */
+  shown?: boolean;
+  /** The owner hid it: later uses keep it hidden. */
+  hidden?: boolean;
 }
 
 export interface Task {

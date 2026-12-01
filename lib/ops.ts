@@ -656,6 +656,8 @@ export interface TaskView {
   threadId: string | null;
   interactionId: string | null;
   open: boolean;
+  /** B-168: the matter this work is about, and whether its thread is in the sidebar. */
+  matter?: { title: string; shown: boolean } | null;
   /** A routed message into the user's thread. */
   routed: {
     threadId: string;
@@ -701,6 +703,7 @@ export function tasksList(rt: Runtime, slug: string): TaskView[] {
     threadId: t.threadId,
     interactionId: t.needsYou?.interactionId ?? null,
     open: OPEN_STATES.includes(t.state),
+    matter: t.matter ? { title: t.matter.title, shown: !!t.matter.shown } : null,
     routed: t.route
       ? {
           threadId: t.route.threadId,

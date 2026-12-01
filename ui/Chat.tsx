@@ -2225,6 +2225,7 @@ export function AgentChat({
         ) : (
           <div className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground opacity-60 transition-opacity group-focus-within/msg:opacity-100 group-hover/msg:opacity-100">
             {e.model ? <span>{e.model}</span> : null}
+            {task?.matter ? <span>· matter: {task.matter.title}</span> : null}
             {e.ranMs !== undefined ? <span>· {duration(e.ranMs)}</span> : null}
             <span>· {timeLabel(e.ts)}</span>
             {thread ? (
@@ -2251,6 +2252,36 @@ export function AgentChat({
                         if (r.kept) say(`Closed; the workspace was kept: ${r.kept}.`, false);
                       }),
                   },
+                  ...(task?.threadId &&
+                  !task.routed &&
+                  task.kind !== "judge" &&
+                  task.kind !== "image"
+                    ? [
+                        task.matter?.shown
+                          ? {
+                              label: "Hide",
+                              onSelect: () =>
+                                void act(() =>
+                                  rpc.call("tasks.matterThread", {
+                                    slug,
+                                    task: e.task,
+                                    keep: false,
+                                  }),
+                                ),
+                            }
+                          : {
+                              label: "Keep as thread",
+                              onSelect: () =>
+                                void act(() =>
+                                  rpc.call("tasks.matterThread", {
+                                    slug,
+                                    task: e.task,
+                                    keep: true,
+                                  }),
+                                ),
+                            },
+                      ]
+                    : []),
                   ...(e.event === "failed"
                     ? [
                         {

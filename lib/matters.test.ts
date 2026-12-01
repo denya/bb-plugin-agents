@@ -243,3 +243,70 @@ test("no reuse window is left in lib", async () => {
     expect(`${f}: ${/WINDOW_MS|isRecent\(/.test(text)}`).toBe(`${f}: false`);
   }
 });
+
+// ----- step 3: the matter's thread shows from use 2; Keep as thread / Hide ----
+
+import { setMatterThread, tellTask } from "./tasks.ts";
+
+async function world3() {
+  const updates: Array<Record<string, unknown>> = [];
+  const { rt } = await fakeRuntime(
+    {
+      send: async () => ({}),
+      update: async (a: Record<string, unknown>) => updates.push(a),
+    },
+    catalog,
+  );
+  rt.settings = { ...rt.settings, maxWorkers: 0 };
+  return { rt, updates, rec: rt.store.require("s") };
+}
+
+test("done 4: use 2 shows the thread under its title, once; an unnamed start stays hidden", async () => {
+  const { rt, updates, rec } = await world3();
+  await userTurn(rt);
+  const first = await startTask(rt, "s", start("Ivanov form", { matter: "Ivanov NIE" }));
+  const task = rec.tasks.tasks.find((t) => t.ref === first.ref) as Task;
+  expect(updates).toEqual([]);
+  Object.assign(task, { state: "done", threadId: "thr_m1" });
+  await userTurn(rt, "дальше по Иванову");
+  await startTask(rt, "s", start("Ivanov passport", { matter: "Ivanov NIE" }));
+  expect(updates).toEqual([
+    { threadId: "thr_m1", visibility: "visible", title: "Ivanov NIE", parentThreadId: null },
+  ]);
+  expect(task.matter?.shown).toBe(true);
+  task.state = "done";
+  await userTurn(rt, "и ещё");
+  await startTask(rt, "s", start("Ivanov photo", { matter: "Ivanov NIE" }));
+  expect(updates).toHaveLength(1);
+  const u = await startTask(rt, "s", start("Weather"));
+  expect(rec.tasks.tasks.find((t) => t.ref === u.ref)?.matter).toBeUndefined();
+  expect(updates).toHaveLength(1);
+});
+
+test("done 4: a tell on finished unnamed work from a later user turn makes it a matter and shows it", async () => {
+  const { rt, updates, rec } = await world3();
+  const t = unnamed(1);
+  t.title = "Petrova: TIE appointment";
+  t.turn = "c_999999";
+  rec.tasks.tasks.push(t);
+  await userTurn(rt, "что там с Петровой");
+  await tellTask(rt, "s", { ref: t.ref, message: "Check the appointment again.", mode: "queue" });
+  expect(t.matter).toMatchObject({ key: "petrova tie appointment", uses: 2 });
+  expect(updates[0]).toMatchObject({ threadId: t.threadId, visibility: "visible" });
+});
+
+test("Hide keeps a matter's thread out of the sidebar on later uses; Keep as thread brings it back", async () => {
+  const { rt, updates, rec } = await world3();
+  await userTurn(rt);
+  const first = await startTask(rt, "s", start("Ivanov form", { matter: "Ivanov NIE" }));
+  const task = rec.tasks.tasks.find((t) => t.ref === first.ref) as Task;
+  Object.assign(task, { state: "done", threadId: "thr_m1" });
+  await setMatterThread(rt, "s", task.ref, false);
+  expect(updates.at(-1)).toEqual({ threadId: "thr_m1", visibility: "hidden" });
+  await userTurn(rt, "дальше");
+  await startTask(rt, "s", start("Ivanov passport", { matter: "Ivanov NIE" }));
+  expect(updates).toHaveLength(1);
+  await setMatterThread(rt, "s", task.ref, true);
+  expect(updates.at(-1)).toMatchObject({ visibility: "visible", parentThreadId: null });
+  expect(task.matter?.shown).toBe(true);
+});

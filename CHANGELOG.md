@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.61
+
+- The second time an agent works on the same matter, its thread appears in
+  the sidebar under the matter's name, out of the agent's hidden work. A work
+  card's ⋯ menu has «Keep as thread» to show it at once and «Hide» to keep it
+  out of the sidebar; the card names the matter.
+- Asking again about finished work in a later message turns it into a
+  matter, shown the same way.
+
 ## 0.2.60
 
 - Long work that goes on item after item (a backlog worked in a row) can

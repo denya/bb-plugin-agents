@@ -17,7 +17,14 @@ import { sourceLines } from "./find.ts";
 import { findFollowupTarget, followupRefusal } from "./followup.ts";
 import { newTaskRef } from "./ids.ts";
 import { conversationLanguage, detectLanguage, languageOf } from "./language.ts";
-import { findMatter, matterApplies, matterKey } from "./matters.ts";
+import {
+  findMatter,
+  hideMatterThread,
+  matterApplies,
+  matterKey,
+  promoteToMatter,
+  showMatterThread,
+} from "./matters.ts";
 import { addNote, notesUsed, removeNote, replaceNote } from "./notes.ts";
 import { syncSessionMode } from "./permission.ts";
 import { isRoutedOpen, takeBack } from "./route.ts";
@@ -624,6 +631,11 @@ export async function tellTask(
   ];
   task.language = agentLanguage(rt, slug, args.message);
   const text = `${args.message}\n\n${tail.join("\n")}`;
+  // B-168 §5: finished unnamed work told again from a later user turn becomes a matter.
+  const finished = ["done", "failed", "stopped", "review"].includes(task.state);
+  const current = turnEntry(rt, slug);
+  const promote =
+    !args.matterUse && finished && current?.sender.kind === "user" && task.turn !== current.id;
   const grant = () => {
     if (args.matterUse) {
       // B-168 §7: each use of a matter carries only its own grants, turn and asker.
@@ -673,6 +685,11 @@ export async function tellTask(
   });
   // Stored only once the worker has it: a failed send leaves nothing to carry on.
   grant();
+  if (promote) promoteToMatter(task);
+  if (task.matter && task.matter.uses >= 2)
+    await showMatterThread(rt, task).catch((e) =>
+      rt.bb.log.warn(`show matter thread ${task.threadId}: ${String(e)}`),
+    );
   task.lastInstruction = args.message;
   await markRevived(rt, slug, task);
   await rt.store.saveTasks(slug);
@@ -1253,4 +1270,27 @@ export async function remember(
     rt.notesChanged();
   }
   return { id: res.note.id, used: notesUsed(file.notes), limit: LIMITS.notes };
+}
+
+/** B-168: «Keep as thread» / «Hide» on a matter's card. Inside the agent queue. */
+export async function setMatterThread(
+  rt: Runtime,
+  slug: string,
+  ref: string,
+  keep: boolean,
+): Promise<{ ok: true }> {
+  const task = requireTask(rt, slug, ref);
+  if (!task.threadId) throw new Error("That work has no thread yet.");
+  if (keep) {
+    if (!task.matter && !promoteToMatter(task))
+      throw new Error("Only work about a matter can be kept as a thread.");
+    if (task.matter && task.matter.uses < 2) task.matter.uses = Math.max(task.matter.uses, 1);
+    await showMatterThread(rt, task, true);
+  } else {
+    if (!task.matter) throw new Error("That work is not kept as a thread.");
+    await hideMatterThread(rt, task);
+  }
+  await rt.store.saveTasks(slug);
+  rt.signal(slug, "task");
+  return { ok: true };
 }
