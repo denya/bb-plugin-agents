@@ -1,0 +1,90 @@
+import { expect, test } from "bun:test";
+import {
+  chatLang,
+  groupStacks,
+  messagesLabel,
+  namesLabel,
+  spanLabel,
+  stackOpen,
+} from "./peerStack.ts";
+
+const m = (id: string) => ({ kind: "member" as const, id, row: id });
+const o = (row: string) => ({ kind: "other" as const, row });
+
+test("runs of 1 stay rows; 2 and more stack; other rows break a run", () => {
+  expect(groupStacks([o("you"), m("a"), o("reply")])).toEqual([
+    { kind: "row", row: "you" },
+    { kind: "row", row: "a" },
+    { kind: "row", row: "reply" },
+  ]);
+  expect(groupStacks([o("you"), m("a"), m("b"), m("c"), m("d"), o("reply")])).toEqual([
+    { kind: "row", row: "you" },
+    { kind: "stack", ids: ["a", "b", "c", "d"], rows: ["a", "b", "c", "d"] },
+    { kind: "row", row: "reply" },
+  ]);
+  // A day divider or a visible notice between two members breaks the run.
+  expect(groupStacks([m("a"), o("day"), m("b")]).map((p) => p.kind)).toEqual(["row", "row", "row"]);
+  // Two stacks around a user message.
+  expect(groupStacks([m("a"), m("b"), o("you"), m("c"), m("d")]).map((p) => p.kind)).toEqual([
+    "stack",
+    "row",
+    "stack",
+  ]);
+});
+
+test("entries that render nothing are not items, so the run goes on; an opened member keeps its rows together", () => {
+  // The render loop gives no item for a settled notice: a, (nothing), b is one run.
+  expect(groupStacks([m("a"), m("b")])).toEqual([
+    { kind: "stack", ids: ["a", "b"], rows: ["a", "b"] },
+  ]);
+  const opened = [
+    { kind: "member" as const, id: "a", row: "a-line" },
+    { kind: "member" as const, id: "a", row: "a-body" },
+  ];
+  expect(groupStacks(opened)).toEqual([
+    { kind: "row", row: "a-line" },
+    { kind: "row", row: "a-body" },
+  ]);
+  expect(groupStacks([...opened, m("b")])).toEqual([
+    { kind: "stack", ids: ["a", "b"], rows: ["a-line", "a-body", "b"] },
+  ]);
+});
+
+test("the open set survives growth at either end", () => {
+  const open = new Set(["b"]);
+  expect(stackOpen(["a", "b"], open)).toBe(true);
+  expect(stackOpen(["a", "b", "c"], open)).toBe(true);
+  expect(stackOpen(["z", "a", "b"], open)).toBe(true);
+  expect(stackOpen(["c", "d"], open)).toBe(false);
+});
+
+test("labels: Russian plurals, names, span, language", () => {
+  expect([1, 2, 4, 5, 11, 12, 14, 21, 22, 25, 101, 111].map((n) => messagesLabel(n, "ru"))).toEqual(
+    [
+      "1 сообщение",
+      "2 сообщения",
+      "4 сообщения",
+      "5 сообщений",
+      "11 сообщений",
+      "12 сообщений",
+      "14 сообщений",
+      "21 сообщение",
+      "22 сообщения",
+      "25 сообщений",
+      "101 сообщение",
+      "111 сообщений",
+    ],
+  );
+  expect(messagesLabel(1, "en")).toBe("1 message");
+  expect(messagesLabel(3, "es")).toBe("3 mensajes");
+  expect(namesLabel(["Forge", "Architect", "Forge"], "ru")).toBe("Forge, Architect");
+  expect(namesLabel(["A", "B", "C", "D"], "ru")).toBe("A, B и ещё 2");
+  expect(namesLabel(["A", "B", "C"], "en")).toBe("A, B and 1 more");
+  const t = (iso: string) => iso.slice(11, 16);
+  expect(spanLabel("2026-12-01T14:02:00Z", "2026-12-01T14:31:00Z", t)).toBe("14:02–14:31");
+  expect(spanLabel("2026-12-01T14:02:00Z", "2026-12-01T14:02:40Z", t)).toBe("14:02");
+  expect(chatLang(["Hello there", "Привет"])).toBe("ru");
+  expect(chatLang(["Привет", "Thanks for the report"])).toBe("en");
+  expect(chatLang(["¿Qué tal?"])).toBe("es");
+  expect(chatLang([])).toBe("en");
+});
