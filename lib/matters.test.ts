@@ -181,3 +181,65 @@ test("judge, image and unnamed work get no matter; an unnamed start of a known m
   expect(rec.tasks.tasks.find((t) => t.ref === u.ref)?.matter).toBeUndefined();
   expect(findMatter(rec.tasks.tasks, "ivanov nie")).toBeNull();
 });
+
+// ----- step 2: the Matters block and the guard on matters ---------------------
+
+import { mattersTable, recentTasks } from "./stateblock.ts";
+
+function matterTask(i: number): Task {
+  const t = unnamed(1000 + i);
+  t.title = `Client${i} Surname${i}: residence permit`;
+  t.brief = `Prepare the residence permit file for client Client${i} Surname${i} (@client_${i}), case folder 2026_${i}_CLIENT${i}.`;
+  t.finishedAt = ago((40 - i) * DAY);
+  t.matter = {
+    key: `client${i} surname${i}`,
+    title: `Client${i} Surname${i}`,
+    uses: 1,
+    lastUseAt: ago((40 - i) * DAY),
+  };
+  return t;
+}
+
+test("done 3: 35 open matters; an unnamed start about matter 33 is refused once naming the key; separate: true starts", async () => {
+  const { rt, rec } = await world();
+  for (let i = 0; i < 35; i++) rec.tasks.tasks.push(matterTask(i));
+  await userTurn(rt, "по клиенту 33");
+  const args = start("Client33 Surname33: residence permit appointment", {
+    kind: "other",
+    brief:
+      "Book the residence permit appointment for client Client33 Surname33 (@client_33), case folder 2026_33_CLIENT33.",
+  });
+  await expect(startTask(rt, "s", args)).rejects.toThrow(/matter: "client33 surname33"/);
+  const out = await startTask(rt, "s", { ...args, separate: true });
+  expect(out.state).toBe("queued");
+  // Naming the matter goes on in its record instead (refused here only because it has no thread).
+  const known = rec.tasks.tasks.find((t) => t.matter?.key === "client33 surname33") as Task;
+  known.threadId = "thr_c33";
+  const again = await startTask(rt, "s", { ...args, matter: "Client33 Surname33" });
+  expect(again.ref).toBe(known.ref);
+});
+
+test("done 8: the Matters block holds at most 30, newest first, and stays small", () => {
+  const tasks = Array.from({ length: 35 }, (_, i) => matterTask(i));
+  const lines = mattersTable(tasks);
+  expect(lines).toHaveLength(30);
+  expect(lines[0]).toContain("client34 surname34");
+  expect(lines.join("\n").length).toBeLessThan(32_000);
+  // Unnamed recent work is chosen by count, not by age; matters are not in it.
+  const old = Array.from({ length: 8 }, (_, i) => {
+    const t = unnamed(i);
+    t.finishedAt = ago((100 + i) * DAY);
+    return t;
+  });
+  expect(recentTasks([...old, ...tasks])).toHaveLength(6);
+});
+
+test("no reuse window is left in lib", async () => {
+  const { readdir, readFile } = await import("node:fs/promises");
+  const dir = new URL(".", import.meta.url).pathname;
+  for (const f of await readdir(dir)) {
+    if (!f.endsWith(".ts") || f.endsWith(".test.ts")) continue;
+    const text = await readFile(`${dir}${f}`, "utf8");
+    expect(`${f}: ${/WINDOW_MS|isRecent\(/.test(text)}`).toBe(`${f}: false`);
+  }
+});

@@ -1,7 +1,8 @@
 // History, state, correlation and wake blocks for front-desk input.
 
-import { isRecent, ownBrief, plainWork, RECENT_MAX, RECENT_WINDOW_MS } from "./followup.ts";
+import { ownBrief, plainWork, RECENT_MAX } from "./followup.ts";
 import { chatNum, sha256 } from "./ids.ts";
+import { isOpenMatter } from "./matters.ts";
 import type { AgentJson, AttachmentRecord, PublicEntry, Task, UserEntry } from "./types.ts";
 import { OPEN_STATES } from "./types.ts";
 
@@ -82,19 +83,41 @@ export function openTasks(tasks: readonly Task[]): Task[] {
   return tasks.filter((t) => OPEN_STATES.includes(t.state));
 }
 
-/** Plain work that finished in the last two hours, newest first: a follow-up still goes there. */
-export function recentTasks(tasks: readonly Task[], now: number): Task[] {
+/** The last few pieces of finished unnamed work, newest first, by count (B-168). */
+export function recentTasks(tasks: readonly Task[]): Task[] {
   return tasks
     .filter(
       (t) =>
         plainWork(t) &&
+        !t.matter &&
+        t.state !== "closed" &&
         !OPEN_STATES.includes(t.state) &&
-        isRecent(t, now, RECENT_WINDOW_MS) &&
         t.threadId !== null,
     )
     .sort((a, b) => (b.finishedAt ?? "").localeCompare(a.finishedAt ?? ""))
     .slice(0, RECENT_MAX);
 }
+
+/** B-168: at most this many open matters are shown, newest first. */
+export const MATTERS_MAX = 30;
+
+/** Open matters, newest use first. */
+export function openMatters(tasks: readonly Task[]): Task[] {
+  return tasks
+    .filter((t) => isOpenMatter(t) && !OPEN_STATES.includes(t.state))
+    .sort((a, b) => (b.matter?.lastUseAt ?? "").localeCompare(a.matter?.lastUseAt ?? ""))
+    .slice(0, MATTERS_MAX);
+}
+
+export function mattersTable(tasks: readonly Task[]): string[] {
+  return openMatters(tasks).map(
+    (t) =>
+      `- ${one(t.matter?.key ?? "")} · «${clip(one(t.matter?.title ?? t.title), 120)}» · last used ${(t.matter?.lastUseAt ?? "").slice(0, 10)} · ${t.ref}`,
+  );
+}
+
+const MATTERS_HEAD =
+  "Matters (lasting subjects you worked on; new work about one goes on in its own thread: agents_task_start with matter: <key>):";
 
 /** What the work is about: the user's message that started it and the latest follow-up. */
 function aboutLines(t: Task, entries: readonly PublicEntry[] | undefined): string[] {
@@ -110,10 +133,9 @@ function aboutLines(t: Task, entries: readonly PublicEntry[] | undefined): strin
   return out;
 }
 
-function finishedAgo(t: Task, now: number): string {
-  const at = Date.parse(t.finishedAt ?? "");
-  const mins = Number.isFinite(at) ? Math.max(0, Math.round((now - at) / 60_000)) : 0;
-  return mins < 60 ? `${mins} min ago` : `${Math.round(mins / 60)} h ago`;
+function finishedOn(t: Task): string {
+  const at = t.finishedAt ?? "";
+  return at ? `on ${at.slice(0, 16).replace("T", " ")} UTC` : "";
 }
 
 export function taskTable(
@@ -128,13 +150,9 @@ export function taskTable(
 }
 
 /** Finished work a follow-up can still go to with agents_task_tell. */
-export function recentTable(
-  tasks: readonly Task[],
-  now: number,
-  entries?: readonly PublicEntry[],
-): string[] {
-  return recentTasks(tasks, now).flatMap((t) => [
-    `- ${t.ref} · «${one(t.title)}» · ${t.state} ${finishedAgo(t, now)}`,
+export function recentTable(tasks: readonly Task[], entries?: readonly PublicEntry[]): string[] {
+  return recentTasks(tasks).flatMap((t) => [
+    `- ${t.ref} · «${one(t.title)}» · ${t.state} ${finishedOn(t)}`.trimEnd(),
     ...aboutLines(t, entries),
   ]);
 }
@@ -146,13 +164,14 @@ export function tableHash(tasks: readonly Task[], now?: number): string {
         `${t.ref}:${t.state}:${t.needsYou?.type ?? ""}:${t.needsYou?.askedOf ?? ""}:${t.revision}`,
     )
     .join("|");
-  // Recent refs, not their ages: the block comes again when the set changes.
+  // Recent refs and matters: the block comes again when the set changes.
   const recent =
     now === undefined
       ? ""
-      : recentTasks(tasks, now)
-          .map((t) => `${t.ref}:${t.state}:${t.revision}`)
-          .join("|");
+      : [
+          ...recentTasks(tasks).map((t) => `${t.ref}:${t.state}:${t.revision}`),
+          ...openMatters(tasks).map((t) => `m:${t.ref}:${t.matter?.uses ?? 0}`),
+        ].join("|");
   return sha256(recent ? `${open}#${recent}` : open);
 }
 
@@ -218,7 +237,8 @@ export function buildFrontDeskInput(input: BuildInput): BuiltInput {
   const newest = entries.length > 0 ? entries[entries.length - 1] : undefined;
   const hash = tableHash(tasks, now);
   const table = taskTable(tasks, now, entries);
-  const recent = recentTable(tasks, now, entries);
+  const recent = recentTable(tasks, entries);
+  const matters = mattersTable(tasks);
 
   const tail = entries
     .filter((e) => e.kind === "user" || e.kind === "agent" || e.kind === "task")
@@ -234,6 +254,7 @@ export function buildFrontDeskInput(input: BuildInput): BuiltInput {
       "Open tasks:",
       ...(table.length ? table : ["(none)"]),
       ...(recent.length ? [RECENT_HEAD, ...recent] : []),
+      ...(matters.length ? [MATTERS_HEAD, ...matters] : []),
       "Recent conversation, oldest first:",
       ...(tail.length ? tail.map((x) => x.line) : ["(none)"]),
       ...(input.otherAgents ? [`Other agents: ${input.otherAgents}`] : []),
@@ -271,6 +292,7 @@ export function buildFrontDeskInput(input: BuildInput): BuiltInput {
       "Open tasks:",
       ...(table.length ? table : ["(none)"]),
       ...(recent.length ? [RECENT_HEAD, ...recent] : []),
+      ...(matters.length ? [MATTERS_HEAD, ...matters] : []),
     );
   if (parts.length) {
     const text = [

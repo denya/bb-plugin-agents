@@ -33,7 +33,7 @@ import {
 } from "./runtime.ts";
 import { scrub } from "./scrub.ts";
 import { resolveSidebarSection, showInSection } from "./sidebarSection.ts";
-import { recentTable, recentTasks, taskTable } from "./stateblock.ts";
+import { mattersTable, openMatters, recentTable, recentTasks, taskTable } from "./stateblock.ts";
 import { charCount, LIMITS, type NoteKind, type Task, type TaskKind, type Where } from "./types.ts";
 import { defaultReasoning, type ModelSource, preferredProvider } from "./workerModel.ts";
 
@@ -1142,8 +1142,9 @@ export function listTasks(rt: Runtime, slug: string): string {
   const now = Date.now();
   const entries = rt.store.view(slug);
   const open = taskTable(tasks, now, entries);
-  const fresh = recentTable(tasks, now, entries);
-  const shown = new Set(recentTasks(tasks, now).map((t) => t.ref));
+  const fresh = recentTable(tasks, entries);
+  const matters = mattersTable(tasks);
+  const shown = new Set([...recentTasks(tasks), ...openMatters(tasks)].map((t) => t.ref));
   const older = tasks
     .filter(
       (t) =>
@@ -1158,6 +1159,7 @@ export function listTasks(rt: Runtime, slug: string): string {
     ...(open.length ? open : ["(none)"]),
     "Recent:",
     ...(recent.length ? recent : ["(none)"]),
+    ...(matters.length ? ["Matters:", ...matters] : []),
   ]
     .join("\n")
     .slice(0, 4000);

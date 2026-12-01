@@ -131,6 +131,8 @@ describe("replay of a real burst", () => {
       createdAt: at(c),
       startedAt: at(c),
       finishedAt: at(f),
+      // B-168: finished work is a place to return to only as a named matter.
+      matter: { key: `m${i}`, title, uses: 1, lastUseAt: at(f) },
     }),
   );
   const matches = BURST.map(([c, , turn, title, brief], i) => {
@@ -184,6 +186,7 @@ describe("findFollowupTarget exemptions", () => {
     brief: `Rename Nora's card kit in ${KIT}, case folder 01_02_NORA_Q_RENEW.`,
     turn: "c_1",
     finishedAt: at(10),
+    matter: { key: "nora card", title: "Nora card", uses: 1, lastUseAt: at(10) },
   });
   const args = {
     title: "Nora card: zip the kit and send it",
@@ -193,11 +196,18 @@ describe("findFollowupTarget exemptions", () => {
   };
   const now = T0 + 12 * 60_000;
 
-  test("matches recent finished work", () => {
+  test("matches a finished matter, however long ago (B-168: no time window)", () => {
     expect(findFollowupTarget([prev], args, "c_2", now)?.task.ref).toBe("t_prev");
+    expect(findFollowupTarget([prev], args, "c_2", T0 + 30 * 86_400_000)?.task.ref).toBe("t_prev");
   });
-  test("not after the window", () => {
-    expect(findFollowupTarget([prev], args, "c_2", T0 + 90 * 60_000)).toBeNull();
+  test("finished unnamed work and a closed matter are not targets", () => {
+    const { matter: _m, ...unnamed } = prev;
+    expect(findFollowupTarget([unnamed as Task], args, "c_2", now)).toBeNull();
+    const closed = {
+      ...prev,
+      matter: { ...(prev.matter as NonNullable<Task["matter"]>), closedAt: at(20) },
+    };
+    expect(findFollowupTarget([closed], args, "c_2", now)).toBeNull();
   });
   test("not for a judge, a browser task, closed or still-starting work, or other agents' work", () => {
     expect(findFollowupTarget([prev], { ...args, kind: "judge" }, "c_2", now)).toBeNull();
@@ -246,13 +256,17 @@ describe("findFollowupTarget exemptions", () => {
     };
     expect(findFollowupTarget([...old, header], sort, "c_6", now)).toBeNull();
   });
-  test("the refusal names the work, the tool and the override", () => {
+  test("the refusal names the matter key or the open work, and the override", () => {
     const m = findFollowupTarget([prev], args, "c_2", now);
     expect(m).not.toBeNull();
     const text = followupRefusal(m as NonNullable<typeof m>);
-    expect(text).toContain("t_prev");
-    expect(text).toContain("agents_task_tell");
+    expect(text).toContain('matter: "nora card"');
     expect(text).toContain("separate: true");
+    const open = findFollowupTarget([{ ...prev, state: "running" }], args, "c_2", now);
+    const openText = followupRefusal(open as NonNullable<typeof open>);
+    expect(openText).toContain("t_prev");
+    expect(openText).toContain("agents_task_tell");
+    expect(openText).toContain("separate: true");
   });
 });
 
@@ -286,13 +300,14 @@ describe("state block: finished work stays visible with what it is about", () =>
   });
   const old = task({ ref: "t_old", title: "Old work", brief: "x", finishedAt: at(-200) });
 
-  test("recent finished work is listed with the message that started it and the last follow-up", () => {
-    const lines = recentTable([done, old], now, entries);
+  test("recent finished work is listed by count with the message that started it and the last follow-up", () => {
+    const lines = recentTable([old, done], entries);
     expect(lines[0]).toContain("t_done");
-    expect(lines[0]).toContain("5 min ago");
+    expect(lines[0]).not.toContain("min ago");
     expect(lines.join("\n")).toContain("asked: Collect Nora's card kit");
     expect(lines.join("\n")).toContain("last follow-up: also rename");
-    expect(lines.join("\n")).not.toContain("t_old");
+    // B-168: no time window; older unnamed work is listed after the newer.
+    expect(lines.join("\n")).toContain("t_old");
   });
   test("open work shows its brief when the starting message is unknown", () => {
     const lines = taskTable([{ ...done, state: "running", turn: null }], now, entries);
@@ -323,6 +338,12 @@ describe("agents_task_start and agents_task_tell", () => {
       createdAt: new Date(Date.now() - 10 * 60_000).toISOString(),
       startedAt: new Date(Date.now() - 10 * 60_000).toISOString(),
       finishedAt: new Date(Date.now() - 2 * 60_000).toISOString(),
+      matter: {
+        key: "nora card",
+        title: "Nora card",
+        uses: 1,
+        lastUseAt: new Date(Date.now() - 2 * 60_000).toISOString(),
+      },
     });
 
   const catalog = {
@@ -360,7 +381,7 @@ describe("agents_task_start and agents_task_tell", () => {
     const rec = rt.store.require("s");
     rec.tasks.tasks.push(prev());
     startTurn(rec.agent.frontDesk, "c_000005");
-    await expect(startTask(rt, "s", brief)).rejects.toThrow(/agents_task_tell.*t_prev/);
+    await expect(startTask(rt, "s", brief)).rejects.toThrow(/matter: "nora card"/);
     expect(rec.tasks.tasks).toHaveLength(1);
     const out = await startTask(rt, "s", { ...brief, separate: true });
     expect(out.state).toBe("queued");

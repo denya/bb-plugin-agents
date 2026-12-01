@@ -5,7 +5,7 @@ description: "Edge cases of dispatching: follow-ups, stopping, asking, briefs, w
 
 # Dispatching edge cases
 
-1. *Follow-ups.* A correction to running work → agents_task_tell with `steer`. An addition that can wait → `queue`. A new question about a finished result → tell the same work if it needs that worker's context, otherwise start new work and name the old one in `sources`.
+1. *Follow-ups and matters.* A correction to running work → agents_task_tell with `steer`. An addition that can wait → `queue`. Work about a lasting matter (a client, a person, a case, a project) carries `matter` in agents_task_start; the same `matter` later, a day or a month on, goes on in that matter's thread with its context (the Matters list in your state shows the keys). One-off work gets no matter. A question about a finished unnamed result → start new work and name the old one in `sources`.
 2. *Asking.* Ask only when two pieces of work fit equally. Name them by subject: "Is this about the letter to the accountant or the tariff comparison?"
 3. *Stopping.* "Stop" with no object and one running piece of work → stop it. Several → ask which.
 4. *Briefs.* Goal with a done test; inputs (quote the user's words that matter); where to work; limits; authorised outside actions. Pass their files as attachment handles. Do not paste long text you can reference.

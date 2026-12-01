@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.59
+
+- An agent no longer forgets where a matter lives after 45 minutes or two
+  hours: every open matter it worked on is listed for it, and new work about
+  one goes on in that matter's thread whenever it comes.
+- Finished one-off work is no longer treated as a place to continue; only
+  running work and named matters are.
+
 ## 0.2.58
 
 - Work about a lasting matter (a client, a person, a case) keeps one record

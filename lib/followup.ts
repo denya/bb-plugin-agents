@@ -1,16 +1,16 @@
 // Follow-up guard: a new task that repeats the matter of recent work goes to that
 // work with agents_task_tell instead. Pure functions, no I/O.
 
+import { isOpenMatter } from "./matters.ts";
 import type { Task } from "./types.ts";
 
-/** Work finished this recently still counts as the place for a follow-up. */
-export const FOLLOWUP_WINDOW_MS = 45 * 60_000;
-/** Recently finished work shown to the front desk in its state block. */
-export const RECENT_WINDOW_MS = 2 * 60 * 60_000;
+/** Finished unnamed work shown to the front desk, by count (B-168: no time window). */
 export const RECENT_MAX = 6;
 
 /** The brief the front desk wrote, without the plugin's footer. */
 export function ownBrief(brief: string): string {
+  // Old saved tasks may lack a brief.
+  if (typeof brief !== "string") return "";
   const cut = brief.indexOf("\n\n---\n");
   return cut >= 0 ? brief.slice(0, cut) : brief;
 }
@@ -229,10 +229,15 @@ function lastActivity(t: Task): number {
 const OPEN = new Set(["queued", "running", "needs_you", "review"]);
 const TELLABLE = new Set([...OPEN, "done", "failed", "stopped"]);
 
-/** Recent work a follow-up can still go to: open, or finished inside the window. */
-export function isRecent(t: Task, now: number, windowMs = FOLLOWUP_WINDOW_MS): boolean {
-  if (!plainWork(t) || !TELLABLE.has(t.state)) return false;
-  return OPEN.has(t.state) || now - lastActivity(t) <= windowMs;
+/**
+ * Work a follow-up can go to (B-168): open work of the front desk's own, or an
+ * open matter whatever its age. Finished unnamed work is not a place to return to.
+ */
+export function followsUp(t: Task): boolean {
+  if (!TELLABLE.has(t.state)) return false;
+  if (t.route || t.routine) return false;
+  if (isOpenMatter(t)) return true;
+  return plainWork(t) && OPEN.has(t.state);
 }
 
 /**
@@ -274,7 +279,7 @@ export function findFollowupTarget(
   let best: FollowupMatch | null = null;
   let bestScore = 0;
   for (const t of tasks) {
-    if (!isRecent(t, now)) continue;
+    if (!followsUp(t)) continue;
     if (t.kind === "judge" || t.kind === "image") continue;
     if (turn && t.turn === turn) continue;
     // A worker without a thread is still starting: a follow-up could be lost.
@@ -314,7 +319,7 @@ export function findFollowupTarget(
         shared: shared.slice(0, 5),
         when: OPEN.has(t.state)
           ? t.state
-          : `finished ${Math.max(0, Math.round((now - lastActivity(t)) / 60_000))} min ago`,
+          : `last used ${(t.matter?.lastUseAt ?? new Date(lastActivity(t)).toISOString()).slice(0, 10)}`,
       };
     }
   }
@@ -322,6 +327,8 @@ export function findFollowupTarget(
 }
 
 export function followupRefusal(m: FollowupMatch): string {
+  if (m.task.matter && !OPEN.has(m.task.state))
+    return `Not started yet: this looks like matter «${m.task.matter.title}» (${m.task.matter.key}; ${m.when}; both name ${m.shared.join(", ")}). Pass matter: "${m.task.matter.key}" to go on in its own thread, or separate: true if it is other work.`;
   return [
     `Not started yet: is this a follow-up to «${m.task.title}» (ref ${m.task.ref}, ${m.when}; both name ${m.shared.join(", ")})?`,
     `If it is the same matter, pass it on with agents_task_tell { ref: "${m.task.ref}", message }: that worker keeps its context and continues, also after it finished.`,
