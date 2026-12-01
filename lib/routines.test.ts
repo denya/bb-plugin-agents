@@ -179,6 +179,12 @@ describe("fire", () => {
     });
     expect(out).toMatchObject({ status: "failed", code: "start-failed" });
     expect(spawned).toHaveLength(0);
+    // B-110: no retry brings the model back: the routine pauses on this first run.
+    const r = rt.store.require("s").routines.routines[0];
+    expect(r?.paused).toBe("failures");
+    expect(
+      rt.store.view("s").some((e) => e.kind === "notice" && /fails the same way/.test(e.text)),
+    ).toBe(true);
   });
 
   test("a routine with a provider and reasoning but no model keeps its reasoning", async () => {

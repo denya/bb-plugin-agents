@@ -986,7 +986,8 @@ export async function fireRoutine(
     const note = `could not start: ${errMessage(err)}`;
     run.status = "failed";
     run.note = note.slice(0, 300);
-    await countFailure(rt, slug, r, note, null);
+    if (err instanceof PermanentStartError) await pauseOnPermanent(rt, slug, r, note, null);
+    else await countFailure(rt, slug, r, note, null);
     await rt.store.saveRoutines(slug);
     rt.signal(slug, "routines");
     return { status: "failed", note, run: run.id, code: "start-failed" };
@@ -1127,6 +1128,9 @@ export function alreadyToldBlock(rt: Runtime, slug: string, now = Date.now()): s
 }
 
 /** The worker task of a run, queued; never the front desk's turn pick or exchange. */
+/** B-110: a start error no retry fixes (the saved model is gone): the routine pauses at once. */
+class PermanentStartError extends Error {}
+
 async function routineTask(
   rt: Runtime,
   slug: string,
@@ -1144,7 +1148,7 @@ async function routineTask(
     model: r.action.model,
     where,
   });
-  if ("error" in choice) throw new Error(choice.error);
+  if ("error" in choice) throw new PermanentStartError(choice.error);
   const planned = await rt.planWhere(where);
   if (typeof planned === "string") throw new Error(planned);
   // A browser routine gets the agent's own place, like a computer task; no VM: the run fails plainly.
@@ -1247,7 +1251,7 @@ async function pauseOnPermanent(
   slug: string,
   r: Routine,
   note: string,
-  task: Task,
+  task: Task | null,
 ): Promise<void> {
   r.failures += 1;
   if (r.paused !== null) return;
@@ -1257,7 +1261,7 @@ async function pauseOnPermanent(
   const text = `Routine «${r.title}» is paused: its run could not start, and running it again fails the same way (${note.slice(0, 200)}). Ask the agent to resume it when the cause is fixed.`;
   await notice(rt, slug, text, `routine-paused:${r.id}:${r.rev}:${r.updatedAt}`, "error");
   await rt.store.appendLog(slug, `routine paused on a permanent start error «${r.title}»`);
-  await rt.notify(slug, task, text, "needs_you");
+  if (task) await rt.notify(slug, task, text, "needs_you");
   rt.signal(slug, "routines");
 }
 
