@@ -1941,6 +1941,19 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
   bb.events.on("message.cancelled", ({ entry }) => rt.onQueueEvent("cancelled", entry));
   bb.events.on("experimental_thread.events", ({ thread }) => rt.onThreadEvents(thread));
 
+  // Red alerts: another thread's message waits while a front desk answers the user.
+  // Fail-open: any error lets the message through (a throw would fail the send).
+  bb.experimental_hooks.on("message.dispatch", (ctx) => {
+    try {
+      const origin = typeof ctx.originPluginId === "string" ? ctx.originPluginId : null;
+      const reason = rt.foreignDispatchWait(ctx.thread.id, origin === "mixed" ? null : origin);
+      if (reason) return { action: "wait", reason, sendAt: Date.now() + 15_000 };
+    } catch (err) {
+      bb.log.warn(`dispatch hook: ${errMessage(err)}`);
+    }
+    return { action: "proceed" };
+  });
+
   // ----- schedule and startup reconcile -------------------------
   bb.background.schedule("reconcile", "*/10 * * * *", async () => {
     // Hand over returns a crash or a busy moment left behind.
