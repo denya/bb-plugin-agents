@@ -2,18 +2,75 @@
 // agent, in the user's sections, ordered as the sidebar (setting
 // agentListOrder, lib/agentOrder.ts): who waits on the user, what is running,
 // unread, the last line and its time. A tap opens the agent; the tab opens
-// this list again.
+// this list again. A long press on a phone (a right-click on a wide screen)
+// opens the agent's menu, as in the sidebar (B-093), without «New section…».
 
 import { useState } from "react";
 import { type ListOrder, lastWhen, sortAgents } from "../lib/agentOrder.ts";
 import type { AgentSummary } from "../lib/ops.ts";
 import { waitingLabel } from "../lib/waiting.ts";
+import {
+  AgentMenuArea,
+  AgentMenuContent,
+  type AgentMenuProps,
+  DropdownMenu,
+  DropdownMenuTrigger,
+} from "./AgentMenu.tsx";
 import { Avatar } from "./Avatar.tsx";
 import { UnreadMark } from "./UnreadMark.tsx";
 
 interface SectionView {
   id: string;
   name: string;
+}
+
+export interface OverviewActions {
+  move: (slug: string, sectionId: string | null) => void;
+  archive: (slug: string) => void;
+  markRead: (slug: string) => void;
+}
+
+/** A live agent's row with its menu: long press on a phone, right-click on a wide screen. */
+function MenuRow({
+  agent,
+  sections,
+  actions,
+  onOpen,
+}: {
+  agent: AgentSummary;
+  sections: readonly SectionView[];
+  actions: OverviewActions;
+  onOpen: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const here =
+    agent.sectionId && sections.some((s) => s.id === agent.sectionId) ? agent.sectionId : null;
+  const menu: AgentMenuProps = {
+    sections: [...sections],
+    here,
+    onMove: (to) => actions.move(agent.slug, to),
+    onArchive: () => actions.archive(agent.slug),
+    unread: agent.unreadCount,
+    onMarkRead: () => actions.markRead(agent.slug),
+  };
+  return (
+    <AgentMenuArea title={agent.name} menu={menu} onLongPress={() => setOpen(true)}>
+      <div className="relative">
+        <OverviewRow agent={agent} onOpen={onOpen} />
+        {/* The house has no "…" button: the sheet opens from an empty anchor. */}
+        <DropdownMenu open={open} onOpenChange={setOpen}>
+          <DropdownMenuTrigger asChild>
+            <span
+              aria-hidden
+              tabIndex={-1}
+              className="pointer-events-none absolute right-3 top-1/2 size-0"
+            />
+          </DropdownMenuTrigger>
+          <AgentMenuContent kind="dropdown" title={agent.name} {...menu} />
+        </DropdownMenu>
+      </div>
+    </AgentMenuArea>
+  );
 }
 
 function OverviewRow({ agent, onOpen }: { agent: AgentSummary; onOpen: () => void }) {
@@ -84,11 +141,13 @@ export function AgentsOverview({
   sections,
   order,
   onOpen,
+  actions,
 }: {
   agents: readonly AgentSummary[];
   sections: readonly SectionView[];
   order: ListOrder;
   onOpen: (slug: string) => void;
+  actions: OverviewActions;
 }) {
   const [showArchived, setShowArchived] = useState(false);
   const live = sortAgents(
@@ -131,7 +190,13 @@ export function AgentsOverview({
               </h3>
             ) : null}
             {g.agents.map((a) => (
-              <OverviewRow key={a.slug} agent={a} onOpen={() => onOpen(a.slug)} />
+              <MenuRow
+                key={a.slug}
+                agent={a}
+                sections={sections}
+                actions={actions}
+                onOpen={() => onOpen(a.slug)}
+              />
             ))}
           </section>
         ))}

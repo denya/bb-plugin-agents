@@ -8,7 +8,7 @@
 // row opens the same items as a bottom sheet.
 
 import { Slot } from "@radix-ui/react-slot";
-import { type ReactNode, type SyntheticEvent, useRef } from "react";
+import { type ReactNode, useCallback, useRef } from "react";
 import { useIsCompactViewport } from "@/components/ui/hooks/use-compact-viewport";
 import { Icon } from "@/components/ui/icon";
 import {
@@ -45,7 +45,8 @@ export interface AgentMenuProps {
   /** The section the agent is in; null when unassigned. */
   here: string | null;
   onMove: (sectionId: string | null) => void;
-  onNewSectionFor: () => void;
+  /** Absent where no name field can open (the house): no «New section…». */
+  onNewSectionFor?: () => void;
   onArchive: () => void;
   /** Unread entries in the agent's chat; «Mark as read» is off at 0. */
   unread: number;
@@ -118,7 +119,7 @@ export function AgentMenuContent({
       {s.name}
     </Check>
   ));
-  const newSection = (
+  const newSection = onNewSectionFor ? (
     <Item
       onSelect={() => {
         if (sheet) onNewSectionFor();
@@ -128,7 +129,7 @@ export function AgentMenuContent({
       <Icon name="FolderPlus" fallback="Plus" />
       New section…
     </Item>
-  );
+  ) : null;
   return (
     <Content
       {...placement}
@@ -143,7 +144,7 @@ export function AgentMenuContent({
         if (!newSectionAfterClose.current) return;
         newSectionAfterClose.current = false;
         e.preventDefault();
-        onNewSectionFor();
+        onNewSectionFor?.();
       }}
     >
       <Item disabled={unread === 0} onSelect={onMarkRead}>
@@ -170,7 +171,7 @@ export function AgentMenuContent({
             <Portal>
               <SubContent>
                 {sectionItems}
-                {targets.length ? <Separator /> : null}
+                {targets.length && newSection ? <Separator /> : null}
                 {newSection}
               </SubContent>
             </Portal>
@@ -189,10 +190,24 @@ export function AgentMenuContent({
 const LONG_PRESS_MS = 500;
 const LONG_PRESS_SLOP = 8;
 
+// iOS would select the row's text or show its callout under a held finger.
+const NO_CALLOUT = {
+  WebkitTouchCallout: "none",
+  WebkitUserSelect: "none",
+  userSelect: "none",
+} as const;
+
 /**
  * The row the menu belongs to. Wide screens: a right-click opens the context
  * menu. Phones: a long press calls onLongPress (open the "…" menu, which is a
  * sheet there) and swallows the tap that would open the agent.
+ *
+ * The hold is timed on native touch events, as in 76b5a94: in the BB demo of
+ * 30.11 a held finger on a phone did not open the menu, and that commit
+ * recorded that touch pointer events did not reach the plugin's React
+ * handlers there while touch events did. Native listeners do not depend on
+ * React's event delegation, and events from the portaled menu do not reach
+ * them.
  */
 export function AgentMenuArea({
   title,
@@ -206,57 +221,78 @@ export function AgentMenuArea({
   children: ReactNode;
 }) {
   const compact = useIsCompactViewport();
+  const hold = useRef(onLongPress);
+  hold.current = onLongPress;
   const press = useRef<{ timer: number | null; x: number; y: number; fired: boolean }>({
     timer: null,
     x: 0,
     y: 0,
     fired: false,
   });
-  const cancel = () => {
-    if (press.current.timer !== null) window.clearTimeout(press.current.timer);
-    press.current.timer = null;
-  };
-  // The "…" menu is portaled out of the row but React still bubbles its
-  // events here; only presses on the row itself count.
-  const onRow = (e: SyntheticEvent) =>
-    e.target instanceof Node && e.currentTarget.contains(e.target);
+  const cleanup = useRef<(() => void) | null>(null);
+  const touchRef = useCallback((el: HTMLElement | null) => {
+    cleanup.current?.();
+    cleanup.current = null;
+    if (!el) return;
+    const cancel = () => {
+      if (press.current.timer !== null) window.clearTimeout(press.current.timer);
+      press.current.timer = null;
+    };
+    const fire = () => {
+      press.current.timer = null;
+      press.current.fired = true;
+      hold.current();
+      // The finger lifts over the sheet's backdrop now, and the click it
+      // makes would close the sheet it just opened (seen in Chromium touch
+      // emulation, 01.12: the sheet slid back at once) or open the agent.
+      const eat = (ev: Event) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        press.current.fired = false;
+      };
+      window.addEventListener("click", eat, { capture: true, once: true });
+      window.setTimeout(() => window.removeEventListener("click", eat, { capture: true }), 1000);
+    };
+    const start = (e: TouchEvent) => {
+      cancel();
+      press.current.fired = false;
+      const t = e.touches[0];
+      if (!t || e.touches.length > 1) return;
+      press.current.x = t.clientX;
+      press.current.y = t.clientY;
+      press.current.timer = window.setTimeout(fire, LONG_PRESS_MS);
+    };
+    const move = (e: TouchEvent) => {
+      const t = e.touches[0];
+      if (!t) return;
+      if (Math.hypot(t.clientX - press.current.x, t.clientY - press.current.y) > LONG_PRESS_SLOP)
+        cancel();
+    };
+    // Android also reports the hold as a context menu.
+    const context = (e: MouseEvent) => {
+      e.preventDefault();
+      if (press.current.fired) return;
+      cancel();
+      fire();
+    };
+    const passive = { passive: true } as const;
+    el.addEventListener("touchstart", start, passive);
+    el.addEventListener("touchmove", move, passive);
+    el.addEventListener("touchend", cancel, passive);
+    el.addEventListener("touchcancel", cancel, passive);
+    el.addEventListener("contextmenu", context);
+    cleanup.current = () => {
+      cancel();
+      el.removeEventListener("touchstart", start);
+      el.removeEventListener("touchmove", move);
+      el.removeEventListener("touchend", cancel);
+      el.removeEventListener("touchcancel", cancel);
+      el.removeEventListener("contextmenu", context);
+    };
+  }, []);
   if (compact) {
     return (
-      <Slot
-        onPointerDown={(e) => {
-          press.current.fired = false;
-          if (e.pointerType === "mouse" || !onRow(e)) return;
-          cancel();
-          press.current.x = e.clientX;
-          press.current.y = e.clientY;
-          press.current.timer = window.setTimeout(() => {
-            press.current.timer = null;
-            press.current.fired = true;
-            onLongPress();
-          }, LONG_PRESS_MS);
-        }}
-        onPointerMove={(e) => {
-          const { x, y } = press.current;
-          if (Math.hypot(e.clientX - x, e.clientY - y) > LONG_PRESS_SLOP) cancel();
-        }}
-        onPointerUp={cancel}
-        onPointerCancel={cancel}
-        onClickCapture={(e) => {
-          if (!press.current.fired) return;
-          press.current.fired = false;
-          if (!onRow(e)) return;
-          e.preventDefault();
-          e.stopPropagation();
-        }}
-        onContextMenu={(e) => {
-          // Android also reports the long press as a context menu.
-          e.preventDefault();
-          if (press.current.fired || !onRow(e)) return;
-          cancel();
-          press.current.fired = true;
-          onLongPress();
-        }}
-      >
+      <Slot ref={touchRef} style={NO_CALLOUT}>
         {children}
       </Slot>
     );

@@ -327,7 +327,9 @@ function Diagnostics({ slug }: { slug: string }) {
 }
 
 export function AgentsPage({ subPath }: { subPath: string }) {
-  const { data, isLoading } = useAgents();
+  const { data, isLoading, refetch } = useAgents();
+  const rpc = useRpc<typeof rpcContract>();
+  const again = () => void refetch();
   const panel = useAppPanel();
   const navigate = useBbNavigate();
   const [first, second] = subPath.split("/");
@@ -350,6 +352,13 @@ export function AgentsPage({ subPath }: { subPath: string }) {
         sections={data?.sections ?? []}
         order={data?.listOrder ?? "manual"}
         onOpen={(s) => navigate.toPluginPanel(PANEL_ID, { subPath: s })}
+        actions={{
+          // A failed call shows as the row not changing; the list reloads either way.
+          move: (s, sectionId) =>
+            void rpc.call("agents.move", { slug: s, sectionId, before: null }).then(again, again),
+          archive: (s) => void rpc.call("agents.archive", { slug: s }).then(again, again),
+          markRead: (s) => void rpc.call("chat.markAllRead", { slug: s }).then(again, again),
+        }}
       />
     );
   if (second === "diagnostics") return <Diagnostics slug={agent.slug} />;
