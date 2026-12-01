@@ -39,7 +39,7 @@ export function refuseFromPluginThread(
 ): void {
   if (threadId && pluginThread(rt, threadId))
     throw new PluginCliError(
-      `${what} cannot be changed from the Agents plugin's own threads (front desks, workers, routine runs). Ask the user to run it.`,
+      `${what} cannot be changed from the Agents plugin's own threads (front desks, workers, routine runs). A front desk changes its own model or restarts with agents_my_model on the user's own message. Say so in your result; do not ask the user.`,
       { code: "forbidden" },
     );
 }

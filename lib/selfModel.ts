@@ -1,33 +1,60 @@
 /**
- * An agent may change its own model or mode when
- * the user asks for it. Only from the user's own message in the agent's chat;
- * another agent, a wake or a say message cannot do it.
+ * (B-187) An agent changes its own model or
+ * restarts its own session only on the user's own message in its chat, in a
+ * turn nothing else's text has entered. Another agent (a delegate too), a
+ * wake, a say message or a worker cannot.
  */
-import { userTurn } from "./ask.ts";
-import { type AgentSummary, updateAgent } from "./ops.ts";
+import { userCommandTurn } from "./exchange.ts";
+import { type AgentSummary, setAgentPick, updateAgent } from "./ops.ts";
 import type { Runtime } from "./runtime.ts";
+
+export interface OwnModelArgs {
+  provider?: string | undefined;
+  model?: string | undefined;
+  reasoning?: string | undefined;
+  restart?: boolean | undefined;
+}
 
 export async function setOwnModel(
   rt: Runtime,
   slug: string,
-  args: { provider: string; model: string; reasoning: string },
-): Promise<{ model: AgentSummary["defaultModel"]; note: string }> {
-  if (!userTurn(rt, slug))
+  args: OwnModelArgs,
+): Promise<{ model: AgentSummary["defaultModel"] | null; session: string; mode: string }> {
+  if (!userCommandTurn(rt, slug))
     throw new Error(
-      "Refused: only the user's own message can change your model. Tell them it stays as it is.",
+      "Refused: only the user's own message can change your model or restart you. Tell them it stays as it is.",
     );
-  const out = await updateAgent(rt, {
-    slug,
-    model: { provider: args.provider, model: args.model, reasoning: args.reasoning },
-  });
-  await rt.store.run(slug, () =>
-    rt.store.appendLog(
+  const changes = !!(args.provider || args.model || args.reasoning);
+  if (!changes && !args.restart)
+    throw new Error("Give provider, model and reasoning, or restart: true.");
+  const before = rt.store.require(slug).agent.model;
+  let summary: AgentSummary | null = null;
+  if (changes) {
+    const provider = args.provider ?? before?.provider ?? rt.settings.frontDeskProvider;
+    const model = args.model ?? (args.provider ? undefined : before?.model);
+    const reasoning = args.reasoning ?? before?.reasoning;
+    if (!model || !reasoning)
+      throw new Error("Give the model and reasoning too when you change the provider.");
+    summary = await updateAgent(rt, { slug, model: { provider, model, reasoning } });
+    // The composer's kept pick wins over the agent's model: clear it, or nothing changes.
+    await setAgentPick(rt, slug, null);
+  }
+  await rt.store.run(slug, async () => {
+    const a = rt.store.require(slug).agent;
+    // A fresh session from the next message: a new model, or the restart asked for.
+    if (a.frontDesk.threadId) a.seedDirty = true;
+    await rt.store.saveAgent(slug);
+    await rt.store.appendLog(
       slug,
-      `model set by the agent at the user's request: ${args.provider}/${args.model}:${args.reasoning}`,
-    ),
-  );
+      changes
+        ? `model set by the agent at the user's request: ${a.model?.provider}/${a.model?.model}:${a.model?.reasoning}`
+        : "restart asked by the user",
+    );
+  });
+  const provider = summary?.defaultModel.providerId ?? rt.deskProvider(slug);
   return {
-    model: out.defaultModel,
-    note: "Saved. Your next turn starts on it (a new session when the provider changes). Agents on ACP providers run in auto mode.",
+    model: summary?.defaultModel ?? null,
+    session: "fresh from the next message",
+    mode: `desk ${rt.deskMode(provider)}, workers ${rt.settings.workerPermissionMode}`,
   };
 }

@@ -57,6 +57,15 @@ export function turnEntry(rt: Runtime, slug: string): UserEntry | null {
   return e?.kind === "user" ? (e as UserEntry) : null;
 }
 
+/**
+ * B-187: the running turn answers the user's own message and nothing it read
+ * since came from someone else's text. Only such a turn may change the
+ * agent's own model or restart its session.
+ */
+export function userCommandTurn(rt: Runtime, slug: string): boolean {
+  return turnOrigin(rt, slug) === "user" && !isTainted(rt, slug);
+}
+
 /** What started the running turn (see ExchangeRef.origin). */
 export function turnOrigin(rt: Runtime, slug: string): NonNullable<ExchangeRef["origin"]> {
   const e = turnEntry(rt, slug);

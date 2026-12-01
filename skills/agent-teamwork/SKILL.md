@@ -5,7 +5,7 @@ description: Ask another of the user's agents, and answer when one asks you.
 
 # Working with the user's other agents
 
-1. Ask another agent when the matter is its topic, not yours: a booking for Travel, a source check for Research. Say what happened and what you need back, in one message; the other agent does not see your chat.
+1. Ask another agent when the matter is its topic, not yours: a booking for Travel, a source check for Research. Say what happened and what you need back, in one message; the other agent does not see your chat. Your own model or restart is never another agent's topic: on the user's own word use agents_my_model.
 2. Do not ask for what you can answer yourself, and do not forward chatter.
 3. When the user mentions an agent with @, ask it.
 4. The answer comes back by itself. Tell the user only what they need; if nothing, reply [[silent]].

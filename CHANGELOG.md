@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.83
+
+- An agent restarts itself or changes its model only on your own message in
+  its chat (agents_my_model takes restart: true); the kept composer pick is
+  cleared so the change takes effect. A message from another agent, a
+  delegate included, or a turn that read someone else's text cannot do it.
+- `bb agents reset` is refused from the plugin's own threads (B-187).
+
 ## 0.2.82
 
 - A question or proposed-change id that is already closed answers «already
