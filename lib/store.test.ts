@@ -361,3 +361,18 @@ describe("B-115: view cache", () => {
     expect((store.view("sandbox-a")[0] as { text?: string }).text).toBe("one, edited");
   });
 });
+
+test("R13: an agent.json of a newer schema is not loaded and not written over", async () => {
+  const root = await mkdtemp(join(tmpdir(), "agents-future-"));
+  const first = new Store(root);
+  await first.loadAll();
+  await first.create(agent("sandbox-new"), "");
+  const file = join(root, "sandbox-new", "agent.json");
+  const future = { ...JSON.parse(await readFile(file, "utf8")), schema: 3, futureField: true };
+  await writeFile(file, JSON.stringify(future));
+  const store = new Store(root);
+  await store.loadAll();
+  expect(store.get("sandbox-new")).toBeUndefined();
+  expect(store.unreadable).toContain("sandbox-new");
+  expect(JSON.parse(await readFile(file, "utf8"))).toMatchObject({ schema: 3, futureField: true });
+});

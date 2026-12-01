@@ -210,6 +210,9 @@ export function newAgentJson(fields: {
 }
 
 /** Applies patch lines in order and returns the public entries. */
+/** The newest agent.json schema this plugin writes (lib/migrate.ts). */
+export const AGENT_SCHEMA = 2;
+
 export function materialize(lines: readonly ChatEntry[]): PublicEntry[] {
   const out: PublicEntry[] = [];
   const index = new Map<string, number>();
@@ -419,6 +422,12 @@ export class Store {
     }
     if (!agent || typeof agent !== "object" || agent.slug !== slug) {
       // Parsed but not this agent's record: keep the folder and its slug, as for bad JSON.
+      this.unreadable.push(slug);
+      return null;
+    }
+    // R13 (review cycle 2): agent.json from a newer plugin is left as it is:
+    // loading it here would migrate it down and write it over.
+    if (typeof agent.schema === "number" && agent.schema > AGENT_SCHEMA) {
       this.unreadable.push(slug);
       return null;
     }
