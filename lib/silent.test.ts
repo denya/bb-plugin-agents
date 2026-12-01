@@ -2,7 +2,7 @@
 // nothing leaves a notice; silence after started work or a note does not.
 
 import { expect, test } from "bun:test";
-import { fakeRuntime, userTurn } from "./fakes.ts";
+import { fakeRuntime, startTurn, userTurn } from "./fakes.ts";
 
 interface Row {
   seq: number;
@@ -79,7 +79,7 @@ test("a spoken answer, a wake, or a turn unknown after a restart leaves no notic
   await rt.processThread("s", "thr_fd");
   expect(notices()).toHaveLength(0);
   // A wake is not the user's message.
-  rt.store.require("s").agent.frontDesk.turnEntryId = "wake:t_aaaaaa:1";
+  startTurn(rt.store.require("s").agent.frontDesk, "wake:t_aaaaaa:1");
   rt.turnActs.set("s", { entryId: "wake:t_aaaaaa:1", acted: false });
   turn("t2", "[[silent]]");
   await rt.processThread("s", "thr_fd");
@@ -162,7 +162,7 @@ test("a turn cut short leaves no notice on a wake or when the turn is unknown af
   expect(a.unanswered()).toHaveLength(0);
   // A wake's turn is not a message of the user's.
   const b = await ended("completed", null);
-  b.store.require("s").agent.frontDesk.turnEntryId = "wake:t_aaaaaa:1";
+  startTurn(b.store.require("s").agent.frontDesk, "wake:t_aaaaaa:1");
   b.rt.turnActs.set("s", { entryId: "wake:t_aaaaaa:1", acted: false });
   await b.rt.processThread("s", "thr_fd");
   expect(b.unanswered()).toHaveLength(0);

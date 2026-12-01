@@ -13,7 +13,7 @@ import {
   returnFor,
   setReturnScheduler,
 } from "./exchange.ts";
-import { fakeRuntime } from "./fakes.ts";
+import { fakeRuntime, startTurn, tick } from "./fakes.ts";
 import { newAgentJson } from "./store.ts";
 import type { Task, UserEntry } from "./types.ts";
 
@@ -69,7 +69,7 @@ async function world(names = ["sandbox-a", "sandbox-b", "sandbox-c"]) {
 
 /** Make `entry` the running turn of `slug`. */
 function runTurn(rt: Rt, slug: string, entryId: string) {
-  rt.store.require(slug).agent.frontDesk.turnEntryId = entryId;
+  startTurn(rt.store.require(slug).agent.frontDesk, entryId);
 }
 
 async function userSays(rt: Rt, slug: string, text: string) {
@@ -116,7 +116,7 @@ test("the source goes word for word; a second hop is labelled as an agent's requ
   );
   expect(inC.split("the user's message").length - 1).toBe(1); // only inside A's own quoted source
   // No source at all: refused.
-  rt.store.require("sandbox-c").agent.frontDesk.turnEntryId = null;
+  startTurn(rt.store.require("sandbox-c").agent.frontDesk, null);
   expect(await ask(rt, "sandbox-c", { agent: "sandbox-a", request: "x" })).toHaveProperty(
     "refused",
   );
@@ -280,7 +280,7 @@ test("one answer and at most three results return; the rest stay", async () => {
         text: `${i}`,
       }),
     );
-  await new Promise((r) => setTimeout(r, 20));
+  await tick(20);
   await drainReturns(rt);
   const back = rt.store
     .view("sandbox-a")
@@ -310,7 +310,7 @@ test("crossing asks and returns never nest two agents' queues", async () => {
   const rt = await world();
   const jobs: Promise<unknown>[] = [];
   for (let i = 0; i < 100; i++) {
-    const delay = () => new Promise((r) => setTimeout(r, Math.random() * 3));
+    const delay = () => tick(Math.random() * 3);
     jobs.push(
       delay().then(() =>
         ask(
@@ -363,7 +363,7 @@ test("returns survive a crash: kept in the receiver's file, replayed once", asyn
     expect((await onDisk()).map((r) => r.key)).toEqual([key]);
   });
   await drainReturns(rt);
-  await new Promise((r) => setTimeout(r, 10));
+  await tick(10);
   await drainReturns(rt);
   expect(await onDisk()).toEqual([]);
   // A crash after delivery but before the outbox was cleared: the same return again.
@@ -477,7 +477,7 @@ test("a wake of exchange work does not say the user sent it", async () => {
   ] as const) {
     const task = { ref, revision: 1, title: "R", exchange: x } as unknown as Task;
     rt.store.require("s").tasks.tasks = [task];
-    rt.store.require("s").agent.frontDesk.turnEntryId = null;
+    startTurn(rt.store.require("s").agent.frontDesk, null);
     (rt as unknown as { awaiting: Map<string, number> }).awaiting.clear();
     await rt.sendWake("s", task);
   }
@@ -695,7 +695,7 @@ test("a receipt replayed after a crash is still one line and no wake", async () 
   for (let i = 0; i < 2; i++) {
     rt.store.require("sandbox-b").exchanges.outbox = [receipt];
     await drainReturns(rt);
-    await new Promise((r) => setTimeout(r, 10));
+    await tick(10);
   }
   const inA = rt.store.view("sandbox-a");
   expect(inA.filter((e) => e.kind === "relay" && e.dir === "in")).toHaveLength(1);

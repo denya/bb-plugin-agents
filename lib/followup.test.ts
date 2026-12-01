@@ -3,7 +3,7 @@
 // 2026-11-29 23:30 – 00:23 UTC, nine tasks on one client); names are synthetic.
 
 import { describe, expect, test } from "bun:test";
-import { fakeRuntime } from "./fakes.ts";
+import { fakeRuntime, startTurn } from "./fakes.ts";
 import { anchors, findFollowupTarget, followupRefusal, ownBrief } from "./followup.ts";
 import { recentTable, tableHash, taskTable } from "./stateblock.ts";
 import { startTask, tellTask } from "./tasks.ts";
@@ -351,7 +351,7 @@ describe("agents_task_start and agents_task_tell", () => {
       tasksHash: null,
     });
     if (!entry) throw new Error("append failed");
-    rt.store.require("s").agent.frontDesk.turnEntryId = entry.id;
+    startTurn(rt.store.require("s").agent.frontDesk, entry.id);
   };
 
   test("a start that repeats recent work is refused with the ref to tell; separate: true starts it", async () => {
@@ -359,7 +359,7 @@ describe("agents_task_start and agents_task_tell", () => {
     rt.settings = { ...rt.settings, maxWorkers: 0 };
     const rec = rt.store.require("s");
     rec.tasks.tasks.push(prev());
-    rec.agent.frontDesk.turnEntryId = "c_000005";
+    startTurn(rec.agent.frontDesk, "c_000005");
     await expect(startTask(rt, "s", brief)).rejects.toThrow(/agents_task_tell.*t_prev/);
     expect(rec.tasks.tasks).toHaveLength(1);
     const out = await startTask(rt, "s", { ...brief, separate: true });
@@ -372,7 +372,7 @@ describe("agents_task_start and agents_task_tell", () => {
     rt.settings = { ...rt.settings, maxWorkers: 0 };
     const rec = rt.store.require("s");
     rec.tasks.tasks.push(prev());
-    rec.agent.frontDesk.turnEntryId = "c_000001";
+    startTurn(rec.agent.frontDesk, "c_000001");
     expect((await startTask(rt, "s", brief)).state).toBe("queued");
   });
 
@@ -411,7 +411,7 @@ describe("agents_task_start and agents_task_tell", () => {
         authorised: ["send the zip to Nora in Telegram"],
       }),
     );
-    rec.agent.frontDesk.turnEntryId = "wake:t_cccccc:1";
+    startTurn(rec.agent.frontDesk, "wake:t_cccccc:1");
     await expect(
       tellTask(rt, "s", {
         ref: "t_prev",
@@ -443,7 +443,7 @@ describe("agents_task_start and agents_task_tell", () => {
     rt.settings = { ...rt.settings, maxWorkers: 0 };
     const rec = rt.store.require("s");
     rec.tasks.tasks.push(prev());
-    rec.agent.frontDesk.turnEntryId = "c_000005";
+    startTurn(rec.agent.frontDesk, "c_000005");
     const out = await startTask(rt, "s", { ...brief, provider: "claude-code", model: "w" });
     expect(out.state).toBe("queued");
   });

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { fakeRuntime, testSettings } from "./fakes.ts";
+import { fakeRuntime, startTurn, testSettings } from "./fakes.ts";
 import { newClientKey } from "./ids.ts";
 import { MINUTE } from "./routine-time.ts";
 import {
@@ -71,7 +71,7 @@ async function userTurn(rt: Runtime, slug = "s", text = "каждое воскр
     historyFor: null,
     tasksHash: null,
   })) as UserEntry;
-  rt.store.require(slug).agent.frontDesk.turnEntryId = e.id;
+  startTurn(rt.store.require(slug).agent.frontDesk, e.id);
   return e;
 }
 
@@ -100,7 +100,7 @@ describe("save", () => {
   });
   test("refused outside the user's own message: a wake, another agent's thread", async () => {
     const { rt } = await setup();
-    rt.store.require("s").agent.frontDesk.turnEntryId = "wake:t_abcdef:1";
+    startTurn(rt.store.require("s").agent.frontDesk, "wake:t_abcdef:1");
     await expect(saveRoutine(rt, "s", weekly, NOW)).rejects.toThrow(/Only the user/);
     const e = await userTurn(rt);
     await rt.store.patch("s", e.id, { sender: { kind: "agent-thread", threadId: "thr_x" } });
@@ -567,7 +567,7 @@ describe("guards", () => {
     if (!("id" in saved)) throw new Error("expected a save");
     await fireRoutine(rt, "s", saved.id, { cause: "manual", scheduledFor: null, now: NOW });
     const task = rt.store.require("s").tasks.tasks[0] as Task;
-    rt.store.require("s").agent.frontDesk.turnEntryId = `wake:${task.ref}:1`;
+    startTurn(rt.store.require("s").agent.frontDesk, `wake:${task.ref}:1`);
     const no = (tool: string, args: Record<string, unknown>) => routineRefusal(rt, "s", tool, args);
     expect(no("agents_task_start", { authorised: ["send it"] })).toMatch(/cannot authorise/);
     expect(no("agents_task_start", { model: "x" })).toMatch(/only the user picks/);

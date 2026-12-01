@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { fakeRuntime, testSettings } from "./fakes.ts";
+import { fakeRuntime, startTurn, testSettings } from "./fakes.ts";
 import { newClientKey } from "./ids.ts";
 import { fireRoutine, saveRoutine, scopeHashOf, settleRun } from "./routines.ts";
 import { parseRoutinesFile } from "./routines-file.ts";
@@ -66,7 +66,7 @@ async function setup(vm: { configured?: boolean; secrets?: boolean } | null) {
     historyFor: null,
     tasksHash: null,
   })) as UserEntry;
-  f.rt.store.require("s").agent.frontDesk.turnEntryId = e.id;
+  startTurn(f.rt.store.require("s").agent.frontDesk, e.id);
   return { ...f, spawned, calls };
 }
 

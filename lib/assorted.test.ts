@@ -6,7 +6,7 @@ import { mkdir, mkdtemp, readFile, symlink, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { mayCopy } from "./artifacts.ts";
-import { fakeRuntime } from "./fakes.ts";
+import { fakeRuntime, startTurn } from "./fakes.ts";
 import { hindsightBase, noteItem } from "./hindsight.ts";
 import { migrateAll } from "./migrate.ts";
 import { addNote, alignSync, notesFromMemory, replaceNote } from "./notes.ts";
@@ -270,7 +270,7 @@ test("MEMORY.md becomes dated notes; files unchanged; a second start changes not
 test("the turn's pick is on disk, so a restart keeps it", async () => {
   const { rt, root } = await fakeRuntime({});
   const fd = rt.store.require("s").agent.frontDesk;
-  fd.turnEntryId = "c_000003";
+  startTurn(fd, "c_000003");
   fd.turnPick = {
     provider: "claude-code",
     model: "claude-fable-5-2",

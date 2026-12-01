@@ -1,7 +1,7 @@
 // The send check's pure parts and the checker thread, on a fake SDK.
 
 import { expect, test } from "bun:test";
-import { fakeRuntime, userTurn } from "./fakes.ts";
+import { fakeRuntime, startTurn, userTurn, waitFor } from "./fakes.ts";
 import type { Task } from "./types.ts";
 import {
   clientAgents,
@@ -139,7 +139,7 @@ test("the checker runs in a fresh hidden thread with no tools, and archives it",
     visibility: "hidden",
     pluginMetadata: { role: "verifier" },
   });
-  await new Promise((r) => setTimeout(r, 10));
+  await waitFor(() => archived.length > 0);
   expect(archived).toEqual(["thr_chk1"]);
   // configure gives the checker thread no tools and no skills.
   const cfg = rt.configure({
@@ -261,7 +261,7 @@ test("the gate: the user's own words again pass on their own message; an agent's
     block: expect.stringContaining("same message"),
   });
   // On a wake nothing of the user's is being passed on: a repeat too.
-  record.agent.frontDesk.turnEntryId = "wake:t_aaaaa1:1";
+  startTurn(record.agent.frontDesk, "wake:t_aaaaa1:1");
   expect(await gate(rt, "s", { ...input, kind: "verbatim" })).toMatchObject({
     block: expect.stringContaining("same message"),
   });

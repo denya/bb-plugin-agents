@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { forgetTaint, markTainted } from "./ask.ts";
 import { technicalDelegateOfTurn } from "./delegate.ts";
 import { drainReturns, exchangeRefusal, setReturnScheduler } from "./exchange.ts";
-import { fakeRuntime } from "./fakes.ts";
+import { fakeRuntime, startTurn } from "./fakes.ts";
 import {
   answerQuestion,
   escalateQuestions,
@@ -163,7 +163,7 @@ async function world(opts: { pending?: string } = {}) {
     const e = [...rt.store.view(slug)]
       .reverse()
       .find((x): x is UserEntry => x.kind === "user" && x.sender.kind === "agent");
-    if (e) rt.store.require(slug).agent.frontDesk.turnEntryId = e.id;
+    if (e) startTurn(rt.store.require(slug).agent.frontDesk, e.id);
     return e;
   };
   const heldOf = (slug: string) => rt.store.require(slug).exchanges.questions ?? [];
@@ -359,7 +359,7 @@ test("ruling 01.12: a card-less question about money goes to the owner once; the
     historyFor: null,
     tasksHash: null,
   })) as UserEntry;
-  w.rt.store.require(TINK).agent.frontDesk.turnEntryId = e.id;
+  startTurn(w.rt.store.require(TINK).agent.frontDesk, e.id);
   expect(exchangeRefusal(w.rt, TINK, "agents_task_tell", { ref: t.ref })).toContain(
     "waits on the user's own answer",
   );
@@ -532,7 +532,7 @@ test("Chief's new ask may steer its earlier task; another agent may not", async 
       historyFor: null,
       tasksHash: null,
     })) as UserEntry;
-    w.rt.store.require(TINK).agent.frontDesk.turnEntryId = e.id;
+    startTurn(w.rt.store.require(TINK).agent.frontDesk, e.id);
   };
   // Chief is a delegate: allowed anyway. Take delegates away to test the asker rule itself.
   w.rt.store.require(TINK).agent.delegates = [];
@@ -566,7 +566,7 @@ test("the graded origin: Chief's routine and result wakes are technical; say, th
       historyFor: null,
       tasksHash: null,
     })) as UserEntry;
-    w.rt.store.require(TINK).agent.frontDesk.turnEntryId = e.id;
+    startTurn(w.rt.store.require(TINK).agent.frontDesk, e.id);
     return technicalDelegateOfTurn(w.rt, TINK);
   };
   expect(await at(LEAD, { origin: "routine" })).toBe(LEAD);

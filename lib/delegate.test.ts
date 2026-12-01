@@ -13,7 +13,7 @@ import {
   userSourceOfTurn,
 } from "./delegate.ts";
 import { ask, drainReturns, exchangeRefusal, returnFor, setReturnScheduler } from "./exchange.ts";
-import { fakeRuntime } from "./fakes.ts";
+import { fakeRuntime, startTurn } from "./fakes.ts";
 import { updateAgent } from "./ops.ts";
 import { newAgentJson } from "./store.ts";
 import { assertMayAuthorise, remember, tellTask } from "./tasks.ts";
@@ -71,7 +71,7 @@ async function world() {
 }
 
 const run = (rt: Rt, slug: string, id: string | null) => {
-  rt.store.require(slug).agent.frontDesk.turnEntryId = id;
+  startTurn(rt.store.require(slug).agent.frontDesk, id);
 };
 const last = (rt: Rt, slug: string) =>
   [...rt.store.view(slug)].reverse().find((e) => e.kind === "user") as UserEntry;

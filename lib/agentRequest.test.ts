@@ -6,7 +6,7 @@
 import { expect, test } from "bun:test";
 import { delegateBriefLine } from "./delegate.ts";
 import { drainReturns, exchangeBriefLine, setReturnScheduler } from "./exchange.ts";
-import { fakeRuntime } from "./fakes.ts";
+import { fakeRuntime, startTurn } from "./fakes.ts";
 import { answerQuestion, CARD_DENY_MS, escalateQuestions } from "./questionRoute.ts";
 import { newAgentJson } from "./store.ts";
 import type { TurnOutcome } from "./turns.ts";
@@ -234,7 +234,7 @@ test("B-144 / W5: an approval card in Lead-requested work goes to Lead, zero pus
   // Nothing unread for the user in Forge's chat.
   expect(unreadSummary(w.rt.store.view(TINK), { cursor: null, ahead: [] }).count).toBe(0);
   // Lead decides it from the question's turn.
-  w.rt.store.require(LEAD).agent.frontDesk.turnEntryId = q?.id ?? null;
+  startTurn(w.rt.store.require(LEAD).agent.frontDesk, q?.id ?? null);
   const id = t.needsYou?.questionId as string;
   await expect(answerQuestion(w.rt, LEAD, { id, answer: "ok" })).rejects.toThrow("allow");
   expect(await answerQuestion(w.rt, LEAD, { id, decision: "allow", answer: "own repo" })).toEqual({
@@ -277,7 +277,7 @@ test("B-144 / W5: a card about money goes to the user once; Lead's allow is refu
   await w.card(t, "int_m1", "stripe pay --amount 120");
   expect(w.pushes).toEqual([]);
   await drainReturns(w.rt);
-  w.rt.store.require(LEAD).agent.frontDesk.turnEntryId = w.fromForge().at(-1)?.id ?? null;
+  startTurn(w.rt.store.require(LEAD).agent.frontDesk, w.fromForge().at(-1)?.id ?? null);
   const r = await answerQuestion(w.rt, LEAD, {
     id: t.needsYou?.questionId as string,
     decision: "allow",
@@ -336,7 +336,7 @@ test("B-144 / W5: a card that cannot be resolved goes to the user once", async (
   const t = await w.work(LEAD);
   await w.card(t, "int_f1", "bun run build");
   await drainReturns(w.rt);
-  w.rt.store.require(LEAD).agent.frontDesk.turnEntryId = w.fromForge().at(-1)?.id ?? null;
+  startTurn(w.rt.store.require(LEAD).agent.frontDesk, w.fromForge().at(-1)?.id ?? null);
   const r = await answerQuestion(w.rt, LEAD, {
     id: t.needsYou?.questionId as string,
     decision: "allow",

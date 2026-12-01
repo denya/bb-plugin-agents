@@ -3,7 +3,7 @@
 // no new card; a routine run that hits one pauses the routine at once.
 
 import { expect, test } from "bun:test";
-import { fakeRuntime } from "./fakes.ts";
+import { fakeRuntime, startTurn } from "./fakes.ts";
 import { fireRoutine, saveRoutine, settleRun } from "./routines.ts";
 import { permanentStartError } from "./runtime.ts";
 import { startTask } from "./tasks.ts";
@@ -46,7 +46,7 @@ async function failing(status: number, message: string, turn: string | null = "c
     },
     models,
   );
-  f.rt.store.require("s").agent.frontDesk.turnEntryId = turn;
+  startTurn(f.rt.store.require("s").agent.frontDesk, turn);
   return { ...f, calls: () => calls };
 }
 
@@ -75,7 +75,7 @@ test("a permanent start error: one card; the same start again is refused before 
   await expect(startTask(rt, "s", { ...brief, title: "Other" })).rejects.toThrow(/could not start/);
   expect(calls()).toBe(2);
   // A later turn may try again: the user may have fixed the cause.
-  rt.store.require("s").agent.frontDesk.turnEntryId = "c_000130";
+  startTurn(rt.store.require("s").agent.frontDesk, "c_000130");
   await expect(startTask(rt, "s", brief)).rejects.toThrow(/could not start/);
   expect(calls()).toBe(3);
 });
@@ -106,7 +106,7 @@ test("a routine whose run hits a permanent start error pauses at once", async ()
     historyFor: null,
     tasksHash: null,
   })) as UserEntry;
-  rt.store.require("s").agent.frontDesk.turnEntryId = e.id;
+  startTurn(rt.store.require("s").agent.frontDesk, e.id);
   const now = Date.parse("2026-11-29T12:00:00Z");
   const saved = await saveRoutine(
     rt,

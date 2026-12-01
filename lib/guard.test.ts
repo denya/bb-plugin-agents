@@ -4,7 +4,7 @@
 // a turn runs is steered into it (no new turn/started).
 
 import { expect, test } from "bun:test";
-import { fakeRuntime, userTurn } from "./fakes.ts";
+import { fakeRuntime, startTurn, userTurn } from "./fakes.ts";
 import { remember, rememberArgs } from "./tasks.ts";
 import { mixedTurn, runningTurn, solicitedTurn } from "./turns.ts";
 
@@ -79,7 +79,7 @@ async function guarded(rows: unknown[], turnEntryId: string | null) {
   const { rt } = await fakeRuntime({
     events: { list: async () => [...rows].reverse() },
   });
-  rt.store.require("s").agent.frontDesk.turnEntryId = turnEntryId;
+  startTurn(rt.store.require("s").agent.frontDesk, turnEntryId);
   return rt.solicitedNow("s");
 }
 

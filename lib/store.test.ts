@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { appendFile, mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { tick } from "./fakes.ts";
 import { buildFrontDeskInput } from "./stateblock.ts";
 import { newAgentJson, Store } from "./store.ts";
 import type { AgentJson, Task } from "./types.ts";
@@ -149,7 +150,7 @@ describe("Store", () => {
     const order: number[] = [];
     await Promise.all([
       store.run("a", async () => {
-        await new Promise((r) => setTimeout(r, 20));
+        await tick(20);
         order.push(1);
       }),
       store.run("a", async () => {

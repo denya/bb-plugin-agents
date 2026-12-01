@@ -26,7 +26,7 @@ import {
   setThread,
   setTrusted,
 } from "./bindings.ts";
-import { fakeRuntime } from "./fakes.ts";
+import { fakeRuntime, startTurn } from "./fakes.ts";
 import { sessionCache } from "./find.ts";
 import { capItems, peek, peekGlobalCap, sessionLineItem, threadItems } from "./peek.ts";
 import { dropTitleCache, sendAnyway, threadSend, trackRoute } from "./route.ts";
@@ -124,7 +124,7 @@ async function setup(threads: ReturnType<typeof T>[]) {
       tasksHash: null,
     })) as UserEntry;
     agePendingAsk(rt, "s", e);
-    rt.store.require("s").agent.frontDesk.turnEntryId = e.id;
+    startTurn(rt.store.require("s").agent.frontDesk, e.id);
     return e;
   };
   const answer = (text: string) => {
@@ -305,7 +305,7 @@ test("S4: wakes, other agents' threads and limits refuse", async () => {
     await threadAsk(rt, "s", { source: "src:thread:thr_other", question: "Готово?" }),
   ).toMatchObject({ refused: expect.stringContaining("O") });
   // A wake has no user message.
-  rt.store.require("s").agent.frontDesk.turnEntryId = "wake:t_aaaaaa:1";
+  startTurn(rt.store.require("s").agent.frontDesk, "wake:t_aaaaaa:1");
   expect(await threadAsk(rt, "s", { source: SRC, question: "Готово?" })).toHaveProperty("refused");
   // Plugin threads (the front desk) are never targets.
   await say("Спроси");
@@ -422,7 +422,7 @@ test("Neon 2: a turn woken by a thread's answer cannot authorise or ask", async 
     ref: "t_aaaaaa",
     route: { threadId: "thr_arch", rule: "ask" },
   } as unknown as Task);
-  rt.store.require("s").agent.frontDesk.turnEntryId = "wake:t_aaaaaa:1";
+  startTurn(rt.store.require("s").agent.frontDesk, "wake:t_aaaaaa:1");
   expect(threadTextRefusal(rt, "s", "agents_task_start", { authorised: ["send"] })).toBeTruthy();
   expect(threadTextRefusal(rt, "s", "agents_task_start", {})).toBeNull();
   expect(threadTextRefusal(rt, "s", "agents_ask", {})).toBeTruthy();

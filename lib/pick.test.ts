@@ -1,7 +1,7 @@
 // A model pick reaches work, follow-ups and wakes.
 
 import { expect, test } from "bun:test";
-import { fakeRuntime } from "./fakes.ts";
+import { fakeRuntime, startTurn } from "./fakes.ts";
 import { updateAgent } from "./ops.ts";
 import { startTask, tellTask } from "./tasks.ts";
 import type { ModelPick, Task } from "./types.ts";
@@ -109,7 +109,7 @@ test("a wake carries the task's pick into the dispatcher's turn", async () => {
       pick,
     } as unknown as Task;
     rt.store.require("s").tasks.tasks = [task];
-    rt.store.require("s").agent.frontDesk.turnEntryId = null;
+    startTurn(rt.store.require("s").agent.frontDesk, null);
     (rt as unknown as { awaiting: Map<string, number> }).awaiting.clear();
     await rt.sendWake("s", task);
     expect(rt.store.require("s").agent.frontDesk.turnPick).toEqual(pick);

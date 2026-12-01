@@ -1,7 +1,7 @@
 // Regression test for "two messages back to back get one answer": each
 // message must reach the front desk on its own turn, in order.
 import { expect, test } from "bun:test";
-import { fakeRuntime } from "./fakes.ts";
+import { fakeRuntime, tick, waitFor } from "./fakes.ts";
 import type { UserEntry } from "./types.ts";
 
 test("messages sent in a row while the front desk works go as one turn", async () => {
@@ -209,7 +209,7 @@ test("the user's messages wait for the next one and go to the front desk as one 
     sender: { kind: "user" },
   });
   expect(sent).toEqual([]);
-  await new Promise((r) => setTimeout(r, 120));
+  await waitFor(() => !rt.timers.has("hold", "s"));
   await store.run("s", async () => undefined);
   expect(sent).toEqual(["внеси"]);
   const all = inputs[0]?.map((i) => i.text).join("\n") ?? "";
@@ -240,7 +240,7 @@ test("a disposed runtime (plugin reloaded) leaves held messages alone", async ()
     sender: { kind: "user" },
   });
   rt.dispose();
-  await new Promise((r) => setTimeout(r, 80));
+  await tick(80);
   await store.run("s", () => rt.drainOutbox("s"));
   expect(sent).toEqual([]);
   const user = store.view("s").find((e): e is UserEntry => e.kind === "user");

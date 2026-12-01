@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, setSystemTime, test } from "bu
 import { mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fakeRuntime, testSettings } from "./fakes.ts";
+import { fakeRuntime, startTurn, testSettings } from "./fakes.ts";
 import { newClientKey } from "./ids.ts";
 import { tgArchive, waDb } from "./probe-fixtures.ts";
 import {
@@ -152,7 +152,7 @@ async function userTurn(rt: Runtime, text = "проверяй чаты поку�
     historyFor: null,
     tasksHash: null,
   })) as UserEntry;
-  rt.store.require("s").agent.frontDesk.turnEntryId = e.id;
+  startTurn(rt.store.require("s").agent.frontDesk, e.id);
 }
 
 const routine = (probe: ProbeArgs) => ({

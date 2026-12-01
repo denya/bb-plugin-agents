@@ -4,7 +4,7 @@
 import { describe, expect, test } from "bun:test";
 import { defineCli } from "@get-bb/plugin-sdk";
 import { moreCommands } from "./cliMore.ts";
-import { fakeRuntime, testSettings } from "./fakes.ts";
+import { fakeRuntime, startTurn, testSettings } from "./fakes.ts";
 import { newClientKey } from "./ids.ts";
 import { MINUTE } from "./routine-time.ts";
 import {
@@ -78,7 +78,7 @@ async function userTurn(rt: Runtime, slug = "s") {
     historyFor: null,
     tasksHash: null,
   })) as UserEntry;
-  rt.store.require(slug).agent.frontDesk.turnEntryId = e.id;
+  startTurn(rt.store.require(slug).agent.frontDesk, e.id);
   return e;
 }
 

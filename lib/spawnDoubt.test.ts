@@ -11,7 +11,7 @@
 // go to a new front desk at once. A held wake cannot block them.
 
 import { afterEach, expect, test } from "bun:test";
-import { fakeRuntime } from "./fakes.ts";
+import { fakeRuntime, startTurn, tick } from "./fakes.ts";
 import type { Runtime } from "./runtime.ts";
 import type { Task, TaskEntry, UserEntry } from "./types.ts";
 
@@ -217,7 +217,7 @@ test("a held wake with no front desk left does not keep the user's held message 
     },
   } as unknown as Task;
   store.require("s").tasks.tasks = [task];
-  await new Promise((r) => setTimeout(r, 5));
+  await tick(5);
   await say(2);
   const pushes: string[] = [];
   rt.notify = async (_slug, _task, text) => {
@@ -277,7 +277,7 @@ for (const delivery of ["queued", "uncertain"] as const) {
     const { rt, store, fd } = await setup({ desk: true });
     const task = question("t_bbbbb1", { delivery, queuedMessageId: "qm_w" });
     store.require("s").tasks.tasks = [task];
-    fd.turnEntryId = "wake:t_bbbbb1:1";
+    startTurn(fd, "wake:t_bbbbb1:1");
     const pushes: string[] = [];
     rt.notify = async (_slug, _task, text) => {
       pushes.push(text);
@@ -342,27 +342,24 @@ test("a thread found late is read at once and what was held goes on", async () =
 test("after a reload nothing is armed or written by the old instance", async () => {
   const { rt, store, fd, say, check, user } = await setup();
   await say(1);
-  const timers = (rt as unknown as { spawnChecks: Map<string, unknown> }).spawnChecks;
-  expect(timers.size).toBe(1);
+  expect(rt.timers.count("spawnCheck")).toBe(1);
   rt.dispose();
-  expect(timers.size).toBe(0);
+  expect(rt.timers.count()).toBe(0);
   fd.spawnTicketAt = new Date(Date.now() - 121_000).toISOString();
   await check();
   // Still as the old instance left it: the new one settles it at its start.
   expect(user(1).delivery).toBe("uncertain");
-  expect(timers.size).toBe(0);
+  expect(rt.timers.count()).toBe(0);
   expect(store.require("s").agent.frontDesk.spawnTicket).not.toBeNull();
 });
 
 test("a start-up reconcile keeps looking for a spawn that is still in doubt", async () => {
   const { rt, store, fd, say } = await setup();
   await say(1);
-  const timers = (rt as unknown as { spawnChecks: Map<string, unknown> }).spawnChecks;
-  for (const t of timers.values()) clearTimeout(t as ReturnType<typeof setTimeout>);
-  timers.clear();
+  rt.timers.clearAll();
   await store.run("s", () => rt.reconcile("s", true));
   expect(fd.spawnTicket).not.toBeNull();
-  expect(timers.size).toBe(1);
+  expect(rt.timers.count("spawnCheck")).toBe(1);
 });
 
 // The same for a worker: a spawn with no HTTP status leaves the task "starting".

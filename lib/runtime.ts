@@ -67,6 +67,7 @@ import { buildSeed, WORKER_RULES } from "./seed.ts";
 import { buildFrontDeskInput, correlationKeysOf, type TextItem } from "./stateblock.ts";
 import type { Store } from "./store.ts";
 import { type Effects, end, revive } from "./taskLife.ts";
+import { Timers } from "./timers.ts";
 import { runOf } from "./turnRun.ts";
 import {
   cutResult,
@@ -380,8 +381,8 @@ export class Runtime {
    */
   holdMs = 4_000;
   holdFilesMs = 20_000;
-  /** The pending wait of each agent; drainOutbox leaves held messages alone meanwhile. */
-  private holdTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  /** Every timer of this instance (B-159): hold, spawn checks, limit decisions, interaction checks. */
+  readonly timers = new Timers();
   /**
    * How often a front-desk spawn with an unknown outcome is looked up again by
    * its ticket, until the thread is found or the ticket is given up. The
@@ -389,10 +390,8 @@ export class Runtime {
    * without this the message would say "checking delivery…" until a reload.
    */
   spawnCheckMs = 20_000;
-  private spawnChecks = new Map<string, ReturnType<typeof setTimeout>>();
   /** B-147: how long a limit waits for provider-retry's decision (tests set 0). */
   limitDecideMs = LIMIT_DECIDE_MS;
-  private decisionTimers = new Set<ReturnType<typeof setTimeout>>();
   /**
    * Set when the plugin is reloaded or disabled. The old instance can still get
    * a thread event or a timer; it must not send or write delivery states then
@@ -402,12 +401,7 @@ export class Runtime {
 
   dispose(): void {
     this.disposed = true;
-    for (const t of this.holdTimers.values()) clearTimeout(t);
-    this.holdTimers.clear();
-    for (const t of this.spawnChecks.values()) clearTimeout(t);
-    this.spawnChecks.clear();
-    for (const t of this.decisionTimers) clearTimeout(t);
-    this.decisionTimers.clear();
+    this.timers.clearAll(true);
     // Work already running may still reach a save: it writes nothing.
     this.store.close();
   }
@@ -1078,14 +1072,8 @@ export class Runtime {
   /** (Re)starts the wait before held messages go to the front desk. */
   private holdFor(slug: string, ms: number): void {
     if (this.disposed) return;
-    const old = this.holdTimers.get(slug);
-    if (old) clearTimeout(old);
-    const timer = setTimeout(() => {
-      if (this.holdTimers.get(slug) !== timer) return;
-      this.holdTimers.delete(slug);
-      this.queue(slug, () => this.drainOutbox(slug));
-    }, ms);
-    this.holdTimers.set(slug, timer);
+    // drainOutbox leaves held messages alone while this wait is armed.
+    this.timers.set("hold", slug, ms, () => this.queue(slug, () => this.drainOutbox(slug)));
   }
 
   /** The user's held messages right after `first`, up to the next other sender or wake. */
@@ -1377,7 +1365,7 @@ export class Runtime {
       return;
     }
     // The user may still be adding to it: the wait's end drains it.
-    if (this.holdTimers.has(slug)) return;
+    if (this.timers.has("hold", slug)) return;
     const entry = next.entry as UserEntry;
     await this.dispatchEntry(slug, entry, false, this.heldRun(slug, entry));
   }
@@ -1500,17 +1488,12 @@ export class Runtime {
 
   private scheduleSpawnCheck(slug: string): void {
     if (this.disposed) return;
-    const old = this.spawnChecks.get(slug);
-    if (old) clearTimeout(old);
-    const timer = setTimeout(() => {
-      if (this.spawnChecks.get(slug) !== timer) return;
-      this.spawnChecks.delete(slug);
+    this.timers.set("spawnCheck", slug, this.spawnCheckMs, () => {
       if (this.disposed) return;
       void this.store
         .run(slug, () => this.checkSpawn(slug))
         .catch((err) => this.bb.log.warn(`spawn check failed for ${slug}: ${errMessage(err)}`));
-    }, this.spawnCheckMs);
-    this.spawnChecks.set(slug, timer);
+    });
   }
 
   /**
@@ -1540,11 +1523,7 @@ export class Runtime {
 
   private attachFrontDesk(slug: string, threadId: string): void {
     const fd = this.store.require(slug).agent.frontDesk;
-    const check = this.spawnChecks.get(slug);
-    if (check) {
-      clearTimeout(check);
-      this.spawnChecks.delete(slug);
-    }
+    this.timers.clear("spawnCheck", slug);
     if (fd.spawnTicket) this.roles.dropTicket(fd.spawnTicket);
     fd.threadId = threadId;
     fd.spawnTicket = null;
@@ -2575,11 +2554,7 @@ export class Runtime {
   }
 
   private scheduleDecision(slug: string): void {
-    const t = setTimeout(() => {
-      this.decisionTimers.delete(t);
-      this.queue(slug, () => this.decideLimits(slug));
-    }, this.limitDecideMs);
-    this.decisionTimers.add(t);
+    this.timers.after(this.limitDecideMs, () => this.queue(slug, () => this.decideLimits(slug)));
   }
 
   /**
@@ -3949,10 +3924,10 @@ export class Runtime {
       // the answer is never the one dropped (B-044).
       if (this.trailingInteractionCheck.has(thread.id)) return;
       this.trailingInteractionCheck.add(thread.id);
-      setTimeout(() => {
+      this.timers.after(wait, () => {
         this.trailingInteractionCheck.delete(thread.id);
         this.onThreadEvents(thread);
-      }, wait);
+      });
       return;
     }
     this.lastInteractionCheck.set(thread.id, Date.now());

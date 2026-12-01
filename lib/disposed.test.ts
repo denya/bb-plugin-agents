@@ -6,7 +6,7 @@ import { expect, test } from "bun:test";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { onThreadGone as bindingGone, onThreadCreated } from "./bindings.ts";
-import { fakeRuntime, userTurn } from "./fakes.ts";
+import { fakeRuntime, startTurn, userTurn } from "./fakes.ts";
 import { onThreadFailed } from "./routines.ts";
 import { StoreClosedError } from "./store.ts";
 
@@ -30,7 +30,7 @@ test("a late thread event after a reload writes nothing over the new instance's 
   // The new instance has written the file since; the old one keeps its own memory.
   const fresh = await onDisk();
   fresh.readCursor = "c_000099";
-  fresh.frontDesk.turnEntryId = "c_000042";
+  startTurn(fresh.frontDesk, "c_000042");
   await writeFile(file, JSON.stringify(fresh));
   expect(store.require("s").agent.frontDesk.turnEntryId).toBe(id);
   rt.onThreadSettled({ id: "thr_fd" } as never);

@@ -6,7 +6,7 @@ import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { markTainted } from "./ask.ts";
 import { setThread } from "./bindings.ts";
-import { fakeRuntime } from "./fakes.ts";
+import { fakeRuntime, startTurn } from "./fakes.ts";
 import { deliver, routeGone, routeInteraction, takeBack, threadSend, trackRoute } from "./route.ts";
 import { newAgentJson } from "./store.ts";
 import type { Task, UserEntry } from "./types.ts";
@@ -126,7 +126,7 @@ async function setup(opts: { busy?: boolean } = {}) {
     historyFor: null,
     tasksHash: null,
   })) as UserEntry;
-  rt.store.require("s").agent.frontDesk.turnEntryId = user.id;
+  startTurn(rt.store.require("s").agent.frontDesk, user.id);
   const turn = (id: string, status: string, text: string) => {
     const s = rows.length;
     rows.push(

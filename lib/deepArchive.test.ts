@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { deleteAgent, listDeleted, restoreAgent } from "./deepArchive.ts";
-import { fakeRuntime, testSettings } from "./fakes.ts";
+import { fakeRuntime, startTurn, testSettings } from "./fakes.ts";
 import { newClientKey } from "./ids.ts";
 import { listAgents, unarchiveAgent } from "./ops.ts";
 import { MINUTE } from "./routine-time.ts";
@@ -155,7 +155,7 @@ describe("routines of a deleted agent", () => {
       historyFor: null,
       tasksHash: null,
     });
-    store.require("s").agent.frontDesk.turnEntryId = e?.id ?? null;
+    startTurn(store.require("s").agent.frontDesk, e?.id ?? null);
     await saveRoutine(
       rt,
       "s",

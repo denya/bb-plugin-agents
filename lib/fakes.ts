@@ -83,7 +83,7 @@ export async function fakeRuntime(
       },
     },
   } as unknown as BbPluginApi;
-  const rt = new Runtime(bb, store, roles, testSettings);
+  const rt = new Runtime(bb, store, roles, { ...testSettings });
   // The send check passes unless a test says otherwise.
   rt.verifier = async () => ({ verdict: { ok: true }, model: "fake/check", ms: 0 });
   // An agent may answer the questions of work it requested unless a test says otherwise.
@@ -116,4 +116,26 @@ export async function userTurn(store: Store, slug = "s", text = "a message"): Pr
   if (!entry) throw new Error("append failed");
   store.require(slug).agent.frontDesk.turnEntryId = entry.id;
   return entry.id;
+}
+
+/**
+ * Tests only: the front desk's running turn, as a turn start sets it (B-159).
+ * `id` is the user's entry id, `wake:<ref>:<n>` for a wake, or null for none.
+ */
+export function startTurn(fd: { turnEntryId: string | null }, id: string | null): void {
+  fd.turnEntryId = id;
+}
+
+/** Tests only: lets timers and pending promises run for `ms` of real time (B-159). */
+export function tick(ms = 0): Promise<void> {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+/** Tests only: waits until `cond` holds, polling every few ms; fails after `limitMs`. */
+export async function waitFor(cond: () => boolean, limitMs = 2_000): Promise<void> {
+  const end = Date.now() + limitMs;
+  while (!cond()) {
+    if (Date.now() > end) throw new Error("waitFor: condition not met in time");
+    await tick(2);
+  }
 }

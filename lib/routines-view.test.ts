@@ -3,7 +3,7 @@
 
 import { describe, expect, test } from "bun:test";
 import { rpcContract } from "../contract.ts";
-import { fakeRuntime, testSettings } from "./fakes.ts";
+import { fakeRuntime, startTurn, testSettings } from "./fakes.ts";
 import { newClientKey } from "./ids.ts";
 import { MINUTE } from "./routine-time.ts";
 import { saveRoutine, settleRun, sweepRoutines } from "./routines.ts";
@@ -78,7 +78,7 @@ async function userTurn(rt: Runtime) {
     historyFor: null,
     tasksHash: null,
   })) as UserEntry;
-  rt.store.require("s").agent.frontDesk.turnEntryId = e.id;
+  startTurn(rt.store.require("s").agent.frontDesk, e.id);
 }
 
 const brief = "Check the inbox and list what needs the user.";
@@ -96,7 +96,7 @@ async function seed(rt: Runtime) {
     if (!("id" in out)) throw new Error("expected a save");
     ids.push(out.id);
   }
-  rt.store.require("s").agent.frontDesk.turnEntryId = null;
+  startTurn(rt.store.require("s").agent.frontDesk, null);
   return ids as [string, string, string];
 }
 

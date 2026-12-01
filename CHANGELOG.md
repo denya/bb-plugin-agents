@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.57
+
+- Nothing changes on screen. All timers of the plugin are now kept in one
+  place and cleared together when it reloads, including the check that
+  follows a burst of thread events, which a reload could leave armed.
+- The test suite runs twice in a row in every check, so state left over
+  between tests shows up before a release.
+
 ## 0.2.56
 
 - «Send anyway» on a stopped message checks again that the thread still

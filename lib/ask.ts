@@ -213,23 +213,33 @@ export function askText(agentName: string, question: string): string {
 
 // ----- taint and wake guards ---------------------------------------------
 
-/** Turns (front-desk turn entry ids) that read a thread or session through a peek. */
-const tainted = new Map<string, string>();
+/**
+ * Turns (front-desk turn entry ids) that read a thread or session through a
+ * peek, per runtime: a reloaded plugin or another test world starts clean.
+ */
+const taintedBy = new WeakMap<Runtime, Map<string, string>>();
+
+function taintOf(rt: Runtime): Map<string, string> {
+  let m = taintedBy.get(rt);
+  if (!m) {
+    m = new Map();
+    taintedBy.set(rt, m);
+  }
+  return m;
+}
 
 export function markTainted(rt: Runtime, slug: string): void {
   const id = rt.store.require(slug).agent.frontDesk.turnEntryId;
-  if (id) tainted.set(slug, id);
+  if (id) taintOf(rt).set(slug, id);
 }
 
 export function isTainted(rt: Runtime, slug: string): boolean {
   const id = rt.store.require(slug).agent.frontDesk.turnEntryId;
-  return !!id && tainted.get(slug) === id;
+  return !!id && taintedBy.get(rt)?.get(slug) === id;
 }
 
-/** Tests only: taint lives for the process, and every test world numbers its entries from the start. */
-export function forgetTaint(): void {
-  tainted.clear();
-}
+/** Tests only: kept for callers; taint is per runtime now. */
+export function forgetTaint(): void {}
 
 /** The routed task whose wake runs this turn, if any. */
 function routedWakeTask(rt: Runtime, slug: string): Task | null {

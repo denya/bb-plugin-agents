@@ -3,7 +3,7 @@
 
 import { expect, test } from "bun:test";
 import { activityOf } from "./bindings.ts";
-import { fakeRuntime } from "./fakes.ts";
+import { fakeRuntime, tick, waitFor } from "./fakes.ts";
 import { markRead, summarize, tasksList } from "./ops.ts";
 import type { Runtime } from "./runtime.ts";
 import { dismissNeeds } from "./tasks.ts";
@@ -188,7 +188,8 @@ test("an approval answered between two thread events still clears (no dropped re
   // The answer lands, and its event comes inside the throttle window.
   pending = false;
   rt.onThreadEvents({ id: "thr_t_hhhhhh" } as ThreadDto);
-  await new Promise((r) => setTimeout(r, 80));
+  // The trailing check at the end of the throttle window.
+  await waitFor(() => rt.timers.count() === 0);
   await store.run("s", async () => {});
   expect(t.state).toBe("running");
   expect(counts(rt)).toEqual({ pill: 0, dot: 0 });
@@ -257,7 +258,7 @@ test("Dismiss waits behind the agent's queue; the bar hides it at once on the cl
   const busy = store.run("s", () => new Promise<void>((r) => (release = r)));
   let done = false;
   const dismissed = store.run("s", () => dismissNeeds(rt, "s", t.ref)).then(() => (done = true));
-  await new Promise((r) => setTimeout(r, 30));
+  await tick(30);
   expect(done).toBe(false);
   expect(counts(rt)).toEqual({ pill: 1, dot: 1 });
   // What the page shows meanwhile: the clicked item is gone right away.
