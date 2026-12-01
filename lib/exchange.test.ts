@@ -924,3 +924,26 @@ test("B-190: B cannot pass A's request on: one notice at A, keyed by the exchang
   expect(text).toContain("write to «SANDBOX C»");
   expect(rt.store.view("sandbox-c").some((e) => e.kind === "user")).toBe(false);
 });
+
+// A team lead asking its dev agent (named its delegate) works in
+// bursts; 3 per 10 min blocked it. A delegate gets 20 per 10 min to that agent.
+test("pair cap: an agent's named delegate may ask it 20 times in ten minutes, others 3", async () => {
+  const rt = await world(["sandbox-a", "sandbox-b", "sandbox-c"]);
+  rt.settings.agentAsksPerHour = 60;
+  rt.settings.agentAsksPerDay = 200;
+  rt.store.require("sandbox-b").agent.delegates = ["sandbox-a"];
+  const t0 = Date.parse("2026-11-27T10:00:00Z");
+  const go = (from: string, to: string, sec: number) =>
+    ask(rt, from, { agent: to, request: "x" }, { now: t0 + sec * 1000, direct: true });
+  for (let i = 0; i < 20; i++)
+    expect(await go("sandbox-a", "sandbox-b", i)).toEqual({ state: "sent" });
+  expect(await go("sandbox-a", "sandbox-b", 30)).toMatchObject({
+    refused: expect.stringContaining("20 times in ten minutes"),
+  });
+  // Not a delegate of sandbox-c: the usual 3.
+  for (let i = 0; i < 3; i++)
+    expect(await go("sandbox-a", "sandbox-c", 40 + i)).toEqual({ state: "sent" });
+  expect(await go("sandbox-a", "sandbox-c", 50)).toMatchObject({
+    refused: expect.stringContaining("3 times in ten minutes"),
+  });
+});

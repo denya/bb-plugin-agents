@@ -25,6 +25,12 @@ import type {
 const MAX_DEPTH = 1;
 const PAIR_WINDOW = 10 * 60_000;
 const PAIR_MAX = 3;
+/**
+ * A team lead asking its dev agent (the receiver named it its
+ * delegate, e.g. Lead → Forge) works in bursts; 3 per 10 min blocked it.
+ * The hour and day caps still apply.
+ */
+const PAIR_MAX_DELEGATE = 20;
 const HOUR_SETTING = "«Asks one agent may send per hour» (agentAsksPerHour)";
 const DAY_SETTING = "«Asks one agent may send per day» (agentAsksPerDay)";
 
@@ -402,12 +408,13 @@ export async function ask(
       const since = (ms: number) => items.filter((i) => now - Date.parse(i.askedAt) < ms);
       // B-141: an ask that was never delivered or whose work failed does not count.
       const pair = since(PAIR_WINDOW).filter((i) => i.to === to && countsForPair(i));
-      if (pair.length >= PAIR_MAX) {
+      const pairMax = delegatesOf(rt, to).includes(from) ? PAIR_MAX_DELEGATE : PAIR_MAX;
+      if (pair.length >= pairMax) {
         const oldest = Math.min(...pair.map((i) => Date.parse(i.askedAt)));
         const at = oldest + PAIR_WINDOW;
         const mins = Math.max(1, Math.ceil((at - now) / 60_000));
         return {
-          refused: `You asked «${other.name}» ${PAIR_MAX} times in ten minutes. You can ask «${other.name}» again in ${mins} min (at ${hhmmUtc(at)} UTC).`,
+          refused: `You asked «${other.name}» ${pairMax} times in ten minutes. You can ask «${other.name}» again in ${mins} min (at ${hhmmUtc(at)} UTC).`,
         };
       }
       const hour = since(HOUR).length;

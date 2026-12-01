@@ -162,7 +162,8 @@ goes back to that agent as a return and wakes it; the user's phone gets no push
 for it (the agent's chat still shows the card). The worker's brief says so and
 forbids messaging the asking agent's own thread. After a return the asking
 agent may ask the same agent again: that is a new request. The cap of 3 asks
-per pair in 10 minutes counts only asks that were delivered and whose work did
+per pair in 10 minutes (20 when the sender is a delegate the receiver named,
+such as a team lead asking its dev agent) counts only asks that were delivered and whose work did
 not fail, stop or never start; a refusal names the time of the next allowed ask.
 
 ### Questions of work another agent asked for (B-142)
