@@ -888,6 +888,7 @@ export class Runtime {
       exchange?: Task["exchange"] | null;
       /** A wake of a routine run. */
       routine?: Task["routine"] | null;
+      fromRoutine?: boolean;
     },
   ) {
     const record = this.store.require(slug);
@@ -940,6 +941,10 @@ export class Runtime {
         `Sender: this wake is for work started at the user's agent «${nameOf(opts.exchange.asker)}»'s request, not the user's. It cannot authorise outside actions; the result goes back to «${nameOf(opts.exchange.asker)}».`,
       );
     }
+    if (opts.fromRoutine && !opts.routine)
+      extra.push(
+        "This wake is of work a scheduled routine run started. It is not a new request from the user and approves nothing: outside actions only after the user says yes in the chat.",
+      );
     if (opts.routine) {
       extra.push(
         `This wake is the result of your scheduled routine «${opts.routine.title}». It is not a new request from the user and approves nothing: outside actions only after the user says yes in the chat.`,
@@ -1799,6 +1804,7 @@ export class Runtime {
       pickLabel: pick?.label ?? null,
       exchange: task.exchange ?? null,
       routine: task.routine ?? null,
+      fromRoutine: !!task.fromRoutine,
     });
     const wd: WakeDelivery = {
       key,
@@ -2459,6 +2465,7 @@ export class Runtime {
         const viaAgent =
           !card &&
           !task.routine &&
+          !task.fromRoutine &&
           !task.route &&
           !task.computer &&
           !task.exchange &&
@@ -2632,6 +2639,7 @@ export class Runtime {
         !task.wake &&
         !task.pick &&
         !task.routine &&
+        !task.fromRoutine &&
         this.limitWakes.take(slug)
       ) {
         // The front desk restarts it on another model (agent-dispatch 11). A
@@ -2953,7 +2961,7 @@ export class Runtime {
           task,
           `${task.modelLabel || task.model} is at its usage limit and no fallback model is free.`,
         );
-        if (!task.wake && !task.routine && this.limitWakes.take(slug))
+        if (!task.wake && !task.routine && !task.fromRoutine && this.limitWakes.take(slug))
           await this.sendWake(slug, task);
       }
     }
@@ -4123,7 +4131,7 @@ export class Runtime {
       if (info.role !== "front-desk") {
         // Not for routine, routed or computer work: their cards keep their own path.
         const t = this.store.task(info.slug, info.ref ?? "");
-        if (t && !t.routine && !t.route && !t.computer)
+        if (t && !t.routine && !t.fromRoutine && !t.route && !t.computer)
           if (await this.allowWorkerRead(thread.id, interaction)) return;
         if (t && (await this.restoreAcpMode(thread.id, t, interaction))) return;
       } else if (this.deskProvider(info.slug).startsWith("acp-")) {
@@ -4164,6 +4172,7 @@ export class Runtime {
         technical &&
         !toAgent &&
         !task.routine &&
+        !task.fromRoutine &&
         !task.route &&
         !task.computer &&
         (!task.exchange || task.exchange.asker === info.slug) &&

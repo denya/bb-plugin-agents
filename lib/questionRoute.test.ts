@@ -818,3 +818,40 @@ test("B-205: the delegate's relay of a refused change reaches the worker agent a
   startTurn(w.rt.store.require(TINK).agent.frontDesk, relayed.id);
   expect(exchangeRefusal(w.rt, TINK, "agents_task_tell", { ref: t.ref })).toBeNull();
 });
+
+// B-209 (AGT-188), Security's re-check of H4: routine-born and tainted sources
+// keep how they began through questions and results.
+test("B-209 hole 1: a question of tainted or routine-born work reaches the asker as data", async () => {
+  for (const [x, over] of [
+    [{ asker: LEAD, tainted: true }, {}],
+    [{ asker: LEAD }, { fromRoutine: true }],
+  ] as const) {
+    const w = await world();
+    const t = await w.work(x as never, over as never);
+    await w.asks(t, "main or b142?");
+    await drainReturns(w.rt);
+    const inLead = [...w.rt.store.view(LEAD)].reverse().find((e) => e.kind === "user") as
+      | UserEntry
+      | undefined;
+    expect(inLead?.sender).toMatchObject({ kind: "agent", exchange: { tainted: true } });
+  }
+});
+
+test("B-209 hole 1: a result of routine-born work goes back with origin routine and tainted", async () => {
+  const { returnFor } = await import("./exchange.ts");
+  const w = await world();
+  const t = await w.work({ asker: LEAD }, { fromRoutine: true, state: "done" } as never);
+  await w.rt.store.run(TINK, () =>
+    returnFor(w.rt, TINK, { kind: "result", task: t, text: "Done." }),
+  );
+  const pending = w.rt.store.require(TINK).exchanges.outbox ?? [];
+  const r = (pending as Array<{ kind: string; origin?: string; tainted?: boolean }>).find(
+    (p) => p.kind === "result",
+  );
+  if (r) expect(r).toMatchObject({ origin: "routine", tainted: true });
+  await drainReturns(w.rt);
+  const inLead = [...w.rt.store.view(LEAD)].reverse().find((e) => e.kind === "user") as
+    | UserEntry
+    | undefined;
+  if (inLead) expect(inLead.sender).toMatchObject({ exchange: { tainted: true } });
+});

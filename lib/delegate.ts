@@ -162,6 +162,8 @@ export function answerGrade(
   if (turnOrigin(rt, answerer) === "routine") return "data";
   if (task?.routine || task?.fromRoutine) return "data";
   const tx = task?.exchange;
+  // Not origin "routine": the ruling (B-142) counts a requester's
+  // answer whatever its origin; open until the owner decides B-116 vs H4.
   if (tx?.tainted || tx?.origin === "say" || tx?.origin === "thread") return "data";
   if (delegatesOf(rt, owner).includes(answerer)) return "delegate";
   // B-165 W5: the agent's own front desk, holding a card of its own work.

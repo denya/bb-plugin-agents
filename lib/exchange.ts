@@ -710,6 +710,8 @@ async function deliverVerdict(rt: Runtime, r: PendingReturn): Promise<void> {
         asker: r.asker,
         depth: item?.depth ?? 1,
         chain: item?.chain ?? [r.asker, r.from],
+        ...(r.origin ? { origin: r.origin } : {}),
+        ...(r.tainted ? { tainted: true } : {}),
       },
       returnOf: { kind: "verdict", title: r.title },
     },
@@ -725,7 +727,12 @@ async function deliverVerdict(rt: Runtime, r: PendingReturn): Promise<void> {
 async function deliverQuestion(rt: Runtime, r: PendingReturn): Promise<void> {
   const q = r.question;
   if (!q) return;
-  const x = rt.store.get(q.owner)?.tasks.tasks.find((t) => t.ref === q.task)?.exchange;
+  const qt = rt.store.get(q.owner)?.tasks.tasks.find((t) => t.ref === q.task);
+  const x = qt?.exchange;
+  // B-209: the question keeps how its work began: a routine run, work it
+  // started, or a tainted request never comes back as a clean exchange.
+  const origin = qt?.routine || qt?.fromRoutine ? "routine" : (r.origin ?? x?.origin);
+  const tainted = !!(r.tainted || x?.tainted || qt?.routine || qt?.fromRoutine);
   await rt.store.run(r.asker, async () => {
     const file = rt.store.require(r.asker).exchanges;
     const held = file.questions ?? [];
@@ -758,6 +765,8 @@ async function deliverQuestion(rt: Runtime, r: PendingReturn): Promise<void> {
         asker: r.asker,
         depth: x?.depth ?? 1,
         chain: x?.chain ?? [r.asker, r.from],
+        ...(origin ? { origin } : {}),
+        ...(tainted ? { tainted: true } : {}),
       },
       returnOf: { kind: "question", title: r.title, ...(q.edit ? { edit: true as const } : {}) },
     },
@@ -820,6 +829,13 @@ export async function returnFor(
     title: what.task.title,
     key: `${x.id}:result:${what.task.ref}:${what.task.revision}`,
     ...(failed ? { failed: true } : {}),
+    // B-209: a result keeps how its request began; routine-born work is data.
+    ...(what.task.routine || what.task.fromRoutine
+      ? { origin: "routine" as const }
+      : x.origin
+        ? { origin: x.origin }
+        : {}),
+    ...(x.tainted || what.task.routine || what.task.fromRoutine ? { tainted: true } : {}),
   });
 }
 

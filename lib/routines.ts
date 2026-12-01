@@ -348,7 +348,7 @@ export async function saveRoutine(
   if (!userTurn(rt, slug)) {
     // B-171: a change worked out outside the user's message (a worker's
     // diagnosis) waits as one Apply / Discard card; nothing live changes.
-    if (args.id && !args.probe && !routineWakeTask(rt, slug))
+    if (args.id && !args.probe && !routineBornWake(rt, slug))
       return proposeEdit(rt, slug, args, now) as unknown as SaveResult;
     throw new Error("Only the user can create or change a routine, in their own message.");
   }
@@ -655,7 +655,7 @@ export async function routineDo(
   // Pause is allowed in a routine's own wake; the rest only for the user.
   if (args.action !== "pause" && !userTurn(rt, slug))
     throw new Error("Only the user can resume, delete or run a routine, in their own message.");
-  if (args.action === "pause" && !userTurn(rt, slug) && !routineWakeTask(rt, slug))
+  if (args.action === "pause" && !userTurn(rt, slug) && !routineBornWake(rt, slug))
     throw new Error("Only the user can pause a routine, in their own message.");
   if (args.action === "run") {
     const r = rt.store.require(slug).routines.routines.find((x) => x.id === args.id);

@@ -33,7 +33,7 @@ import { addNote, notesUsed, removeNote, replaceNote } from "./notes.ts";
 import { syncSessionMode } from "./permission.ts";
 import { loadProbes } from "./probes.ts";
 import { isRoutedOpen, takeBack } from "./route.ts";
-import { routineBornWake, routineWakeTask } from "./routines.ts";
+import { routineBornWake } from "./routines.ts";
 import {
   browserHolder,
   errMessage,
@@ -336,7 +336,8 @@ export function assertMayAuthorise(
   // A delegate's request, or the user's quoted words, after the approval check passed.
   if (approvedInTurn(rt, slug, authorised)) return;
   const woken = wakeTask(rt, slug);
-  if (woken && !woken.exchange && !woken.routine) {
+  // B-209: work a routine run started carries nothing on either.
+  if (woken && !woken.exchange && !woken.routine && !woken.fromRoutine) {
     const allowed = woken.authorised ?? [];
     if (authorised.every((a) => allowed.includes(a))) return;
     throw new Error(
@@ -365,7 +366,7 @@ export async function startTask(
   }
   // B-168: a known matter goes on in its own record and thread, whenever it comes.
   const matterTitle =
-    args.matter?.trim() && matterApplies(args.kind, !!routineWakeTask(rt, slug))
+    args.matter?.trim() && matterApplies(args.kind, !!routineBornWake(rt, slug))
       ? scrub(args.matter.trim()).slice(0, 120)
       : null;
   const key = matterTitle ? matterKey(matterTitle) || null : null;
@@ -424,7 +425,7 @@ export async function startTask(
     !key &&
     !args.separate &&
     !exchangeOfTurn(rt, slug) &&
-    !routineWakeTask(rt, slug)
+    !routineBornWake(rt, slug)
   ) {
     const match = findFollowupTarget(
       record.tasks.tasks,
