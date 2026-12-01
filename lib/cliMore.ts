@@ -459,7 +459,9 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
     memory: cliCommand({
       summary: "Shared memory status (--flush: send pending notes now)",
       options: { flush: { type: "boolean", description: "Send pending notes now" }, json },
-      run: async ({ options }) => {
+      run: async ({ options }, ctx) => {
+        // Security's re-check of H6: not from the plugin's own threads.
+        if (options.flush) refuseFromPluginThread(rt, ctx.threadId, "Shared memory");
         if (options.flush && rt.memory) {
           await rt.memory.hs.health();
           await rt.memory.flush(true);
@@ -492,7 +494,9 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
         request: { type: "string", description: "The user's request it answers" },
         json,
       },
-      run: async ({ positionals, options }) => {
+      run: async ({ positionals, options }, ctx) => {
+        // Security's re-check of H6: not from the plugin's own threads.
+        refuseFromPluginThread(rt, ctx.threadId, "The send check");
         const slug = needAgent(positionals.slug);
         const t = await rt.sdk.threads.get({ threadId: options.thread });
         const title = scrub(t.title ?? t.titleFallback ?? "Thread") || "Thread";
@@ -860,7 +864,9 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
       summary:
         "Read every probe source once, as a probe does (WhatsApp store, Telegram archives, Gmail through gws): counts and ages only",
       options: { json },
-      run: async ({ options }) => {
+      run: async ({ options }, ctx) => {
+        // Security's re-check of H6: not from the plugin's own threads.
+        refuseFromPluginThread(rt, ctx.threadId, "Probe sources");
         const rows = await probeSourcesHealth(rt);
         const text = rows
           .map((r) => `${r.ok ? "ok  " : "FAIL"} ${r.source}: ${r.detail}`)

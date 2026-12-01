@@ -1601,6 +1601,9 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
             json,
           },
           run: async ({ positionals, options }, ctx) => {
+            // Security's re-check of H6: not from the plugin's own threads.
+            if (options.provider || options.model || options.reasoning)
+              refuseFromPluginThread(rt, ctx.threadId, "An agent's model");
             const slug = needAgent(positionals.slug);
             const text = positionals.text.join(" ").trim();
             if ((options.provider || options.reasoning) && !options.model)
@@ -1726,7 +1729,9 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         doctor: cliCommand({
           summary: "Check and repair task state",
           options: { json },
-          run: async ({ options }) => {
+          run: async ({ options }, ctx) => {
+            // Security's re-check of H6: not from the plugin's own threads.
+            refuseFromPluginThread(rt, ctx.threadId, "The plugin's state");
             const report = await rt.reconcileAll(true);
             // What the panel cannot show at a glance.
             const week = Date.now() - 7 * 86_400_000;

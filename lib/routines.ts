@@ -1634,10 +1634,16 @@ export async function cliToggle(
   args: { routine: string; enable: boolean; callerThreadId?: string | undefined },
   now = Date.now(),
 ): Promise<{ routine: Routine; result: Record<string, unknown> }> {
-  if (args.enable && args.callerThreadId && pluginThread(rt, args.callerThreadId))
+  // Turning off stays possible for the agent's own routines (a safe stop);
+  // another agent's routines are not touched from a plugin thread (H6 re-check).
+  if (
+    args.callerThreadId &&
+    pluginThread(rt, args.callerThreadId) &&
+    (args.enable || rt.roles.get(args.callerThreadId)?.slug !== slug)
+  )
     throw new RoutineCliError(
-      "Routines cannot be turned on from the Agents plugin's own threads (front desks, workers, routine runs).",
-      "routine_enable_refused",
+      `Routines cannot be turned ${args.enable ? "on" : "off"} from the Agents plugin's own threads (front desks, workers, routine runs)${args.enable ? "" : " except the agent's own"}.`,
+      args.enable ? "routine_enable_refused" : "routine_disable_refused",
       "The user turns it on in the agent's Routines panel.",
     );
   return rt.store.run(slug, async () => {

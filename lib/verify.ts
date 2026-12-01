@@ -350,7 +350,10 @@ export async function runCheck(rt: Runtime, prompt: string, title: string): Prom
     running -= 1;
     if (threadId) {
       const id = threadId;
-      void rt.sdk.threads.archive({ threadId: id }).catch(() => undefined);
+      void rt.sdk.threads
+        .archive({ threadId: id })
+        .catch(() => undefined)
+        .finally(() => verifierThreads.delete(id));
     }
   }
 }

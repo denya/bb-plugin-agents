@@ -365,7 +365,7 @@ export async function ask(
       if (to === from) return { refused: "That is you." };
       const other = rt.store.require(to).agent;
       if (other.archivedAt) return { refused: `«${other.name}» is archived.` };
-      if (opts.handoff?.routine)
+      if (opts.handoff?.routine || opts.handoff?.fromRoutine)
         return { refused: "A routine run's result is not handed on to another agent." };
       if (me.mayAsk === false) return { refused: "Asking other agents is switched off for you." };
       if (other.mayBeAsked === false)

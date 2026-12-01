@@ -20,6 +20,8 @@ test("routine add, import, avatar and sections from a desk thread are forbidden;
     ["avatar", "s", "--clear", "--json"],
     ["sections", "add", "X", "--json"],
     ["import", "/tmp/none.md", "--json"],
+    ["memory", "--flush", "--json"],
+    ["probes", "check", "--json"],
   ]) {
     const out = await cli.run(argv, fromDesk);
     expect(out.exitCode, argv.join(" ")).not.toBe(0);

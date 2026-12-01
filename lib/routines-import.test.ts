@@ -199,6 +199,18 @@ describe("turning an imported routine on", () => {
       NOW,
     );
     expect(off.result.state).toBe("paused");
+    // Another agent's routine is not turned off from this agent's thread.
+    rt.roles.set("thr_other", { slug: "x", role: "front-desk", ref: null });
+    expect(
+      await code(
+        cliToggle(
+          rt,
+          "s",
+          { routine: daily.title, enable: false, callerThreadId: "thr_other" },
+          NOW,
+        ),
+      ),
+    ).toBe("routine_disable_refused");
   });
 
   test("the daily budget is checked when it is turned on, not when it is added", async () => {
