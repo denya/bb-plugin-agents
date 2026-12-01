@@ -13,6 +13,7 @@ import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react"
 import { Icon } from "@/components/ui/icon";
 import {
   isSwitcherKey,
+  openForeignModal,
   PANEL_MARK,
   rankAgents,
   STEP_ASIDE_MARK,
@@ -46,8 +47,8 @@ function focusInPanel(): boolean {
 
 /** Another app dialog is open: Cmd+K stays BB's. */
 function foreignModal(): boolean {
-  return Array.from(document.querySelectorAll('[role="dialog"][aria-modal="true"]')).some(
-    (d) => !d.closest(`[${PANEL_MARK}]`),
+  return Array.from(document.querySelectorAll('[role="dialog"][aria-modal="true"]')).some((d) =>
+    openForeignModal(d, getComputedStyle(d)),
   );
 }
 

@@ -66,3 +66,37 @@ test("Cmd+K by key position, Mod only, no repeat, no IME", () => {
   expect(isSwitcherKey(k({ metaKey: true, isComposing: true }), true)).toBe(false);
   expect(isSwitcherKey(k({ metaKey: true, code: "KeyJ" }), true)).toBe(false);
 });
+
+// AGT-190: BB's closed mobile sheets below 768 px are not open dialogs.
+test("only a dialog that is really open keeps Cmd+K from the panel", async () => {
+  const { openForeignModal } = await import("./agentSearch.ts");
+  const el = (
+    attrs: Record<string, string>,
+    ancestors: string[] = [],
+    rects = 1,
+  ): Parameters<typeof openForeignModal>[0] => ({
+    getAttribute: (n) => attrs[n] ?? null,
+    closest: (sel) => (ancestors.some((a) => sel.includes(a)) ? {} : null),
+    getClientRects: () => ({ length: rects }),
+  });
+  const open = { role: "dialog", "aria-modal": "true", "data-state": "open" };
+  expect(openForeignModal(el(open))).toBe(true);
+  expect(
+    openForeignModal(el(open), { visibility: "visible", display: "block", opacity: "1" }),
+  ).toBe(true);
+  // BB's closed mobile sheet: data-state closed inside an aria-hidden wrapper.
+  expect(openForeignModal(el({ ...open, "data-state": "closed" }, ['aria-hidden="true"']))).toBe(
+    false,
+  );
+  expect(openForeignModal(el({ ...open, "data-state": "closed" }))).toBe(false);
+  expect(openForeignModal(el(open, ['aria-hidden="true"']))).toBe(false);
+  expect(openForeignModal(el(open, ["[inert]"]))).toBe(false);
+  expect(openForeignModal(el(open, ["[hidden]"]))).toBe(false);
+  expect(openForeignModal(el({ ...open, "aria-hidden": "true" }))).toBe(false);
+  expect(openForeignModal(el(open, [], 0))).toBe(false);
+  expect(openForeignModal(el(open), { visibility: "hidden" })).toBe(false);
+  expect(openForeignModal(el(open), { display: "none" })).toBe(false);
+  expect(openForeignModal(el(open), { opacity: "0" })).toBe(false);
+  // Our own panel's dialog never counts.
+  expect(openForeignModal(el(open, ["data-agents-panel"]))).toBe(false);
+});

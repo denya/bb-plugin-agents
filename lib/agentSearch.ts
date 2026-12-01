@@ -72,3 +72,31 @@ export function isSwitcherKey(e: KeyLike, mac: boolean): boolean {
   if (e.code !== "KeyK" || e.repeat || e.isComposing || e.altKey || e.shiftKey) return false;
   return mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
 }
+
+/** What the modal test reads of an element (a DOM Element in the app, a fake in tests). */
+export interface ModalLike {
+  getAttribute(name: string): string | null;
+  closest(selector: string): unknown;
+  getClientRects(): { length: number };
+}
+
+/**
+ * AGT-190: an app dialog that is really open. BB keeps its
+ * mobile sheets mounted below 768 px while closed (aria-modal="true",
+ * data-state="closed", inside an aria-hidden ancestor); those must not keep
+ * Cmd+K from the Agents panel. Skipped: ours, closed, hidden by an ancestor
+ * (aria-hidden, inert, hidden), not on screen, invisible by style.
+ */
+export function openForeignModal(
+  d: ModalLike,
+  style?: { visibility?: string; display?: string; opacity?: string } | null,
+): boolean {
+  if (d.closest(`[${PANEL_MARK}]`)) return false;
+  if (d.getAttribute("data-state") === "closed") return false;
+  if (d.getAttribute("aria-hidden") === "true") return false;
+  if (d.closest('[aria-hidden="true"], [inert], [hidden]')) return false;
+  if (d.getClientRects().length === 0) return false;
+  if (style && (style.visibility === "hidden" || style.display === "none" || style.opacity === "0"))
+    return false;
+  return true;
+}
