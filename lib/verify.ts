@@ -20,7 +20,7 @@ import type { BlockedSend, Task } from "./types.ts";
 // ----- what the checker sees ---------------------------------------------------
 
 /**
- * B-193 (Security's audit H8): the data block of a check prompt is fenced by
+ * B-202 (Security's audit H8): the data block of a check prompt is fenced by
  * a marker drawn for each prompt, so text inside it cannot close the block
  * with a known «DATA>>>» and write rules of its own after it.
  */

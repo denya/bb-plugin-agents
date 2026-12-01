@@ -1,4 +1,4 @@
-// B-193 (Security's audit H8): a fixed «DATA>>>» let quoted text close the
+// B-202 (Security's audit H8): a fixed «DATA>>>» let quoted text close the
 // data block of a check prompt and add rules after it.
 import { expect, test } from "bun:test";
 import { approvalPrompt, questionPrompt } from "./delegate.ts";
