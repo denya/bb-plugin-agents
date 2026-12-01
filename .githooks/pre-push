@@ -1,0 +1,12 @@
+#!/bin/sh
+# Privacy guard (scripts/privacy-guard.ts): no owner data in the messages or
+# added lines of the commits being pushed.
+command -v bun >/dev/null 2>&1 || { echo "privacy guard: bun is not on PATH" >&2; exit 1; }
+guard="$(git rev-parse --show-toplevel)/scripts/privacy-guard.ts"
+zero=0000000000000000000000000000000000000000
+while read -r _ local_sha _ remote_sha; do
+  [ "$local_sha" = "$zero" ] && continue
+  if [ "$remote_sha" = "$zero" ]; then range="$local_sha --not --remotes"; else range="$remote_sha..$local_sha"; fi
+  # shellcheck disable=SC2086
+  bun "$guard" --range "$range" || exit 1
+done

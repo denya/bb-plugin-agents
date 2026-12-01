@@ -88,9 +88,40 @@ export function stackWords(lang: StackLang) {
       : { fold: "Fold", failed: "failed", between: "between agents", notSent: "not delivered" };
 }
 
-/** «14:02–14:31» (one time when both ends are the same minute). */
-export function spanLabel(first: string, last: string, time: (iso: string) => string): string {
-  const a = time(first);
-  const b = time(last);
-  return a === b ? a : `${a}–${b}`;
+/**
+ * The stack's time span: «14:02–14:31» (24-hour locales), «7:51–9:44 PM»
+ * (12-hour: numeric hour, one AM/PM at the end when both ends share it,
+ * «11:50 AM–12:26 PM» when they do not). One time when both ends fall in the
+ * same minute. AGT-183: the 12-hour span with two-digit hours and two AM/PM
+ * marks did not fit a narrow column.
+ */
+export function spanLabel(
+  first: string,
+  last: string,
+  opts: { locale?: string; timeZone?: string } = {},
+): string {
+  const fmt = new Intl.DateTimeFormat(opts.locale, {
+    hour: "numeric",
+    minute: "2-digit",
+    timeZone: opts.timeZone,
+  });
+  const parts = (iso: string) => {
+    const d = new Date(iso);
+    return Number.isNaN(d.getTime()) ? null : fmt.formatToParts(d);
+  };
+  const text = (ps: Intl.DateTimeFormatPart[]) =>
+    ps
+      .map((p) => p.value)
+      .join("")
+      .trim();
+  const a = parts(first);
+  const b = parts(last);
+  if (!a || !b) return a ? text(a) : b ? text(b) : "";
+  const ta = text(a);
+  const tb = text(b);
+  if (ta === tb) return ta;
+  const period = (ps: Intl.DateTimeFormatPart[]) => ps.find((p) => p.type === "dayPeriod")?.value;
+  const pa = period(a);
+  const head = pa && pa === period(b) ? text(a.filter((p) => p.type !== "dayPeriod")) : ta;
+  return `${head}–${tb}`;
 }

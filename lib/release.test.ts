@@ -3,78 +3,40 @@
 // scripts/crawl-lib.mjs, 2026-11-29). Stands in for `bb plugin publish --check`,
 // which the installed BB CLI does not have.
 //
-// Exact private values (names, hosts) are never written here: put them, one per
-// line, in `.private-denylist` at the repository root (gitignored). Without
-// that file only the generic patterns below run.
+// Owner data: scripts/privacy-guard.ts holds the generic patterns and reads the
+// exact private values (logins, machine names, hosts) from a local denylist
+// outside git; the same check runs in the pre-commit, commit-msg and pre-push
+// hooks (.githooks, `bun run hooks`).
 
 import { expect, test } from "bun:test";
-import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { allowedSpans, publicFiles, scanText, scanTree } from "../scripts/privacy-guard.ts";
 
 const root = join(import.meta.dir, "..");
 const read = (p: string) => readFileSync(join(root, p), "utf8");
 
-/** Tracked text files: the repository is public, so every one of them ships. */
-function publicFiles(): string[] {
-  // Untracked files too (not ignored ones): a new test with a home path fails
-  // here before it is ever committed (v0.2.81 shipped one, 01.12).
-  const out = execFileSync(
-    "git",
-    ["ls-files", "-z", "--cached", "--others", "--exclude-standard"],
-    {
-      cwd: root,
-      encoding: "utf8",
-    },
-  );
-  return out
-    .split("\0")
-    .filter(Boolean)
-    .filter((f) => f !== "bun.lock" && !/\.(png|jpe?g|webp|ico)$/i.test(f))
-    .filter((f) => existsSync(join(root, f)));
-}
-
-/**
- * The author's name may appear in LICENSE and package.json, the repository's
- * own address anywhere (install lines). They come from package.json, so no private
- * value is written here; they are cut from a file before it is checked.
- */
-function allowedSpans(file: string): string[] {
-  const pkg = JSON.parse(read("package.json"));
-  const repo = String(pkg.repository?.url ?? "").match(/github\.com\/[^/]+\/[^/.]+/)?.[0];
-  // The author's name only where it belongs: the license and the package author.
-  const author = file === "LICENSE" || file === "package.json" ? String(pkg.author ?? "") : "";
-  return [author, repo ?? ""].filter((v) => v.length > 0);
-}
-
-const GENERIC: { why: string; re: RegExp }[] = [
-  { why: "a home directory path", re: /\/Users\/(?!x\/)[A-Za-z]|\/home\/[a-z]+\//g },
-  { why: "a personal mail address", re: /[A-Za-z0-9._%+-]+@(gmail|yandex|mail|icloud)\.[a-z]+/gi },
-  { why: "a real tailnet host", re: /\btail[0-9a-f]{6,}\.ts\.net/gi },
-  { why: "a real BB thread or project id", re: /\b(thr|proj)_[a-z0-9]{10}\b/g },
-];
-
 test("public files hold no owner data", () => {
-  const privateValues = existsSync(join(root, ".private-denylist"))
-    ? read(".private-denylist")
-        .split("\n")
-        .map((l) => l.trim())
-        .filter((l) => l && !l.startsWith("#"))
-    : [];
-  const hits: string[] = [];
-  for (const f of publicFiles()) {
-    const text = allowedSpans(f).reduce((t, span) => t.split(span).join(""), read(f));
-    for (const { why, re } of GENERIC) {
-      for (const m of text.matchAll(re)) hits.push(`${f}: ${why}: ${m[0]}`);
-    }
-    for (const v of privateValues) {
-      // Whole word, case-sensitive.
-      const esc = v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      if (new RegExp(`(?<![\\p{L}\\p{N}_])${esc}(?![\\p{L}\\p{N}_])`, "u").test(text))
-        hits.push(`${f}: a private value (${v.length} chars)`);
-    }
-  }
-  expect(hits).toEqual([]);
+  expect(scanTree(root)).toEqual([]);
+});
+
+test("the guard catches tailnet addresses, home paths and denylisted values", () => {
+  const scan = (t: string, values: string[] = []) => scanText("f", t, values, []);
+  // Built from parts so this file itself passes the tree scan.
+  const ip = (...p: number[]) => p.join(".");
+  expect(scan(`host ${ip(100, 72, 1, 2)} and ${ip(100, 127, 255, 254)}`)).toHaveLength(2);
+  expect(scan("range 100.64.0.0/10, quad 100.100.100.100, public 100.128.0.1")).toEqual([]);
+  expect(scan(`10.${ip(100, 64, 1)} and ${ip(100, 64, 1, 2000)}`)).toEqual([]);
+  expect(scan(`cd /${"Users"}/someone/code`)).toHaveLength(1);
+  expect(scan("cd /Users/x/code")).toEqual([]);
+  expect(scan("ssh Example-Laptop.local", ["example-laptop"])).toEqual([
+    "f: a private value (14 chars)",
+  ]);
+  expect(scan("the examples-laptop2 line", ["example-laptop"])).toEqual([]);
+  expect(
+    scanText("package.json", "github.com/someone/repo", ["someone"], ["github.com/someone/repo"]),
+  ).toEqual([]);
+  expect(allowedSpans(root, "LICENSE").length).toBeGreaterThan(0);
 });
 
 test("prompts, skills, code and docs use they, not he/his/him, for the user", () => {

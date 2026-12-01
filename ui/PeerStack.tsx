@@ -14,7 +14,6 @@ import {
 } from "../lib/peerStack.ts";
 import type { Avatar as AvatarValue } from "../lib/types.ts";
 import { Avatar } from "./Avatar.tsx";
-import { timeLabel } from "./format.ts";
 
 export interface StackMember {
   id: string;
@@ -59,6 +58,12 @@ const STACK_CSS = `
    so the count and the time span still fit. */
 @container (max-width: 16rem) { .agents-peer-stack .ps-faces, .agents-peer-stack .ps-word { display: none; }
   .agents-peer-stack .ps-front { gap: .375rem; padding-inline: .5rem; } }
+/* Line 2 below @lg: the time sits first in row-reverse, the names (with their
+   « · ») after it; when less than 2.5rem is left for the names they wrap to a
+   hidden second line, so the time never follows a lone dot. */
+.agents-peer-stack .ps-line2 { display: flex; flex-flow: row-reverse wrap; justify-content: flex-end;
+  height: 1rem; overflow: hidden; }
+.agents-peer-stack .ps-who { display: flex; flex: 1 1 2.5rem; min-width: 2.5rem; max-width: max-content; }
 @media (prefers-reduced-motion: reduce) {
   .agents-peer-stack .ps-front, .agents-peer-stack .ps-layer { transition: none; } }
 `;
@@ -97,7 +102,7 @@ export function PeerStack({
   const count = messagesLabel(n, lang);
   const first = members[0];
   const newest = members[n - 1];
-  const span = first && newest ? spanLabel(first.ts, newest.ts, timeLabel) : "";
+  const span = first && newest ? spanLabel(first.ts, newest.ts) : "";
   const failed = members.filter((m) => m.failed).length;
   const starred = members.some((m) => m.starred);
   const unread = members.some((m) => m.unread);
@@ -105,6 +110,20 @@ export function PeerStack({
     ...new Map(members.filter((m) => m.avatar).map((m) => [m.avatar?.slug, m.avatar])).values(),
   ];
   const shown = faces.slice(0, 3);
+  const marks =
+    failed || starred ? (
+      <>
+        {failed ? (
+          <span className="shrink-0 whitespace-nowrap text-xs text-destructive-text">
+            ● {failed}
+            <span className="ps-word"> {w.failed}</span>
+          </span>
+        ) : null}
+        {starred ? (
+          <Icon name="Star" className="size-3 shrink-0 fill-current text-warning-text" />
+        ) : null}
+      </>
+    ) : null;
   const label = `${count} ${w.between}: ${who}, ${span}${failed ? `, ${failed} ${w.notSent}` : ""}`;
   return (
     <div
@@ -163,15 +182,21 @@ export function PeerStack({
                 <span className="hidden @lg:inline">&nbsp;·&nbsp;</span>
                 {count}
               </span>
+              {marks ? (
+                <span className="ml-2 flex shrink-0 items-center gap-1.5 font-normal @lg:hidden">
+                  {marks}
+                </span>
+              ) : null}
             </span>
             {open ? (
               <span className="block truncate text-xs text-muted-foreground">{w.fold}</span>
             ) : (
               <>
-                <span className="flex min-w-0 text-xs text-muted-foreground @lg:hidden">
-                  <span className="min-w-0 truncate">{who}</span>
-                  <span className="shrink-0 whitespace-nowrap tabular-nums">
-                    &nbsp;·&nbsp;{span}
+                <span className="ps-line2 min-w-0 text-xs text-muted-foreground @lg:hidden">
+                  <span className="shrink-0 whitespace-nowrap tabular-nums">{span}</span>
+                  <span className="ps-who">
+                    <span className="min-w-0 truncate">{who}</span>
+                    <span className="shrink-0 whitespace-nowrap">&nbsp;·&nbsp;</span>
                   </span>
                 </span>
                 <span className="hidden truncate text-xs text-muted-foreground @lg:block">
@@ -180,15 +205,8 @@ export function PeerStack({
               </>
             )}
           </span>
-          {failed ? (
-            <span className="shrink-0 whitespace-nowrap text-xs text-destructive-text">
-              ● {failed}
-              <span className="ps-word"> {w.failed}</span>
-            </span>
-          ) : null}
-          {starred ? (
-            <Icon name="Star" className="size-3 shrink-0 fill-current text-warning-text" />
-          ) : null}
+          {/* From @lg the marks sit at the right; below it they move to line 1. */}
+          <span className="hidden shrink-0 items-center gap-2.5 @lg:flex">{marks}</span>
           <span className="hidden shrink-0 whitespace-nowrap text-xs tabular-nums text-muted-foreground @lg:inline">
             {span}
           </span>
