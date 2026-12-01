@@ -18,7 +18,7 @@ import { z } from "zod";
 // store.run(y). The answer tool runs outside the queues and takes them one
 // after the other; routing up writes the owner's outbox inside the owner's queue.
 
-import { answerGrade } from "./delegate.ts";
+import { answerGrade, ROUTINE_CODE_REFUSAL, routineCodeBlocked } from "./delegate.ts";
 import { queueReturn } from "./exchange.ts";
 import { decideEdit, editOpen } from "./foreignEdit.ts";
 import { newQuestionId, QUESTION_ID_RE } from "./questions.ts";
@@ -301,13 +301,16 @@ export async function answerQuestion(
       }
       // The agent that requested the work answers its
       // questions and approves its technical steps, delegate or not.
-      const grade = answerGrade(rt, holder, held.owner, t);
+      // B-209 hole 2: routine-born work gets no approval to touch code or config.
+      const blocked = routineCodeBlocked(rt, holder, t, answer);
+      const grade = answerGrade(rt, holder, held.owner, t, answer);
       if (card) {
         // Only the agent that asked for the work (or a delegate) decides a card.
-        if (grade === "data")
+        if (answerGrade(rt, holder, held.owner, t, answer, false) === "data")
           throw new Error(
             "Only the agent that asked for this work decides its approval card; pass it up or leave it to the user.",
           );
+        if (blocked && args.decision === "allow") throw new Error(ROUTINE_CODE_REFUSAL);
         try {
           await decideCard(rt, held.owner, t, args.decision as "allow" | "deny", {
             by: holderName,

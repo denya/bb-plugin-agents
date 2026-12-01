@@ -151,6 +151,8 @@ export function answerGrade(
   answerer: string,
   owner: string,
   task?: Task,
+  about?: string,
+  routineRule = true,
 ): "delegate" | "requester" | "data" {
   if (isTainted(rt, answerer)) return "data";
   const e = turnEntry(rt, answerer);
@@ -162,14 +164,59 @@ export function answerGrade(
   if (turnOrigin(rt, answerer) === "routine") return "data";
   if (task?.routine || task?.fromRoutine) return "data";
   const tx = task?.exchange;
-  // Not origin "routine": the ruling (B-142) counts a requester's
-  // answer whatever its origin; open until the owner decides B-116 vs H4.
   if (tx?.tainted || tx?.origin === "say" || tx?.origin === "thread") return "data";
+  // B-209 hole 2 (ADR-0043): work a routine run asked for
+  // stays autonomous for non-destructive steps (drafts, notes, Notion,
+  // reading), but no answer approves changing, committing, releasing or
+  // reloading code or config for it. B-116 (wakes on results) is untouched.
+  if (routineRule && routineCodeBlocked(rt, answerer, task, about)) return "data";
   if (delegatesOf(rt, owner).includes(answerer)) return "delegate";
   // B-165 W5: the agent's own front desk, holding a card of its own work.
   if (answerer === owner && task?.needsYou?.askedOf === owner && task.needsYou.interactionId)
     return "requester";
   return requestersOf(owner, task).includes(answerer) ? "requester" : "data";
+}
+
+/**
+ * B-209 hole 2 (ADR-0043): words that ask to change, commit, push, merge, tag,
+ * release, publish, deploy, build or reload code or config. Over-matching is
+ * the safe side: the answer then reaches routine-born work as data only.
+ */
+const CODE_ACTION = new RegExp(
+  [
+    String.raw`\b(?:commit|push|merge|rebase|cherry-pick|release|tag|publish|deploy|reload|rebuild|build|bump|refactor|patch)(?:e?s|e?d|ing)?\b`,
+    String.raw`\b(?:code|source|config|configuration|settings|plugin|repo|repository|pull request|PR|lockfile|package\.json|bun\.lock)s?\b`,
+    String.raw`\b(?:git|bun|npm|npx|bunx)\s`,
+    String.raw`\.(?:ts|tsx|js|mjs)\b`,
+    "коммит|закоммит|пуш|запуш|мерж|смерж|релиз|деплой|перезагру|пересобер|сборк|собери|код|конфиг|плагин",
+  ].join("|"),
+  "iu",
+);
+
+/**
+ * B-209 hole 2 (ADR-0043): the answerer's turn or the work began in a routine
+ * run, and the question, card or answer touches code or config.
+ */
+export function routineCodeBlocked(
+  rt: Runtime,
+  answerer: string,
+  task?: Task,
+  about?: string,
+): boolean {
+  const x = exchangeOfTurn(rt, answerer);
+  if (x?.origin !== "routine" && task?.exchange?.origin !== "routine") return false;
+  const text = `${about ?? ""}\n${task?.needsYou?.text ?? ""}`;
+  if (touchesCode(text)) return true;
+  // An approval card with no words to judge: the safe side.
+  return !!task?.needsYou?.interactionId && !text.trim();
+}
+
+/** Refusal of an approval that would let routine-born work touch code or config. */
+export const ROUTINE_CODE_REFUSAL =
+  "Refused: a routine run started this work, and work a routine started may not change, commit, release or reload code or config on an agent's approval (the user's rule, 01.12). Deny it, or pass it up; only the user's own yes approves that.";
+
+export function touchesCode(text: string): boolean {
+  return CODE_ACTION.test(text);
 }
 
 /** The answer counts for technical steps of the work (delegate or requester). */

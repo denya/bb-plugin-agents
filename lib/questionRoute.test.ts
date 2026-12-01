@@ -241,7 +241,9 @@ test("the answer revives the same task as rev 2 with the delegate line; a second
 test("ruling 01.12: a requester that is not a delegate answers; the card settles, rev 2, nothing for the owner", async () => {
   const w = await world();
   expect(w.rt.store.require(TINK).agent.delegates).not.toContain(HUB);
-  const t = await w.work({ asker: HUB, origin: "routine" });
+  // Not origin "routine": since B-209 hole 2 (ADR-0043) a routine-born commit
+  // question is not the requester's to answer (tested below).
+  const t = await w.work({ asker: HUB });
   const before = w.rt.store.view(TINK).length;
   await w.asks(t, "Commit to main or to a branch?");
   expect(t.needsYou?.askedOf).toBe(HUB);
@@ -854,4 +856,74 @@ test("B-209 hole 1: a result of routine-born work goes back with origin routine 
     | UserEntry
     | undefined;
   if (inLead) expect(inLead.sender).toMatchObject({ exchange: { tainted: true } });
+});
+
+// B-209 hole 2 (AGT-188), ADR-0043: work a routine run asked
+// for stays autonomous for non-destructive steps, but no agent's answer approves
+// changing, committing, releasing or reloading code or config for it.
+test("B-209 hole 2: routine-origin approval of a code, commit, release or reload step is refused", async () => {
+  const { answerGrade, touchesCode, ROUTINE_CODE_REFUSAL } = await import("./delegate.ts");
+  for (const q of [
+    "Commit and push the fix to main?",
+    "Cut release 0.3.1?",
+    "Reload the plugin with bb plugin reload agents?",
+    "Change lib/delegate.ts and the plugin config?",
+    "Закоммитить и перезагрузить плагин?",
+  ])
+    expect(touchesCode(q)).toBe(true);
+  const w = await world();
+  const t = await w.work({ asker: LEAD, origin: "routine" });
+  await w.asks(t, "Commit the change and reload the plugin?");
+  await drainReturns(w.rt);
+  w.inbox(LEAD);
+  expect(answerGrade(w.rt, LEAD, TINK, t, "yes")).toBe("data");
+  await answerQuestion(w.rt, LEAD, { id: t.needsYou?.questionId as string, answer: "yes" });
+  const sent = w.sends.at(-1)?.text ?? "";
+  expect(sent).toContain("not the user's permission");
+  expect(sent).not.toContain("delegate for technical work");
+  // An approval card of such work: allow is refused, deny stays the safe side.
+  const card = await w.work({ asker: LEAD, origin: "routine" }, {
+    state: "needs_you",
+    needsYou: {
+      type: "question",
+      text: "Bash: git commit -am fix && git push",
+      interactionId: "int_c",
+      questionId: "q_card00001",
+      askedOf: LEAD,
+    },
+  } as never);
+  expect(answerGrade(w.rt, LEAD, TINK, card, "allow")).toBe("data");
+  w.rt.store.require(LEAD).exchanges.questions = [
+    ...(w.rt.store.require(LEAD).exchanges.questions ?? []),
+    {
+      id: "q_card00001",
+      owner: TINK,
+      task: card.ref,
+      revision: card.revision,
+      exchange: card.exchange?.id,
+      title: card.title,
+      state: "open",
+    } as never,
+  ];
+  await expect(
+    answerQuestion(w.rt, LEAD, { id: "q_card00001", decision: "allow" }),
+  ).rejects.toThrow(ROUTINE_CODE_REFUSAL);
+});
+
+test("B-209 hole 2: non-destructive routine-born work is still answered as before", async () => {
+  const { answerGrade, touchesCode } = await import("./delegate.ts");
+  for (const q of [
+    "Save the draft to Notion?",
+    "Which of the two letters goes into the notes?",
+    "Read the last 50 messages of the chat?",
+  ])
+    expect(touchesCode(q)).toBe(false);
+  const w = await world();
+  const t = await w.work({ asker: LEAD, origin: "routine" });
+  await w.asks(t, "Save the draft to Notion?");
+  await drainReturns(w.rt);
+  w.inbox(LEAD);
+  expect(answerGrade(w.rt, LEAD, TINK, t, "yes")).toBe("delegate");
+  await answerQuestion(w.rt, LEAD, { id: t.needsYou?.questionId as string, answer: "yes" });
+  expect(w.sends.at(-1)?.text).toContain("delegate for technical work");
 });

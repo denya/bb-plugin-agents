@@ -108,7 +108,8 @@ async function world() {
       needsYou: null,
       result: null,
       createdAt: new Date().toISOString(),
-      exchange: { id: `x_${ref}`, asker, depth: 1, chain: [asker, TINK], origin: "routine" },
+      exchange: { id: `x_${ref}`, asker, depth: 1, chain: [asker, TINK], origin: "agent" },
+      // Not origin "routine": B-209 hole 2 (ADR-0043) keeps code steps of routine-born work from agents.
     } as unknown as Task;
     if (asker === TINK) t.exchange = undefined;
     rt.store.require(TINK).tasks.tasks.push(t);

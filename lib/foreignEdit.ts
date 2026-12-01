@@ -8,7 +8,14 @@
 // Locking (lib/exchange.ts rule): nothing inside store.run(x) calls
 // store.run(y). decideEdit runs outside the queues and takes them in turn.
 
-import { answerGrade, delegateOfTurn, requesterOfTurn, requestersOf } from "./delegate.ts";
+import {
+  answerGrade,
+  delegateOfTurn,
+  ROUTINE_CODE_REFUSAL,
+  requesterOfTurn,
+  requestersOf,
+  routineCodeBlocked,
+} from "./delegate.ts";
 import { askerOfTurn, exchangeOfTurn, noteDeadEnd, queueReturn } from "./exchange.ts";
 import { syncSessionMode } from "./permission.ts";
 import { CARD_DENY_MS, hopsAbove } from "./questionRoute.ts";
@@ -302,8 +309,11 @@ export async function decideEdit(
     if (!f || f.e.state !== "open" || f.e.askedOf !== holder)
       return { state: `already settled: ${f?.e.state ?? "the work is gone"}` };
     const { task, e } = f;
-    if (answerGrade(rt, holder, held.owner, task) === "data")
+    if (answerGrade(rt, holder, held.owner, task, e.message, false) === "data")
       throw new Error("Decide it from a turn of your own, not one begun by someone else's text.");
+    // B-209 hole 2: routine-born work gets no change to code or config.
+    if (args.decision === "allow" && routineCodeBlocked(rt, holder, task, e.message))
+      throw new Error(ROUTINE_CODE_REFUSAL);
     if (args.pass) {
       const next = hopsAbove(rt, held.owner, task, holder).find((s) => s !== e.from);
       if (!next) throw new Error("No agent is above you: allow or deny it yourself.");
