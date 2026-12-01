@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.2.51
+
+- Work no longer hangs or dies quietly. Every ten minutes the plugin checks
+  running work: a worker whose thread was archived or deleted ends as
+  stopped with the reason, and whoever asked for it is told; a worker that
+  went idle without a result is asked once to finish; one silent for 30
+  minutes (60 with the browser) is stopped and told to go on, then restarted
+  in a new thread on the same model; a thread in error is retried, then
+  restarted. Each piece of work gets at most 3 such fixes, an agent at most 6
+  an hour; after that the card says why it failed.
+- Work that hits a model's usage limit goes on on the next model of a
+  fallback row in the settings («Fallback models»: Opus 5.5 → Codex → Neon;
+  «for work on Fable»: Fable → Opus 5.5 → Codex), a model you picked
+  included. A model-only limit (Fable) continues in the same thread; a limit
+  of the whole account starts a new thread in the same workspace with a
+  handover. The card says «Opus 5.5 is at its limit until 03:00; runs on
+  Codex», and the result carries that line once. The plugin waits a minute
+  for BB's own retry first, and new work skips a model that is at its limit.
+- A worker start whose workspace could not be made says why, and a passing
+  failure is retried once.
+
 ## 0.2.50
 
 - The Marketplace listing has a block «Unlike other plugins»: Bots and Bots
