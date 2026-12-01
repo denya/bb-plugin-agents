@@ -242,6 +242,11 @@ export interface NeedsYou {
   askedOfAt?: string;
   /** The one re-wake of a silent hop was sent. */
   rewokenAt?: string;
+  /**
+   * The question is about money, messages to people
+   * or privacy (the question check said so): only the user answers it.
+   */
+  ownerOnly?: boolean;
 }
 
 /** B-142: how a question shown in the chat was settled. */

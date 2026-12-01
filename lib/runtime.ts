@@ -19,7 +19,13 @@ import {
   unprebindPlace,
   withScreenLink,
 } from "./computer.ts";
-import { type ApprovalChecker, delegatesOf, threadApprovalChecker } from "./delegate.ts";
+import {
+  type ApprovalChecker,
+  delegatesOf,
+  type QuestionChecker,
+  threadApprovalChecker,
+  threadQuestionChecker,
+} from "./delegate.ts";
 import { askerOfTurn, returnFor, returnForEnded } from "./exchange.ts";
 import { type FileContext, fileLinks } from "./files.ts";
 import { chatNum, newAttachmentHandle, newTicket } from "./ids.ts";
@@ -307,6 +313,8 @@ export class Runtime {
   verifier: Verifier = threadVerifier;
   /** The approval check for delegates and quoted user words; tests put a fake here. */
   approvalChecker: ApprovalChecker = threadApprovalChecker;
+  /** Whether an agent may answer a question of work it requested (B-142); tests put a fake here. */
+  questionChecker: QuestionChecker = threadQuestionChecker;
 
   constructor(
     readonly bb: BbPluginApi,

@@ -1,5 +1,5 @@
 // Probe-gated routines (B-139) on synthetic databases: guard, cursor, clock, poke.
-import { describe, expect, setSystemTime, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
 import { mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -41,6 +41,15 @@ const caps = (agent = 0, all = 0) => ({
   all: { used: all, limit: 1500 },
 });
 const at = (ms: number) => new Date(ms).toISOString();
+
+// Runs and tasks stamp the real clock; pin it to the simulated day, so the
+// tests do not depend on today's date.
+beforeEach(() => {
+  setSystemTime(new Date(T0));
+});
+afterEach(() => {
+  setSystemTime();
+});
 
 describe("guard", () => {
   const p = (charges: number[], extra = {}) => ({
@@ -231,8 +240,6 @@ describe("save", () => {
 
 describe("clock", () => {
   test("24 h at 15 min: 96 checks, no run without a new message, one run per burst", async () => {
-    // Runs and tasks stamp the real clock; pin it to the simulated day.
-    setSystemTime(new Date(T0));
     const { rt, wa, spawned } = await setup();
     await saveWatcher(rt, { sources: [{ kind: "wa-db", jids: [A] }], everyMinutes: 15 }, T0);
     let reads = 0;
@@ -259,7 +266,6 @@ describe("clock", () => {
       }
     } finally {
       probeIO.sql = real;
-      setSystemTime();
     }
     expect(reads).toBeGreaterThanOrEqual(96);
     expect(spawned).toHaveLength(1);

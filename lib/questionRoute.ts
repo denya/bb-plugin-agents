@@ -185,13 +185,42 @@ export async function answerQuestion(
   const answer = args.answer?.trim() ?? "";
   if (!args.pass && !answer) throw new Error("Give an answer, or pass: true.");
   const holderName = nameOf(rt, holder);
+  // Money, messages to people and privacy stay the
+  // user's. The check runs outside the queues; the owner's queue re-checks the wait.
+  let ownerOnly: string | null = null;
+  if (!args.pass) {
+    const asked = rt.store.get(held.owner)?.tasks.tasks.find((t) => t.ref === held.task);
+    const o = await rt.questionChecker(rt, {
+      agentName: nameOf(rt, held.owner),
+      answererName: holderName,
+      title: held.title,
+      question: asked?.needsYou?.text ?? "",
+      answer,
+    });
+    rt.bb.log.info(
+      `question check ${"verdict" in o ? (o.verdict.ok ? "pass" : "fail") : "outage"} (${o.model}, ${o.ms} ms) for ${held.owner}`,
+    );
+    if ("outage" in o)
+      throw new Error(
+        `Refused: the question check is unavailable (${o.outage}), so the answer was not given. Try again later.`,
+      );
+    if (!o.verdict.ok) ownerOnly = o.verdict.reason || "only the user answers this";
+  }
   // The owner's queue: the compare-and-set and the send to the same task.
   const outcome = await rt.store.run(
     held.owner,
-    async (): Promise<{ settled: string } | { passed: string | null } | { answered: true }> => {
+    async (): Promise<
+      { settled: string } | { passed: string | null } | { answered: true } | { user: string }
+    > => {
       const task = rt.store.require(held.owner).tasks.tasks.find((t) => t.ref === held.task);
       if (!waitsOn(task, held)) return { settled: task ? task.state : "the work is gone" };
       const t = task as Task;
+      if (ownerOnly) {
+        // One card for the user; the answer is not given and the work still waits.
+        if (t.needsYou) t.needsYou.ownerOnly = true;
+        await toUser(rt, held.owner, t);
+        return { user: ownerOnly };
+      }
       if (args.pass) {
         const next = hopsAbove(rt, held.owner, t, holder)[0];
         if (!next)
@@ -226,10 +255,19 @@ export async function answerQuestion(
   await rt.store.run(holder, async () => {
     const h = (rt.store.require(holder).exchanges.questions ?? []).find((x) => x.id === args.id);
     if (!h) return;
-    h.state = "settled" in outcome ? "settled" : "passed" in outcome ? "passed" : "answered";
+    h.state =
+      "settled" in outcome
+        ? "settled"
+        : "passed" in outcome || "user" in outcome
+          ? "passed"
+          : "answered";
     await rt.store.saveExchanges(holder);
   });
   if ("settled" in outcome) return { state: `already settled: ${outcome.settled}` };
+  if ("user" in outcome)
+    return {
+      state: `refused: only the user answers this (${outcome.user}). The question went to the user; the work waits on them.`,
+    };
   if ("passed" in outcome)
     return outcome.passed
       ? { state: "passed", to: nameOf(rt, outcome.passed) }

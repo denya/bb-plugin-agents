@@ -165,7 +165,10 @@ gets the question as a message of the worker's agent and answers it with
 continues (the requester's answer counts for technical steps of that work; a
 delegate's also beyond it). A question behind a card
 (an approval in the worker's thread) still goes to the user; no agent's answer
-settles it. The first answer wins; a later one gets «already
+settles it. Before an agent's answer is given, a question check (rule 1 and
+the never-ok list of the approval check) asks whether it is about money,
+messages to people or privacy; if so, the answer is refused and the question
+goes to the user, once, and no agent's follow-up settles it. The first answer wins; a later one gets «already
 settled». An agent that cannot answer passes it one hop up (`pass: true`,
 to the agent that asked the asker); the top agent asks the user itself. A question also
 moves one hop up when its hop is archived, after 6 h of silence (one re-wake at

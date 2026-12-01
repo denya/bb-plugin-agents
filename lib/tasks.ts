@@ -9,6 +9,7 @@ import {
   approveForTurn,
   delegateBriefLine,
   delegateOfTurn,
+  requesterOfTurn,
   technicalDelegateOfTurn,
 } from "./delegate.ts";
 import { exchangeBriefLine, exchangeOfTurn, turnEntry, wakeTask } from "./exchange.ts";
@@ -400,7 +401,7 @@ export async function startTask(
   // B-142: says where a question goes only where questionTarget routes it.
   const routed =
     !!exchange && exchange.asker !== slug && sentBy === exchange.asker && !args.computer;
-  const brief = `${args.brief.trim()}\n${await briefFooter(rt, slug, args, place)}${exchange ? `\n${technicalDelegateOfTurn(rt, slug) ? delegateBriefLine(askerName, routed) : exchangeBriefLine(askerName, routed)}` : ""}`;
+  const brief = `${args.brief.trim()}\n${await briefFooter(rt, slug, args, place)}${exchange ? `\n${technicalDelegateOfTurn(rt, slug) ? delegateBriefLine(askerName, routed) : exchangeBriefLine(askerName, routed, requesterOfTurn(rt, slug) !== null)}` : ""}`;
   const now = new Date().toISOString();
   const task: Task = {
     ref,

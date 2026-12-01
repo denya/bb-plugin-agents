@@ -196,6 +196,7 @@ test("in an exchange turn the plugin refuses what needs the user", async () => {
   expect(exchangeBriefLine("A")).not.toContain("wait for them");
   expect(exchangeBriefLine("A")).toContain("goes to «A» first");
   expect(exchangeBriefLine("A")).toContain("answers and approvals count for technical steps");
+  expect(exchangeBriefLine("A", true, false)).not.toContain("approvals count");
 });
 
 test("pair, hour and day limits with a fake clock", async () => {

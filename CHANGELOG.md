@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.46
+
+- A question about money, messages to people or privacy goes to you even
+  when no card comes with it. The agent that asked for the work cannot answer
+  it for you: its answer is refused, and you get the question once.
+
 ## 0.2.45
 
 - Agents may give each other instructions, approvals and answers (your

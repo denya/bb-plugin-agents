@@ -84,6 +84,8 @@ export async function fakeRuntime(
   const rt = new Runtime(bb, store, roles, testSettings);
   // The send check passes unless a test says otherwise.
   rt.verifier = async () => ({ verdict: { ok: true }, model: "fake/check", ms: 0 });
+  // An agent may answer the questions of work it requested unless a test says otherwise.
+  rt.questionChecker = async () => ({ verdict: { ok: true }, model: "fake/check", ms: 0 });
   rt.personalProjectId = "proj_personal";
   // Tests send at once; the hold-window tests set it themselves.
   rt.holdMs = 0;

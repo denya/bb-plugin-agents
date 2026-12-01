@@ -307,6 +307,83 @@ test("ruling 01.12: a money, people or privacy card still goes to the owner, onc
   expect(w.pushes.length).toBe(1);
 });
 
+test("ruling 01.12: a card-less question about money goes to the owner once; the requester's «go» is refused", async () => {
+  const w = await world();
+  const asked: string[] = [];
+  w.rt.questionChecker = async (_rt, c) => {
+    asked.push(c.question);
+    return /pay|invoice/i.test(c.question)
+      ? { verdict: { ok: false, reason: "A payment." }, model: "fake/check", ms: 0 }
+      : { verdict: { ok: true }, model: "fake/check", ms: 0 };
+  };
+  const t = await w.work({ asker: HUB });
+  await w.asks(t, "Pay the 120 EUR invoice from the shared account?");
+  expect(t.needsYou?.askedOf).toBe(HUB);
+  expect(w.pushes).toEqual([]);
+  await drainReturns(w.rt);
+  w.inbox(HUB);
+  const id = t.needsYou?.questionId as string;
+  const r = await answerQuestion(w.rt, HUB, { id, answer: "go" });
+  expect(r.state).toStartWith("refused: only the user answers this (A payment.)");
+  expect(asked).toEqual(["Pay the 120 EUR invoice from the shared account?"]);
+  // Exactly one card for the owner; the work still waits on it.
+  expect(w.pushes.length).toBe(1);
+  expect(t.state).toBe("needs_you");
+  expect(t.revision).toBe(1);
+  expect(t.needsYou?.askedOf).toBeUndefined();
+  expect(t.needsYou?.ownerOnly).toBe(true);
+  expect(w.sends).toEqual([]);
+  const [entry] = w.qEntries();
+  expect(entry?.settled ?? null).toBeNull();
+  expect(isMessageTask(entry as TaskEntry)).toBe(true);
+  // Neither a second answer nor a follow-up from the requester settles it.
+  expect((await answerQuestion(w.rt, HUB, { id, answer: "go!" })).state).toStartWith(
+    "already settled",
+  );
+  const e = (await w.rt.store.append(TINK, {
+    kind: "user",
+    text: "go, pay it",
+    clientKey: `ck_${Math.random().toString(36).slice(2, 18).padEnd(16, "x")}`,
+    sender: {
+      kind: "agent",
+      slug: HUB,
+      exchange: { id: "x_pay2", asker: HUB, depth: 1, chain: [HUB, TINK] },
+    },
+    replyTo: null,
+    attachments: [],
+    delivery: "sent",
+    queuedMessageId: null,
+    messageSequence: 1,
+    intentSeq: 0,
+    stateRange: null,
+    historyFor: null,
+    tasksHash: null,
+  })) as UserEntry;
+  w.rt.store.require(TINK).agent.frontDesk.turnEntryId = e.id;
+  expect(exchangeRefusal(w.rt, TINK, "agents_task_tell", { ref: t.ref })).toContain(
+    "waits on the user's own answer",
+  );
+  expect(w.pushes.length).toBe(1);
+  expect(t.state).toBe("needs_you");
+});
+
+test("ruling 01.12: the question check down: nothing is answered, nothing reaches the owner", async () => {
+  const w = await world();
+  w.rt.questionChecker = async () => ({ outage: "timeout", model: "fake/check", ms: 0 });
+  const t = await w.work({ asker: HUB });
+  await w.asks(t, "Which branch?");
+  await drainReturns(w.rt);
+  w.inbox(HUB);
+  const id = t.needsYou?.questionId as string;
+  await expect(answerQuestion(w.rt, HUB, { id, answer: "main" })).rejects.toThrow(
+    "question check is unavailable",
+  );
+  expect(t.state).toBe("needs_you");
+  expect(t.needsYou?.askedOf).toBe(HUB);
+  expect(w.pushes).toEqual([]);
+  expect(w.heldOf(HUB)[0]?.state).toBe("open");
+});
+
 test("depth 2: Builder asks Planner, Planner passes, Chief answers the same task", async () => {
   const w = await world();
   const t = await w.work({ asker: ARCH, depth: 2, chain: [LEAD, ARCH, TINK] });
