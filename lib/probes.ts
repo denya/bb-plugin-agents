@@ -61,6 +61,8 @@ export interface ProbePending {
   firedAt: string;
   /** B-191: every fresh message id the run covers, Telegram included. */
   keys?: string[];
+  /** B-183: what started it: the clock's check or a poke. */
+  why?: CheckWhy;
 }
 
 /** B-191: a message id the user was already told about, and by whom (a task ref or `run:<id>`). */
@@ -154,6 +156,7 @@ const probeZ = z.object({
       seenAdd: z.array(z.string()),
       firedAt: isoZ,
       keys: z.array(z.string()).optional(),
+      why: z.enum(["clock", "poke"]).optional(),
     })
     .nullable(),
   charges: z.array(isoZ),
@@ -444,7 +447,10 @@ export function settleGate(
   lastOut: Readonly<Record<string, number>>,
   now: number,
 ): SettleGate {
-  const dated = fresh.filter((f): f is { key: string; at: number } => typeof f.at === "number");
+  // A row dated more than a minute ahead (clock skew, a bad store) never holds a run.
+  const dated = fresh.filter(
+    (f): f is { key: string; at: number } => typeof f.at === "number" && f.at <= now + MINUTE,
+  );
   if (!dated.length) return { ok: true };
   const settle = (p.settleSeconds ?? SETTLE_SECONDS) * 1000;
   const maxWait = (p.maxWaitMinutes ?? MAX_WAIT_MINUTES) * MINUTE;
@@ -1088,6 +1094,7 @@ async function checkProbeOnce(
           seenAdd,
           firedAt,
           keys: fresh.map((f) => f.id),
+          why: p.pokedAt ? "poke" : "clock",
         };
         pendingSet = true;
       },
@@ -1154,10 +1161,22 @@ export async function probeRunSettled(rt: Runtime, slug: string, task: Task): Pr
   if (!task.routine) return;
   const file = await loadProbes(rt, slug);
   const p = file.probes.find((x) => x.pending?.run === task.routine?.run);
+  const cause = p?.pending?.why ?? "clock";
   if (p && settlePending(rt, slug, p, Date.now())) {
     await saveProbes(rt, slug);
-    await probeRunMetric(rt, slug, p.routineId, task);
+    await probeRunMetric(rt, slug, p.routineId, task, cause);
   }
+}
+
+/**
+ * Whether a routine run's end wakes the agent's front desk (a turn on the
+ * agent's own model): a result that is not quiet and not a failure, or a
+ * question routed to an agent. The same rule onWorkerOutcome follows.
+ */
+export function routineRunWakesDesk(task: Task): boolean {
+  if (task.state === "needs_you") return !!task.needsYou?.viaAgent;
+  if (!task.wake || (task.state !== "done" && task.state !== "review")) return false;
+  return !(task.routine?.quiet || task.result?.text === "");
 }
 
 /** B-183: how a probe-started run ended, and its tokens and cost when BB reports them. */
@@ -1168,7 +1187,13 @@ export function probeRunOutcome(task: Task): "reported" | "quiet" | "question" |
   return "reported";
 }
 
-async function probeRunMetric(rt: Runtime, slug: string, routine: string, task: Task) {
+async function probeRunMetric(
+  rt: Runtime,
+  slug: string,
+  routine: string,
+  task: Task,
+  cause: CheckWhy,
+) {
   const outcome = probeRunOutcome(task);
   let usage: { usedTokens?: number; cost?: { amount: number; currency: string } } | null = null;
   if (task.threadId)
@@ -1183,8 +1208,9 @@ async function probeRunMetric(rt: Runtime, slug: string, routine: string, task: 
   rt.metric(slug, {
     kind: "probe-run",
     routine,
+    cause,
     outcome,
-    desk: task.wake && outcome !== "quiet",
+    desk: routineRunWakesDesk(task),
     ...(typeof usage?.usedTokens === "number" ? { tokens: usage.usedTokens } : {}),
     ...(usage?.cost && Number.isFinite(usage.cost.amount)
       ? { cost: { amount: usage.cost.amount, currency: usage.cost.currency } }

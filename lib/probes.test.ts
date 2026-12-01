@@ -633,6 +633,8 @@ describe("B-182 settle", () => {
       settleGate(P, [{ key: k, at: T0 + 2 * MINUTE }], { [k]: T0 + MINUTE }, T0 + 5 * MINUTE),
     ).toEqual({ ok: true });
     expect(settleGate(P, [{ key: "gmail:me" }], {}, T0)).toEqual({ ok: true });
+    // A row dated ahead of now (clock skew) never holds a run.
+    expect(settleGate(P, [{ key: k, at: T0 + 2 * HOUR }], {}, T0)).toEqual({ ok: true });
   });
 });
 
@@ -733,5 +735,7 @@ test("B-183: a probe check and a probe run land in metrics.jsonl with codes only
       ["probe-run", "reported", null],
     ]),
   );
+  const runLine = lines.find((l) => l.kind === "probe-run");
+  expect(runLine).toMatchObject({ cause: "clock", desk: run.wake });
   expect(JSON.stringify(lines)).not.toContain("synthetic");
 });

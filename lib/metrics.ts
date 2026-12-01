@@ -28,10 +28,12 @@ export type MetricEvent =
   | {
       kind: "probe-run";
       routine: string;
+      /** What started it: the clock's check or a poke from outside. */
+      cause?: "clock" | "poke";
       outcome: "reported" | "quiet" | "question" | "failed";
       /** It woke the agent's front desk (a turn on the agent's own model). */
       desk: boolean;
-      /** The worker thread's tokens and cost when BB reports them. */
+      /** The worker thread's context tokens at the end (occupancy, not a total) and its cost, when BB reports them. */
       tokens?: number;
       cost?: { amount: number; currency: string };
     };
@@ -73,6 +75,7 @@ export interface ProbeStats {
   checks: number;
   changes: number;
   runs: number;
+  pokes: number;
   quiet: number;
   questions: number;
   failed: number;
@@ -96,6 +99,7 @@ const newProbeStats = (): ProbeStats => ({
   checks: 0,
   changes: 0,
   runs: 0,
+  pokes: 0,
   quiet: 0,
   questions: 0,
   failed: 0,
@@ -182,6 +186,7 @@ export async function readStats(root: string, days = 7, now = Date.now()): Promi
         }
         const p = probeOf(s, l.routine);
         p.runs += 1;
+        if (l.cause === "poke") p.pokes += 1;
         if (l.outcome === "quiet") p.quiet += 1;
         else if (l.outcome === "question") p.questions += 1;
         else if (l.outcome === "failed") p.failed += 1;
@@ -216,9 +221,9 @@ export function probeLines(s: Stats, names: Record<string, string> = {}): string
       const spend = cost
         ? `cost ${cost}${p.tokenRuns < p.runs ? ` (${p.runs - p.tokenRuns} runs unknown)` : ""}`
         : p.tokenRuns
-          ? `${p.tokens} tokens in ${p.tokenRuns} runs, cost not reported`
+          ? `context at the end ${p.tokens} tokens over ${p.tokenRuns} runs, cost not reported`
           : "cost not reported";
-      return `- ${names[id] ? `«${names[id]}» ` : ""}(${id}): ${p.checks} checks, ${p.changes} with changes, ${p.runs} runs (${quietShare}, ${p.questions} questions, ${p.failed} failed, ${p.desk} woke the agent), waits: ${p.waits.settle} settle, ${p.waits.owner} user writing, ${p.waits.cap} caps; ${spend}.`;
+      return `- ${names[id] ? `«${names[id]}» ` : ""}(${id}): ${p.checks} checks, ${p.changes} with changes, ${p.runs} runs (${p.pokes} by poke, ${quietShare}, ${p.questions} questions, ${p.failed} failed, ${p.desk} woke the agent), waits: ${p.waits.settle} settle, ${p.waits.owner} user writing, ${p.waits.cap} caps; ${spend}.`;
     });
 }
 

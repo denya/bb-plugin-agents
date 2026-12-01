@@ -88,7 +88,13 @@ test("B-183: probe lines per routine: checks, changes, runs, quiet share, waits,
     tokens: 9000,
     cost: { amount: 0.25, currency: "USD" },
   });
-  await m({ kind: "probe-run", routine: "rt_aaaaaaaa", outcome: "reported", desk: true });
+  await m({
+    kind: "probe-run",
+    routine: "rt_aaaaaaaa",
+    cause: "poke",
+    outcome: "reported",
+    desk: true,
+  });
   await appendFile(
     join(root, METRICS_FILE),
     '{"at":"2026-12-08T12:00:00.000Z","slug":"s","kind":"probe-run"}\n',
@@ -110,7 +116,7 @@ test("B-183: probe lines per routine: checks, changes, runs, quiet share, waits,
   const text = statsText(s, { rt_aaaaaaaa: "Seller: Buyers" });
   expect(text).toContain("Probe routines:");
   expect(text).toContain(
-    "«Seller: Buyers» (rt_aaaaaaaa): 4 checks, 3 with changes, 2 runs (50 % quiet",
+    "«Seller: Buyers» (rt_aaaaaaaa): 4 checks, 3 with changes, 2 runs (1 by poke, 50 % quiet",
   );
   expect(text).toContain("waits: 1 settle, 1 user writing, 0 caps; cost 0.25 USD (1 runs unknown)");
   expect(text).toContain("2 broken lines skipped");
