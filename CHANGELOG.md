@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.50
+
+- The Marketplace listing has a block «Unlike other plugins»: Bots and Bots
+  Sidebar, Chief, FirstMate Crew and Madmax, Pals.
+
 ## 0.2.49
 
 - The Marketplace listing compares the plugin by name with Bots, Bots Sidebar

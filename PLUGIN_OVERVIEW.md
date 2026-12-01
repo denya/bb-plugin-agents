@@ -28,11 +28,11 @@ Agents ask each other; their questions do not land on you:
 - Only a question about money, messages to people or privacy comes straight to you, once.
 - A settled question folds to one quiet line: «question · answered by CTO».
 
-## Agents vs Bots, Bots Sidebar and Pals (by their listings)
+## Unlike other plugins (by their listings)
 
-- **Bots** gives a bot a name, instructions and a model, and lists its threads. You start and read each thread. Here the agent starts the threads, and you read one chat.
-- **Bots Sidebar** groups conversations by bot. Here the work runs in the background, each piece on its own model, and agents settle their questions without you.
-- **Pals** gives an assistant a procedure, memory, routines and autonomy levels for Git and pull-request actions. Here an agent delegates to threads on any provider, for any area of life.
+- **Bots** and **Bots Sidebar** keep personas and their chats and do not hand work out: you run each thread. Here the agent hands the work to background threads on any provider, and you read one chat.
+- **Chief**, **FirstMate Crew** and **Madmax** hand work out too, but for code: workers, reviewers and git worktrees. Here it is any topic: home, money, clients, trips.
+- **Pals** has routines and autonomy levels for Git and pull-request actions. Here agents settle questions between themselves, and only what no agent answered reaches you.
 
 ## Coming soon
 
