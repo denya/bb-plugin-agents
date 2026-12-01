@@ -519,6 +519,8 @@ export interface TaskEntry extends ChatBase {
   askedOf?: string;
   /** B-142: the question is settled (a patch line sets it; the text never changes). */
   settled?: QuestionSettled;
+  /** B-144: a result of agent-requested work went back to this agent (its name); not unread here. */
+  returnedTo?: string;
 }
 
 export interface NoticeEntry extends ChatBase {
@@ -779,6 +781,8 @@ export interface ExchangeItem {
   parent?: { id: string; asker: string };
   /** B-142: questions the receiver's work sent back on this ask (cap 3). */
   questions?: number;
+  /** B-141: the work behind this ask failed, stopped or never started; not counted in the pair cap. */
+  workFailed?: boolean;
 }
 
 /** B-142: a worker's question routed to an agent. */
@@ -826,6 +830,8 @@ export interface PendingReturn {
    * not wake the asker; the result that follows does (B-033).
    */
   receipt?: boolean;
+  /** B-141, kind "result": the work failed, stopped or never started. */
+  failed?: boolean;
 }
 
 export interface ExchangesJson {

@@ -26,7 +26,7 @@ import {
   threadApprovalChecker,
   threadQuestionChecker,
 } from "./delegate.ts";
-import { askerOfTurn, returnFor, returnForEnded } from "./exchange.ts";
+import { askerOfTurn, returnFor, returnForEnded, returnsTo } from "./exchange.ts";
 import { type Link, linkKey, nextLink, parseChain } from "./fallback.ts";
 import { type FileContext, fileLinks } from "./files.ts";
 import { chatNum, newAttachmentHandle, newTicket } from "./ids.ts";
@@ -299,6 +299,12 @@ export interface DoctorReport {
     frontDesk: string;
     notes: string[];
   }>;
+}
+
+/** B-144: a result card of agent-requested work names the agent it went back to. */
+function returnedTo(rt: Runtime, slug: string, task: Task): { returnedTo?: string } {
+  const to = returnsTo(rt, slug, task);
+  return to ? { returnedTo: to } : {};
 }
 
 export class Runtime {
@@ -2005,6 +2011,9 @@ export class Runtime {
       ...(extra.askedBy ? { askedBy: extra.askedBy } : {}),
       ...(extra.cardId ? { cardId: extra.cardId } : {}),
       ...(extra.askedOf ? { askedOf: extra.askedOf } : {}),
+      ...(event === "result" || event === "review" || event === "failed"
+        ? returnedTo(this, slug, task)
+        : {}),
       eventKey: key,
     }) as Promise<TaskEntry | null>;
   }
@@ -2987,8 +2996,13 @@ export class Runtime {
     if (added) await this.notify(slug, task, q.text, "needs_you");
   }
 
+  /** Every push to the user's phone goes through here (tests count the calls). */
   async notify(slug: string, task: Task, text: string, kind: "result" | "review" | "needs_you") {
     if (kind === "needs_you" ? !this.settings.notifyNeedsYou : !this.settings.notifyResults) return;
+    // B-144: a result of work another agent asked for goes back to that agent
+    // (the exchange return), not to the user's phone. A question the user must
+    // answer (money, people, privacy, a card) still pushes.
+    if (kind !== "needs_you" && returnsTo(this, slug, task)) return;
     // Test agents never push.
     if (isSandbox(slug)) return;
     const record = this.store.require(slug);

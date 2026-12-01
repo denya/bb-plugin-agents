@@ -215,7 +215,7 @@ test("pair, hour and day limits with a fake clock", async () => {
     ask(rt, "sandbox-a", { agent: to, request: "x" }, { now: t0 + min * 60_000, direct: true });
   for (let i = 0; i < 3; i++) expect(await go("sandbox-b", i)).toEqual({ state: "sent" });
   expect(await go("sandbox-b", 3)).toMatchObject({
-    refused: expect.stringContaining("three times"),
+    refused: expect.stringContaining("3 times in ten minutes"),
   });
   expect(await go("sandbox-b", 13)).toEqual({ state: "sent" }); // pair window passed; 4 this hour
   expect(await go("sandbox-c", 14)).toEqual({ state: "sent" });
@@ -291,15 +291,19 @@ test("one answer and at most three results return; the rest stay", async () => {
     "result",
     "result",
   ]);
-  // An ask made in the asker's return turn has depth 2 in the same chain.
+  // The return turn still belongs to the exchange (its refusals hold) ...
   runTurn(rt, "sandbox-a", (back[0] as UserEntry).id);
   expect(exchangeOfTurn(rt, "sandbox-a")).toMatchObject({
     depth: 1,
     chain: ["sandbox-a", "sandbox-b"],
   });
-  expect(await ask(rt, "sandbox-a", { agent: "sandbox-b", request: "ещё" })).toHaveProperty(
-    "refused",
-  ); // cycle
+  // ... but B-141: asking the agent that just answered is a new exchange.
+  expect(await ask(rt, "sandbox-a", { agent: "sandbox-b", request: "ещё" })).toEqual({
+    state: "sent",
+  });
+  expect(lastUser(rt, "sandbox-b").sender).toMatchObject({
+    exchange: { depth: 1, chain: ["sandbox-a", "sandbox-b"] },
+  });
 });
 
 test("crossing asks and returns never nest two agents' queues", async () => {
@@ -749,4 +753,180 @@ test("work for another agent that cannot start: from the queue the asker is told
         : [],
     );
   }
+});
+
+// B-141 done test (a): after a return the asker can ask the same agent again.
+test("B-141: a return of failed work lets the asker ask that agent again; a turn answering it cannot", async () => {
+  const rt = await world();
+  await userSays(rt, "sandbox-a", "Попроси B.");
+  await ask(rt, "sandbox-a", { agent: "sandbox-b", request: "Сделай." });
+  const inB = lastUser(rt, "sandbox-b");
+  runTurn(rt, "sandbox-b", inB.id);
+  const firstX = exchangeOfTurn(rt, "sandbox-b");
+  // While B answers A's ask, B cannot ask A (cycle), unchanged.
+  expect(await ask(rt, "sandbox-b", { agent: "sandbox-a", request: "?" })).toMatchObject({
+    refused: expect.stringContaining("already part"),
+  });
+  const work = {
+    ref: "t_f00001",
+    revision: 1,
+    title: "Work",
+    state: "failed",
+    exchange: firstX,
+  } as unknown as Task;
+  rt.store.require("sandbox-b").tasks.tasks.push(work);
+  await rt.store.run("sandbox-b", () =>
+    returnFor(rt, "sandbox-b", { kind: "result", task: work, text: "failed: boom" }),
+  );
+  await drainReturns(rt);
+  const ret = lastUser(rt, "sandbox-a");
+  expect(ret.sender).toMatchObject({ kind: "agent", returnOf: { kind: "result" } });
+  runTurn(rt, "sandbox-a", ret.id);
+  expect(await ask(rt, "sandbox-a", { agent: "sandbox-b", request: "Ещё раз." })).toEqual({
+    state: "sent",
+  });
+  const again = lastUser(rt, "sandbox-b");
+  expect(again.sender).toMatchObject({
+    exchange: { asker: "sandbox-a", depth: 1, chain: ["sandbox-a", "sandbox-b"] },
+  });
+  expect(again.sender.kind === "agent" && again.sender.exchange.id).not.toBe(firstX?.id);
+  expect(again.text).toContain("sent back to the agent «SANDBOX A»");
+  // A nested asker (C → A → B) asking B again stays inside C's request: depth 2.
+  await userSays(rt, "sandbox-c", "Попроси A.");
+  await ask(rt, "sandbox-c", { agent: "sandbox-a", request: "A, узнай у B." });
+  runTurn(rt, "sandbox-a", lastUser(rt, "sandbox-a").id);
+  expect(await ask(rt, "sandbox-a", { agent: "sandbox-b", request: "B?" })).toEqual({
+    state: "sent",
+  });
+  runTurn(rt, "sandbox-b", lastUser(rt, "sandbox-b").id);
+  await rt.store.run("sandbox-b", () =>
+    returnFor(rt, "sandbox-b", { kind: "answer", text: "Не знаю.", turnId: "u9" }),
+  );
+  await drainReturns(rt);
+  runTurn(rt, "sandbox-a", lastUser(rt, "sandbox-a").id);
+  expect(await ask(rt, "sandbox-a", { agent: "sandbox-b", request: "B, ещё?" })).toEqual({
+    state: "sent",
+  });
+  expect(lastUser(rt, "sandbox-b").sender).toMatchObject({
+    exchange: { depth: 2, chain: ["sandbox-c", "sandbox-a", "sandbox-b"] },
+  });
+  // C, whose request A answers, is still refused.
+  expect(await ask(rt, "sandbox-a", { agent: "sandbox-c", request: "C?" })).toMatchObject({
+    refused: expect.stringContaining("already part"),
+  });
+});
+
+// B-141 done tests (b) and (c): failed asks do not count; the refusal says when.
+test("B-141: failed asks do not count toward the pair cap; the refusal names the time", async () => {
+  const rt = await world();
+  rt.settings.agentAsksPerHour = 60; // the hour cap still counts every ask; not tested here
+  const t0 = Date.parse("2026-12-01T09:00:00Z");
+  const go = (min: number) =>
+    ask(
+      rt,
+      "sandbox-a",
+      { agent: "sandbox-b", request: "x" },
+      { now: t0 + min * 60_000, direct: true },
+    );
+  const lastItem = () => rt.store.require("sandbox-a").exchanges.items.at(-1);
+  // Three asks whose work failed (stopped, never started, failed) ...
+  for (let i = 0; i < 3; i++) {
+    expect(await go(i)).toEqual({ state: "sent" });
+    const item = lastItem();
+    const work = {
+      ref: `t_f1000${i}`,
+      revision: 1,
+      title: "W",
+      state: ["failed", "stopped", "failed"][i],
+      exchange: { id: item?.id, asker: "sandbox-a", depth: 1, chain: ["sandbox-a", "sandbox-b"] },
+    } as unknown as Task;
+    await rt.store.run("sandbox-b", () =>
+      returnFor(rt, "sandbox-b", { kind: "result", task: work, text: "no result" }),
+    );
+    await drainReturns(rt);
+    expect(lastItem()?.workFailed).toBe(true);
+  }
+  // ... and one that was never delivered.
+  rt.store.require("sandbox-a").exchanges.items.push({
+    id: "x_undeliv",
+    to: "sandbox-b",
+    text: "x",
+    depth: 1,
+    chain: ["sandbox-a", "sandbox-b"],
+    wake: true,
+    state: "failed",
+    askedAt: new Date(t0 + 3 * 60_000).toISOString(),
+    answered: false,
+    results: 0,
+  });
+  // None of them counts: three answered asks are still allowed ...
+  for (const min of [4, 5, 6]) {
+    expect(await go(min)).toEqual({ state: "sent" });
+    const item = lastItem();
+    const work = {
+      ref: `t_d${min}0000`.slice(0, 8),
+      revision: 1,
+      title: "W",
+      state: "done",
+      exchange: { id: item?.id, asker: "sandbox-a", depth: 1, chain: ["sandbox-a", "sandbox-b"] },
+    } as unknown as Task;
+    await rt.store.run("sandbox-b", () =>
+      returnFor(rt, "sandbox-b", { kind: "result", task: work, text: "done" }),
+    );
+    await drainReturns(rt);
+    expect(lastItem()?.workFailed).toBeUndefined();
+  }
+  // ... and the fourth is refused with the time it becomes possible (09:14 UTC).
+  const r = await go(7);
+  const why = "refused" in r ? r.refused : "";
+  expect(why).toContain("again in 7 min (at 09:14 UTC)");
+  expect(await go(14)).toEqual({ state: "sent" });
+});
+
+test("B-141: a question return does not open a new ask; a wake of work started in a return turn does", async () => {
+  const rt = await world();
+  await userSays(rt, "sandbox-a", "Попроси B.");
+  await ask(rt, "sandbox-a", { agent: "sandbox-b", request: "Сделай." });
+  const x = (lastUser(rt, "sandbox-b").sender as { exchange: { id: string } }).exchange;
+  // A question of B's work reaches A: A answers it with the tool, not a new ask.
+  const q = await rt.store.append("sandbox-a", {
+    kind: "user",
+    text: "Which branch?",
+    clientKey: "ck_q000000000000001",
+    sender: {
+      kind: "agent",
+      slug: "sandbox-b",
+      exchange: { id: x.id, asker: "sandbox-a", depth: 1, chain: ["sandbox-a", "sandbox-b"] },
+      returnOf: { kind: "question", title: "W" },
+    },
+    replyTo: null,
+    attachments: [],
+    delivery: "sent",
+    queuedMessageId: null,
+    messageSequence: 1,
+    intentSeq: 0,
+    stateRange: null,
+    historyFor: null,
+    tasksHash: null,
+  });
+  runTurn(rt, "sandbox-a", (q as UserEntry).id);
+  expect(await ask(rt, "sandbox-a", { agent: "sandbox-b", request: "?" })).toMatchObject({
+    refused: expect.stringContaining("already part"),
+  });
+  // Work A started in a return turn carries A's own exchange; its wake steps down too.
+  const own = {
+    ref: "t_aaaaa1",
+    revision: 1,
+    title: "Mine",
+    exchange: { id: x.id, asker: "sandbox-a", depth: 1, chain: ["sandbox-a", "sandbox-b"] },
+    result: { text: "ok", status: "done", turnId: null },
+  } as unknown as Task;
+  rt.store.require("sandbox-a").tasks.tasks.push(own);
+  runTurn(rt, "sandbox-a", "wake:t_aaaaa1:1");
+  expect(await ask(rt, "sandbox-a", { agent: "sandbox-c", request: "C?" })).toEqual({
+    state: "sent",
+  });
+  expect(lastUser(rt, "sandbox-c").sender).toMatchObject({
+    exchange: { depth: 1, chain: ["sandbox-a", "sandbox-c"] },
+  });
 });
