@@ -4944,22 +4944,30 @@ export class Runtime {
  * B-144 / W5: what an approval card asks, in full enough to decide on: the
  * command (up to 1,500 characters), the tool and its input, the reason.
  */
-/** Longest command or details an agent may judge a card by. */
+/** Longest command or details shown in a card's detail. */
 const CARD_DETAIL_MAX = 1500;
+/**
+ * Longest card detail an agent may judge: it reaches the agent's state block
+ * and the question check (which reads 2000 characters) whole.
+ */
+export const CARD_AGENT_MAX = 1800;
 
 /**
- * B-195 (Security's audit H2): a card whose command or details do not fit in
- * what an agent is shown is not put to an agent at all: the user decides it.
+ * B-195 (Security's audit H2): a card whose full detail (command, folder,
+ * details, reason) would not reach an agent and its check whole is not put to
+ * an agent at all: the user decides it.
  */
 export function cardTooLong(i: Interaction): boolean {
-  const p = i.payload as { kind: string; subject?: Record<string, unknown> };
+  const p = i.payload as { kind: string; subject?: Record<string, unknown>; reason?: unknown };
   if (p.kind !== "approval" || !p.subject) return false;
   const s = p.subject;
   if (typeof s.command === "string" && s.command.length > CARD_DETAIL_MAX) return true;
   const rest = Object.fromEntries(
     Object.entries(s).filter(([k]) => !["kind", "command", "cwd", "itemId", "actions"].includes(k)),
   );
-  return JSON.stringify(rest).length > CARD_DETAIL_MAX;
+  if (JSON.stringify(rest).length > CARD_DETAIL_MAX) return true;
+  if (typeof p.reason === "string" && p.reason.length > 500) return true;
+  return cardDetail(i).length > CARD_AGENT_MAX;
 }
 
 export function cardDetail(i: Interaction): string {

@@ -82,3 +82,23 @@ test("cardTooLong: a long command or long details go to the user", async () => {
     cardTooLong(card({ kind: "tool_use", tool: "x", input: { body: "b".repeat(2000) } })),
   ).toBe(true);
 });
+
+test("B-195: the whole detail counts (folder and reason too), and stays under what the check reads", async () => {
+  const { cardTooLong, cardDetail, CARD_AGENT_MAX } = await import("./runtime.ts");
+  const card = (subject: Record<string, unknown>, reason?: string) =>
+    ({
+      id: "pint_l",
+      payload: { kind: "approval", subject, ...(reason ? { reason } : {}) },
+    }) as never;
+  const long = card({
+    kind: "command",
+    command: `ls ${"a".repeat(1400)}`,
+    cwd: `/r/${"b".repeat(400)}`,
+  });
+  expect(cardTooLong(long)).toBe(true);
+  expect(cardTooLong(card({ kind: "command", command: "ls" }, "r".repeat(600)))).toBe(true);
+  const ok = card({ kind: "command", command: `ls ${"a".repeat(1000)}`, cwd: "/r" });
+  expect(cardTooLong(ok)).toBe(false);
+  expect(cardDetail(ok).length).toBeLessThanOrEqual(CARD_AGENT_MAX);
+  expect(CARD_AGENT_MAX).toBeLessThanOrEqual(2000);
+});

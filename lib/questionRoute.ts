@@ -21,7 +21,7 @@ import { answerGrade } from "./delegate.ts";
 import { queueReturn } from "./exchange.ts";
 import { decideEdit, editOpen } from "./foreignEdit.ts";
 import { newQuestionId } from "./questions.ts";
-import type { Runtime } from "./runtime.ts";
+import { CARD_AGENT_MAX, type Runtime } from "./runtime.ts";
 import { answerWorkQuestion } from "./tasks.ts";
 import type { HeldQuestion, Task } from "./types.ts";
 
@@ -401,6 +401,13 @@ export function heldQuestionLines(rt: Runtime, holder: string): string[] {
     return waitsOn(task, h) && task?.needsYou?.askedOf === holder;
   });
   if (!held.length) return [];
+  // B-195: an approval card is shown whole (cardTooLong keeps it short enough);
+  // a plain question keeps the short line.
+  const cut = (h: (typeof held)[number], plain = 400) =>
+    rt.store.get(h.owner)?.tasks.tasks.find((t) => t.ref === h.task)?.needsYou?.interactionId &&
+    !h.edit
+      ? CARD_AGENT_MAX
+      : plain;
   const own = held.filter((h) => h.owner === holder);
   const others = held.filter((h) => h.owner !== holder);
   const ownLines = own.length
@@ -412,7 +419,7 @@ export function heldQuestionLines(rt: Runtime, holder: string): string[] {
               rt.store.get(h.owner)?.tasks.tasks.find((t) => t.ref === h.task)?.needsYou?.text ?? ""
             )
               .replace(/\s+/g, " ")
-              .slice(0, 400)}`,
+              .slice(0, cut(h))}`,
         ),
       ]
     : [];
@@ -428,7 +435,7 @@ export function heldQuestionLines(rt: Runtime, holder: string): string[] {
           ""
         )
           .replace(/\s+/g, " ")
-          .slice(0, 300)}`,
+          .slice(0, cut(h, 300))}`,
     ),
   ];
 }
