@@ -115,9 +115,9 @@ const agentEntry = (store: Awaited<ReturnType<typeof fakeRuntime>>["store"], ori
     tasksHash: null,
   } as never);
 
-test("P0 v2: a routine wake may start and steer code work (limits are the brief, hook and sandbox)", async () => {
+test("0.3.2: a routine wake cannot start code work or steer it; text in scratch is fine (workers stay in auto)", async () => {
   const { routineRefusal } = await import("./routines.ts");
-  const { routineOrigin } = await import("./exchange.ts");
+  const { ROUTINE_CODE_BAN, routineOrigin } = await import("./exchange.ts");
   const { rt, store } = await fakeRuntime({});
   const run = {
     ref: "t_rrun01",
@@ -140,20 +140,18 @@ test("P0 v2: a routine wake may start and steer code work (limits are the brief,
   startTurn(store.require("s").agent.frontDesk, "wake:t_rrun01:1");
   const start = (args: Record<string, unknown>) =>
     routineRefusal(rt, "s", "agents_task_start", args);
-  expect(start({ kind: "code", where: { mode: "scratch" } })).toBeNull();
+  expect(start({ kind: "code", where: { mode: "scratch" } })).toBe(ROUTINE_CODE_BAN);
   for (const mode of ["edit", "write", "reuse"])
-    expect(start({ kind: "text", where: { mode } })).toBeNull();
+    expect(start({ kind: "text", where: { mode } })).toBe(ROUTINE_CODE_BAN);
   expect(start({ kind: "text", where: { mode: "scratch" } })).toBeNull();
-  // Only the older rule stays: a routine turn changes only the routine's own work.
-  expect(routineRefusal(rt, "s", "agents_task_tell", { ref: "t_live01" }) ?? "").not.toMatch(
-    /code/,
-  );
+  expect(routineRefusal(rt, "s", "agents_task_tell", { ref: "t_live01" })).toBe(ROUTINE_CODE_BAN);
+  expect(routineRefusal(rt, "s", "agents_task_stop", { ref: "t_live01" })).toBe(ROUTINE_CODE_BAN);
   expect(routineOrigin(run)).toBe(true);
 });
 
-test("P0 v2 hop 2: an ask from a routine turn: turn origin routine, no delegate line, code start and tell pass", async () => {
-  const { exchangeRefusal, routineLineage } = await import("./exchange.ts");
-  const ROUTINE_CODE_BAN = null;
+test("0.3.2 hop 2: an ask from a routine turn: turn origin routine, code start and tell refused, no delegate line", async () => {
+  const { exchangeRefusal, routineAskBan, routineLineage } = await import("./exchange.ts");
+  const ROUTINE_CODE_BAN = routineAskBan("Lead");
   const { technicalDelegateOfTurn } = await import("./delegate.ts");
   const { rt, store } = await fakeRuntime({});
   await store.create(newAgentJson({ slug: "lead", name: "Lead" }), "Rules.");
@@ -189,8 +187,8 @@ test("P0 v2 hop 2: an ask from a routine turn: turn origin routine, no delegate 
   expect(technicalDelegateOfTurn(rt, "s")).toBe("lead");
 });
 
-test("P0 v2: provenance stays on the task; every worker, routine and tainted included, plans in the setting's auto", async () => {
-  const { routineOrigin } = await import("./exchange.ts");
+test("0.3.2: provenance stays on the task; workers plan in auto; the backstop refuses code places for routine lineage", async () => {
+  const { ROUTINE_CODE_BAN, routineOrigin } = await import("./exchange.ts");
   const { rt } = await fakeRuntime({});
   rt.settings.workerPermissionMode = "auto";
   const viaAsk = { exchange: { origin: "routine" }, where: { mode: "scratch" } } as unknown as Task;
@@ -219,4 +217,33 @@ test("P0 v2: provenance stays on the task; every worker, routine and tainted inc
     expect(typeof plan).not.toBe("string");
     expect((plan as { permissionMode?: string }).permissionMode).toBe("auto");
   }
+});
+
+test("0.3.2 backstop: routine-lineage work in a write place or a kept environment never plans", async () => {
+  const { ROUTINE_CODE_BAN } = await import("./exchange.ts");
+  const { rt } = await fakeRuntime({});
+  const write = {
+    ref: "t_w",
+    provider: "claude-code",
+    model: "m",
+    fromRoutine: true,
+    where: { mode: "write", path: "/x" },
+    kind: "text",
+    attachments: [],
+    brief: "b",
+  } as unknown as Task;
+  expect(await rt.planWorker("s", write)).toBe(ROUTINE_CODE_BAN);
+  const viaAsk = {
+    ...write,
+    fromRoutine: undefined,
+    exchange: { id: "x_3", asker: "a", depth: 1, chain: ["a", "s"], origin: "routine" },
+    where: { mode: "edit", path: "/x" },
+  } as unknown as Task;
+  expect(await rt.planWorker("s", viaAsk)).toBe(ROUTINE_CODE_BAN);
+  const kept = {
+    ...write,
+    where: { mode: "scratch" },
+    handover: { environmentId: "env_1", projectId: "proj_1" },
+  } as unknown as Task;
+  expect(await rt.planWorker("s", kept)).toBe(ROUTINE_CODE_BAN);
 });

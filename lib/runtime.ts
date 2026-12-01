@@ -34,7 +34,15 @@ import {
   threadApprovalChecker,
   threadQuestionChecker,
 } from "./delegate.ts";
-import { ask, askerOfTurn, returnFor, returnForEnded, returnsTo } from "./exchange.ts";
+import {
+  ask,
+  askerOfTurn,
+  ROUTINE_CODE_BAN,
+  returnFor,
+  returnForEnded,
+  returnsTo,
+  routineOrigin,
+} from "./exchange.ts";
 import { chainAfter, type Link, linkKey, nextLink, parseRows } from "./fallback.ts";
 import { type FileContext, fileLinks } from "./files.ts";
 import { settleEdits } from "./foreignEdit.ts";
@@ -3772,6 +3780,12 @@ export class Runtime {
             environment: { type: "reuse" as const, environmentId: h.environmentId },
           }
         : null;
+    // B-214 backstop (restored for 0.3.2): routine lineage runs only in the personal workspace.
+    if (
+      routineOrigin(task) &&
+      (kept || override.environment || ["edit", "write", "reuse"].includes(task.where.mode))
+    )
+      return ROUTINE_CODE_BAN;
     const where = override.environment ?? kept ?? (await this.planWhere(task.where));
     if (typeof where === "string") return where;
     const fit = await spawnModeFor(

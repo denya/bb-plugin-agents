@@ -1,32 +1,40 @@
 #!/bin/bash
-# Installs the protect-plugin PreToolUse hook for Claude Code (run once, by the owner):
+# Installs the protect-plugin PreToolUse hook for Claude Code (run once by the owner,
+# and again after every release that changes the hook: the installed copy does not
+# follow the repository):
 #   scripts/install-protect-plugin.sh [BB project id of this plugin]
-# Copies scripts/protect-plugin.sh to ~/.claude/hooks/, writes protect-plugin.conf
-# next to it, and adds the hook to ~/.claude/settings.json (kept as is otherwise;
-# a backup goes to settings.json.bak-protect-plugin). Running it again is safe.
+# Copies protect-plugin.sh and protect-plugin.ts to ~/.claude/hooks/, writes
+# protect-plugin.conf next to them, and adds or updates the hook entry in
+# ~/.claude/settings.json (kept as is otherwise; a backup goes to
+# settings.json.bak-protect-plugin). Running it again is safe.
 # Rollback: remove the protect-plugin entry from ~/.claude/settings.json.
+# Covers Claude Code workers only; see docs/PROTECT-PLUGIN.md for Codex and ACP.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(git -C "$here" worktree list --porcelain | awk '/^worktree /{print $2; exit}')"
 project="${1:-${BB_PROJECT_ID:-}}"
+bun="$(command -v bun)"
 hooks="$HOME/.claude/hooks"
 settings="$HOME/.claude/settings.json"
 mkdir -p "$hooks"
 install -m 755 "$here/protect-plugin.sh" "$hooks/protect-plugin.sh"
+install -m 644 "$here/protect-plugin.ts" "$hooks/protect-plugin.ts"
 umask 077
-cat >"$hooks/protect-plugin.conf" <<EOF
+cat >"$hooks/protect-plugin.conf" <<CONF
 PROTECT_REPO="$repo"
 PROTECT_PROJECT="$project"
 PROTECT_AGENTS_ROOT="\$HOME/.bb/agents"
-EOF
+PROTECT_BUN="$bun"
+CONF
 [ -f "$settings" ] || echo '{}' >"$settings"
 cp "$settings" "$settings.bak-protect-plugin"
 cmd="$hooks/protect-plugin.sh"
+matcher="Edit|Write|MultiEdit|NotebookEdit|Bash|mcp__.*"
 tmp="$(mktemp)"
-jq --arg cmd "$cmd" '
+jq --arg cmd "$cmd" --arg m "$matcher" '
   .hooks //= {} | .hooks.PreToolUse //= [] |
-  if any(.hooks.PreToolUse[]; any(.hooks[]?; .command == $cmd)) then .
-  else .hooks.PreToolUse += [{matcher: "Edit|Write|MultiEdit|NotebookEdit|Bash",
-                              hooks: [{type: "command", command: $cmd}]}] end
+  if any(.hooks.PreToolUse[]; any(.hooks[]?; .command == $cmd))
+  then .hooks.PreToolUse |= map(if any(.hooks[]?; .command == $cmd) then .matcher = $m else . end)
+  else .hooks.PreToolUse += [{matcher: $m, hooks: [{type: "command", command: $cmd, timeout: 30}]}] end
 ' "$settings" >"$tmp" && mv "$tmp" "$settings"
-echo "Installed: $cmd (repo $repo, project ${project:-none}); hook entry in $settings"
+echo "Installed: $cmd (repo $repo, project ${project:-none}, bun $bun); matcher $matcher in $settings"
