@@ -19,7 +19,14 @@
 // user's.
 
 import { isTainted } from "./ask.ts";
-import { askerOfTurn, exchangeOfTurn, resultBackLine, turnEntry, turnOrigin } from "./exchange.ts";
+import {
+  askerOfTurn,
+  exchangeOfTurn,
+  resultBackLine,
+  routineOrigin,
+  turnEntry,
+  turnOrigin,
+} from "./exchange.ts";
 import type { Runtime } from "./runtime.ts";
 import type { Task } from "./types.ts";
 import { dataFence, runCheck, type VerifyOutcome } from "./verify.ts";
@@ -105,7 +112,8 @@ export function technicalDelegateOfTurn(rt: Runtime, slug: string): string | nul
   const sender = e?.sender.kind === "agent" ? e.sender.slug : x.asker;
   if (sender === slug) return null;
   if (x.tainted) return null;
-  if (x.origin === "say" || x.origin === "thread") return null;
+  // B-214: routine lineage never gets the «treat it as the user's» line.
+  if (x.origin === "say" || x.origin === "thread" || x.origin === "routine") return null;
   return delegatesOf(rt, slug).includes(sender) ? sender : null;
 }
 
@@ -151,7 +159,6 @@ export function answerGrade(
   answerer: string,
   owner: string,
   task?: Task,
-  about?: string,
   routineRule = true,
 ): "delegate" | "requester" | "data" {
   if (isTainted(rt, answerer)) return "data";
@@ -169,7 +176,7 @@ export function answerGrade(
   // stays autonomous for non-destructive steps (drafts, notes, Notion,
   // reading), but no answer approves changing, committing, releasing or
   // reloading code or config for it. B-116 (wakes on results) is untouched.
-  if (routineRule && routineCodeBlocked(rt, answerer, task, about)) return "data";
+  if (routineRule && routineCodeBlocked(rt, answerer, task)) return "data";
   if (delegatesOf(rt, owner).includes(answerer)) return "delegate";
   // B-165 W5: the agent's own front desk, holding a card of its own work.
   if (answerer === owner && task?.needsYou?.askedOf === owner && task.needsYou.interactionId)
@@ -178,52 +185,17 @@ export function answerGrade(
 }
 
 /**
- * B-209 hole 2 (ADR-0043): words that ask to change, commit, push, merge, tag,
- * release, publish, deploy, build or reload code or config. Over-matching is
- * the safe side: the answer then reaches routine-born work as data only.
+ * B-214 (replaces B-209's word list, ADR-0043): the answerer's turn or the
+ * work is routine lineage. By origin only, never by text: no agent's yes
+ * approves a step of such work.
  */
-const CODE_ACTION = new RegExp(
-  [
-    String.raw`\b(?:commit|push|merge|rebase|cherry-pick|release|tag|publish|deploy|reload|rebuild|build|bump|refactor|patch)(?:e?s|e?d|ing)?\b`,
-    String.raw`\b(?:code|source|config|configuration|settings|plugin|repo|repository|pull request|PR|lockfile|package\.json|bun\.lock)s?\b`,
-    String.raw`\b(?:git|gh|bun|npm|npx|bunx|pnpm|yarn|uv|pip|brew|sed\s+-i|rm\s+-r|chmod|ship|install|upgrade|workflow|dist|script|scripts)(?:\s|\b)`,
-    String.raw`\.(?:ts|tsx|js|mjs|cjs|sh|json|jsonc|ya?ml|toml|css|html|lock|env|plist)\b`,
-    "коммит|закоммит|пуш|запуш|мерж|смерж|релиз|деплой|перезагру|пересобер|сборк|собери|код|конфиг|плагин",
-  ].join("|"),
-  "iu",
-);
-
-/** A permission card of a shell or a file-writing tool (Claude Code, Codex, ACP names). */
-const SHELL_OR_WRITE_CARD =
-  /\b(?:Bash|Shell|Edit|MultiEdit|Write|NotebookEdit|apply_patch|exec(?:_command)?|run_command|write_file|edit_file|terminal)\b/i;
-
-/**
- * B-209 hole 2 (ADR-0043): the answerer's turn or the work began in a routine
- * run, and the question, card or answer touches code or config.
- */
-export function routineCodeBlocked(
-  rt: Runtime,
-  answerer: string,
-  task?: Task,
-  about?: string,
-): boolean {
-  const x = exchangeOfTurn(rt, answerer);
-  if (x?.origin !== "routine" && task?.exchange?.origin !== "routine") return false;
-  const text = `${about ?? ""}\n${task?.needsYou?.text ?? ""}`;
-  if (touchesCode(text)) return true;
-  if (!task?.needsYou?.interactionId) return false;
-  // An approval card with no words to judge, or a shell or file-writing tool:
-  // the safe side, whatever the words.
-  return !text.trim() || SHELL_OR_WRITE_CARD.test(task.needsYou.text ?? "");
+export function routineCodeBlocked(rt: Runtime, answerer: string, task?: Task): boolean {
+  return routineOrigin(task) || exchangeOfTurn(rt, answerer)?.origin === "routine";
 }
 
-/** Refusal of an approval that would let routine-born work touch code or config. */
+/** Refusal of an approval that would let routine-born work take a step on an agent's yes. */
 export const ROUTINE_CODE_REFUSAL =
-  "Refused: a routine run started this work, and work a routine started may not change, commit, release or reload code or config on an agent's approval (the user's rule, 01.12). Deny it, or pass it up; only the user's own yes approves that.";
-
-export function touchesCode(text: string): boolean {
-  return CODE_ACTION.test(text);
-}
+  "Refused: a routine run started this work; an agent's approval does not count for it (the user's rule, 01.12). Deny it, or pass it up; only the user's own yes approves that.";
 
 /** The answer counts for technical steps of the work (delegate or requester). */
 export function answerIsTechnical(

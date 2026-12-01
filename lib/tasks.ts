@@ -13,7 +13,13 @@ import {
   requesterOfTurn,
   technicalDelegateOfTurn,
 } from "./delegate.ts";
-import { exchangeBriefLine, exchangeOfTurn, turnEntry, wakeTask } from "./exchange.ts";
+import {
+  exchangeBriefLine,
+  exchangeOfTurn,
+  routineLineage,
+  turnEntry,
+  wakeTask,
+} from "./exchange.ts";
 import { sourceLines } from "./find.ts";
 import { findFollowupTarget, followupRefusal } from "./followup.ts";
 import { newTaskRef } from "./ids.ts";
@@ -502,7 +508,9 @@ export async function startTask(
   const brief = `${args.brief.trim()}${args.chain ? `\n\n${CHAIN_BRIEF_LINE}` : ""}\n${await briefFooter(rt, slug, args, place)}${exchange ? `\n${technicalDelegateOfTurn(rt, slug) ? delegateBriefLine(askerName, routed) : exchangeBriefLine(askerName, routed, requesterOfTurn(rt, slug) !== null)}` : ""}`;
   const now = new Date().toISOString();
   const task: Task = {
-    ...(routineBornWake(rt, slug) ? { fromRoutine: true as const } : {}),
+    ...(routineBornWake(rt, slug) || routineLineage(rt, slug)
+      ? { fromRoutine: true as const }
+      : {}),
     ref,
     title: scrub(args.title.trim()) || "Work",
     kind: args.kind,

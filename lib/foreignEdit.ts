@@ -309,10 +309,10 @@ export async function decideEdit(
     if (!f || f.e.state !== "open" || f.e.askedOf !== holder)
       return { state: `already settled: ${f?.e.state ?? "the work is gone"}` };
     const { task, e } = f;
-    if (answerGrade(rt, holder, held.owner, task, e.message, false) === "data")
+    if (answerGrade(rt, holder, held.owner, task, false) === "data")
       throw new Error("Decide it from a turn of your own, not one begun by someone else's text.");
     // B-209 hole 2: routine-born work gets no change to code or config.
-    if (args.decision === "allow" && routineCodeBlocked(rt, holder, task, e.message))
+    if (args.decision === "allow" && routineCodeBlocked(rt, holder, task))
       throw new Error(ROUTINE_CODE_REFUSAL);
     if (args.pass) {
       const next = hopsAbove(rt, held.owner, task, holder).find((s) => s !== e.from);

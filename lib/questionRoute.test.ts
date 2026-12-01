@@ -210,7 +210,8 @@ test("a question of Chief → Builder work goes to Chief: no push, not unread, C
 
 test("the answer revives the same task as rev 2 with the delegate line; a second answer is settled", async () => {
   const w = await world();
-  const t = await w.work({ asker: LEAD, origin: "routine" });
+  // Not routine lineage: that answers as data since B-214.
+  const t = await w.work({ asker: LEAD, origin: "wake" });
   await w.asks(t, "main or b142?");
   await drainReturns(w.rt);
   w.inbox(LEAD);
@@ -241,9 +242,9 @@ test("the answer revives the same task as rev 2 with the delegate line; a second
 test("ruling 01.12: a requester that is not a delegate answers; the card settles, rev 2, nothing for the owner", async () => {
   const w = await world();
   expect(w.rt.store.require(TINK).agent.delegates).not.toContain(HUB);
-  const t = await w.work({ asker: HUB, origin: "routine" });
+  // Not routine lineage: that answers as data since B-214 (tested below).
+  const t = await w.work({ asker: HUB, origin: "wake" });
   const before = w.rt.store.view(TINK).length;
-  // Not a code step: since B-209 hole 2 (ADR-0043) those are the user's (tested below).
   await w.asks(t, "Draft in Notion or in the notes?");
   expect(t.needsYou?.askedOf).toBe(HUB);
   await drainReturns(w.rt);
@@ -550,7 +551,7 @@ test("Chief's new ask may steer its earlier task; another agent may not", async 
   expect(exchangeRefusal(w.rt, TINK, "agents_task_stop", { ref: t.ref })).not.toBeNull();
 });
 
-test("the graded origin: Chief's routine and result wakes are technical; say, threads and others are not", async () => {
+test("the graded origin: Chief's result wakes are technical; routine (B-214), say, threads and others are not", async () => {
   const w = await world();
   const at = async (from: string, x: Partial<ExchangeRef>, returnOf?: "result") => {
     const e = (await w.rt.store.append(TINK, {
@@ -576,7 +577,7 @@ test("the graded origin: Chief's routine and result wakes are technical; say, th
     startTurn(w.rt.store.require(TINK).agent.frontDesk, e.id);
     return technicalDelegateOfTurn(w.rt, TINK);
   };
-  expect(await at(LEAD, { origin: "routine" })).toBe(LEAD);
+  expect(await at(LEAD, { origin: "routine" })).toBeNull();
   expect(await at(LEAD, { origin: "wake" })).toBe(LEAD);
   expect(await at(LEAD, { origin: "agent", depth: 2, chain: [LEAD, "x", TINK] })).toBe(LEAD);
   expect(await at(LEAD, { origin: "user" }, "result")).toBe(LEAD);
@@ -857,55 +858,34 @@ test("B-209 hole 1: a result of routine-born work goes back with origin routine 
   if (inLead) expect(inLead.sender).toMatchObject({ exchange: { tainted: true } });
 });
 
-// B-209 hole 2 (AGT-188), ADR-0043: work a routine run asked
-// for stays autonomous for non-destructive steps, but no agent's answer approves
-// changing, committing, releasing or reloading code or config for it.
-test("B-209 hole 2: routine-origin approval of a code, commit, release or reload step is refused", async () => {
-  const { answerGrade, touchesCode, ROUTINE_CODE_REFUSAL } = await import("./delegate.ts");
-  for (const q of [
-    "Commit and push the fix to main?",
-    "Cut release 0.3.1?",
-    "Reload the plugin with bb plugin reload agents?",
-    "Change lib/delegate.ts and the plugin config?",
-    "Закоммитить и перезагрузить плагин?",
-  ])
-    expect(touchesCode(q)).toBe(true);
-  for (const card of [
-    "Bash: ./ship.sh",
-    "Edit: scripts/release.sh",
-    "Write: plugin.yaml",
-    "Bash: sed -i s/a/b/ package.json",
-    "gh workflow run release",
-    "rm -rf dist",
-  ])
-    expect(touchesCode(card)).toBe(true);
+// B-214 (AGT-193, P0; replaces B-209 hole 2's word list): routine lineage
+// takes no approval from an agent, by origin only; a plain answer reaches it as data.
+test("B-214: routine-origin work: an agent's card allow is refused, deny works, a plain answer is data", async () => {
+  const { answerGrade, ROUTINE_CODE_REFUSAL } = await import("./delegate.ts");
   const w = await world();
   const t = await w.work({ asker: LEAD, origin: "routine" });
-  await w.asks(t, "Commit the change and reload the plugin?");
+  // No code word at all: origin decides, not text.
+  await w.asks(t, "Which of the two drafts?");
   await drainReturns(w.rt);
   w.inbox(LEAD);
-  expect(answerGrade(w.rt, LEAD, TINK, t, "yes")).toBe("data");
-  // A plain answer is not given: the question goes to the user, the work waits.
-  const r = await answerQuestion(w.rt, LEAD, {
-    id: t.needsYou?.questionId as string,
-    answer: "yes",
-  });
-  expect(r.state).toStartWith("refused: only the user answers this");
-  expect(w.sends).toEqual([]);
-  expect(t.state).toBe("needs_you");
-  expect(t.needsYou?.ownerOnly).toBe(true);
-  // An approval card of such work: allow is refused, deny stays the safe side.
+  expect(answerGrade(w.rt, LEAD, TINK, t)).toBe("data");
+  expect(
+    await answerQuestion(w.rt, LEAD, { id: t.needsYou?.questionId as string, answer: "the first" }),
+  ).toEqual({ state: "answered" });
+  const sent = w.sends.at(-1)?.text ?? "";
+  expect(sent).toContain("not the user's permission");
+  expect(sent).not.toContain("delegate for technical work");
+  expect(w.pushes).toEqual([]);
   const card = await w.work({ asker: LEAD, origin: "routine" }, {
     state: "needs_you",
     needsYou: {
       type: "question",
-      text: "Bash: git commit -am fix && git push",
+      text: "Write: drafts/note.md",
       interactionId: "int_c",
       questionId: "q_card00001",
       askedOf: LEAD,
     },
   } as never);
-  expect(answerGrade(w.rt, LEAD, TINK, card, "allow")).toBe("data");
   w.rt.store.require(LEAD).exchanges.questions = [
     ...(w.rt.store.require(LEAD).exchanges.questions ?? []),
     {
@@ -921,22 +901,4 @@ test("B-209 hole 2: routine-origin approval of a code, commit, release or reload
   await expect(
     answerQuestion(w.rt, LEAD, { id: "q_card00001", decision: "allow" }),
   ).rejects.toThrow(ROUTINE_CODE_REFUSAL);
-});
-
-test("B-209 hole 2: non-destructive routine-born work is still answered as before", async () => {
-  const { answerGrade, touchesCode } = await import("./delegate.ts");
-  for (const q of [
-    "Save the draft to Notion?",
-    "Which of the two letters goes into the notes?",
-    "Read the last 50 messages of the chat?",
-  ])
-    expect(touchesCode(q)).toBe(false);
-  const w = await world();
-  const t = await w.work({ asker: LEAD, origin: "routine" });
-  await w.asks(t, "Save the draft to Notion?");
-  await drainReturns(w.rt);
-  w.inbox(LEAD);
-  expect(answerGrade(w.rt, LEAD, TINK, t, "yes")).toBe("delegate");
-  await answerQuestion(w.rt, LEAD, { id: t.needsYou?.questionId as string, answer: "yes" });
-  expect(w.sends.at(-1)?.text).toContain("delegate for technical work");
 });
