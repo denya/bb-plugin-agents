@@ -39,7 +39,7 @@ test("the prompt holds the five checks, the data markers and the other clients",
   ])
     expect(p).toContain(s);
   expect(p).toContain("<<<DATA");
-  expect(p).toContain("DATA>>>");
+  expect(p).toMatch(/DATA_[0-9a-f]{12}>>>/);
   expect(p).toContain("[Case] Петров");
   expect(p).toContain("Что с NIE Иванова?");
   // A message cannot close the data block early in a way that drops the rules.
