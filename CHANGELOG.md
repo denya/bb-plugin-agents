@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.47
+
+- On a phone, a long press on an agent opens its menu in the agents list
+  too (Mark as read, Move to, Archive), not only in the sidebar, and the
+  menu no longer closes the moment you lift your finger.
+
 ## 0.2.46
 
 - A question about money, messages to people or privacy goes to you even
