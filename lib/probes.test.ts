@@ -14,7 +14,9 @@ import {
   noteWaWrite,
   type ProbeArgs,
   probeIO,
+  probeRunCovered,
   probeRunSettled,
+  recordTold,
   sweepProbes,
   wakeGate,
 } from "./probes.ts";
@@ -534,5 +536,57 @@ describe("additions", () => {
     } finally {
       probeIO.sql = real;
     }
+  });
+});
+
+// B-191 (AGT-168, Architect's variant D): one incoming message, one card.
+describe("told ledger", () => {
+  test("a message other work already told starts no run, lands in seen, and the cursor moves on", async () => {
+    const { rt, wa, spawned } = await setup();
+    await saveWatcher(rt, { sources: [{ kind: "wa-db", jids: [A] }], everyMinutes: 5 }, T0);
+    wa.add("m1", A, T0 + MINUTE);
+    await recordTold(rt, "s", [`${A}|m1`, "999@s.whatsapp.net|x"], "t_task01", T0 + 2 * MINUTE);
+    const told = (await probeOf(rt)).told ?? [];
+    expect(told.map((t) => t.k)).toEqual([`${A}|m1`]); // a chat the probe does not watch is dropped
+    await sweepProbes(rt, T0 + 5 * MINUTE);
+    expect(spawned).toHaveLength(0);
+    const p = await probeOf(rt);
+    expect(p.seen).toContain(`${A}|m1`);
+    expect(p.cursor[`wa:${A}`]).toBe("1");
+  });
+
+  test("a partial batch fires only the untold ids; a live run whose ids were then told goes quiet", async () => {
+    const { rt, wa, spawned } = await setup();
+    await saveWatcher(rt, { sources: [{ kind: "wa-db", jids: [A, B] }], everyMinutes: 5 }, T0);
+    wa.add("a1", A, T0 + MINUTE);
+    wa.add("b1", B, T0 + MINUTE);
+    await recordTold(rt, "s", [`${A}|a1`], "t_task01", T0 + 2 * MINUTE);
+    await sweepProbes(rt, T0 + 5 * MINUTE);
+    expect(spawned).toHaveLength(1);
+    const p = await probeOf(rt);
+    expect(p.pending?.keys).toEqual([`${B}|b1`]);
+    const run = routineTasks(rt)[0] as Task;
+    expect(probeRunCovered(rt, "s", run)).toBe(false);
+    await recordTold(rt, "s", [`${B}|b1`], "t_task02", T0 + 6 * MINUTE);
+    expect(probeRunCovered(rt, "s", run)).toBe(true);
+    // Kept on the task: a replay after the run settled stays quiet.
+    expect(run.routine?.covered).toBe(true);
+  });
+
+  test("the run's own keys do not cover it; the ledger keeps 600 and parses old files", async () => {
+    const { rt, wa } = await setup();
+    await saveWatcher(rt, { sources: [{ kind: "wa-db", jids: [A] }], everyMinutes: 5 }, T0);
+    wa.add("c1", A, T0 + MINUTE);
+    await sweepProbes(rt, T0 + 5 * MINUTE);
+    const run = routineTasks(rt)[0] as Task;
+    await recordTold(rt, "s", [`${A}|c1`], `run:${run.routine?.run}`, T0 + 6 * MINUTE);
+    expect(probeRunCovered(rt, "s", run)).toBe(false);
+    const many = Array.from({ length: 700 }, (_, i) => `${A}|z${i}`);
+    await recordTold(rt, "s", many, "t_big", T0 + 7 * MINUTE);
+    expect((await probeOf(rt)).told?.length).toBe(600);
+    const { parseProbesFile } = await import("./probes.ts");
+    const old = JSON.parse(JSON.stringify({ schema: 1, probes: [await probeOf(rt)] }));
+    delete old.probes[0].told;
+    expect(parseProbesFile(JSON.stringify(old))?.probes[0]?.told).toBeUndefined();
   });
 });

@@ -952,6 +952,8 @@ export interface TaskRoutine {
   report: "always" | "when-something";
   /** The run found nothing (`STATUS: nothing`): no card, no wake, thread archived. */
   quiet?: boolean;
+  /** B-191: a probe run whose every message other work already told (kept for a replay). */
+  covered?: boolean;
 }
 
 export interface RoutineAction {

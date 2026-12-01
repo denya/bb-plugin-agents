@@ -59,6 +59,15 @@ export interface ProbePending {
   /** WhatsApp rows and Gmail messages the run covers, for the seen ring. */
   seenAdd: string[];
   firedAt: string;
+  /** B-191: every fresh message id the run covers, Telegram included. */
+  keys?: string[];
+}
+
+/** B-191: a message id the user was already told about, and by whom (a task ref or `run:<id>`). */
+export interface ToldKey {
+  k: string;
+  by: string;
+  at: string;
 }
 
 export type ProbeState = "active" | "stale" | "failing" | "blocked";
@@ -97,6 +106,8 @@ export interface Probe {
   counters: { day: string; probes: number; changes: number; wakes: number };
   /** Notice kind → when it was last posted (one a day each). */
   notices: Record<string, string>;
+  /** B-191: messages already told in the agent's chat, newest last (≤ 600). */
+  told?: ToldKey[];
   createdAt: string;
   updatedAt: string;
 }
@@ -136,6 +147,7 @@ const probeZ = z.object({
       cursorAfter: marks,
       seenAdd: z.array(z.string()),
       firedAt: isoZ,
+      keys: z.array(z.string()).optional(),
     })
     .nullable(),
   charges: z.array(isoZ),
@@ -158,6 +170,7 @@ const probeZ = z.object({
     wakes: z.number().int().min(0),
   }),
   notices: z.record(z.string(), isoZ),
+  told: z.array(z.object({ k: z.string(), by: z.string(), at: isoZ })).optional(),
   createdAt: isoZ,
   updatedAt: isoZ,
 });
@@ -226,12 +239,89 @@ export async function saveProbes(rt: Runtime, slug: string, now = Date.now()): P
     p.charges = p.charges.filter((c) => Date.parse(c) > now - DAY);
     p.pokes = p.pokes.filter((c) => Date.parse(c) > now - HOUR);
     if (p.seen.length > SEEN_RING) p.seen = p.seen.slice(-SEEN_RING);
+    if (p.told && p.told.length > TOLD_RING) p.told = p.told.slice(-TOLD_RING);
   }
   await rt.store.saveProbesFile(slug, file);
   lastSaved.set(slug, now);
 }
 
 const SEEN_RING = 300;
+/** B-191: told message ids kept per probe. */
+export const TOLD_RING = 600;
+
+/** The ids among `keys` that belong to a chat (or mailbox) this probe watches. */
+export function validKeys(p: Pick<Probe, "sources">, keys: readonly string[]): string[] {
+  return keys.filter((k) => {
+    const chat = k.slice(0, k.indexOf("|"));
+    return p.sources.some((s) =>
+      s.kind === "wa-db"
+        ? s.jids.includes(chat)
+        : s.kind === "tg-archive"
+          ? s.chatIds.includes(chat)
+          : chat === "gmail",
+    );
+  });
+}
+
+/**
+ * B-191: records that the user was told about these message ids (by a task's
+ * result card or a probe run's card). Inside the agent's queue. One writer.
+ */
+export async function recordTold(
+  rt: Runtime,
+  slug: string,
+  keys: readonly string[],
+  by: string,
+  now = Date.now(),
+): Promise<void> {
+  if (!keys.length) return;
+  const file = await loadProbes(rt, slug);
+  let changed = false;
+  for (const p of file.probes) {
+    const have = new Set((p.told ?? []).map((t) => t.k));
+    const add = validKeys(p, keys).filter((k) => !have.has(k));
+    if (!add.length) continue;
+    p.told = [...(p.told ?? []), ...add.map((k) => ({ k, by, at: iso(now) }))].slice(-TOLD_RING);
+    changed = true;
+  }
+  if (changed) await saveProbes(rt, slug, now);
+}
+
+/** Ids among `keys` told by work other than `self`. */
+export function toldByOther(
+  p: Pick<Probe, "told">,
+  keys: readonly string[],
+  self: string,
+): Set<string> {
+  const other = new Set((p.told ?? []).filter((t) => t.by !== self).map((t) => t.k));
+  return new Set(keys.filter((k) => other.has(k)));
+}
+
+/**
+ * B-191: a live probe run whose every message other work already told goes
+ * quiet. Remembered on the task, so a replay after the run settled stays quiet.
+ */
+export function probeRunCovered(rt: Runtime, slug: string, task: Task): boolean {
+  const r = task.routine;
+  if (!r) return false;
+  if (r.covered) return true;
+  const p = cachedProbes(rt, slug)?.probes.find((x) => x.pending?.run === r.run);
+  const pend = p?.pending;
+  if (!p || !pend?.keys?.length) return false;
+  // A poke always reports.
+  if (p.pokedAt && Date.parse(p.pokedAt) <= Date.parse(pend.firedAt)) return false;
+  const told = toldByOther(p, pend.keys, `run:${r.run}`);
+  if (told.size < pend.keys.length) return false;
+  r.covered = true;
+  return true;
+}
+
+/** The ids a probe run reports, for recordTold once its card is posted. */
+export function probeRunKeys(rt: Runtime, slug: string, task: Task): string[] {
+  const r = task.routine;
+  if (!r) return [];
+  return cachedProbes(rt, slug)?.probes.find((x) => x.pending?.run === r.run)?.pending?.keys ?? [];
+}
 /** Probes never write more often than this when nothing changed (counters only). */
 const QUIET_SAVE_MS = HOUR;
 const lastSaved = new Map<string, number>();
@@ -389,7 +479,7 @@ export function settlePending(rt: Runtime, slug: string, p: Probe, now: number):
   if (out === "wait") return false;
   if (out === "advance") {
     p.cursor = mergeMarks(p.cursor, p.pending.cursorAfter);
-    p.seen = [...p.seen, ...p.pending.seenAdd].slice(-SEEN_RING);
+    p.seen = [...new Set([...p.seen, ...p.pending.seenAdd])].slice(-SEEN_RING);
     p.coveredUntil = p.pending.firedAt;
     // A poke after the run was fired still waits.
     if (p.pokedAt && Date.parse(p.pokedAt) <= Date.parse(p.pending.firedAt)) {
@@ -770,7 +860,21 @@ export async function checkProbe(
   if (p.state !== wasState || failed.length) dirtyFile = true;
   // Chats with nothing fresh move to their highest row: those rows are outgoing,
   // old back-fill, seen rewrites or Telegram rows a run already read.
-  const fresh = reads.flatMap((x) => x.fresh);
+  // B-191: messages other work already told are not fresh: WhatsApp and Gmail
+  // ids go to the seen ring, and a chat whose every fresh row was told moves on.
+  const toldSet = new Set((p.told ?? []).map((t) => t.k));
+  const allFresh = reads.flatMap((x) => x.fresh);
+  const toldFresh = allFresh.filter((f) => toldSet.has(f.id));
+  if (toldFresh.length) {
+    p.seen = [
+      ...new Set([
+        ...p.seen,
+        ...toldFresh.filter((f) => f.key.startsWith("wa:") || f.key === GMAIL_KEY).map((f) => f.id),
+      ]),
+    ].slice(-SEEN_RING);
+    dirtyFile = true;
+  }
+  const fresh = allFresh.filter((f) => !toldSet.has(f.id));
   const freshKeys = new Set(fresh.map((f) => f.key));
   const before = JSON.stringify(p.cursor);
   for (const x of reads)
@@ -845,7 +949,14 @@ export async function checkProbe(
         return null;
       },
       reserved: (run: RoutineRun) => {
-        p.pending = { run: run.id, task: run.task, cursorAfter, seenAdd, firedAt };
+        p.pending = {
+          run: run.id,
+          task: run.task,
+          cursorAfter,
+          seenAdd,
+          firedAt,
+          keys: fresh.map((f) => f.id),
+        };
         pendingSet = true;
       },
     },

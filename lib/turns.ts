@@ -208,9 +208,26 @@ export interface WorkerEnvelope {
   status: "done" | "question" | "failed" | "nothing" | null;
   text: string;
   files: string[];
+  /** B-191: ids of incoming messages the result reports (`chat|id`, `gmail|id`), at most 50. */
+  sources?: string[];
 }
 
-/** Parses the worker result envelope (STATUS, then FILES). */
+/** Lines of a block after its heading, up to the next block heading. */
+function blockLines(rest: readonly string[], at: number): string[] {
+  if (at < 0) return [];
+  const out: string[] = [];
+  for (const l of rest.slice(at + 1)) {
+    if (/^\s*\**(FILES|SOURCES):\**\s*$/i.test(l)) break;
+    const t = l
+      .trim()
+      .replace(/^[-*]\s+/, "")
+      .replace(/^`|`$/g, "");
+    if (t) out.push(t);
+  }
+  return out;
+}
+
+/** Parses the worker result envelope (STATUS, then FILES and SOURCES in either order). */
 export function parseEnvelope(raw: string): WorkerEnvelope {
   const lines = raw.replace(/\r\n/g, "\n").split("\n");
   const at = lines.findIndex((l) => /^\s*\**STATUS:/i.test(l));
@@ -221,20 +238,14 @@ export function parseEnvelope(raw: string): WorkerEnvelope {
   if (!status) return { status: null, text: raw.trim(), files: [] };
   const rest = lines.slice(at + 1);
   const filesAt = rest.findIndex((l) => /^\s*\**FILES:\**\s*$/i.test(l));
-  const body = (filesAt < 0 ? rest : rest.slice(0, filesAt)).join("\n").trim();
-  const files =
-    filesAt < 0
-      ? []
-      : rest
-          .slice(filesAt + 1)
-          .map((l) =>
-            l
-              .trim()
-              .replace(/^[-*]\s+/, "")
-              .replace(/^`|`$/g, ""),
-          )
-          .filter((l) => l.length > 0);
-  return { status, text: body, files };
+  const sourcesAt = rest.findIndex((l) => /^\s*\**SOURCES:\**\s*$/i.test(l));
+  const firstBlock = [filesAt, sourcesAt].filter((i) => i >= 0).sort((a, b) => a - b)[0];
+  const body = (firstBlock === undefined ? rest : rest.slice(0, firstBlock)).join("\n").trim();
+  const files = blockLines(rest, filesAt);
+  const sources = [
+    ...new Set(blockLines(rest, sourcesAt).filter((k) => /^[^\s|]{1,200}\|[^\s|]{1,200}$/.test(k))),
+  ].slice(0, 50);
+  return { status, text: body, files, ...(sources.length ? { sources } : {}) };
 }
 
 export const RESULT_MAX_CHARS = 6_000;

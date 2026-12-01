@@ -63,6 +63,7 @@ import {
   spawnModeFor,
   syncSessionMode,
 } from "./permission.ts";
+import { probeRunCovered, probeRunKeys, recordTold } from "./probes.ts";
 import {
   escalateQuestions,
   heldQuestionLines,
@@ -2356,7 +2357,10 @@ export class Runtime {
     if (o.status === "completed") {
       const parsed = parseEnvelope(o.text);
       // `nothing` is a routine's quiet answer; from other work it is a plain result.
-      const quiet = parsed.status === "nothing" && !!task.routine;
+      // B-191: a probe run whose every message other work already told is quiet too.
+      const covered = !!task.routine && probeRunCovered(this, slug, task);
+      if (covered) this.bb.log.info(`${slug}/${task.ref}: probe run covered by other work`);
+      const quiet = (parsed.status === "nothing" && !!task.routine) || covered;
       const env =
         parsed.status === "nothing" && !quiet
           ? { ...parsed, status: "done" as const, text: parsed.text || "Nothing to report." }
@@ -2419,6 +2423,7 @@ export class Runtime {
         });
         if (entry && addArtifactsFromEntry(this.store.require(slug).artifacts, entry))
           await this.store.saveArtifacts(slug);
+        await this.recordToldFor(slug, task, env.sources);
         // B-181: the worker asked for its result to go to another agent.
         if (task.handoff) this.handOffLater(slug, task);
         // A standing order goes on by itself: no push and no asker turn per run.
@@ -2523,6 +2528,7 @@ export class Runtime {
         });
         if (entry && addArtifactsFromEntry(this.store.require(slug).artifacts, entry))
           await this.store.saveArtifacts(slug);
+        await this.recordToldFor(slug, task, env.sources);
         if (entry) await this.notify(slug, task, r.plain, "review");
         await returnFor(this, slug, { kind: "result", task, text: r.plain });
       }
@@ -4281,6 +4287,25 @@ export class Runtime {
     } catch (err) {
       this.bb.log.warn(`read-only card ${interaction.id}: ${errMessage(err)}`);
       return false;
+    }
+  }
+
+  /**
+   * B-191: the messages a posted card told about: a probe run's own fresh ids,
+   * or the ids other work listed under SOURCES:. Also after a replayed card.
+   */
+  private async recordToldFor(
+    slug: string,
+    task: Task,
+    sources: string[] | undefined,
+  ): Promise<void> {
+    try {
+      if (task.routine) {
+        const keys = probeRunKeys(this, slug, task);
+        if (keys.length) await recordTold(this, slug, keys, `run:${task.routine.run}`);
+      } else if (sources?.length) await recordTold(this, slug, sources, task.ref);
+    } catch (err) {
+      this.bb.log.warn(`told ledger ${slug}/${task.ref}: ${errMessage(err)}`);
     }
   }
 

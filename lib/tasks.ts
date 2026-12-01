@@ -31,6 +31,7 @@ import {
 } from "./matters.ts";
 import { addNote, notesUsed, removeNote, replaceNote } from "./notes.ts";
 import { syncSessionMode } from "./permission.ts";
+import { loadProbes } from "./probes.ts";
 import { isRoutedOpen, takeBack } from "./route.ts";
 import { routineBornWake, routineWakeTask } from "./routines.ts";
 import {
@@ -289,6 +290,13 @@ async function briefFooter(
       `You work in the live folder ${args.where.path} with write access: merge, build, reload and push yourself, do not hand off. Others may have uncommitted edits there: never stash, reset, clean or overwrite files you did not change. Make changes on a branch (a git worktree of this repository is fine) and bring them to the main branch only by merge.`,
     );
   }
+  // B-191: the agent watches chats with a probe: a result that reports incoming
+  // messages names them, so the probe does not report them a second time.
+  const watched = (await loadProbes(rt, slug).catch(() => null))?.probes ?? [];
+  if (watched.length)
+    lines.push(
+      "If your result reports incoming messages from the watched chats or mailbox, list their ids under SOURCES: after the result, one per line: WhatsApp `<chat_jid>|<messages.id>`, Telegram `<chat_id>|<message_id>`, Gmail `gmail|<message id>`.",
+    );
   const sources = await sourceLines(rt, args.sources ?? []);
   if (sources.length)
     lines.push(
