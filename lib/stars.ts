@@ -40,6 +40,34 @@ export const STAR_IMAGE_TYPES: Record<string, string> = {
   ".bmp": "image/bmp",
 };
 
+/**
+ * B-198 (Security's audit H7): the bytes are the image their type says. A
+ * file named .png that holds anything else (a key behind a symlink) is not served.
+ */
+export function imageBytesMatch(bytes: Uint8Array, type: string): boolean {
+  const b = (i: number) => bytes[i] ?? -1;
+  const ascii = (from: number, text: string) =>
+    [...text].every((ch, i) => b(from + i) === ch.charCodeAt(0));
+  switch (type) {
+    case "image/png":
+      return b(0) === 0x89 && ascii(1, "PNG");
+    case "image/jpeg":
+      return b(0) === 0xff && b(1) === 0xd8 && b(2) === 0xff;
+    case "image/gif":
+      return ascii(0, "GIF8");
+    case "image/webp":
+      return ascii(0, "RIFF") && ascii(8, "WEBP");
+    case "image/bmp":
+      return ascii(0, "BM");
+    case "image/heic":
+    case "image/heif":
+    case "image/avif":
+      return ascii(4, "ftyp");
+    default:
+      return false;
+  }
+}
+
 /** An image a star can show: a served attachment or result file, or a web URL. */
 export type StarImage =
   | { kind: "attachment"; handle: string; name: string }

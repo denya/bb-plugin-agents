@@ -2,7 +2,7 @@
 
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
-import { readFile, stat, writeFile } from "node:fs/promises";
+import { readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { extname, join } from "node:path";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { cliCommand, defineCli, PluginCliError } from "@get-bb/plugin-sdk";
@@ -91,7 +91,7 @@ import {
 } from "./lib/routines-view.ts";
 import { errMessage, Runtime } from "./lib/runtime.ts";
 import { setOwnModel } from "./lib/selfModel.ts";
-import { STAR_IMAGE_TYPES, setStar, starImagePath } from "./lib/stars.ts";
+import { imageBytesMatch, STAR_IMAGE_TYPES, setStar, starImagePath } from "./lib/stars.ts";
 import { Store } from "./lib/store.ts";
 import {
   closeTask,
@@ -1799,12 +1799,17 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         handle: c.req.query("handle") || undefined,
         file: fileQ !== undefined && /^\d{1,3}$/.test(fileQ) ? Number(fileQ) : undefined,
       });
-      const type = path ? STAR_IMAGE_TYPES[extname(path).toLowerCase()] : undefined;
-      if (!path || !type) return notFound();
+      if (!path) return notFound();
       try {
-        const info = await stat(path);
+        // B-198: the real file (after symlinks) must be an image of its own type.
+        const real = await realpath(path);
+        const type = STAR_IMAGE_TYPES[extname(real).toLowerCase()];
+        if (!type || type !== STAR_IMAGE_TYPES[extname(path).toLowerCase()]) return notFound();
+        const info = await stat(real);
         if (!info.isFile() || info.size > 25 * 1024 * 1024) return notFound();
-        return new Response(new Uint8Array(await readFile(path)), {
+        const bytes = new Uint8Array(await readFile(real));
+        if (!imageBytesMatch(bytes, type)) return notFound();
+        return new Response(bytes, {
           status: 200,
           headers: {
             "Content-Type": type,
