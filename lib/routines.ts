@@ -81,15 +81,23 @@ export function routineWakeTask(rt: Runtime, slug: string): Task | null {
   return task?.routine ? task : null;
 }
 
-/** Refusals in the wake turn of a routine run. */
+/** B-197: the task whose wake runs, when it is a routine run or work a routine run started. */
+export function routineBornWake(rt: Runtime, slug: string): Task | null {
+  const id = rt.store.require(slug).agent.frontDesk.turnEntryId ?? "";
+  const ref = /^wake:(t_[a-z0-9]{6}):/.exec(id)?.[1];
+  const task = ref ? rt.store.task(slug, ref) : undefined;
+  return task?.routine || task?.fromRoutine ? task : null;
+}
+
+/** Refusals in the wake turn of a routine run (or of work it started, B-197). */
 export function routineRefusal(
   rt: Runtime,
   slug: string,
   tool: string,
   args: Record<string, unknown>,
 ): string | null {
-  const t = routineWakeTask(rt, slug);
-  if (!t?.routine) return null;
+  const t = routineBornWake(rt, slug);
+  if (!t) return null;
   const why = "This turn reports a scheduled routine run, not a message from the user";
   switch (tool) {
     case "agents_task_start":
@@ -103,7 +111,7 @@ export function routineRefusal(
     case "agents_task_stop":
     case "agents_task_close": {
       const other = rt.store.task(slug, String(args.ref ?? ""));
-      return other?.routine?.id === t.routine.id
+      return (t.routine && other?.routine?.id === t.routine.id) || other?.ref === t.ref
         ? null
         : `${why}: only this routine's own work can be changed.`;
     }
