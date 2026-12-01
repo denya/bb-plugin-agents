@@ -136,9 +136,23 @@ function duration(ms: number | undefined): string {
  * Tables are compact so five short columns fit a phone (390 px): small cell
  * padding, a modest minimum width and 13 px text on narrow screens; text
  * wraps, nothing is cut, and a wider table still scrolls.
+ * `@container`: BB sizes a table block by 100cqw (to break out of a narrow
+ * column); here that must be the message, not the whole panel, or a wide table
+ * spills out of the bubble on a desktop.
  */
 const CONTAIN =
-  "[overflow-wrap:anywhere] [&_table]:[overflow-wrap:normal] [&_td]:min-w-10 [&_th]:whitespace-nowrap [&_td]:px-1.5 [&_th]:px-1.5 [&_td]:py-1 [&_th]:py-1 max-sm:[&_table]:text-[13px] [&_pre]:max-w-full [&_pre]:overflow-x-auto [&_img]:max-w-full";
+  "@container [overflow-wrap:anywhere] [&_table]:[overflow-wrap:normal] [&_td]:min-w-10 [&_th]:whitespace-nowrap [&_td]:px-1.5 [&_th]:px-1.5 [&_td]:py-1 [&_th]:py-1 max-sm:[&_table]:text-[13px] [&_pre]:max-w-full [&_pre]:overflow-x-auto [&_img]:max-w-full";
+
+/**
+ * A table wider than the message fades at its right edge while there is more to
+ * scroll. CSS only: a scroll timeline runs only on a box that overflows, so a
+ * table that fits gets no fade, and the fade goes at the end of the scroll.
+ */
+const TABLE_FADE =
+  '@property --agents-table-fade{syntax:"<length>";inherits:false;initial-value:0px}' +
+  "@keyframes agents-table-fade{0%,90%{--agents-table-fade:24px}100%{--agents-table-fade:0px}}" +
+  "[data-agents-text] div:has(>table){animation:agents-table-fade linear both;animation-timeline:scroll(self inline);" +
+  "mask-image:linear-gradient(to right,#000 calc(100% - var(--agents-table-fade)),transparent)}";
 
 /**
  * An unread message: a faint accent (ring) tint that fades once they have read it. The
@@ -503,7 +517,7 @@ function AgentMessage({
             {caption}
           </div>
         ) : null}
-        <div className={`min-w-0 text-sm leading-6 ${CONTAIN}`}>
+        <div data-agents-text className={`min-w-0 text-sm leading-6 ${CONTAIN}`}>
           <RichText slug={slug} text={entry.text} vis={entry.vis} />
         </div>
         {footer}
@@ -2455,6 +2469,7 @@ export function AgentChat({
               className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden"
             >
               <div className="mx-auto w-full min-w-0 max-w-3xl px-4 py-4 md:px-6">
+                <style>{TABLE_FADE}</style>
                 {chatLoading ? <p className="text-sm text-muted-foreground">Loading…</p> : null}
                 {!chatLoading && entries.length === 0 ? (
                   <p className="mt-12 text-center text-sm text-muted-foreground">

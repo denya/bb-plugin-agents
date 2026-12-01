@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.94
+
+- A wide table in a chat message stays inside its message on a desktop and
+  scrolls sideways there, with a fade at the right edge while there is more
+  to see (B-193).
+
 ## 0.2.93
 
 - Work whose step was cut by an app (host) restart goes on in the same
