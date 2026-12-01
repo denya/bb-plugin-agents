@@ -11,6 +11,11 @@ export const STALL_COMPUTER_MS = 60 * 60_000;
 /** An idle thread with no result, nothing queued, quiet for this long. */
 export const IDLE_MS = 2 * 60_000;
 
+/** provider-retry decides within a minute of a failure: nothing is done before this. */
+export const RETRY_GRACE_MS = 90_000;
+/** A limit waits this long for provider-retry's decision before the chain is walked. */
+export const LIMIT_DECIDE_MS = 75_000;
+
 /** Corrective actions per revision of a task (limit fallbacks included). */
 export const PER_REVISION = 3;
 /** Corrective actions per agent per hour, from saved attempts (survives a reload). */
@@ -47,6 +52,11 @@ export function diagnose(input: {
   if (thread === "missing") return { w: "W1", why: "missing" };
   if (thread.deletedAt) return { w: "W1", why: "deleted" };
   if (thread.archivedAt) return { w: "W1", why: "archived" };
+  // A limit waits for provider-retry's decision (the runtime settles it), and
+  // a fresh provider error is provider-retry's for its first minute and a half.
+  if (task.recovery?.phase === "deciding") return null;
+  if (task.recovery?.phase === "waiting" && now - Date.parse(task.recovery.since) < RETRY_GRACE_MS)
+    return null;
   // Something waits in the thread's queue (provider-retry's own retry, a
   // follow-up, the plugin's continue): it runs when the thread can.
   if (thread.status !== "active" && (thread.queuedMessageCount ?? 0) > 0) return null;

@@ -63,10 +63,17 @@ export function limitModelName(text: string | null | undefined): string | null {
  * account. Never throws.
  */
 export function classifyFailure(f: FailureFacts): FailureClass {
-  const text = [f.error ?? "", f.lastText ?? ""].join("\n");
+  const cat = (f.errorCategory ?? "").toLowerCase();
+  // The worker's own last message counts only when the failure has no error
+  // and no category, and only as the provider's «hit your … limit» line: a
+  // worker that wrote «quota» about its work is no limit.
+  const fromText =
+    !f.error && !cat && f.lastText && /\bhit your [^.\n]{0,40}\blimit\b/i.test(f.lastText)
+      ? f.lastText
+      : "";
+  const text = f.error ?? fromText;
   const resetsAtMs = f.blocked?.resetsAtMs ?? null;
   const scope = limitModelName(text) ? "model" : "account";
-  const cat = (f.errorCategory ?? "").toLowerCase();
   if (cat === "rate-limit" && !/\boverloaded\b/i.test(text))
     return { kind: "limit", scope, resetsAtMs };
   if (f.blocked) return { kind: "limit", scope, resetsAtMs };

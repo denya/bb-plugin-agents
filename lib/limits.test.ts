@@ -43,6 +43,8 @@ async function failWith(error: string, over: Partial<Task> = {}): Promise<number
   const { rt } = await fakeRuntime({ get: async () => ({ id: "thr_w", environmentId: null }) });
   // No fallback rows: today's limit wake (B-147 keeps it when no chain is set).
   rt.settings = { ...rt.settings, fallbackChain: "", fallbackChainFable: "" };
+  rt.limitDecideMs = 0;
+  (rt as unknown as { scheduleDecision: () => void }).scheduleDecision = () => {};
   const task = {
     ref: "t_limit1",
     revision: 1,
@@ -62,18 +64,19 @@ async function failWith(error: string, over: Partial<Task> = {}): Promise<number
   };
   const onOutcome = (rt as unknown as { onWorkerOutcome: Outcome }).onWorkerOutcome.bind(rt);
   await onOutcome("s", task, { turnId: "u1", status: "failed", text: "", error, seq: 5 });
+  await rt.decideLimits("s");
   return wakes;
 }
 
 test("a worker that fails on a model limit wakes the front desk", async () => {
   expect(await failWith("You've hit your Fable limit · resets Dec 2")).toBe(1);
   expect(await failWith("boom")).toBe(0);
-  // A model the user picked is not switched behind their back.
+  // Lead's decision for the owner: a picked model falls back too, with a line.
   expect(
     await failWith("rate limit", {
       pick: { provider: "p", model: "m", reasoning: "high", label: "M" },
     }),
-  ).toBe(0);
+  ).toBe(1);
   // A routine run cannot restart on another model: no wake, the failure counts.
   expect(
     await failWith("rate limit", { routine: { id: "rt_aaaaaaaa", quiet: false } } as Partial<Task>),

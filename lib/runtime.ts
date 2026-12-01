@@ -103,6 +103,7 @@ import { extractVis, MAX_VIS_FILE_BYTES, withoutVis, writeVisFiles } from "./vis
 import {
   capsAllow,
   diagnose,
+  LIMIT_DECIDE_MS,
   minutes,
   permanentProvisioning,
   stepsTaken,
@@ -344,6 +345,9 @@ export class Runtime {
    */
   spawnCheckMs = 20_000;
   private spawnChecks = new Map<string, ReturnType<typeof setTimeout>>();
+  /** B-147: how long a limit waits for provider-retry's decision (tests set 0). */
+  limitDecideMs = LIMIT_DECIDE_MS;
+  private decisionTimers = new Set<ReturnType<typeof setTimeout>>();
   /**
    * Set when the plugin is reloaded or disabled. The old instance can still get
    * a thread event or a timer; it must not send or write delivery states then
@@ -357,6 +361,8 @@ export class Runtime {
     this.holdTimers.clear();
     for (const t of this.spawnChecks.values()) clearTimeout(t);
     this.spawnChecks.clear();
+    for (const t of this.decisionTimers) clearTimeout(t);
+    this.decisionTimers.clear();
     // Work already running may still reach a save: it writes nothing.
     this.store.close();
   }
@@ -2146,6 +2152,7 @@ export class Runtime {
         const line = `(${task.recoveryNote})`;
         r.text = `${r.text}\n\n${line}`;
         r.plain = `${r.plain}\n\n${line}`;
+        task.recoveryNote = null;
       }
       const ranMs = o.ranMs;
       if (quiet) {
@@ -2259,7 +2266,13 @@ export class Runtime {
       failedText = text;
     } else if (task.recovery?.step === "continue" && !task.stoppedByPlugin) {
       // The watchdog stopped a silent step (W4) and its continue is queued:
-      // this interruption is the recovery's own, not an end.
+      // this interruption is the recovery's own, not an end. Once only: a
+      // later stop is a stop (N-015).
+      terminal = false;
+      task.recovery = { ...task.recovery, step: "continued" };
+    } else if (!OPEN_STATES.includes(task.state)) {
+      // A late interruption of work that already ended (the watchdog's last
+      // stop): nothing more to tell.
       terminal = false;
     } else {
       task.needsYou = null;
@@ -2348,6 +2361,9 @@ export class Runtime {
     const text = `Ended: its thread was ${why === "missing" ? "removed" : why}.`;
     await this.store.appendLog(slug, `stopped «${task.title}» (thread ${why})`);
     const fx = end(task, "stopped", text);
+    // Retry starts a new thread: the old one is gone.
+    task.threadId = null;
+    task.eventCursor = 0;
     await this.runEffects(slug, task, fx, `${task.ref}:${task.revision}:gone`);
   }
 
@@ -2440,7 +2456,21 @@ export class Runtime {
       });
     }
     const cls = classifyFailure(o);
-    if (cls.kind === "limit") return this.fallBack(slug, task, o, cls);
+    if (cls.kind === "limit") {
+      // Booked at once, so no new work starts on it; the chain is walked after
+      // provider-retry had its minute (its queued retry is then visible).
+      await this.bookLimitOf(task, cls);
+      task.recovery = {
+        phase: "deciding",
+        cause: "limit",
+        step: "decide",
+        since: nowIso(),
+        scope: cls.scope,
+        resetsAtMs: cls.resetsAtMs,
+      };
+      this.scheduleDecision(slug);
+      return true;
+    }
     if (cls.kind !== "transient") return false;
     // A provider error: provider-retry decides first (within a minute) and
     // queues its own retry; the watchdog's next pass takes the ladder from
@@ -2455,20 +2485,78 @@ export class Runtime {
     return true;
   }
 
+  private async bookLimitOf(
+    task: Task,
+    cls: { scope: "model" | "account"; resetsAtMs: number | null },
+  ): Promise<void> {
+    const book = await readLimitBook(this.store.root);
+    bookLimit(book, task.provider, cls.scope === "model" ? task.model : null, cls.resetsAtMs);
+    await writeLimitBook(this.store.root, book).catch((e) =>
+      this.bb.log.warn(`limits.json: ${errMessage(e)}`),
+    );
+  }
+
+  private scheduleDecision(slug: string): void {
+    const t = setTimeout(() => {
+      this.decisionTimers.delete(t);
+      this.queue(slug, () => this.decideLimits(slug));
+    }, this.limitDecideMs);
+    this.decisionTimers.add(t);
+  }
+
+  /**
+   * Limits whose wait for provider-retry is over: if its retry already runs
+   * the work stays; else the chain is walked (B-147). Also run by the
+   * reconcile, so a reload in the minute loses nothing.
+   */
+  async decideLimits(slug: string, now = Date.now()): Promise<void> {
+    for (const task of [...this.store.require(slug).tasks.tasks]) {
+      const r = task.recovery;
+      if (r?.phase !== "deciding" || task.state !== "running" || !task.threadId) continue;
+      if (now - Date.parse(r.since) < this.limitDecideMs) continue;
+      let status: string;
+      try {
+        const t = await this.sdk.threads.get({ threadId: task.threadId });
+        if (t.archivedAt || t.deletedAt) {
+          await this.endGone(slug, task, t.deletedAt ? "deleted" : "archived");
+          continue;
+        }
+        status = t.status;
+      } catch (err) {
+        if (httpStatus(err) === 404) await this.endGone(slug, task, "missing");
+        continue;
+      }
+      if (status === "active") {
+        // provider-retry's retry runs on the same model: it keeps the work.
+        task.recovery = null;
+        await this.store.saveTasks(slug);
+        continue;
+      }
+      const moved = await this.fallBack(slug, task, {
+        scope: r.scope ?? "account",
+        resetsAtMs: r.resetsAtMs ?? null,
+      });
+      if (!moved) {
+        task.recovery = null;
+        await this.failRecovered(
+          slug,
+          task,
+          `${task.modelLabel || task.model} is at its usage limit and no fallback model is free.`,
+        );
+        if (!task.wake && !task.routine && this.limitWakes.take(slug))
+          await this.sendWake(slug, task);
+      }
+    }
+  }
+
   /** B-147: the next model of the chain, or a wait for the limit reset. */
   private async fallBack(
     slug: string,
     task: Task,
-    o: TurnOutcome,
     cls: { scope: "model" | "account"; resetsAtMs: number | null },
   ): Promise<boolean> {
     const threadId = task.threadId as string;
-    const root = this.store.root;
-    const book = await readLimitBook(root);
-    bookLimit(book, task.provider, cls.scope === "model" ? task.model : null, cls.resetsAtMs);
-    await writeLimitBook(root, book).catch((e) =>
-      this.bb.log.warn(`limits.json: ${errMessage(e)}`),
-    );
+    const book = await readLimitBook(this.store.root);
     const rows = this.fallbackRows();
     const caps = this.capsFor(slug, task);
     const queued = (await this.queuedRows(threadId)) ?? [];
@@ -2548,7 +2636,7 @@ export class Runtime {
       this.signal(slug, "task");
       return true;
     }
-    this.bb.log.info(`fallback «${task.title}»: no model left after ${o.turnId}`);
+    this.bb.log.info(`fallback «${task.title}»: no model left`);
     return false;
   }
 
@@ -2578,13 +2666,12 @@ export class Runtime {
       if (rows) await this.deleteQueued(old, rows);
       this.roles.delete(old);
     }
-    const environment =
-      opts.reuseEnv && task.environmentId && task.projectId
-        ? {
-            projectId: task.projectId,
-            environment: { type: "reuse" as const, environmentId: task.environmentId },
-          }
-        : null;
+    // Kept on the task: a start that waits for the browser gets it from drain.
+    task.handover = {
+      brief: handover ?? task.brief,
+      projectId: opts.reuseEnv ? task.projectId : null,
+      environmentId: opts.reuseEnv ? task.environmentId : null,
+    };
     revive(task, {
       newThread: true,
       note: opts.note,
@@ -2599,14 +2686,12 @@ export class Runtime {
     });
     await this.store.saveTasks(slug);
     await this.store.appendLog(slug, `«${task.title}»: ${opts.note} (new thread)`);
-    const err = await this.spawnWorker(slug, task, true, {
-      ...(handover ? { brief: handover } : {}),
-      ...(environment ? { environment } : {}),
-    });
+    const err = await this.spawnWorker(slug, task, true);
     task.recovery = null;
     await this.store.saveTasks(slug);
     if (err) {
       this.bb.log.warn(`restart of «${task.title}» failed: ${err}`);
+      if (task.wake && task.state === "failed") await this.sendWake(slug, task);
       if (task.routine && this.onRoutineSettled) await this.onRoutineSettled(slug, task);
     }
     return true;
@@ -2644,6 +2729,47 @@ export class Runtime {
     return lines.join("\n");
   }
 
+  /** Moves new work off a model booked as at its limit (no attempt is counted). */
+  private async avoidBookedModel(task: Task): Promise<void> {
+    if (task.kind === "image") return;
+    const book = await readLimitBook(this.store.root);
+    if (!isBooked(book, task.provider, task.model)) return;
+    const rows = this.fallbackRows();
+    if (rows.length === 0) return;
+    const scope = isBooked(book, task.provider, null) ? "account" : "model";
+    const until = Math.max(book[task.provider] ?? 0, book[`${task.provider}/${task.model}`] ?? 0);
+    const tried: NonNullable<Task["attempts"]> = [...(task.attempts ?? [])];
+    for (;;) {
+      const choice = nextLink({
+        task: { ...task, attempts: tried },
+        rows,
+        scope,
+        isBooked: (p, m) => isBooked(book, p, m),
+      });
+      if (!choice.link) return;
+      const resolved = await this.resolveLink(task, choice.link);
+      if (typeof resolved === "string") {
+        tried.push({
+          threadId: null,
+          provider: choice.link.provider,
+          model: choice.link.model ?? "*",
+          cause: "limit",
+          step: "refused",
+          revision: -1,
+          at: new Date(0).toISOString(),
+        });
+        continue;
+      }
+      const from = task.modelLabel || task.model;
+      task.recoveryNote = `${task.pick ? "your pick " : ""}${from} is at its limit until ${clock(until, this.settings.routineTimezone)}; runs on ${resolved.label}`;
+      task.provider = resolved.provider;
+      task.model = resolved.model;
+      task.modelLabel = resolved.label;
+      if (choice.link.reasoning) task.reasoning = choice.link.reasoning;
+      return;
+    }
+  }
+
   /** Epoch ms of the thread's newest event row; null when unknown. */
   private async newestRowAt(threadId: string): Promise<number | null> {
     try {
@@ -2670,13 +2796,28 @@ export class Runtime {
    */
   async watchTasks(slug: string, now = Date.now()): Promise<string[]> {
     const notes: string[] = [];
+    await this.decideLimits(slug, now);
     const record = this.store.require(slug);
     for (const task of [...record.tasks.tasks]) {
       if (task.state !== "running" || !task.threadId || task.route) continue;
       const threadId = task.threadId;
       let thread: ThreadRead;
       try {
-        thread = (await this.sdk.threads.get({ threadId })) as unknown as ThreadRead;
+        const t = await this.sdk.threads.get({ threadId });
+        const act = (t as { activity?: Record<string, unknown> }).activity ?? {};
+        const n = (v: unknown) => (typeof v === "number" ? v : 0);
+        // The queue is read only when it matters; unknown counts as «something waits».
+        const queued = t.status === "active" ? [] : await this.queuedRows(threadId);
+        thread = {
+          status: t.status,
+          archivedAt: t.archivedAt,
+          deletedAt: t.deletedAt,
+          queuedMessageCount: queued === null ? 1 : queued.length,
+          activeBackgroundAgentCount:
+            n(act.activeBackgroundAgentCount) +
+            n(act.activeBackgroundCommandCount) +
+            n(act.activeWorkflowCount),
+        };
       } catch (err) {
         thread = httpStatus(err) === 404 ? "missing" : "unknown";
       }
@@ -2938,6 +3079,8 @@ export class Runtime {
       });
       return null;
     }
+    // B-147: a model booked as at its limit is not started on: the next link is.
+    await this.avoidBookedModel(task);
     const ticket = newTicket();
     const wasQueued = task.state === "queued";
     task.state = "starting";
@@ -3055,7 +3198,15 @@ export class Runtime {
     override: WorkerOverride = {},
   ): Promise<WorkerPlan | string> {
     await this.ensureContext();
-    const where = override.environment ?? (await this.planWhere(task.where));
+    const h = task.handover;
+    const kept =
+      h?.environmentId && h.projectId
+        ? {
+            projectId: h.projectId,
+            environment: { type: "reuse" as const, environmentId: h.environmentId },
+          }
+        : null;
+    const where = override.environment ?? kept ?? (await this.planWhere(task.where));
     if (typeof where === "string") return where;
     const fit = await spawnModeFor(
       this,
@@ -3065,7 +3216,7 @@ export class Runtime {
     );
     if ("error" in fit) return fit.error;
     const input: WorkerPlan["input"] = [
-      { type: "text", text: override.brief ?? task.brief, mentions: [] },
+      { type: "text", text: override.brief ?? h?.brief ?? task.brief, mentions: [] },
     ];
     const records = this.attachmentRecords(slug);
     for (const handle of task.attachments) {
@@ -3246,6 +3397,7 @@ export class Runtime {
     task.threadId = threadId;
     task.spawnTicket = null;
     task.spawnTicketAt = null;
+    task.handover = null;
     this.roles.set(threadId, { slug, role: "worker", ref: task.ref });
     try {
       const thread = await this.sdk.threads.get({ threadId });

@@ -30,6 +30,7 @@ export function end(task: Task, to: "stopped" | "failed", text: string, now = Da
   task.state = to;
   task.needsYou = null;
   task.recovery = null;
+  task.recoveryNote = null;
   task.stoppedByPlugin = false;
   task.finishedAt = nowIso(now);
   task.result = { status: "failed", text, turnId: null };

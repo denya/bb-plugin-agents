@@ -358,6 +358,8 @@ export interface Task {
   recovery?: Recovery | null;
   /** B-146/B-147: the one line the owner sees («runs on Codex: Opus at its limit»). */
   recoveryNote?: string | null;
+  /** B-146: the brief and workspace of a replacement thread not started yet (it may queue). */
+  handover?: { brief: string; projectId: string | null; environmentId: string | null } | null;
 }
 
 export type RecoveryCause = "limit" | "transient" | "error" | "idle" | "stall" | "provisioning";
@@ -375,10 +377,14 @@ export interface Attempt {
 }
 
 export interface Recovery {
-  phase: "continuing" | "spawning" | "waiting";
+  /** deciding: a limit waits a minute for provider-retry's own decision first. */
+  phase: "deciding" | "continuing" | "spawning" | "waiting";
   cause: RecoveryCause;
   step: string;
   since: string;
+  /** A limit's facts, kept for the decision after the wait. */
+  scope?: "model" | "account";
+  resetsAtMs?: number | null;
 }
 
 export interface TasksJson {

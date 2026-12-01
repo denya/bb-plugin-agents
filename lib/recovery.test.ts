@@ -142,12 +142,15 @@ async function setup(
   } as unknown as Task;
   store.require("s").tasks.tasks = [task];
   rt.roles.set("thr_w", { slug: "s", role: "worker", ref: task.ref });
+  // The minute a limit waits for provider-retry: tests decide at once.
+  rt.limitDecideMs = 0;
+  (rt as unknown as { scheduleDecision: () => void }).scheduleDecision = () => {};
   return { rt, store, task, calls };
 }
 
 type Outcome = (slug: string, task: Task, o: TurnOutcome) => Promise<void>;
-const outcome = (rt: Runtime, task: Task, o: Partial<TurnOutcome>) =>
-  (rt as unknown as { onWorkerOutcome: Outcome }).onWorkerOutcome.call(rt, "s", task, {
+const outcome = async (rt: Runtime, task: Task, o: Partial<TurnOutcome>, decide = true) => {
+  await (rt as unknown as { onWorkerOutcome: Outcome }).onWorkerOutcome.call(rt, "s", task, {
     turnId: "u1",
     status: "failed",
     text: "",
@@ -155,6 +158,8 @@ const outcome = (rt: Runtime, task: Task, o: Partial<TurnOutcome>) =>
     seq: 5,
     ...o,
   });
+  if (decide) await rt.decideLimits("s");
+};
 const cards = (rt: Runtime) =>
   rt.store.view("s").filter((e: ChatEntry) => e.kind === "task") as Array<
     ChatEntry & { event: string; text?: string }
@@ -322,4 +327,70 @@ test("caps: after 3 recoveries in a revision a limit ends the work", async () =>
   }));
   await outcome(rt, task, { error: "You've hit your weekly limit", errorCategory: "rate-limit" });
   expect(task.state).toBe("failed");
+});
+
+test("a limit waits for provider-retry first; a retry that already runs keeps the work", async () => {
+  let status = "idle";
+  const { rt, task, calls } = await setup(() => ({ id: "thr_w", status, environmentId: "env_1" }));
+  rt.limitDecideMs = 60_000;
+  await outcome(rt, task, { error: "You've hit your weekly limit", errorCategory: "rate-limit" });
+  expect(task.recovery?.phase).toBe("deciding");
+  expect(calls.spawn.length + calls.send.length).toBe(0);
+  // The reconcile does not nudge it meanwhile.
+  await rt.watchTasks("s", Date.now() + 1_000);
+  expect(calls.send.length).toBe(0);
+  status = "active";
+  await rt.decideLimits("s", Date.now() + 61_000);
+  expect(task.recovery).toBeNull();
+  expect(task.state).toBe("running");
+  expect(calls.spawn.length).toBe(0);
+});
+
+test("a worker that only wrote «quota» in its message is no limit", async () => {
+  const { classifyFailure } = await import("./limits.ts");
+  expect(classifyFailure({ error: "boom", lastText: "The quota table is half done." }).kind).toBe(
+    "other",
+  );
+  expect(
+    classifyFailure({ error: null, lastText: "You've hit your weekly limit · resets 3am" }).kind,
+  ).toBe("limit");
+});
+
+test("new work does not start on a booked model: the next link is used, no attempt counted", async () => {
+  const { rt, task, calls } = await setup({ status: "active" });
+  await Bun.write(
+    `${rt.store.root}/limits.json`,
+    JSON.stringify({ "claude-code": Date.now() + 3_600_000 }),
+  );
+  task.state = "queued";
+  task.threadId = null;
+  expect(await rt.spawnWorker("s", task)).toBeNull();
+  expect(calls.spawn[0]).toMatchObject({ providerId: "codex", model: "gpt-6.2-sol" });
+  expect(task.recoveryNote).toContain("runs on gpt-6.2-sol");
+  expect(task.attempts ?? []).toEqual([]);
+});
+
+test("after the last W4 step the stop's late interruption adds nothing", async () => {
+  const { rt, task } = await setup({ status: "active" }, { newest: Date.now() - STALL_MS - 1 });
+  task.attempts = ["continue", "restart"].map((step) => ({
+    threadId: "thr_w",
+    provider: "claude-code",
+    model: "claude-opus-5-5",
+    cause: "stall" as const,
+    step,
+    revision: 1,
+    at: new Date().toISOString(),
+  }));
+  await rt.watchTasks("s");
+  expect(task.state).toBe("failed");
+  const before = cards(rt).length;
+  await outcome(rt, task, { status: "interrupted" }, false);
+  expect(cards(rt).length).toBe(before);
+  expect(task.state as string).toBe("failed");
+});
+
+test("W1 clears the thread, so Retry starts a new one", async () => {
+  const { rt, task } = await setup({ status: "idle", archivedAt: "x", deletedAt: null });
+  await rt.watchTasks("s");
+  expect(task.threadId).toBeNull();
 });
