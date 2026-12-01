@@ -294,7 +294,7 @@ export function AgentList({ subPath }: { subPath: string }) {
   };
 
   return (
-    <nav className="flex flex-col gap-0.5 p-2" aria-label="Agents">
+    <nav className="flex flex-col gap-0.5 p-2" aria-label="Agents" data-agents-panel="">
       {groups.map(({ section, agents: list }, gi) => {
         const sid = section?.id ?? null;
         const folded = section?.collapsed ?? false;
