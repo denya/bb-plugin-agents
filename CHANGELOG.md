@@ -2,9 +2,13 @@
 
 ## 0.3.2 — bugfix (security)
 
-- Routine work again never starts or steers code work: no `kind: "code"`, no
-  `edit`, `write` or `reuse` place, no kept environment; workers stay in auto
-  (Security's review of P0 v2, AGT-193 superseded).
+- Routine work does code work only in a folder bound to the routine's own
+  agent in its settings: `where: write` on that folder or `where: edit` on its
+  project, checked on real paths (symlinks and `..` resolved, never a
+  subfolder, the home folder or above). Any other folder, another thread's
+  workspace, a kept or foreign environment and code in the personal workspace
+  stay refused; a matter's next use no longer reaches a live code worker from
+  routine lineage. Workers stay in auto (Security's reviews of P0 v2).
 - The protect-plugin hook resolves paths canonically (cwd, `cd`, `git -C`,
   symlinks, `..`, `//`, letter case), allows only listed read programs inside
   the plugin, the agents folder and agent configuration, keeps no cache, checks

@@ -5,6 +5,7 @@
 
 import { randomBytes } from "node:crypto";
 import { realpathSync } from "node:fs";
+import { homedir } from "node:os";
 import { isAbsolute, resolve } from "node:path";
 import { isTainted } from "./ask.ts";
 import { delegateOfTurn, delegatesOf, mayCheckApproval, requesterOfTurn } from "./delegate.ts";
@@ -147,7 +148,7 @@ export const routineAskBan = (rootName: string) =>
 
 /** Sent with an ask from a routine-lineage turn: what the receiver cannot do for it. */
 export const ROUTINE_ASK_NOTE =
-  "This turn traces back to a routine run, not to the user: the receiver cannot start, steer or release code for this request. Code work waits for the user's own message.";
+  "This turn traces back to a routine run, not to the user: the receiver can start or steer code work for this request only in a folder bound to the routine's agent, and cannot release it. Other code work waits for the user's own message.";
 
 // ----- 0.3.2: a routine may work on code in its own agent's folders -----
 
@@ -162,14 +163,25 @@ export function realFolder(path: string): string | null {
   }
 }
 
-/** `path` (canonical) is one of `folders` (canonical) or inside one. */
+/**
+ * `path` (canonical) is one of `folders` (canonical). Exactly the bound folder:
+ * a binding never covers the folders inside it (an agent bound to ~/code would
+ * otherwise reach every repository under it).
+ */
 export function insideFolders(path: string, folders: readonly string[]): boolean {
-  return folders.some((f) => path === f || path.startsWith(f === "/" ? "/" : `${f}/`));
+  return folders.includes(path);
+}
+
+/** A folder too broad to be a code folder: the filesystem root, the home folder or above it. */
+export function tooBroad(folder: string, home = realFolder(homedir()) ?? homedir()): boolean {
+  return folder === "/" || folder === home || home.startsWith(`${folder}/`);
 }
 
 /**
  * The folders bound to an agent in its settings (bindings[].path), canonical.
- * An archived or unknown agent has none. Only these may hold a routine's code work.
+ * An archived or unknown agent has none; a folder that is the root, the home
+ * folder or above it never counts. Only these may hold a routine's code work,
+ * and only as themselves (insideFolders), never their subfolders.
  */
 export function boundFolders(rt: Runtime, slug: string): string[] {
   const rec = rt.store.get(slug);
@@ -177,8 +189,7 @@ export function boundFolders(rt: Runtime, slug: string): string[] {
   const out: string[] = [];
   for (const b of rec.agent.bindings) {
     const f = b.path ? realFolder(b.path) : null;
-    // The filesystem root or a home folder is never a «code folder».
-    if (f && f !== "/" && f.split("/").filter(Boolean).length >= 2) out.push(f);
+    if (f && !tooBroad(f)) out.push(f);
   }
   return out;
 }
@@ -197,7 +208,8 @@ export function routineRootOf(owner: string, task: Task | null | undefined): str
 /**
  * Work routine lineage may not start or steer: a code kind or a code-capable
  * place, unless the place is a folder bound to the routine's agent (`folders`,
- * from boundFolders). where: write is checked here on the real path; where:
+ * from boundFolders). where: write is checked here on the real path, which must
+ * be a bound folder itself; where:
  * edit passes here when the agent has folders at all, and planWorker checks
  * the project's real folders before anything runs. where: reuse (another
  * thread's workspace) and a code kind anywhere else stay refused.

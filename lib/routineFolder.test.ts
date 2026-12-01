@@ -6,14 +6,15 @@
 
 import { expect, test } from "bun:test";
 import { mkdir, mkdtemp, realpath, symlink } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { homedir, tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import {
   boundFolders,
   exchangeRefusal,
   ROUTINE_CODE_BAN,
   routineAskBan,
   routineBannedTask,
+  tooBroad,
 } from "./exchange.ts";
 import { fakeRuntime, startTurn } from "./fakes.ts";
 import { routineRefusal } from "./routines.ts";
@@ -104,9 +105,8 @@ test("a routine run may start code work in its agent's bound folder, nowhere els
   startTurn(store.require("s").agent.frontDesk, "wake:t_rrun01:1");
   const start = (where: Record<string, unknown>, kind = "code") =>
     routineRefusal(rt, "s", "agents_task_start", { kind, where });
-  // Allowed: the bound folder, a folder inside it, a worktree of a project.
+  // Allowed: the bound folder itself, a worktree of a project (planWorker checks its folder).
   expect(start({ mode: "write", path: f.repo })).toBeNull();
-  expect(start({ mode: "write", path: join(f.repo, "lib") })).toBeNull();
   expect(start({ mode: "edit", projectId: "proj_repo" })).toBeNull();
   // Refused: another folder, symlinks and `..` out of it, relative paths, reuse, scratch code.
   expect(start({ mode: "write", path: f.other })).toBe(ROUTINE_CODE_BAN);
@@ -118,6 +118,16 @@ test("a routine run may start code work in its agent's bound folder, nowhere els
   expect(start({ mode: "reuse", source: "src:thread:thr_x" })).toBe(ROUTINE_CODE_BAN);
   expect(start({ mode: "scratch" })).toBe(ROUTINE_CODE_BAN);
   expect(start({ mode: "scratch" }, "text")).toBeNull();
+  // Only the bound folder itself: a subfolder is not a binding.
+  expect(start({ mode: "write", path: join(f.repo, "lib") })).toBe(ROUTINE_CODE_BAN);
+  // A binding to the home folder, above it or the root never counts.
+  const home = (await realpath(homedir())) as string;
+  for (const path of ["/", home, dirname(home)]) {
+    store.require("s").agent.bindings = [{ path, note: "", write: true }];
+    expect(boundFolders(rt, "s")).toEqual([]);
+    expect(start({ mode: "write", path })).toBe(ROUTINE_CODE_BAN);
+  }
+  expect(tooBroad(f.repo)).toBe(false);
   // No bound folder: everything code-capable stays refused.
   store.require("s").agent.bindings = [];
   expect(start({ mode: "write", path: f.repo })).toBe(ROUTINE_CODE_BAN);
@@ -219,7 +229,28 @@ test("Security's critical: a matter use from routine lineage never tells a live 
     attachments: [],
   } as unknown as Task;
   store.require("s").tasks.tasks.push({ ...run }, live);
-  startTurn(store.require("s").agent.frontDesk, "wake:t_rrun01:1");
+  // Security's path: a turn answering an ask sent from Lead's routine run.
+  await store.create(newAgentJson({ slug: "lead", name: "Lead" }), "Rules.");
+  await store.append("s", {
+    kind: "user",
+    text: "research the hook",
+    clientKey: "ck_routinefolder0002",
+    sender: {
+      kind: "agent",
+      slug: "lead",
+      exchange: { id: "x_r8", asker: "lead", depth: 1, chain: ["lead", "s"], origin: "routine" },
+    },
+    replyTo: null,
+    attachments: [],
+    delivery: "sent",
+    queuedMessageId: null,
+    messageSequence: 1,
+    intentSeq: 0,
+    stateRange: null,
+    historyFor: null,
+    tasksHash: null,
+  } as never);
+  startTurn(store.require("s").agent.frontDesk, store.view("s").at(-1)?.id ?? null);
   // Through a matter: no matter applies in routine lineage, so the live worker is not reached.
   await startTask(rt, "s", {
     title: "Research",
@@ -229,6 +260,7 @@ test("Security's critical: a matter use from routine lineage never tells a live 
     matter: "Fix the hook",
   } as never).catch(() => undefined);
   expect(sends).not.toContain("thr_live09");
+  expect(live.matter?.uses).toBe(2);
   // Straight into tellTask (any internal path): refused.
   await expect(
     tellTask(rt, "s", { ref: "t_live09", message: "x", mode: "queue", matterUse: true }),
