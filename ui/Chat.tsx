@@ -759,62 +759,62 @@ function StatusLine({
             : entry.needsType === "approval"
               ? "approval needed"
               : "question in the work";
+  // B-146/B-147: why it was restarted, moved to another model or ended.
+  const note = running ? task?.recoveryNote : entry.event === "stopped" ? entry.text : null;
   return (
     <div
-      className={`my-2 flex flex-wrap items-center gap-x-2 text-xs ${approval ? "text-warning-text" : "text-muted-foreground"}`}
+      className={`my-2 text-xs ${approval ? "text-warning-text" : "text-muted-foreground"}`}
       data-entry={entry.id}
     >
-      {running ? (
-        <Icon name="Spinner" className="size-3.5 shrink-0 animate-spin" />
-      ) : (
-        <Icon
-          name={entry.askedBy ? "MessageSquare" : approval ? "AlertCircle" : "CircleX"}
-          className="size-3.5"
-        />
-      )}
-      <span className="min-w-0 truncate font-medium">{entry.title}</span>
-      <span className="shrink-0 whitespace-nowrap">· {label}</span>
-      {/* B-146/B-147: why it was restarted, on another model or ended. */}
-      {(running && task?.recoveryNote) || (entry.event === "stopped" && entry.text) ? (
-        <span
-          className="order-last min-w-0 basis-full truncate pl-5.5"
-          title={(running ? task?.recoveryNote : entry.text) ?? undefined}
-        >
-          {running ? task?.recoveryNote : entry.text}
-        </span>
-      ) : null}
-      <span className="ml-auto flex shrink-0 gap-0.5">
+      <div className="flex items-center gap-x-2">
         {running ? (
-          <button
-            type="button"
-            // 44 px to the touch, the line's height unchanged (D2).
-            className={`${btn} disabled:hover:bg-transparent [@media(hover:none)_and_(pointer:coarse)]:-my-3.5 [@media(hover:none)_and_(pointer:coarse)]:px-2.5 [@media(hover:none)_and_(pointer:coarse)]:py-3.5`}
-            disabled={stopping}
-            onClick={() => {
-              setStopping(true);
-              const before = taskState;
-              void onStop().then((after) => {
-                // The call failed, or it is over and nothing changed (the work
-                // was not running any more, or is still stopping): the control
-                // comes back. A changed state reaches this line with the next data.
-                if (after === null || after === before) setStopping(false);
-              });
-            }}
-          >
-            {stopping ? "stopping…" : "Stop"}
-          </button>
-        ) : null}
-        {entry.event === "stopped" ? (
-          <button type="button" className={btn} onClick={onRetry}>
-            Retry
-          </button>
-        ) : null}
-        {entry.thread || task?.threadId ? (
-          <button type="button" className={btn} onClick={onOpen}>
-            Open
-          </button>
-        ) : null}
-      </span>
+          <Icon name="Spinner" className="size-3.5 shrink-0 animate-spin" />
+        ) : (
+          <Icon
+            name={entry.askedBy ? "MessageSquare" : approval ? "AlertCircle" : "CircleX"}
+            className="size-3.5"
+          />
+        )}
+        <span className="min-w-0 truncate font-medium">{entry.title}</span>
+        <span className="shrink-0 whitespace-nowrap">· {label}</span>
+        <span className="ml-auto flex shrink-0 gap-0.5">
+          {running ? (
+            <button
+              type="button"
+              // 44 px to the touch, the line's height unchanged (D2).
+              className={`${btn} disabled:hover:bg-transparent [@media(hover:none)_and_(pointer:coarse)]:-my-3.5 [@media(hover:none)_and_(pointer:coarse)]:px-2.5 [@media(hover:none)_and_(pointer:coarse)]:py-3.5`}
+              disabled={stopping}
+              onClick={() => {
+                setStopping(true);
+                const before = taskState;
+                void onStop().then((after) => {
+                  // The call failed, or it is over and nothing changed (the work
+                  // was not running any more, or is still stopping): the control
+                  // comes back. A changed state reaches this line with the next data.
+                  if (after === null || after === before) setStopping(false);
+                });
+              }}
+            >
+              {stopping ? "stopping…" : "Stop"}
+            </button>
+          ) : null}
+          {entry.event === "stopped" ? (
+            <button type="button" className={btn} onClick={onRetry}>
+              Retry
+            </button>
+          ) : null}
+          {entry.thread || task?.threadId ? (
+            <button type="button" className={btn} onClick={onOpen}>
+              Open
+            </button>
+          ) : null}
+        </span>
+      </div>
+      {note ? (
+        <div className="truncate pl-5.5" title={note}>
+          {note}
+        </div>
+      ) : null}
     </div>
   );
 }
