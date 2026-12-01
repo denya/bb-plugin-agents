@@ -299,7 +299,7 @@ export function permanentStartError(status: number | null, message: string): boo
   return status >= 400 && status < 500;
 }
 
-const samePick = (a: ModelPick | null | undefined, b: ModelPick | null | undefined) =>
+export const samePick = (a: ModelPick | null | undefined, b: ModelPick | null | undefined) =>
   (a?.provider ?? null) === (b?.provider ?? null) &&
   (a?.model ?? null) === (b?.model ?? null) &&
   (a?.reasoning ?? null) === (b?.reasoning ?? null);

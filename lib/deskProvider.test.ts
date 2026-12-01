@@ -1,5 +1,6 @@
 // The agent's front desk on any provider, and a composer pick that stays.
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
+import { ProviderModelPicker } from "../ui/ProviderModelPicker.tsx";
 import { fakeRuntime } from "./fakes.ts";
 import { setAgentPick, summarize, updateAgent } from "./ops.ts";
 import { Store } from "./store.ts";
@@ -167,6 +168,74 @@ test("a composer pick stays for the next messages, survives a reload and is clea
   const text = JSON.stringify(spawns[1]?.input);
   expect(text).toContain("m1");
   expect(text).toContain("m3");
+});
+
+test("the picker forwards changes to the three saved fields and ignores echoed values", () => {
+  const value = { providerId: "provider", model: "model", reasoningLevel: "high" };
+  const changes: unknown[] = [];
+  const picker = ProviderModelPicker({ value, onChange: (next) => changes.push(next) });
+  picker.props.onChange({ ...value });
+  picker.props.onChange({ ...value, serviceTier: "default" });
+  expect(changes).toEqual([]);
+
+  const edits = [
+    { ...value, providerId: "other" },
+    { ...value, model: "other" },
+    { ...value, reasoningLevel: "low" },
+  ];
+  for (const edit of edits) picker.props.onChange(edit);
+  expect(changes).toEqual(edits);
+});
+
+test("replayed and concurrent picks write and notify once per change, including clear", async () => {
+  const { rt } = await setup();
+  const save = spyOn(rt.store, "saveAgent");
+  const signal = spyOn(rt, "signal");
+  const pick = { providerId: "codex", model: "gpt-6.2-sol", reasoningLevel: "high" };
+  await setAgentPick(rt, "s", null);
+  const copies = await Promise.all([
+    setAgentPick(rt, "s", pick),
+    setAgentPick(rt, "s", { ...pick }),
+  ]);
+  expect(copies.map((a) => a.pick)).toEqual([pick, pick]);
+  expect(save).toHaveBeenCalledTimes(1);
+  expect(signal).toHaveBeenCalledTimes(1);
+  await setAgentPick(rt, "s", null);
+  expect((await setAgentPick(rt, "s", null)).pick).toBeNull();
+  expect(save).toHaveBeenCalledTimes(2);
+  expect(signal).toHaveBeenCalledTimes(2);
+});
+
+test("a clear received during pin validation takes effect after the pin", async () => {
+  const { rt } = await setup();
+  const gate = Promise.withResolvers<void>();
+  const validate = rt.validatePick.bind(rt);
+  spyOn(rt, "validatePick").mockImplementationOnce(async (input) => {
+    await gate.promise;
+    return validate(input);
+  });
+  const pin = setAgentPick(rt, "s", {
+    providerId: "codex",
+    model: "gpt-6.2-sol",
+    reasoningLevel: "high",
+  });
+  const clear = setAgentPick(rt, "s", null);
+  gate.resolve();
+  await Promise.all([pin, clear]);
+  expect(summarize(rt, "s").pick).toBeNull();
+});
+
+test("a failed save can be retried with the same pick", async () => {
+  const { rt } = await setup();
+  const pick = { providerId: "codex", model: "gpt-6.2-sol", reasoningLevel: "high" };
+  const save = spyOn(rt.store, "saveAgent").mockRejectedValueOnce(new Error("disk full"));
+  const signal = spyOn(rt, "signal");
+  await expect(setAgentPick(rt, "s", pick)).rejects.toThrow("disk full");
+  expect(summarize(rt, "s").pick).toBeNull();
+  expect(signal).not.toHaveBeenCalled();
+  expect((await setAgentPick(rt, "s", pick)).pick).toEqual(pick);
+  expect(save).toHaveBeenCalledTimes(2);
+  expect(signal).toHaveBeenCalledTimes(1);
 });
 
 test("a pick is checked against the catalog; a refused pick changes nothing", async () => {

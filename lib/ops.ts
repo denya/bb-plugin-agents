@@ -10,7 +10,7 @@ import { sha256, slugify } from "./ids.ts";
 import { alignSync } from "./notes.ts";
 import { findPreset, isOwnCheckout, pluginSourceDir } from "./presets.ts";
 import { takeBack } from "./route.ts";
-import { AGENTS_ROOT_DENY, errMessage, type Runtime } from "./runtime.ts";
+import { AGENTS_ROOT_DENY, errMessage, type Runtime, samePick } from "./runtime.ts";
 import { scrub } from "./scrub.ts";
 import { newAgentJson } from "./store.ts";
 import { archiveCheck } from "./tasks.ts";
@@ -259,13 +259,20 @@ export async function setAgentPick(
   slug: string,
   pick: { providerId: string; model: string; reasoningLevel: string } | null,
 ): Promise<AgentSummary> {
-  const checked = pick ? await rt.validatePick(pick) : null;
   return rt.store.run(slug, async () => {
     const a = rt.store.require(slug).agent;
-    a.pick = checked;
-    await rt.store.saveAgent(slug);
-    // Other open pages (and the panel header) refresh as after any change.
-    rt.signal(slug, "updated");
+    const checked = pick ? await rt.validatePick(pick) : null;
+    const previous = a.pick;
+    if (!samePick(previous, checked) || previous?.label !== checked?.label) {
+      a.pick = checked;
+      try {
+        await rt.store.saveAgent(slug);
+      } catch (error) {
+        a.pick = previous;
+        throw error;
+      }
+      rt.signal(slug, "updated");
+    }
     return summarize(rt, slug);
   });
 }

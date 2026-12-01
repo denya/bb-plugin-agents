@@ -6,7 +6,6 @@ import {
   experimental_copyToClipboard as copyToClipboard,
   experimental_FileLink as FileLink,
   Markdown,
-  experimental_ProviderModelPicker as ProviderModelPicker,
   UrlLink,
   experimental_useAppPanel as useAppPanel,
   useBbNavigate,
@@ -29,6 +28,7 @@ import type { StarImage, StarRow } from "../lib/stars.ts";
 import { Avatar } from "./Avatar.tsx";
 import { DeleteAgent } from "./DeleteAgent.tsx";
 import { Menu, type MenuItem } from "./Menu.tsx";
+import { ProviderModelPicker } from "./ProviderModelPicker.tsx";
 import {
   isNarrow,
   jumpFromStar,

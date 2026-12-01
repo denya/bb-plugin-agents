@@ -4,7 +4,6 @@
 // phone; the text grows to 40 % of the window, then scrolls.
 
 import {
-  experimental_ProviderModelPicker as ProviderModelPicker,
   useRpc,
   useSdk,
   experimental_VoiceInputTextarea as VoiceInputTextarea,
@@ -44,6 +43,7 @@ import {
   textareaPaddingBottom,
   voiceSendReady,
 } from "../lib/composerInput.ts";
+import { ProviderModelPicker } from "./ProviderModelPicker.tsx";
 import { errorText, randomKey, useAgents } from "./shared.ts";
 
 interface Attachment {
@@ -215,7 +215,11 @@ export function Composer({
   /** A pick is kept for the agent until the user clears it. */
   const setPick = (next: ModelValue | null) => {
     setPickState(next);
-    rpc.call("agents.pick", { slug, pick: next }).catch((err) => setError(errorText(err)));
+    rpc.call("agents.pick", { slug, pick: next }).catch((err) => {
+      // A newer choice or a server update may already have replaced this one.
+      setPickState((current) => (current === next ? keptPick : current));
+      setError(errorText(err));
+    });
   };
   const [error, setError] = useState("");
   const [dragging, setDragging] = useState(false);
@@ -682,15 +686,17 @@ export function Composer({
                 />
               ) : null}
             </div>
-            {pick ? (
+            {pick || (hostId && defaultModel.providerId && defaultModel.model) ? (
               <button
                 type="button"
-                aria-label="Back to the agent's default model"
-                title="Back to the agent's default model"
-                onClick={() => setPick(null)}
+                aria-label={
+                  pick ? "Back to the agent's default model" : "Pin this model for this agent"
+                }
+                title={pick ? "Back to the agent's default model" : "Pin this model for this agent"}
+                onClick={() => setPick(pick ? null : defaultModel)}
                 className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-state-hover hover:text-foreground pointer-coarse:size-8"
               >
-                <Icon name="X" className="size-3.5" />
+                <Icon name={pick ? "X" : "Pin"} className="size-3.5" />
               </button>
             ) : null}
             <button

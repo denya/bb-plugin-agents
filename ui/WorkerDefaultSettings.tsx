@@ -2,13 +2,10 @@
 // host's live provider and model catalog. Writes the three plugin settings
 // defaultWorkerProvider / defaultWorkerModel / defaultWorkerReasoning.
 
-import {
-  experimental_ProviderModelPicker as ProviderModelPicker,
-  useRpc,
-  experimental_useRpcQuery as useRpcQuery,
-} from "@get-bb/plugin-sdk/app";
+import { useRpc, experimental_useRpcQuery as useRpcQuery } from "@get-bb/plugin-sdk/app";
 import { useState } from "react";
 import { rpcContract } from "../contract.ts";
+import { ProviderModelPicker } from "./ProviderModelPicker.tsx";
 import { errorText } from "./shared.ts";
 
 const btn =

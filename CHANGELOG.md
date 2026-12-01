@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.91
+
+- Fixed a freeze when an open agent chat repeatedly saved the same model selection.
+
 ## 0.2.90
 
 - An agent's Routines tab shows only that agent's routines: the «new
