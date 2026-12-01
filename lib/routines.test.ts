@@ -5,6 +5,7 @@ import { fakeRuntime, startTurn, testSettings } from "./fakes.ts";
 import { newClientKey } from "./ids.ts";
 import { MINUTE } from "./routine-time.ts";
 import {
+  decideEdit,
   fireRoutine,
   listRoutines,
   ROUTINE_QUESTION_MS,
@@ -639,5 +640,65 @@ describe("a run stopped on an approval (B-110)", () => {
     expect(runs).toEqual(["skipped", "skipped", "skipped"]);
     expect(routine?.failures).toBe(0);
     expect(routine?.paused).toBeNull();
+  });
+});
+
+describe("B-171: a proposed fix waits for Apply", () => {
+  test("a save in a wake turn proposes; two proposals → one live card; Apply changes the routine, a stale one is refused", async () => {
+    const { rt } = await setup();
+    await userTurn(rt);
+    const saved = await saveRoutine(rt, "s", weekly, NOW);
+    if (!("id" in saved)) throw new Error("expected a save");
+    const id = saved.id;
+    // The worker diagnosed it; the front desk saves on the wake.
+    startTurn(rt.store.require("s").agent.frontDesk, "wake:t_abcdef:1");
+    const p1 = await saveRoutine(
+      rt,
+      "s",
+      {
+        ...weekly,
+        id,
+        label: "каждое воскресенье в 8:00",
+        when: { type: "cron", cron: "0 8 * * 0" },
+      },
+      NOW,
+    );
+    expect(p1).toMatchObject({ state: "proposed" });
+    const r = rt.store.require("s").routines.routines[0];
+    expect(r?.nextRunAt).toBe("2026-12-06T08:00:00.000Z");
+    const first = r?.pendingEdit?.proposedAt as string;
+    await saveRoutine(
+      rt,
+      "s",
+      {
+        ...weekly,
+        id,
+        label: "каждое воскресенье в 7:00",
+        when: { type: "cron", cron: "0 7 * * 0" },
+      },
+      NOW + 1000,
+    );
+    const cards = rt.store
+      .view("s")
+      .filter((e) => e.kind === "notice" && e.action === "routine-edit");
+    expect(cards).toHaveLength(2);
+    expect(cards.filter((e) => e.kind === "notice" && !e.settled)).toHaveLength(1);
+    // The older card is out of date.
+    expect(
+      await rt.store.run("s", () => decideEdit(rt, "s", { id, at: first, apply: true }, NOW)),
+    ).toMatchObject({ ok: false });
+    const at = rt.store.require("s").routines.routines[0]?.pendingEdit?.proposedAt as string;
+    expect(
+      await rt.store.run("s", () => decideEdit(rt, "s", { id, at, apply: true }, NOW)),
+    ).toEqual({ ok: true, text: "Applied." });
+    const after = rt.store.require("s").routines.routines[0];
+    expect(after?.label).toBe("каждое воскресенье в 7:00");
+    expect(after?.nextRunAt).toBe("2026-12-06T06:00:00.000Z");
+    expect(after?.pendingEdit).toBeNull();
+  });
+  test("a new routine outside the user's message is still refused", async () => {
+    const { rt } = await setup();
+    startTurn(rt.store.require("s").agent.frontDesk, "wake:t_abcdef:1");
+    await expect(saveRoutine(rt, "s", weekly, NOW)).rejects.toThrow(/Only the user/);
   });
 });

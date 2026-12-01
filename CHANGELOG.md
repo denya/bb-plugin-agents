@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.65
+
+- Routines added from the command line and never turned on are listed in
+  one block «New routines wait for you» (in the agents' overview and in each
+  Routines panel): tick and press «Turn on selected» once. A routine that
+  would break a daily budget stays off and says why.
+- When an agent works out a fix for a routine after you asked, it shows you
+  one card with the change and Apply / Discard; nothing changes until you
+  apply. A change you ask for in your own message is saved by the agent
+  right away.
+
 ## 0.2.64
 
 - The old second-row fallback setting is gone; all fallback rows live in

@@ -325,6 +325,50 @@ export const rpcContract = defineRpcContract({
     }),
     tags: ({ slug }) => [`routines:${slug}`, `tasks:${slug}`, "routines"],
   },
+  // B-171: routines never turned on, all agents, one block; one click turns the selected on.
+  "routines.pending": {
+    input: z.object({}).strict(),
+    output: z.object({
+      items: z.array(
+        z.object({
+          slug: z.string(),
+          agent: z.string(),
+          id: z.string(),
+          title: z.string(),
+          label: z.string(),
+          frequent: z.boolean(),
+        }),
+      ),
+    }),
+    tags: () => ["routines"],
+  },
+  // B-171: Apply / Discard on a proposed routine fix.
+  "routines.edit": {
+    input: z
+      .object({
+        slug,
+        id: z.string().regex(/^rt_[a-z0-9]{8}$/),
+        at: z.string().max(40),
+        apply: z.boolean(),
+      })
+      .strict(),
+    output: z.object({ ok: z.boolean(), text: z.string() }),
+  },
+  "routines.turnOnMany": {
+    input: z
+      .object({
+        items: z
+          .array(z.object({ slug, id: z.string().regex(/^rt_[a-z0-9]{8}$/) }).strict())
+          .min(1)
+          .max(50),
+      })
+      .strict(),
+    output: z.object({
+      results: z.array(
+        z.object({ slug: z.string(), id: z.string(), ok: z.boolean(), text: z.string() }),
+      ),
+    }),
+  },
   "routines.do": {
     input: z
       .object({

@@ -563,7 +563,10 @@ export interface NoticeEntry extends ChatBase {
   kind: "notice";
   level: "info" | "error";
   text: string;
-  action?: "retry-front-desk" | "open-front-desk-interaction" | "send-anyway";
+  action?: "retry-front-desk" | "open-front-desk-interaction" | "send-anyway" | "routine-edit";
+  /** With action "routine-edit": the routine and its proposal (Routine.pendingEdit.proposedAt). */
+  routineId?: string;
+  editAt?: string;
   /** With action "send-anyway": the kept message (AgentJson.blockedSends). */
   blockedId?: string;
   /** The front-desk approval it announced is over: its turn ended (B-044). */
@@ -933,6 +936,17 @@ export interface Routine {
    * before this field existed, or saved in the user's own message (approved).
    */
   approvedAt?: string | null;
+  /**
+   * B-171: a change proposed outside the user's own message (after a worker's
+   * diagnosis): the live routine is unchanged until the user presses Apply.
+   */
+  pendingEdit?: {
+    args: Record<string, unknown>;
+    /** The routine's scopeHash when proposed: Apply refuses a stale proposal. */
+    scopeHash: string;
+    summary: string;
+    proposedAt: string;
+  } | null;
 }
 
 export type RoutineRunStatus =

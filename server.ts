@@ -69,6 +69,7 @@ import { answerQuestion } from "./lib/questionRoute.ts";
 import { Roles } from "./lib/roles.ts";
 import { forgetRoute, parseThreadSource, sendAnyway, takeBack, threadSend } from "./lib/route.ts";
 import {
+  decideEdit,
   listRoutines,
   onThreadFailed,
   routineDo,
@@ -77,7 +78,7 @@ import {
   settleRun,
   sweepRoutines,
 } from "./lib/routines.ts";
-import { panelRoutineDo, routinesView } from "./lib/routines-view.ts";
+import { panelRoutineDo, pendingApprovals, routinesView, turnOnMany } from "./lib/routines-view.ts";
 import { errMessage, Runtime } from "./lib/runtime.ts";
 import { STAR_IMAGE_TYPES, setStar, starImagePath } from "./lib/stars.ts";
 import { Store } from "./lib/store.ts";
@@ -650,7 +651,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     name: "agents_task_start",
     mutates: true,
     description:
-      "Start background work for the user in a new worker thread. Returns { ref, state }. The plugin shows the result to the user; you do not.",
+      "Start background work for the user in a new worker thread. Returns { ref, state }. The plugin shows the result to the user; you do not. Not for changing a routine: save that yourself with agents_routine_save.",
     labels: ["Starting work", "Started work"],
     parameters: z.object({
       title: z.string().min(1).max(80).describe("Shown to the user, in their language"),
@@ -1299,6 +1300,14 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     }),
     "routines.list": ({ slug }) => routinesView(rt, requireSlug(slug)),
     "routines.do": ({ slug, id, action }) => panelRoutineDo(rt, requireSlug(slug), { id, action }),
+    "routines.pending": () => ({ items: pendingApprovals(rt) }),
+    "routines.edit": ({ slug, id, at, apply }) =>
+      store.run(requireSlug(slug), () => decideEdit(rt, slug, { id, at, apply })),
+    "routines.turnOnMany": async ({ items }) => {
+      const results = await turnOnMany(rt, items);
+      bb.rpc.experimental_invalidateAll();
+      return { results };
+    },
     "routes.remove": async ({ slug, key }) => {
       await store.run(requireSlug(slug), async () => {
         const record = store.require(slug);

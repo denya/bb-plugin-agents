@@ -282,6 +282,7 @@ export function RoutinesPart({ slug, name }: { slug: string; name: string }) {
   const data = q.data;
   return (
     <div>
+      <PendingRoutines />
       <h3 className="text-sm font-medium">Routines</h3>
       <p className="mt-0.5 text-xs text-muted-foreground">
         Work {name} does by itself: on a schedule, from the command line, or when a thread fails.
@@ -318,5 +319,99 @@ export function RoutinesPart({ slug, name }: { slug: string; name: string }) {
         </p>
       ) : null}
     </div>
+  );
+}
+
+/**
+ * B-171: every routine added from the command line and never turned on, for
+ * all agents, in one block. Each selected row goes through the panel's own
+ * resume (the click is the approval) with its budget check.
+ */
+export function PendingRoutines() {
+  const rpc = useRpc<typeof rpcContract>();
+  const q = useRpcQuery({ contract: rpcContract, method: "routines.pending", input: {} });
+  // One block for all agents, wherever it shows: a single click covers every import.
+  const items = q.data?.items ?? [];
+  const [off, setOff] = useState<Set<string>>(new Set());
+  const [busy, setBusy] = useState(false);
+  const [notes, setNotes] = useState<string[]>([]);
+  if (!items.length) return null;
+  const key = (i: { slug: string; id: string }) => `${i.slug}/${i.id}`;
+  const chosen = items.filter((i) => !off.has(key(i)));
+  const turnOn = async () => {
+    setBusy(true);
+    setNotes([]);
+    try {
+      const { results } = await rpc.call("routines.turnOnMany", {
+        items: chosen.map((i) => ({ slug: i.slug, id: i.id })),
+      });
+      const failed = results.filter((r) => !r.ok);
+      setNotes(
+        failed.map((r) => {
+          const it = items.find((i) => i.slug === r.slug && i.id === r.id);
+          return `${it?.agent ?? r.slug} · «${it?.title ?? r.id}»: ${r.text}`;
+        }),
+      );
+      void q.refetch?.();
+    } catch (e) {
+      setNotes([errorText(e)]);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <section className="mb-3 rounded-md border border-border p-3">
+      <h3 className="text-sm font-medium">New routines wait for you</h3>
+      <p className="mt-0.5 text-xs text-muted-foreground">
+        Added from the command line and never turned on. Turning them on is your approval.
+      </p>
+      <ul className="mt-2 flex flex-col gap-1.5">
+        {items.map((i) => (
+          <li key={key(i)}>
+            <label className="flex items-start gap-2 text-sm">
+              <input
+                type="checkbox"
+                className="mt-1 size-4 shrink-0"
+                checked={!off.has(key(i))}
+                onChange={(e) =>
+                  setOff((s) => {
+                    const n = new Set(s);
+                    if (e.target.checked) n.delete(key(i));
+                    else n.add(key(i));
+                    return n;
+                  })
+                }
+              />
+              <span className="min-w-0 break-words">
+                <span className="text-muted-foreground">{i.agent} · </span>
+                {i.title}
+                <span className="text-xs text-muted-foreground">
+                  {" "}
+                  · {i.label}
+                  {i.frequent ? " · more often than hourly" : ""}
+                </span>
+              </span>
+            </label>
+          </li>
+        ))}
+      </ul>
+      <button
+        type="button"
+        className="mt-2 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground disabled:opacity-50"
+        disabled={busy || chosen.length === 0}
+        onClick={() => void turnOn()}
+      >
+        {busy ? "Turning on…" : `Turn on selected (${chosen.length})`}
+      </button>
+      {notes.length ? (
+        <ul className="mt-2 text-xs text-destructive-text" role="alert">
+          {notes.map((n) => (
+            <li key={n} className="break-words">
+              Stayed off: {n}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </section>
   );
 }

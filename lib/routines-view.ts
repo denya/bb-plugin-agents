@@ -12,6 +12,7 @@ import {
   isEventTrigger,
   MIN_GAP_MINUTES,
   MINUTE,
+  minGapMinutes,
   nextAfter,
   type RoutineTrigger,
 } from "./routine-time.ts";
@@ -485,4 +486,64 @@ export async function panelRoutineDo(
       return { ok: false, code: "failed", text: errMessage(err) };
     }
   });
+}
+
+// ----- B-171: routines never turned on, in one block ------------------------
+
+export interface PendingRoutine {
+  slug: string;
+  agent: string;
+  id: string;
+  title: string;
+  label: string;
+  /** Runs more often than once an hour. */
+  frequent: boolean;
+}
+
+/** Every live agent's routines added from the command line and never turned on. */
+export function pendingApprovals(rt: Runtime): PendingRoutine[] {
+  const out: PendingRoutine[] = [];
+  for (const slug of rt.store.slugs()) {
+    const rec = rt.store.get(slug);
+    if (!rec || rec.agent.archivedAt) continue;
+    for (const r of rec.routines.routines)
+      if (unapproved(r))
+        out.push({
+          slug,
+          agent: rec.agent.name,
+          id: r.id,
+          title: r.title,
+          label: r.label,
+          frequent: minGapMinutes(r.trigger, Date.now()) < 60,
+        });
+  }
+  return out;
+}
+
+/**
+ * «Turn on selected»: each routine through the panel's own resume (the user's
+ * click is the approval), with its budget check; a row that does not fit stays
+ * off and says why.
+ */
+export async function turnOnMany(
+  rt: Runtime,
+  items: ReadonlyArray<{ slug: string; id: string }>,
+  now = Date.now(),
+): Promise<Array<{ slug: string; id: string; ok: boolean; text: string }>> {
+  const out: Array<{ slug: string; id: string; ok: boolean; text: string }> = [];
+  for (const it of items) {
+    if (!rt.store.get(it.slug)) {
+      out.push({ ...it, ok: false, text: "No such agent." });
+      continue;
+    }
+    try {
+      const r = await rt.store.run(it.slug, () =>
+        changeRoutine(rt, it.slug, { id: it.id, action: "resume", by: "panel" }, now),
+      );
+      out.push({ ...it, ok: true, text: String(r.next ?? r.note ?? "on") });
+    } catch (err) {
+      out.push({ ...it, ok: false, text: err instanceof Error ? err.message : String(err) });
+    }
+  }
+  return out;
 }

@@ -329,8 +329,13 @@ export async function saveRoutine(
   args: SaveArgs,
   now = Date.now(),
 ): Promise<SaveResult> {
-  if (!userTurn(rt, slug))
+  if (!userTurn(rt, slug)) {
+    // B-171: a change worked out outside the user's message (a worker's
+    // diagnosis) waits as one Apply / Discard card; nothing live changes.
+    if (args.id && !args.probe && !routineWakeTask(rt, slug))
+      return proposeEdit(rt, slug, args, now) as unknown as SaveResult;
     throw new Error("Only the user can create or change a routine, in their own message.");
+  }
   // The probe is checked and read once before anything is stored: a bad source refuses the save.
   const plan = args.probe ? await planProbe(rt, args.probe, now) : null;
   const out = (await storeRoutine(rt, slug, args, now, "chat")) as SaveResult;
@@ -1639,4 +1644,110 @@ export function routineRows(rt: Runtime, slug: string, now = Date.now()) {
       timezone: tz,
     };
   });
+}
+
+// ----- B-171: a proposed change, applied by the user's click -----------------
+
+function editSummary(r: Routine, args: SaveArgs): string {
+  const out: string[] = [];
+  const title = scrub(String(args.title ?? "").trim()).slice(0, 80);
+  if (title && title !== r.title) out.push(`title «${r.title}» → «${title}»`);
+  const label = String(args.label ?? "").trim();
+  if (label && label !== r.label) out.push(`schedule «${r.label}» → «${label}»`);
+  const brief = String(args.brief ?? "").trim();
+  if (brief && brief !== (r.action as { brief?: string }).brief)
+    out.push(`what it does: «${brief.length > 160 ? `${brief.slice(0, 157)}…` : brief}»`);
+  return out.join("; ") || "no visible change";
+}
+
+/** Earlier cards of this routine's proposals go quiet (a newer one, or a decision). */
+async function settleEditCards(rt: Runtime, slug: string, id: string): Promise<void> {
+  for (const e of rt.store.view(slug))
+    if (e.kind === "notice" && e.action === "routine-edit" && e.routineId === id && !e.settled)
+      await rt.store.patch(slug, e.id, { settled: true }, `${e.id}:settled`);
+}
+
+/** Stores the proposal (the newest replaces an older one) and shows one card. */
+export async function proposeEdit(
+  rt: Runtime,
+  slug: string,
+  args: SaveArgs,
+  now = Date.now(),
+): Promise<{ state: "proposed"; note: string }> {
+  const r = rt.store.require(slug).routines.routines.find((x) => x.id === args.id);
+  if (!r) throw new Error("No such routine. Call agents_routines for the list.");
+  if (unapproved(r))
+    throw new Error(
+      `«${r.title}» was never turned on; the user turns it on in the Routines panel.`,
+    );
+  const proposedAt = iso(now);
+  const summary = editSummary(r, args);
+  await settleEditCards(rt, slug, r.id);
+  r.pendingEdit = {
+    args: JSON.parse(JSON.stringify(args)) as Record<string, unknown>,
+    scopeHash: r.scopeHash,
+    summary,
+    proposedAt,
+  };
+  await rt.store.saveRoutines(slug);
+  await rt.append(slug, {
+    kind: "notice",
+    level: "info",
+    text: `Proposed fix for the routine «${r.title}»: ${summary}.`,
+    action: "routine-edit",
+    routineId: r.id,
+    editAt: proposedAt,
+    eventKey: `routine-edit:${r.id}:${proposedAt}`,
+  });
+  rt.signal(slug, "routines");
+  return {
+    state: "proposed",
+    note: "Not changed yet: the user sees one card with Apply / Discard. Tell them in one line.",
+  };
+}
+
+/** Apply / Discard on the card. Inside the agent queue. */
+export async function decideEdit(
+  rt: Runtime,
+  slug: string,
+  a: { id: string; at: string; apply: boolean },
+  now = Date.now(),
+): Promise<{ ok: boolean; text: string }> {
+  const r = rt.store.require(slug).routines.routines.find((x) => x.id === a.id);
+  const p = r?.pendingEdit;
+  if (!r || !p || p.proposedAt !== a.at)
+    return {
+      ok: false,
+      text: "This proposal is out of date; refresh the chat for the newest one.",
+    };
+  if (!a.apply) {
+    await settleEditCards(rt, slug, r.id);
+    r.pendingEdit = null;
+    await rt.store.saveRoutines(slug);
+    rt.signal(slug, "routines");
+    return { ok: true, text: "Discarded." };
+  }
+  if (p.scopeHash !== r.scopeHash)
+    return {
+      ok: false,
+      text: "The routine changed since this was proposed; refresh and ask again.",
+    };
+  const out = (await storeRoutine(
+    rt,
+    slug,
+    { ...(p.args as unknown as SaveArgs), id: r.id },
+    now,
+    "chat",
+  )) as {
+    needsConfirmation?: unknown;
+  };
+  if (out.needsConfirmation)
+    return { ok: false, text: "This change needs the agent to ask you first; ask it in the chat." };
+  const after = rt.store.require(slug).routines.routines.find((x) => x.id === a.id);
+  if (after) after.pendingEdit = null;
+  await settleEditCards(rt, slug, r.id);
+  await rt.store.saveRoutines(slug);
+  await rt.store.appendLog(slug, `routine fix applied «${r.title}»`);
+  rt.signal(slug, "routines");
+  return { ok: true, text: "Applied." };
 }

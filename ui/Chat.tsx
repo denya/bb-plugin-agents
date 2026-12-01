@@ -1023,7 +1023,13 @@ function WaitingBar({
   );
 }
 
-function Notice({ entry, onAction }: { entry: NoticeEntry; onAction: (e: NoticeEntry) => void }) {
+function Notice({
+  entry,
+  onAction,
+}: {
+  entry: NoticeEntry;
+  onAction: (e: NoticeEntry & { editApply?: boolean }) => void;
+}) {
   return (
     <div
       className={`my-2 flex items-center gap-2 text-xs ${entry.level === "error" ? "text-destructive-text" : "text-muted-foreground"}`}
@@ -1046,6 +1052,20 @@ function Notice({ entry, onAction }: { entry: NoticeEntry; onAction: (e: NoticeE
         <Button size="sm" variant="ghost" onClick={() => onAction(entry)}>
           Send anyway
         </Button>
+      ) : null}
+      {entry.action === "routine-edit" && entry.routineId && !entry.settled ? (
+        <>
+          <Button size="sm" variant="ghost" onClick={() => onAction({ ...entry, editApply: true })}>
+            Apply
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => onAction({ ...entry, editApply: false })}
+          >
+            Discard
+          </Button>
+        </>
       ) : null}
     </div>
   );
@@ -1962,7 +1982,14 @@ export function AgentChat({
     const ok = panel.openTab({ tab: TASK_TAB, params: { slug, task: ref, thread, title }, title });
     if (!ok && thread) setPane({ threadId: thread, title });
   };
-  const onNotice = (e: NoticeEntry) => {
+  const onNotice = (e: NoticeEntry & { editApply?: boolean }) => {
+    if (e.action === "routine-edit" && e.routineId && e.editAt && e.editApply !== undefined) {
+      const input = { slug, id: e.routineId, at: e.editAt, apply: e.editApply };
+      void act(async () => {
+        const r = await rpc.call("routines.edit", input);
+        say(r.text, !r.ok);
+      });
+    }
     if (e.action === "retry-front-desk") void act(() => rpc.call("frontdesk.retry", { slug }));
     if (e.action === "send-anyway" && e.blockedId) {
       const id = e.blockedId;
