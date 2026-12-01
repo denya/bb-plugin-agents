@@ -29,6 +29,7 @@ import {
 import { askerOfTurn, returnFor, returnForEnded, returnsTo } from "./exchange.ts";
 import { type Link, linkKey, nextLink, parseRows } from "./fallback.ts";
 import { type FileContext, fileLinks } from "./files.ts";
+import { stepLines } from "./handover.ts";
 import { chatNum, newAttachmentHandle, newTicket } from "./ids.ts";
 import { conversationLanguage, expectedLanguage, wrongScript } from "./language.ts";
 import {
@@ -2830,9 +2831,12 @@ export class Runtime {
   /** The brief of a replacement thread: the work so far, and what not to repeat. */
   private async handover(task: Task, oldThreadId: string, why: string): Promise<string> {
     let last = "";
+    let steps: { done: string[]; unfinished: string[] } = { done: [], unfinished: [] };
     try {
-      const rows = await this.listEvents(oldThreadId, 0, ["item/completed"], 5_000);
+      const rows = await this.listEvents(oldThreadId, 0, ["item/started", "item/completed"], 5_000);
+      steps = stepLines(rows);
       for (const r of rows) {
+        if (r.type !== "item/completed") continue;
         const item = (
           (r.data ?? {}) as { item?: { type?: string; text?: string; parentToolCallId?: unknown } }
         ).item;
@@ -2853,6 +2857,16 @@ export class Runtime {
       last
         ? `The earlier thread's last message:\n${last.slice(0, 1_500)}`
         : "The earlier thread left no message.",
+      ...(steps.done.length
+        ? ["", "Steps that finished there (newest last):", ...steps.done.map((l) => `- ${l}`)]
+        : []),
+      ...(steps.unfinished.length
+        ? [
+            "",
+            "Started there and never finished (they may have run; check before you repeat one):",
+            ...steps.unfinished.map((l) => `- ${l}`),
+          ]
+        : []),
       "",
       "Already done there: do not repeat it. A step that may have run (a file written, a draft saved, a message sent): check first. Never repeat an outward action that already happened. If unsure, finish with STATUS: question.",
     ];

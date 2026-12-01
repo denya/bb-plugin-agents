@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.66
+
+- When work is restarted in a new thread (after silence, a lost process or a
+  limit), the new worker is told which commands, file changes and tool calls
+  already finished there and which started and never finished, so it checks
+  before it repeats anything.
+
 ## 0.2.65
 
 - Routines added from the command line and never turned on are listed in
