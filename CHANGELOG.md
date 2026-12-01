@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.86
+
+- A change to work that another agent asked for is no longer relayed to that
+  agent as a card: the tell is refused with the requester's name, and the
+  asking agent is told to ask the requester directly. Changes still stored
+  from before settle as before (B-189).
+
 ## 0.2.85
 
 - A request goes one agent far: the asked agent answers, works with its own

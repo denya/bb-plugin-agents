@@ -5,10 +5,16 @@
 // owner unread anywhere.
 
 import { expect, test } from "bun:test";
-import { drainReturns, exchangeRefusal, MAX_RESULTS, setReturnScheduler } from "./exchange.ts";
+import {
+  askerOfTurn,
+  drainReturns,
+  exchangeRefusal,
+  MAX_RESULTS,
+  setReturnScheduler,
+} from "./exchange.ts";
 import { fakeRuntime, startTurn } from "./fakes.ts";
 import { proposeEdit, settleEdits, tellRoute } from "./foreignEdit.ts";
-import { answerQuestion, CARD_DENY_MS } from "./questionRoute.ts";
+import { answerQuestion, CARD_DENY_MS, hopsAbove } from "./questionRoute.ts";
 import { newAgentJson } from "./store.ts";
 import type { ExchangeRef, Task, UserEntry } from "./types.ts";
 import { unreadSummary } from "./unread.ts";
@@ -158,12 +164,14 @@ async function world(o: Opts = {}) {
     mark();
     return id;
   };
+  // B-189: agents_task_tell no longer proposes (tellRoute refuses); these
+  // tests seed the stored edits that may still be open and check how they settle.
   const propose = (message = "Also deny W5 cards at 20 min.", t: Task = task) =>
     rt.store.run(TINK, async () => {
       const route = tellRoute(rt, TINK, t);
-      if (typeof route !== "object" || !("propose" in route))
-        throw new Error(JSON.stringify(route));
-      return proposeEdit(rt, TINK, t, { message, mode: "steer" }, route.propose);
+      if (typeof route !== "object" || !("refuse" in route)) throw new Error(JSON.stringify(route));
+      const target = hopsAbove(rt, TINK, t).find((s) => s !== askerOfTurn(rt, TINK)) as string;
+      return proposeEdit(rt, TINK, t, { message, mode: "steer" }, target);
     });
   const held = (slug = LEAD) => rt.store.require(slug).exchanges.questions ?? [];
   const users = (slug: string) =>
@@ -203,7 +211,13 @@ const allow = (w: Awaited<ReturnType<typeof world>>, id?: string, who = LEAD) =>
 test("1 DT1: one card at Lead, nothing to the worker; replays add none; the fourth change is refused", async () => {
   const w = await world();
   await w.turnFrom(ARCH);
-  expect(exchangeRefusal(w.rt, TINK, "agents_task_tell", { ref: w.task.ref })).toBeNull();
+  // B-189: Architect's tell is refused and names Lead; nothing reaches Lead or the worker.
+  const refusal = exchangeRefusal(w.rt, TINK, "agents_task_tell", { ref: w.task.ref });
+  expect(refusal).toContain("«Lead» asked for that work");
+  expect(refusal).toContain("«Architect» should ask «Lead» directly");
+  await drainReturns(w.rt);
+  expect(w.users(LEAD)).toHaveLength(0);
+  // A stored edit from before B-189 still settles as before.
   const out = await w.propose();
   expect(out).toMatchObject({ state: "proposed" });
   expect(w.toWorker()).toHaveLength(0);

@@ -541,9 +541,11 @@ test("Chief's new ask may steer its earlier task; another agent may not", async 
   expect(exchangeRefusal(w.rt, TINK, "agents_task_tell", { ref: t.ref })).toBeNull();
   expect(exchangeRefusal(w.rt, TINK, "agents_task_stop", { ref: t.ref })).not.toBeNull();
   await turn(HUB);
-  // B-174: another agent's change is not refused; it is put to the requester.
-  expect(exchangeRefusal(w.rt, TINK, "agents_task_tell", { ref: t.ref })).toBeNull();
-  expect(tellRoute(w.rt, TINK, t)).toEqual({ propose: LEAD });
+  // B-189: another agent's change is refused and names the requester; nothing is relayed.
+  expect(exchangeRefusal(w.rt, TINK, "agents_task_tell", { ref: t.ref })).toContain(
+    "«Chief» asked for that work",
+  );
+  expect(tellRoute(w.rt, TINK, t)).toHaveProperty("refuse");
   expect(exchangeRefusal(w.rt, TINK, "agents_task_stop", { ref: t.ref })).not.toBeNull();
 });
 

@@ -27,7 +27,7 @@ const alive = (rt: Runtime, slug: string) => {
   return !!r && !r.agent.archivedAt;
 };
 
-export type TellRoute = "direct" | { propose: string } | { refuse: string };
+export type TellRoute = "direct" | { refuse: string };
 
 /**
  * Who may change `task` from the running turn. Outside an exchange turn
@@ -58,12 +58,16 @@ export function tellRoute(rt: Runtime, slug: string, task: Task | undefined): Te
     return {
       refuse: `${why}: only work started for this request can be changed. The user's other work stays as it is.`,
     };
+  // B-189: no third-agent hop. The change
+  // is not put to the requester; the proposer is told to ask it directly.
   const target = hopsAbove(rt, slug, task).find((s) => s !== asker);
   if (!target)
     return {
       refuse: `${why}: the agent that asked for that work is gone, so nobody can accept the change.`,
     };
-  return { propose: target };
+  return {
+    refuse: `${why}: «${nameOf(rt, target)}» asked for that work and decides its changes. Not passed on; reply in one line that «${nameOf(rt, asker)}» should ask «${nameOf(rt, target)}» directly.`,
+  };
 }
 
 const editId = (task: Task, from: string, message: string) =>
@@ -106,7 +110,11 @@ async function sendCard(rt: Runtime, owner: string, task: Task, e: ProposedEdit)
   });
 }
 
-/** The tell of a non-requester, stored as a proposal. Inside the owner's queue. */
+/**
+ * The tell of a non-requester, stored as a proposal. Inside the owner's queue.
+ * B-189: no longer reached from agents_task_tell (tellRoute refuses instead);
+ * kept while stored edits may still be open, and to seed them in tests.
+ */
 export async function proposeEdit(
   rt: Runtime,
   owner: string,
