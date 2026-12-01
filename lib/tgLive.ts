@@ -1,0 +1,196 @@
+// B-204 (AGT-181): Telegram probes wake within about a minute. An optional
+// writer outside this plugin appends one line
+// per new incoming message to `live-ids.log` next to each account's
+// imported/latest.db: `rowid|chat_id|message_id|ISO date`. Ids and dates only,
+// never text. The plugin watches that file like the WhatsApp store.
+//
+// Rules: a live row is untrusted (strict regex); it only makes its probes due
+// and joins `fresh`; it never raises the cursor (archive rows do). No file =
+// the feature is off. A file whose mtime is older than 10 min = the stream is
+// down; the 5-min archive snapshot keeps working as before.
+
+import { type FSWatcher, watch } from "node:fs";
+import { open, stat } from "node:fs/promises";
+import { dirname, join } from "node:path";
+
+export const TG_LIVE_FILE = "live-ids.log";
+export const TG_LIVE_DEBOUNCE_MS = 10_000;
+export const TG_LIVE_MIN_READ_MS = 60_000;
+export const TG_LIVE_MAX_ROWS = 500;
+export const TG_LIVE_DEAD_MS = 10 * 60_000;
+/** The first read of a file takes only its tail. */
+const FIRST_READ_BYTES = 64 * 1024;
+const MAX_LINE = 120;
+const LINE =
+  /^(\d{1,20})\|(-?\d{1,20})\|(\d{1,20})\|(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?(?:Z|[+-]\d\d:\d\d))$/;
+
+export interface LiveRow {
+  chat: string;
+  msg: string;
+  /** message_date in ms. */
+  at: number;
+}
+
+/** The live file of an archive path (…/imported/latest.db → …/imported/live-ids.log). */
+export const tgLivePath = (archivePath: string) => join(dirname(archivePath), TG_LIVE_FILE);
+
+/** Strict parse: anything but `rowid|chat_id|message_id|ISO date` is dropped. */
+export function parseLiveLines(text: string): LiveRow[] {
+  const out: LiveRow[] = [];
+  for (const raw of text.split("\n")) {
+    const line = raw.trim();
+    if (!line || line.length > MAX_LINE) continue;
+    const m = LINE.exec(line);
+    if (!m) continue;
+    const at = Date.parse(m[4] as string);
+    if (!Number.isFinite(at)) continue;
+    out.push({ chat: m[2] as string, msg: m[3] as string, at });
+  }
+  return out;
+}
+
+interface FileState {
+  offset: number;
+  ino: number;
+  /** `chat|msg` → row, oldest first. */
+  rows: Map<string, LiveRow>;
+  partial: string;
+}
+
+const files = new Map<string, FileState>();
+const watchers = new Map<string, FSWatcher>();
+const timers = new Map<string, ReturnType<typeof setTimeout>>();
+/** Archive path → when the live file last grew (after the debounce). */
+const changed = new Map<string, number>();
+/** Archive path → the live file's size at the last event. */
+const sizes = new Map<string, number>();
+
+/** Arms a folder watch for one archive's live file; called every tick (re-arms a closed one). */
+export function watchTgLive(archivePath: string, clock: () => number = Date.now): void {
+  const dir = dirname(archivePath);
+  if (watchers.has(dir)) return;
+  try {
+    const w = watch(dir, (_type, file) => {
+      if (file && String(file) !== TG_LIVE_FILE) return;
+      // A heartbeat only touches the file: only growth (a new line) counts.
+      stat(tgLivePath(archivePath))
+        .then((st) => {
+          const was = sizes.get(archivePath);
+          sizes.set(archivePath, st.size);
+          if (was !== undefined && st.size <= was) return;
+          clearTimeout(timers.get(archivePath));
+          const t = setTimeout(() => changed.set(archivePath, clock()), TG_LIVE_DEBOUNCE_MS);
+          t.unref?.();
+          timers.set(archivePath, t);
+        })
+        .catch(() => undefined);
+    });
+    w.on("error", () => {
+      w.close();
+      watchers.delete(dir);
+    });
+    w.unref?.();
+    watchers.set(dir, w);
+  } catch {
+    // No folder (yet): the next tick tries again; the snapshot still works.
+  }
+}
+
+/** Test seam and shutdown. */
+export function stopTgWatches(): void {
+  for (const w of watchers.values()) w.close();
+  for (const t of timers.values()) clearTimeout(t);
+  watchers.clear();
+  timers.clear();
+  changed.clear();
+  sizes.clear();
+  files.clear();
+}
+
+/** Test seam: the live file of this archive changed at this time. */
+export function noteTgLive(archivePath: string, at: number): void {
+  changed.set(archivePath, at);
+}
+
+/** Whether a change of the live file makes a probe with this archive due now. */
+export function tgLiveDue(archivePath: string, last: number | null, now: number): boolean {
+  const at = changed.get(archivePath);
+  if (at === undefined) return false;
+  return last === null || (at > last && now - last >= TG_LIVE_MIN_READ_MS);
+}
+
+/**
+ * Reads what was appended to the live file since the last read and returns the
+ * rows held in memory for this archive. A missing file gives none; a shrink or
+ * a new inode starts again from 0; the first read takes the last 64 KB.
+ */
+export async function loadTgLive(archivePath: string): Promise<LiveRow[]> {
+  const path = tgLivePath(archivePath);
+  let st: Awaited<ReturnType<typeof stat>>;
+  try {
+    st = await stat(path);
+  } catch {
+    files.delete(archivePath);
+    return [];
+  }
+  let f = files.get(archivePath);
+  if (!f) {
+    f = {
+      offset: Math.max(0, st.size - FIRST_READ_BYTES),
+      ino: st.ino,
+      rows: new Map(),
+      partial: "",
+    };
+    files.set(archivePath, f);
+  }
+  if (st.ino !== f.ino || st.size < f.offset) {
+    f.offset = 0;
+    f.ino = st.ino;
+    f.partial = "";
+  }
+  if (st.size > f.offset) {
+    const len = Math.min(st.size - f.offset, 1024 * 1024);
+    const fh = await open(path, "r");
+    try {
+      const buf = Buffer.alloc(len);
+      const { bytesRead } = await fh.read(buf, 0, len, f.offset);
+      f.offset += bytesRead;
+      const text = f.partial + buf.subarray(0, bytesRead).toString("utf8");
+      const cut = text.lastIndexOf("\n");
+      f.partial = cut < 0 ? text.slice(-MAX_LINE) : text.slice(cut + 1).slice(-MAX_LINE);
+      for (const r of parseLiveLines(cut < 0 ? "" : text.slice(0, cut))) {
+        const k = `${r.chat}|${r.msg}`;
+        f.rows.delete(k);
+        f.rows.set(k, r);
+      }
+      while (f.rows.size > TG_LIVE_MAX_ROWS) f.rows.delete(f.rows.keys().next().value as string);
+    } finally {
+      await fh.close();
+    }
+  }
+  return [...f.rows.values()];
+}
+
+/** Drops live rows the archive now holds (its highest message_id per chat is at or above them). */
+export function pruneTgLive(archivePath: string, archiveMax: Record<string, string>): void {
+  const f = files.get(archivePath);
+  if (!f) return;
+  for (const [k, r] of f.rows) {
+    const m = archiveMax[r.chat];
+    if (m !== undefined && Number(m) >= Number(r.msg)) f.rows.delete(k);
+  }
+}
+
+/** The live stream's state for one archive: off (no file), up, or down (no heartbeat for 10 min). */
+export async function tgLiveHealth(
+  archivePath: string,
+  now: number,
+): Promise<{ state: "off" } | { state: "up" | "down"; ageMin: number }> {
+  try {
+    const st = await stat(tgLivePath(archivePath));
+    const age = now - st.mtimeMs;
+    return { state: age > TG_LIVE_DEAD_MS ? "down" : "up", ageMin: Math.round(age / 60_000) };
+  } catch {
+    return { state: "off" };
+  }
+}

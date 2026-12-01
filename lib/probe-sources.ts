@@ -224,6 +224,11 @@ export interface SourceRead {
   snapshot?: { file: string; ageMs: number } | undefined;
   /** Telegram: the snapshot is older than staleMinutes. */
   stale?: boolean | undefined;
+  /**
+   * B-204: per chat key, the highest message_id a live row (not yet in the
+   * archive) added to `fresh`. For the payload's range only: never a cursor.
+   */
+  liveUpTo?: Record<string, string>;
 }
 
 export interface ReadState {
@@ -234,6 +239,8 @@ export interface ReadState {
   seen: ReadonlySet<string>;
   /** Telegram rows dated at or before this were read by a settled run. */
   coveredUntil: string | null;
+  /** B-204: Telegram live rows of this source's archive (lib/tgLive.ts). */
+  live?: ReadonlyArray<{ chat: string; msg: string; at: number }>;
 }
 
 function markOf(cursor: Record<string, string>, key: string): string {
@@ -323,6 +330,24 @@ async function readTg(
       const prev = Number(out.covered[key] ?? 0);
       out.covered[key] = String(Math.max(prev, Number(row.r)));
     } else out.fresh.push({ key, id: `${row.c}|${row.r}`, ...(Number.isFinite(at) ? { at } : {}) });
+  }
+  // B-204: live rows the archive does not hold yet join `fresh` (deduplicated by
+  // this archive's key, so per account). They never touch max or covered: only
+  // archive rows move the cursor, and a run's coveredUntil drops them later.
+  const watched = new Set(s.chatIds);
+  const have = new Set(out.fresh.map((f) => `${f.key}#${f.id}`));
+  for (const r of st.live ?? []) {
+    if (!watched.has(r.chat)) continue;
+    const key = chatKey(s, r.chat);
+    if (Number(r.msg) <= Number(markOf(st.cursor, key))) continue;
+    if (Number(r.msg) <= Number(out.max[key] ?? 0)) continue;
+    if (r.at <= until) continue;
+    const id = `${r.chat}|${r.msg}`;
+    if (have.has(`${key}#${id}`)) continue;
+    have.add(`${key}#${id}`);
+    out.fresh.push({ key, id, at: r.at });
+    out.liveUpTo ??= {};
+    out.liveUpTo[key] = String(Math.max(Number(out.liveUpTo[key] ?? 0), Number(r.msg)));
   }
   if (out.fresh.length)
     out.lastOut = await sql(
