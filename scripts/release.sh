@@ -12,12 +12,21 @@ tag="v$version"
 git rev-parse -q --verify "refs/tags/$tag" >/dev/null && { echo "$tag exists" >&2; exit 1; }
 grep -qE "^## $version( |$)" CHANGELOG.md || { echo "CHANGELOG has no ## $version" >&2; exit 1; }
 prev=$(git describe --tags --abbrev=0 2>/dev/null || true)
+# The release commit is fixed now: what is checked and built is what is tagged,
+# never a later HEAD of main or another worker's commit (v0.2.93, 01.12).
+sha=$(git rev-parse HEAD)
 bun run check
 bun run build
-git push -q origin main
-git tag "$tag"
-git push -q origin "$tag"
-keys=$(git log --format=%B ${prev:+"$prev"..}HEAD | grep -oE 'AGT-[0-9]+' | sort -u)
+[ "$(git rev-parse HEAD)" = "$sha" ] || { echo "HEAD moved during the build; nothing tagged" >&2; exit 1; }
+# Pushes exactly this commit; refused when origin/main moved on (fetch, rebase, run again).
+git push -q origin "$sha:refs/heads/main" || { echo "main moved on origin; nothing tagged" >&2; exit 1; }
+git tag "$tag" "$sha"
+tagged=$(git rev-parse "$tag^{commit}")
+[ "$tagged" = "$sha" ] || { echo "$tag points to $tagged, not $sha" >&2; git tag -d "$tag" >/dev/null; exit 1; }
+git push -q origin "refs/tags/$tag"
+remote=$(git ls-remote origin "refs/tags/$tag" | cut -f1)
+[ "$remote" = "$sha" ] || { echo "remote $tag is $remote, not $sha" >&2; exit 1; }
+keys=$(git log --format=%B ${prev:+"$prev"..}"$sha" | grep -oE 'AGT-[0-9]+' | sort -u)
 # Only cards whose work is finished (In Progress or In Review); a card left in
 # Next or Backlog shipped only a part and stays open.
 for k in $keys; do
@@ -27,4 +36,4 @@ for k in $keys; do
     *) echo "$k stays ${st:-unknown}" ;;
   esac
 done
-echo "released $tag (${prev:-start}..HEAD): $(echo $keys | wc -w | tr -d ' ') cards"
+echo "released $tag = $sha (${prev:-start}..): $(echo $keys | wc -w | tr -d ' ') cards"
