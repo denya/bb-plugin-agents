@@ -327,6 +327,8 @@ export function RoutinesPart({ slug, name }: { slug: string; name: string }) {
  * all agents, in one block. Each selected row goes through the panel's own
  * resume (the click is the approval) with its budget check.
  */
+const LATER_KEY = "agents.pendingRoutines.later";
+
 export function PendingRoutines() {
   const rpc = useRpc<typeof rpcContract>();
   const q = useRpcQuery({ contract: rpcContract, method: "routines.pending", input: {} });
@@ -335,8 +337,55 @@ export function PendingRoutines() {
   const [off, setOff] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState(false);
   const [notes, setNotes] = useState<string[]>([]);
+  // B-178: a row can be deleted here (two taps), and the block folded away.
+  const [arming, setArming] = useState<string | null>(null);
+  const [laterKey, setLaterKey] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem(LATER_KEY);
+    } catch {
+      return null;
+    }
+  });
   if (!items.length) return null;
   const key = (i: { slug: string; id: string }) => `${i.slug}/${i.id}`;
+  // Folded until the set of waiting routines changes.
+  const setKey = items.map(key).sort().join(",");
+  const later = laterKey === setKey;
+  const fold = (on: boolean) => {
+    const v = on ? setKey : null;
+    setLaterKey(v);
+    try {
+      if (v) localStorage.setItem(LATER_KEY, v);
+      else localStorage.removeItem(LATER_KEY);
+    } catch {
+      // per-viewer convenience only
+    }
+  };
+  const remove = async (i: { slug: string; id: string; title: string; agent: string }) => {
+    setArming(null);
+    try {
+      const r = await rpc.call("routines.do", { slug: i.slug, id: i.id, action: "delete" });
+      if (!r.ok) setNotes([`${i.agent} · «${i.title}»: ${r.text}`]);
+      void q.refetch?.();
+    } catch (e) {
+      setNotes([errorText(e)]);
+    }
+  };
+  if (later)
+    return (
+      <section className="mb-3 flex flex-wrap items-center gap-x-2 gap-y-1 rounded-md border border-border px-3 py-2 text-xs text-muted-foreground">
+        <span className="min-w-0 flex-1">
+          {items.length} new {items.length === 1 ? "routine waits" : "routines wait"} for you
+        </span>
+        <button
+          type="button"
+          className="rounded px-2 py-1 font-medium text-foreground hover:bg-state-hover"
+          onClick={() => fold(false)}
+        >
+          Show
+        </button>
+      </section>
+    );
   const chosen = items.filter((i) => !off.has(key(i)));
   const turnOn = async () => {
     setBusy(true);
@@ -361,14 +410,23 @@ export function PendingRoutines() {
   };
   return (
     <section className="mb-3 rounded-md border border-border p-3">
-      <h3 className="text-sm font-medium">New routines wait for you</h3>
+      <div className="flex items-start gap-2">
+        <h3 className="min-w-0 flex-1 text-sm font-medium">New routines wait for you</h3>
+        <button
+          type="button"
+          className="-my-1 shrink-0 rounded px-2 py-1 text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground"
+          onClick={() => fold(true)}
+        >
+          Later
+        </button>
+      </div>
       <p className="mt-0.5 text-xs text-muted-foreground">
         Added from the command line and never turned on. Turning them on is your approval.
       </p>
       <ul className="mt-2 flex flex-col gap-1.5">
         {items.map((i) => (
-          <li key={key(i)}>
-            <label className="flex items-start gap-2 text-sm">
+          <li key={key(i)} className="flex items-start gap-1">
+            <label className="flex min-w-0 flex-1 items-start gap-2 text-sm">
               <input
                 type="checkbox"
                 className="mt-1 size-4 shrink-0"
@@ -392,6 +450,15 @@ export function PendingRoutines() {
                 </span>
               </span>
             </label>
+            <button
+              type="button"
+              className={`shrink-0 rounded px-2 py-0.5 text-xs hover:bg-state-hover ${arming === key(i) ? "font-medium text-destructive-text" : "text-muted-foreground hover:text-foreground"}`}
+              aria-label={`Delete «${i.title}»`}
+              onClick={() => (arming === key(i) ? void remove(i) : setArming(key(i)))}
+              onBlur={() => setArming((a) => (a === key(i) ? null : a))}
+            >
+              {arming === key(i) ? "Delete?" : "Delete"}
+            </button>
           </li>
         ))}
       </ul>

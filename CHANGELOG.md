@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.75
+
+- «New routines wait for you»: each row has «Delete» (tap again to
+  confirm), and «Later» folds the block to one line until the set of waiting
+  routines changes.
+
 ## 0.2.74
 
 - The «Proposed fix … Apply / Discard» line wraps its text (a URL too) and
