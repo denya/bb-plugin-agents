@@ -579,3 +579,23 @@ test("W7 reads incrementally: a run split over two checks still counts", async (
   expect(asked).toEqual([0, 4]);
   expect(calls.stop).toEqual(["thr_w"]);
 });
+
+test("B-140: a missing base branch is a permanent start error with a hint", async () => {
+  const { rt, task } = await setup({ status: "idle" });
+  task.where = { mode: "edit", projectId: "proj_x", branch: "release-prep" };
+  await outcome(rt, task, { turnId: "start", error: MISSING_BRANCH, errorCategory: "provisioning" });
+  expect(task.state).toBe("failed");
+  expect(task.result?.permanent).toBe(true);
+  expect(task.result?.text).toStartWith("Base branch «release-prep» does not exist; use main");
+  expect(task.result?.text).toContain("invalid reference: release-prep");
+  expect(task.result?.text.length).toBeLessThanOrEqual(500);
+});
+
+test("B-140: a transient provisioning failure that ends the work is not permanent", async () => {
+  const { rt, task } = await setup({ status: "idle" });
+  const err = "Provisioning thread failed: environment host timed out";
+  await outcome(rt, task, { turnId: "start", error: err, errorCategory: "provisioning" });
+  await outcome(rt, task, { turnId: "start", error: err, errorCategory: "provisioning" });
+  expect(task.state).toBe("failed");
+  expect(task.result?.permanent).toBeUndefined();
+});

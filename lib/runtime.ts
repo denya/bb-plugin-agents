@@ -110,6 +110,7 @@ import {
   minutes,
   parkUntil,
   permanentProvisioning,
+  provisioningHint,
   stepsTaken,
   type ThreadRead,
 } from "./watchdog.ts";
@@ -208,6 +209,26 @@ const samePick = (a: ModelPick | null | undefined, b: ModelPick | null | undefin
   (a?.provider ?? null) === (b?.provider ?? null) &&
   (a?.model ?? null) === (b?.model ?? null) &&
   (a?.reasoning ?? null) === (b?.reasoning ?? null);
+
+/**
+ * Whether a branch listing shows the branch, locally or on a remote (B-140).
+ * A truncated listing that does not show it counts as present.
+ */
+export function branchExists(
+  r: {
+    branches: readonly string[];
+    remoteBranches: readonly string[];
+    branchesTruncated: boolean;
+    remoteBranchesTruncated: boolean;
+    selectedBranch: { kind: "local" | "remote" | "missing"; name: string } | null;
+  },
+  branch: string,
+): boolean {
+  if (r.selectedBranch && r.selectedBranch.name === branch) return r.selectedBranch.kind !== "missing";
+  if (r.branches.includes(branch)) return true;
+  if (r.remoteBranches.some((b) => b === branch || b.endsWith(`/${branch}`))) return true;
+  return r.branchesTruncated || r.remoteBranchesTruncated;
+}
 
 /** Plan refusals that a later start may not meet (a busy folder, a machine offline). */
 const TRANSIENT_PLAN = /right now|not connected|not active|Could not check/i;
@@ -2300,9 +2321,17 @@ export class Runtime {
       task.state = "failed";
       task.needsYou = null;
       task.recovery = null;
-      const text = o.error ? scrub(o.error).slice(0, 500) : "The work failed.";
+      const base = o.error ? scrub(o.error) : "The work failed.";
+      // B-140: a workspace that cannot be made the same way again is a
+      // permanent start error, with a hint when its base branch is missing.
+      const permanent =
+        o.errorCategory === "provisioning" && permanentProvisioning(o.error ?? "");
+      const hint = permanent
+        ? provisioningHint(o.error ?? "", task.where.mode === "edit" ? (task.where.branch ?? null) : null)
+        : null;
+      const text = (hint ? `${hint} (${base})` : base).slice(0, 500);
       limitHit = isLimitError(o.error);
-      task.result = { status: "failed", text, turnId: o.turnId };
+      task.result = { status: "failed", text, turnId: o.turnId, ...(permanent ? { permanent } : {}) };
       await this.taskEntry(slug, task, "failed", key("failed"), { text, ranMs: o.ranMs });
       failedText = text;
     } else if (task.recovery?.step === "continue" && !task.stoppedByPlugin) {
@@ -3322,6 +3351,30 @@ export class Runtime {
     }
   }
 
+  /**
+   * B-140: the refusal for a base branch the project's source does not have,
+   * locally or on a remote; null when it exists or the check itself fails
+   * (provisioning then reports the cause).
+   */
+  async missingBranch(projectId: string, hostId: string, branch: string): Promise<string | null> {
+    let r: Awaited<ReturnType<Sdk["projects"]["branches"]>>;
+    try {
+      r = await this.sdk.projects.branches({
+        projectId,
+        hostId,
+        query: branch,
+        selectedBranch: branch,
+        limit: "200",
+      });
+    } catch (err) {
+      this.bb.log.warn(`branch check failed: ${errMessage(err)}`);
+      return null;
+    }
+    if (branchExists(r, branch)) return null;
+    const def = r.defaultBranch ?? r.originDefaultBranch?.replace(/^[^/]+\//, "") ?? "main";
+    return `Base branch «${branch}» does not exist in that project; leave branch out to start from ${def}, or create the branch first.`;
+  }
+
   /** Environment and input for a task's worker, from its saved fields. */
   async planWorker(
     slug: string,
@@ -3460,6 +3513,10 @@ export class Runtime {
         if (hostInfo && hostInfo.status !== "connected")
           return "The machine with that project is not connected.";
         hostId = hostId as string;
+        if (where.branch) {
+          const missing = await this.missingBranch(project.id, hostId, where.branch);
+          if (missing) return missing;
+        }
         return {
           projectId: project.id,
           environment: {

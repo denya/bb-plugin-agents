@@ -107,6 +107,19 @@ export function minutes(ms: number): string {
   return `${Math.max(1, Math.round(ms / 60_000))} min`;
 }
 
+/**
+ * The hint for a workspace that could not be made because its base branch is
+ * missing (B-140), or null for any other cause.
+ */
+export function provisioningHint(detail: string, branch: string | null): string | null {
+  if (!/invalid reference|not a valid (?:object name|ref)|unknown revision|couldn't find remote ref/i.test(detail))
+    return null;
+  const name = branch ?? /invalid reference:\s*(\S+)/i.exec(detail)?.[1] ?? null;
+  return name
+    ? `Base branch «${name}» does not exist; use main or create it first.`
+    : "The base branch does not exist; use main or create it first.";
+}
+
 /** A provisioning error that a retry does not fix (B-140). */
 export function permanentProvisioning(detail: string): boolean {
   return /invalid reference|does not exist|not found|no such|not a git repository|already exists|permission denied/i.test(
