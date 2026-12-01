@@ -133,12 +133,11 @@ export function isDenial(row: EventRowLike): boolean {
  * B-165 W7: the newest turn's run of automatic denials with no completed tool
  * step between them (an agent message or reasoning does not break it).
  */
-export function denialStreak(rows: readonly EventRowLike[]): {
-  turnId: string | null;
-  count: number;
-} {
-  let turnId: string | null = null;
-  let count = 0;
+export function denialStreak(
+  rows: readonly EventRowLike[],
+  from: { turnId: string | null; count: number } = { turnId: null, count: 0 },
+): { turnId: string | null; count: number } {
+  let { turnId, count } = from;
   for (const r of rows) {
     const t =
       r.scope?.kind === "turn" && typeof r.scope.turnId === "string" ? r.scope.turnId : null;

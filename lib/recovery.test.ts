@@ -542,3 +542,40 @@ test("B-165: with no chain set, a limit still ends with today's limit wake (no p
   expect(task.state).toBe("failed");
   expect(wakes).toBe(1);
 });
+
+test("B-165: parked work holds no worker slot", async () => {
+  const { rt, task } = await setup({ status: "idle" });
+  expect(rt.liveCount("s")).toBe(1);
+  task.recovery = {
+    phase: "waiting",
+    cause: "limit",
+    step: "park",
+    since: new Date().toISOString(),
+    until: new Date(Date.now() + 60_000).toISOString(),
+  };
+  expect(rt.liveCount("s")).toBe(0);
+});
+
+test("W7 reads incrementally: a run split over two checks still counts", async () => {
+  const { rt, task, calls } = await setup({ status: "active" });
+  let rows: unknown[] = [
+    { seq: 1, type: "turn/started", scope: { kind: "turn", turnId: "u8" } },
+    { ...denial(2), scope: { kind: "turn", turnId: "u8" } },
+    { ...denial(3), scope: { kind: "turn", turnId: "u8" } },
+    { ...denial(4), scope: { kind: "turn", turnId: "u8" } },
+  ];
+  const asked: number[] = [];
+  rt.listEvents = (async (_t: string, after: number) => {
+    asked.push(after);
+    return (rows as Array<{ seq: number }>).filter((r) => r.seq > after);
+  }) as never;
+  expect(await rt.store.run("s", () => rt.checkDenials("s", task))).toBe(false);
+  rows = [
+    ...rows,
+    { ...denial(5), scope: { kind: "turn", turnId: "u8" } },
+    { ...denial(6), scope: { kind: "turn", turnId: "u8" } },
+  ];
+  expect(await rt.store.run("s", () => rt.checkDenials("s", task))).toBe(true);
+  expect(asked).toEqual([0, 4]);
+  expect(calls.stop).toEqual(["thr_w"]);
+});

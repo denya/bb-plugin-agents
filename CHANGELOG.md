@@ -9,6 +9,10 @@
   waits for the reset in its own thread and goes on by itself (the card says
   when); an unknown reset is tried after 30 minutes and after 2 hours. A
   reset more than a day away ends the work as before.
+- Approval cards sent to the asking agent carry the full command and its
+  details; they do not count toward the 3 questions of a request (a fourth
+  card no longer reaches your phone); a card that cannot be decided from
+  there comes to you once. Parked work does not hold a worker slot.
 - Work can name models it must never fall back to (a judge avoids the
   author's model) or keep its model and wait (an ensemble seat).
 

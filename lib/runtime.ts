@@ -342,6 +342,8 @@ export class Runtime {
   private readonly loggedOrigins = new Set<string>();
   private lastInteractionCheck = new Map<string, number>();
   private lastDenialCheck = new Map<string, number>();
+  /** B-165 W7: per worker thread, the last row read and the run so far. */
+  private denialScan = new Map<string, { seq: number; turnId: string | null; count: number }>();
   /** B-165 W7: how often a running worker's denials are read. */
   denialCheckMs = 30_000;
   /** Threads with a re-check pending after the throttle window. */
@@ -3000,14 +3002,18 @@ export class Runtime {
   async checkDenials(slug: string, task: Task): Promise<boolean> {
     const threadId = task.threadId;
     if (task.state !== "running" || !threadId || task.recovery) return false;
+    // Incremental: each check reads only the rows after the last one it saw.
+    const seen = this.denialScan.get(threadId);
+    const after = Math.max(task.eventCursor, seen?.seq ?? 0);
     let rows: EventRowLike[];
     try {
-      rows = await this.listEvents(threadId, task.eventCursor, [...DENIAL_EVENT_TYPES], 2_000);
+      rows = await this.listEvents(threadId, after, [...DENIAL_EVENT_TYPES], 2_000);
     } catch (err) {
       this.bb.log.warn(`denial check ${task.ref}: ${errMessage(err)}`);
       return false;
     }
-    const streak = denialStreak(rows);
+    const streak = denialStreak(rows, seen ?? undefined);
+    this.denialScan.set(threadId, { ...streak, seq: rows.at(-1)?.seq ?? after });
     if (streak.count < DENIAL_STREAK || !streak.turnId || task.deniedTurn === streak.turnId)
       return false;
     task.deniedTurn = streak.turnId;
@@ -3154,7 +3160,10 @@ export class Runtime {
 
   liveCount(slug: string): number {
     // A routed message is not the plugin's worker: never counted.
-    return this.store.require(slug).tasks.tasks.filter((t) => isLive(t) && !t.route).length;
+    // B-165: work parked until a limit resets holds no slot.
+    return this.store
+      .require(slug)
+      .tasks.tasks.filter((t) => isLive(t) && !t.route && t.recovery?.step !== "park").length;
   }
 
   /** Starts queued tasks while slots are free. Inside the queue. */
@@ -3692,6 +3701,8 @@ export class Runtime {
       }
       const task = this.store.task(info.slug, info.ref ?? "");
       if (!task || task.state === "closed") return;
+      // The same card announced again (a replayed event): already handled.
+      if (task.state === "needs_you" && task.needsYou?.interactionId === interaction.id) return;
       const kind = interaction.payload.kind;
       const type: NeedsYou["type"] = kind === "approval" ? "approval" : "native-question";
       const text = describeInteraction(interaction);
@@ -3709,7 +3720,8 @@ export class Runtime {
       task.state = "needs_you";
       task.needsYou = {
         type,
-        text,
+        // A routed card carries its full subject: the asker and the check decide on it.
+        text: askedOf ? cardDetail(interaction) : text,
         interactionId: interaction.id,
         since: nowIso(),
         ...(askedOf ? { questionId: newQuestionId() } : {}),
@@ -3732,10 +3744,9 @@ export class Runtime {
       // An earlier card of the same task that is over gets its outcome.
       await this.settleCards(info.slug);
       this.signal(info.slug, "task");
-      if (askedOf) {
-        task.questionsRouted = (task.questionsRouted ?? 0) + 1;
-        await sendQuestion(this, info.slug, task, askedOf);
-      } else await this.notify(info.slug, task, ask, "needs_you");
+      // A card does not count toward the 3 questions of a request.
+      if (askedOf) await sendQuestion(this, info.slug, task, askedOf);
+      else await this.notify(info.slug, task, ask, "needs_you");
     });
   }
 
@@ -4368,6 +4379,30 @@ export class Runtime {
     }
     return report;
   }
+}
+
+/**
+ * B-144 / W5: what an approval card asks, in full enough to decide on: the
+ * command (up to 1,500 characters), the tool and its input, the reason.
+ */
+export function cardDetail(i: Interaction): string {
+  const p = i.payload as {
+    kind: string;
+    reason?: string | null;
+    subject?: Record<string, unknown>;
+  };
+  if (p.kind !== "approval" || !p.subject) return describeInteraction(i);
+  const s = p.subject;
+  const lines = [describeInteraction(i)];
+  if (typeof s.command === "string" && s.command.length > 200)
+    lines.push(`Full command: ${s.command.slice(0, 1500)}`);
+  if (typeof s.cwd === "string" && s.cwd) lines.push(`In: ${s.cwd}`);
+  const rest = Object.fromEntries(
+    Object.entries(s).filter(([k]) => !["kind", "command", "cwd", "itemId", "actions"].includes(k)),
+  );
+  if (Object.keys(rest).length) lines.push(`Details: ${JSON.stringify(rest).slice(0, 1500)}`);
+  if (p.reason) lines.push(`Reason given: ${p.reason.slice(0, 500)}`);
+  return lines.join("\n");
 }
 
 export function describeInteraction(i: Interaction): string {
