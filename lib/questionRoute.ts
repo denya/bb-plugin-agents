@@ -397,9 +397,26 @@ export function heldQuestionLines(rt: Runtime, holder: string): string[] {
     return waitsOn(task, h) && task?.needsYou?.askedOf === holder;
   });
   if (!held.length) return [];
+  const own = held.filter((h) => h.owner === holder);
+  const others = held.filter((h) => h.owner !== holder);
+  const ownLines = own.length
+    ? [
+        `Your own work waits on approval cards. Decide each with agents_question_answer { id, decision: "allow" or "deny", answer: "why, in one line" }: you approve its technical steps (build, tests, a commit, the user's own repository, VM or BB threads). A step about money, messages to people or privacy is the user's: deny it or tell the user in one line that the card waits here in the chat. Unanswered for ${CARD_DENY_MS / 60_000} min, it is denied.`,
+        ...own.map(
+          (h) =>
+            `- ${h.id} · «${h.title.replace(/\s+/g, " ").slice(0, 80)}»: ${(
+              rt.store.get(h.owner)?.tasks.tasks.find((t) => t.ref === h.task)?.needsYou?.text ?? ""
+            )
+              .replace(/\s+/g, " ")
+              .slice(0, 400)}`,
+        ),
+      ]
+    : [];
+  if (!others.length) return ownLines;
   return [
+    ...ownLines,
     "Questions of work you asked other agents for wait on you (answer with agents_question_answer, or pass: true to send one up; the user does not see them):",
-    ...held.map(
+    ...others.map(
       (h) =>
         `- ${h.id} · «${nameOf(rt, h.owner)}» · «${h.title.replace(/\s+/g, " ").slice(0, 80)}»: ${(
           rt.store.get(h.owner)?.tasks.tasks.find((t) => t.ref === h.task)?.needsYou?.text ?? ""

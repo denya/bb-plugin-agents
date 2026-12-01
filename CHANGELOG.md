@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.69
+
+- An agent whose own model hits its usage limit answers the same message
+  again on the next free model of its fallback row, with one line in the
+  chat and no Retry click. Once per message; after the reset it is back on
+  its own model.
+- A provider's approval card in the agent's own work (not a plugin card)
+  goes to the agent itself: it allows technical steps and denies or hands
+  to the user anything about money, messages to people or privacy. No push;
+  unanswered for 20 min, the card is denied.
+
 ## 0.2.68
 
 - Standing orders: work started or told with `chain: true` ("work

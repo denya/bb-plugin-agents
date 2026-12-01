@@ -35,6 +35,8 @@ export interface FrontDesk {
   turnPick: ModelPick | null;
   /** Provider the front-desk thread was spawned on; missing on old records (the settings provider). */
   provider?: string | null;
+  /** B-165: the turn (entry id or wake key) already sent again on a fallback model after a limit. */
+  failoverKey?: string | null;
 }
 
 /** A model chosen by the user for one message. */

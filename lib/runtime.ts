@@ -35,7 +35,7 @@ import {
   threadQuestionChecker,
 } from "./delegate.ts";
 import { askerOfTurn, returnFor, returnForEnded, returnsTo } from "./exchange.ts";
-import { type Link, linkKey, nextLink, parseRows } from "./fallback.ts";
+import { chainAfter, type Link, linkKey, nextLink, parseRows } from "./fallback.ts";
 import { type FileContext, fileLinks } from "./files.ts";
 import { stepLines } from "./handover.ts";
 import { chatNum, newAttachmentHandle, newTicket } from "./ids.ts";
@@ -45,6 +45,7 @@ import {
   classifyFailure,
   isBooked,
   isLimitError,
+  type LimitBook,
   LimitWakes,
   readLimitBook,
   writeLimitBook,
@@ -372,6 +373,8 @@ export class Runtime {
   /** Agents with a front-desk turn the plugin started and not yet settled. */
   readonly awaiting = new Map<string, number>();
   private readonly limitWakes = new LimitWakes();
+  /** limits.json as last read or written: deskModel reads it without I/O (B-165). */
+  limitCache: LimitBook = {};
   private readonly storageRoots = new Map<string, string | null>();
   private readonly projectNames = new Map<string, string>();
   private readonly loggedOrigins = new Set<string>();
@@ -855,6 +858,7 @@ export class Runtime {
         t.state === "needs_you" &&
         !!t.needsYou?.interactionId &&
         !t.needsYou.dismissedAt &&
+        t.needsYou.askedOf !== slug &&
         !t.route,
     );
     if (cards.length)
@@ -1147,9 +1151,33 @@ export class Runtime {
   ): { provider: string; model: string; reasoning: string } {
     const a = this.store.require(slug).agent;
     const chosen = pick ?? a.pick ?? null;
-    if (chosen)
-      return { provider: chosen.provider, model: chosen.model, reasoning: chosen.reasoning };
-    return this.agentModel(slug);
+    const want = chosen
+      ? { provider: chosen.provider, model: chosen.model, reasoning: chosen.reasoning }
+      : this.agentModel(slug);
+    return this.deskFallback(want) ?? want;
+  }
+
+  /**
+   * B-165: a front-desk model booked at its limit gives way to the first free
+   * model of its fallback row; after the reset the desk is back on its own.
+   * Links without a model are skipped: a desk send names its model.
+   */
+  private deskFallback(want: {
+    provider: string;
+    model: string;
+    reasoning: string;
+  }): { provider: string; model: string; reasoning: string } | null {
+    const book = this.limitCache;
+    if (!isBooked(book, want.provider, want.model)) return null;
+    for (const link of chainAfter(this.fallbackRows(), want.provider, want.model)) {
+      if (!link.model || isBooked(book, link.provider, link.model)) continue;
+      return {
+        provider: link.provider,
+        model: link.model,
+        reasoning: link.reasoning ?? want.reasoning,
+      };
+    }
+    return null;
   }
 
   /** The agent's own model, or the settings' one: no pick. */
@@ -1621,10 +1649,10 @@ export class Runtime {
 
   // ----- wake ---------------------------------------------------
 
-  async sendWake(slug: string, task: Task): Promise<void> {
+  async sendWake(slug: string, task: Task, tag?: string): Promise<void> {
     const fd = this.store.require(slug).agent.frontDesk;
     if (!fd.threadId) return;
-    const key = `wake:${task.ref}:${task.revision}`;
+    const key = `wake:${task.ref}:${task.revision}${tag ? `:${tag}` : ""}`;
     if (await this.frontDeskBusy(slug)) {
       task.wakeDelivery = {
         key,
@@ -1900,13 +1928,15 @@ export class Runtime {
         fd.turnsSinceReset += 1;
       }
     } else if (o.status === "failed") {
-      await this.append(slug, {
-        kind: "notice",
-        level: "error",
-        text: `The agent's turn failed${o.error ? `: ${scrub(o.error).slice(0, 300)}` : "."}`,
-        action: "retry-front-desk",
-        eventKey: `${threadId}:${o.turnId}:failed`,
-      });
+      const turnKey = who.turnEntryId === undefined ? fd.turnEntryId : who.turnEntryId;
+      if (!(await this.deskFailover(slug, threadId, o, turnKey ?? null)))
+        await this.append(slug, {
+          kind: "notice",
+          level: "error",
+          text: `The agent's turn failed${o.error ? `: ${scrub(o.error).slice(0, 300)}` : "."}`,
+          action: "retry-front-desk",
+          eventKey: `${threadId}:${o.turnId}:failed`,
+        });
     } else if (o.status === "interrupted") {
       await this.append(slug, {
         kind: "notice",
@@ -1926,6 +1956,64 @@ export class Runtime {
     if (turnKey?.startsWith("wake:")) await this.afterWake(slug, turnKey, said);
     fd.eventCursor = Math.max(fd.eventCursor, o.seq);
     await this.store.saveAgent(slug);
+  }
+
+  /**
+   * B-165 front-desk failover: a desk turn that failed on a usage limit books
+   * the model, and the same message (or wake) is sent again by its id on the
+   * next free model of the fallback row, with one line and no Retry click.
+   * Once per turn; false when there is nothing to fall back to.
+   */
+  private async deskFailover(
+    slug: string,
+    threadId: string,
+    o: TurnOutcome,
+    turnKey: string | null,
+  ): Promise<boolean> {
+    const cls = classifyFailure({
+      error: o.error,
+      errorCategory: o.errorCategory ?? null,
+      blocked: o.blocked ?? null,
+      lastText: o.lastText ?? null,
+    });
+    if (cls.kind !== "limit") return false;
+    const fd = this.store.require(slug).agent.frontDesk;
+    const entry = turnKey && !turnKey.startsWith("wake:") ? this.store.entry(slug, turnKey) : null;
+    const pick = entry?.kind === "user" ? (entry.pick ?? null) : null;
+    const failed = this.deskModel(slug, pick);
+    const book = await this.loadLimitBook();
+    bookLimit(book, failed.provider, cls.scope === "model" ? failed.model : null, cls.resetsAtMs);
+    await this.saveLimitBook(book);
+    if (!turnKey || fd.failoverKey === turnKey) return false;
+    const next = this.deskModel(slug, pick);
+    if (next.provider === failed.provider && next.model === failed.model) return false;
+    const wakeRef = /^wake:(t_[a-z0-9]{6}):/.exec(turnKey)?.[1];
+    const task = wakeRef ? this.store.task(slug, wakeRef) : null;
+    if (!(entry?.kind === "user") && !task) return false;
+    fd.failoverKey = turnKey;
+    await this.store.saveAgent(slug);
+    const until = cls.resetsAtMs
+      ? ` until ${clock(cls.resetsAtMs, this.settings.routineTimezone)}`
+      : "";
+    await this.append(slug, {
+      kind: "notice",
+      level: "info",
+      text: `${this.store.require(slug).agent.name} answers on ${next.model}: ${failed.model} is at its usage limit${until}.`,
+      eventKey: `${threadId}:${o.turnId}:failover`,
+    });
+    // After this outcome is settled: the desk is idle by then.
+    this.timers.after(0, () =>
+      this.queue(slug, async () => {
+        if (task) {
+          task.wakeDelivery = null;
+          await this.sendWake(slug, task);
+        } else if (entry?.kind === "user") {
+          const live = this.store.entry(slug, entry.id);
+          if (live?.kind === "user") await this.dispatchEntry(slug, live, true);
+        }
+      }),
+    );
+    return true;
   }
 
   /**
@@ -2621,8 +2709,20 @@ export class Runtime {
     task: Task,
     cls: { scope: "model" | "account"; resetsAtMs: number | null },
   ): Promise<void> {
-    const book = await readLimitBook(this.store.root);
+    const book = await this.loadLimitBook();
     bookLimit(book, task.provider, cls.scope === "model" ? task.model : null, cls.resetsAtMs);
+    await this.saveLimitBook(book);
+  }
+
+  /** Reads limits.json and keeps it for deskModel. */
+  async loadLimitBook(): Promise<LimitBook> {
+    const book = await readLimitBook(this.store.root);
+    this.limitCache = book;
+    return book;
+  }
+
+  private async saveLimitBook(book: LimitBook): Promise<void> {
+    this.limitCache = book;
     await writeLimitBook(this.store.root, book).catch((e) =>
       this.bb.log.warn(`limits.json: ${errMessage(e)}`),
     );
@@ -2688,7 +2788,7 @@ export class Runtime {
     cls: { scope: "model" | "account"; resetsAtMs: number | null },
   ): Promise<boolean> {
     const threadId = task.threadId as string;
-    const book = await readLimitBook(this.store.root);
+    const book = await this.loadLimitBook();
     const rows = this.fallbackRows();
     const caps = this.capsFor(slug, task);
     const queued = (await this.queuedRows(threadId)) ?? [];
@@ -2914,7 +3014,7 @@ export class Runtime {
   /** Moves new work off a model booked as at its limit (no attempt is counted). */
   private async avoidBookedModel(task: Task): Promise<void> {
     if (task.kind === "image") return;
-    const book = await readLimitBook(this.store.root);
+    const book = await this.loadLimitBook();
     if (!isBooked(book, task.provider, task.model)) return;
     const rows = this.fallbackRows();
     if (rows.length === 0) return;
@@ -2978,6 +3078,7 @@ export class Runtime {
    */
   async watchTasks(slug: string, now = Date.now()): Promise<string[]> {
     const notes: string[] = [];
+    await this.loadLimitBook();
     await this.decideLimits(slug, now);
     // Standing orders whose backoff is over go on (lib/chain.ts).
     for (const task of [...this.store.require(slug).tasks.tasks])
@@ -3849,10 +3950,20 @@ export class Runtime {
       // question check keeps money, people and privacy the user's). Decided
       // on structure only: a provider approval, not a plugin card.
       const origin = (interaction as { origin?: { kind?: string } | null }).origin;
-      const askedOf =
-        kind === "approval" && origin?.kind !== "plugin"
-          ? questionTarget(this, info.slug, task)
-          : null;
+      const technical = kind === "approval" && origin?.kind !== "plugin";
+      const toAgent = technical ? questionTarget(this, info.slug, task) : null;
+      // B-165 W5, the front-desk half: the same card of the agent's own work
+      // goes to its own front desk (it approves technical steps; the question
+      // check keeps money, people and privacy the user's).
+      const toDesk =
+        technical &&
+        !toAgent &&
+        !task.routine &&
+        !task.route &&
+        !task.computer &&
+        (!task.exchange || task.exchange.asker === info.slug) &&
+        !!this.store.require(info.slug).agent.frontDesk.threadId;
+      const askedOf = toAgent ?? (toDesk ? info.slug : null);
       task.state = "needs_you";
       task.needsYou = {
         type,
@@ -3861,6 +3972,13 @@ export class Runtime {
         interactionId: interaction.id,
         since: nowIso(),
         ...(askedOf ? { questionId: newQuestionId() } : {}),
+        ...(toDesk
+          ? {
+              askedOf: info.slug,
+              askedOfName: this.store.require(info.slug).agent.name,
+              askedOfAt: nowIso(),
+            }
+          : {}),
       };
       await this.store.saveTasks(info.slug);
       const entry = await this.taskEntry(
@@ -3873,7 +3991,7 @@ export class Runtime {
           needsType: type,
           cardId: interaction.id,
           ...(task.route ? { link: { threadId: thread.id, title: task.title } } : {}),
-          ...(askedOf ? { askedOf: this.store.get(askedOf)?.agent.name ?? askedOf } : {}),
+          ...(toAgent ? { askedOf: this.store.get(toAgent)?.agent.name ?? toAgent } : {}),
         },
       );
       if (entry && task.needsYou) task.needsYou.entryId = entry.id;
@@ -3881,9 +3999,39 @@ export class Runtime {
       await this.settleCards(info.slug);
       this.signal(info.slug, "task");
       // A card does not count toward the 3 questions of a request.
-      if (askedOf) await sendQuestion(this, info.slug, task, askedOf);
+      if (toAgent) await sendQuestion(this, info.slug, task, toAgent);
+      else if (toDesk) await this.cardToDesk(info.slug, task);
       else await this.notify(info.slug, task, ask, "needs_you");
     });
+  }
+
+  /**
+   * B-165 W5, the front-desk half: the agent's own front desk holds the card
+   * as a question (agents_question_answer decides it) and is woken for it. No
+   * push; unanswered at 20 min it is denied (escalateQuestions).
+   */
+  private async cardToDesk(slug: string, task: Task): Promise<void> {
+    const q = task.needsYou;
+    if (!q?.questionId) return;
+    const file = this.store.require(slug).exchanges;
+    const held = file.questions ?? [];
+    if (!held.some((h) => h.id === q.questionId)) {
+      held.push({
+        id: q.questionId,
+        owner: slug,
+        task: task.ref,
+        revision: task.revision,
+        exchange: task.exchange?.id ?? `own:${task.ref}`,
+        title: task.title,
+        text: q.text,
+        from: slug,
+        at: nowIso(),
+        state: "open",
+      });
+      file.questions = held.slice(-50);
+      await this.store.saveExchanges(slug);
+    }
+    await this.sendWake(slug, task, "card");
   }
 
   /** The interaction's id while it is still pending in the thread, else null. */

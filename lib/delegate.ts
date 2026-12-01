@@ -149,6 +149,9 @@ export function answerGrade(
   const x = exchangeOfTurn(rt, answerer);
   if (x?.tainted || x?.origin === "say" || x?.origin === "thread") return "data";
   if (delegatesOf(rt, owner).includes(answerer)) return "delegate";
+  // B-165 W5: the agent's own front desk, holding a card of its own work.
+  if (answerer === owner && task?.needsYou?.askedOf === owner && task.needsYou.interactionId)
+    return "requester";
   return requestersOf(owner, task).includes(answerer) ? "requester" : "data";
 }
 
