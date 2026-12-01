@@ -152,7 +152,8 @@ test("B-214 hop 1: a routine wake cannot start code work or steer it; text in sc
 });
 
 test("B-214 hop 2: an ask from a routine turn: turn origin routine, code start and tell refused, no delegate line", async () => {
-  const { exchangeRefusal, ROUTINE_CODE_BAN, routineLineage } = await import("./exchange.ts");
+  const { exchangeRefusal, routineAskBan, routineLineage } = await import("./exchange.ts");
+  const ROUTINE_CODE_BAN = routineAskBan("Lead");
   const { technicalDelegateOfTurn } = await import("./delegate.ts");
   const { rt, store } = await fakeRuntime({});
   await store.create(newAgentJson({ slug: "lead", name: "Lead" }), "Rules.");
