@@ -13,6 +13,30 @@ Layers, strongest first:
 3. **The PreToolUse hook** (`scripts/protect-plugin.sh` + `.ts`, Claude Code only):
    canonical paths, default deny inside the protected zones, no scripts or inline
    code outside the sandbox for agents' workers, no sends from routine lineage.
+   It fails closed on what it cannot read: a write target or a writing program's
+   argument with `$(…)`, backticks, `<(…)` or an unknown `$VAR` (text after `-m`,
+   `--body`, `--title` stays allowed, so `git commit -m "$(cat <<'EOF' …)"` works);
+   a glob that could match a zone, agent configuration or an ancestor of a zone
+   (`CLAUDE.m*`, `~/code/bb-plugin-agen?s/f`); and any folder that holds a zone,
+   however short (`/`, `/Users`, `~`), so `rm`, `mv`, `cp`, `chmod`, `ln -s` on it
+   are denied. Known cost: a loop over computed values (`for f in $(ls); do cp …`)
+   is denied for non-team workers.
+   For routine lineage, sends are an allowlist: MCP tools pass only by the exact
+   Telegram, WhatsApp and Gmail lists, drafts, the Agents plugin's own `agents_*`
+   tools, Notion `create-pages`/`update-page`, Hindsight `retain`, and tools whose
+   name reads only (get, list, search, read, fetch, query, find, download, view …,
+   with no create, update, send, add, mark … in it). Bash runs no `curl`, `wget`,
+   `ssh`, `scp`, remote `rsync`, `nc`, mail, `osascript`, `git push`, `gh` other
+   than `view`/`list`/`status`/`diff`/`checks`/`search`, or `publish`.
+   A plugin-team routine may change the plugin repository and its worktrees when
+   one of its agent's bound folders (`routineFolders` from `bb agents
+   thread-agent`) is the repository or holds it; agent configuration, the agents
+   folder, `~/.bb/plugins`, sends and steps outside the sandbox stay denied, also
+   when one command touches both.
+   The hook reads fixed values only: `protect-plugin.conf` next to it (repository,
+   project, agents folder, bun and bb paths). No environment variable
+   (`PROTECT_CONF`, `PROTECT_WHO`, `PROTECT_REPO`, `BB_CLI` …) changes it; tests
+   call `decide()` in process or install a copy with its own conf.
 4. **The brief line** for agents off `pluginTeam` (every provider).
 
 ## What the owner installs in ~/.claude
@@ -22,7 +46,7 @@ Layers, strongest first:
   plugin's main checkout, once now and again after each release that changes
   `scripts/protect-plugin.*`: the installed copy does not follow the repository.
   It copies the hook to `~/.claude/hooks/`, writes `protect-plugin.conf`
-  (repository, project, agents folder, bun path) and sets the hook's matcher to
+  (repository, project, agents folder, bun and bb paths) and sets the hook's matcher to
   `Edit|Write|MultiEdit|NotebookEdit|Bash|mcp__.*` in `~/.claude/settings.json`.
 - Keep Claude Code's sandbox on (`"sandbox": {"enabled": true}` in
   `~/.claude/settings.json`) and keep the plugin repository, `~/.bb/agents` and
@@ -50,8 +74,9 @@ Layers, strongest first:
 
 ## What the hook cannot see
 
-- Sends other than MCP tools and `gws gmail` (another CLI, `curl` to an API,
-  a script): the brief only.
+- Sends from a script file or a CLI the hook does not list (routine lineage):
+  inline code is scanned for `curl`, `requests.post`, `fetch(` and the like, a
+  script file is not; the brief and the plugin's own routine gate apply.
 - A script file the worker wrote and then runs (`python3 x.py`): inside the
   sandbox, layer 2 holds; outside it, the hook denies scripts and inline code
   for agents' workers.

@@ -4,7 +4,8 @@
 # follow the repository):
 #   scripts/install-protect-plugin.sh [BB project id of this plugin]
 # Copies protect-plugin.sh and protect-plugin.ts to ~/.claude/hooks/, writes
-# protect-plugin.conf next to them, and adds or updates the hook entry in
+# protect-plugin.conf next to them (repository, project, bun and bb paths: the hook
+# reads nothing else), and adds or updates the hook entry in
 # ~/.claude/settings.json (kept as is otherwise; a backup goes to
 # settings.json.bak-protect-plugin). Running it again is safe.
 # Rollback: remove the protect-plugin entry from ~/.claude/settings.json.
@@ -14,6 +15,7 @@ here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(git -C "$here" worktree list --porcelain | awk '/^worktree /{print $2; exit}')"
 project="${1:-${BB_PROJECT_ID:-}}"
 bun="$(command -v bun)"
+bb="$(command -v bb || true)"
 hooks="$HOME/.claude/hooks"
 settings="$HOME/.claude/settings.json"
 mkdir -p "$hooks"
@@ -25,6 +27,7 @@ PROTECT_REPO="$repo"
 PROTECT_PROJECT="$project"
 PROTECT_AGENTS_ROOT="\$HOME/.bb/agents"
 PROTECT_BUN="$bun"
+PROTECT_BB="$bb"
 CONF
 [ -f "$settings" ] || echo '{}' >"$settings"
 cp "$settings" "$settings.bak-protect-plugin"
