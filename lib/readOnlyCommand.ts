@@ -161,13 +161,43 @@ function pipeline(command: string): string[] | null {
 const SECRET =
   /(^|[/~\s'"])\.(ssh|aws|gnupg|netrc|docker|kube|config\/gh|npmrc|pypirc)\b|\.env\b|id_(rsa|ed25519|ecdsa)|credentials|keychain|1password|\.pem\b|\.key\b|secrets?\b|token/i;
 
+/** Splits on `&&` outside quotes; null when a part is empty. */
+function splitAnd(text: string): string[] | null {
+  const parts: string[] = [];
+  let cur = "";
+  let quote: "'" | '"' | null = null;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i] as string;
+    if (quote) {
+      if (ch === quote) quote = null;
+      cur += ch;
+      continue;
+    }
+    if (ch === "'" || ch === '"') quote = ch;
+    if (ch === "&" && text[i + 1] === "&") {
+      parts.push(cur.trim());
+      cur = "";
+      i++;
+      continue;
+    }
+    cur += ch;
+  }
+  parts.push(cur.trim());
+  return parts.every((p) => p.length > 0) ? parts : null;
+}
+
 /** True when every program of the pipeline only reads. */
 export function readOnlyCommand(command: string): boolean {
-  let text = command.trim();
+  const text = command.trim();
   if (!text || text.length > 2000 || SECRET.test(text)) return false;
-  // One leading `cd <dir> &&`: the usual way a worker reads another folder.
-  const cd = /^cd\s+('[^']*'|"[^"$`]*"|[^\s;&|$`'"]+)\s*&&\s*/.exec(text);
-  if (cd) text = text.slice(cd[0].length);
+  // `a && b`: every part must read only; `cd <dir>` may lead.
+  const steps = splitAnd(text);
+  if (!steps) return false;
+  if (steps.length > 1) {
+    const [first, ...rest] = steps as [string, ...string[]];
+    const cd = /^cd\s+('[^']*'|"[^"$`]*"|[^\s;&|$`'"]+)$/.test(first);
+    return (cd || readOnlyCommand(first)) && rest.every((r) => readOnlyCommand(r));
+  }
   const parts = pipeline(text);
   if (!parts) return false;
   for (const part of parts) {

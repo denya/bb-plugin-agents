@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.88
+
+- Read-only commands joined with `&&` (each part read-only, `cd` may lead)
+  no longer stop a worker on a card.
+
 ## 0.2.87
 
 - A request that ends with nobody acting leaves one line in the chat of the

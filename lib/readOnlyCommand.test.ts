@@ -16,6 +16,11 @@ test("Neon audit cards are read-only", () => {
   expect(readOnlyCommand("git -C /repo log --oneline -5")).toBe(true);
   expect(readOnlyCommand("rg -n 'a|b' lib | head -20")).toBe(true);
   expect(readOnlyCommand("sed -n 1,20p lib/x.ts")).toBe(true);
+  expect(
+    readOnlyCommand(
+      "git -C /Users/x/r log --oneline 853412c..75729b4 && git -C /Users/x/r diff --stat 853412c..75729b4",
+    ),
+  ).toBe(true);
   expect(readOnlyCommand("cd /Users/x/code/repo && find lib ui scripts -name '*.ts' | sort")).toBe(
     true,
   );
@@ -45,6 +50,10 @@ test("anything that writes, runs or chains is not", () => {
     "sort -uo out f",
     "cd /tmp && rm x",
     "cd /tmp; ls",
+    "ls && rm x",
+    "cd /tmp && ls && git push",
+    "ls && cd /tmp",
+    "ls &&",
     "sort -o out f",
     "git push",
     "git -C /r commit -m x",
