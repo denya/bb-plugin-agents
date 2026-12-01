@@ -14,7 +14,11 @@
   the plugin, the agents folder and agent configuration, keeps no cache, checks
   routine work for the plugin team too, and lets no routine work send to
   Telegram, WhatsApp or Gmail (drafts only). Re-run
-  `scripts/install-protect-plugin.sh`; see docs/PROTECT-PLUGIN.md.
+  `scripts/install-protect-plugin.sh`; see docs/PROTECT-PLUGIN.md. It also
+  refuses glob and computed (`$(…)`, backticks) write targets, writes to any
+  folder that holds a protected zone (`/`, the home folder, `rm -rf` on them),
+  and links into a zone; routine work sends nothing (MCP by read/draft
+  allowlist; no curl, wget, gh writes or git push); no PROTECT_* overrides.
 - Unpublished history no longer holds an address, login or machine of the
   owner; the Telegram live-ids writer is no longer in the repository (the
   plugin still reads a `live-ids.log` next to an archive when one exists).
