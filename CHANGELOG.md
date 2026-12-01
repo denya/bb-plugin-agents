@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.95
+
+- The send, approval and question checks fence the text they judge with a
+  marker drawn for each check, so quoted text cannot close the data block
+  and add rules of its own (B-202, Security's audit H8; re-checked by
+  Security).
+
 ## 0.2.94
 
 - A wide table in a chat message stays inside its message on a desktop and
