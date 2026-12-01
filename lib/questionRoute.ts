@@ -303,6 +303,14 @@ export async function answerQuestion(
       // questions and approves its technical steps, delegate or not.
       // B-209 hole 2: routine-born work gets no approval to touch code or config.
       const blocked = routineCodeBlocked(rt, holder, t, answer);
+      if (blocked && !card) {
+        // The answer is not given: the user decides, and the work waits.
+        if (t.needsYou) t.needsYou.ownerOnly = true;
+        await toUser(rt, held.owner, t);
+        return {
+          user: "a routine run started this work; changing, committing, releasing or reloading code or config needs the user's own yes",
+        };
+      }
       const grade = answerGrade(rt, holder, held.owner, t, answer);
       if (card) {
         // Only the agent that asked for the work (or a delegate) decides a card.

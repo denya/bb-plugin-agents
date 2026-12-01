@@ -186,12 +186,16 @@ const CODE_ACTION = new RegExp(
   [
     String.raw`\b(?:commit|push|merge|rebase|cherry-pick|release|tag|publish|deploy|reload|rebuild|build|bump|refactor|patch)(?:e?s|e?d|ing)?\b`,
     String.raw`\b(?:code|source|config|configuration|settings|plugin|repo|repository|pull request|PR|lockfile|package\.json|bun\.lock)s?\b`,
-    String.raw`\b(?:git|bun|npm|npx|bunx)\s`,
-    String.raw`\.(?:ts|tsx|js|mjs)\b`,
+    String.raw`\b(?:git|gh|bun|npm|npx|bunx|pnpm|yarn|uv|pip|brew|sed\s+-i|rm\s+-r|chmod|ship|install|upgrade|workflow|dist|script|scripts)(?:\s|\b)`,
+    String.raw`\.(?:ts|tsx|js|mjs|cjs|sh|json|jsonc|ya?ml|toml|css|html|lock|env|plist)\b`,
     "коммит|закоммит|пуш|запуш|мерж|смерж|релиз|деплой|перезагру|пересобер|сборк|собери|код|конфиг|плагин",
   ].join("|"),
   "iu",
 );
+
+/** A permission card of a shell or a file-writing tool (Claude Code, Codex, ACP names). */
+const SHELL_OR_WRITE_CARD =
+  /\b(?:Bash|Shell|Edit|MultiEdit|Write|NotebookEdit|apply_patch|exec(?:_command)?|run_command|write_file|edit_file|terminal)\b/i;
 
 /**
  * B-209 hole 2 (ADR-0043): the answerer's turn or the work began in a routine
@@ -207,8 +211,10 @@ export function routineCodeBlocked(
   if (x?.origin !== "routine" && task?.exchange?.origin !== "routine") return false;
   const text = `${about ?? ""}\n${task?.needsYou?.text ?? ""}`;
   if (touchesCode(text)) return true;
-  // An approval card with no words to judge: the safe side.
-  return !!task?.needsYou?.interactionId && !text.trim();
+  if (!task?.needsYou?.interactionId) return false;
+  // An approval card with no words to judge, or a shell or file-writing tool:
+  // the safe side, whatever the words.
+  return !text.trim() || SHELL_OR_WRITE_CARD.test(task.needsYou.text ?? "");
 }
 
 /** Refusal of an approval that would let routine-born work touch code or config. */

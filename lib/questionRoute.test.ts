@@ -241,16 +241,15 @@ test("the answer revives the same task as rev 2 with the delegate line; a second
 test("ruling 01.12: a requester that is not a delegate answers; the card settles, rev 2, nothing for the owner", async () => {
   const w = await world();
   expect(w.rt.store.require(TINK).agent.delegates).not.toContain(HUB);
-  // Not origin "routine": since B-209 hole 2 (ADR-0043) a routine-born commit
-  // question is not the requester's to answer (tested below).
-  const t = await w.work({ asker: HUB });
+  const t = await w.work({ asker: HUB, origin: "routine" });
   const before = w.rt.store.view(TINK).length;
-  await w.asks(t, "Commit to main or to a branch?");
+  // Not a code step: since B-209 hole 2 (ADR-0043) those are the user's (tested below).
+  await w.asks(t, "Draft in Notion or in the notes?");
   expect(t.needsYou?.askedOf).toBe(HUB);
   await drainReturns(w.rt);
   w.inbox(HUB);
   const id = t.needsYou?.questionId as string;
-  expect(await answerQuestion(w.rt, HUB, { id, answer: "main, go" })).toEqual({
+  expect(await answerQuestion(w.rt, HUB, { id, answer: "Notion, go" })).toEqual({
     state: "answered",
   });
   // The same task continues as rev 2, with the answer as an answer.
@@ -260,7 +259,7 @@ test("ruling 01.12: a requester that is not a delegate answers; the card settles
   expect(w.sends.length).toBe(1);
   expect(w.sends[0]?.threadId).toBe(t.threadId as string);
   expect(w.sends[0]?.text).toContain("who asked for this work: it answers your question");
-  expect(w.sends[0]?.text).toContain("main, go");
+  expect(w.sends[0]?.text).toContain("Notion, go");
   expect(w.sends[0]?.text).not.toContain("not the user's permission");
   expect(w.sends[0]?.text).not.toContain("delegate");
   // The card reads «question · answered by Hub».
@@ -871,16 +870,30 @@ test("B-209 hole 2: routine-origin approval of a code, commit, release or reload
     "Закоммитить и перезагрузить плагин?",
   ])
     expect(touchesCode(q)).toBe(true);
+  for (const card of [
+    "Bash: ./ship.sh",
+    "Edit: scripts/release.sh",
+    "Write: plugin.yaml",
+    "Bash: sed -i s/a/b/ package.json",
+    "gh workflow run release",
+    "rm -rf dist",
+  ])
+    expect(touchesCode(card)).toBe(true);
   const w = await world();
   const t = await w.work({ asker: LEAD, origin: "routine" });
   await w.asks(t, "Commit the change and reload the plugin?");
   await drainReturns(w.rt);
   w.inbox(LEAD);
   expect(answerGrade(w.rt, LEAD, TINK, t, "yes")).toBe("data");
-  await answerQuestion(w.rt, LEAD, { id: t.needsYou?.questionId as string, answer: "yes" });
-  const sent = w.sends.at(-1)?.text ?? "";
-  expect(sent).toContain("not the user's permission");
-  expect(sent).not.toContain("delegate for technical work");
+  // A plain answer is not given: the question goes to the user, the work waits.
+  const r = await answerQuestion(w.rt, LEAD, {
+    id: t.needsYou?.questionId as string,
+    answer: "yes",
+  });
+  expect(r.state).toStartWith("refused: only the user answers this");
+  expect(w.sends).toEqual([]);
+  expect(t.state).toBe("needs_you");
+  expect(t.needsYou?.ownerOnly).toBe(true);
   // An approval card of such work: allow is refused, deny stays the safe side.
   const card = await w.work({ asker: LEAD, origin: "routine" }, {
     state: "needs_you",

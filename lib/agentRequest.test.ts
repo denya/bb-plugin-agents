@@ -108,8 +108,7 @@ async function world() {
       needsYou: null,
       result: null,
       createdAt: new Date().toISOString(),
-      exchange: { id: `x_${ref}`, asker, depth: 1, chain: [asker, TINK], origin: "agent" },
-      // Not origin "routine": B-209 hole 2 (ADR-0043) keeps code steps of routine-born work from agents.
+      exchange: { id: `x_${ref}`, asker, depth: 1, chain: [asker, TINK], origin: "routine" },
     } as unknown as Task;
     if (asker === TINK) t.exchange = undefined;
     rt.store.require(TINK).tasks.tasks.push(t);
@@ -224,6 +223,8 @@ test("B-144: the brief of agent-requested work says the result goes back by itse
 test("B-144 / W5: an approval card in Lead-requested work goes to Lead, zero pushes; Lead's allow resolves it", async () => {
   const w = await world();
   const t = await w.work(LEAD);
+  // Not routine-born: B-209 hole 2 (ADR-0043) keeps a push of such work from agents.
+  (t.exchange as { origin?: string }).origin = "agent";
   await w.card(t, "int_a1", "git push origin main");
   expect(w.pushes).toEqual([]);
   expect(t.state).toBe("needs_you");
@@ -335,6 +336,7 @@ test("B-144 / W5: a card that cannot be resolved goes to the user once", async (
     throw new Error("409 already resolved");
   }) as never;
   const t = await w.work(LEAD);
+  (t.exchange as { origin?: string }).origin = "agent"; // not routine-born (B-209 hole 2)
   await w.card(t, "int_f1", "bun run build");
   await drainReturns(w.rt);
   startTurn(w.rt.store.require(LEAD).agent.frontDesk, w.fromForge().at(-1)?.id ?? null);
