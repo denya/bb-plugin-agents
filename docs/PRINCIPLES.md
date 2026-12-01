@@ -95,7 +95,11 @@ stays fast and cheap however long the topic lives.
     counts for its technical steps; it is never the user's permission for
     money, messages to people or privacy. A request goes one agent far: the
     asked agent answers, does the work with its own workers, or says who can;
-    it never passes the request on to a third agent.
+    it never passes the request on to a third agent. Every request ends: one
+    that the asked agent cannot do comes back to the agent that asked, which
+    does it itself, asks the agent named as able to, or drops it and says so;
+    only product, money, messages to people or privacy go to the user. One
+    matter tries at most three agents.
 11. **Notes are rules, not logs.** A note is one rule, preference or stable fact
     the user stated, at most 500 characters, 15,000 in total by default (set per agent). Notes with
     secrets, or with numbers that identify money or a document (passwords,
