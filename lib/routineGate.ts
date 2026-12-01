@@ -2,7 +2,7 @@
 // worker raises. Spec: architect-ensembles/p0-routine-code/spec.md (Architect,
 // 01.12 17:46). Such workers run in accept-edits, so each step that is not a
 // plain edit of the workspace raises a card; none of them reaches the user.
-// Default deny. Allowed: reading; MCP tools (Notion…); writes and a few local
+// Default deny. Allowed: reading; Notion and read or draft MCP tools (allowedMcpTool); writes and a few local
 // file commands whose every path lies in the worker's own workspace or thread
 // storage and in no repository. Denied: git, gh, other bb, package managers,
 // interpreters and wrappers, sandbox escapes, anything not understood.
@@ -27,6 +27,89 @@ export type GateVerdict = { allow: true; why: string } | { allow: false; why: st
 
 const ok = (why: string): GateVerdict => ({ allow: true, why });
 const no = (why: string): GateVerdict => ({ allow: false, why });
+
+/**
+ * Security's re-check of AGT-193: MCP tools by exact server and exact
+ * tool name, never a wildcard. Notion in full; Telegram, WhatsApp and Gmail
+ * only read and draft. Sends, replies, forwards, edits, deletes, read marks,
+ * button presses and contact, group or settings changes are denied.
+ */
+const NOTION_SERVERS = new Set(["claude_ai_Notion", "notion", "plugin_design_notion"]);
+const TELEGRAM_TOOLS = new Set([
+  "get_chat",
+  "get_chats",
+  "get_history",
+  "get_messages",
+  "get_messages_after",
+  "get_message_context",
+  "get_full_chat",
+  "get_full_user",
+  "get_participants",
+  "get_pinned_messages",
+  "get_drafts",
+  "get_me",
+  "get_media_info",
+  "get_message_link",
+  "get_message_reactions",
+  "get_user_status",
+  "get_last_interaction",
+  "get_direct_chat_by_contact",
+  "get_contact_chats",
+  "list_chats",
+  "list_contacts",
+  "list_messages",
+  "list_topics",
+  "list_folders",
+  "search_messages",
+  "search_contacts",
+  "download_media",
+  "save_draft",
+]);
+const WHATSAPP_TOOLS = new Set([
+  "list_chats",
+  "list_messages",
+  "get_chat",
+  "get_message_context",
+  "get_group_info",
+  "get_poll_results",
+  "search_contacts",
+  "download_media",
+]);
+const GMAIL_TOOLS = new Set([
+  "search_threads",
+  "get_thread",
+  "get_message",
+  "list_labels",
+  "list_drafts",
+  "get_draft",
+  "download_gmail_attachment",
+  "create_draft",
+  "update_draft",
+]);
+const MCP_ALLOW: ReadonlyArray<[ReadonlySet<string>, ReadonlySet<string> | "all"]> = [
+  [NOTION_SERVERS, "all"],
+  [new Set(["telegram-mcp", "telegram-mcp-work"]), TELEGRAM_TOOLS],
+  [new Set(["whatsapp"]), WHATSAPP_TOOLS],
+  [new Set(["claude_ai_Gmail", "gmail"]), GMAIL_TOOLS],
+];
+
+/** An MCP tool a routine worker may call: exact server, exact tool name. */
+export function allowedMcpTool(tool: string): boolean {
+  const m = /^mcp__([A-Za-z0-9_-]+?)__([A-Za-z0-9_-]+)$/.exec(tool);
+  if (!m) return false;
+  const [, server, name] = m as unknown as [string, string, string];
+  for (const [servers, tools] of MCP_ALLOW)
+    if (servers.has(server)) return tools === "all" || tools.has(name);
+  return false;
+}
+
+/**
+ * Names that are executable configuration for agents (hooks, settings,
+ * instructions, MCP servers): never written by routine work, in any segment.
+ */
+const AGENT_CONFIG = new Set([".claude", "claude.md", "agents.md", ".mcp.json"]);
+const touchesAgentConfig = (p: string) =>
+  p.split(/[/\\]/).some((seg) => AGENT_CONFIG.has(seg.toLowerCase()));
 
 /** Local file programs a routine worker may run on its own paths. */
 const FILE_TOOLS = new Set(["mkdir", "cp", "mv", "touch", "tee", "cat", "echo", "printf", "jq"]);
@@ -76,6 +159,7 @@ export function ownPath(path: string, cwd: string | null, g: GateRoots): boolean
   const raw = path.startsWith("~/") ? join(g.home ?? homedir(), path.slice(2)) : path;
   if (!isAbsolute(raw) && !cwd) return false;
   const p = canonicalPath(isAbsolute(raw) ? raw : resolve(cwd as string, raw));
+  if (touchesAgentConfig(raw) || touchesAgentConfig(p)) return false;
   for (const d of g.deny) if (under(p, canonicalPath(d))) return false;
   if (!g.roots.some((r) => under(p, canonicalPath(r)))) return false;
   return !inRepository(p, g);
@@ -248,9 +332,9 @@ export function routineCardVerdict(card: Card, cwdHint: string | null, g: GateRo
           ? ok("a local file step in its own place")
           : no(`not allowed for routine work: ${command.slice(0, 80)}`);
       }
-      // An MCP tool (Notion, mail drafts …): as in auto today; outward sends stay brief-only.
+      if (allowedMcpTool(tool)) return ok("an allowed MCP tool (Notion, or a read or draft)");
       if (tool.startsWith("mcp__") || /^[a-z0-9_-]+__[a-z0-9_-]+/i.test(tool))
-        return ok("an MCP tool");
+        return no(`an MCP tool routine work may not call: ${tool}`);
       return no(`an unknown tool for routine work: ${tool}`);
     }
     default:

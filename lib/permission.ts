@@ -217,5 +217,9 @@ export function workerModeFor(
   rt: { settings: { workerPermissionMode: "auto" | "accept-edits" } },
   task: Task,
 ): "auto" | "accept-edits" {
-  return routineOrigin(task) ? "accept-edits" : rt.settings.workerPermissionMode;
+  // Security's re-check of AGT-193 (low): work begun by someone else's text
+  // (tainted) leaves auto too; its cards go to the user as usual.
+  return routineOrigin(task) || task.exchange?.tainted
+    ? "accept-edits"
+    : rt.settings.workerPermissionMode;
 }

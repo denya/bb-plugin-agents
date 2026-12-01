@@ -268,6 +268,10 @@ export function exchangeRefusal(
           ? routineBannedTask(rt.store.task(slug, String(args.ref ?? "")))
           : null;
     if (ban) return routineAskBan(nameOfSlug(rt, x.chain[0] ?? x.asker));
+    // Security's re-check (medium): a routine-lineage turn steers only routine
+    // work; any other worker may run in auto, outside the routine gate.
+    if (tool === "agents_task_tell" && !routineOrigin(rt.store.task(slug, String(args.ref ?? ""))))
+      return "This request traces back to a routine run: it can only add to work started for routine requests, not to other work. Start new work for it instead.";
   }
   const why = "This turn answers another agent, not the user";
   const delegate = delegateOfTurn(rt, slug) !== null;
