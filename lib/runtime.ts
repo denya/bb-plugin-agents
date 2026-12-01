@@ -54,7 +54,13 @@ import {
 import { isOpenMatter } from "./matters.ts";
 import type { MemorySync } from "./memsync.ts";
 import { type MetricEvent, metric } from "./metrics.ts";
-import { type PermissionMode, spawnModeFor, syncSessionMode } from "./permission.ts";
+import {
+  modeDrifted,
+  type PermissionMode,
+  reportedSessionMode,
+  spawnModeFor,
+  syncSessionMode,
+} from "./permission.ts";
 import {
   escalateQuestions,
   heldQuestionLines,
@@ -256,6 +262,10 @@ export function readOnlyCard(i: {
     return readOnlyTool(s.tool, s) ? `tool ${s.tool}` : null;
   return null;
 }
+
+/** What a worker hears when its session is put back in auto mid-work. */
+export const ACP_MODE_STEER =
+  "Your session came back in a mode that asks before every step; it runs in auto again. Go on with the same work from where you stopped; do not repeat finished steps.";
 
 export function clock(ms: number, timeZone?: string): string {
   try {
@@ -4063,6 +4073,10 @@ export class Runtime {
         const t = this.store.task(info.slug, info.ref ?? "");
         if (t && !t.routine && !t.route && !t.computer)
           if (await this.allowWorkerRead(thread.id, interaction)) return;
+        if (t && (await this.restoreAcpMode(thread.id, t, interaction))) return;
+      } else if (this.deskProvider(info.slug).startsWith("acp-")) {
+        // The desk's next turn runs in auto again (syncDeskMode also runs before each send).
+        await this.syncDeskMode(info.slug);
       }
       if (info.role === "front-desk") {
         await this.append(info.slug, {
@@ -4220,6 +4234,47 @@ export class Runtime {
       return true;
     } catch (err) {
       this.bb.log.warn(`read-only card ${interaction.id}: ${errMessage(err)}`);
+      return false;
+    }
+  }
+
+  /** Threads steered back to auto recently: at most once per 5 min each. */
+  private modeSteered = new Map<string, number>();
+
+  /**
+   * An ACP worker that should run in auto but whose session came back in
+   * "default" (after a host restart) asks before every step. Its mode is set
+   * to auto again and the work is steered to go on, which starts a turn in
+   * auto; the card is cancelled. Prompts are a bug.
+   */
+  private async restoreAcpMode(
+    threadId: string,
+    task: Task,
+    interaction: Interaction,
+  ): Promise<boolean> {
+    if (!(task.provider ?? "").startsWith("acp-") || this.settings.workerPermissionMode !== "auto")
+      return false;
+    const last = this.modeSteered.get(threadId) ?? 0;
+    if (Date.now() - last < 5 * 60_000) return false;
+    const reported = await reportedSessionMode(this, threadId);
+    if (!modeDrifted(reported, "auto")) return false;
+    this.modeSteered.set(threadId, Date.now());
+    try {
+      await syncSessionMode(this, threadId, task.provider, task.model, "auto");
+      await this.sdk.threads.interactions
+        .cancel({ threadId, interactionId: interaction.id } as never)
+        .catch(() => undefined);
+      await this.sdk.threads.send({
+        threadId,
+        mode: "steer-if-active",
+        model: task.model,
+        ...(task.reasoning ? { reasoningLevel: task.reasoning } : {}),
+        input: [{ type: "text", text: ACP_MODE_STEER, mentions: [] }],
+      } as never);
+      this.bb.log.info(`${threadId}: session was in ${reported}; back to auto and steered on`);
+      return true;
+    } catch (err) {
+      this.bb.log.warn(`restore auto mode ${threadId}: ${errMessage(err)}`);
       return false;
     }
   }

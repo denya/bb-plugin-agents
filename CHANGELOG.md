@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.89
+
+- A Neon (ACP) worker whose session came back in the asking mode after a
+  host restart is put back in auto and steered to go on from where it
+  stopped, instead of posting a card for every step. An ACP desk card also
+  sets the desk's next turn back to auto.
+
 ## 0.2.88
 
 - Read-only commands joined with `&&` (each part read-only, `cd` may lead)

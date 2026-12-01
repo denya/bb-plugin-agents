@@ -161,3 +161,43 @@ export async function syncSessionMode(
   if (!session) return;
   await rt.sdk.threads.update({ threadId, sessionOptions: session }).catch(() => undefined);
 }
+
+/**
+ * The provider's own mode the session reports now (its last bb/session-options
+ * state), or null when unknown. After a host restart an ACP session comes back
+ * in "default" mid-work, and a choice made before the restart is not applied
+ * again until the next turn.
+ */
+export async function reportedSessionMode(
+  rt: Pick<Runtime, "sdk">,
+  threadId: string,
+): Promise<string | null> {
+  try {
+    const rows = (await rt.sdk.threads.events.list({
+      threadId,
+      types: ["thread/extensionState/updated"] as never,
+      order: "desc",
+      limit: "20",
+    } as never)) as unknown as Array<{ data?: unknown }>;
+    for (const r of rows) {
+      const d = r.data as
+        | {
+            kind?: string;
+            payload?: { options?: Array<{ id?: string; category?: string; value?: unknown }> };
+          }
+        | undefined;
+      if (d?.kind !== "bb/session-options") continue;
+      const o = d.payload?.options?.find((x) => x.category === "mode" || x.id === "mode");
+      return typeof o?.value === "string" ? o.value : null;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/** The session runs below the wanted mode (e.g. "default" where "auto" was asked). */
+export function modeDrifted(reported: string | null, wanted: PermissionMode): boolean {
+  if (!reported) return false;
+  return reported !== safeMode(wanted) && reported !== "auto";
+}
