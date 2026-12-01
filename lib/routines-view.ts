@@ -5,6 +5,7 @@
 // Queue rule as in routines.ts: panelRoutineDo takes the agent's queue itself.
 
 import { listForAgent } from "./bindings.ts";
+import { newRoutineId } from "./ids.ts";
 import { loadProbes, probeLine, probeRuns24h } from "./probes.ts";
 import {
   chargesInDay,
@@ -28,7 +29,7 @@ import {
 } from "./routines.ts";
 import type { Runtime } from "./runtime.ts";
 import { errMessage, isLive } from "./runtime.ts";
-import type { Routine, RoutineRun, RoutineRunStatus } from "./types.ts";
+import type { Avatar, Routine, RoutineRun, RoutineRunStatus } from "./types.ts";
 
 // ----- words (pure) --------------------------------------------------------------
 
@@ -500,12 +501,16 @@ export interface PendingRoutine {
   frequent: boolean;
 }
 
-/** Every live agent's routines added from the command line and never turned on. */
-export function pendingApprovals(rt: Runtime): PendingRoutine[] {
+/**
+ * Live agents' routines added from the command line and never turned on; with
+ * a slug, only that agent's (B-185: an agent's tab shows its own routines only).
+ */
+export function pendingApprovals(rt: Runtime, only?: string): PendingRoutine[] {
   const out: PendingRoutine[] = [];
   for (const slug of rt.store.slugs()) {
+    if (only && slug !== only) continue;
     const rec = rt.store.get(slug);
-    if (!rec || rec.agent.archivedAt) continue;
+    if (!rec || rec.agent.archivedAt || rec.agent.deletedAt) continue;
     for (const r of rec.routines.routines)
       if (unapproved(r))
         out.push({
@@ -546,4 +551,109 @@ export async function turnOnMany(
     }
   }
   return out;
+}
+
+// ----- B-185: every agent's routines in one place ------------------------------
+
+export interface RoutineGroup {
+  slug: string;
+  name: string;
+  /** The agent is archived: its routines do not run («No live agent»). */
+  archived: boolean;
+  avatar: Avatar | null;
+  routines: RoutineView[];
+}
+
+/** Every agent's routines, grouped by agent: archived agents first, then live by name. */
+export async function allRoutines(
+  rt: Runtime,
+  now = Date.now(),
+): Promise<{ zone: string; all: { used: number; limit: number }; groups: RoutineGroup[] }> {
+  const groups: RoutineGroup[] = [];
+  let all = { used: 0, limit: 0 };
+  for (const slug of rt.store.slugs()) {
+    const rec = rt.store.get(slug);
+    if (!rec || rec.agent.deletedAt || !rec.routines.routines.length) continue;
+    const v = await routinesView(rt, slug, now);
+    all = v.all;
+    groups.push({
+      slug,
+      name: rec.agent.name,
+      archived: !!rec.agent.archivedAt,
+      avatar: rec.agent.avatar ?? null,
+      routines: v.routines,
+    });
+  }
+  groups.sort((a, b) => Number(b.archived) - Number(a.archived) || a.name.localeCompare(b.name));
+  return { zone: rt.clockZone(), all, groups };
+}
+
+/** For an agent's tab footer: how many routines other live agents have, and how many wait. */
+export function otherRoutineCounts(rt: Runtime, slug: string): { others: number; waiting: number } {
+  let others = 0;
+  let waiting = 0;
+  for (const s of rt.store.slugs()) {
+    if (s === slug) continue;
+    const rec = rt.store.get(s);
+    if (!rec || rec.agent.archivedAt || rec.agent.deletedAt) continue;
+    others += rec.routines.routines.length;
+    waiting += rec.routines.routines.filter(unapproved).length;
+  }
+  return { others, waiting };
+}
+
+/**
+ * «Move to agent…» for a routine of an archived agent: saved under the new
+ * agent paused and unapproved, so turning it on is a fresh approval.
+ */
+export async function moveRoutine(
+  rt: Runtime,
+  from: string,
+  id: string,
+  to: string,
+): Promise<{ ok: boolean; text: string }> {
+  const src = rt.store.get(from);
+  const dst = rt.store.get(to);
+  if (!src || !dst) return { ok: false, text: "No such agent." };
+  if (dst.agent.archivedAt || dst.agent.deletedAt)
+    return { ok: false, text: `«${dst.agent.name}» is archived.` };
+  if (from === to) return { ok: false, text: "It is already there." };
+  const r = await rt.store.run(from, async () => {
+    const list = rt.store.require(from).routines.routines;
+    const i = list.findIndex((x) => x.id === id);
+    if (i < 0) return null;
+    const [taken] = list.splice(i, 1);
+    await rt.store.saveRoutines(from);
+    await rt.store.appendLog(from, `routine «${taken?.title}» moved to ${to}`);
+    return taken ?? null;
+  });
+  if (!r) return { ok: false, text: "This routine no longer exists." };
+  await rt.store.run(to, async () => {
+    const file = rt.store.require(to).routines;
+    const ids = new Set(file.routines.map((x) => x.id));
+    let newId = r.id;
+    while (ids.has(newId)) newId = newRoutineId();
+    const at = new Date().toISOString();
+    file.routines.push({
+      ...r,
+      id: newId,
+      paused: "user",
+      pausedNote: null,
+      approvedAt: null,
+      pendingEdit: null,
+      createdEntryId: null,
+      nextRunAt: null,
+      lastStartAt: null,
+      failures: 0,
+      updatedAt: at,
+    });
+    await rt.store.saveRoutines(to);
+    await rt.store.appendLog(
+      to,
+      `routine «${r.title}» moved here from ${from}, paused; waits for the user to turn it on`,
+    );
+  });
+  rt.signal(from, "routines");
+  rt.signal(to, "routines");
+  return { ok: true, text: `Moved to «${dst.agent.name}», off until you turn it on.` };
 }

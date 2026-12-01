@@ -80,7 +80,15 @@ import {
   settleRun,
   sweepRoutines,
 } from "./lib/routines.ts";
-import { panelRoutineDo, pendingApprovals, routinesView, turnOnMany } from "./lib/routines-view.ts";
+import {
+  allRoutines,
+  moveRoutine,
+  otherRoutineCounts,
+  panelRoutineDo,
+  pendingApprovals,
+  routinesView,
+  turnOnMany,
+} from "./lib/routines-view.ts";
 import { errMessage, Runtime } from "./lib/runtime.ts";
 import { setOwnModel } from "./lib/selfModel.ts";
 import { STAR_IMAGE_TYPES, setStar, starImagePath } from "./lib/stars.ts";
@@ -1336,7 +1344,10 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     }),
     "routines.list": ({ slug }) => routinesView(rt, requireSlug(slug)),
     "routines.do": ({ slug, id, action }) => panelRoutineDo(rt, requireSlug(slug), { id, action }),
-    "routines.pending": () => ({ items: pendingApprovals(rt) }),
+    "routines.pending": ({ slug }) => ({ items: pendingApprovals(rt, slug) }),
+    "routines.all": () => allRoutines(rt),
+    "routines.others": ({ slug }) => otherRoutineCounts(rt, requireSlug(slug)),
+    "routines.move": ({ slug, id, to }) => moveRoutine(rt, requireSlug(slug), id, requireSlug(to)),
     "routines.edit": ({ slug, id, at, apply }) =>
       store.run(requireSlug(slug), () => decideEdit(rt, slug, { id, at, apply })),
     "routines.turnOnMany": async ({ items }) => {

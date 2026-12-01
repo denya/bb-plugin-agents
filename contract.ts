@@ -327,7 +327,8 @@ export const rpcContract = defineRpcContract({
   },
   // B-171: routines never turned on, all agents, one block; one click turns the selected on.
   "routines.pending": {
-    input: z.object({}).strict(),
+    // B-185: with a slug, only that agent's (its own Routines tab).
+    input: z.object({ slug: slug.optional() }).strict(),
     output: z.object({
       items: z.array(
         z.object({
@@ -341,6 +342,40 @@ export const rpcContract = defineRpcContract({
       ),
     }),
     tags: () => ["routines"],
+  },
+  // B-185: every agent's routines, grouped by agent (Settings → Agents, Overview).
+  "routines.all": {
+    input: z.object({}).strict(),
+    output: z.object({
+      zone: z.string(),
+      all: budget,
+      groups: z.array(
+        z.object({
+          slug: z.string(),
+          name: z.string(),
+          archived: z.boolean(),
+          avatar: z
+            .union([
+              z.object({ kind: z.literal("image"), file: z.string(), v: z.number() }),
+              z.object({ kind: z.literal("emoji"), value: z.string() }),
+            ])
+            .nullable(),
+          routines: z.array(routineView),
+        }),
+      ),
+    }),
+    tags: () => ["routines"],
+  },
+  // B-185: the footer of an agent's Routines tab.
+  "routines.others": {
+    input: z.object({ slug }).strict(),
+    output: z.object({ others: z.number().int(), waiting: z.number().int() }),
+    tags: () => ["routines"],
+  },
+  // B-185: a routine of an archived agent moves to a live one, off and unapproved.
+  "routines.move": {
+    input: z.object({ slug, id: z.string().regex(/^rt_[a-z0-9]{8}$/), to: slug }).strict(),
+    output: z.object({ ok: z.boolean(), text: z.string() }),
   },
   // B-171: Apply / Discard on a proposed routine fix.
   "routines.edit": {

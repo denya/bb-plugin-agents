@@ -8,6 +8,7 @@ import {
   TaskTab,
   useAgentsBadge,
 } from "./ui/AgentsApp.tsx";
+import { AllRoutines } from "./ui/AllRoutines.tsx";
 import { AGENT_ICONS } from "./ui/icons.tsx";
 import {
   ThreadAgentHeaderRow,
@@ -70,6 +71,13 @@ export default definePluginApp((app) => {
     icon: "agents-eye",
     component: WorkerToggle,
   });
+  // B-185: every agent's routines in one place.
+  app.slots.settingsSection({
+    id: "routines",
+    title: "Routines",
+    description: "Every agent's routines in one list, grouped by agent.",
+    component: AllRoutinesSettings,
+  });
   app.slots.settingsSection({
     id: "worker-model",
     title: "Default worker model",
@@ -77,3 +85,7 @@ export default definePluginApp((app) => {
     component: WorkerDefaultSettings,
   });
 });
+
+function AllRoutinesSettings() {
+  return <AllRoutines />;
+}

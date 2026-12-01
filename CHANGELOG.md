@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.2.90
+
+- An agent's Routines tab shows only that agent's routines: the «new
+  routines wait» box no longer lists other agents' imports. With none, it
+  says «<Agent> has no routines yet» and how many routines other agents have.
+- Every agent's routines in one place: a Routines section in Settings →
+  Plugins → Agents, grouped by agent, with filters (all, wait for approval,
+  active, paused, no live agent), each routine's buttons and «Turn on
+  selected». Routines of archived agents show first; each can move to a live
+  agent (off until you turn it on) or be deleted.
+- The overview keeps one line, «N new routines wait for you · Review», which
+  unfolds that list (B-185).
+
 ## 0.2.89
 
 - A Neon (ACP) worker whose session came back in the asking mode after a

@@ -7,7 +7,7 @@ import {
   useRpc,
   experimental_useRpcQuery as useRpcQuery,
 } from "@get-bb/plugin-sdk/app";
-import { useEffect, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useRef, useState } from "react";
 import { Icon } from "@/components/ui/icon";
 import { rpcContract } from "../contract.ts";
 import type { RoutineRunView as RunView, RoutineView as View } from "../lib/routines-view.ts";
@@ -29,6 +29,9 @@ const STATE_LOOK: Record<View["state"], { label: string; dot: string; text: stri
 // Added from the command line and never turned on.
 const NEW_LOOK = { label: "New · off", dot: "bg-muted-foreground/40", text: "text-foreground" };
 
+/** B-185: rows also render on BB's Settings page, where there is no agent panel or chat. */
+export const RoutinesInSettings = createContext(false);
+
 function useShowInChat(slug: string) {
   const panel = useAppPanel();
   return (anchor: string) => {
@@ -48,15 +51,26 @@ function RunLine({
   prefix?: string;
   suffix?: string;
 }) {
-  const show = useShowInChat(slug);
   const bad = run.status === "failed" || run.status === "missed";
+  const text = (
+    <span className={bad ? "text-destructive-text" : ""}>
+      {prefix ? `${prefix} ` : ""}
+      {run.when}
+      {suffix ?? ""} · {run.cause} · {run.outcome}
+    </span>
+  );
+  if (useContext(RoutinesInSettings))
+    return (
+      <p className="flex flex-wrap items-center gap-x-1.5 text-xs text-muted-foreground">{text}</p>
+    );
+  return <LinkedRunLine slug={slug} run={run} text={text} />;
+}
+
+function LinkedRunLine({ slug, run, text }: { slug: string; run: RunView; text: React.ReactNode }) {
+  const show = useShowInChat(slug);
   return (
     <p className="flex flex-wrap items-center gap-x-1.5 text-xs text-muted-foreground">
-      <span className={bad ? "text-destructive-text" : ""}>
-        {prefix ? `${prefix} ` : ""}
-        {run.when}
-        {suffix ?? ""} · {run.cause} · {run.outcome}
-      </span>
+      {text}
       {run.anchor ? (
         <button type="button" className={link} onClick={() => show(run.anchor as string)}>
           <Icon name="MessageSquare" className="size-3" />
@@ -67,7 +81,7 @@ function RunLine({
   );
 }
 
-function RoutineRow({ slug, r, zone }: { slug: string; r: View; zone: string }) {
+export function RoutineRow({ slug, r, zone }: { slug: string; r: View; zone: string }) {
   const zoneNote = r.zone !== zone ? ` (${r.zone})` : "";
   const rpc = useRpc<typeof rpcContract>();
   const [busy, setBusy] = useState(false);
@@ -279,10 +293,12 @@ function RoutineRow({ slug, r, zone }: { slug: string; r: View; zone: string }) 
 
 export function RoutinesPart({ slug, name }: { slug: string; name: string }) {
   const q = useRpcQuery({ contract: rpcContract, method: "routines.list", input: { slug } });
+  const others = useRpcQuery({ contract: rpcContract, method: "routines.others", input: { slug } });
   const data = q.data;
+  const o = others.data;
   return (
     <div>
-      <PendingRoutines />
+      <PendingRoutines slug={slug} />
       <h3 className="text-sm font-medium">Routines</h3>
       <p className="mt-0.5 text-xs text-muted-foreground">
         Work {name} does by itself: on a schedule, from the command line, or when a thread fails.
@@ -292,7 +308,7 @@ export function RoutinesPart({ slug, name }: { slug: string; name: string }) {
           {errorText(q.error)}
         </p>
       ) : null}
-      {data ? (
+      {data?.routines.length ? (
         <p className="mt-2 text-xs text-muted-foreground">
           Runs in the last 24 h: {data.agent.used} of {data.agent.limit} for this agent,{" "}
           {data.all.used} of {data.all.limit} for all agents. Times in {data.zone}.
@@ -300,8 +316,11 @@ export function RoutinesPart({ slug, name }: { slug: string; name: string }) {
       ) : null}
       {data && !data.routines.length ? (
         <div className="py-6 text-center">
-          <p className="text-sm text-muted-foreground">No routines yet.</p>
-          <p className="mx-auto mt-1 max-w-xs text-xs text-muted-foreground">
+          <span className="mx-auto mb-2 grid size-9 place-items-center rounded-full bg-muted text-muted-foreground">
+            <Icon name="Clock" className="size-4" />
+          </span>
+          <p className="break-words text-sm text-muted-foreground">{name} has no routines yet.</p>
+          <p className="mx-auto mt-1 max-w-xs break-words text-xs text-muted-foreground">
             Ask {name} in the chat to set one up, for example: «every weekday at 9:00 check my mail
             and tell me what is waiting for my answer».
           </p>
@@ -318,6 +337,13 @@ export function RoutinesPart({ slug, name }: { slug: string; name: string }) {
           To create a routine or change its schedule, ask {name} in the chat.
         </p>
       ) : null}
+      {o && o.others > 0 ? (
+        <p className="mt-3 break-words border-t border-border pt-2.5 text-xs text-muted-foreground">
+          Other agents have {o.others} routine{o.others === 1 ? "" : "s"}
+          {o.waiting ? `; ${o.waiting} wait${o.waiting === 1 ? "s" : ""} for approval` : ""}. All
+          routines: Settings → Plugins → Agents, or the overview of all agents.
+        </p>
+      ) : null}
     </div>
   );
 }
@@ -329,10 +355,14 @@ export function RoutinesPart({ slug, name }: { slug: string; name: string }) {
  */
 const LATER_KEY = "agents.pendingRoutines.later";
 
-export function PendingRoutines() {
+export function PendingRoutines({ slug }: { slug?: string } = {}) {
   const rpc = useRpc<typeof rpcContract>();
-  const q = useRpcQuery({ contract: rpcContract, method: "routines.pending", input: {} });
-  // One block for all agents, wherever it shows: a single click covers every import.
+  // B-185: in an agent's tab only its own; without a slug, every agent's.
+  const q = useRpcQuery({
+    contract: rpcContract,
+    method: "routines.pending",
+    input: slug ? { slug } : {},
+  });
   const items = q.data?.items ?? [];
   const [off, setOff] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState(false);

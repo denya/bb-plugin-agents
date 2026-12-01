@@ -16,8 +16,8 @@ import {
   DropdownMenu,
   DropdownMenuTrigger,
 } from "./AgentMenu.tsx";
+import { RoutinesWaitLine } from "./AllRoutines.tsx";
 import { Avatar } from "./Avatar.tsx";
-import { PendingRoutines } from "./RoutinesPart.tsx";
 import { UnreadMark } from "./UnreadMark.tsx";
 
 interface SectionView {
@@ -184,7 +184,7 @@ export function AgentsOverview({
       <div className="mx-auto w-full max-w-xl px-1 pb-[calc(1rem+var(--bb-content-bottom-inset,env(safe-area-inset-bottom)))] pt-2">
         {summary ? <p className="px-3 pb-1 text-xs text-muted-foreground">{summary}</p> : null}
         <div className="px-2">
-          <PendingRoutines />
+          <RoutinesWaitLine />
         </div>
         {groups.map((g) => (
           <section key={g.id || "other"} className="pb-2">
