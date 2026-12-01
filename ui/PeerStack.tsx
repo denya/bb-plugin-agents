@@ -60,8 +60,9 @@ const STACK_CSS = `
   .agents-peer-stack .ps-front { gap: .375rem; padding-inline: .5rem; } }
 /* Line 2 below @lg: the time sits first in row-reverse, the names (with their
    « · ») after it; when less than 2.5rem is left for the names they wrap to a
-   hidden second line, so the time never follows a lone dot. */
-.agents-peer-stack .ps-line2 { display: flex; flex-flow: row-reverse wrap; justify-content: flex-end;
+   hidden second line, so the time never follows a lone dot. No display here:
+   this sheet is unlayered and would beat the layered @lg:hidden. */
+.agents-peer-stack .ps-line2 { flex-flow: row-reverse wrap; justify-content: flex-end;
   height: 1rem; overflow: hidden; }
 .agents-peer-stack .ps-who { display: flex; flex: 1 1 2.5rem; min-width: 2.5rem; max-width: max-content; }
 @media (prefers-reduced-motion: reduce) {
@@ -192,7 +193,7 @@ export function PeerStack({
               <span className="block truncate text-xs text-muted-foreground">{w.fold}</span>
             ) : (
               <>
-                <span className="ps-line2 min-w-0 text-xs text-muted-foreground @lg:hidden">
+                <span className="ps-line2 flex min-w-0 text-xs text-muted-foreground @lg:hidden">
                   <span className="shrink-0 whitespace-nowrap tabular-nums">{span}</span>
                   <span className="ps-who">
                     <span className="min-w-0 truncate">{who}</span>
