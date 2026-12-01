@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.2.96 — bugfix batch: Security's audit H2–H7, H9
+
+Each fix re-checked by the Security agent before this release.
+
+- A send, approval or question check that tries to use a tool fails closed;
+  any card in a check's thread is denied (H9).
+- A card whose full detail would not reach an agent whole goes to the user;
+  approval cards are shown to agents whole (H2).
+- A hand-off, an ask from a routine run, and an ask about a routine run's
+  work are data, never a clean request; a routine run's result is not handed
+  on; a change from a non-requester is judged by the clean requester (H3).
+- Requests and answers from routine runs, and from work they start, carry no
+  requester's rights; such wakes get the routine refusals (H4).
+- A matter's follow-up or successor checks its write path before starting (H5).
+- CLI verbs that change agents, sections, pictures, routes, routines, the
+  send check, probes, doctor, memory flush or messages to agents are refused
+  from the plugin's own threads (H6).
+- Starred images: no symlinks, full byte signatures, no agent data, keys,
+  app data or hidden folders (H7).
+- A probe run's brief lists what other work already told the user, and a
+  replayed result card is not pushed again (B-191, first step).
+- `scripts/release.sh` cuts a batch release and moves its cards to Done.
+
 ## 0.2.95
 
 - The send, approval and question checks fence the text they judge with a
