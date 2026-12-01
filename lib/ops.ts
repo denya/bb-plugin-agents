@@ -29,6 +29,7 @@ import {
 } from "./types.ts";
 import {
   advanceRead,
+  isLiveForUser,
   type ReadState,
   readAll,
   type UnreadSummary,
@@ -87,10 +88,11 @@ export interface AgentSummary {
   skills: AgentSkill[];
 }
 
-function lastPublic(entries: readonly PublicEntry[]): { line: string; at: string | null } {
+/** B-210: the newest entry meant for the user (lib/unread.ts isLiveForUser). */
+export function lastPublic(entries: readonly PublicEntry[]): { line: string; at: string | null } {
   for (let i = entries.length - 1; i >= 0; i--) {
     const e = entries[i];
-    if (!e) continue;
+    if (!e || !isLiveForUser(e)) continue;
     if (e.kind === "agent" || e.kind === "user")
       return { line: withoutVis(e.text).split("\n")[0]?.slice(0, 120) ?? "", at: e.ts };
     if (e.kind === "task") return { line: `${e.title}`.slice(0, 120), at: e.ts };

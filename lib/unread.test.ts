@@ -480,3 +480,31 @@ describe("agent-to-agent traffic never marks the chat unread", () => {
     expect(unreadSummary([...traffic, agent(21)], read).count).toBe(1);
   });
 });
+
+// B-210 (AGT-189): the sidebar and Board preview follow the unread rule.
+test("B-210: after agent-to-agent traffic the preview shows the last message meant for the user", async () => {
+  const { lastPublic } = await import("./ops.ts");
+  const { isLiveForUser } = await import("./unread.ts");
+  const toUser = { ...agent(1), text: "Your list is ready." } as PublicEntry;
+  const traffic = [
+    { ...agent(2), text: "Added item 18 for money.", answers: { slug: "money" } },
+    {
+      id: id(3),
+      ts: "",
+      kind: "user",
+      text: "Add item 19",
+      sender: { kind: "agent", slug: "money" },
+    },
+    task(4, "result"),
+    { id: id(5), ts: "", kind: "relay", dir: "in", peer: "money", text: "r in" },
+    { id: id(6), ts: "", kind: "relay", dir: "out", peer: "money", text: "r out" },
+  ] as PublicEntry[];
+  for (const e of traffic) expect(isLiveForUser(e)).toBe(false);
+  expect(lastPublic([toUser, ...traffic])).toEqual({ line: "Your list is ready.", at: toUser.ts });
+  // The user's own message stays in the preview; an empty or all-traffic chat has none.
+  const own = { ...mine(7), text: "Thanks", ts: "2026-11-29T14:00:00.000Z" } as PublicEntry;
+  expect(lastPublic([toUser, ...traffic, own]).line).toBe("Thanks");
+  expect(lastPublic(traffic)).toEqual({ line: "", at: null });
+  // A question to the user counts, as for unread.
+  expect(lastPublic([...traffic, task(8, "needs_you", "question")]).line).toBe("T");
+});

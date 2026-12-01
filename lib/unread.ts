@@ -52,6 +52,16 @@ export function countsForUnread(e: PublicEntry): boolean {
   }
 }
 
+/**
+ * B-210 (AGT-189): the entries the sidebar and Board preview may show: what
+ * counts for unread, plus the user's own messages. Agent-to-agent traffic
+ * (another agent's message, an answer to an agent, results, relays) never.
+ */
+export function isLiveForUser(e: PublicEntry): boolean {
+  if (e.kind === "user") return e.sender.kind === "user";
+  return countsForUnread(e);
+}
+
 const MESSAGE_EVENTS = new Set(["result", "review", "failed"]);
 
 /**
