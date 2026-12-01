@@ -2417,7 +2417,8 @@ export class Runtime {
         if (chainStep?.kind === "now") {
           await chainRelay(this, slug, task, `Run ${task.chain?.runs} ended; going on. ${r.plain}`);
         } else {
-          await this.notify(slug, task, r.plain, "result");
+          // B-191: a card already posted (a replay) is not pushed again.
+          if (entry) await this.notify(slug, task, r.plain, "result");
           await returnFor(this, slug, { kind: "result", task, text: r.plain });
           if (chainStep?.kind === "pause")
             await this.append(slug, {
@@ -2513,7 +2514,7 @@ export class Runtime {
         });
         if (entry && addArtifactsFromEntry(this.store.require(slug).artifacts, entry))
           await this.store.saveArtifacts(slug);
-        await this.notify(slug, task, r.plain, "review");
+        if (entry) await this.notify(slug, task, r.plain, "review");
         await returnFor(this, slug, { kind: "result", task, text: r.plain });
       }
     } else if (o.status === "empty") {
