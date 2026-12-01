@@ -526,3 +526,38 @@ test("10 pass: one hop up skipping the proposer, refused at the top; a data-grad
   );
   expect(w.task.edits?.[0]?.state).toBe("open");
 });
+
+// P1: Lead's stored edits q_0123456789 / q_abcdef0123 (10 characters)
+// go through the tool's own parameters and are decided, end to end.
+test("a 10-character edit id: the tool's schema takes it, deny and allow decide the stored edit", async () => {
+  const { questionAnswerParams } = await import("./questionRoute.ts");
+  const rename = (w: Awaited<ReturnType<typeof world>>, id: string) => {
+    const held = w.held()[0];
+    const old = held?.id as string;
+    if (held) held.id = id;
+    for (const e of w.task.edits ?? []) if (e.id === old) e.id = id;
+  };
+  const d = await world();
+  await d.turnFrom(ARCH);
+  await d.propose();
+  await drainReturns(d.rt);
+  rename(d, "q_0123456789");
+  const deny = questionAnswerParams.parse({
+    id: "q_0123456789",
+    decision: "deny",
+    answer: "not now",
+  });
+  expect(await answerQuestion(d.rt, LEAD, deny)).toMatchObject({ state: "declined" });
+  expect(await answerQuestion(d.rt, LEAD, deny)).toMatchObject({
+    state: expect.stringContaining("already settled"),
+  });
+  const a = await world();
+  await a.turnFrom(ARCH);
+  await a.propose();
+  await drainReturns(a.rt);
+  rename(a, "q_abcdef0123");
+  const allow = questionAnswerParams.parse({ id: "q_abcdef0123", decision: "allow" });
+  expect(await answerQuestion(a.rt, LEAD, allow)).toMatchObject({ state: "accepted" });
+  for (const bad of ["q_abc", "q_ABCDEFGH", "q_abcdefghijklm", "x_12345678"])
+    expect(questionAnswerParams.safeParse({ id: bad, decision: "deny" }).success, bad).toBe(false);
+});

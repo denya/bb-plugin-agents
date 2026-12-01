@@ -1,3 +1,4 @@
+import { z } from "zod";
 // B-142: a plain question of work another agent asked for goes back up the
 // chain, not to the user.
 //
@@ -20,7 +21,7 @@
 import { answerGrade } from "./delegate.ts";
 import { queueReturn } from "./exchange.ts";
 import { decideEdit, editOpen } from "./foreignEdit.ts";
-import { newQuestionId } from "./questions.ts";
+import { newQuestionId, QUESTION_ID_RE } from "./questions.ts";
 import { CARD_AGENT_MAX, type Runtime } from "./runtime.ts";
 import { answerWorkQuestion } from "./tasks.ts";
 import type { HeldQuestion, Task } from "./types.ts";
@@ -216,6 +217,17 @@ async function decideCard(
   await rt.settleCards(owner);
   rt.signal(owner, "task");
 }
+
+/** agents_question_answer's parameters: the one place a question id is checked (B-186). */
+export const questionAnswerParams = z.object({
+  id: z.string().regex(QUESTION_ID_RE).describe("The question id, q_…"),
+  answer: z.string().min(1).max(4000).optional(),
+  pass: z.boolean().optional().describe("Send it one hop up instead of answering"),
+  decision: z
+    .enum(["allow", "deny"])
+    .optional()
+    .describe("For an approval card: allow or deny the step"),
+});
 
 /** agents_question_answer. Outside the queues; takes the holder's, then the owner's. */
 export async function answerQuestion(
