@@ -333,3 +333,31 @@ describe("buildFrontDeskInput", () => {
     expect(second.historyFor).toBeNull();
   });
 });
+
+describe("B-115: view cache", () => {
+  test("a write to agent A rebuilds no other agent's chat; patches and appends show at once", async () => {
+    const root = await mkdtemp(join(tmpdir(), "agents-view-"));
+    const store = new Store(root);
+    await store.loadAll();
+    await store.create(agent("sandbox-a"), "");
+    await store.create(agent("sandbox-b"), "");
+    const note = (text: string) => ({ kind: "notice" as const, level: "info" as const, text });
+    const e = (await store.append("sandbox-a", note("one"))) as { id: string };
+    await store.append("sandbox-b", note("b"));
+    const b1 = store.view("sandbox-b");
+    await store.append("sandbox-a", note("two"));
+    // B's chat is served from the cache: the same entry objects, a new array.
+    const b2 = store.view("sandbox-b");
+    expect(b2).not.toBe(b1);
+    expect(b2[0]).toBe(b1[0] as never);
+    expect(store.view("sandbox-a").map((x) => (x as { text?: string }).text)).toEqual([
+      "one",
+      "two",
+    ]);
+    await store.patch("sandbox-a", e.id, { text: "one, edited" });
+    expect((store.entry("sandbox-a", e.id) as { text?: string }).text).toBe("one, edited");
+    // A caller changing its array does not change the next view.
+    store.view("sandbox-a").reverse();
+    expect((store.view("sandbox-a")[0] as { text?: string }).text).toBe("one, edited");
+  });
+});

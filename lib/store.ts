@@ -706,8 +706,20 @@ export class Store {
     await this.append(slug, { kind: "patch", target, set, ...(eventKey ? { eventKey } : {}) });
   }
 
+  /**
+   * B-115: the materialised chat per agent, kept until its log grows. The log
+   * only grows (append is the one writer: entries and patches), so its length
+   * says whether the cache is current. Callers get their own array.
+   */
+  private readonly viewCache = new WeakMap<ChatEntry[], { length: number; out: PublicEntry[] }>();
+
   view(slug: string): PublicEntry[] {
-    return materialize(this.require(slug).chat);
+    const chat = this.require(slug).chat;
+    const hit = this.viewCache.get(chat);
+    if (hit && hit.length === chat.length) return hit.out.slice();
+    const out = materialize(chat);
+    this.viewCache.set(chat, { length: chat.length, out });
+    return out.slice();
   }
 
   entry(slug: string, id: string): PublicEntry | undefined {
