@@ -1,5 +1,6 @@
 // Shared data shapes for the plain-file store.
 
+import type { RequestCore, ReturnReason } from "./requestLife.ts";
 import type { RoutineTrigger } from "./routine-time.ts";
 
 export type Role = "front-desk" | "worker";
@@ -491,7 +492,8 @@ export interface UserEntry extends ChatBase {
         slug: string;
         exchange: ExchangeRef;
         returnOf?: {
-          kind: "answer" | "result" | "question" | "verdict";
+          /** B-220: `returned` is the plugin bringing a request back to its asker (returnToOwner). */
+          kind: "answer" | "result" | "question" | "verdict" | "returned";
           title: string | null;
           /** B-174: a proposed change put to the requester. */
           edit?: true;
@@ -644,6 +646,8 @@ export interface Settings {
   /** Agents talking to each other. */
   agentAsksPerHour: number;
   agentAsksPerDay: number;
+  /** B-220: the agent that gets one line when a request's asker is gone ("" = none). */
+  sinkAgent: string;
   /** Optional: the user's name, given once in the front-desk seed. Empty: "the user". */
   ownerName: string;
   /** Optional extra line in every worker brief (for example a memory skill hint). */
@@ -840,25 +844,23 @@ export interface ExchangeRef {
   tainted?: boolean;
 }
 
-export interface ExchangeItem {
-  id: string;
-  to: string;
+/**
+ * One request to another agent, kept on the asker's side. B-220: its life
+ * (state, due, root, visited, resolution) is RequestCore, changed only by
+ * lib/requestLife.ts.
+ */
+export interface ExchangeItem extends RequestCore {
   text: string;
   depth: number;
   chain: string[];
-  wake: boolean;
-  state: "sent" | "answered" | "closed" | "failed";
-  askedAt: string;
-  answered: boolean;
-  results: number;
+  /** Set by the load-time migration of an item written before B-220. */
+  migrated?: true;
   /** Return keys already delivered here (replay is then a no-op). */
   delivered?: string[];
   /** B-142: the exchange of the turn this ask was sent from (one hop up), if any. */
   parent?: { id: string; asker: string };
   /** B-142: questions the receiver's work sent back on this ask (cap 3). */
   questions?: number;
-  /** B-141: the work behind this ask failed, stopped or never started; not counted in the pair cap. */
-  workFailed?: boolean;
 }
 
 /** B-142: a worker's question routed to an agent. */
@@ -912,7 +914,7 @@ export interface PendingReturn {
   asker: string;
   from: string;
   exchange: string;
-  kind: "answer" | "result" | "question" | "progress" | "verdict";
+  kind: "answer" | "result" | "question" | "progress" | "verdict" | "returned";
   text: string;
   title: string | null;
   key: string;
@@ -933,6 +935,10 @@ export interface PendingReturn {
   receipt?: boolean;
   /** B-141, kind "result": the work failed, stopped or never started. */
   failed?: boolean;
+  /** B-220, kind "result": the work ended with it (no further result comes). */
+  final?: boolean;
+  /** B-220, kind "returned": why the request came back. */
+  reason?: ReturnReason;
 }
 
 export interface ExchangesJson {

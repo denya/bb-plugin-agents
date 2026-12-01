@@ -25,9 +25,8 @@ import {
 } from "./lib/bindings.ts";
 import { moreCommands, refuseFromPluginThread } from "./lib/cliMore.ts";
 import { deleteAgent, listDeleted, restoreAgent } from "./lib/deepArchive.ts";
-import { ask, drainReturns, exchangeRefusal } from "./lib/exchange.ts";
+import { ask, drainReturns, exchangeRefusal, requestTimers } from "./lib/exchange.ts";
 import { find } from "./lib/find.ts";
-import { noteTellDeadEnd } from "./lib/foreignEdit.ts";
 import { Hindsight, parseHeaders } from "./lib/hindsight.ts";
 import { newClientKey, sha256 } from "./lib/ids.ts";
 import { MemorySync } from "./lib/memsync.ts";
@@ -273,6 +272,13 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       default: 200,
       experimental_schema: z.number().int().min(0).max(10000),
     },
+    sinkAgent: {
+      type: "string",
+      label: "Agent for orphaned request outcomes (optional)",
+      description:
+        "Name of the agent that gets one line when another agent's request ends after its asker was archived or deleted. Empty: only counted.",
+      default: "",
+    },
     ownerName: {
       type: "string",
       label: "Your name (optional)",
@@ -434,6 +440,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     agentListOrder: listOrderOf(v.agentListOrder),
     agentAsksPerHour: Number(v.agentAsksPerHour ?? 60),
     agentAsksPerDay: Number(v.agentAsksPerDay ?? 200),
+    sinkAgent: String(v.sinkAgent ?? "").trim(),
     ownerName: String(v.ownerName ?? "").trim(),
     workerMemoryHint: String(v.workerMemoryHint ?? "").trim(),
     routineTimezone: String(v.routineTimezone ?? ""),
@@ -653,8 +660,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
             ]);
             if (refusal) {
               rt.metric(slug, { kind: "refusal", check: "tool", reason: refusal.code });
-              // B-190: a change refused for another agent's work leaves one line at the asker.
-              if (spec.name === "agents_task_tell") await noteTellDeadEnd(rt, slug, a);
+              // B-220: a refused tell changes no request; the teller's answer names who decides.
               return declined(refusal.text);
             }
           }
@@ -900,7 +906,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     mutates: true,
     outsideQueue: true,
     description:
-      "Ask another of the user's agents (listed in your history block) to do or check something in its topic; its answer and results come back to you by themselves. The system passes your request with the source quoted word for word. Load the agent-teamwork skill first.",
+      "Ask another of the user's agents (listed in your history block) to do or check something in its topic; its answer and results come back to you by themselves, and a request that cannot be done comes back to you closed. The system passes your request with the source quoted word for word. While you answer another agent's request, this sends that request back to its asker naming the agent instead. Load the agent-teamwork skill first.",
     labels: ["Asking another agent", "Asked another agent"],
     parameters: z.object({
       agent: z.string().min(1).max(80).describe("The other agent's name, as listed"),
@@ -1938,6 +1944,10 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
   bb.background.schedule("reconcile", "*/10 * * * *", async () => {
     // Hand over returns a crash or a busy moment left behind.
     await drainReturns(rt).catch((err) => bb.log.warn(`returns: ${errMessage(err)}`));
+    // B-220: request timers (accept, nudge, due, withdraw), then their returns.
+    await requestTimers(rt)
+      .then(() => drainReturns(rt))
+      .catch((err) => bb.log.warn(`request timers: ${errMessage(err)}`));
     // Drop stale bindings, bind threads the events missed.
     await reconcileBindings(rt).catch((err) =>
       bb.log.warn(`bindings reconcile: ${errMessage(err)}`),

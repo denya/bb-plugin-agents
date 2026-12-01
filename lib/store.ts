@@ -15,6 +15,7 @@ import {
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { chatId, chatNum, sha256 } from "./ids.ts";
+import { isLive, migrate } from "./requestLife.ts";
 import { emptyRoutines, parseRoutinesFile, schemaFor } from "./routines-file.ts";
 import {
   type AgentFile,
@@ -23,6 +24,7 @@ import {
   type BindingsJson,
   type ChatEntry,
   charCount,
+  type ExchangeItem,
   type ExchangesJson,
   FILE_LIMITS,
   FILE_NAMES,
@@ -371,6 +373,36 @@ export class Store {
         this.unreadable.push(entry.name);
       }
     }
+    await this.migrateRequests();
+  }
+
+  /**
+   * B-220: requests written before the request state machine get its fields.
+   * Run once all agents are loaded: whether an old answer was only a receipt
+   * depends on the receiver's work. The old file is kept beside the new one.
+   */
+  private async migrateRequests(now = Date.now()): Promise<void> {
+    const working = ["queued", "starting", "running", "needs_you"];
+    for (const [slug, record] of this.records) {
+      const items = record.exchanges.items as unknown as Record<string, unknown>[];
+      if (!items.some((i) => typeof i.due !== "number")) continue;
+      record.exchanges.items = items.map((i) => {
+        if (typeof i.due === "number") return i as unknown as ExchangeItem;
+        const live = !!this.records
+          .get(i.to as string)
+          ?.tasks.tasks.some((t) => t.exchange?.id === i.id && working.includes(t.state));
+        const next = migrate(i as never, live, now) as unknown as Record<string, unknown>;
+        delete next.answered;
+        delete next.workFailed;
+        return next as unknown as ExchangeItem;
+      });
+      const dir = this.dir(slug);
+      await writeFile(
+        join(dir, "exchanges.pre-b220.json"),
+        `${JSON.stringify({ items }, null, 2)}\n`,
+      ).catch(() => {});
+      await this.saveExchanges(slug);
+    }
   }
 
   private async load(slug: string): Promise<AgentRecord | null> {
@@ -473,7 +505,7 @@ export class Store {
       const day = Date.now() - 86_400_000;
       const keepFrom = file.items.length - 50;
       file.items = file.items.filter(
-        (x, i) => i >= keepFrom || x.state === "sent" || Date.parse(x.askedAt) > day,
+        (x, i) => i >= keepFrom || isLive(x) || Date.parse(x.askedAt) > day,
       );
     }
     await this.saveJson(slug, "exchanges.json", file);

@@ -106,8 +106,10 @@ async function world(opts: { chain: boolean }) {
     wake: true,
     state: "sent",
     askedAt: new Date().toISOString(),
-    answered: false,
     results: 0,
+    due: Date.now() + 1_800_000,
+    root: "x_fixture",
+    visited: [],
   });
   await rt.store.saveTasks(TINK);
   const onOutcome = (rt as unknown as { onWorkerOutcome: Outcome }).onWorkerOutcome.bind(rt);

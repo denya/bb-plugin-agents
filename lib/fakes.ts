@@ -30,6 +30,7 @@ export const testSettings: Settings = {
   agentListOrder: "manual",
   agentAsksPerHour: 6,
   agentAsksPerDay: 20,
+  sinkAgent: "",
   ownerName: "",
   workerMemoryHint: "",
   routineTimezone: "Europe/Madrid",

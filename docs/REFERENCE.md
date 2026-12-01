@@ -55,6 +55,7 @@ before its next message.
 | `showAgentInThread` | `true` |
 | `showAgentInSidebar` | `false` — one emoji on the thread row, name on hover; bb puts it on a second row line |
 | `agentAsksPerHour` / `agentAsksPerDay` | `60` / `200` |
+| `sinkAgent` | empty — the agent that gets one line when a request ends after its asker was archived or deleted; empty: only counted |
 | `routineTimezone` | empty: the computer's zone |
 | `routinesPerAgent` | `12` |
 | `routineRunsPerAgentDay` / `routineRunsPerDay` | `30` / `60` — the all-agents budget is never below 10 runs per non-archived agent |
@@ -267,3 +268,22 @@ daily budget, a run still open, or a changed scope each give an error code.
   tasks, routing, agent-to-agent asks, routines, memory, presets
 - `ui/` — the page, cards, composer, task, memory and routine tabs
 - `skills/` — the front desk's and workers' skills
+
+## Requests between agents (B-220)
+
+Every request one agent sends another is `sent`, then `accepted` once work
+starts for it, then `resolved` (answered, done, returned or withdrawn). The
+asker owns it: whatever goes wrong comes back to the asker as one grey line
+and one wake. Limits, set in `lib/requestLife.ts`:
+
+| Limit | Value |
+|---|---|
+| No answer and no work | back to the asker after 30 min, one reminder to the receiver at 15 |
+| Work for a request | backstop 24 h: the request closes, the work runs on, a late result still arrives |
+| Agents per matter | 3 distinct agents, 4 requests (one retry of an agent whose work failed or that did not answer) |
+| Results per request | 3 |
+| Hops | 1: a receiver's ask to a third agent returns the request to its asker, naming that agent |
+
+`bb agents stats` lists requests by outcome, redirects, returns, nudges, late
+results and time to resolve; `bb agents doctor` notes live requests past
+their deadline.

@@ -543,6 +543,8 @@ const FOLD_TAG: Record<string, string> = {
   answer: "answer",
   result: "result",
   failed: "failed",
+  // B-220: the plugin brought the agent's own request back (a grey tag, not a fault).
+  returned: "came back",
 };
 
 /** The one-line row of a message between agents; a button that opens it. */

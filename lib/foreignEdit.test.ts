@@ -13,7 +13,7 @@ import {
   setReturnScheduler,
 } from "./exchange.ts";
 import { fakeRuntime, startTurn } from "./fakes.ts";
-import { noteTellDeadEnd, proposeEdit, settleEdits, tellRoute } from "./foreignEdit.ts";
+import { proposeEdit, settleEdits, tellRoute } from "./foreignEdit.ts";
 import { answerQuestion, CARD_DENY_MS, hopsAbove } from "./questionRoute.ts";
 import { newAgentJson } from "./store.ts";
 import type { ExchangeRef, Task, UserEntry } from "./types.ts";
@@ -137,8 +137,10 @@ async function world(o: Opts = {}) {
       wake: true,
       state: "sent",
       askedAt: new Date().toISOString(),
-      answered: false,
       results: 0,
+      due: Date.now() + 1_800_000,
+      root: "x_fixture",
+      visited: [],
     });
     const e = (await rt.store.append(TINK, {
       kind: "user",
@@ -217,12 +219,8 @@ test("1 DT1: one card at Lead, nothing to the worker; replays add none; the four
   expect(refusal).toContain("«Architect» should ask «Lead» directly");
   await drainReturns(w.rt);
   expect(w.users(LEAD)).toHaveLength(0);
-  // B-190: one line at Architect, twice refused → still one.
-  await noteTellDeadEnd(w.rt, TINK, { ref: w.task.ref });
-  await noteTellDeadEnd(w.rt, TINK, { ref: w.task.ref });
-  const stuck = w.rt.store.view(ARCH).filter((e) => e.kind === "notice" && /Not done/.test(e.text));
-  expect(stuck).toHaveLength(1);
-  expect((stuck[0] as { text: string }).text).toContain("write to «Lead»");
+  // B-220: the refusal changes no request and adds no line; Forge's answer names Lead.
+  expect(w.rt.store.view(ARCH).filter((e) => e.kind === "notice")).toHaveLength(0);
   // A stored edit from before B-189 still settles as before.
   const out = await w.propose();
   expect(out).toMatchObject({ state: "proposed" });
@@ -347,7 +345,8 @@ test("5 DT3: deny wakes Architect with the reason whatever its ask's state; once
     await drainReturns(w.rt);
     const items = w.rt.store.require(ARCH).exchanges.items;
     const item = items.find((i) => i.id === x);
-    if (item && variant === "answered") item.answered = true;
+    if (item && variant === "answered")
+      Object.assign(item, { state: "resolved", resolution: "answered" });
     if (item && variant === "max") item.results = MAX_RESULTS;
     if (item && variant === "nowake") item.wake = false;
     if (variant === "noitem") w.rt.store.require(ARCH).exchanges.items = [];

@@ -16,7 +16,25 @@ export type MetricEvent =
       kind: "refusal";
       /** B-219: `handoff` is a worker's result another agent's checks sent back; `tool` a front-desk tool's pre-check. */
       check: "send" | "approval" | "followup" | "handoff" | "tool";
-      reason: "fail" | "outage" | "duplicate" | "match" | RefusalCode | "refused" | "undeliverable";
+      reason:
+        | "fail"
+        | "outage"
+        | "duplicate"
+        | "match"
+        | RefusalCode
+        | "refused"
+        | "undeliverable"
+        | "redirect-spent";
+    }
+  /** B-220: one step of a request between agents (codes and counts only). */
+  | {
+      kind: "request";
+      ev: "open" | "redirect" | "nudge" | "resolve" | "late" | "illegal" | "sink-missed";
+      origin?: string;
+      resolution?: string;
+      reason?: string;
+      targets?: number;
+      ms?: number;
     }
   /** B-034: one completed front-desk turn and its tokens. */
   | {
@@ -86,6 +104,21 @@ export interface Stats {
   >;
   /** B-183: per routine id. */
   probes: Record<string, ProbeStats>;
+  /** B-220: requests between agents. */
+  requests: RequestStats;
+}
+
+export interface RequestStats {
+  opened: number;
+  /** By `resolution` or `resolution/reason`. */
+  resolved: Record<string, number>;
+  redirects: number;
+  nudges: number;
+  late: number;
+  illegal: number;
+  sinkMissed: number;
+  /** Time to resolve, ms, sorted. */
+  ms: number[];
 }
 
 export interface ProbeStats {
@@ -147,6 +180,16 @@ export async function readStats(root: string, days = 7, now = Date.now()): Promi
     refusals: {},
     desk: {},
     probes: {},
+    requests: {
+      opened: 0,
+      resolved: {},
+      redirects: 0,
+      nudges: 0,
+      late: 0,
+      illegal: 0,
+      sinkMissed: 0,
+      ms: [],
+    },
   };
   let ctxSum = 0;
   for (const raw of text.split("\n")) {
@@ -196,6 +239,21 @@ export async function readStats(root: string, days = 7, now = Date.now()): Promi
         s.desk[k] = d;
         break;
       }
+      case "request": {
+        const q = s.requests;
+        if (l.ev === "open") q.opened += 1;
+        else if (l.ev === "redirect") q.redirects += 1;
+        else if (l.ev === "nudge") q.nudges += 1;
+        else if (l.ev === "late") q.late += 1;
+        else if (l.ev === "illegal") q.illegal += 1;
+        else if (l.ev === "sink-missed") q.sinkMissed += 1;
+        else if (l.ev === "resolve") {
+          const k = `${l.resolution ?? "?"}${l.reason ? `/${l.reason}` : ""}`;
+          q.resolved[k] = (q.resolved[k] ?? 0) + 1;
+          if (typeof l.ms === "number" && Number.isFinite(l.ms)) q.ms.push(l.ms);
+        } else s.broken += 1;
+        break;
+      }
       case "probe-check": {
         if (typeof l.routine !== "string") {
           s.broken += 1;
@@ -233,6 +291,7 @@ export async function readStats(root: string, days = 7, now = Date.now()): Promi
     }
   }
   if (s.context.turns) s.context.avg = Math.round(ctxSum / s.context.turns);
+  s.requests.ms.sort((a, b) => a - b);
   const workerTurns = s.reuse.all + s.starts.worker;
   if (workerTurns) s.reuseShare = Math.round((s.reuse.all / workerTurns) * 100) / 100;
   return s;
@@ -279,6 +338,31 @@ export function statsText(s: Stats, names: Record<string, string> = {}): string 
             ),
         ]
       : []),
+    ...requestLines(s.requests),
     ...(Object.keys(s.probes).length ? ["Probe routines:", ...probeLines(s, names)] : []),
   ].join("\n");
+}
+
+const pct = (sorted: number[], p: number) =>
+  sorted.length
+    ? (sorted[Math.min(sorted.length - 1, Math.floor((sorted.length * p) / 100))] ?? 0)
+    : 0;
+const mins = (ms: number) => `${Math.round(ms / 60_000)} min`;
+
+/** B-220: requests between agents, by outcome; none → no lines. */
+export function requestLines(q: RequestStats): string[] {
+  const total = Object.values(q.resolved).reduce((a, b) => a + b, 0);
+  if (!q.opened && !total) return [];
+  const by = Object.entries(q.resolved)
+    .sort((a, b) => b[1] - a[1])
+    .map(([k, n]) => `${k} ${n}`)
+    .join(", ");
+  const returned = (r: string) => q.resolved[`returned/${r}`] ?? 0;
+  return [
+    `Requests between agents: ${q.opened} opened, ${total} resolved${by ? ` (${by})` : ""}.`,
+    `- redirects ${q.redirects}; returns at the hop limit ${returned("redirect-spent")}, no reply ${returned("no-reply")}, work expired ${returned("work-expired")}; nudges ${q.nudges}; late results ${q.late}${q.illegal ? `; ignored events ${q.illegal}` : ""}${q.sinkMissed ? `; outcomes with no sink ${q.sinkMissed}` : ""}.`,
+    ...(q.ms.length
+      ? [`- time to resolve: p50 ${mins(pct(q.ms, 50))}, p90 ${mins(pct(q.ms, 90))}.`]
+      : []),
+  ];
 }

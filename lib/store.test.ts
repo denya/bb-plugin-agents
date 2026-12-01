@@ -115,13 +115,65 @@ describe("Store", () => {
     expect(store.get("sandbox-b")).toBeDefined();
   });
 
+  test("B-220: old exchanges.json is migrated at load (receipt vs answer), the old file kept", async () => {
+    const root = await mkdtemp(join(tmpdir(), "agents-mig-"));
+    const first = new Store(root);
+    await first.loadAll();
+    await first.create(agent("sandbox-a"), "");
+    await first.create(agent("sandbox-b"), "");
+    const askedAt = new Date(Date.now() - 2 * 3_600_000).toISOString();
+    const old = (id: string, state: string, over: Record<string, unknown> = {}) => ({
+      id,
+      to: "sandbox-b",
+      text: "q",
+      depth: 1,
+      chain: ["sandbox-a", "sandbox-b"],
+      wake: true,
+      state,
+      askedAt,
+      answered: state === "answered",
+      results: 0,
+      ...over,
+    });
+    await writeFile(
+      join(root, "sandbox-a", "exchanges.json"),
+      JSON.stringify({
+        schema: 1,
+        items: [old("x_receipt", "answered"), old("x_answer", "answered"), old("x_stale", "sent")],
+      }),
+    );
+    await writeFile(
+      join(root, "sandbox-b", "tasks.json"),
+      JSON.stringify({
+        schema: 1,
+        tasks: [{ ref: "t_live01", state: "running", exchange: { id: "x_receipt" } }],
+      }),
+    );
+    const store = new Store(root);
+    await store.loadAll();
+    const items = store.require("sandbox-a").exchanges.items;
+    expect(items.map((i) => [i.id, i.state, i.resolution ?? null])).toEqual([
+      ["x_receipt", "accepted", null],
+      ["x_answer", "resolved", "answered"],
+      ["x_stale", "resolved", "returned"],
+    ]);
+    expect(items.every((i) => i.root === i.id && i.visited.length === 2)).toBe(true);
+    expect(JSON.stringify(items)).not.toContain('"answered":');
+    const backup = await readFile(join(root, "sandbox-a", "exchanges.pre-b220.json"), "utf8");
+    expect(backup).toContain('"x_stale"');
+    // On disk too, and a second load changes nothing.
+    const again = new Store(root);
+    await again.loadAll();
+    expect(again.require("sandbox-a").exchanges.items).toEqual(items);
+  });
+
   test("trimming exchanges keeps every open one and the last day's", async () => {
     const root = await mkdtemp(join(tmpdir(), "agents-ex-"));
     const store = new Store(root);
     await store.loadAll();
     await store.create(agent("sandbox"), "");
     const old = new Date(Date.now() - 3 * 86_400_000).toISOString();
-    const item = (id: string, state: "sent" | "answered", askedAt: string) =>
+    const item = (id: string, state: "sent" | "resolved", askedAt: string) =>
       ({
         id,
         to: "o",
@@ -131,12 +183,14 @@ describe("Store", () => {
         wake: true,
         state,
         askedAt,
-        answered: false,
         results: 0,
+        due: Date.now() + 60_000,
+        root: id,
+        visited: ["o"],
       }) as never;
     const items = store.require("sandbox").exchanges.items;
     items.push(item("x_open", "sent", old));
-    for (let i = 0; i < 60; i++) items.push(item(`x_${i}`, "answered", old));
+    for (let i = 0; i < 60; i++) items.push(item(`x_${i}`, "resolved", old));
     await store.saveExchanges("sandbox");
     const kept = store.require("sandbox").exchanges.items.map((x) => x.id);
     expect(kept).toContain("x_open");
