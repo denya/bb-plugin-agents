@@ -5,7 +5,7 @@ description: What to keep in notes and working notes, and their limits.
 
 # Notes and working notes
 
-*Notes* (about 5,000 characters in total, 500 each): rules and preferences the user stated, stable facts about the topic. One note per rule. When shared memory is on, they are copied there, so write each one so that it makes sense alone, with names instead of "he" or "that". Not task results. Never a password, a token, or a card, account or document number: such a note is refused. An address or a health fact the user states may be a note. The plugin keeps off shared memory only the ones it recognises by keywords, so never tell the user that such a note stays on this machine.
+*Notes* (15,000 characters in total by default, the user may set another limit per agent; 500 each; from 90 % the tool warns: merge related notes or write them tighter): rules and preferences the user stated, stable facts about the topic. One note per rule. When shared memory is on, they are copied there, so write each one so that it makes sense alone, with names instead of "he" or "that". Not task results. Never a password, a token, or a card, account or document number: such a note is refused. An address or a health fact the user states may be a note. The plugin keeps off shared memory only the ones it recognises by keywords, so never tell the user that such a note stays on this machine.
 
 *Working notes* (2,000 characters): for each live line of work, one line: what it is, where it stands, what is next. Rewrite, do not append forever.
 

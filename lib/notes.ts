@@ -3,7 +3,14 @@
 
 import { randomBytes } from "node:crypto";
 import { refusedKind, sensitiveKind } from "./sensitive.ts";
-import { charCount, LIMITS, type Note, type NoteKind, type NotesJson } from "./types.ts";
+import {
+  charCount,
+  LIMITS,
+  NOTES_WARN_SHARE,
+  type Note,
+  type NoteKind,
+  type NotesJson,
+} from "./types.ts";
 
 const ALNUM = "abcdefghijklmnopqrstuvwxyz0123456789";
 export function newNoteId(): string {
@@ -25,7 +32,7 @@ export const SENSITIVE_REFUSAL =
   "This looks like a password, a token, or a card, account or document number. Notes never hold secrets or such numbers.";
 
 export type NoteResult =
-  | { ok: true; note: Note; existed?: boolean }
+  | { ok: true; note: Note; existed?: boolean; warning?: string }
   | { ok: false; reason: string; used: number; limit: number };
 
 const norm = (t: string) => t.trim().replace(/\s+/g, " ").toLocaleLowerCase();
@@ -46,6 +53,15 @@ function checkText(text: string): string | null {
   return null;
 }
 
+/** B-207: from 90 % of the limit the save goes, with a word to merge or tighten notes. */
+function nearFull(after: number, limit: number): { warning?: string } {
+  return after >= limit * NOTES_WARN_SHARE
+    ? {
+        warning: `Notes are at ${after} of ${limit} characters (${Math.round((after / limit) * 100)} %). Merge related notes or write them tighter soon.`,
+      }
+    : {};
+}
+
 export function addNote(
   file: NotesJson,
   input: {
@@ -55,12 +71,13 @@ export function addNote(
   },
   sending: boolean,
   now = new Date().toISOString(),
+  limit: number = LIMITS.notes,
 ): NoteResult {
   const text = input.text.trim();
   const bad = checkText(text);
   const used = notesUsed(file.notes);
-  if (bad) return { ok: false, reason: bad, used, limit: LIMITS.notes };
-  if (refusedKind(text)) return { ok: false, reason: SENSITIVE_REFUSAL, used, limit: LIMITS.notes };
+  if (bad) return { ok: false, reason: bad, used, limit: limit };
+  if (refusedKind(text)) return { ok: false, reason: SENSITIVE_REFUSAL, used, limit: limit };
   const same = file.notes.find((n) => norm(n.text) === norm(text));
   if (same) return { ok: true, note: same, existed: true };
   const note: Note = {
@@ -74,15 +91,15 @@ export function addNote(
     sync: { state: syncFor(text, sending), rev: 0, at: null, error: null },
   };
   const after = notesUsed([...file.notes, note]);
-  if (after > LIMITS.notes)
+  if (after > limit)
     return {
       ok: false,
-      reason: `Memory is full: ${used} of ${LIMITS.notes} characters. Merge or remove notes first.`,
+      reason: `Memory is full: this note would make ${after} of ${limit} characters. Merge or remove notes first.`,
       used,
-      limit: LIMITS.notes,
+      limit: limit,
     };
   file.notes.push(note);
-  return { ok: true, note };
+  return { ok: true, note, ...nearFull(after, limit) };
 }
 
 export function replaceNote(
@@ -95,14 +112,15 @@ export function replaceNote(
   },
   sending: boolean,
   now = new Date().toISOString(),
+  limit: number = LIMITS.notes,
 ): NoteResult {
   const note = file.notes.find((n) => n.id === input.id);
   const used = notesUsed(file.notes);
-  if (!note) return { ok: false, reason: "No such note.", used, limit: LIMITS.notes };
+  if (!note) return { ok: false, reason: "No such note.", used, limit: limit };
   const text = input.text.trim();
   const bad = checkText(text);
-  if (bad) return { ok: false, reason: bad, used, limit: LIMITS.notes };
-  if (refusedKind(text)) return { ok: false, reason: SENSITIVE_REFUSAL, used, limit: LIMITS.notes };
+  if (bad) return { ok: false, reason: bad, used, limit: limit };
+  if (refusedKind(text)) return { ok: false, reason: SENSITIVE_REFUSAL, used, limit: limit };
   const next: Note = {
     ...note,
     text,
@@ -114,15 +132,15 @@ export function replaceNote(
     sync: { ...note.sync, state: syncFor(text, sending), error: null },
   };
   const after = notesUsed(file.notes.map((n) => (n.id === note.id ? next : n)));
-  if (after > LIMITS.notes)
+  if (after > limit)
     return {
       ok: false,
-      reason: `Memory is full: ${used} of ${LIMITS.notes} characters.`,
+      reason: `Memory is full: this change would make ${after} of ${limit} characters. Merge or shorten notes first.`,
       used,
-      limit: LIMITS.notes,
+      limit: limit,
     };
   file.notes = file.notes.map((n) => (n.id === note.id ? next : n));
-  return { ok: true, note: next };
+  return { ok: true, note: next, ...nearFull(after, limit) };
 }
 
 /** Removes a note; one that reached Hindsight leaves a pending retraction. */

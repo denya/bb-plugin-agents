@@ -97,7 +97,7 @@ stays fast and cheap however long the topic lives.
     asked agent answers, does the work with its own workers, or says who can;
     it never passes the request on to a third agent.
 11. **Notes are rules, not logs.** A note is one rule, preference or stable fact
-    the user stated, at most 500 characters, 5,000 in total. Notes with
+    the user stated, at most 500 characters, 15,000 in total by default (set per agent). Notes with
     secrets, or with numbers that identify money or a document (passwords,
     tokens, card and account numbers, document numbers), are refused. A note
     the filter recognises as an address or a health fact is kept like any

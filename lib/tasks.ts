@@ -45,7 +45,15 @@ import {
 import { scrub } from "./scrub.ts";
 import { resolveSidebarSection, showInSection } from "./sidebarSection.ts";
 import { mattersTable, openMatters, recentTable, recentTasks, taskTable } from "./stateblock.ts";
-import { charCount, LIMITS, type NoteKind, type Task, type TaskKind, type Where } from "./types.ts";
+import {
+  charCount,
+  LIMITS,
+  type NoteKind,
+  notesLimitOf,
+  type Task,
+  type TaskKind,
+  type Where,
+} from "./types.ts";
 import { defaultReasoning, type ModelSource, preferredProvider } from "./workerModel.ts";
 
 const CODE_PROVIDERS = ["codex", "claude-code"];
@@ -1301,19 +1309,26 @@ export async function remember(
     );
   const sending = rt.hindsightSending(slug);
   const file = record.notes;
+  const limit = notesLimitOf(record.agent);
   if (args.op === "remove") {
     if (!removeNote(file, args.id))
-      return { used: notesUsed(file.notes), limit: LIMITS.notes, refused: "No such note." };
+      return { used: notesUsed(file.notes), limit, refused: "No such note." };
     await rt.store.saveNotes(slug);
     await rt.rebuildSeed(slug);
     rt.signal(slug, "notes");
     rt.notesChanged();
-    return { used: notesUsed(file.notes), limit: LIMITS.notes };
+    return { used: notesUsed(file.notes), limit };
   }
   const res =
     args.op === "add"
-      ? addNote(file, { text: args.text, kind: args.kind, by: "agent" }, sending)
-      : replaceNote(file, { id: args.id, text: args.text, kind: args.kind, by: "agent" }, sending);
+      ? addNote(file, { text: args.text, kind: args.kind, by: "agent" }, sending, undefined, limit)
+      : replaceNote(
+          file,
+          { id: args.id, text: args.text, kind: args.kind, by: "agent" },
+          sending,
+          undefined,
+          limit,
+        );
   if (!res.ok) return { used: res.used, limit: res.limit, refused: res.reason };
   if (!res.existed) {
     await rt.store.saveNotes(slug);
@@ -1322,7 +1337,12 @@ export async function remember(
     rt.signal(slug, "notes");
     rt.notesChanged();
   }
-  return { id: res.note.id, used: notesUsed(file.notes), limit: LIMITS.notes };
+  return {
+    id: res.note.id,
+    used: notesUsed(file.notes),
+    limit,
+    ...(res.warning ? { warning: res.warning } : {}),
+  };
 }
 
 /** B-168: «Keep as thread» / «Hide» on a matter's card. Inside the agent queue. */

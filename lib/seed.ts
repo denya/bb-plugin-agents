@@ -27,6 +27,8 @@ export interface SeedInput {
   name: string;
   identity: string;
   notes: readonly Note[];
+  /** B-207: the agent's own notes limit (default LIMITS.notes). */
+  notesLimit?: number;
   state: string;
   bindings: readonly Binding[];
   projectName: (projectId: string) => string | null;
@@ -46,6 +48,9 @@ const NO_RECALL_RULE = `14. When the user refers to something that is not in thi
     person, an earlier decision, a preference outside your topic), ask them.`;
 
 export const SEED_MAX_CHARS = 32_000;
+
+/** Where the notes go in the seed template, filled once the room is known. */
+const NOTES_SLOT = "\u0000NOTES\u0000";
 
 /** The bindings list of the seed and of a routine run's context. */
 export function renderBindings(
@@ -144,7 +149,7 @@ ${input.sharedMemory ? RECALL_RULE : NO_RECALL_RULE}
 ${ANSWER_STYLE}
 ${renderSkills(input.skills)}
 ## Memory
-${fence(cut(notes, LIMITS.notes) || "(empty)")}
+${NOTES_SLOT}
 
 ## Where we are
 ${fence(cut(input.state, LIMITS.state) || "(empty)")}
@@ -152,6 +157,21 @@ ${fence(cut(input.state, LIMITS.state) || "(empty)")}
 ## Bindings
 ${cut(bindings, LIMITS.bindings)}
 `;
+  // B-207: the notes get the room the rest of the seed leaves (identity,
+  // state and bindings stay whole), up to the agent's own notes limit.
+  const room = SEED_MAX_CHARS - (seed.length - NOTES_SLOT.length) - 120;
+  const limit = Math.min(input.notesLimit ?? LIMITS.notes, Math.max(0, room));
+  const shown = cut(notes, limit);
+  const notesBlock =
+    shown.length < notes.length && limit < (input.notesLimit ?? LIMITS.notes)
+      ? `${fence(shown)}\n(The prompt is full: the notes above are cut. Merge or tighten notes.)`
+      : fence(shown || "(empty)");
+  const filled = seed.replace(NOTES_SLOT, () => notesBlock);
+  return capSeed(filled);
+}
+
+/** The seed within BB's limit, cut on a whole code point with the marker. */
+function capSeed(seed: string): string {
   // BB cuts configure instructions at 32,768 characters; stay below it.
   // Counted in UTF-16 units (what BB counts) and cut on a whole code point, marker included.
   if (seed.length <= SEED_MAX_CHARS) return seed;

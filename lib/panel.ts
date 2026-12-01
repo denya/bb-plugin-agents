@@ -6,7 +6,7 @@ import { fileIcon, keepCopy, MAX_KEPT_BYTES, mayCopy, orderedArtifacts } from ".
 import { addNote, notesUsed, removeNote, replaceNote } from "./notes.ts";
 import type { Runtime } from "./runtime.ts";
 import { starRows } from "./stars.ts";
-import { LIMITS, type Note, type NoteKind } from "./types.ts";
+import { LIMITS, type Note, type NoteKind, notesLimitOf } from "./types.ts";
 
 export interface NotesView {
   notes: Note[];
@@ -21,7 +21,7 @@ export async function notesList(rt: Runtime, slug: string): Promise<NotesView> {
   return {
     notes,
     used: notesUsed(record.notes.notes),
-    limit: LIMITS.notes,
+    limit: notesLimitOf(record.agent),
     working: await rt.store.readFileText(slug, "state"),
   };
 }
@@ -45,8 +45,20 @@ export function notesSave(
     const file = rt.store.require(input.slug).notes;
     const sending = rt.hindsightSending(input.slug);
     const res = input.id
-      ? replaceNote(file, { id: input.id, text: input.text, kind: input.kind, by: "user" }, sending)
-      : addNote(file, { text: input.text, kind: input.kind, by: "user" }, sending);
+      ? replaceNote(
+          file,
+          { id: input.id, text: input.text, kind: input.kind, by: "user" },
+          sending,
+          undefined,
+          notesLimitOf(rt.store.require(input.slug).agent),
+        )
+      : addNote(
+          file,
+          { text: input.text, kind: input.kind, by: "user" },
+          sending,
+          undefined,
+          notesLimitOf(rt.store.require(input.slug).agent),
+        );
     if (!res.ok) throw new Error(res.reason);
     if (!res.existed) await userChanged(rt, input.slug);
     return res.note;

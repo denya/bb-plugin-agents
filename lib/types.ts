@@ -88,6 +88,8 @@ export interface AgentJson {
    * (lib/delegate.ts). Set only by the user: the panel or the CLI, never a tool.
    */
   delegates?: string[];
+  /** B-207: this agent's notes limit in characters (default LIMITS.notes). */
+  notesLimit?: number;
   /** Skills of this agent: references to skill folders outside BB (lib/agentSkills.ts). */
   skills?: AgentSkill[];
   /**
@@ -681,11 +683,28 @@ export interface Settings {
 /** Limits in characters of the seed's parts; the whole seed is capped by SEED_MAX_CHARS (lib/seed.ts). */
 export const LIMITS = {
   identity: 16_000,
-  notes: 5_000,
+  notes: 15_000,
   noteText: 500,
   state: 2_000,
   bindings: 2_000,
 } as const;
+
+/** B-207: the range a per-agent notes limit may take. */
+export const NOTES_LIMIT_RANGE = { min: 1_000, max: 30_000 } as const;
+
+/** B-207: notes from this share of the limit get a warning (the save still goes). */
+export const NOTES_WARN_SHARE = 0.9;
+
+/** The agent's notes limit: its own setting within range, else the default. */
+export function notesLimitOf(agent: { notesLimit?: number | undefined }): number {
+  const n = agent.notesLimit;
+  return typeof n === "number" &&
+    Number.isInteger(n) &&
+    n >= NOTES_LIMIT_RANGE.min &&
+    n <= NOTES_LIMIT_RANGE.max
+    ? n
+    : LIMITS.notes;
+}
 
 /** Per-file limits in characters; MEMORY.md is no longer written. */
 export const FILE_LIMITS = {

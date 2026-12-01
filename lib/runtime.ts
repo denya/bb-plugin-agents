@@ -120,7 +120,7 @@ import type {
   UserEntry,
   WakeDelivery,
 } from "./types.ts";
-import { OPEN_STATES } from "./types.ts";
+import { notesLimitOf, OPEN_STATES } from "./types.ts";
 import { threadVerifier, type Verifier, verifierThreads } from "./verify.ts";
 import { extractVis, MAX_VIS_FILE_BYTES, withoutVis, writeVisFiles } from "./vis.ts";
 import {
@@ -713,6 +713,7 @@ export class Runtime {
         name: record.agent.name,
         identity,
         notes: record.notes.notes,
+        notesLimit: notesLimitOf(record.agent),
         state,
         bindings: record.agent.bindings,
         projectName: (id) => this.projectName(id),

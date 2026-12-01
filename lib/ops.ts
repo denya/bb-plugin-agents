@@ -21,6 +21,7 @@ import {
   type Binding,
   charCount,
   FILE_LIMITS,
+  NOTES_LIMIT_RANGE,
   OPEN_STATES,
   type PublicEntry,
   type Section,
@@ -231,6 +232,8 @@ export interface AgentUpdate {
   mayBeAsked?: boolean | undefined;
   /** Delegate agents (slugs); [] clears. */
   delegates?: string[] | undefined;
+  /** B-207: the notes limit in characters; null goes back to the default. */
+  notesLimit?: number | null | undefined;
   /** Stored, no longer read: every agent may keep health facts (lib/sensitive.ts). */
   healthNotes?: boolean | undefined;
 }
@@ -289,6 +292,16 @@ export async function updateAgent(rt: Runtime, input: AgentUpdate): Promise<Agen
     )
       throw new Error("No such section.");
     if (input.emoji && !isSingleEmoji(input.emoji)) throw new Error("Choose one emoji.");
+    if (
+      input.notesLimit !== undefined &&
+      input.notesLimit !== null &&
+      (!Number.isInteger(input.notesLimit) ||
+        input.notesLimit < NOTES_LIMIT_RANGE.min ||
+        input.notesLimit > NOTES_LIMIT_RANGE.max)
+    )
+      throw new Error(
+        `The notes limit is a whole number of characters from ${NOTES_LIMIT_RANGE.min} to ${NOTES_LIMIT_RANGE.max}.`,
+      );
     const badTag = input.hindsightTags?.find((t) => !/^[a-z-]+:[a-z0-9-]+$/.test(t));
     if (badTag) throw new Error(`Tag "${badTag}" must look like topic:name.`);
     // PRINCIPLES 15: the agent's front-desk model is checked against BB's catalog.
@@ -329,6 +342,11 @@ export async function updateAgent(rt: Runtime, input: AgentUpdate): Promise<Agen
     if (input.healthNotes !== undefined) {
       if (input.healthNotes) a.healthNotes = true;
       else delete a.healthNotes;
+    }
+    if (input.notesLimit !== undefined) {
+      if (input.notesLimit === null) delete a.notesLimit;
+      else a.notesLimit = input.notesLimit;
+      seedChanged = true;
     }
     if (input.delegates !== undefined) {
       const list = [...new Set(input.delegates.map((d) => d.trim()).filter(Boolean))];

@@ -43,6 +43,7 @@ import {
 } from "./tasks.ts";
 import {
   LIMITS,
+  notesLimitOf,
   type Routine,
   type RoutineAction,
   type RoutineRun,
@@ -1010,7 +1011,7 @@ export async function routineContext(rt: Runtime, slug: string): Promise<string>
     "Role:",
     fence(cut(identity, 6000) || "(empty)"),
     "Notes:",
-    fence(cut(renderNotes(record.notes.notes), LIMITS.notes) || "(empty)"),
+    fence(cut(renderNotes(record.notes.notes), notesLimitOf(record.agent)) || "(empty)"),
     "State:",
     fence(cut(state, LIMITS.state) || "(empty)"),
     "Bindings:",

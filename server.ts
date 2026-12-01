@@ -944,7 +944,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     name: "agents_remember",
     mutates: true,
     description:
-      'Save what the user wants kept. target "note": one rule or fact per note (500 characters each, about 5,000 in all); op add, replace (by id) or remove (by id). target "working": your own notes on work in progress (2,000 characters), op append or replace.',
+      'Save what the user wants kept. target "note": one rule or fact per note (500 characters each, 15,000 in all by default; a warning from 90 % means merge or tighten notes); op add, replace (by id) or remove (by id). target "working": your own notes on work in progress (2,000 characters), op append or replace.',
     labels: ["Updating notes", "Updated notes"],
     parameters: z.object({
       target: z.enum(["note", "working"]),
