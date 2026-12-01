@@ -17,7 +17,8 @@ Layers, strongest first:
 
 ## What the owner installs in ~/.claude
 
-- Run `scripts/install-protect-plugin.sh <plugin BB project id>` from the
+- First reload the plugin with 0.3.2 (`bb agents thread-agent` must report
+  `routineOrigin`), then run `scripts/install-protect-plugin.sh <plugin BB project id>` from the
   plugin's main checkout, once now and again after each release that changes
   `scripts/protect-plugin.*`: the installed copy does not follow the repository.
   It copies the hook to `~/.claude/hooks/`, writes `protect-plugin.conf`
@@ -49,6 +50,8 @@ Layers, strongest first:
 
 ## What the hook cannot see
 
+- Sends other than MCP tools and `gws gmail` (another CLI, `curl` to an API,
+  a script): the brief only.
 - A script file the worker wrote and then runs (`python3 x.py`): inside the
   sandbox, layer 2 holds; outside it, the hook denies scripts and inline code
   for agents' workers.

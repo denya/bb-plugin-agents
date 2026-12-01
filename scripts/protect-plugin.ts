@@ -53,6 +53,7 @@ const fold = (p: string) => p.normalize("NFC").toLowerCase();
 export function canon(p: string, base: string, home: string): string {
   let s = p;
   if (s === "~" || s.startsWith("~/")) s = home + s.slice(1);
+  else if (/^~[A-Za-z0-9._-]+(\/|$)/.test(s)) s = join(dirname(home), s.slice(1)); // ~user/…
   s = s.replace(/\$\{HOME\}|\$HOME(?![A-Za-z0-9_])/g, home);
   const abs = resolve(isAbsolute(s) ? s : resolve(base, s));
   const rest: string[] = [];
@@ -98,6 +99,13 @@ function roots(conf: Conf) {
   return r;
 }
 
+/** The path holds a zone (an ancestor at least two levels deep, such as ~ or ~/code). */
+export function holdsZone(p: string, conf: Conf): boolean {
+  if (p.split("/").filter(Boolean).length < 2) return false;
+  const { repos, agents, plugins } = roots(conf);
+  return [...repos, agents, plugins].some((root) => under(root, p) && root !== p);
+}
+
 export function zoneOf(p: string, conf: Conf): string | null {
   if (p.split("/").some((seg) => CONFIG_NAMES.has(seg))) return "agent configuration";
   const { repos, agents, plugins } = roots(conf);
@@ -141,6 +149,32 @@ export function segments(cmd: string): string[][] {
       else w += ch;
       continue;
     }
+    if (ch === "$" && cmd[i + 1] === "'") {
+      // ANSI-C quoting: $'…' with \xHH, \NNN, \uHHHH and the usual escapes decoded.
+      let j = i + 2;
+      while (j < cmd.length && cmd[j] !== "'") {
+        if (cmd[j] === "\\" && j + 1 < cmd.length) {
+          const rest = cmd.slice(j + 1);
+          const m = /^(x[0-9a-fA-F]{1,2}|u[0-9a-fA-F]{1,4}|[0-7]{1,3}|.)/.exec(rest)?.[1] ?? "";
+          if (m[0] === "x" || m[0] === "u")
+            w += String.fromCharCode(Number.parseInt(m.slice(1), 16));
+          else if (/^[0-7]/.test(m)) w += String.fromCharCode(Number.parseInt(m, 8));
+          else
+            w +=
+              (
+                { n: "\n", t: "\t", r: "\r", a: "\x07", b: "\b", e: "\x1b" } as Record<
+                  string,
+                  string
+                >
+              )[m] ?? m;
+          j += 1 + m.length;
+        } else w += cmd[j++];
+      }
+      i = j;
+      has = true;
+      continue;
+    }
+    if (ch === "$" && cmd[i + 1] === '"') continue;
     if (ch === "'" || ch === '"') {
       q = ch;
       has = true;
@@ -182,7 +216,32 @@ export function segments(cmd: string): string[][] {
 }
 
 /** Path candidates in a word: itself, the parts around `=`, `:` and `,`, and a glued short flag's tail. */
+/** {a,b} alternatives expanded (at most 32 results). */
+function braces(word: string): string[] {
+  const m = /^(.*?)\{([^{}]*,[^{}]*)\}(.*)$/.exec(word);
+  if (!m) return [word];
+  const out: string[] = [];
+  for (const alt of (m[2] as string).split(","))
+    for (const x of braces(`${m[1]}${alt}${m[3]}`)) if (out.length < 32) out.push(x);
+  return out;
+}
+
 function candidates(word: string): string[] {
+  const out = new Set<string>();
+  for (const w of braces(word)) {
+    out.add(w);
+    // A glob: the literal part before it, and the folder that part is in.
+    const g = w.search(/[*?[]/);
+    if (g >= 0) {
+      out.add(w.slice(0, g));
+      out.add(dirname(w.slice(0, g) || "."));
+    }
+  }
+  for (const w of [...out]) for (const c of moreCandidates(w)) out.add(c);
+  return [...out].filter((x) => x && !/^-+$/.test(x));
+}
+
+function moreCandidates(word: string): string[] {
   const out = new Set<string>([word]);
   for (const part of word.split(/[=:,]/)) if (part) out.add(part);
   const m = /^-[A-Za-z]+([~/].*)$/.exec(word);
@@ -406,6 +465,10 @@ const DECODERS =
 
 // ----- the decision ----------------------------------------------------------------
 
+/** A Gmail send through the gws CLI (the plugin's own probes read Gmail through it). */
+const GWS_SEND =
+  /(^|[;&|(`\s])gws\s+gmail\b[^;&|\n]*(\+send|\+reply|\+reply-all|\+forward|\bsend\b)/;
+
 const BB_PLUGIN = /(^|[;&|(`\s]|\$\()\s*([^\s;&|]*\/)?bb\s+plugins?(\s|$)/;
 
 /** What a Bash command touches (null: nothing the hook guards). */
@@ -433,6 +496,11 @@ export function bashTarget(
     for (const t of targets)
       for (const b of [...bases]) if (bases.length < 64) bases.push(canon(t, b, conf.home));
   }
+  const holdsHit = (word: string): string | null => {
+    for (const cand of candidates(word))
+      for (const b of bases) if (holdsZone(canon(cand, b, conf.home), conf)) return cand;
+    return null;
+  };
   const zoneHit = (word: string): string | null => {
     for (const cand of candidates(word))
       for (const b of bases) {
@@ -443,6 +511,7 @@ export function bashTarget(
   };
   let hit: string | null = null;
   for (const seg of [...segs, ...gluedSegs]) {
+    const reads = readsOnly(seg);
     for (let k = 0; k < seg.length; k++) {
       const word = seg[k] as string;
       // A redirection into a zone: denied whatever the program.
@@ -451,19 +520,29 @@ export function bashTarget(
         if (z) return { kind: "zone", what: `a redirection into ${z}` };
       }
       hit ??= zoneHit(word);
+      // A program that writes, given a folder that holds a zone (rm -rf ~/code, tar -C ~).
+      if (!reads && k > programIndex(seg)) {
+        const h = holdsHit(word);
+        if (h) return { kind: "zone", what: `a folder that holds a protected one (${h})` };
+      }
     }
   }
   if (hit && ![...segs, ...gluedSegs].every(readsOnly)) return { kind: "zone", what: hit };
   // Code the hook cannot read, or a word it cannot expand: scan the text for zones.
   const runs = segs.some(opaque) || /\$[A-Za-z_{(]|`/.test(cmd);
   if (runs) {
-    const text = fold(glued(cmd));
+    // Workers' own places under ~/.bb/plugins/environment-*/host-data are not a zone.
+    const text = fold(glued(cmd)).replace(
+      /\.bb\/plugins\/environment-[^/\s]*\/host-data\//g,
+      "<own place>/",
+    );
     const mark = markers(conf).find((m) => text.includes(m));
     if (mark) return { kind: "zone", what: `code that names «${mark}»` };
     if (DECODERS.test(cmd)) return { kind: "zone", what: "code that decodes a path" };
     if (unsandboxed && segs.some(opaque))
       return { kind: "unsandboxed", what: "a script or inline code outside the sandbox" };
   }
+  if (GWS_SEND.test(cmd)) return { kind: "send", what: "gws gmail send" };
   return null;
 }
 
@@ -630,7 +709,7 @@ function lookup(thread: string): Who | null {
   const test = process.env.PROTECT_WHO;
   const r = test
     ? spawnSync("/bin/sh", ["-c", test], { encoding: "utf8" })
-    : spawnSync("bb", ["agents", "thread-agent", thread, "--json"], {
+    : spawnSync(process.env.BB_CLI || "bb", ["agents", "thread-agent", thread, "--json"], {
         encoding: "utf8",
         timeout: 20_000,
       });
