@@ -880,6 +880,53 @@ test("B-141: failed asks do not count toward the pair cap; the refusal names the
   const r = await go(7);
   const why = "refused" in r ? r.refused : "";
   expect(why).toContain("again in 7 min (at 09:14 UTC)");
-  expect(why).toContain("in reply to the user's own message");
   expect(await go(14)).toEqual({ state: "sent" });
+});
+
+test("B-141: a question return does not open a new ask; a wake of work started in a return turn does", async () => {
+  const rt = await world();
+  await userSays(rt, "sandbox-a", "Попроси B.");
+  await ask(rt, "sandbox-a", { agent: "sandbox-b", request: "Сделай." });
+  const x = (lastUser(rt, "sandbox-b").sender as { exchange: { id: string } }).exchange;
+  // A question of B's work reaches A: A answers it with the tool, not a new ask.
+  const q = await rt.store.append("sandbox-a", {
+    kind: "user",
+    text: "Which branch?",
+    clientKey: "ck_q000000000000001",
+    sender: {
+      kind: "agent",
+      slug: "sandbox-b",
+      exchange: { id: x.id, asker: "sandbox-a", depth: 1, chain: ["sandbox-a", "sandbox-b"] },
+      returnOf: { kind: "question", title: "W" },
+    },
+    replyTo: null,
+    attachments: [],
+    delivery: "sent",
+    queuedMessageId: null,
+    messageSequence: 1,
+    intentSeq: 0,
+    stateRange: null,
+    historyFor: null,
+    tasksHash: null,
+  });
+  runTurn(rt, "sandbox-a", (q as UserEntry).id);
+  expect(await ask(rt, "sandbox-a", { agent: "sandbox-b", request: "?" })).toMatchObject({
+    refused: expect.stringContaining("already part"),
+  });
+  // Work A started in a return turn carries A's own exchange; its wake steps down too.
+  const own = {
+    ref: "t_aaaaa1",
+    revision: 1,
+    title: "Mine",
+    exchange: { id: x.id, asker: "sandbox-a", depth: 1, chain: ["sandbox-a", "sandbox-b"] },
+    result: { text: "ok", status: "done", turnId: null },
+  } as unknown as Task;
+  rt.store.require("sandbox-a").tasks.tasks.push(own);
+  runTurn(rt, "sandbox-a", "wake:t_aaaaa1:1");
+  expect(await ask(rt, "sandbox-a", { agent: "sandbox-c", request: "C?" })).toEqual({
+    state: "sent",
+  });
+  expect(lastUser(rt, "sandbox-c").sender).toMatchObject({
+    exchange: { depth: 1, chain: ["sandbox-a", "sandbox-c"] },
+  });
 });

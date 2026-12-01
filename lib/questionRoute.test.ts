@@ -627,7 +627,8 @@ test("auto-close on each trigger: done, revived, stopped, closed, pruned, dismis
   await w.rt.store.run(TINK, () => dismissNeeds(w.rt, TINK, f.ref));
   expect(await how(f)).toBe("dismissed");
   // Settled questions never count as unread.
-  expect(unread(w.rt.store.view(TINK))).toBe(1); // only a's result
+  // B-144: a's result went back to the agent that asked for it; not unread here either.
+  expect(unread(w.rt.store.view(TINK))).toBe(0);
 });
 
 test("first answer wins: the owner's follow-up and the asker's answer give one revision", async () => {

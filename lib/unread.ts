@@ -41,7 +41,8 @@ export function countsForUnread(e: PublicEntry): boolean {
       return e.dir === "in";
     case "task":
       // A worker's card has no unread tint, so it could never be read.
-      return !e.cardId && isMessageTask(e);
+      // B-144: a result that went back to the agent that asked for it is that agent's to read.
+      return !e.cardId && !e.returnedTo && isMessageTask(e);
     default:
       return false;
   }

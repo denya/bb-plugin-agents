@@ -4,11 +4,13 @@
 // own thread. A question only the user can answer still pushes once.
 
 import { expect, test } from "bun:test";
+import { delegateBriefLine } from "./delegate.ts";
 import { drainReturns, exchangeBriefLine, setReturnScheduler } from "./exchange.ts";
 import { fakeRuntime } from "./fakes.ts";
 import { newAgentJson } from "./store.ts";
 import type { TurnOutcome } from "./turns.ts";
-import type { Task, UserEntry } from "./types.ts";
+import type { Task, TaskEntry, UserEntry } from "./types.ts";
+import { unreadSummary } from "./unread.ts";
 
 type Rt = Awaited<ReturnType<typeof fakeRuntime>>["rt"];
 type Outcome = (slug: string, task: Task, o: TurnOutcome) => Promise<void>;
@@ -150,6 +152,23 @@ test("B-144: Lead's technical request to Forge: result, review and question go t
     .map((e) => (e.sender.kind === "agent" ? e.sender.returnOf?.kind : null));
   expect(back).toEqual(["result", "result", "question"]);
   expect(c.needsYou?.askedOf).toBe(LEAD);
+  // Forge's chat keeps the cards, but nothing there is unread for the user.
+  const cards = w.rt.store
+    .view(TINK)
+    .filter((e): e is TaskEntry => e.kind === "task" && e.event !== "needs_you");
+  expect(cards.map((e) => [e.event, e.returnedTo])).toEqual([
+    ["result", "Lead"],
+    ["review", "Lead"],
+  ]);
+  expect(unreadSummary(w.rt.store.view(TINK), { cursor: null, ahead: [] }).count).toBe(0);
+});
+
+test("B-144: when the asker is archived, the user is told as before", async () => {
+  const w = await world();
+  w.rt.store.require(LEAD).agent.archivedAt = new Date().toISOString();
+  const a = await w.work(LEAD);
+  await w.ends(a, "STATUS: done\nBuilt.");
+  expect(w.pushes).toHaveLength(1);
 });
 
 test("B-144: Forge's own work still pushes its result to the user", async () => {
@@ -164,4 +183,7 @@ test("B-144: the brief of agent-requested work says the result goes back by itse
   expect(line).toContain("Your result goes back to «Lead» by itself; do not message its thread.");
   expect(line).toContain("answers and approvals count for technical steps");
   expect(line).not.toContain("wait for them");
+  // Lead is Forge's delegate: its brief line says the same.
+  expect(delegateBriefLine("Lead")).toContain("Your result goes back to «Lead» by itself");
+  expect(delegateBriefLine("Lead", false)).toContain("Your result goes back to «Lead» by itself");
 });

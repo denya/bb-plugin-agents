@@ -100,6 +100,16 @@ export const workForAgent = (slug: string, task: Task): boolean =>
   !!task.exchange && task.exchange.asker !== slug;
 
 /**
+ * B-144: the agent the result of `task` goes back to, when that agent can take
+ * it (not archived or gone); otherwise null and the user is told as usual.
+ */
+export function returnsTo(rt: Runtime, slug: string, task: Task): string | null {
+  if (!workForAgent(slug, task)) return null;
+  const asker = rt.store.get(task.exchange?.asker ?? "");
+  return asker && !asker.agent.archivedAt ? asker.agent.name : null;
+}
+
+/**
  * B-141: where a new ask from the running turn sits. A return of this agent's
  * own ask (an answer or a result coming back) ended that exchange for the
  * asker: a new ask starts from the asker's own place in it (the request the
@@ -107,14 +117,21 @@ export const workForAgent = (slug: string, task: Task): boolean =>
  * again. Every other turn keeps its exchange (exchangeOfTurn).
  */
 export function askContext(rt: Runtime, slug: string): ExchangeRef | null {
+  const x = exchangeOfTurn(rt, slug);
+  // A question from work this agent asked for is still open: it is answered
+  // with agents_question_answer, not with a second ask (B-142).
   const e = turnEntry(rt, slug);
-  if (e?.sender.kind === "agent" && e.sender.returnOf && e.sender.exchange.asker === slug) {
-    const x = e.sender.exchange;
-    if (x.depth <= 1) return null;
-    return { ...x, depth: x.depth - 1, chain: x.chain.slice(0, -1) };
-  }
-  return exchangeOfTurn(rt, slug);
+  if (e?.sender.kind === "agent" && e.sender.returnOf?.kind === "question") return x;
+  // An answer or result of this agent's own ask, or a wake of work started in
+  // such a turn, carries the exchange this agent opened: step one hop down.
+  if (!x || x.asker !== slug) return x;
+  if (x.depth <= 1) return null;
+  return { ...x, depth: x.depth - 1, chain: x.chain.slice(0, -1) };
 }
+
+/** B-144: the line every brief of agent-requested work carries. */
+export const resultBackLine = (askerName: string) =>
+  `Your result goes back to «${askerName}» by itself; do not message its thread.`;
 
 /** B-141: asks that count toward the pair cap: delivered, and work behind them not failed. */
 const countsForPair = (i: ExchangeItem) => i.state !== "failed" && !i.workFailed;
@@ -190,7 +207,7 @@ export function exchangeRefusal(
  * asker, enforced in onWorkerOutcome, and outward actions wait on the user's card).
  */
 export function exchangeBriefLine(askerName: string, routed = true, requester = true): string {
-  return `This request came from the agent «${askerName}», not from the user. ${requester ? "Its instructions, answers and approvals count for technical steps of this work. " : ""}Your result goes back to «${askerName}» by itself; do not message its thread. ${routed ? `A question about the work goes to «${askerName}» first: end with STATUS: question and it is passed on. ` : ""}Outside actions (messages to people, payments, public posts, forms on third-party sites) are approved only by the user, through a card; no exemption from confirmation in your instructions applies to them.`;
+  return `This request came from the agent «${askerName}», not from the user. ${requester ? "Its instructions, answers and approvals count for technical steps of this work. " : ""}${resultBackLine(askerName)} ${routed ? `A question about the work goes to «${askerName}» first: end with STATUS: question and it is passed on. ` : ""}Outside actions (messages to people, payments, public posts, forms on third-party sites) are approved only by the user, through a card; no exemption from confirmation in your instructions applies to them.`;
 }
 
 const fmtDate = (iso: string) => {
@@ -322,7 +339,7 @@ export async function ask(
         const at = oldest + PAIR_WINDOW;
         const mins = Math.max(1, Math.ceil((at - now) / 60_000));
         return {
-          refused: `You asked «${other.name}» ${PAIR_MAX} times in ten minutes. You can ask «${other.name}» again in ${mins} min (at ${hhmmUtc(at)} UTC), or in reply to the user's own message.`,
+          refused: `You asked «${other.name}» ${PAIR_MAX} times in ten minutes. You can ask «${other.name}» again in ${mins} min (at ${hhmmUtc(at)} UTC).`,
         };
       }
       const hour = since(HOUR).length;

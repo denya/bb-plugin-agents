@@ -519,6 +519,8 @@ export interface TaskEntry extends ChatBase {
   askedOf?: string;
   /** B-142: the question is settled (a patch line sets it; the text never changes). */
   settled?: QuestionSettled;
+  /** B-144: a result of agent-requested work went back to this agent (its name); not unread here. */
+  returnedTo?: string;
 }
 
 export interface NoticeEntry extends ChatBase {

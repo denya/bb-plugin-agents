@@ -19,7 +19,7 @@
 // user's.
 
 import { isTainted } from "./ask.ts";
-import { askerOfTurn, exchangeOfTurn, turnEntry } from "./exchange.ts";
+import { askerOfTurn, exchangeOfTurn, resultBackLine, turnEntry } from "./exchange.ts";
 import type { Runtime } from "./runtime.ts";
 import type { Task } from "./types.ts";
 import { runCheck, type VerifyOutcome } from "./verify.ts";
@@ -340,6 +340,6 @@ export const DELEGATE_BRIEF_LINE =
 /** B-142: the delegate line with where a question goes (enforced in onWorkerOutcome). */
 export function delegateBriefLine(askerName: string, routed = true): string {
   return routed
-    ? `${DELEGATE_BRIEF_LINE} A question about the work goes to «${askerName}», not to the user: end with STATUS: question and it is passed on.`
-    : DELEGATE_BRIEF_LINE;
+    ? `${DELEGATE_BRIEF_LINE} ${resultBackLine(askerName)} A question about the work goes to «${askerName}», not to the user: end with STATUS: question and it is passed on.`
+    : `${DELEGATE_BRIEF_LINE} ${resultBackLine(askerName)}`;
 }
