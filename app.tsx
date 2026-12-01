@@ -58,7 +58,9 @@ export default definePluginApp((app) => {
     id: "switch-agent",
     title: "Switch agent…",
     defaultShortcut: { key: "k", mod: true, shift: true },
-    run: toggleSwitcher,
+    run: () => {
+      toggleSwitcher();
+    },
   });
   app.contentScripts.register({ id: "switcher-key", mount: mountSwitcherKey });
   // The agent of a thread, on BB's own thread surfaces.

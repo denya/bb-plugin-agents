@@ -23,8 +23,9 @@ import { Avatar } from "./Avatar.tsx";
 import { PANEL_ID, useAgents } from "./shared.ts";
 
 /** Ask the overlay to open (or, when open, to hand over to thread search). */
-export function toggleSwitcher(): void {
-  window.dispatchEvent(new CustomEvent(SWITCHER_EVENT));
+export function toggleSwitcher(): boolean {
+  // The overlay cancels the event when it handled it: a key is only consumed then.
+  return !window.dispatchEvent(new CustomEvent(SWITCHER_EVENT, { cancelable: true }));
 }
 
 const isMac = () =>
@@ -61,9 +62,10 @@ export function mountSwitcherKey({ signal }: { signal: AbortSignal }): () => voi
     if (!isSwitcherKey(e, mac)) return;
     if (document.documentElement.hasAttribute(STEP_ASIDE_MARK)) return;
     if (!focusInPanel() || foreignModal()) return;
+    // No overlay mounted (the slot missing or broken): the key stays BB's.
+    if (!toggleSwitcher()) return;
     e.preventDefault();
     e.stopImmediatePropagation();
-    toggleSwitcher();
   };
   window.addEventListener("keydown", onKey, { capture: true, signal });
   return () => window.removeEventListener("keydown", onKey, { capture: true });
@@ -76,7 +78,7 @@ export function SwitcherButton({ className }: { className: string }) {
       type="button"
       aria-label="Switch agent"
       title="Switch agent (⌘K)"
-      onClick={toggleSwitcher}
+      onClick={() => toggleSwitcher()}
       className={`${className} relative before:absolute before:-inset-2 before:content-[''] sm:before:hidden`}
     >
       <Icon name="Search" className="size-4" />
@@ -99,6 +101,16 @@ export function SwitcherOverlay() {
   const sidebar = useSidebarNavigation();
   const openRef = useRef(open);
   openRef.current = open;
+  // Where the focus was: back there on close, so Cmd+K works again at once.
+  const before = useRef<HTMLElement | null>(null);
+  const close = () => {
+    setOpen(false);
+    const el = before.current;
+    before.current = null;
+    requestAnimationFrame(() => {
+      if (el?.isConnected) el.focus();
+    });
+  };
 
   const threadSearch = () => {
     setOpen(false);
@@ -108,9 +120,12 @@ export function SwitcherOverlay() {
   threadSearchRef.current = threadSearch;
 
   useEffect(() => {
-    const onToggle = () => {
+    const onToggle = (e: Event) => {
+      e.preventDefault();
       if (openRef.current) threadSearchRef.current();
       else {
+        const f = document.activeElement;
+        before.current = f instanceof HTMLElement && f !== document.body ? f : null;
         setQuery("");
         setSel(0);
         setOpen(true);
@@ -153,7 +168,7 @@ export function SwitcherOverlay() {
       sel={sel}
       setSel={setSel}
       input={input}
-      onClose={() => setOpen(false)}
+      onClose={close}
       onThreads={threadSearch}
       onOpenAgent={(slug) => {
         setOpen(false);
