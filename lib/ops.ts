@@ -14,6 +14,7 @@ import { takeBack } from "./route.ts";
 import { AGENTS_ROOT_DENY, errMessage, type Runtime, samePick } from "./runtime.ts";
 import { scrub } from "./scrub.ts";
 import { newAgentJson } from "./store.ts";
+import { stopUnstarted } from "./taskLife.ts";
 import { archiveCheck } from "./tasks.ts";
 import {
   type AgentFile,
@@ -545,8 +546,7 @@ export async function archiveAgent(
     for (const t of record.tasks.tasks.filter(
       (x) => x.state === "queued" && !x.threadId && !x.route,
     )) {
-      t.state = "stopped";
-      t.finishedAt = new Date().toISOString();
+      stopUnstarted(t);
       await rt.append(slug, {
         kind: "task",
         task: t.ref,

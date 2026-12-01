@@ -74,3 +74,59 @@ export function revive(
   task.recoveryNote = change.note;
   return { card: null, returnText: null, drain: false, wake: false, routineSettle: false };
 }
+
+// ----- B-164 group 1: stop, close, follow-up revive, requeue (tasks.ts, ops.ts) -----
+// Each mutates the task and returns what the caller wires; the callers keep
+// their own entries and eventKeys (replay keys) byte for byte.
+
+const none: Effects = {
+  card: null,
+  returnText: null,
+  drain: false,
+  wake: false,
+  routineSettle: false,
+};
+
+/** Queued work that never had a thread stops (agents_task_stop, archiving the agent). */
+export function stopUnstarted(task: Task, now = Date.now()): Effects {
+  task.state = "stopped";
+  task.finishedAt = nowIso(now);
+  return { ...none, card: { event: "stopped", text: "" } };
+}
+
+/** Live work the user stopped, after its thread went idle (agents_task_stop). */
+export function stopLive(task: Task, now = Date.now()): Effects {
+  task.state = "stopped";
+  task.needsYou = null;
+  task.stoppedByPlugin = false;
+  task.finishedAt = nowIso(now);
+  return { ...none, card: { event: "stopped", text: "" }, drain: true };
+}
+
+/** Finished work is closed (agents_task_close); a routed message only marks it. */
+export function close(task: Task, now = Date.now(), routed = false): Effects {
+  task.state = "closed";
+  task.closedAt = nowIso(now);
+  if (routed) return none;
+  task.needsYou = null;
+  task.chain = null;
+  return { ...none, card: { event: "closed", text: "" }, drain: true };
+}
+
+/** A follow-up or answer goes to idle work: the same task, the next revision. */
+export function reviveForFollowup(task: Task, now = Date.now()): Effects {
+  task.state = "running";
+  task.needsYou = null;
+  delete task.stoppedFor;
+  task.revision += 1;
+  task.startedAt = nowIso(now);
+  return none;
+}
+
+/** Work goes back to the queue for a fresh start (retry with no thread). */
+export function requeue(task: Task): Effects {
+  task.revision += 1;
+  task.state = "queued";
+  task.result = null;
+  return { ...none, drain: true };
+}

@@ -52,6 +52,7 @@ import {
 import { scrub } from "./scrub.ts";
 import { resolveSidebarSection, showInSection } from "./sidebarSection.ts";
 import { mattersTable, openMatters, recentTable, recentTasks, taskTable } from "./stateblock.ts";
+import { close, requeue, revive, reviveForFollowup, stopLive, stopUnstarted } from "./taskLife.ts";
 import {
   charCount,
   LIMITS,
@@ -827,11 +828,7 @@ export async function markRevived(rt: Runtime, slug: string, task: Task): Promis
     task.state === "stopped" ||
     (task.state === "needs_you" && task.needsYou?.type === "question");
   if (!idle) return;
-  task.state = "running";
-  task.needsYou = null;
-  delete task.stoppedFor;
-  task.revision += 1;
-  task.startedAt = new Date().toISOString();
+  reviveForFollowup(task);
   task.finishedAt = null;
   await rt.store.saveTasks(slug);
   await rt.append(slug, {
@@ -873,8 +870,7 @@ export async function stopTask(
     return { state: task.state };
   }
   if (task.state === "queued" && !task.threadId) {
-    task.state = "stopped";
-    task.finishedAt = new Date().toISOString();
+    stopUnstarted(task);
     await rt.store.saveTasks(slug);
     await rt.append(slug, {
       kind: "task",
@@ -910,10 +906,7 @@ export async function stopTask(
   }
   await rt.processThread(slug, threadId);
   if (task.state === "running" || task.state === "starting" || task.state === "needs_you") {
-    task.state = "stopped";
-    task.needsYou = null;
-    task.stoppedByPlugin = false;
-    task.finishedAt = new Date().toISOString();
+    stopLive(task);
     await rt.store.saveTasks(slug);
     await rt.append(slug, {
       kind: "task",
@@ -1115,17 +1108,13 @@ export async function closeTask(
   if (task.route) {
     if (isRoutedOpen(task))
       throw new Error("That message is still waiting or running in the thread.");
-    task.state = "closed";
-    task.closedAt = new Date().toISOString();
+    close(task, Date.now(), true);
     await rt.store.saveTasks(slug);
     return { state: "closed" };
   }
   if (isLive(task)) throw new Error("That work is still running; stop it first.");
   await rt.store.appendLog(slug, `closed «${task.title}» (${task.state})`);
-  task.state = "closed";
-  task.closedAt = new Date().toISOString();
-  task.needsYou = null;
-  task.chain = null;
+  close(task);
   await rt.store.saveTasks(slug);
   await rt.append(slug, {
     kind: "task",
@@ -1173,9 +1162,7 @@ export async function retryTask(
     throw new Error("That work is still starting; its outcome is being checked.");
   }
   if (!task.threadId) {
-    task.revision += 1;
-    task.state = "queued";
-    task.result = null;
+    requeue(task);
     await rt.store.saveTasks(slug);
     await rt.drain(slug);
     return { state: task.state };
@@ -1479,14 +1466,8 @@ async function startSuccessor(
   delete task.handover;
   task.lastInstruction = null;
   task.revision += 1;
-  task.threadId = null;
-  task.eventCursor = 0;
-  task.state = "queued";
-  task.result = null;
-  task.needsYou = null;
+  revive(task, { newThread: true, note: successorNote(why) });
   task.startedAt = null;
-  task.finishedAt = null;
-  task.recoveryNote = successorNote(why);
   await rt.store.saveTasks(slug);
   await rt.store.appendLog(slug, `«${task.title}»: ${task.recoveryNote} (was ${old})`);
   if (rt.liveCount(slug) < rt.settings.maxWorkers) {
