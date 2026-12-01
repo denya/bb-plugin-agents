@@ -44,6 +44,9 @@ test("the server wrapper sends pre-check refusals as declined and keeps fail() f
   expect(body.match(/kind: "refusal", check: "tool"/g)).toHaveLength(2);
 });
 
+/** A literal or a conditional that sets the error level, or a level passed as an argument (type unions skipped). */
+const LEVEL_ERROR = /level: (?!"info" \| "error")[^,\n]*"error"|notice\([^;]*?, "error"\)/g;
+
 test('level: "error" appears only at the known fault sites', () => {
   // Each site is a real fault (§6 of the request-lifecycle spec): a refusal
   // or a disagreement between agents never gets one.
@@ -51,19 +54,24 @@ test('level: "error" appears only at the known fault sites', () => {
     "exchange.ts": 1, // ask(): delivery failed
     "migrate.ts": 2, // store migration failed
     "probes.ts": 1, // a probe's source failed
-    "runtime.ts": 3, // spawn refused by BB, a mixed turn lost the user's message, a turn failed
+    "routines.ts": 2, // a routine paused after failed runs, or its run cannot start
+    // spawn refused by BB, a mixed turn lost the user's message, a turn failed,
+    // handOffLater only when ask() threw
+    "runtime.ts": 4,
     "verify.ts": 1, // the send check itself failed
   };
   const dir = import.meta.dir;
   const found: Record<string, number> = {};
   for (const f of readdirSync(dir)) {
     if (!f.endsWith(".ts") || f.endsWith(".test.ts") || f === "fakes.ts") continue;
-    const n = readFileSync(join(dir, f), "utf8").match(/level: "error"/g)?.length ?? 0;
+    const n = readFileSync(join(dir, f), "utf8").match(LEVEL_ERROR)?.length ?? 0;
     if (n) found[f] = n;
   }
-  const server = readFileSync(join(dir, "..", "server.ts"), "utf8").match(/level: "error"/g);
+  const server = readFileSync(join(dir, "..", "server.ts"), "utf8").match(LEVEL_ERROR);
   expect(server).toBeNull();
   expect(found).toEqual(allowed);
+  const rt = readFileSync(join(dir, "runtime.ts"), "utf8");
+  expect(rt).toContain('level: thrown ? "error" : "info"');
 });
 
 test("handoff and tool refusals are counted by code in stats", async () => {
