@@ -76,3 +76,7 @@ export function slugify(name: string): string {
     .slice(0, 40);
   return slug || "agent";
 }
+
+/** L19: the task ref of a wake key ("wake:t_xxxxxx:rev…"), in one place. */
+export const wakeRefOf = (key: string | null | undefined): string | undefined =>
+  /^wake:(t_[a-z0-9]{6}):/.exec(key ?? "")?.[1];

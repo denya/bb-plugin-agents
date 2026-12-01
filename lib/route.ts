@@ -8,7 +8,7 @@
 
 import { askLimitProblem, isTainted, liveAgents, savedAsks } from "./ask.ts";
 import { boundAgent } from "./bindings.ts";
-import { chatNum, newTaskRef } from "./ids.ts";
+import { chatNum, newTaskRef, wakeRefOf } from "./ids.ts";
 import { describeInteraction, errMessage, type Runtime, type Sdk } from "./runtime.ts";
 import { scrub } from "./scrub.ts";
 import {
@@ -535,7 +535,7 @@ export async function threadSend(rt: Runtime, slug: string, args: SendArgs): Pro
 
   const current = fd.turnEntryId ? rt.store.entry(slug, fd.turnEntryId) : undefined;
   const user = current?.kind === "user" ? (current as UserEntry) : null;
-  const wakeRef = /^wake:(t_[a-z0-9]{6}):/.exec(fd.turnEntryId ?? "")?.[1];
+  const wakeRef = wakeRefOf(fd.turnEntryId ?? "");
   const taskOf = (ref: string | null | undefined) =>
     ref ? record.tasks.tasks.find((t) => t.ref === ref) : undefined;
   // Messages sent as one turn go as one: every text and every file (lib/turnRun.ts).

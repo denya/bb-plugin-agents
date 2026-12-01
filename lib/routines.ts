@@ -9,7 +9,7 @@ import { resolve } from "node:path";
 import { boundAgent, listForAgent } from "./bindings.ts";
 import { computerBriefLines, ensurePlace, type PlaceForTask, whyNoComputer } from "./computer.ts";
 import { routineBannedTask, routineCodeBan, turnEntry } from "./exchange.ts";
-import { newRoutineId, newRunId, newTaskRef, sha256 } from "./ids.ts";
+import { newRoutineId, newRunId, newTaskRef, sha256, wakeRefOf } from "./ids.ts";
 import { renderNotes } from "./notes.ts";
 import { pluginTeamLine } from "./permission.ts";
 import { dropProbe, type ProbeArgs, planProbe, probeLine, storeProbe } from "./probes.ts";
@@ -79,7 +79,7 @@ export function userTurn(rt: Runtime, slug: string): boolean {
 /** The routine task whose wake is the running turn, if any. */
 export function routineWakeTask(rt: Runtime, slug: string): Task | null {
   const id = rt.store.require(slug).agent.frontDesk.turnEntryId ?? "";
-  const ref = /^wake:(t_[a-z0-9]{6}):/.exec(id)?.[1];
+  const ref = wakeRefOf(id);
   const task = ref ? rt.store.task(slug, ref) : undefined;
   return task?.routine ? task : null;
 }
@@ -87,7 +87,7 @@ export function routineWakeTask(rt: Runtime, slug: string): Task | null {
 /** B-197: the task whose wake runs, when it is a routine run or work a routine run started. */
 export function routineBornWake(rt: Runtime, slug: string): Task | null {
   const id = rt.store.require(slug).agent.frontDesk.turnEntryId ?? "";
-  const ref = /^wake:(t_[a-z0-9]{6}):/.exec(id)?.[1];
+  const ref = wakeRefOf(id);
   const task = ref ? rt.store.task(slug, ref) : undefined;
   return task?.routine || task?.fromRoutine ? task : null;
 }

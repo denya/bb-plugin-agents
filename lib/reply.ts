@@ -1,6 +1,7 @@
 // Replies to an earlier chat message (Telegram-style): which work a reply
 // continues, and the quote the reply keeps. Pure, so the rules are tested.
 
+import { wakeRefOf } from "./ids.ts";
 import type { PublicEntry, ReplyQuote, Task } from "./types.ts";
 
 /** Longest quote kept on a reply and given to the front desk. */
@@ -95,7 +96,7 @@ export function turnWork(
   tasks: readonly Task[],
 ): string | null {
   if (!turnEntryId) return null;
-  const wake = /^wake:(t_[a-z0-9]{6}):/.exec(turnEntryId)?.[1];
+  const wake = wakeRefOf(turnEntryId);
   if (wake) return tasks.some((t) => t.ref === wake) ? wake : null;
   if (turnEntry?.kind === "user" && turnEntry.replyTo) return turnEntry.replyTo;
   const started = tasks.filter((t) => t.turn === turnEntryId);

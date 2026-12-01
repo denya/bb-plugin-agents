@@ -4,7 +4,7 @@
 
 import { boundAgent } from "./bindings.ts";
 import { exchangeOfTurn } from "./exchange.ts";
-import { newTaskRef } from "./ids.ts";
+import { newTaskRef, wakeRefOf } from "./ids.ts";
 import {
   BLOCKED_SAY,
   deliver,
@@ -244,7 +244,7 @@ export function forgetTaint(): void {}
 /** The routed task whose wake runs this turn, if any. */
 function routedWakeTask(rt: Runtime, slug: string): Task | null {
   const id = rt.store.require(slug).agent.frontDesk.turnEntryId ?? "";
-  const ref = /^wake:(t_[a-z0-9]{6}):/.exec(id)?.[1];
+  const ref = wakeRefOf(id);
   const t = ref ? rt.store.require(slug).tasks.tasks.find((x) => x.ref === ref) : undefined;
   return t?.route ? t : null;
 }

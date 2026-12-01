@@ -7,7 +7,7 @@ import { randomBytes } from "node:crypto";
 import { isTainted } from "./ask.ts";
 import { delegateOfTurn, delegatesOf, mayCheckApproval, requesterOfTurn } from "./delegate.ts";
 import { tellRoute } from "./foreignEdit.ts";
-import { sha256 } from "./ids.ts";
+import { sha256, wakeRefOf } from "./ids.ts";
 import { pairCode } from "./metrics.ts";
 import {
   countsForPair,
@@ -317,7 +317,7 @@ export function turnOrigin(rt: Runtime, slug: string): NonNullable<ExchangeRef["
 /** The task whose wake is the running turn, if any. */
 export function wakeTask(rt: Runtime, slug: string): Task | null {
   const id = rt.store.require(slug).agent.frontDesk.turnEntryId ?? "";
-  const ref = /^wake:(t_[a-z0-9]{6}):/.exec(id)?.[1];
+  const ref = wakeRefOf(id);
   return ref ? (rt.store.require(slug).tasks.tasks.find((t) => t.ref === ref) ?? null) : null;
 }
 
