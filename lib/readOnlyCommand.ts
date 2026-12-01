@@ -40,7 +40,6 @@ const READERS: Record<string, RegExp | null> = {
   fd: /^-[a-zA-Z]*[xX]|^--exec/,
   find: /^-(exec|execdir|ok|okdir|delete|fprint|fprint0|fprintf|fls)/,
   jq: /^--(rawfile|slurpfile)/,
-  sed: null,
   git: null,
 };
 
@@ -115,8 +114,9 @@ function pipeline(command: string): string[] | null {
       continue;
     }
     if (quote === '"') {
-      // Double quotes still expand $… and `…`.
-      if (ch === "$" || ch === "`") return null;
+      // Double quotes still expand $… and `…`; a backslash there (\") is refused
+      // outright, so the check never reads quotes differently from the shell.
+      if (ch === "$" || ch === "`" || ch === "\\") return null;
       if (ch === '"') quote = null;
       cur += ch;
       continue;
@@ -141,6 +141,8 @@ function pipeline(command: string): string[] | null {
       continue;
     }
     if (";&`$\n\r(){}<".includes(ch)) return null;
+    // An unquoted glob or ~ expands to paths the check never sees.
+    if ("*?[~".includes(ch)) return null;
     if (ch === ">") {
       // Only throwing output away: 2>/dev/null, >/dev/null, 2>&1 is not allowed (& above).
       const rest = command.slice(i + 1).replace(/^\s*/, "");
@@ -186,10 +188,13 @@ function splitAnd(text: string): string[] | null {
   return parts.every((p) => p.length > 0) ? parts : null;
 }
 
+/** A hidden file or folder (~/.ssh, ~/.config …) other than a repository's .git, .github or .dev. */
+const HIDDEN = /(^|[\s/'"=])\.(?!(git|github|dev)([/\s'"]|$))[A-Za-z0-9_]/;
+
 /** True when every program of the pipeline only reads. */
 export function readOnlyCommand(command: string): boolean {
   const text = command.trim();
-  if (!text || text.length > 2000 || SECRET.test(text)) return false;
+  if (!text || text.length > 2000 || SECRET.test(text) || HIDDEN.test(text)) return false;
   // `a && b`: every part must read only; `cd <dir>` may lead.
   const steps = splitAnd(text);
   if (!steps) return false;
@@ -221,9 +226,6 @@ export function readOnlyCommand(command: string): boolean {
       if (rest.some((a) => /^--(output|ext-diff|textconv|open-files-in-pager)|^-O/.test(a)))
         return false;
     }
-    // sed only prints lines: `sed -n '<from>,<to>p' files`.
-    if (prog === "sed" && !(args[0] === "-n" && /^[0-9]+(,[0-9$]+)?p$/.test(args[1] ?? "")))
-      return false;
   }
   return true;
 }

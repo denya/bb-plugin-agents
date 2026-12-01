@@ -2,6 +2,9 @@
 
 ## 0.2.92
 
+- Security's audit (C1, C2, H1) closed in the read-only check: a backslash
+  inside double quotes, sed, unquoted globs and ~, and hidden folders
+  (~/.ssh, ~/.config …, other than .git, .github and .dev) all go to the card.
 - The read-only check refuses `uniq IN OUT` (it writes OUT) and approves
   only the provider's own `read` tool. A worker is steered back to auto only
   when its model offers an auto mode of its own.

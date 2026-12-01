@@ -7,6 +7,11 @@ test("Neon audit cards are read-only", () => {
     readOnlyCommand(
       'find /Users/x/.claude /Users/x/.agents -maxdepth 4 \\( -iname "*supply-chain*" -o -iname "*sharp-edges*" \\) 2>/dev/null',
     ),
+  ).toBe(false); // hidden folders stay with the card (Security's audit H1)
+  expect(
+    readOnlyCommand(
+      'find /Users/x/code/repo -maxdepth 4 \\( -iname "*supply*" -o -iname "*edges*" \\) 2>/dev/null',
+    ),
   ).toBe(true);
   expect(
     readOnlyCommand(
@@ -15,7 +20,7 @@ test("Neon audit cards are read-only", () => {
   ).toBe(true);
   expect(readOnlyCommand("git -C /repo log --oneline -5")).toBe(true);
   expect(readOnlyCommand("rg -n 'a|b' lib | head -20")).toBe(true);
-  expect(readOnlyCommand("sed -n 1,20p lib/x.ts")).toBe(true);
+  expect(readOnlyCommand("cat lib/x.ts | head -n 20")).toBe(true);
   expect(
     readOnlyCommand(
       "git -C /Users/x/r log --oneline 853412c..75729b4 && git -C /Users/x/r diff --stat 853412c..75729b4",
@@ -24,7 +29,9 @@ test("Neon audit cards are read-only", () => {
   expect(readOnlyCommand("cd /Users/x/code/repo && find lib ui scripts -name '*.ts' | sort")).toBe(
     true,
   );
-  expect(readOnlyCommand('cd /Users/x/code/repo && rg -n "Bun\\.spawn|spawn" lib')).toBe(true);
+  expect(readOnlyCommand("cd /Users/x/code/repo && rg -n 'Bun\\.spawn|spawn' lib")).toBe(true);
+  // A backslash inside double quotes goes to the card (Security's audit C1).
+  expect(readOnlyCommand('cd /Users/x/code/repo && rg -n "Bun\\.spawn|spawn" lib')).toBe(false);
 });
 
 test("anything that writes, runs or chains is not", () => {
@@ -50,6 +57,13 @@ test("anything that writes, runs or chains is not", () => {
     "sort -uo out f",
     "cd /tmp && rm x",
     "cd /tmp; ls",
+    'echo "\\"" ; rm -rf x ; echo "',
+    "sed -n 1p -i f",
+    "sed -n 1,20p lib/x.ts",
+    "cat ~/.ss?/id_*",
+    "cat /Users/x/.config/gh/hosts.yml",
+    "ls ~",
+    "git -C /Users/x/.password-store log",
     "uniq /a /Users/x/.zshrc",
     "printf 'x' | uniq - out",
     "ls && rm x",
