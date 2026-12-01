@@ -28,6 +28,7 @@ import { decodeSlug, elapsed } from "./format.ts";
 import { Menu, type MenuItem } from "./Menu.tsx";
 import { AgentsOverview } from "./Overview.tsx";
 import { type PanelPart, setPanelPart, toggleBackground, useBackgroundOpen } from "./panelState.ts";
+import { SwitcherButton } from "./Switcher.tsx";
 import {
   AGENT_TAB,
   errorText,
@@ -112,20 +113,27 @@ export function AgentHeaderTitle({ subPath }: { subPath: string }) {
   );
 }
 
+// 28 px on a phone, so the agent name keeps room at 360 px.
+const HEADER_BTN =
+  "flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-state-hover hover:text-foreground sm:size-8";
+
 export function AgentHeaderActions({ subPath }: { subPath: string }) {
   const panel = useAppPanel();
   const [menu, setMenu] = useState(false);
   const agent = useCurrentAgent(subPath);
   const bgOpen = useBackgroundOpen();
-  if (!agent) return null;
+  if (!agent)
+    return (
+      <div className="flex shrink-0 items-center" data-agents-panel="">
+        <SwitcherButton className={HEADER_BTN} />
+      </div>
+    );
   const slug = agent.slug;
   const open = (part: PanelPart) => {
     setPanelPart(slug, part);
     panel.openTab({ tab: AGENT_TAB });
   };
-  const btn =
-    // 28 px on a phone, so the agent name keeps room at 360 px.
-    "flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-state-hover hover:text-foreground sm:size-8";
+  const btn = HEADER_BTN;
   const icon = (part: PanelPart) => (
     <Icon name={PARTS[part].icon} fallback={PARTS[part].fallback} className="size-4" />
   );
@@ -147,7 +155,8 @@ export function AgentHeaderActions({ subPath }: { subPath: string }) {
   const label = (part: PanelPart) =>
     part === "routines" ? routinesLabel(agent.routines) : PARTS[part].label;
   return (
-    <div className="flex shrink-0 items-center sm:gap-0.5">
+    <div className="flex shrink-0 items-center sm:gap-0.5" data-agents-panel="">
+      <SwitcherButton className={btn} />
       {HEADER_PARTS.map((part) => (
         <button
           key={part}
@@ -326,7 +335,20 @@ function Diagnostics({ slug }: { slug: string }) {
   return <ThreadChat threadId={threadId} variant="timeline" />;
 }
 
+/** B-211: the page carries the panel mark (and the agent in view) for the Cmd+K switcher. */
 export function AgentsPage({ subPath }: { subPath: string }) {
+  return (
+    <div
+      className="h-full min-h-0"
+      data-agents-panel=""
+      data-agents-current={decodeSlug(subPath.split("/")[0] ?? "")}
+    >
+      <AgentsPageBody subPath={subPath} />
+    </div>
+  );
+}
+
+function AgentsPageBody({ subPath }: { subPath: string }) {
   const { data, isLoading, refetch } = useAgents();
   const rpc = useRpc<typeof rpcContract>();
   const again = () => void refetch();

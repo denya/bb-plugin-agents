@@ -10,6 +10,7 @@ import {
 } from "./ui/AgentsApp.tsx";
 import { AllRoutines } from "./ui/AllRoutines.tsx";
 import { AGENT_ICONS } from "./ui/icons.tsx";
+import { mountSwitcherKey, SwitcherOverlay, toggleSwitcher } from "./ui/Switcher.tsx";
 import {
   ThreadAgentHeaderRow,
   ThreadAgentInfoRow,
@@ -50,6 +51,16 @@ export default definePluginApp((app) => {
     component: AgentTab,
     layout: "flush",
   });
+  // B-211: the agent switcher: Cmd+K inside Agents, the header button, and
+  // the palette command (Mod+Shift+K, free in core on 01.12).
+  app.slots.experimental_appOverlay({ id: "switcher", component: SwitcherOverlay });
+  app.commands.register({
+    id: "switch-agent",
+    title: "Switch agent…",
+    defaultShortcut: { key: "k", mod: true, shift: true },
+    run: toggleSwitcher,
+  });
+  app.contentScripts.register({ id: "switcher-key", mount: mountSwitcherKey });
   // The agent of a thread, on BB's own thread surfaces.
   app.slots.experimental_threadAction(threadAgentAction);
   app.slots.experimental_threadHeaderRow({
