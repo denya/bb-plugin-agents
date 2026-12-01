@@ -55,6 +55,10 @@ const STACK_CSS = `
 @media (prefers-reduced-transparency: reduce) {
   .agents-peer-stack .ps-front, .agents-peer-stack .ps-layer { background: var(--card); border-color: var(--border);
     backdrop-filter: none; -webkit-backdrop-filter: none; } }
+/* A very narrow column (768 px with the side panel open): the faces give way
+   so the count and the time span still fit. */
+@container (max-width: 16rem) { .agents-peer-stack .ps-faces, .agents-peer-stack .ps-word { display: none; }
+  .agents-peer-stack .ps-front { gap: .375rem; padding-inline: .5rem; } }
 @media (prefers-reduced-motion: reduce) {
   .agents-peer-stack .ps-front, .agents-peer-stack .ps-layer { transition: none; } }
 `;
@@ -137,7 +141,7 @@ export function PeerStack({
           onClick={() => onToggle(head.current)}
           className="ps-front relative z-[1] flex min-h-14 w-full min-w-0 items-center gap-2.5 rounded-xl px-3 py-2 text-left @lg:min-h-[52px]"
         >
-          <span className="flex shrink-0 -space-x-2">
+          <span className="ps-faces flex shrink-0 -space-x-2">
             {shown.map((a) =>
               a ? (
                 <span key={a.slug} className="rounded-full ring-2 ring-background">
@@ -151,7 +155,7 @@ export function PeerStack({
               </span>
             ) : null}
           </span>
-          <span className="block min-w-0 flex-1">
+          <span className="block min-w-0 flex-1 overflow-hidden">
             {/* Only the names truncate: the count and the time span always show. */}
             <span className="flex min-w-0 text-sm font-medium text-foreground">
               <span className="hidden min-w-0 truncate @lg:inline">{who}</span>
@@ -178,7 +182,8 @@ export function PeerStack({
           </span>
           {failed ? (
             <span className="shrink-0 whitespace-nowrap text-xs text-destructive-text">
-              ● {failed} {w.failed}
+              ● {failed}
+              <span className="ps-word"> {w.failed}</span>
             </span>
           ) : null}
           {starred ? (
