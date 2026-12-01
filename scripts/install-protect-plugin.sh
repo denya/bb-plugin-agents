@@ -16,6 +16,11 @@ repo="$(git -C "$here" worktree list --porcelain | awk '/^worktree /{print $2; e
 project="${1:-${BB_PROJECT_ID:-}}"
 bun="$(command -v bun)"
 bb="$(command -v bb || true)"
+[ -n "$bb" ] || bb="${BB_CLI:-}"
+if [ -z "$bb" ] || [ ! -x "$bb" ]; then
+  echo "bb not found (PATH or BB_CLI): the hook needs its path to tell whose thread it is." >&2
+  exit 1
+fi
 hooks="$HOME/.claude/hooks"
 settings="$HOME/.claude/settings.json"
 mkdir -p "$hooks"
