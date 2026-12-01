@@ -225,6 +225,8 @@ describe("fire", () => {
     expect(brief).toContain("Waiting for the tax certificate.");
     expect(brief).toContain("Authorised outside actions: none.");
     expect(brief).toContain("STATUS: nothing");
+    // P0 v2: an agent off the plugin team is told to leave the plugin alone.
+    expect(brief).toContain("Do not change, commit, release or reload the Agents plugin");
     // No started card for a routine run.
     expect(rt.store.view("s").filter((e) => e.kind === "task")).toHaveLength(0);
   });

@@ -19,14 +19,7 @@
 // user's.
 
 import { isTainted } from "./ask.ts";
-import {
-  askerOfTurn,
-  exchangeOfTurn,
-  resultBackLine,
-  routineOrigin,
-  turnEntry,
-  turnOrigin,
-} from "./exchange.ts";
+import { askerOfTurn, exchangeOfTurn, resultBackLine, turnEntry, turnOrigin } from "./exchange.ts";
 import type { Runtime } from "./runtime.ts";
 import type { Task } from "./types.ts";
 import { dataFence, runCheck, type VerifyOutcome } from "./verify.ts";
@@ -159,7 +152,6 @@ export function answerGrade(
   answerer: string,
   owner: string,
   task?: Task,
-  routineRule = true,
 ): "delegate" | "requester" | "data" {
   if (isTainted(rt, answerer)) return "data";
   const e = turnEntry(rt, answerer);
@@ -172,30 +164,12 @@ export function answerGrade(
   if (task?.routine || task?.fromRoutine) return "data";
   const tx = task?.exchange;
   if (tx?.tainted || tx?.origin === "say" || tx?.origin === "thread") return "data";
-  // B-209 hole 2 (ADR-0043): work a routine run asked for
-  // stays autonomous for non-destructive steps (drafts, notes, Notion,
-  // reading), but no answer approves changing, committing, releasing or
-  // reloading code or config for it. B-116 (wakes on results) is untouched.
-  if (routineRule && routineCodeBlocked(rt, answerer, task)) return "data";
   if (delegatesOf(rt, owner).includes(answerer)) return "delegate";
   // B-165 W5: the agent's own front desk, holding a card of its own work.
   if (answerer === owner && task?.needsYou?.askedOf === owner && task.needsYou.interactionId)
     return "requester";
   return requestersOf(owner, task).includes(answerer) ? "requester" : "data";
 }
-
-/**
- * B-214 (replaces B-209's word list, ADR-0043): the answerer's turn or the
- * work is routine lineage. By origin only, never by text: no agent's yes
- * approves a step of such work.
- */
-export function routineCodeBlocked(rt: Runtime, answerer: string, task?: Task): boolean {
-  return routineOrigin(task) || exchangeOfTurn(rt, answerer)?.origin === "routine";
-}
-
-/** Refusal of an approval that would let routine-born work take a step on an agent's yes. */
-export const ROUTINE_CODE_REFUSAL =
-  "Refused: a routine run started this work; an agent's approval does not count for it (the user's rule, 01.12). Deny it, or pass it up; only the user's own yes approves that.";
 
 /** The answer counts for technical steps of the work (delegate or requester). */
 export function answerIsTechnical(

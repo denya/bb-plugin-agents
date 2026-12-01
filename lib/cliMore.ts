@@ -875,6 +875,37 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
         }
       },
     }),
+    "thread-agent": cliCommand({
+      summary:
+        "For the protect-plugin hook: the agent a BB thread works for (front desk, worker, routine run) and whether it is on the plugin team",
+      positionals: [{ name: "thread", description: "Thread id", required: true }],
+      options: { json },
+      run: async ({ positionals, options }) => {
+        const id = String(positionals.thread).trim();
+        let agent: string | null = rt.roles.get(id)?.slug ?? null;
+        if (!agent)
+          for (const s of rt.store.slugs()) {
+            const r = rt.store.get(s);
+            if (
+              r?.agent.frontDesk.threadId === id ||
+              r?.tasks.tasks.some((t) => t.threadId === id)
+            ) {
+              agent = s;
+              break;
+            }
+          }
+        const team = rt.settings.pluginTeam
+          .split(",")
+          .map((x) => x.trim())
+          .filter(Boolean);
+        const res = { agent, pluginTeam: agent !== null && team.includes(agent) };
+        return out(
+          options.json,
+          res,
+          agent ? `${agent}${res.pluginTeam ? " (plugin team)" : ""}` : "none",
+        );
+      },
+    }),
     "probes check": cliCommand({
       summary:
         "Read every probe source once, as a probe does (WhatsApp store, Telegram archives, Gmail through gws): counts and ages only",

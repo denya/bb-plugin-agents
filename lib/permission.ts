@@ -11,9 +11,24 @@
 // wanted mode when the model offers it: Antigravity's "auto" approves edits and
 // safe commands and still asks before irreversible actions. Never "full".
 
-import { routineOrigin } from "./exchange.ts";
 import type { Runtime } from "./runtime.ts";
-import type { Task } from "./types.ts";
+
+/**
+ * P0 v2: every agent off the plugin team gets this
+ * line in its workers' briefs. The PreToolUse hook (scripts/protect-plugin.sh)
+ * enforces it for claude-code workers; ACP workers have only this line.
+ */
+export function pluginTeamLine(
+  settings: { pluginTeam: string; agentsRoot: string },
+  slug: string,
+): string | null {
+  const team = settings.pluginTeam
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (team.includes(slug)) return null;
+  return `Do not change, commit, release or reload the Agents plugin, the agents folder (${settings.agentsRoot}), any \`.claude/\`, \`CLAUDE.md\`, \`AGENTS.md\` or \`.mcp.json\`, or a repository outside your work folder. If something there should change, put it in your result as a note for the user or Lead.`;
+}
 
 export type PermissionMode = "accept-edits" | "auto" | "full";
 
@@ -205,21 +220,4 @@ export async function reportedSessionMode(
 export function modeDrifted(reported: string | null, wanted: PermissionMode): boolean {
   if (!reported) return false;
   return reported !== safeMode(wanted) && reported !== "auto";
-}
-
-/**
- * B-214 (AGT-193, P0): the permission mode a worker of `task` runs in. Routine
- * lineage runs in accept-edits, so every step that is not a plain edit raises a
- * card that the plugin's routine gate decides; everything else keeps the setting.
- * The only reader of settings.workerPermissionMode for workers.
- */
-export function workerModeFor(
-  rt: { settings: { workerPermissionMode: "auto" | "accept-edits" } },
-  task: Task,
-): "auto" | "accept-edits" {
-  // Security's re-check of AGT-193 (low): work begun by someone else's text
-  // (tainted) leaves auto too; its cards go to the user as usual.
-  return routineOrigin(task) || task.exchange?.tainted
-    ? "accept-edits"
-    : rt.settings.workerPermissionMode;
 }

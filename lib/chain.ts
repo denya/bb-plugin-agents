@@ -7,7 +7,7 @@
  * asker hears it once. Stop, close or `chain: false` end the order.
  */
 import { queueReturn } from "./exchange.ts";
-import { syncSessionMode, workerModeFor } from "./permission.ts";
+import { syncSessionMode } from "./permission.ts";
 import type { Runtime } from "./runtime.ts";
 import { markRevived } from "./tasks.ts";
 import type { Task } from "./types.ts";
@@ -109,7 +109,13 @@ export async function continueChain(rt: Runtime, slug: string, task: Task): Prom
   if (!c || !task.threadId) return false;
   const text = chainContinueText(c);
   try {
-    await syncSessionMode(rt, task.threadId, task.provider, task.model, workerModeFor(rt, task));
+    await syncSessionMode(
+      rt,
+      task.threadId,
+      task.provider,
+      task.model,
+      rt.settings.workerPermissionMode,
+    );
     await rt.sdk.threads.send({
       threadId: task.threadId,
       mode: "queue-if-active",

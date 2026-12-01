@@ -598,18 +598,3 @@ test("B-209: a declined tainted or routine proposal wakes the proposer with a ta
   const clean = c.users(ARCH)[0]?.sender as { exchange?: { tainted?: boolean } };
   expect(clean?.exchange?.tainted).toBeUndefined();
 });
-
-test("B-209 hole 2: a proposed code change to routine-origin work cannot be allowed; deny still works", async () => {
-  const { ROUTINE_CODE_REFUSAL } = await import("./delegate.ts");
-  const w = await world();
-  (w.task.exchange as ExchangeRef).origin = "routine";
-  await w.turnFrom(ARCH);
-  await w.propose("Commit the change and reload the plugin.");
-  await drainReturns(w.rt);
-  const id = w.held()[0]?.id as string;
-  await expect(allow(w, id)).rejects.toThrow(ROUTINE_CODE_REFUSAL);
-  expect(w.toWorker()).toEqual([]);
-  expect(await answerQuestion(w.rt, LEAD, { id, decision: "deny", answer: "no" })).toMatchObject({
-    state: "declined",
-  });
-});

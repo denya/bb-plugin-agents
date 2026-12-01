@@ -41,7 +41,7 @@ test("H4 re-check: work a routine run started is refused like the run itself, an
 });
 
 // B-209 (AGT-188): routine-born work is held to the routine's limits in every hook.
-test("B-209 hole 3: a routine-born worker read card is decided by the routine gate (B-214)", async () => {
+test("B-209 hole 3: a worker of routine-born work gets no plugin-approved read card", async () => {
   const resolves: unknown[] = [];
   const { rt, store } = await fakeRuntime({
     interactions: {
@@ -74,10 +74,7 @@ test("B-209 hole 3: a routine-born worker read card is decided by the routine ga
     } as never,
   );
   await rt.store.run("s", async () => undefined);
-  // B-214: the routine gate decides it (a read is allowed), never the read shortcut or the user.
-  expect(resolves).toHaveLength(1);
-  expect(resolves[0]).toMatchObject({ resolution: { decision: "allow_once" } });
-  expect(rt.store.require("s").tasks.tasks[0]?.needsYou ?? null).toBeNull();
+  expect(resolves).toEqual([]);
 });
 
 test("B-209 hole 4: a wake of routine-born work cannot carry outside actions on", async () => {
@@ -118,9 +115,9 @@ const agentEntry = (store: Awaited<ReturnType<typeof fakeRuntime>>["store"], ori
     tasksHash: null,
   } as never);
 
-test("B-214 hop 1: a routine wake cannot start code work or steer it; text in scratch is fine", async () => {
+test("P0 v2: a routine wake may start and steer code work (limits are the brief, hook and sandbox)", async () => {
   const { routineRefusal } = await import("./routines.ts");
-  const { ROUTINE_CODE_BAN, routineOrigin } = await import("./exchange.ts");
+  const { routineOrigin } = await import("./exchange.ts");
   const { rt, store } = await fakeRuntime({});
   const run = {
     ref: "t_rrun01",
@@ -143,17 +140,20 @@ test("B-214 hop 1: a routine wake cannot start code work or steer it; text in sc
   startTurn(store.require("s").agent.frontDesk, "wake:t_rrun01:1");
   const start = (args: Record<string, unknown>) =>
     routineRefusal(rt, "s", "agents_task_start", args);
-  expect(start({ kind: "code", where: { mode: "scratch" } })).toBe(ROUTINE_CODE_BAN);
+  expect(start({ kind: "code", where: { mode: "scratch" } })).toBeNull();
   for (const mode of ["edit", "write", "reuse"])
-    expect(start({ kind: "text", where: { mode } })).toBe(ROUTINE_CODE_BAN);
+    expect(start({ kind: "text", where: { mode } })).toBeNull();
   expect(start({ kind: "text", where: { mode: "scratch" } })).toBeNull();
-  expect(routineRefusal(rt, "s", "agents_task_tell", { ref: "t_live01" })).toBe(ROUTINE_CODE_BAN);
+  // Only the older rule stays: a routine turn changes only the routine's own work.
+  expect(routineRefusal(rt, "s", "agents_task_tell", { ref: "t_live01" }) ?? "").not.toMatch(
+    /code/,
+  );
   expect(routineOrigin(run)).toBe(true);
 });
 
-test("B-214 hop 2: an ask from a routine turn: turn origin routine, code start and tell refused, no delegate line", async () => {
-  const { exchangeRefusal, routineAskBan, routineLineage } = await import("./exchange.ts");
-  const ROUTINE_CODE_BAN = routineAskBan("Lead");
+test("P0 v2 hop 2: an ask from a routine turn: turn origin routine, no delegate line, code start and tell pass", async () => {
+  const { exchangeRefusal, routineLineage } = await import("./exchange.ts");
+  const ROUTINE_CODE_BAN = null;
   const { technicalDelegateOfTurn } = await import("./delegate.ts");
   const { rt, store } = await fakeRuntime({});
   await store.create(newAgentJson({ slug: "lead", name: "Lead" }), "Rules.");
@@ -189,9 +189,8 @@ test("B-214 hop 2: an ask from a routine turn: turn origin routine, code start a
   expect(technicalDelegateOfTurn(rt, "s")).toBe("lead");
 });
 
-test("B-214 hop 3 and planWorker: lineage stays on the task; routine work gets accept-edits; the backstop refuses code places", async () => {
-  const { routineOrigin, ROUTINE_CODE_BAN } = await import("./exchange.ts");
-  const { workerModeFor } = await import("./permission.ts");
+test("P0 v2: provenance stays on the task; every worker, routine and tainted included, plans in the setting's auto", async () => {
+  const { routineOrigin } = await import("./exchange.ts");
   const { rt } = await fakeRuntime({});
   rt.settings.workerPermissionMode = "auto";
   const viaAsk = { exchange: { origin: "routine" }, where: { mode: "scratch" } } as unknown as Task;
@@ -200,131 +199,24 @@ test("B-214 hop 3 and planWorker: lineage stays on the task; routine work gets a
   expect(routineOrigin({ exchange: { origin: "agent", tainted: true } } as unknown as Task)).toBe(
     false,
   );
-  expect(workerModeFor(rt, viaAsk)).toBe("accept-edits");
-  expect(workerModeFor(rt, { where: { mode: "scratch" } } as unknown as Task)).toBe("auto");
-  const write = {
+  const base = {
     ref: "t_w",
     provider: "claude-code",
     model: "m",
-    fromRoutine: true,
-    where: { mode: "write", path: "/x" },
+    where: { mode: "scratch" },
     kind: "text",
     attachments: [],
     brief: "b",
-  } as unknown as Task;
-  expect(await rt.planWorker("s", write)).toBe(ROUTINE_CODE_BAN);
-  const kept = {
-    ...write,
-    where: { mode: "scratch" },
-    handover: { environmentId: "env_1", projectId: "proj_1" },
-  } as unknown as Task;
-  expect(await rt.planWorker("s", kept)).toBe(ROUTINE_CODE_BAN);
-});
-
-test("B-214 e2e: a routine worker's git commit card is denied, a draft and Notion are allowed; nothing for the user", async () => {
-  const resolves: Array<{ resolution: { decision: string } }> = [];
-  const notifies: string[] = [];
-  const { rt, store } = await fakeRuntime({
-    interactions: {
-      list: async () => [],
-      resolve: async (a: never) => {
-        resolves.push(a);
-        return {};
-      },
-    },
-  });
-  rt.notify = async (_s, _t, text) => {
-    notifies.push(text);
   };
-  store.require("s").tasks.tasks.push({
-    ref: "t_rw0001",
-    title: "Run",
-    state: "running",
-    threadId: "thr_rw",
-    provider: "claude-code",
-    routine: { id: "rt_aaaaaaaa", run: "rn_1" },
-    revision: 1,
-    needsYou: null,
-    where: { mode: "scratch" },
-    kind: "text",
-  } as unknown as Task);
-  rt.roles.set("thr_rw", { slug: "s", role: "worker", ref: "t_rw0001" });
-  const card = (id: string, subject: unknown) =>
-    rt.onInteractionPending(
-      { id: "thr_rw" } as never,
-      {
-        id,
-        status: "pending",
-        origin: { kind: "provider" },
-        payload: { kind: "approval", availableDecisions: ["allow_once", "deny"], subject },
-      } as never,
-    );
-  card("p1", { kind: "command", command: "git commit -am x", cwd: "/tmp" });
-  card("p2", {
-    kind: "tool_use",
-    tool: "mcp__claude_ai_Notion__notion-create-pages",
-    presentation: {},
-  });
-  await rt.store.run("s", async () => undefined);
-  expect(resolves.map((r) => r.resolution.decision)).toEqual(["deny", "allow_once"]);
-  expect(store.require("s").tasks.tasks[0]?.needsYou ?? null).toBeNull();
-  expect(store.require("s").tasks.tasks[0]?.state).toBe("running");
-  expect(notifies).toEqual([]);
-  expect(
-    rt.store.view("s").filter((e) => e.kind === "task" && e.event === "needs_you"),
-  ).toHaveLength(0);
-});
-
-// Security's re-check of AGT-193 (medium, low).
-test("a routine-lineage ask may tell only routine work; other work stays as it is", async () => {
-  const { exchangeRefusal } = await import("./exchange.ts");
-  const { rt, store } = await fakeRuntime({});
-  await store.create(newAgentJson({ slug: "lead", name: "Lead" }), "Rules.");
-  store.require("s").tasks.tasks.push(
-    {
-      ref: "t_plain1",
-      title: "Notes",
-      state: "running",
-      where: { mode: "scratch" },
-      kind: "text",
-      revision: 1,
-    } as unknown as Task,
-    {
-      ref: "t_rtn001",
-      title: "Routine notes",
-      state: "running",
-      where: { mode: "scratch" },
-      kind: "text",
-      revision: 1,
-      exchange: { id: "x_r1", asker: "lead", depth: 1, chain: ["lead", "s"], origin: "routine" },
-    } as unknown as Task,
-  );
-  const e = await agentEntry(store, "routine");
-  startTurn(store.require("s").agent.frontDesk, e?.id ?? null);
-  expect(exchangeRefusal(rt, "s", "agents_task_tell", { ref: "t_plain1", message: "x" })).toContain(
-    "only add to work started for routine requests",
-  );
-  expect(
-    exchangeRefusal(rt, "s", "agents_task_tell", { ref: "t_rtn001", message: "x" }),
-  ).toBeNull();
-  // A clean agent ask keeps today's rules.
-  const clean = await agentEntry(store, "agent");
-  startTurn(store.require("s").agent.frontDesk, clean?.id ?? null);
-  expect(
-    exchangeRefusal(rt, "s", "agents_task_tell", { ref: "t_plain1", message: "x" }) ?? "",
-  ).not.toContain("routine");
-});
-
-test("tainted work leaves auto: accept-edits like routine work", async () => {
-  const { workerModeFor } = await import("./permission.ts");
-  const rt = { settings: { workerPermissionMode: "auto" as const } };
-  const base = { ref: "t_x", title: "x", state: "queued", revision: 1 } as unknown as Task;
-  expect(workerModeFor(rt, base)).toBe("auto");
-  expect(
-    workerModeFor(rt, {
-      ...base,
-      exchange: { id: "x_1", asker: "a", depth: 1, chain: ["a", "s"], tainted: true },
-    } as Task),
-  ).toBe("accept-edits");
-  expect(workerModeFor(rt, { ...base, fromRoutine: true } as Task)).toBe("accept-edits");
+  for (const extra of [
+    { fromRoutine: true },
+    { routine: { id: "rt_aaaaaaaa", run: "rn_1" } },
+    { exchange: { id: "x_1", asker: "a", depth: 1, chain: ["a", "s"], tainted: true } },
+    { exchange: { id: "x_2", asker: "a", depth: 1, chain: ["a", "s"], origin: "routine" } },
+    {},
+  ]) {
+    const plan = await rt.planWorker("s", { ...base, ...extra } as unknown as Task);
+    expect(typeof plan).not.toBe("string");
+    expect((plan as { permissionMode?: string }).permissionMode).toBe("auto");
+  }
 });

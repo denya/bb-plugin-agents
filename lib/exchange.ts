@@ -129,38 +129,6 @@ export function routineLineage(rt: Runtime, slug: string): boolean {
   return exchangeOfTurn(rt, slug)?.origin === "routine";
 }
 
-export const ROUTINE_CODE_BAN =
-  "A routine run started this turn: it cannot change, commit, release or reload code in any repository. Put what should change in your result as a note for the user or Lead.";
-
-/**
- * The same ban, worded for a turn that answers an ask: no message from the user
- * is behind it, only a routine run (the ask came from one, or from a return of
- * an ask sent from one). Front desks mistook ROUTINE_CODE_BAN's «started this
- * turn» for a stuck flag (01.12, 18:05–18:20).
- */
-export const routineAskBan = (rootName: string) =>
-  `This request traces back to a scheduled routine run of «${rootName}» (it was sent from that run, or from an answer or result of an ask sent from it); no message from the user is behind it, so it cannot change, commit, release or reload code. Tell the asker in one line: code work needs the user's own message.`;
-
-/** Sent with an ask from a routine-lineage turn: what the receiver cannot do for it. */
-export const ROUTINE_ASK_NOTE =
-  "This turn traces back to a routine run, not to the user: the receiver cannot start, steer or release code for this request. Code work waits for the user's own message.";
-
-/** Work routine lineage may not start or steer: a code kind or a code-capable place. */
-export function routineCodeBan(
-  where: { mode?: unknown } | null | undefined,
-  kind: unknown,
-): string | null {
-  const mode = where?.mode;
-  if (kind === "code" || mode === "edit" || mode === "write" || mode === "reuse")
-    return ROUTINE_CODE_BAN;
-  return null;
-}
-
-/** A task this lineage may not tell, stop or change: one whose place can hold code. */
-export function routineBannedTask(task: Task | null | undefined): string | null {
-  return task ? routineCodeBan(task.where, task.kind) : null;
-}
-
 /** What started the running turn (see ExchangeRef.origin). */
 export function turnOrigin(rt: Runtime, slug: string): NonNullable<ExchangeRef["origin"]> {
   // B-214: routine lineage first, so an ask sent on from it stays "routine".
@@ -259,20 +227,6 @@ export function exchangeRefusal(
 ): string | null {
   const x = exchangeOfTurn(rt, slug);
   if (!x) return null;
-  // B-214: an ask that came from a routine turn never reaches code.
-  if (x.origin === "routine") {
-    const ban =
-      tool === "agents_task_start"
-        ? routineCodeBan(args.where as { mode?: unknown } | undefined, args.kind)
-        : tool === "agents_task_tell" || tool === "agents_task_stop"
-          ? routineBannedTask(rt.store.task(slug, String(args.ref ?? "")))
-          : null;
-    if (ban) return routineAskBan(nameOfSlug(rt, x.chain[0] ?? x.asker));
-    // Security's re-check (medium): a routine-lineage turn steers only routine
-    // work; any other worker may run in auto, outside the routine gate.
-    if (tool === "agents_task_tell" && !routineOrigin(rt.store.task(slug, String(args.ref ?? ""))))
-      return "This request traces back to a routine run: it can only add to work started for routine requests, not to other work. Start new work for it instead.";
-  }
   const why = "This turn answers another agent, not the user";
   const delegate = delegateOfTurn(rt, slug) !== null;
   const authorises = Array.isArray(args.authorised) && args.authorised.length > 0;
@@ -566,9 +520,7 @@ export async function ask(
         ...(userSource ? { userSource } : {}),
       },
     });
-    return sent.origin === "routine"
-      ? { state: "sent", note: ROUTINE_ASK_NOTE }
-      : { state: "sent" };
+    return { state: "sent" };
   } catch (err) {
     // Step 3, asker's queue again.
     await rt.store.run(from, async () => {

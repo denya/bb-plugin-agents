@@ -122,14 +122,12 @@ stays fast and cheap however long the topic lives.
     runs under an hour apart need the user's yes, 30 runs a day per agent and
     60 across agents by default, 12 routines per agent, three failures in a
     row pause it. A run that finds nothing stays quiet.
-    Amendment 2026-12-01 (the owner via Lead, B-214): work a routine started, or
-    an ask sent from it, never changes, commits, releases or reloads code. Its
-    workers run in accept-edits; the plugin decides each of their approval
-    cards (reads, MCP tools and writes in their own workspace or thread
-    storage outside any repository pass; the rest is denied) and the user sees
-    none; code work and code places are refused before start, by origin.
-    Limit: a command inside the provider's sandbox raises no card and is
-    bounded only by the sandbox write roots, which the plugin does not set.
+    Amendment 2026-12-01 (the owner 19:25 via Lead, P0 v2; replaces B-214's):
+    routine work runs in auto like any work, and the plugin decides no
+    approval cards. It is kept off the plugin and other repositories by the
+    brief (agents off the `pluginTeam` setting), the owner's PreToolUse hook
+    (scripts/protect-plugin.sh) and the sandbox write roots; ACP workers by
+    the brief only.
 15. **Models are the user's choice.** The model for a piece of work is, first
     match wins: one the user picked for the message, one from the user's
     model-routing rules, a row in `<agentsRoot>/routing-defaults.json`, then
