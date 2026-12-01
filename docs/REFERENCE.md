@@ -207,12 +207,21 @@ doctor | sections … | set <slug> … | avatar <slug> --file <img>|--clear |
 notes <slug> [add|rm] | files <slug> | starred <slug> | routes <slug> [rm n] |
 memory [--flush] | worker-model … | routine list <slug> | routine fire <slug>
 <title|id> [--key k] [--data text] | routine add <slug> --file <abs path>|--spec
-<json> | routine import <abs path> | routine enable|disable <slug> <title|id> |
+<json> | routine import <abs path> | import <abs path>… [--dry-run] | routine enable|disable <slug> <title|id> |
 bind <slug> --thread <id> | unbind --thread <id> | own <slug> --project <id>
 [--existing] | disown --project <id> | threads <slug>` — all take `--json`.
 `say` is never the user's own message, from a BB thread or a terminal: it
 cannot authorise outside actions, confirm a question, approve a routine or be
 sent into the user's threads.
+
+### Adding agents from files
+
+`import` takes Markdown files, or folders of them (not recursive, at most 50
+files). An optional front matter gives `name` (else the file name),
+`description` or `role` (the first line of the instructions) and `emoji`; the
+body is the instructions. Claude Code agent files fit as they are. Each agent
+arrives archived and runs nothing until it is switched on in the app; a name
+already taken is left as it is. `--dry-run` only lists.
 
 ### Adding routines from a file
 

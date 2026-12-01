@@ -4,6 +4,7 @@
 import { readFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { cliCommand, PluginCliError } from "@get-bb/plugin-sdk";
+import { importAgents, importAgentsText } from "./agentImport.ts";
 import { skillsText } from "./agentSkills.ts";
 import { mayCopy } from "./artifacts.ts";
 import { askText } from "./ask.ts";
@@ -627,6 +628,36 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
         const slug = needAgent(positionals.slug);
         const rows = await importRoutines(rt, await readSpecs(options), needAgent, slug);
         return importOut(options.json, rows);
+      },
+    }),
+    import: cliCommand({
+      summary:
+        "Add agents from Markdown files (front matter name/description/emoji, body = instructions), each archived until switched on",
+      positionals: [
+        {
+          name: "path",
+          description: "Absolute path of a .md file or a folder of them",
+          required: true,
+          variadic: true,
+        },
+      ],
+      options: {
+        "dry-run": { type: "boolean", description: "Only list what would be created" },
+        json,
+      },
+      run: async ({ positionals, options }) => {
+        const dry = !!options["dry-run"];
+        let rows: Awaited<ReturnType<typeof importAgents>>;
+        try {
+          rows = await importAgents(rt, positionals.path, { dryRun: dry });
+        } catch (err) {
+          throw new PluginCliError((err as Error).message, { code: "usage" });
+        }
+        const failed = rows.some((r) => r.state === "error");
+        return {
+          exitCode: failed ? 1 : 0,
+          stdout: options.json ? JSON.stringify(rows) : importAgentsText(rows, dry),
+        };
       },
     }),
     "routine import": cliCommand({

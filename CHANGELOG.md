@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.71
+
+- `bb agents import <file or folder>` adds agents from Markdown files: front
+  matter `name`, `description` and `emoji`, the body as instructions (Claude
+  Code agent files fit as they are). Each arrives archived and runs nothing
+  until switched on; a name already taken is left alone; `--dry-run` lists.
+
 ## 0.2.70
 
 - The Agent tab has a «Threads» top tab: the agent's matters (clients,
