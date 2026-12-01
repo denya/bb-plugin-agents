@@ -115,6 +115,7 @@ import {
   stopTask,
   tellTask,
 } from "./lib/tasks.ts";
+import { declined, failed, firstRefusal } from "./lib/toolGate.ts";
 import { charCount, LIMITS, type Settings, type UserEntry } from "./lib/types.ts";
 import {
   BODY_CSP,
@@ -588,10 +589,8 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
   });
 
   // ----- front-desk tools ---------------------------------------
-  const fail = (err: unknown) => ({
-    content: [{ type: "text" as const, text: errMessage(err).slice(0, 4000) }],
-    isError: true,
-  });
+  // B-219: only a thrown exception is an error; a pre-check's refusal is `declined`.
+  const fail = (err: unknown) => failed(errMessage(err));
   // B-170: tool results reach the agent with token-shaped secrets masked.
   const asText = (value: unknown) =>
     maskSecrets(typeof value === "string" ? value : JSON.stringify(value)).slice(0, 4000);
@@ -639,20 +638,24 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       async execute(args, ctx) {
         try {
           const slug = frontDeskOf(ctx.threadId);
-          if (spec.mutates && !(await rt.solicitedNow(slug)))
-            return fail(new Error("No request from the user is being handled."));
+          if (spec.mutates && !(await rt.solicitedNow(slug))) {
+            rt.metric(slug, { kind: "refusal", check: "tool", reason: "unsolicited" });
+            return declined("No request from the user is being handled.");
+          }
           // In a turn that answers another agent the plugin refuses what needs the user.
           if (spec.mutates) {
-            const refusal =
-              exchangeRefusal(rt, slug, spec.name, args as Record<string, unknown>) ??
-              routineRefusal(rt, slug, spec.name, args as Record<string, unknown>) ??
-              threadTextRefusal(rt, slug, spec.name, args as Record<string, unknown>) ??
-              tellAuthorisedRefusal(rt, slug, spec.name, args as Record<string, unknown>);
+            const a = args as Record<string, unknown>;
+            const refusal = firstRefusal([
+              ["exchange", () => exchangeRefusal(rt, slug, spec.name, a)],
+              ["routine", () => routineRefusal(rt, slug, spec.name, a)],
+              ["thread-text", () => threadTextRefusal(rt, slug, spec.name, a)],
+              ["tell-authorised", () => tellAuthorisedRefusal(rt, slug, spec.name, a)],
+            ]);
             if (refusal) {
+              rt.metric(slug, { kind: "refusal", check: "tool", reason: refusal.code });
               // B-190: a change refused for another agent's work leaves one line at the asker.
-              if (spec.name === "agents_task_tell")
-                await noteTellDeadEnd(rt, slug, args as Record<string, unknown>);
-              return fail(new Error(refusal));
+              if (spec.name === "agents_task_tell") await noteTellDeadEnd(rt, slug, a);
+              return declined(refusal.text);
             }
           }
           const out = spec.outsideQueue

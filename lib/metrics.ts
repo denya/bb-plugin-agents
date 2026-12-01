@@ -5,6 +5,7 @@
  */
 import { appendFile, readFile } from "node:fs/promises";
 import { join } from "node:path";
+import type { RefusalCode } from "./toolGate.ts";
 
 export type MetricEvent =
   | { kind: "start"; role: "worker" | "front-desk"; matter?: boolean }
@@ -13,8 +14,9 @@ export type MetricEvent =
   | { kind: "silent"; wake: boolean }
   | {
       kind: "refusal";
-      check: "send" | "approval" | "followup";
-      reason: "fail" | "outage" | "duplicate" | "match";
+      /** B-219: `handoff` is a worker's result another agent's checks sent back; `tool` a front-desk tool's pre-check. */
+      check: "send" | "approval" | "followup" | "handoff" | "tool";
+      reason: "fail" | "outage" | "duplicate" | "match" | RefusalCode | "refused" | "undeliverable";
     }
   /** B-034: one completed front-desk turn and its tokens. */
   | {

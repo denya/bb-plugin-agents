@@ -2688,15 +2688,26 @@ export class Runtime {
             wake: false,
           },
           { handoff: task },
-        ).catch((e: unknown) => ({ refused: errMessage(e) }));
+        ).catch((e: unknown) => ({ refused: errMessage(e), thrown: true as const }));
+        // B-219: another agent's checks sending the result back is a disagreement,
+        // a grey line; only a thrown exception is a fault. A failed delivery
+        // already left its own red notice in ask().
+        const thrown = "thrown" in out;
+        if ("refused" in out && !thrown)
+          this.metric(slug, {
+            kind: "refusal",
+            check: "handoff",
+            reason: "fault" in out ? "undeliverable" : "refused",
+          });
+        const name = this.store.get(to)?.agent.name ?? to;
         await this.store.run(slug, () =>
           this.append(slug, {
             kind: "notice",
-            level: "refused" in out ? "error" : "info",
+            level: thrown ? "error" : "info",
             text:
               "refused" in out
-                ? `«${task.title}» was not passed to «${to}»: ${out.refused}`
-                : `«${task.title}» was passed to «${this.store.get(to)?.agent.name ?? to}».`,
+                ? `«${task.title}» came back from «${name}»: ${out.refused}`
+                : `«${task.title}» was passed to «${name}».`,
             eventKey: `${task.ref}:${rev}:handoff`,
           }),
         );

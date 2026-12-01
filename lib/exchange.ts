@@ -369,7 +369,7 @@ export async function ask(
   // `handoff`: B-181, a worker's result passed on by the plugin, with the
   // lineage of the request that work was for (no turn behind it).
   opts: { now?: number; direct?: boolean; handoff?: Task } = {},
-): Promise<{ state: "sent"; note?: string } | { refused: string }> {
+): Promise<{ state: "sent"; note?: string } | { refused: string; fault?: true }> {
   const now = opts.now ?? Date.now();
   const to = findAgent(rt, args.agent);
   let deadEnd: { x: ExchangeRef; to: string } | null = null;
@@ -535,6 +535,7 @@ export async function ask(
     });
     return {
       refused: `It could not be delivered: ${err instanceof Error ? err.message : String(err)}`,
+      fault: true,
     };
   }
 }

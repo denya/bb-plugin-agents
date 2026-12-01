@@ -4,6 +4,7 @@
 import { expect, test } from "bun:test";
 import { setReturnScheduler } from "./exchange.ts";
 import { fakeRuntime, waitFor } from "./fakes.ts";
+import type { MetricEvent } from "./metrics.ts";
 import { newAgentJson } from "./store.ts";
 import type { TurnOutcome } from "./turns.ts";
 import type { NoticeEntry, Task, UserEntry } from "./types.ts";
@@ -19,6 +20,8 @@ async function world(handoff: string, ownWork = false) {
     get: async (a: Record<string, unknown>) => ({ id: a.threadId, environmentId: null }),
     send: async () => ({ delivery: "sent", messageSequence: 1 }),
   });
+  const metrics: MetricEvent[] = [];
+  rt.metric = (_slug: string, ev: MetricEvent) => void metrics.push(ev);
   for (const [slug, name] of [
     [LEAD, "Lead"],
     [DES, "Designer"],
@@ -85,8 +88,8 @@ async function world(handoff: string, ownWork = false) {
   );
   const notices = () =>
     rt.store.view(DES).filter((e): e is NoticeEntry => e.kind === "notice") as NoticeEntry[];
-  await waitFor(() => notices().some((n) => /passed to/.test(n.text)));
-  return { rt, task, notices };
+  await waitFor(() => notices().some((n) => /passed to|came back from/.test(n.text)));
+  return { rt, task, notices, metrics };
 }
 
 test("B-188: Designer's own work names Forge: its result reaches Forge as an ask", async () => {
@@ -109,14 +112,27 @@ test("B-188: Designer's own work names Forge: its result reaches Forge as an ask
 test("B-188: work done for Lead is not handed on to Forge: one hop; one notice, Forge gets nothing", async () => {
   const { rt, notices } = await world(TINK);
   expect(rt.store.view(TINK).filter((e) => e.kind === "user")).toHaveLength(0);
-  expect(notices().at(-1)?.text).toContain("was not passed to");
+  expect(notices().at(-1)?.text).toContain("came back from «Forge»");
   expect(rt.store.require(DES).exchanges.items).toHaveLength(0);
 });
 
-test("a hand-off to an agent already in the request is refused with one notice", async () => {
-  const { rt, notices } = await world(LEAD);
-  expect(notices().at(-1)?.text).toContain("was not passed to");
+test("B-219: a refused hand-off is one grey line, no error notice, one refusal metric", async () => {
+  const { rt, notices, metrics } = await world(LEAD);
+  const handoff = notices().filter((n) => /came back from|passed to/.test(n.text));
+  expect(handoff).toHaveLength(1);
+  expect(handoff[0]).toMatchObject({ level: "info" });
+  expect(handoff[0]?.text).toContain("«UI check of 0.2.61» came back from «Lead»");
+  expect(notices().some((n) => n.level === "error")).toBe(false);
   expect(rt.store.require(DES).exchanges.items).toHaveLength(0);
+  const refusals = metrics.filter((m) => m.kind === "refusal");
+  expect(refusals).toEqual([{ kind: "refusal", check: "handoff", reason: "refused" }]);
+  // Counts and codes only: no text, names or ids.
+  expect(JSON.stringify(refusals)).not.toMatch(/Lead|UI check|t_b181/);
+});
+
+test("B-219: a hand-off that goes through writes no refusal metric", async () => {
+  const { metrics } = await world(TINK, true);
+  expect(metrics.filter((m) => m.kind === "refusal")).toHaveLength(0);
 });
 
 test("B-196: a routine run's result is not handed on", async () => {
