@@ -1,0 +1,30 @@
+{
+  "source": "Recorded from BB's event store on 2026-12-01 (a worker start whose worktree could not be created, B-140). Ids, paths and the brief replaced; types, codes and the error shape kept.",
+  "rows": [
+    {
+      "seq": 1,
+      "type": "client/turn/requested",
+      "createdAt": 1796054529000,
+      "scope": { "kind": "thread" },
+      "data": {
+        "direction": "outbound",
+        "source": "spawn",
+        "requestId": "creq_fixture3",
+        "senderThreadId": null,
+        "originPluginId": "agents",
+        "input": [{ "type": "text", "text": "Brief of the fixture task.", "mentions": [] }]
+      }
+    },
+    {
+      "seq": 7,
+      "type": "system/error",
+      "createdAt": 1796054529600,
+      "scope": { "kind": "thread" },
+      "data": {
+        "code": "thread_provisioning_failed",
+        "message": "Provisioning thread failed",
+        "detail": "git worktree add --no-track -B bb/fixture /tmp/worktrees/fixture feature/missing failed: fatal: invalid reference: feature/missing"
+      }
+    }
+  ]
+}

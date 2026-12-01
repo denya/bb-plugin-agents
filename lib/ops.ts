@@ -643,6 +643,8 @@ export interface TaskView {
   state: Task["state"];
   kind: Task["kind"];
   modelLabel: string;
+  /** B-146/B-147: the one line about a recovery or a model change. */
+  recoveryNote: string | null;
   whereLabel: string;
   createdAt: string;
   startedAt: string | null;
@@ -688,6 +690,7 @@ export function tasksList(rt: Runtime, slug: string): TaskView[] {
     state: t.state,
     kind: t.kind,
     modelLabel: t.modelLabel,
+    recoveryNote: OPEN_STATES.includes(t.state) ? (t.recoveryNote ?? null) : null,
     whereLabel: whereLabel(t, (id) => rt.projectName(id)),
     createdAt: t.createdAt,
     startedAt: t.startedAt,

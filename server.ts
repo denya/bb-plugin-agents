@@ -25,6 +25,7 @@ import {
 import { moreCommands } from "./lib/cliMore.ts";
 import { deleteAgent, listDeleted, restoreAgent } from "./lib/deepArchive.ts";
 import { ask, drainReturns, exchangeRefusal } from "./lib/exchange.ts";
+import { DEFAULT_CHAIN, FABLE_CHAIN } from "./lib/fallback.ts";
 import { find } from "./lib/find.ts";
 import { Hindsight, parseHeaders } from "./lib/hindsight.ts";
 import { newClientKey, sha256 } from "./lib/ids.ts";
@@ -375,6 +376,20 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       description: "Threads whose title matches are client cases too. Empty: none.",
       default: "",
     },
+    // B-147: where work goes on when its model hits a usage limit.
+    fallbackChain: {
+      type: "string",
+      label: "Fallback models",
+      description:
+        "When work stops on a model's usage limit, it goes on on the next model of this row, in order: provider/model, comma-separated; a provider alone means its default model. Empty: no fallback, the agent is told instead.",
+      default: DEFAULT_CHAIN,
+    },
+    fallbackChainFable: {
+      type: "string",
+      label: "Fallback models for work on Fable",
+      description: "The same for work that runs on Fable.",
+      default: FABLE_CHAIN,
+    },
   });
 
   const toSettings = (v: Awaited<ReturnType<typeof settingsHandle.get>>): Settings => ({
@@ -420,6 +435,8 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     verifierConcurrency: Number(v.verifierConcurrency ?? 6),
     clientAgents: String(v.clientAgents ?? ""),
     clientThreadPattern: String(v.clientThreadPattern ?? ""),
+    fallbackChain: String(v.fallbackChain ?? DEFAULT_CHAIN),
+    fallbackChainFable: String(v.fallbackChainFable ?? FABLE_CHAIN),
   });
 
   const settings = toSettings(await settingsHandle.get());

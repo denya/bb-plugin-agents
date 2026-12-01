@@ -1,0 +1,78 @@
+{
+  "source": "Recorded from BB's event store on 2026-12-01 (claude-code on claude-fable-5-2, a per-model limit; the account still had Opus). Ids and prompt text replaced; types, shapes and error texts kept.",
+  "rows": [
+    {
+      "seq": 6,
+      "type": "turn/started",
+      "createdAt": 1796176700000,
+      "scope": { "kind": "turn", "turnId": "fx2-t18" },
+      "data": { "providerThreadId": "pt-fixture-2" }
+    },
+    {
+      "seq": 9,
+      "type": "provider/rateLimits/updated",
+      "createdAt": 1796176700100,
+      "scope": { "kind": "turn", "turnId": "fx2-t18" },
+      "data": {
+        "providerThreadId": "pt-fixture-2",
+        "rateLimits": {
+          "providerId": "claude-code",
+          "status": "blocked",
+          "kind": "subscription-window",
+          "windows": [
+            {
+              "providerKey": "seven_day_overage_included",
+              "label": "Weekly included overage",
+              "status": "blocked",
+              "resetsAtMs": 1796176800000
+            }
+          ],
+          "reachedReason": "seven_day_overage_included",
+          "overageStatus": "rejected",
+          "overageReason": "org_level_disabled"
+        }
+      }
+    },
+    {
+      "seq": 12,
+      "type": "item/completed",
+      "createdAt": 1796176700200,
+      "scope": { "kind": "turn", "turnId": "fx2-t18" },
+      "data": {
+        "providerThreadId": "pt-fixture-2",
+        "item": {
+          "type": "agentMessage",
+          "id": "fx2-i265",
+          "text": "You've hit your Fable limit · resets Dec 2 at 3am (Europe/Madrid). Switch to another model, or manage usage credits at https://claude.ai/settings/usage?from=cc_cli_limit_message, to continue."
+        }
+      }
+    },
+    {
+      "seq": 15,
+      "type": "provider/error",
+      "createdAt": 1796176700300,
+      "scope": { "kind": "turn", "turnId": "fx2-t18" },
+      "data": {
+        "providerThreadId": "pt-fixture-2",
+        "message": "Provider error",
+        "detail": "You've hit your Fable limit · resets Dec 2 at 3am (Europe/Madrid). Switch to another model, or manage usage credits at https://claude.ai/settings/usage?from=cc_cli_limit_message, to continue.",
+        "errorInfo": {
+          "category": "rate-limit",
+          "providerCode": "rate_limit_event",
+          "httpStatusCode": 429
+        }
+      }
+    },
+    {
+      "seq": 16,
+      "type": "turn/completed",
+      "createdAt": 1796176700400,
+      "scope": { "kind": "turn", "turnId": "fx2-t18" },
+      "data": {
+        "providerThreadId": "pt-fixture-2",
+        "status": "failed",
+        "providerCheckpointId": "cp-fixture-2"
+      }
+    }
+  ]
+}

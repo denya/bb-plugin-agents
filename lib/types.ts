@@ -349,6 +349,36 @@ export interface Task {
   startedAt: string | null;
   finishedAt: string | null;
   closedAt: string | null;
+  /**
+   * B-146/B-147: every corrective action the plugin took (a nudge, a restart,
+   * a model switch), saved before the SDK call. The caps count these.
+   */
+  attempts?: Attempt[];
+  /** B-146: a recovery in progress; its late events are expected, not an end. */
+  recovery?: Recovery | null;
+  /** B-146/B-147: the one line the owner sees («runs on Codex: Opus at its limit»). */
+  recoveryNote?: string | null;
+}
+
+export type RecoveryCause = "limit" | "transient" | "error" | "idle" | "stall" | "provisioning";
+
+export interface Attempt {
+  /** The thread the action was taken on (the old one for a restart). */
+  threadId: string | null;
+  provider: string;
+  model: string;
+  cause: RecoveryCause;
+  /** nudge | continue | retry | restart | switch | wait */
+  step: string;
+  revision: number;
+  at: string;
+}
+
+export interface Recovery {
+  phase: "continuing" | "spawning" | "waiting";
+  cause: RecoveryCause;
+  step: string;
+  since: string;
 }
 
 export interface TasksJson {
@@ -579,6 +609,10 @@ export interface Settings {
   clientAgents: string;
   /** A title regex that marks client threads too. Empty: none. */
   clientThreadPattern: string;
+  /** B-147: the fallback chain for work without a row of its own («provider/model:level, …»). */
+  fallbackChain: string;
+  /** B-147: the fallback chain of work on Fable. */
+  fallbackChainFable: string;
 }
 
 /** Limits in characters of the seed's parts; the whole seed is capped by SEED_MAX_CHARS (lib/seed.ts). */

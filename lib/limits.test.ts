@@ -11,12 +11,20 @@ test("limit errors are told apart from other failures", () => {
     "You've hit your usage limit · resets Dec 2 at 3am",
     "You've hit your Fable limit · resets Dec 2 at 3am.",
     "rate limit exceeded",
-    "429 Too Many Requests",
-    "Overloaded",
     "quota exhausted",
+    "RESOURCE_EXHAUSTED: quota",
   ])
     expect(isLimitError(t)).toBe(true);
-  for (const t of ["boom", "permission denied", "The work failed.", "speed limit 30 km/h", null])
+  // B-147: overload and 429 are provider-retry's short waits, not a quota.
+  for (const t of [
+    "boom",
+    "permission denied",
+    "The work failed.",
+    "speed limit 30 km/h",
+    "429 Too Many Requests",
+    "Overloaded",
+    null,
+  ])
     expect(isLimitError(t)).toBe(false);
 });
 
@@ -33,6 +41,8 @@ type Outcome = (slug: string, task: Task, o: TurnOutcome) => Promise<void>;
 
 async function failWith(error: string, over: Partial<Task> = {}): Promise<number> {
   const { rt } = await fakeRuntime({ get: async () => ({ id: "thr_w", environmentId: null }) });
+  // No fallback rows: today's limit wake (B-147 keeps it when no chain is set).
+  rt.settings = { ...rt.settings, fallbackChain: "", fallbackChainFable: "" };
   const task = {
     ref: "t_limit1",
     revision: 1,

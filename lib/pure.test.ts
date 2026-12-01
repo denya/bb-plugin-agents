@@ -276,6 +276,8 @@ test("a failed turn takes its error from provider/error", () => {
       text: "",
       error: "There's an issue with the selected model",
       seq: 3,
+      errorCategory: null,
+      lastText: null,
     },
   ]);
 });

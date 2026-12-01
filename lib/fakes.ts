@@ -50,6 +50,8 @@ export const testSettings: Settings = {
   verifierConcurrency: 6,
   clientAgents: "",
   clientThreadPattern: "",
+  fallbackChain: "claude-code/claude-opus-5-5, codex, acp-antigravity/gemini-4-neon",
+  fallbackChainFable: "claude-code/claude-fable-5-2, claude-code/claude-opus-5-5, codex",
 };
 
 export async function fakeRuntime(

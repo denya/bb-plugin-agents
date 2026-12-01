@@ -6,6 +6,7 @@ import {
   routineItem,
   toggleLabel,
   untilWords,
+  workerItem,
 } from "./background.ts";
 import type { TaskView } from "./ops.ts";
 
@@ -14,6 +15,7 @@ function task(over: Partial<TaskView> & { ref: string; state: TaskView["state"] 
     title: over.ref,
     kind: "text",
     modelLabel: "Opus 5.5",
+    recoveryNote: null,
     whereLabel: "scratch workspace",
     createdAt: "2026-11-30T10:00:00.000Z",
     startedAt: null,
@@ -189,4 +191,19 @@ describe("header toggle and countdown", () => {
     expect(untilWords("2026-11-30T13:00:00.000Z", now)).toBe("in 3 h");
     expect(untilWords("2026-12-02T10:00:00.000Z", now)).toBe("");
   });
+});
+
+test("a recovered worker's row says why (B-146/B-147)", () => {
+  const item = workerItem(
+    task({
+      ref: "t_r",
+      state: "running",
+      modelLabel: "Codex",
+      recoveryNote: "Opus 5.5 is at its limit until 03:00; runs on Codex",
+    }),
+    { used: 1, max: 5 },
+  );
+  expect(item?.detail).toBe(
+    "Working · Codex · Opus 5.5 is at its limit until 03:00; runs on Codex",
+  );
 });

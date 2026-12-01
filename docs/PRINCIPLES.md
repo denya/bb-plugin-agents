@@ -125,6 +125,9 @@ stays fast and cheap however long the topic lives.
     model-routing rules, a row in `<agentsRoot>/routing-defaults.json`, then
     the default worker model setting. Every provider and model pair is checked
     against BB's catalog; a missing one is an error, never a silent fallback.
+    Amendment 2026-12-01 (Lead for the owner, B-147): work that stops on a
+    model's usage limit goes on on the next model of the fallback row in the
+    settings, a model the user picked included, always with a visible line.
 16. **Nothing about the owner is built in.** Prompts say "the user" and "they".
     The user's name (`ownerName`) is an optional setting.
 17. **The plugin speaks English.** Everything the plugin writes (interface,

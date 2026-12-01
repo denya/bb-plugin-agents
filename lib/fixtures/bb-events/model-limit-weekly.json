@@ -1,0 +1,92 @@
+{
+  "source": "Recorded from BB's event store on 2026-12-01 (claude-code, weekly limit). Ids, prompt text and checkpoint ids replaced; types, shapes and error texts kept.",
+  "rows": [
+    {
+      "seq": 1,
+      "type": "client/turn/requested",
+      "createdAt": 1794929038000,
+      "scope": { "kind": "thread" },
+      "data": {
+        "direction": "outbound",
+        "source": "spawn",
+        "requestId": "creq_fixture1",
+        "senderThreadId": null,
+        "originPluginId": "agents",
+        "input": [{ "type": "text", "text": "Brief of the fixture task.", "mentions": [] }]
+      }
+    },
+    {
+      "seq": 13,
+      "type": "turn/started",
+      "createdAt": 1794929040000,
+      "scope": { "kind": "turn", "turnId": "fx1-t1" },
+      "data": { "providerThreadId": "pt-fixture-1" }
+    },
+    {
+      "seq": 19,
+      "type": "item/completed",
+      "createdAt": 1794929041000,
+      "scope": { "kind": "turn", "turnId": "fx1-t1" },
+      "data": {
+        "providerThreadId": "pt-fixture-1",
+        "item": {
+          "type": "agentMessage",
+          "id": "fx1-i1",
+          "text": "You've hit your weekly limit · resets 3am (Europe/Madrid)"
+        }
+      }
+    },
+    {
+      "seq": 22,
+      "type": "provider/error",
+      "createdAt": 1794929041100,
+      "scope": { "kind": "turn", "turnId": "fx1-t1" },
+      "data": {
+        "providerThreadId": "pt-fixture-1",
+        "message": "Provider error",
+        "detail": "You've hit your weekly limit · resets 3am (Europe/Madrid)",
+        "errorInfo": {
+          "category": "rate-limit",
+          "providerCode": "rate_limit_event",
+          "httpStatusCode": 429
+        }
+      }
+    },
+    {
+      "seq": 23,
+      "type": "turn/completed",
+      "createdAt": 1794929041200,
+      "scope": { "kind": "turn", "turnId": "fx1-t1" },
+      "data": {
+        "providerThreadId": "pt-fixture-1",
+        "status": "failed",
+        "providerCheckpointId": "cp-fixture-1"
+      }
+    },
+    {
+      "seq": 24,
+      "type": "provider/rateLimits/updated",
+      "createdAt": 1794929041300,
+      "scope": { "kind": "thread" },
+      "data": {
+        "providerThreadId": "pt-fixture-1",
+        "rateLimits": {
+          "providerId": "claude-code",
+          "status": "blocked",
+          "kind": "subscription-window",
+          "windows": [
+            {
+              "providerKey": "seven_day",
+              "label": "Weekly limit",
+              "status": "blocked",
+              "resetsAtMs": 1794967200000
+            }
+          ],
+          "reachedReason": "seven_day",
+          "overageStatus": "rejected",
+          "overageReason": "org_level_disabled"
+        }
+      }
+    }
+  ]
+}

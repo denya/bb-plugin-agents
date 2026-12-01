@@ -774,6 +774,15 @@ function StatusLine({
       )}
       <span className="min-w-0 truncate font-medium">{entry.title}</span>
       <span className="shrink-0 whitespace-nowrap">· {label}</span>
+      {/* B-146/B-147: why it was restarted, on another model or ended. */}
+      {(running && task?.recoveryNote) || (entry.event === "stopped" && entry.text) ? (
+        <span
+          className="min-w-0 truncate"
+          title={(running ? task?.recoveryNote : entry.text) ?? undefined}
+        >
+          · {running ? task?.recoveryNote : entry.text}
+        </span>
+      ) : null}
       <span className="ml-auto flex shrink-0 gap-0.5">
         {running ? (
           <button

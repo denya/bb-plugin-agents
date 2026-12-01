@@ -76,7 +76,7 @@ export function workerItem(t: TaskView, slots: { used: number; max: number }): W
     return {
       ...base,
       group: "running",
-      detail: [t.state === "starting" ? "Starting" : "Working", t.modelLabel]
+      detail: [t.state === "starting" ? "Starting" : "Working", t.modelLabel, t.recoveryNote]
         .filter(Boolean)
         .join(" · "),
       question: null,

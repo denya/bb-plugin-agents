@@ -20,6 +20,12 @@ export interface TurnOutcome {
   seq: number;
   /** How long the turn ran (turn/completed minus turn/started), when known. */
   ranMs?: number;
+  /** A failed turn: BB's errorInfo.category of its final provider/error (B-147). */
+  errorCategory?: string | null;
+  /** A failed turn: the thread's newest rate-limit report said `blocked` (B-147). */
+  blocked?: { resetsAtMs: number | null } | null;
+  /** A failed turn: the last agent message it wrote (a limit text may be only there). */
+  lastText?: string | null;
 }
 
 const msOf = (v: unknown): number | null => {
@@ -38,6 +44,9 @@ export const TURN_EVENT_TYPES = [
   "turn/completed",
   "item/completed",
   "provider/error",
+  // B-146/B-147: read for classifyFailure and the watchdog, ignored by the reducer.
+  "provider/rateLimits/updated",
+  "system/error",
 ] as const;
 
 const rec = (v: unknown): Record<string, unknown> =>
@@ -66,7 +75,12 @@ function errorText(data: Record<string, unknown>): string | null {
 export function reduceTurns(rows: readonly EventRowLike[]): TurnOutcome[] {
   const open = new Map<
     string,
-    { text: string | null; error: string | null; start: number | null }
+    {
+      text: string | null;
+      error: string | null;
+      category: string | null;
+      start: number | null;
+    }
   >();
   const outcomes: TurnOutcome[] = [];
   for (const row of rows) {
@@ -75,12 +89,16 @@ export function reduceTurns(rows: readonly EventRowLike[]): TurnOutcome[] {
     const data = rec(row.data);
     if (row.type === "turn/started") {
       if (data.parentToolCallId !== undefined && data.parentToolCallId !== null) continue;
-      open.set(turnId, { text: null, error: null, start: msOf(row.createdAt) });
+      open.set(turnId, { text: null, error: null, category: null, start: msOf(row.createdAt) });
       continue;
     }
     const turn = open.get(turnId);
     if (!turn) continue;
     if (row.type === "provider/error") {
+      // A provider error the provider retries itself is not final (B-147).
+      if (data.willRetry === true) continue;
+      const info = rec(data.errorInfo);
+      if (typeof info.category === "string") turn.category = info.category;
       const detail = typeof data.detail === "string" ? data.detail : null;
       const message = typeof data.message === "string" ? data.message : null;
       turn.error = detail ?? message ?? turn.error;
@@ -126,11 +144,50 @@ export function reduceTurns(rows: readonly EventRowLike[]): TurnOutcome[] {
           error: errorText(data) ?? turn.error,
           seq: row.seq,
           ...ran,
+          errorCategory: turn.category,
+          lastText: turn.text,
         });
       }
     }
   }
+  // The rate-limit report may come just after the failed turn: the newest one counts.
+  const limits = newestRateLimits(rows);
+  if (limits?.status === "blocked")
+    for (const o of outcomes)
+      if (o.status === "failed") o.blocked = { resetsAtMs: limits.resetsAtMs };
   return outcomes;
+}
+
+/** The newest provider/rateLimits/updated report in the rows, with its earliest reset. */
+export function newestRateLimits(
+  rows: readonly EventRowLike[],
+): { status: string; resetsAtMs: number | null } | null {
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const r = rows[i] as EventRowLike;
+    if (r.type !== "provider/rateLimits/updated") continue;
+    const rl = rec(rec(r.data).rateLimits);
+    const status = typeof rl.status === "string" ? rl.status : "";
+    const resets = (Array.isArray(rl.windows) ? rl.windows : [])
+      .map((w) => rec(w))
+      .filter((w) => w.status === "blocked" && typeof w.resetsAtMs === "number")
+      .map((w) => w.resetsAtMs as number);
+    return { status, resetsAtMs: resets.length ? Math.max(...resets) : null };
+  }
+  return null;
+}
+
+/** The newest system/error of a thread (process died, provisioning failed). */
+export function newestSystemError(
+  rows: readonly EventRowLike[],
+): { code: string; message: string; detail: string } | null {
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const r = rows[i] as EventRowLike;
+    if (r.type !== "system/error") continue;
+    const d = rec(r.data);
+    const s = (v: unknown) => (typeof v === "string" ? v : "");
+    return { code: s(d.code), message: s(d.message), detail: s(d.detail) };
+  }
+  return null;
 }
 
 /** True when the rows contain a root turn that started but did not finish. */

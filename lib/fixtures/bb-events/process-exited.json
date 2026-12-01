@@ -1,0 +1,23 @@
+{
+  "source": "Shape recorded from BB's event store on 2026-12-01 (system/error rows: provider_process_exited, thread_command_failed). Ids and texts around them replaced. The turn never completes.",
+  "rows": [
+    {
+      "seq": 15,
+      "type": "turn/started",
+      "createdAt": 1795529080000,
+      "scope": { "kind": "turn", "turnId": "fx4-t1" },
+      "data": { "providerThreadId": "pt-fixture-4" }
+    },
+    {
+      "seq": 683,
+      "type": "system/error",
+      "createdAt": 1795530080000,
+      "scope": { "kind": "thread" },
+      "data": {
+        "code": "provider_process_exited",
+        "message": "Provider \"claude-code\" exited unexpectedly with code 0",
+        "detail": ""
+      }
+    }
+  ]
+}

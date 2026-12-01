@@ -27,10 +27,19 @@ import {
   threadQuestionChecker,
 } from "./delegate.ts";
 import { askerOfTurn, returnFor, returnForEnded } from "./exchange.ts";
+import { type Link, linkKey, nextLink, parseChain } from "./fallback.ts";
 import { type FileContext, fileLinks } from "./files.ts";
 import { chatNum, newAttachmentHandle, newTicket } from "./ids.ts";
 import { conversationLanguage, expectedLanguage, wrongScript } from "./language.ts";
-import { isLimitError, LimitWakes } from "./limits.ts";
+import {
+  bookLimit,
+  classifyFailure,
+  isBooked,
+  isLimitError,
+  LimitWakes,
+  readLimitBook,
+  writeLimitBook,
+} from "./limits.ts";
 import type { MemorySync } from "./memsync.ts";
 import { type PermissionMode, spawnModeFor } from "./permission.ts";
 import {
@@ -57,11 +66,13 @@ import { scrub } from "./scrub.ts";
 import { buildSeed, WORKER_RULES } from "./seed.ts";
 import { buildFrontDeskInput, correlationKeysOf, type TextItem } from "./stateblock.ts";
 import type { Store } from "./store.ts";
+import { type Effects, end, revive } from "./taskLife.ts";
 import { runOf } from "./turnRun.ts";
 import {
   cutResult,
   type EventRowLike,
   mixedTurn,
+  newestSystemError,
   parseEnvelope,
   reduceTurns,
   runningTurn,
@@ -78,6 +89,7 @@ import type {
   NeedsYou,
   NewEntry,
   QuestionSettled,
+  RecoveryCause,
   Settings,
   Task,
   TaskEntry,
@@ -85,8 +97,17 @@ import type {
   UserEntry,
   WakeDelivery,
 } from "./types.ts";
+import { OPEN_STATES } from "./types.ts";
 import { threadVerifier, type Verifier, verifierThreads } from "./verify.ts";
 import { extractVis, MAX_VIS_FILE_BYTES, withoutVis, writeVisFiles } from "./vis.ts";
+import {
+  capsAllow,
+  diagnose,
+  minutes,
+  permanentProvisioning,
+  stepsTaken,
+  type ThreadRead,
+} from "./watchdog.ts";
 import { rememberRevealed } from "./workerVisibility.ts";
 
 export type Sdk = BbPluginApi["sdk"];
@@ -124,6 +145,31 @@ export const FRONT_DESK_SKILLS = [
 ];
 export const WORKER_SKILLS = ["agent-worker"];
 export const OTHER_SKILLS = ["agents"];
+
+/** B-147: the message that continues work on the next model of the chain. */
+const CONTINUE_ON_NEW_MODEL =
+  "The previous model hit its usage limit and you now run on another one. Go on with the same work from where it stopped: check what is already done before you redo a step, and never repeat an outward action that already happened.";
+
+/** B-146 W3: an idle worker that ended without a result. */
+const NUDGE_NO_RESULT =
+  "You stopped without a result. Finish the work and end with the result envelope (the STATUS line, the answer, FILES:).";
+
+/** B-146 W4: the continue after a silent step was stopped. */
+const stalledText = (quiet: string) =>
+  `Your last step was silent for ${quiet} and was stopped. Check its effect before you run it again, then go on and finish with the result envelope.`;
+
+/** «03:00» in the given zone (empty: the server's). */
+export function clock(ms: number, timeZone?: string): string {
+  try {
+    return new Intl.DateTimeFormat("en-GB", {
+      hour: "2-digit",
+      minute: "2-digit",
+      ...(timeZone ? { timeZone } : {}),
+    }).format(new Date(ms));
+  } catch {
+    return new Date(ms).toISOString().slice(11, 16);
+  }
+}
 
 export function httpStatus(err: unknown): number | null {
   if (err && typeof err === "object") {
@@ -221,6 +267,11 @@ export function nextToStart(
   if (!first.routine) return first;
   const routineLive = tasks.filter((t) => t.routine && isLive(t) && !t.route).length;
   return routineLive < Math.max(1, maxWorkers - 1) ? first : null;
+}
+
+export interface WorkerOverride {
+  brief?: string;
+  environment?: Pick<WorkerPlan, "projectId" | "environment">;
 }
 
 export interface WorkerPlan {
@@ -1658,9 +1709,35 @@ export class Runtime {
       return;
     }
     const outcomes = reduceTurns(rows);
+    // B-140/B-146: a system/error (provisioning failed, the provider process
+    // died) carries the cause the thread.failed message drops.
+    const sys = newestSystemError(rows);
+    const sysText = sys ? [sys.message, sys.detail].filter(Boolean).join(": ") : null;
     if (outcomes.length === 0 && failure && !rows.some((r) => r.type === "turn/started")) {
       const at = rows[rows.length - 1]?.seq ?? cursor;
-      outcomes.push({ turnId: "start", status: "failed", text: "", error: failure.error, seq: at });
+      outcomes.push({
+        turnId: "start",
+        status: "failed",
+        text: "",
+        error: sysText ?? failure.error,
+        seq: at,
+        errorCategory: sys?.code === "thread_provisioning_failed" ? "provisioning" : null,
+      });
+    } else if (outcomes.length === 0 && failure && info.role === "worker") {
+      // W2 live: the thread failed while its turn was open (the process died,
+      // the daemon disconnected): no turn/completed will come.
+      const open = runningTurn(rows);
+      if (open) {
+        const at = rows[rows.length - 1]?.seq ?? cursor;
+        outcomes.push({
+          turnId: open,
+          status: "failed",
+          text: "",
+          error: sysText ?? failure.error ?? "The thread failed.",
+          seq: at,
+          errorCategory: "thread-error",
+        });
+      }
     }
     if (failure) {
       const last = outcomes[outcomes.length - 1];
@@ -2063,6 +2140,13 @@ export class Runtime {
       const r = quiet
         ? { text: "", vis: [] as string[], plain: "" }
         : await this.resultText(slug, env.text, key(what), task);
+      // B-146/B-147: a recovery or a model change is told in one line of the result.
+      task.recovery = null;
+      if (!quiet && task.recoveryNote) {
+        const line = `(${task.recoveryNote})`;
+        r.text = `${r.text}\n\n${line}`;
+        r.plain = `${r.plain}\n\n${line}`;
+      }
       const ranMs = o.ranMs;
       if (quiet) {
         // handled above: no card unless the routine reports always, no push
@@ -2158,13 +2242,25 @@ export class Runtime {
     } else if (o.status === "empty") {
       terminal = false;
     } else if (o.status === "failed") {
+      // B-146/B-147: a limit, a provider error or a failed start is recovered
+      // before anyone hears of a failure: the work goes on.
+      if (await this.recoverFailed(slug, task, o)) {
+        task.eventCursor = Math.max(task.eventCursor, o.seq);
+        await this.store.saveTasks(slug);
+        return;
+      }
       task.state = "failed";
       task.needsYou = null;
+      task.recovery = null;
       const text = o.error ? scrub(o.error).slice(0, 500) : "The work failed.";
       limitHit = isLimitError(o.error);
       task.result = { status: "failed", text, turnId: o.turnId };
       await this.taskEntry(slug, task, "failed", key("failed"), { text, ranMs: o.ranMs });
       failedText = text;
+    } else if (task.recovery?.step === "continue" && !task.stoppedByPlugin) {
+      // The watchdog stopped a silent step (W4) and its continue is queued:
+      // this interruption is the recovery's own, not an end.
+      terminal = false;
     } else {
       task.needsYou = null;
       if (task.stoppedByPlugin) {
@@ -2212,6 +2308,474 @@ export class Runtime {
       if (failedText !== null)
         await returnFor(this, slug, { kind: "result", task, text: failedText });
       if (task.routine && this.onRoutineSettled) await this.onRoutineSettled(slug, task);
+    }
+  }
+
+  // ----- B-146 watchdog and B-147 fallback ---------------------------------
+
+  /** Runs the effects of a taskLife transition, all in one place (B-164). */
+  async runEffects(slug: string, task: Task, fx: Effects, key: string): Promise<void> {
+    this.pruneTasks(slug);
+    await this.store.saveTasks(slug);
+    if (fx.card) await this.taskEntry(slug, task, fx.card.event, key, { text: fx.card.text });
+    if (fx.drain) await this.drain(slug);
+    if (fx.wake && (task.state === "failed" || task.state === "stopped"))
+      await this.sendWake(slug, task);
+    // A stopped card tells the asker itself (afterEntry); a failed end does here.
+    if (fx.returnText !== null)
+      await returnFor(this, slug, { kind: "result", task, text: fx.returnText });
+    if (fx.routineSettle && this.onRoutineSettled) await this.onRoutineSettled(slug, task);
+  }
+
+  /**
+   * W1: the worker's thread was archived, deleted or is missing. Open work
+   * ends `stopped` with the reason, no restart; finished work is closed as
+   * before. Shared by the live event and the reconcile.
+   */
+  async endGone(slug: string, task: Task, why: "archived" | "deleted" | "missing"): Promise<void> {
+    if (task.state === "closed" || task.state === "stopped") return;
+    if (task.threadId) this.roles.delete(task.threadId);
+    if (!OPEN_STATES.includes(task.state)) {
+      task.state = "closed";
+      task.closedAt = nowIso();
+      task.needsYou = null;
+      await this.store.appendLog(slug, `closed «${task.title}» (thread gone)`);
+      await this.store.saveTasks(slug);
+      await this.taskEntry(slug, task, "closed", `${task.ref}:${task.revision}:closed`);
+      await this.drain(slug);
+      return;
+    }
+    const text = `Ended: its thread was ${why === "missing" ? "removed" : why}.`;
+    await this.store.appendLog(slug, `stopped «${task.title}» (thread ${why})`);
+    const fx = end(task, "stopped", text);
+    await this.runEffects(slug, task, fx, `${task.ref}:${task.revision}:gone`);
+  }
+
+  /** Fails running work after its recovery ladder or the caps ran out. */
+  private async failRecovered(slug: string, task: Task, text: string): Promise<void> {
+    await this.store.appendLog(slug, `failed «${task.title}»: ${text}`);
+    const fx = end(task, "failed", text);
+    await this.runEffects(
+      slug,
+      task,
+      fx,
+      `${task.ref}:${task.revision}:recovery-failed:${task.attempts?.length ?? 0}`,
+    );
+  }
+
+  private recordAttempt(task: Task, cause: RecoveryCause, step: string): void {
+    task.attempts = [
+      ...(task.attempts ?? []),
+      {
+        threadId: task.threadId,
+        provider: task.provider,
+        model: task.model,
+        cause,
+        step,
+        revision: task.revision,
+        at: nowIso(),
+      },
+    ].slice(-30);
+  }
+
+  private capsFor(slug: string, task: Task): { ok: true } | { ok: false; why: string } {
+    return capsAllow(task, this.store.require(slug).tasks.tasks, Date.now());
+  }
+
+  /** Rows waiting in a thread's queue (provider-retry's retry among them); null when unknown. */
+  private async queuedRows(threadId: string): Promise<QueuedRow[] | null> {
+    try {
+      return await this.sdk.threads.queuedMessages.list({ threadId });
+    } catch {
+      return null;
+    }
+  }
+
+  private async deleteQueued(threadId: string, rows: readonly QueuedRow[]): Promise<void> {
+    for (const row of rows)
+      await this.sdk.threads.queuedMessages
+        .delete({ threadId, queuedMessageId: row.id })
+        .catch((e) => this.bb.log.warn(`queued row delete: ${errMessage(e)}`));
+  }
+
+  /** The fallback rows from the settings (B-147). */
+  fallbackRows(): Link[][] {
+    return [
+      parseChain(this.settings.fallbackChain),
+      parseChain(this.settings.fallbackChainFable),
+    ].filter((r) => r.length > 0);
+  }
+
+  /** Resolves a link against BB's catalog; null when the catalog refuses it. */
+  private async resolveLink(
+    task: Task,
+    link: Link,
+  ): Promise<{ provider: string; model: string; label: string } | string> {
+    const { resolveModel } = await import("./tasks.ts");
+    const r = await resolveModel(this, {
+      kind: task.kind,
+      provider: link.provider,
+      ...(link.model ? { model: link.model } : {}),
+      where: task.where,
+    });
+    if ("error" in r) return r.error;
+    return { provider: r.provider, model: r.model, label: r.label };
+  }
+
+  /**
+   * A failed turn of running work: true when the work goes on (a model
+   * switch, a restart, or a wait for provider-retry), false for today's end.
+   */
+  private async recoverFailed(slug: string, task: Task, o: TurnOutcome): Promise<boolean> {
+    if (task.stoppedByPlugin || !task.threadId) return false;
+    const threadId = task.threadId;
+    if (o.errorCategory === "provisioning") {
+      // W6: a start whose workspace could not be made.
+      const detail = o.error ?? "";
+      if (permanentProvisioning(detail)) return false;
+      if (stepsTaken(task, "provisioning") > 0 || !this.capsFor(slug, task).ok) return false;
+      return this.respawn(slug, task, "provisioning", {
+        note: "restarted after its workspace could not be made",
+        reuseEnv: false,
+      });
+    }
+    const cls = classifyFailure(o);
+    if (cls.kind === "limit") return this.fallBack(slug, task, o, cls);
+    if (cls.kind !== "transient") return false;
+    // A provider error: provider-retry decides first (within a minute) and
+    // queues its own retry; the watchdog's next pass takes the ladder from
+    // there (W2 retry → new thread → failed), so the two never run twice.
+    if (!this.capsFor(slug, task).ok) return false;
+    task.recovery = { phase: "waiting", cause: "transient", step: "wait", since: nowIso() };
+    await this.store.appendLog(
+      slug,
+      `«${task.title}»: provider error on ${threadId}, waiting for the retry`,
+    );
+    this.signal(slug, "task");
+    return true;
+  }
+
+  /** B-147: the next model of the chain, or a wait for the limit reset. */
+  private async fallBack(
+    slug: string,
+    task: Task,
+    o: TurnOutcome,
+    cls: { scope: "model" | "account"; resetsAtMs: number | null },
+  ): Promise<boolean> {
+    const threadId = task.threadId as string;
+    const root = this.store.root;
+    const book = await readLimitBook(root);
+    bookLimit(book, task.provider, cls.scope === "model" ? task.model : null, cls.resetsAtMs);
+    await writeLimitBook(root, book).catch((e) =>
+      this.bb.log.warn(`limits.json: ${errMessage(e)}`),
+    );
+    const rows = this.fallbackRows();
+    const caps = this.capsFor(slug, task);
+    const queued = (await this.queuedRows(threadId)) ?? [];
+    const from = task.modelLabel || task.model;
+    const until = cls.resetsAtMs
+      ? ` until ${clock(cls.resetsAtMs, this.settings.routineTimezone)}`
+      : "";
+    if (caps.ok && rows.length > 0) {
+      const tried: Task["attempts"] = [...(task.attempts ?? [])];
+      for (;;) {
+        const choice = nextLink({
+          task: { ...task, attempts: tried },
+          rows,
+          scope: cls.scope,
+          isBooked: (p, m) => isBooked(book, p, m),
+        });
+        for (const s of choice.skipped) this.bb.log.info(`fallback «${task.title}»: skip ${s}`);
+        if (!choice.link) break;
+        const resolved = await this.resolveLink(task, choice.link);
+        if (typeof resolved === "string") {
+          this.bb.log.info(`fallback «${task.title}»: skip ${linkKey(choice.link)}: ${resolved}`);
+          // Counted as tried for this walk only (revision -1 is never capped).
+          tried.push({
+            threadId: null,
+            provider: choice.link.provider,
+            model: choice.link.model ?? "*",
+            cause: "limit",
+            step: "refused",
+            revision: -1,
+            at: new Date(0).toISOString(),
+          });
+          continue;
+        }
+        const note = `${task.pick ? "your pick " : ""}${from} is at its limit${until}; runs on ${resolved.label}`;
+        // provider-retry's own wait on the old model goes: the work moves now.
+        await this.deleteQueued(threadId, queued);
+        const reasoning = choice.link.reasoning ?? task.reasoning;
+        if (resolved.provider === task.provider) {
+          // Same provider, only this model at its limit: the same thread goes on.
+          this.recordAttempt(task, "limit", "switch");
+          revive(task, {
+            model: resolved.model,
+            modelLabel: resolved.label,
+            reasoning,
+            note,
+          });
+          task.recovery = { phase: "continuing", cause: "limit", step: "switch", since: nowIso() };
+          await this.store.saveTasks(slug);
+          await this.store.appendLog(slug, `«${task.title}»: ${note}`);
+          try {
+            await this.sdk.threads.send({
+              threadId,
+              mode: "queue-if-active",
+              model: resolved.model,
+              ...(reasoning ? { reasoningLevel: reasoning } : {}),
+              input: [{ type: "text", text: CONTINUE_ON_NEW_MODEL, mentions: [] }],
+            });
+            this.signal(slug, "task");
+            return true;
+          } catch (err) {
+            this.bb.log.warn(`fallback send failed: ${errMessage(err)}`);
+            return false;
+          }
+        }
+        return this.respawn(slug, task, "limit", {
+          note,
+          reuseEnv: true,
+          to: { ...resolved, reasoning },
+        });
+      }
+    }
+    if (queued.length > 0) {
+      // No model left: provider-retry's queued retry runs after the reset.
+      task.recovery = { phase: "waiting", cause: "limit", step: "wait", since: nowIso() };
+      task.recoveryNote = `waits for the limit reset${until}`;
+      await this.store.appendLog(slug, `«${task.title}»: ${task.recoveryNote}`);
+      this.signal(slug, "task");
+      return true;
+    }
+    this.bb.log.info(`fallback «${task.title}»: no model left after ${o.turnId}`);
+    return false;
+  }
+
+  /**
+   * The work goes on in a new thread: the old one is stopped, its queued rows
+   * deleted and its id fenced (late events are ignored), then a worker starts
+   * in the same workspace with a handover brief.
+   */
+  private async respawn(
+    slug: string,
+    task: Task,
+    cause: RecoveryCause,
+    opts: {
+      note: string;
+      reuseEnv: boolean;
+      to?: { provider: string; model: string; label: string; reasoning: string | null };
+    },
+  ): Promise<boolean> {
+    const old = task.threadId;
+    this.recordAttempt(task, cause, "restart");
+    task.recovery = { phase: "spawning", cause, step: "restart", since: nowIso() };
+    await this.store.saveTasks(slug);
+    const handover = old ? await this.handover(task, old, opts.note) : null;
+    if (old) {
+      await this.sdk.threads.stop({ threadId: old }).catch(() => null);
+      const rows = await this.queuedRows(old);
+      if (rows) await this.deleteQueued(old, rows);
+      this.roles.delete(old);
+    }
+    const environment =
+      opts.reuseEnv && task.environmentId && task.projectId
+        ? {
+            projectId: task.projectId,
+            environment: { type: "reuse" as const, environmentId: task.environmentId },
+          }
+        : null;
+    revive(task, {
+      newThread: true,
+      note: opts.note,
+      ...(opts.to
+        ? {
+            provider: opts.to.provider,
+            model: opts.to.model,
+            modelLabel: opts.to.label,
+            reasoning: opts.to.reasoning,
+          }
+        : {}),
+    });
+    await this.store.saveTasks(slug);
+    await this.store.appendLog(slug, `«${task.title}»: ${opts.note} (new thread)`);
+    const err = await this.spawnWorker(slug, task, true, {
+      ...(handover ? { brief: handover } : {}),
+      ...(environment ? { environment } : {}),
+    });
+    task.recovery = null;
+    await this.store.saveTasks(slug);
+    if (err) {
+      this.bb.log.warn(`restart of «${task.title}» failed: ${err}`);
+      if (task.routine && this.onRoutineSettled) await this.onRoutineSettled(slug, task);
+    }
+    return true;
+  }
+
+  /** The brief of a replacement thread: the work so far, and what not to repeat. */
+  private async handover(task: Task, oldThreadId: string, why: string): Promise<string> {
+    let last = "";
+    try {
+      const rows = await this.listEvents(oldThreadId, 0, ["item/completed"], 5_000);
+      for (const r of rows) {
+        const item = (
+          (r.data ?? {}) as { item?: { type?: string; text?: string; parentToolCallId?: unknown } }
+        ).item;
+        if (item?.type === "agentMessage" && !item.parentToolCallId && item.text) last = item.text;
+      }
+    } catch {
+      // the old thread's rows are unknown: the brief says so
+    }
+    const lines = [
+      task.brief,
+      "",
+      "---",
+      `This work started in an earlier thread, which stopped (${why}). Go on with it here, in the same workspace.`,
+      ...(task.lastInstruction
+        ? ["", `The latest instruction there: ${task.lastInstruction}`]
+        : []),
+      "",
+      last
+        ? `The earlier thread's last message:\n${last.slice(0, 1_500)}`
+        : "The earlier thread left no message.",
+      "",
+      "Already done there: do not repeat it. A step that may have run (a file written, a draft saved, a message sent): check first. Never repeat an outward action that already happened. If unsure, finish with STATUS: question.",
+    ];
+    return lines.join("\n");
+  }
+
+  /** Epoch ms of the thread's newest event row; null when unknown. */
+  private async newestRowAt(threadId: string): Promise<number | null> {
+    try {
+      const rows = (await this.sdk.threads.events.list({
+        threadId,
+        order: "desc",
+        limit: "1",
+      })) as unknown as EventRowLike[];
+      const at = rows[0]?.createdAt;
+      if (typeof at === "number") return at;
+      if (typeof at === "string") {
+        const t = Date.parse(at);
+        return Number.isFinite(t) ? t : null;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * B-146: the model-free sweep over running work, after the events were
+   * read (a late result wins). A failed read is «unknown», never «gone» (B-156).
+   */
+  async watchTasks(slug: string, now = Date.now()): Promise<string[]> {
+    const notes: string[] = [];
+    const record = this.store.require(slug);
+    for (const task of [...record.tasks.tasks]) {
+      if (task.state !== "running" || !task.threadId || task.route) continue;
+      const threadId = task.threadId;
+      let thread: ThreadRead;
+      try {
+        thread = (await this.sdk.threads.get({ threadId })) as unknown as ThreadRead;
+      } catch (err) {
+        thread = httpStatus(err) === 404 ? "missing" : "unknown";
+      }
+      if (this.disposed) return notes;
+      const newestRowAt = typeof thread === "object" ? await this.newestRowAt(threadId) : null;
+      const d = diagnose({ task, thread, newestRowAt, now });
+      if (!d) continue;
+      if (d.w === "W1") {
+        await this.endGone(slug, task, d.why);
+        notes.push(`«${task.title}» ended: its thread was ${d.why}`);
+        continue;
+      }
+      const caps = this.capsFor(slug, task);
+      if (d.w === "W2") {
+        // The thread is in error with no final turn (the process died, the daemon dropped).
+        const step = stepsTaken(task, "error");
+        if (!caps.ok || step >= 2) {
+          await this.failRecovered(
+            slug,
+            task,
+            `failed ${caps.ok ? "after 2 recoveries" : caps.why}: the thread stayed in error`,
+          );
+        } else if (step === 0) {
+          this.recordAttempt(task, "error", "retry");
+          task.recovery = { phase: "waiting", cause: "error", step: "retry", since: nowIso() };
+          task.recoveryNote = "retried after a provider error";
+          await this.store.saveTasks(slug);
+          await this.sdk.threads
+            .retry({ threadId, reason: "The Agents plugin retries a failed worker turn." })
+            .catch((e) => this.bb.log.warn(`threads.retry: ${errMessage(e)}`));
+        } else {
+          await this.respawn(slug, task, "error", {
+            note: "restarted in a new thread after a provider error",
+            reuseEnv: true,
+          });
+        }
+        notes.push(`«${task.title}»: thread in error, step ${step + 1}`);
+        continue;
+      }
+      if (d.w === "W3") {
+        // Idle, no result, nothing queued: one nudge, then failed.
+        const step = stepsTaken(task, "idle");
+        if (!caps.ok || step >= 1) {
+          await this.failRecovered(
+            slug,
+            task,
+            `stopped without a result${caps.ok ? "" : ` (${caps.why})`}`,
+          );
+        } else {
+          this.recordAttempt(task, "idle", "nudge");
+          task.recovery = null;
+          await this.store.saveTasks(slug);
+          await this.sendToWorker(task, NUDGE_NO_RESULT);
+        }
+        notes.push(`«${task.title}»: idle without a result`);
+        continue;
+      }
+      // W4: active, no new event for 30 min (60 with the browser). A stall
+      // never changes the model.
+      const step = stepsTaken(task, "stall");
+      const quiet = minutes(d.quietMs);
+      if (!caps.ok || step >= 2) {
+        if (task.threadId)
+          await this.sdk.threads.stop({ threadId: task.threadId }).catch(() => null);
+        await this.failRecovered(
+          slug,
+          task,
+          `failed after ${quiet} of silence${caps.ok ? ", twice restarted" : ` (${caps.why})`}`,
+        );
+      } else if (step === 0) {
+        this.recordAttempt(task, "stall", "continue");
+        task.recovery = { phase: "continuing", cause: "stall", step: "continue", since: nowIso() };
+        task.recoveryNote = `continued after ${quiet} of silence`;
+        await this.store.saveTasks(slug);
+        await this.sdk.threads.stop({ threadId }).catch(() => null);
+        await this.sendToWorker(task, stalledText(quiet));
+      } else {
+        await this.respawn(slug, task, "stall", {
+          note: `restarted after ${quiet} of silence`,
+          reuseEnv: true,
+        });
+      }
+      notes.push(`«${task.title}»: silent for ${quiet}`);
+    }
+    return notes;
+  }
+
+  private async sendToWorker(task: Task, text: string): Promise<void> {
+    if (!task.threadId) return;
+    try {
+      await this.sdk.threads.send({
+        threadId: task.threadId,
+        mode: "queue-if-active",
+        model: task.model,
+        ...(task.reasoning ? { reasoningLevel: task.reasoning } : {}),
+        input: [{ type: "text", text, mentions: [] }],
+      });
+    } catch (err) {
+      this.bb.log.warn(`watchdog send failed: ${errMessage(err)}`);
     }
   }
 
@@ -2353,7 +2917,13 @@ export class Runtime {
    * queue. `fromQueue`: started later by drain, with no front-desk turn to hear
    * an error (a start in the turn itself reports it to the front desk).
    */
-  async spawnWorker(slug: string, task: Task, fromQueue = false): Promise<string | null> {
+  async spawnWorker(
+    slug: string,
+    task: Task,
+    fromQueue = false,
+    /** B-146 handover: a replacement thread's brief and workspace. */
+    override: WorkerOverride = {},
+  ): Promise<string | null> {
     await this.ensureContext();
     const record = this.store.require(slug);
     const fd = record.agent.frontDesk;
@@ -2379,7 +2949,7 @@ export class Runtime {
     // A routine run shows no started card: a quiet run leaves nothing.
     if (wasQueued && !task.routine)
       await this.taskEntry(slug, task, "started", `${task.ref}:${task.revision}:started`);
-    const plan = await this.planWorker(slug, task);
+    const plan = await this.planWorker(slug, task, override);
     if (typeof plan === "string") {
       this.roles.dropTicket(ticket);
       task.spawnTicket = null;
@@ -2479,9 +3049,13 @@ export class Runtime {
   }
 
   /** Environment and input for a task's worker, from its saved fields. */
-  async planWorker(slug: string, task: Task): Promise<WorkerPlan | string> {
+  async planWorker(
+    slug: string,
+    task: Task,
+    override: WorkerOverride = {},
+  ): Promise<WorkerPlan | string> {
     await this.ensureContext();
-    const where = await this.planWhere(task.where);
+    const where = override.environment ?? (await this.planWhere(task.where));
     if (typeof where === "string") return where;
     const fit = await spawnModeFor(
       this,
@@ -2490,7 +3064,9 @@ export class Runtime {
       this.settings.workerPermissionMode,
     );
     if ("error" in fit) return fit.error;
-    const input: WorkerPlan["input"] = [{ type: "text", text: task.brief, mentions: [] }];
+    const input: WorkerPlan["input"] = [
+      { type: "text", text: override.brief ?? task.brief, mentions: [] },
+    ];
     const records = this.attachmentRecords(slug);
     for (const handle of task.attachments) {
       const rec = records.get(handle);
@@ -2816,14 +3392,9 @@ export class Runtime {
         return;
       }
       const task = this.store.task(info.slug, info.ref ?? "");
-      if (!task || task.state === "closed") return;
-      task.state = "closed";
-      task.closedAt = nowIso();
-      task.needsYou = null;
-      await this.store.appendLog(info.slug, `closed «${task.title}» (thread gone)`);
-      await this.store.saveTasks(info.slug);
-      await this.taskEntry(info.slug, task, "closed", `${task.ref}:${task.revision}:closed`);
-      await this.drain(info.slug);
+      if (!task || task.threadId !== thread.id) return;
+      // B-146 W1: one ending for the live event and the reconcile.
+      await this.endGone(info.slug, task, thread.deletedAt ? "deleted" : "archived");
     });
   }
 
@@ -3272,6 +3843,8 @@ export class Runtime {
       if (!task.threadId || task.state === "closed") continue;
       await this.processThread(slug, task.threadId);
     }
+    // B-146: running work that is gone, in error, idle without a result or silent.
+    notes.push(...(await this.watchTasks(slug)));
     // Routed messages repeat the same search from their intentSeq.
     for (const task of record.tasks.tasks.filter(isRoutedOpen)) {
       try {
