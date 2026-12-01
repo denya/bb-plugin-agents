@@ -11,7 +11,13 @@
 import { expect, test } from "bun:test";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { allowedSpans, publicFiles, scanText, scanTree } from "../scripts/privacy-guard.ts";
+import {
+  allowedSpans,
+  denylistFiles,
+  publicFiles,
+  scanText,
+  scanTree,
+} from "../scripts/privacy-guard.ts";
 
 const root = join(import.meta.dir, "..");
 const read = (p: string) => readFileSync(join(root, p), "utf8");
@@ -38,6 +44,48 @@ test("the guard catches tailnet addresses, home paths and denylisted values", ()
     scanText("package.json", "github.com/someone/repo", ["someone"], ["github.com/someone/repo"]),
   ).toEqual([]);
   expect(allowedSpans(root, "LICENSE").length).toBeGreaterThan(0);
+  // Tailscale IPv6: a device address is caught, the range prefix is not.
+  const v6 = ["fd7a", "115c", "a1e0"].join(":");
+  expect(scan(`dns ${v6}:ab12:4843:cd96:6258:b240`)).toHaveLength(1);
+  expect(scan(`range ${v6}::/48`)).toEqual([]);
+});
+
+test("the guard fails closed in the hooks without a denylist, and checks file names", async () => {
+  const { spawnSync } = await import("node:child_process");
+  const { mkdtemp, writeFile } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const home = await mkdtemp(join(tmpdir(), "guard-home-"));
+  const guard = join(root, "scripts", "privacy-guard.ts");
+  const run = (env: Record<string, string>, ...args: string[]) =>
+    spawnSync("bun", [guard, ...args], {
+      cwd: root,
+      encoding: "utf8",
+      env: { ...process.env, HOME: home, BB_AGENTS_PRIVATE_DENYLIST: "", ...env },
+    });
+  // No denylist anywhere (a worktree of this repo may still have a .private-denylist in
+  // the main checkout: only assert when none is found).
+  const prev = process.env.HOME;
+  process.env.HOME = home;
+  const none = denylistFiles(root).length === 0;
+  process.env.HOME = prev;
+  if (none) expect(run({}, "--staged").status).toBe(1);
+  // A named list that does not exist: refused in every mode.
+  expect(run({ BB_AGENTS_PRIVATE_DENYLIST: join(home, "missing") }, "--staged").status).toBe(1);
+  // An empty list is a deliberate «no private values».
+  await writeFile(join(home, "empty"), "");
+  expect(run({ BB_AGENTS_PRIVATE_DENYLIST: join(home, "empty") }, "--staged").status).toBe(0);
+  // A bad mode or a mode without its argument is an error, not a tree scan.
+  expect(run({ BB_AGENTS_PRIVATE_DENYLIST: join(home, "empty") }, "--nope").status).toBe(2);
+  expect(run({ BB_AGENTS_PRIVATE_DENYLIST: join(home, "empty") }, "--range").status).toBe(2);
+  // File names: a private value in a path is a hit.
+  expect(
+    scanText(
+      "docs/example-laptop.md (file name)",
+      "docs/example-laptop.md",
+      ["example-laptop"],
+      [],
+    ),
+  ).toHaveLength(1);
 });
 
 test("prompts, skills, code and docs use they, not he/his/him, for the user", () => {

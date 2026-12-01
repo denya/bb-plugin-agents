@@ -37,11 +37,14 @@ import {
 import {
   ask,
   askerOfTurn,
+  boundFolders,
+  insideFolders,
   ROUTINE_CODE_BAN,
   returnFor,
   returnForEnded,
   returnsTo,
   routineOrigin,
+  routineRootOf,
 } from "./exchange.ts";
 import { chainAfter, type Link, linkKey, nextLink, parseRows } from "./fallback.ts";
 import { type FileContext, fileLinks } from "./files.ts";
@@ -3766,14 +3769,32 @@ export class Runtime {
             environment: { type: "reuse" as const, environmentId: h.environmentId },
           }
         : null;
-    // B-214 backstop (restored for 0.3.2): routine lineage runs only in the personal workspace.
+    // B-214 backstop (0.3.2): routine lineage gets code work or a code-capable
+    // place only in a folder bound to the routine's agent,
+    // checked here on the real folders the worker would get, after symlinks.
+    const lineage = routineOrigin(task);
+    const codeish =
+      task.kind === "code" ||
+      !!kept ||
+      !!override.environment ||
+      ["edit", "write", "reuse"].includes(task.where.mode);
+    const folders = lineage && codeish ? boundFolders(this, routineRootOf(slug, task)) : [];
     if (
-      routineOrigin(task) &&
-      (kept || override.environment || ["edit", "write", "reuse"].includes(task.where.mode))
+      lineage &&
+      codeish &&
+      (!folders.length ||
+        override.environment ||
+        !["edit", "write"].includes(task.where.mode) ||
+        (kept && !(await this.projectInFolders(kept.projectId, null, folders))))
     )
       return ROUTINE_CODE_BAN;
     const where = override.environment ?? kept ?? (await this.planWhere(task.where));
     if (typeof where === "string") return where;
+    const place = await this.placeFoldersOf(where);
+    if (place) task.placeFolders = place;
+    else delete task.placeFolders;
+    if (lineage && codeish && !(place?.length && place.every((f) => insideFolders(f, folders))))
+      return ROUTINE_CODE_BAN;
     const fit = await spawnModeFor(
       this,
       task.provider,
@@ -3791,6 +3812,50 @@ export class Runtime {
       input.push({ type: rec.type, path: rec.path, sourceProjectId: rec.sourceProjectId });
     }
     return { ...where, ...fit, input };
+  }
+
+  /**
+   * 0.3.2: the real folders a planned worker writes in: the folder itself for
+   * where: write, the project's source folders on that machine for a worktree
+   * (where: edit) or a kept environment. Null for the personal workspace.
+   */
+  async placeFoldersOf(where: {
+    projectId: string;
+    environment: WorkerPlan["environment"];
+  }): Promise<string[] | null> {
+    const env = where.environment as {
+      type?: string;
+      hostId?: string;
+      workspace?: { type?: string; path?: string };
+    };
+    if (env.type === "host" && env.workspace?.type === "unmanaged" && env.workspace.path)
+      return [await canonicalPath(env.workspace.path)];
+    if (env.type === "host" && env.workspace?.type === "managed-worktree")
+      return this.projectFolders(where.projectId, env.hostId ?? null);
+    if (env.type === "reuse") return this.projectFolders(where.projectId, null);
+    return null;
+  }
+
+  /** A project's source folders (canonical), on one machine or all; [] when unknown. */
+  async projectFolders(projectId: string, hostId: string | null): Promise<string[]> {
+    try {
+      const project = await this.sdk.projects.get({ projectId });
+      const out: string[] = [];
+      for (const src of project.sources)
+        if (!hostId || src.hostId === hostId) out.push(await canonicalPath(src.path));
+      return out;
+    } catch {
+      return [];
+    }
+  }
+
+  async projectInFolders(
+    projectId: string,
+    hostId: string | null,
+    folders: readonly string[],
+  ): Promise<boolean> {
+    const own = await this.projectFolders(projectId, hostId);
+    return own.length > 0 && own.every((f) => insideFolders(f, folders));
   }
 
   attachmentRecords(slug: string): Map<string, AttachmentRecord> {

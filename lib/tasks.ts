@@ -14,10 +14,13 @@ import {
   technicalDelegateOfTurn,
 } from "./delegate.ts";
 import {
+  boundFolders,
   exchangeBriefLine,
   exchangeOfTurn,
+  routineBannedTask,
   routineLineage,
   turnEntry,
+  turnRoutineRoot,
   wakeTask,
 } from "./exchange.ts";
 import { sourceLines } from "./find.ts";
@@ -375,7 +378,10 @@ export async function startTask(
   }
   // B-168: a known matter goes on in its own record and thread, whenever it comes.
   const matterTitle =
-    args.matter?.trim() && matterApplies(args.kind, !!routineBornWake(rt, slug))
+    args.matter?.trim() &&
+    // 0.3.2 (Security, critical): no matter in routine lineage, so a use never
+    // tells a live code worker past the gates (tellTask with matterUse).
+    matterApplies(args.kind, !!routineBornWake(rt, slug) || routineLineage(rt, slug))
       ? scrub(args.matter.trim()).slice(0, 120)
       : null;
   const key = matterTitle ? matterKey(matterTitle) || null : null;
@@ -651,6 +657,14 @@ export async function tellTask(
   // Approvals travel on a follow-up only from the user's own message, never from a
   // wake (it could move one task's approval to another).
   await approveForTurn(rt, slug, args.authorised);
+  // 0.3.2 (Security, critical): whatever path reaches here (a tool call, a
+  // matter's next use), routine lineage never steers code work outside the
+  // folders bound to the routine's agent.
+  const root = turnRoutineRoot(rt, slug);
+  if (root !== null) {
+    const ban = routineBannedTask(rt.store.task(slug, args.ref), boundFolders(rt, root));
+    if (ban) throw new Error(ban);
+  }
   if (
     args.authorised?.length &&
     turnEntry(rt, slug)?.sender.kind !== "user" &&
