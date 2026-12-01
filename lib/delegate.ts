@@ -75,11 +75,13 @@ export function delegateOfTurn(rt: Runtime, slug: string): string | null {
   const e = turnEntry(rt, slug);
   if (e?.sender.kind !== "agent") return null;
   if (e.sender.exchange.depth !== 1) return null;
-  // A result, a routed question or edit, and a verdict carry another agent's words (B-174).
+  // A result, a routed question or edit, and a verdict carry another agent's words (B-174);
+  // B-220: a returned request is the plugin's text with the receiver's reason in it.
   if (
     e.sender.returnOf?.kind === "result" ||
     e.sender.returnOf?.kind === "question" ||
-    e.sender.returnOf?.kind === "verdict"
+    e.sender.returnOf?.kind === "verdict" ||
+    e.sender.returnOf?.kind === "returned"
   )
     return null;
   const from = e.sender.exchange;

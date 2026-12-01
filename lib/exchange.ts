@@ -126,7 +126,14 @@ async function returnToOwner(
   owner: string,
   item: ExchangeItem,
   reason: ReturnReason,
-  opts: { pointer?: string | undefined; detail?: string; wake?: boolean } = {},
+  opts: {
+    pointer?: string | undefined;
+    detail?: string;
+    wake?: boolean;
+    /** Provenance of what came back (a work result), on top of the request's own. */
+    origin?: ExchangeRef["origin"] | undefined;
+    tainted?: boolean | undefined;
+  } = {},
 ): Promise<void> {
   const who = nameOfSlug(rt, item.to);
   const tried = item.visited.filter((s) => s !== owner).map((s) => nameOfSlug(rt, s));
@@ -149,6 +156,10 @@ async function returnToOwner(
     title: null,
     key: `${item.id}:returned`,
     reason,
+    // The return keeps how the request began: a routine-born or tainted
+    // request never comes back as a clean turn (B-209).
+    ...((opts.origin ?? item.origin) ? { origin: opts.origin ?? item.origin } : {}),
+    ...(opts.tainted || item.tainted ? { tainted: true } : {}),
   });
 }
 
@@ -168,7 +179,13 @@ async function applyEvent(
   owner: string,
   id: string,
   event: RequestEvent,
-  opts: { now?: number; detail?: string; wake?: boolean } = {},
+  opts: {
+    now?: number;
+    detail?: string;
+    wake?: boolean;
+    origin?: ExchangeRef["origin"] | undefined;
+    tainted?: boolean | undefined;
+  } = {},
 ): Promise<{ item: ExchangeItem; effects: Effect[] } | null> {
   const items = rt.store.get(owner)?.exchanges.items;
   const at = items?.findIndex((i) => i.id === id) ?? -1;
@@ -185,6 +202,8 @@ async function applyEvent(
         pointer: fx.pointer,
         ...(opts.detail ? { detail: opts.detail } : {}),
         ...(opts.wake === false ? { wake: false } : {}),
+        origin: opts.origin,
+        tainted: opts.tainted,
       });
     else if (fx.kind === "fault")
       await rt.append(owner, {
@@ -460,6 +479,15 @@ function sourceOf(
     }
     if (e.sender.kind === "agent") {
       const asker = rt.store.get(e.sender.slug)?.agent.name ?? e.sender.slug;
+      // B-220: a re-ask from a returned request quotes that request's own source.
+      if (e.sender.returnOf?.kind === "returned") {
+        const back = returnedOfTurn(rt, from);
+        if (back?.source)
+          return {
+            ...back.source,
+            ...(back.userSource ? { user: back.userSource } : {}),
+          };
+      }
       if (e.sender.returnOf)
         return {
           label: `what the agent «${asker}» sent back to the agent «${name}», not the user's words`,
@@ -515,6 +543,8 @@ export async function ask(
   const to = findAgent(rt, args.agent);
   // Row 5: the receiver tried to pass the request on; it goes back to its asker.
   let redirect: { owner: string; id: string; to: string } | null = null;
+  // Row 2: why an open was refused, for the metric (null: not a row-2 refusal).
+  let refusal: ReturnReason | null = "blocked";
   // Step 1, asker's queue: checks, the item, the outgoing line.
   const step1 = await rt.store.run(
     from,
@@ -559,6 +589,7 @@ export async function ask(
         };
       if (ctx && (chain.includes(to) || depth > MAX_DEPTH)) {
         const origin = nameOfSlug(rt, ctx.asker);
+        refusal = null;
         if (opts.handoff)
           return {
             refused: `Not passed on: a request goes one agent far. Your result goes back to «${origin}» by itself; say in it who should get it.`,
@@ -584,7 +615,7 @@ export async function ask(
       if (back) {
         const why = reaskRefusal(back, rt.store.require(from).exchanges.items, to);
         if (why) {
-          rt.metric(from, { kind: "refusal", check: "send", reason: "redirect-spent" });
+          refusal = "redirect-spent";
           return { refused: `Not sent: ${why}. ${RETURN_EXITS}` };
         }
       }
@@ -593,6 +624,7 @@ export async function ask(
       // B-141: an ask that was never delivered or whose work failed does not count.
       const pair = since(PAIR_WINDOW).filter((i) => i.to === to && countsForPair(i));
       const pairMax = delegatesOf(rt, to).includes(from) ? PAIR_MAX_DELEGATE : PAIR_MAX;
+      refusal = "cap";
       if (pair.length >= pairMax) {
         const oldest = Math.min(...pair.map((i) => Date.parse(i.askedAt)));
         const at = oldest + PAIR_WINDOW;
@@ -609,12 +641,33 @@ export async function ask(
       const day = since(DAY).length;
       if (day >= rt.settings.agentAsksPerDay)
         return { refused: capRefusal("today", day, rt.settings.agentAsksPerDay, DAY_SETTING) };
+      refusal = "blocked";
       const src = sourceOf(rt, from, args.about, opts.direct ? args.request : null);
       if (!src)
         return {
           refused:
             "There is nothing to pass on: name a result of yours with `about`, or ask in reply to the user's message.",
         };
+      // How this turn began goes with the request: the receiver's delegate
+      // rights depend on it (lib/delegate.ts). A direct test call has no turn.
+      // B-196 (Security's audit H3): a hand-off carries a worker's result, which
+      // is data the worker read and wrote, never a clean request.
+      // B-220: a re-ask keeps the returned request's origin and taint.
+      const sent: Pick<ExchangeRef, "origin" | "tainted"> = opts.direct
+        ? {}
+        : opts.handoff
+          ? { origin: "wake", tainted: true }
+          : {
+              origin: back?.origin ?? turnOrigin(rt, from),
+              // B-196: a routine run reads outside text by design, and a request
+              // «about» a routine run's work carries that text: data, not a clean ask.
+              ...(back?.tainted ||
+              isTainted(rt, from) ||
+              turnOrigin(rt, from) === "routine" ||
+              aboutRoutine(rt, from, args.about)
+                ? { tainted: true }
+                : {}),
+            };
       const id = newExchangeId();
       const item: ExchangeItem = {
         id,
@@ -626,6 +679,10 @@ export async function ask(
         askedAt: new Date(now).toISOString(),
         results: 0,
         ...opened(id, now, back, from, to),
+        ...(sent.origin ? { origin: sent.origin } : {}),
+        ...(sent.tainted ? { tainted: true } : {}),
+        source: { label: src.label, quote: src.quote.slice(0, SOURCE_MAX) },
+        ...(src.user ? { userSource: src.user } : {}),
       };
       items.push(item);
       await rt.store.saveExchanges(from);
@@ -638,24 +695,6 @@ export async function ask(
         exchange: item.id,
         eventKey: `${item.id}:out`,
       });
-      // How this turn began goes with the request: the receiver's delegate
-      // rights depend on it (lib/delegate.ts). A direct test call has no turn.
-      // B-196 (Security's audit H3): a hand-off carries a worker's result, which
-      // is data the worker read and wrote, never a clean request.
-      const sent: Pick<ExchangeRef, "origin" | "tainted"> = opts.direct
-        ? {}
-        : opts.handoff
-          ? { origin: "wake", tainted: true }
-          : {
-              origin: turnOrigin(rt, from),
-              // B-196: a routine run reads outside text by design, and a request
-              // «about» a routine run's work carries that text: data, not a clean ask.
-              ...(isTainted(rt, from) ||
-              turnOrigin(rt, from) === "routine" ||
-              aboutRoutine(rt, from, args.about)
-                ? { tainted: true }
-                : {}),
-            };
       return {
         item,
         text: composeAsk(me.name, args.request, src),
@@ -665,6 +704,8 @@ export async function ask(
     },
   );
   if ("refused" in step1) {
+    const code = refusal as ReturnReason | null;
+    if (code) rt.metric(from, { kind: "request", ev: "refused", reason: code });
     const d = redirect as { owner: string; id: string; to: string } | null;
     // The asker's queue, after the receiver's step (one queue at a time).
     if (d && rt.store.get(d.owner))
@@ -834,7 +875,7 @@ async function deliverReturn(rt: Runtime, r: PendingReturn): Promise<void> {
         r.kind === "answer"
           ? { type: "answer" }
           : { type: "result", final: r.final !== false, failed: !!r.failed },
-        { detail: r.text },
+        { detail: r.text, origin: r.origin, tainted: r.tainted },
       );
       if (!applied) return null;
       item = applied.item;
@@ -903,6 +944,8 @@ async function deliverReturned(rt: Runtime, r: PendingReturn): Promise<void> {
         asker: r.asker,
         depth: item?.depth ?? 1,
         chain: item?.chain ?? [r.asker, r.from],
+        ...(r.origin ? { origin: r.origin } : {}),
+        ...(r.tainted ? { tainted: true } : {}),
       },
       returnOf: { kind: "returned", title: null },
     },
@@ -1180,7 +1223,16 @@ export async function requestTimers(rt: Runtime, now = Date.now()): Promise<void
         sender: {
           kind: "agent",
           slug: owner,
-          exchange: { id: item.id, asker: owner, depth: item.depth, chain: item.chain },
+          exchange: {
+            id: item.id,
+            asker: owner,
+            depth: item.depth,
+            chain: item.chain,
+            // The reminder carries the request's own provenance, never more rights.
+            ...(item.origin ? { origin: item.origin } : {}),
+            ...(item.tainted ? { tainted: true } : {}),
+          },
+          ...(item.userSource ? { userSource: item.userSource } : {}),
         },
       })
       .catch((e: unknown) => rt.bb.log.warn(`nudge ${item.id}: ${String(e)}`));

@@ -855,6 +855,12 @@ export interface ExchangeItem extends RequestCore {
   chain: string[];
   /** Set by the load-time migration of an item written before B-220. */
   migrated?: true;
+  /** B-220: how the asking turn began; a nudge, a return and a re-ask keep it. */
+  origin?: ExchangeRef["origin"];
+  tainted?: boolean;
+  /** B-220: the source quoted at open; a re-ask quotes it again, never the return's text. */
+  source?: { label: string; quote: string };
+  userSource?: { text: string; ts: string };
   /** Return keys already delivered here (replay is then a no-op). */
   delivered?: string[];
   /** B-142: the exchange of the turn this ask was sent from (one hop up), if any. */

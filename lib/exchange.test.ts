@@ -795,7 +795,9 @@ test("B-141: a return of failed work lets the asker ask that agent again; a turn
     exchange: { asker: "sandbox-a", depth: 1, chain: ["sandbox-a", "sandbox-b"] },
   });
   expect(again.sender.kind === "agent" && again.sender.exchange.id).not.toBe(firstX?.id);
-  expect(again.text).toContain("sent back to the agent «SANDBOX A»");
+  // B-220: the retry quotes the request's own source, not the return.
+  expect(again.text).toContain("the user's message in the chat of SANDBOX A");
+  expect(again.text).toContain("«Попроси B.»");
   // B-188: a nested asker (C → A) cannot pass C's request on to B: one hop.
   await userSays(rt, "sandbox-c", "Попроси A.");
   await ask(rt, "sandbox-c", { agent: "sandbox-a", request: "A, узнай у B." });
@@ -1136,4 +1138,59 @@ test("B-220: delivery failure is a red fault and resolves the request at once, w
   const notices = rt.store.view("sandbox-a").filter((e) => e.kind === "notice");
   expect(notices.map((e) => (e.kind === "notice" ? e.level : ""))).toEqual(["error", "info"]);
   expect(rt.store.require("sandbox-a").exchanges.outbox ?? []).toEqual([]);
+});
+
+test("B-220: a nudge carries the request's provenance: a tainted ask to a delegate gives no delegate rights", async () => {
+  const { delegateOfTurn } = await import("./delegate.ts");
+  for (const tainted of [false, true]) {
+    const rt = await world();
+    rt.store.require("sandbox-b").agent.delegates = ["sandbox-a"];
+    await userSays(rt, "sandbox-a", "Попроси B.");
+    const t0 = Date.now();
+    await ask(rt, "sandbox-a", { agent: "sandbox-b", request: "Сделай." }, { now: t0 });
+    const item = rt.store.require("sandbox-a").exchanges.items[0] as { tainted?: boolean };
+    if (tainted) item.tainted = true;
+    await requestTimers(rt, t0 + 16 * MIN);
+    const nudge = lastUser(rt, "sandbox-b");
+    expect(nudge.text).toContain("Reminder");
+    runTurn(rt, "sandbox-b", nudge.id);
+    expect(delegateOfTurn(rt, "sandbox-b")).toBe(tainted ? null : "sandbox-a");
+  }
+});
+
+test("B-220: a returned request keeps its origin and taint; the re-ask quotes the original source, not the return", async () => {
+  const { delegateOfTurn } = await import("./delegate.ts");
+  const rt = await world();
+  rt.store.require("sandbox-a").agent.delegates = ["sandbox-b"];
+  await userSays(rt, "sandbox-a", "Ника подтвердила заказ на 7 штук.");
+  const t0 = Date.now();
+  await ask(rt, "sandbox-a", { agent: "sandbox-b", request: "Запиши заказ." }, { now: t0 });
+  const item = rt.store.require("sandbox-a").exchanges.items[0] as {
+    origin?: string;
+    tainted?: boolean;
+    source?: { quote: string };
+  };
+  expect(item.origin).toBe("user");
+  expect(item.source?.quote).toContain("Ника подтвердила заказ на 7 штук.");
+  // As if a routine run had sent it.
+  item.origin = "routine";
+  item.tainted = true;
+  await requestTimers(rt, t0 + 31 * MIN);
+  await drainReturns(rt);
+  const [wake] = returnedWakes(rt, "sandbox-a");
+  expect(wake?.sender).toMatchObject({ exchange: { origin: "routine", tainted: true } });
+  runTurn(rt, "sandbox-a", (wake as UserEntry).id);
+  // The returned turn is never a delegate's request, even from a delegate.
+  expect(delegateOfTurn(rt, "sandbox-a")).toBeNull();
+  // Routine lineage holds: the ask goes, with the routine note (B-214).
+  expect(
+    await ask(rt, "sandbox-a", { agent: "sandbox-c", request: "Запиши заказ." }),
+  ).toMatchObject({
+    state: "sent",
+    note: expect.stringContaining("routine run"),
+  });
+  const toC = lastUser(rt, "sandbox-c");
+  expect(toC.sender).toMatchObject({ exchange: { origin: "routine", tainted: true } });
+  expect(toC.text).toContain("«Ника подтвердила заказ на 7 штук.»");
+  expect(toC.text).not.toContain("Not done");
 });

@@ -16,20 +16,20 @@ export type MetricEvent =
       kind: "refusal";
       /** B-219: `handoff` is a worker's result another agent's checks sent back; `tool` a front-desk tool's pre-check. */
       check: "send" | "approval" | "followup" | "handoff" | "tool";
-      reason:
-        | "fail"
-        | "outage"
-        | "duplicate"
-        | "match"
-        | RefusalCode
-        | "refused"
-        | "undeliverable"
-        | "redirect-spent";
+      reason: "fail" | "outage" | "duplicate" | "match" | RefusalCode | "refused" | "undeliverable";
     }
   /** B-220: one step of a request between agents (codes and counts only). */
   | {
       kind: "request";
-      ev: "open" | "redirect" | "nudge" | "resolve" | "late" | "illegal" | "sink-missed";
+      ev:
+        | "open"
+        | "refused"
+        | "redirect"
+        | "nudge"
+        | "resolve"
+        | "late"
+        | "illegal"
+        | "sink-missed";
       origin?: string;
       resolution?: string;
       reason?: string;
@@ -110,6 +110,8 @@ export interface Stats {
 
 export interface RequestStats {
   opened: number;
+  /** Row 2: opens refused by a check, by code (blocked, cap, redirect-spent). */
+  refused: Record<string, number>;
   /** By `resolution` or `resolution/reason`. */
   resolved: Record<string, number>;
   redirects: number;
@@ -182,6 +184,7 @@ export async function readStats(root: string, days = 7, now = Date.now()): Promi
     probes: {},
     requests: {
       opened: 0,
+      refused: {},
       resolved: {},
       redirects: 0,
       nudges: 0,
@@ -242,7 +245,10 @@ export async function readStats(root: string, days = 7, now = Date.now()): Promi
       case "request": {
         const q = s.requests;
         if (l.ev === "open") q.opened += 1;
-        else if (l.ev === "redirect") q.redirects += 1;
+        else if (l.ev === "refused") {
+          const k = l.reason ?? "?";
+          q.refused[k] = (q.refused[k] ?? 0) + 1;
+        } else if (l.ev === "redirect") q.redirects += 1;
         else if (l.ev === "nudge") q.nudges += 1;
         else if (l.ev === "late") q.late += 1;
         else if (l.ev === "illegal") q.illegal += 1;
@@ -352,14 +358,18 @@ const mins = (ms: number) => `${Math.round(ms / 60_000)} min`;
 /** B-220: requests between agents, by outcome; none → no lines. */
 export function requestLines(q: RequestStats): string[] {
   const total = Object.values(q.resolved).reduce((a, b) => a + b, 0);
-  if (!q.opened && !total) return [];
+  const refused = Object.entries(q.refused)
+    .sort((a, b) => b[1] - a[1])
+    .map(([k, n]) => `${k} ${n}`)
+    .join(", ");
+  if (!q.opened && !total && !refused) return [];
   const by = Object.entries(q.resolved)
     .sort((a, b) => b[1] - a[1])
     .map(([k, n]) => `${k} ${n}`)
     .join(", ");
   const returned = (r: string) => q.resolved[`returned/${r}`] ?? 0;
   return [
-    `Requests between agents: ${q.opened} opened, ${total} resolved${by ? ` (${by})` : ""}.`,
+    `Requests between agents: ${q.opened} opened, ${total} resolved${by ? ` (${by})` : ""}${refused ? `; not sent: ${refused}` : ""}.`,
     `- redirects ${q.redirects}; returns at the hop limit ${returned("redirect-spent")}, no reply ${returned("no-reply")}, work expired ${returned("work-expired")}; nudges ${q.nudges}; late results ${q.late}${q.illegal ? `; ignored events ${q.illegal}` : ""}${q.sinkMissed ? `; outcomes with no sink ${q.sinkMissed}` : ""}.`,
     ...(q.ms.length
       ? [`- time to resolve: p50 ${mins(pct(q.ms, 50))}, p90 ${mins(pct(q.ms, 90))}.`]
