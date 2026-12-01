@@ -18,7 +18,13 @@ git push -q origin main
 git tag "$tag"
 git push -q origin "$tag"
 keys=$(git log --format=%B ${prev:+"$prev"..}HEAD | grep -oE 'AGT-[0-9]+' | sort -u)
+# Only cards whose work is finished (In Progress or In Review); a card left in
+# Next or Backlog shipped only a part and stays open.
 for k in $keys; do
-  bb tasks update "$k" --status done >/dev/null && echo "$k → done"
+  st=$(bb tasks show "$k" --json 2>/dev/null | jq -r '(.task // .).status // empty')
+  case "$st" in
+    in_progress|in_review) bb tasks update "$k" --status done >/dev/null && echo "$k → done" ;;
+    *) echo "$k stays ${st:-unknown}" ;;
+  esac
 done
 echo "released $tag (${prev:-start}..HEAD): $(echo $keys | wc -w | tr -d ' ') cards"
