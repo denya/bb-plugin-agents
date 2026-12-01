@@ -12,6 +12,10 @@
   Telegram, WhatsApp or Gmail (drafts only). Re-run
   `scripts/install-protect-plugin.sh`; see docs/PROTECT-PLUGIN.md.
 - Unpublished history no longer holds an address or login of the owner.
+- The search button keeps its 44 px hit area at every width (AGT-190).
+- Agent message stacks always show their count and time span, even in a
+  narrow column, and folding one at the end of the chat keeps its header in
+  place (AGT-183).
 
 ## 0.3.1 — bugfix
 

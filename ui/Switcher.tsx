@@ -73,7 +73,9 @@ export function mountSwitcherKey({ signal }: { signal: AbortSignal }): () => voi
   return () => window.removeEventListener("keydown", onKey, { capture: true });
 }
 
-/** The header button: one tap, also on a phone. */
+/** The header button: one tap, also on a phone. Its hit area is 44 px at
+ *  every width (28 + 2×8 on a phone, 32 + 2×6 from sm), and takes as little
+ *  as it can of the Starred button next to it. */
 export function SwitcherButton({ className }: { className: string }) {
   return (
     <button
@@ -81,7 +83,7 @@ export function SwitcherButton({ className }: { className: string }) {
       aria-label="Switch agent"
       title="Switch agent (⌘K)"
       onClick={() => toggleSwitcher()}
-      className={`${className} relative before:absolute before:-inset-2 before:content-[''] sm:before:hidden`}
+      className={`${className} relative before:absolute before:-inset-2 before:content-[''] sm:before:-inset-1.5`}
     >
       <Icon name="Search" className="size-4" />
     </button>
