@@ -217,7 +217,7 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
     }),
     set: cliCommand({
       summary:
-        "Change an agent: --section <name> | --no-section, --model, --provider, --reasoning, --emoji, --tags, --sync on|off, --delegates <agents> | --no-delegates, --notes-limit <n> | default",
+        "Change an agent: --section <name> | --no-section, --model, --provider, --reasoning, --emoji, --tags, --sync on|off, --delegates <agents> | --no-delegates, --areas <keys> | --no-areas, --notes-limit <n> | default",
       positionals: [{ name: "slug", description: "Agent slug", required: true }],
       options: {
         section: { type: "string", description: "Section name" },
@@ -237,6 +237,12 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
             "Agent slugs, comma-separated, whose requests count as yours for technical work",
         },
         "no-delegates": { type: "boolean", description: "Remove all delegates" },
+        areas: {
+          type: "string",
+          description:
+            "Area keys this agent owns, comma-separated (one owner per key), e.g. plugin-code,security",
+        },
+        "no-areas": { type: "boolean", description: "Remove all areas" },
         "notes-limit": {
           type: "string",
           description: "Notes limit in characters (1000–30000), or 'default' (15000)",
@@ -289,6 +295,16 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
               }
             : {}),
           ...(options.sync ? { hindsightSync: options.sync === "on" } : {}),
+          ...(options["no-areas"]
+            ? { areas: [] }
+            : options.areas !== undefined
+              ? {
+                  areas: options.areas
+                    .split(",")
+                    .map((k) => k.trim().toLowerCase())
+                    .filter(Boolean),
+                }
+              : {}),
           ...(hn ? { healthNotes: hn === "on" } : {}),
           ...(options["notes-limit"] !== undefined
             ? {

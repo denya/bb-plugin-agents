@@ -152,7 +152,7 @@ async function returnToOwner(
     from: item.to,
     exchange: item.id,
     kind: "returned",
-    text: `${text}\n\n${RETURN_EXITS}`,
+    text: `${text}\n\n${RETURN_EXITS}${registryLine(rt, owner)}`,
     title: null,
     key: `${item.id}:returned`,
     reason,
@@ -161,6 +161,14 @@ async function returnToOwner(
     ...((opts.origin ?? item.origin) ? { origin: opts.origin ?? item.origin } : {}),
     ...(opts.tainted || item.tainted ? { tainted: true } : {}),
   });
+}
+
+/** B-221: who owns which area, for a returned request's wake (empty when no agent has areas). */
+function registryLine(rt: Runtime, owner: string): string {
+  const owned = rt.askableAgents(owner).filter((a) => a.areas.length);
+  return owned.length
+    ? `\nAreas: ${owned.map((a) => `«${a.name}»: ${a.areas.join(", ")}`).join("; ")}.`
+    : "";
 }
 
 /** Writes the request metric of an effect (counts and codes only). */

@@ -1221,3 +1221,15 @@ test("B-220: a silent reply closes the request with one grey line, no wake, no l
       .filter((e) => e.kind === "user" && e.sender.kind === "agent" && !!e.sender.returnOf),
   ).toHaveLength(0);
 });
+
+test("B-221: a returned request's wake names who owns which area", async () => {
+  const rt = await world();
+  rt.store.require("sandbox-c").agent.areas = ["billing"];
+  await userSays(rt, "sandbox-a", "Попроси B.");
+  const t0 = Date.now();
+  await ask(rt, "sandbox-a", { agent: "sandbox-b", request: "Счёт." }, { now: t0 });
+  await requestTimers(rt, t0 + 31 * MIN);
+  await drainReturns(rt);
+  const [wake] = returnedWakes(rt, "sandbox-a");
+  expect(wake?.text).toContain("Areas: «SANDBOX C»: billing.");
+});

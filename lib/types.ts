@@ -89,6 +89,8 @@ export interface AgentJson {
    * (lib/delegate.ts). Set only by the user: the panel or the CLI, never a tool.
    */
   delegates?: string[];
+  /** B-221: short area keys this agent owns (one owner per key), shown in the registry. */
+  areas?: string[];
   /** B-207: this agent's notes limit in characters (default LIMITS.notes). */
   notesLimit?: number;
   /** Skills of this agent: references to skill folders outside BB (lib/agentSkills.ts). */

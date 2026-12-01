@@ -287,3 +287,7 @@ and one wake. Limits, set in `lib/requestLife.ts`:
 `bb agents stats` lists requests by outcome, redirects, returns, nudges, late
 results and time to resolve; `bb agents doctor` notes live requests past
 their deadline.
+
+Areas: `bb agents set <agent> --areas plugin-code,security` (or `--no-areas`)
+gives an agent short area keys, one owner per key. Every agent sees them in its
+list of other agents, and a returned request names who owns which area.

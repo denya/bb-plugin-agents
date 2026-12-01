@@ -672,7 +672,9 @@ export class Runtime {
   }
 
   /** Agents this one may ask (active, switch on, same sandbox kind). */
-  askableAgents(slug: string): Array<{ slug: string; name: string; role: string }> {
+  askableAgents(
+    slug: string,
+  ): Array<{ slug: string; name: string; role: string; areas: string[] }> {
     const me = this.store.require(slug).agent;
     if (me.mayAsk === false) return [];
     const sandbox = isSandbox(slug);
@@ -681,7 +683,12 @@ export class Runtime {
       .filter((x) => x !== slug && isSandbox(x) === sandbox)
       .map((x) => this.store.require(x).agent)
       .filter((a) => !a.archivedAt && a.mayBeAsked !== false)
-      .map((a) => ({ slug: a.slug, name: a.name, role: this.roleLine(a.slug).slice(0, 100) }));
+      .map((a) => ({
+        slug: a.slug,
+        name: a.name,
+        role: this.roleLine(a.slug).slice(0, 100),
+        areas: a.areas ?? [],
+      }));
   }
 
   /** The note flusher and recall; set by the server, off until configured. */
@@ -1012,7 +1019,14 @@ export class Runtime {
     }
     return buildFrontDeskInput({
       extraLines: extra,
-      otherAgents: askable.length ? askable.map((a) => `${a.name} — ${a.role}`).join("; ") : null,
+      otherAgents: askable.length
+        ? askable
+            .map(
+              (a) =>
+                `${a.name} — ${a.role}${a.areas.length ? ` [owns: ${a.areas.join(", ")}]` : ""}`,
+            )
+            .join("; ")
+        : null,
       pickLabel: opts.pickLabel ?? null,
       agent: record.agent,
       entries: this.store.view(slug),
