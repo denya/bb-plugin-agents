@@ -44,6 +44,14 @@ import { findRoutine, fireRoutine, pluginThread, RoutineCliError } from "./routi
 import type { Runtime } from "./runtime.ts";
 import { errMessage } from "./runtime.ts";
 import type { AgentRecord } from "./store.ts";
+import {
+  loadTgLive,
+  pruneTgLive,
+  tgLiveDue,
+  tgLiveHealth,
+  tgLivePath,
+  watchTgLive,
+} from "./tgLive.ts";
 import { OPEN_STATES, type RoutineRun, type Task } from "./types.ts";
 
 const HOUR = 60 * MINUTE;
@@ -844,7 +852,11 @@ async function checkProbeOnce(
   }
   // Due: the grid, a poke, a settled run, a new Telegram snapshot, or a retry time.
   const last = lastCheck.get(p.id) ?? null;
-  let due = why === "poke" || gridDue(p.everyMinutes, last, now) || waWriteDue(p, last, now);
+  let due =
+    why === "poke" ||
+    gridDue(p.everyMinutes, last, now) ||
+    waWriteDue(p, last, now) ||
+    p.sources.some((s) => s.kind === "tg-archive" && tgLiveDue(s.path, last, now));
   if (!due && (p.dirty || p.pokedAt) && !p.pending && p.retryAt && Date.parse(p.retryAt) <= now)
     due = true;
   if (!due)
@@ -885,15 +897,40 @@ async function checkProbeOnce(
       continue;
     }
     try {
-      reads.push(
-        await readSource(
-          s,
-          { cursor: p.cursor, seen, coveredUntil: p.coveredUntil, since: p.createdAt },
-          now,
-          probeIO.sql,
-          probeIO.gws,
-        ),
+      const live = s.kind === "tg-archive" ? await loadTgLive(s.path).catch(() => []) : undefined;
+      const read = await readSource(
+        s,
+        {
+          cursor: p.cursor,
+          seen,
+          coveredUntil: p.coveredUntil,
+          since: p.createdAt,
+          ...(live ? { live } : {}),
+        },
+        now,
+        probeIO.sql,
+        probeIO.gws,
       );
+      if (s.kind === "tg-archive") {
+        // Rows the archive holds now are the archive's: drop them from memory.
+        const byChat: Record<string, string> = {};
+        for (const c of s.chatIds) {
+          const m = read.max[chatKey(s, c)];
+          if (m !== undefined) byChat[c] = m;
+        }
+        pruneTgLive(s.path, byChat);
+        const h = await tgLiveHealth(s.path, now);
+        if (h.state === "down")
+          await postNotice(
+            rt,
+            slug,
+            p,
+            "tg-live-down",
+            `Probe of «${r.title}»: the quick Telegram stream (${tgLivePath(s.path)}) has been silent for ${h.ageMin} min. New messages still come with the archive snapshot (5–15 min).`,
+            now,
+          );
+      }
+      reads.push(read);
       sourceRetry.delete(rk);
       sourceFails.delete(rk);
     } catch (err) {
@@ -1061,9 +1098,18 @@ async function checkProbeOnce(
     .filter((f) => f.key.startsWith("wa:") || f.key === GMAIL_KEY)
     .map((f) => f.id);
   const firedAt = iso(now);
+  // B-204: the range names live messages too; cursorAfter keeps archive ids only.
+  const liveUpTo: Record<string, string> = {};
+  for (const x of reads) Object.assign(liveUpTo, mergeMarks(liveUpTo, x.liveUpTo ?? {}));
+  const hasLive = Object.keys(liveUpTo).length > 0;
   const payload = [
     "New incoming messages in the chats this routine watches (found by a check without a model; read them with your own tools, the archive, MCP or gws). This run covers this batch; anything newer comes in the next run:",
-    chatList(p, fresh, cursorAfter) || "- none listed",
+    chatList(p, fresh, mergeMarks(cursorAfter, liveUpTo)) || "- none listed",
+    ...(hasLive
+      ? [
+          "Some messages are newer than the archive snapshot: read those chats through Telegram MCP.",
+        ]
+      : []),
     ...(p.pokedAt
       ? [
           `Woken from outside (bb agents routine poke)${p.pokeKeys.length ? `: ${p.pokeKeys.join(", ")}` : ""}.`,
@@ -1139,7 +1185,9 @@ export async function sweepProbes(rt: Runtime, now = Date.now()): Promise<void> 
       const file = cachedProbes(rt, slug);
       if (!file?.probes.length) continue;
       for (const p of file.probes)
-        for (const s of p.sources) if (s.kind === "wa-db") watchWaStore(s.path);
+        for (const s of p.sources)
+          if (s.kind === "wa-db") watchWaStore(s.path);
+          else if (s.kind === "tg-archive") watchTgLive(s.path);
       if (budget <= 0) break;
       await rt.store
         .run(slug, async () => {
@@ -1560,10 +1608,17 @@ export async function probeSourcesHealth(rt: Runtime, now = Date.now()): Promise
       const file = await realpath(path);
       const ageMin = Math.round((now - (await stat(file)).mtimeMs) / MINUTE);
       const rows = await probeIO.sql(file, "SELECT max(message_id) AS r FROM messages");
+      const live = await tgLiveHealth(path, now);
       out.push({
         source: `Telegram ${path}`,
         ok: true,
-        detail: `snapshot ${ageMin} min old, newest message_id ${String(rows[0]?.r)}`,
+        detail: `snapshot ${ageMin} min old, newest message_id ${String(rows[0]?.r)}${
+          live.state === "off"
+            ? ""
+            : live.state === "up"
+              ? `; quick stream up (${live.ageMin} min)`
+              : `; quick wake down (stream silent ${live.ageMin} min)`
+        }`,
       });
     } catch (err) {
       out.push({ source: `Telegram ${path}`, ok: false, detail: errMessage(err) });
