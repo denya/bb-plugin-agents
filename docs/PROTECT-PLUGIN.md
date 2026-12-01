@@ -19,7 +19,8 @@ Layers, strongest first:
    a glob that could match a zone, agent configuration or an ancestor of a zone
    (`CLAUDE.m*`, `~/code/bb-plugin-agen?s/f`); and any folder that holds a zone,
    however short (`/`, `/Users`, `~`), so `rm`, `mv`, `cp`, `chmod`, `ln -s` on it
-   are denied. Known cost: a loop over computed values (`for f in $(ls); do cp …`)
+   are denied. Substitutions inside `${…}` and `$((…))` are checked too; a
+   heredoc body counts as commands when a shell or runner may read it. Known cost: a loop over computed values (`for f in $(ls); do cp …`)
    is denied for non-team workers.
    For routine lineage, sends are an allowlist: MCP tools pass only by the exact
    Telegram, WhatsApp and Gmail lists, drafts, the Agents plugin's own `agents_*`
@@ -46,7 +47,8 @@ Layers, strongest first:
   plugin's main checkout, once now and again after each release that changes
   `scripts/protect-plugin.*`: the installed copy does not follow the repository.
   It copies the hook to `~/.claude/hooks/`, writes `protect-plugin.conf`
-  (repository, project, agents folder, bun and bb paths) and sets the hook's matcher to
+  (repository, project, agents folder, bun and bb paths; it stops if `bb` is
+  found neither on PATH nor in `BB_CLI`) and sets the hook's matcher to
   `Edit|Write|MultiEdit|NotebookEdit|Bash|mcp__.*` in `~/.claude/settings.json`.
 - Keep Claude Code's sandbox on (`"sandbox": {"enabled": true}` in
   `~/.claude/settings.json`) and keep the plugin repository, `~/.bb/agents` and

@@ -180,10 +180,30 @@ function closeParen(cmd: string, i: number): number {
  * leave DYN in the word that holds them; heredoc bodies are data, except the
  * substitutions an unquoted one runs.
  */
-export function lex(cmd: string): string[][] {
+export function lex(cmd: string, codeBodies = false): string[][] {
   const segs: string[][] = [];
-  scan(cmd, 0, null, segs);
+  scan(cmd, 0, null, segs, codeBodies);
   return segs;
+}
+
+/** The $(…) and `…` inside text that is otherwise data (a heredoc body, ${…}, $((…))). */
+function subs(text: string, segs: string[][], code: boolean) {
+  for (let k = 0; k < text.length; k++) {
+    if (text[k] === "\\") k++;
+    else if (text[k] === "$" && text[k + 1] === "(") k = scan(text, k + 2, ")", segs, code) - 1;
+    else if (text[k] === "`") k = scan(text, k + 1, "`", segs, code) - 1;
+  }
+}
+
+/** Index of the } that closes the ${ before i. */
+function closeBrace(cmd: string, i: number): number {
+  let depth = 1;
+  for (let j = i; j < cmd.length; j++) {
+    if (cmd[j] === "\\") j++;
+    else if (cmd[j] === "{") depth++;
+    else if (cmd[j] === "}" && --depth === 0) return j;
+  }
+  return cmd.length - 1;
 }
 
 /** segments() without the DYN marks (the lexer as tests and callers read it). */
@@ -191,7 +211,13 @@ export function segments(cmd: string): string[][] {
   return lex(cmd).map((s) => s.map((w) => w.replaceAll(DYN, "")));
 }
 
-function scan(cmd: string, start: number, stop: ")" | "`" | null, segs: string[][]): number {
+function scan(
+  cmd: string,
+  start: number,
+  stop: ")" | "`" | null,
+  segs: string[][],
+  code: boolean,
+): number {
   let words: string[] = [];
   let w = "";
   let has = false;
@@ -212,23 +238,28 @@ function scan(cmd: string, start: number, stop: ")" | "`" | null, segs: string[]
   const dollar = (i: number): number => {
     const n = cmd[i + 1] ?? "";
     if (n === "(" && cmd[i + 2] === "(") {
-      // $((…)): arithmetic, a number.
-      w += "0";
-      has = true;
       const end = closeParen(cmd, i + 3);
-      return cmd[end] === ")" ? end : end - 1;
+      if (cmd[end] === ")") {
+        // $((…)): arithmetic, a number; a $(…) inside it still runs.
+        subs(cmd.slice(i + 3, end - 1), segs, code);
+        w += "0";
+        has = true;
+        return end;
+      }
+      // $( (…) …): a command substitution that starts with a subshell.
     }
     if (n === "(") {
-      const end = scan(cmd, i + 2, ")", segs);
+      const end = scan(cmd, i + 2, ")", segs, code);
       w += DYN;
       has = true;
       return end - 1;
     }
     if (n === "{") {
-      const end = cmd.indexOf("}", i + 2);
+      const end = closeBrace(cmd, i + 2);
+      subs(cmd.slice(i + 2, end), segs, code); // ${X:-$(…)} runs it
       w += DYN;
       has = true;
-      return end < 0 ? cmd.length - 1 : end;
+      return end;
     }
     if (/[A-Za-z_]/.test(n)) {
       let j = i + 1;
@@ -252,7 +283,7 @@ function scan(cmd: string, start: number, stop: ")" | "`" | null, segs: string[]
     return i;
   };
   const backtick = (i: number): number => {
-    const end = scan(cmd, i + 1, "`", segs);
+    const end = scan(cmd, i + 1, "`", segs, code);
     w += DYN;
     has = true;
     return end - 1;
@@ -269,14 +300,7 @@ function scan(cmd: string, start: number, stop: ")" | "`" | null, segs: string[]
         const line = cmd.slice(lineStart, lineEnd);
         j = lineEnd;
         if ((h.strip ? line.replace(/^\t+/, "") : line) === h.delim) break;
-        if (!h.quoted)
-          // An unquoted body still runs $(…) and `…`.
-          for (let k = 0; k < line.length; k++) {
-            if (line[k] === "\\") k++;
-            else if (line[k] === "$" && line[k + 1] === "(" && line[k + 2] !== "(")
-              k = scan(line, k + 2, ")", segs) - 1;
-            else if (line[k] === "`") k = scan(line, k + 1, "`", segs) - 1;
-          }
+        if (!h.quoted) subs(line, segs, code); // an unquoted body still runs $(…) and `…`
       }
     }
     heredocs.length = 0;
@@ -349,7 +373,11 @@ function scan(cmd: string, start: number, stop: ")" | "`" | null, segs: string[]
     }
     if (ch === "\n") {
       endSeg();
-      if (heredocs.length) i = bodies(i);
+      // A body is data, unless the caller asks for it as code (a shell may read it).
+      if (heredocs.length) {
+        if (code) heredocs.length = 0;
+        else i = bodies(i);
+      }
       continue;
     }
     if (/\s/.test(ch)) {
@@ -358,7 +386,7 @@ function scan(cmd: string, start: number, stop: ")" | "`" | null, segs: string[]
     }
     if ((ch === "<" || ch === ">") && cmd[i + 1] === "(") {
       // Process substitution: its own segment, an unknown word here.
-      const end = scan(cmd, i + 2, ")", segs);
+      const end = scan(cmd, i + 2, ")", segs, code);
       w += DYN;
       has = true;
       i = end - 1;
@@ -401,6 +429,14 @@ function scan(cmd: string, start: number, stop: ")" | "`" | null, segs: string[]
           i += (m[0] as string).length;
         }
       }
+      continue;
+    }
+    const seq = ch === "{" ? /^\{[^{}\s,]*\.\.[^{}\s,]*\}/.exec(cmd.slice(i)) : null;
+    if (seq) {
+      // {a..z}: a sequence the hook does not expand.
+      w += DYN + seq[0];
+      has = true;
+      i += seq[0].length - 1;
       continue;
     }
     w += ch;
@@ -467,7 +503,9 @@ export function expandVars(
   loop: Record<string, string> = {},
 ): string {
   const vars = new Map<string, string>([["HOME", home]]);
-  for (const [k, v] of Object.entries(env)) if (v !== undefined && k !== "HOME") vars.set(k, v);
+  // PWD and OLDPWD are the hook's own, stale after a cd in the command.
+  for (const [k, v] of Object.entries(env))
+    if (v !== undefined && !["HOME", "PWD", "OLDPWD"].includes(k)) vars.set(k, v);
   for (const [k, v] of Object.entries(loop)) vars.set(k, v);
   let out = cmd;
   const assign =
@@ -710,30 +748,37 @@ function globRe(pattern: string): RegExp {
 const segMatch = (pattern: string, name: string) =>
   GLOB.test(pattern) ? globRe(pattern).test(name) : pattern === name;
 
-/** Paths a glob matches on disk now (at most 64), under a canonical folder. */
-function expandGlob(dir: string, rest: string[], out: string[]) {
-  if (out.length >= 64) return;
+/**
+ * Walks a glob on disk and calls hit() on each match; true when hit() says so,
+ * or when there are more than 256 matches (too many to check: fail closed).
+ */
+function walkGlob(
+  dir: string,
+  rest: string[],
+  hit: (p: string) => boolean,
+  seen: { n: number },
+): boolean {
   const [seg, ...more] = rest;
-  if (seg === undefined) {
-    out.push(dir);
-    return;
-  }
-  if (!GLOB.test(seg)) return expandGlob(join(dir, seg), more, out);
+  if (seg === undefined) return ++seen.n > 256 || hit(dir);
+  if (!GLOB.test(seg)) return walkGlob(join(dir, seg), more, hit, seen);
   let names: string[] = [];
   try {
     names = readdirSync(dir);
   } catch {
-    return;
+    return false;
   }
-  for (const n of names) if (segMatch(seg, fold(n))) expandGlob(join(dir, n), more, out);
+  for (const n of names)
+    if (segMatch(seg, fold(n)) && walkGlob(join(dir, n), more, hit, seen)) return true;
+  return seen.n > 256;
 }
 
 /**
  * A glob word that could match a zone or a folder that holds one: its literal
  * folder is in a zone; its pattern could name a zone root's path from there, or
  * agent configuration (CLAUDE.m*, .mcp.jso?); or it matches one on disk now.
+ * A glob only inside one zone (lib/*.ts in the repository) carries that zone.
  */
-function globHit(word: string, bases: string[], conf: Conf): string | null {
+function globHit(word: string, bases: string[], conf: Conf): Target | null {
   const { repos, agents, plugins } = roots(conf);
   const zoneRoots = [...repos, agents, plugins];
   for (const w of braces(word)) {
@@ -745,14 +790,16 @@ function globHit(word: string, bases: string[], conf: Conf): string | null {
       .slice(g)
       .filter((p) => p && p !== ".")
       .map(fold);
+    const what = `a glob that could match a protected path (${w})`;
     for (const b of bases) {
       const dir = canon(prefix, b, conf.home);
-      if (zoneOf(dir, conf)) return w;
-      if (rest.includes("..") && holdsZone(dir, conf)) return w;
+      const inZone = zoneOf(dir, conf);
+      if (rest.includes("..") && (inZone || holdsZone(dir, conf))) return { kind: "zone", what };
       for (const seg of rest) {
         const lit = /^[^*?[]*/.exec(seg)?.[0] ?? "";
         if (lit.length >= 2 || !GLOB.test(seg))
-          for (const name of CONFIG_NAMES) if (segMatch(seg, name)) return w;
+          for (const name of CONFIG_NAMES)
+            if (segMatch(seg, name)) return { kind: "zone", what, zone: "config" };
       }
       for (const root of zoneRoots) {
         if (!under(root, dir) || root === dir) continue;
@@ -760,14 +807,15 @@ function globHit(word: string, bases: string[], conf: Conf): string | null {
         const n = Math.min(rel.length, rest.length);
         let all = true;
         for (let i = 0; i < n && all; i++) all = segMatch(rest[i] as string, rel[i] as string);
-        if (all) return w;
+        if (all) return { kind: "zone", what };
       }
-      const found: string[] = [];
-      expandGlob(dir, rest, found);
-      for (const f of found) {
-        const c = canon(f, "/", conf.home);
-        if (zoneOf(c, conf) || holdsZone(c, conf)) return w;
-      }
+      const hit = (p: string) => {
+        const c = canon(p, "/", conf.home);
+        const z = zoneOf(c, conf);
+        return holdsZone(c, conf) || (z !== null && z !== inZone);
+      };
+      if (walkGlob(dir, rest, hit, { n: 0 })) return { kind: "zone", what };
+      if (inZone) return { kind: "zone", what: `${inZone} (${w})`, zone: ZONE_KIND[inZone] };
     }
   }
   return null;
@@ -904,7 +952,10 @@ function commandTargets(cmd: string, cwd: string, conf: Conf, unsandboxed: boole
   const out: Target[] = [];
   const segs = lex(cmd);
   const gluedSegs = lex(glued(cmd));
-  const all = [...segs, ...gluedSegs];
+  // A heredoc body a shell or another runner may read (bash <<EOF, cat <<EOF | sh):
+  // its lines as commands too, for path checks.
+  const bodySegs = segs.some(opaque) ? lex(cmd, true) : [];
+  const all = [...segs, ...gluedSegs, ...bodySegs];
   const writes = !all.every(readsOnly);
   // Bases: the cwd, then every cd / pushd / git -C target in order.
   const bases = [cwd];
@@ -963,23 +1014,22 @@ function commandTargets(cmd: string, cwd: string, conf: Conf, unsandboxed: boole
             what: `a redirection to a path the hook cannot read (${shown(t)})`,
           });
         const g = globHit(t, bases, conf);
-        if (g)
-          out.push({
-            kind: "zone",
-            what: `a redirection to a glob that could match a protected path (${g})`,
-          });
+        if (g) out.push({ ...g, what: `a redirection to ${g.what}` });
       }
+      // Zone paths and globs anywhere count once the command writes (ls CLAUDE.m* | xargs rm).
       hits.push(...zoneHits(word));
+      const g = globHit(word, bases, conf);
+      if (g) hits.push(g);
       if (reads || k < pi) continue;
       // A program that writes, given a folder that holds a zone (rm -rf ~/code, tar -C ~).
       const h = holdsHit(word, prog);
       if (h) out.push({ kind: "zone", what: `a folder that holds a protected one (${h})` });
-      const g = globHit(word, bases, conf);
-      if (g) out.push({ kind: "zone", what: `a glob that could match a protected path (${g})` });
       if (first && word.includes(DYN)) {
         const prev = k > pi ? (seg[k - 1] as string) : "";
+        // Text, not a path: a commit message or a PR body (git commit -m "$(cat <<EOF …)").
         const text =
           k > pi &&
+          (prog === "git" || prog === "gh") &&
           (TEXT_FLAG.test(prev) ||
             TEXT_FLAG_EQ.test(word) ||
             (prog === "gh" && /^-[bt]$/.test(prev)));
@@ -1013,7 +1063,7 @@ function commandTargets(cmd: string, cwd: string, conf: Conf, unsandboxed: boole
       out.push({ kind: "unsandboxed", what: "a script or inline code outside the sandbox" });
   }
   if (GWS_SEND.test(cmd)) out.push({ kind: "send", what: "gws gmail send" });
-  for (const seg of segs) {
+  for (const seg of [...segs, ...bodySegs]) {
     const s = sendOf(seg);
     if (s) out.push({ kind: "send", what: s });
   }
@@ -1099,6 +1149,8 @@ const READ_VERBS = new Set([
 /** Words that make a tool change or send something, even next to a read verb. */
 const WRITE_WORDS =
   /(^|[_-])(send|post|reply|forward|create|update|delete|remove|add|set|mark|invite|share|publish|schedule|respond|edit|move|archive|unarchive|request|upload|copy|trash|label|unlabel|block|unblock|ban|unban|pin|unpin|vote|join|leave|subscribe|clear|import|press|resolve|restore|promote|demote|cancel|spawn|stop|start|complete|link|enable|disable|toggle|apply|merge|submit|like|bookmark|follow|tweet|retweet|quote|react|reaction|duplicate|convert|rename|write|put|patch|run|exec|execute|install|grant|revoke|approve|reject|accept|decline|notify|reorder|mute|unmute|wait)([_-]|$)/i;
+/** Draft tools: save, create, update, read and list drafts only. */
+const DRAFTS = /^((\w+_)?(save|create|update|get|list)_drafts?|slack_send_message_draft)$/i;
 /** Writes that stay inside the owner's own notes and memory. */
 const OWN_WRITES = /^(notion-create-pages|notion-update-page|retain|sync_retain)$/;
 
@@ -1122,7 +1174,7 @@ export function mcpSend(tool: string): string | null {
         : null;
   if (list) return list.has(name) ? null : tool;
   if (name.startsWith("agents_")) return null;
-  if (/draft/i.test(name)) return null;
+  if (DRAFTS.test(name)) return null;
   if (OWN_WRITES.test(name)) return null;
   const words = name.toLowerCase().split(/[_-]/);
   if (words.some((w) => READ_VERBS.has(w)) && !WRITE_WORDS.test(name)) return null;
