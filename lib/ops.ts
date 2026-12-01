@@ -8,6 +8,7 @@ import { type Activity, activityOf } from "./bindings.ts";
 import { delegatesOf } from "./delegate.ts";
 import { sha256, slugify } from "./ids.ts";
 import { alignSync } from "./notes.ts";
+import { plainLine } from "./plainLine.ts";
 import { findPreset, isOwnCheckout, pluginSourceDir } from "./presets.ts";
 import { takeBack } from "./route.ts";
 import { AGENTS_ROOT_DENY, errMessage, type Runtime, samePick } from "./runtime.ts";
@@ -94,8 +95,8 @@ export function lastPublic(entries: readonly PublicEntry[]): { line: string; at:
     const e = entries[i];
     if (!e || !isLiveForUser(e)) continue;
     if (e.kind === "agent" || e.kind === "user")
-      return { line: withoutVis(e.text).split("\n")[0]?.slice(0, 120) ?? "", at: e.ts };
-    if (e.kind === "task") return { line: `${e.title}`.slice(0, 120), at: e.ts };
+      return { line: plainLine(withoutVis(e.text)), at: e.ts };
+    if (e.kind === "task") return { line: plainLine(e.title), at: e.ts };
   }
   return { line: "", at: null };
 }
@@ -121,7 +122,7 @@ export function summarize(rt: Runtime, slug: string): AgentSummary {
     needsYou: waiting.length,
     waiting,
     asks: asks.length,
-    askLine: asks.at(-1)?.text ?? null,
+    askLine: asks.at(-1)?.text ? plainLine(asks.at(-1)?.text ?? "") : null,
     unread: unreadCount > 0,
     unreadCount,
     archived: record.agent.archivedAt !== null,
