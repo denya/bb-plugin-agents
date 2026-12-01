@@ -5,7 +5,7 @@
 
 import { randomBytes } from "node:crypto";
 import { isTainted } from "./ask.ts";
-import { delegateOfTurn, mayCheckApproval, requesterOfTurn } from "./delegate.ts";
+import { delegateOfTurn, delegatesOf, mayCheckApproval, requesterOfTurn } from "./delegate.ts";
 import { tellRoute } from "./foreignEdit.ts";
 import { sha256 } from "./ids.ts";
 import { isSandbox, type Runtime } from "./runtime.ts";
@@ -372,13 +372,17 @@ export async function ask(
         return { refused: `«${other.name}» does not take requests from other agents.` };
       if (isSandbox(from) !== isSandbox(to))
         return { refused: `«${other.name}» cannot be asked from here.` };
-      const ctx = opts.handoff
+      const ctx0 = opts.handoff
         ? opts.handoff.exchange && opts.handoff.exchange.asker !== from
           ? opts.handoff.exchange
           : null
         : opts.direct
           ? null
           : askContext(rt, from);
+      // B-205: the receiver's named delegate for technical work (Lead for
+      // Forge) always reaches it: its relay is a fresh request, not a second
+      // hop, whoever started the matter it answers.
+      const ctx = ctx0 && !opts.handoff && delegatesOf(rt, to).includes(from) ? null : ctx0;
       const depth = ctx ? ctx.depth + 1 : 1;
       const chain = ctx ? ctx.chain : [from];
       if (chain.includes(to))

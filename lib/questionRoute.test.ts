@@ -772,3 +772,49 @@ test("B-186: Lead's old edit id q_0123456789 passes the tool's schema; closed, i
   const out = await answerQuestion(w.rt, LEAD, { id: "q_0123456789", decision: "allow" });
   expect(out.state).toStartWith("already settled");
 });
+
+// B-205 (AGT-182): Designer → Forge refused → Lead agents_ask → delivered.
+test("B-205: the delegate's relay of a refused change reaches the worker agent as a fresh request", async () => {
+  const { ask } = await import("./exchange.ts");
+  const w = await world();
+  const t = await w.work({ asker: LEAD });
+  const lastUser = (slug: string) =>
+    [...w.rt.store.view(slug)].reverse().find((e) => e.kind === "user") as UserEntry;
+  // Designer (Hub) asks Forge (Builder) to change work Lead (Chief) started: refused.
+  expect(
+    await ask(w.rt, HUB, { agent: TINK, request: "Change the footer." }, { direct: true }),
+  ).toEqual({
+    state: "sent",
+  });
+  startTurn(w.rt.store.require(TINK).agent.frontDesk, lastUser(TINK).id);
+  expect(exchangeRefusal(w.rt, TINK, "agents_task_tell", { ref: t.ref })).toContain(
+    "«Chief» asked for that work",
+  );
+  // Designer takes it to Lead; Lead, answering Designer's ask, relays it to Forge.
+  expect(
+    await ask(
+      w.rt,
+      HUB,
+      { agent: LEAD, request: "Please pass the footer change on." },
+      { direct: true },
+    ),
+  ).toEqual({
+    state: "sent",
+  });
+  startTurn(w.rt.store.require(LEAD).agent.frontDesk, lastUser(LEAD).id);
+  expect(
+    await ask(w.rt, LEAD, { agent: TINK, request: "Apply the footer change to that work." }),
+  ).toEqual({
+    state: "sent",
+  });
+  const relayed = lastUser(TINK);
+  expect(relayed.text).toContain("Apply the footer change");
+  expect(relayed.sender).toMatchObject({
+    kind: "agent",
+    slug: LEAD,
+    exchange: { depth: 1, asker: LEAD },
+  });
+  // In Forge's turn on Lead's relay, the change to Lead's work goes through.
+  startTurn(w.rt.store.require(TINK).agent.frontDesk, relayed.id);
+  expect(exchangeRefusal(w.rt, TINK, "agents_task_tell", { ref: t.ref })).toBeNull();
+});
