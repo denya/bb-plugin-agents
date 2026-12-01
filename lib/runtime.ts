@@ -27,7 +27,7 @@ import {
   threadQuestionChecker,
 } from "./delegate.ts";
 import { askerOfTurn, returnFor, returnForEnded, returnsTo } from "./exchange.ts";
-import { type Link, linkKey, nextLink, parseChain } from "./fallback.ts";
+import { type Link, linkKey, nextLink, parseRows } from "./fallback.ts";
 import { type FileContext, fileLinks } from "./files.ts";
 import { chatNum, newAttachmentHandle, newTicket } from "./ids.ts";
 import { conversationLanguage, expectedLanguage, wrongScript } from "./language.ts";
@@ -116,6 +116,7 @@ import {
   stepsTaken,
   type ThreadRead,
 } from "./watchdog.ts";
+import { resolveDeskModel } from "./workerModel.ts";
 import { rememberRevealed } from "./workerVisibility.ts";
 
 export type Sdk = BbPluginApi["sdk"];
@@ -2472,12 +2473,46 @@ export class Runtime {
         .catch((e) => this.bb.log.warn(`queued row delete: ${errMessage(e)}`));
   }
 
+  /** B-169: why the front desk's model could not be resolved, or null. */
+  deskError: string | null = null;
+
+  /**
+   * B-169: fills empty front-desk and send-check model settings from BB's
+   * catalog (resolveDeskModel). Run at start and after every settings change.
+   */
+  async refreshDesk(): Promise<void> {
+    await this.ensureContext().catch(() => undefined);
+    const hostId = this.primaryHostId;
+    const io = {
+      providers: async () =>
+        (await this.sdk.providers.list()).filter((p) => p.available).map((p) => p.id),
+      defaultModel: async (providerId: string) => {
+        if (!hostId) return null;
+        const cat = await this.sdk.providers
+          .models({ hostId, providerId, preferCached: true })
+          .catch(() => null);
+        const m = cat?.models.find((x) => x.isDefault) ?? cat?.models[0];
+        return m?.model ?? null;
+      },
+    };
+    try {
+      const r = await resolveDeskModel(io, this.settings);
+      if ("error" in r) {
+        this.deskError = r.error;
+        this.bb.log.warn(`front desk model: ${r.error}`);
+        return;
+      }
+      this.deskError = null;
+      this.settings = { ...this.settings, ...r };
+    } catch (err) {
+      this.deskError = `The provider list could not be read: ${errMessage(err)}`;
+      this.bb.log.warn(`front desk model: ${this.deskError}`);
+    }
+  }
+
   /** The fallback rows from the settings (B-147). */
   fallbackRows(): Link[][] {
-    return [
-      parseChain(this.settings.fallbackChain),
-      parseChain(this.settings.fallbackChainFable),
-    ].filter((r) => r.length > 0);
+    return parseRows(this.settings.fallbackChain, this.settings.fallbackChainFable);
   }
 
   /** Resolves a link against BB's catalog; null when the catalog refuses it. */

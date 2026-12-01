@@ -39,19 +39,20 @@ export const testSettings: Settings = {
   probesPerAgentDay: 2000,
   probeWakesPerAgentDay: 96,
   probeWakesCeilingDay: 1500,
-  whatsappMessagesDb: "~/Library/Application Support/whatsapp-mcp/messages.db",
-  telegramArchives: "~/tg-archive-data*/imported/latest.db",
-  gwsBinary: "/opt/homebrew/bin/gws",
+  whatsappMessagesDb: "~/wa-bridge/messages.db",
+  telegramArchives: "~/tg-archive*/imported/latest.db",
+  gwsBinary: "gws",
   verifierProvider: "codex",
-  verifierModel: "gpt-6.2-astra",
+  verifierModel: "check-model",
   verifierReasoning: "low",
   verifierServiceTier: "fast",
   verifierTimeoutSec: 45,
   verifierConcurrency: 6,
   clientAgents: "",
   clientThreadPattern: "",
-  fallbackChain: "claude-code/claude-opus-5-5, codex, acp-antigravity/gemini-4-neon",
-  fallbackChainFable: "claude-code/claude-fable-5-2, claude-code/claude-opus-5-5, codex",
+  fallbackChain:
+    "claude-code/model-a, codex, acp-x/model-c; claude-code/model-b, claude-code/model-a, codex",
+  fallbackChainFable: "",
 };
 
 export async function fakeRuntime(

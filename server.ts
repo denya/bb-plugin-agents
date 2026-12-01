@@ -25,7 +25,6 @@ import {
 import { moreCommands } from "./lib/cliMore.ts";
 import { deleteAgent, listDeleted, restoreAgent } from "./lib/deepArchive.ts";
 import { ask, drainReturns, exchangeRefusal } from "./lib/exchange.ts";
-import { DEFAULT_CHAIN, FABLE_CHAIN } from "./lib/fallback.ts";
 import { find } from "./lib/find.ts";
 import { Hindsight, parseHeaders } from "./lib/hindsight.ts";
 import { newClientKey, sha256 } from "./lib/ids.ts";
@@ -126,9 +125,10 @@ const mode = z.enum(["auto", "accept-edits"]);
 export default async function plugin(bb: BbPluginApi): Promise<void> {
   const settingsHandle = bb.settings.define({
     agentsRoot: { type: "string", label: "Agents folder", default: "~/.bb/agents" },
-    frontDeskProvider: { type: "string", label: "Front-desk provider", default: "claude-code" },
-    frontDeskModel: { type: "string", label: "Front-desk model", default: "claude-opus-5-5" },
-    frontDeskReasoning: { type: "string", label: "Front-desk reasoning level", default: "medium" },
+    // Empty: BB picks (a coding provider first, its catalog default model).
+    frontDeskProvider: { type: "string", label: "Front-desk provider", default: "" },
+    frontDeskModel: { type: "string", label: "Front-desk model", default: "" },
+    frontDeskReasoning: { type: "string", label: "Front-desk reasoning level", default: "" },
     frontDeskPermissionMode: {
       type: "select",
       label: "Front-desk permission mode",
@@ -318,38 +318,38 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       type: "string",
       label: "WhatsApp message store for probes",
       description:
-        "The WhatsApp MCP bridge's messages.db; probes read ids and dates from it, read-only.",
-      default: "~/Library/Application Support/whatsapp-mcp/messages.db",
+        "The messages.db of a WhatsApp bridge; probes read ids and dates from it, read-only. Empty: no WhatsApp probes.",
+      default: "",
     },
     telegramArchives: {
       type: "string",
       label: "Telegram archives for probes",
       description:
-        "Comma-separated paths of telegram-archive archives (…/imported/latest.db); * matches part of a folder name. Read-only.",
-      default: "~/tg-archive-data*/imported/latest.db",
+        "Comma-separated paths of Telegram archives (…/imported/latest.db); * matches part of a folder name. Read-only. Empty: no Telegram probes.",
+      default: "",
     },
     gwsBinary: {
       type: "string",
       label: "gws CLI for Gmail probes",
       description:
-        "The Google Workspace CLI a Gmail probe runs to see new mail (message ids only, read-only), as the account gws is logged in to.",
-      default: "/opt/homebrew/bin/gws",
+        "The Google Workspace CLI a Gmail probe runs to see new mail (message ids only, read-only), as the account gws is logged in to. Empty: gws on the PATH.",
+      default: "",
     },
     // The send check before an agent writes into one of your threads.
     verifierProvider: {
       type: "string",
       label: "Send check: provider",
       description:
-        "A separate model reads every message an agent writes into one of your threads before it goes: right thread, makes sense, not a repeat, no other client's data, no outside action you did not ask for.",
-      default: "codex",
+        "A separate model reads every message an agent writes into one of your threads before it goes: right thread, makes sense, not a repeat, no other client's data, no outside action you did not ask for. Empty: the front desk's model with reasoning low.",
+      default: "",
     },
-    verifierModel: { type: "string", label: "Send check: model", default: "gpt-6.2-astra" },
-    verifierReasoning: { type: "string", label: "Send check: reasoning level", default: "low" },
+    verifierModel: { type: "string", label: "Send check: model", default: "" },
+    verifierReasoning: { type: "string", label: "Send check: reasoning level", default: "" },
     verifierServiceTier: {
       type: "string",
       label: "Send check: service tier",
       description: "For example fast. Empty: the provider's default.",
-      default: "fast",
+      default: "",
     },
     verifierTimeoutSec: {
       type: "number",
@@ -382,14 +382,14 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       type: "string",
       label: "Fallback models",
       description:
-        "When work stops on a model's usage limit, it goes on on the next model of this row, in order: provider/model, comma-separated; a provider alone means its default model. Empty: no fallback, the agent is told instead.",
-      default: DEFAULT_CHAIN,
+        "When work stops on a model's usage limit, it goes on on the next model of its row, in order: provider/model, comma-separated; a provider alone means its default model. Several rows are separated by ; (work on a model goes on along the row that holds it). Empty: no fallback, the agent is told instead.",
+      default: "",
     },
     fallbackChainFable: {
       type: "string",
-      label: "Fallback models for work on Fable",
-      description: "The same for work that runs on Fable.",
-      default: FABLE_CHAIN,
+      label: "Fallback models, second row (old)",
+      description: "Kept for one release: put this row into Fallback models after a ;.",
+      default: "",
     },
   });
 
@@ -422,22 +422,19 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     probesPerAgentDay: Number(v.probesPerAgentDay ?? 2000),
     probeWakesPerAgentDay: Number(v.probeWakesPerAgentDay ?? 96),
     probeWakesCeilingDay: Number(v.probeWakesCeilingDay ?? 1500),
-    whatsappMessagesDb:
-      String(v.whatsappMessagesDb ?? "").trim() ||
-      "~/Library/Application Support/whatsapp-mcp/messages.db",
-    telegramArchives:
-      String(v.telegramArchives ?? "").trim() || "~/tg-archive-data*/imported/latest.db",
-    gwsBinary: String(v.gwsBinary ?? "").trim() || "/opt/homebrew/bin/gws",
-    verifierProvider: String(v.verifierProvider ?? "codex").trim() || "codex",
-    verifierModel: String(v.verifierModel ?? "gpt-6.2-astra").trim() || "gpt-6.2-astra",
+    whatsappMessagesDb: String(v.whatsappMessagesDb ?? "").trim(),
+    telegramArchives: String(v.telegramArchives ?? "").trim(),
+    gwsBinary: String(v.gwsBinary ?? "").trim() || "gws",
+    verifierProvider: String(v.verifierProvider ?? "").trim(),
+    verifierModel: String(v.verifierModel ?? "").trim(),
     verifierReasoning: String(v.verifierReasoning ?? "").trim(),
     verifierServiceTier: String(v.verifierServiceTier ?? "").trim(),
     verifierTimeoutSec: Number(v.verifierTimeoutSec ?? 45),
     verifierConcurrency: Number(v.verifierConcurrency ?? 6),
     clientAgents: String(v.clientAgents ?? ""),
     clientThreadPattern: String(v.clientThreadPattern ?? ""),
-    fallbackChain: String(v.fallbackChain ?? DEFAULT_CHAIN),
-    fallbackChainFable: String(v.fallbackChainFable ?? FABLE_CHAIN),
+    fallbackChain: String(v.fallbackChain ?? ""),
+    fallbackChainFable: String(v.fallbackChainFable ?? ""),
   });
 
   const settings = toSettings(await settingsHandle.get());
@@ -483,6 +480,8 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       .map((r) => ({ agent: r.agent, tasks: r.tasks.tasks })),
   );
   const rt = new Runtime(bb, store, roles, settings);
+  // B-169: empty front-desk and send-check models are BB's pick.
+  await rt.refreshDesk();
   rt.onRoutineSettled = async (slug, task) => {
     await settleRun(rt, slug, task);
     await probeRunSettled(rt, slug, task).catch((err) =>
@@ -553,6 +552,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     }
     const ownerChanged = updated.ownerName !== rt.settings.ownerName;
     rt.settings = { ...updated, agentsRoot: rt.settings.agentsRoot };
+    void rt.refreshDesk();
     if (memoryChanged || ownerChanged) reseedAll();
     bb.rpc.experimental_invalidateAll();
   });
@@ -1163,6 +1163,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       const fields = toSettingFields(input);
       const next = await settingsHandle.experimental_set(fields);
       rt.settings = { ...toSettings(next), agentsRoot: rt.settings.agentsRoot };
+      await rt.refreshDesk();
       return workerDefaultOf(next);
     },
     "agents.archive": ({ slug }) => archiveAgent(rt, requireSlug(slug)),

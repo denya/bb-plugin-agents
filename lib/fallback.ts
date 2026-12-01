@@ -11,9 +11,13 @@ export interface Link {
   reasoning: string | null;
 }
 
-/** The owner's rows. */
-export const DEFAULT_CHAIN = "claude-code/claude-opus-5-5, codex, acp-antigravity/gemini-4-neon";
-export const FABLE_CHAIN = "claude-code/claude-fable-5-2, claude-code/claude-opus-5-5, codex";
+/** The setting's rows: "row; row; …" (B-169), each parsed by parseChain; empty rows dropped. */
+export function parseRows(...settings: Array<string | null | undefined>): Link[][] {
+  return settings
+    .flatMap((s) => (s ?? "").split(";"))
+    .map((row) => parseChain(row))
+    .filter((r) => r.length > 0);
+}
 
 /** "provider/model:reasoning, provider, …" → links; malformed parts are dropped. */
 export function parseChain(row: string | null | undefined): Link[] {

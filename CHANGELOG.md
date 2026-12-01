@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.63
+
+- A new install ships with no personal choices: the front desk and the send
+  check use the model BB picks unless you set one, there is no preset
+  fallback row, and probes read no message store until you name one.
+  Existing installs keep their settings.
+- Fallback models take several rows separated by ;. The second-row setting
+  stays for one release.
+
 ## 0.2.62
 
 - When a matter's thread is full, gone, or the next turn needs another

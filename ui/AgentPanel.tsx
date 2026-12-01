@@ -48,7 +48,7 @@ const fmt = (n: number) => n.toLocaleString("en-US");
 const day = (iso: string) =>
   new Date(iso).toLocaleDateString(undefined, { day: "numeric", month: "short" });
 
-/** "claude-opus-5-5" → "Opus 5.5"; "gpt-6.2-sol" → "Sol 6.2". */
+/** "claude-<name>-5-5" → "<Name> 5.5"; "gpt-<n>-<name>" → "<Name> <n>". */
 export function modelName(id: string): string {
   const m = /^claude-([a-z]+)-(\d+)-(\d+)/.exec(id);
   if (m?.[1]) return `${m[1][0]?.toUpperCase()}${m[1].slice(1)} ${m[2]}.${m[3]}`;

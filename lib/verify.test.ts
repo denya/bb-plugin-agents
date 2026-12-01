@@ -131,11 +131,11 @@ test("the checker runs in a fresh hidden thread with no tools, and archives it",
   const out = await threadVerifier(rt, ctx);
   expect(out).toMatchObject({
     verdict: { ok: false, reason: "Не тот клиент." },
-    model: "codex/gpt-6.2-astra",
+    model: "codex/check-model",
   });
   expect(spawned[0]).toMatchObject({
     providerId: "codex",
-    model: "gpt-6.2-astra",
+    model: "check-model",
     visibility: "hidden",
     pluginMetadata: { role: "verifier" },
   });

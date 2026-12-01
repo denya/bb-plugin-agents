@@ -20,7 +20,7 @@ export interface WaSource {
   jids: string[];
 }
 
-/** A telegram-archive archive (…/imported/latest.db), watched chats by chat id. */
+/** A Telegram archive (…/imported/latest.db), watched chats by chat id. */
 export interface TgSource {
   kind: "tg-archive";
   path: string;
@@ -135,6 +135,8 @@ export function checkSource(
     return { kind: "gmail", from, terms };
   }
   if (raw.kind === "wa-db") {
+    if (!settings.whatsappMessagesDb.trim())
+      return "WhatsApp probes are off: the setting whatsappMessagesDb names no messages.db. Ask the user to set it.";
     const want = expandTilde(settings.whatsappMessagesDb);
     const path = raw.path ? expandTilde(raw.path) : want;
     if (path !== want || basename(path) !== "messages.db")
@@ -149,6 +151,8 @@ export function checkSource(
     return { kind: "wa-db", path, jids };
   }
   if (raw.kind === "tg-archive") {
+    if (!settings.telegramArchives.trim())
+      return "Telegram probes are off: the setting telegramArchives names no archive. Ask the user to set it.";
     if (!raw.path) return "A Telegram probe needs the archive path (…/imported/latest.db).";
     const path = expandTilde(raw.path);
     const allowed = settings.telegramArchives
@@ -385,8 +389,8 @@ export async function waSilent(path: string, now: number): Promise<boolean> {
 export type GwsRunner = (args: string[]) => Promise<{ exit: number; json: unknown }>;
 
 export const GWS_TIMEOUT_MS = 10_000;
-/** Where gws is; BB's PATH may lack /opt/homebrew/bin. */
-export const gwsBinary = { path: "/opt/homebrew/bin/gws" };
+/** Where gws is (the setting gwsBinary; "gws" means the PATH). */
+export const gwsBinary = { path: "gws" };
 
 /** stdout of gws: JSON, maybe after a line that is not ("Using keyring backend…"). */
 export function parseGwsOut(text: string): unknown {

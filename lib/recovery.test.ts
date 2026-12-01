@@ -204,6 +204,12 @@ test("W1 live: the archive event ends running work stopped; a finished one is cl
 
 test("Fable limit: the same thread goes on on Opus; no failed card", async () => {
   const { rt, task, calls } = await setup({ status: "idle" }, { queued: [{ id: "q_retry" }] });
+  // The owner's rows (set in their settings since B-169).
+  rt.settings = {
+    ...rt.settings,
+    fallbackChain:
+      "claude-code/claude-opus-5-5, codex, acp-antigravity/gemini-4-neon; claude-code/claude-fable-5-2, claude-code/claude-opus-5-5, codex",
+  };
   task.model = "claude-fable-5-2";
   task.modelLabel = "Fable 5.2";
   await outcome(rt, task, {

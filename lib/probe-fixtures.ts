@@ -31,7 +31,7 @@ export async function waDb(dir: string) {
   return { path, db, add };
 }
 
-export async function tgArchive(root: string, account = "tg-archive-data") {
+export async function tgArchive(root: string, account = "tg-archive") {
   const dir = join(root, account, "imported");
   await mkdir(dir, { recursive: true });
   const file = join(dir, "messages-snapshot.db");

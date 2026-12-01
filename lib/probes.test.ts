@@ -127,7 +127,7 @@ async function setup() {
     ...testSettings,
     maxWorkers: 4,
     whatsappMessagesDb: wa.path,
-    telegramArchives: `${dir}/tg-archive-data*/imported/latest.db`,
+    telegramArchives: `${dir}/tg-archive*/imported/latest.db`,
   };
   f.rt.onRoutineSettled = async (slug, task) => {
     await settleRun(f.rt, slug, task);

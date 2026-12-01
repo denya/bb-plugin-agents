@@ -1,7 +1,12 @@
 // B-147: the fallback rows and the choice of the next model.
 
 import { expect, test } from "bun:test";
-import { chainAfter, DEFAULT_CHAIN, FABLE_CHAIN, nextLink, parseChain } from "./fallback.ts";
+import { chainAfter, nextLink, parseChain, parseRows } from "./fallback.ts";
+
+// The owner's rows (now in the owner's settings, not shipped).
+const DEFAULT_CHAIN = "claude-code/claude-opus-5-5, codex, acp-antigravity/gemini-4-neon";
+const FABLE_CHAIN = "claude-code/claude-fable-5-2, claude-code/claude-opus-5-5, codex";
+
 import { bookLimit, isBooked, type LimitBook, limitModelName } from "./limits.ts";
 
 const rows = [parseChain(DEFAULT_CHAIN), parseChain(FABLE_CHAIN)];
@@ -131,4 +136,21 @@ test("B-165: avoid skips a provider or a model; strictModel never falls back", (
     link: null,
     never: expect.stringContaining("strictModel"),
   });
+});
+
+test("B-169: «a, b; c, d» is two rows; an empty setting is no fallback", () => {
+  expect(parseRows("a/x, b; c/y, d")).toEqual([
+    [
+      { provider: "a", model: "x", reasoning: null },
+      { provider: "b", model: null, reasoning: null },
+    ],
+    [
+      { provider: "c", model: "y", reasoning: null },
+      { provider: "d", model: null, reasoning: null },
+    ],
+  ]);
+  expect(parseRows("", "")).toEqual([]);
+  expect(parseRows(`${DEFAULT_CHAIN}; ${FABLE_CHAIN}`)).toEqual(
+    parseRows(DEFAULT_CHAIN, FABLE_CHAIN),
+  );
 });

@@ -63,7 +63,7 @@ export function workerDefaultMigration(
   return Object.keys(patch).length ? patch : null;
 }
 
-/** One line for people: "claude-code · claude-opus-5-5 · medium", empty parts named. */
+/** One line for people: "provider · model · reasoning", empty parts named. */
 export function describeWorkerDefault(d: WorkerDefault): string {
   return [
     d.provider || "provider: BB picks",
@@ -119,4 +119,56 @@ export async function migrateWorkerDefault(deps: {
   return patch
     ? `default worker model kept from the previous version: ${Object.keys(patch).join(", ")}`
     : null;
+}
+
+/** B-169: the front desk's and the send check's model when the settings leave them empty. */
+export interface DeskModels {
+  frontDeskProvider: string;
+  frontDeskModel: string;
+  frontDeskReasoning: string;
+  verifierProvider: string;
+  verifierModel: string;
+  verifierReasoning: string;
+}
+
+export interface CatalogIO {
+  /** Available providers, ids. */
+  providers(): Promise<string[]>;
+  /** A provider's catalog default model, or null. */
+  defaultModel(provider: string): Promise<string | null>;
+}
+
+/**
+ * Empty front desk → BB's pick: a coding provider first, its catalog default
+ * model. Empty send check → the front desk's resolved pair with reasoning
+ * low; a provider named without a model takes that provider's default.
+ * Fields the user set are kept as they are.
+ */
+export async function resolveDeskModel(
+  io: CatalogIO,
+  s: DeskModels,
+): Promise<DeskModels | { error: string }> {
+  let provider = s.frontDeskProvider.trim();
+  if (!provider) {
+    const ids = await io.providers();
+    provider = preferredProvider(ids) ?? "";
+    if (!provider) return { error: "No model provider is connected. Connect one in BB Settings." };
+  }
+  const model = s.frontDeskModel.trim() || (await io.defaultModel(provider)) || "";
+  if (!model)
+    return {
+      error: `Provider "${provider}" lists no default model; name one in the Agents settings.`,
+    };
+  const vProvider = s.verifierProvider.trim() || provider;
+  const vModel =
+    s.verifierModel.trim() ||
+    (vProvider === provider ? model : ((await io.defaultModel(vProvider)) ?? ""));
+  return {
+    frontDeskProvider: provider,
+    frontDeskModel: model,
+    frontDeskReasoning: s.frontDeskReasoning.trim(),
+    verifierProvider: vProvider,
+    verifierModel: vModel,
+    verifierReasoning: s.verifierReasoning.trim() || "low",
+  };
 }
