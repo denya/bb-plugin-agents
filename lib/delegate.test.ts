@@ -624,8 +624,8 @@ test("a wake on a worker's result that then peeked sends a request with no deleg
 // A lead agent's normal messages to its dev agent were once refused as routine.
 // They were all written in return turns of asks a routine run of Lead sent, with
 // no user message behind them: the lineage is kept, the wording now says so.
-test("a return of a routine run's ask keeps routine lineage; code work is not refused by origin; a user turn is clean", async () => {
-  const { turnOrigin } = await import("./exchange.ts");
+test("a return of a routine run's ask keeps routine lineage; the refusal names the run; a user turn is clean", async () => {
+  const { routineAskBan, ROUTINE_ASK_NOTE, turnOrigin } = await import("./exchange.ts");
   const { rt } = await world();
   // Lead's routine run asked the worker; the worker's result comes back to Lead.
   const back = (await rt.store.append("sandbox-lead", {
@@ -651,6 +651,7 @@ test("a return of a routine run's ask keeps routine lineage; code work is not re
   // The ask Lead sends from that turn stays routine, and Lead is told why.
   expect(await ask(rt, "sandbox-lead", { agent: "sandbox-worker", request: "Fix it." })).toEqual({
     state: "sent",
+    note: ROUTINE_ASK_NOTE,
   });
   const got = last(rt, "sandbox-worker");
   expect(got.sender.kind === "agent" && got.sender.exchange.origin).toBe("routine");
@@ -659,7 +660,8 @@ test("a return of a routine run's ask keeps routine lineage; code work is not re
     kind: "code",
     where: { mode: "write", path: "/r" },
   });
-  expect(refusal).toBeNull();
+  expect(refusal).toBe(routineAskBan("lead"));
+  expect(refusal).toContain("no message from the user is behind it");
   expect(
     exchangeRefusal(rt, "sandbox-worker", "agents_task_start", {
       kind: "text",
