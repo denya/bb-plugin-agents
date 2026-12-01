@@ -58,6 +58,8 @@ test("0.3.2: thread-agent tells the hook the agent, the team and routine lineage
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
   const repo = await realpath(await mkdtemp(join(tmpdir(), "team-repo-")));
+  const { mkdir } = await import("node:fs/promises");
+  await mkdir(join(repo, ".git"));
   store.require("s").agent.bindings = [{ path: repo, note: "" }];
   expect(threadAgent(rt, "thr_rtn").routineFolders).toEqual([repo]);
   expect(threadAgent(rt, "thr_plain").routineFolders).toEqual([]);
