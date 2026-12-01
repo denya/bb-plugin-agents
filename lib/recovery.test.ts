@@ -394,3 +394,45 @@ test("W1 clears the thread, so Retry starts a new one", async () => {
   await rt.watchTasks("s");
   expect(task.threadId).toBeNull();
 });
+
+// B-140 readiness (done tests 1 and 3; 2 and 4 are the base-branch check).
+const MISSING_BRANCH =
+  "Provisioning thread failed: git worktree add --no-track -B bb/x /tmp/wt/x release-prep failed: fatal: invalid reference: release-prep";
+
+test("B-140: a failed provisioning shows its detail in the card, the result and the asker's return; no retry", async () => {
+  const { rt, task, calls } = await setup({ status: "idle" });
+  task.exchange = { id: "x_b140aa", asker: "lead", depth: 1, chain: ["lead", "s"] };
+  await outcome(rt, task, {
+    turnId: "start",
+    error: MISSING_BRANCH,
+    errorCategory: "provisioning",
+  });
+  expect(calls.spawn).toEqual([]);
+  expect(task.state).toBe("failed");
+  expect(task.result?.text).toContain("invalid reference: release-prep");
+  expect(task.result?.text.length).toBeLessThanOrEqual(500);
+  expect(cards(rt).at(-1)).toMatchObject({ event: "failed" });
+  expect(cards(rt).at(-1)?.text).toContain("invalid reference: release-prep");
+  const back = rt.store.require("s").exchanges.outbox ?? [];
+  expect(back.map((r) => r.text).join("\n")).toContain("invalid reference: release-prep");
+});
+
+test("B-140: a transient provisioning failure is retried once in a new thread, visibly; a second one fails", async () => {
+  const { rt, task, calls } = await setup({ status: "idle" });
+  await outcome(rt, task, {
+    turnId: "start",
+    error: "Provisioning thread failed: environment host timed out",
+    errorCategory: "provisioning",
+  });
+  expect(calls.spawn.length).toBe(1);
+  expect(task.state).not.toBe("failed");
+  expect(task.recoveryNote).toContain("workspace could not be made");
+  expect(task.attempts?.map((a) => a.cause)).toEqual(["provisioning"]);
+  await outcome(rt, task, {
+    turnId: "start",
+    error: "Provisioning thread failed: environment host timed out",
+    errorCategory: "provisioning",
+  });
+  expect(calls.spawn.length).toBe(1);
+  expect(task.state).toBe("failed");
+});
