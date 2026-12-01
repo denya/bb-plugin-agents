@@ -43,7 +43,7 @@ test("Retry on a failed turn's notice resends that turn's message", async () => 
   (rt.sdk.threads as unknown as { retry: () => Promise<never> }).retry = async () => {
     throw Object.assign(new Error("no failed turn"), { status: 409 });
   };
-  await rt.retryFrontDesk("s", notice.id);
+  await rt.retryFrontDesk("s", notice?.id);
   expect(sent).toEqual(["first message"]);
   // No notice named (an older client): the last message, as before.
   await rt.retryFrontDesk("s");
