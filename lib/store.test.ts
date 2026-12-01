@@ -376,3 +376,21 @@ test("R13: an agent.json of a newer schema is not loaded and not written over", 
   expect(store.unreadable).toContain("sandbox-new");
   expect(JSON.parse(await readFile(file, "utf8"))).toMatchObject({ schema: 3, futureField: true });
 });
+
+test("R13: a state file without its list, or of a newer schema, is moved aside, not used", async () => {
+  const root = await mkdtemp(join(tmpdir(), "agents-shape-"));
+  const first = new Store(root);
+  await first.loadAll();
+  await first.create(agent("sandbox-s"), "");
+  const dir = join(root, "sandbox-s");
+  await writeFile(join(dir, "exchanges.json"), "{}");
+  await writeFile(join(dir, "starred.json"), JSON.stringify({ schema: 9, items: [{ x: 1 }] }));
+  const store = new Store(root);
+  await store.loadAll();
+  expect(store.require("sandbox-s").exchanges.items).toEqual([]);
+  expect(store.require("sandbox-s").starred.items).toEqual([]);
+  const names = await readdir(dir);
+  expect(names.filter((n) => n.startsWith("exchanges.json.broken-"))).toHaveLength(1);
+  const kept = names.find((n) => n.startsWith("starred.json.broken-")) as string;
+  expect(JSON.parse(await readFile(join(dir, kept), "utf8"))).toMatchObject({ schema: 9 });
+});

@@ -107,7 +107,16 @@ const brokenPath = (path: string) =>
  * default is saved next to the kept bytes, never over them. Other read errors
  * (permissions, I/O) are thrown: an empty default would overwrite the file.
  */
-async function readState<T>(path: string, aside: string[]): Promise<T | null> {
+/**
+ * R13 (review cycle 2): what a state file must hold. A file without its list
+ * (`{}`) or of a newer schema is moved aside like broken JSON, never written over.
+ */
+interface StateShape {
+  list: string;
+  schema: number;
+}
+
+async function readState<T>(path: string, aside: string[], shape?: StateShape): Promise<T | null> {
   let text: string;
   try {
     text = await readFile(path, "utf8");
@@ -122,7 +131,16 @@ async function readState<T>(path: string, aside: string[]): Promise<T | null> {
     value = undefined;
   }
   // Every state file is an object; `null`, a number or an array is as unreadable as bad JSON.
-  if (value !== null && typeof value === "object" && !Array.isArray(value)) return value as T;
+  const fits = (v: Record<string, unknown>) =>
+    !shape ||
+    (Array.isArray(v[shape.list]) && !(typeof v.schema === "number" && v.schema > shape.schema));
+  if (
+    value !== null &&
+    typeof value === "object" &&
+    !Array.isArray(value) &&
+    fits(value as Record<string, unknown>)
+  )
+    return value as T;
   const to = brokenPath(path);
   await rename(path, to);
   aside.push(to);
@@ -438,7 +456,10 @@ export class Store {
     agent.frontDesk = { ...emptyFrontDesk(), ...agent.frontDesk };
     const q = this.quarantined;
     const before = q.length;
-    const tasks = (await readState<TasksJson>(join(dir, "tasks.json"), q)) ?? {
+    const tasks = (await readState<TasksJson>(join(dir, "tasks.json"), q, {
+      list: "tasks",
+      schema: 1,
+    })) ?? {
       schema: 1,
       tasks: [],
     };
@@ -456,13 +477,27 @@ export class Store {
       keys,
       nextNum: maxNum + 1,
       fileMtimes: await this.fileMtimes(slug),
-      notes: (await readState<NotesJson>(join(dir, "notes.json"), q)) ?? emptyNotes(),
-      routes: (await readState<RoutesJson>(join(dir, "routes.json"), q)) ?? emptyRoutesFile(),
+      notes:
+        (await readState<NotesJson>(join(dir, "notes.json"), q, { list: "notes", schema: 1 })) ??
+        emptyNotes(),
+      routes:
+        (await readState<RoutesJson>(join(dir, "routes.json"), q, { list: "routes", schema: 1 })) ??
+        emptyRoutesFile(),
       exchanges:
-        (await readState<ExchangesJson>(join(dir, "exchanges.json"), q)) ?? emptyExchanges(),
+        (await readState<ExchangesJson>(join(dir, "exchanges.json"), q, {
+          list: "items",
+          schema: 1,
+        })) ?? emptyExchanges(),
       artifacts:
-        (await readState<ArtifactsJson>(join(dir, "artifacts.json"), q)) ?? emptyArtifacts(),
-      starred: (await readState<StarredJson>(join(dir, "starred.json"), q)) ?? emptyStarred(),
+        (await readState<ArtifactsJson>(join(dir, "artifacts.json"), q, {
+          list: "items",
+          schema: 1,
+        })) ?? emptyArtifacts(),
+      starred:
+        (await readState<StarredJson>(join(dir, "starred.json"), q, {
+          list: "items",
+          schema: 1,
+        })) ?? emptyStarred(),
       ...(await loadRoutines(dir)),
     };
     // Write the empty default of each file moved aside now, so migration does
