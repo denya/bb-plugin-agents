@@ -382,7 +382,10 @@ export async function gate(
     Date.now(),
     verbatimTurn,
   );
-  if (dup) return { block: dup, check: { result: "fail", model: "code", at, reason: dup } };
+  if (dup) {
+    rt.metric(slug, { kind: "refusal", check: "send", reason: "duplicate" });
+    return { block: dup, check: { result: "fail", model: "code", at, reason: dup } };
+  }
   const lists = await contextLists(rt, slug, input.threadId);
   const ctx: VerifyContext = {
     kind: input.kind,
@@ -409,6 +412,12 @@ export async function gate(
     `send check ${"send" in g ? "pass" : "block"} (${g.check.result}, ${outcome.model}, ${outcome.ms} ms) for ${input.threadId}`,
   );
   if ("send" in g && g.note) rt.bb.log.warn(`send check: ${g.note}`);
+  if ("block" in g)
+    rt.metric(slug, {
+      kind: "refusal",
+      check: "send",
+      reason: "outage" in outcome ? "outage" : "fail",
+    });
   return g;
 }
 

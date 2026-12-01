@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.67
+
+- The plugin keeps a local metrics log in the agents folder (counts and
+  reason codes, never message text, never sent anywhere): new and reused
+  threads, front-desk context size, silent turns, refusals by reason.
+  `bb agents stats --days 7` prints the totals.
+
 ## 0.2.66
 
 - When work is restarted in a new thread (after silence, a lost process or a

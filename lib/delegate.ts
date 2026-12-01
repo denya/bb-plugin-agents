@@ -319,6 +319,8 @@ export async function approveForTurn(
   rt.bb.log.info(
     `approval check ${"verdict" in o ? (o.verdict.ok ? "pass" : "fail") : "outage"} (${o.model}, ${o.ms} ms) for ${slug}`,
   );
+  if ("outage" in o) rt.metric(slug, { kind: "refusal", check: "approval", reason: "outage" });
+  else if (!o.verdict.ok) rt.metric(slug, { kind: "refusal", check: "approval", reason: "fail" });
   if ("outage" in o)
     throw new Error(
       `Refused: the approval check is unavailable (${o.outage}), so «${ctx.askerName}» cannot approve outside actions now. Start the work without \`authorised\`, or ask the user.`,

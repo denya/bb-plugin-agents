@@ -8,6 +8,7 @@ import { skillsText } from "./agentSkills.ts";
 import { mayCopy } from "./artifacts.ts";
 import { askText } from "./ask.ts";
 import { listForAgent, setProject, setThread, setTrusted } from "./bindings.ts";
+import { readStats, statsText } from "./metrics.ts";
 import {
   addAgentSkill,
   removeAgentSkill,
@@ -641,6 +642,19 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
           null,
         );
         return importOut(options.json, rows);
+      },
+    }),
+    stats: cliCommand({
+      summary:
+        "Local metrics of the last days: new and reused threads, front-desk context, silent turns, refusals by reason",
+      options: {
+        days: { type: "string", description: "How many days back (default 7, at most 90)" },
+        json,
+      },
+      run: async ({ options }) => {
+        const days = Math.min(90, Math.max(1, Number(options.days ?? 7) || 7));
+        const s = await readStats(rt.store.root, days);
+        return out(options.json, s, statsText(s));
       },
     }),
     progress: cliCommand({

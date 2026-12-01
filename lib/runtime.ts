@@ -43,6 +43,7 @@ import {
 } from "./limits.ts";
 import { isOpenMatter } from "./matters.ts";
 import type { MemorySync } from "./memsync.ts";
+import { type MetricEvent, metric } from "./metrics.ts";
 import { type PermissionMode, spawnModeFor } from "./permission.ts";
 import {
   escalateQuestions,
@@ -1431,6 +1432,7 @@ export class Runtime {
         input: items,
       });
       this.attachFrontDesk(slug, thread.id);
+      this.metric(slug, { kind: "start", role: "front-desk" });
       this.awaiting.set(slug, Date.now());
       await this.store.saveAgent(slug);
       // Spawn proves creation, not dispatch: the entry stays pending until
@@ -1850,8 +1852,13 @@ export class Runtime {
     }
     let said: string | null = null;
     if (o.status === "completed") {
-      if (o.text.trim() === "[[silent]]") await this.silentWithoutAction(slug, threadId, o, who);
-      else {
+      if (o.text.trim() === "[[silent]]") {
+        this.metric(slug, {
+          kind: "silent",
+          wake: !!o.turnId && (fd.turnEntryId ?? "").startsWith("wake:"),
+        });
+        await this.silentWithoutAction(slug, threadId, o, who);
+      } else {
         const eventKey = `${threadId}:${o.turnId}:agent`;
         const ex = await this.extract(slug, o.text, eventKey, null);
         const text = scrub(ex.text, this.titleOf(slug), this.noteIdOf(slug));
@@ -2472,6 +2479,11 @@ export class Runtime {
       await this.sdk.threads.queuedMessages
         .delete({ threadId, queuedMessageId: row.id })
         .catch((e) => this.bb.log.warn(`queued row delete: ${errMessage(e)}`));
+  }
+
+  /** B-172: one line in the local metrics log (counts and codes only). */
+  metric(slug: string, ev: MetricEvent): void {
+    void metric(this.store.root, slug, ev, (m) => this.bb.log.warn(m));
   }
 
   /** B-169: why the front desk's model could not be resolved, or null. */
@@ -3352,6 +3364,7 @@ export class Runtime {
           this.bb.log.warn(`vm bind failed: ${errMessage(e)}`),
         );
       await this.attachWorker(slug, task, thread.id);
+      this.metric(slug, { kind: "start", role: "worker", matter: !!task.matter });
       return null;
     } catch (err) {
       this.bb.log.warn(`worker spawn failed: ${errMessage(err)}`);
@@ -4104,6 +4117,12 @@ export class Runtime {
     } catch {
       usage = null;
     }
+    if (usage)
+      this.metric(slug, {
+        kind: "context",
+        usedTokens: usage.usedTokens,
+        window: usage.modelContextWindow,
+      });
     if (!usage && !manual) return { cleared: false, reason: "usage unknown" };
     const decision = resetDecision({
       usage,

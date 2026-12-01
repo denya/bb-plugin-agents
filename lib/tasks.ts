@@ -403,7 +403,10 @@ export async function startTask(
       Date.now(),
       rt.settings.ownerName,
     );
-    if (match) throw new Error(followupRefusal(match));
+    if (match) {
+      rt.metric(slug, { kind: "refusal", check: "followup", reason: "match" });
+      throw new Error(followupRefusal(match));
+    }
   }
   await rt.ensureContext();
   const records = rt.attachmentRecords(slug);
@@ -712,6 +715,7 @@ export async function tellTask(
   });
   // Stored only once the worker has it: a failed send leaves nothing to carry on.
   grant();
+  rt.metric(slug, { kind: "reuse", matter: !!task.matter || promote });
   if (promote) promoteToMatter(task);
   if (task.matter && task.matter.uses >= 2)
     await showMatterThread(rt, task).catch((e) =>
