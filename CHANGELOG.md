@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.55
+
+- Work that is to start from a branch the project does not have is refused
+  at once, naming the project's default branch, instead of failing later with
+  «Provisioning thread failed».
+- When a workspace cannot be made for a reason a retry does not fix, the
+  failed card says so (for a missing branch: «use main or create it first»),
+  and the same start in the same turn is not tried again.
+
 ## 0.2.54
 
 - A worker whose tool calls are refused automatically again and again (five

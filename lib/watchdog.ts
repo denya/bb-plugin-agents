@@ -112,7 +112,11 @@ export function minutes(ms: number): string {
  * missing (B-140), or null for any other cause.
  */
 export function provisioningHint(detail: string, branch: string | null): string | null {
-  if (!/invalid reference|not a valid (?:object name|ref)|unknown revision|couldn't find remote ref/i.test(detail))
+  if (
+    !/invalid reference|not a valid (?:object name|ref)|unknown revision|couldn't find remote ref/i.test(
+      detail,
+    )
+  )
     return null;
   const name = branch ?? /invalid reference:\s*(\S+)/i.exec(detail)?.[1] ?? null;
   return name

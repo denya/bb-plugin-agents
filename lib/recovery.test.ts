@@ -583,7 +583,11 @@ test("W7 reads incrementally: a run split over two checks still counts", async (
 test("B-140: a missing base branch is a permanent start error with a hint", async () => {
   const { rt, task } = await setup({ status: "idle" });
   task.where = { mode: "edit", projectId: "proj_x", branch: "release-prep" };
-  await outcome(rt, task, { turnId: "start", error: MISSING_BRANCH, errorCategory: "provisioning" });
+  await outcome(rt, task, {
+    turnId: "start",
+    error: MISSING_BRANCH,
+    errorCategory: "provisioning",
+  });
   expect(task.state).toBe("failed");
   expect(task.result?.permanent).toBe(true);
   expect(task.result?.text).toStartWith("Base branch «release-prep» does not exist; use main");

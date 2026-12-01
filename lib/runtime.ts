@@ -224,7 +224,8 @@ export function branchExists(
   },
   branch: string,
 ): boolean {
-  if (r.selectedBranch && r.selectedBranch.name === branch) return r.selectedBranch.kind !== "missing";
+  if (r.selectedBranch && r.selectedBranch.name === branch)
+    return r.selectedBranch.kind !== "missing";
   if (r.branches.includes(branch)) return true;
   if (r.remoteBranches.some((b) => b === branch || b.endsWith(`/${branch}`))) return true;
   return r.branchesTruncated || r.remoteBranchesTruncated;
@@ -2324,14 +2325,21 @@ export class Runtime {
       const base = o.error ? scrub(o.error) : "The work failed.";
       // B-140: a workspace that cannot be made the same way again is a
       // permanent start error, with a hint when its base branch is missing.
-      const permanent =
-        o.errorCategory === "provisioning" && permanentProvisioning(o.error ?? "");
+      const permanent = o.errorCategory === "provisioning" && permanentProvisioning(o.error ?? "");
       const hint = permanent
-        ? provisioningHint(o.error ?? "", task.where.mode === "edit" ? (task.where.branch ?? null) : null)
+        ? provisioningHint(
+            o.error ?? "",
+            task.where.mode === "edit" ? (task.where.branch ?? null) : null,
+          )
         : null;
       const text = (hint ? `${hint} (${base})` : base).slice(0, 500);
       limitHit = isLimitError(o.error);
-      task.result = { status: "failed", text, turnId: o.turnId, ...(permanent ? { permanent } : {}) };
+      task.result = {
+        status: "failed",
+        text,
+        turnId: o.turnId,
+        ...(permanent ? { permanent } : {}),
+      };
       await this.taskEntry(slug, task, "failed", key("failed"), { text, ranMs: o.ranMs });
       failedText = text;
     } else if (task.recovery?.step === "continue" && !task.stoppedByPlugin) {

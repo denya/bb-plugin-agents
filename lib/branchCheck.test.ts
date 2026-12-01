@@ -16,7 +16,9 @@ test("branchExists: local, remote, selected, missing, truncated", () => {
   expect(branchExists(listing({ branches: ["main", "release-prep"] }), "release-prep")).toBe(true);
   expect(branchExists(listing({ remoteBranches: ["origin/feat"] }), "feat")).toBe(true);
   expect(branchExists(listing({ branches: ["main"] }), "release-prep")).toBe(false);
-  expect(branchExists(listing({ selectedBranch: { kind: "missing", name: "x" }, branches: ["x"] }), "x")).toBe(false);
+  expect(
+    branchExists(listing({ selectedBranch: { kind: "missing", name: "x" }, branches: ["x"] }), "x"),
+  ).toBe(false);
   expect(branchExists(listing({ selectedBranch: { kind: "remote", name: "x" } }), "x")).toBe(true);
   expect(branchExists(listing({ branchesTruncated: true }), "x")).toBe(true);
 });
@@ -31,25 +33,28 @@ test("provisioningHint: only a missing reference gets the hint", () => {
 
 test("planWhere: a branch the project does not have is refused before the spawn", async () => {
   const { fakeRuntime } = await import("./fakes.ts");
-  const { rt } = await fakeRuntime({}, {
-    projects: {
-      list: async () => [],
-      get: async () => ({ id: "proj_x", sources: [{ hostId: "host_1", path: "/r" }] }),
-      branches: async ({ selectedBranch }: { selectedBranch: string }) => ({
-        branches: ["main", "release-prep"],
-        remoteBranches: ["origin/main"],
-        branchesTruncated: false,
-        remoteBranchesTruncated: false,
-        defaultBranch: "main",
-        originDefaultBranch: "origin/main",
-        selectedBranch: {
-          name: selectedBranch,
-          kind: ["main", "release-prep"].includes(selectedBranch) ? "local" : "missing",
-        },
-      }),
+  const { rt } = await fakeRuntime(
+    {},
+    {
+      projects: {
+        list: async () => [],
+        get: async () => ({ id: "proj_x", sources: [{ hostId: "host_1", path: "/r" }] }),
+        branches: async ({ selectedBranch }: { selectedBranch: string }) => ({
+          branches: ["main", "release-prep"],
+          remoteBranches: ["origin/main"],
+          branchesTruncated: false,
+          remoteBranchesTruncated: false,
+          defaultBranch: "main",
+          originDefaultBranch: "origin/main",
+          selectedBranch: {
+            name: selectedBranch,
+            kind: ["main", "release-prep"].includes(selectedBranch) ? "local" : "missing",
+          },
+        }),
+      },
+      hosts: { get: async () => ({ status: "connected" }), list: async () => [] },
     },
-    hosts: { get: async () => ({ status: "connected" }), list: async () => [] },
-  });
+  );
   const bad = await rt.planWhere({ mode: "edit", projectId: "proj_x", branch: "nope" });
   expect(bad).toBe(
     "Base branch «nope» does not exist in that project; leave branch out to start from main, or create the branch first.",
