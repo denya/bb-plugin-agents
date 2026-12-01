@@ -41,6 +41,8 @@ const MAX_RESULTS = 3;
 const SOURCE_MAX = 1500;
 /** Work that has not produced its result yet. */
 const IN_WORK: readonly TaskState[] = ["queued", "starting", "running", "needs_you"];
+/** Work that ended with no result (B-141: such an ask does not count toward the pair cap). */
+const ENDED_WITHOUT_RESULT: readonly TaskState[] = ["failed", "stopped", "closed"];
 
 const newExchangeId = () =>
   `x_${Array.from(randomBytes(6), (b) => "abcdefghijklmnopqrstuvwxyz0123456789"[b % 36]).join("")}`;
@@ -92,6 +94,28 @@ export function exchangeOfTurn(rt: Runtime, slug: string): ExchangeRef | null {
   if (e?.sender.kind === "agent") return e.sender.exchange;
   return wakeTask(rt, slug)?.exchange ?? null;
 }
+
+/**
+ * B-141: where a new ask from the running turn sits. A return of this agent's
+ * own ask (an answer or a result coming back) ended that exchange for the
+ * asker: a new ask starts from the asker's own place in it (the request the
+ * asker was answering, if any), so the agent that just answered can be asked
+ * again. Every other turn keeps its exchange (exchangeOfTurn).
+ */
+export function askContext(rt: Runtime, slug: string): ExchangeRef | null {
+  const e = turnEntry(rt, slug);
+  if (e?.sender.kind === "agent" && e.sender.returnOf && e.sender.exchange.asker === slug) {
+    const x = e.sender.exchange;
+    if (x.depth <= 1) return null;
+    return { ...x, depth: x.depth - 1, chain: x.chain.slice(0, -1) };
+  }
+  return exchangeOfTurn(rt, slug);
+}
+
+/** B-141: asks that count toward the pair cap: delivered, and work behind them not failed. */
+const countsForPair = (i: ExchangeItem) => i.state !== "failed" && !i.workFailed;
+
+const hhmmUtc = (ms: number) => new Date(ms).toISOString().slice(11, 16);
 
 /**
  * Plugin-side refusals in an exchange turn. A turn that answers one of the
@@ -200,6 +224,11 @@ function sourceOf(
     }
     if (e.sender.kind === "agent") {
       const asker = rt.store.get(e.sender.slug)?.agent.name ?? e.sender.slug;
+      if (e.sender.returnOf)
+        return {
+          label: `what the agent «${asker}» sent back to the agent «${name}», not the user's words`,
+          quote: e.text,
+        };
       return {
         label: `a request from the agent «${asker}» to the agent «${name}», not the user's words`,
         quote: e.text,
@@ -268,7 +297,7 @@ export async function ask(
         return { refused: `«${other.name}» does not take requests from other agents.` };
       if (isSandbox(from) !== isSandbox(to))
         return { refused: `«${other.name}» cannot be asked from here.` };
-      const ctx = opts.direct ? null : exchangeOfTurn(rt, from);
+      const ctx = opts.direct ? null : askContext(rt, from);
       const depth = ctx ? ctx.depth + 1 : 1;
       const chain = ctx ? ctx.chain : [from];
       if (depth > MAX_DEPTH)
@@ -278,14 +307,20 @@ export async function ask(
         };
       if (chain.includes(to))
         return {
-          refused: `«${other.name}» is already part of this request; your answer goes back by itself.`,
+          refused: `«${other.name}» is already part of this request; your answer goes back by itself. You can ask «${other.name}» again once this request is answered, or in reply to the user's own message.`,
         };
       const items = rt.store.require(from).exchanges.items;
       const since = (ms: number) => items.filter((i) => now - Date.parse(i.askedAt) < ms);
-      if (since(PAIR_WINDOW).filter((i) => i.to === to).length >= PAIR_MAX)
+      // B-141: an ask that was never delivered or whose work failed does not count.
+      const pair = since(PAIR_WINDOW).filter((i) => i.to === to && countsForPair(i));
+      if (pair.length >= PAIR_MAX) {
+        const oldest = Math.min(...pair.map((i) => Date.parse(i.askedAt)));
+        const at = oldest + PAIR_WINDOW;
+        const mins = Math.max(1, Math.ceil((at - now) / 60_000));
         return {
-          refused: `You asked «${other.name}» three times in ten minutes; wait before asking again.`,
+          refused: `You asked «${other.name}» ${PAIR_MAX} times in ten minutes. You can ask «${other.name}» again in ${mins} min (at ${hhmmUtc(at)} UTC), or in reply to the user's own message.`,
         };
+      }
       const hour = since(HOUR).length;
       if (hour >= rt.settings.agentAsksPerHour)
         return {
@@ -463,6 +498,8 @@ async function deliverReturn(rt: Runtime, r: PendingReturn): Promise<void> {
         item.state = "answered";
       } else {
         if (item.results >= MAX_RESULTS) return null;
+        // B-141: work that failed, stopped or never started does not count toward the pair cap.
+        if (r.failed) item.workFailed = true;
         item.results += 1;
         if (item.results >= MAX_RESULTS) item.state = "closed";
       }
@@ -568,7 +605,7 @@ export async function returnFor(
   slug: string,
   what:
     | { kind: "answer"; text: string; turnId: string }
-    | { kind: "result"; task: Task; text: string },
+    | { kind: "result"; task: Task; text: string; failed?: boolean },
 ): Promise<void> {
   if (what.kind === "answer") {
     const e = turnEntry(rt, slug);
@@ -601,6 +638,7 @@ export async function returnFor(
   const x = what.task.exchange;
   if (!x || x.asker === slug) return;
   what.task.exchangeReturned = what.task.revision;
+  const failed = what.failed || ENDED_WITHOUT_RESULT.includes(what.task.state);
   await queueReturn(rt, slug, {
     asker: x.asker,
     from: slug,
@@ -609,6 +647,7 @@ export async function returnFor(
     text: what.text.slice(0, SOURCE_MAX),
     title: what.task.title,
     key: `${x.id}:result:${what.task.ref}:${what.task.revision}`,
+    ...(failed ? { failed: true } : {}),
   });
 }
 
@@ -631,6 +670,7 @@ export async function returnForEnded(
     kind: "result",
     task,
     text: `«${task.title}» ${how.replace(/[.\s]+$/, "")}. It returned no result.`,
+    failed: true,
   });
   await rt.store.saveTasks(slug);
 }
