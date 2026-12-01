@@ -98,6 +98,8 @@ test("B-188: Designer's own work names Forge: its result reaches Forge as an ask
   expect(sender.slug).toBe(DES);
   expect(sender.exchange.chain).toEqual([DES, TINK]);
   expect(sender.exchange.depth).toBe(1);
+  // B-196: a worker's result is data, not a clean request.
+  expect(sender.exchange).toMatchObject({ origin: "wake", tainted: true });
   const item = rt.store.require(DES).exchanges.items[0];
   expect(item).toMatchObject({ to: TINK, wake: false });
   expect(notices().at(-1)?.text).toBe("«UI check of 0.2.61» was passed to «Forge».");
@@ -115,4 +117,16 @@ test("a hand-off to an agent already in the request is refused with one notice",
   const { rt, notices } = await world(LEAD);
   expect(notices().at(-1)?.text).toContain("was not passed to");
   expect(rt.store.require(DES).exchanges.items).toHaveLength(0);
+});
+
+test("B-196: a routine run's result is not handed on", async () => {
+  const { ask } = await import("./exchange.ts");
+  const { rt } = await world(LEAD);
+  const out = await ask(
+    rt,
+    DES,
+    { agent: TINK, request: "x", wake: false },
+    { handoff: { ref: "t_r", routine: { id: "rt_x" } } as never },
+  );
+  expect(JSON.stringify(out)).toContain("routine run");
 });

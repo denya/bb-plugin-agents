@@ -358,6 +358,8 @@ export async function ask(
       if (to === from) return { refused: "That is you." };
       const other = rt.store.require(to).agent;
       if (other.archivedAt) return { refused: `«${other.name}» is archived.` };
+      if (opts.handoff?.routine)
+        return { refused: "A routine run's result is not handed on to another agent." };
       if (me.mayAsk === false) return { refused: "Asking other agents is switched off for you." };
       if (other.mayBeAsked === false)
         return { refused: `«${other.name}» does not take requests from other agents.` };
@@ -436,9 +438,12 @@ export async function ask(
       });
       // How this turn began goes with the request: the receiver's delegate
       // rights depend on it (lib/delegate.ts). A direct test call has no turn.
-      const sent: Pick<ExchangeRef, "origin" | "tainted"> =
-        opts.direct || opts.handoff
-          ? {}
+      // B-196 (Security's audit H3): a hand-off carries a worker's result, which
+      // is data the worker read and wrote, never a clean request.
+      const sent: Pick<ExchangeRef, "origin" | "tainted"> = opts.direct
+        ? {}
+        : opts.handoff
+          ? { origin: "wake", tainted: true }
           : { origin: turnOrigin(rt, from), ...(isTainted(rt, from) ? { tainted: true } : {}) };
       return {
         item,
