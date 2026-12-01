@@ -416,7 +416,7 @@ async function leadAsksFrom(kind: "user" | "say" | "thread" | "peeked" | "wake" 
       request: "Push the branch and reload the plugin.",
       ...(kind === "wake" || kind === "routine" ? { about: "t_aaaaaa" } : {}),
     }),
-  ).toEqual({ state: "sent" });
+  ).toMatchObject({ state: "sent" });
   const got = last(rt, "sandbox-worker");
   run(rt, "sandbox-worker", got.id);
   // Its own wording per case: approvals are remembered per agent and entry id,
@@ -575,7 +575,7 @@ async function workerAsksLeadFrom(kind: "user" | "say" | "thread" | "peeked" | "
       request: "May I deploy?",
       ...(kind === "routine" ? { about: "t_bbbbbb" } : {}),
     }),
-  ).toEqual({ state: "sent" });
+  ).toMatchObject({ state: "sent" });
   // Lead answers in a clean turn of its own.
   run(rt, "sandbox-lead", last(rt, "sandbox-lead").id);
   await rt.store.run("sandbox-lead", () =>
@@ -619,4 +619,64 @@ test("a wake on a worker's result that then peeked sends a request with no deleg
   expect(second.sender.kind === "agent" ? second.sender.exchange.tainted : null).toBe(true);
   run(rt, "sandbox-worker", second.id);
   expect(delegateOfTurn(rt, "sandbox-worker")).toBeNull();
+});
+
+// A lead agent's normal messages to its dev agent were once refused as routine.
+// They were all written in return turns of asks a routine run of Lead sent, with
+// no user message behind them: the lineage is kept, the wording now says so.
+test("a return of a routine run's ask keeps routine lineage; the refusal names the run; a user turn is clean", async () => {
+  const { routineAskBan, ROUTINE_ASK_NOTE, turnOrigin } = await import("./exchange.ts");
+  const { rt } = await world();
+  // Lead's routine run asked the worker; the worker's result comes back to Lead.
+  const back = (await rt.store.append("sandbox-lead", {
+    kind: "user",
+    text: "Done: AGT-193 merged.",
+    clientKey: "ck_routinereturnaa",
+    sender: {
+      kind: "agent",
+      slug: "sandbox-worker",
+      exchange: {
+        id: "x_rtback",
+        asker: "sandbox-lead",
+        depth: 1,
+        chain: ["sandbox-lead", "sandbox-worker"],
+        origin: "routine",
+      },
+      returnOf: { kind: "result", title: "queue" },
+    },
+    ...base,
+  })) as UserEntry;
+  run(rt, "sandbox-lead", back.id);
+  expect(turnOrigin(rt, "sandbox-lead")).toBe("routine");
+  // The ask Lead sends from that turn stays routine, and Lead is told why.
+  expect(await ask(rt, "sandbox-lead", { agent: "sandbox-worker", request: "Fix it." })).toEqual({
+    state: "sent",
+    note: ROUTINE_ASK_NOTE,
+  });
+  const got = last(rt, "sandbox-worker");
+  expect(got.sender.kind === "agent" && got.sender.exchange.origin).toBe("routine");
+  run(rt, "sandbox-worker", got.id);
+  const refusal = exchangeRefusal(rt, "sandbox-worker", "agents_task_start", {
+    kind: "code",
+    where: { mode: "write", path: "/r" },
+  });
+  expect(refusal).toBe(routineAskBan("lead"));
+  expect(refusal).toContain("no message from the user is behind it");
+  expect(
+    exchangeRefusal(rt, "sandbox-worker", "agents_task_start", {
+      kind: "text",
+      where: { mode: "scratch" },
+    }),
+  ).toBeNull();
+  // The user's own message to Lead starts a clean turn: its ask is not routine.
+  await asks(rt, "sandbox-lead", "sandbox-worker", "Fix it.", "Почини AGT-193");
+  const clean = last(rt, "sandbox-worker");
+  expect(clean.sender.kind === "agent" && clean.sender.exchange.origin).toBe("user");
+  run(rt, "sandbox-worker", clean.id);
+  expect(
+    exchangeRefusal(rt, "sandbox-worker", "agents_task_start", {
+      kind: "code",
+      where: { mode: "write", path: "/r" },
+    }),
+  ).toBeNull();
 });

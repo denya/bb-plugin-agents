@@ -132,6 +132,19 @@ export function routineLineage(rt: Runtime, slug: string): boolean {
 export const ROUTINE_CODE_BAN =
   "A routine run started this turn: it cannot change, commit, release or reload code in any repository. Put what should change in your result as a note for the user or Lead.";
 
+/**
+ * The same ban, worded for a turn that answers an ask: no message from the user
+ * is behind it, only a routine run (the ask came from one, or from a return of
+ * an ask sent from one). Front desks mistook ROUTINE_CODE_BAN's «started this
+ * turn» for a stuck flag (01.12, 18:05–18:20).
+ */
+export const routineAskBan = (rootName: string) =>
+  `This request traces back to a scheduled routine run of «${rootName}» (it was sent from that run, or from an answer or result of an ask sent from it); no message from the user is behind it, so it cannot change, commit, release or reload code. Tell the asker in one line: code work needs the user's own message.`;
+
+/** Sent with an ask from a routine-lineage turn: what the receiver cannot do for it. */
+export const ROUTINE_ASK_NOTE =
+  "This turn traces back to a routine run, not to the user: the receiver cannot start, steer or release code for this request. Code work waits for the user's own message.";
+
 /** Work routine lineage may not start or steer: a code kind or a code-capable place. */
 export function routineCodeBan(
   where: { mode?: unknown } | null | undefined,
@@ -248,13 +261,13 @@ export function exchangeRefusal(
   if (!x) return null;
   // B-214: an ask that came from a routine turn never reaches code.
   if (x.origin === "routine") {
-    if (tool === "agents_task_start") {
-      const ban = routineCodeBan(args.where as { mode?: unknown } | undefined, args.kind);
-      if (ban) return ban;
-    } else if (tool === "agents_task_tell" || tool === "agents_task_stop") {
-      const ban = routineBannedTask(rt.store.task(slug, String(args.ref ?? "")));
-      if (ban) return ban;
-    }
+    const ban =
+      tool === "agents_task_start"
+        ? routineCodeBan(args.where as { mode?: unknown } | undefined, args.kind)
+        : tool === "agents_task_tell" || tool === "agents_task_stop"
+          ? routineBannedTask(rt.store.task(slug, String(args.ref ?? "")))
+          : null;
+    if (ban) return routineAskBan(nameOfSlug(rt, x.chain[0] ?? x.asker));
   }
   const why = "This turn answers another agent, not the user";
   const delegate = delegateOfTurn(rt, slug) !== null;
@@ -398,7 +411,7 @@ export async function ask(
   // `handoff`: B-181, a worker's result passed on by the plugin, with the
   // lineage of the request that work was for (no turn behind it).
   opts: { now?: number; direct?: boolean; handoff?: Task } = {},
-): Promise<{ state: "sent" } | { refused: string }> {
+): Promise<{ state: "sent"; note?: string } | { refused: string }> {
   const now = opts.now ?? Date.now();
   const to = findAgent(rt, args.agent);
   let deadEnd: { x: ExchangeRef; to: string } | null = null;
@@ -549,7 +562,9 @@ export async function ask(
         ...(userSource ? { userSource } : {}),
       },
     });
-    return { state: "sent" };
+    return sent.origin === "routine"
+      ? { state: "sent", note: ROUTINE_ASK_NOTE }
+      : { state: "sent" };
   } catch (err) {
     // Step 3, asker's queue again.
     await rt.store.run(from, async () => {
