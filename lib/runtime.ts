@@ -102,9 +102,13 @@ import { threadVerifier, type Verifier, verifierThreads } from "./verify.ts";
 import { extractVis, MAX_VIS_FILE_BYTES, withoutVis, writeVisFiles } from "./vis.ts";
 import {
   capsAllow,
+  DENIAL_EVENT_TYPES,
+  DENIAL_STREAK,
+  denialStreak,
   diagnose,
   LIMIT_DECIDE_MS,
   minutes,
+  parkUntil,
   permanentProvisioning,
   stepsTaken,
   type ThreadRead,
@@ -154,6 +158,14 @@ const CONTINUE_ON_NEW_MODEL =
 /** B-146 W3: an idle worker that ended without a result. */
 const NUDGE_NO_RESULT =
   "You stopped without a result. Finish the work and end with the result envelope (the STATUS line, the answer, FILES:).";
+
+/** B-165: parked work goes on after the limit reset. */
+const UNPARK_TEXT =
+  "The usage limit has reset. Go on with the same work from where it stopped: check what is already done before you redo a step, and never repeat an outward action that already happened.";
+
+/** B-165 W7: the one instruction after a run of automatic denials. */
+const DENIED_TEXT =
+  "That approach is denied: several tool calls in a row were refused automatically. Do not try it again. Use another approach, or finish with STATUS: question and say what you need.";
 
 /** B-146 W4: the continue after a silent step was stopped. */
 const stalledText = (quiet: string) =>
@@ -329,6 +341,9 @@ export class Runtime {
   private readonly projectNames = new Map<string, string>();
   private readonly loggedOrigins = new Set<string>();
   private lastInteractionCheck = new Map<string, number>();
+  private lastDenialCheck = new Map<string, number>();
+  /** B-165 W7: how often a running worker's denials are read. */
+  denialCheckMs = 30_000;
   /** Threads with a re-check pending after the throttle window. */
   private trailingInteractionCheck = new Set<string>();
   /** Throttle for interaction checks per worker thread (tests shorten it). */
@@ -2535,6 +2550,10 @@ export class Runtime {
    */
   async decideLimits(slug: string, now = Date.now()): Promise<void> {
     for (const task of [...this.store.require(slug).tasks.tasks]) {
+      if (task.recovery?.step === "park") {
+        await this.unpark(slug, task, now);
+        continue;
+      }
       const r = task.recovery;
       if (r?.phase !== "deciding" || task.state !== "running" || !task.threadId) continue;
       if (now - Date.parse(r.since) < this.limitDecideMs) continue;
@@ -2660,8 +2679,45 @@ export class Runtime {
       this.signal(slug, "task");
       return true;
     }
-    this.bb.log.info(`fallback «${task.title}»: no model left`);
-    return false;
+    // B-165: no model and no queued retry: park until the reset (known and
+    // ≤ 24 h), or retry at 30 min and 2 h when it is unknown; then fail.
+    const parks = (task.attempts ?? []).filter(
+      (a) => a.step === "park" && a.revision === task.revision,
+    ).length;
+    // With no chain set, today's limit wake stays (the front desk picks).
+    const at = caps.ok && rows.length > 0 ? parkUntil(cls.resetsAtMs, parks, Date.now()) : null;
+    if (at === null) {
+      this.bb.log.info(`fallback «${task.title}»: no model left`);
+      return false;
+    }
+    this.recordAttempt(task, "limit", "park");
+    task.recovery = {
+      phase: "waiting",
+      cause: "limit",
+      step: "park",
+      since: nowIso(),
+      scope: cls.scope,
+      resetsAtMs: cls.resetsAtMs,
+      until: new Date(at).toISOString(),
+    };
+    task.recoveryNote = `${from} is at its limit and no other model is free; goes on by itself at ${clock(at, this.settings.routineTimezone)}`;
+    await this.store.saveTasks(slug);
+    await this.store.appendLog(slug, `«${task.title}»: ${task.recoveryNote}`);
+    this.signal(slug, "task");
+    return true;
+  }
+
+  /** B-165: parked work whose time came goes on in its own thread, on its own model. */
+  private async unpark(slug: string, task: Task, now: number): Promise<void> {
+    const r = task.recovery;
+    if (r?.step !== "park" || task.state !== "running" || !r.until) return;
+    if (now < Date.parse(r.until)) return;
+    task.recovery = null;
+    task.recoveryNote = "went on after the limit reset";
+    await this.store.saveTasks(slug);
+    await this.store.appendLog(slug, `«${task.title}»: ${task.recoveryNote}`);
+    await this.sendToWorker(task, UNPARK_TEXT);
+    this.signal(slug, "task");
   }
 
   /**
@@ -2847,6 +2903,13 @@ export class Runtime {
       }
       if (this.disposed) return notes;
       const newestRowAt = typeof thread === "object" ? await this.newestRowAt(threadId) : null;
+      if (thread === "unknown" || (typeof thread === "object" && thread.status === "active")) {
+        // B-165 W7 on the sweep too (a missed event): a denial loop in the running turn.
+        if (await this.checkDenials(slug, task)) {
+          notes.push(`«${task.title}»: denial loop stopped`);
+          continue;
+        }
+      }
       const d = diagnose({ task, thread, newestRowAt, now });
       if (!d) continue;
       if (d.w === "W1") {
@@ -2927,6 +2990,36 @@ export class Runtime {
       notes.push(`«${task.title}»: silent for ${quiet}`);
     }
     return notes;
+  }
+
+  /**
+   * B-165 W7: five automatic denials in a row in the running turn: stop it and
+   * say once to use another approach. Never moves the work to another model.
+   * Inside the agent's queue.
+   */
+  async checkDenials(slug: string, task: Task): Promise<boolean> {
+    const threadId = task.threadId;
+    if (task.state !== "running" || !threadId || task.recovery) return false;
+    let rows: EventRowLike[];
+    try {
+      rows = await this.listEvents(threadId, task.eventCursor, [...DENIAL_EVENT_TYPES], 2_000);
+    } catch (err) {
+      this.bb.log.warn(`denial check ${task.ref}: ${errMessage(err)}`);
+      return false;
+    }
+    const streak = denialStreak(rows);
+    if (streak.count < DENIAL_STREAK || !streak.turnId || task.deniedTurn === streak.turnId)
+      return false;
+    task.deniedTurn = streak.turnId;
+    this.recordAttempt(task, "denial", "continue");
+    task.recovery = { phase: "continuing", cause: "denial", step: "continue", since: nowIso() };
+    task.recoveryNote = `stopped after ${streak.count} denied tool calls in a row; told to use another approach`;
+    await this.store.saveTasks(slug);
+    await this.store.appendLog(slug, `«${task.title}»: ${task.recoveryNote}`);
+    await this.sdk.threads.stop({ threadId }).catch(() => null);
+    await this.sendToWorker(task, DENIED_TEXT);
+    this.signal(slug, "task");
+    return true;
   }
 
   private async sendToWorker(task: Task, text: string): Promise<void> {
@@ -3764,6 +3857,14 @@ export class Runtime {
     }
     if (info.role !== "worker") return;
     const task = this.store.task(info.slug, info.ref ?? "");
+    if (task?.state === "running") {
+      // B-165 W7: a run of automatic denials; read at most every 30 s per thread.
+      const last = this.lastDenialCheck.get(thread.id) ?? 0;
+      if (Date.now() - last < this.denialCheckMs) return;
+      this.lastDenialCheck.set(thread.id, Date.now());
+      this.queue(info.slug, () => this.checkDenials(info.slug, task));
+      return;
+    }
     if (task?.state !== "needs_you" || !task.needsYou) return;
     const wait =
       (this.lastInteractionCheck.get(thread.id) ?? 0) + this.interactionCheckMs - Date.now();

@@ -358,11 +358,20 @@ export interface Task {
   recovery?: Recovery | null;
   /** B-146/B-147: the one line the owner sees («runs on Codex: Opus at its limit»). */
   recoveryNote?: string | null;
+  /** B-165 W7: the turn whose denial loop was already stopped (once per turn). */
+  deniedTurn?: string;
   /** B-146: the brief and workspace of a replacement thread not started yet (it may queue). */
   handover?: { brief: string; projectId: string | null; environmentId: string | null } | null;
 }
 
-export type RecoveryCause = "limit" | "transient" | "error" | "idle" | "stall" | "provisioning";
+export type RecoveryCause =
+  | "limit"
+  | "transient"
+  | "error"
+  | "idle"
+  | "stall"
+  | "provisioning"
+  | "denial";
 
 export interface Attempt {
   /** The thread the action was taken on (the old one for a restart). */
@@ -385,6 +394,8 @@ export interface Recovery {
   /** A limit's facts, kept for the decision after the wait. */
   scope?: "model" | "account";
   resetsAtMs?: number | null;
+  /** B-165: a parked limit goes on by itself at this time (step "park"). */
+  until?: string;
 }
 
 export interface TasksJson {
