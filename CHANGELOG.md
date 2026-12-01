@@ -2,15 +2,23 @@
 
 ## 0.3.2 — bugfix (security)
 
-- Routine work again never starts or steers code work: no `kind: "code"`, no
-  `edit`, `write` or `reuse` place, no kept environment; workers stay in auto
-  (Security's review of P0 v2, AGT-193 superseded).
+- Routine work does code work only in a folder bound to the routine's own
+  agent in its settings: `where: write` on that folder or `where: edit` on its
+  project, checked on real paths (symlinks and `..` resolved, never a
+  subfolder, the home folder or above). Any other folder, another thread's
+  workspace, a kept or foreign environment and code in the personal workspace
+  stay refused; a matter's next use no longer reaches a live code worker from
+  routine lineage. Workers stay in auto (Security's reviews of P0 v2).
 - The protect-plugin hook resolves paths canonically (cwd, `cd`, `git -C`,
   symlinks, `..`, `//`, letter case), allows only listed read programs inside
   the plugin, the agents folder and agent configuration, keeps no cache, checks
   routine work for the plugin team too, and lets no routine work send to
   Telegram, WhatsApp or Gmail (drafts only). Re-run
-  `scripts/install-protect-plugin.sh`; see docs/PROTECT-PLUGIN.md.
+  `scripts/install-protect-plugin.sh`; see docs/PROTECT-PLUGIN.md. It also
+  refuses glob and computed (`$(…)`, backticks) write targets, writes to any
+  folder that holds a protected zone (`/`, the home folder, `rm -rf` on them),
+  and links into a zone; routine work sends nothing (MCP by read/draft
+  allowlist; no curl, wget, gh writes or git push); no PROTECT_* overrides.
 - Unpublished history no longer holds an address, login or machine of the
   owner; the Telegram live-ids writer is no longer in the repository (the
   plugin still reads a `live-ids.log` next to an archive when one exists).

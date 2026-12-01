@@ -12,23 +12,37 @@
 //    flags runs (default deny); a redirection into a zone is always denied.
 //    Inline code (python -c, node -e, sh -c, eval, heredocs …) that names a zone,
 //    even split by string concatenation or built by a decoder, is denied.
+//    Fail closed on what the hook cannot read: a write target or a writing program's
+//    argument with $(…), `…`, <(…) or an unknown $VAR, a glob that could match a zone
+//    or an ancestor of one, and any folder that holds a zone (/, ~, ~/code …).
 // 2. Outside the sandbox (dangerouslyDisableSandbox), an agent's worker may not run
 //    scripts or inline code: inside it the OS sandbox is the backstop for paths no
 //    hook can see (a script file, a computed path).
-// 3. Routine lineage (a routine run, or work it started) never sends: Telegram,
-//    WhatsApp and Gmail only read and draft (exact tool lists, ported from bea051f),
-//    and no other MCP tool that sends, posts, replies or forwards.
+// 3. Routine lineage (a routine run, or work it started) never sends: MCP tools pass
+//    only from an allowlist (Telegram, WhatsApp and Gmail: exact lists from bea051f;
+//    others: read and draft verbs), and Bash runs no curl, wget, ssh, gh writes,
+//    git push, mail or osascript.
 // Who may: plugin-team agents (setting pluginTeam) unless the work is routine lineage;
+// a plugin-team routine whose bound folders (routineFolders) hold the repository may
+// change the repository and its worktrees (never agent configuration, never send);
 // the owner's threads with no agent in the plugin's own project. Whose thread it is
 // comes from `bb agents thread-agent` on every call, never a cache; no answer = deny.
 // It only allows (exit 0) or denies (exit 2 with a reason); it never asks.
+// Production reads fixed values only: protect-plugin.conf next to this file and the
+// bb path from it; no environment variable overrides them (tests call decide()).
 
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 
-export type Who = { agent: string | null; pluginTeam: boolean; routineOrigin: boolean };
+export type Who = {
+  agent: string | null;
+  pluginTeam: boolean;
+  routineOrigin: boolean;
+  /** Canonical folders bound to a routine's agent ([] when none or not routine lineage). */
+  routineFolders?: string[];
+};
 export type Conf = {
   home: string;
   repo: string;
@@ -42,8 +56,13 @@ export type HookInput = {
   tool_input?: Record<string, unknown>;
   cwd?: string;
 };
-/** What a call touches: a protected zone, a step outside the sandbox, or a send. */
-export type Target = { kind: "zone" | "unsandboxed" | "send"; what: string };
+/**
+ * What a call touches: a protected zone, a step outside the sandbox, or a send.
+ * `zone` names which zone a plain path hit is in; a hit the hook cannot place
+ * (a folder that holds a zone, a glob, a computed word, a decoder) has none.
+ */
+export type Zone = "repo" | "agents" | "plugins" | "config";
+export type Target = { kind: "zone" | "unsandboxed" | "send"; what: string; zone?: Zone };
 
 // ----- paths ---------------------------------------------------------------------
 
@@ -99,12 +118,18 @@ function roots(conf: Conf) {
   return r;
 }
 
-/** The path holds a zone (an ancestor at least two levels deep, such as ~ or ~/code). */
+/** The path holds a zone: any ancestor of one, however short (/, /Users, ~, ~/code). */
 export function holdsZone(p: string, conf: Conf): boolean {
-  if (p.split("/").filter(Boolean).length < 2) return false;
   const { repos, agents, plugins } = roots(conf);
   return [...repos, agents, plugins].some((root) => under(root, p) && root !== p);
 }
+
+const ZONE_KIND: Record<string, Zone> = {
+  "agent configuration": "config",
+  "the Agents plugin repository": "repo",
+  "the agents folder": "agents",
+  "BB plugins": "plugins",
+};
 
 export function zoneOf(p: string, conf: Conf): string | null {
   if (p.split("/").some((seg) => CONFIG_NAMES.has(seg))) return "agent configuration";
@@ -122,15 +147,57 @@ export function zoneOf(p: string, conf: Conf): string | null {
 
 // ----- shell words ----------------------------------------------------------------
 
-const OPS = /[;&|()\n`]/;
+/**
+ * Marks the place of a word the hook cannot read: $(…), `…`, <(…), >(…) or a $VAR
+ * the command does not set. Such a word is unknown until the shell runs.
+ */
+export const DYN = "\u0001";
 
-/** Segments of a command (split at operators), each a list of words with quotes removed. */
-export function segments(cmd: string): string[][] {
+const ANSI: Record<string, string> = { n: "\n", t: "\t", r: "\r", a: "\x07", b: "\b", e: "\x1b" };
+
+/** Index after the `)` that closes the `(` before `i`, quotes and nesting counted. */
+function closeParen(cmd: string, i: number): number {
+  let depth = 1;
+  let q: string | null = null;
+  for (let j = i; j < cmd.length; j++) {
+    const c = cmd[j];
+    if (q) {
+      if (c === q) q = null;
+      else if (c === "\\" && q === '"') j++;
+      continue;
+    }
+    if (c === "'" || c === '"') q = c;
+    else if (c === "\\") j++;
+    else if (c === "(") depth++;
+    else if (c === ")" && --depth === 0) return j + 1;
+  }
+  return cmd.length;
+}
+
+/**
+ * Segments of a command (split at operators), each a list of words with quotes
+ * removed. Command and process substitutions become segments of their own and
+ * leave DYN in the word that holds them; heredoc bodies are data, except the
+ * substitutions an unquoted one runs.
+ */
+export function lex(cmd: string): string[][] {
   const segs: string[][] = [];
+  scan(cmd, 0, null, segs);
+  return segs;
+}
+
+/** segments() without the DYN marks (the lexer as tests and callers read it). */
+export function segments(cmd: string): string[][] {
+  return lex(cmd).map((s) => s.map((w) => w.replaceAll(DYN, "")));
+}
+
+function scan(cmd: string, start: number, stop: ")" | "`" | null, segs: string[][]): number {
   let words: string[] = [];
   let w = "";
   let has = false;
   let q: "'" | '"' | null = null;
+  let depth = 0;
+  const heredocs: { delim: string; quoted: boolean; strip: boolean }[] = [];
   const endWord = () => {
     if (has) words.push(w);
     w = "";
@@ -141,13 +208,103 @@ export function segments(cmd: string): string[][] {
     if (words.length) segs.push(words);
     words = [];
   };
-  for (let i = 0; i < cmd.length; i++) {
+  /** $… at i (unquoted or in double quotes): returns the index of its last char. */
+  const dollar = (i: number): number => {
+    const n = cmd[i + 1] ?? "";
+    if (n === "(" && cmd[i + 2] === "(") {
+      // $((…)): arithmetic, a number.
+      w += "0";
+      has = true;
+      const end = closeParen(cmd, i + 3);
+      return cmd[end] === ")" ? end : end - 1;
+    }
+    if (n === "(") {
+      const end = scan(cmd, i + 2, ")", segs);
+      w += DYN;
+      has = true;
+      return end - 1;
+    }
+    if (n === "{") {
+      const end = cmd.indexOf("}", i + 2);
+      w += DYN;
+      has = true;
+      return end < 0 ? cmd.length - 1 : end;
+    }
+    if (/[A-Za-z_]/.test(n)) {
+      let j = i + 1;
+      while (j < cmd.length && /[A-Za-z0-9_]/.test(cmd[j] as string)) j++;
+      w += DYN;
+      has = true;
+      return j - 1;
+    }
+    if (/[0-9@*]/.test(n)) {
+      w += DYN;
+      has = true;
+      return i + 1;
+    }
+    if (/[$?!#-]/.test(n)) {
+      w += "0"; // pid, status, count: digits
+      has = true;
+      return i + 1;
+    }
+    w += "$";
+    has = true;
+    return i;
+  };
+  const backtick = (i: number): number => {
+    const end = scan(cmd, i + 1, "`", segs);
+    w += DYN;
+    has = true;
+    return end - 1;
+  };
+  /** Skips heredoc bodies after the newline at i; returns the index of the last body char. */
+  const bodies = (i: number): number => {
+    let j = i;
+    for (const h of heredocs) {
+      for (;;) {
+        if (j >= cmd.length - 1) return cmd.length;
+        const lineStart = j + 1;
+        let lineEnd = cmd.indexOf("\n", lineStart);
+        if (lineEnd < 0) lineEnd = cmd.length;
+        const line = cmd.slice(lineStart, lineEnd);
+        j = lineEnd;
+        if ((h.strip ? line.replace(/^\t+/, "") : line) === h.delim) break;
+        if (!h.quoted)
+          // An unquoted body still runs $(…) and `…`.
+          for (let k = 0; k < line.length; k++) {
+            if (line[k] === "\\") k++;
+            else if (line[k] === "$" && line[k + 1] === "(" && line[k + 2] !== "(")
+              k = scan(line, k + 2, ")", segs) - 1;
+            else if (line[k] === "`") k = scan(line, k + 1, "`", segs) - 1;
+          }
+      }
+    }
+    heredocs.length = 0;
+    return j;
+  };
+  let i = start;
+  for (; i < cmd.length; i++) {
     const ch = cmd[i] as string;
-    if (q) {
-      if (ch === q) q = null;
-      else if (ch === "\\" && q === '"' && i + 1 < cmd.length) w += cmd[++i];
+    if (q === "'") {
+      if (ch === "'") q = null;
       else w += ch;
       continue;
+    }
+    if (q === '"') {
+      if (ch === '"') q = null;
+      else if (ch === "\\" && i + 1 < cmd.length) w += cmd[++i];
+      else if (ch === "$") i = dollar(i);
+      else if (ch === "`") i = backtick(i);
+      else w += ch;
+      continue;
+    }
+    if (stop === "`" && ch === "`") {
+      endSeg();
+      return i + 1;
+    }
+    if (stop === ")" && ch === ")" && depth === 0) {
+      endSeg();
+      return i + 1;
     }
     if (ch === "$" && cmd[i + 1] === "'") {
       // ANSI-C quoting: $'…' with \xHH, \NNN, \uHHHH and the usual escapes decoded.
@@ -155,18 +312,11 @@ export function segments(cmd: string): string[][] {
       while (j < cmd.length && cmd[j] !== "'") {
         if (cmd[j] === "\\" && j + 1 < cmd.length) {
           const rest = cmd.slice(j + 1);
-          const m = /^(x[0-9a-fA-F]{1,2}|u[0-9a-fA-F]{1,4}|[0-7]{1,3}|.)/.exec(rest)?.[1] ?? "";
+          const m = /^(x[0-9a-fA-F]{1,2}|u[0-9a-fA-F]{1,4}|[0-7]{1,3}|.)/s.exec(rest)?.[1] ?? "";
           if (m[0] === "x" || m[0] === "u")
             w += String.fromCharCode(Number.parseInt(m.slice(1), 16));
           else if (/^[0-7]/.test(m)) w += String.fromCharCode(Number.parseInt(m, 8));
-          else
-            w +=
-              (
-                { n: "\n", t: "\t", r: "\r", a: "\x07", b: "\b", e: "\x1b" } as Record<
-                  string,
-                  string
-                >
-              )[m] ?? m;
+          else w += ANSI[m] ?? m;
           j += 1 + m.length;
         } else w += cmd[j++];
       }
@@ -175,27 +325,62 @@ export function segments(cmd: string): string[][] {
       continue;
     }
     if (ch === "$" && cmd[i + 1] === '"') continue;
+    if (ch === "$") {
+      i = dollar(i);
+      continue;
+    }
+    if (ch === "`") {
+      i = backtick(i);
+      continue;
+    }
     if (ch === "'" || ch === '"') {
       q = ch;
       has = true;
       continue;
     }
     if (ch === "\\" && i + 1 < cmd.length) {
-      w += cmd[++i];
-      has = true;
+      if (cmd[i + 1] === "\n")
+        i++; // a line continuation
+      else {
+        w += cmd[++i];
+        has = true;
+      }
       continue;
     }
-    if (/\s/.test(ch) && ch !== "\n") {
+    if (ch === "\n") {
+      endSeg();
+      if (heredocs.length) i = bodies(i);
+      continue;
+    }
+    if (/\s/.test(ch)) {
       endWord();
       continue;
     }
+    if ((ch === "<" || ch === ">") && cmd[i + 1] === "(") {
+      // Process substitution: its own segment, an unknown word here.
+      const end = scan(cmd, i + 2, ")", segs);
+      w += DYN;
+      has = true;
+      i = end - 1;
+      continue;
+    }
     const two = cmd.slice(i, i + 2);
-    if (two === "&&" || two === "||" || two === "$(") {
+    if (two === "&&" || two === "||") {
       endSeg();
       i++;
       continue;
     }
-    if (OPS.test(ch)) {
+    if (ch === "(") {
+      depth++;
+      endSeg();
+      continue;
+    }
+    if (ch === ")") {
+      if (depth > 0) depth--;
+      endSeg();
+      continue;
+    }
+    if (ch === ";" || ch === "&" || ch === "|") {
       endSeg();
       continue;
     }
@@ -206,16 +391,25 @@ export function segments(cmd: string): string[][] {
       while (cmd[i + 1] === ">" || cmd[i + 1] === "<" || cmd[i + 1] === "|" || cmd[i + 1] === "&")
         op += cmd[++i];
       words.push(op);
+      if (op === "<<" || op === "<<-") {
+        const m = /^[ \t]*((?:'[^'\n]*'|"[^"\n]*"|\\?[^\s;&|<>()'"])+)/.exec(cmd.slice(i + 1));
+        if (m?.[1]) {
+          const raw = m[1];
+          const delim = raw.replace(/['"\\]/g, "");
+          heredocs.push({ delim, quoted: raw !== delim, strip: op === "<<-" });
+          words.push(delim);
+          i += (m[0] as string).length;
+        }
+      }
       continue;
     }
     w += ch;
     has = true;
   }
   endSeg();
-  return segs;
+  return i;
 }
 
-/** Path candidates in a word: itself, the parts around `=`, `:` and `,`, and a glued short flag's tail. */
 /** {a,b} alternatives expanded (at most 32 results). */
 function braces(word: string): string[] {
   const m = /^(.*?)\{([^{}]*,[^{}]*)\}(.*)$/.exec(word);
@@ -226,6 +420,7 @@ function braces(word: string): string[] {
   return out;
 }
 
+/** Path candidates in a word: itself, the parts around `=`, `:` and `,`, and a glued short flag's tail. */
 function candidates(word: string): string[] {
   const out = new Set<string>();
   for (const w of braces(word)) {
@@ -245,7 +440,7 @@ function moreCandidates(word: string): string[] {
   const out = new Set<string>([word]);
   for (const part of word.split(/[=:,]/)) if (part) out.add(part);
   const m = /^-[A-Za-z]+([~/].*)$/.exec(word);
-  if (m?.[1]) out.add(m[1]);
+  if (m?.[1] && m[1] !== "/") out.add(m[1]); // cut -d/, awk -F/: a delimiter
   return [...out].filter((x) => x && !/^-+$/.test(x));
 }
 
@@ -269,9 +464,11 @@ export function expandVars(
   cmd: string,
   home: string,
   env: Record<string, string | undefined>,
+  loop: Record<string, string> = {},
 ): string {
   const vars = new Map<string, string>([["HOME", home]]);
   for (const [k, v] of Object.entries(env)) if (v !== undefined && k !== "HOME") vars.set(k, v);
+  for (const [k, v] of Object.entries(loop)) vars.set(k, v);
   let out = cmd;
   const assign =
     /(?:^|[\s;&|(])(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=("([^"]*)"|'([^']*)'|[^\s;&|)]*)/g;
@@ -400,10 +597,17 @@ function gitReads(args: string[]): boolean {
   }
 }
 
-/** Leading VAR=value words are not the program. */
+/** Shell keywords that come before a program (do rm x, then cat y, ! test). */
+const KEYWORDS = new Set(["do", "then", "else", "elif", "if", "while", "until", "!", "{"]);
+
+/** Leading keywords and VAR=value words are not the program. */
 const programIndex = (seg: string[]) => {
   let i = 0;
-  while (i < seg.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(seg[i] as string)) i++;
+  while (
+    i < seg.length &&
+    (KEYWORDS.has(seg[i] as string) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(seg[i] as string))
+  )
+    i++;
   return i;
 };
 
@@ -411,7 +615,7 @@ export function readsOnly(seg: string[]): boolean {
   const i = programIndex(seg);
   const prog = seg[i];
   if (prog === undefined) return seg.length === 0;
-  if (i > 0) return false;
+  if (seg.slice(0, i).some((w) => !KEYWORDS.has(w))) return false; // GIT_DIR=… git log
   const name = basename(prog);
   if (!READ_PROGRAMS.has(name)) return false;
   const args = seg.slice(i + 1).filter((a) => !/^[<>]/.test(a));
@@ -471,63 +675,323 @@ const GWS_SEND =
 
 const BB_PLUGIN = /(^|[;&|(`\s]|\$\()\s*([^\s;&|]*\/)?bb\s+plugins?(\s|$)/;
 
-/** What a Bash command touches (null: nothing the hook guards). */
+/** Flags whose value is text, not a path: a computed value there is fine. */
+const TEXT_FLAG = /^(-m|--message|--body|--title|--notes|--subject|--description|--comment)$/;
+const TEXT_FLAG_EQ = /^--(message|body|title|notes|subject|description|comment)=/;
+
+/** Programs where a lone / is a delimiter, not the root folder (tr / _). */
+const DELIM_PROGRAMS = new Set(["tr", "cut", "sed", "paste", "column", "join", "sort", "printf"]);
+
+// ----- globs ------------------------------------------------------------------------
+
+const GLOB = /[*?]|\[[^\]]+\]/;
+
+/** One path segment's glob as a regular expression (folded, whole segment). */
+function globRe(pattern: string): RegExp {
+  let re = "";
+  for (let i = 0; i < pattern.length; i++) {
+    const c = pattern[i] as string;
+    if (c === "*") re += "[^/]*";
+    else if (c === "?") re += "[^/]";
+    else if (c === "[") {
+      const end = pattern.indexOf("]", i + 2);
+      if (end < 0) re += "\\[";
+      else {
+        let body = pattern.slice(i + 1, end).replace(/\\/g, "\\\\");
+        if (body[0] === "!") body = `^${body.slice(1)}`;
+        re += `[${body}]`;
+        i = end;
+      }
+    } else re += c.replace(/[.+^${}()|\\/]/g, "\\$&");
+  }
+  return new RegExp(`^${re}$`);
+}
+
+const segMatch = (pattern: string, name: string) =>
+  GLOB.test(pattern) ? globRe(pattern).test(name) : pattern === name;
+
+/** Paths a glob matches on disk now (at most 64), under a canonical folder. */
+function expandGlob(dir: string, rest: string[], out: string[]) {
+  if (out.length >= 64) return;
+  const [seg, ...more] = rest;
+  if (seg === undefined) {
+    out.push(dir);
+    return;
+  }
+  if (!GLOB.test(seg)) return expandGlob(join(dir, seg), more, out);
+  let names: string[] = [];
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return;
+  }
+  for (const n of names) if (segMatch(seg, fold(n))) expandGlob(join(dir, n), more, out);
+}
+
+/**
+ * A glob word that could match a zone or a folder that holds one: its literal
+ * folder is in a zone; its pattern could name a zone root's path from there, or
+ * agent configuration (CLAUDE.m*, .mcp.jso?); or it matches one on disk now.
+ */
+function globHit(word: string, bases: string[], conf: Conf): string | null {
+  const { repos, agents, plugins } = roots(conf);
+  const zoneRoots = [...repos, agents, plugins];
+  for (const w of braces(word)) {
+    if (!GLOB.test(w)) continue;
+    const parts = w.split("/");
+    const g = parts.findIndex((p) => GLOB.test(p));
+    const prefix = parts.slice(0, g).join("/") || (w.startsWith("/") ? "/" : ".");
+    const rest = parts
+      .slice(g)
+      .filter((p) => p && p !== ".")
+      .map(fold);
+    for (const b of bases) {
+      const dir = canon(prefix, b, conf.home);
+      if (zoneOf(dir, conf)) return w;
+      if (rest.includes("..") && holdsZone(dir, conf)) return w;
+      for (const seg of rest) {
+        const lit = /^[^*?[]*/.exec(seg)?.[0] ?? "";
+        if (lit.length >= 2 || !GLOB.test(seg))
+          for (const name of CONFIG_NAMES) if (segMatch(seg, name)) return w;
+      }
+      for (const root of zoneRoots) {
+        if (!under(root, dir) || root === dir) continue;
+        const rel = root.slice(dir === "/" ? 1 : dir.length + 1).split("/");
+        const n = Math.min(rel.length, rest.length);
+        let all = true;
+        for (let i = 0; i < n && all; i++) all = segMatch(rest[i] as string, rel[i] as string);
+        if (all) return w;
+      }
+      const found: string[] = [];
+      expandGlob(dir, rest, found);
+      for (const f of found) {
+        const c = canon(f, "/", conf.home);
+        if (zoneOf(c, conf) || holdsZone(c, conf)) return w;
+      }
+    }
+  }
+  return null;
+}
+
+// ----- sends ------------------------------------------------------------------------
+
+/** Programs that only wrap another one (env curl, timeout 5 curl, xargs curl). */
+const WRAPPERS = new Set([
+  "env",
+  "command",
+  "builtin",
+  "exec",
+  "nohup",
+  "time",
+  "nice",
+  "timeout",
+  "sudo",
+  "doas",
+  "xargs",
+  "stdbuf",
+  "caffeinate",
+]);
+const NET_PROGRAMS =
+  /^(curl|wget|http|https|xh|httpie|nc|ncat|netcat|socat|telnet|ssh|scp|sftp|ftp|mail|mailx|sendmail|msmtp|osascript|open)$/;
+const GH_READ = new Set(["view", "list", "status", "diff", "checks"]);
+/** Text in inline code that sends (for routine lineage). */
+const CODE_SENDS =
+  /\b(curl|wget|ncat|netcat|ssh|scp|sftp|sendmail|osascript|smtplib|urllib|XMLHttpRequest)\b|\brequests\.(post|put|patch|delete)\b|\bhttp\.client\b|\bfetch\(|\bgit\s+(push|send-email)\b|\bgh\s+\S+\s+(?!view|list|status|diff|checks)\S+/;
+
+/** The program a segment really runs, past keywords, assignments and wrappers. */
+function realProgram(seg: string[]): { name: string; args: string[] } | null {
+  let i = programIndex(seg);
+  for (let guard = 0; guard < 8 && i < seg.length; guard++) {
+    const name = basename(seg[i] as string);
+    if (!WRAPPERS.has(name)) return { name, args: seg.slice(i + 1) };
+    i++;
+    let skippedValue = false;
+    while (i < seg.length) {
+      const a = seg[i] as string;
+      if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(a)) i++;
+      else if (a.startsWith("-")) i += /^-(u|I|n|P|L|s|E|o|e|i|k|s)$/.test(a) ? 2 : 1;
+      else if (name === "timeout" && !skippedValue && /^[0-9.]+[smhd]?$/.test(a)) {
+        skippedValue = true;
+        i++;
+      } else break;
+    }
+  }
+  return null;
+}
+
+/** A segment that sends something out of the machine (null: it does not). */
+function sendOf(seg: string[]): string | null {
+  const p = realProgram(seg);
+  if (!p) return null;
+  const { name, args } = p;
+  if (NET_PROGRAMS.test(name)) return name;
+  if (name === "rsync" && args.some((a) => /^(rsync:\/\/|[^/\s-][^/\s]*:)/.test(a))) return "rsync";
+  if (name === "git") {
+    let i = 0;
+    while (i < args.length && (args[i] as string).startsWith("-"))
+      i += /^(-C|-c|--git-dir|--work-tree)$/.test(args[i] as string) ? 2 : 1;
+    const sub = args[i];
+    if (sub === "push" || sub === "send-email" || sub === "imap-send") return `git ${sub}`;
+  }
+  if (name === "gh") {
+    const words = args.filter(
+      (a, k) => !a.startsWith("-") && !/^(-R|--repo)$/.test(args[k - 1] ?? ""),
+    );
+    const [group, sub] = words;
+    if (group === "search" || group === "status" || group === undefined) return null;
+    if (sub && GH_READ.has(sub)) return null;
+    return `gh ${group}${sub ? ` ${sub}` : ""}`;
+  }
+  if (/^(npm|pnpm|yarn|bun|cargo|uv|poetry|twine|gem)$/.test(name)) {
+    const sub = args.find((a) => !a.startsWith("-"));
+    if (sub === "publish" || sub === "upload" || (name === "gem" && sub === "push"))
+      return `${name} ${sub}`;
+  }
+  return null;
+}
+
+/** For-loop variables and their values (for f in a b; do …). */
+function loopVars(cmd: string): [string, string[]][] {
+  const out: [string, string[]][] = [];
+  for (const m of cmd.matchAll(/(?:^|[\s;&|(])for\s+([A-Za-z_][A-Za-z0-9_]*)\s+in\s+([^;\n]*)/g)) {
+    const vals = (lex(m[2] as string)[0] ?? []).slice(0, 8);
+    out.push([m[1] as string, vals.length ? vals : [""]]);
+  }
+  return out.slice(0, 4);
+}
+
+/** Every combination of loop values (at most 16), each escaped for the lexer. */
+function loopVariants(cmd: string): Record<string, string>[] {
+  let out: Record<string, string>[] = [{}];
+  for (const [name, vals] of loopVars(cmd)) {
+    const next: Record<string, string>[] = [];
+    for (const o of out)
+      for (const v of vals)
+        if (next.length < 16)
+          next.push({
+            ...o,
+            [name]: [...v].map((c) => (c === DYN || /[\w./~-]/.test(c) ? c : `\\${c}`)).join(""),
+          });
+    out = next;
+  }
+  return out;
+}
+
+// ----- Bash ---------------------------------------------------------------------------
+
+/** Everything a Bash command touches that the hook guards ([]: nothing). */
 export function bashTarget(
   raw: string,
   cwd: string,
   conf: Conf,
   unsandboxed: boolean,
   env: Record<string, string | undefined> = {},
-): Target | null {
-  if (BB_PLUGIN.test(raw)) return { kind: "zone", what: "bb plugin commands" };
-  const cmd = expandVars(raw, conf.home, env);
-  const segs = segments(cmd);
-  const gluedSegs = segments(glued(cmd));
+): Target[] {
+  const out: Target[] = [];
+  if (BB_PLUGIN.test(raw)) out.push({ kind: "zone", what: "bb plugin commands" });
+  for (const loop of loopVariants(raw))
+    out.push(...commandTargets(expandVars(raw, conf.home, env, loop), cwd, conf, unsandboxed));
+  const seen = new Set<string>();
+  return out.filter((t) => {
+    const k = `${t.kind}|${t.zone ?? ""}|${t.what}`;
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
+}
+
+function commandTargets(cmd: string, cwd: string, conf: Conf, unsandboxed: boolean): Target[] {
+  const out: Target[] = [];
+  const segs = lex(cmd);
+  const gluedSegs = lex(glued(cmd));
+  const all = [...segs, ...gluedSegs];
+  const writes = !all.every(readsOnly);
   // Bases: the cwd, then every cd / pushd / git -C target in order.
   const bases = [cwd];
-  for (const seg of [...segs, ...gluedSegs]) {
+  let dynBase: string | null = null;
+  for (const seg of all) {
     const i = programIndex(seg);
     const prog = seg[i] ? basename(seg[i] as string) : "";
     const targets: string[] = [];
     if ((prog === "cd" || prog === "pushd") && seg[i + 1]) targets.push(seg[i + 1] as string);
     if (prog === "git")
       for (let k = 0; k + 1 < seg.length; k++)
-        if (seg[k] === "-C") targets.push(seg[k + 1] as string);
-    for (const t of targets)
+        if (/^(-C|--git-dir|--work-tree)$/.test(seg[k] as string))
+          targets.push(seg[k + 1] as string);
+    for (const t of targets) {
+      if (t.includes(DYN)) dynBase ??= t.replaceAll(DYN, "$(…)");
       for (const b of [...bases]) if (bases.length < 64) bases.push(canon(t, b, conf.home));
+    }
   }
-  const holdsHit = (word: string): string | null => {
-    for (const cand of candidates(word))
-      for (const b of bases) if (holdsZone(canon(cand, b, conf.home), conf)) return cand;
-    return null;
-  };
-  const zoneHit = (word: string): string | null => {
+  if (dynBase && writes)
+    out.push({ kind: "zone", what: `a folder the hook cannot read (cd ${dynBase})` });
+  const zoneHits = (word: string): Target[] => {
+    const hits: Target[] = [];
     for (const cand of candidates(word))
       for (const b of bases) {
         const z = zoneOf(canon(cand, b, conf.home), conf);
-        if (z) return `${z} (${cand})`;
+        if (z) hits.push({ kind: "zone", what: `${z} (${cand})`, zone: ZONE_KIND[z] });
+      }
+    return hits;
+  };
+  const holdsHit = (word: string, prog: string): string | null => {
+    for (const cand of candidates(word))
+      for (const b of bases) {
+        const c = canon(cand, b, conf.home);
+        // A lone / only as the root folder itself (rm -rf /), not tr / _ or cut -d/.
+        if (c === "/" && (cand !== word || DELIM_PROGRAMS.has(prog))) continue;
+        if (holdsZone(c, conf)) return cand;
       }
     return null;
   };
-  let hit: string | null = null;
-  for (const seg of [...segs, ...gluedSegs]) {
+  const shown = (w: string) => w.replaceAll(DYN, "$(…)");
+  const hits: Target[] = [];
+  all.forEach((seg, n) => {
+    const first = n < segs.length; // the real words; the glued pass only adds path candidates
     const reads = readsOnly(seg);
+    const pi = programIndex(seg);
+    const prog = seg[pi] ? basename(seg[pi] as string) : "";
     for (let k = 0; k < seg.length; k++) {
       const word = seg[k] as string;
       // A redirection into a zone: denied whatever the program.
-      if (/^[0-9&]*[<>]/.test(word) && /[>]/.test(word) && seg[k + 1]) {
-        const z = zoneHit(seg[k + 1] as string);
-        if (z) return { kind: "zone", what: `a redirection into ${z}` };
+      if (/^[0-9&]*[<>]/.test(word) && /[>]/.test(word) && seg[k + 1] !== undefined) {
+        const t = seg[k + 1] as string;
+        for (const z of zoneHits(t)) out.push({ ...z, what: `a redirection into ${z.what}` });
+        if (first && t.includes(DYN))
+          out.push({
+            kind: "zone",
+            what: `a redirection to a path the hook cannot read (${shown(t)})`,
+          });
+        const g = globHit(t, bases, conf);
+        if (g)
+          out.push({
+            kind: "zone",
+            what: `a redirection to a glob that could match a protected path (${g})`,
+          });
       }
-      hit ??= zoneHit(word);
+      hits.push(...zoneHits(word));
+      if (reads || k < pi) continue;
       // A program that writes, given a folder that holds a zone (rm -rf ~/code, tar -C ~).
-      if (!reads && k > programIndex(seg)) {
-        const h = holdsHit(word);
-        if (h) return { kind: "zone", what: `a folder that holds a protected one (${h})` };
+      const h = holdsHit(word, prog);
+      if (h) out.push({ kind: "zone", what: `a folder that holds a protected one (${h})` });
+      const g = globHit(word, bases, conf);
+      if (g) out.push({ kind: "zone", what: `a glob that could match a protected path (${g})` });
+      if (first && word.includes(DYN)) {
+        const prev = k > pi ? (seg[k - 1] as string) : "";
+        const text =
+          k > pi &&
+          (TEXT_FLAG.test(prev) ||
+            TEXT_FLAG_EQ.test(word) ||
+            (prog === "gh" && /^-[bt]$/.test(prev)));
+        if (!text)
+          out.push({
+            kind: "zone",
+            what: `a word the hook cannot read in a program that may write (${shown(word)})`,
+          });
       }
     }
-  }
-  if (hit && ![...segs, ...gluedSegs].every(readsOnly)) return { kind: "zone", what: hit };
+  });
+  if (writes) out.push(...hits);
   // Code the hook cannot read, or a word it cannot expand: scan the text for zones.
   const runs = segs.some(opaque) || /\$[A-Za-z_{(]|`/.test(cmd);
   if (runs) {
@@ -536,14 +1000,29 @@ export function bashTarget(
       /\.bb\/plugins\/environment-[^/\s]*\/host-data\//g,
       "<own place>/",
     );
-    const mark = markers(conf).find((m) => text.includes(m));
-    if (mark) return { kind: "zone", what: `code that names «${mark}»` };
-    if (DECODERS.test(cmd)) return { kind: "zone", what: "code that decodes a path" };
+    const repoMark = conf.repo ? fold(basename(conf.repo)) : "";
+    for (const mark of markers(conf))
+      if (text.includes(mark))
+        out.push({
+          kind: "zone",
+          what: `code that names «${mark}»`,
+          ...(mark === repoMark ? { zone: "repo" as const } : {}),
+        });
+    if (DECODERS.test(cmd)) out.push({ kind: "zone", what: "code that decodes a path" });
     if (unsandboxed && segs.some(opaque))
-      return { kind: "unsandboxed", what: "a script or inline code outside the sandbox" };
+      out.push({ kind: "unsandboxed", what: "a script or inline code outside the sandbox" });
   }
-  if (GWS_SEND.test(cmd)) return { kind: "send", what: "gws gmail send" };
-  return null;
+  if (GWS_SEND.test(cmd)) out.push({ kind: "send", what: "gws gmail send" });
+  for (const seg of segs) {
+    const s = sendOf(seg);
+    if (s) out.push({ kind: "send", what: s });
+  }
+  if (segs.some(opaque) && CODE_SENDS.test(cmd))
+    out.push({
+      kind: "send",
+      what: "code that may send (curl, ssh, gh, git push, an HTTP client)",
+    });
+  return out;
 }
 
 // Exact MCP lists for routine lineage (ported from bea051f's routine gate).
@@ -598,11 +1077,37 @@ const GMAIL_TOOLS = new Set([
   "create_draft",
   "update_draft",
 ]);
-/** Any other server's tool that sends something out. */
-const SENDS =
-  /(^|[_-])(send|post|reply|forward|tweet|retweet|quote|publish|broadcast|share|invite|schedule_message)([_-]|$)/i;
+/** Verbs of tools that only read (the first word after a server prefix may be anything). */
+const READ_VERBS = new Set([
+  "get",
+  "list",
+  "search",
+  "read",
+  "fetch",
+  "query",
+  "find",
+  "download",
+  "view",
+  "recall",
+  "reflect",
+  "lookup",
+  "describe",
+  "inspect",
+  "scan",
+  "count",
+]);
+/** Words that make a tool change or send something, even next to a read verb. */
+const WRITE_WORDS =
+  /(^|[_-])(send|post|reply|forward|create|update|delete|remove|add|set|mark|invite|share|publish|schedule|respond|edit|move|archive|unarchive|request|upload|copy|trash|label|unlabel|block|unblock|ban|unban|pin|unpin|vote|join|leave|subscribe|clear|import|press|resolve|restore|promote|demote|cancel|spawn|stop|start|complete|link|enable|disable|toggle|apply|merge|submit|like|bookmark|follow|tweet|retweet|quote|react|reaction|duplicate|convert|rename|write|put|patch|run|exec|execute|install|grant|revoke|approve|reject|accept|decline|notify|reorder|mute|unmute|wait)([_-]|$)/i;
+/** Writes that stay inside the owner's own notes and memory. */
+const OWN_WRITES = /^(notion-create-pages|notion-update-page|retain|sync_retain)$/;
 
-/** An MCP tool routine lineage may not call (null: allowed). */
+/**
+ * An MCP tool routine lineage may not call (null: allowed). An allowlist:
+ * Telegram, WhatsApp and Gmail by exact lists; the Agents plugin's own tools
+ * (agents_*, which the plugin gates for routine work itself); drafts; the owner's
+ * Notion pages and memory; and tools whose name reads only. Everything else is denied.
+ */
 export function mcpSend(tool: string): string | null {
   const m = /^mcp__(.+?)__(.+)$/.exec(tool);
   if (!m) return null;
@@ -616,11 +1121,20 @@ export function mcpSend(tool: string): string | null {
         ? GMAIL_TOOLS
         : null;
   if (list) return list.has(name) ? null : tool;
-  if (server.includes("notion") || /draft/i.test(name)) return null;
-  return SENDS.test(name) ? tool : null;
+  if (name.startsWith("agents_")) return null;
+  if (/draft/i.test(name)) return null;
+  if (OWN_WRITES.test(name)) return null;
+  const words = name.toLowerCase().split(/[_-]/);
+  if (words.some((w) => READ_VERBS.has(w)) && !WRITE_WORDS.test(name)) return null;
+  return tool;
 }
 
-export function target(input: HookInput, conf: Conf): Target | null {
+/** Everything a tool call touches that the hook guards ([]: nothing). */
+export function target(
+  input: HookInput,
+  conf: Conf,
+  env: Record<string, string | undefined> = {},
+): Target[] {
   const tool = input.tool_name ?? "";
   const ti = input.tool_input ?? {};
   const cwd = input.cwd || process.cwd();
@@ -630,9 +1144,9 @@ export function target(input: HookInput, conf: Conf): Target | null {
     case "MultiEdit":
     case "NotebookEdit": {
       const f = String(ti.file_path ?? ti.notebook_path ?? "");
-      if (!f) return null;
+      if (!f) return [];
       const z = zoneOf(canon(f, cwd, conf.home), conf);
-      return z ? { kind: "zone", what: `${z} (${f})` } : null;
+      return z ? [{ kind: "zone", what: `${z} (${f})`, zone: ZONE_KIND[z] }] : [];
     }
     case "Bash":
       return bashTarget(
@@ -640,13 +1154,20 @@ export function target(input: HookInput, conf: Conf): Target | null {
         cwd,
         conf,
         ti.dangerouslyDisableSandbox === true,
-        process.env,
+        env,
       );
     default: {
       const s = mcpSend(tool);
-      return s ? { kind: "send", what: s } : null;
+      return s ? [{ kind: "send", what: s }] : [];
     }
   }
+}
+
+/** The repository sits in one of a routine's bound folders (canonical, case-folded). */
+function repoInRoutineFolders(who: Who, conf: Conf): boolean {
+  if (!conf.repo) return false;
+  const repo = canon(conf.repo, "/", conf.home);
+  return (who.routineFolders ?? []).some((f) => f && under(repo, canon(f, "/", conf.home)));
 }
 
 /** The deny reason for this thread, or null to allow. */
@@ -661,8 +1182,13 @@ export function verdict(
     return who.routineOrigin
       ? `a routine run (or work it started) never sends (${t.what}); save a draft and put it in the result`
       : null;
-  if (who.routineOrigin)
+  if (who.routineOrigin) {
+    // A plugin-team routine bound to a folder that holds the repository may change
+    // the repository and its worktrees; nothing else, and never outside the sandbox.
+    if (t.kind === "zone" && t.zone === "repo" && who.pluginTeam && repoInRoutineFolders(who, conf))
+      return null;
     return `routine work never changes the plugin or agent configuration (${t.what})`;
+  }
   if (who.pluginTeam) return null;
   if (!who.agent) {
     // The owner's own threads: the plugin's project may change it; scripts are theirs.
@@ -674,16 +1200,38 @@ export function verdict(
     : `plugin-team work only (${who.agent ?? "no agent"}: ${t.what})`;
 }
 
+/**
+ * The whole decision for one call, with every input explicit (the tests call it):
+ * null to allow, else the deny reason. `who` is looked up only when the call
+ * touches something guarded.
+ */
+export function decide(
+  input: HookInput,
+  conf: Conf,
+  who: () => Who | null,
+  opts: { projectId: string; env?: Record<string, string | undefined> },
+): string | null {
+  const ts = target(input, conf, opts.env ?? {});
+  if (!ts.length) return null;
+  const w = who();
+  for (const t of ts) {
+    const why = verdict(t, w, { projectId: opts.projectId }, conf);
+    if (why) return why;
+  }
+  return null;
+}
+
 // ----- main --------------------------------------------------------------------------
 
-function readConf(path: string, home: string): Conf {
+/** Fixed configuration: protect-plugin.conf next to this file; no environment overrides. */
+export function readConf(path: string, home: string): Conf & { bb: string } {
   const v: Record<string, string> = {};
   if (existsSync(path))
     for (const line of readFileSync(path, "utf8").split("\n")) {
       const m = /^\s*([A-Z_]+)=["']?(.*?)["']?\s*$/.exec(line);
       if (m) v[m[1] as string] = (m[2] as string).replace(/\$\{HOME\}|\$HOME/g, home);
     }
-  const repo = process.env.PROTECT_REPO ?? v.PROTECT_REPO ?? "";
+  const repo = v.PROTECT_REPO ?? "";
   let worktrees: string[] = [];
   if (repo && existsSync(repo)) {
     const r = spawnSync("git", ["-C", repo, "worktree", "list", "--porcelain"], {
@@ -698,32 +1246,38 @@ function readConf(path: string, home: string): Conf {
   return {
     home,
     repo,
-    project: process.env.PROTECT_PROJECT ?? v.PROTECT_PROJECT ?? "",
-    agentsRoot:
-      process.env.PROTECT_AGENTS_ROOT ?? v.PROTECT_AGENTS_ROOT ?? join(home, ".bb", "agents"),
+    project: v.PROTECT_PROJECT ?? "",
+    agentsRoot: v.PROTECT_AGENTS_ROOT || join(home, ".bb", "agents"),
     worktrees,
+    bb: v.PROTECT_BB || "bb",
   };
 }
 
-function lookup(thread: string): Who | null {
-  const test = process.env.PROTECT_WHO;
-  const r = test
-    ? spawnSync("/bin/sh", ["-c", test], { encoding: "utf8" })
-    : spawnSync(process.env.BB_CLI || "bb", ["agents", "thread-agent", thread, "--json"], {
-        encoding: "utf8",
-        timeout: 20_000,
-      });
+/** Parses `bb agents thread-agent --json` output (null: no usable answer). */
+export function parseWho(stdout: string): Who | null {
   try {
-    const j = JSON.parse(r.stdout ?? "") as Partial<Who>;
-    if (!("agent" in j)) return null;
+    const j = JSON.parse(stdout) as Partial<Who>;
+    if (!j || typeof j !== "object" || !("agent" in j)) return null;
+    const folders = Array.isArray(j.routineFolders)
+      ? j.routineFolders.filter((f): f is string => typeof f === "string" && f.length > 0)
+      : [];
     return {
-      agent: j.agent ?? null,
+      agent: typeof j.agent === "string" ? j.agent : null,
       pluginTeam: j.pluginTeam === true,
       routineOrigin: j.routineOrigin === true,
+      routineFolders: folders,
     };
   } catch {
     return null;
   }
+}
+
+function lookup(bb: string, thread: string): Who | null {
+  const r = spawnSync(bb, ["agents", "thread-agent", thread, "--json"], {
+    encoding: "utf8",
+    timeout: 20_000,
+  });
+  return parseWho(r.stdout ?? "");
 }
 
 if (import.meta.main) {
@@ -737,13 +1291,11 @@ if (import.meta.main) {
     console.error("Denied by protect-plugin: unreadable hook input.");
     process.exit(2);
   }
-  const conf = readConf(
-    process.env.PROTECT_CONF ?? join(home, ".claude", "hooks", "protect-plugin.conf"),
-    home,
-  );
-  const t = target(input, conf);
-  if (!t) process.exit(0);
-  const why = verdict(t, lookup(thread), { projectId: process.env.BB_PROJECT_ID ?? "" }, conf);
+  const conf = readConf(join(import.meta.dir, "protect-plugin.conf"), home);
+  const why = decide(input, conf, () => lookup(conf.bb, thread), {
+    projectId: process.env.BB_PROJECT_ID ?? "",
+    env: process.env,
+  });
   if (!why) process.exit(0);
   console.error(
     `Denied by protect-plugin: ${why}. Do not change the Agents plugin, the agents' configuration, .claude/, CLAUDE.md, AGENTS.md or .mcp.json, and do not send from routine work; put what should change in your result as a note for the user or Lead.`,

@@ -8,7 +8,13 @@
 import { resolve } from "node:path";
 import { boundAgent, listForAgent } from "./bindings.ts";
 import { computerBriefLines, ensurePlace, type PlaceForTask, whyNoComputer } from "./computer.ts";
-import { routineBannedTask, routineCodeBan, turnEntry } from "./exchange.ts";
+import {
+  boundFolders,
+  routineBannedTask,
+  routineCodeBan,
+  routineRootOf,
+  turnEntry,
+} from "./exchange.ts";
 import { newRoutineId, newRunId, newTaskRef, sha256, wakeRefOf } from "./ids.ts";
 import { renderNotes } from "./notes.ts";
 import { pluginTeamLine } from "./permission.ts";
@@ -103,12 +109,14 @@ export function routineRefusal(
   if (!t) return null;
   const why = "This turn reports a scheduled routine run, not a message from the user";
   // B-214, restored for 0.3.2: code work is refused by origin before anything else.
+  // 0.3.2: code only in a folder bound to the routine's agent.
+  const folders = boundFolders(rt, routineRootOf(slug, t));
   if (tool === "agents_task_start") {
-    const ban = routineCodeBan(args.where as { mode?: unknown } | undefined, args.kind);
+    const ban = routineCodeBan(args.where as { mode?: unknown } | undefined, args.kind, folders);
     if (ban) return ban;
   }
   if (tool === "agents_task_tell" || tool === "agents_task_stop") {
-    const ban = routineBannedTask(rt.store.task(slug, String(args.ref ?? "")));
+    const ban = routineBannedTask(rt.store.task(slug, String(args.ref ?? "")), folders);
     if (ban) return ban;
   }
   switch (tool) {

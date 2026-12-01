@@ -38,14 +38,29 @@ test("0.3.2: thread-agent tells the hook the agent, the team and routine lineage
     agent: "s",
     pluginTeam: true,
     routineOrigin: false,
+    routineFolders: [],
   });
-  expect(threadAgent(rt, "thr_rtn")).toEqual({ agent: "s", pluginTeam: true, routineOrigin: true });
+  expect(threadAgent(rt, "thr_rtn")).toEqual({
+    agent: "s",
+    pluginTeam: true,
+    routineOrigin: true,
+    routineFolders: [],
+  });
   expect(threadAgent(rt, "thr_run").routineOrigin).toBe(true);
   expect(threadAgent(rt, "thr_none")).toEqual({
     agent: null,
     pluginTeam: false,
     routineOrigin: false,
+    routineFolders: [],
   });
+  // 0.3.2: routine lineage names the routine agent's bound folders (canonical), plain work none.
+  const { mkdtemp, realpath } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const repo = await realpath(await mkdtemp(join(tmpdir(), "team-repo-")));
+  store.require("s").agent.bindings = [{ path: repo, note: "" }];
+  expect(threadAgent(rt, "thr_rtn").routineFolders).toEqual([repo]);
+  expect(threadAgent(rt, "thr_plain").routineFolders).toEqual([]);
   rt.settings.pluginTeam = "";
   expect(threadAgent(rt, "thr_plain").pluginTeam).toBe(false);
 });
