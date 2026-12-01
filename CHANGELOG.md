@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.97 — P1 bugfix
+
+- A request from the agent the receiver named its delegate for technical
+  work always reaches it: the delegate's relay is a fresh request, not a
+  second hop, whoever started the matter (Designer → Forge refused → Lead's
+  relay delivered) (B-205).
+
 ## 0.2.96 — bugfix batch: Security's audit H2–H7, H9
 
 Each fix re-checked by the Security agent before this release.
