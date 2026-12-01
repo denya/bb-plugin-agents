@@ -38,7 +38,7 @@ export function capRefusal(when: string, used: number, cap: number, setting: str
 }
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
-const MAX_RESULTS = 3;
+export const MAX_RESULTS = 3;
 const SOURCE_MAX = 1500;
 /** Work that has not produced its result yet. */
 const IN_WORK: readonly TaskState[] = ["queued", "starting", "running", "needs_you"];
@@ -610,6 +610,7 @@ async function deliverVerdict(rt: Runtime, r: PendingReturn): Promise<void> {
         title: r.title,
         exchange: r.exchange,
         eventKey: r.key,
+        edit: true,
       }),
     );
     return;
@@ -676,7 +677,7 @@ async function deliverQuestion(rt: Runtime, r: PendingReturn): Promise<void> {
         depth: x?.depth ?? 1,
         chain: x?.chain ?? [r.asker, r.from],
       },
-      returnOf: { kind: "question", title: r.title },
+      returnOf: { kind: "question", title: r.title, ...(q.edit ? { edit: true as const } : {}) },
     },
   });
 }

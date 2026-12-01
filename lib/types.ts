@@ -485,7 +485,12 @@ export interface UserEntry extends ChatBase {
         kind: "agent";
         slug: string;
         exchange: ExchangeRef;
-        returnOf?: { kind: "answer" | "result" | "question" | "verdict"; title: string | null };
+        returnOf?: {
+          kind: "answer" | "result" | "question" | "verdict";
+          title: string | null;
+          /** B-174: a proposed change put to the requester. */
+          edit?: true;
+        };
         /**
          * The user's own message the request was made from, as the plugin quoted it
          * (never the asking agent's wording): it may approve technical work it plainly approves.
@@ -596,6 +601,8 @@ export interface RelayEntry extends ChatBase {
   title: string | null;
   /** Never rendered and never given to a model. */
   exchange: string;
+  /** B-174: the outcome of a proposed change: no unread. */
+  edit?: true;
 }
 
 export type ChatEntry = UserEntry | AgentEntry | TaskEntry | NoticeEntry | RelayEntry | PatchEntry;

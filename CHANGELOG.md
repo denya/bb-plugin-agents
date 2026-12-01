@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.78
+
+- Proposed changes between agents (0.2.72) finished to the design: a proposal
+  and its outcome add no unread in any chat, the requester's turn says
+  plainly that it decides a proposed change, and a proposal cannot move the
+  work's thread to another section. Done tests 1–10 of the design are in.
+
 ## 0.2.77
 
 - Internal: a message to an agent and a wake of an agent are tracked by one

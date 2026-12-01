@@ -1,39 +1,74 @@
-// B-174: a change to running work from an agent that did not request it is
-// put to the requester (Chief), who accepts or declines it; the proposer (Hub)
-// hears the outcome; the user gets no card and no push.
+// B-174 done tests 1–10 (design A, .dev/backlog.md). Fixture = the 01.12
+// incident: Forge's task {asker: lead, chain: [lead, architect, forge]},
+// running, revision 1; Architect, not Forge's delegate, asks Forge; Forge's
+// turn tells that task. Non-sandbox slugs, pushes on; no notify, no push, no
+// owner unread anywhere.
 
 import { expect, test } from "bun:test";
-import { drainReturns, exchangeRefusal, setReturnScheduler } from "./exchange.ts";
+import { drainReturns, exchangeRefusal, MAX_RESULTS, setReturnScheduler } from "./exchange.ts";
 import { fakeRuntime, startTurn } from "./fakes.ts";
 import { proposeEdit, settleEdits, tellRoute } from "./foreignEdit.ts";
 import { answerQuestion, CARD_DENY_MS } from "./questionRoute.ts";
 import { newAgentJson } from "./store.ts";
-import type { Task, UserEntry } from "./types.ts";
+import type { ExchangeRef, Task, UserEntry } from "./types.ts";
+import { unreadSummary } from "./unread.ts";
 
 type Rt = Awaited<ReturnType<typeof fakeRuntime>>["rt"];
-const LEAD = "lead-b174";
-const TINK = "forge-b174";
-const HUB = "hub-b174";
+const LEAD = "lead";
+const ARCH = "architect";
+const TINK = "forge";
+const MID = "mid";
 
-async function world() {
+interface Opts {
+  chain?: string[];
+  asker?: string;
+  sendFails?: boolean;
+}
+
+async function world(o: Opts = {}) {
   const sends: Array<{ threadId: string; text: string }> = [];
-  const { rt } = await fakeRuntime({
-    get: async (a: Record<string, unknown>) => ({ id: a.threadId, environmentId: null }),
-    update: async () => ({}),
-    send: async (a: Record<string, unknown>) => {
-      const items = a.input as Array<{ text?: string }>;
-      sends.push({ threadId: String(a.threadId), text: items.map((i) => i.text ?? "").join("\n") });
-      return { delivery: "sent", messageSequence: sends.length };
+  const pushes: string[] = [];
+  let sendFails = !!o.sendFails;
+  const { rt } = await fakeRuntime(
+    {
+      get: async (a: Record<string, unknown>) => ({ id: a.threadId, environmentId: null }),
+      update: async () => ({}),
+      send: async (a: Record<string, unknown>) => {
+        if (sendFails) throw new Error("thread unavailable");
+        const items = a.input as Array<{ text?: string }>;
+        sends.push({
+          threadId: String(a.threadId),
+          text: items.map((i) => i.text ?? "").join("\n"),
+        });
+        return { delivery: "sent", messageSequence: sends.length };
+      },
+      queuedMessages: { list: async () => [], delete: async () => ({}) },
     },
-    queuedMessages: { list: async () => [], delete: async () => ({}) },
-  });
+    {
+      plugins: {
+        callRpc: async (a: { method: string; input: { body: string } }) => {
+          if (a.method === "notifications.send") pushes.push(a.input.body);
+          return { ok: true };
+        },
+      },
+    },
+  );
+  rt.settings.notifyResults = true;
+  rt.settings.notifyNeedsYou = true;
   for (const [slug, name] of [
-    [LEAD, "Chief"],
-    [TINK, "Builder"],
-    [HUB, "Hub"],
+    [LEAD, "Lead"],
+    [ARCH, "Architect"],
+    [TINK, "Forge"],
+    [MID, "Mid"],
   ] as const)
     await rt.store.create(newAgentJson({ slug, name }), "Rules.");
   setReturnScheduler(() => undefined);
+  const notifies: string[] = [];
+  const realNotify = rt.notify.bind(rt);
+  rt.notify = async (slug, t, text, kind) => {
+    notifies.push(`${slug}: ${text}`);
+    return realNotify(slug, t, text, kind);
+  };
   rt.chatSend = (async (
     slug: string,
     input: { text: string; sender: UserEntry["sender"]; clientKey: string },
@@ -59,21 +94,18 @@ async function world() {
         tasksHash: null,
       });
     })) as unknown as Rt["chatSend"];
-  const pushes: string[] = [];
-  rt.notify = async (slug, _t, text) => {
-    pushes.push(`${slug}: ${text}`);
-  };
+  const asker = o.asker ?? LEAD;
   const task = {
-    ref: "t_b17401",
+    ref: "t_bxxxft",
     revision: 1,
-    title: "Build the card",
+    title: "Watchdog build",
     kind: "code",
     state: "running",
-    threadId: "thr_w174",
+    threadId: "thr_tink",
     environmentId: "env_x",
     eventCursor: 0,
     wake: false,
-    brief: "b",
+    brief: "Build the watchdog.",
     model: "m",
     modelLabel: "M",
     provider: "p",
@@ -82,31 +114,35 @@ async function world() {
     needsYou: null,
     result: null,
     createdAt: new Date().toISOString(),
-    exchange: { id: "x_lead1", asker: LEAD, depth: 1, chain: [LEAD, TINK] },
+    exchange: { id: "x_lead1", asker, depth: 1, chain: o.chain ?? [LEAD, ARCH, TINK] },
   } as unknown as Task;
   rt.store.require(TINK).tasks.tasks.push(task);
-  // Hub's own ask to Builder, which the running turn answers.
-  rt.store.require(HUB).exchanges.items.push({
-    id: "x_hub1",
-    to: TINK,
-    text: "change it",
-    depth: 1,
-    chain: [HUB, TINK],
-    wake: true,
-    state: "sent",
-    askedAt: new Date().toISOString(),
-    answered: false,
-    results: 0,
-  });
-  const hubTurn = async () => {
+  let n = 0;
+  /** A turn of Forge answering `from`'s ask (or a return of it). */
+  const turnFrom = async (from: string, extra: Partial<ExchangeRef> = {}, returnOf?: "result") => {
+    n += 1;
+    const id = `x_${from}${n}`;
+    rt.store.require(from).exchanges.items.push({
+      id,
+      to: TINK,
+      text: "change it",
+      depth: 1,
+      chain: [from, TINK],
+      wake: true,
+      state: "sent",
+      askedAt: new Date().toISOString(),
+      answered: false,
+      results: 0,
+    });
     const e = (await rt.store.append(TINK, {
       kind: "user",
-      text: "Add a dark theme to it",
-      clientKey: `ck_${Math.random().toString(36).slice(2, 18).padEnd(16, "x")}`,
+      text: "Add the W5 card rule",
+      clientKey: `ck_${String(n).padStart(16, "0")}`,
       sender: {
         kind: "agent",
-        slug: HUB,
-        exchange: { id: "x_hub1", asker: HUB, depth: 1, chain: [HUB, TINK] },
+        slug: from,
+        exchange: { id, asker: from, depth: 1, chain: [from, TINK], ...extra },
+        ...(returnOf ? { returnOf: { kind: returnOf, title: "x" } } : {}),
       },
       replyTo: null,
       attachments: [],
@@ -119,144 +155,340 @@ async function world() {
       tasksHash: null,
     })) as UserEntry;
     startTurn(rt.store.require(TINK).agent.frontDesk, e.id);
+    mark();
+    return id;
   };
-  const propose = (message = "Also add a dark theme.") =>
+  const propose = (message = "Also deny W5 cards at 20 min.", t: Task = task) =>
     rt.store.run(TINK, async () => {
-      const route = tellRoute(rt, TINK, task);
+      const route = tellRoute(rt, TINK, t);
       if (typeof route !== "object" || !("propose" in route))
         throw new Error(JSON.stringify(route));
-      return proposeEdit(rt, TINK, task, { message, mode: "steer" }, route.propose);
+      return proposeEdit(rt, TINK, t, { message, mode: "steer" }, route.propose);
     });
-  const heldId = () => rt.store.require(LEAD).exchanges.questions?.[0]?.id as string;
-  const userEntries = (slug: string) =>
+  const held = (slug = LEAD) => rt.store.require(slug).exchanges.questions ?? [];
+  const users = (slug: string) =>
     rt.store.view(slug).filter((e): e is UserEntry => e.kind === "user");
-  const relays = (slug: string) => rt.store.view(slug).filter((e) => e.kind === "relay");
-  const toWorker = () => sends.filter((s) => s.threadId === "thr_w174");
-  return { rt, task, sends, pushes, hubTurn, propose, heldId, userEntries, relays, toWorker };
+  const toWorker = () => sends.filter((s) => s.threadId === "thr_tink");
+  const unread = (slug: string) =>
+    unreadSummary(rt.store.view(slug), { cursor: "c_000000", ahead: [] }).count;
+  // Unread added after the fixture's own asks: edit cards, verdicts and settled edits add none.
+  const base = new Map<string, number>();
+  const mark = () => {
+    for (const s of [LEAD, ARCH, TINK]) base.set(s, unread(s));
+  };
+  const quiet = () => {
+    expect(notifies).toEqual([]);
+    expect(pushes).toEqual([]);
+    for (const s of [LEAD, ARCH, TINK]) expect(unread(s)).toBe(base.get(s) ?? 0);
+  };
+  return {
+    rt,
+    task,
+    sends,
+    turnFrom,
+    propose,
+    held,
+    users,
+    toWorker,
+    quiet,
+    failSends: (v: boolean) => {
+      sendFails = v;
+    },
+  };
 }
 
-test("DT1: Hub's tell to Chief's work is not sent; one card waits on Chief; a repeat adds none", async () => {
+const allow = (w: Awaited<ReturnType<typeof world>>, id?: string, who = LEAD) =>
+  answerQuestion(w.rt, who, { id: id ?? (w.held(who)[0]?.id as string), decision: "allow" });
+
+test("1 DT1: one card at Lead, nothing to the worker; replays add none; the fourth change is refused", async () => {
   const w = await world();
-  await w.hubTurn();
+  await w.turnFrom(ARCH);
   expect(exchangeRefusal(w.rt, TINK, "agents_task_tell", { ref: w.task.ref })).toBeNull();
   const out = await w.propose();
-  expect(out.state).toBe("proposed");
-  expect(out.note).toContain("«Chief» asked for it and now decides");
+  expect(out).toMatchObject({ state: "proposed" });
   expect(w.toWorker()).toHaveLength(0);
-  expect(w.task.edits?.[0]).toMatchObject({ from: HUB, askedOf: LEAD, state: "open" });
   await drainReturns(w.rt);
-  expect(w.userEntries(LEAD)).toHaveLength(1);
-  expect(w.userEntries(LEAD)[0]?.text).toContain("proposes a change to the work «Build the card»");
-  expect(w.heldId()).toMatch(/^q_/);
-  const again = await w.propose();
-  expect(again.note).toContain("Already waits on «Chief»");
   await drainReturns(w.rt);
-  expect(w.userEntries(LEAD)).toHaveLength(1);
-  expect(w.pushes).toEqual([]);
+  expect(w.users(LEAD)).toHaveLength(1);
+  expect(
+    (w.users(LEAD)[0]?.sender as { returnOf?: { edit?: boolean } } | undefined)?.returnOf?.edit,
+  ).toBe(true);
+  expect(w.held()).toHaveLength(1);
+  expect((await w.propose()).note).toContain("Already waits on «Lead»");
+  await w.propose("second");
+  await w.propose("third");
+  await expect(w.propose("fourth")).rejects.toThrow(
+    "Three changes to that work already wait on «Lead»",
+  );
+  await drainReturns(w.rt);
+  expect(w.users(LEAD)).toHaveLength(3);
+  w.quiet();
 });
 
-test("DT2: Chief accepts: the text goes to the same thread, the revision stays, Hub gets a line", async () => {
+test("2 DT2: allow on running work sends once in the same revision; on queued work the brief gets it; a second allow is settled", async () => {
   const w = await world();
-  await w.hubTurn();
+  await w.turnFrom(ARCH);
   await w.propose();
   await drainReturns(w.rt);
-  const out = await answerQuestion(w.rt, LEAD, { id: w.heldId(), decision: "allow" });
-  expect(out.state).toBe("accepted");
+  expect(await allow(w)).toEqual({ state: "accepted" });
   expect(w.toWorker()).toHaveLength(1);
-  expect(w.toWorker()[0]?.text).toContain("Also add a dark theme.");
-  expect(w.toWorker()[0]?.text).toContain("accepted by «Chief»");
+  expect(w.toWorker()[0]?.text).toContain("Also deny W5 cards at 20 min.");
   expect(w.task.revision).toBe(1);
-  await drainReturns(w.rt);
-  expect(w.relays(HUB)).toHaveLength(1);
-  expect(w.userEntries(HUB)).toHaveLength(0);
-  const second = await answerQuestion(w.rt, LEAD, { id: w.heldId(), decision: "allow" });
-  expect(second.state).toContain("already settled");
-  expect(w.toWorker()).toHaveLength(1);
-  expect(w.pushes).toEqual([]);
+  expect(w.task.edits?.[0]?.state).toBe("accepted");
+  expect((await allow(w)).state).toContain("already settled");
+
+  const q = await world();
+  q.task.state = "queued";
+  q.task.threadId = null;
+  await q.turnFrom(ARCH);
+  await q.propose();
+  await drainReturns(q.rt);
+  await allow(q);
+  expect(q.task.brief).toContain("Change from «Architect», accepted by «Lead»");
+  expect(q.task.brief).toContain("Also deny W5 cards at 20 min.");
+  w.quiet();
+  q.quiet();
 });
 
-test("DT3: Chief declines: Hub is woken with the reason, even with its ask answered", async () => {
-  const w = await world();
-  await w.hubTurn();
-  await w.propose();
-  await drainReturns(w.rt);
-  const item = w.rt.store.require(HUB).exchanges.items[0];
-  if (item) item.answered = true;
-  await expect(answerQuestion(w.rt, LEAD, { id: w.heldId(), decision: "deny" })).rejects.toThrow(
-    "reason",
-  );
-  await answerQuestion(w.rt, LEAD, { id: w.heldId(), decision: "deny", answer: "not now" });
-  await drainReturns(w.rt);
-  const woke = w.userEntries(HUB);
-  expect(woke).toHaveLength(1);
-  expect(woke[0]?.text).toContain("declined your change to «Build the card»: not now");
-  expect((woke[0]?.sender as { returnOf?: { kind: string } } | undefined)?.returnOf?.kind).toBe(
-    "verdict",
-  );
-  expect(w.toWorker()).toHaveLength(0);
-  expect(w.pushes).toEqual([]);
+test("3 DT2 moved on: ended or retried work lapses; starting and a card wait stay open; a plain question lapses; the sweep lapses after an answer", async () => {
+  for (const state of ["done", "failed", "stopped", "closed", "rev2"] as const) {
+    const w = await world();
+    await w.turnFrom(ARCH);
+    await w.propose();
+    await drainReturns(w.rt);
+    if (state === "rev2") w.task.revision = 2;
+    else w.task.state = state;
+    expect((await allow(w)).state).toContain("not applied");
+    expect(w.toWorker()).toHaveLength(0);
+    expect(w.task.edits?.[0]?.state).toBe("lapsed");
+    await drainReturns(w.rt);
+    expect(w.users(ARCH).length).toBe(1);
+    w.quiet();
+  }
+  for (const wait of ["starting", "card"] as const) {
+    const w = await world();
+    await w.turnFrom(ARCH);
+    await w.propose();
+    await drainReturns(w.rt);
+    if (wait === "starting") w.task.state = "starting";
+    else {
+      w.task.state = "needs_you";
+      w.task.needsYou = {
+        type: "approval",
+        text: "run tests",
+        interactionId: "int_1",
+        since: new Date().toISOString(),
+      } as Task["needsYou"];
+    }
+    const before = JSON.stringify(w.task.needsYou);
+    expect((await allow(w)).state).toMatch(/^open/);
+    expect(w.toWorker()).toHaveLength(0);
+    expect(w.task.edits?.[0]?.state).toBe("open");
+    expect(JSON.stringify(w.task.needsYou)).toBe(before);
+    expect(w.task.revision).toBe(1);
+  }
+  const p = await world();
+  await p.turnFrom(ARCH);
+  await p.propose();
+  await drainReturns(p.rt);
+  p.task.state = "needs_you";
+  p.task.needsYou = {
+    type: "question",
+    text: "which?",
+    interactionId: null,
+    since: new Date().toISOString(),
+  } as Task["needsYou"];
+  expect((await allow(p)).state).toBe("not applied: the work was waiting on a question");
+  const s = await world();
+  await s.turnFrom(ARCH);
+  await s.propose();
+  s.task.revision = 2; // the question was answered: a new revision
+  await s.rt.store.run(TINK, () => settleEdits(s.rt, TINK));
+  expect(s.task.edits?.[0]?.state).toBe("lapsed");
 });
 
-test("DT2 moved on: finished work lets the change lapse; a check fail declines it; silence declines at 20 min", async () => {
-  const w = await world();
-  await w.hubTurn();
+test("4 DT2: a send that throws leaves the edit open, tells Lead the error, and sends no verdict", async () => {
+  const w = await world({ sendFails: true });
+  await w.turnFrom(ARCH);
   await w.propose();
   await drainReturns(w.rt);
-  w.task.state = "done";
-  const out = await answerQuestion(w.rt, LEAD, { id: w.heldId(), decision: "allow" });
-  expect(out.state).toBe("not applied: the work finished");
-  expect(w.toWorker()).toHaveLength(0);
+  await expect(allow(w)).rejects.toThrow("could not be sent to the work");
+  expect(w.task.edits?.[0]?.state).toBe("open");
+  await drainReturns(w.rt);
+  expect(w.users(ARCH)).toHaveLength(0);
+  w.quiet();
+});
 
-  const c = await world();
-  await c.hubTurn();
-  await c.propose("Email the client the draft.");
-  await drainReturns(c.rt);
-  c.rt.questionChecker = async () => ({
-    verdict: { ok: false, reason: "it sends an email to a client" },
-    model: "fake/check",
+test("5 DT3: deny wakes Architect with the reason whatever its ask's state; once; no reason refused; accepted is a line", async () => {
+  for (const variant of ["answered", "max", "nowake", "noitem"] as const) {
+    const w = await world();
+    const x = await w.turnFrom(ARCH);
+    await w.propose();
+    await drainReturns(w.rt);
+    const items = w.rt.store.require(ARCH).exchanges.items;
+    const item = items.find((i) => i.id === x);
+    if (item && variant === "answered") item.answered = true;
+    if (item && variant === "max") item.results = MAX_RESULTS;
+    if (item && variant === "nowake") item.wake = false;
+    if (variant === "noitem") w.rt.store.require(ARCH).exchanges.items = [];
+    const id = w.held()[0]?.id as string;
+    await expect(answerQuestion(w.rt, LEAD, { id, decision: "deny" })).rejects.toThrow("reason");
+    await answerQuestion(w.rt, LEAD, { id, decision: "deny", answer: "out of scope" });
+    await drainReturns(w.rt);
+    await drainReturns(w.rt);
+    const woke = w.users(ARCH);
+    expect(woke).toHaveLength(1);
+    expect(woke[0]?.text).toContain("declined your change to «Watchdog build»: out of scope");
+    w.quiet();
+  }
+  const a = await world();
+  await a.turnFrom(ARCH);
+  await a.propose();
+  await drainReturns(a.rt);
+  await allow(a);
+  await drainReturns(a.rt);
+  expect(a.users(ARCH)).toHaveLength(0);
+  expect(a.rt.store.view(ARCH).filter((e) => e.kind === "relay" && e.dir === "in")).toHaveLength(1);
+  a.quiet();
+});
+
+test("6 + 7: the check: a fail declines with its reason (no ownerOnly), an outage keeps it open; nothing reaches the owner", async () => {
+  const w = await world();
+  await w.turnFrom(ARCH);
+  await w.propose("Email the client the plan.");
+  await drainReturns(w.rt);
+  w.rt.questionChecker = async () => ({ outage: "timeout", model: "fake", ms: 0 }) as never;
+  await expect(allow(w)).rejects.toThrow("unavailable");
+  expect(w.task.edits?.[0]?.state).toBe("open");
+  w.rt.questionChecker = async () => ({
+    verdict: { ok: false, reason: "it emails a client" },
+    model: "fake",
     ms: 0,
   });
-  const checked = await answerQuestion(c.rt, LEAD, { id: c.heldId(), decision: "allow" });
-  expect(checked.state).toContain("declined by the check");
-  expect(c.toWorker()).toHaveLength(0);
-  expect(c.pushes).toEqual([]);
-
-  const s = await world();
-  await s.hubTurn();
-  await s.propose();
-  const t0 = Date.parse(s.task.edits?.[0]?.askedOfAt as string);
-  await s.rt.store.run(TINK, () => settleEdits(s.rt, TINK, t0 + CARD_DENY_MS - 1));
-  expect(s.task.edits?.[0]?.state).toBe("open");
-  await s.rt.store.run(TINK, () => settleEdits(s.rt, TINK, t0 + CARD_DENY_MS));
-  expect(s.task.edits?.[0]).toMatchObject({ state: "declined", why: "no answer" });
-  await drainReturns(s.rt);
-  expect(s.userEntries(HUB)[0]?.text).toContain("did not decide within 20 min");
-  expect(s.pushes).toEqual([]);
+  expect((await allow(w)).state).toContain("declined by the check");
+  expect(w.task.edits?.[0]).toMatchObject({ state: "declined", why: "it emails a client" });
+  expect(w.task.needsYou).toBeNull();
+  await drainReturns(w.rt);
+  expect(w.users(ARCH)[0]?.text).toContain("Only the user can ask for that");
+  w.quiet();
 });
 
-test("routes: the user's own work is refused with the reason; the requester's own tell is direct", async () => {
-  const w = await world();
-  await w.hubTurn();
-  const own = { ...w.task, ref: "t_b17402", exchange: undefined } as Task;
-  w.rt.store.require(TINK).tasks.tasks.push(own);
-  const r = tellRoute(w.rt, TINK, own);
-  expect(typeof r === "object" && "refuse" in r && r.refuse).toContain(
-    "that work is the user's own",
+test("8 routes: the user's work refuses and stores nothing; requester, above-asker and delegate are direct; returns and wakes refuse; authorised and section refused", async () => {
+  const w = await world({ asker: MID, chain: [LEAD, MID, TINK] });
+  await w.turnFrom(ARCH);
+  for (const origin of [undefined, "say", "thread"] as const) {
+    const own = {
+      ...w.task,
+      ref: `t_own${origin ?? "u"}`.slice(0, 8),
+      exchange: undefined,
+    } as Task;
+    if (origin) (own as { origin?: string }).origin = origin;
+    const r = tellRoute(w.rt, TINK, own);
+    expect(typeof r === "object" && "refuse" in r && r.refuse).toContain(
+      "that work is the user's own",
+    );
+  }
+  expect(w.task.edits ?? []).toEqual([]);
+  await w.turnFrom(MID);
+  expect(tellRoute(w.rt, TINK, w.task)).toBe("direct");
+  await w.turnFrom(LEAD); // above the asker
+  expect(tellRoute(w.rt, TINK, w.task)).toBe("direct");
+  w.rt.store.require(TINK).agent.delegates = [ARCH];
+  await w.turnFrom(ARCH);
+  expect(tellRoute(w.rt, TINK, w.task)).toBe("direct");
+  w.rt.store.require(TINK).agent.delegates = [];
+  await w.turnFrom(ARCH, {}, "result");
+  const ret = tellRoute(w.rt, TINK, w.task);
+  expect(typeof ret === "object" && "refuse" in ret).toBe(true);
+  // A wake of other work (started for Architect's ask): no reply address, no proposal.
+  w.rt.store.require(TINK).tasks.tasks.push({
+    ...w.task,
+    ref: "t_other1",
+    exchange: { id: "x_archw", asker: ARCH, depth: 1, chain: [ARCH, TINK] },
+  } as Task);
+  startTurn(w.rt.store.require(TINK).agent.frontDesk, "wake:t_other1:1");
+  const wake = tellRoute(w.rt, TINK, w.task);
+  expect(typeof wake === "object" && "refuse" in wake).toBe(true);
+  await w.turnFrom(ARCH);
+  for (const extra of [{ authorised: ["push"] }, { section: "General" }])
+    await expect(
+      w.rt.store.run(TINK, () =>
+        proposeEdit(w.rt, TINK, w.task, { message: "x", mode: "steer", ...extra }, MID),
+      ),
+    ).rejects.toThrow("cannot");
+  expect(w.task.edits ?? []).toEqual([]);
+});
+
+test("9 sweep: 20 min declines, an archived holder moves up or lapses, idempotent, pruning keeps an open edit", async () => {
+  const w = await world({ asker: MID, chain: [LEAD, MID, TINK] });
+  await w.turnFrom(ARCH);
+  await w.propose();
+  const t0 = Date.parse(w.task.edits?.[0]?.askedOfAt as string);
+  await w.rt.store.run(TINK, () => settleEdits(w.rt, TINK, t0 + CARD_DENY_MS - 1));
+  expect(w.task.edits?.[0]?.state).toBe("open");
+  await w.rt.store.run(TINK, () => settleEdits(w.rt, TINK, t0 + CARD_DENY_MS));
+  expect(w.task.edits?.[0]).toMatchObject({ state: "declined", why: "no answer" });
+  await w.rt.store.run(TINK, () => settleEdits(w.rt, TINK, t0 + 2 * CARD_DENY_MS));
+  await drainReturns(w.rt);
+  expect(w.users(ARCH)).toHaveLength(1);
+
+  const a = await world({ asker: MID, chain: [LEAD, MID, TINK] });
+  await a.turnFrom(ARCH);
+  await a.propose();
+  a.rt.store.require(MID).agent.archivedAt = new Date().toISOString();
+  await a.rt.store.run(TINK, () => settleEdits(a.rt, TINK));
+  expect(a.task.edits?.[0]).toMatchObject({ state: "open", askedOf: LEAD });
+  a.rt.store.require(LEAD).agent.archivedAt = new Date().toISOString();
+  await a.rt.store.run(TINK, () => settleEdits(a.rt, TINK));
+  expect(a.task.edits?.[0]?.state).toBe("lapsed");
+
+  const p = await world();
+  await p.turnFrom(ARCH);
+  await p.propose();
+  await drainReturns(p.rt);
+  const file = p.rt.store.require(LEAD).exchanges;
+  const filler = Array.from({ length: 60 }, (_, i) => ({
+    id: `q_fill${i}`,
+    owner: TINK,
+    task: "t_other",
+    revision: 1,
+    exchange: "x",
+    title: "",
+    text: "",
+    from: TINK,
+    at: "",
+    state: "answered" as const,
+  }));
+  file.questions = [...(file.questions ?? []), ...filler];
+  await p.propose("one more");
+  await drainReturns(p.rt);
+  expect(p.held().some((h) => h.edit && h.id === p.task.edits?.[0]?.id)).toBe(true);
+});
+
+test("10 pass: one hop up skipping the proposer, refused at the top; a data-grade decider is refused", async () => {
+  const w = await world({ asker: MID, chain: [LEAD, MID, TINK] });
+  await w.turnFrom(ARCH);
+  await w.propose();
+  await drainReturns(w.rt);
+  const id = w.held(MID)[0]?.id as string;
+  expect(await answerQuestion(w.rt, MID, { id, pass: true })).toEqual({
+    state: "passed",
+    to: "Lead",
+  });
+  expect(w.task.edits?.[0]?.askedOf).toBe(LEAD);
+  await drainReturns(w.rt);
+  await expect(answerQuestion(w.rt, LEAD, { id, pass: true })).rejects.toThrow(
+    "No agent is above you",
   );
-  await expect(
-    w.rt.store.run(TINK, () =>
-      proposeEdit(w.rt, TINK, w.task, { message: "x", mode: "steer", authorised: ["push"] }, LEAD),
-    ),
-  ).rejects.toThrow("cannot carry outside actions");
-  // Chief's own new ask to the same work: direct, as before.
-  const e = (await w.rt.store.append(TINK, {
+  // A decider whose turn was begun by someone else's text (a say message).
+  const e = (await w.rt.store.append(LEAD, {
     kind: "user",
-    text: "go",
-    clientKey: `ck_${"c".repeat(16)}`,
+    text: "relay",
+    clientKey: `ck_${"s".repeat(16)}`,
     sender: {
       kind: "agent",
-      slug: LEAD,
-      exchange: { id: "x_lead2", asker: LEAD, depth: 1, chain: [LEAD, TINK] },
+      slug: ARCH,
+      exchange: { id: "x_say", asker: ARCH, depth: 1, chain: [ARCH, LEAD], origin: "say" },
     },
     replyTo: null,
     attachments: [],
@@ -268,6 +500,9 @@ test("routes: the user's own work is refused with the reason; the requester's ow
     historyFor: null,
     tasksHash: null,
   })) as UserEntry;
-  startTurn(w.rt.store.require(TINK).agent.frontDesk, e.id);
-  expect(tellRoute(w.rt, TINK, w.task)).toBe("direct");
+  startTurn(w.rt.store.require(LEAD).agent.frontDesk, e.id);
+  await expect(answerQuestion(w.rt, LEAD, { id, decision: "deny", answer: "no" })).rejects.toThrow(
+    "Decide it from a turn of your own",
+  );
+  expect(w.task.edits?.[0]?.state).toBe("open");
 });

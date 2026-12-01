@@ -36,9 +36,15 @@ export function countsForUnread(e: PublicEntry): boolean {
     case "agent":
       return true;
     case "user":
+      // B-174: a proposed change and its outcome are agents' business: no unread.
+      if (
+        e.sender.kind === "agent" &&
+        (e.sender.returnOf?.kind === "verdict" || e.sender.returnOf?.edit)
+      )
+        return false;
       return e.sender.kind !== "user";
     case "relay":
-      return e.dir === "in";
+      return e.dir === "in" && !e.edit;
     case "task":
       // A worker's card has no unread tint, so it could never be read.
       // B-144: a result that went back to the agent that asked for it is that agent's to read.
