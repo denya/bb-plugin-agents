@@ -33,6 +33,7 @@ test("the guard catches tailnet addresses, home paths and denylisted values", ()
     "f: a private value (14 chars)",
   ]);
   expect(scan("the examples-laptop2 line", ["example-laptop"])).toEqual([]);
+  expect(scan("mcp__example-laptop__read", ["example-laptop"])).toHaveLength(1);
   expect(
     scanText("package.json", "github.com/someone/repo", ["someone"], ["github.com/someone/repo"]),
   ).toEqual([]);
