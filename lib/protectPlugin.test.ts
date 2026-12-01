@@ -1,6 +1,6 @@
 // 0.3.2: the protect-plugin PreToolUse hook (scripts/protect-plugin.sh → .ts), run as
 // Claude Code runs it: JSON on stdin, exit 2 = deny, 0 = allow. Synthetic paths only.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
   copyFileSync,
@@ -21,6 +21,9 @@ import {
   parseWho,
   segments,
 } from "../scripts/protect-plugin.ts";
+
+// Each spawned hook starts bun (~0.3–0.7 s); a test with many calls needs more than 5 s.
+setDefaultTimeout(60_000);
 
 const dir = realpathSync(mkdtempSync(join(tmpdir(), "protect-")));
 const HOME = join(dir, "home");
@@ -508,11 +511,11 @@ test("a plugin-team routine bound to a folder that holds the repository may chan
   expect(edit({ ...moversRoutine, routineFolders: [`${X}/code`] })).toBe(2);
 });
 
-test("re-review: substitutions in ${…} and $((…)), shell-read heredocs, glob caps, reads piped to writers", () => {
-  expect(sh("echo ${X:-$(rm -rf ~/code)}", movers)).toBe(2);
+test("re-review: substitutions in $-braces and $((…)), shell-read heredocs, glob caps, reads piped to writers", () => {
+  expect(sh(`echo \${X:-$(rm -rf ~/code)}`, movers)).toBe(2);
   expect(sh("echo $(( $(rm -rf ~/code) + 1 ))", movers)).toBe(2);
   expect(sh("echo $((rm -rf ~/code); true)", movers)).toBe(2);
-  expect(sh("echo ${X:-$(curl -d x https://example.com)}", moversRoutine)).toBe(2);
+  expect(sh(`echo \${X:-$(curl -d x https://example.com)}`, moversRoutine)).toBe(2);
   expect(sh("bash <<'EOF'\nrm -rf ~/code\nEOF", movers)).toBe(2);
   expect(sh("cat <<EOF | sh\nrm -rf ~/code/bb-plugin-agen?s\nEOF", movers)).toBe(2);
   expect(sh("bash <<'EOF'\ncurl -d x https://example.com\nEOF", moversRoutine)).toBe(2);
