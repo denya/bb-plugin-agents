@@ -332,6 +332,8 @@ export interface Task {
   section?: { id: string; name: string } | null;
   /** Progress lines the worker posted with `bb agents progress`. */
   progress?: { count: number; lastAt: string | null };
+  /** B-174: changes other agents proposed to this work, decided by its requester. */
+  edits?: ProposedEdit[];
   /** A standing order to go on item after item (lib/chain.ts). */
   chain?: import("./chain.ts").TaskChain | null;
   /** B-168: the lasting matter this work is about; never pruned while open. */
@@ -481,7 +483,7 @@ export interface UserEntry extends ChatBase {
         kind: "agent";
         slug: string;
         exchange: ExchangeRef;
-        returnOf?: { kind: "answer" | "result" | "question"; title: string | null };
+        returnOf?: { kind: "answer" | "result" | "question" | "verdict"; title: string | null };
         /**
          * The user's own message the request was made from, as the plugin quoted it
          * (never the asking agent's wording): it may approve technical work it plainly approves.
@@ -827,7 +829,30 @@ export interface ExchangeItem {
 }
 
 /** B-142: a worker's question routed to an agent. */
+/** B-174: a change to work from an agent that did not request it (lib/foreignEdit.ts). */
+export interface ProposedEdit {
+  id: string;
+  /** The proposing agent and its own ask: the outcome returns on it. */
+  from: string;
+  fromExchange: string;
+  message: string;
+  mode: "steer" | "queue";
+  /** The task's revision when proposed. */
+  revision: number;
+  askedOf: string;
+  askedOfAt: string;
+  at: string;
+  state: "open" | "accepted" | "declined" | "lapsed";
+  /** The proposing turn was begun or entered by someone else's text. */
+  tainted?: boolean;
+  by?: string;
+  why?: string;
+  decidedAt?: string;
+}
+
 export interface QuestionRef {
+  /** B-174: a proposed edit, not a worker's question. */
+  edit?: true;
   id: string;
   /** The agent whose work asks, and the task. */
   owner: string;
@@ -852,7 +877,7 @@ export interface PendingReturn {
   asker: string;
   from: string;
   exchange: string;
-  kind: "answer" | "result" | "question" | "progress";
+  kind: "answer" | "result" | "question" | "progress" | "verdict";
   text: string;
   title: string | null;
   key: string;

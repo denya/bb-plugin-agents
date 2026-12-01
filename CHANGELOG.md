@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.72
+
+- A change to running work from an agent that did not ask for it is no
+  longer refused into the bin: it goes to the agent that asked for the work,
+  which accepts or declines it with one answer. Accepted text reaches the
+  worker in the same run; the proposer hears the outcome (declined with the
+  reason, or not applied when the work ended first). Silence declines it at
+  20 min; a change about money, messages to people or privacy is declined by
+  the check. The user gets no card and no push.
+
 ## 0.2.71
 
 - `bb agents import <file or folder>` adds agents from Markdown files: front

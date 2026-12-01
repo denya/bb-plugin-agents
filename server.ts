@@ -26,6 +26,7 @@ import { moreCommands } from "./lib/cliMore.ts";
 import { deleteAgent, listDeleted, restoreAgent } from "./lib/deepArchive.ts";
 import { ask, drainReturns, exchangeRefusal } from "./lib/exchange.ts";
 import { find } from "./lib/find.ts";
+import { proposeEdit, tellRoute } from "./lib/foreignEdit.ts";
 import { Hindsight, parseHeaders } from "./lib/hindsight.ts";
 import { newClientKey, sha256 } from "./lib/ids.ts";
 import { MemorySync } from "./lib/memsync.ts";
@@ -753,7 +754,14 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
           "true: from now on a standing order to go on item after item; the plugin sends the worker on after each result until stopped (also resumes a paused one). false: ends the standing order",
         ),
     }),
-    run: (slug, args) => tellTask(rt, slug, args),
+    run: async (slug, args) => {
+      // B-174: a change from an agent that did not request the work goes to its requester.
+      const task = rt.store.require(slug).tasks.tasks.find((t) => t.ref === args.ref);
+      const route = tellRoute(rt, slug, task);
+      if (task && typeof route === "object" && "propose" in route)
+        return proposeEdit(rt, slug, task, args, route.propose);
+      return tellTask(rt, slug, args);
+    },
   });
   tool({
     name: "agents_task_stop",

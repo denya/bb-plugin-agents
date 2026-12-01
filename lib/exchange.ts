@@ -6,6 +6,7 @@
 import { randomBytes } from "node:crypto";
 import { isTainted } from "./ask.ts";
 import { delegateOfTurn, mayCheckApproval } from "./delegate.ts";
+import { tellRoute } from "./foreignEdit.ts";
 import { sha256 } from "./ids.ts";
 import { isSandbox, type Runtime } from "./runtime.ts";
 import { runText } from "./turnRun.ts";
@@ -165,25 +166,18 @@ export function exchangeRefusal(
       if (!delegate && (args.provider || args.model || args.reasoning))
         return `${why}: only the user picks the model. Start the work without provider, model or reasoning.`;
       return null;
-    case "agents_task_tell":
+    case "agents_task_tell": {
+      // B-174: a non-requester's change is put to the requester (lib/foreignEdit.ts).
+      const task = rt.store.require(slug).tasks.tasks.find((t) => t.ref === args.ref);
+      const route = tellRoute(rt, slug, task);
+      return typeof route === "object" && "refuse" in route ? route.refuse : null;
+    }
     case "agents_task_stop":
     case "agents_task_close": {
       const task = rt.store.require(slug).tasks.tasks.find((t) => t.ref === args.ref);
-      // A question only the user answers (a card, or money, messages to people
-      // or privacy) is not settled by another agent's follow-up.
-      const q = task?.state === "needs_you" ? task.needsYou : null;
-      if (tool === "agents_task_tell" && q && !q.dismissedAt && (q.ownerOnly || q.interactionId))
-        return `${why}: that work waits on the user's own answer (money, messages to people, privacy or a card). Only the user answers it.`;
       if (delegate) return null;
       if (task?.exchange?.id === x.id) return null;
-      // B-142: an asker may steer the work it asked for earlier from a new ask
-      // (its «go» reaches the same task, not a duplicate). Not stop or close.
-      return tool === "agents_task_tell" &&
-        task?.exchange?.asker === x.asker &&
-        x.asker !== slug &&
-        askerOfTurn(rt, slug) === x.asker
-        ? null
-        : `${why}: only work started for this request can be changed. The user's other work stays as it is.`;
+      return `${why}: only work started for this request can be stopped or closed. The user's other work stays as it is.`;
     }
     case "agents_thread_send":
     case "agents_thread_ask":
@@ -507,6 +501,10 @@ async function deliverReturn(rt: Runtime, r: PendingReturn): Promise<void> {
     await deliverQuestion(rt, r);
     return;
   }
+  if (r.kind === "verdict") {
+    await deliverVerdict(rt, r);
+    return;
+  }
   if (r.kind === "progress") {
     // A line in the asker's chat: no turn, no count toward the request's results.
     await rt.store.run(r.asker, () =>
@@ -584,6 +582,49 @@ async function deliverReturn(rt: Runtime, r: PendingReturn): Promise<void> {
 }
 
 /**
+ * B-174: the outcome of a proposed change, on the proposer's own ask. It uses
+ * neither `answered` nor the result cap and needs no exchange item, so it
+ * cannot vanish. Accepted: a line, no turn. Declined or lapsed: a wake, so the
+ * proposer can act.
+ */
+async function deliverVerdict(rt: Runtime, r: PendingReturn): Promise<void> {
+  const item = await rt.store.run(r.asker, async () =>
+    rt.store.require(r.asker).exchanges.items.find((i) => i.id === r.exchange),
+  );
+  if (r.receipt) {
+    await rt.store.run(r.asker, () =>
+      rt.append(r.asker, {
+        kind: "relay",
+        dir: "in",
+        peer: r.from,
+        text: r.text,
+        title: r.title,
+        exchange: r.exchange,
+        eventKey: r.key,
+      }),
+    );
+    return;
+  }
+  await rt.chatSend(r.asker, {
+    clientKey: clientKeyFor(r.key),
+    text: r.text,
+    attachments: [],
+    replyTo: null,
+    sender: {
+      kind: "agent",
+      slug: r.from,
+      exchange: {
+        id: r.exchange,
+        asker: r.asker,
+        depth: item?.depth ?? 1,
+        chain: item?.chain ?? [r.asker, r.from],
+      },
+      returnOf: { kind: "verdict", title: r.title },
+    },
+  });
+}
+
+/**
  * B-142: a worker's question handed to an agent. It is recorded as held there
  * (the answer tool finds it by id) and wakes the agent as a message of the
  * agent whose work asks. It uses neither `answered` nor the result cap, and
@@ -605,7 +646,10 @@ async function deliverQuestion(rt: Runtime, r: PendingReturn): Promise<void> {
         at: new Date().toISOString(),
         state: "open",
       });
-      file.questions = held.slice(-50);
+      // B-174: an open proposed edit is never pruned.
+      const keep = held.slice(-50);
+      for (const h of held.slice(0, -50)) if (h.edit && h.state === "open") keep.unshift(h);
+      file.questions = keep;
       await rt.store.saveExchanges(r.asker);
     }
   });

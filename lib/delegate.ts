@@ -75,7 +75,13 @@ export function delegateOfTurn(rt: Runtime, slug: string): string | null {
   const e = turnEntry(rt, slug);
   if (e?.sender.kind !== "agent") return null;
   if (e.sender.exchange.depth !== 1) return null;
-  if (e.sender.returnOf?.kind === "result") return null;
+  // A result, a routed question or edit, and a verdict carry another agent's words (B-174).
+  if (
+    e.sender.returnOf?.kind === "result" ||
+    e.sender.returnOf?.kind === "question" ||
+    e.sender.returnOf?.kind === "verdict"
+  )
+    return null;
   const from = e.sender.exchange;
   if (from.tainted) return null;
   if (from.origin === "say" || from.origin === "thread" || from.origin === "routine") return null;
@@ -121,7 +127,7 @@ export function requesterOfTurn(rt: Runtime, slug: string): string | null {
 }
 
 /** The agents of `task`'s request above `owner`: the asker and the chain above it. */
-function requestersOf(owner: string, task: Task | undefined): string[] {
+export function requestersOf(owner: string, task: Task | undefined): string[] {
   const x = task?.exchange;
   if (!x || x.asker === owner) return [];
   const at = x.chain.lastIndexOf(x.asker);

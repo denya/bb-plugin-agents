@@ -10,6 +10,7 @@ import { forgetTaint, markTainted } from "./ask.ts";
 import { technicalDelegateOfTurn } from "./delegate.ts";
 import { drainReturns, exchangeRefusal, setReturnScheduler } from "./exchange.ts";
 import { fakeRuntime, startTurn } from "./fakes.ts";
+import { tellRoute } from "./foreignEdit.ts";
 import {
   answerQuestion,
   escalateQuestions,
@@ -540,7 +541,10 @@ test("Chief's new ask may steer its earlier task; another agent may not", async 
   expect(exchangeRefusal(w.rt, TINK, "agents_task_tell", { ref: t.ref })).toBeNull();
   expect(exchangeRefusal(w.rt, TINK, "agents_task_stop", { ref: t.ref })).not.toBeNull();
   await turn(HUB);
-  expect(exchangeRefusal(w.rt, TINK, "agents_task_tell", { ref: t.ref })).not.toBeNull();
+  // B-174: another agent's change is not refused; it is put to the requester.
+  expect(exchangeRefusal(w.rt, TINK, "agents_task_tell", { ref: t.ref })).toBeNull();
+  expect(tellRoute(w.rt, TINK, t)).toEqual({ propose: LEAD });
+  expect(exchangeRefusal(w.rt, TINK, "agents_task_stop", { ref: t.ref })).not.toBeNull();
 });
 
 test("the graded origin: Chief's routine and result wakes are technical; say, threads and others are not", async () => {

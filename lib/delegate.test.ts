@@ -142,9 +142,7 @@ test("an agent that is not a delegate: its technical approvals go to the check, 
   expect(delegateOfTurn(rt, "sandbox-worker")).toBeNull();
   const r = (tool: string, args: Record<string, unknown>) =>
     exchangeRefusal(rt, "sandbox-worker", tool, args);
-  expect(r("agents_task_tell", { ref: "t_dddddd" })).toContain(
-    "only work started for this request",
-  );
+  expect(r("agents_task_tell", { ref: "t_dddddd" })).toContain("that work is the user's own");
   expect(r("agents_task_start", { model: "gpt-6.2-sol" })).toContain("only the user picks");
   // The agent that requested the work approves its
   // technical steps; rule 1 of the approval check refuses money, people, privacy.

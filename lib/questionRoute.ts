@@ -19,6 +19,7 @@
 
 import { answerGrade } from "./delegate.ts";
 import { queueReturn } from "./exchange.ts";
+import { decideEdit, editOpen } from "./foreignEdit.ts";
 import { newQuestionId } from "./questions.ts";
 import type { Runtime } from "./runtime.ts";
 import { answerWorkQuestion } from "./tasks.ts";
@@ -226,6 +227,7 @@ export async function answerQuestion(
     (rt.store.require(holder).exchanges.questions ?? []).find((h) => h.id === args.id),
   );
   if (!held) throw new Error(`There is no question ${args.id} for you.`);
+  if (held.edit) return decideEdit(rt, holder, held, args);
   if (held.state !== "open") return { state: `already settled: ${held.state}` };
   const answer = args.answer?.trim() ?? "";
   const card = await rt.store.run(held.owner, async () =>
@@ -393,6 +395,7 @@ export async function escalateQuestions(
 export function heldQuestionLines(rt: Runtime, holder: string): string[] {
   const held = (rt.store.get(holder)?.exchanges.questions ?? []).filter((h) => {
     if (h.state !== "open") return false;
+    if (h.edit) return editOpen(rt, h, holder);
     const task = rt.store.get(h.owner)?.tasks.tasks.find((t) => t.ref === h.task);
     return waitsOn(task, h) && task?.needsYou?.askedOf === holder;
   });
@@ -419,7 +422,9 @@ export function heldQuestionLines(rt: Runtime, holder: string): string[] {
     ...others.map(
       (h) =>
         `- ${h.id} · «${nameOf(rt, h.owner)}» · «${h.title.replace(/\s+/g, " ").slice(0, 80)}»: ${(
-          rt.store.get(h.owner)?.tasks.tasks.find((t) => t.ref === h.task)?.needsYou?.text ?? ""
+          (h.edit ? h.text : undefined) ??
+          rt.store.get(h.owner)?.tasks.tasks.find((t) => t.ref === h.task)?.needsYou?.text ??
+          ""
         )
           .replace(/\s+/g, " ")
           .slice(0, 300)}`,
