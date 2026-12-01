@@ -47,7 +47,7 @@ import { chainAfter, type Link, linkKey, nextLink, parseRows } from "./fallback.
 import { type FileContext, fileLinks } from "./files.ts";
 import { settleEdits } from "./foreignEdit.ts";
 import { stepLines } from "./handover.ts";
-import { chatNum, newAttachmentHandle, newTicket } from "./ids.ts";
+import { chatNum, newAttachmentHandle, newTicket, wakeRefOf } from "./ids.ts";
 import { conversationLanguage, expectedLanguage, wrongScript } from "./language.ts";
 import {
   bookLimit,
@@ -61,6 +61,7 @@ import {
 } from "./limits.ts";
 import { isOpenMatter } from "./matters.ts";
 import type { MemorySync } from "./memsync.ts";
+import { mentions } from "./mention.ts";
 import { type MetricEvent, metric } from "./metrics.ts";
 import {
   modeDrifted,
@@ -1011,9 +1012,8 @@ export class Runtime {
     // "@Name" in the user's message means they want that agent asked.
     const askable = this.askableAgents(slug);
     if (opts.text && opts.sender.kind === "user") {
-      const named = askable.filter((a) =>
-        opts.text?.toLowerCase().includes(`@${a.name.toLowerCase()}`),
-      );
+      const text = opts.text;
+      const named = askable.filter((a) => mentions(text, a.name));
       if (named.length)
         extra.push(`Agents the user mentioned: ${named.map((a) => a.name).join(", ")}`);
     }
@@ -2171,7 +2171,7 @@ export class Runtime {
     if (!turnKey || fd.failoverKey === turnKey) return false;
     const next = this.deskModel(slug, pick);
     if (next.provider === failed.provider && next.model === failed.model) return false;
-    const wakeRef = /^wake:(t_[a-z0-9]{6}):/.exec(turnKey)?.[1];
+    const wakeRef = wakeRefOf(turnKey);
     const task = wakeRef ? this.store.task(slug, wakeRef) : null;
     if (!(entry?.kind === "user") && !task) return false;
     fd.failoverKey = turnKey;
