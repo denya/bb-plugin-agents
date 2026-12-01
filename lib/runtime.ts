@@ -2512,7 +2512,7 @@ export class Runtime {
 
   /** The fallback rows from the settings (B-147). */
   fallbackRows(): Link[][] {
-    return parseRows(this.settings.fallbackChain, this.settings.fallbackChainFable);
+    return parseRows(this.settings.fallbackChain);
   }
 
   /** Resolves a link against BB's catalog; null when the catalog refuses it. */

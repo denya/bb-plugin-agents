@@ -653,10 +653,8 @@ export interface Settings {
   clientAgents: string;
   /** A title regex that marks client threads too. Empty: none. */
   clientThreadPattern: string;
-  /** B-147: the fallback chain for work without a row of its own («provider/model:level, …»). */
+  /** B-147/B-169: the fallback rows, «provider/model:level, …; …». */
   fallbackChain: string;
-  /** B-147: the fallback chain of work on Fable. */
-  fallbackChainFable: string;
 }
 
 /** Limits in characters of the seed's parts; the whole seed is capped by SEED_MAX_CHARS (lib/seed.ts). */

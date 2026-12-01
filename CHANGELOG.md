@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.64
+
+- The old second-row fallback setting is gone; all fallback rows live in
+  «Fallback models», separated by ;.
+
 ## 0.2.63
 
 - A new install ships with no personal choices: the front desk and the send

@@ -385,12 +385,6 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         "When work stops on a model's usage limit, it goes on on the next model of its row, in order: provider/model, comma-separated; a provider alone means its default model. Several rows are separated by ; (work on a model goes on along the row that holds it). Empty: no fallback, the agent is told instead.",
       default: "",
     },
-    fallbackChainFable: {
-      type: "string",
-      label: "Fallback models, second row (old)",
-      description: "Kept for one release: put this row into Fallback models after a ;.",
-      default: "",
-    },
   });
 
   const toSettings = (v: Awaited<ReturnType<typeof settingsHandle.get>>): Settings => ({
@@ -434,7 +428,6 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     clientAgents: String(v.clientAgents ?? ""),
     clientThreadPattern: String(v.clientThreadPattern ?? ""),
     fallbackChain: String(v.fallbackChain ?? ""),
-    fallbackChainFable: String(v.fallbackChainFable ?? ""),
   });
 
   const settings = toSettings(await settingsHandle.get());

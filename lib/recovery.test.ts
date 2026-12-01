@@ -259,7 +259,7 @@ test("weekly limit: a new thread on Codex in the same workspace, with the handov
 });
 
 // A chain whose only model is the task's own: exhausted at the first limit.
-const ONLY_OWN = { fallbackChain: "claude-code/claude-opus-5-5", fallbackChainFable: "" };
+const ONLY_OWN = { fallbackChain: "claude-code/claude-opus-5-5" };
 
 test("B-165: chain exhausted, no queued retry, unknown reset: parked 30 min, then 2 h, then the end with the limit wake", async () => {
   const { rt, task, calls } = await setup({ status: "idle" });
@@ -314,7 +314,7 @@ test("B-165: a known reset within 24 h parks until reset + 2 min; one beyond 24 
 
 test("no chain left but provider-retry queued its retry: the work waits for the reset", async () => {
   const { rt, task } = await setup({ status: "idle" }, { queued: [{ id: "q1" }] });
-  rt.settings = { ...rt.settings, fallbackChain: "", fallbackChainFable: "" };
+  rt.settings = { ...rt.settings, fallbackChain: "" };
   await outcome(rt, task, { error: "You've hit your weekly limit", errorCategory: "rate-limit" });
   expect(task.state).toBe("running");
   expect(task.recoveryNote).toContain("waits for the limit reset");
@@ -539,7 +539,7 @@ test("W7: five denials in a row stop the turn once and say to use another approa
 
 test("B-165: with no chain set, a limit still ends with today's limit wake (no parking)", async () => {
   const { rt, task } = await setup({ status: "idle" });
-  rt.settings = { ...rt.settings, fallbackChain: "", fallbackChainFable: "" };
+  rt.settings = { ...rt.settings, fallbackChain: "" };
   let wakes = 0;
   rt.sendWake = async () => {
     wakes++;

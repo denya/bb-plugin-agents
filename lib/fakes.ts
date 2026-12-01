@@ -52,7 +52,6 @@ export const testSettings: Settings = {
   clientThreadPattern: "",
   fallbackChain:
     "claude-code/model-a, codex, acp-x/model-c; claude-code/model-b, claude-code/model-a, codex",
-  fallbackChainFable: "",
 };
 
 export async function fakeRuntime(

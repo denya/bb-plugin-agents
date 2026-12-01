@@ -42,7 +42,7 @@ type Outcome = (slug: string, task: Task, o: TurnOutcome) => Promise<void>;
 async function failWith(error: string, over: Partial<Task> = {}): Promise<number> {
   const { rt } = await fakeRuntime({ get: async () => ({ id: "thr_w", environmentId: null }) });
   // No fallback rows: today's limit wake (B-147 keeps it when no chain is set).
-  rt.settings = { ...rt.settings, fallbackChain: "", fallbackChainFable: "" };
+  rt.settings = { ...rt.settings, fallbackChain: "" };
   rt.limitDecideMs = 0;
   (rt as unknown as { scheduleDecision: () => void }).scheduleDecision = () => {};
   const task = {
