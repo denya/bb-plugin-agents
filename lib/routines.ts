@@ -488,6 +488,7 @@ async function storeRoutine(
       kind,
       provider: args.provider,
       model: args.model,
+      reasoning: args.reasoning,
       where: { mode: "scratch" },
     });
     if ("error" in choice) throw new Error(choice.error);

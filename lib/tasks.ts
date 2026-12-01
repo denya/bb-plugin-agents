@@ -154,7 +154,10 @@ type ModelChoice =
 
 export async function resolveModel(
   rt: Runtime,
-  args: Pick<StartArgs, "kind" | "provider" | "model" | "where">,
+  args: Pick<StartArgs, "kind" | "provider" | "model" | "where"> & {
+    /** R17: checked against the chosen model's levels when the catalog lists them. */
+    reasoning?: string | undefined;
+  },
   opts: {
     skipRouting?: boolean;
     /** Resolve this default instead of rt.settings' (settings page preview). */
@@ -245,6 +248,13 @@ export async function resolveModel(
       error: `Unknown model "${model}" for provider "${providerId}". Valid models: ${valid}.`,
     };
   }
+  // R17 (review cycle 2): a named reasoning level must be one the model lists.
+  const levels = (chosen.supportedReasoningEfforts ?? []).map((r) => r.reasoningEffort);
+  const want = args.reasoning?.trim();
+  if (want && levels.length && !levels.includes(want))
+    return {
+      error: `${chosen.displayName || chosen.model} has no reasoning level "${want}". Levels: ${levels.join(", ")}.`,
+    };
   return {
     provider: providerId,
     model: chosen.model,

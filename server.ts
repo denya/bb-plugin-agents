@@ -1460,6 +1460,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
                 kind: "text",
                 provider,
                 model: model || undefined,
+                reasoning: positionals.reasoning?.trim() || undefined,
                 where: { mode: "scratch" },
               });
               if ("error" in check) throw new PluginCliError(check.error, { code: "invalid" });
