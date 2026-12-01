@@ -130,3 +130,52 @@ test("B-183: probe metric lines carry no text field", async () => {
   );
   expect(probeTypes).not.toMatch(/\b(text|title|message|name|content|body)\??:/);
 });
+
+test("B-034: desk turns by kind with their tokens", async () => {
+  const root = await mkdtemp(join(tmpdir(), "metrics-"));
+  const now = Date.parse("2026-12-08T12:00:00Z");
+  const m = (ev: Parameters<typeof metric>[2]) => metric(root, "s", ev, undefined, now);
+  await m({
+    kind: "desk-turn",
+    wake: true,
+    silent: true,
+    cacheRead: 100_000,
+    cacheWrite: 0,
+    input: 5,
+    output: 20,
+  });
+  await m({
+    kind: "desk-turn",
+    wake: true,
+    silent: true,
+    cacheRead: 0,
+    cacheWrite: 98_000,
+    input: 5,
+    output: 20,
+  });
+  await m({
+    kind: "desk-turn",
+    wake: false,
+    silent: false,
+    cacheRead: 90_000,
+    cacheWrite: 3_000,
+    input: 10,
+    output: 400,
+  });
+  const s = await readStats(root, 7, now);
+  expect(s.desk["wake silent"]).toEqual({
+    turns: 2,
+    cacheRead: 100_000,
+    cacheWrite: 98_000,
+    input: 10,
+    output: 40,
+  });
+  expect(s.desk.message).toEqual({
+    turns: 1,
+    cacheRead: 90_000,
+    cacheWrite: 3_000,
+    input: 10,
+    output: 400,
+  });
+  expect(statsText(s)).toContain("- wake silent: 2 turns, 98000 / 100000 / 10 / 40");
+});

@@ -16,6 +16,16 @@ export type MetricEvent =
       check: "send" | "approval" | "followup";
       reason: "fail" | "outage" | "duplicate" | "match";
     }
+  /** B-034: one completed front-desk turn and its tokens. */
+  | {
+      kind: "desk-turn";
+      wake: boolean;
+      silent: boolean;
+      cacheRead: number;
+      cacheWrite: number;
+      input: number;
+      output: number;
+    }
   /** B-183: one probe check that read its sources (ids and codes only). */
   | {
       kind: "probe-check";
@@ -67,6 +77,11 @@ export interface Stats {
   context: { turns: number; avg: number | null; max: number | null };
   silent: { wake: number; user: number };
   refusals: Record<string, number>;
+  /** B-034: desk turns by kind (wake / message × silent / not), tokens summed. */
+  desk: Record<
+    string,
+    { turns: number; cacheRead: number; cacheWrite: number; input: number; output: number }
+  >;
   /** B-183: per routine id. */
   probes: Record<string, ProbeStats>;
 }
@@ -128,6 +143,7 @@ export async function readStats(root: string, days = 7, now = Date.now()): Promi
     context: { turns: 0, avg: null, max: null },
     silent: { wake: 0, user: 0 },
     refusals: {},
+    desk: {},
     probes: {},
   };
   let ctxSum = 0;
@@ -165,6 +181,17 @@ export async function readStats(root: string, days = 7, now = Date.now()): Promi
       case "refusal": {
         const k = `${l.check}:${l.reason}`;
         s.refusals[k] = (s.refusals[k] ?? 0) + 1;
+        break;
+      }
+      case "desk-turn": {
+        const k = `${l.wake ? "wake" : "message"}${l.silent ? " silent" : ""}`;
+        const d = s.desk[k] ?? { turns: 0, cacheRead: 0, cacheWrite: 0, input: 0, output: 0 };
+        d.turns += 1;
+        d.cacheRead += Number(l.cacheRead) || 0;
+        d.cacheWrite += Number(l.cacheWrite) || 0;
+        d.input += Number(l.input) || 0;
+        d.output += Number(l.output) || 0;
+        s.desk[k] = d;
         break;
       }
       case "probe-check": {
@@ -239,7 +266,17 @@ export function statsText(s: Stats, names: Record<string, string> = {}): string 
     `Front-desk context: ${s.context.turns} turns, average ${s.context.avg ?? "–"} tokens, max ${s.context.max ?? "–"}.`,
     `Turns that ended silent: ${s.silent.wake} wakes, ${s.silent.user} user messages.`,
     `Refusals: ${ref || "none"}.`,
+    ...(Object.keys(s.desk).length
+      ? [
+          "Front-desk turns by kind (tokens: cache write / cache read / input / output):",
+          ...Object.entries(s.desk)
+            .sort((a, b) => b[1].turns - a[1].turns)
+            .map(
+              ([k, d]) =>
+                `- ${k}: ${d.turns} turns, ${d.cacheWrite} / ${d.cacheRead} / ${d.input} / ${d.output}`,
+            ),
+        ]
+      : []),
     ...(Object.keys(s.probes).length ? ["Probe routines:", ...probeLines(s, names)] : []),
-    "Cache reads and writes: BB's thread events carry no cache counts, so they are not recorded.",
   ].join("\n");
 }

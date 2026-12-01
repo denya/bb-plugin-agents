@@ -2035,6 +2035,14 @@ export class Runtime {
       return;
     }
     let said: string | null = null;
+    // B-034: what each desk turn cost, wake or not, silent or not (counts only).
+    if (o.status === "completed" && o.usage)
+      this.metric(slug, {
+        kind: "desk-turn",
+        wake: (fd.turnEntryId ?? "").startsWith("wake:"),
+        silent: o.text.trim() === "[[silent]]",
+        ...o.usage,
+      });
     if (o.status === "completed") {
       if (o.text.trim() === "[[silent]]") {
         this.metric(slug, {

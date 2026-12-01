@@ -24,6 +24,8 @@ export interface TurnOutcome {
   errorCategory?: string | null;
   /** A failed turn: the thread's newest rate-limit report said `blocked` (B-147). */
   blocked?: { resetsAtMs: number | null } | null;
+  /** B-034: the turn's tokens as BB reports them (thread/tokenUsage/updated `last`). */
+  usage?: TurnUsage | null;
   /** A failed turn: the last agent message it wrote (a limit text may be only there). */
   lastText?: string | null;
   /** B-192: an interrupted turn the host daemon's restart cut (BB: "retry to continue"). */
@@ -39,6 +41,13 @@ const msOf = (v: unknown): number | null => {
   return null;
 };
 
+export interface TurnUsage {
+  cacheRead: number;
+  cacheWrite: number;
+  input: number;
+  output: number;
+}
+
 export const TURN_EVENT_TYPES = [
   "client/turn/requested",
   "client/turn/rejected",
@@ -49,6 +58,8 @@ export const TURN_EVENT_TYPES = [
   // B-146/B-147: read for classifyFailure and the watchdog, ignored by the reducer.
   "provider/rateLimits/updated",
   "system/error",
+  // B-034: per-turn token use for metrics (counts only).
+  "thread/tokenUsage/updated",
 ] as const;
 
 const rec = (v: unknown): Record<string, unknown> =>
@@ -82,6 +93,7 @@ export function reduceTurns(rows: readonly EventRowLike[]): TurnOutcome[] {
       error: string | null;
       category: string | null;
       start: number | null;
+      usage?: TurnUsage | null;
     }
   >();
   const outcomes: TurnOutcome[] = [];
@@ -106,6 +118,17 @@ export function reduceTurns(rows: readonly EventRowLike[]): TurnOutcome[] {
       turn.error = detail ?? message ?? turn.error;
       continue;
     }
+    if (row.type === "thread/tokenUsage/updated") {
+      const last = rec(rec(data.tokenUsage).last);
+      const n = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
+      turn.usage = {
+        cacheRead: n(last.cacheReadInputTokens),
+        cacheWrite: n(last.cacheWriteInputTokens),
+        input: n(last.inputTokens),
+        output: n(last.outputTokens),
+      };
+      continue;
+    }
     if (row.type === "item/completed") {
       const item = rec(data.item);
       if (item.type !== "agentMessage") continue;
@@ -128,6 +151,7 @@ export function reduceTurns(rows: readonly EventRowLike[]): TurnOutcome[] {
           error: null,
           seq: row.seq,
           ...ran,
+          ...(turn.usage ? { usage: turn.usage } : {}),
         });
       } else if (status === "interrupted" || status === "cancelled" || status === "stopped") {
         outcomes.push({
