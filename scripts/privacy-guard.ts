@@ -9,8 +9,9 @@
 //   ~/.config/bb-plugin-agents/private-denylist
 //   .private-denylist at the root of this checkout or of the main checkout
 // Without any of them only the generic patterns run. A value matches as a whole
-// word, ignoring case; a hit names the file and the value's length, never the
-// value.
+// word, ignoring case; letters and digits bound a word, `_` does not (so
+// mcp__name__tool matches). A hit names the file and the value's length,
+// never the value.
 //
 //   bun scripts/privacy-guard.ts                 tracked and untracked files
 //   bun scripts/privacy-guard.ts --staged        staged files (pre-commit)
@@ -78,7 +79,7 @@ export function allowedSpans(root: string, file: string): string[] {
 
 const valueRe = (v: string) =>
   new RegExp(
-    `(?<![\\p{L}\\p{N}_])${v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\p{N}_])`,
+    `(?<![\\p{L}\\p{N}])${v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\p{N}])`,
     "iu",
   );
 
