@@ -941,6 +941,8 @@ export interface PendingReturn {
   receipt?: boolean;
   /** B-141, kind "result": the work failed, stopped or never started. */
   failed?: boolean;
+  /** B-220, kind "answer": the receiver's turn ended silent; closes the request with one line, no wake. */
+  silent?: boolean;
   /** B-220, kind "result": the work ended with it (no further result comes). */
   final?: boolean;
   /** B-220, kind "returned": why the request came back. */

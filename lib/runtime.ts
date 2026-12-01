@@ -2050,6 +2050,8 @@ export class Runtime {
           kind: "silent",
           wake: !!o.turnId && (fd.turnEntryId ?? "").startsWith("wake:"),
         });
+        // B-220: a silent reply to another agent's ask closes it quietly (no false "not done").
+        await returnFor(this, slug, { kind: "answer", text: "", turnId: o.turnId, silent: true });
         await this.silentWithoutAction(slug, threadId, o, who);
       } else {
         const eventKey = `${threadId}:${o.turnId}:agent`;

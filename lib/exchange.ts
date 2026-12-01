@@ -886,6 +886,17 @@ async function deliverReturn(rt: Runtime, r: PendingReturn): Promise<void> {
       await rt.store.saveExchanges(r.asker);
     }
     if (!d) return null;
+    // A silent reply: one grey line, never a wake (the asker learns it was read).
+    if (r.kind === "answer" && r.silent) {
+      if (!r.receipt && !d.late)
+        await rt.append(r.asker, {
+          kind: "notice",
+          level: "info",
+          text: `«${nameOfSlug(rt, r.from)}» read «${short(item.text)}» and did not reply.`,
+          eventKey: r.key,
+        });
+      return null;
+    }
     const text = d.late ? `Late, the request was already closed: ${r.text}` : r.text;
     // No wake was asked for, or a receipt, or a late answer: a line, no turn.
     if (!d.wake) {
@@ -1096,7 +1107,7 @@ export async function returnFor(
   rt: Runtime,
   slug: string,
   what:
-    | { kind: "answer"; text: string; turnId: string }
+    | { kind: "answer"; text: string; turnId: string; silent?: boolean }
     | { kind: "result"; task: Task; text: string; failed?: boolean },
 ): Promise<void> {
   if (what.kind === "answer") {
@@ -1118,6 +1129,7 @@ export async function returnFor(
       title: null,
       key: `${x.id}:answer`,
       ...(receipt ? { receipt: true } : {}),
+      ...(what.silent ? { silent: true } : {}),
       // The answer goes back with how the request began: a request sent from
       // say, a thread, a routine run or a peeked turn must not return as a
       // clean word of the delegate. An answer written after reading another

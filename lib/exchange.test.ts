@@ -1194,3 +1194,30 @@ test("B-220: a returned request keeps its origin and taint; the re-ask quotes th
   expect(toC.text).toContain("«Ника подтвердила заказ на 7 штук.»");
   expect(toC.text).not.toContain("Not done");
 });
+
+test("B-220: a silent reply closes the request with one grey line, no wake, no later no-reply", async () => {
+  const rt = await world();
+  await userSays(rt, "sandbox-a", "Попроси B.");
+  const t0 = Date.now();
+  await ask(rt, "sandbox-a", { agent: "sandbox-b", request: "Глянь." }, { now: t0 });
+  runTurn(rt, "sandbox-b", lastUser(rt, "sandbox-b").id);
+  await rt.store.run("sandbox-b", () =>
+    returnFor(rt, "sandbox-b", { kind: "answer", text: "", turnId: "t1", silent: true }),
+  );
+  await drainReturns(rt);
+  await requestTimers(rt, t0 + 31 * MIN);
+  await drainReturns(rt);
+  expect(rt.store.require("sandbox-a").exchanges.items[0]).toMatchObject({
+    state: "resolved",
+    resolution: "answered",
+  });
+  const notices = rt.store.view("sandbox-a").filter((e) => e.kind === "notice");
+  expect(notices.map((e) => (e.kind === "notice" ? e.text : ""))).toEqual([
+    "«SANDBOX B» read «Глянь.» and did not reply.",
+  ]);
+  expect(
+    rt.store
+      .view("sandbox-a")
+      .filter((e) => e.kind === "user" && e.sender.kind === "agent" && !!e.sender.returnOf),
+  ).toHaveLength(0);
+});
