@@ -2,11 +2,17 @@
 // fields and effects, so no end forgets a listener when it moves here.
 import { expect, test } from "bun:test";
 import {
+  ask,
   close,
+  closeRoutedMessage,
   end,
+  enqueue,
+  failRouted,
   requeue,
+  resume,
   revive,
   reviveForFollowup,
+  startRouted,
   stopLive,
   stopUnstarted,
 } from "./taskLife.ts";
@@ -135,6 +141,53 @@ test("transition table: state, fields and effects", () => {
         },
       ],
     ];
+  const q = { type: "approval", text: "Bash: ls", interactionId: "int_1" } as never;
+  const n = { card: null, drain: false, wake: false, routineSettle: false, returnText: null };
+  rows.push(
+    [
+      "failRouted",
+      base({ state: "queued" }),
+      (t) => failRouted(t, "no", T0),
+      { state: "failed", result: { status: "failed", text: "no", turnId: null } as never },
+      { ...n, card: { event: "failed", text: "no" } },
+    ],
+    ["enqueue", base({ state: "blocked" as never }), enqueue, { state: "queued" }, n],
+    [
+      "startRouted",
+      base({ state: "queued" }),
+      (t) => startRouted(t, T0),
+      { state: "running", revision: 4 },
+      { ...n, card: { event: "started", text: "" } },
+    ],
+    [
+      "ask",
+      base({ needsYou: null }),
+      (t) => ask(t, q),
+      { state: "needs_you", needsYou: q },
+      { ...n, card: { event: "needs_you", text: "Bash: ls" } },
+    ],
+    [
+      "resume",
+      base({ state: "needs_you" }),
+      (t) => resume(t),
+      { state: "running", needsYou: null, revision: 3 },
+      { ...n, card: { event: "started", text: "" } },
+    ],
+    [
+      "resume routed",
+      base({ state: "needs_you" }),
+      (t) => resume(t, true),
+      { state: "running", revision: 4 },
+      { ...n, card: { event: "started", text: "" } },
+    ],
+    [
+      "closeRoutedMessage",
+      base({ state: "done", finishedAt: null } as never),
+      (t) => closeRoutedMessage(t, T0),
+      { state: "closed", finishedAt: "2026-12-01T12:00:00.000Z", needsYou: null },
+      { ...n, card: { event: "closed", text: "" } },
+    ],
+  );
   for (const [name, t, fn, fields, fx] of rows) {
     const out = fn(t);
     expect({ name, ...t }).toMatchObject({ name, ...fields });

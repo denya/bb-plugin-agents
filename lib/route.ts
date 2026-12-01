@@ -11,6 +11,7 @@ import { boundAgent } from "./bindings.ts";
 import { chatNum, newTaskRef } from "./ids.ts";
 import { describeInteraction, errMessage, type Runtime, type Sdk } from "./runtime.ts";
 import { scrub } from "./scrub.ts";
+import { ask, closeRoutedMessage, enqueue, failRouted, resume, startRouted } from "./taskLife.ts";
 import { runAttachments, runText } from "./turnRun.ts";
 import { type EventRowLike, reduceTurns, TURN_EVENT_TYPES } from "./turns.ts";
 import type {
@@ -754,10 +755,8 @@ export async function deliver(rt: Runtime, slug: string, task: Task): Promise<vo
   const fd = record.agent.frontDesk;
   // The one place a message leaves; nothing goes unchecked.
   if (!r.check || r.check.result === "fail") {
-    task.state = "failed";
-    task.finishedAt = nowIso();
     const text = "Not sent: the send check did not pass it.";
-    task.result = { status: "failed", text, turnId: null };
+    failRouted(task, text);
     await rt.store.saveTasks(slug);
     await rt.taskEntry(slug, task, "failed", `${task.ref}:route:unchecked`, {
       text,
@@ -792,10 +791,8 @@ export async function deliver(rt: Runtime, slug: string, task: Task): Promise<vo
       link: { threadId: r.threadId, title: r.title },
     });
   } catch (err) {
-    task.state = "failed";
-    task.finishedAt = nowIso();
     const text = `Could not send it to the thread: ${scrub(errMessage(err)).slice(0, 300)}`;
-    task.result = { status: "failed", text, turnId: null };
+    failRouted(task, text);
     await rt.store.saveTasks(slug);
     await rt.taskEntry(slug, task, "failed", `${task.ref}:route:sendfailed`, {
       text,
@@ -847,7 +844,7 @@ export async function sendAnyway(
   if (!dropBlocked(rt, slug, id)) throw new Error("That message was already sent.");
   r.check = { result: "override", model: "user", at: nowIso(), reason: b.reason };
   task.createdAt = nowIso();
-  task.state = "queued";
+  enqueue(task);
   const inFlight = record.tasks.tasks.some(
     (t) => t.route?.threadId === r.threadId && isRoutedOpen(t),
   );
@@ -895,9 +892,7 @@ async function releaseHeld(rt: Runtime, slug: string, threadId: string): Promise
   // B-108: the thread may have moved to another agent while this one waited.
   const owner = ownerProblem(rt, slug, next.route as NonNullable<Task["route"]>);
   if (owner) {
-    next.state = "failed";
-    next.finishedAt = nowIso();
-    next.result = { status: "failed", text: owner, turnId: null };
+    failRouted(next, owner);
     await rt.store.saveTasks(slug);
     await rt.taskEntry(slug, next, "failed", `${next.ref}:route:owner`, {
       text: owner,
@@ -969,9 +964,7 @@ export async function trackRoute(rt: Runtime, slug: string, task: Task): Promise
   }
   if (r.turnId !== b.turnId) {
     r.turnId = b.turnId;
-    task.state = "running";
-    task.startedAt = nowIso();
-    task.revision += 1;
+    startRouted(task);
     await rt.store.saveTasks(slug);
     await rt.taskEntry(slug, task, "started", `${task.ref}:route:started`, {
       link: { threadId: r.threadId, title: r.title },
@@ -1015,8 +1008,7 @@ export async function routeInteraction(
   const type: NeedsYou["type"] =
     interaction.payload.kind === "approval" ? "approval" : "native-question";
   const text = describeInteraction(interaction);
-  task.state = "needs_you";
-  task.needsYou = { type, text, interactionId: interaction.id };
+  ask(task, { type, text, interactionId: interaction.id });
   await rt.store.saveTasks(slug);
   await rt.taskEntry(slug, task, "needs_you", `${interaction.id}:route:needs_you`, {
     needsType: type,
@@ -1034,9 +1026,7 @@ async function checkStillWaiting(rt: Runtime, slug: string, task: Task): Promise
     .list({ threadId: r.threadId })
     .catch(() => null);
   if (!pending || pending.some((i) => i.id === id && i.status === "pending")) return;
-  task.state = "running";
-  task.needsYou = null;
-  task.revision += 1;
+  resume(task, true);
   await rt.store.saveTasks(slug);
   await rt.taskEntry(slug, task, "started", `${task.ref}:route:started:${task.revision}`, {
     link: { threadId: r.threadId, title: r.title },
@@ -1052,10 +1042,7 @@ export async function routeGone(rt: Runtime, slug: string, task: Task): Promise<
     await rt.sdk.threads.queuedMessages
       .delete({ threadId: r.threadId, queuedMessageId: r.queuedMessageId })
       .catch(() => undefined);
-  task.state = "closed";
-  task.closedAt = nowIso();
-  task.finishedAt = task.finishedAt ?? task.closedAt;
-  task.needsYou = null;
+  closeRoutedMessage(task);
   await rt.store.saveTasks(slug);
   await rt.taskEntry(slug, task, "closed", `${task.ref}:route:closed`, {
     link: { threadId: r.threadId, title: r.title },

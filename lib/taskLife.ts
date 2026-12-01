@@ -130,3 +130,51 @@ export function requeue(task: Task): Effects {
   task.result = null;
   return { ...none, drain: true };
 }
+
+// ----- B-164 group 2: routed messages (route.ts) and a decided card (questionRoute.ts) -----
+
+/** A routed message that could not go out: failed with its reason. */
+export function failRouted(task: Task, text: string, now = Date.now()): Effects {
+  task.state = "failed";
+  task.finishedAt = nowIso(now);
+  task.result = { status: "failed", text, turnId: null };
+  return { ...none, card: { event: "failed", text } };
+}
+
+/** A routed message (or work) waits in the queue. */
+export function enqueue(task: Task): Effects {
+  task.state = "queued";
+  return none;
+}
+
+/** A routed message's turn started in the thread: a new revision. */
+export function startRouted(task: Task, now = Date.now()): Effects {
+  task.state = "running";
+  task.startedAt = nowIso(now);
+  task.revision += 1;
+  return { ...none, card: { event: "started", text: "" } };
+}
+
+/** The work waits on a card or a question. */
+export function ask(task: Task, needsYou: NonNullable<Task["needsYou"]>): Effects {
+  task.state = "needs_you";
+  task.needsYou = needsYou;
+  return { ...none, card: { event: "needs_you", text: needsYou.text } };
+}
+
+/** A card was decided: the work runs on; `bump` starts a new revision (a routed thread). */
+export function resume(task: Task, bump = false): Effects {
+  task.state = "running";
+  task.needsYou = null;
+  if (bump) task.revision += 1;
+  return { ...none, card: { event: "started", text: "" } };
+}
+
+/** A routed message is finished with: closed, finished if it was not yet. */
+export function closeRoutedMessage(task: Task, now = Date.now()): Effects {
+  task.state = "closed";
+  task.closedAt = nowIso(now);
+  task.finishedAt = task.finishedAt ?? task.closedAt;
+  task.needsYou = null;
+  return { ...none, card: { event: "closed", text: "" } };
+}

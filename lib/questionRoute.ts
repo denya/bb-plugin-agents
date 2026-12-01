@@ -23,6 +23,7 @@ import { queueReturn } from "./exchange.ts";
 import { decideEdit, editOpen } from "./foreignEdit.ts";
 import { newQuestionId, QUESTION_ID_RE } from "./questions.ts";
 import { CARD_AGENT_MAX, type Runtime } from "./runtime.ts";
+import { resume } from "./taskLife.ts";
 import { answerWorkQuestion } from "./tasks.ts";
 import type { HeldQuestion, Task } from "./types.ts";
 
@@ -210,8 +211,7 @@ async function decideCard(
       decision === "allow" ? { decision: allow, grantedPermissions: null } : { decision: "deny" },
   });
   if (q.entryId) await rt.settleQuestionEntry(owner, q.entryId, how.settle, how.by);
-  task.state = "running";
-  task.needsYou = null;
+  resume(task);
   await rt.store.saveTasks(owner);
   await rt.taskEntry(owner, task, "started", `${task.ref}:${task.revision}:resumed:${Date.now()}`);
   await rt.settleCards(owner);
