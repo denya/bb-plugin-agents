@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.52
+
+- An agent can ask the same agent again once its answer or result came back,
+  for example after that agent's work failed. Asks that were never delivered
+  or whose work failed no longer count toward «3 asks of one agent in 10
+  minutes», and the refusal says when the next ask is possible.
+- Work one agent asks another for (Lead → Forge, Lead → Architect) no longer
+  pushes its result to your phone: the result goes back to the agent that
+  asked, through the agents' own exchange. Questions about money, messages to
+  people or privacy still come to you.
+
 ## 0.2.51
 
 - Work no longer hangs or dies quietly. Every ten minutes the plugin checks
