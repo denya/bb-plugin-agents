@@ -155,6 +155,16 @@ work, and a question goes to the delegate. The outward grade (`authorised`) is
 unchanged: it still needs the delegate's direct request from a clean turn, and a
 routine run never acts outward.
 
+### Results of work another agent asked for (B-141, B-144)
+
+The result, a reply to check or a failure of work started for another agent
+goes back to that agent as a return and wakes it; the user's phone gets no push
+for it (the agent's chat still shows the card). The worker's brief says so and
+forbids messaging the asking agent's own thread. After a return the asking
+agent may ask the same agent again: that is a new request. The cap of 3 asks
+per pair in 10 minutes counts only asks that were delivered and whose work did
+not fail, stop or never start; a refusal names the time of the next allowed ask.
+
 ### Questions of work another agent asked for (B-142)
 
 A worker of work started for another agent that ends with `STATUS: question`
