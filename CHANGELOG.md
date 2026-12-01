@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.49
+
+- The Marketplace listing compares the plugin by name with Bots, Bots Sidebar
+  and Pals.
+
 ## 0.2.48
 
 - The Marketplace listing is new: the plugin is listed as «Agents» (was
