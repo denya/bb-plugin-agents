@@ -18,7 +18,10 @@
   refuses glob and computed (`$(…)`, backticks) write targets, writes to any
   folder that holds a protected zone (`/`, the home folder, `rm -rf` on them),
   and links into a zone; routine work sends nothing (MCP by read/draft
-  allowlist; no curl, wget, gh writes or git push); no PROTECT_* overrides.
+  allowlist; no curl, wget, gh writes or git push); no PROTECT_* overrides;
+  paths resolve as the kernel does (a link before a `..`); routine work runs
+  only local git and no scripts or interpreters, writes no Notion pages, and
+  writes through `xargs` are refused.
 - Unpublished history no longer holds an address, login or machine of the
   owner; the Telegram live-ids writer is no longer in the repository (the
   plugin still reads a `live-ids.log` next to an archive when one exists).

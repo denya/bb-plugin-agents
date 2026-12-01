@@ -28,6 +28,9 @@ async function folders() {
   const other = join(base, "code", "other");
   await mkdir(join(repo, "lib"), { recursive: true });
   await mkdir(other, { recursive: true });
+  // Bound folders count only as git repository roots.
+  await mkdir(join(repo, ".git"));
+  await mkdir(join(other, ".git"));
   await symlink(other, join(base, "code", "alias"));
   await symlink(other, join(repo, "escape"));
   return { base, repo, other, alias: join(base, "code", "alias"), escape: join(repo, "escape") };
@@ -270,4 +273,45 @@ test("Security's critical: a matter use from routine lineage never tells a live 
   live.placeFolders = [f.repo];
   (live.where as { projectId: string }).projectId = "proj_repo";
   expect(routineBannedTask(live, boundFolders(rt, "s"))).toBeNull();
+});
+
+test("finding 4: a folder of repositories (~/code) is never a code folder", async () => {
+  const { rt, store, f } = await world();
+  const code = join(f.base, "code");
+  store.require("s").agent.bindings = [{ path: code, note: "", write: true }];
+  expect(boundFolders(rt, "s")).toEqual([]);
+  store.require("s").agent.bindings = [
+    { path: code, note: "" },
+    { path: f.repo, note: "" },
+  ];
+  expect(boundFolders(rt, "s")).toEqual([f.repo]);
+});
+
+test("finding 5: existing work counts by the folders its plan recorded, not its path now", async () => {
+  const { f } = await world();
+  const folders = [f.repo];
+  // The path now names the bound folder, but the plan ran elsewhere (a swapped link).
+  const swapped = {
+    kind: "code",
+    where: { mode: "write", path: f.repo },
+    placeFolders: [f.other],
+  } as unknown as Task;
+  expect(routineBannedTask(swapped, folders)).toBe(ROUTINE_CODE_BAN);
+  // No recorded plan: refused, whatever the path says.
+  expect(
+    routineBannedTask(
+      { kind: "code", where: { mode: "write", path: f.repo } } as unknown as Task,
+      folders,
+    ),
+  ).toBe(ROUTINE_CODE_BAN);
+  expect(
+    routineBannedTask(
+      {
+        kind: "code",
+        where: { mode: "write", path: f.other },
+        placeFolders: [f.repo],
+      } as unknown as Task,
+      folders,
+    ),
+  ).toBeNull();
 });
