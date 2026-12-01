@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.2 — bugfix (security)
+
+- Routine work again never starts or steers code work: no `kind: "code"`, no
+  `edit`, `write` or `reuse` place, no kept environment; workers stay in auto
+  (Security's review of P0 v2, AGT-193 superseded).
+- The protect-plugin hook resolves paths canonically (cwd, `cd`, `git -C`,
+  symlinks, `..`, `//`, letter case), allows only listed read programs inside
+  the plugin, the agents folder and agent configuration, keeps no cache, checks
+  routine work for the plugin team too, and lets no routine work send to
+  Telegram, WhatsApp or Gmail (drafts only). Re-run
+  `scripts/install-protect-plugin.sh`; see docs/PROTECT-PLUGIN.md.
+- Unpublished history no longer holds an address or login of the owner.
+
 ## 0.3.1 — bugfix
 
 - Only live messages to the user count as unread: other agents' messages,
