@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.0 — features
+
+- Notes: 15,000 characters per agent by default (was 5,000), a limit per
+  agent (`bb agents set <agent> --notes-limit <1000–30000 | default>`), a
+  warning from 90 % that still saves, a refusal only past the limit; the
+  prompt gives notes the room the rest leaves (B-207, AGT-184).
+- One incoming message, one card: a result that reports incoming messages
+  names them (`SOURCES:`), and a probe starts no run for messages already
+  told, reports only the rest of a batch, and a live run whose messages were
+  all told goes quiet (B-191, AGT-168).
+
 ## 0.2.98 — bugfix
 
 - The release script tags exactly the commit it checked and built: HEAD is
