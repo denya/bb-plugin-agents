@@ -1032,10 +1032,11 @@ function Notice({
 }) {
   return (
     <div
-      className={`my-2 flex items-center gap-2 text-xs ${entry.level === "error" ? "text-destructive-text" : "text-muted-foreground"}`}
+      // B-177: the text wraps (a URL too) and the buttons move under it on a narrow column.
+      className={`my-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs ${entry.level === "error" ? "text-destructive-text" : "text-muted-foreground"}`}
     >
       <Icon name={entry.level === "error" ? "AlertCircle" : "Info"} className="size-3.5 shrink-0" />
-      <span className="flex-1">
+      <span className="min-w-[12rem] flex-1 break-words [overflow-wrap:anywhere]">
         {entry.settled ? `${entry.text.replace(/\.$/, "")}: answered.` : entry.text}
       </span>
       {entry.action === "retry-front-desk" ? (
@@ -1054,7 +1055,7 @@ function Notice({
         </Button>
       ) : null}
       {entry.action === "routine-edit" && entry.routineId && !entry.settled ? (
-        <>
+        <span className="ml-auto flex shrink-0 gap-1">
           <Button size="sm" variant="ghost" onClick={() => onAction({ ...entry, editApply: true })}>
             Apply
           </Button>
@@ -1065,7 +1066,7 @@ function Notice({
           >
             Discard
           </Button>
-        </>
+        </span>
       ) : null}
     </div>
   );

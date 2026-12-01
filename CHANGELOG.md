@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.74
+
+- The «Proposed fix … Apply / Discard» line wraps its text (a URL too) and
+  moves the buttons under it on a phone, instead of pushing them out.
+- Deleting a routine closes its proposed-fix card; a press on a card that
+  can no longer be decided closes it too («the routine is gone»).
+
 ## 0.2.73
 
 - The work card footer wraps between its items (model, matter, duration,

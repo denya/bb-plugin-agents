@@ -695,6 +695,35 @@ describe("B-171: a proposed fix waits for Apply", () => {
     expect(after?.label).toBe("каждое воскресенье в 7:00");
     expect(after?.nextRunAt).toBe("2026-12-06T06:00:00.000Z");
     expect(after?.pendingEdit).toBeNull();
+    // B-177: the stale card is settled by its refused press, not left live.
+    const live = rt.store
+      .view("s")
+      .filter((e) => e.kind === "notice" && e.action === "routine-edit" && !e.settled);
+    expect(live).toHaveLength(0);
+  });
+  test("B-177: deleting a routine settles its proposed-fix card; a late press says the routine is gone", async () => {
+    const { rt } = await setup();
+    await userTurn(rt);
+    const saved = await saveRoutine(rt, "s", weekly, NOW);
+    if (!("id" in saved)) throw new Error("expected a save");
+    startTurn(rt.store.require("s").agent.frontDesk, "wake:t_abcdef:1");
+    await saveRoutine(
+      rt,
+      "s",
+      { ...weekly, id: saved.id, label: "в 7:00", when: { type: "cron", cron: "0 7 * * 0" } },
+      NOW,
+    );
+    const at = rt.store.require("s").routines.routines[0]?.pendingEdit?.proposedAt as string;
+    await userTurn(rt);
+    await rt.store.run("s", () => routineDo(rt, "s", { id: saved.id, action: "delete" }, NOW));
+    const live = () =>
+      rt.store
+        .view("s")
+        .filter((e) => e.kind === "notice" && e.action === "routine-edit" && !e.settled);
+    expect(live()).toHaveLength(0);
+    expect(
+      await rt.store.run("s", () => decideEdit(rt, "s", { id: saved.id, at, apply: false }, NOW)),
+    ).toEqual({ ok: false, text: "The routine is gone; nothing to apply." });
   });
   test("a new routine outside the user's message is still refused", async () => {
     const { rt } = await setup();

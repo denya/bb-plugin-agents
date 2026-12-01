@@ -726,6 +726,8 @@ export async function changeRoutine(
     case "delete": {
       file.routines = file.routines.filter((x) => x.id !== r.id);
       await rt.store.saveRoutines(slug);
+      // B-177: its proposed-fix card has nothing left to apply.
+      await settleEditCards(rt, slug, r.id);
       await rt.store.appendLog(slug, `routine deleted «${r.title}»`);
       rt.signal(slug, "routines");
       return {
@@ -1661,9 +1663,21 @@ function editSummary(r: Routine, args: SaveArgs): string {
 }
 
 /** Earlier cards of this routine's proposals go quiet (a newer one, or a decision). */
-async function settleEditCards(rt: Runtime, slug: string, id: string): Promise<void> {
+async function settleEditCards(
+  rt: Runtime,
+  slug: string,
+  id: string,
+  /** Only the card of this proposal. */
+  at?: string,
+): Promise<void> {
   for (const e of rt.store.view(slug))
-    if (e.kind === "notice" && e.action === "routine-edit" && e.routineId === id && !e.settled)
+    if (
+      e.kind === "notice" &&
+      e.action === "routine-edit" &&
+      e.routineId === id &&
+      !e.settled &&
+      (at === undefined || e.editAt === at)
+    )
       await rt.store.patch(slug, e.id, { settled: true }, `${e.id}:settled`);
 }
 
@@ -1715,11 +1729,16 @@ export async function decideEdit(
 ): Promise<{ ok: boolean; text: string }> {
   const r = rt.store.require(slug).routines.routines.find((x) => x.id === a.id);
   const p = r?.pendingEdit;
-  if (!r || !p || p.proposedAt !== a.at)
+  if (!r || !p || p.proposedAt !== a.at) {
+    // B-177: a card that can no longer be decided closes instead of staying live.
+    await settleEditCards(rt, slug, a.id, a.at);
     return {
       ok: false,
-      text: "This proposal is out of date; refresh the chat for the newest one.",
+      text: !r
+        ? "The routine is gone; nothing to apply."
+        : "This proposal is out of date; refresh the chat for the newest one.",
     };
+  }
   if (!a.apply) {
     await settleEditCards(rt, slug, r.id);
     r.pendingEdit = null;
