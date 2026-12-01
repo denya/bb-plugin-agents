@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.93
+
+- Work whose step was cut by an app (host) restart goes on in the same
+  thread by itself, twice at most, instead of ending as «interrupted» and
+  waking the agent (B-192).
+- `scripts/reload-when-idle.sh` reloads the plugin only when no other
+  agent's worker is running (waits up to 15 min).
+- Ensembles run at most two architect seats at a time; judges start after.
+- The release check also scans files not yet committed for home paths.
+
 ## 0.2.92
 
 - Security's audit (C1, C2, H1) closed in the read-only check: a backslash

@@ -17,7 +17,16 @@ const read = (p: string) => readFileSync(join(root, p), "utf8");
 
 /** Tracked text files: the repository is public, so every one of them ships. */
 function publicFiles(): string[] {
-  const out = execFileSync("git", ["ls-files", "-z"], { cwd: root, encoding: "utf8" });
+  // Untracked files too (not ignored ones): a new test with a home path fails
+  // here before it is ever committed (v0.2.81 shipped one, 01.12).
+  const out = execFileSync(
+    "git",
+    ["ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+    {
+      cwd: root,
+      encoding: "utf8",
+    },
+  );
   return out
     .split("\0")
     .filter(Boolean)

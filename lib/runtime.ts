@@ -265,6 +265,10 @@ export function readOnlyCard(i: {
   return null;
 }
 
+/** B-192: what a worker hears after the host's restart cut its turn. */
+export const HOST_RESTART_TEXT =
+  "The app restarted and cut your last step. Go on with the same work from where you stopped; do not repeat finished steps.";
+
 /** What a worker hears when its session is put back in auto mid-work. */
 export const ACP_MODE_STEER =
   "Your session came back in a mode that asks before every step; it runs in auto again. Go on with the same work from where you stopped; do not repeat finished steps.";
@@ -2555,6 +2559,22 @@ export class Runtime {
       // A late interruption of work that already ended (the watchdog's last
       // stop): nothing more to tell.
       terminal = false;
+    } else if (o.hostRestart && !task.stoppedByPlugin && stepsTaken(task, "host") < 2) {
+      // B-192: BB's host daemon restarted (a reload or an app restart) and cut
+      // the turn. Not a failure: the same worker goes on, twice at most.
+      terminal = false;
+      this.recordAttempt(task, "host", "continue");
+      task.recoveryNote = "went on after a host restart";
+      await this.store.saveTasks(slug);
+      if (task.threadId)
+        await syncSessionMode(
+          this,
+          task.threadId,
+          task.provider,
+          task.model,
+          this.settings.workerPermissionMode,
+        ).catch(() => undefined);
+      await this.sendToWorker(task, HOST_RESTART_TEXT);
     } else {
       task.needsYou = null;
       if (task.stoppedByPlugin) {

@@ -26,6 +26,8 @@ export interface TurnOutcome {
   blocked?: { resetsAtMs: number | null } | null;
   /** A failed turn: the last agent message it wrote (a limit text may be only there). */
   lastText?: string | null;
+  /** B-192: an interrupted turn the host daemon's restart cut (BB: "retry to continue"). */
+  hostRestart?: boolean;
 }
 
 const msOf = (v: unknown): number | null => {
@@ -149,6 +151,16 @@ export function reduceTurns(rows: readonly EventRowLike[]): TurnOutcome[] {
         });
       }
     }
+  }
+  // B-192: a turn cut by the host daemon's restart is followed by BB's
+  // system/error "host daemon disconnected" at once.
+  for (const o of outcomes) {
+    if (o.status !== "interrupted") continue;
+    o.hostRestart = rows.some((r) => {
+      if (r.type !== "system/error" || r.seq < o.seq || r.seq > o.seq + 3) return false;
+      const d = rec(r.data);
+      return /host daemon/i.test(`${d.message ?? ""} ${d.detail ?? ""}`);
+    });
   }
   // The rate-limit report may come just after the failed turn: the newest one counts.
   const limits = newestRateLimits(rows);

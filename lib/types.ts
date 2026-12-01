@@ -404,7 +404,8 @@ export type RecoveryCause =
   | "idle"
   | "stall"
   | "provisioning"
-  | "denial";
+  | "denial"
+  | "host";
 
 export interface Attempt {
   /** The thread the action was taken on (the old one for a restart). */

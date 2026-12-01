@@ -609,3 +609,41 @@ test("B-140: a transient provisioning failure that ends the work is not permanen
   expect(task.state).toBe("failed");
   expect(task.result?.permanent).toBeUndefined();
 });
+
+// B-192: the host daemon's restart cut the turn.
+test("B-192: a turn cut by a host restart goes on in the same thread, twice; the third is the end", async () => {
+  const { rt, task, calls } = await setup({ status: "active" }, { newest: Date.now() });
+  for (let i = 0; i < 2; i++) {
+    await outcome(rt, task, { status: "interrupted", hostRestart: true }, false);
+    expect(task.state).toBe("running");
+  }
+  expect(calls.send).toHaveLength(2);
+  expect(JSON.stringify(calls.send[0])).toContain("The app restarted");
+  await outcome(rt, task, { status: "interrupted", hostRestart: true }, false);
+  expect(task.state).toBe("failed");
+});
+
+test("B-192: the reducer marks an interrupted turn followed by «host daemon disconnected»", async () => {
+  const { reduceTurns: turnOutcomes } = await import("./turns.ts");
+  const rows = [
+    { seq: 1, type: "turn/started", scope: { kind: "turn", turnId: "u1" }, data: {} },
+    {
+      seq: 2,
+      type: "turn/completed",
+      scope: { kind: "turn", turnId: "u1" },
+      data: { status: "interrupted" },
+    },
+    {
+      seq: 3,
+      type: "system/error",
+      data: {
+        code: "thread_command_failed",
+        message: "Thread interrupted because the host daemon disconnected",
+      },
+    },
+  ];
+  const [o] = turnOutcomes(rows as never);
+  expect(o).toMatchObject({ status: "interrupted", hostRestart: true });
+  const [plain] = turnOutcomes(rows.slice(0, 2) as never);
+  expect(plain?.hostRestart).toBe(false);
+});
