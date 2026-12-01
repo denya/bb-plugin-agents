@@ -2,7 +2,13 @@
 // only when the user expects it; the Send tap and a failed send's text.
 
 import { describe, expect, test } from "bun:test";
-import { AT_BOTTOM_SLACK_PX, followNewest, isAtBottom } from "./chatScroll.ts";
+import {
+  AT_BOTTOM_SLACK_PX,
+  followNewest,
+  holdAfterFold,
+  holdTrim,
+  isAtBottom,
+} from "./chatScroll.ts";
 import { isTap, restoreDraft, TAP_SLOP_PX } from "./composerInput.ts";
 
 test("at the bottom within the slack, not above it", () => {
@@ -194,4 +200,17 @@ describe("a jump of ours under way (Jump to unread lands on the oldest, 2026-11-
     expect(atBottomOnArrival(true, jumpUntil, jumpUntil + 1)).toBe(true);
     expect(atBottomOnArrival(true, 0, 5)).toBe(true);
   });
+});
+
+test("B-206 AC5: a fold at the end leaves a spacer that never moves the view", () => {
+  // The header dropped by 280 px: the spacer takes it; a tiny shift is noise.
+  expect(holdAfterFold(0, 280)).toBe(280);
+  expect(holdAfterFold(40, 280)).toBe(320);
+  expect(holdAfterFold(40, 0.3)).toBe(40);
+  // At the very end nothing of it is hidden: it stays.
+  expect(holdTrim(280, 1000, 1500, 500)).toBe(280);
+  // Scrolled up by 100: 100 px of it is out of view and goes.
+  expect(holdTrim(280, 900, 1500, 500)).toBe(180);
+  // Scrolled up past it: gone, never below zero.
+  expect(holdTrim(280, 500, 1500, 500)).toBe(0);
 });
