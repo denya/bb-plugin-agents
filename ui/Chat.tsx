@@ -731,7 +731,7 @@ function StatusLine({
         ) : (
           <Icon name={approval ? "AlertCircle" : "CircleX"} className="size-3.5" />
         )}
-        <span className="min-w-0 truncate font-medium">↗ {routed.title}</span>
+        <span className="min-w-0 break-words font-medium">↗ {routed.title}</span>
         <span className="min-w-0">— {label}</span>
         <span className="ml-auto flex shrink-0 gap-0.5">
           {task?.routed?.canTakeBack ? (
@@ -766,17 +766,20 @@ function StatusLine({
       className={`my-2 text-xs ${approval ? "text-warning-text" : "text-muted-foreground"}`}
       data-entry={entry.id}
     >
-      <div className="flex items-center gap-x-2">
+      <div className="flex items-start gap-x-2">
         {running ? (
-          <Icon name="Spinner" className="size-3.5 shrink-0 animate-spin" />
+          <Icon name="Spinner" className="mt-px size-3.5 shrink-0 animate-spin" />
         ) : (
           <Icon
             name={entry.askedBy ? "MessageSquare" : approval ? "AlertCircle" : "CircleX"}
-            className="size-3.5"
+            className="mt-px size-3.5 shrink-0"
           />
         )}
-        <span className="min-w-0 truncate font-medium">{entry.title}</span>
-        <span className="shrink-0 whitespace-nowrap">· {label}</span>
+        {/* B-166: the whole title, wrapped; a phone has no hover to read a cut one. */}
+        <span className="min-w-0 break-words">
+          <span className="font-medium">{entry.title}</span>{" "}
+          <span className="whitespace-nowrap">· {label}</span>
+        </span>
         <span className="ml-auto flex shrink-0 gap-0.5">
           {running ? (
             <button
@@ -811,9 +814,8 @@ function StatusLine({
         </span>
       </div>
       {note ? (
-        <div className="truncate pl-5.5" title={note}>
-          {note}
-        </div>
+        // B-167: wrapped in full and aligned with the title (icon 14 px + gap 8 px).
+        <div className="whitespace-normal break-words pl-[22px]">{note}</div>
       ) : null}
     </div>
   );
