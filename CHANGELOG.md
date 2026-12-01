@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.3.1 — bugfix
+
+- Only live messages to the user count as unread: other agents' messages,
+  answers to agents, results, relays and notices do not (B-208, AGT-187).
+- The sidebar and Board preview shows the last message meant for the user,
+  by the same rule as the unread count (B-210, AGT-189).
+- Work a routine run started or that came from tainted text keeps its origin
+  through questions, results, verdicts, hooks and work starts; no agent's
+  answer or approval card lets it change, commit, release or reload code or
+  config (B-209, AGT-188, ADR-0043).
+- Worker briefs say secrets come only through the browser login request,
+  never `op`; token-shaped secrets are masked in results and tool output
+  (B-170 Agents part, AGT-149).
+- agents_ask: a delegate the receiver named may ask it 20 times in ten
+  minutes; others keep 3 (B-212, AGT-191).
+
 ## 0.3.0 — features
 
 - Notes: 15,000 characters per agent by default (was 5,000), a limit per
