@@ -150,7 +150,9 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
         { name: "names", description: "Section names", required: false, variadic: true },
       ],
       options: { json },
-      run: async ({ positionals, options }) => {
+      run: async ({ positionals, options }, ctx) => {
+        // B-199 (Security's audit H6): not from the plugin's own threads.
+        if (positionals.action) refuseFromPluginThread(rt, ctx.threadId, "Sections");
         const list = rt.store.sections.sections.map((s) => ({ ...s }));
         const names = positionals.names ?? [];
         const action = positionals.action;
@@ -307,7 +309,9 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
         generate: { type: "boolean", description: "Not available yet" },
         json,
       },
-      run: async ({ positionals, options }) => {
+      run: async ({ positionals, options }, ctx) => {
+        // B-199 (Security's audit H6): not from the plugin's own threads.
+        refuseFromPluginThread(rt, ctx.threadId, "An agent's picture");
         const slug = needAgent(positionals.slug);
         if (options.generate)
           throw new PluginCliError(
@@ -624,7 +628,9 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
         spec: { type: "string", description: "The same JSON inline, instead of --file" },
         json,
       },
-      run: async ({ positionals, options }) => {
+      run: async ({ positionals, options }, ctx) => {
+        // B-199 (Security's audit H6): not from the plugin's own threads.
+        refuseFromPluginThread(rt, ctx.threadId, "Routines");
         const slug = needAgent(positionals.slug);
         const rows = await importRoutines(rt, await readSpecs(options), needAgent, slug);
         return importOut(options.json, rows);
@@ -645,7 +651,9 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
         "dry-run": { type: "boolean", description: "Only list what would be created" },
         json,
       },
-      run: async ({ positionals, options }) => {
+      run: async ({ positionals, options }, ctx) => {
+        // B-199 (Security's audit H6): not from the plugin's own threads.
+        refuseFromPluginThread(rt, ctx.threadId, "Agents");
         const dry = !!options["dry-run"];
         let rows: Awaited<ReturnType<typeof importAgents>>;
         try {
@@ -665,7 +673,9 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
         "Add routines to several agents from one JSON array ({agent, args} items), all paused",
       positionals: [{ name: "file", description: "JSON file", required: true }],
       options: { json },
-      run: async ({ positionals, options }) => {
+      run: async ({ positionals, options }, ctx) => {
+        // B-199 (Security's audit H6): not from the plugin's own threads.
+        refuseFromPluginThread(rt, ctx.threadId, "Routines");
         const rows = await importRoutines(
           rt,
           await readSpecs({ file: positionals.file }),

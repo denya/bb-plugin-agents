@@ -1413,7 +1413,10 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
             { name: "reasoning", description: "Reasoning level, such as medium", required: false },
           ],
           options: { json },
-          run: async ({ positionals, options }) => {
+          run: async ({ positionals, options }, ctx) => {
+            // B-199 (Security's audit H6): not from the plugin's own threads.
+            if (positionals.action)
+              refuseFromPluginThread(rt, ctx.threadId, "The default worker model");
             const action = positionals.action;
             if (action === "reset") {
               await settingsHandle.experimental_set({
@@ -1497,7 +1500,9 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
             path: { type: "string", repeatable: true, description: "Bound folder (repeatable)" },
             json,
           },
-          run: async ({ positionals, options }) => {
+          run: async ({ positionals, options }, ctx) => {
+            // B-199 (Security's audit H6): not from the plugin's own threads.
+            refuseFromPluginThread(rt, ctx.threadId, "Agents");
             const bindings = [
               ...(options.project ?? []).map((projectId) => ({ projectId, note: "" })),
               ...(options.path ?? []).map((path) => ({ path, note: "" })),
@@ -1543,7 +1548,9 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
             { name: "number", description: "Row number from the list", required: false },
           ],
           options: { json },
-          run: async ({ positionals, options }) => {
+          run: async ({ positionals, options }, ctx) => {
+            // B-199 (Security's audit H6): not from the plugin's own threads.
+            if (positionals.action) refuseFromPluginThread(rt, ctx.threadId, "An agent's routes");
             const slug = needAgent(positionals.slug);
             const record = store.require(slug);
             if (positionals.action) {
@@ -1662,7 +1669,9 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
           summary: "Archive an agent and its threads (keeps worktrees with uncommitted changes)",
           positionals: [{ name: "slug", description: "Agent slug", required: true }],
           options: { json },
-          run: async ({ positionals, options }) => {
+          run: async ({ positionals, options }, ctx) => {
+            // B-199 (Security's audit H6): not from the plugin's own threads.
+            refuseFromPluginThread(rt, ctx.threadId, "Agents");
             const slug = needAgent(positionals.slug);
             const res = await archiveAgent(rt, slug);
             const text = res.kept.length
@@ -1675,7 +1684,9 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
           summary: "Delete an archived agent: hidden everywhere, kept on disk (undo: restore)",
           positionals: [{ name: "slug", description: "Agent slug", required: true }],
           options: { json },
-          run: async ({ positionals, options }) => {
+          run: async ({ positionals, options }, ctx) => {
+            // B-199 (Security's audit H6): not from the plugin's own threads.
+            refuseFromPluginThread(rt, ctx.threadId, "Agents");
             const slug = needAgent(positionals.slug);
             const res = await deleteAgent(rt, slug);
             return out(options.json, res, `Deleted. Undo: bb agents restore ${slug}`);
@@ -1699,7 +1710,9 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
           summary: "Bring a deleted agent back (it returns archived; unarchive it in the app)",
           positionals: [{ name: "slug", description: "Slug of a deleted agent", required: true }],
           options: { json },
-          run: async ({ positionals, options }) => {
+          run: async ({ positionals, options }, ctx) => {
+            // B-199 (Security's audit H6): not from the plugin's own threads.
+            refuseFromPluginThread(rt, ctx.threadId, "Agents");
             const slug = String(positionals.slug);
             if (!store.deleted().includes(slug))
               throw new PluginCliError(`No deleted agent "${slug}".`, {

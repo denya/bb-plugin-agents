@@ -1,0 +1,30 @@
+// B-199 (Security's audit H6): verbs that change agents or routines are refused
+// from the plugin's own threads (front desks, workers, routine runs).
+import { expect, test } from "bun:test";
+import { defineCli } from "@get-bb/plugin-sdk";
+import { moreCommands } from "./cliMore.ts";
+import { fakeRuntime } from "./fakes.ts";
+
+test("routine add, import, avatar and sections from a desk thread are forbidden; a list still runs", async () => {
+  const { rt } = await fakeRuntime({});
+  const needAgent = (slug: string) => {
+    if (!rt.store.get(slug)) throw new Error(`No agent "${slug}".`);
+    return slug;
+  };
+  const cli = defineCli({ name: "agents", summary: "t", commands: moreCommands(rt, needAgent) });
+  const ctx = { signal: new AbortController().signal };
+  const fromDesk = { ...ctx, threadId: "thr_fd" };
+  for (const argv of [
+    ["routine", "add", "s", "--spec", "[]", "--json"],
+    ["routine", "import", "/tmp/none.json", "--json"],
+    ["avatar", "s", "--clear", "--json"],
+    ["sections", "add", "X", "--json"],
+    ["import", "/tmp/none.md", "--json"],
+  ]) {
+    const out = await cli.run(argv, fromDesk);
+    expect(out.exitCode, argv.join(" ")).not.toBe(0);
+    expect(out.stdout ?? out.stderr ?? "", argv.join(" ")).toContain("plugin's own threads");
+  }
+  const list = await cli.run(["sections", "--json"], fromDesk);
+  expect(list.exitCode).toBe(0);
+});
