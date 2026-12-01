@@ -40,7 +40,7 @@ test("H4 re-check: work a routine run started is refused like the run itself, an
 });
 
 // B-209 (AGT-188): routine-born work is held to the routine's limits in every hook.
-test("B-209 hole 3: a worker of routine-born work gets no plugin-approved read card", async () => {
+test("B-209 hole 3: a routine-born worker read card is decided by the routine gate (B-214)", async () => {
   const resolves: unknown[] = [];
   const { rt, store } = await fakeRuntime({
     interactions: {
@@ -73,7 +73,10 @@ test("B-209 hole 3: a worker of routine-born work gets no plugin-approved read c
     } as never,
   );
   await rt.store.run("s", async () => undefined);
-  expect(resolves).toEqual([]);
+  // B-214: the routine gate decides it (a read is allowed), never the read shortcut or the user.
+  expect(resolves).toHaveLength(1);
+  expect(resolves[0]).toMatchObject({ resolution: { decision: "allow_once" } });
+  expect(rt.store.require("s").tasks.tasks[0]?.needsYou ?? null).toBeNull();
 });
 
 test("B-209 hole 4: a wake of routine-born work cannot carry outside actions on", async () => {

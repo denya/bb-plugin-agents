@@ -108,7 +108,9 @@ async function world() {
       needsYou: null,
       result: null,
       createdAt: new Date().toISOString(),
-      exchange: { id: `x_${ref}`, asker, depth: 1, chain: [asker, TINK], origin: "routine" },
+      exchange: { id: `x_${ref}`, asker, depth: 1, chain: [asker, TINK], origin: "agent" },
+      // Not origin "routine": since B-214 routine lineage's cards go to the routine gate
+      // (lib/routineGate.test.ts), never to an agent or the user.
     } as unknown as Task;
     if (asker === TINK) t.exchange = undefined;
     rt.store.require(TINK).tasks.tasks.push(t);

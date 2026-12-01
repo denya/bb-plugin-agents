@@ -17,7 +17,7 @@ import {
   routineCodeBlocked,
 } from "./delegate.ts";
 import { askerOfTurn, exchangeOfTurn, noteDeadEnd, queueReturn } from "./exchange.ts";
-import { syncSessionMode } from "./permission.ts";
+import { syncSessionMode, workerModeFor } from "./permission.ts";
 import { CARD_DENY_MS, hopsAbove } from "./questionRoute.ts";
 import { newQuestionId } from "./questions.ts";
 import type { Runtime } from "./runtime.ts";
@@ -243,13 +243,7 @@ async function sendEdit(rt: Runtime, owner: string, task: Task, e: ProposedEdit)
     task.brief = `${task.brief}\n\n${head}\n${e.message}`;
     return;
   }
-  await syncSessionMode(
-    rt,
-    task.threadId,
-    task.provider,
-    task.model,
-    rt.settings.workerPermissionMode,
-  );
+  await syncSessionMode(rt, task.threadId, task.provider, task.model, workerModeFor(rt, task));
   await rt.sdk.threads.send({
     threadId: task.threadId,
     mode: e.mode === "steer" ? "steer-if-active" : "queue-if-active",
