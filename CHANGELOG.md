@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.80
+
+- agents_question_answer takes ids of 8–12 characters: a proposed change's
+  id (10) was refused, so its requester could not decide it.
+- An agent can change its own model when you ask it in its chat
+  (agents_my_model); a request from another agent cannot.
+
 ## 0.2.79
 
 - Agents on Neon (acp-antigravity) and other ACP providers no longer stop

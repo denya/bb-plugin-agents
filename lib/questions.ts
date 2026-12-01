@@ -26,6 +26,9 @@ export function isQuestionEntry(e: PublicEntry): e is TaskEntry {
 }
 
 /** A new question id: `q_` + 8 characters. */
+/** A question or proposed-edit id: q_ and 8–12 letters or digits (edits use 10). */
+export const QUESTION_ID_RE = /^q_[a-z0-9]{8,12}$/;
+
 export function newQuestionId(): string {
   // Web crypto: this file is also bundled into the page (settledLabel).
   const bytes = globalThis.crypto.getRandomValues(new Uint8Array(8));
