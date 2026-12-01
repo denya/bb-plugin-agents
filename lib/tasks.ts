@@ -337,6 +337,12 @@ export async function startTask(
   await approveForTurn(rt, slug, args.authorised);
   assertMayAuthorise(rt, slug, args.authorised);
   const record = rt.store.require(slug);
+  // B-200 (Security's audit H5): the write path is checked before anything
+  // starts, a matter's successor or follow-up included.
+  if (args.where.mode === "write") {
+    const refusal = writePathRefusal(record.agent.bindings, args.where.path);
+    if (refusal) throw new Error(refusal);
+  }
   // B-168: a known matter goes on in its own record and thread, whenever it comes.
   const matterTitle =
     args.matter?.trim() && matterApplies(args.kind, !!routineWakeTask(rt, slug))
@@ -416,10 +422,6 @@ export async function startTask(
   const records = rt.attachmentRecords(slug);
   const unknown = (args.attachments ?? []).filter((h) => !records.has(h));
   if (unknown.length) throw new Error(`Unknown attachment handle(s): ${unknown.join(", ")}.`);
-  if (args.where.mode === "write") {
-    const refusal = writePathRefusal(record.agent.bindings, args.where.path);
-    if (refusal) throw new Error(refusal);
-  }
   // The user's pick for this turn replaces provider, model and reasoning
   // (not for images, which follow the routing table); the task keeps the pick.
   const turnPick = record.agent.frontDesk.turnPick;
