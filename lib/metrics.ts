@@ -5,7 +5,12 @@
  */
 import { appendFile, readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { sha256 } from "./ids.ts";
 import type { RefusalCode } from "./toolGate.ts";
+
+/** B-223: a redirect pair (receiver → the agent it named) as a code, never names. */
+export const pairCode = (from: string, to: string): string =>
+  `p_${sha256(`${from}>${to}`).slice(0, 8)}`;
 
 export type MetricEvent =
   | { kind: "start"; role: "worker" | "front-desk"; matter?: boolean }
@@ -35,6 +40,8 @@ export type MetricEvent =
       reason?: string;
       targets?: number;
       ms?: number;
+      /** B-223, ev "redirect": pairCode(receiver, named agent). */
+      pair?: string;
     }
   /** B-034: one completed front-desk turn and its tokens. */
   | {
@@ -119,6 +126,8 @@ export interface RequestStats {
   late: number;
   illegal: number;
   sinkMissed: number;
+  /** B-223: redirects by pair code. */
+  pairs: Record<string, number>;
   /** Time to resolve, ms, sorted. */
   ms: number[];
 }
@@ -191,6 +200,7 @@ export async function readStats(root: string, days = 7, now = Date.now()): Promi
       late: 0,
       illegal: 0,
       sinkMissed: 0,
+      pairs: {},
       ms: [],
     },
   };
@@ -248,8 +258,10 @@ export async function readStats(root: string, days = 7, now = Date.now()): Promi
         else if (l.ev === "refused") {
           const k = l.reason ?? "?";
           q.refused[k] = (q.refused[k] ?? 0) + 1;
-        } else if (l.ev === "redirect") q.redirects += 1;
-        else if (l.ev === "nudge") q.nudges += 1;
+        } else if (l.ev === "redirect") {
+          q.redirects += 1;
+          if (typeof l.pair === "string") q.pairs[l.pair] = (q.pairs[l.pair] ?? 0) + 1;
+        } else if (l.ev === "nudge") q.nudges += 1;
         else if (l.ev === "late") q.late += 1;
         else if (l.ev === "illegal") q.illegal += 1;
         else if (l.ev === "sink-missed") q.sinkMissed += 1;
@@ -344,7 +356,7 @@ export function statsText(s: Stats, names: Record<string, string> = {}): string 
             ),
         ]
       : []),
-    ...requestLines(s.requests),
+    ...requestLines(s.requests, names),
     ...(Object.keys(s.probes).length ? ["Probe routines:", ...probeLines(s, names)] : []),
   ].join("\n");
 }
@@ -356,13 +368,13 @@ const pct = (sorted: number[], p: number) =>
 const mins = (ms: number) => `${Math.round(ms / 60_000)} min`;
 
 /** B-220: requests between agents, by outcome; none → no lines. */
-export function requestLines(q: RequestStats): string[] {
+export function requestLines(q: RequestStats, names: Record<string, string> = {}): string[] {
   const total = Object.values(q.resolved).reduce((a, b) => a + b, 0);
   const refused = Object.entries(q.refused)
     .sort((a, b) => b[1] - a[1])
     .map(([k, n]) => `${k} ${n}`)
     .join(", ");
-  if (!q.opened && !total && !refused) return [];
+  if (!q.opened && !total && !refused && !q.redirects && !q.nudges && !q.late) return [];
   const by = Object.entries(q.resolved)
     .sort((a, b) => b[1] - a[1])
     .map(([k, n]) => `${k} ${n}`)
@@ -373,6 +385,15 @@ export function requestLines(q: RequestStats): string[] {
     `- redirects ${q.redirects}; returns at the hop limit ${returned("redirect-spent")}, no reply ${returned("no-reply")}, work expired ${returned("work-expired")}; nudges ${q.nudges}; late results ${q.late}${q.illegal ? `; ignored events ${q.illegal}` : ""}${q.sinkMissed ? `; outcomes with no sink ${q.sinkMissed}` : ""}.`,
     ...(q.ms.length
       ? [`- time to resolve: p50 ${mins(pct(q.ms, 50))}, p90 ${mins(pct(q.ms, 90))}.`]
+      : []),
+    ...(Object.keys(q.pairs).length
+      ? [
+          `- top redirect pairs: ${Object.entries(q.pairs)
+            .sort((a, b) => b[1] - a[1])
+            .slice(0, 5)
+            .map(([k, n]) => `${names[k] ?? k} ${n}`)
+            .join(", ")}.`,
+        ]
       : []),
   ];
 }

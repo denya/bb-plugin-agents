@@ -1233,3 +1233,25 @@ test("B-221: a returned request's wake names who owns which area", async () => {
   const [wake] = returnedWakes(rt, "sandbox-a");
   expect(wake?.text).toContain("Areas: «SANDBOX C»: billing.");
 });
+
+test("B-223: a redirect is counted by pair code; stats name the pair only locally", async () => {
+  const { pairCode, readStats, requestLines, metric } = await import("./metrics.ts");
+  const rt = await world();
+  const metrics: MetricEvent[] = [];
+  rt.metric = (_s: string, ev: MetricEvent) => void metrics.push(ev);
+  await userSays(rt, "sandbox-a", "Попроси B.");
+  await ask(rt, "sandbox-a", { agent: "sandbox-b", request: "Сумма." });
+  runTurn(rt, "sandbox-b", lastUser(rt, "sandbox-b").id);
+  await ask(rt, "sandbox-b", { agent: "sandbox-c", request: "C?" });
+  const redirect = metrics.find((m) => m.kind === "request" && m.ev === "redirect");
+  expect(redirect).toMatchObject({ pair: pairCode("sandbox-b", "sandbox-c") });
+  expect(JSON.stringify(redirect)).not.toContain("sandbox");
+  const { mkdtemp } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const root = await mkdtemp(join(tmpdir(), "b223-"));
+  await metric(root, "s", redirect as MetricEvent);
+  await metric(root, "s", redirect as MetricEvent);
+  const s = await readStats(root);
+  const names = { [pairCode("sandbox-b", "sandbox-c")]: "B → C" };
+  expect(requestLines(s.requests, names).join("\n")).toContain("top redirect pairs: B → C 2.");
+});

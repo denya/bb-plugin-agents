@@ -8,6 +8,7 @@ import { isTainted } from "./ask.ts";
 import { delegateOfTurn, delegatesOf, mayCheckApproval, requesterOfTurn } from "./delegate.ts";
 import { tellRoute } from "./foreignEdit.ts";
 import { sha256 } from "./ids.ts";
+import { pairCode } from "./metrics.ts";
 import {
   countsForPair,
   dueEvents,
@@ -172,8 +173,15 @@ function registryLine(rt: Runtime, owner: string): string {
 }
 
 /** Writes the request metric of an effect (counts and codes only). */
-function requestMetric(rt: Runtime, owner: string, fx: Effect): void {
-  if (fx.kind === "metric") rt.metric(owner, { kind: "request", ...fx.metric });
+function requestMetric(rt: Runtime, owner: string, fx: Effect, item: ExchangeItem): void {
+  if (fx.kind === "metric")
+    rt.metric(owner, {
+      kind: "request",
+      ...fx.metric,
+      ...(fx.metric.ev === "redirect" && item.pointer
+        ? { pair: pairCode(item.to, item.pointer) }
+        : {}),
+    });
   else if (fx.kind === "illegal") rt.metric(owner, { kind: "request", ev: "illegal" });
 }
 
@@ -204,7 +212,7 @@ async function applyEvent(
   items[at] = item;
   if (item !== before) await rt.store.saveExchanges(owner);
   for (const fx of r.effects) {
-    requestMetric(rt, owner, fx);
+    requestMetric(rt, owner, fx, item);
     if (fx.kind === "return")
       await returnToOwner(rt, owner, item, fx.reason, {
         pointer: fx.pointer,

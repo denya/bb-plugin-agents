@@ -9,7 +9,7 @@ import { skillsText } from "./agentSkills.ts";
 import { mayCopy } from "./artifacts.ts";
 import { askText } from "./ask.ts";
 import { listForAgent, setProject, setThread, setTrusted } from "./bindings.ts";
-import { readStats, statsText } from "./metrics.ts";
+import { pairCode, readStats, statsText } from "./metrics.ts";
 import {
   addAgentSkill,
   removeAgentSkill,
@@ -731,6 +731,12 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
         for (const slug of rt.store.slugs())
           for (const r of rt.store.get(slug)?.routines.routines ?? [])
             names[r.id] = `${rt.store.require(slug).agent.name}: ${r.title}`;
+        // B-223: redirect pairs are stored as codes; names are resolved here only.
+        for (const a of rt.store.slugs())
+          for (const b of rt.store.slugs())
+            if (a !== b)
+              names[pairCode(a, b)] =
+                `${rt.store.require(a).agent.name} → ${rt.store.require(b).agent.name}`;
         return out(options.json, s, statsText(s, names));
       },
     }),
