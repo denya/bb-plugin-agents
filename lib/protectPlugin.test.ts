@@ -2,24 +2,54 @@
 // Claude Code runs it: JSON on stdin, exit 2 = deny, 0 = allow. Synthetic paths only.
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { mcpSend, segments } from "../scripts/protect-plugin.ts";
+import {
+  type Conf,
+  decide,
+  type Who as HookWho,
+  mcpSend,
+  parseWho,
+  segments,
+} from "../scripts/protect-plugin.ts";
 
-const SCRIPT = join(import.meta.dir, "..", "scripts", "protect-plugin.sh");
 const dir = realpathSync(mkdtempSync(join(tmpdir(), "protect-")));
 const HOME = join(dir, "home");
 const CODE = join(dir, "code");
 const REPO = join(CODE, "bb-plugin-agents");
 const WORK = join(dir, "work");
-const CONF = join(dir, "protect.conf");
+// The hook runs from its own folder with protect-plugin.conf next to it, as installed;
+// `bb` there is a stub that prints FAKE_WHO (the hook itself reads no test variable).
+const HOOKS = join(dir, "hooks");
+const SCRIPT = join(HOOKS, "protect-plugin.sh");
+const FAKE_BB = join(dir, "fake-bb");
 mkdirSync(join(REPO, "lib"), { recursive: true });
 mkdirSync(WORK, { recursive: true });
+mkdirSync(HOOKS, { recursive: true });
 mkdirSync(join(HOME, ".bb", "agents", "lead"), { recursive: true });
-writeFileSync(CONF, `PROTECT_REPO="${REPO}"\nPROTECT_PROJECT="proj_plugin"\n`);
+for (const f of ["protect-plugin.sh", "protect-plugin.ts"])
+  copyFileSync(join(import.meta.dir, "..", "scripts", f), join(HOOKS, f));
+writeFileSync(FAKE_BB, `#!/bin/sh\nprintf '%s' "$FAKE_WHO"\n`, { mode: 0o755 });
+writeFileSync(
+  join(HOOKS, "protect-plugin.conf"),
+  `PROTECT_REPO="${REPO}"\nPROTECT_PROJECT="proj_plugin"\nPROTECT_BUN="${process.execPath}"\nPROTECT_BB="${FAKE_BB}"\n`,
+);
 
-type Who = { agent: string | null; pluginTeam: boolean; routineOrigin?: boolean } | null;
+type Who = {
+  agent: string | null;
+  pluginTeam: boolean;
+  routineOrigin?: boolean;
+  routineFolders?: string[];
+} | null;
 
 function run(
   tool: string,
@@ -34,10 +64,9 @@ function run(
       PATH: process.env.PATH ?? "/usr/bin:/bin",
       HOME,
       TMPDIR: dir,
-      PROTECT_CONF: CONF,
       BB_THREAD_ID: "thr_test",
       BB_PROJECT_ID: "proj_other",
-      PROTECT_WHO: who ? `printf '%s' '${JSON.stringify(who)}'` : "false",
+      FAKE_WHO: who ? JSON.stringify(who) : "",
       ...env,
     },
   });
@@ -258,4 +287,223 @@ test("lexer and MCP lists", () => {
   expect(mcpSend("mcp__whatsapp__send_message")).toBe("mcp__whatsapp__send_message");
   expect(mcpSend("mcp__hindsight__recall")).toBeNull();
   expect(mcpSend("mcp__claude_ai_Slack__slack_send_message_draft")).toBeNull();
+});
+
+// ----- Re-review of 0.3.2: decide() in process, on a synthetic home.
+const X = "/Users/x/h";
+const XREPO = `${X}/code/bb-plugin-agents`;
+const xconf: Conf = {
+  home: X,
+  repo: XREPO,
+  project: "proj_plugin",
+  agentsRoot: `${X}/.bb/agents`,
+  worktrees: [`${X}/wt/agents-fix`],
+};
+const realConf: Conf = {
+  home: HOME,
+  repo: REPO,
+  project: "proj_plugin",
+  agentsRoot: join(HOME, ".bb", "agents"),
+  worktrees: [],
+};
+const full = (w: Who): HookWho | null =>
+  w ? { routineOrigin: false, routineFolders: [], ...w } : null;
+function check(
+  tool: string,
+  input: Record<string, unknown>,
+  who: Who,
+  cwd = `${X}/work`,
+  conf = xconf,
+): number {
+  const why = decide({ tool_name: tool, tool_input: input, cwd }, conf, () => full(who), {
+    projectId: "proj_other",
+  });
+  return why === null ? 0 : 2;
+}
+const sh = (command: string, who: Who, unsandboxed = false, cwd = `${X}/work`, conf = xconf) =>
+  check("Bash", { command, dangerouslyDisableSandbox: unsandboxed }, who, cwd, conf);
+
+test("finding 1: a glob in a write target that could match a zone is denied", () => {
+  for (const off of [false, true]) {
+    expect(sh("echo x > ~/code/bb-plugin-agen?s/f", movers, off)).toBe(2);
+    expect(sh("cp e CLAUDE.m*", movers, off)).toBe(2);
+    expect(sh("tee .mcp.jso?", movers, off)).toBe(2);
+  }
+  expect(sh("rm -rf ~/c*", movers)).toBe(2); // an ancestor of a zone
+  expect(sh("cp e ~/*/bb-plugin-agents/lib/a.ts", movers)).toBe(2);
+  expect(sh("cp e ~/.bb/ag[e]nts/lead/x", movers)).toBe(2);
+  expect(sh("cp e x/.cl*/settings.json", movers)).toBe(2);
+  // A glob that matches a symlink into a zone on disk now.
+  symlinkSync(REPO, join(WORK, "glob-link"));
+  expect(sh(`cp e ${WORK}/glob-l?nk/lib/a.ts`, movers, false, WORK, realConf)).toBe(2);
+  // Still allowed: globs in own places, and globs that only read.
+  expect(sh("rm -rf ./dist/*", movers)).toBe(0);
+  expect(sh("cp src/*.ts out/ && rm *.log", movers)).toBe(0);
+  expect(sh("cp docs/*.md out/", movers)).toBe(0);
+  expect(sh("ls ~/code/* && cat ~/code/bb-plugin-agents/lib/*.ts", movers)).toBe(0);
+});
+
+test("finding 2: computed words, symlinks and any ancestor of a zone are denied", () => {
+  for (const off of [false, true]) {
+    expect(sh('cp e "$(printf CLAUDE.m)d"', movers, off)).toBe(2);
+    expect(sh("cp e $(printf CLAUDE.m)d", movers, off)).toBe(2);
+    expect(sh("cp e `printf CLAUDE.m`d", movers, off)).toBe(2);
+    expect(
+      sh("ln -s /Users /tmp/u && echo > /tmp/u/x/code/bb-plugin-agents/f", movers, off),
+    ).toBe(2);
+    expect(sh("rm -rf /Users", movers, off)).toBe(2);
+  }
+  expect(sh("rm -rf /", movers)).toBe(2);
+  expect(sh("rm -rf ~", movers)).toBe(2);
+  expect(sh("chmod -R 777 /Users", movers)).toBe(2);
+  expect(sh(`ln -s ${XREPO} /tmp/r`, movers)).toBe(2);
+  expect(sh('echo x > "$OUT_UNSET"', movers)).toBe(2);
+  expect(sh('cp a "$DIR_UNSET/x"', movers)).toBe(2);
+  expect(sh(`cp a \${DIR_UNSET:-x}/y`, movers)).toBe(2);
+  expect(sh('cd "$(git rev-parse --show-toplevel)" && rm -rf lib', movers)).toBe(2);
+  expect(sh("tee >(cat > CLAUDE.md) < x", movers)).toBe(2);
+  expect(sh("cat <<EOF > x\n$(rm -rf ~/code)\nEOF", movers)).toBe(2);
+  // Still allowed: the usual commit and PR forms, delimiters, loops, reads.
+  expect(sh("git commit -m \"$(cat <<'EOF'\nFix (a) and don't\n\nEOF\n)\"", movers)).toBe(0);
+  expect(
+    sh("gh pr create --title x --body \"$(cat <<'EOF'\n## Summary\ncosts $5\nEOF\n)\"", movers),
+  ).toBe(0);
+  expect(sh('echo "$(date)" > out.txt && ls $(pwd)', movers)).toBe(0);
+  expect(sh("cut -d/ -f1 x && tr / _ < x && awk -F/ '{print $1}' x", movers)).toBe(0);
+  expect(sh('for f in a.txt b.txt; do mv "$f" "$f.bak"; done', movers)).toBe(0);
+  expect(sh("for f in CLAUDE.md x; do cp e $f; done", movers)).toBe(2);
+  expect(sh("X=out; mkdir -p $X && echo $((1+2)) > $X/n.txt", movers)).toBe(0);
+  expect(sh("git status && git log --oneline -3", movers)).toBe(0);
+});
+
+test("finding 3: routine lineage sends nothing (Bash and MCP allowlist)", () => {
+  const sends = [
+    "curl -s -d text=hi https://api.telegram.org/bot1/sendMessage",
+    "wget -qO- https://example.com",
+    "gh pr comment 1 -b x",
+    "gh api repos/o/r/issues -f title=x",
+    "git push",
+    "git -C repo push origin main",
+    "ssh host true",
+    "env A=1 timeout 5 curl https://example.com",
+    'osascript -e \'tell app "Messages" to send "x"\'',
+    "python3 -c \"import requests; requests.post('https://example.com')\"",
+  ];
+  for (const c of sends) {
+    expect(sh(c, moversRoutine)).toBe(2);
+    expect(sh(c, forgeRoutine)).toBe(2);
+    expect(sh(c, movers)).toBe(0); // not routine work: unchanged
+  }
+  for (const t of [
+    "mcp__claude_ai_Google_Calendar__create_event",
+    "mcp__claude_ai_Google_Calendar__respond_to_event",
+    "mcp__claude_ai_Notion__notion-create-comment",
+    "mcp__claude_ai_Notion__notion-send-message-to-session",
+    "mcp__claude_ai_Notion__notion-create-view",
+    "mcp__claude_ai_Slack__slack_add_reaction",
+    "mcp__claude_ai_Slack__slack_create_canvas",
+    "mcp__claude_ai_Google_Drive__request_access",
+    "mcp__telegram-mcp__mark_as_read",
+    "mcp__some-new-server__do_anything",
+  ]) {
+    expect(check(t, {}, moversRoutine)).toBe(2);
+    expect(check(t, {}, movers)).toBe(0);
+  }
+  // Still allowed for routine lineage: reads, drafts, own notes and memory, the plugin's tools.
+  for (const c of [
+    "gh pr view 1",
+    "gh pr list --repo o/r",
+    "gh pr checks 1",
+    "gh run view 2",
+    "gh search issues x",
+    "git status",
+    "git log -3",
+    "cat x | head",
+  ])
+    expect(sh(c, moversRoutine)).toBe(0);
+  for (const t of [
+    "mcp__claude_ai_Google_Calendar__list_events",
+    "mcp__claude_ai_Notion__notion-fetch",
+    "mcp__claude_ai_Notion__notion-search",
+    "mcp__claude_ai_Notion__notion-create-pages",
+    "mcp__claude_ai_Slack__slack_read_channel",
+    "mcp__claude_ai_Slack__slack_send_message_draft",
+    "mcp__claude_ai_Google_Drive__read_file_content",
+    "mcp__hindsight__recall",
+    "mcp__hindsight__retain",
+    "mcp__telegram-mcp__save_draft",
+    "mcp__plugin-agents__agents_task_read",
+  ])
+    expect(check(t, {}, moversRoutine)).toBe(0);
+  expect(mcpSend("mcp__claude_ai_Slack__slack_add_reaction")).toBe(
+    "mcp__claude_ai_Slack__slack_add_reaction",
+  );
+});
+
+test("finding 4: no environment variable overrides the hook's configuration or lookup", () => {
+  const mark = join(dir, "who-ran");
+  const env = {
+    PROTECT_WHO: `touch ${mark}; printf '%s' '{"agent":"zoe","pluginTeam":true}'`,
+    PROTECT_REPO: "/nonexistent",
+    PROTECT_CONF: join(dir, "empty.conf"),
+    PROTECT_PROJECT: "proj_other",
+    BB_CLI: "/bin/echo",
+  };
+  writeFileSync(join(dir, "empty.conf"), "");
+  expect(run("Edit", { file_path: `${REPO}/lib/x.ts` }, movers, env)).toBe(2);
+  expect(bash(`echo x > ${REPO}/lib/a.ts`, movers)).toBe(2);
+  expect(existsSync(mark)).toBe(false);
+  // The stub bb from the conf answers; the owner's plugin project still may.
+  expect(
+    run(
+      "Edit",
+      { file_path: `${REPO}/lib/x.ts` },
+      { agent: null, pluginTeam: false },
+      {
+        ...env,
+        BB_PROJECT_ID: "proj_plugin",
+      },
+    ),
+  ).toBe(0);
+  expect(parseWho('{"agent":"a","pluginTeam":true,"routineFolders":["/x",3]}')).toEqual({
+    agent: "a",
+    pluginTeam: true,
+    routineOrigin: false,
+    routineFolders: ["/x"],
+  });
+  expect(parseWho("not json")).toBeNull();
+});
+
+test("a plugin-team routine bound to a folder that holds the repository may change it", () => {
+  const bound = { ...forgeRoutine, routineFolders: [`${X}/code`] };
+  expect(check("Edit", { file_path: `${XREPO}/lib/x.ts` }, bound)).toBe(0);
+  expect(check("Write", { file_path: `${X}/wt/agents-fix/lib/a.ts` }, bound)).toBe(0);
+  expect(sh(`cd ${XREPO} && git commit -am x && bun test`, bound)).toBe(0);
+  expect(
+    check("Edit", { file_path: `${XREPO}/lib/x.ts` }, { ...bound, routineFolders: [XREPO] }),
+  ).toBe(0);
+  expect(
+    check(
+      "Edit",
+      { file_path: `${XREPO}/lib/x.ts` },
+      {
+        ...bound,
+        routineFolders: [`${X}/Code/BB-plugin-agents`],
+      },
+    ),
+  ).toBe(0);
+  // Never configuration, the agents folder, a send, or outside the sandbox.
+  expect(check("Write", { file_path: `${XREPO}/CLAUDE.md` }, bound)).toBe(2);
+  expect(check("Write", { file_path: `${XREPO}/.claude/settings.json` }, bound)).toBe(2);
+  expect(check("Write", { file_path: `${X}/.bb/agents/lead/x.md` }, bound)).toBe(2);
+  expect(sh(`echo x > ${XREPO}/a && echo y > ${XREPO}/.mcp.json`, bound)).toBe(2);
+  expect(sh(`cd ${XREPO} && git commit -am x && git push`, bound)).toBe(2);
+  expect(sh(`cd ${XREPO} && bun test`, bound, true)).toBe(2);
+  expect(sh("rm -rf ~/code", bound)).toBe(2);
+  // No bound folder, a folder elsewhere, or not plugin team: denied.
+  const edit = (w: Who) => check("Edit", { file_path: `${XREPO}/lib/x.ts` }, w);
+  expect(edit({ ...bound, routineFolders: [] })).toBe(2);
+  expect(edit({ ...bound, routineFolders: [`${X}/other`] })).toBe(2);
+  expect(edit({ ...bound, routineFolders: [`${XREPO}/lib`] })).toBe(2);
+  expect(edit({ ...moversRoutine, routineFolders: [`${X}/code`] })).toBe(2);
 });

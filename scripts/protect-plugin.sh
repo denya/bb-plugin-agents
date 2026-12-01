@@ -5,11 +5,12 @@
 # In a BB thread it fails closed: no bun, no step that the hook guards.
 #
 # Installed by scripts/install-protect-plugin.sh as ~/.claude/hooks/protect-plugin.sh
-# (+ protect-plugin.ts, protect-plugin.conf). Test hooks: PROTECT_CONF, PROTECT_WHO.
+# (+ protect-plugin.ts, protect-plugin.conf next to it). No environment variable
+# changes where the configuration or bun comes from: the conf next to this file only.
 set -uo pipefail
 [ -n "${BB_THREAD_ID:-}" ] || exit 0
 here="$(cd "$(dirname "$0")" && pwd)"
-conf="${PROTECT_CONF:-$HOME/.claude/hooks/protect-plugin.conf}"
+conf="$here/protect-plugin.conf"
 bun=""
 [ -f "$conf" ] && bun="$(sed -n 's/^PROTECT_BUN="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' "$conf" | head -1)"
 [ -x "$bun" ] || bun="$(PATH="$HOME/.local/share/mise/shims:$HOME/.bun/bin:/opt/homebrew/bin:/usr/local/bin:$PATH" command -v bun)"
