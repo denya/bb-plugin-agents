@@ -55,7 +55,7 @@ before its next message.
 | `showAgentInThread` | `true` |
 | `showAgentInSidebar` | `false` — one emoji on the thread row, name on hover; bb puts it on a second row line |
 | `agentAsksPerHour` / `agentAsksPerDay` | `60` / `200` |
-| `sinkAgent` | empty — the agent that gets one line when a request ends after its asker was archived or deleted; empty: only counted |
+| `sinkAgent` | empty — the agent that gets one line when a request ends after its asker was archived or deleted; empty: only counted. While set, that agent cannot be archived or stop taking requests |
 | `routineTimezone` | empty: the computer's zone |
 | `routinesPerAgent` | `12` |
 | `routineRunsPerAgentDay` / `routineRunsPerDay` | `30` / `60` — the all-agents budget is never below 10 runs per non-archived agent |

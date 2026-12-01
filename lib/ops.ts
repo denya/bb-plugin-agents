@@ -284,6 +284,19 @@ export async function setAgentPick(
   });
 }
 
+/**
+ * B-222: the agent named in the sinkAgent setting gets the outcomes of
+ * requests whose asker is gone; while it is the sink it stays askable and
+ * cannot be archived (spec agent-request-fsm §4).
+ */
+export function sinkRefusal(rt: Runtime, slug: string): string | null {
+  const sink = rt.settings.sinkAgent?.trim().toLowerCase();
+  if (!sink) return null;
+  const a = rt.store.get(slug)?.agent;
+  if (!a || (slug !== sink && a.name.toLowerCase() !== sink)) return null;
+  return `«${a.name}» gets the outcomes of requests whose asker is gone (the setting «Agent for orphaned request outcomes»). Name another agent there, or clear it, first.`;
+}
+
 export async function updateAgent(rt: Runtime, input: AgentUpdate): Promise<AgentSummary> {
   return rt.store.run(input.slug, async () => {
     const record = rt.store.require(input.slug);
@@ -306,6 +319,10 @@ export async function updateAgent(rt: Runtime, input: AgentUpdate): Promise<Agen
       throw new Error(
         `The notes limit is a whole number of characters from ${NOTES_LIMIT_RANGE.min} to ${NOTES_LIMIT_RANGE.max}.`,
       );
+    if (input.mayBeAsked === false) {
+      const sink = sinkRefusal(rt, input.slug);
+      if (sink) throw new Error(sink);
+    }
     const badTag = input.hindsightTags?.find((t) => !/^[a-z-]+:[a-z0-9-]+$/.test(t));
     if (badTag) throw new Error(`Tag "${badTag}" must look like topic:name.`);
     // PRINCIPLES 15: the agent's front-desk model is checked against BB's catalog.
@@ -538,6 +555,8 @@ export async function archiveAgent(
         (t.state === "needs_you" && t.needsYou?.interactionId),
     );
     if (live.length) throw new Error("Some work is still running; stop it first.");
+    const sink = sinkRefusal(rt, slug);
+    if (sink) throw new Error(sink);
     // A routed message still waiting is taken back (its own queue row only).
     for (const t of record.tasks.tasks.filter((x) => x.route && x.state === "queued")) {
       await takeBack(rt, slug, t.ref).catch(() => undefined);
