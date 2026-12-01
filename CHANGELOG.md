@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.98 — bugfix
+
+- The release script tags exactly the commit it checked and built: HEAD is
+  pinned, pushed by its sha, and the local and remote tag are compared with
+  it; any difference aborts.
+- agents_question_answer's parameters live in one module; a test decides a
+  stored 10-character edit id (q_0123456789 style) end to end through them.
+
 ## 0.2.97 — P1 bugfix
 
 - A request from the agent the receiver named its delegate for technical
