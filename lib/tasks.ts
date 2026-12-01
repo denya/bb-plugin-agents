@@ -906,13 +906,23 @@ export async function stopTask(
   }
   task.stoppedByPlugin = true;
   await rt.store.saveTasks(slug);
-  await rt.sdk.threads.stop({ threadId });
+  // B-122: a worker whose thread is gone (404) is stopped here: nothing is left
+  // to wait on, and a throw would keep it «waiting on you», holding a slot.
+  let gone = false;
   try {
-    await rt.sdk.threads.wait({ threadId, status: "idle", timeoutMs: 20_000 });
-  } catch {
-    // reconcile settles a thread that is still stopping
+    await rt.sdk.threads.stop({ threadId });
+  } catch (err) {
+    if (httpStatus(err) !== 404) throw err;
+    gone = true;
   }
-  await rt.processThread(slug, threadId);
+  if (!gone) {
+    try {
+      await rt.sdk.threads.wait({ threadId, status: "idle", timeoutMs: 20_000 });
+    } catch {
+      // reconcile settles a thread that is still stopping
+    }
+    await rt.processThread(slug, threadId);
+  }
   if (task.state === "running" || task.state === "starting" || task.state === "needs_you") {
     stopLive(task);
     await rt.store.saveTasks(slug);
