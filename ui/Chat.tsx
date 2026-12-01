@@ -22,6 +22,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { flushSync } from "react-dom";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import type { rpcContract } from "../contract.ts";
@@ -52,6 +53,7 @@ import {
 } from "../lib/chatScroll.ts";
 import type { TaskView } from "../lib/ops.ts";
 import { answeredAsks, peerFold, peerSummary } from "../lib/peerLine.ts";
+import { chatLang, groupStacks, type StackItem, stackOpen } from "../lib/peerStack.ts";
 import { settledLabel } from "../lib/questions.ts";
 import { SWIPE_REPLY_PX, swipeAxis, swipeOffset } from "../lib/reply.ts";
 import type {
@@ -84,6 +86,7 @@ import { BackgroundPanel } from "./BackgroundPanel.tsx";
 import { Composer, type ModelValue, type ReplyTarget } from "./Composer.tsx";
 import { dayLabel, elapsed, timeLabel } from "./format.ts";
 import { Menu } from "./Menu.tsx";
+import { PeerStack, type StackMember } from "./PeerStack.tsx";
 import {
   clearBack,
   focusStar,
@@ -1232,6 +1235,20 @@ export function AgentChat({
       if (!ids.delete(id)) ids.add(id);
       return { slug, ids };
     });
+  // B-206: opened stacks of agent messages, per agent, in memory (collapsed by default).
+  const [stackFolds, setStackFolds] = useState<{ slug: string; ids: ReadonlySet<string> }>({
+    slug,
+    ids: new Set(),
+  });
+  const stackOpened = stackFolds.slug === slug ? stackFolds.ids : NO_IDS;
+  const setStack = (ids: readonly string[], open: boolean) =>
+    setStackFolds((f) => {
+      const next = new Set(f.slug === slug ? f.ids : []);
+      for (const id of ids) open ? next.add(id) : next.delete(id);
+      return { slug, ids: next };
+    });
+  const setStackRef = useRef(setStack);
+  setStackRef.current = setStack;
   const scrollRef = useRef<HTMLDivElement>(null);
   // The landing that follows late growth until they scroll (B-124,
   // lib/chatScroll.ts followStep): its target, or null once they scroll, a
@@ -1257,7 +1274,18 @@ export function AgentChat({
   // entry may be thousands of pixels away, and the flash would end mid-scroll.
   const reveal = useCallback(
     (anchor: string, flash: boolean, smooth = flash): boolean => {
-      const el = scrollRef.current?.querySelector<HTMLElement>(`[data-entry="${anchor}"]`);
+      let el = scrollRef.current?.querySelector<HTMLElement>(`[data-entry="${anchor}"]`);
+      if (!el) {
+        // A member of a folded stack: open the stack, then find the member.
+        const stack = scrollRef.current?.querySelector<HTMLElement>(
+          `[data-entries~="${CSS.escape(anchor)}"]`,
+        );
+        if (stack) {
+          const ids = (stack.dataset.entries ?? "").split(" ").filter(Boolean);
+          flushSync(() => setStackRef.current(ids, true));
+          el = scrollRef.current?.querySelector<HTMLElement>(`[data-entry="${anchor}"]`);
+        }
+      }
       if (!el) return false;
       takeView();
       el.scrollIntoView({ block: "center", behavior: smooth ? "smooth" : "auto" });
@@ -2019,6 +2047,9 @@ export function AgentChat({
 
   let lastDay = "";
   const rows: ReactNode[] = [];
+  // B-206: rows of messages between agents (row index → entry id) and what a stack shows of them.
+  const memberAt = new Map<number, string>();
+  const stackMeta = new Map<string, StackMember>();
   for (const e of entries) {
     const day = dayLabel(e.ts);
     if (day && day !== lastDay) {
@@ -2071,6 +2102,18 @@ export function AgentChat({
               : "Another thread";
       const text = "text" in e && typeof e.text === "string" ? e.text : "";
       const title = fold.title ? `${fold.title}: ` : "";
+      stackMeta.set(e.id, {
+        id: e.id,
+        name: other,
+        avatar: peerSlug
+          ? { slug: peerSlug, name: peer?.name ?? peerSlug, avatar: peer?.avatar ?? null }
+          : null,
+        ts: e.ts,
+        summary: `${title}${peerSummary(text)}`,
+        failed: fold.tag === "failed",
+        starred: starred.has(`e:${e.id}`),
+        unread: isUnread,
+      });
       return (
         <PeerLine
           key={e.id}
@@ -2097,6 +2140,7 @@ export function AgentChat({
     };
     if (fold && !opened.has(e.id)) {
       rows.push(foldLine(false));
+      memberAt.set(rows.length - 1, e.id);
       continue;
     }
     if (e.kind === "user" && e.sender.kind === "agent") {
@@ -2423,8 +2467,47 @@ export function AgentChat({
       if (!e.settled && !(e.level === "info" && e.text === "The agent was stopped."))
         rows.push(<Notice key={e.id} entry={e} onAction={onNotice} />);
     }
-    if (fold && rows.length > foldStart) rows.push(foldLine(true, rows.splice(foldStart)));
+    if (fold && rows.length > foldStart) {
+      rows.push(foldLine(true, rows.splice(foldStart)));
+      memberAt.set(rows.length - 1, e.id);
+    }
   }
+  // B-206: two or more messages between agents in a row fold into one stack.
+  // Rows that render nothing are not items, so they never break a run.
+  const lang = chatLang(
+    entries.slice(-12).map((x) => ("text" in x && typeof x.text === "string" ? x.text : "")),
+  );
+  const items: StackItem<ReactNode>[] = [];
+  rows.forEach((row, i) => {
+    if (row === null || row === undefined || row === false) return;
+    const id = memberAt.get(i);
+    items.push(id ? { kind: "member", id, row } : { kind: "other", row });
+  });
+  const shownRows: ReactNode[] = groupStacks(items).map((part) => {
+    if (part.kind === "row") return part.row;
+    const members = part.ids.map((id) => stackMeta.get(id)).filter((m): m is StackMember => !!m);
+    // A single opened message that a second one joins keeps the stack open.
+    const isOpen = stackOpen(part.ids, stackOpened) || part.ids.some((id) => opened.has(id));
+    return (
+      <PeerStack
+        key={`stack:${part.ids[0]}`}
+        members={members}
+        open={isOpen}
+        lang={lang}
+        onToggle={() => {
+          setStack(part.ids, !isOpen);
+          if (isOpen)
+            setFolds((f) => {
+              const ids = new Set(f.slug === slug ? f.ids : []);
+              for (const id of part.ids) ids.delete(id);
+              return { slug, ids };
+            });
+        }}
+      >
+        {part.rows}
+      </PeerStack>
+    );
+  });
 
   const agent = chatData;
   const showStar = (entryId: string) => {
@@ -2487,7 +2570,7 @@ export function AgentChat({
                     </button>
                   </div>
                 ) : null}
-                {rows}
+                {shownRows}
                 {win && chatData?.hasNewer ? (
                   <div className="mt-2 text-center">
                     <button
