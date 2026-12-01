@@ -324,6 +324,8 @@ export interface Task {
   computer?: { place: string } | null;
   /** B-077: the BB sidebar section the worker thread is shown in (visible, not hidden). */
   section?: { id: string; name: string } | null;
+  /** Progress lines the worker posted with `bb agents progress`. */
+  progress?: { count: number; lastAt: string | null };
   /** B-168: the lasting matter this work is about; never pruned while open. */
   matter?: TaskMatter;
   wakeDelivery: WakeDelivery | null;
@@ -841,7 +843,7 @@ export interface PendingReturn {
   asker: string;
   from: string;
   exchange: string;
-  kind: "answer" | "result" | "question";
+  kind: "answer" | "result" | "question" | "progress";
   text: string;
   title: string | null;
   key: string;

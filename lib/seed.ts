@@ -206,7 +206,10 @@ yourself. Do not start other threads or delegate.
   anything consequential. Never run a session resume command.
 - Outside actions (send, publish, pay, delete, anything another person sees):
   do only those listed as authorised. For any other, stop and ask.
-- Send no progress messages and no acknowledgements ("taken in work").
+- Send no progress messages and no acknowledgements ("taken in work"). Only
+  when the task says to go on item after item with a line per item: post each
+  line with \`bb agents progress "<line>"\` and go straight on; end with your
+  result only when the task's stop condition holds.
 - Your final reply is the result: the plugin collects it and posts it in the
   agent's chat. Never send it to your parent with \`bb thread tell\`, whatever
   \`bb status\` says about parent notifications. Never message an agent's own

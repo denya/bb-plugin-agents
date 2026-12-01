@@ -18,6 +18,7 @@ import {
 } from "./ops.ts";
 import { artifactsList, notesList, notesRemove, notesSave, starsList } from "./panel.ts";
 import { cliPoke, probeSourcesHealth } from "./probes.ts";
+import { reportProgress, workerTaskOf } from "./progress.ts";
 import { cliFire, cliToggle, pluginThread, RoutineCliError, routineRows } from "./routines.ts";
 import { type ImportRow, importItems, importRoutines } from "./routines-import.ts";
 import type { Runtime } from "./runtime.ts";
@@ -640,6 +641,27 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
           null,
         );
         return importOut(options.json, rows);
+      },
+    }),
+    progress: cliCommand({
+      summary:
+        "From a worker of long work: post one line about a finished step to the agent's chat (and the asking agent's) and go on",
+      positionals: [{ name: "text", description: "The line", required: true, variadic: true }],
+      options: { json },
+      run: async ({ positionals, options }, ctx) => {
+        const found = workerTaskOf(rt, ctx.threadId);
+        if (!found)
+          throw new PluginCliError("Only a worker of an agent can post a progress line.", {
+            code: "not_a_worker",
+          });
+        try {
+          const line = await rt.store.run(found.slug, () =>
+            reportProgress(rt, found.slug, found.task, positionals.text.join(" ")),
+          );
+          return out(options.json, { ok: true, line }, "Posted. Go on with the work.");
+        } catch (err) {
+          throw new PluginCliError((err as Error).message, { code: "progress_refused" });
+        }
       },
     }),
     "routine enable": toggleCommand(true),

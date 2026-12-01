@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.60
+
+- Long work that goes on item after item (a backlog worked in a row) can
+  now post one line per finished item to the agent's chat, and to the asking
+  agent's chat, and keep going, instead of ending after the first item.
+
 ## 0.2.59
 
 - An agent no longer forgets where a matter lives after 45 minutes or two

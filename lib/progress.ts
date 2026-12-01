@@ -1,0 +1,69 @@
+/**
+ * A worker's progress line (`bb agents progress`): in long work that goes on
+ * item after item, one line per finished item reaches the agent's chat, and
+ * the asking agent's chat for work another agent asked for, without ending
+ * the work and without a model turn.
+ */
+import { queueReturn } from "./exchange.ts";
+import type { Runtime } from "./runtime.ts";
+import { scrub } from "./scrub.ts";
+import type { Task } from "./types.ts";
+
+export const PROGRESS_MAX_CHARS = 300;
+export const PROGRESS_MIN_GAP_MS = 60_000;
+export const PROGRESS_MAX_PER_TASK = 60;
+
+/** The worker task whose thread this is, or null. */
+export function workerTaskOf(rt: Runtime, threadId: string | null | undefined) {
+  if (!threadId) return null;
+  const info = rt.roles.get(threadId);
+  if (info?.role === "worker" && info.ref) {
+    const task = rt.store.get(info.slug)?.tasks.tasks.find((t) => t.ref === info.ref);
+    if (task) return { slug: info.slug, task };
+  }
+  for (const slug of rt.store.slugs()) {
+    const task = rt.store.get(slug)?.tasks.tasks.find((t) => t.threadId === threadId);
+    if (task && !task.route) return { slug, task };
+  }
+  return null;
+}
+
+/** Inside the owner's queue. Returns the line as posted, or throws a refusal. */
+export async function reportProgress(
+  rt: Runtime,
+  slug: string,
+  task: Task,
+  raw: string,
+  now = Date.now(),
+): Promise<string> {
+  if (!["running", "needs_you", "review"].includes(task.state))
+    throw new Error("That work is not running; put this in its result instead.");
+  const line = scrub(raw.replace(/\s+/g, " ").trim()).slice(0, PROGRESS_MAX_CHARS);
+  if (!line) throw new Error("Write the line: what was finished, and its version or link.");
+  const p = task.progress ?? { count: 0, lastAt: null };
+  if (p.count >= PROGRESS_MAX_PER_TASK)
+    throw new Error(`At most ${PROGRESS_MAX_PER_TASK} progress lines per piece of work.`);
+  if (p.lastAt && now - Date.parse(p.lastAt) < PROGRESS_MIN_GAP_MS)
+    throw new Error("One progress line a minute at most; put it in the next one.");
+  task.progress = { count: p.count + 1, lastAt: new Date(now).toISOString() };
+  await rt.store.saveTasks(slug);
+  await rt.append(slug, {
+    kind: "notice",
+    level: "info",
+    text: `«${task.title}»: ${line}`,
+    eventKey: `${task.ref}:progress:${task.progress.count}`,
+  });
+  const x = task.exchange;
+  if (x && x.asker !== slug)
+    await queueReturn(rt, slug, {
+      asker: x.asker,
+      from: slug,
+      exchange: x.id,
+      kind: "progress",
+      text: line,
+      title: task.title,
+      key: `${x.id}:progress:${task.ref}:${task.progress.count}`,
+    });
+  rt.signal(slug, "task");
+  return line;
+}

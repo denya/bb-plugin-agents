@@ -507,6 +507,21 @@ async function deliverReturn(rt: Runtime, r: PendingReturn): Promise<void> {
     await deliverQuestion(rt, r);
     return;
   }
+  if (r.kind === "progress") {
+    // A line in the asker's chat: no turn, no count toward the request's results.
+    await rt.store.run(r.asker, () =>
+      rt.append(r.asker, {
+        kind: "relay",
+        dir: "in",
+        peer: r.from,
+        text: r.text,
+        title: r.title,
+        exchange: r.exchange,
+        eventKey: r.key,
+      }),
+    );
+    return;
+  }
   const decided = await rt.store.run(r.asker, async () => {
     const item = rt.store.require(r.asker).exchanges.items.find((i) => i.id === r.exchange);
     if (!item) return null;
