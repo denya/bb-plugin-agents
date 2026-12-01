@@ -25,6 +25,7 @@ import { cliFire, cliToggle, pluginThread, RoutineCliError, routineRows } from "
 import { type ImportRow, importItems, importRoutines } from "./routines-import.ts";
 import type { Runtime } from "./runtime.ts";
 import { scrub } from "./scrub.ts";
+import { threadAgent } from "./threadAgent.ts";
 import { gate } from "./verify.ts";
 
 /**
@@ -877,32 +878,18 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
     }),
     "thread-agent": cliCommand({
       summary:
-        "For the protect-plugin hook: the agent a BB thread works for (front desk, worker, routine run) and whether it is on the plugin team",
+        "For the protect-plugin hook: the agent a BB thread works for (front desk, worker, routine run), whether it is on the plugin team, and whether the work is routine lineage",
       positionals: [{ name: "thread", description: "Thread id", required: true }],
       options: { json },
       run: async ({ positionals, options }) => {
-        const id = String(positionals.thread).trim();
-        let agent: string | null = rt.roles.get(id)?.slug ?? null;
-        if (!agent)
-          for (const s of rt.store.slugs()) {
-            const r = rt.store.get(s);
-            if (
-              r?.agent.frontDesk.threadId === id ||
-              r?.tasks.tasks.some((t) => t.threadId === id)
-            ) {
-              agent = s;
-              break;
-            }
-          }
-        const team = rt.settings.pluginTeam
-          .split(",")
-          .map((x) => x.trim())
-          .filter(Boolean);
-        const res = { agent, pluginTeam: agent !== null && team.includes(agent) };
+        const res = threadAgent(rt, String(positionals.thread));
+        const flags = [res.pluginTeam ? "plugin team" : "", res.routineOrigin ? "routine" : ""]
+          .filter(Boolean)
+          .join(", ");
         return out(
           options.json,
           res,
-          agent ? `${agent}${res.pluginTeam ? " (plugin team)" : ""}` : "none",
+          res.agent ? `${res.agent}${flags ? ` (${flags})` : ""}` : "none",
         );
       },
     }),
