@@ -70,3 +70,57 @@ test("no file yet: zeros, not an error", async () => {
   expect(s.lines).toBe(0);
   expect(statsText(s)).toContain("Refusals: none.");
 });
+
+// B-183 (AGT-186): probe checks and runs per routine, quiet share, waits, cost.
+test("B-183: probe lines per routine: checks, changes, runs, quiet share, waits, cost; a broken line is skipped", async () => {
+  const root = await mkdtemp(join(tmpdir(), "metrics-"));
+  const now = Date.parse("2026-12-08T12:00:00Z");
+  const m = (ev: Parameters<typeof metric>[2]) => metric(root, "s", ev, undefined, now);
+  await m({ kind: "probe-check", routine: "rt_aaaaaaaa", outcome: "quiet" });
+  await m({ kind: "probe-check", routine: "rt_aaaaaaaa", outcome: "held", wait: "settle" });
+  await m({ kind: "probe-check", routine: "rt_aaaaaaaa", outcome: "held", wait: "owner" });
+  await m({ kind: "probe-check", routine: "rt_aaaaaaaa", outcome: "fired" });
+  await m({
+    kind: "probe-run",
+    routine: "rt_aaaaaaaa",
+    outcome: "quiet",
+    desk: false,
+    tokens: 9000,
+    cost: { amount: 0.25, currency: "USD" },
+  });
+  await m({ kind: "probe-run", routine: "rt_aaaaaaaa", outcome: "reported", desk: true });
+  await appendFile(
+    join(root, METRICS_FILE),
+    '{"at":"2026-12-08T12:00:00.000Z","slug":"s","kind":"probe-run"}\n',
+  );
+  await appendFile(join(root, METRICS_FILE), "{broken\n");
+  const s = await readStats(root, 7, now);
+  expect(s.broken).toBe(2);
+  expect(s.probes.rt_aaaaaaaa).toMatchObject({
+    checks: 4,
+    changes: 3,
+    runs: 2,
+    quiet: 1,
+    desk: 1,
+    waits: { settle: 1, owner: 1, cap: 0 },
+    tokens: 9000,
+    tokenRuns: 1,
+    cost: { USD: 0.25 },
+  });
+  const text = statsText(s, { rt_aaaaaaaa: "Seller: Buyers" });
+  expect(text).toContain("Probe routines:");
+  expect(text).toContain(
+    "«Seller: Buyers» (rt_aaaaaaaa): 4 checks, 3 with changes, 2 runs (50 % quiet",
+  );
+  expect(text).toContain("waits: 1 settle, 1 user writing, 0 caps; cost 0.25 USD (1 runs unknown)");
+  expect(text).toContain("2 broken lines skipped");
+});
+
+test("B-183: probe metric lines carry no text field", async () => {
+  const src = await readFile(join(import.meta.dir, "metrics.ts"), "utf8");
+  const probeTypes = src.slice(
+    src.indexOf('kind: "probe-check"'),
+    src.indexOf("export type MetricLine"),
+  );
+  expect(probeTypes).not.toMatch(/\b(text|title|message|name|content|body)\??:/);
+});

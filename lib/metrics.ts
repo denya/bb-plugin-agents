@@ -15,6 +15,25 @@ export type MetricEvent =
       kind: "refusal";
       check: "send" | "approval" | "followup";
       reason: "fail" | "outage" | "duplicate" | "match";
+    }
+  /** B-183: one probe check that read its sources (ids and codes only). */
+  | {
+      kind: "probe-check";
+      routine: string;
+      outcome: "quiet" | "changed" | "waiting" | "held" | "fired" | "failed";
+      /** Why a run waited: the settle window, the user writing, or a run cap. */
+      wait?: "settle" | "owner" | "cap" | "gap";
+    }
+  /** B-183: one probe-started run that ended. */
+  | {
+      kind: "probe-run";
+      routine: string;
+      outcome: "reported" | "quiet" | "question" | "failed";
+      /** It woke the agent's front desk (a turn on the agent's own model). */
+      desk: boolean;
+      /** The worker thread's tokens and cost when BB reports them. */
+      tokens?: number;
+      cost?: { amount: number; currency: string };
     };
 
 export type MetricLine = MetricEvent & { at: string; slug: string };
@@ -46,7 +65,46 @@ export interface Stats {
   context: { turns: number; avg: number | null; max: number | null };
   silent: { wake: number; user: number };
   refusals: Record<string, number>;
+  /** B-183: per routine id. */
+  probes: Record<string, ProbeStats>;
 }
+
+export interface ProbeStats {
+  checks: number;
+  changes: number;
+  runs: number;
+  quiet: number;
+  questions: number;
+  failed: number;
+  desk: number;
+  waits: { settle: number; owner: number; cap: number };
+  tokens: number;
+  /** Runs whose tokens BB reported. */
+  tokenRuns: number;
+  cost: Record<string, number>;
+}
+
+function probeOf(s: Stats, id: string): ProbeStats {
+  const known = s.probes[id];
+  if (known) return known;
+  const p = newProbeStats();
+  s.probes[id] = p;
+  return p;
+}
+
+const newProbeStats = (): ProbeStats => ({
+  checks: 0,
+  changes: 0,
+  runs: 0,
+  quiet: 0,
+  questions: 0,
+  failed: 0,
+  desk: 0,
+  waits: { settle: 0, owner: 0, cap: 0 },
+  tokens: 0,
+  tokenRuns: 0,
+  cost: {},
+});
 
 export async function readStats(root: string, days = 7, now = Date.now()): Promise<Stats> {
   let text = "";
@@ -66,6 +124,7 @@ export async function readStats(root: string, days = 7, now = Date.now()): Promi
     context: { turns: 0, avg: null, max: null },
     silent: { wake: 0, user: 0 },
     refusals: {},
+    probes: {},
   };
   let ctxSum = 0;
   for (const raw of text.split("\n")) {
@@ -104,6 +163,37 @@ export async function readStats(root: string, days = 7, now = Date.now()): Promi
         s.refusals[k] = (s.refusals[k] ?? 0) + 1;
         break;
       }
+      case "probe-check": {
+        if (typeof l.routine !== "string") {
+          s.broken += 1;
+          break;
+        }
+        const p = probeOf(s, l.routine);
+        p.checks += 1;
+        if (l.outcome !== "quiet" && l.outcome !== "failed") p.changes += 1;
+        if (l.wait === "settle" || l.wait === "owner") p.waits[l.wait] += 1;
+        else if (l.wait === "cap" || l.wait === "gap") p.waits.cap += 1;
+        break;
+      }
+      case "probe-run": {
+        if (typeof l.routine !== "string") {
+          s.broken += 1;
+          break;
+        }
+        const p = probeOf(s, l.routine);
+        p.runs += 1;
+        if (l.outcome === "quiet") p.quiet += 1;
+        else if (l.outcome === "question") p.questions += 1;
+        else if (l.outcome === "failed") p.failed += 1;
+        if (l.desk) p.desk += 1;
+        if (typeof l.tokens === "number" && Number.isFinite(l.tokens)) {
+          p.tokens += l.tokens;
+          p.tokenRuns += 1;
+        }
+        if (l.cost && Number.isFinite(l.cost.amount))
+          p.cost[l.cost.currency] = (p.cost[l.cost.currency] ?? 0) + l.cost.amount;
+        break;
+      }
       default:
         s.broken += 1;
     }
@@ -114,7 +204,25 @@ export async function readStats(root: string, days = 7, now = Date.now()): Promi
   return s;
 }
 
-export function statsText(s: Stats): string {
+/** B-183: one line per probe routine; `names` maps routine ids to titles. */
+export function probeLines(s: Stats, names: Record<string, string> = {}): string[] {
+  return Object.entries(s.probes)
+    .sort((a, b) => b[1].runs - a[1].runs || b[1].checks - a[1].checks)
+    .map(([id, p]) => {
+      const quietShare = p.runs ? `${Math.round((p.quiet / p.runs) * 100)} % quiet` : "no runs";
+      const cost = Object.entries(p.cost)
+        .map(([cur, n]) => `${n.toFixed(2)} ${cur}`)
+        .join(" + ");
+      const spend = cost
+        ? `cost ${cost}${p.tokenRuns < p.runs ? ` (${p.runs - p.tokenRuns} runs unknown)` : ""}`
+        : p.tokenRuns
+          ? `${p.tokens} tokens in ${p.tokenRuns} runs, cost not reported`
+          : "cost not reported";
+      return `- ${names[id] ? `«${names[id]}» ` : ""}(${id}): ${p.checks} checks, ${p.changes} with changes, ${p.runs} runs (${quietShare}, ${p.questions} questions, ${p.failed} failed, ${p.desk} woke the agent), waits: ${p.waits.settle} settle, ${p.waits.owner} user writing, ${p.waits.cap} caps; ${spend}.`;
+    });
+}
+
+export function statsText(s: Stats, names: Record<string, string> = {}): string {
   const ref = Object.entries(s.refusals)
     .sort((a, b) => b[1] - a[1])
     .map(([k, n]) => `${k} ${n}`)
@@ -126,6 +234,7 @@ export function statsText(s: Stats): string {
     `Front-desk context: ${s.context.turns} turns, average ${s.context.avg ?? "–"} tokens, max ${s.context.max ?? "–"}.`,
     `Turns that ended silent: ${s.silent.wake} wakes, ${s.silent.user} user messages.`,
     `Refusals: ${ref || "none"}.`,
+    ...(Object.keys(s.probes).length ? ["Probe routines:", ...probeLines(s, names)] : []),
     "Cache reads and writes: BB's thread events carry no cache counts, so they are not recorded.",
   ].join("\n");
 }

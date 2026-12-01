@@ -767,6 +767,8 @@ export type CheckWhy = "clock" | "poke";
 export interface CheckResult {
   status: "skipped" | "quiet" | "changed" | "waiting" | "held" | "fired" | "failed" | "gone";
   note?: string;
+  /** B-183: why a held run waits. */
+  wait?: "settle" | "owner" | "cap" | "gap";
 }
 
 /**
@@ -774,6 +776,25 @@ export interface CheckResult {
  * routine's run when a watched chat moved and the guard allows. Inside the queue.
  */
 export async function checkProbe(
+  rt: Runtime,
+  slug: string,
+  p: Probe,
+  why: CheckWhy,
+  now: number,
+): Promise<CheckResult> {
+  const res = await checkProbeOnce(rt, slug, p, why, now);
+  // B-183: a check that read its sources, in metrics.jsonl (codes only, never text).
+  if (res.status !== "skipped" && res.status !== "gone")
+    rt.metric(slug, {
+      kind: "probe-check",
+      routine: p.routineId,
+      outcome: res.status,
+      ...(res.wait ? { wait: res.wait } : {}),
+    });
+  return res;
+}
+
+async function checkProbeOnce(
   rt: Runtime,
   slug: string,
   p: Probe,
@@ -1006,7 +1027,7 @@ export async function checkProbe(
       p.retryAt = iso(sg.until);
       p.counters.defers = (p.counters.defers ?? 0) + 1;
       await save(true);
-      return { status: "held", note: sg.why };
+      return { status: "held", note: sg.why, wait: sg.code };
     }
   }
   const caps = capsFor(rt, slug, now);
@@ -1025,7 +1046,7 @@ export async function checkProbe(
       );
     }
     await save(true);
-    return { status: "held", note: gate.why };
+    return { status: "held", note: gate.why, wait: gate.code === "gap" ? "gap" : "cap" };
   }
   // Fire. The marks read now become the cursor once the run settles.
   const cursorAfter: Record<string, string> = {};
@@ -1133,7 +1154,42 @@ export async function probeRunSettled(rt: Runtime, slug: string, task: Task): Pr
   if (!task.routine) return;
   const file = await loadProbes(rt, slug);
   const p = file.probes.find((x) => x.pending?.run === task.routine?.run);
-  if (p && settlePending(rt, slug, p, Date.now())) await saveProbes(rt, slug);
+  if (p && settlePending(rt, slug, p, Date.now())) {
+    await saveProbes(rt, slug);
+    await probeRunMetric(rt, slug, p.routineId, task);
+  }
+}
+
+/** B-183: how a probe-started run ended, and its tokens and cost when BB reports them. */
+export function probeRunOutcome(task: Task): "reported" | "quiet" | "question" | "failed" {
+  if (task.routine?.quiet || task.routine?.covered) return "quiet";
+  if (task.state === "failed" || task.state === "stopped") return "failed";
+  if (task.state === "needs_you") return "question";
+  return "reported";
+}
+
+async function probeRunMetric(rt: Runtime, slug: string, routine: string, task: Task) {
+  const outcome = probeRunOutcome(task);
+  let usage: { usedTokens?: number; cost?: { amount: number; currency: string } } | null = null;
+  if (task.threadId)
+    // At most 3 s: this runs in the agent's queue, and the numbers are optional.
+    usage = await Promise.race([
+      Promise.resolve()
+        .then(() => rt.sdk.threads.context({ threadId: task.threadId as string }))
+        .then((c) => (c?.usage ?? null) as typeof usage)
+        .catch(() => null),
+      new Promise<null>((r) => setTimeout(() => r(null), 3000).unref?.()),
+    ]);
+  rt.metric(slug, {
+    kind: "probe-run",
+    routine,
+    outcome,
+    desk: task.wake && outcome !== "quiet",
+    ...(typeof usage?.usedTokens === "number" ? { tokens: usage.usedTokens } : {}),
+    ...(usage?.cost && Number.isFinite(usage.cost.amount)
+      ? { cost: { amount: usage.cost.amount, currency: usage.cost.currency } }
+      : {}),
+  });
 }
 
 // ----- save from the chat ----------------------------------------------------------------

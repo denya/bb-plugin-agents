@@ -712,3 +712,26 @@ describe("B-182 runs", () => {
     expect(run.brief).not.toContain("synthetic");
   });
 });
+
+test("B-183: a probe check and a probe run land in metrics.jsonl with codes only", async () => {
+  const f = await setup();
+  await saveWatcher(f.rt, { sources: [{ kind: "wa-db", jids: [A] }], everyMinutes: 1 }, T0);
+  f.wa.add("z1", A, T0 + MINUTE);
+  await sweepProbes(f.rt, T0 + 2 * MINUTE); // held: settle
+  await sweepProbes(f.rt, T0 + 4 * MINUTE); // fired
+  const run = routineTasks(f.rt)[0] as Task;
+  await finish(f.rt, run);
+  const lines = (await readFile(join(f.rt.store.root, "metrics.jsonl"), "utf8"))
+    .trim()
+    .split("\n")
+    .map((l) => JSON.parse(l))
+    .filter((l) => String(l.kind).startsWith("probe-"));
+  expect(lines.map((l) => [l.kind, l.outcome, l.wait ?? null])).toEqual(
+    expect.arrayContaining([
+      ["probe-check", "held", "settle"],
+      ["probe-check", "fired", null],
+      ["probe-run", "reported", null],
+    ]),
+  );
+  expect(JSON.stringify(lines)).not.toContain("synthetic");
+});
