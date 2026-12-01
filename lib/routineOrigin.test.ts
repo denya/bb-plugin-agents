@@ -274,3 +274,57 @@ test("B-214 e2e: a routine worker's git commit card is denied, a draft and Notio
     rt.store.view("s").filter((e) => e.kind === "task" && e.event === "needs_you"),
   ).toHaveLength(0);
 });
+
+// Security's re-check of AGT-193 (medium, low).
+test("a routine-lineage ask may tell only routine work; other work stays as it is", async () => {
+  const { exchangeRefusal } = await import("./exchange.ts");
+  const { rt, store } = await fakeRuntime({});
+  await store.create(newAgentJson({ slug: "lead", name: "Lead" }), "Rules.");
+  store.require("s").tasks.tasks.push(
+    {
+      ref: "t_plain1",
+      title: "Notes",
+      state: "running",
+      where: { mode: "scratch" },
+      kind: "text",
+      revision: 1,
+    } as unknown as Task,
+    {
+      ref: "t_rtn001",
+      title: "Routine notes",
+      state: "running",
+      where: { mode: "scratch" },
+      kind: "text",
+      revision: 1,
+      exchange: { id: "x_r1", asker: "lead", depth: 1, chain: ["lead", "s"], origin: "routine" },
+    } as unknown as Task,
+  );
+  const e = await agentEntry(store, "routine");
+  startTurn(store.require("s").agent.frontDesk, e?.id ?? null);
+  expect(exchangeRefusal(rt, "s", "agents_task_tell", { ref: "t_plain1", message: "x" })).toContain(
+    "only add to work started for routine requests",
+  );
+  expect(
+    exchangeRefusal(rt, "s", "agents_task_tell", { ref: "t_rtn001", message: "x" }),
+  ).toBeNull();
+  // A clean agent ask keeps today's rules.
+  const clean = await agentEntry(store, "agent");
+  startTurn(store.require("s").agent.frontDesk, clean?.id ?? null);
+  expect(
+    exchangeRefusal(rt, "s", "agents_task_tell", { ref: "t_plain1", message: "x" }) ?? "",
+  ).not.toContain("routine");
+});
+
+test("tainted work leaves auto: accept-edits like routine work", async () => {
+  const { workerModeFor } = await import("./permission.ts");
+  const rt = { settings: { workerPermissionMode: "auto" as const } };
+  const base = { ref: "t_x", title: "x", state: "queued", revision: 1 } as unknown as Task;
+  expect(workerModeFor(rt, base)).toBe("auto");
+  expect(
+    workerModeFor(rt, {
+      ...base,
+      exchange: { id: "x_1", asker: "a", depth: 1, chain: ["a", "s"], tainted: true },
+    } as Task),
+  ).toBe("accept-edits");
+  expect(workerModeFor(rt, { ...base, fromRoutine: true } as Task)).toBe("accept-edits");
+});

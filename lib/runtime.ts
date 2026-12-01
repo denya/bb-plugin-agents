@@ -4426,11 +4426,7 @@ export class Runtime {
     interaction: Interaction,
   ): Promise<boolean> {
     // B-214: routine lineage stays out of auto; its cards go to the routine gate.
-    if (
-      !(task.provider ?? "").startsWith("acp-") ||
-      routineOrigin(task) ||
-      this.settings.workerPermissionMode !== "auto"
-    )
+    if (!(task.provider ?? "").startsWith("acp-") || workerModeFor(this, task) !== "auto")
       return false;
     const last = this.modeSteered.get(threadId) ?? 0;
     if (Date.now() - last < 5 * 60_000) return false;
