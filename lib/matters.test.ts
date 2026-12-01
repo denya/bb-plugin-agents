@@ -310,3 +310,93 @@ test("Hide keeps a matter's thread out of the sidebar on later uses; Keep as thr
   expect(updates.at(-1)).toMatchObject({ visibility: "visible", parentThreadId: null });
   expect(task.matter?.shown).toBe(true);
 });
+
+// ----- step 4: a successor thread on the same record -------------------------
+
+async function world4(thread: Record<string, unknown>, usedTokens: number | null) {
+  const updates: Array<Record<string, unknown>> = [];
+  const sends: string[] = [];
+  const { rt } = await fakeRuntime(
+    {
+      send: async (a: { threadId: string }) => sends.push(a.threadId),
+      update: async (a: Record<string, unknown>) => updates.push(a),
+      get: async ({ threadId }: { threadId: string }) => ({ id: threadId, ...thread }),
+      context: async () => ({ usage: usedTokens === null ? null : { usedTokens } }),
+    },
+    {
+      ...catalog,
+      providers: {
+        list: async () => [],
+        models: async () => ({
+          models: [
+            { id: "w", model: "w", displayName: "W", isDefault: true },
+            { id: "w2", model: "w2", displayName: "W2", isDefault: false },
+          ],
+          modelLoadError: null,
+        }),
+      },
+    },
+  );
+  rt.settings = { ...rt.settings, maxWorkers: 0 };
+  const rec = rt.store.require("s");
+  await userTurn(rt);
+  const first = await startTask(rt, "s", start("Ivanov form", { matter: "Ivanov NIE" }));
+  const task = rec.tasks.tasks.find((t) => t.ref === first.ref) as Task;
+  Object.assign(task, {
+    state: "done",
+    threadId: "thr_m1",
+    provider: "claude-code",
+    result: { status: "done", text: "Form filled.\nFILES:\n/x/form.pdf", turnId: "u1" },
+  });
+  await userTurn(rt, "дальше по Иванову");
+  return { rt, updates, sends, rec, task };
+}
+
+test("done 6: a full thread → a new thread on the same record, prev set, the old one not archived", async () => {
+  const { rt, updates, sends, rec, task } = await world4({ status: "idle" }, 130_000);
+  const out = await startTask(rt, "s", start("Ivanov passport", { matter: "Ivanov NIE" }));
+  expect(out.ref).toBe(task.ref);
+  expect(rec.tasks.tasks.filter((t) => t.matter?.key === "ivanov nie")).toHaveLength(1);
+  expect(task.matter?.prev).toEqual(["thr_m1"]);
+  expect(task.threadId).toBeNull();
+  expect(task.state).toBe("queued");
+  expect(task.recoveryNote).toContain("old one was full");
+  expect(task.brief).toContain("Earlier work on it ran in thread thr_m1");
+  expect(task.brief).toContain("FILES:\n/x/form.pdf");
+  expect(sends).toEqual([]);
+  expect(updates.some((u) => u.archived)).toBe(false);
+  void rt;
+});
+
+test("done 6: under the limit the same thread goes on; a provider change starts a new one", async () => {
+  const a = await world4({ status: "idle" }, 20_000);
+  await startTask(a.rt, "s", start("Ivanov passport", { matter: "Ivanov NIE" }));
+  expect(a.sends).toEqual(["thr_m1"]);
+  expect(a.task.matter?.prev).toBeUndefined();
+  const b = await world4({ status: "idle" }, 20_000);
+  const why = await (await import("./tasks.ts")).successorReason(
+    b.rt,
+    { ...b.task, threadId: "thr_m1" },
+    start("x", { provider: "codex" }),
+    null,
+  );
+  expect(why).toBe("provider");
+  const same = await (await import("./tasks.ts")).successorReason(
+    b.rt,
+    { ...b.task, threadId: "thr_m1" },
+    start("x", { provider: "claude-code", model: "other" }),
+    null,
+  );
+  expect(same).toBeNull();
+});
+
+test("done 5: an owner-archived matter thread closes the matter; the same key starts a new record with prev, the old thread untouched", async () => {
+  const { rt, updates, sends, rec, task } = await world4({ status: "idle", archivedAt: 1 }, 1_000);
+  const out = await startTask(rt, "s", start("Ivanov passport", { matter: "Ivanov NIE" }));
+  expect(out.ref).not.toBe(task.ref);
+  expect(task.matter?.closedAt).toBeTruthy();
+  const fresh = rec.tasks.tasks.find((t) => t.ref === out.ref) as Task;
+  expect(fresh.matter).toMatchObject({ key: "ivanov nie", prev: ["thr_m1"] });
+  expect(sends).toEqual([]);
+  expect(updates).toEqual([]);
+});

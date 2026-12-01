@@ -78,3 +78,28 @@ export function promoteToMatter(task: Task, now = new Date().toISOString()): boo
   task.matter = { key, title: task.title, uses: 2, lastUseAt: now };
   return true;
 }
+
+/** Why a matter goes on in a new thread (B-168 §7). */
+export type SuccessorWhy = "gone" | "full" | "provider" | "where";
+
+export function successorNote(why: SuccessorWhy): string {
+  switch (why) {
+    case "gone":
+      return "continued in a new thread (the old one is gone)";
+    case "full":
+      return "continued in a new thread (the old one was full)";
+    case "provider":
+      return "continued in a new thread (another model provider)";
+    case "where":
+      return "continued in a new thread (another place)";
+  }
+}
+
+/** The newest closed record of a matter, for the next record's `prev`. */
+export function lastClosedMatter(tasks: readonly Task[], key: string): Task | null {
+  let best: Task | null = null;
+  for (const t of tasks)
+    if (t.matter?.key === key && (t.matter.closedAt || t.state === "closed"))
+      if (!best || t.matter.lastUseAt > (best.matter?.lastUseAt ?? "")) best = t;
+  return best;
+}

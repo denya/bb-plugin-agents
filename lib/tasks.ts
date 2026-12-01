@@ -20,10 +20,13 @@ import { conversationLanguage, detectLanguage, languageOf } from "./language.ts"
 import {
   findMatter,
   hideMatterThread,
+  lastClosedMatter,
   matterApplies,
   matterKey,
   promoteToMatter,
+  type SuccessorWhy,
   showMatterThread,
+  successorNote,
 } from "./matters.ts";
 import { addNote, notesUsed, removeNote, replaceNote } from "./notes.ts";
 import { syncSessionMode } from "./permission.ts";
@@ -337,9 +340,23 @@ export async function startTask(
       ? scrub(args.matter.trim()).slice(0, 120)
       : null;
   const key = matterTitle ? matterKey(matterTitle) || null : null;
+  let prevChain: string[] | undefined;
   if (key) {
     const known = findMatter(record.tasks.tasks, key);
-    if (known) {
+    const why = known
+      ? await successorReason(rt, known, args, record.agent.frontDesk.turnPick)
+      : null;
+    if (known && why === "archived") {
+      // §8: the owner archived the matter's thread: the matter is closed there,
+      // and this use starts a new record that remembers the old thread.
+      known.matter.closedAt = new Date().toISOString();
+      await rt.store.saveTasks(slug);
+    }
+    const closed = known && why === "archived" ? known : lastClosedMatter(record.tasks.tasks, key);
+    if (closed?.matter)
+      prevChain = [...(closed.matter.prev ?? []), ...(closed.threadId ? [closed.threadId] : [])];
+    if (known && why && why !== "archived") return startSuccessor(rt, slug, known, args, why);
+    if (known && !why) {
       const out = await tellTask(rt, slug, {
         ref: known.ref,
         message: args.brief,
@@ -483,7 +500,17 @@ export async function startTask(
     ...(args.strictModel ? { strictModel: true } : {}),
     ...(place ? { computer: { place: place.place } } : {}),
     ...(section ? { section } : {}),
-    ...(key && matterTitle ? { matter: { key, title: matterTitle, uses: 1, lastUseAt: now } } : {}),
+    ...(key && matterTitle
+      ? {
+          matter: {
+            key,
+            title: matterTitle,
+            uses: 1,
+            lastUseAt: now,
+            ...(prevChain?.length ? { prev: prevChain } : {}),
+          },
+        }
+      : {}),
     wakeDelivery: null,
     brief,
     lastInstruction: null,
@@ -1293,4 +1320,137 @@ export async function setMatterThread(
   await rt.store.saveTasks(slug);
   rt.signal(slug, "task");
   return { ok: true };
+}
+
+/**
+ * B-168 §7: why a matter's next use needs a new thread on the same record, or
+ * null to go on in its thread. "archived": the owner closed the matter (§8).
+ */
+export async function successorReason(
+  rt: Runtime,
+  known: Task,
+  args: StartArgs,
+  pick: { provider: string } | null,
+): Promise<SuccessorWhy | "archived" | null> {
+  const threadId = known.threadId;
+  if (!threadId) return null;
+  let thread: { archivedAt?: unknown; deletedAt?: unknown };
+  try {
+    thread = (await rt.sdk.threads.get({ threadId })) as typeof thread;
+  } catch (err) {
+    // Only a thread BB says is not there is gone; any other failure keeps it.
+    return httpStatus(err) === 404 ? "gone" : null;
+  }
+  if (thread.deletedAt) return "gone";
+  if (thread.archivedAt) return "archived";
+  const provider = pick?.provider ?? args.provider;
+  if (provider && provider !== known.provider) return "provider";
+  if (Boolean(args.computer) !== Boolean(known.computer)) return "where";
+  if (args.where.mode !== "scratch" && JSON.stringify(args.where) !== JSON.stringify(known.where))
+    return "where";
+  let ctx: { usage?: { usedTokens?: number } | null } | null = null;
+  try {
+    ctx = await rt.sdk.threads.context({ threadId });
+  } catch {
+    ctx = null;
+  }
+  const used = ctx?.usage?.usedTokens;
+  if (typeof used === "number") return used >= rt.settings.resetAtTokens ? "full" : null;
+  // BB gives no token count for this thread: a long-used one counts as full.
+  return known.revision >= 12 ? "full" : null;
+}
+
+/**
+ * B-168 §7: the matter goes on in a new thread on the same record. The old
+ * thread is hidden and never archived; the brief carries what the new worker
+ * needs, and the old thread id to read.
+ */
+async function startSuccessor(
+  rt: Runtime,
+  slug: string,
+  task: Task & { matter: NonNullable<Task["matter"]> },
+  args: StartArgs,
+  why: SuccessorWhy,
+): Promise<{ ref: string; state: string; note: string }> {
+  const record = rt.store.require(slug);
+  const old = task.threadId as string;
+  const pick = record.agent.frontDesk.turnPick;
+  const asked = pick
+    ? { ...args, provider: pick.provider, model: pick.model, reasoning: pick.reasoning }
+    : args;
+  let provider = task.provider;
+  let model = task.model;
+  let label = task.modelLabel;
+  if (asked.provider || asked.model) {
+    const choice = await resolveModel(rt, asked);
+    if ("error" in choice) throw new Error(choice.error);
+    provider = choice.provider;
+    model = choice.model;
+    label = choice.label;
+  }
+  const where = why === "where" ? args.where : task.where;
+  const plan = await rt.planWhere(where);
+  if (typeof plan === "string") throw new Error(plan);
+  const lastResult = (task.result?.text ?? "").slice(0, 2_000);
+  const earlier = [
+    `This continues the matter «${task.matter.title}». Earlier work on it ran in thread ${old}: read it for context if you need to, never write there.`,
+    ...(task.lastInstruction
+      ? [`Its last instruction: ${task.lastInstruction.slice(0, 500)}`]
+      : []),
+    ...(lastResult ? [`Its last result:\n${lastResult}`] : []),
+  ].join("\n");
+  task.brief = `${args.brief.trim()}\n\n${earlier}\n${await briefFooter(rt, slug, { ...args, where }, null)}`;
+  // The old thread leaves the sidebar; the plugin never archives it.
+  if (task.matter.shown)
+    await rt.sdk.threads
+      .update({ threadId: old, visibility: "hidden" })
+      .catch((e) => rt.bb.log.warn(`hide old matter thread ${old}: ${String(e)}`));
+  rt.roles.delete(old);
+  const exchange = exchangeOfTurn(rt, slug);
+  task.matter.prev = [...(task.matter.prev ?? []), old];
+  task.matter.uses += 1;
+  task.matter.lastUseAt = new Date().toISOString();
+  task.matter.shown = false;
+  task.authorised = [...new Set((args.authorised ?? []).map((a) => a.trim()).filter(Boolean))];
+  task.turn = record.agent.frontDesk.turnEntryId ?? null;
+  if (exchange) task.exchange = exchange;
+  else delete task.exchange;
+  task.wake = args.wake ?? false;
+  task.attachments = args.attachments ?? [];
+  task.sources = args.sources ?? [];
+  task.provider = provider;
+  task.model = model;
+  task.modelLabel = label;
+  const reasoning = args.reasoning ?? pick?.reasoning;
+  if (reasoning) task.reasoning = reasoning;
+  task.where = where;
+  task.projectId = plan.projectId;
+  task.environmentId = null;
+  task.hostId = null;
+  delete task.handover;
+  task.lastInstruction = null;
+  task.revision += 1;
+  task.threadId = null;
+  task.eventCursor = 0;
+  task.state = "queued";
+  task.result = null;
+  task.needsYou = null;
+  task.startedAt = null;
+  task.finishedAt = null;
+  task.recoveryNote = successorNote(why);
+  await rt.store.saveTasks(slug);
+  await rt.store.appendLog(slug, `«${task.title}»: ${task.recoveryNote} (was ${old})`);
+  if (rt.liveCount(slug) < rt.settings.maxWorkers) {
+    const err = await rt.spawnWorker(slug, task);
+    if (err) throw new Error(err);
+  }
+  if (task.threadId && task.matter.uses >= 2)
+    await showMatterThread(rt, task).catch((e) =>
+      rt.bb.log.warn(`show matter thread ${task.threadId}: ${String(e)}`),
+    );
+  return {
+    ref: task.ref,
+    state: task.state,
+    note: `Matter «${task.matter.title}» ${task.recoveryNote}.`,
+  };
 }

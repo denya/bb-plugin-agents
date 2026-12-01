@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.62
+
+- When a matter's thread is full, gone, or the next turn needs another
+  model provider or place, the matter goes on in a new thread that carries
+  its last instruction, last result and files; the old thread is hidden,
+  never archived.
+- Archiving a matter's thread yourself closes the matter; the next work on
+  it starts fresh and remembers the old thread.
+
 ## 0.2.61
 
 - The second time an agent works on the same matter, its thread appears in
