@@ -25,7 +25,8 @@ export interface VisibilityPlan {
 }
 
 /**
- * On: show every hidden, unarchived work thread and remember it. Off: hide
+ * On: show every hidden, unarchived work thread not shown before and remember
+ * it (one the switch showed and the user hid again stays hidden). Off: hide
  * again what the switch showed and that is still visible outside a section.
  */
 export function planVisibility(
@@ -34,10 +35,18 @@ export function planVisibility(
   revealed: readonly string[],
 ): VisibilityPlan {
   if (on) {
+    // B-112: a thread the switch already showed and that is hidden now was
+    // hidden by hand: it stays hidden. Gone or archived ids leave the record.
+    const known = new Set(revealed);
     const show = workers
-      .filter((w) => !w.archivedAt && w.visibility !== "visible")
+      .filter((w) => !w.archivedAt && w.visibility !== "visible" && !known.has(w.id))
       .map((w) => w.id);
-    return { show, hide: [], revealed: [...new Set([...revealed, ...show])] };
+    const live = new Set(workers.filter((w) => !w.archivedAt).map((w) => w.id));
+    return {
+      show,
+      hide: [],
+      revealed: [...new Set([...revealed.filter((id) => live.has(id)), ...show])],
+    };
   }
   const byId = new Map(workers.map((w) => [w.id, w]));
   const hide = revealed.filter((id) => {
