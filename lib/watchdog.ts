@@ -1,3 +1,4 @@
+import type { EventRowLike } from "./turns.ts";
 // Worker watchdog (B-146): a model-free check of running work, run by the
 // 10-minute reconcile after the events were read (a late result wins). Pure:
 // the runtime reads the thread and the newest event, this decides.
@@ -55,6 +56,8 @@ export function diagnose(input: {
   // A limit waits for provider-retry's decision (the runtime settles it), and
   // a fresh provider error is provider-retry's for its first minute and a half.
   if (task.recovery?.phase === "deciding") return null;
+  // B-165: parked until a limit resets; the runtime goes on at `until`.
+  if (task.recovery?.step === "park") return null;
   if (task.recovery?.phase === "waiting" && now - Date.parse(task.recovery.since) < RETRY_GRACE_MS)
     return null;
   // Something waits in the thread's queue (provider-retry's own retry, a
@@ -109,4 +112,68 @@ export function permanentProvisioning(detail: string): boolean {
   return /invalid reference|does not exist|not found|no such|not a git repository|already exists|permission denied/i.test(
     detail,
   );
+}
+
+/** B-165 W7: denials in a row that stop a turn. */
+export const DENIAL_STREAK = 5;
+/** Rows W7 reads. */
+export const DENIAL_EVENT_TYPES = ["turn/started", "item/completed", "provider/warning"] as const;
+
+const recOf = (v: unknown): Record<string, unknown> =>
+  v !== null && typeof v === "object" ? (v as Record<string, unknown>) : {};
+
+/** A provider warning that a tool call was denied automatically. */
+export function isDenial(row: EventRowLike): boolean {
+  if (row.type !== "provider/warning") return false;
+  const d = recOf(row.data);
+  return /denied automatically/i.test(String(d.summary ?? d.message ?? ""));
+}
+
+/**
+ * B-165 W7: the newest turn's run of automatic denials with no completed tool
+ * step between them (an agent message or reasoning does not break it).
+ */
+export function denialStreak(
+  rows: readonly EventRowLike[],
+  from: { turnId: string | null; count: number } = { turnId: null, count: 0 },
+): { turnId: string | null; count: number } {
+  let { turnId, count } = from;
+  for (const r of rows) {
+    const t =
+      r.scope?.kind === "turn" && typeof r.scope.turnId === "string" ? r.scope.turnId : null;
+    if (r.type === "turn/started") {
+      turnId = t;
+      count = 0;
+    } else if (isDenial(r)) {
+      if (t && t !== turnId) {
+        turnId = t;
+        count = 0;
+      }
+      count += 1;
+    } else if (r.type === "item/completed") {
+      const kind = String(recOf(recOf(r.data).item).type ?? "");
+      if (kind !== "agentMessage" && kind !== "reasoning" && kind !== "userMessage") count = 0;
+    }
+  }
+  return { turnId, count };
+}
+
+/** B-165 parking: the reset is waited for when it is this close. */
+export const PARK_MAX_MS = 24 * 3_600_000;
+/** After the reset, a margin before the work goes on. */
+export const PARK_MARGIN_MS = 2 * 60_000;
+/** Unknown reset: tries at 30 min, then 2 h, then the work fails. */
+export const PARK_UNKNOWN_MS = [30 * 60_000, 2 * 3_600_000] as const;
+
+/**
+ * B-165: when parked work goes on, or null when it fails now (a reset more
+ * than 24 h away, or an unknown reset tried twice). `parks`: parks so far.
+ */
+export function parkUntil(resetsAtMs: number | null, parks: number, now: number): number | null {
+  if (resetsAtMs !== null) {
+    if (resetsAtMs - now > PARK_MAX_MS) return null;
+    return Math.max(resetsAtMs, now) + PARK_MARGIN_MS;
+  }
+  const wait = PARK_UNKNOWN_MS[parks];
+  return wait === undefined ? null : now + wait;
 }

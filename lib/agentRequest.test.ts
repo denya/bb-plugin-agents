@@ -303,3 +303,44 @@ test("B-144 / W5: an unanswered card is denied after 20 min, never pushed; own w
   await w.card(own, "int_o1", "bun run build");
   expect(w.pushes).toHaveLength(1);
 });
+
+test("B-144 / W5: four cards in one request push nothing; a replayed card is a no-op; the asker sees the full command", async () => {
+  const w = await world();
+  const t = await w.work(LEAD);
+  const long = `git commit -m "${"x".repeat(300)}" && git push origin main`;
+  for (let i = 1; i <= 4; i++) {
+    await w.card(t, `int_c${i}`, i === 1 ? long : `bun run build #${i}`);
+    if (i === 1) {
+      expect(t.needsYou?.text).toContain("Full command:");
+      expect(t.needsYou?.text).toContain("git push origin main");
+      await w.card(t, "int_c1", long); // the same card again
+    }
+    // Settle it so the next card arrives on running work.
+    t.state = "running";
+    t.needsYou = null;
+  }
+  expect(w.pushes).toEqual([]);
+  await drainReturns(w.rt);
+  expect(
+    w
+      .fromForge()
+      .filter((e) => e.sender.kind === "agent" && e.sender.returnOf?.kind === "question"),
+  ).toHaveLength(4);
+});
+
+test("B-144 / W5: a card that cannot be resolved goes to the user once", async () => {
+  const w = await world();
+  w.rt.sdk.threads.interactions.resolve = (async () => {
+    throw new Error("409 already resolved");
+  }) as never;
+  const t = await w.work(LEAD);
+  await w.card(t, "int_f1", "bun run build");
+  await drainReturns(w.rt);
+  w.rt.store.require(LEAD).agent.frontDesk.turnEntryId = w.fromForge().at(-1)?.id ?? null;
+  const r = await answerQuestion(w.rt, LEAD, {
+    id: t.needsYou?.questionId as string,
+    decision: "allow",
+  });
+  expect(r.state).toStartWith("refused: only the user answers this");
+  expect(w.pushes).toHaveLength(1);
+});

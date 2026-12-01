@@ -252,16 +252,58 @@ test("weekly limit: a new thread on Codex in the same workspace, with the handov
   expect(book["claude-code"]).toBeGreaterThan(Date.now());
 });
 
-test("no chain left and no queued retry: today's end with the limit wake", async () => {
-  const { rt, task } = await setup({ status: "idle" });
-  rt.settings = { ...rt.settings, fallbackChain: "", fallbackChainFable: "" };
+// A chain whose only model is the task's own: exhausted at the first limit.
+const ONLY_OWN = { fallbackChain: "claude-code/claude-opus-5-5", fallbackChainFable: "" };
+
+test("B-165: chain exhausted, no queued retry, unknown reset: parked 30 min, then 2 h, then the end with the limit wake", async () => {
+  const { rt, task, calls } = await setup({ status: "idle" });
+  rt.settings = { ...rt.settings, ...ONLY_OWN };
   let wakes = 0;
   rt.sendWake = async () => {
     wakes++;
   };
-  await outcome(rt, task, { error: "You've hit your weekly limit", errorCategory: "rate-limit" });
+  const limit = () =>
+    outcome(rt, task, { error: "You've hit your weekly limit", errorCategory: "rate-limit" });
+  await limit();
+  expect(task.state).toBe("running");
+  expect(task.recovery).toMatchObject({ phase: "waiting", step: "park" });
+  const first = Date.parse(task.recovery?.until as string) - Date.now();
+  expect(Math.round(first / 60_000)).toBe(30);
+  expect(task.recoveryNote).toContain("goes on by itself at");
+  // The watchdog leaves it alone; the time comes: the same thread goes on.
+  await rt.decideLimits("s", Date.now() + 29 * 60_000);
+  expect(calls.send.length).toBe(0);
+  await rt.decideLimits("s", Date.now() + 31 * 60_000);
+  expect(task.recovery).toBeNull();
+  expect(JSON.stringify(calls.send.at(-1))).toContain("The usage limit has reset");
+  expect(calls.spawn).toEqual([]);
+  await limit();
+  expect(Math.round((Date.parse(task.recovery?.until as string) - Date.now()) / 60_000)).toBe(120);
+  await rt.decideLimits("s", Date.now() + 121 * 60_000);
+  await limit();
   expect(task.state).toBe("failed");
   expect(wakes).toBe(1);
+});
+
+test("B-165: a known reset within 24 h parks until reset + 2 min; one beyond 24 h fails at once", async () => {
+  const { rt, task } = await setup({ status: "idle" });
+  rt.settings = { ...rt.settings, ...ONLY_OWN };
+  const reset = Date.now() + 3 * 3_600_000;
+  await outcome(rt, task, {
+    error: "You've hit your weekly limit",
+    errorCategory: "rate-limit",
+    blocked: { resetsAtMs: reset },
+  });
+  expect(Date.parse(task.recovery?.until as string)).toBe(reset + 2 * 60_000);
+  const far = await setup({ status: "idle" });
+  far.rt.settings = { ...far.rt.settings, ...ONLY_OWN };
+  far.rt.sendWake = async () => {};
+  await outcome(far.rt, far.task, {
+    error: "You've hit your weekly limit",
+    errorCategory: "rate-limit",
+    blocked: { resetsAtMs: Date.now() + 30 * 3_600_000 },
+  });
+  expect(far.task.state).toBe("failed");
 });
 
 test("no chain left but provider-retry queued its retry: the work waits for the reset", async () => {
@@ -435,4 +477,105 @@ test("B-140: a transient provisioning failure is retried once in a new thread, v
   });
   expect(calls.spawn.length).toBe(1);
   expect(task.state).toBe("failed");
+});
+
+// B-165 W7: a run of automatic denials in the running turn.
+const denial = (seq: number) => ({
+  seq,
+  type: "provider/warning",
+  scope: { kind: "turn", turnId: "u7" },
+  data: { summary: "Bash was denied automatically", details: "Classifier unavailable" },
+});
+
+test("W7: five denials in a row stop the turn once and say to use another approach", async () => {
+  const { rt, task, calls } = await setup({ status: "active" });
+  let rows: unknown[] = [
+    { seq: 1, type: "turn/started", scope: { kind: "turn", turnId: "u7" } },
+    denial(2),
+    denial(3),
+    {
+      seq: 4,
+      type: "item/completed",
+      scope: { kind: "turn", turnId: "u7" },
+      data: { item: { type: "commandExecution" } },
+    },
+    denial(5),
+    denial(6),
+    denial(7),
+    denial(8),
+  ];
+  rt.listEvents = (async () => rows) as never;
+  // Four after the completed step: not yet.
+  expect(await rt.store.run("s", () => rt.checkDenials("s", task))).toBe(false);
+  rows = [
+    ...rows,
+    {
+      seq: 9,
+      type: "item/completed",
+      scope: { kind: "turn", turnId: "u7" },
+      data: { item: { type: "agentMessage" } },
+    },
+    denial(10),
+  ];
+  expect(await rt.store.run("s", () => rt.checkDenials("s", task))).toBe(true);
+  expect(calls.stop).toEqual(["thr_w"]);
+  expect(JSON.stringify(calls.send.at(-1))).toContain("That approach is denied");
+  expect(task.recovery).toMatchObject({ cause: "denial", step: "continue" });
+  expect(task.model).toBe("claude-opus-5-5"); // never another model
+  // The stop's interruption is the recovery's own, not an end.
+  await outcome(rt, task, { status: "interrupted", error: null }, false);
+  expect(task.state).toBe("running");
+  // Once per turn.
+  task.recovery = null;
+  expect(await rt.store.run("s", () => rt.checkDenials("s", task))).toBe(false);
+  expect(calls.stop).toEqual(["thr_w"]);
+});
+
+test("B-165: with no chain set, a limit still ends with today's limit wake (no parking)", async () => {
+  const { rt, task } = await setup({ status: "idle" });
+  rt.settings = { ...rt.settings, fallbackChain: "", fallbackChainFable: "" };
+  let wakes = 0;
+  rt.sendWake = async () => {
+    wakes++;
+  };
+  await outcome(rt, task, { error: "You've hit your weekly limit", errorCategory: "rate-limit" });
+  expect(task.state).toBe("failed");
+  expect(wakes).toBe(1);
+});
+
+test("B-165: parked work holds no worker slot", async () => {
+  const { rt, task } = await setup({ status: "idle" });
+  expect(rt.liveCount("s")).toBe(1);
+  task.recovery = {
+    phase: "waiting",
+    cause: "limit",
+    step: "park",
+    since: new Date().toISOString(),
+    until: new Date(Date.now() + 60_000).toISOString(),
+  };
+  expect(rt.liveCount("s")).toBe(0);
+});
+
+test("W7 reads incrementally: a run split over two checks still counts", async () => {
+  const { rt, task, calls } = await setup({ status: "active" });
+  let rows: unknown[] = [
+    { seq: 1, type: "turn/started", scope: { kind: "turn", turnId: "u8" } },
+    { ...denial(2), scope: { kind: "turn", turnId: "u8" } },
+    { ...denial(3), scope: { kind: "turn", turnId: "u8" } },
+    { ...denial(4), scope: { kind: "turn", turnId: "u8" } },
+  ];
+  const asked: number[] = [];
+  rt.listEvents = (async (_t: string, after: number) => {
+    asked.push(after);
+    return (rows as Array<{ seq: number }>).filter((r) => r.seq > after);
+  }) as never;
+  expect(await rt.store.run("s", () => rt.checkDenials("s", task))).toBe(false);
+  rows = [
+    ...rows,
+    { ...denial(5), scope: { kind: "turn", turnId: "u8" } },
+    { ...denial(6), scope: { kind: "turn", turnId: "u8" } },
+  ];
+  expect(await rt.store.run("s", () => rt.checkDenials("s", task))).toBe(true);
+  expect(asked).toEqual([0, 4]);
+  expect(calls.stop).toEqual(["thr_w"]);
 });

@@ -51,6 +51,8 @@ export function chainAfter(rows: readonly Link[][], provider: string, model: str
 export interface NextInput {
   task: Pick<Task, "provider" | "model" | "kind"> & {
     attempts?: Task["attempts"];
+    avoid?: Task["avoid"];
+    strictModel?: Task["strictModel"];
   };
   rows: readonly Link[][];
   scope: "model" | "account";
@@ -73,6 +75,9 @@ export function nextLink(input: NextInput): NextChoice {
   const { task, rows, scope } = input;
   if (task.kind === "image")
     return { link: null, skipped: [], never: "image work never changes model" };
+  if (task.strictModel)
+    return { link: null, skipped: [], never: "this work keeps its model (strictModel)" };
+  const avoid = task.avoid ?? [];
   const tried = new Set<string>([`${task.provider}/${task.model}`]);
   for (const a of task.attempts ?? []) tried.add(`${a.provider}/${a.model}`);
   const skipped: string[] = [];
@@ -81,6 +86,10 @@ export function nextLink(input: NextInput): NextChoice {
     // A provider-only link counts as tried once any model of that provider ran the work.
     if (l.model ? tried.has(key) : [...tried].some((t) => t.startsWith(`${l.provider}/`))) {
       skipped.push(`${key}: already tried`);
+      continue;
+    }
+    if (avoid.some((a) => (a.includes("/") ? a === key : a === l.provider))) {
+      skipped.push(`${key}: avoided for this work`);
       continue;
     }
     if (scope === "account" && l.provider === task.provider) {

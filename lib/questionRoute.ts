@@ -193,13 +193,19 @@ async function decideCard(
 ): Promise<void> {
   const q = task.needsYou;
   if (!q?.interactionId || !task.threadId) return;
+  // The decision the card offers: allow once (or for the session if that is all), or deny.
+  const card = (await rt.sdk.threads.interactions
+    .get({ threadId: task.threadId, interactionId: q.interactionId })
+    .catch(() => null)) as { payload?: { availableDecisions?: string[] } } | null;
+  const offered = card?.payload?.availableDecisions ?? ["allow_once", "deny"];
+  const allow = offered.includes("allow_once") ? "allow_once" : "allow_for_session";
+  if (decision === "allow" && !offered.includes(allow))
+    throw new Error("The card offers no allow decision.");
   await rt.sdk.threads.interactions.resolve({
     threadId: task.threadId,
     interactionId: q.interactionId,
     resolution:
-      decision === "allow"
-        ? { decision: "allow_once", grantedPermissions: null }
-        : { decision: "deny" },
+      decision === "allow" ? { decision: allow, grantedPermissions: null } : { decision: "deny" },
   });
   if (q.entryId) await rt.settleQuestionEntry(owner, q.entryId, how.settle, how.by);
   task.state = "running";
@@ -287,10 +293,19 @@ export async function answerQuestion(
           throw new Error(
             "Only the agent that asked for this work decides its approval card; pass it up or leave it to the user.",
           );
-        await decideCard(rt, held.owner, t, args.decision as "allow" | "deny", {
-          by: holderName,
-          settle: "answered",
-        });
+        try {
+          await decideCard(rt, held.owner, t, args.decision as "allow" | "deny", {
+            by: holderName,
+            settle: "answered",
+          });
+        } catch (err) {
+          // The card could not be decided from here: it goes to the user, once.
+          rt.bb.log.warn(
+            `card decide ${t.ref}: ${err instanceof Error ? err.message : String(err)}`,
+          );
+          await toUser(rt, held.owner, t);
+          return { user: "the card could not be decided from here" };
+        }
         return { answered: true };
       }
       const entryId = t.needsYou?.entryId;
@@ -354,10 +369,13 @@ export async function escalateQuestions(
       if (!alive(rt, q.askedOf)) await advanceQuestion(rt, owner, task, q.askedOf);
       else if (Number.isFinite(since) && now - since >= CARD_DENY_MS)
         await decideCard(rt, owner, task, "deny", { by: "no answer", settle: "moved on" }).catch(
-          (err) =>
+          async (err) => {
             rt.bb.log.warn(
               `card deny ${task.ref}: ${err instanceof Error ? err.message : String(err)}`,
-            ),
+            );
+            // Nobody could decide it: the user is told, once.
+            await toUser(rt, owner, task);
+          },
         );
       continue;
     }
