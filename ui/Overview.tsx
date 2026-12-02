@@ -28,6 +28,7 @@ import {
 } from "./AgentMenu.tsx";
 import { RoutinesWaitLine } from "./AllRoutines.tsx";
 import { Avatar } from "./Avatar.tsx";
+import { DeletedBanner } from "./DeletedBanner.tsx";
 import { useListDrag } from "./listDrag.ts";
 import { UnreadMark } from "./UnreadMark.tsx";
 
@@ -322,6 +323,7 @@ export function AgentsOverview({
             </button>
           </div>
         ) : null}
+        <DeletedBanner />
         {summary ? <p className="px-3 pb-1 text-xs text-muted-foreground">{summary}</p> : null}
         <div className="px-2">
           <RoutinesWaitLine />
