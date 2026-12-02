@@ -55,7 +55,7 @@ import {
   isSandbox,
   type Runtime,
 } from "./runtime.ts";
-import { scrub } from "./scrub.ts";
+import { maskSecrets, scrub } from "./scrub.ts";
 import { resolveSidebarSection, showInSection } from "./sidebarSection.ts";
 import { mattersTable, openMatters, recentTable, recentTasks, taskTable } from "./stateblock.ts";
 import { close, requeue, revive, reviveForFollowup, stopLive, stopUnstarted } from "./taskLife.ts";
@@ -315,11 +315,21 @@ export function behalfLine(rt: Runtime, slug: string, why?: string): string {
           : sender?.kind === "cli"
             ? `a command outside BB, through the agent «${name(slug)}»`
             : `the agent «${name(slug)}» itself, going on with earlier work`;
-  const reason = scrub(why ?? "")
+  // Security's 0.5.0 review: why is the front desk's text inside a trusted
+  // footer, so no control, format or separator characters, no secrets, no
+  // footer phrases, cut on code points, and quoted.
+  const cleaned = maskSecrets(scrub(why ?? ""))
+    .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ")
     .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 200);
-  return `On whose behalf: ${who}.${reason ? ` Why: ${reason.replace(/[.\s]+$/, "")}.` : ""}`;
+    .trim();
+  const reason = /on whose behalf|authori[sz]ed|outside actions|result language/i.test(cleaned)
+    ? ""
+    : [...cleaned]
+        .slice(0, 200)
+        .join("")
+        .replace(/[«»]/g, '"')
+        .replace(/[.\s]+$/, "");
+  return `On whose behalf: ${who}.${reason ? ` Why, as the front desk put it: «${reason}».` : ""}`;
 }
 
 async function briefFooter(
@@ -801,6 +811,8 @@ export async function tellTask(
         ]
       : []),
     ...(fileNames.length ? [`Attached files: ${fileNames.join(", ")}`] : []),
+    // Security's 0.5.0 review: a follow-up says whose request it is too.
+    behalfLine(rt, slug),
     ...(granted.length
       ? [
           `Authorised outside actions for this follow-up: ${granted.map((a) => `«${a}»`).join("; ")}`,
