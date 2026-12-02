@@ -391,15 +391,12 @@ describe("CLI routine fire", () => {
       "started",
     );
   });
-  test("refused from the plugin's own threads: a front desk or a routine run cannot fire routines", async () => {
+  test("owner 02.12: a front desk fires a routine on the user's word; a routine run cannot fire routines", async () => {
     const { rt, spawned } = await setup();
     const saved = await hookRoutine(rt);
-    await expect(
-      cliFire(rt, "s", { routine: saved.id, callerThreadId: "thr_fd" }, NOW),
-    ).rejects.toMatchObject({
-      code: "routine_fire_refused",
-    });
-    await cliFire(rt, "s", { routine: saved.id }, NOW);
+    expect(
+      (await cliFire(rt, "s", { routine: saved.id, callerThreadId: "thr_fd" }, NOW)).result.status,
+    ).toBe("started");
     finish(rt);
     // The run's own worker thread tries to fire again.
     await expect(
@@ -430,6 +427,7 @@ describe("CLI routine fire", () => {
       ...ctx,
       threadId: "thr_fd",
     });
-    expect(JSON.parse(refused.stdout ?? "{}").error.code).toBe("routine_fire_refused");
+    // Owner 02.12: the front desk may fire; the clock's checks still hold (busy here).
+    expect(JSON.parse(refused.stdout ?? "{}").error.code).toBe("routine_busy");
   });
 });

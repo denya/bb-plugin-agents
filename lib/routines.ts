@@ -58,6 +58,7 @@ import {
   resolveModel,
   workDirName,
 } from "./tasks.ts";
+import { threadAgent } from "./threadAgent.ts";
 import {
   LIMITS,
   notesLimitOf,
@@ -1846,8 +1847,7 @@ const CLI_CODES: Record<FireCode, string> = {
 /**
  * `bb agents routine fire`: the clock's path through fireRoutine (pause,
  * floor, budget, scope check, slot cap), never the manual bypass. Refused from
- * the plugin's own threads, so a routine run cannot fire routines. Takes the
- * agent's queue.
+ * routine lineage, so a routine run cannot fire routines. Takes the agent's queue.
  */
 export async function cliFire(
   rt: Runtime,
@@ -1855,12 +1855,17 @@ export async function cliFire(
   args: CliFireArgs,
   now = Date.now(),
 ): Promise<{ routine: Routine; result: FireResult }> {
-  if (args.callerThreadId && pluginThread(rt, args.callerThreadId))
-    throw new RoutineCliError(
-      "Routines cannot be fired from the Agents plugin's own threads (front desks, workers, routine runs).",
-      "routine_fire_refused",
-      "Ask the user in the agent's chat, or run the command from a terminal.",
-    );
+  // Owner 02.12: an agent re-runs a routine when the user asks it to (front desk
+  // or its direct work); never from routine lineage, so a run cannot fire runs.
+  if (args.callerThreadId && pluginThread(rt, args.callerThreadId)) {
+    const who = threadAgent(rt, args.callerThreadId);
+    if (!who.agent || who.routineOrigin)
+      throw new RoutineCliError(
+        "Routines cannot be fired from a routine run or work it started.",
+        "routine_fire_refused",
+        "Say so in your result; the user or the agent's front desk fires it.",
+      );
+  }
   const key = args.key?.trim();
   if (key !== undefined && !/^[\w.:-]{1,80}$/.test(key))
     throw new RoutineCliError("--key: 1–80 letters, digits, '.', ':', '_' or '-'.", "usage");

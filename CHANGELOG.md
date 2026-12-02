@@ -1,8 +1,14 @@
 # Changelog
 
-## 0.4.6 — 2026-12-02
+## 0.4.7 — unreleased
 
 - Security's audit of 0.4.5 (two medium, lows): in routine SQL a literal is never a qualifier (`ON a.chat_id = 'a'.chat_id` made a cartesian product) or the table after IN; replace, hex, group_concat, string_agg and char may not grow text inside one another (nested replace took 1.7 GB); bytecode, tables_used, completion and dbstat are refused (AGT-214).
+||||||| e35f4213
+
+## 0.4.6 — 2026-12-02
+
+- Owner's audit of the plugin's limits (02.12), second part of AGT-224: an agent re-runs a routine when you ask (`bb agents routine fire` from its front desk or direct work, through the clock's checks; never from a routine run).
+- Security's read of 0.4.4: a routine still never changes a calendar (invitations go to people), starts work outside itself (new threads, sessions, workflows, task dispatch, automations), sends through the Gmail API, Resend, Postmark, ntfy, smtplib, swaks or mutt, or writes git hooks; tool names in camelCase or plural and `send_draft`-like names are caught. `bb agents create` from an agent's thread takes no bound folders, no plugin-team name and no plugin-expert preset.
 
 ## 0.4.5 — 2026-12-02
 
