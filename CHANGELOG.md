@@ -1,8 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.4.4 — 2026-12-02
 
 - Security's 0.4.3 review (AGT-214): routine SQL takes no cartesian product (no comma in a FROM list, no CROSS or NATURAL join, every JOIN with `ON <column> = <other column>` or USING, at most three FROMs); while other work for a request still runs, results past the cap of 3 still arrive but no longer wake the asker.
+- Security's delta review of 0.4.3 (medium): a CTE whose body names itself is refused in routine SQL, since SQLite makes it recursive without the word RECURSIVE.
 
 ## 0.4.3 — 2026-12-02
 

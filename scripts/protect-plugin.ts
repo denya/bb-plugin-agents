@@ -2089,12 +2089,38 @@ export function sqlReads(sql: string): boolean {
   // one of these.
   for (const m of bare.matchAll(/([A-Za-z_][A-Za-z0-9_]*)\s*\(/g))
     if (!SQL_CALLS.has((m[1] as string).toLowerCase())) return false;
-  if (!joinsBounded(bare)) return false;
+  if (!joinsBounded(bare) || selfReferringCte(bare)) return false;
   const stmts = bare
     .split(";")
     .map((x) => x.trim())
     .filter(Boolean);
   return stmts.length > 0 && stmts.every((x) => /^(select|with)\b/i.test(x));
+}
+
+/**
+ * Security's delta review of 0.4.3 (medium): SQLite makes a CTE recursive when
+ * its body names itself, with or without the word RECURSIVE, so
+ * `WITH c AS (SELECT 1 x UNION ALL SELECT x FROM c) SELECT count(*) FROM c`
+ * runs forever. A CTE whose body names the CTE is refused.
+ */
+function selfReferringCte(bare: string): boolean {
+  for (const m of bare.matchAll(
+    /\b([A-Za-z_][A-Za-z0-9_]*)\s+as\s+(?:not\s+)?(?:materialized\s+)?\(/gi,
+  )) {
+    const name = (m[1] as string).toLowerCase();
+    let depth = 0;
+    let end = bare.length;
+    for (let i = (m.index ?? 0) + m[0].length - 1; i < bare.length; i++) {
+      if (bare[i] === "(") depth++;
+      else if (bare[i] === ")" && --depth === 0) {
+        end = i;
+        break;
+      }
+    }
+    const body = bare.slice((m.index ?? 0) + m[0].length, end).toLowerCase();
+    if (new RegExp(`(^|[^a-z0-9_])${name}([^a-z0-9_]|$)`).test(body)) return true;
+  }
+  return false;
 }
 
 /**

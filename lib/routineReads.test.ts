@@ -476,3 +476,19 @@ test("AGT-214: no cartesian product in routine SQL; equi-joins and subqueries st
   ])
     expect(sqlReads(bad)).toBe(false);
 });
+
+test("0.4.4: a CTE that names itself is refused (recursive without the word)", () => {
+  expect(
+    sqlReads("WITH c AS (SELECT 1 AS x UNION ALL SELECT x FROM c) SELECT count(*) FROM c"),
+  ).toBe(false);
+  expect(
+    sqlReads("WITH c AS MATERIALIZED (SELECT 1 x UNION ALL SELECT x + 1 FROM c) SELECT 1 FROM c"),
+  ).toBe(false);
+  expect(sqlReads("WITH a AS (SELECT 1 x), b AS (SELECT x FROM b) SELECT 1 FROM a")).toBe(false);
+  expect(
+    sqlReads(
+      "WITH a AS (SELECT chat_id FROM messages), b AS (SELECT chat_id FROM a) SELECT count(*) FROM b",
+    ),
+  ).toBe(true);
+  expect(sqlReads("SELECT cast(chat_id AS text) FROM messages LIMIT 1")).toBe(true);
+});
