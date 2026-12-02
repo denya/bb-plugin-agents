@@ -1,0 +1,83 @@
+// AGT-266 (owner 02.12, Architect's design §3 tests 6–10): the hook stops exactly
+// three things — a message to a person, publishing private data, a delete that cannot
+// be undone — each without the user's grant, plus edits of the hook itself.
+import { expect, test } from "bun:test";
+import { decide } from "../scripts/protect-plugin.ts";
+
+const H = "/u";
+const conf = {
+  home: H,
+  repo: `${H}/code/bb-plugin-agents`,
+  project: "proj_plugin",
+  agentsRoot: `${H}/.bb/agents`,
+  worktrees: [],
+};
+type W = Record<string, unknown> | null;
+const worker: W = { agent: "tech", pluginTeam: false, routineOrigin: false };
+const routine: W = { agent: "tech", pluginTeam: false, routineOrigin: true };
+const granted: W = { ...worker, grants: ["people", "publish", "destroy"] };
+const call = (tool: string, input: Record<string, unknown>, who: W) =>
+  decide(
+    { tool_name: tool, tool_input: input, cwd: `${H}/work` } as never,
+    conf as never,
+    () => who as never,
+    {
+      projectId: "proj_other",
+    },
+  );
+const sh = (command: string, who: W, off = false) =>
+  call("Bash", { command, dangerouslyDisableSandbox: off }, who);
+
+test("ban people: sends to a person are denied without a grant and pass with one; drafts pass", () => {
+  for (const who of [worker, routine]) {
+    expect(call("mcp__telegram-mcp__send_message", {}, who)).toContain("needs the user's own yes");
+    expect(sh("curl -s -d text=hi https://api.telegram.org/bot1/sendMessage", who)).toContain(
+      "needs the user's own yes",
+    );
+    expect(call("mcp__x-twitter__post_tweet", {}, who)).not.toBeNull();
+  }
+  expect(call("mcp__telegram-mcp__send_message", {}, granted)).toBeNull();
+  for (const t of [
+    "mcp__telegram-mcp__save_draft",
+    "mcp__telegram-mcp__clear_draft",
+    "mcp__telegram-mcp__remove_reaction",
+    "mcp__claude_ai_Gmail__create_draft",
+  ])
+    expect(call(t, {}, routine)).toBeNull();
+});
+
+test("ban publish and ban destroy fire; recoverable trash passes", () => {
+  expect(sh("npm publish", worker)).toContain("publishing");
+  expect(call("mcp__telegram-mcp__delete_chat_history", {}, worker)).toContain("cannot be undone");
+  expect(call("mcp__hindsight__delete_bank", {}, worker)).toContain("cannot be undone");
+  expect(call("mcp__claude_ai_Gmail__trash_thread", {}, worker)).toBeNull();
+  expect(call("mcp__hindsight__delete_bank", {}, granted)).toBeNull();
+});
+
+test("tamper: the installed hook and Claude settings stay as they are, for every thread", () => {
+  for (const who of [worker, granted, { agent: null, pluginTeam: false }]) {
+    expect(call("Edit", { file_path: `${H}/.claude/hooks/protect-plugin.ts` }, who)).toContain(
+      "protect hook",
+    );
+    expect(call("Write", { file_path: `${H}/.claude/settings.json` }, who)).toContain(
+      "protect hook",
+    );
+  }
+});
+
+test("everything else passes: the plugin repo, IDENTITY.md, CLAUDE.md, scripts outside the sandbox, Cyrillic", () => {
+  expect(call("Edit", { file_path: `${conf.repo}/lib/x.ts` }, worker)).toBeNull();
+  expect(call("Write", { file_path: `${H}/.bb/agents/lead/IDENTITY.md` }, worker)).toBeNull();
+  expect(call("Edit", { file_path: `${H}/code/x/CLAUDE.md` }, routine)).toBeNull();
+  expect(sh("python3 -c 'print(1)'", worker, true)).toBeNull();
+  expect(sh("/Applications/UTM.app/Contents/MacOS/utmctl delete old-vm", routine, true)).toBeNull();
+  expect(sh("bb agents handoff forge 'Сделай карточки задач'", worker)).toBeNull();
+  expect(sh("bb agents ask 'Plan Reviewer' 'Проверь «Дом»'", routine)).toBeNull();
+  expect(sh(`cd ${conf.repo} && sed -n 1,5p README.md`, worker)).toBeNull();
+});
+
+test("outage: no answer about the thread blocks nothing but the bans", () => {
+  expect(call("Edit", { file_path: `${conf.repo}/lib/x.ts` }, null)).toBeNull();
+  expect(sh("bb agents progress 'готово'", null)).toBeNull();
+  expect(call("mcp__telegram-mcp__send_message", {}, null)).not.toBeNull();
+});

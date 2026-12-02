@@ -3250,81 +3250,77 @@ function gitControlled(c: string, home: string): boolean {
 }
 
 /** The deny reason for this thread, or null to allow. */
+/** AGT-266: the only three things the hook stops (Architect's design, decision 1). */
+export type Ban = "people" | "publish" | "destroy";
+
+/** Deletes that cannot be undone (recoverable trash, drafts and reactions are not). */
+const BAN_DESTROY = /(^|[_-])(delete|purge|wipe|destroy|erase|drop|truncate)(s|es)?([_-]|$)/i;
+const BAN_OK = /(^|[_-])(clear_draft|remove_reaction|delete_draft)([_-]|$)/i;
+
+/** AGT-266: which of the three bans a call hits (null: none; everything else passes). */
+export function banOf(t: Target): Ban | null {
+  if (t.kind !== "send") return null;
+  if (t.what === GIT_DIR_WRITE || t.what.startsWith(BB_ESCAPE_WHAT)) return null;
+  if (t.what.startsWith("mcp__")) {
+    if (!mcpPeople(t.what)) return null;
+    const raw = (/^mcp__.+?__(.+)$/.exec(t.what)?.[1] ?? "").replace(/([a-z0-9])([A-Z])/g, "$1_$2");
+    if (BAN_OK.test(raw)) return null;
+    if (BAN_DESTROY.test(raw)) return "destroy";
+    if (
+      /(^|[_-])trash|archive|remove|clear|cancel|invalidate|unlink([_-]|$)/i.test(raw) &&
+      !PEOPLE_WORDS.test(raw)
+    )
+      return null;
+    if (ESCAPE_WORDS.test(raw) && !PEOPLE_WORDS.test(raw)) return null;
+    return "people";
+  }
+  if (/^(npm|pnpm|yarn|bun|cargo|uv|poetry|twine|gem) (publish|upload|push)$/.test(t.what))
+    return "publish";
+  return bashPeople(t.what) ? "people" : null;
+}
+
+/** AGT-266: the tamper zone — editing it would switch the three bans off. */
+const TAMPER =
+  /\.claude\/hooks\/protect-plugin|\.claude\/settings(\.local)?\.json|\.bb\/agents-work\/threads/;
+
+/** The bans a thread's work may pass: its grants, or (one release) every ban on old approval. */
+function grantsOf(who: Who | null): Ban[] {
+  if (!who) return [];
+  const g = (who as Who & { grants?: unknown }).grants;
+  if (Array.isArray(g))
+    return g.filter((x): x is Ban => x === "people" || x === "publish" || x === "destroy");
+  return who.userApproved ? ["people", "publish", "destroy"] : [];
+}
+
+/**
+ * AGT-266 (owner 02.12, Architect's design §5): tamper → deny; a ban without a
+ * matching grant → deny; everything else passes, in any language, outside the
+ * sandbox or not, whoever's thread it is (a failed lookup only means no grants).
+ */
 export function verdict(
   t: Target,
   who: Who | null,
-  env: { projectId: string },
-  conf: Conf,
+  _env: { projectId: string },
+  _conf: Conf,
 ): string | null {
-  // AGT-211: reading a message source. Routine work opens only the archives the
-  // setting telegramArchives names; other work was never held here.
   if (t.kind === "read") {
-    // A routine's read of an archive of telegramArchives (or an exact MCP read) is fine.
-    if (who?.routineOrigin && (!t.db || archiveAllowed(t.db, who.readArchives ?? [], conf.home)))
-      return null;
-    // Otherwise exactly the checks of a direct request (an MCP read had none).
     for (const o of t.ordinary ?? []) {
-      const why = verdict(o, who, env, conf);
+      const why = verdict(o, who, _env, _conf);
       if (why) return why;
     }
     return null;
   }
-  if (!who) return "the plugin could not tell whose thread this is, so a guarded step is denied";
-  // P0 (Lead 02.12 14:13): work the user approved is never blocked here. What stays,
-  // for all work: no message to another person without the user's own yes (routine
-  // sends below; a direct send goes through the send check and its card), no
-  // destructive delete of the user's data (routineDenied), and no private data in
-  // the public repository (scripts/privacy-guard.ts, not this hook).
-  // The plugin's code and the agents' configuration (IDENTITY.md …) stay the plugin
-  // team's (AGT-263: an agent changes its own description only through its desk).
-  if (who.userApproved && t.kind !== "zone") {
-    if (t.kind === "send" && who.routineOrigin) {
-      const people = routineDenied(t);
-      if (people)
-        return `even approved work never writes to people or deletes the user's data without the user's own yes (${people}); save a draft and put it in the result`;
-    }
-    return null;
-  }
-  // Lead 0.4.2: routines, and non-team workers near bb or a guarded place, run
-  // one plain command; the owner's own threads and the plugin team are not held to it.
-  // Owner 02.12 10:22: routine lineage is held to the same strict form as the
-  // agent's direct work (no extra one-plain-command rule for routines).
-  if (t.kind === "strict") {
-    if (t.teamOk && who.routineOrigin && who.pluginTeam && repoInRoutineFolders(who, conf))
-      return null;
-    if (!who.pluginTeam && who.agent && t.sensitive)
-      return `near bb or the plugin a command runs plain, with no ${t.what}`;
-    return null;
-  }
-  // Code work in the repository by a plugin-team routine bound to its root.
-  if (t.routineCode && who.routineOrigin && who.pluginTeam && repoInRoutineFolders(who, conf))
-    return null;
-  // Owner 02.12 10:22: routine lineage sends, opens, logs in, clicks and runs as a
-  // direct request does; only a message to another person or a delete stays denied.
-  if (t.kind === "send") {
-    const people = who.routineOrigin ? routineDenied(t) : null;
-    return people
-      ? `a routine run (or work it started) never writes to people or deletes the user's data without the user's yes (${people}); save a draft and put it in the result`
-      : null;
-  }
-  if (who.routineOrigin && (t.kind === "zone" || t.kind === "unsandboxed")) {
-    // A plugin-team routine bound to the repository (or a worktree) root may change
-    // the repository and its worktrees; nothing else, and never outside the sandbox.
-    if (t.kind === "zone" && t.zone === "repo" && who.pluginTeam && repoInRoutineFolders(who, conf))
-      return null;
-    return `routine work never changes the plugin or agent configuration (${t.what})`;
-  }
-  if (who.pluginTeam) return null;
-  // AGT-231: work the user approved runs outside the sandbox as they asked.
-  if (t.kind === "unsandboxed" && who.userApproved && !who.routineOrigin) return null;
-  if (!who.agent) {
-    // The owner's own threads: the plugin's project may change it; scripts are theirs.
-    if (t.kind === "unsandboxed") return null;
-    if (conf.project && env.projectId === conf.project) return null;
-  }
-  return t.kind === "unsandboxed"
-    ? `${t.what}: run it inside the sandbox, or, when the user approved this work, have the agent start it with that approval in \`authorised\` (work with an approval runs outside the sandbox)`
-    : `plugin-team work only (${who.agent ?? "no agent"}: ${t.what})`;
+  if (t.kind === "zone" && TAMPER.test(t.what))
+    return `the protect hook and its records stay as they are (${t.what}); ask the user to change them`;
+  const ban = banOf(t);
+  if (!ban || grantsOf(who).includes(ban)) return null;
+  const what =
+    ban === "people"
+      ? "a message to a person"
+      : ban === "publish"
+        ? "publishing to a public place"
+        : "a delete that cannot be undone";
+  return `${what} needs the user's own yes (${t.what}); save a draft and ask the user`;
 }
 
 /**
