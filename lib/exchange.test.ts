@@ -1458,6 +1458,7 @@ test("AGT-216: a request quoting the user's message passes the pair cap; agent c
   expect(sent).toEqual({ state: "sent" });
   const item = rt.store.require("sandbox-a").exchanges.items.at(-1);
   expect(item).toMatchObject({ userErrand: u.id, userSource: { entryId: u.id } });
+  expect((item?.source?.quote.length ?? 0) <= 1500).toBe(true);
   // At most 3 such asks to one agent per user message.
   for (let i = 0; i < 2; i++)
     expect(

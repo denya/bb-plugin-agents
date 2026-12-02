@@ -963,7 +963,12 @@ export async function ask(
         ...(sent.tainted ? { tainted: true } : {}),
         ...(w ? { forTask: w.ref } : {}),
         ...(errand && errandEntry ? { userErrand: errandEntry } : {}),
-        source: { label: src.label, quote: src.quote.slice(0, RETURN_TEXT_MAX) },
+        // Security's review of 1f92d456 (low): the user's words are kept at
+        // SOURCE_MAX as before; a work result (`about`) up to RETURN_TEXT_MAX.
+        source: {
+          label: src.label,
+          quote: src.quote.slice(0, "user" in src && src.user ? SOURCE_MAX : RETURN_TEXT_MAX),
+        },
         // Security 02.12 (high): the user's words ride only on a clean request of
         // the user's own turn; never on tainted work or a say, thread or routine turn.
         ...(userQuoted && "user" in src && src.user ? { userSource: src.user } : {}),
