@@ -793,6 +793,14 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         .describe(
           "true when the plugin asked whether this is a follow-up and it is not: another client or matter, or it needs files, sources, another model or a wake that a follow-up cannot carry",
         ),
+      why: z
+        .string()
+        .min(1)
+        .max(200)
+        .optional()
+        .describe(
+          "One line on what this work serves, in the user's terms, e.g. «so the user can file a permit renewal before the 15th». The worker's brief shows it next to whose behalf the work runs on",
+        ),
       matter: z
         .string()
         .min(1)
