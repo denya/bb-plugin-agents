@@ -2,6 +2,8 @@
 
 ## 0.4.5 — unreleased
 
+- An answer or work result that goes back to the agent that asked for it arrives whole, up to 30,000 characters, at its front desk too (late results included); before, a front desk got every result cut at 1,500 characters with «…», and a result over 6,000 ended in «the rest is in the work», which the asking agent cannot open (AGT-215).
+- A request the user told the agent to send passes the limit of 3 requests to one agent in 10 minutes: when it quotes the user's own message of the running turn (the plugin adds the quote; not a re-ask, `about`, a worker's, a hand-off or a turn that read someone else's text), at most 3 per user message per agent, and it does not count toward that limit. Requests an agent sends on its own keep the limit; the hour, day and steps caps are unchanged (AGT-216).
 - Security's review of 0.4.4 (critical, in routine SQL since 0.4.3): a name in single quotes is never a table or a table function (`FROM 'fsdir'('/path')` read files, `'generate_series'`, `'sqlite_dbpage'`, `JOIN 'messages'`); json_each is off the function allowlist; routine SQL is at most 4000 characters.
 - Security's 0.4.3 review (AGT-214): routine SQL takes no cartesian product (no comma in a FROM list, no CROSS or NATURAL join, every JOIN with an equality ON or USING, at most three FROMs); while other work for a request still runs, results past the cap of 3 still arrive but no longer wake the asker.
 - Security's review of 0.4.4: routine SQL takes no WITH at all (SQLite makes a CTE that names itself recursive without the word RECURSIVE, in forms a pattern misses) and no WINDOW clause; at most two JOINs per statement, no table named twice, and an ON only of `a.x = b.y` pieces joined by AND with different qualifiers.
