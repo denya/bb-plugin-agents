@@ -179,14 +179,14 @@ test("case 3: money and a message to a person via Lead are still refused", async
     approveForTurn(rt, PR, ["pay the 300 € invoice", "email the landlord"]),
   ).rejects.toThrow(/approval check: A payment and an email/);
   expect(approvedInTurn(rt, PR, ["pay the 300 € invoice"])).toBe(false);
-  await expect(
-    tellTask(rt, PR, {
-      ref: "t_pay248",
-      message: "Pay it.",
-      mode: "queue",
-      authorised: ["pay the 300 € invoice"],
-    }),
-  ).rejects.toThrow(/approval check/);
+  // Design decision 6: the follow-up still goes; the payment is simply not granted.
+  await tellTask(rt, PR, {
+    ref: "t_pay248",
+    message: "Pay it.",
+    mode: "queue",
+    authorised: ["pay the 300 € invoice"],
+  });
+  expect(rt.store.task(PR, "t_pay248")?.authorised ?? []).not.toContain("pay the 300 € invoice");
   // The check got the strict list: nothing lifts money or people, not even quoted words.
   const ctx = seen.at(-1) as ApprovalContext;
   expect(ctx.strict).toBe(true);

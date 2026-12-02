@@ -5,7 +5,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fakeRuntime } from "./fakes.ts";
 import { newAgentJson, Store } from "./store.ts";
-import { startTask } from "./tasks.ts";
+import { grantedItems, startTask } from "./tasks.ts";
 
 test("a clearContext with an unknown outcome is recovered from the context_clear event", async () => {
   let cleared = false;
@@ -55,7 +55,7 @@ test("read mode refuses '..' and symlinks that reach a denied folder", async () 
   expect(viaLink).toBe("That folder is not allowed for a task.");
 });
 
-test("a turn started by another agent thread cannot authorise outside actions", async () => {
+test("a turn started by another agent thread grants no ban: the work starts without it (design decision 6)", async () => {
   const { rt, store } = await fakeRuntime({});
   await store.append("s", {
     kind: "user",
@@ -72,15 +72,10 @@ test("a turn started by another agent thread cannot authorise outside actions", 
     historyFor: null,
     tasksHash: null,
   });
-  await expect(
-    startTask(rt, "s", {
-      title: "Email",
-      brief: "send it",
-      kind: "text",
-      where: { mode: "scratch" },
-      authorised: ["send the email to the client"],
-    }),
-  ).rejects.toThrow(/cannot authorise outside actions/);
+  // Its own turn is another thread's: the email is not granted, the technical item stays.
+  expect(await grantedItems(rt, "s", ["send the email to the client", "build the report"])).toEqual(
+    ["build the report"],
+  );
 });
 
 test("a corrupt chat line does not hide the lines after it", async () => {

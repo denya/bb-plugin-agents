@@ -24,6 +24,8 @@ fi
 hooks="$HOME/.claude/hooks"
 settings="$HOME/.claude/settings.json"
 mkdir -p "$hooks"
+# Design decision 10: never install a build that fails its own ban and tamper vectors.
+"$bun" "$here/protect-plugin.ts" --self-test || { echo "protect-plugin --self-test failed: not installed" >&2; exit 1; }
 install -m 755 "$here/protect-plugin.sh" "$hooks/protect-plugin.sh"
 install -m 644 "$here/protect-plugin.ts" "$hooks/protect-plugin.ts"
 umask 077

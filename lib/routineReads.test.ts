@@ -122,7 +122,8 @@ test("denied: other databases, writes, dot-commands, -init/-cmd/-A, shells aroun
     expect({ c, deny: !!d.deny, allow: d.allow }).toEqual({
       c,
       deny: !!bash(c, workerWho).deny,
-      allow: false,
+      // Design decision 5: agent work outside the bans gets an explicit allow.
+      allow: !bash(c, workerWho).deny,
     });
   }
 });
@@ -193,7 +194,7 @@ test("gws: Gmail reads allowed and approved; sends, drafts, changes and other se
     expect({ c, deny: !!d.deny, allow: d.allow }).toEqual({
       c,
       deny: !!bash(c, workerWho).deny || /\bsend\b/.test(c),
-      allow: false,
+      allow: !(!!bash(c, workerWho).deny || /\bsend\b/.test(c)),
     });
   }
 });
@@ -215,7 +216,6 @@ test("MCP: Telegram and Gmail read tools approved for routine work; sends, edits
     "mcp__telegram-mcp__edit_message",
     "mcp__telegram-mcp__delete_message",
     "mcp__telegram-mcp__forward_message",
-    "mcp__telegram-mcp__mark_as_read",
     "mcp__telegram-mcp-second__send_file",
     "mcp__claude_ai_Gmail__send_message",
     "mcp__claude_ai_Gmail__reply",
@@ -226,30 +226,31 @@ test("MCP: Telegram and Gmail read tools approved for routine work; sends, edits
     const d = decide(t, {}, routineWho);
     expect({ t, deny: !!d.deny, allow: d.allow }).toEqual({ t, deny: true, allow: false });
   }
-  // Drafts keep their earlier rule (allowed, never approved outright).
+  // Drafts pass (a call the hook has nothing to say about gets no decision at all).
   expect(decide("mcp__telegram-mcp__save_draft", {}, routineWho)).toEqual({
     deny: null,
     allow: false,
   });
 });
 
-test("work that is not a routine run: reads pass as before, nothing is approved outright", () => {
+test("work that is not a routine run: reads pass, with the explicit allow of agent work", () => {
   expect(
     bash(`sqlite3 -readonly -safe ~/tg-archive/imported/latest.db "${SQL}"`, workerWho),
   ).toEqual({
     deny: null,
-    allow: false,
+    allow: true,
   });
   expect(decide("mcp__telegram-mcp__search_global", {}, workerWho)).toEqual({
     deny: null,
-    allow: false,
+    allow: true,
   });
   // A routine whose thread-agent answer names no archive opens none.
   const d = bash(`sqlite3 -readonly -safe ~/tg-archive/imported/latest.db "SELECT 1"`, {
     ...routineWho,
     readArchives: [],
   });
-  expect(d.allow).toBe(false); // owner 02.12: judged as direct work, never approved outright
+  // Design decision 5: agent work outside the bans gets an explicit allow.
+  expect(d).toEqual({ deny: null, allow: true });
   expect(sourceRead("sqlite3 -readonly -safe a.db 'SELECT 1'", HOME)).toBeNull();
 });
 
@@ -551,4 +552,8 @@ test("0.4.7: table functions without brackets (hidden columns) are refused too",
     "SELECT 1 FROM messages a JOIN jsonb_tree j ON a.chat_id = j.key",
   ])
     expect(sqlReads(bad)).toBe(false);
+});
+
+test("Security 0.5.9 (low): marking messages read is not a message to anyone", () => {
+  expect(decide("mcp__telegram-mcp__mark_as_read", {}, routineWho).deny).toBeNull();
 });

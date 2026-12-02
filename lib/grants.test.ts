@@ -2,7 +2,7 @@
 import { expect, test } from "bun:test";
 import { parseWho } from "../scripts/protect-plugin.ts";
 import { fakeRuntime } from "./fakes.ts";
-import { banItems, grantOfItem, grantsOfItems } from "./grants.ts";
+import { banItems, grantOfItem, grantsOfItem, grantsOfItems } from "./grants.ts";
 import { assertMayAuthorise } from "./tasks.ts";
 
 test("AGT-268: items are classified in Russian and English; technical work names no ban", () => {
@@ -40,4 +40,17 @@ test("AGT-268: the hook reads grants from thread-agent", () => {
     }),
   );
   expect((w as { grants?: string[] }).grants).toEqual(["people"]);
+});
+
+test("Security 0.5.9 (high): technical verbs are not bans; an item can name two", () => {
+  for (const t of [
+    "написать тесты",
+    "переведи документ",
+    "очистить кэш",
+    "remove unused imports",
+    "post-process the CSV",
+    "call the API",
+  ])
+    expect(grantOfItem(t)).toBeNull();
+  expect(grantsOfItem("send the email and delete the draft")).toEqual(["people", "destroy"]);
 });

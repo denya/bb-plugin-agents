@@ -212,14 +212,16 @@ test("a failed or unavailable check refuses; the pass does not carry into anothe
   await expect(approveForTurn(rt, "sandbox-worker", ["email the landlord"])).rejects.toThrow(
     /approval check: An email to a person/,
   );
-  await expect(
-    tellTask(rt, "sandbox-worker", {
-      ref: "t_dddddd",
-      message: "Send it.",
-      mode: "queue",
-      authorised: ["email the landlord"],
-    }),
-  ).rejects.toThrow(/approval check/);
+  // Design decision 6: the follow-up goes; the refused email is simply not granted.
+  await tellTask(rt, "sandbox-worker", {
+    ref: "t_dddddd",
+    message: "Send it.",
+    mode: "queue",
+    authorised: ["email the landlord"],
+  });
+  expect(rt.store.task("sandbox-worker", "t_dddddd")?.authorised ?? []).not.toContain(
+    "email the landlord",
+  );
   setVerdict({ outage: "no answer in 45 s", model: "f", ms: 45_000 });
   await expect(approveForTurn(rt, "sandbox-worker", ["deploy"])).rejects.toThrow(/unavailable/);
   setVerdict({ verdict: { ok: true }, model: "f", ms: 1 });

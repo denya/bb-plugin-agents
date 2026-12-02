@@ -453,15 +453,14 @@ describe("agents_task_start and agents_task_tell", () => {
       }),
     );
     startTurn(rec.agent.frontDesk, "wake:t_cccccc:1");
-    await expect(
-      tellTask(rt, "s", {
-        ref: "t_prev",
-        message: "send it",
-        mode: "steer",
-        authorised: ["send the zip to Nora in Telegram"],
-      }),
-    ).rejects.toThrow(/cannot carry outside actions/);
-    expect(rec.tasks.tasks[0]?.authorised).toEqual([]);
+    // Design decision 6: the follow-up goes, without the other task's approval.
+    await tellTask(rt, "s", {
+      ref: "t_prev",
+      message: "send it",
+      mode: "steer",
+      authorised: ["send the zip to Nora in Telegram"],
+    });
+    expect(rec.tasks.tasks[0]?.authorised ?? []).toEqual([]);
   });
 
   test("a failed send leaves no approval on the task", async () => {
