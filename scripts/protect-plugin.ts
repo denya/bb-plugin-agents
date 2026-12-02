@@ -3341,7 +3341,7 @@ const BAN_DESTROY =
 // recoverable. Security's verdict on d6652923 (medium): the whole tool name, so
 // trash_messages_delete or archive_chat_and_delete stay destroy.
 const BAN_OK =
-  /^(clear_draft|remove_reaction|delete_draft|mark_as_read|mark_read|(un)?trash_(message|thread)s?|(un)?label_(message|thread)s?|update_(message|thread)_labels|(un)?mark_(message|thread)_spam|apply_sensitive_(message|thread)_label|(un)?archive_(chat|thread|message)s?|notion-delete-pages|notion-send-message-to-session)$/i;
+  /^(clear_draft|remove_reaction|delete_draft|mark_as_read|mark_read|(un)?trash_(message|thread)s?|(message|thread)s?_(un)?trash|(un)?label_(message|thread)s?|update_(message|thread)_labels|(un)?mark_(message|thread)_spam|apply_sensitive_(message|thread)_label|(un)?archive_(chat|thread|message)s?|notion-delete-pages|notion-send-message-to-session)$/i;
 
 const SHELL_RE = /^(sh|bash|zsh|dash|ksh|fish)$/;
 
@@ -3372,7 +3372,11 @@ export function commandSegs(raw: string, depth = 0): string[][] {
     if (!r) continue;
     if (SHELL_RE.test(r.name)) {
       const k = r.args.findIndex((a) => /^-[a-zA-Z]*c[a-zA-Z]*$/.test(a));
-      const body = k >= 0 ? r.args[k + 1] : undefined;
+      // Security on bfe345ef (high): options and -- between -c and the code
+      // (bash -c -- 'rm -rf ~/x').
+      let j = k + 1;
+      while (k >= 0 && j < r.args.length && /^(--|[-+][a-zA-Z]+)$/.test(r.args[j] as string)) j++;
+      const body = k >= 0 ? r.args[j] : undefined;
       if (body) out.push(...commandSegs(body, depth + 1));
       // Security's verdict on 59dc8f52 (high): a shell with no -c and no script reads
       // its code from stdin (echo '…' | sh, bash <<< '…', bash <<EOF).
@@ -3796,7 +3800,15 @@ export function bashDestroys(
     .map((x) => canon(x.replace(/\/+$/, ""), "/", home));
   // Security's verdict on 04a71134 (high): compared by canonical path, so a cd into a
   // link to ~/Documents is outside whatever the link is called.
-  const cwdC = cwd ? canon(cwd, "/", home) : "";
+  // Security on bfe345ef (medium): a cwd that is the home, one of its parents or a
+  // top-level folder is not the work's own folder (cd ~ && rm -rf Documents).
+  const cwd0 = cwd ? canon(cwd, "/", home) : "";
+  const homeC = canon(home, "/", home);
+  const cwdC =
+    cwd0 &&
+    (homeC === cwd0 || homeC.startsWith(`${cwd0.replace(/\/+$/, "")}/`) || /^\/[^/]*$/.test(cwd0))
+      ? ""
+      : cwd0;
   const expand = (w: string) =>
     w.replace(/^~(?=\/|$)/, home).replace(/^\$\{?HOME\}?(?=\/|$)/, home);
   let base = cwdC || "/";
@@ -3804,7 +3816,8 @@ export function bashDestroys(
   const own = (c: string) =>
     (!!cwdC && (c === cwdC || c.startsWith(`${cwdC.replace(/\/+$/, "")}/`))) ||
     ownRoots.some((t) => c === t || c.startsWith(`${t}/`));
-  const outside = (w0: string, b: string): boolean => {
+  const outside = (w1: string, b: string): boolean => braces(w1).some((w0) => outside1(w0, b));
+  const outside1 = (w0: string, b: string): boolean => {
     const w = expand(w0);
     if (!w) return false;
     if (/\$/.test(w) || w.includes(DYN) || b.includes(DYN)) return true; // a value the hook cannot read
@@ -4284,7 +4297,24 @@ export function bashTamper(raw: string, cwd: string, home: string): boolean {
         if (tdir || isDir(dest, baseC) || srcs.length > 1 || P(dest, true))
           if (srcs.some((s) => P(`${dest.replace(/\/+$/, "")}/${basename(s.replace(/\/+$/, ""))}`)))
             return true;
-        if (recursive && P(dest, true) && (isDir(dest, baseC) || tdir)) return true;
+        // Security on bfe345ef (R1): a recursive copy into a folder above the hook's
+        // files is tamper only when what it copies lands on them (x/hooks, or a
+        // folder's contents that hold .claude or .bb); rsync -a out/ ~/ passes.
+        const lands = (s0: string): boolean => {
+          if (!(s0.endsWith("/") || s0.endsWith("/.") || name === "ditto" || name === "rsync"))
+            return false;
+          if (name === "rsync" && !s0.endsWith("/") && !s0.endsWith("/.")) return false;
+          if (s0.includes(DYN) || /[*?[$]/.test(s0)) return true;
+          let names: string[];
+          try {
+            names = readdirSync(canon(expand(s0), baseC, home));
+          } catch {
+            return true;
+          }
+          return names.some((n) => P(`${dest.replace(/\/+$/, "")}/${n}`, true));
+        };
+        if (recursive && P(dest, true) && (isDir(dest, baseC) || tdir) && srcs.some(lands))
+          return true;
         if (name === "rsync" && ops.some((a) => a.startsWith("--delete")) && P(dest, true))
           return true;
         continue;
@@ -4384,6 +4414,19 @@ export function bashTamper(raw: string, cwd: string, home: string): boolean {
           } else if (!TAMPER_READERS.test(prog) && !FIND_EXEC_READS.has(prog)) writes = true;
         }
         if (writes && (roots.length ? roots : ["."]).some((t) => P(t, true))) return true;
+        // Security on bfe345ef (high): find -L with a delete follows links inside the
+        // root; a link to the hook's files or a folder above them is tamper.
+        if (
+          writes &&
+          follows &&
+          (roots.length ? roots : ["."]).some((t) =>
+            linkLeaves(
+              canon(expand(t), baseC, home),
+              (c) => !protectedPath(c, hc) && !aboveProtected(c, hc),
+            ),
+          )
+        )
+          return true;
         if (writes && follows) {
           // find -L follows links into the hook's folder; a name filter that matches a
           // protected file reaches it.
