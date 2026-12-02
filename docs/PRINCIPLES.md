@@ -182,7 +182,9 @@ stays fast and cheap however long the topic lives.
     never step-by-step approval by the user. They are limited by their brief,
     the hook's three bans and the sandbox's scope, never by prompts the user
     has to answer. The user does nothing by hand: no approvals in a worker's
-    chat, no console steps.
+    chat, no console steps. (An ACP provider with no hook keeps BB's
+    accept-edits label only to carry its own auto session option; the worker
+    still never waits for an approval.)
 
 ## Agents that ship with the plugin
 

@@ -638,9 +638,11 @@ command for about 15 minutes; nothing could recover it from inside BB.
 **Check.** Reject any change that (a) adds a decision, refusal, prompt or
 extra lookup on a path an ordinary thread takes, (b) turns a failed lookup,
 a missing record, a timeout or a plugin outage into a refusal of anything
-but the three bans, or (c) makes the hook's outcome for an ordinary thread
-depend on the plugin being up. Each needs a test: an ordinary thread passes
-with the plugin answering and with it down.
+but the three bans, or (c) makes a non-ban call of any thread depend on the
+plugin being up. Each needs a test: an ordinary thread passes every call
+while the plugin answers; with the plugin down, every non-ban call passes and
+a ban call is refused (routine rules). An agent thread or its subthread
+whose lookup fails is treated as routine work, never as an ordinary thread.
 
 **Examples.**
 - fixed: the hook asked bb about the thread on every guarded call and denied
@@ -652,6 +654,9 @@ with the plugin answering and with it down.
 mode. No design uses accept-edits for them, asks the user to approve steps,
 or needs the user to act in a worker's chat or a console. Workers are
 limited by their brief, the hook's three bans and the sandbox's scope.
+ACP providers that have no hook keep BB's accept-edits label only to carry
+the provider's own auto session option; what counts is that the worker never
+waits for an approval.
 
 **Why here.** Accept-edits and approval cards stalled unattended work and
 sent the user into worker chats to click through steps.
