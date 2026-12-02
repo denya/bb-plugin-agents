@@ -2099,7 +2099,7 @@ export function sqlReads(sql: string): boolean {
   )
     return false;
   if (
-    /\b(load_extension|readfile|writefile|edit|fts3_tokenizer|zipfile|fsdir|sqlar_\w*|shell\w*|system|\w*_query|generate_series|recursive|printf|format|pragma_\w*|sqlite_dbpage|sqlite_dbdata|bytecode|tables_used|completion|dbstat|json_each|json_tree|carray)\b/i.test(
+    /\b(load_extension|readfile|writefile|edit|fts3_tokenizer|zipfile|fsdir|sqlar_\w*|shell\w*|system|\w*_query|generate_series|recursive|printf|format|pragma_\w*|sqlite_dbpage|sqlite_dbdata|bytecode|tables_used|completion|dbstat|jsonb?_each|jsonb?_tree|carray)\b/i.test(
       bare,
     )
   )
