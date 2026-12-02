@@ -232,8 +232,17 @@ and sends the message again to a fresh one. A message still on its way shows
 «sending…». `bb agents doctor` prints a setup report for the plugin's author:
 plugin version, providers (available, models, default, permission modes), the
 front-desk and worker settings, the agents folder, each agent's front-desk
-state (as A1, A2…) and the plugin's last warnings. Home paths become `~`, BB
-ids and long tokens are masked; no message text or agent names.
+state (as A1, A2…: session gone, duplicate chat record numbers, unreadable
+lines, stalled work, provider signed out), thread bindings to gone threads, the
+protect-plugin hook and the plugin's last warnings. Home paths become `~`, BB
+ids and long tokens are masked; no message text or agent names. `--fix` drops
+front desks whose session is gone and writes every agent's files (agent,
+tasks, requests, routes) and the bindings again from the running plugin's
+memory; chat logs are left as they are.
+
+A BB server on another data directory refuses to start the plugin while its
+Agents folder is the default `~/.bb/agents`: two servers never write the same
+agents. Give the test server a folder of its own (`agentsRoot`).
 
 ### Adding agents from files
 

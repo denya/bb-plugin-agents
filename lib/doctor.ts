@@ -10,7 +10,7 @@ import { access, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { DESK_START_MS } from "./deskWatch.ts";
+import { DESK_START_MS, deadSession } from "./deskWatch.ts";
 import type { Runtime } from "./runtime.ts";
 
 export interface DoctorProvider {
@@ -33,6 +33,16 @@ export interface DoctorAgent {
   held: number;
   running: number;
   lastError: string | null;
+  /** The desk's thread is gone from BB (404, archived or deleted). */
+  deskMissing: boolean;
+  /** Chat record numbers used by more than one line in chat.jsonl. */
+  duplicateIds: number;
+  /** chat.jsonl lines that did not parse at load. */
+  brokenLines: number;
+  /** Running work whose thread is gone or failed. */
+  stalled: number;
+  /** The last front-desk error says the provider is not signed in. */
+  signedOut: boolean;
 }
 
 export interface DoctorFacts {
@@ -54,6 +64,8 @@ export interface DoctorFacts {
   memory: string;
   agentsRoot: { path: string; exists: boolean; writable: boolean };
   agents: DoctorAgent[];
+  bindings: { threads: number; missing: number };
+  hook: { installed: boolean; registered: boolean };
   logTail: string[];
 }
 
@@ -122,11 +134,35 @@ export function doctorText(f: DoctorFacts): string {
       `  ${a.label}${a.preset ? " (first agent)" : ""}${a.archived ? " archived" : ""}: desk ${a.hasDesk ? (a.deskStatus ?? "unknown") : "not started"}${a.deskProvider ? ` on ${a.deskProvider}` : ""}${turn} · held ${a.held} · work running ${a.running}`,
     );
     if (a.lastError) out.push(`    last error: ${a.lastError}`);
+    if (a.deskMissing)
+      problems.push(
+        `${a.label}: its front-desk session is gone; \`bb agents doctor --fix\` starts a new one with the next message.`,
+      );
+    if (a.duplicateIds)
+      problems.push(
+        `${a.label}: ${a.duplicateIds} chat record number(s) used twice (two plugin copies wrote at once).`,
+      );
+    if (a.brokenLines)
+      problems.push(`${a.label}: ${a.brokenLines} chat line(s) could not be read.`);
+    if (a.stalled)
+      problems.push(
+        `${a.label}: ${a.stalled} running work item(s) whose thread is gone or failed.`,
+      );
+    if (a.signedOut)
+      problems.push(
+        `${a.label}: the provider is not signed in. Sign in from BB Settings → Providers, then press Retry in the chat.`,
+      );
     if (a.turn && a.turn.ageMin * 60_000 >= DESK_START_MS && a.turn.delivery !== "sent")
       problems.push(
         `${a.label}: a message was handed over ${a.turn.ageMin} min ago and no turn started.`,
       );
   }
+  out.push(
+    `Thread bindings: ${f.bindings.threads} · to threads that are gone: ${f.bindings.missing}`,
+  );
+  out.push(
+    `protect-plugin hook: installed ${yes(f.hook.installed)} · registered in Claude Code settings ${yes(f.hook.registered)}`,
+  );
   out.push("");
   out.push(`Recent plugin warnings (${f.logTail.length}):`);
   for (const l of f.logTail) out.push(`  ${l}`);
@@ -216,13 +252,7 @@ export async function doctorFacts(rt: Runtime, logFile?: string): Promise<Doctor
     i += 1;
     const rec = rt.store.require(slug);
     const fd = rec.agent.frontDesk;
-    let deskStatus: string | null = null;
-    if (fd.threadId)
-      try {
-        deskStatus = (await rt.sdk.threads.get({ threadId: fd.threadId })).status as string;
-      } catch {
-        deskStatus = "unreadable";
-      }
+    const deskStatus = fd.threadId ? await threadState(rt, fd.threadId) : null;
     const view = rt.store.view(slug);
     const turnEntry = fd.turnEntryId ? rt.store.entry(slug, fd.turnEntryId) : undefined;
     const turn =
@@ -235,6 +265,12 @@ export async function doctorFacts(rt: Runtime, logFile?: string): Promise<Doctor
           }
         : null;
     const lastErr = [...view].reverse().find((e) => e.kind === "notice" && e.level === "error");
+    let stalled = 0;
+    for (const t of rec.tasks.tasks) {
+      if ((t.state !== "running" && t.state !== "starting") || !t.threadId) continue;
+      const st = await threadState(rt, t.threadId);
+      if (st === "gone" || st === "error") stalled += 1;
+    }
     agents.push({
       label: `A${i}`,
       archived: !!rec.agent.archivedAt,
@@ -249,6 +285,11 @@ export async function doctorFacts(rt: Runtime, logFile?: string): Promise<Doctor
         .length,
       // Notices are the plugin's own sentences; an error inside one is redacted.
       lastError: lastErr?.kind === "notice" ? redact(lastErr.text).slice(0, 200) : null,
+      deskMissing: deskStatus === "gone",
+      duplicateIds: await duplicateIds(join(rt.store.dir(slug), "chat.jsonl")),
+      brokenLines: rt.store.skippedBySlug.get(slug) ?? 0,
+      stalled,
+      signedOut: lastErr?.kind === "notice" && deadSession(lastErr.text) === "login",
     });
   }
   const bbRoot = join(
@@ -258,6 +299,18 @@ export async function doctorFacts(rt: Runtime, logFile?: string): Promise<Doctor
     rt.bb.pluginId || "agents",
     "logs",
     "plugin.log",
+  );
+  let missing = 0;
+  const bound = Object.keys(rt.store.bindings.threads);
+  for (const id of bound) if ((await threadState(rt, id)) === "gone") missing += 1;
+  const claude = join(homedir(), ".claude");
+  const hookInstalled = await stat(join(claude, "hooks", "protect-plugin.sh")).then(
+    () => true,
+    () => false,
+  );
+  const hookRegistered = await readFile(join(claude, "settings.json"), "utf8").then(
+    (t) => t.includes("protect-plugin"),
+    () => false,
   );
   return {
     pluginVersion: await pluginVersion(),
@@ -282,6 +335,68 @@ export async function doctorFacts(rt: Runtime, logFile?: string): Promise<Doctor
     memory: rt.memory?.status().state ?? "off",
     agentsRoot: { path: redact(root), exists, writable },
     agents,
+    bindings: { threads: bound.length, missing },
+    hook: { installed: hookInstalled, registered: hookRegistered },
     logTail: await logTail(logFile ?? bbRoot),
   };
+}
+
+/** BB's status of a thread, or "gone" (404, archived, deleted), or "unreadable". */
+async function threadState(rt: Runtime, threadId: string): Promise<string> {
+  try {
+    const t = await rt.sdk.threads.get({ threadId });
+    if (t.archivedAt || t.deletedAt) return "gone";
+    return String(t.status);
+  } catch (err) {
+    const status = (err as { status?: number } | null)?.status;
+    return status === 404 || /\b404\b|not found/i.test(String(err)) ? "gone" : "unreadable";
+  }
+}
+
+/** Record numbers used by more than one line of a chat log. */
+export async function duplicateIds(file: string): Promise<number> {
+  let text: string;
+  try {
+    text = await readFile(file, "utf8");
+  } catch {
+    return 0;
+  }
+  const seen = new Map<string, number>();
+  for (const line of text.split("\n")) {
+    const m = /"id":"(c_\d+)"/.exec(line);
+    if (m?.[1]) seen.set(m[1], (seen.get(m[1]) ?? 0) + 1);
+  }
+  let n = 0;
+  for (const c of seen.values()) if (c > 1) n += 1;
+  return n;
+}
+
+/**
+ * `bb agents doctor --fix`: what can be repaired safely while the plugin runs.
+ * A front desk whose thread is gone is dropped (a new one starts with the next
+ * message), and every agent's files are written again from the running
+ * plugin's memory, which wins over a disk another process changed (AGT-260).
+ * Chat logs are append-only and left as they are.
+ */
+export async function doctorFix(rt: Runtime): Promise<string[]> {
+  const done: string[] = [];
+  let i = 0;
+  for (const slug of rt.store.slugs()) {
+    i += 1;
+    const label = `A${i}`;
+    await rt.store.run(slug, async () => {
+      const fd = rt.store.require(slug).agent.frontDesk;
+      if (fd.threadId && (await threadState(rt, fd.threadId)) === "gone") {
+        rt.forgetFrontDesk(slug);
+        done.push(`${label}: dropped a front desk whose session is gone`);
+      }
+      await rt.store.saveAgent(slug);
+      await rt.store.saveTasks(slug);
+      await rt.store.saveExchanges(slug);
+      await rt.store.saveRoutes(slug);
+    });
+  }
+  await rt.store.saveBindings();
+  done.push(`wrote ${i} agent(s) and the thread bindings from memory`);
+  return done;
 }

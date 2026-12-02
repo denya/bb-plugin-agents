@@ -33,6 +33,7 @@ import { deleteAgent, listDeleted, restoreAgent } from "./lib/deepArchive.ts";
 import { ask, drainReturns, exchangeRefusal, requestTimers } from "./lib/exchange.ts";
 import { find } from "./lib/find.ts";
 import { Hindsight, parseHeaders } from "./lib/hindsight.ts";
+import { foreignServerRefusal } from "./lib/homeGuard.ts";
 import { newClientKey, sha256, slugify } from "./lib/ids.ts";
 import { MemorySync } from "./lib/memsync.ts";
 import { migrateAll } from "./lib/migrate.ts";
@@ -97,7 +98,7 @@ import {
   routinesView,
   turnOnMany,
 } from "./lib/routines-view.ts";
-import { errMessage, Runtime } from "./lib/runtime.ts";
+import { errMessage, expandPath, Runtime } from "./lib/runtime.ts";
 import { maskSecrets } from "./lib/scrub.ts";
 import { selfUpdate } from "./lib/selfIdentity.ts";
 import { setOwnModel } from "./lib/selfModel.ts";
@@ -512,6 +513,16 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
   });
 
   const settings = toSettings(await settingsHandle.get());
+  // AGT-260: a test BB server on another data directory never opens the real agents folder.
+  const dataDir = await bb.sdk.system
+    .config()
+    .then((c) => (c as { dataDir?: string }).dataDir ?? null)
+    .catch(() => null);
+  const refusal = foreignServerRefusal({ dataDir, agentsRoot: expandPath(settings.agentsRoot) });
+  if (refusal) {
+    bb.log.error(refusal);
+    throw new Error(refusal);
+  }
   const store = new Store(settings.agentsRoot);
   await store.loadAll();
   // Upgrade: an install with agents keeps the worker model it ran on before
