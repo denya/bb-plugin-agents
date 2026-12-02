@@ -98,6 +98,8 @@ export const DEEP_LIMIT = 32;
 export type DeepAgent = ThreadAgent & {
   /** BB did not say whose the thread is (lookup failed, a cycle, too deep). */
   unresolved?: true;
+  /** Why: BB did not answer ("error"), or its answers never reached a root. */
+  unresolvedBy?: "error" | "loop" | "depth";
 };
 
 /** Parent of a thread as BB reports it; throws when BB does not answer. */
@@ -121,7 +123,7 @@ async function parentOf(rt: Runtime, id: string): Promise<string | null> {
 export async function threadAgentDeep(rt: Runtime, threadId: string): Promise<DeepAgent> {
   const own = threadAgent(rt, threadId);
   if (own.agent || own.routineOrigin) return own;
-  const unresolved: DeepAgent = {
+  const unresolved = (by: "error" | "loop" | "depth"): DeepAgent => ({
     ...own,
     routineOrigin: true,
     routineFolders: [],
@@ -129,7 +131,8 @@ export async function threadAgentDeep(rt: Runtime, threadId: string): Promise<De
     userApproved: false,
     grants: [],
     unresolved: true,
-  };
+    unresolvedBy: by,
+  });
   const seen = new Set<string>();
   let id = threadId.trim();
   for (let d = 0; d < DEEP_LIMIT; d++) {
@@ -138,15 +141,15 @@ export async function threadAgentDeep(rt: Runtime, threadId: string): Promise<De
     try {
       up = await parentOf(rt, id);
     } catch {
-      return unresolved;
+      return unresolved("error");
     }
     if (!up) return own;
-    if (seen.has(up)) return unresolved;
+    if (seen.has(up)) return unresolved("loop");
     const who = threadAgent(rt, up);
     if (who.agent || who.routineOrigin) return who;
     id = up;
   }
-  return unresolved;
+  return unresolved("depth");
 }
 
 /**
@@ -155,6 +158,8 @@ export async function threadAgentDeep(rt: Runtime, threadId: string): Promise<De
  * given refusal when the thread is routine work or descends from an agent's work.
  * Security's verdict on 0.5.9 (critical; PRINCIPLES 19): a lookup BB does not answer
  * never refuses: the thread may be the user's own, and no failure blocks it.
+ * Security's verdict on 04a71134 (low): a chain BB answers but that never reaches a
+ * root (a cycle, deeper than DEEP_LIMIT) is not the user's own: it is refused.
  */
 export async function refuseFromSpawnedThread(
   rt: Runtime,
@@ -163,6 +168,7 @@ export async function refuseFromSpawnedThread(
 ): Promise<void> {
   if (!threadId) return;
   const who = await threadAgentDeep(rt, threadId).catch(() => null);
-  if (!who || who.unresolved) return;
+  if (!who || who.unresolvedBy === "error") return;
+  if (who.unresolved) refuse();
   if (who.routineOrigin || (who.agent && threadAgent(rt, threadId).agent === null)) refuse();
 }

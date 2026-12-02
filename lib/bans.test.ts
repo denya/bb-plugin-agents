@@ -23,6 +23,7 @@ const call = (tool: string, input: Record<string, unknown>, who: W) =>
     () => who as never,
     {
       projectId: "proj_other",
+      env: { BB_THREAD_STORAGE: `${H}/.bb/thread-storage/thr_x` },
     },
   );
 const sh = (command: string, who: W, off = false) =>

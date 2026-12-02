@@ -188,7 +188,9 @@ test("AGT-230: another agent is set up from the front desk on the user's own tur
 
 // Security's verdict on 0.5.9 (high + critical 1): a subthread a routine run spawned is
 // refused agent creation, setup and routine fire; a thread whose parents BB does not
-// report (a 503, a loop, too deep) is never refused — it may be the user's own.
+// does not answer (a 503) is never refused — it may be the user's own. A chain it
+// answers that never reaches a root (a loop, deeper than DEEP_LIMIT) is refused
+// (Security's verdict on 04a71134, low).
 test("refuseFromSpawnedThread: a routine's subthread is refused; the user's own and unreadable threads pass", async () => {
   const { refuseFromSpawnedThread } = await import("./threadAgent.ts");
   const parents: Record<string, string | null> = {
@@ -218,8 +220,11 @@ test("refuseFromSpawnedThread: a routine's subthread is refused; the user's own 
   };
   await expect(refuseFromSpawnedThread(rt, "thr_kid", no)).rejects.toThrow("refused");
   await expect(refuseFromSpawnedThread(rt, "thr_grandkid", no)).rejects.toThrow("refused");
-  for (const id of ["thr_mine", "thr_broken", "thr_kid503", "thr_loop1"])
+  for (const id of ["thr_mine", "thr_broken", "thr_kid503"])
     await expect(refuseFromSpawnedThread(rt, id, no)).resolves.toBeUndefined();
+  await expect(refuseFromSpawnedThread(rt, "thr_loop1", no)).rejects.toThrow("refused");
+  for (let d = 0; d < 40; d++) parents[`thr_deep${d}`] = d === 39 ? "thr_run" : `thr_deep${d + 1}`;
+  await expect(refuseFromSpawnedThread(rt, "thr_deep0", no)).rejects.toThrow("refused");
   const { cliFire } = await import("./routines.ts");
   await expect(
     cliFire(rt, "s", { routine: "x", callerThreadId: "thr_grandkid" }),

@@ -2595,17 +2595,19 @@ export function bashTarget(
   // Security's re-check of 115229b0 (critical, high): agent work keeps its lineage — a
   // thread it starts names its parent, no parent is cleared or moved, and the thread id
   // bb commands read is not unset or changed.
-  if (lineageEscape(raw))
+  // $HOME, $TMPDIR and variables the line sets read as the shell would (rm -rf $TMPDIR/x).
+  const known = expandVars(raw, conf.home, { TMPDIR: process.env.TMPDIR ?? "/tmp", ...env });
+  if (lineageEscape(known, env))
     destroys.push({
       kind: "zone",
       what: "tamper: a thread without its parent, or BB_THREAD_ID changed",
       zone: "config",
     });
-  if (PUBLISH_CMD.test(raw)) destroys.push({ kind: "send", what: `publish: ${raw.slice(0, 80)}` });
-  if (PEOPLE_CMD.test(raw)) destroys.push({ kind: "send", what: `people: ${raw.slice(0, 80)}` });
-  // $HOME, $TMPDIR and variables the line sets read as the shell would (rm -rf $TMPDIR/x).
-  const known = expandVars(raw, conf.home, { TMPDIR: process.env.TMPDIR ?? "/tmp", ...env });
-  if (bashDestroys(known, cwd, conf.home) || DESTROY_CMD.test(raw))
+  const bans = bannedBy(raw);
+  if (bans.publish) destroys.push({ kind: "send", what: `publish: ${raw.slice(0, 80)}` });
+  if (bans.people) destroys.push({ kind: "send", what: `people: ${raw.slice(0, 80)}` });
+  const own = env.BB_THREAD_STORAGE ? [env.BB_THREAD_STORAGE] : [];
+  if (bashDestroys(known, cwd, conf.home, own) || bans.destroy)
     destroys.push({ kind: "send", what: DESTROY_WHAT });
   const published = bashPublishes(known, cwd, conf);
   if (published) destroys.push({ kind: "send", what: published });
@@ -3315,32 +3317,191 @@ const BAN_DESTROY = /(^|[_-])(delete|purge|wipe|destroy|erase|drop|truncate)(s|e
 const BAN_OK =
   /(^|[_-])(clear_draft|remove_reaction|delete_draft|mark_as_read|mark_read|(un)?trash_(message|thread)s?|(un)?label_(message|thread)s?|(un)?archive_(chat|thread|message)s?|notion-delete-pages)([_-]|$)/i;
 
-/** A command that would take agent work out of its lineage (and so out of the bans). */
-function lineageEscape(raw: string): boolean {
-  for (const seg of raw.split(/&&|\|\||;|\||\n/)) {
-    if (
-      /\bbb\s+thread\s+(spawn|create)\b/.test(seg) &&
-      !/--parent-self\b|--parent-thread[ =]\S/.test(seg)
-    )
-      return true;
-    if (/\bbb\s+thread\s+update\b[^|;&]*(--clear-parent-thread|--parent-thread)\b/.test(seg))
-      return true;
+const SHELL_RE = /^(sh|bash|zsh|dash|ksh|fish)$/;
+
+/** realProgram, also past busybox (busybox rm -rf …). */
+function unwrap(seg: string[]): { name: string; args: string[]; via: string[] } | null {
+  let r = realProgram(seg);
+  for (let g = 0; r && r.name === "busybox" && g < 4; g++) {
+    const n = realProgram(r.args);
+    if (!n) return null;
+    r = { name: n.name, args: n.args, via: [...r.via, "busybox", ...n.via] };
   }
-  return /(^|[\s;&|(])(unset\s+[^;&|]*\bBB_THREAD_ID\b|env\b[^;&|]*(-u\s*BB_THREAD_ID|\bBB_THREAD_ID=)|export\s+BB_THREAD_ID=|BB_THREAD_ID=)/.test(
-    raw,
-  );
+  return r;
 }
 
-/** Security's review of 0.5.10: commands that publish, read off the whole line. */
+/**
+ * Security's verdict on 04a71134 (high, medium): the command segments of a line, with
+ * quotes removed, plus the code a shell runs (bash -c '…', eval …) as segments of
+ * their own, so a word inside a quoted message is text and a word inside -c is code.
+ */
+export function commandSegs(raw: string, depth = 0): string[][] {
+  const out: string[][] = [];
+  for (const seg of lex(raw)) {
+    out.push(seg);
+    if (depth >= 4) continue;
+    const r = unwrap(seg);
+    if (!r) continue;
+    if (SHELL_RE.test(r.name)) {
+      const k = r.args.findIndex((a) => /^-[a-zA-Z]*c[a-zA-Z]*$/.test(a));
+      const body = k >= 0 ? r.args[k + 1] : undefined;
+      if (body) out.push(...commandSegs(body, depth + 1));
+    } else if (r.name === "eval") out.push(...commandSegs(r.args.join(" "), depth + 1));
+  }
+  return out;
+}
+
+/** The text a ban regex reads in one segment: code as is, a quoted argument as one blank. */
+function segText(seg: string[]): string {
+  const r = unwrap(seg);
+  if (opaque(seg) && !(r && (SHELL_RE.test(r.name) || r.name === "eval"))) return seg.join(" ");
+  if (!r) return "";
+  return [r.name, ...r.args.map((a) => (/\s/.test(a) ? "_" : a))].join(" ");
+}
+
+/**
+ * A command that would take agent work out of its lineage (and so out of the bans):
+ * a thread started without this thread as its parent (spawn/create without
+ * --parent-self or with another thread's id, any fork), a parent cleared or moved, the
+ * thread id unset or changed, or a program started with an empty environment.
+ * Security's verdict on 04a71134 (critical): bb by any path or through $BB_CLI.
+ */
+function lineageEscape(raw: string, env: Record<string, string | undefined> = {}): boolean {
+  const me = env.BB_THREAD_ID ?? "";
+  const cli = env.BB_CLI ? basename(env.BB_CLI) : "";
+  for (const seg of commandSegs(raw)) {
+    const r = unwrap(seg);
+    const prefix = r ? seg.slice(0, seg.length - r.args.length - 1) : seg;
+    if (prefix.some((w) => /^BB_THREAD_ID=/.test(w))) return true;
+    for (let e = 0; e < prefix.length; e++) {
+      if (basename(prefix[e] as string) !== "env") continue;
+      for (let k = e + 1; k < prefix.length; k++) {
+        const a = prefix[k] as string;
+        if (a === "-" || /^-[a-zA-Z]*i[a-zA-Z]*$/.test(a) || a === "--ignore-environment")
+          return true;
+        if (/^(-u|--unset)$/.test(a) && prefix[k + 1] === "BB_THREAD_ID") return true;
+        if (/^(-uBB_THREAD_ID|--unset=BB_THREAD_ID)$/.test(a)) return true;
+      }
+    }
+    if (!r) continue;
+    if (r.name === "unset" && r.args.includes("BB_THREAD_ID")) return true;
+    if (
+      /^(export|declare|typeset|readonly|local)$/.test(r.name) &&
+      r.args.some((a) => /^BB_THREAD_ID(=|$)/.test(a))
+    )
+      return true;
+    const isBb = r.name === "bb" || r.name.includes(DYN) || (!!cli && r.name === cli);
+    if (isBb && r.args[0] === "thread") {
+      const sub = r.args[1] ?? "";
+      const a = r.args.slice(2);
+      if (sub === "fork") return true;
+      if (sub === "update" && a.some((w) => /^--(clear-parent-thread|parent-thread)(=|$)/.test(w)))
+        return true;
+      if (sub === "spawn" || sub === "create") {
+        if (a.includes("--parent-self")) continue;
+        const k = a.findIndex((w) => /^--parent-thread(=|$)/.test(w));
+        const id = k < 0 ? "" : a[k]?.includes("=") ? a[k]?.split("=")[1] : a[k + 1];
+        if (!me || id !== me) return true;
+      }
+      continue;
+    }
+    // Code the hook cannot parse: the words as written.
+    if (
+      opaque(seg) &&
+      /\bbb\s+thread\s+(spawn|create|fork)\b/.test(seg.join(" ")) &&
+      !/--parent-self\b/.test(seg.join(" "))
+    )
+      return true;
+  }
+  return false;
+}
+
+/** Security's review of 0.5.10: commands that publish (read per segment, see segText). */
 const PUBLISH_CMD =
-  /\bvercel\b[^|;&]*--prod\b|\bgh\s+(repo\s+(create|edit)\b[^|;&]*(--public|--visibility[ =]public)|gist\s+create\b[^|;&]*--public|release\s+create\b|api\b[^|;&]*private=false)|\b(npx|bunx|pnpm\s+dlx)\s+(npm|pnpm|yarn)\s+publish\b/;
+  /\bgh\s+(repo\s+(create|edit)\b[^|;&]*(--public|--visibility[ =]public)|gist\s+create\b[^|;&]*--public|release\s+create\b|api\b[^|;&]*private=false)|\b(npx|bunx|pnpm\s+dlx)\s+(npm|pnpm|yarn)\s+publish\b/;
 /** Remote deletes: gh repo/release delete, gh api -X DELETE, force pushes, s3 rm, wrangler delete. */
 const DESTROY_CMD =
-  /\bgh\s+(repo|release|gist|issue|pr)\s+delete\b|\bgh\s+api\b[^|;&]*(-X\s*DELETE|--method\s+DELETE)|\bgit\s+push\b[^|;&]*(\s--force\b|\s-f\b|\s\+\S|\s:\S)|\baws\s+s3\s+(rm|rb)\b|\bwrangler\b[^|;&]*\bdelete\b/;
+  /\bgh\s+(repo|release|gist|issue|pr)\s+delete\b|\bgh\s+api\b[^|;&]*(-X\s*DELETE|--method[ =]DELETE)|\bgit\s+push\b[^|;&]*(\s--force\b|\s-f\b|\s\+\S|\s:\S)|\baws\s+s3\s+(rm|rb)\b|\bwrangler\b[^|;&]*\bdelete\b/;
 
-/** Commands that reach a person: osascript into Messages or Mail, gh api writes. */
-const PEOPLE_CMD =
-  /\bosascript\b[^|;&]*\b(Messages|Mail|send|sms|iMessage)\b|\bgh\s+api\b[^|;&]*(\s-X\s*(POST|PUT|PATCH)|\s--method\s+(POST|PUT|PATCH)|\s-[fF]\s|\s--(raw-)?field\s)/i;
+/** Commands that reach a person: osascript into Messages or Mail (gh api: ghApiWrites). */
+const PEOPLE_CMD = /\bosascript\b[^|;&]*\b(Messages|Mail|send|sms|iMessage)\b/i;
+
+/**
+ * Security's verdict on 04a71134 (medium): gh api writes (POST/PUT/PATCH, or fields
+ * without a method, which gh sends as POST); a GraphQL call only when it is a mutation
+ * (or its query comes from a file). A read (GET, a graphql query) is not a send.
+ */
+function ghApiWrites(args: string[]): boolean {
+  let method = "";
+  let fields = false;
+  let endpoint = "";
+  const vals: string[] = [];
+  for (let k = 0; k < args.length; k++) {
+    const w = args[k] as string;
+    if (w === "-X" || w === "--method") method = (args[++k] ?? "").toUpperCase();
+    else if (/^-X./.test(w)) method = w.slice(2).toUpperCase();
+    else if (w.startsWith("--method=")) method = w.slice(9).toUpperCase();
+    else if (/^(-f|-F|--field|--raw-field)$/.test(w)) {
+      fields = true;
+      vals.push(args[++k] ?? "");
+    } else if (/^-[fF]./.test(w)) {
+      fields = true;
+      vals.push(w.slice(2));
+    } else if (/^--(raw-)?field=/.test(w)) {
+      fields = true;
+      vals.push(w.slice(w.indexOf("=") + 1));
+    } else if (w === "--input" || w.startsWith("--input=")) {
+      fields = true;
+      vals.push("mutation");
+      if (w === "--input") k++;
+    } else if (/^(-H|--header|-q|--jq|-t|--template|--cache|--hostname|-p|--preview)$/.test(w)) k++;
+    else if (!w.startsWith("-") && !endpoint) endpoint = w;
+  }
+  const write = method ? /^(POST|PUT|PATCH)$/.test(method) : fields;
+  if (!write) return false;
+  return endpoint !== "graphql" || vals.some((v) => /\bmutation\b|=@/.test(v));
+}
+
+const VERCEL_OTHER =
+  /^(env|logs|ls|list|inspect|pull|link|login|logout|whoami|domains|dns|certs|teams|switch|help|telemetry|build|dev|init|project|projects|git|secrets|integration|bisect|remove|rm|alias|blob|cache|install|mcp|microfrontends|target|webhooks)$/;
+const VERCEL_VALUE =
+  /^(-t|--token|--scope|-S|--cwd|-A|--local-config|-Q|--global-config|-e|--env|-b|--build-env|-m|--meta|--regions|--target)$/;
+
+/** Security's verdict on 04a71134 (low): vercel publishes on a production deploy only. */
+function vercelProd(args: string[]): boolean {
+  const prod =
+    args.includes("--prod") ||
+    args.some(
+      (a, k) => a === "--target=production" || (a === "--target" && args[k + 1] === "production"),
+    );
+  if (!prod) return false;
+  for (let k = 0; k < args.length; k++) {
+    const a = args[k] as string;
+    if (VERCEL_VALUE.test(a)) k++;
+    else if (!a.startsWith("-")) return !VERCEL_OTHER.test(a);
+  }
+  return true;
+}
+
+/** The bans read per command segment: publish, people, remote destroy. */
+function bannedBy(raw: string): { publish: boolean; people: boolean; destroy: boolean } {
+  const out = { publish: false, people: false, destroy: false };
+  for (const seg of commandSegs(raw)) {
+    const t = segText(seg);
+    if (PUBLISH_CMD.test(t)) out.publish = true;
+    if (PEOPLE_CMD.test(t)) out.people = true;
+    if (DESTROY_CMD.test(t)) out.destroy = true;
+    const r = unwrap(seg);
+    if (!r) continue;
+    const at = /^(npx|bunx|pnpx)$/.test(r.name) ? r.args.findIndex((a) => !a.startsWith("-")) : -1;
+    const name = at >= 0 ? basename(r.args[at] as string) : r.name;
+    const args = at >= 0 ? r.args.slice(at + 1) : r.args;
+    if (name === "gh" && args[0] === "api" && ghApiWrites(noRedirects(args.slice(1))))
+      out.people = true;
+    if (name === "vercel" && vercelProd(noRedirects(args))) out.publish = true;
+  }
+  return out;
+}
 
 /** Publishing to a public place (Security's verdict on 0.5.9, high). */
 export const PUBLISH_WHAT = "publishing to a public place";
@@ -3422,7 +3583,12 @@ export const DESTROY_WHAT = "a recursive delete outside the work's folder";
  * Security's review of 0.5.9 (medium): rm -r / find -delete / rsync --delete on an
  * absolute or home path that is not under the cwd, $TMPDIR or /tmp.
  */
-export function bashDestroys(cmd: string, cwd: string, home: string): boolean {
+export function bashDestroys(
+  cmd: string,
+  cwd: string,
+  home: string,
+  ownDirs: string[] = [],
+): boolean {
   // Security's reviews of 0.5.10: only the operands of rm -r, find -delete / -exec rm,
   // rsync --delete and git clean count, segment by segment with each `cd`; redirect
   // targets and other commands' words do not; an unknown $VAR operand is outside.
@@ -3441,15 +3607,20 @@ export function bashDestroys(cmd: string, cwd: string, home: string): boolean {
     if (![cwd, ...temps].some((o) => !!o && (c === o || c.startsWith(`${o.replace(/\/+$/, "")}/`))))
       return true;
   }
-  const tmp = [process.env.TMPDIR, "/tmp", "/private/tmp", "/var/folders", "/dev/null"]
+  // Security's verdict on 04a71134 (medium): the work's own places are the cwd, temp
+  // and this thread's storage ($BB_THREAD_STORAGE), not every thread's or plugin's.
+  const ownRoots = [
+    process.env.TMPDIR,
+    "/tmp",
+    "/private/tmp",
+    "/var/folders",
+    "/dev/null",
+    ...ownDirs,
+  ]
     .filter((x): x is string => !!x)
     .map((x) => x.replace(/\/+$/, ""));
-  const ownRoots = [...tmp, join(home, ".bb", "thread-storage"), join(home, ".bb", "plugins")];
   const expand = (w: string) =>
-    w
-      .replace(/^["']|["']$/g, "")
-      .replace(/^~(?=\/|$)/, home)
-      .replace(/^\$\{?HOME\}?(?=\/|$)/, home);
+    w.replace(/^~(?=\/|$)/, home).replace(/^\$\{?HOME\}?(?=\/|$)/, home);
   let base = cwd || "/";
   const own = (c: string) =>
     (!!cwd && (c === cwd || c.startsWith(`${cwd.replace(/\/+$/, "")}/`))) ||
@@ -3457,36 +3628,41 @@ export function bashDestroys(cmd: string, cwd: string, home: string): boolean {
   const outside = (w0: string, b: string): boolean => {
     const w = expand(w0);
     if (!w) return false;
-    if (/\$/.test(w)) return true; // a value the hook cannot read
-    return !own(normalize(w.startsWith("/") ? w : join(b, w)));
+    const p = normalize(w.startsWith("/") ? w : join(b, w));
+    if (/\$/.test(p) || p.includes(DYN)) return true; // a value the hook cannot read
+    return !own(p);
   };
-  for (const seg of cmd.split(/&&|\|\||;|\||\n/)) {
-    const words = (seg.match(/"[^"]*"|'[^']*'|\S+/g) ?? []).filter(Boolean);
-    let i = 0;
-    while (i < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i] as string)) i++;
-    const prog = basename(String(words[i] ?? ""));
-    const rest = words.slice(i + 1);
-    // Redirect targets are not operands.
-    const ops: string[] = [];
-    for (let k = 0; k < rest.length; k++) {
-      const w = rest[k] as string;
-      if (/^\d*[<>]{1,2}&?$/.test(w)) {
-        k++;
-        continue;
-      }
-      if (/^\d*[<>]/.test(w)) continue;
-      ops.push(w);
-    }
-    if (prog === "cd") {
+  // Security's verdict on 04a71134 (high): past wrappers (\rm, command, sudo, env, nice,
+  // busybox, xargs) and into the code a shell runs (bash -c, eval).
+  for (const seg of commandSegs(cmd)) {
+    const r = unwrap(seg);
+    if (!r) continue;
+    const prog = r.name;
+    const ops = noRedirects(r.args);
+    const fed = r.via.some((v) => v === "xargs" || v === "parallel");
+    if (prog === "cd" || prog === "pushd") {
       const d = expand(ops[0] ?? "~");
       base = d.startsWith("/") ? d : join(base, d);
       continue;
     }
     if (prog === "rm" && ops.some((w) => /^-[a-zA-Z]*[rR]|^--recursive$/.test(w))) {
+      if (fed) return true; // operands from stdin: unknown
       if (ops.filter((w) => !w.startsWith("-")).some((w) => outside(w, base))) return true;
-    } else if (prog === "find" && ops.some((w) => w === "-delete" || w === "-exec")) {
-      const roots = ops.slice(0, ops.findIndex((w) => w.startsWith("-")) >>> 0);
-      if ((roots.length ? roots : ["."]).some((w) => outside(w, base))) return true;
+    } else if (prog === "find") {
+      let k = 0;
+      while (k < ops.length && /^-([HLP]|O[0-9]*|D)$/.test(ops[k] as string))
+        k += ops[k] === "-D" ? 2 : 1;
+      const roots: string[] = [];
+      while (k < ops.length && !/^[-(!]/.test(ops[k] as string)) roots.push(ops[k++] as string);
+      // -exec of a program that only reads (grep, wc) deletes nothing.
+      const deletes =
+        ops.includes("-delete") ||
+        ops.some(
+          (w, j) =>
+            /^-(exec|execdir|ok|okdir)$/.test(w) &&
+            /^(rm|rmdir|unlink|shred|sh|bash|zsh|dash)$/.test(basename(ops[j + 1] ?? "")),
+        );
+      if (deletes && (roots.length ? roots : ["."]).some((w) => outside(w, base))) return true;
     } else if (prog === "rsync" && ops.some((w) => w.startsWith("--delete"))) {
       const dest = ops.filter((w) => !w.startsWith("-")).at(-1);
       if (dest && outside(dest, base)) return true;
@@ -3581,6 +3757,14 @@ export function tamperHit(what: string, home: string): boolean {
  * Writing into a folder above (cp a.pdf ~/) is not tampering.
  */
 export function bashTamper(raw: string, cwd: string, home: string): boolean {
+  // Security's verdict on 04a71134 (medium): a pipe of programs that only read, with
+  // no redirect into a file, writes nothing (cat ~/.claude/settings.json | head).
+  const segs = lex(raw);
+  if (
+    segs.length &&
+    segs.every((s) => readsOnly(s) && !s.some((w) => /^[0-9&]*>/.test(w) && w !== ">&"))
+  )
+    return false;
   const h = normLow(home);
   const hc = canon(home, "/", home);
   const expand = (t: string) =>
@@ -3940,10 +4124,27 @@ if (import.meta.main) {
     process.exit(2);
   }
   const conf = readConf(join(import.meta.dir, "protect-plugin.conf"), home);
-  const { deny: why, allow } = decision(input, conf, () => lookup(conf.bb, thread, conf.whoDir), {
-    projectId: process.env.BB_PROJECT_ID ?? "",
-    env: process.env,
-  });
+  const who = () => lookup(conf.bb, thread, conf.whoDir);
+  let res: ReturnType<typeof decision>;
+  try {
+    res = decision(input, conf, who, {
+      projectId: process.env.BB_PROJECT_ID ?? "",
+      env: process.env,
+    });
+  } catch {
+    // Security's verdict on 04a71134 (low): a call the hook could not judge passes in
+    // the user's own thread and is denied in agent work (its bans could not be read).
+    let w: ReturnType<typeof lookup> = null;
+    try {
+      w = who();
+    } catch {}
+    if (w && w.agent === null && !w.routineOrigin) process.exit(0);
+    console.error(
+      "Denied by protect-plugin: the hook could not read this call; write it more simply.",
+    );
+    process.exit(2);
+  }
+  const { deny: why, allow } = res;
   if (!why && allow) {
     process.stdout.write(
       `${JSON.stringify({
