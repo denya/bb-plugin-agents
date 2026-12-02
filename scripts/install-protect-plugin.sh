@@ -36,11 +36,12 @@ mkdir -p "$hooks"
 install -m 755 "$here/protect-plugin.sh" "$hooks/protect-plugin.sh"
 install -m 644 "$here/protect-plugin.ts" "$hooks/protect-plugin.ts"
 # Ban publish: folders whose content is private (comma-separated, ~ allowed). Kept
-# from the installed conf unless PROTECT_PRIVATE_PATHS is set; empty = pushes never
-# count as publishing private data.
+# from the installed conf unless PROTECT_PRIVATE_PATHS is set. Default (D-008):
+# ~/Documents, ~/Desktop, ~/Downloads; only "none" turns the check off.
 private_paths=""
 [ -f "$hooks/protect-plugin.conf" ] && private_paths="$(sed -n 's/^PROTECT_PRIVATE_PATHS="\(.*\)"$/\1/p' "$hooks/protect-plugin.conf")"
 private_paths="${PROTECT_PRIVATE_PATHS:-$private_paths}"
+[ -n "$private_paths" ] || private_paths="~/Documents,~/Desktop,~/Downloads"
 umask 077
 cat >"$hooks/protect-plugin.conf" <<CONF
 PROTECT_REPO="$repo"

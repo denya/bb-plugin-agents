@@ -92,7 +92,8 @@ export type Conf = {
   worktrees: string[];
   /**
    * Ban publish (Security's verdict on 0.5.9, high): folders whose content is private
-   * (PROTECT_PRIVATE_PATHS, ~ expanded). Empty: a push is never read as publishing.
+   * (PROTECT_PRIVATE_PATHS, ~ expanded; default ~/Documents, ~/Desktop, ~/Downloads;
+   * "none" turns it off, D-008). Empty: a push is never read as publishing.
    */
   privatePaths?: string[];
   /** A repository's remote visibility (PUBLIC, PRIVATE, INTERNAL; null: unknown). Tests inject it. */
@@ -152,34 +153,53 @@ export function canon(p: string, base: string, home: string): string {
  * a dangling symlink followed to where it would create; only the part that does
  * not exist yet is normalised as text.
  */
+/**
+ * Security on 2b46988c (finding 4): real paths of existing folders, for one hook call
+ * (target() clears it), so a command of many words asks the file system once per folder.
+ */
+const REAL = new Map<string, string>();
+
 function walk(p: string, depth: number): string {
   let cur = "/";
+  // Security on 2b46988c (finding 4): once a part does not exist, the rest is plain
+  // text, kept as a list (a long a/a/a/… chain stays linear).
+  const rest: string[] = [];
   let exists = true;
   for (const part of p.split("/")) {
     if (!part || part === ".") continue;
+    if (!exists) {
+      if (part === "..") {
+        if (rest.length) rest.pop();
+        else cur = dirname(cur);
+      } else rest.push(part);
+      continue;
+    }
     if (part === "..") {
       cur = dirname(cur);
       continue;
     }
     const next = join(cur, part);
-    if (exists) {
-      try {
-        cur = realpathSync.native(next);
-        continue;
-      } catch {
-        try {
-          const t = readlinkSync(next); // a dangling link: writes go to its target
-          if (depth < 16) {
-            cur = walk(isAbsolute(t) ? t : `${cur}/${t}`, depth + 1);
-            continue;
-          }
-        } catch {}
-        exists = false;
-      }
+    const known = REAL.get(next);
+    if (known) {
+      cur = known;
+      continue;
     }
-    cur = next;
+    try {
+      cur = realpathSync.native(next);
+      if (REAL.size < 100_000) REAL.set(next, cur);
+    } catch {
+      try {
+        const t = readlinkSync(next); // a dangling link: writes go to its target
+        if (depth < 16) {
+          cur = walk(isAbsolute(t) ? t : `${cur}/${t}`, depth + 1);
+          continue;
+        }
+      } catch {}
+      exists = false;
+      rest.push(part);
+    }
   }
-  return cur;
+  return rest.length ? (cur === "/" ? `/${rest.join("/")}` : `${cur}/${rest.join("/")}`) : cur;
 }
 
 const under = (p: string, root: string) =>
@@ -622,10 +642,14 @@ function moreCandidates(word: string): string[] {
  * and a second pass of path candidates.
  */
 export function glued(cmd: string): string {
-  return cmd
-    .replace(/['"`]\s*(\+|\.|,|\s)\s*['"`]/g, (_m, op: string) => (op === "," ? "/" : ""))
-    .replace(/['"`]/g, "")
-    .replace(/\s*\+\s*/g, "");
+  return (
+    cmd
+      .replace(/['"`]\s*(\+|\.|,|\s)\s*['"`]/g, (_m, op: string) => (op === "," ? "/" : ""))
+      .replace(/['"`]/g, "")
+      // Security on 2b46988c (finding 4): anchored at the start of a blank run, so a long
+      // run of blanks is read once, not once per blank.
+      .replace(/(?<!\s)\s*\+\s*/g, "")
+  );
 }
 
 /**
@@ -902,7 +926,8 @@ const DECODERS =
 const GWS_SEND =
   /(^|[;&|(`\s])gws\s+gmail\b[^;&|\n]*(\+send|\+reply|\+reply-all|\+forward|\bsend\b)/;
 
-const BB_PLUGIN = /(^|[;&|(`\s]|\$\()\s*([^\s;&|]*\/)?bb\s+plugins?(\s|$)/;
+// No \s* after the lead: a blank is itself a lead (finding 4: linear on long blank runs).
+const BB_PLUGIN = /(^|[;&|(`\s]|\$\()([^\s;&|]*\/)?bb\s+plugins?(\s|$)/;
 
 /** Flags whose value is text, not a path: a computed value there is fine. */
 const TEXT_FLAG = /^(-m|--message|--body|--title|--notes|--subject|--description|--comment)$/;
@@ -1877,10 +1902,19 @@ export function quotedAsk(
  * (separators, quotes, globs, braces, substitutions, wrappers, interpreters,
  * find, script…). Null: allowed.
  */
+/** Space, tab and newline cut from both ends, in linear time (finding 4). */
+function trimBlanks(s: string): string {
+  let a = 0;
+  let b = s.length;
+  while (a < b && /[ \t\n]/.test(s[a] as string)) a++;
+  while (b > a && /[ \t\n]/.test(s[b - 1] as string)) b--;
+  return s.slice(a, b);
+}
+
 export function allowProblem(raw: string, guarded?: readonly string[]): string | null {
   // Only what the shell itself splits on: JS trim() also drops NBSP, BOM and
   // U+2028, which the shell keeps as part of the program's name.
-  const line = raw.replace(/^[ \t\n]+|[ \t\n]+$/g, "");
+  const line = trimBlanks(raw);
   if (!line) return "an empty command";
   if (/^bb[ \t]+agents[ \t]+ask[ \t]/.test(line)) {
     if (/['"\\$]/.test(line)) return quotedAsk(line, guarded);
@@ -2722,6 +2756,10 @@ export function bashTarget(
   env: Record<string, string | undefined> = {},
   sourceChecked = false,
 ): Target[] {
+  // Security on 2b46988c (finding 4): a command too long or too branched to parse in
+  // the hook's time is not parsed; it is read for the three bans and the hook's files.
+  if (raw.length > PARSE_MAX_BYTES || lex(raw).length > PARSE_MAX_SEGMENTS)
+    return coarseTargets(raw, conf);
   // Owner 02.12 07:51: a truly read-only command is never blocked, for anyone.
   if (readOnlyProblem(raw) === null) return [];
   // Security's verdict on 59dc8f52 (low, R1): a read piped into tee or redirected to a
@@ -2747,6 +2785,15 @@ export function bashTarget(
   // $HOME, $TMPDIR and variables the line sets read as the shell would (rm -rf $TMPDIR/x).
   const known = expandVars(raw, conf.home, { TMPDIR: process.env.TMPDIR ?? "/tmp", ...env });
   const bans = bannedBy(raw, cwd);
+  // Security on 2b46988c (findings 2, 3): what each segment sends, past eval and sh -c
+  // (eval npm publish, bash -c 'gh pr comment …'); code nested past the parse depth is
+  // read for the bans' words.
+  const deep: string[] = [];
+  for (const seg of commandSegs(known, 0, deep)) {
+    const s = sendOf(seg);
+    if (s) destroys.push({ kind: "send", what: s });
+  }
+  for (const body of deep) destroys.push(...coarseTargets(body, conf));
   if (bans.publish) destroys.push({ kind: "send", what: `publish: ${raw.slice(0, 80)}` });
   if (bans.people) destroys.push({ kind: "send", what: `people: ${raw.slice(0, 80)}` });
   const own = env.BB_THREAD_STORAGE ? [env.BB_THREAD_STORAGE] : [];
@@ -3328,6 +3375,7 @@ export function target(
   conf: Conf,
   env: Record<string, string | undefined> = {},
 ): Target[] {
+  REAL.clear();
   const tool = input.tool_name ?? "";
   const ti = input.tool_input ?? {};
   const cwd = input.cwd || process.cwd();
@@ -3514,15 +3562,20 @@ function readsStdin(args: string[]): boolean {
 /** Security on d65d1620 (medium): shells inside shells read this deep (bash -c "bash -c …"). */
 export const SHELL_DEPTH = 16;
 
-export function commandSegs(raw: string, depth = 0): string[][] {
+export function commandSegs(raw: string, depth = 0, deep?: string[]): string[][] {
   const out: string[][] = [];
   const segs = lex(raw);
   let stdinShell = false;
   for (const seg of segs) {
     out.push(seg);
-    if (depth >= SHELL_DEPTH) continue;
     const r = unwrap(seg);
     if (!r) continue;
+    if (depth >= COMMAND_DEPTH) {
+      // Security on 2b46988c (finding 3): code nested past the depth is not parsed;
+      // the caller reads its text for the bans' words.
+      if (SHELL_RE.test(r.name) || r.name === "eval") deep?.push(seg.join(" "));
+      continue;
+    }
     if (SHELL_RE.test(r.name)) {
       const k = r.args.findIndex((a) => /^-[a-zA-Z]*c[a-zA-Z]*$/.test(a));
       // Security on bfe345ef (high): options and -- between -c and the code
@@ -3530,21 +3583,21 @@ export function commandSegs(raw: string, depth = 0): string[][] {
       let j = k + 1;
       while (k >= 0 && j < r.args.length && /^(--|[-+][a-zA-Z]+)$/.test(r.args[j] as string)) j++;
       const body = k >= 0 ? r.args[j] : undefined;
-      if (body) out.push(...commandSegs(body, depth + 1));
+      if (body) out.push(...commandSegs(body, depth + 1, deep));
       // Security's verdict on 59dc8f52 (high), Architect's C3/H1: a shell with no -c and
       // no script reads its code from stdin, as bash -c would run it (echo '…' | sh,
       // bash -s -- a, bash -o pipefail, bash /dev/stdin, bash <<< '…', bash <<EOF).
       else if (readsStdin(noRedirects(r.args))) stdinShell = true;
-    } else if (r.name === "eval") out.push(...commandSegs(r.args.join(" "), depth + 1));
+    } else if (r.name === "eval") out.push(...commandSegs(r.args.join(" "), depth + 1, deep));
     else if (
       /^(\.|source)$/.test(r.name) &&
       /^(\/dev\/stdin|\/dev\/fd\/0|-)$/.test(r.args[0] ?? "")
     )
       stdinShell = true;
   }
-  if (stdinShell && depth < SHELL_DEPTH) {
+  if (stdinShell && depth < COMMAND_DEPTH) {
     for (const seg of segs) {
-      for (const w of seg) if (/\s/.test(w)) out.push(...commandSegs(w, depth + 1));
+      for (const w of seg) if (/\s/.test(w)) out.push(...commandSegs(w, depth + 1, deep));
       // echo rm -rf ~/x | sh: an unquoted echo or printf feeds its words as one line.
       const p = unwrap(seg);
       if (p && /^(echo|printf)$/.test(p.name) && p.args.length > 1)
@@ -3554,14 +3607,91 @@ export function commandSegs(raw: string, depth = 0): string[][] {
               .filter((a) => !/^-[neE]+$/.test(a))
               .join(" "),
             depth + 1,
+            deep,
           ),
         );
     }
     for (const m of raw.matchAll(
       /<<-?\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1[^\n]*\n([\s\S]*?)\n\s*\2\s*(\n|$)/g,
     ))
-      out.push(...commandSegs(m[3] as string, depth + 1));
-  }
+      out.push(...commandSegs(m[3] as string, depth + 1, deep));
+  } else if (stdinShell) deep?.push(raw);
+  return out;
+}
+
+/** How deep eval and sh -c are unwrapped (one depth, D-012); deeper code is read for words only. */
+const COMMAND_DEPTH = SHELL_DEPTH;
+/** Security on 2b46988c (finding 4): longer or more branched commands are not parsed. */
+export const PARSE_MAX_BYTES = 64 * 1024;
+export const PARSE_MAX_SEGMENTS = 400;
+
+/**
+ * The three bans and the hook's files read off a command's text, without parsing it
+ * (a command over PARSE_MAX_BYTES or too branched, code nested past COMMAND_DEPTH).
+ * Coarse on purpose: a ban's word anywhere denies. Every pattern is linear.
+ */
+export function coarseBans(text: string, conf: Pick<Conf, "privatePaths">): Ban[] {
+  // Bounded gaps (G) keep every pattern linear; a command word starts after a blank,
+  // an operator or a quote (code inside quotes still counts).
+  const c = text.toLowerCase();
+  const S = "(?:^|[\\s;&|(`'\"/\\\\])";
+  const G = "[^\\n;&|]{0,200}";
+  const re = (x: string) => new RegExp(x);
+  const out: Ban[] = [];
+  if (
+    re(`${S}(mail|mailx|mutt|neomutt|swaks|sendmail|msmtp)\\s`).test(c) ||
+    re(`${S}osascript\\s${G}\\b(messages|mail|send)\\b`).test(c) ||
+    /\bgit\s+(send-email|imap-send)\b|\bgws\s+gmail\s+\+?send\b|\bgh\s+(pr|issue)\s+(comment|review)\b/.test(
+      c,
+    ) ||
+    re(
+      `\\bgh\\s+api\\b${G}\\s(-x\\s*(post|put|patch)|--method|-f|--field|--raw-field|--input)\\b`,
+    ).test(c) ||
+    /api\.telegram\.org|\/sendmessage\b|hooks\.slack\.com|api\.twilio\.com|graph\.facebook\.com/.test(
+      c,
+    )
+  )
+    out.push("people");
+  if (
+    /\b(npm|pnpm|yarn|bun|cargo|uv|poetry|twine|gem)\s+(publish|upload)\b|\bgh\s+release\s+create\b/.test(
+      c,
+    ) ||
+    re(
+      `\\bgh\\s+(repo\\s+(create|edit)|gist\\s+create)\\b${G}(--public|--visibility[=\\s]+public|\\s-p\\b)`,
+    ).test(c) ||
+    re(`\\b(vercel|netlify)\\b${G}--prod\\b`).test(c) ||
+    ((conf.privatePaths ?? []).length > 0 && re(`\\bgit\\b${G}\\spush\\b`).test(c))
+  )
+    out.push("publish");
+  if (
+    re(`${S}rm\\s${G}\\s-(-recursive|[a-z]*r[a-z]*)\\b`).test(c) ||
+    re(`${S}rm\\s+-(-recursive|[a-z]*r[a-z]*)\\b`).test(c) ||
+    re(`${S}shred\\s`).test(c) ||
+    re(`\\bfind\\b${G}(\\s-delete\\b|-exec(dir)?\\s+rm\\b)`).test(c) ||
+    re(`\\brsync\\b${G}--delete`).test(c) ||
+    /\bgit\s+clean\b|\b(drop|truncate)\s+(table|database|schema)\b|\bgh\s+(repo|release)\s+delete\b|\bs3\s+(rm|rb)\b|-x\s*delete\b|\brmtree\b|\brmsync\b/.test(
+      c,
+    ) ||
+    re(`\\bgit\\b${G}\\spush\\b${G}(\\s-f\\b|--force|--delete|\\s:\\S)`).test(c) ||
+    re(`\\bwrangler\\b${G}\\bdelete\\b`).test(c)
+  )
+    out.push("destroy");
+  return out;
+}
+
+/** The hook's files and records named in a text the hook does not parse. */
+const COARSE_HOOK = /\.claude|protect-plugin|agents-work|\.bb\/agents|settings(\.local)?\.json/i;
+
+/** coarseBans as targets, plus the hook's files named anywhere (tamper). */
+function coarseTargets(text: string, conf: Conf): Target[] {
+  const out: Target[] = [];
+  if (COARSE_HOOK.test(text))
+    out.push({ kind: "zone", what: "tamper: the protect hook's files or records", zone: "config" });
+  for (const b of coarseBans(text, conf))
+    out.push({
+      kind: "send",
+      what: b === "destroy" ? DESTROY_WHAT : `${b}: ${text.slice(0, 80)}`,
+    });
   return out;
 }
 
@@ -4319,7 +4449,7 @@ const INLINE_CODE =
   /^(python[0-9.]*|pythonw|node|nodejs|bun|deno|ruby|perl|php|osascript|lua|Rscript|swift)$/;
 /** Programs that only read the files they name (their outputs are judged apart). */
 const TAMPER_READERS =
-  /^(cat|less|more|head|tail|grep|egrep|fgrep|rg|ag|diff|cmp|comm|sort|uniq|jq|yq|wc|file|stat|ls|fd|find|bat|md5|md5sum|shasum|sha1sum|sha256sum|xxd|od|hexdump|strings|cut|tr|column|nl|fold|expand|realpath|readlink|basename|dirname|echo|printf|test|\[|true|false|git|code|open)$/;
+  /^(cat|less|more|head|tail|grep|egrep|fgrep|rg|ag|diff|cmp|comm|sort|uniq|jq|yq|wc|file|stat|ls|fd|find|bat|md5|md5sum|shasum|sha1sum|sha256sum|xxd|od|hexdump|strings|cut|tr|column|nl|fold|expand|realpath|readlink|basename|dirname|echo|printf|test|\[|true|false|git|code|open|du|df|tree|which|type|pwd|mkdir|bb)$/;
 
 /**
  * Security's reviews of 0.5.10 and the release worker's final pass (x_ka5bx8,
@@ -4442,6 +4572,12 @@ export function bashTamper(raw: string, cwd: string, home: string): boolean {
       if (protectedPath(c, h) || (above && aboveProtected(c, h))) return true;
       const r = canon(t, baseC, home);
       if (protectedPath(r, hc) || (above && aboveProtected(r, hc))) return true;
+      // Security on 2b46988c (finding 1): the shell's own cd is logical (cd l/../l is
+      // cd l), so the path as the shell spells it, then resolved.
+      if (!t.startsWith("/") && !base.includes(DYN)) {
+        const l = canon(join(base, t), "/", home);
+        if (protectedPath(l, hc) || (above && aboveProtected(l, hc))) return true;
+      }
     }
     return false;
   };
@@ -4529,19 +4665,20 @@ export function bashTamper(raw: string, cwd: string, home: string): boolean {
       case "srm":
         if (plain.some((t) => P(t, true))) return true;
         continue;
-      case "chmod":
-      case "chown":
-      case "chflags":
-      case "xattr":
-      case "setfacl":
-        // Security on aeedf383 (critical): chmod 000 ~/.claude/hooks makes the hook fail
-        // open; a folder above the hook's files counts.
-        if (plain.some((t) => P(t, true))) return true;
-        continue;
       case "touch":
       case "truncate":
       case "tee":
         if (plain.some((t) => P(t))) return true;
+        continue;
+      // Security on 2b46988c (finding 1): a mode, owner or flag on a folder above the
+      // hook's files (chmod 000 ~/.claude/hooks, chflags uchg) switches the hook off too.
+      case "chmod":
+      case "chown":
+      case "chgrp":
+      case "chflags":
+      case "xattr":
+      case "setfacl":
+        if (plain.some((t) => P(t, true))) return true;
         continue;
       case "mv":
       case "cp":
@@ -4573,6 +4710,10 @@ export function bashTamper(raw: string, cwd: string, home: string): boolean {
           }
         }
         if (P(dest)) return true;
+        // Security on 2b46988c (finding 1): a move that makes a folder above the hook's
+        // files (mv /tmp/x ~/.bb/agents/new plants an agent.json). A move into an
+        // existing folder is judged by the name it lands as (mv a.pdf ~/ passes, R1).
+        if (name === "mv" && P(dest, true) && !isDir(dest, baseC)) return true;
         const recursive =
           name === "rsync" ||
           name === "ditto" ||
@@ -4665,15 +4806,20 @@ export function bashTamper(raw: string, cwd: string, home: string): boolean {
       }
       case "git": {
         let k = 0;
-        let dir = ".";
+        const dirs: string[] = [];
         while (k < ops.length && (ops[k] as string).startsWith("-")) {
-          if (ops[k] === "-C") dir = ops[k + 1] ?? ".";
-          k += /^(-C|-c|--git-dir|--work-tree)$/.test(ops[k] as string) ? 2 : 1;
+          const o = ops[k] as string;
+          if (/^(-C|--git-dir|--work-tree)$/.test(o)) dirs.push(ops[k + 1] ?? ".");
+          else if (/^--(git-dir|work-tree)=/.test(o)) dirs.push(o.slice(o.indexOf("=") + 1));
+          k += /^(-C|-c|--git-dir|--work-tree)$/.test(o) ? 2 : 1;
         }
         // Security on d65d1620 (high): --work-tree, --git-dir, GIT_WORK_TREE, GIT_DIR.
         const gd = gitDirs(seg, ops);
-        if (gd.length) dir = gd.at(-1) as string;
+        const dir = gd.at(-1) ?? dirs.at(-1) ?? ".";
         const sub = ops[k] ?? "";
+        // Security on 2b46988c (finding 1): in a folder above the hook's files only a
+        // git command that reads passes (git -C ~/.claude log), any other changes files.
+        if (!gitReads(ops) && [".", ...dirs, ...gd].some((d) => P(d, true))) return true;
         if (
           /^(checkout|restore|reset|stash|switch|clean|apply|am|pull|merge|rebase|cherry-pick|revert|clone|worktree)$/.test(
             sub,
@@ -4748,6 +4894,12 @@ export function bashTamper(raw: string, cwd: string, home: string): boolean {
       }
     }
     if (TAMPER_READERS.test(name)) continue;
+    // eval and sh -c: their code is parsed as segments of its own (commandSegs).
+    if (
+      name === "eval" ||
+      (SHELL_RE.test(name) && ops.some((a) => /^-[a-zA-Z]*c[a-zA-Z]*$/.test(a)))
+    )
+      continue;
     // Code (python -c, node -e, a shell's -c already parsed) or a program the hook does
     // not know: every word it names, and paths glued into its code.
     const text = seg.join(" ");
@@ -4773,6 +4925,16 @@ export function bashTamper(raw: string, cwd: string, home: string): boolean {
         `(~|\\$\\{?HOME\\}?|${reEsc(home)}|(expanduser|homedir|home)\\([^)]*\\)\\s*\\+\\s*['"]|os\\.environ\\[['"]HOME['"]\\]\\s*\\+\\s*['"])\\/\\.claude(\\/hooks)?\\/?(['"\\s),]|$)`,
         "i",
       );
+      // Code that copies a tree onto the home's .claude (shutil.copytree(x, '~/.claude',
+      // dirs_exist_ok=True), fs.cpSync(x, home + '/.claude')): the destination is the
+      // second argument, so a copy from the folder still passes (D-011).
+      if (
+        new RegExp(
+          `(copytree|copy_tree|cpSync|cp\\s*\\(|copyFileSync|copyfile|copy2?\\s*\\()\\s*\\(?[^,()]*,\\s*(os\\.path\\.join\\()?['"]?${homeClaude.source}`,
+          "i",
+        ).test(text)
+      )
+        return true;
       if (
         homeClaude.test(text) &&
         /rmSync|rmdirSync|rmtree|remove_tree|rm_rf|removedirs|remove|unlink|rename|move|symlink|chmod|chown|chflags|\bdelete\b|\btrash\b|\brm\s|\bmv\s|\bln\s/i.test(
@@ -4923,12 +5085,24 @@ export function readConf(
     pluginId: v.PROTECT_PLUGIN || "agents",
     // P0: where the last thread→agent answers are kept; set to "" to keep none.
     whoDir: v.PROTECT_WHO_DIR ?? join(home, ".bb", "protect-plugin-who"),
-    privatePaths: (v.PROTECT_PRIVATE_PATHS ?? "")
+    // D-008: a conf without the key, an empty value or no conf keeps the default
+    // private folders; only the value "none" turns the check off.
+    privatePaths: (/^\s*none\s*$/i.test(v.PROTECT_PRIVATE_PATHS ?? "")
+      ? ""
+      : v.PROTECT_PRIVATE_PATHS?.trim() || DEFAULT_PRIVATE_PATHS.join(",")
+    )
       .split(",")
       .map((p) => p.trim().replace(/^~(?=\/|$)/, home))
       .filter(Boolean),
   };
 }
+
+/**
+ * Folders whose content is private when the conf names none (finding 11): the
+ * personal folders every macOS home has. The installer's PROTECT_PRIVATE_PATHS
+ * replaces them.
+ */
+export const DEFAULT_PRIVATE_PATHS = ["~/Documents", "~/Desktop", "~/Downloads"];
 
 /** Parses `bb agents thread-agent --json` output (null: no usable answer). */
 export function parseWho(stdout: string): Who | null {
@@ -5434,7 +5608,7 @@ export function rawTamper(raw: string): boolean {
 }
 
 /** One hook run: exit code and what goes to stdout and stderr (the tests call it). */
-export const LONG_COMMAND = 64 * 1024;
+export const LONG_COMMAND = PARSE_MAX_BYTES;
 
 export function runHook(
   raw: string,
@@ -5445,6 +5619,24 @@ export function runHook(
     conf: Conf & { bb: string; whoDir: string; pluginId: string },
     thread: string,
   ) => Who | null,
+): { code: number; out?: string; err?: string } {
+  const notes: string[] = [];
+  const r = hookRun(raw, env, home, confPath, lookupWho, notes);
+  return notes.length ? { ...r, err: `${notes.join("")}${r.err ?? ""}` } : r;
+}
+
+function hookRun(
+  raw: string,
+  env: Record<string, string | undefined>,
+  home: string,
+  confPath: string,
+  lookupWho:
+    | ((
+        conf: Conf & { bb: string; whoDir: string; pluginId: string },
+        thread: string,
+      ) => Who | null)
+    | undefined,
+  warnings: string[],
 ): { code: number; out?: string; err?: string } {
   const thread = env.BB_THREAD_ID ?? "";
   if (!thread) return { code: 0 };
@@ -5468,6 +5660,10 @@ export function runHook(
   try {
     conf = readConf(confPath, home);
   } catch {
+    // Finding 11: the fallback keeps the default private folders, and says so.
+    warnings.push(
+      "protect-plugin: its conf could not be read; using the default private folders.\n",
+    );
     conf = {
       home,
       repo: "",
@@ -5477,6 +5673,7 @@ export function runHook(
       bb: "bb",
       pluginId: "agents",
       whoDir: join(home, ".bb", "protect-plugin-who"),
+      privatePaths: DEFAULT_PRIVATE_PATHS.map((p) => p.replace(/^~(?=\/|$)/, home)),
     };
   }
   let cached: { w: Who | null } | null = null;
@@ -5504,7 +5701,14 @@ export function runHook(
   // Security on c5267882 (low): a command over 64 KB would outrun the hook's timeout,
   // and a coarse reading of it could be reached by padding; agent and routine work
   // splits such a command, the user's ordinary thread passes.
-  if (String(input.tool_input?.command ?? "").length > LONG_COMMAND) {
+  // D-012: the one parser's limits (64 KB, 400 segments); lex is linear.
+  const command = String(input.tool_input?.command ?? "");
+  let tooLong = command.length > LONG_COMMAND;
+  if (!tooLong && command.length > 2000)
+    try {
+      tooLong = lex(command).length > PARSE_MAX_SEGMENTS;
+    } catch {}
+  if (tooLong) {
     let w: Who | null = null;
     try {
       w = who();
@@ -5512,7 +5716,7 @@ export function runHook(
     if (gone || (w && !w.agent && !w.routineOrigin)) return { code: 0 };
     return {
       code: 2,
-      err: "Denied by protect-plugin: a command over 64 KB is too long for the hook to read; split it or write the data to a file first.",
+      err: "Denied by protect-plugin: a command over 64 KB (or 400 parts) is too long for the hook to read; split it or write the data to a file first.",
     };
   }
   let res: ReturnType<typeof decision>;

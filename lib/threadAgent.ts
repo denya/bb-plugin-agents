@@ -102,14 +102,22 @@ export type DeepAgent = ThreadAgent & {
   unresolvedBy?: "error" | "loop" | "depth";
 };
 
-/** Parent of a thread as BB reports it; throws when BB does not answer. */
+type ThreadInfo = {
+  parentThreadId?: string | null;
+  sourceThreadId?: string | null;
+  originKind?: string | null;
+};
+
+/**
+ * The thread a thread's work comes from, as BB reports it: its parent, or for a fork
+ * its source (Architect on 2b46988c, finding 5: a fork of agent work is agent work).
+ * Throws when BB does not answer (Security on c5267882: BB that does not know the
+ * thread did not answer). No time-window claims (D-004).
+ */
 async function parentOf(rt: Runtime, id: string): Promise<string | null> {
-  const t = (await rt.sdk.threads.get({ threadId: id })) as {
-    parentThreadId?: string | null;
-  } | null;
-  // Security on c5267882 (low): BB that does not know the thread did not answer.
+  const t = (await rt.sdk.threads.get({ threadId: id })) as ThreadInfo | null;
   if (!t) throw new Error(`thread ${id} not found`);
-  return t.parentThreadId ?? null;
+  return t.parentThreadId || (t.originKind === "fork" ? t.sourceThreadId : null) || null;
 }
 
 /**
