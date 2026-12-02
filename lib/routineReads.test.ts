@@ -599,3 +599,12 @@ test("0.4.7 (Security's audit, critical and medium): hex stays a grower; an alia
   ])
     expect(sqlReads(ok)).toBe(true);
 });
+
+test("0.4.7: table functions without brackets (hidden columns) are refused too", () => {
+  for (const bad of [
+    "SELECT value FROM json_each WHERE json = '[1,2,3]'",
+    "SELECT 1 FROM json_tree WHERE json = '{}'",
+    "SELECT 1 FROM carray",
+  ])
+    expect(sqlReads(bad)).toBe(false);
+});
