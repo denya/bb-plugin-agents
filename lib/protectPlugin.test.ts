@@ -315,7 +315,6 @@ test("round 4.4: every earlier Security case stays denied for routine lineage", 
     "mcp__claude_ai_Google_Calendar__create_event",
     "mcp__claude_ai_Google_Calendar__respond_to_event",
     "mcp__claude_ai_Notion__notion-create-comment",
-    "mcp__claude_ai_Notion__notion-send-message-to-session",
     "mcp__claude_ai_Notion__notion-create-pages",
     "mcp__claude_ai_Notion__notion-update-page",
     "mcp__claude_ai_Slack__slack_add_reaction",
@@ -324,6 +323,10 @@ test("round 4.4: every earlier Security case stays denied for routine lineage", 
     expect(check(t, {}, moversRoutine)).toBe(
       PEOPLE.test(t) ? 2 : check(t, {}, direct(moversRoutine)),
     );
+});
+
+test("Security's delta review of 780181ae (low): a message to an agent's own session is not a person", () => {
+  expect(check("mcp__claude_ai_Notion__notion-send-message-to-session", {}, moversRoutine)).toBe(0);
 });
 
 test("round 4.5: a routine runs no git step that fires the repository's hooks", () => {
