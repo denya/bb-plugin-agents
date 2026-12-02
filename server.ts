@@ -66,7 +66,8 @@ import {
 import { housePause, setAgentPause, setHousePause } from "./lib/pause.ts";
 import { peek } from "./lib/peek.ts";
 import { DEFAULT_PRESET, PRESETS } from "./lib/presets.ts";
-import { probeRunSettled, stopWaWatches, sweepProbes } from "./lib/probes.ts";
+import { markNotRelevant } from "./lib/probeScout.ts";
+import { probeIO, probeRunSettled, stopWaWatches, sweepProbes } from "./lib/probes.ts";
 import { answerQuestion, questionAnswerParams } from "./lib/questionRoute.ts";
 import { Roles } from "./lib/roles.ts";
 import { forgetRoute, parseThreadSource, sendAnyway, takeBack, threadSend } from "./lib/route.ts";
@@ -1398,6 +1399,13 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       store.run(requireSlug(slug), () => closeTask(rt, slug, task)),
     "tasks.matterThread": ({ slug, task, keep }) =>
       store.run(requireSlug(slug), () => setMatterThread(rt, slug, task, keep)),
+    "tasks.notRelevant": async ({ slug, task }) => {
+      const marked = await store.run(requireSlug(slug), () =>
+        markNotRelevant(rt, slug, task, probeIO.sql),
+      );
+      rt.signal(slug, "task");
+      return { marked };
+    },
     "tasks.snoozeStep": async ({ slug, task, hours }) => {
       await store.run(requireSlug(slug), () => snoozeStep(rt, slug, task, hours));
       return { ok: true as const };

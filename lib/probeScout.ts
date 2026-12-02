@@ -6,6 +6,8 @@
 // Message text is read here for the model only and never stored: the marks
 // keep ids and verdicts.
 
+import { readFile, rename, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { readTgTexts, SCOUT_MAX_ROWS, type SqlRunner } from "./probe-sources.ts";
 import type { Probe, ProbesJson, ScoutMark } from "./probes.ts";
 import type { Runtime } from "./runtime.ts";
@@ -137,6 +139,7 @@ export async function scoutFresh(
     items: items.slice(0, SCOUT_MAX_ROWS),
     agents,
     works,
+    notRelevant: (await readExamples(rt, slug))[p.id] ?? [],
   });
   p.scoutCharges = [
     ...(p.scoutCharges ?? []).filter((c) => now - Date.parse(c) < DAY_MS),
@@ -227,4 +230,74 @@ export async function routeToWork(
   await rt.store.saveTasks(slug);
   rt.metric(slug, { kind: "reuse", matter: !!task.matter });
   return true;
+}
+
+/**
+ * AGT-27: «Not relevant» on a probe run's card. Its messages count as not
+ * relevant from now on (a repeat id is not asked again), and up to five of
+ * them, cut to 160 characters, become examples the scout reads. Returns how
+ * many messages it marked. Inside the agent's queue.
+ */
+export async function markNotRelevant(
+  rt: Runtime,
+  slug: string,
+  ref: string,
+  sql: SqlRunner,
+  now = Date.now(),
+): Promise<number> {
+  const { loadProbes, saveProbes } = await import("./probes.ts");
+  const file = await loadProbes(rt, slug);
+  const ex = await readExamples(rt, slug);
+  let n = 0;
+  for (const p of file.probes) {
+    const ids: string[] = [];
+    for (const m of p.scouted ?? [])
+      if (m.r === ref) {
+        m.v = "no";
+        m.u = true;
+        delete m.a;
+        delete m.w;
+        ids.push(m.k);
+      }
+    if (!ids.length) continue;
+    n += ids.length;
+    const texts: string[] = [];
+    for (const s of p.sources)
+      if (s.kind === "tg-archive")
+        texts.push(
+          ...(await readTgTexts(s, ids, sql).catch(() => [])).map((x) =>
+            x.text.replace(/\s+/g, " ").trim().slice(0, 160),
+          ),
+        );
+    ex[p.id] = [...(ex[p.id] ?? []), ...texts.filter(Boolean)].slice(-5);
+    p.updatedAt = new Date(now).toISOString();
+  }
+  if (!n) throw new Error("This card has no probe messages to mark.");
+  await saveProbes(rt, slug, now);
+  await writeExamples(rt, slug, ex);
+  return n;
+}
+
+// The examples live in <agent>/scout.json, apart from probes.json, which holds no text.
+const EXAMPLES = "scout.json";
+
+async function readExamples(rt: Runtime, slug: string): Promise<Record<string, string[]>> {
+  try {
+    const raw = JSON.parse(await readFile(join(rt.store.dir(slug), EXAMPLES), "utf8")) as {
+      notRelevant?: Record<string, unknown>;
+    };
+    const out: Record<string, string[]> = {};
+    for (const [k, v] of Object.entries(raw.notRelevant ?? {}))
+      if (Array.isArray(v)) out[k] = v.filter((x): x is string => typeof x === "string").slice(-5);
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+async function writeExamples(rt: Runtime, slug: string, ex: Record<string, string[]>) {
+  const path = join(rt.store.dir(slug), EXAMPLES);
+  const tmp = `${path}.tmp`;
+  await writeFile(tmp, `${JSON.stringify({ schema: 1, notRelevant: ex }, null, 2)}\n`);
+  await rename(tmp, path);
 }

@@ -1015,6 +1015,8 @@ export interface TaskRoutine {
   quiet?: boolean;
   /** B-191: a probe run whose every message other work already told (kept for a replay). */
   covered?: boolean;
+  /** AGT-27: started by a probe: its card offers «Not relevant». */
+  probe?: true;
 }
 
 export interface RoutineAction {

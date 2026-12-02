@@ -2422,6 +2422,25 @@ export function AgentChat({
                             },
                       ]
                     : []),
+                  // AGT-27: a probe run that was not worth it teaches the scout.
+                  ...(task?.probeRun
+                    ? [
+                        {
+                          label: "Not relevant",
+                          onSelect: () =>
+                            void act(async () => {
+                              const r = await rpc.call("tasks.notRelevant", {
+                                slug,
+                                task: e.task,
+                              });
+                              say(
+                                `Noted: ${r.marked} message${r.marked === 1 ? "" : "s"} marked not relevant; the scout will skip ones like them.`,
+                                false,
+                              );
+                            }),
+                        },
+                      ]
+                    : []),
                   ...(e.event === "failed"
                     ? [
                         {

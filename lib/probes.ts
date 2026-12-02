@@ -140,6 +140,10 @@ export interface ScoutMark {
   v: "yes" | "no";
   a?: string;
   w?: string;
+  /** The run (task ref) this message went to. */
+  r?: string;
+  /** The user said it was not relevant (Not relevant on the run's card). */
+  u?: true;
   at: string;
 }
 
@@ -211,6 +215,8 @@ const probeZ = z.object({
         v: z.enum(["yes", "no"]),
         a: z.string().optional(),
         w: z.string().optional(),
+        r: z.string().optional(),
+        u: z.literal(true).optional(),
         at: isoZ,
       }),
     )
@@ -1239,6 +1245,7 @@ async function checkProbeOnce(
     ...quietLines(recentUserTasks(record.tasks.tasks, now)),
   ].join("\n");
   let pendingSet = false;
+  const fired: { task: string | null } = { task: null };
   const res = await fireRoutine(rt, slug, r.id, {
     cause: "probe",
     scheduledFor: null,
@@ -1264,9 +1271,27 @@ async function checkProbeOnce(
           why: p.pokedAt ? "poke" : "clock",
         };
         pendingSet = true;
+        fired.task = run.task;
       },
     },
   });
+  p.updatedAt = iso(now);
+  // AGT-27: which messages went to this run, for «Not relevant» on its card.
+  const runRef = pendingSet ? fired.task : null;
+  if (runRef) {
+    const t = record.tasks.tasks.find((x) => x.ref === runRef);
+    if (t?.routine) {
+      t.routine.probe = true;
+      await rt.store.saveTasks(slug);
+    }
+    const marks = new Map((p.scouted ?? []).map((m) => [m.k, m]));
+    for (const f of toFire) {
+      if (!f.key.startsWith("tg:")) continue;
+      const m = marks.get(f.id);
+      marks.set(f.id, { ...(m ?? { k: f.id, v: "yes" as const, at: firedAt }), r: runRef });
+    }
+    p.scouted = [...marks.values()].slice(-600);
+  }
   p.updatedAt = iso(now);
   rt.bb.log.info(`probe ${slug}/${p.id}: ${toFire.length} new, run ${res.status}`);
   if (!pendingSet) {

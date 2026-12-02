@@ -743,6 +743,8 @@ export interface TaskView {
   open: boolean;
   /** B-168: the matter this work is about, and whether its thread is in the sidebar. */
   matter?: { title: string; shown: boolean } | null;
+  /** AGT-27: a probe run: its card offers «Not relevant». */
+  probeRun?: boolean;
   /** A routed message into the user's thread. */
   routed: {
     threadId: string;
@@ -789,6 +791,7 @@ export function tasksList(rt: Runtime, slug: string): TaskView[] {
     interactionId: t.needsYou?.interactionId ?? null,
     open: OPEN_STATES.includes(t.state),
     matter: t.matter ? { title: t.matter.title, shown: !!t.matter.shown } : null,
+    ...(t.routine?.probe ? { probeRun: true } : {}),
     routed: t.route
       ? {
           threadId: t.route.threadId,
