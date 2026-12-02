@@ -8,6 +8,7 @@
 // Locking (lib/exchange.ts rule): nothing inside store.run(x) calls
 // store.run(y). decideEdit runs outside the queues and takes them in turn.
 
+import { isTainted } from "./ask.ts";
 import { answerGrade, delegateOfTurn, requesterOfTurn, requestersOf } from "./delegate.ts";
 import { askerOfTurn, exchangeOfTurn, queueReturn, technicalOrigin } from "./exchange.ts";
 import { syncSessionMode } from "./permission.ts";
@@ -161,7 +162,8 @@ export async function proposeEdit(
     at: now,
     state: "open",
     // B-209: a routine run's turn reads outside text by design (H4).
-    ...(x && !technicalOrigin(x) ? { tainted: true } : {}),
+    // Security 0.4.2 (low): also when the proposing turn read someone else's text.
+    ...(isTainted(rt, owner) || (x && !technicalOrigin(x)) ? { tainted: true } : {}),
     ...(x?.origin ? { origin: x.origin } : {}),
   };
   task.edits = [...edits, e];

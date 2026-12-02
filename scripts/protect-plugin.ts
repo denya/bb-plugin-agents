@@ -63,7 +63,9 @@ export type HookInput = {
  */
 export type Zone = "repo" | "agents" | "plugins" | "config";
 export type Target = {
-  kind: "zone" | "unsandboxed" | "send";
+  kind: "zone" | "unsandboxed" | "send" | "strict";
+  /** A strict-form refusal near bb or a guarded place (non-team workers are held to it then). */
+  sensitive?: boolean;
   what: string;
   zone?: Zone;
   /**
@@ -699,7 +701,7 @@ const programIndex = (seg: string[]) => {
 
 /** Security 0.4.1 (medium): variables that change what later commands run. */
 const RISKY_VAR =
-  /^(PATH|HOME|CDPATH|IFS|BASH_ENV|ENV|ZDOTDIR|SHELLOPTS|PS4|PAGER|RIPGREP_CONFIG_PATH|XDG_[A-Z0-9_]*|GIT_[A-Z0-9_]*|LD_[A-Z0-9_]*|DYLD_[A-Z0-9_]*|NODE[A-Z0-9_]*|BUN[A-Z0-9_]*|PYTHON[A-Z0-9_]*|PERL[A-Z0-9_]*)$/;
+  /^(PATH|HOME|CDPATH|IFS|BASH_ENV|ENV|ZDOTDIR|SHELLOPTS|PS4|PAGER|RIPGREP_CONFIG_PATH|XDG_[A-Z0-9_]*|GIT_[A-Z0-9_]*|LD_[A-Z0-9_]*|DYLD_[A-Z0-9_]*|NODE[A-Z0-9_]*|BUN[A-Z0-9_]*|PYTHON[A-Z0-9_]*|PERL[A-Z0-9_]*|EDITOR|VISUAL|GIT_EDITOR|SHELL|LESSOPEN|LESSCLOSE|LESS|MANPAGER|GNUPGHOME|SSH_ASKPASS|SUDO_ASKPASS|BB_[A-Z0-9_]*|GH_[A-Z0-9_]*)$/;
 
 export function readsOnly(seg: string[]): boolean {
   const i = programIndex(seg);
@@ -1004,6 +1006,16 @@ function routineGit(args: string[]): string | null {
   const flags = GIT_FLAGS[sub];
   if (!flags) return `git ${sub || "(no subcommand)"}`;
   const rest = args.slice(i + 1);
+  // Security 0.4.2 (high): without a message git starts $EDITOR; a routine names it.
+  if (
+    sub === "commit" &&
+    !rest.some((a) =>
+      /^(-m|-F|--no-edit|-C)$|^--(message|file|reuse-message)=|^-[A-Za-z]*m$/.test(a),
+    )
+  )
+    return "git commit without -m";
+  if (sub === "merge" && !rest.some((a) => /^(--no-edit|-m|--ff-only)$/.test(a)))
+    return "git merge without --no-edit";
   if (sub === "config" && !rest.some((a) => /^(--get|--get-all|--get-regexp|--list|-l)$/.test(a)))
     return "git config (only reading)";
   for (const a of rest) {
@@ -1196,11 +1208,14 @@ const BB_ALLOWED: Record<string, ReadonlySet<string> | true> = {
 };
 
 function bbAllowed(args: string[]): boolean {
-  const words = args.filter((a) => !a.startsWith("-"));
-  const top = words[0] ?? "";
+  // Security 0.4.2 (medium): no flag before the subcommand may shift it
+  // (`bb tasks --x list dispatch` is not `list`): the first two words, as they come.
+  const [top = "", sub = ""] = args;
+  if (top.startsWith("-")) return false;
   const allow = BB_ALLOWED[top];
   if (!allow) return false;
-  return allow === true || allow.has(words[1] ?? "");
+  if (allow === true) return true;
+  return !sub.startsWith("-") && allow.has(sub);
 }
 
 function boundCode(seg: string[]): boolean {
@@ -1303,6 +1318,103 @@ function loopVariants(cmd: string): Record<string, string>[] {
 // ----- Bash ---------------------------------------------------------------------------
 
 /** Everything a Bash command touches that the hook guards ([]: nothing). */
+/** Programs a strict command never runs: they run other code or change variables. */
+const STRICT_PROGRAMS = new Set([
+  "eval",
+  "xargs",
+  "source",
+  ".",
+  "for",
+  "while",
+  "until",
+  "select",
+  "read",
+  "set",
+  "export",
+  "unset",
+  "declare",
+  "typeset",
+  "local",
+  "readonly",
+  "getopts",
+  "function",
+  "exec",
+  "alias",
+  "parallel",
+  "env",
+  "command",
+  "builtin",
+]);
+const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish", "csh", "tcsh"]);
+
+/**
+ * Lead's decision for 0.4.2: routines (and non-team workers near bb or a guarded
+ * place) run one plain command the hook can read without doubt. Anything else
+ * is refused: a false refusal is fine, a false allow is not. Null: plain.
+ */
+export function strictProblem(raw: string): string | null {
+  // One command line: a newline is a second command the rest of the checks may not see.
+  if (/[\n\r]/.test(raw)) return "a newline";
+  // A quoted or escaped cd/pushd/popd may be a different command than it reads.
+  if (/(^|[\s;])(\\|['"])+(cd|pushd|popd)\b|(^|[\s;])(cd|pushd|popd)['"\\]/.test(raw))
+    return "a quoted or escaped cd";
+  // += appends to a variable the shell or a tool reads (PATH+=, RIPGREP_CONFIG_PATH+=).
+  if (/(^|[\s;])[A-Za-z_][A-Za-z0-9_]*\+=/.test(raw)) return "a += assignment";
+  // Structure, read with the quotes: what runs another command, in what order.
+  let q: "'" | '"' | null = null;
+  for (let k = 0; k < raw.length; k++) {
+    const c = raw[k] as string;
+    const n = raw[k + 1] ?? "";
+    if (c === "\\" && q !== "'") {
+      k++;
+      continue;
+    }
+    if (q) {
+      if (c === q) q = null;
+      else if (q === '"' && (c === "`" || (c === "$" && n === "(")))
+        return "a command substitution";
+      continue;
+    }
+    if (c === "'" || c === '"') q = c;
+    else if (c === "`" || (c === "$" && n === "(")) return "a command substitution";
+    else if ((c === "<" || c === ">") && n === "(") return "a process substitution";
+    else if (c === "<" && n === "<") return "a heredoc";
+    else if (c === "|") return n === "|" ? "||" : "a pipe";
+    else if (c === "&") return n === "&" ? "&&" : "a background job";
+    else if (c === "(" || c === ")") return "a subshell";
+  }
+  if (q) return "an unclosed quote";
+  for (const seg of lex(raw)) {
+    const pi = programIndex(seg);
+    if (seg.slice(0, pi).some((w) => !KEYWORDS.has(w)) || seg[pi] === undefined)
+      return "a variable assignment";
+    if (seg.slice(0, pi).some((w) => KEYWORDS.has(w))) return `a shell keyword (${seg[0]})`;
+    const r = realProgram(seg);
+    const names = [basename(seg[pi] as string), ...(r ? [...r.via, r.name] : [])];
+    for (const name of names) {
+      if (STRICT_PROGRAMS.has(name)) return name;
+      if (SHELLS.has(name)) return `${name} (a shell)`;
+    }
+    const name = r?.name ?? basename(seg[pi] as string);
+    const args = r?.args ?? seg.slice(pi + 1);
+    if (name === "printf" && args.includes("-v")) return "printf -v";
+    if (name === "bun" && args.some((a) => /^(--preload|-r|--require)(=|$)/.test(a)))
+      return "bun --preload";
+    if (name === "popd") return "popd";
+    if (name === "cd" || name === "pushd") {
+      const [first, ...more] = args;
+      if (
+        !first ||
+        first === "-" ||
+        /^[<>]|^\d*[<>]/.test(first) ||
+        more.some((a) => /^[<>]|^\d*[<>]/.test(a))
+      )
+        return `${name} with no plain folder`;
+    }
+  }
+  return null;
+}
+
 export function bashTarget(
   raw: string,
   cwd: string,
@@ -1313,6 +1425,21 @@ export function bashTarget(
   const out: Target[] = [];
   for (const loop of loopVariants(raw))
     out.push(...commandTargets(expandVars(raw, conf.home, env, loop), cwd, conf, unsandboxed));
+  // Lead 0.4.2: the strict form. Sensitive when it names bb or a guarded place,
+  // or already touches one.
+  const strict = strictProblem(raw);
+  if (strict) {
+    // A worker's own place under ~/.bb/plugins/environment-*/host-data is not guarded.
+    const text = fold(glued(raw)).replace(
+      /\.bb\/plugins\/environment-[^/\s]*\/host-data\//g,
+      "<own place>/",
+    );
+    const sensitive =
+      /(^|[^a-z0-9_.-])bb([^a-z0-9_-]|$)/.test(text) ||
+      markers(conf).some((m) => text.includes(m)) ||
+      out.some((t) => t.kind === "zone");
+    out.push({ kind: "strict", what: strict, ...(sensitive ? { sensitive: true } : {}) });
+  }
   const seen = new Set<string>();
   return out.filter((t) => {
     const k = `${t.kind}|${t.zone ?? ""}|${t.routineCode ?? ""}|${t.what}`;
@@ -1795,6 +1922,15 @@ export function verdict(
   conf: Conf,
 ): string | null {
   if (!who) return "the plugin could not tell whose thread this is, so a guarded step is denied";
+  // Lead 0.4.2: routines, and non-team workers near bb or a guarded place, run
+  // one plain command; the owner's own threads and the plugin team are not held to it.
+  if (t.kind === "strict") {
+    if (who.routineOrigin)
+      return `routine work runs one plain command at a time, with no ${t.what}`;
+    if (!who.pluginTeam && who.agent && t.sensitive)
+      return `near bb or the plugin a command runs plain, with no ${t.what}`;
+    return null;
+  }
   // Code work in the repository by a plugin-team routine bound to its root.
   if (t.routineCode && who.routineOrigin && who.pluginTeam && repoInRoutineFolders(who, conf))
     return null;

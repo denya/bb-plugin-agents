@@ -1170,7 +1170,8 @@ async function checkProbeOnce(
       !cur ||
       cur.agent.archivedAt
     ) {
-      await save(true);
+      // Security 0.4.2 (low): an agent deleted meanwhile has no file to write.
+      if (cur) await save(true);
       return { status: "held", note: "changed while the scout read" };
     }
     if (rt.settings.scoutMode === "on") {
@@ -1187,7 +1188,7 @@ async function checkProbeOnce(
           byRef.set(x.ref, list);
         }
         for (const [ref, msgs] of byRef) {
-          const task = record.tasks.tasks.find((t) => t.ref === ref);
+          const task = rt.store.require(slug).tasks.tasks.find((t) => t.ref === ref);
           if (task && (await routeToWork(rt, slug, task, msgs, r.title))) {
             for (const m of msgs) routed.add(m.id);
             // «Not relevant» on that work's card can take these messages back.
@@ -1258,7 +1259,7 @@ async function checkProbeOnce(
         ]
       : []),
     ...scoutLines,
-    ...quietLines(recentUserTasks(record.tasks.tasks, now)),
+    ...quietLines(recentUserTasks(rt.store.require(slug).tasks.tasks, now)),
   ].join("\n");
   let pendingSet = false;
   const fired: { task: string | null } = { task: null };
@@ -1295,7 +1296,7 @@ async function checkProbeOnce(
   // AGT-27: which messages went to this run, for «Not relevant» on its card.
   const runRef = pendingSet ? fired.task : null;
   if (runRef) {
-    const t = record.tasks.tasks.find((x) => x.ref === runRef);
+    const t = rt.store.require(slug).tasks.tasks.find((x) => x.ref === runRef);
     if (t?.routine) {
       t.routine.probe = true;
       await rt.store.saveTasks(slug);

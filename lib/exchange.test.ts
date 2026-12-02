@@ -15,6 +15,7 @@ import {
   requestTimers,
   returnFor,
   setReturnScheduler,
+  turnOrigin,
 } from "./exchange.ts";
 import { fakeRuntime, startTurn, tick } from "./fakes.ts";
 import type { MetricEvent } from "./metrics.ts";
@@ -1318,4 +1319,32 @@ test("a request sent on from the answer to a tainted one stays tainted", async (
   });
   const toC = lastUser(rt, "sandbox-c");
   expect(toC.sender.kind === "agent" && toC.sender.exchange.tainted).toBe(true);
+});
+
+// Security 0.4.2 (high): a wake of work started in a say turn keeps its origin
+// and taint: B's ask on to C after its worker's result is not a clean wake.
+test("a wake of work started in a say or tainted turn asks on with that origin and taint", async () => {
+  const rt = await world();
+  rt.settings.agentAsksPerHour = 100;
+  rt.store.require("sandbox-b").tasks.tasks.push({
+    ref: "t_wsay01",
+    title: "Check",
+    state: "done",
+    result: { status: "done", text: "Found it.", turnId: "t" },
+    startOrigin: "say",
+    startTainted: true,
+    createdAt: new Date().toISOString(),
+  } as unknown as Task);
+  runTurn(rt, "sandbox-b", "wake:t_wsay01:1");
+  expect(turnOrigin(rt, "sandbox-b")).toBe("say");
+  expect(
+    await ask(rt, "sandbox-b", { agent: "sandbox-c", request: "Do it.", about: "t_wsay01" }),
+  ).toEqual({
+    state: "sent",
+  });
+  const toC = lastUser(rt, "sandbox-c");
+  expect(toC.sender.kind === "agent" && toC.sender.exchange).toMatchObject({
+    origin: "say",
+    tainted: true,
+  });
 });
