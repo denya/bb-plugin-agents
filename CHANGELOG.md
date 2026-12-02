@@ -2,6 +2,7 @@
 
 ## 0.5.9 — 2026-12-02
 
+- Security's review of 0.5.9: a thread an agent's worker or a routine spawned works for that agent (its bans and grants), never as the user's ordinary thread; the hook's own memory of threads is in its protected zone, and a remembered answer with no agent is read as routine work; agents_peek opens only Claude Code and Codex transcript files (.jsonl) by their resolved path.
 - The user's ordinary threads (no agent, not a routine) are never restricted by the protect hook, in any project (owner 02.12); when bb does not answer about a thread, only the routine rules (the three bans and the hook's own files) apply.
 - agents_peek reads any of the user's own BB threads and local Claude Code or Codex sessions, bound to the agent or not (owner 02.12); read-only, secrets masked, rate limits as before.
 - Workers always run in auto mode (AGT-265): the worker permission setting offers only auto, and a stored accept-edits reads as auto.

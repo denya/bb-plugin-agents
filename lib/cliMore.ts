@@ -40,7 +40,7 @@ import { cliFire, cliToggle, pluginThread, RoutineCliError, routineRows } from "
 import { type ImportRow, importItems, importRoutines } from "./routines-import.ts";
 import type { Runtime } from "./runtime.ts";
 import { scrub } from "./scrub.ts";
-import { threadAgent } from "./threadAgent.ts";
+import { threadAgent, threadAgentDeep } from "./threadAgent.ts";
 import type { ExchangeRef, PublicEntry, UserEntry } from "./types.ts";
 import { gate } from "./verify.ts";
 import { waitingOfAgent } from "./waiting.ts";
@@ -1228,7 +1228,7 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
       positionals: [{ name: "thread", description: "Thread id", required: true }],
       options: { json },
       run: async ({ positionals, options }) => {
-        const res = threadAgent(rt, String(positionals.thread));
+        const res = await threadAgentDeep(rt, String(positionals.thread));
         const flags = [res.pluginTeam ? "plugin team" : "", res.routineOrigin ? "routine" : ""]
           .filter(Boolean)
           .join(", ");

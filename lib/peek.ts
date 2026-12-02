@@ -1,12 +1,11 @@
-// agents_peek (docs/THREAD-ASK.md, "Peek"): the state and last messages of a
-// thread bound to this agent, or of a local Claude Code / Codex session in one
-// of its bound folders. Read-only: nothing is ever sent to a local session.
+// agents_peek (docs/THREAD-ASK.md, "Peek"): the state and last messages of any of
+// the user's BB threads, or of a local Claude Code / Codex session (owner 02.12:
+// bound or not). Read-only: nothing is ever sent; secrets are masked by asText.
 
 import { open, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { liveAgents, markTainted } from "./ask.ts";
-import { boundAgent } from "./bindings.ts";
 import { exchangeOfTurn } from "./exchange.ts";
 import { sessionCache } from "./find.ts";
 import { parseThreadSource } from "./route.ts";
@@ -227,13 +226,18 @@ export async function peek(rt: Runtime, slug: string, args: PeekArgs): Promise<s
     return wrap({ refused: "That transcript is compressed; a worker can read it." });
   // Owner 02.12 14:54: any of the user's local sessions, read-only, bound folder or not;
   // the transcript must still be one of Claude Code's or Codex's own.
-  const root =
+  // Security's review of 0.5.9 (low): only the transcript folders, only .jsonl, and the
+  // file is opened by its resolved path (no swap between the check and the read).
+  const codex = process.env.CODEX_HOME || join(homedir(), ".codex");
+  const roots =
     m[1] === "claude"
-      ? join(homedir(), ".claude", "projects")
-      : process.env.CODEX_HOME || join(homedir(), ".codex");
-  if (!(await inside(root, row.path)))
-    return wrap({ refused: "That is not a Claude Code or Codex transcript." });
-  const lines = await tailLines(row.path, PEEK_LIMITS.tailBytes).catch(() => null);
+      ? [join(homedir(), ".claude", "projects")]
+      : [join(codex, "sessions"), join(codex, "archived_sessions")];
+  const real = await realpath(row.path).catch(() => null);
+  let ok = false;
+  if (real?.endsWith(".jsonl")) for (const r of roots) if (await inside(r, real)) ok = true;
+  if (!real || !ok) return wrap({ refused: "That is not a Claude Code or Codex transcript." });
+  const lines = await tailLines(real, PEEK_LIMITS.tailBytes).catch(() => null);
   if (!lines) return wrap({ refused: "The transcript could not be read." });
   markTainted(rt, slug);
   return wrap({

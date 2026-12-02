@@ -5,6 +5,7 @@
 // 0.3.2: for routine lineage it also names the folders bound
 // to the routine's agent (canonical), where that work may change code.
 
+import { PARENT_DEPTH } from "./bindings.ts";
 import {
   boundFolders,
   routineLineage,
@@ -87,4 +88,26 @@ export function threadAgent(rt: Runtime, threadId: string): ThreadAgent {
     userApproved: approved && !routine,
     grants,
   };
+}
+
+/**
+ * Security's review of 0.5.9 (high): a thread an agent's worker or a routine spawned
+ * (bb thread spawn, a workflow) works for that agent too, never as the user's own
+ * thread. Walks parentThreadId up to PARENT_DEPTH and takes the first ancestor that
+ * belongs to an agent or a routine (its agent, routine lineage and grants).
+ */
+export async function threadAgentDeep(rt: Runtime, threadId: string): Promise<ThreadAgent> {
+  const own = threadAgent(rt, threadId);
+  if (own.agent || own.routineOrigin) return own;
+  let id: string | null = threadId.trim();
+  for (let d = 0; id && d < PARENT_DEPTH; d++) {
+    const t: { parentThreadId?: string | null } | null = await rt.sdk.threads
+      .get({ threadId: id })
+      .catch(() => null);
+    id = t?.parentThreadId ?? null;
+    if (!id) break;
+    const up = threadAgent(rt, id);
+    if (up.agent || up.routineOrigin) return up;
+  }
+  return own;
 }

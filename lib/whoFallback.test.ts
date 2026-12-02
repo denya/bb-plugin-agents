@@ -53,3 +53,13 @@ test("P0: a later try that succeeds wins; a stale or malformed memory does not s
   writeFileSync(join(store, "thr_bad111.json"), "{not json");
   expect(recallWho(store, "thr_bad111")).toBeNull();
 });
+
+test("Security 0.5.9 (medium): a remembered answer with no agent is read as routine work", () => {
+  const store = join(mkdtempSync(join(tmpdir(), "who-")), "who");
+  rememberWho(store, "thr_abc999", { ...WHO, agent: null, pluginTeam: false });
+  expect(recallWho(store, "thr_abc999")).toMatchObject({
+    agent: null,
+    routineOrigin: true,
+    grants: [],
+  });
+});
