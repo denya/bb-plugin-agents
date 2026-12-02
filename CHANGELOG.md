@@ -4,7 +4,7 @@
 
 - The user's words that the plugin quotes in a request between agents count
   as the user's approval of what they plainly approve (no second question),
-  and only while they still match, word for word and to the minute, a real
+  and only while they still match, word for word and at the same moment, a real
   message of the user in the chat of an agent of that request; an agent's
   paraphrase or a changed quote never counts (AGT-206).
 - protect-plugin: agents off the plugin team read the repository (git log,

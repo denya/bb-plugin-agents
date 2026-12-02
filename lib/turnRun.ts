@@ -8,11 +8,15 @@
 import type { Runtime } from "./runtime.ts";
 import type { AttachmentRecord, UserEntry } from "./types.ts";
 
-/** `first` and the messages sent with it as one turn, in order. */
+/**
+ * `first` and the messages sent with it as one turn, in order. Only messages
+ * from the same kind of sender as `first` join (Security 02.12): an agent's or
+ * a thread's text never becomes part of the user's words.
+ */
 export function runOf(rt: Pick<Runtime, "store">, slug: string, first: UserEntry): UserEntry[] {
   const rest = (first.turnWith ?? [])
     .map((id) => rt.store.entry(slug, id))
-    .filter((e): e is UserEntry => e?.kind === "user");
+    .filter((e): e is UserEntry => e?.kind === "user" && e.sender.kind === first.sender.kind);
   return [first, ...rest];
 }
 
