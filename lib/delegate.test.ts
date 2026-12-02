@@ -19,6 +19,7 @@ import {
   quotesUser,
   returnFor,
   setReturnScheduler,
+  technicalOrigin,
 } from "./exchange.ts";
 import { fakeRuntime, startTurn } from "./fakes.ts";
 import { updateAgent } from "./ops.ts";
@@ -936,4 +937,14 @@ test("a tainted receiving turn loses the delegate grade and the user's quoted wo
   markTainted(rt, "sandbox-worker");
   expect(delegateOfTurn(rt, "sandbox-worker")).toBeNull();
   expect(userSourceOfTurn(rt, "sandbox-worker")).toBeNull();
+});
+
+// Security 0.4.2 (low): one allowlist for an agent's technical grade, shared by
+// delegateOfTurn, requesterOfTurn, answerGrade and the runtime's sender line.
+test("technicalOrigin is the one allowlist: user, agent, wake or none; never say, thread, routine or tainted", () => {
+  for (const origin of [undefined, "user", "agent", "wake"] as const)
+    expect(technicalOrigin(origin ? { origin } : {})).toBe(true);
+  for (const origin of ["say", "thread", "routine"] as const)
+    expect(technicalOrigin({ origin })).toBe(false);
+  expect(technicalOrigin({ origin: "user", tainted: true })).toBe(false);
 });
