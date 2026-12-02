@@ -75,10 +75,17 @@ test("1 (critical): recursive, archive, permission and checkout ops on the hook'
     "zip -rm /tmp/o.zip ~/.claude",
     "python3 -c \"import shutil;shutil.copytree('/tmp/e', '$HOME/.claude', dirs_exist_ok=True)\"",
     "bun /tmp/x.ts ~/.claude/hooks",
+    "ex -c '%s/.*/x/' -c x ~/.claude/hooks/protect-plugin.ts",
     "eval 'cp -r /tmp/evil/. ~/.claude/'",
     "bash -c 'chmod 000 ~/.claude/hooks'",
   ])
     expect(sh(c), c).toMatch(TAMPER);
+  // Denied either way (as a delete here): code that removes the hook's file.
+  expect(
+    sh(
+      "node -e \"require('fs').rmSync(require('os').homedir() + '/.claude/hooks/protect-plugin.ts')\"",
+    ),
+  ).not.toBeNull();
 });
 
 test("1: reads and ordinary writes near the hook's folders pass", () => {
@@ -139,6 +146,21 @@ test("4 (high): parsing is linear; input over 64 KB is scanned for bans only", (
   expect(sh(big("npm publish"))).toMatch(/needs the user's own yes/);
   expect(sh(big("cd ~/.claude/hooks && echo > protect-plugin.ts"))).toMatch(TAMPER);
   expect(sh(big("echo hello"))).toBeNull();
+  // Ordinary prose over 64 KB (R1): words like publish, review, delete, hooks pass.
+  const prose = "We will publish the review, comment on hooks, delete nothing and release later. ";
+  expect(sh(`cat > notes.md <<'EOF'\n${prose.repeat(900)}\nEOF`)).toBeNull();
+  // Through the whole hook: many words, deep substitutions.
+  for (const c of ["git ".repeat(14_000), `${"$(".repeat(3000)}x${")".repeat(3000)}`]) {
+    const t = performance.now();
+    runHook(
+      JSON.stringify({ tool_name: "Bash", tool_input: { command: c }, cwd: W }),
+      env,
+      H,
+      join(base, "none.conf"),
+      () => worker as never,
+    );
+    expect(performance.now() - t).toBeLessThan(25_000);
+  }
   expect(performance.now() - t1).toBeLessThan(5_000);
   const r = runHook(
     JSON.stringify({ tool_name: "Bash", tool_input: { command: big("npm publish") }, cwd: W }),

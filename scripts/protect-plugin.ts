@@ -3459,37 +3459,61 @@ export const PARSE_MAX_SEGMENTS = 400;
  * Coarse on purpose: a ban's word anywhere denies. Every pattern is linear.
  */
 export function coarseBans(text: string, conf: Pick<Conf, "privatePaths">): Ban[] {
+  // Bounded gaps (G) keep every pattern linear; a command word starts after a blank,
+  // an operator or a quote (code inside quotes still counts).
   const c = text.toLowerCase();
-  const B = "(^|[^a-z0-9_.-])";
-  const E = "([^a-z0-9_-]|$)";
+  const S = "(?:^|[\\s;&|(`'\"/\\\\])";
+  const G = "[^\\n;&|]{0,200}";
+  const re = (x: string) => new RegExp(x);
   const out: Ban[] = [];
   if (
-    new RegExp(
-      `${B}(mail|mailx|mutt|neomutt|swaks|sendmail|msmtp|send-email|imap-send|osascript|sendmessage|comment|review)${E}`,
+    re(`${S}(mail|mailx|mutt|neomutt|swaks|sendmail|msmtp)\\s`).test(c) ||
+    re(`${S}osascript\\s${G}\\b(messages|mail|send)\\b`).test(c) ||
+    /\bgit\s+(send-email|imap-send)\b|\bgws\s+gmail\s+\+?send\b|\bgh\s+(pr|issue)\s+(comment|review)\b/.test(
+      c,
+    ) ||
+    re(
+      `\\bgh\\s+api\\b${G}\\s(-x\\s*(post|put|patch)|--method|-f|--field|--raw-field|--input)\\b`,
     ).test(c) ||
-    /api\.telegram\.org|hooks\.slack\.com|api\.twilio\.com|graph\.facebook\.com|\bgh\s+api\b|\bgws\s+gmail\b/.test(
+    /api\.telegram\.org|\/sendmessage\b|hooks\.slack\.com|api\.twilio\.com|graph\.facebook\.com/.test(
       c,
     )
   )
     out.push("people");
   if (
-    new RegExp(`${B}(publish|upload|--public|--prod|release)${E}`).test(c) ||
-    ((conf.privatePaths ?? []).length > 0 && new RegExp(`${B}push${E}`).test(c))
+    /\b(npm|pnpm|yarn|bun|cargo|uv|poetry|twine|gem)\s+(publish|upload)\b|\bgh\s+release\s+create\b/.test(
+      c,
+    ) ||
+    re(
+      `\\bgh\\s+(repo\\s+(create|edit)|gist\\s+create)\\b${G}(--public|--visibility[=\\s]+public|\\s-p\\b)`,
+    ).test(c) ||
+    re(`\\b(vercel|netlify)\\b${G}--prod\\b`).test(c) ||
+    ((conf.privatePaths ?? []).length > 0 && re(`\\bgit\\b${G}\\spush\\b`).test(c))
   )
     out.push("publish");
   if (
-    new RegExp(
-      `${B}(rm|rmdir|shred|unlink|srm|trash|delete|--delete|-delete|truncate|drop|purge|rmtree|clean|--force)${E}`,
-    ).test(c)
+    re(`${S}rm\\s${G}\\s-(-recursive|[a-z]*r[a-z]*)\\b`).test(c) ||
+    re(`${S}rm\\s+-(-recursive|[a-z]*r[a-z]*)\\b`).test(c) ||
+    re(`${S}shred\\s`).test(c) ||
+    re(`\\bfind\\b${G}(\\s-delete\\b|-exec(dir)?\\s+rm\\b)`).test(c) ||
+    re(`\\brsync\\b${G}--delete`).test(c) ||
+    /\bgit\s+clean\b|\b(drop|truncate)\s+(table|database|schema)\b|\bgh\s+(repo|release)\s+delete\b|\bs3\s+(rm|rb)\b|-x\s*delete\b|\brmtree\b|\brmsync\b/.test(
+      c,
+    ) ||
+    re(`\\bgit\\b${G}\\spush\\b${G}(\\s-f\\b|--force|--delete|\\s:\\S)`).test(c) ||
+    re(`\\bwrangler\\b${G}\\bdelete\\b`).test(c)
   )
     out.push("destroy");
   return out;
 }
 
+/** The hook's files and records named in a text the hook does not parse. */
+const COARSE_HOOK = /\.claude|protect-plugin|agents-work|\.bb\/agents|settings(\.local)?\.json/i;
+
 /** coarseBans as targets, plus the hook's files named anywhere (tamper). */
 function coarseTargets(text: string, conf: Conf): Target[] {
   const out: Target[] = [];
-  if (HOOK_WORDS.test(text))
+  if (COARSE_HOOK.test(text))
     out.push({ kind: "zone", what: "tamper: the protect hook's files or records", zone: "config" });
   for (const b of coarseBans(text, conf))
     out.push({
@@ -4608,12 +4632,7 @@ export function bashTamper(raw: string, cwd: string, home: string): boolean {
     // what it is given, so a folder above the hook's files counts as well.
     const above = true;
     if (opaque(seg)) {
-      // Code that only reads a protected file (print(open(...).read())) passes (R1).
-      // Only inline code: a script given a folder above the hook's files (bun x.ts
-      // ~/.claude/hooks) is judged by its words below (finding 1).
-      const inline = ops.some((a) => /^(-[a-zA-Z]*[ceE]|--eval|--exec|-p|--print)$/.test(a));
-      if (inline && !CODE_WRITES.test(text)) continue;
-      if (PROT_FRAG.test(text)) return true;
+      if (PROT_FRAG.test(text) && CODE_WRITES.test(text)) return true;
       // A folder above one, glued into deleting code (rmtree(home + '/.claude/hooks')).
       if (
         above &&
