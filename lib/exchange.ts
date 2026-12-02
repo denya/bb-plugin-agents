@@ -68,7 +68,7 @@ const DAY = 24 * HOUR;
 
 export { MAX_RESULTS };
 
-const SOURCE_MAX = 1500;
+export const SOURCE_MAX = 1500;
 /** Work that has not produced its result yet. */
 const IN_WORK: readonly TaskState[] = ["queued", "starting", "running", "needs_you"];
 /** Work that ended with no result (B-141: such an ask does not count toward the pair cap). */

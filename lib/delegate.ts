@@ -19,9 +19,17 @@
 // user's.
 
 import { isTainted } from "./ask.ts";
-import { askerOfTurn, exchangeOfTurn, resultBackLine, turnEntry, turnOrigin } from "./exchange.ts";
+import {
+  askerOfTurn,
+  exchangeOfTurn,
+  resultBackLine,
+  SOURCE_MAX,
+  turnEntry,
+  turnOrigin,
+} from "./exchange.ts";
 import type { Runtime } from "./runtime.ts";
-import type { Task } from "./types.ts";
+import { runText } from "./turnRun.ts";
+import type { Task, UserEntry } from "./types.ts";
 import { dataFence, runCheck, type VerifyOutcome } from "./verify.ts";
 
 export interface ApprovalContext {
@@ -183,11 +191,27 @@ export function answerIsTechnical(
   return answerGrade(rt, answerer, owner, task) !== "data";
 }
 
-/** The user's own words the running turn's request was made from, or null. */
+/**
+ * The user's own words the running turn's request was made from, or null.
+ * AGT-206: the quote counts only when it is still word for word a real
+ * message of the user, at that time, in the chat of an agent of this request
+ * (the asker or an agent earlier in its chain); a quote that matches none, in
+ * text or time, is dropped, so only the user's real words ever approve.
+ */
 export function userSourceOfTurn(rt: Runtime, slug: string): { text: string; ts: string } | null {
   const e = turnEntry(rt, slug);
   if (e?.sender.kind !== "agent" || e.sender.returnOf) return null;
-  return e.sender.userSource ?? null;
+  const src = e.sender.userSource;
+  if (!src?.text || !src.ts) return null;
+  const where = [...new Set([e.sender.slug, ...(e.sender.exchange?.chain ?? [])])];
+  for (const agent of where) {
+    if (!rt.store.get(agent)) continue;
+    for (const u of rt.store.view(agent)) {
+      if (u.kind !== "user" || u.ts !== src.ts || u.sender.kind !== "user") continue;
+      if (runText(rt, agent, u as UserEntry).slice(0, SOURCE_MAX) === src.text) return src;
+    }
+  }
+  return null;
 }
 
 /**
