@@ -3,6 +3,7 @@
 // it (doctor said «registered NO» on 02.12 for exactly that). Everything runs in a temp HOME.
 import { expect, test } from "bun:test";
 import {
+  existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -21,7 +22,7 @@ import {
   hookRegistered,
   removeProtectHook,
 } from "../scripts/protect-plugin.ts";
-import { ensurePluginHook, pluginRoot } from "./protectInstall.ts";
+import { ensurePluginHook, pluginRoot, scheduleOrphanCheck } from "./protectInstall.ts";
 
 const ROOT = join(import.meta.dir, "..");
 const SCRIPTS = join(ROOT, "scripts");
@@ -220,4 +221,26 @@ test("the plugin registers the hook on load and re-checks it (no manual installe
   expect(server).toContain('keepHook("startup")');
   expect(server).toContain('keepHook("check")');
   expect(server).toContain("ensurePluginHook(");
+});
+
+test("on dispose the orphan check starts on the conf's bun (the plugin host is node)", async () => {
+  const home = fresh();
+  ensure(home);
+  const hooks = join(home, ".claude", "hooks");
+  const log = join(home, "argv.txt");
+  const fakeBun = join(home, "fake-bun");
+  writeFileSync(fakeBun, `#!/bin/sh\necho "$@" > "${log}"\n`, { mode: 0o755 });
+  const conf = readFileSync(join(hooks, "protect-plugin.conf"), "utf8").replace(
+    /^PROTECT_BUN=.*$/m,
+    `PROTECT_BUN="${fakeBun}"`,
+  );
+  writeFileSync(join(hooks, "protect-plugin.conf"), conf);
+  expect(scheduleOrphanCheck(home)).toBe(true);
+  for (let i = 0; i < 50 && !existsSync(log); i++) await new Promise((r) => setTimeout(r, 20));
+  expect(readFileSync(log, "utf8").trim()).toBe(
+    `${join(hooks, "protect-plugin.ts")} --cleanup-if-orphaned 45`,
+  );
+  // No entry: nothing to check, nothing started.
+  removeProtectHook(home);
+  expect(scheduleOrphanCheck(home)).toBe(false);
 });
