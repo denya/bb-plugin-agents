@@ -1,7 +1,11 @@
 // The release script tags the commit it checked and built, never a later HEAD
 // (v0.2.93 landed on another worker's commit, 01.12).
 import { expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 test("release.sh tags the built sha and aborts when the tag or the remote differs", async () => {
   const s = await readFile(new URL("../scripts/release.sh", import.meta.url), "utf8");
@@ -13,4 +17,66 @@ test("release.sh tags the built sha and aborts when the tag or the remote differ
   expect(s.indexOf('[ "$(git rev-parse HEAD)" = "$sha" ]')).toBeGreaterThan(
     s.indexOf("bun run build"),
   );
+});
+
+// AGT-225: after push and tag, the release tells the agent «PR»; a failed notify never fails it.
+
+const notify = new URL("../scripts/release-notify.sh", import.meta.url).pathname;
+const CHANGELOG = `# Changelog
+
+## 0.4.7 — 2026-12-03
+
+- Newer.
+
+## 0.4.6 — 2026-12-02
+
+- Routine SQL: no nested replace.
+- Second line.
+
+## 0.4.5 — 2026-12-02
+
+- Older.
+`;
+
+function run(bbBody: string, version = "0.4.6") {
+  const dir = mkdtempSync(join(tmpdir(), "relnotify-"));
+  const log = join(dir, "args");
+  const bb = join(dir, "bb");
+  writeFileSync(bb, `#!/bin/sh\nprintf '%s\\n' "$@" > "${log}"\n${bbBody}\n`, { mode: 0o755 });
+  writeFileSync(join(dir, "CHANGELOG.md"), CHANGELOG);
+  const r = spawnSync("sh", [notify, version, join(dir, "CHANGELOG.md")], {
+    encoding: "utf8",
+    env: { PATH: process.env.PATH ?? "/usr/bin:/bin", BB: bb },
+  });
+  let args = "";
+  try {
+    args = readFileSync(log, "utf8");
+  } catch {}
+  return { ...r, args };
+}
+
+test("release-notify asks PR with version, tag and only that version's section", () => {
+  const r = run("exit 0");
+  expect(r.status).toBe(0);
+  expect(r.args.split("\n").slice(0, 3)).toEqual(["agents", "ask", "PR"]);
+  expect(r.args).toContain("0.4.6 (tag v0.4.6)");
+  expect(r.args).toContain("- Routine SQL: no nested replace.\n- Second line.");
+  expect(r.args).not.toContain("Newer.");
+  expect(r.args).not.toContain("Older.");
+});
+
+test("a failed notify or a missing section only warns", () => {
+  const failed = run("exit 3");
+  expect(failed.status).toBe(0);
+  expect(failed.stderr).toContain("warning: release notify");
+  const none = run("exit 0", "9.9.9");
+  expect(none.status).toBe(0);
+  expect(none.stderr).toContain("no section for 9.9.9");
+  expect(none.args).toBe("");
+});
+
+test("release.sh notifies only after the tag reached origin, and never fails on it", async () => {
+  const s = await readFile(new URL("../scripts/release.sh", import.meta.url), "utf8");
+  expect(s.lastIndexOf("release-notify.sh")).toBeGreaterThan(s.indexOf('[ "$remote" = "$sha" ]'));
+  expect(s).toMatch(/release-notify\.sh[^\n]*\|\| echo "warning/);
 });
