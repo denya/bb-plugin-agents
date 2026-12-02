@@ -1671,6 +1671,9 @@ test("Security 02.12 on the routine parity: invites, escapes, camelCase, mail to
     "swaks --to a@b.c",
     "open mailto:a@b.c",
     "python3 -c 'import smtplib'",
+    "gog gmail send --to a@b.c",
+    "ssh host mail -s x a@b.c",
+    "curl -X POST https://api.cloudflare.com/client/v4/accounts/1/email/sending/send",
   ])
     expect(sh(c, moversRoutine)).toBe(2);
   expect(sh("bb thread show thr_x", moversRoutine)).toBe(0);
