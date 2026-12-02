@@ -53,6 +53,24 @@ export function refuseCreateFromRoutine(rt: Runtime, threadId: string | undefine
   );
 }
 
+/**
+ * Owner 02.12 (AGT-213): an agent sets up another agent (section, emoji,
+ * delegates, notes) when the user tells it to, from its front desk or direct
+ * work. Never its own settings (no agent grants itself more), never from
+ * routine lineage or a thread with no agent.
+ */
+export function refuseOtherAgentSetup(
+  rt: Runtime,
+  threadId: string | undefined,
+  slug: string,
+  what: string,
+): void {
+  if (!threadId || !pluginThread(rt, threadId)) return;
+  const who = threadAgent(rt, threadId);
+  if (who.agent && !who.routineOrigin && who.agent !== slug) return;
+  refuseFromPluginThread(rt, threadId, what);
+}
+
 export function refuseFromPluginThread(
   rt: Runtime,
   threadId: string | undefined,
@@ -275,8 +293,16 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
         json,
       },
       run: async ({ positionals, options }, ctx) => {
-        refuseFromPluginThread(rt, ctx.threadId, "An agent's settings");
         const slug = needAgent(positionals.slug);
+        // Owner 02.12 (AGT-213): another agent's section, picture, delegates and
+        // tags from an agent's own thread; everything else stays the user's.
+        const setup = ["section", "no-section", "emoji", "delegates", "tags", "json"];
+        const asked = Object.entries(options)
+          .filter(([, v]) => v !== undefined && v !== false)
+          .map(([k]) => k);
+        if (asked.every((k) => setup.includes(k)))
+          refuseOtherAgentSetup(rt, ctx.threadId, slug, "An agent's settings");
+        else refuseFromPluginThread(rt, ctx.threadId, "An agent's settings");
         const sectionId = options["no-section"]
           ? null
           : options.section
@@ -395,8 +421,8 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
       run: async ({ positionals, options }, ctx) => {
         const slug = needAgent(positionals.slug);
         const rest = (positionals.rest ?? []).join(" ").trim();
-        if (positionals.action === "add" || positionals.action === "rm")
-          refuseFromPluginThread(rt, ctx.threadId, "Notes");
+        if (positionals.action === "add") refuseOtherAgentSetup(rt, ctx.threadId, slug, "Notes");
+        if (positionals.action === "rm") refuseFromPluginThread(rt, ctx.threadId, "Notes");
         if (positionals.action === "add") {
           const n = await notesSave(rt, { slug, text: rest });
           return out(options.json, n, "Note saved.");
