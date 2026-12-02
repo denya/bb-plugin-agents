@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.11 — 2026-12-02
+
+- Fresh install: the first agent answers on a new BB profile. With no front-desk reasoning level set (the default), the desk spawn sent an empty level and BB refused it (HTTP 400), so a new user's first message failed; a level is now sent only when one is set. Found by the fresh-install check on a clean profile (agent created, answer, routine run, protect hook: only the three bans).
+
 ## 0.5.10 — 2026-12-02
 
 - Release integration (one branch, Security's x_d123hs, x_tnm415, x_al03y1, x_t7mcgn): the hook's files are tamper through a line's own variable (`X=…; echo > $X`), a moved link, a hard link, a link made in a folder the same command makes, `curl -so`/`wget -qO`, `find -exec` writers, `CDPATH`, a cd the hook cannot follow, archivers that delete what they pack (`tar --remove-files`, `rsync --remove-source-files`, `7z -sdel`, `zip -m`), `cpio -D`, `bash <(…)` and a tree copied onto the home's `.claude` from code; deletes inside `PROTECT_PRIVATE_PATHS` and code that builds a delete path from the home are destroy; a push of a private folder is read past `sh -c`, `--git-dir`, `GIT_DIR` and `git subtree push`; negations after the verb («send nothing», «can't send», «отправлять нельзя») grant nothing. Input the hook cannot read is checked for the bans and the hook's files (L1); a thread the plugin cannot name is routine — only a removed or disabled plugin lets it pass (D-013). One linear parser with the 64 KB / 400-part limit and the `{a,b}` cap; the spawn-claim and lifecycle-owner heuristics are gone (D-004).
