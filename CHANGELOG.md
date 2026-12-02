@@ -16,6 +16,9 @@
   and only while they still match, word for word and to the minute, a real
   message of the user in the chat of an agent of that request; an agent's
   paraphrase or a changed quote never counts (AGT-206).
+- A routine of an agent bound to a repository may also go on in a thread's
+  workspace of that repository (`where: reuse`); a workspace of any other
+  project stays refused.
 - Archiving an agent also archives the front-desk threads an earlier switch
   of its model's provider left behind (AGT-51).
 - A closed work whose last card is a question card still shows «· closed» on

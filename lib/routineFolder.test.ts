@@ -118,7 +118,8 @@ test("a routine run may start code work in its agent's bound folder, nowhere els
   expect(start({ mode: "write", path: join(f.repo, "..", "other") })).toBe(ROUTINE_CODE_BAN);
   expect(start({ mode: "write", path: "code/repo" })).toBe(ROUTINE_CODE_BAN);
   expect(start({ mode: "write", path: `${f.repo}-x` })).toBe(ROUTINE_CODE_BAN);
-  expect(start({ mode: "reuse", source: "src:thread:thr_x" })).toBe(ROUTINE_CODE_BAN);
+  // reuse passes the gate when the agent has a repo; planWorker checks the thread's folders.
+  expect(start({ mode: "reuse", source: "src:thread:thr_x" })).toBeNull();
   expect(start({ mode: "scratch" })).toBe(ROUTINE_CODE_BAN);
   expect(start({ mode: "scratch" }, "text")).toBeNull();
   // Only the bound folder itself: a subfolder is not a binding.
@@ -314,4 +315,47 @@ test("finding 5: existing work counts by the folders its plan recorded, not its 
       folders,
     ),
   ).toBeNull();
+});
+
+test("a routine of the agent bound to the repo may go on in a thread's workspace of that repo, not of another", async () => {
+  const { rt, store } = await world();
+  const threads: Record<string, { projectId: string; environmentId: string }> = {
+    thr_inrepo01: { projectId: "proj_repo", environmentId: "env_repo" },
+    thr_other001: { projectId: "proj_other", environmentId: "env_other" },
+  };
+  const sdk = rt.sdk as unknown as Record<string, Record<string, unknown>>;
+  sdk.threads = {
+    ...sdk.threads,
+    get: async ({ threadId }: { threadId: string }) => ({ id: threadId, ...threads[threadId] }),
+    list: async () => [],
+  };
+  sdk.environments = {
+    ...sdk.environments,
+    get: async () => ({ status: "ready", lifecycle: { phase: "active" } }),
+    list: async () => [],
+  };
+  store.require("s").tasks.tasks.push({ ...run });
+  startTurn(store.require("s").agent.frontDesk, "wake:t_rrun01:1");
+  const start = (source: string) =>
+    routineRefusal(rt, "s", "agents_task_start", {
+      kind: "code",
+      where: { mode: "reuse", source },
+    });
+  expect(start("src:thread:thr_inrepo01")).toBeNull();
+  const plan = (source: string) =>
+    rt.planWorker("s", {
+      ref: "t_w",
+      provider: "claude-code",
+      model: "m",
+      fromRoutine: true,
+      kind: "code",
+      attachments: [],
+      brief: "b",
+      where: { mode: "reuse", source },
+    } as unknown as Task);
+  expect(await plan("src:thread:thr_inrepo01")).not.toBeTypeOf("string");
+  expect(await plan("src:thread:thr_other001")).toBe(ROUTINE_CODE_BAN);
+  // An agent with no bound repository: reuse stays refused at the gate.
+  store.require("s").agent.bindings = [];
+  expect(start("src:thread:thr_inrepo01")).toBe(ROUTINE_CODE_BAN);
 });

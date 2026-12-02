@@ -3888,7 +3888,7 @@ export class Runtime {
       codeish &&
       (!folders.length ||
         override.environment ||
-        !["edit", "write"].includes(task.where.mode) ||
+        !["edit", "write", "reuse"].includes(task.where.mode) ||
         (kept && !(await this.projectInFolders(kept.projectId, null, folders))))
     )
       return ROUTINE_CODE_BAN;
