@@ -2823,6 +2823,17 @@ function commandTargets(
   const plain = cmd.replace(/\\\r?\n/g, " ").replace(/['"]/g, "");
   if (MESSAGE_APIS.test(cmd) || MESSAGE_APIS.test(plain))
     out.push({ kind: "send", what: MESSAGE_API });
+  // gog: send, reply or forward anywhere after gmail|mail (flags and nouns between,
+  // Security's review of 0.5.1), unless the subcommand right after gmail only reads.
+  else if (
+    /\bgog\b[^|;&\n]{0,400}?\b(gmail|mail)\b[^|;&\n]{0,400}?\b(send|reply|forward)\b/i.test(
+      plain,
+    ) &&
+    !/\bgog\b[^|;&\n]{0,400}?\b(gmail|mail)\s+(search|list|get|read|labels|history|thread\s+get|messages\s+(list|get))\b/i.test(
+      plain,
+    )
+  )
+    out.push({ kind: "send", what: MESSAGE_API });
   // bb commands that start work outside the routine or reach other threads.
   for (const seg of [...segs, ...bodySegs]) {
     const p = realProgram(seg);
@@ -3032,7 +3043,7 @@ const BB_ESCAPE =
   /^(thread (create|spawn|fork|tell|queue)|tasks (dispatch|preset)|automations?( |$)|workflows? (run|start)|agents (say|create|routine|set|bind|trust|own|disown|pause|resume|import)|plugins? (install|uninstall|add|remove|enable|disable))/;
 /** A command that names a messaging API (a bot, a webhook, a mail service). */
 const MESSAGE_APIS =
-  /api\.telegram\.org|\/send(Message|Photo|Document)\b|hooks\.slack\.com|slack\.com\/api\/chat\.|api\.twilio\.com|graph\.facebook\.com|api\.whatsapp|discord(app)?\.com\/api\/webhooks|api\.sendgrid|api\.mailgun|smtp[.:]|smtplib|gmail\.googleapis\.com|api\.resend\.com|api\.postmarkapp\.com|ntfy\.sh|\b(mailto|sms|imessage):|(^|[\s;&|(])(swaks|mutt|neomutt|msmtp|ssmtp|sendmail|s-nail|shortcuts run)\b|(^|[\s;&|(])mailx?\s+(-s\b|\S+@)|\bgog\b(?:\s+-\S*(?:\s+[^\s-]\S*)?){0,8}\s+(gmail|mail)\s+(drafts\s+)?(send|reply|forward)\b|smtps?:\/\/|--mail-rcpt\b|\bssh\b.*\b(mail|mailx|sendmail|msmtp|ssmtp|swaks|mutt)\b|api\.cloudflare\.com\/[^\s'"]*\/email|\bemail\/sending\b/i;
+  /api\.telegram\.org|\/send(Message|Photo|Document)\b|hooks\.slack\.com|slack\.com\/api\/chat\.|api\.twilio\.com|graph\.facebook\.com|api\.whatsapp|discord(app)?\.com\/api\/webhooks|api\.sendgrid|api\.mailgun|smtp[.:]|smtplib|gmail\.googleapis\.com|api\.resend\.com|api\.postmarkapp\.com|ntfy\.sh|\b(mailto|sms|imessage):|(^|[\s;&|(])(swaks|mutt|neomutt|msmtp|ssmtp|sendmail|s-nail|shortcuts run)\b|(^|[\s;&|(])mailx?\s+(-s\b|\S+@)|smtps?:\/\/|--mail-rcpt\b|\bssh\b.*\b(mail|mailx|sendmail|msmtp|ssmtp|swaks|mutt)\b|api\.cloudflare\.com\/[^\s'"]*\/email|\bemail\/sending\b/i;
 const MESSAGE_API = "a messaging API (bot, webhook or mail service)";
 /** Words of a tool that deletes the owner's data. */
 const DESTROY_WORDS =

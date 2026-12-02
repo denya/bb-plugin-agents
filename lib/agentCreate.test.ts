@@ -156,16 +156,24 @@ test("worker: binds on the user's recent message behind its work; otherwise refu
   expect(userCommandBehind(rt, "thr_nobody")).toBe(false);
 });
 
-test("AGT-230: another agent is set up only from the front desk on the user's own turn, never from a worker", async () => {
+test("AGT-230: another agent is set up from the front desk on the user's own turn, or from work the user's fresh message started", async () => {
   const { rt, store } = await fakeRuntime({});
   const r = rt.store.require("s");
   const said = await userTurn(store, "s", "set up PR");
   r.tasks.tasks.push({
     ...(r.tasks.tasks[0] ?? {}),
+    ref: "t_w8",
+    threadId: "thr_w8",
+    routine: null,
+    turn: said,
+  } as never);
+  expect(() => refuseOtherAgentSetup(rt, "thr_w8", "pr", "Notes")).not.toThrow();
+  r.tasks.tasks.push({
+    ...(r.tasks.tasks[0] ?? {}),
     ref: "t_w9",
     threadId: "thr_w9",
     routine: null,
-    turn: said,
+    turn: "wake:t_w8:1",
   } as never);
   expect(() => refuseOtherAgentSetup(rt, "thr_w9", "pr", "Notes")).toThrow(/plugin's own threads/);
   startTurn(r.agent.frontDesk, "wake:t_w9:1");

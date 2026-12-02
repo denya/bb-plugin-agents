@@ -131,6 +131,8 @@ export function replaceNote(
     text,
     kind: input.kind ?? note.kind,
     by: input.by,
+    // The user's own edit makes it the user's note.
+    ...(input.by === "user" ? { from: undefined } : {}),
     updatedAt: now,
     rev: note.rev + 1,
     // sync.rev and sync.text keep the last revision that reached Hindsight.
