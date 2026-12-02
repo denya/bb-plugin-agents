@@ -22,7 +22,10 @@ export function newNoteId(): string {
 export function renderNotes(notes: readonly Note[]): string {
   return [...notes]
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
-    .map((n) => `- ${n.id} · ${n.createdAt.slice(0, 10)} · ${n.text.replace(/\s+/g, " ").trim()}`)
+    .map(
+      (n) =>
+        `- ${n.id} · ${n.createdAt.slice(0, 10)} · ${n.from ? `(written by the agent «${n.from}», not the user) ` : ""}${n.text.replace(/\s+/g, " ").trim()}`,
+    )
     .join("\n");
 }
 
@@ -68,6 +71,7 @@ export function addNote(
     text: string;
     kind?: NoteKind | undefined;
     by: "agent" | "user";
+    from?: string | undefined;
   },
   sending: boolean,
   now = new Date().toISOString(),
@@ -85,6 +89,7 @@ export function addNote(
     text,
     kind: input.kind ?? "preference",
     by: input.by,
+    ...(input.from ? { from: input.from } : {}),
     createdAt: now,
     updatedAt: now,
     rev: 1,

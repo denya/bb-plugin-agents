@@ -1382,7 +1382,14 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       const st = rt.memory?.status();
       return { state: st?.state ?? "off", sent: r.sent, pending: st?.pending ?? 0 };
     },
-    "notes.save": (input) => notesSave(rt, { ...input, slug: requireSlug(input.slug) }),
+    // The panel is the user's: author fields never come from the caller.
+    "notes.save": (input) =>
+      notesSave(rt, {
+        slug: requireSlug(input.slug),
+        id: input.id,
+        text: input.text,
+        kind: input.kind,
+      }),
     "notes.remove": async ({ slug, id }) => {
       await notesRemove(rt, requireSlug(slug), id);
       return { ok: true as const };

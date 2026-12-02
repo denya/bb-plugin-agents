@@ -1625,10 +1625,43 @@ const ALLOWED: Record<string, (a: string[]) => string | null> = {
  * starting with -, at most 1000 characters, and no decoder. No env before bb,
  * no $'…', no pieces glued together, no --file. Null: allowed.
  */
+/**
+ * Text folded for phrase and place checks: NFKC, lower case, look-alike Cyrillic
+ * letters as Latin, slash look-alikes as /, hyphens as spaces, no spaces around
+ * . and /, one / at a time (Security's review of 0.5.0). A copy of lib/scrub.ts's:
+ * this hook imports nothing from lib.
+ */
+function foldLookalikes(text: string): string {
+  const map: Record<string, string> = {
+    а: "a",
+    с: "c",
+    е: "e",
+    о: "o",
+    р: "p",
+    х: "x",
+    у: "y",
+    к: "k",
+    і: "i",
+    ј: "j",
+    ѕ: "s",
+    ԁ: "d",
+    һ: "h",
+    ӏ: "l",
+  };
+  return text
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/[асеорхукіјѕԁһӏ]/g, (c) => map[c] ?? c)
+    .replace(/[\u2215\u2044\u29f8]/g, "/")
+    .replace(/[\u2010-\u2015\u2212_-]/g, " ")
+    .replace(/\s*([./])\s*/g, "$1")
+    .replace(/\/+/g, "/");
+}
+
 /** A guarded place named in a text, after NFKC and case folding (．claude, NFD). */
 function guardedIn(text: string, guarded: readonly string[]): string | undefined {
-  const low = text.normalize("NFKC").toLowerCase();
-  return guarded.find((m) => low.includes(m.normalize("NFKC").toLowerCase()));
+  const low = foldLookalikes(text);
+  return guarded.find((m) => low.includes(foldLookalikes(m)));
 }
 
 export function quotedAsk(
@@ -1645,7 +1678,10 @@ export function quotedAsk(
   if (!agent || agent.startsWith("-")) return "bb agents ask with an agent that starts with -";
   if (!text || text.startsWith("-"))
     return "bb agents ask with a text that is empty or starts with -";
-  if (text.length > 1000) return "bb agents ask with a text over 1000 characters";
+  if ([...text].length > 1000) return "bb agents ask with a text over 1000 characters";
+  // Invisible fillers that are not Cf (Hangul fillers, Braille blank).
+  if (/[\u115F\u1160\u3164\uFFA0\u2800]/u.test(text))
+    return "bb agents ask with an invisible character in its text";
   // Security's AGT-210 review (low): no format or line-separator characters
   // (U+202E, zero-width, U+2028) that make a request read other than it is.
   if (/[\\"\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(text))
@@ -2782,7 +2818,11 @@ function commandTargets(
       out.push({ kind: "unsandboxed", what: "a script or inline code outside the sandbox" });
   }
   if (GWS_SEND.test(cmd)) out.push({ kind: "send", what: "gws gmail send" });
-  if (MESSAGE_APIS.test(cmd)) out.push({ kind: "send", what: MESSAGE_API });
+  // Security's review of 0.4.7: also the line with quotes taken out and
+  // backslash-newline continuations joined (gog gm''ail send, sh -c 'sendmail …').
+  const plain = cmd.replace(/\\\r?\n/g, " ").replace(/['"]/g, "");
+  if (MESSAGE_APIS.test(cmd) || MESSAGE_APIS.test(plain))
+    out.push({ kind: "send", what: MESSAGE_API });
   // bb commands that start work outside the routine or reach other threads.
   for (const seg of [...segs, ...bodySegs]) {
     const p = realProgram(seg);
@@ -2992,7 +3032,7 @@ const BB_ESCAPE =
   /^(thread (create|spawn|fork|tell|queue)|tasks (dispatch|preset)|automations?( |$)|workflows? (run|start)|agents (say|create|routine|set|bind|trust|own|disown|pause|resume|import)|plugins? (install|uninstall|add|remove|enable|disable))/;
 /** A command that names a messaging API (a bot, a webhook, a mail service). */
 const MESSAGE_APIS =
-  /api\.telegram\.org|\/send(Message|Photo|Document)\b|hooks\.slack\.com|slack\.com\/api\/chat\.|api\.twilio\.com|graph\.facebook\.com|api\.whatsapp|discord(app)?\.com\/api\/webhooks|api\.sendgrid|api\.mailgun|smtp[.:]|smtplib|gmail\.googleapis\.com|api\.resend\.com|api\.postmarkapp\.com|ntfy\.sh|\b(mailto|sms|imessage):|(^|[\s;&|(])(swaks|mutt|neomutt|msmtp|ssmtp|sendmail|shortcuts run)\b|(^|[\s;&|(])mailx?\s+(-s\b|\S+@)|\bgog\b.*\b(gmail|mail)\b.*\b(send|reply|forward)\b|\bssh\b.*\b(mail|mailx|sendmail|msmtp|ssmtp|swaks|mutt)\b|api\.cloudflare\.com\/[^\s'"]*\/email|\bemail\/sending\b/i;
+  /api\.telegram\.org|\/send(Message|Photo|Document)\b|hooks\.slack\.com|slack\.com\/api\/chat\.|api\.twilio\.com|graph\.facebook\.com|api\.whatsapp|discord(app)?\.com\/api\/webhooks|api\.sendgrid|api\.mailgun|smtp[.:]|smtplib|gmail\.googleapis\.com|api\.resend\.com|api\.postmarkapp\.com|ntfy\.sh|\b(mailto|sms|imessage):|(^|[\s;&|(])(swaks|mutt|neomutt|msmtp|ssmtp|sendmail|s-nail|shortcuts run)\b|(^|[\s;&|(])mailx?\s+(-s\b|\S+@)|\bgog\b(?:\s+-\S*(?:\s+[^\s-]\S*)?){0,8}\s+(gmail|mail)\s+(drafts\s+)?(send|reply|forward)\b|smtps?:\/\/|--mail-rcpt\b|\bssh\b.*\b(mail|mailx|sendmail|msmtp|ssmtp|swaks|mutt)\b|api\.cloudflare\.com\/[^\s'"]*\/email|\bemail\/sending\b/i;
 const MESSAGE_API = "a messaging API (bot, webhook or mail service)";
 /** Words of a tool that deletes the owner's data. */
 const DESTROY_WORDS =

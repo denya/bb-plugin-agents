@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.2 — 2026-12-02
+
+- Security's read of 0.5.1 (AGT-231): a worker's ask never leaves a standing note, and blank items in «authorised» do not count as approval.
+- Security's review of 0.4.7 (AGT-230): another agent is set up (section, picture, tags, notes) only from an agent's front desk in a turn that is the user's own message, never from a worker or a wake; a note another agent wrote says so in the seed; the panel's notes call takes no author fields; a routine's sends are matched also with quotes taken out and continuations joined (`gog gm''ail send`, `sh -c 'sendmail …'`), plus smtps:// and --mail-rcpt and s-nail, while a gog search naming «send» passes; release notify cleans UTF-8 before awk.
+- Security's review of 0.5.0: a worker's quoted ask is checked for guarded places after folding look-alike letters, slashes and spaces, refuses invisible fillers and counts its 1000 characters by code point; the reason in a worker brief is checked for footer phrases after the same folding (approved, permission, STATUS: too); Google, Stripe, JWT, Slack app tokens and key=value secrets are masked.
+
 ## 0.5.1 — 2026-12-02
 
 - P0 (AGT-231, owner 02.12): your approval reaches the agent that does the work, however it gets there. A request that quotes your own message word for word (Lead or any agent relaying you) is your approval: the receiving agent does the work in its topic without asking for a yes in its own chat, saves standing notes from it, and passes its technical steps to `authorised` through the approval check. A worker's `bb agents ask` now carries your message that started its work, so the agent it asks can act on it. The approval check counts a step of the work you asked for (adding devices to monitoring you asked for).

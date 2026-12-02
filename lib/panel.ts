@@ -45,6 +45,7 @@ export function notesSave(
     text: string;
     kind?: NoteKind | undefined;
     by?: "agent" | "user" | undefined;
+    from?: string | undefined;
   },
 ): Promise<Note> {
   return rt.store.run(input.slug, async () => {
@@ -60,7 +61,7 @@ export function notesSave(
         )
       : addNote(
           file,
-          { text: input.text, kind: input.kind, by: input.by ?? "user" },
+          { text: input.text, kind: input.kind, by: input.by ?? "user", from: input.from },
           sending,
           undefined,
           notesLimitOf(rt.store.require(input.slug).agent),

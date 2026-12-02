@@ -824,6 +824,8 @@ export interface Note {
   text: string;
   kind: NoteKind;
   by: "agent" | "user";
+  /** Security's review of 0.4.7: the slug of another agent that wrote this note. */
+  from?: string;
   createdAt: string;
   updatedAt: string;
   rev: number;
