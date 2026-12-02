@@ -1,7 +1,7 @@
 // B-168 step 1: a matter keeps one record and one thread with no time limit;
 // each use carries only its own grants.
 import { expect, test } from "bun:test";
-import { fakeRuntime, startTurn } from "./fakes.ts";
+import { fakeRuntime, startTurn, tick } from "./fakes.ts";
 import { findMatter, matterKey } from "./matters.ts";
 import { startTask } from "./tasks.ts";
 import type { Task } from "./types.ts";
@@ -399,4 +399,24 @@ test("done 5: an owner-archived matter thread closes the matter; the same key st
   expect(fresh.matter).toMatchObject({ key: "ivanov nie", prev: ["thr_m1"] });
   expect(sends).toEqual([]);
   expect(updates).toEqual([]);
+});
+
+// B-113 (AGT-102): pruned work leaves no hidden thread behind.
+test("prune archives the worker thread of pruned work; a routed message's thread stays", async () => {
+  const archived: string[] = [];
+  const { rt } = await fakeRuntime(
+    { archive: async (a: { threadId: string }) => void archived.push(a.threadId) },
+    catalog,
+  );
+  const rec = rt.store.require("s");
+  for (let i = 0; i < 23; i++) {
+    const t = unnamed(i);
+    t.threadId = `thr_w${i}`;
+    if (i === 0) Object.assign(t, { route: { threadId: "thr_other" } });
+    rec.tasks.tasks.push(t);
+  }
+  rt.pruneTasks("s");
+  await tick();
+  expect(rec.tasks.tasks).toHaveLength(20);
+  expect(archived).toEqual(["thr_w1", "thr_w2"]);
 });
