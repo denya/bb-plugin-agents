@@ -5,7 +5,7 @@ import { afterAll, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { decide } from "../scripts/protect-plugin.ts";
+import { crashBans, decide } from "../scripts/protect-plugin.ts";
 import { grantsOfItem } from "./grants.ts";
 
 const base = mkdtempSync(join(tmpdir(), "pp-r4-"));
@@ -273,4 +273,73 @@ test("advisor's probes before Security: xargs rm fed through links; inline code 
     );
   expect(atU("find -L . -name '*.log' | xargs rm")).toMatch(/cannot be undone/);
   expect(atU("find . -name '*.log' | xargs rm")).toBeNull();
+});
+
+test("Security on d65d1620 (x_df0xkg full report): git work trees, deep shells, coarse patterns, dry runs, caches, «actually»", () => {
+  for (const c of [
+    `GIT_WORK_TREE=${H}/.claude git clean -fdx`,
+    `git --work-tree=${H}/.claude clean -fdx`,
+    `git --git-dir=${H}/.claude/.git --work-tree=${H}/.claude checkout -- .`,
+  ])
+    expect([c, sh(c)]).toEqual([c, expect.stringMatching(TAMPER)]);
+  const U = "/u-r4e";
+  const confU = { ...conf, home: U, repo: `${U}/code/x`, agentsRoot: `${U}/.bb/agents` };
+  const atU = (command: string) =>
+    decide(
+      { tool_name: "Bash", tool_input: { command }, cwd: `${U}/work` } as never,
+      confU as never,
+      () => worker as never,
+      {
+        projectId: "q",
+        env: { BB_THREAD_ID: "thr_me1234" },
+      },
+    );
+  const nest = (c: string, n: number): string =>
+    n === 0 ? c : `bash -c ${JSON.stringify(nest(c, n - 1))}`;
+  const DESTROY = /cannot be undone/;
+  for (const c of [
+    nest("rm -rf ~/Documents", 5),
+    nest("rm -rf ~/Documents", 8),
+    `git --work-tree=${U}/Documents clean -fdx`,
+  ])
+    expect(atU(c)).toMatch(DESTROY);
+  for (const c of [
+    "rm -rf ~/.cache/uv",
+    `rm -rf ${U}/code/other/node_modules`,
+    `rm -rf ${U}/code/other/.venv`,
+    "npm publish --dry-run",
+  ])
+    expect([c, atU(c)]).toEqual([c, null]);
+  expect(atU("rm -rf ~/code/other")).toMatch(DESTROY);
+  expect(atU("npm publish")).toMatch(/publishing/);
+  expect(crashBans(`git -C ~/documents clean -fdx`, {})).toContain("destroy");
+  expect(crashBans(`python3 -c "import shutil; shutil.rmtree('/x/y')"`, {})).toContain("destroy");
+  expect(crashBans("sqlite3 a.db 'DELETE FROM t'", {})).toContain("destroy");
+  expect(grantsOfItem("do not actually send it")).toEqual([]);
+});
+
+test("Security on d65d1620 (medium): a push is judged by the remote or URL it names", () => {
+  const U = "/u-r4f";
+  const confP = {
+    ...conf,
+    home: U,
+    repo: `${U}/code/x`,
+    agentsRoot: `${U}/.bb/agents`,
+    privatePaths: [`${U}/clients`],
+    remoteVisibility: (_d: string, remote?: string) =>
+      remote === "pub" || remote?.includes("://") ? "PUBLIC" : "PRIVATE",
+  };
+  const at = (command: string) =>
+    decide(
+      { tool_name: "Bash", tool_input: { command }, cwd: `${U}/clients/acme` } as never,
+      confP as never,
+      () => worker as never,
+      {
+        projectId: "q",
+        env: { BB_THREAD_ID: "thr_me1234" },
+      },
+    );
+  expect(at("git push origin main")).toBeNull();
+  expect(at("git push pub main")).toMatch(/publishing/);
+  expect(at("git push https://github.com/o/public.git main")).toMatch(/publishing/);
 });

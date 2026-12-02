@@ -39,7 +39,7 @@ const LETTER =
  * word after it are dropped before the bans are read.
  */
 const NEGATED =
-  /(?:\b(do\s+not|don['’]?t|never|not|no(\s+need)?|nothing|without)(?:\s*,?\s*(?:under\s+any\s+circumstances|in\s+any\s+case|ever|at\s+all)\s*,?)?\s+((the|a|an|any|to|be)\s+)?[\p{L}-]+|(?<![\p{L}\p{N}_])(не\s+(надо|нужно|стоит|следует|можно|могу|будем)|не|без|нельзя)(?:\s*,?\s*(?:ни\s+в\s+коем\s+случае|никогда|пока)\s*,?)?\s+([\p{L}-]+))(?:\s+(?:or|nor|или|ни)\s+[\p{L}-]+)*/giu;
+  /(?:\b(do\s+not|don['’]?t|never|not|no(\s+need)?|nothing|without)(?:\s*,?\s*(?:under\s+any\s+circumstances|in\s+any\s+case|ever|at\s+all|actually|really|yet|just)\s*,?)?\s+((the|a|an|any|to|be)\s+)?[\p{L}-]+|(?<![\p{L}\p{N}_])(не\s+(надо|нужно|стоит|следует|можно|могу|будем)|не|без|нельзя)(?:\s*,?\s*(?:ни\s+в\s+коем\s+случае|никогда|пока)\s*,?)?\s+([\p{L}-]+))(?:\s+(?:or|nor|или|ни)\s+[\p{L}-]+)*/giu;
 
 /** Security's verdict on 59dc8f52 (low, R1): a send to someone named is a send, UI or not. */
 const SENT_TO =

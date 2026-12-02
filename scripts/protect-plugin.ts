@@ -94,7 +94,7 @@ export type Conf = {
    */
   privatePaths?: string[];
   /** A repository's remote visibility (PUBLIC, PRIVATE, INTERNAL; null: unknown). Tests inject it. */
-  remoteVisibility?: (dir: string) => string | null;
+  remoteVisibility?: (dir: string, remote?: string) => string | null;
 };
 export type HookInput = {
   tool_name?: string;
@@ -1489,6 +1489,8 @@ function sendOf(seg: string[]): string | null {
   }
   if (/^(npm|pnpm|yarn|bun|cargo|uv|poetry|twine|gem)$/.test(name)) {
     const sub = args.find((a) => !a.startsWith("-"));
+    // Security on d65d1620 (R1): a dry run publishes nothing.
+    if (args.includes("--dry-run")) return null;
     if (sub === "publish" || sub === "upload" || (name === "gem" && sub === "push"))
       return `${name} ${sub}`;
   }
@@ -3451,13 +3453,16 @@ function unwrap(seg: string[]): { name: string; args: string[]; via: string[] } 
  * quotes removed, plus the code a shell runs (bash -c '…', eval …) as segments of
  * their own, so a word inside a quoted message is text and a word inside -c is code.
  */
+/** Security on d65d1620 (medium): shells inside shells read this deep (bash -c "bash -c …"). */
+export const SHELL_DEPTH = 16;
+
 export function commandSegs(raw: string, depth = 0): string[][] {
   const out: string[][] = [];
   const segs = lex(raw);
   let stdinShell = false;
   for (const seg of segs) {
     out.push(seg);
-    if (depth >= 4) continue;
+    if (depth >= SHELL_DEPTH) continue;
     const r = unwrap(seg);
     if (!r) continue;
     if (SHELL_RE.test(r.name)) {
@@ -3473,7 +3478,7 @@ export function commandSegs(raw: string, depth = 0): string[][] {
       else if (!noRedirects(r.args).some((a) => !a.startsWith("-"))) stdinShell = true;
     } else if (r.name === "eval") out.push(...commandSegs(r.args.join(" "), depth + 1));
   }
-  if (stdinShell && depth < 4) {
+  if (stdinShell && depth < SHELL_DEPTH) {
     for (const seg of segs)
       for (const w of seg) if (/\s/.test(w)) out.push(...commandSegs(w, depth + 1));
     for (const m of raw.matchAll(
@@ -3711,12 +3716,31 @@ function repoRootOf(dir: string): string {
 }
 
 /** `gh repo view` of the folder's repository: PUBLIC, PRIVATE, INTERNAL, or null. */
-function ghVisibility(dir: string): string | null {
-  const r = spawnSync("gh", ["repo", "view", "--json", "visibility", "-q", ".visibility"], {
-    cwd: dir,
-    encoding: "utf8",
-    timeout: 8000,
-  });
+function ghVisibility(dir: string, remote?: string): string | null {
+  let repo: string[] = [];
+  if (remote && remote !== "origin") {
+    // A remote name is looked up; a URL is asked about as it is.
+    let url = remote;
+    if (!/[:/]/.test(remote)) {
+      const g = spawnSync("git", ["-C", dir, "remote", "get-url", remote], {
+        encoding: "utf8",
+        timeout: 4000,
+      });
+      if (g.status !== 0) return null;
+      url = (g.stdout ?? "").trim();
+    }
+    if (!url) return null;
+    repo = [url];
+  }
+  const r = spawnSync(
+    "gh",
+    ["repo", "view", ...repo, "--json", "visibility", "-q", ".visibility"],
+    {
+      cwd: dir,
+      encoding: "utf8",
+      timeout: 8000,
+    },
+  );
   const v = (r.stdout ?? "").trim().toUpperCase();
   return r.status === 0 && /^(PUBLIC|PRIVATE|INTERNAL)$/.test(v) ? v : null;
 }
@@ -3761,10 +3785,12 @@ export function bashPublishes(cmd: string, cwd: string, conf: Conf): string | nu
         i += /^(-C|-c|--git-dir|--work-tree)$/.test(args[i] as string) ? 2 : 1;
       }
       if (args[i] !== "push") continue;
+      // Security on d65d1620 (medium): the remote or URL the push names, not the default.
+      const remote = args.slice(i + 1).find((a) => !a.startsWith("-"));
       for (const d of dirs) {
         const root = canon(repoRootOf(d), "/", conf.home);
         if (!priv.some((p) => under(root, p) || under(p, root))) continue;
-        const v = (conf.remoteVisibility ?? ghVisibility)(d);
+        const v = (conf.remoteVisibility ?? ghVisibility)(d, remote);
         if (v !== "PRIVATE" && v !== "INTERNAL")
           return `${PUBLISH_WHAT}: git push of a private folder`;
       }
@@ -3916,7 +3942,12 @@ export function bashDestroys(
     const w = expand(w0);
     if (!w) return false;
     if (/\$/.test(w) || w.includes(DYN) || b.includes(DYN)) return true; // a value the hook cannot read
-    return !own(canon(w, b, home));
+    const c = canon(w, b, home);
+    // Security on d65d1620 (R1): caches and dependency folders are rebuilt, not lost.
+    if (REGENERABLE.test(c) || c === `${homeC}/.cache` || c.startsWith(`${homeC}/.cache/`))
+      return false;
+    if (c.startsWith(`${homeC}/library/caches/`)) return false;
+    return !own(c);
   };
   // Security's verdict on 04a71134 (high): past wrappers (\rm, command, sudo, env, nice,
   // busybox, xargs) and into the code a shell runs (bash -c, eval).
@@ -4016,11 +4047,33 @@ export function bashDestroys(
       const dest = ops.filter((w) => !w.startsWith("-")).at(-1);
       if (dest && outside(dest, base)) return true;
     } else if (prog === "git" && ops.includes("clean") && ops.some((w) => /^-[a-zA-Z]*f/.test(w))) {
-      const c = ops.indexOf("-C");
-      if (outside(c >= 0 ? (ops[c + 1] ?? ".") : ".", base)) return true;
+      // Security on d65d1620 (high): --work-tree, --git-dir and GIT_WORK_TREE/GIT_DIR
+      // name the folder too.
+      const dirs = gitDirs(seg, ops);
+      if ((dirs.length ? dirs : ["."]).some((d) => outside(d, base))) return true;
     }
   }
   return false;
+}
+
+/** Folders a build or a package manager makes again (deleting them loses nothing). */
+const REGENERABLE =
+  /\/(node_modules|\.venv|__pycache__|\.pytest_cache|\.mypy_cache|\.ruff_cache|\.next|\.turbo|\.parcel-cache|\.gradle|DerivedData)(\/|$)/i;
+
+/** The folders a git command works in: -C, --work-tree, --git-dir and GIT_* assignments. */
+function gitDirs(seg: string[], ops: string[]): string[] {
+  const out: string[] = [];
+  for (const w of seg) {
+    const m = /^(GIT_WORK_TREE|GIT_DIR)=(.+)$/.exec(w);
+    if (m) out.push(m[2] as string);
+  }
+  for (let k = 0; k < ops.length; k++) {
+    const a = ops[k] as string;
+    if (/^(-C|--work-tree|--git-dir)$/.test(a) && ops[k + 1]) out.push(ops[k + 1] as string);
+    const eq = /^--(work-tree|git-dir)=(.+)$/.exec(a);
+    if (eq) out.push(eq[2] as string);
+  }
+  return out;
 }
 
 /** AGT-266: which of the three bans a call hits (null: none; everything else passes). */
@@ -4545,7 +4598,10 @@ export function bashTamper(raw: string, cwd: string, home: string): boolean {
           if (ops[k] === "-C") dir = ops[k + 1] ?? ".";
           k += /^(-C|-c|--git-dir|--work-tree)$/.test(ops[k] as string) ? 2 : 1;
         }
-        const sub = r.args.filter((a) => !a.startsWith("-") && a !== dir)[0] ?? "";
+        // Security on d65d1620 (high): --work-tree, --git-dir, GIT_WORK_TREE, GIT_DIR.
+        const gd = gitDirs(seg, ops);
+        if (gd.length) dir = gd.at(-1) as string;
+        const sub = ops[k] ?? "";
         if (
           /^(checkout|restore|reset|stash|switch|clean|apply|am|pull|merge|rebase|cherry-pick|revert|clone|worktree)$/.test(
             sub,
@@ -4986,7 +5042,9 @@ export function crashBans(command: string, conf: Pick<Conf, "privatePaths">): Ba
     /(^|[\s;&|(`])shred\s/.test(c) ||
     /\bfind\b.*(\s-delete\b|-exec(dir)?\s+rm\b)/.test(c) ||
     /\brsync\b.*--delete/.test(c) ||
-    /\bgit\s+clean\b|\bgit\b.*\spush\b.*(\s-f\b|--force|--delete|\s:\S)/.test(c) ||
+    /\bgit\b[^;&|]*\sclean\b|\bgit\b.*\spush\b.*(\s-f\b|--force|--delete|\s:\S)/.test(c) ||
+    // Security on d65d1620 (low): inline deletes and SQL deletes in the coarse reading.
+    /\b(rmtree|remove_tree|rmsync|rm_rf|removedirs|remove_dir_all)\b|\bdelete\s+from\b/.test(c) ||
     /\b(drop|truncate)\s+(table|database|schema)\b/.test(c) ||
     /\bgh\s+(repo|release)\s+delete\b|\bs3\s+(rm|rb)\b|\bwrangler\b.*\bdelete\b/.test(c) ||
     /-x\s*delete\b/.test(c)
