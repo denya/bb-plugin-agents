@@ -16,6 +16,7 @@
 
 ## 0.4.1 — bugfix (unreleased)
 
+- The send check, the approval check and stopping a worker no longer hold the agent's queue while they wait (up to 45 s): the chat, drains and the start-up check of that agent go on meanwhile, and the turn, the pause and repeats are checked again before anything is sent or started (AGT-103).
 - Finished work dropped from an agent's task list (it keeps the newest 20) now archives its worker thread, and the start-up check archives the hidden worker threads left by work pruned earlier. They can be restored in BB (AGT-102).
 - The user's words that the plugin quotes in a request between agents count
   as the user's approval of what they plainly approve (no second question),

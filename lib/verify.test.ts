@@ -1,7 +1,7 @@
 // The send check's pure parts and the checker thread, on a fake SDK.
 
 import { expect, test } from "bun:test";
-import { fakeRuntime, startTurn, userTurn, waitFor } from "./fakes.ts";
+import { fakeRuntime, startTurn, tick, userTurn, waitFor } from "./fakes.ts";
 import type { Task } from "./types.ts";
 import {
   clientAgents,
@@ -266,4 +266,71 @@ test("the gate: the user's own words again pass on their own message; an agent's
     block: expect.stringContaining("same message"),
   });
   expect((await contextLists(rt, "s", "thr_a")).recent).toEqual(["Иванову: да"]);
+});
+
+// B-114 (AGT-103): a slow send check does not hold the agent's queue; what it
+// decided on is checked again once the queue is back.
+test("the gate lets the agent's queue go while the checker runs, then checks the turn again", async () => {
+  const { rt } = await fakeRuntime({
+    list: async () => [],
+    get: async ({ threadId }: { threadId: string }) => ({ id: threadId, status: "idle" }),
+  });
+  let release: (() => void) | null = null;
+  rt.verifier = () =>
+    new Promise((r) => {
+      release = () => {
+        release = null;
+        r({ verdict: { ok: true }, model: "fake/check", ms: 40_000 });
+      };
+    });
+  const checking = async () => {
+    await waitFor(() => release !== null);
+    (release as unknown as () => void)();
+  };
+  const input = {
+    kind: "verbatim" as const,
+    threadId: "thr_a",
+    title: "Иванов",
+    projectId: "proj_personal",
+    text: "Иванову: да",
+    userRequest: "Иванову: да",
+    similar: [],
+    tainted: false,
+  };
+  await userTurn(rt.store, "s", "Иванову: да");
+  const first = rt.store.run("s", () => gate(rt, "s", input));
+  // Another read of the same agent goes while the check still runs.
+  await waitFor(() => release !== null);
+  let read = false;
+  await rt.store.run("s", async () => {
+    read = true;
+  });
+  expect(read).toBe(true);
+  await checking();
+  expect(await first).toMatchObject({ send: true });
+  // The turn moves on during the check: nothing goes.
+  const second = rt.store.run("s", () => gate(rt, "s", input));
+  await waitFor(() => release !== null);
+  await rt.store.run("s", async () => {
+    await userTurn(rt.store, "s", "Другое");
+  });
+  await checking();
+  expect(await second).toMatchObject({ block: expect.stringContaining("turn changed") });
+  // The thread changes hands during the check: nothing goes.
+  const third = rt.store.run("s", () => gate(rt, "s", { ...input, text: "Иванову: нет" }));
+  await waitFor(() => release !== null);
+  rt.store.bindings.threads.thr_a = { agent: "s" } as (typeof rt.store.bindings.threads)[string];
+  await checking();
+  expect(await third).toMatchObject({ block: expect.stringContaining("changed hands") });
+  // A wait left running after its run ended does not touch the queue.
+  let late: Promise<unknown> = Promise.resolve();
+  await rt.store.run("s", async () => {
+    late = Promise.resolve().then(() => rt.store.outside("s", () => tick(5)));
+  });
+  await late;
+  let after = false;
+  await rt.store.run("s", async () => {
+    after = true;
+  });
+  expect(after).toBe(true);
 });

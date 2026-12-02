@@ -11,7 +11,7 @@ import { randomBytes } from "node:crypto";
 import { boundAgent, isTrusted } from "./bindings.ts";
 import { newTaskRef } from "./ids.ts";
 import { spawnModeFor } from "./permission.ts";
-import { visibleTitles } from "./route.ts";
+import { visibleTitles, whyNotSendable } from "./route.ts";
 import type { Runtime } from "./runtime.ts";
 import { scrub } from "./scrub.ts";
 import { type EventRowLike, reduceTurns, TURN_EVENT_TYPES } from "./turns.ts";
@@ -394,6 +394,37 @@ export async function contextLists(
   return { recent, siblings, owner };
 }
 
+/**
+ * B-114 (AGT-103): after the slow part of the send check, with the queue back:
+ * the turn, a repeat, the thread and its owner as they are now.
+ */
+async function lateProblem(
+  rt: Runtime,
+  slug: string,
+  input: { threadId: string; text: string },
+  before: { turnId: string | null; verbatimTurn: string | null; ownerBefore: string | null },
+): Promise<string | null> {
+  const now = rt.store.get(slug);
+  if (!now || now.agent.archivedAt) return "the agent was archived while the send check ran";
+  if ((now.agent.frontDesk.turnEntryId ?? null) !== before.turnId)
+    return "the agent's turn changed while the send check ran";
+  const dup = duplicateProblem(
+    now.tasks.tasks,
+    input.threadId,
+    input.text,
+    Date.now(),
+    before.verbatimTurn,
+  );
+  if (dup) return dup;
+  if (boundAgent(rt, input.threadId) !== before.ownerBefore)
+    return "the thread changed hands while the send check ran";
+  const t = await Promise.resolve()
+    .then(() => rt.sdk.threads.get({ threadId: input.threadId }))
+    .catch(() => null);
+  if (!t) return "That thread does not exist.";
+  return whyNotSendable(t, new Set(rt.roles.allThreadIds()));
+}
+
 /** Runs the code checks and the model, and applies the policy. */
 export async function gate(
   rt: Runtime,
@@ -429,7 +460,11 @@ export async function gate(
     rt.metric(slug, { kind: "refusal", check: "send", reason: "duplicate" });
     return { block: dup, check: { result: "fail", model: "code", at, reason: dup } };
   }
-  const lists = await contextLists(rt, slug, input.threadId);
+  // B-114 (AGT-103): the lists and the model are slow; the agent's queue goes
+  // meanwhile, and what they decided on is checked again once it is back.
+  const held = rt.store.holds(slug);
+  const ownerBefore = boundAgent(rt, input.threadId);
+  const lists = await rt.store.outside(slug, () => contextLists(rt, slug, input.threadId));
   const ctx: VerifyContext = {
     kind: input.kind,
     agentName: rt.store.require(slug).agent.name,
@@ -445,12 +480,23 @@ export async function gate(
     siblings: lists.siblings,
     tainted: input.tainted,
   };
-  const outcome = await rt.verifier(rt, ctx);
-  const g = policy(outcome, {
+  const outcome = await rt.store.outside(slug, () => rt.verifier(rt, ctx));
+  const decided = policy(outcome, {
     client: isClientThread(rt, input.threadId, input.title),
     trusted: isTrusted(rt, slug, input.threadId),
     tainted: input.tainted,
   });
+  // Only a send is checked again, and only when the queue was let go: the CLI's
+  // dry run, outside the queue, is not blocked by a turn that moved meanwhile.
+  const late =
+    "send" in decided && held
+      ? await lateProblem(rt, slug, input, { turnId: turnId ?? null, verbatimTurn, ownerBefore })
+      : null;
+  if (late) {
+    rt.metric(slug, { kind: "refusal", check: "send", reason: "moved" });
+    return { block: late, check: { result: "fail", model: "code", at, reason: late } };
+  }
+  const g = decided;
   rt.bb.log.info(
     `send check ${"send" in g ? "pass" : "block"} (${g.check.result}, ${outcome.model}, ${outcome.ms} ms) for ${input.threadId}`,
   );

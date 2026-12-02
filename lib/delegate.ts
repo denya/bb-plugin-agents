@@ -363,7 +363,18 @@ export async function approveForTurn(
     userWords: userSourceOfTurn(rt, slug)?.text ?? null,
     request: e.text,
   };
-  const o = await rt.approvalChecker(rt, ctx);
+  // B-114 (AGT-103): the model is slow; the agent's queue goes meanwhile.
+  const o = await rt.store.outside(slug, () => rt.approvalChecker(rt, ctx));
+  // With the queue back: the same turn, still a delegate's or requester's.
+  if (
+    rt.store.get(slug)?.agent.frontDesk.turnEntryId !== entryId ||
+    !mayCheckApproval(rt, slug) ||
+    (delegateOfTurn(rt, slug) !== null) !== delegate ||
+    (!delegate && requesterOfTurn(rt, slug) !== null) !== requester
+  )
+    throw new Error(
+      "Refused: the turn or the asker's rights changed while the approval check ran. Ask again.",
+    );
   rt.bb.log.info(
     `approval check ${"verdict" in o ? (o.verdict.ok ? "pass" : "fail") : "outage"} (${o.model}, ${o.ms} ms) for ${slug}`,
   );
