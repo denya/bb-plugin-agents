@@ -291,6 +291,36 @@ test("ruling 01.12: a requester answering from a turn someone else's text began 
   await answerQuestion(w.rt, HUB, { id: t.needsYou?.questionId as string, answer: "groceries" });
   forgetTaint();
   expect(w.sends.at(-1)?.text).toContain("not the user's permission");
+  // Security 0.4.2 re-check of f3372322 (low): the work read another agent's
+  // tainted words, so its later wakes are not clean (as deliverToWorker marks it).
+  expect(t.startTainted).toBe(true);
+});
+
+test("Security 0.4.2 re-check: an answer from a say turn keeps the say origin on the work", async () => {
+  const w = await world();
+  const t = await w.work({ asker: HUB, origin: "wake" });
+  await w.asks(t, "Which list?");
+  await drainReturns(w.rt);
+  w.inbox(HUB);
+  const e = (await w.rt.store.append(HUB, {
+    kind: "user",
+    text: "answer it",
+    clientKey: "ck_say0000000000000",
+    sender: { kind: "cli" },
+    replyTo: null,
+    attachments: [],
+    delivery: "sent",
+    queuedMessageId: null,
+    messageSequence: 1,
+    intentSeq: 0,
+    stateRange: null,
+    historyFor: null,
+    tasksHash: null,
+  })) as UserEntry;
+  startTurn(w.rt.store.require(HUB).agent.frontDesk, e.id);
+  expect(t.startOrigin).toBeUndefined();
+  await answerQuestion(w.rt, HUB, { id: t.needsYou?.questionId as string, answer: "groceries" });
+  expect(t.startOrigin).toBe("say");
 });
 
 test("ruling 01.12: a money, people or privacy card still goes to the owner, once; the requester holds nothing", async () => {

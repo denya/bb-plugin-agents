@@ -1461,3 +1461,60 @@ test("owner 02.12 review: sed scripts that hide a write, fd/rg/git clusters, cd 
   expect(sh("bb thread log thr_x", moversRoutine)).toBe(2);
   expect(sh("bb tasks show AGT-1", moversRoutine)).toBe(0);
 });
+
+// Security 0.4.2 re-check of f3372322 (high): git 2.56 writes `git config <key>
+// <value> --list|--get` (the read flag anywhere): core.fsmonitor or
+// core.sshCommand then run a routine's own code on the next git status/fetch.
+test("git config reads only with the read flag first, few names, no other file or scope", () => {
+  const bound = { ...forgeRoutine, routineFolders: [XREPO] };
+  const security = { agent: "security", pluginTeam: false };
+  for (const c of [
+    "git config core.fsmonitor ./x.sh --list",
+    "git config core.sshCommand /tmp/x --get",
+    "git config core.sshCommand /tmp/x --get-all",
+    "git config core.a b -l",
+    "git config --list core.fsmonitor ./x.sh",
+    "git config --get core.fsmonitor ./x.sh",
+    "git config --get-regexp core.a b",
+    "git config --get --file /tmp/x core.a",
+    "git config --get --file=/tmp/x core.a",
+    "git config --get -f /tmp/x core.a",
+    "git config --get --global core.a",
+    "git config --list --system",
+    "git config --get core.a --list",
+  ]) {
+    expect(readOnlyProblem(c)).not.toBeNull();
+    expect(allowProblem(c)).not.toBeNull();
+    expect(sh(c, moversRoutine)).toBe(2);
+    expect(sh(c, bound, false, XREPO)).toBe(2);
+    expect(sh(`git -C ${XREPO} ${c.slice(4)}`, security)).toBe(2);
+  }
+  expect(
+    sh("git config core.sshCommand /tmp/x --list && git fetch origin", bound, false, XREPO),
+  ).toBe(2);
+  for (const c of [
+    "git config --get user.name",
+    "git config --get-all remote.origin.url",
+    "git config --get-regexp alias",
+    "git config --list",
+    "git config -l --local",
+    "git config --list --show-origin",
+  ]) {
+    expect(readOnlyProblem(c)).toBeNull();
+    expect(allowProblem(c)).toBeNull();
+    expect(sh(c, moversRoutine)).toBe(0);
+    expect(sh(c, bound, false, XREPO)).toBe(0);
+  }
+});
+
+// Security 0.4.2 re-check of f3372322 (low): a worker off the plugin team asks
+// another agent with `bb agents ask`, as its instructions say.
+test("bb agents ask passes the plain form for a worker off the team", () => {
+  // Plain words only, as for every bb command of such a worker (progress too).
+  const c = "bb agents ask security re-check";
+  expect(allowProblem(c)).toBeNull();
+  expect(sh(c, movers)).toBe(0);
+  expect(sh(c, { ...forgeRoutine, routineFolders: [XREPO] }, false, XREPO)).toBe(0);
+  // Still one plain command: no say, tell or anything glued on.
+  expect(sh(`${c} && bb agents say lead hi`, movers)).toBe(2);
+});
