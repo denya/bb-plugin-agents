@@ -1539,7 +1539,7 @@ export class Runtime {
         threadId,
         mode: "queue-if-active",
         model: desk.model,
-        reasoningLevel: desk.reasoning,
+        ...(desk.reasoning ? { reasoningLevel: desk.reasoning } : {}),
         input: items,
       });
       if (result.delivery === "sent") {
@@ -1765,7 +1765,7 @@ export class Runtime {
         },
         providerId: desk.provider,
         model: desk.model,
-        reasoningLevel: desk.reasoning,
+        ...(desk.reasoning ? { reasoningLevel: desk.reasoning } : {}),
         permissionMode: "error" in fit ? this.deskMode(desk.provider) : fit.permissionMode,
         ...("sessionOptions" in fit && fit.sessionOptions
           ? { sessionOptions: fit.sessionOptions }
@@ -2048,7 +2048,7 @@ export class Runtime {
         threadId: fd.threadId,
         mode: "queue-if-active",
         model: desk.model,
-        reasoningLevel: desk.reasoning,
+        ...(desk.reasoning ? { reasoningLevel: desk.reasoning } : {}),
         input: built.items,
       });
       if (result.delivery === "sent") {

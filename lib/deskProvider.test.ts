@@ -259,3 +259,12 @@ test("a wake never moves the session: on another provider the thread keeps its m
   // The agent's own model is on the thread's provider: it is used.
   expect(sends.map((s) => [s.threadId, s.model])).toEqual([["thr_fd", "m"]]);
 });
+
+test("fresh install: no reasoning level set → the desk spawn sends none (BB refuses an empty one)", async () => {
+  const { rt, spawns, say } = await setup();
+  // No reasoning anywhere (a new user's settings); a new session on codex.
+  rt.store.require("s").agent.model = { provider: "codex", model: "gpt-6.2-sol", reasoning: "" };
+  await say(1);
+  expect(spawns).toHaveLength(1);
+  expect("reasoningLevel" in (spawns[0] as object)).toBe(false);
+});
