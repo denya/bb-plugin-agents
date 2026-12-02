@@ -92,6 +92,10 @@ test("shared memory off: the seed never names agents_recall; on: rule 14 does", 
 test("the answer-style block is in the dispatcher seed and the worker rules, unchanged", () => {
   expect(buildSeed(seedInput())).toContain(ANSWER_STYLE);
   expect(WORKER_RULES).toContain(ANSWER_STYLE);
+  // B-175 (AGT-154): short results in the chat first, a page only for a long report.
+  expect(WORKER_RULES.replace(/\s+/g, " ")).toContain(
+    "A short result (a list, a table, a few facts) goes in the result itself",
+  );
 });
 
 // B-032: with parent notifications off, BB's own guide tells a thread to send
