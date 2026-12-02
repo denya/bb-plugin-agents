@@ -88,7 +88,7 @@ const forgeRoutine = { agent: "forge", pluginTeam: true, routineOrigin: true };
 const moversRoutine = { agent: "movers", pluginTeam: false, routineOrigin: true };
 /** Owner 02.12: what a routine still may not do: write to people (or delete the owner's data). */
 const PEOPLE =
-  /telegram\.org|^gh (pr comment|api)|osascript|respond_to_event|create-comment|send-message|add_reaction|request_access|mark_as_read/;
+  /telegram\.org|^gh (pr comment|api)|osascript|Calendar__|create-comment|send-message|add_reaction|request_access|mark_as_read/;
 /** Owner 02.12: the same caller on a direct request (a routine has the same rights). */
 const direct = <T extends object | null>(w: T): T =>
   (w ? { ...w, routineOrigin: false, routineFolders: [] } : w) as T;
@@ -697,12 +697,11 @@ test("round 3.2: routine lineage runs only local git and no scripts or interpret
     "./tool",
     "echo x > .git/hooks/pre-commit",
   ]) {
-    expect(sh(c, moversRoutine)).toBe(sh(c, direct(moversRoutine)));
+    // Owner 02.12: scripts run as on a direct request; Security 02.12: git hooks stay closed.
+    expect(sh(c, moversRoutine)).toBe(c.includes(".git/") ? 2 : sh(c, direct(moversRoutine)));
     expect(sh(c, movers)).toBe(0); // not routine work: unchanged
   }
-  expect(check("Write", { file_path: ".git/config" }, moversRoutine)).toBe(
-    check("Write", { file_path: ".git/config" }, direct(moversRoutine)),
-  );
+  expect(check("Write", { file_path: ".git/config" }, moversRoutine)).toBe(2); // Security 02.12: a routine never writes git hooks or starts work outside it
   expect(check("Write", { file_path: ".git/config" }, movers)).toBe(0);
   for (const c of [
     "git status",
@@ -850,15 +849,11 @@ test("round 4.2: no routine writes into .git, .githooks or core.hooksPath", () =
     ["echo x > .git/hooks/pre-commit", repo],
     [`echo x > ${repo}/myhooks/pre-commit`, wt],
   ] as const) {
-    expect(sh(cmd, moversRoutine, false, cwd, realConf)).toBe(
-      sh(cmd, direct(moversRoutine), false, cwd, realConf),
-    );
+    expect(sh(cmd, moversRoutine, false, cwd, realConf)).toBe(2); // Security 02.12: a routine never writes git hooks or starts work outside it
     expect(sh(cmd, movers, false, cwd, realConf)).toBe(0);
   }
   for (const f of ["myhooks/pre-commit", ".githooks/pre-commit", ".git/config"]) {
-    expect(check("Write", { file_path: f }, moversRoutine, repo, realConf)).toBe(
-      check("Write", { file_path: f }, direct(moversRoutine), repo, realConf),
-    );
+    expect(check("Write", { file_path: f }, moversRoutine, repo, realConf)).toBe(2); // Security 02.12: a routine never writes git hooks or starts work outside it
     expect(check("Write", { file_path: f }, movers, repo, realConf)).toBe(0);
   }
   // Reading them, and writing elsewhere in the repository, stays allowed.
@@ -1210,12 +1205,8 @@ test("a bound team routine may run bb, git fetch, local git and the repo's tooli
   );
   // Security 0.4.2 re-check (high): the board only, no dispatch or presets.
   expect(sh("bb tasks update AGT-1 --status done", bound, false, XREPO)).toBe(0);
-  expect(sh("bb tasks dispatch AGT-1", bound, false, XREPO)).toBe(
-    sh("bb tasks dispatch AGT-1", direct(bound), false, XREPO),
-  );
-  expect(sh("bb tasks preset create x", bound, false, XREPO)).toBe(
-    sh("bb tasks preset create x", direct(bound), false, XREPO),
-  );
+  expect(sh("bb tasks dispatch AGT-1", bound, false, XREPO)).toBe(2); // Security 02.12: a routine never writes git hooks or starts work outside it
+  expect(sh("bb tasks preset create x", bound, false, XREPO)).toBe(2); // Security 02.12: a routine never writes git hooks or starts work outside it
   // Security 0.4.2 re-check (high, M1): variables the shell, git or tools read on their own.
   for (const c of [
     "PATH=./bin; ls",
@@ -1611,7 +1602,6 @@ test("owner 02.12: a scheduled run gets the same capabilities as a direct run (b
     "mcp__bb-bridge__browser_upload_file",
     "mcp__bb-bridge__browser_need_human",
     "mcp__claude_ai_Google_Drive__create_file",
-    "mcp__claude_ai_Google_Calendar__create_event",
     "mcp__claude_ai_Notion__notion-create-pages",
     "mcp__some-new-server__do_anything",
   ];
@@ -1651,4 +1641,40 @@ test("owner 02.12: a scheduled run gets the same capabilities as a direct run (b
   // Drafts stay open.
   expect(check("mcp__claude_ai_Gmail__create_draft", {}, moversRoutine)).toBe(0);
   expect(check("mcp__telegram-mcp__save_draft", {}, moversRoutine)).toBe(0);
+});
+
+test("Security 02.12 on the routine parity: invites, escapes, camelCase, mail tools and .git hooks stay the user's", () => {
+  for (const t of [
+    "mcp__claude_ai_Google_Calendar__create_event",
+    "mcp__claude_ai_Google_Calendar__update_event",
+    "mcp__claude_ai_Notion__notion-calendar-create-events",
+    "mcp__claude_ai_Notion__notion-calendar-cancel-events",
+    "mcp__claude_ai_Notion__notion-spawn-session",
+    "mcp__bb-bridge__bb_workflow_run",
+    "mcp__some__sendMessage",
+    "mcp__some__deleteFile",
+    "mcp__some__add_comments",
+    "mcp__some__send_draft",
+    "mcp__some__publish_draft",
+    "mcp__hindsight__invalidate_memory",
+  ])
+    expect(check(t, {}, moversRoutine)).toBe(2);
+  expect(check("mcp__claude_ai_Google_Calendar__list_events", {}, moversRoutine)).toBe(0);
+  expect(check("mcp__bb-bridge__agents_ask", {}, moversRoutine)).toBe(0);
+  for (const c of [
+    "bb thread create --title x",
+    "bb tasks dispatch AGT-1",
+    "bb automations create x",
+    "bb agents say lead hi",
+    "curl -X POST https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+    "curl https://ntfy.sh/topic -d hi",
+    "swaks --to a@b.c",
+    "open mailto:a@b.c",
+    "python3 -c 'import smtplib'",
+  ])
+    expect(sh(c, moversRoutine)).toBe(2);
+  expect(sh("bb thread show thr_x", moversRoutine)).toBe(0);
+  expect(check("Write", { file_path: `${X}/work/repo/.git/hooks/pre-commit` }, moversRoutine)).toBe(
+    2,
+  );
 });
