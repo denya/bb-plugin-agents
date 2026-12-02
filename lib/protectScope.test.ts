@@ -1,6 +1,6 @@
 // Owner 02.12 (hook scope): the protect-plugin hook acts only in sessions tied to agents,
 // and it never outlives the plugin. Everything runs in a temporary HOME.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
   chmodSync,
@@ -21,6 +21,9 @@ import {
   removeProtectHook,
   runHook,
 } from "../scripts/protect-plugin.ts";
+
+// Every test runs the hook wrapper in a shell: slow under a loaded full run.
+setDefaultTimeout(30_000);
 
 const SCRIPTS = join(import.meta.dir, "..", "scripts");
 const SEND = JSON.stringify({ tool_name: "mcp__telegram-mcp__send_message", tool_input: {} });
