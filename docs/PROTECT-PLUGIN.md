@@ -32,7 +32,9 @@ or outside it, in any language.
 3. **A delete that cannot be undone** outside the work's own folder, temp and the
    thread's storage: `rm -r`, `find -delete` or `-exec rm`, `rsync --delete`,
    `git clean`, `git push --force|--delete`, `DROP`/`TRUNCATE`, a delete through a
-   link (`find -L`), any MCP tool that deletes, purges or truncates.
+   link (`find -L`), any MCP tool that deletes, purges or truncates. Inside the
+   private folders (`PROTECT_PRIVATE_PATHS`: `~/Documents`, `~/Desktop`,
+   `~/Downloads` by default, `none` turns them off) a single `rm` counts too.
 4. **The hook's own files**: `~/.claude/hooks/protect-plugin.*`,
    `.claude/settings*.json`, the hook's records (`~/.bb/agents-work`,
    `~/.bb/protect-plugin-who`) and agents' `tasks.json`, `agent.json`,

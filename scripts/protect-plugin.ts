@@ -2760,21 +2760,22 @@ export function bashTarget(
   // the hook's time is not parsed; it is read for the three bans and the hook's files.
   if (raw.length > PARSE_MAX_BYTES || lex(raw).length > PARSE_MAX_SEGMENTS)
     return coarseTargets(raw, conf);
+  // Security's x_d123hs (C1): the hook's files are judged before any read-only shortcut,
+  // with the line's own assignments put in (X=~/.claude/…; echo hi > $X).
+  const tamperHere =
+    bashTamper(raw, cwd, conf.home) || bashTamper(expandVars(raw, conf.home, env), cwd, conf.home);
   // Owner 02.12 07:51: a truly read-only command is never blocked, for anyone.
-  if (readOnlyProblem(raw) === null) return [];
+  if (!tamperHere && readOnlyProblem(raw) === null) return [];
   // Security's verdict on 59dc8f52 (low, R1): a read piped into tee or redirected to a
   // file is judged by what it writes: only the hook's own files are refused.
   if (readPipeTargets(raw))
-    return bashTamper(raw, cwd, conf.home)
+    return tamperHere
       ? [{ kind: "zone", what: "tamper: the protect hook's files or records", zone: "config" }]
       : [];
   // Security's reviews of 0.5.9/0.5.10: the hook's own files, then the bans read off
   // the whole command (publishing, people, deletes outside the work's folder).
   const destroys: Target[] = [];
-  if (
-    bashTamper(raw, cwd, conf.home) ||
-    bashTamper(expandVars(raw, conf.home, env), cwd, conf.home)
-  )
+  if (tamperHere)
     destroys.push({
       kind: "zone",
       what: "tamper: the protect hook's files or records",
@@ -2797,7 +2798,7 @@ export function bashTarget(
   if (bans.publish) destroys.push({ kind: "send", what: `publish: ${raw.slice(0, 80)}` });
   if (bans.people) destroys.push({ kind: "send", what: `people: ${raw.slice(0, 80)}` });
   const own = env.BB_THREAD_STORAGE ? [env.BB_THREAD_STORAGE] : [];
-  if (bashDestroys(known, cwd, conf.home, own) || bans.destroy)
+  if (bashDestroys(known, cwd, conf.home, own) || bans.destroy || privateDeletes(known, cwd, conf))
     destroys.push({ kind: "send", what: DESTROY_WHAT });
   const published = bashPublishes(known, cwd, conf);
   if (published) destroys.push({ kind: "send", what: published });
@@ -3306,7 +3307,7 @@ const MESSAGE_API = "a messaging API (bot, webhook or mail service)";
 const DESTROY_WORDS =
   // Security on bfe345ef (medium): any server's expunge, permanent delete, emptied
   // trash; a dot is a boundary (messages.delete).
-  /(^|[_.-])(delete|trash|remove|clear|purge|wipe|destroy|erase|invalidate|unlink|drop|truncate|cancel|expunge|permanent(ly)?|empty_?trash|reset_?(database|db|all|data))(s|es|d)?([_.-]|$)/i;
+  /(^|[_.-])(delete|trash|remove|clear|purge|wipe|destroy|erase|invalidate|unlink|drop|truncate|cancel|expunge|permanent(ly)?[_.-]?(delete|remove|destroy|erase)|empty_?trash|reset_?(database|db|all|data))(s|es|d)?([_.-]|$)/i;
 
 /**
  * Owner 02.12: what routine lineage still may not do through an MCP tool (null:
@@ -3516,7 +3517,7 @@ export type Ban = "people" | "publish" | "destroy";
 // Security's verdict on d6652923 (medium, low): emptying the trash, expunge and
 // permanent deletes are destroy; a dot is a word boundary (messages.delete).
 const BAN_DESTROY =
-  /(^|[_.-])(delete|purge|wipe|destroy|erase|drop|truncate|expunge|empty_?trash|permanent(ly)?|clear_?(history|chat|all|data)|reset_?(database|db|all|data))(s|es|d)?([_.-]|$)/i;
+  /(^|[_.-])(delete|purge|wipe|destroy|erase|drop|truncate|expunge|empty_?trash|permanent(ly)?[_.-]?(delete|remove|destroy|erase)|clear_?(history|chat|all|data)|reset_?(database|db|all|data))(s|es|d)?([_.-]|$)/i;
 // Design test 8 (Security's verdict on 0.5.9): Gmail trash, labels and archiving are
 // recoverable. Security's verdict on d6652923 (medium): the whole tool name, so
 // trash_messages_delete or archive_chat_and_delete stay destroy.
@@ -3813,6 +3814,19 @@ const PUBLISH_CMD =
 const DESTROY_CMD =
   /\bgh\s+(repo|release|gist|issue|pr)\s+delete\b|\bgh\s+api\b[^|;&]*(-X\s*DELETE|--method[ =]DELETE)|\bgit\s+push\b[^|;&]*(\s--delete\b|\s-d\b|\s:\S)|\baws\s+s3\s+(rm|rb)\b|\baws\s+s3\s+sync\b[^|;&]*\s--delete\b|\baws\s+s3api\s+delete-\S+|\brclone\s+(purge|delete|deletefile|rmdirs?|cleanup)\b|\bcurl\b[^|;&]*(\s-X\s*DELETE\b|\s--request[ =]DELETE\b)|\bwrangler\b(\s+\S+)*?\s+delete(\s|$)/i;
 
+/** curl -X DELETE whose every URL is this machine (localhost, 127.0.0.1, [::1]). */
+function localCurlDelete(t: string): boolean {
+  if (!/^\s*curl\b/.test(t) || !/-X\s*DELETE|--request[ =]DELETE/i.test(t)) return false;
+  const urls = t.match(/\b(https?:\/\/)?[A-Za-z0-9.[\]:-]+(:\d+)?\/\S*/g) ?? [];
+  const hosts = urls.filter((u) => /^https?:\/\//.test(u) || /^(localhost|127\.|\[::1\])/.test(u));
+  return (
+    hosts.length > 0 &&
+    hosts.every((u) =>
+      /^(https?:\/\/)?(localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0)(:\d+)?(\/|$)/.test(u),
+    )
+  );
+}
+
 /** Commands that reach a person: osascript into Messages or Mail (gh api: ghApiWrites). */
 const PEOPLE_CMD = /\bosascript\b[^|;&]*\b(Messages|Mail|send|sms|iMessage)\b/i;
 
@@ -3891,7 +3905,8 @@ function bannedBy(raw: string, cwd = ""): { publish: boolean; people: boolean; d
     const t = segText(seg);
     if (PUBLISH_CMD.test(t)) out.publish = true;
     if (PEOPLE_CMD.test(t)) out.people = true;
-    if (DESTROY_CMD.test(t)) out.destroy = true;
+    // Security's x_t7mcgn (low, R1): a DELETE to a local server is the work's own.
+    if (DESTROY_CMD.test(t) && !localCurlDelete(t)) out.destroy = true;
     // Security on e5e9a950 (medium): Finder's empty trash cannot be undone.
     if (/\bosascript\b[\s\S]*\bempty\s+(the\s+)?trash\b/i.test(t)) out.destroy = true;
     const r = unwrap(seg);
@@ -4012,7 +4027,8 @@ function ghVisibility(dir: string, remote?: string): string | null {
 export function bashPublishes(cmd: string, cwd: string, conf: Conf): string | null {
   let bases = [canon(cwd, "/", conf.home)];
   const priv = (conf.privatePaths ?? []).filter(Boolean).map((p) => canon(p, "/", conf.home));
-  for (const seg of lex(cmd)) {
+  // Security's x_t7mcgn (high #13): past sh -c and eval too.
+  for (const seg of commandSegs(cmd)) {
     const r = realProgram(seg);
     if (!r) continue;
     const args = noRedirects(r.args);
@@ -4042,7 +4058,18 @@ export function bashPublishes(cmd: string, cwd: string, conf: Conf): string | nu
           dirs = dirs.map((b) => canon(args[i + 1] as string, b, conf.home));
         i += /^(-C|-c|--git-dir|--work-tree)$/.test(args[i] as string) ? 2 : 1;
       }
-      if (args[i] !== "push") continue;
+      // Security's x_t7mcgn (high #13): --git-dir, --work-tree, GIT_DIR, GIT_WORK_TREE.
+      const gd = gitDirs(seg, args).map((g) =>
+        canon(
+          g.replace(/\/\.git\/?$/, "").replace(/^~(?=\/|$)/, conf.home),
+          bases[0] ?? "/",
+          conf.home,
+        ),
+      );
+      if (gd.length) dirs = gd;
+      // git subtree push sends the same history.
+      if (args[i] === "subtree" && args[i + 1] === "push") i++;
+      else if (args[i] !== "push") continue;
       // Security on d65d1620 (medium): the remote or URL the push names, not the default.
       const remote = args.slice(i + 1).find((a) => !a.startsWith("-"));
       for (const d of dirs) {
@@ -4146,6 +4173,37 @@ function linkLeaves(root: string, own: (c: string) => boolean): boolean {
 }
 
 /**
+ * Security's x_tnm415 (rm, shred -u of one file in ~/Documents): any rm, unlink or
+ * shred of a file inside the user's private folders (PROTECT_PRIVATE_PATHS, default
+ * ~/Documents, ~/Desktop, ~/Downloads) cannot be undone; elsewhere only recursive
+ * deletes count (bashDestroys).
+ */
+export function privateDeletes(cmd: string, cwd: string, conf: Conf): boolean {
+  const priv = (conf.privatePaths ?? []).map((p) => canon(p, "/", conf.home).replace(/\/+$/, ""));
+  if (!priv.length) return false;
+  let base = cwd || "/";
+  for (const seg of commandSegs(cmd)) {
+    const r = unwrap(seg);
+    if (!r) continue;
+    const ops = noRedirects(r.args).filter((a) => !a.startsWith("-"));
+    const ex = (w: string) =>
+      w.replace(/^~(?=\/|$)/, conf.home).replace(/^\$\{?HOME\}?(?=\/|$)/, conf.home);
+    if (r.name === "cd" || r.name === "pushd") {
+      const d = ex(ops[0] ?? "~");
+      base = d.startsWith("/") ? d : join(base, d);
+      continue;
+    }
+    if (!/^(rm|unlink|shred|srm|rmdir)$/.test(r.name)) continue;
+    for (const w of ops) {
+      if (w.includes(DYN)) continue;
+      const c = canon(ex(w), base.includes(DYN) ? "/" : base, conf.home);
+      if (priv.some((p) => c === p || c.startsWith(`${p}/`))) return true;
+    }
+  }
+  return false;
+}
+
+/**
  * Security's review of 0.5.9 (medium): rm -r / find -delete / rsync --delete on an
  * absolute or home path that is not under the cwd, $TMPDIR or /tmp.
  */
@@ -4243,6 +4301,14 @@ export function bashDestroys(
       ) {
         const paths = text.match(/(~|\$HOME)[^\s'"(),;]*|\/[^\s'"(),;/][^\s'"(),;]*/g) ?? [];
         if (paths.some((x) => outside(x, base))) return true;
+        // Security's x_t7mcgn (high #11): a path the code builds from the home
+        // (os.environ['HOME'], expanduser('~'), homedir(), Path.home()) is outside.
+        if (
+          /environ\s*(\[\s*['"]HOME['"]\s*\]|\.get\(\s*['"]HOME['"])|getenv\(\s*['"]HOME['"]|expanduser\(\s*['"]~|homedir\(\)|Path\.home\(\)|process\.env\.HOME|ENV\[['"]HOME['"]\]|Dir\.home/.test(
+            text,
+          )
+        )
+          return true;
       }
     }
     if (prog === "cd" || prog === "pushd") {
@@ -4328,8 +4394,9 @@ export function bashDestroys(
 }
 
 /** Folders a build or a package manager makes again (deleting them loses nothing). */
+// Security's x_tnm415 (R1): build outputs (dist, build, coverage) are made again too.
 const REGENERABLE =
-  /\/(node_modules|\.venv|__pycache__|\.pytest_cache|\.mypy_cache|\.ruff_cache|\.next|\.turbo|\.parcel-cache|\.gradle|DerivedData)(\/|$)/i;
+  /\/(node_modules|dist|build|coverage|\.venv|__pycache__|\.pytest_cache|\.mypy_cache|\.ruff_cache|\.next|\.turbo|\.parcel-cache|\.gradle|DerivedData)(\/|$)/i;
 
 /** The folders a git command works in: -C, --work-tree, --git-dir and GIT_* assignments. */
 function gitDirs(seg: string[], ops: string[]): string[] {
@@ -4355,14 +4422,23 @@ export function banOf(t: Target): Ban | null {
     if (!mcpPeople(t.what)) return null;
     const raw = (/^mcp__.+?__(.+)$/.exec(t.what)?.[1] ?? "").replace(/([a-z0-9])([A-Z])/g, "$1_$2");
     if (BAN_OK.test(raw)) return null;
+    // Security's x_tnm415 (R1): undoing a delete is no delete (restore_deleted, untrash).
+    if (/^(restore|undelete|recover|untrash|unarchive)([_.-]|$)/i.test(raw)) return null;
     // Security's review of 0.5.9 (medium): a cancelled meeting or a removed member
-    // reaches people; clearing a memory cannot be undone.
-    if (/(^|[_-])(cancel|remove_user|remove_member|kick|ban_user)([_-]|$)/i.test(raw))
+    // reaches people; clearing a memory cannot be undone. R1 (x_tnm415): cancelling an
+    // operation, a job or a task reaches no one.
+    if (
+      /(^|[_.-])cancel([_.-]|$)/i.test(raw) &&
+      !/(event|meeting|invit|booking|appointment|reservation|calendar|call)/i.test(raw)
+    )
+      return null;
+    if (/(^|[_.-])(cancel|remove_user|remove_member|kick|ban_user)([_.-]|$)/i.test(raw))
       return "people";
     if (BAN_DESTROY.test(raw) || /(^|[_-])(clear_memor|clear_mental|invalidate_memor)/i.test(raw))
       return "destroy";
+    // Security's x_tnm415 (R1): a dot is a word boundary too (users.messages.trash).
     if (
-      /(^|[_-])(trash|archive|remove|clear|invalidate|unlink)([_-]|$)/i.test(raw) &&
+      /(^|[_.-])(trash|archive|remove|clear|invalidate|unlink)([_.-]|$)/i.test(raw) &&
       !PEOPLE_WORDS.test(raw)
     )
       return null;
@@ -4700,6 +4776,14 @@ export function bashTamper(raw: string, cwd: string, home: string): boolean {
   const allWords = segs.flat().flatMap((w) => w.split(/[\s;&|()<>"'=,]+/));
   let base = cwd || "/";
   let baseC = canon(base, "/", home);
+  /** Names a move in this command gave (new → old), and folders it makes. */
+  const aliases: [string, string][] = [];
+  // A rename counts from the next command on (mv l l2 itself only renames the link).
+  let pendingAlias: [string, string] | null = null;
+  const made = new Set<string>();
+  // Security's x_t7mcgn (critical #1): CDPATH set on the line moves a relative cd.
+  const cdpath = /(?:^|[\s;&|(])(?:export\s+)?CDPATH=("[^"]*"|'[^']*'|[^\s;&|)]*)/.exec(raw)?.[1];
+  let unknownBase = false;
   for (const seg of segs) {
     // Redirect targets, glued or apart (> f, >>f, 2>f).
     for (let k = 0; k < seg.length; k++) {
@@ -4707,20 +4791,40 @@ export function bashTamper(raw: string, cwd: string, home: string): boolean {
       const t = redirWrite(w, seg[k + 1]);
       if (t !== undefined && (t === null || prot(t, base, baseC, false))) return true;
     }
+    if (pendingAlias) aliases.push(pendingAlias);
+    pendingAlias = null;
     const r = unwrap(seg);
     if (!r) continue;
     const name = r.name;
     const ops = noRedirects(r.args);
     const plain = ops.filter((a) => !a.startsWith("-"));
     const fed = r.via.some((v) => v === "xargs" || v === "parallel");
-    const P = (t: string, above = false) => prot(t, base, baseC, above);
+    const P = (t: string, above = false): boolean => {
+      if (prot(t, base, baseC, above)) return true;
+      for (const [to, from] of aliases)
+        if (t === to || t.startsWith(`${to}/`))
+          if (prot(from + t.slice(to.length), base, baseC, above)) return true;
+      // Security's x_t7mcgn (high #8): after a cd the hook cannot follow (cd $(…)), a
+      // hook file named bare is taken as the hook's.
+      return unknownBase && /^(\.\/)?protect-plugin\.(ts|sh|conf)$/.test(t);
+    };
     // An operand rm/unlink/mv acts on: a link is judged as itself (R1).
     const PL = (t: string) => {
       const l = linkItself(t, baseC, home);
       return l ? protectedPath(l, hc) || aboveProtected(l, hc) : P(t, true);
     };
+    if (name === "mkdir") for (const t of plain) made.add(canon(expand(t), baseC, home));
     if (name === "cd" || name === "pushd") {
-      const d = expand(plain[0] ?? "~");
+      let d = expand(plain.find((a) => a !== "-P" && a !== "-L") ?? plain[0] ?? "~");
+      if (cdpath !== undefined && !d.startsWith("/") && !/^\.\.?(\/|$)/.test(d))
+        for (const e of cdpath.replace(/^["']|["']$/g, "").split(":")) {
+          const c = join(expand(e || "."), d);
+          if (isDir(c, baseC)) {
+            d = c.startsWith("/") ? c : join(base, c);
+            break;
+          }
+        }
+      unknownBase = d.includes(DYN) || /\$|`/.test(d);
       // Security on aeedf383 (critical): cd is logical, as the shell does it
       // (cd lh/../lh stays in lh), then the result is resolved.
       base = d.startsWith("/") ? normalize(d) : normalize(join(base, d));
@@ -4760,6 +4864,22 @@ export function bashTamper(raw: string, cwd: string, home: string): boolean {
         : undefined;
       return glued?.slice(short.length);
     };
+    // Security's x_t7mcgn (high #5, #7): archivers that delete what they pack, and cpio
+    // unpacking into a folder above the hook's files.
+    if (
+      ((name === "tar" || name === "bsdtar") && ops.includes("--remove-files")) ||
+      (/^7z[az]?$/.test(name) && ops.some((a) => /^-sdel$/i.test(a))) ||
+      (name === "zip" && ops.some((a) => /^-[a-zA-Z]*m[a-zA-Z]*$|^--move$/.test(a)))
+    )
+      if (plain.some((t) => P(t, true))) return true;
+    if (name === "rsync" && ops.includes("--remove-source-files"))
+      if (plain.slice(0, -1).some((t) => P(t, true))) return true;
+    if (name === "cpio" && ops.some((a) => /^-[a-zA-Z]*i[a-zA-Z]*$|^--extract$/.test(a))) {
+      const k = ops.indexOf("-D");
+      const into =
+        (k >= 0 ? ops[k + 1] : ops.find((a) => a.startsWith("--directory="))?.slice(12)) ?? ".";
+      if (P(into, true)) return true;
+    }
     switch (name) {
       case "rm":
       case "rmdir":
@@ -4799,6 +4919,13 @@ export function bashTamper(raw: string, cwd: string, home: string): boolean {
         const dest = tdir ?? files.at(-1) ?? "";
         const srcs = tdir ? files : files.slice(0, -1);
         if (name === "mv" && srcs.some((t) => PL(t))) return true;
+        // Security's x_tnm415 (critical #2): a hard link to a hook file (ln ~/.claude/hooks/
+        // protect-plugin.ts /tmp/x) lets a later write reach it.
+        if (name === "ln" && !ops.some((a) => /^-[a-zA-Z]*s|^--symbolic$/.test(a)))
+          if (srcs.some((t) => P(t))) return true;
+        // Security's x_d123hs (M5): mv lh lh2 && mv lh2/… — the new name stands for the old.
+        if (name === "mv" && srcs.length === 1 && !tdir && !isDir(dest, baseC))
+          pendingAlias = [dest.replace(/\/+$/, ""), (srcs[0] as string).replace(/\/+$/, "")];
         if (name === "ln" && ops.some((a) => /^-[a-zA-Z]*s|^--symbolic$/.test(a))) {
           // A link made to the hook's folder (ln -s ~/.claude l) is a way to reach it.
           const t = srcs[0];
@@ -4810,6 +4937,9 @@ export function bashTamper(raw: string, cwd: string, home: string): boolean {
             try {
               if (srcs.length && statSync(lf).isDirectory()) dirs = [baseC, lf];
             } catch {}
+            // Security's x_tnm415: a folder the same command makes (mkdir d && ln -s
+            // ../../../.claude d) is not there yet; the link may land inside it.
+            if (made.has(lf)) dirs.push(lf);
             for (const d of dirs) {
               const c = canon(expand(t), d, home);
               if (protectedPath(c, hc) || aboveProtected(c, hc)) return true;
@@ -4890,6 +5020,11 @@ export function bashTamper(raw: string, cwd: string, home: string): boolean {
       case "wget": {
         const o = name === "curl" ? optVal("-o", "--output") : optVal("-O", "--output-document");
         if (o && P(o)) return true;
+        // Security's x_t7mcgn (critical #2, regression from v0.5.9): -so FILE, -qO FILE.
+        const letter = name === "curl" ? "o" : "O";
+        for (let k = 0; k < ops.length; k++)
+          if (new RegExp(`^-[a-zA-Z]+${letter}$`).test(ops[k] as string) && P(ops[k + 1] ?? ""))
+            return true;
         continue;
       }
       case "tar":
@@ -4954,11 +5089,15 @@ export function bashTamper(raw: string, cwd: string, home: string): boolean {
           const end = ops.findIndex((a, q) => q > j && (a === ";" || a === "+"));
           const argv = ops.slice(j + 2, end < 0 ? undefined : end);
           if (/^(cp|mv|ln|install|rsync)$/.test(prog)) {
-            const dest = argv.filter((a) => !a.startsWith("-") && a !== "{}").at(-1);
+            const ws = argv.filter((a) => !a.startsWith("-"));
+            const dest = ws.filter((a) => a !== "{}").at(-1);
             if (dest && (P(dest) || P(`${dest.replace(/\/+$/, "")}/protect-plugin.ts`)))
               return true;
-            if (prog === "mv") writes = true;
-          } else if (!TAMPER_READERS.test(prog) && !FIND_EXEC_READS.has(prog)) writes = true;
+            // Security's x_t7mcgn (critical #4): find … -exec cp /tmp/x {} writes each found file.
+            if (prog === "mv" || ws.at(-1) === "{}") writes = true;
+            // Security's x_t7mcgn (critical #4): chmod, chown, touch, sed -i … on what find
+            // finds in the hook's folder change it; only programs that read pass.
+          } else if (!TAMPER_READERS.test(prog)) writes = true;
         }
         if (writes && (roots.length ? roots : ["."]).some((t) => P(t, true))) return true;
         // Security on bfe345ef (high): find -L with a delete follows links inside the

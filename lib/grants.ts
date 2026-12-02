@@ -41,7 +41,14 @@ const ADDRESSEE =
  * «не надо пока отправлять Анне»), up to a stop, a comma or and/but/и/но/а.
  */
 const NEGATED =
-  /(?:\b(do\s+not|don['’]?t|never|not|no(\s+need)?|nothing|without)(?:\s*,?\s*(?:under\s+any\s+circumstances|in\s+any\s+case|ever|at\s+all|actually|really|yet|just)\s*,?)?\s+((the|a|an|any|to|be)\s+)?[\p{L}-]+|(?<![\p{L}\p{N}_])(не\s+(надо|нужно|стоит|следует|можно|могу|будем)|не|без|нельзя)(?:\s*,?\s*(?:ни\s+в\s+коем\s+случае|никогда|пока)\s*,?)?\s+([\p{L}-]+))(?:\s+(?:or|nor|или|ни)\s+[\p{L}-]+)*(?:(?![.,;:!?\n]|\s+(?:and|but|then|и|но|а|затем|потом)(?![\p{L}\p{N}_]))[\s\S])*/giu;
+  /(?:\b(do\s+not|don['’]?t|can['’]?t|cannot|won['’]?t|wouldn['’]?t|shouldn['’]?t|mustn['’]?t|never|not|no(\s+need)?|nothing|without)(?:\s*,?\s*(?:under\s+any\s+circumstances|in\s+any\s+case|ever|at\s+all|actually|really|yet|just)\s*,?)?\s+((the|a|an|any|to|be)\s+)?[\p{L}-]+|(?<![\p{L}\p{N}_])(не\s+(надо|нужно|стоит|следует|можно|могу|будем)|не|без|нельзя)(?:\s*,?\s*(?:ни\s+в\s+коем\s+случае|никогда|пока)\s*,?)?\s+([\p{L}-]+))(?:\s+(?:or|nor|или|ни)\s+[\p{L}-]+)*(?:(?![.,;:!?\n]|\s+(?:and|but|then|и|но|а|затем|потом)(?![\p{L}\p{N}_]))[\s\S])*/giu;
+
+/**
+ * Security's x_tnm415 (high #14): a negation after the verb («send nothing», «email no
+ * one», «отправлять нельзя», «отправлять не надо») drops that verb too.
+ */
+const NEGATED_AFTER =
+  /[\p{L}-]+\s+(nothing|no\s*one|nobody|none|anything\s+yet)\b|[\p{L}-]+\s+(нельзя|не\s+надо|не\s+нужно|не\s+стоит|никому|ничего)(?=\s*([.,;:!?\n]|$))/giu;
 
 /** Security's verdict on 59dc8f52 (low, R1): a send to someone named is a send, UI or not. */
 const SENT_TO =
@@ -70,7 +77,11 @@ function sendsTo(t: string, ui: boolean): boolean {
 }
 
 export function grantsOfItem(text: string): Grant[] {
-  const t = text.normalize("NFC").replace(DRAFTED, " ").replace(NEGATED, " ");
+  const t = text
+    .normalize("NFC")
+    .replace(DRAFTED, " ")
+    .replace(NEGATED, " ")
+    .replace(NEGATED_AFTER, " ");
   const out: Grant[] = [];
   if (REMOVE_PERSON.test(t)) out.push("people");
   // Names need their capital letter; verbs match in any case.
