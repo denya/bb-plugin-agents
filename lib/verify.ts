@@ -34,8 +34,11 @@ export function dataFence(): { intro: string; open: string; close: string } {
 }
 
 export interface VerifyContext {
-  /** "verbatim": the user's own words passed on; "ask": the agent's own question. */
-  kind: "verbatim" | "ask";
+  /**
+   * "verbatim": the user's own words passed on; "ask": the agent's own question;
+   * "routine" (AGT-262): a routine run's result, into a thread on its send list.
+   */
+  kind: "verbatim" | "ask" | "routine";
   agentName: string;
   target: {
     title: string;
@@ -94,7 +97,7 @@ export function verifierPrompt(c: VerifyContext): string {
     "",
     f.intro,
     f.open,
-    `Kind: ${c.kind === "verbatim" ? "the user's own words, passed on word for word by their agent" : "a question the agent wrote itself"}`,
+    `Kind: ${c.kind === "verbatim" ? "the user's own words, passed on word for word by their agent" : c.kind === "routine" ? "the result of a scheduled routine run, passed on word for word into a thread the user chose for this routine; not written by the user" : "a question the agent wrote itself"}`,
     `Agent: ${oneLine(c.agentName)}`,
     `Target thread: «${oneLine(c.target.title)}»${c.target.project ? ` (project ${oneLine(c.target.project)})` : ""}${c.target.owner ? `, belongs to the agent ${oneLine(c.target.owner)}` : ""}`,
     c.tainted ? "Note: in this turn the agent read another thread or session." : "",

@@ -397,3 +397,188 @@ test("a user's reply to a routine report sends into their thread; a routine wake
   );
   expect(routineRefusal(rt, "s", "agents_task_start", { authorised: ["send"] })).not.toBeNull();
 });
+
+// AGT-262: a routine's own send list. Only its own run, only the listed thread;
+// the send check still reads the message; everything else as before.
+async function routineWithTargets(targets?: string[]) {
+  const { saveRoutine } = await import("./routines.ts");
+  const env = await setup();
+  const record = env.rt.store.require("s");
+  const out = await saveRoutine(env.rt, "s", {
+    title: "Buyers",
+    label: "every day at 9:00",
+    when: { type: "cron", cron: "0 9 * * *", timezone: "Europe/Madrid" },
+    brief: "Find new incoming messages about the sale and report them.",
+    ...(targets ? { threadSendTargets: targets } : {}),
+  });
+  if (!("id" in out)) throw new Error("not saved");
+  const routine = record.routines.routines.find((r) => r.id === out.id);
+  if (!routine) throw new Error("no routine");
+  record.tasks.tasks.push({
+    ref: "t_rout02",
+    title: "⏰ Buyers",
+    kind: "text",
+    state: "done",
+    routine: { id: routine.id, run: "rr_bbbbbbbb", rev: routine.rev, title: routine.title },
+    result: { status: "done", text: "New: a message from the buyer about the deposit date.", turnId: null },
+    revision: 1,
+  } as unknown as Task);
+  startTurn(record.agent.frontDesk, "wake:t_rout02:1");
+  return { ...env, record, routine };
+}
+
+test("AGT-262 (a): a routine run sends its result into the thread on its send list, checked", async () => {
+  const { routineRefusal } = await import("./routines.ts");
+  const { rt, calls, routine } = await routineWithTargets([FOREIGN]);
+  expect(routine.threadSendTargets).toEqual([FOREIGN]);
+  const seen: VerifyContext[] = [];
+  rt.verifier = async (_rt, ctx) => {
+    seen.push(ctx);
+    return { verdict: { ok: true }, model: "fake/check", ms: 1 };
+  };
+  const args = { source: `src:thread:${FOREIGN}` };
+  expect(routineRefusal(rt, "s", "agents_thread_send", args)).toBeNull();
+  expect(await threadSend(rt, "s", args)).toEqual({ state: "sent" });
+  // The send check ran, as a routine's result with no user request.
+  expect(seen).toHaveLength(1);
+  expect(seen[0]?.kind).toBe("routine");
+  expect(seen[0]?.userRequest).toBeNull();
+  const sent = calls.find((c) => c.method === "threads.send");
+  const text = (sent?.args.input as Array<{ text?: string }>)[0]?.text ?? "";
+  expect(text).toContain("The scheduled routine «Buyers»");
+  expect(text).toContain("not written by the user");
+  expect(text).toContain("a message from the buyer about the deposit date");
+  const [task] = routedTask(rt);
+  expect(task?.route?.rule).toBe("routine");
+  expect(task?.fromRoutine).toBe(true);
+  expect(task?.wake).toBe(false);
+  // An ask into the same thread passes the routine gate too.
+  expect(routineRefusal(rt, "s", "agents_thread_ask", args)).toBeNull();
+});
+
+test("AGT-262 (a'): a stopped send check still stops a routine's forward", async () => {
+  const { rt, calls } = await routineWithTargets([FOREIGN]);
+  rt.verifier = async () => ({
+    verdict: { ok: false, reason: "Wrong thread." },
+    model: "fake/check",
+    ms: 1,
+  });
+  const out = await threadSend(rt, "s", { source: `src:thread:${FOREIGN}` });
+  expect(out).toMatchObject({ state: "blocked" });
+  expect(calls.some((c) => c.method === "threads.send")).toBe(false);
+});
+
+test("AGT-262 (b): the same routine is refused for a thread not on its list", async () => {
+  const { routineRefusal } = await import("./routines.ts");
+  const { rt, calls } = await routineWithTargets([FOREIGN]);
+  for (const tool of ["agents_thread_send", "agents_thread_ask"]) {
+    expect(routineRefusal(rt, "s", tool, { source: "src:thread:thr_other" })).toMatch(
+      /scheduled routine run.*send list.*not on it.*reply to this report/s,
+    );
+  }
+  const out = await threadSend(rt, "s", { source: "src:thread:thr_other", key: "бар" });
+  expect(out).toHaveProperty("refused");
+  expect(calls.some((c) => c.method === "threads.send")).toBe(false);
+});
+
+test("AGT-262 (c): a routine without a send list is refused as before; so is work it started", async () => {
+  const { routineRefusal } = await import("./routines.ts");
+  const { rt, record } = await routineWithTargets();
+  const args = { source: `src:thread:${FOREIGN}` };
+  expect(routineRefusal(rt, "s", "agents_thread_send", args)).toMatch(/scheduled routine run/);
+  expect(await threadSend(rt, "s", args)).toHaveProperty("refused");
+  // Work a listed routine's run started stays limited.
+  const listed = await routineWithTargets([FOREIGN]);
+  listed.record.tasks.tasks.push({
+    ref: "t_born01",
+    title: "born",
+    kind: "text",
+    state: "done",
+    fromRoutine: true,
+    result: { status: "done", text: "x", turnId: null },
+    revision: 1,
+  } as unknown as Task);
+  startTurn(listed.record.agent.frontDesk, "wake:t_born01:1");
+  expect(routineRefusal(listed.rt, "s", "agents_thread_send", args)).not.toBeNull();
+  expect(record.routines.routines[0]?.threadSendTargets).toBeUndefined();
+});
+
+test("AGT-262: the send list is set only in the user's own untainted message", async () => {
+  const { saveRoutine, scopeHashOf, delegatedChangeRefusal } = await import("./routines.ts");
+  const { rt, record, routine } = await routineWithTargets();
+  const base = {
+    id: routine.id,
+    title: routine.title,
+    label: routine.label,
+    when: { type: "cron" as const, cron: "0 9 * * *", timezone: "Europe/Madrid" },
+    brief: "Find new incoming messages about the sale and report them.",
+  };
+  // An old routine's hash does not change: the list counts only when set.
+  const { threadSendTargets: _none, ...plain } = routine;
+  expect(scopeHashOf(plain)).toBe(routine.scopeHash);
+  // From the routine's own wake: refused.
+  await expect(saveRoutine(rt, "s", { ...base, threadSendTargets: [FOREIGN] })).rejects.toThrow();
+  // Even with everything delegated, the list is the user's.
+  routine.delegated = { scope: "all", at: new Date().toISOString(), quote: "tune it" };
+  expect(delegatedChangeRefusal(routine, { ...base, threadSendTargets: [FOREIGN] }, false)).toMatch(
+    /only the user/,
+  );
+  expect(delegatedChangeRefusal(routine, base, false)).toBeNull();
+  // The user's turn that read another thread: refused.
+  const userId = record.agent.frontDesk.turnEntryId;
+  const entry = rt.store.view("s").find((e) => e.kind === "user");
+  startTurn(record.agent.frontDesk, entry?.id ?? userId);
+  markTainted(rt, "s");
+  await expect(saveRoutine(rt, "s", { ...base, threadSendTargets: [FOREIGN] })).rejects.toThrow(
+    /read another thread/,
+  );
+  expect(routine.threadSendTargets).toBeUndefined();
+});
+
+test("AGT-262: the user's own message sets and clears it; a save without it keeps it", async () => {
+  const { saveRoutine, scopeHashOf } = await import("./routines.ts");
+  const { parseRoutinesFile } = await import("./routines-file.ts");
+  const { rt, record, routine } = await routineWithTargets([FOREIGN]);
+  const entry = rt.store.view("s").find((e) => e.kind === "user");
+  startTurn(record.agent.frontDesk, entry?.id ?? null);
+  const base = {
+    id: routine.id,
+    title: routine.title,
+    label: routine.label,
+    when: { type: "cron" as const, cron: "0 9 * * *", timezone: "Europe/Madrid" },
+    brief: "Changed brief.",
+  };
+  await saveRoutine(rt, "s", base);
+  expect(routine.threadSendTargets).toEqual([FOREIGN]);
+  expect(routine.scopeHash).toBe(scopeHashOf(routine));
+  // It survives the file's strict check.
+  const parsed = parseRoutinesFile(JSON.stringify(record.routines));
+  expect(parsed?.routines[0]?.threadSendTargets).toEqual([FOREIGN]);
+  await saveRoutine(rt, "s", { ...base, threadSendTargets: [] });
+  expect(routine.threadSendTargets).toBeUndefined();
+});
+
+test("AGT-262: a routine run asks the thread on its list; the command line cannot set a list", async () => {
+  const { threadAsk } = await import("./ask.ts");
+  const { addRoutine } = await import("./routines.ts");
+  const { rt, calls } = await routineWithTargets([FOREIGN]);
+  const out = await threadAsk(rt, "s", {
+    source: `src:thread:${FOREIGN}`,
+    question: "Новое от покупателя: дата задатка. Учти в плане.",
+  });
+  expect(out).toMatchObject({ state: "sent" });
+  expect(calls.some((c) => c.method === "threads.send")).toBe(true);
+  const ask = routedTask(rt).find((t) => t.route?.rule === "ask");
+  expect(ask?.fromRoutine).toBe(true);
+  const other = await threadAsk(rt, "s", { source: "src:thread:thr_other", question: "x" });
+  expect(other).toHaveProperty("refused");
+  await expect(
+    addRoutine(rt, "s", {
+      title: "Imported",
+      label: "daily",
+      when: { type: "cron", cron: "0 9 * * *", timezone: "Europe/Madrid" },
+      brief: "x",
+      threadSendTargets: [FOREIGN],
+    }),
+  ).rejects.toThrow(/only in the chat/);
+});

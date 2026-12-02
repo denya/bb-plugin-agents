@@ -124,7 +124,16 @@ export interface AgentSkill {
 }
 
 /** "checked": several threads fit; the agent chose and the send check agreed. */
-export type RouteRule = "reply" | "bound" | "known" | "title" | "confirmed" | "checked" | "ask";
+export type RouteRule =
+  | "reply"
+  | "bound"
+  | "known"
+  | "title"
+  | "confirmed"
+  | "checked"
+  | "ask"
+  /** AGT-262: a routine run's result, into a thread on the routine's list. */
+  | "routine";
 
 /** The send check's result for a routed message, set before it is sent. */
 export interface SendCheck {
@@ -1138,6 +1147,12 @@ export interface Routine {
    * B-171: a change proposed outside the user's own message (after a worker's
    * diagnosis): the live routine is unchanged until the user presses Apply.
    */
+  /**
+   * AGT-262: the user's own BB threads a run of this routine may write into
+   * with agents_thread_send (its result, word for word) or agents_thread_ask.
+   * Set only in the user's own message; any other thread stays refused.
+   */
+  threadSendTargets?: string[];
   pendingEdit?: {
     args: Record<string, unknown>;
     /** The routine's scopeHash when proposed: Apply refuses a stale proposal. */

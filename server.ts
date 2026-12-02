@@ -1167,6 +1167,13 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         .boolean()
         .optional()
         .describe("true only after the user said yes to the preview"),
+      threadSendTargets: z
+        .array(z.string().regex(/^thr_[a-z0-9]+$/))
+        .max(5)
+        .optional()
+        .describe(
+          "Only in the user's own message, when they say this routine's findings go into a thread of theirs: thread ids (thr_…) a run may write into with agents_thread_send (its result, word for word) or agents_thread_ask. The send check still reads each message. Left out: unchanged; [] clears",
+        ),
       delegate: z
         .enum(["schedule", "all", "none"])
         .optional()

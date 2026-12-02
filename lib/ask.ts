@@ -13,7 +13,7 @@ import {
   parseThreadSource,
   whyNotSendable,
 } from "./route.ts";
-import { delegatedSave } from "./routines.ts";
+import { delegatedSave, routineSendTarget } from "./routines.ts";
 import { isSandbox, type Runtime, type Sdk } from "./runtime.ts";
 import { scrub } from "./scrub.ts";
 import { runText } from "./turnRun.ts";
@@ -335,9 +335,20 @@ export async function threadAsk(rt: Runtime, slug: string, args: AskArgs): Promi
     return { refused: "That thread does not exist." };
   }
   const user = exchangeOfTurn(rt, slug) ? null : userTurn(rt, slug);
+  // AGT-262: a routine run's own wake may ask a thread on the routine's send list.
+  const forward =
+    user || args.confirmed
+      ? null
+      : routineSendTarget(rt, slug, threadId)
+        ? agent.frontDesk.turnEntryId
+        : null;
   const owner = boundAgent(rt, threadId);
   const d = decideAsk({
-    turn: user ? { entryId: user.id, text: runText(rt, slug, user) } : null,
+    turn: user
+      ? { entryId: user.id, text: runText(rt, slug, user) }
+      : forward
+        ? { entryId: forward, text: "" }
+        : null,
     threadId,
     whyNot: whyNotAskable(rt, thread),
     boundTo: owner,
@@ -348,7 +359,7 @@ export async function threadAsk(rt: Runtime, slug: string, args: AskArgs): Promi
     pending: agent.pendingAsk ?? null,
     limit: askLimitProblem(
       savedAsks(rt),
-      { slug, threadId, turn: user?.id ?? null },
+      { slug, threadId, turn: user?.id ?? forward ?? null },
       Date.now(),
       liveAgents(rt),
     ),
@@ -387,6 +398,8 @@ export async function threadAsk(rt: Runtime, slug: string, args: AskArgs): Promi
     attachments: [],
     authorised: [],
     wake: pending ? pending.wake : args.wake !== false,
+    // AGT-262: its answer wakes the agent as routine-born work, with the routine's limits.
+    ...(forward ? { fromRoutine: true as const } : {}),
     wakeDelivery: null,
     brief: text,
     lastInstruction: null,
@@ -444,8 +457,10 @@ export async function threadAsk(rt: Runtime, slug: string, args: AskArgs): Promi
   if (late) return { refused: late };
   const open = openNow();
   record.tasks.tasks.push(task);
-  agent.pendingAsk = null;
-  await rt.store.saveAgent(slug);
+  if (!forward) {
+    agent.pendingAsk = null;
+    await rt.store.saveAgent(slug);
+  }
   if (open.length) {
     (task.route as NonNullable<Task["route"]>).held = true;
     await rt.store.saveTasks(slug);

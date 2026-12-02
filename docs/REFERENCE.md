@@ -248,6 +248,23 @@ from a terminal; `enable` is refused from the plugin's own threads (front
 desks, workers, routine runs), and the agent's chat cannot give the first
 approval either.
 
+`threadSendTargets` (threads a run may write into) is refused here: it is set
+only in the chat, in the user's own message.
+
+### A routine's send list
+
+A routine run's wake cannot write into the user's own threads, except threads
+on that routine's `threadSendTargets` (at most 5, saved with
+`agents_routine_save` in the user's own message in a turn that read no other
+thread; never from a wake, a delegation, a proposed change or the command
+line). Each id must be an existing thread of the user's, not a plugin thread
+and not bound to another agent. There, `agents_thread_send` passes the run's
+result word for word under a header naming the routine (the agent adds
+nothing; the answer never wakes the agent) and `agents_thread_ask` sends the
+agent's question; the send check reads each message as usual. Work a run
+started, and every other thread, stay refused. The list is part of the
+routine's scope hash only when set.
+
 ### Deleting an agent
 
 Delete works only on an archived agent (Settings → Advanced → Delete agent,

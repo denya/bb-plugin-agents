@@ -28,6 +28,7 @@ import {
   probeLine,
   storeProbe,
 } from "./probes.ts";
+import { parseThreadSource, whyNotSendable } from "./route.ts";
 import {
   CONFIRM_BELOW_MINUTES,
   chargesInDay,
@@ -46,6 +47,7 @@ import {
   type RoutineTrigger,
   validTimezone,
 } from "./routine-time.ts";
+import { THREAD_SEND_TARGETS_MAX } from "./routines-file.ts";
 import type { Runtime } from "./runtime.ts";
 import { errMessage, expandPath, isLive, isSandbox } from "./runtime.ts";
 import { scrub } from "./scrub.ts";
@@ -83,8 +85,30 @@ const TICK_TOLERANCE = MINUTE;
 
 const iso = (ms: number) => new Date(ms).toISOString();
 
-export function scopeHashOf(r: Pick<Routine, "trigger" | "action" | "authorised">): string {
-  return sha256(JSON.stringify([r.trigger, r.action, r.authorised])).slice(0, 16);
+export function scopeHashOf(
+  r: Pick<Routine, "trigger" | "action" | "authorised" | "threadSendTargets">,
+): string {
+  // AGT-262: the send list counts only when set, so older routines keep their hash.
+  const parts: unknown[] = [r.trigger, r.action, r.authorised];
+  if (r.threadSendTargets?.length) parts.push(r.threadSendTargets);
+  return sha256(JSON.stringify(parts)).slice(0, 16);
+}
+
+/**
+ * AGT-262: the routine whose own run is the running wake, when its send list
+ * holds this thread. Work a run started (fromRoutine) is never on the list.
+ */
+export function routineSendTarget(
+  rt: Runtime,
+  slug: string,
+  threadId: string | null,
+): Routine | null {
+  if (!threadId) return null;
+  const t = routineWakeTask(rt, slug);
+  if (!t?.routine) return null;
+  const r = rt.store.require(slug).routines.routines.find((x) => x.id === t.routine?.id);
+  if (!r || r.paused !== null) return null;
+  return r.threadSendTargets?.includes(threadId) ? r : null;
 }
 
 /** A turn of the user's own message (not a wake, an agent's ask or another thread). */
@@ -147,6 +171,9 @@ export function routineRefusal(
     }
     case "agents_thread_send":
     case "agents_thread_ask":
+      // AGT-262: a thread on this routine's own send list takes the run's result.
+      if (routineSendTarget(rt, slug, parseThreadSource(String(args.source ?? "")))) return null;
+      return `${why}: nothing goes into the user's own threads from here, except threads on this routine's send list (set by the user in their own message, agents_routine_save threadSendTargets); this thread is not on it. Tell the user what you would pass on: their own next message, a reply to this report included, is their turn with full authority and can send it.`;
     case "agents_route_forget":
       return `${why}: nothing goes into the user's own threads from here. Tell the user what you would pass on: their own next message, a reply to this report included, is their turn with full authority and can send it.`;
     case "agents_routine_save":
@@ -251,6 +278,8 @@ export interface SaveArgs {
   probe?: ProbeArgs | null | undefined;
   /** AGT-205, only in the user's own message: what the user leaves to the agent ("none" revokes). */
   delegate?: "schedule" | "all" | "none" | undefined;
+  /** AGT-262, only in the user's own message: threads a run may write into. Left out: unchanged; [] clears. */
+  threadSendTargets?: string[] | undefined;
 }
 
 /**
@@ -267,6 +296,11 @@ export function delegatedChangeRefusal(
   const d = r?.delegated;
   if (!r || !d) return "the user has not left changes of this routine to you";
   if (args.delegate !== undefined) return "only the user changes what is left to you";
+  if (
+    args.threadSendTargets !== undefined &&
+    !sameTargets(args.threadSendTargets, r.threadSendTargets)
+  )
+    return "only the user, in their own message, changes which threads its runs may write into";
   const scope = tainted ? "schedule" : d.scope;
   if (scope === "all") return null;
   const same = (a: unknown, b: unknown) => a === undefined || a === b;
@@ -284,6 +318,43 @@ export function delegatedChangeRefusal(
     args.where === undefined &&
     args.probe === undefined;
   return scheduleOnly ? null : "the user left you only its schedule";
+}
+
+/** AGT-262: the same send list, in any order. */
+function sameTargets(a: readonly string[] | undefined, b: readonly string[] | undefined): boolean {
+  const x = [...new Set(a ?? [])].sort();
+  const y = [...new Set(b ?? [])].sort();
+  return x.length === y.length && x.every((v, i) => v === y[i]);
+}
+
+/**
+ * AGT-262: the send list as given, checked: each a thread that exists, is one
+ * of the user's own (not a front desk, worker or other plugin thread) and is
+ * not bound to another agent.
+ */
+const pluginThreads = (rt: Runtime) => new Set(rt.roles.allThreadIds());
+
+async function checkedTargets(
+  rt: Runtime,
+  slug: string,
+  ids: readonly string[],
+): Promise<string[]> {
+  const out = [...new Set(ids.map((x) => x.trim()))].filter(Boolean);
+  if (out.length > THREAD_SEND_TARGETS_MAX)
+    throw new Error(`A routine may write into at most ${THREAD_SEND_TARGETS_MAX} threads.`);
+  for (const id of out) {
+    if (!/^thr_[a-z0-9]+$/.test(id)) throw new Error(`"${id}" is not a thread id (thr_…).`);
+    const thread = await rt.sdk.threads.get({ threadId: id }).catch(() => null);
+    if (!thread) throw new Error(`Thread ${id} does not exist.`);
+    const why = whyNotSendable(thread, pluginThreads(rt));
+    if (why) throw new Error(`Thread ${id}: ${why}`);
+    const owner = boundAgent(rt, id);
+    if (owner && owner !== slug)
+      throw new Error(
+        `Thread ${id} belongs to ${rt.store.get(owner)?.agent.name ?? "another agent"}; a routine writes only into the user's threads or its own agent's.`,
+      );
+  }
+  return out;
 }
 
 /** AGT-205: the running turn may save this routine under the user's delegation. */
@@ -437,6 +508,16 @@ export async function saveRoutine(
       return proposeEdit(rt, slug, args, now) as unknown as SaveResult;
     throw new Error("Only the user can create or change a routine, in their own message.");
   }
+  // AGT-262: a turn that read someone else's text cannot widen where runs write.
+  if (args.threadSendTargets !== undefined && isTainted(rt, slug)) {
+    const r = args.id
+      ? rt.store.require(slug).routines.routines.find((x) => x.id === args.id)
+      : undefined;
+    if (!sameTargets(args.threadSendTargets, r?.threadSendTargets))
+      throw new Error(
+        "This turn read another thread or session; which threads a routine may write into changes only in a turn that did not. Ask the user to say it again.",
+      );
+  }
   // The probe is checked and read once before anything is stored: a bad source refuses the save.
   const plan = args.probe ? await planProbe(rt, args.probe, now) : null;
   const out = (await storeRoutine(rt, slug, args, now, "chat")) as SaveResult;
@@ -483,6 +564,10 @@ export async function addRoutine(
   now = Date.now(),
 ): Promise<AddResult> {
   // A probe reads the user's chats: it is saved only from the chat, in the user's own message.
+  if (args.threadSendTargets?.length)
+    throw new Error(
+      "Threads a routine may write into are set only in the chat, in the user's own message.",
+    );
   if (args.probe)
     throw new Error(
       "A probe cannot be added from the command line. Add the routine without it, then ask the agent in the chat to watch the chats.",
@@ -590,6 +675,10 @@ async function storeRoutine(
     const over = plannedBudgetProblem(rt, slug, trigger, existing?.id ?? null, now);
     if (over) throw new Error(over);
   }
+  const targets =
+    args.threadSendTargets === undefined || via !== "chat"
+      ? undefined
+      : await checkedTargets(rt, slug, args.threadSendTargets);
   const tz = trigger.type === "cron" ? trigger.timezone : zone;
   const nextText = next.map((t) => fmtLocal(t, tz));
   const nextRunAt = next[0] === undefined ? null : iso(next[0]);
@@ -622,6 +711,10 @@ async function storeRoutine(
     existing.trigger = trigger;
     existing.action = action;
     existing.authorised = [];
+    if (targets !== undefined) {
+      if (targets.length) existing.threadSendTargets = targets;
+      else delete existing.threadSendTargets;
+    }
     if (changed) existing.rev += 1;
     existing.paused = null;
     existing.pausedNote = null;
@@ -650,6 +743,7 @@ async function storeRoutine(
       updatedAt: at,
       createdEntryId: imported ? null : record.agent.frontDesk.turnEntryId,
       approvedAt: imported ? null : at,
+      ...(targets?.length ? { threadSendTargets: targets } : {}),
     };
     r.scopeHash = scopeHashOf(r);
     file.routines.push(r);
@@ -1982,6 +2076,7 @@ export function routineRows(rt: Runtime, slug: string, now = Date.now()) {
       runs24h: file.charges.filter((c) => c.routine === r.id && Date.parse(c.at) > now - DAY)
         .length,
       timezone: tz,
+      ...(r.threadSendTargets?.length ? { threadSendTargets: r.threadSendTargets } : {}),
     };
   });
 }
@@ -2028,6 +2123,13 @@ export async function proposeEdit(
 ): Promise<{ state: "proposed"; note: string }> {
   const r = rt.store.require(slug).routines.routines.find((x) => x.id === args.id);
   if (!r) throw new Error("No such routine. Call agents_routines for the list.");
+  if (
+    args.threadSendTargets !== undefined &&
+    !sameTargets(args.threadSendTargets, r.threadSendTargets)
+  )
+    throw new Error(
+      "Which threads a routine may write into changes only in the user's own message.",
+    );
   if (unapproved(r))
     throw new Error(
       `«${r.title}» was never turned on; the user turns it on in the Routines panel.`,
