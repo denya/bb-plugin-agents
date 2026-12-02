@@ -2080,6 +2080,9 @@ export function sqlReads(sql: string): boolean {
   // table function (`FROM 'fsdir'('/path')`, `JOIN 'messages'`), so a literal
   // before ( or as a FROM/JOIN source is refused below (Security, 0.4.4, critical).
   const bare = sql.replace(/'(?:[^']|'')*'/g, ` ${LIT} `);
+  // Security's audit of cdf0d31c: a literal as a qualifier (`'a'.chat_id`) or as
+  // the table after IN (`'ok' IN 'pragma_integrity_check'`) is a name too.
+  if (new RegExp(`${LIT}\\s*\\.|\\bin\\s+${LIT}`, "i").test(bare)) return false;
   if (bare.includes("'")) return false;
   // Security re-check of 19b67b1c (critical): no quoted or bracketed identifiers
   // ([edit], "writefile", `x`) and no comments, which hide a function name.
@@ -2091,7 +2094,7 @@ export function sqlReads(sql: string): boolean {
   )
     return false;
   if (
-    /\b(load_extension|readfile|writefile|edit|fts3_tokenizer|zipfile|fsdir|sqlar_\w*|shell\w*|system|\w*_query|generate_series|recursive|printf|format|pragma_\w*|sqlite_dbpage|sqlite_dbdata)\b/i.test(
+    /\b(load_extension|readfile|writefile|edit|fts3_tokenizer|zipfile|fsdir|sqlar_\w*|shell\w*|system|\w*_query|generate_series|recursive|printf|format|pragma_\w*|sqlite_dbpage|sqlite_dbdata|bytecode|tables_used|completion|dbstat)\b/i.test(
       bare,
     )
   )
@@ -2130,6 +2133,16 @@ function joinsBounded(bare: string): boolean {
       ) ?? []
   ).map((t) => t.replace(/\s+/g, ""));
   for (const t of ["with", "window", "cross", "natural"]) if (toks.includes(t)) return false;
+  // Security's audit of cdf0d31c (medium): a function that grows its text inside
+  // another (replace in replace, hex in hex) blows up memory; no such nesting.
+  const grows = new Set(["replace", "hex", "group_concat", "string_agg", "char"]);
+  const open: boolean[] = [];
+  for (let i = 0; i < toks.length; i++) {
+    const t = toks[i] as string;
+    if (t === "(") open.push(grows.has(toks[i - 1] ?? ""));
+    else if (t === ")") open.pop();
+    else if (grows.has(t) && toks[i + 1] === "(" && open.some(Boolean)) return false;
+  }
   const ends = new Set([
     "where",
     "group",
@@ -2226,6 +2239,7 @@ function joinsBounded(bare: string): boolean {
       cond.pop();
     // Parentheses only group (a call or a subquery breaks the shape below).
     const flat = cond.filter((u) => u !== "(" && u !== ")");
+    if (flat.some((u) => u.split(".").includes(LIT))) return false;
     if (flat.length < 3 || (flat.length + 1) % 4 !== 0) return false;
     for (let k = 0; k < flat.length; k += 4) {
       const [l, op, r, glue] = [flat[k], flat[k + 1], flat[k + 2], flat[k + 3]];
