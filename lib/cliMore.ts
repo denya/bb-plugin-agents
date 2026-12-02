@@ -7,9 +7,19 @@ import { cliCommand, PluginCliError } from "@get-bb/plugin-sdk";
 import { importAgents, importAgentsText } from "./agentImport.ts";
 import { skillsText } from "./agentSkills.ts";
 import { mayCopy } from "./artifacts.ts";
-import { askText } from "./ask.ts";
+import { askText, isTainted } from "./ask.ts";
 import { listForAgent, setProject, setThread, setTrusted } from "./bindings.ts";
-import { ask, workerAsks, workerAsksText } from "./exchange.ts";
+import {
+  ask,
+  exchangeOfTurn,
+  routineLineage,
+  routineOrigin,
+  turnOrigin,
+  userCommandTurn,
+  wakeTask,
+  workerAsks,
+  workerAsksText,
+} from "./exchange.ts";
 import { houseStatus, statusText } from "./houseStatus.ts";
 import { pairCode, readStats, statsText } from "./metrics.ts";
 import {
@@ -30,6 +40,7 @@ import { type ImportRow, importItems, importRoutines } from "./routines-import.t
 import type { Runtime } from "./runtime.ts";
 import { scrub } from "./scrub.ts";
 import { threadAgent } from "./threadAgent.ts";
+import type { ExchangeRef, PublicEntry, UserEntry } from "./types.ts";
 import { gate } from "./verify.ts";
 import { waitingOfAgent } from "./waiting.ts";
 
@@ -69,6 +80,74 @@ export function refuseOtherAgentSetup(
   const who = threadAgent(rt, threadId);
   if (who.agent && !who.routineOrigin && who.agent !== slug) return;
   refuseFromPluginThread(rt, threadId, what);
+}
+
+/** AGT-226: how long the user's message in an agent's chat counts as a command to bind. */
+export const BIND_COMMAND_FRESH_MS = 6 * 60 * 60 * 1000;
+
+const own = (e: PublicEntry | undefined): e is UserEntry =>
+  e?.kind === "user" && (e as UserEntry).sender.kind === "user";
+
+const fresh = (e: UserEntry | undefined, now: number) => {
+  const at = e ? Date.parse(e.ts) : Number.NaN;
+  return Number.isFinite(at) && now - at <= BIND_COMMAND_FRESH_MS;
+};
+
+/** The user's own newest message in this agent's chat. */
+function lastOwnMessage(rt: Runtime, slug: string): UserEntry | undefined {
+  const view = rt.store.view(slug);
+  for (let i = view.length - 1; i >= 0; i--) {
+    const e = view[i];
+    if (own(e)) return e;
+  }
+  return undefined;
+}
+
+/** An ask in this lineage is the agent's own (a return of its request), clean. */
+const ownCleanExchange = (slug: string, x: ExchangeRef | null | undefined) =>
+  !x ||
+  (x.asker === slug &&
+    !x.tainted &&
+    x.origin !== "say" &&
+    x.origin !== "thread" &&
+    x.origin !== "routine");
+
+/**
+ * AGT-226 (owner 02.12): from an agent's thread, `bb agents create` may bind
+ * folders and projects only on the user's own command in that agent's chat.
+ * Never in routine lineage, a turn that read someone else's text, a `say` or
+ * thread origin, or work another agent asked for. Then:
+ * - front desk: the running turn is the user's own message, or a wake or a
+ *   return of the agent's own request with the user's message in its chat at
+ *   most BIND_COMMAND_FRESH_MS old;
+ * - worker: the user's message that started its work, or the user's newest
+ *   message in the agent's chat, at most BIND_COMMAND_FRESH_MS old.
+ * Anything else keeps the refusal.
+ */
+export function userCommandBehind(rt: Runtime, threadId: string, now = Date.now()): boolean {
+  const id = threadId.trim();
+  for (const slug of rt.store.slugs()) {
+    const r = rt.store.get(slug);
+    if (!r) continue;
+    if (r.agent.frontDesk.threadId === id) {
+      if (userCommandTurn(rt, slug)) return true;
+      if (routineLineage(rt, slug) || isTainted(rt, slug)) return false;
+      const origin = turnOrigin(rt, slug);
+      if (origin !== "wake" && origin !== "agent") return false;
+      if (!ownCleanExchange(slug, exchangeOfTurn(rt, slug))) return false;
+      const woken = wakeTask(rt, slug);
+      if (woken?.startOrigin || woken?.startTainted || woken?.route) return false;
+      return fresh(lastOwnMessage(rt, slug), now);
+    }
+    const task = r.tasks.tasks.find((t) => t.threadId === id);
+    if (!task) continue;
+    if (routineOrigin(task) || task.route || task.startOrigin || task.startTainted) return false;
+    if (!ownCleanExchange(slug, task.exchange)) return false;
+    const started = task.turn ? rt.store.entry(slug, task.turn) : undefined;
+    if (own(started) && fresh(started, now)) return true;
+    return fresh(lastOwnMessage(rt, slug), now);
+  }
+  return false;
 }
 
 export function refuseFromPluginThread(

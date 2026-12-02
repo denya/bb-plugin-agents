@@ -2,6 +2,7 @@
 
 ## 0.4.7 — 2026-12-02
 
+- An agent you tell to create another agent binds its folders and projects too: `bb agents create --path/--project` from an agent's front desk or its worker passes when your own message in that agent's chat asked for it (the running turn, or your message at most 6 h old behind a wake, a return of the agent's own request or its worker); routine runs, turns that read another thread, `bb agents say`, thread messages and work for another agent are still refused (AGT-226).
 - Owner's audit 02.12, third part (AGT-213): logging in with your saved login through an agent's browser is technical work, so a delegate's request covers it; applications, orders, payments and messages stay yours. An agent sets up another agent it created on your word (section, emoji, delegates, tags, notes) without your terminal; never its own settings and never from a routine run.
 - Security's audit of 0.4.5 (two medium, lows): in routine SQL a literal is never a qualifier (`ON a.chat_id = 'a'.chat_id` made a cartesian product) or the table after IN; replace, hex, group_concat, string_agg and char may not grow text inside one another (nested replace took 1.7 GB); bytecode, tables_used, completion and dbstat are refused (AGT-214).
 - Security's review of 0.4.6 (medium): in routine SQL each ON names the table it joins, a literal is at most 200 characters and never next to a dot (`IN main.'pragma_…'`), `||` is refused; char and hex may again sit inside other functions (AGT-214).

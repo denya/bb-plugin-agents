@@ -1,8 +1,14 @@
 // Owner 02.12 (AGT-213): an agent creates agents on the user's request; never
 // from routine lineage or a thread with no agent.
 import { expect, test } from "bun:test";
-import { refuseCreateFromRoutine, refuseOtherAgentSetup } from "./cliMore.ts";
-import { fakeRuntime } from "./fakes.ts";
+import { markTainted } from "./ask.ts";
+import {
+  BIND_COMMAND_FRESH_MS,
+  refuseCreateFromRoutine,
+  refuseOtherAgentSetup,
+  userCommandBehind,
+} from "./cliMore.ts";
+import { fakeRuntime, startTurn, userTurn } from "./fakes.ts";
 
 test("an agent's front desk or direct worker may create an agent; a routine run may not", async () => {
   const { rt } = await fakeRuntime({});
@@ -46,4 +52,97 @@ test("an agent sets up another agent (not itself); a routine run sets up none", 
   expect(() => refuseOtherAgentSetup(rt, "thr_run2", "pr", "Notes")).toThrow(
     /plugin's own threads/,
   );
+});
+
+// AGT-226 (owner 02.12): bindings from an agent's thread need the user's own command.
+const worker = (over: Record<string, unknown>) =>
+  ({ ref: "t_wwwwww", threadId: "thr_w", routine: null, ...over }) as never;
+const HOUR = 60 * 60 * 1000;
+
+test("front desk: the user's message binds; a wake or own return binds only while it is fresh", async () => {
+  const { rt, store } = await fakeRuntime({});
+  const r = rt.store.require("s");
+  const fd = r.agent.frontDesk;
+  // No user message in the chat at all: refused as before.
+  startTurn(fd, null);
+  expect(userCommandBehind(rt, "thr_fd")).toBe(false);
+  startTurn(fd, "wake:t_xxxxxx:1");
+  expect(userCommandBehind(rt, "thr_fd")).toBe(false);
+  const said = await userTurn(store, "s", "создай агента PR с папкой сайта");
+  const at = Date.parse(store.entry("s", said)?.ts ?? "");
+  expect(userCommandBehind(rt, "thr_fd")).toBe(true);
+  // The worker's result wakes the desk: the user's message 1 h ago still counts, 7 h ago not.
+  r.tasks.tasks.push(worker({ ref: "t_xxxxxx", turn: said }));
+  startTurn(fd, "wake:t_xxxxxx:1");
+  expect(userCommandBehind(rt, "thr_fd", at + HOUR)).toBe(true);
+  expect(userCommandBehind(rt, "thr_fd", at + 7 * HOUR)).toBe(false);
+  // A wake of work that read another thread, or came from a say: refused.
+  const t = r.tasks.tasks.at(-1) as unknown as Record<string, unknown>;
+  t.startTainted = true;
+  expect(userCommandBehind(rt, "thr_fd", at + HOUR)).toBe(false);
+  delete t.startTainted;
+  t.startOrigin = "say";
+  expect(userCommandBehind(rt, "thr_fd", at + HOUR)).toBe(false);
+  delete t.startOrigin;
+  // Another agent's request in the desk's chat: refused; a return of its own ask: allowed.
+  const base = store.entry("s", said) as object;
+  const other = await store.append("s", {
+    ...base,
+    id: undefined,
+    sender: {
+      kind: "agent",
+      slug: "lead",
+      exchange: { id: "x1", asker: "lead", depth: 1, chain: ["lead"], origin: "user" },
+    },
+  } as never);
+  startTurn(fd, other?.id ?? null);
+  expect(userCommandBehind(rt, "thr_fd", at + HOUR)).toBe(false);
+  const back = await store.append("s", {
+    ...base,
+    id: undefined,
+    sender: {
+      kind: "agent",
+      slug: "pr",
+      exchange: { id: "x2", asker: "s", depth: 1, chain: ["s"], origin: "user" },
+    },
+  } as never);
+  startTurn(fd, back?.id ?? null);
+  expect(userCommandBehind(rt, "thr_fd", at + HOUR)).toBe(true);
+  // A turn that peeked at another thread: refused even on the user's message.
+  await userTurn(store, "s", "и ещё");
+  markTainted(rt, "s");
+  expect(userCommandBehind(rt, "thr_fd")).toBe(false);
+});
+
+test("worker: binds on the user's recent message behind its work; otherwise refused", async () => {
+  const { rt, store } = await fakeRuntime({});
+  const r = rt.store.require("s");
+  // No user message: a worker of a wake is refused as before.
+  r.tasks.tasks.push(worker({ turn: "wake:t_xxxxxx:1" }));
+  expect(userCommandBehind(rt, "thr_w")).toBe(false);
+  const said = await userTurn(store, "s", "Я все разрешаю, иди создай PR");
+  const at = Date.parse(store.entry("s", said)?.ts ?? "");
+  const t = r.tasks.tasks.at(-1) as unknown as Record<string, unknown>;
+  t.turn = said;
+  expect(userCommandBehind(rt, "thr_w", at + HOUR)).toBe(true);
+  expect(userCommandBehind(rt, "thr_w", at + BIND_COMMAND_FRESH_MS + 1)).toBe(false);
+  // Started in a later wake turn: the user's message still counts while fresh.
+  t.turn = "wake:t_xxxxxx:1";
+  expect(userCommandBehind(rt, "thr_w", at + HOUR)).toBe(true);
+  for (const [k, v] of [
+    ["startTainted", true],
+    ["startOrigin", "say"],
+    ["startOrigin", "thread"],
+    ["exchange", { id: "x1", asker: "other", depth: 1, chain: ["other"], origin: "user" }],
+    ["exchange", { id: "x2", asker: "s", depth: 1, chain: ["s"], origin: "user", tainted: true }],
+    ["fromRoutine", true],
+    ["routine", { id: "rt_x", run: "rr_x", rev: 1, title: "x", report: "when-something" }],
+  ] as const) {
+    t[k] = v;
+    expect(userCommandBehind(rt, "thr_w", at + HOUR)).toBe(false);
+    delete t[k];
+  }
+  expect(userCommandBehind(rt, "thr_w", at + HOUR)).toBe(true);
+  // Threads the plugin does not know never pass.
+  expect(userCommandBehind(rt, "thr_nobody")).toBe(false);
 });

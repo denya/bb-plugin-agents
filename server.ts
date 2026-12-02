@@ -23,7 +23,12 @@ import {
   setThread,
   whyNotBindable,
 } from "./lib/bindings.ts";
-import { moreCommands, refuseCreateFromRoutine, refuseFromPluginThread } from "./lib/cliMore.ts";
+import {
+  moreCommands,
+  refuseCreateFromRoutine,
+  refuseFromPluginThread,
+  userCommandBehind,
+} from "./lib/cliMore.ts";
 import { deleteAgent, listDeleted, restoreAgent } from "./lib/deepArchive.ts";
 import { ask, drainReturns, exchangeRefusal, requestTimers } from "./lib/exchange.ts";
 import { find } from "./lib/find.ts";
@@ -1602,10 +1607,15 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
             refuseCreateFromRoutine(rt, ctx.threadId);
             // Security 02.12: from an agent's thread, no bound folders or projects
             // (the user binds them in the agent's settings) and no plugin-team name.
+            // AGT-226 (owner 02.12): bindings pass on the user's own command in that
+            // agent's chat (userCommandBehind); otherwise the refusal stays.
             if (ctx.threadId && pluginThread(rt, ctx.threadId)) {
-              if ((options.project ?? []).length || (options.path ?? []).length)
+              if (
+                ((options.project ?? []).length || (options.path ?? []).length) &&
+                !userCommandBehind(rt, ctx.threadId)
+              )
                 throw new PluginCliError(
-                  "From an agent's thread a new agent starts with no bound folders or projects; the user binds them in its settings.",
+                  "From an agent's thread a new agent starts with no bound folders or projects unless the user's own message in that agent's chat asked for it; the user binds them in its settings.",
                   { code: "forbidden" },
                 );
               const team = rt.settings.pluginTeam
