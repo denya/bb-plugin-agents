@@ -578,8 +578,24 @@ test("0.4.7 (Security's review of 0.4.6): ON names the joined table, no || or lo
     expect(sqlReads(bad)).toBe(false);
   for (const ok of [
     "SELECT replace(message_text, char(10), ' ') FROM messages LIMIT 5",
-    "SELECT hex(replace(message_text, 'a', 'b')) FROM messages LIMIT 5",
     "SELECT m.message_text FROM messages m JOIN senders AS s ON m.sender_id = s.sender_id JOIN chats c ON c.chat_id = m.chat_id LIMIT 5",
+  ])
+    expect(sqlReads(ok)).toBe(true);
+});
+
+test("0.4.7 (Security's audit, critical and medium): hex stays a grower; an alias never spells a table", () => {
+  for (const bad of [
+    "SELECT hex(hex('a')) FROM messages",
+    "SELECT replace(hex(hex(message_text)), 'a', 'b') FROM messages",
+    "SELECT group_concat(hex(message_text)) FROM messages",
+    "SELECT 1 FROM messages senders JOIN chats c ON c.id = senders.chat_id JOIN senders s ON senders.chat_id = c.id",
+    "SELECT 1 FROM senders messages JOIN chats c ON c.id = messages.chat_id JOIN messages m ON messages.id = c.id",
+    "SELECT 1 FROM messages a JOIN senders s ON a.sender_id = senders.sender_id",
+  ])
+    expect(sqlReads(bad)).toBe(false);
+  for (const ok of [
+    `SELECT 1 FROM messages WHERE chat_title LIKE 'a' AND ${"chat_id = 1 AND ".repeat(20)}message_text LIKE 'b'`,
+    "SELECT hex(chat_id), replace(message_text, char(10), ' ') FROM messages LIMIT 5",
   ])
     expect(sqlReads(ok)).toBe(true);
 });
