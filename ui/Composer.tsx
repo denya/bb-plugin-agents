@@ -253,7 +253,7 @@ export function Composer({
           a.slug !== slug &&
           !a.archived &&
           a.mayBeAsked &&
-          a.slug.startsWith("sandbox") === slug.startsWith("sandbox") &&
+          a.testAgent === !!agentsData?.agents.find((x) => x.slug === slug)?.testAgent &&
           a.name.toLowerCase().startsWith((mention[2] ?? "").toLowerCase()),
       )
     : [];

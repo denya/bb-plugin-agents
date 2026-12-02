@@ -335,7 +335,8 @@ async function briefFooter(
   );
   // Workers reach shared memory through a skill the user names in settings.
   // Never for sandbox agents: they have no shared memory.
-  if (rt.settings.workerMemoryHint && !isSandbox(slug)) lines.push(rt.settings.workerMemoryHint);
+  if (rt.settings.workerMemoryHint && !isSandbox(slug, rt.store.get(slug)))
+    lines.push(rt.settings.workerMemoryHint);
   const records = rt.attachmentRecords(slug);
   const names = (args.attachments ?? []).map((h) => records.get(h)?.name).filter(Boolean);
   if (names.length) lines.push(`Attached files: ${names.join(", ")}`);

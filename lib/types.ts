@@ -88,6 +88,11 @@ export interface AgentJson {
   pendingAsk?: PendingAsk | null;
   /** Messages the send check stopped, waiting for "Send anyway" (24 h, at most 10). */
   blockedSends?: BlockedSend[];
+  /**
+   * B-018 (AGT-37): a quiet test agent, like a `sandbox…` slug: no pushes, no
+   * shared memory, asks only other test agents. Set only by the user (CLI).
+   */
+  quietTest?: boolean;
   /** Talk switches. */
   mayAsk?: boolean;
   mayBeAsked?: boolean;

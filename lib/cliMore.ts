@@ -218,7 +218,7 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
     }),
     set: cliCommand({
       summary:
-        "Change an agent: --section <name> | --no-section, --model, --provider, --reasoning, --emoji, --tags, --sync on|off, --delegates <agents> | --no-delegates, --areas <keys> | --no-areas, --notes-limit <n> | default",
+        "Change an agent: --section <name> | --no-section, --model, --provider, --reasoning, --emoji, --tags, --sync on|off, --delegates <agents> | --no-delegates, --areas <keys> | --no-areas, --notes-limit <n> | default, --test on|off",
       positionals: [{ name: "slug", description: "Agent slug", required: true }],
       options: {
         section: { type: "string", description: "Section name" },
@@ -248,6 +248,11 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
           type: "string",
           description: "Notes limit in characters (1000–30000), or 'default' (15000)",
         },
+        test: {
+          type: "string",
+          description:
+            "A quiet test agent: on | off (no pushes, no shared memory, asks only test agents)",
+        },
         json,
       },
       run: async ({ positionals, options }, ctx) => {
@@ -274,6 +279,8 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
           });
         if (options.sync && options.sync !== "on" && options.sync !== "off")
           throw new PluginCliError("--sync takes on or off.", { code: "usage" });
+        if (options.test && options.test !== "on" && options.test !== "off")
+          throw new PluginCliError("--test takes on or off.", { code: "usage" });
         const a = await updateAgent(rt, {
           slug,
           ...(sectionId !== undefined ? { sectionId } : {}),
@@ -288,6 +295,7 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
               }
             : {}),
           ...(options.sync ? { hindsightSync: options.sync === "on" } : {}),
+          ...(options.test ? { quietTest: options.test === "on" } : {}),
           ...(options["no-areas"]
             ? { areas: [] }
             : options.areas !== undefined

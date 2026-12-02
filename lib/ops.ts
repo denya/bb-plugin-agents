@@ -11,7 +11,7 @@ import { alignSync } from "./notes.ts";
 import { plainLine } from "./plainLine.ts";
 import { findPreset, isOwnCheckout, pluginSourceDir } from "./presets.ts";
 import { takeBack } from "./route.ts";
-import { AGENTS_ROOT_DENY, errMessage, type Runtime, samePick } from "./runtime.ts";
+import { AGENTS_ROOT_DENY, errMessage, isSandbox, type Runtime, samePick } from "./runtime.ts";
 import { scrub } from "./scrub.ts";
 import { newAgentJson } from "./store.ts";
 import { stopUnstarted } from "./taskLife.ts";
@@ -76,6 +76,8 @@ export interface AgentSummary {
   activity: Activity;
   mayAsk: boolean;
   mayBeAsked: boolean;
+  /** A test agent: a `sandbox…` slug or the quiet-test flag (AGT-37). */
+  testAgent: boolean;
   /** Agents whose requests count as the user's for technical work (lib/delegate.ts). */
   delegates: string[];
   role: string;
@@ -149,6 +151,7 @@ export function summarize(rt: Runtime, slug: string): AgentSummary {
     activity: activityOf(rt, slug),
     mayAsk: record.agent.mayAsk !== false,
     mayBeAsked: record.agent.mayBeAsked !== false,
+    testAgent: isSandbox(slug, record),
     delegates: delegatesOf(rt, slug),
     hindsightTags: record.agent.hindsightTags,
     bindings: record.agent.bindings.map((b) => ({
@@ -237,6 +240,8 @@ export interface AgentUpdate {
   hindsightSync?: boolean | undefined;
   mayAsk?: boolean | undefined;
   mayBeAsked?: boolean | undefined;
+  /** AGT-37: a quiet test agent (no pushes, no shared memory, asks test agents only). */
+  quietTest?: boolean | undefined;
   /** Delegate agents (slugs); [] clears. */
   delegates?: string[] | undefined;
   /** B-221: area keys this agent owns; [] clears. One owner per key. */
@@ -377,6 +382,8 @@ export async function updateAgent(rt: Runtime, input: AgentUpdate): Promise<Agen
     }
     if (input.mayAsk !== undefined) a.mayAsk = input.mayAsk;
     if (input.mayBeAsked !== undefined) a.mayBeAsked = input.mayBeAsked;
+    if (input.quietTest === true) a.quietTest = true;
+    else if (input.quietTest === false) delete a.quietTest;
     if (input.areas !== undefined) {
       const keys = [...new Set(input.areas)];
       if (keys.length) a.areas = keys;
