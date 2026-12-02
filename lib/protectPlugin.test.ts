@@ -14,13 +14,13 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  allowProblem,
   type Conf,
   decide,
   type Who as HookWho,
   mcpSend,
   parseWho,
   segments,
-  strictProblem,
 } from "../scripts/protect-plugin.ts";
 
 // Each spawned hook starts bun (~0.3–0.7 s); a test with many calls needs more than 5 s.
@@ -141,6 +141,25 @@ test("bb plugin in quotes is still a plugin command", () => {
     "exec -a x bb plugin reload",
   ])
     expect(bash(c, movers)).toBe(2);
+  // Security 0.4.2 (high): braces, find -exec, script, noglob/emulate, runner code.
+  for (const c of [
+    "bb {plugin,} reload agents",
+    "find . -maxdepth 0 -exec bb plugin reload agents ;",
+    "script -q /dev/null bb 'plugin' reload agents",
+    "noglob eval bb plugin reload",
+    "emulate sh -c 'bb plugin reload'",
+    `python3 -c "import subprocess; subprocess.run(['bb','plugin','reload'])"`,
+    `node -e "require('child_process').execSync('b'+'b plu'+'gin reload')"`,
+    `bun -e "Bun.spawn(['bb','plugin','reload'])"`,
+  ])
+    expect(bash(c, movers)).toBe(2);
+  // Security 0.4.2 (low): a worker's own place with .. in it is not exempt.
+  expect(
+    bash(
+      `cat ${HOME}/.bb/plugins/environment-x/host-data/../../../agents/lead/agent.json | head`,
+      movers,
+    ),
+  ).toBe(2);
   // Away from bb and the plugin a non-team worker still pipes freely.
   expect(bash("echo hi | head -1", movers)).toBe(0);
 });
@@ -209,7 +228,8 @@ test("a worker's own place under ~/.bb/plugins/environment-*/host-data is not a 
 test("routine lineage sends no Gmail through gws either", () => {
   expect(bash("gws gmail +send --to a@b.c --subject x", moversRoutine)).toBe(2);
   expect(bash("gws gmail users messages send --params '{}'", forgeRoutine)).toBe(2);
-  expect(bash("gws gmail +triage", moversRoutine)).toBe(0);
+  // Lead 0.4.2: not on the routine allowlist.
+  expect(bash("gws gmail +triage", moversRoutine)).toBe(2);
   expect(bash("gws gmail +send --to a@b.c", movers)).toBe(0);
 });
 
@@ -281,10 +301,13 @@ test("allow: team workers, drafts, reads, the owner's threads, sessions outside 
   // Lead 0.4.2: near the plugin a non-team worker runs one plain command.
   expect(bash(`cat ${REPO}/README.md | head -5`, movers)).toBe(2);
   expect(bash(`cat ${REPO}/README.md`, movers)).toBe(0);
-  expect(bash(`git -C ${REPO} log --oneline -3 2>/dev/null`, movers)).toBe(0);
+  expect(bash(`git -C ${REPO} log --oneline -3 2>/dev/null`, movers)).toBe(2);
+  expect(bash(`git -C ${REPO} log --oneline -3`, movers)).toBe(0);
   expect(bash(`git -C ${REPO} branch -a`, movers)).toBe(0);
-  expect(bash(`find ${REPO} -name '*.ts'`, movers)).toBe(0);
-  expect(bash(`rg -n foo ${REPO}/lib > ${WORK}/hits.txt`, movers)).toBe(0);
+  expect(bash(`find ${REPO} -name '*.ts'`, movers)).toBe(2);
+  expect(bash(`fd -e ts . ${REPO}`, movers)).toBe(0);
+  expect(bash(`rg -n foo ${REPO}/lib > ${WORK}/hits.txt`, movers)).toBe(2);
+  expect(bash(`rg -n foo ${REPO}/lib`, movers)).toBe(0);
   expect(run("Read", { file_path: `${REPO}/lib/x.ts` }, movers)).toBe(0);
   expect(
     run(
@@ -362,7 +385,7 @@ test("finding 1: a glob in a write target that could match a zone is denied", ()
   expect(sh("cp src/*.ts out/ && rm *.log", movers)).toBe(0);
   expect(sh("cp docs/*.md out/", movers)).toBe(0);
   expect(sh("ls ~/code/* && cat ~/code/bb-plugin-agents/lib/*.ts", movers)).toBe(2);
-  expect(sh("cat ~/code/bb-plugin-agents/lib/*.ts", movers)).toBe(0);
+  expect(sh("cat ~/code/bb-plugin-agents/lib/*.ts", movers)).toBe(2);
 });
 
 test("finding 2: computed words, symlinks and any ancestor of a zone are denied", () => {
@@ -442,7 +465,7 @@ test("finding 3: routine lineage sends nothing (Bash and MCP allowlist)", () => 
     "git log -3",
     "cat x | head",
   ])
-    expect(sh(c, moversRoutine)).toBe(strictProblem(c) ? 2 : 0);
+    expect(sh(c, moversRoutine)).toBe(allowProblem(c) ? 2 : 0);
   for (const t of [
     "mcp__claude_ai_Google_Calendar__list_events",
     "mcp__claude_ai_Notion__notion-fetch",
@@ -501,7 +524,8 @@ test("a plugin-team routine bound to the repository root may change it", () => {
   expect(check("Write", { file_path: `${X}/wt/agents-fix/lib/a.ts` }, bound)).toBe(0);
   // Lead 0.4.2: a routine runs one plain command at a time.
   expect(sh(`cd ${XREPO} && git add -A && git commit -am x && git status`, bound)).toBe(2);
-  expect(sh("git commit -am x", bound, false, XREPO)).toBe(0);
+  expect(sh("git commit -am x", bound, false, XREPO)).toBe(2);
+  expect(sh("git status", bound, false, XREPO)).toBe(0);
   // 02.12: the repository's own tooling is code work a bound team routine may run.
   expect(sh(`cd ${XREPO} && bun test`, bound)).toBe(2);
   expect(sh("bun test", bound, false, XREPO)).toBe(0);
@@ -588,7 +612,7 @@ test("re-review: substitutions in $-braces and $((…)), shell-read heredocs, gl
   // A bound plugin-team routine: a glob inside the repository is repository work.
   const bound = { ...forgeRoutine, routineFolders: [XREPO] };
   expect(sh(`cd ${XREPO} && rm lib/*.ts`, bound)).toBe(2);
-  expect(sh("rm lib/*.ts", bound, false, XREPO)).toBe(0);
+  expect(sh("rm lib/*.ts", bound, false, XREPO)).toBe(2);
   expect(sh(`cd ${XREPO} && rm CLAUDE.m*`, bound)).toBe(2);
   // Still allowed.
   expect(sh("cat <<'EOF' > notes.md\nrm -rf ~/code\nEOF", movers)).toBe(0);
@@ -663,7 +687,7 @@ test("round 3.2: routine lineage runs only local git and no scripts or interpret
     "cat README.md | head",
     "git ls-files | xargs wc -l",
   ])
-    expect(sh(c, moversRoutine)).toBe(strictProblem(c) ? 2 : 0);
+    expect(sh(c, moversRoutine)).toBe(allowProblem(c) ? 2 : 0);
 });
 
 test("round 3.3: writing programs behind xargs or parallel are denied", () => {
@@ -767,7 +791,7 @@ test("round 4.1: routine git is an allowlist of subcommands and flags", () => {
     "git config --get user.name",
     "git -C ../other status",
   ])
-    expect(sh(c, moversRoutine)).toBe(strictProblem(c) ? 2 : 0);
+    expect(sh(c, moversRoutine)).toBe(allowProblem(c) ? 2 : 0);
   // Security 0.4.2 (high): without a message git starts $EDITOR.
   expect(sh("git commit --allow-empty", moversRoutine)).toBe(2);
   expect(sh("git commit --amend", moversRoutine)).toBe(2);
@@ -866,7 +890,7 @@ test("round 4.3: every other routine program comes from an allowlist", () => {
     "test -f a && [ -d b ] && true",
     "for f in a b; do echo $f; done",
   ])
-    expect(sh(c, moversRoutine)).toBe(strictProblem(c) ? 2 : 0);
+    expect(sh(c, moversRoutine)).toBe(allowProblem(c) ? 2 : 0);
 });
 
 test("round 4.4: every earlier Security case stays denied for routine lineage", () => {
@@ -914,7 +938,7 @@ test("round 4.5: a routine runs no git step that fires the repository's hooks", 
   const repo = join(WORK, "hookrepo2");
   mkdirSync(join(repo, ".git", "hooks"), { recursive: true });
   writeFileSync(join(repo, ".git", "hooks", "pre-commit.sample"), "");
-  expect(sh("git commit -m x", moversRoutine, false, repo, realConf)).toBe(0);
+  expect(sh("git commit -m x", moversRoutine, false, repo, realConf)).toBe(2);
   writeFileSync(join(repo, ".git", "config"), "[core]\n\thooksPath = .githooks\n");
   mkdirSync(join(repo, ".githooks"));
   writeFileSync(join(repo, ".githooks", "pre-commit"), "#!/bin/sh\n");
@@ -924,7 +948,7 @@ test("round 4.5: a routine runs no git step that fires the repository's hooks", 
   }
   expect(sh(`git -C ${repo} commit -m x`, moversRoutine, false, WORK, realConf)).toBe(2);
   expect(sh("git status && git add -A", moversRoutine, false, repo, realConf)).toBe(2);
-  expect(sh("git add -A", moversRoutine, false, repo, realConf)).toBe(0);
+  expect(sh("git add -A", moversRoutine, false, repo, realConf)).toBe(2);
 });
 
 // An agent off the plugin team (Security's review) reads the repo freely;
@@ -941,7 +965,7 @@ test("read-only review commands in the repo pass for an agent off the team; writ
     `git -C ${REPO} diff v0.4.0..HEAD --stat`,
     `rg -n userSource ${REPO}/lib`,
   ])
-    expect(bash(c, security)).toBe(strictProblem(c) ? 2 : 0);
+    expect(bash(c, security)).toBe(allowProblem(c) ? 2 : 0);
   for (const c of [
     `git -C ${REPO} tag v9.9.9`,
     `cd ${REPO} && git tag -d v0.4.0`,
@@ -982,8 +1006,8 @@ test("a bound team routine may run bb, git fetch, local git and the repo's tooli
     "bunx tsc --noEmit",
   ];
   for (const c of allowed) {
-    expect(sh(c, bound, false, XREPO)).toBe(strictProblem(c) ? 2 : 0);
-    expect(sh(c, bound, false, `${X}/wt/agents-fix`)).toBe(strictProblem(c) ? 2 : 0); // a worktree
+    expect(sh(c, bound, false, XREPO)).toBe(allowProblem(c) ? 2 : 0);
+    expect(sh(c, bound, false, `${X}/wt/agents-fix`)).toBe(allowProblem(c) ? 2 : 0); // a worktree
     expect(sh(c, unbound, false, XREPO)).toBe(2);
     expect(sh(c, nonTeam, false, XREPO)).toBe(2);
   }
@@ -1063,9 +1087,35 @@ test("a bound team routine may run bb, git fetch, local git and the repo's tooli
     "RIPGREP_CONFIG_PATH+=x rg foo",
     "bun test --preload /tmp/x.ts",
   ]) {
-    expect(strictProblem(c.replaceAll("\\n", "\n"))).not.toBeNull();
+    expect(allowProblem(c.replaceAll("\\n", "\n"))).not.toBeNull();
     expect(sh(c.replaceAll("\\n", "\n"), bound, false, XREPO)).toBe(2);
   }
+  // Lead 0.4.2: a real allowlist for routines; Security's denylist gaps fall out.
+  for (const c of [
+    "git status; bun test",
+    "git -c core.fsmonitor=x status",
+    "trap 'x' EXIT",
+    "let 'a[$(x)]'",
+    "hash -p /tmp/x git",
+    "PATH[0]=/tmp/x; git status",
+    "print -v HOME /tmp/x",
+    "find . -name x",
+    "python3 x.py",
+    "git commit -m x",
+    "git fetch origin",
+    "git status *",
+    "cat ../x",
+  ])
+    expect(sh(c, bound, false, XREPO)).toBe(2);
+  // What stays allowed: plain reads and the repo's own checks.
+  for (const c of [
+    "git status",
+    "git log -5 --oneline",
+    "rg -n foo lib",
+    "bun run check",
+    "bun test",
+  ])
+    expect(sh(c, bound, false, XREPO)).toBe(0);
   // Security 0.4.2 (medium): a flag before the subcommand does not shift it.
   expect(sh("bb tasks --x list dispatch", bound, false, XREPO)).toBe(2);
   expect(sh("bb --x tasks list", bound, false, XREPO)).toBe(2);
@@ -1121,7 +1171,8 @@ test("a bound team routine's git commit fires the repository's hooks (allowed on
   writeFileSync(join(repo, ".githooks", "pre-commit"), "#!/bin/sh\n");
   const conf2: Conf = { ...realConf, repo, worktrees: [] };
   const bound = { ...forgeRoutine, routineFolders: [repo] };
-  expect(sh("git commit -m x", bound, false, repo, conf2)).toBe(0);
+  // Lead 0.4.2: no routine commits at all now (read-only git only).
+  expect(sh("git commit -m x", bound, false, repo, conf2)).toBe(2);
   expect(sh("git commit -m x", { ...bound, routineFolders: [] }, false, repo, conf2)).toBe(2);
   expect(
     sh("git commit -m x", { ...moversRoutine, routineFolders: [repo] }, false, repo, conf2),

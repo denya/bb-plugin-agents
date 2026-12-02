@@ -287,4 +287,13 @@ test("runOf joins only messages of the same sender, agent by agent", async () =>
   } as unknown as UserEntry["sender"]);
   first.turnWith = [sameA.id, resultA.id];
   expect(runOf(rt, "s", first).map((e) => e.text)).toEqual(["from A", "A again"]);
+  // Security 0.4.2 (low): a message carrying another quote of the user does not join.
+  const quotedA = await add("A quoting", {
+    kind: "agent",
+    slug: "a",
+    exchange: { id: "x1", asker: "a", depth: 1, chain: ["a", "s"] },
+    userSource: { text: "do it", ts: "2026-12-02T00:00:00Z", entryId: "c_000001" },
+  } as unknown as UserEntry["sender"]);
+  first.turnWith = [sameA.id, quotedA.id];
+  expect(runOf(rt, "s", first).map((e) => e.text)).toEqual(["from A", "A again"]);
 });

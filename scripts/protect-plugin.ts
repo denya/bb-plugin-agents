@@ -1415,6 +1415,119 @@ export function strictProblem(raw: string): string | null {
   return null;
 }
 
+// ----- Lead 0.4.2: the allowlist for routines and non-team workers near the plugin ----
+
+/** Every word of an allowed command: plain letters, digits and _./:=@- only. */
+const PLAIN_WORD = /^[A-Za-z0-9_./:=@-]+$/;
+
+/** Read-only git subcommands, each with a check of its arguments (null: fine). */
+const STRICT_GIT: Record<string, (a: string[]) => string | null> = {
+  status: () => null,
+  log: () => null,
+  diff: () => null,
+  show: () => null,
+  "rev-parse": () => null,
+  "rev-list": () => null,
+  "ls-files": () => null,
+  "ls-tree": () => null,
+  blame: () => null,
+  grep: (a) => (a.some((x) => /^(-O|--open-files-in-pager)/.test(x)) ? "git grep -O" : null),
+  describe: () => null,
+  shortlog: () => null,
+  "cat-file": () => null,
+  "merge-base": () => null,
+  "show-ref": () => null,
+  "for-each-ref": () => null,
+  "name-rev": () => null,
+  branch: (a) =>
+    a.every((x) => /^(--list|-l|-a|--all|-r|--remotes|-v|-vv|--show-current|--no-color)$/.test(x))
+      ? null
+      : "git branch other than listing",
+  tag: (a) =>
+    a.length === 0 || a.some((x) => x === "-l" || x === "--list")
+      ? null
+      : "git tag other than listing",
+  remote: (a) =>
+    a.every((x) => x === "-v" || x === "--verbose") ? null : "git remote other than -v",
+  config: (a) =>
+    a.some((x) => /^(--get|--get-all|--get-regexp|--list|-l)$/.test(x))
+      ? null
+      : "git config other than reading",
+  worktree: (a) =>
+    a[0] === "list" && a.slice(1).every((x) => x === "--porcelain")
+      ? null
+      : "git worktree other than list",
+};
+
+function gitAllowed(args: string[]): string | null {
+  let i = 0;
+  while (i < args.length && (args[i] as string).startsWith("-")) {
+    if (args[i] === "-C" && args[i + 1]) i += 2;
+    else if (args[i] === "--no-pager") i++;
+    else return `git ${args[i]}`;
+  }
+  const sub = args[i] ?? "";
+  const check = STRICT_GIT[sub];
+  if (!check) return `git ${sub || "(no subcommand)"}`;
+  const rest = args.slice(i + 1);
+  // Flags that run another program or write a file.
+  const bad = rest.find((x) =>
+    /^(-c|--config|--output|--ext-diff|--textconv|--exec|--upload-pack|--receive-pack|-O|--open-files-in-pager)/.test(
+      x,
+    ),
+  );
+  if (bad) return `git ${sub} ${bad}`;
+  return check(rest);
+}
+
+/** Programs (no path) allowed in the strict mode, each with a check of its arguments. */
+const ALLOWED: Record<string, (a: string[]) => string | null> = {
+  git: gitAllowed,
+  rg: (a) =>
+    a.some((x) => /^(--pre|-z|--search-zip|--hostname-bin)/.test(x))
+      ? "rg running another program"
+      : null,
+  fd: (a) => (a.some((x) => /^(-x|-X|--exec|--exec-batch)/.test(x)) ? "fd --exec" : null),
+  cat: () => null,
+  ls: () => null,
+  head: () => null,
+  tail: (a) => (a.some((x) => /^(-f|-F|--follow)/.test(x)) ? "tail -f" : null),
+  wc: () => null,
+  jq: () => null,
+  pwd: () => null,
+  date: () => null,
+  true: () => null,
+  bun: (a) =>
+    (a.length === 1 && a[0] === "test") ||
+    (a.length === 2 &&
+      a[0] === "run" &&
+      ["check", "test", "lint", "typecheck"].includes(a[1] as string))
+      ? null
+      : "bun beyond run check, test, lint or typecheck",
+  bb: (a) => (bbAllowed(a) ? null : "bb beyond its own work and the board"),
+};
+
+/**
+ * Lead's decision for 0.4.2: a real allowlist. One command, plain words, a
+ * program from ALLOWED with arguments it accepts; everything else is refused
+ * (separators, quotes, globs, braces, substitutions, wrappers, interpreters,
+ * find, script…). Null: allowed.
+ */
+export function allowProblem(raw: string): string | null {
+  const line = raw.trim();
+  if (!line) return "an empty command";
+  const words = line.split(/[ \t]+/);
+  const odd = words.find((w) => !PLAIN_WORD.test(w));
+  if (odd !== undefined) return `a word that is not plain (${odd.slice(0, 40)})`;
+  if (words.some((w) => /(^|\/)\.\.(\/|$)/.test(w))) return "a path with ..";
+  const [prog, ...args] = words as [string, ...string[]];
+  if (prog.includes("/")) return `a program by path (${prog})`;
+  if (/=/.test(prog)) return "a variable assignment";
+  const check = ALLOWED[prog];
+  if (!check) return `${prog} (not on the allowlist)`;
+  return check(args);
+}
+
 export function bashTarget(
   raw: string,
   cwd: string,
@@ -1427,15 +1540,20 @@ export function bashTarget(
     out.push(...commandTargets(expandVars(raw, conf.home, env, loop), cwd, conf, unsandboxed));
   // Lead 0.4.2: the strict form. Sensitive when it names bb or a guarded place,
   // or already touches one.
-  const strict = strictProblem(raw);
+  const strict = allowProblem(raw);
   if (strict) {
     // A worker's own place under ~/.bb/plugins/environment-*/host-data is not guarded.
     const text = fold(glued(raw)).replace(
-      /\.bb\/plugins\/environment-[^/\s]*\/host-data\//g,
+      /\.bb\/plugins\/environment-[^/\s]*\/host-data\/(?![^\s]*\.\.)/g,
       "<own place>/",
     );
+    // Pieces glued back (b'+'b, plug'+'in, {plugin,}) count too.
+    const squashed = text.replace(/['"+\\{},\s]/g, "");
     const sensitive =
       /(^|[^a-z0-9_.-])bb([^a-z0-9_-]|$)/.test(text) ||
+      /plugin/.test(squashed) ||
+      /(^|[^a-z0-9_.-])bb([^a-z0-9_-]|$)/.test(squashed) ||
+      DECODERS.test(raw) ||
       markers(conf).some((m) => text.includes(m)) ||
       out.some((t) => t.kind === "zone");
     out.push({ kind: "strict", what: strict, ...(sensitive ? { sensitive: true } : {}) });
@@ -1596,7 +1714,7 @@ function commandTargets(cmd: string, cwd: string, conf: Conf, unsandboxed: boole
   if (runs) {
     // Workers' own places under ~/.bb/plugins/environment-*/host-data are not a zone.
     const text = fold(glued(cmd)).replace(
-      /\.bb\/plugins\/environment-[^/\s]*\/host-data\//g,
+      /\.bb\/plugins\/environment-[^/\s]*\/host-data\/(?![^\s]*\.\.)/g,
       "<own place>/",
     );
     const repoMark = conf.repo ? fold(basename(conf.repo)) : "";
