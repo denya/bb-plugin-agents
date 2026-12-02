@@ -115,6 +115,9 @@ worker: the hook keeps denying workers the agents folder, their own agent's too.
   (repository, project, agents folder, bun and bb paths; it stops if `bb` is
   found neither on PATH nor in `BB_CLI`) and sets the hook's matcher to
   `Edit|Write|MultiEdit|NotebookEdit|Bash|mcp__.*` in `~/.claude/settings.json`.
+- Scope and removal (02.12): the hook is opt-in (the plugin never installs it) and acts only in
+  threads tied to agents; every other session passes at once. It removes itself when the
+  plugin is removed or disabled; `scripts/uninstall-protect-plugin.sh` removes it by hand.
 - Keep Claude Code's sandbox on (`"sandbox": {"enabled": true}` in
   `~/.claude/settings.json`) and keep the plugin repository, `~/.bb/agents` and
   `~/.bb/plugins` out of `sandbox.filesystem.allowWrite`.
