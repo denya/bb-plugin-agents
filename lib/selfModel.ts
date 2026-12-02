@@ -3,6 +3,9 @@
  * restarts its own session only on the user's own message in its chat, in a
  * turn nothing else's text has entered. Another agent (a delegate too), a
  * wake, a say message or a worker cannot.
+ *
+ * Owner 02.12 (amends the above): the user's own words quoted by the plugin in
+ * another agent's request, and a super delegate's direct request, count too.
  */
 import { userSayOfTurn } from "./delegate.ts";
 import { userCommandTurn } from "./exchange.ts";

@@ -13,6 +13,7 @@ import { superDelegatesOf, superOver } from "./delegate.ts";
 import { doctorFacts, doctorText } from "./doctor.ts";
 import {
   ask,
+  delegateOrigin,
   exchangeOfTurn,
   routineLineage,
   routineOrigin,
@@ -92,7 +93,36 @@ export function superThread(rt: Runtime, threadId: string | undefined, target: s
   const desk = rt.store.get(who.agent)?.agent.frontDesk.threadId;
   if (desk === threadId.trim()) return superOver(rt, who.agent, target);
   const task = rt.store.get(who.agent)?.tasks.tasks.find((t) => t.threadId === threadId.trim());
-  return !!task && !task.startOrigin && !task.route;
+  // Nor work started for a request a say command, a thread or a routine run began.
+  return (
+    !!task && !task.startOrigin && !task.route && (!task.exchange || delegateOrigin(task.exchange))
+  );
+}
+
+/**
+ * Owner 02.12: from a plugin thread, an agent's delegates change only from a
+ * thread of an existing super delegate of it, or with the user's command behind
+ * the thread when the caller's own agent is not among the names.
+ */
+export function refuseSelfPromotion(
+  rt: Runtime,
+  threadId: string,
+  target: string,
+  lists: readonly string[],
+): void {
+  if (superThread(rt, threadId, target)) return;
+  const me = threadAgent(rt, threadId).agent;
+  const named = lists
+    .join(",")
+    .split(",")
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+  const meName = me ? rt.store.get(me)?.agent.name.trim().toLowerCase() : undefined;
+  if (me && !named.includes(me) && (!meName || !named.includes(meName))) return;
+  throw new PluginCliError(
+    "An agent never makes itself another agent's delegate: only the user or that agent's super delegate names one. Say so in your result.",
+    { code: "forbidden" },
+  );
 }
 
 export function refuseOtherAgentSetup(
@@ -457,6 +487,14 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
         if (asked.every((k) => setup.includes(k)))
           refuseOtherAgentSetup(rt, ctx.threadId, slug, "An agent's settings");
         else await refuseFromAgentWork(rt, ctx.threadId, "An agent's settings", slug);
+        // Owner 02.12: who speaks for the agent is the user's, or an existing super
+        // delegate's: the user's command behind a thread never lets its agent name itself.
+        const trust = ["delegates", "no-delegates", "super-delegates", "no-super-delegates"];
+        if (ctx.threadId && pluginThread(rt, ctx.threadId) && asked.some((k) => trust.includes(k)))
+          refuseSelfPromotion(rt, ctx.threadId, slug, [
+            options.delegates ?? "",
+            options["super-delegates"] ?? "",
+          ]);
         const sectionId = options["no-section"]
           ? null
           : options.section
@@ -835,7 +873,7 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
         json,
       },
       run: async ({ positionals, options }, ctx) => {
-        await refuseFromAgentWork(rt, ctx.threadId, "Project owners");
+        await refuseFromAgentWork(rt, ctx.threadId, "Project owners", needAgent(positionals.slug));
         const r = await setProject(
           rt,
           options.project,

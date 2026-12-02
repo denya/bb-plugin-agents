@@ -7,6 +7,10 @@
  * (a delegate's too), a quote of the user's message relayed by another agent,
  * a worker's result, a routine run, a wake, `bb agents say`, another thread.
  * Workers still cannot write the agents folder (protect-plugin, unchanged).
+ *
+ * Owner 02.12 (amends the above): the user's own words quoted by the plugin in
+ * another agent's request, and a super delegate's direct request, count as the
+ * user's command too (userSayOfTurn).
  */
 
 import { userSayOfTurn } from "./delegate.ts";

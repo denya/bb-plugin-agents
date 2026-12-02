@@ -6,7 +6,12 @@
 import { expect, test } from "bun:test";
 import { decide } from "../scripts/protect-plugin.ts";
 import { forgetTaint } from "./ask.ts";
-import { refuseFromAgentWork, refuseOtherAgentSetup, superThread } from "./cliMore.ts";
+import {
+  refuseFromAgentWork,
+  refuseOtherAgentSetup,
+  refuseSelfPromotion,
+  superThread,
+} from "./cliMore.ts";
 import { superDelegateOfTurn, superDelegatesOf, superOver, userSayOfTurn } from "./delegate.ts";
 import { ask, exchangeRefusal, setReturnScheduler } from "./exchange.ts";
 import { fakeRuntime, startTurn, userTurn } from "./fakes.ts";
@@ -330,4 +335,62 @@ test("a super delegate's request begun by a say command, a thread or a routine r
     expect(superDelegateOfTurn(rt, TARGET)).toBeNull();
     expect(selfUpdateRefusal(rt, TARGET)).not.toBeNull();
   }
+});
+
+test("self-promotion: a user's command behind a thread never lets its agent name itself a delegate", async () => {
+  const { rt, store } = await world();
+  // The user's own fresh message in OTHER's chat started this work (about something else).
+  const turn = await userTurn(store, OTHER, "почини мне рутину");
+  store.require(OTHER).tasks.tasks.push({
+    ref: "t_ow0001",
+    title: "fix",
+    state: "running",
+    revision: 1,
+    threadId: "thr_other_worker",
+    turn,
+  } as never);
+  await expect(
+    refuseFromAgentWork(rt, "thr_other_worker", "An agent's settings", TARGET),
+  ).resolves.toBeUndefined();
+  expect(() => refuseSelfPromotion(rt, "thr_other_worker", TARGET, [OTHER])).toThrow(
+    /never makes itself/,
+  );
+  expect(() => refuseSelfPromotion(rt, "thr_other_worker", TARGET, ["", "Other"])).toThrow(
+    /never makes itself/,
+  );
+  expect(() => refuseSelfPromotion(rt, "thr_other_worker", TARGET, [PLAIN])).not.toThrow();
+  // The super delegate's own worker may.
+  store.require(CHIEF).tasks.tasks.push({
+    ref: "t_cw0002",
+    title: "set up",
+    state: "running",
+    revision: 1,
+    threadId: "thr_chief_w2",
+  } as never);
+  expect(() => refuseSelfPromotion(rt, "thr_chief_w2", TARGET, [CHIEF])).not.toThrow();
+});
+
+test("a super delegate's worker started for a say-, thread- or routine-begun ask has no super-rights", async () => {
+  const { rt, store } = await world();
+  for (const origin of ["say", "thread", "routine"] as const) {
+    const ref = `t_x${origin.slice(0, 4)}`;
+    store.require(CHIEF).tasks.tasks.push({
+      ref,
+      title: "w",
+      state: "running",
+      revision: 1,
+      threadId: `thr_${ref}`,
+      exchange: { id: `x_${origin}`, asker: OTHER, depth: 1, chain: [OTHER, CHIEF], origin },
+    } as never);
+    expect(superThread(rt, `thr_${ref}`, TARGET)).toBe(false);
+  }
+  store.require(CHIEF).tasks.tasks.push({
+    ref: "t_xagent",
+    title: "w",
+    state: "running",
+    revision: 1,
+    threadId: "thr_t_xagent",
+    exchange: { id: "x_agent", asker: OTHER, depth: 1, chain: [OTHER, CHIEF], origin: "agent" },
+  } as never);
+  expect(superThread(rt, "thr_t_xagent", TARGET)).toBe(true);
 });
