@@ -793,17 +793,20 @@ export function opaque(seg: string[]): boolean {
 }
 
 /** Text that names a zone; checked in a command that runs code. */
+/** Guarded places named the same on every machine. */
+const STATIC_MARKERS = [
+  ".claude",
+  ".codex",
+  ".gemini",
+  "claude.md",
+  "agents.md",
+  ".mcp.json",
+  ".bb/agents",
+  ".bb/plugins",
+];
+
 export function markers(conf: Conf): string[] {
-  const m = [
-    ".claude",
-    ".codex",
-    ".gemini",
-    "claude.md",
-    "agents.md",
-    ".mcp.json",
-    ".bb/agents",
-    ".bb/plugins",
-  ];
+  const m = [...STATIC_MARKERS];
   if (conf.repo) m.push(fold(basename(conf.repo)));
   const a = fold(basename(conf.agentsRoot));
   if (a && a !== "agents") m.push(a);
@@ -1606,14 +1609,77 @@ const ALLOWED: Record<string, (a: string[]) => string | null> = {
 };
 
 /**
+ * AGT-210 (Security's spec via Lead, 02.12): a worker off the plugin team may
+ * quote its request, only as `bb agents ask <agent> '<text>'`. The agent is a
+ * plain word or one '…'; then exactly one '…' to the end of the line, with no
+ * quote, backslash, double quote, newline or control character inside, not
+ * starting with -, at most 1000 characters, and no decoder. No env before bb,
+ * no $'…', no pieces glued together, no --file. Null: allowed.
+ */
+/** A guarded place named in a text, after NFKC and case folding (．claude, NFD). */
+function guardedIn(text: string, guarded: readonly string[]): string | undefined {
+  const low = text.normalize("NFKC").toLowerCase();
+  return guarded.find((m) => low.includes(m.normalize("NFKC").toLowerCase()));
+}
+
+export function quotedAsk(
+  line: string,
+  guarded: readonly string[] = STATIC_MARKERS,
+): string | null {
+  const m =
+    /^bb[ \t]+agents[ \t]+ask[ \t]+([A-Za-z0-9_./:=@-]+|'[\p{L}\p{N}][\p{L}\p{N} _.-]*(?<! )')[ \t]+'([^']*)'$/u.exec(
+      line,
+    );
+  if (!m) return "bb agents ask with quotes other than one '<text>' at the end";
+  const agent = (m[1] as string).replace(/^'|'$/g, "");
+  const text = m[2] as string;
+  if (!agent || agent.startsWith("-")) return "bb agents ask with an agent that starts with -";
+  if (!text || text.startsWith("-"))
+    return "bb agents ask with a text that is empty or starts with -";
+  if (text.length > 1000) return "bb agents ask with a text over 1000 characters";
+  // Security's AGT-210 review (low): no format or line-separator characters
+  // (U+202E, zero-width, U+2028) that make a request read other than it is.
+  if (/[\\"\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(text))
+    return "bb agents ask with a backslash, double quote or control or format character in its text";
+  if (DECODERS.test(text)) return "bb agents ask with a decoder in its text";
+  // The sensitive check stays on the text: no guarded place named in it.
+  const named = guardedIn(text, guarded);
+  if (named) return `bb agents ask naming a guarded place (${named})`;
+  return null;
+}
+
+/**
  * Lead's decision for 0.4.2: a real allowlist. One command, plain words, a
  * program from ALLOWED with arguments it accepts; everything else is refused
  * (separators, quotes, globs, braces, substitutions, wrappers, interpreters,
  * find, script…). Null: allowed.
  */
-export function allowProblem(raw: string): string | null {
-  const line = raw.trim();
+export function allowProblem(raw: string, guarded?: readonly string[]): string | null {
+  // Only what the shell itself splits on: JS trim() also drops NBSP, BOM and
+  // U+2028, which the shell keeps as part of the program's name.
+  const line = raw.replace(/^[ \t\n]+|[ \t\n]+$/g, "");
   if (!line) return "an empty command";
+  if (/^bb[ \t]+agents[ \t]+ask[ \t]/.test(line)) {
+    if (/['"\\$]/.test(line)) return quotedAsk(line, guarded);
+    // AGT-210: no flag but --json after ask (no --file, which would send any
+    // readable file to another agent, in any spelling).
+    if (
+      line
+        .split(/[ \t]+/)
+        .slice(3)
+        .some((w) => w.startsWith("-") && w !== "--json")
+    )
+      return "bb agents ask with a flag other than --json";
+    // Security's 0.5.0 review (medium): the plain form names no guarded place either.
+    const named = guardedIn(
+      line
+        .split(/[ \t]+/)
+        .slice(4)
+        .join(" "),
+      guarded ?? STATIC_MARKERS,
+    );
+    if (named) return `bb agents ask naming a guarded place (${named})`;
+  }
   const words = line.split(/[ \t]+/);
   const odd = words.find((w) => !PLAIN_WORD.test(w));
   if (odd !== undefined) return `a word that is not plain (${odd.slice(0, 40)})`;
@@ -2470,7 +2536,7 @@ export function bashTarget(
   }
   // Lead 0.4.2: the strict form. Sensitive when it names bb or a guarded place,
   // or already touches one.
-  const strict = allowProblem(raw);
+  const strict = allowProblem(raw, markers(conf));
   if (strict) {
     // A worker's own place under ~/.bb/plugins/environment-*/host-data is not guarded.
     const text = fold(glued(raw)).replace(

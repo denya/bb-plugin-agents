@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.0 — 2026-12-02
+
+- A worker off the plugin team may quote its request: `bb agents ask <agent> '<text>'` passes the protect hook when the text is one single-quoted piece at the end of the line (no quote, backslash, double quote or control character inside, not starting with -, at most 1000 characters, no decoder); double quotes, `$'…'`, glued pieces, env before bb, heredocs and `--file` stay refused. Worker instructions show the single-quoted form (AGT-210). Later lows of Security's review: no format characters, plain quoted agent names, any flag but --json refused, guarded places (NFKC, from the hook's configuration) refused in the plain form too.
+- Every worker brief has a line on whose behalf the work runs (the user, another agent, a routine or the agent itself, taken from the running turn) and, when the front desk passes the new `why` of agents_start, what it serves (AGT-220). The reason is cleaned (no control or format characters, secrets or footer phrases), quoted, and follow-ups carry the line too.
+
 ## 0.4.8 — 2026-12-02
 
 - Security's review of 0.4.7 (high, medium): an agent sets up another agent (section, picture, tags, notes) only on the user's own fresh, clean command, delegates stay the user's alone, and a note an agent writes is marked as the agent's; `bb agents create --path/--project` from a worker counts only the user's message that started that work; a routine's sends through `gog … gmail send|reply|forward` (drafts too), msmtp, sendmail and mail over ssh pipes are caught.

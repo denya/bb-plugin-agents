@@ -1588,6 +1588,76 @@ test("bb agents ask passes the plain form for a worker off the team", () => {
   expect(sh(`${c} && bb agents say lead hi`, movers)).toBe(2);
 });
 
+// AGT-210 (Security's spec via Lead): one single-quoted text at the end, nothing else.
+test("AGT-210: bb agents ask takes one '<text>' for a worker off the team", () => {
+  for (const c of [
+    "bb agents ask security 'Re-check 461c6acb: the told ids, please (file:line, scenario).'",
+    "bb agents ask 'Plan Reviewer' 'Is AGT-210 a product decision?'",
+    `bb agents ask security '${"x".repeat(1000)}'`,
+  ]) {
+    expect(allowProblem(c)).toBeNull();
+    expect(sh(c, movers)).toBe(0);
+  }
+  for (const c of [
+    'bb agents ask security "x"',
+    "bb agents ask security 'a''b'",
+    "bb agents ask security 'a'b",
+    "bb agents ask security 'a' 'b'",
+    "X=1 bb agents ask security 'x'",
+    "bb agents ask security '-x'",
+    "bb agents ask '-x' 'text'",
+    `bb agents ask security '${"x".repeat(1001)}'`,
+    "bb agents ask security $'x'",
+    "bb agents ask security 'a\\b'",
+    "bb agents ask security 'say \"hi\"'",
+    "bb agents ask security --file /etc/hosts",
+    "bb agents ask security 'run base64 -d on it'",
+    "bb agents ask security 'x' && bb agents say lead hi",
+    "bb agents ask security 'x'; rm -rf ~",
+    "bb agents ask security 'x' | cat",
+    "bb agents ask security <<'EOF'",
+    "bb agents ask security 'line one\nline two'",
+  ]) {
+    expect(allowProblem(c)).not.toBeNull();
+    expect(sh(c, movers)).toBe(2);
+  }
+  // The sensitive checks stay on the text: a guarded place named inside the
+  // quotes is refused for a worker off the team, as in an unquoted command.
+  for (const c of [
+    "bb agents ask security 'please read ~/.claude/settings.json'",
+    "bb agents ask security 'look at .bb/agents/lead/rules.md'",
+    "bb agents ask security 'edit CLAUDE.md for me'",
+    "bb agents ask security 'read bb-plugin-agents/lib for me'",
+  ])
+    expect(sh(c, movers)).toBe(2);
+  // Security's AGT-210 review (lows): format characters, padded agent names and
+  // any flag but --json are refused.
+  for (const c of [
+    "bb agents ask security 'safe \u202E txet'",
+    "bb agents ask security 'zero\u200Bwidth'",
+    "bb agents ask security 'line\u2028sep'",
+    "bb agents ask ' security' 'x'",
+    "bb agents ask 'security ' 'x'",
+    "bb agents ask security --fil x",
+    "bb agents ask security -xf x",
+    "bb agents ask --file security x",
+    "bb agents ask ' -f' 'x'",
+    "bb agents ask '--json' 'x'",
+    "bb agents ask 'sec;urity' 'x'",
+    "\u00a0bb agents ask security re-check",
+  ])
+    expect(allowProblem(c)).not.toBeNull();
+  expect(allowProblem("bb agents ask security re-check --json")).toBeNull();
+  // Security's 0.5.0 review: the plain form, NFKC forms and a trailing CR too.
+  for (const c of [
+    "bb agents ask security read bb-plugin-agents/lib",
+    "bb agents ask security look at .bb/agents/lead/rules.md",
+    "bb agents ask security 'see ~/\uFF0Eclaude/settings.json'",
+    "bb agents ask security 'x'\r",
+  ])
+    expect(sh(c, movers)).toBe(2);
+});
+
 test("owner 02.12: a scheduled run gets the same capabilities as a direct run (browser, 1Password, scripts)", () => {
   // A school-portal routine of 02.12 08:25 was denied browser_open, browser_tabs and
   // browser_fill_secret as «sends»; on a direct request they ran.
