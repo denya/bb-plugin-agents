@@ -351,14 +351,17 @@ export function routineCodeBan(
 ): string | null {
   const mode = where?.mode;
   if (!(kind === "code" || mode === "edit" || mode === "write" || mode === "reuse")) return null;
-  if (!folders.length || (mode !== "write" && mode !== "edit")) return ROUTINE_CODE_BAN;
+  // A routine of the agent bound to a repository may also go on
+  // in a thread's workspace of that repository (reuse); planWorker checks its folders.
+  if (!folders.length || (mode !== "write" && mode !== "edit" && mode !== "reuse"))
+    return ROUTINE_CODE_BAN;
   // Existing work (tell, stop): only the real folders its plan recorded count,
   // never the path as written now (a link may have been swapped since).
   if (placeFolders)
     return placeFolders.length && placeFolders.every((f) => insideFolders(f, folders))
       ? null
       : ROUTINE_CODE_BAN;
-  // A new start: write is checked on its real path now; edit passes here.
+  // A new start: write is checked on its real path now; edit and reuse pass here.
   // planWorker re-checks the real folders the worker gets in both cases.
   if (mode === "write") {
     const p = typeof where?.path === "string" ? realFolder(where.path) : null;
