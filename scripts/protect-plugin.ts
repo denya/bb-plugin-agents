@@ -2065,7 +2065,10 @@ const SQL_CALLS = new Set([
 ]);
 
 export function sqlReads(sql: string): boolean {
-  if (/^\s*\./m.test(sql)) return false;
+  // Security's 0.4.4 audit (low): the patterns below grow with the square of a
+  // long line; a routine's read is short.
+  if (sql.length > 4000) return false;
+  if (/^[ \t]*\./m.test(sql)) return false;
   // String literals out ('it''s' included); an unclosed one is refused.
   const bare = sql.replace(/'(?:[^']|'')*'/g, " 0 ");
   if (bare.includes("'")) return false;
@@ -2134,14 +2137,15 @@ function joinsBounded(bare: string): boolean {
   const qualified = (t: string | undefined) =>
     !!t && /^[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*$/.test(t);
   const tables: string[][] = [];
+  const subFrom: boolean[] = [];
   let froms = 0;
   let joins = 0;
   let depth = 0;
   const inFrom: boolean[] = [false];
   for (let i = 0; i < toks.length; i++) {
     const t = toks[i] as string;
-    // Each statement has its own budget.
-    if (t === ";" && depth === 0) {
+    // Each statement, and each branch of a UNION, has its own budget.
+    if (depth === 0 && (t === ";" || t === "union" || t === "except" || t === "intersect")) {
       if (froms > 3 || joins > 2) return false;
       froms = 0;
       joins = 0;
@@ -2169,6 +2173,10 @@ function joinsBounded(bare: string): boolean {
       // (`FROM (messages a, messages b)`) hides commas and names from the checks
       // here; after FROM a bracket opens only a subquery.
       if (t === "from" && next === "(" && toks[i + 2] !== "select") return false;
+      // A subquery as the FROM source hides its table from the self-join check:
+      // no JOIN in that list (Security's 0.4.4 audit, low).
+      if (t === "from") subFrom[depth] = next === "(";
+      if (t === "join" && subFrom[depth]) return false;
       if (t === "from" || !tables[depth]) tables[depth] = [];
       const list = tables[depth] as string[];
       if (next && next !== "(") {
