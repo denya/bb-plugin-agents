@@ -71,6 +71,20 @@ describe("Store", () => {
     expect(store.quarantined).toHaveLength(5);
   });
 
+  // AGT-36 (L8): the doctor names the agent whose chat had broken lines.
+  test("broken chat lines are counted per agent", async () => {
+    const root = await mkdtemp(join(tmpdir(), "agents-skipped-"));
+    const first = new Store(root);
+    await first.loadAll();
+    await first.create(agent("sandbox"), "role");
+    await first.create(agent("sandbox-two"), "role");
+    await appendFile(join(root, "sandbox", "chat.jsonl"), "{ broken\n{ also broken\n");
+    const store = new Store(root);
+    await store.loadAll();
+    expect(store.skippedBySlug.get("sandbox")).toBe(2);
+    expect(store.skippedBySlug.has("sandbox-two")).toBe(false);
+  });
+
   test("an agent whose agent.json does not parse keeps its folder and slug", async () => {
     const root = await mkdtemp(join(tmpdir(), "agents-broken-agent-"));
     const first = new Store(root);
