@@ -148,6 +148,22 @@ test("bypasses: hidden function names, no -safe, non-routine callers, look-alike
     const d = bash(c);
     expect({ c, deny: !!d.deny }).toEqual({ c, deny: true });
   }
+  // Outside the sandbox: not a source read, no outright approval (Security, 461c6acb).
+  const out = decide(
+    "Bash",
+    {
+      command: `sqlite3 -readonly -safe ~/tg-archive/imported/latest.db "SELECT 1"`,
+      dangerouslyDisableSandbox: true,
+    },
+    routineWho,
+  );
+  expect(out.allow).toBe(false);
+  expect(!!out.deny).toBe(true);
+  expect(
+    !!bash(
+      `sqlite3 -readonly -safe ~/tg-archive/imported/latest.db "SELECT * FROM pragma_database_list"`,
+    ).deny,
+  ).toBe(true);
   // No answer about the thread: denied, as every guarded step.
   expect(
     !!bash(`sqlite3 -readonly -safe ~/tg-archive/imported/latest.db "SELECT 1"`, null).deny,

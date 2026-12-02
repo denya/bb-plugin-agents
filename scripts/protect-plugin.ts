@@ -2079,7 +2079,7 @@ export function sqlReads(sql: string): boolean {
   )
     return false;
   if (
-    /\b(load_extension|readfile|writefile|edit|fts3_tokenizer|zipfile|fsdir|sqlar_\w*|shell\w*|system|\w*_query|generate_series|recursive|printf|format)\b/i.test(
+    /\b(load_extension|readfile|writefile|edit|fts3_tokenizer|zipfile|fsdir|sqlar_\w*|shell\w*|system|\w*_query|generate_series|recursive|printf|format|pragma_\w*|sqlite_dbpage|sqlite_dbdata)\b/i.test(
       bare,
     )
   )
@@ -2239,7 +2239,9 @@ export function bashTarget(
   // AGT-211: a read of a message source (Telegram archive, Gmail through gws).
   // Only routine lineage takes this path (verdict); any other caller is judged
   // by the ordinary checks it carries (Security re-check of 19b67b1c, high).
-  const sr = sourceChecked ? null : sourceRead(raw, conf.home);
+  // Never outside the sandbox (Security's re-check of 461c6acb): such a call keeps
+  // the ordinary checks, which deny it for workers.
+  const sr = sourceChecked || unsandboxed ? null : sourceRead(raw, conf.home);
   // A database inside a guarded place keeps the ordinary checks.
   if (sr && !(sr.source === "tg-archive" && zoneOf(canon(sr.db, cwd, conf.home), conf))) {
     const ordinary = bashTarget(raw, cwd, conf, unsandboxed, env, true);
