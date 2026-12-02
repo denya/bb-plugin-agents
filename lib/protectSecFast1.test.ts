@@ -5,6 +5,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { banOf, bashDestroys } from "../scripts/protect-plugin.ts";
+import { caseSensitiveFs } from "./caseFs.ts";
 
 // The work lives in temp (the work's own place); the "home" is a folder outside every
 // place the work owns: the repo checkout, or (a checkout in temp) the real home.
@@ -24,18 +25,21 @@ const mk = () => {
   return { home, work };
 };
 
-test("find -L -delete through a link to a folder outside the work is a delete", () => {
-  const { home, work } = mk();
-  symlinkSync(join(home, "Documents"), join(work, "sub", "d2"));
-  expect(bashDestroys("find -L . -delete", work, home)).toBe(true);
-  expect(bashDestroys("find -L sub -exec rm -rf {} +", work, home)).toBe(true);
-  // must still pass: no -L (links are not followed), or a tree with no outward link
-  expect(bashDestroys("find . -delete", work, home)).toBe(false);
-  expect(bashDestroys("find -P . -delete", work, home)).toBe(false);
-  expect(bashDestroys("find -L . -name '*.log'", work, home)).toBe(false);
-  const clean = mk();
-  expect(bashDestroys("find -L . -delete", clean.work, clean.home)).toBe(false);
-});
+test.skipIf(caseSensitiveFs)(
+  "find -L -delete through a link to a folder outside the work is a delete",
+  () => {
+    const { home, work } = mk();
+    symlinkSync(join(home, "Documents"), join(work, "sub", "d2"));
+    expect(bashDestroys("find -L . -delete", work, home)).toBe(true);
+    expect(bashDestroys("find -L sub -exec rm -rf {} +", work, home)).toBe(true);
+    // must still pass: no -L (links are not followed), or a tree with no outward link
+    expect(bashDestroys("find . -delete", work, home)).toBe(false);
+    expect(bashDestroys("find -P . -delete", work, home)).toBe(false);
+    expect(bashDestroys("find -L . -name '*.log'", work, home)).toBe(false);
+    const clean = mk();
+    expect(bashDestroys("find -L . -delete", clean.work, clean.home)).toBe(false);
+  },
+);
 
 test("clear_history and reset_database names are destroy, clear_draft stays routine", () => {
   const t = (name: string) => banOf({ kind: "send", what: `mcp__x__${name}` } as never);
