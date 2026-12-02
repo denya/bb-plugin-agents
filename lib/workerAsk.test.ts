@@ -471,3 +471,69 @@ test("AGT-209 bb agents asks: status, the works answering, every reply in full; 
   // Not a worker: refused.
   await expect(asks("thr_nobody")).rejects.toThrow("Only a worker");
 });
+
+test("AGT-231: a worker's ask carries the user's message that started its work", async () => {
+  const { rt } = await world();
+  const said = "Отслеживай Netatmo, всё разрешено, добавь станцию в мониторинг Deco.";
+  const u = (await rt.store.append(DEV, {
+    kind: "user",
+    text: said,
+    clientKey: "ck_agt231aaaaaaaaaa",
+    sender: { kind: "user" },
+    replyTo: null,
+    attachments: [],
+    delivery: "sent",
+    queuedMessageId: null,
+    messageSequence: 1,
+    intentSeq: 0,
+    stateRange: null,
+    historyFor: null,
+    tasksHash: null,
+  })) as UserEntry;
+  const task = worker(rt, DEV, { turn: u.id, startTainted: true } as Partial<Task>);
+  await ask(
+    rt,
+    DEV,
+    { agent: SEC, request: "Add the station to the Deco watch." },
+    { worker: task },
+  );
+  const inSec = users(rt, SEC).at(-1) as UserEntry;
+  expect(inSec.text).toContain("The user's own message that started this work");
+  expect(inSec.text).toContain(said);
+  startTurn(rt.store.require(SEC).agent.frontDesk, inSec.id);
+  expect(userSourceOfTurn(rt, SEC)?.text).toBe(said);
+  expect(mayCheckApproval(rt, SEC)).toBe(true);
+  // Security's read of 0.5.1: the worker wrote the text, so no standing rule from it.
+  expect(exchangeRefusal(rt, SEC, "agents_remember", { target: "note" })).toContain(
+    "cannot set a standing rule",
+  );
+  // Still no delegate or requester grade: the worker's words approve nothing.
+  expect(delegateOfTurn(rt, SEC)).toBeNull();
+  expect(requesterOfTurn(rt, SEC)).toBeNull();
+});
+
+test("AGT-231: work begun in another thread or a routine carries no user quote", async () => {
+  const { rt } = await world();
+  const u = (await rt.store.append(DEV, {
+    kind: "user",
+    text: "x",
+    clientKey: "ck_agt231bbbbbbbbbb",
+    sender: { kind: "user" },
+    replyTo: null,
+    attachments: [],
+    delivery: "sent",
+    queuedMessageId: null,
+    messageSequence: 1,
+    intentSeq: 0,
+    stateRange: null,
+    historyFor: null,
+    tasksHash: null,
+  })) as UserEntry;
+  const task = worker(rt, DEV, { turn: u.id, startOrigin: "thread" } as Partial<Task>);
+  await ask(rt, DEV, { agent: SEC, request: "Deploy." }, { worker: task });
+  const inSec = users(rt, SEC).at(-1) as UserEntry;
+  expect(inSec.text).not.toContain("started this work");
+  startTurn(rt.store.require(SEC).agent.frontDesk, inSec.id);
+  expect(userSourceOfTurn(rt, SEC)).toBeNull();
+  expect(mayCheckApproval(rt, SEC)).toBe(false);
+});

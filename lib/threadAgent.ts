@@ -26,6 +26,12 @@ export type ThreadAgent = {
    * the setting telegramArchives, ~ expanded (* stays a pattern). [] unless routine lineage.
    */
   readArchives: string[];
+  /**
+   * AGT-231 (owner 02.12): the user approved outside actions for this worker's
+   * work (its `authorised` list, from the user's own message or the approval
+   * check of their quoted words): it may run commands outside the sandbox.
+   */
+  userApproved: boolean;
 };
 
 export function threadAgent(rt: Runtime, threadId: string): ThreadAgent {
@@ -34,6 +40,7 @@ export function threadAgent(rt: Runtime, threadId: string): ThreadAgent {
   let routine = false;
   let frontDesk = false;
   let root: string | null = null;
+  let approved = false;
   for (const s of rt.store.slugs()) {
     const r = rt.store.get(s);
     if (!r) continue;
@@ -43,6 +50,7 @@ export function threadAgent(rt: Runtime, threadId: string): ThreadAgent {
       if (agent === s) {
         routine = routineOrigin(task);
         if (routine) root = routineRootOf(s, task);
+        approved = !routine && (task.authorised ?? []).some((a) => a.trim().length > 0);
       }
       break;
     }
@@ -71,5 +79,6 @@ export function threadAgent(rt: Runtime, threadId: string): ThreadAgent {
           .map((p) => expandTilde(p.trim()))
           .filter(Boolean)
       : [],
+    userApproved: approved && !routine,
   };
 }

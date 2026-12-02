@@ -17,7 +17,9 @@
 //    or an ancestor of one, and any folder that holds a zone (/, ~, ~/code …).
 // 2. Outside the sandbox (dangerouslyDisableSandbox), an agent's worker may not run
 //    scripts or inline code: inside it the OS sandbox is the backstop for paths no
-//    hook can see (a script file, a computed path).
+//    hook can see (a script file, a computed path). AGT-231 (owner 02.12): unless
+//    the user approved outside actions for that work (thread-agent userApproved):
+//    then it runs outside the sandbox as they asked. Zones and sends stay guarded.
 // 3. Routine lineage (a routine run, or work it started) has the rights of the same
 //    agent's work on the user's direct request (owner 02.12: a routine does all that
 //    the agent does when asked; static limits on scheduled runs are a bug). Only two
@@ -57,6 +59,12 @@ export type Who = {
    * (the setting telegramArchives, ~ expanded; * matches part of a folder name).
    */
   readArchives?: string[];
+  /**
+   * AGT-231 (owner 02.12): the user approved outside actions for this work
+   * (in the agent's chat, or their words quoted by another agent): it may run
+   * commands outside the sandbox. Never for routine lineage.
+   */
+  userApproved?: boolean;
 };
 export type Conf = {
   home: string;
@@ -588,6 +596,7 @@ export function expandVars(
 // ----- programs -------------------------------------------------------------------
 
 const READ_PROGRAMS = new Set([
+  "df",
   "cat",
   "head",
   "tail",
@@ -3272,13 +3281,15 @@ export function verdict(
     return `routine work never changes the plugin or agent configuration (${t.what})`;
   }
   if (who.pluginTeam) return null;
+  // AGT-231: work the user approved runs outside the sandbox as they asked.
+  if (t.kind === "unsandboxed" && who.userApproved && !who.routineOrigin) return null;
   if (!who.agent) {
     // The owner's own threads: the plugin's project may change it; scripts are theirs.
     if (t.kind === "unsandboxed") return null;
     if (conf.project && env.projectId === conf.project) return null;
   }
   return t.kind === "unsandboxed"
-    ? `${t.what}: run it inside the sandbox`
+    ? `${t.what}: run it inside the sandbox, or, when the user approved this work, have the agent start it with that approval in \`authorised\` (work with an approval runs outside the sandbox)`
     : `plugin-team work only (${who.agent ?? "no agent"}: ${t.what})`;
 }
 
@@ -3370,6 +3381,7 @@ export function parseWho(stdout: string): Who | null {
       routineOrigin: j.routineOrigin === true,
       routineFolders: folders,
       readArchives: archives,
+      userApproved: j.userApproved === true,
     };
   } catch {
     return null;

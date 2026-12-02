@@ -344,7 +344,7 @@ test("the approval prompt keeps real-world actions out for delegates and quotes 
     userWords: "да",
     request: "r",
   });
-  expect(q).toContain("not a bare yes");
+  expect(q).toContain("a bare yes with nothing it refers to does not");
   // The requester of the work: rule 1 and the never-ok
   // list stay word for word; nothing calls it a delegate.
   const r = approvalPrompt({

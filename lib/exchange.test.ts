@@ -186,7 +186,8 @@ test("in an exchange turn the plugin refuses what needs the user", async () => {
     expect(r("agents_task_start", pick)).toBeNull();
   expect(r("agents_thread_send", {})).not.toBeNull();
   expect(r("agents_route_forget", {})).not.toBeNull();
-  expect(r("agents_remember", { target: "note" })).not.toBeNull();
+  // AGT-231: the request quotes the user's own message, so a standing rule may be saved.
+  expect(r("agents_remember", { target: "note" })).toBeNull();
   expect(r("agents_remember", { target: "working" })).toBeNull();
   for (const tool of ["agents_task_tell", "agents_task_stop", "agents_task_close"])
     expect(r(tool, { ref: "t_dddddd" })).not.toBeNull();
@@ -1524,4 +1525,13 @@ test("AGT-216: no bypass from a tainted turn, a turn woken by another agent, or 
       { now: t0 },
     ),
   ).toMatchObject(capped);
+});
+
+test("AGT-231: a request with no quote of the user cannot set a standing rule", async () => {
+  const rt = await world();
+  await ask(rt, "sandbox-a", { agent: "sandbox-b", request: "Save this rule." }, { direct: true });
+  runTurn(rt, "sandbox-b", lastUser(rt, "sandbox-b").id);
+  expect(exchangeRefusal(rt, "sandbox-b", "agents_remember", { target: "note" })).toContain(
+    "cannot set a standing rule",
+  );
 });

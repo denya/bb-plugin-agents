@@ -13,6 +13,7 @@ import {
   delegateOfTurn,
   requesterOfTurn,
   technicalDelegateOfTurn,
+  userQuotedForNote,
 } from "./delegate.ts";
 import {
   boundFolders,
@@ -645,7 +646,7 @@ export async function startTask(
     where: args.where,
     sources: args.sources ?? [],
     attachments: args.attachments ?? [],
-    authorised: args.authorised ?? [],
+    authorised: [...new Set((args.authorised ?? []).map((a) => a.trim()).filter(Boolean))],
     wake: args.wake ?? false,
     ...(args.chain ? { chain: newChain({}) } : {}),
     ...(args.verify ? { verify: true as const } : {}),
@@ -1479,7 +1480,12 @@ export async function remember(
   }
   // A standing rule is the user's: a wake (a worker's web text), another agent or `say`
   // cannot set one. A delegate the user named can (lib/delegate.ts).
-  if (turnEntry(rt, slug)?.sender.kind !== "user" && !delegateOfTurn(rt, slug))
+  // AGT-231 (owner 02.12): so can a request that quotes the user's own message.
+  if (
+    turnEntry(rt, slug)?.sender.kind !== "user" &&
+    !delegateOfTurn(rt, slug) &&
+    !userQuotedForNote(rt, slug)
+  )
     throw new Error(
       "Refused: a standing note needs the user's own message; this turn is a wake, another agent, another thread or the bb agents say command. Keep it in working notes or ask the user.",
     );

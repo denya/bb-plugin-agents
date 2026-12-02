@@ -8,7 +8,13 @@ import { existsSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { isTainted } from "./ask.ts";
-import { delegateOfTurn, delegatesOf, mayCheckApproval, requesterOfTurn } from "./delegate.ts";
+import {
+  delegateOfTurn,
+  delegatesOf,
+  mayCheckApproval,
+  requesterOfTurn,
+  userQuotedForNote,
+} from "./delegate.ts";
 import { tellRoute } from "./foreignEdit.ts";
 import { sha256, wakeRefOf } from "./ids.ts";
 import { pairCode } from "./metrics.ts";
@@ -581,8 +587,9 @@ export function exchangeRefusal(
     case "agents_route_forget":
       return `${why}: nothing goes into the user's own threads from here.`;
     case "agents_remember":
-      return args.target === "note" && !delegate
-        ? `${why}: another agent cannot set a standing rule.`
+      // AGT-231 (owner 02.12): a request quoting the user's own message may.
+      return args.target === "note" && !delegate && !userQuotedForNote(rt, slug)
+        ? `${why}: another agent cannot set a standing rule; only the user's own words can, in your chat or quoted in the request.`
         : null;
     case "agents_routine_save":
       // AGT-205: a change the user left to the agent goes from here too.
@@ -691,8 +698,37 @@ export function composeAsk(
   fromName: string,
   request: string,
   src: { label: string; quote: string },
+  work?: { label: string; text: string } | null,
 ): string {
-  return `${fromName} asks: ${request.trim()}\n\nSource, word for word — ${src.label}:\n«${src.quote.trim()}»`;
+  const base = `${fromName} asks: ${request.trim()}\n\nSource, word for word — ${src.label}:\n«${src.quote.trim()}»`;
+  return work
+    ? `${base}\n\nThe user's own message that started this work, word for word — ${work.label}:\n«${work.text.trim()}»`
+    : base;
+}
+
+/**
+ * AGT-P0 (02.12): the user's own message that started a worker's work, quoted
+ * by the plugin from the owner's chat (never from the worker's text), so a
+ * worker's ask carries the user's approval for that work to the agent it asks.
+ * Only for work the user started in the owner's own chat: not for a routine
+ * run, a say command, another thread, or work another agent asked for.
+ */
+export function workUserSource(
+  rt: Runtime,
+  owner: string,
+  w: Task,
+): { label: string; user: { text: string; ts: string; entryId: string } } | null {
+  if (w.routine || w.fromRoutine || w.startOrigin || !w.turn) return null;
+  if (w.exchange && w.exchange.asker !== owner) return null;
+  const e = rt.store.entry(owner, w.turn);
+  if (e?.kind !== "user" || e.sender.kind !== "user") return null;
+  const said = runText(rt, owner, e as UserEntry);
+  if (!said.trim()) return null;
+  const name = rt.store.require(owner).agent.name;
+  return {
+    label: `the user's message in the chat of ${name} (${fmtDate(e.ts)})`,
+    user: { text: said.slice(0, SOURCE_MAX), ts: e.ts, entryId: e.id },
+  };
 }
 
 function findAgent(rt: Runtime, nameOrSlug: string): string | null {
@@ -755,6 +791,7 @@ export async function ask(
           item: ExchangeItem;
           text: string;
           userSource: { text: string; ts: string; entryId?: string } | null;
+          userSourceWork: boolean;
           sent: Pick<ExchangeRef, "origin" | "tainted">;
         }
     > => {
@@ -900,6 +937,8 @@ export async function ask(
                   : {}),
               };
       const userQuoted = "user" in src && !!src.user && quotesUser(sent);
+      // AGT-P0: a worker's ask carries the user's message that started its work.
+      const workSrc = w ? workUserSource(rt, from, w) : null;
       // AGT-216: the user's errand: this very turn answers the user's own clean
       // message and the request quotes it (not a re-ask, `about`, worker,
       // hand-off or direct call). At most USER_ERRAND_MAX such asks to one agent
@@ -971,7 +1010,11 @@ export async function ask(
         },
         // Security 02.12 (high): the user's words ride only on a clean request of
         // the user's own turn; never on tainted work or a say, thread or routine turn.
-        ...(userQuoted && "user" in src && src.user ? { userSource: src.user } : {}),
+        ...(userQuoted && "user" in src && src.user
+          ? { userSource: src.user }
+          : workSrc
+            ? { userSource: workSrc.user, userSourceWork: true as const }
+            : {}),
       };
       items.push(item);
       await rt.store.saveExchanges(from);
@@ -986,8 +1029,14 @@ export async function ask(
       });
       return {
         item,
-        text: composeAsk(me.name, args.request, src),
-        userSource: userQuoted && "user" in src && src.user ? src.user : null,
+        text: composeAsk(
+          me.name,
+          args.request,
+          src,
+          workSrc ? { label: workSrc.label, text: workSrc.user.text } : null,
+        ),
+        userSource: userQuoted && "user" in src && src.user ? src.user : (workSrc?.user ?? null),
+        userSourceWork: !userQuoted && !!workSrc,
         sent,
       };
     },
@@ -1003,7 +1052,7 @@ export async function ask(
       );
     return step1;
   }
-  const { item, text, userSource, sent } = step1;
+  const { item, text, userSource, userSourceWork, sent } = step1;
   rt.metric(from, { kind: "request", ev: "open", ...(sent.origin ? { origin: sent.origin } : {}) });
   // Step 2, receiver's queue (chatSend takes it): the incoming message and the outbox.
   try {
@@ -1018,6 +1067,7 @@ export async function ask(
         slug: from,
         exchange: { id: item.id, asker: from, depth: item.depth, chain: item.chain, ...sent },
         ...(userSource ? { userSource } : {}),
+        ...(userSource && userSourceWork ? { userSourceWork: true as const } : {}),
       },
     });
     return sent.origin === "routine"
@@ -1811,6 +1861,7 @@ export async function requestTimers(rt: Runtime, now = Date.now()): Promise<void
             ...(item.tainted ? { tainted: true } : {}),
           },
           ...(item.userSource ? { userSource: item.userSource } : {}),
+          ...(item.userSource && item.userSourceWork ? { userSourceWork: true as const } : {}),
         },
       })
       .catch((e: unknown) => rt.bb.log.warn(`nudge ${item.id}: ${String(e)}`));

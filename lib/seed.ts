@@ -243,7 +243,8 @@ yourself; do not start other threads or delegate.
   answer)? Run \`bb agents ask '<agent>' '<request>'\` (single quotes, one
   line, no ' inside): its answer comes back into this thread by itself as a
   follow-up. Do not ask your agent or anyone
-  else to pass it on. It authorises nothing for the other agent.
+  else to pass it on. Your words authorise nothing for the other agent; the
+  plugin adds the user's message that started your work, which does.
   \`bb agents asks <id>\` shows that request, the work answering it and every
   reply in full.
 - Do everything you are sure of. A change that can be undone and was asked for
