@@ -1386,7 +1386,7 @@ test("Security re-check of a4462f06: bypasses stay refused for non-team callers 
     `cd -P ${X}/.bb/agents && rm x`,
     `cd -L ${X}/.bb/agents && rm x`,
     `c'd' -- ${X}/.bb/agents; rm x`,
-    "c'd' -- /tmp; bun test",
+    `c'd' -- ${XREPO}; bun test`,
     `printf -vHOME %s /tmp; git -C ${XREPO} log`,
     `echo \${HOME:=/tmp}; git -C ${XREPO} log`,
     `coproc bb plugin reload agents`,
@@ -1416,4 +1416,39 @@ test("Security re-check of a4462f06: bypasses stay refused for non-team callers 
     expect(sh(c, moversRoutine)).toBe(2);
     expect(sh(c, { ...forgeRoutine, routineFolders: [XREPO] })).toBe(2); // not in the repo
   }
+});
+
+test("owner 02.12 review: sed scripts that hide a write, fd/rg/git clusters, cd --, reload with a redirect", () => {
+  const z = `${XREPO}/lib/a.ts`;
+  for (const script of [
+    `s/x/[/w /tmp/a]/c/../../${z}`,
+    `s/[[:alpha:]/]/x/w /tmp/../${z}`,
+    `y/[/x/;w /tmp/a]/../tmp/../${z}`,
+    `s/x/y/;w ${z}`,
+    `s/x/y/gw ${z}`,
+    `1!G;h;$!d;w ${z}`,
+    `bx;w ${z}`,
+  ]) {
+    expect(sedSafe(script)).toBe(false);
+    expect(sh(`sed -n '${script}' f`, moversRoutine)).toBe(2);
+    expect(sh(`sed -n '${script}' f`, { agent: "movers", pluginTeam: false })).toBe(2);
+  }
+  expect(sedSafe("s/[^a-z]/_/g")).toBe(true);
+  expect(sedSafe("1!G;h;$!d")).toBe(true);
+  for (const c of ["fd -Hx rm", "fd -HX rm", "git grep -nOx foo", "rg -iz foo"])
+    expect(readOnlyProblem(c)).not.toBeNull();
+  for (const c of ["fd -Hx rm", "git grep -nOx foo"]) expect(sh(c, moversRoutine)).toBe(2);
+  // cd -- <folder> is followed, not refused, where the strict form does not apply.
+  expect(sh("cd -- /tmp && touch x", { agent: "movers", pluginTeam: false })).toBe(0);
+  expect(sh("cd -- /tmp && touch x", { agent: null, pluginTeam: false })).toBe(0);
+  expect(sh(`cd -- ${X}/.bb/agents && touch x`, { agent: null, pluginTeam: false })).toBe(2);
+  const bound = { ...forgeRoutine, routineFolders: [XREPO] };
+  expect(sh("bb plugin reload agents 2>&1 | tail -3", bound, false, XREPO)).toBe(0);
+  expect(sh("sed -i '' 's/^Status *//' lib/x.ts", bound, false, XREPO)).toBe(0);
+  // Off the plugin a non-team worker's own commands are its business; a routine's are not.
+  expect(sh("c'd' -- /tmp; bun test", moversRoutine)).toBe(2);
+  expect(sh("c'd' -- /tmp; bun test", bound)).toBe(2);
+  // bb reads for everyone are the board and status only.
+  expect(sh("bb thread log thr_x", moversRoutine)).toBe(2);
+  expect(sh("bb tasks show AGT-1", moversRoutine)).toBe(0);
 });

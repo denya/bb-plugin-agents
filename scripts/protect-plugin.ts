@@ -25,6 +25,9 @@
 // Who may: plugin-team agents (setting pluginTeam) unless the work is routine lineage;
 // a plugin-team routine whose bound folders (routineFolders) hold the repository may
 // change the repository and its worktrees (never agent configuration, never send);
+// owner 02.12: there it does team work (commits, its tooling, bb plugin reload
+// agents) and is not held to one plain command; a truly read-only command and a
+// sed/grep pattern are never blocked or read as a path, for anyone;
 // the owner's threads with no agent in the plugin's own project. Whose thread it is
 // comes from `bb agents thread-agent` on every call, never a cache; no answer = deny.
 // It only allows (exit 0) or denies (exit 2 with a reason); it never asks.
@@ -993,6 +996,8 @@ function noRedirects(words: string[]): string[] {
   for (let k = 0; k < words.length; k++) {
     const w = words[k] as string;
     if (/^[0-9&]*[<>]/.test(w)) k++;
+    // 2>&1 lexes as 2, >&, 1: the descriptor is part of the redirection.
+    else if (/^[0-9]+$/.test(w) && /^[<>]/.test(words[k + 1] ?? "")) continue;
     else out.push(w);
   }
   return out;
@@ -1195,7 +1200,8 @@ const BUN_SCRIPTS = new Set(["check", "build", "test", "lint", "typecheck"]);
  */
 /**
  * Security 0.4.2 (high): bb commands a bound routine may run: its own work and
- * the board, and reads. Never `bb plugin …` (reload, install), `bb thread tell`,
+ * the board, and reads. Never `bb plugin …` (install and the rest; owner 02.12:
+ * except exactly PLUGIN_OWN from the repository), `bb thread tell`,
  * `bb agents say|set|pause|resume|…`, which reach other threads or the plugin.
  */
 const BB_ALLOWED: Record<string, ReadonlySet<string> | true> = {
@@ -1487,7 +1493,8 @@ const STRICT_GIT: Record<string, (a: string[]) => string | null> = {
   "ls-files": () => null,
   "ls-tree": () => null,
   blame: () => null,
-  grep: (a) => (a.some((x) => /^(-O|--open-files-in-pager)/.test(x)) ? "git grep -O" : null),
+  grep: (a) =>
+    a.some((x) => /^(-[A-Za-z0-9]*O|--open-files-in-pager)/.test(x)) ? "git grep -O" : null,
   describe: () => null,
   shortlog: () => null,
   "cat-file": () => null,
@@ -1543,7 +1550,8 @@ const ALLOWED: Record<string, (a: string[]) => string | null> = {
     a.some((x) => /^(--pre|-z|--search-zip|--hostname-bin)/.test(x))
       ? "rg running another program"
       : null,
-  fd: (a) => (a.some((x) => /^(-x|-X|--exec|--exec-batch)/.test(x)) ? "fd --exec" : null),
+  // -Hx and other clusters too.
+  fd: (a) => (a.some((x) => /^(-[A-Za-z]*[xX]|--exec|--exec-batch)/.test(x)) ? "fd --exec" : null),
   cat: () => null,
   ls: () => null,
   head: () => null,
@@ -1593,23 +1601,30 @@ export function allowProblem(raw: string): string | null {
  */
 export function sedSafe(script: string): boolean {
   const s = script;
+  // One line only: a newline starts commands this reader may not follow.
+  if (/[\n\r]/.test(s)) return false;
   let i = 0;
-  const regex = (d: string): boolean => {
-    // From just after the opening delimiter to just after the closing one.
+  // From just after the opening delimiter to just after the closing one. Brackets
+  // only in a regular expression (an address, the first part of s); a POSIX class
+  // ([:alpha:], [.x.], [=x=]) is refused rather than followed.
+  const part = (d: string, brackets: boolean): boolean => {
     while (i < s.length) {
       const c = s[i] as string;
       if (c === "\\") i += 2;
-      else if (c === "[") {
+      else if (brackets && c === "[") {
         i++;
         if (s[i] === "^") i++;
         if (s[i] === "]") i++;
-        while (i < s.length && s[i] !== "]") i++;
+        while (i < s.length && s[i] !== "]") {
+          if (s[i] === "[" && /[:.=]/.test(s[i + 1] ?? "")) return false;
+          i++;
+        }
+        if (i >= s.length) return false;
         i++;
       } else if (c === d) {
         i++;
         return true;
-      } else if (c === "\n") return false;
-      else i++;
+      } else i++;
     }
     return false;
   };
@@ -1621,13 +1636,13 @@ export function sedSafe(script: string): boolean {
     } else if (c === "$") i++;
     else if (c === "/") {
       i++;
-      if (!regex("/")) return false;
+      if (!part("/", true)) return false;
       while (i < s.length && /[IM]/.test(s[i] as string)) i++;
     } else if (c === "\\") {
       const d = s[i + 1];
-      if (d === undefined || d === "\n" || d === "\\") return false;
+      if (d === undefined || d === "\\") return false;
       i += 2;
-      if (!regex(d)) return false;
+      if (!part(d, true)) return false;
       while (i < s.length && /[IM]/.test(s[i] as string)) i++;
     } else if (c === "+" || c === "~") {
       i++;
@@ -1637,6 +1652,11 @@ export function sedSafe(script: string): boolean {
   };
   const ws = () => {
     while (i < s.length && /[ \t]/.test(s[i] as string)) i++;
+  };
+  // After a command: only a separator, a closing brace or the end.
+  const ends = (): boolean => {
+    ws();
+    return i >= s.length || s[i] === ";" || s[i] === "}";
   };
   while (true) {
     while (i < s.length && /[ \t;]/.test(s[i] as string)) i++;
@@ -1656,33 +1676,37 @@ export function sedSafe(script: string): boolean {
     const c = s[i];
     if (c === undefined) return false;
     i++;
-    if ("{}pPnNdDgGhHxzl=F".includes(c)) {
-      if (c === "l") while (i < s.length && /[0-9]/.test(s[i] as string)) i++;
+    if (c === "{" || c === "}") continue;
+    if ("pPnNdDgGhHxz=F".includes(c)) {
+      if (!ends()) return false;
       continue;
     }
-    if (c === "q" || c === "Q") {
+    if (c === "l" || c === "q" || c === "Q") {
       ws();
       while (i < s.length && /[0-9]/.test(s[i] as string)) i++;
+      if (!ends()) return false;
       continue;
     }
-    if (c === ":" || c === "b" || c === "t" || c === "T") {
-      while (i < s.length && s[i] !== ";" && s[i] !== "}" && s[i] !== "\n") i++;
+    if (c === "b" || c === "t" || c === "T" || c === ":") {
+      ws();
+      // A label: letters, digits and _ only (no room for a hidden command).
+      while (i < s.length && /[A-Za-z0-9_]/.test(s[i] as string)) i++;
+      if (!ends()) return false;
       continue;
     }
     if (c === "s" || c === "y") {
       const d = s[i];
-      if (d === undefined || d === "\n" || d === "\\" || d === " ") return false;
+      if (d === undefined || d === "\\" || d === " ") return false;
       i++;
-      if (!regex(d) || !regex(d)) return false;
-      if (c === "s") {
-        while (i < s.length && /[gpiImM0-9]/.test(s[i] as string)) i++;
-        // s///e runs the pattern space; s///w writes a file.
-        if (/[ew]/.test(s[i] ?? "")) return false;
-      }
+      // s: a regular expression, then a replacement (no brackets there); y: two lists.
+      if (!part(d, c === "s") || !part(d, false)) return false;
+      if (c === "s") while (i < s.length && /[gpiImM0-9]/.test(s[i] as string)) i++;
+      // s///e runs the pattern space; s///w writes a file: anything else after
+      // the flags is refused.
+      if (!ends()) return false;
       continue;
     }
-    if (c === "a" || c === "i" || c === "c") return !/\n/.test(s.slice(i)); // text to the end
-    return false; // w W e r R v and anything unknown
+    return false; // a i c w W e r R v and anything unknown
   }
 }
 
@@ -1722,6 +1746,12 @@ export function patternWords(seg: string[], pi: number): Set<number> {
   if (!named)
     for (let k = pi + 1; k < seg.length; k++) {
       const w = seg[k] as string;
+      // BSD sed -i '' (an empty suffix) is not the script.
+      if (!grep && w === "-i" && seg[k + 1] === "") {
+        k++;
+        continue;
+      }
+      if (w === "") continue;
       if (w === "--") {
         if (k + 1 < seg.length && safe(seg[k + 1] as string)) out.add(k + 1);
         break;
@@ -1750,10 +1780,8 @@ export function patternWords(seg: string[], pi: number): Set<number> {
 /** bb subcommands that only read (the board, threads, agents). */
 const BB_READS: Record<string, ReadonlySet<string> | true> = {
   status: true,
-  guide: true,
   tasks: new Set(["list", "show", "search"]),
-  agents: new Set(["status", "tasks", "list", "stats", "routines", "thread-agent"]),
-  thread: new Set(["show", "list", "status", "log", "output", "search"]),
+  agents: new Set(["status", "list"]),
 };
 
 /** sed flags that keep it a reader (no -i, -f, -s… beyond these). */
@@ -1763,8 +1791,12 @@ const SED_READ_FLAG =
 /** Read-only programs (no path), each with a check of its argument values (null: reads). */
 const READ_ONLY: Record<string, (a: string[]) => string | null> = {
   git: (a) => gitAllowed(a) ?? (gitReads(a) ? null : "git that may write"),
-  rg: (a) => (a.some((x) => /^(--pre|-z|--search-zip|--hostname-bin)/.test(x)) ? "rg --pre" : null),
-  fd: (a) => (a.some((x) => /^(-x|-X|--exec|--exec-batch)/.test(x)) ? "fd --exec" : null),
+  rg: (a) =>
+    a.some((x) => /^(--pre|-[A-Za-z0-9]*z|--search-zip|--hostname-bin)/.test(x))
+      ? "rg --pre"
+      : null,
+  // -Hx and other clusters too.
+  fd: (a) => (a.some((x) => /^(-[A-Za-z]*[xX]|--exec|--exec-batch)/.test(x)) ? "fd --exec" : null),
   grep: () => null,
   egrep: () => null,
   fgrep: () => null,
@@ -1937,7 +1969,7 @@ function commandTargets(
       // Security re-check of a4462f06 (critical): cd -- dir, cd -P dir, cd -L dir.
       const args = seg.slice(i + 1);
       const dirArg = args.find((a) => !a.startsWith("-"));
-      if (args.some((a) => a.startsWith("-"))) dynBase ??= `${prog} ${args.join(" ")}`;
+      if (!dirArg) dynBase ??= `${prog} ${args.join(" ")}`;
       if (dirArg) targets.push(dirArg);
     }
     if (prog === "git")
@@ -2008,7 +2040,10 @@ function commandTargets(
   const ownPlugin =
     bbSegs.length > 0 &&
     (cmd.match(/(^|[;&|(\s])bb(?=\s)/g) ?? []).length === bbSegs.length &&
-    bbSegs.every((r) => PLUGIN_OWN.has(r?.args.join(" ") ?? "") || bbAllowed(r?.args ?? []));
+    bbSegs.every((r) => {
+      const a = noRedirects(r?.args ?? []);
+      return PLUGIN_OWN.has(a.join(" ")) || bbAllowed(a);
+    });
   if (bbPlugin) out.push({ kind: "zone", what: "bb plugin commands", ...(ownPlugin ? code : {}) });
   const zoneHits = (word: string): Target[] => {
     const hits: Target[] = [];
