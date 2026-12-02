@@ -78,9 +78,17 @@ export function refuseOtherAgentSetup(
 ): void {
   if (!threadId || !pluginThread(rt, threadId)) return;
   const who = threadAgent(rt, threadId);
-  // Security's review of 0.4.7 (high): only on the user's own fresh, clean
-  // command, never on text a worker or desk read elsewhere.
-  if (who.agent && !who.routineOrigin && who.agent !== slug && userCommandBehind(rt, threadId))
+  // Security's reviews of 0.4.7: only the agent's front desk, in a turn that is
+  // the user's own message and read nothing else (a worker's taint does not see
+  // web pages or mail, and a return or wake is not the user's command).
+  const desk = who.agent ? rt.store.get(who.agent)?.agent.frontDesk.threadId : null;
+  if (
+    who.agent &&
+    !who.routineOrigin &&
+    who.agent !== slug &&
+    desk === threadId.trim() &&
+    userCommandTurn(rt, who.agent)
+  )
     return;
   refuseFromPluginThread(rt, threadId, what);
 }
@@ -513,7 +521,13 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
         if (positionals.action === "add") {
           // A note written from an agent's thread is that agent's, never «by the user».
           const fromAgent = !!ctx.threadId && pluginThread(rt, ctx.threadId);
-          const n = await notesSave(rt, { slug, text: rest, by: fromAgent ? "agent" : "user" });
+          const author = fromAgent ? threadAgent(rt, ctx.threadId as string).agent : null;
+          const n = await notesSave(rt, {
+            slug,
+            text: rest,
+            by: fromAgent ? "agent" : "user",
+            from: author && author !== slug ? author : undefined,
+          });
           return out(options.json, n, "Note saved.");
         }
         const view = await notesList(rt, slug);

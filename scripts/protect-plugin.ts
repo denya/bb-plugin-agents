@@ -2773,7 +2773,11 @@ function commandTargets(
       out.push({ kind: "unsandboxed", what: "a script or inline code outside the sandbox" });
   }
   if (GWS_SEND.test(cmd)) out.push({ kind: "send", what: "gws gmail send" });
-  if (MESSAGE_APIS.test(cmd)) out.push({ kind: "send", what: MESSAGE_API });
+  // Security's review of 0.4.7: also the line with quotes taken out and
+  // backslash-newline continuations joined (gog gm''ail send, sh -c 'sendmail …').
+  const plain = cmd.replace(/\\\r?\n/g, " ").replace(/['"]/g, "");
+  if (MESSAGE_APIS.test(cmd) || MESSAGE_APIS.test(plain))
+    out.push({ kind: "send", what: MESSAGE_API });
   // bb commands that start work outside the routine or reach other threads.
   for (const seg of [...segs, ...bodySegs]) {
     const p = realProgram(seg);
@@ -2983,7 +2987,7 @@ const BB_ESCAPE =
   /^(thread (create|spawn|fork|tell|queue)|tasks (dispatch|preset)|automations?( |$)|workflows? (run|start)|agents (say|create|routine|set|bind|trust|own|disown|pause|resume|import)|plugins? (install|uninstall|add|remove|enable|disable))/;
 /** A command that names a messaging API (a bot, a webhook, a mail service). */
 const MESSAGE_APIS =
-  /api\.telegram\.org|\/send(Message|Photo|Document)\b|hooks\.slack\.com|slack\.com\/api\/chat\.|api\.twilio\.com|graph\.facebook\.com|api\.whatsapp|discord(app)?\.com\/api\/webhooks|api\.sendgrid|api\.mailgun|smtp[.:]|smtplib|gmail\.googleapis\.com|api\.resend\.com|api\.postmarkapp\.com|ntfy\.sh|\b(mailto|sms|imessage):|(^|[\s;&|(])(swaks|mutt|neomutt|msmtp|ssmtp|sendmail|shortcuts run)\b|(^|[\s;&|(])mailx?\s+(-s\b|\S+@)|\bgog\b.*\b(gmail|mail)\b.*\b(send|reply|forward)\b|\bssh\b.*\b(mail|mailx|sendmail|msmtp|ssmtp|swaks|mutt)\b|api\.cloudflare\.com\/[^\s'"]*\/email|\bemail\/sending\b/i;
+  /api\.telegram\.org|\/send(Message|Photo|Document)\b|hooks\.slack\.com|slack\.com\/api\/chat\.|api\.twilio\.com|graph\.facebook\.com|api\.whatsapp|discord(app)?\.com\/api\/webhooks|api\.sendgrid|api\.mailgun|smtp[.:]|smtplib|gmail\.googleapis\.com|api\.resend\.com|api\.postmarkapp\.com|ntfy\.sh|\b(mailto|sms|imessage):|(^|[\s;&|(])(swaks|mutt|neomutt|msmtp|ssmtp|sendmail|s-nail|shortcuts run)\b|(^|[\s;&|(])mailx?\s+(-s\b|\S+@)|\bgog\b(\s+--?[\w-]+(=\S+|\s+[^\s-]\S*)?)*\s+(gmail|mail)\s+(drafts\s+)?(send|reply|forward)\b|smtps?:\/\/|--mail-rcpt\b|\bssh\b.*\b(mail|mailx|sendmail|msmtp|ssmtp|swaks|mutt)\b|api\.cloudflare\.com\/[^\s'"]*\/email|\bemail\/sending\b/i;
 const MESSAGE_API = "a messaging API (bot, webhook or mail service)";
 /** Words of a tool that deletes the owner's data. */
 const DESTROY_WORDS =

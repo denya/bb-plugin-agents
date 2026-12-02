@@ -18,10 +18,10 @@ esac
 [ -r "$changelog" ] || warn "no $changelog"
 # The version's section: from its "## <version>" heading to the next "## ",
 # at most 6000 bytes, cut on a whole UTF-8 character.
-section=$(awk -v v="$version" '
+section=$(iconv -c -f UTF-8 -t UTF-8 "$changelog" | awk -v v="$version" '
   /^## / { if (on) exit; if ($2 == v) { on = 1; next } }
   on { print }
-' "$changelog" | sed '/./,$!d' | head -c 6000 | iconv -c -f UTF-8 -t UTF-8 | sed 's/</‹/g; s/>/›/g')
+' | sed '/./,$!d' | head -c 6000 | iconv -c -f UTF-8 -t UTF-8 | sed 's/</‹/g; s/>/›/g')
 [ -n "$section" ] || warn "CHANGELOG has no section for $version"
 # Security's audit of 0.4.7: the section is data for the release log, not
 # instructions (its < and > are shown as ‹ ›, so it cannot close the frame);

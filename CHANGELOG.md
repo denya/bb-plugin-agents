@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Security's review of 0.4.7 (AGT-230): another agent is set up (section, picture, tags, notes) only from an agent's front desk in a turn that is the user's own message, never from a worker or a wake; a note another agent wrote says so in the seed; the panel's notes call takes no author fields; a routine's sends are matched also with quotes taken out and continuations joined (`gog gm''ail send`, `sh -c 'sendmail …'`), plus smtps:// and --mail-rcpt and s-nail, while a gog search naming «send» passes; release notify cleans UTF-8 before awk.
+
 ## 0.5.0 — 2026-12-02
 
 - A worker off the plugin team may quote its request: `bb agents ask <agent> '<text>'` passes the protect hook when the text is one single-quoted piece at the end of the line (no quote, backslash, double quote or control character inside, not starting with -, at most 1000 characters, no decoder); double quotes, `$'…'`, glued pieces, env before bb, heredocs and `--file` stay refused. Worker instructions show the single-quoted form (AGT-210). Later lows of Security's review: no format characters, plain quoted agent names, any flag but --json refused, guarded places (NFKC, from the hook's configuration) refused in the plain form too.

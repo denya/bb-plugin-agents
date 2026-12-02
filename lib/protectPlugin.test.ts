@@ -1767,3 +1767,16 @@ test("0.4.7 (Security): routine sends through gog flags, gog drafts, ssh pipes a
   for (const c of ["rg mail lib", "gog gmail search 'from:x'"])
     expect(sh(c, moversRoutine)).toBe(0);
 });
+
+test("AGT-230: routine sends through quotes, continuations, sh -c, smtps and s-nail are caught; a gog search is not a send", () => {
+  for (const c of [
+    "gog gm''ail send --to a@b.c",
+    "gog gmail \\\nsend --to a@b.c",
+    "bash -c 'sendmail a@b.c < m'",
+    `sh -c "msmtp a@b.c"`,
+    "curl smtps://smtp.example.org --mail-rcpt a@b.c -T m",
+    "s-nail -s hi a@b.c",
+  ])
+    expect(sh(c, moversRoutine)).toBe(2);
+  expect(sh("gog gmail search 'send'", moversRoutine)).toBe(0);
+});
