@@ -18,6 +18,8 @@ export interface HouseStatus {
   done: StatusRow[];
   running: StatusRow[];
   next: StatusRow[];
+  /** Routine runs finished in 24 h: counted, not listed. */
+  routineRunsDone: number;
 }
 
 export interface AgentInput {
@@ -33,7 +35,7 @@ const NEXT_MAX = 10;
 
 /** Pure: the agents' state at `now`. Archived agents are left out. */
 export function houseStatus(agents: readonly AgentInput[], now: number): HouseStatus {
-  const s: HouseStatus = { waits: [], done: [], running: [], next: [] };
+  const s: HouseStatus = { waits: [], done: [], running: [], next: [], routineRunsDone: 0 };
   for (const a of agents) {
     if (a.archived) continue;
     const byRef = new Map(a.tasks.map((t) => [t.ref, t]));
@@ -45,9 +47,10 @@ export function houseStatus(agents: readonly AgentInput[], now: number): HouseSt
         text: w.text,
       });
     for (const t of a.tasks) {
-      if (t.state === "done" && t.finishedAt && now - Date.parse(t.finishedAt) < DAY)
-        s.done.push({ agent: a.name, title: t.title, at: t.finishedAt });
-      else if (isLive(t) && t.state !== "needs_you")
+      if (t.state === "done" && t.finishedAt && now - Date.parse(t.finishedAt) < DAY) {
+        if (t.routine) s.routineRunsDone++;
+        else s.done.push({ agent: a.name, title: t.title, at: t.finishedAt });
+      } else if (isLive(t) && t.state !== "needs_you")
         s.running.push({ agent: a.name, title: t.title, at: t.startedAt ?? t.createdAt });
       else if (t.state === "queued") s.next.push({ agent: a.name, title: t.title, at: null });
     }
@@ -75,21 +78,29 @@ const hhmm = (iso: string | null, tz: string) =>
       }).format(new Date(iso))
     : "";
 
-/** Plain text for the CLI: four short sections, empty ones say «none». */
+const TEXT_ROWS = 10;
+
+/** Plain text for the CLI: four short sections, at most 10 rows each; empty ones say «none». */
 export function statusText(s: HouseStatus, tz: string): string {
   const part = (head: string, rows: StatusRow[], when: boolean) =>
     [
       `${head} (${rows.length})`,
       ...(rows.length
-        ? rows.map(
-            (r) =>
-              `  ${r.agent}: ${r.title}${when && r.at ? ` · ${hhmm(r.at, tz)}` : r.at === null && head === "Next" ? " · queued" : ""}${r.text ? `\n    ${r.text}` : ""}`,
-          )
+        ? rows
+            .slice(0, TEXT_ROWS)
+            .map(
+              (r) =>
+                `  ${r.agent}: ${r.title}${when && r.at ? ` · ${hhmm(r.at, tz)}` : r.at === null && head === "Next" ? " · queued" : ""}${r.text ? `\n    ${r.text}` : ""}`,
+            )
         : ["  none"]),
+      ...(rows.length > TEXT_ROWS
+        ? [`  … and ${rows.length - TEXT_ROWS} more (--json lists all)`]
+        : []),
     ].join("\n");
   return [
     part("Waits on you", s.waits, true),
-    part("Done in 24 h", s.done, true),
+    part("Done in 24 h", s.done, true) +
+      (s.routineRunsDone ? `\n  plus ${s.routineRunsDone} routine run(s)` : ""),
     part("Running", s.running, true),
     part("Next", s.next, true),
   ].join("\n");
