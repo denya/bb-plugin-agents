@@ -1,8 +1,8 @@
 // Replies to an earlier chat message (Telegram-style): which work a reply
 // continues, and the quote the reply keeps. Pure, so the rules are tested.
 
-import { wakeRefOf } from "./ids.ts";
 import type { PublicEntry, ReplyQuote, Task } from "./types.ts";
+import { wakeRefOf } from "./wakeRef.ts";
 
 /** Longest quote kept on a reply and given to the front desk. */
 export const QUOTE_MAX = 300;
