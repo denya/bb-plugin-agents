@@ -2165,8 +2165,8 @@ function joinsBounded(bare: string): boolean {
       // subquery is refused (it would hide a self-join).
       const next = toks[i + 1];
       if (t === "join" && next === "(") return false;
-      if (t === "from") tables[depth] = [];
-      const list = (tables[depth] ??= []);
+      if (t === "from" || !tables[depth]) tables[depth] = [];
+      const list = tables[depth] as string[];
       if (next && next !== "(") {
         const name = next.split(".").at(-1) as string;
         if (list.includes(name)) return false;
