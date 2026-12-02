@@ -20,9 +20,18 @@ const DESTROY =
 /** UI work that names an action without doing it («payment form UI», «send button styling»). */
 const UI_WORK =
   /\b(ui|ux|button|form|component|screen|layout|styling|style|icon|label|copy|text field|mockup|design)\b|(кнопк|форм[ау]|экран|макет|стил|иконк)/iu;
-/** Removing someone from a group or chat reaches them. */
+/** Removing someone from a group or chat reaches them (not «remove stale entries from the chat cache»). */
 const REMOVE_PERSON =
-  /\bremove\b[^.]{0,40}\bfrom (the |a )?(group|chat|channel|team)\b|(удали|исключи)[\p{L} ]{0,30}из (группы|чата|канала)/iu;
+  /\bremove\s+(\p{Lu}\p{Ll}+|(the |a |that |this )?(user|member|person|participant|guest|admin)s?|them|\S+@\S+)\b[^.]{0,40}\bfrom (the |a |our )?(group|chat|channel|team)\b|(удали|исключи)\s+(\p{Lu}\p{Ll}+|участник\p{L}*|пользовател\p{L}*|его|её|их)[\p{L} ]{0,30}из (группы|чата|канала)/u;
+/**
+ * Security's delta review of 780181ae (medium): someone the item names as the one it
+ * reaches — UI words («the design», «макет») do not cancel a send that has one.
+ */
+const ADDRESSEE =
+  /\b(to|with|for)\s+(the |a |my |our )?(\p{Lu}\p{Ll}+|client|customer|landlord|school|teacher|them|\S+@\S+)|\b(send|email|e-mail|message|text|reply to|forward|dm|write to|call)\s+(\p{Lu}\p{Ll}+|the client|the customer|\S+@\S+)|(отправь|напиши|ответь|сообщи|перешли|пошли)\s+(\p{L}+\s+){0,2}?(\p{Lu}\p{Ll}+|клиент\p{L}*|ему|ей|им)|на (письмо|сообщение)\s+\p{Lu}\p{Ll}+/u;
+/** A letter or a message as the thing to write («напиши письмо Анне», "write an email"). */
+const LETTER =
+  /\b(write|draft and send|send)\s+(an? |the )?(e-?mail|letter|message|reply)\b|(напиши|ответь на|отправь)\s+(письмо|сообщение|ответ)/iu;
 
 /**
  * Security's verdict on 04a71134 (medium): a negated action is not granted («draft a
@@ -33,7 +42,7 @@ const NEGATED =
   /\b(do\s+not|don['’]?t|never|not|no|without)\s+((the|a|an|any|to|be)\s+)?[\p{L}-]+|(?<![\p{L}\p{N}_])(не|без|нельзя)\s+([\p{L}-]+)/giu;
 
 /** Security's verdict on 59dc8f52 (low, R1): a send to someone named is a send, UI or not. */
-const ADDRESSEE =
+const SENT_TO =
   /\b(send|e-?mail|forward|reply|message|text)\b[^.]{0,60}\bto\s+(the\s+)?(\p{Lu}\p{Ll}|client|customer|\S+@)|(?<![\p{L}\p{N}_])(отправ|перешл|напиш)[\p{L}]*[^.]{0,60}(клиент|\p{Lu}\p{Ll})/u;
 
 export function grantsOfItem(text: string): Grant[] {
@@ -41,9 +50,10 @@ export function grantsOfItem(text: string): Grant[] {
   const out: Grant[] = [];
   if (REMOVE_PERSON.test(t)) out.push("people");
   // Names need their capital letter; verbs match in any case.
+  const verb = PEOPLE.test(t) || PEOPLE.test(t.toLowerCase());
+  const reaches = ADDRESSEE.test(t) || SENT_TO.test(t);
   if (
-    (PEOPLE.test(t) || PEOPLE.test(t.toLowerCase())) &&
-    (!UI_WORK.test(t) || ADDRESSEE.test(t)) &&
+    ((verb && (!UI_WORK.test(t) || reaches)) || (LETTER.test(t) && reaches)) &&
     !out.includes("people")
   )
     out.push("people");
