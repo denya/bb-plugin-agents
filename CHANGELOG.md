@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.10 — 2026-12-02
+
+- Security's review of 0.5.9 (critical): the protect hook's own files can no longer be switched off through a folder above them (`rm -rf ~/.claude/hooks`, `mv ~/.claude …`), another letter case or `..`; the agents' task records (where grants come from) are in that zone too; the tamper zone is judged before a delete ban.
+- Only real actions toward people need the user's yes in `authorised` (writing tests, translating, clearing a cache are technical); an item can name two bans; an item the check refuses no longer stops the work — it starts without that grant.
+- osascript, Shortcuts and gh are ordinary work (a public gist or a new repo is publishing); a cancelled meeting or a removed chat member reaches people; clearing a memory cannot be undone; marking messages read and Notion page trash pass.
+- A recursive delete (`rm -r`, `find -delete`, `rsync --delete`) outside the work's folder and temp is a delete that cannot be undone.
+- The installer refuses a hook build that fails `--self-test` (fixed ban and tamper vectors); an agent's thread gets an explicit allow for work outside the bans; the refusal text names the three bans.
+- Agent VM: no SVG downloads; a picture's extension comes from its content type.
+
 ## 0.5.9 — 2026-12-02
 
 - Security's review of 0.5.9: a thread an agent's worker or a routine spawned works for that agent (its bans and grants), never as the user's ordinary thread; the hook's own memory of threads is in its protected zone, and a remembered answer with no agent is read as routine work; agents_peek opens only Claude Code and Codex transcript files (.jsonl) by their resolved path.

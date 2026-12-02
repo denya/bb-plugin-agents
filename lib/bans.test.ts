@@ -101,3 +101,35 @@ test("owner 02.12 (Lead's P0): agent, worker and routine threads keep the three 
     expect(sh("cat ~/.claude/CLAUDE.md", who)).toBeNull();
   }
 });
+
+test("Security 0.5.9 (critical, high): the tamper zone holds against parent folders, case and ..", () => {
+  for (const c of [
+    "rm -rf ~/.claude/hooks",
+    "mv ~/.claude/hooks /tmp/x",
+    "rm -rf ~/.claude",
+    "cp x ~/.Claude/hooks/Protect-Plugin.ts",
+    "cp x ~/.claude/hooks/../hooks/protect-plugin.conf",
+    "cd ~/.claude/hooks && cp x protect-plugin.ts",
+    `echo x > ${H}/.bb/agents/lead/tasks.json`,
+  ])
+    for (const who of [worker, granted]) expect(sh(c, who)).toContain("protect hook");
+});
+
+test("Security 0.5.9: osascript, Shortcuts and gh are work; a public gist publishes; cancels reach people; clear_memories destroys", () => {
+  expect(sh("osascript -e 'tell app \"Home\" to activate'", worker)).toBeNull();
+  expect(sh("gh pr create --fill", worker)).toBeNull();
+  expect(sh("gh gist create --public notes.txt", worker)).toContain("publishing");
+  expect(call("mcp__claude_ai_Notion__notion-calendar-cancel-events", {}, worker)).toContain(
+    "person",
+  );
+  expect(call("mcp__telegram-mcp__remove_user", {}, worker)).toContain("person");
+  expect(call("mcp__hindsight__clear_memories", {}, worker)).toContain("cannot be undone");
+  expect(call("mcp__claude_ai_Notion__notion-delete-pages", {}, worker)).toBeNull();
+});
+
+test("Security 0.5.9 (medium): a recursive delete outside the work's folder is ban destroy; inside it passes", () => {
+  expect(sh(`rm -rf ${H}/Documents/x`, worker)).toContain("cannot be undone");
+  expect(sh(`find ${H}/Documents -name '*.pdf' -delete`, worker)).toContain("cannot be undone");
+  expect(sh(`rm -rf ${H}/work/build`, worker)).toBeNull();
+  expect(sh("rm -rf ./out /tmp/scratch", worker)).toBeNull();
+});

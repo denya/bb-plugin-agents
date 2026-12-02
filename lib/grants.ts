@@ -4,29 +4,36 @@
 
 export type Grant = "people" | "publish" | "destroy";
 
+// Security's review of 0.5.9 (high): an action that reaches someone, not a bare verb
+// («write tests», «translate», «clear the cache» are technical work).
 // Payments and orders commit the user to a third party: they need the user's yes too.
 const PEOPLE =
-  /\b(pay|payment|purchase|checkout|order|buy|transfer|send|reply|forward|message|e-?mail|mail|post|tweet|call|invite|share|comment|dm|sms|whatsapp|telegram)\w*|(оплат|заплат|купи|закаж|оформи заказ|перевед|отправ|написа|ответ|перешл|переслат|сообщени|письм|позвон|пригла|поделит|опубликуй пост|в\s+(telegram|телеграм|whatsapp|ватсап|почту))/iu;
+  /\b(pay|payment|purchase|checkout|place (the |an )?order|buy|wire|transfer money|send|reply to|forward|e-?mail (to|the|them)|tweet|invite|dm|sms)\b|\b(message|write|reply) (to )?(the |a )?(client|customer|landlord|school|teacher|them|\w+@)|(оплат|заплат|купи|закаж|оформи заказ|переведи деньги|отправ|перешл|переслат|позвон|пригласи|напиши (клиент|ему|ей|им|школ|учител)|ответь (клиент|ему|ей|им|школ|учител)|в\s+(telegram|телеграм|whatsapp|ватсап|почту))/iu;
 const PUBLISH =
-  /\b(publish|public|gist|release to npm|npm publish)\w*|(опубликова|опубликуй|публичн)/iu;
+  /\b(publish|make (it )?public|public gist|gist create|npm publish|post (a |the )?tweet)\b|(опубликова|опубликуй|сделай публичн)/iu;
 const DESTROY =
-  /\b(delete|remove|erase|wipe|purge|destroy|drop|truncate)\w*|(удал|стере|стира|очист|снес)/iu;
+  /\b(delete|erase|wipe|purge|destroy|drop (the )?table|truncate)\b|(удали|удалить|стереть|сотри|снеси)/iu;
 
-/** Which ban an authorised item names (null: technical work). */
-export function grantOfItem(text: string): Grant | null {
+/** Every ban an authorised item names ([]: technical work). */
+export function grantsOfItem(text: string): Grant[] {
   const t = text.normalize("NFC");
-  if (DESTROY.test(t)) return "destroy";
-  if (PUBLISH.test(t)) return "publish";
-  if (PEOPLE.test(t)) return "people";
-  return null;
+  const out: Grant[] = [];
+  if (PEOPLE.test(t)) out.push("people");
+  if (PUBLISH.test(t)) out.push("publish");
+  if (DESTROY.test(t)) out.push("destroy");
+  return out;
+}
+
+/** The first ban an item names (null: technical work). */
+export function grantOfItem(text: string): Grant | null {
+  return grantsOfItem(text)[0] ?? null;
 }
 
 /** The ban classes a list of authorised items grants. */
 export function grantsOfItems(items: readonly string[]): Grant[] {
   const out = new Set<Grant>();
   for (const a of items) {
-    const g = grantOfItem(a);
-    if (g) out.add(g);
+    for (const g of grantsOfItem(a)) out.add(g);
   }
   return [...out];
 }

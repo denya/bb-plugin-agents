@@ -404,6 +404,28 @@ async function briefFooter(
  * own message. A wake may carry on only what the user already authorised for
  * the woken work (a restart on another model); it never adds to it.
  */
+/**
+ * AGT-268 (design decision 6): the authorised items that hold. Technical items always;
+ * items that name a ban only when the user's own turn, their verified words or a wake
+ * of approved work cover them. A ban item that does not hold is dropped, never a refusal.
+ */
+export async function grantedItems(
+  rt: Runtime,
+  slug: string,
+  authorised: readonly string[] | undefined,
+): Promise<string[]> {
+  const all = (authorised ?? []).map((a) => a.trim()).filter(Boolean);
+  const bans = banItems(all);
+  if (!bans.length) return all;
+  try {
+    await approveForTurn(rt, slug, bans);
+    assertMayAuthorise(rt, slug, bans);
+    return all;
+  } catch {
+    return all.filter((a) => !bans.includes(a));
+  }
+}
+
 export function assertMayAuthorise(
   rt: Runtime,
   slug: string,
@@ -482,12 +504,12 @@ export async function startTask(
   // AGT-133: no new work under the emergency pause.
   const paused = pauseReason(rt, slug);
   if (paused) throw new Error(`Refused: ${paused}.`);
-  // AGT-268: only items that name a ban (people, publish, destroy) need approval.
-  await approveForTurn(rt, slug, banItems(args.authorised));
+  // AGT-268: only items that name a ban (people, publish, destroy) need approval, and a
+  // refused one never stops the work (design decision 6): it starts without that grant.
+  args = { ...args, authorised: await grantedItems(rt, slug, args.authorised) };
   // AGT-103: the approval check lets the queue go; the pause may have come meanwhile.
   const pausedSince = pauseReason(rt, slug);
   if (pausedSince) throw new Error(`Refused: ${pausedSince}.`);
-  assertMayAuthorise(rt, slug, banItems(args.authorised));
   const record = rt.store.require(slug);
   // B-200 (Security's audit H5): the write path is checked before anything
   // starts, a matter's successor or follow-up included.
@@ -780,7 +802,18 @@ export async function tellTask(
 ): Promise<{ state: string; note?: string }> {
   // Approvals travel on a follow-up only from the user's own message, never from a
   // wake (it could move one task's approval to another).
-  await approveForTurn(rt, slug, banItems(args.authorised));
+  // A follow-up carries a ban grant only on the user's own turn or their verified words,
+  // never from a wake (it could move one task's approval to another); dropped, not refused.
+  {
+    const all = (args.authorised ?? []).map((a) => a.trim()).filter(Boolean);
+    const bans = banItems(all);
+    if (bans.length) {
+      await approveForTurn(rt, slug, bans).catch(() => undefined);
+      const own = turnEntry(rt, slug)?.sender.kind === "user";
+      if (!own && !approvedInTurn(rt, slug, bans))
+        args = { ...args, authorised: all.filter((a) => !bans.includes(a)) };
+    }
+  }
   // 0.3.2 (Security, critical): whatever path reaches here (a tool call, a
   // matter's next use), routine lineage never steers code work outside the
   // folders bound to the routine's agent.
@@ -789,14 +822,7 @@ export async function tellTask(
     const ban = routineBannedTask(rt.store.task(slug, args.ref), boundFolders(rt, root));
     if (ban) throw new Error(ban);
   }
-  if (
-    banItems(args.authorised).length &&
-    turnEntry(rt, slug)?.sender.kind !== "user" &&
-    !approvedInTurn(rt, slug, banItems(args.authorised))
-  )
-    throw new Error(
-      "Refused: this turn is not the user's own message, so a follow-up cannot carry outside actions. Send it without `authorised`, or ask the user.",
-    );
+
   const task = requireTask(rt, slug, args.ref);
   if (task.route)
     throw new Error(

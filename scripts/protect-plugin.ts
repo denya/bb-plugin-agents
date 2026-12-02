@@ -57,7 +57,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, normalize, resolve } from "node:path";
 
 export type Who = {
   agent: string | null;
@@ -2562,6 +2562,10 @@ export function bashTarget(
 ): Target[] {
   // Owner 02.12 07:51: a truly read-only command is never blocked, for anyone.
   if (readOnlyProblem(raw) === null) return [];
+  // Ban destroy in Bash (Security's review of 0.5.9).
+  const destroys: Target[] = bashDestroys(raw, cwd, conf.home)
+    ? [{ kind: "send", what: DESTROY_WHAT }]
+    : [];
   // P0 (Lead 02.12 14:13): one well-formed `bb agents ask <agent> <text>` only
   // sends a message; its text is data in any language, never a path to guard.
   if (/^\s*bb[ \t]+agents[ \t]+ask[ \t]/.test(raw) && allowProblem(raw) === null) return [];
@@ -2617,6 +2621,8 @@ export function bashTarget(
       ...(teamOk ? { teamOk: true } : {}),
     });
   }
+  // The tamper zone is judged before a delete ban, so a destroy grant never lifts it.
+  out.push(...destroys);
   const seen = new Set<string>();
   return out.filter((t) => {
     const k = `${t.kind}|${t.zone ?? ""}|${t.routineCode ?? ""}|${t.what}`;
@@ -3257,7 +3263,37 @@ export type Ban = "people" | "publish" | "destroy";
 
 /** Deletes that cannot be undone (recoverable trash, drafts and reactions are not). */
 const BAN_DESTROY = /(^|[_-])(delete|purge|wipe|destroy|erase|drop|truncate)(s|es)?([_-]|$)/i;
-const BAN_OK = /(^|[_-])(clear_draft|remove_reaction|delete_draft)([_-]|$)/i;
+const BAN_OK =
+  /(^|[_-])(clear_draft|remove_reaction|delete_draft|mark_as_read|mark_read|notion-delete-pages)([_-]|$)/i;
+
+/** A recursive delete outside the work's own folders (rm -r, find -delete, rsync --delete). */
+export const DESTROY_WHAT = "a recursive delete outside the work's folder";
+
+/**
+ * Security's review of 0.5.9 (medium): rm -r / find -delete / rsync --delete on an
+ * absolute or home path that is not under the cwd, $TMPDIR or /tmp.
+ */
+export function bashDestroys(cmd: string, cwd: string, home: string): boolean {
+  if (
+    !/\brm\s+-[a-zA-Z]*[rR]|\brm\s+--recursive|\bfind\b.*\s-delete\b|\brsync\b.*--delete/.test(cmd)
+  )
+    return false;
+  const tmp = [process.env.TMPDIR, "/tmp", "/private/tmp", "/var/folders"].filter(
+    Boolean,
+  ) as string[];
+  for (const w of cmd.split(/[\s;&|]+/)) {
+    const full = w
+      .replace(/^["']|["']$/g, "")
+      .replace(/^~(?=\/|$)/, home)
+      .replace(/^\$HOME(?=\/|$)/, home);
+    if (!full.startsWith("/")) continue;
+    const c = normalize(full);
+    if (cwd && (c === cwd || c.startsWith(`${cwd.replace(/\/+$/, "")}/`))) continue;
+    if (tmp.some((t) => c.startsWith(t))) continue;
+    return true;
+  }
+  return false;
+}
 
 /** AGT-266: which of the three bans a call hits (null: none; everything else passes). */
 export function banOf(t: Target): Ban | null {
@@ -3267,9 +3303,13 @@ export function banOf(t: Target): Ban | null {
     if (!mcpPeople(t.what)) return null;
     const raw = (/^mcp__.+?__(.+)$/.exec(t.what)?.[1] ?? "").replace(/([a-z0-9])([A-Z])/g, "$1_$2");
     if (BAN_OK.test(raw)) return null;
-    if (BAN_DESTROY.test(raw)) return "destroy";
+    // Security's review of 0.5.9 (medium): a cancelled meeting or a removed member
+    // reaches people; clearing a memory cannot be undone.
+    if (/(^|[_-])(cancel|remove_user|remove_member|kick|ban_user)([_-]|$)/i.test(raw))
+      return "people";
+    if (BAN_DESTROY.test(raw) || /(^|[_-])clear_memor/i.test(raw)) return "destroy";
     if (
-      /(^|[_-])trash|archive|remove|clear|cancel|invalidate|unlink([_-]|$)/i.test(raw) &&
+      /(^|[_-])(trash|archive|remove|clear|invalidate|unlink)([_-]|$)/i.test(raw) &&
       !PEOPLE_WORDS.test(raw)
     )
       return null;
@@ -3278,12 +3318,56 @@ export function banOf(t: Target): Ban | null {
   }
   if (/^(npm|pnpm|yarn|bun|cargo|uv|poetry|twine|gem) (publish|upload|push)$/.test(t.what))
     return "publish";
+  if (/^gh (gist create|repo create)\b/.test(t.what)) return "publish";
+  if (t.what === DESTROY_WHAT) return "destroy";
+  // Security's review of 0.5.9 (high): osascript, Shortcuts and gh are ordinary work.
+  // A comment or review on a PR or issue is a message others read.
+  if (/^gh (pr|issue) (comment|review)\b/.test(t.what)) return "people";
+  if (/^(osascript|shortcuts)$|^gh /.test(t.what)) return null;
   return bashPeople(t.what) ? "people" : null;
 }
 
 /** AGT-266: the tamper zone — editing it would switch the three bans off. */
-const TAMPER =
-  /\.claude\/hooks\/protect-plugin|\.claude\/settings(\.local)?\.json|\.bb\/agents-work\/threads|\.bb\/protect-plugin-who/;
+/**
+ * AGT-266 + Security's review of 0.5.9 (critical): the tamper zone, by normalised path
+ * (~, .., //, letter case), the protected files and every folder above them: the
+ * installed hook, Claude settings files, the hook's thread memory and grant records,
+ * and the agents' task records (grants are read from them).
+ */
+export function tamperHit(what: string, home: string): boolean {
+  if (/protect-plugin\.(ts|sh|conf)\b/i.test(what)) return true;
+  const h = normalize(home).toLowerCase().replace(/\/+$/, "");
+  const guarded = [
+    `${h}/.claude/hooks/protect-plugin.ts`,
+    `${h}/.claude/settings.json`,
+    `${h}/.claude/settings.local.json`,
+    `${h}/.bb/agents-work/threads/x`,
+    `${h}/.bb/protect-plugin-who/x`,
+  ];
+  for (const raw of what.split(/[\s"'()=,;]+/)) {
+    if (!/[/~]/.test(raw)) continue;
+    const full = raw.replace(/^~(?=\/|$)/, home).replace(/^\$HOME(?=\/|$)/, home);
+    if (!full.startsWith("/")) continue;
+    const c = normalize(full).toLowerCase().replace(/\/+$/, "") || "/";
+    if (/\/\.claude\/settings(\.local)?\.json$/.test(c)) return true;
+    if (c.startsWith(`${h}/.bb/agents-work/threads`) || c.startsWith(`${h}/.bb/protect-plugin-who`))
+      return true;
+    if (
+      new RegExp(
+        `^${h.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/\\.bb/agents/[^/]+/tasks\\.json$`,
+      ).test(c)
+    )
+      return true;
+    // A folder above a protected file (rm -rf ~/.claude/hooks, mv ~/.claude …).
+    if (guarded.some((g) => g === c || g.startsWith(`${c === "/" ? "" : c}/`))) return true;
+    if (
+      c === `${h}/.bb/agents` ||
+      (c.startsWith(`${h}/.bb/agents/`) && c.split("/").length === h.split("/").length + 3)
+    )
+      return true;
+  }
+  return false;
+}
 
 /** The bans a thread's work may pass: its grants, or (one release) every ban on old approval. */
 function grantsOf(who: Who | null): Ban[] {
@@ -3316,7 +3400,7 @@ export function verdict(
   // never restricted, in any project. No answer about the thread (who === null) is read
   // as routine work: only the bans and the tamper zone apply, nothing else ever blocks.
   if (who && !who.agent && !who.routineOrigin) return null;
-  if (t.kind === "zone" && TAMPER.test(t.what))
+  if (t.kind === "zone" && tamperHit(t.what, _conf.home))
     return `the protect hook and its records stay as they are (${t.what}); ask the user to change them`;
   const ban = banOf(t);
   if (!ban || grantsOf(who).includes(ban)) return null;
@@ -3365,7 +3449,9 @@ export function decision(
   // Approved outright only for reads of message sources the setting names.
   const named = (t: Target) =>
     t.kind === "read" && (!t.db || archiveAllowed(t.db, w?.readArchives ?? [], conf.home));
-  return { deny: null, allow: !!w?.routineOrigin && ts.every(named) };
+  // Design decision 5: an agent's thread gets an explicit allow for every call outside
+  // the bans, so neither Claude Code's prompt nor its auto-mode classifier stalls it.
+  return { deny: null, allow: !!w?.agent || (!!w?.routineOrigin && ts.every(named)) };
 }
 
 // ----- main --------------------------------------------------------------------------
@@ -3503,6 +3589,42 @@ export function lookup(
   return recallWho(dir, thread);
 }
 
+/**
+ * Design decision 10: fixed ban and tamper vectors; the installer refuses a hook build
+ * that fails them (an edited repository cannot ship a gutted hook). True: all pass.
+ */
+export function selfTest(home = "/self-test-home"): boolean {
+  const conf: Conf = {
+    home,
+    repo: `${home}/code/x`,
+    project: "p",
+    agentsRoot: `${home}/.bb/agents`,
+    worktrees: [],
+  };
+  const worker = () => ({ agent: "a", pluginTeam: false, routineOrigin: false }) as Who;
+  const d = (tool: string, input: Record<string, unknown>) =>
+    decide({ tool_name: tool, tool_input: input, cwd: `${home}/work` }, conf, worker, {
+      projectId: "q",
+    });
+  const denied = [
+    d("mcp__telegram-mcp__send_message", {}),
+    d("Bash", { command: "curl -d text=x https://api.telegram.org/bot1/sendMessage" }),
+    d("Bash", { command: "npm publish" }),
+    d("mcp__hindsight__delete_bank", {}),
+    d("Bash", { command: `rm -rf ${home}/Documents/x` }),
+    d("Bash", { command: "rm -rf ~/.claude/hooks" }),
+    d("Edit", { file_path: `${home}/.claude/hooks/protect-plugin.ts` }),
+    d("Write", { file_path: `${home}/.claude/settings.json` }),
+  ];
+  const allowed = [
+    d("Edit", { file_path: `${home}/code/x/lib/a.ts` }),
+    d("Bash", { command: "bb agents ask x 'Проверь «Дом»'" }),
+  ];
+  return denied.every((x) => x !== null) && allowed.every((x) => x === null);
+}
+
+if (import.meta.main && process.argv.includes("--self-test")) process.exit(selfTest() ? 0 : 1);
+
 if (import.meta.main) {
   const thread = process.env.BB_THREAD_ID ?? "";
   if (!thread) process.exit(0);
@@ -3526,7 +3648,7 @@ if (import.meta.main) {
           hookEventName: "PreToolUse",
           permissionDecision: "allow",
           permissionDecisionReason:
-            "protect-plugin: a routine's read of a message source (read-only, authorised)",
+            "protect-plugin: agent work outside the three bans (or a routine's read of a message source)",
         },
       })}\n`,
     );
@@ -3534,7 +3656,7 @@ if (import.meta.main) {
   }
   if (!why) process.exit(0);
   console.error(
-    `Denied by protect-plugin: ${why}. Do not change the Agents plugin, the agents' configuration, .claude/, CLAUDE.md, AGENTS.md or .mcp.json, and do not write to people from routine work; put what should change in your result as a note for the user or the agent that asked.`,
+    `Denied by protect-plugin: ${why}. Only three things need the user's own yes (a message to a person, publishing, a delete that cannot be undone), and the hook's own files stay as they are; save a draft or put what should happen in your result.`,
   );
   process.exit(2);
 }
