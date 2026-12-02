@@ -182,11 +182,8 @@ export async function peek(rt: Runtime, slug: string, args: PeekArgs): Promise<s
 
   const threadId = parseThreadSource(args.source);
   if (threadId) {
-    if (boundAgent(rt, threadId) !== slug)
-      return wrap({
-        refused:
-          "Only threads bound to you can be read. The user binds a thread to you in its menu.",
-      });
+    // Owner 02.12 14:54: an agent reads any of the user's own BB threads, read-only,
+    // bound or not (secrets are masked below).
     const t = await rt.sdk.threads.get({ threadId }).catch(() => null);
     if (!t || t.deletedAt) return wrap({ refused: "That thread does not exist." });
     // BB serves at most 100 events a page: walk back from the newest.
@@ -228,20 +225,14 @@ export async function peek(rt: Runtime, slug: string, args: PeekArgs): Promise<s
     });
   if (row.path.endsWith(".zst"))
     return wrap({ refused: "That transcript is compressed; a worker can read it." });
-  const folders = rt.store
-    .require(slug)
-    .agent.bindings.map((b) => b.path)
-    .filter((p): p is string => typeof p === "string" && p.length > 0);
-  if (!folders.length)
-    return wrap({ refused: "You have no bound folders, so no local session can be read." });
-  let inFolder = false;
-  for (const f of folders) if (await inside(f, row.cwd)) inFolder = true;
+  // Owner 02.12 14:54: any of the user's local sessions, read-only, bound folder or not;
+  // the transcript must still be one of Claude Code's or Codex's own.
   const root =
     m[1] === "claude"
       ? join(homedir(), ".claude", "projects")
       : process.env.CODEX_HOME || join(homedir(), ".codex");
-  if (!inFolder || !(await inside(root, row.path)))
-    return wrap({ refused: "That session is outside your bound folders." });
+  if (!(await inside(root, row.path)))
+    return wrap({ refused: "That is not a Claude Code or Codex transcript." });
   const lines = await tailLines(row.path, PEEK_LIMITS.tailBytes).catch(() => null);
   if (!lines) return wrap({ refused: "The transcript could not be read." });
   markTainted(rt, slug);
