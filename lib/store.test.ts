@@ -115,13 +115,65 @@ describe("Store", () => {
     expect(store.get("sandbox-b")).toBeDefined();
   });
 
+  test("B-220: old exchanges.json is migrated at load (receipt vs answer), the old file kept", async () => {
+    const root = await mkdtemp(join(tmpdir(), "agents-mig-"));
+    const first = new Store(root);
+    await first.loadAll();
+    await first.create(agent("sandbox-a"), "");
+    await first.create(agent("sandbox-b"), "");
+    const askedAt = new Date(Date.now() - 2 * 3_600_000).toISOString();
+    const old = (id: string, state: string, over: Record<string, unknown> = {}) => ({
+      id,
+      to: "sandbox-b",
+      text: "q",
+      depth: 1,
+      chain: ["sandbox-a", "sandbox-b"],
+      wake: true,
+      state,
+      askedAt,
+      answered: state === "answered",
+      results: 0,
+      ...over,
+    });
+    await writeFile(
+      join(root, "sandbox-a", "exchanges.json"),
+      JSON.stringify({
+        schema: 1,
+        items: [old("x_receipt", "answered"), old("x_answer", "answered"), old("x_stale", "sent")],
+      }),
+    );
+    await writeFile(
+      join(root, "sandbox-b", "tasks.json"),
+      JSON.stringify({
+        schema: 1,
+        tasks: [{ ref: "t_live01", state: "running", exchange: { id: "x_receipt" } }],
+      }),
+    );
+    const store = new Store(root);
+    await store.loadAll();
+    const items = store.require("sandbox-a").exchanges.items;
+    expect(items.map((i) => [i.id, i.state, i.resolution ?? null])).toEqual([
+      ["x_receipt", "accepted", null],
+      ["x_answer", "resolved", "answered"],
+      ["x_stale", "resolved", "returned"],
+    ]);
+    expect(items.every((i) => i.root === i.id && i.visited.length === 2)).toBe(true);
+    expect(JSON.stringify(items)).not.toContain('"answered":');
+    const backup = await readFile(join(root, "sandbox-a", "exchanges.pre-b220.json"), "utf8");
+    expect(backup).toContain('"x_stale"');
+    // On disk too, and a second load changes nothing.
+    const again = new Store(root);
+    await again.loadAll();
+    expect(again.require("sandbox-a").exchanges.items).toEqual(items);
+  });
+
   test("trimming exchanges keeps every open one and the last day's", async () => {
     const root = await mkdtemp(join(tmpdir(), "agents-ex-"));
     const store = new Store(root);
     await store.loadAll();
     await store.create(agent("sandbox"), "");
     const old = new Date(Date.now() - 3 * 86_400_000).toISOString();
-    const item = (id: string, state: "sent" | "answered", askedAt: string) =>
+    const item = (id: string, state: "sent" | "resolved", askedAt: string) =>
       ({
         id,
         to: "o",
@@ -131,12 +183,14 @@ describe("Store", () => {
         wake: true,
         state,
         askedAt,
-        answered: false,
         results: 0,
+        due: Date.now() + 60_000,
+        root: id,
+        visited: ["o"],
       }) as never;
     const items = store.require("sandbox").exchanges.items;
     items.push(item("x_open", "sent", old));
-    for (let i = 0; i < 60; i++) items.push(item(`x_${i}`, "answered", old));
+    for (let i = 0; i < 60; i++) items.push(item(`x_${i}`, "resolved", old));
     await store.saveExchanges("sandbox");
     const kept = store.require("sandbox").exchanges.items.map((x) => x.id);
     expect(kept).toContain("x_open");
@@ -278,4 +332,65 @@ describe("buildFrontDeskInput", () => {
     expect(state).not.toContain("Open tasks:");
     expect(second.historyFor).toBeNull();
   });
+});
+
+describe("B-115: view cache", () => {
+  test("a write to agent A rebuilds no other agent's chat; patches and appends show at once", async () => {
+    const root = await mkdtemp(join(tmpdir(), "agents-view-"));
+    const store = new Store(root);
+    await store.loadAll();
+    await store.create(agent("sandbox-a"), "");
+    await store.create(agent("sandbox-b"), "");
+    const note = (text: string) => ({ kind: "notice" as const, level: "info" as const, text });
+    const e = (await store.append("sandbox-a", note("one"))) as { id: string };
+    await store.append("sandbox-b", note("b"));
+    const b1 = store.view("sandbox-b");
+    await store.append("sandbox-a", note("two"));
+    // B's chat is served from the cache: the same entry objects, a new array.
+    const b2 = store.view("sandbox-b");
+    expect(b2).not.toBe(b1);
+    expect(b2[0]).toBe(b1[0] as never);
+    expect(store.view("sandbox-a").map((x) => (x as { text?: string }).text)).toEqual([
+      "one",
+      "two",
+    ]);
+    await store.patch("sandbox-a", e.id, { text: "one, edited" });
+    expect((store.entry("sandbox-a", e.id) as { text?: string }).text).toBe("one, edited");
+    // A caller changing its array does not change the next view.
+    store.view("sandbox-a").reverse();
+    expect((store.view("sandbox-a")[0] as { text?: string }).text).toBe("one, edited");
+  });
+});
+
+test("R13: an agent.json of a newer schema is not loaded and not written over", async () => {
+  const root = await mkdtemp(join(tmpdir(), "agents-future-"));
+  const first = new Store(root);
+  await first.loadAll();
+  await first.create(agent("sandbox-new"), "");
+  const file = join(root, "sandbox-new", "agent.json");
+  const future = { ...JSON.parse(await readFile(file, "utf8")), schema: 3, futureField: true };
+  await writeFile(file, JSON.stringify(future));
+  const store = new Store(root);
+  await store.loadAll();
+  expect(store.get("sandbox-new")).toBeUndefined();
+  expect(store.unreadable).toContain("sandbox-new");
+  expect(JSON.parse(await readFile(file, "utf8"))).toMatchObject({ schema: 3, futureField: true });
+});
+
+test("R13: a state file without its list, or of a newer schema, is moved aside, not used", async () => {
+  const root = await mkdtemp(join(tmpdir(), "agents-shape-"));
+  const first = new Store(root);
+  await first.loadAll();
+  await first.create(agent("sandbox-s"), "");
+  const dir = join(root, "sandbox-s");
+  await writeFile(join(dir, "exchanges.json"), "{}");
+  await writeFile(join(dir, "starred.json"), JSON.stringify({ schema: 9, items: [{ x: 1 }] }));
+  const store = new Store(root);
+  await store.loadAll();
+  expect(store.require("sandbox-s").exchanges.items).toEqual([]);
+  expect(store.require("sandbox-s").starred.items).toEqual([]);
+  const names = await readdir(dir);
+  expect(names.filter((n) => n.startsWith("exchanges.json.broken-"))).toHaveLength(1);
+  const kept = names.find((n) => n.startsWith("starred.json.broken-")) as string;
+  expect(JSON.parse(await readFile(join(dir, kept), "utf8"))).toMatchObject({ schema: 9 });
 });

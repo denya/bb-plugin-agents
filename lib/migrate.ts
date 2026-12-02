@@ -42,7 +42,8 @@ export async function migrateAgent(
   const record = store.require(slug);
   const a = record.agent;
   const done: string[] = [];
-  if (a.schema !== 2) {
+  // R13: only an older file is migrated; a newer one is never downgraded (Store.load skips it).
+  if (typeof a.schema !== "number" || a.schema < 2) {
     const sync = a.archivedAt === null && !slug.startsWith("sandbox");
     a.sectionId = a.sectionId ?? null;
     a.order = typeof a.order === "number" ? a.order : rank;

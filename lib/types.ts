@@ -1,5 +1,6 @@
 // Shared data shapes for the plain-file store.
 
+import type { RequestCore, ReturnReason } from "./requestLife.ts";
 import type { RoutineTrigger } from "./routine-time.ts";
 
 export type Role = "front-desk" | "worker";
@@ -88,6 +89,8 @@ export interface AgentJson {
    * (lib/delegate.ts). Set only by the user: the panel or the CLI, never a tool.
    */
   delegates?: string[];
+  /** B-221: short area keys this agent owns (one owner per key), shown in the registry. */
+  areas?: string[];
   /** B-207: this agent's notes limit in characters (default LIMITS.notes). */
   notesLimit?: number;
   /** Skills of this agent: references to skill folders outside BB (lib/agentSkills.ts). */
@@ -497,7 +500,8 @@ export interface UserEntry extends ChatBase {
         slug: string;
         exchange: ExchangeRef;
         returnOf?: {
-          kind: "answer" | "result" | "question" | "verdict";
+          /** B-220: `returned` is the plugin bringing a request back to its asker (returnToOwner). */
+          kind: "answer" | "result" | "question" | "verdict" | "returned";
           title: string | null;
           /** B-174: a proposed change put to the requester. */
           edit?: true;
@@ -591,6 +595,8 @@ export interface NoticeEntry extends ChatBase {
   /** With action "routine-edit": the routine and its proposal (Routine.pendingEdit.proposedAt). */
   routineId?: string;
   editAt?: string;
+  /** B-013 L1, with action "retry-front-desk": the message whose turn this notice is about. */
+  retryEntry?: string;
   /** With action "send-anyway": the kept message (AgentJson.blockedSends). */
   blockedId?: string;
   /** The front-desk approval it announced is over: its turn ended (B-044). */
@@ -650,6 +656,8 @@ export interface Settings {
   /** Agents talking to each other. */
   agentAsksPerHour: number;
   agentAsksPerDay: number;
+  /** B-220: the agent that gets one line when a request's asker is gone ("" = none). */
+  sinkAgent: string;
   /** Optional: the user's name, given once in the front-desk seed. Empty: "the user". */
   ownerName: string;
   /** Optional extra line in every worker brief (for example a memory skill hint). */
@@ -846,25 +854,29 @@ export interface ExchangeRef {
   tainted?: boolean;
 }
 
-export interface ExchangeItem {
-  id: string;
-  to: string;
+/**
+ * One request to another agent, kept on the asker's side. B-220: its life
+ * (state, due, root, visited, resolution) is RequestCore, changed only by
+ * lib/requestLife.ts.
+ */
+export interface ExchangeItem extends RequestCore {
   text: string;
   depth: number;
   chain: string[];
-  wake: boolean;
-  state: "sent" | "answered" | "closed" | "failed";
-  askedAt: string;
-  answered: boolean;
-  results: number;
+  /** Set by the load-time migration of an item written before B-220. */
+  migrated?: true;
+  /** B-220: how the asking turn began; a nudge, a return and a re-ask keep it. */
+  origin?: ExchangeRef["origin"];
+  tainted?: boolean;
+  /** B-220: the source quoted at open; a re-ask quotes it again, never the return's text. */
+  source?: { label: string; quote: string };
+  userSource?: { text: string; ts: string };
   /** Return keys already delivered here (replay is then a no-op). */
   delivered?: string[];
   /** B-142: the exchange of the turn this ask was sent from (one hop up), if any. */
   parent?: { id: string; asker: string };
   /** B-142: questions the receiver's work sent back on this ask (cap 3). */
   questions?: number;
-  /** B-141: the work behind this ask failed, stopped or never started; not counted in the pair cap. */
-  workFailed?: boolean;
 }
 
 /** B-142: a worker's question routed to an agent. */
@@ -918,7 +930,7 @@ export interface PendingReturn {
   asker: string;
   from: string;
   exchange: string;
-  kind: "answer" | "result" | "question" | "progress" | "verdict";
+  kind: "answer" | "result" | "question" | "progress" | "verdict" | "returned";
   text: string;
   title: string | null;
   key: string;
@@ -939,6 +951,12 @@ export interface PendingReturn {
   receipt?: boolean;
   /** B-141, kind "result": the work failed, stopped or never started. */
   failed?: boolean;
+  /** B-220, kind "answer": the receiver's turn ended silent; closes the request with one line, no wake. */
+  silent?: boolean;
+  /** B-220, kind "result": the work ended with it (no further result comes). */
+  final?: boolean;
+  /** B-220, kind "returned": why the request came back. */
+  reason?: ReturnReason;
 }
 
 export interface ExchangesJson {
@@ -1008,6 +1026,12 @@ export interface Routine {
    * before this field existed, or saved in the user's own message (approved).
    */
   approvedAt?: string | null;
+  /**
+   * AGT-205: the user, in their own message, left changes of this routine to
+   * the agent: its schedule only, or all of it. Such a change is saved in a
+   * wake or routine turn too, with no new message. The user revokes it in chat.
+   */
+  delegated?: { scope: "schedule" | "all"; at: string; quote: string };
   /**
    * B-171: a change proposed outside the user's own message (after a worker's
    * diagnosis): the live routine is unchanged until the user presses Apply.

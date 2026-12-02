@@ -312,3 +312,41 @@ describe("worker default migration", () => {
     expect(t.kv.has(WORKER_DEFAULT_MIGRATION_KEY)).toBe(false);
   });
 });
+
+describe("R17: reasoning is checked against the model's levels", () => {
+  const withLevels = {
+    primaryHostId: "host_1",
+    settings: { ...testSettings },
+    store: { readRoutingDefaults: async () => null },
+    sdk: {
+      providers: {
+        list: async () => [{ id: "codex", available: true }],
+        models: async () => ({
+          models: [
+            {
+              id: "gpt-x",
+              model: "gpt-x",
+              displayName: "GPT X",
+              isDefault: true,
+              supportedReasoningEfforts: [{ reasoningEffort: "low" }, { reasoningEffort: "high" }],
+            },
+          ],
+        }),
+      },
+    },
+  } as unknown as Runtime;
+  const args = (reasoning?: string) => ({
+    kind: "text" as const,
+    provider: "codex",
+    model: "gpt-x",
+    where: { mode: "scratch" as const },
+    ...(reasoning ? { reasoning } : {}),
+  });
+  test("a listed level passes, an unknown one is refused with the levels, none is fine", async () => {
+    expect(await resolveModel(withLevels, args("high"))).toMatchObject({ model: "gpt-x" });
+    expect(await resolveModel(withLevels, args("medium"))).toEqual({
+      error: 'GPT X has no reasoning level "medium". Levels: low, high.',
+    });
+    expect(await resolveModel(withLevels, args())).toMatchObject({ model: "gpt-x" });
+  });
+});

@@ -10,7 +10,22 @@ import { isAbsolute, join, resolve } from "node:path";
 import { isTainted } from "./ask.ts";
 import { delegateOfTurn, delegatesOf, mayCheckApproval, requesterOfTurn } from "./delegate.ts";
 import { tellRoute } from "./foreignEdit.ts";
-import { sha256 } from "./ids.ts";
+import { sha256, wakeRefOf } from "./ids.ts";
+import { pairCode } from "./metrics.ts";
+import {
+  countsForPair,
+  dueEvents,
+  type Effect,
+  isAccepted,
+  isLive,
+  MAX_RESULTS,
+  opened,
+  type RequestEvent,
+  type ReturnReason,
+  reaskRefusal,
+  step,
+} from "./requestLife.ts";
+import { delegatedSave } from "./routines.ts";
 import { expandPath, isSandbox, type Runtime } from "./runtime.ts";
 import { runText } from "./turnRun.ts";
 import type {
@@ -50,7 +65,9 @@ export function capRefusal(when: string, used: number, cap: number, setting: str
 }
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
-export const MAX_RESULTS = 3;
+
+export { MAX_RESULTS };
+
 const SOURCE_MAX = 1500;
 /** Work that has not produced its result yet. */
 const IN_WORK: readonly TaskState[] = ["queued", "starting", "running", "needs_you"];
@@ -80,32 +97,143 @@ export function userCommandTurn(rt: Runtime, slug: string): boolean {
 
 const nameOfSlug = (rt: Runtime, slug: string) => rt.store.get(slug)?.agent.name ?? slug;
 
+const short = (text: string, max = 120) => {
+  const t = text.replace(/\s+/g, " ").trim();
+  return t.length > max ? `${t.slice(0, max - 1)}…` : t;
+};
+
+/** What the asker reads when a request comes back (B-220, spec §4). */
+const WHY: Record<ReturnReason, string> = {
+  blocked: "the plugin's checks refused it",
+  cap: "a cap on asks was hit",
+  redirect: "said it is not theirs",
+  "redirect-spent": "sent it back",
+  "no-reply": "did not answer in 30 min",
+  "work-failed": "its work ended with no result",
+  "work-expired":
+    "its work has run 24 h; the request is closed, the work goes on and a late result still comes",
+  undeliverable: "it could not be delivered",
+};
+
+/** The four ways out of a returned request (spec §4). */
+export const RETURN_EXITS =
+  "Close it yourself: do it with your own workers; or ask the agent named, if it was not asked yet (the plugin checks); or drop it and say so in one line in your chat; only if it is about product, money, messages to people or privacy, put it to the user.";
+
 /**
- * B-190: a request that ends with nobody acting leaves one line in the chat of
- * the agent whose own turn started it: no card, no push, not unread. Keyed by
- * the exchange, so a replay or a second refusal adds nothing. Run it outside
- * the refusing agent's queue (it takes the origin's).
+ * B-220: every unhappy end of a request comes back to its asker here: one
+ * grey line in the asker's chat and, unless the asker is in its own turn
+ * already, one wake through the outbox. The request is already resolved when
+ * this runs; no model has to act for it to close. Run it inside the asker's
+ * queue (it writes only the asker's files).
  */
-export async function noteDeadEnd(
+async function returnToOwner(
   rt: Runtime,
-  x: { id: string; chain: string[] },
-  stuckAt: string,
-  canDo: string,
+  owner: string,
+  item: ExchangeItem,
+  reason: ReturnReason,
+  opts: {
+    pointer?: string | undefined;
+    detail?: string;
+    wake?: boolean;
+    /** Provenance of what came back (a work result), on top of the request's own. */
+    origin?: ExchangeRef["origin"] | undefined;
+    tainted?: boolean | undefined;
+  } = {},
 ): Promise<void> {
-  const origin = x.chain[0];
-  if (!origin || origin === stuckAt || !rt.store.get(origin)) return;
-  await rt.store.run(origin, async () => {
-    const item = rt.store.require(origin).exchanges.items.find((i) => i.id === x.id);
-    const request = (item?.text ?? "").replace(/\s+/g, " ").trim();
-    const short = request.length > 120 ? `${request.slice(0, 119)}…` : request;
-    const who = nameOfSlug(rt, canDo);
-    await rt.append(origin, {
-      kind: "notice",
-      level: "info",
-      text: `Not done${short ? `: «${short}»` : ""}. «${nameOfSlug(rt, stuckAt)}» cannot pass it on; «${who}» can do it: write to «${who}».`,
-      eventKey: `${x.id}:stuck`,
-    });
+  const who = nameOfSlug(rt, item.to);
+  const tried = item.visited.filter((s) => s !== owner).map((s) => nameOfSlug(rt, s));
+  const detail = opts.detail ? ` (${short(opts.detail, 300)})` : "";
+  const text = `Not done: «${short(item.text)}». «${who}» ${WHY[reason]}${detail}. Tried: ${tried.join(", ")}.${opts.pointer ? ` «${nameOfSlug(rt, opts.pointer)}» can do it.` : ""}`;
+  await rt.append(owner, {
+    kind: "notice",
+    level: "info",
+    text,
+    eventKey: `${item.id}:returned`,
   });
+  if (opts.wake === false) return;
+  // The wake ignores the request's `wake: false`: a return needs the owner's eyes once.
+  await queueReturn(rt, owner, {
+    asker: owner,
+    from: item.to,
+    exchange: item.id,
+    kind: "returned",
+    text: `${text}\n\n${RETURN_EXITS}${registryLine(rt, owner)}`,
+    title: null,
+    key: `${item.id}:returned`,
+    reason,
+    // The return keeps how the request began: a routine-born or tainted
+    // request never comes back as a clean turn (B-209).
+    ...((opts.origin ?? item.origin) ? { origin: opts.origin ?? item.origin } : {}),
+    ...(opts.tainted || item.tainted ? { tainted: true } : {}),
+  });
+}
+
+/** B-221: who owns which area, for a returned request's wake (empty when no agent has areas). */
+function registryLine(rt: Runtime, owner: string): string {
+  const owned = rt.askableAgents(owner).filter((a) => a.areas.length);
+  return owned.length
+    ? `\nAreas: ${owned.map((a) => `«${a.name}»: ${a.areas.join(", ")}`).join("; ")}.`
+    : "";
+}
+
+/** Writes the request metric of an effect (counts and codes only). */
+function requestMetric(rt: Runtime, owner: string, fx: Effect, item: ExchangeItem): void {
+  if (fx.kind === "metric")
+    rt.metric(owner, {
+      kind: "request",
+      ...fx.metric,
+      ...(fx.metric.ev === "redirect" && item.pointer
+        ? { pair: pairCode(item.to, item.pointer) }
+        : {}),
+    });
+  else if (fx.kind === "illegal") rt.metric(owner, { kind: "request", ev: "illegal" });
+}
+
+/**
+ * Applies one event to the asker's request, inside the asker's queue, and runs
+ * the effects that stay there. Returns the effects for the caller to run the
+ * rest (a delivery, a nudge to the receiver). Null when there is no such item.
+ */
+async function applyEvent(
+  rt: Runtime,
+  owner: string,
+  id: string,
+  event: RequestEvent,
+  opts: {
+    now?: number;
+    detail?: string;
+    wake?: boolean;
+    origin?: ExchangeRef["origin"] | undefined;
+    tainted?: boolean | undefined;
+  } = {},
+): Promise<{ item: ExchangeItem; effects: Effect[] } | null> {
+  const items = rt.store.get(owner)?.exchanges.items;
+  const at = items?.findIndex((i) => i.id === id) ?? -1;
+  const before = at >= 0 ? items?.[at] : undefined;
+  if (!items || !before) return null;
+  const r = step(before, event, opts.now ?? Date.now());
+  const item = { ...before, ...r.item } as ExchangeItem;
+  items[at] = item;
+  if (item !== before) await rt.store.saveExchanges(owner);
+  for (const fx of r.effects) {
+    requestMetric(rt, owner, fx, item);
+    if (fx.kind === "return")
+      await returnToOwner(rt, owner, item, fx.reason, {
+        pointer: fx.pointer,
+        ...(opts.detail ? { detail: opts.detail } : {}),
+        ...(opts.wake === false ? { wake: false } : {}),
+        origin: opts.origin,
+        tainted: opts.tainted,
+      });
+    else if (fx.kind === "fault")
+      await rt.append(owner, {
+        kind: "notice",
+        level: "error",
+        text: `The request to «${nameOfSlug(rt, item.to)}» could not be delivered.`,
+        eventKey: `${item.id}:failed`,
+      });
+  }
+  return { item, effects: r.effects };
 }
 
 /** The `about` of an ask names work of a routine run (or work started in one). */
@@ -287,7 +415,7 @@ export function turnOrigin(rt: Runtime, slug: string): NonNullable<ExchangeRef["
 /** The task whose wake is the running turn, if any. */
 export function wakeTask(rt: Runtime, slug: string): Task | null {
   const id = rt.store.require(slug).agent.frontDesk.turnEntryId ?? "";
-  const ref = /^wake:(t_[a-z0-9]{6}):/.exec(id)?.[1];
+  const ref = wakeRefOf(id);
   return ref ? (rt.store.require(slug).tasks.tasks.find((t) => t.ref === ref) ?? null) : null;
 }
 
@@ -335,12 +463,17 @@ export function askContext(rt: Runtime, slug: string): ExchangeRef | null {
   return { ...x, depth: x.depth - 1, chain: x.chain.slice(0, -1) };
 }
 
+/** B-220: the request of this agent that came back and woke the running turn, if any. */
+export function returnedOfTurn(rt: Runtime, slug: string): ExchangeItem | null {
+  const e = turnEntry(rt, slug);
+  if (e?.sender.kind !== "agent" || e.sender.returnOf?.kind !== "returned") return null;
+  const id = e.sender.exchange.id;
+  return rt.store.require(slug).exchanges.items.find((i) => i.id === id) ?? null;
+}
+
 /** B-144: the line every brief of agent-requested work carries. */
 export const resultBackLine = (askerName: string) =>
   `Your result goes back to «${askerName}» by itself; do not message its thread.`;
-
-/** B-141: asks that count toward the pair cap: delivered, and work behind them not failed. */
-const countsForPair = (i: ExchangeItem) => i.state !== "failed" && !i.workFailed;
 
 const hhmmUtc = (ms: number) => new Date(ms).toISOString().slice(11, 16);
 
@@ -416,6 +549,9 @@ export function exchangeRefusal(
         ? `${why}: another agent cannot set a standing rule.`
         : null;
     case "agents_routine_save":
+      // AGT-205: a change the user left to the agent goes from here too.
+      if (delegatedSave(rt, slug, args)) return null;
+      return `${why}: routines are made and changed only in the user's own message.`;
     case "agents_routine_do":
       return `${why}: routines are made and changed only in the user's own message.`;
     default:
@@ -467,6 +603,15 @@ function sourceOf(
     }
     if (e.sender.kind === "agent") {
       const asker = rt.store.get(e.sender.slug)?.agent.name ?? e.sender.slug;
+      // B-220: a re-ask from a returned request quotes that request's own source.
+      if (e.sender.returnOf?.kind === "returned") {
+        const back = returnedOfTurn(rt, from);
+        if (back?.source)
+          return {
+            ...back.source,
+            ...(back.userSource ? { user: back.userSource } : {}),
+          };
+      }
       if (e.sender.returnOf)
         return {
           label: `what the agent «${asker}» sent back to the agent «${name}», not the user's words`,
@@ -517,10 +662,13 @@ export async function ask(
   // `handoff`: B-181, a worker's result passed on by the plugin, with the
   // lineage of the request that work was for (no turn behind it).
   opts: { now?: number; direct?: boolean; handoff?: Task } = {},
-): Promise<{ state: "sent"; note?: string } | { refused: string }> {
+): Promise<{ state: "sent"; note?: string } | { refused: string; fault?: true }> {
   const now = opts.now ?? Date.now();
   const to = findAgent(rt, args.agent);
-  let deadEnd: { x: ExchangeRef; to: string } | null = null;
+  // Row 5: the receiver tried to pass the request on; it goes back to its asker.
+  let redirect: { owner: string; id: string; to: string } | null = null;
+  // Row 2: why an open was refused, for the metric (null: not a row-2 refusal).
+  let refusal: ReturnReason | null = "blocked";
   // Step 1, asker's queue: checks, the item, the outgoing line.
   const step1 = await rt.store.run(
     from,
@@ -558,24 +706,49 @@ export async function ask(
       const ctx = ctx0 && !opts.handoff && delegatesOf(rt, to).includes(from) ? null : ctx0;
       const depth = ctx ? ctx.depth + 1 : 1;
       const chain = ctx ? ctx.chain : [from];
-      if (chain.includes(to))
+      // A turn of this agent's own request (a question of the work it asked for).
+      if (ctx && ctx.asker === from && (chain.includes(to) || depth > MAX_DEPTH))
         return {
-          refused: `«${other.name}» is already part of this request; your answer goes back by itself. You can ask «${other.name}» again once this request is answered, or in reply to the user's own message.`,
+          refused: `«${other.name}» is already part of this request; answer the question with agents_question_answer. You can ask «${other.name}» again once this request is answered, or in reply to the user's own message.`,
         };
-      if (depth > MAX_DEPTH) {
-        if (ctx && !opts.handoff) deadEnd = { x: ctx, to };
-        const origin = nameOfSlug(rt, chain[0] ?? "");
+      if (ctx && (chain.includes(to) || depth > MAX_DEPTH)) {
+        const origin = nameOfSlug(rt, ctx.asker);
+        refusal = null;
+        if (opts.handoff)
+          return {
+            refused: `Not passed on: a request goes one agent far. Your result goes back to «${origin}» by itself; say in it who should get it.`,
+          };
+        // Row 13: work was started for this request; the receiver finishes or stops it.
+        const took = rt.store.require(from).tasks.tasks.some((t) => t.exchange?.id === ctx.id);
+        const asked = rt.store.get(ctx.asker)?.exchanges.items.find((i) => i.id === ctx.id);
+        if (took || (asked && isAccepted(asked)))
+          return {
+            refused: `You took this on: finish or stop your work; stopping it returns the request to «${origin}».`,
+          };
+        // Row 5: back to the asker, naming the agent (no name when it was asked already).
+        redirect = { owner: ctx.asker, id: ctx.id, to };
+        const named = asked?.visited.includes(to) || chain.includes(to);
         return {
-          refused: opts.handoff
-            ? `Not passed on: a request goes one agent far. Your result goes back to «${origin}» by itself; say in it who should get it.`
-            : `Not passed on: a request goes one agent far. «${origin}» is told to ask «${other.name}» directly. Reply in one line that this is «${other.name}»'s matter.`,
+          refused: named
+            ? `Sent back to «${origin}». Nothing more to do.`
+            : `Sent back to «${origin}», naming «${other.name}». Nothing more to do.`,
         };
+      }
+      // B-220 re-ask: a turn woken by a returned request joins its root.
+      const back = opts.handoff || opts.direct ? null : returnedOfTurn(rt, from);
+      if (back) {
+        const why = reaskRefusal(back, rt.store.require(from).exchanges.items, to);
+        if (why) {
+          refusal = "redirect-spent";
+          return { refused: `Not sent: ${why}. ${RETURN_EXITS}` };
+        }
       }
       const items = rt.store.require(from).exchanges.items;
       const since = (ms: number) => items.filter((i) => now - Date.parse(i.askedAt) < ms);
       // B-141: an ask that was never delivered or whose work failed does not count.
       const pair = since(PAIR_WINDOW).filter((i) => i.to === to && countsForPair(i));
       const pairMax = delegatesOf(rt, to).includes(from) ? PAIR_MAX_DELEGATE : PAIR_MAX;
+      refusal = "cap";
       if (pair.length >= pairMax) {
         const oldest = Math.min(...pair.map((i) => Date.parse(i.askedAt)));
         const at = oldest + PAIR_WINDOW;
@@ -592,23 +765,48 @@ export async function ask(
       const day = since(DAY).length;
       if (day >= rt.settings.agentAsksPerDay)
         return { refused: capRefusal("today", day, rt.settings.agentAsksPerDay, DAY_SETTING) };
+      refusal = "blocked";
       const src = sourceOf(rt, from, args.about, opts.direct ? args.request : null);
       if (!src)
         return {
           refused:
             "There is nothing to pass on: name a result of yours with `about`, or ask in reply to the user's message.",
         };
+      // How this turn began goes with the request: the receiver's delegate
+      // rights depend on it (lib/delegate.ts). A direct test call has no turn.
+      // B-196 (Security's audit H3): a hand-off carries a worker's result, which
+      // is data the worker read and wrote, never a clean request.
+      // B-220: a re-ask keeps the returned request's origin and taint.
+      const sent: Pick<ExchangeRef, "origin" | "tainted"> = opts.direct
+        ? {}
+        : opts.handoff
+          ? { origin: "wake", tainted: true }
+          : {
+              origin: back?.origin ?? turnOrigin(rt, from),
+              // B-196: a routine run reads outside text by design, and a request
+              // «about» a routine run's work carries that text: data, not a clean ask.
+              ...(back?.tainted ||
+              isTainted(rt, from) ||
+              turnOrigin(rt, from) === "routine" ||
+              aboutRoutine(rt, from, args.about)
+                ? { tainted: true }
+                : {}),
+            };
+      const id = newExchangeId();
       const item: ExchangeItem = {
-        id: newExchangeId(),
+        id,
         to,
         text: args.request.trim(),
         depth,
         chain: [...chain, to],
         wake: args.wake !== false,
-        state: "sent",
         askedAt: new Date(now).toISOString(),
-        answered: false,
         results: 0,
+        ...opened(id, now, back, from, to),
+        ...(sent.origin ? { origin: sent.origin } : {}),
+        ...(sent.tainted ? { tainted: true } : {}),
+        source: { label: src.label, quote: src.quote.slice(0, SOURCE_MAX) },
+        ...(src.user ? { userSource: src.user } : {}),
       };
       items.push(item);
       await rt.store.saveExchanges(from);
@@ -621,24 +819,6 @@ export async function ask(
         exchange: item.id,
         eventKey: `${item.id}:out`,
       });
-      // How this turn began goes with the request: the receiver's delegate
-      // rights depend on it (lib/delegate.ts). A direct test call has no turn.
-      // B-196 (Security's audit H3): a hand-off carries a worker's result, which
-      // is data the worker read and wrote, never a clean request.
-      const sent: Pick<ExchangeRef, "origin" | "tainted"> = opts.direct
-        ? {}
-        : opts.handoff
-          ? { origin: "wake", tainted: true }
-          : {
-              origin: turnOrigin(rt, from),
-              // B-196: a routine run reads outside text by design, and a request
-              // «about» a routine run's work carries that text: data, not a clean ask.
-              ...(isTainted(rt, from) ||
-              turnOrigin(rt, from) === "routine" ||
-              aboutRoutine(rt, from, args.about)
-                ? { tainted: true }
-                : {}),
-            };
       return {
         item,
         text: composeAsk(me.name, args.request, src),
@@ -648,11 +828,18 @@ export async function ask(
     },
   );
   if ("refused" in step1) {
-    const d = deadEnd as { x: ExchangeRef; to: string } | null;
-    if (d) await noteDeadEnd(rt, d.x, from, d.to);
+    const code = refusal as ReturnReason | null;
+    if (code) rt.metric(from, { kind: "request", ev: "refused", reason: code });
+    const d = redirect as { owner: string; id: string; to: string } | null;
+    // The asker's queue, after the receiver's step (one queue at a time).
+    if (d && rt.store.get(d.owner))
+      await rt.store.run(d.owner, () =>
+        applyEvent(rt, d.owner, d.id, { type: "redirect", to: d.to }, { now }),
+      );
     return step1;
   }
   const { item, text, userSource, sent } = step1;
+  rt.metric(from, { kind: "request", ev: "open", ...(sent.origin ? { origin: sent.origin } : {}) });
   // Step 2, receiver's queue (chatSend takes it): the incoming message and the outbox.
   try {
     await rt.chatSend(item.to, {
@@ -673,18 +860,13 @@ export async function ask(
       : { state: "sent" };
   } catch (err) {
     // Step 3, asker's queue again.
-    await rt.store.run(from, async () => {
-      item.state = "failed";
-      await rt.store.saveExchanges(from);
-      await rt.append(from, {
-        kind: "notice",
-        level: "error",
-        text: `The request to «${rt.store.get(item.to)?.agent.name ?? item.to}» could not be delivered.`,
-        eventKey: `${item.id}:failed`,
-      });
-    });
+    // Row 8: a real fault, red; the asker reads it in this tool's output, so no wake.
+    await rt.store.run(from, () =>
+      applyEvent(rt, from, item.id, { type: "undeliverable" }, { wake: false }),
+    );
     return {
       refused: `It could not be delivered: ${err instanceof Error ? err.message : String(err)}`,
+      fault: true,
     };
   }
 }
@@ -761,9 +943,13 @@ export function drainReturns(rt: Runtime): Promise<void> {
 
 async function deliverReturn(rt: Runtime, r: PendingReturn): Promise<void> {
   const asker = rt.store.get(r.asker);
-  // A gone or archived asker gets nothing; the return is dropped as done.
-  // A question is then moved one hop up by the owner's reconcile (B-142).
-  if (!asker || asker.agent.archivedAt) return;
+  if (!asker || asker.agent.archivedAt) {
+    // Row 14: the asker is gone. Its live request is withdrawn, and the
+    // outcome goes to the sink as one line instead of a silent drop. A
+    // question is moved one hop up by the owner's reconcile (B-142).
+    if (r.kind === "answer" || r.kind === "result") await withdrawnReturn(rt, r);
+    return;
+  }
   if (r.kind === "question") {
     await deliverQuestion(rt, r);
     return;
@@ -787,49 +973,76 @@ async function deliverReturn(rt: Runtime, r: PendingReturn): Promise<void> {
     );
     return;
   }
+  if (r.kind === "returned") {
+    await deliverReturned(rt, r);
+    return;
+  }
   const decided = await rt.store.run(r.asker, async () => {
-    const item = rt.store.require(r.asker).exchanges.items.find((i) => i.id === r.exchange);
-    if (!item) return null;
-    if (!item.delivered) item.delivered = [];
-    const delivered = item.delivered;
-    if (!delivered.includes(r.key)) {
-      if (r.kind === "answer") {
-        if (item.answered) return null;
-        item.answered = true;
-        item.state = "answered";
-      } else {
-        if (item.results >= MAX_RESULTS) return null;
-        // B-141: work that failed, stopped or never started does not count toward the pair cap.
-        if (r.failed) item.workFailed = true;
-        item.results += 1;
-        if (item.results >= MAX_RESULTS) item.state = "closed";
-      }
-      delivered.push(r.key);
+    const found = rt.store.require(r.asker).exchanges.items.find((i) => i.id === r.exchange);
+    if (!found) return null;
+    // The decision is kept with the key (`#line`, `#late`, `#none`): a replay
+    // after a failed send delivers the same way and never steps twice.
+    const seen = (found.delivered ?? []).find((k) => k === r.key || k.startsWith(`${r.key}#`));
+    let d: { wake: boolean; late: boolean } | null;
+    let item = found;
+    if (seen) {
+      const how = seen.slice(r.key.length);
+      d = how === "#none" ? null : { wake: how !== "#line", late: how === "#late" };
+    } else {
+      // Row 3: an answer while work for the request runs is a receipt.
+      if (r.kind === "answer" && r.receipt)
+        await applyEvent(rt, r.asker, found.id, { type: "accept" });
+      const applied = await applyEvent(
+        rt,
+        r.asker,
+        found.id,
+        r.kind === "answer"
+          ? { type: "answer" }
+          : { type: "result", final: r.final !== false, failed: !!r.failed },
+        { detail: r.text, origin: r.origin, tainted: r.tainted },
+      );
+      if (!applied) return null;
+      item = applied.item;
+      const fx = applied.effects.find((e) => e.kind === "deliver");
+      d = fx?.kind === "deliver" ? { wake: fx.wake, late: !!fx.late } : null;
+      const how = !d ? "#none" : !d.wake ? "#line" : d.late ? "#late" : "";
+      item.delivered = [...(item.delivered ?? []), `${r.key}${how}`];
       await rt.store.saveExchanges(r.asker);
     }
-    // No wake was asked for, or the answer is a receipt for work still running
-    // (its result will wake the asker): a line in the chat, no turn.
-    if (!item.wake || r.receipt) {
-      // eventKey dedupes a replayed relay line.
+    if (!d) return null;
+    // A silent reply: one grey line, never a wake (the asker learns it was read).
+    if (r.kind === "answer" && r.silent) {
+      if (!r.receipt && !d.late)
+        await rt.append(r.asker, {
+          kind: "notice",
+          level: "info",
+          text: `«${nameOfSlug(rt, r.from)}» read «${short(item.text)}» and did not reply.`,
+          eventKey: r.key,
+        });
+      return null;
+    }
+    const text = d.late ? `Late, the request was already closed: ${r.text}` : r.text;
+    // No wake was asked for, or a receipt, or a late answer: a line, no turn.
+    if (!d.wake) {
       await rt.append(r.asker, {
         kind: "relay",
         dir: "in",
         peer: r.from,
-        text: r.text,
+        text,
         title: r.title,
         exchange: item.id,
         eventKey: r.key,
       });
       return null;
     }
-    return { depth: item.depth, chain: item.chain };
+    return { depth: item.depth, chain: item.chain, text };
   });
   if (!decided) return;
   // The return wakes the asker as a message of that agent; the client key
   // derived from the return key makes a replay return the same entry.
   await rt.chatSend(r.asker, {
     clientKey: clientKeyFor(r.key),
-    text: r.text,
+    text: decided.text,
     attachments: [],
     replyTo: null,
     sender: {
@@ -846,6 +1059,63 @@ async function deliverReturn(rt: Runtime, r: PendingReturn): Promise<void> {
       returnOf: { kind: r.kind, title: r.title },
     },
   });
+}
+
+/** B-220: the wake of a request that came back (returnToOwner); its line is already there. */
+async function deliverReturned(rt: Runtime, r: PendingReturn): Promise<void> {
+  const item = await rt.store.run(r.asker, async () =>
+    rt.store.require(r.asker).exchanges.items.find((i) => i.id === r.exchange),
+  );
+  await rt.chatSend(r.asker, {
+    clientKey: clientKeyFor(r.key),
+    text: r.text,
+    attachments: [],
+    replyTo: null,
+    sender: {
+      kind: "agent",
+      slug: r.from,
+      exchange: {
+        id: r.exchange,
+        asker: r.asker,
+        depth: item?.depth ?? 1,
+        chain: item?.chain ?? [r.asker, r.from],
+        ...(r.origin ? { origin: r.origin } : {}),
+        ...(r.tainted ? { tainted: true } : {}),
+      },
+      returnOf: { kind: "returned", title: null },
+    },
+  });
+}
+
+/**
+ * Row 14: an answer or result for an asker that is archived or gone. The
+ * archived asker's request is withdrawn; the sink agent (setting) gets one
+ * outcome line; the receiver gets nothing more to do. Counted either way.
+ */
+async function withdrawnReturn(rt: Runtime, r: PendingReturn): Promise<void> {
+  if (rt.store.get(r.asker))
+    await rt.store.run(r.asker, () => applyEvent(rt, r.asker, r.exchange, { type: "withdraw" }));
+  else
+    rt.metric(r.from, {
+      kind: "request",
+      ev: "resolve",
+      resolution: "withdrawn",
+      targets: 1,
+      ms: 0,
+    });
+  const sink = rt.settings.sinkAgent ? findAgent(rt, rt.settings.sinkAgent) : null;
+  if (!sink || sink === r.asker || sink === r.from || rt.store.get(sink)?.agent.archivedAt) {
+    rt.metric(r.from, { kind: "request", ev: "sink-missed" });
+    return;
+  }
+  await rt.store.run(sink, () =>
+    rt.append(sink, {
+      kind: "notice",
+      level: "info",
+      text: `«${nameOfSlug(rt, r.from)}» ${r.kind === "answer" ? "answered" : "finished work"} for «${nameOfSlug(rt, r.asker)}», which is gone: ${short(r.text, 300)}`,
+      eventKey: `${r.key}:sink`,
+    }),
+  );
 }
 
 /**
@@ -961,7 +1231,7 @@ export async function returnFor(
   rt: Runtime,
   slug: string,
   what:
-    | { kind: "answer"; text: string; turnId: string }
+    | { kind: "answer"; text: string; turnId: string; silent?: boolean }
     | { kind: "result"; task: Task; text: string; failed?: boolean },
 ): Promise<void> {
   if (what.kind === "answer") {
@@ -983,6 +1253,7 @@ export async function returnFor(
       title: null,
       key: `${x.id}:answer`,
       ...(receipt ? { receipt: true } : {}),
+      ...(what.silent ? { silent: true } : {}),
       // The answer goes back with how the request began: a request sent from
       // say, a thread, a routine run or a peeked turn must not return as a
       // clean word of the delegate. An answer written after reading another
@@ -996,6 +1267,8 @@ export async function returnFor(
   if (!x || x.asker === slug) return;
   what.task.exchangeReturned = what.task.revision;
   const failed = what.failed || ENDED_WITHOUT_RESULT.includes(what.task.state);
+  // B-220: the work ended with this result (rows 10, 11), or more may come (row 9).
+  const final = !IN_WORK.includes(what.task.state);
   await queueReturn(rt, slug, {
     asker: x.asker,
     from: slug,
@@ -1005,6 +1278,7 @@ export async function returnFor(
     title: what.task.title,
     key: `${x.id}:result:${what.task.ref}:${what.task.revision}`,
     ...(failed ? { failed: true } : {}),
+    final,
     // B-209: a result keeps how its request began; routine-born work is data.
     ...(what.task.routine || what.task.fromRoutine
       ? { origin: "routine" as const }
@@ -1037,4 +1311,77 @@ export async function returnForEnded(
     failed: true,
   });
   await rt.store.saveTasks(slug);
+}
+
+// ----- B-220: request timers (rows 3, 6, 7, 12, 14) ------------------------------
+
+/**
+ * The plugin's tick over every live request: work seen for a sent request
+ * accepts it, a withdrawn asker withdraws its requests, then the nudge and
+ * `due` timers fire. Each agent in its own queue; nudges go out after.
+ */
+export async function requestTimers(rt: Runtime, now = Date.now()): Promise<void> {
+  const nudges: { owner: string; item: ExchangeItem }[] = [];
+  const withdrawn: { owner: string; item: ExchangeItem }[] = [];
+  for (const owner of rt.store.slugs()) {
+    const rec = rt.store.get(owner);
+    if (!rec?.exchanges.items.some(isLive)) continue;
+    await rt.store.run(owner, async () => {
+      const gone = !!rt.store.get(owner)?.agent.archivedAt;
+      for (const i of [...rt.store.require(owner).exchanges.items]) {
+        if (!isLive(i)) continue;
+        if (gone) {
+          const r = await applyEvent(rt, owner, i.id, { type: "withdraw" }, { now });
+          if (r) withdrawn.push({ owner, item: r.item });
+          continue;
+        }
+        const linked = rt.store
+          .get(i.to)
+          ?.tasks.tasks.some((t) => t.exchange?.id === i.id && IN_WORK.includes(t.state));
+        if (linked && !isAccepted(i))
+          await applyEvent(rt, owner, i.id, { type: "accept" }, { now });
+      }
+      const live = rt.store.require(owner).exchanges.items.filter(isLive);
+      for (const [id, ev] of dueEvents(live, now)) {
+        const r = await applyEvent(rt, owner, id, ev, { now });
+        if (r?.effects.some((fx) => fx.kind === "nudge")) nudges.push({ owner, item: r.item });
+      }
+    });
+  }
+  for (const { owner, item } of nudges) {
+    if (!rt.store.get(item.to)) continue;
+    await rt
+      .chatSend(item.to, {
+        clientKey: clientKeyFor(`nudge:${item.id}`),
+        text: `Reminder: «${nameOfSlug(rt, owner)}» still waits for your answer to «${short(item.text, 300)}». Answer, start the work, or say who can do it.`,
+        attachments: [],
+        replyTo: null,
+        sender: {
+          kind: "agent",
+          slug: owner,
+          exchange: {
+            id: item.id,
+            asker: owner,
+            depth: item.depth,
+            chain: item.chain,
+            // The reminder carries the request's own provenance, never more rights.
+            ...(item.origin ? { origin: item.origin } : {}),
+            ...(item.tainted ? { tainted: true } : {}),
+          },
+          ...(item.userSource ? { userSource: item.userSource } : {}),
+        },
+      })
+      .catch((e: unknown) => rt.bb.log.warn(`nudge ${item.id}: ${String(e)}`));
+  }
+  for (const { owner, item } of withdrawn) {
+    if (!rt.store.get(item.to)) continue;
+    await rt.store.run(item.to, () =>
+      rt.append(item.to, {
+        kind: "notice",
+        level: "info",
+        text: `«${nameOfSlug(rt, owner)}»'s request «${short(item.text)}» is no longer needed: «${nameOfSlug(rt, owner)}» is archived.`,
+        eventKey: `${item.id}:withdrawn`,
+      }),
+    );
+  }
 }

@@ -9,7 +9,7 @@ import { skillsText } from "./agentSkills.ts";
 import { mayCopy } from "./artifacts.ts";
 import { askText } from "./ask.ts";
 import { listForAgent, setProject, setThread, setTrusted } from "./bindings.ts";
-import { readStats, statsText } from "./metrics.ts";
+import { pairCode, readStats, statsText } from "./metrics.ts";
 import {
   addAgentSkill,
   removeAgentSkill,
@@ -217,7 +217,7 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
     }),
     set: cliCommand({
       summary:
-        "Change an agent: --section <name> | --no-section, --model, --provider, --reasoning, --emoji, --tags, --sync on|off, --delegates <agents> | --no-delegates, --notes-limit <n> | default",
+        "Change an agent: --section <name> | --no-section, --model, --provider, --reasoning, --emoji, --tags, --sync on|off, --delegates <agents> | --no-delegates, --areas <keys> | --no-areas, --notes-limit <n> | default",
       positionals: [{ name: "slug", description: "Agent slug", required: true }],
       options: {
         section: { type: "string", description: "Section name" },
@@ -237,6 +237,12 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
             "Agent slugs, comma-separated, whose requests count as yours for technical work",
         },
         "no-delegates": { type: "boolean", description: "Remove all delegates" },
+        areas: {
+          type: "string",
+          description:
+            "Area keys this agent owns, comma-separated (one owner per key), e.g. plugin-code,security",
+        },
+        "no-areas": { type: "boolean", description: "Remove all areas" },
         "notes-limit": {
           type: "string",
           description: "Notes limit in characters (1000–30000), or 'default' (15000)",
@@ -289,6 +295,16 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
               }
             : {}),
           ...(options.sync ? { hindsightSync: options.sync === "on" } : {}),
+          ...(options["no-areas"]
+            ? { areas: [] }
+            : options.areas !== undefined
+              ? {
+                  areas: options.areas
+                    .split(",")
+                    .map((k) => k.trim().toLowerCase())
+                    .filter(Boolean),
+                }
+              : {}),
           ...(hn ? { healthNotes: hn === "on" } : {}),
           ...(options["notes-limit"] !== undefined
             ? {
@@ -494,6 +510,9 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
       },
     }),
     check: cliCommand({
+      // B-029 (ADR-0021 criterion): a test command stays out of the general
+      // help; it is kept because it only reads (nothing is sent, no check skipped).
+      hidden: true,
       summary:
         "For tests: run the send check on a question an agent would write into a thread; nothing is sent",
       positionals: [
@@ -715,6 +734,12 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
         for (const slug of rt.store.slugs())
           for (const r of rt.store.get(slug)?.routines.routines ?? [])
             names[r.id] = `${rt.store.require(slug).agent.name}: ${r.title}`;
+        // B-223: redirect pairs are stored as codes; names are resolved here only.
+        for (const a of rt.store.slugs())
+          for (const b of rt.store.slugs())
+            if (a !== b)
+              names[pairCode(a, b)] =
+                `${rt.store.require(a).agent.name} → ${rt.store.require(b).agent.name}`;
         return out(options.json, s, statsText(s, names));
       },
     }),

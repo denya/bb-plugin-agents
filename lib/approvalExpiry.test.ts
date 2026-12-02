@@ -303,3 +303,27 @@ test("a Stop the user asked for still clears the thread's queue", async () => {
   expect(t.state).toBe("stopped");
   expect(rows).toEqual([]);
 });
+
+test("B-122: a stop that gets 404 (thread gone) ends the task as stopped and frees the slot", async () => {
+  const { rt, store } = await fakeRuntime({
+    queuedMessages: { list: async () => [], delete: async () => undefined },
+    stop: async () => {
+      throw Object.assign(new Error("Thread not found"), { status: 404 });
+    },
+    wait: async () => {
+      throw new Error("must not wait on a gone thread");
+    },
+  });
+  const t = addTask(
+    rt,
+    "t_gone01",
+    { type: "approval", text: "run git show", interactionId: "pint_g" },
+    new Date(Date.now() - 3 * HOUR).toISOString(),
+  );
+  await store.run("s", () => dismissNeeds(rt, "s", t.ref));
+  expect(t.state).toBe("stopped");
+  expect(stopNotice(rt, t.title)).toBeDefined();
+  // Expiry finds nothing left to stop.
+  await store.run("s", () => expireApprovals(rt, "s", Date.now() + 3 * HOUR));
+  expect(rt.store.require("s").tasks.tasks.filter((x) => x.state === "needs_you")).toHaveLength(0);
+});

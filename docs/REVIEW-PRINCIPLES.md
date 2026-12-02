@@ -237,9 +237,14 @@ to 10,000 events in ascending order.
 
 #### R9. Long-lived records are explicit state machines with every end handled · O N A
 
-**Rule.** Task, routine run, exchange, `pendingAsk`, `pendingRoute`, chat
+**Rule.** Task, routine run, request between agents (exchange;
+`lib/requestLife.ts`: sent → accepted → resolved, every exit fired by plugin
+timers or checks, never by a model), `pendingAsk`, `pendingRoute`, chat
 delivery and front-desk generation each have a closed union of states and one
-place that changes them. Every terminal path is handled and tested: done,
+place that changes them. Every unhappy end of a request that its asker can
+still receive goes through `returnToOwner`; a request whose asker is archived
+or gone ends `withdrawn` with one line to the sink agent; an open refused by a
+check keeps no record and answers in the tool output. Every terminal path is handled and tested: done,
 failed, interrupted, limit-failed, timed out, archived, deleted, cancelled,
 front desk missing. Each end sets its timestamps and counters and tells
 whoever waits on it (card, exchange reply, routine failure count, wake).

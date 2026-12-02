@@ -4,7 +4,7 @@
 
 import { boundAgent } from "./bindings.ts";
 import { exchangeOfTurn } from "./exchange.ts";
-import { newTaskRef } from "./ids.ts";
+import { newTaskRef, wakeRefOf } from "./ids.ts";
 import {
   BLOCKED_SAY,
   deliver,
@@ -13,6 +13,7 @@ import {
   parseThreadSource,
   whyNotSendable,
 } from "./route.ts";
+import { delegatedSave } from "./routines.ts";
 import type { Runtime, Sdk } from "./runtime.ts";
 import { scrub } from "./scrub.ts";
 import { runText } from "./turnRun.ts";
@@ -244,7 +245,7 @@ export function forgetTaint(): void {}
 /** The routed task whose wake runs this turn, if any. */
 function routedWakeTask(rt: Runtime, slug: string): Task | null {
   const id = rt.store.require(slug).agent.frontDesk.turnEntryId ?? "";
-  const ref = /^wake:(t_[a-z0-9]{6}):/.exec(id)?.[1];
+  const ref = wakeRefOf(id);
   const t = ref ? rt.store.require(slug).tasks.tasks.find((x) => x.ref === ref) : undefined;
   return t?.route ? t : null;
 }
@@ -272,10 +273,13 @@ export function threadTextRefusal(
         : null;
     case "agents_remember":
       return args.target === "note" ? `${why}: a standing rule needs the user's message.` : null;
+    case "agents_routine_save":
+      // AGT-205: a change the user left to the agent goes from a wake too.
+      if (wake && delegatedSave(rt, slug, args)) return null;
+      return wake ? `${why}: that needs the user's own message.` : null;
     case "agents_ask":
     case "agents_thread_send":
     case "agents_route_forget":
-    case "agents_routine_save":
       return wake ? `${why}: that needs the user's own message.` : null;
     default:
       return null;

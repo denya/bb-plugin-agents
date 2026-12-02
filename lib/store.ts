@@ -15,6 +15,7 @@ import {
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { chatId, chatNum, sha256 } from "./ids.ts";
+import { isLive, migrate } from "./requestLife.ts";
 import { emptyRoutines, parseRoutinesFile, schemaFor } from "./routines-file.ts";
 import {
   type AgentFile,
@@ -23,6 +24,7 @@ import {
   type BindingsJson,
   type ChatEntry,
   charCount,
+  type ExchangeItem,
   type ExchangesJson,
   FILE_LIMITS,
   FILE_NAMES,
@@ -105,7 +107,16 @@ const brokenPath = (path: string) =>
  * default is saved next to the kept bytes, never over them. Other read errors
  * (permissions, I/O) are thrown: an empty default would overwrite the file.
  */
-async function readState<T>(path: string, aside: string[]): Promise<T | null> {
+/**
+ * R13 (review cycle 2): what a state file must hold. A file without its list
+ * (`{}`) or of a newer schema is moved aside like broken JSON, never written over.
+ */
+interface StateShape {
+  list: string;
+  schema: number;
+}
+
+async function readState<T>(path: string, aside: string[], shape?: StateShape): Promise<T | null> {
   let text: string;
   try {
     text = await readFile(path, "utf8");
@@ -120,7 +131,16 @@ async function readState<T>(path: string, aside: string[]): Promise<T | null> {
     value = undefined;
   }
   // Every state file is an object; `null`, a number or an array is as unreadable as bad JSON.
-  if (value !== null && typeof value === "object" && !Array.isArray(value)) return value as T;
+  const fits = (v: Record<string, unknown>) =>
+    !shape ||
+    (Array.isArray(v[shape.list]) && !(typeof v.schema === "number" && v.schema > shape.schema));
+  if (
+    value !== null &&
+    typeof value === "object" &&
+    !Array.isArray(value) &&
+    fits(value as Record<string, unknown>)
+  )
+    return value as T;
   const to = brokenPath(path);
   await rename(path, to);
   aside.push(to);
@@ -208,6 +228,9 @@ export function newAgentJson(fields: {
 }
 
 /** Applies patch lines in order and returns the public entries. */
+/** The newest agent.json schema this plugin writes (lib/migrate.ts). */
+export const AGENT_SCHEMA = 2;
+
 export function materialize(lines: readonly ChatEntry[]): PublicEntry[] {
   const out: PublicEntry[] = [];
   const index = new Map<string, number>();
@@ -371,6 +394,36 @@ export class Store {
         this.unreadable.push(entry.name);
       }
     }
+    await this.migrateRequests();
+  }
+
+  /**
+   * B-220: requests written before the request state machine get its fields.
+   * Run once all agents are loaded: whether an old answer was only a receipt
+   * depends on the receiver's work. The old file is kept beside the new one.
+   */
+  private async migrateRequests(now = Date.now()): Promise<void> {
+    const working = ["queued", "starting", "running", "needs_you"];
+    for (const [slug, record] of this.records) {
+      const items = record.exchanges.items as unknown as Record<string, unknown>[];
+      if (!items.some((i) => typeof i.due !== "number")) continue;
+      record.exchanges.items = items.map((i) => {
+        if (typeof i.due === "number") return i as unknown as ExchangeItem;
+        const live = !!this.records
+          .get(i.to as string)
+          ?.tasks.tasks.some((t) => t.exchange?.id === i.id && working.includes(t.state));
+        const next = migrate(i as never, live, now) as unknown as Record<string, unknown>;
+        delete next.answered;
+        delete next.workFailed;
+        return next as unknown as ExchangeItem;
+      });
+      const dir = this.dir(slug);
+      await writeFile(
+        join(dir, "exchanges.pre-b220.json"),
+        `${JSON.stringify({ items }, null, 2)}\n`,
+      ).catch(() => {});
+      await this.saveExchanges(slug);
+    }
   }
 
   private async load(slug: string): Promise<AgentRecord | null> {
@@ -390,6 +443,12 @@ export class Store {
       this.unreadable.push(slug);
       return null;
     }
+    // R13 (review cycle 2): agent.json from a newer plugin is left as it is:
+    // loading it here would migrate it down and write it over.
+    if (typeof agent.schema === "number" && agent.schema > AGENT_SCHEMA) {
+      this.unreadable.push(slug);
+      return null;
+    }
     if (agent.deletedAt) {
       this.deletedSlugs.add(slug);
       return null;
@@ -397,7 +456,10 @@ export class Store {
     agent.frontDesk = { ...emptyFrontDesk(), ...agent.frontDesk };
     const q = this.quarantined;
     const before = q.length;
-    const tasks = (await readState<TasksJson>(join(dir, "tasks.json"), q)) ?? {
+    const tasks = (await readState<TasksJson>(join(dir, "tasks.json"), q, {
+      list: "tasks",
+      schema: 1,
+    })) ?? {
       schema: 1,
       tasks: [],
     };
@@ -415,13 +477,27 @@ export class Store {
       keys,
       nextNum: maxNum + 1,
       fileMtimes: await this.fileMtimes(slug),
-      notes: (await readState<NotesJson>(join(dir, "notes.json"), q)) ?? emptyNotes(),
-      routes: (await readState<RoutesJson>(join(dir, "routes.json"), q)) ?? emptyRoutesFile(),
+      notes:
+        (await readState<NotesJson>(join(dir, "notes.json"), q, { list: "notes", schema: 1 })) ??
+        emptyNotes(),
+      routes:
+        (await readState<RoutesJson>(join(dir, "routes.json"), q, { list: "routes", schema: 1 })) ??
+        emptyRoutesFile(),
       exchanges:
-        (await readState<ExchangesJson>(join(dir, "exchanges.json"), q)) ?? emptyExchanges(),
+        (await readState<ExchangesJson>(join(dir, "exchanges.json"), q, {
+          list: "items",
+          schema: 1,
+        })) ?? emptyExchanges(),
       artifacts:
-        (await readState<ArtifactsJson>(join(dir, "artifacts.json"), q)) ?? emptyArtifacts(),
-      starred: (await readState<StarredJson>(join(dir, "starred.json"), q)) ?? emptyStarred(),
+        (await readState<ArtifactsJson>(join(dir, "artifacts.json"), q, {
+          list: "items",
+          schema: 1,
+        })) ?? emptyArtifacts(),
+      starred:
+        (await readState<StarredJson>(join(dir, "starred.json"), q, {
+          list: "items",
+          schema: 1,
+        })) ?? emptyStarred(),
       ...(await loadRoutines(dir)),
     };
     // Write the empty default of each file moved aside now, so migration does
@@ -473,7 +549,7 @@ export class Store {
       const day = Date.now() - 86_400_000;
       const keepFrom = file.items.length - 50;
       file.items = file.items.filter(
-        (x, i) => i >= keepFrom || x.state === "sent" || Date.parse(x.askedAt) > day,
+        (x, i) => i >= keepFrom || isLive(x) || Date.parse(x.askedAt) > day,
       );
     }
     await this.saveJson(slug, "exchanges.json", file);
@@ -674,8 +750,20 @@ export class Store {
     await this.append(slug, { kind: "patch", target, set, ...(eventKey ? { eventKey } : {}) });
   }
 
+  /**
+   * B-115: the materialised chat per agent, kept until its log grows. The log
+   * only grows (append is the one writer: entries and patches), so its length
+   * says whether the cache is current. Callers get their own array.
+   */
+  private readonly viewCache = new WeakMap<ChatEntry[], { length: number; out: PublicEntry[] }>();
+
   view(slug: string): PublicEntry[] {
-    return materialize(this.require(slug).chat);
+    const chat = this.require(slug).chat;
+    const hit = this.viewCache.get(chat);
+    if (hit && hit.length === chat.length) return hit.out.slice();
+    const out = materialize(chat);
+    this.viewCache.set(chat, { length: chat.length, out });
+    return out.slice();
   }
 
   entry(slug: string, id: string): PublicEntry | undefined {

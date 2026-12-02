@@ -25,9 +25,8 @@ import {
 } from "./lib/bindings.ts";
 import { moreCommands, refuseFromPluginThread } from "./lib/cliMore.ts";
 import { deleteAgent, listDeleted, restoreAgent } from "./lib/deepArchive.ts";
-import { ask, drainReturns, exchangeRefusal } from "./lib/exchange.ts";
+import { ask, drainReturns, exchangeRefusal, requestTimers } from "./lib/exchange.ts";
 import { find } from "./lib/find.ts";
-import { noteTellDeadEnd } from "./lib/foreignEdit.ts";
 import { Hindsight, parseHeaders } from "./lib/hindsight.ts";
 import { newClientKey, sha256 } from "./lib/ids.ts";
 import { MemorySync } from "./lib/memsync.ts";
@@ -115,6 +114,7 @@ import {
   stopTask,
   tellTask,
 } from "./lib/tasks.ts";
+import { declined, failed, firstRefusal } from "./lib/toolGate.ts";
 import { charCount, LIMITS, type Settings, type UserEntry } from "./lib/types.ts";
 import {
   BODY_CSP,
@@ -271,6 +271,13 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       label: "Asks one agent may send per day",
       default: 200,
       experimental_schema: z.number().int().min(0).max(10000),
+    },
+    sinkAgent: {
+      type: "string",
+      label: "Agent for orphaned request outcomes (optional)",
+      description:
+        "Name of the agent that gets one line when another agent's request ends after its asker was archived or deleted. Empty: only counted.",
+      default: "",
     },
     ownerName: {
       type: "string",
@@ -433,6 +440,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     agentListOrder: listOrderOf(v.agentListOrder),
     agentAsksPerHour: Number(v.agentAsksPerHour ?? 60),
     agentAsksPerDay: Number(v.agentAsksPerDay ?? 200),
+    sinkAgent: String(v.sinkAgent ?? "").trim(),
     ownerName: String(v.ownerName ?? "").trim(),
     workerMemoryHint: String(v.workerMemoryHint ?? "").trim(),
     routineTimezone: String(v.routineTimezone ?? ""),
@@ -588,10 +596,8 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
   });
 
   // ----- front-desk tools ---------------------------------------
-  const fail = (err: unknown) => ({
-    content: [{ type: "text" as const, text: errMessage(err).slice(0, 4000) }],
-    isError: true,
-  });
+  // B-219: only a thrown exception is an error; a pre-check's refusal is `declined`.
+  const fail = (err: unknown) => failed(errMessage(err));
   // B-170: tool results reach the agent with token-shaped secrets masked.
   const asText = (value: unknown) =>
     maskSecrets(typeof value === "string" ? value : JSON.stringify(value)).slice(0, 4000);
@@ -639,20 +645,23 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       async execute(args, ctx) {
         try {
           const slug = frontDeskOf(ctx.threadId);
-          if (spec.mutates && !(await rt.solicitedNow(slug)))
-            return fail(new Error("No request from the user is being handled."));
+          if (spec.mutates && !(await rt.solicitedNow(slug))) {
+            rt.metric(slug, { kind: "refusal", check: "tool", reason: "unsolicited" });
+            return declined("No request from the user is being handled.");
+          }
           // In a turn that answers another agent the plugin refuses what needs the user.
           if (spec.mutates) {
-            const refusal =
-              exchangeRefusal(rt, slug, spec.name, args as Record<string, unknown>) ??
-              routineRefusal(rt, slug, spec.name, args as Record<string, unknown>) ??
-              threadTextRefusal(rt, slug, spec.name, args as Record<string, unknown>) ??
-              tellAuthorisedRefusal(rt, slug, spec.name, args as Record<string, unknown>);
+            const a = args as Record<string, unknown>;
+            const refusal = firstRefusal([
+              ["exchange", () => exchangeRefusal(rt, slug, spec.name, a)],
+              ["routine", () => routineRefusal(rt, slug, spec.name, a)],
+              ["thread-text", () => threadTextRefusal(rt, slug, spec.name, a)],
+              ["tell-authorised", () => tellAuthorisedRefusal(rt, slug, spec.name, a)],
+            ]);
             if (refusal) {
-              // B-190: a change refused for another agent's work leaves one line at the asker.
-              if (spec.name === "agents_task_tell")
-                await noteTellDeadEnd(rt, slug, args as Record<string, unknown>);
-              return fail(new Error(refusal));
+              rt.metric(slug, { kind: "refusal", check: "tool", reason: refusal.code });
+              // B-220: a refused tell changes no request; the teller's answer names who decides.
+              return declined(refusal.text);
             }
           }
           const out = spec.outsideQueue
@@ -897,7 +906,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     mutates: true,
     outsideQueue: true,
     description:
-      "Ask another of the user's agents (listed in your history block) to do or check something in its topic; its answer and results come back to you by themselves. The system passes your request with the source quoted word for word. Load the agent-teamwork skill first.",
+      "Ask another of the user's agents (listed in your history block) to do or check something in its topic; its answer and results come back to you by themselves, and a request that cannot be done comes back to you closed. The system passes your request with the source quoted word for word. While you answer another agent's request, this sends that request back to its asker naming the agent instead. Load the agent-teamwork skill first.",
     labels: ["Asking another agent", "Asked another agent"],
     parameters: z.object({
       agent: z.string().min(1).max(80).describe("The other agent's name, as listed"),
@@ -1030,7 +1039,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     name: "agents_routine_save",
     mutates: true,
     description:
-      "Create a routine (work this agent runs by itself: on a schedule, when fired from the command line, or when a bound thread fails), or change one when id is given. Only in the user's own message. Runs read and draft only. Returns { id, next: three run times, timezone, note? } or { needsConfirmation, preview }. Load the agent-routines skill first.",
+      "Create a routine (work this agent runs by itself: on a schedule, when fired from the command line, or when a bound thread fails), or change one when id is given. Only in the user's own message, except a change the user left to you with `delegate` (then also from a wake or a routine turn). Runs read and draft only. Returns { id, next: three run times, timezone, note? } or { needsConfirmation, preview }. Load the agent-routines skill first.",
     labels: ["Saving a routine", "Saved a routine"],
     parameters: z.object({
       id: z.string().max(20).optional().describe("The routine to change; leave out to create"),
@@ -1072,6 +1081,12 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         .boolean()
         .optional()
         .describe("true only after the user said yes to the preview"),
+      delegate: z
+        .enum(["schedule", "all", "none"])
+        .optional()
+        .describe(
+          "Only in the user's own message, when the user leaves the choice to you («pick the schedule yourself», «tune it as you see fit»): schedule, all, or none to take it back. Later changes inside it need no new message.",
+        ),
       probe: z
         .object({
           sources: z
@@ -1379,8 +1394,8 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     "files.read": ({ slug, file }) => filesRead(rt, requireSlug(slug), file),
     "files.write": (input) => filesWrite(rt, { ...input, slug: requireSlug(input.slug) }),
     "agent.reset": ({ slug }) => store.run(requireSlug(slug), () => rt.resetCheck(slug, true)),
-    "frontdesk.retry": async ({ slug }) => {
-      await rt.retryFrontDesk(requireSlug(slug));
+    "frontdesk.retry": async ({ slug, notice }) => {
+      await rt.retryFrontDesk(requireSlug(slug), notice);
       return { ok: true as const };
     },
     "frontdesk.thread": ({ slug, purpose }) => {
@@ -1451,6 +1466,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
                 kind: "text",
                 provider,
                 model: model || undefined,
+                reasoning: positionals.reasoning?.trim() || undefined,
                 where: { mode: "scratch" },
               });
               if ("error" in check) throw new PluginCliError(check.error, { code: "invalid" });
@@ -1931,10 +1947,27 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
   bb.events.on("message.cancelled", ({ entry }) => rt.onQueueEvent("cancelled", entry));
   bb.events.on("experimental_thread.events", ({ thread }) => rt.onThreadEvents(thread));
 
+  // Red alerts: another thread's message waits while a front desk answers the user.
+  // Fail-open: any error lets the message through (a throw would fail the send).
+  bb.experimental_hooks.on("message.dispatch", (ctx) => {
+    try {
+      const origin = typeof ctx.originPluginId === "string" ? ctx.originPluginId : null;
+      const reason = rt.foreignDispatchWait(ctx.thread.id, origin === "mixed" ? null : origin);
+      if (reason) return { action: "wait", reason, sendAt: Date.now() + 15_000 };
+    } catch (err) {
+      bb.log.warn(`dispatch hook: ${errMessage(err)}`);
+    }
+    return { action: "proceed" };
+  });
+
   // ----- schedule and startup reconcile -------------------------
   bb.background.schedule("reconcile", "*/10 * * * *", async () => {
     // Hand over returns a crash or a busy moment left behind.
     await drainReturns(rt).catch((err) => bb.log.warn(`returns: ${errMessage(err)}`));
+    // B-220: request timers (accept, nudge, due, withdraw), then their returns.
+    await requestTimers(rt)
+      .then(() => drainReturns(rt))
+      .catch((err) => bb.log.warn(`request timers: ${errMessage(err)}`));
     // Drop stale bindings, bind threads the events missed.
     await reconcileBindings(rt).catch((err) =>
       bb.log.warn(`bindings reconcile: ${errMessage(err)}`),

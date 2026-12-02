@@ -187,8 +187,10 @@ test("a question of Chief → Builder work goes to Chief: no push, not unread, C
     wake: true,
     state: "sent",
     askedAt: new Date().toISOString(),
-    answered: false,
     results: 0,
+    due: Date.now() + 1_800_000,
+    root: "x_fixture",
+    visited: [],
   });
   await w.asks(t, "Which branch, main or b142?");
   expect(w.pushes).toEqual([]);
@@ -204,7 +206,7 @@ test("a question of Chief → Builder work goes to Chief: no push, not unread, C
   expect(got?.text).toContain(t.needsYou?.questionId as string);
   expect(w.heldOf(LEAD).map((h) => h.state)).toEqual(["open"]);
   const item = w.rt.store.require(LEAD).exchanges.items[0];
-  expect(item?.answered).toBe(false);
+  expect(item?.state).toBe("sent");
   expect(item?.results).toBe(0);
 });
 
