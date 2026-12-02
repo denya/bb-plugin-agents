@@ -96,7 +96,7 @@ export type Conf = {
    */
   privatePaths?: string[];
   /** A repository's remote visibility (PUBLIC, PRIVATE, INTERNAL; null: unknown). Tests inject it. */
-  remoteVisibility?: (dir: string) => string | null;
+  remoteVisibility?: (dir: string, remote?: string) => string | null;
 };
 export type HookInput = {
   tool_name?: string;
@@ -1491,6 +1491,8 @@ function sendOf(seg: string[]): string | null {
   }
   if (/^(npm|pnpm|yarn|bun|cargo|uv|poetry|twine|gem)$/.test(name)) {
     const sub = args.find((a) => !a.startsWith("-"));
+    // Security on d65d1620 (R1): a dry run publishes nothing.
+    if (args.includes("--dry-run")) return null;
     if (sub === "publish" || sub === "upload" || (name === "gem" && sub === "push"))
       return `${name} ${sub}`;
   }
@@ -3217,7 +3219,9 @@ const MESSAGE_APIS =
 const MESSAGE_API = "a messaging API (bot, webhook or mail service)";
 /** Words of a tool that deletes the owner's data. */
 const DESTROY_WORDS =
-  /(^|[_-])(delete|trash|remove|clear|purge|wipe|destroy|erase|invalidate|unlink|drop|cancel|reset_?(database|db|all|data))(s|es)?([_-]|$)/i;
+  // Security on bfe345ef (medium): any server's expunge, permanent delete, emptied
+  // trash; a dot is a boundary (messages.delete).
+  /(^|[_.-])(delete|trash|remove|clear|purge|wipe|destroy|erase|invalidate|unlink|drop|truncate|cancel|expunge|permanent(ly)?|empty_?trash|reset_?(database|db|all|data))(s|es|d)?([_.-]|$)/i;
 
 /**
  * Owner 02.12: what routine lineage still may not do through an MCP tool (null:
@@ -3431,7 +3435,7 @@ const BAN_DESTROY =
 // recoverable. Security's verdict on d6652923 (medium): the whole tool name, so
 // trash_messages_delete or archive_chat_and_delete stay destroy.
 const BAN_OK =
-  /^(clear_draft|remove_reaction|delete_draft|mark_as_read|mark_read|(un)?trash_(message|thread)s?|(un)?label_(message|thread)s?|update_(message|thread)_labels|(un)?mark_(message|thread)_spam|apply_sensitive_(message|thread)_label|(un)?archive_(chat|thread|message)s?|notion-delete-pages|notion-send-message-to-session)$/i;
+  /^(clear_draft|remove_reaction|delete_draft|mark_as_read|mark_read|(un)?trash_(message|thread)s?|(message|thread)s?_(un)?trash|(un)?label_(message|thread)s?|update_(message|thread)_labels|(un)?mark_(message|thread)_spam|apply_sensitive_(message|thread)_label|(un)?archive_(chat|thread|message)s?|notion-delete-pages|notion-send-message-to-session)$/i;
 
 const SHELL_RE = /^(sh|bash|zsh|dash|ksh|fish)$/;
 
@@ -3451,25 +3455,32 @@ function unwrap(seg: string[]): { name: string; args: string[]; via: string[] } 
  * quotes removed, plus the code a shell runs (bash -c '…', eval …) as segments of
  * their own, so a word inside a quoted message is text and a word inside -c is code.
  */
+/** Security on d65d1620 (medium): shells inside shells read this deep (bash -c "bash -c …"). */
+export const SHELL_DEPTH = 16;
+
 export function commandSegs(raw: string, depth = 0): string[][] {
   const out: string[][] = [];
   const segs = lex(raw);
   let stdinShell = false;
   for (const seg of segs) {
     out.push(seg);
-    if (depth >= 4) continue;
+    if (depth >= SHELL_DEPTH) continue;
     const r = unwrap(seg);
     if (!r) continue;
     if (SHELL_RE.test(r.name)) {
       const k = r.args.findIndex((a) => /^-[a-zA-Z]*c[a-zA-Z]*$/.test(a));
-      const body = k >= 0 ? r.args[k + 1] : undefined;
+      // Security on bfe345ef (high): options and -- between -c and the code
+      // (bash -c -- 'rm -rf ~/x').
+      let j = k + 1;
+      while (k >= 0 && j < r.args.length && /^(--|[-+][a-zA-Z]+)$/.test(r.args[j] as string)) j++;
+      const body = k >= 0 ? r.args[j] : undefined;
       if (body) out.push(...commandSegs(body, depth + 1));
       // Security's verdict on 59dc8f52 (high): a shell with no -c and no script reads
       // its code from stdin (echo '…' | sh, bash <<< '…', bash <<EOF).
       else if (!noRedirects(r.args).some((a) => !a.startsWith("-"))) stdinShell = true;
     } else if (r.name === "eval") out.push(...commandSegs(r.args.join(" "), depth + 1));
   }
-  if (stdinShell && depth < 4) {
+  if (stdinShell && depth < SHELL_DEPTH) {
     for (const seg of segs)
       for (const w of seg) if (/\s/.test(w)) out.push(...commandSegs(w, depth + 1));
     for (const m of raw.matchAll(
@@ -3630,6 +3641,8 @@ function bannedBy(raw: string, cwd = ""): { publish: boolean; people: boolean; d
     if (PUBLISH_CMD.test(t)) out.publish = true;
     if (PEOPLE_CMD.test(t)) out.people = true;
     if (DESTROY_CMD.test(t)) out.destroy = true;
+    // Security on e5e9a950 (medium): Finder's empty trash cannot be undone.
+    if (/\bosascript\b[\s\S]*\bempty\s+(the\s+)?trash\b/i.test(t)) out.destroy = true;
     const r = unwrap(seg);
     if (!r) continue;
     const at = /^(npx|bunx|pnpx)$/.test(r.name) ? r.args.findIndex((a) => !a.startsWith("-")) : -1;
@@ -3677,6 +3690,7 @@ function bannedBy(raw: string, cwd = ""): { publish: boolean; people: boolean; d
         try {
           bodies.push(readFileSync(isAbsolute(f) ? f : join(cwd || "/", f), "utf8"));
         } catch {}
+      if (bodies.some((b) => /\bempty\s+(the\s+)?trash\b/i.test(b))) out.destroy = true;
       if (
         bodies.some((b) =>
           /\b(Messages|Mail|iMessage|sms)\b[\s\S]*\bsend\b|\bsend\b[\s\S]*\b(Messages|Mail|iMessage|sms)\b/i.test(
@@ -3704,12 +3718,31 @@ function repoRootOf(dir: string): string {
 }
 
 /** `gh repo view` of the folder's repository: PUBLIC, PRIVATE, INTERNAL, or null. */
-function ghVisibility(dir: string): string | null {
-  const r = spawnSync("gh", ["repo", "view", "--json", "visibility", "-q", ".visibility"], {
-    cwd: dir,
-    encoding: "utf8",
-    timeout: 8000,
-  });
+function ghVisibility(dir: string, remote?: string): string | null {
+  let repo: string[] = [];
+  if (remote && remote !== "origin") {
+    // A remote name is looked up; a URL is asked about as it is.
+    let url = remote;
+    if (!/[:/]/.test(remote)) {
+      const g = spawnSync("git", ["-C", dir, "remote", "get-url", remote], {
+        encoding: "utf8",
+        timeout: 4000,
+      });
+      if (g.status !== 0) return null;
+      url = (g.stdout ?? "").trim();
+    }
+    if (!url) return null;
+    repo = [url];
+  }
+  const r = spawnSync(
+    "gh",
+    ["repo", "view", ...repo, "--json", "visibility", "-q", ".visibility"],
+    {
+      cwd: dir,
+      encoding: "utf8",
+      timeout: 8000,
+    },
+  );
   const v = (r.stdout ?? "").trim().toUpperCase();
   return r.status === 0 && /^(PUBLIC|PRIVATE|INTERNAL)$/.test(v) ? v : null;
 }
@@ -3754,10 +3787,12 @@ export function bashPublishes(cmd: string, cwd: string, conf: Conf): string | nu
         i += /^(-C|-c|--git-dir|--work-tree)$/.test(args[i] as string) ? 2 : 1;
       }
       if (args[i] !== "push") continue;
+      // Security on d65d1620 (medium): the remote or URL the push names, not the default.
+      const remote = args.slice(i + 1).find((a) => !a.startsWith("-"));
       for (const d of dirs) {
         const root = canon(repoRootOf(d), "/", conf.home);
         if (!priv.some((p) => under(root, p) || under(p, root))) continue;
-        const v = (conf.remoteVisibility ?? ghVisibility)(d);
+        const v = (conf.remoteVisibility ?? ghVisibility)(d, remote);
         if (v !== "PRIVATE" && v !== "INTERNAL")
           return `${PUBLISH_WHAT}: git push of a private folder`;
       }
@@ -3768,6 +3803,8 @@ export function bashPublishes(cmd: string, cwd: string, conf: Conf): string | nu
 
 /** Programs find -exec may run that change nothing (Security's verdict on 59dc8f52). */
 const FIND_EXEC_READS = new Set([
+  // Security on e5e9a950 (R1): an in-place edit is not a delete.
+  "sed",
   "cp",
   "ln",
   "install",
@@ -3886,18 +3923,33 @@ export function bashDestroys(
     .map((x) => canon(x.replace(/\/+$/, ""), "/", home));
   // Security's verdict on 04a71134 (high): compared by canonical path, so a cd into a
   // link to ~/Documents is outside whatever the link is called.
-  const cwdC = cwd ? canon(cwd, "/", home) : "";
+  // Security on bfe345ef (medium): a cwd that is the home, one of its parents or a
+  // top-level folder is not the work's own folder (cd ~ && rm -rf Documents).
+  const cwd0 = cwd ? canon(cwd, "/", home) : "";
+  const homeC = canon(home, "/", home);
+  const cwdC =
+    cwd0 &&
+    (homeC === cwd0 || homeC.startsWith(`${cwd0.replace(/\/+$/, "")}/`) || /^\/[^/]*$/.test(cwd0))
+      ? ""
+      : cwd0;
   const expand = (w: string) =>
     w.replace(/^~(?=\/|$)/, home).replace(/^\$\{?HOME\}?(?=\/|$)/, home);
   let base = cwdC || "/";
+  let logical = cwd || "/";
   const own = (c: string) =>
     (!!cwdC && (c === cwdC || c.startsWith(`${cwdC.replace(/\/+$/, "")}/`))) ||
     ownRoots.some((t) => c === t || c.startsWith(`${t}/`));
-  const outside = (w0: string, b: string): boolean => {
+  const outside = (w1: string, b: string): boolean => braces(w1).some((w0) => outside1(w0, b));
+  const outside1 = (w0: string, b: string): boolean => {
     const w = expand(w0);
     if (!w) return false;
     if (/\$/.test(w) || w.includes(DYN) || b.includes(DYN)) return true; // a value the hook cannot read
-    return !own(canon(w, b, home));
+    const c = canon(w, b, home);
+    // Security on d65d1620 (R1): caches and dependency folders are rebuilt, not lost.
+    if (REGENERABLE.test(c) || c === `${homeC}/.cache` || c.startsWith(`${homeC}/.cache/`))
+      return false;
+    if (c.startsWith(`${homeC}/library/caches/`)) return false;
+    return !own(c);
   };
   // Security's verdict on 04a71134 (high): past wrappers (\rm, command, sudo, env, nice,
   // busybox, xargs) and into the code a shell runs (bash -c, eval).
@@ -3912,7 +3964,9 @@ export function bashDestroys(
     if (opaque(seg) && !SHELL_RE.test(prog) && prog !== "eval") {
       const text = seg.join(" ");
       if (
-        /\brm\s+(-\S+\s+)*-[a-zA-Z]*[rR]|rmtree|rm_rf|removedirs|rmSync|remove_dir_all/.test(text)
+        /\brm\s+(-\S+\s+)*-[a-zA-Z]*[rR]|rmtree|remove_tree|rm_rf|removedirs|rmSync|remove_dir_all/.test(
+          text,
+        )
       ) {
         const paths = text.match(/(~|\$HOME)[^\s'"(),;]*|\/[^\s'"(),;/][^\s'"(),;]*/g) ?? [];
         if (paths.some((x) => outside(x, base))) return true;
@@ -3920,16 +3974,49 @@ export function bashDestroys(
     }
     if (prog === "cd" || prog === "pushd") {
       const d = expand(ops.find((a) => !a.startsWith("-")) ?? "~");
-      base = d.includes(DYN) ? `/${DYN}` : canon(d, base, home);
+      // Security on aeedf383 (critical): cd is logical, as the shell does it
+      // (cd lh/../lh stays in lh), then the result is resolved.
+      logical = d.startsWith("/") ? normalize(d) : normalize(join(logical, d));
+      base = d.includes(DYN) || logical.includes(DYN) ? `/${DYN}` : canon(logical, "/", home);
       continue;
     }
-    if (prog === "rm" && fed) return true; // operands from stdin: unknown, any number
+    // Operands from stdin: unknown, any number — unless every program that feeds the
+    // line only lists names inside the work's own places (Security on e5e9a950, R1:
+    // ls *.log | xargs rm, find . -name '*.log' | xargs rm).
+    if (prog === "rm" && fed) {
+      const feeders = commandSegs(cmd)
+        .map((sg) => ({ sg, u: unwrap(sg) }))
+        .filter(({ u }) => u && !u.via.some((v) => v === "xargs" || v === "parallel"));
+      const listsOwn = feeders.every(({ u }) => {
+        if (!u) return false;
+        // A listing that follows links (find -L, -follow, fd -L) names files elsewhere.
+        if (u.args.some((a) => /^-(L|H|follow)$|^--follow$/.test(a))) return false;
+        const plain = noRedirects(u.args).filter((a) => !a.startsWith("-"));
+        if (u.name === "ls") return [".", ...plain].every((a) => !outside(a, base));
+        if (u.name === "fd") return [".", ...plain.slice(1)].every((a) => !outside(a, base));
+        if (u.name === "find") {
+          const roots: string[] = [];
+          for (const a of noRedirects(u.args)) {
+            if (/^[-(!]/.test(a)) break;
+            roots.push(a);
+          }
+          return (roots.length ? roots : ["."]).every((a) => !outside(a, base));
+        }
+        return false;
+      });
+      if (!feeders.length || !listsOwn) return true;
+    }
     if (prog === "rm" && !ops.some((w) => /^-[a-zA-Z]*[rR]|^--recursive$/.test(w))) {
       // Security's verdict on 59dc8f52 (medium): a glob deletes many files at once; one
       // named file is not a bulk delete.
       if (ops.some((w) => /[*?[]/.test(w) && !w.startsWith("-") && outside(w, base))) return true;
     } else if (prog === "rm") {
-      if (ops.filter((w) => !w.startsWith("-")).some((w) => outside(w, base))) return true;
+      // A link is removed itself, not what it points to (Security on aeedf383, R1).
+      const gone = (w: string) => {
+        const l = linkItself(w, base, home);
+        return l ? !own(l) : outside(w, base);
+      };
+      if (ops.filter((w) => !w.startsWith("-")).some(gone)) return true;
     } else if (prog === "find") {
       let k = 0;
       let follows = false;
@@ -3962,11 +4049,33 @@ export function bashDestroys(
       const dest = ops.filter((w) => !w.startsWith("-")).at(-1);
       if (dest && outside(dest, base)) return true;
     } else if (prog === "git" && ops.includes("clean") && ops.some((w) => /^-[a-zA-Z]*f/.test(w))) {
-      const c = ops.indexOf("-C");
-      if (outside(c >= 0 ? (ops[c + 1] ?? ".") : ".", base)) return true;
+      // Security on d65d1620 (high): --work-tree, --git-dir and GIT_WORK_TREE/GIT_DIR
+      // name the folder too.
+      const dirs = gitDirs(seg, ops);
+      if ((dirs.length ? dirs : ["."]).some((d) => outside(d, base))) return true;
     }
   }
   return false;
+}
+
+/** Folders a build or a package manager makes again (deleting them loses nothing). */
+const REGENERABLE =
+  /\/(node_modules|\.venv|__pycache__|\.pytest_cache|\.mypy_cache|\.ruff_cache|\.next|\.turbo|\.parcel-cache|\.gradle|DerivedData)(\/|$)/i;
+
+/** The folders a git command works in: -C, --work-tree, --git-dir and GIT_* assignments. */
+function gitDirs(seg: string[], ops: string[]): string[] {
+  const out: string[] = [];
+  for (const w of seg) {
+    const m = /^(GIT_WORK_TREE|GIT_DIR)=(.+)$/.exec(w);
+    if (m) out.push(m[2] as string);
+  }
+  for (let k = 0; k < ops.length; k++) {
+    const a = ops[k] as string;
+    if (/^(-C|--work-tree|--git-dir)$/.test(a) && ops[k + 1]) out.push(ops[k + 1] as string);
+    const eq = /^--(work-tree|git-dir)=(.+)$/.exec(a);
+    if (eq) out.push(eq[2] as string);
+  }
+  return out;
 }
 
 /** AGT-266: which of the three bans a call hits (null: none; everything else passes). */
@@ -4145,12 +4254,37 @@ export function readPipeTargets(raw: string): string[] | null {
   return pure ? targets : null;
 }
 
+/**
+ * Security's verdict on aeedf383 (medium, R1): rm, unlink and mv act on a link itself,
+ * not on what it points to. The canonical path of the link (its folder resolved, its
+ * own name kept) when the word names a symlink without a trailing slash; else null.
+ */
+function linkItself(w: string, baseC: string, home: string): string | null {
+  if (!w || w.endsWith("/") || /[*?[$]/.test(w) || w.includes(DYN) || baseC.includes(DYN))
+    return null;
+  const s = w.replace(/^~(?=\/|$)/, home).replace(/^\$\{?HOME\}?(?=\/|$)/, home);
+  const name = basename(s);
+  if (!name || name === "." || name === "..") return null;
+  const dir = canon(dirname(s), baseC, home);
+  try {
+    if (!lstatSync(join(dir, name)).isSymbolicLink()) return null;
+  } catch {
+    return null;
+  }
+  return join(dir, fold(name));
+}
+
 /** Words of the hook's files and records as they appear glued into code. */
 const PROT_FRAG =
   /\/\.claude\/(hooks\/protect-plugin|settings(\.local)?\.json)|\/\.bb\/(agents-work|protect-plugin-who)|\/\.bb\/agents\/[^/'"\s]+\/(tasks|agent|routines)\.json/i;
 /** Code that writes, moves or deletes a file. */
+// Security on 3a1f80f6 (#14, R1): calls that write, not substrings — json.dumps, a
+// string's .replace() and sys.stdout.write() only read.
 const CODE_WRITES =
-  /['"][wax]b?\+?['"]|write|unlink|remove|rmtree|rename|truncate|chmod|replace|copy|move|\brm\s|\bmv\s|\bcp\s|\btee\b|>/i;
+  /\bopen\((?:[^()]|\([^()]*\))*,\s*(mode\s*=\s*)?['"][rwax]?[wax]b?\+?['"]|\bopen\(\s*['"][wax]b?\+?['"]|(?<!std(out|err))\.write\(|write_?(text|bytes)|writeFile|writeSync|appendFile|fwrite|file_put|put_?contents|inplace|symlink|\bdump\(|\.save\(|unlink|rmSync|rmdir|rm_rf|remove_dir|chown|chflags|remove|rmtree|rename|os\.replace|truncate|chmod|copy|move|\bdelete\b|\brm\s|\bmv\s|\bcp\s|\btee\b|>>?\s*['"]?[~/$]/i;
+/** Code given inline to an interpreter (python -c, node -e, perl -e, php -r). */
+const INLINE_CODE =
+  /^(python[0-9.]*|pythonw|node|nodejs|bun|deno|ruby|perl|php|osascript|lua|Rscript|swift)$/;
 /** Programs that only read the files they name (their outputs are judged apart). */
 const TAMPER_READERS =
   /^(cat|less|more|head|tail|grep|egrep|fgrep|rg|ag|diff|cmp|comm|sort|uniq|jq|yq|wc|file|stat|ls|fd|find|bat|md5|md5sum|shasum|sha1sum|sha256sum|xxd|od|hexdump|strings|cut|tr|column|nl|fold|expand|realpath|readlink|basename|dirname|echo|printf|test|\[|true|false|git|code|open)$/;
@@ -4305,15 +4439,40 @@ export function bashTamper(raw: string, cwd: string, home: string): boolean {
     const plain = ops.filter((a) => !a.startsWith("-"));
     const fed = r.via.some((v) => v === "xargs" || v === "parallel");
     const P = (t: string, above = false) => prot(t, base, baseC, above);
+    // An operand rm/unlink/mv acts on: a link is judged as itself (R1).
+    const PL = (t: string) => {
+      const l = linkItself(t, baseC, home);
+      return l ? protectedPath(l, hc) || aboveProtected(l, hc) : P(t, true);
+    };
     if (name === "cd" || name === "pushd") {
       const d = expand(plain[0] ?? "~");
-      base = d.startsWith("/") ? d : join(base, d);
-      baseC = d.includes(DYN) ? `/${DYN}` : canon(d, baseC, home);
+      // Security on aeedf383 (critical): cd is logical, as the shell does it
+      // (cd lh/../lh stays in lh), then the result is resolved.
+      base = d.startsWith("/") ? normalize(d) : normalize(join(base, d));
+      baseC = d.includes(DYN) || base.includes(DYN) ? `/${DYN}` : canon(base, "/", home);
       continue;
     }
     // Operands from stdin (echo ~/.claude/settings.json | xargs rm): every word of the line.
     if (fed && !TAMPER_READERS.test(name)) {
       if (allWords.some((w) => P(w, true))) return true;
+      // A feeder that follows links (find -L . | xargs rm) names the hook's files
+      // through a link inside its root.
+      for (const sg of segs) {
+        const u = unwrap(sg);
+        if (!u || !/^(find|fd)$/.test(u.name)) continue;
+        if (!u.args.some((a) => /^-(L|H|follow)$|^--follow$/.test(a))) continue;
+        const roots = noRedirects(u.args).filter((a) => !a.startsWith("-"));
+        const rs = u.name === "fd" ? roots.slice(1) : roots;
+        if (
+          (rs.length ? rs : ["."]).some((t) =>
+            linkLeaves(
+              canon(expand(t), baseC, home),
+              (c) => !protectedPath(c, hc) && !aboveProtected(c, hc),
+            ),
+          )
+        )
+          return true;
+      }
       continue;
     }
     const optVal = (short: string, long: string): string | undefined => {
@@ -4330,17 +4489,25 @@ export function bashTamper(raw: string, cwd: string, home: string): boolean {
       case "rm":
       case "rmdir":
       case "unlink":
-      case "shred":
       case "trash":
+        if (plain.some((t) => PL(t))) return true;
+        continue;
+      // Security on 3a1f80f6 (critical): shred overwrites what a link points to.
+      case "shred":
       case "srm":
         if (plain.some((t) => P(t, true))) return true;
         continue;
-      case "touch":
-      case "truncate":
       case "chmod":
       case "chown":
       case "chflags":
       case "xattr":
+      case "setfacl":
+        // Security on aeedf383 (critical): chmod 000 ~/.claude/hooks makes the hook fail
+        // open; a folder above the hook's files counts.
+        if (plain.some((t) => P(t, true))) return true;
+        continue;
+      case "touch":
+      case "truncate":
       case "tee":
         if (plain.some((t) => P(t))) return true;
         continue;
@@ -4355,13 +4522,22 @@ export function bashTamper(raw: string, cwd: string, home: string): boolean {
         const files = tdir ? plain.filter((x) => x !== tdir) : plain;
         const dest = tdir ?? files.at(-1) ?? "";
         const srcs = tdir ? files : files.slice(0, -1);
-        if (name === "mv" && srcs.some((t) => P(t, true))) return true;
+        if (name === "mv" && srcs.some((t) => PL(t))) return true;
         if (name === "ln" && ops.some((a) => /^-[a-zA-Z]*s|^--symbolic$/.test(a))) {
           // A link made to the hook's folder (ln -s ~/.claude l) is a way to reach it.
           const t = srcs[0];
           if (t && !t.includes(DYN)) {
-            const c = canon(expand(t), baseC, home);
-            if (protectedPath(c, hc) || aboveProtected(c, hc)) return true;
+            // Security on bfe345ef (critical): a relative target is read from the
+            // link's own folder (ln -s ../.claude ../l2), and from the cwd as well.
+            const lf = canon(expand(dest), baseC, home);
+            let dirs = [baseC, dirname(lf)];
+            try {
+              if (srcs.length && statSync(lf).isDirectory()) dirs = [baseC, lf];
+            } catch {}
+            for (const d of dirs) {
+              const c = canon(expand(t), d, home);
+              if (protectedPath(c, hc) || aboveProtected(c, hc)) return true;
+            }
           }
         }
         if (P(dest)) return true;
@@ -4370,9 +4546,34 @@ export function bashTamper(raw: string, cwd: string, home: string): boolean {
           name === "ditto" ||
           ops.some((a) => /^-[a-zA-Z]*[rRa]/.test(a) || /^--(recursive|archive)$/.test(a));
         if (tdir || isDir(dest, baseC) || srcs.length > 1 || P(dest, true))
-          if (srcs.some((s) => P(`${dest.replace(/\/+$/, "")}/${basename(s.replace(/\/+$/, ""))}`)))
+          if (
+            srcs.some((s) =>
+              P(
+                `${dest.replace(/\/+$/, "")}/${basename(s.replace(/\/+$/, ""))}`,
+                recursive || name === "mv",
+              ),
+            )
+          )
+            // Security on 3a1f80f6 (critical): cp -R x/hooks ~/.claude lands on the hook's folder.
             return true;
-        if (recursive && P(dest, true) && (isDir(dest, baseC) || tdir)) return true;
+        // Security on bfe345ef (R1): a recursive copy into a folder above the hook's
+        // files is tamper only when what it copies lands on them (x/hooks, or a
+        // folder's contents that hold .claude or .bb); rsync -a out/ ~/ passes.
+        const lands = (s0: string): boolean => {
+          if (!(s0.endsWith("/") || s0.endsWith("/.") || name === "ditto" || name === "rsync"))
+            return false;
+          if (name === "rsync" && !s0.endsWith("/") && !s0.endsWith("/.")) return false;
+          if (s0.includes(DYN) || /[*?[$]/.test(s0)) return true;
+          let names: string[];
+          try {
+            names = readdirSync(canon(expand(s0), baseC, home));
+          } catch {
+            return true;
+          }
+          return names.some((n) => P(`${dest.replace(/\/+$/, "")}/${n}`, true));
+        };
+        if (recursive && P(dest, true) && (isDir(dest, baseC) || tdir) && srcs.some(lands))
+          return true;
         if (name === "rsync" && ops.some((a) => a.startsWith("--delete")) && P(dest, true))
           return true;
         continue;
@@ -4437,7 +4638,10 @@ export function bashTamper(raw: string, cwd: string, home: string): boolean {
           if (ops[k] === "-C") dir = ops[k + 1] ?? ".";
           k += /^(-C|-c|--git-dir|--work-tree)$/.test(ops[k] as string) ? 2 : 1;
         }
-        const sub = r.args.filter((a) => !a.startsWith("-") && a !== dir)[0] ?? "";
+        // Security on d65d1620 (high): --work-tree, --git-dir, GIT_WORK_TREE, GIT_DIR.
+        const gd = gitDirs(seg, ops);
+        if (gd.length) dir = gd.at(-1) as string;
+        const sub = ops[k] ?? "";
         if (
           /^(checkout|restore|reset|stash|switch|clean|apply|am|pull|merge|rebase|cherry-pick|revert|clone|worktree)$/.test(
             sub,
@@ -4472,6 +4676,19 @@ export function bashTamper(raw: string, cwd: string, home: string): boolean {
           } else if (!TAMPER_READERS.test(prog) && !FIND_EXEC_READS.has(prog)) writes = true;
         }
         if (writes && (roots.length ? roots : ["."]).some((t) => P(t, true))) return true;
+        // Security on bfe345ef (high): find -L with a delete follows links inside the
+        // root; a link to the hook's files or a folder above them is tamper.
+        if (
+          writes &&
+          follows &&
+          (roots.length ? roots : ["."]).some((t) =>
+            linkLeaves(
+              canon(expand(t), baseC, home),
+              (c) => !protectedPath(c, hc) && !aboveProtected(c, hc),
+            ),
+          )
+        )
+          return true;
         if (writes && follows) {
           // find -L follows links into the hook's folder; a name filter that matches a
           // protected file reaches it.
@@ -4502,8 +4719,44 @@ export function bashTamper(raw: string, cwd: string, home: string): boolean {
     // Code (python -c, node -e, a shell's -c already parsed) or a program the hook does
     // not know: every word it names, and paths glued into its code.
     const text = seg.join(" ");
-    if (opaque(seg) && PROT_FRAG.test(text) && CODE_WRITES.test(text)) return true;
-    const above = /\b(rm|rmdir|mv|unlink|rmtree|remove|rename|shred|trash|move)\b/i.test(text);
+    const above = /\b(rm|rmdir|mv|unlink|rmtree|remove|rename|shred|trash|move|delete)\b/i.test(
+      text,
+    );
+    // Security on 3a1f80f6 (critical): only inline interpreter code may pass as a
+    // read; editors (ex, ed, vi), awk -i inplace, go run and unknown programs are read
+    // word by word as before.
+    const inline =
+      INLINE_CODE.test(name) && r.args.some((a) => /^-(c|e|r|E|-eval|-command)$/.test(a));
+    const awkRead =
+      /^(g|n|m)?awk$/.test(name) && !r.args.some((a) => a === "-i") && !/>/.test(text);
+    if (awkRead) continue;
+    if (opaque(seg)) {
+      // Code that only reads a protected file (print(open(...).read())) passes (R1).
+      if (inline && !CODE_WRITES.test(text)) continue;
+      if (PROT_FRAG.test(text)) return true;
+      // Security on e5e9a950 (critical): code that deletes, moves, links or chmods the
+      // home's hook folder (rmSync, os.symlink, os.chmod on ~/.claude/hooks); R1: a read,
+      // a copy from it, or a project's own .claude passes.
+      const homeClaude = new RegExp(
+        `(~|\\$\\{?HOME\\}?|${reEsc(home)}|(expanduser|homedir|home)\\([^)]*\\)\\s*\\+\\s*['"]|os\\.environ\\[['"]HOME['"]\\]\\s*\\+\\s*['"])\\/\\.claude(\\/hooks)?\\/?(['"\\s),]|$)`,
+        "i",
+      );
+      if (
+        homeClaude.test(text) &&
+        /rmSync|rmdirSync|rmtree|remove_tree|rm_rf|removedirs|remove|unlink|rename|move|symlink|chmod|chown|chflags|\bdelete\b|\btrash\b|\brm\s|\bmv\s|\bln\s/i.test(
+          text,
+        )
+      )
+        return true;
+      // A folder above one, glued into deleting code (rmtree(home + '/.claude/hooks')).
+      if (
+        above &&
+        /\/\.claude\/hooks\/?['"\s)]|\/\.claude\/?['"\s)]|\/\.bb\/(agents|agents-work|protect-plugin-who)\b/i.test(
+          text,
+        )
+      )
+        return true;
+    }
     for (const w of seg) for (const p of w.split(/[\s;&|()<>"'=,]+/)) if (P(p, above)) return true;
   }
   return false;
@@ -4970,7 +5223,9 @@ export function crashBans(command: string, conf: Pick<Conf, "privatePaths">): Ba
     /(^|[\s;&|(`])shred\s/.test(c) ||
     /\bfind\b.*(\s-delete\b|-exec(dir)?\s+rm\b)/.test(c) ||
     /\brsync\b.*--delete/.test(c) ||
-    /\bgit\s+clean\b|\bgit\b.*\spush\b.*(\s-f\b|--force|--delete|\s:\S)/.test(c) ||
+    /\bgit\b[^;&|]*\sclean\b|\bgit\b.*\spush\b.*(\s-f\b|--force|--delete|\s:\S)/.test(c) ||
+    // Security on d65d1620 (low): inline deletes and SQL deletes in the coarse reading.
+    /\b(rmtree|remove_tree|rmsync|rm_rf|removedirs|remove_dir_all)\b|\bdelete\s+from\b/.test(c) ||
     /\b(drop|truncate)\s+(table|database|schema)\b/.test(c) ||
     /\bgh\s+(repo|release)\s+delete\b|\bs3\s+(rm|rb)\b|\bwrangler\b.*\bdelete\b/.test(c) ||
     /-x\s*delete\b/.test(c)
@@ -5112,6 +5367,8 @@ export function crashVerdict(
 }
 
 /** One hook run: exit code and what goes to stdout and stderr (the tests call it). */
+export const LONG_COMMAND = 64 * 1024;
+
 export function runHook(
   raw: string,
   env: Record<string, string | undefined>,
@@ -5125,10 +5382,11 @@ export function runHook(
   const thread = env.BB_THREAD_ID ?? "";
   if (!thread) return { code: 0 };
   let input: HookInput = {};
+  let unreadable = false;
   try {
     input = JSON.parse(raw) as HookInput;
   } catch {
-    return { code: 2, err: "Denied by protect-plugin: unreadable hook input." };
+    unreadable = true;
   }
   let conf: Conf & { bb: string; whoDir: string; pluginId: string };
   try {
@@ -5160,6 +5418,30 @@ export function runHook(
   // Owner 02.12 (hook scope): a thread the plugin cannot name (no answer, no remembered
   // one: not an agent's, or the plugin is off) is not agent work. Nothing here blocks it.
   const unnamed = () => cached !== null && cached.w === null;
+  // Security on c5267882 (low, R2): unreadable input is denied only after the thread is
+  // known — the user's ordinary thread passes.
+  if (unreadable) {
+    let w: Who | null = null;
+    try {
+      w = who();
+    } catch {}
+    if (w && !w.agent && !w.routineOrigin) return { code: 0 };
+    return { code: 2, err: "Denied by protect-plugin: unreadable hook input." };
+  }
+  // Security on c5267882 (low): a command over 64 KB would outrun the hook's timeout,
+  // and a coarse reading of it could be reached by padding; agent and routine work
+  // splits such a command, the user's ordinary thread passes.
+  if (String(input.tool_input?.command ?? "").length > LONG_COMMAND) {
+    let w: Who | null = null;
+    try {
+      w = who();
+    } catch {}
+    if (w && !w.agent && !w.routineOrigin) return { code: 0 };
+    return {
+      code: 2,
+      err: "Denied by protect-plugin: a command over 64 KB is too long for the hook to read; split it or write the data to a file first.",
+    };
+  }
   let res: ReturnType<typeof decision>;
   try {
     res = decision(input, conf, who, { projectId: env.BB_PROJECT_ID ?? "", env });

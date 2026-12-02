@@ -133,3 +133,10 @@ test("Security's re-check of 115229b0: a gone ancestor is routine work; depth an
   await expect(refuseFromAgentWork(rt, "sp", "Trust")).rejects.toThrow(/spawned/);
   await expect(refuseFromAgentWork(rt, "thr_user_own", "Trust")).resolves.toBeUndefined();
 });
+
+test("Security on c5267882 (low): BB that returns no thread did not answer — routine, not ordinary", async () => {
+  const { rt } = await fakeRuntime({ get: async () => null });
+  const w = await threadAgentDeep(rt, "thr_ghost");
+  expect(w.unresolved).toBe(true);
+  expect(w.routineOrigin).toBe(true);
+});
