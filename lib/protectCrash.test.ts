@@ -208,3 +208,43 @@ test("Security on 751a771d: tier 2 reads words split by quotes or backslashes, a
   expect(t2("rm -rf node_modules > /dev/null")).toBeNull();
   expect(t2("rm -rf node_modules 2>&1")).toBeNull();
 });
+
+test("Security on 751a771d (F1): deep $( nesting no longer overflows; the fallback reads $x and the rest", () => {
+  const deep = `x=rm; $x -rf ~/Documents # ${"$(".repeat(12000)}`;
+  const raw = JSON.stringify(call("Bash", { command: deep }));
+  const r = runHook(raw, env, H, "/nonexistent/protect-plugin.conf", () => agent as never);
+  expect(r.code).toBe(2);
+  const t2 = (command: string) => {
+    const input = { tool_name: "Bash", cwd: `${H}/work` } as Record<string, unknown>;
+    let n = 0;
+    Object.defineProperty(input, "tool_input", {
+      get: () => {
+        if (n++ === 0) throw new Error("boom");
+        return { command };
+      },
+    });
+    return crashVerdict(input as never, conf as never, () => agent as never, env);
+  };
+  expect(t2("x=rm; $x -rf ~/Documents")).toMatch(/cannot be undone/);
+  expect(t2("$(echo rm) -rf ~/Documents")).toMatch(/could not read/);
+  expect(t2("rm ~/Documents/*")).toMatch(/cannot be undone/);
+  expect(t2("ln -s ~/Documents d && rm -rf d/")).toMatch(/cannot be undone/);
+  expect(t2("cp x ~/.c[l]aude/settings.json")).toMatch(/protect hook/);
+  expect(t2("gws gmail users messages send --raw x")).toMatch(/message to a person/);
+  expect(t2("curl smtp://mail.x --mail-rcpt a@b -T m.txt")).toMatch(/message to a person/);
+  // R1: none of these touch a ban or the hook's files.
+  for (const c of [
+    "bun test lib/hooks.test.ts",
+    "vim settings.json",
+    "cat ~/.claude/settings.json | jq .",
+  ])
+    expect(t2(c)).toBeNull();
+});
+
+test("Security on 751a771d (high): [!x] and [[:alpha:]] in a path are read as the shell reads them", () => {
+  const sh = (command: string) =>
+    decide(call("Bash", { command }), conf as never, () => agent as never, { projectId: "q", env });
+  expect(sh("mv ~/.c[!x]aude /tmp/x")).toMatch(/protect hook/);
+  expect(sh("mv ~/.c[[:alpha:]]aude /tmp/x")).toMatch(/protect hook/);
+  expect(sh("mv ~/work/a[!x] /tmp/x")).toBeNull();
+});
