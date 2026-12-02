@@ -3714,6 +3714,15 @@ const FIND_EXEC_READS = new Set([
   "[",
 ]);
 
+/**
+ * Architect 02.12 (0.5.10): the hook never answers "ask" and never sends the agent to
+ * the user for a delete that cannot be undone or for the hook's own files: both are a
+ * plain deny with a short reason.
+ */
+export const DESTROY_DENY =
+  "a delete that cannot be undone is banned (only the work's own folder, temp and this thread's storage may be cleared)";
+export const TAMPER_DENY = "the protect hook and its records stay as they are";
+
 /** A recursive delete outside the work's own folders (rm -r, find -delete, rsync --delete). */
 export const DESTROY_WHAT = "a recursive delete outside the work's folder";
 
@@ -4545,8 +4554,7 @@ export function verdict(
   if (!who && t.what === LINEAGE_WHAT) return null;
   // R1 (release worker's final pass): the hook's files are judged where a call writes
   // them (bashTamper, Edit/Write); a command that only names or reads them passes.
-  if (t.kind === "zone" && t.what.startsWith("tamper:"))
-    return `the protect hook and its records stay as they are (${t.what}); ask the user to change them`;
+  if (t.kind === "zone" && t.what.startsWith("tamper:")) return `${TAMPER_DENY} (${t.what})`;
   const ban = banOf(t);
   if (!ban || grantsOf(who).includes(ban)) return null;
   const what =
@@ -4555,6 +4563,9 @@ export function verdict(
       : ban === "publish"
         ? "publishing to a public place"
         : "a delete that cannot be undone";
+  // Architect 02.12 (0.5.10): a delete that cannot be undone outside the work is a
+  // plain ban, never a question to the user (the owner approves nothing by hand).
+  if (ban === "destroy") return `${DESTROY_DENY} (${t.what})`;
   return `${what} needs the user's own yes (${t.what}); save a draft and ask the user`;
 }
 
@@ -4924,11 +4935,16 @@ export function crashVerdict(
       return "the hook could not read this call; write it more simply";
     }
   }
-  if (tamper)
-    return "the protect hook and its records stay as they are; ask the user to change them";
+  if (tamper) return TAMPER_DENY;
   const hit = bans.find((b) => !grants.includes(b));
+  if (hit === "destroy") return DESTROY_DENY;
   return hit ? `${banText(hit)} needs the user's own yes; save a draft and ask the user` : null;
 }
+
+const denyText = (why: string) =>
+  why.startsWith(DESTROY_DENY) || why.startsWith(TAMPER_DENY)
+    ? `Denied by protect-plugin: ${why}.`
+    : `Denied by protect-plugin: ${why}. Only two things need the user's own yes (a message to a person, publishing); save a draft or put what should happen in your result.`;
 
 /** One hook run: exit code and what goes to stdout and stderr (the tests call it). */
 export const LONG_COMMAND = 64 * 1024;
@@ -5002,7 +5018,7 @@ export function runHook(
     if (!why) return { code: 0 };
     return {
       code: 2,
-      err: `Denied by protect-plugin: ${why}. Only three things need the user's own yes (a message to a person, publishing, a delete that cannot be undone), and the hook's own files stay as they are; save a draft or put what should happen in your result.`,
+      err: denyText(why),
     };
   }
   const { deny: why, allow } = res;
@@ -5021,7 +5037,7 @@ export function runHook(
   if (!why) return { code: 0 };
   return {
     code: 2,
-    err: `Denied by protect-plugin: ${why}. Only three things need the user's own yes (a message to a person, publishing, a delete that cannot be undone), and the hook's own files stay as they are; save a draft or put what should happen in your result.`,
+    err: denyText(why),
   };
 }
 
