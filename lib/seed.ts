@@ -248,7 +248,8 @@ yourself; do not start other threads or delegate.
   before a table.
 - Never ask the user with AskUserQuestion or any interactive tool (they do not
   see it); ask only through \`STATUS: question\`.
-- Save long output in files in your workspace or in $BB_THREAD_STORAGE.
+- Save long output (a diff, a log, a report) in files in your workspace or in
+  $BB_THREAD_STORAGE and pass the path, never the text itself.
 - Solve the problem yourself: when a source fails, try another; finish the
   obvious next step inside the task instead of listing it as open work. This
   never widens the authorised outside actions.

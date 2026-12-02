@@ -16,6 +16,9 @@
   and only while they still match, word for word and to the minute, a real
   message of the user in the chat of an agent of that request; an agent's
   paraphrase or a changed quote never counts (AGT-206).
+- Workers pass long output (a diff, a log, a report) by path, never pasted;
+  a new phase or review round of big work starts fresh work instead of
+  re-waking a thread with a large context (AGT-45).
 - A routine of an agent bound to a repository may also go on in a thread's
   workspace of that repository (`where: reuse`); a workspace of any other
   project stays refused.
