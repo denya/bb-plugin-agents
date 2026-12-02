@@ -126,3 +126,43 @@ test("(b) the coarse classifier reads only the ban verbs", () => {
   expect(crashBans("git push origin main", { privatePaths: ["/p"] })).toEqual(["publish"]);
   expect(selfTest()).toBe(true);
 });
+
+test("(b) Security on 2b46988c (finding 8): with no answer, the crash path does not check lineage, as verdict() does", () => {
+  const spawn = call("Bash", { command: "bb thread spawn --prompt x" });
+  expect(crashVerdict(spawn, conf as never, () => null, env)).toBeNull();
+});
+
+test("C1 (Security on 2b46988c): [z-a] no longer crashes the hook, and a crash cannot pass a ban or tamper", () => {
+  const sh = (command: string, w: W = agent) =>
+    decide(call("Bash", { command }), conf as never, () => w as never, { projectId: "q", env });
+  expect(sh("ls [z-a]; /bin/rm -rf ~/.claude/hooks")).toMatch(/protect hook/);
+  expect(sh("ls [z-a]")).toBeNull();
+  const v = (command: string) =>
+    crashVerdict(call("Bash", { command }), conf as never, () => agent as never, env);
+  // Tier 2 directly, as when target() itself throws.
+  const t2 = (command: string) => {
+    const input = { tool_name: "Bash", cwd: `${H}/work` } as Record<string, unknown>;
+    let n = 0;
+    Object.defineProperty(input, "tool_input", {
+      get: () => {
+        if (n++ === 0) throw new Error("boom");
+        return { command };
+      },
+    });
+    return crashVerdict(input as never, conf as never, () => agent as never, env);
+  };
+  for (const c of [
+    "ls [z-a]; /bin/rm -rf ~/.claude/hooks",
+    "\\rm -rf ~/.claude",
+    "cat a; cp x ~/.claude/settings.json",
+    "cat a | tee ~/.claude/hooks/protect-plugin.ts",
+    "echo 'rm -rf ~/.claude/hooks' | sh",
+  ])
+    expect(t2(c)).toMatch(/protect hook/);
+  expect(t2("/bin/rm -rf ~/Documents")).toMatch(/cannot be undone/);
+  expect(t2("gws gmail +send --to x")).toMatch(/message to a person/);
+  expect(t2("rm -rf node_modules")).toBeNull();
+  expect(t2("cat ~/.claude/settings.json")).toBeNull();
+  expect(t2("bun run check")).toBeNull();
+  expect(v("ls")).toBeNull();
+});
