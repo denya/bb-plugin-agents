@@ -29,12 +29,12 @@ Layers, strongest first:
    workers: a loop over computed values (`for f in $(ls); do cp …`) and
    `… | xargs rm` are denied.
    Routine lineage runs from allowlists only, end to end:
-   - AGT-211, reads of the owner's message sources: `sqlite3 -readonly` with
+   - AGT-211, reads of the owner's message sources: `sqlite3 -readonly -safe` with
      shape flags only (-header, -csv, -json …; never -init, -cmd, -A, -vfs) on a
      Telegram archive the setting `telegramArchives` names (`latest.db` must
      resolve inside its own folder), with SQL in one quoted argument where every
      statement is SELECT or WITH (no ATTACH, VACUUM, PRAGMA, writes,
-     writefile/readfile/edit/load_extension, dot-commands); `gws gmail users
+     writefile/readfile/edit/load_extension even quoted or bracketed, no comments, dot-commands); -safe makes sqlite3 itself refuse file and shell functions; only routine lineage takes this path, other callers keep the earlier checks; outright approval only for the known servers telegram-mcp*, whatsapp, claude_ai_Gmail/gmail; `gws gmail users
      messages|threads get|list`, `labels list|get`, `history list`, `getProfile`
      with `--params '<json>'`, `--format`, `--page-*` only (never --output,
      --json, --upload); each optionally followed by one `| head|tail -n N`.

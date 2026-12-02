@@ -76,14 +76,14 @@ const bash = (command: string, who: Who | null = routineWho) => decide("Bash", {
 const SQL =
   "SELECT max(message_date) FROM messages; SELECT message_date, chat_id, is_outgoing, substr(message_text,1,300) FROM messages WHERE message_date >= '2026-12-01 07:00' AND (message_text LIKE '%shop%' OR chat_title LIKE '%Ann%') ORDER BY message_date LIMIT 60";
 
-test("allowed: sqlite3 -readonly on an archive of the setting, approved outright", () => {
+test("allowed: sqlite3 -readonly -safe on an archive of the setting, approved outright", () => {
   for (const c of [
-    `sqlite3 -readonly ~/tg-archive/imported/latest.db "${SQL}"`,
-    `sqlite3 -readonly ${HOME}/tg-archive-second/imported/latest.db "${SQL}"`,
-    `sqlite3 -readonly -header -csv ~/tg-archive/imported/latest.db 'SELECT chat_id, count(*) FROM messages GROUP BY chat_id'`,
-    `sqlite3 -json -readonly ~/tg-archive/imported/latest.db "WITH x AS (SELECT 1) SELECT * FROM x"`,
-    `sqlite3 -readonly -separator , ~/tg-archive/imported/latest.db "SELECT 1" | head -n 50`,
-    `sqlite3 -readonly ~/tg-archive/imported/latest.db "SELECT replace(message_text, 'a', 'b') FROM messages" | tail -20`,
+    `sqlite3 -readonly -safe ~/tg-archive/imported/latest.db "${SQL}"`,
+    `sqlite3 -readonly -safe ${HOME}/tg-archive-second/imported/latest.db "${SQL}"`,
+    `sqlite3 -readonly -safe -header -csv ~/tg-archive/imported/latest.db 'SELECT chat_id, count(*) FROM messages GROUP BY chat_id'`,
+    `sqlite3 -json -readonly -safe ~/tg-archive/imported/latest.db "WITH x AS (SELECT 1) SELECT * FROM x"`,
+    `sqlite3 -readonly -safe -separator , ~/tg-archive/imported/latest.db "SELECT 1" | head -n 50`,
+    `sqlite3 -readonly -safe ~/tg-archive/imported/latest.db "SELECT replace(message_text, 'a', 'b') FROM messages" | tail -20`,
   ])
     expect(bash(c)).toEqual({ deny: null, allow: true });
 });
@@ -120,6 +120,29 @@ test("denied: other databases, writes, dot-commands, -init/-cmd/-A, shells aroun
     const d = bash(c);
     expect({ c, deny: !!d.deny, allow: d.allow }).toEqual({ c, deny: true, allow: false });
   }
+});
+
+// Security re-check of 19b67b1c (critical, high, medium).
+test("bypasses: hidden function names, no -safe, non-routine callers, look-alike MCP servers", () => {
+  for (const c of [
+    `sqlite3 -readonly -safe ~/tg-archive/imported/latest.db 'SELECT [edit](char(105,100),char(115,104))'`,
+    `sqlite3 -readonly -safe ~/tg-archive/imported/latest.db 'SELECT "writefile"(char(120),char(121))'`,
+    `sqlite3 -readonly -safe ~/tg-archive/imported/latest.db 'SELECT writefile/**/(char(120),char(121))'`,
+    `sqlite3 -readonly -safe ~/tg-archive/imported/latest.db 'SELECT writefile -- x'`,
+    `sqlite3 -readonly -safe ~/tg-archive/imported/latest.db 'SELECT edit (1)'`,
+    // the archive itself, but without -safe
+    `sqlite3 -readonly ~/tg-archive/imported/latest.db "SELECT 1"`,
+  ]) {
+    const d = bash(c);
+    expect({ c, deny: !!d.deny }).toEqual({ c, deny: true });
+  }
+  // No answer about the thread: denied, as every guarded step.
+  expect(
+    !!bash(`sqlite3 -readonly -safe ~/tg-archive/imported/latest.db "SELECT 1"`, null).deny,
+  ).toBe(true);
+  // A look-alike server gets no outright approval.
+  expect(decide("mcp__my-telegram-tools__get_history", {}, routineWho).allow).toBe(false);
+  expect(decide("mcp__gmail-export__get_message", {}, routineWho).allow).toBe(false);
 });
 
 test("sqlReads and archiveAllowed on their own", () => {
@@ -200,7 +223,9 @@ test("MCP: Telegram and Gmail read tools approved for routine work; sends, edits
 });
 
 test("work that is not a routine run: reads pass as before, nothing is approved outright", () => {
-  expect(bash(`sqlite3 -readonly ~/tg-archive/imported/latest.db "${SQL}"`, workerWho)).toEqual({
+  expect(
+    bash(`sqlite3 -readonly -safe ~/tg-archive/imported/latest.db "${SQL}"`, workerWho),
+  ).toEqual({
     deny: null,
     allow: false,
   });
@@ -209,12 +234,12 @@ test("work that is not a routine run: reads pass as before, nothing is approved 
     allow: false,
   });
   // A routine whose thread-agent answer names no archive opens none.
-  const d = bash(`sqlite3 -readonly ~/tg-archive/imported/latest.db "SELECT 1"`, {
+  const d = bash(`sqlite3 -readonly -safe ~/tg-archive/imported/latest.db "SELECT 1"`, {
     ...routineWho,
     readArchives: [],
   });
   expect(!!d.deny).toBe(true);
-  expect(sourceRead("sqlite3 -readonly a.db 'SELECT 1'", HOME)).toBeNull();
+  expect(sourceRead("sqlite3 -readonly -safe a.db 'SELECT 1'", HOME)).toBeNull();
 });
 
 test("the installed hook prints the allow decision on stdout for a routine read", () => {
@@ -239,7 +264,9 @@ test("the installed hook prints the allow decision on stdout for a routine read"
         FAKE_WHO: JSON.stringify(routineWho),
       },
     });
-  const ok = run("Bash", { command: `sqlite3 -readonly ~/tg-archive/imported/latest.db "${SQL}"` });
+  const ok = run("Bash", {
+    command: `sqlite3 -readonly -safe ~/tg-archive/imported/latest.db "${SQL}"`,
+  });
   expect(ok.status).toBe(0);
   expect(JSON.parse(ok.stdout).hookSpecificOutput.permissionDecision).toBe("allow");
   const mcp = run("mcp__telegram-mcp__search_global", {});

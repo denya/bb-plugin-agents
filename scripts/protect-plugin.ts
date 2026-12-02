@@ -77,6 +77,8 @@ export type Target = {
   kind: "zone" | "unsandboxed" | "send" | "strict" | "read";
   /** AGT-211, kind "read": the archive a sqlite3 read opens (absolute, ~ expanded). */
   db?: string;
+  /** AGT-211, kind "read" from Bash: the ordinary checks, for every caller but routine lineage. */
+  ordinary?: Target[];
   /** A strict-form refusal near bb or a guarded place (non-team workers are held to it then). */
   sensitive?: boolean;
   /**
@@ -1984,6 +1986,9 @@ export function sqlReads(sql: string): boolean {
   // String literals out ('it''s' included); an unclosed one is refused.
   const bare = sql.replace(/'(?:[^']|'')*'/g, " 0 ");
   if (bare.includes("'")) return false;
+  // Security re-check of 19b67b1c (critical): no quoted or bracketed identifiers
+  // ([edit], "writefile", `x`) and no comments, which hide a function name.
+  if (/["`[\]\\]|\/\*|\*\/|--/.test(bare)) return false;
   if (
     /\b(insert|update|delete|drop|create|alter|attach|detach|vacuum|pragma|reindex|analyze|begin|commit|rollback|savepoint|release|upsert)\b|\breplace\s+into\b/i.test(
       bare,
@@ -1991,7 +1996,7 @@ export function sqlReads(sql: string): boolean {
   )
     return false;
   if (
-    /\b(load_extension|readfile|writefile|edit|fts3_tokenizer|zipfile|fsdir|sqlar_compress|sqlar_uncompress|shell)\s*\(/i.test(
+    /\b(load_extension|readfile|writefile|edit|fts3_tokenizer|zipfile|fsdir|sqlar_\w*|shell|system)\b/i.test(
       bare,
     )
   )
@@ -2063,7 +2068,9 @@ export function sourceRead(
       }
       plainArgs.push(a);
     }
-    if (!ro || plainArgs.length !== 2) return null;
+    // -safe (Security re-check of 19b67b1c): sqlite3 itself refuses edit(),
+    // writefile(), readfile(), ATTACH, load_extension and .shell.
+    if (!ro || !args.some((x) => !x.q && x.w === "-safe") || plainArgs.length !== 2) return null;
     const [dbw, sqlw] = plainArgs as [{ w: string; q: boolean }, { w: string; q: boolean }];
     if (dbw.q || !/^(~\/|\/)/.test(dbw.w) || /(^|\/)\.\.?(\/|$)/.test(dbw.w)) return null;
     if (!sqlReads(sqlw.w)) return null;
@@ -2120,18 +2127,23 @@ export function bashTarget(
   conf: Conf,
   unsandboxed: boolean,
   env: Record<string, string | undefined> = {},
+  sourceChecked = false,
 ): Target[] {
   // Owner 02.12 07:51: a truly read-only command is never blocked, for anyone.
   if (readOnlyProblem(raw) === null) return [];
   // AGT-211: a read of a message source (Telegram archive, Gmail through gws).
-  const sr = sourceRead(raw, conf.home);
+  // Only routine lineage takes this path (verdict); any other caller is judged
+  // by the ordinary checks it carries (Security re-check of 19b67b1c, high).
+  const sr = sourceChecked ? null : sourceRead(raw, conf.home);
   // A database inside a guarded place keeps the ordinary checks.
-  if (sr && !(sr.source === "tg-archive" && zoneOf(canon(sr.db, cwd, conf.home), conf)))
+  if (sr && !(sr.source === "tg-archive" && zoneOf(canon(sr.db, cwd, conf.home), conf))) {
+    const ordinary = bashTarget(raw, cwd, conf, unsandboxed, env, true);
     return [
       sr.source === "tg-archive"
-        ? { kind: "read", what: `sqlite3 -readonly ${sr.db}`, db: sr.db }
-        : { kind: "read", what: "gws gmail (reading)" },
+        ? { kind: "read", what: `sqlite3 -readonly ${sr.db}`, db: sr.db, ordinary }
+        : { kind: "read", what: "gws gmail (reading)", ordinary },
     ];
+  }
   const out: Target[] = [];
   let inRepo = true;
   for (const loop of loopVariants(raw)) {
@@ -2575,9 +2587,11 @@ export function mcpRead(tool: string): boolean {
   const server = (m[1] as string).toLowerCase();
   const name = m[2] as string;
   if (DRAFTS.test(name) || /draft/i.test(name)) return false;
-  if (server.includes("telegram")) return TELEGRAM_TOOLS.has(name);
-  if (server.includes("whatsapp")) return WHATSAPP_TOOLS.has(name);
-  if (server.includes("gmail")) return GMAIL_TOOLS.has(name);
+  // Security re-check of 19b67b1c (medium): known server names only, not any
+  // server with the word in it.
+  if (/^telegram-mcp(-[a-z0-9]+)*$/.test(server)) return TELEGRAM_TOOLS.has(name);
+  if (/^whatsapp(-mcp)?$/.test(server)) return WHATSAPP_TOOLS.has(name);
+  if (/^(claude_ai_gmail|gmail)$/.test(server)) return GMAIL_TOOLS.has(name);
   return false;
 }
 
@@ -2716,10 +2730,18 @@ export function verdict(
   // AGT-211: reading a message source. Routine work opens only the archives the
   // setting telegramArchives names; other work was never held here.
   if (t.kind === "read") {
-    if (!t.db || !who?.routineOrigin) return null;
-    return archiveAllowed(t.db, who.readArchives ?? [], conf.home)
-      ? null
-      : `sqlite3 here reads only the Telegram archives of the setting telegramArchives (${t.db})`;
+    if (who?.routineOrigin) {
+      if (!t.db) return null;
+      return archiveAllowed(t.db, who.readArchives ?? [], conf.home)
+        ? null
+        : `sqlite3 here reads only the Telegram archives of the setting telegramArchives (${t.db})`;
+    }
+    // Not routine lineage: exactly the earlier checks (an MCP read had none).
+    for (const o of t.ordinary ?? []) {
+      const why = verdict(o, who, env, conf);
+      if (why) return why;
+    }
+    return null;
   }
   if (!who) return "the plugin could not tell whose thread this is, so a guarded step is denied";
   // Lead 0.4.2: routines, and non-team workers near bb or a guarded place, run
