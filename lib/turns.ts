@@ -266,7 +266,10 @@ export function parseEnvelope(raw: string): WorkerEnvelope {
   const filesAt = rest.findIndex((l) => /^\s*\**FILES:\**\s*$/i.test(l));
   const sourcesAt = rest.findIndex((l) => /^\s*\**SOURCES:\**\s*$/i.test(l));
   const firstBlock = [filesAt, sourcesAt].filter((i) => i >= 0).sort((a, b) => a - b)[0];
-  const body = (firstBlock === undefined ? rest : rest.slice(0, firstBlock)).join("\n").trim();
+  const after = (firstBlock === undefined ? rest : rest.slice(0, firstBlock)).join("\n").trim();
+  // AGT-208: a worker that wrote its text first and the STATUS line last
+  // (Security's review, 02.12) meant that text, not an empty result.
+  const body = after || lines.slice(0, at).join("\n").trim();
   const files = blockLines(rest, filesAt);
   const sources = [
     ...new Set(blockLines(rest, sourcesAt).filter((k) => /^[^\s|]{1,200}\|[^\s|]{1,200}$/.test(k))),

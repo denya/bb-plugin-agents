@@ -9,7 +9,7 @@ import { skillsText } from "./agentSkills.ts";
 import { mayCopy } from "./artifacts.ts";
 import { askText } from "./ask.ts";
 import { listForAgent, setProject, setThread, setTrusted } from "./bindings.ts";
-import { ask } from "./exchange.ts";
+import { ask, workerAsks, workerAsksText } from "./exchange.ts";
 import { houseStatus, statusText } from "./houseStatus.ts";
 import { pairCode, readStats, statsText } from "./metrics.ts";
 import {
@@ -873,11 +873,39 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
           { worker: found.task },
         );
         if ("refused" in res) throw new PluginCliError(res.refused, { code: "ask_refused" });
+        const id = rt.store
+          .require(found.slug)
+          .exchanges.items.filter((i) => i.forTask === found.task.ref)
+          .at(-1)?.id;
         return out(
           options.json,
-          { ok: true },
-          "Sent. The answer comes back into this thread by itself. Go on with other work, or end your turn with what you have; do not wait or poll.",
+          { ok: true, ...(id ? { id } : {}) },
+          `Sent${id ? ` as ${id}` : ""}. The answer comes back into this thread by itself. Go on with other work, or end your turn with what you have; do not wait or poll.${id ? ` Its status, the work answering it and every reply in full: bb agents asks ${id}.` : ""}`,
         );
+      },
+    }),
+    asks: cliCommand({
+      summary:
+        "From a worker: the requests you sent with bb agents ask: status, the work answering each, and every answer or result in full",
+      positionals: [
+        {
+          name: "id",
+          description: "One request's id (x_…); without it, all of yours",
+          required: false,
+        },
+      ],
+      options: { json },
+      run: async ({ positionals, options }, ctx) => {
+        const found = workerTaskOf(rt, ctx.threadId);
+        if (!found)
+          throw new PluginCliError("Only a worker of an agent has requests of its own to read.", {
+            code: "not_a_worker",
+          });
+        const id =
+          typeof positionals.id === "string" && positionals.id.trim() ? positionals.id : undefined;
+        const res = await workerAsks(rt, found.slug, found.task, id);
+        if ("refused" in res) throw new PluginCliError(res.refused, { code: "no_request" });
+        return out(options.json, { requests: res }, workerAsksText(res, !!id));
       },
     }),
     result: cliCommand({

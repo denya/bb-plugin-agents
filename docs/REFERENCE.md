@@ -286,7 +286,11 @@ and one wake. Limits, set in `lib/requestLife.ts`:
 A worker asks for itself with `bb agents ask "<agent>" "<request>"`: a
 fresh request of its agent (one hop), always tainted, whose answer, result or
 return goes into the worker's own thread as a follow-up (the front desk only
-when that work is closed). Work of a routine run cannot use it.
+when that work is closed). Work of a routine run cannot use it. The request
+stays open while any work the other agent started for it runs; each result
+comes back whole, never empty. `bb agents asks [<id>]` shows the worker the
+requests it sent: status, the work answering each (state, thread) and every
+answer or result in full; only its own.
 
 `bb agents pause <slug>|--all` and `bb agents resume <slug>|--all` (AGT-133):
 the emergency pause. While on, no routine or probe run and no new work starts

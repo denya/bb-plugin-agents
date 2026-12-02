@@ -11,12 +11,14 @@ import {
   exchangeRefusal,
   requestTimers,
   returnFor,
+  returnForEnded,
   setReturnScheduler,
   workerSent,
 } from "./exchange.ts";
 import { fakeRuntime, startTurn } from "./fakes.ts";
 import { newAgentJson } from "./store.ts";
-import type { Task, UserEntry } from "./types.ts";
+import { parseEnvelope } from "./turns.ts";
+import type { ExchangeItem, Task, UserEntry } from "./types.ts";
 
 type Rt = Awaited<ReturnType<typeof fakeRuntime>>["rt"];
 const DEV = "dev-wa";
@@ -306,4 +308,166 @@ test("bb agents ask: only from a worker's thread", async () => {
   const task = worker(rt, DEV);
   await call(task.threadId as string);
   expect(users(rt, SEC)).toHaveLength(1);
+});
+
+// ----- AGT-208: a request closes only when the last work answering it ends -----
+
+/** Security starts `n` works for the worker's ask that is its running turn. */
+function secWorks(rt: Rt, titles: string[]): Task[] {
+  const inSec = users(rt, SEC).at(-1) as UserEntry;
+  startTurn(rt.store.require(SEC).agent.frontDesk, inSec.id);
+  const x = (inSec.sender as Extract<UserEntry["sender"], { kind: "agent" }>).exchange;
+  return titles.map((title, n) => worker(rt, SEC, { ref: `t_sec${n}`, exchange: x, title }));
+}
+
+const itemOf = (rt: Rt) => rt.store.require(DEV).exchanges.items[0] as ExchangeItem;
+
+test("AGT-208 live trace: a finished review does not close the request while the re-check runs", async () => {
+  const { rt, sends } = await world();
+  const task = worker(rt, DEV);
+  await ask(rt, DEV, { agent: SEC, request: "0.4.2 re-check." }, { worker: task });
+  const [recheck, review] = secWorks(rt, ["Re-check 0.4.2", "Opus /security-review"]) as [
+    Task,
+    Task,
+  ];
+  // The review wrote its verdict first and STATUS: done last, three times.
+  const verdict = parseEnvelope("NOT OK.\nlib/x.ts:1 · high · issue\nSTATUS: done").text;
+  expect(verdict).toBe("NOT OK.\nlib/x.ts:1 · high · issue");
+  review.state = "done";
+  for (let rev = 1; rev <= 3; rev++) {
+    review.revision = rev;
+    await rt.store.run(SEC, () =>
+      returnFor(rt, SEC, { kind: "result", task: review, text: verdict }),
+    );
+    await drainReturns(rt);
+  }
+  // Still open: the re-check runs. Each notice carries the verdict.
+  expect(itemOf(rt).state).not.toBe("resolved");
+  let toWorker = sends.filter((s) => s.threadId === task.threadId);
+  expect(toWorker).toHaveLength(3);
+  for (const s of toWorker) {
+    expect(s.text).toContain("NOT OK.");
+    expect(s.text).toContain("still runs");
+    expect(s.text).not.toContain("Late");
+  }
+  recheck.state = "done";
+  await rt.store.run(SEC, () =>
+    returnFor(rt, SEC, { kind: "result", task: recheck, text: "OK: all closed." }),
+  );
+  await drainReturns(rt);
+  expect(itemOf(rt)).toMatchObject({ state: "resolved", resolution: "done" });
+  toWorker = sends.filter((s) => s.threadId === task.threadId);
+  expect(toWorker).toHaveLength(4);
+  expect(toWorker[3]?.text).toContain("OK: all closed.");
+  expect(toWorker[3]?.text).not.toContain("Late");
+  expect(toWorker[3]?.text).not.toContain("still runs");
+});
+
+test("AGT-208: a failed work does not close the request while another runs", async () => {
+  const { rt, sends } = await world();
+  const task = worker(rt, DEV);
+  await ask(rt, DEV, { agent: SEC, request: "Re-check." }, { worker: task });
+  const [a, b] = secWorks(rt, ["A", "B"]) as [Task, Task];
+  a.state = "stopped";
+  await rt.store.run(SEC, () => returnForEnded(rt, SEC, a, "was stopped"));
+  await drainReturns(rt);
+  expect(itemOf(rt).state).not.toBe("resolved");
+  b.state = "done";
+  await rt.store.run(SEC, () => returnFor(rt, SEC, { kind: "result", task: b, text: "OK." }));
+  await drainReturns(rt);
+  expect(itemOf(rt)).toMatchObject({ state: "resolved", resolution: "done" });
+  expect(sends.filter((s) => s.threadId === task.threadId).at(-1)?.text).toContain("OK.");
+});
+
+test("AGT-208: never an empty notice; a long result reaches the worker whole, the desk cut", async () => {
+  const { rt, sends } = await world();
+  const task = worker(rt, DEV);
+  await ask(rt, DEV, { agent: SEC, request: "Re-check." }, { worker: task });
+  const [w] = secWorks(rt, ["Review"]) as [Task];
+  w.state = "done";
+  await rt.store.run(SEC, () => returnFor(rt, SEC, { kind: "result", task: w, text: "  " }));
+  await drainReturns(rt);
+  const empty = sends.filter((s) => s.threadId === task.threadId).at(-1)?.text ?? "";
+  expect(empty).toContain("«Review» ended with no text");
+  // A long result, to a worker: whole.
+  const long = `${"finding line\n".repeat(300)}END`;
+  const task2 = worker(rt, DEV, { ref: "t_dev2", threadId: "thr_dev2" });
+  await ask(rt, DEV, { agent: SEC, request: "Again." }, { worker: task2 });
+  const [w2] = secWorks(rt, ["Review 2"]) as [Task];
+  w2.state = "done";
+  await rt.store.run(SEC, () => returnFor(rt, SEC, { kind: "result", task: w2, text: long }));
+  await drainReturns(rt);
+  expect(sends.filter((s) => s.threadId === "thr_dev2").at(-1)?.text).toContain("END");
+  // The same to a front desk (closed work): cut as before.
+  const task3 = worker(rt, DEV, { ref: "t_dev3", threadId: "thr_dev3" });
+  await ask(rt, DEV, { agent: SEC, request: "Third." }, { worker: task3 });
+  task3.state = "closed";
+  const [w3] = secWorks(rt, ["Review 3"]) as [Task];
+  w3.state = "done";
+  await rt.store.run(SEC, () => returnFor(rt, SEC, { kind: "result", task: w3, text: long }));
+  await drainReturns(rt);
+  const desk = users(rt, DEV).at(-1)?.text ?? "";
+  expect(desk.length).toBeLessThanOrEqual(1500);
+  expect(desk).not.toContain("END");
+});
+
+// ----- AGT-209: bb agents asks -----
+
+type Cmds = Record<
+  string,
+  { run: (a: unknown, ctx: { threadId: string | null }) => Promise<{ text?: string } & unknown> }
+>;
+const cmdsOf = (rt: Rt) => moreCommands(rt, (s: string) => s) as unknown as Cmds;
+const textOf = (r: unknown) => JSON.stringify(r);
+
+test("AGT-209 bb agents asks: status, the works answering, every reply in full; only the worker's own", async () => {
+  const { rt } = await world();
+  const cmds = cmdsOf(rt);
+  const task = worker(rt, DEV);
+  const other = worker(rt, DEV, { ref: "t_devother", threadId: "thr_devother" });
+  const sent = await cmds.ask?.run(
+    { positionals: { agent: SEC, request: ["Re-check", "main"] }, options: {} },
+    { threadId: task.threadId as string },
+  );
+  const id = itemOf(rt).id;
+  expect(textOf(sent)).toContain(`bb agents asks ${id}`);
+  const asks = (threadId: string, rid?: string) =>
+    cmds.asks?.run({ positionals: rid ? { id: rid } : {}, options: {} }, { threadId });
+  expect(textOf(await asks(task.threadId as string))).toContain("No answer yet");
+  const [recheck, review] = secWorks(rt, ["Re-check main", "Review main"]) as [Task, Task];
+  const long = `NOT OK.\n${"detail\n".repeat(400)}TAIL`;
+  review.state = "done";
+  await rt.store.run(SEC, () => returnFor(rt, SEC, { kind: "result", task: review, text: long }));
+  await drainReturns(rt);
+  task.startTainted = undefined;
+  const one = textOf(await asks(task.threadId as string, id));
+  expect(one).toContain(`${id} → Security · running`);
+  expect(one).toContain("«Re-check main» · running");
+  expect(one).toContain("«Review main» · done");
+  expect(one).toContain("TAIL");
+  expect(task.startTainted as boolean | undefined).toBe(true);
+  recheck.state = "done";
+  await rt.store.run(SEC, () =>
+    returnFor(rt, SEC, { kind: "result", task: recheck, text: "OK now." }),
+  );
+  await drainReturns(rt);
+  const done = textOf(await asks(task.threadId as string, id));
+  expect(done).toContain("· done ·");
+  expect(done).toContain("OK now.");
+  // JSON for scripts.
+  const json = (await cmds.asks?.run(
+    { positionals: { id }, options: { json: true } },
+    { threadId: task.threadId as string },
+  )) as unknown;
+  const parsed = JSON.parse((json as { stdout: string }).stdout) as {
+    requests: { status: string; replies: { text: string }[] }[];
+  };
+  expect(parsed.requests[0]?.status).toBe("done");
+  expect(parsed.requests[0]?.replies.at(0)?.text).toContain("TAIL");
+  // Another worker of the same agent sees none of it, and its id is unknown.
+  expect(textOf(await asks("thr_devother"))).toContain("no requests");
+  await expect(asks("thr_devother", id)).rejects.toThrow("No request of yours");
+  expect(other.startTainted).toBeUndefined();
+  // Not a worker: refused.
+  await expect(asks("thr_nobody")).rejects.toThrow("Only a worker");
 });

@@ -935,6 +935,25 @@ export interface ExchangeItem extends RequestCore {
    * answer, result or return goes into the worker's thread, not the front desk.
    */
   forTask?: string;
+  /**
+   * AGT-209: what came back on this request (answers, results, a return), in
+   * full, for `bb agents asks`. The newest REPLIES_KEPT are kept.
+   */
+  replies?: ExchangeReply[];
+}
+
+/** AGT-209: one answer, result or return of a request, as delivered. */
+export interface ExchangeReply {
+  key: string;
+  kind: "answer" | "result" | "returned";
+  /** The answering agent's slug. */
+  from: string;
+  /** The answering work's title (a result), if any. */
+  title: string | null;
+  text: string;
+  at: string;
+  late?: true;
+  failed?: true;
 }
 
 /** B-142: a worker's question routed to an agent. */
@@ -1013,6 +1032,8 @@ export interface PendingReturn {
   silent?: boolean;
   /** B-220, kind "result": the work ended with it (no further result comes). */
   final?: boolean;
+  /** AGT-208, kind "result": other work of the receiver for the same request still runs. */
+  others?: boolean;
   /** B-220, kind "returned": why the request came back. */
   reason?: ReturnReason;
 }

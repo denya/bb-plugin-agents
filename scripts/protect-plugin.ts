@@ -1234,6 +1234,8 @@ const BB_ALLOWED: Record<string, ReadonlySet<string> | true> = {
     "handoff",
     // Security 0.4.2 re-check (low): a worker asks another agent (its instructions say so).
     "ask",
+    // AGT-209: reads the worker's own asks and their replies.
+    "asks",
     "result",
     "status",
     "tasks",

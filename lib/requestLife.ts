@@ -69,7 +69,7 @@ export type RequestEvent =
   /** Row 8: the request could not be delivered. */
   | { type: "undeliverable" }
   /** Rows 9–11: a result of the work; `final` when the work ended, `failed` when it ended with none. */
-  | { type: "result"; final: boolean; failed: boolean }
+  | { type: "result"; final: boolean; failed: boolean; others?: boolean }
   /** Row 14: the asker is archived or gone. */
   | { type: "withdraw" };
 
@@ -208,6 +208,11 @@ export function step(
             ? { ...item, state: "accepted", acceptedAt: now, due: now + WORK_TTL }
             : item;
           const counted = { ...base, results: base.results + 1 };
+          // AGT-208: other work for this request still runs. The request stays
+          // open until the last of it ends, whatever this one did; the cap on
+          // results counts only once no other work answers.
+          if (event.others)
+            return { item: counted, effects: [{ kind: "deliver", key, wake: item.wake }] };
           if (event.failed)
             return resolve(counted, "returned", "work-failed", now, key, [
               { kind: "return", key, reason: "work-failed" },
