@@ -55,6 +55,8 @@ import {
   readFileSync,
   readlinkSync,
   realpathSync,
+  renameSync,
+  rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
@@ -4604,7 +4606,10 @@ export function decision(
 // ----- main --------------------------------------------------------------------------
 
 /** Fixed configuration: protect-plugin.conf next to this file; no environment overrides. */
-export function readConf(path: string, home: string): Conf & { bb: string; whoDir: string } {
+export function readConf(
+  path: string,
+  home: string,
+): Conf & { bb: string; whoDir: string; pluginId: string } {
   const v: Record<string, string> = {};
   if (existsSync(path))
     for (const line of readFileSync(path, "utf8").split("\n")) {
@@ -4631,6 +4636,7 @@ export function readConf(path: string, home: string): Conf & { bb: string; whoDi
     agentsRoot: v.PROTECT_AGENTS_ROOT || join(home, ".bb", "agents"),
     worktrees,
     bb: v.PROTECT_BB || "bb",
+    pluginId: v.PROTECT_PLUGIN || "agents",
     // P0: where the last thread→agent answers are kept; set to "" to keep none.
     whoDir: v.PROTECT_WHO_DIR ?? join(home, ".bb", "protect-plugin-who"),
     privatePaths: (v.PROTECT_PRIVATE_PATHS ?? "")
@@ -4698,8 +4704,10 @@ export function recallWho(dir: string, thread: string, now = Date.now()): Who | 
     const j = JSON.parse(readFileSync(file, "utf8")) as { at?: number; who?: unknown };
     if (typeof j.at !== "number" || now - j.at > WHO_FALLBACK_MS || now < j.at) return null;
     const who = parseWho(JSON.stringify(j.who));
-    // Security's review of 0.5.9 (medium): a remembered answer never makes a thread the
-    // user's ordinary one; with no agent in it, it is read as routine work.
+    // Security's review of 0.5.9 (medium): a remembered answer never carries the user's
+    // approval. Owner 02.12 (hook scope): a thread the plugin itself once answered as
+    // neither an agent's nor a routine's stays the user's ordinary one, which the hook
+    // never restricts; only a thread the plugin never answered for is unknown (null).
     return who
       ? {
           ...who,
@@ -4707,12 +4715,126 @@ export function recallWho(dir: string, thread: string, now = Date.now()): Who | 
           grants: [],
           readArchives: [],
           routineFolders: [],
-          ...(who.agent ? {} : { routineOrigin: true }),
         }
       : null;
   } catch {
     return null;
   }
+}
+
+// ----- scope and removal (owner 02.12: the hook acts only for agents and never outlives the plugin) -----
+
+/** A settings.json hook command that runs this hook (the 0.5.x bare path or the guarded form). */
+export const isProtectCommand = (c: unknown): boolean =>
+  typeof c === "string" && /(^|[\s"'/])protect-plugin\.sh(["'\s;]|$)/.test(c);
+
+export type HookRemoval = {
+  /** The entry was in settings.json and is gone. */
+  entry: boolean;
+  /** Files of the installed copy that were deleted. */
+  files: string[];
+  /** settings.json exists but is not JSON: left untouched. */
+  unreadable: boolean;
+};
+
+/** Is the hook registered in <home>/.claude/settings.json? (structural, not a text match) */
+export function hookRegistered(home: string): boolean {
+  try {
+    const j = JSON.parse(readFileSync(join(home, ".claude", "settings.json"), "utf8")) as {
+      hooks?: { PreToolUse?: Array<{ hooks?: Array<{ command?: unknown }> }> };
+    };
+    return (j.hooks?.PreToolUse ?? []).some((e) =>
+      (e.hooks ?? []).some((h) => isProtectCommand(h.command)),
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Removes this hook from <home>/.claude: its entry in settings.json (the 0.5.x bare
+ * path and the guarded form alike; every other hook and setting stays; a backup goes
+ * to settings.json.bak-protect-plugin; written by atomic rename; a settings file that
+ * is not JSON is never rewritten), then the installed copy and the who records.
+ * Does nothing at all when the hook is not registered: scripts a user keeps without an
+ * entry are theirs, not an orphan.
+ */
+export function removeProtectHook(home: string): HookRemoval {
+  const out: HookRemoval = { entry: false, files: [], unreadable: false };
+  const settings = join(home, ".claude", "settings.json");
+  let text: string;
+  try {
+    text = readFileSync(settings, "utf8");
+  } catch {
+    return out;
+  }
+  let j: { hooks?: { PreToolUse?: Array<{ hooks?: Array<{ command?: unknown }> }> } };
+  try {
+    j = JSON.parse(text);
+  } catch {
+    out.unreadable = true;
+    return out;
+  }
+  const pre = j.hooks?.PreToolUse;
+  if (
+    !Array.isArray(pre) ||
+    !pre.some((e) => (e.hooks ?? []).some((h) => isProtectCommand(h.command)))
+  )
+    return out;
+  try {
+    writeFileSync(`${settings}.bak-protect-plugin`, text, { mode: 0o600 });
+    const kept = pre
+      .map((e) => ({ ...e, hooks: (e.hooks ?? []).filter((h) => !isProtectCommand(h.command)) }))
+      .filter((e) => e.hooks.length > 0);
+    const hooks = j.hooks as Record<string, unknown>;
+    if (kept.length) hooks.PreToolUse = kept;
+    else delete hooks.PreToolUse;
+    if (!Object.keys(hooks).length) delete j.hooks;
+    const tmp = `${settings}.tmp-protect-plugin`;
+    writeFileSync(tmp, `${JSON.stringify(j, null, 2)}\n`, { mode: 0o600 });
+    renameSync(tmp, settings);
+    out.entry = true;
+  } catch {
+    return out;
+  }
+  const dir = join(home, ".claude", "hooks");
+  for (const f of ["protect-plugin.sh", "protect-plugin.ts", "protect-plugin.conf"]) {
+    try {
+      if (existsSync(join(dir, f))) {
+        rmSync(join(dir, f));
+        out.files.push(f);
+      }
+    } catch {}
+  }
+  try {
+    rmSync(join(home, ".bb", "protect-plugin-who"), { recursive: true, force: true });
+  } catch {}
+  return out;
+}
+
+/** Is the Agents plugin installed and enabled? "unknown": bb gave no usable answer (a reload, a stopped daemon). */
+export function pluginState(
+  bb: string,
+  pluginId = "agents",
+  run: typeof spawnSync = spawnSync,
+): "enabled" | "gone" | "unknown" {
+  try {
+    const r = run(bb, ["plugin", "list", "--json"], { encoding: "utf8", timeout: 8000 });
+    const j = JSON.parse(String(r.stdout ?? "")) as {
+      plugins?: Array<{ id?: string; enabled?: boolean }>;
+    };
+    if (!Array.isArray(j.plugins)) return "unknown";
+    return j.plugins.some((p) => p.id === pluginId && p.enabled === true) ? "enabled" : "gone";
+  } catch {
+    return "unknown";
+  }
+}
+
+/** The installed hook's own check: plugin removed or disabled → take the hook out. True: removed. */
+export function cleanupIfOrphaned(home: string, bb: string, pluginId = "agents"): boolean {
+  if (!hookRegistered(home)) return false;
+  if (pluginState(bb, pluginId) !== "gone") return false;
+  return removeProtectHook(home).entry;
 }
 
 /** Blocks the hook for ms (no busy loop). */
@@ -4728,6 +4850,8 @@ export function lookup(
   dir: string,
   tries = 3,
   waitMs = 1500,
+  onGone?: () => void,
+  pluginId = "agents",
 ): Who | null {
   // All tries together stay well inside the hook's own 30 s timeout.
   const end = Date.now() + 20_000;
@@ -4743,6 +4867,15 @@ export function lookup(
     if (who) {
       rememberWho(dir, thread, who);
       return who;
+    }
+    // Owner 02.12: a removed or disabled plugin is not a reload. No waiting, no
+    // remembered answer: nothing here is an agent's work any more, so the hook takes
+    // itself out (onGone) and the thread passes.
+    if (i === 0 && pluginState(bb, pluginId) === "gone") {
+      try {
+        onGone?.();
+      } catch {}
+      return null;
     }
   }
   return recallWho(dir, thread);
@@ -4984,7 +5117,10 @@ export function runHook(
   env: Record<string, string | undefined>,
   home: string,
   confPath: string,
-  lookupWho?: (conf: Conf & { bb: string; whoDir: string }, thread: string) => Who | null,
+  lookupWho?: (
+    conf: Conf & { bb: string; whoDir: string; pluginId: string },
+    thread: string,
+  ) => Who | null,
 ): { code: number; out?: string; err?: string } {
   const thread = env.BB_THREAD_ID ?? "";
   if (!thread) return { code: 0 };
@@ -4994,7 +5130,7 @@ export function runHook(
   } catch {
     return { code: 2, err: "Denied by protect-plugin: unreadable hook input." };
   }
-  let conf: Conf & { bb: string; whoDir: string };
+  let conf: Conf & { bb: string; whoDir: string; pluginId: string };
   try {
     conf = readConf(confPath, home);
   } catch {
@@ -5005,18 +5141,30 @@ export function runHook(
       agentsRoot: join(home, ".bb", "agents"),
       worktrees: [],
       bb: "bb",
+      pluginId: "agents",
       whoDir: join(home, ".bb", "protect-plugin-who"),
     };
   }
   let cached: { w: Who | null } | null = null;
   const who = () => {
-    if (!cached) cached = { w: (lookupWho ?? ((c, t) => lookup(c.bb, t, c.whoDir)))(conf, thread) };
+    if (!cached)
+      cached = {
+        w: (
+          lookupWho ??
+          ((c, t) =>
+            lookup(c.bb, t, c.whoDir, 3, 1500, () => cleanupIfOrphaned(home, c.bb, c.pluginId)))
+        )(conf, thread),
+      };
     return cached.w;
   };
+  // Owner 02.12 (hook scope): a thread the plugin cannot name (no answer, no remembered
+  // one: not an agent's, or the plugin is off) is not agent work. Nothing here blocks it.
+  const unnamed = () => cached !== null && cached.w === null;
   let res: ReturnType<typeof decision>;
   try {
     res = decision(input, conf, who, { projectId: env.BB_PROJECT_ID ?? "", env });
   } catch {
+    if (unnamed()) return { code: 0 };
     let why: string | null;
     try {
       why = crashVerdict(input, conf, who, env);
@@ -5029,6 +5177,7 @@ export function runHook(
       err: `Denied by protect-plugin: ${why}. Only three things need the user's own yes (a message to a person, publishing, a delete that cannot be undone), and the hook's own files stay as they are; save a draft or put what should happen in your result.`,
     };
   }
+  if (unnamed()) return { code: 0 };
   const { deny: why, allow } = res;
   if (!why && allow)
     return {
@@ -5047,6 +5196,32 @@ export function runHook(
     code: 2,
     err: `Denied by protect-plugin: ${why}. Only three things need the user's own yes (a message to a person, publishing, a delete that cannot be undone), and the hook's own files stay as they are; save a draft or put what should happen in your result.`,
   };
+}
+
+// Owner 02.12: `--uninstall` takes the hook out of ~/.claude (scripts/uninstall-protect-plugin.sh);
+// `--cleanup-if-orphaned [seconds]` does it only when the plugin is removed or disabled (the
+// plugin starts it detached when it stops, after the wait, so a reload never removes anything).
+if (import.meta.main && process.argv.includes("--uninstall")) {
+  const r = removeProtectHook(process.env.HOME || homedir());
+  console.log(
+    r.unreadable
+      ? "settings.json is not valid JSON: left untouched"
+      : r.entry
+        ? `removed the hook entry and ${r.files.join(", ") || "no files"}`
+        : "the hook is not registered in settings.json: nothing changed",
+  );
+  process.exit(r.unreadable ? 1 : 0);
+}
+if (import.meta.main && process.argv.includes("--cleanup-if-orphaned")) {
+  const home = process.env.HOME || homedir();
+  const wait = Number(process.argv[process.argv.indexOf("--cleanup-if-orphaned") + 1]);
+  if (Number.isFinite(wait) && wait > 0) pause(Math.min(wait, 120) * 1000);
+  let c: ReturnType<typeof readConf> | null = null;
+  try {
+    c = readConf(join(import.meta.dir, "protect-plugin.conf"), home);
+  } catch {}
+  cleanupIfOrphaned(home, c?.bb || "bb", c?.pluginId || "agents");
+  process.exit(0);
 }
 
 if (import.meta.main) {

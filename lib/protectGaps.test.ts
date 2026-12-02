@@ -108,7 +108,8 @@ test("a remembered answer never widens reads or folders", () => {
     }),
   );
   const w = recallWho(dir, "thr_abcd1234");
-  expect(w?.routineOrigin).toBe(true);
+  // Owner 02.12 (hook scope): remembered as nobody's agent = the user's ordinary thread.
+  expect(w?.routineOrigin).toBe(false);
   expect(w?.readArchives).toEqual([]);
   expect(w?.routineFolders).toEqual([]);
   expect(w?.grants).toEqual([]);
