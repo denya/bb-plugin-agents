@@ -88,6 +88,19 @@ export function needsCodeProvider(args: Pick<StartArgs, "kind" | "where">): bool
 }
 
 /** Brief line of a review: it reads and reports, whatever its permission mode. */
+/**
+ * AGT-authorised-adds (P0, owner 02.12): `authorised` is additive. A worker once read
+ * a two-item list as a complete allow-list and refused a routine skill step (renaming
+ * a case folder). The line says what the list adds and what still needs the user's yes.
+ */
+export const AUTHORISED_NOTE =
+  "Everything this task and the project's skills ask for needs no approval: open, read, rename, move, file, edit, run, log in. Only a message to a real person, money, the user's private data made public, and a destructive delete still need the user's explicit yes, unless listed here.";
+export function authorisedLine(items: readonly string[] | undefined, scope = ""): string {
+  const list = (items ?? []).map((a) => `«${a}»`).join("; ");
+  const head = `Pre-approved extra actions${scope ? ` ${scope}` : ""}, on top of everything the task and project skills cover`;
+  return `${head}: ${list || "none"}. ${AUTHORISED_NOTE}`;
+}
+
 export function judgeBriefLine(where: Where): string {
   return where.mode === "edit" || where.mode === "write"
     ? "This is a review: read and report. Write nothing in the project; no edits, commits or pushes."
@@ -384,9 +397,7 @@ async function briefFooter(
     "A login or secret comes only through the agent's browser login request (browser_request_login); never run `op` (1Password CLI): it cannot reach the desktop app from here.",
   );
   lines.push(behalfLine(rt, slug, args.why));
-  lines.push(
-    `Authorised outside actions: ${args.authorised?.length ? args.authorised.map((a) => `«${a}»`).join("; ") : "none"}`,
-  );
+  lines.push(authorisedLine(args.authorised));
   // Workers reach shared memory through a skill the user names in settings.
   // Never for sandbox agents: they have no shared memory.
   if (rt.settings.workerMemoryHint && !isSandbox(slug, rt.store.get(slug)))
@@ -867,11 +878,7 @@ export async function tellTask(
     ...(fileNames.length ? [`Attached files: ${fileNames.join(", ")}`] : []),
     // Security's 0.5.0 review: a follow-up says whose request it is too.
     behalfLine(rt, slug),
-    ...(granted.length
-      ? [
-          `Authorised outside actions for this follow-up: ${granted.map((a) => `«${a}»`).join("; ")}`,
-        ]
-      : []),
+    ...(granted.length ? [authorisedLine(granted, "for this follow-up")] : []),
     `Result language: ${agentLanguage(rt, slug, args.message)}`,
   ];
   task.language = agentLanguage(rt, slug, args.message);

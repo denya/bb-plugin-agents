@@ -2,6 +2,7 @@
 
 import { expect, test } from "bun:test";
 import { fakeRuntime } from "./fakes.ts";
+import { WORKER_RULES } from "./seed.ts";
 import { newAgentJson } from "./store.ts";
 import { behalfLine, startTask } from "./tasks.ts";
 import type { UserEntry } from "./types.ts";
@@ -59,7 +60,7 @@ test("AGT-220: the brief names the user and the reason the front desk gave", asy
   expect(b).toContain(
     "On whose behalf: the user, through the agent «Ops». Why, as the front desk put it: «so the renewal is filed before the 15th».",
   );
-  expect(b.indexOf("On whose behalf")).toBeLessThan(b.indexOf("Authorised outside actions"));
+  expect(b.indexOf("On whose behalf")).toBeLessThan(b.indexOf("Pre-approved extra actions"));
 });
 
 test("AGT-220: who comes from the turn, not from the front desk; no why, no Why", async () => {
@@ -89,4 +90,33 @@ test("P0 (Lead 02.12 14:13): why passes as written in any language, cleaned of c
   const t = Date.now();
   maskSecrets(`token=${" ".repeat(100000)}x`);
   expect(Date.now() - t).toBeLessThan(200);
+});
+
+test("authorised is additive: the brief and the worker rules say so (P0, 02.12)", async () => {
+  const rt = await world();
+  await turnFrom(rt, { kind: "user" });
+  await startTask(rt, "ops", {
+    ...brief,
+    authorised: ["upload the file to Drive", "update the Notion page"],
+  });
+  const b = rt.store.require("ops").tasks.tasks.at(-1)?.brief ?? "";
+  expect(b).toContain(
+    "Pre-approved extra actions, on top of everything the task and project skills cover: «upload the file to Drive»; «update the Notion page».",
+  );
+  expect(b).toContain("needs no approval: open, read, rename, move, file, edit, run");
+  expect(b).toContain(
+    "Only a message to a real person, money, the user's private data made public, and a destructive delete still need the user's explicit yes",
+  );
+  expect(b).not.toContain("Authorised outside actions");
+  await startTask(rt, "ops", brief);
+  const none = rt.store.require("ops").tasks.tasks.at(-1)?.brief ?? "";
+  expect(none).toContain("task and project skills cover: none.");
+  const rules = WORKER_RULES.replace(/\s+/g, " ");
+  expect(rules).toContain(
+    "only ADDS rights on top; it never narrows them, and an empty one is not a ban",
+  );
+  expect(rules).toContain(
+    "a message to a real person, money, the user's private data made public, a destructive delete",
+  );
+  expect(rules).not.toContain("only those listed as authorised");
 });

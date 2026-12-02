@@ -50,7 +50,7 @@ function task(over: Partial<Task> & { ref: string; title: string; brief: string 
 
 const KIT = "/Users/x/docs/case-a 2026-11-30/";
 const FOOTER =
-  "\n\n---\nYour workspace is shared with other work of this agent.\nAuthorised outside actions: none";
+  "\n\n---\nYour workspace is shared with other work of this agent.\nPre-approved extra actions, on top of everything the task and project skills cover: none.";
 
 /** The burst: [minute created, minute finished, turn, title, brief]. */
 const BURST: Array<[number, number, string, string, string]> = [
@@ -412,7 +412,7 @@ describe("agents_task_start and agents_task_tell", () => {
     });
     expect(out.state).toBe("running");
     expect(sends[0]?.input[0]?.text).toContain(
-      "Authorised outside actions for this follow-up: «send the zip to Nora in Telegram»",
+      "Pre-approved extra actions for this follow-up, on top of everything the task and project skills cover: «send the zip to Nora in Telegram»",
     );
     expect(rec.tasks.tasks[0]?.authorised).toEqual(["send the zip to Nora in Telegram"]);
     expect(rec.tasks.tasks[0]?.lastInstruction).toBe("Zip it and send it to Nora.");
