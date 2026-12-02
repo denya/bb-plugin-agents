@@ -2052,7 +2052,6 @@ const SQL_CALLS = new Set([
   "hex",
   "json_extract",
   "json",
-  "json_each",
   "json_array_length",
   "json_type",
   "row_number",
@@ -2064,13 +2063,19 @@ const SQL_CALLS = new Set([
   "last_value",
 ]);
 
+/** What a string literal becomes in sqlReads: a word on no allowlist. */
+const LIT = "zz_literal";
+
 export function sqlReads(sql: string): boolean {
   // Security's 0.4.4 audit (low): the patterns below grow with the square of a
   // long line; a routine's read is short.
   if (sql.length > 4000) return false;
   if (/^[ \t]*\./m.test(sql)) return false;
-  // String literals out ('it''s' included); an unclosed one is refused.
-  const bare = sql.replace(/'(?:[^']|'')*'/g, " 0 ");
+  // String literals out ('it''s' included); an unclosed one is refused. Each
+  // becomes a word no allowlist has: SQLite takes a quoted name as a table or a
+  // table function (`FROM 'fsdir'('/path')`, `JOIN 'messages'`), so a literal
+  // before ( or as a FROM/JOIN source is refused below (Security, 0.4.4, critical).
+  const bare = sql.replace(/'(?:[^']|'')*'/g, ` ${LIT} `);
   if (bare.includes("'")) return false;
   // Security re-check of 19b67b1c (critical): no quoted or bracketed identifiers
   // ([edit], "writefile", `x`) and no comments, which hide a function name.
@@ -2161,13 +2166,16 @@ function joinsBounded(bare: string): boolean {
       continue;
     }
     if (t === "from" || t === "join") {
-      if (t === "from") froms++;
-      else joins++;
       inFrom[depth] = true;
       // A self-join is a table named twice in one FROM … JOIN list; the same
       // table in a subquery, a UNION or another statement is fine. A JOIN on a
       // subquery is refused (it would hide a self-join).
+      if (t === "from") froms++;
+      else joins++;
+      if (froms > 3 || joins > 2) return false;
       const next = toks[i + 1];
+      // A quoted name as the source: a table or table function in disguise.
+      if (next?.includes(LIT)) return false;
       if (t === "join" && next === "(") return false;
       // Security's re-check of 52b4404f (medium): a bracketed table list
       // (`FROM (messages a, messages b)`) hides commas and names from the checks

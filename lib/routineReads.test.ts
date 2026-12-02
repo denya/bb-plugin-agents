@@ -512,3 +512,24 @@ test("0.4.4: no WITH, no WINDOW, no self-join, ON only of a.x = b.y joined by AN
   ])
     expect(sqlReads(bad)).toBe(false);
 });
+
+test("0.4.4 (Security, critical): a quoted name is never a table or a table function", () => {
+  for (const bad of [
+    "SELECT name, data FROM 'fsdir'('/etc/hosts')",
+    "SELECT * FROM 'generate_series'(1, 9000000000000)",
+    "SELECT * FROM 'sqlite_dbpage'",
+    "SELECT * FROM 'pragma_table_info'('messages')",
+    "SELECT * FROM main.'fsdir'('/etc')",
+    "SELECT count(*) FROM messages a JOIN 'messages' b ON a.is_outgoing = b.is_outgoing",
+    "SELECT 'fsdir'('/etc')",
+    "SELECT x FROM messages WHERE x IN (SELECT name FROM 'fsdir'('/'))",
+    "SELECT value FROM json_each('[1,2,3]')",
+  ])
+    expect(sqlReads(bad)).toBe(false);
+  // Literals as values still read.
+  expect(
+    sqlReads(
+      "SELECT replace(message_text, 'a', 'b') AS 'text' FROM messages WHERE chat_title LIKE '%x%' LIMIT 5",
+    ),
+  ).toBe(true);
+});
