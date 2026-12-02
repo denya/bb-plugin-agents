@@ -27,7 +27,13 @@ import { AgentChat } from "./Chat.tsx";
 import { decodeSlug, elapsed } from "./format.ts";
 import { Menu, type MenuItem } from "./Menu.tsx";
 import { AgentsOverview } from "./Overview.tsx";
-import { type PanelPart, setPanelPart, toggleBackground, useBackgroundOpen } from "./panelState.ts";
+import {
+  isNarrow,
+  type PanelPart,
+  setPanelPart,
+  toggleBackground,
+  useBackgroundOpen,
+} from "./panelState.ts";
 import { SwitcherButton } from "./Switcher.tsx";
 import {
   AGENT_TAB,
@@ -113,9 +119,10 @@ export function AgentHeaderTitle({ subPath }: { subPath: string }) {
   );
 }
 
-// 28 px on a phone, so the agent name keeps room at 360 px.
+// AGT-120: 40 px on a phone (a finger's target); the panel parts move into ⋯
+// there, so the agent name keeps its room at 360 px.
 const HEADER_BTN =
-  "flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-state-hover hover:text-foreground sm:size-8";
+  "flex size-10 items-center justify-center rounded-md text-muted-foreground hover:bg-state-hover hover:text-foreground sm:size-8";
 
 export function AgentHeaderActions({ subPath }: { subPath: string }) {
   const panel = useAppPanel();
@@ -139,6 +146,8 @@ export function AgentHeaderActions({ subPath }: { subPath: string }) {
   );
   // Starred, Artifacts and Routines stay one tap away; settings are in ⋯.
   const live = agent.running + agent.needsYou;
+  const label = (part: PanelPart) =>
+    part === "routines" ? routinesLabel(agent.routines) : PARTS[part].label;
   const items: MenuItem[] = [
     // Always here, also when nothing runs and the title shows no status.
     {
@@ -146,14 +155,18 @@ export function AgentHeaderActions({ subPath }: { subPath: string }) {
       icon: <Icon name={BACKGROUND.icon} fallback={BACKGROUND.fallback} className="size-4" />,
       onSelect: toggleBackground,
     },
+    // On a phone the header's own parts are here too (AGT-120).
+    ...(isNarrow() ? HEADER_PARTS : []).map((part) => ({
+      label: label(part),
+      icon: icon(part),
+      onSelect: () => open(part),
+    })),
     ...MENU_PARTS.map((part) => ({
       label: PARTS[part].label,
       icon: icon(part),
       onSelect: () => open(part),
     })),
   ];
-  const label = (part: PanelPart) =>
-    part === "routines" ? routinesLabel(agent.routines) : PARTS[part].label;
   return (
     <div className="flex shrink-0 items-center sm:gap-0.5" data-agents-panel="">
       <SwitcherButton className={btn} />
@@ -164,7 +177,7 @@ export function AgentHeaderActions({ subPath }: { subPath: string }) {
           aria-label={label(part)}
           title={label(part)}
           onClick={() => open(part)}
-          className={btn}
+          className={`${btn} max-sm:hidden`}
         >
           {icon(part)}
         </button>
@@ -181,13 +194,17 @@ export function AgentHeaderActions({ subPath }: { subPath: string }) {
         >
           <Icon name="Ellipsis" fallback="MoreHorizontal" className="size-4" />
           {live > 0 ? (
-            // A phone hides the status in the title: the dot says work runs.
+            // A phone hides the status in the title: ⋯ carries the count (AGT-120).
             <span
               aria-hidden
-              className={`absolute right-0.5 top-0.5 size-1.5 rounded-full bg-current sm:hidden ${
-                agent.needsYou > 0 ? "text-warning-text" : "text-foreground"
+              className={`absolute right-0.5 top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] font-semibold leading-none tabular-nums sm:hidden ${
+                agent.needsYou > 0
+                  ? "border border-warning bg-background text-warning-text"
+                  : "bg-foreground text-background"
               }`}
-            />
+            >
+              {live}
+            </span>
           ) : null}
         </button>
       </Menu>
