@@ -382,6 +382,8 @@ export interface Task {
   verify?: true;
   /** The line the check gave, for the revision it checked (a replay reuses it). */
   verifyNote?: { rev: number; line: string };
+  /** AGT-27: the scout sent watched messages here: its card offers «Not relevant». */
+  scoutRouted?: true;
   /** AGT-61: the revision whose native question the plugin already sent back once. */
   nativeAskRedirected?: number;
   stoppedFor?: "approval";

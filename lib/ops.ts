@@ -791,7 +791,7 @@ export function tasksList(rt: Runtime, slug: string): TaskView[] {
     interactionId: t.needsYou?.interactionId ?? null,
     open: OPEN_STATES.includes(t.state),
     matter: t.matter ? { title: t.matter.title, shown: !!t.matter.shown } : null,
-    ...(t.routine?.probe ? { probeRun: true } : {}),
+    ...(t.routine?.probe || t.scoutRouted ? { probeRun: true } : {}),
     routed: t.route
       ? {
           threadId: t.route.threadId,

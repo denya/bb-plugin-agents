@@ -224,6 +224,8 @@ export async function routeToWork(
   // A new use: no grant of an earlier step carries, and its wakes stay routine-born.
   task.authorised = [];
   task.fromRoutine = true;
+  // Its card offers «Not relevant» for the messages routed here (AGT-27).
+  task.scoutRouted = true;
   task.lastInstruction = text;
   task.lastInstructionAt = new Date().toISOString();
   await markRevived(rt, slug, task);
