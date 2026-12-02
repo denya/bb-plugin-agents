@@ -64,7 +64,7 @@ export type Verdict = { ok: true } | { ok: false; reason: string };
 
 export type VerifyOutcome =
   | { verdict: Verdict; model: string; ms: number }
-  | { outage: string; model: string; ms: number };
+  | { outage: string; model: string; ms: number; noModel?: true };
 
 export type Verifier = (rt: Runtime, ctx: VerifyContext) => Promise<VerifyOutcome>;
 
@@ -204,6 +204,12 @@ export function policy(
     };
   }
   const check = { result: "outage" as const, model: o.model, at: now, reason: o.outage };
+  if (o.noModel)
+    return {
+      block:
+        "The check could not run: no model for it is available yet. Nothing was sent; try again in a minute.",
+      check,
+    };
   if (t.tainted)
     return {
       block: `The check is unavailable (${o.outage}), and this turn read another thread, so it was not sent.`,
@@ -289,7 +295,7 @@ export async function runCheck(rt: Runtime, prompt: string, title: string): Prom
 
 export type PromptOutcome =
   | { text: string; model: string; ms: number }
-  | { outage: string; model: string; ms: number }
+  | { outage: string; model: string; ms: number; noModel?: true }
   | { tool: string; model: string; ms: number };
 
 /**
@@ -302,7 +308,14 @@ export async function runPrompt(
   title: string,
   pick?: { provider: string; model: string; reasoning: string | null },
 ): Promise<PromptOutcome> {
+  // AGT-260 (Security, medium): the start no longer waits for BB's provider
+  // list, so the send check's model may not be resolved yet. Resolve it now;
+  // still none means no check can run, which blocks rather than counts as an outage.
+  if (!pick && (!rt.settings.verifierProvider.trim() || !rt.settings.verifierModel.trim()))
+    await rt.refreshDesk().catch(() => undefined);
   const base = rt.settings;
+  if (!pick && (!base.verifierProvider.trim() || !base.verifierModel.trim()))
+    return { outage: "no check model is available yet", model: "none", ms: 0, noModel: true };
   const s = pick
     ? {
         ...base,

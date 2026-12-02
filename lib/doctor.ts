@@ -6,12 +6,12 @@
 // threads; the home folder is written as ~ and long ids are masked.
 
 import { constants } from "node:fs";
-import { access, readFile, stat } from "node:fs/promises";
+import { access, cp, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DESK_START_MS, deadSession } from "./deskWatch.ts";
-import type { Runtime } from "./runtime.ts";
+import { httpStatus, type Runtime } from "./runtime.ts";
 
 export interface DoctorProvider {
   id: string;
@@ -78,8 +78,27 @@ export function redact(text: string, home = homedir()): string {
     .replace(/\/home\/[^/\s"']+/g, "~")
     .replace(/C:\\Users\\[^\\\s"']+/gi, "~")
     .replace(/\b(thr|proj|env|host|msg|pint|t|att|n|rt)_[a-z0-9]{6,}\b/gi, "$1_…")
+    .replace(/\/Volumes\/[^/\s"']+/g, "/Volumes/…")
+    .replace(/\b(token|key|secret|password|auth)=[^&\s"']+/gi, "$1=…")
     .replace(/[A-Za-z0-9_-]{32,}/g, "…")
-    .replace(/[\w.+-]+@[\w-]+\.[\w.]+/g, "<email>");
+    .replace(/\b(sk|pk|ghp|gho|xox[abp])[-_][A-Za-z0-9_-]{8,}/g, "…")
+    .replace(/[\w.+-]+@[\w-]+\.[\w.]+/g, "<email>")
+    .replace(/\+?\d[\d ()-]{8,}\d/g, "<number>");
+}
+
+/**
+ * AGT-260 (Security, medium): agent slugs and names may be clients' names.
+ * Each one known to the store becomes its label (A1, A2…) in the report.
+ */
+export function redactNames(text: string, names: ReadonlyArray<[string, string]>): string {
+  let s = text;
+  // Longest first, so a name never leaves part of a longer one behind.
+  for (const [name, label] of [...names].sort((a, b) => b[0].length - a[0].length)) {
+    if (name.trim().length < 2) continue;
+    const esc = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    s = s.replace(new RegExp(`(?<![\\p{L}\\p{N}_-])${esc}(?![\\p{L}\\p{N}_-])`, "giu"), label);
+  }
+  return s;
 }
 
 const yes = (b: boolean) => (b ? "yes" : "NO");
@@ -247,6 +266,13 @@ export async function doctorFacts(rt: Runtime, logFile?: string): Promise<Doctor
       )
     : false;
   const agents: DoctorAgent[] = [];
+  // Slugs and names → A1, A2… in every line taken from logs or notices.
+  const names: Array<[string, string]> = [];
+  rt.store.slugs().forEach((slug, k) => {
+    names.push([slug, `A${k + 1}`]);
+    const n = rt.store.get(slug)?.agent.name;
+    if (n) names.push([n, `A${k + 1}`]);
+  });
   let i = 0;
   for (const slug of rt.store.slugs()) {
     i += 1;
@@ -284,7 +310,8 @@ export async function doctorFacts(rt: Runtime, logFile?: string): Promise<Doctor
       running: rec.tasks.tasks.filter((t) => t.state === "running" || t.state === "starting")
         .length,
       // Notices are the plugin's own sentences; an error inside one is redacted.
-      lastError: lastErr?.kind === "notice" ? redact(lastErr.text).slice(0, 200) : null,
+      lastError:
+        lastErr?.kind === "notice" ? redactNames(redact(lastErr.text), names).slice(0, 200) : null,
       deskMissing: deskStatus === "gone",
       duplicateIds: await duplicateIds(join(rt.store.dir(slug), "chat.jsonl")),
       brokenLines: rt.store.skippedBySlug.get(slug) ?? 0,
@@ -337,7 +364,7 @@ export async function doctorFacts(rt: Runtime, logFile?: string): Promise<Doctor
     agents,
     bindings: { threads: bound.length, missing },
     hook: { installed: hookInstalled, registered: hookRegistered },
-    logTail: await logTail(logFile ?? bbRoot),
+    logTail: (await logTail(logFile ?? bbRoot)).map((l) => redactNames(l, names)),
   };
 }
 
@@ -348,8 +375,8 @@ async function threadState(rt: Runtime, threadId: string): Promise<string> {
     if (t.archivedAt || t.deletedAt) return "gone";
     return String(t.status);
   } catch (err) {
-    const status = (err as { status?: number } | null)?.status;
-    return status === 404 || /\b404\b|not found/i.test(String(err)) ? "gone" : "unreadable";
+    // Only a 404 is proof (Security, low): an outage must not drop a live desk.
+    return httpStatus(err) === 404 ? "gone" : "unreadable";
   }
 }
 
@@ -380,6 +407,18 @@ export async function duplicateIds(file: string): Promise<number> {
  */
 export async function doctorFix(rt: Runtime): Promise<string[]> {
   const done: string[] = [];
+  // A copy of every file --fix may write, first (Security, low).
+  const backup = join(
+    rt.store.root,
+    `.doctor-backup-${new Date().toISOString().replace(/[:.]/g, "-")}`,
+  );
+  for (const slug of rt.store.slugs())
+    for (const f of ["agent.json", "tasks.json", "exchanges.json", "routes.json"])
+      await cp(join(rt.store.dir(slug), f), join(backup, slug, f)).catch(() => undefined);
+  await cp(join(rt.store.root, "bindings.json"), join(backup, "bindings.json")).catch(
+    () => undefined,
+  );
+  done.push(`copied the files it writes to ${redact(backup)}`);
   let i = 0;
   for (const slug of rt.store.slugs()) {
     i += 1;

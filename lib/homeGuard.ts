@@ -5,10 +5,19 @@
 // plugin then reused. A BB server on another data directory never opens the
 // agents folder of the default one: the plugin refuses to start instead.
 
+import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 
-const norm = (p: string) => resolve(p).replace(/\/+$/, "");
+/** Real path (a symlink to ~/.bb/agents is the same folder); as given when it does not exist. */
+const norm = (p: string) => {
+  const r = resolve(p);
+  try {
+    return realpathSync(r).replace(/\/+$/, "");
+  } catch {
+    return r.replace(/\/+$/, "");
+  }
+};
 
 /** The refusal sentence, or null when this server may open the folder. */
 export function foreignServerRefusal(input: {

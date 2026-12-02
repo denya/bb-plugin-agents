@@ -124,3 +124,33 @@ test("doctor --fix: drops a gone desk and writes the agent and bindings from mem
   expect(agent.frontDesk.threadId).toBeNull();
   rt.dispose();
 });
+
+test("redactNames: agent slugs and names become labels; parts of other words stay", async () => {
+  const { redactNames } = await import("./doctor.ts");
+  const out = redactNames(
+    "front desk of acme-client failed; Acme Client asked; acme-clientele stays",
+    [
+      ["acme-client", "A3"],
+      ["Acme Client", "A3"],
+    ],
+  );
+  expect(out).toBe("front desk of A3 failed; A3 asked; acme-clientele stays");
+});
+
+test("doctor log tail: an agent's slug in a warning is replaced by its label", async () => {
+  const { rt, store } = await fakeRuntime({});
+  const { newAgentJson } = await import("./store.ts");
+  await store.create(newAgentJson({ slug: "acme-co", name: "Acme Co" }), "");
+  const { mkdtemp, writeFile } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const dir = await mkdtemp(join(tmpdir(), "doctor-log-"));
+  const log = join(dir, "plugin.log");
+  await writeFile(
+    log,
+    `${JSON.stringify({ ts: 1, level: "warn", message: "front desk of acme-co (Acme Co): session gone" })}\n`,
+  );
+  const f = await doctorFacts(rt, log);
+  expect(f.logTail.join("\n")).toMatch(/front desk of A\d \(A\d\): session gone/);
+  rt.dispose();
+});
