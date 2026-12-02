@@ -8,9 +8,9 @@ export type Grant = "people" | "publish" | "destroy";
 // («write tests», «translate», «clear the cache» are technical work).
 // Payments and orders commit the user to a third party: they need the user's yes too.
 const PEOPLE =
-  /\b(pay|payment|purchase|checkout|place (the |an )?order|buy|wire|transfer money|send|reply to|forward|e-?mail (to|the|them)|tweet|invite|dm|sms)\b|\b(message|write|reply) (to )?(the |a )?(client|customer|landlord|school|teacher|them|\w+@)|(оплат|заплат|купи|закаж|оформи заказ|переведи деньги|отправ|перешл|переслат|позвон|пригласи|напиши (клиент|ему|ей|им|школ|учител)|ответь (клиент|ему|ей|им|школ|учител)|в\s+(telegram|телеграм|whatsapp|ватсап|почту))/iu;
+  /\b(pay|payment|purchase|checkout|place (the |an )?order|buy|wire|transfer money|send|reply to|forward|tweet|invite|dm|sms|cancel (the |a )?(meeting|event|call|appointment))\b|\b(e-?mail|email|message|write to|text|reply to|call|share [^.]{0,40} with)\s+(the |a )?(\p{Lu}\p{Ll}|client|customer|landlord|school|teacher|them|\w+@)|(оплат|заплат|купи|закаж|оформи заказ|переведи деньги|отправ|перешл|переслат|позвон|пригласи|отмени (встреч|звон|запис)|(напиши|ответь|сообщи)\s+(\p{Lu}\p{Ll}|клиент|ему|ей|им|школ|учител)|в\s+(telegram|телеграм|whatsapp|ватсап|почту))/u;
 const PUBLISH =
-  /\b(publish|make (it )?public|public gist|gist create|npm publish|post (a |the )?tweet)\b|(опубликова|опубликуй|сделай публичн)/iu;
+  /\b(publish|make (\w+ ){0,3}public|public gist|gist create|npm publish|post (a |the )?tweet)\b|(опубликова|опубликуй|сделай [\p{L} ]{0,20}публичн)/iu;
 const DESTROY =
   /\b(delete|erase|wipe|purge|destroy|drop (the )?table|truncate)\b|(удали|удалить|стереть|сотри|снеси)/iu;
 
@@ -18,7 +18,8 @@ const DESTROY =
 export function grantsOfItem(text: string): Grant[] {
   const t = text.normalize("NFC");
   const out: Grant[] = [];
-  if (PEOPLE.test(t)) out.push("people");
+  // Names need their capital letter; verbs match in any case.
+  if (PEOPLE.test(t) || PEOPLE.test(t.toLowerCase())) out.push("people");
   if (PUBLISH.test(t)) out.push("publish");
   if (DESTROY.test(t)) out.push("destroy");
   return out;

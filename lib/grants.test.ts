@@ -54,3 +54,17 @@ test("Security 0.5.9 (high): technical verbs are not bans; an item can name two"
     expect(grantOfItem(t)).toBeNull();
   expect(grantsOfItem("send the email and delete the draft")).toEqual(["people", "destroy"]);
 });
+
+test("Security 0.5.10 (medium): real sends to named people and making things public are bans", () => {
+  for (const t of [
+    "напиши Марии",
+    "email Juan the contract",
+    "share the folder with Ana",
+    "отмени встречу",
+    "Send the invoice",
+  ])
+    expect(grantsOfItem(t)).toContain("people");
+  expect(grantsOfItem("make the repo public")).toContain("publish");
+  for (const t of ["написать тесты", "переведи документ", "очистить кэш", "call the API"])
+    expect(grantOfItem(t)).toBeNull();
+});

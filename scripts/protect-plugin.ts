@@ -2572,10 +2572,18 @@ export function bashTarget(
 ): Target[] {
   // Owner 02.12 07:51: a truly read-only command is never blocked, for anyone.
   if (readOnlyProblem(raw) === null) return [];
-  // Ban destroy in Bash (Security's review of 0.5.9).
-  const destroys: Target[] = bashDestroys(raw, cwd, conf.home)
-    ? [{ kind: "send", what: DESTROY_WHAT }]
-    : [];
+  // Security's reviews of 0.5.9/0.5.10: the hook's own files, then the bans read off
+  // the whole command (publishing, people, deletes outside the work's folder).
+  const destroys: Target[] = [];
+  if (bashTamper(raw, cwd, conf.home))
+    destroys.push({
+      kind: "zone",
+      what: "tamper: the protect hook's files or records",
+      zone: "config",
+    });
+  if (PUBLISH_CMD.test(raw)) destroys.push({ kind: "send", what: `publish: ${raw.slice(0, 80)}` });
+  if (PEOPLE_CMD.test(raw)) destroys.push({ kind: "send", what: `people: ${raw.slice(0, 80)}` });
+  if (bashDestroys(raw, cwd, conf.home)) destroys.push({ kind: "send", what: DESTROY_WHAT });
   // P0 (Lead 02.12 14:13): one well-formed `bb agents ask <agent> <text>` only
   // sends a message; its text is data in any language, never a path to guard.
   if (/^\s*bb[ \t]+agents[ \t]+ask[ \t]/.test(raw) && allowProblem(raw) === null) return [];
@@ -2631,8 +2639,8 @@ export function bashTarget(
       ...(teamOk ? { teamOk: true } : {}),
     });
   }
-  // The tamper zone is judged before a delete ban, so a destroy grant never lifts it.
-  out.push(...destroys);
+  // The tamper zone is judged first, so no grant ever lifts it.
+  out.unshift(...destroys);
   const seen = new Set<string>();
   return out.filter((t) => {
     const k = `${t.kind}|${t.zone ?? ""}|${t.routineCode ?? ""}|${t.what}`;
@@ -3276,6 +3284,13 @@ const BAN_DESTROY = /(^|[_-])(delete|purge|wipe|destroy|erase|drop|truncate)(s|e
 const BAN_OK =
   /(^|[_-])(clear_draft|remove_reaction|delete_draft|mark_as_read|mark_read|notion-delete-pages)([_-]|$)/i;
 
+/** Security's review of 0.5.10: commands that publish, read off the whole line. */
+const PUBLISH_CMD =
+  /\bgh\s+(repo\s+(create|edit)\b[^|;&]*(--public|--visibility[ =]public)|gist\s+create\b[^|;&]*--public|release\s+create\b|api\b[^|;&]*private=false)|\b(npx|bunx|pnpm\s+dlx)\s+(npm|pnpm|yarn)\s+publish\b/;
+/** Commands that reach a person: osascript into Messages or Mail, gh api writes. */
+const PEOPLE_CMD =
+  /\bosascript\b[^|;&]*\b(Messages|Mail|send|sms|iMessage)\b|\bgh\s+api\b[^|;&]*(\s-X\s*(POST|PUT|PATCH)|\s--method\s+(POST|PUT|PATCH)|\s-[fF]\s|\s--(raw-)?field\s)/i;
+
 /** A recursive delete outside the work's own folders (rm -r, find -delete, rsync --delete). */
 export const DESTROY_WHAT = "a recursive delete outside the work's folder";
 
@@ -3284,23 +3299,42 @@ export const DESTROY_WHAT = "a recursive delete outside the work's folder";
  * absolute or home path that is not under the cwd, $TMPDIR or /tmp.
  */
 export function bashDestroys(cmd: string, cwd: string, home: string): boolean {
+  // Security's review of 0.5.10: also find -exec rm, git clean -f…d, SQL DROP/TRUNCATE.
+  if (/\bsqlite3\b[\s\S]*\b(DROP\s+TABLE|TRUNCATE)\b/i.test(cmd)) return true;
   if (
-    !/\brm\s+-[a-zA-Z]*[rR]|\brm\s+--recursive|\bfind\b.*\s-delete\b|\brsync\b.*--delete/.test(cmd)
+    !/\brm\s+-[a-zA-Z]*[rR]|\brm\s+--recursive|\bfind\b.*\s(-delete|-exec\s+rm)\b|\brsync\b.*--delete|\bgit\b.*\bclean\s+-[a-zA-Z]*f/.test(
+      cmd,
+    )
   )
     return false;
-  const tmp = [process.env.TMPDIR, "/tmp", "/private/tmp", "/var/folders"].filter(
-    Boolean,
-  ) as string[];
-  for (const w of cmd.split(/[\s;&|]+/)) {
-    const full = w
+  const tmp = [process.env.TMPDIR, "/tmp", "/private/tmp", "/var/folders"]
+    .filter((x): x is string => !!x)
+    .map((x) => x.replace(/\/+$/, ""));
+  const own = (c: string) =>
+    (!!cwd && (c === cwd || c.startsWith(`${cwd.replace(/\/+$/, "")}/`))) ||
+    tmp.some((t) => c === t || c.startsWith(`${t}/`));
+  let base = cwd || "/";
+  const cd = /^\s*cd\s+("[^"]+"|'[^']+'|[^\s;&|]+)\s*(&&|;)/.exec(cmd);
+  if (cd?.[1]) {
+    const d = cd[1].replace(/^["']|["']$/g, "").replace(/^~(?=\/|$)/, home);
+    base = d.startsWith("/") ? d : join(base, d);
+  }
+  // git -C <dir> clean: the folder it cleans.
+  const gitC = /\bgit\s+-C\s+("[^"]+"|'[^']+'|\S+)[^|;&]*\bclean\b/.exec(cmd);
+  if (gitC?.[1]) {
+    const d = gitC[1].replace(/^["']|["']$/g, "").replace(/^~(?=\/|$)/, home);
+    return !own(normalize(d.startsWith("/") ? d : join(base, d)));
+  }
+  if (/\bgit\b[^|;&]*\bclean\b/.test(cmd)) return !own(normalize(base));
+  const args = cmd.split(/[\s;&|]+/).slice(1);
+  for (const w0 of args) {
+    const w = w0
       .replace(/^["']|["']$/g, "")
       .replace(/^~(?=\/|$)/, home)
       .replace(/^\$HOME(?=\/|$)/, home);
-    if (!full.startsWith("/")) continue;
-    const c = normalize(full);
-    if (cwd && (c === cwd || c.startsWith(`${cwd.replace(/\/+$/, "")}/`))) continue;
-    if (tmp.some((t) => c.startsWith(t))) continue;
-    return true;
+    if (!w || w.startsWith("-") || (!/[/~.]/.test(w0) && !cd)) continue;
+    const c = normalize(w.startsWith("/") ? w : join(base, w));
+    if (!own(c)) return true;
   }
   return false;
 }
@@ -3328,6 +3362,8 @@ export function banOf(t: Target): Ban | null {
   }
   if (/^(npm|pnpm|yarn|bun|cargo|uv|poetry|twine|gem) (publish|upload|push)$/.test(t.what))
     return "publish";
+  if (t.what.startsWith("publish: ")) return "publish";
+  if (t.what.startsWith("people: ")) return "people";
   if (/^gh (gist create|repo create)\b/.test(t.what)) return "publish";
   if (t.what === DESTROY_WHAT) return "destroy";
   // Security's review of 0.5.9 (high): osascript, Shortcuts and gh are ordinary work.
@@ -3338,43 +3374,74 @@ export function banOf(t: Target): Ban | null {
 }
 
 /** AGT-266: the tamper zone — editing it would switch the three bans off. */
-/**
- * AGT-266 + Security's review of 0.5.9 (critical): the tamper zone, by normalised path
- * (~, .., //, letter case), the protected files and every folder above them: the
- * installed hook, Claude settings files, the hook's thread memory and grant records,
- * and the agents' task records (grants are read from them).
- */
-export function tamperHit(what: string, home: string): boolean {
-  if (/protect-plugin\.(ts|sh|conf)\b/i.test(what)) return true;
-  const h = normalize(home).toLowerCase().replace(/\/+$/, "");
-  const guarded = [
+const reEsc = (x: string) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** A normalised lower-case path that is one of the hook's protected files or records. */
+function protectedPath(c: string, h: string): boolean {
+  if (c.startsWith(`${h}/.claude/hooks/protect-plugin.`)) return true;
+  if (/\/\.claude\/settings(\.local)?\.json$/.test(c)) return true;
+  for (const d of [`${h}/.bb/agents-work/threads`, `${h}/.bb/protect-plugin-who`])
+    if (c === d || c.startsWith(`${d}/`)) return true;
+  return new RegExp(`^${reEsc(h)}/\\.bb/agents/[^/]+/tasks\\.json$`).test(c);
+}
+
+/** A folder above a protected file (deleting or moving it removes the file). */
+function aboveProtected(c: string, h: string): boolean {
+  const reps = [
     `${h}/.claude/hooks/protect-plugin.ts`,
     `${h}/.claude/settings.json`,
-    `${h}/.claude/settings.local.json`,
     `${h}/.bb/agents-work/threads/x`,
     `${h}/.bb/protect-plugin-who/x`,
+    `${h}/.bb/agents/x/tasks.json`,
   ];
+  const pre = c === "/" ? "/" : `${c}/`;
+  return reps.some((g) => g.startsWith(pre));
+}
+
+const normLow = (p: string) => normalize(p).toLowerCase().replace(/\/+$/, "") || "/";
+
+/**
+ * AGT-266 + Security's reviews of 0.5.9/0.5.10: a zone target (an Edit/Write path or a
+ * path a command names) that is one of the hook's protected files or records, by
+ * normalised path (~, $HOME, .., //, letter case).
+ */
+export function tamperHit(what: string, home: string): boolean {
+  if (what.startsWith("tamper:")) return true;
+  const h = normLow(home);
   for (const raw of what.split(/[\s"'()=,;]+/)) {
-    if (!/[/~]/.test(raw)) continue;
     const full = raw.replace(/^~(?=\/|$)/, home).replace(/^\$HOME(?=\/|$)/, home);
-    if (!full.startsWith("/")) continue;
-    const c = normalize(full).toLowerCase().replace(/\/+$/, "") || "/";
-    if (/\/\.claude\/settings(\.local)?\.json$/.test(c)) return true;
-    if (c.startsWith(`${h}/.bb/agents-work/threads`) || c.startsWith(`${h}/.bb/protect-plugin-who`))
-      return true;
-    if (
-      new RegExp(
-        `^${h.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/\\.bb/agents/[^/]+/tasks\\.json$`,
-      ).test(c)
-    )
-      return true;
-    // A folder above a protected file (rm -rf ~/.claude/hooks, mv ~/.claude …).
-    if (guarded.some((g) => g === c || g.startsWith(`${c === "/" ? "" : c}/`))) return true;
-    if (
-      c === `${h}/.bb/agents` ||
-      (c.startsWith(`${h}/.bb/agents/`) && c.split("/").length === h.split("/").length + 3)
-    )
-      return true;
+    if (full.startsWith("/") && protectedPath(normLow(full), h)) return true;
+  }
+  return false;
+}
+
+/**
+ * Security's review of 0.5.10 (critical): a shell command that writes a protected file
+ * or record, or deletes/moves a folder above one, by every path it names — absolute,
+ * ~, or relative to the cwd or to a leading `cd` — including paths inside -c/-e code.
+ * Writing into a folder above (cp a.pdf ~/) is not tampering.
+ */
+export function bashTamper(raw: string, cwd: string, home: string): boolean {
+  const h = normLow(home);
+  const expand = (t: string) =>
+    t.replace(/^~(?=\/|$)/, home).replace(/^\$\{?HOME\}?(?=\/|$)/, home);
+  let base = cwd || "/";
+  const cd = /^\s*cd\s+("[^"]+"|'[^']+'|[^\s;&|]+)\s*(&&|;)/.exec(raw);
+  if (cd?.[1]) {
+    const d = expand(cd[1].replace(/^["']|["']$/g, ""));
+    base = d.startsWith("/") ? d : join(base, d);
+  }
+  const delMove = /(^|[\s;&|(])(rm|mv|rmdir|unlink|trash|rsync|find)\b/.test(raw);
+  const words = [
+    ...raw.split(/[\s;&|()<>"'=,]+/),
+    ...(raw.match(/(~|\$HOME|\/)[^\s'"(),;]+/g) ?? []),
+  ];
+  for (const w0 of words) {
+    const w = expand(w0);
+    if (!w || /^-/.test(w)) continue;
+    const c = normLow(w.startsWith("/") ? w : join(base, w));
+    if (protectedPath(c, h)) return true;
+    if (delMove && aboveProtected(c, h)) return true;
   }
   return false;
 }
