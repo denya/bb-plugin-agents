@@ -2104,7 +2104,8 @@ export function sqlReads(sql: string): boolean {
  * itself (SQLite makes it recursive without the word RECURSIVE, in forms a
  * pattern misses: `AS(`, a column list). So: no WITH at all and no WINDOW
  * clause; a FROM list takes no comma at its own depth; no CROSS or NATURAL
- * join; at most two JOINs and three FROMs; no table named twice (no self-join);
+ * join; at most two JOINs and three FROMs; no table named twice in one FROM …
+ * JOIN list (no self-join) and no JOIN on a subquery;
  * each JOIN has USING or an ON made only of `a.x = b.y` pieces joined by AND,
  * with two different qualifiers on each side.
  */
@@ -2132,7 +2133,7 @@ function joinsBounded(bare: string): boolean {
   ]);
   const qualified = (t: string | undefined) =>
     !!t && /^[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*$/.test(t);
-  const tables: string[] = [];
+  const tables: string[][] = [];
   let froms = 0;
   let joins = 0;
   let depth = 0;
@@ -2144,7 +2145,6 @@ function joinsBounded(bare: string): boolean {
       if (froms > 3 || joins > 2) return false;
       froms = 0;
       joins = 0;
-      tables.length = 0;
     }
     if (t === "(") {
       depth++;
@@ -2160,11 +2160,17 @@ function joinsBounded(bare: string): boolean {
       if (t === "from") froms++;
       else joins++;
       inFrom[depth] = true;
+      // A self-join is a table named twice in one FROM … JOIN list; the same
+      // table in a subquery, a UNION or another statement is fine. A JOIN on a
+      // subquery is refused (it would hide a self-join).
       const next = toks[i + 1];
+      if (t === "join" && next === "(") return false;
+      if (t === "from") tables[depth] = [];
+      const list = (tables[depth] ??= []);
       if (next && next !== "(") {
         const name = next.split(".").at(-1) as string;
-        if (tables.includes(name)) return false;
-        tables.push(name);
+        if (list.includes(name)) return false;
+        list.push(name);
       }
     }
     if (ends.has(t)) {
