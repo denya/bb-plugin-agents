@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Every worker brief has a line on whose behalf the work runs (the user, another agent, a routine or the agent itself, taken from the running turn) and, when the front desk passes the new `why` of agents_start, what it serves (AGT-220).
+
 ## 0.4.4 — 2026-12-02
 
 - Security's 0.4.3 review (AGT-214): routine SQL takes no cartesian product (no comma in a FROM list, no CROSS or NATURAL join, every JOIN with an equality ON or USING, at most three FROMs); while other work for a request still runs, results past the cap of 3 still arrive but no longer wake the asker.

@@ -118,6 +118,8 @@ export interface StartArgs {
   chain?: boolean | undefined;
   /** B-148: a second model checks the result before the card. */
   verify?: boolean | undefined;
+  /** AGT-220: one line on what the work serves, for the worker's brief. */
+  why?: string | undefined;
 }
 
 export { conversationLanguage, detectLanguage, languageOf };
@@ -293,6 +295,33 @@ export function workDirName(now = new Date()): string {
   return `work-${stamp}-${Math.random().toString(36).slice(2, 5)}`;
 }
 
+/**
+ * AGT-220: one line in every worker brief on whose behalf the work runs and,
+ * when the front desk says so, why. Who comes from the running turn, never
+ * from the front desk's words.
+ */
+export function behalfLine(rt: Runtime, slug: string, why?: string): string {
+  const name = (s: string) => rt.store.get(s)?.agent.name ?? s;
+  const routine = routineBornWake(rt, slug);
+  const sender = turnEntry(rt, slug)?.sender;
+  const who = routine
+    ? `the routine «${routine.title}» of the agent «${name(slug)}»`
+    : sender?.kind === "user"
+      ? `the user, through the agent «${name(slug)}»`
+      : sender?.kind === "agent"
+        ? `the agent «${name(sender.slug)}», asking the agent «${name(slug)}»`
+        : sender?.kind === "agent-thread"
+          ? `a BB thread, through the agent «${name(slug)}»`
+          : sender?.kind === "cli"
+            ? `a command outside BB, through the agent «${name(slug)}»`
+            : `the agent «${name(slug)}» itself, going on with earlier work`;
+  const reason = scrub(why ?? "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 200);
+  return `On whose behalf: ${who}.${reason ? ` Why: ${reason.replace(/[.\s]+$/, "")}.` : ""}`;
+}
+
 async function briefFooter(
   rt: Runtime,
   slug: string,
@@ -339,6 +368,7 @@ async function briefFooter(
   lines.push(
     "A login or secret comes only through the agent's browser login request (browser_request_login); never run `op` (1Password CLI): it cannot reach the desktop app from here.",
   );
+  lines.push(behalfLine(rt, slug, args.why));
   lines.push(
     `Authorised outside actions: ${args.authorised?.length ? args.authorised.map((a) => `«${a}»`).join("; ") : "none"}`,
   );
