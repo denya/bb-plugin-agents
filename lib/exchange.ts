@@ -15,6 +15,7 @@ import {
   mayCheckApproval,
   requesterOfTurn,
   userQuotedForNote,
+  userSourceOfTurn,
 } from "./delegate.ts";
 import { tellRoute } from "./foreignEdit.ts";
 import { sha256, wakeRefOf } from "./ids.ts";
@@ -44,6 +45,7 @@ import type {
   TaskState,
   UserEntry,
 } from "./types.ts";
+import { OPEN_STATES } from "./types.ts";
 
 // B-188: a request goes one agent far.
 // The asked agent answers, does the work with its own workers, or says who
@@ -596,11 +598,13 @@ export function exchangeRefusal(
       // AGT-263 (Lead 02.12): only the user's own message in this agent's chat, never a relayed quote.
       return `${why}: your description changes only on the user's own message in your chat.`;
     case "agents_routine_save":
-      // AGT-205: a change the user left to the agent goes from here too.
-      if (delegatedSave(rt, slug, args)) return null;
-      return `${why}: routines are made and changed only in the user's own message.`;
     case "agents_routine_do":
-      return `${why}: routines are made and changed only in the user's own message.`;
+      // AGT-205: a change the user left to the agent goes from here too.
+      if (tool === "agents_routine_save" && delegatedSave(rt, slug, args)) return null;
+      // Lead 02.12 (P0): the user's approval relayed by a delegate or quoted
+      // word for word is their say; the owner applies it without asking again.
+      if (delegate || userSourceOfTurn(rt, slug)) return null;
+      return `${why}: routines are made and changed on the user's own message, or on their approval relayed to you (their words quoted in the request).`;
     default:
       return null;
   }
@@ -745,7 +749,7 @@ export function workUserSource(
   };
 }
 
-function findAgent(rt: Runtime, nameOrSlug: string): string | null {
+export function findAgent(rt: Runtime, nameOrSlug: string): string | null {
   const q = nameOrSlug.trim().toLowerCase();
   for (const slug of rt.store.slugs()) {
     const a = rt.store.require(slug).agent;
@@ -856,12 +860,10 @@ export async function ask(
         return { refused: "A routine run's result is not handed on to another agent." };
       const w = opts.worker;
       if (w) {
-        // A routine run reads outside text by design; its work asks no agent (B-197).
-        if (w.routine || w.fromRoutine)
-          return {
-            refused:
-              "Work of a routine run does not ask other agents. Put what you need in your result.",
-          };
+        // Owner 02.12 (P0): a routine run and its work may ask other agents, to
+        // pass what it found on directly. The ask stays tainted with origin
+        // "routine" (no rights ride on it), and the hop, cycle and step caps
+        // below still hold.
         // Only this worker's own turn runs the command; a lagging state is not a refusal.
         if (w.state === "closed" || !w.threadId)
           return { refused: "That work is closed; put this in its result instead." };
@@ -1545,6 +1547,10 @@ async function deliverToWorker(
     if (item?.delivered?.includes(mark)) return true;
     const task = rt.store.require(r.asker).tasks.tasks.find((t) => t.ref === ref);
     if (!task?.threadId || task.route || task.state === "closed") return false;
+    // Owner 02.12: a routine run that already ended is not revived (it settled
+    // once; a revived run would hold the routine busy and settle again): a
+    // late answer goes to the front desk, as for closed work.
+    if (task.routine && !OPEN_STATES.includes(task.state)) return false;
     // The worker reads another agent's words: its later wakes and asks are not
     // clean (as a desk turn of a tainted return marks work it touches).
     task.startTainted = true;

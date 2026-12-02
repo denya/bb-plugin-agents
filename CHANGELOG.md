@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.11 — 2026-12-02
+
+- A routine run and the work it started may ask other agents (`agents_ask` in the run's wake, `bb agents ask` from its worker), so what a run finds reaches the agent it belongs to without a relay. The ask stays routine-origin, tainted data; one hop, no ask back to the agent that asked for the work, and the per-matter ask limit still hold.
+- `agents_routine_probe` and `bb agents routine probe` (from a worker): an agent attaches, changes or removes the probe of one of its own routines without a message from the user (technical work, owner 02.12); the routine's brief and schedule stay as they are.
+- Other agents' routines (Lead's P0): `agents_routines`, `agents_routine_save`, `agents_routine_do` and `agents_routine_probe` take `agent`. On the user's own message in one agent's chat («make X's and Y's routines stop clashing»), or on their approval relayed by another agent (a delegate, or the user's words quoted), that agent changes other agents' routines itself, with no second prompt; an owner asked that way applies the change without asking the user again. Without the user's say, another agent's routines are read-only.
+- A late answer to a routine run's ask after the run ended goes to the front desk; the run is not revived.
+
 ## 0.5.10 — 2026-12-02
 
 - Hook scope (owner 02.12). The protect-plugin hook is never installed by the plugin or the marketplace; only the owner's `scripts/install-protect-plugin.sh` writes it to `~/.claude`. Now, once installed, it acts only in threads tied to agents. No `BB_THREAD_ID` (plain `claude`, IDE, other apps), no `protect-plugin.ts` next to the wrapper, or a thread the plugin has answered for as the user's ordinary one: exit 0 at once, nothing printed, bun not started. A thread the plugin cannot name (no answer, none remembered, plugin off) passes too; a remembered answer with no agent stays ordinary instead of being read as routine work (this reverses Security's 0.5.9 medium and R24 for unnamed threads; a known agent's thread still fails closed, also without bun).

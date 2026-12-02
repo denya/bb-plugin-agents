@@ -278,13 +278,85 @@ test("a non-team worker cannot get plugin-protected actions approved through a t
   );
 });
 
-test("refusals: routine work, ended work, the agent that asked for the work", async () => {
+test("owner 02.12: a routine run's work asks another agent directly, as routine-origin data", async () => {
   const { rt } = await world();
-  const run = worker(rt, DEV, { fromRoutine: true } as Partial<Task>);
-  expect(await ask(rt, DEV, { agent: SEC, request: "x" }, { worker: run })).toMatchObject({
-    refused: expect.stringContaining("routine run"),
+  for (const extra of [{ routine: { id: "rt_x" } }, { fromRoutine: true }] as Partial<Task>[]) {
+    const run = worker(rt, DEV, { ...extra, ref: `t_rt${users(rt, SEC).length}` });
+    expect(
+      await ask(
+        rt,
+        DEV,
+        { agent: SEC, request: "Found two payments; please record them." },
+        { worker: run },
+      ),
+    ).toMatchObject({ state: "sent" });
+    const inSec = users(rt, SEC).at(-1) as UserEntry;
+    expect(inSec.text).toContain("Found two payments");
+    const s = inSec.sender as Extract<UserEntry["sender"], { kind: "agent" }>;
+    expect(s.slug).toBe(DEV);
+    expect(s.exchange).toMatchObject({
+      depth: 1,
+      chain: [DEV, SEC],
+      origin: "routine",
+      tainted: true,
+    });
+  }
+  expect(users(rt, SEC)).toHaveLength(2);
+});
+
+test("a routine run's ask: answered while it runs → its thread once; after it ended → the desk, no revival", async () => {
+  const { rt, sends } = await world();
+  const live = worker(rt, DEV, { routine: { id: "rt_live" } } as Partial<Task>);
+  await ask(rt, DEV, { agent: SEC, request: "Record these two items." }, { worker: live });
+  await secAnswers(rt, "Recorded.");
+  await drainReturns(rt);
+  expect(sends.filter((x) => x.threadId === live.threadId)).toHaveLength(1);
+  // A run that already settled: the late answer does not revive it.
+  live.state = "done";
+  const ended = worker(rt, SEC, { routine: { id: "rt_end" } } as Partial<Task>);
+  await ask(rt, SEC, { agent: DEV, request: "Note this." }, { worker: ended });
+  ended.state = "done";
+  const inDev = users(rt, DEV).at(-1) as UserEntry;
+  startTurn(rt.store.require(DEV).agent.frontDesk, inDev.id);
+  await rt.store.run(DEV, () =>
+    returnFor(rt, DEV, { kind: "answer", text: "Noted.", turnId: "t2" }),
+  );
+  await drainReturns(rt);
+  await drainReturns(rt);
+  expect(sends.filter((x) => x.threadId === ended.threadId)).toHaveLength(0);
+  expect(ended.state).toBe("done");
+  expect(users(rt, SEC).filter((e) => e.text.includes("Noted."))).toHaveLength(1);
+});
+
+test("a routine run's ask still keeps the cycle and step caps", async () => {
+  const { rt } = await world();
+  // Cycle: the agent that asked for this routine-born work is not asked back.
+  const forSec = worker(rt, DEV, {
+    fromRoutine: true,
+    exchange: { id: "x_rs", asker: SEC, depth: 1, chain: [SEC, DEV] },
+  } as unknown as Partial<Task>);
+  expect(await ask(rt, DEV, { agent: SEC, request: "x" }, { worker: forSec })).toMatchObject({
+    refused: expect.stringContaining("STATUS: question"),
   });
-  const ended = { ...run, fromRoutine: undefined, state: "closed" } as unknown as Task;
+  // Steps: a matter that has used its asks takes no more, routine or not.
+  rt.store.require(LEAD).exchanges.items.push({
+    id: "x_full",
+    steps: 99,
+  } as unknown as ExchangeItem);
+  const late = worker(rt, DEV, {
+    ref: "t_late01",
+    routine: { id: "rt_y" },
+    exchange: { id: "x_full", asker: LEAD, depth: 1, chain: [LEAD, DEV] },
+  } as unknown as Partial<Task>);
+  expect(await ask(rt, DEV, { agent: SEC, request: "x" }, { worker: late })).toMatchObject({
+    refused: expect.stringContaining("Stop asking"),
+  });
+});
+
+test("refusals: ended work, the agent that asked for the work", async () => {
+  const { rt } = await world();
+  const run = worker(rt, DEV);
+  const ended = { ...run, state: "closed" } as unknown as Task;
   expect(await ask(rt, DEV, { agent: SEC, request: "x" }, { worker: ended })).toMatchObject({
     refused: expect.stringContaining("closed"),
   });

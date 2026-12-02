@@ -9,8 +9,10 @@ import { resolve } from "node:path";
 import { isTainted, userTurn as userEntryOfTurn } from "./ask.ts";
 import { boundAgent, listForAgent } from "./bindings.ts";
 import { computerBriefLines, ensurePlace, type PlaceForTask, whyNoComputer } from "./computer.ts";
+import { delegateOfTurn, userSourceOfTurn } from "./delegate.ts";
 import {
   boundFolders,
+  findAgent,
   routineBannedTask,
   routineCodeBan,
   routineRootOf,
@@ -114,6 +116,42 @@ export function routineSendTarget(
 /** A turn of the user's own message (not a wake, an agent's ask or another thread). */
 export function userTurn(rt: Runtime, slug: string): boolean {
   return turnEntry(rt, slug)?.sender.kind === "user";
+}
+
+/**
+ * Lead 02.12 (P0, owner): the running turn carries the user's say on routines:
+ * their own message, or another agent's request with their approval (the
+ * user's delegate, or the user's own words quoted and checked). Such a turn
+ * creates and changes routines, its own agent's or another agent's, with no
+ * second prompt to the user.
+ */
+export function routineAuthority(rt: Runtime, slug: string): boolean {
+  return (
+    userTurn(rt, slug) || delegateOfTurn(rt, slug) !== null || userSourceOfTurn(rt, slug) !== null
+  );
+}
+
+/**
+ * Lead 02.12 (P0, owner): run `fn` on the routines of `agent` (by name or slug;
+ * left out: the caller's own), inside that agent's queue. Another agent's
+ * routines are changed only in a turn with the user's say (routineAuthority);
+ * reading them (`write: false`) needs none.
+ */
+export async function onRoutinesOf<T>(
+  rt: Runtime,
+  caller: string,
+  agent: string | undefined,
+  write: boolean,
+  fn: (target: string, other: boolean) => Promise<T>,
+): Promise<T> {
+  const target = agent?.trim() ? findAgent(rt, agent) : caller;
+  if (!target) throw new Error(`There is no agent called «${agent}».`);
+  const other = target !== caller;
+  if (other && write && !routineAuthority(rt, caller))
+    throw new Error(
+      "Another agent's routines change on the user's own message, or on their approval relayed by another agent. Ask that agent with agents_ask, quoting the user's words.",
+    );
+  return rt.store.run(target, () => fn(target, other));
 }
 
 /** The routine task whose wake is the running turn, if any. */
@@ -490,8 +528,11 @@ export async function saveRoutine(
   slug: string,
   args: SaveArgs,
   now = Date.now(),
+  // Lead 02.12: set when another agent's turn with the user's say changes this
+  // agent's routines; `tainted` is that turn's.
+  onBehalf?: { tainted: boolean },
 ): Promise<SaveResult> {
-  if (!userTurn(rt, slug)) {
+  if (!onBehalf && !routineAuthority(rt, slug)) {
     // AGT-205: a change the user left to the agent is saved as asked; the
     // delegation is the user's yes, so no preview waits for another one.
     if (delegatedSave(rt, slug, args as unknown as Record<string, unknown>))
@@ -509,7 +550,7 @@ export async function saveRoutine(
     throw new Error("Only the user can create or change a routine, in their own message.");
   }
   // AGT-262: a turn that read someone else's text cannot widen where runs write.
-  if (args.threadSendTargets !== undefined && isTainted(rt, slug)) {
+  if (args.threadSendTargets !== undefined && (onBehalf?.tainted ?? isTainted(rt, slug))) {
     const r = args.id
       ? rt.store.require(slug).routines.routines.find((x) => x.id === args.id)
       : undefined;
@@ -526,6 +567,35 @@ export async function saveRoutine(
   if (plan) return { ...out, probe: await storeProbe(rt, slug, out.id, plan, now) };
   if (args.probe === null) await dropProbe(rt, slug, out.id, now);
   return out;
+}
+
+/**
+ * Owner 02.12 (P0, Lead): attach, change or remove the probe of one of this
+ * agent's OWN routines. Technical work: no user message needed, so the front
+ * desk (any turn), a routine run's wake or a worker of the agent may do it.
+ * The routine is looked up only among `slug`'s routines, so no agent binds a
+ * probe into another agent's routine. Inside the agent's queue.
+ */
+export async function bindProbe(
+  rt: Runtime,
+  slug: string,
+  args: { routine: string; probe: ProbeArgs | null },
+  now = Date.now(),
+): Promise<{ id: string; title: string; probe: string }> {
+  const record = rt.store.require(slug);
+  if (record.agent.archivedAt) throw new Error("This agent is archived.");
+  const r = findRoutine(rt, slug, args.routine);
+  if (typeof r === "string")
+    throw new Error(
+      `${r} A probe goes only on this agent's own routines; agents_routines lists them.`,
+    );
+  if (args.probe === null) {
+    await dropProbe(rt, slug, r.id, now);
+    return { id: r.id, title: r.title, probe: "removed" };
+  }
+  // Checked and read once before anything is stored: a bad source refuses the bind.
+  const plan = await planProbe(rt, args.probe, now);
+  return { id: r.id, title: r.title, probe: await storeProbe(rt, slug, r.id, plan, now) };
 }
 
 /** AGT-205: the user's own message leaves changes of a routine to the agent, or takes them back. */
@@ -847,11 +917,13 @@ export async function routineDo(
   slug: string,
   args: { id: string; action: "pause" | "resume" | "delete" | "run" },
   now = Date.now(),
+  onBehalf = false,
 ): Promise<Record<string, unknown>> {
-  // Pause is allowed in a routine's own wake; the rest only for the user.
-  if (args.action !== "pause" && !userTurn(rt, slug))
+  // Pause is allowed in a routine's own wake; the rest only with the user's say.
+  const say = onBehalf || routineAuthority(rt, slug);
+  if (args.action !== "pause" && !say)
     throw new Error("Only the user can resume, delete or run a routine, in their own message.");
-  if (args.action === "pause" && !userTurn(rt, slug) && !routineBornWake(rt, slug))
+  if (args.action === "pause" && !say && !routineBornWake(rt, slug))
     throw new Error("Only the user can pause a routine, in their own message.");
   if (args.action === "run") {
     const r = rt.store.require(slug).routines.routines.find((x) => x.id === args.id);

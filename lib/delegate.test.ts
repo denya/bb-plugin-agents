@@ -132,9 +132,11 @@ test("a delegate's turn may change any work, pick the model and save a note", as
   expect(r("agents_task_start", { provider: "codex", model: "gpt-6.2-sol" })).toBeNull();
   expect(r("agents_task_start", { authorised: ["bb plugin reload agents"] })).toBeNull();
   expect(r("agents_remember", { target: "note" })).toBeNull();
-  // Still not: the user's own threads and routines.
+  // Still not: the user's own threads.
   expect(r("agents_thread_send", {})).not.toBeNull();
-  expect(r("agents_routine_save", {})).not.toBeNull();
+  // Lead 02.12 (P0): a delegate's request is the user's say on routines.
+  expect(r("agents_routine_save", {})).toBeNull();
+  expect(r("agents_routine_do", { action: "delete" })).toBeNull();
   await remember(rt, "sandbox-worker", {
     target: "note",
     op: "add",

@@ -216,7 +216,7 @@ doctor | sections … | set <slug> … | avatar <slug> --file <img>|--clear |
 notes <slug> [add|rm] | files <slug> | starred <slug> | routes <slug> [rm n] |
 memory [--flush] | worker-model … | routine list <slug> | routine fire <slug>
 <title|id> [--key k] [--data text] | routine add <slug> --file <abs path>|--spec
-<json> | routine import <abs path> | import <abs path>… [--dry-run] | handoff <agent> (from a worker) | routine enable|disable <slug> <title|id> |
+<json> | routine import <abs path> | import <abs path>… [--dry-run] | handoff <agent> (from a worker) | routine probe <title|id> --probe <json>|--off (from a worker) | routine enable|disable <slug> <title|id> |
 bind <slug> --thread <id> | unbind --thread <id> | own <slug> --project <id>
 [--existing] | disown --project <id> | threads <slug>` — all take `--json`.
 `say` is never the user's own message, from a BB thread or a terminal: it
@@ -252,6 +252,27 @@ files). An optional front matter gives `name` (else the file name),
 body is the instructions. Claude Code agent files fit as they are. Each agent
 arrives archived and runs nothing until it is switched on in the app; a name
 already taken is left as it is. `--dry-run` only lists.
+
+### Binding a probe to an agent's own routine
+
+`agents_routine_probe` (front desk) and `bb agents routine probe '<title or id>'
+--probe '<json>' | --off` (from a worker of the agent) attach, change or
+remove the probe of one of that agent's own routines. Technical work: no
+message from the user is needed, so a wake, a routine run or another agent's
+request may do it. With `agent`, the tool reaches another agent's routine, only
+on the user's own message or their approval relayed to the agent (a delegate,
+or the user's words quoted); the worker command reaches only its own agent's.
+The brief and schedule stay as they are. The probe is checked and read once before it is stored.
+
+### Other agents' routines
+
+`agents_routines`, `agents_routine_save`, `agents_routine_do` and
+`agents_routine_probe` take `agent` (a name or slug) to act on another agent's
+routines. Reading needs nothing; a change needs a turn with the user's say:
+their own message in this chat, or a request from another agent with their
+approval (the user's delegate, or the user's words quoted and checked). The
+same holds when the owner itself is asked: it applies such a request without
+asking the user again.
 
 ### Adding routines from a file
 
@@ -332,7 +353,7 @@ and one wake. Limits, set in `lib/requestLife.ts`:
 A worker asks for itself with `bb agents ask '<agent>' '<request>'`: a
 fresh request of its agent (one hop), always tainted, whose answer, result or
 return goes into the worker's own thread as a follow-up (the front desk only
-when that work is closed). Work of a routine run cannot use it. The request
+when that work is closed). Work of a routine run uses it too, as routine-origin data. The request
 stays open while any work the other agent started for it runs; each result
 comes back whole, never empty. `bb agents asks [<id>]` shows the worker the
 requests it sent: status, the work answering each (state, thread) and every

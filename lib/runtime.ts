@@ -213,6 +213,7 @@ export const FRONT_DESK_TOOLS = [
   "agents_routine_save",
   "agents_routines",
   "agents_routine_do",
+  "agents_routine_probe",
 ] as const;
 export const FRONT_DESK_SKILLS = [
   "agent-dispatch",

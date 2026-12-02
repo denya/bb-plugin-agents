@@ -33,10 +33,17 @@ import {
 } from "./ops.ts";
 import { artifactsList, notesList, notesRemove, notesSave, starsList } from "./panel.ts";
 import { housePause, pauseReason, setAgentPause, setHousePause } from "./pause.ts";
-import { cliPoke, probeSourcesHealth } from "./probes.ts";
+import { cliPoke, type ProbeArgs, probeSourcesHealth } from "./probes.ts";
 import { reportProgress, setCliEnvelope, workerTaskOf } from "./progress.ts";
 import { serverTimezone } from "./routine-time.ts";
-import { cliFire, cliToggle, pluginThread, RoutineCliError, routineRows } from "./routines.ts";
+import {
+  bindProbe,
+  cliFire,
+  cliToggle,
+  pluginThread,
+  RoutineCliError,
+  routineRows,
+} from "./routines.ts";
 import { type ImportRow, importItems, importRoutines } from "./routines-import.ts";
 import type { Runtime } from "./runtime.ts";
 import { scrub } from "./scrub.ts";
@@ -1195,6 +1202,64 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
               ...(err.hint ? { hint: err.hint } : {}),
             });
           throw err;
+        }
+      },
+    }),
+    "routine probe": cliCommand({
+      summary:
+        "From a worker: attach, change or remove (--off) the probe of one of your own agent's routines (technical work, no user message needed)",
+      positionals: [
+        {
+          name: "routine",
+          description: "Your agent's routine: title (or a unique piece of it) or id",
+          required: true,
+          variadic: true,
+        },
+      ],
+      options: {
+        probe: {
+          type: "string",
+          description:
+            'The probe as JSON, as agents_routine_probe takes it: {"sources":[{"kind":"tg-archive","path":".../imported/latest.db","chatIds":[123]}]}',
+        },
+        off: { type: "boolean", description: "Remove the routine's probe" },
+        json,
+      },
+      run: async ({ positionals, options }, ctx) => {
+        // Only a worker of an agent, and only for that agent's own routines.
+        const found = workerTaskOf(rt, ctx.threadId);
+        if (!found)
+          throw new PluginCliError(
+            "Only a worker of an agent can bind a probe with this command, and only to its own agent's routines; a front desk uses agents_routine_probe.",
+            { code: "not_a_worker" },
+          );
+        const paused = pauseReason(rt, found.slug);
+        if (paused) throw new PluginCliError(paused, { code: "paused" });
+        if (!!options.off === !!options.probe)
+          throw new PluginCliError("Give --probe '<json>' or --off.", { code: "usage" });
+        let probe: ProbeArgs | null = null;
+        if (options.probe) {
+          try {
+            probe = JSON.parse(String(options.probe)) as ProbeArgs;
+          } catch {
+            throw new PluginCliError("--probe is not valid JSON.", { code: "usage" });
+          }
+          if (!probe || typeof probe !== "object" || !Array.isArray(probe.sources))
+            throw new PluginCliError('--probe needs {"sources":[…]}.', { code: "usage" });
+        }
+        try {
+          const r = await rt.store.run(found.slug, () =>
+            bindProbe(rt, found.slug, { routine: positionals.routine.join(" "), probe }),
+          );
+          return out(
+            options.json,
+            { ok: true, ...r },
+            probe ? `«${r.title}»: ${r.probe}` : `«${r.title}»: probe removed.`,
+          );
+        } catch (err) {
+          throw new PluginCliError(err instanceof Error ? err.message : String(err), {
+            code: "probe_refused",
+          });
         }
       },
     }),

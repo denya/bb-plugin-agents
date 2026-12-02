@@ -11,7 +11,7 @@ import { cliCommand, defineCli, PluginCliError } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { rpcContract } from "./contract.ts";
 import { LIST_ORDERS, listOrderOf } from "./lib/agentOrder.ts";
-import { threadAsk, threadTextRefusal } from "./lib/ask.ts";
+import { isTainted, threadAsk, threadTextRefusal } from "./lib/ask.ts";
 import { readAvatar } from "./lib/avatar.ts";
 import {
   onThreadGone as bindingGone,
@@ -82,8 +82,10 @@ import { answerQuestion, questionAnswerParams } from "./lib/questionRoute.ts";
 import { Roles } from "./lib/roles.ts";
 import { forgetRoute, parseThreadSource, sendAnyway, takeBack, threadSend } from "./lib/route.ts";
 import {
+  bindProbe,
   decideEdit,
   listRoutines,
+  onRoutinesOf,
   onThreadFailed,
   pluginThread,
   routineDo,
@@ -1156,13 +1158,66 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       })
       .describe("Runs when that thread ends in an error; at most once an hour"),
   ]);
+  const probeSchema = z
+    .object({
+      sources: z
+        .array(
+          z.discriminatedUnion("kind", [
+            z.object({
+              kind: z.literal("wa-db"),
+              jids: z.array(z.string().max(80)).min(1).max(20),
+              path: z.string().max(400).optional(),
+            }),
+            z.object({
+              kind: z.literal("gmail"),
+              from: z
+                .array(z.string().max(200))
+                .max(20)
+                .optional()
+                .describe("sender addresses or @domains"),
+              terms: z
+                .array(z.string().max(40))
+                .max(10)
+                .optional()
+                .describe("words or phrases matched anywhere in the mail"),
+            }),
+            z.object({
+              kind: z.literal("tg-archive"),
+              path: z.string().max(400).describe("…/imported/latest.db of the account"),
+              chatIds: z
+                .array(z.union([z.string().max(24), z.number().int()]))
+                .min(1)
+                .max(20),
+              staleMinutes: z.number().int().min(10).max(1440).optional(),
+            }),
+          ]),
+        )
+        .min(1)
+        .max(3),
+      everyMinutes: z.number().int().min(1).max(60).optional().describe("default 5"),
+      wakeGapMinutes: z.number().int().min(1).max(120).optional().describe("default 5"),
+      wakesPerDay: z.number().int().min(1).max(500).optional().describe("default 48"),
+    })
+    .nullable()
+    .optional()
+    .describe(
+      "Watch named chats without a model: checked every few minutes, a run starts only when a watched chat got a new incoming message. Use with when: hook (or a slow cron as a heartbeat). null removes it",
+    );
   tool({
     name: "agents_routine_save",
     mutates: true,
     description:
-      "Create a routine (work this agent runs by itself: on a schedule, when fired from the command line, or when a bound thread fails), or change one when id is given. Only in the user's own message, except a change the user left to you with `delegate` (then also from a wake or a routine turn). Runs read and draft only. Returns { id, next: three run times, timezone, note? } or { needsConfirmation, preview }. Load the agent-routines skill first.",
+      "Create a routine (work this agent runs by itself: on a schedule, when fired from the command line, or when a bound thread fails), or change one when id is given; with `agent`, another agent's routine (e.g. the user asks you to fix two agents' routines so they do not clash: do it yourself, never send the user to each agent). Only on the user's own message or their approval relayed to you by another agent (their words quoted, or their delegate), except a change the user left to you with `delegate` (then also from a wake or a routine turn). Runs read and draft only. Returns { id, next: three run times, timezone, note? } or { needsConfirmation, preview }. Load the agent-routines skill first.",
     labels: ["Saving a routine", "Saved a routine"],
+    outsideQueue: true,
     parameters: z.object({
+      agent: z
+        .string()
+        .max(80)
+        .optional()
+        .describe(
+          "Another agent's name or slug, to act on ITS routines (left out: yours). Changing them needs the user's own message or their approval relayed to you; then no second prompt",
+        ),
       id: z.string().max(20).optional().describe("The routine to change; leave out to create"),
       title: z.string().min(1).max(80).describe("Shown to the user, in their language"),
       label: z
@@ -1215,73 +1270,83 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         .describe(
           "Only in the user's own message, when the user leaves the choice to you («pick the schedule yourself», «tune it as you see fit»): schedule, all, or none to take it back. Later changes inside it need no new message.",
         ),
-      probe: z
-        .object({
-          sources: z
-            .array(
-              z.discriminatedUnion("kind", [
-                z.object({
-                  kind: z.literal("wa-db"),
-                  jids: z.array(z.string().max(80)).min(1).max(20),
-                  path: z.string().max(400).optional(),
-                }),
-                z.object({
-                  kind: z.literal("gmail"),
-                  from: z
-                    .array(z.string().max(200))
-                    .max(20)
-                    .optional()
-                    .describe("sender addresses or @domains"),
-                  terms: z
-                    .array(z.string().max(40))
-                    .max(10)
-                    .optional()
-                    .describe("words or phrases matched anywhere in the mail"),
-                }),
-                z.object({
-                  kind: z.literal("tg-archive"),
-                  path: z.string().max(400).describe("…/imported/latest.db of the account"),
-                  chatIds: z
-                    .array(z.union([z.string().max(24), z.number().int()]))
-                    .min(1)
-                    .max(20),
-                  staleMinutes: z.number().int().min(10).max(1440).optional(),
-                }),
-              ]),
-            )
-            .min(1)
-            .max(3),
-          everyMinutes: z.number().int().min(1).max(60).optional().describe("default 5"),
-          wakeGapMinutes: z.number().int().min(1).max(120).optional().describe("default 5"),
-          wakesPerDay: z.number().int().min(1).max(500).optional().describe("default 48"),
-        })
-        .nullable()
+      probe: probeSchema,
+    }),
+    run: (slug, { agent, ...args }) =>
+      onRoutinesOf(rt, slug, agent, true, (target, other) =>
+        saveRoutine(
+          rt,
+          target,
+          args,
+          Date.now(),
+          other ? { tainted: isTainted(rt, slug) } : undefined,
+        ),
+      ),
+  });
+  tool({
+    name: "agents_routine_probe",
+    mutates: true,
+    description:
+      "Attach, change or remove (probe: null) the probe of one of YOUR OWN routines: watch named chats (Telegram archive, WhatsApp store, Gmail) and start a run only on a new incoming message. Technical work: no message from the user is needed, so a wake, a routine run's turn or another agent's request may do it. Your own routines from any turn; another agent's (`agent`) only on the user's own message or their approval relayed to you. It never touches the routine's brief or schedule. Returns { id, title, probe: the echo }. Echo the probe line: which chats, how often.",
+    labels: ["Binding a probe", "Bound a probe"],
+    outsideQueue: true,
+    parameters: z.object({
+      agent: z
+        .string()
+        .max(80)
         .optional()
         .describe(
-          "Watch named chats without a model: checked every few minutes, a run starts only when a watched chat got a new incoming message. Use with when: hook (or a slow cron as a heartbeat). null removes it",
+          "Another agent's name or slug, to act on ITS routines (left out: yours). Changing them needs the user's own message or their approval relayed to you; then no second prompt",
         ),
+      routine: z.string().min(1).max(80).describe("The routine's id or title"),
+      probe: probeSchema,
     }),
-    run: (slug, args) => saveRoutine(rt, slug, args),
+    run: async (slug, args) => {
+      if (args.probe === undefined) throw new Error("Give the probe, or probe: null to remove it.");
+      const probe = args.probe;
+      return onRoutinesOf(rt, slug, args.agent, true, (target) =>
+        bindProbe(rt, target, { routine: args.routine, probe }),
+      );
+    },
   });
   tool({
     name: "agents_routines",
     description:
-      "List this agent's routines: id, title, schedule, on or paused and why, next and last run, runs in 24 h, budgets.",
+      "List this agent's routines (or, with `agent`, another agent's): id, title, schedule, on or paused and why, next and last run, runs in 24 h, budgets.",
     labels: ["Listing routines", "Listed routines"],
-    parameters: z.object({}),
-    run: async (slug) => listRoutines(rt, slug),
+    outsideQueue: true,
+    parameters: z.object({
+      agent: z
+        .string()
+        .max(80)
+        .optional()
+        .describe("Another agent's name or slug, to list ITS routines (left out: yours)"),
+    }),
+    run: (slug, { agent }) =>
+      onRoutinesOf(rt, slug, agent, false, async (target) => listRoutines(rt, target)),
   });
   tool({
     name: "agents_routine_do",
     mutates: true,
     description:
-      "pause, resume, delete or run (now, once; the schedule stays) a routine. Only in the user's own message, except pause.",
+      "pause, resume, delete or run (now, once; the schedule stays) a routine; with `agent`, another agent's. Only on the user's own message or their approval relayed to you, except pause.",
     labels: ["Changing a routine", "Changed a routine"],
+    outsideQueue: true,
     parameters: z.object({
+      agent: z
+        .string()
+        .max(80)
+        .optional()
+        .describe(
+          "Another agent's name or slug, to act on ITS routines (left out: yours). Changing them needs the user's own message or their approval relayed to you; then no second prompt",
+        ),
       id: z.string().min(1).max(20),
       action: z.enum(["pause", "resume", "delete", "run"]),
     }),
-    run: (slug, args) => routineDo(rt, slug, args),
+    run: (slug, { agent, ...args }) =>
+      onRoutinesOf(rt, slug, agent, true, (target, other) =>
+        routineDo(rt, target, args, Date.now(), other),
+      ),
   });
 
   // ----- RPC ---------------------------------------------------

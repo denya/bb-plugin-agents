@@ -74,6 +74,9 @@ test("everything else passes: the plugin repo, IDENTITY.md, CLAUDE.md, scripts o
   expect(sh("/Applications/UTM.app/Contents/MacOS/utmctl delete old-vm", routine, true)).toBeNull();
   expect(sh("bb agents handoff forge 'Сделай карточки задач'", worker)).toBeNull();
   expect(sh("bb agents ask 'Plan Reviewer' 'Проверь «Дом»'", routine)).toBeNull();
+  // Owner 02.12: a routine run and its worker bind a probe to their own routine.
+  for (const who of [worker, routine])
+    expect(sh("bb agents routine probe 'Family chat' --off", who)).toBeNull();
   expect(sh(`cd ${conf.repo} && sed -n 1,5p README.md`, worker)).toBeNull();
 });
 
