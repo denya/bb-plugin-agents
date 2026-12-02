@@ -58,6 +58,8 @@ export interface AgentSummary {
   /** Unread entries in the agent's chat (lib/unread.ts); 0 when unread is false. */
   unreadCount: number;
   archived: boolean;
+  /** AGT-133: the emergency pause is on for this agent (its own switch). */
+  paused: boolean;
   working: boolean;
   hasFrontDesk: boolean;
   sectionId: string | null;
@@ -127,6 +129,7 @@ export function summarize(rt: Runtime, slug: string): AgentSummary {
     unread: unreadCount > 0,
     unreadCount,
     archived: record.agent.archivedAt !== null,
+    paused: !!record.agent.pausedAt,
     working: rt.working.has(slug),
     hasFrontDesk: record.agent.frontDesk.threadId !== null,
     sectionId: record.agent.sectionId ?? null,

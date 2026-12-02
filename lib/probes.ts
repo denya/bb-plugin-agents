@@ -19,6 +19,7 @@ import { readdir, readFile, realpath, rename, stat } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { z } from "zod";
 import { sha256 } from "./ids.ts";
+import { pauseReason } from "./pause.ts";
 import {
   chatKey,
   chatNames,
@@ -815,6 +816,9 @@ async function checkProbeOnce(
   why: CheckWhy,
   now: number,
 ): Promise<CheckResult> {
+  // AGT-133: under the emergency pause a probe reads nothing and starts nothing;
+  // its cursor stays, so what came in during the pause is taken up on resume.
+  if (pauseReason(rt, slug)) return { status: "skipped" } as CheckResult;
   const file = await loadProbes(rt, slug);
   const record = rt.store.require(slug);
   const r = record.routines.routines.find((x) => x.id === p.routineId);

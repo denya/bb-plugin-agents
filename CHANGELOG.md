@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.0 — features (unreleased)
+
+- Emergency pause: one switch on an agent («Pause routines and work» in its
+  settings) or on all agents (the house), or `bb agents pause <slug>|--all`.
+  While it is on no routine run, probe run or new work starts and
+  agents_task_start says why; your own messages are still answered. Runs that
+  fall due during the pause are skipped with a row, so resuming brings no
+  burst (`bb agents resume`, the user only) (AGT-133).
+
 ## 0.4.1 — bugfix (unreleased)
 
 - The user's words that the plugin quotes in a request between agents count

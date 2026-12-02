@@ -39,6 +39,7 @@ import {
   successorNote,
 } from "./matters.ts";
 import { addNote, notesUsed, removeNote, replaceNote } from "./notes.ts";
+import { pauseReason } from "./pause.ts";
 import { pluginTeamLine, syncSessionMode } from "./permission.ts";
 import { loadProbes } from "./probes.ts";
 import { isRoutedOpen, takeBack } from "./route.ts";
@@ -377,6 +378,9 @@ export async function startTask(
   slug: string,
   args: StartArgs,
 ): Promise<{ ref: string; state: string; note?: string }> {
+  // AGT-133: no new work under the emergency pause.
+  const paused = pauseReason(rt, slug);
+  if (paused) throw new Error(`Refused: ${paused}.`);
   await approveForTurn(rt, slug, args.authorised);
   assertMayAuthorise(rt, slug, args.authorised);
   const record = rt.store.require(slug);

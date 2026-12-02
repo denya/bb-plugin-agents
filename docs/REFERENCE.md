@@ -285,6 +285,13 @@ and one wake. Limits, set in `lib/requestLife.ts`:
 | Results per request | 3 |
 | Hops | 1: a receiver's ask to a third agent returns the request to its asker, naming that agent |
 
+`bb agents pause <slug>|--all` and `bb agents resume <slug>|--all` (AGT-133):
+the emergency pause. While on, no routine or probe run and no new work starts
+for that agent (or for all); scheduled runs that fall due are skipped with a
+row; the user's own messages are still answered. Resume works only from the
+user, never from an agent's own thread. The same switches are in an agent's
+settings and at the top of the agents list.
+
 `bb agents stats` lists requests by outcome, redirects, returns, nudges, late
 results and time to resolve; `bb agents doctor` notes live requests past
 their deadline.

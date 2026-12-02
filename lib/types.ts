@@ -58,6 +58,8 @@ export interface AgentJson {
   archivedAt: string | null;
   /** Deleted (deep archive): kept on disk, never loaded. See lib/deepArchive.ts. */
   deletedAt?: string | null;
+  /** AGT-133: the emergency pause is on for this agent since then (lib/pause.ts). */
+  pausedAt?: string | null;
   frontDesk: FrontDesk;
   bindings: Binding[];
   stateCursor: string | null;

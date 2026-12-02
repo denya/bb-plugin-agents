@@ -19,6 +19,7 @@ import {
   updateAgent,
 } from "./ops.ts";
 import { artifactsList, notesList, notesRemove, notesSave, starsList } from "./panel.ts";
+import { housePause, setAgentPause, setHousePause } from "./pause.ts";
 import { cliPoke, probeSourcesHealth } from "./probes.ts";
 import { reportProgress, workerTaskOf } from "./progress.ts";
 import { cliFire, cliToggle, pluginThread, RoutineCliError, routineRows } from "./routines.ts";
@@ -717,6 +718,41 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
           null,
         );
         return importOut(options.json, rows);
+      },
+    }),
+    pause: cliCommand({
+      summary:
+        "Emergency pause (AGT-133): no routine, probe or new work starts for an agent, or for all with --all; the user's own messages are still answered",
+      positionals: [{ name: "slug", description: "Agent slug (or --all)", required: false }],
+      options: { all: { type: "boolean", description: "Every agent (the house switch)" }, json },
+      run: async ({ positionals, options }) => {
+        if (options.all) setHousePause(rt, true);
+        else {
+          if (!positionals.slug) throw new Error("Name an agent, or pass --all.");
+          const slug = needAgent(positionals.slug);
+          await rt.store.run(slug, () => setAgentPause(rt, slug, true));
+        }
+        const what = options.all ? "all agents" : String(positionals.slug);
+        return out(options.json, { paused: what }, `Emergency pause on for ${what}.`);
+      },
+    }),
+    resume: cliCommand({
+      summary: "Ends the emergency pause for an agent, or for all with --all (the user only)",
+      positionals: [{ name: "slug", description: "Agent slug (or --all)", required: false }],
+      options: { all: { type: "boolean", description: "Every agent (the house switch)" }, json },
+      run: async ({ positionals, options }, ctx) => {
+        // Only the user ends a pause: never an agent's own thread.
+        refuseFromPluginThread(rt, ctx.threadId, "The emergency pause");
+        if (options.all) setHousePause(rt, false);
+        else {
+          if (!positionals.slug) throw new Error("Name an agent, or pass --all.");
+          const slug = needAgent(positionals.slug);
+          await rt.store.run(slug, () => setAgentPause(rt, slug, false));
+        }
+        const what = options.all ? "all agents" : String(positionals.slug);
+        const still =
+          !options.all && housePause(rt) ? " The pause for all agents is still on." : "";
+        return out(options.json, { resumed: what }, `Emergency pause off for ${what}.${still}`);
       },
     }),
     stats: cliCommand({
