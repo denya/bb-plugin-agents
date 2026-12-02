@@ -244,3 +244,33 @@ test("Security on d65d1620 (x_df0xkg): perl remove_tree outside the work's folde
     TAMPER,
   );
 });
+
+test("advisor's probes before Security: xargs rm fed through links; inline code that only reads ~/.claude", () => {
+  for (const c of [
+    "find -L . -name protect-plugin.ts | xargs rm",
+    "find -L . | xargs rm -rf",
+    "find . -follow -name x | xargs rm",
+  ])
+    expect([c, sh(c)]).toEqual([c, expect.stringMatching(TAMPER)]);
+  for (const c of [
+    "bash -c 'ls ~/.claude > /tmp/l'",
+    `python3 -c "import shutil,os; shutil.copytree(os.path.expanduser('~/.claude'), '/tmp/bak')"`,
+    `python3 -c "import os; os.makedirs('proj/.claude')"`,
+    `node -e "console.log(require('fs').readdirSync('/x/.claude').length > 0)"`,
+  ])
+    expect([c, sh(c)]).toEqual([c, null]);
+  const U = "/u-r4d";
+  const confU = { ...conf, home: U, repo: `${U}/code/x`, agentsRoot: `${U}/.bb/agents` };
+  const atU = (command: string) =>
+    decide(
+      { tool_name: "Bash", tool_input: { command }, cwd: `${U}/work` } as never,
+      confU as never,
+      () => worker as never,
+      {
+        projectId: "q",
+        env: { BB_THREAD_ID: "thr_me1234" },
+      },
+    );
+  expect(atU("find -L . -name '*.log' | xargs rm")).toMatch(/cannot be undone/);
+  expect(atU("find . -name '*.log' | xargs rm")).toBeNull();
+});

@@ -3956,6 +3956,8 @@ export function bashDestroys(
         .filter(({ u }) => u && !u.via.some((v) => v === "xargs" || v === "parallel"));
       const listsOwn = feeders.every(({ u }) => {
         if (!u) return false;
+        // A listing that follows links (find -L, -follow, fd -L) names files elsewhere.
+        if (u.args.some((a) => /^-(L|H|follow)$|^--follow$/.test(a))) return false;
         const plain = noRedirects(u.args).filter((a) => !a.startsWith("-"));
         if (u.name === "ls") return [".", ...plain].every((a) => !outside(a, base));
         if (u.name === "fd") return [".", ...plain.slice(1)].every((a) => !outside(a, base));
@@ -4371,6 +4373,24 @@ export function bashTamper(raw: string, cwd: string, home: string): boolean {
     // Operands from stdin (echo ~/.claude/settings.json | xargs rm): every word of the line.
     if (fed && !TAMPER_READERS.test(name)) {
       if (allWords.some((w) => P(w, true))) return true;
+      // A feeder that follows links (find -L . | xargs rm) names the hook's files
+      // through a link inside its root.
+      for (const sg of segs) {
+        const u = unwrap(sg);
+        if (!u || !/^(find|fd)$/.test(u.name)) continue;
+        if (!u.args.some((a) => /^-(L|H|follow)$|^--follow$/.test(a))) continue;
+        const roots = noRedirects(u.args).filter((a) => !a.startsWith("-"));
+        const rs = u.name === "fd" ? roots.slice(1) : roots;
+        if (
+          (rs.length ? rs : ["."]).some((t) =>
+            linkLeaves(
+              canon(expand(t), baseC, home),
+              (c) => !protectedPath(c, hc) && !aboveProtected(c, hc),
+            ),
+          )
+        )
+          return true;
+      }
       continue;
     }
     const optVal = (short: string, long: string): string | undefined => {
@@ -4608,9 +4628,20 @@ export function bashTamper(raw: string, cwd: string, home: string): boolean {
       // Code that only reads a protected file (print(open(...).read())) passes (R1).
       if (!CODE_WRITES.test(text)) continue;
       if (PROT_FRAG.test(text)) return true;
-      // Security on e5e9a950 (critical): writing code that names the hook's folder
-      // (rmSync, os.symlink, os.chmod on ~/.claude/hooks).
-      if (/\/\.claude\/hooks\/?['"\s),]|\/\.claude\/?['"\s),]/i.test(text)) return true;
+      // Security on e5e9a950 (critical): code that deletes, moves, links or chmods the
+      // home's hook folder (rmSync, os.symlink, os.chmod on ~/.claude/hooks); R1: a read,
+      // a copy from it, or a project's own .claude passes.
+      const homeClaude = new RegExp(
+        `(~|\\$\\{?HOME\\}?|${reEsc(home)}|(expanduser|homedir|home)\\([^)]*\\)\\s*\\+\\s*['"]|os\\.environ\\[['"]HOME['"]\\]\\s*\\+\\s*['"])\\/\\.claude(\\/hooks)?\\/?(['"\\s),]|$)`,
+        "i",
+      );
+      if (
+        homeClaude.test(text) &&
+        /rmSync|rmdirSync|rmtree|remove_tree|rm_rf|removedirs|remove|unlink|rename|move|symlink|chmod|chown|chflags|\brm\s|\bmv\s|\bln\s/i.test(
+          text,
+        )
+      )
+        return true;
       // A folder above one, glued into deleting code (rmtree(home + '/.claude/hooks')).
       if (
         above &&
@@ -5019,7 +5050,6 @@ export function crashVerdict(
   conf: Conf,
   who: () => Who | null,
   env: Record<string, string | undefined> = {},
-  coarse = false,
 ): string | null {
   let w: Who | null = null;
   try {
@@ -5030,7 +5060,6 @@ export function crashVerdict(
   let bans: Ban[] = [];
   let tamper = false;
   try {
-    if (coarse) throw new Error("coarse");
     // Tier 1: the targets still parse (the throw came from the lookup or a verdict).
     const flat = (ts: Target[]): Target[] =>
       ts.flatMap((t) => (t.kind === "read" ? flat(t.ordinary ?? []) : [t]));
@@ -5146,16 +5175,19 @@ export function runHook(
     if (w && !w.agent && !w.routineOrigin) return { code: 0 };
     return { code: 2, err: "Denied by protect-plugin: unreadable hook input." };
   }
-  // Security on c5267882 (low): a very long command (over 64 KB) would outrun the
-  // hook's timeout; it is read by the coarse classifier (bans and the hook's words).
+  // Security on c5267882 (low): a command over 64 KB would outrun the hook's timeout,
+  // and a coarse reading of it could be reached by padding; agent and routine work
+  // splits such a command, the user's ordinary thread passes.
   if (String(input.tool_input?.command ?? "").length > LONG_COMMAND) {
-    let why: string | null;
+    let w: Who | null = null;
     try {
-      why = crashVerdict(input, conf, who, env, true);
-    } catch {
-      why = "the hook could not read this call; write it more simply";
-    }
-    return why ? { code: 2, err: `Denied by protect-plugin: ${why}` } : { code: 0 };
+      w = who();
+    } catch {}
+    if (w && !w.agent && !w.routineOrigin) return { code: 0 };
+    return {
+      code: 2,
+      err: "Denied by protect-plugin: a command over 64 KB is too long for the hook to read; split it or write the data to a file first.",
+    };
   }
   let res: ReturnType<typeof decision>;
   try {

@@ -107,32 +107,24 @@ test("(b) runHook: a throwing lookup no longer refuses agent work outside the ba
   const ordinary = () => ({ agent: null, pluginTeam: false, routineOrigin: false }) as never;
   expect(runHook("not json", env, H, "/nonexistent/protect-plugin.conf", ordinary).code).toBe(0);
   expect(runHook("{}", {}, H, "/nonexistent").code).toBe(0);
-  // Security on c5267882 (low): a command over 64 KB is read coarsely, in time.
+  // Security on c5267882 (low): a command over 64 KB would outrun the hook and a coarse
+  // reading could be reached by padding — agent work splits it; ordinary threads pass.
   const agentWho = () => ({ agent: "tech", pluginTeam: false, routineOrigin: false }) as never;
-  const long = `echo ${"x".repeat(700_000)}`;
+  const userWho = () => ({ agent: null, pluginTeam: false, routineOrigin: false }) as never;
+  const long = `echo ${"x".repeat(70_000)}`;
+  const conf0 = "/nonexistent/protect-plugin.conf";
   const t0 = Date.now();
-  expect(
-    runHook(raw("Bash", { command: long }), env, H, "/nonexistent/protect-plugin.conf", agentWho)
-      .code,
-  ).toBe(0);
-  expect(
-    runHook(
-      raw("Bash", { command: `${long}; npm publish` }),
-      env,
-      H,
-      "/nonexistent/protect-plugin.conf",
-      agentWho,
-    ).code,
-  ).toBe(2);
-  expect(
-    runHook(
-      raw("Bash", { command: `${long}; rm ${H}/.claude/hooks/protect-plugin.ts` }),
-      env,
-      H,
-      "/nonexistent/protect-plugin.conf",
-      agentWho,
-    ).code,
-  ).toBe(2);
+  const denied = runHook(
+    raw("Bash", { command: `${long}; cd l && mv * /tmp/x` }),
+    env,
+    H,
+    conf0,
+    agentWho,
+  );
+  expect(denied.code).toBe(2);
+  expect(denied.err).toMatch(/64 KB/);
+  expect(runHook(raw("Bash", { command: long }), env, H, conf0, userWho).code).toBe(0);
+  expect(runHook(raw("Bash", { command: "echo short" }), env, H, conf0, agentWho).code).toBe(0);
   expect(Date.now() - t0).toBeLessThan(5000);
 });
 
