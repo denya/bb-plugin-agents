@@ -540,6 +540,8 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
   }
   const store = new Store(settings.agentsRoot);
   await store.loadAll();
+  // AGT-272: from now on only this copy numbers chat records in this folder.
+  await store.claimWriter();
   // Upgrade: an install with agents keeps the worker model it ran on before
   // the shipped default became "BB picks" (lib/workerModel.ts).
   try {

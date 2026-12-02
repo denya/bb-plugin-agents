@@ -441,6 +441,9 @@ export async function doctorFix(rt: Runtime): Promise<string[]> {
       }
       await rt.store.saveAgent(slug);
       await rt.store.saveTasks(slug);
+      // AGT-272: records that reused a number (two plugin copies at once) get new ones.
+      const renumbered = await rt.store.repairDuplicateIds(slug);
+      if (renumbered) done.push(`${label}: gave ${renumbered} chat record(s) a new number`);
       await rt.store.saveExchanges(slug);
       await rt.store.saveRoutes(slug);
     });

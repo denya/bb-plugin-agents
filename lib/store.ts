@@ -279,9 +279,69 @@ export class Store {
     await atomicWrite(path, content);
   }
 
+  /**
+   * AGT-272: the token of the plugin copy that loaded the agents folder last. Two
+   * copies alive at once (a reload that left the old one running) wrote the same
+   * chat record numbers; a copy whose token is no longer the folder's stops writing
+   * the chat (it closes), so only the newest copy numbers records.
+   */
+  private writerToken: string | null = null;
+
+  private writerPath(): string {
+    return join(this.root, ".writer");
+  }
+
+  /** Claims the agents folder for this copy (called once its files are loaded). */
+  async claimWriter(): Promise<void> {
+    this.writerToken = `${process.pid}-${randomBytes(6).toString("hex")}`;
+    await atomicWrite(this.writerPath(), this.writerToken);
+  }
+
   private async appendTo(path: string, text: string, encoding?: "utf8"): Promise<void> {
     if (this.closed) throw new StoreClosedError();
+    if (this.writerToken) {
+      const now = await readFile(this.writerPath(), "utf8").catch(() => null);
+      if (now !== null && now !== this.writerToken) {
+        this.closed = true;
+        throw new StoreClosedError();
+      }
+    }
     await appendFile(path, text, encoding ?? "utf8");
+  }
+
+  /**
+   * AGT-272 (doctor --fix): later records that reuse an earlier record's number get
+   * fresh numbers; the chat file is written again from memory. Returns how many.
+   */
+  repairDuplicateIds(slug: string): Promise<number> {
+    const work = async (): Promise<number> => {
+      const record = this.require(slug);
+      const seen = new Set<string>();
+      let fixed = 0;
+      for (const line of record.chat) {
+        if (seen.has(line.id)) {
+          (line as { id: string }).id = chatId(record.nextNum);
+          record.nextNum += 1;
+          fixed += 1;
+        }
+        seen.add(line.id);
+      }
+      if (fixed) {
+        if (this.closed) throw new StoreClosedError();
+        await atomicWrite(
+          join(this.dir(slug), "chat.jsonl"),
+          record.chat.map((l) => `${JSON.stringify(l)}\n`).join(""),
+        );
+      }
+      return fixed;
+    };
+    const prev = this.appends.get(slug) ?? Promise.resolve();
+    const next = prev.then(work, work);
+    this.appends.set(
+      slug,
+      next.catch(() => undefined),
+    );
+    return next;
   }
 
   /** Corrupt chat lines skipped while loading (reported by doctor). */
