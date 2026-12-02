@@ -1,4 +1,4 @@
-# The protect-plugin hook (0.5.10)
+# The protect-plugin hook (0.5.13)
 
 A Claude Code `PreToolUse` hook (`scripts/protect-plugin.sh` + `.ts`). It allows a
 call or denies it. It never asks the user.
@@ -10,11 +10,13 @@ call or denies it. It never asks the user.
   nothing approved.
 - **The user's own threads** are never restricted.
 - **Outside BB** (no `BB_THREAD_ID`), the wrapper allows everything at once.
-- **Scope and removal** (owner 02.12): the hook is opt-in (the plugin never
-  installs it). A thread the plugin answers for as the user's ordinary one, or a
-  session whose plugin is removed or disabled, passes at once; the hook takes
-  itself out of `~/.claude` when the plugin is removed or disabled, and
-  `scripts/uninstall-protect-plugin.sh` removes it by hand.
+- **Scope and removal** (owner 02.12): the plugin installs the hook itself when it
+  loads (0.5.13), so the bans hold on a plain marketplace install, and checks it
+  every 10 minutes: an entry someone else's rewrite of `~/.claude/settings.json`
+  dropped, or a stale copy, is put back. A thread the plugin answers for as the
+  user's ordinary one, or a session whose plugin is removed or disabled, passes
+  at once; the hook takes itself out of `~/.claude` when the plugin is removed or
+  disabled, and `scripts/uninstall-protect-plugin.sh` removes it by hand.
 
 ## What it denies
 
@@ -82,12 +84,18 @@ under 0.1 s; long runs of `[`, `/a` or spaces take 7–23 s, still inside the
 
 ## Install
 
-- Run `scripts/install-protect-plugin.sh <plugin BB project id>` from the
-  plugin's main checkout, now and after each release that changes
-  `scripts/protect-plugin.*`: the installed copy does not follow the repository.
-  It copies the hook to `~/.claude/hooks/`, writes `protect-plugin.conf`
-  (repository, project, agents folder, bun and bb paths) and sets the matcher
-  `Edit|Write|MultiEdit|NotebookEdit|Bash|mcp__.*` in `~/.claude/settings.json`.
+- Nothing to run: the plugin does it on load and every 10 minutes
+  (`lib/protectInstall.ts`). It copies `scripts/protect-plugin.sh` and `.ts` from
+  the plugin's folder to `~/.claude/hooks/` when they differ (after the new copy's
+  `--self-test` passes, when bun is found), writes `protect-plugin.conf` (the
+  plugin's folder, its id as bb lists it, the bun and bb paths; the user's
+  `PROTECT_PROJECT` and `PROTECT_PRIVATE_PATHS` stay) and keeps one guarded entry
+  with the matcher `Edit|Write|MultiEdit|NotebookEdit|Bash|mcp__.*` in
+  `~/.claude/settings.json` (every other setting stays; a backup goes to
+  `settings.json.bak-protect-plugin`; a settings file that is not JSON is left
+  untouched). `bb agents doctor` shows «registered in Claude Code settings yes»;
+  `bb agents doctor --fix` repairs it at once.
+- `scripts/install-protect-plugin.sh` does the same by hand (with a project id).
 - The hook reads only `protect-plugin.conf` next to it. No environment variable
   changes it; tests call `decide()` and `runHook()` in process.
 - Keep Claude Code's sandbox on (`"sandbox": {"enabled": true}`).

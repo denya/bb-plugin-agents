@@ -1,11 +1,10 @@
 // Agents plugin backend (spec sections 5–8).
 
-import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, extname, join, resolve } from "node:path";
+import { extname, join, resolve } from "node:path";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { cliCommand, defineCli, PluginCliError } from "@get-bb/plugin-sdk";
 import { z } from "zod";
@@ -78,6 +77,7 @@ import { DEFAULT_PRESET, PRESETS } from "./lib/presets.ts";
 import { markNotRelevant } from "./lib/probeScout.ts";
 import { probeIO, probeRunSettled, stopWaWatches, sweepProbes } from "./lib/probes.ts";
 import { workerTaskOf } from "./lib/progress.ts";
+import { ensurePluginHook, scheduleOrphanCheck } from "./lib/protectInstall.ts";
 import { answerQuestion, questionAnswerParams } from "./lib/questionRoute.ts";
 import { Roles } from "./lib/roles.ts";
 import { forgetRoute, parseThreadSource, sendAnyway, takeBack, threadSend } from "./lib/route.ts";
@@ -154,7 +154,6 @@ import {
   workerDefaultOf,
 } from "./lib/workerModel.ts";
 import { syncWorkerVisibility } from "./lib/workerVisibility.ts";
-import { hookRegistered, removeProtectHook } from "./scripts/protect-plugin.ts";
 
 export { rpcContract };
 
@@ -2313,26 +2312,36 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
           signal.addEventListener("abort", onAbort, { once: true });
         });
         if (signal.aborted) break;
+        // An entry dropped by someone else's rewrite of ~/.claude/settings.json comes back
+        // within ten minutes (it was lost that way on 02.12).
+        if (Date.now() - hookCheckedAt > 10 * 60_000) keepHook("check");
         await sweepRoutines(rt).catch((err) => bb.log.warn(`routines sweep: ${errMessage(err)}`));
         await sweepProbes(rt).catch((err) => bb.log.warn(`probes sweep: ${errMessage(err)}`));
       }
     },
   });
 
+  let hookCheckedAt = 0;
+  const keepHook = (when: string) => {
+    hookCheckedAt = Date.now();
+    try {
+      const r = ensurePluginHook(bb.pluginId || "agents");
+      if (r.problem) bb.log.warn(`${when}: protect-plugin hook not registered: ${r.problem}`);
+      else if (r.changed.length)
+        bb.log.info(`${when}: protect-plugin hook ${r.changed.join(", ")} written`);
+    } catch (err) {
+      bb.log.warn(`${when}: protect-plugin hook: ${errMessage(err)}`);
+    }
+  };
+
   let disposed = false;
   const startup = setTimeout(() => {
     void (async () => {
       if (disposed) return;
       try {
-        // Owner 02.12: a protect-plugin entry whose script is gone is taken out of the
-        // user's Claude config. An intact hook, or scripts kept without an entry, stay.
-        const home = homedir();
-        if (
-          hookRegistered(home) &&
-          !existsSync(join(home, ".claude", "hooks", "protect-plugin.ts")) &&
-          removeProtectHook(home).entry
-        )
-          bb.log.info("startup: removed a protect-plugin entry whose script was gone");
+        // 0.5.13 (owner 02.12): the plugin installs its own protect hook, so the three
+        // bans hold on a plain marketplace install, and repairs it after a reload.
+        keepHook("startup");
       } catch {}
       try {
         await rt.ensureContext();
@@ -2356,17 +2365,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     // detached check after a wait takes the hook out only if the plugin is then gone
     // or disabled (never on reload, a daemon restart or an unreadable answer).
     try {
-      const home = homedir();
-      const copy = join(home, ".claude", "hooks", "protect-plugin.ts");
-      if (hookRegistered(home) && existsSync(copy)) {
-        const bun = process.execPath;
-        if (/bun/i.test(basename(bun)))
-          spawn(bun, [copy, "--cleanup-if-orphaned", "45"], {
-            detached: true,
-            stdio: "ignore",
-            env: { PATH: process.env.PATH ?? "", HOME: home },
-          }).unref();
-      }
+      scheduleOrphanCheck();
     } catch {}
     stopWaWatches();
     rt.dispose();

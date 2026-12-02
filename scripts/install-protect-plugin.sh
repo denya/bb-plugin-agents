@@ -8,7 +8,8 @@
 # reads nothing else), and adds or updates the hook entry in
 # ~/.claude/settings.json (kept as is otherwise; a backup goes to
 # settings.json.bak-protect-plugin). Running it again is safe.
-# Opt-in only: the plugin never runs this itself, and nothing in a marketplace install does.
+# Since 0.5.13 the plugin installs and repairs the hook itself on load (lib/protectInstall.ts);
+# this script is the manual way to do the same.
 # The entry is self-guarded (a missing script is a no-op exit 0), the hook acts only in
 # threads tied to agents, and it removes itself when the plugin is removed or disabled.
 # Rollback: scripts/uninstall-protect-plugin.sh (or `bb agents doctor --fix` when the

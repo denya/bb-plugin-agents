@@ -10,12 +10,10 @@ import { access, cp, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import {
-  hookRegistered as hookIsRegistered,
-  removeProtectHook,
-} from "../scripts/protect-plugin.ts";
+import { hookRegistered as hookIsRegistered } from "../scripts/protect-plugin.ts";
 import { saveBindingsQueued } from "./bindings.ts";
 import { DESK_START_MS, deadSession } from "./deskWatch.ts";
+import { ensurePluginHook } from "./protectInstall.ts";
 import { httpStatus, type Runtime } from "./runtime.ts";
 
 export interface DoctorProvider {
@@ -415,7 +413,7 @@ export async function duplicateIds(file: string): Promise<number> {
  * plugin's memory, which wins over a disk another process changed (AGT-260).
  * Chat logs are append-only and left as they are.
  */
-export async function doctorFix(rt: Runtime): Promise<string[]> {
+export async function doctorFix(rt: Runtime, home = homedir()): Promise<string[]> {
   const done: string[] = [];
   // A copy of every file --fix may write, first (Security, low).
   const backup = join(
@@ -450,19 +448,9 @@ export async function doctorFix(rt: Runtime): Promise<string[]> {
   }
   await saveBindingsQueued(rt);
   done.push(`wrote ${i} agent(s) and the thread bindings from memory`);
-  // Owner 02.12: an entry whose script is gone is dead weight in the user's Claude config.
-  // A working hook (entry and script both there) is the owner's choice and stays.
-  const home = homedir();
-  if (
-    hookIsRegistered(home) &&
-    !(await stat(join(home, ".claude", "hooks", "protect-plugin.ts")).then(
-      () => true,
-      () => false,
-    ))
-  ) {
-    const r = removeProtectHook(home);
-    if (r.entry)
-      done.push("removed the protect-plugin entry from Claude Code settings (its script was gone)");
-  }
+  // 0.5.13: the plugin keeps its own hook; --fix puts back a lost entry or a stale copy.
+  const h = ensurePluginHook(rt.bb.pluginId || "agents", home);
+  if (h.problem) done.push(`protect-plugin hook not registered: ${h.problem}`);
+  else if (h.changed.length) done.push(`protect-plugin hook: ${h.changed.join(", ")} written`);
   return done;
 }

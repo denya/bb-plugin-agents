@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.13 — 2026-12-02
+
+- Protect hook (P0): the plugin installs its hook itself when it loads, as on a plain marketplace install, and checks it every 10 minutes. Before, only a manual script wrote it, so a marketplace user never had the three bans, and on 02.12 another program's rewrite of `~/.claude/settings.json` dropped the entry (`doctor`: «registered no») and the bans were off until someone noticed. A stale installed copy is replaced after its self-test; the user's other settings and hooks stay. The hook still acts only in threads tied to agents and takes itself out when the plugin is removed or disabled; the removal check now runs on the plugin host (node) too. `bb agents doctor --fix` repairs the entry at once.
+
 ## 0.5.12 — 2026-12-02
 
 - Protect hook, ban 3 (AGT-288, Security's post-release audit of 0.5.11, high): a link made in the same command is found where ln puts it: an absolute path to it, `ln -s SRC .`, `ln -s -t DIR SRC`, `--target-directory=`, a folder as the last operand, a relative link after `cd`, `-f/-n/-sfn`; a delete through it is judged by its target. AGT-289: removing only the agent's own temp link (`rm d`, `rm -rf d`, `unlink d`, `mv d d2`, no trailing slash) passes. The user's own threads stay unrestricted.

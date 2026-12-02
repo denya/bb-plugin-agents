@@ -2,6 +2,9 @@
 // plugin's author: no message text, no agent names, no home paths, no ids.
 
 import { expect, test } from "bun:test";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { doctorFacts, doctorFix, doctorText, redact } from "./doctor.ts";
 import { fakeRuntime, userTurn } from "./fakes.ts";
 
@@ -115,7 +118,7 @@ test("doctor --fix: drops a gone desk and writes the agent and bindings from mem
   // Another process wiped the bindings on disk; memory still has one.
   store.bindings.threads.thr_live00001 = { agent: "s", by: "user", at: "2026-12-02T00:00:00.000Z" };
   await writeFile(join(store.root, "bindings.json"), '{"schema":1,"threads":{},"projects":{}}\n');
-  const done = await doctorFix(rt);
+  const done = await doctorFix(rt, mkdtempSync(join(tmpdir(), "doctor-home-")));
   expect(done.join("\n")).toContain("dropped a front desk");
   expect(store.require("s").agent.frontDesk.threadId).toBeNull();
   const disk = JSON.parse(await readFile(join(store.root, "bindings.json"), "utf8"));

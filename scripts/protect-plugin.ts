@@ -48,6 +48,7 @@
 
 import { spawnSync } from "node:child_process";
 import {
+  chmodSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -5641,6 +5642,203 @@ export function removeProtectHook(home: string): HookRemoval {
   try {
     rmSync(join(home, ".bb", "protect-plugin-who"), { recursive: true, force: true });
   } catch {}
+  return out;
+}
+
+// ----- installed by the plugin itself (0.5.13; owner 02.12: the bans must hold on a plain
+// marketplace install, and a settings.json rewritten by someone else must not switch them off) --
+
+/** The matcher of the hook's settings.json entry. */
+export const HOOK_MATCHER = "Edit|Write|MultiEdit|NotebookEdit|Bash|mcp__.*";
+
+/** The self-guarded settings command: with the script gone it is a no-op exit 0. */
+export const hookCommand = (script: string) => `[ ! -x "${script}" ] || exec "${script}"`;
+
+/** First executable among the candidates ("" if none). */
+export function firstExecutable(candidates: readonly (string | undefined)[]): string {
+  for (const c of candidates) {
+    if (!c) continue;
+    try {
+      const st = statSync(c);
+      if (st.isFile() && (st.mode & 0o111) !== 0) return c;
+    } catch {}
+  }
+  return "";
+}
+
+/** `name` on a PATH-like list, then the usual install folders under home. */
+export function findOnPath(name: string, pathVar: string, extra: readonly string[]): string {
+  const dirs = [...pathVar.split(":").filter(Boolean), ...extra];
+  return firstExecutable(dirs.map((d) => join(d, name)));
+}
+
+export type HookEnsure = {
+  /** The entry is in settings.json after the call. */
+  registered: boolean;
+  /** What was written: "files", "conf", "entry". Empty: everything was already in place. */
+  changed: string[];
+  /** Why nothing could be registered ("" when it was). */
+  problem: string;
+};
+
+const writeAtomic = (path: string, text: string, mode: number) => {
+  const tmp = `${path}.tmp-protect-plugin`;
+  writeFileSync(tmp, text, { mode });
+  renameSync(tmp, path);
+};
+const readOr = (p: string) => {
+  try {
+    return readFileSync(p, "utf8");
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * Installs or repairs the hook under <home>/.claude from the plugin's own scripts folder:
+ * copies protect-plugin.sh/.ts when they differ (after the new copy's --self-test passes,
+ * when bun is there), writes protect-plugin.conf (the user's PROTECT_PROJECT and
+ * PROTECT_PRIVATE_PATHS are kept) and adds or repairs the one guarded settings.json entry
+ * (every other setting and hook stays; a backup goes to settings.json.bak-protect-plugin;
+ * atomic rename; a settings file that is not JSON is never rewritten). Idempotent: with
+ * everything in place it writes nothing.
+ */
+export function ensureProtectHook(o: {
+  home: string;
+  /** The plugin's scripts folder (holds protect-plugin.sh and .ts). */
+  srcDir: string;
+  /** The plugin's id as bb lists it: the hook asks bb whether it is still enabled. */
+  pluginId: string;
+  /** The plugin's folder (its own code is a protected zone). */
+  repo: string;
+  /** Candidate paths, best first; the first executable one is used. */
+  bun?: readonly (string | undefined)[];
+  bb?: readonly (string | undefined)[];
+  /** Tests: skip the --self-test run. */
+  selfTest?: boolean;
+}): HookEnsure {
+  const out: HookEnsure = { registered: false, changed: [], problem: "" };
+  const srcSh = join(o.srcDir, "protect-plugin.sh");
+  const srcTs = join(o.srcDir, "protect-plugin.ts");
+  const sh = readOr(srcSh);
+  const ts = readOr(srcTs);
+  if (sh === null || ts === null) {
+    out.problem = "the plugin's scripts/protect-plugin.sh or .ts is missing";
+    return out;
+  }
+  const claude = join(o.home, ".claude");
+  const hooks = join(claude, "hooks");
+  const settings = join(claude, "settings.json");
+  const settingsText = readOr(settings);
+  let j: { hooks?: Record<string, unknown> } & Record<string, unknown> = {};
+  if (settingsText !== null) {
+    try {
+      const parsed = JSON.parse(settingsText) as unknown;
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("shape");
+      j = parsed as typeof j;
+    } catch {
+      out.problem = "~/.claude/settings.json is not valid JSON: left untouched";
+      return out;
+    }
+  }
+  mkdirSync(hooks, { recursive: true });
+  const confPath = join(hooks, "protect-plugin.conf");
+  const old: Record<string, string> = {};
+  for (const line of (readOr(confPath) ?? "").split("\n")) {
+    const m = /^\s*([A-Z_]+)=["']?(.*?)["']?\s*$/.exec(line);
+    if (m) old[m[1] as string] = m[2] as string;
+  }
+  const bun = firstExecutable([old.PROTECT_BUN, ...(o.bun ?? [])]);
+  const bb = firstExecutable([...(o.bb ?? []), old.PROTECT_BB]);
+  // 1. The scripts, when the installed copy differs from the plugin's.
+  const dstSh = join(hooks, "protect-plugin.sh");
+  const dstTs = join(hooks, "protect-plugin.ts");
+  if (readOr(dstSh) !== sh || readOr(dstTs) !== ts) {
+    if (bun && o.selfTest !== false) {
+      // Design decision 10: never install a build that fails its own ban and tamper vectors.
+      const r = spawnSync(bun, [srcTs, "--self-test"], { encoding: "utf8", timeout: 60_000 });
+      if (r.status !== 0) {
+        out.problem = "protect-plugin --self-test failed: the installed copy was kept";
+        return out;
+      }
+    }
+    writeAtomic(dstTs, ts, 0o644);
+    writeAtomic(dstSh, sh, 0o755);
+    chmodSync(dstSh, 0o755);
+    out.changed.push("files");
+  }
+  // 2. The conf: fixed values the hook reads; the user's own choices stay.
+  const conf = [
+    `PROTECT_REPO="${o.repo}"`,
+    `PROTECT_PROJECT="${old.PROTECT_PROJECT ?? ""}"`,
+    `PROTECT_AGENTS_ROOT="${old.PROTECT_AGENTS_ROOT || "$HOME/.bb/agents"}"`,
+    `PROTECT_BUN="${bun}"`,
+    `PROTECT_BB="${bb}"`,
+    `PROTECT_PLUGIN="${o.pluginId}"`,
+    `PROTECT_PRIVATE_PATHS="${old.PROTECT_PRIVATE_PATHS || DEFAULT_PRIVATE_PATHS.join(",")}"`,
+    "",
+  ].join("\n");
+  if (readOr(confPath) !== conf) {
+    writeAtomic(confPath, conf, 0o600);
+    out.changed.push("conf");
+  }
+  // 3. The settings entry: exactly one, guarded, with the current matcher.
+  const cmd = hookCommand(dstSh);
+  const hk = (j.hooks ?? {}) as Record<string, unknown>;
+  const pre = Array.isArray(hk.PreToolUse)
+    ? (hk.PreToolUse as Array<{ matcher?: string; hooks?: Array<Record<string, unknown>> }>)
+    : [];
+  let seen = false;
+  let dirty = !Array.isArray(hk.PreToolUse) && hk.PreToolUse !== undefined;
+  const next = pre
+    .map((e) => {
+      const mine = (e.hooks ?? []).some((h) => isProtectCommand(h.command));
+      if (!mine) return e;
+      if (seen) {
+        // A second entry of ours: drop our hook from it.
+        dirty = true;
+        return { ...e, hooks: (e.hooks ?? []).filter((h) => !isProtectCommand(h.command)) };
+      }
+      seen = true;
+      const ours = (e.hooks ?? []).filter((h) => isProtectCommand(h.command));
+      const fixed = {
+        ...e,
+        matcher: HOOK_MATCHER,
+        hooks: [
+          ...(e.hooks ?? []).filter((h) => !isProtectCommand(h.command)),
+          { type: "command", command: cmd, timeout: 30 },
+        ],
+      };
+      if (
+        e.matcher !== HOOK_MATCHER ||
+        ours.length !== 1 ||
+        ours[0]?.command !== cmd ||
+        ours[0]?.type !== "command" ||
+        ours[0]?.timeout !== 30
+      ) {
+        dirty = true;
+        return fixed;
+      }
+      return e;
+    })
+    .filter((e) => (e.hooks ?? []).length > 0);
+  if (!seen) {
+    next.push({ matcher: HOOK_MATCHER, hooks: [{ type: "command", command: cmd, timeout: 30 }] });
+    dirty = true;
+  }
+  if (dirty || settingsText === null) {
+    try {
+      if (settingsText !== null)
+        writeFileSync(`${settings}.bak-protect-plugin`, settingsText, { mode: 0o600 });
+      j.hooks = { ...hk, PreToolUse: next };
+      writeAtomic(settings, `${JSON.stringify(j, null, 2)}\n`, 0o600);
+      out.changed.push("entry");
+    } catch (err) {
+      out.problem = `could not write ~/.claude/settings.json: ${(err as Error).message}`;
+      return out;
+    }
+  }
+  out.registered = hookRegistered(o.home);
   return out;
 }
 
