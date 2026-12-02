@@ -5585,6 +5585,32 @@ export function hookRegistered(home: string): boolean {
 }
 
 /**
+ * Writes a file by atomic rename from a fresh temp name (pid + random, created with
+ * O_EXCL): a link planted at a fixed temp or backup name is never followed (Security,
+ * v0.5.13 audit, high), and two writers never rename each other's half-written file.
+ */
+export function writeAtomic(path: string, text: string, mode: number): void {
+  const tmp = `${path}.tmp-${process.pid}-${Math.random().toString(36).slice(2, 10)}`;
+  try {
+    writeFileSync(tmp, text, { mode, flag: "wx" });
+    renameSync(tmp, path);
+  } catch (err) {
+    try {
+      rmSync(tmp, { force: true });
+    } catch {}
+    throw err;
+  }
+}
+
+/** settings.json itself, or the file its link points to (dotfiles kept by stow and the like stay linked). */
+export function settingsTarget(settings: string): string {
+  try {
+    if (lstatSync(settings).isSymbolicLink()) return realpathSync(settings);
+  } catch {}
+  return settings;
+}
+
+/**
  * Removes this hook from <home>/.claude: its entry in settings.json (the 0.5.x bare
  * path and the guarded form alike; every other hook and setting stays; a backup goes
  * to settings.json.bak-protect-plugin; written by atomic rename; a settings file that
@@ -5615,7 +5641,7 @@ export function removeProtectHook(home: string): HookRemoval {
   )
     return out;
   try {
-    writeFileSync(`${settings}.bak-protect-plugin`, text, { mode: 0o600 });
+    writeAtomic(`${settings}.bak-protect-plugin`, text, 0o600);
     const kept = pre
       .map((e) => ({ ...e, hooks: (e.hooks ?? []).filter((h) => !isProtectCommand(h.command)) }))
       .filter((e) => e.hooks.length > 0);
@@ -5623,9 +5649,7 @@ export function removeProtectHook(home: string): HookRemoval {
     if (kept.length) hooks.PreToolUse = kept;
     else delete hooks.PreToolUse;
     if (!Object.keys(hooks).length) delete j.hooks;
-    const tmp = `${settings}.tmp-protect-plugin`;
-    writeFileSync(tmp, `${JSON.stringify(j, null, 2)}\n`, { mode: 0o600 });
-    renameSync(tmp, settings);
+    writeAtomic(settingsTarget(settings), `${JSON.stringify(j, null, 2)}\n`, 0o600);
     out.entry = true;
   } catch {
     return out;
@@ -5681,11 +5705,6 @@ export type HookEnsure = {
   problem: string;
 };
 
-const writeAtomic = (path: string, text: string, mode: number) => {
-  const tmp = `${path}.tmp-protect-plugin`;
-  writeFileSync(tmp, text, { mode });
-  renameSync(tmp, path);
-};
 const readOr = (p: string) => {
   try {
     return readFileSync(p, "utf8");
@@ -5729,17 +5748,20 @@ export function ensureProtectHook(o: {
   const claude = join(o.home, ".claude");
   const hooks = join(claude, "hooks");
   const settings = join(claude, "settings.json");
-  const settingsText = readOr(settings);
-  let j: { hooks?: Record<string, unknown> } & Record<string, unknown> = {};
-  if (settingsText !== null) {
+  type Settings = { hooks?: Record<string, unknown> } & Record<string, unknown>;
+  const parse = (text: string | null): Settings | null => {
+    if (text === null) return {};
     try {
-      const parsed = JSON.parse(settingsText) as unknown;
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("shape");
-      j = parsed as typeof j;
+      const v = JSON.parse(text) as unknown;
+      return v && typeof v === "object" && !Array.isArray(v) ? (v as Settings) : null;
     } catch {
-      out.problem = "~/.claude/settings.json is not valid JSON: left untouched";
-      return out;
+      return null;
     }
+  };
+  const notJson = "~/.claude/settings.json is not valid JSON: left untouched";
+  if (parse(readOr(settings)) === null) {
+    out.problem = notJson;
+    return out;
   }
   mkdirSync(hooks, { recursive: true });
   const confPath = join(hooks, "protect-plugin.conf");
@@ -5776,62 +5798,56 @@ export function ensureProtectHook(o: {
     `PROTECT_BB="${bb}"`,
     `PROTECT_PLUGIN="${o.pluginId}"`,
     `PROTECT_PRIVATE_PATHS="${old.PROTECT_PRIVATE_PATHS || DEFAULT_PRIVATE_PATHS.join(",")}"`,
+    ...(old.PROTECT_WHO_DIR !== undefined ? [`PROTECT_WHO_DIR="${old.PROTECT_WHO_DIR}"`] : []),
     "",
   ].join("\n");
   if (readOr(confPath) !== conf) {
     writeAtomic(confPath, conf, 0o600);
     out.changed.push("conf");
   }
-  // 3. The settings entry: exactly one, guarded, with the current matcher.
+  // 3. The settings entry: one entry of its own, guarded, with the current matcher. Read
+  // again here (the self-test can take a while), so a change made meanwhile is kept.
+  const settingsText = readOr(settings);
+  const j = parse(settingsText);
+  if (j === null) {
+    out.problem = notJson;
+    return out;
+  }
   const cmd = hookCommand(dstSh);
+  const own = { type: "command", command: cmd, timeout: 30 };
+  type Entry = { matcher?: string; hooks?: Array<Record<string, unknown>> };
   const hk = (j.hooks ?? {}) as Record<string, unknown>;
-  const pre = Array.isArray(hk.PreToolUse)
-    ? (hk.PreToolUse as Array<{ matcher?: string; hooks?: Array<Record<string, unknown>> }>)
-    : [];
-  let seen = false;
+  const pre = Array.isArray(hk.PreToolUse) ? (hk.PreToolUse as Entry[]) : [];
+  const isOurs = (h: Record<string, unknown>) => isProtectCommand(h.command);
+  const exact = (e: Entry) =>
+    e.matcher === HOOK_MATCHER &&
+    (e.hooks ?? []).length === 1 &&
+    e.hooks?.[0]?.type === "command" &&
+    e.hooks?.[0]?.command === cmd &&
+    e.hooks?.[0]?.timeout === 30;
+  const keepAt = pre.findIndex(exact);
   let dirty = !Array.isArray(hk.PreToolUse) && hk.PreToolUse !== undefined;
-  const next = pre
-    .map((e) => {
-      const mine = (e.hooks ?? []).some((h) => isProtectCommand(h.command));
-      if (!mine) return e;
-      if (seen) {
-        // A second entry of ours: drop our hook from it.
-        dirty = true;
-        return { ...e, hooks: (e.hooks ?? []).filter((h) => !isProtectCommand(h.command)) };
-      }
-      seen = true;
-      const ours = (e.hooks ?? []).filter((h) => isProtectCommand(h.command));
-      const fixed = {
-        ...e,
-        matcher: HOOK_MATCHER,
-        hooks: [
-          ...(e.hooks ?? []).filter((h) => !isProtectCommand(h.command)),
-          { type: "command", command: cmd, timeout: 30 },
-        ],
-      };
-      if (
-        e.matcher !== HOOK_MATCHER ||
-        ours.length !== 1 ||
-        ours[0]?.command !== cmd ||
-        ours[0]?.type !== "command" ||
-        ours[0]?.timeout !== 30
-      ) {
-        dirty = true;
-        return fixed;
-      }
-      return e;
-    })
-    .filter((e) => (e.hooks ?? []).length > 0);
-  if (!seen) {
-    next.push({ matcher: HOOK_MATCHER, hooks: [{ type: "command", command: cmd, timeout: 30 }] });
+  const next: Entry[] = [];
+  for (const [i, e] of pre.entries()) {
+    if (i === keepAt || !(e.hooks ?? []).some(isOurs)) {
+      next.push(e);
+      continue;
+    }
+    // Ours anywhere else (a shared entry, a stale form, a second copy): take only our hook
+    // out; another tool's hook and its matcher stay as they were.
+    dirty = true;
+    const rest = (e.hooks ?? []).filter((h) => !isOurs(h));
+    if (rest.length) next.push({ ...e, hooks: rest });
+  }
+  if (keepAt < 0) {
+    next.push({ matcher: HOOK_MATCHER, hooks: [own] });
     dirty = true;
   }
   if (dirty || settingsText === null) {
     try {
-      if (settingsText !== null)
-        writeFileSync(`${settings}.bak-protect-plugin`, settingsText, { mode: 0o600 });
+      if (settingsText !== null) writeAtomic(`${settings}.bak-protect-plugin`, settingsText, 0o600);
       j.hooks = { ...hk, PreToolUse: next };
-      writeAtomic(settings, `${JSON.stringify(j, null, 2)}\n`, 0o600);
+      writeAtomic(settingsTarget(settings), `${JSON.stringify(j, null, 2)}\n`, 0o600);
       out.changed.push("entry");
     } catch (err) {
       out.problem = `could not write ~/.claude/settings.json: ${(err as Error).message}`;

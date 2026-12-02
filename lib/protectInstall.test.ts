@@ -2,7 +2,16 @@
 // marketplace install, and puts it back when someone else's rewrite of settings.json drops
 // it (doctor said «registered NO» on 02.12 for exactly that). Everything runs in a temp HOME.
 import { expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import {
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -118,9 +127,62 @@ test("the 0.5.x bare entry is upgraded to the guarded one, never doubled", () =>
   );
   ensure(home);
   expect(ours(home)).toEqual([{ matcher: HOOK_MATCHER, command: hookCommand(script(home)) }]);
+  // Our hook gets an entry of its own; another tool's hook keeps its own matcher.
+  expect(settingsOf(home).hooks.PreToolUse).toEqual([
+    { matcher: "Edit", hooks: [{ type: "command", command: "keep.sh" }] },
+    {
+      matcher: HOOK_MATCHER,
+      hooks: [{ type: "command", command: hookCommand(script(home)), timeout: 30 }],
+    },
+  ]);
+});
+
+test("Security v0.5.13: no foreign matcher widened, foreign empty entries kept, links never followed", () => {
+  const home = fresh();
+  const claude = join(home, ".claude");
+  mkdirSync(claude, { recursive: true });
+  const outside = join(home, "outside.txt");
+  writeFileSync(outside, "keep me");
+  const foreign = [
+    { matcher: "Bash", hooks: [{ type: "command", command: "bash-only.sh" }] },
+    { matcher: "Read", hooks: [] },
+  ];
+  writeFileSync(join(claude, "settings.json"), JSON.stringify({ hooks: { PreToolUse: foreign } }));
+  // A link planted at the backup name and at the old fixed temp name.
+  symlinkSync(outside, join(claude, "settings.json.bak-protect-plugin"));
+  symlinkSync(outside, join(claude, "settings.json.tmp-protect-plugin"));
+  const conf = join(claude, "hooks", "protect-plugin.conf");
+  mkdirSync(join(claude, "hooks"), { recursive: true });
+  writeFileSync(conf, 'PROTECT_WHO_DIR=""\n');
+  const r = ensure(home);
+  expect(r.registered).toBe(true);
+  expect(readFileSync(outside, "utf8")).toBe("keep me");
+  expect(lstatSync(join(claude, "settings.json.bak-protect-plugin")).isSymbolicLink()).toBe(false);
   const pre = settingsOf(home).hooks.PreToolUse;
-  expect(pre).toHaveLength(2);
-  expect(pre[1]).toEqual({ matcher: "Edit", hooks: [{ type: "command", command: "keep.sh" }] });
+  expect(pre.slice(0, 2)).toEqual(foreign);
+  expect(pre).toHaveLength(3);
+  expect(readFileSync(conf, "utf8")).toContain('PROTECT_WHO_DIR=""');
+  // No temp file is left behind.
+  expect(readdirSync(claude).filter((f) => f.includes(".tmp-"))).toEqual([
+    "settings.json.tmp-protect-plugin",
+  ]);
+});
+
+test("a settings.json kept as a link (dotfiles) stays a link; its target gets the entry", () => {
+  const home = fresh();
+  const claude = join(home, ".claude");
+  mkdirSync(claude, { recursive: true });
+  const real = join(home, "dotfiles-settings.json");
+  writeFileSync(real, JSON.stringify({ theme: "dark" }));
+  symlinkSync(real, join(claude, "settings.json"));
+  expect(ensure(home).registered).toBe(true);
+  expect(lstatSync(join(claude, "settings.json")).isSymbolicLink()).toBe(true);
+  const j = JSON.parse(readFileSync(real, "utf8"));
+  expect(j.theme).toBe("dark");
+  expect(j.hooks.PreToolUse).toHaveLength(1);
+  expect(removeProtectHook(home).entry).toBe(true);
+  expect(lstatSync(join(claude, "settings.json")).isSymbolicLink()).toBe(true);
+  expect(JSON.parse(readFileSync(real, "utf8"))).toEqual({ theme: "dark" });
 });
 
 test("a settings.json that is not JSON is never rewritten", () => {
