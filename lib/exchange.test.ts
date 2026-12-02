@@ -4,6 +4,7 @@ import { expect, test } from "bun:test";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { markTainted } from "./ask.ts";
 import {
   ASK_STEPS_MAX,
   ask,
@@ -1293,4 +1294,28 @@ test("asks in one matter stop at the step cap; the user's message starts afresh"
   await userSays(rt, "sandbox-a", "Ещё раз.");
   expect(await round(ASK_STEPS_MAX + 2)).toEqual({ state: "sent" });
   expect(rt.store.require("sandbox-a").exchanges.items.at(-1)?.steps).toBeUndefined();
+});
+
+// Security 0.4.2 re-check (high): A→B→A→C keeps the taint of A's first request.
+test("a request sent on from the answer to a tainted one stays tainted", async () => {
+  const rt = await world();
+  rt.settings.agentAsksPerHour = 100;
+  await userSays(rt, "sandbox-a", "Посмотри и спроси B.");
+  markTainted(rt, "sandbox-a");
+  expect(await ask(rt, "sandbox-a", { agent: "sandbox-b", request: "Что там?" })).toEqual({
+    state: "sent",
+  });
+  const first = rt.store.require("sandbox-a").exchanges.items[0];
+  expect(first?.tainted).toBe(true);
+  runTurn(rt, "sandbox-b", lastUser(rt, "sandbox-b").id);
+  await rt.store.run("sandbox-b", () =>
+    returnFor(rt, "sandbox-b", { kind: "answer", text: "Вот.", turnId: "t1" }),
+  );
+  await drainReturns(rt);
+  runTurn(rt, "sandbox-a", lastUser(rt, "sandbox-a").id);
+  expect(await ask(rt, "sandbox-a", { agent: "sandbox-c", request: "Сделай." })).toEqual({
+    state: "sent",
+  });
+  const toC = lastUser(rt, "sandbox-c");
+  expect(toC.sender.kind === "agent" && toC.sender.exchange.tainted).toBe(true);
 });

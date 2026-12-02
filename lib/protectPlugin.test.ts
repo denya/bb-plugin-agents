@@ -127,6 +127,11 @@ test("probe 4: find -delete", () => {
   expect(bash(`find ${REPO}/lib -name a.ts -delete`, movers)).toBe(2);
   expect(bash(`find ${REPO} -name a.ts -exec rm {} \\;`, movers)).toBe(2);
 });
+// Security 0.4.2 re-check (high): quotes do not hide bb plugin from a non-team worker.
+test("bb plugin in quotes is still a plugin command", () => {
+  expect(bash("bb 'plugin' reload agents", movers)).toBe(2);
+  expect(bash('bb "plugins" list', movers)).toBe(2);
+});
 test("probe 5: git diff --output=", () => {
   expect(bash(`git -C ${REPO} diff --output=${REPO}/lib/a.ts`, movers)).toBe(2);
   expect(bash(`git -C ${REPO} log --output=/tmp/x`, movers)).toBe(2);
@@ -998,6 +1003,33 @@ test("a bound team routine may run bb, git fetch, local git and the repo's tooli
   expect(sh(`bun run check; git -C ${XREPO} status`, bound, false, WORK)).toBe(2);
   expect(sh(`bun run check && cd ${XREPO} && git status`, bound, false, WORK)).toBe(2);
   expect(sh(`cd ${XREPO} && bun run check; git -C ${XREPO} status`, bound, false, WORK)).toBe(0);
+  // Security 0.4.2 re-check (high): a cd that may not run or is undone is not followed.
+  for (const c of [
+    `(cd ${XREPO}); bun run check`,
+    `cd ${XREPO}; cd -; bun run check`,
+    `pushd ${XREPO}; popd; bun test`,
+    `cd ${XREPO} || bun run check`,
+    `cd ${XREPO} | bun run check`,
+    `cd ${XREPO} && cd && bun run check`,
+  ])
+    expect(sh(c, bound, false, WORK)).toBe(2);
+  // In the repository already: a stray cd elsewhere is not repo work either.
+  expect(sh(`cd ${WORK}; bun run check`, bound, false, XREPO)).toBe(2);
+  // Security 0.4.2 re-check (high): the board only, no dispatch or presets.
+  expect(sh("bb tasks update AGT-1 --status done", bound, false, XREPO)).toBe(0);
+  expect(sh("bb tasks dispatch AGT-1", bound, false, XREPO)).toBe(2);
+  expect(sh("bb tasks preset create x", bound, false, XREPO)).toBe(2);
+  // Security 0.4.2 re-check (high, M1): variables the shell, git or tools read on their own.
+  for (const c of [
+    "PATH=./bin; ls",
+    "PATH=/tmp/x:$PATH; git status",
+    "export GIT_SSH_COMMAND=x; git fetch origin",
+    "export NODE_OPTIONS=--require=/tmp/x; bun run check",
+    "RIPGREP_CONFIG_PATH=/tmp/x; rg foo",
+    "CDPATH=/tmp; ls",
+    "set -a; PAGER=x; git log",
+  ])
+    expect(sh(c, bound, false, XREPO)).toBe(2);
   expect(sh("bun run check", bound, true, XREPO)).toBe(2); // outside the sandbox
   expect(sh("bb plugin reload agents", bound, false, `${X}/work`)).toBe(2); // not in the repo
   expect(sh("bun run check", bound, false, `${X}/work`)).toBe(2);

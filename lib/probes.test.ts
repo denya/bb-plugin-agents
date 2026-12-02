@@ -916,6 +916,27 @@ describe("AGT-27 scout", () => {
     expect(f.sent).toHaveLength(0);
   });
 
+  test("Security 0.4.2 re-check: an agent deleted while the scout reads starts nothing", async () => {
+    const f = await scoutSetup("on");
+    const calls: string[] = [];
+    fakeScout(f.rt, calls);
+    const inner = f.rt.scout;
+    let gone: unknown = null;
+    f.rt.scout = async (rt, prompt) => {
+      const recs = (rt.store as unknown as { records: Map<string, unknown> }).records;
+      gone = recs.get("s");
+      recs.delete("s");
+      return inner(rt, prompt);
+    };
+    f.tg.add(100, 2, T0 + MINUTE, 0, "Пришлите счёт");
+    await f.tg.touch(T0 + 4 * MINUTE);
+    await sweepProbes(f.rt, T0 + 5 * MINUTE);
+    (f.rt.store as unknown as { records: Map<string, unknown> }).records.set("s", gone);
+    expect(calls).toHaveLength(1);
+    expect(f.spawned).toHaveLength(0);
+    expect(f.sent).toHaveLength(0);
+  });
+
   test("on: an outage fires the run as before; shadow records and still fires", async () => {
     const down = await scoutSetup("on");
     fakeScout(down.rt, [], true);

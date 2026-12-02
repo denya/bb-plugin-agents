@@ -11,7 +11,15 @@ import type { AttachmentRecord, UserEntry } from "./types.ts";
 /** The same sender: the same kind, and the same agent or thread (Security 0.4.1, low). */
 function sameSender(a: UserEntry["sender"], b: UserEntry["sender"]): boolean {
   if (a.kind !== b.kind) return false;
-  if (a.kind === "agent" && b.kind === "agent") return a.slug === b.slug;
+  // Security 0.4.2 re-check (low): and the same kind of request (origin, taint),
+  // so an agent's clean request and its tainted result never join one run.
+  if (a.kind === "agent" && b.kind === "agent")
+    return (
+      a.slug === b.slug &&
+      (a.exchange?.origin ?? null) === (b.exchange?.origin ?? null) &&
+      !!a.exchange?.tainted === !!b.exchange?.tainted &&
+      !!a.returnOf === !!b.returnOf
+    );
   if (a.kind === "agent-thread" && b.kind === "agent-thread") return a.threadId === b.threadId;
   return true;
 }

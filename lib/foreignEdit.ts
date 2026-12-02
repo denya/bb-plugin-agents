@@ -9,7 +9,7 @@
 // store.run(y). decideEdit runs outside the queues and takes them in turn.
 
 import { answerGrade, delegateOfTurn, requesterOfTurn, requestersOf } from "./delegate.ts";
-import { askerOfTurn, exchangeOfTurn, queueReturn } from "./exchange.ts";
+import { askerOfTurn, exchangeOfTurn, queueReturn, technicalOrigin } from "./exchange.ts";
 import { syncSessionMode } from "./permission.ts";
 import { CARD_DENY_MS, hopsAbove } from "./questionRoute.ts";
 import { newQuestionId } from "./questions.ts";
@@ -161,9 +161,7 @@ export async function proposeEdit(
     at: now,
     state: "open",
     // B-209: a routine run's turn reads outside text by design (H4).
-    ...(x?.tainted || x?.origin === "say" || x?.origin === "thread" || x?.origin === "routine"
-      ? { tainted: true }
-      : {}),
+    ...(x && !technicalOrigin(x) ? { tainted: true } : {}),
     ...(x?.origin ? { origin: x.origin } : {}),
   };
   task.edits = [...edits, e];
