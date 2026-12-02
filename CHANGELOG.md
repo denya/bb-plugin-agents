@@ -17,6 +17,7 @@
 
 ## 0.4.1 — bugfix (unreleased)
 
+- A worker's native question (AskUserQuestion and the like) no longer raises a yellow card: the plugin answers it once per run with «end with STATUS: question», so the question comes to the chat as one line. A second one in the same run, a plugin's card or a question in your own thread still shows as before (AGT-61).
 - Review leftovers (AGT-36): a routine run whose worker never started now counts toward its errors in a row; `bb agents doctor` names the agent whose chat had broken lines; resending a failed message with other files or another reply no longer reuses the first one's key (the server would drop the new files); an agent with asking switched off is offered no one after `@`.
 - The send check, the approval check and stopping a worker no longer hold the agent's queue while they wait (up to 45 s): the chat, drains and the start-up check of that agent go on meanwhile, and the turn, the pause and repeats are checked again before anything is sent or started (AGT-103).
 - Finished work dropped from an agent's task list (it keeps the newest 20) now archives its worker thread, and the start-up check archives the hidden worker threads left by work pruned earlier. They can be restored in BB (AGT-102).
