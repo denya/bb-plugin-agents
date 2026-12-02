@@ -1981,6 +1981,91 @@ const SQLITE_VALUE_FLAGS = new Set(["-separator", "-newline", "-nullvalue"]);
  * file, no PRAGMA, no dot-command and no function that reads or writes files or
  * loads code. -readonly is the second wall; VACUUM INTO and writefile() pass it.
  */
+/** Words a read-only query may put before "(": SQL keywords and plain functions. */
+const SQL_CALLS = new Set([
+  // keywords
+  "select",
+  "from",
+  "where",
+  "in",
+  "exists",
+  "as",
+  "and",
+  "or",
+  "not",
+  "on",
+  "join",
+  "using",
+  "cast",
+  "over",
+  "filter",
+  "values",
+  "when",
+  "then",
+  "else",
+  "by",
+  "having",
+  "union",
+  "all",
+  "distinct",
+  "is",
+  "between",
+  "like",
+  "glob",
+  "with",
+  "case",
+  "limit",
+  // functions
+  "count",
+  "max",
+  "min",
+  "sum",
+  "avg",
+  "total",
+  "group_concat",
+  "string_agg",
+  "substr",
+  "substring",
+  "length",
+  "lower",
+  "upper",
+  "trim",
+  "ltrim",
+  "rtrim",
+  "replace",
+  "instr",
+  "coalesce",
+  "ifnull",
+  "nullif",
+  "iif",
+  "abs",
+  "round",
+  "date",
+  "time",
+  "datetime",
+  "julianday",
+  "strftime",
+  "unixepoch",
+  "printf",
+  "format",
+  "typeof",
+  "char",
+  "unicode",
+  "hex",
+  "json_extract",
+  "json",
+  "json_each",
+  "json_array_length",
+  "json_type",
+  "row_number",
+  "rank",
+  "dense_rank",
+  "lag",
+  "lead",
+  "first_value",
+  "last_value",
+]);
+
 export function sqlReads(sql: string): boolean {
   if (/^\s*\./m.test(sql)) return false;
   // String literals out ('it''s' included); an unclosed one is refused.
@@ -1996,11 +2081,16 @@ export function sqlReads(sql: string): boolean {
   )
     return false;
   if (
-    /\b(load_extension|readfile|writefile|edit|fts3_tokenizer|zipfile|fsdir|sqlar_\w*|shell|system)\b/i.test(
+    /\b(load_extension|readfile|writefile|edit|fts3_tokenizer|zipfile|fsdir|sqlar_\w*|shell\w*|system|\w*_query)\b/i.test(
       bare,
     )
   )
     return false;
+  // Security's re-check of 1130eaf2: functions from an allowlist only (sha3_query
+  // and the like run SQL from a string). A word before "(" is a known keyword or
+  // one of these.
+  for (const m of bare.matchAll(/([A-Za-z_][A-Za-z0-9_]*)\s*\(/g))
+    if (!SQL_CALLS.has((m[1] as string).toLowerCase())) return false;
   const stmts = bare
     .split(";")
     .map((x) => x.trim())
@@ -2053,11 +2143,14 @@ export function sourceRead(
   if (!prog || prog.q) return null;
   if (prog.w === "sqlite3") {
     let ro = false;
+    let safe = false;
     const plainArgs: { w: string; q: boolean }[] = [];
     for (let k = 0; k < args.length; k++) {
       const a = args[k] as { w: string; q: boolean };
       if (!a.q && a.w.startsWith("-")) {
         if (a.w === "-readonly") ro = true;
+        // Only in a flag's place: `-nullvalue -safe` is a value (Security, 1130eaf2).
+        if (a.w === "-safe") safe = true;
         if (SQLITE_FLAGS.has(a.w)) continue;
         const v = args[k + 1];
         if (SQLITE_VALUE_FLAGS.has(a.w) && v && !/[\n\r]/.test(v.w)) {
@@ -2070,7 +2163,7 @@ export function sourceRead(
     }
     // -safe (Security re-check of 19b67b1c): sqlite3 itself refuses edit(),
     // writefile(), readfile(), ATTACH, load_extension and .shell.
-    if (!ro || !args.some((x) => !x.q && x.w === "-safe") || plainArgs.length !== 2) return null;
+    if (!ro || !safe || plainArgs.length !== 2) return null;
     const [dbw, sqlw] = plainArgs as [{ w: string; q: boolean }, { w: string; q: boolean }];
     if (dbw.q || !/^(~\/|\/)/.test(dbw.w) || /(^|\/)\.\.?(\/|$)/.test(dbw.w)) return null;
     if (!sqlReads(sqlw.w)) return null;

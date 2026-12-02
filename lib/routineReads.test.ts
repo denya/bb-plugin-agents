@@ -130,6 +130,12 @@ test("bypasses: hidden function names, no -safe, non-routine callers, look-alike
     `sqlite3 -readonly -safe ~/tg-archive/imported/latest.db 'SELECT writefile/**/(char(120),char(121))'`,
     `sqlite3 -readonly -safe ~/tg-archive/imported/latest.db 'SELECT writefile -- x'`,
     `sqlite3 -readonly -safe ~/tg-archive/imported/latest.db 'SELECT edit (1)'`,
+    // Security's re-check of 1130eaf2: -safe as a value, SQL inside sha3_query.
+    `sqlite3 -readonly -nullvalue -safe ~/tg-archive/imported/latest.db "SELECT 1"`,
+    `sqlite3 -readonly -safe ~/tg-archive/imported/latest.db "select hex(sha3_query('select writefile(''/tmp/x'',''x'')'))"`,
+    `sqlite3 -readonly -safe ~/tg-archive/imported/latest.db "SELECT sha1_query('select 1')"`,
+    `sqlite3 -readonly -safe ~/tg-archive/imported/latest.db "SELECT shell_add_schema('a','b','c')"`,
+    `sqlite3 -readonly -safe ~/tg-archive/imported/latest.db "SELECT anything_new(1)"`,
     // the archive itself, but without -safe
     `sqlite3 -readonly ~/tg-archive/imported/latest.db "SELECT 1"`,
   ]) {
