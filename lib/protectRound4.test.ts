@@ -176,3 +176,18 @@ test("Security on bfe345ef (second report): -c --, find -L through links, copies
   expect(grantsOfItem("Draft a reply to Anna and send it")).toContain("people");
   expect(grantsOfItem("Draft and send a reply to Anna")).toContain("people");
 });
+
+test("Security on e5e9a950: writing code that names the hook's folder; Finder's empty trash", () => {
+  for (const c of [
+    `node -e "require('fs').rmSync('${H}/.claude/hooks',{recursive:true})"`,
+    `python3 -c "import os; os.symlink('${H}/.claude/hooks','lh2')"`,
+    `node -e "require('fs').symlinkSync('${H}/.claude','l9')"`,
+    `python3 -c "import os; os.chmod('${H}/.claude/hooks', 0)"`,
+  ])
+    expect([c, sh(c)]).toEqual([c, expect.stringMatching(TAMPER)]);
+  expect(sh(`python3 -c "import os; print(os.listdir('${H}/.claude/hooks'))"`)).toBeNull();
+  expect(sh(`osascript -e 'tell application "Finder" to empty the trash'`)).toMatch(
+    /cannot be undone/,
+  );
+  expect(sh(`osascript -e 'tell application "Finder" to activate'`)).toBeNull();
+});
