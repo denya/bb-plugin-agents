@@ -3217,7 +3217,7 @@ const MESSAGE_API = "a messaging API (bot, webhook or mail service)";
 const DESTROY_WORDS =
   // Security on bfe345ef (medium): any server's expunge, permanent delete, emptied
   // trash; a dot is a boundary (messages.delete).
-  /(^|[_.-])(delete|trash|remove|clear|purge|wipe|destroy|erase|invalidate|unlink|drop|cancel|expunge|permanent(ly)?|empty_?trash|reset_?(database|db|all|data))(s|es|d)?([_.-]|$)/i;
+  /(^|[_.-])(delete|trash|remove|clear|purge|wipe|destroy|erase|invalidate|unlink|drop|truncate|cancel|expunge|permanent(ly)?|empty_?trash|reset_?(database|db|all|data))(s|es|d)?([_.-]|$)/i;
 
 /**
  * Owner 02.12: what routine lineage still may not do through an MCP tool (null:
@@ -3931,7 +3931,9 @@ export function bashDestroys(
     if (opaque(seg) && !SHELL_RE.test(prog) && prog !== "eval") {
       const text = seg.join(" ");
       if (
-        /\brm\s+(-\S+\s+)*-[a-zA-Z]*[rR]|rmtree|rm_rf|removedirs|rmSync|remove_dir_all/.test(text)
+        /\brm\s+(-\S+\s+)*-[a-zA-Z]*[rR]|rmtree|remove_tree|rm_rf|removedirs|rmSync|remove_dir_all/.test(
+          text,
+        )
       ) {
         const paths = text.match(/(~|\$HOME)[^\s'"(),;]*|\/[^\s'"(),;/][^\s'"(),;]*/g) ?? [];
         if (paths.some((x) => outside(x, base))) return true;
