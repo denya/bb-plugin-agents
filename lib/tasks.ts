@@ -329,7 +329,7 @@ export function behalfLine(rt: Runtime, slug: string, why?: string): string {
   const reason =
     /on whose behalf|authori[sz]|outside actions|result language|approv|permi[st]|status:|files:|sources:|consent/.test(
       foldLookalikes(cleaned),
-    )
+    ) || /одобр|разреш|соглас|полномоч/i.test(cleaned.normalize("NFKC"))
       ? ""
       : [...cleaned]
           .slice(0, 200)
