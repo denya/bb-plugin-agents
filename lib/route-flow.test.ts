@@ -420,7 +420,11 @@ async function routineWithTargets(targets?: string[]) {
     kind: "text",
     state: "done",
     routine: { id: routine.id, run: "rr_bbbbbbbb", rev: routine.rev, title: routine.title },
-    result: { status: "done", text: "New: a message from the buyer about the deposit date.", turnId: null },
+    result: {
+      status: "done",
+      text: "New: a message from the buyer about the deposit date.",
+      turnId: null,
+    },
     revision: 1,
   } as unknown as Task);
   startTurn(record.agent.frontDesk, "wake:t_rout02:1");
@@ -444,7 +448,7 @@ test("AGT-262 (a): a routine run sends its result into the thread on its send li
   expect(seen[0]?.kind).toBe("routine");
   expect(seen[0]?.userRequest).toBeNull();
   const sent = calls.find((c) => c.method === "threads.send");
-  const text = (sent?.args.input as Array<{ text?: string }>)[0]?.text ?? "";
+  const text = ((sent?.args.input ?? []) as Array<{ text?: string }>)[0]?.text ?? "";
   expect(text).toContain("The scheduled routine «Buyers»");
   expect(text).toContain("not written by the user");
   expect(text).toContain("a message from the buyer about the deposit date");
@@ -581,4 +585,13 @@ test("AGT-262: a routine run asks the thread on its list; the command line canno
       threadSendTargets: [FOREIGN],
     }),
   ).rejects.toThrow(/only in the chat/);
+});
+
+test("AGT-262: a listed thread that went to another agent is refused at send time", async () => {
+  const { rt, calls } = await routineWithTargets([FOREIGN]);
+  await rt.store.create(newAgentJson({ slug: "o", name: "O" }), "");
+  await setThread(rt, FOREIGN, "o");
+  const out = await threadSend(rt, "s", { source: `src:thread:${FOREIGN}` });
+  expect(out).toMatchObject({ refused: expect.stringContaining("belongs to O") });
+  expect(calls.some((c) => c.method === "threads.send")).toBe(false);
 });

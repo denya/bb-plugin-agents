@@ -555,6 +555,12 @@ export async function threadSend(rt: Runtime, slug: string, args: SendArgs): Pro
   const runResult = forward ? (routineWakeTask(rt, slug)?.result?.text ?? "").trim() : "";
   if (forward && whyNot) return { refused: whyNot };
   if (forward && !runResult) return { refused: "This run has no result to pass on." };
+  // The thread may have gone to another agent since the user listed it.
+  const forwardOwner = forward ? boundAgent(rt, threadId) : null;
+  if (forwardOwner && forwardOwner !== slug)
+    return {
+      refused: `That thread now belongs to ${rt.store.get(forwardOwner)?.agent.name ?? "another agent"}; a routine does not write into it.`,
+    };
 
   let messageHits: string[] = [];
   if (args.key && !args.confirmed && !forward) {

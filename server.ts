@@ -906,7 +906,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     name: "agents_thread_send",
     mutates: true,
     description:
-      "Pass the user's current message into one of their own BB threads (a client's case, a sale, a draft) that the matter belongs to. The system sends their words verbatim with their files, under a one-line header it writes itself; you add nothing. Do not ask the user first: a separate check reads it and it goes at once; if the check stops it, you get state blocked with the reason, and the user gets a Send anyway button. Load the agent-routing skill first.",
+      "Pass the user's current message into one of their own BB threads (a client's case, a sale, a draft) that the matter belongs to. The system sends their words verbatim with their files, under a one-line header it writes itself; you add nothing. Do not ask the user first: a separate check reads it and it goes at once; if the check stops it, you get state blocked with the reason, and the user gets a Send anyway button. In a routine run's wake, only into a thread on that routine's send list: then the run's result goes, word for word. Load the agent-routing skill first.",
     labels: ["Passing it to the thread", "Passed it to the thread"],
     parameters: z.object({
       source: z.string().describe("src:thread handle from agents_find"),
