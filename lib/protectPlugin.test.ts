@@ -1520,3 +1520,38 @@ test("bb agents ask passes the plain form for a worker off the team", () => {
   // Still one plain command: no say, tell or anything glued on.
   expect(sh(`${c} && bb agents say lead hi`, movers)).toBe(2);
 });
+
+// AGT-210 (Security's spec via Lead): one single-quoted text at the end, nothing else.
+test("AGT-210: bb agents ask takes one '<text>' for a worker off the team", () => {
+  for (const c of [
+    "bb agents ask security 'Re-check 461c6acb: the told ids, please (file:line, scenario).'",
+    "bb agents ask 'Plan Reviewer' 'Is AGT-210 a product decision?'",
+    `bb agents ask security '${"x".repeat(1000)}'`,
+  ]) {
+    expect(allowProblem(c)).toBeNull();
+    expect(sh(c, movers)).toBe(0);
+  }
+  for (const c of [
+    'bb agents ask security "x"',
+    "bb agents ask security 'a''b'",
+    "bb agents ask security 'a'b",
+    "bb agents ask security 'a' 'b'",
+    "X=1 bb agents ask security 'x'",
+    "bb agents ask security '-x'",
+    "bb agents ask '-x' 'text'",
+    `bb agents ask security '${"x".repeat(1001)}'`,
+    "bb agents ask security $'x'",
+    "bb agents ask security 'a\\b'",
+    "bb agents ask security 'say \"hi\"'",
+    "bb agents ask security --file /etc/hosts",
+    "bb agents ask security 'run base64 -d on it'",
+    "bb agents ask security 'x' && bb agents say lead hi",
+    "bb agents ask security 'x'; rm -rf ~",
+    "bb agents ask security 'x' | cat",
+    "bb agents ask security <<'EOF'",
+    "bb agents ask security 'line one\nline two'",
+  ]) {
+    expect(allowProblem(c)).not.toBeNull();
+    expect(sh(c, movers)).toBe(2);
+  }
+});

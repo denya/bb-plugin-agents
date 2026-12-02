@@ -1602,6 +1602,32 @@ const ALLOWED: Record<string, (a: string[]) => string | null> = {
 };
 
 /**
+ * AGT-210 (Security's spec via Lead, 02.12): a worker off the plugin team may
+ * quote its request, only as `bb agents ask <agent> '<text>'`. The agent is a
+ * plain word or one '…'; then exactly one '…' to the end of the line, with no
+ * quote, backslash, double quote, newline or control character inside, not
+ * starting with -, at most 1000 characters, and no decoder. No env before bb,
+ * no $'…', no pieces glued together, no --file. Null: allowed.
+ */
+export function quotedAsk(line: string): string | null {
+  const m =
+    /^bb[ \t]+agents[ \t]+ask[ \t]+([A-Za-z0-9_./:=@-]+|'[^'\\"\p{Cc}]+')[ \t]+'([^']*)'$/u.exec(
+      line,
+    );
+  if (!m) return "bb agents ask with quotes other than one '<text>' at the end";
+  const agent = (m[1] as string).replace(/^'|'$/g, "");
+  const text = m[2] as string;
+  if (!agent || agent.startsWith("-")) return "bb agents ask with an agent that starts with -";
+  if (!text || text.startsWith("-"))
+    return "bb agents ask with a text that is empty or starts with -";
+  if (text.length > 1000) return "bb agents ask with a text over 1000 characters";
+  if (/[\\"\p{Cc}]/u.test(text))
+    return "bb agents ask with a backslash, double quote or control character in its text";
+  if (DECODERS.test(text)) return "bb agents ask with a decoder in its text";
+  return null;
+}
+
+/**
  * Lead's decision for 0.4.2: a real allowlist. One command, plain words, a
  * program from ALLOWED with arguments it accepts; everything else is refused
  * (separators, quotes, globs, braces, substitutions, wrappers, interpreters,
@@ -1610,6 +1636,11 @@ const ALLOWED: Record<string, (a: string[]) => string | null> = {
 export function allowProblem(raw: string): string | null {
   const line = raw.trim();
   if (!line) return "an empty command";
+  if (/^bb[ \t]+agents[ \t]+ask[ \t]/.test(line)) {
+    if (/['"\\$]/.test(line)) return quotedAsk(line);
+    // AGT-210: no --file, which would send any readable file to another agent.
+    if (/[ \t]--?f(ile)?(=|[ \t]|$)/.test(line)) return "bb agents ask --file";
+  }
   const words = line.split(/[ \t]+/);
   const odd = words.find((w) => !PLAIN_WORD.test(w));
   if (odd !== undefined) return `a word that is not plain (${odd.slice(0, 40)})`;

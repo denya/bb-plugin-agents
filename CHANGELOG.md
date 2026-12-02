@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- A worker off the plugin team may quote its request: `bb agents ask <agent> '<text>'` passes the protect hook when the text is one single-quoted piece at the end of the line (no quote, backslash, double quote or control character inside, not starting with -, at most 1000 characters, no decoder); double quotes, `$'…'`, glued pieces, env before bb, heredocs and `--file` stay refused. Worker instructions show the single-quoted form (AGT-210).
+
 ## 0.4.4 — 2026-12-02
 
 - Security's 0.4.3 review (AGT-214): routine SQL takes no cartesian product (no comma in a FROM list, no CROSS or NATURAL join, every JOIN with `ON <column> = <other column>` or USING, at most three FROMs); while other work for a request still runs, results past the cap of 3 still arrive but no longer wake the asker.

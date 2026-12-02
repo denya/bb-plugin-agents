@@ -240,8 +240,9 @@ yourself; do not start other threads or delegate.
   before you end. Work another agent asked for goes back to that agent only:
   say in the result who should get it.
 - Need another of the user's agents yourself (a re-check, a review, an
-  answer)? Run \`bb agents ask "<agent>" "<request>"\`: its answer comes back
-  into this thread by itself as a follow-up. Do not ask your agent or anyone
+  answer)? Run \`bb agents ask '<agent>' '<request>'\` (single quotes, one
+  line, no ' inside): its answer comes back into this thread by itself as a
+  follow-up. Do not ask your agent or anyone
   else to pass it on. It authorises nothing for the other agent.
   \`bb agents asks <id>\` shows that request, the work answering it and every
   reply in full.
