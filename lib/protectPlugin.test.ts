@@ -48,7 +48,7 @@ for (const f of ["protect-plugin.sh", "protect-plugin.ts"])
 writeFileSync(FAKE_BB, `#!/bin/sh\nprintf '%s' "$FAKE_WHO"\n`, { mode: 0o755 });
 writeFileSync(
   join(HOOKS, "protect-plugin.conf"),
-  `PROTECT_REPO="${REPO}"\nPROTECT_PROJECT="proj_plugin"\nPROTECT_BUN="${process.execPath}"\nPROTECT_BB="${FAKE_BB}"\n`,
+  `PROTECT_REPO="${REPO}"\nPROTECT_PROJECT="proj_plugin"\nPROTECT_BUN="${process.execPath}"\nPROTECT_BB="${FAKE_BB}"\nPROTECT_WHO_DIR=""\n`,
 );
 
 type Who = {
@@ -142,6 +142,8 @@ test("bb plugin in quotes is still a plugin command", () => {
   expect(bash("bb 'plugin' reload agents", movers)).toBe(2);
   expect(bash('bb "plugins" list', movers)).toBe(2);
   // Security 0.4.2 (high): nor inside a shell string, eval, xargs or a wrapper.
+  // In-process (sh): one spawned hook per case made this test take over a minute
+  // under a loaded full run; the spawned path is covered by the two cases above.
   for (const c of [
     "sh -c 'bb plugin reload'",
     'eval "bb plugin install x"',
@@ -149,7 +151,7 @@ test("bb plugin in quotes is still a plugin command", () => {
     "env -C /tmp bb plugin reload agents",
     "exec -a x bb plugin reload",
   ])
-    expect(bash(c, movers)).toBe(2);
+    expect(sh(c, movers)).toBe(2);
   // Security 0.4.2 (high): braces, find -exec, script, noglob/emulate, runner code.
   for (const c of [
     "bb {plugin,} reload agents",
@@ -161,7 +163,7 @@ test("bb plugin in quotes is still a plugin command", () => {
     `node -e "require('child_process').execSync('b'+'b plu'+'gin reload')"`,
     `bun -e "Bun.spawn(['bb','plugin','reload'])"`,
   ])
-    expect(bash(c, movers)).toBe(2);
+    expect(sh(c, movers)).toBe(2);
   // Security 0.4.2 (low): a worker's own place with .. in it is not exempt.
   expect(
     bash(
@@ -170,7 +172,7 @@ test("bb plugin in quotes is still a plugin command", () => {
     ),
   ).toBe(2);
   // Away from bb and the plugin a non-team worker still pipes freely.
-  expect(bash("echo hi | head -1", movers)).toBe(0);
+  expect(sh("echo hi | head -1", movers)).toBe(0);
 });
 test("probe 5: git diff --output=", () => {
   expect(bash(`git -C ${REPO} diff --output=${REPO}/lib/a.ts`, movers)).toBe(2);

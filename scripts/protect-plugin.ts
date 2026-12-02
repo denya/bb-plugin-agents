@@ -35,7 +35,10 @@
 // agents) and is not held to one plain command; a truly read-only command and a
 // sed/grep pattern are never blocked or read as a path, for anyone;
 // the owner's threads with no agent in the plugin's own project. Whose thread it is
-// comes from `bb agents thread-agent` on every call, never a cache; no answer = deny.
+// comes from `bb agents thread-agent` on every call. P0 (02.12): while another worker
+// reloads the plugin that call fails for a while; the hook then asks again, and if it
+// still has no answer it uses the last answer it had for this very thread (at most
+// 24 h old) with no user approval in it. No answer ever for this thread = deny.
 // It only allows (exit 0) or denies (exit 2 with a reason); it never asks. AGT-211:
 // a routine run's read of a message source (sqlite3 -readonly on an archive of the
 // setting telegramArchives, gws Gmail reads, exact Telegram/Gmail/WhatsApp read
@@ -44,7 +47,15 @@
 // bb path from it; no environment variable overrides them (tests call decide()).
 
 import { spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 
@@ -3349,7 +3360,7 @@ export function decision(
 // ----- main --------------------------------------------------------------------------
 
 /** Fixed configuration: protect-plugin.conf next to this file; no environment overrides. */
-export function readConf(path: string, home: string): Conf & { bb: string } {
+export function readConf(path: string, home: string): Conf & { bb: string; whoDir: string } {
   const v: Record<string, string> = {};
   if (existsSync(path))
     for (const line of readFileSync(path, "utf8").split("\n")) {
@@ -3375,6 +3386,8 @@ export function readConf(path: string, home: string): Conf & { bb: string } {
     agentsRoot: v.PROTECT_AGENTS_ROOT || join(home, ".bb", "agents"),
     worktrees,
     bb: v.PROTECT_BB || "bb",
+    // P0: where the last thread→agent answers are kept; set to "" to keep none.
+    whoDir: v.PROTECT_WHO_DIR ?? join(home, ".bb", "protect-plugin-who"),
   };
 }
 
@@ -3402,12 +3415,70 @@ export function parseWho(stdout: string): Who | null {
   }
 }
 
-function lookup(bb: string, thread: string): Who | null {
-  const r = spawnSync(bb, ["agents", "thread-agent", thread, "--json"], {
-    encoding: "utf8",
-    timeout: 20_000,
-  });
-  return parseWho(r.stdout ?? "");
+/** How long a remembered answer may stand in for a failed lookup. */
+export const WHO_FALLBACK_MS = 24 * 60 * 60 * 1000;
+
+const whoFile = (dir: string, thread: string): string | null =>
+  dir && /^thr_[A-Za-z0-9]{4,40}$/.test(thread) ? join(dir, `${thread}.json`) : null;
+
+/** Keeps the last live answer for a thread (best effort; a failure changes nothing). */
+export function rememberWho(dir: string, thread: string, who: Who, now = Date.now()): void {
+  const file = whoFile(dir, thread);
+  if (!file) return;
+  try {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    writeFileSync(file, JSON.stringify({ at: now, who }), { mode: 0o600 });
+  } catch {}
+}
+
+/**
+ * The remembered answer for this thread when the live one failed: at most
+ * WHO_FALLBACK_MS old, and never carrying the user's approval (that is checked live).
+ */
+export function recallWho(dir: string, thread: string, now = Date.now()): Who | null {
+  const file = whoFile(dir, thread);
+  if (!file) return null;
+  try {
+    const j = JSON.parse(readFileSync(file, "utf8")) as { at?: number; who?: unknown };
+    if (typeof j.at !== "number" || now - j.at > WHO_FALLBACK_MS || now < j.at) return null;
+    const who = parseWho(JSON.stringify(j.who));
+    return who ? { ...who, userApproved: false } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Blocks the hook for ms (no busy loop). */
+const pause = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+/**
+ * P0 (02.12): asks bb who the thread is; while the plugin reloads that fails, so it
+ * asks up to `tries` times, then falls back to the remembered answer for the thread.
+ */
+export function lookup(
+  bb: string,
+  thread: string,
+  dir: string,
+  tries = 3,
+  waitMs = 1500,
+): Who | null {
+  // All tries together stay well inside the hook's own 30 s timeout.
+  const end = Date.now() + 20_000;
+  for (let i = 0; i < tries; i++) {
+    if (i) pause(waitMs);
+    const left = end - Date.now();
+    if (left < 1000) break;
+    const r = spawnSync(bb, ["agents", "thread-agent", thread, "--json"], {
+      encoding: "utf8",
+      timeout: Math.min(left, i === 0 ? 15_000 : 5_000),
+    });
+    const who = parseWho(r.stdout ?? "");
+    if (who) {
+      rememberWho(dir, thread, who);
+      return who;
+    }
+  }
+  return recallWho(dir, thread);
 }
 
 if (import.meta.main) {
@@ -3422,7 +3493,7 @@ if (import.meta.main) {
     process.exit(2);
   }
   const conf = readConf(join(import.meta.dir, "protect-plugin.conf"), home);
-  const { deny: why, allow } = decision(input, conf, () => lookup(conf.bb, thread), {
+  const { deny: why, allow } = decision(input, conf, () => lookup(conf.bb, thread, conf.whoDir), {
     projectId: process.env.BB_PROJECT_ID ?? "",
     env: process.env,
   });

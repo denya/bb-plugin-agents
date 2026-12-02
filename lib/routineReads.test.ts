@@ -320,7 +320,7 @@ test("the installed hook prints the allow decision on stdout for a routine read"
   writeFileSync(fakeBb, `#!/bin/sh\nprintf '%s' "$FAKE_WHO"\n`, { mode: 0o755 });
   writeFileSync(
     join(hooks, "protect-plugin.conf"),
-    `PROTECT_REPO="${conf.repo}"\nPROTECT_PROJECT="proj_plugin"\nPROTECT_BUN="${process.execPath}"\nPROTECT_BB="${fakeBb}"\n`,
+    `PROTECT_REPO="${conf.repo}"\nPROTECT_PROJECT="proj_plugin"\nPROTECT_BUN="${process.execPath}"\nPROTECT_BB="${fakeBb}"\nPROTECT_WHO_DIR=""\n`,
   );
   const run = (tool: string, input: Record<string, unknown>) =>
     spawnSync("/bin/bash", [join(hooks, "protect-plugin.sh")], {
