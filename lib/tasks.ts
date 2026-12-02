@@ -21,6 +21,7 @@ import {
   delegateOrigin,
   exchangeBriefLine,
   exchangeOfTurn,
+  RETURN_TEXT_MAX,
   routineBannedTask,
   routineLineage,
   turnEntry,
@@ -1404,9 +1405,12 @@ export function readTask(rt: Runtime, slug: string, ref: string): string {
     `model: ${t.modelLabel}`,
   ];
   if (t.needsYou) lines.push(`needs the user (${t.needsYou.type}): ${t.needsYou.text}`);
-  if (t.result) lines.push(`result (${t.result.status}): ${t.result.text.slice(0, 2000)}`);
   if (t.lastInstruction) lines.push(`last follow-up: ${t.lastInstruction.slice(0, 300)}`);
-  return lines.join("\n").slice(0, 4000);
+  const head = lines.join("\n").slice(0, 4000);
+  // AGT-257: the whole result (its own cut already applied), last, so a long
+  // one never pushes the lines above out.
+  if (!t.result) return head;
+  return `${head}\nresult (${t.result.status}): ${t.result.text.slice(0, RETURN_TEXT_MAX)}`;
 }
 
 export function listTasks(rt: Runtime, slug: string): string {

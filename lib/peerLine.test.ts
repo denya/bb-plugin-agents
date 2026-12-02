@@ -68,7 +68,7 @@ test("asks, answers, results, thread and CLI messages fold", () => {
   expect(peerFold(relay("in"))?.from).toBe("peer");
 });
 
-test("routed results fold; cards that need the user stay open", () => {
+test("routed results stay open (AGT-257); a failed routed send folds", () => {
   const task = (event: string, link: boolean): PublicEntry =>
     ({
       id: "c_000004",
@@ -81,7 +81,7 @@ test("routed results fold; cards that need the user stay open", () => {
       model: "",
       ...(link ? { link: { threadId: "thr_y", title: "Other thread" } } : {}),
     }) as PublicEntry;
-  expect(peerFold(task("result", true))).toEqual({ from: "peer", tag: "result", title: null });
+  expect(peerFold(task("result", true))).toBeNull();
   expect(peerFold(task("failed", true))?.from).toBe("self");
   expect(peerFold(task("review", true))).toBeNull();
   expect(peerFold(task("result", false))).toBeNull();

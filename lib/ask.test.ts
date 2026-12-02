@@ -29,9 +29,18 @@ import {
 import { fakeRuntime, startTurn } from "./fakes.ts";
 import { sessionCache } from "./find.ts";
 import { capItems, peek, peekGlobalCap, sessionLineItem, threadItems } from "./peek.ts";
-import { dropTitleCache, sendAnyway, threadSend, trackRoute } from "./route.ts";
+import { peerFold } from "./peerLine.ts";
+import {
+  dropTitleCache,
+  ROUTED_CUT_MARKER,
+  ROUTED_RESULT_MAX,
+  sendAnyway,
+  threadSend,
+  trackRoute,
+} from "./route.ts";
 import { newAgentJson, Store } from "./store.ts";
-import type { Task, UserEntry } from "./types.ts";
+import { readTask } from "./tasks.ts";
+import type { PublicEntry, Task, UserEntry } from "./types.ts";
 import type { VerifyContext } from "./verify.ts";
 
 const T = (id: string, extra: Record<string, unknown> = {}) => ({
@@ -183,6 +192,55 @@ test("An ask goes without the user's yes once the send check passes", async () =
   expect(task.wake).toBe(true);
   // An ask never becomes route memory.
   expect(rt.store.require("s").routes.routes).toHaveLength(0);
+});
+
+test("AGT-257: a long answer arrives whole, from its first point, on an open card", async () => {
+  const { rt, say, answer } = await setup([T("thr_arch")]);
+  await setThread(rt, "thr_arch", "s");
+  rt.verifier = async () => ({ verdict: { ok: true }, model: "fake/check", ms: 1 });
+  await say("Спроси архитекторов: мнение, план, тексты");
+  await threadAsk(rt, "s", { source: SRC, question: "Мнение, план, два текста?" });
+  const task = rt.store.require("s").tasks.tasks.find((t) => t.route?.rule === "ask") as Task;
+  const body = (n: number) => `**${n}. Пункт ${n}.** ${"Подробности по пункту. ".repeat(80)}`;
+  const long = [1, 2, 3, 4, 5].map(body).join("\n\n");
+  expect(long.length).toBeGreaterThan(8000);
+  answer(long);
+  await trackRoute(rt, "s", task);
+  expect(task.state).toBe("done");
+  const text = task.result?.text ?? "";
+  for (const n of [1, 2, 3, 4, 5]) expect(text).toContain(`**${n}. Пункт ${n}.**`);
+  expect(text.startsWith("**1. Пункт 1.**")).toBe(true);
+  // The card in the chat holds the same whole text and is not folded.
+  const card = rt.store
+    .view("s")
+    .find((e) => e.kind === "task" && e.event === "result") as PublicEntry;
+  expect((card as { text?: string }).text).toBe(text);
+  expect(peerFold(card)).toBeNull();
+  // agents_task_read gives the agent the whole answer too.
+  const read = readTask(rt, "s", task.ref);
+  expect(read).toContain("**1. Пункт 1.**");
+  expect(read).toContain("**5. Пункт 5.**");
+});
+
+test("AGT-257: an answer over 30,000 characters loses its end, after a marker", async () => {
+  const { rt, say, answer } = await setup([T("thr_arch")]);
+  await setThread(rt, "thr_arch", "s");
+  rt.verifier = async () => ({ verdict: { ok: true }, model: "fake/check", ms: 1 });
+  await say("Спроси архитекторов про всё");
+  await threadAsk(rt, "s", { source: SRC, question: "Всё по делу?" });
+  const task = rt.store.require("s").tasks.tasks.find((t) => t.route?.rule === "ask") as Task;
+  const paras = Array.from(
+    { length: 60 },
+    (_, i) => `Абзац ${i + 1}. ${"Текст абзаца. ".repeat(50)}`,
+  );
+  answer(paras.join("\n\n"));
+  await trackRoute(rt, "s", task);
+  const text = task.result?.text ?? "";
+  expect(text.startsWith("Абзац 1.")).toBe(true);
+  expect(text).not.toContain("Абзац 60.");
+  expect(text.endsWith(ROUTED_CUT_MARKER)).toBe(true);
+  expect([...text].length).toBeLessThanOrEqual(ROUTED_RESULT_MAX + ROUTED_CUT_MARKER.length + 2);
+  expect(readTask(rt, "s", task.ref)).toContain(ROUTED_CUT_MARKER);
 });
 
 test("A failed check keeps the message; Send anyway sends the kept text", async () => {

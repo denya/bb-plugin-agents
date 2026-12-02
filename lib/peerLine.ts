@@ -60,10 +60,11 @@ export function peerFold(
     // Another BB thread (`bb agents say` inside it) or the command line.
     return { from: "peer", tag: null, title: null };
   }
-  // A routed thread's reply, or a routed send that failed. "Reply to check"
-  // and questions wait for the user and stay open.
-  if (e.kind === "task" && e.link && (e.event === "result" || e.event === "failed"))
-    return { from: e.event === "failed" ? "self" : "peer", tag: e.event, title: null };
+  // A routed send that failed. A routed thread's reply stays open (AGT-257):
+  // it answers the user, and folded it read as a bare "…" line. "Reply to
+  // check" and questions wait for the user and stay open too.
+  if (e.kind === "task" && e.link && e.event === "failed")
+    return { from: "self", tag: e.event, title: null };
   return null;
 }
 

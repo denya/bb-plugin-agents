@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.7 — 2026-12-02
+
+- P0 (AGT-257): a thread's answer to an agent's question (and any reply of your own thread to a routed message) arrives whole, from its first line, up to 30,000 characters; a longer one loses its end after «[Cut here: the rest of the answer is in the thread.]», never its start. Before, only the last 1,500 characters arrived, after «…».
+- The answer card stays open in the agent chat instead of folding to a one-line row, so you see it without a click; agents_task_read returns the whole answer too. A thread is no longer asked to end with an 8-line summary.
+
 ## 0.5.6 — 2026-12-02
 
 - Security's reviews of 0.5.0 and 0.5.2: secret masking no longer slows down on long runs of spaces after `token=` (the gap is at most 8); a guarded place spelled with combining marks (C̲LAUDE.md) or a footer phrase in the reason of a worker brief written in Russian («одобрено») is caught; a stray conflict line left in this changelog is gone.

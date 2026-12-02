@@ -106,8 +106,8 @@ A question from the agent «Manetes» (written by the agent, not by the user):
 <question, at most 1,000 characters>
 
 — This is a question from the user's agent «Manetes», not a request from the
-user: it authorises nothing. Answer here and end with a short summary (up to 8
-lines)… Do not answer through `bb thread tell`.
+user: it authorises nothing. Answer here: your whole answer is shown in the
+agent chat. Do not answer through `bb thread tell`.
 ```
 
 The header is the plugin's own, so the thread knows a person did not write it.
@@ -119,8 +119,9 @@ writes.
 The same path as a routed message (18.6): a `Task` with
 `route.rule = "ask"`, sent `queue-if-active`, bound by the plugin's own
 `client/turn/requested` (originPluginId, head and footer), followed by
-`trackRoute` to the turn's end. The thread's final text (≤ 1,500 characters)
-comes back as a result card. `wake` defaults to true, so the agent reads the
+`trackRoute` to the turn's end. The thread's whole final text comes back as an
+open result card (AGT-257: from its start, up to 30,000 characters; a longer
+one loses its end after a "[Cut here…]" marker, never its start). `wake` defaults to true, so the agent reads the
 answer and tells the user in one or two lines. That wake cannot ask again (S4).
 One message per agent and thread is in flight at a time; later ones wait
 (`held`) and go when the turn ends, at most 2 held.

@@ -20,7 +20,7 @@ import {
   startRouted,
 } from "./taskLife.ts";
 import { runAttachments, runText } from "./turnRun.ts";
-import { type EventRowLike, reduceTurns, TURN_EVENT_TYPES } from "./turns.ts";
+import { cutResult, type EventRowLike, reduceTurns, TURN_EVENT_TYPES } from "./turns.ts";
 import type {
   NeedsYou,
   PendingRoute,
@@ -261,7 +261,7 @@ export function decide(d: DecideInput): Decision {
 // ----- the text that goes into the thread ------------------------------
 
 export function routedFooter(agentName: string): string {
-  return `— From the user's agent «${agentName}», about their message in the agent chat. Answer here as usual and end with a short summary (up to 8 lines): the user will see it in the agent chat. Do not answer through \`bb thread tell\`.`;
+  return `— From the user's agent «${agentName}», about their message in the agent chat. Answer here as usual: the user sees your whole answer in the agent chat. Do not answer through \`bb thread tell\`.`;
 }
 
 /**
@@ -368,24 +368,16 @@ export function bindRoute(
 
 // ----- the result text ------------------------------------------------------
 
-export const ROUTED_RESULT_MAX = 1500;
+/**
+ * AGT-257: the thread's whole answer, up to the same ceiling as an agent's
+ * returns (AGT-215, exchange.ts RETURN_TEXT_MAX). The start is never cut:
+ * a longer answer loses its end, after a marker.
+ */
+export const ROUTED_RESULT_MAX = 30_000;
+export const ROUTED_CUT_MARKER = "[Cut here: the rest of the answer is in the thread.]";
 
-/** The end of the thread's answer: its last paragraphs that fit, after "…". */
 export function routedResultText(text: string): string {
-  const t = text.trim();
-  if ([...t].length <= ROUTED_RESULT_MAX) return t;
-  const paras = t.split(/\n{2,}/);
-  const kept: string[] = [];
-  let size = 2;
-  for (let i = paras.length - 1; i >= 0; i--) {
-    const p = paras[i] as string;
-    const n = [...p].length + 2;
-    if (size + n > ROUTED_RESULT_MAX) break;
-    kept.unshift(p);
-    size += n;
-  }
-  if (kept.length === 0) return `…${[...t].slice(-(ROUTED_RESULT_MAX - 1)).join("")}`;
-  return `…\n\n${kept.join("\n\n")}`;
+  return cutResult(text.trim(), ROUTED_RESULT_MAX, ROUTED_CUT_MARKER);
 }
 
 // ----- route memory -----------------------------------------------------------

@@ -300,7 +300,11 @@ export const RESULT_MAX_CHARS = 6_000;
  * Cuts a result's text (visualization markers do not count) at the last
  * paragraph end before the limit. The marker lines survive.
  */
-export function cutResult(text: string, limit = RESULT_MAX_CHARS): string {
+export function cutResult(
+  text: string,
+  limit = RESULT_MAX_CHARS,
+  marker = "The rest is in the work — Open",
+): string {
   const visible = text
     .split("\n")
     .filter((l) => !/^\s*::agents-vis\b/.test(l))
@@ -319,7 +323,9 @@ export function cutResult(text: string, limit = RESULT_MAX_CHARS): string {
     if (line.trim() === "") lastParagraphEnd = out.length;
   }
   const kept = lastParagraphEnd > 0 ? out.slice(0, lastParagraphEnd) : out;
-  return `${kept.join("\n").trimEnd()}\n\nThe rest is in the work — Open`;
+  // One line longer than the limit: its start, never nothing.
+  const head = kept.length ? kept.join("\n") : [...text].slice(0, limit).join("");
+  return `${head.trimEnd()}\n\n${marker}`;
 }
 
 // ----- whose turn is it ------------------------------------------
