@@ -895,3 +895,28 @@ test("round 4.5: a routine runs no git step that fires the repository's hooks", 
   expect(sh(`git -C ${repo} commit -m x`, moversRoutine, false, WORK, realConf)).toBe(2);
   expect(sh("git status && git add -A", moversRoutine, false, repo, realConf)).toBe(0);
 });
+
+// An agent off the plugin team (Security's review) reads the repo freely;
+// only writes stay denied.
+test("read-only review commands in the repo pass for an agent off the team; writes stay denied", () => {
+  const security = { agent: "security", pluginTeam: false };
+  for (const c of [
+    `git -C ${REPO} log -1`,
+    `cd ${REPO} && git tag --sort=-creatordate | head -5 && git log --oneline -15 && git describe --tags --abbrev=0 HEAD^ 2>/dev/null`,
+    `G="git -C ${REPO}"; $G tag --sort=-creatordate | head -5; $G log --oneline -12 HEAD; echo; $G describe --tags --abbrev=0 HEAD`,
+    `git -C ${REPO} tag -l 'v0.*'`,
+    `git -C ${REPO} rev-list --count HEAD`,
+    `git -C ${REPO} for-each-ref --format='%(refname)' refs/tags`,
+    `git -C ${REPO} diff v0.4.0..HEAD --stat`,
+    `rg -n userSource ${REPO}/lib`,
+  ])
+    expect(bash(c, security)).toBe(0);
+  for (const c of [
+    `git -C ${REPO} tag v9.9.9`,
+    `cd ${REPO} && git tag -d v0.4.0`,
+    `G="git -C ${REPO}"; $G commit -am x`,
+    `echo x > ${REPO}/lib/a.ts`,
+    `cd ${REPO} && git push origin main`,
+  ])
+    expect(bash(c, security)).toBe(2);
+});

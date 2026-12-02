@@ -616,7 +616,17 @@ const GIT_READ = new Set([
   "worktree",
   "remote",
   "config",
+  "tag",
+  "rev-list",
+  "for-each-ref",
+  "ls-tree",
+  "merge-base",
+  "name-rev",
+  "show-ref",
 ]);
+/** `git tag` that only lists: these flags, and a pattern only after -l/--list. */
+const TAG_LIST_FLAGS =
+  /^(-l|--list|-n[0-9]*|--sort=.*|--contains(=.*)?|--no-contains(=.*)?|--points-at(=.*)?|--merged(=.*)?|--no-merged(=.*)?|--format=.*|--column(=.*)?|--no-column|-i|--ignore-case)$/;
 const BRANCH_LIST_FLAGS =
   /^(-a|-r|-v|-vv|-l|--all|--remotes|--verbose|--list|--show-current|--no-color|--color(=.*)?)$/;
 
@@ -649,6 +659,10 @@ function gitReads(args: string[]): boolean {
       return rest[0] === "list" && rest.slice(1).every((a) => a === "--porcelain" || a === "-v");
     case "remote":
       return rest.every((a) => a === "-v" || a === "--verbose");
+    case "tag": {
+      const list = rest.includes("-l") || rest.includes("--list");
+      return rest.every((a) => TAG_LIST_FLAGS.test(a) || (list && !a.startsWith("-")));
+    }
     case "config":
       return (
         rest.length > 0 &&
@@ -676,7 +690,10 @@ const programIndex = (seg: string[]) => {
 export function readsOnly(seg: string[]): boolean {
   const i = programIndex(seg);
   const prog = seg[i];
-  if (prog === undefined) return seg.length === 0;
+  // NAME=value alone runs nothing (G="git -C <repo>"; $G log): the expanded
+  // command that uses it is judged as its own segment.
+  if (prog === undefined)
+    return seg.every((w) => KEYWORDS.has(w) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(w));
   if (seg.slice(0, i).some((w) => !KEYWORDS.has(w))) return false; // GIT_DIR=… git log
   const name = basename(prog);
   if (!READ_PROGRAMS.has(name)) return false;
@@ -1198,7 +1215,10 @@ function commandTargets(cmd: string, cwd: string, conf: Conf, unsandboxed: boole
   // its lines as commands too, for path checks.
   const bodySegs = segs.some(opaque) ? lex(cmd, true) : [];
   const all = [...segs, ...gluedSegs, ...bodySegs];
-  const writes = !all.every(readsOnly);
+  // Whether the command writes is read from its real words (and a heredoc a shell
+  // reads); the glued pass only adds path candidates: with quotes dropped,
+  // G="git -C <repo>" or --format='%(refname)' would look like other programs.
+  const writes = ![...segs, ...bodySegs].every(readsOnly);
   // Bases: the cwd, then every cd / pushd / git -C target in order.
   const bases = [cwd];
   let dynBase: string | null = null;
