@@ -78,6 +78,8 @@ export type Who = {
   userApproved?: boolean;
   /** AGT-268: the bans the user's approval covers. */
   grants?: ("people" | "publish" | "destroy")[];
+  /** A remembered answer (the live lookup failed), not a confirmed one. */
+  recalled?: boolean;
 };
 export type Conf = {
   home: string;
@@ -2577,7 +2579,7 @@ export function bashTarget(
   // Security's reviews of 0.5.9/0.5.10: the hook's own files, then the bans read off
   // the whole command (publishing, people, deletes outside the work's folder).
   const destroys: Target[] = [];
-  if (bashTamper(raw, cwd, conf.home))
+  if (bashTamper(raw, cwd, conf.home, env))
     destroys.push({
       kind: "zone",
       what: "tamper: the protect hook's files or records",
@@ -2586,12 +2588,8 @@ export function bashTarget(
   // Security's re-check of 115229b0 (critical, high): agent work keeps its lineage — a
   // thread it starts names its parent, no parent is cleared or moved, and the thread id
   // bb commands read is not unset or changed.
-  if (lineageEscape(raw))
-    destroys.push({
-      kind: "zone",
-      what: "tamper: a thread without its parent, or BB_THREAD_ID changed",
-      zone: "config",
-    });
+  if (lineageEscape(raw, conf.home, { ...process.env, ...env }))
+    destroys.push({ kind: "zone", what: LINEAGE_WHAT, zone: "config" });
   const bans = shellBans(raw, cwd, conf.home);
   if (bans.publish) destroys.push({ kind: "send", what: `publish: ${raw.slice(0, 80)}` });
   if (bans.people) destroys.push({ kind: "send", what: `people: ${raw.slice(0, 80)}` });
@@ -3306,21 +3304,73 @@ const BAN_OK =
   /(^|[_-])(clear_draft|remove_reaction|delete_draft|mark_as_read|mark_read|notion-delete-pages)([_-]|$)/i;
 
 /** A command that would take agent work out of its lineage (and so out of the bans). */
-function lineageEscape(raw: string): boolean {
-  for (const seg of raw.split(/&&|\|\||;|\||\n/)) {
-    // bb thread fork takes no parent: a fork of agent work leaves its lineage.
-    if (/\bbb\s+thread\s+fork\b/.test(seg)) return true;
+export const LINEAGE_WHAT = "tamper: a thread without its parent, or BB_THREAD_ID changed";
+
+/**
+ * Security's reviews of 0.5.10 (x_nn27qb): read from the command's own words (argv,
+ * past wrappers, sh -c and eval; quoted text is not a command): `bb thread spawn/create`
+ * names this thread as its parent (--parent-self, or --parent-thread equal to
+ * $BB_THREAD_ID); `bb thread fork` has no parent at all; `bb thread update` does not
+ * move or clear a parent; and a line that runs bb does not change, unset or clear
+ * BB_THREAD_ID (env -i, env -u/--unset, unset, export -n, an assignment, os.environ).
+ * bb may be called as bb, its absolute path, $BB_CLI or b''b.
+ */
+export function lineageEscape(
+  raw: string,
+  home = "",
+  env: Record<string, string | undefined> = {},
+): boolean {
+  const cli = env.BB_CLI ?? process.env.BB_CLI ?? "";
+  const self = env.BB_THREAD_ID ?? process.env.BB_THREAD_ID ?? "";
+  const cmd = expandVars(raw, home, cli ? { BB_CLI: cli } : {});
+  const progs = walkProgs(cmd);
+  let runsBb = false;
+  for (const p of progs) {
+    const viaVar = p.name.includes(DYN) || p.name.includes("$");
+    const words = p.args.filter((a) => !a.startsWith("-"));
+    const isBb =
+      p.name === "bb" ||
+      (!!cli && p.name === basename(cli)) ||
+      (viaVar && /^(thread|agents|tasks|workflows?|automations?|plugins?)$/.test(words[0] ?? ""));
+    if (!isBb) continue;
+    runsBb = true;
+    if (words[0] !== "thread") continue;
+    const sub = words[1] ?? "";
+    if (sub === "fork") return true;
+    if (sub === "spawn" || sub === "create") {
+      if (p.args.includes("--parent-self")) continue;
+      let parent = "";
+      p.args.forEach((a, k) => {
+        if (a === "--parent-thread") parent = String(p.args[k + 1] ?? "");
+        else if (a.startsWith("--parent-thread=")) parent = a.slice("--parent-thread=".length);
+      });
+      if (!self || parent !== self) return true;
+    }
     if (
-      /\bbb\s+thread\s+(spawn|create)\b/.test(seg) &&
-      !/--parent-self\b|--parent-thread[ =]\S/.test(seg)
+      sub === "update" &&
+      p.args.some((a) => /^--(clear-parent-thread|parent-thread)(=|$)/.test(a))
     )
       return true;
-    if (/\bbb\s+thread\s+update\b[^|;&]*(--clear-parent-thread|--parent-thread)\b/.test(seg))
-      return true;
   }
-  return /(^|[\s;&|(])(unset\s+[^;&|]*\bBB_THREAD_ID\b|env\b[^;&|]*(-u\s*BB_THREAD_ID|\bBB_THREAD_ID=)|export\s+BB_THREAD_ID=|BB_THREAD_ID=)/.test(
-    raw,
-  );
+  const code = inlineCode(progs).join("\n");
+  // A wrapper may hide bb from the parser (env -i bb …): its word on the line counts too.
+  if (!runsBb && !/(^|[^\w.-])bb([^\w-]|$)|BB_CLI/.test(`${glued(raw)}\n${code}`)) return false;
+  // The thread id bb commands read: cleared, unset or set to another value.
+  const text = `${glued(raw)}\n${code}`;
+  if (
+    /(^|[\s;&|(])env\b[^;&|\n]*(\s-i\b|\s--ignore-environment\b|-u\s*BB_THREAD_ID\b|--unset[= ]BB_THREAD_ID\b)/.test(
+      text,
+    )
+  )
+    return true;
+  if (/\bunset\b[^;&|\n]*\bBB_THREAD_ID\b|\bexport\s+-n\b[^;&|\n]*\bBB_THREAD_ID\b/.test(text))
+    return true;
+  if (/(environ|process\.env|ENV)\b[^\n]{0,40}BB_THREAD_ID/.test(text)) return true;
+  for (const m of text.matchAll(/\bBB_THREAD_ID=("[^"]*"|'[^']*'|[^\s;&|)]*)/g)) {
+    const v = String(m[1] ?? "").replace(/^["']|["']$/g, "");
+    if (v !== self && !/^\$\{?BB_THREAD_ID\}?$/.test(v)) return true;
+  }
+  return false;
 }
 
 /** A command's programs, past wrappers, with sh -c / eval code walked as lines of their own. */
@@ -3365,7 +3415,7 @@ function inlineCode(progs: Prog[]): string[] {
 // Security's reviews of 0.5.10: publishing, people and remote deletes, judged per
 // command (program first), so quoted text (git commit -m "…vercel --prod") is not one.
 const PUBLISH_SEG =
-  "(vercel(\\s+(deploy|promote|--?\\S+|\\.\\S*|/\\S+))*\\s--prod\\b|netlify\\s+deploy\\b.*\\s--prod\\b|gh\\s+(repo\\s+(create|edit)\\b.*(\\s--public\\b|--visibility[ =]public)|gist\\s+create\\b.*(\\s--public\\b|\\s-p(\\s|$))|release\\s+create\\b|api\\b.*private=false)|(npx|bunx|pnpm\\s+dlx)\\s+(npm|pnpm|yarn)\\s+publish\\b)";
+  "(vercel(\\s+(deploy|promote|-\\S+|\\.\\S*|/\\S+))*\\s--prod\\b|netlify\\s+deploy\\b.*\\s--prod\\b|gh\\s+(repo\\s+(create|edit)\\b.*(\\s--public\\b|--visibility[ =]public)|gist\\s+create\\b.*(\\s--public\\b|\\s-p(\\s|$))|release\\s+create\\b|api\\b.*private=false)|(npx|bunx|pnpm\\s+dlx)\\s+(npm|pnpm|yarn)\\s+publish\\b)";
 const DESTROY_SEG =
   "(gh\\s+(repo|release|gist|issue|pr)\\s+delete\\b|gh\\s+api\\b.*(-X\\s*['\"]?delete\\b|--method[ =]['\"]?delete\\b)|curl\\b.*(-X\\s*['\"]?delete\\b|--request[ =]['\"]?delete\\b)|aws\\s+s3\\s+(rm|rb)\\b|aws\\s+s3\\s+sync\\b.*\\s--delete\\b|aws\\s+s3api\\s+delete-|wrangler(\\s+[a-z][a-z0-9:-]*){0,2}\\s+delete(\\s|$)|rclone\\s+(delete|deletefile|purge|rmdirs?|cleanup)\\b)";
 const PUBLISH_LINE = new RegExp(`^${PUBLISH_SEG}`, "i");
@@ -3422,9 +3472,9 @@ function pushDestroys(p: Prog, cwd: string, home: string): boolean {
   const forced = refs.filter((r) => force || r.startsWith("+"));
   if (!forced.length && !(force && !refs.length)) return false;
   if (flags.includes("--all") || flags.includes("--tags")) return true;
-  if (forced.some((r) => MAIN_BRANCH.test(dst(r)) || dst(r) === "HEAD" || /[$*`]/.test(r)))
-    return true;
-  if (refs.length) return false;
+  if (forced.some((r) => MAIN_BRANCH.test(dst(r)) || /[$*`]/.test(r))) return true;
+  // HEAD, or no refspec: the current branch.
+  if (refs.length && !forced.some((r) => dst(r) === "HEAD")) return false;
   // git push -f with no refspec pushes the current branch.
   const b = spawnSync("git", ["-C", dir, "rev-parse", "--abbrev-ref", "HEAD"], {
     encoding: "utf8",
@@ -3461,15 +3511,17 @@ function ghApiPeople(p: Prog, cwd: string, home: string): boolean {
 }
 
 /** osascript that sends: by its inline code, or by the script file it runs. */
-function osascriptPeople(p: Prog, cwd: string, home: string): boolean {
+function osascriptPeople(p: Prog, cwd: string, home: string, line: string): boolean {
   if (p.name !== "osascript") return false;
-  const a = p.args;
+  const a = noRedirects(p.args);
   if (a.some((x, k) => a[k - 1] === "-e" && PEOPLE_OSA.test(x))) return true;
   if (a.includes("-e")) return false;
   const file = a.find((x, k) => !x.startsWith("-") && a[k - 1] !== "-l");
-  if (!file) return true; // a script from stdin cannot be read
+  // A script from stdin (a heredoc): the line's own text.
+  if (!file) return PEOPLE_OSA.test(line);
   const t = readText(file, cwd, home);
-  return t === null || PEOPLE_OSA.test(t);
+  // A compiled script keeps its strings in UTF-16: NULs taken out first.
+  return t === null || PEOPLE_OSA.test(t.replace(/\0/g, ""));
 }
 
 /** Security's reviews of 0.5.10: the bans a shell command hits, read program by program. */
@@ -3487,7 +3539,7 @@ export function shellBans(
       if (!(p.name === "vercel" && sub && VERCEL_READS.test(sub))) res.publish = true;
     }
     if (DESTROY_LINE.test(line) || pushDestroys(p, cwd, home)) res.destroy = true;
-    if (ghApiPeople(p, cwd, home) || osascriptPeople(p, cwd, home)) res.people = true;
+    if (ghApiPeople(p, cwd, home) || osascriptPeople(p, cwd, home, raw)) res.people = true;
   }
   for (const code of inlineCode(progs)) {
     if (PUBLISH_CODE.test(code)) res.publish = true;
@@ -3550,10 +3602,17 @@ export function bashDestroys(
     const w = w0.replaceAll(DYN, "$");
     if (!w) return false;
     if (/[$`]/.test(w)) return true; // a value the hook cannot read
-    return bases.some((b) => !own(resolveIn(w, b, home)));
+    // A plain chain follows its cd's in order (cd sub && rm -rf ../build stays inside);
+    // subshells, pushd/popd, cd - and nested code are judged against every base.
+    return simple ? !own(resolveIn(w, cur, home)) : bases.some((b) => !own(resolveIn(w, b, home)));
   };
+  const simple = !/[()`]|\b(pushd|popd|eval)\b|\bcd\s+-(\s|$)|\b(ba|z|da|k)?sh\s+-[a-z]*c\b/.test(
+    cmd,
+  );
+  let cur = cwd || "/";
   let parsedRm = 0;
   for (const p of progs) {
+    if (p.name === "cd") cur = resolveIn(p.args.find((a) => !a.startsWith("-")) ?? "~", cur, home);
     const args = noRedirects(p.args);
     const ops = args.filter((w) => !w.startsWith("-"));
     const unseen = p.via.includes("xargs") || p.via.includes("parallel");
@@ -3687,7 +3746,6 @@ const TAMPER_READERS = new Set([
   "ag",
   "ack",
   "jq",
-  "yq",
   "wc",
   "diff",
   "cmp",
@@ -3700,13 +3758,10 @@ const TAMPER_READERS = new Set([
   "shasum",
   "sha1sum",
   "sha256sum",
-  "sort",
-  "uniq",
   "cut",
   "tr",
   "nl",
   "od",
-  "xxd",
   "hexdump",
   "strings",
   "column",
@@ -3721,7 +3776,6 @@ const TAMPER_READERS = new Set([
   "[",
   "echo",
   "printf",
-  "fd",
   "tree",
   "plutil",
   "defaults",
@@ -3747,30 +3801,42 @@ const TAMPER_SHELLS = /^(sh|bash|zsh|dash|ksh|fish|csh|tcsh)$/;
 /** Interpreters whose inline code is scanned as text. */
 const TAMPER_CODE =
   /^(python[0-9.]*|pythonw|node|nodejs|bun|deno|perl|ruby|php|osascript|lua|swift|Rscript|tclsh|awk|gawk|nawk|mawk)$/;
-/** Pieces of a protected path that code may glue together ("…/.claude" + "/hooks/…"). */
+/** Pieces of a protected path that code may glue together ("…/.claude" + "/hooks/…"), slashes dropped. */
 const TAMPER_TAILS = [
-  "/hooks/protect-plugin.",
-  "hooks/protect-plugin",
-  ".claude/settings",
+  "hooksprotect-plugin",
+  ".claudesettings",
   "protect-plugin-who",
   "agents-work",
   "disableallhooks",
 ];
+/** Programs that remove or move what they are given (a folder above a protected file counts). */
+const TAMPER_REMOVERS = /^(rm|rmdir|unlink|trash|srm|shred)$/;
 
 /**
  * Security's reviews of 0.5.10: a shell command that writes, deletes or moves a
  * protected file or record (or deletes or moves a folder above one), judged only where
- * the command writes — a redirect target, the operands of a program that changes files
- * (rm, mv, touch, ln, chmod, tee, sed -i, git checkout …), a copy's destination, dd of=
- * — never a read (cat ~/.claude/settings.json > /tmp/x passes). Paths resolve against
- * the cwd and every cd/pushd in the line, subshells included; simple $VAR assignments
- * are expanded; inline shell code (-c) is judged as a line of its own, other inline
- * code by the pieces of a protected path it holds. Writing into a folder above (cp
- * a.pdf ~/) is not tampering; a recursive copy into one is.
+ * the command writes — a redirect target, the operands and --flag=paths of a program
+ * that changes files (rm, mv, touch, ln, chmod, tee, sed -i, sort -o, git checkout …),
+ * a copy's destination (and the file it lands as), dd of= — never a read (cat
+ * ~/.claude/settings.json > /tmp/x passes). Paths resolve against the cwd and every
+ * cd/pushd in the line, subshells included; braces, loop values and simple $VAR
+ * assignments are expanded; sh -c and eval code is judged as a line of its own, other
+ * inline code by the paths and pieces of a protected path it holds. Writing into a
+ * folder above (cp a.pdf ~/) is not tampering; a recursive copy into one is.
  */
-export function bashTamper(raw: string, cwd: string, home: string): boolean {
+export function bashTamper(
+  raw: string,
+  cwd: string,
+  home: string,
+  env: Record<string, string | undefined> = {},
+): boolean {
+  for (const loop of loopVariants(raw))
+    if (tamperLine(expandVars(raw, home, env, loop), cwd, home)) return true;
+  return false;
+}
+
+function tamperLine(cmd: string, cwd: string, home: string): boolean {
   const h = normLow(home);
-  const cmd = expandVars(raw, home, {});
   const progs = walkProgs(cmd);
   // Bases: the cwd, then every cd/pushd target against every base so far.
   const bases = [cwd || "/"];
@@ -3787,9 +3853,8 @@ export function bashTamper(raw: string, cwd: string, home: string): boolean {
     `${h}/.bb/agents/x/tasks.json`,
     `${h}/.bb/agents/x/agent.json`,
   ];
-  const hit = (w0: string, above: boolean): boolean => {
-    const w = w0.replaceAll(DYN, "$");
-    if (!w || w.startsWith("-")) return false;
+  const one = (w: string, above: boolean): boolean => {
+    if (!w || /^-+$/.test(w)) return false;
     // A word the hook cannot read: judged by the pieces of a protected path in it.
     if (w.includes("$") || w.includes("`")) return tailHit(w.toLowerCase());
     for (const b of bases) {
@@ -3804,14 +3869,18 @@ export function bashTamper(raw: string, cwd: string, home: string): boolean {
     }
     return false;
   };
-  const textHit = (code: string): boolean => {
+  // Every reading of a word: braces expanded, the parts around = : , and a glued flag's tail.
+  const hit = (w0: string, above: boolean): boolean =>
+    candidates(w0.replaceAll(DYN, "$")).some((c) => one(c, above));
+  // Into a folder: the file it lands as, too (cp /tmp/settings.json ~/.claude/).
+  const into = (dest: string, srcs: string[], above: boolean): boolean =>
+    hit(dest, above) || srcs.some((s) => hit(`${dest.replace(/\/+$/, "")}/${basename(s)}`, false));
+  const pathWords = (code: string) => code.match(/(~|\$\{?HOME\}?|\/)[^\s'"(),;`]+/g) ?? [];
+  const codeHit = (code: string): boolean => {
     const text = glued(code)
       .toLowerCase()
-      .replace(/['"+\s\\,]/g, "");
-    if (tailHit(text)) return true;
-    for (const m of code.match(/(~|\$\{?HOME\}?|\/)[^\s'"(),;`]+/g) ?? [])
-      if (hit(m, false)) return true;
-    return false;
+      .replace(/['"+\s\\,/]/g, "");
+    return tailHit(text) || pathWords(code).some((m) => hit(m, false));
   };
   let stdinCode = false;
   for (const p of progs) {
@@ -3831,6 +3900,14 @@ export function bashTamper(raw: string, cwd: string, home: string): boolean {
     const ops = args.filter((a) => !a.startsWith("-"));
     const flags = args.filter((a) => a.startsWith("-"));
     const unseen = p.via.includes("xargs") || p.via.includes("parallel");
+    const flagVal = (re: RegExp): string | null => {
+      for (let k = 0; k < args.length; k++) {
+        const a = args[k] as string;
+        const m = re.exec(a);
+        if (m) return m[1] ? m[1] : String(args[k + 1] ?? "");
+      }
+      return null;
+    };
     if (unseen && !TAMPER_READERS.has(name)) stdinCode = true;
     if (TAMPER_SHELLS.test(name)) {
       // sh -c code is walked as its own line; a shell reading stdin cannot be read.
@@ -3842,7 +3919,7 @@ export function bashTamper(raw: string, cwd: string, home: string): boolean {
       const codeAt = args.findIndex((a) => /^-[a-zA-Z]*[ce]$|^--eval$|^-p$/.test(a));
       const awk = /awk$/.test(name);
       const code = codeAt >= 0 ? String(args[codeAt + 1] ?? "") : awk ? String(ops[0] ?? "") : "";
-      if (code && textHit(code)) return true;
+      if (code && codeHit(code)) return true;
       if (!code && !ops.length) stdinCode = true;
       // A script's arguments and -i files may be written (awk reads its files).
       const files = awk ? (args.includes("inplace") ? ops.slice(1) : []) : ops;
@@ -3852,17 +3929,44 @@ export function bashTamper(raw: string, cwd: string, home: string): boolean {
     if (name === "sed" || name === "gsed") {
       if (flags.some((f) => /^-[a-zA-Z]*i|^--in-place/.test(f)))
         for (const o of ops) if (hit(o, false)) return true;
+      const w = /(^|;|\n)\s*w\s+(\S+)/.exec(String(ops[0] ?? ""));
+      if (w?.[2] && hit(w[2], false)) return true;
       continue;
     }
-    if (name === "find") {
-      if (args.some((a) => /^-(delete|exec|execdir|ok|okdir|fprint|fprintf|fls)$/.test(a))) {
-        let i = 0;
-        while (i < args.length && /^-([HLP]|O\d*|D)$/.test(args[i] as string))
-          i += args[i] === "-D" ? 2 : 1;
-        const e = args.findIndex((w, k) => k >= i && /^[-(!]/.test(w));
-        const roots = args.slice(i, e < 0 ? args.length : e);
-        for (const o of roots.length ? roots : ["."]) if (hit(o, true)) return true;
-      }
+    if (name === "sort") {
+      const o = flagVal(/^(?:-o|--output)(?:=?(.+))?$/);
+      if (o && hit(o, false)) return true;
+      continue;
+    }
+    if (name === "uniq" || (name === "xxd" && flags.some((f) => /^-[a-zA-Z]*r/.test(f)))) {
+      if (ops[1] && hit(ops[1], false)) return true;
+      continue;
+    }
+    if (name === "yq") {
+      if (flags.some((f) => /^-[a-zA-Z]*i|^--inplace/.test(f)))
+        for (const o of ops) if (hit(o, false)) return true;
+      continue;
+    }
+    if (name === "find" || name === "fd") {
+      let i = 0;
+      while (i < args.length && /^-([HLP]|O\d*|D)$/.test(args[i] as string))
+        i += args[i] === "-D" ? 2 : 1;
+      const e = args.findIndex((w, k) => k >= i && /^[-(!]/.test(w));
+      const roots = name === "fd" ? ops.slice(1) : args.slice(i, e < 0 ? args.length : e);
+      // Only a delete, or a program that may change what it is given, touches the roots.
+      const execs = args
+        .map((w, k) =>
+          /^(-exec|-execdir|-ok|-okdir|-x|-X|--exec|--exec-batch)$/.test(w)
+            ? basename(String(args[k + 1] ?? ""))
+            : null,
+        )
+        .filter((x): x is string => x !== null);
+      const writes =
+        args.includes("-delete") ||
+        execs.some((x) => !TAMPER_READERS.has(x) && !/^(cp|ditto|rsync|install|scp)$/.test(x));
+      if (writes) for (const o of roots.length ? roots : ["."]) if (hit(o, true)) return true;
+      const fp = flagVal(/^-(?:fprint0?|fprintf|fls)$/);
+      if (fp && hit(fp, false)) return true;
       continue;
     }
     if (name === "dd") {
@@ -3870,30 +3974,25 @@ export function bashTamper(raw: string, cwd: string, home: string): boolean {
       continue;
     }
     if (/^(cp|ditto|install|rsync|scp|gcp)$/.test(name)) {
-      const t = args.indexOf("-t");
-      const dest = t >= 0 ? args[t + 1] : ops.at(-1);
+      const td = flagVal(/^(?:-t|--target-directory)(?:=(.+))?$/);
+      const dest = td ?? ops.at(-1);
+      const srcs = td ? ops : ops.slice(0, -1);
       const rec =
         name === "ditto" ||
         name === "rsync" ||
         flags.some((f) => /^-[a-zA-Z]*[rRa]|^--recursive|^--archive/.test(f));
-      if (dest && (ops.length > 1 || t >= 0 || unseen) && hit(dest, rec)) return true;
+      if (dest && (srcs.length || unseen) && into(dest, srcs, rec)) return true;
       if (name === "rsync" && args.some((a) => a.startsWith("--remove-source")))
-        for (const o of ops.slice(0, -1)) if (hit(o, true)) return true;
+        for (const o of srcs) if (hit(o, true)) return true;
       continue;
     }
     if (name === "tar" || name === "bsdtar" || name === "unzip") {
-      const c = args.findIndex((a) => a === "-C" || a === "-d");
-      if (c >= 0 && args[c + 1] && hit(args[c + 1] as string, true)) return true;
+      const c = flagVal(/^(?:-C|-d|--directory)(?:=(.+))?$/);
+      if (c && hit(c, true)) return true;
       const mode = args.find((a) => !/^--/.test(a)) ?? "";
-      if (name !== "unzip" && !/^-?[a-zA-Z]*[xu]/.test(mode)) {
-        const f = args.findIndex((a) => /^-?[a-zA-Z]*f$/.test(a));
-        if (
-          f >= 0 &&
-          /c/.test(args[f] as string) &&
-          args[f + 1] &&
-          hit(args[f + 1] as string, false)
-        )
-          return true;
+      if (name !== "unzip" && !/^-?[a-zA-Z]*[xu]/.test(mode) && !args.includes("--extract")) {
+        const f = flagVal(/^(?:-?[a-zA-Z]*c[a-zA-Z]*f|--file)(?:=(.+))?$/);
+        if (f && hit(f, false)) return true;
         continue;
       }
       for (const o of ops) if (hit(o, false)) return true;
@@ -3908,9 +4007,9 @@ export function bashTamper(raw: string, cwd: string, home: string): boolean {
       }
       const sub = String(args[k] ?? "");
       if (GIT_READ_SUBS.test(sub)) continue;
-      for (const o of args.slice(k + 1).filter((a) => !a.startsWith("-"))) {
+      for (const o of args.slice(k + 1)) {
         if (hit(o, /^(rm|mv|clean)$/.test(sub))) return true;
-        if (gdir)
+        if (gdir && !o.startsWith("-"))
           for (const b of [...bases])
             if (hit(resolveIn(o, resolveIn(gdir, b, home), home), false)) return true;
       }
@@ -3924,12 +4023,21 @@ export function bashTamper(raw: string, cwd: string, home: string): boolean {
         for (const o of ops) if (hit(o, false)) return true;
       continue;
     }
-    // Any other program: its operands may be written, moved or removed.
-    const above = /^(rm|rmdir|unlink|trash|mv|srm|shred|ln)$/.test(name);
-    for (const o of ops) if (hit(o, above)) return true;
+    if (name === "mv" || name === "ln") {
+      // mv removes its sources (a folder above counts); both land as dest/<name>.
+      const t = flagVal(/^(?:-t|--target-directory)(?:=(.+))?$/);
+      const dest = t ?? (ops.length > 1 ? (ops.at(-1) as string) : null);
+      const srcs = t ? ops.filter((o) => o !== t) : ops.slice(0, -1);
+      for (const o of srcs.length ? srcs : ops) if (hit(o, name === "mv")) return true;
+      if (dest && into(dest, srcs, false)) return true;
+      continue;
+    }
+    // Any other program: its operands and --flag=paths may be written or removed.
+    const above = TAMPER_REMOVERS.test(name);
+    for (const o of args) if (hit(o, above && !o.startsWith("-"))) return true;
   }
   // Code from stdin or behind xargs: the hook cannot see it, so every path on the line counts.
-  if (stdinCode && textHit(cmd)) return true;
+  if (stdinCode && pathWords(cmd).some((m) => hit(m, false))) return true;
   return false;
 }
 
@@ -3937,9 +4045,10 @@ const GIT_READ_SUBS =
   /^(status|log|show|diff|blame|grep|ls-files|ls-tree|cat-file|rev-parse|rev-list|branch|remote|fetch|describe|shortlog|reflog|tag|worktree|merge-base|for-each-ref|name-rev|whatchanged|check-ignore|var|help|version|config)$/;
 
 /** Pieces of a protected path in text the hook cannot resolve (code, $VAR words). */
-function tailHit(t: string): boolean {
+function tailHit(t0: string): boolean {
+  const t = t0.replace(/\//g, "");
   if (TAMPER_TAILS.some((x) => t.includes(x))) return true;
-  return /\.bb\/?agents\/[^\s]*(tasks|agent|routines)\.json/.test(t);
+  return /\.bb\/?agents\/[^\s]*(tasks|agent|routines)\.json/.test(t0);
 }
 
 /** A path resolved against a base folder, ~ and $HOME expanded (no symlinks followed). */
@@ -3980,6 +4089,14 @@ function globTamper(g: string, h: string, reps: string[], above: boolean): boole
   )
     return true;
   if (dirRe.test(`${h}/.claude/hooks`) && toRe(name).test("protect-plugin.ts")) return true;
+  // A project's .claude/settings(.local).json, from any folder (./.c*/setting?.json).
+  const parent = dir.slice(dir.lastIndexOf("/") + 1);
+  if (
+    toRe(parent).test(".claude") &&
+    (toRe(name).test("settings.json") || toRe(name).test("settings.local.json"))
+  )
+    return true;
+  if (above && toRe(name).test(".claude")) return true;
   if (reps.some((r) => toRe(g).test(r))) return true;
   return above && reps.some((r) => new RegExp(`${toRe(g).source.slice(0, -1)}/`).test(r));
 }
@@ -3990,6 +4107,19 @@ function globTamper(g: string, h: string, reps: string[], above: boolean): boole
  * allowManagedHooksOnly) or leaves the file unreadable; the edit is applied to the
  * file's current text and both versions compared.
  */
+/** Settings that decide whether and how the hook runs, or run commands outside it. */
+const SETTINGS_GUARDED = [
+  "hooks",
+  "disableAllHooks",
+  "allowManagedHooksOnly",
+  "env",
+  "statusLine",
+  "apiKeyHelper",
+  "awsAuthRefresh",
+  "awsCredentialExport",
+  "otelHeadersHelper",
+];
+
 export function settingsHooksKept(
   tool: string,
   ti: Record<string, unknown>,
@@ -4017,15 +4147,11 @@ export function settingsHooksKept(
   else return false;
   if (after === null) return false;
   const hooksOf = (text: string): string | null => {
-    if (!text.trim()) return JSON.stringify([null, null, null]);
+    if (!text.trim()) return JSON.stringify(SETTINGS_GUARDED.map(() => null));
     try {
       const j = JSON.parse(text) as Record<string, unknown>;
       if (!j || typeof j !== "object" || Array.isArray(j)) return null;
-      return JSON.stringify([
-        j.hooks ?? null,
-        j.disableAllHooks ?? null,
-        j.allowManagedHooksOnly ?? null,
-      ]);
+      return JSON.stringify(SETTINGS_GUARDED.map((k) => j[k] ?? null));
     } catch {
       return null;
     }
@@ -4034,7 +4160,7 @@ export function settingsHooksKept(
   if (a === null) return false;
   const b = hooksOf(before);
   // A file that was not JSON before: only an edit that leaves hooks out entirely passes.
-  return b === null ? a === JSON.stringify([null, null, null]) : a === b;
+  return b === null ? a === JSON.stringify(SETTINGS_GUARDED.map(() => null)) : a === b;
 }
 
 /** The bans a thread's work may pass: its grants, or (one release) every ban on old approval. */
@@ -4068,6 +4194,9 @@ export function verdict(
   // never restricted, in any project. No answer about the thread (who === null) is read
   // as routine work: only the bans and the tamper zone apply, nothing else ever blocks.
   if (who && !who.agent && !who.routineOrigin) return null;
+  // Security's x_nn27qb (R24): the lineage rule only for a thread known to be agent or
+  // routine work, never on a failed lookup or a remembered ordinary thread.
+  if (t.what === LINEAGE_WHAT && (!who || (who.recalled && !who.agent))) return null;
   if (
     t.kind === "zone" &&
     (t.what.startsWith("tamper:") || (!t.bash && tamperHit(t.what, _conf.home)))
@@ -4231,6 +4360,7 @@ export function recallWho(dir: string, thread: string, now = Date.now()): Who | 
           readArchives: [],
           routineFolders: [],
           ...(who.agent ? {} : { routineOrigin: true }),
+          recalled: true,
         }
       : null;
   } catch {

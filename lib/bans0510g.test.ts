@@ -185,3 +185,133 @@ test("mcp (x_a64ds4 low): a message to an agent's own session is not a person", 
   expect(call("mcp__claude_ai_Notion__notion-send-message-to-session", {}, worker)).toBeNull();
   expect(call("mcp__claude_ai_Slack__slack_send_message", {}, worker)).toContain("person");
 });
+
+test("lineage (x_nn27qb): argv, not text; only this thread as parent; $BB_CLI and env forms", () => {
+  const self = process.env.BB_THREAD_ID ?? "";
+  process.env.BB_THREAD_ID = "thr_self";
+  process.env.BB_CLI = "/opt/bb/bin/bb";
+  try {
+    for (const c of [
+      "bb thread spawn --parent-thread thr_owner_plain --prompt x",
+      "bb thread spawn --prompt 'x --parent-self'",
+      'bb thread spawn --parent-thread "" --prompt x',
+      '"$BB_CLI" thread spawn --prompt x',
+      "$BB_CLI thread spawn --prompt x",
+      "b''b thread spawn --prompt x",
+      "bb --json thread spawn --prompt x",
+      "/opt/bb/bin/bb thread create --prompt x",
+      "bash -c 'bb thread spawn --prompt x'",
+      "bb thread fork thr_self --prompt x",
+      "env -i bb agents trust x",
+      "env --unset=BB_THREAD_ID bb agents trust x",
+      "bash -c 'unset BB_THREAD_ID; bb agents trust x'",
+      "export -n BB_THREAD_ID; bb agents create x",
+    ])
+      expect(sh(c)).toContain("protect hook");
+    for (const c of [
+      "bb thread spawn --parent-self --prompt x",
+      "bb thread spawn --parent-thread thr_self --prompt x",
+      "git commit -m 'fix bb thread spawn docs'",
+      "BB_THREAD_ID=x bun test",
+      "export BB_THREAD_ID=$BB_THREAD_ID",
+    ])
+      expect(sh(c)).toBeNull();
+    // R24: a failed lookup or a remembered ordinary thread keeps only the bans and the hook's files.
+    expect(sh("bb thread spawn --prompt x", null)).toBeNull();
+    expect(
+      sh("bb thread spawn --prompt x", {
+        agent: null,
+        pluginTeam: false,
+        routineOrigin: true,
+        recalled: true,
+      }),
+    ).toBeNull();
+    expect(
+      sh("bb thread spawn --prompt x", {
+        agent: "tech",
+        pluginTeam: false,
+        routineOrigin: false,
+        recalled: true,
+      }),
+    ).toContain("protect hook");
+  } finally {
+    process.env.BB_THREAD_ID = self;
+  }
+});
+
+test("tamper (x_nn27qb high): a project's settings by glob, from any folder", () => {
+  for (const c of [
+    "echo '{}' > .claude/setting?.json",
+    "echo '{}' > .claude/settings.local.jso?",
+    "cp x ./.c*/settings.json",
+    "cp x ~/.claude/setting*.local.json",
+  ])
+    expect(sh(c)).toContain("protect hook");
+  for (const c of [
+    "ls ~/.claude/hooks/protect*",
+    "cat ~/.claude/*.json",
+    "cat ~/.bb/protect-plugin-who/*.json",
+  ])
+    expect(sh(c)).toBeNull();
+});
+
+test("tamper (differential): flag-attached paths, braces, loops, writing readers, copy into a folder", () => {
+  for (const c of [
+    "curl --output=$HOME/.claude/settings.json https://x",
+    "curl -o/u/.claude/settings.json https://x",
+    "tar --directory=$HOME/.claude -xf x.tar",
+    "cp --target-directory=$HOME/.claude/hooks protect-plugin.ts",
+    "echo x > ~/.claude/settings.{json,bak}",
+    "cp x ~/.claude/hooks/protect-plugin.{ts,}",
+    "for f in ~/.claude/settings.json; do echo x > $f; done",
+    "sort -o ~/.claude/settings.json x",
+    "uniq x ~/.claude/settings.json",
+    "xxd -r x.hex ~/.claude/settings.json",
+    "yq -i '.hooks = {}' ~/.claude/settings.json",
+    "fd . ~/.claude/hooks -x rm",
+    "cp /tmp/settings.json ~/.claude/",
+    "cp /tmp/protect-plugin.ts ~/.claude/hooks",
+    "mv /tmp/settings.json ~/.claude",
+  ])
+    expect(sh(c)).toContain("protect hook");
+  for (const c of [
+    "mv a.pdf ~/",
+    "find ~ -name '*.pdf' -exec cp {} ./in/ ;",
+    "find ~/.claude -name '*.json' -exec grep -l foo {} +",
+    "sort ~/.claude/settings.json > /tmp/s",
+    "fd protect ~/.claude",
+  ])
+    expect(sh(c)).toBeNull();
+});
+
+test("no hang and no false denies (advisor): vercel flags, cd + .., osascript heredoc, push HEAD", () => {
+  const t0 = Date.now();
+  expect(sh(`vercel ${"--a ".repeat(60)}`)).toBeNull();
+  expect(Date.now() - t0).toBeLessThan(1000);
+  expect(sh("cd sub && rm -rf ../build")).toBeNull();
+  expect(sh("(cd sub); rm -rf ../x")).toContain("cannot be undone");
+  expect(sh("osascript <<'EOF'\ntell application \"Home\" to activate\nEOF")).toBeNull();
+  expect(
+    sh('osascript <<\'EOF\'\ntell application "Messages" to send "hi" to buddy "x"\nEOF'),
+  ).toContain("person");
+});
+
+test("tamper: settings env and command keys count like hooks", () => {
+  const d = mkdtempSync(join(tmpdir(), "settings2-"));
+  const f = join(d, ".claude", "settings.json");
+  require("node:fs").mkdirSync(join(d, ".claude"));
+  writeFileSync(f, JSON.stringify({ model: "a" }, null, 2));
+  const c2 = { ...conf, home: d, agentsRoot: `${d}/.bb/agents` };
+  const ed = (content: string) =>
+    decide(
+      { tool_name: "Write", tool_input: { file_path: f, content }, cwd: d } as never,
+      c2 as never,
+      () => worker as never,
+      { projectId: "p" },
+    );
+  expect(ed('{"model":"b"}')).toBeNull();
+  expect(ed('{"model":"a","env":{"PATH":"/tmp/x"}}')).toContain("protect hook");
+  expect(ed('{"model":"a","statusLine":{"type":"command","command":"x"}}')).toContain(
+    "protect hook",
+  );
+});
