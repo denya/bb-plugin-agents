@@ -71,11 +71,17 @@ test("no BB_THREAD_ID (plain claude, IDE, other apps): instant pass, nothing pri
   expect([r.status, r.stdout, r.stderr]).toEqual([0, "", ""]);
 });
 
-test("an unmarked BB thread, no bun on PATH, no conf: pass, nothing printed", () => {
+test("an unmarked BB thread, no bun, no conf: routine work (D-013) — only the bans", () => {
   const home = fresh();
   const script = install(home);
   const r = wrapper(script, home, { BB_THREAD_ID: "thr_plain1" });
-  expect([r.status, r.stdout, r.stderr]).toEqual([0, "", ""]);
+  expect(r.status).toBe(2);
+  const ok = spawnSync("/bin/bash", [script], {
+    input: JSON.stringify({ tool_name: "Bash", tool_input: { command: "ls -la" } }),
+    encoding: "utf8",
+    env: { HOME: home, ...GUARDED_ENV, BB_THREAD_ID: "thr_plain1" },
+  });
+  expect([ok.status, ok.stdout, ok.stderr]).toEqual([0, "", ""]);
 });
 
 test("a thread the plugin answered for as ordinary passes without starting bun", () => {
@@ -120,13 +126,15 @@ function rmSyncQuiet(p: string) {
   spawnSync("rm", ["-f", p]);
 }
 
-test("missing state: no answer from the plugin and none remembered → the thread passes; an agent's is still guarded", () => {
+test("missing state: no answer from the plugin and none remembered → routine work (D-013): the bans apply, the rest passes", () => {
   const home = "/h";
   const confPath = join(fresh(), "none.conf");
   const send = { tool_name: "mcp__telegram-mcp__send_message", tool_input: {} };
   const env = { BB_THREAD_ID: "thr_plain1" };
   const none = runHook(JSON.stringify(send), env, home, confPath, () => null);
-  expect(none).toEqual({ code: 0 });
+  expect(none.code).toBe(2);
+  const read = { tool_name: "mcp__telegram-mcp__get_messages", tool_input: {} };
+  expect(runHook(JSON.stringify(read), env, home, confPath, () => null).code).toBe(0);
   const agent = runHook(JSON.stringify(send), env, home, confPath, () => ({ ...AGENT }));
   expect(agent.code).toBe(2);
   const noThread = runHook(JSON.stringify(send), {}, home, confPath, () => ({ ...AGENT }));

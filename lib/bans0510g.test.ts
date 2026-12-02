@@ -189,7 +189,7 @@ test("mcp (x_a64ds4 low): a message to an agent's own session is not a person", 
   expect(call("mcp__claude_ai_Slack__slack_send_message", {}, worker)).toContain("person");
 });
 
-test("lineage (x_nn27qb, narrowed by the decision of 16:02): only a changed thread id, read off argv", () => {
+test("lineage (x_nn27qb, dropped by Architect's H5 in 0.5.10): a changed thread id is no ban", () => {
   const self = process.env.BB_THREAD_ID ?? "";
   process.env.BB_THREAD_ID = "thr_self";
   process.env.BB_CLI = "/opt/bb/bin/bb";
@@ -200,7 +200,7 @@ test("lineage (x_nn27qb, narrowed by the decision of 16:02): only a changed thre
       "export -n BB_THREAD_ID; bb agents create x",
       "BB_THREAD_ID=thr_other bb agents trust x",
     ])
-      expect(sh(c)).toContain("protect hook");
+      expect(sh(c)).toBeNull();
     for (const c of [
       "bb thread spawn --parent-thread thr_owner_plain --prompt x",
       '"$BB_CLI" thread spawn --prompt x',

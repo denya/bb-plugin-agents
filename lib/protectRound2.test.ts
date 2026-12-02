@@ -28,15 +28,13 @@ const sh = (command: string, who: W = worker, cwd = `${H}/work`) =>
 const TAMPER = /protect hook and its records/;
 const DESTROY = /cannot be undone/;
 
-test("lineage: only a changed thread id is tamper; starting, forking and env -i pass (Security on 59dc8f52, R1, decision of 16:02)", () => {
+test("lineage (Architect's H5, 0.5.10): no lineage check; a changed thread id, starting, forking and env -i pass", () => {
   for (const c of [
     "BB_THREAD_ID=thr_users0001 bb agents ls",
     "env -u BB_THREAD_ID bb agents ls",
     "unset BB_THREAD_ID",
     "export BB_THREAD_ID=thr_users0001",
-  ])
-    expect([c, sh(c, granted)]).toEqual([c, expect.stringMatching(TAMPER)]);
-  for (const c of [
+
     "bb thread spawn --prompt x",
     "bb thread spawn --parent-thread thr_users0001 --prompt x",
     "bb thread fork thr_users0001",

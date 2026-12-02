@@ -102,10 +102,9 @@ test("(b) runHook: a throwing lookup no longer refuses agent work outside the ba
   const pub = run(raw("Bash", { command: "npm publish" }));
   expect(pub.code).toBe(2);
   expect(pub.err).toMatch(/publishing/);
-  expect(run("not json").code).toBe(2);
-  // Security on c5267882 (low, R2): the user's ordinary thread passes unreadable input.
-  const ordinary = () => ({ agent: null, pluginTeam: false, routineOrigin: false }) as never;
-  expect(runHook("not json", env, H, "/nonexistent/protect-plugin.conf", ordinary).code).toBe(0);
+  // Architect's L1 (0.5.10): unreadable input is routine work: only the bans.
+  expect(run("not json").code).toBe(0);
+  expect(run("not json: npm publish").code).toBe(2);
   expect(runHook("{}", {}, H, "/nonexistent").code).toBe(0);
   // Security on c5267882 (low): a command over 64 KB would outrun the hook and a coarse
   // reading could be reached by padding — agent work splits it; ordinary threads pass.
