@@ -461,6 +461,9 @@ test("AGT-214: no cartesian product in routine SQL; equi-joins and subqueries st
     "SELECT chat_id FROM messages WHERE chat_id IN (SELECT sender_id FROM senders WHERE username = 'x') GROUP BY chat_id",
     "SELECT substr(message_text, 1, 200), coalesce(sender_name, '') FROM messages LIMIT 3",
     "SELECT chat_id, max(message_date) d FROM messages GROUP BY chat_id ORDER BY d DESC LIMIT 10; SELECT count(*) FROM messages",
+    "SELECT chat_id FROM messages WHERE chat_id IN (SELECT chat_id FROM messages WHERE is_outgoing = 1) LIMIT 5",
+    "SELECT message_text FROM messages WHERE message_date > (SELECT max(message_date) FROM messages) LIMIT 5",
+    "SELECT chat_id FROM messages WHERE is_outgoing = 1 UNION ALL SELECT chat_id FROM messages WHERE is_outgoing = 0",
     "SELECT m.message_text FROM messages m JOIN senders s ON (m.sender_id = s.sender_id AND m.chat_id = s.chat_id) LIMIT 5",
     "SELECT m.message_text FROM messages m INNER JOIN senders s ON m.sender_id = s.sender_id LEFT JOIN chats c ON m.chat_id = c.chat_id LIMIT 5",
   ])
