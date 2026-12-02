@@ -584,13 +584,23 @@ const fmtDate = (iso: string) => {
   return `${String(d.getDate()).padStart(2, "0")}.${String(d.getMonth() + 1).padStart(2, "0")}, ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 };
 
+/** An ask may carry the user's quoted words only from a clean turn of the user's own. */
+/**
+ * Security 0.4.1 (low): the one allowlist of where a request may come from for
+ * it to carry the user's quoted words: the user's own turn (or no turn at all,
+ * a direct call), never tainted. The sender (here) and the receiver
+ * (userSourceOfTurn) both use it.
+ */
+export const quotesUser = (sent: { origin?: ExchangeRef["origin"]; tainted?: boolean }) =>
+  !sent.tainted && (sent.origin === undefined || sent.origin === "user");
+
 /** Source of an ask: what the user or the work actually said, labelled by who wrote it. */
 function sourceOf(
   rt: Runtime,
   from: string,
   about: string | undefined,
   direct: string | null,
-): { label: string; quote: string; user?: { text: string; ts: string } } | null {
+): { label: string; quote: string; user?: { text: string; ts: string; entryId?: string } } | null {
   const name = rt.store.require(from).agent.name;
   const result = (t: Task | undefined) =>
     t?.result?.text
@@ -609,7 +619,7 @@ function sourceOf(
       return {
         label: `the user's message in the chat of ${name} (${fmtDate(e.ts)})`,
         quote: said,
-        user: { text: said.slice(0, SOURCE_MAX), ts: e.ts },
+        user: { text: said.slice(0, SOURCE_MAX), ts: e.ts, entryId: e.id },
       };
     }
     if (e.sender.kind === "agent") {
@@ -688,7 +698,7 @@ export async function ask(
       | {
           item: ExchangeItem;
           text: string;
-          userSource: { text: string; ts: string } | null;
+          userSource: { text: string; ts: string; entryId?: string } | null;
           sent: Pick<ExchangeRef, "origin" | "tainted">;
         }
     > => {
@@ -834,7 +844,9 @@ export async function ask(
         ...(sent.origin ? { origin: sent.origin } : {}),
         ...(sent.tainted ? { tainted: true } : {}),
         source: { label: src.label, quote: src.quote.slice(0, SOURCE_MAX) },
-        ...(src.user ? { userSource: src.user } : {}),
+        // Security 02.12 (high): the user's words ride only on a clean request of
+        // the user's own turn; never on tainted work or a say, thread or routine turn.
+        ...(src.user && quotesUser(sent) ? { userSource: src.user } : {}),
       };
       items.push(item);
       await rt.store.saveExchanges(from);
@@ -850,7 +862,7 @@ export async function ask(
       return {
         item,
         text: composeAsk(me.name, args.request, src),
-        userSource: src.user ?? null,
+        userSource: src.user && quotesUser(sent) ? src.user : null,
         sent,
       };
     },

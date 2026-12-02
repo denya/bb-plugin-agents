@@ -918,6 +918,14 @@ test("read-only review commands in the repo pass for an agent off the team; writ
     `G="git -C ${REPO}"; $G commit -am x`,
     `echo x > ${REPO}/lib/a.ts`,
     `cd ${REPO} && git push origin main`,
+    // Security 0.4.1 (medium): a variable the shell or git reads on its own makes
+    // the next «read» run code (~/.gitconfig core.fsmonitor, a fake git on PATH).
+    `HOME=/tmp/x; git -C ${REPO} diff`,
+    `PATH=/tmp/x:$PATH; git -C ${REPO} log -1`,
+    `GIT_CONFIG_GLOBAL=/tmp/x; git -C ${REPO} status`,
+    `XDG_CONFIG_HOME=/tmp/x; git -C ${REPO} diff`,
+    `PAGER=/tmp/x/run; git -C ${REPO} log`,
+    `BASH_ENV=/tmp/x; git -C ${REPO} log`,
   ])
     expect(bash(c, security)).toBe(2);
 });

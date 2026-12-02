@@ -8,11 +8,23 @@
 import type { Runtime } from "./runtime.ts";
 import type { AttachmentRecord, UserEntry } from "./types.ts";
 
-/** `first` and the messages sent with it as one turn, in order. */
+/** The same sender: the same kind, and the same agent or thread (Security 0.4.1, low). */
+function sameSender(a: UserEntry["sender"], b: UserEntry["sender"]): boolean {
+  if (a.kind !== b.kind) return false;
+  if (a.kind === "agent" && b.kind === "agent") return a.slug === b.slug;
+  if (a.kind === "agent-thread" && b.kind === "agent-thread") return a.threadId === b.threadId;
+  return true;
+}
+
+/**
+ * `first` and the messages sent with it as one turn, in order. Only messages
+ * from the same sender as `first` join (Security 02.12, 0.4.1): another
+ * agent's or another thread's text never becomes part of these words.
+ */
 export function runOf(rt: Pick<Runtime, "store">, slug: string, first: UserEntry): UserEntry[] {
   const rest = (first.turnWith ?? [])
     .map((id) => rt.store.entry(slug, id))
-    .filter((e): e is UserEntry => e?.kind === "user");
+    .filter((e): e is UserEntry => e?.kind === "user" && sameSender(e.sender, first.sender));
   return [first, ...rest];
 }
 

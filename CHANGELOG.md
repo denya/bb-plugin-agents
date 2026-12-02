@@ -1,6 +1,45 @@
 # Changelog
 
-## 0.5.0 — features (unreleased)
+## 0.4.1 — 2026-12-02
+
+Main had both the fixes and the features of this round when it was released, so 0.4.1 carries both.
+
+### Fixes
+
+- Security's 0.4.1 review: a shell line of only `NAME=value` counts as a read for the protect hook only when no variable is one the shell or git reads by itself (PATH, HOME, XDG_*, GIT_*, PAGER, LD_*, DYLD_*, IFS, BASH_ENV), so `HOME=/x; git diff` no longer passes as a read; the user's quoted words travel on one allowlist of origins on both the sending and the receiving side; a turn joins only messages of the very same sender (agent or thread), not just the same kind.
+- While you read further up the chat, a new message that arrives (or a stack you fold) keeps your place without the next scroll counting as yours, so it no longer opens an older page by itself (AGT-100).
+- Phone header (AGT-120): its buttons are 40 px, a finger's size; Starred, Files and Routines move into ⋯ there, so the name keeps its room; ⋯ shows how many works run or wait on you instead of a 6 px dot.
+- Chat polish (AGT-121): the line under a result (model · time · ⋯) is no longer dimmed to 60 %, so it reads on a phone; a message from another thread shows without BB's «[bb message from thread:…]» line; the agents list, the chat and the message stacks use one clock (24-hour «09:05» or 12-hour «9:05 PM», as the browser counts); «· reply to check» goes once you have replied.
+- Friction (AGT-122): Escape in the message box no longer leaves Agents (it drops a reply, and that is all); a Retry that fails again adds a line with its attempt instead of leaving the old one; after Delete the agents list says so and offers Restore in the page, instead of a console command.
+- Workers put a short result (a shopping list, a table, a few facts) in the chat, fit for a phone, instead of a page or an R2 link; a page or file is only for a long report, with one line saying what is in it (AGT-154).
+- A worker's native question (AskUserQuestion and the like) no longer raises a yellow card: the plugin answers it once per run with «end with STATUS: question», so the question comes to the chat as one line. A second one in the same run, a plugin's card or a question in your own thread still shows as before (AGT-61).
+- Review leftovers (AGT-36): a routine run whose worker never started now counts toward its errors in a row; `bb agents doctor` names the agent whose chat had broken lines; resending a failed message with other files or another reply no longer reuses the first one's key (the server would drop the new files); an agent with asking switched off is offered no one after `@`.
+- The send check, the approval check and stopping a worker no longer hold the agent's queue while they wait (up to 45 s): the chat, drains and the start-up check of that agent go on meanwhile, and the turn, the pause and repeats are checked again before anything is sent or started (AGT-103).
+- Finished work dropped from an agent's task list (it keeps the newest 20) now archives its worker thread, and the start-up check archives the hidden worker threads left by work pruned earlier. They can be restored in BB (AGT-102).
+- The user's words that the plugin quotes in a request between agents count
+  as the user's approval of what they plainly approve (no second question),
+  and only while they still match, word for word and at the same moment, a real
+  message of the user in the chat of an agent of that request; an agent's
+  paraphrase or a changed quote never counts (AGT-206).
+- Workers pass long output (a diff, a log, a report) by path, never pasted;
+  a new phase or review round of big work starts fresh work instead of
+  re-waking a thread with a large context (AGT-45).
+- A routine of an agent bound to a repository may also go on in a thread's
+  workspace of that repository (`where: reuse`); a workspace of any other
+  project stays refused.
+- Archiving an agent also archives the front-desk threads an earlier switch
+  of its model's provider left behind (AGT-51).
+- A closed work whose last card is a question card still shows «· closed» on
+  its last message card (AGT-127).
+- The same follow-up told to a worker twice within two minutes (a tool call
+  retried after a slow answer) reaches it once (AGT-46).
+- `bb agents set --health-notes` is gone (it decided nothing since 0.2.33);
+  agent files that still carry the field load as before (AGT-128).
+- protect-plugin: agents off the plugin team read the repository (git log,
+  diff, show, tag lists, `G="git -C …"; $G log`, rg, cat); only writes are
+  denied. Re-run `scripts/install-protect-plugin.sh`.
+
+### Features
 
 - The scout is on by default, with its dedup (Lead's decision, AGT-27): messages it calls irrelevant start no run, and a message about this agent's open or recently finished work goes to that work as a follow-up instead of a new run. «Not relevant» on that work's card takes the routed messages back and teaches the scout, as on a probe run's card. Settings «Scout of probe messages» and «send a message to work already on it» turn either off.
 - «Not relevant» on the card of a run a probe started (AGT-27, second part): its messages count as not relevant, a repeat of them is not asked about again, and up to five of them (160 characters each) become examples the scout reads, kept in the agent's scout.json, never in probes.json.
@@ -22,40 +61,6 @@
   agents_task_start says why; your own messages are still answered. Runs that
   fall due during the pause are skipped with a row, so resuming brings no
   burst (`bb agents resume`, the user only) (AGT-133).
-
-## 0.4.1 — bugfix (unreleased)
-
-- While you read further up the chat, a new message that arrives (or a stack you fold) keeps your place without the next scroll counting as yours, so it no longer opens an older page by itself (AGT-100).
-- Phone header (AGT-120): its buttons are 40 px, a finger's size; Starred, Files and Routines move into ⋯ there, so the name keeps its room; ⋯ shows how many works run or wait on you instead of a 6 px dot.
-- Chat polish (AGT-121): the line under a result (model · time · ⋯) is no longer dimmed to 60 %, so it reads on a phone; a message from another thread shows without BB's «[bb message from thread:…]» line; the agents list, the chat and the message stacks use one clock (24-hour «09:05» or 12-hour «9:05 PM», as the browser counts); «· reply to check» goes once you have replied.
-- Friction (AGT-122): Escape in the message box no longer leaves Agents (it drops a reply, and that is all); a Retry that fails again adds a line with its attempt instead of leaving the old one; after Delete the agents list says so and offers Restore in the page, instead of a console command.
-- Workers put a short result (a shopping list, a table, a few facts) in the chat, fit for a phone, instead of a page or an R2 link; a page or file is only for a long report, with one line saying what is in it (AGT-154).
-- A worker's native question (AskUserQuestion and the like) no longer raises a yellow card: the plugin answers it once per run with «end with STATUS: question», so the question comes to the chat as one line. A second one in the same run, a plugin's card or a question in your own thread still shows as before (AGT-61).
-- Review leftovers (AGT-36): a routine run whose worker never started now counts toward its errors in a row; `bb agents doctor` names the agent whose chat had broken lines; resending a failed message with other files or another reply no longer reuses the first one's key (the server would drop the new files); an agent with asking switched off is offered no one after `@`.
-- The send check, the approval check and stopping a worker no longer hold the agent's queue while they wait (up to 45 s): the chat, drains and the start-up check of that agent go on meanwhile, and the turn, the pause and repeats are checked again before anything is sent or started (AGT-103).
-- Finished work dropped from an agent's task list (it keeps the newest 20) now archives its worker thread, and the start-up check archives the hidden worker threads left by work pruned earlier. They can be restored in BB (AGT-102).
-- The user's words that the plugin quotes in a request between agents count
-  as the user's approval of what they plainly approve (no second question),
-  and only while they still match, word for word and to the minute, a real
-  message of the user in the chat of an agent of that request; an agent's
-  paraphrase or a changed quote never counts (AGT-206).
-- Workers pass long output (a diff, a log, a report) by path, never pasted;
-  a new phase or review round of big work starts fresh work instead of
-  re-waking a thread with a large context (AGT-45).
-- A routine of an agent bound to a repository may also go on in a thread's
-  workspace of that repository (`where: reuse`); a workspace of any other
-  project stays refused.
-- Archiving an agent also archives the front-desk threads an earlier switch
-  of its model's provider left behind (AGT-51).
-- A closed work whose last card is a question card still shows «· closed» on
-  its last message card (AGT-127).
-- The same follow-up told to a worker twice within two minutes (a tool call
-  retried after a slow answer) reaches it once (AGT-46).
-- `bb agents set --health-notes` is gone (it decided nothing since 0.2.33);
-  agent files that still carry the field load as before (AGT-128).
-- protect-plugin: agents off the plugin team read the repository (git log,
-  diff, show, tag lists, `G="git -C …"; $G log`, rg, cat); only writes are
-  denied. Re-run `scripts/install-protect-plugin.sh`.
 
 ## 0.4.0 — features and fixes
 

@@ -697,13 +697,23 @@ const programIndex = (seg: string[]) => {
   return i;
 };
 
+/** Security 0.4.1 (medium): variables that change what later commands run. */
+const RISKY_VAR =
+  /^(PATH|HOME|XDG_[A-Z0-9_]*|GIT_[A-Z0-9_]*|PAGER|LD_[A-Z0-9_]*|DYLD_[A-Z0-9_]*|IFS|BASH_ENV|ENV|ZDOTDIR|SHELLOPTS|PS4)$/;
+
 export function readsOnly(seg: string[]): boolean {
   const i = programIndex(seg);
   const prog = seg[i];
   // NAME=value alone runs nothing (G="git -C <repo>"; $G log): the expanded
-  // command that uses it is judged as its own segment.
+  // command that uses it is judged as its own segment. But a variable the
+  // shell or git reads on its own (HOME → ~/.gitconfig with core.fsmonitor,
+  // PATH → a fake git, GIT_*) changes what the next "read" runs: not a read.
   if (prog === undefined)
-    return seg.every((w) => KEYWORDS.has(w) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(w));
+    return seg.every(
+      (w) =>
+        KEYWORDS.has(w) ||
+        (/^[A-Za-z_][A-Za-z0-9_]*=/.test(w) && !RISKY_VAR.test(w.slice(0, w.indexOf("=")))),
+    );
   if (seg.slice(0, i).some((w) => !KEYWORDS.has(w))) return false; // GIT_DIR=… git log
   const name = basename(prog);
   if (!READ_PROGRAMS.has(name)) return false;
