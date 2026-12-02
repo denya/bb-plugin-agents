@@ -18,6 +18,7 @@ import {
 } from "./exchange.ts";
 import { newRoutineId, newRunId, newTaskRef, sha256, wakeRefOf } from "./ids.ts";
 import { renderNotes } from "./notes.ts";
+import { pauseReason } from "./pause.ts";
 import { pluginTeamLine } from "./permission.ts";
 import { dropProbe, type ProbeArgs, planProbe, probeLine, storeProbe } from "./probes.ts";
 import {
@@ -960,7 +961,10 @@ export async function fireRoutine(
       rt.signal(slug, "routines");
     }
     return { status: "skipped", note, run: null, code };
-  };
+  }; // AGT-133: nothing starts under the emergency pause, whatever the cause.
+  const pausedWhy = pauseReason(rt, slug);
+  if (pausedWhy) return skipped(pausedWhy, "paused");
+
   if (!r) return { status: "skipped", note: "No such routine.", run: null, code: "missing" };
   if (record.agent.archivedAt) return skipped("The agent is archived.", "archived");
   if (r.paused === "blocked")
@@ -1461,6 +1465,32 @@ async function handleDue(rt: Runtime, slug: string, id: string, now: number): Pr
   if (!d) return;
   r.nextRunAt = d.next === null ? null : iso(d.next);
   await rt.store.saveRoutines(slug);
+  // AGT-133: under the emergency pause the occurrence is skipped with a row and
+  // the schedule moves on, so resuming brings no burst of missed runs.
+  const paused = pauseReason(rt, slug);
+  if (paused) {
+    const at = d.fire ?? (d.missed as number);
+    recordRun(file, {
+      id: newRunId(),
+      routine: r.id,
+      rev: r.rev,
+      slot: `${r.id}:${r.rev}:${iso(at)}`,
+      cause: "schedule",
+      scheduledFor: iso(at),
+      firedAt: iso(now),
+      task: null,
+      status: "skipped",
+      note: "emergency pause",
+    });
+    await rt.store.saveRoutines(slug);
+    if (r.trigger.type === "once") {
+      r.paused = "expired";
+      r.updatedAt = iso(now);
+      await rt.store.saveRoutines(slug);
+    }
+    rt.signal(slug, "routines");
+    return;
+  }
   // A one-time routine is spent by this occurrence, run or missed.
   const spend = async () => {
     if (r.trigger.type !== "once") return;

@@ -78,6 +78,8 @@ export const rpcContract = defineRpcContract({
       frontDeskProvider: z.string(),
       hindsight: z.enum(["off", "ok", "down"]),
       sections: z.array(z.object({ id: z.string(), name: z.string(), collapsed: z.boolean() })),
+      /** AGT-133: since when the emergency pause is on for all agents, or null. */
+      housePaused: z.string().nullable(),
     }),
     tags: () => ["agents"],
   },
@@ -193,6 +195,11 @@ export const rpcContract = defineRpcContract({
     }),
   },
   "agents.unarchive": { input: z.object({ slug }).strict(), output: json<AgentSummary>() },
+  /** AGT-133: the emergency pause for one agent (slug) or for all (slug null). */
+  "agents.pause": {
+    input: z.object({ slug: slug.nullable(), on: z.boolean() }).strict(),
+    output: ok,
+  },
   /** Deep archive of an archived agent: hidden everywhere, kept on disk (lib/deepArchive.ts). */
   "agents.delete": {
     input: z.object({ slug }).strict(),

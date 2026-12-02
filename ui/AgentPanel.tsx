@@ -1680,6 +1680,21 @@ function SettingsPart({ agent }: { agent: AgentSummary }) {
           ) : null}
           <DeleteAgent agent={agent} />
           {agent.archived ? null : (
+            // AGT-133: one switch stops this agent's routines, probes and new work.
+            <button
+              type="button"
+              className={btn}
+              onClick={() =>
+                void act(
+                  () => rpc.call("agents.pause", { slug: agent.slug, on: !agent.paused }),
+                  agent.paused ? "Resumed." : "Paused: no routine, probe or new work starts.",
+                )
+              }
+            >
+              {agent.paused ? "Resume routines and work" : "Pause routines and work"}
+            </button>
+          )}
+          {agent.archived ? null : (
             <button
               type="button"
               className={`${btn} hover:text-destructive-text`}

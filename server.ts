@@ -63,6 +63,7 @@ import {
   notesSave,
   starsList,
 } from "./lib/panel.ts";
+import { housePause, setAgentPause, setHousePause } from "./lib/pause.ts";
 import { peek } from "./lib/peek.ts";
 import { DEFAULT_PRESET, PRESETS } from "./lib/presets.ts";
 import { probeRunSettled, stopWaWatches, sweepProbes } from "./lib/probes.ts";
@@ -1173,6 +1174,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         frontDeskProvider: rt.settings.frontDeskProvider,
         hindsight: rt.memory?.status().state ?? "off",
         sections: store.sections.sections,
+        housePaused: housePause(rt),
       };
     },
     "agents.create": async (input) =>
@@ -1229,6 +1231,15 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     },
     "agents.archive": ({ slug }) => archiveAgent(rt, requireSlug(slug)),
     "agents.unarchive": ({ slug }) => unarchiveAgent(rt, requireSlug(slug)),
+    "agents.pause": async ({ slug, on }) => {
+      if (slug === null) setHousePause(rt, on);
+      else {
+        const s = requireSlug(slug);
+        await store.run(s, () => setAgentPause(rt, s, on));
+      }
+      bb.rpc.experimental_invalidateAll();
+      return { ok: true as const };
+    },
     "agents.delete": ({ slug }) => deleteAgent(rt, requireSlug(slug)),
     "chat.list": (input) => chatList(rt, { ...input, slug: requireSlug(input.slug) }),
     "chat.send": async (input) =>

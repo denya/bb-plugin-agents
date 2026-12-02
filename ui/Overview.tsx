@@ -26,6 +26,8 @@ interface SectionView {
 }
 
 export interface OverviewActions {
+  /** AGT-133: the emergency pause for all agents. */
+  pauseAll: (on: boolean) => void;
   move: (slug: string, sectionId: string | null) => void;
   archive: (slug: string) => void;
   markRead: (slug: string) => void;
@@ -143,7 +145,9 @@ export function AgentsOverview({
   order,
   onOpen,
   actions,
+  housePaused,
 }: {
+  housePaused: string | null;
   agents: readonly AgentSummary[];
   sections: readonly SectionView[];
   order: ListOrder;
@@ -182,6 +186,21 @@ export function AgentsOverview({
   return (
     <div className="h-full min-h-0 overflow-y-auto overflow-x-hidden">
       <div className="mx-auto w-full max-w-xl px-1 pb-[calc(1rem+var(--bb-content-bottom-inset,env(safe-area-inset-bottom)))] pt-2">
+        {housePaused ? (
+          <div className="mx-2 mb-2 flex items-center gap-2 rounded-lg border border-border px-3 py-2 text-sm">
+            <span className="min-w-0 flex-1">
+              Emergency pause: no routine, probe or new work starts. Your messages are still
+              answered.
+            </span>
+            <button
+              type="button"
+              className="shrink-0 rounded-md px-2 py-1 text-sm font-medium hover:bg-state-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              onClick={() => actions.pauseAll(false)}
+            >
+              Resume
+            </button>
+          </div>
+        ) : null}
         {summary ? <p className="px-3 pb-1 text-xs text-muted-foreground">{summary}</p> : null}
         <div className="px-2">
           <RoutinesWaitLine />
@@ -211,6 +230,16 @@ export function AgentsOverview({
         >
           New agent
         </button>
+        {housePaused ? null : (
+          // AGT-133: one switch for all agents; the banner above turns it off.
+          <button
+            type="button"
+            className="mx-3 mt-2 px-0 py-2 text-xs text-muted-foreground hover:text-destructive-text"
+            onClick={() => actions.pauseAll(true)}
+          >
+            Pause all routines and work
+          </button>
+        )}
         {archived.length > 0 ? (
           <section className="pt-3">
             <button
