@@ -418,6 +418,27 @@ describe("agents_task_start and agents_task_tell", () => {
     expect(rec.tasks.tasks[0]?.lastInstruction).toBe("Zip it and send it to Nora.");
   });
 
+  test("AGT-46: the same follow-up told twice within two minutes reaches the worker once", async () => {
+    const sends: unknown[] = [];
+    const { rt } = await fakeRuntime({ send: async (a: unknown) => sends.push(a) });
+    const rec = rt.store.require("s");
+    rec.tasks.tasks.push(prev());
+    await userTurn(rt);
+    const tell = () => tellTask(rt, "s", { ref: "t_prev", message: "Zip it.", mode: "queue" });
+    await tell();
+    const again = await tell();
+    expect(sends).toHaveLength(1);
+    expect(again.note).toContain("was not sent again");
+    // A different message goes; the same one after the window goes again.
+    await tellTask(rt, "s", { ref: "t_prev", message: "Also rename it.", mode: "queue" });
+    expect(sends).toHaveLength(2);
+    const t = rec.tasks.tasks[0] as { lastInstruction: string; lastInstructionAt?: string };
+    t.lastInstruction = "Zip it.";
+    t.lastInstructionAt = new Date(Date.now() - 3 * 60_000).toISOString();
+    await tell();
+    expect(sends).toHaveLength(3);
+  });
+
   test("a wake cannot move one task's approval to another through a tell", async () => {
     const { rt } = await fakeRuntime({ send: async () => undefined });
     const rec = rt.store.require("s");

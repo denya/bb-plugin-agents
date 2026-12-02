@@ -644,6 +644,9 @@ function requireTask(rt: Runtime, slug: string, ref: string): Task {
 }
 
 /** agents_task_tell. Inside the agent queue. */
+/** AGT-46: a repeat of the same follow-up within this window is not sent again. */
+const TELL_REPEAT_MS = 2 * 60_000;
+
 export async function tellTask(
   rt: Runtime,
   slug: string,
@@ -768,6 +771,14 @@ export async function tellTask(
     return { state: task.state };
   }
   refuseIfBrowserBusy(rt, slug, task);
+  // AGT-46 (B-036): the same follow-up told twice within two minutes (a tool
+  // call retried after a slow answer) reaches the worker once.
+  const repeatMs = task.lastInstructionAt ? Date.now() - Date.parse(task.lastInstructionAt) : NaN;
+  if (task.lastInstruction === args.message && repeatMs >= 0 && repeatMs < TELL_REPEAT_MS)
+    return {
+      state: task.state,
+      note: `The same message reached this work ${Math.round(repeatMs / 1000)} s ago; it was not sent again.`,
+    };
   // Every send names the model, because a model passed once stays the
   // thread's model. A pick on the worker's provider applies to this follow-up only.
   const pick = rt.store.require(slug).agent.frontDesk.turnPick;
@@ -798,6 +809,7 @@ export async function tellTask(
       rt.bb.log.warn(`show matter thread ${task.threadId}: ${String(e)}`),
     );
   task.lastInstruction = args.message;
+  task.lastInstructionAt = new Date().toISOString();
   await markRevived(rt, slug, task);
   await rt.store.saveTasks(slug);
   return pick && !usePick
