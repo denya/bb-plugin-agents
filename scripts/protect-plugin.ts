@@ -3125,7 +3125,9 @@ const MESSAGE_APIS =
 const MESSAGE_API = "a messaging API (bot, webhook or mail service)";
 /** Words of a tool that deletes the owner's data. */
 const DESTROY_WORDS =
-  /(^|[_-])(delete|trash|remove|clear|purge|wipe|destroy|erase|invalidate|unlink|drop|cancel|reset_?(database|db|all|data))(s|es)?([_-]|$)/i;
+  // Security on bfe345ef (medium): any server's expunge, permanent delete, emptied
+  // trash; a dot is a boundary (messages.delete).
+  /(^|[_.-])(delete|trash|remove|clear|purge|wipe|destroy|erase|invalidate|unlink|drop|cancel|expunge|permanent(ly)?|empty_?trash|reset_?(database|db|all|data))(s|es|d)?([_.-]|$)/i;
 
 /**
  * Owner 02.12: what routine lineage still may not do through an MCP tool (null:
@@ -4261,8 +4263,17 @@ export function bashTamper(raw: string, cwd: string, home: string): boolean {
           // A link made to the hook's folder (ln -s ~/.claude l) is a way to reach it.
           const t = srcs[0];
           if (t && !t.includes(DYN)) {
-            const c = canon(expand(t), baseC, home);
-            if (protectedPath(c, hc) || aboveProtected(c, hc)) return true;
+            // Security on bfe345ef (critical): a relative target is read from the
+            // link's own folder (ln -s ../.claude ../l2), and from the cwd as well.
+            const lf = canon(expand(dest), baseC, home);
+            let dirs = [baseC, dirname(lf)];
+            try {
+              if (srcs.length && statSync(lf).isDirectory()) dirs = [baseC, lf];
+            } catch {}
+            for (const d of dirs) {
+              const c = canon(expand(t), d, home);
+              if (protectedPath(c, hc) || aboveProtected(c, hc)) return true;
+            }
           }
         }
         if (P(dest)) return true;

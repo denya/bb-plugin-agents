@@ -80,4 +80,37 @@ test("low (R1): «публикуй» grants publish; «nothing to send» grants 
   expect(grantsOfItem("Не надо отправлять клиенту")).toEqual([]);
   expect(grantsOfItem("no need to send the email to Anna")).toEqual([]);
   expect(grantsOfItem("Отправь письмо Анне")).toContain("people");
+  // Security on bfe345ef (medium): a negation covers «or» lists, not what follows.
+  expect(grantsOfItem("do not send or post anything")).toEqual([]);
+  expect(grantsOfItem("never delete or wipe the files")).toEqual([]);
+  expect(grantsOfItem("Не отправляй или публикуй")).toEqual([]);
+  expect(grantsOfItem("do not delete anything and send the invoice to Anna")).toContain("people");
+});
+
+test("Security on bfe345ef: a link's relative target from its own folder; any server's expunge", () => {
+  mkdirSync(join(H, "work", "a"), { recursive: true });
+  const at = (command: string, cwd: string) =>
+    decide(
+      { tool_name: "Bash", tool_input: { command }, cwd } as never,
+      conf as never,
+      () => worker as never,
+      { projectId: "q", env: { BB_THREAD_ID: "thr_me1234" } },
+    );
+  expect(at("ln -s ../.claude ../l2", join(H, "work", "a"))).toMatch(TAMPER);
+  expect(at("ln -s ../../.claude l3", join(H, "work", "a"))).toMatch(TAMPER);
+  expect(at("ln -s ../README.md readme", join(H, "work", "a"))).toBeNull();
+  expect(sh(`mv ${H}/.bb/agents/a ${H}/.bb/agents/b`)).toMatch(TAMPER);
+  const tool = (n: string) =>
+    decide(
+      { tool_name: n, tool_input: {}, cwd: join(H, "work") } as never,
+      conf as never,
+      () => worker as never,
+      {
+        projectId: "q",
+        env: { BB_THREAD_ID: "thr_me1234" },
+      },
+    );
+  for (const n of ["mcp__x__expunge", "mcp__x__messages.delete", "mcp__x__empty_trash"])
+    expect([n, tool(n)]).toEqual([n, expect.stringMatching(/cannot be undone/)]);
+  expect(tool("mcp__x__list_messages")).toBeNull();
 });
