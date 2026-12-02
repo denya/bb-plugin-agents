@@ -1,7 +1,9 @@
 #!/bin/sh
 # Privacy guard (scripts/privacy-guard.ts --history): everything this push would
-# publish — every commit reachable from the pushed refs (messages, identities,
-# added lines, file names), every pushed tag (tagger, message) and the ref names.
+# publish — every commit of the pushed refs that the remote does not have yet
+# (messages, identities, added lines, file names), every pushed tag (tagger,
+# message) and the ref names. Published history is checked by a full run:
+#   bun scripts/privacy-guard.ts --history main $(git tag | sed 's#^#refs/tags/#')
 command -v bun >/dev/null 2>&1 || { echo "privacy guard: bun is not on PATH" >&2; exit 1; }
 guard="$(git rev-parse --show-toplevel)/scripts/privacy-guard.ts"
 zero=0000000000000000000000000000000000000000
@@ -13,4 +15,4 @@ while read -r local_ref local_sha remote_ref _; do
 done
 [ -z "$refs" ] && exit 0
 # shellcheck disable=SC2086
-exec bun "$guard" --history $refs
+exec bun "$guard" --history $refs --not "--remotes=$1"

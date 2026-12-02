@@ -289,8 +289,11 @@ export function scanHistory(
       return r.includes("..");
     }
   };
-  const hits = scanRange(refs.filter(exists), root, values);
-  for (const ref of refs) {
+  // rev-list options (--not, --remotes=…) pass through to the commit scan only.
+  const opts = refs.filter((r) => r.startsWith("--"));
+  const names = refs.filter((r) => !r.startsWith("--"));
+  const hits = scanRange([...names.filter(exists), ...opts], root, values);
+  for (const ref of names) {
     hits.push(...scanText(`ref ${ref}`, ref, values, []));
     if (/(?:^|[/_-])thr_[a-z0-9]{10}\b/.test(ref))
       hits.push(`ref ${ref}: a BB thread id in a ref name`);
