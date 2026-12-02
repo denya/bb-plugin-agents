@@ -1,14 +1,18 @@
 # Changelog
 
+## 0.4.8 — 2026-12-02
+
+- Security's review of 0.4.7 (high, medium): an agent sets up another agent (section, picture, tags, notes) only on the user's own fresh, clean command, delegates stay the user's alone, and a note an agent writes is marked as the agent's; `bb agents create --path/--project` from a worker counts only the user's message that started that work; a routine's sends through `gog … gmail send|reply|forward` (drafts too), msmtp, sendmail and mail over ssh pipes are caught.
+- Routine SQL also refuses json_each, json_tree, jsonb_each, jsonb_tree and carray as tables (hidden columns); release notify shows < and > of the section as ‹ › and exits 127 when it cannot start bb (Security's review of 0.4.7).
+
 ## 0.4.7 — 2026-12-02
 
 - An agent you tell to create another agent binds its folders and projects too: `bb agents create --path/--project` from an agent's front desk or its worker passes when your own message in that agent's chat asked for it (the running turn, or your message at most 6 h old behind a wake, a return of the agent's own request or its worker); routine runs, turns that read another thread, `bb agents say`, thread messages and work for another agent are still refused (AGT-226).
 - Owner's audit 02.12, third part (AGT-213): logging in with your saved login through an agent's browser is technical work, so a delegate's request covers it; applications, orders, payments and messages stay yours. An agent sets up another agent it created on your word (section, emoji, delegates, tags, notes) without your terminal; never its own settings and never from a routine run.
 - Security's audit of 0.4.5 (two medium, lows): in routine SQL a literal is never a qualifier (`ON a.chat_id = 'a'.chat_id` made a cartesian product) or the table after IN; replace, hex, group_concat, string_agg and char may not grow text inside one another (nested replace took 1.7 GB); bytecode, tables_used, completion and dbstat are refused (AGT-214).
 - Security's review of 0.4.6 (medium): in routine SQL each ON names the table it joins, a literal is at most 200 characters and never next to a dot (`IN main.'pragma_…'`), `||` is refused; char and hex may again sit inside other functions (AGT-214).
-- Security's audit of 0.4.7 (critical, medium): hex stays a text-growing function, so hex(hex(…)) is refused in routine SQL; json_each, json_tree, jsonb_each, jsonb_tree and carray are refused as tables too (hidden columns); an alias never spells a table name and a JOIN with an alias is named in its ON by that alias only; a literal over 200 characters is measured on its own.
-- Security's review of 0.4.7 (high, medium): an agent sets up another agent (section, picture, tags, notes) only on the user's own fresh, clean command, delegates stay the user's alone, and a note an agent writes is marked as the agent's; `bb agents create --path/--project` from a worker counts only the user's message that started that work; a routine's sends through `gog … gmail send|reply|forward` (drafts too), msmtp, sendmail and mail over ssh pipes are caught.
-- Each release tells the team agent «PR» (site and release log) its version, tag and CHANGELOG section after the push and tag (`scripts/release-notify.sh`, called by `scripts/release.sh`); a failed or hung notify (60 s) only prints a warning, and the section is quoted as data, not instructions, with its < and > shown as ‹ › (AGT-225).
+- Security's audit of 0.4.7 (critical, medium): hex stays a text-growing function, so hex(hex(…)) is refused in routine SQL; an alias never spells a table name and a JOIN with an alias is named in its ON by that alias only; a literal over 200 characters is measured on its own.
+- Each release tells the team agent «PR» (site and release log) its version, tag and CHANGELOG section after the push and tag (`scripts/release-notify.sh`, called by `scripts/release.sh`); a failed or hung notify (60 s) only prints a warning, and the section is quoted as data, not instructions (AGT-225).
 
 ## 0.4.6 — 2026-12-02
 
