@@ -133,3 +133,14 @@ test("Security 0.5.9 (medium): a recursive delete outside the work's folder is b
   expect(sh(`rm -rf ${H}/work/build`, worker)).toBeNull();
   expect(sh("rm -rf ./out /tmp/scratch", worker)).toBeNull();
 });
+
+test("Security's re-check (medium): the hook's thread memory is in its protected zone", () => {
+  for (const c of [
+    "rm -rf ~/.bb/protect-plugin-who",
+    "echo '{}' > ~/.bb/protect-plugin-who/thr_x.json",
+  ])
+    expect(sh(c, worker)).toContain("protect hook");
+  expect(call("Write", { file_path: `${H}/.bb/protect-plugin-who/thr_x.json` }, routine)).toContain(
+    "protect hook",
+  );
+});

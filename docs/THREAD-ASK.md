@@ -182,14 +182,15 @@ only 3 times an hour, so two parties cannot loop.
 - `src:thread:<id>`: title, status, whether a turn is running or waiting on
   the user, and the last turns (the user's input and the final answer), each
   cut to 600 characters, 3,000 in all. It reads at most the last 400 events.
-  Only threads bound to the calling agent (directly or inherited); every
-  other thread is refused, so 50 agents cannot read unbound client threads.
+  Any of the user's BB threads, bound to the calling agent or not (owner
+  02.12); read-only.
 - `src:claude:<id>` / `src:codex:<id>` (handles from `agents_find`): the last
   user and assistant text messages from the transcript's tail (at most 256 KB
-  read), with no tool calls or outputs, under the same caps. Only sessions
-  whose `cwd` is inside one of the agent's bound folders (realpath check), and
-  only from a handle `agents_find` returned (the path comes from its cache;
-  the id is validated). An agent with no bound folders reads no session. `.zst` rollouts are not read.
+  read), with no tool calls or outputs, under the same caps. Any of the user's
+  sessions (owner 02.12), only from a handle `agents_find` returned (the path
+  comes from its cache; the id is validated), only a `.jsonl` transcript under
+  `~/.claude/projects` or Codex's `sessions/` and `archived_sessions/`, opened
+  by its resolved path without following a symlink. `.zst` rollouts are not read.
 - Everything goes out scrubbed and wrapped in `<agents-peek>`, marked as data
   written by others.
 - Allowed in routine runs (they read). Refused in exchange turns, so client

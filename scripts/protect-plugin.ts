@@ -215,6 +215,11 @@ const ZONE_KIND: Record<string, Zone> = {
 
 export function zoneOf(p: string, conf: Conf): string | null {
   if (p.split("/").some((seg) => CONFIG_NAMES.has(seg))) return "agent configuration";
+  // Security's re-check of bcd31d31: the hook's own records (thread memory, grant records).
+  for (const d of [".bb/protect-plugin-who", ".bb/agents-work"]) {
+    const r = join(conf.home, d);
+    if (under(p, r) || p === r) return `the protect hook's records (${p})`;
+  }
   const { repos, agents, plugins } = roots(conf);
   for (const r of repos) if (under(p, r)) return "the Agents plugin repository";
   if (under(p, agents)) return "the agents folder";
@@ -825,6 +830,9 @@ const STATIC_MARKERS = [
   ".mcp.json",
   ".bb/agents",
   ".bb/plugins",
+  // Security's re-check of bcd31d31: the hook's own records are zones too.
+  ".bb/protect-plugin-who",
+  ".bb/agents-work",
 ];
 
 export function markers(conf: Conf): string[] {
@@ -3549,7 +3557,14 @@ export function recallWho(dir: string, thread: string, now = Date.now()): Who | 
     // Security's review of 0.5.9 (medium): a remembered answer never makes a thread the
     // user's ordinary one; with no agent in it, it is read as routine work.
     return who
-      ? { ...who, userApproved: false, grants: [], ...(who.agent ? {} : { routineOrigin: true }) }
+      ? {
+          ...who,
+          userApproved: false,
+          grants: [],
+          readArchives: [],
+          routineFolders: [],
+          ...(who.agent ? {} : { routineOrigin: true }),
+        }
       : null;
   } catch {
     return null;

@@ -2,6 +2,7 @@
 // the user's BB threads, or of a local Claude Code / Codex session (owner 02.12:
 // bound or not). Read-only: nothing is ever sent; secrets are masked by asText.
 
+import { constants } from "node:fs";
 import { open, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -109,7 +110,8 @@ export function sessionLineItem(line: Record<string, unknown>): PeekItem | null 
 }
 
 async function tailLines(path: string, bytes: number): Promise<Array<Record<string, unknown>>> {
-  const handle = await open(path, "r");
+  // Security's re-check of bcd31d31 (low): a symlink swapped in after realpath is not followed.
+  const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
   try {
     const size = (await handle.stat()).size;
     const length = Math.min(bytes, size);

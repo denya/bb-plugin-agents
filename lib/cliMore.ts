@@ -40,7 +40,7 @@ import { cliFire, cliToggle, pluginThread, RoutineCliError, routineRows } from "
 import { type ImportRow, importItems, importRoutines } from "./routines-import.ts";
 import type { Runtime } from "./runtime.ts";
 import { scrub } from "./scrub.ts";
-import { threadAgent, threadAgentDeep } from "./threadAgent.ts";
+import { refuseFromSpawnedThread, threadAgent, threadAgentDeep } from "./threadAgent.ts";
 import type { ExchangeRef, PublicEntry, UserEntry } from "./types.ts";
 import { gate } from "./verify.ts";
 import { waitingOfAgent } from "./waiting.ts";
@@ -395,6 +395,12 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
         const asked = Object.entries(options)
           .filter(([, v]) => v !== undefined && v !== false)
           .map(([k]) => k);
+        await refuseFromSpawnedThread(rt, ctx.threadId, () => {
+          throw new PluginCliError(
+            "Not from a thread an agent's work or a routine spawned: the agent's front desk or its direct work does this. Say so in your result.",
+            { code: "forbidden" },
+          );
+        });
         if (asked.every((k) => setup.includes(k)))
           refuseOtherAgentSetup(rt, ctx.threadId, slug, "An agent's settings");
         else refuseFromPluginThread(rt, ctx.threadId, "An agent's settings");
@@ -516,7 +522,15 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
       run: async ({ positionals, options }, ctx) => {
         const slug = needAgent(positionals.slug);
         const rest = (positionals.rest ?? []).join(" ").trim();
-        if (positionals.action === "add") refuseOtherAgentSetup(rt, ctx.threadId, slug, "Notes");
+        if (positionals.action === "add") {
+          await refuseFromSpawnedThread(rt, ctx.threadId, () => {
+            throw new PluginCliError(
+              "Not from a thread an agent's work or a routine spawned: the agent's front desk or its direct work does this. Say so in your result.",
+              { code: "forbidden" },
+            );
+          });
+          refuseOtherAgentSetup(rt, ctx.threadId, slug, "Notes");
+        }
         if (positionals.action === "rm") refuseFromPluginThread(rt, ctx.threadId, "Notes");
         if (positionals.action === "add") {
           // A note written from an agent's thread is that agent's, never «by the user».
