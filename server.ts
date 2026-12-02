@@ -28,7 +28,7 @@ import { deleteAgent, listDeleted, restoreAgent } from "./lib/deepArchive.ts";
 import { ask, drainReturns, exchangeRefusal, requestTimers } from "./lib/exchange.ts";
 import { find } from "./lib/find.ts";
 import { Hindsight, parseHeaders } from "./lib/hindsight.ts";
-import { newClientKey, sha256 } from "./lib/ids.ts";
+import { newClientKey, sha256, slugify } from "./lib/ids.ts";
 import { MemorySync } from "./lib/memsync.ts";
 import { migrateAll } from "./lib/migrate.ts";
 import {
@@ -76,6 +76,7 @@ import {
   decideEdit,
   listRoutines,
   onThreadFailed,
+  pluginThread,
   routineDo,
   routineRefusal,
   saveRoutine,
@@ -1599,6 +1600,25 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
             // Owner 02.12 (AGT-213): an agent creates agents on the user's request;
             // never from routine lineage (B-199's H6 now holds for routines only).
             refuseCreateFromRoutine(rt, ctx.threadId);
+            // Security 02.12: from an agent's thread, no bound folders or projects
+            // (the user binds them in the agent's settings) and no plugin-team name.
+            if (ctx.threadId && pluginThread(rt, ctx.threadId)) {
+              if ((options.project ?? []).length || (options.path ?? []).length)
+                throw new PluginCliError(
+                  "From an agent's thread a new agent starts with no bound folders or projects; the user binds them in its settings.",
+                  { code: "forbidden" },
+                );
+              const team = rt.settings.pluginTeam
+                .split(",")
+                .map((x) => x.trim().toLowerCase())
+                .filter(Boolean);
+              const wanted = (positionals.name ?? options.preset ?? "").trim().toLowerCase();
+              if (options.preset === "plugin-expert" || (wanted && team.includes(slugify(wanted))))
+                throw new PluginCliError(
+                  "From an agent's thread a new agent cannot take a plugin-team name or the plugin-expert preset.",
+                  { code: "forbidden" },
+                );
+            }
             const section = options.section
               ? rt.store.sections.sections.find(
                   (x) => x.name.toLowerCase() === (options.section ?? "").trim().toLowerCase(),
