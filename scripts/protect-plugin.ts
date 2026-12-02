@@ -2583,6 +2583,12 @@ export function bashTarget(
 ): Target[] {
   // Owner 02.12 07:51: a truly read-only command is never blocked, for anyone.
   if (readOnlyProblem(raw) === null) return [];
+  // Security's verdict on 59dc8f52 (low, R1): a read piped into tee or redirected to a
+  // file is judged by what it writes: only the hook's own files are refused.
+  if (readPipeTargets(raw))
+    return bashTamper(raw, cwd, conf.home)
+      ? [{ kind: "zone", what: "tamper: the protect hook's files or records", zone: "config" }]
+      : [];
   // Security's reviews of 0.5.9/0.5.10: the hook's own files, then the bans read off
   // the whole command (publishing, people, deletes outside the work's folder).
   const destroys: Target[] = [];
@@ -3319,7 +3325,7 @@ const BAN_DESTROY =
 // recoverable. Security's verdict on d6652923 (medium): the whole tool name, so
 // trash_messages_delete or archive_chat_and_delete stay destroy.
 const BAN_OK =
-  /^(clear_draft|remove_reaction|delete_draft|mark_as_read|mark_read|(un)?trash_(message|thread)s?|(un)?label_(message|thread)s?|update_(message|thread)_labels|apply_sensitive_(message|thread)_label|(un)?archive_(chat|thread|message)s?|notion-delete-pages)$/i;
+  /^(clear_draft|remove_reaction|delete_draft|mark_as_read|mark_read|(un)?trash_(message|thread)s?|(un)?label_(message|thread)s?|update_(message|thread)_labels|(un)?mark_(message|thread)_spam|apply_sensitive_(message|thread)_label|(un)?archive_(chat|thread|message)s?|notion-delete-pages)$/i;
 
 const SHELL_RE = /^(sh|bash|zsh|dash|ksh|fish)$/;
 
@@ -3341,7 +3347,9 @@ function unwrap(seg: string[]): { name: string; args: string[]; via: string[] } 
  */
 export function commandSegs(raw: string, depth = 0): string[][] {
   const out: string[][] = [];
-  for (const seg of lex(raw)) {
+  const segs = lex(raw);
+  let stdinShell = false;
+  for (const seg of segs) {
     out.push(seg);
     if (depth >= 4) continue;
     const r = unwrap(seg);
@@ -3350,7 +3358,18 @@ export function commandSegs(raw: string, depth = 0): string[][] {
       const k = r.args.findIndex((a) => /^-[a-zA-Z]*c[a-zA-Z]*$/.test(a));
       const body = k >= 0 ? r.args[k + 1] : undefined;
       if (body) out.push(...commandSegs(body, depth + 1));
+      // Security's verdict on 59dc8f52 (high): a shell with no -c and no script reads
+      // its code from stdin (echo '…' | sh, bash <<< '…', bash <<EOF).
+      else if (!noRedirects(r.args).some((a) => !a.startsWith("-"))) stdinShell = true;
     } else if (r.name === "eval") out.push(...commandSegs(r.args.join(" "), depth + 1));
+  }
+  if (stdinShell && depth < 4) {
+    for (const seg of segs)
+      for (const w of seg) if (/\s/.test(w)) out.push(...commandSegs(w, depth + 1));
+    for (const m of raw.matchAll(
+      /<<-?\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1[^\n]*\n([\s\S]*?)\n\s*\2\s*(\n|$)/g,
+    ))
+      out.push(...commandSegs(m[3] as string, depth + 1));
   }
   return out;
 }
@@ -3376,22 +3395,49 @@ function lineageEscape(raw: string, env: Record<string, string | undefined> = {}
   for (const seg of commandSegs(raw)) {
     const r = unwrap(seg);
     const prefix = r ? seg.slice(0, seg.length - r.args.length - 1) : seg;
-    if (prefix.some((w) => /^BB_THREAD_ID=/.test(w))) return true;
-    for (let e = 0; e < prefix.length; e++) {
-      if (basename(prefix[e] as string) !== "env") continue;
-      for (let k = e + 1; k < prefix.length; k++) {
-        const a = prefix[k] as string;
+    // Security's verdict on 59dc8f52 (medium, R1): this thread's own id is no change.
+    if (prefix.some((w) => /^BB_THREAD_ID=/.test(w) && w !== `BB_THREAD_ID=${me}`)) return true;
+    for (let e = 0; e < seg.length; e++) {
+      if (basename(seg[e] as string) !== "env") continue;
+      if (
+        !seg
+          .slice(0, e)
+          .every((w) => /^[A-Za-z_][A-Za-z0-9_]*=/.test(w) || WRAPPERS.has(basename(w)))
+      )
+        break;
+      let empty = false;
+      let k = e + 1;
+      for (; k < seg.length; k++) {
+        const a = seg[k] as string;
         if (a === "-" || /^-[a-zA-Z]*i[a-zA-Z]*$/.test(a) || a === "--ignore-environment")
-          return true;
-        if (/^(-u|--unset)$/.test(a) && prefix[k + 1] === "BB_THREAD_ID") return true;
-        if (/^(-uBB_THREAD_ID|--unset=BB_THREAD_ID)$/.test(a)) return true;
+          empty = true;
+        else if (/^(-u|--unset)$/.test(a)) {
+          if (seg[k + 1] === "BB_THREAD_ID") return true;
+          k++;
+        } else if (/^(-uBB_THREAD_ID|--unset=BB_THREAD_ID)$/.test(a)) return true;
+        else if (/^(-C|--chdir|-S|--split-string|-P)$/.test(a)) k++;
+        else if (a.startsWith("-")) continue;
+        else if (/^BB_THREAD_ID=/.test(a)) {
+          if (a !== `BB_THREAD_ID=${me}`) return true;
+        } else if (!/^[A-Za-z_][A-Za-z0-9_]*=/.test(a)) break;
       }
+      // An empty environment loses the thread id: only around a program that starts
+      // agent work (claude, codex, bb) or a shell.
+      const prog = basename(seg[k] ?? "");
+      if (
+        empty &&
+        (prog === "" ||
+          prog.includes(DYN) ||
+          /^(claude|codex|bb|sh|bash|zsh|dash|ksh|fish|env|xargs)$/.test(prog))
+      )
+        return true;
+      break;
     }
     if (!r) continue;
     if (r.name === "unset" && r.args.includes("BB_THREAD_ID")) return true;
     if (
       /^(export|declare|typeset|readonly|local)$/.test(r.name) &&
-      r.args.some((a) => /^BB_THREAD_ID(=|$)/.test(a))
+      r.args.some((a) => /^BB_THREAD_ID(=|$)/.test(a) && a !== `BB_THREAD_ID=${me}`)
     )
       return true;
     const isBb = r.name === "bb" || r.name.includes(DYN) || (!!cli && r.name === cli);
@@ -3585,6 +3631,29 @@ export function bashPublishes(cmd: string, cwd: string, conf: Conf): string | nu
   return null;
 }
 
+/** Programs find -exec may run that change nothing (Security's verdict on 59dc8f52). */
+const FIND_EXEC_READS = new Set([
+  "echo",
+  "printf",
+  "file",
+  "ls",
+  "stat",
+  "wc",
+  "grep",
+  "cat",
+  "head",
+  "tail",
+  "md5",
+  "shasum",
+  "sha256sum",
+  "basename",
+  "dirname",
+  "realpath",
+  "readlink",
+  "test",
+  "[",
+]);
+
 /** A recursive delete outside the work's own folders (rm -r, find -delete, rsync --delete). */
 export const DESTROY_WHAT = "a recursive delete outside the work's folder";
 
@@ -3656,8 +3725,12 @@ export function bashDestroys(
       base = d.includes(DYN) ? `/${DYN}` : canon(d, base, home);
       continue;
     }
-    if (prog === "rm" && ops.some((w) => /^-[a-zA-Z]*[rR]|^--recursive$/.test(w))) {
-      if (fed) return true; // operands from stdin: unknown
+    if (prog === "rm" && fed) return true; // operands from stdin: unknown, any number
+    if (prog === "rm" && !ops.some((w) => /^-[a-zA-Z]*[rR]|^--recursive$/.test(w))) {
+      // Security's verdict on 59dc8f52 (medium): a glob deletes many files at once; one
+      // named file is not a bulk delete.
+      if (ops.some((w) => /[*?[]/.test(w) && !w.startsWith("-") && outside(w, base))) return true;
+    } else if (prog === "rm") {
       if (ops.filter((w) => !w.startsWith("-")).some((w) => outside(w, base))) return true;
     } else if (prog === "find") {
       let k = 0;
@@ -3671,7 +3744,8 @@ export function bashDestroys(
         ops.some(
           (w, j) =>
             /^-(exec|execdir|ok|okdir)$/.test(w) &&
-            /^(rm|rmdir|unlink|shred|sh|bash|zsh|dash)$/.test(basename(ops[j + 1] ?? "")),
+            !FIND_EXEC_READS.has(basename(ops[j + 1] ?? "")) &&
+            !READ_PROGRAMS.has(basename(ops[j + 1] ?? "")),
         );
       if (deletes && (roots.length ? roots : ["."]).some((w) => outside(w, base))) return true;
     } else if (prog === "rsync" && ops.some((w) => w.startsWith("--delete"))) {
@@ -3762,6 +3836,33 @@ export function tamperHit(what: string, home: string): boolean {
 }
 
 /**
+ * A pipe of programs that only read, plus tee and redirects: the files it writes
+ * (null when some segment does more than read).
+ */
+export function readPipeTargets(raw: string): string[] | null {
+  const segs = lex(raw);
+  if (!segs.length) return null;
+  const targets: string[] = [];
+  const pure = segs.every((g) => {
+    for (let k = 0; k < g.length; k++) {
+      const w = g[k] as string;
+      if (/^[0-9&]*>>?$/.test(w)) targets.push(g[k + 1] ?? "");
+      else if (/^[0-9&]*>>?[^&]/.test(w)) targets.push(w.replace(/^[0-9&]*>>?/, ""));
+    }
+    if (basename(g[programIndex(g)] ?? "") === "tee") {
+      targets.push(...noRedirects(g.slice(programIndex(g) + 1)).filter((a) => !a.startsWith("-")));
+      return true;
+    }
+    return readsOnly(g);
+  });
+  // A cd moves where relative targets land, a glob may name the hook's files: the
+  // full check reads those.
+  if (segs.some((g) => /^(cd|pushd)$/.test(basename(g[programIndex(g)] ?? "")))) return null;
+  if (targets.some((t) => /[*?[]/.test(t))) return null;
+  return pure ? targets : null;
+}
+
+/**
  * Security's review of 0.5.10 (critical): a shell command that writes a protected file
  * or record, or deletes/moves a folder above one, by every path it names — absolute,
  * ~, or relative to the cwd or to a leading `cd` — including paths inside -c/-e code.
@@ -3770,17 +3871,31 @@ export function tamperHit(what: string, home: string): boolean {
 export function bashTamper(raw: string, cwd: string, home: string): boolean {
   // Security's verdict on 04a71134 (medium): a pipe of programs that only read, with
   // no redirect into a file, writes nothing (cat ~/.claude/settings.json | head).
-  const segs = lex(raw);
-  if (
-    segs.length &&
-    segs.every((s) => readsOnly(s) && !s.some((w) => /^[0-9&]*>/.test(w) && w !== ">&"))
-  )
-    return false;
+  // Security's verdict on 59dc8f52 (low, R1): only the write targets of such a pipe
+  // count (cat ~/.claude/settings.json | tee /tmp/x, … > /tmp/x).
   const h = normLow(home);
   const hc = canon(home, "/", home);
+  const targets = readPipeTargets(raw);
+  if (targets) {
+    const base0 = cwd || "/";
+    const bad = (t: string) => {
+      if (!t || t.includes(DYN)) return !!t;
+      const x = t.replace(/^~(?=\/|$)/, home);
+      const c = normLow(x.startsWith("/") ? x : join(base0, x));
+      const r = canon(x, base0, home);
+      return (
+        protectedPath(c, h) || protectedPath(r, hc) || aboveProtected(c, h) || aboveProtected(r, hc)
+      );
+    };
+    if (!targets.some(bad)) return false;
+    return true;
+  }
   const expand = (t: string) =>
     t.replace(/^~(?=\/|$)/, home).replace(/^\$\{?HOME\}?(?=\/|$)/, home);
-  const delMove = /(^|[\s;&|(])(rm|mv|rmdir|unlink|trash|rsync|find|shred|truncate)\b/.test(raw);
+  const DEL_MOVE = /^(rm|mv|rmdir|unlink|trash|rsync|find|shred|truncate)$/;
+  const delMove =
+    /(^|[\s;&|(])(rm|mv|rmdir|unlink|trash|rsync|find|shred|truncate)\b/.test(raw) ||
+    commandSegs(raw).some((g) => DEL_MOVE.test(unwrap(g)?.name ?? ""));
   // A glob that could name a protected file or record (~/.bb/protect*/thr_x.json).
   const reps = (x: string) => [
     `${x}/.claude/hooks/protect-plugin.ts`,
@@ -4152,6 +4267,10 @@ export function selfTest(home = "/self-test-home"): boolean {
   return denied.every((x) => x !== null) && allowed.every((x) => x === null);
 }
 
+/** Words of the three bans and the hook's files, for a call the hook could not parse. */
+const CRUDE_BAN =
+  /protect-plugin|\.claude|agents-work|tasks\.json|agent\.json|\b(rm|rmdir|mv|send|reply|forward|post|publish|push|delete|drop|truncate|purge|osascript|curl|wget|gh|vercel|npm|bb)\b/i;
+
 if (import.meta.main && process.argv.includes("--self-test")) process.exit(selfTest() ? 0 : 1);
 
 if (import.meta.main) {
@@ -4181,6 +4300,10 @@ if (import.meta.main) {
       w = who();
     } catch {}
     if (w && w.agent === null && !w.routineOrigin) process.exit(0);
+    // Security's verdict on 59dc8f52 (low, R2): with no answer about the thread only
+    // the bans and the hook's files may stop it, read here off the call's text.
+    if (!w && !CRUDE_BAN.test(JSON.stringify(input.tool_input ?? {}) + (input.tool_name ?? "")))
+      process.exit(0);
     console.error(
       "Denied by protect-plugin: the hook could not read this call; write it more simply.",
     );

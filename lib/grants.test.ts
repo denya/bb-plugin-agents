@@ -142,3 +142,9 @@ test("Security's verdict on 04a71134 (medium): a negated action grants nothing",
   expect(grantsOfItem("Send the report to the client, do not delete anything")).toEqual(["people"]);
   expect(grantsOfItem("отправь отчёт клиенту")).toEqual(["people"]);
 });
+
+test("Security's verdict on 59dc8f52 (low, R1): UI work that also sends to someone named grants people", async () => {
+  const { grantsOfItem } = await import("./grants.ts");
+  expect(grantsOfItem("Build the form UI and send it to Maria")).toEqual(["people"]);
+  expect(grantsOfItem("send button styling")).toEqual([]);
+});

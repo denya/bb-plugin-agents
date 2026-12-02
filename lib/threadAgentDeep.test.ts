@@ -2,7 +2,7 @@
 // agent, never as the user's own ordinary thread.
 import { expect, test } from "bun:test";
 import { fakeRuntime } from "./fakes.ts";
-import { threadAgentDeep } from "./threadAgent.ts";
+import { DEEP_LIMIT, threadAgentDeep } from "./threadAgent.ts";
 
 test("a subthread of an agent's worker inherits the agent and its bans; the user's own subthread stays ordinary", async () => {
   const parents: Record<string, string | null> = {
@@ -68,7 +68,7 @@ test("a parent cycle is routine work, not an ordinary thread", async () => {
 
 test("a chain deeper than the walk limit is routine work; a short chain of the user's own threads stays ordinary", async () => {
   const deep: Record<string, string | null> = {};
-  for (let i = 0; i < 40; i++) deep[`thr_d${i}`] = `thr_d${i + 1}`;
+  for (let i = 0; i < DEEP_LIMIT + 8; i++) deep[`thr_d${i}`] = `thr_d${i + 1}`;
   const rt = await chain(deep);
   expect((await threadAgentDeep(rt, "thr_d0")).routineOrigin).toBe(true);
   const own: Record<string, string | null> = {};

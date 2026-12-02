@@ -32,6 +32,10 @@ const REMOVE_PERSON =
 const NEGATED =
   /\b(do\s+not|don['’]?t|never|not|no|without)\s+((the|a|an|any|to|be)\s+)?[\p{L}-]+|(?<![\p{L}\p{N}_])(не|без|нельзя)\s+([\p{L}-]+)/giu;
 
+/** Security's verdict on 59dc8f52 (low, R1): a send to someone named is a send, UI or not. */
+const ADDRESSEE =
+  /\b(send|e-?mail|forward|reply|message|text)\b[^.]{0,60}\bto\s+(the\s+)?(\p{Lu}\p{Ll}|client|customer|\S+@)|(?<![\p{L}\p{N}_])(отправ|перешл|напиш)[\p{L}]*[^.]{0,60}(клиент|\p{Lu}\p{Ll})/u;
+
 export function grantsOfItem(text: string): Grant[] {
   const t = text.normalize("NFC").replace(NEGATED, " ");
   const out: Grant[] = [];
@@ -39,7 +43,7 @@ export function grantsOfItem(text: string): Grant[] {
   // Names need their capital letter; verbs match in any case.
   if (
     (PEOPLE.test(t) || PEOPLE.test(t.toLowerCase())) &&
-    !UI_WORK.test(t) &&
+    (!UI_WORK.test(t) || ADDRESSEE.test(t)) &&
     !out.includes("people")
   )
     out.push("people");

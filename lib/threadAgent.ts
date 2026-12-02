@@ -93,7 +93,7 @@ export function threadAgent(rt: Runtime, threadId: string): ThreadAgent {
  * How far up threadAgentDeep walks parentThreadId. Larger than PARENT_DEPTH, so a
  * deep chain of the user's own threads still reaches its root and stays ordinary.
  */
-export const DEEP_LIMIT = 32;
+export const DEEP_LIMIT = 256;
 
 export type DeepAgent = ThreadAgent & {
   /** BB did not say whose the thread is (lookup failed, a cycle, too deep). */
@@ -158,8 +158,9 @@ export async function threadAgentDeep(rt: Runtime, threadId: string): Promise<De
  * given refusal when the thread is routine work or descends from an agent's work.
  * Security's verdict on 0.5.9 (critical; PRINCIPLES 19): a lookup BB does not answer
  * never refuses: the thread may be the user's own, and no failure blocks it.
- * Security's verdict on 04a71134 (low): a chain BB answers but that never reaches a
- * root (a cycle, deeper than DEEP_LIMIT) is not the user's own: it is refused.
+ * Security's verdicts on 04a71134 and 59dc8f52 (low, R2): the walk goes DEEP_LIMIT
+ * (256) ancestors deep, so an agent above a long chain is found and refused; a cycle
+ * or a longer chain with no agent or routine on it is never refused.
  */
 export async function refuseFromSpawnedThread(
   rt: Runtime,
@@ -168,7 +169,6 @@ export async function refuseFromSpawnedThread(
 ): Promise<void> {
   if (!threadId) return;
   const who = await threadAgentDeep(rt, threadId).catch(() => null);
-  if (!who || who.unresolvedBy === "error") return;
-  if (who.unresolved) refuse();
+  if (!who || who.unresolved) return;
   if (who.routineOrigin || (who.agent && threadAgent(rt, threadId).agent === null)) refuse();
 }
