@@ -1151,16 +1151,47 @@ const BUN_SCRIPTS = new Set(["check", "build", "test", "lint", "typecheck"]);
 
 /**
  * Code work a plugin-team routine bound to the repository may do there beyond
- * the routine allowlist: bb (any subcommand), git fetch / pull --ff-only from
- * origin, and the repository's own tooling. Never -c, a URL or another remote.
+ * the routine allowlist: the bb subcommands of BB_ALLOWED, git fetch / pull
+ * --ff-only from origin, and the repository's own tooling. Never -c, a URL or
+ * another remote.
  */
+/**
+ * Security 0.4.2 (high): bb commands a bound routine may run: its own work and
+ * the board, and reads. Never `bb plugin …` (reload, install), `bb thread tell`,
+ * `bb agents say|set|pause|resume|…`, which reach other threads or the plugin.
+ */
+const BB_ALLOWED: Record<string, ReadonlySet<string> | true> = {
+  status: true,
+  guide: true,
+  tasks: true,
+  agents: new Set([
+    "progress",
+    "handoff",
+    "result",
+    "status",
+    "tasks",
+    "list",
+    "stats",
+    "routines",
+  ]),
+  thread: new Set(["show", "list", "wait", "status", "read"]),
+};
+
+function bbAllowed(args: string[]): boolean {
+  const words = args.filter((a) => !a.startsWith("-"));
+  const top = words[0] ?? "";
+  const allow = BB_ALLOWED[top];
+  if (!allow) return false;
+  return allow === true || allow.has(words[1] ?? "");
+}
+
 function boundCode(seg: string[]): boolean {
   const pi = programIndex(seg);
   const prog = seg[pi];
   if (prog === undefined || prog.includes("/") || prog.includes(DYN)) return false;
   if (seg.slice(0, pi).some((a) => !KEYWORDS.has(a))) return false;
   const [name, ...args] = noRedirects(seg.slice(pi));
-  if (name === "bb") return true;
+  if (name === "bb") return bbAllowed(args);
   if (name === "bun")
     return (args[0] === "run" && BUN_SCRIPTS.has(args[1] ?? "")) || args[0] === "test";
   if (name === "bunx") return args[0] === "biome" || args[0] === "tsc";
@@ -1304,14 +1335,35 @@ function commandTargets(cmd: string, cwd: string, conf: Conf, unsandboxed: boole
   }
   if (dynBase && writes)
     out.push({ kind: "zone", what: `a folder the hook cannot read (cd ${dynBase})` });
-  // Code work of a bound routine only where every folder the command works in
-  // (the cwd, or each cd / git -C target) is the repository or a worktree.
-  const workIn = bases.length > 1 ? bases.slice(1) : bases;
+  // Code work of a bound routine only where every segment works in the
+  // repository or a worktree (Security 0.4.2, high): each segment's own folder
+  // (the cwd after the cd before it, or its git -C target), not the last target
+  // alone, so `cmd; git -C <repo> status` does not make `cmd` repo work.
+  const segDirs: string[] = [];
+  let cur = cwd;
+  for (const seg of all) {
+    const i = programIndex(seg);
+    const prog = seg[i] ? basename(seg[i] as string) : "";
+    if (!prog) continue;
+    if ((prog === "cd" || prog === "pushd") && seg[i + 1]) {
+      cur = canon(seg[i + 1] as string, cur, conf.home);
+      continue;
+    }
+    let dir = cur;
+    if (prog === "git")
+      for (let k = 0; k + 1 < seg.length; k++)
+        if (/^(-C|--git-dir|--work-tree)$/.test(seg[k] as string))
+          dir = canon(seg[k + 1] as string, cur, conf.home);
+    segDirs.push(dir);
+  }
   const inRepo =
     !dynBase &&
-    workIn.every((b) => ZONE_KIND[zoneOf(canon(b, "/", conf.home), conf) ?? ""] === "repo");
+    (segDirs.length ? segDirs : [cwd]).every(
+      (b) => ZONE_KIND[zoneOf(canon(b, "/", conf.home), conf) ?? ""] === "repo",
+    );
   const code = inRepo ? { routineCode: true } : {};
-  if (BB_PLUGIN.test(cmd)) out.push({ kind: "zone", what: "bb plugin commands", ...code });
+  // Never code work: bb plugin commands reach the live plugin (Security 0.4.2, high).
+  if (BB_PLUGIN.test(cmd)) out.push({ kind: "zone", what: "bb plugin commands" });
   const zoneHits = (word: string): Target[] => {
     const hits: Target[] = [];
     for (const cand of candidates(word))

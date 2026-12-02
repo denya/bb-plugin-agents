@@ -318,10 +318,14 @@ test("finding 5: existing work counts by the folders its plan recorded, not its 
 });
 
 test("a routine of the agent bound to the repo may go on in a thread's workspace of that repo, not of another", async () => {
-  const { rt, store } = await world();
+  const { rt, store, f } = await world();
+  const REPO_PATH = () => f.repo;
+  const OTHER_PATH = () => f.other;
   const threads: Record<string, { projectId: string; environmentId: string }> = {
     thr_inrepo01: { projectId: "proj_repo", environmentId: "env_repo" },
     thr_other001: { projectId: "proj_other", environmentId: "env_other" },
+    // Security 0.4.2 (high): the repo's project, but an unmanaged folder outside it.
+    thr_loose001: { projectId: "proj_repo", environmentId: "env_loose" },
   };
   const sdk = rt.sdk as unknown as Record<string, Record<string, unknown>>;
   sdk.threads = {
@@ -331,7 +335,11 @@ test("a routine of the agent bound to the repo may go on in a thread's workspace
   };
   sdk.environments = {
     ...sdk.environments,
-    get: async () => ({ status: "ready", lifecycle: { phase: "active" } }),
+    get: async ({ environmentId }: { environmentId: string }) => ({
+      status: "ready",
+      lifecycle: { phase: "active" },
+      path: environmentId === "env_repo" ? REPO_PATH() : OTHER_PATH(),
+    }),
     list: async () => [],
   };
   store.require("s").tasks.tasks.push({ ...run });
@@ -355,6 +363,7 @@ test("a routine of the agent bound to the repo may go on in a thread's workspace
     } as unknown as Task);
   expect(await plan("src:thread:thr_inrepo01")).not.toBeTypeOf("string");
   expect(await plan("src:thread:thr_other001")).toBe(ROUTINE_CODE_BAN);
+  expect(await plan("src:thread:thr_loose001")).toBe(ROUTINE_CODE_BAN);
   // An agent with no bound repository: reuse stays refused at the gate.
   store.require("s").agent.bindings = [];
   expect(start("src:thread:thr_inrepo01")).toBe(ROUTINE_CODE_BAN);

@@ -727,7 +727,9 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
         "Emergency pause (AGT-133): no routine, probe or new work starts for an agent, or for all with --all; the user's own messages are still answered",
       positionals: [{ name: "slug", description: "Agent slug (or --all)", required: false }],
       options: { all: { type: "boolean", description: "Every agent (the house switch)" }, json },
-      run: async ({ positionals, options }) => {
+      run: async ({ positionals, options }, ctx) => {
+        // Security 0.4.2 (low): a worker or front desk cannot pause the house.
+        refuseFromPluginThread(rt, ctx.threadId, "The emergency pause");
         if (options.all) setHousePause(rt, true);
         else {
           if (!positionals.slug) throw new Error("Name an agent, or pass --all.");

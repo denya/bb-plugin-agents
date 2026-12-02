@@ -936,8 +936,7 @@ test("a bound team routine may run bb, git fetch, local git and the repo's tooli
   const unbound = { ...forgeRoutine, routineFolders: [] };
   const nonTeam = { ...moversRoutine, routineFolders: [XREPO] };
   const allowed = [
-    "bb plugin reload agents",
-    "bb plugin build",
+    "bb agents progress done",
     "bb agents list",
     "bb tasks list",
     "git fetch origin",
@@ -986,8 +985,19 @@ test("a bound team routine may run bb, git fetch, local git and the repo's tooli
     "echo x > .claude/settings.json",
     `echo x > ${X}/.bb/agents/lead/x.md`,
     "echo x > .githooks/pre-commit",
+    // Security 0.4.2 (high): bb only for its own work and reads.
+    "bb plugin reload agents",
+    "bb plugin build",
+    "bb thread tell thr_xxxxxxxxxx hi",
+    "bb agents say lead hi",
+    "bb agents pause --all",
   ])
     expect(sh(c, bound, false, XREPO)).toBe(2);
+  // Security 0.4.2 (high): code work outside the repository is not made repo work
+  // by a git -C into it later on the same line.
+  expect(sh(`bun run check; git -C ${XREPO} status`, bound, false, WORK)).toBe(2);
+  expect(sh(`bun run check && cd ${XREPO} && git status`, bound, false, WORK)).toBe(2);
+  expect(sh(`cd ${XREPO} && bun run check; git -C ${XREPO} status`, bound, false, WORK)).toBe(0);
   expect(sh("bun run check", bound, true, XREPO)).toBe(2); // outside the sandbox
   expect(sh("bb plugin reload agents", bound, false, `${X}/work`)).toBe(2); // not in the repo
   expect(sh("bun run check", bound, false, `${X}/work`)).toBe(2);

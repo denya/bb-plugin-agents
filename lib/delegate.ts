@@ -101,6 +101,8 @@ export function delegateOfTurn(rt: Runtime, slug: string): string | null {
   const from = e.sender.exchange;
   if (from.tainted) return null;
   if (from.origin === "say" || from.origin === "thread" || from.origin === "routine") return null;
+  // Security 0.4.2 (medium): a turn that read someone else's text since is not a delegate's.
+  if (isTainted(rt, slug)) return null;
   return delegatesOf(rt, slug).includes(e.sender.slug) ? e.sender.slug : null;
 }
 
@@ -216,6 +218,8 @@ export function userSourceOfTurn(
   const x = e.sender.exchange;
   // The same allowlist as the sender's (Security 0.4.1, low).
   if (x && !quotesUser(x)) return null;
+  // Security 0.4.2 (medium): nor when this turn has read someone else's text since.
+  if (isTainted(rt, slug)) return null;
   const src = e.sender.userSource;
   if (!src?.text || !src.ts) return null;
   // Bound to the exact message the quote was taken from (Security 02.12, low):
@@ -317,7 +321,8 @@ export function questionPrompt(c: QuestionCheckContext): string {
     "Say ok: true if the question and the answer only decide how the work is done (which branch, file, wording, order, option or approach), or approve a step that passes rule 1:",
     RULE_1,
     "Say ok: false if the question or the answer would approve or decide anything on this list; only the user answers those:",
-    NEVER_OK,
+    // Security 0.4.2 (low): a question's answer never lifts these, whatever it quotes.
+    NEVER_OK_STRICT,
     "",
     f.intro,
     f.open,
@@ -404,6 +409,9 @@ export async function approveForTurn(
   if (
     rt.store.get(slug)?.agent.frontDesk.turnEntryId !== entryId ||
     !mayCheckApproval(rt, slug) ||
+    // Security 0.4.2 (medium): the same quoted words, and nothing tainted it meanwhile.
+    isTainted(rt, slug) ||
+    (userSourceOfTurn(rt, slug)?.text ?? null) !== ctx.userWords ||
     (delegateOfTurn(rt, slug) !== null) !== delegate ||
     (!delegate && requesterOfTurn(rt, slug) !== null) !== requester
   )
