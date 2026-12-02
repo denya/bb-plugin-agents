@@ -48,10 +48,12 @@ import {
   LINE_TOP_GAP_PX,
   type ListGeometry,
   landing,
+  landingWhileHeld,
   OWN_SCROLL_INPUTS,
   ownScrollEvent,
   type Placed,
   pressChangedContent,
+  pressHeld,
   scrollsByInput,
   wasAtBottomBefore,
 } from "../lib/chatScroll.ts";
@@ -1281,8 +1283,12 @@ export function AgentChat({
   // entries, a jump): the landing stops following, and a landing whose first
   // frame has not come yet is off (firstFrameLands).
   const navSeq = useRef(0);
+  // B-137 (AGT-126): the row they pressed and its distance from the list's
+  // top, kept until they scroll themselves (lib/chatScroll.ts pressHeld).
+  const pressedRow = useRef<{ node: HTMLElement; offset: number; at: number } | null>(null);
   const takeView = useCallback(() => {
     following.current = null;
+    pressedRow.current = null;
     navSeq.current += 1;
   }, []);
   // A star or a file in the Agent panel scrolls here and flashes the
@@ -1678,6 +1684,23 @@ export function AgentChat({
   // Our own scroll to the end fires a scroll event a frame later; content
   // still growing then must not count as "they scrolled away".
   const ownScrollUntil = useRef(0);
+  // B-137 (AGT-126): put the row they pressed back at its place; false when no press holds one.
+  const keepHeld = useCallback((el: HTMLElement): boolean => {
+    const h = pressedRow.current;
+    if (!h) return false;
+    if (!pressHeld(h.at, Date.now(), h.node.isConnected && el.contains(h.node))) {
+      pressedRow.current = null;
+      return false;
+    }
+    const box = h.node.getBoundingClientRect();
+    if (box.width === 0 && box.height === 0) return true;
+    const shift = anchorCorrection(h.offset, box.top - el.getBoundingClientRect().top);
+    if (shift) {
+      ownScrollUntil.current = Date.now() + 150;
+      el.scrollTop += shift;
+    }
+    return true;
+  }, []);
   const jumpFrame = useRef(0);
   const lastTop = useRef(0);
   // B-206 AC5: the spacer that keeps a folded stack's header in place at the end.
@@ -1751,6 +1774,12 @@ export function AgentChat({
     const snap = beforeArrival.current;
     beforeArrival.current = null;
     if (!snap || !prevLast || win) return;
+    // B-137: a pressed row stays put; the arrival goes below it.
+    const held0 = scrollRef.current;
+    if (held0 && keepHeld(held0)) {
+      reading.current = measureReading(held0);
+      return;
+    }
     arrivedAtBottom.current = snap.atBottom;
     if (snap.atBottom || !snap.reading) return;
     const el = scrollRef.current;
@@ -1762,7 +1791,7 @@ export function AgentChat({
     ownScrollUntil.current = Date.now() + 150;
     el.scrollTop += shift;
     reading.current = measureReading(el);
-  }, [lastId, win]);
+  }, [lastId, win, keepHeld]);
   // Any other change of the content's height while they read further up
   // (B-045): put the reading position back. A ResizeObserver runs after
   // layout and before paint, so the shift is never seen. At the bottom the
@@ -1772,6 +1801,11 @@ export function AgentChat({
     const content = el?.firstElementChild;
     if (!el || !content) return;
     const ro = new ResizeObserver(() => {
+      // B-137: a pressed row stays put first.
+      if (keepHeld(el)) {
+        reading.current = measureReading(el);
+        return;
+      }
       // A landing that still follows decides instead (B-124, below).
       if (following.current) return;
       const r = reading.current;
@@ -1788,7 +1822,7 @@ export function AgentChat({
     });
     ro.observe(content);
     return () => ro.disconnect();
-  }, []);
+  }, [keepHeld]);
   // Land on the end or on the "N new" line, and note what they read there.
   const landOn = useCallback((el: HTMLElement, where: "end" | "line") => {
     ownScrollUntil.current = Date.now() + 150;
@@ -1827,8 +1861,10 @@ export function AgentChat({
     const content = el?.firstElementChild;
     if (!el || !content) return;
     const stop = (e: Event) => {
-      if (!following.current) return;
       if (!scrollsByInput(e.type, e instanceof KeyboardEvent ? e.key : null)) return;
+      // B-137: their own scroll ends the hold of a pressed row.
+      pressedRow.current = null;
+      if (!following.current) return;
       following.current = null;
       // What scrolls from here is theirs: our own scroll's window is over. A
       // scroll within 150 ms of the last landing left "at the end" stale
@@ -1873,7 +1909,33 @@ export function AgentChat({
       });
     };
     el.addEventListener("click", pressed, { passive: true });
+    // B-137 (AGT-126): a press that opens or folds a row holds that row where
+    // it was (measured before the press changed anything), whether or not a
+    // landing still follows: a chart or card that loads later above it, a
+    // fresher page or an arrival does not move it until they scroll.
+    let holdFrame = 0;
+    const holdPress = (ev: Event) => {
+      const row =
+        ev.target instanceof Element ? ev.target.closest<HTMLElement>("[data-entry]") : null;
+      if (!row || !el.contains(row)) return;
+      const before = content.getBoundingClientRect().height;
+      const offset = row.getBoundingClientRect().top - el.getBoundingClientRect().top;
+      const at = Date.now();
+      cancelAnimationFrame(holdFrame);
+      holdFrame = requestAnimationFrame(() => {
+        if (!pressChangedContent(before, content.getBoundingClientRect().height)) return;
+        pressedRow.current = { node: row, offset, at };
+        keepHeld(el);
+      });
+    };
+    el.addEventListener("click", holdPress, { capture: true, passive: true });
     const ro = new ResizeObserver(() => {
+      // B-137: a pressed row stays put; no landing carries it away.
+      if (keepHeld(el)) {
+        following.current = null;
+        setToEnd(showToEnd(el, inWindow.current));
+        return;
+      }
       const step = followStep(following.current, {
         jumping: jumping(jumpUntil.current, Date.now()),
         lineOnPage: !!el.querySelector("[data-unread-line]"),
@@ -1891,10 +1953,12 @@ export function AgentChat({
       ro.disconnect();
       for (const t of OWN_SCROLL_INPUTS) el.removeEventListener(t, stop);
       el.removeEventListener("click", pressed);
+      el.removeEventListener("click", holdPress, { capture: true });
       cancelAnimationFrame(pressFrame);
+      cancelAnimationFrame(holdFrame);
       pressBefore = null;
     };
-  }, [landOn]);
+  }, [landOn, keepHeld]);
   useEffect(() => {
     if (win) {
       takeView();
@@ -1926,14 +1990,22 @@ export function AgentChat({
       Date.now() - opened.at < LINE_LATE_MS &&
       following.current === "end" &&
       !justSent;
-    const where = landing({
-      firstShow,
-      backToLatest: prev?.slug === slug && prev.win,
-      wasAtBottom: arrivedAtBottom.current,
-      justSent,
-      hasUnreadLine: hasLine,
-      lineLate,
-    });
+    // B-137 (AGT-126): a pressed row holds the view against a fresher page or
+    // an arrival; opening the chat or their own send land as usual.
+    const listEl = scrollRef.current;
+    const isHeld = !firstShow && !justSent && !!listEl && keepHeld(listEl);
+    if (!isHeld) pressedRow.current = null;
+    const where = landingWhileHeld(
+      landing({
+        firstShow,
+        backToLatest: prev?.slug === slug && prev.win,
+        wasAtBottom: arrivedAtBottom.current,
+        justSent,
+        hasUnreadLine: hasLine,
+        lineLate,
+      }),
+      { held: isHeld, firstShow, justSent },
+    );
     openedWithoutLine.current =
       firstShow && where === "end" && !hasLine ? { slug, at: Date.now() } : null;
     arrivedAtBottom.current = true;
@@ -1981,7 +2053,7 @@ export function AgentChat({
       if (!stillFollowing) ownScrollUntil.current = 0;
     });
     return () => cancelAnimationFrame(frame);
-  }, [lastId, slug, win, hasLine, landOn, takeView]);
+  }, [lastId, slug, win, hasLine, landOn, takeView, keepHeld]);
   // A window opened or closed, or the page changed, without a scroll. After
   // the landing effect: a landing under way updates the button itself once
   // it lands, so "↓" never flashes before the first landing frame.

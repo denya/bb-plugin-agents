@@ -6,6 +6,7 @@
 - AGT-211: a routine run reports only what is new. Every run (not only probe runs) gets `<routine-memory>`: the start of the last full run of that routine as a since-mark with 15 min overlap, the message ids it already told, and the agent's chat of the last 36 h (cards of its work and of routine runs, relays, the agent's replies, the user's messages). Each routine keeps its own told ledger (ids from SOURCES:, any source); a run whose every listed message was already told settles quiet with no card.
 - Back to an agent with new messages, the chat lands on the «N new» line, not its end: the page shown from memory first had no line, and the fresh page that brings it within 5 seconds now still counts as the opening (AGT-22).
 - While you read further up, new messages no longer push what you read off the top of the page: the newest page grows (up to 600 entries) instead of sliding, so it does not jump or open an older window by itself (AGT-54).
+- A folded message you open while the chat still loads stays where you pressed it: the row is held in place, whether or not the opening still follows the end, while charts and cards above it finish loading, a fresher page comes in or a message arrives; it lets go when you scroll, open another chat, send, or after 10 seconds (AGT-126).
 
 ## 0.4.2 — 2026-12-02
 

@@ -9,6 +9,9 @@ import {
   holdAfterFold,
   holdTrim,
   isAtBottom,
+  landingWhileHeld,
+  PRESS_HOLD_MS,
+  pressHeld,
 } from "./chatScroll.ts";
 import { isTap, restoreDraft, TAP_SLOP_PX } from "./composerInput.ts";
 
@@ -238,4 +241,22 @@ test("growPage keeps the shown page's older entries in front of the fresh page",
   expect(growPage(shown, [9, 10].map(e), num).map((x) => num(x.id))).toEqual([9, 10]);
   expect(growPage([3, 4].map(e), [1, 2, 3].map(e), num).map((x) => num(x.id))).toEqual([1, 2, 3]);
   expect(growPage([], fresh, num)).toEqual(fresh);
+});
+
+// B-137 (AGT-126): a press that opened a row holds it against late content.
+test("a pressed row holds until PRESS_HOLD_MS and only while it is on the page", () => {
+  expect(pressHeld(1000, 1000, true)).toBe(true);
+  expect(pressHeld(1000, 1000 + PRESS_HOLD_MS - 1, true)).toBe(true);
+  expect(pressHeld(1000, 1000 + PRESS_HOLD_MS, true)).toBe(false);
+  expect(pressHeld(1000, 1500, false)).toBe(false);
+  expect(pressHeld(1000, 900, true)).toBe(false);
+});
+
+test("while a press holds its row, only opening the chat or their own send land", () => {
+  const held = { held: true, firstShow: false, justSent: false };
+  expect(landingWhileHeld("end", held)).toBe("stay");
+  expect(landingWhileHeld("line", held)).toBe("stay");
+  expect(landingWhileHeld("end", { ...held, firstShow: true })).toBe("end");
+  expect(landingWhileHeld("end", { ...held, justSent: true })).toBe("end");
+  expect(landingWhileHeld("end", { ...held, held: false })).toBe("end");
 });
