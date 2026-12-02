@@ -37,12 +37,14 @@ import {
   followStep,
   followsOwnSend,
   followTakenOver,
+  growPage,
   holdAfterFold,
   holdTrim,
   isAtBottom,
   JUMP_SETTLE_MS,
   jumping,
   type LandingFollow,
+  LINE_LATE_MS,
   LINE_TOP_GAP_PX,
   type ListGeometry,
   landing,
@@ -1211,6 +1213,9 @@ export function AgentChat({
     null,
   );
   const chat = useChat(slug, win ?? {});
+  /** AGT-54: the reader is above the end of the newest page (kept by the scroll handler). */
+  const readingUp = useRef(false);
+  const grownPage = useRef<{ slug: string; entries: PublicEntry[] } | null>(null);
   // Paging between windows of older entries: the old page stays
   // on screen until the next one arrives, so the list never empties and the
   // reading position survives. Only between windows: "Jump to latest" keeps
@@ -1318,7 +1323,13 @@ export function AgentChat({
       setWin({ around: scrollReq.anchor });
     }
   }, [scrollReq, reveal]);
-  const entries: PublicEntry[] = chatData?.entries ?? [];
+  // AGT-54: above the end the newest page grows instead of sliding (lib/chatScroll.ts).
+  const rawEntries: PublicEntry[] = chatData?.entries ?? [];
+  const entries: PublicEntry[] =
+    !win && readingUp.current && grownPage.current?.slug === slug
+      ? growPage(grownPage.current.entries, rawEntries, chatNum)
+      : rawEntries;
+  grownPage.current = win ? null : { slug, entries };
   const starred = useMemo(() => new Set(chatData?.starred ?? []), [chatData]);
   const taskByRef = useMemo(
     () => new Map((tasks.data?.tasks ?? []).map((t) => [t.ref, t])),
@@ -1720,6 +1731,7 @@ export function AgentChat({
     if (edge) loadPage(edge);
     if (!own) return;
     atBottom.current = isAtBottom(el.scrollTop, el.scrollHeight, el.clientHeight);
+    readingUp.current = !atBottom.current;
     if (newBelow) {
       const n = el.querySelector<HTMLElement>(`[data-entry="${newBelow}"]`);
       const box = el.getBoundingClientRect();
@@ -1731,6 +1743,8 @@ export function AgentChat({
   // Keep what they see in place when an entry arrives and they are not at the
   // end. Where the browser anchors the scroll itself this is a no-op.
   const arrivedAtBottom = useRef(true);
+  /** AGT-22: the chat this visit opened on its end from a page with no "N new" line. */
+  const openedWithoutLine = useRef<{ slug: string; at: number } | null>(null);
   useLayoutEffect(() => {
     const prevLast = committedLast.current;
     committedLast.current = lastId;
@@ -1831,8 +1845,11 @@ export function AgentChat({
     // The height before the first press of a frame: a second click in the same
     // frame (a label passing its click on) must not measure after the first.
     let pressBefore: number | null = null;
-    const pressed = () => {
+    const pressed = (ev: Event) => {
       if (!following.current) return;
+      // AGT-126: the row they pressed, kept in place first while what loads above it grows.
+      const row =
+        ev.target instanceof Element ? ev.target.closest<HTMLElement>("[data-entry]") : null;
       if (pressBefore === null) pressBefore = content.getBoundingClientRect().height;
       cancelAnimationFrame(pressFrame);
       pressFrame = requestAnimationFrame(() => {
@@ -1843,7 +1860,16 @@ export function AgentChat({
         following.current = null;
         ownScrollUntil.current = 0;
         atBottom.current = isAtBottom(el.scrollTop, el.scrollHeight, el.clientHeight);
-        reading.current = measureReading(el);
+        const r = measureReading(el);
+        // B-137 (AGT-126): until their next scroll, the pressed row is the first
+        // anchor, so content that loads late above it (a chart, a card) does
+        // not push it off the screen; their scroll measures afresh.
+        if (r && row?.isConnected)
+          r.anchors.unshift({
+            node: row,
+            offset: row.getBoundingClientRect().top - el.getBoundingClientRect().top,
+          });
+        reading.current = r;
       });
     };
     el.addEventListener("click", pressed, { passive: true });
@@ -1891,13 +1917,25 @@ export function AgentChat({
     );
     if (justSent) sentAt.current = 0;
     const firstShow = prev?.slug !== slug;
+    // AGT-22: the cached page landed this visit on the end with no line; the
+    // fresh page brings the line while that landing still follows.
+    const opened = openedWithoutLine.current;
+    const lineLate =
+      !firstShow &&
+      opened?.slug === slug &&
+      Date.now() - opened.at < LINE_LATE_MS &&
+      following.current === "end" &&
+      !justSent;
     const where = landing({
       firstShow,
       backToLatest: prev?.slug === slug && prev.win,
       wasAtBottom: arrivedAtBottom.current,
       justSent,
       hasUnreadLine: hasLine,
+      lineLate,
     });
+    openedWithoutLine.current =
+      firstShow && where === "end" && !hasLine ? { slug, at: Date.now() } : null;
     arrivedAtBottom.current = true;
     // Reading further up: the view stays; new entries wait, tinted, below,
     // with a small hint.
@@ -1916,6 +1954,7 @@ export function AgentChat({
     }
     setNewBelow(null);
     atBottom.current = where === "end";
+    readingUp.current = where !== "end";
     // Late growth (Markdown, frames, cards whose data comes later) is followed
     // by the observer above until they scroll.
     following.current = where;

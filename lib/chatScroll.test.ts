@@ -5,6 +5,7 @@ import { describe, expect, test } from "bun:test";
 import {
   AT_BOTTOM_SLACK_PX,
   followNewest,
+  growPage,
   holdAfterFold,
   holdTrim,
   isAtBottom,
@@ -213,4 +214,28 @@ test("B-206 AC5: a fold at the end leaves a spacer that never moves the view", (
   expect(holdTrim(280, 900, 1500, 500)).toBe(180);
   // Scrolled up past it: gone, never below zero.
   expect(holdTrim(280, 500, 1500, 500)).toBe(0);
+});
+
+// B-047 (AGT-22): back to an agent, the cached page lands on the end with no
+// line; the fresh page that brings the "N new" line lands on it.
+test("a late unread line on the same visit lands on the line; otherwise new entries follow as before", () => {
+  const base = { firstShow: false, backToLatest: false, wasAtBottom: true, justSent: false };
+  expect(landing({ ...base, hasUnreadLine: true, lineLate: true })).toBe("line");
+  expect(landing({ ...base, hasUnreadLine: true })).toBe("end");
+  expect(landing({ ...base, hasUnreadLine: false, lineLate: true })).toBe("end");
+});
+
+// B-059 (AGT-54): above the end, the newest page grows instead of sliding.
+test("growPage keeps the shown page's older entries in front of the fresh page", () => {
+  const e = (n: number) => ({ id: `c_${String(n).padStart(6, "0")}` });
+  const num = (id: string) => Number(id.slice(2));
+  const shown = [1, 2, 3, 4, 5].map(e);
+  const fresh = [3, 4, 5, 6, 7].map(e);
+  expect(growPage(shown, fresh, num).map((x) => num(x.id))).toEqual([1, 2, 3, 4, 5, 6, 7]);
+  // Capped: the oldest go.
+  expect(growPage(shown, fresh, num, 6).map((x) => num(x.id))).toEqual([2, 3, 4, 5, 6, 7]);
+  // No overlap (another window) or a page that starts earlier: as it comes.
+  expect(growPage(shown, [9, 10].map(e), num).map((x) => num(x.id))).toEqual([9, 10]);
+  expect(growPage([3, 4].map(e), [1, 2, 3].map(e), num).map((x) => num(x.id))).toEqual([1, 2, 3]);
+  expect(growPage([], fresh, num)).toEqual(fresh);
 });
