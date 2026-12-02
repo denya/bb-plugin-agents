@@ -34,11 +34,9 @@ function useThreadRows(threadIds: readonly string[]) {
   return q.data ?? {};
 }
 
-/** Agents the user can pick: active ones; sandbox agents only with diagnostics or when current. */
+/** Agents the user can pick: active ones; test agents only with diagnostics or when current. */
 function pickable(agents: readonly AgentSummary[], diagnostics: boolean, current: string | null) {
-  return agents.filter(
-    (a) => !a.archived && (!a.slug.startsWith("sandbox") || diagnostics || a.slug === current),
-  );
+  return agents.filter((a) => !a.archived && (!a.testAgent || diagnostics || a.slug === current));
 }
 
 const labelOf = (a: AgentSummary) =>

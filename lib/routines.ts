@@ -1159,7 +1159,8 @@ async function routineBrief(
   if (r.action.where.mode === "read")
     lines.push(`Folder to read (read-only; change nothing there): ${r.action.where.path}`);
   if (place) lines.push(...computerBriefLines(place));
-  if (rt.settings.workerMemoryHint && !isSandbox(slug)) lines.push(rt.settings.workerMemoryHint);
+  if (rt.settings.workerMemoryHint && !isSandbox(slug, rt.store.get(slug)))
+    lines.push(rt.settings.workerMemoryHint);
   const identity = await rt.store.readFileText(slug, "identity");
   lines.push(
     `Result language: ${conversationLanguage(recentUserTexts(rt, slug), `${identity}\n${r.action.brief}`)}`,

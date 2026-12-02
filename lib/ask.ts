@@ -14,7 +14,7 @@ import {
   whyNotSendable,
 } from "./route.ts";
 import { delegatedSave } from "./routines.ts";
-import type { Runtime, Sdk } from "./runtime.ts";
+import { isSandbox, type Runtime, type Sdk } from "./runtime.ts";
 import { scrub } from "./scrub.ts";
 import { runText } from "./turnRun.ts";
 import type { PendingAsk, Task, UserEntry } from "./types.ts";
@@ -53,7 +53,7 @@ export function askCaps(agents: number): { perThreadHour: number; globalHour: nu
 export function liveAgents(rt: Runtime): number {
   return rt.store
     .slugs()
-    .filter((s) => !s.startsWith("sandbox") && !rt.store.get(s)?.agent.archivedAt).length;
+    .filter((s) => !isSandbox(s, rt.store.get(s)) && !rt.store.get(s)?.agent.archivedAt).length;
 }
 
 const HOUR = 3_600_000;

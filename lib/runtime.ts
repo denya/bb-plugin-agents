@@ -379,7 +379,9 @@ export function errMessage(err: unknown): string {
 
 const nowIso = () => new Date().toISOString();
 /** Test agents: no pushes, no shared memory (migration uses the same test). */
-export const isSandbox = (slug: string) => slug.startsWith("sandbox");
+/** A test agent: a `sandbox…` slug, or the quiet-test flag (B-018, AGT-37). */
+export const isSandbox = (slug: string, rec?: { agent: { quietTest?: boolean } } | undefined) =>
+  slug.startsWith("sandbox") || rec?.agent.quietTest === true;
 
 /** A live worker: counts toward the worker cap. */
 export function isLive(t: Task): boolean {
@@ -704,10 +706,10 @@ export class Runtime {
   ): Array<{ slug: string; name: string; role: string; areas: string[] }> {
     const me = this.store.require(slug).agent;
     if (me.mayAsk === false) return [];
-    const sandbox = isSandbox(slug);
+    const sandbox = isSandbox(slug, this.store.get(slug));
     return this.store
       .slugs()
-      .filter((x) => x !== slug && isSandbox(x) === sandbox)
+      .filter((x) => x !== slug && isSandbox(x, this.store.get(x)) === sandbox)
       .map((x) => this.store.require(x).agent)
       .filter((a) => !a.archivedAt && a.mayBeAsked !== false)
       .map((a) => ({
@@ -789,7 +791,7 @@ export class Runtime {
    * line. Test agents never use it (PRINCIPLES, "Test agents and switches").
    */
   memoryOn(slug?: string): boolean {
-    if (slug !== undefined && isSandbox(slug)) return false;
+    if (slug !== undefined && isSandbox(slug, this.store.get(slug))) return false;
     return this.memory?.hs.configured() === true;
   }
 
@@ -3635,7 +3637,7 @@ export class Runtime {
     // answer (money, people, privacy, a card) still pushes.
     if (kind !== "needs_you" && returnsTo(this, slug, task)) return;
     // Test agents never push.
-    if (isSandbox(slug)) return;
+    if (isSandbox(slug, this.store.get(slug))) return;
     const record = this.store.require(slug);
     const firstLine =
       scrub(text, this.titleOf(slug))

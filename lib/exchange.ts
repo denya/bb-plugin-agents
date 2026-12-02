@@ -702,7 +702,7 @@ export async function ask(
       if (me.mayAsk === false) return { refused: "Asking other agents is switched off for you." };
       if (other.mayBeAsked === false)
         return { refused: `«${other.name}» does not take requests from other agents.` };
-      if (isSandbox(from) !== isSandbox(to))
+      if (isSandbox(from, rt.store.get(from)) !== isSandbox(to, rt.store.get(to)))
         return { refused: `«${other.name}» cannot be asked from here.` };
       const ctx0 = opts.handoff
         ? opts.handoff.exchange && opts.handoff.exchange.asker !== from
