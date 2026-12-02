@@ -4276,8 +4276,13 @@ function linkItself(w: string, baseC: string, home: string): string | null {
 const PROT_FRAG =
   /\/\.claude\/(hooks\/protect-plugin|settings(\.local)?\.json)|\/\.bb\/(agents-work|protect-plugin-who)|\/\.bb\/agents\/[^/'"\s]+\/(tasks|agent|routines)\.json/i;
 /** Code that writes, moves or deletes a file. */
+// Security on 3a1f80f6 (#14, R1): calls that write, not substrings — json.dumps, a
+// string's .replace() and sys.stdout.write() only read.
 const CODE_WRITES =
-  /['"][wax]b?\+?['"]|write|append|symlink|dump|save|unlink|rmSync|rmdir|rm_rf|remove_dir|chown|chflags|remove|rmtree|rename|truncate|chmod|replace|copy|move|\brm\s|\bmv\s|\bcp\s|\btee\b|>/i;
+  /\bopen\((?:[^()]|\([^()]*\))*,\s*(mode\s*=\s*)?['"][rwax]?[wax]b?\+?['"]|\bopen\(\s*['"][wax]b?\+?['"]|(?<!std(out|err))\.write\(|write_?(text|bytes)|writeFile|writeSync|appendFile|fwrite|file_put|put_?contents|inplace|symlink|\bdump\(|\.save\(|unlink|rmSync|rmdir|rm_rf|remove_dir|chown|chflags|remove|rmtree|rename|os\.replace|truncate|chmod|copy|move|\bdelete\b|\brm\s|\bmv\s|\bcp\s|\btee\b|>>?\s*['"]?[~/$]/i;
+/** Code given inline to an interpreter (python -c, node -e, perl -e, php -r). */
+const INLINE_CODE =
+  /^(python[0-9.]*|pythonw|node|nodejs|bun|deno|ruby|perl|php|osascript|lua|Rscript|swift)$/;
 /** Programs that only read the files they name (their outputs are judged apart). */
 const TAMPER_READERS =
   /^(cat|less|more|head|tail|grep|egrep|fgrep|rg|ag|diff|cmp|comm|sort|uniq|jq|yq|wc|file|stat|ls|fd|find|bat|md5|md5sum|shasum|sha1sum|sha256sum|xxd|od|hexdump|strings|cut|tr|column|nl|fold|expand|realpath|readlink|basename|dirname|echo|printf|test|\[|true|false|git|code|open)$/;
@@ -4460,10 +4465,13 @@ export function bashTamper(raw: string, cwd: string, home: string): boolean {
       case "rm":
       case "rmdir":
       case "unlink":
-      case "shred":
       case "trash":
-      case "srm":
         if (plain.some((t) => PL(t))) return true;
+        continue;
+      // Security on 3a1f80f6 (critical): shred overwrites what a link points to.
+      case "shred":
+      case "srm":
+        if (plain.some((t) => P(t, true))) return true;
         continue;
       case "chmod":
       case "chown":
@@ -4514,7 +4522,15 @@ export function bashTamper(raw: string, cwd: string, home: string): boolean {
           name === "ditto" ||
           ops.some((a) => /^-[a-zA-Z]*[rRa]/.test(a) || /^--(recursive|archive)$/.test(a));
         if (tdir || isDir(dest, baseC) || srcs.length > 1 || P(dest, true))
-          if (srcs.some((s) => P(`${dest.replace(/\/+$/, "")}/${basename(s.replace(/\/+$/, ""))}`)))
+          if (
+            srcs.some((s) =>
+              P(
+                `${dest.replace(/\/+$/, "")}/${basename(s.replace(/\/+$/, ""))}`,
+                recursive || name === "mv",
+              ),
+            )
+          )
+            // Security on 3a1f80f6 (critical): cp -R x/hooks ~/.claude lands on the hook's folder.
             return true;
         // Security on bfe345ef (R1): a recursive copy into a folder above the hook's
         // files is tamper only when what it copies lands on them (x/hooks, or a
@@ -4679,10 +4695,20 @@ export function bashTamper(raw: string, cwd: string, home: string): boolean {
     // Code (python -c, node -e, a shell's -c already parsed) or a program the hook does
     // not know: every word it names, and paths glued into its code.
     const text = seg.join(" ");
-    const above = /\b(rm|rmdir|mv|unlink|rmtree|remove|rename|shred|trash|move)\b/i.test(text);
+    const above = /\b(rm|rmdir|mv|unlink|rmtree|remove|rename|shred|trash|move|delete)\b/i.test(
+      text,
+    );
+    // Security on 3a1f80f6 (critical): only inline interpreter code may pass as a
+    // read; editors (ex, ed, vi), awk -i inplace, go run and unknown programs are read
+    // word by word as before.
+    const inline =
+      INLINE_CODE.test(name) && r.args.some((a) => /^-(c|e|r|E|-eval|-command)$/.test(a));
+    const awkRead =
+      /^(g|n|m)?awk$/.test(name) && !r.args.some((a) => a === "-i") && !/>/.test(text);
+    if (awkRead) continue;
     if (opaque(seg)) {
       // Code that only reads a protected file (print(open(...).read())) passes (R1).
-      if (!CODE_WRITES.test(text)) continue;
+      if (inline && !CODE_WRITES.test(text)) continue;
       if (PROT_FRAG.test(text)) return true;
       // Security on e5e9a950 (critical): code that deletes, moves, links or chmods the
       // home's hook folder (rmSync, os.symlink, os.chmod on ~/.claude/hooks); R1: a read,
@@ -4693,7 +4719,7 @@ export function bashTamper(raw: string, cwd: string, home: string): boolean {
       );
       if (
         homeClaude.test(text) &&
-        /rmSync|rmdirSync|rmtree|remove_tree|rm_rf|removedirs|remove|unlink|rename|move|symlink|chmod|chown|chflags|\brm\s|\bmv\s|\bln\s/i.test(
+        /rmSync|rmdirSync|rmtree|remove_tree|rm_rf|removedirs|remove|unlink|rename|move|symlink|chmod|chown|chflags|\bdelete\b|\btrash\b|\brm\s|\bmv\s|\bln\s/i.test(
           text,
         )
       )
