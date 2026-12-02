@@ -147,6 +147,39 @@ test("Security's answer reaches the worker's thread as a follow-up, not the fron
   expect(sends.filter((x) => x.threadId === task.threadId)).toHaveLength(1);
 });
 
+test("the answer marks the work tainted: its later wakes are not clean", async () => {
+  const { rt } = await world();
+  const task = worker(rt, DEV);
+  expect(task.startTainted).toBeUndefined();
+  await ask(rt, DEV, { agent: SEC, request: "Re-check main." }, { worker: task });
+  await secAnswers(rt, "OK.");
+  expect(task.startTainted).toBe(true);
+});
+
+test("work Security starts for the ask: the receipt is a line, the result reaches the worker", async () => {
+  const { rt, sends } = await world();
+  const task = worker(rt, DEV);
+  await ask(rt, DEV, { agent: SEC, request: "Re-check main." }, { worker: task });
+  const inSec = users(rt, SEC).at(-1) as UserEntry;
+  startTurn(rt.store.require(SEC).agent.frontDesk, inSec.id);
+  const x = (inSec.sender as Extract<UserEntry["sender"], { kind: "agent" }>).exchange;
+  const review = worker(rt, SEC, { exchange: x, title: "Re-check of main" });
+  await rt.store.run(SEC, () =>
+    returnFor(rt, SEC, { kind: "answer", text: "Started the re-check.", turnId: "t1" }),
+  );
+  await drainReturns(rt);
+  expect(sends.filter((s) => s.threadId === task.threadId)).toHaveLength(0);
+  review.state = "done";
+  await rt.store.run(SEC, () =>
+    returnFor(rt, SEC, { kind: "result", task: review, text: "Security OK on main." }),
+  );
+  await drainReturns(rt);
+  const toWorker = sends.filter((s) => s.threadId === task.threadId);
+  expect(toWorker).toHaveLength(1);
+  expect(toWorker[0]?.text).toContain("Security OK on main.");
+  expect(users(rt, DEV)).toHaveLength(0);
+});
+
 test("a worker that already ended is revived by the answer", async () => {
   const { rt, sends } = await world();
   const task = worker(rt, DEV);
@@ -238,9 +271,14 @@ test("refusals: routine work, ended work, the agent that asked for the work", as
   expect(await ask(rt, DEV, { agent: SEC, request: "x" }, { worker: run })).toMatchObject({
     refused: expect.stringContaining("routine run"),
   });
-  const ended = { ...run, fromRoutine: undefined, state: "done" } as unknown as Task;
+  const ended = { ...run, fromRoutine: undefined, state: "closed" } as unknown as Task;
   expect(await ask(rt, DEV, { agent: SEC, request: "x" }, { worker: ended })).toMatchObject({
-    refused: expect.stringContaining("not running"),
+    refused: expect.stringContaining("closed"),
+  });
+  // A lagging state (done, review) in the worker's own turn is no refusal.
+  const lagging = { ...ended, ref: "t_lag001", state: "done" } as unknown as Task;
+  expect(await ask(rt, DEV, { agent: SEC, request: "x" }, { worker: lagging })).toEqual({
+    state: "sent",
   });
   const forSec = {
     ...ended,

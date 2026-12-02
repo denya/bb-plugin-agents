@@ -755,8 +755,9 @@ export async function ask(
             refused:
               "Work of a routine run does not ask other agents. Put what you need in your result.",
           };
-        if (!["running", "needs_you"].includes(w.state))
-          return { refused: "That work is not running; put this in its result instead." };
+        // Only this worker's own turn runs the command; a lagging state is not a refusal.
+        if (w.state === "closed" || !w.threadId)
+          return { refused: "That work is closed; put this in its result instead." };
         // The agent that asked for this work hears its questions through the result.
         if (w.exchange && w.exchange.asker !== from && w.exchange.chain.includes(to))
           return {
@@ -1212,6 +1213,12 @@ async function deliverToWorker(
     if (item?.delivered?.includes(mark)) return true;
     const task = rt.store.require(r.asker).tasks.tasks.find((t) => t.ref === ref);
     if (!task?.threadId || task.route || task.state === "closed") return false;
+    // The worker reads another agent's words: its later wakes and asks are not
+    // clean (as a desk turn of a tainted return marks work it touches).
+    task.startTainted = true;
+    const o = r.origin;
+    if (!task.startOrigin && (o === "say" || o === "thread" || o === "routine"))
+      task.startOrigin = o;
     const { answerWorkQuestion } = await import("./tasks.ts");
     const about = item ? ` to your ask «${short(item.text)}»` : "";
     await answerWorkQuestion(

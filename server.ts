@@ -68,6 +68,7 @@ import { peek } from "./lib/peek.ts";
 import { DEFAULT_PRESET, PRESETS } from "./lib/presets.ts";
 import { markNotRelevant } from "./lib/probeScout.ts";
 import { probeIO, probeRunSettled, stopWaWatches, sweepProbes } from "./lib/probes.ts";
+import { workerTaskOf } from "./lib/progress.ts";
 import { answerQuestion, questionAnswerParams } from "./lib/questionRoute.ts";
 import { Roles } from "./lib/roles.ts";
 import { forgetRoute, parseThreadSource, sendAnyway, takeBack, threadSend } from "./lib/route.ts";
@@ -1694,7 +1695,12 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
           },
           run: async ({ positionals, options }, ctx) => {
             // Security's re-check of H6: not from the plugin's own threads.
-            // A worker's word for another agent goes in its result (handoff), not here.
+            // A worker asks another agent itself with `bb agents ask`, never through say.
+            if (workerTaskOf(rt, ctx.threadId))
+              throw new PluginCliError(
+                'A worker does not use say. To ask another agent yourself, run `bb agents ask "<agent>" "<request>"`: the answer comes back into this thread. A result for another agent: `bb agents handoff "<agent>"`.',
+                { code: "use_ask" },
+              );
             refuseFromPluginThread(rt, ctx.threadId, "Messages to agents");
             const slug = needAgent(positionals.slug);
             const text = positionals.text.join(" ").trim();
