@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.5 — 2026-12-02
+
+- Security's read of 0.5.4 (AGT-248): when your delegate's request came through other agents' text, the approval check never lets anything outside technical work pass and does not read your quoted words; a wake carries on approved items only for work no such turn started or used again.
+
 ## 0.5.4 — 2026-12-02
 
 - AGT-248 (owner 02.12): your delegate (Lead) speaks for you on technical work also when it read your other agents' results or its worker asks. An agent whose delegate asks may change, retarget, stop or close any of its work, and pass build, deploy, push to your own repositories, reload and commands outside the sandbox to its worker (`authorised`); the approval check confirms each on the strict list. A wake of work your delegate asked for carries on what was approved for it.
