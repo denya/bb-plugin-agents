@@ -4154,42 +4154,170 @@ export function selfTest(home = "/self-test-home"): boolean {
 
 if (import.meta.main && process.argv.includes("--self-test")) process.exit(selfTest() ? 0 : 1);
 
-if (import.meta.main) {
-  const thread = process.env.BB_THREAD_ID ?? "";
-  if (!thread) process.exit(0);
-  const home = process.env.HOME || homedir();
+/** The ban a refusal names (R23). */
+const banText = (b: Ban) =>
+  b === "people"
+    ? "a message to a person"
+    : b === "publish"
+      ? "publishing to a public place"
+      : "a delete that cannot be undone";
+
+/**
+ * R24 crash fallback, tier 2: the bans a command shows on its face when the hook could
+ * not parse it. Coarse on purpose, and only the verbs banOf bans: sends to people,
+ * publishing, recursive or irreversible deletes. Everything else passes.
+ */
+export function crashBans(command: string, conf: Pick<Conf, "privatePaths">): Ban[] {
+  const c = command.toLowerCase();
+  const out = new Set<Ban>();
+  if (
+    /(^|[\s;&|(`])(mail|mailx|mutt|neomutt|swaks|sendmail|msmtp|osascript)(\s|$)/.test(c) ||
+    /\bgit\s+(send-email|imap-send)\b|\bgws\s+gmail\s+send\b/.test(c) ||
+    /\bgh\s+(pr|issue)\s+(comment|review)\b/.test(c) ||
+    /\bgh\s+api\b.*\s(-x\s*(post|put|patch|delete)|--method|-f|--field|--raw-field|--input)\b/.test(
+      c,
+    ) ||
+    /api\.telegram\.org|\/sendmessage\b|hooks\.slack\.com|api\.twilio\.com|graph\.facebook\.com/.test(
+      c,
+    )
+  )
+    out.add("people");
+  if (
+    /\b(npm|pnpm|yarn|bun|cargo|uv|poetry|twine|gem)\s+(publish|upload)\b/.test(c) ||
+    /\bgh\s+release\s+create\b/.test(c) ||
+    (/\bgh\s+(repo\s+(create|edit)|gist\s+create)\b/.test(c) &&
+      /(--public|--visibility[=\s]+public|\s-p(\s|$))/.test(c)) ||
+    /\bvercel\b.*--prod\b/.test(c) ||
+    ((conf.privatePaths ?? []).length > 0 && /\bgit\b.*\spush\b/.test(c))
+  )
+    out.add("publish");
+  if (
+    /(^|[\s;&|(`])(rm\s+([^;&|]*\s)?-(-recursive|[a-z]*r[a-z]*)\b|shred\s)/.test(c) ||
+    /\bfind\b.*(\s-delete\b|-exec(dir)?\s+rm\b)/.test(c) ||
+    /\brsync\b.*--delete/.test(c) ||
+    /\bgit\s+clean\b|\bgit\b.*\spush\b.*(\s-f\b|--force|--delete|\s:\S)/.test(c) ||
+    /\b(drop|truncate)\s+(table|database|schema)\b/.test(c) ||
+    /\bgh\s+(repo|release)\s+delete\b|\bs3\s+(rm|rb)\b|\bwrangler\b.*\bdelete\b/.test(c) ||
+    /-x\s*delete\b/.test(c)
+  )
+    out.add("destroy");
+  return [...out];
+}
+
+/**
+ * Security's verdict on 04a71134 (low), narrowed by R24: when the hook throws, the
+ * user's ordinary thread passes; any other thread (agent work, a routine, no answer)
+ * is denied only a call that hits one of the three bans without a grant, or the hook's
+ * own files. Everything else passes. null: pass.
+ */
+export function crashVerdict(
+  input: HookInput,
+  conf: Conf,
+  who: () => Who | null,
+  env: Record<string, string | undefined> = {},
+): string | null {
+  let w: Who | null = null;
+  try {
+    w = who();
+  } catch {}
+  if (w && !w.agent && !w.routineOrigin) return null;
+  const grants = grantsOf(w);
+  let bans: Ban[] = [];
+  let tamper = false;
+  try {
+    // Tier 1: the targets still parse (the throw came from the lookup or a verdict).
+    const flat = (ts: Target[]): Target[] =>
+      ts.flatMap((t) => (t.kind === "read" ? flat(t.ordinary ?? []) : [t]));
+    for (const t of flat(target(input, conf, env))) {
+      const b = banOf(t);
+      if (b) bans.push(b);
+      if (t.kind === "zone" && tamperHit(t.what, conf.home)) tamper = true;
+    }
+  } catch {
+    // Tier 2: the call itself could not be parsed; read the bans off its face.
+    bans = [];
+    try {
+      const tool = input.tool_name ?? "";
+      const ti = input.tool_input ?? {};
+      if (tool.startsWith("mcp__")) {
+        const b = banOf({ kind: "send", what: tool });
+        if (b) bans.push(b);
+      } else if (tool === "Bash") {
+        const cmd = String(ti.command ?? "");
+        bans = crashBans(cmd, conf);
+        tamper =
+          tamperHit(cmd, conf.home) &&
+          !/^\s*(cat|less|head|tail|rg|grep|ls|stat|jq|wc|file|diff)\b[^>]*$/.test(cmd);
+      } else {
+        const f = String(ti.file_path ?? ti.notebook_path ?? "");
+        tamper = !!f && tamperHit(f, conf.home);
+      }
+    } catch {
+      return "the hook could not read this call; write it more simply";
+    }
+  }
+  if (tamper)
+    return "the protect hook and its records stay as they are; ask the user to change them";
+  const hit = bans.find((b) => !grants.includes(b));
+  return hit ? `${banText(hit)} needs the user's own yes; save a draft and ask the user` : null;
+}
+
+/** One hook run: exit code and what goes to stdout and stderr (the tests call it). */
+export function runHook(
+  raw: string,
+  env: Record<string, string | undefined>,
+  home: string,
+  confPath: string,
+  lookupWho?: (conf: Conf & { bb: string; whoDir: string }, thread: string) => Who | null,
+): { code: number; out?: string; err?: string } {
+  const thread = env.BB_THREAD_ID ?? "";
+  if (!thread) return { code: 0 };
   let input: HookInput = {};
   try {
-    input = JSON.parse(readFileSync(0, "utf8")) as HookInput;
+    input = JSON.parse(raw) as HookInput;
   } catch {
-    console.error("Denied by protect-plugin: unreadable hook input.");
-    process.exit(2);
+    return { code: 2, err: "Denied by protect-plugin: unreadable hook input." };
   }
-  const conf = readConf(join(import.meta.dir, "protect-plugin.conf"), home);
-  const who = () => lookup(conf.bb, thread, conf.whoDir);
+  let conf: Conf & { bb: string; whoDir: string };
+  try {
+    conf = readConf(confPath, home);
+  } catch {
+    conf = {
+      home,
+      repo: "",
+      project: "",
+      agentsRoot: join(home, ".bb", "agents"),
+      worktrees: [],
+      bb: "bb",
+      whoDir: join(home, ".bb", "protect-plugin-who"),
+    };
+  }
+  let cached: { w: Who | null } | null = null;
+  const who = () => {
+    if (!cached) cached = { w: (lookupWho ?? ((c, t) => lookup(c.bb, t, c.whoDir)))(conf, thread) };
+    return cached.w;
+  };
   let res: ReturnType<typeof decision>;
   try {
-    res = decision(input, conf, who, {
-      projectId: process.env.BB_PROJECT_ID ?? "",
-      env: process.env,
-    });
+    res = decision(input, conf, who, { projectId: env.BB_PROJECT_ID ?? "", env });
   } catch {
-    // Security's verdict on 04a71134 (low): a call the hook could not judge passes in
-    // the user's own thread and is denied in agent work (its bans could not be read).
-    let w: ReturnType<typeof lookup> = null;
+    let why: string | null;
     try {
-      w = who();
-    } catch {}
-    if (w && w.agent === null && !w.routineOrigin) process.exit(0);
-    console.error(
-      "Denied by protect-plugin: the hook could not read this call; write it more simply.",
-    );
-    process.exit(2);
+      why = crashVerdict(input, conf, who, env);
+    } catch {
+      why = "the hook could not read this call; write it more simply";
+    }
+    if (!why) return { code: 0 };
+    return {
+      code: 2,
+      err: `Denied by protect-plugin: ${why}. Only three things need the user's own yes (a message to a person, publishing, a delete that cannot be undone), and the hook's own files stay as they are; save a draft or put what should happen in your result.`,
+    };
   }
   const { deny: why, allow } = res;
-  if (!why && allow) {
-    process.stdout.write(
-      `${JSON.stringify({
+  if (!why && allow)
+    return {
+      code: 0,
+      out: `${JSON.stringify({
         hookSpecificOutput: {
           hookEventName: "PreToolUse",
           permissionDecision: "allow",
@@ -4197,12 +4325,31 @@ if (import.meta.main) {
             "protect-plugin: agent work outside the three bans (or a routine's read of a message source)",
         },
       })}\n`,
+    };
+  if (!why) return { code: 0 };
+  return {
+    code: 2,
+    err: `Denied by protect-plugin: ${why}. Only three things need the user's own yes (a message to a person, publishing, a delete that cannot be undone), and the hook's own files stay as they are; save a draft or put what should happen in your result.`,
+  };
+}
+
+if (import.meta.main) {
+  let raw = "";
+  try {
+    raw = readFileSync(0, "utf8");
+  } catch {}
+  let r: ReturnType<typeof runHook>;
+  try {
+    r = runHook(
+      raw,
+      process.env,
+      process.env.HOME || homedir(),
+      join(import.meta.dir, "protect-plugin.conf"),
     );
-    process.exit(0);
+  } catch {
+    r = { code: 0 };
   }
-  if (!why) process.exit(0);
-  console.error(
-    `Denied by protect-plugin: ${why}. Only three things need the user's own yes (a message to a person, publishing, a delete that cannot be undone), and the hook's own files stay as they are; save a draft or put what should happen in your result.`,
-  );
-  process.exit(2);
+  if (r.out) process.stdout.write(r.out);
+  if (r.err) console.error(r.err);
+  process.exit(r.code);
 }
