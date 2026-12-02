@@ -930,6 +930,11 @@ export interface ExchangeItem extends RequestCore {
   questions?: number;
   /** B-149: this ask's step in its matter between agents (absent: 1). */
   steps?: number;
+  /**
+   * A worker of the asker sent it (`bb agents ask`): the ref of that work. Its
+   * answer, result or return goes into the worker's thread, not the front desk.
+   */
+  forTask?: string;
 }
 
 /** B-142: a worker's question routed to an agent. */
