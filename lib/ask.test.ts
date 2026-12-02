@@ -548,11 +548,11 @@ test("subthreads: inherited at any depth; a tombstone stops it; unbinding cascad
   expect(rt.store.bindings.threads.thr_c1).toBeUndefined();
 });
 
-test("peek: only threads bound to the agent; capped; marks the turn", async () => {
+test("peek: any of the user's threads, bound or not (owner 02.12); capped; marks the turn", async () => {
   const { rt, say, answer } = await setup([T("thr_arch"), T("thr_free")]);
   await setThread(rt, "thr_arch", "s");
   await say("Что там у архитекторов?");
-  expect(await peek(rt, "s", { source: "src:thread:thr_free" })).toContain("refused");
+  expect(await peek(rt, "s", { source: "src:thread:thr_free" })).not.toContain("refused");
   answer(`Готово. ${"x".repeat(2000)}`);
   const out = await peek(rt, "s", { source: SRC });
   expect(out).toContain("<agents-peek>");
@@ -647,7 +647,7 @@ test("verbatim routing ignores inherited subthreads: a bound root still goes dir
   dropTitleCache(); // the cache is module-wide: leave none for other files
 });
 
-test("peek: a local session needs a bound folder that holds its cwd", async () => {
+test("peek: a local session needs no bound folder, but must be a Claude Code or Codex transcript (owner 02.12)", async () => {
   const { rt, say } = await setup([]);
   await say("Что в сессии?");
   const mine = await mkdtemp(join(tmpdir(), "peek-mine-"));
@@ -663,13 +663,14 @@ test("peek: a local session needs a bound folder that holds its cwd", async () =
     path: join(other, "x.jsonl"),
     note: "",
   });
-  expect(await peek(rt, "s", { source: handle })).toContain("no bound folders");
+  // Not under Claude Code's own folder: refused, bound folder or not.
+  expect(await peek(rt, "s", { source: handle })).toContain(
+    "not a Claude Code or Codex transcript",
+  );
   rt.store.require("s").agent.bindings = [{ path: mine, note: "" }];
-  expect(await peek(rt, "s", { source: handle })).toContain("outside your bound folders");
-  // In the folder, but the transcript is not under Claude Code's own folder.
-  const row = sessionCache.get(handle);
-  if (row) row.cwd = mine;
-  expect(await peek(rt, "s", { source: handle })).toContain("outside your bound folders");
+  expect(await peek(rt, "s", { source: handle })).toContain(
+    "not a Claude Code or Codex transcript",
+  );
   // A handle that agents_find did not return, or a bad id, is refused.
   expect(await peek(rt, "s", { source: "src:claude:../../etc" })).toContain("refused");
   expect(await peek(rt, "s", { source: "src:codex:0000bbbb-1111" })).toContain("agents_find");

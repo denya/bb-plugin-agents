@@ -2,6 +2,8 @@
 
 ## 0.5.9 — 2026-12-02
 
+- The user's ordinary threads (no agent, not a routine) are never restricted by the protect hook, in any project (owner 02.12); when bb does not answer about a thread, only the routine rules (the three bans and the hook's own files) apply.
+- agents_peek reads any of the user's own BB threads and local Claude Code or Codex sessions, bound to the agent or not (owner 02.12); read-only, secrets masked, rate limits as before.
 - Workers always run in auto mode (AGT-265): the worker permission setting offers only auto, and a stored accept-edits reads as auto.
 - AGT-268 (owner 02.12): an approval is needed only for what reaches a person, publishes or deletes for good; technical work («create/edit task cards», a VM cleanup) passes from any turn, relayed or not, and is shown in the brief as information. The hook gets exactly those grants for the work.
 - AGT-266 (owner 02.12, Architect's design): the protect hook stops exactly three things — a message to a person, publishing to a public place, a delete that cannot be undone — each unless the work has the user's grant, plus edits of the hook itself and Claude's settings. Everything else passes for every agent: the plugin's code, agents' configuration, any language, scripts outside the sandbox, routine runs; a failed lookup of the thread blocks only the three bans.

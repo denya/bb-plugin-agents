@@ -3312,6 +3312,10 @@ export function verdict(
     }
     return null;
   }
+  // Owner 02.12 (Lead's P0): the user's ordinary threads (no agent, not a routine) are
+  // never restricted, in any project. No answer about the thread (who === null) is read
+  // as routine work: only the bans and the tamper zone apply, nothing else ever blocks.
+  if (who && !who.agent && !who.routineOrigin) return null;
   if (t.kind === "zone" && TAMPER.test(t.what))
     return `the protect hook and its records stay as they are (${t.what}); ask the user to change them`;
   const ban = banOf(t);

@@ -54,8 +54,8 @@ test("ban publish and ban destroy fire; recoverable trash passes", () => {
   expect(call("mcp__hindsight__delete_bank", {}, granted)).toBeNull();
 });
 
-test("tamper: the installed hook and Claude settings stay as they are, for every thread", () => {
-  for (const who of [worker, granted, { agent: null, pluginTeam: false }]) {
+test("tamper: the installed hook and Claude settings stay as they are for agent, worker and routine threads", () => {
+  for (const who of [worker, granted, routine, null]) {
     expect(call("Edit", { file_path: `${H}/.claude/hooks/protect-plugin.ts` }, who)).toContain(
       "protect hook",
     );
@@ -80,4 +80,24 @@ test("outage: no answer about the thread blocks nothing but the bans", () => {
   expect(call("Edit", { file_path: `${conf.repo}/lib/x.ts` }, null)).toBeNull();
   expect(sh("bb agents progress 'готово'", null)).toBeNull();
   expect(call("mcp__telegram-mcp__send_message", {}, null)).not.toBeNull();
+});
+
+test("owner 02.12 (Lead's P0): the user's ordinary threads pass untouched in any project", () => {
+  const owner: W = { agent: null, pluginTeam: false, routineOrigin: false };
+  expect(sh('ls -d "input/Документы клиента"', owner)).toBeNull();
+  expect(call("Edit", { file_path: `${H}/.claude/settings.json` }, owner)).toBeNull();
+  expect(call("Write", { file_path: `${H}/.claude/hooks/protect-plugin.ts` }, owner)).toBeNull();
+  expect(call("mcp__telegram-mcp__send_message", {}, owner)).toBeNull();
+  expect(sh("rm -rf ~/x/build && npm publish", owner, true)).toBeNull();
+});
+
+test("owner 02.12 (Lead's P0): agent, worker and routine threads keep the three bans; no answer = routine rules", () => {
+  for (const who of [worker, routine, null]) {
+    expect(call("mcp__telegram-mcp__send_message", {}, who)).not.toBeNull();
+    expect(sh("npm publish", who)).not.toBeNull();
+    expect(call("mcp__hindsight__delete_bank", {}, who)).not.toBeNull();
+    // Nothing else blocks, quoted paths and ~/.claude reads included.
+    expect(sh('ls -d "input/Документы клиента"', who)).toBeNull();
+    expect(sh("cat ~/.claude/CLAUDE.md", who)).toBeNull();
+  }
 });
