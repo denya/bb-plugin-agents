@@ -2,6 +2,7 @@
 
 ## 0.4.2 — 2026-12-02
 
+- AGT-57 closed: on main the chat opened on unread messages keeps the «N new» line 12 px from the top while the feed grows (Designer's check on the demo, 1440, 1000, 390 and 360 px); the 117 px landing was not seen again.
 - Security's full review of 0.4.1 (4 high, 3 medium, 2 low), all fixed:
   - the protect hook judges each command segment in its own folder, so `cmd; git -C <repo> status` no longer makes `cmd` repository work of a routine; a routine bound to the repository runs only its own bb commands (progress, handoff, result, the board, reads), never `bb plugin …`, `bb thread tell` or `bb agents say|pause`;
   - the scout routes a message only into work a routine started, never into work you started, and saves the new step with no grants before anything reaches the worker; it reads each chat in its own call; nothing is started or routed when the agent was archived or the routine paused while it read; its defaults are shadow and no routing;
