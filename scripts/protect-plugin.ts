@@ -2798,7 +2798,17 @@ export function bashTarget(
   if (bans.publish) destroys.push({ kind: "send", what: `publish: ${raw.slice(0, 80)}` });
   if (bans.people) destroys.push({ kind: "send", what: `people: ${raw.slice(0, 80)}` });
   const own = env.BB_THREAD_STORAGE ? [env.BB_THREAD_STORAGE] : [];
-  if (bashDestroys(known, cwd, conf.home, own) || bans.destroy || privateDeletes(known, cwd, conf))
+  // Lead's addendum (independent verdict on 4fbae4d4, high): a link made earlier in the
+  // same command does not exist yet when the hook reads the disk, so the delete is
+  // also judged with the link's target in place of the link (ln -s ~/x d && rm -rf d/).
+  const linked = linkedVariant(known);
+  if (
+    bashDestroys(known, cwd, conf.home, own) ||
+    bans.destroy ||
+    privateDeletes(known, cwd, conf) ||
+    (linked !== null &&
+      (bashDestroys(linked, cwd, conf.home, own) || privateDeletes(linked, cwd, conf)))
+  )
     destroys.push({ kind: "send", what: DESTROY_WHAT });
   const published = bashPublishes(known, cwd, conf);
   if (published) destroys.push({ kind: "send", what: published });
@@ -4170,6 +4180,47 @@ function linkLeaves(root: string, own: (c: string) => boolean): boolean {
     }
   }
   return false;
+}
+
+/**
+ * Lead's addendum (0.5.11): the command with every operand that names a link made
+ * earlier in it (`ln -s SRC LINK`, any of -f/-n/-v) replaced by the link's target,
+ * segment by segment; null when the command makes no link.
+ */
+export function linkedVariant(cmd: string): string | null {
+  const pairs: [string, string][] = [];
+  const segs = commandSegs(cmd);
+  const lnSegs = new Set<string[]>();
+  for (const seg of segs) {
+    const r = unwrap(seg);
+    if (!r || r.name !== "ln") continue;
+    const ops = noRedirects(r.args);
+    if (!ops.some((a) => /^-[a-zA-Z]*s[a-zA-Z]*$|^--symbolic$/.test(a))) continue;
+    const plain = ops.filter((a) => !a.startsWith("-"));
+    const src = plain[0];
+    if (!src) continue;
+    const link = (plain.length >= 2 ? (plain.at(-1) as string) : (src.split("/").pop() ?? ""))
+      .replace(/\/+$/, "")
+      .replace(/^\.\//, "");
+    if (!link || link === src) continue;
+    pairs.push([link, src.replace(/\/+$/, "")]);
+    lnSegs.add(seg);
+  }
+  if (!pairs.length) return null;
+  const sub = (t: string): string => {
+    const w = t.replace(/^\.\//, "");
+    for (const [link, src] of pairs) {
+      if (w === link || w === `${link}/`) return src;
+      if (w.startsWith(`${link}/`)) return src + w.slice(link.length);
+    }
+    return t;
+  };
+  const q = (t: string) =>
+    /^[A-Za-z0-9_./~@%+=:,{}-]+$/.test(t) ? t : `'${t.replace(/'/g, "'\\''")}'`;
+  return segs
+    .filter((seg) => !lnSegs.has(seg))
+    .map((seg) => seg.map((t) => q(sub(t))).join(" "))
+    .join(" ; ");
 }
 
 /**

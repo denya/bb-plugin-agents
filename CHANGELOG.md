@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.11 — 2026-12-02
+
+- Protect hook, ban 3 (independent verdict on 4fbae4d4, high): a delete through a link made earlier in the same command is judged by the link's target (`ln -s ~/projects d && rm -rf d/`, `ln -sfn … build && rm -rf build/`, `ln -s ~/Documents d && shred -u d/a.pdf`, `… && find -L d -delete`); before, the link did not exist yet when the hook read the disk and the delete passed. The user's own threads stay unrestricted.
+- On the user's own command an agent may name itself another agent's delegate (Lead becomes every agent's delegate on the owner's word); without it an agent still never names itself.
+
 ## 0.5.10 — 2026-12-02
 
 - Fresh install: the first agent answers on a new BB profile. With no front-desk reasoning level set (the default), the desk spawn sent an empty level and BB refused it (HTTP 400), so a new user's first message failed; a level is now sent only when one is set. Found by the fresh-install check on a clean profile (agent created, answer, routine run, protect hook: only the three bans).
