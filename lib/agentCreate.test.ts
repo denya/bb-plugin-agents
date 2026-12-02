@@ -36,11 +36,18 @@ test("an agent's front desk or direct worker may create an agent; a routine run 
   expect(() => refuseCreateFromRoutine(rt, "thr_run")).toThrow(/routine run/);
 });
 
-test("an agent sets up another agent (not itself); a routine run sets up none", async () => {
-  const { rt } = await fakeRuntime({});
+test("an agent sets up another agent (not itself) on the user's command; a routine run sets up none", async () => {
+  const { rt, store } = await fakeRuntime({});
   const r = rt.store.require("s");
   const desk = r.agent.frontDesk.threadId as string;
+  // Security's review of 0.4.7 (high): no setup without the user's own command.
+  startTurn(r.agent.frontDesk, null);
+  expect(() => refuseOtherAgentSetup(rt, desk, "pr", "Notes")).toThrow(/plugin's own threads/);
+  startTurn(r.agent.frontDesk, await userTurn(store, "s", "set PR up"));
   expect(() => refuseOtherAgentSetup(rt, desk, "pr", "Notes")).not.toThrow();
+  markTainted(rt, "s");
+  expect(() => refuseOtherAgentSetup(rt, desk, "pr", "Notes")).toThrow(/plugin's own threads/);
+  startTurn(r.agent.frontDesk, await userTurn(store, "s", "again"));
   expect(() => refuseOtherAgentSetup(rt, desk, "s", "Notes")).toThrow(/plugin's own threads/);
   expect(() => refuseOtherAgentSetup(rt, "thr_owner", "s", "Notes")).not.toThrow();
   r.tasks.tasks.push({
@@ -126,9 +133,11 @@ test("worker: binds on the user's recent message behind its work; otherwise refu
   t.turn = said;
   expect(userCommandBehind(rt, "thr_w", at + HOUR)).toBe(true);
   expect(userCommandBehind(rt, "thr_w", at + BIND_COMMAND_FRESH_MS + 1)).toBe(false);
-  // Started in a later wake turn: the user's message still counts while fresh.
+  // Security's review of 0.4.7: work started in a later wake turn does not
+  // count the user's other messages; only the one that started it.
   t.turn = "wake:t_xxxxxx:1";
-  expect(userCommandBehind(rt, "thr_w", at + HOUR)).toBe(true);
+  expect(userCommandBehind(rt, "thr_w", at + HOUR)).toBe(false);
+  t.turn = said;
   for (const [k, v] of [
     ["startTainted", true],
     ["startOrigin", "say"],

@@ -39,7 +39,13 @@ async function userChanged(rt: Runtime, slug: string): Promise<void> {
 
 export function notesSave(
   rt: Runtime,
-  input: { slug: string; id?: string | undefined; text: string; kind?: NoteKind | undefined },
+  input: {
+    slug: string;
+    id?: string | undefined;
+    text: string;
+    kind?: NoteKind | undefined;
+    by?: "agent" | "user" | undefined;
+  },
 ): Promise<Note> {
   return rt.store.run(input.slug, async () => {
     const file = rt.store.require(input.slug).notes;
@@ -47,14 +53,14 @@ export function notesSave(
     const res = input.id
       ? replaceNote(
           file,
-          { id: input.id, text: input.text, kind: input.kind, by: "user" },
+          { id: input.id, text: input.text, kind: input.kind, by: input.by ?? "user" },
           sending,
           undefined,
           notesLimitOf(rt.store.require(input.slug).agent),
         )
       : addNote(
           file,
-          { text: input.text, kind: input.kind, by: "user" },
+          { text: input.text, kind: input.kind, by: input.by ?? "user" },
           sending,
           undefined,
           notesLimitOf(rt.store.require(input.slug).agent),
