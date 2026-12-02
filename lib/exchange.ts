@@ -585,7 +585,13 @@ const fmtDate = (iso: string) => {
 };
 
 /** An ask may carry the user's quoted words only from a clean turn of the user's own. */
-const quotesUser = (sent: { origin?: ExchangeRef["origin"]; tainted?: boolean }) =>
+/**
+ * Security 0.4.1 (low): the one allowlist of where a request may come from for
+ * it to carry the user's quoted words: the user's own turn (or no turn at all,
+ * a direct call), never tainted. The sender (here) and the receiver
+ * (userSourceOfTurn) both use it.
+ */
+export const quotesUser = (sent: { origin?: ExchangeRef["origin"]; tainted?: boolean }) =>
   !sent.tainted && (sent.origin === undefined || sent.origin === "user");
 
 /** Source of an ask: what the user or the work actually said, labelled by who wrote it. */

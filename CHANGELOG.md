@@ -1,30 +1,12 @@
 # Changelog
 
-## 0.5.0 — features (unreleased)
+## 0.4.1 — 2026-12-02
 
-- The scout is on by default, with its dedup (Lead's decision, AGT-27): messages it calls irrelevant start no run, and a message about this agent's open or recently finished work goes to that work as a follow-up instead of a new run. «Not relevant» on that work's card takes the routed messages back and teaches the scout, as on a probe run's card. Settings «Scout of probe messages» and «send a message to work already on it» turn either off.
-- «Not relevant» on the card of a run a probe started (AGT-27, second part): its messages count as not relevant, a repeat of them is not asked about again, and up to five of them (160 characters each) become examples the scout reads, kept in the agent's scout.json, never in probes.json.
-- The scout (AGT-27, first part of watchers): when a probe finds new Telegram messages, a cheap model (setting «Scout: provider/model», default claude-haiku-5-5) reads them and says whether each matters, for which agent, and whether open or recent work already handles it. It answers only from lists the plugin gives it. Setting «Scout of probe messages»: shadow (default; it records its view, every run starts as before), on (irrelevant messages start no run; the run hears which agent and work each message is for) or off. With «send a message to work already on it» (off by default) a message about this agent's open or recent work goes to that work as a new step with no approvals instead of a new run. Message text is read only for the model and never stored; an outage or an unreadable answer starts the run as before; at most 200 scout calls per agent a day.
-- Threads by agent: the agents list has «Threads by agent» with one chip per agent; a chip shows that agent's matters and the threads bound to it, grouped by project. The agent's name in a thread's header opens its Threads tab (AGT-69).
-- Your steps: when work needs something only you can do (pay, call or write to someone, sign, go somewhere), the worker does the rest and asks with one card: your step and its kind, with Done and Snooze 1 day. Done is your reply to the card, so the work goes on; a snoozed step leaves «Waiting on you» until the next day. `bb agents status` lists them under «Waits on you» (AGT-140).
-- «Background work» shows what a running worker is doing: its last step (a command, a file it changed, a tool) and its context size next to the minutes, refreshed every 20 seconds while the panel is open (AGT-141).
-- A second check of important results: work about money, a client or something to be published can be started with `verify`; before the result card a second model reads the task and the result and the card says what it found (✓, a problem in one sentence, or that the check could not run). It uses the send check's model and settings (AGT-136).
-- `bb agents status`: one summary across all agents — what waits on you, what was done in the last 24 hours, what runs and what comes next (queued work and routine runs); `--json` for scripts (AGT-138).
-- A test agent is now a setting, not only a `sandbox…` name: `bb agents set <slug> --test on|off`. A test agent sends no phone pushes, keeps out of shared memory, asks only other test agents and is hidden from the thread's agent picker (AGT-37).
-- Asks between agents in one matter stop at 8 steps (30 between a lead and its named delegate). An ask sent from a turn woken by an answer, result or return carries the step on; your own message starts afresh. Two agents no longer ping-pong on quota (AGT-137).
-- Reorder agents by dragging, in the sidebar and on the agents list: the row
-  follows the pointer, a placeholder shows where it lands and the others make
-  room; mouse, pen and touch (hold to lift), Alt+↑/↓ from the keyboard, with
-  an announcement of the new place (AGT-16).
-- Emergency pause: one switch on an agent («Pause routines and work» in its
-  settings) or on all agents (the house), or `bb agents pause <slug>|--all`.
-  While it is on no routine run, probe run or new work starts and
-  agents_task_start says why; your own messages are still answered. Runs that
-  fall due during the pause are skipped with a row, so resuming brings no
-  burst (`bb agents resume`, the user only) (AGT-133).
+Main had both the fixes and the features of this round when it was released, so 0.4.1 carries both.
 
-## 0.4.1 — bugfix (unreleased)
+### Fixes
 
+- Security's 0.4.1 review: a shell line of only `NAME=value` counts as a read for the protect hook only when no variable is one the shell or git reads by itself (PATH, HOME, XDG_*, GIT_*, PAGER, LD_*, DYLD_*, IFS, BASH_ENV), so `HOME=/x; git diff` no longer passes as a read; the user's quoted words travel on one allowlist of origins on both the sending and the receiving side; a turn joins only messages of the very same sender (agent or thread), not just the same kind.
 - While you read further up the chat, a new message that arrives (or a stack you fold) keeps your place without the next scroll counting as yours, so it no longer opens an older page by itself (AGT-100).
 - Phone header (AGT-120): its buttons are 40 px, a finger's size; Starred, Files and Routines move into ⋯ there, so the name keeps its room; ⋯ shows how many works run or wait on you instead of a 6 px dot.
 - Chat polish (AGT-121): the line under a result (model · time · ⋯) is no longer dimmed to 60 %, so it reads on a phone; a message from another thread shows without BB's «[bb message from thread:…]» line; the agents list, the chat and the message stacks use one clock (24-hour «09:05» or 12-hour «9:05 PM», as the browser counts); «· reply to check» goes once you have replied.
@@ -56,6 +38,29 @@
 - protect-plugin: agents off the plugin team read the repository (git log,
   diff, show, tag lists, `G="git -C …"; $G log`, rg, cat); only writes are
   denied. Re-run `scripts/install-protect-plugin.sh`.
+
+### Features
+
+- The scout is on by default, with its dedup (Lead's decision, AGT-27): messages it calls irrelevant start no run, and a message about this agent's open or recently finished work goes to that work as a follow-up instead of a new run. «Not relevant» on that work's card takes the routed messages back and teaches the scout, as on a probe run's card. Settings «Scout of probe messages» and «send a message to work already on it» turn either off.
+- «Not relevant» on the card of a run a probe started (AGT-27, second part): its messages count as not relevant, a repeat of them is not asked about again, and up to five of them (160 characters each) become examples the scout reads, kept in the agent's scout.json, never in probes.json.
+- The scout (AGT-27, first part of watchers): when a probe finds new Telegram messages, a cheap model (setting «Scout: provider/model», default claude-haiku-5-5) reads them and says whether each matters, for which agent, and whether open or recent work already handles it. It answers only from lists the plugin gives it. Setting «Scout of probe messages»: shadow (default; it records its view, every run starts as before), on (irrelevant messages start no run; the run hears which agent and work each message is for) or off. With «send a message to work already on it» (off by default) a message about this agent's open or recent work goes to that work as a new step with no approvals instead of a new run. Message text is read only for the model and never stored; an outage or an unreadable answer starts the run as before; at most 200 scout calls per agent a day.
+- Threads by agent: the agents list has «Threads by agent» with one chip per agent; a chip shows that agent's matters and the threads bound to it, grouped by project. The agent's name in a thread's header opens its Threads tab (AGT-69).
+- Your steps: when work needs something only you can do (pay, call or write to someone, sign, go somewhere), the worker does the rest and asks with one card: your step and its kind, with Done and Snooze 1 day. Done is your reply to the card, so the work goes on; a snoozed step leaves «Waiting on you» until the next day. `bb agents status` lists them under «Waits on you» (AGT-140).
+- «Background work» shows what a running worker is doing: its last step (a command, a file it changed, a tool) and its context size next to the minutes, refreshed every 20 seconds while the panel is open (AGT-141).
+- A second check of important results: work about money, a client or something to be published can be started with `verify`; before the result card a second model reads the task and the result and the card says what it found (✓, a problem in one sentence, or that the check could not run). It uses the send check's model and settings (AGT-136).
+- `bb agents status`: one summary across all agents — what waits on you, what was done in the last 24 hours, what runs and what comes next (queued work and routine runs); `--json` for scripts (AGT-138).
+- A test agent is now a setting, not only a `sandbox…` name: `bb agents set <slug> --test on|off`. A test agent sends no phone pushes, keeps out of shared memory, asks only other test agents and is hidden from the thread's agent picker (AGT-37).
+- Asks between agents in one matter stop at 8 steps (30 between a lead and its named delegate). An ask sent from a turn woken by an answer, result or return carries the step on; your own message starts afresh. Two agents no longer ping-pong on quota (AGT-137).
+- Reorder agents by dragging, in the sidebar and on the agents list: the row
+  follows the pointer, a placeholder shows where it lands and the others make
+  room; mouse, pen and touch (hold to lift), Alt+↑/↓ from the keyboard, with
+  an announcement of the new place (AGT-16).
+- Emergency pause: one switch on an agent («Pause routines and work» in its
+  settings) or on all agents (the house), or `bb agents pause <slug>|--all`.
+  While it is on no routine run, probe run or new work starts and
+  agents_task_start says why; your own messages are still answered. Runs that
+  fall due during the pause are skipped with a row, so resuming brings no
+  burst (`bb agents resume`, the user only) (AGT-133).
 
 ## 0.4.0 — features and fixes
 

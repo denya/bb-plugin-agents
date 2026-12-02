@@ -234,3 +234,40 @@ test("the message that got its own turn goes out with its own model on the next 
   expect(user(3).held ?? false).toBe(false);
   expect(models).toEqual(["m", "m", "other-model"]);
 });
+
+// Security 0.4.1 (low): another agent's message held into the same run never joins it.
+test("runOf joins only messages of the same sender, agent by agent", async () => {
+  const { rt } = await fakeRuntime({});
+  await rt.store.create(newAgentJson({ slug: "s", name: "S" }), "Rules.");
+  const add = (text: string, sender: UserEntry["sender"]) =>
+    rt.store.append("s", {
+      kind: "user",
+      text,
+      clientKey: key(text.length + Math.floor(Math.random() * 1e6)),
+      sender,
+      replyTo: null,
+      attachments: [],
+      delivery: "sent",
+      queuedMessageId: null,
+      messageSequence: 1,
+      intentSeq: 0,
+      stateRange: null,
+      historyFor: null,
+      tasksHash: null,
+    }) as Promise<UserEntry>;
+  const agentA = {
+    kind: "agent",
+    slug: "a",
+    exchange: { id: "x1", asker: "a", depth: 1, chain: ["a", "s"] },
+  } as unknown as UserEntry["sender"];
+  const agentB = {
+    kind: "agent",
+    slug: "b",
+    exchange: { id: "x2", asker: "b", depth: 1, chain: ["b", "s"] },
+  } as unknown as UserEntry["sender"];
+  const first = await add("from A", agentA);
+  const sameA = await add("A again", agentA);
+  const fromB = await add("from B", agentB);
+  first.turnWith = [sameA.id, fromB.id];
+  expect(runOf(rt, "s", first).map((e) => e.text)).toEqual(["from A", "A again"]);
+});

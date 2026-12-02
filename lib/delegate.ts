@@ -22,6 +22,7 @@ import { isTainted } from "./ask.ts";
 import {
   askerOfTurn,
   exchangeOfTurn,
+  quotesUser,
   resultBackLine,
   SOURCE_MAX,
   turnEntry,
@@ -213,8 +214,8 @@ export function userSourceOfTurn(
   // not from the user's own turn (a say command, a thread, a routine run), never
   // carries the user's words, whatever quote rode along with it.
   const x = e.sender.exchange;
-  if (x?.tainted || x?.origin === "say" || x?.origin === "thread" || x?.origin === "routine")
-    return null;
+  // The same allowlist as the sender's (Security 0.4.1, low).
+  if (x && !quotesUser(x)) return null;
   const src = e.sender.userSource;
   if (!src?.text || !src.ts) return null;
   // Bound to the exact message the quote was taken from (Security 02.12, low):

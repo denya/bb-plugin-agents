@@ -12,7 +12,14 @@ import {
   questionPrompt,
   userSourceOfTurn,
 } from "./delegate.ts";
-import { ask, drainReturns, exchangeRefusal, returnFor, setReturnScheduler } from "./exchange.ts";
+import {
+  ask,
+  drainReturns,
+  exchangeRefusal,
+  quotesUser,
+  returnFor,
+  setReturnScheduler,
+} from "./exchange.ts";
 import { fakeRuntime, startTurn } from "./fakes.ts";
 import { updateAgent } from "./ops.ts";
 import { newAgentJson } from "./store.ts";
@@ -905,4 +912,14 @@ test("Security 02.12 (low): the quote is bound to the asker's message it came fr
   expect(userSourceOfTurn(rt, "sandbox-worker")).toBeNull();
   src.entryId = real;
   expect(userSourceOfTurn(rt, "sandbox-worker")?.text).toBe(said);
+});
+
+// Security 0.4.1 (low): one allowlist of origins on both sides: a quote rides only
+// on a request from the user's own turn (or a direct call), never tainted.
+test("quotesUser is the one allowlist: user or no origin, never tainted", () => {
+  expect(quotesUser({})).toBe(true);
+  expect(quotesUser({ origin: "user" })).toBe(true);
+  for (const origin of ["agent", "wake", "say", "thread", "routine"] as const)
+    expect(quotesUser({ origin })).toBe(false);
+  expect(quotesUser({ origin: "user", tainted: true })).toBe(false);
 });
