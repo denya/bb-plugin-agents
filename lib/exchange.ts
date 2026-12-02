@@ -1321,8 +1321,15 @@ export async function returnFor(
       // say, a thread, a routine run or a peeked turn must not return as a
       // clean word of the delegate. An answer written after reading another
       // thread is data too, whoever wrote it.
-      ...(x.origin ? { origin: x.origin } : {}),
-      ...(x.tainted || isTainted(rt, slug) ? { tainted: true } : {}),
+      // Security 0.4.2 (medium): and with the start marks of the work whose wake answers.
+      ...(x.origin
+        ? { origin: x.origin }
+        : wakeTask(rt, slug)?.startOrigin
+          ? { origin: wakeTask(rt, slug)?.startOrigin }
+          : {}),
+      ...(x.tainted || isTainted(rt, slug) || wakeTask(rt, slug)?.startTainted
+        ? { tainted: true }
+        : {}),
     });
     return;
   }
@@ -1345,10 +1352,15 @@ export async function returnFor(
     // B-209: a result keeps how its request began; routine-born work is data.
     ...(what.task.routine || what.task.fromRoutine
       ? { origin: "routine" as const }
-      : x.origin
-        ? { origin: x.origin }
-        : {}),
-    ...(x.tainted || what.task.routine || what.task.fromRoutine ? { tainted: true } : {}),
+      : what.task.startOrigin
+        ? { origin: what.task.startOrigin }
+        : x.origin
+          ? { origin: x.origin }
+          : {}),
+    // Security 0.4.2 (medium): a result of work used again from a dirty turn is data.
+    ...(x.tainted || what.task.routine || what.task.fromRoutine || what.task.startTainted
+      ? { tainted: true }
+      : {}),
   });
 }
 

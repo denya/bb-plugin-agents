@@ -1348,3 +1348,26 @@ test("a wake of work started in a say or tainted turn asks on with that origin a
     tainted: true,
   });
 });
+
+// Security 0.4.2 (medium): a result of work used again from a dirty turn returns as data.
+test("a result of work marked dirty returns tainted to the asker", async () => {
+  const rt = await world();
+  await userSays(rt, "sandbox-a", "Попроси B.");
+  await ask(rt, "sandbox-a", { agent: "sandbox-b", request: "Сделай." });
+  runTurn(rt, "sandbox-b", lastUser(rt, "sandbox-b").id);
+  const task = {
+    ref: "t_dirty1",
+    title: "Work",
+    state: "done",
+    revision: 1,
+    exchange: exchangeOfTurn(rt, "sandbox-b"),
+    startTainted: true,
+  } as unknown as Task;
+  rt.store.require("sandbox-b").tasks.tasks.push(task);
+  await rt.store.run("sandbox-b", () =>
+    returnFor(rt, "sandbox-b", { kind: "result", task, text: "Готово." }),
+  );
+  await drainReturns(rt);
+  const back = lastUser(rt, "sandbox-a");
+  expect(back.sender.kind === "agent" && back.sender.exchange.tainted).toBe(true);
+});

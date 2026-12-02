@@ -28,6 +28,7 @@ import {
   technicalOrigin,
   turnEntry,
   turnOrigin,
+  wakeTask,
 } from "./exchange.ts";
 import type { Runtime } from "./runtime.ts";
 import { runText } from "./turnRun.ts";
@@ -182,6 +183,10 @@ export function answerGrade(
   // and so does any answer about work a routine run started or that came tainted.
   if (turnOrigin(rt, answerer) === "routine") return "data";
   if (task?.routine || task?.fromRoutine) return "data";
+  // Security 0.4.2 (medium): a wake of dirty work, or a question of dirty work, answers as data.
+  const woken = wakeTask(rt, answerer);
+  if (woken?.startOrigin || woken?.startTainted) return "data";
+  if (task?.startOrigin || task?.startTainted) return "data";
   const tx = task?.exchange;
   if (tx && !technicalOrigin(tx)) return "data";
   if (delegatesOf(rt, owner).includes(answerer)) return "delegate";

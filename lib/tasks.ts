@@ -370,7 +370,15 @@ export function assertMayAuthorise(
   if (approvedInTurn(rt, slug, authorised)) return;
   const woken = wakeTask(rt, slug);
   // B-209: work a routine run started carries nothing on either.
-  if (woken && !woken.exchange && !woken.routine && !woken.fromRoutine) {
+  // Security 0.4.2 (high): nor work started or used again in a say, thread or tainted turn.
+  if (
+    woken &&
+    !woken.exchange &&
+    !woken.routine &&
+    !woken.fromRoutine &&
+    !woken.startOrigin &&
+    !woken.startTainted
+  ) {
     const allowed = woken.authorised ?? [];
     if (authorised.every((a) => allowed.includes(a))) return;
     throw new Error(
