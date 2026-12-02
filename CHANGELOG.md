@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.15 — 2026-12-03
+
+- Protect hook, ban 3 (Security's v0.5.14 audit, critical, regression from 0.5.12): `..` after a link made in the same command is applied to the link's target, as the shell does. `ln -s ~/Documents/sub d && rm -rf d/../*` empties `~/Documents` and is denied again in agent work (0.5.12–0.5.14 let it pass). The user's own threads stay unrestricted.
+
 ## 0.5.14 — 2026-12-03
 
 - P0 (AGT-264, AGT-269): a reload no longer leaves the plugin degraded. The routines service returns as soon as BB stops it, even with a routine or probe sweep in flight (before, BB waited 5 s, marked the plugin degraded, and on 02.12 `bb agents` was gone for 16 minutes until a manual reload). The sweep in flight ends on its own and writes nothing. `scripts/reload-when-idle.sh` checks that the plugin answers after the reload, reloads once more if it does not, and then names the recovery command.

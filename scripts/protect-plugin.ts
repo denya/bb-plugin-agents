@@ -4270,15 +4270,30 @@ export function linkedVariant(cmd: string, cwd = "", home = homedir()): string |
     lnSegs.add(seg);
   }
   if (!pairs.length) return null;
+  // Security x_80vbsq (critical): the path is walked segment by segment as the kernel
+  // does, so a link is replaced before a `..` after it is applied (`d/../*` is the
+  // target's parent, never the cwd); folding `..` first lost the link.
   const sub = (t: string, base: string, bareKeeps: boolean): string => {
     if (!t || t.startsWith("-")) return t;
-    const a = abs(t, base);
+    const e = expandHome(t);
+    const parts = (e.startsWith("/") ? e : `${base || ""}/${e}`).split("/");
     const slash = /\/$/.test(t);
-    for (const [link, target] of pairs) {
-      if (a === link) return bareKeeps && !slash ? t : target;
-      if (a.startsWith(`${link}/`)) return target + a.slice(link.length);
+    const last = parts.reduce((n, p, i) => (p && p !== "." ? i : n), -1);
+    let cur: string[] = [];
+    let changed = false;
+    for (let i = 0; i < parts.length; i++) {
+      const p = parts[i] as string;
+      if (!p || p === ".") continue;
+      if (p === "..") cur.pop();
+      else cur.push(p);
+      const path = `/${cur.join("/")}`;
+      const hit = pairs.find(([link]) => link === path);
+      if (!hit) continue;
+      if (i === last && p !== ".." && bareKeeps && !slash) continue;
+      cur = hit[1].split("/").filter(Boolean);
+      changed = true;
     }
-    return t;
+    return changed ? `/${cur.join("/")}` : t;
   };
   const q = (t: string) =>
     /^[A-Za-z0-9_./~@%+=:,{}-]+$/.test(t) ? t : `'${t.replace(/'/g, "'\\''")}'`;

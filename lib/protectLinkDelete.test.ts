@@ -71,3 +71,29 @@ test("AGT-289: removing only the agent's own temp link passes; through it does n
     expect(call(c, WORK).code, c).toBe(2);
   for (const c of FORMS) expect(call(c, ORDINARY).code, c).toBe(0);
 });
+
+// Security x_80vbsq (critical, regression from 39e651ba): `..` after the link is applied
+// to the link's target, as the shell does; `d/../*` is the target's parent.
+const DOTDOT = [
+  "ln -s ~/Documents/sub d && rm -rf d/../*",
+  "ln -s ~/Documents/sub d && rm -rf ./d/../",
+  "ln -s ~/Documents/sub d && rm -rf x/../d/../*",
+  "ln -s ~/projects/a d && rm -rf d/../",
+];
+for (const c of DOTDOT)
+  test(`x_80vbsq: \`..\` after a link made in the same command — ${c}`, () => {
+    const r = call(c, WORK);
+    expect(r.code).toBe(2);
+    expect(r.err ?? r.out ?? "").toMatch(/cannot be undone/);
+  });
+
+test("x_80vbsq: the variant walks the link before `..`; ordinary threads still pass", () => {
+  expect(linkedVariant("ln -s ~/Documents/sub d && rm -rf d/../*", `${OH}/code/w`, OH)).toBe(
+    `rm -rf '${OH}/Documents/*'`,
+  );
+  expect(linkedVariant("ln -s ~/p d && rm -rf d/../d/x", `${OH}/code/w`, OH)).toBe(
+    `rm -rf ${OH}/d/x`,
+  );
+  for (const c of DOTDOT) expect(call(c, ORDINARY).code, c).toBe(0);
+  expect(call("ln -s ~/projects d && rm -rf d/../tmpbuild", WORK).code).toBe(2);
+});
