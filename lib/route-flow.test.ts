@@ -595,3 +595,33 @@ test("AGT-262: a listed thread that went to another agent is refused at send tim
   expect(out).toMatchObject({ refused: expect.stringContaining("belongs to O") });
   expect(calls.some((c) => c.method === "threads.send")).toBe(false);
 });
+
+// Lead 02.12 14:02: a routine's findings go into its own agent's matter thread
+// (the user's own thread); another agent's thread and messages to people do not.
+test("AGT-262 Lead's cases: own matter thread yes; another agent's thread or a message to a person no", async () => {
+  const { routineRefusal, saveRoutine } = await import("./routines.ts");
+  const { rt, record, routine } = await routineWithTargets([FOREIGN]);
+  // 1. The agent's own matter thread on the list: goes, through the send check.
+  expect(await threadSend(rt, "s", { source: `src:thread:${FOREIGN}` })).toEqual({ state: "sent" });
+  // 3. A message to a person: a run cannot authorise it (the hook denies the send tools too).
+  expect(
+    routineRefusal(rt, "s", "agents_task_start", {
+      authorised: ["reply to the buyer on WhatsApp"],
+    }),
+  ).toMatch(/cannot authorise outside actions/);
+  // 2. A thread of another agent cannot be put on the list, even by the user.
+  await rt.store.create(newAgentJson({ slug: "o", name: "O" }), "");
+  await setThread(rt, FOREIGN, "o");
+  const entry = rt.store.view("s").find((e) => e.kind === "user");
+  startTurn(record.agent.frontDesk, entry?.id ?? null);
+  await expect(
+    saveRoutine(rt, "s", {
+      id: routine.id,
+      title: routine.title,
+      label: routine.label,
+      when: { type: "cron", cron: "0 9 * * *", timezone: "Europe/Madrid" },
+      brief: "Find new incoming messages about the sale and report them.",
+      threadSendTargets: [FOREIGN],
+    }),
+  ).rejects.toThrow(/belongs to O/);
+});

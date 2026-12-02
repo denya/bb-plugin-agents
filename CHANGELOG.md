@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- AGT-262: a routine can have a send list. When you say in your own message that a routine's findings go into a thread of yours (say, the sale's master thread), the agent saves `threadSendTargets` on it; the routine's run may then pass its result word for word into that thread (agents_thread_send) or ask it (agents_thread_ask), and the send check still reads each message. Another agent's thread, a plugin thread, work the run started, any other thread and every routine without a list stay refused as before, and so do messages to people; only your own message (not a wake, a delegation, a proposed change or the command line) sets or clears the list.
+
 ## 0.5.7 — 2026-12-02
 
 - P0 (AGT-257): a thread's answer to an agent's question (and any reply of your own thread to a routed message) arrives whole, from its first line, up to 30,000 characters; a longer one loses its end after «[Cut here: the rest of the answer is in the thread.]», never its start. Before, only the last 1,500 characters arrived, after «…».
