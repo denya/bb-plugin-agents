@@ -8,6 +8,7 @@
   - a reused workspace is judged by its own folder, not its project's, for a routine's code work;
   - a turn that read someone else's text is no longer a delegate's and carries no quoted words, also after a slow approval check; the question check never lets quoted words approve money, messages to people or privacy;
   - `bb agents pause` is refused from the plugin's own threads.
+  - one allowlist of origins for an agent's technical grade (a delegate's, a requester's, an answer's) and one for quoted user words, shared by every check and the agent's sender line, instead of lists of forbidden origins that could drift.
 - A matter's thread reads like a person's work (AGT-68): its worker writes plain text with no STATUS:, FILES: or SOURCES: lines and sets the status with `bb agents result done|question|failed|nothing|step` (files and message ids as options), kept in the work's hidden state. Lines in the text still count when a worker writes them.
 
 ## 0.4.1 — 2026-12-02

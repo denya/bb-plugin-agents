@@ -25,6 +25,7 @@ import {
   quotesUser,
   resultBackLine,
   SOURCE_MAX,
+  technicalOrigin,
   turnEntry,
   turnOrigin,
 } from "./exchange.ts";
@@ -99,8 +100,7 @@ export function delegateOfTurn(rt: Runtime, slug: string): string | null {
   )
     return null;
   const from = e.sender.exchange;
-  if (from.tainted) return null;
-  if (from.origin === "say" || from.origin === "thread" || from.origin === "routine") return null;
+  if (!technicalOrigin(from)) return null;
   // Security 0.4.2 (medium): a turn that read someone else's text since is not a delegate's.
   if (isTainted(rt, slug)) return null;
   return delegatesOf(rt, slug).includes(e.sender.slug) ? e.sender.slug : null;
@@ -122,9 +122,8 @@ export function technicalDelegateOfTurn(rt: Runtime, slug: string): string | nul
   if (!x) return null;
   const sender = e?.sender.kind === "agent" ? e.sender.slug : x.asker;
   if (sender === slug) return null;
-  if (x.tainted) return null;
   // B-214: routine lineage never gets the «treat it as the user's» line.
-  if (x.origin === "say" || x.origin === "thread" || x.origin === "routine") return null;
+  if (!technicalOrigin(x)) return null;
   return delegatesOf(rt, slug).includes(sender) ? sender : null;
 }
 
@@ -141,10 +140,9 @@ export function requesterOfTurn(rt: Runtime, slug: string): string | null {
   const asker = askerOfTurn(rt, slug);
   const x = exchangeOfTurn(rt, slug);
   if (!asker || !x) return null;
-  if (x.tainted || x.origin === "say" || x.origin === "thread") return null;
   // B-197 (Security's audit H4): a routine run reads outside text (mail,
   // chats) by design; a request it sends carries no requester's rights.
-  if (x.origin === "routine") return null;
+  if (!technicalOrigin(x)) return null;
   return asker;
 }
 
@@ -175,13 +173,13 @@ export function answerGrade(
   const e = turnEntry(rt, answerer);
   if (e && e.sender.kind !== "user" && e.sender.kind !== "agent") return "data";
   const x = exchangeOfTurn(rt, answerer);
-  if (x?.tainted || x?.origin === "say" || x?.origin === "thread") return "data";
+  if (x && !technicalOrigin(x)) return "data";
   // B-197: a routine run's turn (or a wake of work it started) answers as data,
   // and so does any answer about work a routine run started or that came tainted.
   if (turnOrigin(rt, answerer) === "routine") return "data";
   if (task?.routine || task?.fromRoutine) return "data";
   const tx = task?.exchange;
-  if (tx?.tainted || tx?.origin === "say" || tx?.origin === "thread") return "data";
+  if (tx && !technicalOrigin(tx)) return "data";
   if (delegatesOf(rt, owner).includes(answerer)) return "delegate";
   // B-165 W5: the agent's own front desk, holding a card of its own work.
   if (answerer === owner && task?.needsYou?.askedOf === owner && task.needsYou.interactionId)

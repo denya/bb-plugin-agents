@@ -594,6 +594,18 @@ const fmtDate = (iso: string) => {
 export const quotesUser = (sent: { origin?: ExchangeRef["origin"]; tainted?: boolean }) =>
   !sent.tainted && (sent.origin === undefined || sent.origin === "user");
 
+/**
+ * Security 0.4.2 (low): the one allowlist of origins whose request an agent's
+ * own technical grade may rest on (a delegate's, or the requester's for its
+ * technical steps): the user's turn, the asking agent's own turn, a wake of
+ * its work, or a direct call; never a say command, a thread or a routine run,
+ * never tainted. delegateOfTurn, requesterOfTurn and the runtime's sender line
+ * all use it, so the lists cannot drift.
+ */
+export const technicalOrigin = (x: { origin?: ExchangeRef["origin"]; tainted?: boolean }) =>
+  !x.tainted &&
+  (x.origin === undefined || x.origin === "user" || x.origin === "agent" || x.origin === "wake");
+
 /** Source of an ask: what the user or the work actually said, labelled by who wrote it. */
 function sourceOf(
   rt: Runtime,
