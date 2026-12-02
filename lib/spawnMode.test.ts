@@ -276,3 +276,11 @@ describe("a told or retried worker gets its mode back", () => {
       } else expect(calls).toEqual(["send", "send", "retry"]);
     });
 });
+
+test("AGT-265 (design 13): the worker permission setting offers only auto, and a stored accept-edits reads as auto", async () => {
+  const src = await Bun.file(new URL("../server.ts", import.meta.url)).text();
+  const block = src.slice(src.indexOf("workerPermissionMode: {"), src.indexOf("maxWorkers: {"));
+  expect(block).toContain('options: ["auto"]');
+  expect(block).not.toContain("accept-edits");
+  expect(src).toContain('workerPermissionMode: "auto",');
+});

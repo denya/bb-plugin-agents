@@ -189,10 +189,11 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       description: "A level the model lists, such as medium. Empty: the model's default.",
       default: SHIPPED_WORKER_DEFAULT.reasoning,
     },
+    // AGT-265 (owner 02.12, design decision 13): workers always run in auto.
     workerPermissionMode: {
       type: "select",
       label: "Worker permission mode",
-      options: ["auto", "accept-edits"],
+      options: ["auto"],
       default: "auto",
     },
     maxWorkers: {
@@ -469,7 +470,8 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     defaultWorkerProvider: v.defaultWorkerProvider,
     defaultWorkerModel: v.defaultWorkerModel,
     defaultWorkerReasoning: v.defaultWorkerReasoning,
-    workerPermissionMode: mode.catch("auto").parse(v.workerPermissionMode),
+    // A stored accept-edits from before 0.5.9 reads as auto.
+    workerPermissionMode: "auto",
     maxWorkers: v.maxWorkers,
     resetAtTokens: v.resetAtTokens,
     chatTailEntries: v.chatTailEntries,
