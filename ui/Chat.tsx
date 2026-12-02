@@ -435,6 +435,9 @@ function UserMessage({
         <span className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
           {starred ? <StarMark entryId={entry.id} /> : null}
           {entry.pick ? <span>{entry.pick.label}</span> : null}
+          {entry.delivery === "pending" && Date.now() - Date.parse(entry.ts) < 15 * 60_000 ? (
+            <span>sending…</span>
+          ) : null}
           {entry.delivery === "queued" ? <span>queued</span> : null}
           {entry.delivery === "uncertain" ? <span>checking delivery…</span> : null}
           {entry.delivery === "failed" ? (

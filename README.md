@@ -112,6 +112,9 @@ Or describe your own agent in a sentence or two.
   server, which works well with it. Once Hindsight is connected, each new agent
   copies its notes there; you can switch that off for any agent.
 - Everything is stored as plain files in `~/.bb/agents`.
+- An agent that does not answer says so in its chat after a few minutes, with
+  Retry. If it keeps happening, run `bb agents doctor` in a terminal and send
+  the report (it holds no message text, names or personal paths).
 
 Settings, commands and files: [docs/REFERENCE.md](docs/REFERENCE.md).
 The rules the plugin follows: [docs/PRINCIPLES.md](docs/PRINCIPLES.md).

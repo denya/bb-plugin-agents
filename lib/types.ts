@@ -38,6 +38,8 @@ export interface FrontDesk {
   provider?: string | null;
   /** B-165: the turn (entry id or wake key) already sent again on a fallback model after a limit. */
   failoverKey?: string | null;
+  /** AGT-260: the turn whose lost session was replaced once by a fresh one (no loop). */
+  freshKey?: string | null;
 }
 
 /** A model chosen by the user for one message. */
@@ -586,6 +588,8 @@ export interface UserEntry extends ChatBase {
   tasksHash: string | null;
   /** Held in the plugin's outbox until the front desk's current turn ends. */
   held?: boolean;
+  /** AGT-260: when the plugin last handed this message to the front desk (the desk watch counts from it). */
+  sentAt?: string;
   /** Model chosen for this message. */
   pick?: ModelPick | null;
   /**
@@ -660,6 +664,8 @@ export interface NoticeEntry extends ChatBase {
   blockedId?: string;
   /** The front-desk approval it announced is over: its turn ended (B-044). */
   settled?: boolean;
+  /** AGT-260: the desk watch's notice of a turn that never started or went quiet: Retry starts a fresh session. */
+  deskStuck?: boolean;
 }
 
 export interface PatchEntry extends ChatBase {

@@ -9,6 +9,7 @@ import { skillsText } from "./agentSkills.ts";
 import { mayCopy } from "./artifacts.ts";
 import { askText, isTainted } from "./ask.ts";
 import { listForAgent, setProject, setThread, setTrusted } from "./bindings.ts";
+import { doctorFacts, doctorText } from "./doctor.ts";
 import {
   ask,
   exchangeOfTurn,
@@ -920,6 +921,15 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
         });
         const s = houseStatus(agents, Date.now());
         return out(options.json, s, statusText(s, serverTimezone()));
+      },
+    }),
+    doctor: cliCommand({
+      summary:
+        "Check the setup when an agent does not answer: versions, providers and models, front-desk settings, folders, each agent's front-desk state and recent plugin warnings. No message text, names or personal paths: safe to paste to the plugin's author",
+      options: { json },
+      run: async ({ options }) => {
+        const f = await doctorFacts(rt);
+        return out(options.json, f, doctorText(f));
       },
     }),
     stats: cliCommand({
