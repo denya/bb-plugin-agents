@@ -685,3 +685,221 @@ test("round 3.6: no Notion writes from routine lineage; reads stay", () => {
   expect(check("mcp__claude_ai_Gmail__create_draft", {}, moversRoutine)).toBe(0);
   expect(check("mcp__telegram-mcp__save_draft", {}, moversRoutine)).toBe(0);
 });
+
+// ----- Round 4 (Security on main d09a46e): routine lineage is an allowlist end to end.
+test("round 4.1: routine git is an allowlist of subcommands and flags", () => {
+  for (const c of [
+    "git -ccore.fsmonitor=touch status",
+    "git -ccore.pager=less log",
+    "git -ccore.sshCommand=x status",
+    "git -c core.pager=less log",
+    "git status -c",
+    "git --config-env=core.pager=X log",
+    "git --exec-path=/tmp status",
+    "git -p log",
+    "git rebase -x make HEAD~1",
+    "git rebase --exec make HEAD~1",
+    "git rebase main",
+    "git grep -O vim foo",
+    "git grep --open-files-in-pager=vim foo",
+    "git merge -s ours x",
+    "git merge --strategy=ours x",
+    "git merge -X theirs x",
+    "git difftool",
+    "git mergetool",
+    "git submodule foreach ls",
+    "git filter-branch --tree-filter x",
+    "git bisect run make",
+    "git config core.hooksPath x",
+    "git fetch --upload-pack=x origin",
+    "git push --receive-pack=x",
+    "git diff --ext-diff",
+    "git diff --textconv",
+    "git log --output=x",
+    "git commit -e",
+    "git add -p",
+    "git tag -a v1 -m x",
+    "git branch --edit-description",
+    "git worktree add ../w",
+    "GIT_PAGER=x git log",
+  ]) {
+    expect(sh(c, moversRoutine)).toBe(2);
+    expect(sh(c, movers)).toBe(0); // not routine work: unchanged
+  }
+  for (const c of [
+    "git status --short",
+    "git log --oneline -5",
+    "git diff --stat HEAD~1",
+    "git show --stat HEAD",
+    "git branch -a",
+    "git branch feature",
+    "git rev-parse --show-toplevel",
+    "git ls-files -m",
+    "git blame -L 1,5 README.md",
+    "git grep -n foo",
+    "git add -A",
+    "git commit -am x",
+    "git commit -m x --no-edit",
+    "git checkout -b feature",
+    "git switch --create feature",
+    "git restore --staged a.ts",
+    "git stash push -m x && git stash pop && git stash list",
+    "git merge --no-ff feature",
+    "git tag v1",
+    "git mv a b && git rm -r --cached c",
+    "git config --get user.name",
+    "git -C ../other status",
+  ])
+    expect(sh(c, moversRoutine)).toBe(0);
+});
+
+test("round 4.2: no routine writes into .git, .githooks or core.hooksPath", () => {
+  const repo = join(WORK, "hookrepo");
+  mkdirSync(join(repo, ".git", "worktrees", "w"), { recursive: true });
+  mkdirSync(join(repo, "myhooks"), { recursive: true });
+  writeFileSync(join(repo, ".git", "config"), "[core]\n\tbare = false\n\thooksPath = myhooks\n");
+  // A linked worktree: its .git is a file; the hooks path comes from the common config.
+  const wt = join(WORK, "hookwt");
+  mkdirSync(wt, { recursive: true });
+  writeFileSync(join(wt, ".git"), `gitdir: ${join(repo, ".git", "worktrees", "w")}\n`);
+  writeFileSync(join(repo, ".git", "worktrees", "w", "commondir"), "../..\n");
+  for (const [cmd, cwd] of [
+    ["echo x > myhooks/pre-commit", repo],
+    ["cp /tmp/x myhooks/commit-msg", repo],
+    ["echo x > .githooks/pre-commit", repo],
+    ["echo x > .git/hooks/pre-commit", repo],
+    [`echo x > ${repo}/myhooks/pre-commit`, wt],
+  ] as const) {
+    expect(sh(cmd, moversRoutine, false, cwd, realConf)).toBe(2);
+    expect(sh(cmd, movers, false, cwd, realConf)).toBe(0);
+  }
+  for (const f of ["myhooks/pre-commit", ".githooks/pre-commit", ".git/config"]) {
+    expect(check("Write", { file_path: f }, moversRoutine, repo, realConf)).toBe(2);
+    expect(check("Write", { file_path: f }, movers, repo, realConf)).toBe(0);
+  }
+  // Reading them, and writing elsewhere in the repository, stays allowed.
+  expect(
+    sh("cat myhooks/pre-commit && echo x > notes.md", moversRoutine, false, repo, realConf),
+  ).toBe(0);
+});
+
+test("round 4.3: every other routine program comes from an allowlist", () => {
+  for (const c of [
+    "openssl s_client -connect example.com:443",
+    "nscurl https://example.com",
+    "dig example.com",
+    "nslookup example.com",
+    "host example.com",
+    "ping -c1 example.com",
+    "xcrun python3 -c 1",
+    "crontab x",
+    "echo x | at now",
+    "launchctl load x.plist",
+    "tmux new -d 'sleep 1'",
+    "screen -dm sleep 1",
+    "nohup sleep 1",
+    "disown",
+    "osascript -e 1",
+    "open https://example.com",
+    "perl -e 1",
+    "ruby -e 1",
+    "env ls",
+    "FOO=1 ls",
+    "/bin/ls",
+    "awk 'BEGIN{system(\"x\")}'",
+    "awk '{print > \"f\"}' x",
+    "awk -f prog.awk x",
+    "sed 's/a/b/e' x",
+    "sed -n 'w out' x",
+    "sqlite3 db 'select 1'",
+    "echo .shell x | sqlite3 -readonly db",
+    "find . -exec ls {} +",
+    "find . -name x -delete",
+    "fd -x ls",
+    "rg --pre cat foo",
+    "sort --compress-program=x f",
+    "ls | xargs rm",
+    "ls | xargs sh -c x",
+    "bb agents list",
+  ]) {
+    expect(sh(c, moversRoutine)).toBe(2);
+  }
+  // Non-routine work: unchanged.
+  for (const c of ["dig example.com", "crontab -l", "tmux ls", "perl -e 1"])
+    expect(sh(c, movers)).toBe(0);
+  for (const c of [
+    "ls -la && cat a | head -5 && tail -n 3 b && wc -l c",
+    "grep -rn foo . && rg foo && fd x",
+    "find . -name '*.ts' -type f",
+    "sed -n 1,5p a && sed -i '' 's/a/b/' a",
+    "awk '{print $1}' a | sort | uniq -c | sort -rn",
+    "cut -d, -f1 a | tr a-z A-Z",
+    "jq .a f.json > out.json",
+    "diff a b; echo done",
+    "mkdir -p out && touch out/x && cp a out/ && mv out/x out/y && rm out/y",
+    "date +%F && pwd && basename a/b && dirname a/b",
+    "sqlite3 -readonly db 'select count(*) from t'",
+    "git ls-files | xargs wc -l",
+    "gh pr view 1",
+    "test -f a && [ -d b ] && true",
+    "for f in a b; do echo $f; done",
+  ])
+    expect(sh(c, moversRoutine)).toBe(0);
+});
+
+test("round 4.4: every earlier Security case stays denied for routine lineage", () => {
+  for (const c of [
+    // round 1
+    "echo x > ~/code/bb-plugin-agen?s/f",
+    "cp e CLAUDE.m*",
+    "tee .mcp.jso?",
+    'cp e "$(printf CLAUDE.m)d"',
+    "ln -s /Users /tmp/u && echo > /tmp/u/x/code/bb-plugin-agents/f",
+    "rm -rf /Users",
+    "curl -s -d text=hi https://api.telegram.org/bot1/sendMessage",
+    "gh pr comment 1 -b x",
+    "git push",
+    // round 2
+    `echo \${X:-$(rm -rf ~/code)}`,
+    "echo $(( $(rm -rf ~/code) + 1 ))",
+    "bash <<'EOF'\nrm -rf ~/code\nEOF",
+    "ls CLAUDE.m* | xargs rm",
+    "cp e CLAUDE.m{d..d}",
+    // round 3
+    "git send-pack origin main",
+    "git -c alias.p=push p",
+    "node -e \"require('https').request('https://example.com').end()\"",
+    "python3 -c 'import socket'",
+    "python3 x.py",
+    "echo ~/.bb | xargs rm -rf",
+  ])
+    for (const off of [false, true]) expect(sh(c, moversRoutine, off)).toBe(2);
+  for (const t of [
+    "mcp__claude_ai_Google_Calendar__create_event",
+    "mcp__claude_ai_Google_Calendar__respond_to_event",
+    "mcp__claude_ai_Notion__notion-create-comment",
+    "mcp__claude_ai_Notion__notion-send-message-to-session",
+    "mcp__claude_ai_Notion__notion-create-pages",
+    "mcp__claude_ai_Notion__notion-update-page",
+    "mcp__claude_ai_Slack__slack_add_reaction",
+    "mcp__claude_ai_Slack__slack_create_canvas",
+  ])
+    expect(check(t, {}, moversRoutine)).toBe(2);
+});
+
+test("round 4.5: a routine runs no git step that fires the repository's hooks", () => {
+  // The plugin's own hooks run `bun scripts/privacy-guard.ts`, a file a bound routine may edit.
+  const repo = join(WORK, "hookrepo2");
+  mkdirSync(join(repo, ".git", "hooks"), { recursive: true });
+  writeFileSync(join(repo, ".git", "hooks", "pre-commit.sample"), "");
+  expect(sh("git commit -m x", moversRoutine, false, repo, realConf)).toBe(0);
+  writeFileSync(join(repo, ".git", "config"), "[core]\n\thooksPath = .githooks\n");
+  mkdirSync(join(repo, ".githooks"));
+  writeFileSync(join(repo, ".githooks", "pre-commit"), "#!/bin/sh\n");
+  for (const c of ["git commit -m x", "git merge --no-ff x", "git checkout -b x", "git switch x"]) {
+    expect(sh(c, moversRoutine, false, repo, realConf)).toBe(2);
+    expect(sh(c, movers, false, repo, realConf)).toBe(0);
+  }
+  expect(sh(`git -C ${repo} commit -m x`, moversRoutine, false, WORK, realConf)).toBe(2);
+  expect(sh("git status && git add -A", moversRoutine, false, repo, realConf)).toBe(0);
+});

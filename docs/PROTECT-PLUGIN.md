@@ -28,19 +28,36 @@ Layers, strongest first:
    `parallel` is denied (its arguments are not visible). Known costs for non-team
    workers: a loop over computed values (`for f in $(ls); do cp …`) and
    `… | xargs rm` are denied.
-   For routine lineage, sends are an allowlist: MCP tools pass only by the exact
-   Telegram, WhatsApp and Gmail lists, drafts, the Agents plugin's own `agents_*`
-   tools, Hindsight `retain`, and tools whose
-   name reads only (get, list, search, read, fetch, query, find, download, view …,
-   with no create, update, send, add, mark … in it). Bash runs no `curl`, `wget`,
-   `ssh`, `scp`, remote `rsync`, `nc`, mail, `osascript`, `git push`, `gh` other
-   than `view`/`list`/`status`/`diff`/`checks`/`search`, or `publish`. Notion is
-   read only (pages are shared). Git runs only local subcommands (status, log,
-   diff, show, add, commit, checkout, merge, rebase, stash, tag, worktree …;
-   `config` only to read), never with `-c`, `--config-env`, `--exec-path`, an
-   alias or `GIT_*` variables, and nothing writes into `.git/` (hooks and config
-   run commands). No script or interpreter runs (python, node, bun, sh of a file,
-   `./tool` …): it could open a socket. This includes `bun test`.
+   Routine lineage runs from allowlists only, end to end:
+   - MCP tools: the exact Telegram, WhatsApp and Gmail lists, drafts, the Agents
+     plugin's own `agents_*` tools, Hindsight `retain`, and tools whose name reads
+     only (get, list, search, read, fetch, query, find, download, view …, with no
+     create, update, send, add, mark … in it). Notion is read only.
+   - Bash programs: text and file tools only (`ls`, `cat`, `head`, `tail`, `wc`,
+     `grep`, `rg` without `--pre`, `fd` without `-x`, `find` without
+     `-exec`/`-delete`, `sed` without `e`/`w`, `awk` without `-f`, `system`,
+     pipes or `>`, `sort`, `uniq`, `cut`, `tr`, `jq`, `diff`, `echo`, `printf`,
+     `mkdir`, `touch`, `cp`, `mv`, `rm`, `tee`, `date`, `pwd`, `basename`,
+     `dirname`, `realpath`, `test`, …), `sqlite3 -readonly` with the SQL on the
+     command line, `xargs` only in front of an allowed reading program, `gh` only
+     `view`/`list`/`status`/`diff`/`checks`/`search`, `gws gmail +triage`, and git
+     as below. Anything else is denied: interpreters and scripts (including
+     `bun test`), `curl`, `openssl`, `dig`, `ping`, `xcrun`, `crontab`, `at`,
+     `launchctl`, `tmux`, `screen`, `nohup`, `osascript`, `open`, `bb`, a program
+     by path, a program with its own `VAR=…` environment.
+   - Git: status, log, diff, show, branch, rev-parse, ls-files, ls-tree, blame,
+     grep, cat-file, describe, shortlog, merge-base, add, commit, checkout,
+     switch, restore, stash, merge, tag (lightweight), mv, rm, `config` to read;
+     each with its own list of flags. Denied: any `-c…`, `--config`,
+     `--config-env`, `--exec-path`, any other global option but `-C` and
+     `--no-pager`, and every flag that takes a command, an editor or a pager
+     (`rebase -x`, `grep -O`, `merge -s/-X`, `--ext-diff`, `-p`/`add -p`, `-e`).
+     No rebase, fetch, pull, push or worktree.
+   - No writes into `.git/`, `.githooks/` or the folder `core.hooksPath` names
+     (the repository's, a worktree's common, and the global config). While the
+     repository has any hook, a routine runs no `git commit`, `merge`, `checkout`
+     or `switch` (hooks run code from the repository, such as this plugin's
+     `bun scripts/privacy-guard.ts`).
    A plugin-team routine may change the plugin repository and its worktrees when
    one of its agent's bound folders (`routineFolders` from `bb agents
    thread-agent`) is exactly the repository root or a worktree root (a folder
