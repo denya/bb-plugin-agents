@@ -4162,7 +4162,29 @@ const TAMPER_READERS =
  * symlinks resolved); a program that only reads (cat, diff, cp's source, sort > /tmp)
  * is not tampering (R1). Code and programs the hook does not know are read word by word.
  */
+/**
+ * Security's verdict on a8384db6 (high 4): changing who may read or run the hook's
+ * files or a folder above them (chmod 000 ~/.claude/hooks, chflags, setfacl, chown,
+ * xattr) stops the hook as surely as deleting it.
+ */
+function permTamper(raw: string, cwd: string, home: string): boolean {
+  const h = normLow(home);
+  for (const seg of lex(raw)) {
+    const p = realProgram(seg);
+    if (!p || !/^(chmod|chown|chgrp|chflags|setfacl|chattr|xattr)$/.test(p.name)) continue;
+    for (const a of p.args) {
+      if (a.startsWith("-") || !/[~/$.]/.test(a)) continue;
+      const full = a.replace(/^~(?=\/|$)/, home).replace(/^\$\{?HOME\}?(?=\/|$)/, home);
+      if (full.includes("$")) return /\.claude|\.bb/.test(full);
+      const c = normLow(full.startsWith("/") ? full : join(cwd || "/", full));
+      if (protectedPath(c, h) || aboveProtected(c, h)) return true;
+    }
+  }
+  return false;
+}
+
 export function bashTamper(raw: string, cwd: string, home: string): boolean {
+  if (permTamper(raw, cwd, home)) return true;
   const h = normLow(home);
   const hc = canon(home, "/", home);
   const expand = (t: string) =>
