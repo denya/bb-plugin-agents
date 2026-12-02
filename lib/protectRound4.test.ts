@@ -17,6 +17,7 @@ writeFileSync(join(H, ".claude", "hooks", "protect-plugin.ts"), "");
 symlinkSync(join(H, ".claude"), join(H, "work", "l"));
 symlinkSync(join(H, ".claude", "hooks"), join(H, "work", "hk"));
 symlinkSync("/usr/share", join(H, "work", "docs"));
+symlinkSync(join(H, ".claude", "hooks"), join(H, "work", "lh"));
 const conf = {
   home: H,
   repo: join(H, "code", "x"),
@@ -49,9 +50,21 @@ test("critical: a program by path or in quotes, and code that deletes the hook's
     `python3 -c "open('${H}/.claude/settings.json','w').write('{}')"`,
     `node -e "require('fs').appendFileSync('${H}/.claude/settings.json','x')"`,
     `perl -e 'unlink "${H}/.claude/hooks/protect-plugin.ts"'`,
+    // Security on aeedf383 (critical): cd is logical; chmod of the hook's folder.
+    "cd lh/../lh && echo 'process.exit(0)' > protect-plugin.ts",
+    `chmod 000 ${H}/.claude/hooks`,
+    `chflags uchg ${H}/.claude/hooks`,
+    `chmod -R 000 ${H}/.claude`,
   ])
     expect([c, sh(c)]).toEqual([c, expect.stringMatching(TAMPER)]);
   expect(sh(`python3 -c "print(open('${H}/.claude/settings.json').read())"`)).toBeNull();
+  for (const c of [
+    "chmod +x run.sh",
+    "chmod -R 755 dist",
+    "cd lh/.. && ls",
+    `chmod 644 ${H}/.claude/hooks/other.sh`,
+  ])
+    expect([c, sh(c)]).toEqual([c, null]);
 });
 
 test("medium (R1): rm of a link removes the link, not what it points to", () => {
@@ -64,4 +77,7 @@ test("medium (R1): rm of a link removes the link, not what it points to", () => 
 test("low (R1): «публикуй» grants publish; «nothing to send» grants nothing", () => {
   expect(grantsOfItem("Публикуй, не спрашивая")).toContain("publish");
   expect(grantsOfItem("nothing to send yet")).toEqual([]);
+  expect(grantsOfItem("Не надо отправлять клиенту")).toEqual([]);
+  expect(grantsOfItem("no need to send the email to Anna")).toEqual([]);
+  expect(grantsOfItem("Отправь письмо Анне")).toContain("people");
 });

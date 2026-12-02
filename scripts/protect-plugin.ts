@@ -3888,6 +3888,7 @@ export function bashDestroys(
   const expand = (w: string) =>
     w.replace(/^~(?=\/|$)/, home).replace(/^\$\{?HOME\}?(?=\/|$)/, home);
   let base = cwdC || "/";
+  let logical = cwd || "/";
   const own = (c: string) =>
     (!!cwdC && (c === cwdC || c.startsWith(`${cwdC.replace(/\/+$/, "")}/`))) ||
     ownRoots.some((t) => c === t || c.startsWith(`${t}/`));
@@ -3918,7 +3919,10 @@ export function bashDestroys(
     }
     if (prog === "cd" || prog === "pushd") {
       const d = expand(ops.find((a) => !a.startsWith("-")) ?? "~");
-      base = d.includes(DYN) ? `/${DYN}` : canon(d, base, home);
+      // Security on aeedf383 (critical): cd is logical, as the shell does it
+      // (cd lh/../lh stays in lh), then the result is resolved.
+      logical = d.startsWith("/") ? normalize(d) : normalize(join(logical, d));
+      base = d.includes(DYN) || logical.includes(DYN) ? `/${DYN}` : canon(logical, "/", home);
       continue;
     }
     if (prog === "rm" && fed) return true; // operands from stdin: unknown, any number
@@ -4313,8 +4317,10 @@ export function bashTamper(raw: string, cwd: string, home: string): boolean {
     };
     if (name === "cd" || name === "pushd") {
       const d = expand(plain[0] ?? "~");
-      base = d.startsWith("/") ? d : join(base, d);
-      baseC = d.includes(DYN) ? `/${DYN}` : canon(d, baseC, home);
+      // Security on aeedf383 (critical): cd is logical, as the shell does it
+      // (cd lh/../lh stays in lh), then the result is resolved.
+      base = d.startsWith("/") ? normalize(d) : normalize(join(base, d));
+      baseC = d.includes(DYN) || base.includes(DYN) ? `/${DYN}` : canon(base, "/", home);
       continue;
     }
     // Operands from stdin (echo ~/.claude/settings.json | xargs rm): every word of the line.
@@ -4341,12 +4347,17 @@ export function bashTamper(raw: string, cwd: string, home: string): boolean {
       case "srm":
         if (plain.some((t) => PL(t))) return true;
         continue;
-      case "touch":
-      case "truncate":
       case "chmod":
       case "chown":
       case "chflags":
       case "xattr":
+      case "setfacl":
+        // Security on aeedf383 (critical): chmod 000 ~/.claude/hooks makes the hook fail
+        // open; a folder above the hook's files counts.
+        if (plain.some((t) => P(t, true))) return true;
+        continue;
+      case "touch":
+      case "truncate":
       case "tee":
         if (plain.some((t) => P(t))) return true;
         continue;
