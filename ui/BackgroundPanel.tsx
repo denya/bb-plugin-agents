@@ -26,6 +26,25 @@ function useRoutines(slug: string) {
   return useRpcQuery({ contract: rpcContract, method: "routines.list", input: { slug } });
 }
 
+type LiveLine = { step: string | null; tokens: number | null };
+
+/** B-153 (AGT-141): running workers' last step and context; asked again every 20 s. */
+function useLive(slug: string, refs: string[], now: number): Record<string, LiveLine> {
+  const q = useRpcQuery({
+    contract: rpcContract,
+    method: "tasks.live",
+    input: { slug, refs: refs.slice(0, 10), at: Math.floor(now / 20_000) },
+    enabled: refs.length > 0,
+  });
+  return refs.length ? (q.data ?? {}) : {};
+}
+
+/** «41k tokens» from a context size. */
+export function tokensWords(n: number | null): string {
+  if (n === null) return "";
+  return n >= 1000 ? `${Math.round(n / 1000)}k tokens` : `${n} tokens`;
+}
+
 /** Re-renders every `ms` so elapsed times and countdowns move. */
 function useNow(ms: number): number {
   const [now, setNow] = useState(() => Date.now());
@@ -70,9 +89,12 @@ function WorkerRow({
   now,
   onOpen,
   onShow,
+  live,
 }: {
   item: WorkerItem;
   now: number;
+  /** A running worker's last step and context size (AGT-141). */
+  live?: LiveLine | undefined;
   onOpen: (item: WorkerItem) => void;
   /** "Needs you": the row shows its card in the chat; Open opens the task. */
   onShow?: (item: WorkerItem) => void;
@@ -107,7 +129,13 @@ function WorkerRow({
           <span className="block break-words text-xs text-muted-foreground">
             {item.detail}
             {time ? ` · ${time}` : ""}
+            {live?.tokens != null ? ` · ${tokensWords(live.tokens)}` : ""}
           </span>
+          {live?.step ? (
+            <span className="block break-all font-mono text-[11px] leading-snug text-muted-foreground">
+              {live.step}
+            </span>
+          ) : null}
           {item.question ? (
             <span className="mt-1 block whitespace-pre-wrap break-words rounded-md border-l-2 border-warning bg-state-hover/60 px-2 py-1 text-xs leading-snug">
               {item.question}
@@ -172,12 +200,17 @@ export function BackgroundPanel({
   const panel = useAppPanel();
   const tasks = useTasks(slug);
   const routines = useRoutines(slug);
-  const now = useNow(30_000);
+  const now = useNow(20_000);
   const close = () => setBackgroundOpen(false);
   const bg = background(
     tasks.data?.tasks ?? [],
     routines.data?.routines ?? [],
     tasks.data?.maxWorkers ?? 5,
+  );
+  const live = useLive(
+    slug,
+    bg.running.map((w) => w.ref),
+    now,
   );
 
   // A next run that has passed: fetch again for the new one.
@@ -310,7 +343,7 @@ export function BackgroundPanel({
           {bg.running.length ? (
             <Section title="Running" count={bg.running.length}>
               {bg.running.map((w) => (
-                <WorkerRow key={w.ref} item={w} now={now} onOpen={openWorker} />
+                <WorkerRow key={w.ref} item={w} now={now} onOpen={openWorker} live={live[w.ref]} />
               ))}
             </Section>
           ) : null}

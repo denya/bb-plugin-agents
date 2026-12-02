@@ -2,6 +2,7 @@
 
 ## 0.5.0 — features (unreleased)
 
+- «Background work» shows what a running worker is doing: its last step (a command, a file it changed, a tool) and its context size next to the minutes, refreshed every 20 seconds while the panel is open (AGT-141).
 - A second check of important results: work about money, a client or something to be published can be started with `verify`; before the result card a second model reads the task and the result and the card says what it found (✓, a problem in one sentence, or that the check could not run). It uses the send check's model and settings (AGT-136).
 - `bb agents status`: one summary across all agents — what waits on you, what was done in the last 24 hours, what runs and what comes next (queued work and routine runs); `--json` for scripts (AGT-138).
 - A test agent is now a setting, not only a `sandbox…` name: `bb agents set <slug> --test on|off`. A test agent sends no phone pushes, keeps out of shared memory, asks only other test agents and is hidden from the thread's agent picker (AGT-37).

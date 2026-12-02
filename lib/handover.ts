@@ -66,3 +66,12 @@ export function stepLines(
   }
   return { done: done.slice(-max), unfinished: unfinished.slice(-max) };
 }
+
+/** B-153 (AGT-141): the newest step of a worker (started or finished), as one line; null for none. */
+export function lastStep(rows: readonly StepRow[]): string | null {
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const item = ((rows[i]?.data ?? {}) as { item?: Item }).item;
+    if (item?.id && OUTWARD.has(item.type ?? "")) return label(item);
+  }
+  return null;
+}

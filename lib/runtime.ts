@@ -52,7 +52,7 @@ import { type FileContext, fileLinks } from "./files.ts";
 import { settleEdits } from "./foreignEdit.ts";
 import { handedOffLines } from "./handedOff.ts";
 import { planHandoff } from "./handoffPlan.ts";
-import { stepLines } from "./handover.ts";
+import { lastStep, type StepRow, stepLines } from "./handover.ts";
 import { chatNum, newAttachmentHandle, newTicket, wakeRefOf } from "./ids.ts";
 import { conversationLanguage, expectedLanguage, wrongScript } from "./language.ts";
 import {
@@ -1939,6 +1939,40 @@ export class Runtime {
 
   private readRows(threadId: string, afterSeq: number): Promise<EventRowLike[]> {
     return this.listEvents(threadId, afterSeq, [...TURN_EVENT_TYPES], 20_000);
+  }
+
+  /**
+   * B-153 (AGT-141): for each running worker, its newest step (a command, a
+   * file change, a tool) and the thread's context size. Outside the queue:
+   * reads only. A worker with no thread yet, or a failed read, gives nulls.
+   */
+  async liveLines(
+    slug: string,
+    refs: readonly string[],
+  ): Promise<Record<string, { step: string | null; tokens: number | null }>> {
+    const out: Record<string, { step: string | null; tokens: number | null }> = {};
+    for (const ref of refs.slice(0, 10)) {
+      const t = this.store.task(slug, ref);
+      if (!t?.threadId || t.route || !isLive(t)) continue;
+      const threadId = t.threadId;
+      const rows = await this.sdk.threads.events
+        .list({
+          threadId,
+          types: ["item/started", "item/completed"] as unknown as Parameters<
+            Sdk["threads"]["events"]["list"]
+          >[0]["types"],
+          order: "desc",
+          limit: "30",
+        })
+        .then((r) => [...(r as unknown as StepRow[])].reverse())
+        .catch(() => [] as StepRow[]);
+      const ctx = await this.sdk.threads
+        .context({ threadId })
+        .catch(() => null as { usage?: { usedTokens?: number } | null } | null);
+      const used = (ctx as { usage?: { usedTokens?: number } | null } | null)?.usage?.usedTokens;
+      out[ref] = { step: lastStep(rows), tokens: typeof used === "number" ? used : null };
+    }
+    return out;
   }
 
   /** Pages threads.events.list (BB caps a page at 100 rows). */
