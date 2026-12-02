@@ -1339,9 +1339,9 @@ export function routineRunRepeats(
   if (!r) return false;
   const self = `run:${tr.run}`;
   const told = new Set<string>();
-  for (const x of r.told ?? []) if (x.by !== self) told.add(x.k);
+  for (const x of r.told ?? []) if (x.by !== self && TOLD_KEY.test(x.k)) told.add(x.k);
   for (const p of cachedProbes(rt, slug)?.probes ?? [])
-    for (const x of p.told ?? []) if (x.by !== self) told.add(x.k);
+    for (const x of p.told ?? []) if (x.by !== self && TOLD_KEY.test(x.k)) told.add(x.k);
   return sources.every((k) => told.has(k));
 }
 
