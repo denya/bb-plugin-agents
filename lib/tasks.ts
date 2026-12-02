@@ -417,13 +417,20 @@ export async function grantedItems(
   const all = (authorised ?? []).map((a) => a.trim()).filter(Boolean);
   const bans = banItems(all);
   if (!bans.length) return all;
-  try {
-    await approveForTurn(rt, slug, bans);
-    assertMayAuthorise(rt, slug, bans);
-    return all;
-  } catch {
-    return all.filter((a) => !bans.includes(a));
-  }
+  const holds = async (items: string[]) => {
+    try {
+      await approveForTurn(rt, slug, items);
+      assertMayAuthorise(rt, slug, items);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  if (await holds(bans)) return all;
+  // Security's review of 0.5.10 (low): one refused item does not drop the others.
+  const kept = new Set<string>();
+  if (bans.length > 1) for (const b of bans) if (await holds([b])) kept.add(b);
+  return all.filter((a) => !bans.includes(a) || kept.has(a));
 }
 
 export function assertMayAuthorise(

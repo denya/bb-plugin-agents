@@ -68,3 +68,10 @@ test("Security 0.5.10 (medium): real sends to named people and making things pub
   for (const t of ["написать тесты", "переведи документ", "очистить кэш", "call the API"])
     expect(grantOfItem(t)).toBeNull();
 });
+
+test("Security 0.5.10 second read: any addressee after напиши/ответь, remove-from-group; UI work is not a send", () => {
+  for (const t of ["напиши Анне", "ответь Марии", "remove the user from the group"])
+    expect(grantsOfItem(t)).toContain("people");
+  for (const t of ["payment form UI", "send button styling"])
+    expect(grantsOfItem(t)).not.toContain("people");
+});

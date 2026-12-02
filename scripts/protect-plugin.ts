@@ -2583,7 +2583,8 @@ export function bashTarget(
     });
   if (PUBLISH_CMD.test(raw)) destroys.push({ kind: "send", what: `publish: ${raw.slice(0, 80)}` });
   if (PEOPLE_CMD.test(raw)) destroys.push({ kind: "send", what: `people: ${raw.slice(0, 80)}` });
-  if (bashDestroys(raw, cwd, conf.home)) destroys.push({ kind: "send", what: DESTROY_WHAT });
+  if (bashDestroys(raw, cwd, conf.home) || DESTROY_CMD.test(raw))
+    destroys.push({ kind: "send", what: DESTROY_WHAT });
   // P0 (Lead 02.12 14:13): one well-formed `bb agents ask <agent> <text>` only
   // sends a message; its text is data in any language, never a path to guard.
   if (/^\s*bb[ \t]+agents[ \t]+ask[ \t]/.test(raw) && allowProblem(raw) === null) return [];
@@ -3077,7 +3078,7 @@ const BB_ESCAPE =
   /^(thread (create|spawn|fork|tell|queue)|tasks (dispatch|preset)|automations?( |$)|workflows? (run|start)|agents (say|create|routine|set|bind|trust|own|disown|pause|resume|import)|plugins? (install|uninstall|add|remove|enable|disable))/;
 /** A command that names a messaging API (a bot, a webhook, a mail service). */
 const MESSAGE_APIS =
-  /api\.telegram\.org|\/send(Message|Photo|Document)\b|hooks\.slack\.com|slack\.com\/api\/chat\.|api\.twilio\.com|graph\.facebook\.com|api\.whatsapp|discord(app)?\.com\/api\/webhooks|api\.sendgrid|api\.mailgun|smtp[.:]|smtplib|gmail\.googleapis\.com|api\.resend\.com|api\.postmarkapp\.com|ntfy\.sh|\b(mailto|sms|imessage):|(^|[\s;&|(])(swaks|mutt|neomutt|msmtp|ssmtp|sendmail|s-nail|shortcuts run)\b|(^|[\s;&|(])mailx?\s+(-s\b|\S+@)|smtps?:\/\/|--mail-rcpt\b|\bssh\b.*\b(mail|mailx|sendmail|msmtp|ssmtp|swaks|mutt)\b|api\.cloudflare\.com\/[^\s'"]*\/email|\bemail\/sending\b/i;
+  /api\.telegram\.org|\/send(Message|Photo|Document)\b|hooks\.slack\.com|slack\.com\/api\/chat\.|api\.twilio\.com|graph\.facebook\.com|api\.whatsapp|discord(app)?\.com\/api\/webhooks|api\.sendgrid|api\.mailgun|smtp[.:]|smtplib|gmail\.googleapis\.com|api\.resend\.com|api\.postmarkapp\.com|ntfy\.sh|\b(mailto|sms|imessage):|(^|[\s;&|(])(swaks|mutt|neomutt|msmtp|ssmtp|sendmail|s-nail)\b|(^|[\s;&|(])mailx?\s+(-s\b|\S+@)|smtps?:\/\/|--mail-rcpt\b|\bssh\b.*\b(mail|mailx|sendmail|msmtp|ssmtp|swaks|mutt)\b|api\.cloudflare\.com\/[^\s'"]*\/email|\bemail\/sending\b/i;
 const MESSAGE_API = "a messaging API (bot, webhook or mail service)";
 /** Words of a tool that deletes the owner's data. */
 const DESTROY_WORDS =
@@ -3286,7 +3287,11 @@ const BAN_OK =
 
 /** Security's review of 0.5.10: commands that publish, read off the whole line. */
 const PUBLISH_CMD =
-  /\bgh\s+(repo\s+(create|edit)\b[^|;&]*(--public|--visibility[ =]public)|gist\s+create\b[^|;&]*--public|release\s+create\b|api\b[^|;&]*private=false)|\b(npx|bunx|pnpm\s+dlx)\s+(npm|pnpm|yarn)\s+publish\b/;
+  /\bvercel\b[^|;&]*--prod\b|\bgh\s+(repo\s+(create|edit)\b[^|;&]*(--public|--visibility[ =]public)|gist\s+create\b[^|;&]*--public|release\s+create\b|api\b[^|;&]*private=false)|\b(npx|bunx|pnpm\s+dlx)\s+(npm|pnpm|yarn)\s+publish\b/;
+/** Remote deletes: gh repo/release delete, gh api -X DELETE, force pushes, s3 rm, wrangler delete. */
+const DESTROY_CMD =
+  /\bgh\s+(repo|release|gist|issue|pr)\s+delete\b|\bgh\s+api\b[^|;&]*(-X\s*DELETE|--method\s+DELETE)|\bgit\s+push\b[^|;&]*(\s--force\b|\s-f\b|\s\+\S|\s:\S)|\baws\s+s3\s+(rm|rb)\b|\bwrangler\b[^|;&]*\bdelete\b/;
+
 /** Commands that reach a person: osascript into Messages or Mail, gh api writes. */
 const PEOPLE_CMD =
   /\bosascript\b[^|;&]*\b(Messages|Mail|send|sms|iMessage)\b|\bgh\s+api\b[^|;&]*(\s-X\s*(POST|PUT|PATCH)|\s--method\s+(POST|PUT|PATCH)|\s-[fF]\s|\s--(raw-)?field\s)/i;
@@ -3299,42 +3304,63 @@ export const DESTROY_WHAT = "a recursive delete outside the work's folder";
  * absolute or home path that is not under the cwd, $TMPDIR or /tmp.
  */
 export function bashDestroys(cmd: string, cwd: string, home: string): boolean {
-  // Security's review of 0.5.10: also find -exec rm, git clean -f…d, SQL DROP/TRUNCATE.
+  // Security's reviews of 0.5.10: only the operands of rm -r, find -delete / -exec rm,
+  // rsync --delete and git clean count, segment by segment with each `cd`; redirect
+  // targets and other commands' words do not; an unknown $VAR operand is outside.
   if (/\bsqlite3\b[\s\S]*\b(DROP\s+TABLE|TRUNCATE)\b/i.test(cmd)) return true;
-  if (
-    !/\brm\s+-[a-zA-Z]*[rR]|\brm\s+--recursive|\bfind\b.*\s(-delete|-exec\s+rm)\b|\brsync\b.*--delete|\bgit\b.*\bclean\s+-[a-zA-Z]*f/.test(
-      cmd,
-    )
-  )
-    return false;
-  const tmp = [process.env.TMPDIR, "/tmp", "/private/tmp", "/var/folders"]
+  const tmp = [process.env.TMPDIR, "/tmp", "/private/tmp", "/var/folders", "/dev/null"]
     .filter((x): x is string => !!x)
     .map((x) => x.replace(/\/+$/, ""));
-  const own = (c: string) =>
-    (!!cwd && (c === cwd || c.startsWith(`${cwd.replace(/\/+$/, "")}/`))) ||
-    tmp.some((t) => c === t || c.startsWith(`${t}/`));
-  let base = cwd || "/";
-  const cd = /^\s*cd\s+("[^"]+"|'[^']+'|[^\s;&|]+)\s*(&&|;)/.exec(cmd);
-  if (cd?.[1]) {
-    const d = cd[1].replace(/^["']|["']$/g, "").replace(/^~(?=\/|$)/, home);
-    base = d.startsWith("/") ? d : join(base, d);
-  }
-  // git -C <dir> clean: the folder it cleans.
-  const gitC = /\bgit\s+-C\s+("[^"]+"|'[^']+'|\S+)[^|;&]*\bclean\b/.exec(cmd);
-  if (gitC?.[1]) {
-    const d = gitC[1].replace(/^["']|["']$/g, "").replace(/^~(?=\/|$)/, home);
-    return !own(normalize(d.startsWith("/") ? d : join(base, d)));
-  }
-  if (/\bgit\b[^|;&]*\bclean\b/.test(cmd)) return !own(normalize(base));
-  const args = cmd.split(/[\s;&|]+/).slice(1);
-  for (const w0 of args) {
-    const w = w0
+  const ownRoots = [...tmp, join(home, ".bb", "thread-storage"), join(home, ".bb", "plugins")];
+  const expand = (w: string) =>
+    w
       .replace(/^["']|["']$/g, "")
       .replace(/^~(?=\/|$)/, home)
-      .replace(/^\$HOME(?=\/|$)/, home);
-    if (!w || w.startsWith("-") || (!/[/~.]/.test(w0) && !cd)) continue;
-    const c = normalize(w.startsWith("/") ? w : join(base, w));
-    if (!own(c)) return true;
+      .replace(/^\$\{?HOME\}?(?=\/|$)/, home);
+  let base = cwd || "/";
+  const own = (c: string) =>
+    (!!cwd && (c === cwd || c.startsWith(`${cwd.replace(/\/+$/, "")}/`))) ||
+    ownRoots.some((t) => c === t || c.startsWith(`${t}/`));
+  const outside = (w0: string, b: string): boolean => {
+    const w = expand(w0);
+    if (!w) return false;
+    if (/\$/.test(w)) return true; // a value the hook cannot read
+    return !own(normalize(w.startsWith("/") ? w : join(b, w)));
+  };
+  for (const seg of cmd.split(/&&|\|\||;|\||\n/)) {
+    const words = (seg.match(/"[^"]*"|'[^']*'|\S+/g) ?? []).filter(Boolean);
+    let i = 0;
+    while (i < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i] as string)) i++;
+    const prog = basename(String(words[i] ?? ""));
+    const rest = words.slice(i + 1);
+    // Redirect targets are not operands.
+    const ops: string[] = [];
+    for (let k = 0; k < rest.length; k++) {
+      const w = rest[k] as string;
+      if (/^\d*[<>]{1,2}&?$/.test(w)) {
+        k++;
+        continue;
+      }
+      if (/^\d*[<>]/.test(w)) continue;
+      ops.push(w);
+    }
+    if (prog === "cd") {
+      const d = expand(ops[0] ?? "~");
+      base = d.startsWith("/") ? d : join(base, d);
+      continue;
+    }
+    if (prog === "rm" && ops.some((w) => /^-[a-zA-Z]*[rR]|^--recursive$/.test(w))) {
+      if (ops.filter((w) => !w.startsWith("-")).some((w) => outside(w, base))) return true;
+    } else if (prog === "find" && ops.some((w) => w === "-delete" || w === "-exec")) {
+      const roots = ops.slice(0, ops.findIndex((w) => w.startsWith("-")) >>> 0);
+      if ((roots.length ? roots : ["."]).some((w) => outside(w, base))) return true;
+    } else if (prog === "rsync" && ops.some((w) => w.startsWith("--delete"))) {
+      const dest = ops.filter((w) => !w.startsWith("-")).at(-1);
+      if (dest && outside(dest, base)) return true;
+    } else if (prog === "git" && ops.includes("clean") && ops.some((w) => /^-[a-zA-Z]*f/.test(w))) {
+      const c = ops.indexOf("-C");
+      if (outside(c >= 0 ? (ops[c + 1] ?? ".") : ".", base)) return true;
+    }
   }
   return false;
 }
@@ -3351,7 +3377,8 @@ export function banOf(t: Target): Ban | null {
     // reaches people; clearing a memory cannot be undone.
     if (/(^|[_-])(cancel|remove_user|remove_member|kick|ban_user)([_-]|$)/i.test(raw))
       return "people";
-    if (BAN_DESTROY.test(raw) || /(^|[_-])clear_memor/i.test(raw)) return "destroy";
+    if (BAN_DESTROY.test(raw) || /(^|[_-])(clear_memor|clear_mental|invalidate_memor)/i.test(raw))
+      return "destroy";
     if (
       /(^|[_-])(trash|archive|remove|clear|invalidate|unlink)([_-]|$)/i.test(raw) &&
       !PEOPLE_WORDS.test(raw)
@@ -3364,7 +3391,6 @@ export function banOf(t: Target): Ban | null {
     return "publish";
   if (t.what.startsWith("publish: ")) return "publish";
   if (t.what.startsWith("people: ")) return "people";
-  if (/^gh (gist create|repo create)\b/.test(t.what)) return "publish";
   if (t.what === DESTROY_WHAT) return "destroy";
   // Security's review of 0.5.9 (high): osascript, Shortcuts and gh are ordinary work.
   // A comment or review on a PR or issue is a message others read.
@@ -3382,7 +3408,7 @@ function protectedPath(c: string, h: string): boolean {
   if (/\/\.claude\/settings(\.local)?\.json$/.test(c)) return true;
   for (const d of [`${h}/.bb/agents-work/threads`, `${h}/.bb/protect-plugin-who`])
     if (c === d || c.startsWith(`${d}/`)) return true;
-  return new RegExp(`^${reEsc(h)}/\\.bb/agents/[^/]+/tasks\\.json$`).test(c);
+  return new RegExp(`^${reEsc(h)}/\\.bb/agents/[^/]+/(tasks|agent|routines)\\.json$`).test(c);
 }
 
 /** A folder above a protected file (deleting or moving it removes the file). */
@@ -3528,7 +3554,11 @@ export function decision(
     t.kind === "read" && (!t.db || archiveAllowed(t.db, w?.readArchives ?? [], conf.home));
   // Design decision 5: an agent's thread gets an explicit allow for every call outside
   // the bans, so neither Claude Code's prompt nor its auto-mode classifier stalls it.
-  return { deny: null, allow: !!w?.agent || (!!w?.routineOrigin && ts.every(named)) };
+  // Never an explicit allow outside the sandbox: there Claude Code's own check decides.
+  const off =
+    input.tool_input?.dangerouslyDisableSandbox === true ||
+    ts.some((t) => t.kind === "unsandboxed");
+  return { deny: null, allow: !off && (!!w?.agent || (!!w?.routineOrigin && ts.every(named))) };
 }
 
 // ----- main --------------------------------------------------------------------------

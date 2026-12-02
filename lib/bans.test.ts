@@ -2,7 +2,7 @@
 // three things — a message to a person, publishing private data, a delete that cannot
 // be undone — each without the user's grant, plus edits of the hook itself.
 import { expect, test } from "bun:test";
-import { decide } from "../scripts/protect-plugin.ts";
+import { decide, decision } from "../scripts/protect-plugin.ts";
 
 const H = "/u";
 const conf = {
@@ -215,4 +215,46 @@ test("Security 0.5.10 (high, medium): publishing, osascript sends, gh api writes
   ])
     expect(sh(c, worker)).toContain("cannot be undone");
   expect(sh("git clean -fdx", worker)).toBeNull();
+});
+
+test("Security 0.5.10 second read: no false deletes; remote deletes, vercel --prod and agent records are caught", () => {
+  for (const c of [
+    "rm -rf ./build > /dev/null",
+    "rm -rf dist && /opt/homebrew/bin/bun run build",
+    "cp ~/Downloads/*.pdf ./in/",
+    `rm -rf ${H}/.bb/thread-storage/thr_x/tmp`,
+    "shortcuts run 'Home scene'",
+  ])
+    expect(sh(c, worker)).toBeNull();
+  for (const c of [
+    "gh repo delete x/y --yes",
+    "gh release delete v1",
+    "gh api -X DELETE repos/x/y",
+    "git push --force origin main",
+    "aws s3 rm s3://b/k",
+    "rm -rf ../../../Documents",
+    "rm -rf $D",
+    "find ../.. -exec rm {} +",
+  ])
+    expect(sh(c, worker)).not.toBeNull();
+  expect(sh("vercel --prod", worker)).toContain("publishing");
+  expect(sh("gh gist create notes.txt", worker)).toBeNull();
+  expect(call("Write", { file_path: `${H}/.bb/agents/lead/agent.json` }, worker)).toContain(
+    "protect hook",
+  );
+  expect(call("mcp__hindsight__clear_mental_model", {}, worker)).toContain("cannot be undone");
+});
+
+test("Security 0.5.10 second read (medium): no explicit allow outside the sandbox", () => {
+  const d = decision(
+    {
+      tool_name: "Bash",
+      tool_input: { command: "python3 x.py", dangerouslyDisableSandbox: true },
+      cwd: `${H}/work`,
+    } as never,
+    conf as never,
+    () => worker as never,
+    { projectId: "proj_other" },
+  );
+  expect(d).toEqual({ deny: null, allow: false });
 });
