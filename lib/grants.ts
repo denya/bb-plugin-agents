@@ -15,11 +15,24 @@ const DESTROY =
   /\b(delete|erase|wipe|purge|destroy|drop (the )?table|truncate)\b|(удали|удалить|стереть|сотри|снеси)/iu;
 
 /** Every ban an authorised item names ([]: technical work). */
+/** UI work that names an action without doing it («payment form UI», «send button styling»). */
+const UI_WORK =
+  /\b(ui|ux|button|form|component|screen|layout|styling|style|icon|label|copy|text field|mockup|design)\b|(кнопк|форм[ау]|экран|макет|стил|иконк)/iu;
+/** Removing someone from a group or chat reaches them. */
+const REMOVE_PERSON =
+  /\bremove\b[^.]{0,40}\bfrom (the |a )?(group|chat|channel|team)\b|(удали|исключи)[\p{L} ]{0,30}из (группы|чата|канала)/iu;
+
 export function grantsOfItem(text: string): Grant[] {
   const t = text.normalize("NFC");
   const out: Grant[] = [];
+  if (REMOVE_PERSON.test(t)) out.push("people");
   // Names need their capital letter; verbs match in any case.
-  if (PEOPLE.test(t) || PEOPLE.test(t.toLowerCase())) out.push("people");
+  if (
+    (PEOPLE.test(t) || PEOPLE.test(t.toLowerCase())) &&
+    !UI_WORK.test(t) &&
+    !out.includes("people")
+  )
+    out.push("people");
   if (PUBLISH.test(t)) out.push("publish");
   if (DESTROY.test(t)) out.push("destroy");
   return out;
