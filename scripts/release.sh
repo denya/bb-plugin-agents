@@ -2,7 +2,8 @@
 # B-203: cut a batch release and keep the board in sync. Run from the main
 # checkout on a clean main whose package.json already holds the new version
 # and whose CHANGELOG has its section.
-#   scripts/release.sh            tag v<package.json version>, push, close cards
+#   scripts/release.sh            tag v<package.json version>, push, close cards,
+#                                 then notify the agent «PR» (scripts/release-notify.sh)
 # Every AGT-<n> key named in the commits since the previous tag moves to Done.
 set -eu
 version=$(jq -r .version package.json)
@@ -37,3 +38,5 @@ for k in $keys; do
   esac
 done
 echo "released $tag = $sha (${prev:-start}..): $(echo $keys | wc -w | tr -d ' ') cards"
+# AGT-225: tell the team agent «PR»; a failed notify only warns.
+sh "$(dirname "$0")/release-notify.sh" "$version" CHANGELOG.md || echo "warning: release notify failed" >&2
