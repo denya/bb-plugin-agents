@@ -18,10 +18,14 @@
 // 2. Outside the sandbox (dangerouslyDisableSandbox), an agent's worker may not run
 //    scripts or inline code: inside it the OS sandbox is the backstop for paths no
 //    hook can see (a script file, a computed path).
-// 3. Routine lineage (a routine run, or work it started) never sends: MCP tools pass
-//    only from an allowlist (Telegram, WhatsApp and Gmail: exact lists from bea051f;
-//    others: read and draft verbs), and Bash runs no curl, wget, ssh, gh writes,
-//    git push, mail or osascript.
+// 3. Routine lineage (a routine run, or work it started) has the rights of the same
+//    agent's work on the user's direct request (owner 02.12: a routine does all that
+//    the agent does when asked; static limits on scheduled runs are a bug). Only two
+//    things stay denied there: a message to another person (Telegram, WhatsApp and
+//    Gmail outside their exact read/draft lists; send/post/reply/forward/share/invite/
+//    publish/comment tools; mail, osascript, gh writes, package publish) and a delete
+//    of the owner's data through a tool (delete/trash/remove/clear/purge). Browser,
+//    1Password fill, clicks, forms, curl, scripts: as on a direct request.
 // Who may: plugin-team agents (setting pluginTeam) unless the work is routine lineage;
 // a plugin-team routine whose bound folders (routineFolders) hold the repository may
 // change the repository and its worktrees (never agent configuration, never send);
@@ -2104,7 +2108,6 @@ const SQL_CALLS = new Set([
   "hex",
   "json_extract",
   "json",
-  "json_each",
   "json_array_length",
   "json_type",
   "row_number",
@@ -2116,10 +2119,19 @@ const SQL_CALLS = new Set([
   "last_value",
 ]);
 
+/** What a string literal becomes in sqlReads: a word on no allowlist. */
+const LIT = "zz_literal";
+
 export function sqlReads(sql: string): boolean {
-  if (/^\s*\./m.test(sql)) return false;
-  // String literals out ('it''s' included); an unclosed one is refused.
-  const bare = sql.replace(/'(?:[^']|'')*'/g, " 0 ");
+  // Security's 0.4.4 audit (low): the patterns below grow with the square of a
+  // long line; a routine's read is short.
+  if (sql.length > 4000) return false;
+  if (/^[ \t]*\./m.test(sql)) return false;
+  // String literals out ('it''s' included); an unclosed one is refused. Each
+  // becomes a word no allowlist has: SQLite takes a quoted name as a table or a
+  // table function (`FROM 'fsdir'('/path')`, `JOIN 'messages'`), so a literal
+  // before ( or as a FROM/JOIN source is refused below (Security, 0.4.4, critical).
+  const bare = sql.replace(/'(?:[^']|'')*'/g, ` ${LIT} `);
   if (bare.includes("'")) return false;
   // Security re-check of 19b67b1c (critical): no quoted or bracketed identifiers
   // ([edit], "writefile", `x`) and no comments, which hide a function name.
@@ -2141,52 +2153,35 @@ export function sqlReads(sql: string): boolean {
   // one of these.
   for (const m of bare.matchAll(/([A-Za-z_][A-Za-z0-9_]*)\s*\(/g))
     if (!SQL_CALLS.has((m[1] as string).toLowerCase())) return false;
-  if (!joinsBounded(bare) || selfReferringCte(bare)) return false;
+  if (!joinsBounded(bare)) return false;
   const stmts = bare
     .split(";")
     .map((x) => x.trim())
     .filter(Boolean);
-  return stmts.length > 0 && stmts.every((x) => /^(select|with)\b/i.test(x));
+  return stmts.length > 0 && stmts.every((x) => /^select\b/i.test(x));
 }
 
 /**
- * Security's delta review of 0.4.3 (medium): SQLite makes a CTE recursive when
- * its body names itself, with or without the word RECURSIVE, so
- * `WITH c AS (SELECT 1 x UNION ALL SELECT x FROM c) SELECT count(*) FROM c`
- * runs forever. A CTE whose body names the CTE is refused.
- */
-function selfReferringCte(bare: string): boolean {
-  for (const m of bare.matchAll(
-    /\b([A-Za-z_][A-Za-z0-9_]*)\s+as\s+(?:not\s+)?(?:materialized\s+)?\(/gi,
-  )) {
-    const name = (m[1] as string).toLowerCase();
-    let depth = 0;
-    let end = bare.length;
-    for (let i = (m.index ?? 0) + m[0].length - 1; i < bare.length; i++) {
-      if (bare[i] === "(") depth++;
-      else if (bare[i] === ")" && --depth === 0) {
-        end = i;
-        break;
-      }
-    }
-    const body = bare.slice((m.index ?? 0) + m[0].length, end).toLowerCase();
-    if (new RegExp(`(^|[^a-z0-9_])${name}([^a-z0-9_]|$)`).test(body)) return true;
-  }
-  return false;
-}
-
-/**
- * AGT-214 (Security's 0.4.3 review, low): no cartesian product in routine SQL.
- * Text read by a routine could ask for `FROM messages a, messages b, messages c`
- * and load CPU and disk until the Bash timeout. A FROM list takes no comma at
- * its own depth, CROSS and NATURAL joins are refused, every JOIN needs
- * `ON <column> = <other column>` or USING, and one statement names at most
- * three FROMs (nested scalar subqueries multiply too).
+ * AGT-214, Security's reviews of 0.4.3 and 0.4.4: no unbounded work in routine
+ * SQL. Injected text could ask for a cartesian product (`FROM messages a,
+ * messages b`, `JOIN … ON 1 = 1`, `ON a.x = b.x OR 1 = 1`) or a CTE that names
+ * itself (SQLite makes it recursive without the word RECURSIVE, in forms a
+ * pattern misses: `AS(`, a column list). So: no WITH at all and no WINDOW
+ * clause; a FROM list takes no comma at its own depth; no CROSS or NATURAL
+ * join; at most two JOINs and three FROMs; no table named twice in one FROM …
+ * JOIN list (no self-join) and no JOIN on a subquery;
+ * each JOIN has USING or an ON made only of `a.x = b.y` pieces joined by AND,
+ * with two different qualifiers on each side.
  */
 function joinsBounded(bare: string): boolean {
-  const toks: string[] =
-    bare.toLowerCase().match(/[a-z_][a-z0-9_.]*|[0-9][0-9.e]*|<>|!=|<=|>=|==|[(),=;]|\S/g) ?? [];
-  if (toks.includes("cross") || toks.includes("natural")) return false;
+  const toks: string[] = (
+    bare
+      .toLowerCase()
+      .match(
+        /[a-z_][a-z0-9_]*(?:\s*\.\s*[a-z_][a-z0-9_]*)*|[0-9][0-9.e]*|<>|!=|<=|>=|==|[(),=;]|\S/g,
+      ) ?? []
+  ).map((t) => t.replace(/\s+/g, ""));
+  for (const t of ["with", "window", "cross", "natural"]) if (toks.includes(t)) return false;
   const ends = new Set([
     "where",
     "group",
@@ -2196,17 +2191,26 @@ function joinsBounded(bare: string): boolean {
     "union",
     "except",
     "intersect",
-    "window",
     "select",
     "values",
     ";",
   ]);
-  const ident = (t: string | undefined) => !!t && /^[a-z_][a-z0-9_.]*$/.test(t);
+  const qualified = (t: string | undefined) =>
+    !!t && /^[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*$/.test(t);
+  const tables: string[][] = [];
+  const subFrom: boolean[] = [];
   let froms = 0;
+  let joins = 0;
   let depth = 0;
   const inFrom: boolean[] = [false];
   for (let i = 0; i < toks.length; i++) {
     const t = toks[i] as string;
+    // Each statement, and each branch of a UNION, has its own budget.
+    if (depth === 0 && (t === ";" || t === "union" || t === "except" || t === "intersect")) {
+      if (froms > 3 || joins > 2) return false;
+      froms = 0;
+      joins = 0;
+    }
     if (t === "(") {
       depth++;
       inFrom[depth] = false;
@@ -2217,40 +2221,72 @@ function joinsBounded(bare: string): boolean {
       depth = Math.max(0, depth - 1);
       continue;
     }
-    if (t === "from") {
-      froms++;
+    if (t === "from" || t === "join") {
       inFrom[depth] = true;
-      continue;
+      // A self-join is a table named twice in one FROM … JOIN list; the same
+      // table in a subquery, a UNION or another statement is fine. A JOIN on a
+      // subquery is refused (it would hide a self-join).
+      if (t === "from") froms++;
+      else joins++;
+      if (froms > 3 || joins > 2) return false;
+      const next = toks[i + 1];
+      // A quoted name as the source: a table or table function in disguise.
+      if (next?.includes(LIT)) return false;
+      if (t === "join" && next === "(") return false;
+      // Security's re-check of 52b4404f (medium): a bracketed table list
+      // (`FROM (messages a, messages b)`) hides commas and names from the checks
+      // here; after FROM a bracket opens only a subquery.
+      if (t === "from" && next === "(" && toks[i + 2] !== "select") return false;
+      // A subquery as the FROM source hides its table from the self-join check:
+      // no JOIN in that list (Security's 0.4.4 audit, low).
+      if (t === "from") subFrom[depth] = next === "(";
+      if (t === "join" && subFrom[depth]) return false;
+      if (t === "from" || !tables[depth]) tables[depth] = [];
+      const list = tables[depth] as string[];
+      if (next && next !== "(") {
+        const name = next.split(".").at(-1) as string;
+        if (list.includes(name)) return false;
+        list.push(name);
+      }
     }
     if (ends.has(t)) {
       inFrom[depth] = false;
       continue;
     }
     if (t === "," && inFrom[depth]) return false;
-    if (t === "join") {
-      // The join's own tokens at this depth, up to the next join or clause.
-      let d = depth;
-      let cond = -1;
-      for (let j = i + 1; j < toks.length; j++) {
-        const u = toks[j] as string;
-        if (u === "(") d++;
-        else if (u === ")") {
-          if (d === depth) break;
-          d--;
-        } else if (d === depth && (u === "join" || ends.has(u))) break;
-        else if (d === depth && (u === "on" || u === "using")) {
-          cond = j;
-          break;
-        }
-      }
-      if (cond < 0) return false;
-      if (toks[cond] === "on") {
-        const [a, op, b] = [toks[cond + 1], toks[cond + 2], toks[cond + 3]];
-        if (!ident(a) || (op !== "=" && op !== "==") || !ident(b) || a === b) return false;
-      }
+    if (t !== "join") continue;
+    // The join's own tokens at this depth, up to the next join or clause.
+    let d = depth;
+    const cond: string[] = [];
+    let seen: "on" | "using" | null = null;
+    for (let j = i + 1; j < toks.length; j++) {
+      const u = toks[j] as string;
+      if (d === depth && (u === "join" || ends.has(u))) break;
+      if (u === ")" && d === depth) break;
+      if (u === "(") d++;
+      else if (u === ")") d--;
+      if (seen === "on") cond.push(u);
+      else if (d === depth && (u === "on" || u === "using")) seen = u;
+      // Words that start the next join (left, inner…) end the condition below.
+    }
+    if (!seen) return false;
+    if (seen === "using") continue;
+    while (
+      cond.length &&
+      ["left", "right", "full", "inner", "outer"].includes(cond.at(-1) as string)
+    )
+      cond.pop();
+    // Parentheses only group (a call or a subquery breaks the shape below).
+    const flat = cond.filter((u) => u !== "(" && u !== ")");
+    if (flat.length < 3 || (flat.length + 1) % 4 !== 0) return false;
+    for (let k = 0; k < flat.length; k += 4) {
+      const [l, op, r, glue] = [flat[k], flat[k + 1], flat[k + 2], flat[k + 3]];
+      if (!qualified(l) || (op !== "=" && op !== "==") || !qualified(r)) return false;
+      if ((l as string).split(".")[0] === (r as string).split(".")[0]) return false;
+      if (glue !== undefined && glue !== "and") return false;
     }
   }
-  return froms <= 3;
+  return froms <= 3 && joins <= 2;
 }
 
 /** A trailing `| head -n N` or `| tail -n N` (one at most). */
@@ -2656,6 +2692,7 @@ function commandTargets(
       out.push({ kind: "unsandboxed", what: "a script or inline code outside the sandbox" });
   }
   if (GWS_SEND.test(cmd)) out.push({ kind: "send", what: "gws gmail send" });
+  if (MESSAGE_APIS.test(cmd)) out.push({ kind: "send", what: MESSAGE_API });
   for (const seg of [...segs, ...bodySegs]) {
     const s = sendOf(seg);
     if (s) out.push({ kind: "send", what: s });
@@ -2844,6 +2881,58 @@ export function mcpSend(tool: string): string | null {
   return tool;
 }
 
+/** Words of a tool that reaches another person (a message, a post, a share). */
+const PEOPLE_WORDS =
+  /(^|[_-])(send|post|reply|forward|share|invite|publish|comment|respond|notify|tweet|retweet|quote|broadcast|message|email|mail|sms|call|dm|react|reaction|access)([_-]|$)/i;
+/** A command that names a messaging API (a bot, a webhook, a mail service). */
+const MESSAGE_APIS =
+  /api\.telegram\.org|\/send(Message|Photo|Document)\b|hooks\.slack\.com|slack\.com\/api\/chat\.|api\.twilio\.com|graph\.facebook\.com|api\.whatsapp|discord(app)?\.com\/api\/webhooks|api\.sendgrid|api\.mailgun|smtp[.:]/i;
+const MESSAGE_API = "a messaging API (bot, webhook or mail service)";
+/** Words of a tool that deletes the owner's data. */
+const DESTROY_WORDS = /(^|[_-])(delete|trash|remove|clear|purge|wipe|destroy|erase)([_-]|$)/i;
+
+/**
+ * Owner 02.12: what routine lineage still may not do through an MCP tool (null:
+ * allowed, as on a direct request). Telegram, WhatsApp and Gmail keep their exact
+ * read/draft lists (every other tool there writes to people or deletes); elsewhere
+ * a tool whose name sends to people or deletes. Drafts and the plugin's own tools pass.
+ */
+export function mcpPeople(tool: string): string | null {
+  const m = /^mcp__(.+?)__(.+)$/.exec(tool);
+  if (!m) return null;
+  const server = (m[1] as string).toLowerCase();
+  const name = m[2] as string;
+  const list = server.includes("telegram")
+    ? TELEGRAM_TOOLS
+    : server.includes("whatsapp")
+      ? WHATSAPP_TOOLS
+      : server.includes("gmail")
+        ? GMAIL_TOOLS
+        : null;
+  if (list) return list.has(name) ? null : tool;
+  if (name.startsWith("agents_")) return null;
+  if (DRAFTS.test(name) || /(^|[_-])drafts?([_-]|$)/i.test(name)) return null;
+  if (PEOPLE_WORDS.test(name) || DESTROY_WORDS.test(name)) return tool;
+  return null;
+}
+
+/** A Bash send (sendOf, GWS_SEND) that reaches people or publishes (null: it does not). */
+function bashPeople(what: string): boolean {
+  return (
+    what === MESSAGE_API ||
+    /^(mail|mailx|sendmail|msmtp|osascript|git send-email|git imap-send|gws gmail send)$|^gh |^(npm|pnpm|yarn|bun|cargo|uv|poetry|twine|gem) (publish|upload|push)$/.test(
+      what,
+    )
+  );
+}
+
+/** What routine lineage may not do even with the agent's full rights (null: allowed). */
+export function routineDenied(t: Target): string | null {
+  if (t.kind !== "send") return null;
+  if (t.what.startsWith("mcp__")) return mcpPeople(t.what);
+  return bashPeople(t.what) ? t.what : null;
+}
+
 /** Message-source MCP tools that only read (no drafts, downloads or sends). */
 export function mcpRead(tool: string): boolean {
   const m = /^mcp__(.+?)__(.+)$/.exec(tool);
@@ -2997,13 +3086,10 @@ export function verdict(
   // AGT-211: reading a message source. Routine work opens only the archives the
   // setting telegramArchives names; other work was never held here.
   if (t.kind === "read") {
-    if (who?.routineOrigin) {
-      if (!t.db) return null;
-      return archiveAllowed(t.db, who.readArchives ?? [], conf.home)
-        ? null
-        : `sqlite3 here reads only the Telegram archives of the setting telegramArchives (${t.db})`;
-    }
-    // Not routine lineage: exactly the earlier checks (an MCP read had none).
+    // A routine's read of an archive of telegramArchives (or an exact MCP read) is fine.
+    if (who?.routineOrigin && (!t.db || archiveAllowed(t.db, who.readArchives ?? [], conf.home)))
+      return null;
+    // Otherwise exactly the checks of a direct request (an MCP read had none).
     for (const o of t.ordinary ?? []) {
       const why = verdict(o, who, env, conf);
       if (why) return why;
@@ -3013,13 +3099,11 @@ export function verdict(
   if (!who) return "the plugin could not tell whose thread this is, so a guarded step is denied";
   // Lead 0.4.2: routines, and non-team workers near bb or a guarded place, run
   // one plain command; the owner's own threads and the plugin team are not held to it.
+  // Owner 02.12 10:22: routine lineage is held to the same strict form as the
+  // agent's direct work (no extra one-plain-command rule for routines).
   if (t.kind === "strict") {
-    // Owner 02.12 07:51: Lead's and the plugin team's routines bound to the
-    // repository do team work there (plain commands joined by |, &&, ||).
     if (t.teamOk && who.routineOrigin && who.pluginTeam && repoInRoutineFolders(who, conf))
       return null;
-    if (who.routineOrigin)
-      return `routine work runs one plain command at a time, with no ${t.what}`;
     if (!who.pluginTeam && who.agent && t.sensitive)
       return `near bb or the plugin a command runs plain, with no ${t.what}`;
     return null;
@@ -3027,11 +3111,15 @@ export function verdict(
   // Code work in the repository by a plugin-team routine bound to its root.
   if (t.routineCode && who.routineOrigin && who.pluginTeam && repoInRoutineFolders(who, conf))
     return null;
-  if (t.kind === "send")
-    return who.routineOrigin
-      ? `a routine run (or work it started) never sends (${t.what}); save a draft and put it in the result`
+  // Owner 02.12 10:22: routine lineage sends, opens, logs in, clicks and runs as a
+  // direct request does; only a message to another person or a delete stays denied.
+  if (t.kind === "send") {
+    const people = who.routineOrigin ? routineDenied(t) : null;
+    return people
+      ? `a routine run (or work it started) never writes to people or deletes the user's data without the user's yes (${people}); save a draft and put it in the result`
       : null;
-  if (who.routineOrigin) {
+  }
+  if (who.routineOrigin && (t.kind === "zone" || t.kind === "unsandboxed")) {
     // A plugin-team routine bound to the repository (or a worktree) root may change
     // the repository and its worktrees; nothing else, and never outside the sandbox.
     if (t.kind === "zone" && t.zone === "repo" && who.pluginTeam && repoInRoutineFolders(who, conf))
@@ -3082,7 +3170,10 @@ export function decision(
     const why = verdict(t, w, { projectId: opts.projectId }, conf);
     if (why) return { deny: why, allow: false };
   }
-  return { deny: null, allow: !!w?.routineOrigin && ts.every((t) => t.kind === "read") };
+  // Approved outright only for reads of message sources the setting names.
+  const named = (t: Target) =>
+    t.kind === "read" && (!t.db || archiveAllowed(t.db, w?.readArchives ?? [], conf.home));
+  return { deny: null, allow: !!w?.routineOrigin && ts.every(named) };
 }
 
 // ----- main --------------------------------------------------------------------------
@@ -3179,7 +3270,7 @@ if (import.meta.main) {
   }
   if (!why) process.exit(0);
   console.error(
-    `Denied by protect-plugin: ${why}. Do not change the Agents plugin, the agents' configuration, .claude/, CLAUDE.md, AGENTS.md or .mcp.json, and do not send from routine work; put what should change in your result as a note for the user or the agent that asked.`,
+    `Denied by protect-plugin: ${why}. Do not change the Agents plugin, the agents' configuration, .claude/, CLAUDE.md, AGENTS.md or .mcp.json, and do not write to people from routine work; put what should change in your result as a note for the user or the agent that asked.`,
   );
   process.exit(2);
 }

@@ -81,7 +81,7 @@ test("allowed: sqlite3 -readonly -safe on an archive of the setting, approved ou
     `sqlite3 -readonly -safe ~/tg-archive/imported/latest.db "${SQL}"`,
     `sqlite3 -readonly -safe ${HOME}/tg-archive-second/imported/latest.db "${SQL}"`,
     `sqlite3 -readonly -safe -header -csv ~/tg-archive/imported/latest.db 'SELECT chat_id, count(*) FROM messages GROUP BY chat_id'`,
-    `sqlite3 -json -readonly -safe ~/tg-archive/imported/latest.db "WITH x AS (SELECT 1) SELECT * FROM x"`,
+    `sqlite3 -json -readonly -safe ~/tg-archive/imported/latest.db "SELECT 1; SELECT count(*) FROM messages"`,
     `sqlite3 -readonly -safe -separator , ~/tg-archive/imported/latest.db "SELECT 1" | head -n 50`,
     `sqlite3 -readonly -safe ~/tg-archive/imported/latest.db "SELECT replace(message_text, 'a', 'b') FROM messages" | tail -20`,
   ])
@@ -118,7 +118,12 @@ test("denied: other databases, writes, dot-commands, -init/-cmd/-A, shells aroun
     "python3 -I work/tg.py",
   ]) {
     const d = bash(c);
-    expect({ c, deny: !!d.deny, allow: d.allow }).toEqual({ c, deny: true, allow: false });
+    // Owner 02.12: not approved outright; otherwise judged as the agent's direct work.
+    expect({ c, deny: !!d.deny, allow: d.allow }).toEqual({
+      c,
+      deny: !!bash(c, workerWho).deny,
+      allow: false,
+    });
   }
 });
 
@@ -146,7 +151,11 @@ test("bypasses: hidden function names, no -safe, non-routine callers, look-alike
     `sqlite3 -readonly ~/tg-archive/imported/latest.db "SELECT 1"`,
   ]) {
     const d = bash(c);
-    expect({ c, deny: !!d.deny }).toEqual({ c, deny: true });
+    expect({ c, deny: !!d.deny, allow: d.allow }).toEqual({
+      c,
+      deny: !!bash(c, workerWho).deny,
+      allow: false,
+    });
   }
   // Outside the sandbox: not a source read, no outright approval (Security, 461c6acb).
   const out = decide(
@@ -159,11 +168,10 @@ test("bypasses: hidden function names, no -safe, non-routine callers, look-alike
   );
   expect(out.allow).toBe(false);
   expect(!!out.deny).toBe(true);
-  expect(
-    !!bash(
-      `sqlite3 -readonly -safe ~/tg-archive/imported/latest.db "SELECT * FROM pragma_database_list"`,
-    ).deny,
-  ).toBe(true);
+  // Owner 02.12: a read the parser refuses is judged as direct work, never approved outright.
+  const pragma = `sqlite3 -readonly -safe ~/tg-archive/imported/latest.db "SELECT * FROM pragma_database_list"`;
+  expect(bash(pragma).allow).toBe(false);
+  expect(!!bash(pragma).deny).toBe(!!bash(pragma, workerWho).deny);
   // No answer about the thread: denied, as every guarded step.
   expect(
     !!bash(`sqlite3 -readonly -safe ~/tg-archive/imported/latest.db "SELECT 1"`, null).deny,
@@ -239,7 +247,12 @@ test("gws: Gmail reads allowed and approved; sends, drafts, changes and other se
     `gws gmail users messages get --params '{"userId":"me","id":"1"}' > $TMPDIR/m.json; jq .snippet $TMPDIR/m.json`,
   ]) {
     const d = bash(c);
-    expect({ c, deny: !!d.deny, allow: d.allow }).toEqual({ c, deny: true, allow: false });
+    // Owner 02.12: not approved outright; otherwise judged as the agent's direct work.
+    expect({ c, deny: !!d.deny, allow: d.allow }).toEqual({
+      c,
+      deny: !!bash(c, workerWho).deny || /\bsend\b/.test(c),
+      allow: false,
+    });
   }
 });
 
@@ -294,7 +307,7 @@ test("work that is not a routine run: reads pass as before, nothing is approved 
     ...routineWho,
     readArchives: [],
   });
-  expect(!!d.deny).toBe(true);
+  expect(d.allow).toBe(false); // owner 02.12: judged as direct work, never approved outright
   expect(sourceRead("sqlite3 -readonly -safe a.db 'SELECT 1'", HOME)).toBeNull();
 });
 
@@ -460,7 +473,13 @@ test("AGT-214: no cartesian product in routine SQL; equi-joins and subqueries st
     "SELECT m.message_text FROM messages m LEFT JOIN senders s USING (sender_id) LIMIT 5",
     "SELECT chat_id FROM messages WHERE chat_id IN (SELECT sender_id FROM senders WHERE username = 'x') GROUP BY chat_id",
     "SELECT substr(message_text, 1, 200), coalesce(sender_name, '') FROM messages LIMIT 3",
-    "WITH t AS (SELECT chat_id, max(message_date) d FROM messages GROUP BY chat_id) SELECT chat_id, d FROM t ORDER BY d DESC LIMIT 10",
+    "SELECT chat_id, max(message_date) d FROM messages GROUP BY chat_id ORDER BY d DESC LIMIT 10; SELECT count(*) FROM messages",
+    "SELECT chat_id FROM messages WHERE chat_id IN (SELECT chat_id FROM messages WHERE is_outgoing = 1) LIMIT 5",
+    "SELECT message_text FROM messages WHERE message_date > (SELECT max(message_date) FROM messages) LIMIT 5",
+    "SELECT chat_id FROM messages WHERE is_outgoing = 1 UNION ALL SELECT chat_id FROM messages WHERE is_outgoing = 0",
+    "SELECT 1 FROM messages UNION ALL SELECT 2 FROM messages UNION ALL SELECT 3 FROM senders UNION ALL SELECT 4 FROM messages",
+    "SELECT m.message_text FROM messages m JOIN senders s ON (m.sender_id = s.sender_id AND m.chat_id = s.chat_id) LIMIT 5",
+    "SELECT m.message_text FROM messages m INNER JOIN senders s ON m.sender_id = s.sender_id LEFT JOIN chats c ON m.chat_id = c.chat_id LIMIT 5",
   ])
     expect(sqlReads(ok)).toBe(true);
   for (const bad of [
@@ -477,18 +496,53 @@ test("AGT-214: no cartesian product in routine SQL; equi-joins and subqueries st
     expect(sqlReads(bad)).toBe(false);
 });
 
-test("0.4.4: a CTE that names itself is refused (recursive without the word)", () => {
-  expect(
-    sqlReads("WITH c AS (SELECT 1 AS x UNION ALL SELECT x FROM c) SELECT count(*) FROM c"),
-  ).toBe(false);
-  expect(
-    sqlReads("WITH c AS MATERIALIZED (SELECT 1 x UNION ALL SELECT x + 1 FROM c) SELECT 1 FROM c"),
-  ).toBe(false);
-  expect(sqlReads("WITH a AS (SELECT 1 x), b AS (SELECT x FROM b) SELECT 1 FROM a")).toBe(false);
+test("0.4.4: no WITH, no WINDOW, no self-join, ON only of a.x = b.y joined by AND (Security's 0.4.4 bypasses)", () => {
+  for (const bad of [
+    "WITH c AS (SELECT 1 AS x UNION ALL SELECT x FROM c) SELECT count(*) FROM c",
+    "WITH c AS(SELECT 1 x UNION ALL SELECT x FROM c) SELECT count(*) FROM c",
+    "WITH count(x) AS (SELECT 1 UNION ALL SELECT x FROM count) SELECT 1 FROM count",
+    "WITH a AS (SELECT chat_id FROM messages) SELECT count(*) FROM a",
+    "with x as (select 1) select * from x",
+    "SELECT count(*) FROM messages a JOIN senders b ON a.x = b.x OR 1 = 1",
+    "SELECT count(*) FROM messages a JOIN senders b ON a.rowid = a.oid",
+    "SELECT count(*) FROM messages a JOIN senders b ON a .chat_id = b .chat_id OR 1 = 1",
+    "SELECT count(*) FROM messages a JOIN senders b ON a.x = true",
+    "SELECT count(*) FROM messages a JOIN senders b ON a.x = abs(b.x)",
+    "SELECT count(*) FROM messages a JOIN senders b ON a.x = (SELECT 1)",
+    "SELECT count(*) FROM messages window, senders b",
+    "SELECT count(*) FROM messages a JOIN messages b ON a.chat_id = b.chat_id",
+    "SELECT count(*) FROM messages a JOIN main.messages b ON a.chat_id = b.chat_id",
+    "SELECT count(*) FROM messages a JOIN (SELECT chat_id FROM messages) b ON a.chat_id = b.chat_id",
+    "SELECT count(*) FROM messages a JOIN senders b ON a.s = b.s JOIN chats c ON a.c = c.c JOIN folders d ON a.f = d.f",
+    "SELECT count(*) FROM (messages a, messages b, messages c)",
+    "SELECT count(*) FROM (SELECT * FROM messages) a JOIN messages b ON a.is_outgoing = b.is_outgoing",
+    "SELECT x FROM messages WHERE x IN (SELECT a.x FROM (messages a, messages b))",
+    `SELECT 1 FROM messages WHERE chat_id = 1${" ".repeat(4000)}`,
+    "SELECT count(*) FROM (((messages a), senders b))",
+    "SELECT count(*) FROM (messages) a JOIN (messages) b ON a.is_outgoing = b.is_outgoing",
+    "SELECT count(*) FROM messages a JOIN (senders b, chats c) ON a.x = b.x",
+    "SELECT count(*) FROM messages a JOIN (senders b JOIN chats c ON b.x = c.x) ON a.x = b.x",
+  ])
+    expect(sqlReads(bad)).toBe(false);
+});
+
+test("0.4.4 (Security, critical): a quoted name is never a table or a table function", () => {
+  for (const bad of [
+    "SELECT name, data FROM 'fsdir'('/etc/hosts')",
+    "SELECT * FROM 'generate_series'(1, 9000000000000)",
+    "SELECT * FROM 'sqlite_dbpage'",
+    "SELECT * FROM 'pragma_table_info'('messages')",
+    "SELECT * FROM main.'fsdir'('/etc')",
+    "SELECT count(*) FROM messages a JOIN 'messages' b ON a.is_outgoing = b.is_outgoing",
+    "SELECT 'fsdir'('/etc')",
+    "SELECT x FROM messages WHERE x IN (SELECT name FROM 'fsdir'('/'))",
+    "SELECT value FROM json_each('[1,2,3]')",
+  ])
+    expect(sqlReads(bad)).toBe(false);
+  // Literals as values still read.
   expect(
     sqlReads(
-      "WITH a AS (SELECT chat_id FROM messages), b AS (SELECT chat_id FROM a) SELECT count(*) FROM b",
+      "SELECT replace(message_text, 'a', 'b') AS 'text' FROM messages WHERE chat_title LIKE '%x%' LIMIT 5",
     ),
   ).toBe(true);
-  expect(sqlReads("SELECT cast(chat_id AS text) FROM messages LIMIT 1")).toBe(true);
 });

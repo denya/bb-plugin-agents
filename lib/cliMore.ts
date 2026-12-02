@@ -38,6 +38,21 @@ import { waitingOfAgent } from "./waiting.ts";
  * are refused from the plugin's own threads: a front desk, worker or routine run
  * must not grant itself more through the CLI.
  */
+/**
+ * Owner 02.12 (AGT-213): an agent creates a new agent when the user tells it to,
+ * from its front desk or a worker of its direct work. Never from routine lineage
+ * (a run, or work it started) and never from a thread with no agent (checks).
+ */
+export function refuseCreateFromRoutine(rt: Runtime, threadId: string | undefined): void {
+  if (!threadId || !pluginThread(rt, threadId)) return;
+  const who = threadAgent(rt, threadId);
+  if (who.agent && !who.routineOrigin) return;
+  throw new PluginCliError(
+    "A new agent is created on the user's own request, not from a routine run or a check thread. Say so in your result; do not ask the user.",
+    { code: "forbidden" },
+  );
+}
+
 export function refuseFromPluginThread(
   rt: Runtime,
   threadId: string | undefined,
