@@ -128,6 +128,7 @@ import {
   TASK_READ_MAX,
   tellTask,
 } from "./lib/tasks.ts";
+import { refuseFromSpawnedThread } from "./lib/threadAgent.ts";
 import { declined, failed, firstRefusal } from "./lib/toolGate.ts";
 import { charCount, LIMITS, type Settings, type UserEntry } from "./lib/types.ts";
 import {
@@ -1686,6 +1687,12 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
           run: async ({ positionals, options }, ctx) => {
             // Owner 02.12 (AGT-213): an agent creates agents on the user's request;
             // never from routine lineage (B-199's H6 now holds for routines only).
+            await refuseFromSpawnedThread(rt, ctx.threadId, () => {
+              throw new PluginCliError(
+                "Not from a thread an agent's work or a routine spawned: the agent's front desk or its direct work does this. Say so in your result.",
+                { code: "forbidden" },
+              );
+            });
             refuseCreateFromRoutine(rt, ctx.threadId);
             // Security 02.12: from an agent's thread, no bound folders or projects
             // (the user binds them in the agent's settings) and no plugin-team name.

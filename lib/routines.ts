@@ -60,7 +60,7 @@ import {
   resolveModel,
   workDirName,
 } from "./tasks.ts";
-import { threadAgent } from "./threadAgent.ts";
+import { refuseFromSpawnedThread, threadAgent } from "./threadAgent.ts";
 import {
   LIMITS,
   notesLimitOf,
@@ -1953,6 +1953,13 @@ export async function cliFire(
 ): Promise<{ routine: Routine; result: FireResult }> {
   // Owner 02.12: an agent re-runs a routine when the user asks it to (front desk
   // or its direct work); never from routine lineage, so a run cannot fire runs.
+  await refuseFromSpawnedThread(rt, args.callerThreadId, () => {
+    throw new RoutineCliError(
+      "Routines cannot be fired from a thread an agent's work or a routine spawned.",
+      "routine_fire_refused",
+      "Say so in your result; the user or the agent's front desk fires it.",
+    );
+  });
   if (args.callerThreadId && pluginThread(rt, args.callerThreadId)) {
     const who = threadAgent(rt, args.callerThreadId);
     if (!who.agent || who.routineOrigin)

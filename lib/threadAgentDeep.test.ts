@@ -29,3 +29,34 @@ test("a subthread of an agent's worker inherits the agent and its bans; the user
   expect((await threadAgentDeep(rt, "thr_kid2")).agent).toBe("s");
   expect((await threadAgentDeep(rt, "thr_own")).agent).toBeNull();
 });
+
+test("Security's re-check (critical): a failed lookup throws, a long chain or a loop is routine work, never the user's", async () => {
+  const parents: Record<string, string | null> = {
+    a: "b",
+    b: "a",
+    d1: "d2",
+    d2: "d3",
+    d3: "d4",
+    d4: "d5",
+    d5: "d6",
+  };
+  const { rt } = await fakeRuntime({
+    get: async (a: Record<string, unknown>) => {
+      const id = String(a.threadId);
+      if (id === "thr_down") throw new Error("503 Service Unavailable");
+      if (id === "thr_gone") throw new Error("Thread not found");
+      return {
+        id,
+        environmentId: null,
+        parentThreadId: parents[id] ?? (id === "thr_kid503" ? "thr_down" : null),
+      };
+    },
+  });
+  expect((await threadAgentDeep(rt, "a")).routineOrigin).toBe(true);
+  expect((await threadAgentDeep(rt, "d1")).routineOrigin).toBe(true);
+  await expect(threadAgentDeep(rt, "thr_kid503")).rejects.toThrow(/503/);
+  expect(await threadAgentDeep(rt, "thr_gone")).toMatchObject({
+    agent: null,
+    routineOrigin: false,
+  });
+});

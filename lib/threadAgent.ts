@@ -99,15 +99,41 @@ export function threadAgent(rt: Runtime, threadId: string): ThreadAgent {
 export async function threadAgentDeep(rt: Runtime, threadId: string): Promise<ThreadAgent> {
   const own = threadAgent(rt, threadId);
   if (own.agent || own.routineOrigin) return own;
+  // Security's re-check of bcd31d31 (critical): never fail open. A thread that does not
+  // exist ends the walk; any other error throws (the hook then keeps routine rules);
+  // a chain longer than PARENT_DEPTH or a loop is read as routine work.
+  const seen = new Set<string>();
   let id: string | null = threadId.trim();
-  for (let d = 0; id && d < PARENT_DEPTH; d++) {
-    const t: { parentThreadId?: string | null } | null = await rt.sdk.threads
-      .get({ threadId: id })
-      .catch(() => null);
+  for (let d = 0; id; d++) {
+    if (d >= PARENT_DEPTH || seen.has(id)) return { ...own, routineOrigin: true };
+    seen.add(id);
+    let t: { parentThreadId?: string | null } | null;
+    try {
+      t = await rt.sdk.threads.get({ threadId: id });
+    } catch (e) {
+      if (/not.?found|404|no such thread/i.test(String((e as Error)?.message ?? e))) break;
+      throw e;
+    }
     id = t?.parentThreadId ?? null;
     if (!id) break;
     const up = threadAgent(rt, id);
     if (up.agent || up.routineOrigin) return up;
   }
   return own;
+}
+
+/**
+ * Security's re-check of bcd31d31 (high): a thread an agent's work or a routine
+ * spawned is not the user's own for the CLI's agent checks either. Throws the
+ * given refusal when the thread is not the plugin's but descends from one.
+ */
+export async function refuseFromSpawnedThread(
+  rt: Runtime,
+  threadId: string | undefined,
+  refuse: () => never,
+): Promise<void> {
+  if (!threadId) return;
+  const who = await threadAgentDeep(rt, threadId).catch(() => null);
+  if (!who || who.routineOrigin || (who.agent && threadAgent(rt, threadId).agent === null))
+    refuse();
 }
