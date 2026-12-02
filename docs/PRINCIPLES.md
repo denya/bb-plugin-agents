@@ -158,6 +158,31 @@ stays fast and cheap however long the topic lives.
     languages. Exception: the line
     over a card that waits on the user in the agent's chat is in the chat's
     language (`lib/cardAsk.ts`).
+18. **Full capability; exactly three bans** (owner, 2026-12-02). Agents,
+    their workers and routine runs can do everything the user's own BB
+    thread can. Exactly three things are refused without the user's own yes:
+    a message to a person (a payment or order that reaches one included),
+    private data in a public place, and a delete of the user's data that
+    cannot be undone. Any other limit is added only with the concrete harm it
+    prevents, named in the change; a limit with no such harm goes. This
+    principle wins over any narrower text elsewhere in this file (the strict
+    lists in §7, the send check in §9, the repository limits in §14); those
+    passages are listed for removal in REVIEW-PRINCIPLES.md, «Proposed
+    changes».
+19. **The user's ordinary threads are never restricted** (owner,
+    2026-12-02). A thread with no agent that no routine started belongs to
+    the user: the plugin's hooks, checks and refusals never touch it, in any
+    project. They apply only to agent threads, their workers and routine
+    runs. When BB does not answer whose a thread is, the thread is treated as
+    a routine run: only the three bans and the hook's own files are guarded,
+    and nothing else blocks. No failure of the plugin, a lookup or a check
+    may block every thread.
+20. **Workers run in auto mode** (owner, 2026-12-01). Workers of agents and
+    of routines always run in the provider's auto mode: never accept-edits,
+    never step-by-step approval by the user. They are limited by their brief,
+    the hook's three bans and the sandbox's scope, never by prompts the user
+    has to answer. The user does nothing by hand: no approvals in a worker's
+    chat, no console steps.
 
 ## Agents that ship with the plugin
 

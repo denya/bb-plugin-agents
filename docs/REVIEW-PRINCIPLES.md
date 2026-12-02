@@ -164,6 +164,11 @@ case.
   `accept-edits` (`7c1251d`).
 - good: `lib/authority.test.ts`, a `null` turn entry refuses.
 
+**Scope (owner, 2026-12-02).** Fail closed applies only to the three bans
+and the hook's own files (R23, R24). A failed lookup or check denies a ban
+and passes everything else; it never blocks a whole thread, and it never
+touches the user's ordinary threads.
+
 **Source.** Fail-safe defaults (Saltzer and Schroeder).
 
 #### R6. Off means absent at every surface · O N A
@@ -583,6 +588,85 @@ each hit is inside a lexicon constant.
 **Source.** Separating interface language from content language; marketplace
 neutrality.
 
+### G. Limits on restrictions (owner's requirements, 2026-12-01 and 2026-12-02)
+
+These three were given by the owner as requirements and were not put to a
+vote. Where an older principle here (R1, R3, R5) or a passage of
+PRINCIPLES.md reads narrower, these win; a reviewer applies them to every
+change, code, prompt, skill, hook or doc alike.
+
+#### R23. No restriction without a concrete harm; exactly three bans · Owner
+
+**Rule.** Agents, their workers and routine runs have full capability by
+default: everything the user's own BB thread can do. Exactly three things
+are refused without the user's own yes: (1) a message to a person (a
+payment or order that reaches one included), (2) private data in a public
+place (a public repository, gist, post or package), (3) a delete of the
+user's data that cannot be undone. Any other limit (a refusal, a block, an
+approval prompt, an allowlist, a cap, a narrowed tool set, a word or
+language filter) needs a concrete harm that it prevents, named in the change.
+
+**Why here.** Limits added "to be safe" piled up until agents could not do
+work the user had asked for and plugin hooks broke the user's own threads.
+
+**Check.** Reject any change that adds or keeps a restriction without naming
+the concrete harm it prevents (what goes wrong, to whom, how). "Defence in
+depth", "might be abused" or "untrusted input" with no concrete outcome is
+not a harm. A restriction that serves one of the three bans names which. An
+existing restriction found without a harm is a finding to remove, not to
+keep.
+
+**Examples.**
+- fixed: a hook that refused Cyrillic text in `bb agents ask` for workers
+  off the plugin team (0.5.9).
+- fixed: approval checks on technical work (creating task cards) relayed
+  from the user (0.5.9).
+
+#### R24. The user's ordinary threads are never restricted; no block-everything path · Owner
+
+**Rule.** A thread with no agent that no routine started belongs to the
+user. Plugin hooks, checks and refusals never touch it, in any project; they
+apply only to agent threads, their workers and routine runs. When BB does
+not answer whose a thread is, it is treated as a routine run: only the three
+bans and the hook's own files are guarded. Nothing fails closed for all
+threads.
+
+**Why here.** A plugin reload left the thread lookup unanswered, the hook
+failed closed, and every thread on the machine was refused almost every
+command for about 15 minutes; nothing could recover it from inside BB.
+
+**Check.** Reject any change that (a) adds a decision, refusal, prompt or
+extra lookup on a path an ordinary thread takes, (b) turns a failed lookup,
+a missing record, a timeout or a plugin outage into a refusal of anything
+but the three bans, or (c) makes the hook's outcome for an ordinary thread
+depend on the plugin being up. Each needs a test: an ordinary thread passes
+with the plugin answering and with it down.
+
+**Examples.**
+- fixed: the hook asked bb about the thread on every guarded call and denied
+  on no answer (0.5.9: ordinary threads pass; no answer = routine rules).
+
+#### R25. Workers run in auto mode; the user approves nothing by hand · Owner
+
+**Rule.** Workers of agents and routines always run in the provider's auto
+mode. No design uses accept-edits for them, asks the user to approve steps,
+or needs the user to act in a worker's chat or a console. Workers are
+limited by their brief, the hook's three bans and the sandbox's scope.
+
+**Why here.** Accept-edits and approval cards stalled unattended work and
+sent the user into worker chats to click through steps.
+
+**Check.** Reject any change that sets or defaults a worker to accept-edits
+or a mode that prompts, adds an approval card or prompt for a worker's
+step, or whose done test needs the user to approve, click or type a command.
+A grant for one of the three bans comes from the user's own words (their
+turn, or their message quoted verbatim), never from a prompt in the
+worker's chat.
+
+**Examples.**
+- fixed: `workerPermissionMode` offered accept-edits (0.5.9: auto only; a
+  stored accept-edits reads as auto).
+
 ## Not adopted (one backer)
 
 Kept for the next cycle; any of them can be adopted when a second author or a
@@ -742,6 +826,10 @@ The owner answered these rows:
 | 17 | Manetes: "a local commit, never a push without a request" | Leaves out the independent review that precedes a commit [O] (one backer) | "…checks, an independent review, build, reload, a local commit…" | Owner |
 | 18 | §16 "Nothing about the owner is built in." | Fine as a rule; the language rule is missing [O N A] | Add principle 17: "Everything the plugin writes is English; the front desk answers in the user's language." | Architects (D2 already settled by the language rule) |
 | 19 | "Reading state": "does not jump while the user reads" | Checkable only live; loading history adds rows above [O A] | Keep; add "(checked live in the browser)". Optionally: "Earlier history and new results keep the visible reading position." | Architects |
+| 20 | §7 "checked on the strict list"; "Messages to people, payments, public posts and forms on third-party sites still need the user's own message" | Narrower than §18 and R23: technical work needs no approval; only the three bans need the user's yes [owner 2026-12-02] | Cut the strict-list and delegate-approval wording; keep one sentence: "Only the three bans (§18) need the user's own yes: their turn, or their message quoted verbatim." | Owner |
+| 21 | §9 "a separate model checks each message first … a stopped one waits for the user's \"Send anyway\"" | The user's BB threads are their own, not people; a check that stops the send adds a step for the user (R23, R25) | Cut the send check from §9; a BB route that reaches a person goes through ban 1 | Owner |
+| 22 | §14 "It is kept off the plugin and other repositories by the brief (agents off the `pluginTeam` setting), the owner's PreToolUse hook … and the sandbox write roots" | A repository limit with no concrete harm (R23); the hook guards only the three bans and its own files | Replace with: "Routine work runs in auto like any work; the hook refuses only the three bans without a grant, and edits of the hook itself." | Owner |
+| 23 | REVIEW-PRINCIPLES R5 "refuse or take the most restrictive value" | Read alone it allows a block-everything path (R24) | Fold the R5 «Scope» paragraph into the rule text | Owner |
 
 Related fixes outside PRINCIPLES.md, for the architects: mark
 `docs/THREAD-ASK.md` implemented and drop its external references; translate
