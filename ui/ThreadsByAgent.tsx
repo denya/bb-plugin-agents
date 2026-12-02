@@ -53,13 +53,12 @@ export function ThreadsByAgent({ agents }: { agents: readonly AgentSummary[] }) 
       </button>
       {open ? (
         <div className="px-1 pt-1">
-          <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label="Agent">
+          <div className="flex flex-wrap gap-1.5">
             {agents.map((a) => (
               <button
                 key={a.slug}
                 type="button"
-                role="radio"
-                aria-checked={a.slug === chosen}
+                aria-pressed={a.slug === chosen}
                 onClick={() => setSlug(a.slug)}
                 className={`min-h-8 rounded-full border px-2.5 text-xs ${
                   a.slug === chosen
