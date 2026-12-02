@@ -3993,6 +3993,14 @@ const FIND_EXEC_READS = new Set([
 export const DESTROY_DENY =
   "a delete that cannot be undone is banned (only the work's own folder, temp and this thread's storage may be cleared)";
 export const TAMPER_DENY = "the protect hook and its records stay as they are";
+/**
+ * Architect 02.12 (0.5.10): an MCP tool's permanent delete (expunge, permanent delete,
+ * empty trash, messages.delete …) on any server is a plain ban, never a confirmation.
+ */
+export const MCP_DESTROY_DENY =
+  "a delete that cannot be undone through an MCP tool is banned (expunge, permanent delete, emptied trash); move it to trash or put what should go in your result";
+const destroyDeny = (what: string) =>
+  what.startsWith("mcp__") ? `${MCP_DESTROY_DENY} (${what})` : `${DESTROY_DENY} (${what})`;
 
 /** A recursive delete outside the work's own folders (rm -r, find -delete, rsync --delete). */
 export const DESTROY_WHAT = "a recursive delete outside the work's folder";
@@ -5000,7 +5008,7 @@ export function verdict(
         : "a delete that cannot be undone";
   // Architect 02.12 (0.5.10): a delete that cannot be undone outside the work is a
   // plain ban, never a question to the user (the owner approves nothing by hand).
-  if (ban === "destroy") return `${DESTROY_DENY} (${t.what})`;
+  if (ban === "destroy") return destroyDeny(t.what);
   return `${what} needs the user's own yes (${t.what}); save a draft and ask the user`;
 }
 
@@ -5565,12 +5573,15 @@ export function crashVerdict(
   }
   if (tamper) return TAMPER_DENY;
   const hit = bans.find((b) => !grants.includes(b));
-  if (hit === "destroy") return DESTROY_DENY;
+  if (hit === "destroy")
+    return (input.tool_name ?? "").startsWith("mcp__")
+      ? destroyDeny(input.tool_name as string)
+      : DESTROY_DENY;
   return hit ? `${banText(hit)} needs the user's own yes; save a draft and ask the user` : null;
 }
 
 const denyText = (why: string) =>
-  why.startsWith(DESTROY_DENY) || why.startsWith(TAMPER_DENY)
+  why.startsWith(DESTROY_DENY) || why.startsWith(MCP_DESTROY_DENY) || why.startsWith(TAMPER_DENY)
     ? `Denied by protect-plugin: ${why}.`
     : `Denied by protect-plugin: ${why}. Only two things need the user's own yes (a message to a person, publishing); save a draft or put what should happen in your result.`;
 /**
