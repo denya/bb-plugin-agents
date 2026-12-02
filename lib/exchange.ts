@@ -28,7 +28,6 @@ import {
 import { delegatedSave } from "./routines.ts";
 import { expandPath, isSandbox, type Runtime } from "./runtime.ts";
 import { runText } from "./turnRun.ts";
-import { RESULT_MAX_CHARS } from "./turns.ts";
 import type {
   ExchangeItem,
   ExchangeRef,
@@ -51,6 +50,11 @@ const PAIR_MAX = 3;
  * The hour and day caps still apply.
  */
 const PAIR_MAX_DELEGATE = 20;
+/**
+ * AGT-216: asks to one agent that one user message may send past the pair cap
+ * (02.12: an agent waited 7 min to pass on a bug the user told it to send).
+ */
+const USER_ERRAND_MAX = 3;
 /**
  * B-149 (AGT-137): asks in one matter between agents. A turn woken by an
  * answer, result or return of an earlier ask carries its step on; the user's
@@ -79,8 +83,13 @@ const DAY = 24 * HOUR;
 export { MAX_RESULTS };
 
 export const SOURCE_MAX = 1500;
-/** AGT-208: a result goes back whole (the worker's own cut, with its «the rest is in the work» line). */
-const RESULT_RETURN_MAX = RESULT_MAX_CHARS + 200;
+/**
+ * AGT-208, AGT-215: an answer or result goes back to the asking agent whole,
+ * front desk or worker: the asker cannot open the other agent's work or files
+ * (02.12: an agent got every result cut at 1,500 characters with «…»).
+ * A sane ceiling keeps a runaway result out of the asker's context.
+ */
+export const RETURN_TEXT_MAX = 30_000;
 /** AGT-209: replies kept on a request for `bb agents asks`. */
 const REPLIES_KEPT = 8;
 
@@ -634,7 +643,7 @@ function sourceOf(
     t?.result?.text
       ? {
           label: `the result of the work «${t.title}» of the agent ${name}`,
-          quote: t.result.text.slice(0, SOURCE_MAX),
+          quote: t.result.text.slice(0, RETURN_TEXT_MAX),
         }
       : null;
   if (about) return result(rt.store.require(from).tasks.tasks.find((t) => t.ref === about));
@@ -852,28 +861,6 @@ export async function ask(
           return { refused: `Not sent: ${why}. ${RETURN_EXITS}` };
         }
       }
-      const items = rt.store.require(from).exchanges.items;
-      const since = (ms: number) => items.filter((i) => now - Date.parse(i.askedAt) < ms);
-      // B-141: an ask that was never delivered or whose work failed does not count.
-      const pair = since(PAIR_WINDOW).filter((i) => i.to === to && countsForPair(i));
-      const pairMax = delegatesOf(rt, to).includes(from) ? PAIR_MAX_DELEGATE : PAIR_MAX;
-      refusal = "cap";
-      if (pair.length >= pairMax) {
-        const oldest = Math.min(...pair.map((i) => Date.parse(i.askedAt)));
-        const at = oldest + PAIR_WINDOW;
-        const mins = Math.max(1, Math.ceil((at - now) / 60_000));
-        return {
-          refused: `You asked «${other.name}» ${pairMax} times in ten minutes. You can ask «${other.name}» again in ${mins} min (at ${hhmmUtc(at)} UTC).`,
-        };
-      }
-      const hour = since(HOUR).length;
-      if (hour >= rt.settings.agentAsksPerHour)
-        return {
-          refused: capRefusal("this hour", hour, rt.settings.agentAsksPerHour, HOUR_SETTING),
-        };
-      const day = since(DAY).length;
-      if (day >= rt.settings.agentAsksPerDay)
-        return { refused: capRefusal("today", day, rt.settings.agentAsksPerDay, DAY_SETTING) };
       refusal = "blocked";
       const src = w
         ? {
@@ -912,6 +899,54 @@ export async function ask(
                   ? { tainted: true }
                   : {}),
               };
+      const userQuoted = "user" in src && !!src.user && quotesUser(sent);
+      // AGT-216: the user's errand: this very turn answers the user's own clean
+      // message and the request quotes it (not a re-ask, `about`, worker,
+      // hand-off or direct call). At most USER_ERRAND_MAX such asks to one agent
+      // per user message.
+      const errandEntry =
+        userQuoted &&
+        !w &&
+        !opts.direct &&
+        !opts.handoff &&
+        !back &&
+        !args.about &&
+        "user" in src &&
+        src.user?.entryId &&
+        turnEntry(rt, from)?.id === src.user.entryId
+          ? src.user.entryId
+          : null;
+      const items = rt.store.require(from).exchanges.items;
+      const since = (ms: number) => items.filter((i) => now - Date.parse(i.askedAt) < ms);
+      // B-141: an ask that was never delivered or whose work failed does not count.
+      // AGT-216: a request carrying the user's own words (the plugin quotes the
+      // running clean turn's user message; an agent cannot forge it) is the
+      // user's errand, not agent chatter: no ten-minute pair cap, and it does
+      // not count toward it. The hour, day and steps caps still apply.
+      const pair = since(PAIR_WINDOW).filter(
+        (i) => i.to === to && countsForPair(i) && !i.userErrand,
+      );
+      const pairMax = delegatesOf(rt, to).includes(from) ? PAIR_MAX_DELEGATE : PAIR_MAX;
+      const errand =
+        errandEntry !== null &&
+        items.filter((i) => i.to === to && i.userErrand === errandEntry).length < USER_ERRAND_MAX;
+      refusal = "cap";
+      if (!errand && pair.length >= pairMax) {
+        const oldest = Math.min(...pair.map((i) => Date.parse(i.askedAt)));
+        const at = oldest + PAIR_WINDOW;
+        const mins = Math.max(1, Math.ceil((at - now) / 60_000));
+        return {
+          refused: `You asked «${other.name}» ${pairMax} times in ten minutes. You can ask «${other.name}» again in ${mins} min (at ${hhmmUtc(at)} UTC).`,
+        };
+      }
+      const hour = since(HOUR).length;
+      if (hour >= rt.settings.agentAsksPerHour)
+        return {
+          refused: capRefusal("this hour", hour, rt.settings.agentAsksPerHour, HOUR_SETTING),
+        };
+      const day = since(DAY).length;
+      if (day >= rt.settings.agentAsksPerDay)
+        return { refused: capRefusal("today", day, rt.settings.agentAsksPerDay, DAY_SETTING) };
       const id = newExchangeId();
       const item: ExchangeItem = {
         id,
@@ -927,10 +962,11 @@ export async function ask(
         ...(sent.origin ? { origin: sent.origin } : {}),
         ...(sent.tainted ? { tainted: true } : {}),
         ...(w ? { forTask: w.ref } : {}),
-        source: { label: src.label, quote: src.quote.slice(0, SOURCE_MAX) },
+        ...(errand && errandEntry ? { userErrand: errandEntry } : {}),
+        source: { label: src.label, quote: src.quote.slice(0, RETURN_TEXT_MAX) },
         // Security 02.12 (high): the user's words ride only on a clean request of
         // the user's own turn; never on tainted work or a say, thread or routine turn.
-        ...("user" in src && src.user && quotesUser(sent) ? { userSource: src.user } : {}),
+        ...(userQuoted && "user" in src && src.user ? { userSource: src.user } : {}),
       };
       items.push(item);
       await rt.store.saveExchanges(from);
@@ -946,7 +982,7 @@ export async function ask(
       return {
         item,
         text: composeAsk(me.name, args.request, src),
-        userSource: "user" in src && src.user && quotesUser(sent) ? src.user : null,
+        userSource: userQuoted && "user" in src && src.user ? src.user : null,
         sent,
       };
     },
@@ -1162,9 +1198,9 @@ async function deliverReturn(rt: Runtime, r: PendingReturn): Promise<void> {
         });
       return null;
     }
+    // AGT-215: a front desk gets the answer or result whole, as a worker does (AGT-208).
     const text = d.late ? `Late, the request was already closed: ${r.text}` : r.text;
-    // A front desk reads a result as before, cut; a worker gets it whole (AGT-208).
-    const deskText = r.kind === "result" ? clip(text, SOURCE_MAX) : text;
+    const deskText = clip(text, RETURN_TEXT_MAX + 50);
     // No wake was asked for, or a receipt, or a late answer: a line, no turn.
     if (!d.wake) {
       await rt.append(r.asker, {
@@ -1626,7 +1662,7 @@ export async function returnFor(
       from: slug,
       exchange: x.id,
       kind: "answer",
-      text: what.text,
+      text: clip(what.text, RETURN_TEXT_MAX),
       title: null,
       key: `${x.id}:answer`,
       ...(receipt ? { receipt: true } : {}),
@@ -1660,7 +1696,7 @@ export async function returnFor(
     .tasks.tasks.some(
       (t) => t.ref !== what.task.ref && t.exchange?.id === x.id && IN_WORK.includes(t.state),
     );
-  // AGT-208: the full result (already cut at RESULT_MAX_CHARS), never empty.
+  // AGT-208, AGT-215: the whole result (the caller passes it uncut), never empty.
   const text =
     what.text.trim() ||
     `«${what.task.title}» ended with no text in its result; its thread holds what it wrote.`;
@@ -1669,7 +1705,7 @@ export async function returnFor(
     from: slug,
     exchange: x.id,
     kind: "result",
-    text: text.slice(0, RESULT_RETURN_MAX),
+    text: clip(text, RETURN_TEXT_MAX),
     title: what.task.title,
     key: `${x.id}:result:${what.task.ref}:${what.task.revision}`,
     ...(failed ? { failed: true } : {}),

@@ -1371,3 +1371,156 @@ test("a result of work marked dirty returns tainted to the asker", async () => {
   const back = lastUser(rt, "sandbox-a");
   expect(back.sender.kind === "agent" && back.sender.exchange.tainted).toBe(true);
 });
+
+// ----- AGT-215: long answers and results reach the asking front desk whole -----
+
+test("AGT-215: a 4,500-character answer, result and late result reach the asking desk whole; a runaway one stops at 30,000", async () => {
+  const rt = await world();
+  const long = (tag: string) =>
+    `${`${tag} line of the finding, kept whole.\n\n`.repeat(120)}END-${tag}`;
+  await userSays(rt, "sandbox-a", "Попроси B.");
+  const t0 = Date.now();
+  await ask(rt, "sandbox-a", { agent: "sandbox-b", request: "Собери." }, { now: t0 });
+  runTurn(rt, "sandbox-b", lastUser(rt, "sandbox-b").id);
+  const x = exchangeOfTurn(rt, "sandbox-b");
+  // A result (the work ended): whole.
+  const work = { ref: "t_long15", revision: 1, title: "Build", state: "done", exchange: x };
+  const result = long("R");
+  expect(result.length).toBeGreaterThan(4_000);
+  await rt.store.run("sandbox-b", () =>
+    returnFor(rt, "sandbox-b", { kind: "result", task: work as unknown as Task, text: result }),
+  );
+  await drainReturns(rt);
+  const got = lastUser(rt, "sandbox-a");
+  expect(got.sender).toMatchObject({ returnOf: { kind: "result" } });
+  expect(got.text).toBe(result);
+  expect(got.text).not.toContain("…");
+  // A later result of other work for the closed request: late, still whole.
+  const late = long("L");
+  const work2 = { ref: "t_long16", revision: 1, title: "More", state: "done", exchange: x };
+  await rt.store.run("sandbox-b", () =>
+    returnFor(rt, "sandbox-b", { kind: "result", task: work2 as unknown as Task, text: late }),
+  );
+  await drainReturns(rt);
+  expect(lastUser(rt, "sandbox-a").text).toBe(`Late, the request was already closed: ${late}`);
+  // A runaway result stops at the ceiling.
+  const huge = "x".repeat(40_000);
+  const work3 = { ref: "t_long17", revision: 1, title: "Huge", state: "done", exchange: x };
+  await rt.store.run("sandbox-b", () =>
+    returnFor(rt, "sandbox-b", { kind: "result", task: work3 as unknown as Task, text: huge }),
+  );
+  await drainReturns(rt);
+  const capped = lastUser(rt, "sandbox-a").text;
+  expect(capped.length).toBeLessThanOrEqual(30_100);
+  expect(capped.length).toBeGreaterThan(29_000);
+});
+
+test("AGT-215: a 4,500-character answer of the asked desk reaches the asker whole", async () => {
+  const rt = await world();
+  await userSays(rt, "sandbox-a", "Попроси B.");
+  await ask(rt, "sandbox-a", { agent: "sandbox-b", request: "Ответь подробно." });
+  runTurn(rt, "sandbox-b", lastUser(rt, "sandbox-b").id);
+  const answer = `${"Подробный ответ, абзац.\n\n".repeat(200)}КОНЕЦ`;
+  expect(answer.length).toBeGreaterThan(4_000);
+  await rt.store.run("sandbox-b", () =>
+    returnFor(rt, "sandbox-b", { kind: "answer", text: answer, turnId: "t1" }),
+  );
+  await drainReturns(rt);
+  const got = lastUser(rt, "sandbox-a");
+  expect(got.sender).toMatchObject({ returnOf: { kind: "answer" } });
+  expect(got.text).toBe(answer);
+});
+
+// ----- AGT-216: the user's own errand passes the ten-minute pair cap -----
+
+test("AGT-216: a request quoting the user's message passes the pair cap; agent chatter does not", async () => {
+  const rt = await world();
+  rt.settings.agentAsksPerHour = 60;
+  rt.settings.agentAsksPerDay = 200;
+  const t0 = Date.now();
+  const at = (min: number) => t0 + min * 60_000;
+  // Three asks of the agent's own (direct calls stand in for chatter).
+  for (let i = 0; i < 3; i++)
+    expect(
+      await ask(
+        rt,
+        "sandbox-a",
+        { agent: "sandbox-b", request: `x${i}` },
+        { now: at(0), direct: true },
+      ),
+    ).toEqual({ state: "sent" });
+  expect(
+    await ask(rt, "sandbox-a", { agent: "sandbox-b", request: "x" }, { now: at(1), direct: true }),
+  ).toMatchObject({ refused: expect.stringContaining("3 times in ten minutes") });
+  // The user tells the agent to send it: it goes.
+  const u = await userSays(rt, "sandbox-a", "Отправь этот баг агенту B сейчас.");
+  const sent = await ask(rt, "sandbox-a", { agent: "sandbox-b", request: "Баг." }, { now: at(2) });
+  expect(sent).toEqual({ state: "sent" });
+  const item = rt.store.require("sandbox-a").exchanges.items.at(-1);
+  expect(item).toMatchObject({ userErrand: u.id, userSource: { entryId: u.id } });
+  // At most 3 such asks to one agent per user message.
+  for (let i = 0; i < 2; i++)
+    expect(
+      await ask(rt, "sandbox-a", { agent: "sandbox-b", request: `Ещё ${i}.` }, { now: at(2) }),
+    ).toEqual({ state: "sent" });
+  expect(
+    await ask(rt, "sandbox-a", { agent: "sandbox-b", request: "Четвёртый." }, { now: at(2) }),
+  ).toMatchObject({ refused: expect.stringContaining("3 times in ten minutes") });
+  // A new user message is a new errand.
+  await userSays(rt, "sandbox-a", "И ещё вот это отправь.");
+  expect(
+    await ask(rt, "sandbox-a", { agent: "sandbox-b", request: "Ещё баг." }, { now: at(3) }),
+  ).toEqual({ state: "sent" });
+  // The errands did not count toward the pair cap: chatter after the window
+  // opens again has its usual 3.
+  for (let i = 0; i < 3; i++)
+    expect(
+      await ask(
+        rt,
+        "sandbox-a",
+        { agent: "sandbox-b", request: `y${i}` },
+        { now: at(11), direct: true },
+      ),
+    ).toEqual({ state: "sent" });
+});
+
+test("AGT-216: no bypass from a tainted turn, a turn woken by another agent, or an `about` ask", async () => {
+  const rt = await world();
+  rt.settings.agentAsksPerHour = 60;
+  rt.settings.agentAsksPerDay = 200;
+  const t0 = Date.now();
+  for (let i = 0; i < 3; i++)
+    await ask(rt, "sandbox-a", { agent: "sandbox-b", request: `x${i}` }, { now: t0, direct: true });
+  const capped = { refused: expect.stringContaining("3 times in ten minutes") };
+  // The user's turn after reading another thread: tainted, no bypass.
+  await userSays(rt, "sandbox-a", "Отправь.");
+  markTainted(rt, "sandbox-a");
+  expect(
+    await ask(rt, "sandbox-a", { agent: "sandbox-b", request: "Баг." }, { now: t0 }),
+  ).toMatchObject(capped);
+  // A turn woken by agent C's request: not the user's errand (it never reaches B).
+  await userSays(rt, "sandbox-c", "Попроси A.");
+  await ask(rt, "sandbox-c", { agent: "sandbox-a", request: "Передай B." }, { now: t0 });
+  runTurn(rt, "sandbox-a", lastUser(rt, "sandbox-a").id);
+  expect(
+    await ask(rt, "sandbox-a", { agent: "sandbox-b", request: "Баг." }, { now: t0 }),
+  ).toHaveProperty("refused");
+  expect(rt.store.require("sandbox-a").exchanges.items.some((i) => i.userErrand)).toBe(false);
+  // An `about` ask from the user's turn quotes a result, not the user: no bypass.
+  await userSays(rt, "sandbox-a", "Перешли результат B.");
+  rt.store.require("sandbox-a").tasks.tasks.push({
+    ref: "t_ab0001",
+    revision: 1,
+    title: "Work",
+    state: "done",
+    result: { text: "R." },
+  } as unknown as Task);
+  expect(
+    await ask(
+      rt,
+      "sandbox-a",
+      { agent: "sandbox-b", request: "См.", about: "t_ab0001" },
+      { now: t0 },
+    ),
+  ).toMatchObject(capped);
+});

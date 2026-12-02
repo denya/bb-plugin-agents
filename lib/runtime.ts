@@ -2455,12 +2455,22 @@ export class Runtime {
     return ex;
   }
 
-  /** Text, visualizations and the 6,000-character cut of a result. */
+  /**
+   * Text, visualizations and the 6,000-character cut of a result. `whole` is
+   * the uncut plain text: an asking agent gets it (AGT-215), since it cannot
+   * open this work's thread for «the rest».
+   */
   private async resultText(slug: string, raw: string, eventKey: string, task: Task) {
     const ex = await this.extract(slug, raw, eventKey, task);
     // B-170: a token printed by a worker (B-091's ops_ token) is masked.
-    const text = cutResult(maskSecrets(ex.text));
-    return { text, vis: ex.ids.filter((id) => text.includes(id)), plain: withoutVis(text) };
+    const masked = maskSecrets(ex.text);
+    const text = cutResult(masked);
+    return {
+      text,
+      vis: ex.ids.filter((id) => text.includes(id)),
+      plain: withoutVis(text),
+      whole: withoutVis(masked),
+    };
   }
 
   private async fileContext(task: Task): Promise<FileContext> {
@@ -2580,7 +2590,7 @@ export class Runtime {
               ? "failed"
               : "review";
       const r = quiet
-        ? { text: "", vis: [] as string[], plain: "" }
+        ? { text: "", vis: [] as string[], plain: "", whole: "" }
         : await this.resultText(slug, env.text, key(what), task);
       // B-146/B-147: a recovery or a model change is told in one line of the result.
       task.recovery = null;
@@ -2588,6 +2598,7 @@ export class Runtime {
         const line = `(${task.recoveryNote})`;
         r.text = `${r.text}\n\n${line}`;
         r.plain = `${r.plain}\n\n${line}`;
+        r.whole = `${r.whole}\n\n${line}`;
         task.recoveryNote = null;
       }
       const ranMs = o.ranMs;
@@ -2600,6 +2611,7 @@ export class Runtime {
           const line = await resultCheckLine(this, task, r.plain);
           r.text = `${r.text}\n\n${line}`;
           r.plain = `${r.plain}\n\n${line}`;
+          r.whole = `${r.whole}\n\n${line}`;
         }
         const files = fileLinks(env.files, await this.fileContext(task));
         finish(task, "done", { status: "done", text: r.plain, turnId: o.turnId });
@@ -2621,7 +2633,7 @@ export class Runtime {
         } else {
           // B-191: a card already posted (a replay) is not pushed again.
           if (entry) await this.notify(slug, task, r.plain, "result");
-          await returnFor(this, slug, { kind: "result", task, text: r.plain });
+          await returnFor(this, slug, { kind: "result", task, text: r.whole });
           if (chainStep?.kind === "pause")
             await this.append(slug, {
               kind: "notice",
@@ -2726,7 +2738,7 @@ export class Runtime {
           vis: r.vis,
           ranMs,
         });
-        await returnFor(this, slug, { kind: "result", task, text: r.plain });
+        await returnFor(this, slug, { kind: "result", task, text: r.whole });
       } else {
         finish(task, "review", { status: "unclassified", text: r.plain, turnId: o.turnId });
         const files = fileLinks(env.files, await this.fileContext(task));
@@ -2740,7 +2752,7 @@ export class Runtime {
           await this.store.saveArtifacts(slug);
         await this.recordToldFor(slug, task, env.sources);
         if (entry) await this.notify(slug, task, r.plain, "review");
-        await returnFor(this, slug, { kind: "result", task, text: r.plain });
+        await returnFor(this, slug, { kind: "result", task, text: r.whole });
       }
     } else if (o.status === "empty") {
       terminal = false;
