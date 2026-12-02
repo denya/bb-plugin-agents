@@ -2066,6 +2066,11 @@ function commandTargets(
   };
   const shown = (w: string) => w.replaceAll(DYN, "$(…)");
   const hits: Target[] = [];
+  // The safe sed/grep/rg patterns of the real words: the glued pass splits them
+  // at their spaces (s/^Status *//p → s/^Status, *//p), and those pieces are text too.
+  const patternTexts = segs.flatMap((seg) =>
+    [...patternWords(seg, programIndex(seg))].map((k) => seg[k] as string),
+  );
   all.forEach((seg, n) => {
     const first = n < segs.length; // the real words; the glued pass only adds path candidates
     const reads = readsOnly(seg);
@@ -2089,6 +2094,7 @@ function commandTargets(
       // Owner 02.12 07:51: a sed/grep/rg pattern or script is text, not a path
       // (a sed script that writes or runs stays a path: patternWords skips it).
       if (patterns.has(k)) continue;
+      if (!first && word && patternTexts.some((t) => t.includes(word))) continue;
       // Zone paths and globs anywhere count once the command writes (ls CLAUDE.m* | xargs rm).
       hits.push(...zoneHits(word));
       const g = globHit(word, bases, conf);
