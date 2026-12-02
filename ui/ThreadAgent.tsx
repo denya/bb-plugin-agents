@@ -21,6 +21,7 @@ import type { AgentSummary } from "../lib/ops.ts";
 import { rowMark } from "../lib/rowMark.ts";
 import { Avatar, initials } from "./Avatar.tsx";
 import { Menu, type MenuItem } from "./Menu.tsx";
+import { setPanelPart } from "./panelState.ts";
 import { PANEL_ID, useAgents } from "./shared.ts";
 
 const NONE = "__none";
@@ -137,7 +138,11 @@ export function ThreadAgentHeaderRow({ threadId }: HeaderRowProps) {
       <button
         type="button"
         className="truncate font-medium text-foreground hover:underline"
-        onClick={() => navigate.toPluginPanel(PANEL_ID, { subPath: agent.slug })}
+        onClick={() => {
+          // AGT-69: from a thread, the agent opens on its Threads tab.
+          setPanelPart(agent.slug, "threads");
+          navigate.toPluginPanel(PANEL_ID, { subPath: agent.slug });
+        }}
       >
         {agent.name}
       </button>

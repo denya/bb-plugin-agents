@@ -2,6 +2,7 @@
 
 ## 0.5.0 — features (unreleased)
 
+- Threads by agent: the agents list has «Threads by agent» with one chip per agent; a chip shows that agent's matters and the threads bound to it, grouped by project. The agent's name in a thread's header opens its Threads tab (AGT-69).
 - Your steps: when work needs something only you can do (pay, call or write to someone, sign, go somewhere), the worker does the rest and asks with one card: your step and its kind, with Done and Snooze 1 day. Done is your reply to the card, so the work goes on; a snoozed step leaves «Waiting on you» until the next day. `bb agents status` lists them under «Waits on you» (AGT-140).
 - «Background work» shows what a running worker is doing: its last step (a command, a file it changed, a tool) and its context size next to the minutes, refreshed every 20 seconds while the panel is open (AGT-141).
 - A second check of important results: work about money, a client or something to be published can be started with `verify`; before the result card a second model reads the task and the result and the card says what it found (✓, a problem in one sentence, or that the check could not run). It uses the send check's model and settings (AGT-136).
