@@ -886,6 +886,8 @@ export interface ExchangeItem extends RequestCore {
   parent?: { id: string; asker: string };
   /** B-142: questions the receiver's work sent back on this ask (cap 3). */
   questions?: number;
+  /** B-149: this ask's step in its matter between agents (absent: 1). */
+  steps?: number;
 }
 
 /** B-142: a worker's question routed to an agent. */

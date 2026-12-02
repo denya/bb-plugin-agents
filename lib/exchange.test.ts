@@ -5,6 +5,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
+  ASK_STEPS_MAX,
   ask,
   drainReturns,
   exchangeBriefLine,
@@ -1254,4 +1255,42 @@ test("B-223: a redirect is counted by pair code; stats name the pair only locall
   const s = await readStats(root);
   const names = { [pairCode("sandbox-b", "sandbox-c")]: "B → C" };
   expect(requestLines(s.requests, names).join("\n")).toContain("top redirect pairs: B → C 2.");
+});
+
+// B-149 (AGT-137): two agents do not ping-pong. Each ask sent from a turn woken
+// by the answer of the last one is a step of the same matter; the user's own
+// message starts it afresh.
+test("asks in one matter stop at the step cap; the user's message starts afresh", async () => {
+  const rt = await world();
+  rt.settings.agentAsksPerHour = 100;
+  rt.settings.agentAsksPerDay = 100;
+  const t0 = Date.parse("2026-11-27T10:00:00Z");
+  await userSays(rt, "sandbox-a", "Договорись с B.");
+  const round = async (i: number) => {
+    const r = await ask(
+      rt,
+      "sandbox-a",
+      { agent: "sandbox-b", request: `Шаг ${i}?` },
+      { now: t0 + i * 11 * 60_000 },
+    );
+    if (!("state" in r)) return r;
+    runTurn(rt, "sandbox-b", lastUser(rt, "sandbox-b").id);
+    await rt.store.run("sandbox-b", () =>
+      returnFor(rt, "sandbox-b", { kind: "answer", text: `Ответ ${i}.`, turnId: `t${i}` }),
+    );
+    await drainReturns(rt);
+    runTurn(rt, "sandbox-a", lastUser(rt, "sandbox-a").id);
+    return r;
+  };
+  for (let i = 1; i <= ASK_STEPS_MAX; i++) expect(await round(i)).toEqual({ state: "sent" });
+  const items = rt.store.require("sandbox-a").exchanges.items;
+  expect(items.map((x) => x.steps ?? 1)).toEqual(
+    Array.from({ length: ASK_STEPS_MAX }, (_, i) => i + 1),
+  );
+  expect(await round(ASK_STEPS_MAX + 1)).toMatchObject({
+    refused: expect.stringContaining(`already taken ${ASK_STEPS_MAX} asks`),
+  });
+  await userSays(rt, "sandbox-a", "Ещё раз.");
+  expect(await round(ASK_STEPS_MAX + 2)).toEqual({ state: "sent" });
+  expect(rt.store.require("sandbox-a").exchanges.items.at(-1)?.steps).toBeUndefined();
 });
