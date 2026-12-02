@@ -111,6 +111,7 @@ import {
   resolveModel,
   retryTask,
   setMatterThread,
+  snoozeStep,
   startTask,
   stopTask,
   tellTask,
@@ -1365,6 +1366,10 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       store.run(requireSlug(slug), () => closeTask(rt, slug, task)),
     "tasks.matterThread": ({ slug, task, keep }) =>
       store.run(requireSlug(slug), () => setMatterThread(rt, slug, task, keep)),
+    "tasks.snoozeStep": async ({ slug, task, hours }) => {
+      await store.run(requireSlug(slug), () => snoozeStep(rt, slug, task, hours));
+      return { ok: true as const };
+    },
     "tasks.dismissNeeds": async ({ slug, task }) => {
       await store.run(requireSlug(slug), () => dismissNeeds(rt, slug, task));
       return { ok: true as const };

@@ -61,6 +61,9 @@ function age(task: Task, now: number): string {
 
 function waitsOn(task: Task): string {
   if (task.state === "needs_you" && task.needsYou) {
+    // B-152: when they say it is done (a reply to the card), tell the work to go on.
+    if (task.needsYou.type === "step")
+      return ` · waits on the user: their step (${task.needsYou.stepKind ?? "other"}); when they say it is done, tell the work to go on`;
     if (task.needsYou.type === "question")
       return task.needsYou.askedOf
         ? ` · waits on «${task.needsYou.askedOfName ?? task.needsYou.askedOf}»: question (goes back to the work by itself)`

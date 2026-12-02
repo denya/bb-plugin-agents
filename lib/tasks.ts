@@ -881,7 +881,8 @@ export async function markRevived(rt: Runtime, slug: string, task: Task): Promis
     task.state === "review" ||
     task.state === "failed" ||
     task.state === "stopped" ||
-    (task.state === "needs_you" && task.needsYou?.type === "question");
+    (task.state === "needs_you" &&
+      (task.needsYou?.type === "question" || task.needsYou?.type === "step"));
   if (!idle) return;
   reviveForFollowup(task);
   task.finishedAt = null;
@@ -1121,6 +1122,22 @@ async function stopBlocked(rt: Runtime, slug: string, task: Task, why: string): 
  * the worker and holds a slot, so dismissing it stops the worker (B-051).
  * Inside the agent queue.
  */
+/** B-152 (AGT-140): a step only the user can do leaves the waiting list until `hours` later. */
+export async function snoozeStep(
+  rt: Runtime,
+  slug: string,
+  ref: string,
+  hours: number,
+  now = Date.now(),
+): Promise<void> {
+  const task = requireTask(rt, slug, ref);
+  if (task.state !== "needs_you" || task.needsYou?.type !== "step")
+    throw new Error("That work is not waiting on a step of yours.");
+  task.needsYou.snoozedUntil = new Date(now + hours * 3_600_000).toISOString();
+  await rt.store.saveTasks(slug);
+  rt.signal(slug, "task");
+}
+
 export async function dismissNeeds(rt: Runtime, slug: string, ref: string): Promise<void> {
   const task = requireTask(rt, slug, ref);
   if (task.state !== "needs_you" || !task.needsYou || task.needsYou.dismissedAt) return;

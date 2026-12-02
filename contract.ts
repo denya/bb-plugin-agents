@@ -318,6 +318,21 @@ export const rpcContract = defineRpcContract({
     output: z.object({ state: z.string() }),
   },
   "tasks.dismissNeeds": { input: z.object({ slug, task: z.string() }).strict(), output: ok },
+  /** B-152 (AGT-140): hide a step only the user can do until later. */
+  "tasks.snoozeStep": {
+    input: z
+      .object({
+        slug,
+        task: z.string(),
+        hours: z
+          .number()
+          .int()
+          .min(1)
+          .max(24 * 14),
+      })
+      .strict(),
+    output: ok,
+  },
   "routes.list": {
     input: z.object({ slug }).strict(),
     output: z.object({
