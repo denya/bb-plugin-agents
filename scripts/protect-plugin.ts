@@ -3647,7 +3647,7 @@ function linkLeaves(root: string, own: (c: string) => boolean): boolean {
       } catch {
         continue;
       }
-      if (!own(real)) return true;
+      if (!own(fold(real))) return true;
       try {
         if (statSync(real).isDirectory()) stack.push(real);
       } catch {}
