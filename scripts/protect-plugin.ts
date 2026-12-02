@@ -2801,7 +2801,7 @@ export function bashTarget(
   // Lead's addendum (independent verdict on 4fbae4d4, high): a link made earlier in the
   // same command does not exist yet when the hook reads the disk, so the delete is
   // also judged with the link's target in place of the link (ln -s ~/x d && rm -rf d/).
-  const linked = linkedVariant(known);
+  const linked = linkedVariant(known, cwd, conf.home);
   if (
     bashDestroys(known, cwd, conf.home, own) ||
     bans.destroy ||
@@ -4183,35 +4183,99 @@ function linkLeaves(root: string, own: (c: string) => boolean): boolean {
 }
 
 /**
- * Lead's addendum (0.5.11): the command with every operand that names a link made
- * earlier in it (`ln -s SRC LINK`, any of -f/-n/-v) replaced by the link's target,
- * segment by segment; null when the command makes no link.
+ * Lead's addendum (0.5.11), AGT-288/289 (0.5.12): the command with every operand that
+ * reaches through a link made earlier in it replaced by the link's target, segment by
+ * segment; null when the command makes no link. The link's path is resolved as ln
+ * does it: `-t DIR` or a directory as the last operand (`.`, `dir/`, an existing
+ * folder) puts the link at DIR/basename(SRC); one operand puts it in the cwd; a
+ * relative link is read from the cwd at that point (after each cd); a relative SRC
+ * from the link's folder. An operand of rm/unlink/mv that names the link itself, with
+ * no trailing slash, removes only the link and keeps its name (AGT-289).
  */
-export function linkedVariant(cmd: string): string | null {
-  const pairs: [string, string][] = [];
+export function linkedVariant(cmd: string, cwd = "", home = homedir()): string | null {
   const segs = commandSegs(cmd);
+  const expandHome = (w: string) =>
+    w.replace(/^~(?=\/|$)/, home).replace(/^\$\{?HOME\}?(?=\/|$)/, home);
+  const abs = (w: string, base: string) => {
+    const e = expandHome(w);
+    return normalize(e.startsWith("/") ? e : join(base || "/", e)).replace(/(.)\/+$/, "$1");
+  };
+  const isDirOnDisk = (path: string) => {
+    try {
+      return statSync(path).isDirectory();
+    } catch {
+      return false;
+    }
+  };
+  const pairs: [string, string][] = [];
   const lnSegs = new Set<string[]>();
+  const segCwd = new Map<string[], string>();
+  let here = cwd || "/";
   for (const seg of segs) {
+    segCwd.set(seg, here);
     const r = unwrap(seg);
-    if (!r || r.name !== "ln") continue;
+    if (!r) continue;
     const ops = noRedirects(r.args);
-    if (!ops.some((a) => /^-[a-zA-Z]*s[a-zA-Z]*$|^--symbolic$/.test(a))) continue;
-    const plain = ops.filter((a) => !a.startsWith("-"));
-    const src = plain[0];
-    if (!src) continue;
-    const link = (plain.length >= 2 ? (plain.at(-1) as string) : (src.split("/").pop() ?? ""))
-      .replace(/\/+$/, "")
-      .replace(/^\.\//, "");
-    if (!link || link === src) continue;
-    pairs.push([link, src.replace(/\/+$/, "")]);
+    if (r.name === "cd" || r.name === "pushd") {
+      const d = ops.find((x) => !x.startsWith("-")) ?? "~";
+      here =
+        d.includes(DYN) || (d.includes("$") && !/^\$\{?HOME\}?/.test(d)) ? `/${DYN}` : abs(d, here);
+      continue;
+    }
+    if (r.name !== "ln") continue;
+    if (!ops.some((x) => /^-[a-zA-Z]*s[a-zA-Z]*$|^--symbolic$/.test(x))) continue;
+    let tdir: string | undefined;
+    const plain: string[] = [];
+    for (let i = 0; i < ops.length; i++) {
+      const o = ops[i] as string;
+      if (o === "-t" || o === "--target-directory") tdir = ops[++i];
+      else if (o.startsWith("--target-directory=")) tdir = o.slice(19);
+      else if (/^-[a-zA-Z]*t$/.test(o) && o.length > 2) tdir = ops[++i];
+      else if (!o.startsWith("-")) plain.push(o);
+    }
+    const noTarget = ops.some((o) => /^-[a-zA-Z]*T[a-zA-Z]*$|^--no-target-directory$/.test(o));
+    let srcs: string[];
+    let dir: string | null;
+    let single: string | null = null;
+    if (tdir !== undefined) {
+      srcs = plain;
+      dir = abs(tdir, here);
+    } else if (plain.length === 1) {
+      srcs = plain;
+      dir = abs(".", here);
+    } else if (plain.length >= 2) {
+      const last = plain.at(-1) as string;
+      srcs = plain.slice(0, -1);
+      const lastAbs = abs(last, here);
+      if (
+        !noTarget &&
+        (srcs.length > 1 || last === "." || last.endsWith("/") || isDirOnDisk(lastAbs))
+      )
+        dir = lastAbs;
+      else {
+        dir = null;
+        single = lastAbs;
+      }
+    } else continue;
+    for (const src of srcs) {
+      const link = single ?? join(dir as string, basename(src.replace(/\/+$/, "")));
+      const e = expandHome(src);
+      const target = normalize(e.startsWith("/") ? e : join(dirname(link), e)).replace(
+        /(.)\/+$/,
+        "$1",
+      );
+      if (link !== target) pairs.push([link, target]);
+    }
     lnSegs.add(seg);
   }
   if (!pairs.length) return null;
-  const sub = (t: string): string => {
-    const w = t.replace(/^\.\//, "");
-    for (const [link, src] of pairs) {
-      if (w === link || w === `${link}/`) return src;
-      if (w.startsWith(`${link}/`)) return src + w.slice(link.length);
+  const sub = (t: string, base: string, bareKeeps: boolean): string => {
+    if (!t || t.startsWith("-")) return t;
+    const a = abs(t, base);
+    const slash = /\/$/.test(t);
+    for (const [link, target] of pairs) {
+      if (a === link) return bareKeeps && !slash ? t : target;
+      if (a.startsWith(`${link}/`)) return target + a.slice(link.length);
     }
     return t;
   };
@@ -4219,7 +4283,12 @@ export function linkedVariant(cmd: string): string | null {
     /^[A-Za-z0-9_./~@%+=:,{}-]+$/.test(t) ? t : `'${t.replace(/'/g, "'\\''")}'`;
   return segs
     .filter((seg) => !lnSegs.has(seg))
-    .map((seg) => seg.map((t) => q(sub(t))).join(" "))
+    .map((seg) => {
+      const r = unwrap(seg);
+      const bareKeeps = !!r && ["rm", "unlink", "mv"].includes(r.name);
+      const base = segCwd.get(seg) ?? cwd;
+      return seg.map((t) => q(sub(t, base, bareKeeps))).join(" ");
+    })
     .join(" ; ");
 }
 

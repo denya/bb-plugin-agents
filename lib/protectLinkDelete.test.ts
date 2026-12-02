@@ -37,5 +37,37 @@ test("the user's ordinary thread stays unrestricted; links inside the work pass"
   expect(call("ln -s src/lib l && rm -rf l/", WORK).code).toBe(0);
   expect(call("ln -s ~/projects d && ls d/", WORK).code).toBe(0);
   expect(linkedVariant("rm -rf build")).toBeNull();
-  expect(linkedVariant("ln -sfn ~/p build && rm -rf build/x")).toBe("rm -rf ~/p/x");
+  expect(linkedVariant("ln -sfn ~/p build && rm -rf build/x", `${OH}/code/w`, OH)).toBe(
+    `rm -rf ${OH}/p/x`,
+  );
+});
+
+// AGT-288 (Security's post-release audit of 0.5.11, high): every form ln uses for the
+// link's path.
+const FORMS = [
+  `ln -s ~/projects d && rm -rf ${OH}/code/w/d/`,
+  "ln -s ~/projects . && rm -rf projects/",
+  "ln -s -t . ~/projects && rm -rf projects/",
+  "ln -s --target-directory=sub ~/Documents && shred -u sub/Documents/a.pdf",
+  "mkdir -p sub && cd sub && ln -sfn ~/projects p && rm -rf p/",
+  "ln -sf ~/projects ../w/q && rm -rf q/",
+];
+for (const c of FORMS)
+  test(`AGT-288: the link's path as ln resolves it — ${c}`, () => {
+    const r = call(c, WORK);
+    expect(r.code).toBe(2);
+    expect(r.err ?? r.out ?? "").toMatch(/cannot be undone/);
+  });
+
+test("AGT-289: removing only the agent's own temp link passes; through it does not", () => {
+  for (const c of [
+    "ln -s ~/Documents/a.pdf a.pdf && rm a.pdf",
+    "ln -s ~/projects d && rm -rf d",
+    "ln -s ~/projects d && unlink d",
+    "ln -s ~/projects d && mv d d2",
+  ])
+    expect(call(c, WORK).code, c).toBe(0);
+  for (const c of ["ln -s ~/projects d && rm -rf d/", "ln -s ~/projects d && rm -rf d/x"])
+    expect(call(c, WORK).code, c).toBe(2);
+  for (const c of FORMS) expect(call(c, ORDINARY).code, c).toBe(0);
 });

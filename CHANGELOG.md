@@ -2,6 +2,7 @@
 
 ## 0.5.12 — 2026-12-02
 
+- Protect hook, ban 3 (AGT-288, Security's post-release audit of 0.5.11, high): a link made in the same command is found where ln puts it: an absolute path to it, `ln -s SRC .`, `ln -s -t DIR SRC`, `--target-directory=`, a folder as the last operand, a relative link after `cd`, `-f/-n/-sfn`; a delete through it is judged by its target. AGT-289: removing only the agent's own temp link (`rm d`, `rm -rf d`, `unlink d`, `mv d d2`, no trailing slash) passes. The user's own threads stay unrestricted.
 - P0: the user's message to an agent never waits behind background work. A desk turn on a wake or on another agent's message is stopped when the user writes, and the user's held messages go before held wakes and other agents' messages. Before, a background turn that hung on an approval kept the user's messages queued for over an hour.
 - A row left in BB's queue of an idle front desk (after a stop) no longer keeps the desk "busy" for good: after 20 s the user's own row is sent and a wake or agent row is dropped (its result is already in the chat). Before, this deadlocked the outbox until a manual clean-up.
 - A desk turn with no new event for 10 min (background) or 30 min (the user's own, unless their approval is pending) is stopped by the reconcile, so a dead provider session releases the queue.
