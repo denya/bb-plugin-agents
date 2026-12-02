@@ -1,12 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.4.3 — 2026-12-02
 
 - AGT-211: a routine run reads its owner's message sources. The protect hook lets routine work run `sqlite3 -readonly -safe` on the Telegram archives of the setting `telegramArchives` (one SELECT/WITH query in quotes, no -init/-cmd/-A, ATTACH, VACUUM INTO, file functions, quoted or bracketed identifiers or comments; Security's re-check), `gws gmail` reads (messages/threads get and list, labels, history) and Telegram `search_global` and other plain reads, and approves them outright so Claude Code's own prompt cannot deny them; sends, edits, deletes, mark-read and gws writes stay denied. `bb agents thread-agent` names the archives (`readArchives`).
 - AGT-211: a routine run reports only what is new. Every run (not only probe runs) gets `<routine-memory>`: the start of the last full run of that routine as a since-mark with 15 min overlap, the message ids it already told, and the agent's chat of the last 36 h (cards of its work and of routine runs, relays, the agent's replies, the user's messages). Each routine keeps its own told ledger (ids from SOURCES:, any source); a run whose every listed message was already told settles quiet with no card.
 - Back to an agent with new messages, the chat lands on the «N new» line, not its end: the page shown from memory first had no line, and the fresh page that brings it within 5 seconds now still counts as the opening (AGT-22).
 - While you read further up, new messages no longer push what you read off the top of the page: the newest page grows (up to 600 entries) instead of sliding, so it does not jump or open an older window by itself (AGT-54).
 - A folded message you open while the chat still loads stays where you pressed it: the row is held in place, whether or not the opening still follows the end, while charts and cards above it finish loading, a fresher page comes in or a message arrives; it lets go when you scroll, open another chat, send, or after 10 seconds (AGT-126).
+- `bb agents ask` closes a request only when the receiver's last work for it ends, so a second work (a re-check) no longer leaves it «done» too early; a result whose STATUS line comes last keeps the text before it, returns whole and never blank; `bb agents asks [<id>]` shows a worker its requests, each answering work and every reply in full (AGT-208, AGT-209).
+- Security's re-checks of AGT-211: routine SQL may not use fsdir as a table, printf/format, WITH RECURSIVE or generate_series; a routine's repeat count takes only told ids of the known shape.
 
 ## 0.4.2 — 2026-12-02
 
