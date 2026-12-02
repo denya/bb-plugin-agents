@@ -1027,6 +1027,12 @@ export interface Routine {
    */
   approvedAt?: string | null;
   /**
+   * AGT-205: the user, in their own message, left changes of this routine to
+   * the agent: its schedule only, or all of it. Such a change is saved in a
+   * wake or routine turn too, with no new message. The user revokes it in chat.
+   */
+  delegated?: { scope: "schedule" | "all"; at: string; quote: string };
+  /**
    * B-171: a change proposed outside the user's own message (after a worker's
    * diagnosis): the live routine is unchanged until the user presses Apply.
    */

@@ -6,6 +6,7 @@
 // store.run(x) calls store.run(y). The sweep takes the agents one by one.
 
 import { resolve } from "node:path";
+import { isTainted, userTurn as userEntryOfTurn } from "./ask.ts";
 import { boundAgent, listForAgent } from "./bindings.ts";
 import { computerBriefLines, ensurePlace, type PlaceForTask, whyNoComputer } from "./computer.ts";
 import {
@@ -140,7 +141,9 @@ export function routineRefusal(
     case "agents_route_forget":
       return `${why}: nothing goes into the user's own threads from here.`;
     case "agents_routine_save":
-      return `${why}: routines are created and changed only in the user's own message.`;
+      return delegatedSave(rt, slug, args)
+        ? null
+        : `${why}: routines are created and changed only in the user's own message.`;
     case "agents_routine_do":
       return args.action === "pause"
         ? null
@@ -235,6 +238,48 @@ export interface SaveArgs {
   confirmed?: boolean | undefined;
   /** Watch named chats without a model; a run starts only on a new message. null removes it. */
   probe?: ProbeArgs | null | undefined;
+  /** AGT-205, only in the user's own message: what the user leaves to the agent ("none" revokes). */
+  delegate?: "schedule" | "all" | "none" | undefined;
+}
+
+/**
+ * AGT-205: a change the user left to the agent (Routine.delegated), allowed
+ * outside the user's own message. Null when it is inside the delegation;
+ * otherwise why not. A turn that read someone else's text may change only
+ * the schedule.
+ */
+export function delegatedChangeRefusal(
+  r: Routine | undefined,
+  args: Partial<SaveArgs>,
+  tainted: boolean,
+): string | null {
+  const d = r?.delegated;
+  if (!r || !d) return "the user has not left changes of this routine to you";
+  if (args.delegate !== undefined) return "only the user changes what is left to you";
+  const scope = tainted ? "schedule" : d.scope;
+  if (scope === "all") return null;
+  const same = (a: unknown, b: unknown) => a === undefined || a === b;
+  const act = r.action;
+  const scheduleOnly =
+    same(args.title, r.title) &&
+    same(args.brief, act.brief) &&
+    same(args.kind, act.taskKind) &&
+    same(args.provider, act.provider) &&
+    same(args.model, act.model) &&
+    same(args.reasoning, act.reasoning) &&
+    same(args.report, act.report) &&
+    same(args.wake, act.wake) &&
+    same(args.computer, act.computer) &&
+    args.where === undefined &&
+    args.probe === undefined;
+  return scheduleOnly ? null : "the user left you only its schedule";
+}
+
+/** AGT-205: the running turn may save this routine under the user's delegation. */
+export function delegatedSave(rt: Runtime, slug: string, args: Record<string, unknown>): boolean {
+  if (typeof args.id !== "string") return false;
+  const r = rt.store.require(slug).routines.routines.find((x) => x.id === args.id);
+  return delegatedChangeRefusal(r, args as Partial<SaveArgs>, isTainted(rt, slug)) === null;
 }
 
 /** The trigger for `when`, or a refusal sentence. `thread` is resolved by the caller. */
@@ -365,6 +410,16 @@ export async function saveRoutine(
   now = Date.now(),
 ): Promise<SaveResult> {
   if (!userTurn(rt, slug)) {
+    // AGT-205: a change the user left to the agent is saved as asked; the
+    // delegation is the user's yes, so no preview waits for another one.
+    if (delegatedSave(rt, slug, args as unknown as Record<string, unknown>))
+      return (await storeRoutine(
+        rt,
+        slug,
+        { ...args, confirmed: true },
+        now,
+        "chat",
+      )) as SaveResult;
     // B-171: a change worked out outside the user's message (a worker's
     // diagnosis) waits as one Apply / Discard card; nothing live changes.
     if (args.id && !args.probe && !routineBornWake(rt, slug))
@@ -375,9 +430,25 @@ export async function saveRoutine(
   const plan = args.probe ? await planProbe(rt, args.probe, now) : null;
   const out = (await storeRoutine(rt, slug, args, now, "chat")) as SaveResult;
   if ("needsConfirmation" in out) return out;
+  if (args.delegate) await recordDelegation(rt, slug, out.id, args.delegate);
   if (plan) return { ...out, probe: await storeProbe(rt, slug, out.id, plan, now) };
   if (args.probe === null) await dropProbe(rt, slug, out.id, now);
   return out;
+}
+
+/** AGT-205: the user's own message leaves changes of a routine to the agent, or takes them back. */
+async function recordDelegation(
+  rt: Runtime,
+  slug: string,
+  id: string,
+  scope: "schedule" | "all" | "none",
+): Promise<void> {
+  const r = rt.store.require(slug).routines.routines.find((x) => x.id === id);
+  const e = userEntryOfTurn(rt, slug);
+  if (!r || !e) return;
+  if (scope === "none") delete r.delegated;
+  else r.delegated = { scope, at: e.ts, quote: e.text.replace(/\s+/g, " ").slice(0, 300) };
+  await rt.store.saveRoutines(slug);
 }
 
 /** What `routine add` / `routine import` takes for one routine. */

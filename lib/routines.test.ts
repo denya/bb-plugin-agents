@@ -739,3 +739,68 @@ describe("B-171: a proposed fix waits for Apply", () => {
     await expect(saveRoutine(rt, "s", weekly, NOW)).rejects.toThrow(/Only the user/);
   });
 });
+
+describe("AGT-205: a routine the user left to the agent", () => {
+  const wakeTurn = (rt: Runtime) =>
+    startTurn(rt.store.require("s").agent.frontDesk, "wake:t_abcdef:1");
+  const daily = {
+    ...weekly,
+    label: "каждый день в 8:00",
+    when: { type: "cron" as const, cron: "0 8 * * *" },
+  };
+
+  test("delegated schedule: a wake turn changes the schedule; no delegation: refused; another routine: refused", async () => {
+    const { rt } = await setup();
+    await userTurn(rt, "s", "подбери расписание сам");
+    const r = await saveRoutine(rt, "s", { ...weekly, delegate: "schedule" }, NOW);
+    if (!("id" in r)) throw new Error("expected a save");
+    await userTurn(rt, "s", "и ещё одна");
+    const other = await saveRoutine(rt, "s", { ...weekly, title: "Другая" }, NOW);
+    if (!("id" in other)) throw new Error("expected a save");
+    const routine = rt.store.require("s").routines.routines.find((x) => x.id === r.id);
+    expect(routine?.delegated).toMatchObject({
+      scope: "schedule",
+      quote: "подбери расписание сам",
+    });
+    // 1. A later wake changes R's schedule: saved, no card, no new message.
+    wakeTurn(rt);
+    expect(routineRefusal(rt, "s", "agents_routine_save", { id: r.id, ...daily })).toBeNull();
+    const out = await saveRoutine(rt, "s", { id: r.id, ...daily }, NOW);
+    expect(out).toMatchObject({ id: r.id });
+    expect(routine?.label).toBe("каждый день в 8:00");
+    expect(routine?.pendingEdit ?? null).toBeNull();
+    // 3. The other routine has no delegation: a card, not a change.
+    const s2 = await saveRoutine(rt, "s", { id: other.id, ...daily, title: "Другая" }, NOW);
+    expect(s2).not.toMatchObject({ id: other.id, next: expect.anything() });
+    const o = rt.store.require("s").routines.routines.find((x) => x.id === other.id);
+    expect(o?.label).toBe(weekly.label);
+    // 4. Schedule only: the brief stays the user's.
+    const brief = await saveRoutine(rt, "s", { id: r.id, ...daily, brief: "Something else" }, NOW);
+    expect(routine?.action.brief).toBe(weekly.brief);
+    expect(brief).not.toMatchObject({ id: r.id, next: expect.anything() });
+    // The agent cannot widen or move the delegation itself.
+    const widen = await saveRoutine(rt, "s", { id: r.id, ...daily, delegate: "all" }, NOW);
+    expect(routine?.delegated?.scope).toBe("schedule");
+    expect(widen).not.toMatchObject({ id: r.id, next: expect.anything() });
+  });
+
+  test("2. no delegation: a wake turn's change waits for the user as before", async () => {
+    const { rt } = await setup();
+    await userTurn(rt);
+    const r = await saveRoutine(rt, "s", weekly, NOW);
+    if (!("id" in r)) throw new Error("expected a save");
+    wakeTurn(rt);
+    await saveRoutine(rt, "s", { id: r.id, ...daily }, NOW);
+    expect(rt.store.require("s").routines.routines[0]?.label).toBe(weekly.label);
+  });
+
+  test("the user takes it back with delegate: none", async () => {
+    const { rt } = await setup();
+    await userTurn(rt, "s", "настрой как считаешь нужным");
+    const r = await saveRoutine(rt, "s", { ...weekly, delegate: "all" }, NOW);
+    if (!("id" in r)) throw new Error("expected a save");
+    await userTurn(rt, "s", "больше не трогай её без меня");
+    await saveRoutine(rt, "s", { id: r.id, ...weekly, delegate: "none" }, NOW);
+    expect(rt.store.require("s").routines.routines[0]?.delegated).toBeUndefined();
+  });
+});

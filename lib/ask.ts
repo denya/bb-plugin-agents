@@ -13,6 +13,7 @@ import {
   parseThreadSource,
   whyNotSendable,
 } from "./route.ts";
+import { delegatedSave } from "./routines.ts";
 import type { Runtime, Sdk } from "./runtime.ts";
 import { scrub } from "./scrub.ts";
 import { runText } from "./turnRun.ts";
@@ -272,10 +273,13 @@ export function threadTextRefusal(
         : null;
     case "agents_remember":
       return args.target === "note" ? `${why}: a standing rule needs the user's message.` : null;
+    case "agents_routine_save":
+      // AGT-205: a change the user left to the agent goes from a wake too.
+      if (wake && delegatedSave(rt, slug, args)) return null;
+      return wake ? `${why}: that needs the user's own message.` : null;
     case "agents_ask":
     case "agents_thread_send":
     case "agents_route_forget":
-    case "agents_routine_save":
       return wake ? `${why}: that needs the user's own message.` : null;
     default:
       return null;

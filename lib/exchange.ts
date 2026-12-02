@@ -25,6 +25,7 @@ import {
   reaskRefusal,
   step,
 } from "./requestLife.ts";
+import { delegatedSave } from "./routines.ts";
 import { expandPath, isSandbox, type Runtime } from "./runtime.ts";
 import { runText } from "./turnRun.ts";
 import type {
@@ -548,6 +549,9 @@ export function exchangeRefusal(
         ? `${why}: another agent cannot set a standing rule.`
         : null;
     case "agents_routine_save":
+      // AGT-205: a change the user left to the agent goes from here too.
+      if (delegatedSave(rt, slug, args)) return null;
+      return `${why}: routines are made and changed only in the user's own message.`;
     case "agents_routine_do":
       return `${why}: routines are made and changed only in the user's own message.`;
     default:

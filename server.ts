@@ -1039,7 +1039,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     name: "agents_routine_save",
     mutates: true,
     description:
-      "Create a routine (work this agent runs by itself: on a schedule, when fired from the command line, or when a bound thread fails), or change one when id is given. Only in the user's own message. Runs read and draft only. Returns { id, next: three run times, timezone, note? } or { needsConfirmation, preview }. Load the agent-routines skill first.",
+      "Create a routine (work this agent runs by itself: on a schedule, when fired from the command line, or when a bound thread fails), or change one when id is given. Only in the user's own message, except a change the user left to you with `delegate` (then also from a wake or a routine turn). Runs read and draft only. Returns { id, next: three run times, timezone, note? } or { needsConfirmation, preview }. Load the agent-routines skill first.",
     labels: ["Saving a routine", "Saved a routine"],
     parameters: z.object({
       id: z.string().max(20).optional().describe("The routine to change; leave out to create"),
@@ -1081,6 +1081,12 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         .boolean()
         .optional()
         .describe("true only after the user said yes to the preview"),
+      delegate: z
+        .enum(["schedule", "all", "none"])
+        .optional()
+        .describe(
+          "Only in the user's own message, when the user leaves the choice to you («pick the schedule yourself», «tune it as you see fit»): schedule, all, or none to take it back. Later changes inside it need no new message.",
+        ),
       probe: z
         .object({
           sources: z
