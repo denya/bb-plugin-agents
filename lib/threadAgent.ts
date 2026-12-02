@@ -50,7 +50,7 @@ export function threadAgent(rt: Runtime, threadId: string): ThreadAgent {
       if (agent === s) {
         routine = routineOrigin(task);
         if (routine) root = routineRootOf(s, task);
-        approved = !routine && (task.authorised?.length ?? 0) > 0;
+        approved = !routine && (task.authorised ?? []).some((a) => a.trim().length > 0);
       }
       break;
     }

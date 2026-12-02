@@ -13,7 +13,7 @@ import {
   delegateOfTurn,
   requesterOfTurn,
   technicalDelegateOfTurn,
-  userSourceOfTurn,
+  userQuotedForNote,
 } from "./delegate.ts";
 import {
   boundFolders,
@@ -642,7 +642,7 @@ export async function startTask(
     where: args.where,
     sources: args.sources ?? [],
     attachments: args.attachments ?? [],
-    authorised: args.authorised ?? [],
+    authorised: [...new Set((args.authorised ?? []).map((a) => a.trim()).filter(Boolean))],
     wake: args.wake ?? false,
     ...(args.chain ? { chain: newChain({}) } : {}),
     ...(args.verify ? { verify: true as const } : {}),
@@ -1480,7 +1480,7 @@ export async function remember(
   if (
     turnEntry(rt, slug)?.sender.kind !== "user" &&
     !delegateOfTurn(rt, slug) &&
-    !userSourceOfTurn(rt, slug)
+    !userQuotedForNote(rt, slug)
   )
     throw new Error(
       "Refused: a standing note needs the user's own message; this turn is a wake, another agent, another thread or the bb agents say command. Keep it in working notes or ask the user.",

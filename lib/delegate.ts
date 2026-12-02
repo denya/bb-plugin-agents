@@ -255,6 +255,17 @@ export function userSourceOfTurn(
 }
 
 /**
+ * Security's read of 0.5.1 (medium): a standing note needs the user's words
+ * quoted from a clean request (quotesUser); the message that started a
+ * worker's work does not count, since the worker wrote the note's text.
+ */
+export function userQuotedForNote(rt: Runtime, slug: string): boolean {
+  const e = turnEntry(rt, slug);
+  if (e?.sender.kind !== "agent" || e.sender.userSourceWork) return false;
+  return userSourceOfTurn(rt, slug) !== null;
+}
+
+/**
  * Whether `authorised` in this turn may go to the approval check at all: a
  * delegate's request, the user's quoted words, or the
  * request of the agent that asked for this work, for its technical steps.

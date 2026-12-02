@@ -13,7 +13,7 @@ import {
   delegatesOf,
   mayCheckApproval,
   requesterOfTurn,
-  userSourceOfTurn,
+  userQuotedForNote,
 } from "./delegate.ts";
 import { tellRoute } from "./foreignEdit.ts";
 import { sha256, wakeRefOf } from "./ids.ts";
@@ -588,7 +588,7 @@ export function exchangeRefusal(
       return `${why}: nothing goes into the user's own threads from here.`;
     case "agents_remember":
       // AGT-231 (owner 02.12): a request quoting the user's own message may.
-      return args.target === "note" && !delegate && !userSourceOfTurn(rt, slug)
+      return args.target === "note" && !delegate && !userQuotedForNote(rt, slug)
         ? `${why}: another agent cannot set a standing rule; only the user's own words can, in your chat or quoted in the request.`
         : null;
     case "agents_routine_save":

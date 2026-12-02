@@ -503,6 +503,10 @@ test("AGT-231: a worker's ask carries the user's message that started its work",
   startTurn(rt.store.require(SEC).agent.frontDesk, inSec.id);
   expect(userSourceOfTurn(rt, SEC)?.text).toBe(said);
   expect(mayCheckApproval(rt, SEC)).toBe(true);
+  // Security's read of 0.5.1: the worker wrote the text, so no standing rule from it.
+  expect(exchangeRefusal(rt, SEC, "agents_remember", { target: "note" })).toContain(
+    "cannot set a standing rule",
+  );
   // Still no delegate or requester grade: the worker's words approve nothing.
   expect(delegateOfTurn(rt, SEC)).toBeNull();
   expect(requesterOfTurn(rt, SEC)).toBeNull();
