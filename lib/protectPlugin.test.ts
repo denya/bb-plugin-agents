@@ -1816,3 +1816,7 @@ test("0.5.1 (Security's review of 0.5.0): look-alike guarded places, invisible f
     expect(sh(c, movers)).toBe(2);
   expect(allowProblem(`bb agents ask security '${"😀".repeat(600)}'`)).toBeNull();
 });
+
+test("0.5.5: a guarded place spelled with combining marks is caught", () => {
+  expect(sh("bb agents ask security 'see C\u0332LAUDE.md'", movers)).toBe(2);
+});

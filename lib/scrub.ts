@@ -54,7 +54,7 @@ const SECRET_SHAPES: RegExp[] = [
   /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g,
   /\bxapp-[A-Za-z0-9-]{10,}/g,
   // The value only, and not one of the shapes above (they keep their own prefix).
-  /(?<=\b(?:password|passwd|pwd|secret|token|api[_-]?key)\s*[=:]\s*)(?!ops_|gh[pousr]_|github_pat_|sk-|xox|AKIA|AIza|eyJ|xapp-|(?:sk|rk|pk)_(?:live|test)_)\S{4,}/gi,
+  /(?<=\b(?:password|passwd|pwd|secret|token|api[_-]?key)[ \t]{0,8}[=:][ \t]{0,8})(?!ops_|gh[pousr]_|github_pat_|sk-|xox|AKIA|AIza|eyJ|xapp-|(?:sk|rk|pk)_(?:live|test)_)\S{4,}/gi,
 ];
 
 /**
@@ -81,6 +81,9 @@ export function foldLookalikes(text: string): string {
   };
   return text
     .normalize("NFKC")
+    .normalize("NFD")
+    .replace(/\p{M}/gu, "")
+    .normalize("NFC")
     .toLowerCase()
     .replace(/[асеорхукіјѕԁһӏ]/g, (c) => map[c] ?? c)
     .replace(/[\u2215\u2044\u29f8]/g, "/")

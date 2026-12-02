@@ -1650,6 +1650,9 @@ function foldLookalikes(text: string): string {
   };
   return text
     .normalize("NFKC")
+    .normalize("NFD")
+    .replace(/\p{M}/gu, "")
+    .normalize("NFC")
     .toLowerCase()
     .replace(/[асеорхукіјѕԁһӏ]/g, (c) => map[c] ?? c)
     .replace(/[\u2215\u2044\u29f8]/g, "/")
