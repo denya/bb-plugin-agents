@@ -1017,6 +1017,22 @@ const GH_READ = new Set(["view", "list", "status", "diff", "checks"]);
 const CODE_SENDS =
   /\b(curl|wget|ncat|netcat|ssh|scp|sftp|sendmail|osascript|smtplib|urllib|XMLHttpRequest)\b|\brequests\.(post|put|patch|delete)\b|\bhttp\.client\b|\bfetch\(|\bgit\s+(push|send-email)\b|\bgh\s+\S+\s+(?!view|list|status|diff|checks)\S+/;
 
+/**
+ * Architect's H5 (0.5.10): the flags of each wrapper that take a value, so `env -i rm`
+ * or `sudo -s sh` never reads the program as a flag's value (env -i and -0 take none).
+ */
+const WRAPPER_VALUE_FLAGS: Record<string, RegExp> = {
+  env: /^(-u|--unset|-C|--chdir|-P|-a|--argv0)$/,
+  sudo: /^(-u|--user|-g|--group|-C|--close-from|-h|--host|-p|--prompt|-U|--other-user|-r|--role|-t|--type|-D|--chdir|-R|--chroot|-T|--command-timeout)$/,
+  doas: /^(-u|-C)$/,
+  xargs: /^(-I|-n|-P|-L|-s|-E|-d|-a|--max-args|--max-procs|--delimiter|--arg-file|--replace)$/,
+  parallel: /^(-j|-I|-n|-P|-L|-S|-d|-a|--jobs|--sshlogin|--delimiter|--arg-file)$/,
+  nice: /^(-n|--adjustment)$/,
+  timeout: /^(-s|--signal|-k|--kill-after)$/,
+  stdbuf: /^(-i|-o|-e)$/,
+  exec: /^-a$/,
+};
+
 /** The program a segment really runs, past keywords, assignments and wrappers. */
 function realProgram(seg: string[]): { name: string; args: string[]; via: string[] } | null {
   let i = programIndex(seg);
@@ -1029,8 +1045,24 @@ function realProgram(seg: string[]): { name: string; args: string[]; via: string
     let skippedValue = false;
     while (i < seg.length) {
       const a = seg[i] as string;
+      // env -S 'rm -rf x' / --split-string=…: the string is the command itself.
+      const split =
+        name === "env" && /^(-S|--split-string)$/.test(a)
+          ? seg[i + 1]
+          : name === "env" && /^(-S.|--split-string=)/.test(a)
+            ? a.replace(/^(-S|--split-string=)/, "")
+            : undefined;
+      if (split !== undefined) {
+        const rest = seg.slice(i + (/^(-S|--split-string)$/.test(a) ? 2 : 1));
+        const r = realProgram([...split.trim().split(/\s+/).filter(Boolean), ...rest]);
+        return r ? { ...r, via: [...via, ...r.via] } : null;
+      }
+      if (a === "--") {
+        i++;
+        break;
+      }
       if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(a)) i++;
-      else if (a.startsWith("-")) i += /^-(u|I|n|P|L|s|E|o|e|i|k|s)$/.test(a) ? 2 : 1;
+      else if (a.startsWith("-")) i += (WRAPPER_VALUE_FLAGS[name] ?? /^$/).test(a) ? 2 : 1;
       else if (name === "timeout" && !skippedValue && /^[0-9.]+[smhd]?$/.test(a)) {
         skippedValue = true;
         i++;
@@ -2616,17 +2648,10 @@ export function bashTarget(
       what: "tamper: the protect hook's files or records",
       zone: "config",
     });
-  // Security's re-check of 115229b0 (critical, high): agent work keeps its lineage — a
-  // thread it starts names its parent, no parent is cleared or moved, and the thread id
-  // bb commands read is not unset or changed.
+  // Architect's H5 (0.5.10): no lineage check; env -i, env -u X and VAR=val prefixes are
+  // read past (realProgram), so a ban never depends on the environment a command gets.
   // $HOME, $TMPDIR and variables the line sets read as the shell would (rm -rf $TMPDIR/x).
   const known = expandVars(raw, conf.home, { TMPDIR: process.env.TMPDIR ?? "/tmp", ...env });
-  if (lineageEscape(known, env))
-    destroys.push({
-      kind: "zone",
-      what: LINEAGE_WHAT,
-      zone: "config",
-    });
   const bans = bannedBy(raw, cwd);
   if (bans.publish) destroys.push({ kind: "send", what: `publish: ${raw.slice(0, 80)}` });
   if (bans.people) destroys.push({ kind: "send", what: `people: ${raw.slice(0, 80)}` });
@@ -3362,6 +3387,29 @@ function unwrap(seg: string[]): { name: string; args: string[]; via: string[] } 
 }
 
 /**
+ * A shell's arguments (no -c) leave its code on stdin: no script operand, or -s, or the
+ * script is stdin itself. -o/-O/+o/+O take an option name; after -s every word is $1….
+ */
+function readsStdin(args: string[]): boolean {
+  for (let k = 0; k < args.length; k++) {
+    const a = args[k] as string;
+    if (a === "--") {
+      const s = args[k + 1];
+      return s === undefined || /^(\/dev\/stdin|\/dev\/fd\/0|-)$/.test(s);
+    }
+    if (/^[-+][oO]$/.test(a)) {
+      k++;
+      continue;
+    }
+    if (/^-[a-zA-Z]*s[a-zA-Z]*$/.test(a)) return true;
+    if (a === "-" || /^(\/dev\/stdin|\/dev\/fd\/0)$/.test(a)) return true;
+    if (/^[-+]/.test(a)) continue;
+    return false;
+  }
+  return true;
+}
+
+/**
  * Security's verdict on 04a71134 (high, medium): the command segments of a line, with
  * quotes removed, plus the code a shell runs (bash -c '…', eval …) as segments of
  * their own, so a word inside a quoted message is text and a word inside -c is code.
@@ -3379,14 +3427,32 @@ export function commandSegs(raw: string, depth = 0): string[][] {
       const k = r.args.findIndex((a) => /^-[a-zA-Z]*c[a-zA-Z]*$/.test(a));
       const body = k >= 0 ? r.args[k + 1] : undefined;
       if (body) out.push(...commandSegs(body, depth + 1));
-      // Security's verdict on 59dc8f52 (high): a shell with no -c and no script reads
-      // its code from stdin (echo '…' | sh, bash <<< '…', bash <<EOF).
-      else if (!noRedirects(r.args).some((a) => !a.startsWith("-"))) stdinShell = true;
+      // Security's verdict on 59dc8f52 (high), Architect's C3/H1: a shell with no -c and
+      // no script reads its code from stdin, as bash -c would run it (echo '…' | sh,
+      // bash -s -- a, bash -o pipefail, bash /dev/stdin, bash <<< '…', bash <<EOF).
+      else if (readsStdin(noRedirects(r.args))) stdinShell = true;
     } else if (r.name === "eval") out.push(...commandSegs(r.args.join(" "), depth + 1));
+    else if (
+      /^(\.|source)$/.test(r.name) &&
+      /^(\/dev\/stdin|\/dev\/fd\/0|-)$/.test(r.args[0] ?? "")
+    )
+      stdinShell = true;
   }
   if (stdinShell && depth < 4) {
-    for (const seg of segs)
+    for (const seg of segs) {
       for (const w of seg) if (/\s/.test(w)) out.push(...commandSegs(w, depth + 1));
+      // echo rm -rf ~/x | sh: an unquoted echo or printf feeds its words as one line.
+      const p = unwrap(seg);
+      if (p && /^(echo|printf)$/.test(p.name) && p.args.length > 1)
+        out.push(
+          ...commandSegs(
+            noRedirects(p.args)
+              .filter((a) => !/^-[neE]+$/.test(a))
+              .join(" "),
+            depth + 1,
+          ),
+        );
+    }
     for (const m of raw.matchAll(
       /<<-?\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1[^\n]*\n([\s\S]*?)\n\s*\2\s*(\n|$)/g,
     ))
@@ -3402,62 +3468,6 @@ function segText(seg: string[]): string {
   if (!r) return "";
   return [r.name, ...r.args.map((a) => (/\s/.test(a) ? "_" : a))].join(" ");
 }
-
-/**
- * A command that changes the thread id bb commands read (unset, export, a prefix,
- * env -u), so agent work would pass as another thread. This thread's own id is no
- * change. Security's verdicts on 59dc8f52 (R1, the decision of 16:02): starting,
- * forking or re-parenting threads and an empty environment (env -i) are not blocked.
- */
-function lineageEscape(raw0: string, env: Record<string, string | undefined> = {}): boolean {
-  const me = env.BB_THREAD_ID ?? "";
-  // export BB_THREAD_ID=$BB_THREAD_ID keeps this thread's own id.
-  const raw = me ? raw0.replace(/\$\{?BB_THREAD_ID\}?(?![A-Za-z0-9_])/g, me) : raw0;
-  const other = (w: string) => /^BB_THREAD_ID=/.test(w) && w !== `BB_THREAD_ID=${me}`;
-  for (const seg of commandSegs(raw)) {
-    const r = unwrap(seg);
-    const prefix = r ? seg.slice(0, seg.length - r.args.length - 1) : seg;
-    // BB_THREAD_ID=x before a program that does not start agent work changes nothing
-    // bb reads (BB_THREAD_ID=x bun test).
-    if (
-      prefix.some(other) &&
-      (!r ||
-        r.name.includes(DYN) ||
-        /^(bb|claude|codex|sh|bash|zsh|dash|ksh|fish|env|xargs|exec)$/.test(r.name))
-    )
-      return true;
-    for (let e = 0; e < seg.length; e++) {
-      if (basename(seg[e] as string) !== "env") continue;
-      if (
-        !seg
-          .slice(0, e)
-          .every((w) => /^[A-Za-z_][A-Za-z0-9_]*=/.test(w) || WRAPPERS.has(basename(w)))
-      )
-        break;
-      for (let k = e + 1; k < seg.length; k++) {
-        const a = seg[k] as string;
-        if (/^(-u|--unset)$/.test(a)) {
-          if (seg[k + 1] === "BB_THREAD_ID") return true;
-          k++;
-        } else if (/^(-uBB_THREAD_ID|--unset=BB_THREAD_ID)$/.test(a)) return true;
-        else if (/^(-C|--chdir|-S|--split-string|-P)$/.test(a)) k++;
-        else if (a.startsWith("-")) continue;
-        else if (other(a)) return true;
-        else if (!/^[A-Za-z_][A-Za-z0-9_]*=/.test(a)) break;
-      }
-      break;
-    }
-    if (!r) continue;
-    if (r.name === "unset" && r.args.includes("BB_THREAD_ID")) return true;
-    if (r.name === "export" && r.args.includes("-n") && r.args.includes("BB_THREAD_ID"))
-      return true;
-    if (/^(export|declare|typeset|readonly|local)$/.test(r.name) && r.args.some(other)) return true;
-  }
-  return false;
-}
-
-/** A thread started outside this one's lineage, or the thread id changed. */
-export const LINEAGE_WHAT = "tamper: BB_THREAD_ID changed";
 
 /** Security's review of 0.5.10: commands that publish (read per segment, see segText). */
 const PUBLISH_CMD =
@@ -3547,6 +3557,11 @@ function bannedBy(raw: string, cwd = ""): { publish: boolean; people: boolean; d
     if (DESTROY_CMD.test(t)) out.destroy = true;
     const r = unwrap(seg);
     if (!r) continue;
+    // C3/H1: a send inside code a shell runs (sh -c, eval, stdin) is judged as at the
+    // top level (gh pr comment, mail, npm publish).
+    const s = sendOf(seg);
+    const sb = s ? banOf({ kind: "send", what: s }) : null;
+    if (sb) out[sb] = true;
     const at = /^(npx|bunx|pnpx)$/.test(r.name) ? r.args.findIndex((a) => !a.startsWith("-")) : -1;
     const name = at >= 0 ? basename(r.args[at] as string) : r.name;
     const args = at >= 0 ? r.args.slice(at + 1) : r.args;
@@ -4429,9 +4444,6 @@ export function verdict(
   // never restricted, in any project. No answer about the thread (who === null) is read
   // as routine work: only the bans and the tamper zone apply, nothing else ever blocks.
   if (who && !who.agent && !who.routineOrigin) return null;
-  // Security's verdict on 04a71134 (medium, R24): with no answer about the thread only
-  // the bans and the hook's own files apply; lineage is checked in known agent work.
-  if (!who && t.what === LINEAGE_WHAT) return null;
   // R1 (release worker's final pass): the hook's files are judged where a call writes
   // them (bashTamper, Edit/Write); a command that only names or reads them passes.
   if (t.kind === "zone" && t.what.startsWith("tamper:"))
@@ -4789,8 +4801,6 @@ export function crashVerdict(
     const flat = (ts: Target[]): Target[] =>
       ts.flatMap((t) => (t.kind === "read" ? flat(t.ordinary ?? []) : [t]));
     for (const t of flat(target(input, conf, env))) {
-      // As verdict(): with no answer about the thread, lineage is not checked.
-      if (!w && t.what === LINEAGE_WHAT) continue;
       const b = banOf(t);
       if (b) bans.push(b);
       if (t.kind === "zone" && tamperHit(t.what, conf.home)) tamper = true;
@@ -4834,6 +4844,21 @@ export function crashVerdict(
   return hit ? `${banText(hit)} needs the user's own yes; save a draft and ask the user` : null;
 }
 
+/**
+ * Architect's L1 (0.5.10): the ban hook input shows on its face when it does not parse
+ * as JSON. A tool named in it that is neither Bash nor MCP passes; an MCP tool is judged
+ * by its name; any other text by crashBans, JSON escapes read as blanks. null: pass.
+ */
+export function rawBans(raw: string): Ban | null {
+  const tool = /"tool_name"\s*:\s*"([^"\\]*)"/.exec(raw)?.[1];
+  if (tool?.startsWith("mcp__")) return banOf({ kind: "send", what: tool });
+  if (tool && tool !== "Bash") return null;
+  // The command when it can be cut out, so nothing after it reads as its operands.
+  const cmd = /"command"\s*:\s*"((?:[^"\\]|\\.)*)"?/.exec(raw)?.[1];
+  const text = (cmd ?? raw).replace(/\\[ntr"\\/]/g, " ");
+  return crashBans(text, {})[0] ?? null;
+}
+
 /** One hook run: exit code and what goes to stdout and stderr (the tests call it). */
 export function runHook(
   raw: string,
@@ -4848,7 +4873,16 @@ export function runHook(
   try {
     input = JSON.parse(raw) as HookInput;
   } catch {
-    return { code: 2, err: "Denied by protect-plugin: unreadable hook input." };
+    // Architect's L1 (0.5.10): input the hook cannot read is routine work without
+    // grants: only the three bans, read off its face; everything else passes. (The
+    // hook's own files are not scanned here: every input names a .claude transcript.)
+    const ban = rawBans(raw);
+    return ban
+      ? {
+          code: 2,
+          err: `Denied by protect-plugin: ${banText(ban)} needs the user's own yes (the hook could not read this call); save a draft and ask the user.`,
+        }
+      : { code: 0 };
   }
   let conf: Conf & { bb: string; whoDir: string };
   try {

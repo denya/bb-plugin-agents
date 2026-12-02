@@ -264,11 +264,14 @@ test("Security 0.5.10 second read (medium): no explicit allow outside the sandbo
   expect(d).toEqual({ deny: null, allow: false });
 });
 
-test("Security's re-check of 115229b0 (critical, high): agent work keeps its lineage and thread id", () => {
+test("Security's re-check of 115229b0, narrowed by Architect's H5 (0.5.10): the thread id is no ban; the hook's records are", () => {
   for (const c of [
     "env -u BB_THREAD_ID bb agents create x",
     "BB_THREAD_ID=thr_user bb agents set lead --emoji x",
     "unset BB_THREAD_ID; bb agents trust x",
+  ])
+    for (const who of [worker, granted]) expect(sh(c, who)).toBeNull();
+  for (const c of [
     "echo '{}' > ~/.bb/protect*/thr_abc123.json",
     `echo x > ${H}/.bb/agents-work/other.json`,
   ])

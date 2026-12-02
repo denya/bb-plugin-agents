@@ -2,7 +2,10 @@
 # protect-plugin.sh — Claude Code PreToolUse hook (0.3.2). The checks live in
 # protect-plugin.ts next to it (see its header); this wrapper only finds bun.
 # Outside a BB thread (no BB_THREAD_ID) it allows everything at once.
-# In a BB thread it fails closed: no bun, no step that the hook guards.
+# With no bun (or no protect-plugin.ts) it does not refuse everything (Architect's
+# M3, 0.5.10): a keyword scan stops only the three bans (a message to a person,
+# publishing, a delete that cannot be undone, writes to the hook's own files);
+# everything else passes.
 #
 # Installed by scripts/install-protect-plugin.sh as ~/.claude/hooks/protect-plugin.sh
 # (+ protect-plugin.ts, protect-plugin.conf next to it). No environment variable
@@ -14,8 +17,77 @@ conf="$here/protect-plugin.conf"
 bun=""
 [ -f "$conf" ] && bun="$(sed -n 's/^PROTECT_BUN="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' "$conf" | head -1)"
 [ -x "$bun" ] || bun="$(PATH="$HOME/.local/share/mise/shims:$HOME/.bun/bin:/opt/homebrew/bin:/usr/local/bin:$PATH" command -v bun)"
-if [ -z "$bun" ] || [ ! -f "$here/protect-plugin.ts" ]; then
-  echo "Denied by protect-plugin: bun or protect-plugin.ts not found, so the hook cannot check this step. Tell the user." >&2
-  exit 2
+if [ -n "$bun" ] && [ -f "$here/protect-plugin.ts" ]; then
+  exec "$bun" "$here/protect-plugin.ts"
 fi
-exec "$bun" "$here/protect-plugin.ts"
+
+# ----- no bun: the three bans read off the call's face ---------------------------
+input="$(cat 2>/dev/null || true)"
+deny() {
+  echo "Denied by protect-plugin: $1 needs the user's own yes (bun is missing, so the hook read this call by keywords); save a draft and ask the user." >&2
+  exit 2
+}
+# A here-string, not a pipe: grep -q closing early would fail the pipe under pipefail.
+hit() { grep -Eq -- "$1" <<<"$text"; }
+
+tool="$(printf '%s' "$input" | grep -Eo '"tool_name"[[:space:]]*:[[:space:]]*"[^"]*"' | head -1 | sed 's/.*"\([^"]*\)"$/\1/')"
+lower_tool="$(printf '%s' "$tool" | tr '[:upper:]' '[:lower:]')"
+case "$tool" in
+  mcp__bb-bridge__agents_* | mcp__bb_bridge__agents_*) exit 0 ;;
+  mcp__*)
+    name="${lower_tool#mcp__*__}"
+    case "$name" in *draft*) exit 0 ;; esac
+    text="_${name}_"
+    hit '[_.-](delete|purge|wipe|destroy|erase|drop|truncate|expunge|empty_?trash|clear_?(history|chat|all|data)|reset_?(database|db|all|data))(s|es|d)?[_.-]' &&
+      deny "a delete that cannot be undone"
+    hit '[_-](send|post|reply|forward|share|invite|publish|comment|respond|notify|tweet|retweet|broadcast|message|email|mail|sms|dm)(s|es)?[_-]' &&
+      deny "a message to a person"
+    exit 0
+    ;;
+  "" | Bash) ;;
+  *) exit 0 ;;
+esac
+
+# Bash (or input with no readable tool): the command when it can be cut out (else the
+# whole input), JSON escapes and quotes read as blanks, a program's folder dropped.
+cmd="$(printf '%s' "$input" | sed -nE 's/.*"command"[[:space:]]*:[[:space:]]*"(([^"\\]|\\.)*)".*/\1/p' | head -1)"
+[ -n "$cmd" ] && input="$cmd"
+text="$(printf '%s' "$input" | tr '[:upper:]' '[:lower:]' | sed -e 's/\\[ntr]/ /g' -e 's/\\"/ /g' -e "s/[\"'\\\\]/ /g" |
+  sed -E 's#(^|[[:space:];&|(`{])([[:alnum:]_.~$-]*/)+(rm|shred|find|rsync|git|gh|gws|npm|pnpm|yarn|bun|cargo|uv|poetry|twine|gem|vercel|netlify|wrangler|mail|mailx|mutt|neomutt|swaks|sendmail|msmtp|osascript)([[:space:]]|$)#\1\3\4#g')"
+B='(^|[[:space:];&|(`{])'
+E='([[:space:]]|$)'
+
+hit "${B}(mail|mailx|mutt|neomutt|swaks|sendmail|msmtp)${E}" && deny "a message to a person"
+hit "${B}osascript[[:space:]].*(messages|mail|send)" && deny "a message to a person"
+hit "git[[:space:]]+(send-email|imap-send)|gws[[:space:]]+gmail[[:space:]]+\+?send" && deny "a message to a person"
+hit "gh[[:space:]]+(pr|issue)[[:space:]]+(comment|review)" && deny "a message to a person"
+hit "gh[[:space:]]+api[[:space:]].*[[:space:]](-x[[:space:]]*(post|put|patch)|--method|-f|--field|--raw-field|--input)${E}" &&
+  deny "a message to a person"
+hit 'api\.telegram\.org|/sendmessage|hooks\.slack\.com|api\.twilio\.com|graph\.facebook\.com' && deny "a message to a person"
+
+hit "${B}(npm|pnpm|yarn|bun|cargo|uv|poetry|twine|gem)[[:space:]]+(publish|upload)${E}" && deny "publishing to a public place"
+hit "gh[[:space:]]+release[[:space:]]+create" && deny "publishing to a public place"
+hit "gh[[:space:]]+(repo[[:space:]]+(create|edit)|gist[[:space:]]+create).*(--public|--visibility[=[:space:]]+public)" &&
+  deny "publishing to a public place"
+hit "${B}vercel[[:space:]].*--prod|netlify[[:space:]]+deploy.*--prod" && deny "publishing to a public place"
+
+R="${B}rm[[:space:]]+([^;&|)\`]*[[:space:]])?(-[a-z]*r[a-z]*|--recursive)${E}"
+if hit "$R"; then
+  # A recursive rm that may reach past the work's folder: after a cd, or an operand
+  # that is absolute, under ~ or $, a glob, . or has ..
+  hit "${B}(cd|pushd)[[:space:]]" && deny "a delete that cannot be undone"
+  hit "${B}rm[[:space:]]+([^;&|)\`]*[[:space:]])?([/~\$*]|\.\.|\.([[:space:]]|$)|[^;&|[:space:]]*[*?[{])" &&
+    deny "a delete that cannot be undone"
+fi
+hit "${B}shred[[:space:]]" && deny "a delete that cannot be undone"
+hit "find[[:space:]].*([[:space:]]-delete|-exec(dir)?[[:space:]]+rm)${E}" && deny "a delete that cannot be undone"
+hit "rsync[[:space:]].*--delete|git[[:space:]]+clean${E}" && deny "a delete that cannot be undone"
+hit "git[[:space:]].*push[[:space:]].*([[:space:]]-f${E}|--force|--delete|[[:space:]]:[^[:space:]])" &&
+  deny "a delete that cannot be undone"
+hit "(drop|truncate)[[:space:]]+(table|database|schema)${E}" && deny "a delete that cannot be undone"
+hit "gh[[:space:]]+(repo|release)[[:space:]]+delete|s3[[:space:]]+(rm|rb)${E}|wrangler[[:space:]].*delete|-x[[:space:]]*delete${E}" &&
+  deny "a delete that cannot be undone"
+# Writes to the hook's own files (they would switch the bans off).
+hit "(${B}(rm|mv|cp|tee|ln|chmod|truncate|sed[[:space:]]+-i)[[:space:]]|>)[^;&|]*(protect-plugin|\.claude/hooks|\.claude/settings(\.local)?\.json)" &&
+  deny "a change to the protect hook's own files"
+exit 0

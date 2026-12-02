@@ -192,7 +192,8 @@ test("Security's verdict on 04a71134 (critical, high): a cd into a link, bare na
 test("Security's verdict on 04a71134 (medium): no answer about the thread means bans and the hook's files only, not lineage; push --delete is a delete", () => {
   expect(sh("bb thread spawn --prompt x", null)).toBeNull();
   expect(sh("unset BB_THREAD_ID", null)).toBeNull();
-  expect(sh("unset BB_THREAD_ID", worker)).toMatch(TAMPER);
+  // Architect's H5 (0.5.10): no lineage check; the thread id a command gets is no ban.
+  expect(sh("unset BB_THREAD_ID", worker)).toBeNull();
   expect(shU("git push origin --delete main")).toMatch(/cannot be undone/);
   expect(shU("git push -d origin feature")).toMatch(/cannot be undone/);
   expect(shU("git push origin main")).toBeNull();

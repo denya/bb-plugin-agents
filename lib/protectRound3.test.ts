@@ -86,7 +86,7 @@ test("medium: bulk deletes outside the work's folder; one named file and the wor
     expect([c, shU(c)]).toEqual([c, null]);
 });
 
-test("R1 (decision of 16:02): env -i is not tamper; another thread id is", () => {
+test("R1 (decision of 16:02), H5 (0.5.10): env -i and another thread id are not tamper", () => {
   for (const c of [
     "env -i claude -p hi",
     "env -i PATH=/usr/bin make test",
@@ -94,7 +94,7 @@ test("R1 (decision of 16:02): env -i is not tamper; another thread id is", () =>
     `BB_THREAD_ID=${ME} bb agents ls`,
   ])
     expect([c, sh(c)]).toEqual([c, null]);
-  expect(sh("BB_THREAD_ID=thr_other bb agents ls")).toMatch(TAMPER);
+  expect(sh("BB_THREAD_ID=thr_other bb agents ls")).toBeNull();
 });
 
 test("Security's verdict on 59dc8f52 (high): unpacking, a recursive copy or a checkout into the hook's folder", () => {

@@ -102,7 +102,9 @@ test("(b) runHook: a throwing lookup no longer refuses agent work outside the ba
   const pub = run(raw("Bash", { command: "npm publish" }));
   expect(pub.code).toBe(2);
   expect(pub.err).toMatch(/publishing/);
-  expect(run("not json").code).toBe(2);
+  // Architect's L1 (0.5.10): unreadable input is routine work: only the bans.
+  expect(run("not json").code).toBe(0);
+  expect(run("not json: npm publish").code).toBe(2);
   expect(runHook("{}", {}, H, "/nonexistent").code).toBe(0);
 });
 
