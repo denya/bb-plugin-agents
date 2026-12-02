@@ -248,11 +248,6 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
           type: "string",
           description: "Notes limit in characters (1000–30000), or 'default' (15000)",
         },
-        "health-notes": {
-          type: "string",
-          description:
-            "No longer needed: every agent keeps health facts in its notes, on this machine only. Accepted so older commands do not fail: on | off",
-        },
         json,
       },
       run: async ({ positionals, options }, ctx) => {
@@ -279,9 +274,6 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
           });
         if (options.sync && options.sync !== "on" && options.sync !== "off")
           throw new PluginCliError("--sync takes on or off.", { code: "usage" });
-        const hn = options["health-notes"];
-        if (hn && hn !== "on" && hn !== "off")
-          throw new PluginCliError("--health-notes takes on or off.", { code: "usage" });
         const a = await updateAgent(rt, {
           slug,
           ...(sectionId !== undefined ? { sectionId } : {}),
@@ -306,7 +298,6 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
                     .filter(Boolean),
                 }
               : {}),
-          ...(hn ? { healthNotes: hn === "on" } : {}),
           ...(options["notes-limit"] !== undefined
             ? {
                 notesLimit:

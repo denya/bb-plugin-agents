@@ -100,7 +100,7 @@ export interface AgentJson {
   /**
    * No longer read. It once let one agent keep health facts in its notes; now
    * every agent may, and such notes stay local-only (lib/sensitive.ts). Kept
-   * so agent files that carry it and `bb agents set --health-notes` still work.
+   * only so agent files that still carry it load (AGT-128).
    */
   healthNotes?: boolean;
 }
