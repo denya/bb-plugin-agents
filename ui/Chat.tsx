@@ -77,6 +77,7 @@ import {
   isRead,
   jumpDirection,
   LINE_FADE_MS,
+  lastMessageCardOfTask,
   nextDivider,
   placement,
   READ_DWELL_MS,
@@ -1327,11 +1328,8 @@ export function AgentChat({
     for (const e of entries) if (e.kind === "task") m.set(e.task, e.id);
     return m;
   }, [entries]);
-  const lastCardOfTask = useMemo(() => {
-    const m = new Map<string, string>();
-    for (const e of entries) if (e.kind === "task" && isMessageTask(e)) m.set(e.task, e.id);
-    return m;
-  }, [entries]);
+  // AGT-127: a question card is drawn by its own branch, so it never carries «· closed».
+  const lastCardOfTask = useMemo(() => lastMessageCardOfTask(entries), [entries]);
 
   // Replies (Telegram-style): who wrote a message, the chip for the composer,
   // and a jump to the original, loading a window around it when it is older.

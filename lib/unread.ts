@@ -70,6 +70,18 @@ const MESSAGE_EVENTS = new Set(["result", "review", "failed"]);
  * status line, shown only while it is the task's newest entry (2026-11-30:
  * it was counted, never read, and kept "Jump to unread 1" on a read chat).
  */
+/**
+ * AGT-127 (B-138): per task, the id of its last message card that the chat
+ * draws as a message (a question card, with a cardId, is drawn by another
+ * branch), so a closed work always shows «· closed» on one of its cards.
+ */
+export function lastMessageCardOfTask(entries: readonly PublicEntry[]): Map<string, string> {
+  const m = new Map<string, string>();
+  for (const e of entries)
+    if (e.kind === "task" && isMessageTask(e) && !e.cardId) m.set(e.task, e.id);
+  return m;
+}
+
 export function isMessageTask(e: TaskEntry): boolean {
   if (e.askedBy === "agent") return false;
   // B-142: a settled question, or one sent to the asking agent, is a status line.

@@ -16,6 +16,8 @@
   and only while they still match, word for word and to the minute, a real
   message of the user in the chat of an agent of that request; an agent's
   paraphrase or a changed quote never counts (AGT-206).
+- A closed work whose last card is a question card still shows «· closed» on
+  its last message card (AGT-127).
 - The same follow-up told to a worker twice within two minutes (a tool call
   retried after a slow answer) reaches it once (AGT-46).
 - `bb agents set --health-notes` is gone (it decided nothing since 0.2.33);
