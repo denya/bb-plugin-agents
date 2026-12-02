@@ -146,7 +146,17 @@ test("history mode refuses a non-noreply identity and reads tags and ref names",
   expect(hits.some((h) => h.includes("author: not a noreply"))).toBe(true);
   expect(hits.some((h) => h.includes("tagger: not a noreply"))).toBe(true);
   const ok = ["572768+u", "users.noreply.github.com"].join("@");
-  g("-c", "user.name=A", "-c", `user.email=${ok}`, "commit", "-q", "--allow-empty", "-m", "two");
+  g(
+    "-c",
+    "user.name=A",
+    "-c",
+    `user.email=${ok}`,
+    "commit",
+    "-q",
+    "--allow-empty",
+    "-m",
+    "Cmd two (a message that starts with C)",
+  );
   expect(scanHistory(["HEAD~1..HEAD"], dir, [])).toEqual([]);
   expect(scanHistory([["bb/x-thr", "ab12cd34ef"].join("_")], dir, []).length).toBeGreaterThan(0);
 });

@@ -241,11 +241,11 @@ export function scanRange(
     "--no-color",
     "-U0",
     "--diff-merges=first-parent",
-    "--format=%x00C%H%x00%an <%ae>%x00%cn <%ce>%x00%B%x00",
+    "--format=%x00%x01C%H%x00%an <%ae>%x00%cn <%ce>%x00%B%x00",
     ...revs,
   ]);
   const hits: string[] = [];
-  for (const block of out.split("\0C").slice(1)) {
+  for (const block of out.split("\0\x01C").slice(1)) {
     const [sha = "", author = "", committer = "", body = "", diff = ""] = block.split("\0");
     const short = sha.slice(0, 7);
     for (const [who, id] of [
@@ -255,8 +255,15 @@ export function scanRange(
       if (!NOREPLY.test(id.trim())) hits.push(`${short} ${who}: not a noreply address`);
     hits.push(...scanText(`${short} message`, body, values, []));
     const lines = diff.split("\n");
-    const added = lines.filter((l) => l.startsWith("+") && !l.startsWith("+++")).join("\n");
-    hits.push(...scanText(`${short} diff`, added, values, allowedSpans(root, "")));
+    // Added lines per file, so the author's name stays allowed in LICENSE and package.json only.
+    const byFile = new Map<string, string[]>();
+    let file = "";
+    for (const l of lines) {
+      if (l.startsWith("+++ ")) file = l.replace(/^\+\+\+ (?:b\/)?/, "");
+      else if (l.startsWith("+")) byFile.set(file, [...(byFile.get(file) ?? []), l]);
+    }
+    for (const [f, added] of byFile)
+      hits.push(...scanText(`${short} diff ${f}`, added.join("\n"), values, allowedSpans(root, f)));
     for (const l of lines)
       if (l.startsWith("+++ b/") || l.startsWith("--- a/"))
         hits.push(...scanName(`${short} ${l.slice(6)}`, values));
