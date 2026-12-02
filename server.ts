@@ -123,6 +123,7 @@ import {
   snoozeStep,
   startTask,
   stopTask,
+  TASK_READ_MAX,
   tellTask,
 } from "./lib/tasks.ts";
 import { declined, failed, firstRefusal } from "./lib/toolGate.ts";
@@ -151,6 +152,8 @@ import { syncWorkerVisibility } from "./lib/workerVisibility.ts";
 export { rpcContract };
 
 const mode = z.enum(["auto", "accept-edits"]);
+/** A front-desk tool's text, at most (agents_task_read: TASK_READ_MAX). */
+const TOOL_TEXT_MAX = 4000;
 
 export default async function plugin(bb: BbPluginApi): Promise<void> {
   const settingsHandle = bb.settings.define({
@@ -642,8 +645,8 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
   // B-219: only a thrown exception is an error; a pre-check's refusal is `declined`.
   const fail = (err: unknown) => failed(errMessage(err));
   // B-170: tool results reach the agent with token-shaped secrets masked.
-  const asText = (value: unknown) =>
-    maskSecrets(typeof value === "string" ? value : JSON.stringify(value)).slice(0, 4000);
+  const asText = (value: unknown, max = TOOL_TEXT_MAX) =>
+    maskSecrets(typeof value === "string" ? value : JSON.stringify(value)).slice(0, max);
   /** A follow-up that carries approvals is held to the same checks as a start with them. */
   function tellAuthorisedRefusal(
     r: Runtime,
@@ -676,6 +679,8 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     mutates?: boolean;
     /** A slow network read that must not hold the agent's queue. */
     outsideQueue?: boolean;
+    /** Longest text returned (default TOOL_TEXT_MAX). */
+    maxChars?: number;
   }) {
     bb.agents.registerTool({
       name: spec.name,
@@ -711,7 +716,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
             ? await spec.run(slug, args)
             : await store.run(slug, () => spec.run(slug, args));
           if (spec.mutates) rt.noteAction(slug);
-          return asText(out);
+          return asText(out, spec.maxChars);
         } catch (err) {
           return fail(err);
         }
@@ -879,6 +884,8 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     description: "Read one piece of work: state, where, model, result text, what it waits on.",
     labels: ["Reading work", "Read work"],
     parameters: z.object({ ref: z.string() }),
+    // AGT-257 / Security x_76wgvr: the whole result (up to 30,000) in a data frame.
+    maxChars: TASK_READ_MAX,
     run: async (slug, args) => readTask(rt, slug, args.ref),
   });
   tool({

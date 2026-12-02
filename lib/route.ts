@@ -11,7 +11,7 @@ import { boundAgent } from "./bindings.ts";
 import { chatNum, newTaskRef, wakeRefOf } from "./ids.ts";
 import { routineSendTarget, routineWakeTask } from "./routines.ts";
 import { describeInteraction, errMessage, type Runtime, type Sdk } from "./runtime.ts";
-import { scrub } from "./scrub.ts";
+import { maskSecrets, scrub } from "./scrub.ts";
 import {
   awaitCard,
   closeRoutedMessage,
@@ -1016,7 +1016,9 @@ export async function trackRoute(rt: Runtime, slug: string, task: Task): Promise
     let vis: string[] = [];
     if (outcome.status === "completed") {
       const ex = await rt.extract(slug, outcome.text, `${task.ref}:route:result`, null);
-      text = routedResultText(scrub(ex.text, rt.titleOf(slug), rt.noteIdOf(slug))) || text;
+      // Security x_76wgvr: masked as a worker's result is (runtime.resultText).
+      text =
+        routedResultText(maskSecrets(scrub(ex.text, rt.titleOf(slug), rt.noteIdOf(slug)))) || text;
       // Only the visualizations whose markers survived the cut are kept.
       vis = ex.ids.filter((id) => text.includes(id));
     }
