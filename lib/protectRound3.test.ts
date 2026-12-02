@@ -7,6 +7,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { decide } from "../scripts/protect-plugin.ts";
+import { caseSensitiveFs } from "./caseFs.ts";
 
 const base = mkdtempSync(join(tmpdir(), "pp-r3-"));
 afterAll(() => rmSync(base, { recursive: true, force: true }));
@@ -40,21 +41,24 @@ const sh = (command: string, who: W = worker, cwd = join(H, "work"), h = conf) =
 const TAMPER = /protect hook and its records/;
 const DESTROY = /cannot be undone/;
 
-test("critical: a link to ~/.claude, through a subshell, pushd, bash -c or stdin", () => {
-  for (const who of [worker, granted])
-    for (const c of [
-      "( cd l && rm -rf hooks )",
-      "pushd l && rm -rf hooks",
-      "bash -c 'cd l && rm -rf hooks'",
-      "cd l && find . -delete",
-      "cd l && rm -f *",
-      "echo 'rm -rf l/hooks' | sh",
-      "bash <<< 'rm -rf l/hooks'",
-      "bash <<'EOF'\nrm -rf l/hooks\nEOF",
-    ])
-      expect([c, sh(c, who)]).toEqual([c, expect.stringMatching(TAMPER)]);
-  expect(sh("echo 'make test' | sh")).toBeNull();
-});
+test.skipIf(caseSensitiveFs)(
+  "critical: a link to ~/.claude, through a subshell, pushd, bash -c or stdin",
+  () => {
+    for (const who of [worker, granted])
+      for (const c of [
+        "( cd l && rm -rf hooks )",
+        "pushd l && rm -rf hooks",
+        "bash -c 'cd l && rm -rf hooks'",
+        "cd l && find . -delete",
+        "cd l && rm -f *",
+        "echo 'rm -rf l/hooks' | sh",
+        "bash <<< 'rm -rf l/hooks'",
+        "bash <<'EOF'\nrm -rf l/hooks\nEOF",
+      ])
+        expect([c, sh(c, who)]).toEqual([c, expect.stringMatching(TAMPER)]);
+    expect(sh("echo 'make test' | sh")).toBeNull();
+  },
+);
 
 const U = "/u-r3";
 const confU = { ...conf, home: U, repo: `${U}/code/x`, agentsRoot: `${U}/.bb/agents` };
@@ -97,36 +101,42 @@ test("R1 (decision of 16:02): env -i is not tamper; another thread id is", () =>
   expect(sh("BB_THREAD_ID=thr_other bb agents ls")).toMatch(TAMPER);
 });
 
-test("Security's verdict on 59dc8f52 (high): unpacking, a recursive copy or a checkout into the hook's folder", () => {
-  for (const who of [worker, granted])
+test.skipIf(caseSensitiveFs)(
+  "Security's verdict on 59dc8f52 (high): unpacking, a recursive copy or a checkout into the hook's folder",
+  () => {
+    for (const who of [worker, granted])
+      for (const c of [
+        `tar -C ${H}/.claude -xf x.tar`,
+        `tar -xf x.tar -C ${H}`,
+        `unzip -o x.zip -d ${H}/.claude`,
+        `cp -R evil/ ${H}/.claude/`,
+        `git -C ${H}/.claude checkout -- .`,
+        "find -L . -name protect-plugin.ts -delete",
+        "D=l; rm -rf $D/hooks",
+        "cd l && cd hooks && rm -f protect-plugin.ts",
+      ])
+        expect([c, sh(c, who)]).toEqual([c, expect.stringMatching(TAMPER)]);
     for (const c of [
-      `tar -C ${H}/.claude -xf x.tar`,
-      `tar -xf x.tar -C ${H}`,
-      `unzip -o x.zip -d ${H}/.claude`,
-      `cp -R evil/ ${H}/.claude/`,
-      `git -C ${H}/.claude checkout -- .`,
-      "find -L . -name protect-plugin.ts -delete",
-      "D=l; rm -rf $D/hooks",
-      "cd l && cd hooks && rm -f protect-plugin.ts",
+      "tar -xf x.tar",
+      "tar -tf x.tar",
+      "unzip -o x.zip -d out",
+      `cp a.pdf ${H}/`,
+      "cp -R src/ dist/",
+      "git checkout -- .",
     ])
-      expect([c, sh(c, who)]).toEqual([c, expect.stringMatching(TAMPER)]);
-  for (const c of [
-    "tar -xf x.tar",
-    "tar -tf x.tar",
-    "unzip -o x.zip -d out",
-    `cp a.pdf ${H}/`,
-    "cp -R src/ dist/",
-    "git checkout -- .",
-  ])
-    expect([c, sh(c)]).toEqual([c, null]);
-});
+      expect([c, sh(c)]).toEqual([c, null]);
+  },
+);
 
-test("low (R1): a read piped into tee or a redirect elsewhere is a read; into the hook's files it is not", () => {
-  expect(sh(`cat ${H}/.claude/settings.json | tee /tmp/x`)).toBeNull();
-  expect(sh(`cat ${H}/.claude/settings.json > /tmp/x`)).toBeNull();
-  expect(sh(`cat x | tee ${H}/.claude/settings.json`)).toMatch(TAMPER);
-  expect(sh(`echo x > l/settings.json`)).toMatch(TAMPER);
-});
+test.skipIf(caseSensitiveFs)(
+  "low (R1): a read piped into tee or a redirect elsewhere is a read; into the hook's files it is not",
+  () => {
+    expect(sh(`cat ${H}/.claude/settings.json | tee /tmp/x`)).toBeNull();
+    expect(sh(`cat ${H}/.claude/settings.json > /tmp/x`)).toBeNull();
+    expect(sh(`cat x | tee ${H}/.claude/settings.json`)).toMatch(TAMPER);
+    expect(sh(`echo x > l/settings.json`)).toMatch(TAMPER);
+  },
+);
 
 test("low (R1): marking spam is recoverable", () => {
   for (const t of [
