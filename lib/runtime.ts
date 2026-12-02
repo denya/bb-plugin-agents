@@ -4457,9 +4457,10 @@ export class Runtime {
       // themselves; a provider's card for one of them is approved at once.
       if (await this.allowOwnTool(thread.id, interaction)) return;
       if (info.role !== "front-desk") {
-        // Not for routine, routed or computer work: their cards keep their own path.
+        // Not for routed or computer work: their cards keep their own path. Owner
+        // 02.12: routine work is treated as the agent's direct work here.
         const t = this.store.task(info.slug, info.ref ?? "");
-        if (t && !t.routine && !t.fromRoutine && !t.route && !t.computer)
+        if (t && !t.route && !t.computer)
           if (await this.allowWorkerRead(thread.id, interaction)) return;
         if (t && (await this.restoreAcpMode(thread.id, t, interaction))) return;
       } else if (this.deskProvider(info.slug).startsWith("acp-")) {
@@ -4500,8 +4501,6 @@ export class Runtime {
       const toDesk =
         technical &&
         !toAgent &&
-        !task.routine &&
-        !task.fromRoutine &&
         !task.route &&
         !task.computer &&
         (!task.exchange || task.exchange.asker === info.slug) &&

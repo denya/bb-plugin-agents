@@ -23,7 +23,7 @@ import {
   setThread,
   whyNotBindable,
 } from "./lib/bindings.ts";
-import { moreCommands, refuseFromPluginThread } from "./lib/cliMore.ts";
+import { moreCommands, refuseCreateFromRoutine, refuseFromPluginThread } from "./lib/cliMore.ts";
 import { deleteAgent, listDeleted, restoreAgent } from "./lib/deepArchive.ts";
 import { ask, drainReturns, exchangeRefusal, requestTimers } from "./lib/exchange.ts";
 import { find } from "./lib/find.ts";
@@ -1591,11 +1591,24 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
               description: "Bound project id (repeatable)",
             },
             path: { type: "string", repeatable: true, description: "Bound folder (repeatable)" },
+            section: { type: "string", description: "Section name (see bb agents sections)" },
+            emoji: { type: "string", description: "One emoji as the picture" },
             json,
           },
           run: async ({ positionals, options }, ctx) => {
-            // B-199 (Security's audit H6): not from the plugin's own threads.
-            refuseFromPluginThread(rt, ctx.threadId, "Agents");
+            // Owner 02.12 (AGT-213): an agent creates agents on the user's request;
+            // never from routine lineage (B-199's H6 now holds for routines only).
+            refuseCreateFromRoutine(rt, ctx.threadId);
+            const section = options.section
+              ? rt.store.sections.sections.find(
+                  (x) => x.name.toLowerCase() === (options.section ?? "").trim().toLowerCase(),
+                )
+              : undefined;
+            if (options.section && !section)
+              throw new PluginCliError(`No section "${options.section}".`, {
+                code: "section_not_found",
+                hint: "Run `bb agents sections`.",
+              });
             const bindings = [
               ...(options.project ?? []).map((projectId) => ({ projectId, note: "" })),
               ...(options.path ?? []).map((path) => ({ path, note: "" })),
@@ -1607,7 +1620,9 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
               role: options.role ?? "",
               bindings,
               preset: options.preset ?? null,
+              ...(section ? { sectionId: section.id } : {}),
             });
+            if (options.emoji) await updateAgent(rt, { slug: agent.slug, emoji: options.emoji });
             return out(options.json, agent, `Created ${agent.name} (${agent.slug}).`);
           },
         }),
