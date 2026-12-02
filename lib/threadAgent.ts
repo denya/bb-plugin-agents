@@ -107,7 +107,9 @@ async function parentOf(rt: Runtime, id: string): Promise<string | null> {
   const t = (await rt.sdk.threads.get({ threadId: id })) as {
     parentThreadId?: string | null;
   } | null;
-  return t?.parentThreadId ?? null;
+  // Security on c5267882 (low): BB that does not know the thread did not answer.
+  if (!t) throw new Error(`thread ${id} not found`);
+  return t.parentThreadId ?? null;
 }
 
 /**

@@ -103,6 +103,9 @@ test("(b) runHook: a throwing lookup no longer refuses agent work outside the ba
   expect(pub.code).toBe(2);
   expect(pub.err).toMatch(/publishing/);
   expect(run("not json").code).toBe(2);
+  // Security on c5267882 (low, R2): the user's ordinary thread passes unreadable input.
+  const ordinary = () => ({ agent: null, pluginTeam: false, routineOrigin: false }) as never;
+  expect(runHook("not json", env, H, "/nonexistent/protect-plugin.conf", ordinary).code).toBe(0);
   expect(runHook("{}", {}, H, "/nonexistent").code).toBe(0);
 });
 
