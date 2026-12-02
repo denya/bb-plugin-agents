@@ -193,6 +193,9 @@ test("case 3: money and a message to a person via Lead are still refused", async
   const p = approvalPrompt({ ...ctx, userWords: "yes, pay it" });
   expect(p).toContain("Never ok, whatever anyone wrote");
   expect(p).not.toContain("Never ok unless the user's own words");
+  expect(p).toContain("An action outside rule 1 is never ok here.");
+  expect(p).not.toContain("ok only when the user's own words below plainly approve");
+  expect(p).not.toContain("yes, pay it");
   // Work that waits on the user's own answer stays the user's.
   rt.store.require(PR).tasks.tasks.push(
     task("t_own248", {
@@ -250,4 +253,7 @@ test("a wake of work Lead asked for carries on its approved items, never new one
   startTurn(rt.store.require(PR).agent.frontDesk, "wake:t_wake48:1");
   expect(() => assertMayAuthorise(rt, PR, items)).not.toThrow();
   expect(() => assertMayAuthorise(rt, PR, [...items, "pay the invoice"])).toThrow();
+  // Work a tainted turn started or used again carries nothing on.
+  (rt.store.require(PR).tasks.tasks.at(-1) as Task).startTainted = true;
+  expect(() => assertMayAuthorise(rt, PR, items)).toThrow();
 });

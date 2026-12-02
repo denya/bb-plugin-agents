@@ -428,6 +428,8 @@ export function assertMayAuthorise(
     !woken.routine &&
     !woken.fromRoutine &&
     !woken.startOrigin &&
+    // Security's read of 0.5.4 (low): not work a tainted turn started or used again.
+    !woken.startTainted &&
     authorised.every((a) => (woken.authorised ?? []).includes(a))
   )
     return;
