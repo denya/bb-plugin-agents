@@ -2113,9 +2113,20 @@ export function archiveAllowed(db: string, patterns: readonly string[], home: st
   };
   if (!db.endsWith("/imported/latest.db")) return false;
   if (!patterns.some((p) => p.trim() && re(p).test(db))) return false;
-  // latest.db is a symlink to the newest snapshot: it must stay in the same folder.
+  // latest.db is a symlink to the newest snapshot: it must stay in the same folder,
+  // and that folder, symlinks resolved, must match the setting too (a symlinked
+  // parent under * may not point elsewhere; Security's review of 19b67b1c).
   try {
-    return dirname(realpathSync(db)) === realpathSync(dirname(db));
+    const folder = realpathSync(dirname(db));
+    if (dirname(realpathSync(db)) !== folder) return false;
+    const real = `${folder}/latest.db`;
+    const home2 = realpathSync(home);
+    return patterns.some((p) => {
+      const t = p.trim();
+      if (!t) return false;
+      const abs = t.startsWith("~/") ? home2 + t.slice(1) : t;
+      return re(abs).test(real);
+    });
   } catch {
     return false;
   }
@@ -2587,6 +2598,9 @@ export function mcpRead(tool: string): boolean {
   const server = (m[1] as string).toLowerCase();
   const name = m[2] as string;
   if (DRAFTS.test(name) || /draft/i.test(name)) return false;
+  // Security's review of 19b67b1c (medium): a download writes a sender's file to
+  // disk; it keeps the earlier rule (allowed, never approved outright).
+  if (/download/i.test(name)) return false;
   // Security re-check of 19b67b1c (medium): known server names only, not any
   // server with the word in it.
   if (/^telegram-mcp(-[a-z0-9]+)*$/.test(server)) return TELEGRAM_TOOLS.has(name);

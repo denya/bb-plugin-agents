@@ -1184,6 +1184,8 @@ const TOLD_EACH = 350;
 const TOLD_TOTAL = 3000;
 /** AGT-211: the since-mark reaches back this far before the last full run (archives lag). */
 export const SINCE_OVERLAP_MS = 15 * 60_000;
+/** AGT-211: the shape of a told id: `<chat>|<message id>`, 80 characters at most. */
+export const TOLD_KEY = /^[A-Za-z0-9@._:+-]{1,40}\|[A-Za-z0-9_:+=-]{1,38}$/;
 /** AGT-211: told message ids kept per routine. */
 export const ROUTINE_TOLD_RING = 300;
 /** AGT-211: at most this many told ids go into a brief. */
@@ -1256,9 +1258,9 @@ export function toldIds(
     if (!Number.isFinite(t) || now - t > 7 * DAY) return;
     seen.set(k, Math.max(seen.get(k) ?? 0, t));
   };
-  for (const x of r.told ?? []) add(x.k, x.at);
+  for (const x of r.told ?? []) if (TOLD_KEY.test(x.k)) add(x.k, x.at);
   for (const p of cachedProbes(rt, slug)?.probes ?? [])
-    for (const x of p.told ?? []) add(x.k, x.at);
+    for (const x of p.told ?? []) if (TOLD_KEY.test(x.k)) add(x.k, x.at);
   return [...seen.entries()].sort((a, b) => b[1] - a[1]).map(([k]) => k);
 }
 
@@ -1285,7 +1287,8 @@ export function routineMemoryBlock(
   } else lines.push("No earlier full run of this routine: read the window the task names.");
   if (ids.length)
     lines.push(
-      `Message ids already reported to the user (do not report them again): ${ids.join(", ")}`,
+      "Message ids already reported to the user (do not report them again):",
+      fence(ids.join(", ")),
     );
   lines.push(
     "Report only messages newer than that mark which neither the ids above nor <already-told> cover. List every message id you report under SOURCES:. If nothing new remains, end with exactly `STATUS: nothing` and no text.",
@@ -1309,7 +1312,10 @@ export async function recordRoutineTold(
   const r = rt.store.require(slug).routines.routines.find((x) => x.id === routineId);
   if (!r || !keys.length) return;
   const have = new Set((r.told ?? []).map((t) => t.k));
-  const add = [...new Set(keys)].filter((k) => !have.has(k));
+  // Only ids of the known shapes (`<chat>|<id>`, `gmail|<id>`), short: a poisoned
+  // run cannot put text into the next brief (Security's review of 19b67b1c).
+  // At most 20 per run: a run cannot pre-mark a long range of future ids.
+  const add = [...new Set(keys)].filter((k) => TOLD_KEY.test(k) && !have.has(k)).slice(0, 20);
   if (!add.length) return;
   r.told = [...(r.told ?? []), ...add.map((k) => ({ k, by, at: iso(now) }))].slice(
     -ROUTINE_TOLD_RING,

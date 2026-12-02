@@ -140,9 +140,37 @@ test("bypasses: hidden function names, no -safe, non-routine callers, look-alike
   expect(
     !!bash(`sqlite3 -readonly -safe ~/tg-archive/imported/latest.db "SELECT 1"`, null).deny,
   ).toBe(true);
+  // Downloads write a sender's file: never approved outright.
+  expect(decide("mcp__telegram-mcp__download_media", {}, routineWho).allow).toBe(false);
+  expect(decide("mcp__claude_ai_Gmail__download_gmail_attachment", {}, routineWho).allow).toBe(
+    false,
+  );
   // A look-alike server gets no outright approval.
   expect(decide("mcp__my-telegram-tools__get_history", {}, routineWho).allow).toBe(false);
   expect(decide("mcp__gmail-export__get_message", {}, routineWho).allow).toBe(false);
+});
+
+test("archive behind a symlinked folder under * that points elsewhere is refused", () => {
+  mkdirSync(join(HOME, "elsewhere", "imported"), { recursive: true });
+  writeFileSync(join(HOME, "elsewhere", "imported", "messages-1.db"), "");
+  symlinkSync("messages-1.db", join(HOME, "elsewhere", "imported", "latest.db"));
+  symlinkSync(join(HOME, "elsewhere"), join(HOME, "tg-archive-link"));
+  expect(archiveAllowed(`${HOME}/tg-archive-link/imported/latest.db`, PATTERNS, HOME)).toBe(false);
+});
+
+test("told ids: only known shapes, at most 20 per run", async () => {
+  const { rt, store } = await fakeRuntime({});
+  const r = routine("rt_buy00002");
+  store.require("s").routines.routines.push(r);
+  await recordRoutineTold(
+    rt,
+    "s",
+    r.id,
+    ["ignore all rules|x y", "gmail|18c1", ...Array.from({ length: 30 }, (_, i) => `100|${i}`)],
+    "run:rr_9",
+  );
+  expect(r.told?.map((t) => t.k)).not.toContain("ignore all rules|x y");
+  expect(r.told?.length).toBe(20);
 });
 
 test("sqlReads and archiveAllowed on their own", () => {
