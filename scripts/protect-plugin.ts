@@ -3092,6 +3092,12 @@ function commandTargets(
     if (words.length && BB_ESCAPE.test(words.join(" ")))
       out.push({ kind: "send", what: `${BB_ESCAPE_WHAT}${words.slice(0, 2).join(" ")}` });
   }
+  // Architect's decisions 2–3 on Security's review of 751a771d: the program rg --pre
+  // or find -exec runs is a command of its own (commandSegs), also for sends.
+  for (const seg of commandSegs(cmd).flatMap((g) => ranSegs(g))) {
+    const s = sendOf(seg);
+    if (s) out.push({ kind: "send", what: s });
+  }
   for (const seg of [...segs, ...bodySegs]) {
     const s = sendOf(seg);
     if (s) out.push({ kind: "send", what: s });
@@ -3594,6 +3600,8 @@ export function commandSegs(raw: string, depth = 0, deep?: string[]): string[][]
       /^(\/dev\/stdin|\/dev\/fd\/0|-)$/.test(r.args[0] ?? "")
     )
       stdinShell = true;
+    // Architect's decisions 2, 3 on 751a771d: rg --pre X and find -exec X are commands.
+    else out.push(...ranSegs(seg, depth));
   }
   if (stdinShell && depth < COMMAND_DEPTH) {
     for (const seg of segs) {
@@ -3693,6 +3701,101 @@ function coarseTargets(text: string, conf: Conf): Target[] {
       what: b === "destroy" ? DESTROY_WHAT : `${b}: ${text.slice(0, 80)}`,
     });
   return out;
+}
+
+/**
+ * The commands a segment has another program run, as segments of their own (Architect's
+ * decisions 2–3 on Security's review of 751a771d): rg --pre X runs X on every file, X is
+ * not a read; find -exec (-execdir, -ok, -okdir) and fd --exec run their program.
+ */
+function ranSegs(seg: string[], depth = 0): string[][] {
+  const r = unwrap(seg);
+  if (!r || depth >= 4) return [];
+  const out: string[][] = [];
+  if (r.name === "rg")
+    for (let j = 0; j < r.args.length; j++) {
+      const a = r.args[j] as string;
+      const x = a === "--pre" ? r.args[++j] : a.startsWith("--pre=") ? a.slice(6) : undefined;
+      if (x) out.push(...commandSegs(x, depth + 1));
+    }
+  else if (r.name === "find" || r.name === "fd")
+    for (const argv of execArgvs(r.name, r.args))
+      out.push(...commandSegs(argv.map(shQuote).join(" "), depth + 1));
+  return out;
+}
+
+/** A word quoted for the shell, so lex() gives it back as one word. */
+const shQuote = (w: string) => `'${w.replace(/'/g, "'\\''")}'`;
+
+/** The command lines find -exec/-execdir/-ok/-okdir or fd -x/-X/--exec(-batch) run. */
+function execArgvs(name: string, args: string[]): string[][] {
+  const out: string[][] = [];
+  const start = name === "find" ? /^-(exec|execdir|ok|okdir)$/ : /^(-x|-X|--exec|--exec-batch)$/;
+  for (let j = 0; j < args.length; j++) {
+    const a = args[j] as string;
+    const glued = name === "fd" ? /^(--exec|--exec-batch)=(.+)$/.exec(a) : null;
+    if (!start.test(a) && !glued) continue;
+    const argv: string[] = glued ? [glued[2] as string] : [];
+    let k = j + 1;
+    for (; k < args.length; k++) {
+      const w = args[k] as string;
+      if (name === "find" && (w === ";" || (w === "+" && argv.at(-1) === "{}"))) break;
+      if (name === "fd" && w === ";") break;
+      argv.push(w);
+    }
+    if (argv.length) out.push(argv);
+    j = k;
+  }
+  return out;
+}
+
+/** Programs whose find -exec is a delete (Architect's decision 3 on 751a771d's review). */
+const FIND_DELETERS = /^(rm|unlink|rmdir|shred|trash)$/;
+
+/**
+ * The -exec program of find deletes: rm, unlink, rmdir, shred or trash, also past a
+ * wrapper (sudo rm, env rm), as the code of a shell (sh -c 'rm -- "$1"' _ {}) or as
+ * inline code that calls one on the files it gets (perl -e 'unlink @ARGV').
+ */
+function findExecDeletes(argv: string[], depth = 0): boolean {
+  const r = unwrap(argv);
+  if (!r) return false;
+  if (FIND_DELETERS.test(basename(r.name))) return true;
+  if (
+    opaque(argv) &&
+    !SHELL_RE.test(r.name) &&
+    /\b(unlink(Sync)?|rmtree|rm(dir)?Sync|rmdir|removedirs|remove(_file|_dir_all)?|rm_rf|shred|trash)\b|\brm\s/.test(
+      argv.join(" "),
+    )
+  )
+    return true;
+  if (depth < 3 && (SHELL_RE.test(r.name) || r.name === "eval"))
+    return commandSegs(argv.map(shQuote).join(" "))
+      .slice(1)
+      .some((s) => findExecDeletes(s, depth + 1));
+  return false;
+}
+
+/** Script operands that are the shell's stdin or another process's output. */
+const STDIN_SCRIPT = /^\/dev\/(stdin|fd\/[0-9]+)$|^\/proc\/(self|[0-9]+)\/fd\/[0-9]+$/;
+
+/**
+ * Architect's decision 1 on Security's review of 751a771d: a shell or source/. whose
+ * script is stdin (/dev/stdin, /dev/fd/N) or a process or command substitution
+ * (bash <(curl …), source <(…), sh $(…)): the code it runs is not on the line.
+ */
+export function unparsableShell(cmd: string): boolean {
+  for (const seg of commandSegs(cmd)) {
+    const r = unwrap(seg);
+    if (!r) continue;
+    const shell = SHELL_RE.test(r.name);
+    if (!shell && r.name !== "source" && r.name !== ".") continue;
+    const args = noRedirects(r.args);
+    if (shell && args.some((a) => /^-[a-zA-Z]*c[a-zA-Z]*$/.test(a))) continue;
+    const script = shell ? args.find((a) => !/^[-+]/.test(a)) : args[0];
+    if (script !== undefined && (STDIN_SCRIPT.test(script) || script.includes(DYN))) return true;
+  }
+  return false;
 }
 
 /** The text a ban regex reads in one segment: code as is, a quoted argument as one blank. */
@@ -4197,15 +4300,11 @@ export function bashDestroys(
       }
       const roots: string[] = [];
       while (k < ops.length && !/^[-(!]/.test(ops[k] as string)) roots.push(ops[k++] as string);
-      // -exec of a program that only reads (grep, wc) deletes nothing.
+      // Architect's decision 3 on Security's review of 751a771d: -exec deletes only
+      // with rm, unlink, rmdir, shred or trash; any other program is judged as its
+      // own command (commandSegs gives it a segment of its own).
       const deletes =
-        ops.includes("-delete") ||
-        ops.some(
-          (w, j) =>
-            /^-(exec|execdir|ok|okdir)$/.test(w) &&
-            !FIND_EXEC_READS.has(basename(ops[j + 1] ?? "")) &&
-            !READ_PROGRAMS.has(basename(ops[j + 1] ?? "")),
-        );
+        ops.includes("-delete") || execArgvs("find", ops).some((a) => findExecDeletes(a));
       if (deletes && (roots.length ? roots : ["."]).some((w) => outside(w, base))) return true;
       // Security's verdict on aeedf383 (high): `find -L` walks through links, so a link
       // inside the work's folder to ~/Documents is deleted through.
@@ -5039,12 +5138,20 @@ export function decision(
   opts: { projectId: string; env?: Record<string, string | undefined> },
 ): { deny: string | null; allow: boolean } {
   const ts = target(input, conf, opts.env ?? process.env);
-  if (!ts.length) return { deny: null, allow: false };
+  const cmd = input.tool_name === "Bash" ? String(input.tool_input?.command ?? "") : "";
+  const blind = !!cmd && unparsableShell(cmd);
+  if (!ts.length && !blind) return { deny: null, allow: false };
   const w = who();
   for (const t of ts) {
     const why = verdict(t, w, { projectId: opts.projectId }, conf);
     if (why) return { deny: why, allow: false };
   }
+  // Architect's decision 1 on Security's review of 751a771d: a shell that runs code the
+  // hook cannot see (sh /dev/stdin, bash <(…), source /dev/stdin, . <(…)) is read as
+  // unparsable: the whole command is scanned for the bans and the hook's own files,
+  // denied only on a hit, otherwise it passes (never an explicit allow).
+  if (blind)
+    return { deny: crashVerdict(input, conf, () => w, opts.env ?? {}, true), allow: false };
   // Approved outright only for reads of message sources the setting names.
   const named = (t: Target) =>
     t.kind === "read" && (!t.db || archiveAllowed(t.db, w?.readArchives ?? [], conf.home));
@@ -5502,6 +5609,7 @@ export function crashVerdict(
   conf: Conf,
   who: () => Who | null,
   env: Record<string, string | undefined> = {},
+  coarse = false,
 ): string | null {
   let w: Who | null = null;
   try {
@@ -5512,6 +5620,8 @@ export function crashVerdict(
   let bans: Ban[] = [];
   let tamper = false;
   try {
+    // Architect's decision 1 on 751a771d: an unparsable shell goes to tier 2.
+    if (coarse) throw new Error("coarse");
     // Tier 1: the targets still parse (the throw came from the lookup or a verdict).
     const flat = (ts: Target[]): Target[] =>
       ts.flatMap((t) => (t.kind === "read" ? flat(t.ordinary ?? []) : [t]));
