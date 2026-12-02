@@ -517,6 +517,8 @@ test("finding 4: no environment variable overrides the hook's configuration or l
     pluginTeam: true,
     routineOrigin: false,
     routineFolders: ["/x"],
+    // AGT-211: no archives named, none opened.
+    readArchives: [],
   });
   expect(parseWho("not json")).toBeNull();
 });

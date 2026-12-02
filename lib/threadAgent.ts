@@ -12,6 +12,7 @@ import {
   routineRootOf,
   turnRoutineRoot,
 } from "./exchange.ts";
+import { expandTilde } from "./probe-sources.ts";
 import type { Runtime } from "./runtime.ts";
 
 export type ThreadAgent = {
@@ -20,6 +21,11 @@ export type ThreadAgent = {
   routineOrigin: boolean;
   /** Canonical folders bound to the routine's agent; [] unless routine lineage. */
   routineFolders: string[];
+  /**
+   * AGT-211: Telegram archives routine lineage may read with sqlite3 -readonly:
+   * the setting telegramArchives, ~ expanded (* stays a pattern). [] unless routine lineage.
+   */
+  readArchives: string[];
 };
 
 export function threadAgent(rt: Runtime, threadId: string): ThreadAgent {
@@ -59,5 +65,11 @@ export function threadAgent(rt: Runtime, threadId: string): ThreadAgent {
     pluginTeam: agent !== null && team.includes(agent),
     routineOrigin: routine,
     routineFolders: routine && root ? boundFolders(rt, root) : [],
+    readArchives: routine
+      ? rt.settings.telegramArchives
+          .split(",")
+          .map((p) => expandTilde(p.trim()))
+          .filter(Boolean)
+      : [],
   };
 }

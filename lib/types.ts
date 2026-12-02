@@ -1097,6 +1097,11 @@ export interface Routine {
   scopeHash: string;
   nextRunAt: string | null;
   lastStartAt: string | null;
+  /**
+   * AGT-211: message ids this routine's cards already told (`<chat>|<id>`,
+   * `gmail|<id>`), newest last (≤ 300); outside the scope hash.
+   */
+  told?: { k: string; by: string; at: string }[];
   failures: number;
   createdAt: string;
   updatedAt: string;

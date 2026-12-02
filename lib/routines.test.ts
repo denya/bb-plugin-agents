@@ -383,6 +383,58 @@ describe("slots", () => {
 });
 
 describe("settle", () => {
+  // AGT-211: the 02.12 case. A run carded a mail and a chat message; the next
+  // run of the same routine lists only those again: no second card, silent.
+  test("a run that only repeats what an earlier run told is quiet; the brief carries the since-mark", async () => {
+    const { rt } = await setup();
+    await userTurn(rt);
+    const saved = await saveRoutine(rt, "s", weekly, NOW);
+    if (!("id" in saved)) throw new Error("expected a save");
+    const outcome = (task: Task, text: string) =>
+      (
+        rt as unknown as { onWorkerOutcome: (s: string, t: Task, o: unknown) => Promise<void> }
+      ).onWorkerOutcome("s", task, {
+        turnId: `turn_${task.ref}`,
+        status: "completed",
+        text,
+        error: null,
+        seq: 5,
+        ranMs: 1000,
+      });
+    let now = NOW;
+    const runOnce = async (text: string) => {
+      now += 20 * MINUTE;
+      await fireRoutine(rt, "s", saved.id, { cause: "manual", scheduledFor: null, now });
+      const task = rt.store.require("s").tasks.tasks.at(-1) as Task;
+      await outcome(task, text);
+      return task;
+    };
+    const cards = () =>
+      rt.store.view("s").filter((e) => e.kind === "task" && e.event === "result").length;
+    const first = await runOnce(
+      "STATUS: done\nНовое письмо от арендодателя и сообщение покупателя.\nSOURCES:\n- gmail|18c0000000000001\n- 100|7",
+    );
+    expect(cards()).toBe(1);
+    expect(first.routine?.covered).toBeUndefined();
+    const r = rt.store.require("s").routines.routines[0];
+    expect(r?.told?.map((t) => t.k)).toEqual(["gmail|18c0000000000001", "100|7"]);
+    const again = await runOnce(
+      "STATUS: done\nНовое письмо от арендодателя.\nSOURCES:\n- gmail|18c0000000000001\n- 100|7",
+    );
+    expect(cards()).toBe(1);
+    expect(again.routine?.covered).toBe(true);
+    expect(again.wakeDelivery).toBeNull();
+    expect(rt.store.require("s").routines.runs.at(-1)?.status).toBe("quiet");
+    // One new message among the old: it reports.
+    await runOnce("STATUS: done\nНовое.\nSOURCES:\n- 100|7\n- 100|8");
+    expect(cards()).toBe(2);
+    // The next run's brief starts from the last full run, not «the last 24 hours».
+    const brief = (rt.store.require("s").tasks.tasks.at(-1) as Task).brief;
+    expect(brief).toContain("<routine-memory>");
+    expect(brief).toContain("gmail|18c0000000000001");
+    expect(brief).toContain("card «");
+  });
+
   test("quiet run: no card, no wake, thread archived; three failures pause", async () => {
     const { rt } = await setup();
     await userTurn(rt);

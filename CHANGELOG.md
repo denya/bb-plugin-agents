@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- AGT-211: a routine run reads its owner's message sources. The protect hook lets routine work run `sqlite3 -readonly` on the Telegram archives of the setting `telegramArchives` (one SELECT/WITH query in quotes, no -init/-cmd/-A, ATTACH, VACUUM INTO or file functions), `gws gmail` reads (messages/threads get and list, labels, history) and Telegram `search_global` and other plain reads, and approves them outright so Claude Code's own prompt cannot deny them; sends, edits, deletes, mark-read and gws writes stay denied. `bb agents thread-agent` names the archives (`readArchives`).
+- AGT-211: a routine run reports only what is new. Every run (not only probe runs) gets `<routine-memory>`: the start of the last full run of that routine as a since-mark with 15 min overlap, the message ids it already told, and the agent's chat of the last 36 h (cards of its work and of routine runs, relays, the agent's replies, the user's messages). Each routine keeps its own told ledger (ids from SOURCES:, any source); a run whose every listed message was already told settles quiet with no card.
+
 ## 0.4.2 — 2026-12-02
 
 - AGT-57 closed: on main the chat opened on unread messages keeps the «N new» line 12 px from the top while the feed grows (Designer's check on the demo, 1440, 1000, 390 and 360 px); the 117 px landing was not seen again.

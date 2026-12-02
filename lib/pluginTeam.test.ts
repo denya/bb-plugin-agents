@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { pluginTeamLine } from "./permission.ts";
+import { expandTilde } from "./probe-sources.ts";
 
 test("P0 v2: the brief line goes to every agent off the plugin team, never to a team member", () => {
   const s = { pluginTeam: "forge, lead", agentsRoot: "/r/agents" };
@@ -39,12 +40,15 @@ test("0.3.2: thread-agent tells the hook the agent, the team and routine lineage
     pluginTeam: true,
     routineOrigin: false,
     routineFolders: [],
+    readArchives: [],
   });
   expect(threadAgent(rt, "thr_rtn")).toEqual({
     agent: "s",
     pluginTeam: true,
     routineOrigin: true,
     routineFolders: [],
+    // AGT-211: routine lineage gets the setting telegramArchives, ~ expanded.
+    readArchives: [expandTilde("~/tg-archive*/imported/latest.db")],
   });
   expect(threadAgent(rt, "thr_run").routineOrigin).toBe(true);
   expect(threadAgent(rt, "thr_none")).toEqual({
@@ -52,6 +56,7 @@ test("0.3.2: thread-agent tells the hook the agent, the team and routine lineage
     pluginTeam: false,
     routineOrigin: false,
     routineFolders: [],
+    readArchives: [],
   });
   // 0.3.2: routine lineage names the routine agent's bound folders (canonical), plain work none.
   const { mkdtemp, realpath } = await import("node:fs/promises");

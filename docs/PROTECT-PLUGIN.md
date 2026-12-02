@@ -29,6 +29,18 @@ Layers, strongest first:
    workers: a loop over computed values (`for f in $(ls); do cp …`) and
    `… | xargs rm` are denied.
    Routine lineage runs from allowlists only, end to end:
+   - AGT-211, reads of the owner's message sources: `sqlite3 -readonly` with
+     shape flags only (-header, -csv, -json …; never -init, -cmd, -A, -vfs) on a
+     Telegram archive the setting `telegramArchives` names (`latest.db` must
+     resolve inside its own folder), with SQL in one quoted argument where every
+     statement is SELECT or WITH (no ATTACH, VACUUM, PRAGMA, writes,
+     writefile/readfile/edit/load_extension, dot-commands); `gws gmail users
+     messages|threads get|list`, `labels list|get`, `history list`, `getProfile`
+     with `--params '<json>'`, `--format`, `--page-*` only (never --output,
+     --json, --upload); each optionally followed by one `| head|tail -n N`.
+     These, and the exact Telegram, Gmail and WhatsApp read tools (not drafts),
+     are approved outright on stdout (`permissionDecision: allow`): a routine run
+     cannot answer Claude Code's own prompt, which it denies at once.
    - MCP tools: the exact Telegram, WhatsApp and Gmail lists, drafts, the Agents
      plugin's own `agents_*` tools, Hindsight `retain`, and tools whose name reads
      only (get, list, search, read, fetch, query, find, download, view …, with no

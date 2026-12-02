@@ -5,7 +5,9 @@ import { fakeRuntime } from "./fakes.ts";
 import { alreadyToldBlock } from "./routines.ts";
 import type { Task } from "./types.ts";
 
-test("already-told: other work's result cards of the last 3 h, at most 5, capped; routine runs left out", async () => {
+// AGT-211: routine runs' own cards count too (the 02.12 morning run retold a mail a
+// probe run had carded the day before); the window is 36 h, 10 entries, 3,000 characters.
+test("already-told: result cards of the last 36 h (routine runs too), at most 10, capped", async () => {
   const { rt, store } = await fakeRuntime({});
   const now = Date.now() + 60_000;
   const tasks = store.require("s").tasks.tasks;
@@ -23,14 +25,14 @@ test("already-told: other work's result cards of the last 3 h, at most 5, capped
   const block = alreadyToldBlock(rt, "s", now).join("\n");
   expect(block).toContain("<already-told>");
   expect(block).toContain("A buyer wrote about the sale");
-  expect(block).not.toContain("routine card");
-  // Three hours later the same cards are out of the window.
-  expect(alreadyToldBlock(rt, "s", now + 3 * 60 * 60_000 + 120_000)).toEqual([]);
-  for (let i = 0; i < 8; i++)
+  expect(block).toContain("routine card");
+  // 36 hours later the same cards are out of the window.
+  expect(alreadyToldBlock(rt, "s", now + 36 * 60 * 60_000 + 120_000)).toEqual([]);
+  for (let i = 0; i < 14; i++)
     await add("t_task01", `T${i}`, "x".repeat(400), "2026-12-01T12:30:00Z");
   const many = alreadyToldBlock(rt, "s", now).join("\n");
-  expect((many.match(/^- /gm) ?? []).length).toBeLessThanOrEqual(5);
-  expect(many.length).toBeLessThan(2200);
+  expect((many.match(/^- /gm) ?? []).length).toBeLessThanOrEqual(10);
+  expect(many.length).toBeLessThan(3800);
 });
 
 test("already-told: nothing told, no block", async () => {

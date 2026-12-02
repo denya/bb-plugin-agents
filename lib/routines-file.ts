@@ -67,6 +67,7 @@ const routine = z.object({
   updatedAt: iso,
   createdEntryId: z.string().nullable(),
   approvedAt: iso.nullable().optional(),
+  told: z.array(z.object({ k: z.string(), by: z.string(), at: iso })).optional(),
 });
 
 const run = z.object({

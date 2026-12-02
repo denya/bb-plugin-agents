@@ -30,7 +30,10 @@
 // sed/grep pattern are never blocked or read as a path, for anyone;
 // the owner's threads with no agent in the plugin's own project. Whose thread it is
 // comes from `bb agents thread-agent` on every call, never a cache; no answer = deny.
-// It only allows (exit 0) or denies (exit 2 with a reason); it never asks.
+// It only allows (exit 0) or denies (exit 2 with a reason); it never asks. AGT-211:
+// a routine run's read of a message source (sqlite3 -readonly on an archive of the
+// setting telegramArchives, gws Gmail reads, exact Telegram/Gmail/WhatsApp read
+// tools) is also approved outright on stdout, since a routine cannot answer a prompt.
 // Production reads fixed values only: protect-plugin.conf next to this file and the
 // bb path from it; no environment variable overrides them (tests call decide()).
 
@@ -45,6 +48,11 @@ export type Who = {
   routineOrigin: boolean;
   /** Canonical folders bound to a routine's agent ([] when none or not routine lineage). */
   routineFolders?: string[];
+  /**
+   * AGT-211: the Telegram archives routine lineage may read with sqlite3 -readonly
+   * (the setting telegramArchives, ~ expanded; * matches part of a folder name).
+   */
+  readArchives?: string[];
 };
 export type Conf = {
   home: string;
@@ -66,7 +74,9 @@ export type HookInput = {
  */
 export type Zone = "repo" | "agents" | "plugins" | "config";
 export type Target = {
-  kind: "zone" | "unsandboxed" | "send" | "strict";
+  kind: "zone" | "unsandboxed" | "send" | "strict" | "read";
+  /** AGT-211, kind "read": the archive a sqlite3 read opens (absolute, ~ expanded). */
+  db?: string;
   /** A strict-form refusal near bb or a guarded place (non-team workers are held to it then). */
   sensitive?: boolean;
   /**
@@ -1903,6 +1913,207 @@ export function readOnlyProblem(raw: string): string | null {
   return check(args);
 }
 
+// ----- AGT-211: reads of the owner's message sources by routine work ---------------
+
+/**
+ * Words of a source-read command: plain words, whole '…' pieces, whole "…" pieces
+ * with no $, backquote, backslash or !, and | on its own. Anything else (separators,
+ * redirections, globs, substitutions) makes it not a source read (null).
+ */
+function sourceWords(line: string): { w: string; q: boolean }[] | null {
+  const out: { w: string; q: boolean }[] = [];
+  let cur: string | null = null;
+  let quoted = false;
+  const push = () => {
+    if (cur !== null) out.push({ w: cur, q: quoted });
+    cur = null;
+    quoted = false;
+  };
+  for (let k = 0; k < line.length; k++) {
+    const c = line[k] as string;
+    if (c === " " || c === "\t") push();
+    else if (c === "|") {
+      push();
+      out.push({ w: "|", q: false });
+    } else if (c === "'" || c === '"') {
+      const end = line.indexOf(c, k + 1);
+      if (end < 0) return null;
+      const body = line.slice(k + 1, end);
+      if (c === '"' && /[$`\\!]/.test(body)) return null;
+      cur = (cur ?? "") + body;
+      quoted = true;
+      k = end;
+    } else if (/[A-Za-z0-9_./:=@,+%~-]/.test(c)) cur = (cur ?? "") + c;
+    else return null;
+  }
+  push();
+  return out;
+}
+
+/** sqlite3 flags a source read may carry (output shape only); -readonly is required. */
+const SQLITE_FLAGS = new Set([
+  "-readonly",
+  "-safe",
+  "-batch",
+  "-bail",
+  "-header",
+  "-noheader",
+  "-csv",
+  "-json",
+  "-line",
+  "-list",
+  "-column",
+  "-box",
+  "-markdown",
+  "-table",
+  "-tabs",
+  "-html",
+  "-quote",
+]);
+/** sqlite3 flags that take one plain value (an output separator, the null text). */
+const SQLITE_VALUE_FLAGS = new Set(["-separator", "-newline", "-nullvalue"]);
+
+/**
+ * SQL that only reads: every statement starts with SELECT or WITH, and outside
+ * string literals there is no statement that writes, attaches or vacuums into a
+ * file, no PRAGMA, no dot-command and no function that reads or writes files or
+ * loads code. -readonly is the second wall; VACUUM INTO and writefile() pass it.
+ */
+export function sqlReads(sql: string): boolean {
+  if (/^\s*\./m.test(sql)) return false;
+  // String literals out ('it''s' included); an unclosed one is refused.
+  const bare = sql.replace(/'(?:[^']|'')*'/g, " 0 ");
+  if (bare.includes("'")) return false;
+  if (
+    /\b(insert|update|delete|drop|create|alter|attach|detach|vacuum|pragma|reindex|analyze|begin|commit|rollback|savepoint|release|upsert)\b|\breplace\s+into\b/i.test(
+      bare,
+    )
+  )
+    return false;
+  if (
+    /\b(load_extension|readfile|writefile|edit|fts3_tokenizer|zipfile|fsdir|sqlar_compress|sqlar_uncompress|shell)\s*\(/i.test(
+      bare,
+    )
+  )
+    return false;
+  const stmts = bare
+    .split(";")
+    .map((x) => x.trim())
+    .filter(Boolean);
+  return stmts.length > 0 && stmts.every((x) => /^(select|with)\b/i.test(x));
+}
+
+/** A trailing `| head -n N` or `| tail -n N` (one at most). */
+function tailOk(rest: { w: string; q: boolean }[]): boolean {
+  if (!rest.length) return true;
+  if (rest[0]?.w !== "|" || rest.length < 2 || rest.slice(1).some((x) => x.w === "|")) return false;
+  const [prog, ...a] = rest.slice(1).map((x) => x.w);
+  if (prog !== "head" && prog !== "tail") return false;
+  return (
+    (a.length === 1 && /^-[0-9]{1,6}$/.test(a[0] as string)) ||
+    (a.length === 2 && a[0] === "-n" && /^[0-9]{1,6}$/.test(a[1] as string))
+  );
+}
+
+/** gws Gmail methods that only read. */
+const GWS_READS = new Set([
+  "users messages get",
+  "users messages list",
+  "users threads get",
+  "users threads list",
+  "users labels list",
+  "users labels get",
+  "users history list",
+  "users getProfile",
+]);
+
+/**
+ * AGT-211: a command that only reads one of the owner's message sources, in a form
+ * the hook can read whole: `sqlite3 -readonly [shape flags] <archive> '<SELECT…>'`
+ * or `gws gmail users messages|threads get|list --params '<json>' [--format …]`
+ * (not `+triage`: Lead 0.4.2 keeps it off the routine allowlist),
+ * optionally followed by one `| head|tail -n N`. Null: not such a command.
+ * Which archives routine work may open is the verdict's business (Who.readArchives).
+ */
+export function sourceRead(
+  raw: string,
+  home: string,
+): { source: "tg-archive"; db: string } | { source: "gmail-cli" } | null {
+  const words = sourceWords(raw.trim());
+  if (!words?.length) return null;
+  const pipe = words.findIndex((x) => x.w === "|");
+  const main = pipe < 0 ? words : words.slice(0, pipe);
+  if (!tailOk(pipe < 0 ? [] : words.slice(pipe))) return null;
+  const [prog, ...args] = main;
+  if (!prog || prog.q) return null;
+  if (prog.w === "sqlite3") {
+    let ro = false;
+    const plainArgs: { w: string; q: boolean }[] = [];
+    for (let k = 0; k < args.length; k++) {
+      const a = args[k] as { w: string; q: boolean };
+      if (!a.q && a.w.startsWith("-")) {
+        if (a.w === "-readonly") ro = true;
+        if (SQLITE_FLAGS.has(a.w)) continue;
+        const v = args[k + 1];
+        if (SQLITE_VALUE_FLAGS.has(a.w) && v && !/[\n\r]/.test(v.w)) {
+          k++;
+          continue;
+        }
+        return null;
+      }
+      plainArgs.push(a);
+    }
+    if (!ro || plainArgs.length !== 2) return null;
+    const [dbw, sqlw] = plainArgs as [{ w: string; q: boolean }, { w: string; q: boolean }];
+    if (dbw.q || !/^(~\/|\/)/.test(dbw.w) || /(^|\/)\.\.?(\/|$)/.test(dbw.w)) return null;
+    if (!sqlReads(sqlw.w)) return null;
+    const db = dbw.w.startsWith("~/") ? home + dbw.w.slice(1) : dbw.w;
+    return { source: "tg-archive", db };
+  }
+  if (prog.w === "gws") {
+    const a = args.map((x) => x.w);
+    if (args.slice(0, 1).some((x) => x.q)) return null;
+    if (a[0] !== "gmail") return null;
+    let i = 1;
+    const method: string[] = [];
+    while (i < args.length && !(args[i] as { w: string }).w.startsWith("-")) {
+      if ((args[i] as { q: boolean }).q) return null;
+      method.push((args[i] as { w: string }).w);
+      i++;
+    }
+    if (!GWS_READS.has(method.join(" "))) return null;
+    for (; i < args.length; i++) {
+      const f = (args[i] as { w: string; q: boolean }).w;
+      if ((args[i] as { q: boolean }).q) return null;
+      if (f === "--page-all") continue;
+      const v = args[i + 1];
+      if (!v) return null;
+      if (f === "--params" && v.w.trim().startsWith("{")) i++;
+      else if (f === "--format" && !v.q && /^(json|table|yaml|csv)$/.test(v.w)) i++;
+      else if ((f === "--page-limit" || f === "--page-delay") && /^[0-9]{1,5}$/.test(v.w)) i++;
+      else return null;
+    }
+    return { source: "gmail-cli" };
+  }
+  return null;
+}
+
+/** The archive a routine read opens is one the setting names (and stays in its folder). */
+export function archiveAllowed(db: string, patterns: readonly string[], home: string): boolean {
+  const re = (p: string) => {
+    const s = p.trim().startsWith("~/") ? home + p.trim().slice(1) : p.trim();
+    return new RegExp(`^${s.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[^/]*")}$`);
+  };
+  if (!db.endsWith("/imported/latest.db")) return false;
+  if (!patterns.some((p) => p.trim() && re(p).test(db))) return false;
+  // latest.db is a symlink to the newest snapshot: it must stay in the same folder.
+  try {
+    return dirname(realpathSync(db)) === realpathSync(dirname(db));
+  } catch {
+    return false;
+  }
+}
+
 export function bashTarget(
   raw: string,
   cwd: string,
@@ -1912,6 +2123,15 @@ export function bashTarget(
 ): Target[] {
   // Owner 02.12 07:51: a truly read-only command is never blocked, for anyone.
   if (readOnlyProblem(raw) === null) return [];
+  // AGT-211: a read of a message source (Telegram archive, Gmail through gws).
+  const sr = sourceRead(raw, conf.home);
+  // A database inside a guarded place keeps the ordinary checks.
+  if (sr && !(sr.source === "tg-archive" && zoneOf(canon(sr.db, cwd, conf.home), conf)))
+    return [
+      sr.source === "tg-archive"
+        ? { kind: "read", what: `sqlite3 -readonly ${sr.db}`, db: sr.db }
+        : { kind: "read", what: "gws gmail (reading)" },
+    ];
   const out: Target[] = [];
   let inRepo = true;
   for (const loop of loopVariants(raw)) {
@@ -2255,6 +2475,14 @@ const TELEGRAM_TOOLS = new Set([
   "get_last_interaction",
   "get_direct_chat_by_contact",
   "get_contact_chats",
+  // AGT-211: reads a routine run was denied on 02.12, and plain account reads.
+  "search_global",
+  "get_folder",
+  "get_common_chats",
+  "get_user_photos",
+  "get_scheduled_messages",
+  "get_current_account",
+  "list_accounts",
   "list_chats",
   "list_contacts",
   "list_messages",
@@ -2340,6 +2568,19 @@ export function mcpSend(tool: string): string | null {
   return tool;
 }
 
+/** Message-source MCP tools that only read (no drafts, downloads or sends). */
+export function mcpRead(tool: string): boolean {
+  const m = /^mcp__(.+?)__(.+)$/.exec(tool);
+  if (!m) return false;
+  const server = (m[1] as string).toLowerCase();
+  const name = m[2] as string;
+  if (DRAFTS.test(name) || /draft/i.test(name)) return false;
+  if (server.includes("telegram")) return TELEGRAM_TOOLS.has(name);
+  if (server.includes("whatsapp")) return WHATSAPP_TOOLS.has(name);
+  if (server.includes("gmail")) return GMAIL_TOOLS.has(name);
+  return false;
+}
+
 /** Everything a tool call touches that the hook guards ([]: nothing). */
 export function target(
   input: HookInput,
@@ -2372,7 +2613,10 @@ export function target(
       );
     default: {
       const s = mcpSend(tool);
-      return s ? [{ kind: "send", what: s }] : [];
+      if (s) return [{ kind: "send", what: s }];
+      // AGT-211: an exact read tool of Telegram, Gmail or WhatsApp; routine work
+      // gets it approved outright (decision().allow), so no prompt can stop it.
+      return mcpRead(tool) ? [{ kind: "read", what: tool }] : [];
     }
   }
 }
@@ -2469,6 +2713,14 @@ export function verdict(
   env: { projectId: string },
   conf: Conf,
 ): string | null {
+  // AGT-211: reading a message source. Routine work opens only the archives the
+  // setting telegramArchives names; other work was never held here.
+  if (t.kind === "read") {
+    if (!t.db || !who?.routineOrigin) return null;
+    return archiveAllowed(t.db, who.readArchives ?? [], conf.home)
+      ? null
+      : `sqlite3 here reads only the Telegram archives of the setting telegramArchives (${t.db})`;
+  }
   if (!who) return "the plugin could not tell whose thread this is, so a guarded step is denied";
   // Lead 0.4.2: routines, and non-team workers near bb or a guarded place, run
   // one plain command; the owner's own threads and the plugin team are not held to it.
@@ -2519,14 +2771,29 @@ export function decide(
   who: () => Who | null,
   opts: { projectId: string; env?: Record<string, string | undefined> },
 ): string | null {
+  return decision(input, conf, who, opts).deny;
+}
+
+/**
+ * decide() plus AGT-211's allow: a routine run's authorised read of a message
+ * source is approved outright, so Claude Code's own prompt (which a routine run
+ * cannot answer and denies at once) never stops it. Only when every target is
+ * such a read and nothing is denied.
+ */
+export function decision(
+  input: HookInput,
+  conf: Conf,
+  who: () => Who | null,
+  opts: { projectId: string; env?: Record<string, string | undefined> },
+): { deny: string | null; allow: boolean } {
   const ts = target(input, conf, opts.env ?? {});
-  if (!ts.length) return null;
+  if (!ts.length) return { deny: null, allow: false };
   const w = who();
   for (const t of ts) {
     const why = verdict(t, w, { projectId: opts.projectId }, conf);
-    if (why) return why;
+    if (why) return { deny: why, allow: false };
   }
-  return null;
+  return { deny: null, allow: !!w?.routineOrigin && ts.every((t) => t.kind === "read") };
 }
 
 // ----- main --------------------------------------------------------------------------
@@ -2569,11 +2836,15 @@ export function parseWho(stdout: string): Who | null {
     const folders = Array.isArray(j.routineFolders)
       ? j.routineFolders.filter((f): f is string => typeof f === "string" && f.length > 0)
       : [];
+    const archives = Array.isArray(j.readArchives)
+      ? j.readArchives.filter((f): f is string => typeof f === "string" && f.trim().length > 0)
+      : [];
     return {
       agent: typeof j.agent === "string" ? j.agent : null,
       pluginTeam: j.pluginTeam === true,
       routineOrigin: j.routineOrigin === true,
       routineFolders: folders,
+      readArchives: archives,
     };
   } catch {
     return null;
@@ -2600,10 +2871,23 @@ if (import.meta.main) {
     process.exit(2);
   }
   const conf = readConf(join(import.meta.dir, "protect-plugin.conf"), home);
-  const why = decide(input, conf, () => lookup(conf.bb, thread), {
+  const { deny: why, allow } = decision(input, conf, () => lookup(conf.bb, thread), {
     projectId: process.env.BB_PROJECT_ID ?? "",
     env: process.env,
   });
+  if (!why && allow) {
+    process.stdout.write(
+      `${JSON.stringify({
+        hookSpecificOutput: {
+          hookEventName: "PreToolUse",
+          permissionDecision: "allow",
+          permissionDecisionReason:
+            "protect-plugin: a routine's read of a message source (read-only, authorised)",
+        },
+      })}\n`,
+    );
+    process.exit(0);
+  }
   if (!why) process.exit(0);
   console.error(
     `Denied by protect-plugin: ${why}. Do not change the Agents plugin, the agents' configuration, .claude/, CLAUDE.md, AGENTS.md or .mcp.json, and do not send from routine work; put what should change in your result as a note for the user or the agent that asked.`,

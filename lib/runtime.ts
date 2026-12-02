@@ -105,6 +105,7 @@ import {
   trackRoute,
 } from "./route.ts";
 import { nowLine, serverTimezone, validTimezone } from "./routine-time.ts";
+import { recordRoutineTold, routineRunRepeats } from "./routines.ts";
 import { maskSecrets, scrub } from "./scrub.ts";
 import { buildSeed, WORKER_RULES } from "./seed.ts";
 import { buildFrontDeskInput, correlationKeysOf, type TextItem } from "./stateblock.ts";
@@ -2535,8 +2536,15 @@ export class Runtime {
       if (cli) delete task.cliEnvelope;
       // `nothing` is a routine's quiet answer; from other work it is a plain result.
       // B-191: a probe run whose every message other work already told is quiet too.
-      const covered = !!task.routine && probeRunCovered(this, slug, task);
-      if (covered) this.bb.log.info(`${slug}/${task.ref}: probe run covered by other work`);
+      // AGT-211: so is any routine run whose every listed message was already told.
+      const covered =
+        !!task.routine &&
+        (probeRunCovered(this, slug, task) ||
+          (parsed.status === "done" && routineRunRepeats(this, slug, task, parsed.sources)));
+      if (covered) {
+        if (task.routine) task.routine.covered = true;
+        this.bb.log.info(`${slug}/${task.ref}: routine run covered by what was already told`);
+      }
       const quiet = (parsed.status === "nothing" && !!task.routine) || covered;
       const env =
         parsed.status === "nothing" && !quiet
@@ -4631,8 +4639,12 @@ export class Runtime {
   ): Promise<void> {
     try {
       if (task.routine) {
+        const by = `run:${task.routine.run}`;
         const keys = probeRunKeys(this, slug, task);
-        if (keys.length) await recordTold(this, slug, keys, `run:${task.routine.run}`);
+        if (keys.length) await recordTold(this, slug, keys, by);
+        // AGT-211: the routine's own ledger keeps every source it told, watched or not.
+        const all = [...new Set([...keys, ...(sources ?? [])])];
+        if (all.length) await recordRoutineTold(this, slug, task.routine.id, all, by);
       } else if (sources?.length) await recordTold(this, slug, sources, task.ref);
     } catch (err) {
       this.bb.log.warn(`told ledger ${slug}/${task.ref}: ${errMessage(err)}`);
