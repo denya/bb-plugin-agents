@@ -375,6 +375,10 @@ export interface Task {
    * went unanswered: for a routine run that is a failed run, unlike the
    * user's own Stop (B-110).
    */
+  /** B-148 (AGT-136): a second model checks the result before the card. */
+  verify?: true;
+  /** The line the check gave, for the revision it checked (a replay reuses it). */
+  verifyNote?: { rev: number; line: string };
   /** AGT-61: the revision whose native question the plugin already sent back once. */
   nativeAskRedirected?: number;
   stoppedFor?: "approval";

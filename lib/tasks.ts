@@ -114,6 +114,8 @@ export interface StartArgs {
   matter?: string | undefined;
   /** A standing order to go on item after item (lib/chain.ts). */
   chain?: boolean | undefined;
+  /** B-148: a second model checks the result before the card. */
+  verify?: boolean | undefined;
 }
 
 export { conversationLanguage, detectLanguage, languageOf };
@@ -563,6 +565,7 @@ export async function startTask(
     authorised: args.authorised ?? [],
     wake: args.wake ?? false,
     ...(args.chain ? { chain: newChain({}) } : {}),
+    ...(args.verify ? { verify: true as const } : {}),
     ...(args.avoid?.length ? { avoid: args.avoid.map((a) => a.trim()).filter(Boolean) } : {}),
     ...(args.strictModel ? { strictModel: true } : {}),
     ...(place ? { computer: { place: place.place } } : {}),

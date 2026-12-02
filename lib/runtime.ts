@@ -90,6 +90,7 @@ import { readOnlyCommand, readOnlyTool } from "./readOnlyCommand.ts";
 import { quoteOf, replyLine, turnOfKeys, turnWork, workOf } from "./reply.ts";
 import { isLive as requestLive } from "./requestLife.ts";
 import { resetDecision } from "./reset.ts";
+import { type ResultChecker, resultCheckLine, threadResultChecker } from "./resultCheck.ts";
 import type { RoleInfo, Roles } from "./roles.ts";
 import {
   agePendingRoute,
@@ -545,6 +546,8 @@ export class Runtime {
   verifier: Verifier = threadVerifier;
   /** The approval check for delegates and quoted user words; tests put a fake here. */
   approvalChecker: ApprovalChecker = threadApprovalChecker;
+  /** B-148: the second check of an important result; tests put a fake here. */
+  resultChecker: ResultChecker = threadResultChecker;
   /** Whether an agent may answer a question of work it requested (B-142); tests put a fake here. */
   questionChecker: QuestionChecker = threadQuestionChecker;
 
@@ -2512,6 +2515,13 @@ export class Runtime {
       if (quiet) {
         // handled above: no card unless the routine reports always, no push
       } else if (env.status === "done") {
+        // B-148 (AGT-136): an important result is checked by a second model first.
+        // It holds the queue for up to the check's timeout, only for such work.
+        if (task.verify) {
+          const line = await resultCheckLine(this, task, r.plain);
+          r.text = `${r.text}\n\n${line}`;
+          r.plain = `${r.plain}\n\n${line}`;
+        }
         const files = fileLinks(env.files, await this.fileContext(task));
         finish(task, "done", { status: "done", text: r.plain, turnId: o.turnId });
         const entry = await this.taskEntry(slug, task, "result", key("result"), {

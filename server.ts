@@ -728,6 +728,12 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         .optional()
         .describe("Outside actions the user already approved"),
       wake: z.boolean().optional().describe("true: you get the result and act on it yourself"),
+      verify: z
+        .boolean()
+        .optional()
+        .describe(
+          "true when the result is about money, a client or something to be published: a second model checks it before the user sees it, and the card says what it found",
+        ),
       chain: z
         .boolean()
         .optional()
