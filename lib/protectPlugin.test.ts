@@ -1780,3 +1780,16 @@ test("AGT-230: routine sends through quotes, continuations, sh -c, smtps and s-n
     expect(sh(c, moversRoutine)).toBe(2);
   expect(sh("gog gmail search 'send'", moversRoutine)).toBe(0);
 });
+
+test("0.5.1 (Security's review of 0.5.0): look-alike guarded places, invisible fillers and code-point length in a quoted ask", () => {
+  for (const c of [
+    "bb agents ask security 'open ~/.сlaude/settings.json'",
+    "bb agents ask security 'open ~/. claude/settings.json'",
+    "bb agents ask security 'see .bb//agents/lead'",
+    "bb agents ask security 'see .bb∕agents/lead'",
+    "bb agents ask security 'aㅤb'",
+    "bb agents ask security 'a⠀b'",
+  ])
+    expect(sh(c, movers)).toBe(2);
+  expect(allowProblem(`bb agents ask security '${"😀".repeat(600)}'`)).toBeNull();
+});

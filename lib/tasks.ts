@@ -55,7 +55,7 @@ import {
   isSandbox,
   type Runtime,
 } from "./runtime.ts";
-import { maskSecrets, scrub } from "./scrub.ts";
+import { foldLookalikes, maskSecrets, scrub } from "./scrub.ts";
 import { resolveSidebarSection, showInSection } from "./sidebarSection.ts";
 import { mattersTable, openMatters, recentTable, recentTasks, taskTable } from "./stateblock.ts";
 import { close, requeue, revive, reviveForFollowup, stopLive, stopUnstarted } from "./taskLife.ts";
@@ -322,13 +322,17 @@ export function behalfLine(rt: Runtime, slug: string, why?: string): string {
     .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ")
     .replace(/\s+/g, " ")
     .trim();
-  const reason = /on whose behalf|authori[sz]ed|outside actions|result language/i.test(cleaned)
-    ? ""
-    : [...cleaned]
-        .slice(0, 200)
-        .join("")
-        .replace(/[«»]/g, '"')
-        .replace(/[.\s]+$/, "");
+  // Security's review of 0.5.0: checked after folding look-alikes, with more phrases.
+  const reason =
+    /on whose behalf|authori[sz]|outside actions|result language|approv|permi[st]|status:|files:|sources:|consent/.test(
+      foldLookalikes(cleaned),
+    )
+      ? ""
+      : [...cleaned]
+          .slice(0, 200)
+          .join("")
+          .replace(/[«»]/g, '"')
+          .replace(/[.\s]+$/, "");
   return `On whose behalf: ${who}.${reason ? ` Why, as the front desk put it: «${reason}».` : ""}`;
 }
 

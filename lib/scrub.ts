@@ -48,7 +48,46 @@ const SECRET_SHAPES: RegExp[] = [
   /\bsk-(ant-|proj-)?[A-Za-z0-9_-]{20,}/g,
   /\bxox[abprs]-[A-Za-z0-9-]{10,}/g,
   /\bAKIA[0-9A-Z]{16}\b/g,
+  // Security's review of 0.5.0: Google, Stripe, JWT and Slack app tokens, and key=value secrets.
+  /\bAIza[0-9A-Za-z_-]{30,}/g,
+  /\b(sk|rk|pk)_(live|test)_[A-Za-z0-9]{16,}/g,
+  /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g,
+  /\bxapp-[A-Za-z0-9-]{10,}/g,
+  // The value only, and not one of the shapes above (they keep their own prefix).
+  /(?<=\b(?:password|passwd|pwd|secret|token|api[_-]?key)\s*[=:]\s*)(?!ops_|gh[pousr]_|github_pat_|sk-|xox|AKIA|AIza|eyJ|xapp-|(?:sk|rk|pk)_(?:live|test)_)\S{4,}/gi,
 ];
+
+/**
+ * Text folded for phrase and place checks: NFKC, lower case, look-alike Cyrillic
+ * letters as Latin, slash look-alikes as /, hyphens as spaces, no spaces around
+ * . and /, one / at a time (Security's review of 0.5.0).
+ */
+export function foldLookalikes(text: string): string {
+  const map: Record<string, string> = {
+    а: "a",
+    с: "c",
+    е: "e",
+    о: "o",
+    р: "p",
+    х: "x",
+    у: "y",
+    к: "k",
+    і: "i",
+    ј: "j",
+    ѕ: "s",
+    ԁ: "d",
+    һ: "h",
+    ӏ: "l",
+  };
+  return text
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/[асеорхукіјѕԁһӏ]/g, (c) => map[c] ?? c)
+    .replace(/[\u2215\u2044\u29f8]/g, "/")
+    .replace(/[\u2010-\u2015\u2212_-]/g, " ")
+    .replace(/\s*([./])\s*/g, "$1")
+    .replace(/\/+/g, "/");
+}
 
 /** Masks token-shaped secrets, keeping a short prefix so the reader knows what it was. */
 export function maskSecrets(text: string): string {

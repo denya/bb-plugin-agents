@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Security's review of 0.4.7 (AGT-230): another agent is set up (section, picture, tags, notes) only from an agent's front desk in a turn that is the user's own message, never from a worker or a wake; a note another agent wrote says so in the seed; the panel's notes call takes no author fields; a routine's sends are matched also with quotes taken out and continuations joined (`gog gm''ail send`, `sh -c 'sendmail …'`), plus smtps:// and --mail-rcpt and s-nail, while a gog search naming «send» passes; release notify cleans UTF-8 before awk.
+- Security's review of 0.5.0: a worker's quoted ask is checked for guarded places after folding look-alike letters, slashes and spaces, refuses invisible fillers and counts its 1000 characters by code point; the reason in a worker brief is checked for footer phrases after the same folding (approved, permission, STATUS: too); Google, Stripe, JWT, Slack app tokens and key=value secrets are masked.
 
 ## 0.5.0 — 2026-12-02
 
