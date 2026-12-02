@@ -2,6 +2,7 @@
 
 ## 0.5.10 — 2026-12-02
 
+- Security no. 13 / Architect's L4: `agents create`, `agents set` (setup keys) and `notes add` are no longer refused from a thread an agent's work or a routine spawned; creating or setting up an agent is not one of the three bans. Routine fire/enable and the other plugin-thread checks are unchanged.
 - Security's verdict on 0.5.9 (critical 1, PRINCIPLES 19): `threadAgentDeep` never throws; when BB does not answer whose a thread is (a failed or gone parent, a loop, a chain deeper than 32) the thread is routine work with no grants, and the CLI's spawned-thread refusal lets it pass — a lookup failure never refuses the user's own thread; a chain of the user's own threads that BB answers stays ordinary.
 - Security's verdict on 0.5.9 (critical 2): the tamper zone is also judged with symlinks resolved (a link to `~/.claude` or a folder above it), for Edit/Write and Bash; the hook's records folder is compared by canonical path.
 - Ban publish (harm: private data in a public place): a `git push` of a repository inside a folder listed in `PROTECT_PRIVATE_PATHS` (installer; empty by default, so this check is off until filled) to a remote that is public or whose visibility `gh` cannot tell; a plain `gh gist create` (secret) or `gh repo create --private` is not publishing.
