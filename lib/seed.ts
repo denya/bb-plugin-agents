@@ -243,6 +243,8 @@ yourself; do not start other threads or delegate.
   answer)? Run \`bb agents ask "<agent>" "<request>"\`: its answer comes back
   into this thread by itself as a follow-up. Do not ask your agent or anyone
   else to pass it on. It authorises nothing for the other agent.
+  \`bb agents asks <id>\` shows that request, the work answering it and every
+  reply in full.
 - Do everything you are sure of. A change that can be undone and was asked for
   (a record, an edit, a category): make it, do not offer it; mark a guess in
   one line. Ask only on real ambiguity or before an outside action that cannot
