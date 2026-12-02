@@ -17,33 +17,33 @@ const a = (
 const T = (h: number) => `2026-12-01T${String(h).padStart(2, "0")}:00:00.000Z`;
 const AGENTS = [
   a("groceries", "Groceries", T(9)),
-  a("outings", "Outings", T(11)),
-  a("lead", "Plugin Lead", T(12)),
+  a("go-shop", "Go Shopping", T(11)),
+  a("lead", "Lead of Agents", T(12)),
   a("money", "Money", null),
-  a("cafe-sale", "Cafe bar", T(8)),
+  a("cafe-bar-sell", "Bragi bar", T(8)),
   a("old", "Gone agent", T(13), true),
 ];
 const slugs = (q: string, cur: string | null = null) =>
   rankAgents(AGENTS, q, cur).map((x) => x.slug);
 
 test("empty query: live agents, most recent first, null last, without the one in view", () => {
-  expect(slugs("")).toEqual(["lead", "outings", "groceries", "cafe-sale", "money"]);
-  expect(slugs("  ", "lead")).toEqual(["outings", "groceries", "cafe-sale", "money"]);
+  expect(slugs("")).toEqual(["lead", "go-shop", "groceries", "cafe-bar-sell", "money"]);
+  expect(slugs("  ", "lead")).toEqual(["go-shop", "groceries", "cafe-bar-sell", "money"]);
 });
 
 test("tiers: name prefix, word start, substring, slug; ties by recency; archived last", () => {
-  // «go»: prefix Outings, Groceries? no; Gone agent prefix but archived → last.
-  expect(slugs("go")).toEqual(["outings", "old"]);
-  // «ag»: word start (Plugin Lead), substring (Cafe), archived last.
-  expect(slugs("ag")).toEqual(["lead", "cafe-sale", "old"]);
-  // «ar»: substring of «Cafe bar» only.
-  expect(slugs("ar")).toEqual(["cafe-sale"]);
+  // «go»: prefix Go Shopping, Groceries? no; Gone agent prefix but archived → last.
+  expect(slugs("go")).toEqual(["go-shop", "old"]);
+  // «ag»: word start (Lead of Agents), substring (Bragi), archived last.
+  expect(slugs("ag")).toEqual(["lead", "cafe-bar-sell", "old"]);
+  // «ar»: substring of «Bragi bar» only.
+  expect(slugs("ar")).toEqual(["cafe-bar-sell"]);
   // «sell»: the slug only.
-  expect(slugs("sell")).toEqual(["cafe-sale"]);
-  // «g»: prefixes by recency (Outings 11, Groceries 9), then word starts, then substrings.
-  expect(slugs("g").slice(0, 2)).toEqual(["outings", "groceries"]);
+  expect(slugs("sell")).toEqual(["cafe-bar-sell"]);
+  // «g»: prefixes by recency (Go Shopping 11, Groceries 9), then word starts, then substrings.
+  expect(slugs("g").slice(0, 2)).toEqual(["go-shop", "groceries"]);
   expect(slugs("g").at(-1)).toBe("old");
-  expect(slugs("CEO")).toEqual(["lead"]);
+  expect(slugs("Lead")).toEqual(["lead"]);
   expect(slugs("zzz")).toEqual([]);
 });
 

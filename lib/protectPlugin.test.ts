@@ -117,9 +117,7 @@ test("probe 3: python -c with string concatenation", () => {
       movers,
     ),
   ).toBe(2);
-  expect(bash(`node -e "require('fs').rmSync('${CODE}/bb-' + 'plugin-agents')"`, movers)).toBe(
-    2,
-  );
+  expect(bash(`node -e "require('fs').rmSync('${CODE}/bb-' + 'plugin-agents')"`, movers)).toBe(2);
   // A decoder that hides the path.
   expect(
     bash(`python3 -c "import base64,os; os.remove(base64.b64decode('L1VzZXJz'))"`, movers),
@@ -171,9 +169,9 @@ test("globs, braces, ANSI-C quotes, ~user and folders that hold a zone", () => {
   expect(bash(`rm $'${CODE}/bb-plugin-\\x61gents/lib/a.ts'`, movers)).toBe(2);
   expect(bash(`rm -rf ${CODE}`, movers)).toBe(2);
   expect(bash("mv $HOME/.bb x", movers)).toBe(2);
-  expect(
-    bash(`tar -C ${CODE} -xf /tmp/a.tar`, movers, { dangerouslyDisableSandbox: true }),
-  ).toBe(2);
+  expect(bash(`tar -C ${CODE} -xf /tmp/a.tar`, movers, { dangerouslyDisableSandbox: true })).toBe(
+    2,
+  );
   const user = HOME.split("/").pop();
   expect(bash(`cp /tmp/x ~${user}/.bb/agents/lead/x`, movers)).toBe(2);
   // Reading such a folder, or writing next to it, stays allowed.
@@ -352,9 +350,9 @@ test("finding 2: computed words, symlinks and any ancestor of a zone are denied"
     expect(sh('cp e "$(printf CLAUDE.m)d"', movers, off)).toBe(2);
     expect(sh("cp e $(printf CLAUDE.m)d", movers, off)).toBe(2);
     expect(sh("cp e `printf CLAUDE.m`d", movers, off)).toBe(2);
-    expect(
-      sh("ln -s /Users /tmp/u && echo > /tmp/u/x/code/bb-plugin-agents/f", movers, off),
-    ).toBe(2);
+    expect(sh("ln -s /Users /tmp/u && echo > /tmp/u/x/code/bb-plugin-agents/f", movers, off)).toBe(
+      2,
+    );
     expect(sh("rm -rf /Users", movers, off)).toBe(2);
   }
   expect(sh("rm -rf /", movers)).toBe(2);
@@ -599,13 +597,7 @@ test("round 3.1: a symlink is followed before a .. after it (real symlink)", () 
   mkdirSync(join(HOME, ".bb", "sub"), { recursive: true });
   mkdirSync(join(r3, "q"), { recursive: true });
   expect(
-    sh(
-      "ln -s ../../../home/.bb/sub q/l && echo x > q/l/../agents/f",
-      movers,
-      false,
-      r3,
-      realConf,
-    ),
+    sh("ln -s ../../../home/.bb/sub q/l && echo x > q/l/../agents/f", movers, false, r3, realConf),
   ).toBe(2);
   // A dangling link: a write through it lands at its target.
   symlinkSync(join(HOME, ".bb", "agents", "lead", "new.md"), join(r3, "dangling"));

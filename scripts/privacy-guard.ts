@@ -134,9 +134,21 @@ export function publicFiles(root = repoRoot()): string[] {
     .filter((f) => f && !SKIP_FILE(f) && existsSync(join(root, f)));
 }
 
+/**
+ * Reviews, audits, ensemble reports, session logs and plans belong in .dev/
+ * (local, never in git): they name the owner's agents, threads and machines
+ *. A dated file or one named like a report under docs/ is a hit.
+ */
+export const REPORT_FILE =
+  /^docs\/(?:internal\/|.*\d{4}-\d{2}-\d{2}[^/]*$|[^/]*(?:audit|ensemble|report|session|transcript|-plan)[^/]*$)/i;
+
 /** A file's own name and path are public too. */
-const scanName = (f: string, values: readonly string[]) =>
-  scanText(`${f} (file name)`, f, values, []);
+const scanName = (f: string, values: readonly string[]) => [
+  ...scanText(`${f} (file name)`, f, values, []),
+  ...(REPORT_FILE.test(f)
+    ? [`${f}: a review, audit or report; keep it in .dev/, outside git`]
+    : []),
+];
 
 export function scanTree(root = repoRoot(), values = privateValues(root)): string[] {
   const all = git(root, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"])
