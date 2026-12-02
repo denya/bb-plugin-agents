@@ -191,3 +191,31 @@ test("Security on e5e9a950: writing code that names the hook's folder; Finder's 
   );
   expect(sh(`osascript -e 'tell application "Finder" to activate'`)).toBeNull();
 });
+
+test("Security on e5e9a950 (second report, R1): xargs rm fed by a listing of the work's own place; find -exec sed", () => {
+  const U = "/u-r4b";
+  const confU = { ...conf, home: U, repo: `${U}/code/x`, agentsRoot: `${U}/.bb/agents` };
+  const atU = (command: string) =>
+    decide(
+      { tool_name: "Bash", tool_input: { command }, cwd: `${U}/work` } as never,
+      confU as never,
+      () => worker as never,
+      {
+        projectId: "q",
+        env: { BB_THREAD_ID: "thr_me1234" },
+      },
+    );
+  for (const c of [
+    "ls *.log | xargs rm",
+    "find . -name '*.log' | xargs rm",
+    "find ~/Documents -name '*.md' -exec sed -i '' s/a/b/ {} +",
+  ])
+    expect([c, atU(c)]).toEqual([c, null]);
+  for (const c of [
+    "ls ~/Documents | xargs rm",
+    "cd ~/Documents && ls | xargs rm",
+    "find ~/Documents -name x -print0 | xargs -0 rm",
+    "cat list.txt | xargs rm",
+  ])
+    expect([c, atU(c)]).toEqual([c, expect.stringMatching(/cannot be undone/)]);
+});
