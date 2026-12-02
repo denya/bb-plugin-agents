@@ -2182,15 +2182,28 @@ export class Runtime {
       }
     } else if (o.status === "failed") {
       const turnKey = who.turnEntryId === undefined ? fd.turnEntryId : who.turnEntryId;
-      if (!(await this.deskFailover(slug, threadId, o, turnKey ?? null)))
+      if (!(await this.deskFailover(slug, threadId, o, turnKey ?? null))) {
+        // AGT-122: a Retry that fails again shows a new line with its attempt,
+        // not the same one (a retried turn may keep its id).
+        const before = turnKey
+          ? this.store
+              .view(slug)
+              .filter(
+                (e) =>
+                  e.kind === "notice" &&
+                  e.action === "retry-front-desk" &&
+                  e.retryEntry === turnKey,
+              ).length
+          : 0;
         await this.append(slug, {
           kind: "notice",
           level: "error",
-          text: `The agent's turn failed${o.error ? `: ${scrub(o.error).slice(0, 300)}` : "."}`,
+          text: `The agent's turn failed${before ? ` again (attempt ${before + 1})` : ""}${o.error ? `: ${scrub(o.error).slice(0, 300)}` : "."}`,
           action: "retry-front-desk",
           ...(turnKey ? { retryEntry: turnKey } : {}),
-          eventKey: `${threadId}:${o.turnId}:failed`,
+          eventKey: `${threadId}:${o.turnId}:failed:${o.seq}`,
         });
+      }
     } else if (o.status === "interrupted") {
       await this.append(slug, {
         kind: "notice",

@@ -204,6 +204,11 @@ export const rpcContract = defineRpcContract({
     input: z.object({ slug }).strict(),
     output: z.object({ deleted: z.literal(true) }),
   },
+  /** AGT-122: Restore from the page right after a delete (the agent comes back archived). */
+  "agents.restore": {
+    input: z.object({ slug }).strict(),
+    output: z.object({ restored: z.literal(true) }),
+  },
   "chat.list": {
     input: z
       .object({

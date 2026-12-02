@@ -527,10 +527,11 @@ export function Composer({
       // An IME commit on an iPad: BB lets it through once, then Enter counts again.
       compositionEndAt.current = Number.NEGATIVE_INFINITY;
     } else if (e.key === "Escape" && !voice) {
-      // As in BB: Escape leaves the box; with an empty box it first drops the reply.
+      // Escape drops the reply; it never leaves the box: BB takes an Escape the
+      // box lets through as «leave Agents» (AGT-122).
       e.preventDefault();
-      if (!text && reply) setReply(null);
-      else e.currentTarget.blur();
+      e.stopPropagation();
+      if (reply) setReply(null);
     }
   };
 

@@ -1247,6 +1247,11 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       return { ok: true as const };
     },
     "agents.delete": ({ slug }) => deleteAgent(rt, requireSlug(slug)),
+    "agents.restore": async ({ slug }) => {
+      if (!store.deleted().includes(slug)) throw new Error("No deleted agent by that name.");
+      await restoreAgent(rt, slug);
+      return { restored: true as const };
+    },
     "chat.list": (input) => chatList(rt, { ...input, slug: requireSlug(input.slug) }),
     "chat.send": async (input) =>
       rt.chatSend(requireSlug(input.slug), {

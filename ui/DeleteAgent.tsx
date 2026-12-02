@@ -6,6 +6,7 @@ import { useState } from "react";
 import { Icon } from "@/components/ui/icon";
 import type { rpcContract } from "../contract.ts";
 import type { AgentSummary } from "../lib/ops.ts";
+import { setLastDeleted } from "./lastDeleted.ts";
 import { errorText, PANEL_ID } from "./shared.ts";
 
 const btn =
@@ -25,6 +26,7 @@ export function DeleteAgent({ agent }: { agent: AgentSummary }) {
     setError(null);
     try {
       await rpc.call("agents.delete", { slug: agent.slug });
+      setLastDeleted({ slug: agent.slug, name: agent.name });
       navigate.toPluginPanel(PANEL_ID, { subPath: "", replace: true });
     } catch (err) {
       setError(errorText(err));
@@ -38,7 +40,7 @@ export function DeleteAgent({ agent }: { agent: AgentSummary }) {
           <legend className="sr-only">Confirm delete</legend>
           <p className="text-xs">
             Delete «{agent.name}»? It disappears from every list, and its routines never run again.
-            Its files stay on disk; <code>bb agents restore {agent.slug}</code> brings it back.
+            Its files stay on disk: the agents list offers Restore right after.
           </p>
           <div className="mt-2 flex flex-wrap gap-2">
             <button
