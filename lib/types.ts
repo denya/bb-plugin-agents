@@ -692,6 +692,14 @@ export interface Settings {
   routineRunsPerDay: number;
   /** Probes (lib/probes.ts): checks without a model, per agent in 24 h (a sanity cap). */
   probesPerAgentDay: number;
+  /** AGT-27: the scout reads a probe's new messages: off, shadow (records only) or on (filters runs). */
+  scoutMode: "off" | "shadow" | "on";
+  /** AGT-27: the scout's model, provider/model. */
+  scoutModel: string;
+  /** AGT-27: scout calls per agent in 24 hours. */
+  scoutPerAgentDay: number;
+  /** AGT-27: a message for work already open goes to that work (needs scoutMode on). */
+  scoutRoute: boolean;
   /** Runs started by probes, per agent in 24 h (outside routineRunsPerAgentDay). */
   probeWakesPerAgentDay: number;
   /** Runs started by probes, all agents in 24 h: at most this. */

@@ -745,3 +745,109 @@ test("B-183: a probe check and a probe run land in metrics.jsonl with codes only
   expect(runLine).toMatchObject({ cause: "clock", desk: run.wake });
   expect(JSON.stringify(lines)).not.toContain("synthetic");
 });
+
+// AGT-27: the scout between a probe's find and its run. Synthetic texts only.
+describe("AGT-27 scout", () => {
+  const LINE = /^- id (\S+) · chat «[^»]*» · from .*? · \S+: (.*)$/;
+  /** A fake scout: «спасибо» is noise, the rest matters; a repeat («ещё») continues the newest listed work. */
+  function fakeScout(rt: Runtime, calls: string[], outage = false) {
+    rt.scout = async (_rt, prompt) => {
+      calls.push(prompt);
+      if (outage) return { outage: "timeout", model: "fake", ms: 1 };
+      const works = [...prompt.matchAll(/^- (t_\w+) \(agent s,/gm)].map((m) => m[1]);
+      const out = prompt
+        .split("\n")
+        .map((l) => LINE.exec(l))
+        .filter((m): m is RegExpExecArray => !!m)
+        .map((m) => ({
+          id: m[1],
+          relevant: !/спасибо/i.test(m[2] ?? ""),
+          agent: null,
+          work: /ещё/i.test(m[2] ?? "") ? (works[0] ?? null) : null,
+        }));
+      return { text: JSON.stringify(out), model: "fake", ms: 1 };
+    };
+  }
+  async function scoutSetup(mode: "on" | "shadow", route = false) {
+    const f = await setup();
+    f.rt.settings = { ...f.rt.settings, scoutMode: mode, scoutRoute: route };
+    const sent: string[] = [];
+    (
+      f.rt.sdk.threads as unknown as {
+        send: (a: { input: Array<{ text: string }> }) => Promise<unknown>;
+      }
+    ).send = async (a) => {
+      sent.push(a.input[0]?.text ?? "");
+      return { queuedMessageId: null };
+    };
+    f.tg.add(100, 1, T0 - HOUR);
+    await f.tg.touch(T0);
+    await saveWatcher(
+      f.rt,
+      { sources: [{ kind: "tg-archive", path: f.tg.path, chatIds: [100] }] },
+      T0,
+    );
+    return { ...f, sent };
+  }
+
+  test("on: an irrelevant message starts no run; a relevant one does; no text is stored", async () => {
+    const f = await scoutSetup("on");
+    const calls: string[] = [];
+    fakeScout(f.rt, calls);
+    f.tg.add(100, 2, T0 + MINUTE, 0, "Спасибо!");
+    await f.tg.touch(T0 + 4 * MINUTE);
+    await sweepProbes(f.rt, T0 + 5 * MINUTE);
+    expect(calls).toHaveLength(1);
+    expect(f.spawned).toHaveLength(0);
+    expect((await probeOf(f.rt)).cursor[`tg:${f.tg.path}:100`]).toBe("2");
+    f.tg.add(100, 3, T0 + 10 * MINUTE, 0, "Пришлите счёт на оплату визы, пожалуйста");
+    await f.tg.touch(T0 + 14 * MINUTE);
+    await sweepProbes(f.rt, T0 + 15 * MINUTE);
+    expect(f.spawned).toHaveLength(1);
+    const p = await probeOf(f.rt);
+    expect(p.scouted?.map((m) => [m.k, m.v])).toEqual([
+      ["100|2", "no"],
+      ["100|3", "yes"],
+    ]);
+    const disk = await readFile(join(f.rt.store.dir("s"), "probes.json"), "utf8");
+    expect(disk).not.toContain("Спасибо");
+    expect(disk).not.toContain("оплату");
+  });
+
+  test("on with routing: a repeat about the same work goes to that work, no second run", async () => {
+    const f = await scoutSetup("on", true);
+    fakeScout(f.rt, []);
+    f.tg.add(100, 2, T0 + MINUTE, 0, "Пришлите счёт на оплату визы");
+    await f.tg.touch(T0 + 4 * MINUTE);
+    await sweepProbes(f.rt, T0 + 5 * MINUTE);
+    expect(f.spawned).toHaveLength(1);
+    const run = routineTasks(f.rt)[0] as Task;
+    await finish(f.rt, run);
+    run.finishedAt = at(T0 + 8 * MINUTE);
+    f.tg.add(100, 3, T0 + 12 * MINUTE, 0, "И ещё про оплату визы: сумма та же?");
+    await f.tg.touch(T0 + 16 * MINUTE);
+    await sweepProbes(f.rt, T0 + 20 * MINUTE);
+    expect(f.spawned).toHaveLength(1);
+    expect(routineTasks(f.rt)).toHaveLength(1);
+    expect(f.sent.at(-1)).toContain("message 100|3");
+    expect(f.sent.at(-1)).not.toContain("сумма");
+    expect(run.authorised).toEqual([]);
+    expect(run.fromRoutine).toBe(true);
+  });
+
+  test("on: an outage fires the run as before; shadow records and still fires", async () => {
+    const down = await scoutSetup("on");
+    fakeScout(down.rt, [], true);
+    down.tg.add(100, 2, T0 + MINUTE, 0, "Спасибо!");
+    await down.tg.touch(T0 + 4 * MINUTE);
+    await sweepProbes(down.rt, T0 + 5 * MINUTE);
+    expect(down.spawned).toHaveLength(1);
+    const shadow = await scoutSetup("shadow");
+    fakeScout(shadow.rt, []);
+    shadow.tg.add(100, 2, T0 + MINUTE, 0, "Спасибо!");
+    await shadow.tg.touch(T0 + 4 * MINUTE);
+    await sweepProbes(shadow.rt, T0 + 5 * MINUTE);
+    expect(shadow.spawned).toHaveLength(1);
+    expect((await probeOf(shadow.rt)).scouted?.[0]).toMatchObject({ k: "100|2", v: "no" });
+  });
+});

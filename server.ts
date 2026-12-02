@@ -335,6 +335,32 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       default: 1500,
       experimental_schema: z.number().int().min(1).max(5000),
     },
+    scoutMode: {
+      type: "select",
+      label: "Scout of probe messages",
+      description:
+        "A cheap model reads the new messages a probe found: is it worth acting on, for which agent, and is there work already on it. shadow: it only records its view, every run starts as before; on: messages it calls irrelevant start no run; off: not used.",
+      options: ["shadow", "on", "off"],
+      default: "shadow",
+    },
+    scoutModel: {
+      type: "string",
+      label: "Scout: provider/model",
+      default: "claude-code/claude-haiku-5-5",
+    },
+    scoutPerAgentDay: {
+      type: "number",
+      label: "Scout calls per agent in 24 hours",
+      default: 200,
+      experimental_schema: z.number().int().min(1).max(5000),
+    },
+    scoutRoute: {
+      type: "boolean",
+      label: "Scout: send a message to work already on it",
+      description:
+        "With the scout on: a message about work that is open or finished in the last two days goes to that work as a new step with no approvals, instead of a new run.",
+      default: false,
+    },
     probesPerAgentDay: {
       type: "number",
       label: "Probe checks per agent in 24 hours",
@@ -450,6 +476,12 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     routineRunsPerAgentDay: Number(v.routineRunsPerAgentDay ?? 30),
     routineRunsPerDay: Number(v.routineRunsPerDay ?? 60),
     probesPerAgentDay: Number(v.probesPerAgentDay ?? 2000),
+    scoutMode: (["off", "shadow", "on"].includes(String(v.scoutMode))
+      ? String(v.scoutMode)
+      : "shadow") as "off" | "shadow" | "on",
+    scoutModel: String(v.scoutModel ?? "claude-code/claude-haiku-5-5").trim(),
+    scoutPerAgentDay: Number(v.scoutPerAgentDay ?? 200),
+    scoutRoute: v.scoutRoute === true,
     probeWakesPerAgentDay: Number(v.probeWakesPerAgentDay ?? 96),
     probeWakesCeilingDay: Number(v.probeWakesCeilingDay ?? 1500),
     whatsappMessagesDb: String(v.whatsappMessagesDb ?? "").trim(),

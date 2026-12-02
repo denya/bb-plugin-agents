@@ -271,7 +271,44 @@ export function usedTool(rows: readonly EventRowLike[]): string | null {
  * no tools, archived after. Also used by the approval check (lib/delegate.ts).
  */
 export async function runCheck(rt: Runtime, prompt: string, title: string): Promise<VerifyOutcome> {
-  const s = rt.settings;
+  const o = await runPrompt(rt, prompt, title);
+  if ("tool" in o)
+    // Fail closed: a tool call in a check is a failed check, not an outage
+    // (an outage lets some sends through: policy()).
+    return {
+      verdict: { ok: false, reason: `The check used a tool (${o.tool}).` },
+      model: o.model,
+      ms: o.ms,
+    };
+  if ("outage" in o) return o;
+  return { verdict: parseVerdict(o.text), model: o.model, ms: o.ms };
+}
+
+export type PromptOutcome =
+  | { text: string; model: string; ms: number }
+  | { outage: string; model: string; ms: number }
+  | { tool: string; model: string; ms: number };
+
+/**
+ * One turn on a fresh hidden thread, no tools, archived after: the raw answer.
+ * The checker model by default; AGT-27's scout passes its own.
+ */
+export async function runPrompt(
+  rt: Runtime,
+  prompt: string,
+  title: string,
+  pick?: { provider: string; model: string; reasoning: string | null },
+): Promise<PromptOutcome> {
+  const base = rt.settings;
+  const s = pick
+    ? {
+        ...base,
+        verifierProvider: pick.provider,
+        verifierModel: pick.model,
+        verifierReasoning: pick.reasoning ?? "",
+        verifierServiceTier: "",
+      }
+    : base;
   const model = `${s.verifierProvider}/${s.verifierModel}`;
   const start = Date.now();
   const deadline = start + s.verifierTimeoutSec * 1000;
@@ -325,17 +362,11 @@ export async function runCheck(rt: Runtime, prompt: string, title: string): Prom
       const tool = usedTool(rows);
       if (tool) {
         await rt.sdk.threads.stop({ threadId: thread.id }).catch(() => null);
-        // Fail closed: a tool call in a check is a failed check, not an outage
-        // (an outage lets some sends through: policy()).
-        return {
-          verdict: { ok: false, reason: `The check used a tool (${tool}).` },
-          model,
-          ms: ms(),
-        };
+        return { tool, model, ms: ms() };
       }
       const done = reduceTurns(rows)[0];
       if (!done) continue;
-      if (done.status === "completed") return { verdict: parseVerdict(done.text), model, ms: ms() };
+      if (done.status === "completed") return { text: done.text, model, ms: ms() };
       return {
         outage: `the check's turn ${done.status}${done.error ? `: ${cut(scrub(done.error), 80)}` : ""}`,
         model,

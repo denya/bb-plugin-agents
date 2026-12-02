@@ -78,6 +78,7 @@ import {
   spawnModeFor,
   syncSessionMode,
 } from "./permission.ts";
+import type { Scout } from "./probeScout.ts";
 import { probeRunCovered, probeRunKeys, recordTold, routineRunWakesDesk } from "./probes.ts";
 import {
   escalateQuestions,
@@ -155,7 +156,7 @@ import type {
   WakeDelivery,
 } from "./types.ts";
 import { notesLimitOf, OPEN_STATES } from "./types.ts";
-import { threadVerifier, type Verifier, verifierThreads } from "./verify.ts";
+import { runPrompt, threadVerifier, type Verifier, verifierThreads } from "./verify.ts";
 import { extractVis, MAX_VIS_FILE_BYTES, withoutVis, writeVisFiles } from "./vis.ts";
 import {
   capsAllow,
@@ -548,6 +549,15 @@ export class Runtime {
   approvalChecker: ApprovalChecker = threadApprovalChecker;
   /** B-148: the second check of an important result; tests put a fake here. */
   resultChecker: ResultChecker = threadResultChecker;
+  /** AGT-27: the scout of probe messages; tests put a fake here. */
+  scout: Scout = (rt, prompt) => {
+    const [provider = "", ...rest] = rt.settings.scoutModel.split("/");
+    return runPrompt(rt, prompt, "Agents · scout", {
+      provider,
+      model: rest.join("/"),
+      reasoning: "low",
+    });
+  };
   /** Whether an agent may answer a question of work it requested (B-142); tests put a fake here. */
   questionChecker: QuestionChecker = threadQuestionChecker;
 
