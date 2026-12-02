@@ -605,6 +605,8 @@ test("0.4.7: table functions without brackets (hidden columns) are refused too",
     "SELECT value FROM json_each WHERE json = '[1,2,3]'",
     "SELECT 1 FROM json_tree WHERE json = '{}'",
     "SELECT 1 FROM carray",
+    "SELECT value FROM jsonb_each WHERE json = '[1,2,3]'",
+    "SELECT 1 FROM messages a JOIN jsonb_tree j ON a.chat_id = j.key",
   ])
     expect(sqlReads(bad)).toBe(false);
 });
