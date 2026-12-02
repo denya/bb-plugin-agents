@@ -3544,6 +3544,8 @@ function bannedBy(raw: string, cwd = ""): { publish: boolean; people: boolean; d
     if (PUBLISH_CMD.test(t)) out.publish = true;
     if (PEOPLE_CMD.test(t)) out.people = true;
     if (DESTROY_CMD.test(t)) out.destroy = true;
+    // Security on e5e9a950 (medium): Finder's empty trash cannot be undone.
+    if (/\bosascript\b[\s\S]*\bempty\s+(the\s+)?trash\b/i.test(t)) out.destroy = true;
     const r = unwrap(seg);
     if (!r) continue;
     const at = /^(npx|bunx|pnpx)$/.test(r.name) ? r.args.findIndex((a) => !a.startsWith("-")) : -1;
@@ -3591,6 +3593,7 @@ function bannedBy(raw: string, cwd = ""): { publish: boolean; people: boolean; d
         try {
           bodies.push(readFileSync(isAbsolute(f) ? f : join(cwd || "/", f), "utf8"));
         } catch {}
+      if (bodies.some((b) => /\bempty\s+(the\s+)?trash\b/i.test(b))) out.destroy = true;
       if (
         bodies.some((b) =>
           /\b(Messages|Mail|iMessage|sms)\b[\s\S]*\bsend\b|\bsend\b[\s\S]*\b(Messages|Mail|iMessage|sms)\b/i.test(
@@ -4084,7 +4087,7 @@ const PROT_FRAG =
   /\/\.claude\/(hooks\/protect-plugin|settings(\.local)?\.json)|\/\.bb\/(agents-work|protect-plugin-who)|\/\.bb\/agents\/[^/'"\s]+\/(tasks|agent|routines)\.json/i;
 /** Code that writes, moves or deletes a file. */
 const CODE_WRITES =
-  /['"][wax]b?\+?['"]|write|append|symlink|dump|save|unlink|remove|rmtree|rename|truncate|chmod|replace|copy|move|\brm\s|\bmv\s|\bcp\s|\btee\b|>/i;
+  /['"][wax]b?\+?['"]|write|append|symlink|dump|save|unlink|rmSync|rmdir|rm_rf|remove_dir|chown|chflags|remove|rmtree|rename|truncate|chmod|replace|copy|move|\brm\s|\bmv\s|\bcp\s|\btee\b|>/i;
 /** Programs that only read the files they name (their outputs are judged apart). */
 const TAMPER_READERS =
   /^(cat|less|more|head|tail|grep|egrep|fgrep|rg|ag|diff|cmp|comm|sort|uniq|jq|yq|wc|file|stat|ls|fd|find|bat|md5|md5sum|shasum|sha1sum|sha256sum|xxd|od|hexdump|strings|cut|tr|column|nl|fold|expand|realpath|readlink|basename|dirname|echo|printf|test|\[|true|false|git|code|open)$/;
@@ -4462,6 +4465,9 @@ export function bashTamper(raw: string, cwd: string, home: string): boolean {
       // Code that only reads a protected file (print(open(...).read())) passes (R1).
       if (!CODE_WRITES.test(text)) continue;
       if (PROT_FRAG.test(text)) return true;
+      // Security on e5e9a950 (critical): writing code that names the hook's folder
+      // (rmSync, os.symlink, os.chmod on ~/.claude/hooks).
+      if (/\/\.claude\/hooks\/?['"\s),]|\/\.claude\/?['"\s),]/i.test(text)) return true;
       // A folder above one, glued into deleting code (rmtree(home + '/.claude/hooks')).
       if (
         above &&
