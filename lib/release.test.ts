@@ -37,6 +37,8 @@ test("the guard catches tailnet addresses, home paths and denylisted values", ()
   ).toEqual([]);
   expect(scan(`cd /${"Users"}/someone/code`)).toHaveLength(1);
   expect(scan("cd /Users/x/code")).toEqual([]);
+  expect(scan(`log at /${"private"}/tmp/claude-501/x`)).toHaveLength(1);
+  expect(scan(`disk /${"Volumes"}/Backup/x`)).toHaveLength(1);
   expect(scan("ssh Example-Laptop.local", ["example-laptop"])).toEqual([
     "f: a private value (14 chars)",
   ]);

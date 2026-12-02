@@ -15,12 +15,12 @@ import { unreadSummary } from "./unread.ts";
 
 type Rt = Awaited<ReturnType<typeof fakeRuntime>>["rt"];
 const w_roles = (rt: Rt, t: Task) =>
-  rt.roles.set(t.threadId as string, { slug: TINK, role: "worker", ref: t.ref });
+  rt.roles.set(t.threadId as string, { slug: BUILDER, role: "worker", ref: t.ref });
 type Outcome = (slug: string, task: Task, o: TurnOutcome) => Promise<void>;
 
 // Not sandbox agents: those never push, and this test counts pushes.
 const LEAD = "lead-b144";
-const TINK = "forge-b144";
+const BUILDER = "forge-b144";
 
 async function world() {
   const pushes: string[] = [];
@@ -58,7 +58,7 @@ async function world() {
   rt.settings.notifyNeedsYou = true;
   for (const [slug, name] of [
     [LEAD, "Lead"],
-    [TINK, "Forge"],
+    [BUILDER, "Forge"],
   ] as const)
     await rt.store.create(newAgentJson({ slug, name }), "Rules.");
   setReturnScheduler(() => undefined);
@@ -108,16 +108,16 @@ async function world() {
       needsYou: null,
       result: null,
       createdAt: new Date().toISOString(),
-      exchange: { id: `x_${ref}`, asker, depth: 1, chain: [asker, TINK], origin: "routine" },
+      exchange: { id: `x_${ref}`, asker, depth: 1, chain: [asker, BUILDER], origin: "routine" },
     } as unknown as Task;
-    if (asker === TINK) t.exchange = undefined;
-    rt.store.require(TINK).tasks.tasks.push(t);
+    if (asker === BUILDER) t.exchange = undefined;
+    rt.store.require(BUILDER).tasks.tasks.push(t);
     rt.store.require(LEAD).exchanges.items.push({
       id: `x_${ref}`,
-      to: TINK,
+      to: BUILDER,
       text: "build",
       depth: 1,
-      chain: [LEAD, TINK],
+      chain: [LEAD, BUILDER],
       wake: true,
       state: "sent",
       askedAt: new Date().toISOString(),
@@ -126,12 +126,12 @@ async function world() {
       root: "x_fixture",
       visited: [],
     });
-    await rt.store.saveTasks(TINK);
+    await rt.store.saveTasks(BUILDER);
     return t;
   };
   const ends = (t: Task, text: string) =>
-    rt.store.run(TINK, () =>
-      onOutcome(TINK, t, {
+    rt.store.run(BUILDER, () =>
+      onOutcome(BUILDER, t, {
         turnId: `u${Math.random()}`,
         status: "completed",
         text,
@@ -161,7 +161,7 @@ async function world() {
         },
       } as never,
     );
-    await rt.store.run(TINK, async () => undefined);
+    await rt.store.run(BUILDER, async () => undefined);
   };
   return { rt, pushes, sends, resolves, work, ends, card, fromForge };
 }
@@ -188,13 +188,13 @@ test("B-144: Lead's technical request to Forge: result, review and question go t
   expect(c.needsYou?.askedOf).toBe(LEAD);
   // Forge's chat keeps the cards, but nothing there is unread for the user.
   const cards = w.rt.store
-    .view(TINK)
+    .view(BUILDER)
     .filter((e): e is TaskEntry => e.kind === "task" && e.event !== "needs_you");
   expect(cards.map((e) => [e.event, e.returnedTo])).toEqual([
     ["result", "Lead"],
     ["review", "Lead"],
   ]);
-  expect(unreadSummary(w.rt.store.view(TINK), { cursor: null, ahead: [] }).count).toBe(0);
+  expect(unreadSummary(w.rt.store.view(BUILDER), { cursor: null, ahead: [] }).count).toBe(0);
 });
 
 test("B-144: when the asker is archived, the user is told as before", async () => {
@@ -207,7 +207,7 @@ test("B-144: when the asker is archived, the user is told as before", async () =
 
 test("B-144: Forge's own work still pushes its result to the user", async () => {
   const w = await world();
-  const own = await w.work(TINK);
+  const own = await w.work(BUILDER);
   await w.ends(own, "STATUS: done\nDone.");
   expect(w.pushes).toHaveLength(1);
 });
@@ -236,7 +236,7 @@ test("B-144 / W5: an approval card in Lead-requested work goes to Lead, zero pus
   expect(q?.sender.kind === "agent" && q.sender.returnOf?.kind).toBe("question");
   expect(q?.text).toContain('decision: "allow" or "deny"');
   // Nothing unread for the user in Forge's chat.
-  expect(unreadSummary(w.rt.store.view(TINK), { cursor: null, ahead: [] }).count).toBe(0);
+  expect(unreadSummary(w.rt.store.view(BUILDER), { cursor: null, ahead: [] }).count).toBe(0);
   // Lead decides it from the question's turn.
   startTurn(w.rt.store.require(LEAD).agent.frontDesk, q?.id ?? null);
   const id = t.needsYou?.questionId as string;
@@ -268,7 +268,7 @@ test("B-144 / W5: a worker that also ends with a question behind a routed card p
   await w.ends(t, "STATUS: question\nMay I push to main?");
   expect(w.pushes).toEqual([]);
   expect(t.needsYou).toMatchObject({ interactionId: "int_q1", askedOf: LEAD });
-  expect(unreadSummary(w.rt.store.view(TINK), { cursor: null, ahead: [] }).count).toBe(0);
+  expect(unreadSummary(w.rt.store.view(BUILDER), { cursor: null, ahead: [] }).count).toBe(0);
 });
 
 test("B-144 / W5: a card about money goes to the user once; Lead's allow is refused", async () => {
@@ -297,13 +297,13 @@ test("B-144 / W5: an unanswered card is denied after 20 min, never pushed; own w
   const t = await w.work(LEAD);
   await w.card(t, "int_s1", "bun run build");
   const at = Date.parse(t.needsYou?.askedOfAt as string);
-  await w.rt.store.run(TINK, () => escalateQuestions(w.rt, TINK, at + CARD_DENY_MS - 1));
+  await w.rt.store.run(BUILDER, () => escalateQuestions(w.rt, BUILDER, at + CARD_DENY_MS - 1));
   expect(w.resolves).toEqual([]);
-  await w.rt.store.run(TINK, () => escalateQuestions(w.rt, TINK, at + CARD_DENY_MS));
+  await w.rt.store.run(BUILDER, () => escalateQuestions(w.rt, BUILDER, at + CARD_DENY_MS));
   expect(w.resolves.map((r) => r.resolution)).toEqual([{ decision: "deny" }]);
   expect(t.state).toBe("running");
   expect(w.pushes).toEqual([]);
-  const own = await w.work(TINK);
+  const own = await w.work(BUILDER);
   await w.card(own, "int_o1", "bun run build");
   expect(w.pushes).toHaveLength(1);
 });

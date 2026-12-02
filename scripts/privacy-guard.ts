@@ -45,6 +45,7 @@ const NEUTRAL_ADDRESSES = new Set(["100.64.0.0", "100.100.100.100"]);
 
 export const GENERIC: { why: string; re: RegExp; skip?: (m: string) => boolean }[] = [
   { why: "a home directory path", re: /\/Users\/(?!x\/)[A-Za-z]|\/home\/[a-z]+\//g },
+  { why: "a local session or volume path", re: /\/private\/tmp\/claude|\/Volumes\/[A-Za-z]/g },
   { why: "a personal mail address", re: /[A-Za-z0-9._%+-]+@(gmail|yandex|mail|icloud)\.[a-z]+/gi },
   { why: "a real tailnet host", re: /\btail[0-9a-f]{6,}\.ts\.net/gi },
   {
@@ -290,9 +291,16 @@ export function scanHistory(
     }
   };
   // rev-list options (--not, --remotes=…) pass through to the commit scan only.
-  const opts = refs.filter((r) => r.startsWith("--"));
+  // --name=<ref>: a name the push writes on the remote, checked as text only.
+  const nameOnly = refs.filter((r) => r.startsWith("--name=")).map((r) => r.slice(7));
+  const opts = refs.filter((r) => r.startsWith("--") && !r.startsWith("--name="));
   const names = refs.filter((r) => !r.startsWith("--"));
   const hits = scanRange([...names.filter(exists), ...opts], root, values);
+  for (const ref of nameOnly) {
+    hits.push(...scanText(`remote ref ${ref}`, ref, values, []));
+    if (/(?:^|[/_-])thr_[a-z0-9]{10}\b/.test(ref))
+      hits.push(`remote ref ${ref}: a BB thread id in a ref name`);
+  }
   for (const ref of names) {
     hits.push(...scanText(`ref ${ref}`, ref, values, []));
     if (/(?:^|[/_-])thr_[a-z0-9]{10}\b/.test(ref))

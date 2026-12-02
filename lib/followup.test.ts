@@ -1,6 +1,6 @@
 // Follow-ups go to the work they continue (agents_task_tell), not to new workers.
-// The replay keeps the timings and shape of a real burst (Movers agent,
-// 2026-11-29 23:30 – 00:23 UTC, nine tasks on one client); names are synthetic.
+// The replay keeps the timings and shape of a burst of nine tasks on one
+// client; names are synthetic.
 
 import { describe, expect, test } from "bun:test";
 import { fakeRuntime, startTurn } from "./fakes.ts";
@@ -48,8 +48,7 @@ function task(over: Partial<Task> & { ref: string; title: string; brief: string 
   } as Task;
 }
 
-const KIT =
-  "/Users/x/Library/Mobile Documents/com~apple~CloudDocs/Inbox/Nora card photos 2026-11-30/";
+const KIT = "/Users/x/docs/case-a 2026-11-30/";
 const FOOTER =
   "\n\n---\nYour workspace is shared with other work of this agent.\nAuthorised outside actions: none";
 
@@ -60,14 +59,14 @@ const BURST: Array<[number, number, string, string, string]> = [
     6.2,
     "c_37",
     "@nora_q: kit for the photo appointment — form, fee form, case folder",
-    "Goal: prepare the document kit for the photo appointment for client Telegram @nora_q. Resolve @nora_q to the case folder 01_02_NORA_Q_RENEW and the Notion card. Fill form A-1 for both family members.",
+    "Goal: prepare the document kit for the photo appointment for client Telegram @nora_q. Resolve @nora_q to the case folder CASE_A_RENEW and the Notion card. Fill form A-1 for both family members.",
   ],
   [
     13.5,
     20,
     "c_56",
-    "@nora_q: finished card kit in the iCloud Inbox + what is missing",
-    `Context: for the family of client Nora (@nora_q) a card kit was built in the case folder 01_02_NORA_Q_RENEW (form A-1 with [PENDIENTE] fields). Copy it to ${KIT} and say what is missing.`,
+    "@nora_q: finished card kit in the inbox folder + what is missing",
+    `Context: for the family of client Nora (@nora_q) a card kit was built in the case folder CASE_A_RENEW (form A-1 with [TODO] fields). Copy it to ${KIT} and say what is missing.`,
   ],
   [
     23.6,
@@ -88,21 +87,21 @@ const BURST: Array<[number, number, string, string, string]> = [
     49.4,
     "c_88",
     "Nora card: rename folders and files in English",
-    `Goal: rename the card document set of Nora's family (Vera and Tom) in ${KIT} to English names, following case folder 01_02_NORA_Q_RENEW.`,
+    `Goal: rename the card document set of Nora's family (Vera and Tom) in ${KIT} to English names, following case folder CASE_A_RENEW.`,
   ],
   [
     50.1,
     52.6,
     "c_102",
     "Nora card: drop the old cards, ZIP it and send it to Nora",
-    `Goal: update Nora's card kit in ${KIT}, zip it and send the zip to Nora in Telegram. Case folder 01_02_NORA_Q_RENEW.`,
+    `Goal: update Nora's card kit in ${KIT}, zip it and send the zip to Nora in Telegram. Case folder CASE_A_RENEW.`,
   ],
   [
     52.9,
     60,
     "c_109",
     "Nora card: check the ZIP in the chat and the address record question",
-    "Context: client Nora (@nora_q). A previous worker reported sending «Nora card docs.zip» to the chat. Check it is there; check whether Vera's address on the old card matches. Case folder 01_02_NORA_Q_RENEW.",
+    "Context: client Nora (@nora_q). A previous worker reported sending «Nora card docs.zip» to the chat. Check it is there; check whether Vera's address on the old card matches. Case folder CASE_A_RENEW.",
   ],
   [
     54,
@@ -121,7 +120,7 @@ function stateAt(list: Task[], minute: number): Task[] {
   });
 }
 
-describe("replay of a real burst", () => {
+describe("replay of a burst", () => {
   const built: Task[] = BURST.map(([c, f, turn, title, brief], i) =>
     task({
       ref: `t_b${i}`,
@@ -168,7 +167,7 @@ describe("replay of a real burst", () => {
       {
         title: "Lena card: download fee form 510-020 as PDF",
         brief:
-          "Context: the card kit for client Lena (@lena_r), case folder 03_04_LENA_R_RENEW. Fill form A-1 and fee form 510-020, check Notion and Telegram.",
+          "Context: the card kit for client Lena (@lena_r), case folder CASE_B_RENEW. Fill form A-1 and fee form 510-020, check Notion and Telegram.",
         kind: "other",
         where: { mode: "read", path: "/repo" },
       },
@@ -183,14 +182,14 @@ describe("findFollowupTarget exemptions", () => {
   const prev = task({
     ref: "t_prev",
     title: "Nora card: rename the files in English",
-    brief: `Rename Nora's card kit in ${KIT}, case folder 01_02_NORA_Q_RENEW.`,
+    brief: `Rename Nora's card kit in ${KIT}, case folder CASE_A_RENEW.`,
     turn: "c_1",
     finishedAt: at(10),
     matter: { key: "nora card", title: "Nora card", uses: 1, lastUseAt: at(10) },
   });
   const args = {
     title: "Nora card: zip the kit and send it",
-    brief: `Zip Nora's card kit in ${KIT} (case folder 01_02_NORA_Q_RENEW) and send it.`,
+    brief: `Zip Nora's card kit in ${KIT} (case folder CASE_A_RENEW) and send it.`,
     kind: "other",
     where: { mode: "read", path: "/repo" },
   };
@@ -272,9 +271,9 @@ describe("findFollowupTarget exemptions", () => {
 
 test("anchors: handles, names, ids and path ends; not sentence starts or boilerplate", () => {
   const a = anchors(
-    `Goal: rename files for client Nora (@nora_q). Read CLAUDE.md first. Folder ${KIT} case 01_02_NORA_Q_RENEW, fee form 510-020.`,
+    `Goal: rename files for client Nora (@nora_q). Read CLAUDE.md first. Folder ${KIT} case CASE_A_RENEW, fee form 510-020.`,
   );
-  for (const w of ["@nora_q", "nora", "01_02_nora_q_renew", "510-020", "2026-11-30"])
+  for (const w of ["@nora_q", "nora", "case_a_renew", "510-020", "2026-11-30"])
     expect([...a].some((x) => x.startsWith(w.slice(0, 6)))).toBe(true);
   expect(a.has("goal")).toBe(false);
   expect(a.has("read")).toBe(false);
@@ -324,7 +323,7 @@ describe("state block: finished work stays visible with what it is about", () =>
 describe("agents_task_start and agents_task_tell", () => {
   const brief = {
     title: "Nora card: zip the kit and send it",
-    brief: `Zip Nora's card kit in ${KIT} (case folder 01_02_NORA_Q_RENEW) and send it.`,
+    brief: `Zip Nora's card kit in ${KIT} (case folder CASE_A_RENEW) and send it.`,
     kind: "other" as const,
     where: { mode: "scratch" as const },
   };
@@ -332,7 +331,7 @@ describe("agents_task_start and agents_task_tell", () => {
     task({
       ref: "t_prev",
       title: "Nora card: rename the files in English",
-      brief: `Rename Nora's card kit in ${KIT}, case folder 01_02_NORA_Q_RENEW.`,
+      brief: `Rename Nora's card kit in ${KIT}, case folder CASE_A_RENEW.`,
       turn: "c_000001",
       where: { mode: "scratch" },
       createdAt: new Date(Date.now() - 10 * 60_000).toISOString(),

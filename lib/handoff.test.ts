@@ -13,7 +13,7 @@ type Rt = Awaited<ReturnType<typeof fakeRuntime>>["rt"];
 type Outcome = (slug: string, task: Task, o: TurnOutcome) => Promise<void>;
 const LEAD = "lead-b181";
 const DES = "designer-b181";
-const TINK = "forge-b181";
+const BUILDER = "forge-b181";
 
 async function world(handoff: string, ownWork = false) {
   const { rt } = await fakeRuntime({
@@ -25,7 +25,7 @@ async function world(handoff: string, ownWork = false) {
   for (const [slug, name] of [
     [LEAD, "Lead"],
     [DES, "Designer"],
-    [TINK, "Forge"],
+    [BUILDER, "Forge"],
   ] as const)
     await rt.store.create(newAgentJson({ slug, name }), "Rules.");
   setReturnScheduler(() => undefined);
@@ -97,25 +97,25 @@ async function world(handoff: string, ownWork = false) {
 }
 
 test("B-188: Designer's own work names Forge: its result reaches Forge as an ask", async () => {
-  const { rt, task, notices } = await world(TINK, true);
-  const inForge = rt.store.view(TINK).filter((e): e is UserEntry => e.kind === "user");
+  const { rt, task, notices } = await world(BUILDER, true);
+  const inForge = rt.store.view(BUILDER).filter((e): e is UserEntry => e.kind === "user");
   expect(inForge).toHaveLength(1);
   expect(inForge[0]?.text).toContain("the card footer breaks inside words");
   const sender = inForge[0]?.sender as Extract<UserEntry["sender"], { kind: "agent" }>;
   expect(sender.slug).toBe(DES);
-  expect(sender.exchange.chain).toEqual([DES, TINK]);
+  expect(sender.exchange.chain).toEqual([DES, BUILDER]);
   expect(sender.exchange.depth).toBe(1);
   // B-196: a worker's result is data, not a clean request.
   expect(sender.exchange).toMatchObject({ origin: "wake", tainted: true });
   const item = rt.store.require(DES).exchanges.items[0];
-  expect(item).toMatchObject({ to: TINK, wake: false });
+  expect(item).toMatchObject({ to: BUILDER, wake: false });
   expect(notices().at(-1)?.text).toBe("«UI check of 0.2.61» was passed to «Forge».");
   expect(task.handoff).toBeNull();
 });
 
 test("red alerts: work done for Lead names Forge: the result goes back to Lead with a line naming Forge, no refusal", async () => {
-  const { rt, notices, metrics } = await world(TINK);
-  expect(rt.store.view(TINK).filter((e) => e.kind === "user")).toHaveLength(0);
+  const { rt, notices, metrics } = await world(BUILDER);
+  expect(rt.store.view(BUILDER).filter((e) => e.kind === "user")).toHaveLength(0);
   expect(notices().at(-1)).toMatchObject({
     level: "info",
     text: "«UI check of 0.2.61» goes back to «Lead» with its result, naming «Forge».",
@@ -145,16 +145,16 @@ test("red alerts: a hand-off to the agent that asked for the work is quiet: no n
 });
 
 test("B-219: a hand-off that goes through writes no refusal metric", async () => {
-  const { metrics } = await world(TINK, true);
+  const { metrics } = await world(BUILDER, true);
   expect(metrics.filter((m) => m.kind === "refusal")).toHaveLength(0);
 });
 
 test("red alerts: a routine run's result stays with its agent, quietly", async () => {
   const { planHandoff } = await import("./handoffPlan.ts");
   const routine = { routine: { id: "rt_x" }, exchange: undefined } as never;
-  expect(planHandoff(DES, routine, TINK)).toEqual({ kind: "stay", why: "routine" });
+  expect(planHandoff(DES, routine, BUILDER)).toEqual({ kind: "stay", why: "routine" });
   const born = { fromRoutine: true } as never;
-  expect(planHandoff(DES, born, TINK)).toEqual({ kind: "stay", why: "routine" });
+  expect(planHandoff(DES, born, BUILDER)).toEqual({ kind: "stay", why: "routine" });
 });
 
 test("red alerts: old «was not passed to» error notices are shown grey; real faults stay red", async () => {
@@ -175,7 +175,7 @@ test("B-196: a routine run's result is not handed on", async () => {
   const out = await ask(
     rt,
     DES,
-    { agent: TINK, request: "x", wake: false },
+    { agent: BUILDER, request: "x", wake: false },
     { handoff: { ref: "t_r", routine: { id: "rt_x" } } as never },
   );
   expect(JSON.stringify(out)).toContain("routine run");

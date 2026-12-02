@@ -51,7 +51,7 @@ async function failing(status: number, message: string, turn: string | null = "c
 }
 
 const brief = {
-  title: "Разбор: почему кейс Тима (TIE) не вышел с первого раза",
+  title: "Разбор: почему заказ 42 не вышел с первого раза",
   brief: "Review.",
   kind: "text" as const,
   where: { mode: "scratch" as const },
