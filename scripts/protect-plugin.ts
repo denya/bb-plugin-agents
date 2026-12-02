@@ -904,7 +904,14 @@ function globRe(pattern: string): RegExp {
   try {
     return new RegExp(`^${re}$`);
   } catch {
-    return /^.*$/;
+    // Security on 751a771d (low, R1): a bracket RegExp rejects is read as text.
+    const lit = pattern
+      .split(/(\*|\?)/)
+      .map((p) =>
+        p === "*" ? "[^/]*" : p === "?" ? "[^/]" : p.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&"),
+      )
+      .join("");
+    return new RegExp(`^${lit}$`);
   }
 }
 
@@ -4009,6 +4016,24 @@ export function tamperHit(what: string, home: string): boolean {
 }
 
 /**
+ * Security on 751a771d (critical): the file a redirect word writes, in every form the
+ * shell takes (>, >>, >|, <>, &>, &>>, >&file, glued or apart). undefined: the word is
+ * no write redirect; null: it looks like one the hook cannot read.
+ */
+export function redirWrite(w: string, next: string | undefined): string | null | undefined {
+  // Only a word that starts as a redirect is one (SQL's <> inside quotes is text).
+  if (!/[<>]/.test(w) || !/^[0-9]*[<>&]/.test(w)) return undefined;
+  const m = /^([0-9]*|&)(>>?&|&>>?|>>?\|?|<>)(.*)$/.exec(w);
+  if (!m) return /^[0-9]*<{1,3}[^>]*$/.test(w) || /^[0-9]*<&/.test(w) ? undefined : null;
+  const op = m[2] as string;
+  const rest = m[3] as string;
+  const tgt = rest || (next ?? "");
+  // >&2, 2>&1, >&- duplicate or close a descriptor: no file.
+  if (op.endsWith("&") && /^([0-9]+|-)$/.test(tgt)) return undefined;
+  return tgt || null;
+}
+
+/**
  * A pipe of programs that only read, plus tee and redirects: the files it writes
  * (null when some segment does more than read).
  */
@@ -4018,9 +4043,9 @@ export function readPipeTargets(raw: string): string[] | null {
   const targets: string[] = [];
   const pure = segs.every((g) => {
     for (let k = 0; k < g.length; k++) {
-      const w = g[k] as string;
-      if (/^[0-9&]*>>?$/.test(w)) targets.push(g[k + 1] ?? "");
-      else if (/^[0-9&]*>>?[^&]/.test(w)) targets.push(w.replace(/^[0-9&]*>>?/, ""));
+      const t = redirWrite(g[k] as string, g[k + 1]);
+      if (t === null) return false;
+      if (t !== undefined) targets.push(t);
     }
     if (basename(g[programIndex(g)] ?? "") === "tee") {
       targets.push(...noRedirects(g.slice(programIndex(g) + 1)).filter((a) => !a.startsWith("-")));
@@ -4072,8 +4097,13 @@ export function bashTamper(raw: string, cwd: string, home: string): boolean {
     try {
       return toReRaw(x);
     } catch {
-      // Security on 2b46988c (C1): an unreadable bracket may match anything.
-      return /^.*$/;
+      // Security on 751a771d (low, R1): an unreadable bracket is read as text.
+      return new RegExp(
+        `^${x
+          .split(/(\*\*|\*|\?)/)
+          .map((p) => (p === "**" ? ".*" : p === "*" ? "[^/]*" : p === "?" ? "[^/]" : reEsc(p)))
+          .join("")}$`,
+      );
     }
   };
   const toReRaw = (x: string) =>
@@ -4154,9 +4184,8 @@ export function bashTamper(raw: string, cwd: string, home: string): boolean {
     // Redirect targets, glued or apart (> f, >>f, 2>f).
     for (let k = 0; k < seg.length; k++) {
       const w = seg[k] as string;
-      if (/^[0-9&]*>>?\|?$/.test(w) && prot(seg[k + 1] ?? "", base, baseC, false)) return true;
-      if (/^[0-9&]*>>?[^&>|]/.test(w) && prot(w.replace(/^[0-9&]*>>?/, ""), base, baseC, false))
-        return true;
+      const t = redirWrite(w, seg[k + 1]);
+      if (t !== undefined && (t === null || prot(t, base, baseC, false))) return true;
     }
     const r = unwrap(seg);
     if (!r) continue;
@@ -4664,7 +4693,8 @@ export function crashBans(command: string, conf: Pick<Conf, "privatePaths">): Ba
   // before a word and a program's folder are dropped before the scan.
   const c = command
     .toLowerCase()
-    .replace(/["'\\]/g, " ")
+    // Security on 751a771d (medium): r\m, r''m and "r"m are rm — the marks are dropped.
+    .replace(/["'\\]/g, "")
     .replace(
       /(^|[\s;&|(`{])(?:[\w.~$-]*\/)+(?=(rm|shred|find|rsync|git|gh|gws|npm|pnpm|yarn|bun|cargo|uv|poetry|twine|gem|vercel|wrangler|mail|mailx|mutt|neomutt|swaks|sendmail|msmtp|osascript)(\s|$))/g,
       "$1",
@@ -4713,7 +4743,15 @@ export function crashBans(command: string, conf: Pick<Conf, "privatePaths">): Ba
  */
 function rmOutside(c: string): boolean {
   for (const m of c.matchAll(/(^|[\s;&|(`{])rm\s+([^;&|)`]*)/g)) {
-    const words = (m[2] ?? "").trim().split(/\s+/).filter(Boolean);
+    const all = (m[2] ?? "").trim().split(/\s+/).filter(Boolean);
+    // Security on 751a771d (low, R1): redirects and their targets are no operands.
+    const words: string[] = [];
+    for (let k = 0; k < all.length; k++) {
+      const w = all[k] as string;
+      if (/^[0-9&]*[<>]/.test(w)) {
+        if (/^[0-9&]*[<>]+[|&]?$/.test(w)) k++;
+      } else words.push(w);
+    }
     if (!words.some((w) => /^-(-recursive|[a-z]*r[a-z]*)$/.test(w))) continue;
     if (/(^|[\s;&|(`])(cd|pushd)\s/.test(c)) return true;
     const ops = words.filter((w) => !w.startsWith("-"));
@@ -4771,12 +4809,20 @@ export function crashVerdict(
         bans = crashBans(cmd, conf);
         // Security on 2b46988c (C1, finding 6): any word near the hook's files, unless
         // the whole line is one read-only program with no joins, redirects or subshells.
+        // Security on 751a771d (medium): quotes and backslashes split no word, and a glob
+        // under a dot folder of home (~/.c*e) may name the hook's files.
+        const bare = cmd.replace(/["'\\]/g, "");
         tamper =
-          (tamperHit(cmd, conf.home) || HOOK_WORDS.test(cmd)) &&
+          (tamperHit(bare, conf.home) ||
+            HOOK_WORDS.test(bare) ||
+            /(^|[\s=:;&|(<>])(~|\$\{?home\}?|\/users\/[^/\s]+|\/home\/[^/\s]+)\/\.?[^\s/]*[*?[]/i.test(
+              bare,
+            ) ||
+            /(^|[\s=:;&|(<>])(~|\$\{?home\}?)\/\.[^\s]*[*?[]/i.test(bare)) &&
           !/^\s*(cat|less|head|tail|rg|grep|ls|stat|jq|wc|file|diff)\s[^;&|<>`$()\n]*$/.test(cmd);
       } else {
         const f = String(ti.file_path ?? ti.notebook_path ?? "");
-        tamper = !!f && (tamperHit(f, conf.home) || HOOK_WORDS.test(f));
+        tamper = !!f && (tamperHit(f, conf.home) || HOOK_WORDS.test(f) || /[*?[]/.test(f));
       }
     } catch {
       return "the hook could not read this call; write it more simply";

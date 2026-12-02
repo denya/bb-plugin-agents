@@ -166,3 +166,45 @@ test("C1 (Security on 2b46988c): [z-a] no longer crashes the hook, and a crash c
   expect(t2("bun run check")).toBeNull();
   expect(v("ls")).toBeNull();
 });
+
+test("Security on 751a771d: >|, <>, >& and &> into the hook's files are tamper; plain redirects still pass", () => {
+  const sh = (command: string) =>
+    decide(call("Bash", { command }), conf as never, () => agent as never, { projectId: "q", env });
+  for (const c of [
+    "echo x >| ~/.claude/settings.json",
+    "printf a >| ~/.claude/hooks/protect-plugin.ts",
+    "echo x >| ~/.bb/agents/x/agent.json",
+    "echo x <> ~/.claude/settings.json",
+    "cd ~/.claude && echo x <> settings.json",
+    "echo x >& ~/.claude/settings.json",
+    "echo x &> ~/.claude/settings.json",
+  ])
+    expect(sh(c)).toMatch(/protect hook/);
+  for (const c of ["echo x 2>&1 > /tmp/a", "ls 2>/dev/null", "cat a >| b", "rm -rf [z-a]"])
+    expect(sh(c)).toBeNull();
+});
+
+test("Security on 751a771d: tier 2 reads words split by quotes or backslashes, and globs under home dot folders", () => {
+  const t2 = (command: string) => {
+    const input = { tool_name: "Bash", cwd: `${H}/work` } as Record<string, unknown>;
+    let n = 0;
+    Object.defineProperty(input, "tool_input", {
+      get: () => {
+        if (n++ === 0) throw new Error("boom");
+        return { command };
+      },
+    });
+    return crashVerdict(input as never, conf as never, () => agent as never, env);
+  };
+  for (const c of ["r\\m -rf ~/Documents", "r''m -rf ~/Documents", '"r"m -rf ~/Documents'])
+    expect(t2(c)).toMatch(/cannot be undone/);
+  expect(t2("ma\\il -s hi x@y")).toMatch(/message to a person/);
+  for (const c of [
+    "cp x ~/.cl''aude/set''tings.json",
+    "cp x ~/.c*e/s*ngs.json",
+    "cp x ~/.b[b]/agents/x/agent.json",
+  ])
+    expect(t2(c)).toMatch(/protect hook/);
+  expect(t2("rm -rf node_modules > /dev/null")).toBeNull();
+  expect(t2("rm -rf node_modules 2>&1")).toBeNull();
+});
