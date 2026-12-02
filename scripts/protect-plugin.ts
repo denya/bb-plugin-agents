@@ -3319,7 +3319,7 @@ const BAN_DESTROY =
 // recoverable. Security's verdict on d6652923 (medium): the whole tool name, so
 // trash_messages_delete or archive_chat_and_delete stay destroy.
 const BAN_OK =
-  /^(clear_draft|remove_reaction|delete_draft|mark_as_read|mark_read|(un)?trash_(message|thread)s?|(un)?label_(message|thread)s?|(un)?archive_(chat|thread|message)s?|notion-delete-pages)$/i;
+  /^(clear_draft|remove_reaction|delete_draft|mark_as_read|mark_read|(un)?trash_(message|thread)s?|(un)?label_(message|thread)s?|update_(message|thread)_labels|apply_sensitive_(message|thread)_label|(un)?archive_(chat|thread|message)s?|notion-delete-pages)$/i;
 
 const SHELL_RE = /^(sh|bash|zsh|dash|ksh|fish)$/;
 
