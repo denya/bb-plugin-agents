@@ -651,6 +651,29 @@ const TAG_LIST_FLAGS =
 const BRANCH_LIST_FLAGS =
   /^(-a|-r|-v|-vv|-l|--all|--remotes|--verbose|--list|--show-current|--no-color|--color(=.*)?)$/;
 
+/** Flags that keep a `git config` read a read (no other file, no other scope). */
+const CONFIG_READ_MORE = /^(--show-origin|--show-scope|--local|--worktree|-z|--null|--name-only)$/;
+
+/**
+ * Security 0.4.2 re-check (high): `git config` that only reads. git 2.56 writes
+ * `git config <key> <value> --list|--get` (core.fsmonitor, core.sshCommand then
+ * run code), so the read flag comes first, as in `gitReads`: --get… takes at
+ * most one name, --list none; no --file/-f/--blob, --global or --system.
+ * `rest` is what follows `config`.
+ */
+export function gitConfigReads(rest: string[]): boolean {
+  const [mode = "", ...more] = rest;
+  const names = /^(--list|-l)$/.test(mode) ? 0 : /^--get(-all|-regexp)?$/.test(mode) ? 1 : -1;
+  if (names < 0) return false;
+  let n = 0;
+  for (const a of more) {
+    if (a.startsWith("-")) {
+      if (!CONFIG_READ_MORE.test(a)) return false;
+    } else if (++n > names) return false;
+  }
+  return true;
+}
+
 /** A git segment that only reads: subcommand and flags. `args` excludes "git". */
 function gitReads(args: string[]): boolean {
   let i = 0;
@@ -685,10 +708,7 @@ function gitReads(args: string[]): boolean {
       return rest.every((a) => TAG_LIST_FLAGS.test(a) || (list && !a.startsWith("-")));
     }
     case "config":
-      return (
-        rest.length > 0 &&
-        ["--get", "--get-all", "--list", "-l", "--get-regexp"].includes(rest[0] as string)
-      );
+      return gitConfigReads(rest);
     default:
       return true;
   }
@@ -987,7 +1007,7 @@ const GIT_FLAGS: Record<string, Flags> = {
   mv: /^(-f|-k|-n|-v|--force|--dry-run|--verbose|--)$/,
   rm: /^(-r|-f|-q|-n|--cached|--force|--quiet|--dry-run|--)$/,
   config:
-    /^(--get|--get-all|--get-regexp|--list|-l|--show-origin|--show-scope|--local|--global|-z|--null|--name-only)$/,
+    /^(--get|--get-all|--get-regexp|--list|-l|--show-origin|--show-scope|--local|--worktree|-z|--null|--name-only)$/,
 };
 
 /** Words of a segment without redirections and their targets (echo x > f: echo x). */
@@ -1028,8 +1048,7 @@ function routineGit(args: string[]): string | null {
     return "git commit without -m";
   if (sub === "merge" && !rest.some((a) => /^(--no-edit|-m|--ff-only)$/.test(a)))
     return "git merge without --no-edit";
-  if (sub === "config" && !rest.some((a) => /^(--get|--get-all|--get-regexp|--list|-l)$/.test(a)))
-    return "git config (only reading)";
+  if (sub === "config" && !gitConfigReads(rest)) return "git config (only reading)";
   for (const a of rest) {
     if (!a.startsWith("-") || flags.test(a)) continue;
     // A cluster of short flags (-am): each one on its own.
@@ -1213,6 +1232,8 @@ const BB_ALLOWED: Record<string, ReadonlySet<string> | true> = {
   agents: new Set([
     "progress",
     "handoff",
+    // Security 0.4.2 re-check (low): a worker asks another agent (its instructions say so).
+    "ask",
     "result",
     "status",
     "tasks",
@@ -1506,16 +1527,11 @@ const STRICT_GIT: Record<string, (a: string[]) => string | null> = {
     a.every((x) => /^(--list|-l|-a|--all|-r|--remotes|-v|-vv|--show-current|--no-color)$/.test(x))
       ? null
       : "git branch other than listing",
-  tag: (a) =>
-    a.length === 0 || a.some((x) => x === "-l" || x === "--list")
-      ? null
-      : "git tag other than listing",
+  // As gitReads: listing flags only, a pattern only after -l/--list.
+  tag: (a) => (gitReads(["tag", ...a]) ? null : "git tag other than listing"),
   remote: (a) =>
     a.every((x) => x === "-v" || x === "--verbose") ? null : "git remote other than -v",
-  config: (a) =>
-    a.some((x) => /^(--get|--get-all|--get-regexp|--list|-l)$/.test(x))
-      ? null
-      : "git config other than reading",
+  config: (a) => (gitConfigReads(a) ? null : "git config other than reading"),
   worktree: (a) =>
     a[0] === "list" && a.slice(1).every((x) => x === "--porcelain")
       ? null
