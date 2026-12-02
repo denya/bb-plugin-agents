@@ -51,7 +51,12 @@ export const GENERIC: { why: string; re: RegExp; skip?: (m: string) => boolean }
     // The range's own prefix names no device.
     skip: (m) => /^fd7a:115c:a1e0::?$/i.test(m),
   },
-  { why: "a real BB thread or project id", re: /\b(thr|proj)_[a-z0-9]{10}\b/g },
+  {
+    why: "a real BB thread or project id",
+    re: /\b(thr|proj|env)_[a-z0-9]{10}\b/g,
+    // The placeholder used in docs and in scrubbed history names nothing.
+    skip: (m) => /_x{10}$/.test(m),
+  },
 ];
 
 /**

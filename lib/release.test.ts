@@ -48,6 +48,8 @@ test("the guard catches tailnet addresses, home paths and denylisted values", ()
   const v6 = ["fd7a", "115c", "a1e0"].join(":");
   expect(scan(`dns ${v6}:ab12:4843:cd96:6258:b240`)).toHaveLength(1);
   expect(scan(`range ${v6}::/48`)).toEqual([]);
+  expect(scan(`thread ${"thr"}_xxxxxxxxxx`)).toEqual([]);
+  expect(scan(`thread ${"thr"}_ab12cd34ef`)).toHaveLength(1);
 });
 
 test("the guard fails closed in the hooks without a denylist, and checks file names", async () => {
