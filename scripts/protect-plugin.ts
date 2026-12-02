@@ -897,7 +897,13 @@ function globRe(pattern: string): RegExp {
       }
     } else re += c.replace(/[.+^${}()|\\/]/g, "\\$&");
   }
-  return new RegExp(`^${re}$`);
+  // Security on 2b46988c (C1): a bracket the shell takes but RegExp does not ([z-a])
+  // must not throw the hook into its fallback; such a glob may match any name.
+  try {
+    return new RegExp(`^${re}$`);
+  } catch {
+    return /^.*$/;
+  }
 }
 
 const segMatch = (pattern: string, name: string) =>
@@ -3905,7 +3911,15 @@ export function bashTamper(raw: string, cwd: string, home: string): boolean {
     `${x}/.bb/agents/x/tasks.json`,
     `${x}/.bb/agents/x/agent.json`,
   ];
-  const toRe = (x: string) =>
+  const toRe = (x: string): RegExp => {
+    try {
+      return toReRaw(x);
+    } catch {
+      // Security on 2b46988c (C1): an unreadable bracket may match anything.
+      return /^.*$/;
+    }
+  };
+  const toReRaw = (x: string) =>
     new RegExp(
       `^${x
         .split(/(\*\*|\*|\?|\[[^\]]*\])/)
@@ -4283,11 +4297,20 @@ const banText = (b: Ban) =>
  * publishing, recursive or irreversible deletes. Everything else passes.
  */
 export function crashBans(command: string, conf: Pick<Conf, "privatePaths">): Ban[] {
-  const c = command.toLowerCase();
+  // Security on 2b46988c (C1): /bin/rm, \rm and "rm" are rm; a quote or backslash
+  // before a word and a program's folder are dropped before the scan.
+  const c = command
+    .toLowerCase()
+    .replace(/["'\\]/g, " ")
+    .replace(
+      /(^|[\s;&|(`{])(?:[\w.~$-]*\/)+(?=(rm|shred|find|rsync|git|gh|gws|npm|pnpm|yarn|bun|cargo|uv|poetry|twine|gem|vercel|wrangler|mail|mailx|mutt|neomutt|swaks|sendmail|msmtp|osascript)(\s|$))/g,
+      "$1",
+    );
   const out = new Set<Ban>();
   if (
-    /(^|[\s;&|(`])(mail|mailx|mutt|neomutt|swaks|sendmail|msmtp|osascript)(\s|$)/.test(c) ||
-    /\bgit\s+(send-email|imap-send)\b|\bgws\s+gmail\s+send\b/.test(c) ||
+    /(^|[\s;&|(`])(mail|mailx|mutt|neomutt|swaks|sendmail|msmtp)(\s|$)/.test(c) ||
+    (/(^|[\s;&|(`])osascript\s/.test(c) && /\b(messages|mail|send)\b/.test(c)) ||
+    /\bgit\s+(send-email|imap-send)\b|\bgws\s+gmail\s+\+?send\b/.test(c) ||
     /\bgh\s+(pr|issue)\s+(comment|review)\b/.test(c) ||
     /\bgh\s+api\b.*\s(-x\s*(post|put|patch|delete)|--method|-f|--field|--raw-field|--input)\b/.test(
       c,
@@ -4307,7 +4330,8 @@ export function crashBans(command: string, conf: Pick<Conf, "privatePaths">): Ba
   )
     out.add("publish");
   if (
-    /(^|[\s;&|(`])(rm\s+([^;&|]*\s)?-(-recursive|[a-z]*r[a-z]*)\b|shred\s)/.test(c) ||
+    rmOutside(c) ||
+    /(^|[\s;&|(`])shred\s/.test(c) ||
     /\bfind\b.*(\s-delete\b|-exec(dir)?\s+rm\b)/.test(c) ||
     /\brsync\b.*--delete/.test(c) ||
     /\bgit\s+clean\b|\bgit\b.*\spush\b.*(\s-f\b|--force|--delete|\s:\S)/.test(c) ||
@@ -4318,6 +4342,26 @@ export function crashBans(command: string, conf: Pick<Conf, "privatePaths">): Ba
     out.add("destroy");
   return [...out];
 }
+
+/**
+ * A recursive rm in a scanned command that may reach past the work's folder: after a
+ * cd, or with an operand that is absolute, under ~ or $, a glob or has `..`. A plain
+ * relative name (rm -rf node_modules) is the work's own (Security on 2b46988c, L5).
+ */
+function rmOutside(c: string): boolean {
+  for (const m of c.matchAll(/(^|[\s;&|(`{])rm\s+([^;&|)`]*)/g)) {
+    const words = (m[2] ?? "").trim().split(/\s+/).filter(Boolean);
+    if (!words.some((w) => /^-(-recursive|[a-z]*r[a-z]*)$/.test(w))) continue;
+    if (/(^|[\s;&|(`])(cd|pushd)\s/.test(c)) return true;
+    const ops = words.filter((w) => !w.startsWith("-"));
+    if (!ops.length || ops.some((w) => /^[/~$]|\.\.|[*?[{]/.test(w) || w === ".")) return true;
+  }
+  return false;
+}
+
+/** Words that name the hook's files or records (tier 2 of the crash fallback). */
+const HOOK_WORDS =
+  /\.claude|protect-plugin|agents-work|\.bb\/agents|\.bb(\/|$|\s)|\bhooks\b|settings(\.local)?\.json/i;
 
 /**
  * Security's verdict on 04a71134 (low), narrowed by R24: when the hook throws, the
@@ -4362,12 +4406,14 @@ export function crashVerdict(
       } else if (tool === "Bash") {
         const cmd = String(ti.command ?? "");
         bans = crashBans(cmd, conf);
+        // Security on 2b46988c (C1, finding 6): any word near the hook's files, unless
+        // the whole line is one read-only program with no joins, redirects or subshells.
         tamper =
-          tamperHit(cmd, conf.home) &&
-          !/^\s*(cat|less|head|tail|rg|grep|ls|stat|jq|wc|file|diff)\b[^>]*$/.test(cmd);
+          (tamperHit(cmd, conf.home) || HOOK_WORDS.test(cmd)) &&
+          !/^\s*(cat|less|head|tail|rg|grep|ls|stat|jq|wc|file|diff)\s[^;&|<>`$()\n]*$/.test(cmd);
       } else {
         const f = String(ti.file_path ?? ti.notebook_path ?? "");
-        tamper = !!f && tamperHit(f, conf.home);
+        tamper = !!f && (tamperHit(f, conf.home) || HOOK_WORDS.test(f));
       }
     } catch {
       return "the hook could not read this call; write it more simply";
