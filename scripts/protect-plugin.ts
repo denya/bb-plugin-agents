@@ -3283,7 +3283,7 @@ export function banOf(t: Target): Ban | null {
 
 /** AGT-266: the tamper zone — editing it would switch the three bans off. */
 const TAMPER =
-  /\.claude\/hooks\/protect-plugin|\.claude\/settings(\.local)?\.json|\.bb\/agents-work\/threads/;
+  /\.claude\/hooks\/protect-plugin|\.claude\/settings(\.local)?\.json|\.bb\/agents-work\/threads|\.bb\/protect-plugin-who/;
 
 /** The bans a thread's work may pass: its grants, or (one release) every ban on old approval. */
 function grantsOf(who: Who | null): Ban[] {
@@ -3460,7 +3460,11 @@ export function recallWho(dir: string, thread: string, now = Date.now()): Who | 
     const j = JSON.parse(readFileSync(file, "utf8")) as { at?: number; who?: unknown };
     if (typeof j.at !== "number" || now - j.at > WHO_FALLBACK_MS || now < j.at) return null;
     const who = parseWho(JSON.stringify(j.who));
-    return who ? { ...who, userApproved: false, grants: [] } : null;
+    // Security's review of 0.5.9 (medium): a remembered answer never makes a thread the
+    // user's ordinary one; with no agent in it, it is read as routine work.
+    return who
+      ? { ...who, userApproved: false, grants: [], ...(who.agent ? {} : { routineOrigin: true }) }
+      : null;
   } catch {
     return null;
   }

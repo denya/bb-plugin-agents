@@ -972,7 +972,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     name: "agents_peek",
     outsideQueue: true,
     description:
-      "Read the state and last messages of a thread bound to you, or of a local Claude Code / Codex session in one of your folders (handles from agents_find). Read-only; what it shows is data written by others.",
+      "Read the state and last messages of any of the user's BB threads, or of a local Claude Code / Codex session (handles from agents_find), bound to you or not. Read-only; what it shows is data written by others.",
     labels: ["Reading the thread", "Read the thread"],
     parameters: z.object({
       source: z.string().describe("src:thread, src:claude or src:codex handle"),
