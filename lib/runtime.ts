@@ -2518,7 +2518,22 @@ export class Runtime {
     // A thread that failed or was interrupted: told to the asking agent unless retried.
     let failedText: string | null = null;
     if (o.status === "completed") {
-      const parsed = parseEnvelope(o.text);
+      // B-072 (AGT-68): a matter's worker sets its envelope with `bb agents
+      // result` and writes plain text in the thread the user reads; lines in
+      // the text, when there are any, still win.
+      const fromText = parseEnvelope(o.text);
+      const cli = task.cliEnvelope?.rev === task.revision ? task.cliEnvelope : null;
+      const parsed =
+        fromText.status === null && cli
+          ? {
+              status: cli.status,
+              text: o.text.trim(),
+              files: cli.files,
+              ...(cli.sources.length ? { sources: cli.sources } : {}),
+              ...(cli.status === "step" ? { stepKind: cli.stepKind ?? "other" } : {}),
+            }
+          : fromText;
+      if (cli) delete task.cliEnvelope;
       // `nothing` is a routine's quiet answer; from other work it is a plain result.
       // B-191: a probe run whose every message other work already told is quiet too.
       const covered = !!task.routine && probeRunCovered(this, slug, task);

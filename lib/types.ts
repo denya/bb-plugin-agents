@@ -382,6 +382,17 @@ export interface Task {
   verify?: true;
   /** The line the check gave, for the revision it checked (a replay reuses it). */
   verifyNote?: { rev: number; line: string };
+  /**
+   * B-072 (AGT-68): the envelope a worker set with `bb agents result` instead of
+   * writing STATUS:/FILES: lines into a thread the user reads; for this revision.
+   */
+  cliEnvelope?: {
+    rev: number;
+    status: "done" | "question" | "failed" | "nothing" | "step";
+    files: string[];
+    sources: string[];
+    stepKind?: "payment" | "communicate" | "physical" | "other";
+  };
   /** AGT-27: the scout sent watched messages here: its card offers «Not relevant». */
   scoutRouted?: true;
   /** AGT-61: the revision whose native question the plugin already sent back once. */

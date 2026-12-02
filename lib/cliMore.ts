@@ -22,7 +22,7 @@ import {
 import { artifactsList, notesList, notesRemove, notesSave, starsList } from "./panel.ts";
 import { housePause, setAgentPause, setHousePause } from "./pause.ts";
 import { cliPoke, probeSourcesHealth } from "./probes.ts";
-import { reportProgress, workerTaskOf } from "./progress.ts";
+import { reportProgress, setCliEnvelope, workerTaskOf } from "./progress.ts";
 import { serverTimezone } from "./routine-time.ts";
 import { cliFire, cliToggle, pluginThread, RoutineCliError, routineRows } from "./routines.ts";
 import { type ImportRow, importItems, importRoutines } from "./routines-import.ts";
@@ -835,6 +835,46 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
           { ok: true, to },
           `Your result will go to «${n}» when you end. Write it for «${n}». Go on with the work.`,
         );
+      },
+    }),
+    result: cliCommand({
+      summary:
+        "From a worker in a thread the user reads: set the result's status without writing STATUS: lines (done|question|failed|nothing|step)",
+      positionals: [
+        { name: "status", description: "done, question, failed, nothing or step", required: true },
+      ],
+      options: {
+        files: { type: "string", description: "Files you made, comma-separated" },
+        sources: { type: "string", description: "Message ids you report, comma-separated" },
+        kind: {
+          type: "string",
+          description: "For a step: payment, communicate, physical or other",
+        },
+        json,
+      },
+      run: async ({ positionals, options }, ctx) => {
+        const found = workerTaskOf(rt, ctx.threadId);
+        if (!found)
+          throw new PluginCliError("Only a worker of an agent can set its status.", {
+            code: "not_a_worker",
+          });
+        try {
+          await rt.store.run(found.slug, () =>
+            setCliEnvelope(rt, found.slug, found.task, {
+              status: positionals.status,
+              files: (options.files ?? "").split(","),
+              sources: (options.sources ?? "").split(","),
+              kind: options.kind,
+            }),
+          );
+          return out(
+            options.json,
+            { ok: true },
+            "Set. End with your message for the user, with no STATUS: line.",
+          );
+        } catch (err) {
+          throw new PluginCliError((err as Error).message, { code: "status_refused" });
+        }
       },
     }),
     progress: cliCommand({
