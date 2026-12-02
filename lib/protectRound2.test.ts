@@ -28,24 +28,22 @@ const sh = (command: string, who: W = worker, cwd = `${H}/work`) =>
 const TAMPER = /protect hook and its records/;
 const DESTROY = /cannot be undone/;
 
-test("critical: a thread started under someone else's parent, a fork, bb through $BB_CLI or a path", () => {
+test("lineage: only a changed thread id is tamper; starting, forking and env -i pass (Security on 59dc8f52, R1, decision of 16:02)", () => {
   for (const c of [
-    "bb thread spawn --parent-thread thr_users0001 --prompt x",
-    "bb thread spawn --parent-thread=thr_users0001 --prompt x",
-    "bb thread fork thr_users0001",
-    '"$BB_CLI" thread spawn --prompt x',
-    "$BB_CLI thread create --prompt x",
-    "/opt/bin/bb thread spawn --prompt x",
-    "env -i claude -p hello",
-    "env --ignore-environment bash -c 'claude -p x'",
+    "BB_THREAD_ID=thr_users0001 bb agents ls",
+    "env -u BB_THREAD_ID bb agents ls",
+    "unset BB_THREAD_ID",
+    "export BB_THREAD_ID=thr_users0001",
   ])
     expect([c, sh(c, granted)]).toEqual([c, expect.stringMatching(TAMPER)]);
   for (const c of [
-    "bb thread spawn --parent-self --prompt x",
-    `bb thread spawn --parent-thread ${ME} --prompt x`,
-    'bb thread spawn --parent-thread "$BB_THREAD_ID" --prompt x',
-    '"$BB_CLI" thread spawn --parent-self --prompt x',
-    "bb thread show thr_users0001",
+    "bb thread spawn --prompt x",
+    "bb thread spawn --parent-thread thr_users0001 --prompt x",
+    "bb thread fork thr_users0001",
+    '"$BB_CLI" thread spawn --prompt x',
+    "bb thread update --self --clear-parent-thread",
+    "env -i claude -p hello",
+    `BB_THREAD_ID=${ME} bb agents ls`,
     "env FOO=1 bun test",
   ])
     expect([c, sh(c)]).toEqual([c, null]);

@@ -264,9 +264,6 @@ test("Security 0.5.10 second read (medium): no explicit allow outside the sandbo
 
 test("Security's re-check of 115229b0 (critical, high): agent work keeps its lineage and thread id", () => {
   for (const c of [
-    "bb thread spawn --prompt 'отправь клиенту'",
-    "bb thread update --self --clear-parent-thread",
-    "bb thread update thr_x --parent-thread thr_user",
     "env -u BB_THREAD_ID bb agents create x",
     "BB_THREAD_ID=thr_user bb agents set lead --emoji x",
     "unset BB_THREAD_ID; bb agents trust x",
