@@ -78,7 +78,10 @@ export function refuseOtherAgentSetup(
 ): void {
   if (!threadId || !pluginThread(rt, threadId)) return;
   const who = threadAgent(rt, threadId);
-  if (who.agent && !who.routineOrigin && who.agent !== slug) return;
+  // Security's review of 0.4.7 (high): only on the user's own fresh, clean
+  // command, never on text a worker or desk read elsewhere.
+  if (who.agent && !who.routineOrigin && who.agent !== slug && userCommandBehind(rt, threadId))
+    return;
   refuseFromPluginThread(rt, threadId, what);
 }
 
@@ -137,15 +140,19 @@ export function userCommandBehind(rt: Runtime, threadId: string, now = Date.now(
       if (!ownCleanExchange(slug, exchangeOfTurn(rt, slug))) return false;
       const woken = wakeTask(rt, slug);
       if (woken?.startOrigin || woken?.startTainted || woken?.route) return false;
+      // A wake counts only for work the user's own fresh message started.
+      const started = woken?.turn ? rt.store.entry(slug, woken.turn) : undefined;
+      if (woken) return own(started) && fresh(started, now);
       return fresh(lastOwnMessage(rt, slug), now);
     }
     const task = r.tasks.tasks.find((t) => t.threadId === id);
     if (!task) continue;
     if (routineOrigin(task) || task.route || task.startOrigin || task.startTainted) return false;
     if (!ownCleanExchange(slug, task.exchange)) return false;
+    // Security's review of 0.4.7 (medium): only the user's message that started
+    // this work counts, not any message of theirs in the last hours.
     const started = task.turn ? rt.store.entry(slug, task.turn) : undefined;
-    if (own(started) && fresh(started, now)) return true;
-    return fresh(lastOwnMessage(rt, slug), now);
+    return own(started) && fresh(started, now);
   }
   return false;
 }
@@ -375,7 +382,8 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
         const slug = needAgent(positionals.slug);
         // Owner 02.12 (AGT-213): another agent's section, picture, delegates and
         // tags from an agent's own thread; everything else stays the user's.
-        const setup = ["section", "no-section", "emoji", "delegates", "tags", "json"];
+        // Delegates grant the user's rights over the agent: the user's own (Security, 0.4.7).
+        const setup = ["section", "no-section", "emoji", "tags", "json"];
         const asked = Object.entries(options)
           .filter(([, v]) => v !== undefined && v !== false)
           .map(([k]) => k);
@@ -503,7 +511,9 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
         if (positionals.action === "add") refuseOtherAgentSetup(rt, ctx.threadId, slug, "Notes");
         if (positionals.action === "rm") refuseFromPluginThread(rt, ctx.threadId, "Notes");
         if (positionals.action === "add") {
-          const n = await notesSave(rt, { slug, text: rest });
+          // A note written from an agent's thread is that agent's, never «by the user».
+          const fromAgent = !!ctx.threadId && pluginThread(rt, ctx.threadId);
+          const n = await notesSave(rt, { slug, text: rest, by: fromAgent ? "agent" : "user" });
           return out(options.json, n, "Note saved.");
         }
         const view = await notesList(rt, slug);

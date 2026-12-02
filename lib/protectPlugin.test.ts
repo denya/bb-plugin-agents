@@ -1681,3 +1681,19 @@ test("Security 02.12 on the routine parity: invites, escapes, camelCase, mail to
     2,
   );
 });
+
+test("0.4.7 (Security): routine sends through gog flags, gog drafts, ssh pipes and msmtp are caught; plain words pass", () => {
+  for (const c of [
+    "gog --account x gmail send --to a@b.c",
+    "gog gmail drafts send d1",
+    "gog gmail reply m1 --body hi",
+    `ssh h "echo hi | sendmail a@b.c"`,
+    "ssh h 'x|mail -s hi a@b.c'",
+    "ssh h msmtp a@b.c",
+    "printf hi | msmtp a@b.c",
+    "echo hi | mail -s x a@b.c",
+  ])
+    expect(sh(c, moversRoutine)).toBe(2);
+  for (const c of ["rg mail lib", "gog gmail search 'from:x'"])
+    expect(sh(c, moversRoutine)).toBe(0);
+});
