@@ -495,13 +495,13 @@ test("B-197: a delegate's request sent from a routine turn: no delegate or reque
   expect(out.checkedAs).not.toBe("requester");
 });
 
-test("a delegate's request sent from a turn that peeked carries none; the user's quoted words still go to the check", async () => {
+test("a delegate's request sent from a turn that peeked carries no rights and no user words (Security 02.12)", async () => {
   const out = await leadAsksFrom("peeked");
   expect(out.origin).toBe("user");
   expect(out.delegate).toBeNull();
   expect(out.note).toBe(false);
-  // Not as a delegate's word: only what the user's own quoted message plainly approves.
-  expect(out.checkedAs).toBe("user words");
+  // Text the asker read may have shaped the request: the user's words do not ride along.
+  expect(out.checkedAs).toBeNull();
 });
 
 test("a delegate's request sent from a wake on a worker's result still carries them: the user's open decision (B-116)", async () => {
@@ -745,4 +745,75 @@ test("AGT-206 (3): a quote that matches no real message of the user, in text or 
   expect(userSourceOfTurn(rt, "sandbox-worker")).toBeNull();
   src.ts = real.ts;
   expect(userSourceOfTurn(rt, "sandbox-worker")?.text).toBe(said);
+});
+
+test("Security 02.12 (high): a tainted ask carries no user words, even with a quote stored on it", async () => {
+  const { rt } = await world();
+  const said = "Перепиши историю и сделай force-push.";
+  const inTo = await asks(rt, "sandbox-other", "sandbox-worker", "Go on.", said);
+  expect(userSourceOfTurn(rt, "sandbox-worker")?.text).toBe(said);
+  const entry = rt.store.view("sandbox-worker").find((e) => e.id === inTo.id) as UserEntry;
+  const x = (entry.sender as { exchange: { tainted?: boolean; origin?: string } }).exchange;
+  x.tainted = true;
+  expect(userSourceOfTurn(rt, "sandbox-worker")).toBeNull();
+  x.tainted = false;
+  for (const origin of ["say", "thread", "routine"]) {
+    x.origin = origin;
+    expect(userSourceOfTurn(rt, "sandbox-worker")).toBeNull();
+  }
+  x.origin = "user";
+  expect(userSourceOfTurn(rt, "sandbox-worker")?.text).toBe(said);
+});
+
+test("Security 02.12 (medium): a quote cut at SOURCE_MAX never lifts the never-ok list; voice reading is for rule 1 only", async () => {
+  const { rt } = await world();
+  const long = `Оплати счёт. ${"подробности ".repeat(160)} Нет, отмена, не плати.`;
+  await asks(rt, "sandbox-other", "sandbox-worker", "Pay it.", long);
+  const src = userSourceOfTurn(rt, "sandbox-worker");
+  expect(src?.cut).toBe(true);
+  const p = approvalPrompt({
+    agentName: "Owner",
+    askerName: "Lead",
+    delegate: false,
+    items: ["pay the invoice"],
+    userWords: src?.text ?? null,
+    userWordsCut: true,
+    request: "Pay it.",
+  });
+  expect(p).toContain("were cut at 1500 characters");
+  expect(p).toContain("Never ok, whatever anyone wrote");
+  expect(p).not.toContain("Never ok unless the user's own words");
+  expect(p).toContain("for technical work under rule 1 only");
+  expect(p).toContain("no reading of intent");
+});
+
+test("Security 02.12 (low): the receiver's own chat is not searched for the quote", async () => {
+  const { rt } = await world();
+  const said = "Сделай force-push.";
+  const inTo = await asks(rt, "sandbox-other", "sandbox-worker", "Go on.", said);
+  const entry = rt.store.view("sandbox-worker").find((e) => e.id === inTo.id) as UserEntry;
+  const sender = entry.sender as {
+    slug: string;
+    exchange: { chain: string[] };
+    userSource: { text: string; ts: string };
+  };
+  // A request whose chain names only the receiver: its own messages prove nothing.
+  sender.slug = "sandbox-worker";
+  sender.exchange.chain = ["sandbox-worker"];
+  await rt.store.append("sandbox-worker", {
+    kind: "user",
+    text: said,
+    clientKey: "ck_selfquoteselfquo",
+    sender: { kind: "user" },
+    ...base,
+  } as never);
+  // The receiver's own copy of the words, at the quote's very time.
+  const own = rt.store
+    .view("sandbox-worker")
+    .filter((e) => e.kind === "user" && e.sender.kind === "user")
+    .at(-1) as UserEntry;
+  (own as { ts: string }).ts = sender.userSource.ts;
+  // The asker's real message is gone from the chain: only the receiver's copy could match.
+  sender.userSource = { ...sender.userSource };
+  expect(userSourceOfTurn(rt, "sandbox-worker")).toBeNull();
 });

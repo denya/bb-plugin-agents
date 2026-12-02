@@ -573,6 +573,10 @@ const fmtDate = (iso: string) => {
   return `${String(d.getDate()).padStart(2, "0")}.${String(d.getMonth() + 1).padStart(2, "0")}, ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 };
 
+/** An ask may carry the user's quoted words only from a clean turn of the user's own. */
+const quotesUser = (sent: { origin?: ExchangeRef["origin"]; tainted?: boolean }) =>
+  !sent.tainted && (sent.origin === undefined || sent.origin === "user");
+
 /** Source of an ask: what the user or the work actually said, labelled by who wrote it. */
 function sourceOf(
   rt: Runtime,
@@ -806,7 +810,9 @@ export async function ask(
         ...(sent.origin ? { origin: sent.origin } : {}),
         ...(sent.tainted ? { tainted: true } : {}),
         source: { label: src.label, quote: src.quote.slice(0, SOURCE_MAX) },
-        ...(src.user ? { userSource: src.user } : {}),
+        // Security 02.12 (high): the user's words ride only on a clean request of
+        // the user's own turn; never on tainted work or a say, thread or routine turn.
+        ...(src.user && quotesUser(sent) ? { userSource: src.user } : {}),
       };
       items.push(item);
       await rt.store.saveExchanges(from);
@@ -822,7 +828,7 @@ export async function ask(
       return {
         item,
         text: composeAsk(me.name, args.request, src),
-        userSource: src.user ?? null,
+        userSource: src.user && quotesUser(sent) ? src.user : null,
         sent,
       };
     },
