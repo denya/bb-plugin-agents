@@ -51,7 +51,12 @@ export const GENERIC: { why: string; re: RegExp; skip?: (m: string) => boolean }
     // The range's own prefix names no device.
     skip: (m) => /^fd7a:115c:a1e0::?$/i.test(m),
   },
-  { why: "a real BB thread or project id", re: /\b(thr|proj)_[a-z0-9]{10}\b/g },
+  {
+    why: "a real BB thread or project id",
+    re: /\b(thr|proj|env)_[a-z0-9]{10}\b/g,
+    // The placeholder used in docs and in scrubbed history names nothing.
+    skip: (m) => /_x{10}$/.test(m),
+  },
 ];
 
 /**
@@ -134,9 +139,21 @@ export function publicFiles(root = repoRoot()): string[] {
     .filter((f) => f && !SKIP_FILE(f) && existsSync(join(root, f)));
 }
 
+/**
+ * Reviews, audits, ensemble reports, session logs and plans belong in .dev/
+ * (local, never in git): they name the owner's agents, threads and machines
+ *. A dated file or one named like a report under docs/ is a hit.
+ */
+export const REPORT_FILE =
+  /^docs\/(?:internal\/|.*\d{4}-\d{2}-\d{2}[^/]*$|[^/]*(?:audit|ensemble|report|session|transcript|-plan)[^/]*$)/i;
+
 /** A file's own name and path are public too. */
-const scanName = (f: string, values: readonly string[]) =>
-  scanText(`${f} (file name)`, f, values, []);
+const scanName = (f: string, values: readonly string[]) => [
+  ...scanText(`${f} (file name)`, f, values, []),
+  ...(REPORT_FILE.test(f)
+    ? [`${f}: a review, audit or report; keep it in .dev/, outside git`]
+    : []),
+];
 
 export function scanTree(root = repoRoot(), values = privateValues(root)): string[] {
   const all = git(root, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"])

@@ -48,6 +48,8 @@ test("the guard catches tailnet addresses, home paths and denylisted values", ()
   const v6 = ["fd7a", "115c", "a1e0"].join(":");
   expect(scan(`dns ${v6}:ab12:4843:cd96:6258:b240`)).toHaveLength(1);
   expect(scan(`range ${v6}::/48`)).toEqual([]);
+  expect(scan(`thread ${"thr"}_xxxxxxxxxx`)).toEqual([]);
+  expect(scan(`thread ${"thr"}_ab12cd34ef`)).toHaveLength(1);
 });
 
 test("the guard fails closed in the hooks without a denylist, and checks file names", async () => {
@@ -77,6 +79,18 @@ test("the guard fails closed in the hooks without a denylist, and checks file na
   // A bad mode or a mode without its argument is an error, not a tree scan.
   expect(run({ BB_AGENTS_PRIVATE_DENYLIST: join(home, "empty") }, "--nope").status).toBe(2);
   expect(run({ BB_AGENTS_PRIVATE_DENYLIST: join(home, "empty") }, "--range").status).toBe(2);
+  // Reports under docs/ (reviews, audits, ensembles, dated notes) are refused by name.
+  const { REPORT_FILE } = await import("../scripts/privacy-guard.ts");
+  for (const f of [
+    "docs/review-2026-11-30.md",
+    "docs/token-audit-2026-11-30.md",
+    "docs/internal/notes.md",
+    "docs/ensemble-run.md",
+    "docs/marketplace-plan.md",
+  ])
+    expect(REPORT_FILE.test(f)).toBe(true);
+  for (const f of ["docs/REVIEW-PRINCIPLES.md", "docs/REFERENCE.md", "docs/PROTECT-PLUGIN.md"])
+    expect(REPORT_FILE.test(f)).toBe(false);
   // File names: a private value in a path is a hit.
   expect(
     scanText(

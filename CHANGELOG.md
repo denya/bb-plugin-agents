@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.3 — bugfix (security)
+
+- Routine work runs only from allowlists: git subcommands and flags (no
+  `-c…`, no flag that takes a command, no rebase, fetch or push) and listed
+  programs (no interpreters, schedulers, network tools or `bb`); it never
+  writes into `.git/`, `.githooks/` or `core.hooksPath`, and runs no commit,
+  merge, checkout or switch where the repository has hooks (Security's
+  review of 0.3.2). Re-run `scripts/install-protect-plugin.sh`.
+
 ## 0.3.2 — bugfix (security)
 
 - Routine work does code work only in a folder bound to the routine's own

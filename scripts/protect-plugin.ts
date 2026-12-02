@@ -34,7 +34,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, join } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 
 export type Who = {
   agent: string | null;
@@ -894,68 +894,219 @@ function realProgram(seg: string[]): { name: string; args: string[]; via: string
   return null;
 }
 
+// ----- routine lineage: an allowlist end to end -------------------------------------
+
+/** A flag allowlist: exact flags or patterns; anything else is denied. */
+type Flags = RegExp;
+
 /**
- * Git that routine lineage may run: local reading and local writing only (the
- * zone rules still decide where it may write). No network, no -c, --config-env,
- * --exec-path or alias, no GIT_* environment.
+ * Git subcommands routine lineage may run, each with the flags it may take.
+ * Nothing that takes a command (rebase -x, grep -O, merge -s/-X, --ext-diff,
+ * --textconv, --upload-pack, an editor or a pager), no config writes, no network.
  */
-const GIT_ROUTINE = new Set([
-  "status",
-  "log",
-  "diff",
-  "show",
-  "branch",
-  "rev-parse",
-  "ls-files",
-  "ls-tree",
-  "blame",
+const GIT_FLAGS: Record<string, Flags> = {
+  status:
+    /^(-s|--short|-b|--branch|--porcelain(=v[12])?|-u(no|normal|all)?|--untracked-files(=(no|normal|all))?|--ignored|-v|--long|-z|--no-renames)$/,
+  log: /^(--oneline|-[0-9]+|-n[0-9]*|--max-count=[0-9]+|--skip=[0-9]+|--(format|pretty)=.*|--stat|--shortstat|--numstat|--name-only|--name-status|--graph|--decorate(=(short|full|no))?|--no-decorate|--all|--reverse|--(since|until|after|before|author|committer|grep)=.*|-i|--no-merges|--merges|--first-parent|-p|--patch|-u|--no-patch|--date=.*|--follow|--abbrev-commit|--no-color|--color(=(always|never|auto))?|-S.+|-G.+|-L.+|--)$/,
+  diff: /^(--stat|--shortstat|--numstat|--name-only|--name-status|--cached|--staged|--no-color|--color(=(always|never|auto))?|-U[0-9]+|--unified=[0-9]+|-w|--ignore-all-space|-b|--ignore-space-change|--word-diff(=(color|plain|porcelain|none))?|-p|--patch|--no-patch|-s|--check|--exit-code|--quiet|-M|-R|--minimal|--diff-filter=[A-Za-z]+|--relative(=.*)?|--summary|--no-ext-diff|--no-textconv|--)$/,
+  show: /^(--stat|--shortstat|--numstat|--name-only|--name-status|--oneline|--(format|pretty)=.*|--no-color|--color(=(always|never|auto))?|-U[0-9]+|-w|-p|--patch|--no-patch|-s|--quiet|--no-ext-diff|--no-textconv|--)$/,
+  branch:
+    /^(-a|-r|-v|-vv|-l|--list|--show-current|--all|--remotes|--verbose|--contains|--no-contains|--merged|--no-merged|--no-color|--sort=.*|-d|--delete|-m|--move|-q|--quiet)$/,
+  "rev-parse":
+    /^(--show-toplevel|--abbrev-ref|--short(=[0-9]+)?|--verify|--git-dir|--git-common-dir|--is-inside-work-tree|--symbolic-full-name|-q|--quiet|--show-prefix|--)$/,
+  "ls-files":
+    /^(-m|-o|-d|-s|-t|-z|--others|--modified|--cached|--deleted|--stage|--exclude-standard|--full-name|--error-unmatch|--)$/,
+  "ls-tree": /^(-r|-d|-l|-t|-z|--name-only|--name-status|--full-name)$/,
+  blame: /^(-L.*|-w|-M|-e|-s|-l|-t|--porcelain|--line-porcelain|--date=.*|--)$/,
+  grep: /^(-n|-i|-l|-L|-w|-v|-q|-o|-h|-H|-I|-E|-F|-G|-P|-e|-p|-W|--cached|--untracked|--no-index|--heading|--break|--line-number|--ignore-case|--files-with-matches|-[ABC][0-9]*|--(after|before)-context=[0-9]+|--context=[0-9]+|--)$/,
+  "cat-file": /^(-p|-t|-s|-e)$/,
+  describe: /^(--tags|--always|--long|--dirty|--abbrev=[0-9]+)$/,
+  shortlog: /^(-s|-n|-e|-sn|-ns|--summary|--numbered|--email|--all)$/,
+  "merge-base": /^(--is-ancestor|--all)$/,
+  add: /^(-A|--all|-u|--update|-N|--intent-to-add|-f|--force|-v|--verbose|-n|--dry-run|--)$/,
+  commit:
+    /^(-m|--message=.*|-a|--all|-F|--file=.*|--no-edit|--amend|-q|--quiet|--allow-empty|--allow-empty-message|-s|--signoff|--no-verify|-n|--author=.*|--date=.*|--fixup=.*|--squash=.*|-C|--reuse-message=.*|--)$/,
+  checkout: /^(-b|-B|-f|--force|-q|--quiet|--detach|--no-track|--)$/,
+  switch:
+    /^(--create|-C|--force-create|-f|--force|--discard-changes|-q|--quiet|--detach|--no-track)$/,
+  restore: /^(--staged|-S|--worktree|-W|--source=.*|-s|-q|--quiet|--)$/,
+  stash:
+    /^(push|pop|list|show|apply|-m|--message=.*|-u|--include-untracked|-k|--keep-index|-q|--quiet|--index|--stat|--)$/,
+  merge:
+    /^(--no-edit|--no-ff|--ff-only|--ff|-m|--abort|--continue|--squash|--no-commit|-q|--quiet|--no-verify|--stat|--no-stat)$/,
+  tag: /^(-l|--list|-n[0-9]*|--sort=.*|--contains|--no-contains|--points-at|--merged|--no-merged|-d|--delete)$/,
+  mv: /^(-f|-k|-n|-v|--force|--dry-run|--verbose|--)$/,
+  rm: /^(-r|-f|-q|-n|--cached|--force|--quiet|--dry-run|--)$/,
+  config:
+    /^(--get|--get-all|--get-regexp|--list|-l|--show-origin|--show-scope|--local|--global|-z|--null|--name-only)$/,
+};
+
+/** Words of a segment without redirections and their targets (echo x > f: echo x). */
+function noRedirects(words: string[]): string[] {
+  const out: string[] = [];
+  for (let k = 0; k < words.length; k++) {
+    const w = words[k] as string;
+    if (/^[0-9&]*[<>]/.test(w)) k++;
+    else out.push(w);
+  }
+  return out;
+}
+
+/** Git for routine lineage: GIT_FLAGS only, no -c… anywhere, no other global option but -C. */
+function routineGit(args: string[]): string | null {
+  if (args.some((a) => a.startsWith("-c") || /^--(config|config-env|exec-path)(=|$)/.test(a)))
+    return "git with -c, --config or --exec-path";
+  let i = 0;
+  while (i < args.length && (args[i] as string).startsWith("-")) {
+    const a = args[i] as string;
+    if (a === "-C") i += 2;
+    else if (a === "--no-pager") i++;
+    else return `git ${a}`;
+  }
+  const sub = args[i] ?? "";
+  const flags = GIT_FLAGS[sub];
+  if (!flags) return `git ${sub || "(no subcommand)"}`;
+  const rest = args.slice(i + 1);
+  if (sub === "config" && !rest.some((a) => /^(--get|--get-all|--get-regexp|--list|-l)$/.test(a)))
+    return "git config (only reading)";
+  for (const a of rest) {
+    if (!a.startsWith("-") || flags.test(a)) continue;
+    // A cluster of short flags (-am): each one on its own.
+    if (/^-[A-Za-z]{2,}$/.test(a) && [...a.slice(1)].every((ch) => flags.test(`-${ch}`))) continue;
+    return `git ${sub} ${a}`;
+  }
+  return null;
+}
+
+/** sed scripts that run commands or write files on their own (e, w, s///e, s///w). */
+const SED_EXEC = /(^|[;{}\n]\s*)([ewWrR])(\s|$)|\/[gpIiM0-9]*[ew][gpIiM0-9]*\s*($|[;}\s])/;
+
+/** Programs routine lineage may run, with a check of their arguments (null: fine). */
+const ROUTINE_PROGRAMS: Record<string, (args: string[]) => string | null> = {};
+const plain = () => null;
+for (const p of [
+  "ls",
+  "cat",
+  "head",
+  "tail",
+  "wc",
   "grep",
-  "shortlog",
-  "describe",
-  "cat-file",
-  "merge-base",
-  "add",
-  "commit",
-  "checkout",
-  "switch",
-  "restore",
-  "reset",
-  "stash",
-  "merge",
-  "rebase",
-  "cherry-pick",
-  "revert",
-  "tag",
+  "egrep",
+  "fgrep",
+  "sort",
+  "uniq",
+  "cut",
+  "tr",
+  "jq",
+  "diff",
+  "cmp",
+  "comm",
+  "paste",
+  "column",
+  "nl",
+  "rev",
+  "echo",
+  "printf",
+  "mkdir",
+  "touch",
+  "cp",
   "mv",
   "rm",
-  "worktree",
-  "config",
-]);
+  "rmdir",
+  "tee",
+  "date",
+  "sleep",
+  "pwd",
+  "basename",
+  "dirname",
+  "realpath",
+  "readlink",
+  "stat",
+  "du",
+  "md5",
+  "shasum",
+  "sha256sum",
+  "which",
+  "test",
+  "[",
+  "true",
+  "false",
+  "cd",
+  "pushd",
+  "popd",
+  "export",
+  "unset",
+  "set",
+  "read",
+  "for",
+  "done",
+  "fi",
+  "}",
+])
+  ROUTINE_PROGRAMS[p] = plain;
+ROUTINE_PROGRAMS.sort = (a) =>
+  a.some((x) => x.startsWith("--compress-program")) ? "sort --compress-program" : null;
+ROUTINE_PROGRAMS.rg = (a) => (a.some((x) => /^--pre(=|$)/.test(x)) ? "rg --pre" : null);
+ROUTINE_PROGRAMS.fd = (a) =>
+  a.some((x) => /^(-x|-X|--exec|--exec-batch)(=|$)/.test(x)) ? "fd --exec" : null;
+ROUTINE_PROGRAMS.find = (a) =>
+  a.some((x) => /^-(exec|execdir|ok|okdir|delete|fprint|fprint0|fprintf|fls)$/.test(x))
+    ? "find -exec or -delete"
+    : null;
+ROUTINE_PROGRAMS.file = (a) => (a.some((x) => /^(-C|--compile)$/.test(x)) ? "file -C" : null);
+ROUTINE_PROGRAMS.tree = (a) => (a.some((x) => x.startsWith("-o")) ? "tree -o" : null);
+ROUTINE_PROGRAMS.sed = (a) =>
+  a.some((x) => !x.startsWith("-") && SED_EXEC.test(x)) ? "sed e/w" : null;
+ROUTINE_PROGRAMS.awk = (a) => {
+  if (a.some((x) => /^-f/.test(x))) return "awk -f";
+  return a.some((x) => /system|getline|[|>]/.test(x)) ? "awk with system, a pipe or a file" : null;
+};
+ROUTINE_PROGRAMS.sqlite3 = (a) => {
+  const words = a.filter((x) => !x.startsWith("-"));
+  if (!a.includes("-readonly")) return "sqlite3 without -readonly";
+  if (a.some((x) => /^-(cmd|init)$/.test(x))) return "sqlite3 -cmd/-init";
+  // The SQL on the command line, so nothing comes from stdin; no dot-commands.
+  if (
+    words.length < 2 ||
+    words.slice(1).some((x) => /^\s*\.|load_extension|readfile|writefile|edit\(/i.test(x))
+  )
+    return "sqlite3 (SQL on the command line only, no dot-commands)";
+  return null;
+};
+ROUTINE_PROGRAMS.git = routineGit;
+ROUTINE_PROGRAMS.gh = (a) => {
+  if (a.some((x) => /^(-w|--web)$/.test(x))) return "gh --web";
+  const words = a.filter((x, k) => !x.startsWith("-") && !/^(-R|--repo)$/.test(a[k - 1] ?? ""));
+  const [group, sub] = words;
+  if (group === "search" || group === "status") return null;
+  return sub && GH_READ.has(sub) ? null : `gh ${group ?? ""} ${sub ?? ""}`.trim();
+};
+// gws reads Gmail for the plugin's own probes; only its triage view.
+ROUTINE_PROGRAMS.gws = (a) => (a[0] === "gmail" && a[1] === "+triage" ? null : "gws");
 
-/** What routine lineage may not run in this segment: git beyond GIT_ROUTINE, a script or interpreter. */
+/** What routine lineage may not run in this segment (null: on the allowlist). */
 function routineRuns(seg: string[]): string | null {
   const pi = programIndex(seg);
-  const p = realProgram(seg);
-  if (p?.name === "git") {
-    if (seg.slice(0, pi).some((a) => /^GIT_/.test(a)) || p.via.includes("env"))
-      return "git with GIT_* environment";
-    const { args } = p;
-    let i = 0;
-    while (i < args.length && (args[i] as string).startsWith("-")) {
-      const a = args[i] as string;
-      if (/^(-c|--config-env|--exec-path)(=|$)/.test(a)) return `git ${a}`;
-      i += /^(-C|--git-dir|--work-tree|--namespace)$/.test(a) ? 2 : 1;
-    }
-    const sub = args[i] ?? "";
-    if (!GIT_ROUTINE.has(sub)) return `git ${sub || "(no subcommand)"}`;
-    if (sub === "config" && !/^(--get|--get-all|--list|-l|--get-regexp)$/.test(args[i + 1] ?? ""))
-      return "git config (a write can add an alias, a hook or a command)";
-    return null;
+  const prog = seg[pi];
+  if (prog === undefined) return null; // assignments only
+  if (seg.slice(0, pi).some((a) => !KEYWORDS.has(a)))
+    return "a program with its own environment (VAR=… cmd)";
+  if (prog.includes("/") || prog.includes(DYN)) return `a program by path (${prog})`;
+  let words = noRedirects(seg.slice(pi));
+  if (prog === "xargs") {
+    // xargs only in front of an allowed program that only reads.
+    let i = 1;
+    while (i < words.length && (words[i] as string).startsWith("-"))
+      i += /^-[nILPdEs]$/.test(words[i] as string) ? 2 : 1;
+    words = words.slice(i);
+    const inner = words[0];
+    if (!inner || inner.includes("/") || !readsOnly(words))
+      return "xargs with a program that writes";
   }
-  // A wrapper around a reading program (xargs wc -l, time cat) runs no code.
-  if (p?.via.length && readsOnly([p.name, ...p.args])) return null;
-  if (opaque(seg)) return "a script or interpreter (it can open a socket)";
-  return null;
+  const name = words[0] as string;
+  const check = ROUTINE_PROGRAMS[name];
+  if (!check) return `${name} (not on the routine allowlist)`;
+  return check(words.slice(1));
 }
 
 /** A segment that sends something out of the machine (null: it does not). */
@@ -1159,6 +1310,19 @@ function commandTargets(cmd: string, cwd: string, conf: Conf, unsandboxed: boole
     if (s) out.push({ kind: "send", what: s });
     const r = routineRuns(seg);
     if (r) out.push({ kind: "send", what: r });
+    // Hooks run code from the repository (which a bound routine may edit): a
+    // routine runs no git step that fires them while the repository has any.
+    const p = realProgram(seg);
+    const sub =
+      p?.name === "git"
+        ? p.args.filter((a, k) => !a.startsWith("-") && p.args[k - 1] !== "-C")[0]
+        : "";
+    if (sub && HOOK_SUBS.has(sub))
+      for (const b of bases)
+        if (hasHooks(b, conf.home)) {
+          out.push({ kind: "send", what: `git ${sub} runs this repository's hooks` });
+          break;
+        }
   }
   for (const seg of all) {
     const p = realProgram(seg);
@@ -1194,15 +1358,16 @@ function commandTargets(cmd: string, cwd: string, conf: Conf, unsandboxed: boole
       }
     }
   }
-  // .git hooks and config run commands later: no writes there from routine lineage.
+  // .git, .githooks and core.hooksPath run commands later: no writes there from routine lineage.
   all.forEach((seg) => {
     const reads = readsOnly(seg);
+    const pi = programIndex(seg);
     seg.forEach((w, k) => {
       const redirect = k > 0 && /^[0-9&]*[<>]*>/.test(seg[k - 1] as string);
-      if ((reads && !redirect) || !w.includes(".git")) return;
+      if ((reads || k <= pi) && !redirect) return;
       for (const cand of candidates(w))
         for (const b of bases)
-          if (canon(cand, b, conf.home).split("/").includes(".git"))
+          if (gitControlled(canon(cand, b, conf.home), conf.home))
             out.push({ kind: "send", what: GIT_DIR_WRITE });
     });
   });
@@ -1339,7 +1504,7 @@ export function target(
       const c = canon(f, cwd, conf.home);
       const z = zoneOf(c, conf);
       const out: Target[] = z ? [{ kind: "zone", what: `${z} (${f})`, zone: ZONE_KIND[z] }] : [];
-      if (c.split("/").includes(".git")) out.push({ kind: "send", what: GIT_DIR_WRITE });
+      if (gitControlled(c, conf.home)) out.push({ kind: "send", what: GIT_DIR_WRITE });
       return out;
     }
     case "Bash":
@@ -1368,7 +1533,79 @@ function repoInRoutineFolders(who: Who, conf: Conf): boolean {
 }
 
 /** Hooks and config under .git run commands later (send kind: denied for routine lineage). */
-const GIT_DIR_WRITE = "a write into .git (its hooks and config run commands)";
+const GIT_DIR_WRITE = "a write into .git or a git hooks folder (they run commands)";
+
+/**
+ * Folders git runs hooks from for the repository that holds p: core.hooksPath
+ * from the repository's config (a worktree's and the common one) and the user's
+ * global config, relative to the working tree root when relative.
+ */
+/** The working tree root, git dir and common dir of the repository that holds p. */
+function repoOf(p: string): { root: string; gitdir: string; common: string } | null {
+  let d = p;
+  while (!existsSync(join(d, ".git"))) {
+    const up = dirname(d);
+    if (up === d) return null;
+    d = up;
+  }
+  let gitdir = join(d, ".git");
+  try {
+    const m = /^gitdir:\s*(.+)$/m.exec(readFileSync(gitdir, "utf8")); // a worktree's .git file
+    if (m?.[1]) gitdir = resolve(d, m[1].trim());
+  } catch {}
+  let common = gitdir;
+  try {
+    common = resolve(gitdir, readFileSync(join(gitdir, "commondir"), "utf8").trim());
+  } catch {}
+  return { root: d, gitdir, common };
+}
+
+function hookDirs(p: string, home: string): string[] {
+  const repo = repoOf(p);
+  const d = repo?.root ?? "";
+  const configs = [join(home, ".gitconfig"), join(home, ".config", "git", "config")];
+  if (repo) configs.push(join(repo.gitdir, "config"), join(repo.common, "config"));
+  const dirs: string[] = [];
+  for (const cfg of configs) {
+    let text = "";
+    try {
+      text = readFileSync(cfg, "utf8");
+    } catch {
+      continue;
+    }
+    let core = false;
+    for (const line of text.split("\n")) {
+      const sec = /^\s*\[([^\]]+)\]/.exec(line);
+      if (sec) core = (sec[1] as string).trim().toLowerCase() === "core";
+      const m = core ? /^\s*hookspath\s*=\s*(.*?)\s*$/i.exec(line) : null;
+      if (m?.[1]) dirs.push(canon(m[1].replace(/^["']|["']$/g, ""), d || home, home));
+    }
+  }
+  return dirs;
+}
+
+/** The repository that holds p has a hook git would run (core.hooksPath, else .git/hooks). */
+function hasHooks(p: string, home: string): boolean {
+  const repo = repoOf(p);
+  if (!repo) return false;
+  const set = hookDirs(p, home);
+  for (const dir of set.length ? set : [join(repo.common, "hooks")]) {
+    try {
+      if (readdirSync(dir).some((n) => !n.endsWith(".sample") && !n.startsWith("."))) return true;
+    } catch {}
+  }
+  return false;
+}
+
+/** Git subcommands on the routine allowlist that run the repository's hooks. */
+const HOOK_SUBS = new Set(["commit", "merge", "checkout", "switch"]);
+
+/** A path whose files git runs or reads as configuration: .git/, .githooks/, core.hooksPath. */
+function gitControlled(c: string, home: string): boolean {
+  const parts = c.split("/");
+  if (parts.includes(".git") || parts.includes(".githooks")) return true;
+  return hookDirs(c, home).some((h) => under(c, h));
+}
 
 /** The deny reason for this thread, or null to allow. */
 export function verdict(
