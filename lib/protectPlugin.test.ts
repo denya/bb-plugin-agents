@@ -1294,6 +1294,15 @@ test("owner 02.12: a sed or grep pattern is not a path (regression: card statuse
       XREPO,
     ),
   ).toBe(0);
+  // As it ran live (02.12), cwd the repository: the glued pass split the pattern.
+  expect(
+    sh("bb tasks show AGT-206 2>&1 | sed -n 's/^Status *//p'", routineWorker, false, XREPO),
+  ).toBe(0);
+  expect(sh("sed -n 's/^Status *//p' CHANGELOG.md", moversRoutine, false, XREPO)).toBe(0);
+  // A write that only looks like a pattern piece is still a path.
+  expect(sh(`cp a ${XREPO}/lib/x.ts | sed -n 's/^Status *//p'`, moversRoutine, false, XREPO)).toBe(
+    2,
+  );
   // Off the plugin: the same loop writing a file, sed pattern with a glob.
   const loop = "for k in a b; do echo $k | sed -n 's/^Status *//p' > out.txt; done";
   expect(sh(loop, movers)).toBe(0);
