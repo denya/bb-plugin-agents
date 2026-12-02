@@ -130,3 +130,30 @@ test("low: vercel publishes only on a production deploy", () => {
   expect(sh("vercel env ls --prod")).toBeNull();
   expect(sh("vercel logs --prod")).toBeNull();
 });
+
+test("Security's verdict on d6652923: recoverable names only as a whole, emptying the trash is destroy, a dot is a boundary, gist -wp", () => {
+  const tool = (name: string) =>
+    decide(
+      { tool_name: name, tool_input: {}, cwd: `${H}/work` } as never,
+      conf as never,
+      () => worker as never,
+      {
+        projectId: "q",
+        env,
+      },
+    );
+  for (const n of [
+    "mcp__claude_ai_Gmail__trash_messages_delete",
+    "mcp__claude_ai_Gmail__delete_trash_messages",
+    "mcp__telegram-mcp__archive_chat_and_delete",
+    "mcp__claude_ai_Gmail__emptyTrash",
+    "mcp__claude_ai_Gmail__empty_trash",
+    "mcp__claude_ai_Gmail__expunge",
+  ])
+    expect([n, tool(n)]).toEqual([n, expect.stringMatching(DESTROY)]);
+  expect(tool("mcp__claude_ai_Gmail__trash_message")).toBeNull();
+  expect(tool("mcp__telegram-mcp__archive_chat")).toBeNull();
+  expect(sh("gh gist create -wp notes.txt")).toMatch(/publishing/);
+  expect(sh("gh gist create --public=true notes.txt")).toMatch(/publishing/);
+  expect(sh("gh gist create -w notes.txt")).toBeNull();
+});

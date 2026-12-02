@@ -3311,11 +3311,15 @@ function gitControlled(c: string, home: string): boolean {
 export type Ban = "people" | "publish" | "destroy";
 
 /** Deletes that cannot be undone (recoverable trash, drafts and reactions are not). */
-const BAN_DESTROY = /(^|[_-])(delete|purge|wipe|destroy|erase|drop|truncate)(s|es)?([_-]|$)/i;
+// Security's verdict on d6652923 (medium, low): emptying the trash, expunge and
+// permanent deletes are destroy; a dot is a word boundary (messages.delete).
+const BAN_DESTROY =
+  /(^|[_.-])(delete|purge|wipe|destroy|erase|drop|truncate|expunge|empty_?trash|permanent(ly)?)(s|es|d)?([_.-]|$)/i;
 // Design test 8 (Security's verdict on 0.5.9): Gmail trash, labels and archiving are
-// recoverable, whatever noun the tool name carries.
+// recoverable. Security's verdict on d6652923 (medium): the whole tool name, so
+// trash_messages_delete or archive_chat_and_delete stay destroy.
 const BAN_OK =
-  /(^|[_-])(clear_draft|remove_reaction|delete_draft|mark_as_read|mark_read|(un)?trash_(message|thread)s?|(un)?label_(message|thread)s?|(un)?archive_(chat|thread|message)s?|notion-delete-pages)([_-]|$)/i;
+  /^(clear_draft|remove_reaction|delete_draft|mark_as_read|mark_read|(un)?trash_(message|thread)s?|(un)?label_(message|thread)s?|(un)?archive_(chat|thread|message)s?|notion-delete-pages)$/i;
 
 const SHELL_RE = /^(sh|bash|zsh|dash|ksh|fish)$/;
 
@@ -3550,10 +3554,12 @@ export function bashPublishes(cmd: string, cwd: string, conf: Conf): string | nu
     }
     if (r.name === "gh") {
       const pub =
-        args.some((a) => /^(--public|--visibility=public)$/i.test(a)) ||
+        args.some((a) => /^(--public(=true)?|--visibility=public)$/i.test(a)) ||
         args.some((a, k) => a === "--visibility" && /^public$/i.test(args[k + 1] ?? ""));
       // -p is --public for gist create, but --template for repo create.
-      if ((pub || args.includes("-p")) && plain[0] === "gist" && plain[1] === "create")
+      // Security's verdict on d6652923 (low): joined short flags (-wp) too.
+      const shortP = args.some((a) => /^-[a-zA-Z]*p[a-zA-Z]*$/.test(a));
+      if ((pub || shortP) && plain[0] === "gist" && plain[1] === "create")
         return `${PUBLISH_WHAT}: gh gist create --public`;
       if (pub && plain[0] === "repo" && /^(create|edit)$/.test(plain[1] ?? ""))
         return `${PUBLISH_WHAT}: gh repo ${plain[1]} --public`;
