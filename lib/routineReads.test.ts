@@ -500,6 +500,11 @@ test("0.4.4: no WITH, no WINDOW, no self-join, ON only of a.x = b.y joined by AN
     "SELECT count(*) FROM messages a JOIN main.messages b ON a.chat_id = b.chat_id",
     "SELECT count(*) FROM messages a JOIN (SELECT chat_id FROM messages) b ON a.chat_id = b.chat_id",
     "SELECT count(*) FROM messages a JOIN senders b ON a.s = b.s JOIN chats c ON a.c = c.c JOIN folders d ON a.f = d.f",
+    "SELECT count(*) FROM (messages a, messages b, messages c)",
+    "SELECT count(*) FROM (((messages a), senders b))",
+    "SELECT count(*) FROM (messages) a JOIN (messages) b ON a.is_outgoing = b.is_outgoing",
+    "SELECT count(*) FROM messages a JOIN (senders b, chats c) ON a.x = b.x",
+    "SELECT count(*) FROM messages a JOIN (senders b JOIN chats c ON b.x = c.x) ON a.x = b.x",
   ])
     expect(sqlReads(bad)).toBe(false);
 });

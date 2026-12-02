@@ -2165,6 +2165,10 @@ function joinsBounded(bare: string): boolean {
       // subquery is refused (it would hide a self-join).
       const next = toks[i + 1];
       if (t === "join" && next === "(") return false;
+      // Security's re-check of 52b4404f (medium): a bracketed table list
+      // (`FROM (messages a, messages b)`) hides commas and names from the checks
+      // here; after FROM a bracket opens only a subquery.
+      if (t === "from" && next === "(" && toks[i + 2] !== "select") return false;
       if (t === "from" || !tables[depth]) tables[depth] = [];
       const list = tables[depth] as string[];
       if (next && next !== "(") {
