@@ -10,6 +10,10 @@ import { access, cp, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  hookRegistered as hookIsRegistered,
+  removeProtectHook,
+} from "../scripts/protect-plugin.ts";
 import { saveBindingsQueued } from "./bindings.ts";
 import { DESK_START_MS, deadSession } from "./deskWatch.ts";
 import { httpStatus, type Runtime } from "./runtime.ts";
@@ -66,7 +70,7 @@ export interface DoctorFacts {
   agentsRoot: { path: string; exists: boolean; writable: boolean };
   agents: DoctorAgent[];
   bindings: { threads: number; missing: number };
-  hook: { installed: boolean; registered: boolean };
+  hook: { installed: boolean; registered: boolean; orphan: boolean };
   logTail: string[];
 }
 
@@ -181,7 +185,7 @@ export function doctorText(f: DoctorFacts): string {
     `Thread bindings: ${f.bindings.threads} · to threads that are gone: ${f.bindings.missing}`,
   );
   out.push(
-    `protect-plugin hook: installed ${yes(f.hook.installed)} · registered in Claude Code settings ${yes(f.hook.registered)}`,
+    `protect-plugin hook: installed ${yes(f.hook.installed)} · registered in Claude Code settings ${yes(f.hook.registered)}${f.hook.orphan ? " · its script is gone (--fix removes the entry)" : ""}`,
   );
   out.push("");
   out.push(`Recent plugin warnings (${f.logTail.length}):`);
@@ -336,10 +340,15 @@ export async function doctorFacts(rt: Runtime, logFile?: string): Promise<Doctor
     () => true,
     () => false,
   );
-  const hookRegistered = await readFile(join(claude, "settings.json"), "utf8").then(
-    (t) => t.includes("protect-plugin"),
-    () => false,
-  );
+  const hookRegistered = hookIsRegistered(homedir());
+  // A settings entry whose script or copy of the hook is gone: harmless (it exits 0), but
+  // `--fix` takes it out.
+  const hookOrphan =
+    hookRegistered &&
+    !(await stat(join(claude, "hooks", "protect-plugin.ts")).then(
+      () => true,
+      () => false,
+    ));
   return {
     pluginVersion: await pluginVersion(),
     platform: `${process.platform}-${process.arch}`,
@@ -364,7 +373,7 @@ export async function doctorFacts(rt: Runtime, logFile?: string): Promise<Doctor
     agentsRoot: { path: redact(root), exists, writable },
     agents,
     bindings: { threads: bound.length, missing },
-    hook: { installed: hookInstalled, registered: hookRegistered },
+    hook: { installed: hookInstalled, registered: hookRegistered, orphan: hookOrphan },
     logTail: (await logTail(logFile ?? bbRoot)).map((l) => redactNames(l, names)),
   };
 }
@@ -438,5 +447,19 @@ export async function doctorFix(rt: Runtime): Promise<string[]> {
   }
   await saveBindingsQueued(rt);
   done.push(`wrote ${i} agent(s) and the thread bindings from memory`);
+  // Owner 02.12: an entry whose script is gone is dead weight in the user's Claude config.
+  // A working hook (entry and script both there) is the owner's choice and stays.
+  const home = homedir();
+  if (
+    hookIsRegistered(home) &&
+    !(await stat(join(home, ".claude", "hooks", "protect-plugin.ts")).then(
+      () => true,
+      () => false,
+    ))
+  ) {
+    const r = removeProtectHook(home);
+    if (r.entry)
+      done.push("removed the protect-plugin entry from Claude Code settings (its script was gone)");
+  }
   return done;
 }

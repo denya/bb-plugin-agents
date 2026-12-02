@@ -8,7 +8,11 @@
 # reads nothing else), and adds or updates the hook entry in
 # ~/.claude/settings.json (kept as is otherwise; a backup goes to
 # settings.json.bak-protect-plugin). Running it again is safe.
-# Rollback: remove the protect-plugin entry from ~/.claude/settings.json.
+# Opt-in only: the plugin never runs this itself, and nothing in a marketplace install does.
+# The entry is self-guarded (a missing script is a no-op exit 0), the hook acts only in
+# threads tied to agents, and it removes itself when the plugin is removed or disabled.
+# Rollback: scripts/uninstall-protect-plugin.sh (or `bb agents doctor --fix` when the
+# script is gone), or remove the protect-plugin entry from ~/.claude/settings.json.
 # Covers Claude Code workers only; see docs/PROTECT-PLUGIN.md for Codex and ACP.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -21,6 +25,9 @@ if [ -z "$bb" ] || [ ! -x "$bb" ]; then
   echo "bb not found (PATH or BB_CLI): the hook needs its path to tell whose thread it is." >&2
   exit 1
 fi
+# The plugin's id as bb lists it (the hook asks bb whether it is still enabled).
+plugin_id="$("$bb" plugin list --json 2>/dev/null | jq -r '[.plugins[]? | select(((.source // "") + (.rootDir // "")) | test("bb-plugin-agents")) | .id][0] // "agents"' 2>/dev/null || true)"
+[ -n "$plugin_id" ] || plugin_id="agents"
 hooks="$HOME/.claude/hooks"
 settings="$HOME/.claude/settings.json"
 mkdir -p "$hooks"
@@ -41,17 +48,22 @@ PROTECT_PROJECT="$project"
 PROTECT_AGENTS_ROOT="\$HOME/.bb/agents"
 PROTECT_BUN="$bun"
 PROTECT_BB="$bb"
+PROTECT_PLUGIN="$plugin_id"
 PROTECT_PRIVATE_PATHS="$private_paths"
 CONF
 [ -f "$settings" ] || echo '{}' >"$settings"
 cp "$settings" "$settings.bak-protect-plugin"
-cmd="$hooks/protect-plugin.sh"
+script="$hooks/protect-plugin.sh"
+# Self-guarded: with the script gone the entry exits 0 and breaks nothing.
+cmd="[ ! -x \"$script\" ] || exec \"$script\""
 matcher="Edit|Write|MultiEdit|NotebookEdit|Bash|mcp__.*"
-tmp="$(mktemp)"
+tmp="$(mktemp "$settings.XXXXXX")"
 jq --arg cmd "$cmd" --arg m "$matcher" '
+  def mine: (.command // "") | test("(^|[ \"\u0027/])protect-plugin\\.sh([ \"\u0027;]|$)");
   .hooks //= {} | .hooks.PreToolUse //= [] |
-  if any(.hooks.PreToolUse[]; any(.hooks[]?; .command == $cmd))
-  then .hooks.PreToolUse |= map(if any(.hooks[]?; .command == $cmd) then .matcher = $m else . end)
+  if any(.hooks.PreToolUse[]; any(.hooks[]?; mine))
+  then .hooks.PreToolUse |= map(if any(.hooks[]?; mine)
+         then .matcher = $m | .hooks |= map(if mine then .command = $cmd else . end) else . end)
   else .hooks.PreToolUse += [{matcher: $m, hooks: [{type: "command", command: $cmd, timeout: 30}]}] end
 ' "$settings" >"$tmp" && mv "$tmp" "$settings"
-echo "Installed: $cmd (repo $repo, project ${project:-none}, bun $bun); matcher $matcher in $settings"
+echo "Installed: $script (repo $repo, project ${project:-none}, bun $bun); matcher $matcher in $settings"

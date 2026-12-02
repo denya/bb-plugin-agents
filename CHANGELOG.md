@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Hook scope (owner 02.12). The protect-plugin hook is never installed by the plugin or the marketplace; only the owner's `scripts/install-protect-plugin.sh` writes it to `~/.claude`. Now, once installed, it acts only in threads tied to agents. No `BB_THREAD_ID` (plain `claude`, IDE, other apps), no `protect-plugin.ts` next to the wrapper, or a thread the plugin has answered for as the user's ordinary one: exit 0 at once, nothing printed, bun not started. A thread the plugin cannot name (no answer, none remembered, plugin off) passes too; a remembered answer with no agent stays ordinary instead of being read as routine work (this reverses Security's 0.5.9 medium and R24 for unnamed threads; a known agent's thread still fails closed, also without bun).
+- A removed or disabled plugin is not a reload: the first failed lookup asks `bb plugin list --json` once; absent or disabled → no retries, the thread passes and the hook takes itself out of `~/.claude` (entry, copy, conf, records). The plugin also starts a detached check 45 s after it stops (BB has no uninstall event; dispose also runs on reload), and at startup an entry whose script is gone is removed. Scripts without an entry are never touched.
+- The settings entry is self-guarded (`[ ! -x script ] || exec script`): with the script gone it exits 0. `scripts/uninstall-protect-plugin.sh`, `bb agents doctor --fix` (entry whose script is gone) and a structural doctor check replace the text match. Re-run the installer to get the guarded entry and `PROTECT_PLUGIN` in the conf.
+
 ## 0.5.10 — 2026-12-02
 
 - Security's verdict on 0.5.9 (critical 1, PRINCIPLES 19): `threadAgentDeep` never throws; when BB does not answer whose a thread is (a failed or gone parent, a loop, a chain deeper than 32) the thread is routine work with no grants, and the CLI's spawned-thread refusal lets it pass — a lookup failure never refuses the user's own thread; a chain of the user's own threads that BB answers stays ordinary.

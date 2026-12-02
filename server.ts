@@ -1,10 +1,11 @@
 // Agents plugin backend (spec sections 5–8).
 
+import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { extname, join, resolve } from "node:path";
+import { basename, extname, join, resolve } from "node:path";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { cliCommand, defineCli, PluginCliError } from "@get-bb/plugin-sdk";
 import { z } from "zod";
@@ -152,6 +153,7 @@ import {
   workerDefaultOf,
 } from "./lib/workerModel.ts";
 import { syncWorkerVisibility } from "./lib/workerVisibility.ts";
+import { hookRegistered, removeProtectHook } from "./scripts/protect-plugin.ts";
 
 export { rpcContract };
 
@@ -2248,6 +2250,17 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     void (async () => {
       if (disposed) return;
       try {
+        // Owner 02.12: a protect-plugin entry whose script is gone is taken out of the
+        // user's Claude config. An intact hook, or scripts kept without an entry, stay.
+        const home = homedir();
+        if (
+          hookRegistered(home) &&
+          !existsSync(join(home, ".claude", "hooks", "protect-plugin.ts")) &&
+          removeProtectHook(home).entry
+        )
+          bb.log.info("startup: removed a protect-plugin entry whose script was gone");
+      } catch {}
+      try {
         await rt.ensureContext();
         await rt.refreshProjectNames();
         for (const slug of store.slugs()) await rt.rebuildSeed(slug);
@@ -2265,6 +2278,22 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
   bb.onDispose(() => {
     disposed = true;
     clearTimeout(startup);
+    // Owner 02.12: BB has no uninstall event and dispose also runs on reload, so a
+    // detached check after a wait takes the hook out only if the plugin is then gone
+    // or disabled (never on reload, a daemon restart or an unreadable answer).
+    try {
+      const home = homedir();
+      const copy = join(home, ".claude", "hooks", "protect-plugin.ts");
+      if (hookRegistered(home) && existsSync(copy)) {
+        const bun = process.execPath;
+        if (/bun/i.test(basename(bun)))
+          spawn(bun, [copy, "--cleanup-if-orphaned", "45"], {
+            detached: true,
+            stdio: "ignore",
+            env: { PATH: process.env.PATH ?? "", HOME: home },
+          }).unref();
+      }
+    } catch {}
     stopWaWatches();
     rt.dispose();
   });
