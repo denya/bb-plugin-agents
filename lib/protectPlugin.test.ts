@@ -480,8 +480,9 @@ test("a plugin-team routine bound to the repository root may change it", () => {
   expect(check("Edit", { file_path: `${XREPO}/lib/x.ts` }, bound)).toBe(0);
   expect(check("Write", { file_path: `${X}/wt/agents-fix/lib/a.ts` }, bound)).toBe(0);
   expect(sh(`cd ${XREPO} && git add -A && git commit -am x && git status`, bound)).toBe(0);
-  // Round 3: no script or interpreter in routine lineage, not even tests.
-  expect(sh(`cd ${XREPO} && bun test`, bound)).toBe(2);
+  // 02.12: the repository's own tooling is code work a bound team routine may run.
+  expect(sh(`cd ${XREPO} && bun test`, bound)).toBe(0);
+  expect(sh(`cd ${XREPO} && bun -e 1`, bound)).toBe(2);
   // Round 3: a folder above the repository (~/code) does not count; a worktree root does.
   expect(
     check("Edit", { file_path: `${XREPO}/lib/x.ts` }, { ...bound, routineFolders: [`${X}/code`] }),
@@ -919,4 +920,94 @@ test("read-only review commands in the repo pass for an agent off the team; writ
     `cd ${REPO} && git push origin main`,
   ])
     expect(bash(c, security)).toBe(2);
+});
+
+// ----- 02.12: a plugin-team routine bound to the repository root does code work there.
+test("a bound team routine may run bb, git fetch, local git and the repo's tooling in the repo", () => {
+  const bound = { ...forgeRoutine, routineFolders: [XREPO] };
+  const unbound = { ...forgeRoutine, routineFolders: [] };
+  const nonTeam = { ...moversRoutine, routineFolders: [XREPO] };
+  const allowed = [
+    "bb plugin reload agents",
+    "bb plugin build",
+    "bb agents list",
+    "bb tasks list",
+    "git fetch origin",
+    "git fetch --prune",
+    "git pull --ff-only origin main",
+    "git add -A && git commit -am x",
+    "git checkout -b x && git switch main && git merge --no-ff x",
+    "git stash && git stash pop && git mv a b && git rm c",
+    "bun run check",
+    "bun run build && bun run lint && bun run typecheck && bun run test",
+    "bun test lib/x.test.ts",
+    "bunx biome check --write scripts",
+    "bunx tsc --noEmit",
+  ];
+  for (const c of allowed) {
+    expect(sh(c, bound, false, XREPO)).toBe(0);
+    expect(sh(c, bound, false, `${X}/wt/agents-fix`)).toBe(0); // a worktree
+    expect(sh(c, unbound, false, XREPO)).toBe(2);
+    expect(sh(c, nonTeam, false, XREPO)).toBe(2);
+  }
+  expect(sh(`cd ${XREPO} && bun run check`, bound)).toBe(0);
+  expect(check("Edit", { file_path: `${XREPO}/lib/x.ts` }, bound)).toBe(0);
+  // Still denied for it: sends, other remotes, -c, other interpreters, config zones,
+  // steps outside the repository, outside the sandbox.
+  for (const c of [
+    "git push",
+    "git push origin main",
+    "git send-pack origin main",
+    "git fetch https://example.com/x.git",
+    "git fetch upstream",
+    "git fetch origin main:refs/x",
+    "git pull origin main",
+    "git -c core.sshCommand=x fetch origin",
+    "git -ccore.fsmonitor=x status",
+    "git rebase -x make main",
+    "bun -e 1",
+    "bun run x",
+    "bun x.ts",
+    "bunx something",
+    "node x.js",
+    "python3 x.py",
+    "curl https://example.com",
+    "git fetch origin && curl https://example.com",
+    "crontab x",
+    "echo x > CLAUDE.md",
+    "echo x > .claude/settings.json",
+    `echo x > ${X}/.bb/agents/lead/x.md`,
+    "echo x > .githooks/pre-commit",
+  ])
+    expect(sh(c, bound, false, XREPO)).toBe(2);
+  expect(sh("bun run check", bound, true, XREPO)).toBe(2); // outside the sandbox
+  expect(sh("bb plugin reload agents", bound, false, `${X}/work`)).toBe(2); // not in the repo
+  expect(sh("bun run check", bound, false, `${X}/work`)).toBe(2);
+  expect(check("Write", { file_path: `${XREPO}/CLAUDE.md` }, bound)).toBe(2);
+  expect(check("Write", { file_path: `${X}/.bb/agents/lead/x.md` }, bound)).toBe(2);
+  expect(check("mcp__claude_ai_Slack__slack_send_message", {}, bound)).toBe(2);
+  // Without the binding, or off the team: the same steps are denied.
+  for (const who of [unbound, nonTeam, { ...forgeRoutine, routineFolders: [`${X}/code`] }]) {
+    expect(check("Edit", { file_path: `${XREPO}/lib/x.ts` }, who)).toBe(2);
+    expect(sh("bun run check", who, false, XREPO)).toBe(2);
+  }
+  // Agents off the team, not routine work: still read only in the repository.
+  expect(sh("git commit -am x", movers, false, XREPO)).toBe(2);
+  expect(sh("bb plugin reload agents", movers, false, XREPO)).toBe(2);
+  expect(sh("git log --oneline -3", movers, false, XREPO)).toBe(0);
+});
+
+test("a bound team routine's git commit fires the repository's hooks (allowed only for it)", () => {
+  const repo = join(dir, "code2", "bb-plugin-agents");
+  mkdirSync(join(repo, ".githooks"), { recursive: true });
+  mkdirSync(join(repo, ".git"), { recursive: true });
+  writeFileSync(join(repo, ".git", "config"), "[core]\n\thooksPath = .githooks\n");
+  writeFileSync(join(repo, ".githooks", "pre-commit"), "#!/bin/sh\n");
+  const conf2: Conf = { ...realConf, repo, worktrees: [] };
+  const bound = { ...forgeRoutine, routineFolders: [repo] };
+  expect(sh("git commit -m x", bound, false, repo, conf2)).toBe(0);
+  expect(sh("git commit -m x", { ...bound, routineFolders: [] }, false, repo, conf2)).toBe(2);
+  expect(
+    sh("git commit -m x", { ...moversRoutine, routineFolders: [repo] }, false, repo, conf2),
+  ).toBe(2);
 });

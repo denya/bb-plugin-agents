@@ -62,7 +62,17 @@ export type HookInput = {
  * (a folder that holds a zone, a glob, a computed word, a decoder) has none.
  */
 export type Zone = "repo" | "agents" | "plugins" | "config";
-export type Target = { kind: "zone" | "unsandboxed" | "send"; what: string; zone?: Zone };
+export type Target = {
+  kind: "zone" | "unsandboxed" | "send";
+  what: string;
+  zone?: Zone;
+  /**
+   * A step of code work a plugin-team routine bound to the repository may take
+   * (bb, git fetch, hook-firing git, the repository's own bun tooling), set only
+   * when every folder the command works in is the repository or a worktree.
+   */
+  routineCode?: boolean;
+};
 
 // ----- paths ---------------------------------------------------------------------
 
@@ -1126,6 +1136,53 @@ function routineRuns(seg: string[]): string | null {
   return check(words.slice(1));
 }
 
+/** The repository's own tooling a bound routine may run (bun run check …, bunx biome …). */
+const BUN_SCRIPTS = new Set(["check", "build", "test", "lint", "typecheck"]);
+
+/**
+ * Code work a plugin-team routine bound to the repository may do there beyond
+ * the routine allowlist: bb (any subcommand), git fetch / pull --ff-only from
+ * origin, and the repository's own tooling. Never -c, a URL or another remote.
+ */
+function boundCode(seg: string[]): boolean {
+  const pi = programIndex(seg);
+  const prog = seg[pi];
+  if (prog === undefined || prog.includes("/") || prog.includes(DYN)) return false;
+  if (seg.slice(0, pi).some((a) => !KEYWORDS.has(a))) return false;
+  const [name, ...args] = noRedirects(seg.slice(pi));
+  if (name === "bb") return true;
+  if (name === "bun")
+    return (args[0] === "run" && BUN_SCRIPTS.has(args[1] ?? "")) || args[0] === "test";
+  if (name === "bunx") return args[0] === "biome" || args[0] === "tsc";
+  if (name !== "git") return false;
+  if (
+    args.some((a) => a.startsWith("-c") || /^--(config|config-env|exec-path|upload-pack)/.test(a))
+  )
+    return false;
+  let i = 0;
+  while (i < args.length && (args[i] as string).startsWith("-")) {
+    if (args[i] === "-C") i += 2;
+    else if (args[i] === "--no-pager") i++;
+    else return false;
+  }
+  const sub = args[i];
+  const rest = args.slice(i + 1);
+  const flags =
+    sub === "fetch"
+      ? /^(--prune|-p|--tags|--no-tags|-q|--quiet)$/
+      : sub === "pull"
+        ? /^(--ff-only|-q|--quiet)$/
+        : null;
+  if (!flags) return false;
+  if (sub === "pull" && !rest.includes("--ff-only")) return false;
+  const words = rest.filter((a) => !a.startsWith("-"));
+  return (
+    rest.every((a) => !a.startsWith("-") || flags.test(a)) &&
+    (words.length === 0 || words[0] === "origin") &&
+    words.every((w) => !w.includes(":") && !w.includes(DYN))
+  );
+}
+
 /** A segment that sends something out of the machine (null: it does not). */
 function sendOf(seg: string[]): string | null {
   const p = realProgram(seg);
@@ -1195,12 +1252,11 @@ export function bashTarget(
   env: Record<string, string | undefined> = {},
 ): Target[] {
   const out: Target[] = [];
-  if (BB_PLUGIN.test(raw)) out.push({ kind: "zone", what: "bb plugin commands" });
   for (const loop of loopVariants(raw))
     out.push(...commandTargets(expandVars(raw, conf.home, env, loop), cwd, conf, unsandboxed));
   const seen = new Set<string>();
   return out.filter((t) => {
-    const k = `${t.kind}|${t.zone ?? ""}|${t.what}`;
+    const k = `${t.kind}|${t.zone ?? ""}|${t.routineCode ?? ""}|${t.what}`;
     if (seen.has(k)) return false;
     seen.add(k);
     return true;
@@ -1238,6 +1294,14 @@ function commandTargets(cmd: string, cwd: string, conf: Conf, unsandboxed: boole
   }
   if (dynBase && writes)
     out.push({ kind: "zone", what: `a folder the hook cannot read (cd ${dynBase})` });
+  // Code work of a bound routine only where every folder the command works in
+  // (the cwd, or each cd / git -C target) is the repository or a worktree.
+  const workIn = bases.length > 1 ? bases.slice(1) : bases;
+  const inRepo =
+    !dynBase &&
+    workIn.every((b) => ZONE_KIND[zoneOf(canon(b, "/", conf.home), conf) ?? ""] === "repo");
+  const code = inRepo ? { routineCode: true } : {};
+  if (BB_PLUGIN.test(cmd)) out.push({ kind: "zone", what: "bb plugin commands", ...code });
   const zoneHits = (word: string): Target[] => {
     const hits: Target[] = [];
     for (const cand of candidates(word))
@@ -1329,7 +1393,7 @@ function commandTargets(cmd: string, cwd: string, conf: Conf, unsandboxed: boole
     const s = sendOf(seg);
     if (s) out.push({ kind: "send", what: s });
     const r = routineRuns(seg);
-    if (r) out.push({ kind: "send", what: r });
+    if (r) out.push({ kind: "send", what: r, ...(boundCode(seg) ? code : {}) });
     // Hooks run code from the repository (which a bound routine may edit): a
     // routine runs no git step that fires them while the repository has any.
     const p = realProgram(seg);
@@ -1340,7 +1404,7 @@ function commandTargets(cmd: string, cwd: string, conf: Conf, unsandboxed: boole
     if (sub && HOOK_SUBS.has(sub))
       for (const b of bases)
         if (hasHooks(b, conf.home)) {
-          out.push({ kind: "send", what: `git ${sub} runs this repository's hooks` });
+          out.push({ kind: "send", what: `git ${sub} runs this repository's hooks`, ...code });
           break;
         }
   }
@@ -1635,6 +1699,9 @@ export function verdict(
   conf: Conf,
 ): string | null {
   if (!who) return "the plugin could not tell whose thread this is, so a guarded step is denied";
+  // Code work in the repository by a plugin-team routine bound to its root.
+  if (t.routineCode && who.routineOrigin && who.pluginTeam && repoInRoutineFolders(who, conf))
+    return null;
   if (t.kind === "send")
     return who.routineOrigin
       ? `a routine run (or work it started) never sends (${t.what}); save a draft and put it in the result`
