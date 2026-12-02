@@ -148,7 +148,7 @@ export function routineRefusal(
     case "agents_thread_send":
     case "agents_thread_ask":
     case "agents_route_forget":
-      return `${why}: nothing goes into the user's own threads from here.`;
+      return `${why}: nothing goes into the user's own threads from here. Tell the user what you would pass on: their own next message, a reply to this report included, is their turn with full authority and can send it.`;
     case "agents_routine_save":
       return delegatedSave(rt, slug, args)
         ? null

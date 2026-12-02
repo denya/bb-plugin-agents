@@ -361,3 +361,39 @@ test("Checker down: a verbatim forward from a turn that peeked waits instead of 
   expect(out).toMatchObject({ state: "blocked" });
   expect(calls.some((c) => c.method === "threads.send")).toBe(false);
 });
+
+// AGT-249 (owner 02.12): the user's own message is the user's turn with full
+// authority, whatever it replies to; only a wake of a routine run is limited.
+test("a user's reply to a routine report sends into their thread; a routine wake is still refused", async () => {
+  const { routineRefusal } = await import("./routines.ts");
+  const { exchangeRefusal, routineLineage, turnOrigin } = await import("./exchange.ts");
+  const { rt } = await setup();
+  const record = rt.store.require("s");
+  record.tasks.tasks.push({
+    ref: "t_rout01",
+    title: "⏰ Новые сообщения покупателей бара",
+    kind: "research",
+    state: "done",
+    routine: { id: "rt_aaaaaaaa", run: "rr_aaaaaaaa", rev: 1, title: "Buyers" },
+    revision: 1,
+  } as unknown as Task);
+  const user = rt.store.entry("s", record.agent.frontDesk.turnEntryId ?? "") as UserEntry;
+  user.replyTo = "t_rout01";
+
+  // (a) the reply turn is the user's: no routine limit, the send goes.
+  expect(routineLineage(rt, "s")).toBe(false);
+  expect(turnOrigin(rt, "s")).not.toBe("routine");
+  const sendArgs = { source: `src:thread:${FOREIGN}`, key: "бар" };
+  expect(routineRefusal(rt, "s", "agents_thread_send", sendArgs)).toBeNull();
+  expect(exchangeRefusal(rt, "s", "agents_thread_send", sendArgs)).toBeNull();
+  expect(routineRefusal(rt, "s", "agents_task_start", { authorised: ["send"] })).toBeNull();
+  expect(await threadSend(rt, "s", sendArgs)).toEqual({ state: "sent" });
+  expect(routedTask(rt)[0]?.fromRoutine).toBeUndefined();
+
+  // (b) the routine's own wake, with no user message, keeps the routine limits.
+  startTurn(record.agent.frontDesk, "wake:t_rout01:1");
+  expect(routineRefusal(rt, "s", "agents_thread_send", sendArgs)).toMatch(
+    /scheduled routine run.*reply to this report/s,
+  );
+  expect(routineRefusal(rt, "s", "agents_task_start", { authorised: ["send"] })).not.toBeNull();
+});
