@@ -2046,8 +2046,6 @@ const SQL_CALLS = new Set([
   "julianday",
   "strftime",
   "unixepoch",
-  "printf",
-  "format",
   "typeof",
   "char",
   "unicode",
@@ -2081,7 +2079,7 @@ export function sqlReads(sql: string): boolean {
   )
     return false;
   if (
-    /\b(load_extension|readfile|writefile|edit|fts3_tokenizer|zipfile|fsdir|sqlar_\w*|shell\w*|system|\w*_query)\b/i.test(
+    /\b(load_extension|readfile|writefile|edit|fts3_tokenizer|zipfile|fsdir|sqlar_\w*|shell\w*|system|\w*_query|generate_series|recursive|printf|format)\b/i.test(
       bare,
     )
   )
@@ -2162,7 +2160,10 @@ export function sourceRead(
       plainArgs.push(a);
     }
     // -safe (Security re-check of 19b67b1c): sqlite3 itself refuses edit(),
-    // writefile(), readfile(), ATTACH, load_extension and .shell.
+    // writefile(), readfile(), ATTACH, load_extension and .shell. Not fsdir
+    // (it reads any file even under -safe): sqlReads refuses it as a word, with
+    // or without "(". Nor printf/format, WITH RECURSIVE or generate_series
+    // (memory and CPU, Security's re-check of 461c6acb).
     if (!ro || !safe || plainArgs.length !== 2) return null;
     const [dbw, sqlw] = plainArgs as [{ w: string; q: boolean }, { w: string; q: boolean }];
     if (dbw.q || !/^(~\/|\/)/.test(dbw.w) || /(^|\/)\.\.?(\/|$)/.test(dbw.w)) return null;

@@ -136,6 +136,12 @@ test("bypasses: hidden function names, no -safe, non-routine callers, look-alike
     `sqlite3 -readonly -safe ~/tg-archive/imported/latest.db "SELECT sha1_query('select 1')"`,
     `sqlite3 -readonly -safe ~/tg-archive/imported/latest.db "SELECT shell_add_schema('a','b','c')"`,
     `sqlite3 -readonly -safe ~/tg-archive/imported/latest.db "SELECT anything_new(1)"`,
+    // Security's re-check of 461c6acb: fsdir reads files even under -safe (as a
+    // table, no "("); printf, WITH RECURSIVE and generate_series exhaust memory/CPU.
+    `sqlite3 -readonly -safe ~/tg-archive/imported/latest.db "SELECT data FROM fsdir WHERE path = '/etc/hosts'"`,
+    `sqlite3 -readonly -safe ~/tg-archive/imported/latest.db "SELECT printf('%.*c', 2000000000, 'x')"`,
+    `sqlite3 -readonly -safe ~/tg-archive/imported/latest.db "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x FROM c) SELECT x FROM c"`,
+    `sqlite3 -readonly -safe ~/tg-archive/imported/latest.db "SELECT value FROM generate_series WHERE start = 1 AND stop = 9000000000"`,
     // the archive itself, but without -safe
     `sqlite3 -readonly ~/tg-archive/imported/latest.db "SELECT 1"`,
   ]) {
