@@ -49,6 +49,14 @@ const PAIR_MAX = 3;
  * The hour and day caps still apply.
  */
 const PAIR_MAX_DELEGATE = 20;
+/**
+ * B-149 (AGT-137): asks in one matter between agents. A turn woken by an
+ * answer, result or return of an earlier ask carries its step on; the user's
+ * own message starts at one. Stops two agents from ping-ponging on quota.
+ */
+export const ASK_STEPS_MAX = 8;
+/** A team lead and its named delegate work in longer review rounds. */
+export const ASK_STEPS_MAX_DELEGATE = 30;
 const HOUR_SETTING = "«Asks one agent may send per hour» (agentAsksPerHour)";
 const DAY_SETTING = "«Asks one agent may send per day» (agentAsksPerDay)";
 
@@ -737,6 +745,22 @@ export async function ask(
             : `Sent back to «${origin}», naming «${other.name}». Nothing more to do.`,
         };
       }
+      // B-149: the step of this ask in its matter, from the ask that woke the turn.
+      const prevRef = opts.direct ? null : (opts.handoff?.exchange ?? exchangeOfTurn(rt, from));
+      const prev = prevRef
+        ? rt.store.get(prevRef.asker)?.exchanges.items.find((i) => i.id === prevRef.id)
+        : undefined;
+      const steps = prevRef ? (prev?.steps ?? 1) + 1 : 1;
+      const stepsMax =
+        delegatesOf(rt, to).includes(from) || delegatesOf(rt, from).includes(to)
+          ? ASK_STEPS_MAX_DELEGATE
+          : ASK_STEPS_MAX;
+      if (steps > stepsMax) {
+        refusal = "cap";
+        return {
+          refused: `Not sent: this matter has already taken ${stepsMax} asks between agents. Stop asking: tell the user what you have and what is still open; their next message starts afresh.`,
+        };
+      }
       // B-220 re-ask: a turn woken by a returned request joins its root.
       const back = opts.handoff || opts.direct ? null : returnedOfTurn(rt, from);
       if (back) {
@@ -802,6 +826,7 @@ export async function ask(
         text: args.request.trim(),
         depth,
         chain: [...chain, to],
+        ...(steps > 1 ? { steps } : {}),
         wake: args.wake !== false,
         askedAt: new Date(now).toISOString(),
         results: 0,
