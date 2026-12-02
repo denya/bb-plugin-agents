@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.4.0 — features and fixes
+
+- Requests between agents follow one lifecycle (sent → accepted → resolved):
+  every request ends resolved, keeps its origin and taint through nudges,
+  returns and re-asks, and a silent reply closes it with one grey line
+  (AGT-199). Refusals are no longer reported as errors (AGT-198).
+- Agents own short request areas (`bb agents set --areas`), the sink agent
+  cannot be archived or switched off while it is the sink, and `bb agents
+  stats` lists the top redirect pairs (AGT-200, AGT-201, AGT-202).
+- The state block lists work an agent handed to others in the last 6 h with
+  the receiver's live state (AGT-207); a routine the user left to the agent
+  can be changed within that scope (AGT-205); the user's own quoted words
+  approve what they plainly approve (AGT-206).
+- A message from another thread that arrives while a front desk answers the
+  user waits and runs as its own turn; a worker's handoff never ends in a
+  refusal.
+- Fixes: @Name matches whole words only; newer-schema state files are left
+  alone; reasoning levels are checked against the catalog; hidden work
+  threads stay hidden at start-up; faster chat views; a routine whose model
+  is gone pauses at once; Stop on a gone worker frees its slot; Retry resends
+  the message its notice is about (AGT-112, AGT-101, AGT-104, AGT-99,
+  AGT-111, AGT-29, AGT-24).
+- Privacy: neutral examples throughout; the privacy guard checks identities,
+  tags, ref names, ids, emails, phones, chat ids and LAN addresses, runs on
+  the whole push and in CI.
+
 ## 0.3.3 — bugfix (security)
 
 - Routine work runs only from allowlists: git subcommands and flags (no
