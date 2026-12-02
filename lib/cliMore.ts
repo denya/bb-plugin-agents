@@ -9,6 +9,7 @@ import { skillsText } from "./agentSkills.ts";
 import { mayCopy } from "./artifacts.ts";
 import { askText } from "./ask.ts";
 import { listForAgent, setProject, setThread, setTrusted } from "./bindings.ts";
+import { ask } from "./exchange.ts";
 import { houseStatus, statusText } from "./houseStatus.ts";
 import { pairCode, readStats, statsText } from "./metrics.ts";
 import {
@@ -20,7 +21,7 @@ import {
   updateAgent,
 } from "./ops.ts";
 import { artifactsList, notesList, notesRemove, notesSave, starsList } from "./panel.ts";
-import { housePause, setAgentPause, setHousePause } from "./pause.ts";
+import { housePause, pauseReason, setAgentPause, setHousePause } from "./pause.ts";
 import { cliPoke, probeSourcesHealth } from "./probes.ts";
 import { reportProgress, setCliEnvelope, workerTaskOf } from "./progress.ts";
 import { serverTimezone } from "./routine-time.ts";
@@ -836,6 +837,46 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
           options.json,
           { ok: true, to },
           `Your result will go to «${n}» when you end. Write it for «${n}». Go on with the work.`,
+        );
+      },
+    }),
+    ask: cliCommand({
+      summary:
+        "From a worker: ask another of the user's agents (a re-check, a review, a question) yourself; its answer comes back into this thread as a follow-up",
+      positionals: [
+        { name: "agent", description: "The agent's name or slug", required: true },
+        { name: "request", description: "What you need from it", required: true, variadic: true },
+      ],
+      options: { json },
+      run: async ({ positionals, options }, ctx) => {
+        const found = workerTaskOf(rt, ctx.threadId);
+        if (!found)
+          throw new PluginCliError(
+            "Only a worker of an agent can ask with this command; a front desk uses agents_ask.",
+            { code: "not_a_worker" },
+          );
+        const paused = pauseReason(rt, found.slug);
+        if (paused) throw new PluginCliError(paused, { code: "paused" });
+        const request = positionals.request.join(" ").trim();
+        if (!request) throw new PluginCliError("Write the request.", { code: "empty" });
+        if (request.length > 1000)
+          throw new PluginCliError(
+            "At most 1,000 characters; put the rest in a file and name it.",
+            {
+              code: "too_long",
+            },
+          );
+        const res = await ask(
+          rt,
+          found.slug,
+          { agent: positionals.agent, request },
+          { worker: found.task },
+        );
+        if ("refused" in res) throw new PluginCliError(res.refused, { code: "ask_refused" });
+        return out(
+          options.json,
+          { ok: true },
+          "Sent. The answer comes back into this thread by itself. Go on with other work, or end your turn with what you have; do not wait or poll.",
         );
       },
     }),

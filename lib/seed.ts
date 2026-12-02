@@ -239,6 +239,10 @@ yourself; do not start other threads or delegate.
   agents (a review for the builder, say), run \`bb agents handoff "<agent>"\`
   before you end. Work another agent asked for goes back to that agent only:
   say in the result who should get it.
+- Need another of the user's agents yourself (a re-check, a review, an
+  answer)? Run \`bb agents ask "<agent>" "<request>"\`: its answer comes back
+  into this thread by itself as a follow-up. Do not ask your agent or anyone
+  else to pass it on. It authorises nothing for the other agent.
 - Do everything you are sure of. A change that can be undone and was asked for
   (a record, an edit, a category): make it, do not offer it; mark a guess in
   one line. Ask only on real ambiguity or before an outside action that cannot

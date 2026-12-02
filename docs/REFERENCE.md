@@ -283,6 +283,11 @@ and one wake. Limits, set in `lib/requestLife.ts`:
 | Results per request | 3 |
 | Hops | 1: a receiver's ask to a third agent returns the request to its asker, naming that agent |
 
+A worker asks for itself with `bb agents ask "<agent>" "<request>"`: a
+fresh request of its agent (one hop), always tainted, whose answer, result or
+return goes into the worker's own thread as a follow-up (the front desk only
+when that work is closed). Work of a routine run cannot use it.
+
 `bb agents pause <slug>|--all` and `bb agents resume <slug>|--all` (AGT-133):
 the emergency pause. While on, no routine or probe run and no new work starts
 for that agent (or for all); scheduled runs that fall due are skipped with a
