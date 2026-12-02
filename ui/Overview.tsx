@@ -4,10 +4,20 @@
 // unread, the last line and its time. A tap opens the agent; the tab opens
 // this list again. A long press on a phone (a right-click on a wide screen)
 // opens the agent's menu, as in the sidebar (B-093), without «New section…».
+// AGT-16: in manual order a row drags to a new place (a finger holds first)
+// or moves with Alt+ArrowUp/Down, as in the sidebar (ui/listDrag.ts).
 
-import { useState } from "react";
+import { type KeyboardEvent, useLayoutEffect, useRef, useState } from "react";
 import { type ListOrder, lastWhen, sortAgents } from "../lib/agentOrder.ts";
 import type { AgentSummary } from "../lib/ops.ts";
+import {
+  applyMove,
+  type DropAt,
+  type Group,
+  isNoop,
+  positionIn,
+  stepTarget,
+} from "../lib/reorder.ts";
 import { waitingLabel } from "../lib/waiting.ts";
 import {
   AgentMenuArea,
@@ -18,6 +28,7 @@ import {
 } from "./AgentMenu.tsx";
 import { RoutinesWaitLine } from "./AllRoutines.tsx";
 import { Avatar } from "./Avatar.tsx";
+import { useListDrag } from "./listDrag.ts";
 import { UnreadMark } from "./UnreadMark.tsx";
 
 interface SectionView {
@@ -29,6 +40,8 @@ export interface OverviewActions {
   /** AGT-133: the emergency pause for all agents. */
   pauseAll: (on: boolean) => void;
   move: (slug: string, sectionId: string | null) => void;
+  /** AGT-16: a drag or keyboard move; settles once the list has reloaded. */
+  reorder: (slug: string, at: DropAt) => Promise<void>;
   archive: (slug: string) => void;
   markRead: (slug: string) => void;
 }
@@ -39,11 +52,22 @@ function MenuRow({
   sections,
   actions,
   onOpen,
+  rowRef,
+  lifted,
+  reorderable,
+  onKeyMove,
+  onLongPress,
 }: {
   agent: AgentSummary;
   sections: readonly SectionView[];
   actions: OverviewActions;
   onOpen: () => void;
+  rowRef: (el: HTMLElement | null) => void;
+  lifted: boolean;
+  reorderable: boolean;
+  onKeyMove: (dir: -1 | 1) => void;
+  /** False when a drag is under way: the hold then moves, it opens no menu. */
+  onLongPress: () => boolean;
 }) {
   const [open, setOpen] = useState(false);
   const here =
@@ -57,9 +81,29 @@ function MenuRow({
     onMarkRead: () => actions.markRead(agent.slug),
   };
   return (
-    <AgentMenuArea title={agent.name} menu={menu} onLongPress={() => setOpen(true)}>
-      <div className="relative">
-        <OverviewRow agent={agent} onOpen={onOpen} />
+    <AgentMenuArea
+      title={agent.name}
+      menu={menu}
+      onLongPress={() => {
+        if (onLongPress()) setOpen(true);
+      }}
+    >
+      <div
+        ref={rowRef}
+        data-agent-row={agent.slug}
+        className={`relative rounded-xl ${lifted ? "z-20 bg-background shadow-[0_6px_20px_rgb(0_0_0/0.18)]" : ""}`}
+      >
+        <OverviewRow
+          agent={agent}
+          onOpen={onOpen}
+          onKeyDown={(e) => {
+            if (!reorderable || !e.altKey || e.shiftKey || e.metaKey || e.ctrlKey) return;
+            if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+            e.preventDefault();
+            onKeyMove(e.key === "ArrowUp" ? -1 : 1);
+          }}
+          keyshortcuts={reorderable ? "Alt+ArrowUp Alt+ArrowDown" : undefined}
+        />
         {/* The house has no "…" button: the sheet opens from an empty anchor. */}
         <DropdownMenu open={open} onOpenChange={setOpen}>
           <DropdownMenuTrigger asChild>
@@ -76,12 +120,24 @@ function MenuRow({
   );
 }
 
-function OverviewRow({ agent, onOpen }: { agent: AgentSummary; onOpen: () => void }) {
+function OverviewRow({
+  agent,
+  onOpen,
+  onKeyDown,
+  keyshortcuts,
+}: {
+  agent: AgentSummary;
+  onOpen: () => void;
+  onKeyDown?: (e: KeyboardEvent<HTMLButtonElement>) => void;
+  keyshortcuts?: string;
+}) {
   const when = lastWhen(agent.lastAt);
   return (
     <button
       type="button"
       onClick={onOpen}
+      onKeyDown={onKeyDown}
+      aria-keyshortcuts={keyshortcuts}
       className="flex w-full min-w-0 items-center gap-3 rounded-xl px-3 py-2.5 text-left hover:bg-state-hover active:bg-state-active"
     >
       <Avatar
@@ -155,24 +211,74 @@ export function AgentsOverview({
   actions: OverviewActions;
 }) {
   const [showArchived, setShowArchived] = useState(false);
+  const [pending, setPending] = useState<{ slug: string; at: DropAt } | null>(null);
+  const [said, setSaid] = useState("");
+  const refocus = useRef<string | null>(null);
   const live = sortAgents(
     agents.filter((a) => !a.archived),
     order,
   );
   const archived = agents.filter((a) => a.archived);
   const known = new Set(sections.map((s) => s.id));
-  const groups = [
+  const all = [
     ...sections.map((s) => ({
-      id: s.id,
-      name: s.name,
+      section: { id: s.id, name: s.name } as SectionView | null,
       agents: live.filter((a) => a.sectionId === s.id),
     })),
     {
-      id: "",
-      name: sections.length ? "Unassigned" : "",
+      section: null,
       agents: live.filter((a) => !a.sectionId || !known.has(a.sectionId)),
     },
-  ].filter((g) => g.agents.length > 0);
+  ];
+  const moved = pending ? applyMove(all, pending.slug, pending.at) : all;
+  const groups = moved
+    .map((g) => ({
+      id: g.section?.id ?? "",
+      name: g.section?.name ?? (sections.length ? "Unassigned" : ""),
+      agents: g.agents,
+    }))
+    .filter((g) => g.agents.length > 0);
+  // Only the groups on screen: a drag or a step never lands in a hidden one.
+  const model = (gs: ReadonlyArray<{ id: string; agents: readonly AgentSummary[] }>): Group[] =>
+    gs.map((g) => ({ sectionId: g.id || null, slugs: g.agents.map((a) => a.slug) }));
+  const reorder = async (slug: string, at: DropAt) => {
+    const now = model(groups);
+    if (isNoop(now, slug, at)) return;
+    const next = model(
+      applyMove(
+        groups.map((g) => ({ section: g.id ? { id: g.id } : null, agents: g.agents })),
+        slug,
+        at,
+      ).map((g) => ({ id: g.section?.id ?? "", agents: g.agents })),
+    );
+    const { n, of } = positionIn(next, slug);
+    const name = agents.find((a) => a.slug === slug)?.name ?? slug;
+    const where = at.sectionId
+      ? (sections.find((s) => s.id === at.sectionId)?.name ?? "")
+      : sections.length
+        ? "Unassigned"
+        : "";
+    setSaid(`${name}: ${n} of ${of}${where ? ` in ${where}` : ""}`);
+    setPending({ slug, at });
+    try {
+      await actions.reorder(slug, at);
+    } finally {
+      setPending((p) => (p?.slug === slug && p.at === at ? null : p));
+    }
+  };
+  const drag = useListDrag({
+    enabled: order === "manual",
+    onDrop: (slug, at) => void reorder(slug, at),
+  });
+  useLayoutEffect(() => {
+    const slug = refocus.current;
+    if (!slug) return;
+    const el = document.querySelector<HTMLElement>(
+      `[data-agents-house] [data-agent-row="${CSS.escape(slug)}"] button`,
+    );
+    if (el && document.activeElement !== el) el.focus();
+    refocus.current = null;
+  });
   const needs = live.reduce((n, a) => n + a.needsYou, 0);
   const running = live.reduce((n, a) => n + a.running, 0);
   const asks = live.reduce((n, a) => n + a.asks, 0);
@@ -185,7 +291,22 @@ export function AgentsOverview({
     .join(" · ");
   return (
     <div className="h-full min-h-0 overflow-y-auto overflow-x-hidden">
-      <div className="mx-auto w-full max-w-xl px-1 pb-[calc(1rem+var(--bb-content-bottom-inset,env(safe-area-inset-bottom)))] pt-2">
+      <div
+        ref={drag.listRef}
+        data-agents-house=""
+        className="relative mx-auto w-full max-w-xl px-1 pb-[calc(1rem+var(--bb-content-bottom-inset,env(safe-area-inset-bottom)))] pt-2"
+      >
+        {drag.dragging ? (
+          // Where the dragged agent lands; listDrag.ts moves it.
+          <div
+            ref={drag.placeholderRef}
+            aria-hidden
+            className="pointer-events-none absolute rounded-xl border border-dashed border-border bg-state-hover"
+          />
+        ) : null}
+        <p className="sr-only" aria-live="polite">
+          {said}
+        </p>
         {housePaused ? (
           <div className="mx-2 mb-2 flex items-center gap-2 rounded-lg border border-border px-3 py-2 text-sm">
             <span className="min-w-0 flex-1">
@@ -208,10 +329,16 @@ export function AgentsOverview({
         {groups.map((g) => (
           <section key={g.id || "other"} className="pb-2">
             {g.name ? (
-              <h3 className="px-3 pb-1 pt-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
+              <h3
+                ref={drag.headerRef(g.id || null)}
+                className="px-3 pb-1 pt-2 text-xs font-medium uppercase tracking-wide text-muted-foreground"
+              >
                 {g.name}
               </h3>
-            ) : null}
+            ) : (
+              // The drag measures where each section starts.
+              <div ref={drag.headerRef(g.id || null)} />
+            )}
             {g.agents.map((a) => (
               <MenuRow
                 key={a.slug}
@@ -219,6 +346,20 @@ export function AgentsOverview({
                 sections={sections}
                 actions={actions}
                 onOpen={() => onOpen(a.slug)}
+                rowRef={drag.rowRef(a.slug, g.id || null)}
+                lifted={drag.dragging === a.slug}
+                reorderable={order === "manual"}
+                onKeyMove={(dir) => {
+                  const at = stepTarget(model(groups), a.slug, dir);
+                  if (!at) return;
+                  refocus.current = a.slug;
+                  void reorder(a.slug, at);
+                }}
+                onLongPress={() => {
+                  if (drag.moved()) return false;
+                  drag.cancel();
+                  return true;
+                }}
               />
             ))}
           </section>

@@ -380,6 +380,11 @@ function AgentsPageBody({ subPath }: { subPath: string }) {
           // A failed call shows as the row not changing; the list reloads either way.
           move: (s, sectionId) =>
             void rpc.call("agents.move", { slug: s, sectionId, before: null }).then(again, again),
+          // AGT-16: settles once the list has the new order (or the old one, on failure).
+          reorder: async (s, at) => {
+            await rpc.call("agents.move", { slug: s, ...at }).catch(() => undefined);
+            await refetch();
+          },
           archive: (s) => void rpc.call("agents.archive", { slug: s }).then(again, again),
           markRead: (s) => void rpc.call("chat.markAllRead", { slug: s }).then(again, again),
         }}

@@ -2,14 +2,25 @@
 // with avatars, a row menu, drag and drop. Inside a section the rows follow
 // the setting agentListOrder: the drag order, or the latest message first
 // (lib/agentOrder.ts). In that mode dragging is off, so the drag order stays.
+// AGT-16: the drag is ui/listDrag.ts (mouse, pen and touch); Alt+ArrowUp/Down
+// on a focused row moves it by keyboard. Both show the new order at once and
+// keep it until the list reloads.
 
 import { useBbNavigate, useRpc } from "@get-bb/plugin-sdk/app";
-import { type DragEvent, type KeyboardEvent, useState } from "react";
+import { type KeyboardEvent, useLayoutEffect, useRef, useState } from "react";
 import { Icon } from "@/components/ui/icon";
 import type { rpcContract } from "../contract.ts";
 import { lastWhen } from "../lib/agentOrder.ts";
 import { sidebarGroups } from "../lib/homeAgent.ts";
 import type { AgentSummary } from "../lib/ops.ts";
+import {
+  applyMove,
+  type DropAt,
+  type Group,
+  isNoop,
+  positionIn,
+  stepTarget,
+} from "../lib/reorder.ts";
 import { waitingLabel } from "../lib/waiting.ts";
 import {
   AgentMenuArea,
@@ -19,6 +30,7 @@ import {
   DropdownMenuTrigger,
 } from "./AgentMenu.tsx";
 import { Avatar } from "./Avatar.tsx";
+import { useListDrag } from "./listDrag.ts";
 import { Menu, type MenuItem } from "./Menu.tsx";
 import { errorText, PANEL_ID, useAgents, useCurrentAgent } from "./shared.ts";
 import { UnreadMark } from "./UnreadMark.tsx";
@@ -27,11 +39,6 @@ interface SectionView {
   id: string;
   name: string;
   collapsed: boolean;
-}
-
-interface DropAt {
-  sectionId: string | null;
-  before: string | null;
 }
 
 function RightMark({ agent }: { agent: AgentSummary }) {
@@ -85,30 +92,33 @@ function AgentRow({
   agent,
   active,
   sections,
-  dropBefore,
-  draggable,
+  rowRef,
+  lifted,
+  reorderable,
   onOpen,
   onMove,
   onNewSectionFor,
   onArchive,
   onMarkRead,
-  onDragStart,
-  onDragOverRow,
-  onDragEnd,
+  onKeyMove,
+  onLongPress,
 }: {
   agent: AgentSummary;
   active: boolean;
   sections: SectionView[];
-  dropBefore: boolean;
-  draggable: boolean;
+  rowRef: (el: HTMLElement | null) => void;
+  /** Being dragged: raised above the list. */
+  lifted: boolean;
+  /** Manual order: drag and Alt+Arrow move the row. */
+  reorderable: boolean;
   onOpen: () => void;
   onMove: (sectionId: string | null) => void;
   onNewSectionFor: () => void;
   onArchive: () => void;
   onMarkRead: () => void;
-  onDragStart: () => void;
-  onDragOverRow: (e: DragEvent<HTMLDivElement>) => void;
-  onDragEnd: () => void;
+  onKeyMove: (dir: -1 | 1) => void;
+  /** False when a drag is under way: the hold then moves, it opens no menu. */
+  onLongPress: () => boolean;
 }) {
   const when = lastWhen(agent.lastAt);
   const here =
@@ -124,27 +134,29 @@ function AgentRow({
   };
   const [open, setOpen] = useState(false);
   return (
-    <AgentMenuArea title={agent.name} menu={menu} onLongPress={() => setOpen(true)}>
-      {/* biome-ignore lint/a11y/noStaticElementInteractions: drag source and drop target */}
+    <AgentMenuArea
+      title={agent.name}
+      menu={menu}
+      onLongPress={() => {
+        if (onLongPress()) setOpen(true);
+      }}
+    >
       <div
-        className="group/row relative"
-        draggable={draggable}
-        onDragStart={(e) => {
-          if (!draggable) return;
-          e.dataTransfer.effectAllowed = "move";
-          e.dataTransfer.setData("text/plain", agent.slug);
-          onDragStart();
-        }}
-        onDragOver={onDragOverRow}
-        onDragEnd={onDragEnd}
+        ref={rowRef}
+        data-agent-row={agent.slug}
+        className={`group/row relative rounded-lg ${lifted ? "z-20 bg-background shadow-[0_6px_20px_rgb(0_0_0/0.18)]" : ""}`}
       >
-        {dropBefore ? (
-          <div className="absolute -top-px left-2 right-2 z-10 h-0.5 rounded bg-brand" />
-        ) : null}
         <button
           type="button"
           onClick={onOpen}
+          onKeyDown={(e) => {
+            if (!reorderable || !e.altKey || e.shiftKey || e.metaKey || e.ctrlKey) return;
+            if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+            e.preventDefault();
+            onKeyMove(e.key === "ArrowUp" ? -1 : 1);
+          }}
           aria-current={active ? "page" : undefined}
+          aria-keyshortcuts={reorderable ? "Alt+ArrowUp Alt+ArrowDown" : undefined}
           className={`flex h-14 w-full items-center gap-2.5 rounded-lg px-2 text-left hover:bg-state-hover ${active ? "bg-state-active" : ""}`}
         >
           <Avatar
@@ -179,7 +191,10 @@ function AgentRow({
             <RightMark agent={agent} />
           </span>
         </button>
-        <div className="absolute inset-y-0 right-1.5 flex items-center opacity-0 focus-within:opacity-100 group-hover/row:opacity-100 has-[[data-state=open]]:opacity-100">
+        <div
+          data-no-drag=""
+          className="absolute inset-y-0 right-1.5 flex items-center opacity-0 focus-within:opacity-100 group-hover/row:opacity-100 has-[[data-state=open]]:opacity-100"
+        >
           <DropdownMenu open={open} onOpenChange={setOpen}>
             <DropdownMenuTrigger asChild>
               <button
@@ -209,14 +224,19 @@ export function AgentList({ subPath }: { subPath: string }) {
   const [renaming, setRenaming] = useState<string | null>(null);
   const [adding, setAdding] = useState<{ moveSlug: string | null } | null>(null);
   const [sectionMenu, setSectionMenu] = useState<string | null>(null);
-  const [dragging, setDragging] = useState<string | null>(null);
-  const [drop, setDrop] = useState<DropAt | null>(null);
+  // A move shown before the list reloads with it (AGT-16).
+  const [pending, setPending] = useState<{ slug: string; at: DropAt } | null>(null);
+  const [said, setSaid] = useState("");
+  const refocus = useRef<string | null>(null);
 
   const sections: SectionView[] = data?.sections ?? [];
   const agents = data?.agents ?? [];
   const order = data?.listOrder ?? "manual";
   const archived = agents.filter((a) => a.archived);
-  const groups = sidebarGroups(agents, sections, order);
+  const served = sidebarGroups(agents, sections, order);
+  const groups = pending ? applyMove(served, pending.slug, pending.at) : served;
+  const model = (gs: typeof groups): Group[] =>
+    gs.map((g) => ({ sectionId: g.section?.id ?? null, slugs: g.agents.map((a) => a.slug) }));
 
   const act = async (work: () => Promise<unknown>) => {
     setError("");
@@ -231,6 +251,46 @@ export function AgentList({ subPath }: { subPath: string }) {
     act(() => rpc.call("sections.save", { sections: next }));
   const move = (slug: string, sectionId: string | null, before: string | null = null) =>
     act(() => rpc.call("agents.move", { slug, sectionId, before }));
+
+  // Drag and keyboard moves: the new order shows at once, an aria-live line
+  // says where the agent is now, and an error puts the list back.
+  const reorder = async (slug: string, at: DropAt) => {
+    if (isNoop(model(groups), slug, at)) return;
+    const next = model(applyMove(groups, slug, at));
+    const { n, of } = positionIn(next, slug);
+    const name = agents.find((a) => a.slug === slug)?.name ?? slug;
+    const where = at.sectionId
+      ? (sections.find((s) => s.id === at.sectionId)?.name ?? "")
+      : sections.length
+        ? "Unassigned"
+        : "";
+    setSaid(`${name}: ${n} of ${of}${where ? ` in ${where}` : ""}`);
+    setPending({ slug, at });
+    setError("");
+    try {
+      await rpc.call("agents.move", { slug, ...at });
+      await refetch();
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setPending((p) => (p?.slug === slug && p.at === at ? null : p));
+    }
+  };
+  const drag = useListDrag({
+    enabled: order === "manual",
+    onDrop: (slug, at) => void reorder(slug, at),
+  });
+
+  // A keyboard move into another section mounts the row anew: focus follows it.
+  useLayoutEffect(() => {
+    const slug = refocus.current;
+    if (!slug) return;
+    const el = document.querySelector<HTMLElement>(
+      `[data-agents-panel] [data-agent-row="${CSS.escape(slug)}"] button`,
+    );
+    if (el && document.activeElement !== el) el.focus();
+    refocus.current = null;
+  });
 
   const addSection = async (name: string | null) => {
     const pending = adding;
@@ -272,29 +332,24 @@ export function AgentList({ subPath }: { subPath: string }) {
     ];
   };
 
-  const rowDragOver =
-    (sectionId: string | null, list: AgentSummary[], idx: number) =>
-    (e: DragEvent<HTMLDivElement>) => {
-      if (!dragging) return;
-      e.preventDefault();
-      e.stopPropagation();
-      const r = e.currentTarget.getBoundingClientRect();
-      const lower = e.clientY > r.top + r.height / 2;
-      const target = lower ? list[idx + 1] : list[idx];
-      setDrop({ sectionId, before: target?.slug ?? null });
-    };
-  const finishDrop = (e: DragEvent<HTMLElement>) => {
-    e.preventDefault();
-    const slug = dragging;
-    const at = drop;
-    setDragging(null);
-    setDrop(null);
-    if (!slug || !at || at.before === slug) return;
-    void move(slug, at.sectionId, at.before);
-  };
-
   return (
-    <nav className="flex flex-col gap-0.5 p-2" aria-label="Agents" data-agents-panel="">
+    <nav
+      ref={drag.listRef}
+      className="relative flex flex-col gap-0.5 p-2"
+      aria-label="Agents"
+      data-agents-panel=""
+    >
+      {drag.dragging ? (
+        // Where the dragged agent lands; listDrag.ts moves it.
+        <div
+          ref={drag.placeholderRef}
+          aria-hidden
+          className="pointer-events-none absolute rounded-lg border border-dashed border-border bg-state-hover"
+        />
+      ) : null}
+      <p className="sr-only" aria-live="polite">
+        {said}
+      </p>
       {groups.map(({ section, agents: list }, gi) => {
         const sid = section?.id ?? null;
         const folded = section?.collapsed ?? false;
@@ -304,21 +359,10 @@ export function AgentList({ subPath }: { subPath: string }) {
             ? "unread"
             : null;
         const showHeader = section !== null || sections.length > 0;
-        const endLine = dragging && drop && drop.sectionId === sid && drop.before === null;
         return (
-          // biome-ignore lint/a11y/noStaticElementInteractions: drop target for a section
-          <div
-            key={sid ?? "unassigned"}
-            className={gi > 0 && showHeader ? "mt-2" : ""}
-            onDragOver={(e) => {
-              if (!dragging) return;
-              e.preventDefault();
-              if (!drop || drop.sectionId !== sid) setDrop({ sectionId: sid, before: null });
-            }}
-            onDrop={finishDrop}
-          >
+          <div key={sid ?? "unassigned"} className={gi > 0 && showHeader ? "mt-2" : ""}>
             {showHeader ? (
-              <div className="group/sec flex h-7 items-center gap-1 px-2">
+              <div ref={drag.headerRef(sid)} className="group/sec flex h-7 items-center gap-1 px-2">
                 {section && renaming === section.id ? (
                   <NameField
                     initial={section.name}
@@ -389,17 +433,21 @@ export function AgentList({ subPath }: { subPath: string }) {
                   </div>
                 ) : null}
               </div>
-            ) : null}
+            ) : (
+              // The drag measures where each section starts.
+              <div ref={drag.headerRef(sid)} />
+            )}
             {folded
               ? null
-              : list.map((a, i) => (
+              : list.map((a) => (
                   <AgentRow
                     key={a.slug}
                     agent={a}
                     active={a.slug === current}
                     sections={sections}
-                    dropBefore={!!dragging && drop?.sectionId === sid && drop.before === a.slug}
-                    draggable={order === "manual"}
+                    rowRef={drag.rowRef(a.slug, sid)}
+                    lifted={drag.dragging === a.slug}
+                    reorderable={order === "manual"}
                     onOpen={() => navigate.toPluginPanel(PANEL_ID, { subPath: a.slug })}
                     onMove={(to) => void move(a.slug, to)}
                     onNewSectionFor={() => setAdding({ moveSlug: a.slug })}
@@ -407,15 +455,19 @@ export function AgentList({ subPath }: { subPath: string }) {
                     onMarkRead={() =>
                       void act(() => rpc.call("chat.markAllRead", { slug: a.slug }))
                     }
-                    onDragStart={() => setDragging(a.slug)}
-                    onDragOverRow={rowDragOver(sid, list, i)}
-                    onDragEnd={() => {
-                      setDragging(null);
-                      setDrop(null);
+                    onKeyMove={(dir) => {
+                      const at = stepTarget(model(groups), a.slug, dir);
+                      if (!at) return;
+                      refocus.current = a.slug;
+                      void reorder(a.slug, at);
+                    }}
+                    onLongPress={() => {
+                      if (drag.moved()) return false;
+                      drag.cancel();
+                      return true;
                     }}
                   />
                 ))}
-            {endLine && !folded ? <div className="mx-2 h-0.5 rounded bg-brand" /> : null}
           </div>
         );
       })}
