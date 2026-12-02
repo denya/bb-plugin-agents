@@ -2086,7 +2086,8 @@ export function sqlReads(sql: string): boolean {
     return false;
   // Security's review of 0.4.6 (medium): one literal or a || chain grows text
   // by itself (a 3,500-character replacement or separator, msg||msg||…).
-  if (/'(?:[^']|''){201,}'/.test(sql) || /\|\|/.test(bare)) return false;
+  for (const m of sql.matchAll(/'(?:[^']|'')*'/g)) if (m[0].length > 202) return false;
+  if (/\|\|/.test(bare)) return false;
   if (bare.includes("'")) return false;
   // Security re-check of 19b67b1c (critical): no quoted or bracketed identifiers
   // ([edit], "writefile", `x`) and no comments, which hide a function name.
@@ -2128,6 +2129,31 @@ export function sqlReads(sql: string): boolean {
  * each JOIN has USING or an ON made only of `a.x = b.y` pieces joined by AND,
  * with two different qualifiers on each side.
  */
+/** Words after a table that are not its alias. */
+const ALIAS_STOP = new Set([
+  "on",
+  "using",
+  "where",
+  "group",
+  "order",
+  "limit",
+  "having",
+  "union",
+  "except",
+  "intersect",
+  "join",
+  "left",
+  "right",
+  "full",
+  "inner",
+  "outer",
+  "indexed",
+  "not",
+  "select",
+  "values",
+  ";",
+]);
+
 function joinsBounded(bare: string): boolean {
   const toks: string[] = (
     bare
@@ -2139,8 +2165,9 @@ function joinsBounded(bare: string): boolean {
   for (const t of ["with", "window", "cross", "natural"]) if (toks.includes(t)) return false;
   // Security's audit of cdf0d31c (medium): a function that grows its text inside
   // another (replace in replace, hex in hex) blows up memory; no such nesting.
-  // hex and char grow by a fixed factor at most and stay fine inside others.
-  const grows = new Set(["replace", "group_concat", "string_agg"]);
+  // Security's audit of 0.4.7 (critical): hex doubles its text, so hex(hex(…))
+  // grows as 2^n; it stays a grower. char makes one character per argument.
+  const grows = new Set(["replace", "group_concat", "string_agg", "hex"]);
   const open: boolean[] = [];
   for (let i = 0; i < toks.length; i++) {
     const t = toks[i] as string;
@@ -2165,6 +2192,9 @@ function joinsBounded(bare: string): boolean {
     !!t && /^[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*$/.test(t);
   const tables: string[][] = [];
   const subFrom: boolean[] = [];
+  // Table names and aliases of the statement: an alias never spells a table.
+  const named = new Set<string>();
+  const aliases = new Set<string>();
   let froms = 0;
   let joins = 0;
   let depth = 0;
@@ -2176,6 +2206,8 @@ function joinsBounded(bare: string): boolean {
       if (froms > 3 || joins > 2) return false;
       froms = 0;
       joins = 0;
+      named.clear();
+      aliases.clear();
     }
     if (t === "(") {
       depth++;
@@ -2213,7 +2245,11 @@ function joinsBounded(bare: string): boolean {
         const name = next.split(".").at(-1) as string;
         if (list.includes(name)) return false;
         list.push(name);
+        named.add(name);
+        const alias = toks[i + 2] === "as" ? toks[i + 3] : toks[i + 2];
+        if (alias && /^[a-z_][a-z0-9_]*$/.test(alias) && !ALIAS_STOP.has(alias)) aliases.add(alias);
       }
+      for (const a of aliases) if (named.has(a)) return false;
     }
     if (ends.has(t)) {
       inFrom[depth] = false;
@@ -2241,7 +2277,9 @@ function joinsBounded(bare: string): boolean {
     // (its alias or name), or a later JOIN joins nothing (a cartesian product).
     const target = (toks[i + 1] as string).split(".").at(-1) as string;
     const after = toks[i + 2] === "as" ? toks[i + 3] : toks[i + 2];
-    const own = new Set([target, ...(after && after !== "on" && after !== "using" ? [after] : [])]);
+    // With an alias only the alias names it (Security's audit of 0.4.7: an alias
+    // spelled as another table's name made ON point elsewhere).
+    const own = new Set([after && after !== "on" && after !== "using" ? after : target]);
     while (
       cond.length &&
       ["left", "right", "full", "inner", "outer"].includes(cond.at(-1) as string)
