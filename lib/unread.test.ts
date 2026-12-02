@@ -508,3 +508,14 @@ test("B-210: after agent-to-agent traffic the preview shows the last message mea
   // A question to the user counts, as for unread.
   expect(lastPublic([...traffic, task(8, "needs_you", "question")]).line).toBe("T");
 });
+
+test("AGT-127: a closed work's «· closed» lands on its last message card, not on a question card", async () => {
+  const { lastMessageCardOfTask } = await import("./unread.ts");
+  const t = (id: string, event: string, extra: Record<string, unknown> = {}) =>
+    ({ kind: "task", id, task: "t_work01", event, title: "W", ...extra }) as never;
+  const entries = [
+    t("c_1", "result"),
+    t("c_2", "needs_you", { needsType: "question", cardId: "pint_card", askedBy: "worker" }),
+  ];
+  expect(lastMessageCardOfTask(entries).get("t_work01")).toBe("c_1");
+});
