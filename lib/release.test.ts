@@ -86,8 +86,8 @@ test("the guard fails closed in the hooks without a denylist, and checks file na
   // Reports under docs/ (reviews, audits, ensembles, dated notes) are refused by name.
   const { REPORT_FILE } = await import("../scripts/privacy-guard.ts");
   for (const f of [
-    "docs/review-2026-11-30.md",
-    "docs/token-audit-2026-11-30.md",
+    "docs/review-2026-01-15.md",
+    "docs/token-audit-2026-01-15.md",
     "docs/internal/notes.md",
     "docs/ensemble-run.md",
     "docs/marketplace-plan.md",
