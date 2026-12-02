@@ -24,8 +24,16 @@ const UI_WORK =
 const REMOVE_PERSON =
   /\bremove\b[^.]{0,40}\bfrom (the |a )?(group|chat|channel|team)\b|(удали|исключи)[\p{L} ]{0,30}из (группы|чата|канала)/iu;
 
+/**
+ * Security's verdict on 04a71134 (medium): a negated action is not granted («draft a
+ * reply, do not send», «ничего не отправляй», «без удаления»): the negation and the
+ * word after it are dropped before the bans are read.
+ */
+const NEGATED =
+  /\b(do\s+not|don['’]?t|never|not|no|without)\s+((the|a|an|any|to|be)\s+)?[\p{L}-]+|(?<![\p{L}\p{N}_])(не|без|нельзя)\s+([\p{L}-]+)/giu;
+
 export function grantsOfItem(text: string): Grant[] {
-  const t = text.normalize("NFC");
+  const t = text.normalize("NFC").replace(NEGATED, " ");
   const out: Grant[] = [];
   if (REMOVE_PERSON.test(t)) out.push("people");
   // Names need their capital letter; verbs match in any case.

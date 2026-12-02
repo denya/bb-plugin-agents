@@ -2600,7 +2600,7 @@ export function bashTarget(
   if (lineageEscape(known, env))
     destroys.push({
       kind: "zone",
-      what: "tamper: a thread without its parent, or BB_THREAD_ID changed",
+      what: LINEAGE_WHAT,
       zone: "config",
     });
   const bans = bannedBy(raw);
@@ -3416,12 +3416,15 @@ function lineageEscape(raw: string, env: Record<string, string | undefined> = {}
   return false;
 }
 
+/** A thread started outside this one's lineage, or the thread id changed. */
+export const LINEAGE_WHAT = "tamper: a thread without its parent, or BB_THREAD_ID changed";
+
 /** Security's review of 0.5.10: commands that publish (read per segment, see segText). */
 const PUBLISH_CMD =
   /\bgh\s+(repo\s+(create|edit)\b[^|;&]*(--public|--visibility[ =]public)|gist\s+create\b[^|;&]*--public|release\s+create\b|api\b[^|;&]*private=false)|\b(npx|bunx|pnpm\s+dlx)\s+(npm|pnpm|yarn)\s+publish\b/;
 /** Remote deletes: gh repo/release delete, gh api -X DELETE, force pushes, s3 rm, wrangler delete. */
 const DESTROY_CMD =
-  /\bgh\s+(repo|release|gist|issue|pr)\s+delete\b|\bgh\s+api\b[^|;&]*(-X\s*DELETE|--method[ =]DELETE)|\bgit\s+push\b[^|;&]*(\s--force\b|\s-f\b|\s\+\S|\s:\S)|\baws\s+s3\s+(rm|rb)\b|\bwrangler\b[^|;&]*\bdelete\b/;
+  /\bgh\s+(repo|release|gist|issue|pr)\s+delete\b|\bgh\s+api\b[^|;&]*(-X\s*DELETE|--method[ =]DELETE)|\bgit\s+push\b[^|;&]*(\s--force\b|\s-f\b|\s--delete\b|\s-d\b|\s\+\S|\s:\S)|\baws\s+s3\s+(rm|rb)\b|\bwrangler\b[^|;&]*\bdelete\b/;
 
 /** Commands that reach a person: osascript into Messages or Mail (gh api: ghApiWrites). */
 const PEOPLE_CMD = /\bosascript\b[^|;&]*\b(Messages|Mail|send|sms|iMessage)\b/i;
@@ -3618,19 +3621,21 @@ export function bashDestroys(
     ...ownDirs,
   ]
     .filter((x): x is string => !!x)
-    .map((x) => x.replace(/\/+$/, ""));
+    .map((x) => canon(x.replace(/\/+$/, ""), "/", home));
+  // Security's verdict on 04a71134 (high): compared by canonical path, so a cd into a
+  // link to ~/Documents is outside whatever the link is called.
+  const cwdC = cwd ? canon(cwd, "/", home) : "";
   const expand = (w: string) =>
     w.replace(/^~(?=\/|$)/, home).replace(/^\$\{?HOME\}?(?=\/|$)/, home);
-  let base = cwd || "/";
+  let base = cwdC || "/";
   const own = (c: string) =>
-    (!!cwd && (c === cwd || c.startsWith(`${cwd.replace(/\/+$/, "")}/`))) ||
+    (!!cwdC && (c === cwdC || c.startsWith(`${cwdC.replace(/\/+$/, "")}/`))) ||
     ownRoots.some((t) => c === t || c.startsWith(`${t}/`));
   const outside = (w0: string, b: string): boolean => {
     const w = expand(w0);
     if (!w) return false;
-    const p = normalize(w.startsWith("/") ? w : join(b, w));
-    if (/\$/.test(p) || p.includes(DYN)) return true; // a value the hook cannot read
-    return !own(p);
+    if (/\$/.test(w) || w.includes(DYN) || b.includes(DYN)) return true; // a value the hook cannot read
+    return !own(canon(w, b, home));
   };
   // Security's verdict on 04a71134 (high): past wrappers (\rm, command, sudo, env, nice,
   // busybox, xargs) and into the code a shell runs (bash -c, eval).
@@ -3641,8 +3646,8 @@ export function bashDestroys(
     const ops = noRedirects(r.args);
     const fed = r.via.some((v) => v === "xargs" || v === "parallel");
     if (prog === "cd" || prog === "pushd") {
-      const d = expand(ops[0] ?? "~");
-      base = d.startsWith("/") ? d : join(base, d);
+      const d = expand(ops.find((a) => !a.startsWith("-")) ?? "~");
+      base = d.includes(DYN) ? `/${DYN}` : canon(d, base, home);
       continue;
     }
     if (prog === "rm" && ops.some((w) => /^-[a-zA-Z]*[rR]|^--recursive$/.test(w))) {
@@ -3769,74 +3774,101 @@ export function bashTamper(raw: string, cwd: string, home: string): boolean {
   const hc = canon(home, "/", home);
   const expand = (t: string) =>
     t.replace(/^~(?=\/|$)/, home).replace(/^\$\{?HOME\}?(?=\/|$)/, home);
+  const delMove = /(^|[\s;&|(])(rm|mv|rmdir|unlink|trash|rsync|find|shred|truncate)\b/.test(raw);
+  // A glob that could name a protected file or record (~/.bb/protect*/thr_x.json).
+  const reps = (x: string) => [
+    `${x}/.claude/hooks/protect-plugin.ts`,
+    `${x}/.claude/settings.json`,
+    `${x}/.bb/agents-work/threads/x.json`,
+    `${x}/.bb/protect-plugin-who/thr_x.json`,
+    `${x}/.bb/agents/x/tasks.json`,
+    `${x}/.bb/agents/x/agent.json`,
+  ];
+  const toRe = (x: string) =>
+    new RegExp(
+      `^${x
+        .split(/(\*\*|\*|\?|\[[^\]]*\])/)
+        .map((p) =>
+          p === "**"
+            ? ".*"
+            : p === "*"
+              ? "[^/]*"
+              : p === "?"
+                ? "[^/]"
+                : p.startsWith("[")
+                  ? p
+                  : reEsc(p),
+        )
+        .join("")}$`,
+    );
+  const globHit = (g: string, x: string): boolean => {
+    // Any file in a protected folder, or a protected file, or (deleting) a folder above.
+    const dir = g.slice(0, g.lastIndexOf("/")) || "/";
+    const name = g.slice(g.lastIndexOf("/") + 1);
+    const dirRe = toRe(dir);
+    if (
+      [`${x}/.bb/protect-plugin-who`, `${x}/.bb/agents-work`, `${x}/.bb/agents-work/threads`].some(
+        (d) => dirRe.test(d),
+      )
+    )
+      return true;
+    if (dirRe.test(`${x}/.claude/hooks`) && toRe(name).test("protect-plugin.ts")) return true;
+    if (reps(x).some((r) => toRe(g).test(r))) return true;
+    return delMove && reps(x).some((r) => new RegExp(`${toRe(g).source.slice(0, -1)}/`).test(r));
+  };
+  /** One word, against the lexical base and the canonical one (symlinks resolved). */
+  const hit = (w0: string, base: string, baseC: string): boolean => {
+    const w = expand(w0);
+    if (!w || /^-/.test(w)) return false;
+    if (/[*?[]/.test(w)) {
+      if (globHit(normLow(w.startsWith("/") ? w : join(base, w)), h)) return true;
+      // Security's verdict on 04a71134 (critical): rm -rf * after a cd into a link.
+      return !w.includes(DYN) && globHit(canon(w, baseC, home), hc);
+    }
+    const c = normLow(w.startsWith("/") ? w : join(base, w));
+    if (protectedPath(c, h) || (delMove && aboveProtected(c, h))) return true;
+    // Security's verdicts on 0.5.9 and 04a71134 (critical): the same word with symlinks
+    // resolved, bare names too (cd link && rm -rf hooks).
+    if (w.includes(DYN)) return false;
+    const r = canon(w, baseC, home);
+    return protectedPath(r, hc) || (delMove && aboveProtected(r, hc));
+  };
+  // Pass 1: every word of the line as written (paths inside -c/-e code too), against
+  // the cwd or a leading cd.
   let base = cwd || "/";
+  let baseC = canon(base, "/", home);
   const cd = /^\s*cd\s+("[^"]+"|'[^']+'|[^\s;&|]+)\s*(&&|;)/.exec(raw);
   if (cd?.[1]) {
     const d = expand(cd[1].replace(/^["']|["']$/g, ""));
     base = d.startsWith("/") ? d : join(base, d);
+    baseC = canon(d, baseC, home);
   }
-  const delMove = /(^|[\s;&|(])(rm|mv|rmdir|unlink|trash|rsync|find)\b/.test(raw);
   const words = [
     ...raw.split(/[\s;&|()<>"'=,]+/),
     ...(raw.match(/(~|\$HOME|\/)[^\s'"(),;]+/g) ?? []),
   ];
-  // A glob that could name a protected file or record (~/.bb/protect*/thr_x.json).
-  const reps = [
-    `${h}/.claude/hooks/protect-plugin.ts`,
-    `${h}/.claude/settings.json`,
-    `${h}/.bb/agents-work/threads/x.json`,
-    `${h}/.bb/protect-plugin-who/thr_x.json`,
-    `${h}/.bb/agents/x/tasks.json`,
-    `${h}/.bb/agents/x/agent.json`,
-  ];
-  for (const w0 of words) {
-    const w = expand(w0);
-    if (!w || /^-/.test(w)) continue;
-    if (/[*?[]/.test(w)) {
-      const g = normLow(w.startsWith("/") ? w : join(base, w));
-      const toRe = (x: string) =>
-        new RegExp(
-          `^${x
-            .split(/(\*\*|\*|\?|\[[^\]]*\])/)
-            .map((p) =>
-              p === "**"
-                ? ".*"
-                : p === "*"
-                  ? "[^/]*"
-                  : p === "?"
-                    ? "[^/]"
-                    : p.startsWith("[")
-                      ? p
-                      : reEsc(p),
-            )
-            .join("")}$`,
-        );
-      // Any file in a protected folder, or a protected file, or (deleting) a folder above.
-      const dir = g.slice(0, g.lastIndexOf("/")) || "/";
-      const name = g.slice(g.lastIndexOf("/") + 1);
-      const dirRe = toRe(dir);
-      if (
-        [
-          `${h}/.bb/protect-plugin-who`,
-          `${h}/.bb/agents-work`,
-          `${h}/.bb/agents-work/threads`,
-        ].some((d) => dirRe.test(d))
-      )
-        return true;
-      if (dirRe.test(`${h}/.claude/hooks`) && toRe(name).test("protect-plugin.ts")) return true;
-      if (reps.some((r) => toRe(g).test(r))) return true;
-      if (delMove && reps.some((r) => new RegExp(`${toRe(g).source.slice(0, -1)}/`).test(r)))
-        return true;
+  for (const w of words) if (hit(w, base, baseC)) return true;
+  // Pass 2: segment by segment, each cd/pushd moving the base (canonical), and a
+  // symlink made to a protected place (ln -s ~/.claude l && cd l && rm -rf hooks).
+  base = cwd || "/";
+  baseC = canon(base, "/", home);
+  for (const seg of commandSegs(raw)) {
+    const r = unwrap(seg);
+    if (r && (r.name === "cd" || r.name === "pushd")) {
+      const d = expand(r.args.find((a) => !a.startsWith("-")) ?? "~");
+      base = d.startsWith("/") ? d : join(base, d);
+      baseC = d.includes(DYN) ? `/${DYN}` : canon(d, baseC, home);
       continue;
     }
-    const c = normLow(w.startsWith("/") ? w : join(base, w));
-    if (protectedPath(c, h)) return true;
-    if (delMove && aboveProtected(c, h)) return true;
-    // Security's verdict on 0.5.9 (critical): the same word with symlinks resolved
-    // (a link to ~/.claude or to a folder above it).
-    if (w.includes(DYN) || !/[/~.]/.test(w0)) continue;
-    const r = canon(w, base, home);
-    if (protectedPath(r, hc) || (delMove && aboveProtected(r, hc))) return true;
+    if (r && r.name === "ln" && r.args.some((a) => /^-[a-zA-Z]*s|^--symbolic$/.test(a))) {
+      const t = r.args.find((a) => !a.startsWith("-"));
+      if (t && !t.includes(DYN)) {
+        const c = canon(expand(t), baseC, home);
+        if (protectedPath(c, hc) || aboveProtected(c, hc)) return true;
+      }
+    }
+    for (const w of seg)
+      for (const p of w.split(/[\s;&|()<>"'=,]+/)) if (hit(p, base, baseC)) return true;
   }
   return false;
 }
@@ -3872,6 +3904,9 @@ export function verdict(
   // never restricted, in any project. No answer about the thread (who === null) is read
   // as routine work: only the bans and the tamper zone apply, nothing else ever blocks.
   if (who && !who.agent && !who.routineOrigin) return null;
+  // Security's verdict on 04a71134 (medium, R24): with no answer about the thread only
+  // the bans and the hook's own files apply; lineage is checked in known agent work.
+  if (!who && t.what === LINEAGE_WHAT) return null;
   if (t.kind === "zone" && tamperHit(t.what, _conf.home))
     return `the protect hook and its records stay as they are (${t.what}); ask the user to change them`;
   const ban = banOf(t);
@@ -3945,6 +3980,7 @@ export function readConf(path: string, home: string): Conf & { bb: string; whoDi
   if (repo && existsSync(repo)) {
     const r = spawnSync("git", ["-C", repo, "worktree", "list", "--porcelain"], {
       encoding: "utf8",
+      timeout: 3000,
     });
     worktrees = (r.stdout ?? "")
       .split("\n")

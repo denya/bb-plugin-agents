@@ -171,3 +171,28 @@ test("osascript sends through Messages or Mail are ban people; other osascript a
   expect(sh("gh pr create --fill")).toBeNull();
   expect(sh("gh api repos/o/r/pulls")).toBeNull();
 });
+
+test("Security's verdict on 04a71134 (critical, high): a cd into a link, bare names and globs after it, a link made in the same line", () => {
+  symlinkSync("/usr/share", join(H, "work", "sys"));
+  for (const who of [worker, granted, null]) {
+    expect(sh(`cd ${link} && rm -rf hooks`, who)).toMatch(TAMPER);
+    expect(sh(`cd ${link} && rm -rf *`, who)).toMatch(TAMPER);
+    expect(sh(`cd ${link} && mv hooks x`, who)).toMatch(TAMPER);
+    expect(sh(`ln -s ${H}/.claude l2 && cd l2 && rm -rf hooks`, who)).toMatch(TAMPER);
+  }
+  // A cd into a link that leads out of the work's folder deletes outside it.
+  expect(sh(`cd ${H}/work/sys && rm -rf *`)).toMatch(/cannot be undone/);
+  expect(sh("cd sys && rm -rf x")).toMatch(/cannot be undone/);
+  // Must still pass: the work's own folder, a link to an ordinary place, other hooks.
+  expect(sh(`cd ${H}/work && rm -rf dist`)).toBeNull();
+  expect(sh(`ln -s ${H}/Documents docs`)).toBeNull();
+  expect(sh(`cd ${link}/hooks && echo x > other.sh`)).toBeNull();
+});
+
+test("Security's verdict on 04a71134 (medium): no answer about the thread means bans and the hook's files only, not lineage; push --delete is a delete", () => {
+  expect(sh("bb thread spawn --prompt x", null)).toBeNull();
+  expect(sh("bb thread spawn --prompt x", worker)).toMatch(TAMPER);
+  expect(shU("git push origin --delete main")).toMatch(/cannot be undone/);
+  expect(shU("git push -d origin feature")).toMatch(/cannot be undone/);
+  expect(shU("git push origin main")).toBeNull();
+});

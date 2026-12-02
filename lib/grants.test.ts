@@ -127,3 +127,18 @@ test("Cyrillic stems match whole words only", () => {
   expect(grantOfItem("оплати счёт за свет")).toBe("people");
   expect(grantOfItem("удали черновик")).toBe("destroy");
 });
+
+test("Security's verdict on 04a71134 (medium): a negated action grants nothing", async () => {
+  const { grantsOfItem } = await import("./grants.ts");
+  for (const t of [
+    "Draft a reply, do not send",
+    "don't send anything",
+    "never delete files",
+    "ничего не отправляй",
+    "не удаляй старые файлы",
+    "без публикации",
+  ])
+    expect([t, grantsOfItem(t)]).toEqual([t, []]);
+  expect(grantsOfItem("Send the report to the client, do not delete anything")).toEqual(["people"]);
+  expect(grantsOfItem("отправь отчёт клиенту")).toEqual(["people"]);
+});
