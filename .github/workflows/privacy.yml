@@ -24,7 +24,8 @@ jobs:
           umask 077
           printf '%s\n' "$PRIVATE_DENYLIST" > "$RUNNER_TEMP/denylist"
           echo "BB_AGENTS_PRIVATE_DENYLIST=$RUNNER_TEMP/denylist" >> "$GITHUB_ENV"
-      - name: Tree
-        run: bun scripts/privacy-guard.ts
-      - name: History and tags
-        run: bun scripts/privacy-guard.ts --history HEAD $(git tag --list | sed 's#^#refs/tags/#')
+      - name: Install
+        run: bun install --frozen-lockfile
+      # The same script the pre-push hook runs (privacy, lint, typecheck, tests).
+      - name: Gate
+        run: scripts/ci-local.sh

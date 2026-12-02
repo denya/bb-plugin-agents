@@ -2,18 +2,20 @@
 // links out of the work's folder; clear_history / reset_database are deletes for good.
 import { afterAll, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { banOf, bashDestroys } from "../scripts/protect-plugin.ts";
 
-// The work lives in temp (the work's own place); the "home" is a folder in the repo
-// checkout, which is outside everything the work owns.
+// The work lives in temp (the work's own place); the "home" is a folder outside every
+// place the work owns: the repo checkout, or (a checkout in temp) the real home.
+const ownTemp = /^\/(private\/)?(tmp|var\/folders)\//;
+const homeBase = ownTemp.test(process.cwd()) ? homedir() : process.cwd();
 const made: string[] = [];
 afterAll(() => {
   for (const d of made) rmSync(d, { recursive: true, force: true });
 });
 const mk = () => {
-  const home = mkdtempSync(join(process.cwd(), ".secfast1-"));
+  const home = mkdtempSync(join(homeBase, ".secfast1-"));
   const work = mkdtempSync(join(tmpdir(), "secfast1-"));
   made.push(home, work);
   mkdirSync(join(home, "Documents"), { recursive: true });
