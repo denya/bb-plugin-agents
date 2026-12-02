@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.4.5 — unreleased
+## 0.4.5 — 2026-12-02
 
 - An answer or work result that goes back to the agent that asked for it arrives whole, up to 30,000 characters, at its front desk too (late results included); before, a front desk got every result cut at 1,500 characters with «…», and a result over 6,000 ended in «the rest is in the work», which the asking agent cannot open (AGT-215).
 - A request the user told the agent to send passes the limit of 3 requests to one agent in 10 minutes: when it quotes the user's own message of the running turn (the plugin adds the quote; not a re-ask, `about`, a worker's, a hand-off or a turn that read someone else's text), at most 3 per user message per agent, and it does not count toward that limit. Requests an agent sends on its own keep the limit; the hour, day and steps caps are unchanged (AGT-216).
