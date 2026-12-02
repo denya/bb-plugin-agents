@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Security's 0.4.3 review (AGT-214): routine SQL takes no cartesian product (no comma in a FROM list, no CROSS or NATURAL join, every JOIN with `ON <column> = <other column>` or USING, at most three FROMs); while other work for a request still runs, results past the cap of 3 still arrive but no longer wake the asker.
+
 ## 0.4.3 — 2026-12-02
 
 - AGT-211: a routine run reads its owner's message sources. The protect hook lets routine work run `sqlite3 -readonly -safe` on the Telegram archives of the setting `telegramArchives` (one SELECT/WITH query in quotes, no -init/-cmd/-A, ATTACH, VACUUM INTO, file functions, quoted or bracketed identifiers or comments; Security's re-check), `gws gmail` reads (messages/threads get and list, labels, history) and Telegram `search_global` and other plain reads, and approves them outright so Claude Code's own prompt cannot deny them; sends, edits, deletes, mark-read and gws writes stay denied. `bb agents thread-agent` names the archives (`readArchives`).

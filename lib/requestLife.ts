@@ -211,8 +211,14 @@ export function step(
           // AGT-208: other work for this request still runs. The request stays
           // open until the last of it ends, whatever this one did; the cap on
           // results counts only once no other work answers.
+          // AGT-214: past the cap a result still arrives, but wakes no more.
           if (event.others)
-            return { item: counted, effects: [{ kind: "deliver", key, wake: item.wake }] };
+            return {
+              item: counted,
+              effects: [
+                { kind: "deliver", key, wake: item.wake && counted.results <= MAX_RESULTS },
+              ],
+            };
           if (event.failed)
             return resolve(counted, "returned", "work-failed", now, key, [
               { kind: "return", key, reason: "work-failed" },

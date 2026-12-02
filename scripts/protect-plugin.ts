@@ -2089,11 +2089,90 @@ export function sqlReads(sql: string): boolean {
   // one of these.
   for (const m of bare.matchAll(/([A-Za-z_][A-Za-z0-9_]*)\s*\(/g))
     if (!SQL_CALLS.has((m[1] as string).toLowerCase())) return false;
+  if (!joinsBounded(bare)) return false;
   const stmts = bare
     .split(";")
     .map((x) => x.trim())
     .filter(Boolean);
   return stmts.length > 0 && stmts.every((x) => /^(select|with)\b/i.test(x));
+}
+
+/**
+ * AGT-214 (Security's 0.4.3 review, low): no cartesian product in routine SQL.
+ * Text read by a routine could ask for `FROM messages a, messages b, messages c`
+ * and load CPU and disk until the Bash timeout. A FROM list takes no comma at
+ * its own depth, CROSS and NATURAL joins are refused, every JOIN needs
+ * `ON <column> = <other column>` or USING, and one statement names at most
+ * three FROMs (nested scalar subqueries multiply too).
+ */
+function joinsBounded(bare: string): boolean {
+  const toks: string[] =
+    bare.toLowerCase().match(/[a-z_][a-z0-9_.]*|[0-9][0-9.e]*|<>|!=|<=|>=|==|[(),=;]|\S/g) ?? [];
+  if (toks.includes("cross") || toks.includes("natural")) return false;
+  const ends = new Set([
+    "where",
+    "group",
+    "order",
+    "limit",
+    "having",
+    "union",
+    "except",
+    "intersect",
+    "window",
+    "select",
+    "values",
+    ";",
+  ]);
+  const ident = (t: string | undefined) => !!t && /^[a-z_][a-z0-9_.]*$/.test(t);
+  let froms = 0;
+  let depth = 0;
+  const inFrom: boolean[] = [false];
+  for (let i = 0; i < toks.length; i++) {
+    const t = toks[i] as string;
+    if (t === "(") {
+      depth++;
+      inFrom[depth] = false;
+      continue;
+    }
+    if (t === ")") {
+      inFrom[depth] = false;
+      depth = Math.max(0, depth - 1);
+      continue;
+    }
+    if (t === "from") {
+      froms++;
+      inFrom[depth] = true;
+      continue;
+    }
+    if (ends.has(t)) {
+      inFrom[depth] = false;
+      continue;
+    }
+    if (t === "," && inFrom[depth]) return false;
+    if (t === "join") {
+      // The join's own tokens at this depth, up to the next join or clause.
+      let d = depth;
+      let cond = -1;
+      for (let j = i + 1; j < toks.length; j++) {
+        const u = toks[j] as string;
+        if (u === "(") d++;
+        else if (u === ")") {
+          if (d === depth) break;
+          d--;
+        } else if (d === depth && (u === "join" || ends.has(u))) break;
+        else if (d === depth && (u === "on" || u === "using")) {
+          cond = j;
+          break;
+        }
+      }
+      if (cond < 0) return false;
+      if (toks[cond] === "on") {
+        const [a, op, b] = [toks[cond + 1], toks[cond + 2], toks[cond + 3]];
+        if (!ident(a) || (op !== "=" && op !== "==") || !ident(b) || a === b) return false;
+      }
+    }
+  }
+  return froms <= 3;
 }
 
 /** A trailing `| head -n N` or `| tail -n N` (one at most). */
