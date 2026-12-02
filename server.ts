@@ -341,8 +341,8 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       label: "Scout of probe messages",
       description:
         "A cheap model reads the new messages a probe found: is it worth acting on, for which agent, and is there work already on it. shadow: it only records its view, every run starts as before; on: messages it calls irrelevant start no run; off: not used.",
-      options: ["shadow", "on", "off"],
-      default: "shadow",
+      options: ["on", "shadow", "off"],
+      default: "on",
     },
     scoutModel: {
       type: "string",
@@ -360,7 +360,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       label: "Scout: send a message to work already on it",
       description:
         "With the scout on: a message about work that is open or finished in the last two days goes to that work as a new step with no approvals, instead of a new run.",
-      default: false,
+      default: true,
     },
     probesPerAgentDay: {
       type: "number",
@@ -479,10 +479,10 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     probesPerAgentDay: Number(v.probesPerAgentDay ?? 2000),
     scoutMode: (["off", "shadow", "on"].includes(String(v.scoutMode))
       ? String(v.scoutMode)
-      : "shadow") as "off" | "shadow" | "on",
+      : "on") as "off" | "shadow" | "on",
     scoutModel: String(v.scoutModel ?? "claude-code/claude-haiku-5-5").trim(),
     scoutPerAgentDay: Number(v.scoutPerAgentDay ?? 200),
-    scoutRoute: v.scoutRoute === true,
+    scoutRoute: v.scoutRoute !== false,
     probeWakesPerAgentDay: Number(v.probeWakesPerAgentDay ?? 96),
     probeWakesCeilingDay: Number(v.probeWakesCeilingDay ?? 1500),
     whatsappMessagesDb: String(v.whatsappMessagesDb ?? "").trim(),

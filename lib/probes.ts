@@ -1180,8 +1180,16 @@ async function checkProbeOnce(
         }
         for (const [ref, msgs] of byRef) {
           const task = record.tasks.tasks.find((t) => t.ref === ref);
-          if (task && (await routeToWork(rt, slug, task, msgs, r.title)))
+          if (task && (await routeToWork(rt, slug, task, msgs, r.title))) {
             for (const m of msgs) routed.add(m.id);
+            // «Not relevant» on that work's card can take these messages back.
+            const marks = new Map((p.scouted ?? []).map((x) => [x.k, x]));
+            for (const m of msgs) {
+              const x = marks.get(m.id);
+              if (x) marks.set(m.id, { ...x, r: ref });
+            }
+            p.scouted = [...marks.values()];
+          }
         }
       }
       toFire = relevant.filter((f) => !routed.has(f.id));

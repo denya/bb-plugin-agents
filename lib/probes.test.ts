@@ -834,6 +834,11 @@ describe("AGT-27 scout", () => {
     expect(f.sent.at(-1)).not.toContain("сумма");
     expect(run.authorised).toEqual([]);
     expect(run.fromRoutine).toBe(true);
+    // Dedup and «Not relevant» together: the routed message is linked to that work.
+    expect(run.scoutRouted).toBe(true);
+    expect((await probeOf(f.rt)).scouted?.find((m) => m.k === "100|3")?.r).toBe(run.ref);
+    const n = await f.rt.store.run("s", () => markNotRelevant(f.rt, "s", run.ref, probeIO.sql));
+    expect(n).toBe(2);
   });
 
   test("Not relevant on a probe run's card: its messages turn «no», the scout sees an example; no text in probes.json", async () => {
