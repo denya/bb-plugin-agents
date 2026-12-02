@@ -3,8 +3,10 @@
 
 import { expect, test } from "bun:test";
 import { markTainted } from "./ask.ts";
+import { answerGrade } from "./delegate.ts";
 import { fakeRuntime, startTurn } from "./fakes.ts";
-import { addStartMark } from "./tasks.ts";
+import { newAgentJson } from "./store.ts";
+import { addStartMark, assertMayAuthorise } from "./tasks.ts";
 import type { Task, UserEntry } from "./types.ts";
 
 async function turn(
@@ -43,4 +45,38 @@ test("a tell from a say turn marks the work; a later clean or tainted use never 
   await turn(rt, { kind: "user" });
   addStartMark(rt, "s", task);
   expect(task).toMatchObject({ startOrigin: "say", startTainted: true });
+});
+
+// Security 0.4.2 (high): a wake of work marked dirty carries no earlier grant.
+test("a wake of work started or used again in a dirty turn cannot carry its grants", async () => {
+  const { rt } = await fakeRuntime({});
+  const task = {
+    ref: "t_mark02",
+    title: "W",
+    state: "done",
+    authorised: ["send the form"],
+    startTainted: true,
+  } as unknown as Task;
+  rt.store.require("s").tasks.tasks.push(task);
+  startTurn(rt.store.require("s").agent.frontDesk, "wake:t_mark02:1");
+  expect(() => assertMayAuthorise(rt, "s", ["send the form"])).toThrow("Refused");
+  delete task.startTainted;
+  expect(() => assertMayAuthorise(rt, "s", ["send the form"])).not.toThrow();
+  task.startOrigin = "say";
+  expect(() => assertMayAuthorise(rt, "s", ["send the form"])).toThrow("Refused");
+});
+
+// Security 0.4.2 (medium): a delegate's wake of dirty work answers as data.
+test("the answer grade of a wake of dirty work, or about dirty work, is data", async () => {
+  const { rt } = await fakeRuntime({});
+  await rt.store.create(newAgentJson({ slug: "lead", name: "Lead" }), "Rules.");
+  rt.store.require("s").agent.delegates = ["lead"];
+  const own = { ref: "t_lead01", title: "L", state: "done", startTainted: true } as unknown as Task;
+  rt.store.require("lead").tasks.tasks.push(own);
+  const work = { ref: "t_work01", title: "W", state: "needs_you" } as unknown as Task;
+  startTurn(rt.store.require("lead").agent.frontDesk, "wake:t_lead01:1");
+  expect(answerGrade(rt, "lead", "s", work)).toBe("data");
+  delete own.startTainted;
+  expect(answerGrade(rt, "lead", "s", work)).toBe("delegate");
+  expect(answerGrade(rt, "lead", "s", { ...work, startOrigin: "thread" } as Task)).toBe("data");
 });
