@@ -30,9 +30,11 @@ import {
   userCommandBehind,
 } from "./lib/cliMore.ts";
 import { deleteAgent, listDeleted, restoreAgent } from "./lib/deepArchive.ts";
+import { doctorFacts, doctorFix, doctorText } from "./lib/doctor.ts";
 import { ask, drainReturns, exchangeRefusal, requestTimers } from "./lib/exchange.ts";
 import { find } from "./lib/find.ts";
 import { Hindsight, parseHeaders } from "./lib/hindsight.ts";
+import { foreignServerRefusal } from "./lib/homeGuard.ts";
 import { newClientKey, sha256, slugify } from "./lib/ids.ts";
 import { MemorySync } from "./lib/memsync.ts";
 import { migrateAll } from "./lib/migrate.ts";
@@ -97,7 +99,7 @@ import {
   routinesView,
   turnOnMany,
 } from "./lib/routines-view.ts";
-import { errMessage, Runtime } from "./lib/runtime.ts";
+import { errMessage, expandPath, Runtime } from "./lib/runtime.ts";
 import { maskSecrets } from "./lib/scrub.ts";
 import { selfUpdate } from "./lib/selfIdentity.ts";
 import { setOwnModel } from "./lib/selfModel.ts";
@@ -514,6 +516,16 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
   });
 
   const settings = toSettings(await settingsHandle.get());
+  // AGT-260: a test BB server on another data directory never opens the real agents folder.
+  const dataDir = await bb.sdk.system
+    .config()
+    .then((c) => (c as { dataDir?: string }).dataDir ?? null)
+    .catch(() => null);
+  const refusal = foreignServerRefusal({ dataDir, agentsRoot: expandPath(settings.agentsRoot) });
+  if (refusal) {
+    bb.log.error(refusal);
+    throw new Error(refusal);
+  }
   const store = new Store(settings.agentsRoot);
   await store.loadAll();
   // Upgrade: an install with agents keeps the worker model it ran on before
@@ -1932,11 +1944,25 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
           },
         }),
         doctor: cliCommand({
-          summary: "Check and repair task state",
-          options: { json },
+          summary:
+            "Check the setup when an agent does not answer: versions, providers and sign-in, front-desk settings, the agents folder (front desks, bindings, chat logs, duplicate record numbers), the protect-plugin hook, stalled work and recent plugin warnings. No message text, names or personal paths: safe to paste to the plugin's author. --fix also repairs what is safe (task state, gone sessions, files written again from memory; its lines name agents)",
+          options: {
+            fix: {
+              type: "boolean",
+              description:
+                "Repair what is safe while the plugin runs: reconcile task state, drop front desks whose session is gone, write every agent's files again from memory",
+            },
+            json,
+          },
           run: async ({ options }, ctx) => {
+            // AGT-260: the check reads only, from any thread; a repair changes state.
+            if (!options.fix) {
+              const f = await doctorFacts(rt);
+              return out(options.json, f, doctorText(f));
+            }
             // Security's re-check of H6: not from the plugin's own threads.
             refuseFromPluginThread(rt, ctx.threadId, "The plugin's state");
+            const fixed = await doctorFix(rt);
             const report = await rt.reconcileAll(true);
             // What the panel cannot show at a glance.
             const week = Date.now() - 7 * 86_400_000;
@@ -1980,7 +2006,12 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
                     )
                     .join("\n")
                 : "No agents.");
-            return out(options.json, { ...report, checks }, text);
+            const f = await doctorFacts(rt);
+            return out(
+              options.json,
+              { ...report, checks, fixed, doctor: f },
+              `${doctorText(f)}\n\nRepaired:\n${fixed.map((x) => `  - ${x}`).join("\n")}\n\n${text}`,
+            );
           },
         }),
       },

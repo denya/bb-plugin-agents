@@ -1711,6 +1711,11 @@ export class Runtime {
     });
   }
 
+  /** AGT-260 (doctor --fix): a front desk whose session is gone; a new one starts with the next message. */
+  forgetFrontDesk(slug: string): void {
+    this.dropFrontDesk(slug);
+  }
+
   private dropFrontDesk(slug: string): void {
     const fd = this.store.require(slug).agent.frontDesk;
     if (fd.threadId) this.roles.delete(fd.threadId);

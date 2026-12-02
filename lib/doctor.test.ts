@@ -2,7 +2,7 @@
 // plugin's author: no message text, no agent names, no home paths, no ids.
 
 import { expect, test } from "bun:test";
-import { doctorFacts, doctorText, redact } from "./doctor.ts";
+import { doctorFacts, doctorFix, doctorText, redact } from "./doctor.ts";
 import { fakeRuntime, userTurn } from "./fakes.ts";
 
 // Built at run time: the privacy guard keeps literal home paths, ids and emails out of this public repository.
@@ -68,4 +68,59 @@ test("doctor: an unreadable provider list is reported, not thrown", async () => 
   const text = doctorText(await doctorFacts(rt, "/nonexistent"));
   expect(text).toContain("could not be read: boom at ~/y");
   expect(text).toContain("Problems found:");
+});
+
+test("doctor: a gone desk, duplicate record numbers, a gone binding and a signed-out provider are named", async () => {
+  const notFound = Object.assign(new Error("HTTP 404: Thread not found"), { status: 404 });
+  const { rt, store } = await fakeRuntime({
+    get: async () => {
+      throw notFound;
+    },
+  });
+  const { appendFile } = await import("node:fs/promises");
+  const { join } = await import("node:path");
+  const chat = join(store.dir("s"), "chat.jsonl");
+  await appendFile(
+    chat,
+    '{"kind":"notice","level":"info","text":"x","id":"c_000777","ts":"2026-12-02T00:00:00.000Z"}\n',
+  );
+  await appendFile(
+    chat,
+    '{"kind":"notice","level":"info","text":"y","id":"c_000777","ts":"2026-12-02T00:00:01.000Z"}\n',
+  );
+  store.bindings.threads.thr_gone0001 = { agent: "s", by: "user", at: "2026-12-02T00:00:00.000Z" };
+  await store.append("s", {
+    kind: "notice",
+    level: "error",
+    text: "The agent's turn failed: Not logged in · Please run /login",
+  });
+  const text = doctorText(await doctorFacts(rt, "/nonexistent"));
+  expect(text).toContain("front-desk session is gone");
+  expect(text).toContain("1 chat record number(s) used twice");
+  expect(text).toContain("to threads that are gone: 1");
+  expect(text).toContain("not signed in");
+  expect(text).toContain("protect-plugin hook:");
+  rt.dispose();
+});
+
+test("doctor --fix: drops a gone desk and writes the agent and bindings from memory", async () => {
+  const notFound = Object.assign(new Error("HTTP 404: Thread not found"), { status: 404 });
+  const { rt, store } = await fakeRuntime({
+    get: async () => {
+      throw notFound;
+    },
+  });
+  const { readFile, writeFile } = await import("node:fs/promises");
+  const { join } = await import("node:path");
+  // Another process wiped the bindings on disk; memory still has one.
+  store.bindings.threads.thr_live00001 = { agent: "s", by: "user", at: "2026-12-02T00:00:00.000Z" };
+  await writeFile(join(store.root, "bindings.json"), '{"schema":1,"threads":{},"projects":{}}\n');
+  const done = await doctorFix(rt);
+  expect(done.join("\n")).toContain("dropped a front desk");
+  expect(store.require("s").agent.frontDesk.threadId).toBeNull();
+  const disk = JSON.parse(await readFile(join(store.root, "bindings.json"), "utf8"));
+  expect(Object.keys(disk.threads)).toEqual(["thr_live00001"]);
+  const agent = JSON.parse(await readFile(join(store.dir("s"), "agent.json"), "utf8"));
+  expect(agent.frontDesk.threadId).toBeNull();
+  rt.dispose();
 });
