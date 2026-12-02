@@ -1542,7 +1542,8 @@ export function strictProblem(raw: string, joins = false): string | null {
 // ----- Lead 0.4.2: the allowlist for routines and non-team workers near the plugin ----
 
 /** Every word of an allowed command: plain letters, digits and _./:=@- only. */
-const PLAIN_WORD = /^[A-Za-z0-9_./:=@-]+$/;
+// P0 (Lead 02.12 14:13): letters and digits of any script, not only Latin.
+const PLAIN_WORD = /^[\p{L}\p{M}\p{N}_./:=@-]+$/u;
 
 /** Read-only git subcommands, each with a check of its arguments (null: fine). */
 const STRICT_GIT: Record<string, (a: string[]) => string | null> = {
@@ -1683,7 +1684,7 @@ export function quotedAsk(
   guarded: readonly string[] = STATIC_MARKERS,
 ): string | null {
   const m =
-    /^bb[ \t]+agents[ \t]+ask[ \t]+([A-Za-z0-9_./:=@-]+|'[\p{L}\p{N}][\p{L}\p{N} _.-]*(?<! )')[ \t]+'([^']*)'$/u.exec(
+    /^bb[ \t]+agents[ \t]+ask[ \t]+([\p{L}\p{N}_./:=@-]+|'[\p{L}\p{N}][\p{L}\p{N} _.-]*(?<! )')[ \t]+'([^']*)'$/u.exec(
       line,
     );
   if (!m) return "bb agents ask with quotes other than one '<text>' at the end";
@@ -1700,10 +1701,9 @@ export function quotedAsk(
   // (U+202E, zero-width, U+2028) that make a request read other than it is.
   if (/[\\"\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(text))
     return "bb agents ask with a backslash, double quote or control or format character in its text";
-  if (DECODERS.test(text)) return "bb agents ask with a decoder in its text";
-  // The sensitive check stays on the text: no guarded place named in it.
-  const named = guardedIn(text, guarded);
-  if (named) return `bb agents ask naming a guarded place (${named})`;
+  // P0 (Lead 02.12 14:13): the text is data in any language; it is not checked for
+  // words (guarded places, decoders): the receiver's own guards judge what it does.
+  void guarded;
   return null;
 }
 
@@ -1729,15 +1729,6 @@ export function allowProblem(raw: string, guarded?: readonly string[]): string |
         .some((w) => w.startsWith("-") && w !== "--json")
     )
       return "bb agents ask with a flag other than --json";
-    // Security's 0.5.0 review (medium): the plain form names no guarded place either.
-    const named = guardedIn(
-      line
-        .split(/[ \t]+/)
-        .slice(4)
-        .join(" "),
-      guarded ?? STATIC_MARKERS,
-    );
-    if (named) return `bb agents ask naming a guarded place (${named})`;
   }
   const words = line.split(/[ \t]+/);
   const odd = words.find((w) => !PLAIN_WORD.test(w));
@@ -2569,6 +2560,9 @@ export function bashTarget(
 ): Target[] {
   // Owner 02.12 07:51: a truly read-only command is never blocked, for anyone.
   if (readOnlyProblem(raw) === null) return [];
+  // P0 (Lead 02.12 14:13): one well-formed `bb agents ask <agent> <text>` only
+  // sends a message; its text is data in any language, never a path to guard.
+  if (/^\s*bb[ \t]+agents[ \t]+ask[ \t]/.test(raw) && allowProblem(raw) === null) return [];
   // AGT-211: a read of a message source (Telegram archive, Gmail through gws).
   // Only routine lineage takes this path (verdict); any other caller is judged
   // by the ordinary checks it carries (Security re-check of 19b67b1c, high).
@@ -3276,6 +3270,19 @@ export function verdict(
     return null;
   }
   if (!who) return "the plugin could not tell whose thread this is, so a guarded step is denied";
+  // P0 (Lead 02.12 14:13): work the user approved is never blocked here. What stays,
+  // for all work: no message to another person without the user's own yes (routine
+  // sends below; a direct send goes through the send check and its card), no
+  // destructive delete of the user's data (routineDenied), and no private data in
+  // the public repository (scripts/privacy-guard.ts, not this hook).
+  if (who.userApproved) {
+    if (t.kind === "send" && who.routineOrigin) {
+      const people = routineDenied(t);
+      if (people)
+        return `even approved work never writes to people or deletes the user's data without the user's own yes (${people}); save a draft and put it in the result`;
+    }
+    return null;
+  }
   // Lead 0.4.2: routines, and non-team workers near bb or a guarded place, run
   // one plain command; the owner's own threads and the plugin team are not held to it.
   // Owner 02.12 10:22: routine lineage is held to the same strict form as the

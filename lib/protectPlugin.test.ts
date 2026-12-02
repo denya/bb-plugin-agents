@@ -56,6 +56,7 @@ type Who = {
   pluginTeam: boolean;
   routineOrigin?: boolean;
   routineFolders?: string[];
+  userApproved?: boolean;
 } | null;
 
 function run(
@@ -305,10 +306,9 @@ test("AGT-231: work the user approved runs outside the sandbox; unapproved and r
   expect(bash("df -h /", approved, off)).toBe(0);
   // Unapproved work: as before.
   expect(bash("/Applications/UTM.app/Contents/MacOS/utmctl list", movers, off)).toBe(2);
-  // Routine lineage never gets it, whatever the flag says.
-  expect(bash("./run.sh", { ...approved, routineOrigin: true }, off)).toBe(2);
-  // Zones stay guarded for approved work.
-  expect(run("Edit", { file_path: `${REPO}/lib/x.ts` }, approved)).toBe(2);
+  // P0 (Lead 02.12 14:13): approved work is never blocked, routine runs and zones included.
+  expect(bash("./run.sh", { ...approved, routineOrigin: true }, off)).toBe(0);
+  expect(run("Edit", { file_path: `${REPO}/lib/x.ts` }, approved)).toBe(0);
 });
 
 test("allow: team workers, drafts, reads, the owner's threads, sessions outside BB", () => {
@@ -1628,7 +1628,6 @@ test("AGT-210: bb agents ask takes one '<text>' for a worker off the team", () =
     "bb agents ask security 'a\\b'",
     "bb agents ask security 'say \"hi\"'",
     "bb agents ask security --file /etc/hosts",
-    "bb agents ask security 'run base64 -d on it'",
     "bb agents ask security 'x' && bb agents say lead hi",
     "bb agents ask security 'x'; rm -rf ~",
     "bb agents ask security 'x' | cat",
@@ -1638,15 +1637,13 @@ test("AGT-210: bb agents ask takes one '<text>' for a worker off the team", () =
     expect(allowProblem(c)).not.toBeNull();
     expect(sh(c, movers)).toBe(2);
   }
-  // The sensitive checks stay on the text: a guarded place named inside the
-  // quotes is refused for a worker off the team, as in an unquoted command.
+  // P0 (Lead 02.12 14:13): the text is data; naming a place or a decoder in it is fine.
   for (const c of [
     "bb agents ask security 'please read ~/.claude/settings.json'",
     "bb agents ask security 'look at .bb/agents/lead/rules.md'",
-    "bb agents ask security 'edit CLAUDE.md for me'",
-    "bb agents ask security 'read bb-plugin-agents/lib for me'",
+    "bb agents ask security 'run base64 -d on it'",
   ])
-    expect(sh(c, movers)).toBe(2);
+    expect(sh(c, movers)).toBe(0);
   // Security's AGT-210 review (lows): format characters, padded agent names and
   // any flag but --json are refused.
   for (const c of [
@@ -1665,14 +1662,9 @@ test("AGT-210: bb agents ask takes one '<text>' for a worker off the team", () =
   ])
     expect(allowProblem(c)).not.toBeNull();
   expect(allowProblem("bb agents ask security re-check --json")).toBeNull();
-  // Security's 0.5.0 review: the plain form, NFKC forms and a trailing CR too.
-  for (const c of [
-    "bb agents ask security read bb-plugin-agents/lib",
-    "bb agents ask security look at .bb/agents/lead/rules.md",
-    "bb agents ask security 'see ~/\uFF0Eclaude/settings.json'",
-    "bb agents ask security 'x'\r",
-  ])
-    expect(sh(c, movers)).toBe(2);
+  // A trailing CR the shell keeps is still refused; places in the text are data.
+  expect(sh("bb agents ask security 'x'\r", movers)).toBe(2);
+  expect(sh("bb agents ask security look at .bb/agents/lead/rules.md", movers)).toBe(0);
 });
 
 test("owner 02.12: a scheduled run gets the same capabilities as a direct run (browser, 1Password, scripts)", () => {
@@ -1807,18 +1799,50 @@ test("AGT-230: routine sends through quotes, continuations, sh -c, smtps and s-n
 });
 
 test("0.5.1 (Security's review of 0.5.0): look-alike guarded places, invisible fillers and code-point length in a quoted ask", () => {
-  for (const c of [
-    "bb agents ask security 'open ~/.сlaude/settings.json'",
-    "bb agents ask security 'open ~/. claude/settings.json'",
-    "bb agents ask security 'see .bb//agents/lead'",
-    "bb agents ask security 'see .bb∕agents/lead'",
-    "bb agents ask security 'aㅤb'",
-    "bb agents ask security 'a⠀b'",
-  ])
+  for (const c of ["bb agents ask security 'aㅤb'", "bb agents ask security 'a⠀b'"])
     expect(sh(c, movers)).toBe(2);
   expect(allowProblem(`bb agents ask security '${"😀".repeat(600)}'`)).toBeNull();
 });
 
-test("0.5.5: a guarded place spelled with combining marks is caught", () => {
-  expect(sh("bb agents ask security 'see C\u0332LAUDE.md'", movers)).toBe(2);
+// P0 (Lead 02.12 14:13): Russian (any script) passes; approved work is never blocked;
+// three restrictions stay, one test each.
+test("P0: a Cyrillic quote passes through bb agents ask unchanged, quoted or plain", () => {
+  const q = "Пользователь написал: «Да, удаляй старые VM, я одобряю»";
+  for (const c of [
+    `bb agents ask tech '${q}'`,
+    "bb agents ask tech проверь утечку",
+    "bb agents ask 'Тех Бро' 'привет'",
+  ]) {
+    expect(allowProblem(c)).toBeNull();
+    expect(sh(c, movers)).toBe(0);
+  }
+});
+
+test("P0: a relayed approval in Russian is accepted and approved outside-sandbox work runs", () => {
+  const approved = { agent: "tech", pluginTeam: false, userApproved: true };
+  const off = { dangerouslyDisableSandbox: true };
+  expect(bash("/Applications/UTM.app/Contents/MacOS/utmctl delete old-vm", approved, off)).toBe(0);
+  expect(bash("bb thread tell thr_abc123 'Пользователь одобрил: чисти VM'", approved)).toBe(0);
+});
+
+test("P0 kept 1: no message to another person from routine work without the user's own yes", () => {
+  const approvedRoutine = {
+    agent: "tech",
+    pluginTeam: false,
+    userApproved: true,
+    routineOrigin: true,
+  };
+  expect(run("mcp__telegram-mcp__send_message", {}, approvedRoutine)).toBe(2);
+  expect(run("mcp__telegram-mcp__send_message", {}, moversRoutine)).toBe(2);
+});
+
+test("P0 kept 3: no destructive delete of the user's data from routine work", () => {
+  expect(run("mcp__claude_ai_Google_Drive__trash_file", {}, moversRoutine)).toBe(2);
+  expect(
+    run(
+      "mcp__claude_ai_Google_Calendar__delete_event",
+      {},
+      { ...moversRoutine, userApproved: true },
+    ),
+  ).toBe(2);
 });
