@@ -1766,11 +1766,11 @@ export class Runtime {
   }
 
   /** Metadata of every thread this plugin created (archived included), paged. */
-  async ownThreadMetadata(): Promise<
-    Array<{ threadId: string; metadata: Record<string, unknown> }>
-  > {
+  async ownThreadMetadata(
+    archivedToo = true,
+  ): Promise<Array<{ threadId: string; metadata: Record<string, unknown> }>> {
     const out: Array<{ threadId: string; metadata: Record<string, unknown> }> = [];
-    for (const archived of [false, true]) {
+    for (const archived of archivedToo ? [false, true] : [false]) {
       for (let offset = 0; offset < 20_000; offset += 200) {
         const page = await this.sdk.threads.list({
           originPluginId: this.bb.pluginId,
@@ -3673,9 +3673,28 @@ export class Runtime {
       ...newest(done.filter((t) => !!t.routine)).slice(0, 10),
     ]);
     // B-168: an open matter is kept whatever its age; only unnamed work is pruned.
-    record.tasks.tasks = record.tasks.tasks.filter(
-      (t) => !finished(t) || keep.has(t) || isOpenMatter(t),
-    );
+    const kept = (t: Task) => !finished(t) || keep.has(t) || isOpenMatter(t);
+    const pruned = record.tasks.tasks.filter((t) => !kept(t));
+    record.tasks.tasks = record.tasks.tasks.filter(kept);
+    // B-113 (AGT-102): the worker thread of pruned work goes to the archive, so
+    // hidden threads with no record do not pile up. A routed message's thread
+    // is not the plugin's; an archived thread can be restored in BB.
+    const threads = pruned.filter((t) => t.threadId && !t.route).map((t) => t.threadId as string);
+    if (threads.length) void this.archiveWorkerThreads(threads);
+  }
+
+  /** Best effort: a thread that cannot be archived now is left for the next start-up pass. */
+  async archiveWorkerThreads(threadIds: readonly string[]): Promise<number> {
+    let n = 0;
+    for (const threadId of threadIds) {
+      try {
+        await this.sdk.threads.archive({ threadId });
+        n++;
+      } catch (err) {
+        this.bb.log.info(`worker thread not archived: ${errMessage(err)}`);
+      }
+    }
+    return n;
   }
 
   liveCount(slug: string): number {
@@ -5130,12 +5149,22 @@ export class Runtime {
   private async strayThreads(slug: string): Promise<string[]> {
     try {
       const known = new Set(this.roles.threadsOf(slug));
-      const stray = (await this.ownThreadMetadata()).filter(
+      const stray = (await this.ownThreadMetadata(false)).filter(
         (m) => m.metadata.agent === slug && m.metadata.role === "worker" && !known.has(m.threadId),
       );
-      return stray.length
-        ? [`${stray.length} worker thread(s) of this agent are not in its task list (left alone)`]
-        : [];
+      // B-113 (AGT-102): a worker thread whose work is no longer in the task
+      // list (pruned before this pass existed) goes to the archive. One whose
+      // work is still listed (a retry's earlier thread) is left alone.
+      const refs = new Set(this.store.require(slug).tasks.tasks.map((t) => t.ref));
+      const orphans = stray.filter((m) => !refs.has(String(m.metadata.task ?? "")));
+      const archived = await this.archiveWorkerThreads(orphans.map((m) => m.threadId));
+      const left = stray.length - archived;
+      return [
+        ...(archived ? [`${archived} worker thread(s) of pruned work archived`] : []),
+        ...(left
+          ? [`${left} worker thread(s) of this agent are not in its task list (left alone)`]
+          : []),
+      ];
     } catch {
       return [];
     }

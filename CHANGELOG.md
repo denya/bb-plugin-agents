@@ -16,6 +16,7 @@
 
 ## 0.4.1 — bugfix (unreleased)
 
+- Finished work dropped from an agent's task list (it keeps the newest 20) now archives its worker thread, and the start-up check archives the hidden worker threads left by work pruned earlier. They can be restored in BB (AGT-102).
 - The user's words that the plugin quotes in a request between agents count
   as the user's approval of what they plainly approve (no second question),
   and only while they still match, word for word and to the minute, a real
