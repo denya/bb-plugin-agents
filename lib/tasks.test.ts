@@ -105,7 +105,7 @@ test("languageOf: Russian, Spanish, English, and no signal", () => {
 });
 
 test("conversationLanguage: a chat of no-signal words falls back to the identity, not English", () => {
-  expect(conversationLanguage(["BudgetApp redot", "Bank credit"], "# Money\nЯ веду финансы")).toBe(
+  expect(conversationLanguage(["BudgetApp redot", "Bank credit"], "# Budget\nЯ веду финансы")).toBe(
     "Russian",
   );
   expect(conversationLanguage(["BudgetApp redot"], "Soy tu asistente para las facturas")).toBe(

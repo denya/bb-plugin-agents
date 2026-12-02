@@ -67,6 +67,12 @@ export const GENERIC: { why: string; re: RegExp; skip?: (m: string) => boolean }
     skip: (m) => /_x{10}$/.test(m) || /0000/.test(m),
   },
   {
+    // Real task refs mix digits and letters both ways; test refs do not
+    // (t_task01, t_zz4821, t_aaaaaa).
+    why: "a real task ref",
+    re: /\bt_(?=[a-z0-9]*[0-9][a-z])(?=[a-z0-9]*[a-z][0-9])[a-z0-9]{6}\b/g,
+  },
+  {
     why: "a real stored edit or question id",
     re: /\bq_[0-9a-f]{10}\b/g,
     skip: (m) => SYNTHETIC_Q.has(m),

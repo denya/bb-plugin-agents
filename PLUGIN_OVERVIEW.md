@@ -40,12 +40,12 @@ Instant wake-ups: agents will wake not only on a schedule, but almost at once on
 
 ## How to group agents
 
-- **Personal:** Money, Family, Home, Car Sale, Groceries.
+- **Personal:** Budget, Family, House, Travel, Shopping.
 - **A product team:** CTO, CPO, Product Manager, Code Architect, UX Designer.
 
 ## From the author
 
-"I built this after Grok Bot, my earlier personal-assistant setup, where each assistant had its own chat, memory and routines. I wanted everything good about it, but inside BB. I switched at once. In one day my agents created about a hundred threads, and I did not open any of them. I get about five times more done, and less gets lost."
+"I built this after my earlier personal-assistant setup, where each assistant had its own chat, memory and routines. I wanted everything good about it, but inside BB. I switched at once. In one day my agents created about a hundred threads, and I did not open any of them. I get about five times more done, and less gets lost."
 
 ## Costs
 
