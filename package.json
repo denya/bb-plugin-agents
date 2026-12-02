@@ -57,7 +57,9 @@
     "build": "bun scripts/clean-tree.ts && bb plugin build",
     "build:dev": "bb plugin build",
     "hooks": "git config core.hooksPath .githooks",
-    "guard": "bun scripts/privacy-guard.ts"
+    "guard": "bun scripts/privacy-guard.ts",
+    "prepare": "git config core.hooksPath .githooks || true",
+    "ci": "scripts/ci-local.sh"
   },
   "dependencies": {
     "@get-bb/plugin-sdk": "0.6.157",
