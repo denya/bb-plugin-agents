@@ -375,6 +375,8 @@ export interface Task {
    * went unanswered: for a routine run that is a failed run, unlike the
    * user's own Stop (B-110).
    */
+  /** AGT-61: the revision whose native question the plugin already sent back once. */
+  nativeAskRedirected?: number;
   stoppedFor?: "approval";
   /** Started in an exchange turn; its wake carries the lineage on. */
   exchange?: ExchangeRef;

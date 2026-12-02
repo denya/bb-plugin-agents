@@ -4358,6 +4358,7 @@ export class Runtime {
       if (!task || task.state === "closed") return;
       // The same card announced again (a replayed event): already handled.
       if (task.state === "needs_you" && task.needsYou?.interactionId === interaction.id) return;
+      if (await this.redirectNativeQuestion(info.slug, task, thread.id, interaction)) return;
       const kind = interaction.payload.kind;
       const type: NeedsYou["type"] = kind === "approval" ? "approval" : "native-question";
       const text = describeInteraction(interaction);
@@ -4564,6 +4565,37 @@ export class Runtime {
       return true;
     } catch (err) {
       this.bb.log.warn(`restore auto mode ${threadId}: ${errMessage(err)}`);
+      return false;
+    }
+  }
+
+  /**
+   * B-065 (AGT-61): worker rules forbid interactive question tools, but a
+   * provider's native question still raised a yellow card. The plugin answers
+   * it instead, telling the worker to end with STATUS: question, so the
+   * question reaches the chat as one line. Once per task revision (a second
+   * one, or a failed answer, shows the card); never in the user's own thread.
+   */
+  private async redirectNativeQuestion(
+    slug: string,
+    task: Task,
+    threadId: string,
+    interaction: Interaction,
+  ): Promise<boolean> {
+    if (task.route) return false;
+    const resolution = redirectResolution(interaction);
+    if (!resolution || task.nativeAskRedirected === task.revision) return false;
+    task.nativeAskRedirected = task.revision;
+    await this.store.saveTasks(slug);
+    try {
+      await this.sdk.threads.interactions.resolve({
+        threadId,
+        interactionId: interaction.id,
+        resolution,
+      });
+      return true;
+    } catch (err) {
+      this.bb.log.warn(`native question redirect failed: ${errMessage(err)}`);
       return false;
     }
   }
@@ -5284,6 +5316,28 @@ export function describeInteraction(i: Interaction): string {
 function vmCard(i: Interaction): string | null {
   const o = (i as { origin?: { kind?: string; pluginId?: string; rendererId?: string } }).origin;
   return o?.kind === "plugin" && o.pluginId === "vm" ? (o.rendererId ?? null) : null;
+}
+
+/** What the plugin answers a worker's native question with (redirectNativeQuestion). */
+export const NATIVE_QUESTION_REDIRECT =
+  "The user does not see this tool. Do not call it again. End your turn now with STATUS: question and this question as one short line in the result language.";
+
+/**
+ * B-065 (AGT-61): the answer that sends a worker's native question
+ * (AskUserQuestion and the like) back as STATUS: question. Only a provider's
+ * question: never a plugin's card, an approval or an empty one.
+ */
+export function redirectResolution(i: Interaction): {
+  kind: "user_answer";
+  answers: Record<string, { selected: string[]; freeText: string }>;
+} | null {
+  const p = i.payload;
+  const origin = (i as { origin?: { kind?: string } | null }).origin;
+  // A provider's question carries origin "provider" or none; a plugin's card says "plugin".
+  if (p.kind !== "user_question" || origin?.kind === "plugin" || !p.questions.length) return null;
+  const answers: Record<string, { selected: string[]; freeText: string }> = {};
+  for (const q of p.questions) answers[q.id] = { selected: [], freeText: NATIVE_QUESTION_REDIRECT };
+  return { kind: "user_answer", answers };
 }
 
 /** The Agent VM plugin's card that asks the user to approve a batch of Mac files to upload. */
