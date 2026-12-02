@@ -3,6 +3,7 @@
 ## 0.4.7 — 2026-12-02
 
 - Security's audit of 0.4.5 (two medium, lows): in routine SQL a literal is never a qualifier (`ON a.chat_id = 'a'.chat_id` made a cartesian product) or the table after IN; replace, hex, group_concat, string_agg and char may not grow text inside one another (nested replace took 1.7 GB); bytecode, tables_used, completion and dbstat are refused (AGT-214).
+- Security's review of 0.4.6 (medium): in routine SQL each ON names the table it joins, a literal is at most 200 characters and never next to a dot (`IN main.'pragma_…'`), `||` is refused; char and hex may again sit inside other functions (AGT-214).
 - Each release tells the team agent «PR» (site and release log) its version, tag and CHANGELOG section after the push and tag (`scripts/release-notify.sh`, called by `scripts/release.sh`); a failed notify only prints a warning (AGT-225).
 
 ## 0.4.6 — 2026-12-02

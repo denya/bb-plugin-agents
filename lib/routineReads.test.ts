@@ -556,13 +556,30 @@ test("0.4.5 (Security's audit of cdf0d31c): literal qualifiers, IN a literal, st
     "SELECT * FROM tables_used WHERE stmt = 'SELECT 1'",
     "SELECT * FROM dbstat",
     "SELECT replace(replace(message_text, 'a', 'aaaaaaaa'), 'a', 'aaaaaaaa') FROM messages",
-    "SELECT hex(hex(hex(message_text))) FROM messages",
     "SELECT length(replace(group_concat(message_text), 'a', 'bb')) FROM messages",
   ])
     expect(sqlReads(bad)).toBe(false);
   for (const ok of [
     "SELECT replace(message_text, 'a', 'b'), hex(chat_id) FROM messages WHERE chat_id IN (1, 2) LIMIT 5",
     "SELECT group_concat(substr(message_text, 1, 50)) FROM messages WHERE chat_id = 1",
+  ])
+    expect(sqlReads(ok)).toBe(true);
+});
+
+test("0.4.7 (Security's review of 0.4.6): ON names the joined table, no || or long literal, no literal next to a dot", () => {
+  for (const bad of [
+    "SELECT 1 FROM messages a JOIN senders s ON a.sender_id = s.sender_id JOIN chats c ON a.chat_id = s.chat_id",
+    `SELECT group_concat(chat_id, '${"x".repeat(3500)}') FROM messages`,
+    `SELECT replace(message_text, 'a', '${"y".repeat(201)}') FROM messages`,
+    "SELECT group_concat(message_text || message_text || message_text) FROM messages",
+    "SELECT 'ok' IN main.'pragma_integrity_check'",
+    "SELECT 'ok' IN main . 'dbstat'",
+  ])
+    expect(sqlReads(bad)).toBe(false);
+  for (const ok of [
+    "SELECT replace(message_text, char(10), ' ') FROM messages LIMIT 5",
+    "SELECT hex(replace(message_text, 'a', 'b')) FROM messages LIMIT 5",
+    "SELECT m.message_text FROM messages m JOIN senders AS s ON m.sender_id = s.sender_id JOIN chats c ON c.chat_id = m.chat_id LIMIT 5",
   ])
     expect(sqlReads(ok)).toBe(true);
 });
