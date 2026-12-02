@@ -2,6 +2,10 @@
 
 ## 0.5.0 — features (unreleased)
 
+- Reorder agents by dragging, in the sidebar and on the agents list: the row
+  follows the pointer, a placeholder shows where it lands and the others make
+  room; mouse, pen and touch (hold to lift), Alt+↑/↓ from the keyboard, with
+  an announcement of the new place (AGT-16).
 - Emergency pause: one switch on an agent («Pause routines and work» in its
   settings) or on all agents (the house), or `bb agents pause <slug>|--all`.
   While it is on no routine run, probe run or new work starts and
