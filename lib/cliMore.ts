@@ -9,6 +9,7 @@ import { skillsText } from "./agentSkills.ts";
 import { mayCopy } from "./artifacts.ts";
 import { askText } from "./ask.ts";
 import { listForAgent, setProject, setThread, setTrusted } from "./bindings.ts";
+import { houseStatus, statusText } from "./houseStatus.ts";
 import { pairCode, readStats, statsText } from "./metrics.ts";
 import {
   addAgentSkill,
@@ -22,12 +23,14 @@ import { artifactsList, notesList, notesRemove, notesSave, starsList } from "./p
 import { housePause, setAgentPause, setHousePause } from "./pause.ts";
 import { cliPoke, probeSourcesHealth } from "./probes.ts";
 import { reportProgress, workerTaskOf } from "./progress.ts";
+import { serverTimezone } from "./routine-time.ts";
 import { cliFire, cliToggle, pluginThread, RoutineCliError, routineRows } from "./routines.ts";
 import { type ImportRow, importItems, importRoutines } from "./routines-import.ts";
 import type { Runtime } from "./runtime.ts";
 import { scrub } from "./scrub.ts";
 import { threadAgent } from "./threadAgent.ts";
 import { gate } from "./verify.ts";
+import { waitingOfAgent } from "./waiting.ts";
 
 /**
  * Commands that change what an agent may do or know (bindings, trust, owners, notes)
@@ -752,6 +755,25 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
         const still =
           !options.all && housePause(rt) ? " The pause for all agents is still on." : "";
         return out(options.json, { resumed: what }, `Emergency pause off for ${what}.${still}`);
+      },
+    }),
+    status: cliCommand({
+      summary:
+        "One summary across agents: what waits on you, done in 24 h, running, next (queued work and routine runs)",
+      options: { json },
+      run: async ({ options }) => {
+        const agents = rt.store.slugs().map((slug) => {
+          const rec = rt.store.require(slug);
+          return {
+            name: rec.agent.name,
+            archived: !!rec.agent.archivedAt,
+            tasks: rec.tasks.tasks,
+            waiting: waitingOfAgent(rec.agent, rec.tasks.tasks, rt.store.view(slug)),
+            routines: rec.routines.routines,
+          };
+        });
+        const s = houseStatus(agents, Date.now());
+        return out(options.json, s, statusText(s, serverTimezone()));
       },
     }),
     stats: cliCommand({

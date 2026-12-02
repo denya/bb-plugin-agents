@@ -2,6 +2,7 @@
 
 ## 0.5.0 — features (unreleased)
 
+- `bb agents status`: one summary across all agents — what waits on you, what was done in the last 24 hours, what runs and what comes next (queued work and routine runs); `--json` for scripts (AGT-138).
 - A test agent is now a setting, not only a `sandbox…` name: `bb agents set <slug> --test on|off`. A test agent sends no phone pushes, keeps out of shared memory, asks only other test agents and is hidden from the thread's agent picker (AGT-37).
 - Asks between agents in one matter stop at 8 steps (30 between a lead and its named delegate). An ask sent from a turn woken by an answer, result or return carries the step on; your own message starts afresh. Two agents no longer ping-pong on quota (AGT-137).
 - Reorder agents by dragging, in the sidebar and on the agents list: the row
