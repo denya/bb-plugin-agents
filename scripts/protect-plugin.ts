@@ -578,8 +578,15 @@ function braces(word: string): string[] {
   const m = /^(.*?)\{([^{}]*,[^{}]*)\}(.*)$/.exec(word);
   if (!m) return [word];
   const out: string[] = [];
-  for (const alt of (m[2] as string).split(","))
-    for (const x of braces(`${m[1]}${alt}${m[3]}`)) if (out.length < 32) out.push(x);
+  // The cap stops the work, not only the output: {a,b}{a,b}… (29 groups, about 150
+  // characters) took 2^29 steps and outran the hook's 30 s timeout.
+  for (const alt of (m[2] as string).split(",")) {
+    for (const x of braces(`${m[1]}${alt}${m[3]}`)) {
+      if (out.length >= 32) break;
+      out.push(x);
+    }
+    if (out.length >= 32) break;
+  }
   return out;
 }
 

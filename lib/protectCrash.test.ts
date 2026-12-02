@@ -270,3 +270,20 @@ test("Security on 751a771d (high): [!x] and [[:alpha:]] in a path are read as th
   expect(sh("mv ~/.c[[:alpha:]]aude /tmp/x")).toMatch(/protect hook/);
   expect(sh("mv ~/work/a[!x] /tmp/x")).toBeNull();
 });
+
+test("huge or exploding input is decided within 5 s (hook timeout is 30 s)", () => {
+  const raw = (command: string) => JSON.stringify(call("Bash", { command }));
+  const agentWho = () => ({ agent: "tech", pluginTeam: false, routineOrigin: false }) as never;
+  const conf0 = "/nonexistent/protect-plugin.conf";
+  // Architect 02.12: 150 000 spaces took 43 s before the 64 KB cap; now a plain deny.
+  let t0 = Date.now();
+  const spaces = runHook(raw(`${" ".repeat(150_000)}npm publish`), env, H, conf0, agentWho);
+  expect(spaces.code).toBe(2);
+  expect(Date.now() - t0).toBeLessThan(5000);
+  // {a,b} 29 times (about 150 characters) took 2^29 steps; the 32-result cap now stops the work.
+  t0 = Date.now();
+  const many = runHook(raw(`echo ${"{a,b}".repeat(29)}; npm publish`), env, H, conf0, agentWho);
+  expect(many.code).toBe(2);
+  expect(many.err).toMatch(/publishing/);
+  expect(Date.now() - t0).toBeLessThan(5000);
+});
