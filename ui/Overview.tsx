@@ -30,6 +30,7 @@ import { RoutinesWaitLine } from "./AllRoutines.tsx";
 import { Avatar } from "./Avatar.tsx";
 import { DeletedBanner } from "./DeletedBanner.tsx";
 import { useListDrag } from "./listDrag.ts";
+import { ThreadsByAgent } from "./ThreadsByAgent.tsx";
 import { UnreadMark } from "./UnreadMark.tsx";
 
 interface SectionView {
@@ -328,6 +329,7 @@ export function AgentsOverview({
         <div className="px-2">
           <RoutinesWaitLine />
         </div>
+        <ThreadsByAgent agents={live} />
         {groups.map((g) => (
           <section key={g.id || "other"} className="pb-2">
             {g.name ? (
