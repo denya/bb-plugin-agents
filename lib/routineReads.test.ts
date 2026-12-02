@@ -464,6 +464,7 @@ test("AGT-214: no cartesian product in routine SQL; equi-joins and subqueries st
     "SELECT chat_id FROM messages WHERE chat_id IN (SELECT chat_id FROM messages WHERE is_outgoing = 1) LIMIT 5",
     "SELECT message_text FROM messages WHERE message_date > (SELECT max(message_date) FROM messages) LIMIT 5",
     "SELECT chat_id FROM messages WHERE is_outgoing = 1 UNION ALL SELECT chat_id FROM messages WHERE is_outgoing = 0",
+    "SELECT 1 FROM messages UNION ALL SELECT 2 FROM messages UNION ALL SELECT 3 FROM senders UNION ALL SELECT 4 FROM messages",
     "SELECT m.message_text FROM messages m JOIN senders s ON (m.sender_id = s.sender_id AND m.chat_id = s.chat_id) LIMIT 5",
     "SELECT m.message_text FROM messages m INNER JOIN senders s ON m.sender_id = s.sender_id LEFT JOIN chats c ON m.chat_id = c.chat_id LIMIT 5",
   ])
@@ -501,6 +502,9 @@ test("0.4.4: no WITH, no WINDOW, no self-join, ON only of a.x = b.y joined by AN
     "SELECT count(*) FROM messages a JOIN (SELECT chat_id FROM messages) b ON a.chat_id = b.chat_id",
     "SELECT count(*) FROM messages a JOIN senders b ON a.s = b.s JOIN chats c ON a.c = c.c JOIN folders d ON a.f = d.f",
     "SELECT count(*) FROM (messages a, messages b, messages c)",
+    "SELECT count(*) FROM (SELECT * FROM messages) a JOIN messages b ON a.is_outgoing = b.is_outgoing",
+    "SELECT x FROM messages WHERE x IN (SELECT a.x FROM (messages a, messages b))",
+    `SELECT 1 FROM messages WHERE chat_id = 1${" ".repeat(4000)}`,
     "SELECT count(*) FROM (((messages a), senders b))",
     "SELECT count(*) FROM (messages) a JOIN (messages) b ON a.is_outgoing = b.is_outgoing",
     "SELECT count(*) FROM messages a JOIN (senders b, chats c) ON a.x = b.x",
