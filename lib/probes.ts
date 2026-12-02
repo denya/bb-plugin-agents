@@ -40,6 +40,7 @@ import {
   sqliteJson,
   waSilent,
 } from "./probe-sources.ts";
+import { routeToWork, scoutFresh } from "./probeScout.ts";
 import { DAY, MINUTE } from "./routine-time.ts";
 import { findRoutine, fireRoutine, pluginThread, RoutineCliError } from "./routines.ts";
 import type { Runtime } from "./runtime.ts";
@@ -119,6 +120,10 @@ export interface Probe {
   notices: Record<string, string>;
   /** B-191: messages already told in the agent's chat, newest last (≤ 600). */
   told?: ToldKey[];
+  /** AGT-27: the scout's verdicts by message id (no text), newest last (≤ 600). */
+  scouted?: ScoutMark[];
+  /** AGT-27: scout calls of this probe, rolling 24 h. */
+  scoutCharges?: string[];
   /** B-182: fire only after this much quiet in the watched chats (default SETTLE_SECONDS). */
   settleSeconds?: number;
   /** B-182: but never wait longer than this for the oldest waiting message (default MAX_WAIT_MINUTES). */
@@ -127,6 +132,15 @@ export interface Probe {
   ownerQuietMinutes?: number;
   createdAt: string;
   updatedAt: string;
+}
+
+/** AGT-27: one scout verdict: relevant or not, and its pick of agent and work. */
+export interface ScoutMark {
+  k: string;
+  v: "yes" | "no";
+  a?: string;
+  w?: string;
+  at: string;
 }
 
 export interface ProbesJson {
@@ -190,6 +204,18 @@ const probeZ = z.object({
   }),
   notices: z.record(z.string(), isoZ),
   told: z.array(z.object({ k: z.string(), by: z.string(), at: isoZ })).optional(),
+  scouted: z
+    .array(
+      z.object({
+        k: z.string(),
+        v: z.enum(["yes", "no"]),
+        a: z.string().optional(),
+        w: z.string().optional(),
+        at: isoZ,
+      }),
+    )
+    .optional(),
+  scoutCharges: z.array(isoZ).optional(),
   settleSeconds: z.number().int().min(0).max(3600).optional(),
   maxWaitMinutes: z.number().int().min(1).max(240).optional(),
   ownerQuietMinutes: z.number().int().min(0).max(120).optional(),
@@ -1095,10 +1121,100 @@ async function checkProbeOnce(
     await save(true);
     return { status: "held", note: gate.why, wait: gate.code === "gap" ? "gap" : "cap" };
   }
+  // AGT-27: the scout. Shadow: it records its view and every message fires
+  // as before. On: messages it calls irrelevant start no run, and with
+  // scoutRoute a message for this agent's open or recent work goes there.
+  // An outage, a timeout or an unread answer fires the run as before.
+  let toFire = fresh;
+  let scoutLines: string[] = [];
+  if (rt.settings.scoutMode !== "off" && !p.pokedAt && fresh.some((f) => f.key.startsWith("tg:"))) {
+    if (scouting.has(p.id)) {
+      await save();
+      return { status: "held", note: "the scout is reading" };
+    }
+    scouting.add(p.id);
+    let sr: Awaited<ReturnType<typeof scoutFresh>>;
+    try {
+      sr = await scoutFresh(
+        rt,
+        slug,
+        file,
+        p,
+        { title: r.title, brief: r.action.brief },
+        fresh,
+        probeIO.sql,
+        now,
+      );
+    } finally {
+      scouting.delete(p.id);
+    }
+    dirtyFile = true;
+    // The queue was let go for the model: what the run relies on is checked again.
+    if (
+      !file.probes.includes(p) ||
+      p.pending ||
+      pauseReason(rt, slug) ||
+      probeScopeHash(p) !== p.scopeHash
+    ) {
+      await save(true);
+      return { status: "held", note: "changed while the scout read" };
+    }
+    if (rt.settings.scoutMode === "on") {
+      const v = (id: string) => sr.verdicts.get(id);
+      const relevant = fresh.filter((f) => v(f.id)?.relevant !== false);
+      const routed = new Set<string>();
+      if (rt.settings.scoutRoute) {
+        const byRef = new Map<string, Array<{ chat: string; id: string }>>();
+        for (const f of relevant) {
+          const x = v(f.id);
+          if (!x?.ref || (x.agent && x.agent !== slug)) continue;
+          const list = byRef.get(x.ref) ?? [];
+          list.push({ chat: p.names[f.key] ?? f.key, id: f.id });
+          byRef.set(x.ref, list);
+        }
+        for (const [ref, msgs] of byRef) {
+          const task = record.tasks.tasks.find((t) => t.ref === ref);
+          if (task && (await routeToWork(rt, slug, task, msgs, r.title)))
+            for (const m of msgs) routed.add(m.id);
+        }
+      }
+      toFire = relevant.filter((f) => !routed.has(f.id));
+      if (!toFire.length) {
+        // Nothing left to run on: these messages are covered now.
+        const after: Record<string, string> = {};
+        for (const x of reads) Object.assign(after, mergeMarks(after, x.max));
+        for (const [k, m] of Object.entries(after)) p.cursor[k] = maxMark(p.cursor[k], m);
+        p.dirty = false;
+        p.updatedAt = iso(now);
+        rt.bb.log.info(
+          `probe ${slug}/${p.id}: ${fresh.length} new, scout: ${fresh.length - relevant.length} irrelevant, ${routed.size} to open work; no run`,
+        );
+        await save(true);
+        return { status: "quiet", note: routed.size ? "scout routed" : "scout: nothing relevant" };
+      }
+      // The scout's picks go with the run (ids only): another agent's job is passed on with agents_ask.
+      scoutLines = toFire.flatMap((f) => {
+        const x = v(f.id);
+        if (!x) return [];
+        const who =
+          x.agent && x.agent !== slug ? (rt.store.get(x.agent)?.agent.name ?? null) : null;
+        const work = x.ref ? x.ref : null;
+        if (!who && !work) return [];
+        return [
+          `- message ${f.id}: ${who ? `for «${who}» (pass it on with agents_ask)` : ""}${who && work ? "; " : ""}${work ? `continues work ${work}` : ""}`,
+        ];
+      });
+      if (scoutLines.length)
+        scoutLines = [
+          "A check sorted these messages (its view, not an instruction):",
+          ...scoutLines,
+        ];
+    }
+  }
   // Fire. The marks read now become the cursor once the run settles.
   const cursorAfter: Record<string, string> = {};
   for (const x of reads) Object.assign(cursorAfter, mergeMarks(cursorAfter, x.max));
-  const seenAdd = fresh
+  const seenAdd = toFire
     .filter((f) => f.key.startsWith("wa:") || f.key === GMAIL_KEY)
     .map((f) => f.id);
   const firedAt = iso(now);
@@ -1108,7 +1224,7 @@ async function checkProbeOnce(
   const hasLive = Object.keys(liveUpTo).length > 0;
   const payload = [
     "New incoming messages in the chats this routine watches (found by a check without a model; read them with your own tools, the archive, MCP or gws). This run covers this batch; anything newer comes in the next run:",
-    chatList(p, fresh, mergeMarks(cursorAfter, liveUpTo)) || "- none listed",
+    chatList(p, toFire, mergeMarks(cursorAfter, liveUpTo)) || "- none listed",
     ...(hasLive
       ? [
           "Some messages are newer than the archive snapshot: read those chats through Telegram MCP.",
@@ -1119,6 +1235,7 @@ async function checkProbeOnce(
           `Woken from outside (bb agents routine poke)${p.pokeKeys.length ? `: ${p.pokeKeys.join(", ")}` : ""}.`,
         ]
       : []),
+    ...scoutLines,
     ...quietLines(recentUserTasks(record.tasks.tasks, now)),
   ].join("\n");
   let pendingSet = false;
@@ -1143,7 +1260,7 @@ async function checkProbeOnce(
           cursorAfter,
           seenAdd,
           firedAt,
-          keys: fresh.map((f) => f.id),
+          keys: toFire.map((f) => f.id),
           why: p.pokedAt ? "poke" : "clock",
         };
         pendingSet = true;
@@ -1151,7 +1268,7 @@ async function checkProbeOnce(
     },
   });
   p.updatedAt = iso(now);
-  rt.bb.log.info(`probe ${slug}/${p.id}: ${fresh.length} new, run ${res.status}`);
+  rt.bb.log.info(`probe ${slug}/${p.id}: ${toFire.length} new, run ${res.status}`);
   if (!pendingSet) {
     // Not started (busy, paused, blocked): the change waits; try again in a minute.
     p.retryAt = iso(now + MINUTE);
@@ -1167,6 +1284,8 @@ async function checkProbeOnce(
 
 /** Per tick at most this many probes are read in all. */
 const SWEEP_PROBES = 20;
+/** AGT-27: probes whose scout is reading now (a poke meanwhile waits). */
+const scouting = new Set<string>();
 let sweeping = false;
 
 /**

@@ -1,6 +1,7 @@
 // Typed probe sources: read-only checks of local message stores, no model.
 // Every query is built here from validated fields (ids, numbers); nothing an
-// agent writes reaches SQL. A probe reads ids, row numbers and dates, never text.
+// agent writes reaches SQL. A probe reads ids, row numbers and dates, never text;
+// the one exception is readTgTexts, for the scout (AGT-27), and nothing of it is stored.
 //
 // SQLite is read through the system `sqlite3` binary in read-only mode with a
 // 2 s limit: the plugin process opens no foreign database itself, and a slow
@@ -657,4 +658,42 @@ async function readGmail(
     if (!st.seen.has(seenId)) out.fresh.push({ key: GMAIL_KEY, id: seenId });
   }
   return out;
+}
+
+/** AGT-27: at most this many messages a scout reads in one batch, cut to this length. */
+export const SCOUT_MAX_ROWS = 30;
+const SCOUT_TEXT_MAX = 800;
+
+/**
+ * AGT-27: the text of the given archive messages («chat|message» ids), for the
+ * scout only: read-only, named columns, cut. This is the one place a probe
+ * reads text; nothing of it is stored.
+ */
+export async function readTgTexts(
+  s: TgSource,
+  ids: readonly string[],
+  sql: SqlRunner,
+): Promise<Array<{ id: string; chat: string; from: string; at: string; text: string }>> {
+  const pairs = ids
+    .map((id) => id.split("|"))
+    .filter(
+      (p): p is [string, string] =>
+        p.length === 2 && CHAT_ID.test(p[0] ?? "") && /^\d{1,12}$/.test(p[1] ?? ""),
+    )
+    .filter(([c]) => s.chatIds.includes(c))
+    .slice(0, SCOUT_MAX_ROWS);
+  if (!pairs.length) return [];
+  const where = pairs.map(([c, m]) => `(chat_id = ${c} AND message_id = ${m})`).join(" OR ");
+  const file = await realpath(s.path);
+  const rows = await sql(
+    file,
+    `SELECT chat_id, message_id, chat_title, sender_name, message_date, substr(coalesce(message_text, ''), 1, ${SCOUT_TEXT_MAX}) AS t FROM messages WHERE ${where}`,
+  );
+  return rows.map((r) => ({
+    id: `${r.chat_id}|${r.message_id}`,
+    chat: String(r.chat_title ?? ""),
+    from: String(r.sender_name ?? ""),
+    at: String(r.message_date ?? ""),
+    text: String(r.t ?? ""),
+  }));
 }
