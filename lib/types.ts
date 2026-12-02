@@ -510,7 +510,7 @@ export interface UserEntry extends ChatBase {
          * The user's own message the request was made from, as the plugin quoted it
          * (never the asking agent's wording): it may approve technical work it plainly approves.
          */
-        userSource?: { text: string; ts: string };
+        userSource?: { text: string; ts: string; entryId?: string };
       };
   /** The task ref this message continues (from the replied message or a task card). */
   replyTo: string | null;
@@ -870,7 +870,7 @@ export interface ExchangeItem extends RequestCore {
   tainted?: boolean;
   /** B-220: the source quoted at open; a re-ask quotes it again, never the return's text. */
   source?: { label: string; quote: string };
-  userSource?: { text: string; ts: string };
+  userSource?: { text: string; ts: string; entryId?: string };
   /** Return keys already delivered here (replay is then a no-op). */
   delivered?: string[];
   /** B-142: the exchange of the turn this ask was sent from (one hop up), if any. */

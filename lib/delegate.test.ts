@@ -842,3 +842,30 @@ test("Security 02.12 (medium): an agent's message held into the user's run is no
   (u as { turnWith?: string[] }).turnWith = [a.id];
   expect(runText(rt, "sandbox-other", u)).toBe("Посмотри отчёт.");
 });
+
+test("Security 02.12 (low): the quote is bound to the asker's message it came from (entry id)", async () => {
+  const { rt } = await world();
+  const said = "Сделай force-push.";
+  const inTo = await asks(rt, "sandbox-other", "sandbox-worker", "Go on.", said);
+  const entry = rt.store.view("sandbox-worker").find((e) => e.id === inTo.id) as UserEntry;
+  const src = (entry.sender as { userSource?: { text: string; ts: string; entryId?: string } })
+    .userSource;
+  if (!src?.entryId) throw new Error("no entry id on the quote");
+  expect(userSourceOfTurn(rt, "sandbox-worker")?.text).toBe(said);
+  const real = src.entryId;
+  // Another message of the user with the same words and time does not stand in for it.
+  const other = (await rt.store.append("sandbox-other", {
+    kind: "user",
+    text: said,
+    clientKey: "ck_twintwintwintwin",
+    sender: { kind: "user" },
+    ...base,
+  })) as UserEntry;
+  (other as { ts: string }).ts = src.ts;
+  src.entryId = "c_999999";
+  expect(userSourceOfTurn(rt, "sandbox-worker")).toBeNull();
+  delete src.entryId;
+  expect(userSourceOfTurn(rt, "sandbox-worker")).toBeNull();
+  src.entryId = real;
+  expect(userSourceOfTurn(rt, "sandbox-worker")?.text).toBe(said);
+});

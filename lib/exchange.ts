@@ -583,7 +583,7 @@ function sourceOf(
   from: string,
   about: string | undefined,
   direct: string | null,
-): { label: string; quote: string; user?: { text: string; ts: string } } | null {
+): { label: string; quote: string; user?: { text: string; ts: string; entryId?: string } } | null {
   const name = rt.store.require(from).agent.name;
   const result = (t: Task | undefined) =>
     t?.result?.text
@@ -602,7 +602,7 @@ function sourceOf(
       return {
         label: `the user's message in the chat of ${name} (${fmtDate(e.ts)})`,
         quote: said,
-        user: { text: said.slice(0, SOURCE_MAX), ts: e.ts },
+        user: { text: said.slice(0, SOURCE_MAX), ts: e.ts, entryId: e.id },
       };
     }
     if (e.sender.kind === "agent") {
@@ -681,7 +681,7 @@ export async function ask(
       | {
           item: ExchangeItem;
           text: string;
-          userSource: { text: string; ts: string } | null;
+          userSource: { text: string; ts: string; entryId?: string } | null;
           sent: Pick<ExchangeRef, "origin" | "tainted">;
         }
     > => {

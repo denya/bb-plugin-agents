@@ -217,15 +217,17 @@ export function userSourceOfTurn(
     return null;
   const src = e.sender.userSource;
   if (!src?.text || !src.ts) return null;
+  // Bound to the exact message the quote was taken from (Security 02.12, low):
+  // its entry id in the chat of an agent of this request, not the receiver.
+  if (!src.entryId) return null;
   const where = [...new Set([e.sender.slug, ...(x?.chain ?? [])])].filter((a) => a !== slug);
   for (const agent of where) {
     if (!rt.store.get(agent)) continue;
-    for (const u of rt.store.view(agent)) {
-      if (u.kind !== "user" || u.ts !== src.ts || u.sender.kind !== "user") continue;
-      const full = runText(rt, agent, u as UserEntry);
-      if (full.slice(0, SOURCE_MAX) === src.text)
-        return { text: src.text, ts: src.ts, cut: full.length > SOURCE_MAX };
-    }
+    const u = rt.store.entry(agent, src.entryId);
+    if (u?.kind !== "user" || u.ts !== src.ts || u.sender.kind !== "user") continue;
+    const full = runText(rt, agent, u as UserEntry);
+    if (full.slice(0, SOURCE_MAX) === src.text)
+      return { text: src.text, ts: src.ts, cut: full.length > SOURCE_MAX };
   }
   return null;
 }
