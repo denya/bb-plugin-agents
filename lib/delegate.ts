@@ -262,6 +262,8 @@ export function userSourceOfTurn(
   // owner): a worker's ask is always tainted, but the user's message that
   // started its work, quoted by the plugin from the owner's chat and checked
   // below by entry, time and text, still stands for the user's approval.
+  // A front desk's pointer (userWords) is attached only from an untainted turn
+  // (the sender refuses it otherwise, Security's read of 2dedcaa8).
   const workQuote =
     e.sender.userSourceWork === true &&
     !!x &&

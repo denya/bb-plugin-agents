@@ -793,21 +793,25 @@ export function userMessageWith(
   now: number,
 ): { label: string; user: { text: string; ts: string; entryId: string } } | null {
   const needle = squash(words);
-  if (needle.length < 8) return null;
+  // Security's read of 2dedcaa8 (low): at least 20 characters, and exactly one message.
+  if (needle.length < 20) return null;
   const name = rt.store.require(owner).agent.name;
   const entries = rt.store.view(owner);
+  const hits: { said: string; e: UserEntry }[] = [];
   for (let i = entries.length - 1; i >= 0; i--) {
     const e = entries[i];
     if (e?.kind !== "user" || e.sender.kind !== "user") continue;
     if (now - Date.parse(e.ts) > USER_WORDS_WINDOW) break;
     const said = runText(rt, owner, e as UserEntry);
-    if (!squash(said).includes(needle)) continue;
-    return {
-      label: `the user's message in the chat of ${name} (${fmtDate(e.ts)})`,
-      user: { text: said.slice(0, SOURCE_MAX), ts: e.ts, entryId: e.id },
-    };
+    if (squash(said).includes(needle) && !hits.some((h) => h.said === said))
+      hits.push({ said, e: e as UserEntry });
   }
-  return null;
+  const hit = hits.length === 1 ? hits[0] : undefined;
+  if (!hit) return null;
+  return {
+    label: `the user's message in the chat of ${name} (${fmtDate(hit.e.ts)})`,
+    user: { text: hit.said.slice(0, SOURCE_MAX), ts: hit.e.ts, entryId: hit.e.id },
+  };
 }
 
 /** agents_ask. Outside the queues; takes the asker's, then the receiver's. */
@@ -986,13 +990,20 @@ export async function ask(
       // AGT-231: a front desk not in the user's turn points at the user's message.
       const workSrc = w
         ? workUserSource(rt, from, w)
-        : !userQuoted && args.userWords && !opts.handoff
+        : !userQuoted && args.userWords && !opts.handoff && !sent.tainted
           ? userMessageWith(rt, from, args.userWords, now)
           : null;
+      // Security's read of 2dedcaa8 (medium): a turn that read someone else's
+      // text cannot point at the user's words.
+      if (!w && !userQuoted && args.userWords && sent.tainted)
+        return {
+          refused:
+            "This turn read someone else's text, so it cannot pass on the user's words. Ask without userWords, or ask the user.",
+        };
       if (!w && !userQuoted && args.userWords && !workSrc)
         return {
           refused:
-            "No message of the user in your chat from the last 24 h holds those words. Copy a piece of it word for word in userWords, or ask without it.",
+            "No single message of the user in your chat from the last 24 h holds those words. Copy at least 20 characters of that one message word for word in userWords, or ask without it.",
         };
       // AGT-216: the user's errand: this very turn answers the user's own clean
       // message and the request quotes it (not a re-ask, `about`, worker,

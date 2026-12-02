@@ -8,7 +8,7 @@
 ## 0.5.3 — 2026-12-02
 
 - AGT-249 (owner 02.12): your own message in an agent's chat is your turn with full authority, whatever it replies to (a routine's report included): it passes things into your threads and starts work as any message of yours. Only a routine's own run, with no message of yours, keeps the routine limits; its refusal now tells the agent that your next message can send it.
-- AGT-231: an agent passes on your approval also from a turn that is not your message (a wake, a result): agents_ask takes `userWords`, a piece of your message from the last 24 h in its chat, and the plugin quotes your whole message to the other agent, which then acts on it and may save a standing rule from it without asking you again. Words you never wrote are refused.
+- AGT-231: an agent passes on your approval also from a turn that is not your message (a wake, a result): agents_ask takes `userWords`, a piece of your message from the last 24 h in its chat, and the plugin quotes your whole message to the other agent, which then acts on it and may save a standing rule from it without asking you again. Words you never wrote are refused, and so is a piece shorter than 20 characters, one that matches several of your messages, or a turn that read someone else's text (Security's read).
 - Security's pre-review of 0.5.1 (AGT-230): a gog send with flags or nouns between gmail and send (`gog gmail --account x send`, `gog gmail messages send`, `thread reply`) is caught for routines; Hindsight shows another agent's note as that agent's; the user's own edit of a note makes it the user's; work the user's own fresh message started may set up another agent again.
 
 ## 0.5.2 — 2026-12-02
