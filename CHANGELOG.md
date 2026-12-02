@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.1 — bugfix (unreleased)
+
+- The user's words that the plugin quotes in a request between agents count
+  as the user's approval of what they plainly approve (no second question),
+  and only while they still match, word for word and to the minute, a real
+  message of the user in the chat of an agent of that request; an agent's
+  paraphrase or a changed quote never counts (AGT-206).
+
 ## 0.4.0 — features and fixes
 
 - Requests between agents follow one lifecycle (sent → accepted → resolved):
