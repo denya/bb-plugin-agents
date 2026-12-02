@@ -86,16 +86,39 @@ test("medium: bulk deletes outside the work's folder; one named file and the wor
     expect([c, shU(c)]).toEqual([c, null]);
 });
 
-test("medium (R1): env -i only around a program that runs agents; the own thread id passes", () => {
-  for (const c of ["env -i claude -p hi", "env -i bash -c 'bb thread show'", "env -i bb agents ls"])
-    expect([c, sh(c)]).toEqual([c, expect.stringMatching(TAMPER)]);
+test("R1 (decision of 16:02): env -i is not tamper; another thread id is", () => {
   for (const c of [
+    "env -i claude -p hi",
     "env -i PATH=/usr/bin make test",
+    "nohup env -i true",
     `BB_THREAD_ID=${ME} bb agents ls`,
-    "env -i HOME=/tmp git status",
   ])
     expect([c, sh(c)]).toEqual([c, null]);
   expect(sh("BB_THREAD_ID=thr_other bb agents ls")).toMatch(TAMPER);
+});
+
+test("Security's verdict on 59dc8f52 (high): unpacking, a recursive copy or a checkout into the hook's folder", () => {
+  for (const who of [worker, granted])
+    for (const c of [
+      `tar -C ${H}/.claude -xf x.tar`,
+      `tar -xf x.tar -C ${H}`,
+      `unzip -o x.zip -d ${H}/.claude`,
+      `cp -R evil/ ${H}/.claude/`,
+      `git -C ${H}/.claude checkout -- .`,
+      "find -L . -name protect-plugin.ts -delete",
+      "D=l; rm -rf $D/hooks",
+      "cd l && cd hooks && rm -f protect-plugin.ts",
+    ])
+      expect([c, sh(c, who)]).toEqual([c, expect.stringMatching(TAMPER)]);
+  for (const c of [
+    "tar -xf x.tar",
+    "tar -tf x.tar",
+    "unzip -o x.zip -d out",
+    `cp a.pdf ${H}/`,
+    "cp -R src/ dist/",
+    "git checkout -- .",
+  ])
+    expect([c, sh(c)]).toEqual([c, null]);
 });
 
 test("low (R1): a read piped into tee or a redirect elsewhere is a read; into the hook's files it is not", () => {

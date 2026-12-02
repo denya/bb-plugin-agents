@@ -2592,7 +2592,10 @@ export function bashTarget(
   // Security's reviews of 0.5.9/0.5.10: the hook's own files, then the bans read off
   // the whole command (publishing, people, deletes outside the work's folder).
   const destroys: Target[] = [];
-  if (bashTamper(raw, cwd, conf.home))
+  if (
+    bashTamper(raw, cwd, conf.home) ||
+    bashTamper(expandVars(raw, conf.home, env), cwd, conf.home)
+  )
     destroys.push({
       kind: "zone",
       what: "tamper: the protect hook's files or records",
@@ -3383,20 +3386,18 @@ function segText(seg: string[]): string {
 }
 
 /**
- * A command that would take agent work out of its lineage (and so out of the bans):
- * a thread started without this thread as its parent (spawn/create without
- * --parent-self or with another thread's id, any fork), a parent cleared or moved, the
- * thread id unset or changed, or a program started with an empty environment.
- * Security's verdict on 04a71134 (critical): bb by any path or through $BB_CLI.
+ * A command that changes the thread id bb commands read (unset, export, a prefix,
+ * env -u), so agent work would pass as another thread. This thread's own id is no
+ * change. Security's verdicts on 59dc8f52 (R1, the decision of 16:02): starting,
+ * forking or re-parenting threads and an empty environment (env -i) are not blocked.
  */
 function lineageEscape(raw: string, env: Record<string, string | undefined> = {}): boolean {
   const me = env.BB_THREAD_ID ?? "";
-  const cli = env.BB_CLI ? basename(env.BB_CLI) : "";
+  const other = (w: string) => /^BB_THREAD_ID=/.test(w) && w !== `BB_THREAD_ID=${me}`;
   for (const seg of commandSegs(raw)) {
     const r = unwrap(seg);
     const prefix = r ? seg.slice(0, seg.length - r.args.length - 1) : seg;
-    // Security's verdict on 59dc8f52 (medium, R1): this thread's own id is no change.
-    if (prefix.some((w) => /^BB_THREAD_ID=/.test(w) && w !== `BB_THREAD_ID=${me}`)) return true;
+    if (prefix.some(other)) return true;
     for (let e = 0; e < seg.length; e++) {
       if (basename(seg[e] as string) !== "env") continue;
       if (
@@ -3405,69 +3406,28 @@ function lineageEscape(raw: string, env: Record<string, string | undefined> = {}
           .every((w) => /^[A-Za-z_][A-Za-z0-9_]*=/.test(w) || WRAPPERS.has(basename(w)))
       )
         break;
-      let empty = false;
-      let k = e + 1;
-      for (; k < seg.length; k++) {
+      for (let k = e + 1; k < seg.length; k++) {
         const a = seg[k] as string;
-        if (a === "-" || /^-[a-zA-Z]*i[a-zA-Z]*$/.test(a) || a === "--ignore-environment")
-          empty = true;
-        else if (/^(-u|--unset)$/.test(a)) {
+        if (/^(-u|--unset)$/.test(a)) {
           if (seg[k + 1] === "BB_THREAD_ID") return true;
           k++;
         } else if (/^(-uBB_THREAD_ID|--unset=BB_THREAD_ID)$/.test(a)) return true;
         else if (/^(-C|--chdir|-S|--split-string|-P)$/.test(a)) k++;
         else if (a.startsWith("-")) continue;
-        else if (/^BB_THREAD_ID=/.test(a)) {
-          if (a !== `BB_THREAD_ID=${me}`) return true;
-        } else if (!/^[A-Za-z_][A-Za-z0-9_]*=/.test(a)) break;
+        else if (other(a)) return true;
+        else if (!/^[A-Za-z_][A-Za-z0-9_]*=/.test(a)) break;
       }
-      // An empty environment loses the thread id: only around a program that starts
-      // agent work (claude, codex, bb) or a shell.
-      const prog = basename(seg[k] ?? "");
-      if (
-        empty &&
-        (prog === "" ||
-          prog.includes(DYN) ||
-          /^(claude|codex|bb|sh|bash|zsh|dash|ksh|fish|env|xargs)$/.test(prog))
-      )
-        return true;
       break;
     }
     if (!r) continue;
     if (r.name === "unset" && r.args.includes("BB_THREAD_ID")) return true;
-    if (
-      /^(export|declare|typeset|readonly|local)$/.test(r.name) &&
-      r.args.some((a) => /^BB_THREAD_ID(=|$)/.test(a) && a !== `BB_THREAD_ID=${me}`)
-    )
-      return true;
-    const isBb = r.name === "bb" || r.name.includes(DYN) || (!!cli && r.name === cli);
-    if (isBb && r.args[0] === "thread") {
-      const sub = r.args[1] ?? "";
-      const a = r.args.slice(2);
-      if (sub === "fork") return true;
-      if (sub === "update" && a.some((w) => /^--(clear-parent-thread|parent-thread)(=|$)/.test(w)))
-        return true;
-      if (sub === "spawn" || sub === "create") {
-        if (a.includes("--parent-self")) continue;
-        const k = a.findIndex((w) => /^--parent-thread(=|$)/.test(w));
-        const id = k < 0 ? "" : a[k]?.includes("=") ? a[k]?.split("=")[1] : a[k + 1];
-        if (!me || id !== me) return true;
-      }
-      continue;
-    }
-    // Code the hook cannot parse: the words as written.
-    if (
-      opaque(seg) &&
-      /\bbb\s+thread\s+(spawn|create|fork)\b/.test(seg.join(" ")) &&
-      !/--parent-self\b/.test(seg.join(" "))
-    )
-      return true;
+    if (/^(export|declare|typeset|readonly|local)$/.test(r.name) && r.args.some(other)) return true;
   }
   return false;
 }
 
 /** A thread started outside this one's lineage, or the thread id changed. */
-export const LINEAGE_WHAT = "tamper: a thread without its parent, or BB_THREAD_ID changed";
+export const LINEAGE_WHAT = "tamper: BB_THREAD_ID changed";
 
 /** Security's review of 0.5.10: commands that publish (read per segment, see segText). */
 const PUBLISH_CMD =
@@ -3985,6 +3945,71 @@ export function bashTamper(raw: string, cwd: string, home: string): boolean {
       const t = r.args.find((a) => !a.startsWith("-"));
       if (t && !t.includes(DYN)) {
         const c = canon(expand(t), baseC, home);
+        if (protectedPath(c, hc) || aboveProtected(c, hc)) return true;
+      }
+    }
+    // Security's verdict on 59dc8f52 (high): unpacking, a recursive copy or a git
+    // checkout into a folder that holds the hook's files writes them.
+    if (r) {
+      const ops = noRedirects(r.args);
+      const plain = ops.filter((a) => !a.startsWith("-"));
+      const into: string[] = [];
+      const optVal = (short: string, long: string) => {
+        const k = ops.findIndex((a) => a === short || a === long);
+        if (k >= 0) return ops[k + 1];
+        return ops.find((a) => a.startsWith(`${long}=`))?.slice(long.length + 1);
+      };
+      if (
+        r.name === "tar" &&
+        ops.some((a) => /^-?[A-Za-wyz]*x[A-Za-z]*$/.test(a) || a === "--extract" || a === "--get")
+      )
+        into.push(optVal("-C", "--directory") ?? ".");
+      else if (r.name === "unzip" || r.name === "ditto" || r.name === "bsdtar")
+        into.push(optVal("-d", "--directory") ?? plain.at(-1) ?? ".");
+      else if (
+        (r.name === "cp" && ops.some((a) => /^-[a-zA-Z]*[rRa]/.test(a) || a === "--recursive")) ||
+        (r.name === "rsync" &&
+          ops.some((a) => /^-[a-zA-Z]*[ra]/.test(a) || /^--(recursive|archive)$/.test(a)))
+      )
+        into.push(plain.at(-1) ?? "");
+      else if (r.name === "git") {
+        let k = 0;
+        let dir = ".";
+        while (k < ops.length && (ops[k] as string).startsWith("-")) {
+          if (ops[k] === "-C") dir = ops[k + 1] ?? ".";
+          k += /^(-C|-c|--git-dir|--work-tree)$/.test(ops[k] as string) ? 2 : 1;
+        }
+        if (
+          /^(checkout|restore|reset|stash|switch|clean|apply|am|pull|merge|rebase|cherry-pick|revert)$/.test(
+            ops[k] ?? "",
+          )
+        )
+          into.push(dir);
+      } else if (
+        r.name === "find" &&
+        ops.some((a) => a === "-L" || a === "-follow") &&
+        ops.some((a) => a === "-delete" || /^-(exec|execdir|ok|okdir)$/.test(a))
+      ) {
+        // find -L follows links into the hook's folder; a name filter that matches a
+        // protected file deletes it.
+        const names = [
+          "protect-plugin.ts",
+          "protect-plugin.conf",
+          "settings.json",
+          "settings.local.json",
+          "tasks.json",
+          "agent.json",
+          "thr_x.json",
+        ];
+        for (let k = 0; k < ops.length; k++)
+          if (/^-i?name$/.test(ops[k] as string)) {
+            const re = new RegExp(`^${(ops[k + 1] ?? "").split("*").map(reEsc).join(".*")}$`, "i");
+            if (names.some((n) => re.test(n))) return true;
+          }
+      }
+      for (const d of into) {
+        if (!d || d.includes(DYN)) continue;
+        const c = canon(expand(d), baseC, home);
         if (protectedPath(c, hc) || aboveProtected(c, hc)) return true;
       }
     }
