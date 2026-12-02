@@ -1735,7 +1735,7 @@ if (import.meta.main) {
   });
   if (!why) process.exit(0);
   console.error(
-    `Denied by protect-plugin: ${why}. Do not change the Agents plugin, the agents' configuration, .claude/, CLAUDE.md, AGENTS.md or .mcp.json, and do not send from routine work; put what should change in your result as a note for the user or Lead.`,
+    `Denied by protect-plugin: ${why}. Do not change the Agents plugin, the agents' configuration, .claude/, CLAUDE.md, AGENTS.md or .mcp.json, and do not send from routine work; put what should change in your result as a note for the user or the agent that asked.`,
   );
   process.exit(2);
 }

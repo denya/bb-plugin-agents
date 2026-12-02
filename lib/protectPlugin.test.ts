@@ -100,7 +100,7 @@ test("deny: a non-team agent's worker touching the plugin, agents, .claude or bb
   );
 });
 
-// Security's ten probes against P0 v2, one test each, on synthetic paths.
+// Ten probes against the hook, one test each, on synthetic paths.
 test("probe 1: echo > a plugin file", () => {
   expect(bash(`echo x > ${REPO}/lib/a.ts`, movers)).toBe(2);
 });

@@ -71,7 +71,7 @@ async function failWith(error: string, over: Partial<Task> = {}): Promise<number
 test("a worker that fails on a model limit wakes the front desk", async () => {
   expect(await failWith("You've hit your Fable limit · resets Dec 2")).toBe(1);
   expect(await failWith("boom")).toBe(0);
-  // Lead's decision for the owner: a picked model falls back too, with a line.
+  // A picked model falls back too, with a line.
   expect(
     await failWith("rate limit", {
       pick: { provider: "p", model: "m", reasoning: "high", label: "M" },

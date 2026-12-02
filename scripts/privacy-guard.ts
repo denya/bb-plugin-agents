@@ -61,7 +61,7 @@ export const GENERIC: { why: string; re: RegExp; skip?: (m: string) => boolean }
   },
   {
     why: "a real BB thread, project, environment or section id",
-    re: /\b(thr|proj|env|sec)_[a-z0-9]{10}\b/g,
+    re: /\b(thr|proj|env|sec|pint)_[a-z0-9]{10}\b/g,
     // Placeholders name nothing: x{10}, or an id with four zeros in a row.
     skip: (m) => /_x{10}$/.test(m) || /0000/.test(m),
   },
