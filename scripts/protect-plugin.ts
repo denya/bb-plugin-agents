@@ -2641,6 +2641,13 @@ function commandTargets(
   }
   if (GWS_SEND.test(cmd)) out.push({ kind: "send", what: "gws gmail send" });
   if (MESSAGE_APIS.test(cmd)) out.push({ kind: "send", what: MESSAGE_API });
+  // bb commands that start work outside the routine or reach other threads.
+  for (const seg of [...segs, ...bodySegs]) {
+    const p = realProgram(seg);
+    const words = p?.name === "bb" ? p.args.filter((a) => !a.startsWith("-")) : [];
+    if (words.length && BB_ESCAPE.test(words.join(" ")))
+      out.push({ kind: "send", what: `${BB_ESCAPE_WHAT}${words.slice(0, 2).join(" ")}` });
+  }
   for (const seg of [...segs, ...bodySegs]) {
     const s = sendOf(seg);
     if (s) out.push({ kind: "send", what: s });
@@ -2831,13 +2838,23 @@ export function mcpSend(tool: string): string | null {
 
 /** Words of a tool that reaches another person (a message, a post, a share). */
 const PEOPLE_WORDS =
-  /(^|[_-])(send|post|reply|forward|share|invite|publish|comment|respond|notify|tweet|retweet|quote|broadcast|message|email|mail|sms|call|dm|react|reaction|access)([_-]|$)/i;
+  /(^|[_-])(send|post|reply|forward|share|invite|publish|comment|respond|notify|tweet|retweet|quote|broadcast|message|email|mail|sms|call|dm|react|reaction|access)(s|es)?([_-]|$)/i;
+/** Work that leaves routine lineage (a new thread, session or workflow runs unrestricted). */
+const ESCAPE_WORDS = /(^|[_-])(spawn|workflow|automation)s?([_-]|$)/i;
+/** A calendar change sends invitations, updates or cancellations to attendees. */
+const CALENDAR_WRITE =
+  /(^|[_-])(create|update|cancel|delete|move|respond|add|remove|patch)([_-]|$)/i;
+const BB_ESCAPE_WHAT = "work outside the routine: bb ";
+/** bb commands that start work outside the routine or reach other threads. */
+const BB_ESCAPE =
+  /^(thread (create|spawn|fork|tell|queue)|tasks (dispatch|preset)|automations?( |$)|workflows? (run|start)|agents (say|create|routine|set|bind|trust|own|disown|pause|resume|import)|plugins? (install|uninstall|add|remove|enable|disable))/;
 /** A command that names a messaging API (a bot, a webhook, a mail service). */
 const MESSAGE_APIS =
-  /api\.telegram\.org|\/send(Message|Photo|Document)\b|hooks\.slack\.com|slack\.com\/api\/chat\.|api\.twilio\.com|graph\.facebook\.com|api\.whatsapp|discord(app)?\.com\/api\/webhooks|api\.sendgrid|api\.mailgun|smtp[.:]/i;
+  /api\.telegram\.org|\/send(Message|Photo|Document)\b|hooks\.slack\.com|slack\.com\/api\/chat\.|api\.twilio\.com|graph\.facebook\.com|api\.whatsapp|discord(app)?\.com\/api\/webhooks|api\.sendgrid|api\.mailgun|smtp[.:]|smtplib|gmail\.googleapis\.com|api\.resend\.com|api\.postmarkapp\.com|ntfy\.sh|\b(mailto|sms|imessage):|(^|[\s;&|(])(swaks|mutt|neomutt|shortcuts run)\b/i;
 const MESSAGE_API = "a messaging API (bot, webhook or mail service)";
 /** Words of a tool that deletes the owner's data. */
-const DESTROY_WORDS = /(^|[_-])(delete|trash|remove|clear|purge|wipe|destroy|erase)([_-]|$)/i;
+const DESTROY_WORDS =
+  /(^|[_-])(delete|trash|remove|clear|purge|wipe|destroy|erase|invalidate|unlink|drop|cancel)(s|es)?([_-]|$)/i;
 
 /**
  * Owner 02.12: what routine lineage still may not do through an MCP tool (null:
@@ -2849,7 +2866,7 @@ export function mcpPeople(tool: string): string | null {
   const m = /^mcp__(.+?)__(.+)$/.exec(tool);
   if (!m) return null;
   const server = (m[1] as string).toLowerCase();
-  const name = m[2] as string;
+  const raw = m[2] as string;
   const list = server.includes("telegram")
     ? TELEGRAM_TOOLS
     : server.includes("whatsapp")
@@ -2857,10 +2874,14 @@ export function mcpPeople(tool: string): string | null {
       : server.includes("gmail")
         ? GMAIL_TOOLS
         : null;
-  if (list) return list.has(name) ? null : tool;
-  if (name.startsWith("agents_")) return null;
-  if (DRAFTS.test(name) || /(^|[_-])drafts?([_-]|$)/i.test(name)) return null;
-  if (PEOPLE_WORDS.test(name) || DESTROY_WORDS.test(name)) return tool;
+  if (list) return list.has(raw) ? null : tool;
+  if (raw.startsWith("agents_") && server === "bb-bridge") return null;
+  if (DRAFTS.test(raw)) return null;
+  // sendMessage, deleteFile: camelCase is split into words first (Security 02.12).
+  const name = raw.replace(/([a-z0-9])([A-Z])/g, "$1_$2");
+  if (PEOPLE_WORDS.test(name) || DESTROY_WORDS.test(name) || ESCAPE_WORDS.test(name)) return tool;
+  if ((server.includes("calendar") || /calendar/i.test(name)) && CALENDAR_WRITE.test(name))
+    return tool;
   return null;
 }
 
@@ -2868,7 +2889,8 @@ export function mcpPeople(tool: string): string | null {
 function bashPeople(what: string): boolean {
   return (
     what === MESSAGE_API ||
-    /^(mail|mailx|sendmail|msmtp|osascript|git send-email|git imap-send|gws gmail send)$|^gh |^(npm|pnpm|yarn|bun|cargo|uv|poetry|twine|gem) (publish|upload|push)$/.test(
+    what.startsWith(BB_ESCAPE_WHAT) ||
+    /^(mail|mailx|mutt|neomutt|swaks|sendmail|msmtp|osascript|shortcuts|git send-email|git imap-send|gws gmail send)$|^gh |^(npm|pnpm|yarn|bun|cargo|uv|poetry|twine|gem) (publish|upload|push)$/.test(
       what,
     )
   );
@@ -2877,6 +2899,8 @@ function bashPeople(what: string): boolean {
 /** What routine lineage may not do even with the agent's full rights (null: allowed). */
 export function routineDenied(t: Target): string | null {
   if (t.kind !== "send") return null;
+  // Hooks under .git run later as the owner's own work: no writes there from a routine.
+  if (t.what === GIT_DIR_WRITE) return t.what;
   if (t.what.startsWith("mcp__")) return mcpPeople(t.what);
   return bashPeople(t.what) ? t.what : null;
 }
