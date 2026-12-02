@@ -5,6 +5,7 @@
 // owner unread anywhere.
 
 import { expect, test } from "bun:test";
+import { markTainted } from "./ask.ts";
 import {
   askerOfTurn,
   drainReturns,
@@ -590,6 +591,21 @@ test("B-209: a declined tainted or routine proposal wakes the proposer with a ta
     });
     if ("origin" in extra)
       expect(woke[0]?.sender).toMatchObject({ exchange: { origin: extra.origin } });
+  }
+  // Security 0.4.2 (low): a clean request, but the proposing turn read someone else's text.
+  {
+    const t = await world();
+    await t.turnFrom(ARCH);
+    markTainted(t.rt, BUILDER);
+    await t.propose();
+    await drainReturns(t.rt);
+    await answerQuestion(t.rt, LEAD, {
+      id: t.held()[0]?.id as string,
+      decision: "deny",
+      answer: "out of scope",
+    });
+    await drainReturns(t.rt);
+    expect(t.users(ARCH)[0]?.sender).toMatchObject({ exchange: { tainted: true } });
   }
   // A clean proposal's verdict stays clean.
   const c = await world();

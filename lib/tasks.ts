@@ -3,6 +3,7 @@
 import { resolve } from "node:path";
 import { z } from "zod";
 import { markMissing } from "./artifacts.ts";
+import { isTainted } from "./ask.ts";
 import { CHAIN_BRIEF_LINE, newChain } from "./chain.ts";
 import { computerBriefLines, ensurePlace, type PlaceForTask, whyNoComputer } from "./computer.ts";
 import {
@@ -20,6 +21,7 @@ import {
   routineBannedTask,
   routineLineage,
   turnEntry,
+  turnOrigin,
   turnRoutineRoot,
   wakeTask,
 } from "./exchange.ts";
@@ -380,6 +382,18 @@ export function assertMayAuthorise(
   );
 }
 
+/** Security 0.4.2 (high): the start turn's non-technical origin and taint, kept on the work. */
+function startMark(rt: Runtime, slug: string): Pick<Task, "startOrigin" | "startTainted"> {
+  const o = turnOrigin(rt, slug);
+  const x = exchangeOfTurn(rt, slug);
+  const woken = wakeTask(rt, slug);
+  const tainted = isTainted(rt, slug) || !!x?.tainted || !!woken?.startTainted;
+  return {
+    ...(o === "say" || o === "thread" || o === "routine" ? { startOrigin: o } : {}),
+    ...(tainted ? { startTainted: true as const } : {}),
+  };
+}
+
 /** agents_task_start. Inside the agent queue. */
 export async function startTask(
   rt: Runtime,
@@ -563,6 +577,7 @@ export async function startTask(
       defaultReasoning(choice.source, { reasoning: rt.settings.defaultWorkerReasoning }),
     pick: turnPick ?? null,
     ...(exchange ? { exchange } : {}),
+    ...startMark(rt, slug),
     turn: record.agent.frontDesk.turnEntryId ?? null,
     where: args.where,
     sources: args.sources ?? [],

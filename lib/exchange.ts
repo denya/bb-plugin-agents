@@ -409,6 +409,8 @@ export function turnOrigin(rt: Runtime, slug: string): NonNullable<ExchangeRef["
   if (!e) {
     const woken = wakeTask(rt, slug);
     if (woken?.routine || woken?.fromRoutine) return "routine";
+    // Security 0.4.2 (high): a wake of work started in a say or thread turn keeps that origin.
+    if (woken?.startOrigin) return woken.startOrigin;
     return woken?.route ? "thread" : "wake";
   }
   switch (e.sender.kind) {
@@ -845,6 +847,7 @@ export async function ask(
               isTainted(rt, from) ||
               turnOrigin(rt, from) === "routine" ||
               exchangeOfTurn(rt, from)?.tainted ||
+              wakeTask(rt, from)?.startTainted ||
               aboutRoutine(rt, from, args.about)
                 ? { tainted: true }
                 : {}),

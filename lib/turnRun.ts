@@ -18,7 +18,9 @@ function sameSender(a: UserEntry["sender"], b: UserEntry["sender"]): boolean {
       a.slug === b.slug &&
       (a.exchange?.origin ?? null) === (b.exchange?.origin ?? null) &&
       !!a.exchange?.tainted === !!b.exchange?.tainted &&
-      !!a.returnOf === !!b.returnOf
+      (a.exchange?.depth ?? 0) === (b.exchange?.depth ?? 0) &&
+      // Security 0.4.2 (low): a reply and a result never join one run.
+      (a.returnOf?.kind ?? null) === (b.returnOf?.kind ?? null)
     );
   if (a.kind === "agent-thread" && b.kind === "agent-thread") return a.threadId === b.threadId;
   return true;

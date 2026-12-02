@@ -108,6 +108,8 @@ export async function scoutFresh(
   for (const f of ask) byChat.set(f.key, [...(byChat.get(f.key) ?? []), f]);
   let outage: string | null = null;
   for (const [key, group] of byChat) {
+    // Security 0.4.2 (low): the agent may be deleted while an earlier chat was read.
+    if (!rt.store.get(slug)) return { verdicts, outage: "the agent is gone" };
     const o = await scoutChat(rt, slug, file, p, watch, key, group, sql, now, verdicts);
     if (o) outage ??= o;
   }

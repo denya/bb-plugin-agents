@@ -410,6 +410,13 @@ export interface Task {
   routine?: TaskRoutine;
   /** B-197: started in a routine run's turn; its wakes keep the routine origin. */
   fromRoutine?: true;
+  /**
+   * Security 0.4.2 (high): how the turn that started this work began, when it was
+   * not the user's or an agent's own clean turn (say, thread, routine), and
+   * whether it was tainted; its wakes keep both.
+   */
+  startOrigin?: "say" | "thread" | "routine";
+  startTainted?: true;
   brief: string;
   lastInstruction: string | null;
   /** AGT-46: when lastInstruction reached the worker (a repeat within a minute or two is dropped). */
