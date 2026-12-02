@@ -49,11 +49,13 @@
 import { spawnSync } from "node:child_process";
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
   readlinkSync,
   realpathSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
@@ -3117,7 +3119,7 @@ const MESSAGE_APIS =
 const MESSAGE_API = "a messaging API (bot, webhook or mail service)";
 /** Words of a tool that deletes the owner's data. */
 const DESTROY_WORDS =
-  /(^|[_-])(delete|trash|remove|clear|purge|wipe|destroy|erase|invalidate|unlink|drop|cancel)(s|es)?([_-]|$)/i;
+  /(^|[_-])(delete|trash|remove|clear|purge|wipe|destroy|erase|invalidate|unlink|drop|cancel|reset_?(database|db|all|data))(s|es)?([_-]|$)/i;
 
 /**
  * Owner 02.12: what routine lineage still may not do through an MCP tool (null:
@@ -3323,7 +3325,7 @@ export type Ban = "people" | "publish" | "destroy";
 // Security's verdict on d6652923 (medium, low): emptying the trash, expunge and
 // permanent deletes are destroy; a dot is a word boundary (messages.delete).
 const BAN_DESTROY =
-  /(^|[_.-])(delete|purge|wipe|destroy|erase|drop|truncate|expunge|empty_?trash|permanent(ly)?)(s|es|d)?([_.-]|$)/i;
+  /(^|[_.-])(delete|purge|wipe|destroy|erase|drop|truncate|expunge|empty_?trash|permanent(ly)?|clear_?(history|chat|all|data)|reset_?(database|db|all|data))(s|es|d)?([_.-]|$)/i;
 // Design test 8 (Security's verdict on 0.5.9): Gmail trash, labels and archiving are
 // recoverable. Security's verdict on d6652923 (medium): the whole tool name, so
 // trash_messages_delete or archive_chat_and_delete stay destroy.
@@ -3618,6 +3620,43 @@ const FIND_EXEC_READS = new Set([
 export const DESTROY_WHAT = "a recursive delete outside the work's folder";
 
 /**
+ * Whether a walk of `root` that follows symlinks (`find -L`) reaches a place the work
+ * does not own. Bounded: a tree of more than 5,000 entries is read as leaving.
+ */
+function linkLeaves(root: string, own: (c: string) => boolean): boolean {
+  let seen = 0;
+  const stack = [root];
+  while (stack.length) {
+    const dir = stack.pop() as string;
+    let names: string[];
+    try {
+      names = readdirSync(dir);
+    } catch {
+      continue;
+    }
+    for (const n of names) {
+      if (++seen > 5000) return true;
+      const p = `${dir}/${n}`;
+      let real: string;
+      try {
+        if (!lstatSync(p).isSymbolicLink()) {
+          if (statSync(p).isDirectory()) stack.push(p);
+          continue;
+        }
+        real = realpathSync.native(p);
+      } catch {
+        continue;
+      }
+      if (!own(real)) return true;
+      try {
+        if (statSync(real).isDirectory()) stack.push(real);
+      } catch {}
+    }
+  }
+  return false;
+}
+
+/**
  * Security's review of 0.5.9 (medium): rm -r / find -delete / rsync --delete on an
  * absolute or home path that is not under the cwd, $TMPDIR or /tmp.
  */
@@ -3694,8 +3733,12 @@ export function bashDestroys(
       if (ops.filter((w) => !w.startsWith("-")).some((w) => outside(w, base))) return true;
     } else if (prog === "find") {
       let k = 0;
-      while (k < ops.length && /^-([HLP]|O[0-9]*|D)$/.test(ops[k] as string))
+      let follows = false;
+      while (k < ops.length && /^-([HLP]|O[0-9]*|D)$/.test(ops[k] as string)) {
+        if (ops[k] === "-L") follows = true;
+        else if (ops[k] === "-P") follows = false;
         k += ops[k] === "-D" ? 2 : 1;
+      }
       const roots: string[] = [];
       while (k < ops.length && !/^[-(!]/.test(ops[k] as string)) roots.push(ops[k++] as string);
       // -exec of a program that only reads (grep, wc) deletes nothing.
@@ -3708,6 +3751,14 @@ export function bashDestroys(
             !READ_PROGRAMS.has(basename(ops[j + 1] ?? "")),
         );
       if (deletes && (roots.length ? roots : ["."]).some((w) => outside(w, base))) return true;
+      // Security's verdict on aeedf383 (high): `find -L` walks through links, so a link
+      // inside the work's folder to ~/Documents is deleted through.
+      if (
+        deletes &&
+        follows &&
+        (roots.length ? roots : ["."]).some((w) => linkLeaves(canon(expand(w), base, home), own))
+      )
+        return true;
     } else if (prog === "rsync" && ops.some((w) => w.startsWith("--delete"))) {
       const dest = ops.filter((w) => !w.startsWith("-")).at(-1);
       if (dest && outside(dest, base)) return true;
