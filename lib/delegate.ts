@@ -261,7 +261,10 @@ export function userSourceOfTurn(
  */
 export function userQuotedForNote(rt: Runtime, slug: string): boolean {
   const e = turnEntry(rt, slug);
-  if (e?.sender.kind !== "agent" || e.sender.userSourceWork) return false;
+  if (e?.sender.kind !== "agent") return false;
+  // A worker's ask: the worker wrote the text. A front desk's pointer (userWords)
+  // counts only from an untainted turn (AGT-231).
+  if (e.sender.userSourceWork && (!e.sender.exchange || e.sender.exchange.tainted)) return false;
   return userSourceOfTurn(rt, slug) !== null;
 }
 

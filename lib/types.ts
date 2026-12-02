@@ -555,9 +555,10 @@ export interface UserEntry extends ChatBase {
          */
         userSource?: { text: string; ts: string; entryId?: string };
         /**
-         * AGT-P0: `userSource` is the user's message that started the asking
-         * worker's work (the plugin quoted it from the owner's chat), not the
-         * worker's words; it counts though a worker's ask is tainted.
+         * AGT-P0: `userSource` is a message of the user the plugin attached
+         * from the asker's chat itself, not the running turn's: the one that
+         * started the asking worker's work, or the one the asker pointed at
+         * with `userWords` (AGT-231); it counts though the ask may be tainted.
          */
         userSourceWork?: true;
       };

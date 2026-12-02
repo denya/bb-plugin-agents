@@ -969,6 +969,13 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       request: z.string().min(1).max(1000).describe("What you need from it, in your words"),
       about: z.string().optional().describe("ref of a result of yours that you pass on"),
       wake: z.boolean().optional().describe("default true: wake me with its answer and results"),
+      userWords: z
+        .string()
+        .max(300)
+        .optional()
+        .describe(
+          "When this turn is not the user's message (a wake, a result) but the user approved this work earlier in your chat: a piece of that message, word for word. The plugin finds the user's message (last 24 h) and quotes it whole, so the other agent takes it as the user's approval.",
+        ),
     }),
     run: (slug, args) => ask(rt, slug, args),
   });

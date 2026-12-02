@@ -698,11 +698,11 @@ export function composeAsk(
   fromName: string,
   request: string,
   src: { label: string; quote: string },
-  work?: { label: string; text: string } | null,
+  work?: { label: string; text: string; head?: string } | null,
 ): string {
   const base = `${fromName} asks: ${request.trim()}\n\nSource, word for word — ${src.label}:\n«${src.quote.trim()}»`;
   return work
-    ? `${base}\n\nThe user's own message that started this work, word for word — ${work.label}:\n«${work.text.trim()}»`
+    ? `${base}\n\n${work.head ?? "The user's own message that started this work"}, word for word — ${work.label}:\n«${work.text.trim()}»`
     : base;
 }
 
@@ -763,6 +763,40 @@ export interface AskArgs {
   request: string;
   about?: string | undefined;
   wake?: boolean | undefined;
+  /** AGT-231: a piece of the user's earlier message in the asker's chat to quote. */
+  userWords?: string | undefined;
+}
+
+const USER_WORDS_WINDOW = 24 * 3_600_000;
+const squash = (t: string) => t.replace(/\s+/g, " ").trim().toLowerCase();
+
+/**
+ * AGT-231 (owner 02.12): the user's own message in the asker's chat (last 24 h)
+ * that holds `words`, newest first. The plugin quotes the whole message from
+ * its chat; the asking agent only points at it.
+ */
+export function userMessageWith(
+  rt: Runtime,
+  owner: string,
+  words: string,
+  now: number,
+): { label: string; user: { text: string; ts: string; entryId: string } } | null {
+  const needle = squash(words);
+  if (needle.length < 8) return null;
+  const name = rt.store.require(owner).agent.name;
+  const entries = rt.store.view(owner);
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const e = entries[i];
+    if (e?.kind !== "user" || e.sender.kind !== "user") continue;
+    if (now - Date.parse(e.ts) > USER_WORDS_WINDOW) break;
+    const said = runText(rt, owner, e as UserEntry);
+    if (!squash(said).includes(needle)) continue;
+    return {
+      label: `the user's message in the chat of ${name} (${fmtDate(e.ts)})`,
+      user: { text: said.slice(0, SOURCE_MAX), ts: e.ts, entryId: e.id },
+    };
+  }
+  return null;
 }
 
 /** agents_ask. Outside the queues; takes the asker's, then the receiver's. */
@@ -938,7 +972,17 @@ export async function ask(
               };
       const userQuoted = "user" in src && !!src.user && quotesUser(sent);
       // AGT-P0: a worker's ask carries the user's message that started its work.
-      const workSrc = w ? workUserSource(rt, from, w) : null;
+      // AGT-231: a front desk not in the user's turn points at the user's message.
+      const workSrc = w
+        ? workUserSource(rt, from, w)
+        : !userQuoted && args.userWords && !opts.handoff
+          ? userMessageWith(rt, from, args.userWords, now)
+          : null;
+      if (!w && !userQuoted && args.userWords && !workSrc)
+        return {
+          refused:
+            "No message of the user in your chat from the last 24 h holds those words. Copy a piece of it word for word in userWords, or ask without it.",
+        };
       // AGT-216: the user's errand: this very turn answers the user's own clean
       // message and the request quotes it (not a re-ask, `about`, worker,
       // hand-off or direct call). At most USER_ERRAND_MAX such asks to one agent
@@ -1033,7 +1077,15 @@ export async function ask(
           me.name,
           args.request,
           src,
-          workSrc ? { label: workSrc.label, text: workSrc.user.text } : null,
+          workSrc
+            ? {
+                label: workSrc.label,
+                text: workSrc.user.text,
+                head: w
+                  ? "The user's own message that started this work"
+                  : "The user's own message behind this request",
+              }
+            : null,
         ),
         userSource: userQuoted && "user" in src && src.user ? src.user : (workSrc?.user ?? null),
         userSourceWork: !userQuoted && !!workSrc,

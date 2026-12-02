@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.3 — 2026-12-02
+
+- AGT-231: an agent passes on your approval also from a turn that is not your message (a wake, a result): agents_ask takes `userWords`, a piece of your message from the last 24 h in its chat, and the plugin quotes your whole message to the other agent, which then acts on it and may save a standing rule from it without asking you again. Words you never wrote are refused.
+
 ## 0.5.2 — 2026-12-02
 
 - Security's read of 0.5.1 (AGT-231): a worker's ask never leaves a standing note, and blank items in «authorised» do not count as approval.
