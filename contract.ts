@@ -279,6 +279,16 @@ export const rpcContract = defineRpcContract({
     output: z.object({ tasks: z.array(json<TaskView>()), maxWorkers: z.number().int() }),
     tags: ({ slug }) => [`tasks:${slug}`],
   },
+  /** B-153 (AGT-141): the last step and context size of running workers; `at` buckets time so it refreshes. */
+  "tasks.live": {
+    input: z
+      .object({ slug, refs: z.array(z.string()).max(10), at: z.number().int().optional() })
+      .strict(),
+    output: z.record(
+      z.string(),
+      z.object({ step: z.string().nullable(), tokens: z.number().nullable() }),
+    ),
+  },
   "tasks.stop": {
     input: z.object({ slug, task: z.string() }).strict(),
     output: z.object({ state: z.string() }),

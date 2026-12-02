@@ -1,7 +1,7 @@
 // B-165: the replacement thread's brief lists the steps that finished and the
 // ones that started and never finished (shapes as BB's item events carry them).
 import { expect, test } from "bun:test";
-import { stepLines } from "./handover.ts";
+import { lastStep, stepLines } from "./handover.ts";
 
 const started = (id: string, item: Record<string, unknown>) => ({
   type: "item/started",
@@ -43,4 +43,22 @@ test("long commands are cut and only the newest steps are kept", () => {
   expect(done).toHaveLength(15);
   expect(done[0]).toBe("ran echo xxx 15");
   expect((done.at(-1) as string).length).toBeLessThanOrEqual(160);
+});
+
+// B-153 (AGT-141): the live line of a running worker.
+test("lastStep: the newest outward step, started or finished; reads and messages skipped", () => {
+  expect(lastStep([])).toBeNull();
+  expect(
+    lastStep([
+      {
+        type: "item/completed",
+        data: { item: { id: "1", type: "commandExecution", command: "bun run check" } },
+      },
+      {
+        type: "item/started",
+        data: { item: { id: "2", type: "fileChange", changes: [{ path: "lib/a.ts" }] } },
+      },
+      { type: "item/completed", data: { item: { id: "3", type: "agentMessage" } } },
+    ]),
+  ).toBe("changed lib/a.ts");
 });

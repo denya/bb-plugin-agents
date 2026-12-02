@@ -1383,6 +1383,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       })),
     }),
     "routines.list": ({ slug }) => routinesView(rt, requireSlug(slug)),
+    "tasks.live": ({ slug, refs }) => rt.liveLines(requireSlug(slug), refs),
     "routines.do": ({ slug, id, action }) => panelRoutineDo(rt, requireSlug(slug), { id, action }),
     "routines.pending": ({ slug }) => ({ items: pendingApprovals(rt, slug) }),
     "routines.all": () => allRoutines(rt),
