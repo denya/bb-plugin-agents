@@ -1,0 +1,128 @@
+// Architect on 59dc8f52 (R24): (a) a parent chain with a cycle or deeper than 32 is
+// routine work without grants — only the three bans apply; (b) when the hook throws,
+// only calls that hit one of the three bans (or the hook's own files) are denied, for
+// agent work too; everything else passes, and the user's ordinary threads pass as before.
+import { expect, test } from "bun:test";
+import { crashBans, crashVerdict, decide, runHook, selfTest } from "../scripts/protect-plugin.ts";
+import { fakeRuntime } from "./fakes.ts";
+import { refuseFromSpawnedThread, threadAgentDeep } from "./threadAgent.ts";
+
+const H = "/u-crash";
+const conf = {
+  home: H,
+  repo: `${H}/code/bb-plugin-agents`,
+  project: "p",
+  agentsRoot: `${H}/.bb/agents`,
+  worktrees: [],
+};
+type W = Record<string, unknown>;
+const agent: W = { agent: "tech", pluginTeam: false, routineOrigin: false };
+const routine: W = { agent: null, pluginTeam: false, routineOrigin: true };
+const user: W = { agent: null, pluginTeam: false, routineOrigin: false };
+const env = { BB_THREAD_ID: "thr_me1234", BB_THREAD_STORAGE: `${H}/.bb/thread-storage/thr_me1234` };
+const call = (tool_name: string, tool_input: Record<string, unknown>) =>
+  ({ tool_name, tool_input, cwd: `${H}/work` }) as never;
+// crashVerdict is what runs after decision() threw; `who` is the thread's answer.
+const crash = (w: W | null) => () => w as never;
+
+async function chain(parents: Record<string, string | null>) {
+  const { rt } = await fakeRuntime({
+    get: async (a: Record<string, unknown>) => {
+      const id = String(a.threadId);
+      return { id, environmentId: null, parentThreadId: parents[id] ?? null };
+    },
+  });
+  return rt;
+}
+
+test("(a) a parent cycle or a chain deeper than 32 is routine work without grants, never refused", async () => {
+  const loop = await chain({ thr_l1: "thr_l2", thr_l2: "thr_l1" });
+  const deep: Record<string, string | null> = {};
+  for (let i = 0; i < 40; i++) deep[`thr_d${i}`] = `thr_d${i + 1}`;
+  const rtDeep = await chain(deep);
+  const refuse = () => {
+    throw new Error("refused");
+  };
+  for (const [rt, id] of [
+    [loop, "thr_l1"],
+    [rtDeep, "thr_d0"],
+  ] as const) {
+    const w = await threadAgentDeep(rt, id);
+    expect(w.routineOrigin).toBe(true);
+    expect(w.grants).toEqual([]);
+    expect(w.userApproved).toBe(false);
+    await expect(refuseFromSpawnedThread(rt, id, refuse)).resolves.toBeUndefined();
+    // Only the three bans apply to such a thread.
+    const who = () => w as never;
+    expect(
+      decide(call("Edit", { file_path: `${H}/work/a.ts` }), conf as never, who, {
+        projectId: "q",
+        env,
+      }),
+    ).toBeNull();
+    expect(
+      decide(call("Bash", { command: "npm publish" }), conf as never, who, { projectId: "q", env }),
+    ).toMatch(/publishing/);
+  }
+});
+
+test("(b) a crash denies only the three bans: agent, routine and unanswered threads alike", () => {
+  for (const w of [agent, routine, null]) {
+    const v = (tool: string, input: Record<string, unknown>) =>
+      crashVerdict(call(tool, input), conf as never, crash(w), env);
+    expect(v("Bash", { command: "npm publish" })).toMatch(/publishing/);
+    expect(v("Bash", { command: `rm -rf ${H}/Documents/x` })).toMatch(/cannot be undone/);
+    expect(v("mcp__telegram-mcp__send_message", {})).toMatch(/message to a person/);
+    expect(v("Edit", { file_path: `${H}/.claude/hooks/protect-plugin.ts` })).toMatch(
+      /protect hook/,
+    );
+    expect(v("Edit", { file_path: `${H}/code/bb-plugin-agents/lib/a.ts` })).toBeNull();
+    expect(v("Bash", { command: "bb agents ask x 'Проверь «Дом»'" })).toBeNull();
+    expect(v("Bash", { command: "bun run check" })).toBeNull();
+    expect(v("mcp__telegram-mcp__get_history", {})).toBeNull();
+  }
+  // A grant still lets its ban through; the user's ordinary thread passes everything.
+  const granted = { ...agent, grants: ["publish"] };
+  expect(
+    crashVerdict(call("Bash", { command: "npm publish" }), conf as never, crash(granted), env),
+  ).toBeNull();
+  expect(
+    crashVerdict(call("Bash", { command: "npm publish" }), conf as never, crash(user), env),
+  ).toBeNull();
+});
+
+test("(b) runHook: a throwing lookup no longer refuses agent work outside the bans", () => {
+  const raw = (tool: string, input: Record<string, unknown>) => JSON.stringify(call(tool, input));
+  const boom = () => {
+    throw new Error("bb down");
+  };
+  const run = (r: string) => runHook(r, env, H, "/nonexistent/protect-plugin.conf", boom);
+  expect(run(raw("Edit", { file_path: `${H}/code/x/lib/a.ts` })).code).toBe(0);
+  expect(run(raw("Bash", { command: "git status && bun test" })).code).toBe(0);
+  const pub = run(raw("Bash", { command: "npm publish" }));
+  expect(pub.code).toBe(2);
+  expect(pub.err).toMatch(/publishing/);
+  expect(run("not json").code).toBe(2);
+  expect(runHook("{}", {}, H, "/nonexistent").code).toBe(0);
+});
+
+test("(b) the coarse classifier reads only the ban verbs", () => {
+  expect(crashBans("npm publish", {})).toEqual(["publish"]);
+  expect(crashBans("gh repo create x --public", {})).toEqual(["publish"]);
+  expect(crashBans("rm -rf /tmp/x", {})).toEqual(["destroy"]);
+  expect(crashBans("find . -name '*.o' -delete", {})).toEqual(["destroy"]);
+  expect(crashBans("git push --force origin main", {})).toEqual(["destroy"]);
+  expect(crashBans("curl https://api.telegram.org/bot1/sendMessage -d x", {})).toEqual(["people"]);
+  expect(crashBans("gh pr comment 1 -b hi", {})).toEqual(["people"]);
+  for (const c of [
+    "rm a.txt",
+    "git push origin main",
+    "curl https://example.com",
+    "mv a b",
+    "echo x > y",
+    "gh pr view 1",
+  ])
+    expect(crashBans(c, {})).toEqual([]);
+  expect(crashBans("git push origin main", { privatePaths: ["/p"] })).toEqual(["publish"]);
+  expect(selfTest()).toBe(true);
+});
