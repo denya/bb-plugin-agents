@@ -9,7 +9,6 @@ import { skillsText } from "./agentSkills.ts";
 import { mayCopy } from "./artifacts.ts";
 import { askText, isTainted } from "./ask.ts";
 import { listForAgent, setProject, setThread, setTrusted } from "./bindings.ts";
-import { doctorFacts, doctorFix, doctorText } from "./doctor.ts";
 import {
   ask,
   exchangeOfTurn,
@@ -921,28 +920,6 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
         });
         const s = houseStatus(agents, Date.now());
         return out(options.json, s, statusText(s, serverTimezone()));
-      },
-    }),
-    doctor: cliCommand({
-      summary:
-        "Check the setup when an agent does not answer: versions, providers and sign-in, front-desk settings, the agents folder (front desks, bindings, chat logs, duplicate record numbers), the protect-plugin hook, stalled work and recent plugin warnings. --fix repairs what is safe. No message text, names or personal paths: safe to paste to the plugin's author",
-      options: {
-        fix: {
-          type: "boolean",
-          description:
-            "Repair what is safe while the plugin runs: drop front desks whose session is gone and write every agent's files again from memory",
-        },
-        json,
-      },
-      run: async ({ options }) => {
-        const fixed = options.fix ? await doctorFix(rt) : [];
-        const f = await doctorFacts(rt);
-        const text = doctorText(f);
-        return out(
-          options.json,
-          { ...f, fixed },
-          fixed.length ? `${text}\n\nRepaired:\n${fixed.map((x) => `  - ${x}`).join("\n")}` : text,
-        );
       },
     }),
     stats: cliCommand({
