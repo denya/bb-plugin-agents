@@ -63,7 +63,17 @@ Layers, strongest first:
    thread-agent`) is exactly the repository root or a worktree root (a folder
    above it, such as `~/code`, does not count); agent configuration, the agents
    folder, `~/.bb/plugins`, sends and steps outside the sandbox stay denied, also
-   when one command touches both.
+   when one command touches both. Such a routine does code work there (owner's
+   decision, 02.12): when every folder a command works in (the cwd, or each `cd` /
+   `git -C` target) is the repository or a worktree, it may also run `bb` (any
+   subcommand), `git fetch` and `git pull --ff-only` from `origin` (no URL, no
+   other remote, no refspec), git steps that fire the repository's hooks, and the
+   repository's own tooling: `bun run check|build|test|lint|typecheck`,
+   `bun test`, `bunx biome`, `bunx tsc`. No other interpreter (`bun -e`, `node`,
+   `python` …), no `git push` or other send, no `-c` or command-taking git flag,
+   no writes to `.git/`, `.githooks/` or agent configuration. Note: `bun run …`
+   runs `package.json` scripts and the hooks run repository code, both of which
+   the routine may edit; the OS sandbox is the backstop for what they do.
    The hook reads fixed values only: `protect-plugin.conf` next to it (repository,
    project, agents folder, bun and bb paths). No environment variable
    (`PROTECT_CONF`, `PROTECT_WHO`, `PROTECT_REPO`, `BB_CLI` …) changes it; tests
