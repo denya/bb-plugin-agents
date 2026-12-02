@@ -144,10 +144,19 @@ test("ban publish: a public gist or repo, a private folder pushed to a public re
   // Must still pass: a secret gist, a private repo, a clean push, a private remote.
   expect(shU("gh gist create notes.txt")).toBeNull();
   expect(shU("gh repo create foo --private")).toBeNull();
+  expect(shU("gh repo create foo --private -p owner/template")).toBeNull();
   expect(shU("git push origin main", worker, `${U}/code/open`)).toBeNull();
   visibility = "PRIVATE";
   expect(shU("git push origin main", worker, `${U}/clients/acme`)).toBeNull();
   visibility = "PUBLIC";
+});
+
+test("Security 0.5.9 (high, regex grouping): recoverable archive and trash pass; cancels, removed members and cleared memories do not", () => {
+  expect(call("mcp__telegram-mcp__archive_chat", {})).toBeNull();
+  expect(call("mcp__claude_ai_Gmail__trash_message", {})).toBeNull();
+  expect(call("mcp__claude_ai_Notion__notion-calendar-cancel-events", {})).toMatch(/person/);
+  expect(call("mcp__telegram-mcp__remove_user", {})).toMatch(/person/);
+  expect(call("mcp__hindsight__clear_memories", {})).toMatch(/cannot be undone/);
 });
 
 test("osascript sends through Messages or Mail are ban people; other osascript and shortcuts pass", () => {

@@ -3310,8 +3310,10 @@ export type Ban = "people" | "publish" | "destroy";
 
 /** Deletes that cannot be undone (recoverable trash, drafts and reactions are not). */
 const BAN_DESTROY = /(^|[_-])(delete|purge|wipe|destroy|erase|drop|truncate)(s|es)?([_-]|$)/i;
+// Design test 8 (Security's verdict on 0.5.9): Gmail trash, labels and archiving are
+// recoverable, whatever noun the tool name carries.
 const BAN_OK =
-  /(^|[_-])(clear_draft|remove_reaction|delete_draft|mark_as_read|mark_read|notion-delete-pages)([_-]|$)/i;
+  /(^|[_-])(clear_draft|remove_reaction|delete_draft|mark_as_read|mark_read|(un)?trash_(message|thread)s?|(un)?label_(message|thread)s?|(un)?archive_(chat|thread|message)s?|notion-delete-pages)([_-]|$)/i;
 
 /** A command that would take agent work out of its lineage (and so out of the bans). */
 function lineageEscape(raw: string): boolean {
@@ -3384,9 +3386,10 @@ export function bashPublishes(cmd: string, cwd: string, conf: Conf): string | nu
     }
     if (r.name === "gh") {
       const pub =
-        args.some((a) => /^(--public|-p|--visibility=public)$/i.test(a)) ||
+        args.some((a) => /^(--public|--visibility=public)$/i.test(a)) ||
         args.some((a, k) => a === "--visibility" && /^public$/i.test(args[k + 1] ?? ""));
-      if (pub && plain[0] === "gist" && plain[1] === "create")
+      // -p is --public for gist create, but --template for repo create.
+      if ((pub || args.includes("-p")) && plain[0] === "gist" && plain[1] === "create")
         return `${PUBLISH_WHAT}: gh gist create --public`;
       if (pub && plain[0] === "repo" && /^(create|edit)$/.test(plain[1] ?? ""))
         return `${PUBLISH_WHAT}: gh repo ${plain[1]} --public`;

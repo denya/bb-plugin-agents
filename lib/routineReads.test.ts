@@ -219,13 +219,14 @@ test("MCP: Telegram and Gmail read tools approved for routine work; sends, edits
     "mcp__telegram-mcp-second__send_file",
     "mcp__claude_ai_Gmail__send_message",
     "mcp__claude_ai_Gmail__reply",
-    "mcp__claude_ai_Gmail__trash_message",
     "mcp__claude_ai_Gmail__update_message_labels",
     "mcp__whatsapp__send_message",
   ]) {
     const d = decide(t, {}, routineWho);
     expect({ t, deny: !!d.deny, allow: d.allow }).toEqual({ t, deny: true, allow: false });
   }
+  // Design test 8 (Security's verdict on 0.5.9): Gmail trash is recoverable, not a ban.
+  expect(decide("mcp__claude_ai_Gmail__trash_message", {}, routineWho).deny).toBeNull();
   // Drafts pass (a call the hook has nothing to say about gets no decision at all).
   expect(decide("mcp__telegram-mcp__save_draft", {}, routineWho)).toEqual({
     deny: null,
