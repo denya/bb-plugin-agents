@@ -2082,7 +2082,11 @@ export function sqlReads(sql: string): boolean {
   const bare = sql.replace(/'(?:[^']|'')*'/g, ` ${LIT} `);
   // Security's audit of cdf0d31c: a literal as a qualifier (`'a'.chat_id`) or as
   // the table after IN (`'ok' IN 'pragma_integrity_check'`) is a name too.
-  if (new RegExp(`${LIT}\\s*\\.|\\bin\\s+${LIT}`, "i").test(bare)) return false;
+  if (new RegExp(`${LIT}\\s*\\.|\\.\\s*${LIT}|\\bin\\s+[\\w.\\s]*${LIT}`, "i").test(bare))
+    return false;
+  // Security's review of 0.4.6 (medium): one literal or a || chain grows text
+  // by itself (a 3,500-character replacement or separator, msg||msg||…).
+  if (/'(?:[^']|''){201,}'/.test(sql) || /\|\|/.test(bare)) return false;
   if (bare.includes("'")) return false;
   // Security re-check of 19b67b1c (critical): no quoted or bracketed identifiers
   // ([edit], "writefile", `x`) and no comments, which hide a function name.
@@ -2135,7 +2139,8 @@ function joinsBounded(bare: string): boolean {
   for (const t of ["with", "window", "cross", "natural"]) if (toks.includes(t)) return false;
   // Security's audit of cdf0d31c (medium): a function that grows its text inside
   // another (replace in replace, hex in hex) blows up memory; no such nesting.
-  const grows = new Set(["replace", "hex", "group_concat", "string_agg", "char"]);
+  // hex and char grow by a fixed factor at most and stay fine inside others.
+  const grows = new Set(["replace", "group_concat", "string_agg"]);
   const open: boolean[] = [];
   for (let i = 0; i < toks.length; i++) {
     const t = toks[i] as string;
@@ -2232,6 +2237,11 @@ function joinsBounded(bare: string): boolean {
     }
     if (!seen) return false;
     if (seen === "using") continue;
+    // Security's review of 0.4.6 (medium): each ON piece names the joined table
+    // (its alias or name), or a later JOIN joins nothing (a cartesian product).
+    const target = (toks[i + 1] as string).split(".").at(-1) as string;
+    const after = toks[i + 2] === "as" ? toks[i + 3] : toks[i + 2];
+    const own = new Set([target, ...(after && after !== "on" && after !== "using" ? [after] : [])]);
     while (
       cond.length &&
       ["left", "right", "full", "inner", "outer"].includes(cond.at(-1) as string)
@@ -2245,6 +2255,11 @@ function joinsBounded(bare: string): boolean {
       const [l, op, r, glue] = [flat[k], flat[k + 1], flat[k + 2], flat[k + 3]];
       if (!qualified(l) || (op !== "=" && op !== "==") || !qualified(r)) return false;
       if ((l as string).split(".")[0] === (r as string).split(".")[0]) return false;
+      if (
+        !own.has((l as string).split(".")[0] as string) &&
+        !own.has((r as string).split(".")[0] as string)
+      )
+        return false;
       if (glue !== undefined && glue !== "and") return false;
     }
   }
