@@ -1,6 +1,8 @@
-# Privacy guard on every push and pull request: generic patterns only (the
-# owner's exact values stay in a local denylist, never in CI). Tree, every
-# commit (messages, identities, added lines, file names) and every tag.
+# Privacy guard on every push and pull request. The owner's exact private values
+# come from the repository secret PRIVATE_DENYLIST (never stored in the repo);
+# where the secret is not available (a fork's pull request) only the generic
+# patterns run. Tree, every commit (messages, identities, added lines, file
+# names) and every tag.
 name: privacy
 on:
   push:
@@ -15,7 +17,14 @@ jobs:
         with:
           fetch-depth: 0
       - uses: oven-sh/setup-bun@v2
+      - name: Denylist
+        env:
+          PRIVATE_DENYLIST: ${{ secrets.PRIVATE_DENYLIST }}
+        run: |
+          umask 077
+          printf '%s\n' "$PRIVATE_DENYLIST" > "$RUNNER_TEMP/denylist"
+          echo "BB_AGENTS_PRIVATE_DENYLIST=$RUNNER_TEMP/denylist" >> "$GITHUB_ENV"
       - name: Tree
-        run: BB_AGENTS_PRIVATE_DENYLIST=/dev/null bun scripts/privacy-guard.ts
+        run: bun scripts/privacy-guard.ts
       - name: History and tags
-        run: BB_AGENTS_PRIVATE_DENYLIST=/dev/null bun scripts/privacy-guard.ts --history HEAD $(git tag --list | sed 's#^#refs/tags/#')
+        run: bun scripts/privacy-guard.ts --history HEAD $(git tag --list | sed 's#^#refs/tags/#')

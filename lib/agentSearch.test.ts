@@ -16,32 +16,32 @@ const a = (
 });
 const T = (h: number) => `2026-12-01T${String(h).padStart(2, "0")}:00:00.000Z`;
 const AGENTS = [
-  a("groceries", "Groceries", T(9)),
+  a("greens", "Greens", T(9)),
   a("go-shop", "Go Shopping", T(11)),
   a("lead", "Lead of Agents", T(12)),
-  a("money", "Money", null),
-  a("cafe-bar-sell", "Bragi bar", T(8)),
+  a("budget", "Budget", null),
+  a("book-stall-sell", "Bragi bar", T(8)),
   a("old", "Gone agent", T(13), true),
 ];
 const slugs = (q: string, cur: string | null = null) =>
   rankAgents(AGENTS, q, cur).map((x) => x.slug);
 
 test("empty query: live agents, most recent first, null last, without the one in view", () => {
-  expect(slugs("")).toEqual(["lead", "go-shop", "groceries", "cafe-bar-sell", "money"]);
-  expect(slugs("  ", "lead")).toEqual(["go-shop", "groceries", "cafe-bar-sell", "money"]);
+  expect(slugs("")).toEqual(["lead", "go-shop", "greens", "book-stall-sell", "budget"]);
+  expect(slugs("  ", "lead")).toEqual(["go-shop", "greens", "book-stall-sell", "budget"]);
 });
 
 test("tiers: name prefix, word start, substring, slug; ties by recency; archived last", () => {
-  // «go»: prefix Go Shopping, Groceries? no; Gone agent prefix but archived → last.
+  // «go»: prefix Go Shopping, Greens? no; Gone agent prefix but archived → last.
   expect(slugs("go")).toEqual(["go-shop", "old"]);
   // «ag»: word start (Lead of Agents), substring (Bragi), archived last.
-  expect(slugs("ag")).toEqual(["lead", "cafe-bar-sell", "old"]);
+  expect(slugs("ag")).toEqual(["lead", "book-stall-sell", "old"]);
   // «ar»: substring of «Bragi bar» only.
-  expect(slugs("ar")).toEqual(["cafe-bar-sell"]);
+  expect(slugs("ar")).toEqual(["book-stall-sell"]);
   // «sell»: the slug only.
-  expect(slugs("sell")).toEqual(["cafe-bar-sell"]);
-  // «g»: prefixes by recency (Go Shopping 11, Groceries 9), then word starts, then substrings.
-  expect(slugs("g").slice(0, 2)).toEqual(["go-shop", "groceries"]);
+  expect(slugs("sell")).toEqual(["book-stall-sell"]);
+  // «g»: prefixes by recency (Go Shopping 11, Greens 9), then word starts, then substrings.
+  expect(slugs("g").slice(0, 2)).toEqual(["go-shop", "greens"]);
   expect(slugs("g").at(-1)).toBe("old");
   expect(slugs("Lead")).toEqual(["lead"]);
   expect(slugs("zzz")).toEqual([]);

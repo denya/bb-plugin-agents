@@ -224,7 +224,7 @@ describe("Store", () => {
 
 describe("buildFrontDeskInput", () => {
   const task: Task = {
-    ref: "t_kafbqa",
+    ref: "t_zz1701",
     title: "Compare quotes",
     kind: "text",
     state: "done",
@@ -278,7 +278,7 @@ describe("buildFrontDeskInput", () => {
       id: "c_000002",
       ts: "",
       kind: "task" as const,
-      task: "t_kafbqa",
+      task: "t_zz1701",
       thread: "thr_w",
       event: "result" as const,
       title: "Compare quotes",
@@ -317,7 +317,7 @@ describe("buildFrontDeskInput", () => {
       tailEntries: 12,
       now: Date.now(),
       sender: { kind: "agent-thread", threadId: "thr_o" },
-      replyToRef: "t_kafbqa",
+      replyToRef: "t_zz1701",
       attachments: [],
       correlationKey: "ck_y",
       wakeRef: null,
@@ -327,8 +327,8 @@ describe("buildFrontDeskInput", () => {
     const state = second.items[0]?.text ?? "";
     expect(state).toContain("<agents-state>");
     expect(state).toContain("Sender: another agent thread");
-    expect(state).toContain("Reply target: t_kafbqa");
-    expect(state).toContain("- result · «Compare quotes» (ref t_kafbqa): B is cheapest");
+    expect(state).toContain("Reply target: t_zz1701");
+    expect(state).toContain("- result · «Compare quotes» (ref t_zz1701): B is cheapest");
     expect(state).not.toContain("Open tasks:");
     expect(second.historyFor).toBeNull();
   });

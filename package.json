@@ -24,7 +24,7 @@
   },
   "bb": {
     "name": "Agents",
-    "description": "Agents for everything you do, not only code: write in one chat, and an ensemble of BB threads on different models does the work. Unlike Bots or Bots Sidebar, the agent itself starts, runs and hides those threads: each result comes back to the same chat as a card. Each agent has its own identity, memory and skills, runs routines on a schedule, and settles questions with your other agents instead of asking you. A multi-agent team of personal assistants and background agents, like a front desk or a chief of staff: it delegates each task to Claude Code, Codex or any other provider in BB. Inspired by Grok Bot. Workers use your provider's quota; shared memory is off unless you turn it on.",
+    "description": "Agents for everything you do, not only code: write in one chat, and an ensemble of BB threads on different models does the work. Unlike Bots or Bots Sidebar, the agent itself starts, runs and hides those threads: each result comes back to the same chat as a card. Each agent has its own identity, memory and skills, runs routines on a schedule, and settles questions with your other agents instead of asking you. A multi-agent team of personal assistants and background agents, like a front desk or a chief of staff: it delegates each task to Claude Code, Codex or any other provider in BB. Inspired by an earlier assistant setup. Workers use your provider's quota; shared memory is off unless you turn it on.",
     "branding": {
       "icon": "Bot"
     },

@@ -114,6 +114,8 @@ test("the guard catches ids, emails, phones, JIDs, chat ids, LAN addresses and o
   expect(scan(j("sec", "_alpha00001"))).toEqual([]);
   expect(scan(j("q", "_9a8b7c6d5e"))).toHaveLength(1);
   expect(scan("q_0123456789")).toEqual([]);
+  expect(scan(j("t_", "k2l1gd"))).toHaveLength(1);
+  expect(scan("t_task01 t_zz4821 t_aaaaaa t_live09")).toEqual([]);
   expect(scan(j("someone", "@", "gmail", ".com"))).toHaveLength(2); // personal mail + email
   expect(scan(j("ana", "@", "firm.es"))).toHaveLength(1);
   expect(scan("buyer@example.org a@x.com 572768+u@users.noreply.github.com")).toEqual([]);

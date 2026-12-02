@@ -4,7 +4,7 @@ Agents that run your [BB](https://getbb.app) threads for you: write in one chat
 per agent, and an ensemble of threads on different models does the work. Not
 only for code: money, family, a car sale, a product.
 
-![The Money agent's chat: two background results with a spending chart, and its pinned files](docs/screenshots/hero.png)
+![An agent's chat: two background results with a spending chart, and its pinned files](docs/screenshots/hero.png)
 
 An area you work on, such as money, a car sale or a product, starts as one
 thread. Soon it is ten threads with sub-threads, and you no longer know which
@@ -15,7 +15,7 @@ comes back to the same chat as a card, so you do not open or manage those
 threads.
 
 The plugin is listed in the BB Marketplace as **Agents** (before 0.2.48:
-Front Desk Agents). It was inspired by Grok Bot, the author's earlier
+Front Desk Agents). It was inspired by the author's earlier
 personal-assistant setup, where each assistant had its own chat, memory and
 routines.
 
@@ -39,8 +39,8 @@ agent keeps what you tell it as memory.
 ### Build a team of agents
 
 Agents ask each other, and a question from work that one agent asked for goes
-to that agent, not to you. Group them in sections: a personal one (Money, Family,
-Home, Car Sale, Groceries) and a product team (CTO, CPO, Product Manager, Code
+to that agent, not to you. Group them in sections: a personal one (Budget, Family,
+House, Travel, Shopping) and a product team (CTO, CPO, Product Manager, Code
 Architect, UX Designer). You ask the CTO; it asks the Code Architect and the
 CPO, then gives you one answer. Each exchange folds to one line.
 

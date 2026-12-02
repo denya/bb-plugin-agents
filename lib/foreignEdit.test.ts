@@ -102,7 +102,7 @@ async function world(o: Opts = {}) {
     })) as unknown as Rt["chatSend"];
   const asker = o.asker ?? LEAD;
   const task = {
-    ref: "t_bxxxft",
+    ref: "t_zz4898",
     revision: 1,
     title: "Watchdog build",
     kind: "code",

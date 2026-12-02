@@ -28,7 +28,7 @@ const entry = (id: number, e: Record<string, unknown>) =>
   ({ id: `c_${String(id).padStart(6, "0")}`, ...e }) as unknown as PublicEntry;
 
 test("B-216: agent-to-agent traffic does not move an agent up in the time order", () => {
-  // Groceries: the owner's last live message at 10:00, then agent traffic at 15:00–16:00.
+  // Shopping: the user's last live message at 10:00, then agent traffic at 15:00–16:00.
   const groceries = [
     entry(1, { kind: "agent", text: "**List** ready", ts: at(10) }),
     entry(2, {
@@ -46,7 +46,7 @@ test("B-216: agent-to-agent traffic does not move an agent up in the time order"
     entry(4, { kind: "task", event: "result", title: "T", task: "t", ts: at(16) }),
     entry(5, { kind: "relay", dir: "in", peer: "money", text: "r", ts: at(16) }),
   ];
-  // Money: a live reply to the owner at 12:00.
+  // Budget: a live reply to the user at 12:00.
   const money = [entry(1, { kind: "agent", text: "Paid", ts: at(12) })];
   const g = lastPublic(groceries);
   const m = lastPublic(money);
