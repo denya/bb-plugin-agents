@@ -102,6 +102,7 @@ import {
   AGENT_TAB,
   errorText,
   PANEL_ID,
+  randomKey,
   TASK_TAB,
   useAgents,
   useChat,
@@ -1007,9 +1008,11 @@ function WaitingBar({
               <Icon name="AlertCircle" className="size-3.5 shrink-0" />
               <span className="min-w-0 flex-1 basis-48">
                 <span className="font-medium">Waiting on you:</span>{" "}
-                {i.type === "question"
-                  ? `a question from «${i.title}». Answer it here in the chat; reading it clears this mark.`
-                  : `${i.type === "approval" ? "an approval" : "a question"} in «${i.title}». Open goes to that thread to answer it.`}
+                {i.type === "step"
+                  ? `your step for «${i.title}». Show the card and press Done when it is done.`
+                  : i.type === "question"
+                    ? `a question from «${i.title}». Answer it here in the chat; reading it clears this mark.`
+                    : `${i.type === "approval" ? "an approval" : "a question"} in «${i.title}». Open goes to that thread to answer it.`}
                 {i.type !== "question" && i.text ? (
                   <span className="mt-0.5 block break-words font-mono text-[11px] opacity-80">
                     {i.text}
@@ -1022,14 +1025,14 @@ function WaitingBar({
                     {i.type === "question" ? "Answer" : "Show"}
                   </button>
                 ) : null}
-                {i.threadId ? (
+                {i.threadId && i.type !== "step" ? (
                   <button type="button" className={btn} onClick={() => onOpen(i)}>
                     Open thread
                   </button>
                 ) : null}
                 <button
                   type="button"
-                  className={btn}
+                  className={`${btn} ${i.type === "step" ? "hidden" : ""}`}
                   onClick={() => onDismiss(i)}
                   title={
                     i.type === "question" || i.routed
@@ -2317,13 +2320,17 @@ export function AgentChat({
               : ""
             : e.event === "failed"
               ? " · failed"
-              : e.event === "needs_you" && e.needsType !== "question"
+              : e.event === "needs_you" && e.needsType === "step"
                 ? live
-                  ? " · needs your answer"
-                  : latest && task?.needsDismissed
-                    ? " · dismissed"
-                    : " · question"
-                : "";
+                  ? " · your step"
+                  : " · step"
+                : e.event === "needs_you" && e.needsType !== "question"
+                  ? live
+                    ? " · needs your answer"
+                    : latest && task?.needsDismissed
+                      ? " · dismissed"
+                      : " · question"
+                  : "";
         const thread = task?.threadId ?? e.thread;
         const link = e.link ?? null;
         const canManage = !link && latest && !!task && task.state !== "closed";
@@ -2461,6 +2468,44 @@ export function AgentChat({
             footer={
               <>
                 {link ? null : <FilesLine files={e.files ?? []} onMore={onOpenFiles} />}
+                {e.event === "needs_you" && e.needsType === "step" && live ? (
+                  // B-152 (AGT-140): Done is the user's own reply to the card,
+                  // so the work goes on the usual way; Snooze hides it for a day.
+                  <div className="mt-1.5 flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border px-2.5 text-xs font-medium hover:bg-state-hover"
+                      onClick={() =>
+                        void act(() =>
+                          rpc.call("chat.send", {
+                            slug,
+                            clientKey: randomKey(),
+                            // Fixed words: the worker's text never goes out as the user's own.
+                            text: `Done: my step for «${e.title}».`,
+                            attachments: [],
+                            replyTo: e.task,
+                            replyEntry: e.id,
+                            pick: null,
+                          }),
+                        )
+                      }
+                    >
+                      <Icon name="Check" className="size-3.5" />
+                      Done
+                    </button>
+                    <button
+                      type="button"
+                      className="inline-flex h-8 items-center rounded-md px-2.5 text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground"
+                      onClick={() =>
+                        void act(() =>
+                          rpc.call("tasks.snoozeStep", { slug, task: e.task, hours: 24 }),
+                        )
+                      }
+                    >
+                      Snooze 1 day
+                    </button>
+                  </div>
+                ) : null}
                 {footer}
               </>
             }

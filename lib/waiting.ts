@@ -57,6 +57,8 @@ export function waitingOnUser(
   const out: WaitingItem[] = [];
   for (const t of tasks) {
     if (t.state !== "needs_you" || !t.needsYou || t.needsYou.dismissedAt) continue;
+    // B-152: a snoozed step comes back when its time is up.
+    if (t.needsYou.snoozedUntil && Date.parse(t.needsYou.snoozedUntil) > Date.now()) continue;
     const entry = asked.get(t.ref) ?? null;
     // Routines and routed threads keep their mark (plan step 3).
     if (t.needsYou.type === "question" && !t.needsYou.interactionId && !t.routine && !t.route)
@@ -88,11 +90,13 @@ export function waitingOfAgent(
 export function waitingLabel(items: readonly WaitingItem[]): string {
   if (items.length === 0) return "";
   const one = (i: WaitingItem) =>
-    i.type === "question"
-      ? `a question from «${i.title}»: answer in this agent's chat`
-      : i.type === "approval"
-        ? `an approval in «${i.title}»: Open leads to that thread`
-        : `a question in «${i.title}»: Open leads to that thread`;
+    i.type === "step"
+      ? `your step for «${i.title}»: mark it done in this agent's chat`
+      : i.type === "question"
+        ? `a question from «${i.title}»: answer in this agent's chat`
+        : i.type === "approval"
+          ? `an approval in «${i.title}»: Open leads to that thread`
+          : `a question in «${i.title}»: Open leads to that thread`;
   const head = `Waiting on you (${items.length}): `;
   return head + items.map(one).join("; ");
 }

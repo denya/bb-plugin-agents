@@ -232,7 +232,10 @@ export type Where =
   | { mode: "thread" };
 
 export interface NeedsYou {
-  type: "approval" | "native-question" | "question";
+  type: "approval" | "native-question" | "question" | "step";
+  /** B-152 (AGT-140): a step only the user can do: its kind, and until when it is snoozed. */
+  stepKind?: "payment" | "communicate" | "physical" | "other";
+  snoozedUntil?: string | null;
   text: string;
   interactionId: string | null;
   /** The user dismissed this mark (tasks.dismissNeeds). */

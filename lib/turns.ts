@@ -229,7 +229,9 @@ export function newestSystemError(
 /** True when the rows contain a root turn that started but did not finish. */
 export interface WorkerEnvelope {
   /** `nothing`: a routine run found nothing to report. */
-  status: "done" | "question" | "failed" | "nothing" | null;
+  status: "done" | "question" | "failed" | "nothing" | "step" | null;
+  /** B-152 (AGT-140): what kind of step only the user can do. */
+  stepKind?: StepKind;
   text: string;
   files: string[];
   /** B-191: ids of incoming messages the result reports (`chat|id`, `gmail|id`), at most 50. */
@@ -257,7 +259,7 @@ export function parseEnvelope(raw: string): WorkerEnvelope {
   const at = lines.findIndex((l) => /^\s*\**STATUS:/i.test(l));
   if (at < 0) return { status: null, text: raw.trim(), files: [] };
   const header = (lines[at] ?? "").replace(/\*/g, "");
-  const m = /STATUS:\s*(done|question|failed|nothing)\b/i.exec(header);
+  const m = /STATUS:\s*(done|question|failed|nothing|step)\b/i.exec(header);
   const status = m ? ((m[1] ?? "").toLowerCase() as WorkerEnvelope["status"]) : null;
   if (!status) return { status: null, text: raw.trim(), files: [] };
   const rest = lines.slice(at + 1);
@@ -269,8 +271,25 @@ export function parseEnvelope(raw: string): WorkerEnvelope {
   const sources = [
     ...new Set(blockLines(rest, sourcesAt).filter((k) => /^[^\s|]{1,200}\|[^\s|]{1,200}$/.test(k))),
   ].slice(0, 50);
-  return { status, text: body, files, ...(sources.length ? { sources } : {}) };
+  // B-152: a step's first line may name its kind («KIND: payment»).
+  let text = body;
+  let stepKind: StepKind | undefined;
+  if (status === "step") {
+    const k = /^\s*\**KIND:\**\s*(payment|communicate|physical|other)\b[^\n]*\n?/i.exec(text);
+    stepKind = ((k?.[1] ?? "other").toLowerCase() as StepKind) || "other";
+    if (k) text = text.slice(k[0].length).trim();
+  }
+  return {
+    status,
+    text,
+    files,
+    ...(stepKind ? { stepKind } : {}),
+    ...(sources.length ? { sources } : {}),
+  };
 }
+
+/** B-152 (AGT-140): pay, call or write, go somewhere or sign; anything else. */
+export type StepKind = "payment" | "communicate" | "physical" | "other";
 
 export const RESULT_MAX_CHARS = 6_000;
 

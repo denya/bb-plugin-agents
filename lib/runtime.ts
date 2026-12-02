@@ -2542,7 +2542,7 @@ export class Runtime {
       const what =
         env.status === "done"
           ? "result"
-          : env.status === "question"
+          : env.status === "question" || env.status === "step"
             ? "needs_you"
             : env.status === "failed"
               ? "failed"
@@ -2664,6 +2664,29 @@ export class Runtime {
           task.questionsRouted = (task.questionsRouted ?? 0) + 1;
           await sendQuestion(this, slug, task, askedOf);
         } else if (!viaAgent && !routedCard) await this.notify(slug, task, r.plain, "needs_you");
+      } else if (env.status === "step") {
+        // B-152 (AGT-140): a step only the user can do (pay, call, sign, go
+        // somewhere). A card with Done and Snooze; Done is the user's own reply,
+        // so the work goes on the usual way. Never routed to another agent.
+        askQuestion(
+          task,
+          { status: "question", text: r.plain, turnId: o.turnId },
+          {
+            type: "step",
+            stepKind: env.stepKind ?? "other",
+            text: r.plain,
+            interactionId: null,
+            since: nowIso(),
+            questionId: newQuestionId(),
+          },
+        );
+        const sEntry = await this.taskEntry(slug, task, "needs_you", key("needs_you"), {
+          text: r.text,
+          needsType: "step",
+          vis: r.vis,
+        });
+        if (sEntry && task.needsYou) task.needsYou.entryId = sEntry.id;
+        await this.notify(slug, task, r.plain, "needs_you");
       } else if (env.status === "failed") {
         finish(task, "failed", { status: "failed", text: r.plain, turnId: o.turnId });
         await this.taskEntry(slug, task, "failed", key("failed"), {
@@ -4286,7 +4309,8 @@ export class Runtime {
         task.state === "review" ||
         task.state === "failed" ||
         task.state === "stopped" ||
-        (task.state === "needs_you" && task.needsYou?.type === "question")
+        (task.state === "needs_you" &&
+          (task.needsYou?.type === "question" || task.needsYou?.type === "step"))
       ) {
         await this.startNewRevision(info.slug, task);
       } else {
