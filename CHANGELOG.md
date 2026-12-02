@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.6 — 2026-12-02
+
+- Security's audit of 0.4.5 (two medium, lows): in routine SQL a literal is never a qualifier (`ON a.chat_id = 'a'.chat_id` made a cartesian product) or the table after IN; replace, hex, group_concat, string_agg and char may not grow text inside one another (nested replace took 1.7 GB); bytecode, tables_used, completion and dbstat are refused (AGT-214).
+
 ## 0.4.5 — 2026-12-02
 
 - An answer or work result that goes back to the agent that asked for it arrives whole, up to 30,000 characters, at its front desk too (late results included); before, a front desk got every result cut at 1,500 characters with «…», and a result over 6,000 ended in «the rest is in the work», which the asking agent cannot open (AGT-215).

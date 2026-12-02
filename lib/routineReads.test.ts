@@ -546,3 +546,23 @@ test("0.4.4 (Security, critical): a quoted name is never a table or a table func
     ),
   ).toBe(true);
 });
+
+test("0.4.5 (Security's audit of cdf0d31c): literal qualifiers, IN a literal, statement tables, nested growers", () => {
+  for (const bad of [
+    "SELECT count(*) FROM messages a JOIN chats b ON a.chat_id = 'a'.chat_id",
+    "SELECT 'a'.chat_id FROM messages a",
+    "SELECT 'ok' IN 'pragma_integrity_check'",
+    "SELECT 1 FROM bytecode WHERE stmt = 'SELECT 1'",
+    "SELECT * FROM tables_used WHERE stmt = 'SELECT 1'",
+    "SELECT * FROM dbstat",
+    "SELECT replace(replace(message_text, 'a', 'aaaaaaaa'), 'a', 'aaaaaaaa') FROM messages",
+    "SELECT hex(hex(hex(message_text))) FROM messages",
+    "SELECT length(replace(group_concat(message_text), 'a', 'bb')) FROM messages",
+  ])
+    expect(sqlReads(bad)).toBe(false);
+  for (const ok of [
+    "SELECT replace(message_text, 'a', 'b'), hex(chat_id) FROM messages WHERE chat_id IN (1, 2) LIMIT 5",
+    "SELECT group_concat(substr(message_text, 1, 50)) FROM messages WHERE chat_id = 1",
+  ])
+    expect(sqlReads(ok)).toBe(true);
+});
