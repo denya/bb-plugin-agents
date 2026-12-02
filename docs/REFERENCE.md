@@ -45,6 +45,9 @@ included, a delegate's too), a worker, a routine run, a wake, `bb agents say` or
 another thread never count. Edits are exact `old → new` replacements or a whole new text; the
 agent gets the diff, `log/YYYY-MM.md` gets a line and `log/identity-<time>.md`
 keeps the previous text. Workers still cannot write the agents folder.
+Owner 02.12: the user's own words quoted by the plugin in another agent's
+request, and a super delegate's request, count as the user's message here too
+(see Delegates → Super delegates).
 
 ## Settings (`bb plugin config agents set <key> <value>`)
 
@@ -155,6 +158,27 @@ source is the user's own message, quoted by the plugin (never the asking
 agent's wording), approves through the same check what that message plainly
 approves, from any agent. Routines and writes into the user's threads stay with
 the user's own message.
+
+**Super delegates** (owner 02.12). A ★ on a delegate's chip (or `bb agents set
+<slug> --super-delegates <slug,…>` / `--no-super-delegates`) makes it a super
+delegate: its direct request counts as the user's own message for this agent,
+its setup included: routines, standing notes, the agent's description
+(`agents_self_update`), its model (`agents_my_model`), writes into the user's
+threads, and the model of work it starts. Its taint bit does not drop that
+grade; a say command, a thread or a routine run behind the request do. The
+super delegate's front desk and its workers (not its routine runs) also change
+the agent's setup directly: `agents_routine_save … agent`, `bb agents set`
+(all keys, delegates included), notes, skills, picture, bindings, routes and
+session. A super delegate is always also a delegate; removing it from the
+delegates removes the ★. Only the user, an existing super delegate of that
+agent, or a thread with the user's own fresh command behind it changes the
+list: an agent never makes itself one. The plugin setting
+`superDelegatesForNew` (names, comma-separated) gives every agent created from
+then on those super delegates. The user's own words quoted by the plugin in
+any agent's request count the same way for the receiving agent's setup
+(description and model included). An agent with `mayBeAsked` off still takes
+requests from its super delegates. Outward actions keep the approval check and
+the protect hook's three bans.
 
 A brief a delegate's request starts (also from the delegate's routine run, from
 a wake on a result, or passed on by another agent when the delegate itself sent

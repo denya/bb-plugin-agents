@@ -31,6 +31,7 @@ export const testSettings: Settings = {
   agentAsksPerHour: 6,
   agentAsksPerDay: 20,
   sinkAgent: "",
+  superDelegatesForNew: "",
   ownerName: "",
   workerMemoryHint: "",
   routineTimezone: "Europe/Madrid",

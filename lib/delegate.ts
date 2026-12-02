@@ -30,6 +30,7 @@ import {
   technicalOrigin,
   turnEntry,
   turnOrigin,
+  userCommandTurn,
   wakeTask,
 } from "./exchange.ts";
 import type { Runtime } from "./runtime.ts";
@@ -78,6 +79,58 @@ const cut = (s: string, n: number) => {
 export function delegatesOf(rt: Runtime, slug: string): string[] {
   const d = rt.store.get(slug)?.agent.delegates;
   return Array.isArray(d) ? d.filter((x): x is string => typeof x === "string") : [];
+}
+
+/**
+ * Owner 02.12 (: the user must always be able to manage their agents through
+ * agents): the agent's super delegates (slugs), always also delegates.
+ */
+export function superDelegatesOf(rt: Runtime, slug: string): string[] {
+  const s = rt.store.get(slug)?.agent.superDelegates;
+  const d = delegatesOf(rt, slug);
+  return Array.isArray(s)
+    ? s.filter((x): x is string => typeof x === "string" && d.includes(x))
+    : [];
+}
+
+/**
+ * The super delegate whose direct request the running turn answers, or null.
+ * The same request shape as delegateWorkOfTurn (the request's taint bit does
+ * not drop it; a say command, a thread or a routine run behind it, a request
+ * at second hand, a result, question, verdict or returned request never
+ * count), and the sender is one of this agent's super delegates.
+ */
+export function superDelegateOfTurn(rt: Runtime, slug: string): string | null {
+  const d = delegateWorkOfTurn(rt, slug);
+  return d && superDelegatesOf(rt, slug).includes(d) ? d : null;
+}
+
+/**
+ * Owner 02.12: the running turn carries the user's say over this agent's own
+ * setup (model, standing notes, description, routines, threads): the user's own
+ * message in its chat, the user's own words quoted word for word in another
+ * agent's request (userSourceOfTurn: checked against the user's real message),
+ * or a super delegate's direct request. An agent's own wording that «the user
+ * said so» never counts.
+ */
+export function userSayOfTurn(rt: Runtime, slug: string): boolean {
+  return (
+    userCommandTurn(rt, slug) ||
+    superDelegateOfTurn(rt, slug) !== null ||
+    userQuotedForNote(rt, slug)
+  );
+}
+
+/**
+ * Owner 02.12: `caller`'s running turn may change `target`'s setup itself
+ * (routines, notes, settings) as the user would: `caller` is a super delegate
+ * of `target`, and its turn is not a routine run's, a say command's or a
+ * thread's (whose words those are, not what the delegate may do).
+ */
+export function superOver(rt: Runtime, caller: string, target: string): boolean {
+  if (caller === target || !superDelegatesOf(rt, target).includes(caller)) return false;
+  const o = turnOrigin(rt, caller);
+  return o !== "routine" && o !== "say" && o !== "thread";
 }
 
 /**

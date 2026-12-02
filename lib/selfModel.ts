@@ -4,6 +4,7 @@
  * turn nothing else's text has entered. Another agent (a delegate too), a
  * wake, a say message or a worker cannot.
  */
+import { userSayOfTurn } from "./delegate.ts";
 import { userCommandTurn } from "./exchange.ts";
 import { type AgentSummary, setAgentPick, updateAgent } from "./ops.ts";
 import type { Runtime } from "./runtime.ts";
@@ -20,9 +21,10 @@ export async function setOwnModel(
   slug: string,
   args: OwnModelArgs,
 ): Promise<{ model: AgentSummary["defaultModel"] | null; session: string; mode: string }> {
-  if (!userCommandTurn(rt, slug))
+  // Owner 02.12: also the user's words quoted in another agent's request, or a super delegate's request.
+  if (!userCommandTurn(rt, slug) && !userSayOfTurn(rt, slug))
     throw new Error(
-      "Refused: only the user's own message can change your model or restart you. Tell them it stays as it is.",
+      "Refused: only the user's own message (or their words quoted by another agent, or a super delegate's request) can change your model or restart you. Tell them it stays as it is.",
     );
   const changes = !!(args.provider || args.model || args.reasoning);
   if (!changes && !args.restart)

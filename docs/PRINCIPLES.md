@@ -86,6 +86,17 @@ stays fast and cheap however long the topic lives.
    request still carry nothing. Messages to
    people, payments, public posts and forms on third-party sites still need
    the user's own message.
+   Owner's decision 02.12 («the user must always be able to manage their
+   agents through agents»): the user may name a delegate a *super delegate*;
+   its direct request counts as the user's own message for that agent, its
+   setup included (routines, standing notes, description, model, threads,
+   settings, bindings), and the super delegate's own clean turns change that
+   agent's setup directly. The user's own words quoted by the plugin in any
+   agent's request count the same way for the receiving agent's setup. A say
+   command, a thread or a routine run behind the request still carry nothing,
+   and the protect hook's three bans (a message to a person, publishing
+   private data, a delete that cannot be undone, each without the user's
+   grant) and its own files stay as they are.
 8. **Act on your own inside the request.** When a result leaves an obvious next
    step within what the user asked, the agent takes it instead of offering it.
    Work stopped by a model's usage limit restarts on another model.

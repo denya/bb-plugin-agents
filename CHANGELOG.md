@@ -6,6 +6,9 @@
 - `agents_routine_probe` and `bb agents routine probe` (from a worker): an agent attaches, changes or removes the probe of one of its own routines without a message from the user (technical work, owner 02.12); the routine's brief and schedule stay as they are.
 - Other agents' routines (Lead's P0): `agents_routines`, `agents_routine_save`, `agents_routine_do` and `agents_routine_probe` take `agent`. On the user's own message in one agent's chat («make X's and Y's routines stop clashing»), or on their approval relayed by another agent (a delegate, or the user's words quoted), that agent changes other agents' routines itself, with no second prompt; an owner asked that way applies the change without asking the user again. Without the user's say, another agent's routines are read-only.
 - A late answer to a routine run's ask after the run ended goes to the front desk; the run is not revived.
+- Super delegates (owner 02.12: the user manages their agents through agents). A ★ on a trusted delegate (Settings → Other agents, or `bb agents set <slug> --super-delegates …`) makes its direct request count as the user's own message for that agent: routines, standing notes, description, model, writes into the user's threads; its own front desk and workers change that agent's settings, notes, skills, picture, bindings, routes and routines directly. The setting `superDelegatesForNew` gives new agents super delegates. An agent never makes itself one; a say command, a thread or a routine run behind a request carry no super-rights.
+- The user's words quoted by the plugin in any agent's request now also change the receiving agent's description and model and reach the user's threads (they already approved routines, notes and technical work).
+- The protect hook's three bans (a message to a person, publishing private data, a delete that cannot be undone, each without the user's grant) and the outward approval check are unchanged.
 
 ## 0.5.10 — 2026-12-02
 

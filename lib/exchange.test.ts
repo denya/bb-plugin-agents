@@ -185,8 +185,9 @@ test("in an exchange turn the plugin refuses what needs the user", async () => {
   // A clean request from an agent may name the model.
   for (const pick of [{ provider: "codex" }, { model: "gpt-6.2-sol" }, { reasoning: "xhigh" }])
     expect(r("agents_task_start", pick)).toBeNull();
-  expect(r("agents_thread_send", {})).not.toBeNull();
-  expect(r("agents_route_forget", {})).not.toBeNull();
+  // Owner 02.12: the quoted user's words reach the user's own threads too.
+  expect(r("agents_thread_send", {})).toBeNull();
+  expect(r("agents_route_forget", {})).toBeNull();
   // AGT-231: the request quotes the user's own message, so a standing rule may be saved.
   expect(r("agents_remember", { target: "note" })).toBeNull();
   expect(r("agents_remember", { target: "working" })).toBeNull();

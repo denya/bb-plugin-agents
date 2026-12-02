@@ -99,7 +99,7 @@ test("(a) the user's own message: the agent changes its own description, diff ba
   expect(await identity(rt, "sandbox-lead")).toBe(ORIGINAL);
 });
 
-test("(b) the user's words quoted by the plugin in another agent's request do not count", async () => {
+test("(b) owner 02.12: the user's words quoted by the plugin in another agent's request count", async () => {
   const { rt } = await world();
   await asks(
     rt,
@@ -111,11 +111,13 @@ test("(b) the user's words quoted by the plugin in another agent's request do no
   // The quote is real and verified (it would approve technical work)…
   const { userSourceOfTurn } = await import("./delegate.ts");
   expect(userSourceOfTurn(rt, "sandbox-bot")).not.toBeNull();
-  // …yet the description changes only on the user's message in the agent's own chat.
-  expect(exchangeRefusal(rt, "sandbox-bot", "agents_self_update", {})).toContain("in your chat");
-  expect(selfUpdateRefusal(rt, "sandbox-bot")).not.toBeNull();
-  expect(await selfUpdate(rt, "sandbox-bot", EDIT)).toMatchObject({ refused: expect.any(String) });
-  expect(await identity(rt, "sandbox-bot")).toBe(ORIGINAL);
+  // Owner 02.12 (supersedes AGT-263's «never a relayed quote»): the relayed quote is the user's say.
+  expect(exchangeRefusal(rt, "sandbox-bot", "agents_self_update", {})).toBeNull();
+  expect(selfUpdateRefusal(rt, "sandbox-bot")).toBeNull();
+  expect(await selfUpdate(rt, "sandbox-bot", EDIT)).not.toMatchObject({
+    refused: expect.any(String),
+  });
+  expect(await identity(rt, "sandbox-bot")).not.toBe(ORIGINAL);
 });
 
 test("(b) no user approval: another agent, a delegate, say, a wake, a tainted turn are refused", async () => {

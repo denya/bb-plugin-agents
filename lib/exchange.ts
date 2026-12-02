@@ -14,7 +14,10 @@ import {
   delegateWorkOfTurn,
   mayCheckApproval,
   requesterOfTurn,
+  superDelegateOfTurn,
+  superDelegatesOf,
   userQuotedForNote,
+  userSayOfTurn,
   userSourceOfTurn,
 } from "./delegate.ts";
 import { tellRoute } from "./foreignEdit.ts";
@@ -568,6 +571,7 @@ export function exchangeRefusal(
       if (
         !delegate &&
         !requesterOfTurn(rt, slug) &&
+        !userSayOfTurn(rt, slug) &&
         (args.provider || args.model || args.reasoning)
       )
         return `${why}: only the user picks the model. Start the work without provider, model or reasoning.`;
@@ -588,22 +592,26 @@ export function exchangeRefusal(
     case "agents_thread_send":
     case "agents_thread_ask":
     case "agents_route_forget":
-      return `${why}: nothing goes into the user's own threads from here.`;
+      // Owner 02.12: a super delegate's request or the user's quoted words may.
+      if (userSayOfTurn(rt, slug)) return null;
+      return `${why}: nothing goes into the user's own threads from here, unless the request quotes the user's words or comes from a super delegate.`;
     case "agents_remember":
-      // AGT-231 (owner 02.12): a request quoting the user's own message may.
-      return args.target === "note" && !delegate && !userQuotedForNote(rt, slug)
-        ? `${why}: another agent cannot set a standing rule; only the user's own words can, in your chat or quoted in the request.`
+      // AGT-231 (owner 02.12): a request quoting the user's own message may; a super delegate's too.
+      return args.target === "note" && !delegate && !userSayOfTurn(rt, slug)
+        ? `${why}: another agent cannot set a standing rule; only the user's own words can, in your chat or quoted in the request, or a super delegate.`
         : null;
     case "agents_self_update":
-      // AGT-263 (Lead 02.12): only the user's own message in this agent's chat, never a relayed quote.
-      return `${why}: your description changes only on the user's own message in your chat.`;
+      // Owner 02.12 (supersedes AGT-263's «never a relayed quote»): the user's
+      // words quoted in the request, or a super delegate's request, may.
+      if (userSayOfTurn(rt, slug)) return null;
+      return `${why}: your description changes on the user's own message in your chat, their words quoted in the request, or a super delegate's request.`;
     case "agents_routine_save":
     case "agents_routine_do":
       // AGT-205: a change the user left to the agent goes from here too.
       if (tool === "agents_routine_save" && delegatedSave(rt, slug, args)) return null;
       // Lead 02.12 (P0): the user's approval relayed by a delegate or quoted
       // word for word is their say; the owner applies it without asking again.
-      if (delegate || userSourceOfTurn(rt, slug)) return null;
+      if (delegate || userSourceOfTurn(rt, slug) || superDelegateOfTurn(rt, slug)) return null;
       return `${why}: routines are made and changed on the user's own message, or on their approval relayed to you (their words quoted in the request).`;
     default:
       return null;
@@ -874,7 +882,8 @@ export async function ask(
           };
       }
       if (me.mayAsk === false) return { refused: "Asking other agents is switched off for you." };
-      if (other.mayBeAsked === false)
+      // Owner 02.12: a super delegate always reaches the agent.
+      if (other.mayBeAsked === false && !superDelegatesOf(rt, to).includes(from))
         return { refused: `«${other.name}» does not take requests from other agents.` };
       if (isSandbox(from, rt.store.get(from)) !== isSandbox(to, rt.store.get(to)))
         return { refused: `«${other.name}» cannot be asked from here.` };

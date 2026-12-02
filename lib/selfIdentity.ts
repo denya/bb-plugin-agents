@@ -9,6 +9,7 @@
  * Workers still cannot write the agents folder (protect-plugin, unchanged).
  */
 
+import { userSayOfTurn } from "./delegate.ts";
 import { turnEntry, userCommandTurn } from "./exchange.ts";
 import { sha256 } from "./ids.ts";
 import type { Runtime } from "./runtime.ts";
@@ -25,11 +26,12 @@ export interface SelfUpdateArgs {
 }
 
 const REFUSED =
-  "Refused: your description changes only on the user's own message in your chat. Show the user the change you propose (old → new); their next message can apply it.";
+  "Refused: your description changes on the user's own message in your chat, their words quoted in another agent's request, or a super delegate's request. Show the user the change you propose (old → new); their next message can apply it.";
 
 /** Why this turn may not change the agent's own description, or null when it may. */
 export function selfUpdateRefusal(rt: Runtime, slug: string): string | null {
-  return userCommandTurn(rt, slug) ? null : REFUSED;
+  // Owner 02.12: also the user's words quoted in another agent's request, or a super delegate's request.
+  return userCommandTurn(rt, slug) || userSayOfTurn(rt, slug) ? null : REFUSED;
 }
 
 /** The new text, or a reason it cannot be made. Each `old` must occur exactly once. */

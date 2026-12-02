@@ -103,6 +103,13 @@ export interface AgentJson {
    * (lib/delegate.ts). Set only by the user: the panel or the CLI, never a tool.
    */
   delegates?: string[];
+  /**
+   * Owner 02.12: the delegates (a subset of `delegates`) with super-rights: their
+   * requests count as the user's own message for this agent's setup too (model,
+   * standing notes, description, routines, settings, bindings), not only for
+   * technical work. Set by the user, or by an existing super delegate.
+   */
+  superDelegates?: string[];
   /** B-221: short area keys this agent owns (one owner per key), shown in the registry. */
   areas?: string[];
   /** B-207: this agent's notes limit in characters (default LIMITS.notes). */
@@ -723,6 +730,11 @@ export interface Settings {
   agentAsksPerDay: number;
   /** B-220: the agent that gets one line when a request's asker is gone ("" = none). */
   sinkAgent: string;
+  /**
+   * Owner 02.12: agents (names or slugs, comma-separated) every agent created
+   * from now on gets as super delegates ("" = none).
+   */
+  superDelegatesForNew: string;
   /** Optional: the user's name, given once in the front-desk seed. Empty: "the user". */
   ownerName: string;
   /** Optional extra line in every worker brief (for example a memory skill hint). */

@@ -13,6 +13,7 @@ import {
   delegateOfTurn,
   delegatesOf,
   requesterOfTurn,
+  superDelegateOfTurn,
   technicalDelegateOfTurn,
   userQuotedForNote,
 } from "./delegate.ts";
@@ -1549,7 +1550,9 @@ export async function remember(
   if (
     turnEntry(rt, slug)?.sender.kind !== "user" &&
     !delegateOfTurn(rt, slug) &&
-    !userQuotedForNote(rt, slug)
+    !userQuotedForNote(rt, slug) &&
+    // Owner 02.12: a super delegate's request counts as the user's own message.
+    !superDelegateOfTurn(rt, slug)
   )
     throw new Error(
       "Refused: a standing note needs the user's own message; this turn is a wake, another agent, another thread or the bb agents say command. Keep it in working notes or ask the user.",

@@ -1495,6 +1495,15 @@ function Delegates({ agent, others }: { agent: AgentSummary; others: readonly Ag
   const { act, line } = useAct();
   const save = (delegates: string[]) =>
     void act(() => rpc.call("agents.update", { slug: agent.slug, delegates }));
+  const supers = agent.superDelegates ?? [];
+  // Owner 02.12: a super delegate's requests count as yours in full, this agent's setup included.
+  const toggleSuper = (d: string) =>
+    void act(() =>
+      rpc.call("agents.update", {
+        slug: agent.slug,
+        superDelegates: supers.includes(d) ? supers.filter((x) => x !== d) : [...supers, d],
+      }),
+    );
   const nameOf = (slug: string) => others.find((a) => a.slug === slug)?.name ?? slug;
   const addable = others.filter((a) => !a.archived && !agent.delegates.includes(a.slug));
   return (
@@ -1504,7 +1513,8 @@ function Delegates({ agent, others }: { agent: AgentSummary; others: readonly Ag
         Their requests count as yours for technical work: changing any of this agent's work, picking
         the model, saving notes, and approving builds, reloads, deploys, pushes to your own
         repositories, your VM and your BB threads. Messages to people, payments, public posts and
-        forms on other sites still need your own yes.
+        forms on other sites still need your own yes. A super delegate (★) speaks for you in full
+        here: it may also change this agent's routines, notes, description, settings and model.
       </p>
       {agent.delegates.length ? (
         <div className="flex flex-wrap gap-1.5">
@@ -1513,6 +1523,16 @@ function Delegates({ agent, others }: { agent: AgentSummary; others: readonly Ag
               key={d}
               className="inline-flex max-w-full items-center gap-1 rounded-md border border-border px-2 py-0.5 text-xs"
             >
+              <button
+                type="button"
+                className={supers.includes(d) ? "text-foreground" : "text-muted-foreground/60"}
+                aria-label={`${supers.includes(d) ? "Take super-rights from" : "Give super-rights to"} ${nameOf(d)}`}
+                aria-pressed={supers.includes(d)}
+                title={supers.includes(d) ? "Super delegate" : "Make super delegate"}
+                onClick={() => toggleSuper(d)}
+              >
+                {supers.includes(d) ? "★" : "☆"}
+              </button>
               <span className="truncate">{nameOf(d)}</span>
               <button
                 type="button"

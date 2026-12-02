@@ -9,7 +9,7 @@ import { resolve } from "node:path";
 import { isTainted, userTurn as userEntryOfTurn } from "./ask.ts";
 import { boundAgent, listForAgent } from "./bindings.ts";
 import { computerBriefLines, ensurePlace, type PlaceForTask, whyNoComputer } from "./computer.ts";
-import { delegateOfTurn, userSourceOfTurn } from "./delegate.ts";
+import { delegateOfTurn, superDelegateOfTurn, superOver, userSourceOfTurn } from "./delegate.ts";
 import {
   boundFolders,
   findAgent,
@@ -127,7 +127,10 @@ export function userTurn(rt: Runtime, slug: string): boolean {
  */
 export function routineAuthority(rt: Runtime, slug: string): boolean {
   return (
-    userTurn(rt, slug) || delegateOfTurn(rt, slug) !== null || userSourceOfTurn(rt, slug) !== null
+    userTurn(rt, slug) ||
+    delegateOfTurn(rt, slug) !== null ||
+    superDelegateOfTurn(rt, slug) !== null ||
+    userSourceOfTurn(rt, slug) !== null
   );
 }
 
@@ -147,7 +150,8 @@ export async function onRoutinesOf<T>(
   const target = agent?.trim() ? findAgent(rt, agent) : caller;
   if (!target) throw new Error(`There is no agent called «${agent}».`);
   const other = target !== caller;
-  if (other && write && !routineAuthority(rt, caller))
+  // Owner 02.12: a super delegate of the target changes its routines as the user would.
+  if (other && write && !routineAuthority(rt, caller) && !superOver(rt, caller, target))
     throw new Error(
       "Another agent's routines change on the user's own message, or on their approval relayed by another agent. Ask that agent with agents_ask, quoting the user's words.",
     );

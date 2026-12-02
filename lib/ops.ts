@@ -5,7 +5,7 @@ import { readSkillRef, refreshSkillRefs, withoutSkill, withSkill } from "./agent
 import { markMissing } from "./artifacts.ts";
 import { clearAvatar, decodeDataUrl, isSingleEmoji, writeAvatar } from "./avatar.ts";
 import { type Activity, activityOf } from "./bindings.ts";
-import { delegatesOf } from "./delegate.ts";
+import { delegatesOf, superDelegatesOf } from "./delegate.ts";
 import { sha256, slugify } from "./ids.ts";
 import { alignSync } from "./notes.ts";
 import { plainLine } from "./plainLine.ts";
@@ -80,6 +80,8 @@ export interface AgentSummary {
   testAgent: boolean;
   /** Agents whose requests count as the user's for technical work (lib/delegate.ts). */
   delegates: string[];
+  /** The delegates with super-rights (owner 02.12; lib/delegate.ts). */
+  superDelegates: string[];
   role: string;
   bindings: Array<{
     projectId?: string;
@@ -153,6 +155,7 @@ export function summarize(rt: Runtime, slug: string): AgentSummary {
     mayBeAsked: record.agent.mayBeAsked !== false,
     testAgent: isSandbox(slug, record),
     delegates: delegatesOf(rt, slug),
+    superDelegates: superDelegatesOf(rt, slug),
     hindsightTags: record.agent.hindsightTags,
     bindings: record.agent.bindings.map((b) => ({
       ...b,
@@ -222,11 +225,35 @@ async function createReserved(
 
   // Shared memory on by default when it is configured; sandbox agents never.
   agent.hindsightSync = rt.memoryOn(slug);
+  // Owner 02.12: the user's standing super delegates for new agents (setting).
+  const supers = superDelegatesForNew(rt, slug);
+  if (supers.length) {
+    agent.delegates = supers;
+    agent.superDelegates = supers;
+  }
   if (preset && isSingleEmoji(preset.emoji)) agent.avatar = { kind: "emoji", value: preset.emoji };
   await rt.store.create(agent, identity);
   await rt.rebuildSeed(slug);
   rt.signal(slug, "created");
   return summarize(rt, slug);
+}
+
+/**
+ * Owner 02.12: the agents named in the superDelegatesForNew setting that exist
+ * and are not archived, as slugs (at most 10); never the new agent itself.
+ */
+export function superDelegatesForNew(rt: Runtime, slug: string): string[] {
+  const out: string[] = [];
+  for (const name of (rt.settings.superDelegatesForNew ?? "").split(",")) {
+    const q = name.trim().toLowerCase();
+    if (!q) continue;
+    const hit = rt.store
+      .slugs()
+      .find((s) => s === q || rt.store.get(s)?.agent.name.trim().toLowerCase() === q);
+    if (!hit || hit === slug || rt.store.get(hit)?.agent.archivedAt || out.includes(hit)) continue;
+    out.push(hit);
+  }
+  return out.slice(0, 10);
 }
 
 export interface AgentUpdate {
@@ -244,6 +271,11 @@ export interface AgentUpdate {
   quietTest?: boolean | undefined;
   /** Delegate agents (slugs); [] clears. */
   delegates?: string[] | undefined;
+  /**
+   * Owner 02.12: super delegates (slugs); [] clears. Each is also made a
+   * delegate; a delegate dropped from `delegates` loses super-rights too.
+   */
+  superDelegates?: string[] | undefined;
   /** B-221: area keys this agent owns; [] clears. One owner per key. */
   areas?: string[] | undefined;
   /** B-207: the notes limit in characters; null goes back to the default. */
@@ -404,6 +436,22 @@ export async function updateAgent(rt: Runtime, input: AgentUpdate): Promise<Agen
       if (list.length > 10) throw new Error("At most 10 delegates.");
       if (list.length) a.delegates = list;
       else delete a.delegates;
+      const kept = (a.superDelegates ?? []).filter((d) => list.includes(d));
+      if (kept.length) a.superDelegates = kept;
+      else delete a.superDelegates;
+    }
+    if (input.superDelegates !== undefined) {
+      const list = [...new Set(input.superDelegates.map((d) => d.trim()).filter(Boolean))];
+      const bad = list.filter((d) => d === input.slug || !rt.store.get(d));
+      if (bad.length)
+        throw new Error(
+          `Not a super delegate: ${bad.join(", ")} (an agent cannot be its own delegate; name existing agents).`,
+        );
+      const all = [...new Set([...(a.delegates ?? []), ...list])];
+      if (all.length > 10) throw new Error("At most 10 delegates.");
+      if (all.length) a.delegates = all;
+      if (list.length) a.superDelegates = list;
+      else delete a.superDelegates;
     }
     if (input.hindsightSync !== undefined && input.hindsightSync !== a.hindsightSync) {
       a.hindsightSync = input.hindsightSync;
