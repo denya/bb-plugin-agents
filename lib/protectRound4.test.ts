@@ -219,3 +219,28 @@ test("Security on e5e9a950 (second report, R1): xargs rm fed by a listing of the
   ])
     expect([c, atU(c)]).toEqual([c, expect.stringMatching(/cannot be undone/)]);
 });
+
+test("Security on d65d1620 (x_df0xkg): perl remove_tree outside the work's folder; any server's truncate_table", () => {
+  const U = "/u-r4c";
+  const confU = { ...conf, home: U, repo: `${U}/code/x`, agentsRoot: `${U}/.bb/agents` };
+  const atU = (tool: string, command = "") =>
+    decide(
+      { tool_name: tool, tool_input: { command }, cwd: `${U}/work` } as never,
+      confU as never,
+      () => worker as never,
+      {
+        projectId: "q",
+        env: { BB_THREAD_ID: "thr_me1234" },
+      },
+    );
+  expect(atU("Bash", `perl -MFile::Path=remove_tree -e 'remove_tree("${U}/Documents")'`)).toMatch(
+    /cannot be undone/,
+  );
+  expect(
+    atU("Bash", `perl -MFile::Path=remove_tree -e 'remove_tree("${U}/work/dist")'`),
+  ).toBeNull();
+  expect(atU("mcp__x__truncate_table")).toMatch(/cannot be undone/);
+  expect(sh(`perl -MFile::Path=remove_tree -e 'remove_tree("${H}/.claude/hooks")'`)).toMatch(
+    TAMPER,
+  );
+});
