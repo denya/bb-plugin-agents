@@ -337,10 +337,25 @@ test("a super delegate's request begun by a say command, a thread or a routine r
   }
 });
 
-test("self-promotion: a user's command behind a thread never lets its agent name itself a delegate", async () => {
+test("self-promotion: on the user's own command an agent may name itself another agent's delegate (P0, owner 02.12)", async () => {
   const { rt, store } = await world();
-  // The user's own fresh message in OTHER's chat started this work (about something else).
-  const turn = await userTurn(store, OTHER, "почини мне рутину");
+  // Without the user's command behind the work, an agent never names itself.
+  store.require(OTHER).tasks.tasks.push({
+    ref: "t_ow0000",
+    title: "no command",
+    state: "running",
+    revision: 1,
+    threadId: "thr_other_bare",
+  } as never);
+  expect(() => refuseSelfPromotion(rt, "thr_other_bare", TARGET, [OTHER])).toThrow(
+    /never makes itself/,
+  );
+  expect(() => refuseSelfPromotion(rt, "thr_other_bare", TARGET, ["", "Other"])).toThrow(
+    /never makes itself/,
+  );
+  expect(() => refuseSelfPromotion(rt, "thr_other_bare", TARGET, [PLAIN])).not.toThrow();
+  // The user's own fresh message in OTHER's chat started this work: Lead's case.
+  const turn = await userTurn(store, OTHER, "сделай себя делегатом всех агентов");
   store.require(OTHER).tasks.tasks.push({
     ref: "t_ow0001",
     title: "fix",
@@ -352,14 +367,9 @@ test("self-promotion: a user's command behind a thread never lets its agent name
   await expect(
     refuseFromAgentWork(rt, "thr_other_worker", "An agent's settings", TARGET),
   ).resolves.toBeUndefined();
-  expect(() => refuseSelfPromotion(rt, "thr_other_worker", TARGET, [OTHER])).toThrow(
-    /never makes itself/,
-  );
-  expect(() => refuseSelfPromotion(rt, "thr_other_worker", TARGET, ["", "Other"])).toThrow(
-    /never makes itself/,
-  );
-  expect(() => refuseSelfPromotion(rt, "thr_other_worker", TARGET, [PLAIN])).not.toThrow();
-  // The super delegate's own worker may.
+  expect(() => refuseSelfPromotion(rt, "thr_other_worker", TARGET, [OTHER])).not.toThrow();
+  expect(() => refuseSelfPromotion(rt, "thr_other_worker", TARGET, ["", "Other"])).not.toThrow();
+  // The super delegate's own worker may, as before.
   store.require(CHIEF).tasks.tasks.push({
     ref: "t_cw0002",
     title: "set up",

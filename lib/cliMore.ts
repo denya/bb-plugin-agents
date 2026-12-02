@@ -100,9 +100,11 @@ export function superThread(rt: Runtime, threadId: string | undefined, target: s
 }
 
 /**
- * Owner 02.12: from a plugin thread, an agent's delegates change only from a
- * thread of an existing super delegate of it, or with the user's command behind
- * the thread when the caller's own agent is not among the names.
+ * Owner 02.12: from a plugin thread, an agent's delegates change from a thread
+ * of an existing super delegate of it, or with the user's own command behind the
+ * thread — then the caller's agent may name itself too (P0, owner 02.12: any
+ * agent configures any agent on the user's word; Lead becomes every agent's
+ * delegate). Without either, an agent never names itself.
  */
 export function refuseSelfPromotion(
   rt: Runtime,
@@ -110,7 +112,7 @@ export function refuseSelfPromotion(
   target: string,
   lists: readonly string[],
 ): void {
-  if (superThread(rt, threadId, target)) return;
+  if (superThread(rt, threadId, target) || userCommandBehind(rt, threadId)) return;
   const me = threadAgent(rt, threadId).agent;
   const named = lists
     .join(",")
