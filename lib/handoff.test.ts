@@ -88,10 +88,13 @@ async function world(handoff: string, ownWork = false) {
   );
   const notices = () =>
     rt.store.view(DES).filter((e): e is NoticeEntry => e.kind === "notice") as NoticeEntry[];
+  // A redirect counts its metric before its notice lands (after the return is
+  // queued), so only a quiet stay ends the wait on the metric alone; under a
+  // loaded full run the notice came later than the wait (0.4.3 flake).
   await waitFor(
     () =>
       notices().some((n) => /passed to|goes back to|stays here/.test(n.text)) ||
-      metrics.some((m) => m.kind === "refusal"),
+      metrics.some((m) => m.kind === "refusal" && (m as { reason?: string }).reason !== "redirect"),
   );
   return { rt, task, notices, metrics };
 }
