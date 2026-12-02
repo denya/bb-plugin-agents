@@ -4937,10 +4937,11 @@ export function runHook(
   const thread = env.BB_THREAD_ID ?? "";
   if (!thread) return { code: 0 };
   let input: HookInput = {};
+  let unreadable = false;
   try {
     input = JSON.parse(raw) as HookInput;
   } catch {
-    return { code: 2, err: "Denied by protect-plugin: unreadable hook input." };
+    unreadable = true;
   }
   let conf: Conf & { bb: string; whoDir: string };
   try {
@@ -4961,6 +4962,16 @@ export function runHook(
     if (!cached) cached = { w: (lookupWho ?? ((c, t) => lookup(c.bb, t, c.whoDir)))(conf, thread) };
     return cached.w;
   };
+  // Security on c5267882 (low, R2): unreadable input is denied only after the thread is
+  // known — the user's ordinary thread passes.
+  if (unreadable) {
+    let w: Who | null = null;
+    try {
+      w = who();
+    } catch {}
+    if (w && !w.agent && !w.routineOrigin) return { code: 0 };
+    return { code: 2, err: "Denied by protect-plugin: unreadable hook input." };
+  }
   let res: ReturnType<typeof decision>;
   try {
     res = decision(input, conf, who, { projectId: env.BB_PROJECT_ID ?? "", env });
