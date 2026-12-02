@@ -31,6 +31,7 @@ import {
 } from "./exchange.ts";
 import { sourceLines } from "./find.ts";
 import { findFollowupTarget, followupRefusal } from "./followup.ts";
+import { banItems } from "./grants.ts";
 import { newTaskRef } from "./ids.ts";
 import { conversationLanguage, detectLanguage, languageOf } from "./language.ts";
 import {
@@ -59,7 +60,7 @@ import {
   isSandbox,
   type Runtime,
 } from "./runtime.ts";
-import { foldLookalikes, maskSecrets, scrub } from "./scrub.ts";
+import { maskSecrets, scrub } from "./scrub.ts";
 import { resolveSidebarSection, showInSection } from "./sidebarSection.ts";
 import { mattersTable, openMatters, recentTable, recentTasks, taskTable } from "./stateblock.ts";
 import { close, requeue, revive, reviveForFollowup, stopLive, stopUnstarted } from "./taskLife.ts";
@@ -326,17 +327,13 @@ export function behalfLine(rt: Runtime, slug: string, why?: string): string {
     .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ")
     .replace(/\s+/g, " ")
     .trim();
-  // Security's review of 0.5.0: checked after folding look-alikes, with more phrases.
-  const reason =
-    /on whose behalf|authori[sz]|outside actions|result language|approv|permi[st]|status:|files:|sources:|consent/.test(
-      foldLookalikes(cleaned),
-    ) || /одобр|разреш|соглас|полномоч/i.test(cleaned.normalize("NFKC"))
-      ? ""
-      : [...cleaned]
-          .slice(0, 200)
-          .join("")
-          .replace(/[«»]/g, '"')
-          .replace(/[.\s]+$/, "");
+  // P0 (Lead 02.12 14:13): the reason passes as written, in any language (an
+  // approval in it is quoted, never dropped); it is labelled as the desk's words.
+  const reason = [...cleaned]
+    .slice(0, 200)
+    .join("")
+    .replace(/[«»]/g, '"')
+    .replace(/[.\s]+$/, "");
   return `On whose behalf: ${who}.${reason ? ` Why, as the front desk put it: «${reason}».` : ""}`;
 }
 
@@ -485,11 +482,12 @@ export async function startTask(
   // AGT-133: no new work under the emergency pause.
   const paused = pauseReason(rt, slug);
   if (paused) throw new Error(`Refused: ${paused}.`);
-  await approveForTurn(rt, slug, args.authorised);
+  // AGT-268: only items that name a ban (people, publish, destroy) need approval.
+  await approveForTurn(rt, slug, banItems(args.authorised));
   // AGT-103: the approval check lets the queue go; the pause may have come meanwhile.
   const pausedSince = pauseReason(rt, slug);
   if (pausedSince) throw new Error(`Refused: ${pausedSince}.`);
-  assertMayAuthorise(rt, slug, args.authorised);
+  assertMayAuthorise(rt, slug, banItems(args.authorised));
   const record = rt.store.require(slug);
   // B-200 (Security's audit H5): the write path is checked before anything
   // starts, a matter's successor or follow-up included.
@@ -782,7 +780,7 @@ export async function tellTask(
 ): Promise<{ state: string; note?: string }> {
   // Approvals travel on a follow-up only from the user's own message, never from a
   // wake (it could move one task's approval to another).
-  await approveForTurn(rt, slug, args.authorised);
+  await approveForTurn(rt, slug, banItems(args.authorised));
   // 0.3.2 (Security, critical): whatever path reaches here (a tool call, a
   // matter's next use), routine lineage never steers code work outside the
   // folders bound to the routine's agent.
@@ -792,9 +790,9 @@ export async function tellTask(
     if (ban) throw new Error(ban);
   }
   if (
-    args.authorised?.length &&
+    banItems(args.authorised).length &&
     turnEntry(rt, slug)?.sender.kind !== "user" &&
-    !approvedInTurn(rt, slug, args.authorised)
+    !approvedInTurn(rt, slug, banItems(args.authorised))
   )
     throw new Error(
       "Refused: this turn is not the user's own message, so a follow-up cannot carry outside actions. Send it without `authorised`, or ask the user.",

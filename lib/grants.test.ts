@@ -1,0 +1,43 @@
+// AGT-268 (owner 02.12): only items naming a ban need the user's approval.
+import { expect, test } from "bun:test";
+import { parseWho } from "../scripts/protect-plugin.ts";
+import { fakeRuntime } from "./fakes.ts";
+import { banItems, grantOfItem, grantsOfItems } from "./grants.ts";
+import { assertMayAuthorise } from "./tasks.ts";
+
+test("AGT-268: items are classified in Russian and English; technical work names no ban", () => {
+  expect(grantOfItem("создай/отредактируй карточки задач BB")).toBeNull();
+  expect(grantOfItem("clean up old VMs with utmctl")).toBeNull();
+  expect(grantOfItem("отправь Марте письмо")).toBe("people");
+  expect(grantOfItem("reply to the school in Telegram")).toBe("people");
+  expect(grantOfItem("удали старые VM")).toBe("destroy");
+  expect(grantOfItem("publish the package to npm")).toBe("publish");
+  expect(grantOfItem("pay the 300 € invoice")).toBe("people");
+  expect(grantOfItem("оплати счёт")).toBe("people");
+  expect(grantsOfItems(["создай карточки", "send the draft to Anna"])).toEqual(["people"]);
+  expect(banItems(["создай карточки", " ", "удали черновики"])).toEqual(["удали черновики"]);
+});
+
+test("AGT-268: technical items pass from a turn that is not the user's own (a relay)", async () => {
+  const { rt } = await fakeRuntime({});
+  // No turn entry: the old rule refused any authorised item here.
+  expect(() =>
+    assertMayAuthorise(rt, "s", banItems(["создай/отредактируй карточки задач BB"])),
+  ).not.toThrow();
+  expect(() => assertMayAuthorise(rt, "s", banItems(["отправь письмо клиенту"]))).toThrow(
+    /Refused/,
+  );
+});
+
+test("AGT-268: the hook reads grants from thread-agent", () => {
+  const w = parseWho(
+    JSON.stringify({
+      agent: "x",
+      pluginTeam: false,
+      routineOrigin: false,
+      userApproved: true,
+      grants: ["people", "bogus"],
+    }),
+  );
+  expect((w as { grants?: string[] }).grants).toEqual(["people"]);
+});

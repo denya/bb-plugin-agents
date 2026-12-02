@@ -12,6 +12,7 @@ import {
   routineRootOf,
   turnRoutineRoot,
 } from "./exchange.ts";
+import { type Grant, grantsOfItems } from "./grants.ts";
 import { expandTilde } from "./probe-sources.ts";
 import type { Runtime } from "./runtime.ts";
 
@@ -32,6 +33,8 @@ export type ThreadAgent = {
    * check of their quoted words): it may run commands outside the sandbox.
    */
   userApproved: boolean;
+  /** AGT-268: the bans the user's approval covers for this work (people/publish/destroy). */
+  grants: Grant[];
 };
 
 export function threadAgent(rt: Runtime, threadId: string): ThreadAgent {
@@ -41,6 +44,7 @@ export function threadAgent(rt: Runtime, threadId: string): ThreadAgent {
   let frontDesk = false;
   let root: string | null = null;
   let approved = false;
+  let grants: Grant[] = [];
   for (const s of rt.store.slugs()) {
     const r = rt.store.get(s);
     if (!r) continue;
@@ -51,6 +55,7 @@ export function threadAgent(rt: Runtime, threadId: string): ThreadAgent {
         routine = routineOrigin(task);
         if (routine) root = routineRootOf(s, task);
         approved = !routine && (task.authorised ?? []).some((a) => a.trim().length > 0);
+        grants = grantsOfItems(task.authorised ?? []);
       }
       break;
     }
@@ -80,5 +85,6 @@ export function threadAgent(rt: Runtime, threadId: string): ThreadAgent {
           .filter(Boolean)
       : [],
     userApproved: approved && !routine,
+    grants,
   };
 }

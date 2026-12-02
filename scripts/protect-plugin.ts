@@ -35,7 +35,10 @@
 // agents) and is not held to one plain command; a truly read-only command and a
 // sed/grep pattern are never blocked or read as a path, for anyone;
 // the owner's threads with no agent in the plugin's own project. Whose thread it is
-// comes from `bb agents thread-agent` on every call, never a cache; no answer = deny.
+// comes from `bb agents thread-agent` on every call. P0 (02.12): while another worker
+// reloads the plugin that call fails for a while; the hook then asks again, and if it
+// still has no answer it uses the last answer it had for this very thread (at most
+// 24 h old) with no user approval in it. No answer ever for this thread = deny.
 // It only allows (exit 0) or denies (exit 2 with a reason); it never asks. AGT-211:
 // a routine run's read of a message source (sqlite3 -readonly on an archive of the
 // setting telegramArchives, gws Gmail reads, exact Telegram/Gmail/WhatsApp read
@@ -44,7 +47,15 @@
 // bb path from it; no environment variable overrides them (tests call decide()).
 
 import { spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 
@@ -65,6 +76,8 @@ export type Who = {
    * commands outside the sandbox. Never for routine lineage.
    */
   userApproved?: boolean;
+  /** AGT-268: the bans the user's approval covers. */
+  grants?: ("people" | "publish" | "destroy")[];
 };
 export type Conf = {
   home: string;
@@ -1531,7 +1544,8 @@ export function strictProblem(raw: string, joins = false): string | null {
 // ----- Lead 0.4.2: the allowlist for routines and non-team workers near the plugin ----
 
 /** Every word of an allowed command: plain letters, digits and _./:=@- only. */
-const PLAIN_WORD = /^[A-Za-z0-9_./:=@-]+$/;
+// P0 (Lead 02.12 14:13): letters and digits of any script, not only Latin.
+const PLAIN_WORD = /^[\p{L}\p{M}\p{N}_./:=@-]+$/u;
 
 /** Read-only git subcommands, each with a check of its arguments (null: fine). */
 const STRICT_GIT: Record<string, (a: string[]) => string | null> = {
@@ -1672,7 +1686,7 @@ export function quotedAsk(
   guarded: readonly string[] = STATIC_MARKERS,
 ): string | null {
   const m =
-    /^bb[ \t]+agents[ \t]+ask[ \t]+([A-Za-z0-9_./:=@-]+|'[\p{L}\p{N}][\p{L}\p{N} _.-]*(?<! )')[ \t]+'([^']*)'$/u.exec(
+    /^bb[ \t]+agents[ \t]+ask[ \t]+([\p{L}\p{N}_./:=@-]+|'[\p{L}\p{N}][\p{L}\p{N} _.-]*(?<! )')[ \t]+'([^']*)'$/u.exec(
       line,
     );
   if (!m) return "bb agents ask with quotes other than one '<text>' at the end";
@@ -1689,10 +1703,9 @@ export function quotedAsk(
   // (U+202E, zero-width, U+2028) that make a request read other than it is.
   if (/[\\"\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(text))
     return "bb agents ask with a backslash, double quote or control or format character in its text";
-  if (DECODERS.test(text)) return "bb agents ask with a decoder in its text";
-  // The sensitive check stays on the text: no guarded place named in it.
-  const named = guardedIn(text, guarded);
-  if (named) return `bb agents ask naming a guarded place (${named})`;
+  // P0 (Lead 02.12 14:13): the text is data in any language; it is not checked for
+  // words (guarded places, decoders): the receiver's own guards judge what it does.
+  void guarded;
   return null;
 }
 
@@ -1718,15 +1731,6 @@ export function allowProblem(raw: string, guarded?: readonly string[]): string |
         .some((w) => w.startsWith("-") && w !== "--json")
     )
       return "bb agents ask with a flag other than --json";
-    // Security's 0.5.0 review (medium): the plain form names no guarded place either.
-    const named = guardedIn(
-      line
-        .split(/[ \t]+/)
-        .slice(4)
-        .join(" "),
-      guarded ?? STATIC_MARKERS,
-    );
-    if (named) return `bb agents ask naming a guarded place (${named})`;
   }
   const words = line.split(/[ \t]+/);
   const odd = words.find((w) => !PLAIN_WORD.test(w));
@@ -2558,6 +2562,9 @@ export function bashTarget(
 ): Target[] {
   // Owner 02.12 07:51: a truly read-only command is never blocked, for anyone.
   if (readOnlyProblem(raw) === null) return [];
+  // P0 (Lead 02.12 14:13): one well-formed `bb agents ask <agent> <text>` only
+  // sends a message; its text is data in any language, never a path to guard.
+  if (/^\s*bb[ \t]+agents[ \t]+ask[ \t]/.test(raw) && allowProblem(raw) === null) return [];
   // AGT-211: a read of a message source (Telegram archive, Gmail through gws).
   // Only routine lineage takes this path (verdict); any other caller is judged
   // by the ordinary checks it carries (Security re-check of 19b67b1c, high).
@@ -3245,66 +3252,77 @@ function gitControlled(c: string, home: string): boolean {
 }
 
 /** The deny reason for this thread, or null to allow. */
+/** AGT-266: the only three things the hook stops (Architect's design, decision 1). */
+export type Ban = "people" | "publish" | "destroy";
+
+/** Deletes that cannot be undone (recoverable trash, drafts and reactions are not). */
+const BAN_DESTROY = /(^|[_-])(delete|purge|wipe|destroy|erase|drop|truncate)(s|es)?([_-]|$)/i;
+const BAN_OK = /(^|[_-])(clear_draft|remove_reaction|delete_draft)([_-]|$)/i;
+
+/** AGT-266: which of the three bans a call hits (null: none; everything else passes). */
+export function banOf(t: Target): Ban | null {
+  if (t.kind !== "send") return null;
+  if (t.what === GIT_DIR_WRITE || t.what.startsWith(BB_ESCAPE_WHAT)) return null;
+  if (t.what.startsWith("mcp__")) {
+    if (!mcpPeople(t.what)) return null;
+    const raw = (/^mcp__.+?__(.+)$/.exec(t.what)?.[1] ?? "").replace(/([a-z0-9])([A-Z])/g, "$1_$2");
+    if (BAN_OK.test(raw)) return null;
+    if (BAN_DESTROY.test(raw)) return "destroy";
+    if (
+      /(^|[_-])trash|archive|remove|clear|cancel|invalidate|unlink([_-]|$)/i.test(raw) &&
+      !PEOPLE_WORDS.test(raw)
+    )
+      return null;
+    if (ESCAPE_WORDS.test(raw) && !PEOPLE_WORDS.test(raw)) return null;
+    return "people";
+  }
+  if (/^(npm|pnpm|yarn|bun|cargo|uv|poetry|twine|gem) (publish|upload|push)$/.test(t.what))
+    return "publish";
+  return bashPeople(t.what) ? "people" : null;
+}
+
+/** AGT-266: the tamper zone — editing it would switch the three bans off. */
+const TAMPER =
+  /\.claude\/hooks\/protect-plugin|\.claude\/settings(\.local)?\.json|\.bb\/agents-work\/threads/;
+
+/** The bans a thread's work may pass: its grants, or (one release) every ban on old approval. */
+function grantsOf(who: Who | null): Ban[] {
+  if (!who) return [];
+  const g = (who as Who & { grants?: unknown }).grants;
+  if (Array.isArray(g))
+    return g.filter((x): x is Ban => x === "people" || x === "publish" || x === "destroy");
+  return who.userApproved ? ["people", "publish", "destroy"] : [];
+}
+
+/**
+ * AGT-266 (owner 02.12, Architect's design §5): tamper → deny; a ban without a
+ * matching grant → deny; everything else passes, in any language, outside the
+ * sandbox or not, whoever's thread it is (a failed lookup only means no grants).
+ */
 export function verdict(
   t: Target,
   who: Who | null,
-  env: { projectId: string },
-  conf: Conf,
+  _env: { projectId: string },
+  _conf: Conf,
 ): string | null {
-  // AGT-211: reading a message source. Routine work opens only the archives the
-  // setting telegramArchives names; other work was never held here.
   if (t.kind === "read") {
-    // A routine's read of an archive of telegramArchives (or an exact MCP read) is fine.
-    if (who?.routineOrigin && (!t.db || archiveAllowed(t.db, who.readArchives ?? [], conf.home)))
-      return null;
-    // Otherwise exactly the checks of a direct request (an MCP read had none).
     for (const o of t.ordinary ?? []) {
-      const why = verdict(o, who, env, conf);
+      const why = verdict(o, who, _env, _conf);
       if (why) return why;
     }
     return null;
   }
-  if (!who) return "the plugin could not tell whose thread this is, so a guarded step is denied";
-  // Lead 0.4.2: routines, and non-team workers near bb or a guarded place, run
-  // one plain command; the owner's own threads and the plugin team are not held to it.
-  // Owner 02.12 10:22: routine lineage is held to the same strict form as the
-  // agent's direct work (no extra one-plain-command rule for routines).
-  if (t.kind === "strict") {
-    if (t.teamOk && who.routineOrigin && who.pluginTeam && repoInRoutineFolders(who, conf))
-      return null;
-    if (!who.pluginTeam && who.agent && t.sensitive)
-      return `near bb or the plugin a command runs plain, with no ${t.what}`;
-    return null;
-  }
-  // Code work in the repository by a plugin-team routine bound to its root.
-  if (t.routineCode && who.routineOrigin && who.pluginTeam && repoInRoutineFolders(who, conf))
-    return null;
-  // Owner 02.12 10:22: routine lineage sends, opens, logs in, clicks and runs as a
-  // direct request does; only a message to another person or a delete stays denied.
-  if (t.kind === "send") {
-    const people = who.routineOrigin ? routineDenied(t) : null;
-    return people
-      ? `a routine run (or work it started) never writes to people or deletes the user's data without the user's yes (${people}); save a draft and put it in the result`
-      : null;
-  }
-  if (who.routineOrigin && (t.kind === "zone" || t.kind === "unsandboxed")) {
-    // A plugin-team routine bound to the repository (or a worktree) root may change
-    // the repository and its worktrees; nothing else, and never outside the sandbox.
-    if (t.kind === "zone" && t.zone === "repo" && who.pluginTeam && repoInRoutineFolders(who, conf))
-      return null;
-    return `routine work never changes the plugin or agent configuration (${t.what})`;
-  }
-  if (who.pluginTeam) return null;
-  // AGT-231: work the user approved runs outside the sandbox as they asked.
-  if (t.kind === "unsandboxed" && who.userApproved && !who.routineOrigin) return null;
-  if (!who.agent) {
-    // The owner's own threads: the plugin's project may change it; scripts are theirs.
-    if (t.kind === "unsandboxed") return null;
-    if (conf.project && env.projectId === conf.project) return null;
-  }
-  return t.kind === "unsandboxed"
-    ? `${t.what}: run it inside the sandbox, or, when the user approved this work, have the agent start it with that approval in \`authorised\` (work with an approval runs outside the sandbox)`
-    : `plugin-team work only (${who.agent ?? "no agent"}: ${t.what})`;
+  if (t.kind === "zone" && TAMPER.test(t.what))
+    return `the protect hook and its records stay as they are (${t.what}); ask the user to change them`;
+  const ban = banOf(t);
+  if (!ban || grantsOf(who).includes(ban)) return null;
+  const what =
+    ban === "people"
+      ? "a message to a person"
+      : ban === "publish"
+        ? "publishing to a public place"
+        : "a delete that cannot be undone";
+  return `${what} needs the user's own yes (${t.what}); save a draft and ask the user`;
 }
 
 /**
@@ -3349,7 +3367,7 @@ export function decision(
 // ----- main --------------------------------------------------------------------------
 
 /** Fixed configuration: protect-plugin.conf next to this file; no environment overrides. */
-export function readConf(path: string, home: string): Conf & { bb: string } {
+export function readConf(path: string, home: string): Conf & { bb: string; whoDir: string } {
   const v: Record<string, string> = {};
   if (existsSync(path))
     for (const line of readFileSync(path, "utf8").split("\n")) {
@@ -3375,6 +3393,8 @@ export function readConf(path: string, home: string): Conf & { bb: string } {
     agentsRoot: v.PROTECT_AGENTS_ROOT || join(home, ".bb", "agents"),
     worktrees,
     bb: v.PROTECT_BB || "bb",
+    // P0: where the last thread→agent answers are kept; set to "" to keep none.
+    whoDir: v.PROTECT_WHO_DIR ?? join(home, ".bb", "protect-plugin-who"),
   };
 }
 
@@ -3396,18 +3416,83 @@ export function parseWho(stdout: string): Who | null {
       routineFolders: folders,
       readArchives: archives,
       userApproved: j.userApproved === true,
+      ...(Array.isArray((j as { grants?: unknown }).grants)
+        ? {
+            grants: (j as { grants: unknown[] }).grants.filter(
+              (g): g is Ban => g === "people" || g === "publish" || g === "destroy",
+            ),
+          }
+        : {}),
     };
   } catch {
     return null;
   }
 }
 
-function lookup(bb: string, thread: string): Who | null {
-  const r = spawnSync(bb, ["agents", "thread-agent", thread, "--json"], {
-    encoding: "utf8",
-    timeout: 20_000,
-  });
-  return parseWho(r.stdout ?? "");
+/** How long a remembered answer may stand in for a failed lookup. */
+export const WHO_FALLBACK_MS = 24 * 60 * 60 * 1000;
+
+const whoFile = (dir: string, thread: string): string | null =>
+  dir && /^thr_[A-Za-z0-9]{4,40}$/.test(thread) ? join(dir, `${thread}.json`) : null;
+
+/** Keeps the last live answer for a thread (best effort; a failure changes nothing). */
+export function rememberWho(dir: string, thread: string, who: Who, now = Date.now()): void {
+  const file = whoFile(dir, thread);
+  if (!file) return;
+  try {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    writeFileSync(file, JSON.stringify({ at: now, who }), { mode: 0o600 });
+  } catch {}
+}
+
+/**
+ * The remembered answer for this thread when the live one failed: at most
+ * WHO_FALLBACK_MS old, and never carrying the user's approval (that is checked live).
+ */
+export function recallWho(dir: string, thread: string, now = Date.now()): Who | null {
+  const file = whoFile(dir, thread);
+  if (!file) return null;
+  try {
+    const j = JSON.parse(readFileSync(file, "utf8")) as { at?: number; who?: unknown };
+    if (typeof j.at !== "number" || now - j.at > WHO_FALLBACK_MS || now < j.at) return null;
+    const who = parseWho(JSON.stringify(j.who));
+    return who ? { ...who, userApproved: false, grants: [] } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Blocks the hook for ms (no busy loop). */
+const pause = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+/**
+ * P0 (02.12): asks bb who the thread is; while the plugin reloads that fails, so it
+ * asks up to `tries` times, then falls back to the remembered answer for the thread.
+ */
+export function lookup(
+  bb: string,
+  thread: string,
+  dir: string,
+  tries = 3,
+  waitMs = 1500,
+): Who | null {
+  // All tries together stay well inside the hook's own 30 s timeout.
+  const end = Date.now() + 20_000;
+  for (let i = 0; i < tries; i++) {
+    if (i) pause(waitMs);
+    const left = end - Date.now();
+    if (left < 1000) break;
+    const r = spawnSync(bb, ["agents", "thread-agent", thread, "--json"], {
+      encoding: "utf8",
+      timeout: Math.min(left, i === 0 ? 15_000 : 5_000),
+    });
+    const who = parseWho(r.stdout ?? "");
+    if (who) {
+      rememberWho(dir, thread, who);
+      return who;
+    }
+  }
+  return recallWho(dir, thread);
 }
 
 if (import.meta.main) {
@@ -3422,7 +3507,7 @@ if (import.meta.main) {
     process.exit(2);
   }
   const conf = readConf(join(import.meta.dir, "protect-plugin.conf"), home);
-  const { deny: why, allow } = decision(input, conf, () => lookup(conf.bb, thread), {
+  const { deny: why, allow } = decision(input, conf, () => lookup(conf.bb, thread, conf.whoDir), {
     projectId: process.env.BB_PROJECT_ID ?? "",
     env: process.env,
   });

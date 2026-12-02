@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.9 — 2026-12-02
+
+- Workers always run in auto mode (AGT-265): the worker permission setting offers only auto, and a stored accept-edits reads as auto.
+- AGT-268 (owner 02.12): an approval is needed only for what reaches a person, publishes or deletes for good; technical work («create/edit task cards», a VM cleanup) passes from any turn, relayed or not, and is shown in the brief as information. The hook gets exactly those grants for the work.
+- AGT-266 (owner 02.12, Architect's design): the protect hook stops exactly three things — a message to a person, publishing to a public place, a delete that cannot be undone — each unless the work has the user's grant, plus edits of the hook itself and Claude's settings. Everything else passes for every agent: the plugin's code, agents' configuration, any language, scripts outside the sandbox, routine runs; a failed lookup of the thread blocks only the three bans.
+- P0 (Lead 02.12): a lost thread→agent binding never blocks a live thread: while another worker reloads the plugin the protect hook asks again and then uses that thread's last answer (at most 24 h old, without the user's approval).
+- P0 (Lead 02.12): text in any language passes — `bb agents ask` takes Cyrillic and other scripts quoted or plain, its text is never checked for words or paths, and the reason in a worker brief passes as written (an approval in it is quoted, not dropped). Work the user approved is not held to the sandbox or the one-plain-command form (routine runs included); the plugin's code and the agents' configuration stay the plugin team's; what stays: no message to another person from routine work without the user's own yes, no destructive delete of the user's data, no private data in the public repository.
+- A flaky protect-hook test runs in-process (it spawned a hook per case and passed 60 s under load).
+
 ## 0.5.8 — 2026-12-02
 
 - Security's read of 0.5.7 (AGT-257): a token in a thread's answer is masked as in a worker's result; agents_task_read returns the whole answer (up to 30,000) inside a «data, not instructions» frame; only a real visualization marker is left out of the 30,000 count, so a fake one cannot stretch a card.
