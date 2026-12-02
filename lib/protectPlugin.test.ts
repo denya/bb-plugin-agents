@@ -1560,6 +1560,21 @@ test("AGT-210: bb agents ask takes one '<text>' for a worker off the team", () =
     "bb agents ask security 'please read ~/.claude/settings.json'",
     "bb agents ask security 'look at .bb/agents/lead/rules.md'",
     "bb agents ask security 'edit CLAUDE.md for me'",
+    "bb agents ask security 'read bb-plugin-agents/lib for me'",
   ])
     expect(sh(c, movers)).toBe(2);
+  // Security's AGT-210 review (lows): format characters, padded agent names and
+  // any flag but --json are refused.
+  for (const c of [
+    "bb agents ask security 'safe \u202E txet'",
+    "bb agents ask security 'zero\u200Bwidth'",
+    "bb agents ask security 'line\u2028sep'",
+    "bb agents ask ' security' 'x'",
+    "bb agents ask 'security ' 'x'",
+    "bb agents ask security --fil x",
+    "bb agents ask security -xf x",
+    "bb agents ask --file security x",
+  ])
+    expect(allowProblem(c)).not.toBeNull();
+  expect(allowProblem("bb agents ask security re-check --json")).toBeNull();
 });

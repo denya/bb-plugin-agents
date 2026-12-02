@@ -1612,9 +1612,12 @@ const ALLOWED: Record<string, (a: string[]) => string | null> = {
  * starting with -, at most 1000 characters, and no decoder. No env before bb,
  * no $'…', no pieces glued together, no --file. Null: allowed.
  */
-export function quotedAsk(line: string): string | null {
+export function quotedAsk(
+  line: string,
+  guarded: readonly string[] = STATIC_MARKERS,
+): string | null {
   const m =
-    /^bb[ \t]+agents[ \t]+ask[ \t]+([A-Za-z0-9_./:=@-]+|'[^'\\"\p{Cc}]+')[ \t]+'([^']*)'$/u.exec(
+    /^bb[ \t]+agents[ \t]+ask[ \t]+([A-Za-z0-9_./:=@-]+|'[^'\\"\s\p{Cc}\p{Cf}\p{Zl}\p{Zp}][^'\\"\p{Cc}\p{Cf}\p{Zl}\p{Zp}]*(?<!\s)')[ \t]+'([^']*)'$/u.exec(
       line,
     );
   if (!m) return "bb agents ask with quotes other than one '<text>' at the end";
@@ -1624,12 +1627,14 @@ export function quotedAsk(line: string): string | null {
   if (!text || text.startsWith("-"))
     return "bb agents ask with a text that is empty or starts with -";
   if (text.length > 1000) return "bb agents ask with a text over 1000 characters";
-  if (/[\\"\p{Cc}]/u.test(text))
-    return "bb agents ask with a backslash, double quote or control character in its text";
+  // Security's AGT-210 review (low): no format or line-separator characters
+  // (U+202E, zero-width, U+2028) that make a request read other than it is.
+  if (/[\\"\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(text))
+    return "bb agents ask with a backslash, double quote or control or format character in its text";
   if (DECODERS.test(text)) return "bb agents ask with a decoder in its text";
   // The sensitive check stays on the text: no guarded place named in it.
   const low = text.toLowerCase();
-  const named = STATIC_MARKERS.find((m) => low.includes(m));
+  const named = guarded.find((m) => low.includes(m));
   if (named) return `bb agents ask naming a guarded place (${named})`;
   return null;
 }
@@ -1640,13 +1645,20 @@ export function quotedAsk(line: string): string | null {
  * (separators, quotes, globs, braces, substitutions, wrappers, interpreters,
  * find, script…). Null: allowed.
  */
-export function allowProblem(raw: string): string | null {
+export function allowProblem(raw: string, guarded?: readonly string[]): string | null {
   const line = raw.trim();
   if (!line) return "an empty command";
   if (/^bb[ \t]+agents[ \t]+ask[ \t]/.test(line)) {
-    if (/['"\\$]/.test(line)) return quotedAsk(line);
-    // AGT-210: no --file, which would send any readable file to another agent.
-    if (/[ \t]--?f(ile)?(=|[ \t]|$)/.test(line)) return "bb agents ask --file";
+    if (/['"\\$]/.test(line)) return quotedAsk(line, guarded);
+    // AGT-210: no flag but --json after ask (no --file, which would send any
+    // readable file to another agent, in any spelling).
+    if (
+      line
+        .split(/[ \t]+/)
+        .slice(3)
+        .some((w) => w.startsWith("-") && w !== "--json")
+    )
+      return "bb agents ask with a flag other than --json";
   }
   const words = line.split(/[ \t]+/);
   const odd = words.find((w) => !PLAIN_WORD.test(w));
@@ -2405,7 +2417,7 @@ export function bashTarget(
   }
   // Lead 0.4.2: the strict form. Sensitive when it names bb or a guarded place,
   // or already touches one.
-  const strict = allowProblem(raw);
+  const strict = allowProblem(raw, markers(conf));
   if (strict) {
     // A worker's own place under ~/.bb/plugins/environment-*/host-data is not guarded.
     const text = fold(glued(raw)).replace(
