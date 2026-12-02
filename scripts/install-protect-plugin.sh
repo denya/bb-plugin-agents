@@ -28,6 +28,12 @@ mkdir -p "$hooks"
 "$bun" "$here/protect-plugin.ts" --self-test || { echo "protect-plugin --self-test failed: not installed" >&2; exit 1; }
 install -m 755 "$here/protect-plugin.sh" "$hooks/protect-plugin.sh"
 install -m 644 "$here/protect-plugin.ts" "$hooks/protect-plugin.ts"
+# Ban publish: folders whose content is private (comma-separated, ~ allowed). Kept
+# from the installed conf unless PROTECT_PRIVATE_PATHS is set; empty = pushes never
+# count as publishing private data.
+private_paths=""
+[ -f "$hooks/protect-plugin.conf" ] && private_paths="$(sed -n 's/^PROTECT_PRIVATE_PATHS="\(.*\)"$/\1/p' "$hooks/protect-plugin.conf")"
+private_paths="${PROTECT_PRIVATE_PATHS:-$private_paths}"
 umask 077
 cat >"$hooks/protect-plugin.conf" <<CONF
 PROTECT_REPO="$repo"
@@ -35,6 +41,7 @@ PROTECT_PROJECT="$project"
 PROTECT_AGENTS_ROOT="\$HOME/.bb/agents"
 PROTECT_BUN="$bun"
 PROTECT_BB="$bb"
+PROTECT_PRIVATE_PATHS="$private_paths"
 CONF
 [ -f "$settings" ] || echo '{}' >"$settings"
 cp "$settings" "$settings.bak-protect-plugin"

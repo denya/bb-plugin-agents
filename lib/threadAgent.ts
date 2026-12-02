@@ -5,7 +5,6 @@
 // 0.3.2: for routine lineage it also names the folders bound
 // to the routine's agent (canonical), where that work may change code.
 
-import { PARENT_DEPTH } from "./bindings.ts";
 import {
   boundFolders,
   routineLineage,
@@ -91,49 +90,71 @@ export function threadAgent(rt: Runtime, threadId: string): ThreadAgent {
 }
 
 /**
+ * How far up threadAgentDeep walks parentThreadId. Larger than PARENT_DEPTH, so a
+ * deep chain of the user's own threads still reaches its root and stays ordinary.
+ */
+export const DEEP_LIMIT = 32;
+
+export type DeepAgent = ThreadAgent & {
+  /** BB did not say whose the thread is (lookup failed, a cycle, too deep). */
+  unresolved?: true;
+};
+
+/** Parent of a thread as BB reports it; throws when BB does not answer. */
+async function parentOf(rt: Runtime, id: string): Promise<string | null> {
+  const t = (await rt.sdk.threads.get({ threadId: id })) as {
+    parentThreadId?: string | null;
+  } | null;
+  return t?.parentThreadId ?? null;
+}
+
+/**
  * Security's review of 0.5.9 (high): a thread an agent's worker or a routine spawned
  * (bb thread spawn, a workflow) works for that agent too, never as the user's own
- * thread. Walks parentThreadId up to PARENT_DEPTH and takes the first ancestor that
- * belongs to an agent or a routine (its agent, routine lineage and grants).
+ * thread. Walks parentThreadId and takes the first ancestor that belongs to an agent
+ * or a routine (its agent, routine lineage and grants).
+ * Security's verdict on 0.5.9 (critical; PRINCIPLES 19, R24): the thread is the
+ * user's ordinary one only when the walk reaches a root with every lookup answered.
+ * A failed lookup, a cycle or a chain deeper than DEEP_LIMIT is routine work with no
+ * grants (the three bans and the tamper zone only), never "no bans", never "block all".
  */
-export async function threadAgentDeep(rt: Runtime, threadId: string): Promise<ThreadAgent> {
+export async function threadAgentDeep(rt: Runtime, threadId: string): Promise<DeepAgent> {
   const own = threadAgent(rt, threadId);
   if (own.agent || own.routineOrigin) return own;
-  // Security's re-check of bcd31d31 (critical): never fail open. A thread that does not
-  // exist ends the walk; any other error throws (the hook then keeps routine rules);
-  // a chain longer than PARENT_DEPTH or a loop is read as routine work.
+  const unresolved: DeepAgent = {
+    ...own,
+    routineOrigin: true,
+    routineFolders: [],
+    readArchives: [],
+    userApproved: false,
+    grants: [],
+    unresolved: true,
+  };
   const seen = new Set<string>();
-  let id: string | null = threadId.trim();
-  for (let d = 0; id; d++) {
-    if (d >= PARENT_DEPTH || seen.has(id))
-      return { ...own, routineOrigin: true, grants: [], userApproved: false };
+  let id = threadId.trim();
+  for (let d = 0; d < DEEP_LIMIT; d++) {
     seen.add(id);
-    let t: { parentThreadId?: string | null } | null;
+    let up: string | null;
     try {
-      t = await rt.sdk.threads.get({ threadId: id });
-    } catch (e) {
-      // Security's re-check of 115229b0: only the thread itself may be gone (d === 0);
-      // a gone ancestor is routine work; the error is matched by status, not any "404".
-      const status = (e as { status?: number; code?: string })?.status;
-      const gone =
-        status === 404 ||
-        /\b(not found|no such thread)\b/i.test(String((e as Error)?.message ?? ""));
-      if (gone && d === 0) break;
-      if (gone) return { ...own, routineOrigin: true, grants: [], userApproved: false };
-      throw e;
+      up = await parentOf(rt, id);
+    } catch {
+      return unresolved;
     }
-    id = t?.parentThreadId ?? null;
-    if (!id) break;
-    const up = threadAgent(rt, id);
-    if (up.agent || up.routineOrigin) return up;
+    if (!up) return own;
+    if (seen.has(up)) return unresolved;
+    const who = threadAgent(rt, up);
+    if (who.agent || who.routineOrigin) return who;
+    id = up;
   }
-  return own;
+  return unresolved;
 }
 
 /**
  * Security's re-check of bcd31d31 (high): a thread an agent's work or a routine
  * spawned is not the user's own for the CLI's agent checks either. Throws the
- * given refusal when the thread is not the plugin's but descends from one.
+ * given refusal when the thread is routine work or descends from an agent's work.
+ * Security's verdict on 0.5.9 (critical; PRINCIPLES 19): a lookup BB does not answer
+ * never refuses: the thread may be the user's own, and no failure blocks it.
  */
 export async function refuseFromSpawnedThread(
   rt: Runtime,
@@ -142,6 +163,6 @@ export async function refuseFromSpawnedThread(
 ): Promise<void> {
   if (!threadId) return;
   const who = await threadAgentDeep(rt, threadId).catch(() => null);
-  if (!who || who.routineOrigin || (who.agent && threadAgent(rt, threadId).agent === null))
-    refuse();
+  if (!who || who.unresolved) return;
+  if (who.routineOrigin || (who.agent && threadAgent(rt, threadId).agent === null)) refuse();
 }

@@ -4,15 +4,17 @@
 
 export type Grant = "people" | "publish" | "destroy";
 
+// Security's verdict on 0.5.9 (high): Cyrillic stems start at a word boundary (\b in
+// JavaScript sees ASCII letters only), so «переотправка» is not «отправь».
 // Security's review of 0.5.9 (high): an action that reaches someone, not a bare verb
 // («write tests», «translate», «clear the cache» are technical work).
 // Payments and orders commit the user to a third party: they need the user's yes too.
 const PEOPLE =
-  /\b(pay|payment|purchase|checkout|place (the |an )?order|buy|wire|transfer money|send|reply to|forward|tweet|invite|dm|sms|cancel (the |a )?(meeting|event|call|appointment))\b|\b(e-?mail|email|message|write to|text|reply to|call|share [^.]{0,40} with)\s+(the |a )?(\p{Lu}\p{Ll}|client|customer|landlord|school|teacher|them|\w+@)|(оплат|заплат|купи|закаж|оформи заказ|переведи деньги|отправ|перешл|переслат|позвон|пригласи|отмени (встреч|звон|запис)|(напиши|ответь|сообщи)\s+(\p{Lu}\p{Ll}|клиент|ему|ей|им|школ|учител)|в\s+(telegram|телеграм|whatsapp|ватсап|почту))/u;
+  /\b(pay|payment|purchase|checkout|place (the |an )?order|buy|wire|transfer money|send|reply to|forward|tweet|invite|dm|sms|cancel (the |a )?(meeting|event|call|appointment))\b|\b(e-?mail|email|message|write to|text|reply to|call|share [^.]{0,40} with)\s+(the |a )?(\p{Lu}\p{Ll}|client|customer|landlord|school|teacher|them|\w+@)|(?<![\p{L}\p{N}_])(оплат|заплат|купи|закаж|оформи заказ|переведи деньги|отправ|перешл|переслат|позвон|пригласи|отмени (встреч|звон|запис)|(напиши|ответь|сообщи)\s+(\p{Lu}\p{Ll}|клиент|ему|ей|им|школ|учител)|в\s+(telegram|телеграм|whatsapp|ватсап|почту))/u;
 const PUBLISH =
-  /\b(publish|make (\w+ ){0,3}public|public gist|gist create|npm publish|post (a |the )?tweet)\b|(опубликова|опубликуй|сделай [\p{L} ]{0,20}публичн)/iu;
+  /\b(publish|make (\w+ ){0,3}public|public gist|gist create|npm publish|post (a |the )?tweet)\b|(?<![\p{L}\p{N}_])(опубликова|опубликуй|сделай [\p{L} ]{0,20}публичн)/iu;
 const DESTROY =
-  /\b(delete|erase|wipe|purge|destroy|drop (the )?table|truncate)\b|(удали|удалить|стереть|сотри|снеси)/iu;
+  /\b(delete|erase|wipe|purge|destroy|drop (the )?table|truncate)\b|(?<![\p{L}\p{N}_])(удали|удалить|стереть|сотри|снеси)/iu;
 
 /** Every ban an authorised item names ([]: technical work). */
 /** UI work that names an action without doing it («payment form UI», «send button styling»). */

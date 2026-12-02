@@ -86,6 +86,13 @@ export type Conf = {
   agentsRoot: string;
   /** Worktrees of the plugin repository (git worktree list), besides repo itself. */
   worktrees: string[];
+  /**
+   * Ban publish (Security's verdict on 0.5.9, high): folders whose content is private
+   * (PROTECT_PRIVATE_PATHS, ~ expanded). Empty: a push is never read as publishing.
+   */
+  privatePaths?: string[];
+  /** A repository's remote visibility (PUBLIC, PRIVATE, INTERNAL; null: unknown). Tests inject it. */
+  remoteVisibility?: (dir: string) => string | null;
 };
 export type HookInput = {
   tool_name?: string;
@@ -221,6 +228,10 @@ export function zoneOf(p: string, conf: Conf): string | null {
     const r = join(conf.home, d).toLowerCase();
     const q = p.toLowerCase();
     if (under(q, r) || q === r) return `the protect hook's records (${p})`;
+    // Security's verdict on 0.5.9 (critical): p is canonical (symlinks resolved), so
+    // the records' folder is compared canonical too.
+    const rc = canon(join(conf.home, d), "/", conf.home);
+    if (under(p, rc)) return `the protect hook's records (${p})`;
   }
   const { repos, agents, plugins } = roots(conf);
   for (const r of repos) if (under(p, r)) return "the Agents plugin repository";
@@ -2583,8 +2594,12 @@ export function bashTarget(
     });
   if (PUBLISH_CMD.test(raw)) destroys.push({ kind: "send", what: `publish: ${raw.slice(0, 80)}` });
   if (PEOPLE_CMD.test(raw)) destroys.push({ kind: "send", what: `people: ${raw.slice(0, 80)}` });
-  if (bashDestroys(raw, cwd, conf.home) || DESTROY_CMD.test(raw))
+  // $HOME, $TMPDIR and variables the line sets read as the shell would (rm -rf $TMPDIR/x).
+  const known = expandVars(raw, conf.home, { TMPDIR: process.env.TMPDIR ?? "/tmp", ...env });
+  if (bashDestroys(known, cwd, conf.home) || DESTROY_CMD.test(raw))
     destroys.push({ kind: "send", what: DESTROY_WHAT });
+  const published = bashPublishes(known, cwd, conf);
+  if (published) destroys.push({ kind: "send", what: published });
   // P0 (Lead 02.12 14:13): one well-formed `bb agents ask <agent> <text>` only
   // sends a message; its text is data in any language, never a path to guard.
   if (/^\s*bb[ \t]+agents[ \t]+ask[ \t]/.test(raw) && allowProblem(raw) === null) return [];
@@ -3170,6 +3185,10 @@ export function target(
       const c = canon(f, cwd, conf.home);
       const z = zoneOf(c, conf);
       const out: Target[] = z ? [{ kind: "zone", what: `${z} (${f})`, zone: ZONE_KIND[z] }] : [];
+      // Security's verdict on 0.5.9 (critical): the tamper zone by the canonical path too
+      // (a symlink to ~/.claude, a path relative to the cwd).
+      if (protectedPath(c, canon(conf.home, "/", conf.home)))
+        out.unshift({ kind: "zone", what: `tamper: ${f}`, zone: "config" });
       if (gitControlled(c, conf.home)) out.push({ kind: "send", what: GIT_DIR_WRITE });
       return out;
     }
@@ -3296,6 +3315,78 @@ const DESTROY_CMD =
 const PEOPLE_CMD =
   /\bosascript\b[^|;&]*\b(Messages|Mail|send|sms|iMessage)\b|\bgh\s+api\b[^|;&]*(\s-X\s*(POST|PUT|PATCH)|\s--method\s+(POST|PUT|PATCH)|\s-[fF]\s|\s--(raw-)?field\s)/i;
 
+/** Publishing to a public place (Security's verdict on 0.5.9, high). */
+export const PUBLISH_WHAT = "publishing to a public place";
+
+/** The repository root of a folder (canonical), or the folder when it is not in one. */
+function repoRootOf(dir: string): string {
+  const r = spawnSync("git", ["-C", dir, "rev-parse", "--show-toplevel"], {
+    encoding: "utf8",
+    timeout: 3000,
+  });
+  return r.status === 0 && r.stdout.trim() ? r.stdout.trim() : dir;
+}
+
+/** `gh repo view` of the folder's repository: PUBLIC, PRIVATE, INTERNAL, or null. */
+function ghVisibility(dir: string): string | null {
+  const r = spawnSync("gh", ["repo", "view", "--json", "visibility", "-q", ".visibility"], {
+    cwd: dir,
+    encoding: "utf8",
+    timeout: 8000,
+  });
+  const v = (r.stdout ?? "").trim().toUpperCase();
+  return r.status === 0 && /^(PUBLIC|PRIVATE|INTERNAL)$/.test(v) ? v : null;
+}
+
+/**
+ * Ban publish in Bash (null: none): a public gist (gh gist create --public/-p), a
+ * public repository (gh repo create --public, gh repo edit --visibility public), and a
+ * git push of a repository inside a private folder (setting privatePaths) to a remote
+ * that is public or whose visibility is unknown. A clean push never asks the network.
+ */
+export function bashPublishes(cmd: string, cwd: string, conf: Conf): string | null {
+  let bases = [canon(cwd, "/", conf.home)];
+  const priv = (conf.privatePaths ?? []).filter(Boolean).map((p) => canon(p, "/", conf.home));
+  for (const seg of lex(cmd)) {
+    const r = realProgram(seg);
+    if (!r) continue;
+    const args = noRedirects(r.args);
+    const plain = args.filter((a) => !a.startsWith("-"));
+    if (r.name === "cd" || r.name === "pushd") {
+      const d = plain[0];
+      if (d) bases = bases.map((b) => canon(d, b, conf.home));
+      continue;
+    }
+    if (r.name === "gh") {
+      const pub =
+        args.some((a) => /^(--public|-p|--visibility=public)$/i.test(a)) ||
+        args.some((a, k) => a === "--visibility" && /^public$/i.test(args[k + 1] ?? ""));
+      if (pub && plain[0] === "gist" && plain[1] === "create")
+        return `${PUBLISH_WHAT}: gh gist create --public`;
+      if (pub && plain[0] === "repo" && /^(create|edit)$/.test(plain[1] ?? ""))
+        return `${PUBLISH_WHAT}: gh repo ${plain[1]} --public`;
+    }
+    if (r.name === "git" && priv.length) {
+      let i = 0;
+      let dirs = bases;
+      while (i < args.length && (args[i] as string).startsWith("-")) {
+        if (args[i] === "-C" && args[i + 1])
+          dirs = dirs.map((b) => canon(args[i + 1] as string, b, conf.home));
+        i += /^(-C|-c|--git-dir|--work-tree)$/.test(args[i] as string) ? 2 : 1;
+      }
+      if (args[i] !== "push") continue;
+      for (const d of dirs) {
+        const root = canon(repoRootOf(d), "/", conf.home);
+        if (!priv.some((p) => under(root, p) || under(p, root))) continue;
+        const v = (conf.remoteVisibility ?? ghVisibility)(d);
+        if (v !== "PRIVATE" && v !== "INTERNAL")
+          return `${PUBLISH_WHAT}: git push of a private folder`;
+      }
+    }
+  }
+  return null;
+}
+
 /** A recursive delete outside the work's own folders (rm -r, find -delete, rsync --delete). */
 export const DESTROY_WHAT = "a recursive delete outside the work's folder";
 
@@ -3307,7 +3398,21 @@ export function bashDestroys(cmd: string, cwd: string, home: string): boolean {
   // Security's reviews of 0.5.10: only the operands of rm -r, find -delete / -exec rm,
   // rsync --delete and git clean count, segment by segment with each `cd`; redirect
   // targets and other commands' words do not; an unknown $VAR operand is outside.
-  if (/\bsqlite3\b[\s\S]*\b(DROP\s+TABLE|TRUNCATE)\b/i.test(cmd)) return true;
+  // Security's verdict on 0.5.9 (high): SQL that deletes data, on a database outside
+  // the work's folder (a database in the cwd or temp is the work's own).
+  const sql =
+    /\bsqlite3?\s+((?:-\S+\s+)*)("[^"]+"|'[^']+'|[^\s;&|'"-]\S*)\s[\s\S]*\b(DROP\s+(TABLE|VIEW|INDEX|TRIGGER)|TRUNCATE|DELETE\s+FROM)\b/i.exec(
+      cmd,
+    );
+  if (sql && !/-readonly\b/.test(sql[1] ?? "")) {
+    const db = (sql[2] as string).replace(/^["']|["']$/g, "").replace(/^~(?=\/|$)/, home);
+    const c = normalize(db.startsWith("/") ? db : join(cwd || "/", db));
+    const temps = [process.env.TMPDIR, "/tmp", "/private/tmp", "/var/folders"].filter(
+      (x): x is string => !!x,
+    );
+    if (![cwd, ...temps].some((o) => !!o && (c === o || c.startsWith(`${o.replace(/\/+$/, "")}/`))))
+      return true;
+  }
   const tmp = [process.env.TMPDIR, "/tmp", "/private/tmp", "/var/folders", "/dev/null"]
     .filter((x): x is string => !!x)
     .map((x) => x.replace(/\/+$/, ""));
@@ -3389,7 +3494,7 @@ export function banOf(t: Target): Ban | null {
   }
   if (/^(npm|pnpm|yarn|bun|cargo|uv|poetry|twine|gem) (publish|upload|push)$/.test(t.what))
     return "publish";
-  if (t.what.startsWith("publish: ")) return "publish";
+  if (t.what.startsWith("publish: ") || t.what.startsWith(PUBLISH_WHAT)) return "publish";
   if (t.what.startsWith("people: ")) return "people";
   if (t.what === DESTROY_WHAT) return "destroy";
   // Security's review of 0.5.9 (high): osascript, Shortcuts and gh are ordinary work.
@@ -3449,6 +3554,7 @@ export function tamperHit(what: string, home: string): boolean {
  */
 export function bashTamper(raw: string, cwd: string, home: string): boolean {
   const h = normLow(home);
+  const hc = canon(home, "/", home);
   const expand = (t: string) =>
     t.replace(/^~(?=\/|$)/, home).replace(/^\$\{?HOME\}?(?=\/|$)/, home);
   let base = cwd || "/";
@@ -3468,6 +3574,11 @@ export function bashTamper(raw: string, cwd: string, home: string): boolean {
     const c = normLow(w.startsWith("/") ? w : join(base, w));
     if (protectedPath(c, h)) return true;
     if (delMove && aboveProtected(c, h)) return true;
+    // Security's verdict on 0.5.9 (critical): the same word with symlinks resolved
+    // (a link to ~/.claude or to a folder above it).
+    if (w.includes(DYN) || !/[/~.]/.test(w0)) continue;
+    const r = canon(w, base, home);
+    if (protectedPath(r, hc) || (delMove && aboveProtected(r, hc))) return true;
   }
   return false;
 }
@@ -3592,6 +3703,10 @@ export function readConf(path: string, home: string): Conf & { bb: string; whoDi
     bb: v.PROTECT_BB || "bb",
     // P0: where the last thread→agent answers are kept; set to "" to keep none.
     whoDir: v.PROTECT_WHO_DIR ?? join(home, ".bb", "protect-plugin-who"),
+    privatePaths: (v.PROTECT_PRIVATE_PATHS ?? "")
+      .split(",")
+      .map((p) => p.trim().replace(/^~(?=\/|$)/, home))
+      .filter(Boolean),
   };
 }
 

@@ -185,3 +185,44 @@ test("AGT-230: another agent is set up from the front desk on the user's own tur
     refuseOtherAgentSetup(rt, r.agent.frontDesk.threadId as string, "pr", "Notes"),
   ).not.toThrow();
 });
+
+// Security's verdict on 0.5.9 (high + critical 1): a subthread a routine run spawned is
+// refused agent creation, setup and routine fire; a thread whose parents BB does not
+// report (a 503, a loop, too deep) is never refused — it may be the user's own.
+test("refuseFromSpawnedThread: a routine's subthread is refused; the user's own and unreadable threads pass", async () => {
+  const { refuseFromSpawnedThread } = await import("./threadAgent.ts");
+  const parents: Record<string, string | null> = {
+    thr_kid: "thr_run",
+    thr_grandkid: "thr_kid",
+    thr_mine: "thr_user",
+    thr_loop1: "thr_loop2",
+    thr_loop2: "thr_loop1",
+    thr_kid503: "thr_broken",
+  };
+  const { rt } = await fakeRuntime({
+    get: async (a: Record<string, unknown>) => {
+      const id = String(a.threadId);
+      if (id === "thr_broken") throw new Error("503");
+      return { id, environmentId: null, parentThreadId: parents[id] ?? null };
+    },
+  });
+  const r = rt.store.require("s");
+  r.tasks.tasks.push({
+    ...(r.tasks.tasks[0] ?? {}),
+    ref: "t_run",
+    threadId: "thr_run",
+    routine: { id: "rt_x", run: "rr_x", rev: 1, title: "x", report: "when-something" },
+  } as never);
+  const no = () => {
+    throw new Error("refused");
+  };
+  await expect(refuseFromSpawnedThread(rt, "thr_kid", no)).rejects.toThrow("refused");
+  await expect(refuseFromSpawnedThread(rt, "thr_grandkid", no)).rejects.toThrow("refused");
+  for (const id of ["thr_mine", "thr_broken", "thr_kid503", "thr_loop1"])
+    await expect(refuseFromSpawnedThread(rt, id, no)).resolves.toBeUndefined();
+  const { cliFire } = await import("./routines.ts");
+  await expect(
+    cliFire(rt, "s", { routine: "x", callerThreadId: "thr_grandkid" }),
+  ).rejects.toMatchObject({ code: "routine_fire_refused" });
+  expect(() => refuseCreateFromRoutine(rt, "thr_mine")).not.toThrow();
+});

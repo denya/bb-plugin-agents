@@ -210,11 +210,13 @@ test("Security 0.5.10 (high, medium): publishing, osascript sends, gh api writes
     "rm -rf ../../Documents",
     `find ${H}/Documents -exec rm {} +`,
     `git -C ${H}/Documents clean -fdx`,
-    "sqlite3 x.db 'DROP TABLE messages'",
+    // Design decision 1: a database in the work's own folder is the work's own.
+    `sqlite3 ${H}/Documents/x.db 'DROP TABLE messages'`,
     "rm -rf /tmpfoo",
   ])
     expect(sh(c, worker)).toContain("cannot be undone");
   expect(sh("git clean -fdx", worker)).toBeNull();
+  expect(sh("sqlite3 x.db 'DROP TABLE messages'", worker)).toBeNull();
 });
 
 test("Security 0.5.10 second read: no false deletes; remote deletes, vercel --prod and agent records are caught", () => {
