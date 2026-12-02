@@ -126,3 +126,8 @@ test("(b) the coarse classifier reads only the ban verbs", () => {
   expect(crashBans("git push origin main", { privatePaths: ["/p"] })).toEqual(["publish"]);
   expect(selfTest()).toBe(true);
 });
+
+test("(b) Security on 2b46988c (finding 8): with no answer, the crash path does not check lineage, as verdict() does", () => {
+  const spawn = call("Bash", { command: "bb thread spawn --prompt x" });
+  expect(crashVerdict(spawn, conf as never, () => null, env)).toBeNull();
+});

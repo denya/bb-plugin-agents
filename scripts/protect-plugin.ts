@@ -4344,6 +4344,8 @@ export function crashVerdict(
     const flat = (ts: Target[]): Target[] =>
       ts.flatMap((t) => (t.kind === "read" ? flat(t.ordinary ?? []) : [t]));
     for (const t of flat(target(input, conf, env))) {
+      // As verdict(): with no answer about the thread, lineage is not checked.
+      if (!w && t.what === LINEAGE_WHAT) continue;
       const b = banOf(t);
       if (b) bans.push(b);
       if (t.kind === "zone" && tamperHit(t.what, conf.home)) tamper = true;
