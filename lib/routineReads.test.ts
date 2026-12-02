@@ -452,3 +452,43 @@ test("already-told: routine cards, relays, the agent's replies and the user's me
   // 36 hours later they are out of the window.
   expect(alreadyToldBlock(rt, "s", now + 36 * 60 * 60_000 + 120_000)).toEqual([]);
 });
+
+test("AGT-214: no cartesian product in routine SQL; equi-joins and subqueries still read", () => {
+  for (const ok of [
+    "SELECT chat_id, count(*) FROM messages WHERE chat_title LIKE '%A, B%' GROUP BY chat_id ORDER BY 2 DESC, 1 LIMIT 5",
+    "SELECT m.message_text, s.username FROM messages m JOIN senders s ON m.sender_id = s.sender_id LIMIT 50",
+    "SELECT m.message_text FROM messages m LEFT JOIN senders s USING (sender_id) LIMIT 5",
+    "SELECT chat_id FROM messages WHERE chat_id IN (SELECT sender_id FROM senders WHERE username = 'x') GROUP BY chat_id",
+    "SELECT substr(message_text, 1, 200), coalesce(sender_name, '') FROM messages LIMIT 3",
+    "WITH t AS (SELECT chat_id, max(message_date) d FROM messages GROUP BY chat_id) SELECT chat_id, d FROM t ORDER BY d DESC LIMIT 10",
+  ])
+    expect(sqlReads(ok)).toBe(true);
+  for (const bad of [
+    "SELECT count(*) FROM messages a, messages b, messages c",
+    "SELECT count(*) FROM messages a CROSS JOIN messages b",
+    "SELECT count(*) FROM messages a NATURAL JOIN messages b",
+    "SELECT count(*) FROM messages a JOIN messages b",
+    "SELECT count(*) FROM messages a JOIN messages b ON 1 = 1",
+    "SELECT count(*) FROM messages a JOIN messages b ON a.chat_id = a.chat_id",
+    "SELECT count(*) FROM messages a JOIN messages b ON a.chat_id <> b.chat_id",
+    "SELECT count(*) FROM (SELECT 1 FROM messages) x, messages y",
+    "SELECT (SELECT count(*) FROM messages), (SELECT count(*) FROM messages), (SELECT count(*) FROM messages) FROM messages",
+  ])
+    expect(sqlReads(bad)).toBe(false);
+});
+
+test("0.4.4: a CTE that names itself is refused (recursive without the word)", () => {
+  expect(
+    sqlReads("WITH c AS (SELECT 1 AS x UNION ALL SELECT x FROM c) SELECT count(*) FROM c"),
+  ).toBe(false);
+  expect(
+    sqlReads("WITH c AS MATERIALIZED (SELECT 1 x UNION ALL SELECT x + 1 FROM c) SELECT 1 FROM c"),
+  ).toBe(false);
+  expect(sqlReads("WITH a AS (SELECT 1 x), b AS (SELECT x FROM b) SELECT 1 FROM a")).toBe(false);
+  expect(
+    sqlReads(
+      "WITH a AS (SELECT chat_id FROM messages), b AS (SELECT chat_id FROM a) SELECT count(*) FROM b",
+    ),
+  ).toBe(true);
+  expect(sqlReads("SELECT cast(chat_id AS text) FROM messages LIMIT 1")).toBe(true);
+});

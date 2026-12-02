@@ -317,3 +317,17 @@ test("no request-state literal outside lib/requestLife.ts", () => {
   }
   expect(bad).toEqual([]);
 });
+
+test("AGT-214: while other work runs, results past the cap still arrive but no longer wake", () => {
+  let i = at("accepted");
+  const wakes: boolean[] = [];
+  for (let n = 0; n < 5; n++) {
+    const r = step(i, { type: "result", final: false, failed: false, others: true }, T0);
+    i = r.item;
+    const d = r.effects.find((e) => e.kind === "deliver") as { wake: boolean } | undefined;
+    wakes.push(!!d?.wake);
+  }
+  expect(i.state).toBe("accepted");
+  expect(i.results).toBe(5);
+  expect(wakes).toEqual([true, true, true, false, false]);
+});
