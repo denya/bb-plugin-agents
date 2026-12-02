@@ -5,12 +5,12 @@
 // spawned thread). Made-up homes and names only.
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdtempSync } from "node:fs";
+import { copyFileSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { defineCli } from "@get-bb/plugin-sdk";
 import { decide, rawBans, runHook } from "../scripts/protect-plugin.ts";
-import { moreCommands } from "./cliMore.ts";
+import { moreCommands, refuseCreateFromRoutine } from "./cliMore.ts";
 import { fakeRuntime } from "./fakes.ts";
 
 const H = "/u";
@@ -63,6 +63,8 @@ test("C3/H1: every form of code on a shell's stdin is judged as bash -c, for eve
     (b: string) => `echo ${b} | sh`,
     (b: string) => `echo '${b}' | bash -s -- a b`,
     (b: string) => `echo '${b}' | bash -o pipefail`,
+    (b: string) => `echo '${b}' | bash -euo pipefail`,
+    (b: string) => `bash -euo pipefail <<EOF\n${b}\nEOF`,
     (b: string) => `echo '${b}' | bash /dev/stdin`,
     (b: string) => `echo '${b}' | sudo sh`,
     (b: string) => `echo '${b}' | env -i bash`,
@@ -166,6 +168,20 @@ test("M3: with no bun the wrapper scans for the bans only; everything else passe
     [bash("git push --force origin main"), /cannot be undone/],
     [bash("echo x > ~/.claude/hooks/protect-plugin.ts"), /hook's own files/],
     [mcp("mcp__chat__send_message"), /a message to a person/],
+    [
+      JSON.stringify({
+        tool_name: "Write",
+        tool_input: { file_path: `${H}/.claude/settings.json` },
+      }),
+      /hook's own files/,
+    ],
+    [
+      JSON.stringify({
+        tool_name: "Edit",
+        tool_input: { file_path: `${H}/.claude/hooks/protect-plugin.ts` },
+      }),
+      /hook's own files/,
+    ],
     [mcp("mcp__x__delete_tweet"), /cannot be undone/],
   ] as const) {
     const r = run(input);
@@ -183,6 +199,10 @@ test("M3: with no bun the wrapper scans for the bans only; everything else passe
     }),
     mcp("mcp__chat__save_draft"),
     mcp("mcp__chat__get_history"),
+    mcp("mcp__telegram-mcp__get_messages"),
+    mcp("mcp__claude_ai_Gmail__get_message"),
+    mcp("mcp__whatsapp__list_messages"),
+    JSON.stringify({ tool_name: "Edit", tool_input: { file_path: `${H}/work/a.ts` } }),
     "",
     "not json",
   ])
@@ -216,6 +236,13 @@ test("L4: setting up an agent and its notes is not refused from a thread a routi
     return slug;
   };
   const cli = defineCli({ name: "agents", summary: "t", commands: moreCommands(rt, needAgent) });
+  // agents create (server.ts): only a routine run itself is refused, not its subthread.
+  expect(() => refuseCreateFromRoutine(rt, "thr_kid")).not.toThrow();
+  expect(() => refuseCreateFromRoutine(rt, "thr_run")).toThrow(/routine run/);
+  const server = readFileSync(join(import.meta.dir, "../server.ts"), "utf8");
+  const create = server.slice(server.indexOf("refuseCreateFromRoutine(rt, ctx.threadId)") - 600);
+  expect(create.slice(0, 600)).not.toContain("refuseFromSpawnedThread");
+  expect(server).not.toContain("refuseFromSpawnedThread");
   const ctx = { signal: new AbortController().signal, threadId: "thr_kid" };
   for (const argv of [
     ["set", "s", "--tags", "topic:units", "--json"],

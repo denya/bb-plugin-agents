@@ -3397,11 +3397,12 @@ function readsStdin(args: string[]): boolean {
       const s = args[k + 1];
       return s === undefined || /^(\/dev\/stdin|\/dev\/fd\/0|-)$/.test(s);
     }
-    if (/^[-+][oO]$/.test(a)) {
+    if (/^-[a-zA-Z]*s[a-zA-Z]*$/.test(a)) return true;
+    // -o pipefail, -euo pipefail, +O extglob: the group's o/O takes the next word.
+    if (/^[-+][a-zA-Z]*[oO][a-zA-Z]*$/.test(a)) {
       k++;
       continue;
     }
-    if (/^-[a-zA-Z]*s[a-zA-Z]*$/.test(a)) return true;
     if (a === "-" || /^(\/dev\/stdin|\/dev\/fd\/0)$/.test(a)) return true;
     if (/^[-+]/.test(a)) continue;
     return false;

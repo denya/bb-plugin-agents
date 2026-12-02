@@ -40,12 +40,20 @@ case "$tool" in
     text="_${name}_"
     hit '[_.-](delete|purge|wipe|destroy|erase|drop|truncate|expunge|empty_?trash|clear_?(history|chat|all|data)|reset_?(database|db|all|data))(s|es|d)?[_.-]' &&
       deny "a delete that cannot be undone"
-    hit '[_-](send|post|reply|forward|share|invite|publish|comment|respond|notify|tweet|retweet|broadcast|message|email|mail|sms|dm)(s|es)?[_-]' &&
+    # Verbs only: get_messages or list_emails read.
+    hit '[_-](send|post|reply|forward|share|invite|publish|comment|respond|notify|tweet|retweet|broadcast)(s|es)?[_-]' &&
       deny "a message to a person"
     exit 0
     ;;
   "" | Bash) ;;
-  *) exit 0 ;;
+  *)
+    # Edit, Write …: only a write to the hook's own files is stopped.
+    f="$(printf '%s' "$input" | grep -Eo '"(file_path|notebook_path)"[[:space:]]*:[[:space:]]*"[^"]*"' | head -1)"
+    text="$(printf '%s' "$f" | tr '[:upper:]' '[:lower:]')"
+    hit 'protect-plugin|\.claude/hooks|\.claude/settings(\.local)?\.json' &&
+      deny "a change to the protect hook's own files"
+    exit 0
+    ;;
 esac
 
 # Bash (or input with no readable tool): the command when it can be cut out (else the
