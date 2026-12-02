@@ -18,7 +18,9 @@
 //   bun scripts/privacy-guard.ts                 tracked and untracked files
 //   bun scripts/privacy-guard.ts --staged        staged files (pre-commit)
 //   bun scripts/privacy-guard.ts --message FILE  a commit message (commit-msg)
-//   bun scripts/privacy-guard.ts --range A..B    messages and added lines (pre-push)
+//   bun scripts/privacy-guard.ts --range A..B    messages, identities, added lines
+//   bun scripts/privacy-guard.ts --history REF…  all a push would publish (pre-push):
+//                                               commits, tags (tagger, message), ref names
 
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
@@ -31,6 +33,12 @@ const git = (cwd: string, args: string[]) =>
 export function repoRoot(from = import.meta.dir): string {
   return git(from, ["rev-parse", "--show-toplevel"]).trim();
 }
+
+/** Synthetic edit ids used in tests and docs. */
+const SYNTHETIC_Q = new Set(["q_0123456789", "q_abcdef0123", "q_fedcba9876"]);
+/** Domains that belong to no one: RFC 2606 examples, test hosts, GitHub's and Anthropic's noreply. */
+const NEUTRAL_EMAIL =
+  /@(?:(?:[a-z0-9-]+\.)*example\.(?:com|org|net|invalid)|x\.com|x\.io|(?:[a-z0-9-]+\.)*x\.ts\.net|(?:[a-z0-9-]+\.)*example\.ts\.net|users\.noreply\.github\.com|anthropic\.com|s\.whatsapp\.net|g\.us|c\.us)$/i;
 
 /** Addresses in 100.64.0.0/10 that name no one's machine: the range itself and Tailscale's 100.100.100.100. */
 const NEUTRAL_ADDRESSES = new Set(["100.64.0.0", "100.100.100.100"]);
@@ -52,10 +60,40 @@ export const GENERIC: { why: string; re: RegExp; skip?: (m: string) => boolean }
     skip: (m) => /^fd7a:115c:a1e0::?$/i.test(m),
   },
   {
-    why: "a real BB thread or project id",
-    re: /\b(thr|proj|env)_[a-z0-9]{10}\b/g,
-    // The placeholder used in docs and in scrubbed history names nothing.
-    skip: (m) => /_x{10}$/.test(m),
+    why: "a real BB thread, project, environment or section id",
+    re: /\b(thr|proj|env|sec)_[a-z0-9]{10}\b/g,
+    // Placeholders name nothing: x{10}, or an id with four zeros in a row.
+    skip: (m) => /_x{10}$/.test(m) || /0000/.test(m),
+  },
+  {
+    why: "a real stored edit or question id",
+    re: /\bq_[0-9a-f]{10}\b/g,
+    skip: (m) => SYNTHETIC_Q.has(m),
+  },
+  { why: "a 1Password item reference", re: /\bop:\/\/[^\s"'`)]+/gi },
+  {
+    why: "an email address",
+    re: /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/g,
+    skip: (m) => NEUTRAL_EMAIL.test(m),
+  },
+  {
+    why: "a WhatsApp id with a real number",
+    re: /\b\d{5,15}(?:-\d+)?@(?:s\.whatsapp\.net|g\.us|c\.us)\b/g,
+    skip: (m) => /^(?:3460000000\d|34699999999)(?:-\d+)?@/.test(m),
+  },
+  {
+    why: "a phone number",
+    re: /(?<![\w.])\+\d[\d ]{9,15}\d(?![\w.])|(?<![\w.+-])34[67]\d{8}(?![\w.@-])/g,
+    skip: (m) => /^\+?3460000000\d$|^\+?34699999999$/.test(m.replace(/ /g, "")),
+  },
+  {
+    why: "a Telegram chat id",
+    re: /(?<![\w-])-100\d{10}(?!\d)/g,
+    skip: (m) => m === "-1001234567890",
+  },
+  {
+    why: "a LAN address",
+    re: /(?<![\d.])(?:10\.\d{1,3}|192\.168|172\.(?:1[6-9]|2\d|3[01]))\.\d{1,3}\.\d{1,3}(?![\d.])/g,
   },
 ];
 
@@ -106,11 +144,15 @@ export function allowedSpans(root: string, file: string): string[] {
   return [author, repo ?? ""].filter((v) => v.length > 0);
 }
 
-const valueRe = (v: string) =>
-  new RegExp(
+/** A denylist line `exact:Value` matches with case; any other line ignores case. */
+const valueRe = (line: string) => {
+  const exact = line.startsWith("exact:");
+  const v = exact ? line.slice(6) : line;
+  return new RegExp(
     `(?<![\\p{L}\\p{N}])${v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\p{N}])`,
-    "iu",
+    exact ? "u" : "iu",
   );
+};
 
 /** Hits in one text, labelled with `where`. */
 export function scanText(
@@ -125,7 +167,8 @@ export function scanText(
     for (const m of text.matchAll(re)) if (!skip?.(m[0])) hits.push(`${where}: ${why}: ${m[0]}`);
   }
   for (const v of values) {
-    if (valueRe(v).test(text)) hits.push(`${where}: a private value (${v.length} chars)`);
+    if (valueRe(v).test(text))
+      hits.push(`${where}: a private value (${v.replace(/^exact:/, "").length} chars)`);
   }
   return hits;
 }
@@ -145,7 +188,7 @@ export function publicFiles(root = repoRoot()): string[] {
  *. A dated file or one named like a report under docs/ is a hit.
  */
 export const REPORT_FILE =
-  /^docs\/(?:internal\/|.*\d{4}-\d{2}-\d{2}[^/]*$|[^/]*(?:audit|ensemble|report|session|transcript|-plan)[^/]*$)/i;
+  /^(?:docs\/(?:internal\/|.*\d{4}-\d{2}-\d{2}[^/]*$|[^/]*(?:audit|ensemble|report|session|transcript|-plan)[^/]*$)|[^/]*(?:\d{4}-\d{2}-\d{2}[^/]*|audit|ensemble|transcript)[^/]*\.md$|\.dev\/)/i;
 
 /** A file's own name and path are public too. */
 const scanName = (f: string, values: readonly string[]) => [
@@ -179,26 +222,79 @@ export function scanStaged(root = repoRoot(), values = privateValues(root)): str
   ];
 }
 
+/** Only GitHub's noreply address may author, commit or tag. */
+const NOREPLY = /<[^<>@\s]+@users\.noreply\.github\.com>$/;
+
+/**
+ * Commits in `revs` (git rev-list arguments): message, author and committer,
+ * added lines (a merge against its first parent) and file names, in one git log.
+ */
 export function scanRange(
-  range: string,
+  range: string | string[],
   root = repoRoot(),
   values = privateValues(root),
 ): string[] {
+  const revs = Array.isArray(range) ? range : range.split(/\s+/).filter(Boolean);
+  if (!revs.length) return [];
+  const out = git(root, [
+    "log",
+    "--no-color",
+    "-U0",
+    "--diff-merges=first-parent",
+    "--format=%x00C%H%x00%an <%ae>%x00%cn <%ce>%x00%B%x00",
+    ...revs,
+  ]);
   const hits: string[] = [];
-  for (const sha of git(root, ["rev-list", ...range.split(/\s+/)])
-    .split("\n")
-    .filter(Boolean)) {
+  for (const block of out.split("\0C").slice(1)) {
+    const [sha = "", author = "", committer = "", body = "", diff = ""] = block.split("\0");
     const short = sha.slice(0, 7);
-    hits.push(
-      ...scanText(`${short} message`, git(root, ["log", "-1", "--format=%B", sha]), values, []),
-    );
-    const added = git(root, ["show", "--format=", "--no-color", "-U0", sha])
-      .split("\n")
-      .filter((l) => l.startsWith("+") && !l.startsWith("+++"))
-      .join("\n");
+    for (const [who, id] of [
+      ["author", author],
+      ["committer", committer],
+    ] as const)
+      if (!NOREPLY.test(id.trim())) hits.push(`${short} ${who}: not a noreply address`);
+    hits.push(...scanText(`${short} message`, body, values, []));
+    const lines = diff.split("\n");
+    const added = lines.filter((l) => l.startsWith("+") && !l.startsWith("+++")).join("\n");
     hits.push(...scanText(`${short} diff`, added, values, allowedSpans(root, "")));
-    const names = git(root, ["show", "--format=", "--name-only", "-z", sha]).split("\0");
-    for (const f of names.filter(Boolean)) hits.push(...scanName(`${short} ${f}`, values));
+    for (const l of lines)
+      if (l.startsWith("+++ b/") || l.startsWith("--- a/"))
+        hits.push(...scanName(`${short} ${l.slice(6)}`, values));
+  }
+  return hits;
+}
+
+/**
+ * Everything a push would publish (pre-push --history): every commit reachable
+ * from `refs` (see scanRange), every annotated tag's tagger and message, and
+ * the ref names themselves.
+ */
+export function scanHistory(
+  refs: readonly string[],
+  root = repoRoot(),
+  values = privateValues(root),
+): string[] {
+  const exists = (r: string) => {
+    try {
+      git(root, ["rev-parse", "--verify", "-q", `${r}^{}`]);
+      return true;
+    } catch {
+      return r.includes("..");
+    }
+  };
+  const hits = scanRange(refs.filter(exists), root, values);
+  for (const ref of refs) {
+    hits.push(...scanText(`ref ${ref}`, ref, values, []));
+    if (/(?:^|[/_-])thr_[a-z0-9]{10}\b/.test(ref))
+      hits.push(`ref ${ref}: a BB thread id in a ref name`);
+    if (ref.includes("..") || !exists(ref) || git(root, ["cat-file", "-t", ref]).trim() !== "tag")
+      continue;
+    const tag = git(root, ["cat-file", "tag", ref]);
+    const tagger = /^tagger (.+?) \d+ [+-]\d{4}$/m.exec(tag)?.[1] ?? "";
+    if (tagger && !NOREPLY.test(tagger)) hits.push(`tag ${ref} tagger: not a noreply address`);
+    hits.push(
+      ...scanText(`tag ${ref} message`, tag.split("\n\n").slice(1).join("\n\n"), values, []),
+    );
   }
   return hits;
 }
@@ -206,12 +302,13 @@ export function scanRange(
 if (import.meta.main) {
   const [mode, arg] = process.argv.slice(2);
   const root = repoRoot(process.cwd());
-  const hook = mode === "--staged" || mode === "--message" || mode === "--range";
+  const hook =
+    mode === "--staged" || mode === "--message" || mode === "--range" || mode === "--history";
   if (mode && !hook) {
     console.error(`privacy guard: unknown mode ${mode}`);
     process.exit(2);
   }
-  if ((mode === "--message" || mode === "--range") && !arg) {
+  if ((mode === "--message" || mode === "--range" || mode === "--history") && !arg) {
     console.error(`privacy guard: ${mode} needs an argument`);
     process.exit(2);
   }
@@ -241,7 +338,9 @@ if (import.meta.main) {
         ? scanText("commit message", readFileSync(arg, "utf8"), privateValues(root), [])
         : mode === "--range" && arg
           ? scanRange(arg, root)
-          : scanTree(root);
+          : mode === "--history"
+            ? scanHistory(process.argv.slice(3), root)
+            : scanTree(root);
   if (hits.length) {
     console.error(
       `privacy guard: owner data found (this repository is public):\n  ${hits.join("\n  ")}`,

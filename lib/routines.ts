@@ -1068,7 +1068,7 @@ async function routineBrief(
     );
   // B-191: a probe run
   // sees what other work already told the user, so the same message is not
-  // carded twice (one routine, seen live).
+  // carded twice.
   if (cause === "probe") lines.push(...alreadyToldBlock(rt, slug));
   lines.push(
     "---",

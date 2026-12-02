@@ -125,7 +125,7 @@ test("rows from before B-051 (no `since`) start the clock when first seen, not a
     { type: "approval", text: "run ls", interactionId: "pint_f" },
     new Date(now - 3 * HOUR).toISOString(),
   );
-  // Like forge t_sample: dismissed at 07:54, still live; its clock starts at the dismissal.
+  // A card dismissed hours ago and still live: its clock starts at the dismissal.
   const dismissed = addTask(
     rt,
     "t_eeeeee",

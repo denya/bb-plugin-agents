@@ -32,7 +32,9 @@ test("the guard catches tailnet addresses, home paths and denylisted values", ()
   const ip = (...p: number[]) => p.join(".");
   expect(scan(`host ${ip(100, 72, 1, 2)} and ${ip(100, 127, 255, 254)}`)).toHaveLength(2);
   expect(scan("range 100.64.0.0/10, quad 100.100.100.100, public 100.128.0.1")).toEqual([]);
-  expect(scan(`10.${ip(100, 64, 1)} and ${ip(100, 64, 1, 2000)}`)).toEqual([]);
+  expect(
+    scan(`10.${ip(100, 64, 1)} and ${ip(100, 64, 1, 2000)}`).filter((h) => h.includes("tailnet")),
+  ).toEqual([]);
   expect(scan(`cd /${"Users"}/someone/code`)).toHaveLength(1);
   expect(scan("cd /Users/x/code")).toEqual([]);
   expect(scan("ssh Example-Laptop.local", ["example-laptop"])).toEqual([
@@ -100,6 +102,53 @@ test("the guard fails closed in the hooks without a denylist, and checks file na
       [],
     ),
   ).toHaveLength(1);
+});
+
+test("the guard catches ids, emails, phones, JIDs, chat ids, LAN addresses and op:// refs", () => {
+  // Built from parts so this file itself passes the tree scan.
+  const j = (...p: string[]) => p.join("");
+  const scan = (t: string) => scanText("f", t, [], []);
+  expect(scan(j("sec", "_mq4ab7wn2k"))).toHaveLength(1);
+  expect(scan(j("sec", "_alpha00001"))).toEqual([]);
+  expect(scan(j("q", "_9a8b7c6d5e"))).toHaveLength(1);
+  expect(scan("q_0123456789")).toEqual([]);
+  expect(scan(j("someone", "@", "gmail", ".com"))).toHaveLength(2); // personal mail + email
+  expect(scan(j("ana", "@", "firm.es"))).toHaveLength(1);
+  expect(scan("buyer@example.org a@x.com 572768+u@users.noreply.github.com")).toEqual([]);
+  expect(scan(j("+34", " 612 345 678"))).toHaveLength(1);
+  expect(scan(j("34", "612345678", "@s.whatsapp.net"))).toHaveLength(1);
+  expect(scan("34600000001@s.whatsapp.net 34699999999@s.whatsapp.net")).toEqual([]);
+  expect(scan(j("-100", "2233445566"))).toHaveLength(1);
+  expect(scan("-1001234567890")).toEqual([]);
+  expect(scan(j("192.", "168.1.20"))).toHaveLength(1);
+  expect(scan(j("10.", "42.0.7"))).toHaveLength(1);
+  expect(scan(j("op:", "//Vault/item/password"))).toHaveLength(1);
+  // exact: matches with case only.
+  expect(scanText("f", "the Acme Vault login", ["exact:Acme Vault"], [])).toHaveLength(1);
+  expect(scanText("f", "open the acme vault", ["exact:Acme Vault"], [])).toEqual([]);
+});
+
+test("history mode refuses a non-noreply identity and reads tags and ref names", async () => {
+  const { scanHistory } = await import("../scripts/privacy-guard.ts");
+  const { mkdtemp } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { execFileSync } = await import("node:child_process");
+  const dir = await mkdtemp(join(tmpdir(), "guard-hist-"));
+  const g = (...a: string[]) => execFileSync("git", a, { cwd: dir, encoding: "utf8" });
+  g("init", "-q");
+  const { writeFileSync } = await import("node:fs");
+  writeFileSync(join(dir, "package.json"), "{}");
+  g("add", ".");
+  const mail = ["someone", "example.net"].join("@");
+  g("-c", "user.name=A", "-c", `user.email=${mail}`, "commit", "-qm", "one");
+  g("-c", "user.name=A", "-c", `user.email=${mail}`, "tag", "-a", "v1", "-m", "tag msg");
+  const hits = scanHistory(["HEAD", "refs/tags/v1"], dir, []);
+  expect(hits.some((h) => h.includes("author: not a noreply"))).toBe(true);
+  expect(hits.some((h) => h.includes("tagger: not a noreply"))).toBe(true);
+  const ok = ["572768+u", "users.noreply.github.com"].join("@");
+  g("-c", "user.name=A", "-c", `user.email=${ok}`, "commit", "-q", "--allow-empty", "-m", "two");
+  expect(scanHistory(["HEAD~1..HEAD"], dir, [])).toEqual([]);
+  expect(scanHistory([["bb/x-thr", "ab12cd34ef"].join("_")], dir, []).length).toBeGreaterThan(0);
 });
 
 test("prompts, skills, code and docs use they, not he/his/him, for the user", () => {

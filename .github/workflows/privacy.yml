@@ -1,0 +1,21 @@
+# Privacy guard on every push and pull request: generic patterns only (the
+# owner's exact values stay in a local denylist, never in CI). Tree, every
+# commit (messages, identities, added lines, file names) and every tag.
+name: privacy
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: oven-sh/setup-bun@v2
+      - name: Tree
+        run: BB_AGENTS_PRIVATE_DENYLIST=/dev/null bun scripts/privacy-guard.ts
+      - name: History and tags
+        run: BB_AGENTS_PRIVATE_DENYLIST=/dev/null bun scripts/privacy-guard.ts --history HEAD $(git tag --list | sed 's#^#refs/tags/#')

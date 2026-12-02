@@ -82,8 +82,8 @@
 
 - A request from the agent the receiver named its delegate for technical
   work always reaches it: the delegate's relay is a fresh request, not a
-  second hop, whoever started the matter (Designer → Forge refused → Lead's
-  relay delivered) (B-205).
+  second hop, whoever started the matter (the delegate's relay is delivered even when
+  the first hop was refused) (B-205).
 
 ## 0.2.96 — bugfix batch: Security's audit H2–H7, H9
 
@@ -460,7 +460,7 @@ Each fix re-checked by the Security agent before this release.
   for example after that agent's work failed. Asks that were never delivered
   or whose work failed no longer count toward «3 asks of one agent in 10
   minutes», and the refusal says when the next ask is possible.
-- Work one agent asks another for (Lead → Forge, Lead → Architect) no longer
+- Work one agent asks another for no longer
   pushes its result to your phone: the result goes back to the agent that
   asked, through the agents' own exchange. Questions about money, messages to
   people or privacy still come to you.

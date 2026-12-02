@@ -15,3 +15,5 @@ docs/*report*.md
 docs/*-plan.md
 docs/*session*.md
 docs/*transcript*.md
+# Local project notes (backlog, decisions, reviews): never in git.
+.dev/

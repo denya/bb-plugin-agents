@@ -84,7 +84,7 @@ Layers, strongest first:
   `~/.claude/settings.json`) and keep the plugin repository, `~/.bb/agents` and
   `~/.bb/plugins` out of `sandbox.filesystem.allowWrite`.
 - Set the plugin's `pluginTeam` setting to the agents that may work on the plugin
-  (for example `lead,forge,designer`); everyone else gets the brief line and the hook.
+  (for example `dev-lead,builder`); everyone else gets the brief line and the hook.
 - Check: in a worker of a non-team agent, `echo x > <repo>/x` is denied with
   «Denied by protect-plugin».
 

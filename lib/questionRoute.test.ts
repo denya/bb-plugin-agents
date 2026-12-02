@@ -745,7 +745,7 @@ test("the one-time sweep: dry run writes nothing; apply settles moved-on bubbles
 });
 
 // B-186 (AGT-163): one id check at every input; a closed id is «already settled».
-test("B-186: Lead's old edit id q_0123456789 passes the tool's schema; closed, it answers already settled", async () => {
+test("B-186: an old stored edit id q_0123456789 passes the tool's schema; closed, it answers already settled", async () => {
   const { z } = await import("zod");
   const { QUESTION_ID_RE, newQuestionId } = await import("./questions.ts");
   const schema = z.string().regex(QUESTION_ID_RE);

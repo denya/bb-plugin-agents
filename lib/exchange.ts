@@ -30,7 +30,7 @@ const PAIR_WINDOW = 10 * 60_000;
 const PAIR_MAX = 3;
 /**
  * A team lead asking its dev agent (the receiver named it its
- * delegate, e.g. Lead → Forge) works in bursts; 3 per 10 min blocked it.
+ * delegate) works in bursts; 3 per 10 min blocked it.
  * The hour and day caps still apply.
  */
 const PAIR_MAX_DELEGATE = 20;
@@ -135,7 +135,7 @@ export function routineLineage(rt: Runtime, slug: string): boolean {
 // 0.3.2: restored after P0 v2. Workers stay in auto; routine
 // lineage simply never gets code work or a code-capable place.
 export const ROUTINE_CODE_BAN =
-  "A routine run started this turn: it can do code work only in a folder bound to this routine's agent in its settings (where: write on that folder, or where: edit on the project in it); not in any other folder, another thread's workspace or the personal workspace. Put what should change elsewhere in your result as a note for the user or Lead.";
+  "A routine run started this turn: it can do code work only in a folder bound to this routine's agent in its settings (where: write on that folder, or where: edit on the project in it); not in any other folder, another thread's workspace or the personal workspace. Put what should change elsewhere in your result as a note for the user or the agent that asked.";
 
 /**
  * The same ban, worded for a turn that answers an ask: no message from the user

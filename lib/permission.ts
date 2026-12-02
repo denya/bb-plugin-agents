@@ -27,7 +27,7 @@ export function pluginTeamLine(
     .map((s) => s.trim())
     .filter(Boolean);
   if (team.includes(slug)) return null;
-  return `Do not change, commit, release or reload the Agents plugin, the agents folder (${settings.agentsRoot}), any \`.claude/\`, \`CLAUDE.md\`, \`AGENTS.md\` or \`.mcp.json\`, or a repository outside your work folder. If something there should change, put it in your result as a note for the user or Lead.`;
+  return `Do not change, commit, release or reload the Agents plugin, the agents folder (${settings.agentsRoot}), any \`.claude/\`, \`CLAUDE.md\`, \`AGENTS.md\` or \`.mcp.json\`, or a repository outside your work folder. If something there should change, put it in your result as a note for the user or the agent that asked.`;
 }
 
 export type PermissionMode = "accept-edits" | "auto" | "full";

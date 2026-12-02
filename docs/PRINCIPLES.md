@@ -122,8 +122,7 @@ stays fast and cheap however long the topic lives.
     runs under an hour apart need the user's yes, 30 runs a day per agent and
     60 across agents by default, 12 routines per agent, three failures in a
     row pause it. A run that finds nothing stays quiet.
-    Amendment 2026-12-01 (the owner 19:25 via Lead, P0 v2; replaces B-214's):
-    routine work runs in auto like any work, and the plugin decides no
+    Routine work runs in auto like any work, and the plugin decides no
     approval cards. It is kept off the plugin and other repositories by the
     brief (agents off the `pluginTeam` setting), the owner's PreToolUse hook
     (scripts/protect-plugin.sh) and the sandbox write roots; ACP workers by
@@ -133,7 +132,7 @@ stays fast and cheap however long the topic lives.
     model-routing rules, a row in `<agentsRoot>/routing-defaults.json`, then
     the default worker model setting. Every provider and model pair is checked
     against BB's catalog; a missing one is an error, never a silent fallback.
-    Amendment 2026-12-01 (Lead for the owner, B-147): work that stops on a
+    Work that stops on a
     model's usage limit goes on on the next model of the fallback row in the
     settings, a model the user picked included, always with a visible line.
 16. **Nothing about the owner is built in.** Prompts say "the user" and "they".

@@ -18,7 +18,7 @@ intersection of what they said. Ideas with one backer are listed under
 rule were given as requirements and were not put to a vote.
 
 Code references are to `main` at `662fec6`. Finding ids (O2, A5, L9, D4, #1)
-refer to [review-2026-11-30.md](review-2026-11-30.md). Each example is marked:
+refer to a review kept outside the repository. Each example is marked:
 
 - **live**: the violation is in the code at `662fec6`; the line was checked;
 - **fixed**: a past violation, repaired in the named commit;
@@ -573,7 +573,6 @@ each hit is inside a lexicon constant.
 - `lib/runtime.ts:449`: an English line that quotes a Russian word.
 - `skills/agent-routines/SKILL.md`, `skills/agent-worker/SKILL.md`: Russian
   examples.
-- `docs/review-2026-11-30.md`: a committed document in Russian.
 - allowed: `lib/ask.ts:113-114` (yes-words), `lib/route.ts:44-53` (stopwords).
 
 **Source.** Separating interface language from content language; marketplace
@@ -742,5 +741,4 @@ The owner answered these rows:
 Related fixes outside PRINCIPLES.md, for the architects: mark
 `docs/THREAD-ASK.md` implemented and drop its external references; translate
 its S5 template; fix `skills/agent-discovery/SKILL.md` steps 2–3 and the last
-line of `skills/agents/SKILL.md`; make the `say` summary match the code; move
-`docs/review-2026-11-30.md` out of the committed tree or translate it (R22).
+line of `skills/agents/SKILL.md`; make the `say` summary match the code (R22).

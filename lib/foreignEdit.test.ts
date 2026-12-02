@@ -527,7 +527,7 @@ test("10 pass: one hop up skipping the proposer, refused at the top; a data-grad
   expect(w.task.edits?.[0]?.state).toBe("open");
 });
 
-// P1: Lead's stored edits q_0123456789 / q_abcdef0123 (10 characters)
+// P1: stored edits with 10-character ids (q_0123456789 / q_abcdef0123)
 // go through the tool's own parameters and are decided, end to end.
 test("a 10-character edit id: the tool's schema takes it, deny and allow decide the stored edit", async () => {
   const { questionAnswerParams } = await import("./questionRoute.ts");

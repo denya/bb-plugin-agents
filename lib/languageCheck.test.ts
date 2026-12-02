@@ -14,10 +14,7 @@ test("wrongScript: Russian due, English prose is wrong; tables, code and links d
   expect(wrongScript(EN, "Russian")).toBe(true);
   expect(wrongScript(RU, "Russian")).toBe(false);
   expect(
-    wrongScript(
-      `${RU}\n\n| Payee | Amount |\n|---|--:|\n| Taxi Co SL | 12.40 € |`,
-      "Russian",
-    ),
+    wrongScript(`${RU}\n\n| Payee | Amount |\n|---|--:|\n| Taxi Co SL | 12.40 € |`, "Russian"),
   ).toBe(false);
   expect(wrongScript(`${RU}\n\`\`\`\nconst total = sumTransactions(list)\n\`\`\``, "Russian")).toBe(
     false,

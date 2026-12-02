@@ -27,7 +27,7 @@ export const AHEAD_LIMIT = 500;
 export const READ_DWELL_MS = 2500;
 
 /**
- * B-208: only
+ * B-208 (the owner's rule: only live messages to the user count): only
  * what the agent writes to the user counts: its replies, and a question its
  * work asks the user. Agent-to-agent traffic never counts: another agent's
  * message, the agent's answer to an agent, task results, relays, wakes,

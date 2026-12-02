@@ -58,8 +58,8 @@ Every agent-written message needs the user's yes, unless the target is
   once.
 - Turning it on always needs `--yes`, after the command prints the thread's
   title and project.
-- `by: "user"` alone means nothing: 42 client threads of the movers agent
-  were bound by the user in one go. Projects mean nothing either: Personal
+- `by: "user"` alone means nothing: dozens of client threads
+  may be bound by the user in one go. Projects mean nothing either: Personal
   holds threads of every kind.
 
 ### S3. Client threads
