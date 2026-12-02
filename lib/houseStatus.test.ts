@@ -18,6 +18,7 @@ test("waits, done in 24 h, running and next across agents; archived left out", (
           t("asks", "needs_you", { needsYou: { since: "2026-12-02T10:00:00Z" } }),
           t("fresh", "done", { finishedAt: "2026-12-02T11:00:00Z" }),
           t("old", "done", { finishedAt: "2026-11-30T11:00:00Z" }),
+          t("quiet", "done", { finishedAt: "2026-12-02T09:00:00Z", routine: { id: "r1" } }),
           t("busy", "running", { startedAt: "2026-12-02T11:30:00Z" }),
           t("later", "queued"),
         ],
@@ -49,10 +50,12 @@ test("waits, done in 24 h, running and next across agents; archived left out", (
   );
   expect(s.waits.map((r) => [r.agent, r.title, r.text])).toEqual([["Lead", "asks", "Which day?"]]);
   expect(s.done.map((r) => r.title)).toEqual(["fresh"]);
+  expect(s.routineRunsDone).toBe(1);
   expect(s.running.map((r) => r.title)).toEqual(["busy"]);
   expect(s.next.map((r) => r.title)).toEqual(["later", "Morning"]);
   const text = statusText(s, "Europe/Madrid");
   expect(text).toContain("Waits on you (1)");
+  expect(text).toContain("plus 1 routine run(s)");
   expect(text).toContain("Lead: later · queued");
   expect(text).toContain("Lead: Morning · 03/12, 08:00");
 });
