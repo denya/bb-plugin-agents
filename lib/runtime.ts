@@ -34,7 +34,7 @@ import {
   threadApprovalChecker,
   threadQuestionChecker,
 } from "./delegate.ts";
-import { DESK_START_MS, deskProblemText, diagnoseDesk } from "./deskWatch.ts";
+import { DESK_START_MS, deadSession, deskProblemText, diagnoseDesk } from "./deskWatch.ts";
 import {
   ask,
   askerOfTurn,
@@ -1223,6 +1223,8 @@ export class Runtime {
     extras: readonly UserEntry[] = [],
   ): Promise<void> {
     const fd = this.store.require(slug).agent.frontDesk;
+    // AGT-260: the start does not wait for BB's provider list; a send does.
+    if (!this.settings.frontDeskProvider.trim() || this.deskError) await this.refreshDesk();
     // Busy also means a front-desk spawn still in doubt: a second spawn now
     // could leave two front desks if the first one did start.
     if (checkBusy && (await this.frontDeskBusy(slug))) {
@@ -1688,6 +1690,11 @@ export class Runtime {
       thread,
       newestRowAt,
       now: Date.now(),
+      awaitingApproval: this.store
+        .view(slug)
+        .some(
+          (x) => x.kind === "notice" && x.action === "open-front-desk-interaction" && !x.settled,
+        ),
     });
     if (!p) return;
     this.bb.log.warn(
@@ -1908,7 +1915,13 @@ export class Runtime {
       // AGT-260: a session that never started or went quiet is stopped and
       // left; the message goes again to a fresh one.
       const stuck = noticeId ? this.store.entry(slug, noticeId) : undefined;
-      if (stuck?.kind === "notice" && stuck.deskStuck && stuck.retryEntry) {
+      if (
+        stuck?.kind === "notice" &&
+        stuck.deskStuck &&
+        stuck.retryEntry &&
+        // The session it was about is still the one running that message (or none).
+        (fd.turnEntryId === null || fd.turnEntryId === stuck.retryEntry)
+      ) {
         const msg = this.store.entry(slug, stuck.retryEntry);
         if (msg?.kind !== "user") throw new Error("That message is gone.");
         const old = fd.threadId;
@@ -2293,7 +2306,10 @@ export class Runtime {
       }
     } else if (o.status === "failed") {
       const turnKey = who.turnEntryId === undefined ? fd.turnEntryId : who.turnEntryId;
-      if (!(await this.deskFailover(slug, threadId, o, turnKey ?? null))) {
+      const dead = deadSession(o.error);
+      if (dead && (await this.freshDesk(slug, threadId, o, turnKey ?? null, dead))) {
+        // A fresh session answers instead (AGT-260).
+      } else if (!(await this.deskFailover(slug, threadId, o, turnKey ?? null))) {
         // AGT-122: a Retry that fails again shows a new line with its attempt,
         // not the same one (a retried turn may keep its id).
         const before = turnKey
@@ -2309,9 +2325,11 @@ export class Runtime {
         await this.append(slug, {
           kind: "notice",
           level: "error",
-          text: `The agent's turn failed${before ? ` again (attempt ${before + 1})` : ""}${o.error ? `: ${scrub(o.error).slice(0, 300)}` : "."}`,
+          text: `The agent's turn failed${before ? ` again (attempt ${before + 1})` : ""}${o.error ? `: ${scrub(o.error).slice(0, 300)}` : "."}${dead === "login" ? ` Sign in to ${this.deskProvider(slug)} in BB (Settings → Providers), then press Retry.` : ""}`,
           action: "retry-front-desk",
           ...(turnKey ? { retryEntry: turnKey } : {}),
+          // AGT-260: a session that cannot go on is replaced on Retry, not retried.
+          ...(dead && turnKey && !turnKey.startsWith("wake:") ? { deskStuck: true } : {}),
           eventKey: `${threadId}:${o.turnId}:failed:${o.seq}`,
         });
       }
@@ -2334,6 +2352,44 @@ export class Runtime {
     if (turnKey?.startsWith("wake:")) await this.afterWake(slug, turnKey, said);
     fd.eventCursor = Math.max(fd.eventCursor, o.seq);
     await this.store.saveAgent(slug);
+  }
+
+  /**
+   * AGT-260: the desk's session is gone (the provider has no such conversation,
+   * typically after a first turn that failed before the user signed in). Every
+   * later message would fail the same way, so the user's message goes once to
+   * a fresh session. "login" is left to the user's Retry after signing in.
+   */
+  private async freshDesk(
+    slug: string,
+    threadId: string,
+    o: TurnOutcome,
+    turnKey: string | null,
+    dead: "login" | "gone",
+  ): Promise<boolean> {
+    if (dead !== "gone" || !turnKey || turnKey.startsWith("wake:")) return false;
+    const fd = this.store.require(slug).agent.frontDesk;
+    if (fd.freshKey === turnKey) return false;
+    const entry = this.store.entry(slug, turnKey);
+    if (entry?.kind !== "user") return false;
+    fd.freshKey = turnKey;
+    await this.sdk.threads.stop({ threadId }).catch(() => null);
+    this.dropFrontDesk(slug);
+    await this.store.saveAgent(slug);
+    await this.append(slug, {
+      kind: "notice",
+      level: "info",
+      text: "The agent's session was lost; it starts a new one and answers your message.",
+      eventKey: `${threadId}:${o.turnId}:fresh`,
+    });
+    this.bb.log.warn(`front desk of ${slug}: session gone, starting a fresh one`);
+    this.timers.after(0, () =>
+      this.queue(slug, async () => {
+        const live = this.store.entry(slug, turnKey);
+        if (live?.kind === "user") await this.dispatchEntry(slug, live, true);
+      }),
+    );
+    return true;
   }
 
   /**
@@ -3148,6 +3204,21 @@ export class Runtime {
    * B-169: fills empty front-desk and send-check model settings from BB's
    * catalog (resolveDeskModel). Run at start and after every settings change.
    */
+  /**
+   * AGT-260: at plugin start BB may not list its providers for half a minute
+   * (a fresh server); awaited, that held the start past BB's 30 s load limit
+   * and the plugin failed to load. Runs in the background, again until it resolves.
+   */
+  refreshDeskInBackground(tries = 20, everyMs = 15_000): void {
+    void this.refreshDesk().then(() => {
+      if (this.disposed || tries <= 1) return;
+      if (this.deskError || !this.settings.frontDeskProvider.trim())
+        this.timers.set("deskRefresh", "all", everyMs, () =>
+          this.refreshDeskInBackground(tries - 1, everyMs),
+        );
+    });
+  }
+
   async refreshDesk(): Promise<void> {
     await this.ensureContext().catch(() => undefined);
     const hostId = this.primaryHostId;

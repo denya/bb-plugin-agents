@@ -30,6 +30,8 @@ export interface DeskTurnFacts {
   /** Epoch ms of the thread's newest event row, if known. */
   newestRowAt: number | null;
   now: number;
+  /** The desk waits on the user's approval card: quiet is expected then. */
+  awaitingApproval?: boolean;
 }
 
 const mins = (ms: number) => Math.max(1, Math.floor(ms / 60_000));
@@ -52,7 +54,7 @@ export function diagnoseDesk(f: DeskTurnFacts): DeskProblem | null {
   const status = f.thread.status;
   if (status === "error") return { kind: "error", minutes: mins(age), status };
   if (notStarted) return { kind: "not-started", minutes: mins(age), status };
-  if (f.entry.delivery !== "sent" || status === "idle") return null;
+  if (f.entry.delivery !== "sent" || status === "idle" || f.awaitingApproval) return null;
   const quiet = f.newestRowAt === null ? null : f.now - f.newestRowAt;
   if (quiet !== null && quiet >= DESK_STALL_MS)
     return { kind: "stalled", minutes: mins(quiet), status };
@@ -74,4 +76,23 @@ export function deskProblemText(p: DeskProblem): string {
     case "missing":
       return `The agent's session could not be started. Retry starts a new one. ${doctor}`;
   }
+}
+
+/**
+ * AGT-260: a desk turn that failed because its session cannot go on. "login":
+ * the provider is not signed in (the session never started, so a retry of it
+ * fails as "gone" after the user signs in). "gone": the provider has no such
+ * session any more. Both need a fresh session, not a retry of the old one.
+ */
+export function deadSession(error: string | null | undefined): "login" | "gone" | null {
+  const e = error ?? "";
+  if (/no conversation found with session id|session not found|no such session/i.test(e))
+    return "gone";
+  if (
+    /not logged in|please run \/login|auth(entication)?[ _]required|not signed in|invalid api key/i.test(
+      e,
+    )
+  )
+    return "login";
+  return null;
 }

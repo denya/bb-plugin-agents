@@ -43,7 +43,7 @@ test("doctor: a stuck first turn is named as a problem, without the message or t
     delivery: "pending",
     sentAt: new Date(Date.now() - 30 * 60_000).toISOString(),
   });
-  const f = await doctorFacts(rt);
+  const f = await doctorFacts(rt, "/nonexistent");
   const text = doctorText(f);
   expect(text).not.toContain("secret plan");
   expect(text).not.toContain("S:");
@@ -65,7 +65,7 @@ test("doctor: an unreadable provider list is reported, not thrown", async () => 
       },
     },
   );
-  const text = doctorText(await doctorFacts(rt));
+  const text = doctorText(await doctorFacts(rt, "/nonexistent"));
   expect(text).toContain("could not be read: boom at ~/y");
   expect(text).toContain("Problems found:");
 });
