@@ -169,7 +169,7 @@ test("done 7: use 1's grant does not carry to use 2", async () => {
   await startTask(rt, "s", start("Ivanov reply", { matter: "Ivanov NIE" }));
   expect(task.authorised).toEqual([]);
   expect(sends[0]?.input[0]?.text).toContain("Do Ivanov reply.");
-  expect(sends[0]?.input[0]?.text).not.toContain("Authorised outside actions for this follow-up");
+  expect(sends[0]?.input[0]?.text).not.toContain("Pre-approved extra actions for this follow-up");
 });
 
 test("judge, image and unnamed work get no matter; an unnamed start of a known matter starts new work", async () => {

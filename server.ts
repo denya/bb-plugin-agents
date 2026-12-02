@@ -800,7 +800,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         .array(z.string().max(300))
         .max(10)
         .optional()
-        .describe("Outside actions the user already approved"),
+        .describe("Extra pre-approved actions (adds only; task and skill steps need none)"),
       wake: z.boolean().optional().describe("true: you get the result and act on it yourself"),
       verify: z
         .boolean()
@@ -867,7 +867,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         .array(z.string().max(300))
         .max(10)
         .optional()
-        .describe("Outside actions the user approved for this follow-up"),
+        .describe("Extra pre-approved actions for this follow-up (adds only)"),
       section: z
         .string()
         .min(1)

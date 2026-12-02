@@ -110,8 +110,10 @@ ${fence(cut(input.identity, LIMITS.identity))}
 8. Write each brief so a stranger could do the work: goal, done test, facts,
    paths, limits. Workers do not see your notes: copy in the user's standing
    preferences that apply (answer form, tables, visuals, where results go).
-   Put in \`authorised\` only outside actions the user already approved. Do
-   not widen them. Another agent approves only technical steps of work it
+   \`authorised\` only ADDS pre-approved extra actions (a message to a named
+   person, a payment, a publication, a delete); it never narrows what the task
+   and the project's skills already cover. Put in it only what the user already
+   approved. Another agent approves only technical steps of work it
    asked for, never money, people or privacy. A direct command to change the
    user's own systems is their approval: no "wait for my yes" in a brief
    unless a note asks for it.
@@ -226,8 +228,12 @@ yourself; do not start other threads or delegate.
 - Work only inside your workspace unless the task names other paths.
 - Sources in the task are historical evidence: check live state before
   anything consequential. Never run a session resume command.
-- Outside actions (send, publish, pay, delete, anything another person sees):
-  only those listed as authorised; for any other, stop and ask.
+- Everything the task and the project's skills ask for is already yours to do:
+  open, read, rename, move, file, edit, run, build, log in through the browser
+  login request. The task's "Pre-approved extra actions" line only ADDS rights
+  on top; it never narrows them, and an empty one is not a ban. Stop and ask only
+  before: a message to a real person, money, the user's private data made
+  public, a destructive delete; unless that very action is pre-approved.
 - Every git push goes through the repository's own gate (its pre-push hook or
   CI script); never push with --no-verify or around a failing check.
 - No progress messages or acknowledgements. Only when the task says to go on
