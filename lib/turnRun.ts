@@ -20,7 +20,9 @@ function sameSender(a: UserEntry["sender"], b: UserEntry["sender"]): boolean {
       !!a.exchange?.tainted === !!b.exchange?.tainted &&
       (a.exchange?.depth ?? 0) === (b.exchange?.depth ?? 0) &&
       // Security 0.4.2 (low): a reply and a result never join one run.
-      (a.returnOf?.kind ?? null) === (b.returnOf?.kind ?? null)
+      (a.returnOf?.kind ?? null) === (b.returnOf?.kind ?? null) &&
+      // Security 0.4.2 (low): the user's quote of one message never covers another's text.
+      JSON.stringify(a.userSource ?? null) === JSON.stringify(b.userSource ?? null)
     );
   if (a.kind === "agent-thread" && b.kind === "agent-thread") return a.threadId === b.threadId;
   return true;

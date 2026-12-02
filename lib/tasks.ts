@@ -394,6 +394,17 @@ function startMark(rt: Runtime, slug: string): Pick<Task, "startOrigin" | "start
   };
 }
 
+/**
+ * Security 0.4.2 (high): each later use of work (a tell, a matter's next use, a
+ * successor) adds its own start mark: a say/thread/routine origin is kept, a
+ * taint is never cleared.
+ */
+export function addStartMark(rt: Runtime, slug: string, task: Task): void {
+  const m = startMark(rt, slug);
+  if (!task.startOrigin && m.startOrigin) task.startOrigin = m.startOrigin;
+  if (m.startTainted) task.startTainted = true;
+}
+
 /** agents_task_start. Inside the agent queue. */
 export async function startTask(
   rt: Runtime,
@@ -771,6 +782,7 @@ export async function tellTask(
   const promote =
     !args.matterUse && finished && current?.sender.kind === "user" && task.turn !== current.id;
   const grant = () => {
+    addStartMark(rt, slug, task);
     if (args.matterUse) {
       // B-168 §7: each use of a matter carries only its own grants, turn and asker.
       const exchange = exchangeOfTurn(rt, slug);
@@ -1586,6 +1598,7 @@ async function startSuccessor(
   delete task.handover;
   task.lastInstruction = null;
   task.revision += 1;
+  addStartMark(rt, slug, task);
   revive(task, { newThread: true, note: successorNote(why) });
   task.startedAt = null;
   await rt.store.saveTasks(slug);
