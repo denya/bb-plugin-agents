@@ -35,10 +35,50 @@ export const SENT_FOLLOW_MS = 15_000;
  * unread messages lands on the "N new" line, not the end; otherwise the
  * rules of followNewest decide between the end and staying put.
  */
-export function landing(s: FollowState & { hasUnreadLine: boolean }): "line" | "end" | "stay" {
-  if (s.firstShow && s.hasUnreadLine) return "line";
+export function landing(
+  s: FollowState & {
+    hasUnreadLine: boolean;
+    /**
+     * B-047 (AGT-22): this visit landed on the end from a cached page that had
+     * no "N new" line, and the reader has not scrolled since: the fresh page
+     * that brings the line is still the opening of the chat.
+     */
+    lineLate?: boolean;
+  },
+): "line" | "end" | "stay" {
+  if ((s.firstShow || s.lineLate) && s.hasUnreadLine) return "line";
   return followNewest(s) ? "end" : "stay";
 }
+
+/** AGT-54: the most entries a page grows to while the reader stays above its end. */
+export const GROW_CAP = 600;
+
+/**
+ * B-059 (AGT-54): the newest page slides by each new entry, so what the reader
+ * reads near its top drops off and the list jumps. While they read above the
+ * end, the page grows instead: the entries of the shown page older than the
+ * fresh page's first stay in front of it (up to `cap`; past it, the oldest go).
+ * Pages that do not overlap (another window) are taken as they come.
+ */
+export function growPage<T extends { id: string }>(
+  shown: readonly T[],
+  fresh: readonly T[],
+  num: (id: string) => number,
+  cap = GROW_CAP,
+): T[] {
+  const first = fresh[0];
+  const last = shown[shown.length - 1];
+  if (!first || !last || !shown[0]) return [...fresh];
+  const from = num(first.id);
+  // No overlap, or the fresh page starts at or before the shown one: nothing kept.
+  if (from > num(last.id) || from <= num(shown[0].id)) return [...fresh];
+  const kept = shown.filter((e) => num(e.id) < from);
+  const all = [...kept, ...fresh];
+  return all.length > cap ? all.slice(all.length - cap) : all;
+}
+
+/** AGT-22: how long after opening a chat a fresh page's "N new" line still counts as its opening. */
+export const LINE_LATE_MS = 5_000;
 
 /** Space left above the "N new" line when the list lands on it. */
 export const LINE_TOP_GAP_PX = 12;
