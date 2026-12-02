@@ -13,6 +13,9 @@ const VIS_LINE = /^\s*::agents-vis\{[^}]*\}\s*$/;
 const ASK_PREFIX = /^\s*[^:\n]{1,60} (?:asks|просит):\s*/;
 const BB_PREFIX = /^\s*\[bb message from thread:[^\]]*\]\s*/;
 
+/** AGT-121: a thread's message without BB's «[bb message from thread:…]» line. */
+export const withoutBbPrefix = (text: string): string => text.replace(BB_PREFIX, "");
+
 const NO_ANSWERS: ReadonlyMap<string, string> = new Map();
 
 /**

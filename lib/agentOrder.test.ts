@@ -8,8 +8,10 @@ const now = new Date(2026, 10, 30, 12, 40);
 
 describe("lastWhen", () => {
   test("today: hours and minutes", () => {
-    expect(lastWhen(iso(2026, 10, 30, 9, 5), now)?.short).toBe("09:05");
-    expect(lastWhen(iso(2026, 10, 30, 0, 1), now)?.short).toBe("00:01");
+    expect(lastWhen(iso(2026, 10, 30, 9, 5), now, "en-GB")?.short).toBe("09:05");
+    expect(lastWhen(iso(2026, 10, 30, 0, 1), now, "en-GB")?.short).toBe("00:01");
+    // AGT-121: a 12-hour locale reads as the chat and the stacks do.
+    expect(lastWhen(iso(2026, 10, 30, 21, 5), now, "en-US")?.short).toBe("9:05 PM");
   });
   test("yesterday by calendar day, in English", () => {
     expect(lastWhen(iso(2026, 10, 29, 23, 59), now)?.short).toBe("yesterday");

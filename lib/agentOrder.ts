@@ -47,6 +47,18 @@ function sameDay(a: Date, b: Date): boolean {
 }
 
 /**
+ * AGT-121: one clock for the list, the chat and the stacks: «09:05» where the
+ * locale counts 24 hours, «9:05 AM» where it counts 12 (as the stack's span).
+ */
+export function clockLabel(d: Date, locale?: string): string {
+  const twelve = new Intl.DateTimeFormat(locale, { hour: "numeric" }).resolvedOptions().hour12;
+  return new Intl.DateTimeFormat(locale, {
+    hour: twelve ? "numeric" : "2-digit",
+    minute: "2-digit",
+  }).format(d);
+}
+
+/**
  * When the last message was written, for a list row: "12:40" today,
  * "yesterday" the calendar day before, "28.11" this year,
  * "28.11.25" before. `full` is the hover text with date and time.
@@ -54,6 +66,7 @@ function sameDay(a: Date, b: Date): boolean {
 export function lastWhen(
   iso: string | null,
   now: Date = new Date(),
+  locale?: string,
 ): { short: string; full: string } | null {
   if (!iso) return null;
   const d = new Date(iso);
@@ -62,7 +75,7 @@ export function lastWhen(
   const dm = `${pad(d.getDate())}.${pad(d.getMonth() + 1)}`;
   const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
   let short: string;
-  if (sameDay(d, now)) short = hm;
+  if (sameDay(d, now)) short = clockLabel(d, locale);
   else if (sameDay(d, yesterday)) short = "yesterday";
   else if (d.getFullYear() === now.getFullYear()) short = dm;
   else short = `${dm}.${String(d.getFullYear()).slice(-2)}`;

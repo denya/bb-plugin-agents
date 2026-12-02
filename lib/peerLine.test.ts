@@ -1,7 +1,13 @@
 // Folded messages between agents: which entries fold and their one-line summary.
 
 import { expect, test } from "bun:test";
-import { answeredAsks, PEER_SUMMARY_MAX, peerFold, peerSummary } from "./peerLine.ts";
+import {
+  answeredAsks,
+  PEER_SUMMARY_MAX,
+  peerFold,
+  peerSummary,
+  withoutBbPrefix,
+} from "./peerLine.ts";
 import type { PublicEntry, UserEntry } from "./types.ts";
 
 const user = (sender: UserEntry["sender"]): PublicEntry => ({
@@ -150,5 +156,13 @@ test("a long history summarises fast", () => {
 test("a heading alone takes the next paragraph", () => {
   expect(peerSummary("## Status\n\nAll three fixes are merged.")).toBe(
     "Status: All three fixes are merged.",
+  );
+});
+
+// AGT-121: a thread's message in the chat shows without BB's line.
+test("withoutBbPrefix drops only the leading BB line", () => {
+  expect(withoutBbPrefix("[bb message from thread:thr_ab]\n\nDone.")).toBe("Done.");
+  expect(withoutBbPrefix("Done. [bb message from thread:x]")).toBe(
+    "Done. [bb message from thread:x]",
   );
 });
