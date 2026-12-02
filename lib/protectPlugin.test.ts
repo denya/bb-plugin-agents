@@ -1657,6 +1657,14 @@ test("AGT-210: bb agents ask takes one '<text>' for a worker off the team", () =
   ])
     expect(allowProblem(c)).not.toBeNull();
   expect(allowProblem("bb agents ask security re-check --json")).toBeNull();
+  // Security's 0.5.0 review: the plain form, NFKC forms and a trailing CR too.
+  for (const c of [
+    "bb agents ask security read bb-plugin-agents/lib",
+    "bb agents ask security look at .bb/agents/lead/rules.md",
+    "bb agents ask security 'see ~/\uFF0Eclaude/settings.json'",
+    "bb agents ask security 'x'\r",
+  ])
+    expect(sh(c, movers)).toBe(2);
 });
 
 test("owner 02.12: a scheduled run gets the same capabilities as a direct run (browser, 1Password, scripts)", () => {

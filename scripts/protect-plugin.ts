@@ -1616,6 +1616,12 @@ const ALLOWED: Record<string, (a: string[]) => string | null> = {
  * starting with -, at most 1000 characters, and no decoder. No env before bb,
  * no $'…', no pieces glued together, no --file. Null: allowed.
  */
+/** A guarded place named in a text, after NFKC and case folding (．claude, NFD). */
+function guardedIn(text: string, guarded: readonly string[]): string | undefined {
+  const low = text.normalize("NFKC").toLowerCase();
+  return guarded.find((m) => low.includes(m.normalize("NFKC").toLowerCase()));
+}
+
 export function quotedAsk(
   line: string,
   guarded: readonly string[] = STATIC_MARKERS,
@@ -1637,8 +1643,7 @@ export function quotedAsk(
     return "bb agents ask with a backslash, double quote or control or format character in its text";
   if (DECODERS.test(text)) return "bb agents ask with a decoder in its text";
   // The sensitive check stays on the text: no guarded place named in it.
-  const low = text.toLowerCase();
-  const named = guarded.find((m) => low.includes(m));
+  const named = guardedIn(text, guarded);
   if (named) return `bb agents ask naming a guarded place (${named})`;
   return null;
 }
@@ -1652,7 +1657,7 @@ export function quotedAsk(
 export function allowProblem(raw: string, guarded?: readonly string[]): string | null {
   // Only what the shell itself splits on: JS trim() also drops NBSP, BOM and
   // U+2028, which the shell keeps as part of the program's name.
-  const line = raw.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, "");
+  const line = raw.replace(/^[ \t\n]+|[ \t\n]+$/g, "");
   if (!line) return "an empty command";
   if (/^bb[ \t]+agents[ \t]+ask[ \t]/.test(line)) {
     if (/['"\\$]/.test(line)) return quotedAsk(line, guarded);
@@ -1665,6 +1670,15 @@ export function allowProblem(raw: string, guarded?: readonly string[]): string |
         .some((w) => w.startsWith("-") && w !== "--json")
     )
       return "bb agents ask with a flag other than --json";
+    // Security's 0.5.0 review (medium): the plain form names no guarded place either.
+    const named = guardedIn(
+      line
+        .split(/[ \t]+/)
+        .slice(4)
+        .join(" "),
+      guarded ?? STATIC_MARKERS,
+    );
+    if (named) return `bb agents ask naming a guarded place (${named})`;
   }
   const words = line.split(/[ \t]+/);
   const odd = words.find((w) => !PLAIN_WORD.test(w));
