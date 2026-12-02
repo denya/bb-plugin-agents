@@ -1,10 +1,15 @@
 # Changelog
 
-## 0.4.4 — 2026-12-02
+## 0.4.5 — unreleased
 
 - Security's review of 0.4.4 (critical, in routine SQL since 0.4.3): a name in single quotes is never a table or a table function (`FROM 'fsdir'('/path')` read files, `'generate_series'`, `'sqlite_dbpage'`, `JOIN 'messages'`); json_each is off the function allowlist; routine SQL is at most 4000 characters.
 - Security's 0.4.3 review (AGT-214): routine SQL takes no cartesian product (no comma in a FROM list, no CROSS or NATURAL join, every JOIN with an equality ON or USING, at most three FROMs); while other work for a request still runs, results past the cap of 3 still arrive but no longer wake the asker.
 - Security's review of 0.4.4: routine SQL takes no WITH at all (SQLite makes a CTE that names itself recursive without the word RECURSIVE, in forms a pattern misses) and no WINDOW clause; at most two JOINs per statement, no table named twice, and an ON only of `a.x = b.y` pieces joined by AND with different qualifiers.
+
+## 0.4.4 — 2026-12-02
+
+- Hotfix (AGT-224): a scheduled routine now has the rights its agent has on your direct request. The protect hook had denied every routine tool outside a read-and-draft list, so a browser routine could read a page but not open a site, log in through 1Password or click (02.12). Now a routine run opens sites, logs in, clicks, fills forms, runs scripts and uses the agent's tools like direct work; read cards and approval cards take the same path as direct work. Still never without your yes: a message to another person (Telegram, WhatsApp, Gmail sends, posts, replies, shares, invites, comments, mail, messaging APIs, gh writes, package publish) and deleting your data through a tool. Kept: the plugin, agents and config folders stay closed to agents off the plugin team, and no scripts outside the sandbox.
+- AGT-213: an agent creates a new agent when you tell it to: `bb agents create` runs from an agent's front desk and its direct work (not from routine runs), and takes `--section` and `--emoji`.
 
 ## 0.4.3 — 2026-12-02
 

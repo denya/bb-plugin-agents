@@ -118,7 +118,12 @@ test("denied: other databases, writes, dot-commands, -init/-cmd/-A, shells aroun
     "python3 -I work/tg.py",
   ]) {
     const d = bash(c);
-    expect({ c, deny: !!d.deny, allow: d.allow }).toEqual({ c, deny: true, allow: false });
+    // Owner 02.12: not approved outright; otherwise judged as the agent's direct work.
+    expect({ c, deny: !!d.deny, allow: d.allow }).toEqual({
+      c,
+      deny: !!bash(c, workerWho).deny,
+      allow: false,
+    });
   }
 });
 
@@ -146,7 +151,11 @@ test("bypasses: hidden function names, no -safe, non-routine callers, look-alike
     `sqlite3 -readonly ~/tg-archive/imported/latest.db "SELECT 1"`,
   ]) {
     const d = bash(c);
-    expect({ c, deny: !!d.deny }).toEqual({ c, deny: true });
+    expect({ c, deny: !!d.deny, allow: d.allow }).toEqual({
+      c,
+      deny: !!bash(c, workerWho).deny,
+      allow: false,
+    });
   }
   // Outside the sandbox: not a source read, no outright approval (Security, 461c6acb).
   const out = decide(
@@ -159,11 +168,10 @@ test("bypasses: hidden function names, no -safe, non-routine callers, look-alike
   );
   expect(out.allow).toBe(false);
   expect(!!out.deny).toBe(true);
-  expect(
-    !!bash(
-      `sqlite3 -readonly -safe ~/tg-archive/imported/latest.db "SELECT * FROM pragma_database_list"`,
-    ).deny,
-  ).toBe(true);
+  // Owner 02.12: a read the parser refuses is judged as direct work, never approved outright.
+  const pragma = `sqlite3 -readonly -safe ~/tg-archive/imported/latest.db "SELECT * FROM pragma_database_list"`;
+  expect(bash(pragma).allow).toBe(false);
+  expect(!!bash(pragma).deny).toBe(!!bash(pragma, workerWho).deny);
   // No answer about the thread: denied, as every guarded step.
   expect(
     !!bash(`sqlite3 -readonly -safe ~/tg-archive/imported/latest.db "SELECT 1"`, null).deny,
@@ -239,7 +247,12 @@ test("gws: Gmail reads allowed and approved; sends, drafts, changes and other se
     `gws gmail users messages get --params '{"userId":"me","id":"1"}' > $TMPDIR/m.json; jq .snippet $TMPDIR/m.json`,
   ]) {
     const d = bash(c);
-    expect({ c, deny: !!d.deny, allow: d.allow }).toEqual({ c, deny: true, allow: false });
+    // Owner 02.12: not approved outright; otherwise judged as the agent's direct work.
+    expect({ c, deny: !!d.deny, allow: d.allow }).toEqual({
+      c,
+      deny: !!bash(c, workerWho).deny || /\bsend\b/.test(c),
+      allow: false,
+    });
   }
 });
 
@@ -294,7 +307,7 @@ test("work that is not a routine run: reads pass as before, nothing is approved 
     ...routineWho,
     readArchives: [],
   });
-  expect(!!d.deny).toBe(true);
+  expect(d.allow).toBe(false); // owner 02.12: judged as direct work, never approved outright
   expect(sourceRead("sqlite3 -readonly -safe a.db 'SELECT 1'", HOME)).toBeNull();
 });
 
