@@ -3775,6 +3775,8 @@ export function bashPublishes(cmd: string, cwd: string, conf: Conf): string | nu
 
 /** Programs find -exec may run that change nothing (Security's verdict on 59dc8f52). */
 const FIND_EXEC_READS = new Set([
+  // Security on e5e9a950 (R1): an in-place edit is not a delete.
+  "sed",
   "cp",
   "ln",
   "install",
@@ -3943,7 +3945,30 @@ export function bashDestroys(
       base = d.includes(DYN) || logical.includes(DYN) ? `/${DYN}` : canon(logical, "/", home);
       continue;
     }
-    if (prog === "rm" && fed) return true; // operands from stdin: unknown, any number
+    // Operands from stdin: unknown, any number — unless every program that feeds the
+    // line only lists names inside the work's own places (Security on e5e9a950, R1:
+    // ls *.log | xargs rm, find . -name '*.log' | xargs rm).
+    if (prog === "rm" && fed) {
+      const feeders = commandSegs(cmd)
+        .map((sg) => ({ sg, u: unwrap(sg) }))
+        .filter(({ u }) => u && !u.via.some((v) => v === "xargs" || v === "parallel"));
+      const listsOwn = feeders.every(({ u }) => {
+        if (!u) return false;
+        const plain = noRedirects(u.args).filter((a) => !a.startsWith("-"));
+        if (u.name === "ls") return [".", ...plain].every((a) => !outside(a, base));
+        if (u.name === "fd") return [".", ...plain.slice(1)].every((a) => !outside(a, base));
+        if (u.name === "find") {
+          const roots: string[] = [];
+          for (const a of noRedirects(u.args)) {
+            if (/^[-(!]/.test(a)) break;
+            roots.push(a);
+          }
+          return (roots.length ? roots : ["."]).every((a) => !outside(a, base));
+        }
+        return false;
+      });
+      if (!feeders.length || !listsOwn) return true;
+    }
     if (prog === "rm" && !ops.some((w) => /^-[a-zA-Z]*[rR]|^--recursive$/.test(w))) {
       // Security's verdict on 59dc8f52 (medium): a glob deletes many files at once; one
       // named file is not a bulk delete.
