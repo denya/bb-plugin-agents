@@ -1617,7 +1617,7 @@ export function quotedAsk(
   guarded: readonly string[] = STATIC_MARKERS,
 ): string | null {
   const m =
-    /^bb[ \t]+agents[ \t]+ask[ \t]+([A-Za-z0-9_./:=@-]+|'[^'\\"\s\p{Cc}\p{Cf}\p{Zl}\p{Zp}][^'\\"\p{Cc}\p{Cf}\p{Zl}\p{Zp}]*(?<!\s)')[ \t]+'([^']*)'$/u.exec(
+    /^bb[ \t]+agents[ \t]+ask[ \t]+([A-Za-z0-9_./:=@-]+|'[\p{L}\p{N}][\p{L}\p{N} _.-]*(?<! )')[ \t]+'([^']*)'$/u.exec(
       line,
     );
   if (!m) return "bb agents ask with quotes other than one '<text>' at the end";
@@ -1646,7 +1646,9 @@ export function quotedAsk(
  * find, script…). Null: allowed.
  */
 export function allowProblem(raw: string, guarded?: readonly string[]): string | null {
-  const line = raw.trim();
+  // Only what the shell itself splits on: JS trim() also drops NBSP, BOM and
+  // U+2028, which the shell keeps as part of the program's name.
+  const line = raw.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, "");
   if (!line) return "an empty command";
   if (/^bb[ \t]+agents[ \t]+ask[ \t]/.test(line)) {
     if (/['"\\$]/.test(line)) return quotedAsk(line, guarded);

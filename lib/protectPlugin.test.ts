@@ -1574,6 +1574,10 @@ test("AGT-210: bb agents ask takes one '<text>' for a worker off the team", () =
     "bb agents ask security --fil x",
     "bb agents ask security -xf x",
     "bb agents ask --file security x",
+    "bb agents ask ' -f' 'x'",
+    "bb agents ask '--json' 'x'",
+    "bb agents ask 'sec;urity' 'x'",
+    "\u00a0bb agents ask security re-check",
   ])
     expect(allowProblem(c)).not.toBeNull();
   expect(allowProblem("bb agents ask security re-check --json")).toBeNull();
