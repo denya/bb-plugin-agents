@@ -39,14 +39,21 @@ const LETTER =
  * word after it are dropped before the bans are read.
  */
 const NEGATED =
-  /(?:\b(do\s+not|don['’]?t|never|not|no(\s+need)?|nothing|without)\s+((the|a|an|any|to|be)\s+)?[\p{L}-]+|(?<![\p{L}\p{N}_])(не\s+(надо|нужно|стоит|следует|можно|могу|будем)|не|без|нельзя)\s+([\p{L}-]+))(?:\s+(?:or|nor|или|ни)\s+[\p{L}-]+)*/giu;
+  /(?:\b(do\s+not|don['’]?t|never|not|no(\s+need)?|nothing|without)(?:\s*,?\s*(?:under\s+any\s+circumstances|in\s+any\s+case|ever|at\s+all)\s*,?)?\s+((the|a|an|any|to|be)\s+)?[\p{L}-]+|(?<![\p{L}\p{N}_])(не\s+(надо|нужно|стоит|следует|можно|могу|будем)|не|без|нельзя)(?:\s*,?\s*(?:ни\s+в\s+коем\s+случае|никогда|пока)\s*,?)?\s+([\p{L}-]+))(?:\s+(?:or|nor|или|ни)\s+[\p{L}-]+)*/giu;
 
 /** Security's verdict on 59dc8f52 (low, R1): a send to someone named is a send, UI or not. */
 const SENT_TO =
   /\b(send|e-?mail|forward|reply|message|text)\b[^.]{0,60}\bto\s+(the\s+)?(\p{Lu}\p{Ll}|client|customer|\S+@)|(?<![\p{L}\p{N}_])(отправ|перешл|напиш)[\p{L}]*[^.]{0,60}(клиент|\p{Lu}\p{Ll})/u;
 
+/**
+ * Security's verdict on bfe345ef (medium): a draft is not a send («Draft a reply to
+ * Ana», «подготовь черновик письма Анне»); the drafted thing is dropped before reading.
+ */
+const DRAFTED =
+  /\b(draft|prepare|compose)\s+(an?\s+|the\s+)?(reply|response|answer|letter|e-?mail|message|note)(\s+to\s+[\p{L}@.-]+)?|(?<![\p{L}\p{N}_])(подготовь|набросай|сделай)\s+(черновик\p{L}*\s+)?(ответ\p{L}*|письм\p{L}*|сообщени\p{L}*)(\s+[\p{L}]+)?/giu;
+
 export function grantsOfItem(text: string): Grant[] {
-  const t = text.normalize("NFC").replace(NEGATED, " ");
+  const t = text.normalize("NFC").replace(DRAFTED, " ").replace(NEGATED, " ");
   const out: Grant[] = [];
   if (REMOVE_PERSON.test(t)) out.push("people");
   // Names need their capital letter; verbs match in any case.

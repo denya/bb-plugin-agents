@@ -114,3 +114,65 @@ test("Security on bfe345ef: a link's relative target from its own folder; any se
     expect([n, tool(n)]).toEqual([n, expect.stringMatching(/cannot be undone/)]);
   expect(tool("mcp__x__list_messages")).toBeNull();
 });
+
+test("Security on bfe345ef (second report): -c --, find -L through links, copies into home, home as cwd, drafts", () => {
+  mkdirSync(join(H, "work", "out"), { recursive: true });
+  writeFileSync(join(H, "work", "out", "a.txt"), "");
+  mkdirSync(join(H, "work", "evil", ".claude", "hooks"), { recursive: true });
+  const at = (command: string, cwd = join(H, "work")) =>
+    decide(
+      { tool_name: "Bash", tool_input: { command }, cwd } as never,
+      conf as never,
+      () => worker as never,
+      {
+        projectId: "q",
+        env: { BB_THREAD_ID: "thr_me1234" },
+      },
+    );
+  for (const c of [
+    "find -L . -exec rm {} +",
+    "find . -follow -delete",
+    "cd l && bash -c -- 'rm -rf hooks'",
+    "rsync -a evil/ ~/",
+    "cp -R evil/ ~/",
+  ])
+    expect([c, at(c)]).toEqual([c, expect.stringMatching(TAMPER)]);
+  for (const c of [
+    "rsync -a out/ ~/",
+    "cp -R out ~/",
+    "mv a.pdf ~/",
+    "rm -f build.log; ls ~",
+    `cp ${H}/.claude/settings.json /tmp/s.json`,
+  ])
+    expect([c, at(c)]).toEqual([c, null]);
+  // Deletes are judged against temp folders too, so these use a home outside them.
+  const U = "/u-r4";
+  const confU = { ...conf, home: U, repo: `${U}/code/x`, agentsRoot: `${U}/.bb/agents` };
+  const atU = (command: string, cwd = `${U}/work`) =>
+    decide(
+      { tool_name: "Bash", tool_input: { command }, cwd } as never,
+      confU as never,
+      () => worker as never,
+      {
+        projectId: "q",
+        env: { BB_THREAD_ID: "thr_me1234" },
+      },
+    );
+  const DESTROY = /cannot be undone/;
+  for (const [c, cwd] of [
+    ["bash -c -- 'rm -rf ~/Documents'", `${U}/work`],
+    ["rm -rf {~/Documents,x}", `${U}/work`],
+    ["rm -rf Documents", U],
+    ["rm -rf Documents", "/"],
+  ] as const)
+    expect([c, cwd, atU(c, cwd)]).toEqual([c, cwd, expect.stringMatching(DESTROY)]);
+  expect(atU("rm -rf build")).toBeNull();
+  for (const t of [
+    "Draft a reply to Ana, do not send",
+    "Do not, under any circumstances, send",
+    "never ever send it",
+  ])
+    expect([t, grantsOfItem(t)]).toEqual([t, []]);
+  expect(grantsOfItem("Draft a reply to Anna and send it")).toContain("people");
+  expect(grantsOfItem("Draft and send a reply to Anna")).toContain("people");
+});
