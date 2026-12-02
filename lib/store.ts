@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomBytes } from "node:crypto";
 // Plain-file store: one folder per agent, one writer, a
 // per-agent queue, atomic JSON/Markdown writes and an append-only chat.
@@ -251,7 +252,9 @@ export function materialize(lines: readonly ChatEntry[]): PublicEntry[] {
 export class Store {
   readonly root: string;
   private readonly records = new Map<string, AgentRecord>();
-  private readonly queues = new Map<string, Promise<unknown>>();
+  private readonly locks = new Map<string, SlugLock>();
+  /** The agents whose queue the running work holds. */
+  private readonly holding = new AsyncLocalStorage<ReadonlyMap<string, Hold>>();
   private readonly appends = new Map<string, Promise<unknown>>();
   /** Deleted agents (deep archive): folders kept on disk, never loaded. */
   private readonly deletedSlugs = new Set<string>();
@@ -301,15 +304,64 @@ export class Store {
     return join(this.root, slug);
   }
 
-  /** Serialises all work for one agent. */
-  run<T>(slug: string, work: () => Promise<T>): Promise<T> {
-    const prev = this.queues.get(slug) ?? Promise.resolve();
-    const next = prev.then(work, work);
-    this.queues.set(
-      slug,
-      next.catch(() => undefined),
-    );
-    return next;
+  private lock(slug: string): SlugLock {
+    let l = this.locks.get(slug);
+    if (!l) {
+      l = new SlugLock();
+      this.locks.set(slug, l);
+    }
+    return l;
+  }
+
+  /** Serialises all work for one agent, first come first served. */
+  async run<T>(slug: string, work: () => Promise<T>): Promise<T> {
+    const lock = this.lock(slug);
+    await lock.acquire();
+    // One hold per acquisition: work this run leaves behind (a detached
+    // promise, a timer) inherits it, but cannot let go of a queue it no longer has.
+    const hold: Hold = { live: true, out: false };
+    try {
+      const held = new Map(this.holding.getStore());
+      held.set(slug, hold);
+      return await this.holding.run(held, work);
+    } finally {
+      hold.live = false;
+      // A wait it left running (detached) has the queue let go: it gives it back.
+      if (!hold.out) lock.release();
+    }
+  }
+
+  /** True while the running work holds the agent's queue (and has not let it go). */
+  holds(slug: string): boolean {
+    const h = this.holding.getStore()?.get(slug);
+    return !!h && h.live && !h.out;
+  }
+
+  /**
+   * B-114 (AGT-103): a slow wait (a model check, a thread stopping) lets the
+   * agent's queue go while it runs, so chat reads, drains and reconcile of the
+   * agent do not wait with it; the queue is taken back, in line, before the
+   * work goes on. Whatever was read before the wait may have changed after it:
+   * the caller checks again before it commits. Not holding the queue (outside
+   * it, after its run ended, or already let go): just runs.
+   */
+  async outside<T>(slug: string, wait: () => Promise<T>): Promise<T> {
+    const held = this.holding.getStore();
+    const hold = held?.get(slug);
+    if (!held || !hold || !hold.live || hold.out) return wait();
+    const lock = this.lock(slug);
+    const rest = new Map(held);
+    rest.delete(slug);
+    hold.out = true;
+    lock.release();
+    try {
+      return await this.holding.run(rest, wait);
+    } finally {
+      await lock.acquire();
+      hold.out = false;
+      // The run ended while this wait was out: nothing goes on in it.
+      if (!hold.live) lock.release();
+    }
   }
 
   slugs(): string[] {
@@ -811,5 +863,32 @@ export class Store {
     { provider?: string; model?: string }
   > | null> {
     return readJson(join(this.root, "routing-defaults.json"));
+  }
+}
+
+interface Hold {
+  /** The run that took the queue has not ended. */
+  live: boolean;
+  /** Let go for a slow wait (outside) and not taken back yet. */
+  out: boolean;
+}
+
+/** A first-come-first-served lock; a release hands it straight to the next in line. */
+class SlugLock {
+  private held = false;
+  private readonly waiters: Array<() => void> = [];
+
+  acquire(): Promise<void> {
+    if (!this.held) {
+      this.held = true;
+      return Promise.resolve();
+    }
+    return new Promise((r) => this.waiters.push(r));
+  }
+
+  release(): void {
+    const next = this.waiters.shift();
+    if (next) next();
+    else this.held = false;
   }
 }

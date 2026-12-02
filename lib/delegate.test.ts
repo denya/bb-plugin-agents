@@ -746,3 +746,41 @@ test("AGT-206 (3): a quote that matches no real message of the user, in text or 
   src.ts = real.ts;
   expect(userSourceOfTurn(rt, "sandbox-worker")?.text).toBe(said);
 });
+
+// AGT-103: the approval check lets the queue go; with it back, a delegate
+// removed meanwhile, or a turn that moved on, leaves no approval behind.
+test("the approval check lets the queue go and checks the turn and the delegate again", async () => {
+  const { rt } = await world();
+  let release: (() => void) | null = null;
+  rt.approvalChecker = () =>
+    new Promise((r) => {
+      release = () => {
+        release = null;
+        r({ verdict: { ok: true }, model: "fake/checker", ms: 40_000 });
+      };
+    });
+  const pending = async () => {
+    for (let i = 0; i < 500 && release === null; i++) await new Promise((r) => setTimeout(r, 2));
+  };
+  await asks(rt, "sandbox-lead", "sandbox-worker", "Deploy it now.");
+  const items = ["bb plugin reload agents"];
+  // The delegate is removed while the check runs.
+  const first = rt.store.run("sandbox-worker", () => approveForTurn(rt, "sandbox-worker", items));
+  await pending();
+  let read = false;
+  await rt.store.run("sandbox-worker", async () => {
+    read = true;
+  });
+  expect(read).toBe(true);
+  rt.store.require("sandbox-worker").agent.delegates = [];
+  (release as unknown as () => void)();
+  await expect(first).rejects.toThrow("changed while the approval check ran");
+  expect(approvedInTurn(rt, "sandbox-worker", items)).toBe(false);
+  // The turn moves on while the check runs.
+  rt.store.require("sandbox-worker").agent.delegates = ["sandbox-lead"];
+  const second = rt.store.run("sandbox-worker", () => approveForTurn(rt, "sandbox-worker", items));
+  await pending();
+  run(rt, "sandbox-worker", null);
+  (release as unknown as () => void)();
+  await expect(second).rejects.toThrow("changed while the approval check ran");
+});

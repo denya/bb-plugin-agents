@@ -25,6 +25,8 @@ export type MetricEvent =
         | "fail"
         | "outage"
         | "duplicate"
+        /** AGT-103: the turn, the thread or its owner changed while a check ran. */
+        | "moved"
         | "match"
         | RefusalCode
         | "refused"

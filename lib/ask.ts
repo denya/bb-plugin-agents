@@ -356,8 +356,9 @@ export async function threadAsk(rt: Runtime, slug: string, args: AskArgs): Promi
   const title = scrub(thread.title ?? thread.titleFallback ?? "Thread") || "Thread";
 
   const pending = d.fromPending ? agent.pendingAsk : null;
-  const tasks = record.tasks.tasks;
-  const openNow = () => tasks.filter((t) => t.route?.threadId === threadId && isRoutedOpen(t));
+  // Read afresh: the send check lets the queue go, and a prune replaces the list.
+  const openNow = () =>
+    record.tasks.tasks.filter((t) => t.route?.threadId === threadId && isRoutedOpen(t));
   if (openNow().filter((t) => t.route?.held).length >= ASK_LIMITS.heldPerThread)
     return { refused: "Two messages to that thread are already waiting; wait for its answer." };
 
@@ -440,7 +441,7 @@ export async function threadAsk(rt: Runtime, slug: string, args: AskArgs): Promi
   );
   if (late) return { refused: late };
   const open = openNow();
-  tasks.push(task);
+  record.tasks.tasks.push(task);
   agent.pendingAsk = null;
   await rt.store.saveAgent(slug);
   if (open.length) {

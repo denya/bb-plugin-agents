@@ -382,6 +382,9 @@ export async function startTask(
   const paused = pauseReason(rt, slug);
   if (paused) throw new Error(`Refused: ${paused}.`);
   await approveForTurn(rt, slug, args.authorised);
+  // AGT-103: the approval check lets the queue go; the pause may have come meanwhile.
+  const pausedSince = pauseReason(rt, slug);
+  if (pausedSince) throw new Error(`Refused: ${pausedSince}.`);
   assertMayAuthorise(rt, slug, args.authorised);
   const record = rt.store.require(slug);
   // B-200 (Security's audit H5): the write path is checked before anything
@@ -957,10 +960,16 @@ export async function stopTask(
   }
   if (!gone) {
     try {
-      await rt.sdk.threads.wait({ threadId, status: "idle", timeoutMs: 20_000 });
+      // B-114 (AGT-103): up to 20 s; the agent's queue goes meanwhile and the
+      // task's state is read again below.
+      await rt.store.outside(slug, () =>
+        rt.sdk.threads.wait({ threadId, status: "idle", timeoutMs: 20_000 }),
+      );
     } catch {
       // reconcile settles a thread that is still stopping
     }
+    // The wait let the queue go: the work may have been pruned or taken on meanwhile.
+    if (rt.store.task(slug, ref) !== task) return { state: task.state };
     await rt.processThread(slug, threadId);
   }
   if (task.state === "running" || task.state === "starting" || task.state === "needs_you") {
