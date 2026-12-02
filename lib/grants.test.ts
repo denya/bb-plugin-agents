@@ -75,3 +75,25 @@ test("Security 0.5.10 second read: any addressee after напиши/ответь
   for (const t of ["payment form UI", "send button styling"])
     expect(grantsOfItem(t)).not.toContain("people");
 });
+
+test("Security's delta review of 780181ae: a named addressee keeps the people grant over UI words", () => {
+  for (const t of [
+    "send Anna the design mockup",
+    "отправь Марии макет",
+    "напиши Анне про форму",
+    "ответь клиенту в стиле Дениса",
+    "напиши письмо Анне",
+    "ответь на письмо Хуана",
+    "email Ana the design",
+    "send a message to Ana about the layout",
+    "remove Juan from the group",
+  ])
+    expect(grantsOfItem(t)).toContain("people");
+  for (const t of [
+    "remove stale entries from the chat cache",
+    "payment form UI",
+    "send button styling",
+    "напиши тесты для формы",
+  ])
+    expect(grantsOfItem(t)).not.toContain("people");
+});

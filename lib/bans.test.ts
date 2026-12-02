@@ -218,6 +218,8 @@ test("Security 0.5.10 (high, medium): publishing, osascript sends, gh api writes
 });
 
 test("Security 0.5.10 second read: no false deletes; remote deletes, vercel --prod and agent records are caught", () => {
+  // Only this thread's own storage is its own (Security's delta review of 780181ae).
+  process.env.BB_THREAD_STORAGE = `${H}/.bb/thread-storage/thr_x`;
   for (const c of [
     "rm -rf ./build > /dev/null",
     "rm -rf dist && /opt/homebrew/bin/bun run build",
