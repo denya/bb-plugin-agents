@@ -22,7 +22,7 @@ import { unreadSummary } from "./unread.ts";
 type Rt = Awaited<ReturnType<typeof fakeRuntime>>["rt"];
 const LEAD = "lead";
 const ARCH = "architect";
-const TINK = "forge";
+const BUILDER = "forge";
 const MID = "mid";
 
 interface Opts {
@@ -64,7 +64,7 @@ async function world(o: Opts = {}) {
   for (const [slug, name] of [
     [LEAD, "Lead"],
     [ARCH, "Architect"],
-    [TINK, "Forge"],
+    [BUILDER, "Forge"],
     [MID, "Mid"],
   ] as const)
     await rt.store.create(newAgentJson({ slug, name }), "Rules.");
@@ -107,7 +107,7 @@ async function world(o: Opts = {}) {
     title: "Watchdog build",
     kind: "code",
     state: "running",
-    threadId: "thr_tink",
+    threadId: "thr_builder",
     environmentId: "env_x",
     eventCursor: 0,
     wake: false,
@@ -120,9 +120,9 @@ async function world(o: Opts = {}) {
     needsYou: null,
     result: null,
     createdAt: new Date().toISOString(),
-    exchange: { id: "x_lead1", asker, depth: 1, chain: o.chain ?? [LEAD, ARCH, TINK] },
+    exchange: { id: "x_lead1", asker, depth: 1, chain: o.chain ?? [LEAD, ARCH, BUILDER] },
   } as unknown as Task;
-  rt.store.require(TINK).tasks.tasks.push(task);
+  rt.store.require(BUILDER).tasks.tasks.push(task);
   let n = 0;
   /** A turn of Forge answering `from`'s ask (or a return of it). */
   const turnFrom = async (from: string, extra: Partial<ExchangeRef> = {}, returnOf?: "result") => {
@@ -130,10 +130,10 @@ async function world(o: Opts = {}) {
     const id = `x_${from}${n}`;
     rt.store.require(from).exchanges.items.push({
       id,
-      to: TINK,
+      to: BUILDER,
       text: "change it",
       depth: 1,
-      chain: [from, TINK],
+      chain: [from, BUILDER],
       wake: true,
       state: "sent",
       askedAt: new Date().toISOString(),
@@ -142,14 +142,14 @@ async function world(o: Opts = {}) {
       root: "x_fixture",
       visited: [],
     });
-    const e = (await rt.store.append(TINK, {
+    const e = (await rt.store.append(BUILDER, {
       kind: "user",
       text: "Add the W5 card rule",
       clientKey: `ck_${String(n).padStart(16, "0")}`,
       sender: {
         kind: "agent",
         slug: from,
-        exchange: { id, asker: from, depth: 1, chain: [from, TINK], ...extra },
+        exchange: { id, asker: from, depth: 1, chain: [from, BUILDER], ...extra },
         ...(returnOf ? { returnOf: { kind: returnOf, title: "x" } } : {}),
       },
       replyTo: null,
@@ -162,34 +162,36 @@ async function world(o: Opts = {}) {
       historyFor: null,
       tasksHash: null,
     })) as UserEntry;
-    startTurn(rt.store.require(TINK).agent.frontDesk, e.id);
+    startTurn(rt.store.require(BUILDER).agent.frontDesk, e.id);
     mark();
     return id;
   };
   // B-189: agents_task_tell no longer proposes (tellRoute refuses); these
   // tests seed the stored edits that may still be open and check how they settle.
   const propose = (message = "Also deny W5 cards at 20 min.", t: Task = task) =>
-    rt.store.run(TINK, async () => {
-      const route = tellRoute(rt, TINK, t);
+    rt.store.run(BUILDER, async () => {
+      const route = tellRoute(rt, BUILDER, t);
       if (typeof route !== "object" || !("refuse" in route)) throw new Error(JSON.stringify(route));
-      const target = hopsAbove(rt, TINK, t).find((s) => s !== askerOfTurn(rt, TINK)) as string;
-      return proposeEdit(rt, TINK, t, { message, mode: "steer" }, target);
+      const target = hopsAbove(rt, BUILDER, t).find(
+        (s) => s !== askerOfTurn(rt, BUILDER),
+      ) as string;
+      return proposeEdit(rt, BUILDER, t, { message, mode: "steer" }, target);
     });
   const held = (slug = LEAD) => rt.store.require(slug).exchanges.questions ?? [];
   const users = (slug: string) =>
     rt.store.view(slug).filter((e): e is UserEntry => e.kind === "user");
-  const toWorker = () => sends.filter((s) => s.threadId === "thr_tink");
+  const toWorker = () => sends.filter((s) => s.threadId === "thr_builder");
   const unread = (slug: string) =>
     unreadSummary(rt.store.view(slug), { cursor: "c_000000", ahead: [] }).count;
   // Unread added after the fixture's own asks: edit cards, verdicts and settled edits add none.
   const base = new Map<string, number>();
   const mark = () => {
-    for (const s of [LEAD, ARCH, TINK]) base.set(s, unread(s));
+    for (const s of [LEAD, ARCH, BUILDER]) base.set(s, unread(s));
   };
   const quiet = () => {
     expect(notifies).toEqual([]);
     expect(pushes).toEqual([]);
-    for (const s of [LEAD, ARCH, TINK]) expect(unread(s)).toBe(base.get(s) ?? 0);
+    for (const s of [LEAD, ARCH, BUILDER]) expect(unread(s)).toBe(base.get(s) ?? 0);
   };
   return {
     rt,
@@ -214,7 +216,7 @@ test("1 DT1: one card at Lead, nothing to the worker; replays add none; the four
   const w = await world();
   await w.turnFrom(ARCH);
   // B-189: Architect's tell is refused and names Lead; nothing reaches Lead or the worker.
-  const refusal = exchangeRefusal(w.rt, TINK, "agents_task_tell", { ref: w.task.ref });
+  const refusal = exchangeRefusal(w.rt, BUILDER, "agents_task_tell", { ref: w.task.ref });
   expect(refusal).toContain("«Lead» asked for that work");
   expect(refusal).toContain("«Architect» should ask «Lead» directly");
   await drainReturns(w.rt);
@@ -321,7 +323,7 @@ test("3 DT2 moved on: ended or retried work lapses; starting and a card wait sta
   await s.turnFrom(ARCH);
   await s.propose();
   s.task.revision = 2; // the question was answered: a new revision
-  await s.rt.store.run(TINK, () => settleEdits(s.rt, TINK));
+  await s.rt.store.run(BUILDER, () => settleEdits(s.rt, BUILDER));
   expect(s.task.edits?.[0]?.state).toBe("lapsed");
 });
 
@@ -393,7 +395,7 @@ test("6 + 7: the check: a fail declines with its reason (no ownerOnly), an outag
 });
 
 test("8 routes: the user's work refuses and stores nothing; requester, above-asker and delegate are direct; returns and wakes refuse; authorised and section refused", async () => {
-  const w = await world({ asker: MID, chain: [LEAD, MID, TINK] });
+  const w = await world({ asker: MID, chain: [LEAD, MID, BUILDER] });
   await w.turnFrom(ARCH);
   for (const origin of [undefined, "say", "thread"] as const) {
     const own = {
@@ -402,63 +404,63 @@ test("8 routes: the user's work refuses and stores nothing; requester, above-ask
       exchange: undefined,
     } as Task;
     if (origin) (own as { origin?: string }).origin = origin;
-    const r = tellRoute(w.rt, TINK, own);
+    const r = tellRoute(w.rt, BUILDER, own);
     expect(typeof r === "object" && "refuse" in r && r.refuse).toContain(
       "that work is the user's own",
     );
   }
   expect(w.task.edits ?? []).toEqual([]);
   await w.turnFrom(MID);
-  expect(tellRoute(w.rt, TINK, w.task)).toBe("direct");
+  expect(tellRoute(w.rt, BUILDER, w.task)).toBe("direct");
   await w.turnFrom(LEAD); // above the asker
-  expect(tellRoute(w.rt, TINK, w.task)).toBe("direct");
-  w.rt.store.require(TINK).agent.delegates = [ARCH];
+  expect(tellRoute(w.rt, BUILDER, w.task)).toBe("direct");
+  w.rt.store.require(BUILDER).agent.delegates = [ARCH];
   await w.turnFrom(ARCH);
-  expect(tellRoute(w.rt, TINK, w.task)).toBe("direct");
-  w.rt.store.require(TINK).agent.delegates = [];
+  expect(tellRoute(w.rt, BUILDER, w.task)).toBe("direct");
+  w.rt.store.require(BUILDER).agent.delegates = [];
   await w.turnFrom(ARCH, {}, "result");
-  const ret = tellRoute(w.rt, TINK, w.task);
+  const ret = tellRoute(w.rt, BUILDER, w.task);
   expect(typeof ret === "object" && "refuse" in ret).toBe(true);
   // A wake of other work (started for Architect's ask): no reply address, no proposal.
-  w.rt.store.require(TINK).tasks.tasks.push({
+  w.rt.store.require(BUILDER).tasks.tasks.push({
     ...w.task,
     ref: "t_other1",
-    exchange: { id: "x_archw", asker: ARCH, depth: 1, chain: [ARCH, TINK] },
+    exchange: { id: "x_archw", asker: ARCH, depth: 1, chain: [ARCH, BUILDER] },
   } as Task);
-  startTurn(w.rt.store.require(TINK).agent.frontDesk, "wake:t_other1:1");
-  const wake = tellRoute(w.rt, TINK, w.task);
+  startTurn(w.rt.store.require(BUILDER).agent.frontDesk, "wake:t_other1:1");
+  const wake = tellRoute(w.rt, BUILDER, w.task);
   expect(typeof wake === "object" && "refuse" in wake).toBe(true);
   await w.turnFrom(ARCH);
   for (const extra of [{ authorised: ["push"] }, { section: "General" }])
     await expect(
-      w.rt.store.run(TINK, () =>
-        proposeEdit(w.rt, TINK, w.task, { message: "x", mode: "steer", ...extra }, MID),
+      w.rt.store.run(BUILDER, () =>
+        proposeEdit(w.rt, BUILDER, w.task, { message: "x", mode: "steer", ...extra }, MID),
       ),
     ).rejects.toThrow("cannot");
   expect(w.task.edits ?? []).toEqual([]);
 });
 
 test("9 sweep: 20 min declines, an archived holder moves up or lapses, idempotent, pruning keeps an open edit", async () => {
-  const w = await world({ asker: MID, chain: [LEAD, MID, TINK] });
+  const w = await world({ asker: MID, chain: [LEAD, MID, BUILDER] });
   await w.turnFrom(ARCH);
   await w.propose();
   const t0 = Date.parse(w.task.edits?.[0]?.askedOfAt as string);
-  await w.rt.store.run(TINK, () => settleEdits(w.rt, TINK, t0 + CARD_DENY_MS - 1));
+  await w.rt.store.run(BUILDER, () => settleEdits(w.rt, BUILDER, t0 + CARD_DENY_MS - 1));
   expect(w.task.edits?.[0]?.state).toBe("open");
-  await w.rt.store.run(TINK, () => settleEdits(w.rt, TINK, t0 + CARD_DENY_MS));
+  await w.rt.store.run(BUILDER, () => settleEdits(w.rt, BUILDER, t0 + CARD_DENY_MS));
   expect(w.task.edits?.[0]).toMatchObject({ state: "declined", why: "no answer" });
-  await w.rt.store.run(TINK, () => settleEdits(w.rt, TINK, t0 + 2 * CARD_DENY_MS));
+  await w.rt.store.run(BUILDER, () => settleEdits(w.rt, BUILDER, t0 + 2 * CARD_DENY_MS));
   await drainReturns(w.rt);
   expect(w.users(ARCH)).toHaveLength(1);
 
-  const a = await world({ asker: MID, chain: [LEAD, MID, TINK] });
+  const a = await world({ asker: MID, chain: [LEAD, MID, BUILDER] });
   await a.turnFrom(ARCH);
   await a.propose();
   a.rt.store.require(MID).agent.archivedAt = new Date().toISOString();
-  await a.rt.store.run(TINK, () => settleEdits(a.rt, TINK));
+  await a.rt.store.run(BUILDER, () => settleEdits(a.rt, BUILDER));
   expect(a.task.edits?.[0]).toMatchObject({ state: "open", askedOf: LEAD });
   a.rt.store.require(LEAD).agent.archivedAt = new Date().toISOString();
-  await a.rt.store.run(TINK, () => settleEdits(a.rt, TINK));
+  await a.rt.store.run(BUILDER, () => settleEdits(a.rt, BUILDER));
   expect(a.task.edits?.[0]?.state).toBe("lapsed");
 
   const p = await world();
@@ -468,13 +470,13 @@ test("9 sweep: 20 min declines, an archived holder moves up or lapses, idempoten
   const file = p.rt.store.require(LEAD).exchanges;
   const filler = Array.from({ length: 60 }, (_, i) => ({
     id: `q_fill${i}`,
-    owner: TINK,
+    owner: BUILDER,
     task: "t_other",
     revision: 1,
     exchange: "x",
     title: "",
     text: "",
-    from: TINK,
+    from: BUILDER,
     at: "",
     state: "answered" as const,
   }));
@@ -485,7 +487,7 @@ test("9 sweep: 20 min declines, an archived holder moves up or lapses, idempoten
 });
 
 test("10 pass: one hop up skipping the proposer, refused at the top; a data-grade decider is refused", async () => {
-  const w = await world({ asker: MID, chain: [LEAD, MID, TINK] });
+  const w = await world({ asker: MID, chain: [LEAD, MID, BUILDER] });
   await w.turnFrom(ARCH);
   await w.propose();
   await drainReturns(w.rt);

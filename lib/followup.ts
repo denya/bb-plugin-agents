@@ -103,7 +103,7 @@ function norm(w: string): string | null {
     .replace(/\.(md|pdf|zip|json|ts|tsx|txt|png|jpe?g)$/i, "")
     .toLowerCase();
   if (t.length < 3) return null;
-  // Russian and Spanish endings: a stem, so «Тиму» and «Тима» meet.
+  // Russian and Spanish endings: a stem, so «Олегу» and «Олега» meet.
   const stem = /^\p{L}+$/u.test(t) && t.length > 6 ? t.slice(0, 6) : t;
   return STOP.has(t) || STOP.has(stem) ? null : stem;
 }

@@ -17,7 +17,7 @@ import type { Task, UserEntry } from "./types.ts";
 type Rt = Awaited<ReturnType<typeof fakeRuntime>>["rt"];
 type Outcome = (slug: string, task: Task, o: TurnOutcome) => Promise<void>;
 const LEAD = "lead-chain";
-const TINK = "forge-chain";
+const BUILDER = "forge-chain";
 
 async function world(opts: { chain: boolean }) {
   const sends: Array<{ threadId: string; text: string }> = [];
@@ -38,10 +38,10 @@ async function world(opts: { chain: boolean }) {
   });
   for (const [slug, name] of [
     [LEAD, "Lead"],
-    [TINK, "Forge"],
+    [BUILDER, "Forge"],
   ] as const)
     await rt.store.create(newAgentJson({ slug, name }), "Rules.");
-  rt.store.require(TINK).agent.frontDesk.threadId = "thr_fd_tink";
+  rt.store.require(BUILDER).agent.frontDesk.threadId = "thr_fd_builder";
   setReturnScheduler(() => undefined);
   const deskTurns: string[] = [];
   rt.sendWake = async (_slug: string, t: Task) => {
@@ -92,17 +92,17 @@ async function world(opts: { chain: boolean }) {
     needsYou: null,
     result: null,
     createdAt: new Date().toISOString(),
-    exchange: { id: "x_chain1", asker: LEAD, depth: 1, chain: [LEAD, TINK], origin: "user" },
+    exchange: { id: "x_chain1", asker: LEAD, depth: 1, chain: [LEAD, BUILDER], origin: "user" },
     ...(opts.chain ? { chain: newChain({}) } : {}),
   } as unknown as Task;
-  rt.store.require(TINK).tasks.tasks.push(task);
-  rt.roles.set("thr_worker", { slug: TINK, role: "worker", ref: task.ref });
+  rt.store.require(BUILDER).tasks.tasks.push(task);
+  rt.roles.set("thr_worker", { slug: BUILDER, role: "worker", ref: task.ref });
   rt.store.require(LEAD).exchanges.items.push({
     id: "x_chain1",
-    to: TINK,
+    to: BUILDER,
     text: "work continuously",
     depth: 1,
-    chain: [LEAD, TINK],
+    chain: [LEAD, BUILDER],
     wake: true,
     state: "sent",
     askedAt: new Date().toISOString(),
@@ -111,12 +111,12 @@ async function world(opts: { chain: boolean }) {
     root: "x_fixture",
     visited: [],
   });
-  await rt.store.saveTasks(TINK);
+  await rt.store.saveTasks(BUILDER);
   const onOutcome = (rt as unknown as { onWorkerOutcome: Outcome }).onWorkerOutcome.bind(rt);
   let turn = 0;
   const ends = (text: string) =>
-    rt.store.run(TINK, () =>
-      onOutcome(TINK, task, {
+    rt.store.run(BUILDER, () =>
+      onOutcome(BUILDER, task, {
         turnId: `u${++turn}`,
         status: "completed",
         text,
@@ -126,7 +126,7 @@ async function world(opts: { chain: boolean }) {
       } as TurnOutcome),
     );
   const progress = (line: string, at: number) =>
-    rt.store.run(TINK, () => reportProgress(rt, TINK, task, line, at));
+    rt.store.run(BUILDER, () => reportProgress(rt, BUILDER, task, line, at));
   const leadLines = async () => {
     await drainReturns(rt);
     const view = rt.store.view(LEAD);
@@ -179,9 +179,9 @@ test("a run that finished nothing backs off 30 min, then 2 h, then pauses and te
     CHAIN_BACKOFF_MS[0],
   );
   expect((await w.leadLines()).results).toBe(1);
-  await w.rt.store.run(TINK, () => w.rt.watchTasks(TINK, t0 + 29 * 60_000));
+  await w.rt.store.run(BUILDER, () => w.rt.watchTasks(BUILDER, t0 + 29 * 60_000));
   expect(w.goOns()).toHaveLength(0);
-  await w.rt.store.run(TINK, () => w.rt.watchTasks(TINK, t0 + 31 * 60_000));
+  await w.rt.store.run(BUILDER, () => w.rt.watchTasks(BUILDER, t0 + 31 * 60_000));
   expect(w.goOns()).toHaveLength(1);
   expect(w.goOns()[0]?.text).toContain("finished no item");
   expect(w.task.state).toBe("running");
@@ -189,14 +189,14 @@ test("a run that finished nothing backs off 30 min, then 2 h, then pauses and te
   expect(w.task.chain?.idle).toBe(2);
   const second = Date.parse(w.task.chain?.nextAt as string) - Date.now();
   expect(Math.round(second / 60_000)).toBe(120);
-  await w.rt.store.run(TINK, () => w.rt.watchTasks(TINK, Date.now() + 121 * 60_000));
+  await w.rt.store.run(BUILDER, () => w.rt.watchTasks(BUILDER, Date.now() + 121 * 60_000));
   expect(w.goOns()).toHaveLength(2);
   await w.ends(FINAL);
   expect(w.task.chain?.pausedAt).toBeTruthy();
   expect(w.task.state).toBe("done");
-  const notices = w.rt.store.view(TINK).filter((e) => e.kind === "notice");
+  const notices = w.rt.store.view(BUILDER).filter((e) => e.kind === "notice");
   expect(JSON.stringify(notices)).toContain("standing order is paused");
-  await w.rt.store.run(TINK, () => w.rt.watchTasks(TINK, Date.now() + 10 * 3_600_000));
+  await w.rt.store.run(BUILDER, () => w.rt.watchTasks(BUILDER, Date.now() + 10 * 3_600_000));
   expect(w.goOns()).toHaveLength(2);
 });
 
@@ -214,17 +214,17 @@ test("stop ends the standing order, also while it waits between runs", async () 
   const w = await world({ chain: true });
   await w.ends(FINAL);
   expect(w.task.chain?.nextAt).toBeTruthy();
-  await w.rt.store.run(TINK, () => stopTask(w.rt, TINK, w.task.ref));
+  await w.rt.store.run(BUILDER, () => stopTask(w.rt, BUILDER, w.task.ref));
   expect(w.task.chain).toBeNull();
-  await w.rt.store.run(TINK, () => w.rt.watchTasks(TINK, Date.now() + 3 * 3_600_000));
+  await w.rt.store.run(BUILDER, () => w.rt.watchTasks(BUILDER, Date.now() + 3 * 3_600_000));
   expect(w.goOns()).toHaveLength(0);
 });
 
 test("a follow-up with chain on starts or resumes the order and carries its rule; chain off ends it", async () => {
   const w = await world({ chain: false });
   await w.ends(FINAL);
-  await w.rt.store.run(TINK, () =>
-    tellTask(w.rt, TINK, {
+  await w.rt.store.run(BUILDER, () =>
+    tellTask(w.rt, BUILDER, {
       ref: w.task.ref,
       message: "Work continuously",
       mode: "queue",
@@ -236,8 +236,8 @@ test("a follow-up with chain on starts or resumes the order and carries its rule
   await w.progress("item 1 done", Date.now());
   await w.ends(FINAL);
   expect(w.goOns()).toHaveLength(1);
-  await w.rt.store.run(TINK, () =>
-    tellTask(w.rt, TINK, {
+  await w.rt.store.run(BUILDER, () =>
+    tellTask(w.rt, BUILDER, {
       ref: w.task.ref,
       message: "Finish this one",
       mode: "queue",

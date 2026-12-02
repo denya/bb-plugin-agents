@@ -12,6 +12,7 @@ while read -r local_ref local_sha remote_ref _; do
   [ "$local_sha" = "$zero" ] && continue
   case "$remote_ref" in *thr_*) echo "privacy guard: a BB thread id in ref name $remote_ref" >&2; exit 1 ;; esac
   case "$local_ref" in refs/tags/*) refs="$refs $local_ref" ;; *) refs="$refs $local_sha" ;; esac
+  refs="$refs --name=$remote_ref"
 done
 [ -z "$refs" ] && exit 0
 # shellcheck disable=SC2086
