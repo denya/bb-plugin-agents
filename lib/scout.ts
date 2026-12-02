@@ -51,6 +51,8 @@ export function scoutPrompt(c: {
   items: readonly ScoutItem[];
   agents: readonly ScoutAgent[];
   works: readonly ScoutWork[];
+  /** AGT-27: messages the user marked not relevant before, as examples. */
+  notRelevant?: readonly string[];
 }): string {
   const f = dataFence();
   return [
@@ -76,6 +78,13 @@ export function scoutPrompt(c: {
             `- ${w.ref} (agent ${w.agent}, ${w.finishedAt ? `finished ${w.finishedAt.slice(0, 16)}` : w.state}): ${cut(w.title, 160)}`,
         )
       : ["- none"]),
+    ...(c.notRelevant?.length
+      ? [
+          "",
+          "The user marked messages like these not relevant before; treat similar ones as not relevant:",
+          ...c.notRelevant.map((x) => `- ${cut(x, 160)}`),
+        ]
+      : []),
     "",
     "New messages:",
     ...c.items.map(

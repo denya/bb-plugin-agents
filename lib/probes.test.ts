@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { fakeRuntime, startTurn, testSettings } from "./fakes.ts";
 import { newClientKey } from "./ids.ts";
 import { tgArchive, waDb } from "./probe-fixtures.ts";
+import { markNotRelevant } from "./probeScout.ts";
 import {
   cliPoke,
   currentGapMinutes,
@@ -833,6 +834,32 @@ describe("AGT-27 scout", () => {
     expect(f.sent.at(-1)).not.toContain("сумма");
     expect(run.authorised).toEqual([]);
     expect(run.fromRoutine).toBe(true);
+  });
+
+  test("Not relevant on a probe run's card: its messages turn «no», the scout sees an example; no text in probes.json", async () => {
+    const f = await scoutSetup("on");
+    const calls: string[] = [];
+    fakeScout(f.rt, calls);
+    f.tg.add(100, 2, T0 + MINUTE, 0, "Скидка 50% на диваны только сегодня");
+    await f.tg.touch(T0 + 4 * MINUTE);
+    await sweepProbes(f.rt, T0 + 5 * MINUTE);
+    expect(f.spawned).toHaveLength(1);
+    const run = routineTasks(f.rt)[0] as Task;
+    expect(run.routine?.probe).toBe(true);
+    const n = await f.rt.store.run("s", () => markNotRelevant(f.rt, "s", run.ref, probeIO.sql));
+    expect(n).toBe(1);
+    expect((await probeOf(f.rt)).scouted?.find((m) => m.k === "100|2")).toMatchObject({
+      v: "no",
+      u: true,
+    });
+    const disk = await readFile(join(f.rt.store.dir("s"), "probes.json"), "utf8");
+    expect(disk).not.toContain("Скидка");
+    await finish(f.rt, run);
+    f.tg.add(100, 3, T0 + 20 * MINUTE, 0, "Скидка 40% на кресла");
+    await f.tg.touch(T0 + 24 * MINUTE);
+    await sweepProbes(f.rt, T0 + 25 * MINUTE);
+    expect(calls.at(-1)).toContain("marked messages like these not relevant");
+    expect(calls.at(-1)).toContain("Скидка 50% на диваны только сегодня");
   });
 
   test("on: an outage fires the run as before; shadow records and still fires", async () => {

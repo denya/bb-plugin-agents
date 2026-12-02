@@ -318,6 +318,11 @@ export const rpcContract = defineRpcContract({
     output: z.object({ state: z.string() }),
   },
   "tasks.dismissNeeds": { input: z.object({ slug, task: z.string() }).strict(), output: ok },
+  /** AGT-27: a probe run's messages were not relevant: the scout learns from it. */
+  "tasks.notRelevant": {
+    input: z.object({ slug, task: z.string() }).strict(),
+    output: z.object({ marked: z.number().int() }),
+  },
   /** B-152 (AGT-140): hide a step only the user can do until later. */
   "tasks.snoozeStep": {
     input: z
