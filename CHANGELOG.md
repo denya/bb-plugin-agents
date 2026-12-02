@@ -2,6 +2,7 @@
 
 ## 0.5.10 — 2026-12-02
 
+- Architect 02.12: the protect hook's `{a,b}` expansion stops its work at 32 results, not only its output; `{a,b}` 29 times in one word (about 150 characters) took 2^29 steps and outran the hook's 30 s timeout, now under 0.01 s. A test proves 150 000 spaces + `npm publish` in agent work is denied under 5 s (the 64 KB cap). docs/PROTECT-PLUGIN.md rewritten to match the code: three bans and the hook's own files, deny only, no lineage, no-bun keyword scan, the 64 KB cap, known limit `curl | sh`.
 - Security no. 13 / Architect's L4: `agents create`, `agents set` (setup keys) and `notes add` are no longer refused from a thread an agent's work or a routine spawned; creating or setting up an agent is not one of the three bans. Routine fire/enable and the other plugin-thread checks are unchanged.
 - Security's verdict on 0.5.9 (critical 1, PRINCIPLES 19): `threadAgentDeep` never throws; when BB does not answer whose a thread is (a failed or gone parent, a loop, a chain deeper than 32) the thread is routine work with no grants, and the CLI's spawned-thread refusal lets it pass — a lookup failure never refuses the user's own thread; a chain of the user's own threads that BB answers stays ordinary.
 - Security's verdict on 0.5.9 (critical 2): the tamper zone is also judged with symlinks resolved (a link to `~/.claude` or a folder above it), for Edit/Write and Bash; the hook's records folder is compared by canonical path.
