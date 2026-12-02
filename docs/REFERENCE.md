@@ -223,6 +223,18 @@ bind <slug> --thread <id> | unbind --thread <id> | own <slug> --project <id>
 cannot authorise outside actions, confirm a question, approve a routine or be
 sent into the user's threads.
 
+### When an agent does not answer (AGT-260)
+
+A message handed to the front desk whose turn has not started after 3 min, a
+desk session in error or gone, or a running turn with no new event for 15 min
+gets one error line in the chat with Retry; Retry on a stuck session stops it
+and sends the message again to a fresh one. A message still on its way shows
+«sending…». `bb agents doctor` prints a setup report for the plugin's author:
+plugin version, providers (available, models, default, permission modes), the
+front-desk and worker settings, the agents folder, each agent's front-desk
+state (as A1, A2…) and the plugin's last warnings. Home paths become `~`, BB
+ids and long tokens are masked; no message text or agent names.
+
 ### Adding agents from files
 
 `import` takes Markdown files, or folders of them (not recursive, at most 50
@@ -325,7 +337,7 @@ user, never from an agent's own thread. The same switches are in an agent's
 settings and at the top of the agents list.
 
 `bb agents stats` lists requests by outcome, redirects, returns, nudges, late
-results and time to resolve; `bb agents doctor` notes live requests past
+results and time to resolve; the 10-minute reconcile logs live requests past
 their deadline.
 
 Areas: `bb agents set <agent> --areas plugin-code,security` (or `--no-areas`)
