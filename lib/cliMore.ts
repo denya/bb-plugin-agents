@@ -413,12 +413,8 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
         const asked = Object.entries(options)
           .filter(([, v]) => v !== undefined && v !== false)
           .map(([k]) => k);
-        await refuseFromSpawnedThread(rt, ctx.threadId, () => {
-          throw new PluginCliError(
-            "Not from a thread an agent's work or a routine spawned: the agent's front desk or its direct work does this. Say so in your result.",
-            { code: "forbidden" },
-          );
-        });
+        // Security no. 13 / Architect's L4 (0.5.10): the setup keys are not refused from
+        // a spawned thread; configuring an agent is not one of the three bans.
         if (asked.every((k) => setup.includes(k)))
           refuseOtherAgentSetup(rt, ctx.threadId, slug, "An agent's settings");
         else await refuseFromAgentWork(rt, ctx.threadId, "An agent's settings");
@@ -541,12 +537,7 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
         const slug = needAgent(positionals.slug);
         const rest = (positionals.rest ?? []).join(" ").trim();
         if (positionals.action === "add") {
-          await refuseFromSpawnedThread(rt, ctx.threadId, () => {
-            throw new PluginCliError(
-              "Not from a thread an agent's work or a routine spawned: the agent's front desk or its direct work does this. Say so in your result.",
-              { code: "forbidden" },
-            );
-          });
+          // Security no. 13 / Architect's L4 (0.5.10): not refused from a spawned thread.
           refuseOtherAgentSetup(rt, ctx.threadId, slug, "Notes");
         }
         if (positionals.action === "rm") await refuseFromAgentWork(rt, ctx.threadId, "Notes");
