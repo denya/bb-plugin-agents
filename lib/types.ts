@@ -58,6 +58,11 @@ export interface AgentJson {
   archivedAt: string | null;
   /** Deleted (deep archive): kept on disk, never loaded. See lib/deepArchive.ts. */
   deletedAt?: string | null;
+  /**
+   * AGT-51 (B-041): front-desk threads left behind by a provider switch
+   * (ADR-0027). Archived with the agent, like the current one.
+   */
+  retiredDesks?: string[];
   /** AGT-133: the emergency pause is on for this agent since then (lib/pause.ts). */
   pausedAt?: string | null;
   frontDesk: FrontDesk;
