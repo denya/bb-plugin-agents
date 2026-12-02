@@ -30,6 +30,7 @@ import {
   refuseFromPluginThread,
   userCommandBehind,
 } from "./lib/cliMore.ts";
+import { runClock } from "./lib/clock.ts";
 import { deleteAgent, listDeleted, restoreAgent } from "./lib/deepArchive.ts";
 import { doctorFacts, doctorFix, doctorText } from "./lib/doctor.ts";
 import { ask, drainReturns, exchangeRefusal, requestTimers } from "./lib/exchange.ts";
@@ -2297,28 +2298,21 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
   // Routines' own clock: a 20 s loop, not BB's minute schedule,
   // which runs every plugin's schedules one after another and can be paused.
   bb.background.service("routines", {
-    async start(signal) {
-      while (!signal.aborted) {
-        await new Promise<void>((resolve) => {
-          // The listener goes with the tick, so 20 s ticks do not pile them up.
-          const onAbort = () => {
-            clearTimeout(t);
-            resolve();
-          };
-          const t = setTimeout(() => {
-            signal.removeEventListener("abort", onAbort);
-            resolve();
-          }, 20_000);
-          signal.addEventListener("abort", onAbort, { once: true });
-        });
-        if (signal.aborted) break;
-        // An entry dropped by someone else's rewrite of ~/.claude/settings.json comes back
-        // within ten minutes (it was lost that way on 02.12).
-        if (Date.now() - hookCheckedAt > 10 * 60_000) keepHook("check");
-        await sweepRoutines(rt).catch((err) => bb.log.warn(`routines sweep: ${errMessage(err)}`));
-        await sweepProbes(rt).catch((err) => bb.log.warn(`probes sweep: ${errMessage(err)}`));
-      }
-    },
+    // AGT-264: returns at once when BB stops the service (reload, disable), even mid-sweep,
+    // so the 5 s teardown never leaves the plugin degraded.
+    start: (signal) =>
+      runClock(
+        signal,
+        20_000,
+        [
+          // An entry dropped by someone else's rewrite of ~/.claude/settings.json comes
+          // back within ten minutes (it was lost that way on 02.12).
+          ["hook", () => Date.now() - hookCheckedAt > 10 * 60_000 && keepHook("check")],
+          ["routines", () => sweepRoutines(rt)],
+          ["probes", () => sweepProbes(rt)],
+        ],
+        (name, err) => bb.log.warn(`${name} sweep: ${errMessage(err)}`),
+      ),
   });
 
   let hookCheckedAt = 0;

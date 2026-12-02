@@ -18,4 +18,22 @@ while :; do
   i=$((i + 1))
   sleep 15
 done
+# AGT-264: a reload that leaves the plugin degraded must not stay silent. The plugin
+# answers when `bb agents list` works again; if it does not within 30 s, reload once more
+# (the old services have stopped by then); if it still does not, say how to recover.
+answers() {
+  n=0
+  while [ "$n" -lt 15 ]; do
+    bb agents list --json >/dev/null 2>&1 && return 0
+    n=$((n + 1))
+    sleep 2
+  done
+  return 1
+}
 bb plugin reload agents
+answers && exit 0
+echo "the plugin did not answer 30 s after the reload; reloading once more" >&2
+bb plugin reload agents
+answers && exit 0
+echo "the Agents plugin is still not answering: run 'bb plugin reload agents' in a terminal" >&2
+exit 1

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.14 — 2026-12-03
+
+- P0 (AGT-264, AGT-269): a reload no longer leaves the plugin degraded. The routines service returns as soon as BB stops it, even with a routine or probe sweep in flight (before, BB waited 5 s, marked the plugin degraded, and on 02.12 `bb agents` was gone for 16 minutes until a manual reload). The sweep in flight ends on its own and writes nothing. `scripts/reload-when-idle.sh` checks that the plugin answers after the reload, reloads once more if it does not, and then names the recovery command.
+- Protect hook installer (AGT-293, Security's v0.5.13 audit): temporary and backup files get a fresh name and are never written through a link someone planted; our hook keeps an entry of its own, so another tool's hook keeps its matcher and its empty entries; `settings.json` is read again just before it is written; a `settings.json` kept as a link (dotfiles) stays a link; a user's `PROTECT_WHO_DIR` is kept.
+
 ## 0.5.13 — 2026-12-02
 
 - Protect hook (P0): the plugin installs its hook itself when it loads, as on a plain marketplace install, and checks it every 10 minutes. Before, only a manual script wrote it, so a marketplace user never had the three bans, and on 02.12 another program's rewrite of `~/.claude/settings.json` dropped the entry (`doctor`: «registered no») and the bans were off until someone noticed. A stale installed copy is replaced after its self-test; the user's other settings and hooks stay. The hook still acts only in threads tied to agents and takes itself out when the plugin is removed or disabled; the removal check now runs on the plugin host (node) too. `bb agents doctor --fix` repairs the entry at once.
