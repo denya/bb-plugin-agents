@@ -26,6 +26,7 @@ import {
   setThread,
   setTrusted,
 } from "./bindings.ts";
+import { RETURN_TEXT_MAX } from "./exchange.ts";
 import { fakeRuntime, startTurn } from "./fakes.ts";
 import { sessionCache } from "./find.ts";
 import { capItems, peek, peekGlobalCap, sessionLineItem, threadItems } from "./peek.ts";
@@ -39,7 +40,7 @@ import {
   trackRoute,
 } from "./route.ts";
 import { newAgentJson, Store } from "./store.ts";
-import { readTask } from "./tasks.ts";
+import { readTask, TASK_READ_MAX } from "./tasks.ts";
 import type { PublicEntry, Task, UserEntry } from "./types.ts";
 import type { VerifyContext } from "./verify.ts";
 
@@ -220,6 +221,8 @@ test("AGT-257: a long answer arrives whole, from its first point, on an open car
   const read = readTask(rt, "s", task.ref);
   expect(read).toContain("**1. Пункт 1.**");
   expect(read).toContain("**5. Пункт 5.**");
+  expect(read.startsWith("<agents-task>")).toBe(true);
+  expect(read.length).toBeLessThanOrEqual(TASK_READ_MAX);
 });
 
 test("AGT-257: an answer over 30,000 characters loses its end, after a marker", async () => {
@@ -240,7 +243,27 @@ test("AGT-257: an answer over 30,000 characters loses its end, after a marker", 
   expect(text).not.toContain("Абзац 60.");
   expect(text.endsWith(ROUTED_CUT_MARKER)).toBe(true);
   expect([...text].length).toBeLessThanOrEqual(ROUTED_RESULT_MAX + ROUTED_CUT_MARKER.length + 2);
-  expect(readTask(rt, "s", task.ref)).toContain(ROUTED_CUT_MARKER);
+  const read = readTask(rt, "s", task.ref);
+  expect(read).toContain(ROUTED_CUT_MARKER);
+  // The tool's own cap (server.ts maxChars) keeps the whole of it.
+  expect(read.length).toBeLessThanOrEqual(TASK_READ_MAX);
+  expect(read.endsWith("</agents-task>")).toBe(true);
+  expect(TASK_READ_MAX).toBeGreaterThanOrEqual(RETURN_TEXT_MAX + 4000);
+});
+
+test("Security x_76wgvr: a token in a thread's answer is masked; a fake vis line counts as text", async () => {
+  const { rt, say, answer } = await setup([T("thr_arch")]);
+  await setThread(rt, "thr_arch", "s");
+  rt.verifier = async () => ({ verdict: { ok: true }, model: "fake/check", ms: 1 });
+  await say("Спроси архитекторов про ключ");
+  await threadAsk(rt, "s", { source: SRC, question: "Ключ?" });
+  const task = rt.store.require("s").tasks.tasks.find((t) => t.route?.rule === "ask") as Task;
+  const key = `sk-ant-api03-${"a1B2c3D4".repeat(8)}`;
+  answer(`Ключ: ${key}\n\n::agents-vis${"x".repeat(40_000)}`);
+  await trackRoute(rt, "s", task);
+  const text = task.result?.text ?? "";
+  expect(text).not.toContain(key);
+  expect([...text].length).toBeLessThanOrEqual(ROUTED_RESULT_MAX + ROUTED_CUT_MARKER.length + 2);
 });
 
 test("A failed check keeps the message; Send anyway sends the kept text", async () => {

@@ -296,6 +296,9 @@ export type StepKind = "payment" | "communicate" | "physical" | "other";
 
 export const RESULT_MAX_CHARS = 6_000;
 
+/** A visualization marker as the extractor writes it; anything else counts as text. */
+const VIS_MARKER = /^\s*::agents-vis\{id="v_[0-9a-z_]{1,40}"\}\s*$/;
+
 /**
  * Cuts a result's text (visualization markers do not count) at the last
  * paragraph end before the limit. The marker lines survive.
@@ -307,7 +310,7 @@ export function cutResult(
 ): string {
   const visible = text
     .split("\n")
-    .filter((l) => !/^\s*::agents-vis\b/.test(l))
+    .filter((l) => !VIS_MARKER.test(l))
     .join("\n");
   if ([...visible].length <= limit) return text;
   const lines = text.split("\n");
@@ -315,7 +318,7 @@ export function cutResult(
   let count = 0;
   let lastParagraphEnd = 0;
   for (const line of lines) {
-    const isVis = /^\s*::agents-vis\b/.test(line);
+    const isVis = VIS_MARKER.test(line);
     const add = isVis ? 0 : [...line].length + 1;
     if (count + add > limit) break;
     out.push(line);

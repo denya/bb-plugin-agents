@@ -12,6 +12,9 @@ export const emptyRoutines = (): RoutinesJson => ({
   quotaNoticeAt: null,
 });
 
+/** AGT-262: threads one routine may write into. */
+export const THREAD_SEND_TARGETS_MAX = 5;
+
 const iso = z.string().refine((s) => Number.isFinite(Date.parse(s)), "not a time");
 const taskKind = z.enum(["text", "code", "architecture", "judge", "ui", "image", "other"]);
 
@@ -68,6 +71,10 @@ const routine = z.object({
   createdEntryId: z.string().nullable(),
   approvedAt: iso.nullable().optional(),
   told: z.array(z.object({ k: z.string(), by: z.string(), at: iso })).optional(),
+  threadSendTargets: z
+    .array(z.string().regex(/^thr_[a-z0-9]+$/))
+    .max(THREAD_SEND_TARGETS_MAX)
+    .optional(),
 });
 
 const run = z.object({

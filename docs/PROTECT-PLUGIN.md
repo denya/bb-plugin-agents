@@ -101,6 +101,10 @@ Layers, strongest first:
    call `decide()` in process or install a copy with its own conf.
 4. **The brief line** for agents off `pluginTeam` (every provider).
 
+An agent's own description (`IDENTITY.md`) is changed by its front desk through
+the plugin's `agents_self_update` on the user's own message in its chat (AGT-263), never by a
+worker: the hook keeps denying workers the agents folder, their own agent's too.
+
 ## What the owner installs in ~/.claude
 
 - First reload the plugin with 0.3.2 (`bb agents thread-agent` must report

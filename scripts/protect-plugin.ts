@@ -3275,7 +3275,9 @@ export function verdict(
   // sends below; a direct send goes through the send check and its card), no
   // destructive delete of the user's data (routineDenied), and no private data in
   // the public repository (scripts/privacy-guard.ts, not this hook).
-  if (who.userApproved) {
+  // The plugin's code and the agents' configuration (IDENTITY.md …) stay the plugin
+  // team's (AGT-263: an agent changes its own description only through its desk).
+  if (who.userApproved && t.kind !== "zone") {
     if (t.kind === "send" && who.routineOrigin) {
       const people = routineDenied(t);
       if (people)

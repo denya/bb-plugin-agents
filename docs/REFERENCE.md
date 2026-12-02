@@ -38,6 +38,14 @@ Plain files with one writer (the plugin), no database. Edit an agent's
 instructions on its page (Agent tab → Settings); a save reaches the agent
 before its next message.
 
+An agent changes its own `IDENTITY.md` itself with `agents_self_update` (AGT-263),
+only on the user's own message in its chat, with nothing else's text read in that
+turn. Only its own file; the same words from another agent (a quote of the user
+included, a delegate's too), a worker, a routine run, a wake, `bb agents say` or
+another thread never count. Edits are exact `old → new` replacements or a whole new text; the
+agent gets the diff, `log/YYYY-MM.md` gets a line and `log/identity-<time>.md`
+keeps the previous text. Workers still cannot write the agents folder.
+
 ## Settings (`bb plugin config agents set <key> <value>`)
 
 | Key | Default |
@@ -239,6 +247,23 @@ nothing. After the first Turn on, `routine disable` / `routine enable` work
 from a terminal; `enable` is refused from the plugin's own threads (front
 desks, workers, routine runs), and the agent's chat cannot give the first
 approval either.
+
+`threadSendTargets` (threads a run may write into) is refused here: it is set
+only in the chat, in the user's own message.
+
+### A routine's send list
+
+A routine run's wake cannot write into the user's own threads, except threads
+on that routine's `threadSendTargets` (at most 5, saved with
+`agents_routine_save` in the user's own message in a turn that read no other
+thread; never from a wake, a delegation, a proposed change or the command
+line). Each id must be an existing thread of the user's, not a plugin thread
+and not bound to another agent. There, `agents_thread_send` passes the run's
+result word for word under a header naming the routine (the agent adds
+nothing; the answer never wakes the agent) and `agents_thread_ask` sends the
+agent's question; the send check reads each message as usual. Work a run
+started, and every other thread, stay refused. The list is part of the
+routine's scope hash only when set.
 
 ### Deleting an agent
 

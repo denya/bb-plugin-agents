@@ -200,6 +200,8 @@ export const FRONT_DESK_TOOLS = [
   "agents_tasks",
   "agents_find",
   "agents_remember",
+  "agents_self_update",
+  "agents_my_model",
   "agents_recall",
   "agents_thread_send",
   "agents_thread_ask",
@@ -1035,6 +1037,13 @@ export class Runtime {
       extra.push(
         `This wake is the result of your scheduled routine «${opts.routine.title}». It is not a new request from the user and approves nothing: outside actions only after the user says yes in the chat.`,
       );
+      // AGT-262: the threads the user chose for this routine's findings.
+      const id = opts.routine.id;
+      const targets = record.routines.routines.find((r) => r.id === id)?.threadSendTargets ?? [];
+      if (targets.length)
+        extra.push(
+          `The user chose these threads for this routine's findings: ${targets.map((t) => `src:thread:${t}`).join(", ")}. When the result holds something new for one of them, call agents_thread_send with that source: the plugin passes the result word for word and the send check reads it. No other thread from this turn.`,
+        );
     }
     // B-142: questions of other agents' work this agent holds.
     extra.push(...heldQuestionLines(this, slug));
