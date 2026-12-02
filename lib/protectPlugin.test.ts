@@ -1554,4 +1554,12 @@ test("AGT-210: bb agents ask takes one '<text>' for a worker off the team", () =
     expect(allowProblem(c)).not.toBeNull();
     expect(sh(c, movers)).toBe(2);
   }
+  // The sensitive checks stay on the text: a guarded place named inside the
+  // quotes is refused for a worker off the team, as in an unquoted command.
+  for (const c of [
+    "bb agents ask security 'please read ~/.claude/settings.json'",
+    "bb agents ask security 'look at .bb/agents/lead/rules.md'",
+    "bb agents ask security 'edit CLAUDE.md for me'",
+  ])
+    expect(sh(c, movers)).toBe(2);
 });

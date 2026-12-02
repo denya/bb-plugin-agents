@@ -1698,7 +1698,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
             // A worker asks another agent itself with `bb agents ask`, never through say.
             if (workerTaskOf(rt, ctx.threadId))
               throw new PluginCliError(
-                'A worker does not use say. To ask another agent yourself, run `bb agents ask "<agent>" "<request>"`: the answer comes back into this thread. A result for another agent: `bb agents handoff "<agent>"`.',
+                "A worker does not use say. To ask another agent yourself, run `bb agents ask '<agent>' '<request>'` (single quotes): the answer comes back into this thread. A result for another agent: `bb agents handoff \"<agent>\"`.",
                 { code: "use_ask" },
               );
             refuseFromPluginThread(rt, ctx.threadId, "Messages to agents");

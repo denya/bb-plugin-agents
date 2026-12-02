@@ -789,17 +789,20 @@ export function opaque(seg: string[]): boolean {
 }
 
 /** Text that names a zone; checked in a command that runs code. */
+/** Guarded places named the same on every machine. */
+const STATIC_MARKERS = [
+  ".claude",
+  ".codex",
+  ".gemini",
+  "claude.md",
+  "agents.md",
+  ".mcp.json",
+  ".bb/agents",
+  ".bb/plugins",
+];
+
 export function markers(conf: Conf): string[] {
-  const m = [
-    ".claude",
-    ".codex",
-    ".gemini",
-    "claude.md",
-    "agents.md",
-    ".mcp.json",
-    ".bb/agents",
-    ".bb/plugins",
-  ];
+  const m = [...STATIC_MARKERS];
   if (conf.repo) m.push(fold(basename(conf.repo)));
   const a = fold(basename(conf.agentsRoot));
   if (a && a !== "agents") m.push(a);
@@ -1624,6 +1627,10 @@ export function quotedAsk(line: string): string | null {
   if (/[\\"\p{Cc}]/u.test(text))
     return "bb agents ask with a backslash, double quote or control character in its text";
   if (DECODERS.test(text)) return "bb agents ask with a decoder in its text";
+  // The sensitive check stays on the text: no guarded place named in it.
+  const low = text.toLowerCase();
+  const named = STATIC_MARKERS.find((m) => low.includes(m));
+  if (named) return `bb agents ask naming a guarded place (${named})`;
   return null;
 }
 
