@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.6 — 2026-12-02
+
+- Owner's audit of the plugin's limits (02.12), second part of AGT-224: an agent re-runs a routine when you ask (`bb agents routine fire` from its front desk or direct work, through the clock's checks; never from a routine run).
+- Security's read of 0.4.4: a routine still never changes a calendar (invitations go to people), starts work outside itself (new threads, sessions, workflows, task dispatch, automations), sends through the Gmail API, Resend, Postmark, ntfy, smtplib, swaks or mutt, or writes git hooks; tool names in camelCase or plural and `send_draft`-like names are caught. `bb agents create` from an agent's thread takes no bound folders, no plugin-team name and no plugin-expert preset.
+
 ## 0.4.5 — 2026-12-02
 
 - An answer or work result that goes back to the agent that asked for it arrives whole, up to 30,000 characters, at its front desk too (late results included); before, a front desk got every result cut at 1,500 characters with «…», and a result over 6,000 ended in «the rest is in the work», which the asking agent cannot open (AGT-215).
