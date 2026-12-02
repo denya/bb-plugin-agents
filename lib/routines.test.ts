@@ -230,6 +230,10 @@ describe("fire", () => {
     expect(brief).toContain("Agent for the accountant letters.");
     expect(brief).toContain("Waiting for the tax certificate.");
     expect(brief).toContain("Authorised outside actions: none.");
+    // Owner 02.12: the same rights as a direct request; only people and deletes wait.
+    expect(brief).toContain("rights this agent has on the user's direct request");
+    expect(brief).toContain("send a message to another person");
+    expect(brief).not.toContain("Anything that sends, publishes, pays");
     expect(brief).toContain("STATUS: nothing");
     // P0 v2: an agent off the plugin team is told to leave the plugin alone.
     expect(brief).toContain("Do not change, commit, release or reload the Agents plugin");

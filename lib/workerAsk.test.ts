@@ -379,7 +379,7 @@ test("AGT-208: a failed work does not close the request while another runs", asy
   expect(sends.filter((s) => s.threadId === task.threadId).at(-1)?.text).toContain("OK.");
 });
 
-test("AGT-208: never an empty notice; a long result reaches the worker whole, the desk cut", async () => {
+test("AGT-208: never an empty notice; a long result reaches the worker and the desk whole", async () => {
   const { rt, sends } = await world();
   const task = worker(rt, DEV);
   await ask(rt, DEV, { agent: SEC, request: "Re-check." }, { worker: task });
@@ -398,7 +398,7 @@ test("AGT-208: never an empty notice; a long result reaches the worker whole, th
   await rt.store.run(SEC, () => returnFor(rt, SEC, { kind: "result", task: w2, text: long }));
   await drainReturns(rt);
   expect(sends.filter((s) => s.threadId === "thr_dev2").at(-1)?.text).toContain("END");
-  // The same to a front desk (closed work): cut as before.
+  // The same to a front desk (closed work): whole too (AGT-215).
   const task3 = worker(rt, DEV, { ref: "t_dev3", threadId: "thr_dev3" });
   await ask(rt, DEV, { agent: SEC, request: "Third." }, { worker: task3 });
   task3.state = "closed";
@@ -407,8 +407,8 @@ test("AGT-208: never an empty notice; a long result reaches the worker whole, th
   await rt.store.run(SEC, () => returnFor(rt, SEC, { kind: "result", task: w3, text: long }));
   await drainReturns(rt);
   const desk = users(rt, DEV).at(-1)?.text ?? "";
-  expect(desk.length).toBeLessThanOrEqual(1500);
-  expect(desk).not.toContain("END");
+  expect(desk).toContain("END");
+  expect(desk).not.toContain("…");
 });
 
 // ----- AGT-209: bb agents asks -----

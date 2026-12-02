@@ -922,6 +922,11 @@ export interface ExchangeItem extends RequestCore {
   /** B-220: the source quoted at open; a re-ask quotes it again, never the return's text. */
   source?: { label: string; quote: string };
   userSource?: { text: string; ts: string; entryId?: string };
+  /**
+   * AGT-216: the user message (entry id) this request was the user's errand
+   * for: sent past the ten-minute pair cap and not counted toward it.
+   */
+  userErrand?: string;
   /** Return keys already delivered here (replay is then a no-op). */
   delivered?: string[];
   /** B-142: the exchange of the turn this ask was sent from (one hop up), if any. */
