@@ -76,6 +76,8 @@ export type Who = {
    * commands outside the sandbox. Never for routine lineage.
    */
   userApproved?: boolean;
+  /** AGT-268: the bans the user's approval covers. */
+  grants?: ("people" | "publish" | "destroy")[];
 };
 export type Conf = {
   home: string;
@@ -3414,6 +3416,13 @@ export function parseWho(stdout: string): Who | null {
       routineFolders: folders,
       readArchives: archives,
       userApproved: j.userApproved === true,
+      ...(Array.isArray((j as { grants?: unknown }).grants)
+        ? {
+            grants: (j as { grants: unknown[] }).grants.filter(
+              (g): g is Ban => g === "people" || g === "publish" || g === "destroy",
+            ),
+          }
+        : {}),
     };
   } catch {
     return null;
@@ -3447,7 +3456,7 @@ export function recallWho(dir: string, thread: string, now = Date.now()): Who | 
     const j = JSON.parse(readFileSync(file, "utf8")) as { at?: number; who?: unknown };
     if (typeof j.at !== "number" || now - j.at > WHO_FALLBACK_MS || now < j.at) return null;
     const who = parseWho(JSON.stringify(j.who));
-    return who ? { ...who, userApproved: false } : null;
+    return who ? { ...who, userApproved: false, grants: [] } : null;
   } catch {
     return null;
   }
