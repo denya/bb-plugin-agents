@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.2 — (unreleased)
+
+- A matter's thread reads like a person's work (AGT-68): its worker writes plain text with no STATUS:, FILES: or SOURCES: lines and sets the status with `bb agents result done|question|failed|nothing|step` (files and message ids as options), kept in the work's hidden state. Lines in the text still count when a worker writes them.
+
 ## 0.4.1 — 2026-12-02
 
 Main had both the fixes and the features of this round when it was released, so 0.4.1 carries both.

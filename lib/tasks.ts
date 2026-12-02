@@ -326,6 +326,11 @@ async function briefFooter(
       "Sources (historical evidence; check live state before anything consequential):",
       ...sources,
     );
+  // B-072 (AGT-68): a matter's thread is read by the user: no envelope lines in it.
+  if (args.matter?.trim())
+    lines.push(
+      "This work is a lasting matter: the user reads its thread. Write your result for a person, with no STATUS:, KIND:, FILES: or SOURCES: lines. Instead, right before your final message, run `bb agents result done` (or question, failed, nothing; a step only the user can do: `bb agents result step --kind payment|communicate|physical|other`), adding `--files a,b` for files you made and `--sources id,id` for message ids you report.",
+    );
   const team = pluginTeamLine(rt.settings, slug);
   if (team) lines.push(team);
   // B-170: secrets come through the agent's browser login card, never `op` in a worker.

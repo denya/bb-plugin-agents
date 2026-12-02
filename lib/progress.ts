@@ -67,3 +67,32 @@ export async function reportProgress(
   rt.signal(slug, "task");
   return line;
 }
+
+/** B-072 (AGT-68): `bb agents result` from a worker: the envelope, kept out of the text. */
+export async function setCliEnvelope(
+  rt: Runtime,
+  slug: string,
+  task: Task,
+  args: { status: string; files: string[]; sources: string[]; kind?: string | undefined },
+): Promise<void> {
+  const status = args.status.toLowerCase();
+  if (!["done", "question", "failed", "nothing", "step"].includes(status))
+    throw new Error("The status is one of done, question, failed, nothing, step.");
+  const kind = args.kind?.toLowerCase();
+  if (kind && !["payment", "communicate", "physical", "other"].includes(kind))
+    throw new Error("--kind is one of payment, communicate, physical, other.");
+  task.cliEnvelope = {
+    rev: task.revision,
+    status: status as NonNullable<Task["cliEnvelope"]>["status"],
+    files: args.files
+      .map((f) => f.trim())
+      .filter(Boolean)
+      .slice(0, 50),
+    sources: args.sources
+      .map((x) => x.trim())
+      .filter((x) => /^[^\s|]{1,200}\|[^\s|]{1,200}$/.test(x))
+      .slice(0, 50),
+    ...(kind ? { stepKind: kind as NonNullable<Task["cliEnvelope"]>["stepKind"] } : {}),
+  };
+  await rt.store.saveTasks(slug);
+}
