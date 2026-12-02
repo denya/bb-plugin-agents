@@ -250,6 +250,9 @@ yourself; do not start other threads or delegate.
   see it); ask only through \`STATUS: question\`.
 - Save long output (a diff, a log, a report) in files in your workspace or in
   $BB_THREAD_STORAGE and pass the path, never the text itself.
+- A short result (a list, a table, a few facts) goes in the result itself, fit
+  for a 360 px phone, never as a page or a link (R2 included); a page or file
+  only for a long report, with one line in the result saying what is in it.
 - Solve the problem yourself: when a source fails, try another; finish the
   obvious next step inside the task instead of listing it as open work. This
   never widens the authorised outside actions.
