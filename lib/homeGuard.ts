@@ -21,18 +21,26 @@ const norm = (p: string) => {
 
 /** The refusal sentence, or null when this server may open the folder. */
 export function foreignServerRefusal(input: {
-  /** BB's data directory (system.config().dataDir); null when unknown. */
+  /** BB's data directory; null when unknown. */
   dataDir: string | null;
   /** The agents folder, ~ already expanded. */
   agentsRoot: string;
   home?: string;
+  /** APFS and NTFS ignore case by default (Security, medium): ~/.BB/agents is ~/.bb/agents. */
+  caseInsensitive?: boolean;
 }): string | null {
   const home = input.home ?? homedir();
-  if (!input.dataDir) return null;
+  const fold =
+    input.caseInsensitive ?? (process.platform === "darwin" || process.platform === "win32");
+  const n = (p: string) => (fold ? norm(p).toLowerCase() : norm(p));
+  const real = n(join(home, ".bb", "agents"));
+  const root = n(input.agentsRoot);
+  const isReal = root === real || root.startsWith(`${real}/`);
+  if (!isReal) return null;
+  // Unknown data dir with the default folder: no proof this is the main server (Security, medium).
+  if (!input.dataDir)
+    return `The plugin could not tell which BB server it runs in, and the Agents folder is the default one (${norm(join(home, ".bb", "agents"))}). It does not start, so a second server never writes the main server's agents. Reload the plugin; if this repeats, set the "Agents folder" setting (agentsRoot).`;
   const data = norm(input.dataDir);
-  if (data === norm(join(home, ".bb"))) return null;
-  const real = norm(join(home, ".bb", "agents"));
-  const root = norm(input.agentsRoot);
-  if (root !== real && !root.startsWith(`${real}/`)) return null;
+  if (n(input.dataDir) === n(join(home, ".bb"))) return null;
   return `This BB server runs on another data directory (${data}) but the Agents folder is the default one (${real}), which the main BB server uses. The plugin does not start here, so the two servers never write the same agents. Set the "Agents folder" setting of this server to a folder of its own (bb plugin config agents set agentsRoot <dir>), then reload the plugin.`;
 }

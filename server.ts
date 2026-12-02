@@ -517,10 +517,18 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
 
   const settings = toSettings(await settingsHandle.get());
   // AGT-260: a test BB server on another data directory never opens the real agents folder.
-  const dataDir = await bb.sdk.system
-    .config()
-    .then((c) => (c as { dataDir?: string }).dataDir ?? null)
-    .catch(() => null);
+  // The server's own data dir, read synchronously (Security, medium); the config call is a fallback.
+  let dataDir: string | null = null;
+  try {
+    dataDir = (bb.server as { experimental_dataDir?: string }).experimental_dataDir ?? null;
+  } catch {
+    dataDir = null;
+  }
+  if (!dataDir)
+    dataDir = await bb.sdk.system
+      .config()
+      .then((c) => (c as { dataDir?: string }).dataDir ?? null)
+      .catch(() => null);
   const refusal = foreignServerRefusal({ dataDir, agentsRoot: expandPath(settings.agentsRoot) });
   if (refusal) {
     bb.log.error(refusal);

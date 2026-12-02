@@ -260,3 +260,33 @@ test("the plugin start does not wait for BB's provider list", async () => {
   expect(rt.settings.frontDeskProvider).toBe("claude-code");
   rt.dispose();
 });
+
+test("a settings change during the start's provider lookup wins; one lookup in flight", async () => {
+  let calls = 0;
+  let release: () => void = () => {};
+  const { rt } = await fakeRuntime(
+    {},
+    {
+      providers: {
+        list: () => {
+          calls += 1;
+          return new Promise((r) => {
+            release = () => r([{ id: "claude-code", available: true }]);
+          });
+        },
+        models: async () => ({ models: [{ model: "m1", isDefault: true }] }),
+      },
+    },
+  );
+  rt.settings = { ...rt.settings, frontDeskProvider: "", frontDeskModel: "" };
+  const a = rt.refreshDesk();
+  const b = rt.refreshDesk();
+  await new Promise((r) => setTimeout(r, 20));
+  // The user picks a model while the lookup runs.
+  rt.settings = { ...rt.settings, frontDeskProvider: "codex", frontDeskModel: "user-pick" };
+  release();
+  await Promise.all([a, b]);
+  expect(calls).toBe(1);
+  expect(rt.settings.frontDeskModel).toBe("user-pick");
+  rt.dispose();
+});

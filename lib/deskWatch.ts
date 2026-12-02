@@ -86,8 +86,7 @@ export function deskProblemText(p: DeskProblem): string {
  */
 export function deadSession(error: string | null | undefined): "login" | "gone" | null {
   const e = error ?? "";
-  if (/no conversation found with session id|session not found|no such session/i.test(e))
-    return "gone";
+  if (/no conversation found with session id/i.test(e)) return "gone";
   if (
     /not logged in|please run \/login|auth(entication)?[ _]required|not signed in|invalid api key/i.test(
       e,

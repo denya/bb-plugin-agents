@@ -3224,7 +3224,18 @@ export class Runtime {
     });
   }
 
-  async refreshDesk(): Promise<void> {
+  /** AGT-260 (Security, low): one refresh in flight; callers share it. */
+  private deskRefresh: Promise<void> | null = null;
+
+  refreshDesk(): Promise<void> {
+    if (!this.deskRefresh)
+      this.deskRefresh = this.refreshDeskOnce().finally(() => {
+        this.deskRefresh = null;
+      });
+    return this.deskRefresh;
+  }
+
+  private async refreshDeskOnce(): Promise<void> {
     await this.ensureContext().catch(() => undefined);
     const hostId = this.primaryHostId;
     const io = {
@@ -3240,15 +3251,18 @@ export class Runtime {
       },
     };
     this.deskFromSettings = !!this.settings.frontDeskProvider.trim();
+    // The settings this answer is for: a change meanwhile wins (Security, low).
+    const asked = this.settings;
     try {
-      const r = await resolveDeskModel(io, this.settings);
+      const r = await resolveDeskModel(io, asked);
+      if (this.settings !== asked) return;
       if ("error" in r) {
         this.deskError = r.error;
         this.bb.log.warn(`front desk model: ${r.error}`);
         return;
       }
       this.deskError = null;
-      this.settings = { ...this.settings, ...r };
+      this.settings = { ...asked, ...r };
     } catch (err) {
       this.deskError = `The provider list could not be read: ${errMessage(err)}`;
       this.bb.log.warn(`front desk model: ${this.deskError}`);

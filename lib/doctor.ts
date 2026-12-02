@@ -10,6 +10,7 @@ import { access, cp, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { saveBindingsQueued } from "./bindings.ts";
 import { DESK_START_MS, deadSession } from "./deskWatch.ts";
 import { httpStatus, type Runtime } from "./runtime.ts";
 
@@ -435,7 +436,7 @@ export async function doctorFix(rt: Runtime): Promise<string[]> {
       await rt.store.saveRoutes(slug);
     });
   }
-  await rt.store.saveBindings();
+  await saveBindingsQueued(rt);
   done.push(`wrote ${i} agent(s) and the thread bindings from memory`);
   return done;
 }

@@ -10,6 +10,11 @@ import { type MatterRow, matterRows, workerThreads } from "./workerThreads.ts";
 import { workerOwners } from "./workerVisibility.ts";
 
 let queue: Promise<unknown> = Promise.resolve();
+/** AGT-260 (doctor --fix): the bindings file written through the same queue as every change. */
+export function saveBindingsQueued(rt: Runtime): Promise<void> {
+  return inBindings(() => rt.store.saveBindings());
+}
+
 function inBindings<T>(work: () => Promise<T>): Promise<T> {
   const next = queue.then(work, work);
   queue = next.catch(() => undefined);
