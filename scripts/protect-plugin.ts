@@ -3837,7 +3837,12 @@ export function bashDestroys(
       // named file is not a bulk delete.
       if (ops.some((w) => /[*?[]/.test(w) && !w.startsWith("-") && outside(w, base))) return true;
     } else if (prog === "rm") {
-      if (ops.filter((w) => !w.startsWith("-")).some((w) => outside(w, base))) return true;
+      // A link is removed itself, not what it points to (Security on aeedf383, R1).
+      const gone = (w: string) => {
+        const l = linkItself(w, base, home);
+        return l ? !own(l) : outside(w, base);
+      };
+      if (ops.filter((w) => !w.startsWith("-")).some(gone)) return true;
     } else if (prog === "find") {
       let k = 0;
       let follows = false;
@@ -4035,12 +4040,32 @@ export function readPipeTargets(raw: string): string[] | null {
   return pure ? targets : null;
 }
 
+/**
+ * Security's verdict on aeedf383 (medium, R1): rm, unlink and mv act on a link itself,
+ * not on what it points to. The canonical path of the link (its folder resolved, its
+ * own name kept) when the word names a symlink without a trailing slash; else null.
+ */
+function linkItself(w: string, baseC: string, home: string): string | null {
+  if (!w || w.endsWith("/") || /[*?[$]/.test(w) || w.includes(DYN) || baseC.includes(DYN))
+    return null;
+  const s = w.replace(/^~(?=\/|$)/, home).replace(/^\$\{?HOME\}?(?=\/|$)/, home);
+  const name = basename(s);
+  if (!name || name === "." || name === "..") return null;
+  const dir = canon(dirname(s), baseC, home);
+  try {
+    if (!lstatSync(join(dir, name)).isSymbolicLink()) return null;
+  } catch {
+    return null;
+  }
+  return join(dir, fold(name));
+}
+
 /** Words of the hook's files and records as they appear glued into code. */
 const PROT_FRAG =
   /\/\.claude\/(hooks\/protect-plugin|settings(\.local)?\.json)|\/\.bb\/(agents-work|protect-plugin-who)|\/\.bb\/agents\/[^/'"\s]+\/(tasks|agent|routines)\.json/i;
 /** Code that writes, moves or deletes a file. */
 const CODE_WRITES =
-  /['"][wax]b?\+?['"]|write|unlink|remove|rmtree|rename|truncate|chmod|replace|copy|move|\brm\s|\bmv\s|\bcp\s|\btee\b|>/i;
+  /['"][wax]b?\+?['"]|write|append|symlink|dump|save|unlink|remove|rmtree|rename|truncate|chmod|replace|copy|move|\brm\s|\bmv\s|\bcp\s|\btee\b|>/i;
 /** Programs that only read the files they name (their outputs are judged apart). */
 const TAMPER_READERS =
   /^(cat|less|more|head|tail|grep|egrep|fgrep|rg|ag|diff|cmp|comm|sort|uniq|jq|yq|wc|file|stat|ls|fd|find|bat|md5|md5sum|shasum|sha1sum|sha256sum|xxd|od|hexdump|strings|cut|tr|column|nl|fold|expand|realpath|readlink|basename|dirname|echo|printf|test|\[|true|false|git|code|open)$/;
@@ -4165,6 +4190,11 @@ export function bashTamper(raw: string, cwd: string, home: string): boolean {
     const plain = ops.filter((a) => !a.startsWith("-"));
     const fed = r.via.some((v) => v === "xargs" || v === "parallel");
     const P = (t: string, above = false) => prot(t, base, baseC, above);
+    // An operand rm/unlink/mv acts on: a link is judged as itself (R1).
+    const PL = (t: string) => {
+      const l = linkItself(t, baseC, home);
+      return l ? protectedPath(l, hc) || aboveProtected(l, hc) : P(t, true);
+    };
     if (name === "cd" || name === "pushd") {
       const d = expand(plain[0] ?? "~");
       base = d.startsWith("/") ? d : join(base, d);
@@ -4193,7 +4223,7 @@ export function bashTamper(raw: string, cwd: string, home: string): boolean {
       case "shred":
       case "trash":
       case "srm":
-        if (plain.some((t) => P(t, true))) return true;
+        if (plain.some((t) => PL(t))) return true;
         continue;
       case "touch":
       case "truncate":
@@ -4215,7 +4245,7 @@ export function bashTamper(raw: string, cwd: string, home: string): boolean {
         const files = tdir ? plain.filter((x) => x !== tdir) : plain;
         const dest = tdir ?? files.at(-1) ?? "";
         const srcs = tdir ? files : files.slice(0, -1);
-        if (name === "mv" && srcs.some((t) => P(t, true))) return true;
+        if (name === "mv" && srcs.some((t) => PL(t))) return true;
         if (name === "ln" && ops.some((a) => /^-[a-zA-Z]*s|^--symbolic$/.test(a))) {
           // A link made to the hook's folder (ln -s ~/.claude l) is a way to reach it.
           const t = srcs[0];
@@ -4362,8 +4392,20 @@ export function bashTamper(raw: string, cwd: string, home: string): boolean {
     // Code (python -c, node -e, a shell's -c already parsed) or a program the hook does
     // not know: every word it names, and paths glued into its code.
     const text = seg.join(" ");
-    if (opaque(seg) && PROT_FRAG.test(text) && CODE_WRITES.test(text)) return true;
     const above = /\b(rm|rmdir|mv|unlink|rmtree|remove|rename|shred|trash|move)\b/i.test(text);
+    if (opaque(seg)) {
+      // Code that only reads a protected file (print(open(...).read())) passes (R1).
+      if (!CODE_WRITES.test(text)) continue;
+      if (PROT_FRAG.test(text)) return true;
+      // A folder above one, glued into deleting code (rmtree(home + '/.claude/hooks')).
+      if (
+        above &&
+        /\/\.claude\/hooks\/?['"\s)]|\/\.claude\/?['"\s)]|\/\.bb\/(agents|agents-work|protect-plugin-who)\b/i.test(
+          text,
+        )
+      )
+        return true;
+    }
     for (const w of seg) for (const p of w.split(/[\s;&|()<>"'=,]+/)) if (P(p, above)) return true;
   }
   return false;

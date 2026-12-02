@@ -12,7 +12,7 @@ export type Grant = "people" | "publish" | "destroy";
 const PEOPLE =
   /\b(pay|payment|purchase|checkout|place (the |an )?order|buy|wire|transfer money|send|reply to|forward|tweet|invite|dm|sms|cancel (the |a )?(meeting|event|call|appointment))\b|\b(e-?mail|email|message|write to|text|reply to|call|share [^.]{0,40} with)\s+(the |a )?(\p{Lu}\p{Ll}|client|customer|landlord|school|teacher|them|\w+@)|(?<![\p{L}\p{N}_])(оплат|заплат|купи|закаж|оформи заказ|переведи деньги|отправ|перешл|переслат|позвон|пригласи|отмени (встреч|звон|запис)|(напиши|ответь|сообщи)\s+(\p{Lu}\p{Ll}|клиент|ему|ей|им|школ|учител)|в\s+(telegram|телеграм|whatsapp|ватсап|почту))/u;
 const PUBLISH =
-  /\b(publish|make (\w+ ){0,3}public|public gist|gist create|npm publish|post (a |the )?tweet)\b|(?<![\p{L}\p{N}_])(опубликова|опубликуй|сделай [\p{L} ]{0,20}публичн)/iu;
+  /\b(publish|make (\w+ ){0,3}public|public gist|gist create|npm publish|post (a |the )?tweet)\b|(?<![\p{L}\p{N}_])(опубликова|опубликуй|публику|публиковать|выложи в открыт|сделай [\p{L} ]{0,20}публичн)/iu;
 const DESTROY =
   /\b(delete|erase|wipe|purge|destroy|drop (the )?table|truncate)\b|(?<![\p{L}\p{N}_])(удали|удалить|стереть|сотри|снеси)/iu;
 
@@ -39,7 +39,7 @@ const LETTER =
  * word after it are dropped before the bans are read.
  */
 const NEGATED =
-  /\b(do\s+not|don['’]?t|never|not|no|without)\s+((the|a|an|any|to|be)\s+)?[\p{L}-]+|(?<![\p{L}\p{N}_])(не|без|нельзя)\s+([\p{L}-]+)/giu;
+  /\b(do\s+not|don['’]?t|never|not|no|nothing|without)\s+((the|a|an|any|to|be)\s+)?[\p{L}-]+|(?<![\p{L}\p{N}_])(не|без|нельзя)\s+([\p{L}-]+)/giu;
 
 /** Security's verdict on 59dc8f52 (low, R1): a send to someone named is a send, UI or not. */
 const SENT_TO =
