@@ -21,7 +21,10 @@
   allowlist; no curl, wget, gh writes or git push); no PROTECT_* overrides;
   paths resolve as the kernel does (a link before a `..`); routine work runs
   only local git and no scripts or interpreters, writes no Notion pages, and
-  writes through `xargs` are refused.
+  writes through `xargs` are refused Routine work runs only from allowlists: git
+  subcommands and flags (no `-c…`, no flag that takes a command), and listed
+  programs; it never writes into `.git/`, `.githooks/` or `core.hooksPath`, and
+  runs no commit, merge, checkout or switch where the repository has hooks.
 - Unpublished history no longer holds an address, login or machine of the
   owner; the Telegram live-ids writer is no longer in the repository (the
   plugin still reads a `live-ids.log` next to an archive when one exists).
