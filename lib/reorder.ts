@@ -144,7 +144,8 @@ export function stepTarget(groups: readonly Group[], slug: string, dir: -1 | 1):
 /**
  * The groups with one agent moved, for the list to show the new order
  * before the server's answer (same rule as ops.moveAgent: before an unknown
- * agent means the end). A target section with no group gets one at the end.
+ * agent means the end). A target section with no group gets one at the end;
+ * an Unassigned group left empty goes, unless there are no sections.
  */
 export function applyMove<A extends { slug: string }, S extends { id: string }>(
   groups: ReadonlyArray<{ section: S | null; agents: readonly A[] }>,
@@ -169,7 +170,8 @@ export function applyMove<A extends { slug: string }, S extends { id: string }>(
   }
   const i = at.before ? target.agents.findIndex((a) => a.slug === at.before) : -1;
   target.agents.splice(i < 0 ? target.agents.length : i, 0, moving);
-  return out;
+  // As homeAgent.sidebarGroups: with sections, an empty Unassigned is not shown.
+  return out.filter((g) => g.section || g.agents.length > 0 || out.every((x) => !x.section));
 }
 
 /** The 1-based place and the count in the agent's section, for announcements. */

@@ -54,6 +54,8 @@ interface Drag {
   moved: boolean;
   scroller: HTMLElement;
   raf: number;
+  /** Watches the row for its own long-press menu (Radix ContextMenu on a wide touch screen). */
+  menuWatch: MutationObserver | null;
   reduce: boolean;
   box: { left: number; width: number; height: number };
 }
@@ -94,6 +96,26 @@ function eatNextClick() {
   window.addEventListener("click", eat, { capture: true, once: true });
   window.setTimeout(() => window.removeEventListener("click", eat, { capture: true }), 400);
 }
+
+/** The same, for a drag ended by Escape while the button or finger is still down. */
+function eatClickAfterRelease(pointerId: number) {
+  const done = (e: PointerEvent) => {
+    if (e.type !== "pointerdown" && e.pointerId !== pointerId) return;
+    for (const t of ["pointerup", "pointercancel", "pointerdown"] as const)
+      window.removeEventListener(t, done, true);
+    if (e.type === "pointerup") eatNextClick();
+  };
+  for (const t of ["pointerup", "pointercancel", "pointerdown"] as const)
+    window.addEventListener(t, done, true);
+}
+
+/**
+ * How a drag ends: "up" the pointer was released (a drop); "escape" the key,
+ * the pointer still down; "cancel" the browser took the pointer, the window
+ * lost focus, or the list went away; "menu" the row's long-press menu took
+ * over (it eats its own click). None but "up" moves anything.
+ */
+type Ending = "up" | "escape" | "cancel" | "menu";
 
 export function useListDrag({
   enabled,
@@ -163,13 +185,14 @@ export function useListDrag({
   const listeners = useRef<{ add: () => void; remove: () => void } | null>(null);
 
   const end = useCallback(
-    (commit: boolean) => {
+    (how: Ending) => {
       const d = drag.current;
       stopPress();
       listeners.current?.remove();
       if (!d) return;
       drag.current = null;
       cancelAnimationFrame(d.raf);
+      d.menuWatch?.disconnect();
       try {
         if (d.el.hasPointerCapture(d.pointerId)) d.el.releasePointerCapture(d.pointerId);
       } catch {
@@ -178,19 +201,24 @@ export function useListDrag({
       document.body.style.removeProperty("user-select");
       document.body.style.removeProperty("-webkit-user-select");
       document.body.style.removeProperty("cursor");
-      const dropped = commit && d.moved && d.at !== null;
+      const dropped = how === "up" && d.moved && d.at !== null;
       settle.current = {
         slug: d.slug,
         fromTop: d.el.getBoundingClientRect().top,
         dropped,
         reduce: d.reduce,
       };
-      if (d.moved) eatNextClick();
+      // Any drag that began swallows its release's click (it would open the agent).
+      if (how === "up") eatNextClick();
+      else if (how === "escape") eatClickAfterRelease(d.pointerId);
       setDragging(null);
       if (dropped && d.at) live.current.onDrop(d.slug, d.at);
     },
     [stopPress],
   );
+
+  const endRef = useRef(end);
+  endRef.current = end;
 
   // After the drop's render: rows already stand where their transforms put
   // them, so the transforms go without a transition; only the lifted row
@@ -263,6 +291,7 @@ export function useListDrag({
       moved: false,
       scroller: scrollerOf(host),
       raf: 0,
+      menuWatch: null,
       reduce,
       box: { left: me.left - hostLeft, width: me.width, height: me.height },
     };
@@ -297,6 +326,16 @@ export function useListDrag({
       cur.raf = requestAnimationFrame(tick);
     };
     d.raf = requestAnimationFrame(tick);
+    // On a wide touch screen the row's context menu opens on its own hold
+    // (700 ms) and marks the row data-state="open": a row that has not moved
+    // yet gives way to it, as on a phone.
+    if (p.touch && typeof MutationObserver === "function") {
+      d.menuWatch = new MutationObserver(() => {
+        if (drag.current === d && !d.moved && d.el.getAttribute("data-state") === "open")
+          endRef.current("menu");
+      });
+      d.menuWatch.observe(d.el, { attributes: true, attributeFilter: ["data-state"] });
+    }
   }, [update]);
 
   // Window listeners for one press: moves, the lift, Escape and losing focus.
@@ -326,8 +365,7 @@ export function useListDrag({
       if (drag.current) {
         // A finger that lifted the row and let go without moving drops
         // nothing; its click is eaten so the agent does not open.
-        if (!drag.current.moved) eatNextClick();
-        end(true);
+        end("up");
       } else {
         stopPress();
         listeners.current?.remove();
@@ -335,15 +373,15 @@ export function useListDrag({
     };
     const cancel = (e: PointerEvent) => {
       const id = drag.current?.pointerId ?? press.current?.pointerId;
-      if (e.pointerId === id) end(false);
+      if (e.pointerId === id) end("cancel");
     };
     const key = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || !drag.current) return;
       e.preventDefault();
       e.stopPropagation();
-      end(false);
+      end("escape");
     };
-    const blur = () => end(false);
+    const blur = () => end("cancel");
     let on = false;
     listeners.current = {
       add: () => {
@@ -367,9 +405,9 @@ export function useListDrag({
     };
   }
 
-  useEffect(() => () => end(false), [end]);
+  useEffect(() => () => end("cancel"), [end]);
   useEffect(() => {
-    if (!enabled) end(false);
+    if (!enabled) end("cancel");
   }, [enabled, end]);
 
   // --- refs ----------------------------------------------------------------
@@ -417,7 +455,7 @@ export function useListDrag({
           if (live.current.enabled) e.preventDefault();
         };
         const lost = (e: PointerEvent) => {
-          if (drag.current?.slug === key && e.pointerId === drag.current.pointerId) end(false);
+          if (drag.current?.slug === key && e.pointerId === drag.current.pointerId) end("cancel");
         };
         el.addEventListener("pointerdown", down);
         el.addEventListener("touchmove", touchmove, { passive: false });
@@ -467,7 +505,7 @@ export function useListDrag({
     headerRef,
     placeholderRef,
     /** Abort a press or a drag without moving anything (e.g. the menu opened). */
-    cancel: useCallback(() => end(false), [end]),
+    cancel: useCallback(() => end("menu"), [end]),
     /** True once a drag has moved: a long-press menu should not open then. */
     moved: useCallback(() => !!drag.current?.moved, []),
   };

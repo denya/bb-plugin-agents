@@ -161,11 +161,16 @@ test("the optimistic order matches the server's move rule", () => {
     x.map((y) => y.agents.map((a) => a.slug).join(""));
   expect(names(applyMove(g, "c", { sectionId: "s1", before: "a" }))).toEqual(["cab", "d"]);
   expect(names(applyMove(g, "a", { sectionId: null, before: "d" }))).toEqual(["bc", "ad"]);
-  expect(names(applyMove(g, "d", { sectionId: "s1", before: "zz" }))).toEqual(["abcd", ""]);
+  expect(names(applyMove(g, "d", { sectionId: "s1", before: "zz" }))).toEqual(["abcd"]);
   // The input is left as it was.
   expect(names(g)).toEqual(["abc", "d"]);
   // No Unassigned group yet: one is added.
   expect(names(applyMove([g[0]!], "a", { sectionId: null, before: null }))).toEqual(["bc", "a"]);
+  // The last unassigned agent leaves: no empty Unassigned header.
+  expect(names(applyMove(g, "d", { sectionId: "s1", before: null }))).toEqual(["abcd"]);
+  // Without sections the one group stays, even empty.
+  const flat = [{ section: null, agents: [{ slug: "a" }] }];
+  expect(applyMove(flat, "a", { sectionId: null, before: null }).length).toBe(1);
   // An unknown section changes nothing.
   expect(names(applyMove(g, "a", { sectionId: "nope", before: null }))).toEqual(["abc", "d"]);
 });
