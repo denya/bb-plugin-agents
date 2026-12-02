@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { fakeRuntime, startTurn, testSettings } from "./fakes.ts";
 import { newClientKey } from "./ids.ts";
 import { tgArchive, waDb } from "./probe-fixtures.ts";
-import { markNotRelevant } from "./probeScout.ts";
+import { markNotRelevant, routable } from "./probeScout.ts";
 import {
   cliPoke,
   currentGapMinutes,
@@ -865,6 +865,55 @@ describe("AGT-27 scout", () => {
     await sweepProbes(f.rt, T0 + 25 * MINUTE);
     expect(calls.at(-1)).toContain("marked messages like these not relevant");
     expect(calls.at(-1)).toContain("Скидка 50% на диваны только сегодня");
+  });
+
+  test("Security 0.4.2: one scout call per chat; work the user started is never a route target", async () => {
+    const f = await setup();
+    f.rt.settings = { ...f.rt.settings, scoutMode: "on", scoutRoute: true };
+    f.tg.add(100, 1, T0 - HOUR);
+    f.tg.add(200, 1, T0 - HOUR);
+    await f.tg.touch(T0);
+    await saveWatcher(
+      f.rt,
+      { sources: [{ kind: "tg-archive", path: f.tg.path, chatIds: [100, 200] }] },
+      T0,
+    );
+    const calls: string[] = [];
+    fakeScout(f.rt, calls);
+    f.tg.add(100, 2, T0 + MINUTE, 0, "Спасибо!");
+    f.tg.add(200, 2, T0 + MINUTE, 0, "Спасибо!");
+    await f.tg.touch(T0 + 4 * MINUTE);
+    await sweepProbes(f.rt, T0 + 5 * MINUTE);
+    expect(calls).toHaveLength(2);
+    expect(calls.every((c) => (c.match(/^- id /gm) ?? []).length === 1)).toBe(true);
+    const user = {
+      ref: "t_user01",
+      routine: undefined,
+      threadId: "thr_u",
+      where: { mode: "scratch" },
+      state: "done",
+    } as unknown as Task;
+    expect(routable(user)).toBe(false);
+    expect(routable({ ...user, routine: { id: "r" } } as unknown as Task)).toBe(true);
+  });
+
+  test("Security 0.4.2: a routine paused while the scout reads starts and routes nothing", async () => {
+    const f = await scoutSetup("on", true);
+    const calls: string[] = [];
+    fakeScout(f.rt, calls);
+    const inner = f.rt.scout;
+    f.rt.scout = async (rt, prompt) => {
+      const r = rt.store.require("s").routines.routines[0];
+      if (r) r.paused = { at: at(T0), by: "user" } as unknown as typeof r.paused;
+      return inner(rt, prompt);
+    };
+    f.tg.add(100, 2, T0 + MINUTE, 0, "Пришлите счёт");
+    await f.tg.touch(T0 + 4 * MINUTE);
+    const out = await sweepProbes(f.rt, T0 + 5 * MINUTE);
+    void out;
+    expect(calls).toHaveLength(1);
+    expect(f.spawned).toHaveLength(0);
+    expect(f.sent).toHaveLength(0);
   });
 
   test("on: an outage fires the run as before; shadow records and still fires", async () => {

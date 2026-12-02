@@ -1,7 +1,13 @@
 # Changelog
 
-## 0.4.2 — (unreleased)
+## 0.4.2 — 2026-12-02
 
+- Security's full review of 0.4.1 (4 high, 3 medium, 2 low), all fixed:
+  - the protect hook judges each command segment in its own folder, so `cmd; git -C <repo> status` no longer makes `cmd` repository work of a routine; a routine bound to the repository runs only its own bb commands (progress, handoff, result, the board, reads), never `bb plugin …`, `bb thread tell` or `bb agents say|pause`;
+  - the scout routes a message only into work a routine started, never into work you started, and saves the new step with no grants before anything reaches the worker; it reads each chat in its own call; nothing is started or routed when the agent was archived or the routine paused while it read; its defaults are shadow and no routing;
+  - a reused workspace is judged by its own folder, not its project's, for a routine's code work;
+  - a turn that read someone else's text is no longer a delegate's and carries no quoted words, also after a slow approval check; the question check never lets quoted words approve money, messages to people or privacy;
+  - `bb agents pause` is refused from the plugin's own threads.
 - A matter's thread reads like a person's work (AGT-68): its worker writes plain text with no STATUS:, FILES: or SOURCES: lines and sets the status with `bb agents result done|question|failed|nothing|step` (files and message ids as options), kept in the work's hidden state. Lines in the text still count when a worker writes them.
 
 ## 0.4.1 — 2026-12-02

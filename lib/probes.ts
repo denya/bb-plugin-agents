@@ -1156,11 +1156,16 @@ async function checkProbeOnce(
     }
     dirtyFile = true;
     // The queue was let go for the model: what the run relies on is checked again.
+    // Security 0.4.2 (medium): the agent archived or the routine paused meanwhile too.
+    const rNow = record.routines.routines.find((x) => x.id === p.routineId);
     if (
       !file.probes.includes(p) ||
       p.pending ||
       pauseReason(rt, slug) ||
-      probeScopeHash(p) !== p.scopeHash
+      probeScopeHash(p) !== p.scopeHash ||
+      !rNow ||
+      rNow.paused !== null ||
+      rt.store.get(slug)?.agent.archivedAt
     ) {
       await save(true);
       return { status: "held", note: "changed while the scout read" };
