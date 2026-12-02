@@ -78,7 +78,12 @@ stays fast and cheap however long the topic lives.
    plugin in another agent's request (also the message that started an asking
    worker's work), is the user's approval for the work it asks for in the
    receiving agent's topic: no "answer yes in my chat" round-trip (owner,
-   02.12). Messages to
+   02.12). The delegate's decisions and approvals for technical work count
+   as the user's also when the delegate's turn read the user's other agents'
+   results or its worker asks (AGT-248, owner 02.12): the receiver may change,
+   retarget or stop its work and pass `authorised` to its worker, checked on
+   the strict list; a say command, a thread or a routine run behind the
+   request still carry nothing. Messages to
    people, payments, public posts and forms on third-party sites still need
    the user's own message.
 8. **Act on your own inside the request.** When a result leaves an obvious next

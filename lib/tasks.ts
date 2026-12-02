@@ -11,12 +11,14 @@ import {
   approveForTurn,
   delegateBriefLine,
   delegateOfTurn,
+  delegatesOf,
   requesterOfTurn,
   technicalDelegateOfTurn,
   userQuotedForNote,
 } from "./delegate.ts";
 import {
   boundFolders,
+  delegateOrigin,
   exchangeBriefLine,
   exchangeOfTurn,
   routineBannedTask,
@@ -416,6 +418,19 @@ export function assertMayAuthorise(
   const woken = wakeTask(rt, slug);
   // B-209: work a routine run started carries nothing on either.
   // Security 0.4.2 (high): nor work started or used again in a say, thread or tainted turn.
+  // AGT-248: a wake of work the user's delegate asked for carries on what was
+  // already approved for it (a subset only, never new items).
+  if (
+    woken?.exchange &&
+    woken.exchange.depth === 1 &&
+    delegateOrigin(woken.exchange) &&
+    delegatesOf(rt, slug).includes(woken.exchange.asker) &&
+    !woken.routine &&
+    !woken.fromRoutine &&
+    !woken.startOrigin &&
+    authorised.every((a) => (woken.authorised ?? []).includes(a))
+  )
+    return;
   if (
     woken &&
     !woken.exchange &&

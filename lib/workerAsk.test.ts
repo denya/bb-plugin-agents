@@ -4,7 +4,13 @@
 
 import { expect, test } from "bun:test";
 import { moreCommands } from "./cliMore.ts";
-import { delegateOfTurn, mayCheckApproval, requesterOfTurn, userSourceOfTurn } from "./delegate.ts";
+import {
+  delegateOfTurn,
+  delegateWorkOfTurn,
+  mayCheckApproval,
+  requesterOfTurn,
+  userSourceOfTurn,
+} from "./delegate.ts";
 import {
   ask,
   drainReturns,
@@ -214,7 +220,7 @@ test("an ask that comes back unanswered reaches the worker too", async () => {
   expect(users(rt, DEV)).toHaveLength(0);
 });
 
-test("taint is kept: even a delegate's worker gets no delegate, requester or user grade", async () => {
+test("taint is kept: a delegate's worker gets no strict delegate, requester or user grade; AGT-248 work grade only", async () => {
   const { rt } = await world();
   rt.store.require(SEC).agent.delegates = [DEV];
   // Started from the user's own clean message to Forge.
@@ -225,6 +231,11 @@ test("taint is kept: even a delegate's worker gets no delegate, requester or use
   expect(delegateOfTurn(rt, SEC)).toBeNull();
   expect(requesterOfTurn(rt, SEC)).toBeNull();
   expect(userSourceOfTurn(rt, SEC)).toBeNull();
+  // AGT-248 (owner 02.12): the delegate's technical approvals go to the check (strict list).
+  expect(delegateWorkOfTurn(rt, SEC)).toBe(DEV);
+  expect(mayCheckApproval(rt, SEC)).toBe(true);
+  // A worker of an agent that is not a delegate: nothing.
+  rt.store.require(SEC).agent.delegates = [];
   expect(mayCheckApproval(rt, SEC)).toBe(false);
   // Work started in a say or thread turn keeps that origin on its ask.
   expect(workerSent({ ...task, startOrigin: "thread" } as Task, DEV)).toEqual({

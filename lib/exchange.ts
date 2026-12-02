@@ -11,6 +11,7 @@ import { isTainted } from "./ask.ts";
 import {
   delegateOfTurn,
   delegatesOf,
+  delegateWorkOfTurn,
   mayCheckApproval,
   requesterOfTurn,
   userQuotedForNote,
@@ -578,7 +579,7 @@ export function exchangeRefusal(
     case "agents_task_stop":
     case "agents_task_close": {
       const task = rt.store.require(slug).tasks.tasks.find((t) => t.ref === args.ref);
-      if (delegate) return null;
+      if (delegate || delegateWorkOfTurn(rt, slug) !== null) return null;
       if (task?.exchange?.id === x.id) return null;
       return `${why}: only work started for this request can be stopped or closed. The user's other work stays as it is.`;
     }
@@ -635,8 +636,18 @@ export const quotesUser = (sent: { origin?: ExchangeRef["origin"]; tainted?: boo
  * all use it, so the lists cannot drift.
  */
 export const technicalOrigin = (x: { origin?: ExchangeRef["origin"]; tainted?: boolean }) =>
-  !x.tainted &&
-  (x.origin === undefined || x.origin === "user" || x.origin === "agent" || x.origin === "wake");
+  !x.tainted && delegateOrigin(x);
+
+/**
+ * AGT-248 (owner 02.12: Lead is the user's representative; the delegate's approvals for technical
+ * work count as the user's): the origins a named delegate's request may come from
+ * for its work grade (delegateWorkOfTurn). The same list as technicalOrigin
+ * without the `tainted` bit: a delegate's turns are routinely tainted by
+ * reading the user's other agents' results or by its workers' asks. A say
+ * command, a thread or a routine run never pass.
+ */
+export const delegateOrigin = (x: { origin?: ExchangeRef["origin"] }) =>
+  x.origin === undefined || x.origin === "user" || x.origin === "agent" || x.origin === "wake";
 
 /** Source of an ask: what the user or the work actually said, labelled by who wrote it. */
 function sourceOf(

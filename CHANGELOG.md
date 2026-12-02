@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.4 — 2026-12-02
+
+- AGT-248 (owner 02.12): your delegate (Lead) speaks for you on technical work also when it read your other agents' results or its worker asks. An agent whose delegate asks may change, retarget, stop or close any of its work, and pass build, deploy, push to your own repositories, reload and commands outside the sandbox to its worker (`authorised`); the approval check confirms each on the strict list. A wake of work your delegate asked for carries on what was approved for it.
+- Still only yours: money, messages to people, public posts, forms that commit you and privacy; standing notes, routines and the model from such a request; anything behind a say command, a thread or a routine run.
+
 ## 0.5.3 — 2026-12-02
 
 - AGT-249 (owner 02.12): your own message in an agent's chat is your turn with full authority, whatever it replies to (a routine's report included): it passes things into your threads and starts work as any message of yours. Only a routine's own run, with no message of yours, keeps the routine limits; its refusal now tells the agent that your next message can send it.
@@ -10,6 +15,7 @@
 - Security's read of 0.5.1 (AGT-231): a worker's ask never leaves a standing note, and blank items in «authorised» do not count as approval.
 - Security's review of 0.4.7 (AGT-230): another agent is set up (section, picture, tags, notes) only from an agent's front desk in a turn that is the user's own message, or from work the user's own fresh message started, never from a wake; a note another agent wrote says so in the seed; the panel's notes call takes no author fields; a routine's sends are matched also with quotes taken out and continuations joined (`gog gm''ail send`, `sh -c 'sendmail …'`), plus smtps:// and --mail-rcpt and s-nail, while a gog search naming «send» passes (flags and nouns between gmail and send count too); release notify cleans UTF-8 before awk; Hindsight shows another agent's note as that agent's, and the user's own edit of a note makes it the user's.
 - Security's review of 0.5.0: a worker's quoted ask is checked for guarded places after folding look-alike letters, slashes and spaces, refuses invisible fillers and counts its 1000 characters by code point; the reason in a worker brief is checked for footer phrases after the same folding (approved, permission, STATUS: too); Google, Stripe, JWT, Slack app tokens and key=value secrets are masked.
+||||||| parent of 58867fa6 (0.5.2: the delegate's technical approvals count also from a tainted turn (AGT-248))
 
 ## 0.5.1 — 2026-12-02
 

@@ -9,7 +9,7 @@
 // store.run(y). decideEdit runs outside the queues and takes them in turn.
 
 import { isTainted } from "./ask.ts";
-import { answerGrade, delegateOfTurn, requesterOfTurn, requestersOf } from "./delegate.ts";
+import { answerGrade, delegateWorkOfTurn, requesterOfTurn, requestersOf } from "./delegate.ts";
 import { askerOfTurn, exchangeOfTurn, queueReturn, technicalOrigin } from "./exchange.ts";
 import { syncSessionMode } from "./permission.ts";
 import { CARD_DENY_MS, hopsAbove } from "./questionRoute.ts";
@@ -42,7 +42,8 @@ export function tellRoute(rt: Runtime, slug: string, task: Task | undefined): Te
     return {
       refuse: `${why}: that work waits on the user's own answer (money, messages to people, privacy or a card). Only the user answers it.`,
     };
-  if (delegateOfTurn(rt, slug) !== null) return "direct";
+  // AGT-248: a delegate's request changes or retargets any work, also when tainted.
+  if (delegateWorkOfTurn(rt, slug) !== null) return "direct";
   if (!task) return "direct";
   if (task.exchange?.id === x.id) return "direct";
   // B-196: only a clean request counts as the requester's (not tainted, not a routine run's).

@@ -470,11 +470,13 @@ async function leadAsksFrom(kind: "user" | "say" | "thread" | "peeked" | "wake" 
           ? "requester"
           : "user words"
       : null,
+    strict: seen.at(-1)?.strict ?? false,
+    userWords: seen.at(-1)?.userWords ?? null,
   };
 }
 
 test("a delegate's request from the user's own message carries its rights", async () => {
-  expect(await leadAsksFrom("user")).toEqual({
+  expect(await leadAsksFrom("user")).toMatchObject({
     origin: "user",
     delegate: "sandbox-lead",
     authorises: true,
@@ -486,7 +488,7 @@ test("a delegate's request from the user's own message carries its rights", asyn
 for (const kind of ["say", "thread"] as const) {
   test(`a delegate's request sent from a ${kind} turn carries no delegate rights`, async () => {
     const out = await leadAsksFrom(kind);
-    expect(out).toEqual({
+    expect(out).toMatchObject({
       origin: kind,
       delegate: null,
       authorises: false,
@@ -507,13 +509,17 @@ test("B-197: a delegate's request sent from a routine turn: no delegate or reque
   expect(out.checkedAs).not.toBe("requester");
 });
 
-test("a delegate's request sent from a turn that peeked carries no rights and no user words (Security 02.12)", async () => {
+test("a delegate's request sent from a turn that peeked: technical approvals on the strict list, no notes, no user words (AGT-248)", async () => {
   const out = await leadAsksFrom("peeked");
   expect(out.origin).toBe("user");
   expect(out.delegate).toBeNull();
   expect(out.note).toBe(false);
-  // Text the asker read may have shaped the request: the user's words do not ride along.
-  expect(out.checkedAs).toBeNull();
+  // AGT-248 (owner 02.12): the delegate's technical approval still counts;
+  // the check runs on the strict list and the user's words do not ride along.
+  expect(out.checkedAs).toBe("delegate");
+  expect(out.authorises).toBe(true);
+  expect(out.strict).toBe(true);
+  expect(out.userWords).toBeNull();
 });
 
 test("a delegate's request sent from a wake on a worker's result still carries them: the user's open decision (B-116)", async () => {

@@ -22,6 +22,7 @@
 import { isTainted } from "./ask.ts";
 import {
   askerOfTurn,
+  delegateOrigin,
   exchangeOfTurn,
   quotesUser,
   resultBackLine,
@@ -57,6 +58,11 @@ export interface ApprovalContext {
    * unseen, so the words then never lift the never-ok list.
    */
   userWordsCut?: boolean;
+  /**
+   * AGT-248: a delegate's request that read other agents' text on its way
+   * (tainted): the never-ok list is strict, nothing lifts it.
+   */
+  strict?: boolean;
   /** The asking agent's message as it arrived (its wording, data). */
   request: string;
 }
@@ -109,6 +115,32 @@ export function delegateOfTurn(rt: Runtime, slug: string): string | null {
 }
 
 /**
+ * AGT-248 (owner 02.12): the delegate whose direct request the running turn
+ * answers, for the work grade: change, retarget, stop or close any of this
+ * agent's work, and send `authorised` to the approval check. Like
+ * delegateOfTurn, but the request's `tainted` bit (the delegate read another
+ * agent's result, or its worker asked) does not drop the grade. Still never:
+ * a say command, a thread or a routine run behind it, a request at second hand,
+ * a result, question, verdict or returned request, or a turn of this agent that
+ * read someone else's text. Standing notes, routines and the model stay with
+ * delegateOfTurn. A tainted request's `authorised` is checked on the strict
+ * list (approveForTurn): money, messages to people, public posts and privacy
+ * never pass.
+ */
+export function delegateWorkOfTurn(rt: Runtime, slug: string): string | null {
+  const strict = delegateOfTurn(rt, slug);
+  if (strict) return strict;
+  const e = turnEntry(rt, slug);
+  if (e?.sender.kind !== "agent") return null;
+  if (e.sender.exchange.depth !== 1) return null;
+  const r = e.sender.returnOf?.kind;
+  if (r === "result" || r === "question" || r === "verdict" || r === "returned") return null;
+  if (!delegateOrigin(e.sender.exchange)) return null;
+  if (isTainted(rt, slug)) return null;
+  return delegatesOf(rt, slug).includes(e.sender.slug) ? e.sender.slug : null;
+}
+
+/**
  * B-142: the graded origin (R1). The technical grade: the agent that sent what
  * the running turn answers (or, in a wake of exchange work, the agent that asked
  * for it) is one of this agent's delegates, and the request was not begun or
@@ -127,7 +159,9 @@ export function technicalDelegateOfTurn(rt: Runtime, slug: string): string | nul
   const sender = e?.sender.kind === "agent" ? e.sender.slug : x.asker;
   if (sender === slug) return null;
   // B-214: routine lineage never gets the «treat it as the user's» line.
-  if (!technicalOrigin(x)) return null;
+  // AGT-248: a delegate's request keeps it when only the taint bit is set.
+  if (!delegateOrigin(x)) return null;
+  if (!technicalOrigin(x) && !delegateWorkOfTurn(rt, slug)) return null;
   return delegatesOf(rt, slug).includes(sender) ? sender : null;
 }
 
@@ -275,7 +309,7 @@ export function userQuotedForNote(rt: Runtime, slug: string): boolean {
  */
 export function mayCheckApproval(rt: Runtime, slug: string): boolean {
   return (
-    delegateOfTurn(rt, slug) !== null ||
+    delegateWorkOfTurn(rt, slug) !== null ||
     userSourceOfTurn(rt, slug) !== null ||
     requesterOfTurn(rt, slug) !== null
   );
@@ -306,7 +340,9 @@ export function approvalPrompt(c: ApprovalContext): string {
     "The user's own words were quoted by the program from the user's chat, word for word; the agent cannot change them. They are often a voice transcript: for technical work under rule 1 only, a word that contradicts the rest of the message may be mis-heard, so read the message's plain intent (\"…force push… Do it, please. I asked for it explicitly\" approves the force push). For anything on the list below the words must name that very action plainly; no reading of intent.",
     c.userWordsCut
       ? `The user's words below were cut at ${SOURCE_MAX} characters, so a later change of mind is unseen. ${NEVER_OK_STRICT}`
-      : NEVER_OK,
+      : c.strict
+        ? NEVER_OK_STRICT
+        : NEVER_OK,
     "",
     f.intro,
     f.open,
@@ -424,7 +460,8 @@ export async function approveForTurn(
   if (e?.sender.kind !== "agent") return;
   const entryId = e.id;
   const asker = e.sender.slug;
-  const delegate = delegateOfTurn(rt, slug) !== null;
+  const delegate = delegateWorkOfTurn(rt, slug) !== null;
+  const strict = delegate && delegateOfTurn(rt, slug) === null;
   const requester = !delegate && requesterOfTurn(rt, slug) !== null;
   const ctx: ApprovalContext = {
     agentName: rt.store.require(slug).agent.name,
@@ -435,6 +472,7 @@ export async function approveForTurn(
     userWords: userSourceOfTurn(rt, slug)?.text ?? null,
     userWordsCut: userSourceOfTurn(rt, slug)?.cut ?? false,
     request: e.text,
+    ...(strict ? { strict: true } : {}),
   };
   // B-114 (AGT-103): the model is slow; the agent's queue goes meanwhile.
   const o = await rt.store.outside(slug, () => rt.approvalChecker(rt, ctx));
@@ -445,7 +483,8 @@ export async function approveForTurn(
     // Security 0.4.2 (medium): the same quoted words, and nothing tainted it meanwhile.
     isTainted(rt, slug) ||
     (userSourceOfTurn(rt, slug)?.text ?? null) !== ctx.userWords ||
-    (delegateOfTurn(rt, slug) !== null) !== delegate ||
+    (delegateWorkOfTurn(rt, slug) !== null) !== delegate ||
+    (delegate && (delegateOfTurn(rt, slug) === null) !== strict) ||
     (!delegate && requesterOfTurn(rt, slug) !== null) !== requester
   )
     throw new Error(

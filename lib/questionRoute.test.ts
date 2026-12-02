@@ -617,7 +617,13 @@ test("the graded origin: Chief's result wakes are technical; routine (B-214), sa
   expect(await at(LEAD, { origin: "user" }, "result")).toBe(LEAD);
   expect(await at(LEAD, { origin: "say" })).toBeNull();
   expect(await at(LEAD, { origin: "thread" })).toBeNull();
-  expect(await at(LEAD, { origin: "user", tainted: true })).toBeNull();
+  // AGT-248: a delegate's direct request keeps the grade with only the taint bit set…
+  expect(await at(LEAD, { origin: "user", tainted: true })).toBe(LEAD);
+  // …but not at second hand or as a result.
+  expect(
+    await at(LEAD, { origin: "agent", tainted: true, depth: 2, chain: [LEAD, "x", BUILDER] }),
+  ).toBeNull();
+  expect(await at(LEAD, { origin: "user", tainted: true }, "result")).toBeNull();
   expect(await at(HUB, { origin: "user" })).toBeNull();
   // Chief's request passed on by Planner is Planner's (owner decision pending).
   expect(await at(ARCH, { origin: "agent", depth: 2, chain: [LEAD, ARCH, BUILDER] })).toBeNull();
