@@ -2089,52 +2089,34 @@ export function sqlReads(sql: string): boolean {
   // one of these.
   for (const m of bare.matchAll(/([A-Za-z_][A-Za-z0-9_]*)\s*\(/g))
     if (!SQL_CALLS.has((m[1] as string).toLowerCase())) return false;
-  if (!joinsBounded(bare) || selfReferringCte(bare)) return false;
+  if (!joinsBounded(bare)) return false;
   const stmts = bare
     .split(";")
     .map((x) => x.trim())
     .filter(Boolean);
-  return stmts.length > 0 && stmts.every((x) => /^(select|with)\b/i.test(x));
+  return stmts.length > 0 && stmts.every((x) => /^select\b/i.test(x));
 }
 
 /**
- * Security's delta review of 0.4.3 (medium): SQLite makes a CTE recursive when
- * its body names itself, with or without the word RECURSIVE, so
- * `WITH c AS (SELECT 1 x UNION ALL SELECT x FROM c) SELECT count(*) FROM c`
- * runs forever. A CTE whose body names the CTE is refused.
- */
-function selfReferringCte(bare: string): boolean {
-  for (const m of bare.matchAll(
-    /\b([A-Za-z_][A-Za-z0-9_]*)\s+as\s+(?:not\s+)?(?:materialized\s+)?\(/gi,
-  )) {
-    const name = (m[1] as string).toLowerCase();
-    let depth = 0;
-    let end = bare.length;
-    for (let i = (m.index ?? 0) + m[0].length - 1; i < bare.length; i++) {
-      if (bare[i] === "(") depth++;
-      else if (bare[i] === ")" && --depth === 0) {
-        end = i;
-        break;
-      }
-    }
-    const body = bare.slice((m.index ?? 0) + m[0].length, end).toLowerCase();
-    if (new RegExp(`(^|[^a-z0-9_])${name}([^a-z0-9_]|$)`).test(body)) return true;
-  }
-  return false;
-}
-
-/**
- * AGT-214 (Security's 0.4.3 review, low): no cartesian product in routine SQL.
- * Text read by a routine could ask for `FROM messages a, messages b, messages c`
- * and load CPU and disk until the Bash timeout. A FROM list takes no comma at
- * its own depth, CROSS and NATURAL joins are refused, every JOIN needs
- * `ON <column> = <other column>` or USING, and one statement names at most
- * three FROMs (nested scalar subqueries multiply too).
+ * AGT-214, Security's reviews of 0.4.3 and 0.4.4: no unbounded work in routine
+ * SQL. Injected text could ask for a cartesian product (`FROM messages a,
+ * messages b`, `JOIN … ON 1 = 1`, `ON a.x = b.x OR 1 = 1`) or a CTE that names
+ * itself (SQLite makes it recursive without the word RECURSIVE, in forms a
+ * pattern misses: `AS(`, a column list). So: no WITH at all and no WINDOW
+ * clause; a FROM list takes no comma at its own depth; no CROSS or NATURAL
+ * join; at most two JOINs and three FROMs; no table named twice (no self-join);
+ * each JOIN has USING or an ON made only of `a.x = b.y` pieces joined by AND,
+ * with two different qualifiers on each side.
  */
 function joinsBounded(bare: string): boolean {
-  const toks: string[] =
-    bare.toLowerCase().match(/[a-z_][a-z0-9_.]*|[0-9][0-9.e]*|<>|!=|<=|>=|==|[(),=;]|\S/g) ?? [];
-  if (toks.includes("cross") || toks.includes("natural")) return false;
+  const toks: string[] = (
+    bare
+      .toLowerCase()
+      .match(
+        /[a-z_][a-z0-9_]*(?:\s*\.\s*[a-z_][a-z0-9_]*)*|[0-9][0-9.e]*|<>|!=|<=|>=|==|[(),=;]|\S/g,
+      ) ?? []
+  ).map((t) => t.replace(/\s+/g, ""));
+  for (const t of ["with", "window", "cross", "natural"]) if (toks.includes(t)) return false;
   const ends = new Set([
     "where",
     "group",
@@ -2144,17 +2126,26 @@ function joinsBounded(bare: string): boolean {
     "union",
     "except",
     "intersect",
-    "window",
     "select",
     "values",
     ";",
   ]);
-  const ident = (t: string | undefined) => !!t && /^[a-z_][a-z0-9_.]*$/.test(t);
+  const qualified = (t: string | undefined) =>
+    !!t && /^[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*$/.test(t);
+  const tables: string[] = [];
   let froms = 0;
+  let joins = 0;
   let depth = 0;
   const inFrom: boolean[] = [false];
   for (let i = 0; i < toks.length; i++) {
     const t = toks[i] as string;
+    // Each statement has its own budget.
+    if (t === ";" && depth === 0) {
+      if (froms > 3 || joins > 2) return false;
+      froms = 0;
+      joins = 0;
+      tables.length = 0;
+    }
     if (t === "(") {
       depth++;
       inFrom[depth] = false;
@@ -2165,40 +2156,55 @@ function joinsBounded(bare: string): boolean {
       depth = Math.max(0, depth - 1);
       continue;
     }
-    if (t === "from") {
-      froms++;
+    if (t === "from" || t === "join") {
+      if (t === "from") froms++;
+      else joins++;
       inFrom[depth] = true;
-      continue;
+      const next = toks[i + 1];
+      if (next && next !== "(") {
+        const name = next.split(".").at(-1) as string;
+        if (tables.includes(name)) return false;
+        tables.push(name);
+      }
     }
     if (ends.has(t)) {
       inFrom[depth] = false;
       continue;
     }
     if (t === "," && inFrom[depth]) return false;
-    if (t === "join") {
-      // The join's own tokens at this depth, up to the next join or clause.
-      let d = depth;
-      let cond = -1;
-      for (let j = i + 1; j < toks.length; j++) {
-        const u = toks[j] as string;
-        if (u === "(") d++;
-        else if (u === ")") {
-          if (d === depth) break;
-          d--;
-        } else if (d === depth && (u === "join" || ends.has(u))) break;
-        else if (d === depth && (u === "on" || u === "using")) {
-          cond = j;
-          break;
-        }
-      }
-      if (cond < 0) return false;
-      if (toks[cond] === "on") {
-        const [a, op, b] = [toks[cond + 1], toks[cond + 2], toks[cond + 3]];
-        if (!ident(a) || (op !== "=" && op !== "==") || !ident(b) || a === b) return false;
-      }
+    if (t !== "join") continue;
+    // The join's own tokens at this depth, up to the next join or clause.
+    let d = depth;
+    const cond: string[] = [];
+    let seen: "on" | "using" | null = null;
+    for (let j = i + 1; j < toks.length; j++) {
+      const u = toks[j] as string;
+      if (d === depth && (u === "join" || ends.has(u))) break;
+      if (u === ")" && d === depth) break;
+      if (u === "(") d++;
+      else if (u === ")") d--;
+      if (seen === "on") cond.push(u);
+      else if (d === depth && (u === "on" || u === "using")) seen = u;
+      // Words that start the next join (left, inner…) end the condition below.
+    }
+    if (!seen) return false;
+    if (seen === "using") continue;
+    while (
+      cond.length &&
+      ["left", "right", "full", "inner", "outer"].includes(cond.at(-1) as string)
+    )
+      cond.pop();
+    // Parentheses only group (a call or a subquery breaks the shape below).
+    const flat = cond.filter((u) => u !== "(" && u !== ")");
+    if (flat.length < 3 || (flat.length + 1) % 4 !== 0) return false;
+    for (let k = 0; k < flat.length; k += 4) {
+      const [l, op, r, glue] = [flat[k], flat[k + 1], flat[k + 2], flat[k + 3]];
+      if (!qualified(l) || (op !== "=" && op !== "==") || !qualified(r)) return false;
+      if ((l as string).split(".")[0] === (r as string).split(".")[0]) return false;
+      if (glue !== undefined && glue !== "and") return false;
     }
   }
-  return froms <= 3;
+  return froms <= 3 && joins <= 2;
 }
 
 /** A trailing `| head -n N` or `| tail -n N` (one at most). */
