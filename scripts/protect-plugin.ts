@@ -66,6 +66,12 @@ export type Target = {
   kind: "zone" | "unsandboxed" | "send" | "strict";
   /** A strict-form refusal near bb or a guarded place (non-team workers are held to it then). */
   sensitive?: boolean;
+  /**
+   * Owner 02.12 07:51: a strict-form refusal a plugin-team routine bound to the
+   * repository may pass: every folder the command works in is the repository or
+   * a worktree, and its structure is plain commands joined by |, && or ||.
+   */
+  teamOk?: boolean;
   what: string;
   zone?: Zone;
   /**
@@ -742,7 +748,8 @@ export function opaque(seg: string[]): boolean {
     seg.some((a) => /^(-x|-X|--exec|--exec-batch|--pre)(=.*)?$/.test(a))
   )
     return true;
-  if (name === "git" && seg.some((a) => a === "-c" || a.startsWith("--exec-path"))) return true;
+  // Security re-check of a4462f06 (high): -ccore.fsmonitor=…, --config-env=… too.
+  if (name === "git" && seg.some((a) => /^(-c|--config|--exec-path)/.test(a))) return true;
   return false;
 }
 
@@ -1174,6 +1181,9 @@ function routineRuns(seg: string[]): string | null {
   return check(words.slice(1));
 }
 
+/** Owner 02.12 07:51: the plugin commands a bound team routine runs from its repository. */
+const PLUGIN_OWN = new Set(["plugin reload agents", "plugin build"]);
+
 /** The repository's own tooling a bound routine may run (bun run check …, bunx biome …). */
 const BUN_SCRIPTS = new Set(["check", "build", "test", "lint", "typecheck"]);
 
@@ -1224,9 +1234,17 @@ function boundCode(seg: string[]): boolean {
   if (prog === undefined || prog.includes("/") || prog.includes(DYN)) return false;
   if (seg.slice(0, pi).some((a) => !KEYWORDS.has(a))) return false;
   const [name, ...args] = noRedirects(seg.slice(pi));
-  if (name === "bb") return bbAllowed(args);
+  if (name === "bb") return bbAllowed(args) || PLUGIN_OWN.has(args.join(" "));
+  // Security re-check of a4462f06 (high): no bun flags (--import, -c, --config,
+  // --cwd, --env-file, --preload …) and no test path outside the repository.
   if (name === "bun")
-    return (args[0] === "run" && BUN_SCRIPTS.has(args[1] ?? "")) || args[0] === "test";
+    return (
+      (args.length === 2 && args[0] === "run" && BUN_SCRIPTS.has(args[1] ?? "")) ||
+      (args[0] === "test" &&
+        args
+          .slice(1)
+          .every((a) => /^[A-Za-z0-9_][A-Za-z0-9_./-]*$/.test(a) && !/(^|\/)\.\.(\/|$)/.test(a)))
+    );
   if (name === "bunx") return args[0] === "biome" || args[0] === "tsc";
   if (name !== "git") return false;
   if (
@@ -1344,6 +1362,20 @@ const STRICT_PROGRAMS = new Set([
   "env",
   "command",
   "builtin",
+  // Security re-check of a4462f06: more ways to run or assign out of sight.
+  "coproc",
+  "mapfile",
+  "readarray",
+  "trap",
+  "shopt",
+  "enable",
+  "hash",
+  "timeout",
+  "nohup",
+  "nice",
+  "time",
+  "stdbuf",
+  "caffeinate",
 ]);
 const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish", "csh", "tcsh"]);
 
@@ -1352,9 +1384,11 @@ const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish", "csh", "tcsh
  * place) run one plain command the hook can read without doubt. Anything else
  * is refused: a false refusal is fine, a false allow is not. Null: plain.
  */
-export function strictProblem(raw: string): string | null {
+export function strictProblem(raw: string, joins = false): string | null {
   // One command line: a newline is a second command the rest of the checks may not see.
   if (/[\n\r]/.test(raw)) return "a newline";
+  // ${VAR:=x} / ${VAR=x} assigns while it expands (Security re-check of a4462f06).
+  if (/\$\{[^}]*=/.test(raw)) return "a ${VAR:=…} assignment";
   // A quoted or escaped cd/pushd/popd may be a different command than it reads.
   if (/(^|[\s;])(\\|['"])+(cd|pushd|popd)\b|(^|[\s;])(cd|pushd|popd)['"\\]/.test(raw))
     return "a quoted or escaped cd";
@@ -1376,15 +1410,37 @@ export function strictProblem(raw: string): string | null {
       continue;
     }
     if (c === "'" || c === '"') q = c;
+    else if (c === ";") return "a ;";
     else if (c === "`" || (c === "$" && n === "(")) return "a command substitution";
     else if ((c === "<" || c === ">") && n === "(") return "a process substitution";
     else if (c === "<" && n === "<") return "a heredoc";
-    else if (c === "|") return n === "|" ? "||" : "a pipe";
-    else if (c === "&") return n === "&" ? "&&" : "a background job";
-    else if (c === "(" || c === ")") return "a subshell";
+    else if (c === "|") {
+      // joins: a plugin-team routine in its repository may chain plain commands.
+      if (!joins) return n === "|" ? "||" : "a pipe";
+      if (n === "|") k++;
+    } else if (c === "&") {
+      const p = raw[k - 1] ?? "";
+      // 2>&1, >&2, &>f: a redirection, not a job.
+      if (joins && (p === ">" || p === "<" || n === ">")) continue;
+      if (!joins || n !== "&") return n === "&" ? "&&" : "a background job";
+      k++;
+    } else if (c === "(" || c === ")") return "a subshell";
   }
   if (q) return "an unclosed quote";
-  for (const seg of lex(raw)) {
+  // A command word made of quoted or escaped pieces (c'd', \rm) may be a
+  // different command than it reads: each program word must stand plain.
+  const segsOf = lex(raw);
+  const seen = new Map<string, number>();
+  for (const seg of segsOf) {
+    const w = seg[programIndex(seg)];
+    if (w !== undefined) seen.set(w, (seen.get(w) ?? 0) + 1);
+  }
+  for (const [w, n] of seen) {
+    const esc = w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const plainUses = raw.match(new RegExp(`(^|[\\s;&|(!{])${esc}(?=[\\s;&|)<>]|$)`, "g"));
+    if ((plainUses?.length ?? 0) < n) return `a quoted or escaped command word (${w})`;
+  }
+  for (const seg of segsOf) {
     const pi = programIndex(seg);
     if (seg.slice(0, pi).some((w) => !KEYWORDS.has(w)) || seg[pi] === undefined)
       return "a variable assignment";
@@ -1397,7 +1453,7 @@ export function strictProblem(raw: string): string | null {
     }
     const name = r?.name ?? basename(seg[pi] as string);
     const args = r?.args ?? seg.slice(pi + 1);
-    if (name === "printf" && args.includes("-v")) return "printf -v";
+    if (name === "printf" && args.some((a) => a.startsWith("-v"))) return "printf -v";
     if (name === "bun" && args.some((a) => /^(--preload|-r|--require)(=|$)/.test(a)))
       return "bun --preload";
     if (name === "popd") return "popd";
@@ -1405,7 +1461,7 @@ export function strictProblem(raw: string): string | null {
       const [first, ...more] = args;
       if (
         !first ||
-        first === "-" ||
+        first.startsWith("-") ||
         /^[<>]|^\d*[<>]/.test(first) ||
         more.some((a) => /^[<>]|^\d*[<>]/.test(a))
       )
@@ -1528,6 +1584,275 @@ export function allowProblem(raw: string): string | null {
   return check(args);
 }
 
+// ----- owner 02.12 07:51: read-only commands, and sed/grep patterns as text ------
+
+/**
+ * A sed script that only reads and prints: no w/W (write), e (run), r/R (read a
+ * file into the output is harmless, but refused to keep the list short), and no
+ * s///w or s///e. Unknown commands are refused. True: safe.
+ */
+export function sedSafe(script: string): boolean {
+  const s = script;
+  let i = 0;
+  const regex = (d: string): boolean => {
+    // From just after the opening delimiter to just after the closing one.
+    while (i < s.length) {
+      const c = s[i] as string;
+      if (c === "\\") i += 2;
+      else if (c === "[") {
+        i++;
+        if (s[i] === "^") i++;
+        if (s[i] === "]") i++;
+        while (i < s.length && s[i] !== "]") i++;
+        i++;
+      } else if (c === d) {
+        i++;
+        return true;
+      } else if (c === "\n") return false;
+      else i++;
+    }
+    return false;
+  };
+  const address = (): boolean => {
+    const c = s[i];
+    if (c === undefined) return true;
+    if (/[0-9]/.test(c)) {
+      while (i < s.length && /[0-9~]/.test(s[i] as string)) i++;
+    } else if (c === "$") i++;
+    else if (c === "/") {
+      i++;
+      if (!regex("/")) return false;
+      while (i < s.length && /[IM]/.test(s[i] as string)) i++;
+    } else if (c === "\\") {
+      const d = s[i + 1];
+      if (d === undefined || d === "\n" || d === "\\") return false;
+      i += 2;
+      if (!regex(d)) return false;
+      while (i < s.length && /[IM]/.test(s[i] as string)) i++;
+    } else if (c === "+" || c === "~") {
+      i++;
+      while (i < s.length && /[0-9]/.test(s[i] as string)) i++;
+    }
+    return true;
+  };
+  const ws = () => {
+    while (i < s.length && /[ \t]/.test(s[i] as string)) i++;
+  };
+  while (true) {
+    while (i < s.length && /[ \t;]/.test(s[i] as string)) i++;
+    if (i >= s.length) return true;
+    if (!address()) return false;
+    ws();
+    if (s[i] === ",") {
+      i++;
+      ws();
+      if (!address()) return false;
+    }
+    ws();
+    while (s[i] === "!") {
+      i++;
+      ws();
+    }
+    const c = s[i];
+    if (c === undefined) return false;
+    i++;
+    if ("{}pPnNdDgGhHxzl=F".includes(c)) {
+      if (c === "l") while (i < s.length && /[0-9]/.test(s[i] as string)) i++;
+      continue;
+    }
+    if (c === "q" || c === "Q") {
+      ws();
+      while (i < s.length && /[0-9]/.test(s[i] as string)) i++;
+      continue;
+    }
+    if (c === ":" || c === "b" || c === "t" || c === "T") {
+      while (i < s.length && s[i] !== ";" && s[i] !== "}" && s[i] !== "\n") i++;
+      continue;
+    }
+    if (c === "s" || c === "y") {
+      const d = s[i];
+      if (d === undefined || d === "\n" || d === "\\" || d === " ") return false;
+      i++;
+      if (!regex(d) || !regex(d)) return false;
+      if (c === "s") {
+        while (i < s.length && /[gpiImM0-9]/.test(s[i] as string)) i++;
+        // s///e runs the pattern space; s///w writes a file.
+        if (/[ew]/.test(s[i] ?? "")) return false;
+      }
+      continue;
+    }
+    if (c === "a" || c === "i" || c === "c") return !/\n/.test(s.slice(i)); // text to the end
+    return false; // w W e r R v and anything unknown
+  }
+}
+
+/**
+ * The words of a sed / grep / rg segment that are a pattern or a script, not a
+ * path: the -e values, or the first plain argument when there is no -e or -f.
+ * A sed script that writes or runs (sedSafe false) is not skipped.
+ */
+export function patternWords(seg: string[], pi: number): Set<number> {
+  const out = new Set<number>();
+  const name = seg[pi] ? basename(seg[pi] as string) : "";
+  const grep = /^(grep|egrep|fgrep|rg)$/.test(name);
+  if (!grep && name !== "sed") return out;
+  const exprFlag = grep ? /^(-e|--regexp)$/ : /^(-e|--expression)$/;
+  const exprEq = grep ? /^--regexp=/ : /^--expression=/;
+  const safe = (w: string) => grep || sedSafe(w);
+  let named = false;
+  for (let k = pi + 1; k < seg.length; k++) {
+    const w = seg[k] as string;
+    if (exprFlag.test(w) && k + 1 < seg.length) {
+      if (safe(seg[k + 1] as string)) out.add(k + 1);
+      named = true;
+      k++;
+    } else if (exprEq.test(w)) {
+      if (safe(w.slice(w.indexOf("=") + 1))) out.add(k);
+      named = true;
+    } else if (/^(-f|--file)(=|$)/.test(w)) named = true;
+    else if (
+      grep &&
+      /^(-g|--glob|--iglob|--include|--exclude|--exclude-dir|-t|--type|-T|--type-not)$/.test(w) &&
+      k + 1 < seg.length
+    ) {
+      out.add(k + 1); // a file-name glob or a type, not a target
+      k++;
+    }
+  }
+  if (!named)
+    for (let k = pi + 1; k < seg.length; k++) {
+      const w = seg[k] as string;
+      if (w === "--") {
+        if (k + 1 < seg.length && safe(seg[k + 1] as string)) out.add(k + 1);
+        break;
+      }
+      if (
+        grep &&
+        /^(-g|--glob|--iglob|--include|--exclude|--exclude-dir|-t|--type|-T|--type-not|-A|-B|-C|-m|--max-count|-j|--threads|-M|--max-columns)$/.test(
+          w,
+        )
+      ) {
+        k++;
+        continue;
+      }
+      if (!grep && /^(-l|--line-length)$/.test(w)) {
+        k++;
+        continue;
+      }
+      if (!w.startsWith("-")) {
+        if (safe(w)) out.add(k);
+        break;
+      }
+    }
+  return out;
+}
+
+/** bb subcommands that only read (the board, threads, agents). */
+const BB_READS: Record<string, ReadonlySet<string> | true> = {
+  status: true,
+  guide: true,
+  tasks: new Set(["list", "show", "search"]),
+  agents: new Set(["status", "tasks", "list", "stats", "routines", "thread-agent"]),
+  thread: new Set(["show", "list", "status", "log", "output", "search"]),
+};
+
+/** sed flags that keep it a reader (no -i, -f, -s… beyond these). */
+const SED_READ_FLAG =
+  /^(-[nErsuz]+|--quiet|--silent|--regexp-extended|--null-data|--separate|--posix|--debug|--sandbox|--)$/;
+
+/** Read-only programs (no path), each with a check of its argument values (null: reads). */
+const READ_ONLY: Record<string, (a: string[]) => string | null> = {
+  git: (a) => gitAllowed(a) ?? (gitReads(a) ? null : "git that may write"),
+  rg: (a) => (a.some((x) => /^(--pre|-z|--search-zip|--hostname-bin)/.test(x)) ? "rg --pre" : null),
+  fd: (a) => (a.some((x) => /^(-x|-X|--exec|--exec-batch)/.test(x)) ? "fd --exec" : null),
+  grep: () => null,
+  egrep: () => null,
+  fgrep: () => null,
+  cat: () => null,
+  ls: () => null,
+  head: () => null,
+  tail: (a) => (a.some((x) => /^(-f|-F|--follow)/.test(x)) ? "tail -f" : null),
+  wc: () => null,
+  jq: () => null,
+  diff: () => null,
+  cmp: () => null,
+  stat: () => null,
+  nl: () => null,
+  basename: () => null,
+  dirname: () => null,
+  realpath: () => null,
+  pwd: () => null,
+  date: (a) => (a.some((x) => /^(-s|--set)/.test(x)) ? "date -s" : null),
+  echo: () => null,
+  true: () => null,
+  sed: (a) => {
+    let script = false;
+    for (let k = 0; k < a.length; k++) {
+      const x = a[k] as string;
+      if (x === "-e" || x === "--expression") {
+        if (!sedSafe(a[k + 1] ?? "")) return "a sed script that writes or runs";
+        script = true;
+        k++;
+      } else if (x.startsWith("--expression=")) {
+        if (!sedSafe(x.slice(13))) return "a sed script that writes or runs";
+        script = true;
+      } else if (x.startsWith("-") && x !== "-") {
+        if (!SED_READ_FLAG.test(x)) return `sed ${x}`;
+        if (x === "--") {
+          if (!script && !sedSafe(a[k + 1] ?? "")) return "a sed script that writes or runs";
+          return null;
+        }
+      } else if (!script) {
+        if (!sedSafe(x)) return "a sed script that writes or runs";
+        script = true;
+      }
+    }
+    return script ? null : "sed with no script";
+  },
+  bb: (a) => {
+    const [top = "", sub = ""] = a;
+    const allow = BB_READS[top];
+    if (!allow || top.startsWith("-")) return "bb that may write";
+    if (allow === true || (!sub.startsWith("-") && allow.has(sub))) return null;
+    return "bb that may write";
+  },
+};
+
+/**
+ * Owner 02.12 07:51: a truly read-only command is never blocked, for anyone.
+ * One command, words of plain characters or whole '…' single-quoted pieces (a
+ * sed or grep pattern), no $, backquote, glob, redirection, separator or
+ * escape, and a READ_ONLY program whose arguments keep it reading. Null: it reads.
+ */
+export function readOnlyProblem(raw: string): string | null {
+  const line = raw.trim();
+  if (!line) return "an empty command";
+  const words: string[] = [];
+  let cur: string | null = null;
+  for (let k = 0; k < line.length; k++) {
+    const c = line[k] as string;
+    if (c === " " || c === "\t") {
+      if (cur !== null) words.push(cur);
+      cur = null;
+    } else if (c === "'") {
+      const end = line.indexOf("'", k + 1);
+      if (end < 0) return "an unclosed quote";
+      cur = (cur ?? "") + line.slice(k + 1, end);
+      k = end;
+    } else if (/[A-Za-z0-9_./:=@,+%^~-]/.test(c)) {
+      cur = (cur ?? "") + c;
+    } else return `a character the hook does not read here (${c})`;
+  }
+  if (cur !== null) words.push(cur);
+  const [prog, ...args] = words as [string, ...string[]];
+  // The program word itself stands plain (no c'a't).
+  if (!/^[a-z0-9]+$/.test(prog) || !line.startsWith(prog))
+    return "a program word that is not plain";
+  const check = READ_ONLY[prog];
+  if (!check) return `${prog} (not a read-only program)`;
+  return check(args);
+}
+
 export function bashTarget(
   raw: string,
   cwd: string,
@@ -1535,9 +1860,17 @@ export function bashTarget(
   unsandboxed: boolean,
   env: Record<string, string | undefined> = {},
 ): Target[] {
+  // Owner 02.12 07:51: a truly read-only command is never blocked, for anyone.
+  if (readOnlyProblem(raw) === null) return [];
   const out: Target[] = [];
-  for (const loop of loopVariants(raw))
-    out.push(...commandTargets(expandVars(raw, conf.home, env, loop), cwd, conf, unsandboxed));
+  let inRepo = true;
+  for (const loop of loopVariants(raw)) {
+    const info = { inRepo: false };
+    out.push(
+      ...commandTargets(expandVars(raw, conf.home, env, loop), cwd, conf, unsandboxed, info),
+    );
+    inRepo &&= info.inRepo;
+  }
   // Lead 0.4.2: the strict form. Sensitive when it names bb or a guarded place,
   // or already touches one.
   const strict = allowProblem(raw);
@@ -1556,7 +1889,15 @@ export function bashTarget(
       DECODERS.test(raw) ||
       markers(conf).some((m) => text.includes(m)) ||
       out.some((t) => t.kind === "zone");
-    out.push({ kind: "strict", what: strict, ...(sensitive ? { sensitive: true } : {}) });
+    // Owner 02.12 07:51: a plugin-team routine bound to the repository works there
+    // as the team does: plain commands joined by |, && or ||, every folder the repo.
+    const teamOk = inRepo && strictProblem(raw, true) === null;
+    out.push({
+      kind: "strict",
+      what: strict,
+      ...(sensitive ? { sensitive: true } : {}),
+      ...(teamOk ? { teamOk: true } : {}),
+    });
   }
   const seen = new Set<string>();
   return out.filter((t) => {
@@ -1567,7 +1908,13 @@ export function bashTarget(
   });
 }
 
-function commandTargets(cmd: string, cwd: string, conf: Conf, unsandboxed: boolean): Target[] {
+function commandTargets(
+  cmd: string,
+  cwd: string,
+  conf: Conf,
+  unsandboxed: boolean,
+  info: { inRepo: boolean } = { inRepo: false },
+): Target[] {
   const out: Target[] = [];
   const segs = lex(cmd);
   const gluedSegs = lex(glued(cmd));
@@ -1586,7 +1933,13 @@ function commandTargets(cmd: string, cwd: string, conf: Conf, unsandboxed: boole
     const i = programIndex(seg);
     const prog = seg[i] ? basename(seg[i] as string) : "";
     const targets: string[] = [];
-    if ((prog === "cd" || prog === "pushd") && seg[i + 1]) targets.push(seg[i + 1] as string);
+    if ((prog === "cd" || prog === "pushd") && seg[i + 1]) {
+      // Security re-check of a4462f06 (critical): cd -- dir, cd -P dir, cd -L dir.
+      const args = seg.slice(i + 1);
+      const dirArg = args.find((a) => !a.startsWith("-"));
+      if (args.some((a) => a.startsWith("-"))) dynBase ??= `${prog} ${args.join(" ")}`;
+      if (dirArg) targets.push(dirArg);
+    }
     if (prog === "git")
       for (let k = 0; k + 1 < seg.length; k++)
         if (/^(-C|--git-dir|--work-tree)$/.test(seg[k] as string))
@@ -1609,7 +1962,8 @@ function commandTargets(cmd: string, cwd: string, conf: Conf, unsandboxed: boole
     const prog = seg[i] ? basename(seg[i] as string) : "";
     if (!prog) continue;
     if ((prog === "cd" || prog === "pushd") && seg[i + 1]) {
-      cur = canon(seg[i + 1] as string, cur, conf.home);
+      const dirArg = seg.slice(i + 1).find((a) => !a.startsWith("-"));
+      cur = canon(dirArg ?? "-", cur, conf.home);
       continue;
     }
     let dir = cur;
@@ -1632,7 +1986,13 @@ function commandTargets(cmd: string, cwd: string, conf: Conf, unsandboxed: boole
       cds === 1 &&
       !/[()|]/.test(cmd.slice(0, lead[0].length)) &&
       isRepo(canon(lead[1] as string, cwd, conf.home)));
-  const inRepo = !dynBase && startsInRepo && (segDirs.length ? segDirs : [cwd]).every(isRepo);
+  // A cd the line hides (c'd', \cd) is not counted above: no repo work then.
+  const lexCds = segs.filter((seg) =>
+    /^(cd|pushd|popd)$/.test(basename(seg[programIndex(seg)] ?? "")),
+  ).length;
+  const inRepo =
+    !dynBase && lexCds === cds && startsInRepo && (segDirs.length ? segDirs : [cwd]).every(isRepo);
+  info.inRepo = inRepo;
   const code = inRepo ? { routineCode: true } : {};
   // Never code work: bb plugin commands reach the live plugin (Security 0.4.2, high).
   // Security 0.4.2 re-check (high): also when quotes hide it (bb 'plugin' reload).
@@ -1642,7 +2002,14 @@ function commandTargets(cmd: string, cwd: string, conf: Conf, unsandboxed: boole
       const r = realProgram(seg);
       return r?.name === "bb" && /^plugins?$/.test(r.args.find((a) => !a.startsWith("-")) ?? "");
     });
-  if (bbPlugin) out.push({ kind: "zone", what: "bb plugin commands" });
+  // Owner 02.12 07:51: a bound team routine may rebuild and reload this plugin
+  // from its repository: exactly `bb plugin reload agents` or `bb plugin build`.
+  const bbSegs = segs.map(realProgram).filter((r) => r?.name === "bb");
+  const ownPlugin =
+    bbSegs.length > 0 &&
+    (cmd.match(/(^|[;&|(\s])bb(?=\s)/g) ?? []).length === bbSegs.length &&
+    bbSegs.every((r) => PLUGIN_OWN.has(r?.args.join(" ") ?? "") || bbAllowed(r?.args ?? []));
+  if (bbPlugin) out.push({ kind: "zone", what: "bb plugin commands", ...(ownPlugin ? code : {}) });
   const zoneHits = (word: string): Target[] => {
     const hits: Target[] = [];
     for (const cand of candidates(word))
@@ -1669,6 +2036,7 @@ function commandTargets(cmd: string, cwd: string, conf: Conf, unsandboxed: boole
     const reads = readsOnly(seg);
     const pi = programIndex(seg);
     const prog = seg[pi] ? basename(seg[pi] as string) : "";
+    const patterns = patternWords(seg, pi);
     for (let k = 0; k < seg.length; k++) {
       const word = seg[k] as string;
       // A redirection into a zone: denied whatever the program.
@@ -1683,6 +2051,9 @@ function commandTargets(cmd: string, cwd: string, conf: Conf, unsandboxed: boole
         const g = globHit(t, bases, conf);
         if (g) out.push({ ...g, what: `a redirection to ${g.what}` });
       }
+      // Owner 02.12 07:51: a sed/grep/rg pattern or script is text, not a path
+      // (a sed script that writes or runs stays a path: patternWords skips it).
+      if (patterns.has(k)) continue;
       // Zone paths and globs anywhere count once the command writes (ls CLAUDE.m* | xargs rm).
       hits.push(...zoneHits(word));
       const g = globHit(word, bases, conf);
@@ -2043,6 +2414,10 @@ export function verdict(
   // Lead 0.4.2: routines, and non-team workers near bb or a guarded place, run
   // one plain command; the owner's own threads and the plugin team are not held to it.
   if (t.kind === "strict") {
+    // Owner 02.12 07:51: Lead's and the plugin team's routines bound to the
+    // repository do team work there (plain commands joined by |, &&, ||).
+    if (t.teamOk && who.routineOrigin && who.pluginTeam && repoInRoutineFolders(who, conf))
+      return null;
     if (who.routineOrigin)
       return `routine work runs one plain command at a time, with no ${t.what}`;
     if (!who.pluginTeam && who.agent && t.sensitive)

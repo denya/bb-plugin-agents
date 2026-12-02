@@ -74,6 +74,15 @@ Layers, strongest first:
    no writes to `.git/`, `.githooks/` or agent configuration. Note: `bun run …`
    runs `package.json` scripts and the hooks run repository code, both of which
    the routine may edit; the OS sandbox is the backstop for what they do.
+   Owner's decision (02.12): a truly read-only command is never blocked, for
+   anyone (one command: read-only git, rg, grep, sed without `-i`/`w`/`e`, cat,
+   ls, fd, jq, head, tail, wc, bb reads; patterns in single quotes); a sed, grep
+   or rg pattern is text, not a path, unless the sed script writes or runs. A
+   bound plugin-team routine (Lead's included) in the repository or a worktree
+   does team work there: plain commands joined by `|`, `&&`, `||`, commits, the
+   repository's tooling, `bb plugin reload agents` and `bb plugin build`; `;`,
+   `cd` flags, quoted command words, substitutions, wrappers and interpreters
+   stay refused, as do sends and agent configuration.
    The hook reads fixed values only: `protect-plugin.conf` next to it (repository,
    project, agents folder, bun and bb paths). No environment variable
    (`PROTECT_CONF`, `PROTECT_WHO`, `PROTECT_REPO`, `BB_CLI` …) changes it; tests
