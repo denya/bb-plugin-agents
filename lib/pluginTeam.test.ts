@@ -41,6 +41,7 @@ test("0.3.2: thread-agent tells the hook the agent, the team and routine lineage
     routineOrigin: false,
     routineFolders: [],
     readArchives: [],
+    userApproved: false,
   });
   expect(threadAgent(rt, "thr_rtn")).toEqual({
     agent: "s",
@@ -49,6 +50,7 @@ test("0.3.2: thread-agent tells the hook the agent, the team and routine lineage
     routineFolders: [],
     // AGT-211: routine lineage gets the setting telegramArchives, ~ expanded.
     readArchives: [expandTilde("~/tg-archive*/imported/latest.db")],
+    userApproved: false,
   });
   expect(threadAgent(rt, "thr_run").routineOrigin).toBe(true);
   expect(threadAgent(rt, "thr_none")).toEqual({
@@ -57,6 +59,7 @@ test("0.3.2: thread-agent tells the hook the agent, the team and routine lineage
     routineOrigin: false,
     routineFolders: [],
     readArchives: [],
+    userApproved: false,
   });
   // 0.3.2: routine lineage names the routine agent's bound folders (canonical), plain work none.
   const { mkdtemp, realpath } = await import("node:fs/promises");

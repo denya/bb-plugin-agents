@@ -295,6 +295,20 @@ test("outside the sandbox an agent's worker runs no scripts or inline code", () 
   expect(bash("python3 -c 'print(1)'", { agent: null, pluginTeam: false }, off)).toBe(0);
 });
 
+test("AGT-231: work the user approved runs outside the sandbox; unapproved and routine work does not", () => {
+  const off = { dangerouslyDisableSandbox: true };
+  const approved = { agent: "tech", pluginTeam: false, userApproved: true };
+  expect(bash("/Applications/UTM.app/Contents/MacOS/utmctl list", approved, off)).toBe(0);
+  expect(bash("python3 -c 'print(1)'", approved, off)).toBe(0);
+  expect(bash("df -h /", approved, off)).toBe(0);
+  // Unapproved work: as before.
+  expect(bash("/Applications/UTM.app/Contents/MacOS/utmctl list", movers, off)).toBe(2);
+  // Routine lineage never gets it, whatever the flag says.
+  expect(bash("./run.sh", { ...approved, routineOrigin: true }, off)).toBe(2);
+  // Zones stay guarded for approved work.
+  expect(run("Edit", { file_path: `${REPO}/lib/x.ts` }, approved)).toBe(2);
+});
+
 test("allow: team workers, drafts, reads, the owner's threads, sessions outside BB", () => {
   expect(run("Edit", { file_path: `${REPO}/lib/x.ts` }, forge)).toBe(0);
   expect(bash(`cd ${REPO} && git commit -am x`, forge)).toBe(0);
@@ -531,6 +545,7 @@ test("finding 4: no environment variable overrides the hook's configuration or l
     routineFolders: ["/x"],
     // AGT-211: no archives named, none opened.
     readArchives: [],
+    userApproved: false,
   });
   expect(parseWho("not json")).toBeNull();
 });

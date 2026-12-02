@@ -74,7 +74,11 @@ stays fast and cheap however long the topic lives.
    without asking the user again, also when the delegate acts on a result of
    its own work; the agents use their own judgment inside it. And the agent
    that requested a piece of work answers and approves its technical steps,
-   delegate or not. Messages to
+   delegate or not. And the user's own message, quoted word for word by the
+   plugin in another agent's request (also the message that started an asking
+   worker's work), is the user's approval for the work it asks for in the
+   receiving agent's topic: no "answer yes in my chat" round-trip (owner,
+   02.12). Messages to
    people, payments, public posts and forms on third-party sites still need
    the user's own message.
 8. **Act on your own inside the request.** When a result leaves an obvious next

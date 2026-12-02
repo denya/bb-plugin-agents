@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.1 — 2026-12-02
+
+- P0 (AGT-231, owner 02.12): your approval reaches the agent that does the work, however it gets there. A request that quotes your own message word for word (Lead or any agent relaying you) is your approval: the receiving agent does the work in its topic without asking for a yes in its own chat, saves standing notes from it, and passes its technical steps to `authorised` through the approval check. A worker's `bb agents ask` now carries your message that started its work, so the agent it asks can act on it. The approval check counts a step of the work you asked for (adding devices to monitoring you asked for).
+- P0 (AGT-231): work you approved runs outside the sandbox. protect-plugin lets a worker whose work has your approval (`authorised`) run commands with the sandbox off; `df` reads anywhere. Plugin and agent configuration stay guarded, routine work never gets it. Re-run `scripts/install-protect-plugin.sh`.
+- Still only yours: messages to people, payments, public posts and forms that commit you, and your private data going public.
+
 ## 0.5.0 — 2026-12-02
 
 - A worker off the plugin team may quote its request: `bb agents ask <agent> '<text>'` passes the protect hook when the text is one single-quoted piece at the end of the line (no quote, backslash, double quote or control character inside, not starting with -, at most 1000 characters, no decoder); double quotes, `$'…'`, glued pieces, env before bb, heredocs and `--file` stay refused. Worker instructions show the single-quoted form (AGT-210). Later lows of Security's review: no format characters, plain quoted agent names, any flag but --json refused, guarded places (NFKC, from the hook's configuration) refused in the plain form too.

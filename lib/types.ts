@@ -554,6 +554,12 @@ export interface UserEntry extends ChatBase {
          * (never the asking agent's wording): it may approve technical work it plainly approves.
          */
         userSource?: { text: string; ts: string; entryId?: string };
+        /**
+         * AGT-P0: `userSource` is the user's message that started the asking
+         * worker's work (the plugin quoted it from the owner's chat), not the
+         * worker's words; it counts though a worker's ask is tainted.
+         */
+        userSourceWork?: true;
       };
   /** The task ref this message continues (from the replied message or a task card). */
   replyTo: string | null;
@@ -922,6 +928,8 @@ export interface ExchangeItem extends RequestCore {
   /** B-220: the source quoted at open; a re-ask quotes it again, never the return's text. */
   source?: { label: string; quote: string };
   userSource?: { text: string; ts: string; entryId?: string };
+  /** AGT-P0: `userSource` is the user's message that started the asking worker's work. */
+  userSourceWork?: true;
   /**
    * AGT-216: the user message (entry id) this request was the user's errand
    * for: sent past the ten-minute pair cap and not counted toward it.
