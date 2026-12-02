@@ -83,6 +83,9 @@ const CODE_PROVIDERS = ["codex", "claude-code"];
  * except a review. A judge only reads there (its brief says so), so any
  * provider may judge, Neon included.
  */
+/** Tasks of one agent that may wait in its queue at once (routine runs aside). */
+export const MAX_QUEUED = 3;
+
 export function needsCodeProvider(args: Pick<StartArgs, "kind" | "where">): boolean {
   if (args.kind === "code") return true;
   return (args.where.mode === "edit" || args.where.mode === "write") && args.kind !== "judge";
@@ -735,6 +738,27 @@ export async function startTask(
     finishedAt: null,
     closedAt: null,
   };
+  // Owner 02.12: one at a time is fine, ten in the queue is not. The same work
+  // already waiting or running is not queued twice, and the queue is capped.
+  const same = (b: string) => b.replace(/\.\/work-[\w-]+\//g, "");
+  const twin = record.tasks.tasks.find(
+    (t) =>
+      t.state === "queued" &&
+      t.title === task.title &&
+      t.kind === task.kind &&
+      t.provider === task.provider &&
+      t.model === task.model &&
+      same(t.brief) === same(task.brief) &&
+      JSON.stringify(t.pick ?? null) === JSON.stringify(task.pick ?? null),
+  );
+  if (twin) return { ref: twin.ref, state: "queued" };
+  if (
+    !task.routine &&
+    record.tasks.tasks.filter((t) => t.state === "queued" && !t.routine).length >= MAX_QUEUED
+  )
+    throw new Error(
+      `${MAX_QUEUED} tasks already wait in this agent's queue: answer the user now, and start more work when one of them finishes.`,
+    );
   record.tasks.tasks.push(task);
   if (rt.liveCount(slug) >= rt.settings.maxWorkers) {
     await rt.store.saveTasks(slug);

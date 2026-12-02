@@ -10,7 +10,7 @@ Settings, files and commands of the Agents plugin. The rules the plugin keeps ar
   coding provider. Change either in the plugin settings; each provider and
   model pair is checked against BB's catalog.
 - Every message and every worker is an ordinary BB thread on that provider and
-  counts against its quota. At most `maxWorkers` (5, up to 10) workers run per agent.
+  counts against its quota. At most `maxWorkers` (1, up to 10) workers run per agent; at most 3 tasks wait in its queue, and the same work is not queued twice.
 - Workers run in permission mode `auto` by default (`workerPermissionMode`);
   set `accept-edits` to approve each change. A provider with no `auto` in BB
   (Antigravity, Grok, Cursor) runs in `accept-edits`; when the model lists its
@@ -57,7 +57,7 @@ request, and a super delegate's request, count as the user's message here too
 | `frontDeskPermissionMode` | `accept-edits` |
 | `defaultWorkerProvider` / `defaultWorkerModel` / `defaultWorkerReasoning` | empty: the first available coding provider, its default model and level. Also on the settings page, or `bb agents worker-model set <provider> [model] [reasoning]` / `reset` |
 | `workerPermissionMode` | `auto` |
-| `maxWorkers` | `5` |
+| `maxWorkers` | `1` |
 | `resetAtTokens` | `128000` — the front desk starts a fresh context at this size |
 | `chatTailEntries` | `12` — recent messages given to a fresh context |
 | `notifyResults` / `notifyNeedsYou` | `true` / `true` |

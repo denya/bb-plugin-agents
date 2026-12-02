@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.12 — 2026-12-02
+
+- P0: the user's message to an agent never waits behind background work. A desk turn on a wake or on another agent's message is stopped when the user writes, and the user's held messages go before held wakes and other agents' messages. Before, a background turn that hung on an approval kept the user's messages queued for over an hour.
+- A row left in BB's queue of an idle front desk (after a stop) no longer keeps the desk "busy" for good: after 20 s the user's own row is sent and a wake or agent row is dropped (its result is already in the chat). Before, this deadlocked the outbox until a manual clean-up.
+- A desk turn with no new event for 10 min (background) or 30 min (the user's own, unless their approval is pending) is stopped by the reconcile, so a dead provider session releases the queue.
+- Background work runs one task at a time per agent by default (`maxWorkers` 1); at most 3 tasks wait in an agent's queue, and the same queued work (title, brief, kind, model) is not queued twice.
+- No reminder of a request is added while the request or an earlier reminder still waits undelivered in the asked agent's chat.
+
 ## 0.5.11 — 2026-12-02
 
 - Protect hook, ban 3 (independent verdict on 4fbae4d4, high): a delete through a link made earlier in the same command is judged by the link's target (`ln -s ~/projects d && rm -rf d/`, `ln -sfn … build && rm -rf build/`, `ln -s ~/Documents d && shred -u d/a.pdf`, `… && find -L d -delete`); before, the link did not exist yet when the hook read the disk and the delete passed. The user's own threads stay unrestricted.

@@ -1897,6 +1897,22 @@ export async function returnForEnded(
   await rt.store.saveTasks(slug);
 }
 
+/** A message of this request that the asked agent's front desk has not received yet. */
+export function undeliveredFor(rt: Runtime, to: string, exchangeId: string): boolean {
+  return rt.store
+    .view(to)
+    .some(
+      (e) =>
+        e.kind === "user" &&
+        e.sender.kind === "agent" &&
+        e.sender.exchange?.id === exchangeId &&
+        (e.held === true ||
+          e.delivery === "pending" ||
+          e.delivery === "queued" ||
+          e.delivery === "uncertain"),
+    );
+}
+
 // ----- B-220: request timers (rows 3, 6, 7, 12, 14) ------------------------------
 
 /**
@@ -1934,6 +1950,9 @@ export async function requestTimers(rt: Runtime, now = Date.now()): Promise<void
   }
   for (const { owner, item } of nudges) {
     if (!rt.store.get(item.to)) continue;
+    // The request (or a reminder of it) still waits undelivered in the
+    // asked agent's chat: one more reminder would only lengthen its queue.
+    if (undeliveredFor(rt, item.to, item.id)) continue;
     await rt
       .chatSend(item.to, {
         clientKey: clientKeyFor(`nudge:${item.id}`),

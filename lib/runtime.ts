@@ -190,6 +190,12 @@ export const USER_QUOTE_LINE =
 
 export type Sdk = BbPluginApi["sdk"];
 type ThreadDto = Awaited<ReturnType<Sdk["threads"]["get"]>>;
+/** A row older than this in BB's queue of an idle desk is stranded. */
+export const STRANDED_MS = 20_000;
+/** A background desk turn with no new event this long is dead. */
+export const DESK_QUIET_MS = 10 * 60_000;
+/** The user's own desk turn with no new event this long (no approval pending) is dead. */
+export const DESK_QUIET_USER_MS = 30 * 60_000;
 type QueuedRow = Awaited<ReturnType<Sdk["threads"]["queuedMessages"]["list"]>>[number];
 type Interaction = Awaited<ReturnType<Sdk["threads"]["interactions"]["list"]>>[number];
 
@@ -539,6 +545,8 @@ export class Runtime {
   holdFilesMs = 20_000;
   /** Every timer of this instance (B-159): hold, spawn checks, limit decisions, interaction checks. */
   readonly timers = new Timers();
+  /** The background desk turn last stopped for the user, per agent: stopped once. */
+  private readonly preempted = new Map<string, string>();
   /**
    * How often a front-desk spawn with an unknown outcome is looked up again by
    * its ticket, until the thread is found or the ticket is given up. The
@@ -1241,6 +1249,7 @@ export class Runtime {
         queuedMessageId: null,
       });
       this.signal(slug, "delivery");
+      if (entry.sender.kind === "user") await this.preemptForUser(slug);
       return;
     }
     await this.switchDeskIfNeeded(slug, entry.pick ?? null);
@@ -1603,12 +1612,115 @@ export class Runtime {
     try {
       const thread = await this.sdk.threads.get({ threadId: fd.threadId });
       if (thread.status !== "idle" && thread.status !== "error") return true;
-      if (thread.queuedMessageCount > 0) return true;
+      // A row left in BB's queue on an idle desk (a stop or a crash parked it)
+      // waits for a turn that never comes: it is sent or dropped, never waited on.
+      if (thread.queuedMessageCount > 0 && (await this.flushStranded(slug, fd.threadId)))
+        return true;
     } catch {
       return false;
     }
     this.awaiting.delete(slug);
     return false;
+  }
+
+  /**
+   * Rows in BB's queue of an idle front desk, older than STRANDED_MS: the
+   * user's own message is sent now; a wake or another agent's message is
+   * dropped (its result is already in the chat). Returns true while the desk
+   * is still busy (a row was sent, or a row is too young to judge). Inside the queue.
+   */
+  private async flushStranded(slug: string, threadId: string): Promise<boolean> {
+    const rows = await this.sdk.threads.queuedMessages
+      .list({ threadId })
+      .catch(() => null as QueuedRow[] | null);
+    if (!rows) return true;
+    let busy = false;
+    for (const row of rows) {
+      const at = Number((row as { updatedAt?: unknown }).updatedAt ?? 0);
+      if (Number.isFinite(at) && at > 0 && Date.now() - at < STRANDED_MS) {
+        busy = true;
+        continue;
+      }
+      const { user, wake } = this.findByQueued(slug, row);
+      if (user && user.sender.kind === "user") {
+        this.bb.log.warn(`${slug}: a stranded queued message of the user is sent now`);
+        await this.sdk.threads.queuedMessages
+          .send({ threadId, queuedMessageId: row.id, mode: "auto" })
+          .catch((err: unknown) => this.bb.log.warn(`stranded send: ${errMessage(err)}`));
+        busy = true;
+        continue;
+      }
+      this.bb.log.warn(`${slug}: a stranded queued ${wake ? "wake" : "message"} is dropped`);
+      await this.sdk.threads.queuedMessages
+        .delete({ threadId, queuedMessageId: row.id })
+        .catch((err: unknown) => this.bb.log.warn(`stranded delete: ${errMessage(err)}`));
+      const t = user ? this.userTracker(slug, user) : wake ? this.wakeTracker(slug, wake) : null;
+      if (t && t.delivery !== "sent") {
+        await t.lost(`${row.id}:stranded`, false, true);
+        if (t.isTurn(this.store.require(slug).agent.frontDesk.turnEntryId ?? ""))
+          await this.endTurn(slug);
+        await t.done();
+      }
+    }
+    return busy;
+  }
+
+  /**
+   * The running desk turn is background work (a wake or another agent's
+   * message), not the user's own message.
+   */
+  private backgroundTurn(slug: string): boolean {
+    const id = this.store.require(slug).agent.frontDesk.turnEntryId;
+    if (!id) return false;
+    if (id.startsWith("wake:")) return true;
+    const e = this.store.entry(slug, id);
+    return e?.kind === "user" && e.sender.kind !== "user";
+  }
+
+  /**
+   * The user's message never waits behind background work: a desk turn on a
+   * wake or another agent's message is stopped (its entry stays in the chat),
+   * and the user's message goes next. Once per turn. Inside the queue.
+   */
+  private async preemptForUser(slug: string): Promise<void> {
+    const fd = this.store.require(slug).agent.frontDesk;
+    if (!fd.threadId || !this.backgroundTurn(slug)) return;
+    const turn = fd.turnEntryId ?? "";
+    if (this.preempted.get(slug) === turn) return;
+    this.preempted.set(slug, turn);
+    this.bb.log.warn(`${slug}: background desk turn stopped for the user's message`);
+    await this.sdk.threads.stop({ threadId: fd.threadId }).catch(() => null);
+  }
+
+  /**
+   * A desk turn with no new event for DESK_QUIET_MS (background) or
+   * DESK_QUIET_USER_MS (the user's own, unless it waits on their approval) is
+   * dead: it is stopped so the outbox moves on. Inside the queue.
+   */
+  private async expireStuckTurn(slug: string): Promise<boolean> {
+    const fd = this.store.require(slug).agent.frontDesk;
+    if (!fd.threadId || !fd.turnEntryId) return false;
+    const background = this.backgroundTurn(slug);
+    const awaitingApproval = this.store
+      .view(slug)
+      .some((x) => x.kind === "notice" && x.action === "open-front-desk-interaction" && !x.settled);
+    if (!background && awaitingApproval) return false;
+    let status: string;
+    try {
+      status = (await this.sdk.threads.get({ threadId: fd.threadId })).status;
+    } catch {
+      return false;
+    }
+    if (status === "idle" || status === "error") return false;
+    const newest = await this.newestRowAt(fd.threadId);
+    if (newest === null) return false;
+    const limit = background ? DESK_QUIET_MS : DESK_QUIET_USER_MS;
+    if (Date.now() - newest < limit) return false;
+    this.bb.log.warn(
+      `${slug}: desk turn quiet for ${Math.round((Date.now() - newest) / 60_000)} min is stopped`,
+    );
+    await this.sdk.threads.stop({ threadId: fd.threadId }).catch(() => null);
+    return true;
   }
 
   /** Oldest held message or wake of an agent, in arrival order. */
@@ -1623,6 +1735,17 @@ export class Runtime {
         (a.wakeDelivery?.heldAt ?? "").localeCompare(b.wakeDelivery?.heldAt ?? ""),
       )[0];
     if (!user && !wake) return null;
+    // The user's own messages go before wakes and other agents' messages.
+    const mine = this.store
+      .view(slug)
+      .find(
+        (e): e is UserEntry =>
+          e.kind === "user" &&
+          e.sender.kind === "user" &&
+          e.held === true &&
+          e.delivery === "queued",
+      );
+    if (mine) return { entry: mine };
     if (user && wake && (wake.wakeDelivery?.heldAt ?? "") < user.ts) return { wake };
     return user ? { entry: user } : { wake: wake as Task };
   }
@@ -1636,8 +1759,11 @@ export class Runtime {
     // user's held messages behind it. It is given up (its result is in the
     // chat) and the questions waiting for it are shown.
     const fd = this.store.require(slug).agent.frontDesk;
-    while (next?.wake?.wakeDelivery && !fd.threadId && !this.spawnInDoubt(slug)) {
-      const wd = next.wake.wakeDelivery;
+    for (;;) {
+      if (fd.threadId || this.spawnInDoubt(slug)) break;
+      const stale = this.store.require(slug).tasks.tasks.find((t) => t.wakeDelivery?.held);
+      if (!stale?.wakeDelivery) break;
+      const wd = stale.wakeDelivery;
       wd.held = false;
       wd.delivery = "failed";
       this.claimQuestions(slug, wd.key);
@@ -1645,7 +1771,11 @@ export class Runtime {
       await this.wakeLost(slug, wd.key);
       next = this.nextHeld(slug);
     }
-    if (!next || (await this.frontDeskBusy(slug, trustAwaiting))) return;
+    if (!next) return;
+    if (await this.frontDeskBusy(slug, trustAwaiting)) {
+      if (next.entry?.sender.kind === "user") await this.preemptForUser(slug);
+      return;
+    }
     if (next.wake) {
       await this.sendWake(slug, next.wake);
       return;
@@ -5341,6 +5471,7 @@ export class Runtime {
     await this.checkDesk(slug).catch((err) => this.bb.log.warn(`desk watch: ${errMessage(err)}`));
     // 8. Start queued tasks; send the next held message if the desk is free.
     await this.drain(slug);
+    await this.expireStuckTurn(slug);
     await this.drainOutbox(slug, false);
     if (full) notes.push(...(await this.strayThreads(slug)));
     // AGT-36 (L8): chat lines that did not parse at load were skipped.

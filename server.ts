@@ -207,7 +207,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       type: "number",
       label: "Running workers per agent",
       description: "How many background tasks one agent runs at once; the rest wait in its queue.",
-      default: 5,
+      default: 1,
       experimental_schema: z.number().int().min(1).max(10),
     },
     resetAtTokens: {
