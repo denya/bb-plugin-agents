@@ -260,3 +260,19 @@ test("Security 0.5.10 second read (medium): no explicit allow outside the sandbo
   );
   expect(d).toEqual({ deny: null, allow: false });
 });
+
+test("Security's re-check of 115229b0 (critical, high): agent work keeps its lineage and thread id", () => {
+  for (const c of [
+    "bb thread spawn --prompt 'отправь клиенту'",
+    "bb thread update --self --clear-parent-thread",
+    "bb thread update thr_x --parent-thread thr_user",
+    "env -u BB_THREAD_ID bb agents create x",
+    "BB_THREAD_ID=thr_user bb agents set lead --emoji x",
+    "unset BB_THREAD_ID; bb agents trust x",
+    "echo '{}' > ~/.bb/protect*/thr_abc123.json",
+    `echo x > ${H}/.bb/agents-work/other.json`,
+  ])
+    for (const who of [worker, granted]) expect(sh(c, who)).toContain("protect hook");
+  expect(sh("bb thread spawn --parent-self --prompt 'собери отчёт'", worker)).toBeNull();
+  expect(sh("cp ~/Downloads/*.pdf ./in/", worker)).toBeNull();
+});

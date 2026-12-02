@@ -2592,6 +2592,15 @@ export function bashTarget(
       what: "tamper: the protect hook's files or records",
       zone: "config",
     });
+  // Security's re-check of 115229b0 (critical, high): agent work keeps its lineage — a
+  // thread it starts names its parent, no parent is cleared or moved, and the thread id
+  // bb commands read is not unset or changed.
+  if (lineageEscape(raw))
+    destroys.push({
+      kind: "zone",
+      what: "tamper: a thread without its parent, or BB_THREAD_ID changed",
+      zone: "config",
+    });
   if (PUBLISH_CMD.test(raw)) destroys.push({ kind: "send", what: `publish: ${raw.slice(0, 80)}` });
   if (PEOPLE_CMD.test(raw)) destroys.push({ kind: "send", what: `people: ${raw.slice(0, 80)}` });
   // $HOME, $TMPDIR and variables the line sets read as the shell would (rm -rf $TMPDIR/x).
@@ -3304,6 +3313,22 @@ const BAN_DESTROY = /(^|[_-])(delete|purge|wipe|destroy|erase|drop|truncate)(s|e
 const BAN_OK =
   /(^|[_-])(clear_draft|remove_reaction|delete_draft|mark_as_read|mark_read|notion-delete-pages)([_-]|$)/i;
 
+/** A command that would take agent work out of its lineage (and so out of the bans). */
+function lineageEscape(raw: string): boolean {
+  for (const seg of raw.split(/&&|\|\||;|\||\n/)) {
+    if (
+      /\bbb\s+thread\s+(spawn|create)\b/.test(seg) &&
+      !/--parent-self\b|--parent-thread[ =]\S/.test(seg)
+    )
+      return true;
+    if (/\bbb\s+thread\s+update\b[^|;&]*(--clear-parent-thread|--parent-thread)\b/.test(seg))
+      return true;
+  }
+  return /(^|[\s;&|(])(unset\s+[^;&|]*\bBB_THREAD_ID\b|env\b[^;&|]*(-u\s*BB_THREAD_ID|\bBB_THREAD_ID=)|export\s+BB_THREAD_ID=|BB_THREAD_ID=)/.test(
+    raw,
+  );
+}
+
 /** Security's review of 0.5.10: commands that publish, read off the whole line. */
 const PUBLISH_CMD =
   /\bvercel\b[^|;&]*--prod\b|\bgh\s+(repo\s+(create|edit)\b[^|;&]*(--public|--visibility[ =]public)|gist\s+create\b[^|;&]*--public|release\s+create\b|api\b[^|;&]*private=false)|\b(npx|bunx|pnpm\s+dlx)\s+(npm|pnpm|yarn)\s+publish\b/;
@@ -3511,7 +3536,7 @@ const reEsc = (x: string) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 function protectedPath(c: string, h: string): boolean {
   if (c.startsWith(`${h}/.claude/hooks/protect-plugin.`)) return true;
   if (/\/\.claude\/settings(\.local)?\.json$/.test(c)) return true;
-  for (const d of [`${h}/.bb/agents-work/threads`, `${h}/.bb/protect-plugin-who`])
+  for (const d of [`${h}/.bb/agents-work`, `${h}/.bb/protect-plugin-who`])
     if (c === d || c.startsWith(`${d}/`)) return true;
   return new RegExp(`^${reEsc(h)}/\\.bb/agents/[^/]+/(tasks|agent|routines)\\.json$`).test(c);
 }
@@ -3568,9 +3593,55 @@ export function bashTamper(raw: string, cwd: string, home: string): boolean {
     ...raw.split(/[\s;&|()<>"'=,]+/),
     ...(raw.match(/(~|\$HOME|\/)[^\s'"(),;]+/g) ?? []),
   ];
+  // A glob that could name a protected file or record (~/.bb/protect*/thr_x.json).
+  const reps = [
+    `${h}/.claude/hooks/protect-plugin.ts`,
+    `${h}/.claude/settings.json`,
+    `${h}/.bb/agents-work/threads/x.json`,
+    `${h}/.bb/protect-plugin-who/thr_x.json`,
+    `${h}/.bb/agents/x/tasks.json`,
+    `${h}/.bb/agents/x/agent.json`,
+  ];
   for (const w0 of words) {
     const w = expand(w0);
     if (!w || /^-/.test(w)) continue;
+    if (/[*?[]/.test(w)) {
+      const g = normLow(w.startsWith("/") ? w : join(base, w));
+      const toRe = (x: string) =>
+        new RegExp(
+          `^${x
+            .split(/(\*\*|\*|\?|\[[^\]]*\])/)
+            .map((p) =>
+              p === "**"
+                ? ".*"
+                : p === "*"
+                  ? "[^/]*"
+                  : p === "?"
+                    ? "[^/]"
+                    : p.startsWith("[")
+                      ? p
+                      : reEsc(p),
+            )
+            .join("")}$`,
+        );
+      // Any file in a protected folder, or a protected file, or (deleting) a folder above.
+      const dir = g.slice(0, g.lastIndexOf("/")) || "/";
+      const name = g.slice(g.lastIndexOf("/") + 1);
+      const dirRe = toRe(dir);
+      if (
+        [
+          `${h}/.bb/protect-plugin-who`,
+          `${h}/.bb/agents-work`,
+          `${h}/.bb/agents-work/threads`,
+        ].some((d) => dirRe.test(d))
+      )
+        return true;
+      if (dirRe.test(`${h}/.claude/hooks`) && toRe(name).test("protect-plugin.ts")) return true;
+      if (reps.some((r) => toRe(g).test(r))) return true;
+      if (delMove && reps.some((r) => new RegExp(`${toRe(g).source.slice(0, -1)}/`).test(r)))
+        return true;
+      continue;
+    }
     const c = normLow(w.startsWith("/") ? w : join(base, w));
     if (protectedPath(c, h)) return true;
     if (delMove && aboveProtected(c, h)) return true;
