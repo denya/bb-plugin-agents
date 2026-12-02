@@ -10,8 +10,10 @@ on:
 permissions:
   contents: read
 jobs:
+  # macOS, as the owner's machine and the pre-push gate: the hook's tests read real
+  # temp folders and links, which differ on Linux (/tmp is the work's own place there).
   guard:
-    runs-on: ubuntu-latest
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v5
         with:
