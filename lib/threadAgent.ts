@@ -105,13 +105,21 @@ export async function threadAgentDeep(rt: Runtime, threadId: string): Promise<Th
   const seen = new Set<string>();
   let id: string | null = threadId.trim();
   for (let d = 0; id; d++) {
-    if (d >= PARENT_DEPTH || seen.has(id)) return { ...own, routineOrigin: true };
+    if (d >= PARENT_DEPTH || seen.has(id))
+      return { ...own, routineOrigin: true, grants: [], userApproved: false };
     seen.add(id);
     let t: { parentThreadId?: string | null } | null;
     try {
       t = await rt.sdk.threads.get({ threadId: id });
     } catch (e) {
-      if (/not.?found|404|no such thread/i.test(String((e as Error)?.message ?? e))) break;
+      // Security's re-check of 115229b0: only the thread itself may be gone (d === 0);
+      // a gone ancestor is routine work; the error is matched by status, not any "404".
+      const status = (e as { status?: number; code?: string })?.status;
+      const gone =
+        status === 404 ||
+        /\b(not found|no such thread)\b/i.test(String((e as Error)?.message ?? ""));
+      if (gone && d === 0) break;
+      if (gone) return { ...own, routineOrigin: true, grants: [], userApproved: false };
       throw e;
     }
     id = t?.parentThreadId ?? null;

@@ -144,3 +144,40 @@ test("Security's re-check (medium): the hook's thread memory is in its protected
     "protect hook",
   );
 });
+
+test("Security's re-check of 115229b0 (high): the hook's records hold on a mixed-case home", () => {
+  const Home = "/Mixedroot/CaseUser";
+  const conf2 = {
+    ...conf,
+    home: Home,
+    repo: `${Home}/code/bb-plugin-agents`,
+    agentsRoot: `${Home}/.bb/agents`,
+  };
+  const d = (command: string) =>
+    decide(
+      { tool_name: "Bash", tool_input: { command }, cwd: `${Home}/work` } as never,
+      conf2 as never,
+      () => worker as never,
+      {
+        projectId: "proj_other",
+      },
+    );
+  for (const c of [
+    "echo x > ~/.bb/protect-plugin-who/thr_a.json",
+    "mv ~/.bb/protect-plugin-who /tmp/x",
+    "rm -rf ~/.claude/hooks",
+  ])
+    expect(d(c)).toContain("protect hook");
+  expect(
+    decide(
+      {
+        tool_name: "Write",
+        tool_input: { file_path: `${Home}/.bb/protect-plugin-who/x.json` },
+        cwd: `${Home}/work`,
+      } as never,
+      conf2 as never,
+      () => worker as never,
+      { projectId: "q" },
+    ),
+  ).toContain("protect hook");
+});
