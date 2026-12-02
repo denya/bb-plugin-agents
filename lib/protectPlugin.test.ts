@@ -1794,6 +1794,14 @@ test("AGT-230: routine sends through quotes, continuations, sh -c, smtps and s-n
   ])
     expect(sh(c, moversRoutine)).toBe(2);
   expect(sh("gog gmail search 'send'", moversRoutine)).toBe(0);
+  // Security's review of 0.5.1 (high): flags and nouns between gmail and send.
+  for (const c of [
+    "gog gmail --account a@b.c send --to x",
+    "gog gmail messages send --to x",
+    "gog gmail thread reply t1 --body hi",
+    "gog --account x gmail drafts send d1",
+  ])
+    expect(sh(c, moversRoutine)).toBe(2);
 });
 
 test("0.5.1 (Security's review of 0.5.0): look-alike guarded places, invisible fillers and code-point length in a quoted ask", () => {

@@ -81,15 +81,14 @@ export function refuseOtherAgentSetup(
   // Security's reviews of 0.4.7: only the agent's front desk, in a turn that is
   // the user's own message and read nothing else (a worker's taint does not see
   // web pages or mail, and a return or wake is not the user's command).
+  // A worker counts when the user's own fresh message started its clean work
+  // (Security's review of 0.5.1: approved work should not hit a refusal).
   const desk = who.agent ? rt.store.get(who.agent)?.agent.frontDesk.threadId : null;
-  if (
-    who.agent &&
-    !who.routineOrigin &&
-    who.agent !== slug &&
-    desk === threadId.trim() &&
-    userCommandTurn(rt, who.agent)
-  )
-    return;
+  const clean =
+    desk === threadId.trim()
+      ? !!who.agent && userCommandTurn(rt, who.agent)
+      : userCommandBehind(rt, threadId);
+  if (who.agent && !who.routineOrigin && who.agent !== slug && clean) return;
   refuseFromPluginThread(rt, threadId, what);
 }
 

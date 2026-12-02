@@ -203,8 +203,10 @@ export function noteItem(
   writer: string,
 ): Record<string, unknown> {
   const date = note.updatedAt.slice(0, 10);
-  const who =
-    note.by === "agent"
+  // Security's review of 0.5.1: another agent's note never reads as the user's words.
+  const who = note.from
+    ? `written by the agent «${note.from}», not the user.`
+    : note.by === "agent"
       ? "by the agent from the user's words in its chat."
       : "written by the user on the Agents page.";
   // "replaces" only from a revision that reached Hindsight.
