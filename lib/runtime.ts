@@ -50,6 +50,7 @@ import {
 import { chainAfter, type Link, linkKey, nextLink, parseRows } from "./fallback.ts";
 import { type FileContext, fileLinks } from "./files.ts";
 import { settleEdits } from "./foreignEdit.ts";
+import { handedOffLines } from "./handedOff.ts";
 import { planHandoff } from "./handoffPlan.ts";
 import { stepLines } from "./handover.ts";
 import { chatNum, newAttachmentHandle, newTicket, wakeRefOf } from "./ids.ts";
@@ -1042,6 +1043,8 @@ export class Runtime {
       if (named.length)
         extra.push(`Agents the user mentioned: ${named.map((a) => a.name).join(", ")}`);
     }
+    // AGT-207: handed-off work with the receiver's live state.
+    extra.push(...handedOffLines(this, slug));
     return buildFrontDeskInput({
       extraLines: extra,
       otherAgents: askable.length
