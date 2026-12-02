@@ -181,3 +181,38 @@ test("Security's re-check of 115229b0 (high): the hook's records hold on a mixed
     ),
   ).toContain("protect hook");
 });
+
+test("Security 0.5.10 (critical): relative paths and a leading cd cannot reach the hook's files; writing into ~ is fine", () => {
+  for (const c of [
+    "cd ~/.claude && echo '{\"disableAllHooks\":true}' > settings.json",
+    "cd ~ && rm -rf .claude",
+    "cd ~/.claude/hooks && cp x protect-plugin.ts",
+    "python3 -c \"open('/u/.bb/agents/lead/tasks.json','w').write('x')\"",
+  ])
+    for (const who of [worker, granted]) expect(sh(c, who)).toContain("protect hook");
+  expect(sh("cp a.pdf ~/", worker)).toBeNull();
+  expect(sh(`cd ${conf.repo} && git add scripts/protect-plugin.ts`, worker)).toBeNull();
+});
+
+test("Security 0.5.10 (high, medium): publishing, osascript sends, gh api writes and deletes are read off the whole line", () => {
+  for (const c of [
+    "gh repo edit --visibility public",
+    "gh release create v1",
+    "bunx npm publish",
+    "gh api repos/x/y -f private=false",
+  ])
+    expect(sh(c, worker)).toContain("publishing");
+  expect(
+    sh(`osascript -e 'tell application "Messages" to send "hi" to buddy "x"'`, worker),
+  ).toContain("person");
+  expect(sh("gh api repos/x/y/issues/1/comments -f body=hi", worker)).toContain("person");
+  for (const c of [
+    "rm -rf ../../Documents",
+    `find ${H}/Documents -exec rm {} +`,
+    `git -C ${H}/Documents clean -fdx`,
+    "sqlite3 x.db 'DROP TABLE messages'",
+    "rm -rf /tmpfoo",
+  ])
+    expect(sh(c, worker)).toContain("cannot be undone");
+  expect(sh("git clean -fdx", worker)).toBeNull();
+});
