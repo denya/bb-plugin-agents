@@ -244,7 +244,6 @@ export interface AgentUpdate {
   /** B-207: the notes limit in characters; null goes back to the default. */
   notesLimit?: number | null | undefined;
   /** Stored, no longer read: every agent may keep health facts (lib/sensitive.ts). */
-  healthNotes?: boolean | undefined;
 }
 
 /** The agent's default front-desk model, without the composer's pick. */
@@ -382,10 +381,6 @@ export async function updateAgent(rt: Runtime, input: AgentUpdate): Promise<Agen
       const keys = [...new Set(input.areas)];
       if (keys.length) a.areas = keys;
       else delete a.areas;
-    }
-    if (input.healthNotes !== undefined) {
-      if (input.healthNotes) a.healthNotes = true;
-      else delete a.healthNotes;
     }
     if (input.notesLimit !== undefined) {
       if (input.notesLimit === null) delete a.notesLimit;
