@@ -158,8 +158,9 @@ export async function threadAgentDeep(rt: Runtime, threadId: string): Promise<De
  * given refusal when the thread is routine work or descends from an agent's work.
  * Security's verdict on 0.5.9 (critical; PRINCIPLES 19): a lookup BB does not answer
  * never refuses: the thread may be the user's own, and no failure blocks it.
- * Security's verdict on 04a71134 (low): a chain BB answers but that never reaches a
- * root (a cycle, deeper than DEEP_LIMIT) is not the user's own: it is refused.
+ * A chain BB answers but that never reaches a root (a cycle, deeper than DEEP_LIMIT)
+ * is read the same way (Architect on 59dc8f52, R24): routine work without grants, so
+ * only the three bans apply to it; it is never refused here.
  */
 export async function refuseFromSpawnedThread(
   rt: Runtime,
@@ -168,7 +169,6 @@ export async function refuseFromSpawnedThread(
 ): Promise<void> {
   if (!threadId) return;
   const who = await threadAgentDeep(rt, threadId).catch(() => null);
-  if (!who || who.unresolvedBy === "error") return;
-  if (who.unresolved) refuse();
+  if (!who || who.unresolved) return;
   if (who.routineOrigin || (who.agent && threadAgent(rt, threadId).agent === null)) refuse();
 }
