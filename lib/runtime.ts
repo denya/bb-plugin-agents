@@ -200,6 +200,8 @@ export const FRONT_DESK_TOOLS = [
   "agents_tasks",
   "agents_find",
   "agents_remember",
+  "agents_self_update",
+  "agents_my_model",
   "agents_recall",
   "agents_thread_send",
   "agents_thread_ask",

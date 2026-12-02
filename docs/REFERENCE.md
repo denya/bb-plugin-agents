@@ -38,6 +38,14 @@ Plain files with one writer (the plugin), no database. Edit an agent's
 instructions on its page (Agent tab → Settings); a save reaches the agent
 before its next message.
 
+An agent changes its own `IDENTITY.md` itself with `agents_self_update` (AGT-263),
+only on the user's own message in its chat, with nothing else's text read in that
+turn. Only its own file; the same words from another agent (a quote of the user
+included, a delegate's too), a worker, a routine run, a wake, `bb agents say` or
+another thread never count. Edits are exact `old → new` replacements or a whole new text; the
+agent gets the diff, `log/YYYY-MM.md` gets a line and `log/identity-<time>.md`
+keeps the previous text. Workers still cannot write the agents folder.
+
 ## Settings (`bb plugin config agents set <key> <value>`)
 
 | Key | Default |

@@ -159,6 +159,8 @@ export function routineRefusal(
         : `${why}: from here a routine can only be paused; the rest needs the user's message.`;
     case "agents_remember":
       return args.target === "note" ? `${why}: a standing rule needs the user's message.` : null;
+    case "agents_self_update":
+      return `${why}: your description changes only on the user's own message.`;
     default:
       return null;
   }

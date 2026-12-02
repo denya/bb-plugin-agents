@@ -592,6 +592,9 @@ export function exchangeRefusal(
       return args.target === "note" && !delegate && !userQuotedForNote(rt, slug)
         ? `${why}: another agent cannot set a standing rule; only the user's own words can, in your chat or quoted in the request.`
         : null;
+    case "agents_self_update":
+      // AGT-263 (Lead 02.12): only the user's own message in this agent's chat, never a relayed quote.
+      return `${why}: your description changes only on the user's own message in your chat.`;
     case "agents_routine_save":
       // AGT-205: a change the user left to the agent goes from here too.
       if (delegatedSave(rt, slug, args)) return null;

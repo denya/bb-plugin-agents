@@ -852,6 +852,16 @@ export class Store {
     return sha256(content);
   }
 
+  /** AGT-263: a file kept next to the monthly logs (log/<name>), e.g. a text before a change. */
+  async writeLogFile(slug: string, name: string, content: string): Promise<string> {
+    if (!/^[a-z0-9][a-z0-9._-]{0,80}$/i.test(name) || name.includes(".."))
+      throw new Error("Bad log file name.");
+    await mkdir(join(this.dir(slug), "log"), { recursive: true });
+    const path = join(this.dir(slug), "log", name);
+    await this.write(path, content);
+    return path;
+  }
+
   async appendLog(slug: string, line: string): Promise<void> {
     const now = new Date();
     const month = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, "0")}`;

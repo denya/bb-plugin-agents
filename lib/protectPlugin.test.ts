@@ -1820,3 +1820,17 @@ test("0.5.1 (Security's review of 0.5.0): look-alike guarded places, invisible f
 test("0.5.5: a guarded place spelled with combining marks is caught", () => {
   expect(sh("bb agents ask security 'see C\u0332LAUDE.md'", movers)).toBe(2);
 });
+
+// AGT-263: an agent changes its own description through the front desk's
+// agents_self_update, never through a worker: the hook stays as it was.
+test("AGT-263: a worker writes no IDENTITY.md (its own or another's) and no repo file, approved or not", () => {
+  const lead = { agent: "lead", pluginTeam: false };
+  const approved = { agent: "lead", pluginTeam: false, userApproved: true };
+  for (const who of [lead, approved, movers]) {
+    expect(run("Edit", { file_path: `${HOME}/.bb/agents/lead/IDENTITY.md` }, who)).toBe(2);
+    expect(run("Write", { file_path: `${HOME}/.bb/agents/other/IDENTITY.md` }, who)).toBe(2);
+    expect(bash(`echo x > ${HOME}/.bb/agents/lead/IDENTITY.md`, who)).toBe(2);
+    expect(run("Edit", { file_path: `${REPO}/lib/x.ts` }, who)).toBe(2);
+    expect(bash(`echo x > ${REPO}/lib/a.ts`, who)).toBe(2);
+  }
+});
