@@ -418,8 +418,13 @@ export function turnOrigin(rt: Runtime, slug: string): NonNullable<ExchangeRef["
       return "say";
     case "agent-thread":
       return "thread";
-    default:
-      return "agent";
+    default: {
+      // Security 0.4.2 re-check (high): an agent's request keeps a non-technical
+      // origin it came with (a say command, a thread, a routine run): one hop on,
+      // it is still not the agent's own clean request.
+      const up = e.sender.kind === "agent" ? e.sender.exchange?.origin : undefined;
+      return up === "say" || up === "thread" || up === "routine" ? up : "agent";
+    }
   }
 }
 
@@ -834,9 +839,12 @@ export async function ask(
               origin: back?.origin ?? turnOrigin(rt, from),
               // B-196: a routine run reads outside text by design, and a request
               // «about» a routine run's work carries that text: data, not a clean ask.
+              // Security 0.4.2 re-check (high): a request sent on from a turn that
+              // answers a tainted one (A→B→C, A→B→A→C) stays tainted.
               ...(back?.tainted ||
               isTainted(rt, from) ||
               turnOrigin(rt, from) === "routine" ||
+              exchangeOfTurn(rt, from)?.tainted ||
               aboutRoutine(rt, from, args.about)
                 ? { tainted: true }
                 : {}),

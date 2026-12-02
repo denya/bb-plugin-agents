@@ -567,7 +567,13 @@ test("a 10-character edit id: the tool's schema takes it, deny and allow decide 
 // proposal began, so a declined tainted or routine-born proposal wakes the
 // proposer with a tainted exchange, not a clean one.
 test("B-209: a declined tainted or routine proposal wakes the proposer with a tainted exchange", async () => {
-  for (const extra of [{ tainted: true }, { origin: "routine" }, { origin: "say" }] as const) {
+  // Security 0.4.2 re-check (low): one allowlist (technicalOrigin) decides: every non-technical origin.
+  for (const extra of [
+    { tainted: true },
+    { origin: "routine" },
+    { origin: "say" },
+    { origin: "thread" },
+  ] as const) {
     const w = await world();
     await w.turnFrom(ARCH, extra as Partial<ExchangeRef>);
     await w.propose();

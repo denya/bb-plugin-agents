@@ -270,4 +270,12 @@ test("runOf joins only messages of the same sender, agent by agent", async () =>
   const fromB = await add("from B", agentB);
   first.turnWith = [sameA.id, fromB.id];
   expect(runOf(rt, "s", first).map((e) => e.text)).toEqual(["from A", "A again"]);
+  // Security 0.4.2 re-check (low): the same agent, but a tainted request, does not join.
+  const taintedA = await add("A tainted", {
+    kind: "agent",
+    slug: "a",
+    exchange: { id: "x3", asker: "a", depth: 1, chain: ["a", "s"], tainted: true },
+  } as unknown as UserEntry["sender"]);
+  first.turnWith = [sameA.id, taintedA.id];
+  expect(runOf(rt, "s", first).map((e) => e.text)).toEqual(["from A", "A again"]);
 });

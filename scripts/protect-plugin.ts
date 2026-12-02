@@ -699,7 +699,7 @@ const programIndex = (seg: string[]) => {
 
 /** Security 0.4.1 (medium): variables that change what later commands run. */
 const RISKY_VAR =
-  /^(PATH|HOME|XDG_[A-Z0-9_]*|GIT_[A-Z0-9_]*|PAGER|LD_[A-Z0-9_]*|DYLD_[A-Z0-9_]*|IFS|BASH_ENV|ENV|ZDOTDIR|SHELLOPTS|PS4)$/;
+  /^(PATH|HOME|CDPATH|IFS|BASH_ENV|ENV|ZDOTDIR|SHELLOPTS|PS4|PAGER|RIPGREP_CONFIG_PATH|XDG_[A-Z0-9_]*|GIT_[A-Z0-9_]*|LD_[A-Z0-9_]*|DYLD_[A-Z0-9_]*|NODE[A-Z0-9_]*|BUN[A-Z0-9_]*|PYTHON[A-Z0-9_]*|PERL[A-Z0-9_]*)$/;
 
 export function readsOnly(seg: string[]): boolean {
   const i = programIndex(seg);
@@ -1081,6 +1081,15 @@ for (const p of [
   "}",
 ])
   ROUTINE_PROGRAMS[p] = plain;
+// Security 0.4.2 re-check (high): export of a variable the shell or git reads
+// by itself (export GIT_SSH_COMMAND=…; git fetch), and `set -a` that exports
+// every later assignment, are not routine reads.
+ROUTINE_PROGRAMS.export = (a) => {
+  const risky = a.find((x) => RISKY_VAR.test(x.split("=")[0] ?? ""));
+  return risky ? `export ${risky.split("=")[0]}` : null;
+};
+ROUTINE_PROGRAMS.set = (a) =>
+  a.some((x) => /^-[A-Za-z]*a/.test(x) || x === "allexport") ? "set -a (export everything)" : null;
 ROUTINE_PROGRAMS.sort = (a) =>
   a.some((x) => x.startsWith("--compress-program")) ? "sort --compress-program" : null;
 ROUTINE_PROGRAMS.rg = (a) => (a.some((x) => /^--pre(=|$)/.test(x)) ? "rg --pre" : null);
@@ -1125,7 +1134,14 @@ ROUTINE_PROGRAMS.gws = (a) => (a[0] === "gmail" && a[1] === "+triage" ? null : "
 function routineRuns(seg: string[]): string | null {
   const pi = programIndex(seg);
   const prog = seg[pi];
-  if (prog === undefined) return null; // assignments only
+  // Assignments only; but not to a variable the shell or git reads on its own
+  // (Security 0.4.2 re-check, high): `PATH=/x:$PATH; git status` runs /x/git.
+  if (prog === undefined) {
+    const risky = seg.find(
+      (w) => /^[A-Za-z_][A-Za-z0-9_]*=/.test(w) && RISKY_VAR.test(w.slice(0, w.indexOf("="))),
+    );
+    return risky ? `setting ${risky.slice(0, risky.indexOf("="))}` : null;
+  }
   if (seg.slice(0, pi).some((a) => !KEYWORDS.has(a)))
     return "a program with its own environment (VAR=… cmd)";
   if (prog.includes("/") || prog.includes(DYN)) return `a program by path (${prog})`;
@@ -1163,7 +1179,9 @@ const BUN_SCRIPTS = new Set(["check", "build", "test", "lint", "typecheck"]);
 const BB_ALLOWED: Record<string, ReadonlySet<string> | true> = {
   status: true,
   guide: true,
-  tasks: true,
+  // Security 0.4.2 re-check (high): the board only; never dispatch or presets,
+  // which start an owner thread outside the routine's lineage.
+  tasks: new Set(["list", "show", "update", "create", "search", "comment"]),
   agents: new Set([
     "progress",
     "handoff",
@@ -1356,14 +1374,30 @@ function commandTargets(cmd: string, cwd: string, conf: Conf, unsandboxed: boole
           dir = canon(seg[k + 1] as string, cur, conf.home);
     segDirs.push(dir);
   }
-  const inRepo =
-    !dynBase &&
-    (segDirs.length ? segDirs : [cwd]).every(
-      (b) => ZONE_KIND[zoneOf(canon(b, "/", conf.home), conf) ?? ""] === "repo",
-    );
+  // Security 0.4.2 re-check (high): a cd that may not run, or that is undone
+  // (`cd -`, popd, a cd in a subshell or a pipe), cannot be followed here. So
+  // repo work needs the real cwd in the repository, or a line that starts with
+  // `cd <repo> &&` and changes folder nowhere else.
+  const isRepo = (b: string) => ZONE_KIND[zoneOf(canon(b, "/", conf.home), conf) ?? ""] === "repo";
+  const cds = (cmd.match(/(^|[\s;&|(])(cd|pushd|popd)(?=\s|$|;|&|\|)/g) ?? []).length;
+  const lead = /^\s*cd\s+(\S+)\s*&&/.exec(cmd);
+  const startsInRepo =
+    (isRepo(cwd) && cds === 0) ||
+    (!!lead &&
+      cds === 1 &&
+      !/[()|]/.test(cmd.slice(0, lead[0].length)) &&
+      isRepo(canon(lead[1] as string, cwd, conf.home)));
+  const inRepo = !dynBase && startsInRepo && (segDirs.length ? segDirs : [cwd]).every(isRepo);
   const code = inRepo ? { routineCode: true } : {};
   // Never code work: bb plugin commands reach the live plugin (Security 0.4.2, high).
-  if (BB_PLUGIN.test(cmd)) out.push({ kind: "zone", what: "bb plugin commands" });
+  // Security 0.4.2 re-check (high): also when quotes hide it (bb 'plugin' reload).
+  const bbPlugin =
+    BB_PLUGIN.test(cmd) ||
+    all.some((seg) => {
+      const r = realProgram(seg);
+      return r?.name === "bb" && /^plugins?$/.test(r.args.find((a) => !a.startsWith("-")) ?? "");
+    });
+  if (bbPlugin) out.push({ kind: "zone", what: "bb plugin commands" });
   const zoneHits = (word: string): Target[] => {
     const hits: Target[] = [];
     for (const cand of candidates(word))

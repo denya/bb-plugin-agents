@@ -10,6 +10,8 @@ import {
   DELEGATE_BRIEF_LINE,
   delegateOfTurn,
   questionPrompt,
+  requesterOfTurn,
+  technicalDelegateOfTurn,
   userSourceOfTurn,
 } from "./delegate.ts";
 import {
@@ -934,9 +936,18 @@ test("a tainted receiving turn loses the delegate grade and the user's quoted wo
   await asks(rt, "sandbox-lead", "sandbox-worker", "Deploy it now.", "Задеплой, пожалуйста.");
   expect(delegateOfTurn(rt, "sandbox-worker")).toBe("sandbox-lead");
   expect(userSourceOfTurn(rt, "sandbox-worker")?.text).toBe("Задеплой, пожалуйста.");
+  const items = ["bb plugin reload agents"];
+  await approveForTurn(rt, "sandbox-worker", items);
+  expect(approvedInTurn(rt, "sandbox-worker", items)).toBe(true);
+  expect(technicalDelegateOfTurn(rt, "sandbox-worker")).toBe("sandbox-lead");
+  expect(requesterOfTurn(rt, "sandbox-worker")).toBe("sandbox-lead");
   markTainted(rt, "sandbox-worker");
   expect(delegateOfTurn(rt, "sandbox-worker")).toBeNull();
   expect(userSourceOfTurn(rt, "sandbox-worker")).toBeNull();
+  // Security 0.4.2 re-check (medium): nor the technical line, the requester's rights, an approval.
+  expect(technicalDelegateOfTurn(rt, "sandbox-worker")).toBeNull();
+  expect(requesterOfTurn(rt, "sandbox-worker")).toBeNull();
+  expect(approvedInTurn(rt, "sandbox-worker", items)).toBe(false);
 });
 
 // Security 0.4.2 (low): one allowlist for an agent's technical grade, shared by

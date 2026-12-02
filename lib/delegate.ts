@@ -117,6 +117,8 @@ export function delegateOfTurn(rt: Runtime, slug: string): string | null {
  * the outward grade (`authorised`, mayCheckApproval) stays with delegateOfTurn.
  */
 export function technicalDelegateOfTurn(rt: Runtime, slug: string): string | null {
+  // Security 0.4.2 re-check (medium): a turn that read someone else's text is no delegate's.
+  if (isTainted(rt, slug)) return null;
   const e = turnEntry(rt, slug);
   const x = exchangeOfTurn(rt, slug);
   if (!x) return null;
@@ -137,6 +139,8 @@ export function technicalDelegateOfTurn(rt: Runtime, slug: string): string | nul
  * approval check).
  */
 export function requesterOfTurn(rt: Runtime, slug: string): string | null {
+  // Security 0.4.2 re-check (medium): nor a requester's.
+  if (isTainted(rt, slug)) return null;
   const asker = askerOfTurn(rt, slug);
   const x = exchangeOfTurn(rt, slug);
   if (!asker || !x) return null;
@@ -368,6 +372,8 @@ export function approvedInTurn(rt: Runtime, slug: string, items: readonly string
   const entryId = rt.store.require(slug).agent.frontDesk.turnEntryId;
   const a = approvedOf(rt).get(slug);
   if (!entryId || !a || a.entryId !== entryId) return false;
+  // Security 0.4.2 re-check (medium): an approval of this turn lapses once it reads someone else's text.
+  if (isTainted(rt, slug)) return false;
   return clean(items).every((i) => a.items.has(i));
 }
 
