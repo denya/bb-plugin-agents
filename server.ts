@@ -26,6 +26,7 @@ import {
 import {
   moreCommands,
   refuseCreateFromRoutine,
+  refuseFromAgentWork,
   refuseFromPluginThread,
   userCommandBehind,
 } from "./lib/cliMore.ts";
@@ -1597,7 +1598,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
           run: async ({ positionals, options }, ctx) => {
             // B-199 (Security's audit H6): not from the plugin's own threads.
             if (positionals.action)
-              refuseFromPluginThread(rt, ctx.threadId, "The default worker model");
+              await refuseFromAgentWork(rt, ctx.threadId, "The default worker model");
             const action = positionals.action;
             if (action === "reset") {
               await settingsHandle.experimental_set({
@@ -1777,7 +1778,8 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
           options: { json },
           run: async ({ positionals, options }, ctx) => {
             // B-199 (Security's audit H6): not from the plugin's own threads.
-            if (positionals.action) refuseFromPluginThread(rt, ctx.threadId, "An agent's routes");
+            if (positionals.action)
+              await refuseFromAgentWork(rt, ctx.threadId, "An agent's routes");
             const slug = needAgent(positionals.slug);
             const record = store.require(slug);
             if (positionals.action) {
@@ -1835,7 +1837,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
                 "A worker does not use say. To ask another agent yourself, run `bb agents ask '<agent>' '<request>'` (single quotes): the answer comes back into this thread. A result for another agent: `bb agents handoff \"<agent>\"`.",
                 { code: "use_ask" },
               );
-            refuseFromPluginThread(rt, ctx.threadId, "Messages to agents");
+            await refuseFromAgentWork(rt, ctx.threadId, "Messages to agents");
             const slug = needAgent(positionals.slug);
             const text = positionals.text.join(" ").trim();
             if ((options.provider || options.reasoning) && !options.model)
@@ -1890,7 +1892,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
           options: { json },
           run: async ({ positionals, options }, ctx) => {
             // B-187: a worker or desk must not restart an agent through the CLI.
-            refuseFromPluginThread(rt, ctx.threadId, "An agent's session");
+            await refuseFromAgentWork(rt, ctx.threadId, "An agent's session");
             const slug = needAgent(positionals.slug);
             const res = await store.run(slug, () => rt.resetCheck(slug, true));
             return out(
@@ -1906,7 +1908,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
           options: { json },
           run: async ({ positionals, options }, ctx) => {
             // B-199 (Security's audit H6): not from the plugin's own threads.
-            refuseFromPluginThread(rt, ctx.threadId, "Agents");
+            await refuseFromAgentWork(rt, ctx.threadId, "Agents");
             const slug = needAgent(positionals.slug);
             const res = await archiveAgent(rt, slug);
             const text = res.kept.length
@@ -1921,7 +1923,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
           options: { json },
           run: async ({ positionals, options }, ctx) => {
             // B-199 (Security's audit H6): not from the plugin's own threads.
-            refuseFromPluginThread(rt, ctx.threadId, "Agents");
+            await refuseFromAgentWork(rt, ctx.threadId, "Agents");
             const slug = needAgent(positionals.slug);
             const res = await deleteAgent(rt, slug);
             return out(options.json, res, `Deleted. Undo: bb agents restore ${slug}`);
@@ -1947,7 +1949,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
           options: { json },
           run: async ({ positionals, options }, ctx) => {
             // B-199 (Security's audit H6): not from the plugin's own threads.
-            refuseFromPluginThread(rt, ctx.threadId, "Agents");
+            await refuseFromAgentWork(rt, ctx.threadId, "Agents");
             const slug = String(positionals.slug);
             if (!store.deleted().includes(slug))
               throw new PluginCliError(`No deleted agent "${slug}".`, {
@@ -1976,7 +1978,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
               return out(options.json, f, doctorText(f));
             }
             // Security's re-check of H6: not from the plugin's own threads.
-            refuseFromPluginThread(rt, ctx.threadId, "The plugin's state");
+            await refuseFromAgentWork(rt, ctx.threadId, "The plugin's state");
             const fixed = await doctorFix(rt);
             const report = await rt.reconcileAll(true);
             // What the panel cannot show at a glance.

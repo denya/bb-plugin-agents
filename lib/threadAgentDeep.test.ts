@@ -60,3 +60,41 @@ test("Security's re-check (critical): a failed lookup throws, a long chain or a 
     routineOrigin: false,
   });
 });
+
+test("Security's re-check of 115229b0: a gone ancestor is routine work; depth and loop carry no grants; spawned threads are refused", async () => {
+  const parents: Record<string, string | null> = {
+    kid: "thr_gone_parent",
+    a: "b",
+    b: "a",
+    sp: "thr_w1",
+  };
+  const { rt } = await fakeRuntime({
+    get: async (x: Record<string, unknown>) => {
+      const id = String(x.threadId);
+      if (id === "thr_gone_parent")
+        throw Object.assign(new Error("Thread not found"), { status: 404 });
+      return { id, environmentId: null, parentThreadId: parents[id] ?? null };
+    },
+  });
+  expect(await threadAgentDeep(rt, "kid")).toMatchObject({
+    routineOrigin: true,
+    grants: [],
+    userApproved: false,
+  });
+  expect(await threadAgentDeep(rt, "a")).toMatchObject({
+    routineOrigin: true,
+    grants: [],
+    userApproved: false,
+  });
+  const r = rt.store.require("s");
+  r.tasks.tasks.push({
+    ...(r.tasks.tasks[0] ?? {}),
+    ref: "t_w1",
+    threadId: "thr_w1",
+    routine: null,
+    authorised: [],
+  } as never);
+  const { refuseFromAgentWork } = await import("./cliMore.ts");
+  await expect(refuseFromAgentWork(rt, "sp", "Trust")).rejects.toThrow(/spawned/);
+  await expect(refuseFromAgentWork(rt, "thr_user_own", "Trust")).resolves.toBeUndefined();
+});

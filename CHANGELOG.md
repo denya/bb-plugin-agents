@@ -2,6 +2,7 @@
 
 ## 0.5.10 — 2026-12-02
 
+- Security's re-check of the 0.5.10 fixes: the hook's records are guarded on a home folder in any letter case; every plugin-thread refusal of the CLI (bindings, trust, owners, routines, skills, notes, pause …) and turning a routine on also refuse threads that an agent's work or a routine spawned; a gone ancestor thread is routine work. A thread lookup that fails, or a chain deeper than four, now refuses those CLI changes (fail-closed).
 - Security's re-check of 0.5.9 (critical): looking up a thread's ancestors never fails open — a failed lookup is an error (the hook keeps routine rules), a chain longer than four or a loop is routine work; a thread an agent's work or a routine spawned cannot create agents, set up another agent or fire routines; the hook's thread memory is a protected zone and a remembered answer carries no archives or folders.
 - Security's review of 0.5.9 (critical): the protect hook's own files can no longer be switched off through a folder above them (`rm -rf ~/.claude/hooks`, `mv ~/.claude …`), another letter case or `..`; the agents' task records (where grants come from) are in that zone too; the tamper zone is judged before a delete ban.
 - Only real actions toward people need the user's yes in `authorised` (writing tests, translating, clearing a cache are technical); an item can name two bans; an item the check refuses no longer stops the work — it starts without that grant.

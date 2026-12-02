@@ -177,6 +177,24 @@ export function refuseFromPluginThread(
     );
 }
 
+/**
+ * Security's re-check of 115229b0 (high): the plugin-thread refusal, also for a thread
+ * an agent's work or a routine spawned (bb thread spawn, a workflow).
+ */
+export async function refuseFromAgentWork(
+  rt: Runtime,
+  threadId: string | undefined,
+  what: string,
+): Promise<void> {
+  refuseFromPluginThread(rt, threadId, what);
+  await refuseFromSpawnedThread(rt, threadId, () => {
+    throw new PluginCliError(
+      `${what} cannot be changed from a thread an agent's work or a routine spawned. Say so in your result; do not ask the user.`,
+      { code: "forbidden" },
+    );
+  });
+}
+
 const json = { type: "boolean" as const, description: "Emit machine-readable JSON" };
 const out = (asJson: boolean | undefined, value: unknown, text: string) => ({
   exitCode: 0,
@@ -285,7 +303,7 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
       options: { json },
       run: async ({ positionals, options }, ctx) => {
         // B-199 (Security's audit H6): not from the plugin's own threads.
-        if (positionals.action) refuseFromPluginThread(rt, ctx.threadId, "Sections");
+        if (positionals.action) await refuseFromAgentWork(rt, ctx.threadId, "Sections");
         const list = rt.store.sections.sections.map((s) => ({ ...s }));
         const names = positionals.names ?? [];
         const action = positionals.action;
@@ -403,7 +421,7 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
         });
         if (asked.every((k) => setup.includes(k)))
           refuseOtherAgentSetup(rt, ctx.threadId, slug, "An agent's settings");
-        else refuseFromPluginThread(rt, ctx.threadId, "An agent's settings");
+        else await refuseFromAgentWork(rt, ctx.threadId, "An agent's settings");
         const sectionId = options["no-section"]
           ? null
           : options.section
@@ -484,7 +502,7 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
       },
       run: async ({ positionals, options }, ctx) => {
         // B-199 (Security's audit H6): not from the plugin's own threads.
-        refuseFromPluginThread(rt, ctx.threadId, "An agent's picture");
+        await refuseFromAgentWork(rt, ctx.threadId, "An agent's picture");
         const slug = needAgent(positionals.slug);
         if (options.generate)
           throw new PluginCliError(
@@ -531,7 +549,7 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
           });
           refuseOtherAgentSetup(rt, ctx.threadId, slug, "Notes");
         }
-        if (positionals.action === "rm") refuseFromPluginThread(rt, ctx.threadId, "Notes");
+        if (positionals.action === "rm") await refuseFromAgentWork(rt, ctx.threadId, "Notes");
         if (positionals.action === "add") {
           // A note written from an agent's thread is that agent's, never «by the user».
           const fromAgent = !!ctx.threadId && pluginThread(rt, ctx.threadId);
@@ -580,7 +598,7 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
         const slug = needAgent(positionals.slug);
         const rest = (positionals.rest ?? []).join(" ").trim();
         if (positionals.action === "add" || positionals.action === "rm")
-          refuseFromPluginThread(rt, ctx.threadId, "Skills");
+          await refuseFromAgentWork(rt, ctx.threadId, "Skills");
         try {
           if (positionals.action === "add") {
             if (!rest) throw new PluginCliError("Give the skill folder.", { code: "usage" });
@@ -650,7 +668,7 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
       options: { flush: { type: "boolean", description: "Send pending notes now" }, json },
       run: async ({ options }, ctx) => {
         // Security's re-check of H6: not from the plugin's own threads.
-        if (options.flush) refuseFromPluginThread(rt, ctx.threadId, "Shared memory");
+        if (options.flush) await refuseFromAgentWork(rt, ctx.threadId, "Shared memory");
         if (options.flush && rt.memory) {
           await rt.memory.hs.health();
           await rt.memory.flush(true);
@@ -688,7 +706,7 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
       },
       run: async ({ positionals, options }, ctx) => {
         // Security's re-check of H6: not from the plugin's own threads.
-        refuseFromPluginThread(rt, ctx.threadId, "The send check");
+        await refuseFromAgentWork(rt, ctx.threadId, "The send check");
         const slug = needAgent(positionals.slug);
         const t = await rt.sdk.threads.get({ threadId: options.thread });
         const title = scrub(t.title ?? t.titleFallback ?? "Thread") || "Thread";
@@ -721,7 +739,7 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
       positionals: [{ name: "slug", description: "Agent slug", required: true }],
       options: { thread: { type: "string", required: true, description: "Thread id" }, json },
       run: async ({ positionals, options }, ctx) => {
-        refuseFromPluginThread(rt, ctx.threadId, "Bindings");
+        await refuseFromAgentWork(rt, ctx.threadId, "Bindings");
         await setThread(rt, options.thread, needAgent(positionals.slug));
         return out(options.json, { ok: true }, "Bound.");
       },
@@ -737,7 +755,7 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
         json,
       },
       run: async ({ positionals, options }, ctx) => {
-        refuseFromPluginThread(rt, ctx.threadId, "Trust");
+        await refuseFromAgentWork(rt, ctx.threadId, "Trust");
         const slug = needAgent(positionals.slug);
         const on = !options.off;
         if (on && !options.yes) {
@@ -761,7 +779,7 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
       summary: "Remove a thread's agent",
       options: { thread: { type: "string", required: true, description: "Thread id" }, json },
       run: async ({ options }, ctx) => {
-        refuseFromPluginThread(rt, ctx.threadId, "Bindings");
+        await refuseFromAgentWork(rt, ctx.threadId, "Bindings");
         await setThread(rt, options.thread, null);
         return out(options.json, { ok: true }, "Unbound.");
       },
@@ -775,7 +793,7 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
         json,
       },
       run: async ({ positionals, options }, ctx) => {
-        refuseFromPluginThread(rt, ctx.threadId, "Project owners");
+        await refuseFromAgentWork(rt, ctx.threadId, "Project owners");
         const r = await setProject(
           rt,
           options.project,
@@ -789,7 +807,7 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
       summary: "Remove a project's owner",
       options: { project: { type: "string", required: true, description: "Project id" }, json },
       run: async ({ options }, ctx) => {
-        refuseFromPluginThread(rt, ctx.threadId, "Project owners");
+        await refuseFromAgentWork(rt, ctx.threadId, "Project owners");
         await setProject(rt, options.project, null);
         return out(options.json, { ok: true }, "Owner removed.");
       },
@@ -826,7 +844,7 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
       },
       run: async ({ positionals, options }, ctx) => {
         // B-199 (Security's audit H6): not from the plugin's own threads.
-        refuseFromPluginThread(rt, ctx.threadId, "Routines");
+        await refuseFromAgentWork(rt, ctx.threadId, "Routines");
         const slug = needAgent(positionals.slug);
         const rows = await importRoutines(rt, await readSpecs(options), needAgent, slug);
         return importOut(options.json, rows);
@@ -849,7 +867,7 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
       },
       run: async ({ positionals, options }, ctx) => {
         // B-199 (Security's audit H6): not from the plugin's own threads.
-        refuseFromPluginThread(rt, ctx.threadId, "Agents");
+        await refuseFromAgentWork(rt, ctx.threadId, "Agents");
         const dry = !!options["dry-run"];
         let rows: Awaited<ReturnType<typeof importAgents>>;
         try {
@@ -871,7 +889,7 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
       options: { json },
       run: async ({ positionals, options }, ctx) => {
         // B-199 (Security's audit H6): not from the plugin's own threads.
-        refuseFromPluginThread(rt, ctx.threadId, "Routines");
+        await refuseFromAgentWork(rt, ctx.threadId, "Routines");
         const rows = await importRoutines(
           rt,
           await readSpecs({ file: positionals.file }),
@@ -888,7 +906,7 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
       options: { all: { type: "boolean", description: "Every agent (the house switch)" }, json },
       run: async ({ positionals, options }, ctx) => {
         // Security 0.4.2 (low): a worker or front desk cannot pause the house.
-        refuseFromPluginThread(rt, ctx.threadId, "The emergency pause");
+        await refuseFromAgentWork(rt, ctx.threadId, "The emergency pause");
         if (options.all) setHousePause(rt, true);
         else {
           if (!positionals.slug) throw new Error("Name an agent, or pass --all.");
@@ -905,7 +923,7 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
       options: { all: { type: "boolean", description: "Every agent (the house switch)" }, json },
       run: async ({ positionals, options }, ctx) => {
         // Only the user ends a pause: never an agent's own thread.
-        refuseFromPluginThread(rt, ctx.threadId, "The emergency pause");
+        await refuseFromAgentWork(rt, ctx.threadId, "The emergency pause");
         if (options.all) setHousePause(rt, false);
         else {
           if (!positionals.slug) throw new Error("Name an agent, or pass --all.");
@@ -1259,7 +1277,7 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
       options: { json },
       run: async ({ options }, ctx) => {
         // Security's re-check of H6: not from the plugin's own threads.
-        refuseFromPluginThread(rt, ctx.threadId, "Probe sources");
+        await refuseFromAgentWork(rt, ctx.threadId, "Probe sources");
         const rows = await probeSourcesHealth(rt);
         const text = rows
           .map((r) => `${r.ok ? "ok  " : "FAIL"} ${r.source}: ${r.detail}`)

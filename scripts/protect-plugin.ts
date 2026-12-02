@@ -217,8 +217,10 @@ export function zoneOf(p: string, conf: Conf): string | null {
   if (p.split("/").some((seg) => CONFIG_NAMES.has(seg))) return "agent configuration";
   // Security's re-check of bcd31d31: the hook's own records (thread memory, grant records).
   for (const d of [".bb/protect-plugin-who", ".bb/agents-work"]) {
-    const r = join(conf.home, d);
-    if (under(p, r) || p === r) return `the protect hook's records (${p})`;
+    // Security's re-check of 115229b0 (high): one letter case for both sides.
+    const r = join(conf.home, d).toLowerCase();
+    const q = p.toLowerCase();
+    if (under(q, r) || q === r) return `the protect hook's records (${p})`;
   }
   const { repos, agents, plugins } = roots(conf);
   for (const r of repos) if (under(p, r)) return "the Agents plugin repository";

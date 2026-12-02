@@ -2019,6 +2019,15 @@ export async function cliToggle(
   args: { routine: string; enable: boolean; callerThreadId?: string | undefined },
   now = Date.now(),
 ): Promise<{ routine: Routine; result: Record<string, unknown> }> {
+  // Security's re-check of 115229b0 (high): a spawned thread never turns a routine on.
+  if (args.enable)
+    await refuseFromSpawnedThread(rt, args.callerThreadId, () => {
+      throw new RoutineCliError(
+        "Routines cannot be turned on from a thread an agent's work or a routine spawned.",
+        "routine_toggle_refused",
+        "Say so in your result; the user or the agent's front desk turns it on.",
+      );
+    });
   // Turning off stays possible for the agent's own routines (a safe stop);
   // another agent's routines are not touched from a plugin thread (H6 re-check).
   if (
