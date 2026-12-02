@@ -252,3 +252,12 @@ test("PLUGIN_OVERVIEW.md follows the overview rules", () => {
   expect(text).not.toMatch(/^\s*[-*] \[[ xX]\]/m); // task lists
   for (const m of text.matchAll(/\]\(([^)]+)\)/g)) expect(m[1]).toMatch(/^https:\/\//);
 });
+
+test("D-001: the owner's identity (by hash) and dotless placeholders pass; other addresses do not", async () => {
+  const { identityAllowed } = await import("../scripts/privacy-guard.ts");
+  expect(identityAllowed(`A <${["572768+u", "users.noreply.github.com"].join("@")}>`)).toBe(true);
+  expect(identityAllowed("w <x@x>")).toBe(true);
+  expect(identityAllowed(`A <${["someone", "example.net"].join("@")}>`)).toBe(false);
+  expect(identityAllowed(`A <${["someone", "gmail.com"].join("@")}>`)).toBe(false);
+  expect(identityAllowed("A")).toBe(false);
+});

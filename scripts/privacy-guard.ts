@@ -233,6 +233,27 @@ export function scanStaged(root = repoRoot(), values = privateValues(root)): str
 const NOREPLY = /<[^<>@\s]+@users\.noreply\.github\.com>$/;
 
 /**
+ * D-001 (owner, 02.12): the owner's own identity in commits is allowed and never
+ * rewritten. Kept as a SHA-256 of the lower-cased address, so this public file
+ * does not spell it. An address with no dot in its domain (`x@x`) reaches no one.
+ */
+const OWNER_IDENTITY_SHA256 = new Set([
+  "21f32cee405d355c90b8a369e9707cc76f42e99c3188d4e3d28b770ddac31f88",
+]);
+export function identityAllowed(id: string): boolean {
+  const t = id.trim();
+  if (NOREPLY.test(t)) return true;
+  const m = /<([^<>\s]+)@([^<>@\s]+)>$/.exec(t);
+  if (!m) return false;
+  const [, local, domain] = m as unknown as [string, string, string];
+  if (!domain.includes(".")) return true;
+  const sha = new Bun.CryptoHasher("sha256")
+    .update(`${local}@${domain}`.toLowerCase())
+    .digest("hex");
+  return OWNER_IDENTITY_SHA256.has(sha);
+}
+
+/**
  * Commits in `revs` (git rev-list arguments): message, author and committer,
  * added lines (a merge against its first parent) and file names, in one git log.
  */
@@ -259,7 +280,7 @@ export function scanRange(
       ["author", author],
       ["committer", committer],
     ] as const)
-      if (!NOREPLY.test(id.trim())) hits.push(`${short} ${who}: not a noreply address`);
+      if (!identityAllowed(id)) hits.push(`${short} ${who}: not a noreply address`);
     hits.push(...scanText(`${short} message`, body, values, []));
     const lines = diff.split("\n");
     // Added lines per file, so the author's name stays allowed in LICENSE and package.json only.
@@ -315,7 +336,7 @@ export function scanHistory(
       continue;
     const tag = git(root, ["cat-file", "tag", ref]);
     const tagger = /^tagger (.+?) \d+ [+-]\d{4}$/m.exec(tag)?.[1] ?? "";
-    if (tagger && !NOREPLY.test(tagger)) hits.push(`tag ${ref} tagger: not a noreply address`);
+    if (tagger && !identityAllowed(tagger)) hits.push(`tag ${ref} tagger: not a noreply address`);
     hits.push(
       ...scanText(`tag ${ref} message`, tag.split("\n\n").slice(1).join("\n\n"), values, []),
     );
