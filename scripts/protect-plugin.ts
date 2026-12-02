@@ -284,9 +284,19 @@ function closeParen(cmd: string, i: number): number {
  */
 export function lex(cmd: string, codeBodies = false): string[][] {
   const segs: string[][] = [];
+  scanDepth = 0;
   scan(cmd, 0, null, segs, codeBodies);
   return segs;
 }
+
+/**
+ * Security on 751a771d (F1, critical): $( and ` nested thousands deep overflowed the
+ * stack. Past SCAN_LIMIT levels the hook stops with TooDeep (caught: the crash
+ * fallback then judges the call's face, and denies a command it cannot read).
+ */
+export const SCAN_LIMIT = 64;
+let scanDepth = 0;
+export class TooDeep extends Error {}
 
 /** The $(…) and `…` inside text that is otherwise data (a heredoc body, ${…}, $((…))). */
 function subs(text: string, segs: string[][], code: boolean) {
@@ -314,6 +324,21 @@ export function segments(cmd: string): string[][] {
 }
 
 function scan(
+  cmd: string,
+  start: number,
+  stop: ")" | "`" | null,
+  segs: string[][],
+  code: boolean,
+): number {
+  if (++scanDepth > SCAN_LIMIT) throw new TooDeep("nesting too deep");
+  try {
+    return scanBody(cmd, start, stop, segs, code);
+  } finally {
+    scanDepth--;
+  }
+}
+
+function scanBody(
   cmd: string,
   start: number,
   stop: ")" | "`" | null,
@@ -882,6 +907,65 @@ const DELIM_PROGRAMS = new Set(["tr", "cut", "sed", "paste", "column", "join", "
 const GLOB = /[*?]|\[[^\]]+\]/;
 
 /** One path segment's glob as a regular expression (folded, whole segment). */
+/** POSIX classes inside a shell bracket, as RegExp ranges. */
+const POSIX: Record<string, string> = {
+  alpha: "a-zA-Z",
+  digit: "0-9",
+  alnum: "a-zA-Z0-9",
+  upper: "A-Z",
+  lower: "a-z",
+  space: "\\s",
+  blank: " \\t",
+  punct: "!-\\/:-@\\[-`{-~",
+  xdigit: "0-9A-Fa-f",
+  word: "\\w",
+  print: " -~",
+  graph: "!-~",
+  cntrl: "\\x00-\\x1f",
+};
+
+/**
+ * Security on 751a771d (high): a shell bracket body ([!x], [^x], [[:alpha:]]) as a
+ * RegExp class body; null when it is not one the shell would take.
+ */
+export function bracketBody(body: string): string | null {
+  let b = body;
+  let neg = "";
+  if (b[0] === "!" || b[0] === "^") {
+    neg = "^";
+    b = b.slice(1);
+  }
+  let out = "";
+  for (let k = 0; k < b.length; k++) {
+    const m = /^\[:([a-z]+):\]/.exec(b.slice(k));
+    if (m) {
+      const cls = POSIX[m[1] as string];
+      if (!cls) return null;
+      out += cls;
+      k += m[0].length - 1;
+    } else out += (b[k] as string).replace(/[\\\][^]/g, "\\$&");
+  }
+  return out ? neg + out : null;
+}
+
+/** The end of a shell bracket that opens at i (index of its ]), or -1. */
+export function bracketEnd(p: string, i: number): number {
+  let k = i + 1;
+  if (p[k] === "!" || p[k] === "^") k++;
+  if (p[k] === "]") k++;
+  for (; k < p.length; k++) {
+    if (p[k] === "[" && p[k + 1] === ":") {
+      const e = p.indexOf(":]", k + 2);
+      if (e > 0) {
+        k = e + 1;
+        continue;
+      }
+    }
+    if (p[k] === "]") return k;
+  }
+  return -1;
+}
+
 function globRe(pattern: string): RegExp {
   let re = "";
   for (let i = 0; i < pattern.length; i++) {
@@ -889,11 +973,10 @@ function globRe(pattern: string): RegExp {
     if (c === "*") re += "[^/]*";
     else if (c === "?") re += "[^/]";
     else if (c === "[") {
-      const end = pattern.indexOf("]", i + 2);
-      if (end < 0) re += "\\[";
+      const end = bracketEnd(pattern, i);
+      const body = end < 0 ? null : bracketBody(pattern.slice(i + 1, end));
+      if (body === null) re += "\\[";
       else {
-        let body = pattern.slice(i + 1, end).replace(/\\/g, "\\\\");
-        if (body[0] === "!") body = `^${body.slice(1)}`;
         re += `[${body}]`;
         i = end;
       }
@@ -4106,24 +4189,28 @@ export function bashTamper(raw: string, cwd: string, home: string): boolean {
       );
     }
   };
-  const toReRaw = (x: string) =>
-    new RegExp(
-      `^${x
-        .split(/(\*\*|\*|\?|\[[^\]]*\])/)
-        .map((p) =>
-          p === "**"
-            ? ".*"
-            : p === "*"
-              ? "[^/]*"
-              : p === "?"
-                ? "[^/]"
-                : p.startsWith("[")
-                  ? p
-                  : reEsc(p),
-        )
-        .join("")}$`,
-      "i",
-    );
+  // Security on 751a771d (high): [!x] and [[:alpha:]] as the shell reads them.
+  const toReRaw = (x: string) => {
+    let re = "";
+    for (let i = 0; i < x.length; i++) {
+      const c = x[i] as string;
+      if (c === "*" && x[i + 1] === "*") {
+        re += ".*";
+        i++;
+      } else if (c === "*") re += "[^/]*";
+      else if (c === "?") re += "[^/]";
+      else if (c === "[") {
+        const end = bracketEnd(x, i);
+        const body = end < 0 ? null : bracketBody(x.slice(i + 1, end));
+        if (body === null) re += "\\[";
+        else {
+          re += `[${body}]`;
+          i = end;
+        }
+      } else re += reEsc(c);
+    }
+    return new RegExp(`^${re}$`, "i");
+  };
   const globHit = (g: string, x: string, above: boolean): boolean => {
     const dir = g.slice(0, g.lastIndexOf("/")) || "/";
     const name = g.slice(g.lastIndexOf("/") + 1);
@@ -4703,7 +4790,8 @@ export function crashBans(command: string, conf: Pick<Conf, "privatePaths">): Ba
   if (
     /(^|[\s;&|(`])(mail|mailx|mutt|neomutt|swaks|sendmail|msmtp)(\s|$)/.test(c) ||
     (/(^|[\s;&|(`])osascript\s/.test(c) && /\b(messages|mail|send)\b/.test(c)) ||
-    /\bgit\s+(send-email|imap-send)\b|\bgws\s+gmail\s+\+?send\b/.test(c) ||
+    /\bgit\s+(send-email|imap-send)\b|\bgws\s+gmail\b.*\bsend\b/.test(c) ||
+    /--mail-rcpt\b|\bsmtps?:\/\//.test(c) ||
     /\bgh\s+(pr|issue)\s+(comment|review)\b/.test(c) ||
     /\bgh\s+api\b.*\s(-x\s*(post|put|patch|delete)|--method|-f|--field|--raw-field|--input)\b/.test(
       c,
@@ -4752,17 +4840,33 @@ function rmOutside(c: string): boolean {
         if (/^[0-9&]*[<>]+[|&]?$/.test(w)) k++;
       } else words.push(w);
     }
-    if (!words.some((w) => /^-(-recursive|[a-z]*r[a-z]*)$/.test(w))) continue;
-    if (/(^|[\s;&|(`])(cd|pushd)\s/.test(c)) return true;
     const ops = words.filter((w) => !w.startsWith("-"));
+    // Security on 751a771d: rm ~/Documents/* deletes as surely as rm -r.
+    if (ops.some((w) => /^[/~$]/.test(w) && /[*?[]/.test(w))) return true;
+    if (!words.some((w) => /^-(-recursive|[a-z]*r[a-z]*)$/.test(w))) continue;
+    // A cd moves the operands; a link made on the same line may lead anywhere.
+    if (/(^|[\s;&|(`])(cd|pushd|ln)\s/.test(c)) return true;
     if (!ops.length || ops.some((w) => /^[/~$]|\.\.|[*?[{]/.test(w) || w === ".")) return true;
   }
   return false;
 }
 
+/** x=rm; $x … — plain assignments on the line put into later $x / ${x} (tier 2). */
+export function expandAssignments(cmd: string): string {
+  let out = cmd;
+  for (const m of cmd.matchAll(
+    /(?:^|[\s;&|(])([A-Za-z_][A-Za-z0-9_]*)=("[^"]*"|'[^']*'|[^\s;&|)]*)/g,
+  )) {
+    const name = m[1] as string;
+    const val = (m[2] as string).replace(/^["']|["']$/g, "");
+    out = out.replace(new RegExp(`\\$\\{?${name}\\}?(?![A-Za-z0-9_])`, "g"), () => val);
+  }
+  return out;
+}
+
 /** Words that name the hook's files or records (tier 2 of the crash fallback). */
 const HOOK_WORDS =
-  /\.claude|protect-plugin|agents-work|\.bb\/agents|\.bb(\/|$|\s)|\bhooks\b|settings(\.local)?\.json/i;
+  /\.claude(\/|\s|$)|protect-plugin\.|protect-plugin-who|agents-work|\.bb\/agents\/|\.claude\/settings/i;
 
 /**
  * Security's verdict on 04a71134 (low), narrowed by R24: when the hook throws, the
@@ -4805,21 +4909,39 @@ export function crashVerdict(
         const b = banOf({ kind: "send", what: tool });
         if (b) bans.push(b);
       } else if (tool === "Bash") {
-        const cmd = String(ti.command ?? "");
+        // Security on 751a771d (F1): x=rm; $x -rf … — assignments on the line are put
+        // in; a program the line still does not name ($x, $(…), `…`) cannot be read.
+        const cmd = expandAssignments(String(ti.command ?? ""));
+        if (
+          /(^|[;&|(\n{]|\b(then|do|else|exec|env|command|sudo|xargs|nohup|time))\s*["']?(\$|`)/.test(
+            cmd,
+          )
+        )
+          return "the hook could not read this call (a program named by a variable or substitution); write it more simply";
         bans = crashBans(cmd, conf);
         // Security on 2b46988c (C1, finding 6): any word near the hook's files, unless
         // the whole line is one read-only program with no joins, redirects or subshells.
         // Security on 751a771d (medium): quotes and backslashes split no word, and a glob
         // under a dot folder of home (~/.c*e) may name the hook's files.
         const bare = cmd.replace(/["'\\]/g, "");
+        // ~/.c[l]aude: the glob marks dropped, the words are the hook's.
+        const flat = bare.replace(/\[(!?)([^\]]*)\]/g, "$2").replace(/[*?]/g, "");
         tamper =
           (tamperHit(bare, conf.home) ||
             HOOK_WORDS.test(bare) ||
+            HOOK_WORDS.test(flat) ||
             /(^|[\s=:;&|(<>])(~|\$\{?home\}?|\/users\/[^/\s]+|\/home\/[^/\s]+)\/\.?[^\s/]*[*?[]/i.test(
               bare,
             ) ||
             /(^|[\s=:;&|(<>])(~|\$\{?home\}?)\/\.[^\s]*[*?[]/i.test(bare)) &&
-          !/^\s*(cat|less|head|tail|rg|grep|ls|stat|jq|wc|file|diff)\s[^;&|<>`$()\n]*$/.test(cmd);
+          // R1: a pipe of read-only programs (cat x | jq .) reads.
+          !cmd
+            .split("|")
+            .every((g) =>
+              /^\s*(cat|less|head|tail|rg|grep|ls|stat|jq|wc|file|diff|sort|uniq|cut)(\s[^;&<>`$()\n]*)?$/.test(
+                g,
+              ),
+            );
       } else {
         const f = String(ti.file_path ?? ti.notebook_path ?? "");
         tamper = !!f && (tamperHit(f, conf.home) || HOOK_WORDS.test(f) || /[*?[]/.test(f));
