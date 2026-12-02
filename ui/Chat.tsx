@@ -1739,7 +1739,12 @@ export function AgentChat({
     const el = scrollRef.current;
     if (!el) return;
     const shift = readingShift(el, snap.reading);
-    if (shift) el.scrollTop += shift;
+    if (!shift) return;
+    // B-111 (AGT-100): our own move, as in the ResizeObserver path: the next
+    // scroll event is not theirs (no older page), and the keeper reads from here.
+    ownScrollUntil.current = Date.now() + 150;
+    el.scrollTop += shift;
+    reading.current = measureReading(el);
   }, [lastId, win]);
   // Any other change of the content's height while they read further up
   // (B-045): put the reading position back. A ResizeObserver runs after
@@ -2537,6 +2542,7 @@ export function AgentChat({
               const shift = head.getBoundingClientRect().top - before;
               if (!el || !head.isConnected || shift <= 0.5) return;
               setHold(holdAfterFold(hold.current, shift));
+              ownScrollUntil.current = Date.now() + 150;
               el.scrollTop += shift;
             });
           setStack(part.ids, !isOpen);

@@ -20,6 +20,7 @@
 
 ## 0.4.1 — bugfix (unreleased)
 
+- While you read further up the chat, a new message that arrives (or a stack you fold) keeps your place without the next scroll counting as yours, so it no longer opens an older page by itself (AGT-100).
 - Phone header (AGT-120): its buttons are 40 px, a finger's size; Starred, Files and Routines move into ⋯ there, so the name keeps its room; ⋯ shows how many works run or wait on you instead of a 6 px dot.
 - Chat polish (AGT-121): the line under a result (model · time · ⋯) is no longer dimmed to 60 %, so it reads on a phone; a message from another thread shows without BB's «[bb message from thread:…]» line; the agents list, the chat and the message stacks use one clock (24-hour «09:05» or 12-hour «9:05 PM», as the browser counts); «· reply to check» goes once you have replied.
 - Friction (AGT-122): Escape in the message box no longer leaves Agents (it drops a reply, and that is all); a Retry that fails again adds a line with its attempt instead of leaving the old one; after Delete the agents list says so and offers Restore in the page, instead of a console command.
