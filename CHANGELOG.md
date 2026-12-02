@@ -7,6 +7,9 @@
   and only while they still match, word for word and to the minute, a real
   message of the user in the chat of an agent of that request; an agent's
   paraphrase or a changed quote never counts (AGT-206).
+- protect-plugin: agents off the plugin team read the repository (git log,
+  diff, show, tag lists, `G="git -C …"; $G log`, rg, cat); only writes are
+  denied. Re-run `scripts/install-protect-plugin.sh`.
 
 ## 0.4.0 — features and fixes
 
