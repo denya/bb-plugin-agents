@@ -77,6 +77,31 @@ export function growPage<T extends { id: string }>(
   return all.length > cap ? all.slice(all.length - cap) : all;
 }
 
+/**
+ * B-137 (AGT-126): the row they pressed stays where it was, whatever loads
+ * above it or arrives below, until they scroll themselves, open another chat,
+ * a navigation of ours takes the view, or this long has passed.
+ */
+export const PRESS_HOLD_MS = 10_000;
+
+/** B-137: a press still holds its row: pressed less than PRESS_HOLD_MS ago and the row is on the page. */
+export function pressHeld(at: number, now: number, connected: boolean): boolean {
+  return connected && now - at >= 0 && now - at < PRESS_HOLD_MS;
+}
+
+/**
+ * B-137: a landing decided while a press holds its row. Opening the chat and
+ * their own send still land; anything else (a fresher page, an arrival, a late
+ * "N new" line) leaves the view where the press put it.
+ */
+export function landingWhileHeld(
+  where: "line" | "end" | "stay",
+  s: { held: boolean; firstShow: boolean; justSent: boolean },
+): "line" | "end" | "stay" {
+  if (!s.held || s.firstShow || s.justSent) return where;
+  return "stay";
+}
+
 /** AGT-22: how long after opening a chat a fresh page's "N new" line still counts as its opening. */
 export const LINE_LATE_MS = 5_000;
 

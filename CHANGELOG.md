@@ -4,7 +4,7 @@
 
 - Back to an agent with new messages, the chat lands on the «N new» line, not its end: the page shown from memory first had no line, and the fresh page that brings it within 5 seconds now still counts as the opening (AGT-22).
 - While you read further up, new messages no longer push what you read off the top of the page: the newest page grows (up to 600 entries) instead of sliding, so it does not jump or open an older window by itself (AGT-54).
-- A folded message you open while the chat still loads stays where you pressed it: the row you pressed is held first while charts and cards above it finish loading, until you scroll (AGT-126).
+- A folded message you open while the chat still loads stays where you pressed it: the row is held in place, whether or not the opening still follows the end, while charts and cards above it finish loading, a fresher page comes in or a message arrives; it lets go when you scroll, open another chat, send, or after 10 seconds (AGT-126).
 
 ## 0.4.2 — 2026-12-02
 
