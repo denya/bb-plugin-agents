@@ -38,6 +38,8 @@ export interface FrontDesk {
   provider?: string | null;
   /** B-165: the turn (entry id or wake key) already sent again on a fallback model after a limit. */
   failoverKey?: string | null;
+  /** AGT-260: the turn whose lost session was replaced once by a fresh one (no loop). */
+  freshKey?: string | null;
 }
 
 /** A model chosen by the user for one message. */

@@ -169,7 +169,7 @@ export async function logTail(file: string, n = 15): Promise<string[]> {
   return rows.slice(-n);
 }
 
-export async function doctorFacts(rt: Runtime): Promise<DoctorFacts> {
+export async function doctorFacts(rt: Runtime, logFile?: string): Promise<DoctorFacts> {
   await rt.ensureContext().catch(() => undefined);
   let providers: DoctorFacts["providers"];
   try {
@@ -272,7 +272,7 @@ export async function doctorFacts(rt: Runtime): Promise<DoctorFacts> {
       reasoning: s.frontDeskReasoning,
       permissionMode: s.frontDeskPermissionMode,
       fromSettings: rt.deskFromSettings,
-      error: rt.deskError,
+      error: rt.deskError ? redact(rt.deskError) : null,
     },
     worker: {
       provider: s.defaultWorkerProvider,
@@ -282,6 +282,6 @@ export async function doctorFacts(rt: Runtime): Promise<DoctorFacts> {
     memory: rt.memory?.status().state ?? "off",
     agentsRoot: { path: redact(root), exists, writable },
     agents,
-    logTail: await logTail(bbRoot),
+    logTail: await logTail(logFile ?? bbRoot),
   };
 }

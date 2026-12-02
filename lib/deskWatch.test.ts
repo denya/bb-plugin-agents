@@ -4,11 +4,23 @@
 // starts over.
 
 import { expect, test } from "bun:test";
-import { DESK_STALL_MS, DESK_START_MS, deskProblemText, diagnoseDesk } from "./deskWatch.ts";
+import {
+  DESK_STALL_MS,
+  DESK_START_MS,
+  deadSession,
+  deskProblemText,
+  diagnoseDesk,
+} from "./deskWatch.ts";
 import { fakeRuntime, userTurn } from "./fakes.ts";
 import type { NoticeEntry } from "./types.ts";
 
 const now = 10_000_000_000;
+/** The runtime's private desk-outcome handler, for the tests below. */
+type OutcomeFn = (slug: string, threadId: string, o: unknown, who: unknown) => Promise<void>;
+const deskOutcome = (rt: unknown): OutcomeFn => {
+  const r = rt as { onFrontDeskOutcome: OutcomeFn };
+  return r.onFrontDeskOutcome.bind(r);
+};
 const ago = (ms: number) => new Date(now - ms).toISOString();
 const thread = (status: string) => ({ status, archivedAt: null, deletedAt: null });
 
@@ -89,7 +101,7 @@ test("Sergey's case end to end: a stuck first turn gets a notice; Retry stops it
     },
   );
   const id = await userTurn(store, "s", "can you spawn new persistent agents?");
-  await store.patch("s", id, { delivery: "pending", sentAt: ago(30 * 60_000) });
+  await store.patch("s", id, { delivery: "pending" });
   // The fake clock: diagnoseDesk reads Date.now(); the message was sent 30 min before it.
   await store.patch("s", id, { sentAt: new Date(Date.now() - 30 * 60_000).toISOString() });
   await store.run("s", () => rt.checkDesk("s"));
@@ -106,5 +118,145 @@ test("Sergey's case end to end: a stuck first turn gets a notice; Retry stops it
   expect(stopped).toEqual(["thr_fd"]);
   expect(spawned).toHaveLength(1);
   expect(store.require("s").agent.frontDesk.threadId).toBe("thr_fd2");
-  rt.dispose?.();
+  rt.dispose();
+});
+
+test("a desk waiting on the user's approval card is not called stalled", () => {
+  const p = diagnoseDesk({
+    entry: { delivery: "sent", ts: ago(40 * 60_000) },
+    threadId: "thr_fd",
+    thread: thread("running"),
+    newestRowAt: now - DESK_STALL_MS * 2,
+    now,
+    awaitingApproval: true,
+  });
+  expect(p).toBeNull();
+});
+
+test("dead sessions found in the clean-install run (02.12) are classified", () => {
+  expect(deadSession("Not logged in · Please run /login")).toBe("login");
+  expect(deadSession("No conversation found with session ID: 1234")).toBe("gone");
+  expect(deadSession("Rate limit reached")).toBeNull();
+  expect(deadSession(null)).toBeNull();
+});
+
+test("clean install: a lost session is replaced once and the message answered by a fresh one", async () => {
+  const stopped: string[] = [];
+  const spawned: unknown[] = [];
+  const { rt, store } = await fakeRuntime(
+    {
+      get: async ({ threadId }: { threadId: string }) => ({
+        id: threadId,
+        status: "idle",
+        archivedAt: null,
+        deletedAt: null,
+        queuedMessageCount: 0,
+      }),
+      stop: async ({ threadId }: { threadId: string }) => {
+        stopped.push(threadId);
+      },
+      spawn: async (input: unknown) => {
+        spawned.push(input);
+        return { id: `thr_new${spawned.length}` };
+      },
+      queuedMessages: { list: async () => [] },
+      events: { list: async () => [] },
+    },
+    {
+      providers: {
+        list: async () => [{ id: "claude-code", available: true, capabilities: null }],
+        models: async () => ({ models: [] }),
+      },
+    },
+  );
+  const id = await userTurn(store, "s", "ау?");
+  const failed = {
+    turnId: "turn_1",
+    status: "failed",
+    text: "",
+    error: "No conversation found with session ID: x",
+    seq: 5,
+  };
+  const call = (o: unknown) =>
+    deskOutcome(rt)("s", "thr_fd", o, {
+      solicited: true,
+      mixed: false,
+      turnEntryId: id,
+    });
+  await store.run("s", () => call(failed));
+  await new Promise((r) => setTimeout(r, 30));
+  expect(stopped).toEqual(["thr_fd"]);
+  expect(spawned).toHaveLength(1);
+  expect(store.view("s").some((e) => e.kind === "notice" && e.level === "error")).toBe(false);
+  // The fresh session failing the same way gets the visible error with a fresh-session Retry.
+  await store.run("s", () =>
+    deskOutcome(rt)(
+      "s",
+      "thr_new1",
+      { ...failed, turnId: "turn_2", seq: 9 },
+      {
+        solicited: true,
+        mixed: false,
+        turnEntryId: id,
+      },
+    ),
+  );
+  const err = store
+    .view("s")
+    .filter((e): e is NoticeEntry => e.kind === "notice" && e.level === "error");
+  expect(err).toHaveLength(1);
+  expect(err[0]?.deskStuck).toBe(true);
+  expect(spawned).toHaveLength(1);
+  rt.dispose();
+});
+
+test("not signed in: the error says where to sign in, and Retry starts a fresh session", async () => {
+  const { rt, store } = await fakeRuntime({
+    get: async () => ({ id: "thr_fd", status: "error", archivedAt: null, deletedAt: null }),
+  });
+  const id = await userTurn(store, "s", "Привет, что ты умеешь?");
+  await store.run("s", () =>
+    deskOutcome(rt)(
+      "s",
+      "thr_fd",
+      {
+        turnId: "t1",
+        status: "failed",
+        text: "",
+        error: "Not logged in · Please run /login",
+        seq: 3,
+      },
+      { solicited: true, mixed: false, turnEntryId: id },
+    ),
+  );
+  const n = store.view("s").find((e): e is NoticeEntry => e.kind === "notice");
+  expect(n?.text).toContain("Sign in to claude-code");
+  expect(n?.deskStuck).toBe(true);
+  rt.dispose();
+});
+
+test("the plugin start does not wait for BB's provider list", async () => {
+  let release: () => void = () => {};
+  const { rt } = await fakeRuntime(
+    {},
+    {
+      providers: {
+        list: () =>
+          new Promise((r) => {
+            release = () => r([{ id: "claude-code", available: true }]);
+          }),
+        models: async () => ({ models: [{ model: "m1", isDefault: true }] }),
+      },
+    },
+  );
+  rt.settings.frontDeskProvider = "";
+  rt.settings.frontDeskModel = "";
+  const t0 = Date.now();
+  rt.refreshDeskInBackground(2, 10);
+  expect(Date.now() - t0).toBeLessThan(50);
+  await new Promise((r) => setTimeout(r, 20));
+  release();
+  await new Promise((r) => setTimeout(r, 20));
+  expect(rt.settings.frontDeskProvider).toBe("claude-code");
+  rt.dispose();
 });
