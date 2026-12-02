@@ -4875,6 +4875,7 @@ export function crashVerdict(
   conf: Conf,
   who: () => Who | null,
   env: Record<string, string | undefined> = {},
+  coarse = false,
 ): string | null {
   let w: Who | null = null;
   try {
@@ -4885,6 +4886,7 @@ export function crashVerdict(
   let bans: Ban[] = [];
   let tamper = false;
   try {
+    if (coarse) throw new Error("coarse");
     // Tier 1: the targets still parse (the throw came from the lookup or a verdict).
     const flat = (ts: Target[]): Target[] =>
       ts.flatMap((t) => (t.kind === "read" ? flat(t.ordinary ?? []) : [t]));
@@ -4927,6 +4929,8 @@ export function crashVerdict(
 }
 
 /** One hook run: exit code and what goes to stdout and stderr (the tests call it). */
+export const LONG_COMMAND = 64 * 1024;
+
 export function runHook(
   raw: string,
   env: Record<string, string | undefined>,
@@ -4971,6 +4975,17 @@ export function runHook(
     } catch {}
     if (w && !w.agent && !w.routineOrigin) return { code: 0 };
     return { code: 2, err: "Denied by protect-plugin: unreadable hook input." };
+  }
+  // Security on c5267882 (low): a very long command (over 64 KB) would outrun the
+  // hook's timeout; it is read by the coarse classifier (bans and the hook's words).
+  if (String(input.tool_input?.command ?? "").length > LONG_COMMAND) {
+    let why: string | null;
+    try {
+      why = crashVerdict(input, conf, who, env, true);
+    } catch {
+      why = "the hook could not read this call; write it more simply";
+    }
+    return why ? { code: 2, err: `Denied by protect-plugin: ${why}` } : { code: 0 };
   }
   let res: ReturnType<typeof decision>;
   try {
