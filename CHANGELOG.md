@@ -20,6 +20,7 @@
 
 ## 0.4.1 — bugfix (unreleased)
 
+- Chat polish (AGT-121): the line under a result (model · time · ⋯) is no longer dimmed to 60 %, so it reads on a phone; a message from another thread shows without BB's «[bb message from thread:…]» line; the agents list, the chat and the message stacks use one clock (24-hour «09:05» or 12-hour «9:05 PM», as the browser counts); «· reply to check» goes once you have replied.
 - Friction (AGT-122): Escape in the message box no longer leaves Agents (it drops a reply, and that is all); a Retry that fails again adds a line with its attempt instead of leaving the old one; after Delete the agents list says so and offers Restore in the page, instead of a console command.
 - Workers put a short result (a shopping list, a table, a few facts) in the chat, fit for a phone, instead of a page or an R2 link; a page or file is only for a long report, with one line saying what is in it (AGT-154).
 - A worker's native question (AskUserQuestion and the like) no longer raises a yellow card: the plugin answers it once per run with «end with STATUS: question», so the question comes to the chat as one line. A second one in the same run, a plugin's card or a question in your own thread still shows as before (AGT-61).

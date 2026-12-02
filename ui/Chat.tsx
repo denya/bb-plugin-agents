@@ -55,7 +55,7 @@ import {
 } from "../lib/chatScroll.ts";
 import { shownLevel } from "../lib/handoffPlan.ts";
 import type { TaskView } from "../lib/ops.ts";
-import { answeredAsks, peerFold, peerSummary } from "../lib/peerLine.ts";
+import { answeredAsks, peerFold, peerSummary, withoutBbPrefix } from "../lib/peerLine.ts";
 import { chatLang, groupStacks, type StackItem, stackOpen } from "../lib/peerStack.ts";
 import { settledLabel } from "../lib/questions.ts";
 import { SWIPE_REPLY_PX, swipeAxis, swipeOffset } from "../lib/reply.ts";
@@ -368,6 +368,8 @@ function UserMessage({
   // Only a message from another agent's thread can be unread; the user's own never.
   const fromElsewhere = entry.sender.kind !== "user";
   const swipe = useSwipeReply(onReply);
+  // AGT-121: a thread's message shows without BB's «[bb message from thread:…]» line.
+  const shownText = entry.sender.kind === "agent-thread" ? withoutBbPrefix(entry.text) : entry.text;
   // The user's own words sit on their side, in their bubble. A message another
   // agent, another thread or the command line wrote is an incoming one: on the
   // other side, outlined, with a line saying where it came from. It must
@@ -399,14 +401,14 @@ function UserMessage({
                 <QuoteBlock by={quote.by} text={quote.text} onClick={onQuote} />
               </div>
             ) : null}
-            {entry.text}
+            {shownText}
           </div>
           <ActionBar
             align={fromElsewhere ? "left" : "right"}
             anchor={fromElsewhere ? "left" : "right"}
             starred={starred}
             onStar={onStar}
-            onCopy={() => void copyToClipboard({ text: entry.text })}
+            onCopy={() => void copyToClipboard({ text: shownText })}
             onReply={onReply}
           />
         </div>
@@ -1327,6 +1329,12 @@ export function AgentChat({
     const m = new Map<string, string>();
     for (const e of entries) if (e.kind === "task") m.set(e.task, e.id);
     return m;
+  }, [entries]);
+  // AGT-121: when the user last wrote; a «reply to check» before that was answered.
+  const lastUserTs = useMemo(() => {
+    let ts = "";
+    for (const e of entries) if (e.kind === "user" && e.sender.kind === "user") ts = e.ts;
+    return ts;
   }, [entries]);
   // AGT-127: a question card is drawn by its own branch, so it never carries «· closed».
   const lastCardOfTask = useMemo(() => lastMessageCardOfTask(entries), [entries]);
@@ -2299,7 +2307,9 @@ export function AgentChat({
       if (isMessageTask(e)) {
         const suffix =
           e.event === "review"
-            ? " · reply to check"
+            ? latest && e.ts > lastUserTs
+              ? " · reply to check"
+              : ""
             : e.event === "failed"
               ? " · failed"
               : e.event === "needs_you" && e.needsType !== "question"
@@ -2315,7 +2325,7 @@ export function AgentChat({
         // The task's last card says it was closed: its "closed" line itself is hidden.
         const closedHere = !link && task?.state === "closed" && lastCardOfTask.get(e.task) === e.id;
         const footer = link ? (
-          <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-muted-foreground opacity-60 transition-opacity group-focus-within/msg:opacity-100 group-hover/msg:opacity-100">
+          <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-muted-foreground">
             <button
               type="button"
               className="rounded px-1 hover:bg-state-hover hover:text-foreground"
@@ -2334,7 +2344,7 @@ export function AgentChat({
             <span className="whitespace-nowrap">· {timeLabel(e.ts)}</span>
           </div>
         ) : (
-          <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-muted-foreground opacity-60 transition-opacity group-focus-within/msg:opacity-100 group-hover/msg:opacity-100">
+          <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-muted-foreground">
             {e.model ? <span className="whitespace-nowrap">{e.model}</span> : null}
             {task?.matter ? (
               // B-176: a long matter title is cut, never broken inside the other items.

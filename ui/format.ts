@@ -1,5 +1,6 @@
 // Small display helpers shared by the page components.
 
+import { clockLabel } from "../lib/agentOrder.ts";
 import type { PublicEntry, TaskEntry } from "../lib/types.ts";
 
 export function decodeSlug(subPath: string): string {
@@ -40,9 +41,7 @@ export function dayLabel(iso: string): string {
 
 export function timeLabel(iso: string): string {
   const d = new Date(iso);
-  return Number.isNaN(d.getTime())
-    ? ""
-    : d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+  return Number.isNaN(d.getTime()) ? "" : clockLabel(d);
 }
 
 /**
