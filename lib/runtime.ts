@@ -4927,6 +4927,8 @@ export class Runtime {
           text: "could not start",
         });
         await returnForEnded(this, slug, task, "could not start");
+        // AGT-36 (L6): a routine run that never started counts toward its errors in a row.
+        if (task.routine && this.onRoutineSettled) await this.onRoutineSettled(slug, task);
         notes.push(`«${task.title}» could not start`);
       }
     }
@@ -4969,6 +4971,9 @@ export class Runtime {
     await this.drain(slug);
     await this.drainOutbox(slug, false);
     if (full) notes.push(...(await this.strayThreads(slug)));
+    // AGT-36 (L8): chat lines that did not parse at load were skipped.
+    const skipped = this.store.skippedBySlug.get(slug) ?? 0;
+    if (full && skipped) notes.push(`${skipped} broken chat line(s) skipped at load`);
     this.signal(slug, "reconcile");
     return notes;
   }

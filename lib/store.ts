@@ -286,6 +286,8 @@ export class Store {
 
   /** Corrupt chat lines skipped while loading (reported by doctor). */
   skippedLines = 0;
+  /** AGT-36 (L8): the same, per agent, for the doctor's notes. */
+  readonly skippedBySlug = new Map<string, number>();
   /** State files that did not parse and were moved aside while loading (reported by doctor). */
   readonly quarantined: string[] = [];
   /**
@@ -515,7 +517,10 @@ export class Store {
       schema: 1,
       tasks: [],
     };
+    const skippedBefore = this.skippedLines;
     const chat = await this.loadChat(join(dir, "chat.jsonl"));
+    if (this.skippedLines > skippedBefore)
+      this.skippedBySlug.set(slug, this.skippedLines - skippedBefore);
     const keys = new Set<string>();
     let maxNum = 0;
     for (const line of chat) {

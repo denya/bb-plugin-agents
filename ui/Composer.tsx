@@ -247,16 +247,19 @@ export function Composer({
   // "@" opens the list of agents this one may ask.
   const { data: agentsData } = useAgents();
   const mention = /(^|\s)@([^\s@]*)$/.exec(text);
-  const mentionable = mention
-    ? (agentsData?.agents ?? []).filter(
-        (a) =>
-          a.slug !== slug &&
-          !a.archived &&
-          a.mayBeAsked &&
-          a.testAgent === !!agentsData?.agents.find((x) => x.slug === slug)?.testAgent &&
-          a.name.toLowerCase().startsWith((mention[2] ?? "").toLowerCase()),
-      )
-    : [];
+  const me = agentsData?.agents.find((x) => x.slug === slug);
+  // AGT-36 (L14): an agent with asking switched off is offered no one to ask.
+  const mentionable =
+    mention && me?.mayAsk !== false
+      ? (agentsData?.agents ?? []).filter(
+          (a) =>
+            a.slug !== slug &&
+            !a.archived &&
+            a.mayBeAsked &&
+            a.testAgent === !!me?.testAgent &&
+            a.name.toLowerCase().startsWith((mention[2] ?? "").toLowerCase()),
+        )
+      : [];
   const insertMention = (name: string) => {
     // Only a transcript may trigger a waiting voice send.
     voiceSend.current = null;
@@ -359,6 +362,8 @@ export function Composer({
 
   // The key of a send that failed, with its text: sending the same text again
   // reuses it, so a send the server took before its answer was lost is not doubled.
+  // AGT-36: the same text with other files or another reply is a new message
+  // (the server returns the first one for a key it has seen).
   const failedSend = useRef<{ body: string; key: string } | null>(null);
   const send = async () => {
     // One message per tap: a touch send on lift and a late click, or Enter
@@ -374,7 +379,13 @@ export function Composer({
     const attachments = files;
     const target = reply;
     const chosen = pick;
-    const clientKey = failedSend.current?.body === body ? failedSend.current.key : randomKey();
+    const sameAs = JSON.stringify([
+      body,
+      attachments,
+      target?.ref ?? null,
+      target?.entryId ?? null,
+    ]);
+    const clientKey = failedSend.current?.body === sameAs ? failedSend.current.key : randomKey();
     failedSend.current = null;
     collapseNext.current = true;
     onSend?.();
@@ -393,7 +404,7 @@ export function Composer({
         pick: chosen,
       });
     } catch (err) {
-      failedSend.current = { body, key: clientKey };
+      failedSend.current = { body: sameAs, key: clientKey };
       onSendFailed?.();
       // Nothing is lost: the text comes back, ahead of anything typed since.
       if (!mounted.current) {
