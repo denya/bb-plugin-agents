@@ -1424,6 +1424,9 @@ export class Runtime {
     if (want === was) return;
     const old = fd.threadId;
     this.dropFrontDesk(slug);
+    // AGT-51: remembered, so archiving the agent archives it too.
+    const agent = this.store.require(slug).agent;
+    agent.retiredDesks = [...new Set([...(agent.retiredDesks ?? []), old])];
     await this.store.saveAgent(slug);
     await this.store.appendLog(slug, `new session on ${want} (was ${was}, thread ${old})`);
   }

@@ -602,8 +602,17 @@ export async function archiveAgent(
     await rt.store.saveTasks(slug);
     await rt.store.saveAgent(slug);
     const kept: Array<{ title: string; path: string; reason: string }> = [];
-    const fd = record.agent.frontDesk.threadId;
-    if (fd) {
+    // AGT-51: the current front desk and those a provider switch left behind.
+    const desks = [
+      ...new Set(
+        [record.agent.frontDesk.threadId, ...(record.agent.retiredDesks ?? [])].filter(
+          (x): x is string => !!x,
+        ),
+      ),
+    ];
+    const archivedDesks: string[] = [];
+    for (const fd of desks) {
+      const keptBefore = kept.length;
       const desc = await rt.sdk.threads.experimental_listDescendants({
         threadIds: [fd],
         includeHidden: true,
@@ -621,9 +630,10 @@ export async function archiveAgent(
           kept.push({ title, path: check.path ?? "", reason: check.reason });
         }
       }
-      if (kept.length === 0) {
+      if (kept.length === keptBefore) {
         try {
           await rt.sdk.threads.archive({ threadId: fd });
+          archivedDesks.push(fd);
         } catch (err) {
           kept.push({
             title: "agent threads",
@@ -633,6 +643,9 @@ export async function archiveAgent(
         }
       }
     }
+    const left = (record.agent.retiredDesks ?? []).filter((id) => !archivedDesks.includes(id));
+    if (left.length) record.agent.retiredDesks = left;
+    else delete record.agent.retiredDesks;
     record.agent.archivedAt = new Date().toISOString();
     await rt.store.saveAgent(slug);
     await rt.store.appendLog(

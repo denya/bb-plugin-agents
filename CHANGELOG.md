@@ -16,6 +16,8 @@
   and only while they still match, word for word and to the minute, a real
   message of the user in the chat of an agent of that request; an agent's
   paraphrase or a changed quote never counts (AGT-206).
+- Archiving an agent also archives the front-desk threads an earlier switch
+  of its model's provider left behind (AGT-51).
 - A closed work whose last card is a question card still shows «· closed» on
   its last message card (AGT-127).
 - The same follow-up told to a worker twice within two minutes (a tool call
