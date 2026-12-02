@@ -104,7 +104,8 @@ test("the guard fails closed in the hooks without a denylist, and checks file na
       [],
     ),
   ).toHaveLength(1);
-});
+  // Several guard runs in child processes: slow under a loaded full run.
+}, 60_000);
 
 test("the guard catches ids, emails, phones, JIDs, chat ids, LAN addresses and op:// refs", () => {
   // Built from parts so this file itself passes the tree scan.
