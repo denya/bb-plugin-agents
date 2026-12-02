@@ -5,6 +5,9 @@
 // 0.3.2: for routine lineage it also names the folders bound
 // to the routine's agent (canonical), where that work may change code.
 
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import {
   boundFolders,
   routineLineage,
@@ -102,12 +105,81 @@ export type DeepAgent = ThreadAgent & {
   unresolvedBy?: "error" | "loop" | "depth";
 };
 
-/** Parent of a thread as BB reports it; throws when BB does not answer. */
-async function parentOf(rt: Runtime, id: string): Promise<string | null> {
-  const t = (await rt.sdk.threads.get({ threadId: id })) as {
-    parentThreadId?: string | null;
-  } | null;
-  return t?.parentThreadId ?? null;
+type ThreadInfo = {
+  parentThreadId?: string | null;
+  sourceThreadId?: string | null;
+  originKind?: string | null;
+  createdAt?: number | null;
+};
+
+/**
+ * The thread a thread's work comes from, as BB reports it: its parent, or for a fork
+ * its source (Architect on 2b46988c, finding 5: a fork of agent work is agent work).
+ * Throws when BB does not answer.
+ */
+async function parentOf(rt: Runtime, id: string): Promise<{ up: string | null; t: ThreadInfo }> {
+  const t = ((await rt.sdk.threads.get({ threadId: id })) ?? {}) as ThreadInfo;
+  const up = t.parentThreadId || (t.originKind === "fork" ? t.sourceThreadId : null) || null;
+  return { up, t };
+}
+
+/** Where the protect hook records threads agent work started (its whoDir/spawned). */
+export const SPAWN_DIR = join(homedir(), ".bb", "protect-plugin-who", "spawned");
+/** How long after the hook's record a started thread may claim it. */
+const SPAWN_CLAIM_MS = 120_000;
+const ID = /^thr_[A-Za-z0-9]{4,40}$/;
+
+/**
+ * Architect on 2b46988c (finding 5): the agent thread that started this root thread
+ * outside its lineage (a fork of another thread, env -u BB_THREAD_ID bb thread new),
+ * from the hook's records: a record made at most SPAWN_CLAIM_MS before the thread
+ * was created, of the same kind (and fork source). The first thread to match claims
+ * the record for good; null when none.
+ */
+export function spawnedBy(id: string, t: ThreadInfo, dir = SPAWN_DIR): string | null {
+  if (!dir || !ID.test(id)) return null;
+  const claims = join(dir, "claims");
+  try {
+    const c = JSON.parse(readFileSync(join(claims, `${id}.json`), "utf8")) as { by?: unknown };
+    if (typeof c.by === "string" && ID.test(c.by)) return c.by;
+  } catch {}
+  const created = typeof t.createdAt === "number" ? t.createdAt : null;
+  if (created === null || t.parentThreadId) return null;
+  let best: { file: string; by: string; gap: number } | null = null;
+  let files: string[] = [];
+  try {
+    files = readdirSync(dir).filter((f) => f.endsWith(".json"));
+  } catch {
+    return null;
+  }
+  for (const f of files) {
+    try {
+      const n = JSON.parse(readFileSync(join(dir, f), "utf8")) as {
+        by?: unknown;
+        at?: unknown;
+        kind?: unknown;
+        source?: unknown;
+      };
+      if (typeof n.by !== "string" || !ID.test(n.by) || n.by === id || typeof n.at !== "number")
+        continue;
+      if (created - n.at > 24 * 3600_000) {
+        rmSync(join(dir, f), { force: true });
+        continue;
+      }
+      const gap = created - n.at;
+      if (gap < -5_000 || gap > SPAWN_CLAIM_MS) continue;
+      const fork = t.originKind === "fork";
+      if (n.kind === "fork" ? !fork || (n.source && n.source !== t.sourceThreadId) : fork) continue;
+      if (!best || Math.abs(gap) < Math.abs(best.gap)) best = { file: f, by: n.by, gap };
+    } catch {}
+  }
+  if (!best) return null;
+  try {
+    mkdirSync(claims, { recursive: true, mode: 0o700 });
+    writeFileSync(join(claims, `${id}.json`), JSON.stringify({ by: best.by }), { mode: 0o600 });
+    rmSync(join(dir, best.file), { force: true });
+  } catch {}
+  return best.by;
 }
 
 /**
@@ -120,7 +192,11 @@ async function parentOf(rt: Runtime, id: string): Promise<string | null> {
  * A failed lookup, a cycle or a chain deeper than DEEP_LIMIT is routine work with no
  * grants (the three bans and the tamper zone only), never "no bans", never "block all".
  */
-export async function threadAgentDeep(rt: Runtime, threadId: string): Promise<DeepAgent> {
+export async function threadAgentDeep(
+  rt: Runtime,
+  threadId: string,
+  spawnDir = SPAWN_DIR,
+): Promise<DeepAgent> {
   const own = threadAgent(rt, threadId);
   if (own.agent || own.routineOrigin) return own;
   const unresolved = (by: "error" | "loop" | "depth"): DeepAgent => ({
@@ -138,11 +214,15 @@ export async function threadAgentDeep(rt: Runtime, threadId: string): Promise<De
   for (let d = 0; d < DEEP_LIMIT; d++) {
     seen.add(id);
     let up: string | null;
+    let t: ThreadInfo;
     try {
-      up = await parentOf(rt, id);
+      ({ up, t } = await parentOf(rt, id));
     } catch {
       return unresolved("error");
     }
+    // A thread with no parent the hook saw agent work start (finding 5: a fork of the
+    // user's thread, env -u BB_THREAD_ID bb thread new): that work is its origin.
+    if (!t.parentThreadId) up = spawnedBy(id, t, spawnDir) ?? up;
     if (!up) return own;
     if (seen.has(up)) return unresolved("loop");
     const who = threadAgent(rt, up);
