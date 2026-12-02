@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.4 — 2026-12-02
+
+- Hotfix (AGT-224): a scheduled routine now has the rights its agent has on your direct request. The protect hook had denied every routine tool outside a read-and-draft list, so a browser routine could read a page but not open a site, log in through 1Password or click (02.12). Now a routine run opens sites, logs in, clicks, fills forms, runs scripts and uses the agent's tools like direct work; read cards and approval cards take the same path as direct work. Still never without your yes: a message to another person (Telegram, WhatsApp, Gmail sends, posts, replies, shares, invites, comments, mail, messaging APIs, gh writes, package publish) and deleting your data through a tool. Kept: the plugin, agents and config folders stay closed to agents off the plugin team, and no scripts outside the sandbox.
+- AGT-213: an agent creates a new agent when you tell it to: `bb agents create` runs from an agent's front desk and its direct work (not from routine runs), and takes `--section` and `--emoji`.
+
 ## 0.4.3 — 2026-12-02
 
 - AGT-211: a routine run reads its owner's message sources. The protect hook lets routine work run `sqlite3 -readonly -safe` on the Telegram archives of the setting `telegramArchives` (one SELECT/WITH query in quotes, no -init/-cmd/-A, ATTACH, VACUUM INTO, file functions, quoted or bracketed identifiers or comments; Security's re-check), `gws gmail` reads (messages/threads get and list, labels, history) and Telegram `search_global` and other plain reads, and approves them outright so Claude Code's own prompt cannot deny them; sends, edits, deletes, mark-read and gws writes stay denied. `bb agents thread-agent` names the archives (`readArchives`).
