@@ -527,6 +527,8 @@ export async function forThreads(rt: Runtime, threadIds: readonly string[]) {
       hereWorking: boolean;
       /** The agent whose work thread this is (a task's worker), or null. */
       worker: { slug: string; name: string } | null;
+      /** AGT-321: BB keeps it out of its list (visibility hidden). */
+      hidden: boolean;
     }
   > = {};
   const owners = workerOwners(rt);
@@ -553,6 +555,7 @@ export async function forThreads(rt: Runtime, threadIds: readonly string[]) {
       // AGT-299: every thread the plugin made for an agent (its chat and work
       // threads, also those whose task left the list) names the agent.
       worker: workerOf(rt, owners.get(id) ?? rt.roles.get(id)?.slug),
+      hidden: !!t?.visibility && t.visibility !== "visible",
     };
   }
   return out;

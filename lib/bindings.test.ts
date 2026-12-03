@@ -294,6 +294,8 @@ test("AGT-299: an agent's chat and its work threads name the agent, hidden or no
   expect(rows.thr_chat?.worker).toEqual({ slug: "t", name: "Tess" });
   expect(rows.thr_old_work?.worker).toEqual({ slug: "t", name: "Tess" });
   expect(rows.thr_other?.worker).toBeNull();
+  // AGT-321: the row says the thread is hidden, for the Move to section entry.
+  expect(rows.thr_chat?.hidden).toBe(true);
 });
 
 test("AGT-299/300: the sidebar asks for hidden plugin threads; agent threads get a Move entry", () => {

@@ -103,10 +103,11 @@ export const threadAgentAction: PluginThreadActionRegistration<ActionData> = {
 
 function useSectionData({ threadIds }: { threadIds: readonly string[] }) {
   const rows = useThreadRows(threadIds);
-  const sidebar = useSidebarThreads();
+  // AGT-321: whether a thread is hidden comes with its row from the server; the
+  // sidebar list did not carry it for the open thread's header menu.
+  const sections = useSidebarThreads().sections;
   const sdk = useSdk();
-  const hidden = new Set(sidebar.threads.filter((t) => t.isHidden).map((t) => t.id));
-  return { rows, sections: sidebar.sections, hidden, sdk };
+  return { rows, sections, sdk };
 }
 type SectionData = ReturnType<typeof useSectionData>;
 const NO_SECTION = "__threads";
@@ -130,7 +131,7 @@ export const threadSectionAction: PluginThreadActionRegistration<SectionData> = 
         run: () => {},
       };
     // A shown top-level thread has BB's own entry.
-    if (!data.hidden.has(thread.id)) return null;
+    if (!row.hidden) return null;
     const here = thread.pinnedAt === null ? thread.sectionId : undefined;
     return {
       label: "Move to section",
