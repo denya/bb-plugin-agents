@@ -68,6 +68,38 @@ export async function deleteAgent(rt: Runtime, slug: string): Promise<{ deleted:
   });
 }
 
+/** Why a slug cannot be deleted now, or null when it can. */
+export function deleteBlocker(rt: Runtime, slug: string): string | null {
+  const record = rt.store.get(slug);
+  if (!record) return rt.store.deleted().includes(slug) ? "already deleted" : "no such agent";
+  if (!record.agent.archivedAt) return "not archived";
+  if (record.tasks.tasks.some((t) => t.state === "running" || t.state === "starting"))
+    return "work still running";
+  return null;
+}
+
+/**
+ * AGT-323: several agents in one call, all or none. Every slug is checked first;
+ * if any fails, nothing is deleted and the failures come back.
+ */
+export async function deleteAgents(
+  rt: Runtime,
+  slugs: string[],
+): Promise<{ deleted: string[]; refused: { slug: string; reason: string }[] }> {
+  const unique = [...new Set(slugs)];
+  const refused = unique.flatMap((slug) => {
+    const reason = deleteBlocker(rt, slug);
+    return reason ? [{ slug, reason }] : [];
+  });
+  if (refused.length) return { deleted: [], refused };
+  const deleted: string[] = [];
+  for (const slug of unique) {
+    await deleteAgent(rt, slug);
+    deleted.push(slug);
+  }
+  return { deleted, refused };
+}
+
 export async function listDeleted(rt: Runtime): Promise<DeletedAgent[]> {
   const out: DeletedAgent[] = [];
   for (const slug of rt.store.deleted()) {

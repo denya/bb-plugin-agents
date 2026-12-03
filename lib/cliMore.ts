@@ -10,6 +10,7 @@ import { mayCopy } from "./artifacts.ts";
 import { askText, isTainted } from "./ask.ts";
 import { listForAgent, setProject, setThread, setTrusted } from "./bindings.ts";
 import { commentOnCard } from "./cardComment.ts";
+import { deleteAgents, listDeleted, restoreAgent } from "./deepArchive.ts";
 import { superDelegatesOf, superOver } from "./delegate.ts";
 import { doctorFacts, doctorText } from "./doctor.ts";
 import {
@@ -1393,6 +1394,66 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
             });
           throw err;
         }
+      },
+    }),
+    // AGT-323 (owner 03.12): delete and restore are reversible (restore brings the
+    // agent back), so not one of the three bans (§18); no plugin-thread guard.
+    delete: cliCommand({
+      summary:
+        "Delete archived agents: hidden everywhere, kept on disk (undo: restore). Several slugs: all or none",
+      positionals: [
+        { name: "slugs", description: "Slugs of archived agents", required: true, variadic: true },
+      ],
+      options: { json },
+      run: async ({ positionals, options }) => {
+        const res = await deleteAgents(rt, positionals.slugs.map(String));
+        if (res.refused.length)
+          throw new PluginCliError(
+            `Nothing deleted. ${res.refused.length} cannot be deleted: ${res.refused.map((r) => `${r.slug} (${r.reason})`).join(", ")}.`,
+            {
+              code: res.refused.every(
+                (r) => r.reason === "no such agent" || r.reason === "already deleted",
+              )
+                ? "agent_not_found"
+                : "usage",
+              hint: "Archive an agent first; see `bb agents list` and `bb agents deleted`.",
+            },
+          );
+        const n = res.deleted.length;
+        return out(
+          options.json,
+          res,
+          `Deleted ${n}: ${res.deleted.join(", ")}. Undo: bb agents restore <slug>`,
+        );
+      },
+    }),
+    deleted: cliCommand({
+      summary: "List deleted agents (deep archive)",
+      options: { json },
+      run: async ({ options }) => {
+        const list = await listDeleted(rt);
+        return out(
+          options.json,
+          { agents: list },
+          list.length
+            ? list.map((a) => `${a.slug}  ${a.name}  deleted ${a.deletedAt ?? "?"}`).join("\n")
+            : "No deleted agents.",
+        );
+      },
+    }),
+    restore: cliCommand({
+      summary: "Bring a deleted agent back (it returns archived; unarchive it in the app)",
+      positionals: [{ name: "slug", description: "Slug of a deleted agent", required: true }],
+      options: { json },
+      run: async ({ positionals, options }) => {
+        const slug = String(positionals.slug);
+        if (!rt.store.deleted().includes(slug))
+          throw new PluginCliError(`No deleted agent "${slug}".`, {
+            code: "agent_not_found",
+            hint: "Run `bb agents deleted`.",
+          });
+        const res = await restoreAgent(rt, slug);
+        return out(options.json, res, `Restored «${res.name}» as archived.`);
       },
     }),
     "card-comment": cliCommand({
