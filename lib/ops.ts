@@ -73,6 +73,9 @@ export interface AgentSummary {
   ownModel: boolean;
   /** AGT-310: the model its workers run on: its own, or the plugin default worker model. */
   workerModel: { providerId: string; model: string; reasoningLevel: string };
+  /** AGT-308: the agent's own parallel-worker limit (null = plugin default) and the one in force. */
+  maxWorkers: number | null;
+  workerLimit: number;
   /** AGT-310: the agent has its own worker model (agent.json workerModel). */
   ownWorkerModel: boolean;
   hindsightSync: boolean;
@@ -156,6 +159,8 @@ export function summarize(rt: Runtime, slug: string): AgentSummary {
     ownModel: record.agent.model !== null,
     workerModel: workerModelOf(rt, record.agent),
     ownWorkerModel: !!record.agent.workerModel,
+    maxWorkers: record.agent.maxWorkers ?? null,
+    workerLimit: rt.maxWorkersFor(slug),
     hindsightSync: record.agent.hindsightSync,
     activity: activityOf(rt, slug),
     mayAsk: record.agent.mayAsk !== false,
@@ -272,6 +277,8 @@ export interface AgentUpdate {
   model?: { provider?: string; model: string; reasoning: string } | null | undefined;
   /** AGT-310: the agent's worker model; null = the plugin default. */
   workerModel?: { provider?: string; model: string; reasoning?: string } | null | undefined;
+  /** AGT-308: parallel workers 1–10; null = the plugin default. */
+  maxWorkers?: number | null | undefined;
   hindsightTags?: string[] | undefined;
   hindsightSync?: boolean | undefined;
   mayAsk?: boolean | undefined;
@@ -475,6 +482,11 @@ export async function updateAgent(rt: Runtime, input: AgentUpdate): Promise<Agen
     if (input.hindsightTags !== undefined) {
       a.hindsightTags = input.hindsightTags.slice(0, 5);
     }
+    let limitChanged = false;
+    if (input.maxWorkers !== undefined && input.maxWorkers !== (a.maxWorkers ?? null)) {
+      a.maxWorkers = input.maxWorkers;
+      limitChanged = true;
+    }
     if (input.mayAsk !== undefined) a.mayAsk = input.mayAsk;
     if (input.mayBeAsked !== undefined) a.mayBeAsked = input.mayBeAsked;
     if (input.quietTest === true) a.quietTest = true;
@@ -526,6 +538,8 @@ export async function updateAgent(rt: Runtime, input: AgentUpdate): Promise<Agen
     if (seedChanged) a.seedDirty = a.frontDesk.threadId !== null;
     await rt.store.saveAgent(input.slug);
     if (seedChanged) await rt.rebuildSeed(input.slug);
+    // AGT-308: a raised limit starts waiting work now.
+    if (limitChanged) await rt.drain(input.slug);
     rt.signal(input.slug, "updated");
     return summarize(rt, input.slug);
   });

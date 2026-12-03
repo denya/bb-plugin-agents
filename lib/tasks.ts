@@ -70,12 +70,21 @@ import {
 import { maskSecrets, scrub } from "./scrub.ts";
 import { resolveSidebarSection, showInSection } from "./sidebarSection.ts";
 import { mattersTable, openMatters, recentTable, recentTasks, taskTable } from "./stateblock.ts";
-import { close, requeue, revive, reviveForFollowup, stopLive, stopUnstarted } from "./taskLife.ts";
+import {
+  close,
+  requeue,
+  revivable,
+  revive,
+  reviveForFollowup,
+  stopLive,
+  stopUnstarted,
+} from "./taskLife.ts";
 import {
   charCount,
   LIMITS,
   type NoteKind,
   notesLimitOf,
+  type PendingTell,
   type Task,
   type TaskKind,
   type Where,
@@ -804,7 +813,9 @@ export async function startTask(
       `${MAX_QUEUED} tasks already wait in this agent's queue: answer the user now, and start more work when one of them finishes.`,
     );
   record.tasks.tasks.push(task);
-  if (rt.liveCount(slug) >= rt.maxWorkersFor(slug)) {
+  // AGT-308 (D-041): the user's own message starts its work at once, whatever the
+  // limit; work an agent, a routine or a wake starts waits for a free slot.
+  if (!userTurn(rt, slug) && atLimit(rt, slug)) {
     await rt.store.saveTasks(slug);
     await rt.append(slug, {
       kind: "task",
@@ -987,7 +998,7 @@ async function tellTaskInner(
   const unknownFiles = (args.attachments ?? []).filter((h) => !records.has(h));
   if (unknownFiles.length)
     throw new Error(`Unknown attachment handle(s): ${unknownFiles.join(", ")}.`);
-  const files = (args.attachments ?? []).flatMap((h) => {
+  let files = (args.attachments ?? []).flatMap((h) => {
     const rec = records.get(h);
     return rec ? [{ type: rec.type, path: rec.path, sourceProjectId: rec.sourceProjectId }] : [];
   });
@@ -1018,7 +1029,7 @@ async function tellTaskInner(
       "",
     );
   task.language = agentLanguage(rt, slug, args.message);
-  const text = `${args.message}${args.chain ? `\n\n${CHAIN_BRIEF_LINE}` : ""}\n\n${tail.join("\n")}`;
+  let text = `${args.message}${args.chain ? `\n\n${CHAIN_BRIEF_LINE}` : ""}\n\n${tail.join("\n")}`;
   const setChain = () => {
     if (args.chain === true) task.chain = newChain(task);
     else if (args.chain === false) task.chain = null;
@@ -1073,6 +1084,20 @@ async function tellTaskInner(
       state: task.state,
       note: `The same message reached this work ${Math.round(repeatMs / 1000)} s ago; it was not sent again.`,
     };
+  // AGT-308 (D-041): an agent's follow-up to idle work waits while the agent's
+  // workers are at the limit; drain sends it when a slot frees. The user's never waits.
+  if (!userTurn(rt, slug) && revivable(task) && atLimit(rt, slug)) {
+    grant();
+    setChain();
+    holdTell(rt, slug, task, text, files);
+    task.lastInstruction = args.message;
+    task.lastInstructionAt = new Date().toISOString();
+    await rt.store.saveTasks(slug);
+    await heldNotice(rt, slug, task);
+    return { state: task.state, note: HELD_NOTE };
+  }
+  // A follow-up held earlier goes first, in the same send.
+  ({ text, files } = withHeld(task, text, files));
   // Every send names the model, because a model passed once stays the
   // thread's model. A pick on the worker's provider applies to this follow-up only.
   const pick = rt.store.require(slug).agent.frontDesk.turnPick;
@@ -1114,6 +1139,102 @@ async function tellTaskInner(
     : { state: task.state };
 }
 
+// ----- AGT-308 (D-041): the worker limit binds agents' work, never the user's -----
+
+type HeldFile = PendingTell["files"][number];
+
+/** The running desk turn is the user's own message (exchange.ts turnOrigin). */
+function userTurn(rt: Runtime, slug: string): boolean {
+  return turnOrigin(rt, slug) === "user";
+}
+
+function atLimit(rt: Runtime, slug: string): boolean {
+  return rt.liveCount(slug) >= rt.maxWorkersFor(slug);
+}
+
+export const HELD_NOTE =
+  "This agent's workers are at its limit: the follow-up waits and reaches the worker when a slot frees. Tell the user it waits, not that it was sent.";
+
+/** Keeps an agent's follow-up on the task; a newer one is appended, never dropped. */
+function holdTell(rt: Runtime, slug: string, task: Task, text: string, files: HeldFile[]): void {
+  const e = turnEntry(rt, slug);
+  const from = e?.sender.kind === "agent" ? e.sender.slug : slug;
+  const prev = task.pendingTell;
+  task.pendingTell = {
+    text: prev ? `${prev.text}\n\n---\n\n${text}` : text,
+    files: [...(prev?.files ?? []), ...files],
+    from,
+    at: new Date().toISOString(),
+  };
+}
+
+async function heldNotice(rt: Runtime, slug: string, task: Task): Promise<void> {
+  const at = task.pendingTell?.at ?? "";
+  await rt.append(slug, {
+    kind: "notice",
+    level: "info",
+    text: `A follow-up to «${task.title}» waits: ${rt.liveCount(slug)} of ${rt.maxWorkersFor(slug)} workers are busy.`,
+    eventKey: `held:${task.ref}:${at}`,
+  });
+}
+
+/** A held follow-up goes first in the next send to the work; taken off the task. */
+function withHeld(
+  task: Task,
+  text: string,
+  files: HeldFile[],
+): { text: string; files: HeldFile[] } {
+  const p = task.pendingTell;
+  if (!p) return { text, files };
+  task.pendingTell = null;
+  return {
+    text: `Held while workers were busy:\n${p.text}\n\n---\n\n${text}`,
+    files: [...p.files, ...files],
+  };
+}
+
+/**
+ * drain: a held follow-up reaches its worker once a slot frees. Inside the
+ * agent's queue. Taken off the task before the send, so it is sent at most once;
+ * a failed send or ended work leaves a notice in the chat instead.
+ */
+export async function deliverHeld(rt: Runtime, slug: string, task: Task): Promise<void> {
+  const p = task.pendingTell;
+  if (!p) return;
+  task.pendingTell = null;
+  await rt.store.saveTasks(slug);
+  const lost = async (why: string) =>
+    rt.append(slug, {
+      kind: "notice",
+      level: "info",
+      text: `A held follow-up to «${task.title}» was not sent (${why}): ${p.text.slice(0, 300)}`,
+      eventKey: `held-lost:${task.ref}:${p.at}`,
+    });
+  if (!task.threadId || task.state === "closed") return void (await lost("the work ended"));
+  try {
+    await syncSessionMode(
+      rt,
+      task.threadId,
+      task.provider,
+      task.model,
+      rt.settings.workerPermissionMode,
+    );
+    await rt.sdk.threads.send({
+      threadId: task.threadId,
+      mode: "queue-if-active",
+      model: task.model,
+      ...(task.reasoning ? { reasoningLevel: task.reasoning } : {}),
+      input: [{ type: "text", text: p.text, mentions: [] }, ...p.files],
+    });
+  } catch (err) {
+    rt.bb.log.warn(`held follow-up ${task.ref}: ${String(err)}`);
+    return void (await lost(String(err).slice(0, 120)));
+  }
+  task.lastInstructionAt = new Date().toISOString();
+  await markRevived(rt, slug, task);
+  await rt.store.saveTasks(slug);
+}
+
 /**
  * B-142: an agent's answer to the work's routed question, sent to the same
  * task (never a new one). Inside the owner's queue; the caller has checked the
@@ -1128,6 +1249,16 @@ export async function answerWorkQuestion(
   if (!task.threadId) throw new Error("That work has no thread any more.");
   refuseIfBrowserBusy(rt, slug, task);
   const language = task.language ?? agentLanguage(rt, slug, text);
+  const full = `${text}\n\nResult language: ${language}`;
+  // AGT-308: an agent's answer is agent work: it waits for a slot like any.
+  if (revivable(task) && atLimit(rt, slug)) {
+    holdTell(rt, slug, task, full, []);
+    task.lastInstruction = text;
+    await rt.store.saveTasks(slug);
+    await heldNotice(rt, slug, task);
+    return;
+  }
+  const out = withHeld(task, full, []);
   await syncSessionMode(
     rt,
     task.threadId,
@@ -1140,7 +1271,7 @@ export async function answerWorkQuestion(
     mode: "queue-if-active",
     model: task.model,
     ...(task.reasoning ? { reasoningLevel: task.reasoning } : {}),
-    input: [{ type: "text", text: `${text}\n\nResult language: ${language}`, mentions: [] }],
+    input: [{ type: "text", text: out.text, mentions: [] }, ...out.files],
   });
   task.lastInstruction = text;
   await markRevived(rt, slug, task);
@@ -1163,14 +1294,7 @@ function refuseIfBrowserBusy(rt: Runtime, slug: string, task: Task): void {
  * sees "running" and does not count the revision twice).
  */
 export async function markRevived(rt: Runtime, slug: string, task: Task): Promise<void> {
-  const idle =
-    task.state === "done" ||
-    task.state === "review" ||
-    task.state === "failed" ||
-    task.state === "stopped" ||
-    (task.state === "needs_you" &&
-      (task.needsYou?.type === "question" || task.needsYou?.type === "step"));
-  if (!idle) return;
+  if (!revivable(task)) return;
   reviveForFollowup(task);
   task.finishedAt = null;
   await rt.store.saveTasks(slug);
@@ -1489,6 +1613,17 @@ export async function closeTask(
   }
   if (isLive(task)) throw new Error("That work is still running; stop it first.");
   await rt.store.appendLog(slug, `closed «${task.title}» (${task.state})`);
+  // AGT-308: a follow-up still held for this work is never sent into a closed thread.
+  if (task.pendingTell) {
+    const p = task.pendingTell;
+    task.pendingTell = null;
+    await rt.append(slug, {
+      kind: "notice",
+      level: "info",
+      text: `A held follow-up to «${task.title}» was not sent (the work was closed): ${p.text.slice(0, 300)}`,
+      eventKey: `held-lost:${task.ref}:${p.at}`,
+    });
+  }
   close(task);
   await rt.store.saveTasks(slug);
   await rt.append(slug, {
@@ -1895,7 +2030,7 @@ async function startSuccessor(
   task.startedAt = null;
   await rt.store.saveTasks(slug);
   await rt.store.appendLog(slug, `«${task.title}»: ${task.recoveryNote} (was ${old})`);
-  if (rt.liveCount(slug) < rt.maxWorkersFor(slug)) {
+  if (userTurn(rt, slug) || !atLimit(rt, slug)) {
     const err = await rt.spawnWorker(slug, task);
     if (err) throw new Error(err);
   }

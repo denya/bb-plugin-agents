@@ -12,6 +12,8 @@ export interface MigrationOptions {
   hindsightConfigured: boolean;
   /** AGT-310: the plugin's front-desk provider, for a desk model stored without one. */
   frontDeskProvider?: string;
+  /** AGT-308: the old per-agent limits setting ("slug=n, …"), copied once. */
+  maxWorkersByAgent?: string;
 }
 
 /**
@@ -88,6 +90,13 @@ export async function migrateAgent(
       await store.saveAgent(slug);
       done.push(`workerModel ${wm ? `${wm.provider}/${wm.model}` : "plugin default"}`);
     }
+  }
+  // AGT-308: the per-agent worker limit moves from the plugin setting into the
+  // agent, once; a value already set is never overwritten.
+  if (a.maxWorkers === undefined) {
+    a.maxWorkers = limitFromSetting(opts.maxWorkersByAgent ?? "", slug);
+    await store.saveAgent(slug);
+    done.push(`maxWorkers ${a.maxWorkers ?? "plugin default"}`);
   }
   if (!(await store.exists(slug, "notes.json"))) {
     const memory = await store.readFileText(slug, "memory");
@@ -166,4 +175,15 @@ export async function migrateAgent(
     }
   }
   return done;
+}
+
+/** AGT-308: an agent's entry in the old "slug=n, …" setting (1–10), else null. Pure. */
+export function limitFromSetting(setting: string, slug: string): number | null {
+  for (const part of setting.split(",")) {
+    const m = /^\s*([\w.-]+)\s*=\s*(\d+)\s*$/.exec(part);
+    if (!m || m[1] !== slug) continue;
+    const n = Number(m[2]);
+    if (n >= 1 && n <= 10) return n;
+  }
+  return null;
 }

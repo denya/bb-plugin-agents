@@ -280,3 +280,15 @@ export function interrupted(task: Task, turnId: string | null): Effects {
     drain: true,
   };
 }
+
+/** Idle work a follow-up would reopen (markRevived's test; AGT-308 holds agents' ones). */
+export function revivable(task: Task): boolean {
+  return (
+    task.state === "done" ||
+    task.state === "review" ||
+    task.state === "failed" ||
+    task.state === "stopped" ||
+    (task.state === "needs_you" &&
+      (task.needsYou?.type === "question" || task.needsYou?.type === "step"))
+  );
+}

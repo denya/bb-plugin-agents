@@ -99,6 +99,11 @@ export interface AgentJson {
   /** The model the user chose in the composer; it stays until they clear it. */
   pick?: ModelPick | null;
   hindsightTags: string[];
+  /**
+   * AGT-308: how many workers this agent runs at once (1–10); null = the plugin
+   * default. Missing on records not migrated yet (lib/migrate.ts, once).
+   */
+  maxWorkers?: number | null;
   hindsightSync: boolean;
   seedDirty: boolean;
   /** The question asked before routing, waiting for the user. */
@@ -451,6 +456,12 @@ export interface Task {
   inbox?: InboxLine[];
   /** AGT-295 §3.11: lines dropped from a full inbox since the last digest. */
   inboxDropped?: number;
+  /**
+   * AGT-308 (D-041): a follow-up from an agent (not the user) to this idle work,
+   * held while the agent's workers are at its limit. One slot: a newer one is
+   * appended. drain sends it once a slot frees; any revival sends it first.
+   */
+  pendingTell?: PendingTell | null;
   /** AGT-295 §3.11: the turn that already got its digest nudge (one per turn). */
   nudgedTurn?: string | null;
   exchange?: ExchangeRef;
@@ -1307,4 +1318,13 @@ export interface RoutinesJson {
   charges: Array<{ at: string; routine: string }>;
   /** When the last "budget reached" line was posted (one per window). */
   quotaNoticeAt?: string | null;
+}
+
+/** AGT-308: an agent's follow-up held until a worker slot frees. */
+export interface PendingTell {
+  text: string;
+  files: Array<{ type: "localFile" | "localImage"; path: string; sourceProjectId: string }>;
+  /** The agent (slug) whose turn sent it. */
+  from: string;
+  at: string;
 }

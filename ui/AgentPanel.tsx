@@ -1701,6 +1701,37 @@ function SettingsPart({ agent }: { agent: AgentSummary }) {
               void act(() => rpc.call("agents.update", { slug: agent.slug, workerModel: null }))
             }
           />
+          <label className="flex items-center justify-between gap-3 text-sm">
+            <span className="flex flex-col">
+              <span>Parallel workers</span>
+              <span className="text-xs text-muted-foreground">
+                Work this agent or other agents start waits above this number. Your own messages
+                always start at once.
+              </span>
+            </span>
+            <select
+              value={agent.maxWorkers ?? ""}
+              onChange={(e) =>
+                void act(() =>
+                  rpc.call("agents.update", {
+                    slug: agent.slug,
+                    maxWorkers: e.target.value ? Number(e.target.value) : null,
+                  }),
+                )
+              }
+              className={`${field} w-auto appearance-auto`}
+              aria-label="Parallel workers"
+            >
+              <option value="">
+                Default ({agent.maxWorkers === null ? agent.workerLimit : "plugin"})
+              </option>
+              {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((n) => (
+                <option key={n} value={n}>
+                  {n}
+                </option>
+              ))}
+            </select>
+          </label>
         </div>
       </Section>
       <Instructions slug={agent.slug} />

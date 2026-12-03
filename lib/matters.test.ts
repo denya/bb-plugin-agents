@@ -211,7 +211,8 @@ test("done 3: 35 open matters; an unnamed start about matter 33 is refused once 
   });
   await expect(startTask(rt, "s", args)).rejects.toThrow(/matter: "client33 surname33"/);
   const out = await startTask(rt, "s", { ...args, separate: true });
-  expect(out.state).toBe("queued");
+  // AGT-308: the user's own message starts its work whatever the limit.
+  expect(out.state).toBe("starting");
   // Naming the matter goes on in its record instead (refused here only because it has no thread).
   const known = rec.tasks.tasks.find((t) => t.matter?.key === "client33 surname33") as Task;
   known.threadId = "thr_c33";
@@ -358,8 +359,9 @@ test("done 6: a full thread → a new thread on the same record, prev set, the o
   expect(out.ref).toBe(task.ref);
   expect(rec.tasks.tasks.filter((t) => t.matter?.key === "ivanov nie")).toHaveLength(1);
   expect(task.matter?.prev).toEqual(["thr_m1"]);
-  expect(task.threadId).toBeNull();
-  expect(task.state).toBe("queued");
+  expect(task.threadId).not.toBe("thr_m1");
+  // AGT-308: a successor of the user's own message starts at once.
+  expect(task.state).toBe("starting");
   expect(task.recoveryNote).toContain("old one was full");
   expect(task.brief).toContain("Earlier work on it ran in thread thr_m1");
   expect(task.brief).toContain("FILES:\n/x/form.pdf");

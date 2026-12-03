@@ -217,7 +217,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       type: "string",
       label: "Running workers, per agent",
       description:
-        "Overrides of «Running workers per agent» for single agents: slug=n, comma-separated, n from 1 to 10 (e.g. lead=2, coder=3). Empty: every agent uses the number above.",
+        "Old per-agent overrides (slug=n). Copied once into each agent's Settings («Parallel workers»), which now decides; this field is no longer read.",
       default: "",
     },
     resetAtTokens: {
@@ -595,6 +595,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
   const migrated = await migrateAll(store, {
     hindsightConfigured: hindsight.configured(),
     frontDeskProvider: String(hsConfig.frontDeskProvider ?? ""),
+    maxWorkersByAgent: String(hsConfig.maxWorkersByAgent ?? ""),
   });
   if (migrated.length) bb.log.info(`migration: ${migrated.join("; ")}`);
   const roles = new Roles();
