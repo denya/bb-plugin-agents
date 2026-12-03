@@ -915,6 +915,12 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         .describe(
           "true: from now on a standing order to go on item after item; the plugin sends the worker on after each result until stopped (also resumes a paused one). false: ends the standing order",
         ),
+      computer: z
+        .boolean()
+        .optional()
+        .describe(
+          "true: the worker also gets this agent's own browser (the Agent VM place) for browser work on this matter. Refused when the VM is not available or another task holds the browser",
+        ),
     }),
     run: async (slug, args) => {
       // B-189: a change from an agent that did not request the work is refused

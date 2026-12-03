@@ -5,7 +5,13 @@ import { z } from "zod";
 import { markMissing } from "./artifacts.ts";
 import { isTainted } from "./ask.ts";
 import { CHAIN_BRIEF_LINE, newChain } from "./chain.ts";
-import { computerBriefLines, ensurePlace, type PlaceForTask, whyNoComputer } from "./computer.ts";
+import {
+  bindPlace,
+  computerBriefLines,
+  ensurePlace,
+  type PlaceForTask,
+  whyNoComputer,
+} from "./computer.ts";
 import {
   approvedInTurn,
   approveForTurn,
@@ -910,6 +916,8 @@ async function tellTaskInner(
     matterUse?: boolean | undefined;
     /** true: a standing order to go on item after item; false: ends it (lib/chain.ts). */
     chain?: boolean | undefined;
+    /** AGT-330: the worker also gets this agent's own browser (no-op when it has it). */
+    computer?: boolean | undefined;
   },
 ): Promise<{ state: string; note?: string }> {
   // Approvals travel on a follow-up only from the user's own message, never from a
@@ -953,6 +961,17 @@ async function tellTaskInner(
     // Starting: the brief may already be on its way; a change here would be lost.
     throw new Error("That work is still starting; send the follow-up once it runs.");
   }
+  // AGT-330: a follow-up can give the worker the agent's browser; refused like a
+  // fresh start when the VM cannot serve it, before anything changes.
+  let gained: PlaceForTask | null = null;
+  if (args.computer && !task.computer) {
+    const no = await whyNoComputer(rt.sdk);
+    if (no)
+      throw new Error(
+        `Cannot start browser work: ${no}. Send it without computer, or ask the user.`,
+      );
+    gained = await ensurePlace(rt.sdk, slug);
+  }
   // An unknown section refuses the whole follow-up, before anything is sent.
   const section = args.section ? await resolveSidebarSection(rt.sdk, args.section) : null;
   if (section) {
@@ -983,6 +1002,17 @@ async function tellTaskInner(
     ...(granted.length ? [authorisedLine(granted, "for this follow-up")] : []),
     `Result language: ${agentLanguage(rt, slug, args.message)}`,
   ];
+  if (gained)
+    tail.unshift(
+      ...computerBriefLines(gained),
+      // A queued task gets the tools at spawn; a live thread only in its next session.
+      ...(task.threadId
+        ? [
+            "The browser_* tools come in your next session; until then drive this browser with `bb vm browser …` (it works at once). Earlier refusals of the VM browser no longer apply.",
+          ]
+        : []),
+      "",
+    );
   task.language = agentLanguage(rt, slug, args.message);
   const text = `${args.message}${args.chain ? `\n\n${CHAIN_BRIEF_LINE}` : ""}\n\n${tail.join("\n")}`;
   const setChain = () => {
@@ -1014,6 +1044,7 @@ async function tellTaskInner(
     }
     if (granted.length) task.authorised = [...new Set([...task.authorised, ...granted])];
   };
+  if (gained) task.computer = { place: gained.place };
   if (!task.threadId) {
     grant();
     setChain();
@@ -1022,7 +1053,14 @@ async function tellTaskInner(
     await rt.store.saveTasks(slug);
     return { state: task.state };
   }
-  refuseIfBrowserBusy(rt, slug, task);
+  try {
+    refuseIfBrowserBusy(rt, slug, task);
+    // owner_bind_thread needs no parent or prebind: the thread already exists.
+    if (gained) await bindPlace(rt.sdk, slug, task.threadId, null);
+  } catch (err) {
+    if (gained) delete task.computer;
+    throw err;
+  }
   // AGT-46 (B-036): the same follow-up told twice within two minutes (a tool
   // call retried after a slow answer) reaches the worker once.
   const repeatMs = task.lastInstructionAt ? Date.now() - Date.parse(task.lastInstructionAt) : NaN;
@@ -1790,6 +1828,19 @@ async function startSuccessor(
   const where = why === "where" ? args.where : task.where;
   const plan = await rt.planWhere(where);
   if (typeof plan === "string") throw new Error(plan);
+  // AGT-330: a use with computer keeps (or gets) the agent's browser in the new
+  // thread, refused like a fresh start when the VM cannot serve it; a use without
+  // it leaves the record without one, so the record matches its thread.
+  let place: PlaceForTask | null = null;
+  if (args.computer) {
+    const no = await whyNoComputer(rt.sdk);
+    if (no)
+      throw new Error(
+        `Cannot start browser work: ${no}. Start it without computer, or ask the user.`,
+      );
+    place = await ensurePlace(rt.sdk, slug);
+  }
+  const hadBrowser = !!task.computer;
   const lastResult = (task.result?.text ?? "").slice(0, 2_000);
   const earlier = [
     `This continues the matter «${task.matter.title}». Earlier work on it ran in thread ${old}: read it for context if you need to, never write there.`,
@@ -1797,8 +1848,13 @@ async function startSuccessor(
       ? [`Its last instruction: ${task.lastInstruction.slice(0, 500)}`]
       : []),
     ...(lastResult ? [`Its last result:\n${lastResult}`] : []),
+    ...(place && !hadBrowser
+      ? ["You now have the browser; refusals of it in the earlier thread no longer apply."]
+      : []),
   ].join("\n");
-  task.brief = `${args.brief.trim()}\n\n${earlier}\n${await briefFooter(rt, slug, { ...args, where }, null)}`;
+  task.brief = `${args.brief.trim()}\n\n${earlier}\n${await briefFooter(rt, slug, { ...args, where }, place)}`;
+  if (place) task.computer = { place: place.place };
+  else delete task.computer;
   // The old thread leaves the sidebar; the plugin never archives it.
   if (task.matter.shown)
     await rt.sdk.threads
