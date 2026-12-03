@@ -386,6 +386,20 @@ test("done 6: under the limit the same thread goes on; a provider change starts 
   expect(same).toBeNull();
 });
 
+test("AGT-237: a successor uses the stored matter title, capped at 300 characters", async () => {
+  const { rt, task } = await world4({ status: "idle" }, 20_000);
+  if (!task.matter) throw new Error("expected a stored matter");
+  task.matter.title = "Old matter " + "x".repeat(340);
+  const out = await startTask(
+    rt,
+    "s",
+    start("Continue", { matter: "Ivanov NIE", provider: "codex" }),
+  );
+  expect(out.ref).toBe(task.ref);
+  const line = task.brief.split("\n").find((row) => row.startsWith("Part of: "));
+  expect(line).toBe(`Part of: ${task.matter.title.slice(0, 300)}`);
+});
+
 test("done 5: an owner-archived matter thread closes the matter; the same key starts a new record with prev, the old thread untouched", async () => {
   const { rt, updates, sends, rec, task } = await world4({ status: "idle", archivedAt: 1 }, 1_000);
   const out = await startTask(rt, "s", start("Ivanov passport", { matter: "Ivanov NIE" }));

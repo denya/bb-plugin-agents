@@ -403,6 +403,7 @@ async function briefFooter(
   slug: string,
   args: StartArgs,
   place: PlaceForTask | null = null,
+  matterTitle: string | null = null,
 ): Promise<string> {
   const lines: string[] = ["", "---"];
   if (place) lines.push(...computerBriefLines(place));
@@ -457,6 +458,10 @@ async function briefFooter(
   lines.push(
     "A login or secret comes only through the agent's browser login request (browser_request_login); never run `op` (1Password CLI): it cannot reach the desktop app from here.",
   );
+  if (matterTitle)
+    lines.push(
+      `Part of: ${Array.from(scrub(matterTitle).replace(/\s+/g, " ").trim()).slice(0, 300).join("")}`,
+    );
   lines.push(behalfLine(rt, slug, args.why));
   lines.push(authorisedLine(args.authorised));
   // Workers reach shared memory through a skill the user names in settings.
@@ -766,7 +771,7 @@ export async function startTask(
   // B-142: says where a question goes only where questionTarget routes it.
   const routed =
     !!exchange && exchange.asker !== slug && sentBy === exchange.asker && !args.computer;
-  const brief = `${args.brief.trim()}${args.chain ? `\n\n${CHAIN_BRIEF_LINE}` : ""}\n${await briefFooter(rt, slug, args, place)}${exchange ? `\n${technicalDelegateOfTurn(rt, slug) ? delegateBriefLine(askerName, routed) : exchangeBriefLine(askerName, routed, requesterOfTurn(rt, slug) !== null)}` : ""}`;
+  const brief = `${args.brief.trim()}${args.chain ? `\n\n${CHAIN_BRIEF_LINE}` : ""}\n${await briefFooter(rt, slug, args, place, key ? matterTitle : null)}${exchange ? `\n${technicalDelegateOfTurn(rt, slug) ? delegateBriefLine(askerName, routed) : exchangeBriefLine(askerName, routed, requesterOfTurn(rt, slug) !== null)}` : ""}`;
   const now = new Date().toISOString();
   const task: Task = {
     ...(routineBornWake(rt, slug) || routineLineage(rt, slug)
@@ -2084,7 +2089,7 @@ async function startSuccessor(
       ? ["You now have the browser; refusals of it in the earlier thread no longer apply."]
       : []),
   ].join("\n");
-  task.brief = `${args.brief.trim()}\n\n${earlier}\n${await briefFooter(rt, slug, { ...args, where }, place)}`;
+  task.brief = `${args.brief.trim()}\n\n${earlier}\n${await briefFooter(rt, slug, { ...args, where }, place, task.matter.title)}`;
   if (place) task.computer = { place: place.place };
   else delete task.computer;
   // The old thread leaves the sidebar; the plugin never archives it.

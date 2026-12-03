@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.7.0 — 2026-12-03
+
+- A worker's brief names the matter its work belongs to (AGT-237), including when the work moves to a successor thread.
+
 ## 0.6.6 — 2026-12-03
 
 - Agents check each other's topic before passing on work (AGT-258). A receiving agent can return an off-topic request once, with a reason and an optional suggestion, before starting work on it.
