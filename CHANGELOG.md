@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.9.3 — 2026-12-03
+
+- Front-desk tool checks now have a single entry point, with the same permissions and refusal order (AGT-311).
+
 ## 0.9.2 — 2026-12-03
 
 - A front desk declines native provider tool approval requests instead of interrupting the user (AGT-314).

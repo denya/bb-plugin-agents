@@ -12,7 +12,7 @@ import { rpcContract } from "./contract.ts";
 import { deskGrantAccess } from "./lib/accessGrant.ts";
 import { startupAccess } from "./lib/accessRuntime.ts";
 import { LIST_ORDERS, listOrderOf } from "./lib/agentOrder.ts";
-import { isTainted, markReadOthers, threadAsk, threadTextRefusal } from "./lib/ask.ts";
+import { isTainted, markReadOthers, threadAsk } from "./lib/ask.ts";
 import { readAvatar } from "./lib/avatar.ts";
 import {
   onThreadGone as bindingGone,
@@ -36,7 +36,7 @@ import {
 import { runClock } from "./lib/clock.ts";
 import { deleteAgent, restoreAgent } from "./lib/deepArchive.ts";
 import { doctorFacts, doctorFix, doctorText, pluginVersion } from "./lib/doctor.ts";
-import { ask, drainReturns, exchangeRefusal, requestTimers } from "./lib/exchange.ts";
+import { ask, drainReturns, requestTimers } from "./lib/exchange.ts";
 import { find } from "./lib/find.ts";
 import { openFolder, withFolderMarks } from "./lib/folders.ts";
 import { Hindsight, parseHeaders } from "./lib/hindsight.ts";
@@ -104,9 +104,7 @@ import {
   onRoutinesOf,
   onThreadFailed,
   pluginThread,
-  probeWakeRefusal,
   routineDo,
-  routineRefusal,
   saveRoutine,
   settleRun,
   sweepRoutines,
@@ -149,7 +147,8 @@ import {
   TASK_READ_MAX,
   tellTask,
 } from "./lib/tasks.ts";
-import { declined, failed, firstRefusal } from "./lib/toolGate.ts";
+import { declined, failed } from "./lib/toolGate.ts";
+import { turnAuthority } from "./lib/turnAuthority.ts";
 import { charCount, LIMITS, type Settings, type UserEntry } from "./lib/types.ts";
 import {
   BODY_CSP,
@@ -767,23 +766,6 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
   // B-170: tool results reach the agent with token-shaped secrets masked.
   const asText = (value: unknown, max = TOOL_TEXT_MAX) =>
     maskSecrets(typeof value === "string" ? value : JSON.stringify(value)).slice(0, max);
-  /** A follow-up that carries approvals is held to the same checks as a start with them. */
-  function tellAuthorisedRefusal(
-    r: Runtime,
-    slug: string,
-    name: string,
-    args: Record<string, unknown>,
-  ): string | null {
-    if (name !== "agents_task_tell") return null;
-    if (!Array.isArray(args.authorised) || args.authorised.length === 0) return null;
-    const as = { authorised: args.authorised };
-    return (
-      exchangeRefusal(r, slug, "agents_task_start", as) ??
-      probeWakeRefusal(r, slug, "agents_task_tell", args) ??
-      routineRefusal(r, slug, "agents_task_start", as) ??
-      threadTextRefusal(r, slug, "agents_task_start", as)
-    );
-  }
   function frontDeskOf(threadId: string): string {
     const info = roles.get(threadId);
     if (info?.role !== "front-desk")
@@ -820,14 +802,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
           }
           // In a turn that answers another agent the plugin refuses what needs the user.
           if (spec.mutates) {
-            const a = args as Record<string, unknown>;
-            const refusal = firstRefusal([
-              ["exchange", () => exchangeRefusal(rt, slug, spec.name, a)],
-              ["probe-wake", () => probeWakeRefusal(rt, slug, spec.name, a)],
-              ["routine", () => routineRefusal(rt, slug, spec.name, a)],
-              ["thread-text", () => threadTextRefusal(rt, slug, spec.name, a)],
-              ["tell-authorised", () => tellAuthorisedRefusal(rt, slug, spec.name, a)],
-            ]);
+            const refusal = turnAuthority(rt, slug, spec.name, args as Record<string, unknown>);
             if (refusal) {
               rt.metric(slug, { kind: "refusal", check: "tool", reason: refusal.code });
               // B-220: a refused tell changes no request; the teller's answer names who decides.

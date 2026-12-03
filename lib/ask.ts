@@ -323,7 +323,7 @@ export function whyNotAskable(rt: Runtime, t: ThreadDto): string | null {
 }
 
 /** The user's message whose turn runs, or null (wake, routine, another agent). */
-export function userTurn(rt: Runtime, slug: string): UserEntry | null {
+export function userEntryOfTurn(rt: Runtime, slug: string): UserEntry | null {
   const fd = rt.store.require(slug).agent.frontDesk;
   const cur = fd.turnEntryId ? rt.store.entry(slug, fd.turnEntryId) : undefined;
   if (cur?.kind !== "user") return null;
@@ -355,7 +355,7 @@ export async function threadAsk(rt: Runtime, slug: string, args: AskArgs): Promi
   } catch {
     return { refused: "That thread does not exist." };
   }
-  const user = exchangeOfTurn(rt, slug) ? null : userTurn(rt, slug);
+  const user = exchangeOfTurn(rt, slug) ? null : userEntryOfTurn(rt, slug);
   // AGT-262: a routine run's own wake may ask a thread on the routine's send list.
   const forward =
     user || args.confirmed
