@@ -9,6 +9,7 @@ import { skillsText } from "./agentSkills.ts";
 import { mayCopy } from "./artifacts.ts";
 import { askText, isTainted } from "./ask.ts";
 import { listForAgent, setProject, setThread, setTrusted } from "./bindings.ts";
+import { commentOnCard } from "./cardComment.ts";
 import { superDelegatesOf, superOver } from "./delegate.ts";
 import { doctorFacts, doctorText } from "./doctor.ts";
 import {
@@ -1392,6 +1393,27 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
             });
           throw err;
         }
+      },
+    }),
+    "card-comment": cliCommand({
+      summary:
+        "AGT-295: add a comment to a task card from the plugin's own process (bb tasks comment --author)",
+      positionals: [
+        { name: "key", description: "Task key, such as AGT-12", required: true },
+        { name: "body", description: "Comment markdown", required: true },
+      ],
+      options: {
+        author: { type: "string" as const, description: "Display name for the comment" },
+        json,
+      },
+      run: async ({ positionals, options }) => {
+        const res = await commentOnCard(
+          String(positionals.key),
+          String(positionals.body),
+          String(options.author ?? "Agents plugin"),
+        );
+        if (!res.ok) throw new PluginCliError(`card comment failed: ${res.detail}`);
+        return out(options.json, res, "commented");
       },
     }),
     "thread-agent": cliCommand({

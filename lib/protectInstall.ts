@@ -27,7 +27,7 @@ export function pluginRoot(from = fileURLToPath(import.meta.url)): string | null
 }
 
 /** Where bb ships its CLI on macOS when it is not on PATH. */
-const MAC_BB =
+export const MAC_BB =
   "/Applications/bb.app/Contents/Resources/app.asar.unpacked/node_modules/bb-app/host-daemon/dist/bb";
 
 export function ensurePluginHook(
