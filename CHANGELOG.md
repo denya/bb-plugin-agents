@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.5.17 — 2026-12-03
+
 - Thread list (AGT-299): every thread the plugin made for an agent (its chat and its work threads, hidden ones too) shows the agent's name under the title when Organize → Rows → Metadata is on. Before, hidden threads and threads whose task had left the list showed nothing.
 - Thread menu (AGT-300): BB leaves its own "Move to section" out for child and hidden threads. An agent's work thread now shows "Move to section" greyed with "Stays under <agent>'s chat"; a hidden agent chat gets "Move to section", which also shows it in the list.
 - AGT-321: the hidden agent chat's own menu (header "…") now has "Move to section"; the hidden flag comes from the plugin's thread row. AGT-322: the agent chip ends a long name with an ellipsis.
