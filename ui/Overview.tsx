@@ -207,9 +207,11 @@ export function AgentsOverview({
   actions,
   housePaused,
   probesStopped = false,
+  activeProbes = 0,
 }: {
   housePaused: string | null;
   probesStopped?: boolean;
+  activeProbes?: number;
   agents: readonly AgentSummary[];
   sections: readonly SectionView[];
   order: ListOrder;
@@ -328,21 +330,22 @@ export function AgentsOverview({
             </button>
           </div>
         ) : null}
-        {probesStopped ? (
-          <div className="mx-2 mb-2 flex items-center gap-2 rounded-lg border border-destructive px-3 py-2 text-sm text-destructive-text">
-            <span className="min-w-0 flex-1">
-              Probes stopped: nothing is read, classified or started from messages. Scheduled
-              routines and the outside archivers keep running.
-            </span>
-            <button
-              type="button"
-              className="shrink-0 rounded-md px-2 py-1 text-sm font-medium hover:bg-state-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              onClick={() => actions.stopProbes(false)}
-            >
-              Start probes
-            </button>
-          </div>
-        ) : null}
+        <div
+          className={`mx-2 mb-2 flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-sm ${probesStopped ? "border-destructive text-destructive-text" : "border-border"}`}
+        >
+          <span className="min-w-0">
+            {probesStopped
+              ? "Probes stopped. Scheduled routines and outside archivers keep running."
+              : `Probes · ${activeProbes} active`}
+          </span>
+          <button
+            type="button"
+            className={`shrink-0 rounded-md px-2 py-1 text-sm font-medium hover:bg-state-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:pointer-coarse:min-h-10 ${probesStopped ? "" : "border border-destructive/50 text-destructive-text"}`}
+            onClick={() => actions.stopProbes(!probesStopped)}
+          >
+            {probesStopped ? "Start probes" : "Stop all probes"}
+          </button>
+        </div>
         <DeletedBanner />
         {summary ? <p className="px-3 pb-1 text-xs text-muted-foreground">{summary}</p> : null}
         <div className="px-2">
@@ -402,16 +405,6 @@ export function AgentsOverview({
             onClick={() => actions.pauseAll(true)}
           >
             Pause all routines and work
-          </button>
-        )}
-        {probesStopped ? null : (
-          // AGT-360: stops only probes; the banner above starts them again.
-          <button
-            type="button"
-            className="mx-3 px-0 py-2 text-xs text-muted-foreground hover:text-destructive-text"
-            onClick={() => actions.stopProbes(true)}
-          >
-            Stop all probes
           </button>
         )}
         {archived.length > 0 ? (

@@ -85,6 +85,7 @@ export const rpcContract = defineRpcContract({
       housePaused: z.string().nullable(),
       /** AGT-360: the plugin setting «Stop all probes» is on. */
       probesStopped: z.boolean(),
+      activeProbes: z.number().int().min(0),
     }),
     tags: () => ["agents"],
   },
