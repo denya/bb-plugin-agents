@@ -19,6 +19,8 @@ export interface WaSource {
   kind: "wa-db";
   path: string;
   jids: string[];
+  /** AGT-354: the user's own messages join the batch, as for Telegram (AGT-353 item 8). */
+  includeOwner?: true;
 }
 
 /** A Telegram archive (…/imported/latest.db), watched chats by chat id. */
@@ -155,7 +157,12 @@ export function checkSource(
     const bad = jids.find((j) => !JID.test(j));
     if (bad !== undefined)
       return `"${bad}" is not a WhatsApp JID (…@s.whatsapp.net, …@g.us or …@lid).`;
-    return { kind: "wa-db", path, jids };
+    return {
+      kind: "wa-db",
+      path,
+      jids,
+      ...(raw.includeOwner === true ? { includeOwner: true as const } : {}),
+    };
   }
   if (raw.kind === "tg-archive") {
     if (!settings.telegramArchives.trim())
@@ -252,6 +259,11 @@ export interface ReadState {
   seen: ReadonlySet<string>;
   /** Telegram rows dated at or before this were read by a settled run. */
   coveredUntil: string | null;
+  /**
+   * AGT-354: the user's own rows dated at or before this never wake a run: the
+   * last settled run may have written them from the user's account.
+   */
+  ownUntil?: string | null | undefined;
   /** B-204: Telegram live rows of this source's archive (lib/tgLive.ts). */
   live?: ReadonlyArray<{ chat: string; msg: string; at: number }>;
 }
@@ -275,24 +287,35 @@ async function readWa(
     .join(" OR ");
   const rows = await sql(
     s.path,
-    `SELECT 'max' AS k, chat_jid AS c, max(rowid) AS r, NULL AS id, NULL AS t FROM messages WHERE chat_jid IN (${inList}) GROUP BY chat_jid
-     UNION ALL SELECT * FROM (SELECT 'new', chat_jid, rowid, id, CAST(strftime('%s', timestamp) AS INTEGER) FROM messages
-       WHERE (${after}) AND is_from_me = 0 AND CAST(strftime('%s', timestamp) AS INTEGER) > ${since}
+    `SELECT 'max' AS k, chat_jid AS c, max(rowid) AS r, NULL AS id, NULL AS t, NULL AS o FROM messages WHERE chat_jid IN (${inList}) GROUP BY chat_jid
+     UNION ALL SELECT * FROM (SELECT 'new', chat_jid, rowid, id, CAST(strftime('%s', timestamp) AS INTEGER), coalesce(is_from_me, 0) FROM messages
+       WHERE (${after})${s.includeOwner ? "" : " AND is_from_me = 0"} AND CAST(strftime('%s', timestamp) AS INTEGER) > ${since}
        ORDER BY rowid LIMIT ${MAX_ROWS})`,
   );
+  const ownUntil = st.ownUntil ? Date.parse(st.ownUntil) : Number.NEGATIVE_INFINITY;
   const out: SourceRead = { max: {}, fresh: [], covered: {} };
   for (const row of rows) {
     const key = chatKey(s, String(row.c));
     if (row.k === "max") out.max[key] = String(row.r);
-    else if (!st.seen.has(`${row.c}|${row.id}`))
-      out.fresh.push({ key, id: `${row.c}|${row.id}`, ...secAt(row.t) });
+    else if (!st.seen.has(`${row.c}|${row.id}`)) {
+      const mine = Number(row.o ?? 0) === 1;
+      const at = secAt(row.t);
+      // AGT-354: the user's own row a settled run may have sent never wakes the next one.
+      if (mine && (at.at === undefined || at.at <= ownUntil)) continue;
+      out.fresh.push({
+        key,
+        id: `${row.c}|${row.id}`,
+        ...at,
+        ...(mine ? { own: true as const } : {}),
+      });
+    }
   }
   // B-182: when the user last wrote in each chat. Timestamps only; a failure means no defer.
   if (out.fresh.length)
     out.lastOut = await sql(
       s.path,
       `SELECT chat_jid AS c, max(CAST(strftime('%s', timestamp) AS INTEGER)) AS t FROM messages
-       WHERE chat_jid IN (${inList}) AND is_from_me = 1 GROUP BY chat_jid`,
+       WHERE chat_jid IN (${inList}) AND is_from_me = 1${s.includeOwner ? ` AND NOT (${after})` : ""} GROUP BY chat_jid`,
     )
       .then((r) =>
         outMap(
@@ -332,6 +355,7 @@ async function readTg(
     ))
       own.add(`${r.c}|${r.m}`);
   const until = st.coveredUntil ? Date.parse(st.coveredUntil) : Number.NEGATIVE_INFINITY;
+  const ownUntil = st.ownUntil ? Date.parse(st.ownUntil) : Number.NEGATIVE_INFINITY;
   const out: SourceRead = {
     max: {},
     fresh: [],
@@ -346,8 +370,13 @@ async function readTg(
       continue;
     }
     const at = Date.parse(String(row.d));
-    // Read ahead by the run through Telegram MCP before the archive had it.
-    if (Number.isFinite(at) && at <= until) {
+    // Read ahead by the run through Telegram MCP before the archive had it; or
+    // (AGT-354) the user's own row the last settled run may have sent.
+    const ownId = `${row.c}|${row.r}`;
+    if (
+      (Number.isFinite(at) && at <= until) ||
+      (own.has(ownId) && (!Number.isFinite(at) || at <= ownUntil))
+    ) {
       const prev = Number(out.covered[key] ?? 0);
       out.covered[key] = String(Math.max(prev, Number(row.r)));
     } else {
@@ -689,22 +718,40 @@ async function readGmail(
   return out;
 }
 
-/** AGT-353: at most this many messages the classifier reads in one batch, cut to this length. */
-export const SCOUT_MAX_ROWS = 30;
-const SCOUT_TEXT_MAX = 800;
+/** AGT-354: rows per text query; a batch is read in chunks of this size. */
+export const TEXT_CHUNK = 30;
+/** A batch larger than this is not read at all (the classifier stays off for it). */
+export const TEXT_MAX_ROWS = 300;
+const TEXT_MAX = 800;
+/** Gmail: at most this many messages' headers per batch (one gws call each). */
+export const GMAIL_TEXT_MAX = 10;
+
+/** One message read for the classifier: never stored. */
+export interface SourceText {
+  id: string;
+  chat: string;
+  from: string;
+  at: string;
+  text: string;
+  out: boolean;
+}
+
+const chunks = <T>(xs: readonly T[], n: number): T[][] => {
+  const out: T[][] = [];
+  for (let i = 0; i < xs.length; i += n) out.push(xs.slice(i, i + n));
+  return out;
+};
 
 /**
- * AGT-27: the text of the given archive messages («chat|message» ids), for the
- * scout only: read-only, named columns, cut. This is the one place a probe
- * reads text; nothing of it is stored.
+ * AGT-353/354: the text of the given archive messages («chat|message» ids),
+ * for the classifier only: read-only, named columns, cut, in chunks of 30.
+ * Nothing of it is stored.
  */
 export async function readTgTexts(
   s: TgSource,
   ids: readonly string[],
   sql: SqlRunner,
-): Promise<
-  Array<{ id: string; chat: string; from: string; at: string; text: string; out: boolean }>
-> {
+): Promise<SourceText[]> {
   const pairs = ids
     .map((id) => id.split("|"))
     .filter(
@@ -712,20 +759,139 @@ export async function readTgTexts(
         p.length === 2 && CHAT_ID.test(p[0] ?? "") && /^\d{1,12}$/.test(p[1] ?? ""),
     )
     .filter(([c]) => s.chatIds.includes(c))
-    .slice(0, SCOUT_MAX_ROWS);
+    .slice(0, TEXT_MAX_ROWS);
   if (!pairs.length) return [];
-  const where = pairs.map(([c, m]) => `(chat_id = ${c} AND message_id = ${m})`).join(" OR ");
   const file = await realpath(s.path);
-  const rows = await sql(
-    file,
-    `SELECT chat_id, message_id, chat_title, sender_name, message_date, coalesce(is_outgoing, 0) AS o, substr(coalesce(message_text, ''), 1, ${SCOUT_TEXT_MAX}) AS t FROM messages WHERE ${where}`,
-  );
-  return rows.map((r) => ({
-    id: `${r.chat_id}|${r.message_id}`,
-    chat: String(r.chat_title ?? ""),
-    from: String(r.sender_name ?? ""),
-    at: String(r.message_date ?? ""),
-    text: String(r.t ?? ""),
-    out: Number(r.o ?? 0) === 1,
-  }));
+  const out: SourceText[] = [];
+  for (const part of chunks(pairs, TEXT_CHUNK)) {
+    const where = part.map(([c, m]) => `(chat_id = ${c} AND message_id = ${m})`).join(" OR ");
+    const rows = await sql(
+      file,
+      `SELECT chat_id, message_id, chat_title, sender_name, message_date, coalesce(is_outgoing, 0) AS o, substr(coalesce(message_text, ''), 1, ${TEXT_MAX}) AS t FROM messages WHERE ${where}`,
+    );
+    for (const r of rows)
+      out.push({
+        id: `${r.chat_id}|${r.message_id}`,
+        chat: String(r.chat_title ?? ""),
+        from: String(r.sender_name ?? ""),
+        at: String(r.message_date ?? ""),
+        text: String(r.t ?? ""),
+        out: Number(r.o ?? 0) === 1,
+      });
+  }
+  return out;
+}
+
+const WA_MSG_ID = /^[0-9A-Za-z._:-]{1,128}$/;
+/** A chat name that is only a number or a JID would put a phone number in the prompt. */
+const NUMBERISH = /^[+\d\s()@._:-]*$|@(s\.whatsapp\.net|g\.us|lid)$/;
+
+/**
+ * AGT-354: WhatsApp texts («jid|message id»), for the classifier only. No JID
+ * or phone number leaves here: a chat without a real name is «a WhatsApp
+ * chat», a group member is «member N» (by first appearance in the batch), a
+ * direct chat's other side is «the contact». A media-only row still returns an
+ * item («[image]»), or the batch would never be read whole.
+ */
+export async function readWaTexts(
+  s: WaSource,
+  ids: readonly string[],
+  sql: SqlRunner,
+): Promise<SourceText[]> {
+  const pairs = ids
+    .map((id) => {
+      const i = id.indexOf("|");
+      return i > 0 ? ([id.slice(0, i), id.slice(i + 1)] as [string, string]) : null;
+    })
+    .filter(
+      (p): p is [string, string] =>
+        !!p && JID.test(p[0]) && WA_MSG_ID.test(p[1]) && s.jids.includes(p[0]),
+    )
+    .slice(0, TEXT_MAX_ROWS);
+  if (!pairs.length) return [];
+  const members = new Map<string, number>();
+  const out: SourceText[] = [];
+  for (const part of chunks(pairs, TEXT_CHUNK)) {
+    const where = part.map(([c, m]) => `(m.chat_jid = ${q(c)} AND m.id = ${q(m)})`).join(" OR ");
+    const rows = await sql(
+      s.path,
+      `SELECT m.chat_jid AS c, m.id AS i, m.sender AS s, c.name AS n, m.timestamp AS t, coalesce(m.is_from_me, 0) AS o, m.media_type AS mt, substr(coalesce(m.content, ''), 1, ${TEXT_MAX}) AS x FROM messages m LEFT JOIN chats c ON c.jid = m.chat_jid WHERE ${where}`,
+    );
+    for (const r of rows) {
+      const jid = String(r.c ?? "");
+      const name = String(r.n ?? "").trim();
+      const mine = Number(r.o ?? 0) === 1;
+      let from = "the user";
+      if (!mine) {
+        if (jid.endsWith("@g.us")) {
+          const who = String(r.s ?? "");
+          if (!members.has(who)) members.set(who, members.size + 1);
+          from = `member ${members.get(who)}`;
+        } else from = "the contact";
+      }
+      const text = String(r.x ?? "").trim();
+      const media = String(r.mt ?? "").trim();
+      out.push({
+        id: `${jid}|${String(r.i ?? "")}`,
+        chat: name && !NUMBERISH.test(name) ? name : "a WhatsApp chat",
+        from,
+        at: String(r.t ?? ""),
+        text: text || (media ? `[${media.slice(0, 20)}]` : "[no text]"),
+        out: mine,
+      });
+    }
+  }
+  return out;
+}
+
+/** «Name <addr>» → Name; a bare address → its domain (no mailbox names in the prompt). */
+export function senderLabel(from: string): string {
+  const m = /^\s*"?([^"<]*?)"?\s*<([^>]+)>\s*$/.exec(from);
+  const name = m?.[1]?.trim();
+  if (name && !name.includes("@")) return name.slice(0, 60);
+  const addr = (m?.[2] ?? from).trim();
+  const at = addr.lastIndexOf("@");
+  return at >= 0 ? `someone at ${addr.slice(at + 1).slice(0, 60)}` : "a sender";
+}
+
+/**
+ * AGT-354: Gmail From, Subject and Gmail's snippet of the given messages
+ * («gmail|id»), through gws (metadata only, never a body). At most 10; the
+ * caller keeps the classifier off for a bigger batch.
+ */
+export async function readGmailTexts(
+  ids: readonly string[],
+  run: GwsRunner,
+): Promise<SourceText[]> {
+  const want = ids
+    .map((id) => (id.startsWith("gmail|") ? id.slice(6) : ""))
+    .filter((id) => ID.test(id));
+  if (want.length > GMAIL_TEXT_MAX) throw new Error(`more than ${GMAIL_TEXT_MAX} mails`);
+  const out: SourceText[] = [];
+  for (const id of want) {
+    const body = await gwsCall(run, [
+      "gmail",
+      "users",
+      "messages",
+      "get",
+      ...params({ id, format: "metadata", metadataHeaders: ["From", "Subject"] }),
+    ]);
+    const headers = Array.isArray(obj(body.payload).headers)
+      ? (obj(body.payload).headers as unknown[]).map(obj)
+      : [];
+    const h = (n: string) =>
+      String(headers.find((x) => String(x.name ?? "").toLowerCase() === n)?.value ?? "");
+    const ms = Number(body.internalDate ?? 0);
+    const subject = h("subject").slice(0, 200);
+    const snippet = String(body.snippet ?? "").slice(0, TEXT_MAX);
+    out.push({
+      id: `gmail|${id}`,
+      chat: "Gmail",
+      from: senderLabel(h("from")),
+      at: ms > 0 ? new Date(ms).toISOString() : "",
+      text: `${subject ? `Subject: ${subject}. ` : ""}${snippet}`.trim() || "[no text]",
+      out: false,
+    });
+  }
+  return out;
 }

@@ -111,6 +111,8 @@ export interface Probe {
   /** WhatsApp `chat|id` rows and Gmail `gmail|id` messages covered by settled runs, newest last (≤ 300). */
   seen: string[];
   coveredUntil: string | null;
+  /** AGT-354: when the last run settled; the user's own rows up to then never wake a run. */
+  ownUntil?: string | null;
   pending: ProbePending | null;
   /** Probe-started runs, rolling 24 h. */
   charges: string[];
@@ -245,7 +247,12 @@ export interface ProbesJson {
 const isoZ = z.string().refine((s) => Number.isFinite(Date.parse(s)), "not a time");
 const marks = z.record(z.string(), z.string().regex(/^\d{1,20}$/));
 const sourceZ = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("wa-db"), path: z.string().min(1), jids: z.array(z.string()).min(1) }),
+  z.object({
+    kind: z.literal("wa-db"),
+    path: z.string().min(1),
+    jids: z.array(z.string()).min(1),
+    includeOwner: z.literal(true).optional(),
+  }),
   z.object({
     kind: z.literal("tg-archive"),
     path: z.string().min(1),
@@ -279,6 +286,7 @@ const probeZ = z
     cursor: marks,
     seen: z.array(z.string()),
     coveredUntil: isoZ.nullable(),
+    ownUntil: isoZ.nullable().optional(),
     pending: z
       .object({
         run: z.string(),
@@ -801,6 +809,7 @@ export function settlePending(rt: Runtime, slug: string, p: Probe, now: number):
     p.cursor = mergeMarks(p.cursor, p.pending.cursorAfter);
     p.seen = [...new Set([...p.seen, ...p.pending.seenAdd])].slice(-SEEN_RING);
     p.coveredUntil = p.pending.firedAt;
+    p.ownUntil = iso(now);
     // A poke after the run was fired still waits.
     if (p.pokedAt && Date.parse(p.pokedAt) <= Date.parse(p.pending.firedAt)) {
       p.pokedAt = null;
@@ -1134,6 +1143,7 @@ async function checkProbeOnce(
           cursor: p.cursor,
           seen,
           coveredUntil: p.coveredUntil,
+          ownUntil: p.ownUntil ?? null,
           since: p.createdAt,
           ...(live ? { live } : {}),
         },
@@ -1343,7 +1353,18 @@ async function checkProbeOnce(
     classifying.add(p.id);
     let c: ClassOutcome;
     try {
-      c = await classifyBatch(rt, slug, file, p, r.title, tr, fresh, probeIO.sql, now);
+      c = await classifyBatch(
+        rt,
+        slug,
+        file,
+        p,
+        r.title,
+        tr,
+        fresh,
+        probeIO,
+        now,
+        mode === "shadow",
+      );
     } finally {
       classifying.delete(p.id);
     }
@@ -2066,6 +2087,11 @@ export async function planProbe(
   for (const raw of args.sources) {
     const src = checkSource(raw, s);
     if (typeof src === "string") throw new Error(src);
+    // AGT-354: one source per store; WhatsApp and Gmail keys carry no path.
+    if (sources.some((x) => sourceScope(x) === sourceScope(src)))
+      throw new Error(
+        `${sourceName(src)}: one source per ${src.kind === "gmail" ? "mailbox" : "store"}; put all its chats in one source.`,
+      );
     sources.push(src);
   }
   const everyMinutes = Math.round(args.everyMinutes ?? 5);

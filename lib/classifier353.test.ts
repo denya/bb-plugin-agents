@@ -438,4 +438,115 @@ test("replay B (Money): the user's own «record a transfer» runs once; «ok» a
   expect(v.runs()).toHaveLength(0);
 });
 
+test("AGT-354: a batch over 30 Telegram messages is read in chunks and classified, not failed", async () => {
+  const w = await setup();
+  await w.save({ rules: RULES, mode: "on" });
+  await setProbeApproval(w.rt, "s", "Transfers", true, "all", T0);
+  for (let i = 0; i < 30; i++) w.tg.add(100, 2 + i, T0 + MINUTE + i * 1000, 0, `сообщение ${i}`);
+  await w.say(40, T0 + 2 * MINUTE, "запиши перевод 100");
+  expect(w.calls.length).toBeGreaterThanOrEqual(1);
+  expect(w.calls.reduce((n, c) => n + (c.prompt.match(/^m\d+ \| /gm)?.length ?? 0), 0)).toBe(31);
+  expect(w.runs()).toHaveLength(1);
+  expect((await w.probe()).classWait ?? null).toBeNull();
+});
+
+test("AGT-354: the user's own message a run sent never wakes the next run", async () => {
+  const w = await setup();
+  await w.save({ rules: RULES, mode: "on" }, true);
+  await setProbeApproval(w.rt, "s", "Transfers", true, "all", T0);
+  await w.say(2, T0 + MINUTE, "запиши перевод 100", 1);
+  expect(w.runs()).toHaveLength(1);
+  // The run answers in the chat from the user's account, then settles.
+  w.tg.add(100, 3, T0 + 6 * MINUTE, 1, "записал перевод");
+  setSystemTime(new Date(T0 + 7 * MINUTE));
+  await w.finish(w.runs()[0] as Task);
+  const before = w.calls.length;
+  await w.tg.touch(T0 + 9 * MINUTE);
+  await sweepProbes(w.rt, T0 + 10 * MINUTE);
+  await sweepProbes(w.rt, T0 + 20 * MINUTE);
+  expect(w.calls.length).toBe(before);
+  expect(w.runs()).toHaveLength(1);
+  // A later message of the user's own is read again.
+  await w.say(4, T0 + 30 * MINUTE, "запиши перевод 50", 1);
+  expect(w.calls.length).toBe(before + 1);
+});
+
+test("AGT-354: shadow classifies what the archive holds; a live row not there yet does not make it «unavailable»", async () => {
+  const w = await setup();
+  await w.save({ rules: RULES });
+  await setProbeApproval(w.rt, "s", "Transfers", true, "all", T0);
+  const p = await w.probe();
+  expect(p.trigger?.classifier.mode ?? "shadow").toBe("shadow");
+  const io = await import("./probes.ts");
+  const real = io.probeIO.sql;
+  // The archive misses message 3 (a live row): the reader returns only what it has.
+  io.probeIO.sql = async (path, sql) =>
+    (await real(path, sql))
+      .filter((r) => (console.log("ROW", JSON.stringify(r).slice(0, 120)), true))
+      .filter((r) => !(String(r.message_id) === "3" && "chat_title" in r));
+  try {
+    w.tg.add(100, 2, T0 + MINUTE, 0, "запиши перевод 100");
+    await w.say(3, T0 + MINUTE + 10_000, "и ещё");
+  } finally {
+    io.probeIO.sql = real;
+  }
+  expect(w.runs()).toHaveLength(1);
+  const d = (await w.probe()).decisions ?? [];
+  console.log("DBG", JSON.stringify(d), w.calls.length);
+  expect(d.map((x) => x.d)).toEqual(["run"]);
+});
+
+test("AGT-354: a batch over 30 Telegram messages is read in chunks and classified, not failed", async () => {
+  const w = await setup();
+  await w.save({ rules: RULES, mode: "on" });
+  await setProbeApproval(w.rt, "s", "Transfers", true, "all", T0);
+  for (let i = 0; i < 30; i++) w.tg.add(100, 2 + i, T0 + MINUTE + i * 1000, 0, `сообщение ${i}`);
+  await w.say(40, T0 + 2 * MINUTE, "запиши перевод 100");
+  expect(w.calls.length).toBeGreaterThanOrEqual(1);
+  expect(w.calls.reduce((n, c) => n + (c.prompt.match(/^m\d+ \| /gm)?.length ?? 0), 0)).toBe(31);
+  expect(w.runs()).toHaveLength(1);
+  expect((await w.probe()).classWait ?? null).toBeNull();
+});
+
+test("AGT-354: the user's own message a run sent never wakes the next run", async () => {
+  const w = await setup();
+  await w.save({ rules: RULES, mode: "on" }, true);
+  await setProbeApproval(w.rt, "s", "Transfers", true, "all", T0);
+  await w.say(2, T0 + MINUTE, "запиши перевод 100", 1);
+  expect(w.runs()).toHaveLength(1);
+  // The run answers in the chat from the user's account, then settles.
+  w.tg.add(100, 3, T0 + 6 * MINUTE, 1, "записал перевод");
+  setSystemTime(new Date(T0 + 7 * MINUTE));
+  await w.finish(w.runs()[0] as Task);
+  const before = w.calls.length;
+  await w.tg.touch(T0 + 9 * MINUTE);
+  await sweepProbes(w.rt, T0 + 10 * MINUTE);
+  await sweepProbes(w.rt, T0 + 20 * MINUTE);
+  expect(w.calls.length).toBe(before);
+  expect(w.runs()).toHaveLength(1);
+  // A later message of the user's own is read again.
+  await w.say(4, T0 + 30 * MINUTE, "запиши перевод 50", 1);
+  expect(w.calls.length).toBe(before + 1);
+});
+
+test("AGT-354: shadow classifies what the archive holds; a live row not there yet does not make it «unavailable»", async () => {
+  const w = await setup();
+  await w.save({ rules: RULES });
+  await setProbeApproval(w.rt, "s", "Transfers", true, "all", T0);
+  const io = await import("./probes.ts");
+  const real = io.probeIO.sql;
+  // The archive misses message 3's text (a live row): the reader returns only what it has.
+  io.probeIO.sql = async (path, sql) =>
+    (await real(path, sql)).filter((r) => !(String(r.message_id) === "3" && "chat_title" in r));
+  try {
+    w.tg.add(100, 2, T0 + MINUTE, 0, "запиши перевод 100");
+    await w.say(3, T0 + MINUTE + 10_000, "и ещё");
+  } finally {
+    io.probeIO.sql = real;
+  }
+  expect(w.runs()).toHaveLength(1);
+  const d = (await w.probe()).decisions ?? [];
+  expect(d.map((x) => [x.d, x.mode])).toEqual([["run", "shadow"]]);
+});
+
 void ({} as Runtime);
