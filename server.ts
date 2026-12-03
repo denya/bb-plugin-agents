@@ -913,7 +913,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         .boolean()
         .optional()
         .describe(
-          "true: the worker gets this agent's own browser (a real Chrome with saved logins that the user can watch and take over); needs the Agent VM plugin",
+          "true: the worker uses this agent's own Chrome on the Agent VM. The user's browser and its login sessions stay separate. The agent's profile starts empty and keeps logins saved there. Use 1Password for a missing login or ask the user to sign in. The user can watch and take over. Requires the Agent VM plugin.",
         ),
       separate: z
         .boolean()
@@ -1460,7 +1460,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         .boolean()
         .optional()
         .describe(
-          "true: each run gets this agent's own browser (a real Chrome with saved logins; logins from the user's 1Password vault); needs the Agent VM plugin",
+          "true: each run uses this agent's own Chrome on the Agent VM. The user's browser and its login sessions stay separate. The agent's profile starts empty and keeps logins saved there. Use 1Password for a missing login or ask the user to sign in. The user can watch and take over. Requires the Agent VM plugin.",
         ),
       confirmed: z
         .boolean()

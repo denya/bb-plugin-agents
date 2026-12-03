@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.6.5 — 2026-12-03
+
+- The welcome agent uses plainer wording, and an authentication failure shows a sign-in link and Retry in the chat's language (AGT-307). Quiet routine results and chat sender labels also use English, Russian, or Spanish.
+- Browser task and routine descriptions clarify which Chrome profile the agent uses and where its logins come from (AGT-259).
+
 ## 0.6.4 — 2026-12-03
 
 - Agents can open their built-in skills directly when the provider exposes them as files (AGT-304). A delegated routine uses the original user message carried by the request. If the approval is missing, the receiving agent asks the sender for it (AGT-306).

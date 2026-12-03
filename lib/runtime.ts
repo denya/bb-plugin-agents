@@ -60,7 +60,7 @@ import { handedOffLines } from "./handedOff.ts";
 import { planHandoff } from "./handoffPlan.ts";
 import { lastStep, type StepRow, stepLines } from "./handover.ts";
 import { chatNum, newAttachmentHandle, newTicket, wakeRefOf } from "./ids.ts";
-import { conversationLanguage, expectedLanguage, wrongScript } from "./language.ts";
+import { chatLabels, conversationLanguage, expectedLanguage, wrongScript } from "./language.ts";
 import {
   bookLimit,
   classifyFailure,
@@ -2619,11 +2619,15 @@ export class Runtime {
                   e.retryEntry === turnKey,
               ).length
           : 0;
+        const loginLanguage = dead === "login" ? this.chatLanguage(slug) : null;
         await this.append(slug, {
           kind: "notice",
           level: "error",
-          text: `The agent's turn failed${before ? ` again (attempt ${before + 1})` : ""}${o.error ? `: ${scrub(o.error).slice(0, 300)}` : "."}${dead === "login" ? ` Sign in to ${this.deskProvider(slug)} in BB (Settings → Providers), then press Retry.` : ""}`,
+          text: loginLanguage
+            ? chatLabels(loginLanguage).login
+            : `The agent's turn failed${before ? ` again (attempt ${before + 1})` : ""}${o.error ? `: ${scrub(o.error).slice(0, 300)}` : "."}`,
           action: "retry-front-desk",
+          ...(loginLanguage ? { loginLanguage } : {}),
           ...(turnKey ? { retryEntry: turnKey } : {}),
           // AGT-260: a session that cannot go on is replaced on Retry, not retried.
           ...(dead && turnKey && !turnKey.startsWith("wake:") ? { deskStuck: true } : {}),

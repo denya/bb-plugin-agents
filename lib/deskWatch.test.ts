@@ -135,6 +135,7 @@ test("a desk waiting on the user's approval card is not called stalled", () => {
 
 test("dead sessions found in the clean-install run (02.12) are classified", () => {
   expect(deadSession("Not logged in · Please run /login")).toBe("login");
+  expect(deadSession("401 Failed to authenticate")).toBe("login");
   expect(deadSession("No conversation found with session ID: 1234")).toBe("gone");
   expect(deadSession("Rate limit reached")).toBeNull();
   expect(deadSession(null)).toBeNull();
@@ -224,14 +225,16 @@ test("not signed in: the error says where to sign in, and Retry starts a fresh s
         turnId: "t1",
         status: "failed",
         text: "",
-        error: "Not logged in · Please run /login",
+        error: "401 Failed to authenticate",
         seq: 3,
       },
       { solicited: true, mixed: false, turnEntryId: id },
     ),
   );
   const n = store.view("s").find((e): e is NoticeEntry => e.kind === "notice");
-  expect(n?.text).toContain("Sign in to claude-code");
+  expect(n?.text).toContain("Войдите в аккаунт");
+  expect(n?.text).not.toContain("401");
+  expect(n?.loginLanguage).toBe("Russian");
   expect(n?.deskStuck).toBe(true);
   rt.dispose();
 });

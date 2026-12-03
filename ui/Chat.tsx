@@ -59,6 +59,7 @@ import {
   wasAtBottomBefore,
 } from "../lib/chatScroll.ts";
 import { shownLevel } from "../lib/handoffPlan.ts";
+import { chatLabels, conversationLanguage } from "../lib/language.ts";
 import type { TaskView } from "../lib/ops.ts";
 import { answeredAsks, peerFold, peerSummary, withoutBbPrefix } from "../lib/peerLine.ts";
 import { chatLang, groupStacks, type StackItem, stackOpen } from "../lib/peerStack.ts";
@@ -1216,6 +1217,7 @@ function Notice({
   entry: NoticeEntry;
   onAction: (e: NoticeEntry & { editApply?: boolean }) => void;
 }) {
+  const copy = entry.loginLanguage ? chatLabels(entry.loginLanguage) : null;
   return (
     <div
       // B-177: the text wraps (a URL too) and the buttons move under it on a narrow column.
@@ -1228,9 +1230,14 @@ function Notice({
       <span className="min-w-[12rem] flex-1 break-words [overflow-wrap:anywhere]">
         {entry.settled ? `${entry.text.replace(/\.$/, "")}: answered.` : entry.text}
       </span>
+      {copy ? (
+        <Button size="sm" variant="ghost" asChild>
+          <a href="/settings/providers">{copy.signIn}</a>
+        </Button>
+      ) : null}
       {entry.action === "retry-front-desk" ? (
         <Button size="sm" variant="ghost" onClick={() => onAction(entry)}>
-          Retry
+          {copy?.retry ?? "Retry"}
         </Button>
       ) : null}
       {entry.action === "open-front-desk-interaction" && !entry.settled ? (
@@ -2351,6 +2358,15 @@ export function AgentChat({
   };
 
   let lastDay = "";
+  const copy = chatLabels(
+    conversationLanguage(
+      entries
+        .filter((entry) => entry.kind === "user" && entry.sender.kind === "user")
+        .slice(-50)
+        .map((entry) => entry.text ?? ""),
+      "",
+    ),
+  );
   const rows: ReactNode[] = [];
   // B-206: rows of messages between agents (row index → entry id) and what a stack shows of them.
   const memberAt = new Map<number, string>();
@@ -2470,7 +2486,7 @@ export function AgentChat({
                 size={20}
               />
               <span className="truncate">
-                {ret ? (peer?.name ?? e.sender.slug) : `from ${peer?.name ?? e.sender.slug}`}
+                {ret ? (peer?.name ?? e.sender.slug) : copy.from(peer?.name ?? e.sender.slug)}
                 {ret?.title ? ` · ${ret.title}` : ""}
               </span>
             </span>
