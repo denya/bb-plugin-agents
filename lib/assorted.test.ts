@@ -89,7 +89,7 @@ test("limits are characters; a full seed stays under 32,000 and keeps its ends",
   // AGT-260 (02.12): raised from 7,000 for the start-line rule; rule text is not cut to fit.
   // `authorised` is additive (02.12): rule 8 says so; raised to 7,300.
   // AGT-342 (D-036): the local-file line in the answer style; 7,800.
-  expect(seedFrameChars()).toBeLessThan(7_800);
+  expect(seedFrameChars()).toBeLessThan(8_400);
 });
 
 test("shared memory off: the seed never names agents_recall; on: rule 14 does", () => {

@@ -694,6 +694,16 @@ export class Store {
     return join(this.dir(slug), `exchange-reply.${sha256(key)}.txt`);
   }
 
+  async handoffText(slug: string, text: string, max = 30_000, workRef?: string): Promise<string> {
+    if (text.length <= max) return text;
+    const scope = workRef && /^t_[a-z0-9_]+$/i.test(workRef) ? workRef : "exchanges";
+    const dir = join(this.dir(slug), "handoffs", scope);
+    await mkdir(dir, { recursive: true, mode: 0o700 });
+    const path = join(dir, `${sha256(text)}.txt`);
+    await this.write(path, text, 0o600);
+    return `Full text (${text.length} characters): ${path}`;
+  }
+
   async readReplyText(slug: string, reply: ExchangeReply): Promise<string> {
     if (!reply.archivedBody) return reply.text;
     return readFile(this.replyBodyPath(slug, reply.key), {

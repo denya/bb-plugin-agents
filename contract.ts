@@ -15,6 +15,12 @@ import {
 } from "./lib/types.ts";
 import { VIS_ID } from "./lib/visId.ts";
 
+export const agentRequestText = z.string().min(1);
+export const workInstructionText = z
+  .string()
+  .min(1)
+  .max(30_000, "Put it in a file and pass the path.");
+
 const slug = z.string().min(1).max(64);
 const json = <T>() => z.custom<T>((v) => v !== null && typeof v === "object");
 const binding = z
@@ -191,6 +197,7 @@ export const rpcContract = defineRpcContract({
         hindsightSync: z.boolean().optional(),
         mayAsk: z.boolean().optional(),
         mayBeAsked: z.boolean().optional(),
+        board: z.string().trim().min(1).max(80).nullable().optional(),
         delegates: z.array(z.string().min(1).max(80)).max(10).optional(),
         superDelegates: z.array(z.string().min(1).max(80)).max(10).optional(),
       })

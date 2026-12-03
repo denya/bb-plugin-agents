@@ -21,6 +21,7 @@ import {
   useState,
 } from "react";
 import { Icon } from "@/components/ui/icon";
+import { Input } from "@/components/ui/input";
 import { rpcContract } from "../contract.ts";
 import { PARTS, routinesLabel, SETTINGS_TABS, TOP_TABS, topTabOf } from "../lib/agentNav.ts";
 import { firstIdentityLine } from "../lib/identity.ts";
@@ -1764,6 +1765,19 @@ function SettingsPart({ agent }: { agent: AgentSummary }) {
             {k === "mayAsk" ? "May ask other agents" : "May be asked by other agents"}
           </label>
         ))}
+        <label className="block text-sm" htmlFor={`agent-board-${agent.slug}`}>
+          BB Tasks project
+          <Input
+            id={`agent-board-${agent.slug}`}
+            key={`${agent.slug}:${agent.board ?? ""}`}
+            defaultValue={agent.board ?? ""}
+            onBlur={(e) => {
+              const board = e.target.value.trim() || null;
+              if (board !== agent.board)
+                void act(() => rpc.call("agents.update", { slug: agent.slug, board }));
+            }}
+          />
+        </label>
         <Delegates
           agent={agent}
           others={(data?.agents ?? []).filter((a) => a.slug !== agent.slug)}

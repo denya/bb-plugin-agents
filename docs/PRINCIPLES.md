@@ -130,7 +130,9 @@ stays fast and cheap however long the topic lives.
     that the asked agent cannot do comes back to the agent that asked, which
     does it itself, asks the agent named as able to, or drops it and says so;
     only product, money, messages to people or privacy go to the user. One
-    matter tries at most three agents.
+    matter tries at most three agents. The board is the record between agents:
+    content lives in the card or a file; a message is a pointer plus the user's
+    words, never cut.
 11. **Notes are rules, not logs.** A note is one rule, preference or stable fact
     the user stated, at most 500 characters, 15,000 in total by default (set per agent). Notes with
     secrets, or with numbers that identify money or a document (passwords,

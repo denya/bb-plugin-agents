@@ -15,7 +15,7 @@ test("commentOnCard runs bb tasks comment with --author and a body file; a failu
     { mode: 0o755 },
   );
   const ok = await commentOnCard("AGT-1", "VERDICT: ok", "Security", fake);
-  expect(ok).toEqual({ ok: true, detail: '{"comment":{"id":"c1"}}' });
+  expect(ok).toEqual({ ok: true, detail: '{"comment":{"id":"c1"}}', id: "c1" });
   const argv = readFileSync(log, "utf8").split("\n");
   expect(argv.slice(0, 4)).toEqual(["tasks", "comment", "AGT-1", "--body-file"]);
   expect(argv.slice(5, 8)).toEqual(["--author", "Security", "--json"]);

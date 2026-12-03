@@ -144,6 +144,12 @@ health fact it does not recognise is copied like any other note.
 
 ### Delegates
 
+Set **BB Tasks project** in an agent's **Other agents** settings (or use
+`bb agents set SLUG --board PROJECT`) to create a card automatically for an
+`agents_ask` without a card. The request comment contains the user's words
+and what they replied to. The ping contains the card and comment IDs plus
+the user's words. Clear the setting with `--no-board`.
+
 In an agent's Settings → Other agents → Trusted delegates (or `bb agents set
 <slug> --delegates <slug,…>` / `--no-delegates`, refused from the plugin's own
 threads) the user names agents whose requests count as theirs for technical

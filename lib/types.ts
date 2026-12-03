@@ -3,6 +3,13 @@
 import type { RequestCore, ReturnReason } from "./requestLife.ts";
 import type { RoutineTrigger } from "./routine-time.ts";
 
+export interface ShownReply {
+  label: string;
+  text: string;
+  ts: string;
+  entryId: string;
+}
+
 export type Role = "front-desk" | "worker";
 
 export interface Binding {
@@ -120,6 +127,7 @@ export interface AgentJson {
   /** Talk switches. */
   mayAsk?: boolean;
   mayBeAsked?: boolean;
+  board?: string;
   /**
    * Agents (slugs) whose direct requests count as the user's for technical work
    * (lib/delegate.ts). Set only by the user: the panel or the CLI, never a tool.
@@ -333,6 +341,8 @@ export interface QuestionSettled {
 export interface TaskResult {
   status: "done" | "question" | "failed" | "unclassified";
   text: string;
+  /** Full result or its file reference when the chat card shows an excerpt. */
+  fullText?: string;
   turnId: string | null;
   /** A start error a retry does not fix (B-053): the same start is refused. */
   permanent?: boolean;
@@ -448,7 +458,7 @@ export interface Task {
   boardCard?: string;
   /**
    * AGT-295 §3.11: agent lines held while this work's turn runs; sent as one
-   * digest when the turn ends (30 lines, 30,000 characters; oldest dropped).
+   * digest when the turn ends (file reference when it exceeds the budget).
    */
   inbox?: InboxLine[];
   /** AGT-295 §3.11: lines dropped from a full inbox since the last digest. */
@@ -489,6 +499,7 @@ export interface Task {
   lastInstruction: string | null;
   /** AGT-46: when lastInstruction reached the worker (a repeat within a minute or two is dropped). */
   lastInstructionAt?: string;
+  lastTellHash?: string;
   /** The result language of the latest follow-up; else the brief's line. */
   language?: string;
   /** The revision whose result was sent back once for the wrong script (plan step 4). */
@@ -628,6 +639,7 @@ export interface UserEntry extends ChatBase {
          * (never the asking agent's wording): it may approve technical work it plainly approves.
          */
         userSource?: { text: string; ts: string; entryId?: string };
+        shown?: ShownReply;
         /**
          * AGT-P0: `userSource` is a message of the user the plugin attached
          * from the asker's chat itself, not the running turn's: the one that
@@ -1058,6 +1070,7 @@ export interface ExchangeItem extends RequestCore {
   /** B-220: the source quoted at open; a re-ask quotes it again, never the return's text. */
   source?: { label: string; quote: string };
   userSource?: { text: string; ts: string; entryId?: string };
+  shown?: ShownReply;
   /** AGT-P0: `userSource` is the user's message that started the asking worker's work. */
   userSourceWork?: true;
   /**
@@ -1094,6 +1107,9 @@ export interface ExchangeItem extends RequestCore {
    * itself at `until` (requestTimers); after 24 h it is returned (cap).
    */
   deferred?: { until: number; dueSpan: number; send: unknown };
+  /** The latest REQUEST pointer and card updates waiting to reach the receiver. */
+  cardPointer?: string;
+  pendingCardUpdates?: { n: number; pointer: string; until: number }[];
   /** The first delivery remains recoverable until the receiver keeps its copy. */
   pendingDelivery?: { text: string; until: number; ping?: string; urgent?: true };
   /**

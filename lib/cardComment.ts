@@ -24,6 +24,16 @@ export interface CardCommentResult {
   ok: boolean;
   /** The CLI's JSON answer when ok, its error text otherwise. */
   detail: string;
+  id?: string;
+}
+
+export function commentId(stdout: string): string | undefined {
+  try {
+    const id: unknown = JSON.parse(stdout).comment?.id;
+    return typeof id === "string" ? id : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** Adds a markdown comment to a task card as `author`. Never throws. */
@@ -45,7 +55,10 @@ export function commentOnCard(
       (err, stdout, stderr) => {
         rmSync(dir, { recursive: true, force: true });
         if (err) resolve({ ok: false, detail: (stderr || err.message).trim().slice(0, 500) });
-        else resolve({ ok: true, detail: stdout.trim().slice(0, 2000) });
+        else {
+          const id = commentId(stdout);
+          resolve({ ok: true, detail: stdout.trim().slice(0, 2000), ...(id ? { id } : {}) });
+        }
       },
     );
   });
@@ -112,8 +125,48 @@ export function cardComments(key: string, bb = bbCli()): Promise<CardCommentView
   });
 }
 
+async function taskCommand(args: string[]): Promise<string> {
+  const bb = bbCli();
+  if (!bb) throw new Error("The bb CLI was not found.");
+  return new Promise((resolve, reject) =>
+    execFile(
+      bb,
+      ["tasks", ...args, "--json"],
+      { timeout: 30_000, maxBuffer: 1 << 20 },
+      (err, stdout, stderr) =>
+        err ? reject(new Error(stderr.trim() || err.message)) : resolve(stdout),
+    ),
+  );
+}
+
+async function createCard(project: string, title: string, description: string): Promise<string> {
+  const dir = mkdtempSync(join(tmpdir(), "agents-card-"));
+  const file = join(dir, "description.md");
+  try {
+    writeFileSync(file, description, { mode: 0o600 });
+    const parsed = JSON.parse(
+      await taskCommand([
+        "create",
+        "--project",
+        project,
+        "--title",
+        title,
+        "--description-file",
+        file,
+      ]),
+    );
+    const key = cardKey(parsed.task?.key);
+    if (!key) throw new Error("BB Tasks did not return a card key.");
+    return key;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 /** AGT-295: card I/O, swapped out by tests. */
 export interface CardIo {
+  create?(project: string, title: string, description: string): Promise<string>;
+  describe?(key: string, description: string): Promise<void>;
   known(key: string): Promise<boolean>;
   comment(key: string, body: string, author: string): Promise<CardCommentResult>;
   /** AGT-333: the card's comments; null when they cannot be read. Absent in older fakes. */
@@ -121,6 +174,10 @@ export interface CardIo {
 }
 
 let io: CardIo = {
+  create: createCard,
+  describe: async (key, description) => {
+    await taskCommand(["update", key, "--description", description]);
+  },
   known: (k) => cardKnown(k),
   comment: (k, b, a) => commentOnCard(k, b, a),
   comments: (k) => cardComments(k),
@@ -273,8 +330,14 @@ const clipTo = (t: string, max: number) => (t.length > max ? `${t.slice(0, max -
  * the first 2 finding lines (or the first 200 characters of the body), 400 characters
  * at most; `ok` and `info` keep the one-line form.
  */
-export function cardPingText(card: string, by: string, final: Verdict, source: string): string {
-  const look = ` Look: bb tasks show ${card}.`;
+export function cardPingText(
+  card: string,
+  by: string,
+  final: Verdict,
+  source: string,
+  commentId?: string,
+): string {
+  const look = `${commentId ? ` Comment ${commentId}.` : ""} Look: bb tasks show ${card}.`;
   if (!urgentVerdict(final)) return `Card ${card}: comment by «${by}», verdict ${final}.${look}`;
   const head = `Card ${card}: «${by}» — ${final.toUpperCase()}.`;
   const found = findingLines(source).slice(0, 2);

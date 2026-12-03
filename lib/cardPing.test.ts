@@ -22,7 +22,7 @@ const io: CardIo = {
   comment: async (key, body, author) => {
     if (failComments || key === "AGT-404") return { ok: false, detail: "no such card" };
     comments.push({ key, body, author });
-    return { ok: true, detail: "{}" };
+    return { ok: true, detail: "{}", id: `comment-${comments.length}` };
   },
 };
 afterEach(() => {
@@ -124,10 +124,10 @@ test("5 card asks while Security's desk is busy: 1 request, 1 queued ping, 5 com
   const inSec = users(rt, SEC);
   expect(inSec).toHaveLength(1);
   expect(inSec[0]?.text).toContain(
-    "Card AGT-295 changed (by «Dev Team»), look: bb tasks show AGT-295",
+    "Card AGT-295, comment comment-5 (REQUEST) by «Dev Team»: bb tasks show AGT-295",
   );
   expect(comments.map((c) => [c.key, c.author])).toEqual(Array(5).fill(["AGT-295", "Dev Team"]));
-  expect(comments[4]?.body).toBe("Final range");
+  expect(comments[4]?.body).toBe("REQUEST\nFinal range");
   expect(rt.store.require(SEC).tasks.tasks).toHaveLength(0);
   expect(sends.filter((s) => s.mode === "steer-if-active")).toHaveLength(0);
 });

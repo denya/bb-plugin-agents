@@ -15,6 +15,8 @@ The version reached v0.9.x through four feature releases under the earlier minor
 
 ## Unreleased
 
+- Agent handoffs on BB Tasks point to the full request comment, including the user’s verbatim reply and the table or list it answers. Agents can select a default board project (AGT-372).
+
 - Probe sources can wake checks by event. Eligible probes use typed decisions through Jev or OpenAI Decisions with separately approved source scopes (AGT-371).
 
 - Adjacent request-return notices and their matching wakes appear together in the peer stack (AGT-204).

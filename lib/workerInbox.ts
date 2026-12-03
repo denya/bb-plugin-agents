@@ -16,7 +16,7 @@ export function workerBusy(task: Task): boolean {
   return !!task.threadId && (task.state === "running" || task.state === "starting");
 }
 
-/** Adds or replaces a held line; oldest dropped past the caps. Pure on the task. */
+/** Adds or replaces a held line. Pure on the task. */
 export function holdLine(task: Task, line: InboxLine): void {
   // AGT-333 §5: a held urgent card ping is never replaced by a note; an urgent one
   // replaces a held note (and an older urgent one) for the same card.
@@ -29,14 +29,7 @@ export function holdLine(task: Task, line: InboxLine): void {
       !(line.key.endsWith(":urgent") && (l.key === `${base}:note` || l.key === base)),
   );
   kept.push(line);
-  let dropped = 0;
-  const size = () => kept.reduce((n, l) => n + l.text.length + l.summary.length, 0);
-  while (kept.length > 1 && (kept.length > INBOX_MAX_LINES || size() > INBOX_MAX_CHARS)) {
-    kept.shift();
-    dropped++;
-  }
   task.inbox = kept;
-  if (dropped) task.inboxDropped = (task.inboxDropped ?? 0) + dropped;
 }
 
 const hhmm = (iso: string) => iso.slice(11, 16);
@@ -72,7 +65,7 @@ export function digestText(
       for (const l of groups.get(g) ?? []) {
         const head = `«${nameOf(l.from)}»${l.card ? ` · ${l.card}` : ""} · ${hhmm(l.at)}`;
         list.push(`- ${head} · ${short(l.summary, 200)}`);
-        if (l.text.trim() && l.text.trim() !== l.summary.trim())
+        if (l.text.trim() && (l.text.trim() !== l.summary.trim() || l.summary.length > 200))
           bodies.push(`— ${head}:\n${l.text.trim()}`);
       }
   const n = lines.length;
@@ -146,7 +139,13 @@ export async function flushInbox(rt: Runtime, slug: string, task: Task): Promise
   const nameOf = (s: string) => rt.store.get(s)?.agent.name ?? s;
   const { answerWorkQuestion } = await import("./tasks.ts");
   try {
-    await answerWorkQuestion(rt, slug, task, digestText(lines, nameOf, dropped));
+    const text = await rt.store.handoffText(
+      slug,
+      digestText(lines, nameOf, dropped),
+      lines.length > INBOX_MAX_LINES ? 0 : INBOX_MAX_CHARS,
+      task.ref,
+    );
+    await answerWorkQuestion(rt, slug, task, text);
   } catch (err) {
     // Not sent (a busy browser, a gone thread): kept for the next try.
     task.inbox = [...lines, ...(task.inbox ?? [])];
