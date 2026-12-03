@@ -8,6 +8,7 @@
 
 import { askLimitProblem, isTainted, isYes, liveAgents, savedAsks } from "./ask.ts";
 import { boundAgent } from "./bindings.ts";
+import { outsideThreadCircle, THREAD_OUTSIDE_CIRCLE } from "./circles.ts";
 import { chatNum, newTaskRef, wakeRefOf } from "./ids.ts";
 import { routineSendTarget, routineWakeTask } from "./routines.ts";
 import { describeInteraction, errMessage, type Runtime, type Sdk } from "./runtime.ts";
@@ -546,6 +547,12 @@ export async function threadSend(rt: Runtime, slug: string, args: SendArgs): Pro
   const fd = agent.frontDesk;
   const threadId = parseThreadSource(args.source);
   if (!threadId) return { refused: "source must be a src:thread handle from agents_find." };
+  if (outsideThreadCircle(rt, slug, threadId)) {
+    if (rt.settings.circlesMode === "enforce") return { refused: THREAD_OUTSIDE_CIRCLE };
+    rt.bb.log.info("circle check would refuse agents_thread_send to a thread in another circle");
+  }
+  const inReach = (id: string) =>
+    rt.settings.circlesMode !== "enforce" || !outsideThreadCircle(rt, slug, id);
   let thread: Awaited<ReturnType<Sdk["threads"]["get"]>>;
   try {
     thread = await rt.sdk.threads.get({ threadId });
@@ -593,12 +600,13 @@ export async function threadSend(rt: Runtime, slug: string, args: SendArgs): Pro
             (m) => m.sourceKind === "user_message" || m.sourceKind === "assistant_message",
           ),
         )
-        .map((r) => r.thread.id);
+        .map((r) => r.thread.id)
+        .filter(inReach);
     } catch {
       messageHits = [];
     }
   }
-  const titles = forward ? [] : await visibleTitles(rt);
+  const titles = forward ? [] : (await visibleTitles(rt)).filter((t) => inReach(t.id));
   const routineDecision: Decision = {
     send: true,
     rule: "routine",
@@ -651,6 +659,7 @@ export async function threadSend(rt: Runtime, slug: string, args: SendArgs): Pro
     await rt.store.saveAgent(slug);
     const candidates = [];
     for (const id of d.candidates) {
+      if (!inReach(id)) continue;
       const t = await rt.sdk.threads.get({ threadId: id }).catch(() => null);
       if (!t) continue;
       candidates.push({
@@ -808,9 +817,16 @@ export async function deliver(rt: Runtime, slug: string, task: Task): Promise<vo
   const r = task.route as NonNullable<Task["route"]>;
   const record = rt.store.require(slug);
   const fd = record.agent.frontDesk;
-  // The one place a message leaves; nothing goes unchecked.
-  if (!r.check || r.check.result === "fail") {
-    const text = "Not sent: the send check did not pass it.";
+  // The circle may have changed during the check or while the message was held.
+  const circleBlocked =
+    rt.settings.circlesMode === "enforce" &&
+    r.rule !== "ask" &&
+    r.check?.result !== "override" &&
+    outsideThreadCircle(rt, slug, r.threadId);
+  if (!r.check || r.check.result === "fail" || circleBlocked) {
+    const text = circleBlocked
+      ? THREAD_OUTSIDE_CIRCLE
+      : "Not sent: the send check did not pass it.";
     failRouted(task, text);
     await rt.store.saveTasks(slug);
     await rt.taskEntry(slug, task, "failed", `${task.ref}:route:unchecked`, {

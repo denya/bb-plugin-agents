@@ -3,6 +3,7 @@
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { outsideThreadCircle } from "./circles.ts";
 import { boundMaps, isRoutedOpen, occurs, whyNotSendable } from "./route.ts";
 import type { Runtime } from "./runtime.ts";
 import { errMessage } from "./runtime.ts";
@@ -67,8 +68,14 @@ export async function find(
         updatedAt: number;
       };
       const threadRows: Array<FindRow & { routeHit: boolean; ms: number }> = [];
+      const seen = new Set<string>();
       const add = (t: ThreadLike, snippets: string[]) => {
-        if (own.has(t.id)) return;
+        if (own.has(t.id) || seen.has(t.id)) return;
+        seen.add(t.id);
+        if (outsideThreadCircle(rt, slug, t.id)) {
+          if (rt.settings.circlesMode === "enforce") return;
+          rt.bb.log.info("circle check would hide a thread in agents_find");
+        }
         const title = t.title ?? t.titleFallback ?? "(untitled)";
         const route = routes.find((r) => r.threadId === t.id);
         const why = whyNotSendable(t, plugin);
