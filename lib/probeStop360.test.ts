@@ -230,19 +230,38 @@ test("an automatic pause (3 failures) keeps today's rule: no gap, the backlog is
   expect(w.briefs).toHaveLength(1);
 });
 
-test("a stop that comes while a check reads: nothing fires", async () => {
+test("a stop during a source read prevents the next query, the next source and the run", async () => {
   const w = await setup();
-  w.wa.add("r1", A, T0 + MINUTE);
-  const real = probeIO.sql;
-  probeIO.sql = (path, sql) => {
-    w.rt.settings = { ...w.rt.settings, probesStopped: true };
-    return real(path, sql);
+  let gmailReads = 0;
+  let sqlReads = 0;
+  const real = { ...probeIO };
+  probeIO.gws = async () => {
+    gmailReads += 1;
+    return { exit: 0, json: { historyId: "100" } };
   };
   try {
+    await bindProbe(
+      w.rt,
+      "s",
+      {
+        routine: "Buyers",
+        probe: { everyMinutes: 1, sources: [{ kind: "wa-db", jids: [A] }, { kind: "gmail" }] },
+      },
+      T0,
+    );
+    gmailReads = 0;
+    w.wa.add("r1", A, T0 + MINUTE);
+    probeIO.sql = (path, sql) => {
+      sqlReads += 1;
+      w.rt.settings = { ...w.rt.settings, probesStopped: true };
+      return real.sql(path, sql);
+    };
     await sweepProbes(w.rt, T0 + 2 * MINUTE);
   } finally {
-    probeIO.sql = real;
+    Object.assign(probeIO, real);
   }
+  expect(sqlReads).toBe(1);
+  expect(gmailReads).toBe(0);
   expect(w.briefs).toHaveLength(0);
 });
 

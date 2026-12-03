@@ -79,13 +79,17 @@ export function classCallsToday(file: ProbesJson, now: number): number {
 export type ClassOutcome =
   | { state: "decided"; decision: Decision; items: BatchItem[]; model: string; key: string }
   | { state: "off"; why: string; key: string }
+  | { state: "stopped" }
+  | { state: "archive"; retryAt: number }
   | { state: "wait"; why: string; key: string; retryAt: number }
-  | { state: "unavailable"; why: string; key: string; model: string };
+  | { state: "unavailable"; why: string; key: string; model: string; archive?: true };
 
 /** One fresh message of the probe: chat key and message id. */
 interface Fresh {
   key: string;
   id: string;
+  at?: number;
+  live?: true;
 }
 
 /**
@@ -103,11 +107,7 @@ export async function classifyBatch(
   fresh: readonly Fresh[],
   io: { sql: SqlRunner; gws: GwsRunner },
   now: number,
-  /**
-   * Shadow: a message not in the archive yet (a live Telegram row) does not
-   * fail the batch; the part that can be read is classified (the run fires anyway).
-   */
-  partial = false,
+  active: () => boolean,
 ): Promise<ClassOutcome> {
   // AGT-354: a message is its chat key (which carries the account) and its id:
   // two Telegram accounts can hold the same «chat|message».
@@ -142,6 +142,18 @@ export async function classifyBatch(
       return { state: "off", why: `${sourceName(s)} is not approved for the classifier`, key };
     bySource.set(s, [...(bySource.get(s) ?? []), f]);
   }
+  if (fresh.some((f) => f.live)) {
+    const oldest = Math.min(now, ...fresh.map((f) => f.at ?? now));
+    const deadline = oldest + CLASS_MAX_WAIT_MS;
+    if (now < deadline) return { state: "archive", retryAt: Math.min(now + 60_000, deadline) };
+    return {
+      state: "unavailable",
+      why: "Telegram messages did not reach the archive within 30 min",
+      key,
+      model,
+      archive: true,
+    };
+  }
   const mails = [...bySource].find(([s]) => s.kind === "gmail")?.[1].length ?? 0;
   if (mails > GMAIL_TEXT_MAX)
     return { state: "off", why: `more than ${GMAIL_TEXT_MAX} mails in one batch`, key };
@@ -152,7 +164,10 @@ export async function classifyBatch(
     for (const [s, list] of bySource) {
       const ids = list.map((f) => f.id);
       // Outside the agent's queue: up to 10 gws calls may take a while (the caller checks again after).
-      const rows: SourceText[] = await rt.store.outside(slug, () => adapterOf(s).texts(s, ids, io));
+      const rows: SourceText[] | null = await rt.store.outside(slug, async () =>
+        active() ? adapterOf(s).texts(s, ids, io) : null,
+      );
+      if (!rows || !active()) return { state: "stopped" };
       const byId = new Map(list.map((f) => [f.id, f]));
       for (const r of rows) {
         const f = byId.get(r.id);
@@ -173,10 +188,11 @@ export async function classifyBatch(
       }
     }
   } catch (err) {
+    if (!active()) return { state: "stopped" };
     return failed(p, key, `could not read the messages: ${errMessage(err)}`, model, now);
   }
-  if (items.length < fresh.length && !(partial && items.length))
-    return failed(p, key, "some messages are not in the archive yet", model, now);
+  if (items.length < fresh.length)
+    return failed(p, key, "could not read every message in the batch", model, now);
   const runs: Decision[] = [];
   const why: string[] = [];
   for (const part of splitBatch(items)) {
@@ -190,7 +206,8 @@ export async function classifyBatch(
       ...(p.classCharges ?? []).filter((c) => now - Date.parse(c) < DAY_MS),
       new Date(now).toISOString(),
     ];
-    const o = await ask(rt, slug, prompt, pick);
+    const o = await ask(rt, slug, prompt, pick, active);
+    if (!o || !active()) return { state: "stopped" };
     rt.bb.log.info(
       `classifier ${slug}/${p.id}: ${"text" in o ? "answered" : "outage" in o ? `outage (${o.outage})` : `used a tool (${o.tool})`} for ${part.length} message(s) (${o.model}, ${o.ms} ms)`,
     );
@@ -233,17 +250,21 @@ async function ask(
   slug: string,
   prompt: string,
   pick: [string, string],
-): Promise<PromptOutcome> {
-  const o = await rt.store.outside(slug, () =>
-    rt.classify(rt, prompt, { provider: pick[0], model: pick[1] }),
+  active: () => boolean,
+): Promise<PromptOutcome | null> {
+  const o = await rt.store.outside(slug, async () =>
+    active() ? rt.classify(rt, prompt, { provider: pick[0], model: pick[1] }) : null,
   );
+  if (!o || !active()) return null;
   if (!("outage" in o)) return o;
   const fb = splitModel(rt.settings.classifierFallback.trim());
   if (!fb || fb[0] !== pick[0] || fb[1] === pick[1]) return o;
   rt.bb.log.info(
     `classifier ${slug}: ${pick.join("/")} failed; trying the fallback ${fb.join("/")}`,
   );
-  return rt.store.outside(slug, () => rt.classify(rt, prompt, { provider: fb[0], model: fb[1] }));
+  return rt.store.outside(slug, async () =>
+    active() ? rt.classify(rt, prompt, { provider: fb[0], model: fb[1] }) : null,
+  );
 }
 
 /** A failed try: wait inside the batch's 30 minutes, then run without the classifier. */
