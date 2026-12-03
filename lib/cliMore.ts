@@ -44,7 +44,15 @@ import {
 } from "./ops.ts";
 import { artifactsList, notesList, notesRemove, notesSave, starsList } from "./panel.ts";
 import { housePause, pauseReason, setAgentPause, setHousePause } from "./pause.ts";
-import { cliPoke, type ProbeArgs, probeSourcesHealth } from "./probes.ts";
+import {
+  cachedProbes,
+  cliPoke,
+  loadProbes,
+  type ProbeArgs,
+  probeSourcesHealth,
+  probeView,
+  setProbePause,
+} from "./probes.ts";
 import { reportProgress, setCliEnvelope, workerTaskOf } from "./progress.ts";
 import { serverTimezone } from "./routine-time.ts";
 import {
@@ -1735,6 +1743,147 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
             });
           throw err;
         }
+      },
+    }),
+    // AGT-360 (D-044): pause is open to anyone (stopping harms nothing, R23);
+    // resume and start need the user: their terminal, or their proven word.
+    "probe pause": cliCommand({
+      summary:
+        "Pause one routine's probe: nothing is read or started from its chats; scheduled runs go on",
+      positionals: [
+        {
+          name: "routine",
+          description: "Routine title (or a unique piece) or id",
+          required: true,
+          variadic: true,
+        },
+      ],
+      options: { agent: { type: "string", description: "Agent slug", required: true }, json },
+      run: async ({ positionals, options }, ctx) => {
+        const slug = needAgent(String(options.agent));
+        const plugin = !!ctx.threadId && pluginThread(rt, ctx.threadId);
+        const r = await rt.store
+          .run(slug, () =>
+            setProbePause(rt, slug, positionals.routine.join(" "), true, {
+              by: plugin ? "agent" : "user",
+            }),
+          )
+          .catch((err: unknown) => {
+            throw new PluginCliError(err instanceof Error ? err.message : String(err), {
+              code: "probe_refused",
+            });
+          });
+        return out(options.json, { ok: true, ...r }, `«${r.title}»: probe paused.`);
+      },
+    }),
+    "probe resume": cliCommand({
+      summary:
+        "Resume one routine's probe; what came meanwhile is counted, not run (--catch-up: one check of it)",
+      positionals: [
+        {
+          name: "routine",
+          description: "Routine title (or a unique piece) or id",
+          required: true,
+          variadic: true,
+        },
+      ],
+      options: {
+        agent: { type: "string", description: "Agent slug", required: true },
+        "catch-up": {
+          type: "boolean",
+          description: "Check what came meanwhile as one batch (at most one run)",
+        },
+        "user-words": userWords,
+        json,
+      },
+      run: async ({ positionals, options }, ctx) => {
+        const slug = needAgent(String(options.agent));
+        if (
+          ctx.threadId &&
+          pluginThread(rt, ctx.threadId) &&
+          !userApprovedChange(rt, ctx.threadId, slug, options["user-words"])
+        )
+          throw new PluginCliError(
+            "Only the user resumes a probe: in their terminal, or on their own message the plugin can prove.",
+            { code: "probe_refused" },
+          );
+        const r = await rt.store
+          .run(slug, () =>
+            setProbePause(rt, slug, positionals.routine.join(" "), false, {
+              by: "user",
+              catchUp: options["catch-up"] === true,
+            }),
+          )
+          .catch((err: unknown) => {
+            throw new PluginCliError(err instanceof Error ? err.message : String(err), {
+              code: "probe_refused",
+            });
+          });
+        return out(options.json, { ok: true, ...r }, `«${r.title}»: probe resumed.`);
+      },
+    }),
+    "probe list": cliCommand({
+      summary: "Probes and what they did last, from the saved state (reads no chat)",
+      positionals: [{ name: "slug", description: "Agent slug (all agents when left out)" }],
+      options: { json },
+      run: async ({ positionals, options }) => {
+        const slugs = positionals.slug ? [needAgent(positionals.slug)] : rt.store.slugs();
+        const rows: Array<Record<string, unknown>> = [];
+        for (const slug of slugs) {
+          await loadProbes(rt, slug).catch(() => null);
+          for (const p of cachedProbes(rt, slug)?.probes ?? []) {
+            const r = rt.store.require(slug).routines.routines.find((x) => x.id === p.routineId);
+            const v = probeView(rt, slug, p.routineId);
+            if (v) rows.push({ agent: slug, routine: p.routineId, title: r?.title ?? "", ...v });
+          }
+        }
+        const text =
+          (rt.settings.probesStopped ? "All probes are STOPPED (plugin setting).\n" : "") +
+          (rows
+            .map(
+              (r) =>
+                `${r.agent} · «${r.title}» · ${r.state}${(r.last as { checkAt?: string }).checkAt ? ` · last check ${(r.last as { checkAt?: string }).checkAt}` : ""}${r.gap ? ` · ${(r.gap as { count: number }).count} not read while stopped` : ""}`,
+            )
+            .join("\n") || "No probes.");
+        return out(
+          options.json,
+          { ok: true, stopped: rt.settings.probesStopped, probes: rows },
+          text,
+        );
+      },
+    }),
+    "probes stop": cliCommand({
+      summary:
+        "Stop every probe at once (plugin setting «Stop all probes»); running probe runs are stopped",
+      options: { json },
+      run: async ({ options }) => {
+        if (!rt.setProbesStopped)
+          throw new PluginCliError("Not available.", { code: "unavailable" });
+        await rt.setProbesStopped(true);
+        return out(
+          options.json,
+          { ok: true, stopped: true },
+          "All probes stopped. Scheduled routines go on.",
+        );
+      },
+    }),
+    "probes start": cliCommand({
+      summary:
+        "Start probes again after «probes stop»; what came meanwhile is counted per routine, not run",
+      options: { "user-words": userWords, json },
+      run: async ({ options }, ctx) => {
+        if (!rt.setProbesStopped)
+          throw new PluginCliError("Not available.", { code: "unavailable" });
+        if (ctx.threadId && pluginThread(rt, ctx.threadId)) {
+          const own = rt.roles.get(ctx.threadId)?.slug;
+          if (!own || !userApprovedChange(rt, ctx.threadId, own, options["user-words"]))
+            throw new PluginCliError(
+              "Only the user starts probes again: in their terminal, the settings page, or on their own message the plugin can prove.",
+              { code: "probe_refused" },
+            );
+        }
+        await rt.setProbesStopped(false);
+        return out(options.json, { ok: true, stopped: false }, "Probes start again from now.");
       },
     }),
     // AGT-323 (owner 03.12): delete and restore are reversible (restore brings the

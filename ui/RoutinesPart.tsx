@@ -81,6 +81,124 @@ function LinkedRunLine({ slug, run, text }: { slug: string; run: RunView; text: 
   );
 }
 
+const STATE_WORDS: Record<string, string> = {
+  active: "active",
+  paused: "paused by you",
+  stopped: "stopped (all probes)",
+  "routine-paused": "routine paused",
+  "agent-paused": "agent paused",
+  stale: "stale",
+  failing: "failing",
+  blocked: "blocked",
+};
+
+/** AGT-360: which chats feed this routine, what the probe did last, and its pause. */
+function ProbeBlock({
+  slug,
+  id,
+  v,
+  zone,
+}: {
+  slug: string;
+  id: string;
+  v: NonNullable<View["probeInfo"]>;
+  zone: string;
+}) {
+  const rpc = useRpc<typeof rpcContract>();
+  const [busy, setBusy] = useState(false);
+  const [catchUp, setCatchUp] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const t = (s?: string) =>
+    s
+      ? new Date(s).toLocaleString(undefined, {
+          timeZone: zone || undefined,
+          day: "numeric",
+          month: "short",
+          hour: "2-digit",
+          minute: "2-digit",
+        })
+      : "—";
+  const toggle = async (on: boolean) => {
+    setBusy(true);
+    setErr(null);
+    try {
+      await rpc.call("routines.probe", { slug, id, on, ...(on ? {} : { catchUp }) });
+    } catch (e) {
+      setErr(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const paused = v.state === "paused";
+  return (
+    <div className="mt-1 space-y-0.5 rounded-md border border-border px-2 py-1.5 text-xs text-muted-foreground">
+      <p className="flex flex-wrap items-center gap-x-2">
+        <span className="font-medium text-foreground">Probe</span>
+        <span>
+          {STATE_WORDS[v.state] ?? v.state}
+          {v.pausedSince ? ` since ${t(v.pausedSince)}` : ""}
+          {v.note ? ` · ${v.note}` : ""}
+        </span>
+        {v.live ? <span>· a probe run is live</span> : null}
+      </p>
+      {v.sources.map((s) => (
+        <p key={`${s.kind}:${s.account}`} className="break-words">
+          {s.kind} · {s.account}
+          {s.chats.length ? ` · ${s.chats.join(", ")}` : ""}
+          {s.filters.length ? ` · ${s.filters.join(", ")}` : ""}
+        </p>
+      ))}
+      <p className="break-words">
+        Last check {t(v.last.checkAt)}
+        {v.last.checkWhy ? ` (${v.last.checkWhy})` : ""}
+        {v.last.batch ? ` · last batch ${t(v.last.batch.at)}: ${v.last.batch.n}` : ""}
+        {v.last.fire ? ` · last run ${t(v.last.fire.at)}` : ""}
+      </p>
+      {v.last.verdict ? (
+        <p className="break-words">
+          Classifier ({v.last.verdict.model}): {v.last.verdict.decision} · {t(v.last.verdict.at)} ·
+          classifier's reading: {v.last.verdict.why}
+        </p>
+      ) : null}
+      <p>
+        24 h: {v.day.checks} checks · {v.day.batches} batches · {v.day.runs} of {v.day.wakesPerDay}{" "}
+        runs{v.day.muted ? ` · ${v.day.muted} pokes muted` : ""}
+      </p>
+      {v.gap ? (
+        <p className="break-words">
+          Stopped {t(v.gap.from)}–{t(v.gap.to)} · {v.gap.count} message
+          {v.gap.count === 1 ? "" : "s"} not read{v.gap.told ? " (passed to a run)" : ""}
+        </p>
+      ) : null}
+      <div className="flex flex-wrap items-center gap-2 pt-0.5">
+        <button
+          type="button"
+          disabled={
+            busy ||
+            (!paused && v.state !== "active" && v.state !== "stale" && v.state !== "failing")
+          }
+          className="rounded-md border border-border px-2 py-0.5 text-xs text-foreground hover:bg-state-hover disabled:opacity-50"
+          onClick={() => void toggle(!paused)}
+        >
+          {paused ? "Resume probe" : "Pause probe"}
+        </button>
+        {paused ? (
+          <label className="flex items-center gap-1">
+            <input
+              type="checkbox"
+              checked={catchUp}
+              onChange={(e) => setCatchUp(e.target.checked)}
+            />
+            and check what came meanwhile
+          </label>
+        ) : null}
+        <span>The outside archivers keep running either way.</span>
+      </div>
+      {err ? <p className="text-destructive-text">{err}</p> : null}
+    </div>
+  );
+}
+
 export function RoutineRow({ slug, r, zone }: { slug: string; r: View; zone: string }) {
   const zoneNote = r.zone !== zone ? ` (${r.zone})` : "";
   const rpc = useRpc<typeof rpcContract>();
@@ -130,7 +248,11 @@ export function RoutineRow({ slug, r, zone }: { slug: string; r: View; zone: str
           <p className="break-words text-xs text-muted-foreground" title={r.label || undefined}>
             {r.trigger}
           </p>
-          {r.probe ? <p className="break-words text-xs text-muted-foreground">{r.probe}</p> : null}
+          {r.probeInfo ? (
+            <ProbeBlock slug={slug} id={r.id} v={r.probeInfo} zone={zone} />
+          ) : r.probe ? (
+            <p className="break-words text-xs text-muted-foreground">{r.probe}</p>
+          ) : null}
         </div>
         <span className={`mt-0.5 inline-flex shrink-0 items-center gap-1.5 text-xs ${look.text}`}>
           <span className={`size-2 rounded-full ${look.dot}`} aria-hidden />

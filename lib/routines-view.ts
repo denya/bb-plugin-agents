@@ -6,7 +6,7 @@
 
 import { listForAgent } from "./bindings.ts";
 import { newRoutineId } from "./ids.ts";
-import { loadProbes, probeLine, probeRuns24h } from "./probes.ts";
+import { loadProbes, type ProbeView, probeLine, probeRuns24h, probeView } from "./probes.ts";
 import {
   chargesInDay,
   DAY,
@@ -255,6 +255,8 @@ export interface RoutineView {
   brief: string;
   /** Its probe in one line (chats checked without a model, probe runs in 24 h); null without one. */
   probe: string | null;
+  /** AGT-360: the probe block (sources, state, last activity, gap), from probes.json only. */
+  probeInfo?: ProbeView | null;
 }
 
 export interface RoutinesView {
@@ -375,6 +377,7 @@ export async function routinesView(
         approved: !unapproved(r),
         brief: r.action.brief.slice(0, 4000),
         probe: probeLine(rt, slug, r.id, now),
+        probeInfo: probeView(rt, slug, r.id, now),
       };
     }),
   };

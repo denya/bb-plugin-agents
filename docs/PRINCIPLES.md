@@ -152,6 +152,11 @@ stays fast and cheap however long the topic lives.
     row pause it. A run that finds nothing stays quiet.
     Routine work runs in the provider's auto mode, and the plugin decides no
     approval cards; the brief states the three bans.
+    A routine's probe can be paused on its own, and all probes stopped at once
+    (plugin setting «Stop all probes»): a stopped probe reads, classifies and
+    fires nothing. Anyone may stop; only the user starts again. A resume from a
+    stop the user made does not replay the backlog: what came meanwhile is
+    counted and passed once to the next run (AGT-360, D-044).
 15. **Models are the user's choice.** The model for a piece of work is, first
     match wins: (1) one the user picked for the message (the kept composer
     pick on their own messages; not for images); (2) one named in the task

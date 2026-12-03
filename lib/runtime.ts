@@ -826,6 +826,8 @@ export class Runtime {
   memory: MemorySync | null = null;
 
   /** Routines: settles a run when its task settles; set by the server. Inside the queue. */
+  /** AGT-360: writes the global probe stop to the plugin settings (set by server.ts). */
+  setProbesStopped?: (on: boolean) => Promise<void>;
   onRoutineSettled: ((slug: string, task: Task) => Promise<void>) | null = null;
 
   /** Whether this agent's notes are copied to shared memory. */

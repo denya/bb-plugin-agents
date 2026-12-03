@@ -801,6 +801,8 @@ export interface Settings {
   routineRunsPerDay: number;
   /** Probes (lib/probes.ts): checks without a model, per agent in 24 h (a sanity cap). */
   probesPerAgentDay: number;
+  /** AGT-360 (D-044): every probe stopped: nothing is read, classified or started from messages. */
+  probesStopped: boolean;
   /** AGT-27: the scout reads a probe's new messages: off, shadow (records only) or on (filters runs). */
   scoutMode: "off" | "shadow" | "on";
   /** AGT-27: the scout's model, provider/model. */

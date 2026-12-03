@@ -223,7 +223,7 @@ export function routineRefusal(
         ? null
         : `${why}: routines are created and changed only in the user's own message.`;
     case "agents_routine_do":
-      return args.action === "pause"
+      return args.action === "pause" || args.action === "probe-pause"
         ? null
         : `${why}: from here a routine can only be paused; the rest needs the user's message.`;
     case "agents_remember":

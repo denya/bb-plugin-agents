@@ -30,6 +30,7 @@ import {
   refuseCreateFromRoutine,
   refuseFromAgentWork,
   refuseFromPluginThread,
+  userApprovedChange,
   userCommandBehind,
 } from "./lib/cliMore.ts";
 import { runClock } from "./lib/clock.ts";
@@ -80,7 +81,14 @@ import { housePause, setAgentPause, setHousePause } from "./lib/pause.ts";
 import { peek } from "./lib/peek.ts";
 import { DEFAULT_PRESET, PRESETS } from "./lib/presets.ts";
 import { markNotRelevant } from "./lib/probeScout.ts";
-import { probeIO, probeRunSettled, stopWaWatches, sweepProbes } from "./lib/probes.ts";
+import {
+  probeIO,
+  probeRunSettled,
+  setProbePause,
+  stopAllProbes,
+  stopWaWatches,
+  sweepProbes,
+} from "./lib/probes.ts";
 import { workerTaskOf } from "./lib/progress.ts";
 import { answerQuestion, questionAnswerParams } from "./lib/questionRoute.ts";
 import { Roles } from "./lib/roles.ts";
@@ -398,6 +406,13 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         "With the scout on: a message about work that is open or finished in the last two days goes to that work as a new step with no approvals, instead of a new run.",
       default: false,
     },
+    probesStopped: {
+      type: "boolean",
+      label: "Stop all probes and event triggers",
+      description:
+        "On: no probe reads a chat or mail, no model sorts messages, and no run starts from a message; running probe runs are stopped. Scheduled routines, your messages and the outside archivers (Telegram, WhatsApp, Gmail) keep running. Off: probes start again from now; what came meanwhile is counted on each routine, not run.",
+      default: false,
+    },
     probesPerAgentDay: {
       type: "number",
       label: "Probe checks per agent in 24 hours",
@@ -516,6 +531,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     routineRunsPerAgentDay: Number(v.routineRunsPerAgentDay ?? 30),
     routineRunsPerDay: Number(v.routineRunsPerDay ?? 60),
     probesPerAgentDay: Number(v.probesPerAgentDay ?? 2000),
+    probesStopped: v.probesStopped === true,
     scoutMode: (["off", "shadow", "on"].includes(String(v.scoutMode))
       ? String(v.scoutMode)
       : "shadow") as "off" | "shadow" | "on",
@@ -609,6 +625,15 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
   // B-169: empty front-desk and send-check models are BB's pick. AGT-260: not
   // awaited: on a fresh BB the provider list takes longer than BB's 30 s load limit.
   rt.refreshDeskInBackground();
+  // AGT-360: the one place the global probe stop is written (UI button, CLI).
+  rt.setProbesStopped = async (on) => {
+    const was = rt.settings.probesStopped;
+    const next = await settingsHandle.experimental_set({ probesStopped: on });
+    rt.settings = { ...toSettings(next), agentsRoot: rt.settings.agentsRoot };
+    if (on && !was) await stopAllProbes(rt);
+    bb.log.info(`probes ${on ? "stopped" : "started"}`);
+    bb.rpc.experimental_invalidateAll();
+  };
   rt.onRoutineSettled = async (slug, task) => {
     await settleRun(rt, slug, task);
     await probeRunSettled(rt, slug, task).catch((err) =>
@@ -686,7 +711,10 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       updated.defaultWorkerProvider !== rt.settings.defaultWorkerProvider ||
       updated.defaultWorkerModel !== rt.settings.defaultWorkerModel ||
       updated.defaultWorkerReasoning !== rt.settings.defaultWorkerReasoning;
+    // AGT-360: the global probe stop acts on the change event, no restart.
+    const probesStopNow = updated.probesStopped && !rt.settings.probesStopped;
     rt.settings = { ...updated, agentsRoot: rt.settings.agentsRoot };
+    if (probesStopNow) void stopAllProbes(rt);
     void rt.refreshDesk();
     // A raised worker limit starts queued work now, not at the next reconcile.
     if (limitsChanged) void rt.drainAll();
@@ -1425,7 +1453,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     name: "agents_routine_do",
     mutates: true,
     description:
-      "pause, resume, delete or run (now, once; the schedule stays) a routine; with `agent`, another agent's. Only on the user's own message or their approval relayed to you, except pause.",
+      "pause, resume, delete or run (now, once; the schedule stays) a routine; with `agent`, another agent's. Only on the user's own message or their approval relayed to you, except pause. probe-pause / probe-resume: only the routine's probe (its schedule goes on); probe-pause from any turn, probe-resume only on the user's own message.",
     labels: ["Changing a routine", "Changed a routine"],
     outsideQueue: true,
     parameters: z.object({
@@ -1437,12 +1465,40 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
           "Another agent's name or slug, to act on ITS routines (left out: yours). Changing them needs the user's own message or their approval relayed to you; then no second prompt",
         ),
       id: z.string().min(1).max(20),
-      action: z.enum(["pause", "resume", "delete", "run"]),
+      action: z.enum(["pause", "resume", "delete", "run", "probe-pause", "probe-resume"]),
+      catchUp: z
+        .boolean()
+        .optional()
+        .describe("probe-resume: check what came meanwhile as one batch (at most one run)"),
     }),
-    run: (slug, { agent, ...args }) =>
-      onRoutinesOf(rt, slug, agent, true, (target, other) =>
-        routineDo(rt, target, args, Date.now(), other),
-      ),
+    run: (slug, { agent, catchUp, ...args }) => {
+      // AGT-360 (D-044): a probe pause harms nothing, so any turn may set it (R23);
+      // resume needs the user's own message, proven by the plugin.
+      if (args.action === "probe-pause" || args.action === "probe-resume") {
+        const resume = args.action === "probe-resume";
+        return onRoutinesOf(rt, slug, agent, false, async (target) => {
+          const desk = store.require(slug).agent.frontDesk.threadId;
+          const proven = desk ? userApprovedChange(rt, desk, target) : null;
+          if (resume && !proven)
+            throw new Error(
+              "Only the user resumes a probe, in their own message. Tell them it is paused and how to resume it (the routine's row, or their own message).",
+            );
+          return setProbePause(rt, target, args.id, !resume, {
+            by: proven ? "user" : "agent",
+            ...(catchUp ? { catchUp: true } : {}),
+          });
+        });
+      }
+      return onRoutinesOf(rt, slug, agent, true, (target, other) =>
+        routineDo(
+          rt,
+          target,
+          args as { id: string; action: "pause" | "resume" | "delete" | "run" },
+          Date.now(),
+          other,
+        ),
+      );
+    },
   });
 
   // ----- RPC ---------------------------------------------------
@@ -1463,6 +1519,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         hindsight: rt.memory?.status().state ?? "off",
         sections: store.sections.sections,
         housePaused: housePause(rt),
+        probesStopped: rt.settings.probesStopped,
       };
     },
     "agents.create": async (input) =>
@@ -1692,6 +1749,17 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       })),
     }),
     "routines.list": ({ slug }) => routinesView(rt, requireSlug(slug)),
+    "probes.stop": async ({ on }) => {
+      await rt.setProbesStopped?.(on);
+      return { ok: true as const };
+    },
+    "routines.probe": async ({ slug, id, on, catchUp }) => {
+      const s = requireSlug(slug);
+      await store.run(s, () =>
+        setProbePause(rt, s, id, on, { by: "user", ...(catchUp ? { catchUp: true } : {}) }),
+      );
+      return { ok: true as const };
+    },
     "tasks.live": ({ slug, refs }) => rt.liveLines(requireSlug(slug), refs),
     "routines.do": ({ slug, id, action }) => panelRoutineDo(rt, requireSlug(slug), { id, action }),
     "routines.pending": ({ slug }) => ({ items: pendingApprovals(rt, slug) }),
