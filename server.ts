@@ -39,7 +39,7 @@ import { ask, drainReturns, exchangeRefusal, requestTimers } from "./lib/exchang
 import { find } from "./lib/find.ts";
 import { Hindsight, parseHeaders } from "./lib/hindsight.ts";
 import { foreignServerRefusal } from "./lib/homeGuard.ts";
-import { removeHookLeftovers } from "./lib/hookCleanup.ts";
+import { removeHookEntry } from "./lib/hookCleanup.ts";
 import { newClientKey, sha256, slugify } from "./lib/ids.ts";
 import { MemorySync } from "./lib/memsync.ts";
 import { migrateAll } from "./lib/migrate.ts";
@@ -2367,15 +2367,12 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     void (async () => {
       if (disposed) return;
       try {
-        // AGT-324 (D-023): the plugin installs nothing into ~/.claude; the protect hook
-        // of 0.5.13–0.5.18 is taken out once per load. A clean install is not touched.
-        const gone = removeHookLeftovers(homedir());
-        if (gone.entry || gone.files.length)
-          bb.log.info(
-            `startup: removed the old protect hook (${gone.entry ? "settings entry, " : ""}${gone.files.length} file(s))`,
-          );
-        if (gone.unreadable)
-          bb.log.warn("startup: ~/.claude/settings.json is not JSON; left untouched");
+        // AGT-324/AGT-334 (D-023, D-028): the plugin installs nothing into ~/.claude. Once
+        // per install it takes out its old hook's settings entry, and only that: no file is
+        // deleted, the file is edited in place. A marker in its own data makes it a one-shot.
+        const r = removeHookEntry(homedir(), store.root);
+        if (r.status === "removed") bb.log.info(`startup: ${r.text}`);
+        else if (r.status === "skipped" || r.status === "retry") bb.log.warn(`startup: ${r.text}`);
       } catch (err) {
         bb.log.warn(`startup: protect hook cleanup: ${errMessage(err)}`);
       }

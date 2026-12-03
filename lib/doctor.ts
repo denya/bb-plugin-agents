@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 import { accessView, syncAccess } from "./accessRuntime.ts";
 import { saveBindingsQueued } from "./bindings.ts";
 import { DESK_START_MS, deadSession } from "./deskWatch.ts";
-import { hookLeftovers, removeHookLeftovers } from "./hookCleanup.ts";
+import { hookLeftovers, removeCommand, removeHookEntry } from "./hookCleanup.ts";
 import { httpStatus, type Runtime } from "./runtime.ts";
 
 export interface DoctorProvider {
@@ -69,7 +69,12 @@ export interface DoctorFacts {
   agents: DoctorAgent[];
   bindings: { threads: number; missing: number };
   /** AGT-324: leftovers of the removed protect hook in ~/.claude (0.5.13–0.5.18). */
-  hookLeftovers: { found: boolean; unreadable: boolean };
+  /** AGT-334: the removed protect hook: its settings entry, and its files (reported, never removed). */
+  hookLeftovers: {
+    found: boolean;
+    unreadable: boolean;
+    files?: Array<{ path: string; type: string; note: string; command: string }>;
+  };
   /** AGT-331: per-agent access files (counts only: no names or paths). */
   access?: { ok: number; missing: number; invalid: number; noFolder: number };
   logTail: string[];
@@ -186,8 +191,11 @@ export function doctorText(f: DoctorFacts): string {
     `Thread bindings: ${f.bindings.threads} · to threads that are gone: ${f.bindings.missing}`,
   );
   out.push(
-    `protect hook leftovers in ~/.claude: ${f.hookLeftovers.found ? "found (fix: doctor --fix)" : "none"}${f.hookLeftovers.unreadable ? " · settings.json is not JSON (left untouched)" : ""}`,
+    `protect hook leftovers in ~/.claude: ${f.hookLeftovers.found ? "settings entry found (fix: doctor --fix removes the entry only)" : "no settings entry"}${f.hookLeftovers.unreadable ? " · settings.json skipped (not JSON, a link that leads nowhere or not a plain file; left untouched)" : ""}`,
   );
+  // AGT-334: files are reported with the command to remove them; the plugin never does.
+  for (const l of f.hookLeftovers.files ?? [])
+    out.push(`  left in place: ${l.path} (${l.type}): ${l.note}. To remove: ${l.command}`);
   if (f.access)
     out.push(
       `access files: ${f.access.ok} ok · ${f.access.missing} missing${f.access.missing ? " (fix: doctor --fix)" : ""} · ${f.access.invalid} not JSON${f.access.invalid ? " (left as is; `bb agents access <slug> list` names the file)" : ""} · ${f.access.noFolder} without a folder yet`,
@@ -234,7 +242,11 @@ export async function logTail(file: string, n = 15): Promise<string[]> {
   return rows.slice(-n);
 }
 
-export async function doctorFacts(rt: Runtime, logFile?: string): Promise<DoctorFacts> {
+export async function doctorFacts(
+  rt: Runtime,
+  logFile?: string,
+  home = homedir(),
+): Promise<DoctorFacts> {
   await rt.ensureContext().catch(() => undefined);
   let providers: DoctorFacts["providers"];
   try {
@@ -340,7 +352,7 @@ export async function doctorFacts(rt: Runtime, logFile?: string): Promise<Doctor
   let missing = 0;
   const bound = Object.keys(rt.store.bindings.threads);
   for (const id of bound) if ((await threadState(rt, id)) === "gone") missing += 1;
-  const left = hookLeftovers(homedir());
+  const left = hookLeftovers(home);
   const accessCounts = { ok: 0, missing: 0, invalid: 0, noFolder: 0 };
   for (const slug of rt.store.slugs()) {
     const a = rt.store.get(slug)?.agent;
@@ -375,7 +387,16 @@ export async function doctorFacts(rt: Runtime, logFile?: string): Promise<Doctor
     agentsRoot: { path: redact(root), exists, writable },
     agents,
     bindings: { threads: bound.length, missing },
-    hookLeftovers: { found: left.entry || left.files.length > 0, unreadable: left.unreadable },
+    hookLeftovers: {
+      found: left.entry,
+      unreadable: left.skip !== null,
+      files: left.leftovers.map((l) => ({
+        path: redact(l.path, home),
+        type: l.type,
+        note: l.note,
+        command: redact(removeCommand(l), home),
+      })),
+    },
     access: accessCounts,
     logTail: (await logTail(logFile ?? bbRoot)).map((l) => redactNames(l, names)),
   };
@@ -453,12 +474,10 @@ export async function doctorFix(rt: Runtime, home = homedir()): Promise<string[]
   }
   await saveBindingsQueued(rt);
   done.push(`wrote ${i} agent(s) and the thread bindings from memory`);
-  // AGT-324: the old protect hook's leftovers in ~/.claude go (other settings stay).
-  const h = removeHookLeftovers(home);
-  if (h.entry || h.files.length)
-    done.push(
-      `removed the old protect hook (${h.entry ? "settings entry, " : ""}${h.files.length} file(s))`,
-    );
+  // AGT-334 (D-028): only the old hook's settings entry goes, on the user's request even
+  // after the one-shot; no file is deleted.
+  const h = removeHookEntry(home, rt.store.root, { force: true });
+  if (h.status === "removed" || h.status === "skipped" || h.status === "retry") done.push(h.text);
   // AGT-331: the add-only merge (never a rewrite) for every agent with a folder.
   let merged = 0;
   for (const slug of rt.store.slugs()) {

@@ -259,7 +259,10 @@ plugin version, providers (available, models, default, permission modes), the
 front-desk and worker settings, the agents folder, each agent's front-desk
 state (as A1, A2…: session gone, duplicate chat record numbers, unreadable
 lines, stalled work, provider signed out), thread bindings to gone threads, the
-leftovers of the old protect hook in `~/.claude` (`--fix` removes them) and the
+old protect hook in `~/.claude`: its settings entry (`--fix` removes the entry
+only) and its files left in place, each with the command to remove it yourself
+(the plugin deletes no file; `settings.json.bak-protect-plugin` holds your
+settings from before the hook installer's last write), and the
 plugin's last warnings. Home paths become `~`, BB
 ids and long tokens are masked; no message text or agent names. `--fix` drops
 front desks whose session is gone and writes every agent's files (agent,
