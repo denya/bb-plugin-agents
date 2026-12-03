@@ -15,11 +15,21 @@ const KEY = /^[A-Za-z0-9._:@#-]{1,128}$/;
 export const INBOX_MAX_ITEMS = 500;
 export const INBOX_MAX_DAYS = 7;
 export const INBOX_TEXT_MAX = 2000;
+/** A probe batch takes at most this many items; the rest come in the next run. */
+export const INBOX_BATCH = 20;
+/**
+ * …and at most this much text (the run's trigger block holds 4,000 characters):
+ * every item a run is given is shown in full; one item always fits.
+ */
+export const INBOX_BATCH_CHARS = 2400;
 /** One push reads at most this much of its file. */
 export const INBOX_PUSH_MAX_BYTES = 1_000_000;
 const DAY_MS = 24 * 3_600_000;
 
-/** One stored item; `seq` orders them (the probe's cursor). */
+/**
+ * One stored item; `seq` orders them (the probe's cursor). It never goes back,
+ * even when every item aged out: it is at least the push time in ms.
+ */
 export interface InboxItem {
   seq: number;
   key: string;
@@ -135,7 +145,7 @@ export async function pushInbox(
       continue;
     }
     keys.add(r.data.key);
-    seq += 1;
+    seq = Math.max(seq + 1, now);
     const pushedAt = new Date(now).toISOString();
     items.push({
       seq,

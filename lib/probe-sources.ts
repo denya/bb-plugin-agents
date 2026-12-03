@@ -14,7 +14,7 @@ import { realpath, stat } from "node:fs/promises";
 import { connect } from "node:net";
 import { homedir } from "node:os";
 import { basename, resolve } from "node:path";
-import { INBOX_NAME, readInbox } from "./inbox.ts";
+import { INBOX_BATCH, INBOX_BATCH_CHARS, INBOX_NAME, INBOX_TEXT_MAX, readInbox } from "./inbox.ts";
 
 /** A WhatsApp MCP message store (messages.db), watched chats by JID. */
 export interface WaSource {
@@ -273,6 +273,8 @@ export interface SourceRead {
   fresh: Array<{ key: string; id: string; at?: number; own?: true }>;
   /** B-182: per chat key, when the user last wrote there (ms); absent when unknown or the query failed. */
   lastOut?: Record<string, number>;
+  /** AGT-354: an inbox holds more new items than one run takes. */
+  more?: true;
   /** Telegram: rows after the cursor dated at or before coveredUntil, per key (highest id). */
   covered: Record<string, string>;
   /** Telegram: the snapshot file the link points at, and its age. */
@@ -943,14 +945,27 @@ async function readInboxSource(s: InboxSource, st: ReadState): Promise<SourceRea
   const items = await readInbox(inboxRoot.path, s.name);
   const mark = Number(markOf(st.cursor, key));
   const out: SourceRead = { max: {}, fresh: [], covered: {} };
-  const top = items.reduce((m, i) => Math.max(m, i.seq), 0);
-  if (top) out.max[key] = String(top);
+  // At most INBOX_BATCH items per run, all of them in its brief; the mark stops
+  // at the last one taken, so the rest wake the next run. Settling counts from
+  // when an item was pushed (a script's own date is for display).
+  let last = mark;
+  let chars = 0;
   for (const i of items)
     if (i.seq > mark) {
-      const at = Date.parse(i.at);
+      const n = [...i.text].length + i.chat.length + i.from.length + 80;
+      if (
+        out.fresh.length >= INBOX_BATCH ||
+        (out.fresh.length > 0 && chars + n > INBOX_BATCH_CHARS)
+      ) {
+        out.more = true;
+        break;
+      }
+      const at = Date.parse(i.pushedAt);
       out.fresh.push({ key, id: `${key}|${i.key}`, ...(Number.isFinite(at) ? { at } : {}) });
-      if (out.fresh.length >= MAX_ROWS) break;
+      chars += n;
+      last = i.seq;
     }
+  if (last > 0) out.max[key] = String(last);
   return out;
 }
 
@@ -969,7 +984,7 @@ export async function readInboxTexts(
       chat: i.chat,
       from: i.from || "someone",
       at: i.at,
-      text: [...i.text].slice(0, TEXT_MAX).join(""),
+      text: [...i.text].slice(0, INBOX_TEXT_MAX).join(""),
       out: false,
     }));
 }

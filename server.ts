@@ -1309,7 +1309,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
                 .string()
                 .max(40)
                 .describe(
-                  "the inbox an outside script pushes to (`bb agents source push <name> --file items.jsonl`): a-z, 0-9, -",
+                  "the inbox an outside script pushes to (`bb agents source push <name> --file /abs/items.jsonl`): a-z, 0-9, -",
                 ),
             }),
             z.object({

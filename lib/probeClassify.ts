@@ -156,14 +156,16 @@ export async function classifyBatch(
   try {
     for (const [s, list] of bySource) {
       const ids = list.map((f) => f.id);
-      const rows: SourceText[] =
+      // Outside the agent's queue: up to 10 gws calls may take a while (the caller checks again after).
+      const rows: SourceText[] = await rt.store.outside(slug, () =>
         s.kind === "tg-archive"
-          ? await readTgTexts(s, ids, io.sql)
+          ? readTgTexts(s, ids, io.sql)
           : s.kind === "wa-db"
-            ? await readWaTexts(s, ids, io.sql)
+            ? readWaTexts(s, ids, io.sql)
             : s.kind === "inbox"
-              ? await readInboxTexts(s, ids)
-              : await readGmailTexts(ids, io.gws);
+              ? readInboxTexts(s, ids)
+              : readGmailTexts(ids, io.gws),
+      );
       const byId = new Map(list.map((f) => [f.id, f]));
       for (const r of rows) {
         const f = byId.get(r.id);
