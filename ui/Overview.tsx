@@ -41,6 +41,8 @@ interface SectionView {
 export interface OverviewActions {
   /** AGT-133: the emergency pause for all agents. */
   pauseAll: (on: boolean) => void;
+  /** AGT-360: the plugin setting «Stop all probes». */
+  stopProbes: (on: boolean) => void;
   move: (slug: string, sectionId: string | null) => void;
   /** AGT-16: a drag or keyboard move; settles once the list has reloaded. */
   reorder: (slug: string, at: DropAt) => Promise<void>;
@@ -204,8 +206,10 @@ export function AgentsOverview({
   onOpen,
   actions,
   housePaused,
+  probesStopped = false,
 }: {
   housePaused: string | null;
+  probesStopped?: boolean;
   agents: readonly AgentSummary[];
   sections: readonly SectionView[];
   order: ListOrder;
@@ -324,6 +328,21 @@ export function AgentsOverview({
             </button>
           </div>
         ) : null}
+        {probesStopped ? (
+          <div className="mx-2 mb-2 flex items-center gap-2 rounded-lg border border-destructive px-3 py-2 text-sm text-destructive-text">
+            <span className="min-w-0 flex-1">
+              Probes stopped: nothing is read, classified or started from messages. Scheduled
+              routines and the outside archivers keep running.
+            </span>
+            <button
+              type="button"
+              className="shrink-0 rounded-md px-2 py-1 text-sm font-medium hover:bg-state-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              onClick={() => actions.stopProbes(false)}
+            >
+              Start probes
+            </button>
+          </div>
+        ) : null}
         <DeletedBanner />
         {summary ? <p className="px-3 pb-1 text-xs text-muted-foreground">{summary}</p> : null}
         <div className="px-2">
@@ -383,6 +402,16 @@ export function AgentsOverview({
             onClick={() => actions.pauseAll(true)}
           >
             Pause all routines and work
+          </button>
+        )}
+        {probesStopped ? null : (
+          // AGT-360: stops only probes; the banner above starts them again.
+          <button
+            type="button"
+            className="mx-3 px-0 py-2 text-xs text-muted-foreground hover:text-destructive-text"
+            onClick={() => actions.stopProbes(true)}
+          >
+            Stop all probes
           </button>
         )}
         {archived.length > 0 ? (

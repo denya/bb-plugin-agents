@@ -49,6 +49,7 @@ import type { AgentRecord } from "./store.ts";
 import {
   loadTgLive,
   pruneTgLive,
+  stopTgWatches,
   tgLiveDue,
   tgLiveHealth,
   tgLivePath,
@@ -115,7 +116,18 @@ export interface Probe {
   lastProbeAt: string | null;
   lastChangeAt: string | null;
   scopeHash: string;
-  counters: { day: string; probes: number; changes: number; wakes: number; defers?: number };
+  counters: {
+    day: string;
+    probes: number;
+    changes: number;
+    wakes: number;
+    defers?: number;
+    /** AGT-360: classifier outcomes (AGT-353) and pokes muted while stopped. */
+    classRun?: number;
+    classSkip?: number;
+    classFail?: number;
+    muted?: number;
+  };
   /** Notice kind → when it was last posted (one a day each). */
   notices: Record<string, string>;
   /** B-191: messages already told in the agent's chat, newest last (≤ 600). */
@@ -130,8 +142,43 @@ export interface Probe {
   maxWaitMinutes?: number;
   /** B-182: hold while the user wrote in the chat after the last incoming message this recently (default OWNER_QUIET_MINUTES). */
   ownerQuietMinutes?: number;
+  /** AGT-360 (D-044): this probe's own pause (the routine's cron runs go on). */
+  paused?: { since: string; by: "user" | "agent" } | null;
+  /** AGT-360: a stop the user made is on since then; the first check after it ends records the gap. */
+  stop?: { since: string; kind: ProbeStopKind } | null;
+  /** AGT-360: resumed with «check what came meanwhile»: the gap is one batch. */
+  catchUp?: true;
+  /** AGT-360: messages not read while stopped; passed once to the next run (`told`). */
+  gap?: ProbeGap | null;
+  /** AGT-360: what the probe did last, for the routines view (persisted). */
+  last?: ProbeLast;
   createdAt: string;
   updatedAt: string;
+}
+
+/** AGT-360: why a probe reads nothing now. */
+export type ProbeStopKind = "global" | "probe" | "routine" | "agent" | "routine-auto" | "archived";
+
+export interface ProbeGap {
+  from: string;
+  to: string;
+  count: number;
+  /** Chat name → messages not read. */
+  chats: Record<string, number>;
+  told?: true;
+}
+
+export interface ProbeLast {
+  checkAt?: string;
+  checkWhy?: CheckWhy;
+  batch?: { at: string; n: number; chats: string[] };
+  verdict?: {
+    at: string;
+    decision: "run" | "skip" | "unavailable" | "off";
+    model: string;
+    why: string;
+  };
+  fire?: { at: string; task: string | null };
 }
 
 /** AGT-27: one scout verdict: relevant or not, and its pick of agent and work. */
@@ -205,6 +252,10 @@ const probeZ = z.object({
     changes: z.number().int().min(0),
     wakes: z.number().int().min(0),
     defers: z.number().int().min(0).optional(),
+    classRun: z.number().int().min(0).optional(),
+    classSkip: z.number().int().min(0).optional(),
+    classFail: z.number().int().min(0).optional(),
+    muted: z.number().int().min(0).optional(),
   }),
   notices: z.record(z.string(), isoZ),
   told: z.array(z.object({ k: z.string(), by: z.string(), at: isoZ })).optional(),
@@ -225,6 +276,44 @@ const probeZ = z.object({
   settleSeconds: z.number().int().min(0).max(3600).optional(),
   maxWaitMinutes: z.number().int().min(1).max(240).optional(),
   ownerQuietMinutes: z.number().int().min(0).max(120).optional(),
+  paused: z
+    .object({ since: isoZ, by: z.enum(["user", "agent"]) })
+    .nullable()
+    .optional(),
+  stop: z
+    .object({
+      since: isoZ,
+      kind: z.enum(["global", "probe", "routine", "agent", "routine-auto", "archived"]),
+    })
+    .nullable()
+    .optional(),
+  catchUp: z.literal(true).optional(),
+  gap: z
+    .object({
+      from: isoZ,
+      to: isoZ,
+      count: z.number().int().min(0),
+      chats: z.record(z.string(), z.number().int().min(0)),
+      told: z.literal(true).optional(),
+    })
+    .nullable()
+    .optional(),
+  last: z
+    .object({
+      checkAt: isoZ.optional(),
+      checkWhy: z.enum(["clock", "poke"]).optional(),
+      batch: z.object({ at: isoZ, n: z.number().int(), chats: z.array(z.string()) }).optional(),
+      verdict: z
+        .object({
+          at: isoZ,
+          decision: z.enum(["run", "skip", "unavailable", "off"]),
+          model: z.string(),
+          why: z.string(),
+        })
+        .optional(),
+      fire: z.object({ at: isoZ, task: z.string().nullable() }).optional(),
+    })
+    .optional(),
   createdAt: isoZ,
   updatedAt: isoZ,
 });
@@ -237,6 +326,25 @@ export function parseProbesFile(text: string): ProbesJson | null {
   } catch {
     return null;
   }
+}
+
+/** AGT-360 (D-044): stops the user made; a resume from one of them does not replay the backlog. */
+const USER_STOPS = new Set<ProbeStopKind>(["global", "probe", "routine", "agent"]);
+
+/**
+ * AGT-360: why this probe reads, classifies and fires nothing now, or null.
+ * One rule for every stop: the global setting, its own pause, its routine
+ * paused, its agent archived, the AGT-133 agent or house pause.
+ */
+export function probeStopped(rt: Runtime, slug: string, p: Probe): ProbeStopKind | null {
+  if (rt.settings.probesStopped) return "global";
+  if (p.paused) return "probe";
+  const rec = rt.store.get(slug);
+  if (!rec || rec.agent.archivedAt) return "archived";
+  if (pauseReason(rt, slug)) return "agent";
+  const r = rec.routines.routines.find((x) => x.id === p.routineId);
+  if (r && r.paused !== null) return r.paused === "user" ? "routine" : "routine-auto";
+  return null;
 }
 
 export const probeScopeHash = (p: Pick<Probe, "routineId" | "sources">): string =>
@@ -848,9 +956,17 @@ async function checkProbeOnce(
   why: CheckWhy,
   now: number,
 ): Promise<CheckResult> {
-  // AGT-133: under the emergency pause a probe reads nothing and starts nothing;
-  // its cursor stays, so what came in during the pause is taken up on resume.
-  if (pauseReason(rt, slug)) return { status: "skipped" } as CheckResult;
+  // AGT-360 (D-044): a stopped probe reads nothing, calls no model and fires
+  // nothing. A stop the user made is marked; the first check after it records
+  // the gap instead of taking the backlog up as a batch.
+  const stopped = probeStopped(rt, slug, p);
+  if (stopped) {
+    if (USER_STOPS.has(stopped) && !p.stop && rt.store.get(slug)) {
+      p.stop = { since: iso(now), kind: stopped };
+      await saveProbes(rt, slug, now);
+    }
+    return { status: "skipped", note: "stopped" };
+  }
   const file = await loadProbes(rt, slug);
   const record = rt.store.require(slug);
   const r = record.routines.routines.find((x) => x.id === p.routineId);
@@ -868,6 +984,11 @@ async function checkProbeOnce(
   if (record.agent.archivedAt || r.paused !== null) {
     await save();
     return { status: "skipped", note: "routine off" };
+  }
+  // AGT-360: the first check after a user's stop ends.
+  if (p.stop) {
+    const resumed = await resumeFromStop(rt, slug, p, now);
+    if (resumed) return resumed;
   }
   if (probeScopeHash(p) !== p.scopeHash) {
     if (p.state !== "blocked") {
@@ -921,6 +1042,7 @@ async function checkProbeOnce(
     return { status: "skipped", note: "probe cap" };
   }
   lastCheck.set(p.id, now);
+  p.last = { ...(p.last ?? {}), checkAt: iso(now), checkWhy: why };
   // Read every source; one that fails waits for its own retry and does not stop the others.
   const reads: SourceRead[] = [];
   const failed: Array<{ source: ProbeSource; err: unknown }> = [];
@@ -1091,6 +1213,10 @@ async function checkProbeOnce(
     return { status: "quiet" };
   }
   p.lastChangeAt = iso(now);
+  p.last = {
+    ...(p.last ?? {}),
+    batch: { at: iso(now), n: fresh.length, chats: [...freshKeys].map((k) => p.names[k] ?? k) },
+  };
   if (!p.dirty) dirtyFile = true;
   p.dirty = true;
   if (p.pending) {
@@ -1164,6 +1290,7 @@ async function checkProbeOnce(
       !file.probes.includes(p) ||
       p.pending ||
       pauseReason(rt, slug) ||
+      probeStopped(rt, slug, p) ||
       probeScopeHash(p) !== p.scopeHash ||
       !rNow ||
       rNow.paused !== null ||
@@ -1259,6 +1386,7 @@ async function checkProbeOnce(
         ]
       : []),
     ...scoutLines,
+    ...(p.gap && !p.gap.told ? [gapLine(p.gap)] : []),
     ...quietLines(recentUserTasks(rt.store.require(slug).tasks.tasks, now)),
   ].join("\n");
   let pendingSet = false;
@@ -1271,6 +1399,8 @@ async function checkProbeOnce(
     probe: {
       // Checked and charged with no await in between, as the clock's budget.
       admit: () => {
+        // AGT-360: a stop that came while this check ran: nothing fires.
+        if (probeStopped(rt, slug, p)) return "probes stopped";
         const g = wakeGate(p, now, capsFor(rt, slug, now));
         if (!g.ok) return g.why;
         p.charges.push(firedAt);
@@ -1318,8 +1448,247 @@ async function checkProbeOnce(
     return { status: "held", note: res.note ?? res.status };
   }
   p.retryAt = null;
+  p.last = { ...(p.last ?? {}), fire: { at: firedAt, task: fired.task } };
+  if (p.gap && !p.gap.told) p.gap.told = true;
   await save(true);
   return { status: "fired", note: res.status };
+}
+
+// ----- AGT-360 (D-044): stop and resume ------------------------------------------------
+
+/**
+ * The global stop came on: every watch is closed and every probe-caused run
+ * still queued or running is stopped like the agent's Stop (its cursor stays).
+ * Takes each agent's queue in turn.
+ */
+export async function stopAllProbes(rt: Runtime): Promise<number> {
+  stopTgWatches();
+  stopWaWatches();
+  const { stopTask } = await import("./tasks.ts");
+  let n = 0;
+  for (const slug of rt.store.slugs()) {
+    await rt.store
+      .run(slug, async () => {
+        const runs = rt.store
+          .require(slug)
+          .tasks.tasks.filter(
+            (t) =>
+              !!t.routine?.probe &&
+              (t.state === "queued" || t.state === "starting" || t.state === "running"),
+          );
+        for (const t of runs) {
+          await stopTask(rt, slug, t.ref).catch((err) =>
+            rt.bb.log.warn(`stop probe run ${slug}/${t.ref}: ${errMessage(err)}`),
+          );
+          n += 1;
+        }
+        if (runs.length)
+          await rt.store.appendLog(slug, `all probes stopped: ${runs.length} probe run(s) stopped`);
+      })
+      .catch((err) => rt.bb.log.warn(`stop probes ${slug}: ${errMessage(err)}`));
+  }
+  rt.bb.log.info(`all probes stopped (${n} probe run(s) stopped)`);
+  return n;
+}
+
+/** The run's trigger line for messages not read while stopped (data, once). */
+export function gapLine(g: ProbeGap): string {
+  const chats = Object.entries(g.chats)
+    .map(([c, n]) => `${c}: ${n}`)
+    .join(", ");
+  return `Not read while the probe was stopped (${g.from} – ${g.to}): ${g.count} message${g.count === 1 ? "" : "s"}${chats ? ` (${chats})` : ""}. Read them with your own tools only if this routine's brief needs it.`;
+}
+
+/**
+ * The first check after a stop the user made. Without catch-up the probe reads
+ * ids and dates up to now, moves its cursor there and keeps the count as a gap:
+ * nothing from the stop becomes a run. With catch-up the check goes on and the
+ * backlog is one batch. A failed read keeps the stop mark for the next check.
+ */
+async function resumeFromStop(
+  rt: Runtime,
+  slug: string,
+  p: Probe,
+  now: number,
+): Promise<CheckResult | null> {
+  const stop = p.stop;
+  if (!stop) return null;
+  if (!USER_STOPS.has(stop.kind)) {
+    p.stop = null;
+    return null;
+  }
+  if (p.catchUp) {
+    p.stop = null;
+    delete p.catchUp;
+    p.dirty = true;
+    lastCheck.delete(p.id);
+    rt.bb.log.info(`probe ${slug}/${p.id}: resumed with catch-up; the backlog is one batch`);
+    return null;
+  }
+  const chats: Record<string, number> = {};
+  let count = 0;
+  const seenAdd: string[] = [];
+  const head: Record<string, string> = {};
+  const seen = new Set(p.seen);
+  for (const s of p.sources) {
+    let read: SourceRead;
+    try {
+      read = await readSource(
+        s,
+        { cursor: p.cursor, seen, coveredUntil: p.coveredUntil, since: p.createdAt },
+        now,
+        probeIO.sql,
+        probeIO.gws,
+      );
+    } catch (err) {
+      rt.bb.log.warn(`probe ${slug}/${p.id}: resume read failed: ${errMessage(err)}`);
+      return { status: "failed", note: "resume read failed; tried again next check" };
+    }
+    Object.assign(head, mergeMarks(head, read.max));
+    for (const f of read.fresh) {
+      count += 1;
+      const name = p.names[f.key] ?? f.key;
+      chats[name] = (chats[name] ?? 0) + 1;
+      if (f.key.startsWith("wa:") || f.key === GMAIL_KEY) seenAdd.push(f.id);
+    }
+  }
+  p.cursor = mergeMarks(p.cursor, head);
+  p.seen = [...new Set([...p.seen, ...seenAdd])].slice(-SEEN_RING);
+  p.coveredUntil = iso(now);
+  p.dirty = false;
+  p.pokedAt = null;
+  p.pokeKeys = [];
+  p.gap = { from: stop.since, to: iso(now), count, chats };
+  p.stop = null;
+  p.updatedAt = iso(now);
+  p.last = { ...(p.last ?? {}), checkAt: iso(now), checkWhy: "clock" };
+  await saveProbes(rt, slug, now);
+  await rt.store.appendLog(slug, `probe ${p.id} resumed: ${count} messages not read while stopped`);
+  return { status: "quiet", note: "resumed; gap recorded" };
+}
+
+/**
+ * AGT-360: pause or resume one routine's probe. Inside the agent's queue; the
+ * caller has checked who asks (pause: anyone; resume: the user, proven).
+ */
+export async function setProbePause(
+  rt: Runtime,
+  slug: string,
+  routine: string,
+  on: boolean,
+  opts: { by: "user" | "agent"; catchUp?: boolean },
+  now = Date.now(),
+): Promise<{ routine: string; title: string; state: "paused" | "active" }> {
+  const found = findRoutine(rt, slug, routine);
+  if (typeof found === "string") throw new Error(found);
+  const file = await loadProbes(rt, slug);
+  const p = file.probes.find((x) => x.routineId === found.id);
+  if (!p) throw new Error(`«${found.title}» has no probe.`);
+  if (on) {
+    if (!p.paused) p.paused = { since: iso(now), by: opts.by };
+  } else {
+    p.paused = null;
+    if (opts.catchUp) p.catchUp = true;
+  }
+  p.updatedAt = iso(now);
+  await saveProbes(rt, slug, now);
+  const who = opts.by === "user" ? "by you" : "by the agent";
+  const what = on
+    ? `Probe of «${found.title}» paused ${who}: nothing is read or started from its chats; its scheduled runs go on.`
+    : `Probe of «${found.title}» resumed ${who}${opts.catchUp ? ", with one check of what came meanwhile" : "; what came meanwhile is counted, not run"}.`;
+  await rt.store.appendLog(slug, what);
+  await rt
+    .append(slug, {
+      kind: "notice",
+      level: "info",
+      text: what,
+      eventKey: `probe-pause:${p.id}:${iso(now)}`,
+    })
+    .catch(() => {});
+  rt.signal(slug, "routines");
+  return { routine: found.id, title: found.title, state: on ? "paused" : "active" };
+}
+
+/** AGT-360: the routines view's probe block, from probes.json only (no source is touched). */
+export interface ProbeView {
+  state: "active" | "paused" | "stopped" | "routine-paused" | "agent-paused" | ProbeState;
+  pausedSince: string | null;
+  pausedBy: "user" | "agent" | null;
+  sources: Array<{ kind: string; account: string; chats: string[]; filters: string[] }>;
+  health: ProbeState;
+  note: string | null;
+  last: ProbeLast;
+  gap: ProbeGap | null;
+  day: {
+    checks: number;
+    batches: number;
+    runs: number;
+    wakesPerDay: number;
+    muted: number;
+    classRun: number;
+    classSkip: number;
+    classFail: number;
+  };
+  live: boolean;
+}
+
+export function probeView(
+  rt: Runtime,
+  slug: string,
+  routineId: string,
+  now = Date.now(),
+): ProbeView | null {
+  const p = cachedProbes(rt, slug)?.probes.find((x) => x.routineId === routineId);
+  if (!p) return null;
+  const stop = probeStopped(rt, slug, p);
+  const state: ProbeView["state"] =
+    stop === "global"
+      ? "stopped"
+      : stop === "probe"
+        ? "paused"
+        : stop === "routine" || stop === "routine-auto"
+          ? "routine-paused"
+          : stop === "agent" || stop === "archived"
+            ? "agent-paused"
+            : p.state;
+  const today = p.counters.day === dayOf(now);
+  return {
+    state,
+    pausedSince: p.paused?.since ?? null,
+    pausedBy: p.paused?.by ?? null,
+    sources: p.sources.map((s) =>
+      s.kind === "gmail"
+        ? {
+            kind: "Gmail",
+            account: "gws",
+            chats: [],
+            filters: [...s.from, ...s.terms.map((t) => `«${t}»`)],
+          }
+        : {
+            kind: s.kind === "tg-archive" ? "Telegram" : "WhatsApp",
+            account: basename(
+              s.kind === "tg-archive" ? s.path.replace(/\/(imported\/)?[^/]*\.db$/, "") : s.path,
+            ),
+            chats: chatsOf(s).map((c) => p.names[chatKey(s, c)] ?? c),
+            filters: [],
+          },
+    ),
+    health: p.state,
+    note: p.note,
+    last: p.last ?? {},
+    gap: p.gap ?? null,
+    day: {
+      checks: today ? p.counters.probes : 0,
+      batches: today ? p.counters.changes : 0,
+      runs: inLast(p.charges, now, DAY).length,
+      wakesPerDay: p.wakesPerDay,
+      muted: today ? (p.counters.muted ?? 0) : 0,
+      classRun: today ? (p.counters.classRun ?? 0) : 0,
+      classSkip: today ? (p.counters.classSkip ?? 0) : 0,
+      classFail: today ? (p.counters.classFail ?? 0) : 0,
+    },
+    live: !!p.pending,
+  };
 }
 
 // ----- the clock -----------------------------------------------------------------------
@@ -1349,10 +1718,13 @@ export async function sweepProbes(rt: Runtime, now = Date.now()): Promise<void> 
     for (const slug of rt.store.slugs()) {
       const file = cachedProbes(rt, slug);
       if (!file?.probes.length) continue;
-      for (const p of file.probes)
-        for (const s of p.sources)
-          if (s.kind === "wa-db") watchWaStore(s.path);
-          else if (s.kind === "tg-archive") watchTgLive(s.path);
+      // AGT-360: no watch for a stopped probe; with the global stop every watch is closed.
+      if (!rt.settings.probesStopped)
+        for (const p of file.probes)
+          if (!probeStopped(rt, slug, p))
+            for (const s of p.sources)
+              if (s.kind === "wa-db") watchWaStore(s.path);
+              else if (s.kind === "tg-archive") watchTgLive(s.path);
       if (budget <= 0) break;
       await rt.store
         .run(slug, async () => {
@@ -1706,6 +2078,14 @@ export async function cliPoke(
         "Use `bb agents routine fire` for a routine without a probe, or ask the agent to add a probe.",
       );
     const base = { routine: found.id, title: found.title };
+    // AGT-360: a poke while the probe is stopped is counted and dropped (no data kept).
+    if (probeStopped(rt, slug, p)) {
+      if (p.counters.day !== dayOf(now))
+        p.counters = { day: dayOf(now), probes: 0, changes: 0, wakes: 0 };
+      p.counters.muted = (p.counters.muted ?? 0) + 1;
+      await saveProbes(rt, slug, now);
+      return { ...base, status: "muted" as const, note: "the probe is stopped" };
+    }
     if (p.pokesMutedUntil && Date.parse(p.pokesMutedUntil) > now)
       return {
         ...base,

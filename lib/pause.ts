@@ -2,7 +2,8 @@
 // house: while it is on, no routine run, probe run or new work starts; the
 // user's own messages in the agent chat are still answered. Resuming moves
 // the schedule on from now: runs that fell inside the pause are skipped with a
-// row, never fired in a burst afterwards.
+// row, never fired in a burst afterwards. A probe resumed from this pause moves
+// its cursor to now and counts the gap (AGT-360, lib/probes.ts resumeFromStop).
 
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";

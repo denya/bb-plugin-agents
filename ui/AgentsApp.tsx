@@ -391,9 +391,11 @@ function AgentsPageBody({ subPath }: { subPath: string }) {
         sections={data?.sections ?? []}
         order={data?.listOrder ?? "manual"}
         housePaused={data?.housePaused ?? null}
+        probesStopped={data?.probesStopped ?? false}
         onOpen={(s) => navigate.toPluginPanel(PANEL_ID, { subPath: s })}
         actions={{
           pauseAll: (on) => void rpc.call("agents.pause", { slug: null, on }).then(again, again),
+          stopProbes: (on) => void rpc.call("probes.stop", { on }).then(again, again),
           // A failed call shows as the row not changing; the list reloads either way.
           move: (s, sectionId) =>
             void rpc.call("agents.move", { slug: s, sectionId, before: null }).then(again, again),

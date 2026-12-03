@@ -5,6 +5,7 @@ import { z } from "zod";
 import type { forThreads, listForAgent } from "./lib/bindings.ts";
 import type { AgentSummary, TaskView } from "./lib/ops.ts";
 import type { artifactsList, NotesView, starsList } from "./lib/panel.ts";
+import type { ProbeView } from "./lib/probes.ts";
 import { FILE_LIMITS, type Note, type PublicEntry } from "./lib/types.ts";
 
 const slug = z.string().min(1).max(64);
@@ -57,6 +58,8 @@ const routineView = z.object({
   approved: z.boolean(),
   brief: z.string().max(4000),
   probe: z.string().max(400).nullable(),
+  /** AGT-360: the probe block, from probes.json only. */
+  probeInfo: json<ProbeView>().nullable().optional(),
 });
 // The default worker model setting; empty fields mean "BB picks".
 const workerDefault = z.object({
@@ -80,8 +83,27 @@ export const rpcContract = defineRpcContract({
       sections: z.array(z.object({ id: z.string(), name: z.string(), collapsed: z.boolean() })),
       /** AGT-133: since when the emergency pause is on for all agents, or null. */
       housePaused: z.string().nullable(),
+      /** AGT-360: the plugin setting «Stop all probes» is on. */
+      probesStopped: z.boolean(),
     }),
     tags: () => ["agents"],
+  },
+  /** AGT-360: the global probe stop (writes the plugin setting). */
+  "probes.stop": {
+    input: z.object({ on: z.boolean() }).strict(),
+    output: ok,
+  },
+  /** AGT-360: pause or resume one routine's probe (the user's click). */
+  "routines.probe": {
+    input: z
+      .object({
+        slug,
+        id: z.string().regex(/^rt_[a-z0-9]{8}$/),
+        on: z.boolean(),
+        catchUp: z.boolean().optional(),
+      })
+      .strict(),
+    output: ok,
   },
   "agents.create": {
     input: z
