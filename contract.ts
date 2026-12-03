@@ -113,6 +113,46 @@ export const rpcContract = defineRpcContract({
       .strict(),
     output: ok,
   },
+  "circles.list": {
+    input: z.null(),
+    output: z.object({
+      mode: z.enum(["log-only", "enforce"]),
+      personalBot: z.string(),
+      sections: z.array(
+        z.object({
+          id: z.string(),
+          name: z.string(),
+          communicator: z.string().nullable().optional(),
+          writesTo: z.array(z.string()).optional(),
+        }),
+      ),
+      agents: z.array(z.object({ slug, name: z.string(), sectionId: z.string().nullable() })),
+    }),
+    tags: () => ["agents", "sections", "circles"],
+  },
+  "circles.save": {
+    input: z
+      .object({
+        circle: z.string().min(1).max(80),
+        communicator: z.string().max(120).nullable().optional(),
+        link: z
+          .object({ circle: z.string().min(1).max(80), on: z.boolean() })
+          .strict()
+          .optional(),
+        noLinks: z.boolean().optional(),
+      })
+      .strict(),
+    output: ok,
+  },
+  "circles.settings": {
+    input: z
+      .object({
+        mode: z.enum(["log-only", "enforce"]).optional(),
+        personalBot: z.string().max(120).optional(),
+      })
+      .strict(),
+    output: ok,
+  },
   "agents.create": {
     input: z
       .object({
