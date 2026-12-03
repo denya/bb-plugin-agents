@@ -41,7 +41,7 @@ export const testSettings: Settings = {
   routineRunsPerDay: 60,
   probesPerAgentDay: 2000,
   probesStopped: false,
-  probeDeskGuard: false,
+  probeDeskGuard: true,
   probeWakesPerAgentDay: 96,
   probeWakesCeilingDay: 1500,
   whatsappMessagesDb: "~/wa-bridge/messages.db",

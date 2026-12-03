@@ -1,5 +1,5 @@
 // AGT-352 (D-043): the desk turn a probe run wakes reports only: it cannot start,
-// route or ask. Behind the setting probeDeskGuard (off until AGT-355/356 apply).
+// route or ask. Behind the setting probeDeskGuard (on by default).
 import { expect, test } from "bun:test";
 import { threadTextRefusal } from "./ask.ts";
 import { exchangeRefusal } from "./exchange.ts";
@@ -105,9 +105,8 @@ async function probeRun(f: Awaited<ReturnType<typeof setup>>, probe: boolean) {
 
 const START = { title: "Record", brief: "Record 750 cash." };
 
-test("guard on: a probe run's wake starts, routes and asks nothing; its own run may be told", async () => {
+test("default guard: a probe run's wake starts, routes and asks nothing; its own run may be told", async () => {
   const f = await setup();
-  f.rt.settings = { ...f.rt.settings, probeDeskGuard: true };
   const run = await probeRun(f, true);
   expect(run.routine?.probe).toBe(true);
   startTurn(f.rt.store.require("s").agent.frontDesk, `wake:${run.ref}:1`);
@@ -161,9 +160,9 @@ test("guard on: a scheduled run's wake and the user's next message start work as
   expect(chain(f.rt, "s", "agents_task_start", START)).toBeNull();
 });
 
-test("guard off (default until AGT-355/356 apply): a probe run's wake behaves as in D-038", async () => {
+test("guard explicitly off: a probe run's wake behaves as in D-038", async () => {
   const f = await setup();
-  expect(f.rt.settings.probeDeskGuard).toBe(false);
+  f.rt.settings = { ...f.rt.settings, probeDeskGuard: false };
   const run = await probeRun(f, true);
   startTurn(f.rt.store.require("s").agent.frontDesk, `wake:${run.ref}:1`);
   expect(chain(f.rt, "s", "agents_task_start", START)).toBeNull();

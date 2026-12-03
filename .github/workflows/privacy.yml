@@ -28,9 +28,14 @@ jobs:
           umask 077
           printf '%s\n' "$PRIVATE_DENYLIST" > "$RUNNER_TEMP/denylist"
           echo "BB_AGENTS_PRIVATE_DENYLIST=$RUNNER_TEMP/denylist" >> "$GITHUB_ENV"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
       - name: Install
-        run: bun install --frozen-lockfile
+        run: |
+          npm install --global bb-app@0.50.1
+          bun install --frozen-lockfile
       # The same script the pre-push hook runs in a clean checkout of the pushed commit
-      # (privacy, lint, typecheck, tests).
+      # (privacy, lint, typecheck, tests, build).
       - name: Gate
         run: scripts/ci-local.sh

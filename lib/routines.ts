@@ -204,11 +204,11 @@ export function probeWakeRefusal(
         ? null
         : `${why}; other work is not changed from here.`;
     case "agents_thread_send":
-    case "agents_thread_ask":
       // The routine's own send list (set by the user) still takes the report.
       if (t && routineSendTarget(rt, slug, parseThreadSource(String(args.source ?? ""))))
         return null;
       return `${why}; nothing is passed to another agent or thread from here.`;
+    case "agents_thread_ask":
     case "agents_ask":
     case "agents_route_forget":
       return `${why}; nothing is passed to another agent or thread from here.`;

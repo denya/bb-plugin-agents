@@ -2,7 +2,7 @@
 # The one gate: GitHub Actions (.github/workflows/privacy.yml) and the pre-push hook
 # (.githooks/pre-push) both run this script, so a push that passes here does not fail
 # on GitHub. Steps: privacy guard on the tree and on the history (CI: everything
-# published; pre-push: everything the push would publish), lint, typecheck, tests.
+# published; pre-push: everything the push would publish), lint, typecheck, tests, plugin build.
 #   scripts/ci-local.sh                      CI: tree, HEAD history and every tag
 #   scripts/ci-local.sh --history ARGS…      pre-push: the guard's --history ARGS
 # Never skip it: `git push --no-verify` is forbidden in this repository.
@@ -35,4 +35,6 @@ echo "ci-local: typecheck"
 bunx tsc --noEmit
 echo "ci-local: tests"
 bun test lib
+echo "ci-local: build"
+bun run build
 echo "ci-local: ok"
