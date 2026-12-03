@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomBytes } from "node:crypto";
+import { constants } from "node:fs";
 // Plain-file store: one folder per agent, one writer, a
 // per-agent queue, atomic JSON/Markdown writes and an append-only chat.
 
@@ -26,6 +27,7 @@ import {
   type ChatEntry,
   charCount,
   type ExchangeItem,
+  type ExchangeReply,
   type ExchangesJson,
   FILE_LIMITS,
   FILE_NAMES,
@@ -82,10 +84,10 @@ export class StoreClosedError extends Error {
   }
 }
 
-async function atomicWrite(path: string, content: string): Promise<void> {
+async function atomicWrite(path: string, content: string, mode?: number): Promise<void> {
   // Unique per write: two writes of one file in the same millisecond must not share a temp file.
   const tmp = `${path}.tmp-${process.pid}-${Date.now()}-${randomBytes(4).toString("hex")}`;
-  await writeFile(tmp, content, "utf8");
+  await writeFile(tmp, content, { encoding: "utf8", mode });
   await rename(tmp, path);
 }
 
@@ -278,9 +280,9 @@ export class Store {
     this.closed = true;
   }
 
-  private async write(path: string, content: string): Promise<void> {
+  private async write(path: string, content: string, mode?: number): Promise<void> {
     if (this.closed) throw new StoreClosedError();
-    await atomicWrite(path, content);
+    await atomicWrite(path, content, mode);
   }
 
   /**
@@ -672,7 +674,32 @@ export class Store {
         (x, i) => i >= keepFrom || isLive(x) || Date.parse(x.askedAt) > day,
       );
     }
+    for (const item of file.items) {
+      for (const reply of item.replies ?? []) {
+        if (reply.archivedBody || reply.text.length <= 420) continue;
+        try {
+          await this.write(this.replyBodyPath(slug, reply.key), reply.text, 0o600);
+          reply.text = `${reply.text.slice(0, 420)}…`;
+          reply.archivedBody = true;
+        } catch (error) {
+          if (error instanceof StoreClosedError) throw error;
+          // Keep the entire inline copy if the separate write cannot be made.
+        }
+      }
+    }
     await this.saveJson(slug, "exchanges.json", file);
+  }
+
+  private replyBodyPath(slug: string, key: string): string {
+    return join(this.dir(slug), `exchange-reply.${sha256(key)}.txt`);
+  }
+
+  async readReplyText(slug: string, reply: ExchangeReply): Promise<string> {
+    if (!reply.archivedBody) return reply.text;
+    return readFile(this.replyBodyPath(slug, reply.key), {
+      encoding: "utf8",
+      flag: constants.O_RDONLY | constants.O_NOFOLLOW,
+    }).catch(() => `${reply.text} (full reply unavailable)`);
   }
 
   async saveRoutes(slug: string): Promise<void> {

@@ -51,6 +51,7 @@ import {
 import { delegatedSave } from "./routines.ts";
 import { expandPath, isSandbox, type Runtime } from "./runtime.ts";
 import { scrub } from "./scrub.ts";
+import { fence } from "./seed.ts";
 import { runText } from "./turnRun.ts";
 import type {
   ExchangeItem,
@@ -754,9 +755,10 @@ export function composeAsk(
   src: { label: string; quote: string },
   work?: { label: string; text: string; head?: string } | null,
 ): string {
-  const base = `${fromName} asks: ${request.trim()}\n\nSource, word for word — ${src.label}:\n«${src.quote.trim()}»`;
+  const quote = (text: string) => (text.includes("»") ? fence(text) : `«${text.trim()}»`);
+  const base = `${fromName} asks: ${request.trim()}\n\nSource, word for word — ${src.label}:\n${quote(src.quote)}`;
   return work
-    ? `${base}\n\n${work.head ?? "The user's own message that started this work"}, word for word — ${work.label}:\n«${work.text.trim()}»`
+    ? `${base}\n\n${work.head ?? "The user's own message that started this work"}, word for word — ${work.label}:\n${quote(work.text)}`
     : base;
 }
 
@@ -2059,7 +2061,7 @@ export interface WorkerAskView {
   replies: (ExchangeReply & { fromName: string })[];
 }
 
-function askView(rt: Runtime, owner: string, i: ExchangeItem): WorkerAskView {
+async function askView(rt: Runtime, owner: string, i: ExchangeItem): Promise<WorkerAskView> {
   const works = (rt.store.get(i.to)?.tasks.tasks ?? [])
     .filter((t) => t.exchange?.id === i.id && t.exchange.asker === owner)
     .map((t) => ({ ref: t.ref, title: t.title, state: t.state, threadId: t.threadId ?? null }));
@@ -2077,7 +2079,16 @@ function askView(rt: Runtime, owner: string, i: ExchangeItem): WorkerAskView {
     status,
     ...(i.reason ? { reason: i.reason } : {}),
     works,
-    replies: (i.replies ?? []).map((r) => ({ ...r, fromName: nameOfSlug(rt, r.from) })),
+    replies: await Promise.all(
+      (i.replies ?? []).map(async (reply) => {
+        const { archivedBody: _stored, ...view } = reply;
+        return {
+          ...view,
+          text: await rt.store.readReplyText(owner, reply),
+          fromName: nameOfSlug(rt, reply.from),
+        };
+      }),
+    ),
   };
 }
 
@@ -2100,7 +2111,8 @@ export async function workerAsks(
     const picked = id ? mine.filter((i) => i.id === id.trim()) : mine;
     if (id && !picked.length)
       return { refused: `No request of yours is called ${id.trim()}. bb agents asks lists yours.` };
-    const views = picked.map((i) => askView(rt, owner, i));
+    const views = [];
+    for (const item of picked) views.push(await askView(rt, owner, item));
     if (views.some((v) => v.replies.length)) {
       const live = rt.store.require(owner).tasks.tasks.find((t) => t.ref === task.ref);
       if (live && !live.startTainted) {

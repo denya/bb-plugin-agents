@@ -1583,18 +1583,17 @@ export async function recordRoutineTold(
   await rt.store.saveRoutines(slug, now);
 }
 
-/**
- * AGT-211: a routine run that lists its messages under SOURCES: and every one
- * of them was already told by other work or an earlier run says nothing new.
- */
+/** AGT-228: source ids alone cannot silence text the user has not seen. */
 export function routineRunRepeats(
   rt: Runtime,
   slug: string,
-  task: Pick<Task, "routine">,
+  task: Pick<Task, "ref" | "routine">,
   sources: readonly string[] | undefined,
+  text: string,
 ): boolean {
   const tr = task.routine;
-  if (!tr || !sources?.length) return false;
+  const body = text.trim();
+  if (!tr || !sources?.length || !body) return false;
   const r = rt.store.get(slug)?.routines.routines.find((x) => x.id === tr.id);
   if (!r) return false;
   const self = `run:${tr.run}`;
@@ -1602,7 +1601,18 @@ export function routineRunRepeats(
   for (const x of r.told ?? []) if (x.by !== self && TOLD_KEY.test(x.k)) told.add(x.k);
   for (const p of cachedProbes(rt, slug)?.probes ?? [])
     for (const x of p.told ?? []) if (x.by !== self && TOLD_KEY.test(x.k)) told.add(x.k);
-  return sources.every((k) => told.has(k));
+  return (
+    sources.every((k) => told.has(k)) &&
+    rt.store
+      .view(slug)
+      .some(
+        (entry) =>
+          entry.kind === "task" &&
+          entry.task !== task.ref &&
+          (entry.event === "result" || entry.event === "review") &&
+          entry.text?.trim() === body,
+      )
+  );
 }
 
 /** The worker task of a run, queued; never the front desk's turn pick or exchange. */
