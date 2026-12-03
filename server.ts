@@ -374,7 +374,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       type: "number",
       label: "Runs started by probes, per agent in 24 hours",
       description:
-        "A probe checks the chats a routine watches every few minutes without a model and starts the routine's run only when a new message came. These runs are counted here, not in the routine budget.",
+        "Probes watch source changes for new messages. Gmail checks on an interval because it does not push here. These runs are counted here, not in the routine budget.",
       default: 96,
       experimental_schema: z.number().int().min(1).max(500),
     },
@@ -388,9 +388,42 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       type: "select",
       label: "Classifier of probe messages",
       description:
-        "For a probe with trigger rules that sets no mode of its own. A cheap model reads a settled batch of new messages and says only run or skip for the probe's own routine. shadow: it records its decision and every batch runs as before; on: a skip starts no run; off: not used. A probe without trigger rules never calls it. BB must support a session without tools or disk writes to run the classifier.",
+        "For a probe with trigger rules that sets no mode of its own. A decision maker evaluates a settled batch of new messages and says only run or skip for the probe's own routine. shadow: it records its decision and every batch runs as before; on: a skip starts no run; off: not used. A probe without trigger rules never calls it.",
       options: ["shadow", "on", "off"],
       default: "shadow",
+    },
+    decisionMakerBackend: {
+      type: "select",
+      label: "Probe decision maker backend",
+      options: ["auto", "jev", "openai-decisions", "bb-thread"],
+      default: "auto",
+    },
+    decisionMakerOpenaiKey: {
+      type: "string",
+      label: "Probe decision maker OpenAI key",
+      secret: true,
+    },
+    decisionMakerModel: {
+      type: "string",
+      label: "Probe decision maker model",
+      description: "Empty selects Jev when an approved backend is configured.",
+      default: "",
+    },
+    decisionMakerGatewayKey: {
+      type: "string",
+      label: "Probe decision maker Vercel AI Gateway key",
+      secret: true,
+    },
+    decisionMakerTypesafeKey: {
+      type: "string",
+      label: "Probe decision maker TypeSafe key",
+      secret: true,
+    },
+    decisionMakerThreshold: {
+      type: "number",
+      label: "Probe wake probability threshold",
+      default: 0.5,
+      experimental_schema: z.number().min(0).max(1),
     },
     classifierModel: {
       type: "string",
@@ -559,6 +592,12 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     )
       ? String(v.classifierMode ?? (v as Record<string, unknown>).scoutMode)
       : "shadow") as "off" | "shadow" | "on",
+    decisionMakerBackend: v.decisionMakerBackend as Settings["decisionMakerBackend"],
+    decisionMakerOpenaiKey: String(v.decisionMakerOpenaiKey ?? "").trim(),
+    decisionMakerModel: String(v.decisionMakerModel ?? "").trim(),
+    decisionMakerGatewayKey: String(v.decisionMakerGatewayKey ?? "").trim(),
+    decisionMakerTypesafeKey: String(v.decisionMakerTypesafeKey ?? "").trim(),
+    decisionMakerThreshold: Number(v.decisionMakerThreshold ?? 0.5),
     classifierModel: String(v.classifierModel ?? "codex/gpt-6-luna").trim(),
     classifierFallback: String(v.classifierFallback ?? "claude-code/claude-haiku-5-5").trim(),
     classifierCallsPerAgentDay: Number(
@@ -1381,6 +1420,13 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
             .max(120)
             .optional()
             .describe("provider/model (codex or claude-code); left out: the plugin default"),
+          decisionMaker: z
+            .object({
+              model: z.string().max(120).optional(),
+              reasoning: z.string().max(80).optional(),
+              backend: z.enum(["auto", "jev", "openai-decisions", "bb-thread"]).optional(),
+            })
+            .optional(),
           skill: z
             .string()
             .max(80)
@@ -1390,7 +1436,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         .nullable()
         .optional()
         .describe(
-          "AGT-353: when a batch may run the routine. A cheap classifier answers run or skip from these rules; it reads only sources the user approved (they approve with `bb agents probe approve`). null removes it; left out keeps it",
+          "AGT-353: when a batch may run the routine. A decision maker answers run or skip from these rules; it reads only sources the user approved (they approve with `bb agents probe approve`). null removes it; left out keeps it",
         ),
     })
     .nullable()
@@ -2542,7 +2588,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         20_000,
         [
           ["routines", () => sweepRoutines(rt)],
-          ["probes", () => sweepProbes(rt)],
+          ["probes", () => sweepProbes(rt, Date.now(), true)],
         ],
         (name, err) => bb.log.warn(`${name} sweep: ${errMessage(err)}`),
       ),

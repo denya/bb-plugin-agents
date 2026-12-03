@@ -165,8 +165,9 @@ stays fast and cheap however long the topic lives.
     stop the user made does not replay the backlog: what came meanwhile is
     counted and passed once to the next run (AGT-360, D-044).
     A probe reads ids and dates, not text. The exceptions: a routine's
-    classifier reads the batch's text for one model call (only for sources the
-    user approved; nothing stored; AGT-353), and the `inbox` source keeps what
+    decision maker reads the batch text only for sources the user approved for
+    that vendor. Live Telegram text stays in a separate private writer file and
+    is matched against the account's live message IDs (AGT-371), and the `inbox` source keeps what
     an outside script pushed (under the agents root, out of workers' reach, at
     most 500 items, 7 days, 2,000 characters each). Only an outside script
     pushes; an agent's thread cannot (AGT-354).

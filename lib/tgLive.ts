@@ -9,11 +9,12 @@
 // the feature is off. A file whose mtime is older than 10 min = the stream is
 // down; the 5-min archive snapshot keeps working as before.
 
-import { type FSWatcher, watch } from "node:fs";
+import { constants, type FSWatcher, watch } from "node:fs";
 import { open, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 export const TG_LIVE_FILE = "live-ids.log";
+export const TG_LIVE_TEXT_FILE = "live-msgs.jsonl";
 export const TG_LIVE_DEBOUNCE_MS = 10_000;
 export const TG_LIVE_MIN_READ_MS = 60_000;
 export const TG_LIVE_MAX_ROWS = 500;
@@ -66,11 +67,22 @@ const changed = new Map<string, number>();
 const sizes = new Map<string, number>();
 
 /** Arms a folder watch for one archive's live file; called every tick (re-arms a closed one). */
-export function watchTgLive(archivePath: string, clock: () => number = Date.now): void {
+export function watchTgLive(
+  archivePath: string,
+  clock: () => number = Date.now,
+  onChange?: () => void,
+): void {
   const dir = dirname(archivePath);
   if (watchers.has(dir)) return;
   try {
     const w = watch(dir, (_type, file) => {
+      if (
+        onChange &&
+        (!file || String(file) === "latest.db" || String(file) === TG_LIVE_TEXT_FILE)
+      ) {
+        onChange();
+        return;
+      }
       if (file && String(file) !== TG_LIVE_FILE) return;
       // A heartbeat only touches the file: only growth (a new line) counts.
       stat(tgLivePath(archivePath))
@@ -78,6 +90,10 @@ export function watchTgLive(archivePath: string, clock: () => number = Date.now)
           const was = sizes.get(archivePath);
           sizes.set(archivePath, st.size);
           if (was !== undefined && st.size <= was) return;
+          if (onChange) {
+            onChange();
+            return;
+          }
           clearTimeout(timers.get(archivePath));
           const t = setTimeout(() => changed.set(archivePath, clock()), TG_LIVE_DEBOUNCE_MS);
           t.unref?.();
@@ -93,6 +109,74 @@ export function watchTgLive(archivePath: string, clock: () => number = Date.now)
     watchers.set(dir, w);
   } catch {
     // No folder (yet): the next tick tries again; the snapshot still works.
+  }
+}
+
+interface LiveText {
+  rowid: string;
+  chat: string;
+  msg: string;
+  at: string;
+  from: string;
+  out: boolean;
+  text: string;
+}
+
+export function parseLiveTexts(
+  text: string,
+  requested: ReadonlyMap<string, number>,
+): Map<string, LiveText> {
+  const found = new Map<string, LiveText>();
+  for (const line of text.split("\n")) {
+    if (!line || line.length > 26_000) continue;
+    try {
+      const row = JSON.parse(line) as Partial<LiveText> | null;
+      if (
+        !row ||
+        typeof row.rowid !== "string" ||
+        !/^\d{1,20}$/.test(row.rowid) ||
+        typeof row.chat !== "string" ||
+        !/^-?\d{1,20}$/.test(row.chat) ||
+        typeof row.msg !== "string" ||
+        !/^\d{1,20}$/.test(row.msg) ||
+        typeof row.at !== "string" ||
+        typeof row.from !== "string" ||
+        row.from.length > 200 ||
+        typeof row.out !== "boolean" ||
+        typeof row.text !== "string" ||
+        row.text.length > 4000
+      )
+        continue;
+      const id = `${row.chat}|${row.msg}`;
+      const time = Date.parse(row.at);
+      if (Number.isFinite(time) && requested.get(id) === time) found.set(id, row as LiveText);
+    } catch {
+      // The writer may still be appending its last row.
+    }
+  }
+  return found;
+}
+
+/** Read private writer output only for ids already observed in this archive's id stream. */
+export async function readTgLiveTexts(archivePath: string, requested: ReadonlyMap<string, number>) {
+  try {
+    const file = await open(
+      join(dirname(archivePath), TG_LIVE_TEXT_FILE),
+      constants.O_RDONLY | constants.O_NOFOLLOW,
+    );
+    try {
+      const info = await file.stat();
+      const limit = 5 * 1024 * 1024;
+      if (!info.isFile() || (info.mode & 0o077) !== 0 || info.size > limit)
+        return new Map<string, LiveText>();
+      const buffer = Buffer.alloc(info.size);
+      const { bytesRead } = await file.read(buffer, 0, info.size, 0);
+      return parseLiveTexts(buffer.subarray(0, bytesRead).toString("utf8"), requested);
+    } finally {
+      await file.close();
+    }
+  } catch {
+    return new Map<string, LiveText>();
   }
 }
 

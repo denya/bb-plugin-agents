@@ -1,6 +1,6 @@
 // AGT-353 (D-043): the per-routine classifier between a probe's settled batch
 // and its run. Synthetic texts only; no model runs (rt.classify is a fake).
-import { afterEach, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -16,10 +16,12 @@ import {
   loadProbes,
   type ProbeArgs,
   probeRunSettled,
+  probeSourceChanged,
   probeView,
   saveProbes,
   setProbeApproval,
   stopAllProbes,
+  streamBatchAt,
   sweepProbes,
 } from "./probes.ts";
 import { MINUTE } from "./routine-time.ts";
@@ -322,7 +324,7 @@ test("failure: retries inside 30 min, then runs without the classifier with one 
 });
 
 test.each(["on", "shadow"] as const)(
-  "a host without a contained classifier starts no model in %s mode",
+  "a configured probe without a decision key reports the missing backend in %s mode",
   async (mode) => {
     const w = await setup();
     await w.save({ rules: RULES, mode });
@@ -332,11 +334,11 @@ test.each(["on", "shadow"] as const)(
     const probe = await w.probe();
     expect(probe.classCharges ?? []).toEqual([]);
     expect(probe.last?.verdict).toMatchObject({
-      decision: "off",
-      why: "BB cannot yet run the classifier with tools and disk writes disabled",
+      decision: "unavailable",
+      why: expect.stringContaining("no decision maker"),
     });
     expect(w.calls).toHaveLength(0);
-    expect(w.runs()).toHaveLength(1);
+    expect(w.runs()).toHaveLength(mode === "shadow" ? 1 : 0);
   },
 );
 
@@ -590,6 +592,80 @@ test("AGT-354: an inbox source runs on pushed items; the brief carries them fenc
   await sweepProbes(w.rt, T0 + 20 * MINUTE);
   expect(w.runs()).toHaveLength(1);
   expect(w.calls).toHaveLength(1);
+});
+
+test("stream wake checks an inbox after the burst, with no reads on idle ticks", async () => {
+  const w = await setup();
+  await w.save({ rules: RULES, mode: "on" }, false, [{ kind: "inbox", name: "forms" }]);
+  await setProbeApproval(w.rt, "s", "Transfers", true, "all", T0);
+  const initial = (await w.probe()).lastProbeAt;
+  await sweepProbes(w.rt, T0, true);
+  expect((await w.probe()).lastProbeAt).toBe(initial);
+  const later = T0 + 2 * 60 * MINUTE;
+  setSystemTime(later);
+  await pushInbox(
+    w.rt.store.root,
+    "forms",
+    JSON.stringify({ key: "f-event", text: "record a transfer" }),
+    later,
+  );
+  await sweepProbes(w.rt, later, true);
+  expect(w.calls).toHaveLength(0);
+  expect((await w.probe()).lastProbeAt).toBe(initial);
+  probeSourceChanged(w.rt, "inbox", "forms");
+  for (let i = 0; i < 80 && !w.runs().length; i++) await Bun.sleep(100);
+  expect(w.calls).toHaveLength(1);
+  expect(w.runs()).toHaveLength(1);
+}, 10_000);
+
+test("approved Jev is a fallback, while approval of only OpenAI cannot send text to Jev", async () => {
+  const w = await setup();
+  w.rt.classify = undefined;
+  w.rt.settings = {
+    ...w.rt.settings,
+    decisionMakerBackend: "openai-decisions",
+    decisionMakerGatewayKey: "fixture",
+  };
+  await w.save({ rules: RULES, mode: "on" }, false, [{ kind: "inbox", name: "forms" }]);
+  await setProbeApproval(w.rt, "s", "Transfers", true, "all", T0, "openai");
+  const fetcher = spyOn(globalThis, "fetch").mockImplementation(
+    Object.assign(
+      async () =>
+        Response.json({
+          answers: {
+            wake: { type: "noul", noul: 0.1 },
+            rule_1: { type: "noul", noul: 0.1 },
+            evidence: { type: "choice", choice: "m1" },
+          },
+        }),
+      { preconnect: fetch.preconnect },
+    ),
+  );
+  try {
+    await pushInbox(
+      w.rt.store.root,
+      "forms",
+      JSON.stringify({ key: "f-event", text: "test message" }),
+      T0 + MINUTE,
+    );
+    await sweepProbes(w.rt, T0 + 5 * MINUTE);
+    expect(fetcher).not.toHaveBeenCalled();
+    await setProbeApproval(w.rt, "s", "Transfers", true, "all", T0 + 5 * MINUTE, "typesafe");
+    await sweepProbes(w.rt, T0 + 10 * MINUTE);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect((await w.probe()).last?.verdict).toMatchObject({
+      decision: "skip",
+      model: "typesafe-ai/jev",
+      fallback: true,
+    });
+  } finally {
+    fetcher.mockRestore();
+  }
+});
+
+test("stream coalescing places a hard bound on a continuous burst", () => {
+  expect(streamBatchAt(0, 3_000)).toBe(8_000);
+  expect(streamBatchAt(0, 18_000)).toBe(20_000);
 });
 
 test("AGT-354: only an outside script pushes to an inbox, never an agent's thread", async () => {

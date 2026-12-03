@@ -50,6 +50,7 @@ import {
   cliPoke,
   loadProbes,
   type ProbeArgs,
+  probeSourceChanged,
   probeSourcesHealth,
   probeView,
   recordProbeSent,
@@ -1744,6 +1745,7 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
           });
         const text = await readFile(String(options.file), "utf8");
         const r = await inboxLock(() => pushInbox(rt.store.root, name, text, Date.now()));
+        if (r.added) probeSourceChanged(rt, "inbox", name);
         const rejected = r.rejected
           .slice(0, 10)
           .map((x) => `line ${x.line}: ${x.why}`)
@@ -1941,6 +1943,7 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
           description: "One source as `probe list --json` names it (default: all)",
         },
         "user-words": userWords,
+        vendor: { type: "string", description: "typesafe, openai, or anthropic" },
         json,
       },
       run: async ({ positionals, options }, ctx) => {
@@ -1955,9 +1958,26 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
             "Only the user lets the classifier read a probe's chats: in their terminal, or on their own message the plugin can prove.",
             { code: "probe_refused" },
           );
+        const wanted = options.vendor;
+        const vendor =
+          wanted === "typesafe" || wanted === "openai" || wanted === "anthropic"
+            ? wanted
+            : undefined;
+        if (wanted && !vendor)
+          throw new PluginCliError("Use typesafe, openai, or anthropic.", { code: "usage" });
         const scope = options.scope ? [String(options.scope)] : ("all" as const);
         const r = await rt.store
-          .run(slug, () => setProbeApproval(rt, slug, positionals.routine.join(" "), true, scope))
+          .run(slug, () =>
+            setProbeApproval(
+              rt,
+              slug,
+              positionals.routine.join(" "),
+              true,
+              scope,
+              Date.now(),
+              vendor,
+            ),
+          )
           .catch((err: unknown) => {
             throw new PluginCliError(err instanceof Error ? err.message : String(err), {
               code: "probe_refused",
@@ -1984,13 +2004,31 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
       options: {
         agent: { type: "string", description: "Agent slug", required: true },
         scope: { type: "string", description: "One source (default: all)" },
+        vendor: { type: "string", description: "typesafe, openai, or anthropic" },
         json,
       },
       run: async ({ positionals, options }) => {
         const slug = needAgent(String(options.agent));
+        const wanted = options.vendor;
+        const vendor =
+          wanted === "typesafe" || wanted === "openai" || wanted === "anthropic"
+            ? wanted
+            : undefined;
+        if (wanted && !vendor)
+          throw new PluginCliError("Use typesafe, openai, or anthropic.", { code: "usage" });
         const scope = options.scope ? [String(options.scope)] : ("all" as const);
         const r = await rt.store
-          .run(slug, () => setProbeApproval(rt, slug, positionals.routine.join(" "), false, scope))
+          .run(slug, () =>
+            setProbeApproval(
+              rt,
+              slug,
+              positionals.routine.join(" "),
+              false,
+              scope,
+              Date.now(),
+              vendor,
+            ),
+          )
           .catch((err: unknown) => {
             throw new PluginCliError(err instanceof Error ? err.message : String(err), {
               code: "probe_refused",

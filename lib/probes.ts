@@ -20,6 +20,7 @@ import { basename, dirname, join } from "node:path";
 import { z } from "zod";
 import type { EventTrigger } from "./classifier.ts";
 import { decisionLines } from "./classifier.ts";
+import { decisionTargets } from "./decisionMaker.ts";
 import { sha256 } from "./ids.ts";
 import { pauseReason } from "./pause.ts";
 import {
@@ -49,12 +50,16 @@ import {
 } from "./probe-sources.ts";
 import {
   addSkipped,
+  approvalMap,
   type ClassOutcome,
   checkTrigger,
   classifierModelOf,
   classifierModeOf,
   classifyBatch,
+  claudeOnly,
+  type DecisionVendor,
   recordDecision,
+  selectedVendor,
   sourceScope,
   type TriggerArgs,
 } from "./probeClassify.ts";
@@ -67,6 +72,7 @@ import {
   loadTgLive,
   pruneTgLive,
   stopTgWatches,
+  TG_LIVE_TEXT_FILE,
   tgLiveDue,
   tgLiveHealth,
   tgLivePath,
@@ -106,6 +112,7 @@ export type ProbeState = "active" | "stale" | "failing" | "blocked";
 
 /** AGT-368: one source's health as last read: ok, stale (no new data for long) or down (cannot read). */
 export interface SourceState {
+  liveText?: true;
   state: "ok" | "stale" | "down";
   at: string;
   why?: string;
@@ -220,6 +227,11 @@ export interface ProbeLast {
     decision: "run" | "skip" | "unavailable" | "off";
     model: string;
     why: string;
+    probability?: number;
+    inputTokens?: number;
+    ms?: number;
+    fallback?: boolean;
+    eventToCallMs?: number;
   };
   fire?: { at: string; task: string | null };
 }
@@ -234,6 +246,12 @@ export interface ClassRecord {
   at: string;
   n: number;
   model?: string;
+  probability?: number;
+  evidence?: Array<{ key: string; rule: number }>;
+  inputTokens?: number;
+  ms?: number;
+  fallback?: boolean;
+  eventToCallMs?: number;
   /** Why the classifier was off or unavailable (a code sentence, no text). */
   why?: string;
   /** The run this batch went to (task ref). */
@@ -290,6 +308,15 @@ const classRecordZ = z.object({
   at: isoZ,
   n: z.number().int().min(0),
   model: z.string().optional(),
+  evidence: z
+    .array(z.object({ key: z.string(), rule: z.number().int() }))
+    .max(20)
+    .optional(),
+  probability: z.number().min(0).max(1).optional(),
+  inputTokens: z.number().int().nonnegative().optional(),
+  ms: z.number().nonnegative().optional(),
+  fallback: z.boolean().optional(),
+  eventToCallMs: z.number().nonnegative().optional(),
   why: z.string().optional(),
   r: z.string().optional(),
   o: z.enum(["reported", "quiet", "question", "failed"]).optional(),
@@ -311,6 +338,7 @@ const probeZ = z
       .record(
         z.string(),
         z.object({
+          liveText: z.literal(true).optional(),
           state: z.enum(["ok", "stale", "down"]),
           at: isoZ,
           why: z.string().optional(),
@@ -404,6 +432,11 @@ const probeZ = z
             decision: z.enum(["run", "skip", "unavailable", "off"]),
             model: z.string(),
             why: z.string(),
+            probability: z.number().min(0).max(1).optional(),
+            inputTokens: z.number().int().nonnegative().optional(),
+            ms: z.number().nonnegative().optional(),
+            fallback: z.boolean().optional(),
+            eventToCallMs: z.number().nonnegative().optional(),
           })
           .optional(),
         fire: z.object({ at: isoZ, task: z.string().nullable() }).optional(),
@@ -497,6 +530,8 @@ export async function loadProbes(rt: Runtime, slug: string): Promise<ProbesJson>
         .catch(() => {});
     }
   }
+  for (const p of file.probes)
+    if (p.trigger) p.trigger.classifier.approved = approvalMap(rt, p.trigger);
   files.set(record, file);
   return file;
 }
@@ -926,8 +961,16 @@ const waWritten = new Map<string, number>();
  * A write marks the store's probes due after a 20 s quiet spell; the grid stays
  * as the fallback. Called every tick: a watch that closed is armed again.
  */
-export function watchWaStore(path: string, clock: () => number = Date.now): void {
+export function watchWaStore(
+  path: string,
+  clock: () => number = Date.now,
+  onChange?: () => void,
+): void {
   const bump = () => {
+    if (onChange) {
+      onChange();
+      return;
+    }
     clearTimeout(waTimers.get(path));
     const t = setTimeout(() => waWritten.set(path, clock()), WA_WATCH_DEBOUNCE_MS);
     t.unref?.();
@@ -983,6 +1026,84 @@ function waWriteDue(p: Probe, last: number | null, now: number): boolean {
     if (last === null || (at > last && now - last >= WA_MIN_READ_MS)) return true;
   }
   return false;
+}
+
+const streaming = new WeakSet<Runtime>();
+const pollCheckedAt = new WeakMap<Probe, number>();
+const bursts = new WeakMap<
+  Probe,
+  {
+    first: number;
+    epoch: number;
+    pause: number | undefined;
+    timer: ReturnType<typeof setTimeout>;
+  }
+>();
+const streamChecksRunning = new WeakSet<Probe>();
+const STREAM_QUIET_MS = 5_000;
+const STREAM_MAX_MS = 20_000;
+
+export function streamBatchAt(first: number, latest: number): number {
+  return Math.min(first + STREAM_MAX_MS, latest + STREAM_QUIET_MS);
+}
+
+function queueStreamCheck(rt: Runtime, slug: string, p: Probe, now = Date.now()): void {
+  if (rt.disposed || probeStopped(rt, slug, p)) return;
+  const previous = bursts.get(p);
+  if (previous) clearTimeout(previous.timer);
+  const epoch = rt.probeStopEpoch;
+  const pause = probeStopEpoch.get(p);
+  const first =
+    previous && previous.epoch === epoch && previous.pause === pause ? previous.first : now;
+  const timer = setTimeout(
+    () => {
+      bursts.delete(p);
+      if (rt.disposed || rt.probeStopEpoch !== epoch || probeStopEpoch.get(p) !== pause) return;
+      if (streamChecksRunning.has(p) || classifying.has(p.id)) {
+        queueStreamCheck(rt, slug, p);
+        return;
+      }
+      streamChecksRunning.add(p);
+      void rt.store
+        .run(slug, async () => {
+          if (
+            rt.disposed ||
+            rt.probeStopEpoch !== epoch ||
+            probeStopEpoch.get(p) !== pause ||
+            !cachedProbes(rt, slug)?.probes.includes(p) ||
+            probeStopped(rt, slug, p)
+          )
+            return;
+          await checkProbe(rt, slug, p, "clock", Date.now(), true, first);
+        })
+        .catch((error) => rt.bb.log.warn(`probe stream: ${errMessage(error)}`))
+        .finally(() => streamChecksRunning.delete(p));
+    },
+    Math.max(0, streamBatchAt(first, now) - now),
+  );
+  timer.unref?.();
+  bursts.set(p, { first, epoch, pause, timer });
+}
+
+/** Inbox pushes and archive watches share the same direct, coalesced wake. */
+export function probeSourceChanged(
+  rt: Runtime,
+  kind: "inbox" | "wa-db" | "tg-archive",
+  value: string,
+): void {
+  if (!streaming.has(rt) || rt.disposed || rt.settings.probesStopped) return;
+  for (const slug of rt.store.slugs())
+    for (const probe of cachedProbes(rt, slug)?.probes ?? [])
+      if (
+        probe.sources.some((source) =>
+          source.kind === "inbox"
+            ? kind === "inbox" && source.name === value
+            : source.kind === kind &&
+              (source.kind === "wa-db" || source.kind === "tg-archive") &&
+              source.path === value,
+        )
+      )
+        queueStreamCheck(rt, slug, probe);
 }
 
 async function postNotice(
@@ -1101,8 +1222,10 @@ export async function checkProbe(
   p: Probe,
   why: CheckWhy,
   now: number,
+  streamEvent = false,
+  eventAt?: number,
 ): Promise<CheckResult> {
-  const res = await checkProbeOnce(rt, slug, p, why, now);
+  const res = await checkProbeOnce(rt, slug, p, why, now, streamEvent, eventAt);
   // B-183: a check that read its sources, in metrics.jsonl (codes only, never text).
   if (res.status !== "skipped" && res.status !== "gone")
     rt.metric(slug, {
@@ -1120,6 +1243,8 @@ async function checkProbeOnce(
   p: Probe,
   why: CheckWhy,
   now: number,
+  streamEvent: boolean,
+  eventAt?: number,
 ): Promise<CheckResult> {
   // AGT-360 (D-044): a stopped probe reads nothing, calls no model and fires
   // nothing. A stop the user made is marked; the first check after it records
@@ -1151,6 +1276,17 @@ async function checkProbeOnce(
   const sources = p.sources;
   const trigger = p.trigger;
   const scopes = trigger?.classifier.approvedScopes;
+  const vendorApprovals = trigger?.classifier.approved;
+  const streamingDecision =
+    streaming.has(rt) &&
+    trigger &&
+    classifierModeOf(rt, trigger) !== "off" &&
+    !claudeOnly(rt, slug) &&
+    decisionTargets(
+      rt.settings,
+      trigger.decisionMaker?.model || trigger.classifier.model,
+      trigger.decisionMaker?.backend,
+    ).length > 0;
   const active = () =>
     !rt.disposed &&
     rt.probeStopEpoch === globalEpoch &&
@@ -1159,6 +1295,7 @@ async function checkProbeOnce(
     p.sources === sources &&
     p.trigger === trigger &&
     p.trigger?.classifier.approvedScopes === scopes &&
+    p.trigger?.classifier.approved === vendorApprovals &&
     !probeStopped(rt, slug, p);
   const guard = () => {
     if (!active()) throw new Error("the probe stopped");
@@ -1175,6 +1312,14 @@ async function checkProbeOnce(
   };
   const stoppedCheck: CheckResult = { status: "skipped", note: "stopped during check" };
   let dirtyFile = settlePending(rt, slug, p, now);
+  if (
+    dirtyFile &&
+    streaming.has(rt) &&
+    !streamEvent &&
+    p.sources.some((source) => source.kind !== "gmail")
+  )
+    queueStreamCheck(rt, slug, p);
+
   const save = async (force = false) => {
     if (force || dirtyFile || now - (lastSaved.get(slug) ?? 0) >= QUIET_SAVE_MS)
       await saveProbes(rt, slug, now);
@@ -1205,17 +1350,30 @@ async function checkProbeOnce(
     await save();
     return { status: "skipped", note: "blocked" };
   }
-  // Due: the grid, a poke, a settled run, a new Telegram snapshot, or a retry time.
   const last = lastCheck.get(p.id) ?? null;
-  let due =
-    why === "poke" ||
-    gridDue(p.everyMinutes, last, now) ||
-    waWriteDue(p, last, now) ||
-    p.sources.some((s) => s.kind === "tg-archive" && tgLiveDue(s.path, last, now));
-  if (!due && (p.dirty || p.pokedAt) && !p.pending && p.retryAt && Date.parse(p.retryAt) <= now)
-    due = true;
-  if (!due)
-    for (const s of p.sources)
+  const eventMode = streaming.has(rt);
+  const retryDue = !!(
+    (p.dirty || p.pokedAt) &&
+    !p.pending &&
+    p.retryAt &&
+    Date.parse(p.retryAt) <= now
+  );
+  const polls = sources.filter((source) => source.kind === "gmail");
+  const streamReads = sources.filter((source) => source.kind !== "gmail");
+  const readSources =
+    eventMode && why !== "poke" && !retryDue ? (streamEvent ? streamReads : polls) : sources;
+  let due = eventMode
+    ? why === "poke" ||
+      streamEvent ||
+      retryDue ||
+      (polls.length > 0 && gridDue(Math.min(2, p.everyMinutes), pollCheckedAt.get(p) ?? null, now))
+    : why === "poke" ||
+      retryDue ||
+      gridDue(p.everyMinutes, last, now) ||
+      waWriteDue(p, last, now) ||
+      sources.some((s) => s.kind === "tg-archive" && tgLiveDue(s.path, last, now));
+  if (!eventMode && !due)
+    for (const s of sources)
       if (s.kind === "tg-archive") {
         const seen = lastSnapshot.get(s.path);
         const nowFile = await realpath(s.path).catch(() => null);
@@ -1246,15 +1404,23 @@ async function checkProbeOnce(
   /** Which source each read came from (a failed or waiting source has none). */
   const readOf = new Map<ProbeSource, SourceRead>();
   const failed: Array<{ source: ProbeSource; err: unknown }> = [];
-  const health = (s: ProbeSource, state: SourceState["state"], why?: string) => {
+  const health = (s: ProbeSource, state: SourceState["state"], why?: string, liveText?: true) => {
     p.sourceHealth = {
       ...(p.sourceHealth ?? {}),
-      [sourceScope(s)]: { state, at: iso(now), ...(why ? { why: why.slice(0, 160) } : {}) },
+      [sourceScope(s)]: {
+        state,
+        at: iso(now),
+        ...(liveText ? { liveText } : {}),
+        ...(why ? { why: why.slice(0, 160) } : {}),
+      },
     };
   };
   let skipped = 0;
-  const seen = new Set(p.seen);
-  for (const s of sources) {
+  const heldRun = streamingDecision ? p.pending : null;
+  if (eventMode && readSources.some((source) => source.kind === "gmail")) pollCheckedAt.set(p, now);
+  const seen = new Set([...p.seen, ...(heldRun?.seenAdd ?? [])]);
+  const readCursor = heldRun ? mergeMarks(p.cursor, heldRun.cursorAfter) : p.cursor;
+  for (const s of readSources) {
     if (!active()) return stoppedCheck;
     const rk = `${p.id}:${chatKey(s, chatsOf(s)[0] ?? "")}`;
     if (why !== "poke" && (sourceRetry.get(rk) ?? 0) > now) {
@@ -1268,7 +1434,7 @@ async function checkProbeOnce(
       const read = await readSource(
         s,
         {
-          cursor: p.cursor,
+          cursor: readCursor,
           seen,
           coveredUntil: p.coveredUntil,
           since: p.createdAt,
@@ -1283,6 +1449,7 @@ async function checkProbeOnce(
         io.gws,
       );
       if (!active()) return stoppedCheck;
+      let liveText: true | undefined;
       if (s.kind === "tg-archive") {
         // Rows the archive holds now are the archive's: drop them from memory.
         const byChat: Record<string, string> = {};
@@ -1293,6 +1460,10 @@ async function checkProbeOnce(
         pruneTgLive(s.path, byChat);
         const h = await tgLiveHealth(s.path, now);
         if (!active()) return stoppedCheck;
+        if (h.state === "up") {
+          const text = await stat(join(dirname(s.path), TG_LIVE_TEXT_FILE)).catch(() => null);
+          if (text?.isFile() && (text.mode & 0o077) === 0) liveText = true;
+        }
         if (h.state === "down")
           await postNotice(
             rt,
@@ -1316,6 +1487,7 @@ async function checkProbeOnce(
         ]
           .filter(Boolean)
           .join("; ") || undefined,
+        liveText,
       );
       sourceRetry.delete(rk);
       sourceFails.delete(rk);
@@ -1434,9 +1606,10 @@ async function checkProbeOnce(
   const fresh = allFresh.filter((f) => !wasTold(f));
   const freshKeys = new Set(fresh.map((f) => f.key));
   const before = JSON.stringify(p.cursor);
-  for (const x of reads)
-    for (const [k, v] of Object.entries(x.max))
-      if (!freshKeys.has(k)) p.cursor[k] = maxMark(p.cursor[k], v);
+  if (!heldRun)
+    for (const x of reads)
+      for (const [k, v] of Object.entries(x.max))
+        if (!freshKeys.has(k)) p.cursor[k] = maxMark(p.cursor[k], v);
   if (JSON.stringify(p.cursor) !== before) dirtyFile = true;
   const changed = fresh.length > 0 || p.pokedAt !== null;
   countProbe(p, now, changed);
@@ -1456,39 +1629,61 @@ async function checkProbeOnce(
   };
   if (!p.dirty) dirtyFile = true;
   p.dirty = true;
-  if (p.pending) {
-    await save();
-    return { status: "waiting", note: "a run is live" };
-  }
-  // B-182: let a conversation settle, and hold while the user is in it. A poke goes now.
-  if (!p.pokedAt) {
-    const lastOut: Record<string, number> = {};
-    for (const x of reads) Object.assign(lastOut, x.lastOut ?? {});
-    const sg = settleGate(p, fresh, lastOut, now);
-    if (!sg.ok) {
-      p.retryAt = iso(sg.until);
-      p.counters.defers = (p.counters.defers ?? 0) + 1;
-      await save(true);
-      return { status: "held", note: sg.why, wait: sg.code };
+  const routineTitle = r.title;
+  async function fireHold(useOldCadence: boolean): Promise<CheckResult | null> {
+    if (useOldCadence && !p.pokedAt) {
+      const lastRun = Date.parse(p.charges.at(-1) ?? "");
+      const until = lastRun + p.everyMinutes * MINUTE;
+      if (until > now) {
+        p.retryAt = iso(until);
+        await save(true);
+        return { status: "held", note: "waiting for the unclassified run interval", wait: "gap" };
+      }
     }
-  }
-  const caps = capsFor(rt, slug, now);
-  const gate = wakeGate(p, now, caps);
-  if (!gate.ok) {
-    p.retryAt = iso(gate.until);
-    if (gate.code !== "gap") {
-      const n = fresh.length;
-      await postNotice(
-        rt,
-        slug,
-        p,
-        "wake-cap",
-        `«${r.title}»: ${n || "new"} new message${n === 1 ? "" : "s"} in watched chats, but the limit of probe runs is reached (${gate.why}). The run starts when the window frees up; nothing is lost.`,
+    if (p.pending) {
+      await save();
+      return { status: "waiting", note: "a run is live" };
+    }
+    // B-182: let a conversation settle, and hold while the user is in it. A poke goes now.
+    if (!p.pokedAt) {
+      const lastOut: Record<string, number> = {};
+      for (const x of reads) Object.assign(lastOut, x.lastOut ?? {});
+      const sg = settleGate(
+        eventMode && (streamEvent || streamingDecision) ? { ...p, settleSeconds: 0 } : p,
+        fresh,
+        lastOut,
         now,
       );
+      if (!sg.ok) {
+        p.retryAt = iso(sg.until);
+        p.counters.defers = (p.counters.defers ?? 0) + 1;
+        await save(true);
+        return { status: "held", note: sg.why, wait: sg.code };
+      }
     }
-    await save(true);
-    return { status: "held", note: gate.why, wait: gate.code === "gap" ? "gap" : "cap" };
+    const caps = capsFor(rt, slug, now);
+    const gate = wakeGate(p, now, caps);
+    if (!gate.ok) {
+      p.retryAt = iso(gate.until);
+      if (gate.code !== "gap") {
+        const n = fresh.length;
+        await postNotice(
+          rt,
+          slug,
+          p,
+          "wake-cap",
+          `«${routineTitle}»: ${n || "new"} new message${n === 1 ? "" : "s"} in watched chats, but the limit of probe runs is reached (${gate.why}). The run starts when the window frees up; nothing is lost.`,
+          now,
+        );
+      }
+      await save(true);
+      return { status: "held", note: gate.why, wait: gate.code === "gap" ? "gap" : "cap" };
+    }
+    return null;
+  }
+  if (!streamingDecision) {
+    const hold = await fireHold(eventMode);
+    if (hold) return hold;
   }
   // AGT-353 (D-043): the classifier. Only a probe with a trigger asks it; a
   // probe without one makes no model call. Shadow: it records its decision
@@ -1508,7 +1703,7 @@ async function checkProbeOnce(
     classifying.add(p.id);
     let c: ClassOutcome;
     try {
-      c = await classifyBatch(rt, slug, file, p, r.title, tr, fresh, io, now, active);
+      c = await classifyBatch(rt, slug, file, p, r.title, tr, fresh, io, now, active, eventAt);
     } finally {
       classifying.delete(p.id);
     }
@@ -1520,7 +1715,7 @@ async function checkProbeOnce(
     if (
       c.state === "stopped" ||
       !active() ||
-      p.pending ||
+      (!streamingDecision && p.pending) ||
       pauseReason(rt, slug) ||
       probeStopped(rt, slug, p) ||
       probeScopeHash(p) !== p.scopeHash ||
@@ -1536,6 +1731,20 @@ async function checkProbeOnce(
     }
     const at = iso(now);
     const shadow = mode === "shadow";
+    if (c.state === "cap") {
+      p.retryAt = iso(c.retryAt);
+      p.last = {
+        ...(p.last ?? {}),
+        verdict: {
+          at,
+          decision: "off",
+          model: classifierModelOf(rt, tr),
+          why: c.why,
+        },
+      };
+      await save(true);
+      return { status: "held", note: c.why, wait: "cap" };
+    }
     if (c.state === "archive") {
       p.retryAt = iso(c.retryAt);
       await save(true);
@@ -1601,14 +1810,26 @@ async function checkProbeOnce(
         n: fresh.length,
         why: c.why,
       };
+      if (c.why.startsWith("no decision maker"))
+        await postNotice(rt, slug, p, "no-decision-maker", `«${r.title}»: ${c.why}.`, now);
       if (!shadow) triggerLines = decisionLines(null, "off", [], p.skipped ?? []);
     } else if (c.state === "decided") {
       const d = c.decision;
       if (d.decision === "skip") p.counters.classSkip = (p.counters.classSkip ?? 0) + 1;
       else p.counters.classRun = (p.counters.classRun ?? 0) + 1;
+      const usage =
+        c.probability !== undefined
+          ? {
+              probability: c.probability,
+              inputTokens: c.inputTokens ?? 0,
+              ms: c.ms ?? 0,
+              fallback: c.fallback ?? false,
+              ...(c.eventToCallMs !== undefined ? { eventToCallMs: c.eventToCallMs } : {}),
+            }
+          : {};
       p.last = {
         ...(p.last ?? {}),
-        verdict: { at, decision: d.decision, model: c.model, why: d.why },
+        verdict: { at, decision: d.decision, model: c.model, why: d.why, ...usage },
       };
       classRec = {
         k: c.key,
@@ -1617,8 +1838,15 @@ async function checkProbeOnce(
         at,
         n: fresh.length,
         model: c.model,
+        ...usage,
+        evidence: d.evidence,
       };
       if (!shadow && d.decision === "skip") {
+        if (p.pending) {
+          recordDecision(p, classRec);
+          await save(true);
+          return { status: "waiting", note: "classifier: skip; an earlier run is live" };
+        }
         // Nothing to run on: the batch is covered and counted for the next run.
         const after: Record<string, string> = {};
         for (const x of reads) Object.assign(after, mergeMarks(after, x.max));
@@ -1626,7 +1854,13 @@ async function checkProbeOnce(
         p.seen = [
           ...new Set([
             ...p.seen,
-            ...fresh.filter((f) => f.key.startsWith("wa:") || f.key === GMAIL_KEY).map((f) => f.id),
+            ...fresh.flatMap((f) =>
+              f.key.startsWith("wa:") || f.key === GMAIL_KEY
+                ? [f.id]
+                : f.live
+                  ? [`tg-stream:${f.key}#${f.id}`]
+                  : [],
+            ),
           ]),
         ].slice(-SEEN_RING);
         addSkipped(
@@ -1646,12 +1880,23 @@ async function checkProbeOnce(
     // Persisted before the run starts: a reload asks no second time.
     if (classRec) recordDecision(p, classRec);
   }
+  if (streamingDecision) {
+    const hold = await fireHold(classRec?.d !== "run" && classRec?.d !== "skip");
+    if (hold) {
+      if (classRec) await save(true);
+      return hold;
+    }
+  }
   // Fire. The marks read now become the cursor once the run settles.
   const cursorAfter: Record<string, string> = {};
   for (const x of reads) Object.assign(cursorAfter, mergeMarks(cursorAfter, x.max));
-  const seenAdd = toFire
-    .filter((f) => f.key.startsWith("wa:") || f.key === GMAIL_KEY)
-    .map((f) => f.id);
+  const seenAdd = toFire.flatMap((f) =>
+    f.key.startsWith("wa:") || f.key === GMAIL_KEY
+      ? [f.id]
+      : f.live && classRec?.d === "run"
+        ? [`tg-stream:${f.key}#${f.id}`]
+        : [],
+  );
   const firedAt = iso(now);
   // B-204: the range names live messages too; cursorAfter keeps archive ids only.
   const liveUpTo: Record<string, string> = {};
@@ -1951,6 +2196,7 @@ export async function setProbeApproval(
   on: boolean,
   scopes: readonly string[] | "all",
   now = Date.now(),
+  vendor?: DecisionVendor,
 ): Promise<{ routine: string; title: string; approved: string[]; model: string }> {
   const found = findRoutine(rt, slug, routine);
   if (typeof found === "string") throw new Error(found);
@@ -1966,15 +2212,27 @@ export async function setProbeApproval(
     throw new Error(
       `Not a source of this probe: ${unknown.join(", ")}. Its sources: ${all.join(", ")}.`,
     );
-  const cur = new Set(p.trigger.classifier.approvedScopes);
-  for (const x of asked) on ? cur.add(x) : cur.delete(x);
-  p.trigger.classifier.approvedScopes = all.filter((x) => cur.has(x));
+  const trigger = p.trigger;
+  const chosen = vendor ?? selectedVendor(rt, slug, trigger);
+  if (on && chosen !== "anthropic" && claudeOnly(rt, slug))
+    throw new Error("This agent can only give the decision maker Anthropic access.");
+  const approved = { ...approvalMap(rt, trigger) };
+  const affected = !on && !vendor ? (["openai", "anthropic", "typesafe"] as const) : [chosen];
+  for (const v of affected) {
+    const cur = new Set(approved[v] ?? []);
+    for (const scope of asked) on ? cur.add(scope) : cur.delete(scope);
+    approved[v] = all.filter((scope) => cur.has(scope));
+  }
+  trigger.classifier.approved = approved;
+  trigger.classifier.approvedScopes = [...(approved[chosen] ?? [])];
   p.updatedAt = iso(now);
   await saveProbes(rt, slug, now);
-  const model = classifierModelOf(rt, p.trigger);
+  const model = classifierModelOf(rt, trigger);
+  const vendorLabel =
+    chosen === "typesafe" ? "TypeSafe (including Vercel AI Gateway when configured)" : chosen;
   const what = on
-    ? `The classifier of «${found.title}» may read ${asked.length} source(s) with ${model}.`
-    : `The classifier of «${found.title}» no longer reads ${asked.length} source(s).`;
+    ? `The decision maker of «${found.title}» may read ${asked.length} source(s) with ${vendorLabel}.`
+    : `The decision maker of «${found.title}» no longer reads ${asked.length} source(s) for ${affected.join(", ")}.`;
   await rt.store.appendLog(slug, what);
   await rt
     .append(slug, {
@@ -2003,6 +2261,7 @@ export interface ProbeView {
     account: string;
     chats: string[];
     filters: string[];
+    delivery: "stream" | "snapshot" | "poll";
     /** AGT-368: as last read (kept on disk; nothing is read for the view). */
     health: SourceState | null;
   }>;
@@ -2010,6 +2269,7 @@ export interface ProbeView {
   note: string | null;
   last: ProbeLast;
   gap: ProbeGap | null;
+  speed?: { p50: number; p95: number; samples: number; inputTokens: number };
   day: {
     checks: number;
     batches: number;
@@ -2060,6 +2320,11 @@ export function probeView(
           : stop === "agent" || stop === "archived"
             ? "agent-paused"
             : p.state;
+  const recent = (p.decisions ?? []).filter((item) => Date.parse(item.at) > now - DAY);
+  const durations = recent
+    .flatMap((item) => (item.eventToCallMs === undefined ? [] : [item.eventToCallMs]))
+    .sort((a, b) => a - b);
+  const percentile = (q: number) => durations[Math.ceil(durations.length * q) - 1] ?? 0;
   const today = p.counters.day === dayOf(now);
   return {
     state,
@@ -2067,6 +2332,12 @@ export function probeView(
     pausedBy: p.paused?.by ?? null,
     sources: p.sources.map((s) => ({
       health: p.sourceHealth?.[sourceScope(s)] ?? null,
+      delivery:
+        s.kind === "gmail"
+          ? "poll"
+          : s.kind === "tg-archive" && !p.sourceHealth?.[sourceScope(s)]?.liveText
+            ? "snapshot"
+            : "stream",
       ...(s.kind === "gmail"
         ? {
             kind: "Gmail",
@@ -2092,6 +2363,16 @@ export function probeView(
     note: p.note,
     last: p.last ?? {},
     gap: p.gap ?? null,
+    ...(durations.length
+      ? {
+          speed: {
+            p50: percentile(0.5),
+            p95: percentile(0.95),
+            samples: durations.length,
+            inputTokens: recent.reduce((sum, record) => sum + (record.inputTokens ?? 0), 0),
+          },
+        }
+      : {}),
     day: {
       checks: today ? p.counters.probes : 0,
       batches: today ? p.counters.changes : 0,
@@ -2109,7 +2390,7 @@ export function probeView(
           ignore: p.trigger.ignore.length,
           mode: classifierModeOf(rt, p.trigger),
           model: classifierModelOf(rt, p.trigger),
-          approved: p.trigger.classifier.approvedScopes.length,
+          approved: (approvalMap(rt, p.trigger)[selectedVendor(rt, slug, p.trigger)] ?? []).length,
           sources: p.sources.length,
           skill: p.trigger.skill ?? null,
         }
@@ -2143,7 +2424,8 @@ let sweeping = false;
  * the routine sweep's worker caps: a probe that finds nothing starts nothing.
  * Outside any queue; takes each agent's queue in turn.
  */
-export async function sweepProbes(rt: Runtime, now = Date.now()): Promise<void> {
+export async function sweepProbes(rt: Runtime, now = Date.now(), useStream = false): Promise<void> {
+  if (useStream) streaming.add(rt);
   if (sweeping || rt.disposed) return;
   sweeping = true;
   gwsBinary.path = expandTilde(rt.settings.gwsBinary);
@@ -2163,8 +2445,18 @@ export async function sweepProbes(rt: Runtime, now = Date.now()): Promise<void> 
         for (const p of file.probes)
           if (!probeStopped(rt, slug, p))
             for (const s of p.sources)
-              if (s.kind === "wa-db") watchWaStore(s.path);
-              else if (s.kind === "tg-archive") watchTgLive(s.path);
+              if (s.kind === "wa-db")
+                watchWaStore(
+                  s.path,
+                  Date.now,
+                  useStream ? () => probeSourceChanged(rt, "wa-db", s.path) : undefined,
+                );
+              else if (s.kind === "tg-archive")
+                watchTgLive(
+                  s.path,
+                  Date.now,
+                  useStream ? () => probeSourceChanged(rt, "tg-archive", s.path) : undefined,
+                );
       if (budget <= 0) break;
       await rt.store
         .run(slug, async () => {
@@ -2193,6 +2485,8 @@ export async function probeRunSettled(rt: Runtime, slug: string, task: Task): Pr
     if (d) d.o = probeRunOutcome(task);
     await saveProbes(rt, slug);
     await probeRunMetric(rt, slug, p.routineId, task, cause);
+    if (streaming.has(rt) && p.sources.some((source) => source.kind !== "gmail"))
+      queueStreamCheck(rt, slug, p);
   }
 }
 
