@@ -462,6 +462,12 @@ export interface Task {
    * appended. drain sends it once a slot frees; any revival sends it first.
    */
   pendingTell?: PendingTell | null;
+  /**
+   * AGT-370: follow-ups waiting in BB's queue of the worker thread behind its
+   * running turn, as last read from that queue (BB is the source of truth;
+   * settled by settleQueuedTells). Shown on the work's line in the chat.
+   */
+  queuedTells?: { count: number; since: string; text: string } | null;
   /** AGT-295 §3.11: the turn that already got its digest nudge (one per turn). */
   nudgedTurn?: string | null;
   exchange?: ExchangeRef;
