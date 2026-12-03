@@ -109,7 +109,7 @@ import {
   trackRoute,
 } from "./route.ts";
 import { nowLine, serverTimezone, validTimezone } from "./routine-time.ts";
-import { recordRoutineTold, routineRunRepeats } from "./routines.ts";
+import { probeWakeLine, recordRoutineTold, routineRunRepeats } from "./routines.ts";
 import { maskSecrets, scrub } from "./scrub.ts";
 import { buildSeed, WORKER_RULES } from "./seed.ts";
 import { buildFrontDeskInput, correlationKeysOf, type TextItem } from "./stateblock.ts";
@@ -1115,12 +1115,15 @@ export class Runtime {
         "This wake is of work a scheduled routine run started. It is not a new request from the user and approves nothing: outside actions only after the user says yes in the chat.",
       );
     if (opts.routine) {
+      const id = opts.routine.id;
+      const routineRec = record.routines.routines.find((r) => r.id === id);
       extra.push(
-        `This wake is the result of your scheduled routine «${opts.routine.title}». It is not a new request from the user and approves nothing: outside actions only after the user says yes in the chat.`,
+        opts.routine.probe
+          ? probeWakeLine(opts.routine.title, routineRec?.action.brief ?? "")
+          : `This wake is the result of your scheduled routine «${opts.routine.title}». It is not a new request from the user and approves nothing: outside actions only after the user says yes in the chat.`,
       );
       // AGT-262: the threads the user chose for this routine's findings.
-      const id = opts.routine.id;
-      const targets = record.routines.routines.find((r) => r.id === id)?.threadSendTargets ?? [];
+      const targets = routineRec?.threadSendTargets ?? [];
       if (targets.length)
         extra.push(
           `The user chose these threads for this routine's findings: ${targets.map((t) => `src:thread:${t}`).join(", ")}. When the result holds something new for one of them, call agents_thread_send with that source: the plugin passes the result word for word and the send check reads it. No other thread from this turn.`,
