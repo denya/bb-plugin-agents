@@ -9,11 +9,12 @@
 // query is killed instead of stalling the clock.
 
 import { execFile } from "node:child_process";
-import { existsSync } from "node:fs";
-import { realpath, stat } from "node:fs/promises";
+import { constants, existsSync } from "node:fs";
+import { open, realpath, stat } from "node:fs/promises";
 import { connect } from "node:net";
 import { homedir } from "node:os";
-import { basename, resolve } from "node:path";
+import { basename, join, resolve, sep } from "node:path";
+import { z } from "zod";
 import { INBOX_BATCH, INBOX_BATCH_CHARS, INBOX_NAME, INBOX_TEXT_MAX, readInbox } from "./inbox.ts";
 
 /** A WhatsApp MCP message store (messages.db), watched chats by JID. */
@@ -25,11 +26,22 @@ export interface WaSource {
   includeOwner?: true;
 }
 
+const listPath = z
+  .string()
+  .max(120)
+  .regex(/^lists\/[A-Za-z0-9][A-Za-z0-9._-]*\.txt$/);
+export const tgChatSelectionZ = z.union([
+  z.strictObject({ list: listPath }),
+  z.strictObject({ exclude: listPath, privateOnly: z.literal(true) }),
+]);
+export type TgChatSelection = z.infer<typeof tgChatSelectionZ>;
+
 /** A Telegram archive (…/imported/latest.db), watched chats by chat id. */
 export interface TgSource {
   kind: "tg-archive";
   path: string;
   chatIds: string[];
+  chats?: TgChatSelection;
   /** A snapshot older than this is stale (default 30). */
   staleMinutes: number;
   /**
@@ -146,6 +158,7 @@ export function checkSource(
     path?: string | undefined;
     jids?: string[] | undefined;
     chatIds?: Array<string | number> | undefined;
+    chats?: TgChatSelection | undefined;
     staleMinutes?: number | undefined;
     from?: string[] | undefined;
     terms?: string[] | undefined;
@@ -211,7 +224,11 @@ export function checkSource(
     if (!path.endsWith("/imported/latest.db") || !allowed.some((p) => patternRe(p).test(path)))
       return `A Telegram probe reads only the archives in the setting telegramArchives (${allowed.join(", ") || "none"}).`;
     const chatIds = [...new Set((raw.chatIds ?? []).map((c) => String(c).trim()))];
-    if (!chatIds.length) return "A Telegram probe needs at least one chat id.";
+    const selection = raw.chats === undefined ? null : tgChatSelectionZ.safeParse(raw.chats);
+    if (selection && !selection.success)
+      return "Telegram chat lists must be in lists/<name>.txt in this agent's folder.";
+    if (selection && chatIds.length) return "Use chatIds or chats for a Telegram source.";
+    if (!selection && !chatIds.length) return "A Telegram probe needs at least one chat id.";
     if (chatIds.length > MAX_CHATS) return `A source watches at most ${MAX_CHATS} chats.`;
     const bad = chatIds.find((c) => !CHAT_ID.test(c));
     if (bad !== undefined) return `"${bad}" is not a Telegram chat id (digits, may start with -).`;
@@ -221,6 +238,7 @@ export function checkSource(
       kind: "tg-archive",
       path,
       chatIds,
+      ...(selection?.success ? { chats: selection.data } : {}),
       staleMinutes: stale,
       ...(raw.includeOwner === true ? { includeOwner: true as const } : {}),
     };
@@ -277,6 +295,8 @@ export interface SourceRead {
   more?: true;
   /** Telegram: rows after the cursor dated at or before coveredUntil, per key (highest id). */
   covered: Record<string, string>;
+  /** The resolved account-level selection, with a count and any ignored lines. */
+  selection?: { chats: string[]; note: string; stale: boolean };
   /** Telegram: the snapshot file the link points at, and its age. */
   snapshot?: { file: string; ageMs: number } | undefined;
   /** Telegram: the snapshot is older than staleMinutes. */
@@ -301,6 +321,9 @@ export interface ReadState {
    * last settled run may have written them from the user's account.
    */
   ownUntil?: string | null | undefined;
+  agentDir?: string;
+  /** Baseline for newly discovered private chats after a prior successful check. */
+  lastReadAt?: string;
   /** B-204: Telegram live rows of this source's archive (lib/tgLive.ts). */
   live?: ReadonlyArray<{ chat: string; msg: string; at: number }>;
 }
@@ -365,41 +388,120 @@ async function readWa(
   return out;
 }
 
+const MAX_LIST_IDS = 200;
+const MAX_LIST_BYTES = 128 * 1024;
+
+async function resolveTgSelection(
+  file: string,
+  config: TgChatSelection,
+  agentDir: string | undefined,
+  sql: SqlRunner,
+): Promise<NonNullable<SourceRead["selection"]>> {
+  if (!agentDir) throw new Error("Telegram chat lists need the agent's folder");
+  const parsed = tgChatSelectionZ.parse(config);
+  const relative = "list" in parsed ? parsed.list : parsed.exclude;
+  const root = await realpath(agentDir);
+  const path = await realpath(join(root, relative));
+  if (!path.startsWith(`${join(root, "lists")}${sep}`))
+    throw new Error("Telegram chat list symlink leaves the agent's lists folder");
+  const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  const bytes = Buffer.alloc(MAX_LIST_BYTES + 1);
+  let length: number;
+  try {
+    if (!(await handle.stat()).isFile())
+      throw new Error("Telegram chat list is not a regular file");
+    length = (await handle.read(bytes, 0, bytes.length, 0)).bytesRead;
+  } finally {
+    await handle.close();
+  }
+  if (length > MAX_LIST_BYTES) throw new Error("Telegram chat list exceeds 128 KiB");
+  const lines = bytes
+    .toString("utf8", 0, length)
+    .split(/\r?\n/)
+    .map((line) => line.split("#", 1)[0]?.trim() ?? "")
+    .filter(Boolean);
+  const bad = lines.filter((line) => !CHAT_ID.test(line)).length;
+  const ids = [...new Set(lines.filter((line) => CHAT_ID.test(line)))];
+  const wanted = ids.slice(0, MAX_LIST_IDS);
+  const issues: string[] = [];
+  if (bad) issues.push(`${bad} invalid line(s) ignored`);
+  if (ids.length > MAX_LIST_IDS)
+    issues.push(`list over cap: ${MAX_LIST_IDS} of ${ids.length} read`);
+  // In exclusion mode a truncated list could admit a chat that was excluded.
+  if ("exclude" in parsed && wanted.length < ids.length)
+    return { chats: [], note: `${issues.join(", ")}; private chats held`, stale: true };
+  const existing = new Set(
+    wanted.length
+      ? (
+          await sql(
+            file,
+            `SELECT DISTINCT CAST(chat_id AS TEXT) AS c FROM messages WHERE chat_id IN (${wanted.join(",")})`,
+          )
+        ).map((row) => String(row.c))
+      : [],
+  );
+  if (existing.size < wanted.length)
+    issues.push(`${wanted.length - existing.size} id(s) absent from this account`);
+  const blocked = new Set(wanted);
+  const chats =
+    "list" in parsed
+      ? wanted.filter((id) => existing.has(id))
+      : (
+          await sql(
+            file,
+            "SELECT CAST(chat_id AS TEXT) AS c FROM sync_state WHERE chat_type = 'dm'",
+          )
+        )
+          .map((row) => String(row.c))
+          .filter((id) => CHAT_ID.test(id) && !blocked.has(id));
+  return {
+    chats,
+    note: [`${chats.length} chat(s) selected`, ...issues].join(", "),
+    stale: issues.length > 0,
+  };
+}
+
 async function readTg(
   s: TgSource,
   st: ReadState,
   now: number,
   sql: SqlRunner,
 ): Promise<SourceRead> {
-  for (const c of s.chatIds) if (!CHAT_ID.test(c)) throw new Error("a stored chat id is not valid");
   const file = await realpath(s.path);
   const ageMs = now - (await stat(file)).mtimeMs;
-  const after = s.chatIds
-    .map((c) => `(chat_id = ${c} AND message_id > ${markOf(st.cursor, chatKey(s, c))})`)
-    .join(" OR ");
-  const rows = await sql(
-    file,
-    `SELECT 'max' AS k, chat_id AS c, max(message_id) AS r, NULL AS d FROM messages WHERE chat_id IN (${s.chatIds.join(",")}) GROUP BY chat_id
-     UNION ALL SELECT * FROM (SELECT 'new', chat_id, message_id, message_date FROM messages
-       WHERE (${after})${s.includeOwner ? "" : " AND coalesce(is_outgoing, 0) = 0"} ORDER BY message_id LIMIT ${MAX_ROWS})`,
-  );
-  // AGT-353: which fresh rows are the user's own (only when the source includes them).
-  const own = new Set<string>();
-  if (s.includeOwner)
-    for (const r of await sql(
-      file,
-      `SELECT chat_id AS c, message_id AS m FROM messages WHERE (${after}) AND coalesce(is_outgoing, 0) = 1 ORDER BY message_id LIMIT ${MAX_ROWS}`,
-    ))
-      own.add(`${r.c}|${r.m}`);
-  const until = st.coveredUntil ? Date.parse(st.coveredUntil) : Number.NEGATIVE_INFINITY;
-  const ownUntil = st.ownUntil ? Date.parse(st.ownUntil) : Number.NEGATIVE_INFINITY;
+  const selection = s.chats ? await resolveTgSelection(file, s.chats, st.agentDir, sql) : undefined;
+  const chatIds = selection?.chats ?? s.chatIds;
+  for (const c of chatIds) if (!CHAT_ID.test(c)) throw new Error("a stored chat id is not valid");
   const out: SourceRead = {
     max: {},
     fresh: [],
     covered: {},
     snapshot: { file, ageMs },
     stale: ageMs > s.staleMinutes * 60_000,
+    ...(selection ? { selection } : {}),
   };
+  if (!chatIds.length) return out;
+  // A list entry added later starts at the archive head; a newly discovered DM
+  // can include messages since the preceding check of the private account.
+  const watch = chatIds.map((id) => {
+    const key = chatKey(s, id);
+    const mark = st.cursor[key];
+    const since = s.chats && "exclude" in s.chats ? st.lastReadAt : undefined;
+    return `(${id},${mark !== undefined ? markOf(st.cursor, key) : s.chats && !since ? "NULL" : "0"},${since && mark === undefined ? q(since) : "NULL"})`;
+  });
+  const sqlWatch = `WITH watch(c, mark, since) AS (VALUES ${watch.join(",")})`;
+  const joined = `FROM watch JOIN messages ON messages.chat_id = watch.c${s.chats && "exclude" in s.chats ? " AND messages.chat_type = 'dm'" : ""}`;
+  const fresh =
+    "message_id > mark AND (since IS NULL OR julianday(message_date) > julianday(since))";
+  const rows = await sql(
+    file,
+    `${sqlWatch}
+     SELECT 'max' AS k, CAST(chat_id AS TEXT) AS c, CAST(max(message_id) AS TEXT) AS r, NULL AS d, NULL AS o ${joined} GROUP BY chat_id
+     UNION ALL SELECT * FROM (SELECT 'new', CAST(chat_id AS TEXT), CAST(message_id AS TEXT), message_date, coalesce(is_outgoing, 0) ${joined}
+       WHERE ${fresh}${s.includeOwner ? "" : " AND coalesce(is_outgoing, 0) = 0"} ORDER BY message_id LIMIT ${MAX_ROWS})`,
+  );
+  const until = st.coveredUntil ? Date.parse(st.coveredUntil) : Number.NEGATIVE_INFINITY;
+  const ownUntil = st.ownUntil ? Date.parse(st.ownUntil) : Number.NEGATIVE_INFINITY;
   for (const row of rows) {
     const key = chatKey(s, String(row.c));
     if (row.k === "max") {
@@ -409,11 +511,8 @@ async function readTg(
     const at = Date.parse(String(row.d));
     // Read ahead by the run through Telegram MCP before the archive had it; or
     // (AGT-354) the user's own row the last settled run may have sent.
-    const ownId = `${row.c}|${row.r}`;
-    if (
-      (Number.isFinite(at) && at <= until) ||
-      (own.has(ownId) && (!Number.isFinite(at) || at <= ownUntil))
-    ) {
+    const own = Number(row.o ?? 0) === 1;
+    if ((Number.isFinite(at) && at <= until) || (own && (!Number.isFinite(at) || at <= ownUntil))) {
       const prev = Number(out.covered[key] ?? 0);
       out.covered[key] = String(Math.max(prev, Number(row.r)));
     } else {
@@ -422,18 +521,19 @@ async function readTg(
         key,
         id,
         ...(Number.isFinite(at) ? { at } : {}),
-        ...(own.has(id) ? { own: true as const } : {}),
+        ...(own ? { own: true as const } : {}),
       });
     }
   }
   // B-204: live rows the archive does not hold yet join `fresh` (deduplicated by
   // this archive's key, so per account). They never touch max or covered: only
   // archive rows move the cursor, and a run's coveredUntil drops them later.
-  const watched = new Set(s.chatIds);
+  const watched = new Set(chatIds);
   const have = new Set(out.fresh.map((f) => `${f.key}#${f.id}`));
   for (const r of st.live ?? []) {
     if (!watched.has(r.chat)) continue;
     const key = chatKey(s, r.chat);
+    if (s.chats && st.cursor[key] === undefined && !st.lastReadAt) continue;
     if (Number(r.msg) <= Number(markOf(st.cursor, key))) continue;
     if (Number(r.msg) <= Number(out.max[key] ?? 0)) continue;
     if (r.at <= until) continue;
@@ -448,8 +548,9 @@ async function readTg(
     out.lastOut = await sql(
       file,
       // AGT-353: with the user's own rows in the batch, only their earlier messages hold it.
-      `SELECT chat_id AS c, max(message_date) AS t FROM messages
-       WHERE chat_id IN (${s.chatIds.join(",")}) AND coalesce(is_outgoing, 0) = 1${s.includeOwner ? ` AND NOT (${after})` : ""} GROUP BY chat_id`,
+      `${sqlWatch}
+       SELECT CAST(chat_id AS TEXT) AS c, max(message_date) AS t ${joined}
+       WHERE coalesce(is_outgoing, 0) = 1${s.includeOwner ? ` AND (mark IS NULL OR NOT (${fresh}))` : ""} GROUP BY chat_id`,
     )
       .then((r) =>
         outMap(

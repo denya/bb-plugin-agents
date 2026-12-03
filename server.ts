@@ -80,6 +80,7 @@ import {
 import { housePause, setAgentPause, setHousePause } from "./lib/pause.ts";
 import { peek } from "./lib/peek.ts";
 import { DEFAULT_PRESET, PRESETS } from "./lib/presets.ts";
+import { tgChatSelectionZ } from "./lib/probe-sources.ts";
 import { markNotRelevant } from "./lib/probeClassify.ts";
 import {
   probeIO,
@@ -1353,7 +1354,11 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
               chatIds: z
                 .array(z.union([z.string().max(24), z.number().int()]))
                 .min(1)
-                .max(20),
+                .max(20)
+                .optional(),
+              chats: tgChatSelectionZ
+                .optional()
+                .describe("An agent-local list or private chats except an agent-local list"),
               staleMinutes: z.number().int().min(10).max(1440).optional(),
               includeOwner: z
                 .boolean()

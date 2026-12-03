@@ -38,14 +38,18 @@ export async function tgArchive(root: string, account = "tg-archive") {
   const db = new Database(file);
   db.run(`CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, message_id INTEGER NOT NULL,
     chat_id INTEGER NOT NULL, message_text TEXT, message_date TEXT NOT NULL, chat_title TEXT, sender_name TEXT,
-    is_outgoing INTEGER DEFAULT 0, UNIQUE(chat_id, message_id))`);
+    is_outgoing INTEGER DEFAULT 0, chat_type TEXT DEFAULT 'dm', UNIQUE(chat_id, message_id))`);
+  db.run("CREATE TABLE sync_state (chat_id INTEGER PRIMARY KEY, chat_type TEXT)");
   const link = join(dir, "latest.db");
   await symlink(file, link);
-  const add = (chat: number, mid: number, at: number, out = 0, text = "synthetic") =>
+  const add = (chat: number, mid: number, at: number, out = 0, text = "synthetic") => {
+    const kind = chat > 0 ? "dm" : "group";
     db.run(
-      "INSERT INTO messages (message_id, chat_id, message_text, message_date, chat_title, sender_name, is_outgoing) VALUES (?, ?, ?, ?, 'Buyer TG', 'Buyer', ?)",
-      [mid, chat, text, new Date(at).toISOString().replace(".000Z", "+00:00"), out],
+      "INSERT INTO messages (message_id, chat_id, message_text, message_date, chat_title, sender_name, is_outgoing, chat_type) VALUES (?, ?, ?, ?, 'Buyer TG', 'Buyer', ?, ?)",
+      [mid, chat, text, new Date(at).toISOString().replace(".000Z", "+00:00"), out, kind],
     );
+    db.run("INSERT OR REPLACE INTO sync_state VALUES (?, ?)", [chat, kind]);
+  };
   const touch = (ms: number) => utimes(file, ms / 1000, ms / 1000);
   return { path: link, file, db, add, touch };
 }
