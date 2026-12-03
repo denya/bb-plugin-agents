@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Thread list (AGT-299): every thread the plugin made for an agent (its chat and its work threads, hidden ones too) shows the agent's name under the title when Organize → Rows → Metadata is on. Before, hidden threads and threads whose task had left the list showed nothing.
+- Thread menu (AGT-300): BB leaves its own "Move to section" out for child and hidden threads. An agent's work thread now shows "Move to section" greyed with "Stays under <agent>'s chat"; a hidden agent chat gets "Move to section", which also shows it in the list.
+- AGT-295 step 1: `bb agents card-comment KEY BODY --author NAME` posts a comment on a task card from the plugin's own process.
+
 ## 0.5.16 — 2026-12-03
 
 - Running workers per agent can differ by agent (owner 03.12): the new setting `maxWorkersByAgent` (`slug=n`, comma-separated, 1–10) overrides `maxWorkers` for the agents it names; every other agent keeps `maxWorkers`. The background panel's «x of N» shows the agent's own limit. An editable field in the agent's Settings is AGT-308.
