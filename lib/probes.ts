@@ -38,6 +38,7 @@ import {
   type ProbeSource,
   readInboxTexts,
   readSource,
+  type SourceIO,
   type SourceRead,
   type SqlRunner,
   sourceName,
@@ -438,6 +439,7 @@ export function parseProbesFile(text: string): ProbesJson | null {
 }
 
 /** AGT-360 (D-044): stops the user made; a resume from one of them does not replay the backlog. */
+const probeStopEpoch = new WeakMap<Probe, number>();
 const USER_STOPS = new Set<ProbeStopKind>(["global", "probe", "routine", "agent"]);
 
 /**
@@ -1105,6 +1107,34 @@ async function checkProbeOnce(
     rt.bb.log.info(`probe ${slug}/${p.id}: its routine is gone; probe removed`);
     return { status: "gone" };
   }
+  const globalEpoch = rt.probeStopEpoch;
+  const localEpoch = probeStopEpoch.get(p);
+  const sources = p.sources;
+  const trigger = p.trigger;
+  const scopes = trigger?.classifier.approvedScopes;
+  const active = () =>
+    !rt.disposed &&
+    rt.probeStopEpoch === globalEpoch &&
+    probeStopEpoch.get(p) === localEpoch &&
+    file.probes.includes(p) &&
+    p.sources === sources &&
+    p.trigger === trigger &&
+    p.trigger?.classifier.approvedScopes === scopes &&
+    !probeStopped(rt, slug, p);
+  const guard = () => {
+    if (!active()) throw new Error("the probe stopped");
+  };
+  const io: SourceIO = {
+    sql: (...args) => {
+      guard();
+      return probeIO.sql(...args);
+    },
+    gws: (...args) => {
+      guard();
+      return probeIO.gws(...args);
+    },
+  };
+  const stoppedCheck: CheckResult = { status: "skipped", note: "stopped during check" };
   let dirtyFile = settlePending(rt, slug, p, now);
   const save = async (force = false) => {
     if (force || dirtyFile || now - (lastSaved.get(slug) ?? 0) >= QUIET_SAVE_MS)
@@ -1116,7 +1146,7 @@ async function checkProbeOnce(
   }
   // AGT-360: the first check after a user's stop ends.
   if (p.stop) {
-    const resumed = await resumeFromStop(rt, slug, p, now);
+    const resumed = await resumeFromStop(rt, slug, p, now, io, active);
     if (resumed) return resumed;
   }
   if (probeScopeHash(p) !== p.scopeHash) {
@@ -1185,7 +1215,8 @@ async function checkProbeOnce(
   };
   let skipped = 0;
   const seen = new Set(p.seen);
-  for (const s of p.sources) {
+  for (const s of sources) {
+    if (!active()) return stoppedCheck;
     const rk = `${p.id}:${chatKey(s, chatsOf(s)[0] ?? "")}`;
     if (why !== "poke" && (sourceRetry.get(rk) ?? 0) > now) {
       skipped += 1;
@@ -1193,6 +1224,7 @@ async function checkProbeOnce(
     }
     try {
       const live = s.kind === "tg-archive" ? await loadTgLive(s.path).catch(() => []) : undefined;
+      if (!active()) return stoppedCheck;
       const read = await readSource(
         s,
         {
@@ -1204,9 +1236,10 @@ async function checkProbeOnce(
           ...(live ? { live } : {}),
         },
         now,
-        probeIO.sql,
-        probeIO.gws,
+        io.sql,
+        io.gws,
       );
+      if (!active()) return stoppedCheck;
       if (s.kind === "tg-archive") {
         // Rows the archive holds now are the archive's: drop them from memory.
         const byChat: Record<string, string> = {};
@@ -1216,6 +1249,7 @@ async function checkProbeOnce(
         }
         pruneTgLive(s.path, byChat);
         const h = await tgLiveHealth(s.path, now);
+        if (!active()) return stoppedCheck;
         if (h.state === "down")
           await postNotice(
             rt,
@@ -1238,6 +1272,7 @@ async function checkProbeOnce(
       sourceRetry.delete(rk);
       sourceFails.delete(rk);
     } catch (err) {
+      if (!active()) return stoppedCheck;
       const auth = err instanceof GmailProbeError && err.kind === "auth";
       const n = auth ? RETRY_MIN.length + 1 : (sourceFails.get(rk) ?? 0) + 1;
       sourceFails.set(rk, n);
@@ -1312,8 +1347,10 @@ async function checkProbeOnce(
         now,
       );
   }
-  for (const s of p.sources)
+  for (const s of sources) {
+    if (!active()) return stoppedCheck;
     if (s.kind === "wa-db" && (await waSilent(s.path, now))) {
+      if (!active()) return stoppedCheck;
       health(s, "stale", "not written for 6 h");
       p.state = "stale";
       p.note = "the WhatsApp store was not written for 6 h";
@@ -1326,6 +1363,8 @@ async function checkProbeOnce(
         now,
       );
     }
+  }
+  if (!active()) return stoppedCheck;
   if (p.state !== wasState || failed.length) dirtyFile = true;
   // Chats with nothing fresh move to their highest row: those rows are outgoing,
   // old back-fill, seen rewrites or Telegram rows a run already read.
@@ -1420,18 +1459,7 @@ async function checkProbeOnce(
     classifying.add(p.id);
     let c: ClassOutcome;
     try {
-      c = await classifyBatch(
-        rt,
-        slug,
-        file,
-        p,
-        r.title,
-        tr,
-        fresh,
-        probeIO,
-        now,
-        mode === "shadow",
-      );
+      c = await classifyBatch(rt, slug, file, p, r.title, tr, fresh, io, now, active);
     } finally {
       classifying.delete(p.id);
     }
@@ -1441,7 +1469,8 @@ async function checkProbeOnce(
     const cur = rt.store.get(slug);
     const rNow = cur?.routines.routines.find((x) => x.id === p.routineId);
     if (
-      !file.probes.includes(p) ||
+      c.state === "stopped" ||
+      !active() ||
       p.pending ||
       pauseReason(rt, slug) ||
       probeStopped(rt, slug, p) ||
@@ -1458,6 +1487,11 @@ async function checkProbeOnce(
     }
     const at = iso(now);
     const shadow = mode === "shadow";
+    if (c.state === "archive") {
+      p.retryAt = iso(c.retryAt);
+      await save(true);
+      return { status: "held", note: "waiting for the Telegram archive" };
+    }
     if (c.state === "wait") {
       p.retryAt = iso(c.retryAt);
       p.counters.classFail = (p.counters.classFail ?? 0) + 1;
@@ -1479,26 +1513,29 @@ async function checkProbeOnce(
       }
     } else p.classWait = null;
     if (c.state === "unavailable") {
-      p.counters.classFail = (p.counters.classFail ?? 0) + 1;
+      if (!c.archive) p.counters.classFail = (p.counters.classFail ?? 0) + 1;
       p.last = {
         ...(p.last ?? {}),
         verdict: { at, decision: "unavailable", model: c.model, why: c.why },
       };
-      classRec = {
-        k: c.key,
-        d: "unavailable",
-        mode: shadow ? "shadow" : "on",
-        at,
-        n: fresh.length,
-        model: c.model,
-        why: c.why,
-      };
+      if (!c.archive)
+        classRec = {
+          k: c.key,
+          d: "unavailable",
+          mode: shadow ? "shadow" : "on",
+          at,
+          n: fresh.length,
+          model: c.model,
+          why: c.why,
+        };
       await postNotice(
         rt,
         slug,
         p,
         "classifier-unavailable",
-        `«${r.title}»: the classifier did not answer for 30 min (${c.why}); the new messages ran the routine without it.`,
+        c.archive
+          ? `«${r.title}»: ${c.why}; the routine continued without the classifier.`
+          : `«${r.title}»: the classifier did not answer for 30 min (${c.why}); the new messages ran the routine without it.`,
         now,
       );
       if (!shadow) triggerLines = decisionLines(null, "unavailable", [], p.skipped ?? []);
@@ -1574,7 +1611,8 @@ async function checkProbeOnce(
   // AGT-354: the run cannot open the inbox files (agents root): the pushed items
   // come in the brief, fenced as data from outside.
   const inboxLines: string[] = [];
-  for (const s of p.sources) {
+  for (const s of sources) {
+    if (!active()) return stoppedCheck;
     if (s.kind !== "inbox") continue;
     const rows = await readInboxTexts(
       s,
@@ -1626,7 +1664,7 @@ async function checkProbeOnce(
       // Checked and charged with no await in between, as the clock's budget.
       admit: () => {
         // AGT-360: a stop that came while this check ran: nothing fires.
-        if (probeStopped(rt, slug, p)) return "probes stopped";
+        if (!active()) return "probe stopped or changed";
         const g = wakeGate(p, now, capsFor(rt, slug, now));
         if (!g.ok) return g.why;
         p.charges.push(firedAt);
@@ -1685,6 +1723,7 @@ async function checkProbeOnce(
  * Takes each agent's queue in turn.
  */
 export async function stopAllProbes(rt: Runtime): Promise<number> {
+  rt.probeStopEpoch += 1;
   stopTgWatches();
   stopWaWatches();
   const { stopTask } = await import("./tasks.ts");
@@ -1737,6 +1776,8 @@ async function resumeFromStop(
   slug: string,
   p: Probe,
   now: number,
+  io: SourceIO,
+  active: () => boolean,
 ): Promise<CheckResult | null> {
   const stop = p.stop;
   if (!stop) return null;
@@ -1758,16 +1799,18 @@ async function resumeFromStop(
   const head: Record<string, string> = {};
   const seen = new Set(p.seen);
   for (const s of p.sources) {
+    if (!active()) return { status: "skipped", note: "stopped during resume" };
     let read: SourceRead;
     try {
       read = await readSource(
         s,
         { cursor: p.cursor, seen, coveredUntil: p.coveredUntil, since: p.createdAt },
         now,
-        probeIO.sql,
-        probeIO.gws,
+        io.sql,
+        io.gws,
       );
     } catch (err) {
+      if (!active()) return { status: "skipped", note: "stopped during resume" };
       rt.bb.log.warn(`probe ${slug}/${p.id}: resume read failed: ${errMessage(err)}`);
       return { status: "failed", note: "resume read failed; tried again next check" };
     }
@@ -1779,6 +1822,7 @@ async function resumeFromStop(
       if (f.key.startsWith("wa:") || f.key === GMAIL_KEY) seenAdd.push(f.id);
     }
   }
+  if (!active()) return { status: "skipped", note: "stopped during resume" };
   p.cursor = mergeMarks(p.cursor, head);
   p.seen = [...new Set([...p.seen, ...seenAdd])].slice(-SEEN_RING);
   p.coveredUntil = iso(now);
@@ -1811,6 +1855,7 @@ export async function setProbePause(
   const file = await loadProbes(rt, slug);
   const p = file.probes.find((x) => x.routineId === found.id);
   if (!p) throw new Error(`«${found.title}» has no probe.`);
+  probeStopEpoch.set(p, (probeStopEpoch.get(p) ?? 0) + 1);
   if (on) {
     if (!p.paused) {
       p.paused = { since: iso(now), by: opts.by };

@@ -270,7 +270,7 @@ export interface SourceRead {
   /** Highest row seen per chat key (rowid / message_id). */
   max: Record<string, string>;
   /** Incoming rows after the cursor that no run has covered yet; `at` in ms when the store dates it. */
-  fresh: Array<{ key: string; id: string; at?: number; own?: true }>;
+  fresh: Array<{ key: string; id: string; at?: number; own?: true; live?: true }>;
   /** B-182: per chat key, when the user last wrote there (ms); absent when unknown or the query failed. */
   lastOut?: Record<string, number>;
   /** AGT-354: an inbox holds more new items than one run takes. */
@@ -440,7 +440,7 @@ async function readTg(
     const id = `${r.chat}|${r.msg}`;
     if (have.has(`${key}#${id}`)) continue;
     have.add(`${key}#${id}`);
-    out.fresh.push({ key, id, at: r.at });
+    out.fresh.push({ key, id, at: r.at, live: true });
     out.liveUpTo ??= {};
     out.liveUpTo[key] = String(Math.max(Number(out.liveUpTo[key] ?? 0), Number(r.msg)));
   }

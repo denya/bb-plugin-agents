@@ -632,6 +632,8 @@ export class Runtime {
    * (its API handle is stale, so a send fails and marks messages uncertain).
    */
   disposed = false;
+  /** Invalidates in-flight probe checks even when stop is quickly followed by start. */
+  probeStopEpoch = 0;
 
   dispose(): void {
     this.disposed = true;

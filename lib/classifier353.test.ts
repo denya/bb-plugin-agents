@@ -1,7 +1,7 @@
 // AGT-353 (D-043): the per-routine classifier between a probe's settled batch
 // and its run. Synthetic texts only; no model runs (rt.classify is a fake).
 import { afterEach, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
-import { mkdtemp, readFile } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { defineCli } from "@get-bb/plugin-sdk";
@@ -25,6 +25,7 @@ import {
 import { MINUTE } from "./routine-time.ts";
 import { saveRoutine, settleRun } from "./routines.ts";
 import type { Runtime } from "./runtime.ts";
+import { tgLivePath } from "./tgLive.ts";
 import type { Task, UserEntry } from "./types.ts";
 
 const T0 = Date.parse("2026-11-30T00:00:00Z");
@@ -330,7 +331,7 @@ test("an answer that used a tool or broke the format is no decision", async () =
   expect((await w.probe()).classWait?.why).toContain("used a tool");
 });
 
-test("a stop while the classifier reads: the verdict is dropped, nothing runs, the wait is cancelled", async () => {
+test("a stop and immediate start during classification discard the old verdict", async () => {
   const w = await setup();
   await w.save({ rules: RULES, mode: "on" });
   await setProbeApproval(w.rt, "s", "Transfers", true, "all", T0);
@@ -338,6 +339,7 @@ test("a stop while the classifier reads: the verdict is dropped, nothing runs, t
   w.rt.classify = async (rt, prompt, pick) => {
     w.rt.settings = { ...w.rt.settings, probesStopped: true };
     await stopAllProbes(w.rt);
+    w.rt.settings = { ...w.rt.settings, probesStopped: false };
     return inner(rt, prompt, pick);
   };
   await w.say(2, T0 + MINUTE, "Запиши перевод 70");
@@ -476,24 +478,39 @@ test("AGT-354: the user's own message a run sent never wakes the next run", asyn
   expect(w.calls.length).toBe(before + 1);
 });
 
-test("AGT-354: shadow classifies what the archive holds; a live row not there yet does not make it «unavailable»", async () => {
+for (const mode of ["shadow", "on"] as const) {
+  test(`AGT-354: ${mode} waits for a single Telegram live row to reach the archive`, async () => {
+    const w = await setup();
+    await w.save({ rules: RULES, mode });
+    await setProbeApproval(w.rt, "s", "Transfers", true, "all", T0);
+    const at = T0 + MINUTE;
+    await writeFile(tgLivePath(w.tg.path), `2|100|2|${new Date(at).toISOString()}\n`);
+    await sweepProbes(w.rt, T0 + 5 * MINUTE);
+    expect(w.calls).toHaveLength(0);
+    expect(w.runs()).toHaveLength(0);
+    expect((await w.probe()).counters.classFail ?? 0).toBe(0);
+    w.tg.add(100, 2, at, 0, "запиши перевод 100");
+    await w.tg.touch(T0 + 6 * MINUTE);
+    await sweepProbes(w.rt, T0 + 6 * MINUTE);
+    expect(w.calls).toHaveLength(1);
+    expect(w.runs()).toHaveLength(1);
+    expect((await w.probe()).decisions?.map((d) => [d.d, d.mode])).toEqual([["run", mode]]);
+  });
+}
+
+test("AGT-354: an overdue archive falls back once without a classifier failure", async () => {
   const w = await setup();
-  await w.save({ rules: RULES });
+  await w.save({ rules: RULES, mode: "on" });
   await setProbeApproval(w.rt, "s", "Transfers", true, "all", T0);
-  const io = await import("./probes.ts");
-  const real = io.probeIO.sql;
-  // The archive misses message 3's text (a live row): the reader returns only what it has.
-  io.probeIO.sql = async (path, sql) =>
-    (await real(path, sql)).filter((r) => !(String(r.message_id) === "3" && "chat_title" in r));
-  try {
-    w.tg.add(100, 2, T0 + MINUTE, 0, "запиши перевод 100");
-    await w.say(3, T0 + MINUTE + 10_000, "и ещё");
-  } finally {
-    io.probeIO.sql = real;
-  }
+  const at = T0 + MINUTE;
+  await writeFile(tgLivePath(w.tg.path), `2|100|2|${new Date(at).toISOString()}\n`);
+  await sweepProbes(w.rt, T0 + 5 * MINUTE);
+  expect(w.runs()).toHaveLength(0);
+  await sweepProbes(w.rt, T0 + 31 * MINUTE);
+  expect(w.calls).toHaveLength(0);
   expect(w.runs()).toHaveLength(1);
-  const d = (await w.probe()).decisions ?? [];
-  expect(d.map((x) => [x.d, x.mode])).toEqual([["run", "shadow"]]);
+  expect(w.briefs[0]).toContain("classifier: unavailable");
+  expect((await w.probe()).counters.classFail ?? 0).toBe(0);
 });
 
 test("AGT-354: an inbox source runs on pushed items; the brief carries them fenced; a duplicate push wakes nothing", async () => {
