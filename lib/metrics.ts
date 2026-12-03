@@ -7,10 +7,16 @@ import { appendFile, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { sha256 } from "./ids.ts";
 import type { RefusalCode } from "./toolGate.ts";
+import type { TurnUsage } from "./turns.ts";
+
+export type MetricOrigin = "user" | "agent" | "routine" | "thread" | "cli" | "unknown";
 
 /** B-223: a redirect pair (receiver → the agent it named) as a code, never names. */
 export const pairCode = (from: string, to: string): string =>
   `p_${sha256(`${from}>${to}`).slice(0, 8)}`;
+
+type TokenCounts = TurnUsage | { usage: "none" };
+type TokenMetric = { cost?: { currency: string; amount: number } };
 
 export type MetricEvent =
   | { kind: "start"; role: "worker" | "front-desk"; matter?: boolean }
@@ -55,16 +61,24 @@ export type MetricEvent =
       /** B-223, ev "redirect": pairCode(receiver, named agent). */
       pair?: string;
     }
-  /** B-034: one completed front-desk turn and its tokens. */
-  | {
+  /** B-034: a finished front-desk turn and its reported tokens. */
+  | ({
       kind: "desk-turn";
+      origin?: MetricOrigin;
+      circle?: string | null;
       wake: boolean;
       silent: boolean;
-      cacheRead: number;
-      cacheWrite: number;
-      input: number;
-      output: number;
-    }
+    } & TokenCounts &
+      TokenMetric)
+  /** AGT-240: a finished worker turn, including those BB could not measure. */
+  | ({
+      kind: "worker-turn";
+      task: string;
+      turnId: string;
+      origin: MetricOrigin;
+      circle: string | null;
+    } & TokenCounts &
+      TokenMetric)
   /** B-183: one probe check that read its sources (ids and codes only). */
   | {
       kind: "probe-check";
@@ -103,6 +117,54 @@ export function metric(
   return appendFile(join(root, METRICS_FILE), `${JSON.stringify(line)}\n`).catch((e) =>
     warn(`metrics: ${String(e)}`),
   );
+}
+
+export class WorkerTurnMetrics {
+  private seen: Promise<Set<string>> | null = null;
+
+  constructor(
+    private readonly root: string,
+    private readonly warn: (message: string) => void,
+  ) {}
+
+  async write(slug: string, ev: Extract<MetricEvent, { kind: "worker-turn" }>): Promise<void> {
+    try {
+      this.seen ??= this.load().catch((error) => {
+        this.seen = null;
+        throw error;
+      });
+      const seen = await this.seen;
+      if (seen.has(ev.turnId)) return;
+      seen.add(ev.turnId);
+      try {
+        const line: MetricLine = { at: new Date().toISOString(), slug, ...ev };
+        await appendFile(join(this.root, METRICS_FILE), `${JSON.stringify(line)}\n`);
+      } catch (error) {
+        seen.delete(ev.turnId);
+        throw error;
+      }
+    } catch (error) {
+      this.warn(`worker turn metrics: ${String(error)}`);
+    }
+  }
+
+  private async load(): Promise<Set<string>> {
+    const ids = new Set<string>();
+    const text = await readFile(join(this.root, METRICS_FILE), "utf8").catch((error) => {
+      if (error.code === "ENOENT") return "";
+      throw error;
+    });
+    for (const raw of text.split("\n")) {
+      if (!raw.trim()) continue;
+      try {
+        const line = JSON.parse(raw) as MetricLine | null;
+        if (line?.kind === "worker-turn" && typeof line.turnId === "string") ids.add(line.turnId);
+      } catch {
+        // A broken JSONL line carries no usable id.
+      }
+    }
+    return ids;
+  }
 }
 
 export interface Stats {
@@ -183,13 +245,12 @@ const newProbeStats = (): ProbeStats => ({
   cost: {},
 });
 
+export function readMetricsText(root: string): Promise<string> {
+  return readFile(join(root, METRICS_FILE), "utf8").catch(() => "");
+}
+
 export async function readStats(root: string, days = 7, now = Date.now()): Promise<Stats> {
-  let text = "";
-  try {
-    text = await readFile(join(root, METRICS_FILE), "utf8");
-  } catch {
-    text = "";
-  }
+  const text = await readMetricsText(root);
   const since = now - days * 86_400_000;
   const s: Stats = {
     days,
@@ -253,14 +314,18 @@ export async function readStats(root: string, days = 7, now = Date.now()): Promi
         s.refusals[k] = (s.refusals[k] ?? 0) + 1;
         break;
       }
+      case "worker-turn":
+        break;
       case "desk-turn": {
         const k = `${l.wake ? "wake" : "message"}${l.silent ? " silent" : ""}`;
         const d = s.desk[k] ?? { turns: 0, cacheRead: 0, cacheWrite: 0, input: 0, output: 0 };
         d.turns += 1;
-        d.cacheRead += Number(l.cacheRead) || 0;
-        d.cacheWrite += Number(l.cacheWrite) || 0;
-        d.input += Number(l.input) || 0;
-        d.output += Number(l.output) || 0;
+        if ("input" in l) {
+          d.cacheRead += Number(l.cacheRead) || 0;
+          d.cacheWrite += Number(l.cacheWrite) || 0;
+          d.input += Number(l.input) || 0;
+          d.output += Number(l.output) || 0;
+        }
         s.desk[k] = d;
         break;
       }

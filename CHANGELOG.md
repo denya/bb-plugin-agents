@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.8.0 — 2026-12-03
+
+- Local token metrics record the origin and circle of front-desk and worker turns. Run `bb agents stats --by agent` or `--by circle` for token totals, origin shares and measurement coverage (AGT-239–241).
+
 ## 0.7.3 — 2026-12-03
 
 - Visualization IDs share one format across the plugin and its chat UI. A first request can recover after a restart without duplicating delivery. An unrelated answer cannot confirm which thread receives a message. The routine command documents how long duplicate keys are remembered (AGT-112).

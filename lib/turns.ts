@@ -120,9 +120,10 @@ export function reduceTurns(rows: readonly EventRowLike[]): TurnOutcome[] {
     }
     if (row.type === "thread/tokenUsage/updated") {
       const last = rec(rec(data.tokenUsage).last);
+      if (!["inputTokens", "outputTokens"].some((key) => typeof last[key] === "number")) continue;
       const n = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
       turn.usage = {
-        cacheRead: n(last.cacheReadInputTokens),
+        cacheRead: n(last.cacheReadInputTokens ?? last.cachedInputTokens),
         cacheWrite: n(last.cacheWriteInputTokens),
         input: n(last.inputTokens),
         output: n(last.outputTokens),
@@ -139,6 +140,7 @@ export function reduceTurns(rows: readonly EventRowLike[]): TurnOutcome[] {
     if (row.type === "turn/completed") {
       open.delete(turnId);
       const end = msOf(row.createdAt);
+      const usage = turn.usage ? { usage: turn.usage } : {};
       const ran =
         turn.start !== null && end !== null && end >= turn.start ? { ranMs: end - turn.start } : {};
       const status = typeof data.status === "string" ? data.status : "completed";
@@ -151,7 +153,7 @@ export function reduceTurns(rows: readonly EventRowLike[]): TurnOutcome[] {
           error: null,
           seq: row.seq,
           ...ran,
-          ...(turn.usage ? { usage: turn.usage } : {}),
+          ...usage,
         });
       } else if (status === "interrupted" || status === "cancelled" || status === "stopped") {
         outcomes.push({
@@ -161,6 +163,7 @@ export function reduceTurns(rows: readonly EventRowLike[]): TurnOutcome[] {
           error: null,
           seq: row.seq,
           ...ran,
+          ...usage,
         });
       } else {
         outcomes.push({
@@ -170,6 +173,7 @@ export function reduceTurns(rows: readonly EventRowLike[]): TurnOutcome[] {
           error: errorText(data) ?? turn.error,
           seq: row.seq,
           ...ran,
+          ...usage,
           errorCategory: turn.category,
           lastText: turn.text,
         });

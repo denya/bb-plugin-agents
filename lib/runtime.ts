@@ -52,6 +52,7 @@ import {
   routineOrigin,
   routineRootOf,
   technicalOrigin,
+  workMetricOrigin,
 } from "./exchange.ts";
 import { chainAfter, type Link, linkKey, nextLink, parseRows } from "./fallback.ts";
 import { extractLocalLinks, type FileContext, fileLinks, withLocalLinks } from "./files.ts";
@@ -75,7 +76,7 @@ import {
 import { isOpenMatter } from "./matters.ts";
 import type { MemorySync } from "./memsync.ts";
 import { mentions } from "./mention.ts";
-import { type MetricEvent, metric } from "./metrics.ts";
+import { type MetricEvent, metric, WorkerTurnMetrics } from "./metrics.ts";
 import {
   modeDrifted,
   modelSessionOptions,
@@ -2413,6 +2414,8 @@ export class Runtime {
     return rows;
   }
 
+  private workerTurnMetrics: WorkerTurnMetrics | null = null;
+
   /** Processes finished turns of a thread of this plugin. Call inside the queue. */
   async processThread(
     slug: string,
@@ -2433,6 +2436,22 @@ export class Runtime {
       return;
     }
     const outcomes = reduceTurns(rows);
+    if (task && info.role === "worker" && outcomes.length) {
+      this.workerTurnMetrics ??= new WorkerTurnMetrics(this.store.root, (message) =>
+        this.bb.log.warn(message),
+      );
+      const circle = record.agent.sectionId ?? null;
+      const origin = workMetricOrigin(this.store, slug, task.turn, task);
+      for (const outcome of outcomes)
+        await this.workerTurnMetrics.write(slug, {
+          kind: "worker-turn",
+          task: task.ref,
+          turnId: outcome.turnId,
+          origin,
+          circle,
+          ...(outcome.usage ?? { usage: "none" }),
+        });
+    }
     // B-140/B-146: a system/error (provisioning failed, the provider process
     // died) carries the cause the thread.failed message drops.
     const sys = newestSystemError(rows);
@@ -2542,13 +2561,17 @@ export class Runtime {
     }
     let said: string | null = null;
     // B-034: what each desk turn cost, wake or not, silent or not (counts only).
-    if (o.status === "completed" && o.usage)
+    if (o.turnId !== "start" && (o.usage || o.status === "completed" || o.status === "empty")) {
+      const entryId = who.turnEntryId === undefined ? fd.turnEntryId : who.turnEntryId;
       this.metric(slug, {
         kind: "desk-turn",
-        wake: (fd.turnEntryId ?? "").startsWith("wake:"),
+        wake: !!wakeRefOf(entryId),
+        origin: workMetricOrigin(this.store, slug, entryId),
+        circle: this.store.require(slug).agent.sectionId ?? null,
         silent: o.text.trim() === "[[silent]]",
-        ...o.usage,
+        ...(o.usage ?? { usage: "none" }),
       });
+    }
     if (o.status === "completed") {
       if (o.text.trim() === "[[silent]]") {
         this.metric(slug, {

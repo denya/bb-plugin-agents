@@ -34,7 +34,7 @@ import {
 } from "./exchange.ts";
 import { houseStatus, statusText } from "./houseStatus.ts";
 import { INBOX_NAME, INBOX_PUSH_MAX_BYTES, pushInbox } from "./inbox.ts";
-import { pairCode, readStats, statsText } from "./metrics.ts";
+import { pairCode, readMetricsText, readStats, statsText } from "./metrics.ts";
 import {
   addAgentSkill,
   removeAgentSkill,
@@ -70,6 +70,7 @@ import { type ImportRow, importItems, importRoutines } from "./routines-import.t
 import type { Runtime } from "./runtime.ts";
 import { scrub } from "./scrub.ts";
 import { refuseFromSpawnedThread, threadAgent, threadAgentDeep } from "./threadAgent.ts";
+import { tokenStats, tokenStatsText } from "./tokenStats.ts";
 import type { ExchangeRef, PublicEntry, UserEntry } from "./types.ts";
 import { gate } from "./verify.ts";
 import { waitingOfAgent } from "./waiting.ts";
@@ -1374,10 +1375,32 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
         "Local metrics of the last days: new and reused threads, front-desk context, silent turns, refusals by reason, probe checks, runs, quiet share and cost",
       options: {
         days: { type: "string", description: "How many days back (default 7, at most 90)" },
+        by: { type: "string", description: "Group token usage by agent or circle" },
         json,
       },
       run: async ({ options }) => {
         const days = Math.min(90, Math.max(1, Number(options.days ?? 7) || 7));
+        if (options.by !== undefined) {
+          const by = options.by;
+          if (by !== "agent" && by !== "circle")
+            throw new PluginCliError("Use --by agent or --by circle.", {
+              code: "invalid_grouping",
+            });
+          const names = new Map(
+            by === "agent"
+              ? rt.store.slugs().map((slug) => [slug, rt.store.require(slug).agent.name] as const)
+              : rt.store.sections.sections.map(({ id, name }) => [id, name] as const),
+          );
+          const grouped = tokenStats(
+            await readMetricsText(rt.store.root),
+            by,
+            names,
+            Date.now(),
+            days,
+          );
+          return out(options.json, grouped, tokenStatsText(grouped));
+        }
+
         const s = await readStats(rt.store.root, days);
         // B-183: probe lines name the routine by its title.
         const names: Record<string, string> = {};
