@@ -64,6 +64,7 @@ import { answeredAsks, peerFold, peerSummary, withoutBbPrefix } from "../lib/pee
 import { chatLang, groupStacks, type StackItem, stackOpen } from "../lib/peerStack.ts";
 import { settledLabel } from "../lib/questions.ts";
 import { SWIPE_REPLY_PX, swipeAxis, swipeOffset } from "../lib/reply.ts";
+import { queuedLabel, type RunningItem, runningItems } from "../lib/runningBar.ts";
 import type {
   Avatar as AvatarValue,
   FileLinkRecord,
@@ -886,7 +887,9 @@ function StatusLine({
     : entry.event === "queued"
       ? "waiting for a free slot"
       : entry.event === "started"
-        ? `working${task?.startedAt ? ` · ${elapsed(task.startedAt)}` : ""}`
+        ? `working${task?.modelLabel ? ` · ${task.modelLabel}` : ""}${task?.startedAt ? ` · ${elapsed(task.startedAt)}` : ""}${
+            task?.queued?.count ? ` · ${queuedLabel(task.queued.count)}` : ""
+          }`
         : entry.event === "stopped"
           ? "stopped"
           : settled
@@ -953,6 +956,52 @@ function StatusLine({
         <div className="whitespace-normal break-words pl-[22px]">{note}</div>
       ) : null}
     </div>
+  );
+}
+
+// ----- AGT-370: work running now, above the composer --------------------------------------
+
+function RunningBar({
+  items,
+  onOpen,
+}: {
+  items: readonly RunningItem[];
+  onOpen: (i: RunningItem) => void;
+}) {
+  // A phone shows at most two lines; the rest is a count (the ⋯ panel lists all).
+  if (items.length === 0) return null;
+  const shown = items.slice(0, 2);
+  const more = items.length - shown.length;
+  return (
+    <section
+      aria-label="Working now"
+      className="mx-auto mt-1 flex w-full max-w-3xl flex-col gap-0.5 px-4 text-xs text-muted-foreground md:px-6"
+    >
+      {shown.map((i) => (
+        <button
+          key={i.ref}
+          type="button"
+          onClick={() => onOpen(i)}
+          className="flex min-w-0 items-start gap-1.5 rounded py-0.5 text-left hover:bg-state-hover [@media(hover:none)_and_(pointer:coarse)]:py-1.5"
+        >
+          <Icon
+            name={i.state === "queued" ? "Clock" : "Spinner"}
+            className={`mt-px size-3.5 shrink-0 ${i.state === "queued" ? "" : "animate-spin"}`}
+          />
+          <span className="min-w-0 break-words">
+            <span className="font-medium text-foreground">{i.title}</span>
+            {" · "}
+            {i.state === "queued"
+              ? "waiting for a free slot"
+              : `${i.modelLabel}${i.startedAt ? ` · ${elapsed(i.startedAt)}` : ""}`}
+            {i.queued > 0 ? (
+              <span className="text-warning-text"> · {queuedLabel(i.queued)}</span>
+            ) : null}
+          </span>
+        </button>
+      ))}
+      {more > 0 ? <span className="pl-5">+{more} more working</span> : null}
+    </section>
   );
 }
 
@@ -1446,6 +1495,7 @@ export function AgentChat({
     () => new Map((tasks.data?.tasks ?? []).map((t) => [t.ref, t])),
     [tasks.data],
   );
+  const running = useMemo(() => runningItems(tasks.data?.tasks), [tasks.data]);
   const lastId = entries[entries.length - 1]?.id;
   const entriesRef = useRef(entries);
   entriesRef.current = entries;
@@ -2979,6 +3029,7 @@ export function AgentChat({
               </div>
             ) : null}
           </div>
+          <RunningBar items={running} onOpen={(i) => open(i.ref, i.title, i.threadId)} />
           <WaitingBar
             items={waiting}
             onNext={toNextWaiting}
