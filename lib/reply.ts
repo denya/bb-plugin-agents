@@ -1,7 +1,7 @@
 // Replies to an earlier chat message (Telegram-style): which work a reply
 // continues, and the quote the reply keeps. Pure, so the rules are tested.
 
-import type { PublicEntry, ReplyQuote, Task } from "./types.ts";
+import type { PublicEntry, ReplyQuote, ShownReply, Task, UserEntry } from "./types.ts";
 import { wakeRefOf } from "./wakeRef.ts";
 
 /** Longest quote kept on a reply and given to the front desk. */
@@ -162,4 +162,44 @@ export function replyLine(q: ReplyQuote, ts: string | null): string {
             : "a message from another agent";
   const when = ts ? ` (${ts.slice(0, 16).replace("T", " ")} UTC)` : "";
   return `Replying to ${who}${when}: «${q.text}»`;
+}
+
+export const USER_WORDS_WINDOW = 24 * 3_600_000;
+
+/** The chat content a user's turn answered, with its formatting intact. */
+export function shownBefore(
+  entries: readonly PublicEntry[],
+  user: UserEntry,
+  now: number,
+  name?: string,
+): ShownReply | null {
+  if (user.sender.kind !== "user") return null;
+  const make = (entry: PublicEntry, marked: boolean): ShownReply | null => {
+    if (!canQuote(entry) || entry.kind === "user") return null;
+    if (!("text" in entry) || !entry.text) return null;
+    const when = entry.ts.slice(0, 16).replace("T", " ");
+    const by = name ? `«${name}»` : "the agent";
+    const what =
+      entry.kind === "task" ? `the result card «${entry.title}»` : `what ${by} showed the user`;
+    return {
+      label: marked
+        ? `${what} and the user replied to (${when} UTC)`
+        : `${by}'s last message shown before it; the user did not mark a reply (${when} UTC)`,
+      text: entry.text.replace(/^[^\S\r\n]*::agents-vis[^\r\n]*/gm, "[visual not quoted]"),
+      ts: entry.ts,
+      entryId: entry.id,
+    };
+  };
+  if (user.replyEntry) {
+    const entry = entries.find((e) => e.id === user.replyEntry);
+    const shown = entry && make(entry, true);
+    if (shown) return shown;
+  }
+  for (let i = entries.findIndex((e) => e.id === user.id) - 1; i >= 0; i--) {
+    const e = entries[i];
+    if (!e || now - Date.parse(e.ts) > USER_WORDS_WINDOW) break;
+    if (e.kind === "user" && e.sender.kind === "user") break;
+    if ((e.kind === "agent" || e.kind === "task") && canQuote(e)) return make(e, false);
+  }
+  return null;
 }

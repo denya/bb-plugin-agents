@@ -1079,7 +1079,7 @@ export class Runtime {
           "The work asks the user; they have not seen it. If your notes or the chat answer it, answer the work with agents_task_tell and say nothing. Otherwise ask the user yourself: one short line per question in the chat language, with the option you would pick by default.",
           ...asks.map(
             (t) =>
-              `- question · «${t.title.replace(/\s+/g, " ").slice(0, 80)}» ${t.ref}: ${(t.needsYou?.text ?? "").replace(/\s+/g, " ").slice(0, 400)}`,
+              `- question · «${t.title.replace(/\s+/g, " ").slice(0, 80)}» ${t.ref}: ${t.needsYou?.text ?? ""}`,
           ),
         );
     }
@@ -1162,7 +1162,7 @@ export class Runtime {
     );
     if (cards.length)
       extra.push(
-        "Cards from your work wait on the user. This chat shows each one right here, with one line of what is needed and the card itself, so the user acts in this chat. When you mention one, say it is here in the chat just above; never only «a card came in BB».",
+        "Cards from your work wait on the user. This chat shows each one right here, with one line of what is needed and the card itself, so the user acts in this chat. When you mention one, say it is here in the chat just above; never only «a card came in BB». For the full card text, use agents_task_read with its ref.",
         ...cards.map(
           (t) =>
             `- card · «${t.title.replace(/\s+/g, " ").slice(0, 80)}» ${t.ref}: ${(t.needsYou?.text ?? "").replace(/\s+/g, " ").slice(0, 200)}`,
@@ -1332,7 +1332,7 @@ export class Runtime {
     // AGT-295: a digest of several agents' returns is data: the turn carries no
     // one's approval, whoever sent the first line.
     if (extras.length && entry.sender.kind === "agent") {
-      const { userSource: _u, userSourceWork: _w, ...rest } = entry.sender;
+      const { userSource: _u, userSourceWork: _w, shown: _shown, ...rest } = entry.sender;
       await this.store.patch(slug, entry.id, {
         sender: { ...rest, exchange: { ...rest.exchange, tainted: true } },
       });
@@ -3088,6 +3088,12 @@ export class Runtime {
         r.whole = `${r.whole}\n\n${line}`;
         task.recoveryNote = null;
       }
+      const fullResult = async () =>
+        r.whole === r.plain
+          ? {}
+          : {
+              fullText: await this.store.handoffText(slug, r.whole, undefined, task.ref),
+            };
       const ranMs = o.ranMs;
       if (quiet) {
         // handled above: no card unless the routine reports always, no push
@@ -3101,7 +3107,12 @@ export class Runtime {
           r.whole = `${r.whole}\n\n${line}`;
         }
         const files = fileLinks(env.files, await this.fileContext(task));
-        finish(task, "done", { status: "done", text: r.plain, turnId: o.turnId });
+        finish(task, "done", {
+          status: "done",
+          text: r.plain,
+          turnId: o.turnId,
+          ...(await fullResult()),
+        });
         const entry = await this.taskEntry(slug, task, "result", key("result"), {
           text: r.text,
           files,
@@ -3160,10 +3171,10 @@ export class Runtime {
             : null;
         askQuestion(
           task,
-          { status: "question", text: r.plain, turnId: o.turnId },
+          { status: "question", text: r.plain, turnId: o.turnId, ...(await fullResult()) },
           {
             type: "question",
-            text: r.plain,
+            text: await this.store.handoffText(slug, r.whole, undefined, task.ref),
             interactionId: card,
             since: nowIso(),
             questionId: routedCard?.questionId ?? newQuestionId(),
@@ -3201,7 +3212,7 @@ export class Runtime {
         // so the work goes on the usual way. Never routed to another agent.
         askQuestion(
           task,
-          { status: "question", text: r.plain, turnId: o.turnId },
+          { status: "question", text: r.plain, turnId: o.turnId, ...(await fullResult()) },
           {
             type: "step",
             stepKind: env.stepKind ?? "other",
@@ -3219,7 +3230,12 @@ export class Runtime {
         if (sEntry && task.needsYou) task.needsYou.entryId = sEntry.id;
         await this.notify(slug, task, r.plain, "needs_you");
       } else if (env.status === "failed") {
-        finish(task, "failed", { status: "failed", text: r.plain, turnId: o.turnId });
+        finish(task, "failed", {
+          status: "failed",
+          text: r.plain,
+          turnId: o.turnId,
+          ...(await fullResult()),
+        });
         await this.taskEntry(slug, task, "failed", key("failed"), {
           text: r.text,
           vis: r.vis,
@@ -3227,7 +3243,12 @@ export class Runtime {
         });
         await returnFor(this, slug, { kind: "result", task, text: r.whole });
       } else {
-        finish(task, "review", { status: "unclassified", text: r.plain, turnId: o.turnId });
+        finish(task, "review", {
+          status: "unclassified",
+          text: r.plain,
+          turnId: o.turnId,
+          ...(await fullResult()),
+        });
         const files = fileLinks(env.files, await this.fileContext(task));
         const entry = await this.taskEntry(slug, task, "review", key("review"), {
           text: r.text,
@@ -3892,7 +3913,7 @@ export class Runtime {
     this.recordAttempt(task, cause, "restart");
     task.recovery = { phase: "spawning", cause, step: "restart", since: nowIso() };
     await this.store.saveTasks(slug);
-    const handover = old ? await this.handover(task, old, opts.note) : null;
+    const handover = old ? await this.handover(slug, task, old, opts.note) : null;
     if (old) {
       await this.sdk.threads.stop({ threadId: old }).catch(() => null);
       const rows = await this.queuedRows(old);
@@ -3931,7 +3952,12 @@ export class Runtime {
   }
 
   /** The brief of a replacement thread: the work so far, and what not to repeat. */
-  private async handover(task: Task, oldThreadId: string, why: string): Promise<string> {
+  private async handover(
+    slug: string,
+    task: Task,
+    oldThreadId: string,
+    why: string,
+  ): Promise<string> {
     let last = "";
     let steps: { done: string[]; unfinished: string[] } = { done: [], unfinished: [] };
     try {
@@ -3957,7 +3983,7 @@ export class Runtime {
         : []),
       "",
       last
-        ? `The earlier thread's last message:\n${last.slice(0, 1_500)}`
+        ? `The earlier thread's last message:\n${await this.store.handoffText(slug, last, undefined, task.ref)}`
         : "The earlier thread left no message.",
       ...(steps.done.length
         ? ["", "Steps that finished there (newest last):", ...steps.done.map((l) => `- ${l}`)]

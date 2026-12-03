@@ -26,7 +26,6 @@ import {
   exchangeOfTurn,
   quotesUser,
   resultBackLine,
-  SOURCE_MAX,
   technicalOrigin,
   turnEntry,
   turnOrigin,
@@ -54,11 +53,6 @@ export interface ApprovalContext {
   items: string[];
   /** The user's own words the request was made from, if the plugin quoted them. */
   userWords: string | null;
-  /**
-   * The quote is cut at SOURCE_MAX: what follows (a «no, cancel that») is
-   * unseen, so the words then never lift the never-ok list.
-   */
-  userWordsCut?: boolean;
   /**
    * AGT-248: a delegate's request that read other agents' text on its way
    * (tainted): the never-ok list is strict, nothing lifts it.
@@ -301,10 +295,7 @@ export function answerIsTechnical(
  * (the asker or an agent earlier in its chain); a quote that matches none, in
  * text or time, is dropped, so only the user's real words ever approve.
  */
-export function userSourceOfTurn(
-  rt: Runtime,
-  slug: string,
-): { text: string; ts: string; cut: boolean } | null {
+export function userSourceOfTurn(rt: Runtime, slug: string): { text: string; ts: string } | null {
   const e = turnEntry(rt, slug);
   if (e?.sender.kind !== "agent" || e.sender.returnOf) return null;
   // Security 02.12 (high): a request begun by someone else's text (tainted), or
@@ -336,9 +327,8 @@ export function userSourceOfTurn(
     if (!rt.store.get(agent)) continue;
     const u = rt.store.entry(agent, src.entryId);
     if (u?.kind !== "user" || u.ts !== src.ts || u.sender.kind !== "user") continue;
-    const full = runText(rt, agent, u as UserEntry);
-    if (full.slice(0, SOURCE_MAX) === src.text)
-      return { text: src.text, ts: src.ts, cut: full.length > SOURCE_MAX };
+    const full = runText(rt, agent, u as UserEntry, true);
+    if (full === src.text) return { text: src.text, ts: src.ts };
   }
   return null;
 }
@@ -395,11 +385,7 @@ export function approvalPrompt(c: ApprovalContext): string {
           ? "2. The program has already confirmed that the asking agent requested this work. The user decided that such an agent approves the technical steps of the work it asked for (rule 1). An action outside rule 1 is ok only when the user's own words below plainly approve it."
           : "2. The user's own words below plainly approve this action, or ask for the work it is a technical step of (rule 1): a request or a yes that names that work counts, as when the user asks for monitoring and the action adds devices to it; a bare yes with nothing it refers to does not, nor a guess from the agent's wording. The user's words may reach this agent through another of their agents: that is how the user works, not a reason to refuse.",
     "The user's own words were quoted by the program from the user's chat, word for word; the agent cannot change them. They are often a voice transcript: for technical work under rule 1 only, a word that contradicts the rest of the message may be mis-heard, so read the message's plain intent (\"…force push… Do it, please. I asked for it explicitly\" approves the force push). For anything on the list below the words must name that very action plainly; no reading of intent.",
-    c.userWordsCut
-      ? `The user's words below were cut at ${SOURCE_MAX} characters, so a later change of mind is unseen. ${NEVER_OK_STRICT}`
-      : c.strict
-        ? NEVER_OK_STRICT
-        : NEVER_OK,
+    c.strict ? NEVER_OK_STRICT : NEVER_OK,
     "",
     f.intro,
     f.open,
@@ -411,7 +397,7 @@ export function approvalPrompt(c: ApprovalContext): string {
     "",
     "The user's own words, quoted by the program from their chat:",
     // Security's read of 0.5.4 (medium): on the strict list the user's words are not used.
-    c.strict ? "(not used)" : c.userWords ? cut(c.userWords, 1500) : "(none)",
+    c.strict ? "(not used)" : (c.userWords ?? "(none)"),
     "",
     "The asking agent's message:",
     cut(c.request, 2000),
@@ -528,7 +514,6 @@ export async function approveForTurn(
     requester,
     items,
     userWords: userSourceOfTurn(rt, slug)?.text ?? null,
-    userWordsCut: userSourceOfTurn(rt, slug)?.cut ?? false,
     request: e.text,
     ...(strict ? { strict: true } : {}),
   };

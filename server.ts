@@ -8,7 +8,7 @@ import { extname, join, resolve } from "node:path";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { cliCommand, defineCli, PluginCliError } from "@get-bb/plugin-sdk";
 import { z } from "zod";
-import { rpcContract } from "./contract.ts";
+import { agentRequestText, rpcContract, workInstructionText } from "./contract.ts";
 import { deskGrantAccess } from "./lib/accessGrant.ts";
 import { startupAccess } from "./lib/accessRuntime.ts";
 import { LIST_ORDERS, listOrderOf } from "./lib/agentOrder.ts";
@@ -914,7 +914,10 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     labels: ["Starting work", "Started work"],
     parameters: z.object({
       title: z.string().min(1).max(80).describe("Shown to the user, in their language"),
-      brief: z.string().min(1).max(6000).describe("Full instructions for the worker"),
+      brief: workInstructionText.describe(
+        "Full instructions for the worker; name the items the user chose. The plugin adds the user's message and what it answers.",
+      ),
+      card: z.string().optional().describe("BB Tasks card key for this work"),
       kind: z.enum(["text", "code", "architecture", "judge", "ui", "image", "other"]),
       provider: z.string().optional(),
       model: z.string().optional(),
@@ -1004,7 +1007,9 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     labels: ["Passing on a follow-up", "Passed on a follow-up"],
     parameters: z.object({
       ref: z.string(),
-      message: z.string().min(1).max(4000),
+      message: workInstructionText.describe(
+        "The follow-up; name the items the user chose. The plugin adds the user's message and what it answers.",
+      ),
       mode: z.enum(["steer", "queue"]).default("steer"),
       authorised: z
         .array(z.string().max(300))
@@ -1197,7 +1202,9 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         .describe(
           "Return the open request as off-topic. Put a short reason in request, and omit agent if nobody fits.",
         ),
-      request: z.string().min(1).max(1000).describe("What you need from it, in your words"),
+      request: agentRequestText.describe(
+        "What you need from it; long content goes into the card. The plugin adds the user's words and what they answer.",
+      ),
       about: z.string().optional().describe("ref of a result of yours that you pass on"),
       wake: z.boolean().optional().describe("default true: wake me with its answer and results"),
       card: z

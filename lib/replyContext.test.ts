@@ -1,0 +1,265 @@
+import { afterEach, expect, test } from "bun:test";
+import { agentRequestText, workInstructionText } from "../contract.ts";
+import { cardIo, setCardIo } from "./cardComment.ts";
+import { userSourceOfTurn } from "./delegate.ts";
+import { ask, requestTimers, setReturnScheduler } from "./exchange.ts";
+import { fakeRuntime, userTurn } from "./fakes.ts";
+import { Runtime } from "./runtime.ts";
+import { newAgentJson, Store } from "./store.ts";
+import { readTask, startTask, tellTask } from "./tasks.ts";
+import type { UserEntry } from "./types.ts";
+
+const CARD = "EX-1";
+const TABLE_A =
+  "| # | Item |\n|---|---|\n| 1 | Alpha |\n| 2 | Beta |\n| 3 | Gamma |\n| 4 | Delta |";
+const TABLE_B = "| # | Item |\n|---|---|\n| 2 | Orange |\n| 3 | Apple |";
+const WORDS = "сделай пункты 2 и 3";
+const originalIo = cardIo();
+afterEach(() => setCardIo(originalIo));
+
+type Rt = Awaited<ReturnType<typeof fakeRuntime>>["rt"];
+type ChatInput = Parameters<Rt["chatSend"]>[1];
+
+async function world() {
+  const { rt, store, root } = await fakeRuntime(
+    {},
+    {
+      providers: {
+        list: async () => [],
+        models: async () => ({
+          models: [{ id: "w", model: "w", displayName: "W", isDefault: true }],
+          modelLoadError: null,
+        }),
+      },
+    },
+  );
+  rt.settings.maxWorkers = 0;
+  await store.create(newAgentJson({ slug: "peer", name: "Peer" }), "");
+  const events: string[] = [];
+  const comments: string[] = [TABLE_B];
+  const sent: ChatInput[] = [];
+  const attachSend = (runtime: Rt) => {
+    runtime.chatSend = async (slug, input) => {
+      events.push("ping");
+      sent.push(input);
+      const entry = await runtime.store.append(slug, {
+        kind: "user",
+        text: input.text,
+        clientKey: input.clientKey,
+        sender: input.sender ?? { kind: "user" },
+        replyTo: null,
+        attachments: [],
+        delivery: "sent",
+        queuedMessageId: null,
+        messageSequence: 1,
+        intentSeq: null,
+        stateRange: null,
+        historyFor: null,
+        tasksHash: null,
+      });
+      if (!entry || entry.kind !== "user") throw new Error("Cannot save fake ping");
+      return entry;
+    };
+  };
+  attachSend(rt);
+  setReturnScheduler(() => undefined);
+  setCardIo({
+    known: async (key) => key === CARD,
+    comment: async (_key, body) => {
+      comments.push(body);
+      events.push("comment");
+      return { ok: true, detail: "", id: `test-comment-${comments.length}` };
+    },
+  });
+  return { rt, store, root, events, comments, sent, attachSend };
+}
+
+async function reply(rt: Rt, marked: boolean, text = WORDS, table = TABLE_A) {
+  const shown = await rt.store.append("s", { kind: "agent", text: table });
+  if (marked) await rt.store.append("s", { kind: "agent", text: "A newer message." });
+  const id = await userTurn(rt.store, "s", text);
+  if (marked) await rt.store.patch("s", id, { replyEntry: shown?.id ?? null });
+  return id;
+}
+
+for (const marked of [false, true]) {
+  test(`incident replay with ${marked ? "marked" : "implicit"} reply and a merged repeat`, async () => {
+    const { rt, events, comments, sent } = await world();
+    await reply(rt, marked);
+    await ask(rt, "s", { agent: "peer", card: CARD, request: CARD });
+    expect(events).toEqual(["comment", "ping"]);
+    expect(comments[1]).toStartWith(`REQUEST\n${CARD}\n`);
+    expect(comments[1]).toContain(TABLE_A);
+    expect(comments[1]).toContain(WORDS);
+    expect(comments[1]).not.toContain(TABLE_B);
+    expect(sent[0]?.text).toBe(
+      `Card ${CARD}, comment test-comment-2 (REQUEST) by «S»: bb tasks show ${CARD}\n\nThe user's message, word for word:\n«${WORDS}»`,
+    );
+    expect(rt.store.require("s").exchanges.items[0]).toMatchObject({
+      userSource: { text: WORDS },
+      shown: { text: TABLE_A },
+    });
+    const incoming = rt.store.view("peer").at(-1) as UserEntry;
+    rt.store.require("peer").agent.frontDesk.turnEntryId = incoming.id;
+    expect(userSourceOfTurn(rt, "peer")?.text).toBe(WORDS);
+    if (incoming.sender.kind === "agent") delete incoming.sender.shown;
+    expect(userSourceOfTurn(rt, "peer")?.text).toBe(WORDS);
+
+    await ask(rt, "s", { agent: "peer", card: CARD, request: "Confirm the selected items." });
+    expect(events).toEqual(["comment", "ping", "comment", "ping"]);
+    expect(comments[2]).toContain(TABLE_A);
+    expect(sent[1]?.text).toContain("comment test-comment-3");
+    expect(sent[1]?.text).toEndWith(`«${WORDS}»`);
+    expect(sent[1]?.text).not.toContain(TABLE_A);
+    expect(rt.store.require("s").exchanges.items[0]?.updates).toBeUndefined();
+  });
+}
+
+test("a 5,000-character ask and a 20,000-character user message reach the card whole", async () => {
+  const { rt, comments, sent } = await world();
+  const request = agentRequestText.parse("R".repeat(5000));
+  const said = "U".repeat(20_000);
+  const table = `\n ${TABLE_A}\n${"T".repeat(6500)} \n`;
+  await reply(rt, true, said, table);
+  expect(await ask(rt, "s", { agent: "peer", card: CARD, request })).toMatchObject({
+    state: "sent",
+  });
+  expect(comments[1]).toContain(`REQUEST\n${request}\n`);
+  expect(comments[1]).toContain(table);
+  expect(comments[1]).toContain(said);
+  expect(sent[0]?.text).toEndWith(`«${said}»`);
+  expect(sent[0]?.text).not.toContain(table);
+});
+
+test("a configured board creates the card, posts its request and points the description at it", async () => {
+  const { rt, events, sent } = await world();
+  rt.store.require("s").agent.board = "EX";
+  setCardIo({
+    ...cardIo(),
+    create: async (project, title, description) => {
+      expect(project).toBe("EX");
+      expect(title).toBe("Prepare the examples");
+      expect(description).toStartWith("REQUEST\nPrepare the examples\n");
+      expect(description).toContain(TABLE_A);
+      events.push("create");
+      return CARD;
+    },
+    describe: async (key, description) => {
+      expect(key).toBe(CARD);
+      expect(description).toContain("Current: REQUEST → comment test-comment-2");
+      events.push("describe");
+    },
+  });
+  await reply(rt, false);
+  await ask(rt, "s", { agent: "peer", request: "Prepare the examples\nChoose items 2 and 3." });
+  expect(events).toEqual(["create", "comment", "describe", "ping"]);
+  expect(sent[0]?.text).toContain(`Card ${CARD}, comment test-comment-2`);
+});
+
+test("a lost card ping is retried after reopening exchanges without a second comment", async () => {
+  const { rt, root, events, comments, sent, attachSend } = await world();
+  const now = Date.now();
+  await reply(rt, true);
+  rt.chatSend = async () => {
+    throw new Error("lost ping");
+  };
+  expect(await ask(rt, "s", { agent: "peer", request: CARD, card: CARD }, { now })).toMatchObject({
+    state: "deferred",
+  });
+  expect(events).toEqual(["comment"]);
+  const reopened = new Store(root);
+  await reopened.loadAll();
+  const restarted = new Runtime(rt.bb, reopened, rt.roles, rt.settings);
+  attachSend(restarted);
+  await requestTimers(restarted, now + 91_000);
+  await requestTimers(restarted, now + 92_000);
+  expect(events).toEqual(["comment", "ping"]);
+  expect(comments[1]).toContain(TABLE_A);
+  expect(sent[0]?.text).toContain("comment test-comment-2");
+  expect(sent[0]?.text).not.toContain(TABLE_A);
+});
+
+test("a failed merged ping retries the exact new comment without writing it twice", async () => {
+  const { rt, events, comments, sent, attachSend } = await world();
+  const now = Date.now();
+  await reply(rt, true);
+  await ask(rt, "s", { agent: "peer", request: CARD, card: CARD }, { now });
+  rt.chatSend = async () => {
+    throw new Error("lost update");
+  };
+  await ask(rt, "s", { agent: "peer", request: "Second instruction", card: CARD }, { now });
+  expect(events).toEqual(["comment", "ping", "comment"]);
+  attachSend(rt);
+  await requestTimers(rt, now + 91_000);
+  await requestTimers(rt, now + 92_000);
+  expect(events).toEqual(["comment", "ping", "comment", "ping"]);
+  expect(comments[2]).toContain("Second instruction");
+  expect(sent[1]?.text).toContain("comment test-comment-3");
+  expect(sent[1]?.text).not.toContain("Second instruction");
+});
+
+test("with no board the ask includes the whole reply context and all oversized updates have a file", async () => {
+  const { rt, sent, comments } = await world();
+  await reply(rt, false);
+  await ask(rt, "s", { agent: "peer", request: "Do the chosen items" });
+  expect(sent[0]?.text).toContain(TABLE_A);
+  expect(sent[0]?.text).toContain(WORDS);
+  for (let i = 1; i <= 21; i++)
+    await ask(rt, "s", { agent: "peer", request: `Update ${i}: ${"u".repeat(1500)}` });
+  expect(comments).toEqual([TABLE_B]);
+  const updates = rt.store.require("s").exchanges.items[0]?.updates;
+  expect(updates).toHaveLength(21);
+  const path = sent.at(-1)?.text.match(/Full text \(\d+ characters\): (.+)$/)?.[1];
+  expect(path).toBeDefined();
+  const file = await Bun.file(path as string).text();
+  expect(file).toContain(TABLE_A);
+  for (const update of updates ?? []) expect(file).toContain(update.text);
+});
+
+const work = {
+  title: "Work on examples",
+  brief: "Do Beta and Gamma.",
+  kind: "other",
+  where: { mode: "scratch" },
+} as const;
+
+test("the receiving desk's worker gets the card pointer; a follow-up posts its own REQUEST", async () => {
+  const { rt, store, comments } = await world();
+  await reply(rt, true);
+  await ask(rt, "s", { agent: "peer", request: CARD, card: CARD });
+  const desk = store.require("peer");
+  desk.agent.frontDesk.turnEntryId = store.view("peer").at(-1)?.id ?? null;
+  const { ref } = await startTask(rt, "peer", work);
+  const task = store.task("peer", ref);
+  expect(task?.brief).toStartWith(`Card ${CARD}, comment test-comment-3`);
+  expect(task?.brief).toContain(WORDS);
+  expect(task?.brief).not.toContain(TABLE_A);
+  expect(comments[2]).toContain(TABLE_A);
+  await tellTask(rt, "peer", { ref, message: "Verify Gamma again.", mode: "queue" });
+  expect(task?.lastInstruction).toStartWith(`Card ${CARD}, comment test-comment-4`);
+  expect(comments[3]).toContain("Verify Gamma again.");
+  expect(comments[3]).toContain(TABLE_A);
+});
+
+test("without a card a worker gets the table verbatim; instructions keep the 30,000 tool boundary", async () => {
+  const { rt, store } = await world();
+  const brief = workInstructionText.parse("B".repeat(29_999));
+  expect(brief).toHaveLength(29_999);
+  expect(workInstructionText.safeParse("B".repeat(30_001)).error?.message).toContain(
+    "Put it in a file",
+  );
+  const { ref } = await startTask(rt, "s", { ...work, brief });
+  expect(store.task("s", ref)?.brief).toStartWith(brief);
+  await reply(rt, true);
+  await tellTask(rt, "s", { ref, message: "Check both.", mode: "queue" });
+  expect(store.task("s", ref)?.lastInstruction).toContain(TABLE_A);
+  expect(await readTask(rt, "s", ref)).toContain(WORDS);
+});
+
+test("a cli turn gets no user reply context when it follows the table", async () => {
+  const { rt, store, comments } = await world();
+  const id = await reply(rt, false);
+  await store.patch("s", id, { sender: { kind: "cli" } });
+  await ask(rt, "s", { agent: "peer", request: CARD, card: CARD });
+  expect(comments[1]).toBe(`REQUEST\n${CARD}`);
+});

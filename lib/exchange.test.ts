@@ -1269,6 +1269,8 @@ test("B-220: a returned request keeps its origin and taint; the re-ask quotes th
   const { delegateOfTurn } = await import("./delegate.ts");
   const rt = await world();
   rt.store.require("sandbox-a").agent.delegates = ["sandbox-b"];
+  const shown = "| Item | Quantity |\n|--|--|\n| A | 7 |";
+  await rt.store.append("sandbox-a", { kind: "agent", text: shown });
   await userSays(rt, "sandbox-a", "Ника подтвердила заказ на 7 штук.");
   const t0 = Date.now();
   await ask(rt, "sandbox-a", { agent: "sandbox-b", request: "Запиши заказ." }, { now: t0 });
@@ -1299,6 +1301,7 @@ test("B-220: a returned request keeps its origin and taint; the re-ask quotes th
   const toC = lastUser(rt, "sandbox-c");
   expect(toC.sender).toMatchObject({ exchange: { origin: "routine", tainted: true } });
   expect(toC.text).toContain("«Ника подтвердила заказ на 7 штук.»");
+  expect(toC.text).toContain(shown);
   expect(toC.text).not.toContain("Not done");
 });
 
@@ -1483,7 +1486,7 @@ test("a result of work marked dirty returns tainted to the asker", async () => {
 
 // ----- AGT-215: long answers and results reach the asking front desk whole -----
 
-test("AGT-215: a 4,500-character answer, result and late result reach the asking desk whole; a runaway one stops at 30,000", async () => {
+test("AGT-215: a 4,500-character answer, result and late result reach the asking desk whole; a runaway one has an intact file", async () => {
   const rt = await world();
   const long = (tag: string) =>
     `${`${tag} line of the finding, kept whole.\n\n`.repeat(120)}END-${tag}`;
@@ -1512,7 +1515,7 @@ test("AGT-215: a 4,500-character answer, result and late result reach the asking
   );
   await drainReturns(rt);
   expect(lastUser(rt, "sandbox-a").text).toBe(`Late, the request was already closed: ${late}`);
-  // A runaway result stops at the ceiling.
+  // An oversized result points to its full text.
   const huge = "x".repeat(40_000);
   const work3 = { ref: "t_long17", revision: 1, title: "Huge", state: "done", exchange: x };
   await rt.store.run("sandbox-b", () =>
@@ -1521,7 +1524,9 @@ test("AGT-215: a 4,500-character answer, result and late result reach the asking
   await drainReturns(rt);
   const capped = lastUser(rt, "sandbox-a").text;
   expect(capped.length).toBeLessThanOrEqual(30_100);
-  expect(capped.length).toBeGreaterThan(29_000);
+  const path = capped.match(/Full text \(40000 characters\): (.+)$/)?.[1];
+  expect(path).toBeDefined();
+  expect(await Bun.file(path as string).text()).toBe(huge);
 });
 
 test("AGT-215: a 4,500-character answer of the asked desk reaches the asker whole", async () => {

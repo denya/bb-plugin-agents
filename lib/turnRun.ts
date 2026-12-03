@@ -41,9 +41,14 @@ export function runOf(rt: Pick<Runtime, "store">, slug: string, first: UserEntry
 }
 
 /** Their texts as the front desk got them: joined by a blank line. */
-export function runText(rt: Pick<Runtime, "store">, slug: string, first: UserEntry): string {
+export function runText(
+  rt: Pick<Runtime, "store">,
+  slug: string,
+  first: UserEntry,
+  verbatim = false,
+): string {
   return runOf(rt, slug, first)
-    .map((e) => e.text.trim())
+    .map((e) => (verbatim ? e.text : e.text.trim()))
     .filter(Boolean)
     .join("\n\n");
 }

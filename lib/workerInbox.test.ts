@@ -107,14 +107,12 @@ test("a held line with the same key replaces the older one; the digest groups by
   expect(text).toContain("«SEC» · AGT-295 · 01:12");
 });
 
-test("past 30 lines the oldest are dropped and the digest says so", () => {
+test("past 30 lines all content remains available for the digest file", () => {
   const t = { inbox: [] } as unknown as Task;
   for (let i = 0; i < 33; i++)
     holdLine(t, line(`k${i}`, "pr", `2026-12-03T01:${String(10 + i).padStart(2, "0")}:00.000Z`));
-  expect(t.inbox).toHaveLength(30);
-  expect(digestText(t.inbox ?? [], (s) => s, t.inboxDropped)).toContain(
-    "(3 earlier lines dropped)",
-  );
+  expect(t.inbox).toHaveLength(33);
+  expect(t.inbox?.[0]?.key).toBe("k0");
 });
 
 test("an ended routine run is not revived: held lines go to the front desk as real messages", async () => {

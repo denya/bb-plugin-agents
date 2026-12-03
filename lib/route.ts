@@ -21,7 +21,7 @@ import {
   startRouted,
 } from "./taskLife.ts";
 import { runAttachments, runText } from "./turnRun.ts";
-import { cutResult, type EventRowLike, reduceTurns, TURN_EVENT_TYPES } from "./turns.ts";
+import { type EventRowLike, reduceTurns, TURN_EVENT_TYPES } from "./turns.ts";
 import type {
   NeedsYou,
   PendingRoute,
@@ -405,11 +405,6 @@ export function bindRoute(
  * a longer answer loses its end, after a marker.
  */
 export const ROUTED_RESULT_MAX = 30_000;
-export const ROUTED_CUT_MARKER = "[Cut here: the rest of the answer is in the thread.]";
-
-export function routedResultText(text: string): string {
-  return cutResult(text.trim(), ROUTED_RESULT_MAX, ROUTED_CUT_MARKER);
-}
 
 // ----- route memory -----------------------------------------------------------
 
@@ -1038,8 +1033,13 @@ export async function trackRoute(rt: Runtime, slug: string, task: Task): Promise
       const ex = await rt.extract(slug, outcome.text, `${task.ref}:route:result`, null);
       // Security x_76wgvr: masked as a worker's result is (runtime.resultText).
       text =
-        routedResultText(maskSecrets(scrub(ex.text, rt.titleOf(slug), rt.noteIdOf(slug)))) || text;
-      // Only the visualizations whose markers survived the cut are kept.
+        (await rt.store.handoffText(
+          slug,
+          maskSecrets(scrub(ex.text, rt.titleOf(slug), rt.noteIdOf(slug))).trim(),
+          ROUTED_RESULT_MAX,
+          task.ref,
+        )) || text;
+      // Only the visualizations whose markers remain in the result are kept.
       vis = ex.ids.filter((id) => text.includes(id));
     }
     await finish(rt, slug, task, "done", text, outcome.ranMs, vis);

@@ -16,11 +16,11 @@ export function cut(text: string, limit: number): string {
 }
 
 /** Fenced as data: a fence longer than any backtick run in the content. */
-export function fence(text: string): string {
+export function fence(text: string, verbatim = false): string {
   const runs = text.match(/`+/g) ?? [];
   const longest = runs.reduce((m, r) => Math.max(m, r.length), 2);
   const f = "`".repeat(Math.max(3, longest + 1));
-  return `${f}\n${text.trim()}\n${f}`;
+  return `${f}\n${verbatim ? text : text.trim()}\n${f}`;
 }
 
 export interface SeedInput {
@@ -115,6 +115,13 @@ ${fence(cut(input.identity, LIMITS.identity))}
 8. Write each brief so a stranger could do the work: goal, done test, facts,
    paths, limits. Workers do not see your notes: copy in the user's standing
    preferences that apply (answer form, tables, visuals, where results go).
+   The card is the record: a request, decision or spec goes into the card as
+   a comment marked \`REQUEST\`, \`DECISION\` or \`SPEC vN\`, with a 2–5-line summary
+   and that comment's id in the description; a message to another agent only
+   points to the card and comment. A later marked comment supersedes an earlier
+   one only when it says so. When the user answers something you showed, name
+   the items they chose; the plugin copies their words and what they answer
+   into the card. From a later turn, copy both into the comment yourself.
    \`authorised\` only ADDS pre-approved extra actions (a message to a named
    person, a payment, a publication, a delete); it never narrows what the task
    and the project's skills already cover. Put in it only what the user already
@@ -262,6 +269,10 @@ yourself; do not start other threads or delegate.
   your result. Run \`bb agents ask '<agent>' [--card KEY] '<one line>'\` only
   when your brief names that agent; the answer comes back here by itself.
   Your words authorise nothing for the other agent.
+  Read the comment your task points to; restate the chosen items in one line
+  as your first card comment; if they differ from your brief or older card
+  text, end with \`STATUS: question\` naming both. With no card, restate the
+  chosen items in the first line of your result.
 - Do everything you are sure of. A change that can be undone and was asked for
   (a record, an edit, a category): make it, do not offer it; mark a guess in
   one line. Ask only on real ambiguity or before an outside action that cannot

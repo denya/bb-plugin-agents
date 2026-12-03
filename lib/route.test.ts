@@ -8,12 +8,9 @@ import {
   forgetRoute,
   keyProblem,
   occurs,
-  ROUTED_CUT_MARKER,
-  ROUTED_RESULT_MAX,
   recordRoute,
   routedFooter,
   routedHeader,
-  routedResultText,
   routedText,
   whyNotSendable,
 } from "./route.ts";
@@ -322,22 +319,6 @@ test("the routed turn is the one its own request started", () => {
   ).toMatchObject({
     state: "requested",
   });
-});
-
-test("AGT-257: the result keeps the start of a long answer; only the end is cut", () => {
-  const long = `Итог:\n- договор принят\n\n${"Подробности. ".repeat(3000)}\n\nХвост ответа.`;
-  const out = routedResultText(long);
-  expect(out.startsWith("Итог:\n- договор принят")).toBe(true);
-  expect(out).not.toContain("Хвост ответа.");
-  expect(out.endsWith(ROUTED_CUT_MARKER)).toBe(true);
-  expect([...out].length).toBeLessThanOrEqual(ROUTED_RESULT_MAX + ROUTED_CUT_MARKER.length + 2);
-  // Under the ceiling: whole, no marker.
-  const mid = `1. Первое.\n\n${"Слово ".repeat(1500)}\n\n4. Четвёртое.`;
-  expect(routedResultText(mid)).toBe(mid);
-  expect(routedResultText("коротко")).toBe("коротко");
-  // One line over the ceiling: its start, never nothing.
-  const line = "а".repeat(ROUTED_RESULT_MAX + 10);
-  expect(routedResultText(line).startsWith("ааа")).toBe(true);
 });
 
 test("the routed text carries the user's words and the footer", () => {

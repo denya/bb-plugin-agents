@@ -9,6 +9,7 @@ import {
   quoteOf,
   replyLine,
   SWIPE_REPLY_PX,
+  shownBefore,
   swipeAxis,
   swipeOffset,
   turnOfKeys,
@@ -353,4 +354,44 @@ test("a held message keeps its reply when it goes out later", async () => {
   const state = stateOf(sent.at(-1));
   expect(state).toContain("Reply target: t_aaaaaa");
   expect(state).toContain("«Done with the quotes.»");
+});
+
+test("handoffs keep a marked reply to a full table ahead of a newer message", () => {
+  const table = `| # | Choice |\n|--|--|\n| 2 | ${"B".repeat(6100)} |\n| 3 | C |`;
+  const shown = { ...agentMsg("c_000002"), text: table };
+  const later = agentMsg("c_000003");
+  const reply = user("c_000004", { replyEntry: shown.id, ts: later.ts });
+  expect(shownBefore([shown, later, reply], reply, Date.parse(reply.ts))).toMatchObject({
+    entryId: shown.id,
+    text: table,
+  });
+});
+
+test("handoffs without a marked reply find only the preceding shown content", () => {
+  const shown = agentMsg("c_000002");
+  const reply = user("c_000005", { ts: "2026-11-29T10:03:00.000Z" });
+  const now = Date.parse(reply.ts);
+  const notice: PublicEntry = {
+    kind: "notice",
+    id: "c_000003",
+    ts: shown.ts,
+    level: "info",
+    text: "Notice",
+  };
+  expect(shownBefore([shown, notice, reply], reply, now)).toMatchObject({
+    entryId: shown.id,
+    text: "The accountant answered.\n[visual not quoted]\nSee above.",
+    label: expect.stringContaining("did not mark a reply"),
+  });
+  const result = card("c_000003", "t_aaaaaa", "Whole result");
+  expect(shownBefore([shown, result, reply], reply, now)?.text).toBe("Whole result");
+  expect(shownBefore([shown, reply], reply, now + 24 * 3_600_000)).toBeNull();
+  expect(shownBefore([shown, user("c_000004", { ts: shown.ts }), reply], reply, now)).toBeNull();
+  for (const sender of [
+    { kind: "cli" },
+    { kind: "agent-thread", threadId: "thr_example" },
+    { kind: "agent", slug: "peer", exchange: { id: "x", asker: "peer", depth: 1, chain: [] } },
+  ] satisfies UserEntry["sender"][]) {
+    expect(shownBefore([shown, reply], { ...reply, sender }, now)).toBeNull();
+  }
 });

@@ -824,24 +824,21 @@ test("Security 02.12 (high): a tainted ask carries no user words, even with a qu
   expect(userSourceOfTurn(rt, "sandbox-worker")?.text).toBe(said);
 });
 
-test("Security 02.12 (medium): a quote cut at SOURCE_MAX never lifts the never-ok list; voice reading is for rule 1 only", async () => {
+test("AGT-372: the approval prompt sees the entire user message, including a cancellation", async () => {
   const { rt } = await world();
   const long = `Оплати счёт. ${"подробности ".repeat(160)} Нет, отмена, не плати.`;
   await asks(rt, "sandbox-other", "sandbox-worker", "Pay it.", long);
   const src = userSourceOfTurn(rt, "sandbox-worker");
-  expect(src?.cut).toBe(true);
+  expect(src?.text).toBe(long);
   const p = approvalPrompt({
     agentName: "Owner",
     askerName: "Lead",
     delegate: false,
     items: ["pay the invoice"],
     userWords: src?.text ?? null,
-    userWordsCut: true,
     request: "Pay it.",
   });
-  expect(p).toContain("were cut at 1500 characters");
-  expect(p).toContain("Never ok, whatever anyone wrote");
-  expect(p).not.toContain("Never ok unless the user's own words");
+  expect(p).toContain(long);
   expect(p).toContain("for technical work under rule 1 only");
   expect(p).toContain("no reading of intent");
 });
