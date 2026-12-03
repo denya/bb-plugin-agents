@@ -1,7 +1,7 @@
 // Typed probe sources: read-only checks of local message stores, no model.
 // Every query is built here from validated fields (ids, numbers); nothing an
 // agent writes reaches SQL. A probe reads ids, row numbers and dates, never text;
-// the one exception is readTgTexts, for the scout (AGT-27), and nothing of it is stored.
+// the one exception is readTgTexts, for the classifier (AGT-353), and nothing of it is stored.
 //
 // SQLite is read through the system `sqlite3` binary in read-only mode with a
 // 2 s limit: the plugin process opens no foreign database itself, and a slow
@@ -28,6 +28,11 @@ export interface TgSource {
   chatIds: string[];
   /** A snapshot older than this is stale (default 30). */
   staleMinutes: number;
+  /**
+   * AGT-353 item 8: the user's own messages join the batch (marked as theirs).
+   * They never hold the batch back as «the user is in the chat»; settle still applies.
+   */
+  includeOwner?: true;
 }
 
 /**
@@ -114,6 +119,7 @@ export function checkSource(
     staleMinutes?: number | undefined;
     from?: string[] | undefined;
     terms?: string[] | undefined;
+    includeOwner?: boolean | undefined;
   },
   settings: SourceSettings,
 ): ProbeSource | string {
@@ -169,7 +175,13 @@ export function checkSource(
     if (bad !== undefined) return `"${bad}" is not a Telegram chat id (digits, may start with -).`;
     const stale = Math.round(raw.staleMinutes ?? 30);
     if (!(stale >= 10 && stale <= 24 * 60)) return "staleMinutes is between 10 and 1440.";
-    return { kind: "tg-archive", path, chatIds, staleMinutes: stale };
+    return {
+      kind: "tg-archive",
+      path,
+      chatIds,
+      staleMinutes: stale,
+      ...(raw.includeOwner === true ? { includeOwner: true as const } : {}),
+    };
   }
   return `Unknown probe source "${raw.kind}": wa-db, tg-archive or gmail.`;
 }
@@ -216,7 +228,7 @@ export interface SourceRead {
   /** Highest row seen per chat key (rowid / message_id). */
   max: Record<string, string>;
   /** Incoming rows after the cursor that no run has covered yet; `at` in ms when the store dates it. */
-  fresh: Array<{ key: string; id: string; at?: number }>;
+  fresh: Array<{ key: string; id: string; at?: number; own?: true }>;
   /** B-182: per chat key, when the user last wrote there (ms); absent when unknown or the query failed. */
   lastOut?: Record<string, number>;
   /** Telegram: rows after the cursor dated at or before coveredUntil, per key (highest id). */
@@ -309,8 +321,16 @@ async function readTg(
     file,
     `SELECT 'max' AS k, chat_id AS c, max(message_id) AS r, NULL AS d FROM messages WHERE chat_id IN (${s.chatIds.join(",")}) GROUP BY chat_id
      UNION ALL SELECT * FROM (SELECT 'new', chat_id, message_id, message_date FROM messages
-       WHERE (${after}) AND coalesce(is_outgoing, 0) = 0 ORDER BY message_id LIMIT ${MAX_ROWS})`,
+       WHERE (${after})${s.includeOwner ? "" : " AND coalesce(is_outgoing, 0) = 0"} ORDER BY message_id LIMIT ${MAX_ROWS})`,
   );
+  // AGT-353: which fresh rows are the user's own (only when the source includes them).
+  const own = new Set<string>();
+  if (s.includeOwner)
+    for (const r of await sql(
+      file,
+      `SELECT chat_id AS c, message_id AS m FROM messages WHERE (${after}) AND coalesce(is_outgoing, 0) = 1 ORDER BY message_id LIMIT ${MAX_ROWS}`,
+    ))
+      own.add(`${r.c}|${r.m}`);
   const until = st.coveredUntil ? Date.parse(st.coveredUntil) : Number.NEGATIVE_INFINITY;
   const out: SourceRead = {
     max: {},
@@ -330,7 +350,15 @@ async function readTg(
     if (Number.isFinite(at) && at <= until) {
       const prev = Number(out.covered[key] ?? 0);
       out.covered[key] = String(Math.max(prev, Number(row.r)));
-    } else out.fresh.push({ key, id: `${row.c}|${row.r}`, ...(Number.isFinite(at) ? { at } : {}) });
+    } else {
+      const id = `${row.c}|${row.r}`;
+      out.fresh.push({
+        key,
+        id,
+        ...(Number.isFinite(at) ? { at } : {}),
+        ...(own.has(id) ? { own: true as const } : {}),
+      });
+    }
   }
   // B-204: live rows the archive does not hold yet join `fresh` (deduplicated by
   // this archive's key, so per account). They never touch max or covered: only
@@ -353,8 +381,9 @@ async function readTg(
   if (out.fresh.length)
     out.lastOut = await sql(
       file,
+      // AGT-353: with the user's own rows in the batch, only their earlier messages hold it.
       `SELECT chat_id AS c, max(message_date) AS t FROM messages
-       WHERE chat_id IN (${s.chatIds.join(",")}) AND coalesce(is_outgoing, 0) = 1 GROUP BY chat_id`,
+       WHERE chat_id IN (${s.chatIds.join(",")}) AND coalesce(is_outgoing, 0) = 1${s.includeOwner ? ` AND NOT (${after})` : ""} GROUP BY chat_id`,
     )
       .then((r) =>
         outMap(
@@ -660,7 +689,7 @@ async function readGmail(
   return out;
 }
 
-/** AGT-27: at most this many messages a scout reads in one batch, cut to this length. */
+/** AGT-353: at most this many messages the classifier reads in one batch, cut to this length. */
 export const SCOUT_MAX_ROWS = 30;
 const SCOUT_TEXT_MAX = 800;
 
@@ -673,7 +702,9 @@ export async function readTgTexts(
   s: TgSource,
   ids: readonly string[],
   sql: SqlRunner,
-): Promise<Array<{ id: string; chat: string; from: string; at: string; text: string }>> {
+): Promise<
+  Array<{ id: string; chat: string; from: string; at: string; text: string; out: boolean }>
+> {
   const pairs = ids
     .map((id) => id.split("|"))
     .filter(
@@ -687,7 +718,7 @@ export async function readTgTexts(
   const file = await realpath(s.path);
   const rows = await sql(
     file,
-    `SELECT chat_id, message_id, chat_title, sender_name, message_date, substr(coalesce(message_text, ''), 1, ${SCOUT_TEXT_MAX}) AS t FROM messages WHERE ${where}`,
+    `SELECT chat_id, message_id, chat_title, sender_name, message_date, coalesce(is_outgoing, 0) AS o, substr(coalesce(message_text, ''), 1, ${SCOUT_TEXT_MAX}) AS t FROM messages WHERE ${where}`,
   );
   return rows.map((r) => ({
     id: `${r.chat_id}|${r.message_id}`,
@@ -695,5 +726,6 @@ export async function readTgTexts(
     from: String(r.sender_name ?? ""),
     at: String(r.message_date ?? ""),
     text: String(r.t ?? ""),
+    out: Number(r.o ?? 0) === 1,
   }));
 }

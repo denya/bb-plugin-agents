@@ -352,7 +352,7 @@ export const rpcContract = defineRpcContract({
     output: z.object({ state: z.string() }),
   },
   "tasks.dismissNeeds": { input: z.object({ slug, task: z.string() }).strict(), output: ok },
-  /** AGT-27: a probe run's messages were not relevant: the scout learns from it. */
+  /** AGT-353: a probe run was not relevant: its batch's classifier decision is marked. */
   "tasks.notRelevant": {
     input: z.object({ slug, task: z.string() }).strict(),
     output: z.object({ marked: z.number().int() }),

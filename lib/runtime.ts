@@ -84,7 +84,7 @@ import {
   spawnModeFor,
   syncSessionMode,
 } from "./permission.ts";
-import type { Scout } from "./probeScout.ts";
+import type { Classify } from "./probeClassify.ts";
 import { probeRunCovered, probeRunKeys, recordTold, routineRunWakesDesk } from "./probes.ts";
 import {
   escalateQuestions,
@@ -638,15 +638,15 @@ export class Runtime {
   approvalChecker: ApprovalChecker = threadApprovalChecker;
   /** B-148: the second check of an important result; tests put a fake here. */
   resultChecker: ResultChecker = threadResultChecker;
-  /** AGT-27: the scout of probe messages; tests put a fake here. */
-  scout: Scout = (rt, prompt) => {
-    const [provider = "", ...rest] = rt.settings.scoutModel.split("/");
-    return runPrompt(rt, prompt, "Agents · scout", {
-      provider,
-      model: rest.join("/"),
-      reasoning: "low",
-    });
-  };
+  /** AGT-353: the per-routine classifier of probe batches; tests put a fake here. */
+  classify: Classify = (rt, prompt, pick) =>
+    runPrompt(
+      rt,
+      prompt,
+      "Agents · classifier",
+      { provider: pick.provider, model: pick.model, reasoning: "low" },
+      { timeoutSec: 45, pool: "classifier" },
+    );
   /** Whether an agent may answer a question of work it requested (B-142); tests put a fake here. */
   questionChecker: QuestionChecker = threadQuestionChecker;
 

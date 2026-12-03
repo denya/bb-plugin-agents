@@ -258,7 +258,10 @@ export function isClientThread(rt: Runtime, threadId: string, title: string): bo
 
 // ----- running the checker ---------------------------------------------------------
 
-let running = 0;
+/** Slots in use: send checks, and the classifier's own (it never takes a check's). */
+const checkSlots = { n: 0 };
+const classifierSlots = { n: 0 };
+const CLASSIFIER_SLOTS = 2;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** Verifier threads this plugin started, never a send target. */
@@ -300,13 +303,15 @@ export type PromptOutcome =
 
 /**
  * One turn on a fresh hidden thread, no tools, archived after: the raw answer.
- * The checker model by default; AGT-27's scout passes its own.
+ * The checker model by default; AGT-353's classifier passes its own, with its
+ * own timeout and its own slots (it never takes a send check's).
  */
 export async function runPrompt(
   rt: Runtime,
   prompt: string,
   title: string,
   pick?: { provider: string; model: string; reasoning: string | null },
+  opts?: { timeoutSec: number; pool: "classifier" },
 ): Promise<PromptOutcome> {
   // AGT-260 (Security, medium): the start no longer waits for BB's provider
   // list, so the send check's model may not be resolved yet. Resolve it now;
@@ -327,14 +332,16 @@ export async function runPrompt(
     : base;
   const model = `${s.verifierProvider}/${s.verifierModel}`;
   const start = Date.now();
-  const deadline = start + s.verifierTimeoutSec * 1000;
+  const timeoutSec = opts?.timeoutSec ?? s.verifierTimeoutSec;
+  const deadline = start + timeoutSec * 1000;
   const ms = () => Date.now() - start;
+  const pool = opts?.pool === "classifier" ? classifierSlots : checkSlots;
   // Over the cap the check waits for a free slot; that is not an outage.
-  while (running >= s.verifierConcurrency) {
+  while (pool.n >= (opts?.pool === "classifier" ? CLASSIFIER_SLOTS : s.verifierConcurrency)) {
     if (Date.now() > deadline) return { outage: "too many checks at once", model, ms: ms() };
     await sleep(200);
   }
-  running += 1;
+  pool.n += 1;
   let threadId: string | null = null;
   try {
     // After a reload the ids are set only once something needed them.
@@ -389,12 +396,12 @@ export async function runPrompt(
         ms: ms(),
       };
     }
-    return { outage: `no answer in ${s.verifierTimeoutSec} s`, model, ms: ms() };
+    return { outage: `no answer in ${timeoutSec} s`, model, ms: ms() };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     return { outage: cut(scrub(msg), 120) || "it could not start", model, ms: ms() };
   } finally {
-    running -= 1;
+    pool.n -= 1;
     if (threadId) {
       const id = threadId;
       void rt.sdk.threads

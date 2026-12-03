@@ -803,14 +803,16 @@ export interface Settings {
   probesPerAgentDay: number;
   /** AGT-360 (D-044): every probe stopped: nothing is read, classified or started from messages. */
   probesStopped: boolean;
-  /** AGT-27: the scout reads a probe's new messages: off, shadow (records only) or on (filters runs). */
-  scoutMode: "off" | "shadow" | "on";
-  /** AGT-27: the scout's model, provider/model. */
-  scoutModel: string;
-  /** AGT-27: scout calls per agent in 24 hours. */
-  scoutPerAgentDay: number;
-  /** AGT-27: a message for work already open goes to that work (needs scoutMode on). */
-  scoutRoute: boolean;
+  /** AGT-353: the classifier's mode for a probe with trigger rules that sets none: off, shadow (records only) or on. */
+  classifierMode: "off" | "shadow" | "on";
+  /** AGT-353: the classifier's model, provider/model. */
+  classifierModel: string;
+  /** AGT-353: tried when the classifier's model fails, only with the same provider (the user's approval is per vendor). */
+  classifierFallback: string;
+  /** AGT-353: classifier calls per agent in 24 hours. */
+  classifierCallsPerAgentDay: number;
+  /** AGT-353: agent slugs whose message text goes to Anthropic (claude-code) classifiers only. */
+  classifierClaudeOnly: string;
   /** Runs started by probes, per agent in 24 h (outside routineRunsPerAgentDay). */
   probeWakesPerAgentDay: number;
   /** Runs started by probes, all agents in 24 h: at most this. */
