@@ -6,6 +6,7 @@ import {
   PEER_SUMMARY_MAX,
   peerFold,
   peerSummary,
+  returnedNoticePeers,
   withoutBbPrefix,
 } from "./peerLine.ts";
 import type { PublicEntry, UserEntry } from "./types.ts";
@@ -27,7 +28,7 @@ const user = (sender: UserEntry["sender"]): PublicEntry => ({
   historyFor: null,
   tasksHash: null,
 });
-const exchange = { id: "x_1" } as never;
+const exchange = { id: "x_1", asker: "peer", depth: 1, chain: ["peer"] };
 
 test("the user's own messages and the agent's replies stay open", () => {
   expect(peerFold(user({ kind: "user" }))).toBeNull();
@@ -165,4 +166,32 @@ test("withoutBbPrefix drops only the leading BB line", () => {
   expect(withoutBbPrefix("Done. [bb message from thread:x]")).toBe(
     "Done. [bb message from thread:x]",
   );
+});
+
+test("an adjacent return notice and its wake fold under the same peer", () => {
+  const notice = {
+    id: "c_000005",
+    ts: "2026-12-03T19:00Z",
+    kind: "notice",
+    level: "info",
+    text: "Not done: the peer returned the request.",
+    eventKey: `${exchange.id}:returned`,
+  } as const;
+  const wake = {
+    ...user({
+      kind: "agent",
+      slug: "peer",
+      exchange,
+      returnOf: { kind: "returned", title: null },
+    }),
+    id: "c_000006",
+  };
+  expect(peerFold(notice, undefined, returnedNoticePeers([notice, wake]))).toMatchObject({
+    peer: "peer",
+    tag: null,
+  });
+  expect(peerFold(wake)?.tag).toBe("returned");
+  expect(peerFold(notice, undefined, returnedNoticePeers([notice]))).toBeNull();
+  const unrelated = { ...notice, id: "c_000004", eventKey: "x_else:returned" };
+  expect(returnedNoticePeers([unrelated, wake]).size).toBe(0);
 });

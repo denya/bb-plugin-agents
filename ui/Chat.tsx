@@ -61,7 +61,13 @@ import {
 import { shownLevel } from "../lib/handoffPlan.ts";
 import { chatLabels, conversationLanguage } from "../lib/language.ts";
 import type { TaskView } from "../lib/ops.ts";
-import { answeredAsks, peerFold, peerSummary, withoutBbPrefix } from "../lib/peerLine.ts";
+import {
+  answeredAsks,
+  peerFold,
+  peerSummary,
+  returnedNoticePeers,
+  withoutBbPrefix,
+} from "../lib/peerLine.ts";
 import { chatLang, groupStacks, type StackItem, stackOpen } from "../lib/peerStack.ts";
 import { settledLabel } from "../lib/questions.ts";
 import { SWIPE_REPLY_PX, swipeAxis, swipeOffset } from "../lib/reply.ts";
@@ -2369,6 +2375,7 @@ export function AgentChat({
   );
   const rows: ReactNode[] = [];
   // B-206: rows of messages between agents (row index → entry id) and what a stack shows of them.
+  const returnedPeers = returnedNoticePeers(entries);
   const memberAt = new Map<number, string>();
   const stackMeta = new Map<string, StackMember>();
   for (const e of entries) {
@@ -2402,7 +2409,7 @@ export function AgentChat({
     }
     const isUnread = unreadIds.has(e.id);
     // Messages between agents fold to one line; a click opens the whole one.
-    const fold = peerFold(e, answered);
+    const fold = peerFold(e, answered, returnedPeers);
     const foldStart = rows.length;
     const foldLine = (open: boolean, full?: ReactNode) => {
       if (!fold) return null;

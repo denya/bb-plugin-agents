@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Adjacent request-return notices and their matching wakes appear together in the peer stack (AGT-204).
+
 ## 0.9.3 — 2026-12-03
 
 - Front-desk tool checks now have a single entry point, with the same permissions and refusal order (AGT-311).
