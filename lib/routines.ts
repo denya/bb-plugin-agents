@@ -7,6 +7,7 @@
 
 import { resolve } from "node:path";
 import { isTainted, userTurn as userEntryOfTurn } from "./ask.ts";
+import { autoActAllows, autoActRefusal } from "./autoAct.ts";
 import { boundAgent, listForAgent } from "./bindings.ts";
 import { computerBriefLines, ensurePlace, type PlaceForTask, whyNoComputer } from "./computer.ts";
 import { delegateOfTurn, superDelegateOfTurn, superOver, userSourceOfTurn } from "./delegate.ts";
@@ -174,6 +175,9 @@ export function routineBornWake(rt: Runtime, slug: string): Task | null {
   return task?.routine || task?.fromRoutine ? task : null;
 }
 
+/** AGT-341: the routine a wake answers for auto-actions; work a routine started maps to none. */
+const routineSource = (t: Task) => ({ kind: "routine" as const, routineId: t.routine?.id ?? null });
+
 /** Refusals in the wake turn of a routine run (or of work it started, B-197). */
 export function routineRefusal(
   rt: Runtime,
@@ -202,7 +206,15 @@ export function routineRefusal(
       if (args.provider || args.model || args.reasoning)
         return `${why}: only the user picks the model. Start the work without provider, model or reasoning.`;
       if (args.wake === true) return `${why}: work started from here cannot wake you again.`;
-      return null;
+      // AGT-341 (D-035): a routine's result is data for the user; work on it only by
+      // an auto-action the user set for this routine (work a routine started has none).
+      return autoActAllows(rt, slug, routineSource(t), tool, args)
+        ? null
+        : autoActRefusal("routine");
+    case "agents_ask":
+      return autoActAllows(rt, slug, routineSource(t), tool, args)
+        ? null
+        : autoActRefusal("routine");
     case "agents_task_tell":
     case "agents_task_stop":
     case "agents_task_close": {

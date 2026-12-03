@@ -81,7 +81,8 @@ test("limits are characters; a full seed stays under 32,000 and keeps its ends",
   expect(full).toContain("/LAST/BINDING");
   // AGT-260 (02.12): raised from 7,000 for the start-line rule; rule text is not cut to fit.
   // `authorised` is additive (02.12): rule 8 says so; raised to 7,300.
-  expect(seedFrameChars()).toBeLessThan(7_300);
+  // AGT-341 (D-035): rule 17 names the user's own message and what is only reported; 7,500.
+  expect(seedFrameChars()).toBeLessThan(7_500);
 });
 
 test("shared memory off: the seed never names agents_recall; on: rule 14 does", () => {

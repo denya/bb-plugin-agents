@@ -8,6 +8,7 @@ import { existsSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { isTainted } from "./ask.ts";
+import { autoActAllows, autoActRefusal } from "./autoAct.ts";
 import {
   type CardCommentView,
   cardIo,
@@ -557,6 +558,13 @@ export function exchangeRefusal(
             )
           : null;
     if (ban) return routineAskBan(nameOfSlug(rt, x.chain[0] ?? x.asker));
+    // AGT-341 (D-035): a routine-origin request is data for the user here too: no
+    // work and no ask on it, unless this agent has an auto-action naming the asker.
+    if (
+      (tool === "agents_task_start" || tool === "agents_ask") &&
+      !autoActAllows(rt, slug, { kind: "from", agent: x.asker }, tool, args)
+    )
+      return autoActRefusal("from");
   }
   const why = "This turn answers another agent, not the user";
   const delegate = delegateOfTurn(rt, slug) !== null;

@@ -505,7 +505,10 @@ test("Neon 2: a turn woken by a thread's answer cannot authorise or ask", async 
   } as unknown as Task);
   startTurn(rt.store.require("s").agent.frontDesk, "wake:t_aaaaaa:1");
   expect(threadTextRefusal(rt, "s", "agents_task_start", { authorised: ["send"] })).toBeTruthy();
-  expect(threadTextRefusal(rt, "s", "agents_task_start", {})).toBeNull();
+  // AGT-341 (CEO 03.12): a thread's answer starts no work without the user's auto-action.
+  expect(threadTextRefusal(rt, "s", "agents_task_start", {})).toContain(
+    "No auto-action for this thread",
+  );
   expect(threadTextRefusal(rt, "s", "agents_ask", {})).toBeTruthy();
   expect(threadTextRefusal(rt, "s", "agents_remember", { target: "note" })).toBeTruthy();
   expect(threadTextRefusal(rt, "s", "agents_remember", { target: "working" })).toBeNull();

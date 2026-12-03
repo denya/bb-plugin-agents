@@ -641,6 +641,18 @@ describe("guards", () => {
     expect(no("agents_task_start", { authorised: ["send it"] })).toMatch(/cannot authorise/);
     expect(no("agents_task_start", { model: "x" })).toMatch(/only the user picks/);
     expect(no("agents_task_start", { wake: true })).toMatch(/cannot wake/);
+    // AGT-341 (D-035): a routine's result starts no work without the user's auto-action.
+    expect(no("agents_task_start", {})).toMatch(/No auto-action for this routine/);
+    expect(no("agents_ask", { agent: "s" })).toMatch(/No auto-action for this routine/);
+    rt.store.require("s").agent.autoActs = [
+      {
+        id: "aa_test01",
+        what: "test",
+        routines: [saved.id],
+        tools: ["start"],
+        setBy: { entryId: "cli", at: "", quote: "" },
+      },
+    ];
     expect(no("agents_task_start", {})).toBeNull();
     expect(no("agents_thread_send", {})).not.toBeNull();
     expect(no("agents_routine_save", {})).not.toBeNull();

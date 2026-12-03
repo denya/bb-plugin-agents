@@ -13,6 +13,7 @@ function randomAlnum(length: number): string {
 export const newTicket = (): string => randomBytes(16).toString("hex");
 /** Task reference `t_` + six characters. */
 export const newTaskRef = (): string => `t_${randomAlnum(6)}`;
+export const newAutoActId = (): string => `aa_${randomAlnum(6)}`;
 /** Client key `ck_` + sixteen characters. */
 export const newClientKey = (): string => `ck_${randomAlnum(16)}`;
 /** Routine id `rt_` + eight characters. */

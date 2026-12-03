@@ -690,6 +690,22 @@ test("a return of a routine run's ask keeps routine lineage; the refusal names t
   });
   expect(refusal).toBe(routineAskBan("lead"));
   expect(refusal).toContain("no message from the user is behind it");
+  // AGT-341 (D-035): a routine-origin request starts no work without an auto-action naming the asker.
+  expect(
+    exchangeRefusal(rt, "sandbox-worker", "agents_task_start", {
+      kind: "text",
+      where: { mode: "scratch" },
+    }),
+  ).toMatch(/No auto-action for that agent/);
+  rt.store.require("sandbox-worker").agent.autoActs = [
+    {
+      id: "aa_test01",
+      what: "test",
+      from: ["sandbox-lead"],
+      tools: ["start"],
+      setBy: { entryId: "cli", at: "", quote: "" },
+    },
+  ];
   expect(
     exchangeRefusal(rt, "sandbox-worker", "agents_task_start", {
       kind: "text",
