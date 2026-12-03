@@ -162,21 +162,17 @@ test("grant: entries added once, notes line, one reply line; wide entries refuse
     },
     "user-named",
   );
-  expect(r.added.map((e) => e.value)).toEqual(["api.example.com", "mcp__notes__search_notes"]);
-  expect(r.rejected).toHaveLength(3);
-  expect(r.line).toContain(
-    "Added api.example.com, allow mcp__notes__search_notes to my access for Example Notes.",
-  );
+  // AGT-331 v3.2: allow rules never come from the desk.
+  expect(r.added.map((e) => e.value)).toEqual(["api.example.com"]);
+  expect(r.rejected).toHaveLength(4);
+  expect(r.line).toContain("Added api.example.com to my access for Example Notes.");
+  expect(r.line).toContain("only the user adds an allow rule");
   const st = readAccessFile(accessFilePath(path));
   if (st.status !== "ok") throw new Error("bad file");
-  expect(st.json).toEqual({
-    sandbox: { network: { allowedDomains: ["api.example.com"] } },
-    permissions: { allow: ["mcp__notes__search_notes"] },
-  });
+  expect(st.json).toEqual({ sandbox: { network: { allowedDomains: ["api.example.com"] } } });
   await waitFor(() => rec.notes.notes.some((n) => n.text.startsWith("Access: ")));
   expect(bookOf(w.rt, "s").book.grants.map((g) => [g.entry, g.source])).toEqual([
     ["host:api.example.com", "user-named"],
-    ["allow:mcp__notes__search_notes", "user-named"],
   ]);
   const again = await grantAccess(
     w.rt,

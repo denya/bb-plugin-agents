@@ -94,8 +94,15 @@ export async function settleAccessFolder(
     if (!env?.path) return null;
     const next: AccessFolder = { environmentId: t.environmentId, path: env.path };
     if (prev) {
-      const copied = copyAccessFile(accessFilePath(prev.path), next.path);
-      if (!copied && readAccessFile(accessFilePath(next.path)).status === "missing") {
+      // AGT-331 v3.3: an unreadable old file is not copied, nor replaced by the snapshot.
+      const old = readAccessFile(accessFilePath(prev.path));
+      const copied =
+        old.status !== "unreadable" && copyAccessFile(accessFilePath(prev.path), next.path);
+      if (
+        !copied &&
+        old.status !== "unreadable" &&
+        readAccessFile(accessFilePath(next.path)).status === "missing"
+      ) {
         // The old folder is gone too: the last bytes the plugin saw.
         const { book } = bookOf(rt, slug);
         if (book.snapshot) {
@@ -117,7 +124,7 @@ export async function settleAccessFolder(
 
 /** Plugin start: every live agent with a known folder gets its file (migration). */
 export async function startupAccess(rt: Runtime): Promise<string> {
-  const counts = { created: 0, changed: 0, unchanged: 0, invalid: 0, noFolder: 0 };
+  const counts = { created: 0, changed: 0, unchanged: 0, invalid: 0, unreadable: 0, noFolder: 0 };
   for (const slug of rt.store.slugs()) {
     const rec = rt.store.get(slug);
     if (!rec || rec.agent.archivedAt || rec.agent.deletedAt) continue;
@@ -133,7 +140,7 @@ export async function startupAccess(rt: Runtime): Promise<string> {
       rt.bb.log.warn(`access: ${slug}: ${errMessage(err)}`);
     }
   }
-  return `access files: ${counts.created} created, ${counts.changed} updated, ${counts.unchanged} unchanged, ${counts.invalid} not JSON (left as is), ${counts.noFolder} without a folder yet`;
+  return `access files: ${counts.created} created, ${counts.changed} updated, ${counts.unchanged} unchanged, ${counts.invalid} not JSON (left as is), ${counts.unreadable} unreadable (left as is), ${counts.noFolder} without a folder yet`;
 }
 
 /** For doctor and `access list`: the file's state and entries. */
@@ -142,7 +149,7 @@ export function accessView(
   slug: string,
 ): {
   file: string | null;
-  state: "ok" | "missing" | "invalid" | "no-folder";
+  state: "ok" | "missing" | "invalid" | "unreadable" | "no-folder";
   why?: string;
   entries: AccessEntry[];
 } {
@@ -150,6 +157,7 @@ export function accessView(
   if (!file) return { file: null, state: "no-folder", entries: [] };
   const st = readAccessFile(file);
   if (st.status === "ok") return { file, state: "ok", entries: st.entries };
-  if (st.status === "invalid") return { file, state: "invalid", why: st.why, entries: [] };
+  if (st.status === "invalid" || st.status === "unreadable")
+    return { file, state: st.status, why: st.why, entries: [] };
   return { file, state: "missing", entries: [] };
 }

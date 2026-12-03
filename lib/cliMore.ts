@@ -657,7 +657,7 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
     }),
     access: cliCommand({
       summary:
-        "An agent's access file (hosts, write dirs, mach services, read-only MCP tools its runs may use): list · add <host|dir|mach|allow> <value>… · remove <host|dir|mach|allow> <value>…",
+        "An agent's access file (hosts, write dirs, mach services, single MCP tools whose calls then skip the classifier): list · add <host|dir|mach|allow> <value>… · remove <host|dir|mach|allow> <value>…",
       positionals: [
         { name: "slug", description: "Agent slug", required: true },
         { name: "action", description: "list | add | remove", required: false },
@@ -689,9 +689,11 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
               ? "No folder yet: the agent gets its access file with its first message or run."
               : v.state === "invalid"
                 ? `${v.file}: not valid JSON (${v.why}); the plugin leaves it as is. Fix or delete it.`
-                : v.state === "missing"
-                  ? `${v.file}: missing; the next plugin start creates it.`
-                  : `${v.file}`;
+                : v.state === "unreadable"
+                  ? `${v.file}: unreadable (${v.why}); the plugin leaves it as is. Fix its permissions or what is at that path.`
+                  : v.state === "missing"
+                    ? `${v.file}: missing; the next plugin start creates it.`
+                    : `${v.file}`;
           return out(
             options.json,
             { file: v.file, state: v.state, entries: rows },

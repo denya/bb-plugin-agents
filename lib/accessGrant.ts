@@ -6,6 +6,7 @@
 import {
   type AccessEntry,
   type AccessKind,
+  ALLOW_WARNING,
   entryId,
   mergeAccess,
   normaliseEntry,
@@ -16,6 +17,9 @@ import {
   writeBook,
 } from "./access.ts";
 import { accessFileOf, bookOf } from "./accessRuntime.ts";
+import { isTainted, readOthersInTurn } from "./ask.ts";
+import { superDelegateOfTurn, userQuotedForNote, userSourceOfTurn } from "./delegate.ts";
+import { turnEntry, turnOrigin, userCommandTurn } from "./exchange.ts";
 import { addNote } from "./notes.ts";
 import type { Runtime } from "./runtime.ts";
 import { notesLimitOf } from "./types.ts";
@@ -27,6 +31,7 @@ export interface GrantInput {
   allow?: string[] | undefined;
   tool?: string | undefined;
   reason: string;
+  /** Set by the plugin only (AGT-331 v3.1): the user's words the grant rests on. */
   userQuote?: string | undefined;
 }
 
@@ -79,7 +84,11 @@ export async function grantAccess(
   const rejected: string[] = [];
   const ok: AccessEntry[] = [];
   for (const e of all) {
-    const why = rejectEntry(e);
+    // AGT-331 v3.2 (D-030): an allow rule skips the classifier; only the user's CLI writes one.
+    const why =
+      e.kind === "allow" && source !== "cli"
+        ? `allow ${e.value}: only the user adds an allow rule, in their own terminal (bb agents access <slug> add allow …)`
+        : rejectEntry(e);
     if (why) rejected.push(why);
     else ok.push(e);
   }
@@ -87,6 +96,10 @@ export async function grantAccess(
   if (res.status === "invalid")
     throw new Error(
       `The access file ${file} is not valid JSON (${res.why ?? "unreadable"}); it was left as is. Fix or delete it, then try again.`,
+    );
+  if (res.status === "unreadable")
+    throw new Error(
+      `The access file ${file} cannot be read (${res.why ?? "error"}); it was left as is. Fix its permissions or what is at that path, then try again.`,
     );
   const added = res.entries;
   const addedIds = new Set(added.map(entryId));
@@ -123,6 +136,7 @@ export async function grantAccess(
     parts.push(
       `Recorded. ${blind.join(", ")} does not read this agent's access file, so ${hosts.length ? hosts.join(", ") : "these entries"} may stay blocked there; open them in your own ${blind.join("/")} settings.`,
     );
+  if (added.some((e) => e.kind === "allow")) parts.push(ALLOW_WARNING);
   if (added.length) parts.push("It applies from the next run.");
   return { added, already, rejected, line: parts.join(" ") };
 }
@@ -132,8 +146,10 @@ export function revokeAccess(rt: Runtime, slug: string, input: Omit<GrantInput, 
   const file = accessFileOf(rt, slug);
   if (!file) throw new Error("This agent has no access file yet.");
   const res = removeAccess(file, entriesOf(input));
-  if (res.status === "invalid")
-    throw new Error(`The access file ${file} is not valid JSON; it was left as is.`);
+  if (res.status === "invalid" || res.status === "unreadable")
+    throw new Error(
+      `The access file ${file} is ${res.status === "invalid" ? "not valid JSON" : `unreadable (${res.why ?? "error"})`}; it was left as is.`,
+    );
   const { file: bf, book } = bookOf(rt, slug);
   const after = readAccessFile(file);
   if (after.status === "ok") book.snapshot = after.text;
@@ -160,4 +176,82 @@ function writeNote(rt: Runtime, slug: string, text: string): void {
       rt.notesChanged();
     })
     .catch((e) => rt.bb.log.warn(`access note: ${String(e)}`));
+}
+
+/**
+ * AGT-331 v3.1 (D-030): recipes of tools (AGT-332): the hosts, dirs and mach services a
+ * named tool needs. A wake may add an entry only when it is in the recipe of a tool the
+ * user already named for this agent. Empty until AGT-332 ships the recipes.
+ */
+export const ACCESS_RECIPES: Record<
+  string,
+  { hosts?: string[]; dirs?: string[]; machLookup?: string[] }
+> = {};
+
+export const GRANT_REFUSED =
+  "Only the user's own message can add access. Ask them once (yes/no); their yes adds it.";
+
+const QUOTE_MAX = 300;
+
+/**
+ * Who may grant from a desk turn: the user's own untainted turn, a super delegate's
+ * request, or the user's words quoted by the plugin; a turn that read a worker result,
+ * memory or a peek does not count. The quote is the plugin's, never the model's. A wake
+ * may add only entries from the recipe of a tool the user already named.
+ */
+export function grantOrigin(
+  rt: Runtime,
+  slug: string,
+  input: Omit<GrantInput, "reason" | "userQuote">,
+): { source: "user-named" | "recipe"; quote: string | null } | { refuse: string } {
+  if (isTainted(rt, slug) || readOthersInTurn(rt, slug)) return { refuse: GRANT_REFUSED };
+  const entry = turnEntry(rt, slug);
+  const text = (entry?.text ?? "").slice(0, QUOTE_MAX);
+  if (userCommandTurn(rt, slug)) return { source: "user-named", quote: text || null };
+  if (superDelegateOfTurn(rt, slug) !== null) return { source: "user-named", quote: text || null };
+  if (userQuotedForNote(rt, slug))
+    return {
+      source: "user-named",
+      quote: userSourceOfTurn(rt, slug)?.text.slice(0, QUOTE_MAX) ?? null,
+    };
+  // The one wake exception: every entry is in the recipe of a tool the user named.
+  if (turnOrigin(rt, slug) === "wake" && input.tool && !input.allow?.length) {
+    const recipe = ACCESS_RECIPES[input.tool];
+    const { book } = bookOf(rt, slug);
+    const named = book.grants.some((g) => g.source === "user-named" && g.tool === input.tool);
+    const wanted = entriesOf(input);
+    const inRecipe = (e: AccessEntry) => {
+      const list =
+        e.kind === "host"
+          ? recipe?.hosts
+          : e.kind === "dir"
+            ? recipe?.dirs
+            : e.kind === "mach"
+              ? recipe?.machLookup
+              : undefined;
+      return (list ?? [])
+        .map((v) => normaliseEntry({ kind: e.kind, value: v }).value)
+        .includes(e.value);
+    };
+    if (recipe && named && wanted.length && wanted.every(inRecipe))
+      return { source: "recipe", quote: null };
+  }
+  return { refuse: GRANT_REFUSED };
+}
+
+/** agents_access_add: the origin gate, then the add-only grant. Call inside the agent's queue. */
+export async function deskGrantAccess(
+  rt: Runtime,
+  slug: string,
+  input: Omit<GrantInput, "userQuote" | "allow">,
+): Promise<string> {
+  const who = grantOrigin(rt, slug, input);
+  if ("refuse" in who) return who.refuse;
+  const r = await grantAccess(
+    rt,
+    slug,
+    { ...input, ...(who.quote ? { userQuote: who.quote } : {}) },
+    who.source,
+  );
+  return r.line;
 }

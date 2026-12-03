@@ -52,9 +52,12 @@ const HOST_RE =
   /^(\*\.)?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*(:\d{1,5})?$/;
 const MACH_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*\*?$/;
 const TOOL_RE = /^mcp__[A-Za-z0-9_-]+__[A-Za-z0-9_-]+$/;
-/** A tool that sends, changes or removes something never goes into permissions.allow. */
-const WRITE_TOOL_RE =
-  /(send|post|reply|forward|delete|remove|trash|publish|share|upload|create|update|edit|write|archive|ban|block|invite|move|rename|pay|transfer|vote|pin|mark|label|set_|_set|add_|import|press|join|leave|promote|demote)/i;
+/**
+ * AGT-331 v3.2 (D-030): a `permissions.allow` rule for one tool skips Claude Code's
+ * classifier (test 20), so only the user writes one (CLI), with this warning. A tool's
+ * name proves nothing about what it does, so no name-based read-only check remains.
+ */
+export const ALLOW_WARNING = "This tool's calls will skip Claude Code's classifier.";
 
 /** Normalised form of an entry: hosts lowercased, dirs absolute with ~ expanded. */
 export function normaliseEntry(e: AccessEntry, home = homedir()): AccessEntry {
@@ -104,8 +107,6 @@ export function rejectEntry(e: AccessEntry, home = homedir()): string | null {
     case "allow":
       if (!TOOL_RE.test(v))
         return `allow ${v}: only one named MCP tool (mcp__<server>__<tool>), never a whole server or Bash(…)`;
-      if (WRITE_TOOL_RE.test(v.split("__")[2] ?? ""))
-        return `allow ${v}: a tool that sends, changes or removes something stays with the classifier`;
       return null;
   }
 }
@@ -117,6 +118,8 @@ type Json = Record<string, unknown>;
 export type FileState =
   | { status: "missing" }
   | { status: "invalid"; why: string }
+  /** AGT-331 v3.3: there but not readable as a plain file; never created, written or replaced. */
+  | { status: "unreadable"; why: string }
   | { status: "ok"; json: Json; entries: AccessEntry[]; text: string };
 
 const isObj = (x: unknown): x is Json => typeof x === "object" && x !== null && !Array.isArray(x);
@@ -152,20 +155,48 @@ function parse(text: string): FileState {
   return { status: "ok", json, entries, text };
 }
 
-/** Writes go to the link's target when the file is a symlink. */
-function target(file: string): string {
+const code = (err: unknown) => (err as NodeJS.ErrnoException).code ?? String(err);
+
+/**
+ * Where the file really is: itself, or a link's target. `missing` only when the path
+ * itself does not exist (lstat ENOENT); any other error, a dangling link or a
+ * non-file is `unreadable` (AGT-331 v3.3, R10).
+ */
+function locate(
+  file: string,
+): { path: string } | { status: "missing" } | { status: "unreadable"; why: string } {
+  let l: ReturnType<typeof lstatSync>;
   try {
-    if (lstatSync(file).isSymbolicLink()) return realpathSync(file);
-  } catch {}
-  return file;
+    l = lstatSync(file);
+  } catch (err) {
+    return code(err) === "ENOENT"
+      ? { status: "missing" }
+      : { status: "unreadable", why: code(err) };
+  }
+  let path = file;
+  if (l.isSymbolicLink()) {
+    try {
+      path = realpathSync(file);
+    } catch (err) {
+      return { status: "unreadable", why: code(err) === "ENOENT" ? "a dangling link" : code(err) };
+    }
+  }
+  try {
+    if (!statSync(path).isFile()) return { status: "unreadable", why: "not a regular file" };
+  } catch (err) {
+    return { status: "unreadable", why: code(err) };
+  }
+  return { path };
 }
 
 export function readAccessFile(file: string): FileState {
+  const where = locate(file);
+  if (!("path" in where)) return where;
   let text: string;
   try {
-    text = readFileSync(file, "utf8");
-  } catch {
-    return { status: "missing" };
+    text = readFileSync(where.path, "utf8");
+  } catch (err) {
+    return { status: "unreadable", why: code(err) };
   }
   return parse(text);
 }
@@ -173,7 +204,7 @@ export function readAccessFile(file: string): FileState {
 export const renderAccess = (json: Json): string => `${JSON.stringify(json, null, 2)}\n`;
 
 export interface WriteResult {
-  status: "created" | "changed" | "unchanged" | "invalid";
+  status: "created" | "changed" | "unchanged" | "invalid" | "unreadable";
   /** Entries added (merge) or removed (remove). */
   entries: AccessEntry[];
   why?: string;
@@ -202,9 +233,15 @@ function update(
   change: (state: FileState) => { json: Json; entries: AccessEntry[] } | WriteResult,
 ): WriteResult {
   for (let attempt = 0; attempt < 5; attempt++) {
-    const path = target(file);
+    const where = locate(file);
+    if ("status" in where && where.status === "unreadable")
+      return { status: "unreadable", entries: [], why: where.why };
+    const path = "path" in where ? where.path : file;
     const before = stamp(path);
     const state = readAccessFile(path);
+    if (state.status === "unreadable") return { status: "unreadable", entries: [], why: state.why };
+    // An existing file whose stamp cannot be taken is not "unchanged": try again.
+    if (state.status !== "missing" && before === null) continue;
     const next = change(state);
     if ("status" in next) return next;
     if (!next.entries.length) return { status: "unchanged", entries: [] };
@@ -215,7 +252,14 @@ function update(
     writeFileSync(tmp, text, { mode: 0o600, flag: "wx" });
     try {
       accessHooks.beforeRename?.(path);
-      if (stamp(path) !== before) continue; // changed meanwhile: redo from its new content
+      // Changed meanwhile (or appeared, or cannot be stamped any more): redo from its new content.
+      const now = stamp(path);
+      if (now !== before || (state.status !== "missing" && now === null)) continue;
+      // A missing file stays missing up to the rename (a link that appeared is never replaced).
+      if (state.status === "missing") {
+        const again = locate(file);
+        if (!("status" in again) || again.status !== "missing") continue;
+      }
       renameSync(tmp, path);
     } finally {
       rmSync(tmp, { force: true });
@@ -232,7 +276,8 @@ function update(
  */
 export function mergeAccess(file: string, add: readonly AccessEntry[]): WriteResult {
   return update(file, (state) => {
-    if (state.status === "invalid") return { status: "invalid", entries: [], why: state.why };
+    if (state.status === "invalid" || state.status === "unreadable")
+      return { status: state.status, entries: [], why: state.why };
     const json: Json = state.status === "ok" ? structuredClone(state.json) : {};
     const added: AccessEntry[] = [];
     for (const e of add) {
@@ -255,7 +300,8 @@ export function mergeAccess(file: string, add: readonly AccessEntry[]): WriteRes
 /** Removes the given entries only (the CLI's remove); everything else stays. */
 export function removeAccess(file: string, drop: readonly AccessEntry[]): WriteResult {
   return update(file, (state) => {
-    if (state.status === "invalid") return { status: "invalid", entries: [], why: state.why };
+    if (state.status === "invalid" || state.status === "unreadable")
+      return { status: state.status, entries: [], why: state.why };
     if (state.status === "missing") return { status: "unchanged", entries: [] };
     const json = structuredClone(state.json);
     const removed: AccessEntry[] = [];
@@ -274,10 +320,12 @@ export function removeAccess(file: string, drop: readonly AccessEntry[]): WriteR
 
 /** Byte copy of an agent's file into a new folder (a desk in a new folder). */
 export function copyAccessFile(from: string, toFolder: string): boolean {
-  const src = target(from);
-  if (!existsSync(src)) return false;
+  const where = locate(from);
+  if (!("path" in where)) return false;
+  const src = where.path;
   const dest = accessFilePath(toFolder);
-  if (existsSync(dest)) return false;
+  // Only onto nothing: an existing or unreadable destination is never replaced.
+  if (readAccessFile(dest).status !== "missing" || existsSync(dest)) return false;
   mkdirSync(dirname(dest), { recursive: true });
   const tmp = `${dest}.tmp-${process.pid}`;
   writeFileSync(tmp, readFileSync(src), { mode: 0o600 });
@@ -347,7 +395,8 @@ export function syncDefaults(
   now = new Date().toISOString(),
 ): WriteResult {
   const before = readAccessFile(file);
-  if (before.status === "invalid") return { status: "invalid", entries: [], why: before.why };
+  if (before.status === "invalid" || before.status === "unreadable")
+    return { status: before.status, entries: [], why: before.why };
   if (before.status === "ok") {
     const known = new Set(book.grants.map((g) => g.entry));
     for (const e of before.entries)

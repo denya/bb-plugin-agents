@@ -239,6 +239,27 @@ export function isTainted(rt: Runtime, slug: string): boolean {
   return !!id && taintedBy.get(rt)?.get(slug) === id;
 }
 
+/**
+ * AGT-331 v3.1 (D-030): the running turn read someone else's text through
+ * agents_task_read or agents_recall (a peek already taints). Counts for
+ * agents_access_add only; other tools keep the taint rule above.
+ */
+const readOthersBy = new WeakMap<Runtime, Map<string, string>>();
+export function markReadOthers(rt: Runtime, slug: string): void {
+  const id = rt.store.get(slug)?.agent.frontDesk.turnEntryId;
+  if (!id) return;
+  let m = readOthersBy.get(rt);
+  if (!m) {
+    m = new Map();
+    readOthersBy.set(rt, m);
+  }
+  m.set(slug, id);
+}
+export function readOthersInTurn(rt: Runtime, slug: string): boolean {
+  const id = rt.store.get(slug)?.agent.frontDesk.turnEntryId;
+  return !!id && readOthersBy.get(rt)?.get(slug) === id;
+}
+
 /** Tests only: kept for callers; taint is per runtime now. */
 export function forgetTaint(): void {}
 

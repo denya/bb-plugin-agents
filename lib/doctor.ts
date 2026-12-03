@@ -76,7 +76,15 @@ export interface DoctorFacts {
     files?: Array<{ path: string; type: string; note: string; command: string }>;
   };
   /** AGT-331: per-agent access files (counts only: no names or paths). */
-  access?: { ok: number; missing: number; invalid: number; noFolder: number };
+  access?: {
+    ok: number;
+    missing: number;
+    invalid: number;
+    noFolder: number;
+    /** AGT-331 v3.3: files there but not readable (path redacted, error code). */
+    unreadable?: number;
+    unreadableFiles?: { path: string; why: string }[];
+  };
   logTail: string[];
 }
 
@@ -196,10 +204,13 @@ export function doctorText(f: DoctorFacts): string {
   // AGT-334: files are reported with the command to remove them; the plugin never does.
   for (const l of f.hookLeftovers.files ?? [])
     out.push(`  left in place: ${l.path} (${l.type}): ${l.note}. To remove: ${l.command}`);
-  if (f.access)
+  if (f.access) {
     out.push(
-      `access files: ${f.access.ok} ok · ${f.access.missing} missing${f.access.missing ? " (fix: doctor --fix)" : ""} · ${f.access.invalid} not JSON${f.access.invalid ? " (left as is; `bb agents access <slug> list` names the file)" : ""} · ${f.access.noFolder} without a folder yet`,
+      `access files: ${f.access.ok} ok · ${f.access.missing} missing${f.access.missing ? " (fix: doctor --fix)" : ""} · ${f.access.invalid} not JSON${f.access.invalid ? " (left as is; `bb agents access <slug> list` names the file)" : ""} · ${f.access.unreadable ?? 0} unreadable · ${f.access.noFolder} without a folder yet`,
     );
+    for (const u of f.access.unreadableFiles ?? [])
+      out.push(`  unreadable: ${u.path} (${u.why}); left as is, never replaced`);
+  }
   out.push("");
   out.push(`Recent plugin warnings (${f.logTail.length}):`);
   for (const l of f.logTail) out.push(`  ${l}`);
@@ -353,7 +364,14 @@ export async function doctorFacts(
   const bound = Object.keys(rt.store.bindings.threads);
   for (const id of bound) if ((await threadState(rt, id)) === "gone") missing += 1;
   const left = hookLeftovers(home);
-  const accessCounts = { ok: 0, missing: 0, invalid: 0, noFolder: 0 };
+  const accessCounts = {
+    ok: 0,
+    missing: 0,
+    invalid: 0,
+    noFolder: 0,
+    unreadable: 0,
+    unreadableFiles: [] as { path: string; why: string }[],
+  };
   for (const slug of rt.store.slugs()) {
     const a = rt.store.get(slug)?.agent;
     if (!a || a.archivedAt || a.deletedAt) continue;
@@ -361,7 +379,13 @@ export async function doctorFacts(
     if (v.state === "ok") accessCounts.ok += 1;
     else if (v.state === "missing") accessCounts.missing += 1;
     else if (v.state === "invalid") accessCounts.invalid += 1;
-    else accessCounts.noFolder += 1;
+    else if (v.state === "unreadable") {
+      accessCounts.unreadable += 1;
+      accessCounts.unreadableFiles.push({
+        path: redact(v.file ?? "", home),
+        why: v.why ?? "error",
+      });
+    } else accessCounts.noFolder += 1;
   }
   return {
     pluginVersion: await pluginVersion(),

@@ -165,7 +165,6 @@ test("11: wide or dangerous entries are rejected", () => {
     { kind: "allow" as const, value: "Bash(*)" },
     { kind: "allow" as const, value: "Bash(gh:*)" },
     { kind: "allow" as const, value: "mcp__gmail" },
-    { kind: "allow" as const, value: "mcp__gmail__send_message" },
     { kind: "mach" as const, value: "*" },
   ];
   for (const e of bad) expect(rejectEntry(normaliseEntry(e, home), home)).not.toBeNull();
@@ -174,6 +173,8 @@ test("11: wide or dangerous entries are rejected", () => {
     host("*.example.com"),
     { kind: "dir" as const, value: "~/Documents/Vault" },
     { kind: "allow" as const, value: "mcp__notes__search_notes" },
+    // AGT-331 v3.2: a name proves nothing; only the user's CLI writes allow rules.
+    { kind: "allow" as const, value: "mcp__gmail__send_message" },
     { kind: "mach" as const, value: "com.apple.trustd.agent" },
   ];
   for (const e of good) expect(rejectEntry(normaliseEntry(e, home), home)).toBeNull();
