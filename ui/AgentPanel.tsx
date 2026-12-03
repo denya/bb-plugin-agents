@@ -878,6 +878,71 @@ function AvatarAndName({ agent }: { agent: AgentSummary }) {
   );
 }
 
+function About({ slug }: { slug: string }) {
+  const { data: card, isLoading } = useRpcQuery({
+    contract: rpcContract,
+    method: "agents.card",
+    input: { slug },
+  });
+  if (!card)
+    return (
+      <p className="text-sm text-muted-foreground">{isLoading ? "Loading…" : "No agent found."}</p>
+    );
+  return (
+    <div className="min-w-0 space-y-3 break-words [overflow-wrap:anywhere]">
+      <Section title="Who">
+        <p className="text-sm">{card.who || "No instruction line yet."}</p>
+      </Section>
+      {card.regularly.length ? (
+        <Section title="Regularly">
+          <ul className="list-disc space-y-0.5 pl-5 text-sm">
+            {card.regularly.map((title) => (
+              <li key={title}>{title}</li>
+            ))}
+          </ul>
+        </Section>
+      ) : null}
+      {card.workingOn.length ? (
+        <Section title="Working on">
+          <ul className="list-disc space-y-0.5 pl-5 text-sm">
+            {card.workingOn.map((title) => (
+              <li key={title}>{title}</li>
+            ))}
+          </ul>
+        </Section>
+      ) : null}
+      <Section
+        title="Track record · 30 days"
+        hint={card.requests ? "Counts from retained requests." : undefined}
+      >
+        <p className="text-sm">
+          {card.requests} request{card.requests === 1 ? "" : "s"}
+        </p>
+        <dl className="space-y-1 text-sm">
+          {card.trackRecord.map((row) => (
+            <div key={row.asker} className="flex flex-wrap gap-x-2">
+              <dt className="font-medium">{row.asker}</dt>
+              <dd>
+                {row.done} done · {row.answered} answered · {row.returned} returned
+              </dd>
+            </div>
+          ))}
+        </dl>
+      </Section>
+      {card.notMine.length ? (
+        <Section title="Says “not mine”">
+          {card.notMine.map((row, i) => (
+            <p key={`${i}:${row.to}`} className="text-sm">
+              {row.to ? `Returned → ${row.to}` : "Returned without a suggestion"}
+            </p>
+          ))}
+        </Section>
+      ) : null}
+      <p className="text-xs text-muted-foreground">Read-only. Built from the agent’s work.</p>
+    </div>
+  );
+}
+
 function Instructions({ slug, name }: { slug: string; name: string }) {
   const rpc = useRpc<typeof rpcContract>();
   const q = useRpcQuery({
@@ -1940,6 +2005,7 @@ export function AgentTab({ subPath }: { subPath: string }) {
         </div>
       ) : null}
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
+        {part === "about" ? <About slug={slug} /> : null}
         {part === "files" ? <FilesPart slug={slug} /> : null}
         {part === "starred" ? <StarredPart slug={slug} /> : null}
         {part === "memory" ? (

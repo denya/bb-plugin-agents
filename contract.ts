@@ -2,6 +2,7 @@
 
 import { defineRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";
+import type { AgentCard } from "./lib/agentCard.ts";
 import type { forThreads, listForAgent } from "./lib/bindings.ts";
 import type { AgentSummary, TaskView } from "./lib/ops.ts";
 import type { artifactsList, NotesView, starsList } from "./lib/panel.ts";
@@ -152,6 +153,11 @@ export const rpcContract = defineRpcContract({
       })
       .strict(),
     output: ok,
+  },
+  "agents.card": {
+    input: z.object({ slug }).strict(),
+    output: json<AgentCard | null>(),
+    tags: ({ slug }) => ["agents", "sections", `chat:${slug}`, `routines:${slug}`, `tasks:${slug}`],
   },
   "agents.create": {
     input: z

@@ -1,3 +1,4 @@
+import type { Runtime } from "./runtime.ts";
 import type { Section } from "./types.ts";
 
 type Party = { slug: string; sectionId?: string | null };
@@ -53,4 +54,20 @@ export function canReach(from: Party, to: Party, rules: Rules): CircleDecision {
         allowed: false,
         reason: `Ask «${rules.name(receiver)}», the communicator for «${target.name}».`,
       };
+}
+
+export function circleDecision(
+  rt: Pick<Runtime, "store" | "settings">,
+  from: Party,
+  to: Party,
+): CircleDecision {
+  return canReach(from, to, {
+    sections: rt.store.sections.sections,
+    personalBot: rt.settings.personalBot,
+    name: (slug) => rt.store.get(slug)?.agent.name ?? slug,
+    isMember: (slug, sectionId) => {
+      const agent = rt.store.get(slug)?.agent;
+      return !!agent && !agent.archivedAt && agent.sectionId === sectionId;
+    },
+  });
 }
