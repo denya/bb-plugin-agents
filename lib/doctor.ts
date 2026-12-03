@@ -209,7 +209,7 @@ export function doctorText(f: DoctorFacts): string {
   return redact(out.join("\n"));
 }
 
-async function pluginVersion(): Promise<string | null> {
+export async function pluginVersion(): Promise<string | null> {
   const here = dirname(fileURLToPath(import.meta.url));
   for (const p of [join(here, "..", "package.json"), join(here, "package.json")]) {
     try {
@@ -476,7 +476,10 @@ export async function doctorFix(rt: Runtime, home = homedir()): Promise<string[]
   done.push(`wrote ${i} agent(s) and the thread bindings from memory`);
   // AGT-334 (D-028): only the old hook's settings entry goes, on the user's request even
   // after the one-shot; no file is deleted.
-  const h = removeHookEntry(home, rt.store.root, { force: true });
+  const h = removeHookEntry(home, rt.store.root, {
+    force: true,
+    version: (await pluginVersion()) ?? undefined,
+  });
   if (h.status === "removed" || h.status === "skipped" || h.status === "retry") done.push(h.text);
   // AGT-331: the add-only merge (never a rewrite) for every agent with a folder.
   let merged = 0;

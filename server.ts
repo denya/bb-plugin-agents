@@ -34,7 +34,7 @@ import {
 } from "./lib/cliMore.ts";
 import { runClock } from "./lib/clock.ts";
 import { deleteAgent, restoreAgent } from "./lib/deepArchive.ts";
-import { doctorFacts, doctorFix, doctorText } from "./lib/doctor.ts";
+import { doctorFacts, doctorFix, doctorText, pluginVersion } from "./lib/doctor.ts";
 import { ask, drainReturns, exchangeRefusal, requestTimers } from "./lib/exchange.ts";
 import { find } from "./lib/find.ts";
 import { Hindsight, parseHeaders } from "./lib/hindsight.ts";
@@ -2370,7 +2370,9 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         // AGT-324/AGT-334 (D-023, D-028): the plugin installs nothing into ~/.claude. Once
         // per install it takes out its old hook's settings entry, and only that: no file is
         // deleted, the file is edited in place. A marker in its own data makes it a one-shot.
-        const r = removeHookEntry(homedir(), store.root);
+        const r = removeHookEntry(homedir(), store.root, {
+          version: (await pluginVersion()) ?? undefined,
+        });
         if (r.status === "removed") bb.log.info(`startup: ${r.text}`);
         else if (r.status === "skipped" || r.status === "retry") bb.log.warn(`startup: ${r.text}`);
       } catch (err) {
