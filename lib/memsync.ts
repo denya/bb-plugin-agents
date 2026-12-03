@@ -5,6 +5,7 @@ import {
   type Hindsight,
   HindsightError,
   noteItem,
+  RECALL_TIMEOUT_MS,
   recallBlock,
   retractionItem,
 } from "./hindsight.ts";
@@ -199,8 +200,20 @@ export class MemorySync {
       return { ok: false, reason: "This agent has no topic tags; search with scope all." };
     try {
       return { ok: true, text: recallBlock(await this.hs.recall(query, tags)).slice(0, 4000) };
-    } catch {
-      return { ok: false, reason: "Shared memory can't be reached right now." };
+    } catch (err) {
+      return { ok: false, reason: recallFailure(err) };
     }
   }
+}
+
+/** AGT-328: why recall failed, in words the user can act on; no URL, header or token. */
+export function recallFailure(err: unknown): string {
+  if (!(err instanceof HindsightError)) return "Shared memory can't be reached right now.";
+  if (err.kind === "off") return "Shared memory is not set up.";
+  const tried = err.tries > 1 ? " (tried twice)" : "";
+  if (err.why === "timeout")
+    return `Shared memory did not answer in ${RECALL_TIMEOUT_MS / 1000} s${tried}.`;
+  if (err.why === "http") return `Shared memory answered HTTP ${err.status}${tried}.`;
+  if (err.why === "redirect") return "Shared memory answered with a redirect.";
+  return `Shared memory can't be reached: ${err.detail || "network error"}${tried}.`;
 }

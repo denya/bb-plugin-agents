@@ -69,6 +69,8 @@ export class Hindsight {
   state: HindsightState = "off";
   downSince: string | null = null;
   reason: string | null = null;
+  /** AGT-328: the pause before recall's one retry (tests set it to 0). */
+  retryDelayMs = 1_000;
 
   constructor(
     private readonly config: () => HindsightConfig,
@@ -126,26 +128,39 @@ export class Hindsight {
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      this.markDown(/redirect/i.test(msg) ? "the server answered with a redirect" : msg);
-      throw new HindsightError("down", msg);
+      const name = err instanceof Error ? err.name : "";
+      // AGT-328: the precise kind; never a URL, header or token in the detail.
+      const cause: HindsightCause =
+        name === "TimeoutError" || name === "AbortError"
+          ? "timeout"
+          : /redirect/i.test(msg)
+            ? "redirect"
+            : "network";
+      this.markDown(cause === "redirect" ? "the server answered with a redirect" : msg);
+      throw new HindsightError("down", msg, cause, null, cleanDetail(msg));
     }
     if (res.status >= 300 && res.status < 400) {
       this.markDown("the server answered with a redirect");
-      throw new HindsightError("down", "redirect");
+      throw new HindsightError("down", "redirect", "redirect");
     }
     if (res.status >= 500) {
       this.markDown(`HTTP ${res.status}`);
-      throw new HindsightError("down", `HTTP ${res.status}`);
+      throw new HindsightError("down", `HTTP ${res.status}`, "http", res.status);
     }
     // A refused credential is the connection's fault, not one note's: keep notes pending.
     if (res.status === 401 || res.status === 403) {
       this.markDown("the server refused the credentials");
-      throw new HindsightError("down", `HTTP ${res.status}`);
+      throw new HindsightError("down", `HTTP ${res.status}`, "http", res.status);
     }
     if (res.status >= 400) {
       this.markOk();
       const text = (await res.text().catch(() => "")).slice(0, 200);
-      throw new HindsightError("refused", `HTTP ${res.status}${text ? `: ${text}` : ""}`);
+      throw new HindsightError(
+        "refused",
+        `HTTP ${res.status}${text ? `: ${text}` : ""}`,
+        "http",
+        res.status,
+      );
     }
     this.markOk();
     return res.json().catch(() => ({}));
@@ -167,7 +182,24 @@ export class Hindsight {
   async recall(query: string, tags: string[]): Promise<RecallFact[]> {
     const body: Record<string, unknown> = { query, budget: "low", max_tokens: 1500 };
     if (tags.length) body.tag_groups = [{ tags, match: "any" }];
-    const res = (await this.call("/memories/recall", body, 8_000)) as { results?: unknown[] };
+    // AGT-328: 20 s, as writes; one retry after 1 s on a timeout, a network error or 502/503/504.
+    let res: { results?: unknown[] };
+    try {
+      res = (await this.call("/memories/recall", body, RECALL_TIMEOUT_MS)) as {
+        results?: unknown[];
+      };
+    } catch (err) {
+      if (!(err instanceof HindsightError) || !retryable(err)) throw err;
+      await new Promise((r) => setTimeout(r, this.retryDelayMs));
+      try {
+        res = (await this.call("/memories/recall", body, RECALL_TIMEOUT_MS)) as {
+          results?: unknown[];
+        };
+      } catch (again) {
+        if (again instanceof HindsightError) again.tries = 2;
+        throw again;
+      }
+    }
     const out: RecallFact[] = [];
     for (const r of res.results ?? []) {
       if (!r || typeof r !== "object") continue;
@@ -184,13 +216,39 @@ export class Hindsight {
   }
 }
 
+export type HindsightCause = "off" | "timeout" | "http" | "network" | "redirect";
+
 export class HindsightError extends Error {
+  /** AGT-328: how many times recall tried. */
+  tries = 1;
   constructor(
     readonly kind: "off" | "down" | "refused",
     message: string,
+    readonly why: HindsightCause = kind === "off" ? "off" : "network",
+    readonly status: number | null = null,
+    /** A network error's message without URLs, at most 80 characters. */
+    readonly detail: string = "",
   ) {
     super(message);
   }
+}
+
+export const RECALL_TIMEOUT_MS = 20_000;
+
+const retryable = (e: HindsightError) =>
+  e.why === "timeout" ||
+  e.why === "network" ||
+  (e.why === "http" && (e.status === 502 || e.status === 503 || e.status === 504));
+
+/** AGT-328: a network error's text for the user: no URL, host:port or token. */
+export function cleanDetail(msg: string): string {
+  return msg
+    .replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/gi, "the server")
+    .replace(/\b(?:bearer|token|key)[=:\s]+\S+/gi, "[hidden]")
+    .replace(/\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b/g, "the server")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 80);
 }
 
 // ----- documents -----------------------------------------------------

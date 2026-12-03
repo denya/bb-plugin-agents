@@ -1729,12 +1729,28 @@ export class Runtime {
     if (!rows) return true;
     let busy = false;
     for (const row of rows) {
-      const at = Number((row as { updatedAt?: unknown }).updatedAt ?? 0);
-      if (Number.isFinite(at) && at > 0 && Date.now() - at < STRANDED_MS) {
+      // AGT-297: judged by updatedAt, else createdAt; a row with neither waits a tick.
+      const r = row as { updatedAt?: unknown; createdAt?: unknown };
+      const upd = Number(r.updatedAt ?? 0);
+      const made =
+        typeof r.createdAt === "string" ? Date.parse(r.createdAt) : Number(r.createdAt ?? 0);
+      const at =
+        Number.isFinite(upd) && upd > 0 ? upd : Number.isFinite(made) && made > 0 ? made : 0;
+      if (!at || Date.now() - at < STRANDED_MS) {
         busy = true;
         continue;
       }
       const { user, wake } = this.findByQueued(slug, row);
+      // AGT-297: a row the plugin did not write (typed into the desk thread in BB)
+      // is the user's own: sent, never dropped.
+      if (!user && !wake) {
+        this.bb.log.warn(`${slug}: a stranded queued row the plugin did not write is sent now`);
+        await this.sdk.threads.queuedMessages
+          .send({ threadId, queuedMessageId: row.id, mode: "auto" })
+          .catch((err: unknown) => this.bb.log.warn(`stranded send: ${errMessage(err)}`));
+        busy = true;
+        continue;
+      }
       if (user && user.sender.kind === "user") {
         this.bb.log.warn(`${slug}: a stranded queued message of the user is sent now`);
         await this.sdk.threads.queuedMessages

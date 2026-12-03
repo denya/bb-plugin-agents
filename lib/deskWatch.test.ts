@@ -11,7 +11,7 @@ import {
   deskProblemText,
   diagnoseDesk,
 } from "./deskWatch.ts";
-import { fakeRuntime, userTurn } from "./fakes.ts";
+import { fakeRuntime, userTurn, waitFor } from "./fakes.ts";
 import type { NoticeEntry } from "./types.ts";
 
 const now = 10_000_000_000;
@@ -184,7 +184,8 @@ test("clean install: a lost session is replaced once and the message answered by
       turnEntryId: id,
     });
   await store.run("s", () => call(failed));
-  await new Promise((r) => setTimeout(r, 30));
+  // AGT-336: wait for the replacement itself, not a fixed 30 ms.
+  await waitFor(() => stopped.length >= 1 && spawned.length >= 1);
   expect(stopped).toEqual(["thr_fd"]);
   expect(spawned).toHaveLength(1);
   expect(store.view("s").some((e) => e.kind === "notice" && e.level === "error")).toBe(false);
@@ -236,6 +237,7 @@ test("not signed in: the error says where to sign in, and Retry starts a fresh s
 });
 
 test("the plugin start does not wait for BB's provider list", async () => {
+  let asked = false;
   let release: () => void = () => {};
   const { rt } = await fakeRuntime(
     {},
@@ -243,6 +245,7 @@ test("the plugin start does not wait for BB's provider list", async () => {
       providers: {
         list: () =>
           new Promise((r) => {
+            asked = true;
             release = () => r([{ id: "claude-code", available: true }]);
           }),
         models: async () => ({ models: [{ model: "m1", isDefault: true }] }),
@@ -254,9 +257,9 @@ test("the plugin start does not wait for BB's provider list", async () => {
   const t0 = Date.now();
   rt.refreshDeskInBackground(2, 10);
   expect(Date.now() - t0).toBeLessThan(50);
-  await new Promise((r) => setTimeout(r, 20));
+  await waitFor(() => asked);
   release();
-  await new Promise((r) => setTimeout(r, 20));
+  await waitFor(() => rt.settings.frontDeskProvider === "claude-code");
   expect(rt.settings.frontDeskProvider).toBe("claude-code");
   rt.dispose();
 });
@@ -281,7 +284,7 @@ test("a settings change during the start's provider lookup wins; one lookup in f
   rt.settings = { ...rt.settings, frontDeskProvider: "", frontDeskModel: "" };
   const a = rt.refreshDesk();
   const b = rt.refreshDesk();
-  await new Promise((r) => setTimeout(r, 20));
+  await waitFor(() => calls === 1);
   // The user picks a model while the lookup runs.
   rt.settings = { ...rt.settings, frontDeskProvider: "codex", frontDeskModel: "user-pick" };
   release();
