@@ -131,7 +131,7 @@ function ProbeBlock({
   };
   const paused = v.state === "paused";
   return (
-    <div className="mt-1 space-y-0.5 rounded-md border border-border px-2 py-1.5 text-xs text-muted-foreground">
+    <div className="mt-1 w-full space-y-0.5 rounded-md border border-border px-2 py-1.5 text-xs text-muted-foreground">
       <p className="flex flex-wrap items-center gap-x-2">
         <span className="font-medium text-foreground">Probe</span>
         <span>
@@ -162,7 +162,7 @@ function ProbeBlock({
       ) : null}
       <p>
         24 h: {v.day.checks} checks · {v.day.batches} batches · {v.day.runs} of {v.day.wakesPerDay}{" "}
-        runs{v.day.muted ? ` · ${v.day.muted} pokes muted` : ""}
+        runs{v.day.muted ? ` · ${v.day.muted} poke${v.day.muted === 1 ? "" : "s"} muted` : ""}
       </p>
       {v.gap ? (
         <p className="break-words">
@@ -177,13 +177,13 @@ function ProbeBlock({
             busy ||
             (!paused && v.state !== "active" && v.state !== "stale" && v.state !== "failing")
           }
-          className="rounded-md border border-border px-2 py-0.5 text-xs text-foreground hover:bg-state-hover disabled:opacity-50"
+          className={action}
           onClick={() => void toggle(!paused)}
         >
           {paused ? "Resume probe" : "Pause probe"}
         </button>
         {paused ? (
-          <label className="flex items-center gap-1">
+          <label className="flex items-center gap-1.5 max-md:pointer-coarse:min-h-10 max-md:pointer-coarse:text-sm">
             <input
               type="checkbox"
               checked={catchUp}
