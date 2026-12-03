@@ -38,7 +38,9 @@ stays fast and cheap however long the topic lives.
    one short question, ask a thread or another agent, find threads, folders
    and sessions and peek at them read-only, keep notes, recall shared memory
    when it is on, and manage routines. Anything that needs commands, files, the web or edits
-   is a worker's job.
+   is a worker's job. BB may still expose provider tools to the front desk.
+   The plugin declines native tool approval requests from its own desks.
+   Enforcing a tool allowlist before any call depends on BB session support.
 3. **Every message gets an answer.** A message from the user always gets its
    own turn and an answer, a pending state or a visible failure; a wake or a
    thread's reply with nothing new may pass silently. Messages that arrive

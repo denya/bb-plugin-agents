@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.9.2 — 2026-12-03
+
+- A front desk declines native provider tool approval requests instead of interrupting the user (AGT-314).
+
 ## 0.9.1 — 2026-12-03
 
 - A routine result with already-known source IDs stays visible when its report contains new text or attachments (AGT-228). Long replies stay queryable in full without growing the request log, and nested quotation marks stay within the source block (AGT-217).

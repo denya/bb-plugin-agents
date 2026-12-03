@@ -54,6 +54,27 @@ test("Security's card: an ACP card for the plugin's own agents_find in a desk is
   expect(notices()).toEqual([]);
 });
 
+test("AGT-314 native approvals are declined in the front desk and untouched in ordinary threads", async () => {
+  const { rt, resolves, notices } = await world();
+  const native = {
+    ...CARD,
+    payload: { ...CARD.payload, subject: { kind: "command", command: "pwd" } },
+  };
+  rt.onInteractionPending({ id: "thr_fd" } as never, native as never);
+  await rt.store.run("s", async () => undefined);
+  expect(resolves).toEqual([
+    {
+      threadId: "thr_fd",
+      interactionId: CARD.id,
+      resolution: { decision: "deny" },
+    },
+  ]);
+  expect(notices()).toEqual([]);
+  rt.onInteractionPending({ id: "thr_plain" } as never, native as never);
+  await rt.store.run("s", async () => undefined);
+  expect(resolves).toHaveLength(1);
+});
+
 test("the same in a worker thread: the work does not wait on the user", async () => {
   const { rt, resolves } = await world();
   const task = {
