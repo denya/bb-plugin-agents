@@ -13,6 +13,10 @@ root="$(git rev-parse --show-toplevel)"
 for v in $(env | sed -n 's/^\(GIT_[A-Z_]*\)=.*/\1/p'); do unset "$v"; done
 command -v bun >/dev/null 2>&1 || { echo "ci-local: bun is not on PATH" >&2; exit 1; }
 cd "$root"
+# The Bun that CI uses (.bun-version, read by setup-bun): a gate on another Bun is not CI's.
+want="$(tr -d ' \n' < .bun-version)"
+have="$(bun --version)"
+[ "$have" = "$want" ] || { echo "ci-local: bun $have, CI uses $want (.bun-version)" >&2; exit 1; }
 [ -d node_modules ] || bun install --frozen-lockfile
 echo "ci-local: privacy (tree)"
 bun scripts/privacy-guard.ts

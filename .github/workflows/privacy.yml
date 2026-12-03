@@ -10,14 +10,18 @@ on:
 permissions:
   contents: read
 jobs:
-  # Linux: tests that need macOS's case-insensitive file system skip themselves (lib/caseFs.ts).
+  # macOS, as the pre-push gate (owner 03.12): the plugin runs only on macOS and the
+  # protect hook folds paths as on its case-insensitive file system; on Linux seven
+  # hook tests failed that pass on every Mac (02.12–03.12).
   guard:
-    runs-on: ubuntu-latest
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0
       - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
       - name: Denylist
         env:
           PRIVATE_DENYLIST: ${{ secrets.PRIVATE_DENYLIST }}
@@ -27,6 +31,7 @@ jobs:
           echo "BB_AGENTS_PRIVATE_DENYLIST=$RUNNER_TEMP/denylist" >> "$GITHUB_ENV"
       - name: Install
         run: bun install --frozen-lockfile
-      # The same script the pre-push hook runs (privacy, lint, typecheck, tests).
+      # The same script the pre-push hook runs in a clean checkout of the pushed commit
+      # (privacy, lint, typecheck, tests).
       - name: Gate
         run: scripts/ci-local.sh

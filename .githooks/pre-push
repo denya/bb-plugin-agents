@@ -7,14 +7,24 @@
 command -v bun >/dev/null 2>&1 || { echo "privacy guard: bun is not on PATH" >&2; exit 1; }
 zero=0000000000000000000000000000000000000000
 refs=""
+shas=""
 while read -r local_ref local_sha remote_ref _; do
   [ "$local_sha" = "$zero" ] && continue
   case "$remote_ref" in *thr_*) echo "privacy guard: a BB thread id in ref name $remote_ref" >&2; exit 1 ;; esac
-  case "$local_ref" in refs/tags/*) refs="$refs $local_ref" ;; *) refs="$refs $local_sha" ;; esac
+  case "$local_ref" in
+    refs/tags/*) refs="$refs $local_ref"; shas="$shas $(git rev-parse "$local_sha^{commit}")" ;;
+    *) refs="$refs $local_sha"; shas="$shas $local_sha" ;;
+  esac
   refs="$refs --name=$remote_ref"
 done
 [ -z "$refs" ] && exit 0
-# The same gate as GitHub Actions (scripts/ci-local.sh): privacy, lint, typecheck,
-# tests. Never bypass it with --no-verify.
+root="$(git rev-parse --show-toplevel)"
 # shellcheck disable=SC2086
-exec "$(git rev-parse --show-toplevel)/scripts/ci-local.sh" --history $refs --not "--remotes=$1"
+bun "$root/scripts/privacy-guard.ts" --history $refs --not "--remotes=$1" || exit 1
+# The same gate as GitHub Actions, on a clean checkout of each pushed commit
+# (scripts/ci-clean.sh: bun install --frozen-lockfile, scripts/ci-local.sh).
+# Never bypass it with --no-verify.
+# shellcheck disable=SC2086
+for sha in $(printf '%s\n' $shas | sort -u); do
+  "$root/scripts/ci-clean.sh" "$sha" || exit 1
+done
