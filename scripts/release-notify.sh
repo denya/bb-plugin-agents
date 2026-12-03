@@ -1,12 +1,18 @@
 #!/bin/sh
-# AGT-225 (owner's request): after a release is pushed and tagged, tell the
-# team agent «PR» (site and release log) its version, tag and CHANGELOG section.
+# AGT-225, AGT-295 §3.9: after a release is pushed and tagged, say it is ready.
 #   scripts/release-notify.sh <version> [changelog]
-# Never fails the release: any problem is a warning on stderr and exit 0.
-# RELEASE_NOTIFY_AGENT names the agent (default PR); BB the bb command (tests).
+# By default no agent is asked (D-022/D-023: CEO is the hub and decides on PR);
+# the line goes to stdout and the release worker's result carries it to CEO.
+# RELEASE_NOTIFY_AGENT=<name> keeps the old ask of that agent (setups without a
+# hub). Never fails the release: any problem is a warning and exit 0.
+# BB is the bb command (tests).
 version=${1:-}
 changelog=${2:-CHANGELOG.md}
-agent=${RELEASE_NOTIFY_AGENT:-PR}
+if [ -z "${RELEASE_NOTIFY_AGENT:-}" ]; then
+  echo "Release $version (tag v$version): CHANGELOG section ready; CEO decides on PR."
+  exit 0
+fi
+agent=$RELEASE_NOTIFY_AGENT
 bb=${BB:-bb}
 warn() { echo "warning: release notify to «${agent}» skipped: $1" >&2; exit 0; }
 case "$agent" in

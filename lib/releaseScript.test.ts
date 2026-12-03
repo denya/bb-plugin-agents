@@ -38,7 +38,7 @@ const CHANGELOG = `# Changelog
 - Older.
 `;
 
-function run(bbBody: string, version = "0.4.6") {
+function run(bbBody: string, version = "0.4.6", agent: string | null = "PR") {
   const dir = mkdtempSync(join(tmpdir(), "relnotify-"));
   const log = join(dir, "args");
   const bb = join(dir, "bb");
@@ -46,7 +46,11 @@ function run(bbBody: string, version = "0.4.6") {
   writeFileSync(join(dir, "CHANGELOG.md"), CHANGELOG);
   const r = spawnSync("sh", [notify, version, join(dir, "CHANGELOG.md")], {
     encoding: "utf8",
-    env: { PATH: process.env.PATH ?? "/usr/bin:/bin", BB: bb },
+    env: {
+      PATH: process.env.PATH ?? "/usr/bin:/bin",
+      BB: bb,
+      ...(agent ? { RELEASE_NOTIFY_AGENT: agent } : {}),
+    },
   });
   let args = "";
   try {
@@ -55,7 +59,17 @@ function run(bbBody: string, version = "0.4.6") {
   return { ...r, args };
 }
 
-test("release-notify asks PR with version, tag and only that version's section", () => {
+// AGT-295 §3.9: no ask by default; CEO decides on PR from the release worker's result.
+test("without RELEASE_NOTIFY_AGENT the notify asks no one and prints the release line", () => {
+  const r = run("exit 0", "0.4.6", null);
+  expect(r.status).toBe(0);
+  expect(r.args).toBe("");
+  expect(r.stdout).toContain(
+    "Release 0.4.6 (tag v0.4.6): CHANGELOG section ready; CEO decides on PR.",
+  );
+});
+
+test("RELEASE_NOTIFY_AGENT=PR asks PR with version, tag and only that version's section", () => {
   const r = run("exit 0");
   expect(r.status).toBe(0);
   expect(r.args.split("\n").slice(0, 3)).toEqual(["agents", "ask", "PR"]);

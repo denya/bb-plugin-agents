@@ -3,7 +3,8 @@
 # checkout on a clean main whose package.json already holds the new version
 # and whose CHANGELOG has its section.
 #   scripts/release.sh            tag v<package.json version>, push, close cards,
-#                                 then notify the agent «PR» (scripts/release-notify.sh)
+#                                 then print the release line (scripts/release-notify.sh;
+#                                 RELEASE_NOTIFY_AGENT=<name> asks that agent instead)
 # Every AGT-<n> key named in the commits since the previous tag moves to Done.
 set -eu
 version=$(jq -r .version package.json)
@@ -38,5 +39,5 @@ for k in $keys; do
   esac
 done
 echo "released $tag = $sha (${prev:-start}..): $(echo $keys | wc -w | tr -d ' ') cards"
-# AGT-225: tell the team agent «PR»; a failed notify only warns.
+# AGT-225/AGT-295: the release line (or the opt-in ask); a failed notify only warns.
 sh "$(dirname "$0")/release-notify.sh" "$version" CHANGELOG.md || echo "warning: release notify failed" >&2
