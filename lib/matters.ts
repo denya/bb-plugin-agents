@@ -80,7 +80,7 @@ export function promoteToMatter(task: Task, now = new Date().toISOString()): boo
 }
 
 /** Why a matter goes on in a new thread (B-168 §7). */
-export type SuccessorWhy = "gone" | "full" | "provider" | "where";
+export type SuccessorWhy = "gone" | "full" | "provider" | "where" | "compact-failed";
 
 export function successorNote(why: SuccessorWhy): string {
   switch (why) {
@@ -91,7 +91,9 @@ export function successorNote(why: SuccessorWhy): string {
     case "provider":
       return "continued in a new thread (another model provider)";
     case "where":
-      return "continued in a new thread (another place)";
+      return "continued in a new thread (another folder)";
+    case "compact-failed":
+      return "continued in a new thread (compacting the old one failed)";
   }
 }
 

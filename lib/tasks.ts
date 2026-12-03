@@ -598,8 +598,9 @@ export async function startTask(
   let prevChain: string[] | undefined;
   if (key) {
     const known = findMatter(record.tasks.tasks, key);
+    const size: { used?: number; window?: number } = {};
     const why = known
-      ? await successorReason(rt, known, args, record.agent.frontDesk.turnPick)
+      ? await successorReason(rt, known, args, record.agent.frontDesk.turnPick, size)
       : null;
     if (known && why === "archived") {
       // §8: the owner archived the matter's thread: the matter is closed there,
@@ -610,24 +611,53 @@ export async function startTask(
     const closed = known && why === "archived" ? known : lastClosedMatter(record.tasks.tasks, key);
     if (closed?.matter)
       prevChain = [...(closed.matter.prev ?? []), ...(closed.threadId ? [closed.threadId] : [])];
-    if (known && why && why !== "archived") return startSuccessor(rt, slug, known, args, why);
-    if (known && !why) {
-      const out = await tellTask(rt, slug, {
-        ref: known.ref,
-        message: args.brief,
-        mode: "queue",
-        authorised: args.authorised,
-        attachments: args.attachments,
-        sources: args.sources,
-        wake: args.wake,
-        ...(args.chain ? { chain: true } : {}),
-        matterUse: true,
-      });
+    if (known && why && why !== "archived" && why !== "full")
+      return startSuccessor(rt, slug, known, args, why);
+    if (known && (!why || why === "full")) {
+      // AGT-339 (D-032): a long thread is compacted in place, in the same send.
+      const compact = why === "full";
+      const tokens = `${size.used ?? "?"} of ${size.window ?? "?"} tokens`;
+      if (compact)
+        await rt.store.appendLog(
+          slug,
+          `«${known.title}»: compacting thread ${known.threadId} before the next use (${tokens})`,
+        );
+      // D-029: a use without the browser on a browser matter keeps the thread and lets the place go.
+      const dropBrowser = !args.computer && !!known.computer;
+      let out: { state: string; note?: string };
+      try {
+        out = await tellTask(rt, slug, {
+          ref: known.ref,
+          message: dropBrowser
+            ? `${args.brief}\n\nThis use does not need the browser: leave it alone.`
+            : args.brief,
+          mode: "queue",
+          authorised: args.authorised,
+          attachments: args.attachments,
+          sources: args.sources,
+          wake: args.wake,
+          ...(args.chain ? { chain: true } : {}),
+          ...(args.computer ? { computer: true } : {}),
+          ...(compact ? { compactFirst: true } : {}),
+          matterUse: true,
+        });
+      } catch (err) {
+        if (!(err instanceof CompactFailed)) throw err;
+        await rt.store.appendLog(
+          slug,
+          `«${known.title}»: compacting thread ${known.threadId} failed (${tokens}): ${err.message.slice(0, 200)}`,
+        );
+        return startSuccessor(rt, slug, known, args, "compact-failed");
+      }
+      if (dropBrowser) {
+        delete known.computer;
+        await rt.store.saveTasks(slug);
+      }
       return {
         ref: known.ref,
         state: out.state,
         note: [
-          `Continued matter «${known.matter.title}» (${known.ref}) in its own thread.`,
+          `Continued matter «${known.matter.title}» (${known.ref}) in its own thread${compact ? ", compacted first" : ""}.`,
           out.note,
         ]
           .filter(Boolean)
@@ -933,6 +963,8 @@ async function tellTaskInner(
     chain?: boolean | undefined;
     /** AGT-330: the worker also gets this agent's own browser (no-op when it has it). */
     computer?: boolean | undefined;
+    /** AGT-339: BB compacts the thread before this message (a long matter thread). */
+    compactFirst?: boolean | undefined;
   },
 ): Promise<{ state: string; note?: string }> {
   // Approvals travel on a follow-up only from the user's own message, never from a
@@ -1090,6 +1122,7 @@ async function tellTaskInner(
     grant();
     setChain();
     holdTell(rt, slug, task, text, files);
+    if (args.compactFirst && task.pendingTell) task.pendingTell.compactFirst = true;
     task.lastInstruction = args.message;
     task.lastInstructionAt = new Date().toISOString();
     await rt.store.saveTasks(slug);
@@ -1097,6 +1130,7 @@ async function tellTaskInner(
     return { state: task.state, note: HELD_NOTE };
   }
   // A follow-up held earlier goes first, in the same send.
+  const heldCompact = task.pendingTell?.compactFirst;
   ({ text, files } = withHeld(task, text, files));
   // Every send names the model, because a model passed once stays the
   // thread's model. A pick on the worker's provider applies to this follow-up only.
@@ -1109,15 +1143,23 @@ async function tellTaskInner(
     usePick ? pick.model : task.model,
     rt.settings.workerPermissionMode,
   );
-  await rt.sdk.threads.send({
-    threadId: task.threadId,
-    mode: args.mode === "steer" ? "steer-if-active" : "queue-if-active",
-    model: usePick ? pick.model : task.model,
-    ...((usePick ? pick.reasoning : task.reasoning)
-      ? { reasoningLevel: (usePick ? pick.reasoning : task.reasoning) as string }
-      : {}),
-    input: [{ type: "text", text, mentions: [] }, ...files],
-  });
+  const compactFirst = !!args.compactFirst || !!heldCompact;
+  try {
+    await rt.sdk.threads.send({
+      threadId: task.threadId,
+      mode: args.mode === "steer" ? "steer-if-active" : "queue-if-active",
+      model: usePick ? pick.model : task.model,
+      ...((usePick ? pick.reasoning : task.reasoning)
+        ? { reasoningLevel: (usePick ? pick.reasoning : task.reasoning) as string }
+        : {}),
+      ...(compactFirst ? { compactFirst: true as const } : {}),
+      input: [{ type: "text", text, mentions: [] }, ...files],
+    });
+  } catch (err) {
+    // AGT-339: the matter goes on in a successor when compaction fails.
+    if (compactFirst) throw new CompactFailed(errMessage(err));
+    throw err;
+  }
   // Stored only once the worker has it: a failed send leaves nothing to carry on.
   grant();
   setChain();
@@ -1151,6 +1193,9 @@ function userTurn(rt: Runtime, slug: string): boolean {
 function atLimit(rt: Runtime, slug: string): boolean {
   return rt.liveCount(slug) >= rt.maxWorkersFor(slug);
 }
+
+/** AGT-339: the send that was to compact a matter's thread first failed. */
+export class CompactFailed extends Error {}
 
 export const HELD_NOTE =
   "This agent's workers are at its limit: the follow-up waits and reaches the worker when a slot frees. Tell the user it waits, not that it was sent.";
@@ -1224,6 +1269,7 @@ export async function deliverHeld(rt: Runtime, slug: string, task: Task): Promis
       mode: "queue-if-active",
       model: task.model,
       ...(task.reasoning ? { reasoningLevel: task.reasoning } : {}),
+      ...(p.compactFirst ? { compactFirst: true as const } : {}),
       input: [{ type: "text", text: p.text, mentions: [] }, ...p.files],
     });
   } catch (err) {
@@ -1905,6 +1951,8 @@ export async function successorReason(
   known: Task,
   args: StartArgs,
   pick: { provider: string } | null,
+  /** AGT-339: filled with the thread's used tokens and window, when BB reports them. */
+  size: { used?: number; window?: number } = {},
 ): Promise<SuccessorWhy | "archived" | null> {
   const threadId = known.threadId;
   if (!threadId) return null;
@@ -1919,16 +1967,28 @@ export async function successorReason(
   if (thread.archivedAt) return "archived";
   const provider = pick?.provider ?? args.provider;
   if (provider && provider !== known.provider) return "provider";
-  if (Boolean(args.computer) !== Boolean(known.computer)) return "where";
+  // AGT-339 (D-032): a browser change is no reason: the use goes on in the same thread.
   if (args.where.mode !== "scratch" && JSON.stringify(args.where) !== JSON.stringify(known.where))
     return "where";
-  let ctx: { usage?: { usedTokens?: number } | null } | null = null;
+  type Ctx = {
+    usage?: {
+      usedTokens?: number;
+      modelContextWindow?: number;
+      snapshot?: { contextWindowTokens?: number };
+    } | null;
+  };
+  let ctx: Ctx | null = null;
   try {
-    ctx = await rt.sdk.threads.context({ threadId });
+    ctx = (await rt.sdk.threads.context({ threadId })) as Ctx;
   } catch {
     ctx = null;
   }
   const used = ctx?.usage?.usedTokens;
+  const window = ctx?.usage?.modelContextWindow ?? ctx?.usage?.snapshot?.contextWindowTokens;
+  if (typeof used === "number") size.used = used;
+  if (typeof window === "number" && window > 0) size.window = window;
+  // «Full» (compacted in place, AGT-339) against the worker's own window.
+  if (typeof used === "number" && size.window) return used / size.window >= 0.8 ? "full" : null;
   if (typeof used === "number") return used >= rt.settings.resetAtTokens ? "full" : null;
   // BB gives no token count for this thread: a long-used one counts as full.
   return known.revision >= 12 ? "full" : null;

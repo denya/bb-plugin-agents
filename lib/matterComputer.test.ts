@@ -94,24 +94,21 @@ async function finishedMatter(w: Awaited<ReturnType<typeof world>>, computer: bo
   return task;
 }
 
-test("AGT-330 A: a matter started without computer, a use with computer → successor bound to the browser", async () => {
+test("AGT-330 A (AGT-339, D-032): a matter started without computer, a use with computer → same thread, place bound", async () => {
   const w = await world(true);
   const task = await finishedMatter(w, false);
   expect(task.computer).toBeUndefined();
   const out = await startTask(w.rt, "s", start("Booking prices", { computer: true }));
   expect(out.ref).toBe(task.ref);
-  await waitFor(() => task.threadId === "thr_w2");
+  expect(task.threadId).toBe("thr_w1");
+  expect(w.spawned).toHaveLength(1);
   expect(task.computer).toEqual({ place: "agent-s" });
-  expect(task.matter?.prev).toEqual(["thr_w1"]);
-  expect(task.brief).toContain("Browser: you have this agent's own place");
-  expect(task.brief).toContain("You now have the browser");
-  const methods = w.calls.map((c) => c.method);
-  expect(methods).toContain("owner_prebind");
+  expect(task.matter?.prev).toBeUndefined();
   expect(w.calls.find((c) => c.method === "owner_bind_thread")?.input).toMatchObject({
     key: "s",
-    threadId: "thr_w2",
+    threadId: "thr_w1",
   });
-  expect(w.spawned[1]?.input[0]?.text).toContain("Browser: you have this agent's own place");
+  expect(w.sends.at(-1)?.input[0]?.text).toContain("Browser: you have this agent's own place");
 });
 
 test("AGT-330 B: the same with no VM plugin → plain refusal, no successor, record unchanged", async () => {
@@ -125,14 +122,15 @@ test("AGT-330 B: the same with no VM plugin → plain refusal, no successor, rec
   expect(w.spawned).toHaveLength(1);
 });
 
-test("AGT-330 C: a browser matter used without computer → successor without the browser, no bind", async () => {
+test("AGT-330 C (AGT-339, D-032): a browser matter used without computer → same thread, the place let go, no bind", async () => {
   const w = await world(true);
   const task = await finishedMatter(w, true);
   expect(task.computer).toEqual({ place: "agent-s" });
   await startTask(w.rt, "s", start("Write the summary"));
-  await waitFor(() => task.threadId === "thr_w2");
+  expect(task.threadId).toBe("thr_w1");
+  expect(w.spawned).toHaveLength(1);
   expect(task.computer).toBeUndefined();
-  expect(task.brief).not.toContain("Browser: you have");
+  expect(w.sends.at(-1)?.input[0]?.text).toContain("This use does not need the browser");
   expect(w.calls.map((c) => c.method)).not.toContain("owner_bind_thread");
   expect(w.calls.map((c) => c.method)).not.toContain("owner_prebind");
 });
