@@ -9,8 +9,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { defineCli } from "@get-bb/plugin-sdk";
 import { accessFilePath, mergeAccess, readAccessFile } from "./access.ts";
-import { forgetTaint, markTainted } from "./ask.ts";
-import { moreCommands, USER_WORDS_REFUSED, userApprovedChange } from "./cliMore.ts";
+import { grantAccess } from "./accessGrant.ts";
+import { forgetTaint, markReadOthers, markTainted } from "./ask.ts";
+import {
+  moreCommands,
+  refuseFromAgentWork,
+  USER_WORDS_REFUSED,
+  userApprovedChange,
+} from "./cliMore.ts";
 import { fakeRuntime, startTurn, userTurn } from "./fakes.ts";
 import { updateAgent } from "./ops.ts";
 import { newAgentJson } from "./store.ts";
@@ -239,4 +245,79 @@ test("14: plugin-wide commands stay owner-only, words or not", async () => {
     threadId: `thr_${CHIEF}`,
   } as never);
   expect(r.exitCode).not.toBe(0);
+});
+
+// AGT-349 (D-040): Security's findings on v0.5.21.
+/** A worker of `slug` started by the user's own message in its chat (or by nothing). */
+async function ownWorker(store: St, slug: string, text: string | null) {
+  const turn = text ? await userTurn(store, slug, text) : null;
+  store.require(slug).tasks.tasks.push({
+    ref: "t_own001",
+    title: "work",
+    state: "running",
+    revision: 1,
+    threadId: `thr_${slug}_w`,
+    turn,
+  } as never);
+  return `thr_${slug}_w`;
+}
+
+test("D-040 1, 8: a super delegate's worker changes access only with proof; settings keep the old exit", async () => {
+  const w = await world();
+  const thr = await ownWorker(w.store, CHIEF, null);
+  const r = await run(w, thr);
+  expect(`${r.stdout}${r.stderr}`).toContain(USER_WORDS_REFUSED);
+  for (const kind of [
+    ["host", "x.example.com"],
+    ["dir", "/home-of/user/x"],
+  ]) {
+    const h = await w.cli.run(["access", T, "add", ...kind], {
+      signal: new AbortController().signal,
+      threadId: thr,
+    } as never);
+    expect(`${h.stdout}${h.stderr}`).toContain(USER_WORDS_REFUSED);
+  }
+  expect(allows(w.file)).toEqual([]);
+  // 8: other per-agent commands keep the super delegate's exit (D-039).
+  await expect(refuseFromAgentWork(w.rt, thr, "An agent's settings", T)).resolves.toBeUndefined();
+});
+
+test("D-040 2, 5: the user's-command fallback gives no access; CEO's worker with the user's words does", async () => {
+  const w = await world();
+  // OTHER is no delegate of T: its worker started by the user's message passed before.
+  const thr = await ownWorker(w.store, OTHER, SAID);
+  const r = await run(w, thr);
+  expect(`${r.stdout}${r.stderr}`).toContain(USER_WORDS_REFUSED);
+  expect(allows(w.file)).toEqual([]);
+  // CEO's worker, started by the user's message in CEO's chat, with those words.
+  const w2 = await world();
+  const thr2 = await ownWorker(w2.store, CHIEF, SAID);
+  expect((await run(w2, thr2, ["--user-words", WORDS])).exitCode).toBe(0);
+  const list = await w2.cli.run(["access", T, "list"], { signal: new AbortController().signal });
+  expect(list.stdout).toContain("(user-words, ");
+});
+
+test("D-040 4: a desk turn that read a result or memory cannot change access, words or not", async () => {
+  const w = await world();
+  await userTurn(w.store, T, SAID);
+  markReadOthers(w.rt, T);
+  expect(userApprovedChange(w.rt, `thr_${T}`, T, WORDS)).toBeNull();
+  expect(userApprovedChange(w.rt, `thr_${T}`, T)).toBeNull();
+  const r = await run(w, `thr_${T}`, ["--user-words", WORDS]);
+  expect(`${r.stdout}${r.stderr}`).toContain(USER_WORDS_REFUSED);
+  expect(allows(w.file)).toEqual([]);
+});
+
+test("D-040 7: grantAccess refuses the cli source from a plugin thread", async () => {
+  const w = await world();
+  await expect(
+    w.rt.store.run(T, () =>
+      grantAccess(w.rt, T, { hosts: ["x.example.com"], reason: "x" }, "cli", `thr_${T}`),
+    ),
+  ).rejects.toThrow(/proven word/);
+  // The user's own terminal (no thread) still writes.
+  const ok = await w.rt.store.run(T, () =>
+    grantAccess(w.rt, T, { hosts: ["x.example.com"], reason: "x" }, "cli"),
+  );
+  expect(ok.added).toHaveLength(1);
 });

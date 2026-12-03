@@ -21,6 +21,7 @@ import { isTainted, readOthersInTurn } from "./ask.ts";
 import { superDelegateOfTurn, userQuotedForNote, userSourceOfTurn } from "./delegate.ts";
 import { turnEntry, turnOrigin, userCommandTurn } from "./exchange.ts";
 import { addNote } from "./notes.ts";
+import { pluginThread } from "./routines.ts";
 import type { Runtime } from "./runtime.ts";
 import { notesLimitOf } from "./types.ts";
 
@@ -76,7 +77,13 @@ export async function grantAccess(
   slug: string,
   input: GrantInput,
   source: "user-named" | "cli" | "recipe" | "user-turn" | "user-words" | "relay",
+  // AGT-349 (D-040): the CLI caller's thread; `cli` from a plugin thread is refused.
+  fromThread?: string,
 ): Promise<GrantOutcome> {
+  if (source === "cli" && fromThread && pluginThread(rt, fromThread))
+    throw new Error(
+      "From an agent's thread, access changes only on the user's proven word (their own turn, --user-words or a relay).",
+    );
   const file = accessFileOf(rt, slug);
   if (!file)
     throw new Error(
