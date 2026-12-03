@@ -52,6 +52,7 @@ import {
   type ProbeArgs,
   probeSourcesHealth,
   probeView,
+  recordProbeSent,
   setProbeApproval,
   setProbePause,
 } from "./probes.ts";
@@ -1795,6 +1796,46 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
     }),
     // AGT-360 (D-044): pause is open to anyone (stopping harms nothing, R23);
     // resume and start need the user: their terminal, or their proven word.
+    "probe sent": cliCommand({
+      summary: "Record the exact message id returned by an approved Telegram or WhatsApp send",
+      positionals: [
+        {
+          name: "scope",
+          description: "Source scope, tg:<archive path> or wa:<messages.db path>",
+          required: true,
+        },
+        { name: "chat", description: "Telegram chat id or WhatsApp JID", required: true },
+        {
+          name: "message",
+          description: "Message id returned by the outbound connector",
+          required: true,
+        },
+      ],
+      run: async ({ positionals }, ctx) => {
+        const found = workerTaskOf(rt, ctx.threadId);
+        if (!found)
+          throw new PluginCliError("Only the worker can record its outbound receipt.", {
+            code: "not_a_worker",
+          });
+        try {
+          await rt.store.run(found.slug, () =>
+            recordProbeSent(
+              rt,
+              found.slug,
+              found.task,
+              positionals.scope,
+              positionals.chat,
+              positionals.message,
+            ),
+          );
+        } catch (err) {
+          throw new PluginCliError(err instanceof Error ? err.message : String(err), {
+            code: "probe_refused",
+          });
+        }
+        return out(false, { ok: true }, "Outbound receipt recorded.");
+      },
+    }),
     "probe pause": cliCommand({
       summary:
         "Pause one routine's probe: nothing is read or started from its chats; scheduled runs go on",

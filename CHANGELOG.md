@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.6.1 — 2026-12-03
+
+- Telegram and WhatsApp probes that include your messages keep the ones you write during a run (AGT-354). An approved outbound task can record the message ID its connector returned to keep that exact message, in that account, from waking another run.
+
 ## 0.6.0 — 2026-12-03
 
 - Telegram probes can use an agent-local watch list or watch private chats with an exclusion list (AGT-368). Routines shows the list and the number of chats selected in its archive, plus any invalid, missing, or excess IDs. The classifier still uses the approval for that archive.

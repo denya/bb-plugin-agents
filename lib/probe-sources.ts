@@ -316,11 +316,6 @@ export interface ReadState {
   seen: ReadonlySet<string>;
   /** Telegram rows dated at or before this were read by a settled run. */
   coveredUntil: string | null;
-  /**
-   * AGT-354: the user's own rows dated at or before this never wake a run: the
-   * last settled run may have written them from the user's account.
-   */
-  ownUntil?: string | null | undefined;
   agentDir?: string;
   /** Baseline for newly discovered private chats after a prior successful check. */
   lastReadAt?: string;
@@ -352,7 +347,6 @@ async function readWa(
        WHERE (${after})${s.includeOwner ? "" : " AND is_from_me = 0"} AND CAST(strftime('%s', timestamp) AS INTEGER) > ${since}
        ORDER BY rowid LIMIT ${MAX_ROWS})`,
   );
-  const ownUntil = st.ownUntil ? Date.parse(st.ownUntil) : Number.NEGATIVE_INFINITY;
   const out: SourceRead = { max: {}, fresh: [], covered: {} };
   for (const row of rows) {
     const key = chatKey(s, String(row.c));
@@ -360,8 +354,6 @@ async function readWa(
     else if (!st.seen.has(`${row.c}|${row.id}`)) {
       const mine = Number(row.o ?? 0) === 1;
       const at = secAt(row.t);
-      // AGT-354: the user's own row a settled run may have sent never wakes the next one.
-      if (mine && (at.at === undefined || at.at <= ownUntil)) continue;
       out.fresh.push({
         key,
         id: `${row.c}|${row.id}`,
@@ -501,7 +493,6 @@ async function readTg(
        WHERE ${fresh}${s.includeOwner ? "" : " AND coalesce(is_outgoing, 0) = 0"} ORDER BY message_id LIMIT ${MAX_ROWS})`,
   );
   const until = st.coveredUntil ? Date.parse(st.coveredUntil) : Number.NEGATIVE_INFINITY;
-  const ownUntil = st.ownUntil ? Date.parse(st.ownUntil) : Number.NEGATIVE_INFINITY;
   for (const row of rows) {
     const key = chatKey(s, String(row.c));
     if (row.k === "max") {
@@ -509,10 +500,9 @@ async function readTg(
       continue;
     }
     const at = Date.parse(String(row.d));
-    // Read ahead by the run through Telegram MCP before the archive had it; or
-    // (AGT-354) the user's own row the last settled run may have sent.
+    // The live Telegram stream covers incoming messages only.
     const own = Number(row.o ?? 0) === 1;
-    if ((Number.isFinite(at) && at <= until) || (own && (!Number.isFinite(at) || at <= ownUntil))) {
+    if (!own && Number.isFinite(at) && at <= until) {
       const prev = Number(out.covered[key] ?? 0);
       out.covered[key] = String(Math.max(prev, Number(row.r)));
     } else {
