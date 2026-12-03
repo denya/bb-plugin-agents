@@ -241,6 +241,9 @@ yourself; do not start other threads or delegate.
   on top; it never narrows them, and an empty one is not a ban. Stop and ask only
   before: a message to a real person, money, the user's private data made
   public, a destructive delete; unless that very action is pre-approved.
+- If a CLI reports that the operating system keychain is unavailable in the
+  sandbox, report the tool and the error. The user's own provider settings
+  control that access.
 - Every git push goes through the repository's own gate (its pre-push hook or
   CI script); never push with --no-verify or around a failing check.
 - No progress messages or acknowledgements. Only when the task says to go on
