@@ -23,7 +23,7 @@ import {
   sweepProbes,
 } from "./probes.ts";
 import { MINUTE } from "./routine-time.ts";
-import { saveRoutine, settleRun } from "./routines.ts";
+import { bindProbe, saveRoutine, settleRun } from "./routines.ts";
 import type { Runtime } from "./runtime.ts";
 import type { Task, UserEntry } from "./types.ts";
 
@@ -33,6 +33,16 @@ afterEach(() => setSystemTime());
 
 async function setup() {
   const briefs: string[] = [];
+  const queued = [
+    {
+      id: "q-user",
+      origin: "app",
+      content: [
+        { type: "text", text: "A follow-up" },
+        { type: "localFile", path: "/tmp/example.pdf" },
+      ],
+    },
+  ];
   const f = await fakeRuntime(
     {
       spawn: async (a: { input: Array<{ text?: string }> }) => {
@@ -44,11 +54,19 @@ async function setup() {
         environmentId: null,
         projectId: "proj_personal",
         status: "active",
+        parentThreadId: threadId === "thr_child01" ? "thr_worker1" : null,
       }),
       archive: async () => ({}),
       send: async () => ({}),
       stop: async () => ({}),
-      queuedMessages: { list: async () => [], delete: async () => ({}) },
+      queuedMessages: {
+        list: async () => queued,
+        delete: async ({ queuedMessageId }: { queuedMessageId: string }) => {
+          const index = queued.findIndex((q) => q.id === queuedMessageId);
+          if (index >= 0) queued.splice(index, 1);
+          return {};
+        },
+      },
     },
     {
       providers: {
@@ -101,7 +119,7 @@ async function setup() {
   // Messages settle at once; nothing holds a run in these tests.
   p.settleSeconds = 0;
   p.ownerQuietMinutes = 0;
-  return { ...f, wa, briefs, p, routineId: out.id };
+  return { ...f, wa, briefs, p, queued, routineId: out.id };
 }
 
 type W = Awaited<ReturnType<typeof setup>>;
@@ -240,6 +258,42 @@ test("the global stop stops a running probe run; its cursor does not move", asyn
   expect(await stopAllProbes(w.rt)).toBe(1);
   expect(["stopped", "closed"]).toContain(run.state);
   expect(JSON.stringify(w.p.cursor)).toBe(before);
+  expect(w.queued).toEqual([
+    {
+      id: "q-user",
+      origin: "app",
+      content: [
+        { type: "text", text: "A follow-up" },
+        { type: "localFile", path: "/tmp/example.pdf" },
+      ],
+    },
+  ]);
+});
+
+test("global stop blocks queued probe runs at drain, including after reload", async () => {
+  const w = await setup();
+  w.wa.add("s1", A, T0 + MINUTE);
+  await sweepProbes(w.rt, T0 + 2 * MINUTE);
+  const record = w.store.require("s");
+  const live = record.tasks.tasks.find((t) => t.routine?.probe);
+  if (!live?.routine) throw new Error("expected a live probe");
+  const probe: Task = { ...live, ref: "t_probe2", threadId: null, state: "queued" };
+  const { probe: _probe, ...scheduled } = live.routine;
+  const cron: Task = {
+    ...probe,
+    ref: "t_cron22",
+    routine: scheduled,
+  };
+  record.tasks.tasks.push(probe, cron);
+  w.rt.settings = { ...w.rt.settings, probesStopped: true };
+  await w.rt.drain("s");
+  expect(w.briefs).toHaveLength(2);
+  expect(probe.state).toBe("queued");
+  expect(cron.state).toBe("running");
+  expect(await stopAllProbes(w.rt)).toBe(2);
+  expect(probe.state).toBe("stopped");
+  expect(cron.state).toBe("running");
+  expect(w.briefs).toHaveLength(2);
 });
 
 test("pause survives a reload; the view renders from the file with every reader failing", async () => {
@@ -279,6 +333,9 @@ test("who: pause from a plugin thread is allowed; resume from one needs the user
   const refused = await run(["probe", "resume", "Buyers", "--agent", "s"], "thr_worker1");
   expect(refused.exitCode).not.toBe(0);
   expect(w.p.paused).not.toBeNull();
+  const child = await run(["probe", "resume", "Buyers", "--agent", "s"], "thr_child01");
+  expect(child.exitCode).not.toBe(0);
+  expect(w.p.paused).not.toBeNull();
   // The owner's own terminal (no thread).
   expect((await run(["probe", "resume", "Buyers", "--agent", "s"])).exitCode).toBe(0);
   expect(w.p.paused ?? null).toBeNull();
@@ -290,8 +347,34 @@ test("who: pause from a plugin thread is allowed; resume from one needs the user
   expect(w.rt.settings.probesStopped).toBe(true);
   expect((await run(["probes", "start"], "thr_worker1")).exitCode).not.toBe(0);
   expect(w.rt.settings.probesStopped).toBe(true);
+  expect((await run(["probes", "start"], "thr_child01")).exitCode).not.toBe(0);
+  expect(w.rt.settings.probesStopped).toBe(true);
   expect((await run(["probes", "start"])).exitCode).toBe(0);
   expect(w.rt.settings.probesStopped).toBe(false);
+});
+
+test("a detached probe retains its routine's pause when a worker binds it again", async () => {
+  const w = await setup();
+  await setProbePause(w.rt, "s", "Buyers", true, { by: "user" }, T0);
+  await bindProbe(w.rt, "s", { routine: "Buyers", probe: null }, T0);
+  const detached = parseProbesFile(JSON.stringify(await loadProbes(w.rt, "s")));
+  expect(detached?.detachedPauses?.[w.routineId]).toEqual(w.p.paused ?? undefined);
+  w.wa.add("paused1", A, T0 + MINUTE);
+  const box = counting();
+  try {
+    await bindProbe(
+      w.rt,
+      "s",
+      { routine: "Buyers", probe: { sources: [{ kind: "wa-db", jids: [A] }] } },
+      T0 + MINUTE,
+    );
+    await sweepProbes(w.rt, T0 + 2 * MINUTE);
+    expect(probeView(w.rt, "s", w.routineId)?.state).toBe("paused");
+    expect(box.reads).toBe(0);
+    expect(w.briefs).toHaveLength(0);
+  } finally {
+    box.restore();
+  }
 });
 
 void ({} as Runtime);

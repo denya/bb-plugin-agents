@@ -607,7 +607,7 @@ export async function saveRoutine(
       );
   }
   // The probe is checked and read once before anything is stored: a bad source refuses the save.
-  const plan = args.probe ? await planProbe(rt, args.probe, now, slug) : null;
+  const plan = args.probe ? await planProbe(rt, args.probe, now, slug, args.id) : null;
   const out = (await storeRoutine(rt, slug, args, now, "chat")) as SaveResult;
   if ("needsConfirmation" in out) return out;
   if (args.delegate) await recordDelegation(rt, slug, out.id, args.delegate);
@@ -641,7 +641,7 @@ export async function bindProbe(
     return { id: r.id, title: r.title, probe: "removed" };
   }
   // Checked and read once before anything is stored: a bad source refuses the bind.
-  const plan = await planProbe(rt, args.probe, now, slug);
+  const plan = await planProbe(rt, args.probe, now, slug, r.id);
   return { id: r.id, title: r.title, probe: await storeProbe(rt, slug, r.id, plan, now) };
 }
 

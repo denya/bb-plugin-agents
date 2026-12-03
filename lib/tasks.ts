@@ -1377,7 +1377,7 @@ export async function stopTask(
   rt: Runtime,
   slug: string,
   ref: string,
-  opts: { keepOthersRows?: boolean } = {},
+  opts: { keepOthersRows?: boolean; keepQueue?: boolean } = {},
 ): Promise<{ state: string; kept?: string[] }> {
   const task = requireTask(rt, slug, ref);
   // A stop ends a standing order, also between its runs (lib/chain.ts).
@@ -1410,7 +1410,9 @@ export async function stopTask(
   }
   if (!task.threadId || !isLive(task)) return { state: task.state };
   const threadId = task.threadId;
-  const queued = await rt.sdk.threads.queuedMessages.list({ threadId }).catch(() => []);
+  const queued = opts.keepQueue
+    ? []
+    : await rt.sdk.threads.queuedMessages.list({ threadId }).catch(() => []);
   const kept: string[] = [];
   for (const q of queued) {
     if (opts.keepOthersRows && !isOwnQueuedRow(rt, q)) {
