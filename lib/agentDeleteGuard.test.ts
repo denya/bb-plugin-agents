@@ -73,3 +73,10 @@ test("a second delete of the same slug is agent_not_found and changes nothing", 
   expect(`${again.stdout ?? ""}${again.stderr ?? ""}`).toContain("agent_not_found");
   expect(store.deleted()).toEqual(["sandbox-0"]);
 });
+
+test("one argument with several slugs on separate lines (zsh $LIST) deletes each", async () => {
+  const { store, run } = await world(3);
+  const del = await run(["delete", "sandbox-0\nsandbox-1 sandbox-2"], "thr_w");
+  expect(del.exitCode).toBe(0);
+  expect(store.deleted().sort()).toEqual(["sandbox-0", "sandbox-1", "sandbox-2"]);
+});

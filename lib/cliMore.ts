@@ -1406,7 +1406,9 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
       ],
       options: { json },
       run: async ({ positionals, options }) => {
-        const res = await deleteAgents(rt, positionals.slugs.map(String));
+        // zsh passes an unquoted $LIST as one argument: split it (slugs have no spaces).
+        const slugs = positionals.slugs.flatMap((a) => String(a).split(/\s+/).filter(Boolean));
+        const res = await deleteAgents(rt, slugs);
         if (res.refused.length)
           throw new PluginCliError(
             `Nothing deleted. ${res.refused.length} cannot be deleted: ${res.refused.map((r) => `${r.slug} (${r.reason})`).join(", ")}.`,
