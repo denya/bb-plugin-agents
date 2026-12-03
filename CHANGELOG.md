@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.9.0 — 2026-12-03
+
+- Local metrics rotate by UTC month. Stats read across the months in their date range, and closed months stay recoverable (AGT-242).
+
 ## 0.8.1 — 2026-12-03
 
 - Probe classifiers stay off until BB can start them without tools or write access, including in shadow mode. Existing probe routines continue to run as before (AGT-353).

@@ -1,6 +1,6 @@
 // B-172: the local metrics log: counts and codes only, a broken line skipped.
 import { expect, test } from "bun:test";
-import { appendFile, mkdtemp, readFile } from "node:fs/promises";
+import { appendFile, mkdtemp, readFile, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { METRICS_FILE, metric, readStats, statsText } from "./metrics.ts";
@@ -178,4 +178,37 @@ test("B-034: desk turns by kind with their tokens", async () => {
     output: 400,
   });
   expect(statsText(s)).toContain("- wake silent: 2 turns, 98000 / 100000 / 10 / 40");
+});
+
+test("metrics close a month without losing any rows and a 40-day query reads both files", async () => {
+  const root = await mkdtemp(join(tmpdir(), "metrics-"));
+  const active = join(root, METRICS_FILE);
+  const event = { kind: "start", role: "worker" } as const;
+  const before = Date.parse("2026-03-31T23:59Z");
+  const after = Date.parse("2026-04-01T00:01Z");
+  await metric(root, "s", event, undefined, before);
+  await appendFile(active, "broken row\n");
+  const previous = await readFile(active, "utf8");
+  await Promise.all([
+    metric(root, "s", event, undefined, after),
+    metric(root, "s", event, undefined, after),
+  ]);
+  expect(await readFile(join(root, "metrics-2026-03.jsonl"), "utf8")).toBe(previous);
+  expect((await readFile(active, "utf8")).trim().split("\n")).toHaveLength(2);
+  expect(await readStats(root, 40, after)).toMatchObject({ lines: 3, broken: 1 });
+});
+
+test("rotation keeps the active log if an archive name already points to it by symlink", async () => {
+  const root = await mkdtemp(join(tmpdir(), "metrics-"));
+  const active = join(root, METRICS_FILE);
+  const warnings: string[] = [];
+  const event = { kind: "start", role: "worker" } as const;
+  const jan = Date.parse("2026-01-31T23:59Z");
+  const feb = Date.parse("2026-02-01T00:01Z");
+  await metric(root, "s", event, undefined, jan);
+  await symlink(METRICS_FILE, join(root, "metrics-2026-01.jsonl"));
+  await metric(root, "s", event, (warning) => warnings.push(warning), feb);
+  expect(warnings).toHaveLength(1);
+  expect((await readFile(active, "utf8")).trim().split("\n")).toHaveLength(2);
+  expect(await readStats(root, 40, feb)).toMatchObject({ lines: 2, broken: 0 });
 });

@@ -1391,11 +1391,12 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
               ? rt.store.slugs().map((slug) => [slug, rt.store.require(slug).agent.name] as const)
               : rt.store.sections.sections.map(({ id, name }) => [id, name] as const),
           );
+          const now = Date.now();
           const grouped = tokenStats(
-            await readMetricsText(rt.store.root),
+            await readMetricsText(rt.store.root, now - days * 86_400_000),
             by,
             names,
-            Date.now(),
+            now,
             days,
           );
           return out(options.json, grouped, tokenStatsText(grouped));

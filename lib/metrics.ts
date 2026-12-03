@@ -3,7 +3,8 @@
  * folder; counts, sizes and reason codes only, never message text, never
  * sent anywhere. `bb agents stats` reads it.
  */
-import { appendFile, readFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { link, lstat, open, readdir, readFile, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { sha256 } from "./ids.ts";
 import type { RefusalCode } from "./toolGate.ts";
@@ -106,6 +107,92 @@ export type MetricLine = MetricEvent & { at: string; slug: string };
 export const METRICS_FILE = "metrics.jsonl";
 
 /** Appends one line; a failure is logged, never thrown. */
+const ARCHIVE_NAME = /^metrics-(\d{4}-\d{2})\.jsonl$/;
+
+interface MetricsWriter {
+  month?: string;
+  tail: Promise<unknown>;
+}
+
+const writers = new Map<string, MetricsWriter>();
+
+function withMetricsFile<T>(root: string, run: (writer: MetricsWriter) => Promise<T>): Promise<T> {
+  const writer = writers.get(root) ?? { tail: Promise.resolve() };
+  writers.set(root, writer);
+  const next = writer.tail.then(() => run(writer));
+  writer.tail = next.catch(() => undefined);
+  return next;
+}
+
+async function readFileIfPresent(path: string): Promise<string> {
+  try {
+    return await readFile(path, {
+      encoding: "utf8",
+      flag: constants.O_RDONLY | constants.O_NOFOLLOW,
+    });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return "";
+    throw error;
+  }
+}
+
+function lastMonth(text: string): string | undefined {
+  for (const raw of text.split("\n").reverse()) {
+    if (!raw.trim()) continue;
+    try {
+      const row = JSON.parse(raw) as MetricLine | null;
+      if (row && typeof row.at === "string" && Number.isFinite(Date.parse(row.at)))
+        return new Date(row.at).toISOString().slice(0, 7);
+    } catch {
+      // Malformed rows are preserved in their original file.
+    }
+  }
+}
+
+async function rotateMetrics(path: string, archive: string): Promise<void> {
+  const active = await lstat(path);
+  if (!active.isFile()) throw new Error("The active metrics log is not a regular file.");
+  try {
+    // An exclusive link keeps the active log recoverable if the process stops here.
+    await link(path, archive);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    const prior = await lstat(archive);
+    if (!prior.isFile() || active.ino !== prior.ino || active.dev !== prior.dev) throw error;
+  }
+  await unlink(path);
+}
+
+function appendMetric(
+  root: string,
+  line: MetricLine,
+  warn: (message: string) => void,
+): Promise<void> {
+  return withMetricsFile(root, async (writer) => {
+    const path = join(root, METRICS_FILE);
+    const month = line.at.slice(0, 7);
+    writer.month ??= lastMonth(await readFileIfPresent(path)) ?? month;
+    if (writer.month < month) {
+      // A file already bearing that name stays intact. The active log remains usable.
+      await rotateMetrics(path, join(root, `metrics-${writer.month}.jsonl`)).catch((error) =>
+        warn(`metrics rotation: ${String(error)}`),
+      );
+      writer.month = month;
+    }
+    const target = writer.month === month ? path : join(root, `metrics-${month}.jsonl`);
+    const file = await open(
+      target,
+      constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND | constants.O_NOFOLLOW,
+      0o600,
+    );
+    try {
+      await file.appendFile(`${JSON.stringify(line)}\n`);
+    } finally {
+      await file.close();
+    }
+  });
+}
+
 export function metric(
   root: string,
   slug: string,
@@ -114,9 +201,7 @@ export function metric(
   now = Date.now(),
 ): Promise<void> {
   const line: MetricLine = { at: new Date(now).toISOString(), slug, ...ev };
-  return appendFile(join(root, METRICS_FILE), `${JSON.stringify(line)}\n`).catch((e) =>
-    warn(`metrics: ${String(e)}`),
-  );
+  return appendMetric(root, line, warn).catch((e) => warn(`metrics: ${String(e)}`));
 }
 
 export class WorkerTurnMetrics {
@@ -138,7 +223,7 @@ export class WorkerTurnMetrics {
       seen.add(ev.turnId);
       try {
         const line: MetricLine = { at: new Date().toISOString(), slug, ...ev };
-        await appendFile(join(this.root, METRICS_FILE), `${JSON.stringify(line)}\n`);
+        await appendMetric(this.root, line, this.warn);
       } catch (error) {
         seen.delete(ev.turnId);
         throw error;
@@ -150,10 +235,7 @@ export class WorkerTurnMetrics {
 
   private async load(): Promise<Set<string>> {
     const ids = new Set<string>();
-    const text = await readFile(join(this.root, METRICS_FILE), "utf8").catch((error) => {
-      if (error.code === "ENOENT") return "";
-      throw error;
-    });
+    const text = await readMetricFiles(this.root);
     for (const raw of text.split("\n")) {
       if (!raw.trim()) continue;
       try {
@@ -245,13 +327,43 @@ const newProbeStats = (): ProbeStats => ({
   cost: {},
 });
 
-export function readMetricsText(root: string): Promise<string> {
-  return readFile(join(root, METRICS_FILE), "utf8").catch(() => "");
+function readMetricFiles(root: string, since?: number): Promise<string> {
+  return withMetricsFile(root, async () => {
+    const after = since === undefined ? "" : new Date(since).toISOString().slice(0, 7);
+    const known = await readdir(root).catch((error) => {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+      throw error;
+    });
+    const files = known.filter((name) => {
+      const month = ARCHIVE_NAME.exec(name)?.[1];
+      return month && month >= after;
+    });
+    files.push(METRICS_FILE);
+    const texts = [];
+    const seen = new Set<string>();
+    for (const name of files) {
+      const path = join(root, name);
+      const file = await lstat(path).catch((error) => {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+        throw error;
+      });
+      if (!file?.isFile()) continue;
+      const id = `${file.dev}:${file.ino}`;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      texts.push(await readFileIfPresent(path));
+    }
+    return texts.join("\n");
+  });
+}
+
+export function readMetricsText(root: string, since?: number): Promise<string> {
+  return readMetricFiles(root, since).catch(() => "");
 }
 
 export async function readStats(root: string, days = 7, now = Date.now()): Promise<Stats> {
-  const text = await readMetricsText(root);
   const since = now - days * 86_400_000;
+  const text = await readMetricsText(root, since);
   const s: Stats = {
     days,
     lines: 0,
