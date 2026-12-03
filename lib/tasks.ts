@@ -56,6 +56,7 @@ import { addNote, notesUsed, removeNote, replaceNote } from "./notes.ts";
 import { pauseReason } from "./pause.ts";
 import { pluginTeamLine, syncSessionMode } from "./permission.ts";
 import { loadProbes } from "./probes.ts";
+import { settleQueuedTells } from "./queuedTells.ts";
 import { isRoutedOpen, takeBack } from "./route.ts";
 import { routineBornWake } from "./routines.ts";
 import {
@@ -919,7 +920,7 @@ export async function tellTask(
 }
 
 const NOT_STEERED =
-  "Queued, not steered: only the user, the asker of this work or an urgent CEO request steers.";
+  "Queued, not steered: only the user (also relayed in their own words), the asker of this work or an urgent CEO request steers. The work's line in the chat shows the waiting message.";
 
 /** AGT-295: the downgrade note of a tellTask call, keyed by its args object. */
 const steerNotes = new WeakMap<object, string>();
@@ -933,6 +934,11 @@ export function maySteer(rt: Runtime, slug: string, task: Task): boolean {
   const x = e.sender.exchange;
   // The asker of this work, correcting or stopping it.
   if (task.exchange && x.asker === task.exchange.asker) return true;
+  // AGT-370 (D-046): the user's own message, relayed. The plugin quoted it from
+  // the asker's running turn, which the user started, and nothing outside was
+  // read in that turn: the user's word, so it steers like the user's own.
+  if (e.sender.userSource && !e.sender.userSourceWork && x.origin === "user" && !x.tainted)
+    return true;
   // An urgent request of the agent's delegate or super delegate (CEO).
   if (e.sender.urgent && x.asker !== slug) {
     const a = rt.store.require(slug).agent;
@@ -1176,6 +1182,8 @@ async function tellTaskInner(
     );
   task.lastInstruction = args.message;
   task.lastInstructionAt = new Date().toISOString();
+  // AGT-370: a queued follow-up is visible on the work's line, read from BB's queue.
+  if (args.mode === "queue") await settleQueuedTells(rt, slug, task, false);
   await markRevived(rt, slug, task);
   await rt.store.saveTasks(slug);
   return pick && !usePick

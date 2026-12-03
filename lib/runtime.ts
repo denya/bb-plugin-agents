@@ -93,6 +93,7 @@ import {
   sendQuestion,
 } from "./questionRoute.ts";
 import { newQuestionId, questionsToSettle, type ToSettle } from "./questions.ts";
+import { settleQueuedTells } from "./queuedTells.ts";
 import { readOnlyCommand, readOnlyTool } from "./readOnlyCommand.ts";
 import { quoteOf, replyLine, turnOfKeys, turnWork, workOf } from "./reply.ts";
 import { isLive as requestLive } from "./requestLife.ts";
@@ -5486,6 +5487,8 @@ export class Runtime {
       if (Date.now() - last < this.denialCheckMs) return;
       this.lastDenialCheck.set(thread.id, Date.now());
       this.queue(info.slug, () => this.checkDenials(info.slug, task));
+      // AGT-370: a delivered follow-up leaves the line with BB's next event.
+      if (task.queuedTells) this.queue(info.slug, () => settleQueuedTells(this, info.slug, task));
       return;
     }
     if (task?.state !== "needs_you" || !task.needsYou) return;
@@ -5747,6 +5750,10 @@ export class Runtime {
       if (!task.threadId || task.state === "closed") continue;
       await this.processThread(slug, task.threadId);
     }
+    // AGT-370: what waits in a running worker's BB queue shows on its line.
+    for (const task of record.tasks.tasks)
+      if (task.threadId && (task.queuedTells || task.state === "running"))
+        await settleQueuedTells(this, slug, task).catch(() => false);
     // B-146: running work that is gone, in error, idle without a result or silent.
     notes.push(...(await this.watchTasks(slug)));
     // Routed messages repeat the same search from their intentSeq.

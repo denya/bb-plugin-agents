@@ -874,6 +874,8 @@ export interface TaskView {
   matter?: { title: string; shown: boolean } | null;
   /** AGT-353: a probe run the classifier decided: its card offers «Not relevant». */
   probeRun?: boolean;
+  /** AGT-370: follow-ups waiting in BB's queue behind the running turn. */
+  queued?: { count: number; since: string; text: string } | null;
   /** A routed message into the user's thread. */
   routed: {
     threadId: string;
@@ -910,6 +912,7 @@ export function tasksList(rt: Runtime, slug: string): TaskView[] {
     modelLabel: t.modelLabel,
     modelSource: t.modelSource ?? null,
     recoveryNote: OPEN_STATES.includes(t.state) ? (t.recoveryNote ?? null) : null,
+    queued: OPEN_STATES.includes(t.state) ? (t.queuedTells ?? null) : null,
     whereLabel: whereLabel(t, (id) => rt.projectName(id)),
     createdAt: t.createdAt,
     startedAt: t.startedAt,

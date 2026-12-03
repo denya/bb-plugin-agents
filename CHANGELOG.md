@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+## 0.6.0 — 2026-12-03
+
+- Telegram probes can use an agent-local watch list or watch private chats with an exclusion list (AGT-368). Routines shows the list and the number of chats selected in its archive, plus any invalid, missing, or excess IDs. The classifier still uses the approval for that archive.
+
+## 0.5.33 — 2026-12-03
+
+- Your words reach a running worker at once, even through another agent (AGT-370, D-046). When an agent passes on your own message to a worker that is busy (for example the CEO telling Dev Team «the answers are in the cards» because you asked it to), the message now goes into the worker's current turn instead of waiting until that turn ends. A message passed on without your words, or after the agent read someone else's text, still waits.
+- What waits for a worker is visible. A message queued behind a worker's running turn shows on the work's line in the chat («1 message waits for its current step») and goes away when the worker gets it. A new «working now» bar above the message box lists the agent's running work with its model and time, on a phone too, so it no longer scrolls away; tap a line to open the work.
+
 ## 0.5.29 — 2026-12-03
 
 - Each probe source shows its own health in Routines (AGT-368): «cannot read since …» or «stale since …» with the reason, next to the source it concerns. It is kept on disk, so it shows after a reload and while probes are stopped, without reading anything. Inside, the four source kinds (Telegram, WhatsApp, Gmail, inbox) now sit behind one adapter table (D-043).
