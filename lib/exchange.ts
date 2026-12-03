@@ -20,7 +20,7 @@ import {
   type Verdict,
   verdictOf,
 } from "./cardComment.ts";
-import { canReach } from "./circles.ts";
+import { circleDecision } from "./circles.ts";
 import {
   delegateOfTurn,
   delegatesOf,
@@ -1052,15 +1052,7 @@ export async function ask(
         };
       }
       if (!isSandbox(from, rt.store.get(from))) {
-        const reach = canReach(me, other, {
-          sections: rt.store.sections.sections,
-          personalBot: rt.settings.personalBot,
-          name: (slug) => nameOfSlug(rt, slug),
-          isMember: (slug, sectionId) => {
-            const agent = rt.store.get(slug)?.agent;
-            return !!agent && !agent.archivedAt && agent.sectionId === sectionId;
-          },
-        });
+        const reach = circleDecision(rt, me, other);
         if (!reach.allowed) {
           if (enforcing) return { refused: reach.reason };
           const kind = opts.handoff ? "handoff" : "ask";
