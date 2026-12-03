@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.6.6 — 2026-12-03
+
+- Agents check each other's topic before passing on work (AGT-258). A receiving agent can return an off-topic request once, with a reason and an optional suggestion, before starting work on it.
+
 ## 0.6.5 — 2026-12-03
 
 - The welcome agent uses plainer wording, and an authentication failure shows a sign-in link and Retry in the chat's language (AGT-307). Quiet routine results and chat sender labels also use English, Russian, or Spanish.

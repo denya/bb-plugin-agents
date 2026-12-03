@@ -50,6 +50,7 @@ import {
 } from "./requestLife.ts";
 import { delegatedSave } from "./routines.ts";
 import { expandPath, isSandbox, type Runtime } from "./runtime.ts";
+import { scrub } from "./scrub.ts";
 import { runText } from "./turnRun.ts";
 import type {
   ExchangeItem,
@@ -787,8 +788,9 @@ export function workerSent(
 }
 
 export interface AskArgs {
-  agent: string;
+  agent?: string | undefined;
   request: string;
+  notMine?: boolean | undefined;
   about?: string | undefined;
   wake?: boolean | undefined;
   /** AGT-231: a piece of the user's earlier message in the asker's chat to quote. */
@@ -862,6 +864,49 @@ export function userMessageWith(
   };
 }
 
+async function returnOffTopic(
+  rt: Runtime,
+  from: string,
+  reason: string,
+  target: string | undefined,
+  now: number,
+): Promise<{ state: "sent"; note: string } | { refused: string }> {
+  // Read the receiver's turn first; resolve the request in its owner's queue.
+  const source = await rt.store.run(from, async () => {
+    const entry = turnEntry(rt, from);
+    return entry?.sender.kind === "agent" && !entry.sender.returnOf ? entry.sender.exchange : null;
+  });
+  const closed = {
+    refused: "Use notMine only while answering an open request that you have not taken on.",
+  };
+  if (!source || source.asker === from || !rt.store.get(source.asker)) return closed;
+  const to = target ? findAgent(rt, target) : null;
+  if (
+    target &&
+    (!to ||
+      to === from ||
+      rt.store.get(to)?.agent.archivedAt ||
+      isSandbox(from, rt.store.get(from)) !== isSandbox(to, rt.store.get(to)))
+  )
+    return { refused: "That agent cannot take this request. Return it without an agent." };
+  return rt.store.run(source.asker, async () => {
+    const request = rt.store.require(source.asker).exchanges.items.find((x) => x.id === source.id);
+    const took = rt.store.get(from)?.tasks.tasks.some((task) => task.exchange?.id === source.id);
+    if (!request || request.to !== from || request.state !== "sent" || took) return closed;
+    await applyEvent(
+      rt,
+      source.asker,
+      source.id,
+      { type: "redirect", ...(to ? { to } : {}) },
+      {
+        now,
+        detail: scrub(reason).replace(/\s+/g, " ").trim().slice(0, 300),
+      },
+    );
+    return { state: "sent" as const, note: "Request returned to the asking agent." };
+  });
+}
+
 /** agents_ask. Outside the queues; takes the asker's, then the receiver's. */
 export async function ask(
   rt: Runtime,
@@ -876,6 +921,13 @@ export async function ask(
   { state: "sent" | "merged" | "deferred"; note?: string } | { refused: string; fault?: true }
 > {
   const now = opts.now ?? Date.now();
+  if (args.notMine) {
+    if (opts.direct || opts.worker || opts.handoff)
+      return { refused: "Only the agent answering an open request can return it as off-topic." };
+    if (!args.request.trim()) return { refused: "Give a short reason when returning the request." };
+    return returnOffTopic(rt, from, args.request, args.agent, now);
+  }
+  if (!args.agent?.trim()) return { refused: "Name the agent you want to ask." };
   const to = findAgent(rt, args.agent);
   // AGT-295 §3.1: explicit, or inherited from the work; never guessed from text.
   const inherit = opts.worker ?? opts.handoff;

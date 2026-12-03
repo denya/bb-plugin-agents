@@ -62,8 +62,8 @@ export type RequestEvent =
   | { type: "accept" }
   /** Row 4: the receiver's answer. */
   | { type: "answer" }
-  /** Row 5 / 13: the receiver tried to ask a third agent `to`. */
-  | { type: "redirect"; to: string }
+  /** Row 5 / 13: the receiver returned the request, optionally suggesting another agent. */
+  | { type: "redirect"; to?: string }
   /** Row 6: the timer's reminder. */
   | { type: "nudge" }
   /** Rows 7 and 12: `due` passed. */
@@ -175,13 +175,13 @@ export function step(
           return { item, effects: [{ kind: "deliver", key, wake: false }] };
         case "redirect": {
           if (!sent) return { item, effects: [{ kind: "keep", key }] };
-          const spent = item.visited.includes(event.to);
+          const spent = event.to !== undefined && item.visited.includes(event.to);
           const reason: ReturnReason = spent ? "redirect-spent" : "redirect";
           const r = resolve(item, "returned", reason, now, key, [
             { kind: "metric", key: `${key}:redirect`, metric: { ev: "redirect" } },
-            { kind: "return", key, reason, ...(spent ? {} : { pointer: event.to }) },
+            { kind: "return", key, reason, ...(!spent && event.to ? { pointer: event.to } : {}) },
           ]);
-          if (!spent) r.item.pointer = event.to;
+          if (!spent && event.to) r.item.pointer = event.to;
           return r;
         }
         case "nudge":
