@@ -425,7 +425,10 @@ export function digestable(e: UserEntry): boolean {
 /** One desk turn for held returns: a list, then each in full; oldest first. */
 function agentDigest(rt: Runtime, entries: UserEntry[]): string {
   const name = (s: string) => rt.store.get(s)?.agent.name ?? s;
-  const rows = [...entries].sort((a, b) => a.ts.localeCompare(b.ts));
+  // AGT-333 §5: urgent card pings first, then oldest first.
+  const urgent = (e: UserEntry) =>
+    e.sender.kind === "agent" && e.sender.ping?.endsWith(":urgent") ? 0 : 1;
+  const rows = [...entries].sort((a, b) => urgent(a) - urgent(b) || a.ts.localeCompare(b.ts));
   const from = (e: UserEntry) => (e.sender.kind === "agent" ? e.sender.slug : "");
   const what = (e: UserEntry) =>
     e.sender.kind === "agent" && e.sender.returnOf?.kind === "answer"

@@ -213,7 +213,8 @@ test("2 results before the asker reads: 2 comments in §3.5 format, 1 ping; a re
   expect(comments[0]?.body).toMatch(/\nref: x_[^/]+\/t_s1\/1$/);
   expect(comments[1]?.body.split("\n")[0]).toBe("VERDICT: info");
   expect(w.inbox).toHaveLength(1);
-  expect(w.inbox?.[0]?.text).toContain("Card AGT-295: comment by «Security»");
+  // AGT-333: a changes result is urgent; the later plain result does not replace it.
+  expect(w.inbox?.[0]?.text).toContain("Card AGT-295: «Security» — CHANGES. 1. [major] a.ts:1 — x");
   // A replay of the first return posts nothing new.
   await rt.store.run(SEC, () =>
     returnFor(rt, SEC, {
@@ -345,4 +346,175 @@ test("no cap text tells an agent to stop", async () => {
   const src = await readFile(new URL("./exchange.ts", import.meta.url), "utf8");
   expect(src).not.toContain("Then stop.");
   expect(src).not.toContain("capRefusal");
+});
+
+// AGT-333: the AGT-330 replay (03.12 12:57:48 comment, 12:58:05 result, verbatim).
+const AGT330_COMMENT = `VERDICT: NOT OK — Agents 1b4db166, VM af3603b
+
+1. bb-plugin-agents/lib/hookCleanup.ts:111 · critical · Startup cleanup can permanently delete user-owned data · If settings.json resolves to the legacy backup, startup deletes the active settings file. A directory at an expected file path is also removed recursively. · Preserve the resolved active settings target and unlink only verified legacy files. Preserve unknown directory contents.
+2. bb-plugin-vm/vm/broker/src/download.test.ts:9 · critical · The VM release tree retains private school-chat attachment identifiers from 48c7b28, already present at the range base · Public source distribution would expose the private object paths and chat identifiers even with a dummy signature. Remote visibility was not verified. · Use synthetic fixtures and check whether any existing refs exposed the original paths before publishing.`;
+const AGT330_RESULT = `CEO запросил полный аудит изменений к 0.5.19 в Agents (\`1b4db166\`) и VM (\`af3603b\`). В AGT-330 опубликован один комментарий **VERDICT: NOT OK**, ID \`01M8XZQ0RZ53TBE284FE9R16DN\`.
+
+- **Критично, \`lib/hookCleanup.ts:111\`.** Очистка при запуске может удалить действующий файл настроек Claude или рекурсивно удалить пользовательские файлы. Нужно сохранить цель активной ссылки и удалять только подтверждённые файлы старого хука.
+- **Критично, \`vm/broker/src/download.test.ts:9\`.** В тестах VM остались идентификаторы вложений приватного школьного чата. Перед публикацией их нужно заменить синтетическими и проверить, какие ветки и теги уже содержат исходные данные.
+
+Публичность VM-репозитория не проверял. Живой сценарий из карточки повторно не запускал.`;
+
+async function cardAsk(rt: Rt, w?: Task) {
+  await ask(
+    rt,
+    DEV,
+    { agent: SEC, request: "Audit 0.5.19.", card: "AGT-330" },
+    w ? { worker: w } : {},
+  );
+  const item = rt.store.require(DEV).exchanges.items[0];
+  return { id: item?.id as string, asker: DEV, depth: 1, chain: [DEV, SEC] };
+}
+
+test("AGT-333 replay: the worker's own NOT OK comment makes the result blocked; the ping carries the finding", async () => {
+  const { rt } = await world("sent");
+  const w = worker(rt, DEV, "t_dev1");
+  const x = await cardAsk(rt, w);
+  const r1 = worker(rt, SEC, "t_audit", {
+    exchange: x,
+    state: "done",
+    threadId: "thr_secaudit",
+    startedAt: "2026-12-03T12:52:40.000Z",
+  });
+  setCardIo({
+    ...io,
+    comments: async () => [
+      {
+        id: "01M8XZQ0RZ53TBE284FE9R16DN",
+        kind: "agent",
+        authorName: "Security",
+        threadId: "thr_secaudit",
+        createdAt: "2026-12-03T12:57:48.575Z",
+        body: AGT330_COMMENT,
+      },
+      // Older than the work: not this worker's.
+      {
+        id: "c_old",
+        kind: "agent",
+        authorName: "Security",
+        threadId: "thr_other",
+        createdAt: "2026-12-03T10:00:00.000Z",
+        body: "VERDICT: ok",
+      },
+    ],
+  });
+  comments.length = 0;
+  await rt.store.run(SEC, () =>
+    returnFor(rt, SEC, { kind: "result", task: r1, text: AGT330_RESULT }),
+  );
+  await drainReturns(rt);
+  expect(comments).toHaveLength(1);
+  expect(comments[0]?.body.split("\n").slice(0, 2)).toEqual([
+    "VERDICT: blocked",
+    "Worker's own comment: 01M8XZQ0RZ53TBE284FE9R16DN",
+  ]);
+  expect(comments[0]?.body).toContain("опубликован один комментарий");
+  const line = w.inbox?.[0];
+  expect(line?.key.endsWith(":urgent")).toBe(true);
+  expect(line?.text).toContain(
+    "Card AGT-330: «Security» — BLOCKED. 1. bb-plugin-agents/lib/hookCleanup.ts:111 · critical ·",
+  );
+  expect(line?.text).toContain("2. bb-plugin-vm/vm/broker/src/download.test.ts:9");
+  setCardIo(io);
+});
+
+test("AGT-333 unreadable comments: the verdict comes from the result alone, a warning, the work goes on", async () => {
+  const { rt } = await world("sent");
+  const w = worker(rt, DEV, "t_dev1");
+  const x = await cardAsk(rt, w);
+  const r1 = worker(rt, SEC, "t_s1", { exchange: x, state: "done" });
+  const warns: string[] = [];
+  const warn = rt.bb.log.warn;
+  rt.bb.log.warn = (m: string) => {
+    warns.push(m);
+  };
+  setCardIo({ ...io, comments: async () => null });
+  comments.length = 0;
+  await rt.store.run(SEC, () =>
+    returnFor(rt, SEC, { kind: "result", task: r1, text: AGT330_RESULT }),
+  );
+  await drainReturns(rt);
+  rt.bb.log.warn = warn;
+  setCardIo(io);
+  expect(warns.some((m) => m.includes("comments not readable"))).toBe(true);
+  // Without the comment the Russian «Критично» findings still make it blocked.
+  expect(comments[0]?.body.split("\n")[0]).toBe("VERDICT: blocked");
+  expect(w.inbox?.[0]?.text).toContain("BLOCKED");
+});
+
+test("AGT-333 dedup on the desk: a blocked result replaces an unread info ping; a later info adds only its comment", async () => {
+  const { rt } = await world("queued");
+  // The asking work has closed: the results go to the asker's front desk.
+  const w = worker(rt, DEV, "t_dev1");
+  const x = await cardAsk(rt, w);
+  w.state = "closed";
+  const r1 = worker(rt, SEC, "t_s1", { exchange: x, state: "done" });
+  const r2 = worker(rt, SEC, "t_s2", { exchange: x, state: "done" });
+  const r3 = worker(rt, SEC, "t_s3", { exchange: x, state: "done" });
+  const pings = () =>
+    users(rt, DEV).filter(
+      (e) => e.sender.kind === "agent" && e.sender.ping?.startsWith(`card:${SEC}>${DEV}#AGT-330`),
+    );
+  comments.length = 0;
+  await rt.store.run(SEC, () =>
+    returnFor(rt, SEC, { kind: "result", task: r1, text: "Looks fine." }),
+  );
+  await drainReturns(rt);
+  expect(pings()).toHaveLength(1);
+  expect(pings()[0]?.text).toContain("verdict info");
+  await rt.store.run(SEC, () =>
+    returnFor(rt, SEC, {
+      kind: "result",
+      task: r2,
+      text: "VERDICT: blocked\n1. [critical] a.ts:1 — data loss",
+    }),
+  );
+  await drainReturns(rt);
+  expect(pings()).toHaveLength(1);
+  const p = pings()[0];
+  expect(p?.text).toContain("— BLOCKED. 1. [critical] a.ts:1 — data loss");
+  expect(p?.sender.kind === "agent" && p.sender.ping?.endsWith(":urgent")).toBe(true);
+  await rt.store.run(SEC, () =>
+    returnFor(rt, SEC, { kind: "result", task: r3, text: "VERDICT: info\nNote." }),
+  );
+  await drainReturns(rt);
+  expect(pings()).toHaveLength(1);
+  expect(pings()[0]?.text).toContain("BLOCKED");
+  expect(comments).toHaveLength(3);
+});
+
+test("AGT-333 dedup in a worker's inbox: an urgent line is never replaced by a note", async () => {
+  const { rt } = await world("sent");
+  const w = worker(rt, DEV, "t_dev1");
+  const x = await cardAsk(rt, w);
+  const r1 = worker(rt, SEC, "t_s1", { exchange: x, state: "done" });
+  const r2 = worker(rt, SEC, "t_s2", { exchange: x, state: "done" });
+  const r3 = worker(rt, SEC, "t_s3", { exchange: x, state: "done" });
+  await rt.store.run(SEC, () => returnFor(rt, SEC, { kind: "result", task: r1, text: "Fine." }));
+  await rt.store.run(SEC, () =>
+    returnFor(rt, SEC, {
+      kind: "result",
+      task: r2,
+      text: "VERDICT: changes\n1. [high] b.ts:2 — x",
+    }),
+  );
+  await rt.store.run(SEC, () =>
+    returnFor(rt, SEC, { kind: "result", task: r3, text: "Fine again." }),
+  );
+  await drainReturns(rt);
+  expect(w.inbox).toHaveLength(1);
+  expect(w.inbox?.[0]?.key.endsWith(":urgent")).toBe(true);
+  expect(w.inbox?.[0]?.text).toContain("— CHANGES. 1. [high] b.ts:2 — x");
+});
+
+test("AGT-333 the worker brief: the final text starts with the VERDICT line", async () => {
+  const { WORKER_RULES } = await import("./seed.ts");
+  expect(WORKER_RULES.replace(/\s+/g, " ")).toContain(
+    "Your final text starts with the VERDICT line even when you already posted a comment yourself.",
+  );
 });

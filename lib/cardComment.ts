@@ -61,13 +61,70 @@ export function cardKnown(key: string, bb = bbCli()): Promise<boolean> {
   });
 }
 
+/** AGT-333: one comment of a card, as `bb tasks show KEY --json` lists it. */
+export interface CardCommentView {
+  id: string;
+  kind: string;
+  authorName: string | null;
+  threadId: string | null;
+  createdAt: string;
+  body: string;
+}
+
+/** The card's comments, or null when they cannot be read. Never throws. */
+export function cardComments(key: string, bb = bbCli()): Promise<CardCommentView[] | null> {
+  if (!bb) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    execFile(
+      bb,
+      ["tasks", "show", key, "--json"],
+      { timeout: 30_000, maxBuffer: 16 << 20 },
+      (err, stdout) => {
+        if (err) return resolve(null);
+        try {
+          const j = JSON.parse(stdout) as { comments?: unknown };
+          if (!Array.isArray(j.comments)) return resolve(null);
+          resolve(
+            j.comments.flatMap((c) => {
+              if (typeof c !== "object" || c === null) return [];
+              const o = c as Record<string, unknown>;
+              const str = (v: unknown) => (typeof v === "string" ? v : null);
+              const id = str(o.id);
+              const createdAt = str(o.createdAt);
+              if (!id || !createdAt) return [];
+              return [
+                {
+                  id,
+                  kind: str(o.kind) ?? "",
+                  authorName: str(o.authorName),
+                  threadId: str(o.threadId),
+                  createdAt,
+                  body: str(o.body) ?? "",
+                },
+              ];
+            }),
+          );
+        } catch {
+          resolve(null);
+        }
+      },
+    );
+  });
+}
+
 /** AGT-295: card I/O, swapped out by tests. */
 export interface CardIo {
   known(key: string): Promise<boolean>;
   comment(key: string, body: string, author: string): Promise<CardCommentResult>;
+  /** AGT-333: the card's comments; null when they cannot be read. Absent in older fakes. */
+  comments?(key: string): Promise<CardCommentView[] | null>;
 }
 
-let io: CardIo = { known: (k) => cardKnown(k), comment: (k, b, a) => commentOnCard(k, b, a) };
+let io: CardIo = {
+  known: (k) => cardKnown(k),
+  comment: (k, b, a) => commentOnCard(k, b, a),
+  comments: (k) => cardComments(k),
+};
 export function cardIo(): CardIo {
   return io;
 }
@@ -85,21 +142,151 @@ export function cardKey(raw: string | undefined | null): string | null {
 export const VERDICTS = ["ok", "changes", "blocked", "question", "info"] as const;
 export type Verdict = (typeof VERDICTS)[number];
 
-/** The verdict a worker's final text opens with (`VERDICT: …`); `info` when absent. */
-export function verdictOf(text: string): Verdict {
-  const m = /^\s*VERDICT:\s*(\w+)/i.exec(text);
-  const v = m?.[1]?.toLowerCase() as Verdict | undefined;
-  return v && (VERDICTS as readonly string[]).includes(v) ? v : "info";
+// AGT-333 (CTO spec 03.12): reviewers write «VERDICT: NOT OK — …», «Verdict: OK (0C/0H)»,
+// put the line under a heading, or give no verdict and list a critical finding. The
+// parser reads what they write; a blocker never becomes a routine note.
+
+/** Strength order: blocked > changes > question > ok > info (info: no verdict given). */
+const RANK: Record<Verdict, number> = { info: 0, ok: 1, question: 2, changes: 3, blocked: 4 };
+
+/** The strongest verdict of a list (`info` when empty). */
+export function strongest(vs: readonly Verdict[]): Verdict {
+  return vs.reduce<Verdict>((a, b) => (RANK[b] > RANK[a] ? b : a), "info");
 }
 
-/** §3.5: the comment body for a result; the VERDICT line first, the ref line last. */
-export function resultComment(text: string, ref: string, max: number): string {
+/** A word ends here: the end, a space or punctuation (works for Cyrillic too). */
+const END = String.raw`(?=$|[\s,.;!?*_)])`;
+const WORDS: Array<[RegExp, Verdict]> = [
+  [
+    new RegExp(
+      String.raw`^(not\s+ok|nok|no-go|no\s+go|fail\S*|block\S*|reject\S*|critical|не\s+ок|не\s+ok|блок\S*)${END}`,
+    ),
+    "blocked",
+  ],
+  [new RegExp(String.raw`^(request(ed)?\s+changes|needs?\s+changes|changes)${END}`), "changes"],
+  [new RegExp(String.raw`^(ok|okay|pass(ed)?|approved?|lgtm|ок)${END}`), "ok"],
+  [new RegExp(String.raw`^question${END}`), "question"],
+  [new RegExp(String.raw`^info${END}`), "info"],
+];
+
+/** The verdict a text states on a `VERDICT:` line in its first 5 non-empty lines; null when none. */
+export function statedVerdict(text: string): Verdict | null {
+  const lines = text
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .slice(0, 5);
+  for (const line of lines) {
+    const m = /^[#>*_\s-]*verdict\s*\**\s*:\s*\**\s*(.*)$/i.exec(line);
+    if (!m) continue;
+    const word = (m[1] ?? "")
+      .split(/\s[—–-]\s|[:(·]/)[0]
+      ?.replace(/[*_`]/g, "")
+      .trim()
+      .toLowerCase();
+    if (!word) return "info";
+    for (const [re, v] of WORDS) if (re.test(word)) return v;
+    return "info";
+  }
+  return null;
+}
+
+/** A list item (`1.`, `2)`, `-`, `*`) that carries a severity: a finding line. */
+const ITEM = /^\s*(\d+[.)]|[-*•])\s+/;
+const CRITICAL = /\[(critical|blocker)\]|·\s*critical\s*·|(^|[^а-яёa-z])(?<!не\s)критич/i;
+const HIGH = /\[high\]|·\s*high\s*·/i;
+const ANY_SEVERITY =
+  /\[(critical|blocker|high|major|medium|minor|low|nit)\]|·\s*(critical|high|medium|low)\s*·|(^|[^а-яёa-z])(?<!не\s)критич/i;
+
+/** The finding lines of a text, in order. */
+export function findingLines(text: string): string[] {
+  return text
+    .split("\n")
+    .filter((l) => ITEM.test(l) && ANY_SEVERITY.test(l))
+    .map((l) => l.trim());
+}
+
+/**
+ * The verdict of a worker's text: the stated one (AGT-333 words), else `info`;
+ * an `info` with a critical finding is `blocked`, with a high one `changes`. A
+ * stated `ok` is never raised.
+ */
+export function verdictOf(text: string): Verdict {
+  const stated = statedVerdict(text) ?? "info";
+  if (stated !== "info") return stated;
+  const found = findingLines(text);
+  if (found.some((l) => CRITICAL.test(l))) return "blocked";
+  if (found.some((l) => HIGH.test(l))) return "changes";
+  return "info";
+}
+
+/** The text without its leading VERDICT line (the plugin writes its own head). */
+function withoutVerdictLine(text: string): string {
+  const lines = text.trim().split("\n");
+  const first = lines.findIndex((l) => l.trim());
+  if (first >= 0 && statedVerdict(lines[first] ?? "") !== null) {
+    const rest = lines
+      .slice(first + 1)
+      .join("\n")
+      .trim();
+    return rest;
+  }
+  return text.trim();
+}
+
+/**
+ * §3.5 / AGT-333: the comment body for a result: `VERDICT: <final>` first (never a
+ * blind info), the worker's own comment under it when it posted one, the ref line last.
+ * A leading VERDICT line of the result stays when its wording differs from the head.
+ */
+export function resultComment(
+  text: string,
+  ref: string,
+  max: number,
+  final: Verdict = verdictOf(text),
+  ownComment: string | null = null,
+): string {
   const body = text.trim();
-  const head = /^\s*VERDICT:/i.test(body) ? "" : "VERDICT: info\n";
+  const headLine = `VERDICT: ${final}`;
+  const firstLine =
+    body
+      .split("\n")
+      .find((l) => l.trim())
+      ?.trim() ?? "";
+  const kept = firstLine.toLowerCase() === headLine.toLowerCase() ? withoutVerdictLine(body) : body;
+  const head = `${headLine}\n${ownComment ? `Worker's own comment: ${ownComment}\n` : ""}`;
   const room = max - head.length - ref.length - 80;
   const cut =
-    body.length > room
-      ? `${body.slice(0, room)}\n\n(cut at ${room} characters; the whole result is in the work's thread)`
-      : body;
+    kept.length > room
+      ? `${kept.slice(0, room)}\n\n(cut at ${room} characters; the whole result is in the work's thread)`
+      : kept;
   return `${head}${cut}\nref: ${ref}`;
+}
+
+/** AGT-333: the ping is urgent for these; urgent pings are never merged away. */
+export const urgentVerdict = (v: Verdict) => v === "blocked" || v === "changes" || v === "question";
+
+const clipTo = (t: string, max: number) => (t.length > max ? `${t.slice(0, max - 1)}…` : t);
+
+/**
+ * AGT-333 §4: the asker's ping. `blocked`, `changes` and `question` carry the word and
+ * the first 2 finding lines (or the first 200 characters of the body), 400 characters
+ * at most; `ok` and `info` keep the one-line form.
+ */
+export function cardPingText(card: string, by: string, final: Verdict, source: string): string {
+  const look = ` Look: bb tasks show ${card}.`;
+  if (!urgentVerdict(final)) return `Card ${card}: comment by «${by}», verdict ${final}.${look}`;
+  const head = `Card ${card}: «${by}» — ${final.toUpperCase()}.`;
+  const found = findingLines(source).slice(0, 2);
+  const parts = found.length
+    ? found.map((l) => clipTo(l.replace(/\s+/g, " "), 160))
+    : [clipTo(withoutVerdictLine(source).replace(/\s+/g, " "), 200)].filter(Boolean);
+  let text = [head, ...parts].join(" ") + look;
+  // Keep the whole ping to 400 characters: shorten the findings first.
+  if (text.length > 400) {
+    const room = Math.max(0, 400 - head.length - look.length - parts.length);
+    const each = Math.floor(room / Math.max(1, parts.length));
+    text = [head, ...parts.map((p) => clipTo(p, each))].join(" ") + look;
+  }
+  return text.length > 400 ? `${clipTo(text, 400 - look.length)}${look}`.slice(0, 400) : text;
 }

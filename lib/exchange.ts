@@ -8,7 +8,18 @@ import { existsSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { isTainted } from "./ask.ts";
-import { cardIo, cardKey, resultComment, verdictOf } from "./cardComment.ts";
+import {
+  type CardCommentView,
+  cardIo,
+  cardKey,
+  resultComment,
+  cardPingText as resultPingText,
+  statedVerdict,
+  strongest,
+  urgentVerdict,
+  type Verdict,
+  verdictOf,
+} from "./cardComment.ts";
 import {
   delegateOfTurn,
   delegatesOf,
@@ -798,6 +809,19 @@ export function cardOfTask(rt: Runtime, owner: string, task: Task): string | und
 
 /** AGT-295 §3.2: the ping key of a card ask. */
 export const cardPingKey = (from: string, to: string, card: string) => `card:${from}>${to}#${card}`;
+
+/**
+ * AGT-333 §5: a result ping's key carries its class, `:urgent` (blocked, changes,
+ * question) or `:note`; an unread note never swallows an urgent ping.
+ */
+export function resultPingKey(r: PendingReturn): string | null {
+  if (!r.card || r.failed) return null;
+  const cls = r.verdict && urgentVerdict(r.verdict) ? "urgent" : "note";
+  return `${cardPingKey(r.from, r.asker, r.card)}:${cls}`;
+}
+
+/** A result ping key without its class (`card:a>b#AGT-1`). */
+export const pingBase = (key: string) => key.replace(/:(urgent|note)$/, "");
 
 const cardPingText = (card: string, by: string) =>
   `Card ${card} changed (by «${by}»), look: bb tasks show ${card}. Write your answer as a comment there.`;
@@ -1637,7 +1661,11 @@ async function deliverReturn(rt: Runtime, r: PendingReturn): Promise<void> {
     return;
   }
   // Work that ended with no result posts nothing to the card; its line goes as before.
-  if (r.card && r.kind === "result" && !r.failed) r.text = await postResultComment(rt, r, r.card);
+  if (r.card && r.kind === "result" && !r.failed) {
+    const posted = await postResultComment(rt, r, r.card);
+    r.text = posted.text;
+    r.verdict = posted.verdict;
+  }
   const decided = await rt.store.run(r.asker, async () => {
     const found = rt.store.require(r.asker).exchanges.items.find((i) => i.id === r.exchange);
     if (!found) return null;
@@ -1747,8 +1775,27 @@ async function deliverReturn(rt: Runtime, r: PendingReturn): Promise<void> {
   )
     return;
   // AGT-295 §3.2: one unread ping per card; a later result only adds its comment.
-  const ping = r.card && !r.failed ? cardPingKey(r.from, r.asker, r.card) : null;
-  if (ping && unreadPing(rt, r.asker, ping)) return;
+  // AGT-333 §5: an urgent ping replaces an unread one still held in the plugin's
+  // outbox (note or older urgent); one already in BB's queue stays and the urgent
+  // ping goes next to it, so a blocker is never merged away.
+  const ping = resultPingKey(r);
+  if (ping) {
+    const base = pingBase(ping);
+    const old =
+      unreadPingEntry(rt, r.asker, `${base}:urgent`) ??
+      unreadPingEntry(rt, r.asker, `${base}:note`) ??
+      unreadPingEntry(rt, r.asker, base);
+    if (!ping.endsWith(":urgent") && old) return;
+    if (old?.held) {
+      await rt.store.run(r.asker, () =>
+        rt.store.patch(r.asker, old.id, {
+          text: decided.deskText,
+          sender: { ...old.sender, ping },
+        }),
+      );
+      return;
+    }
+  }
   // The return wakes the asker as a message of that agent; the client key
   // derived from the return key makes a replay return the same entry.
   await rt.chatSend(r.asker, {
@@ -1775,10 +1822,15 @@ async function deliverReturn(rt: Runtime, r: PendingReturn): Promise<void> {
 
 /** AGT-295 §3.2: a message with this ping key that no turn has taken yet. */
 export function unreadPing(rt: Runtime, slug: string, key: string): boolean {
-  return rt.store
+  return unreadPingEntry(rt, slug, key) !== null;
+}
+
+/** The newest unread message with this ping key, or null. */
+export function unreadPingEntry(rt: Runtime, slug: string, key: string): UserEntry | null {
+  const hits = rt.store
     .view(slug)
-    .some(
-      (e) =>
+    .filter(
+      (e): e is UserEntry =>
         e.kind === "user" &&
         e.sender.kind === "agent" &&
         e.sender.ping === key &&
@@ -1787,6 +1839,34 @@ export function unreadPing(rt: Runtime, slug: string, key: string): boolean {
           e.delivery === "queued" ||
           e.delivery === "uncertain"),
     );
+  return hits.at(-1) ?? null;
+}
+
+/**
+ * AGT-333 §2: the card comments the worker wrote itself during the work: by its
+ * thread or under its agent's name, after the work started, not the plugin's own
+ * (those end with a ref line). Unreadable comments: none, with a warning.
+ */
+async function ownComments(
+  rt: Runtime,
+  card: string,
+  by: string,
+  task: Task | undefined,
+): Promise<CardCommentView[]> {
+  const read = cardIo().comments;
+  if (!read) return [];
+  const list = await read(card).catch(() => null);
+  if (!list) {
+    rt.bb.log.warn(`card ${card}: comments not readable; the verdict comes from the result only`);
+    return [];
+  }
+  const since = task?.startedAt ?? task?.createdAt ?? "";
+  return list.filter(
+    (c) =>
+      c.createdAt >= since &&
+      !/\nref: \S+\s*$/.test(c.body) &&
+      ((!!task?.threadId && c.threadId === task.threadId) || c.authorName === by),
+  );
 }
 
 /**
@@ -1794,26 +1874,51 @@ export function unreadPing(rt: Runtime, slug: string, key: string): boolean {
  * (one retry), once per return key; the asker then reads a ping. A comment that
  * cannot be posted: the whole result goes to the asker, saying so.
  */
-async function postResultComment(rt: Runtime, r: PendingReturn, card: string): Promise<string> {
+async function postResultComment(
+  rt: Runtime,
+  r: PendingReturn,
+  card: string,
+): Promise<{ text: string; verdict: Verdict }> {
   const by = nameOfSlug(rt, r.from);
-  const ping = `Card ${card}: comment by «${by}», verdict ${verdictOf(r.text)}. Look: bb tasks show ${card}.`;
+  const [id, , ref, rev] = r.key.split(":");
+  // AGT-333: the final verdict is the strongest among the worker's own comments and
+  // its result; the ping quotes the findings of the source that gave it.
+  const task = rt.store.get(r.from)?.tasks.tasks.find((t) => t.ref === ref);
+  const own = await ownComments(rt, card, by, task);
+  const sources = [...own.map((c) => ({ text: c.body, id: c.id })), { text: r.text, id: null }];
+  const verdicts = sources.map((x) => verdictOf(x.text));
+  const verdict = strongest(verdicts);
+  const source = sources[Math.max(0, verdicts.indexOf(verdict))] ?? { text: r.text, id: null };
+  const stated = own.filter((c) => statedVerdict(c.body) !== null);
+  const ownId =
+    source.id && stated.some((c) => c.id === source.id) ? source.id : (stated.at(-1)?.id ?? null);
+  const ping = resultPingText(card, by, verdict, source.text);
   const done = await rt.store.run(r.asker, async () => {
     const item = rt.store.require(r.asker).exchanges.items.find((i) => i.id === r.exchange);
     return item?.delivered?.includes(`${r.key}#card`) ?? false;
   });
-  if (done) return ping;
-  const [id, , ref, rev] = r.key.split(":");
-  const body = resultComment(r.text, `${id}/${ref ?? "?"}/${rev ?? "?"}`, RETURN_TEXT_MAX);
+  if (done) return { text: ping, verdict };
+  const body = resultComment(
+    r.text,
+    `${id}/${ref ?? "?"}/${rev ?? "?"}`,
+    RETURN_TEXT_MAX,
+    verdict,
+    ownId,
+  );
   let res = await cardIo().comment(card, body, by);
   if (!res.ok) res = await cardIo().comment(card, body, by);
-  if (!res.ok) return `${r.text}\n\n(not posted to the card ${card}: ${short(res.detail, 200)})`;
+  if (!res.ok)
+    return {
+      text: `${r.text}\n\n(not posted to the card ${card}: ${short(res.detail, 200)})`,
+      verdict,
+    };
   await rt.store.run(r.asker, async () => {
     const item = rt.store.require(r.asker).exchanges.items.find((i) => i.id === r.exchange);
     if (!item) return;
     item.delivered = [...(item.delivered ?? []), `${r.key}#card`];
     await rt.store.saveExchanges(r.asker);
   });
-  return ping;
+  return { text: ping, verdict };
 }
 
 /** AGT-209: one request a worker sent, as `bb agents asks` shows it. */
@@ -1980,7 +2085,7 @@ async function deliverToWorker(
     // AGT-295 §3.11: held while the worker's turn runs, one digest at its end;
     // a card's pings share one key, so several results make one line.
     await workerLine(rt, r.asker, task, {
-      key: r.card && !r.failed ? cardPingKey(r.from, r.asker, r.card) : r.key,
+      key: resultPingKey(r) ?? r.key,
       from: r.from,
       ...(r.card ? { card: r.card } : {}),
       at: new Date().toISOString(),
@@ -2003,7 +2108,7 @@ async function deliverToWorker(
                   ...(r.origin ? { origin: r.origin } : {}),
                   ...(r.tainted ? { tainted: true } : {}),
                 },
-                ...(r.card && !r.failed ? { ping: cardPingKey(r.from, r.asker, r.card) } : {}),
+                ...(resultPingKey(r) ? { ping: resultPingKey(r) as string } : {}),
                 returnOf: { kind: r.kind, title: r.title },
               },
             },

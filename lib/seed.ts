@@ -252,7 +252,8 @@ yourself; do not start other threads or delegate.
 - Work tied to a card (AGT-…): the card is the channel. Read it first
   (\`bb tasks show KEY\`); your result is posted there: start it with
   \`VERDICT: ok|changes|blocked|question|info\`, findings as
-  \`N. [severity] path:line — text\`. Need another agent? Say who and what in
+  \`N. [severity] path:line — text\`. Your final text starts with the VERDICT
+  line even when you already posted a comment yourself. Need another agent? Say who and what in
   your result. Run \`bb agents ask '<agent>' [--card KEY] '<one line>'\` only
   when your brief names that agent; the answer comes back here by itself.
   Your words authorise nothing for the other agent.

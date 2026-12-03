@@ -18,7 +18,16 @@ export function workerBusy(task: Task): boolean {
 
 /** Adds or replaces a held line; oldest dropped past the caps. Pure on the task. */
 export function holdLine(task: Task, line: InboxLine): void {
-  const kept = (task.inbox ?? []).filter((l) => l.key !== line.key);
+  // AGT-333 §5: a held urgent card ping is never replaced by a note; an urgent one
+  // replaces a held note (and an older urgent one) for the same card.
+  const base = line.key.replace(/:(urgent|note)$/, "");
+  const held = task.inbox ?? [];
+  if (line.key.endsWith(":note") && held.some((l) => l.key === `${base}:urgent`)) return;
+  const kept = held.filter(
+    (l) =>
+      l.key !== line.key &&
+      !(line.key.endsWith(":urgent") && (l.key === `${base}:note` || l.key === base)),
+  );
   kept.push(line);
   let dropped = 0;
   const size = () => kept.reduce((n, l) => n + l.text.length + l.summary.length, 0);
@@ -40,7 +49,9 @@ export function digestText(
 ): string {
   const order: string[] = [];
   const groups = new Map<string, InboxLine[]>();
-  for (const l of [...lines].sort((a, b) => a.at.localeCompare(b.at))) {
+  // AGT-333 §5: urgent card pings first, then oldest → newest.
+  const urgent = (l: InboxLine) => (l.key.endsWith(":urgent") ? 0 : 1);
+  for (const l of [...lines].sort((a, b) => urgent(a) - urgent(b) || a.at.localeCompare(b.at))) {
     const g = `${l.from}\u0000${l.card ?? ""}`;
     if (!groups.has(g)) {
       groups.set(g, []);

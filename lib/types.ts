@@ -1159,6 +1159,8 @@ export interface PendingReturn {
   others?: boolean;
   /** B-220, kind "returned": why the request came back. */
   reason?: ReturnReason;
+  /** AGT-333, a card result: the final verdict (sets the ping's class). */
+  verdict?: "ok" | "changes" | "blocked" | "question" | "info";
 }
 
 export interface ExchangesJson {
