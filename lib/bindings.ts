@@ -550,7 +550,9 @@ export async function forThreads(rt: Runtime, threadIds: readonly string[]) {
       hereWorking: rec
         ? rec.tasks.tasks.some((x) => x.route?.threadId === id && isRoutedOpen(x))
         : false,
-      worker: workerOf(rt, owners.get(id)),
+      // AGT-299: every thread the plugin made for an agent (its chat and work
+      // threads, also those whose task left the list) names the agent.
+      worker: workerOf(rt, owners.get(id) ?? rt.roles.get(id)?.slug),
     };
   }
   return out;

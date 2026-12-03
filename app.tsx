@@ -16,6 +16,7 @@ import {
   ThreadAgentInfoRow,
   threadAgentAction,
   threadAgentRowMark,
+  threadSectionAction,
 } from "./ui/ThreadAgent.tsx";
 import { WorkerDefaultSettings } from "./ui/WorkerDefaultSettings.tsx";
 import { WorkerToggle } from "./ui/WorkerToggle.tsx";
@@ -65,6 +66,7 @@ export default definePluginApp((app) => {
   app.contentScripts.register({ id: "switcher-key", mount: mountSwitcherKey });
   // The agent of a thread, on BB's own thread surfaces.
   app.slots.experimental_threadAction(threadAgentAction);
+  app.slots.experimental_threadAction(threadSectionAction);
   app.slots.experimental_threadHeaderRow({
     id: "agent",
     order: 50,

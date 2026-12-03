@@ -1,6 +1,8 @@
 // Thread and project bindings, and the activity marks on an avatar.
 
 import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { activityMarks } from "./activity.ts";
 import { agentMenuEntry } from "./agentMenu.ts";
 import {
@@ -277,4 +279,27 @@ test("the Agent entry shows for inherited hidden subthreads, and rebinding them 
   expect(rt.store.bindings.threads.thr_user?.agent).toBe("t");
   await expect(setThread(rt, "thr_hidden", "s")).rejects.toThrow("hidden");
   await expect(setThread(rt, "thr_worker", "s")).rejects.toThrow("plugin");
+});
+
+test("AGT-299: an agent's chat and its work threads name the agent, hidden or not", async () => {
+  const { rt } = await fakeRuntime({});
+  await rt.store.create(newAgentJson({ slug: "t", name: "Tess" }), "");
+  rt.roles.set("thr_chat", { slug: "t", role: "front-desk", ref: null });
+  rt.roles.set("thr_old_work", { slug: "t", role: "worker", ref: "T-1" });
+  rt.sdk.threads.list = (async (q: { threadIds?: string[] }) =>
+    (q.threadIds ?? []).map((id) =>
+      T(id, { originPluginId: "agents", visibility: "hidden" }),
+    )) as never;
+  const rows = await forThreads(rt, ["thr_chat", "thr_old_work", "thr_other"]);
+  expect(rows.thr_chat?.worker).toEqual({ slug: "t", name: "Tess" });
+  expect(rows.thr_old_work?.worker).toEqual({ slug: "t", name: "Tess" });
+  expect(rows.thr_other?.worker).toBeNull();
+});
+
+test("AGT-299/300: the sidebar asks for hidden plugin threads; agent threads get a Move entry", () => {
+  const src = readFileSync(join(import.meta.dir, "..", "ui", "ThreadAgent.tsx"), "utf8");
+  expect(src).toContain("showBound || t.originPluginId === pluginId)");
+  expect(src).not.toContain("!t.isHidden)");
+  const app = readFileSync(join(import.meta.dir, "..", "app.tsx"), "utf8");
+  expect(app).toContain("experimental_threadAction(threadSectionAction)");
 });

@@ -11,7 +11,9 @@ import {
   experimental_usePluginId as usePluginId,
   useRpc,
   experimental_useRpcKeyedQuery as useRpcKeyedQuery,
+  useSdk,
   useSettings,
+  experimental_useSidebarThreads as useSidebarThreads,
 } from "@get-bb/plugin-sdk/app";
 import { useState } from "react";
 import { Icon } from "@/components/ui/icon";
@@ -88,6 +90,63 @@ export const threadAgentAction: PluginThreadActionRegistration<ActionData> = {
         await data.rpc.call("bindings.setThread", {
           threadId: thread.id,
           agent: value === NONE ? null : value,
+        });
+      },
+    };
+  },
+};
+
+// AGT-300: BB's own "Move to section" leaves out hidden threads and child threads,
+// and an agent's chat and work threads are one or the other. Its chat (a top-level
+// thread) gets the same entry here, which also shows it in the list; a work thread
+// sits under its agent's chat, so the entry says why it cannot move.
+
+function useSectionData({ threadIds }: { threadIds: readonly string[] }) {
+  const rows = useThreadRows(threadIds);
+  const sidebar = useSidebarThreads();
+  const sdk = useSdk();
+  const hidden = new Set(sidebar.threads.filter((t) => t.isHidden).map((t) => t.id));
+  return { rows, sections: sidebar.sections, hidden, sdk };
+}
+type SectionData = ReturnType<typeof useSectionData>;
+const NO_SECTION = "__threads";
+
+export const threadSectionAction: PluginThreadActionRegistration<SectionData> = {
+  id: "agent-section",
+  title: "Move to section",
+  icon: "SectionMove",
+  group: "2_organize",
+  order: 51,
+  useData: useSectionData,
+  item({ thread, data }) {
+    const row = data?.rows[thread.id];
+    if (!data || !row?.worker || thread.archivedAt !== null) return null;
+    if (thread.parentThreadId !== null)
+      return {
+        label: "Move to section",
+        detail: `Stays under ${row.worker.name}'s chat`,
+        icon: "SectionMove",
+        disabled: true,
+        run: () => {},
+      };
+    // A shown top-level thread has BB's own entry.
+    if (!data.hidden.has(thread.id)) return null;
+    const here = thread.pinnedAt === null ? thread.sectionId : undefined;
+    return {
+      label: "Move to section",
+      icon: "SectionMove",
+      choices: {
+        items: [
+          { id: NO_SECTION, label: "Threads", selected: here === null },
+          ...data.sections.map((x) => ({ id: x.id, label: x.name, selected: here === x.id })),
+        ],
+      },
+      run: async ({ value }) => {
+        if (!value) return;
+        await data.sdk.threads.update({
+          threadId: thread.id,
+          sectionId: value === NO_SECTION ? null : value,
+          visibility: "visible",
         });
       },
     };
@@ -200,10 +259,9 @@ export const threadAgentRowMark: ExperimentalThreadRowMetadataRegistration<RowMa
     const settings = useSettings();
     const pluginId = usePluginId();
     const showBound = settings.values?.showAgentInSidebar === true;
-    // Work threads are this plugin's threads that BB's list shows.
-    const keys = threads
-      .filter((t) => showBound || (t.originPluginId === pluginId && !t.isHidden))
-      .map((t) => t.id);
+    // AGT-299: every thread this plugin made, hidden ones too: BB's list shows
+    // hidden threads when the user asks for them, and they need the name most.
+    const keys = threads.filter((t) => showBound || t.originPluginId === pluginId).map((t) => t.id);
     const q = useRpcKeyedQuery({
       contract: rpcContract,
       method: "bindings.forThreads",
@@ -218,7 +276,7 @@ export const threadAgentRowMark: ExperimentalThreadRowMetadataRegistration<RowMa
       return (
         <span
           data-agents-worker-chip=""
-          title={`Work thread of ${row.worker.name}`}
+          title={`Thread of ${row.worker.name}`}
           className="inline-flex h-4 max-w-[9rem] shrink-0 items-center truncate rounded-full bg-secondary px-1.5 text-[10px] font-medium leading-none text-secondary-foreground"
         >
           <style>{WORKER_TINT}</style>
