@@ -9,6 +9,7 @@ import {
   useAgentsBadge,
 } from "./ui/AgentsApp.tsx";
 import { AllRoutines } from "./ui/AllRoutines.tsx";
+import { CirclesSettings } from "./ui/CirclesSettings.tsx";
 import { AGENT_ICONS } from "./ui/icons.tsx";
 import { mountSwitcherKey, SwitcherOverlay, toggleSwitcher } from "./ui/Switcher.tsx";
 import {
@@ -85,6 +86,12 @@ export default definePluginApp((app) => {
     label: "Show or hide agents' threads",
     icon: "agents-eye",
     component: WorkerToggle,
+  });
+  app.slots.settingsSection({
+    id: "circles",
+    title: "Circles",
+    description: "Choose who communicates between agent groups.",
+    component: CirclesSettings,
   });
   // B-185: every agent's routines in one place.
   app.slots.settingsSection({
