@@ -217,7 +217,7 @@ export function doctorText(f: DoctorFacts): string {
       out.push(
         m.how === "snapshot"
           ? `  ${m.agent} access restored from the plugin's last copy; hand edits to ${m.from} after that copy are not in it; ${m.from} left as is`
-          : `  ${m.agent} access held: new folders run without this file until ${m.from} is readable${m.why ? ` (${m.why})` : ""}; fix: make it readable or remove it`,
+          : heldLine(m),
       );
   }
   out.push("");
@@ -227,6 +227,21 @@ export function doctorText(f: DoctorFacts): string {
   out.push(problems.length ? "Problems found:" : "No problem found in the setup.");
   for (const p of problems) out.push(`  - ${p}`);
   return redact(out.join("\n"));
+}
+
+/**
+ * AGT-340 (Security, 0.5.20 low): the held line shows the recorded reason and never
+ * tells the user to delete A: A holds the agent's rules. Only an unreadable A gets
+ * a fix, and the fix is to make it readable.
+ */
+export function heldLine(m: {
+  agent: string;
+  from: string;
+  why?: string | null | undefined;
+}): string {
+  const why = m.why?.trim() || null;
+  const unreadable = !!why && !/^(copy failed|no plan)\b/.test(why);
+  return `  ${m.agent} access held${why ? ` (${why})` : ""}: new folders run without this file; ${m.from} is left as is and keeps the agent's rules, do not delete it${unreadable ? `; fix: make ${m.from} readable` : ""}`;
 }
 
 export async function pluginVersion(): Promise<string | null> {

@@ -309,8 +309,9 @@ test("37: doctor prints the snapshot and held lines; the log never says copied w
     try {
       await desklessRun(w2);
       const t2 = doctorText(await doctorFacts(w2.rt, "/nonexistent"));
-      expect(t2).toContain("access held: new folders run without this file until");
-      expect(t2).toContain("(EACCES); fix: make it readable or remove it");
+      expect(t2).toContain("access held (EACCES): new folders run without this file;");
+      expect(t2).toContain("do not delete it; fix: make ");
+      expect(t2).not.toContain("remove it");
     } finally {
       chmodSync(w2.fileA, 0o600);
     }
@@ -377,6 +378,12 @@ for (const c of [
     expect(book.lastMove?.why).toStartWith("copy failed: ");
     expect(book.snapshot).toBe(c.snap ? SNAP : null);
     if (c.want === "held") {
+      // AGT-340: A is readable here; doctor shows the reason and never says to delete A.
+      const t = doctorText(await doctorFacts(w.rt, "/nonexistent"));
+      expect(t).toContain("access held (copy failed: ");
+      expect(t).toContain("keeps the agent's rules, do not delete it");
+      expect(t).not.toContain("remove it");
+      expect(t).not.toContain("fix: make");
       expect(w.rec.agent.accessFolder?.path).toBe(w.a);
       if (c.bFile) expect(readFileSync(book.lastMove?.to as string, "utf8")).toBe(B_OWN);
       else expect(existsSync(book.lastMove?.to as string)).toBe(false);
