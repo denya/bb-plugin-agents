@@ -13,6 +13,7 @@ import { pushInbox, readInbox } from "./inbox.ts";
 import { tgArchive } from "./probe-fixtures.ts";
 import { checkTrigger, markNotRelevant } from "./probeClassify.ts";
 import {
+  chatBatches,
   loadProbes,
   type ProbeArgs,
   probeRunSettled,
@@ -20,6 +21,7 @@ import {
   probeView,
   saveProbes,
   setProbeApproval,
+  setProbePause,
   stopAllProbes,
   streamBatchAt,
   sweepProbes,
@@ -601,8 +603,8 @@ test("stream wake checks an inbox after the burst, with no reads on idle ticks",
   const initial = (await w.probe()).lastProbeAt;
   await sweepProbes(w.rt, T0, true);
   expect((await w.probe()).lastProbeAt).toBe(initial);
-  const later = T0 + 2 * 60 * MINUTE;
-  setSystemTime(later);
+  setSystemTime();
+  const later = Date.now();
   await pushInbox(
     w.rt.store.root,
     "forms",
@@ -658,9 +660,56 @@ test("approved Jev is a fallback, while approval of only OpenAI cannot send text
       model: "typesafe-ai/jev",
       fallback: true,
     });
+    expect((await w.probe()).decisionCalls).toEqual([
+      expect.objectContaining({ model: "typesafe-ai/jev", backend: "jev" }),
+    ]);
   } finally {
     fetcher.mockRestore();
   }
+});
+
+test("stream catch-up reads an existing batch on resume without a source event", async () => {
+  const w = await setup();
+  await w.save({ rules: RULES, mode: "on" }, false, [{ kind: "inbox", name: "forms" }]);
+  await setProbeApproval(w.rt, "s", "Transfers", true, "all", T0);
+  await sweepProbes(w.rt, T0, true);
+  await setProbePause(w.rt, "s", "Transfers", true, { by: "user" }, T0);
+  await pushInbox(
+    w.rt.store.root,
+    "forms",
+    JSON.stringify({ key: "catch-up", text: "record a transfer" }),
+    T0 + MINUTE,
+  );
+  expect(w.calls).toHaveLength(0);
+  await setProbePause(
+    w.rt,
+    "s",
+    "Transfers",
+    false,
+    { by: "user", catchUp: true },
+    T0 + 2 * MINUTE,
+  );
+  expect(w.calls).toHaveLength(1);
+  expect(w.runs()).toHaveLength(1);
+});
+
+test("stream quiet windows are independent and repeated reads do not extend them", () => {
+  const chats = new Map();
+  const quiet = { key: "first", id: "1" };
+  const busy = { key: "second", id: "1" };
+  expect(chatBatches(chats, [quiet, busy], 0).next).toBe(5_000);
+  const newer = { key: "second", id: "2" };
+  expect(chatBatches(chats, [quiet, busy, newer], 4_000).next).toBe(5_000);
+  const settled = chatBatches(chats, [quiet, busy, newer], 5_000);
+  expect([...settled.waiting]).toEqual(["second"]);
+  expect(settled.first).toBe(0);
+  expect(settled.next).toBe(9_000);
+  const stillBusy = [busy, newer];
+  for (let at = 8_000; at < 20_000; at += 4_000) {
+    stillBusy.push({ key: "second", id: String(at) });
+    expect(chatBatches(chats, stillBusy, at).waiting.has("second")).toBe(true);
+  }
+  expect(chatBatches(chats, stillBusy, 20_000).waiting.size).toBe(0);
 });
 
 test("stream coalescing places a hard bound on a continuous burst", () => {

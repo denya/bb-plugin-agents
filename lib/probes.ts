@@ -20,7 +20,7 @@ import { basename, dirname, join } from "node:path";
 import { z } from "zod";
 import type { EventTrigger } from "./classifier.ts";
 import { decisionLines } from "./classifier.ts";
-import { decisionTargets } from "./decisionMaker.ts";
+import { decisionTargets, decisionUsage } from "./decisionMaker.ts";
 import { sha256 } from "./ids.ts";
 import { pauseReason } from "./pause.ts";
 import {
@@ -200,6 +200,7 @@ export interface Probe {
   skipped?: string[];
   /** AGT-353: classifier calls of this probe, rolling 24 h. */
   classCharges?: string[];
+  decisionCalls?: z.infer<typeof decisionCall>[];
   /** AGT-353: a batch waits for the classifier (outage, timeout, an unread answer); cleared by a decision or a stop. */
   classWait?: { since: string; tries: number; why: string } | null;
   createdAt: string;
@@ -282,6 +283,14 @@ export interface ProbesJson {
 }
 
 const isoZ = z.string().refine((s) => Number.isFinite(Date.parse(s)), "not a time");
+const decisionCall = z.object({
+  at: isoZ,
+  model: z.string(),
+  backend: z.enum(["jev", "openai-decisions"]),
+  ms: z.number().nonnegative(),
+  failed: z.literal(true).optional(),
+  usage: decisionUsage.optional(),
+});
 const marks = z.record(z.string(), z.string().regex(/^\d{1,20}$/));
 const sourceZ = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("inbox"), name: z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/) }),
@@ -446,6 +455,7 @@ const probeZ = z
     decisions: z.array(classRecordZ).optional(),
     skipped: z.array(z.string()).optional(),
     classCharges: z.array(isoZ).optional(),
+    decisionCalls: z.array(decisionCall).optional(),
     classWait: z
       .object({ since: isoZ, tries: z.number().int().min(0), why: z.string() })
       .nullable()
@@ -1030,13 +1040,13 @@ function waWriteDue(p: Probe, last: number | null, now: number): boolean {
 
 const streaming = new WeakSet<Runtime>();
 const pollCheckedAt = new WeakMap<Probe, number>();
-const bursts = new WeakMap<
+const streamTimers = new WeakMap<Probe, { due: number; cancel: () => void }>();
+const streamWindows = new WeakMap<
   Probe,
   {
-    first: number;
     epoch: number;
     pause: number | undefined;
-    timer: ReturnType<typeof setTimeout>;
+    chats: Map<string, ChatBurst>;
   }
 >();
 const streamChecksRunning = new WeakSet<Probe>();
@@ -1047,20 +1057,56 @@ export function streamBatchAt(first: number, latest: number): number {
   return Math.min(first + STREAM_MAX_MS, latest + STREAM_QUIET_MS);
 }
 
-function queueStreamCheck(rt: Runtime, slug: string, p: Probe, now = Date.now()): void {
+type ChatBurst = { first: number; latest: number; ids: Set<string> };
+
+export function chatBatches(
+  chats: Map<string, ChatBurst>,
+  fresh: readonly { key: string; id: string }[],
+  now: number,
+) {
+  const keys = new Set(fresh.map((row) => row.key));
+  for (const key of chats.keys()) if (!keys.has(key)) chats.delete(key);
+  for (const { key, id } of fresh) {
+    const chat = chats.get(key) ?? { first: now, latest: now, ids: new Set<string>() };
+    if (!chat.ids.has(id)) chat.latest = now;
+    chat.ids.add(id);
+    chats.set(key, chat);
+  }
+  const waiting = new Set<string>();
+  let next = Infinity;
+  let first = Infinity;
+  for (const [key, chat] of chats) {
+    const due = streamBatchAt(chat.first, chat.latest);
+    if (due > now) {
+      waiting.add(key);
+      next = Math.min(next, due);
+    } else {
+      first = Math.min(first, chat.first);
+      chats.delete(key);
+    }
+  }
+  return { waiting, next, first };
+}
+
+function queueStreamCheck(rt: Runtime, slug: string, p: Probe, due = Date.now()): void {
   if (rt.disposed || probeStopped(rt, slug, p)) return;
-  const previous = bursts.get(p);
-  if (previous) clearTimeout(previous.timer);
+  const previous = streamTimers.get(p);
   const epoch = rt.probeStopEpoch;
   const pause = probeStopEpoch.get(p);
-  const first =
-    previous && previous.epoch === epoch && previous.pause === pause ? previous.first : now;
+  const windows = streamWindows.get(p);
+  if (!windows || windows.epoch !== epoch || windows.pause !== pause) {
+    previous?.cancel();
+    streamWindows.set(p, { epoch, pause, chats: new Map() });
+  } else {
+    if (previous && previous.due <= due) return;
+    previous?.cancel();
+  }
   const timer = setTimeout(
     () => {
-      bursts.delete(p);
+      streamTimers.delete(p);
       if (rt.disposed || rt.probeStopEpoch !== epoch || probeStopEpoch.get(p) !== pause) return;
       if (streamChecksRunning.has(p) || classifying.has(p.id)) {
-        queueStreamCheck(rt, slug, p);
+        queueStreamCheck(rt, slug, p, Date.now() + 100);
         return;
       }
       streamChecksRunning.add(p);
@@ -1074,15 +1120,16 @@ function queueStreamCheck(rt: Runtime, slug: string, p: Probe, now = Date.now())
             probeStopped(rt, slug, p)
           )
             return;
-          await checkProbe(rt, slug, p, "clock", Date.now(), true, first);
+          const now = Date.now();
+          await checkProbe(rt, slug, p, "clock", now, true, now);
         })
         .catch((error) => rt.bb.log.warn(`probe stream: ${errMessage(error)}`))
         .finally(() => streamChecksRunning.delete(p));
     },
-    Math.max(0, streamBatchAt(first, now) - now),
+    Math.max(0, due - Date.now()),
   );
   timer.unref?.();
-  bursts.set(p, { first, epoch, pause, timer });
+  streamTimers.set(p, { due, cancel: () => clearTimeout(timer) });
 }
 
 /** Inbox pushes and archive watches share the same direct, coalesced wake. */
@@ -1115,7 +1162,8 @@ async function postNotice(
   now: number,
   every = DAY,
 ): Promise<void> {
-  const last = p.notices[kind] ? Date.parse(p.notices[kind] as string) : 0;
+  const probes = kind === "no-decision-maker" ? (cachedProbes(rt, slug)?.probes ?? [p]) : [p];
+  const last = Math.max(0, ...probes.map((probe) => Date.parse(probe.notices[kind] ?? "") || 0));
   if (now - last < every) return;
   p.notices[kind] = iso(now);
   await rt
@@ -1329,6 +1377,7 @@ async function checkProbeOnce(
     return { status: "skipped", note: "routine off" };
   }
   // AGT-360: the first check after a user's stop ends.
+  const catchUpNow = p.catchUp === true && !!p.stop;
   if (p.stop) {
     const resumed = await resumeFromStop(rt, slug, p, now, io, active);
     if (resumed) return resumed;
@@ -1361,13 +1410,19 @@ async function checkProbeOnce(
   const polls = sources.filter((source) => source.kind === "gmail");
   const streamReads = sources.filter((source) => source.kind !== "gmail");
   const readSources =
-    eventMode && why !== "poke" && !retryDue ? (streamEvent ? streamReads : polls) : sources;
+    eventMode && why !== "poke" && !retryDue && !catchUpNow
+      ? streamEvent
+        ? streamReads
+        : polls
+      : sources;
   let due = eventMode
     ? why === "poke" ||
       streamEvent ||
+      catchUpNow ||
       retryDue ||
       (polls.length > 0 && gridDue(Math.min(2, p.everyMinutes), pollCheckedAt.get(p) ?? null, now))
     : why === "poke" ||
+      catchUpNow ||
       retryDue ||
       gridDue(p.everyMinutes, last, now) ||
       waWriteDue(p, last, now) ||
@@ -1603,7 +1658,27 @@ async function checkProbeOnce(
     ].slice(-SEEN_RING);
     dirtyFile = true;
   }
-  const fresh = allFresh.filter((f) => !wasTold(f));
+  let fresh = allFresh.filter((f) => !wasTold(f));
+  const windows = streamWindows.get(p);
+  if (eventAt !== undefined && windows && !catchUpNow && !retryDue) {
+    const { waiting, next, first } = chatBatches(windows.chats, fresh, now);
+    if (waiting.size) {
+      queueStreamCheck(rt, slug, p, next);
+      fresh = fresh.filter((f) => !waiting.has(f.key));
+      // A routine, a skip, or an earlier live run must not cover an unsettled chat.
+      for (const read of reads) {
+        for (const key of waiting) {
+          delete read.max[key];
+          if (read.liveUpTo) delete read.liveUpTo[key];
+        }
+      }
+      if (!fresh.length) {
+        await save();
+        return { status: "waiting", note: "collecting messages in watched chats" };
+      }
+    }
+    if (Number.isFinite(first)) eventAt = first;
+  }
   const freshKeys = new Set(fresh.map((f) => f.key));
   const before = JSON.stringify(p.cursor);
   if (!heldRun)
@@ -1649,7 +1724,9 @@ async function checkProbeOnce(
       const lastOut: Record<string, number> = {};
       for (const x of reads) Object.assign(lastOut, x.lastOut ?? {});
       const sg = settleGate(
-        eventMode && (streamEvent || streamingDecision) ? { ...p, settleSeconds: 0 } : p,
+        eventMode && (streamEvent || streamingDecision || catchUpNow)
+          ? { ...p, settleSeconds: 0 }
+          : p,
         fresh,
         lastOut,
         now,
@@ -1731,6 +1808,8 @@ async function checkProbeOnce(
     }
     const at = iso(now);
     const shadow = mode === "shadow";
+    if ("why" in c && c.why.startsWith("no decision maker"))
+      await postNotice(rt, slug, p, "no-decision-maker", `«${r.title}»: ${c.why}.`, now);
     if (c.state === "cap") {
       p.retryAt = iso(c.retryAt);
       p.last = {
@@ -1786,16 +1865,17 @@ async function checkProbeOnce(
           model: c.model,
           why: c.why,
         };
-      await postNotice(
-        rt,
-        slug,
-        p,
-        "classifier-unavailable",
-        c.archive
-          ? `«${r.title}»: ${c.why}; the routine continued without the classifier.`
-          : `«${r.title}»: the classifier did not answer for 30 min (${c.why}); the new messages ran the routine without it.`,
-        now,
-      );
+      if (!c.why.startsWith("no decision maker"))
+        await postNotice(
+          rt,
+          slug,
+          p,
+          "classifier-unavailable",
+          c.archive
+            ? `«${r.title}»: ${c.why}; the routine continued without the classifier.`
+            : `«${r.title}»: the classifier did not answer for 30 min (${c.why}); the new messages ran the routine without it.`,
+          now,
+        );
       if (!shadow) triggerLines = decisionLines(null, "unavailable", [], p.skipped ?? []);
     } else if (c.state === "off") {
       p.last = {
@@ -1810,8 +1890,6 @@ async function checkProbeOnce(
         n: fresh.length,
         why: c.why,
       };
-      if (c.why.startsWith("no decision maker"))
-        await postNotice(rt, slug, p, "no-decision-maker", `«${r.title}»: ${c.why}.`, now);
       if (!shadow) triggerLines = decisionLines(null, "off", [], p.skipped ?? []);
     } else if (c.state === "decided") {
       const d = c.decision;
@@ -2167,6 +2245,8 @@ export async function setProbePause(
   }
   p.updatedAt = iso(now);
   await saveProbes(rt, slug, now);
+  if (!on && streaming.has(rt) && !probeStopped(rt, slug, p))
+    await checkProbe(rt, slug, p, "clock", now);
   const who = opts.by === "user" ? "by you" : "by the agent";
   const what = on
     ? `Probe of «${found.title}» paused ${who}: nothing is read or started from its chats; its scheduled runs go on.`
@@ -2424,7 +2504,12 @@ let sweeping = false;
  * the routine sweep's worker caps: a probe that finds nothing starts nothing.
  * Outside any queue; takes each agent's queue in turn.
  */
-export async function sweepProbes(rt: Runtime, now = Date.now(), useStream = false): Promise<void> {
+export async function sweepProbes(
+  rt: Runtime,
+  now = Date.now(),
+  useStream = false,
+  startup = false,
+): Promise<void> {
   if (useStream) streaming.add(rt);
   if (sweeping || rt.disposed) return;
   sweeping = true;
@@ -2462,7 +2547,14 @@ export async function sweepProbes(rt: Runtime, now = Date.now(), useStream = fal
         .run(slug, async () => {
           for (const p of [...file.probes]) {
             if (budget <= 0) break;
-            const out = await checkProbe(rt, slug, p, "clock", now);
+            const out = await checkProbe(
+              rt,
+              slug,
+              p,
+              "clock",
+              now,
+              startup && p.sources.some((source) => source.kind !== "gmail"),
+            );
             if (out.status !== "skipped" && out.status !== "gone") budget -= 1;
           }
         })

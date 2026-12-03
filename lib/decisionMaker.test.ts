@@ -1,6 +1,9 @@
 import { expect, test } from "bun:test";
+import { mkdtemp, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { BatchItem } from "./classifier.ts";
-import { decideSystemOne, decisionTargets, systemOne } from "./decisionMaker.ts";
+import { decideSystemOne, decisionTargets, gatewayKey, systemOne } from "./decisionMaker.ts";
 import { testSettings } from "./fakes.ts";
 
 const target = systemOne({ ...testSettings, decisionMakerGatewayKey: "fixture" });
@@ -36,12 +39,14 @@ test.each([0.49, 0.5])("Jev wake threshold and trusted evidence for %f", async (
   const result = await decideSystemOne(target, trigger, [item], request);
   expect(result).toMatchObject({
     probability: p,
-    inputTokens: 17,
-    decision: {
-      decision: p === 0.5 ? "run" : "skip",
-      evidence: p === 0.5 ? [{ key: item.key, rule: 1 }] : [],
-      why: "rule 1: 0.80",
-    },
+    wake: p >= 0.5,
+    confidence: 1 - p,
+    ruleScores: [{ rule: 1, p: 0.8 }],
+    model: "typesafe-ai/jev",
+    backend: "jev",
+    usage: { input: 17 },
+    evidence: p === 0.5 ? [{ key: item.key, rule: 1 }] : [],
+    reason: "rule 1: 0.80",
   });
 });
 
@@ -84,15 +89,44 @@ test("OpenAI Decisions uses named predicates and normalizes the same threshold r
         { name: "wake", type: "predicate", probability: 0.5 },
         { name: "rule_1", type: "predicate", probability: 0.8 },
       ],
+      usage: {
+        input_tokens: 17,
+        input_tokens_details: { cached_tokens: 5, cache_write_tokens: 3 },
+        output_tokens: 1,
+        output_tokens_details: { reasoning_tokens: 0 },
+        total_tokens: 18,
+      },
     });
   };
   expect(await decideSystemOne(primary, trigger, [item], request, "routine:2")).toMatchObject({
     probability: 0.5,
-    decision: { decision: "run", why: "rule 1: 0.80", evidence: [{ key: item.key, rule: 1 }] },
+    wake: true,
+    confidence: 0.5,
+    ruleScores: [{ rule: 1, p: 0.8 }],
+    backend: "openai-decisions",
+    usage: { input: 17, cached: 5, cacheWrite: 3, output: 1, reasoning: 0, total: 18 },
+    reason: "rule 1: 0.80",
+    evidence: [{ key: item.key, rule: 1 }],
   });
   expect(
     await decideSystemOne(primary, trigger, [item], async () =>
       Response.json({ answers: [{ name: "wake", type: "refusal" }] }),
     ),
   ).toMatchObject({ failure: "invalid decision maker response" });
+});
+
+test("Gateway key can come from an existing env file without overriding the server environment", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "agents-gateway-test-"));
+  const file = join(dir, ".env");
+  await writeFile(
+    file,
+    "# sample fixture\nAI_GATEWAY_API_KEY = 'test-fixture'\nUNRELATED=discard\n",
+    { mode: 0o600 },
+  );
+  expect(gatewayKey(undefined, file, {})).toBe("test-fixture");
+  expect(gatewayKey(undefined, file, { AI_GATEWAY_API_KEY: "env-fixture" })).toBe("env-fixture");
+  expect(gatewayKey("setting-fixture", file, { AI_GATEWAY_API_KEY: "env-fixture" })).toBe(
+    "setting-fixture",
+  );
+  expect(gatewayKey(undefined, join(dir, "unknown.env"), {})).toBeUndefined();
 });

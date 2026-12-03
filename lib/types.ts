@@ -827,6 +827,7 @@ export interface Settings {
   /** AGT-353: tried when the classifier's model fails, only with the same provider (the user's approval is per vendor). */
   classifierFallback: string;
   /** AGT-353: classifier calls per agent in 24 hours. */
+  decisionMakerCallsPerRoutineHour?: number;
   classifierCallsPerAgentDay: number;
   /** AGT-353: agent slugs whose message text goes to Anthropic (claude-code) classifiers only. */
   classifierClaudeOnly: string;

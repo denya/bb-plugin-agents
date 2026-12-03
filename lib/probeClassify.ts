@@ -68,14 +68,8 @@ export function classifierModeOf(rt: Runtime, t: EventTrigger): "off" | "shadow"
 
 export function classifierModelOf(rt: Runtime, t: EventTrigger): string {
   const explicit = t.decisionMaker?.model?.trim() || t.classifier.model?.trim();
-  return (
-    explicit ||
-    rt.settings.decisionMakerModel ||
-    decisionTargets(rt.settings)[0]?.model ||
-    (rt.settings.classifierModel === "codex/gpt-6-luna" && !rt.classify
-      ? "auto"
-      : rt.settings.classifierModel)
-  );
+  const target = decisionTargets(rt.settings, explicit, t.decisionMaker?.backend)[0];
+  return target?.model || (rt.classify ? explicit || rt.settings.classifierModel : "auto");
 }
 
 export type DecisionVendor = "openai" | "anthropic" | "typesafe";
@@ -356,17 +350,19 @@ export async function classifyBatch(
       for (const [index, target] of targets.entries()) {
         const hour = now - 60 * 60_000;
         const recent = (p.classCharges ?? []).filter((c) => Date.parse(c) > hour);
+        const hourlyLimit = rt.settings.decisionMakerCallsPerRoutineHour ?? 20;
+        const oldest = recent[0];
         if (
-          recent.length >= 20 ||
+          recent.length >= hourlyLimit ||
           classCallsToday(file, now) >= rt.settings.classifierCallsPerAgentDay
         ) {
           return {
             state: "cap",
             retryAt:
-              recent.length >= 20
-                ? Date.parse(recent[0] as string) + 60 * 60_000 + 1
+              recent.length >= hourlyLimit && oldest
+                ? Date.parse(oldest) + 60 * 60_000 + 1
                 : now + 60_000,
-            why: "decision cap reached; messages wait",
+            why: `decision cap reached; ${fresh.length} message(s) waiting`,
           };
         }
         p.classCharges = [
@@ -379,6 +375,16 @@ export async function classifyBatch(
           return decideSystemOne(target, t, part, fetch, `${p.routineId}:${t.rev}`);
         });
         if (!result || !active()) return { state: "stopped" };
+        p.decisionCalls = [
+          ...(p.decisionCalls ?? []).filter((call) => now - Date.parse(call.at) < DAY_MS),
+          {
+            at: new Date(now).toISOString(),
+            model: target.model,
+            backend: target.backend === "openai-decisions" ? "openai-decisions" : "jev",
+            ms: result.ms,
+            ...("failure" in result ? { failed: true as const } : { usage: result.usage }),
+          },
+        ];
         if ("failure" in result) {
           lastFailure = result.failure;
           continue;
@@ -393,10 +399,11 @@ export async function classifyBatch(
           (backend === "openai-decisions" && target.backend !== backend) ||
           (backend === "jev" && target.backend === "openai-decisions");
         probability = Math.max(probability ?? 0, result.probability);
-        inputTokens += result.inputTokens ?? 0;
+        inputTokens += result.usage?.input ?? 0;
         ms += result.ms;
-        why.push(result.decision.why);
-        if (result.decision.decision === "run") runs.push(result.decision);
+        why.push(result.reason);
+        if (result.wake)
+          runs.push({ decision: "run", why: result.reason, evidence: result.evidence });
         rt.bb.log.info(`probe decision ${model} took ${result.ms} ms`);
         break;
       }

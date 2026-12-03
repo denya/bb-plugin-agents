@@ -173,7 +173,7 @@ function ProbeBlock({
       </p>
       {v.last.verdict ? (
         <p className="break-words">
-          Decision ({v.last.verdict.model}): {v.last.verdict.decision}
+          Classifier ({v.last.verdict.model}): {v.last.verdict.decision}
           {v.last.verdict.fallback ? " · fallback" : ""}
           {v.last.verdict.probability !== undefined
             ? ` · ${v.last.verdict.probability.toFixed(2)}`
