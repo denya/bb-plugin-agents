@@ -10,7 +10,7 @@ import { accessView, bookOf } from "./accessRuntime.ts";
 import { importAgents, importAgentsText } from "./agentImport.ts";
 import { skillsText } from "./agentSkills.ts";
 import { mayCopy } from "./artifacts.ts";
-import { askText, isTainted } from "./ask.ts";
+import { askText, isTainted, readOthersInTurn } from "./ask.ts";
 import { listForAgent, setProject, setThread, setTrusted } from "./bindings.ts";
 import { commentOnCard } from "./cardComment.ts";
 import { deleteAgents, listDeleted, restoreAgent } from "./deepArchive.ts";
@@ -276,7 +276,8 @@ export function userApprovedChange(
   };
   if (rec.agent.frontDesk.threadId === id) {
     if (!mayAct(me)) return null;
-    if (routineLineage(rt, me) || isTainted(rt, me)) return null;
+    // AGT-349 (D-040): a turn that read a result, memory or a peek proves nothing.
+    if (routineLineage(rt, me) || isTainted(rt, me) || readOthersInTurn(rt, me)) return null;
     const origin = turnOrigin(rt, me);
     if (origin === "routine" || origin === "say" || origin === "thread") return null;
     const woken = wakeTask(rt, me);
@@ -386,7 +387,14 @@ export async function refuseFromAgentWork(
   target?: string,
   // AGT-345 (D-039): `--user-words`, a pointer to the user's own message.
   words?: string | null,
+  // AGT-349 (D-040): access needs the plugin's proof; no super-delegate or fallback exit.
+  opts: { proofRequired?: boolean } = {},
 ): Promise<UserApproval | undefined> {
+  if (opts.proofRequired && threadId && pluginThread(rt, threadId)) {
+    const ok = target ? userApprovedChange(rt, threadId, target, words) : null;
+    if (ok) return ok;
+    throw new PluginCliError(USER_WORDS_REFUSED, { code: "forbidden" });
+  }
   if (target && threadId && pluginThread(rt, threadId)) {
     if (!words && superThread(rt, threadId, target)) return undefined;
     const ok = userApprovedChange(rt, threadId, target, words);
@@ -825,7 +833,7 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
     }),
     access: cliCommand({
       summary:
-        "An agent's access file (hosts, write dirs, mach services, single MCP tools whose calls then skip the classifier): list · add <host|dir|mach|allow> <value>… · remove <host|dir|mach|allow> <value>…",
+        "An agent's access file (hosts, write dirs, mach services, single MCP tools whose calls then skip the classifier): list · add <host|dir|mach|allow> <value>… · remove <host|dir|mach|allow> <value>…. From an agent's thread only on the user's proven word (their own turn, --user-words or a relay); make the change first in the turn, before reading results or memory.",
       positionals: [
         { name: "slug", description: "Agent slug", required: true },
         { name: "action", description: "list | add | remove", required: false },
@@ -884,6 +892,7 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
           "An agent's access",
           slug,
           options["user-words"],
+          { proofRequired: true },
         );
         const kind = positionals.kind as AccessKind | undefined;
         const values = positionals.values ?? [];
@@ -910,6 +919,7 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
                     : {}),
                 },
                 approval ? APPROVAL_SOURCE[approval.path] : "cli",
+                ctx.threadId,
               ),
             );
             return out(options.json, r, r.line);

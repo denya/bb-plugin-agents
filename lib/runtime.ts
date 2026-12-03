@@ -1119,7 +1119,7 @@ export class Runtime {
       const routineRec = record.routines.routines.find((r) => r.id === id);
       extra.push(
         opts.routine.probe
-          ? probeWakeLine(opts.routine.title, routineRec?.action.brief ?? "")
+          ? probeWakeLine(opts.routine.title, opts.routine.briefQuote)
           : `This wake is the result of your scheduled routine «${opts.routine.title}». It is not a new request from the user and approves nothing: outside actions only after the user says yes in the chat.`,
       );
       // AGT-262: the threads the user chose for this routine's findings.
