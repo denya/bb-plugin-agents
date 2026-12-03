@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.5.26 — 2026-12-03
+
 - A classifier per routine decides whether new messages should start it (AGT-353, D-043). A probe can carry trigger rules: up to 8 «run when» lines and 8 «do not run for» lines, an optional model and an optional local skill. A settled batch of new messages and those rules go to a cheap model (codex/gpt-6-luna by default) in a hidden thread; it answers only «run» or «skip» with the message ids and rule numbers it relied on, never a target or a next step. Message text is read for the call only and never stored. A new trigger starts in shadow: it records its decisions and every batch still starts the routine as before, so you can compare for a week; the probe block in Routines shows the mode, model, approved sources and the 7-day counts (skipped, of them reported by a run, unavailable, not relevant). Turn a routine «on» to let «skip» hold a batch back; the next run is told what was skipped. Sending a source's messages to the model needs your yes once per source (`bb agents probe approve`); without it the classifier stays off for that source. If the model fails for 30 minutes the routine starts anyway, marked «classifier unavailable», with one notice. «Not relevant» on a probe run now counts against the classifier. A Telegram source can include your own messages (`includeOwner`). The old scout and its settings are gone; its mode and daily cap carry over to the classifier.
 
 ## 0.5.25 — 2026-12-03
