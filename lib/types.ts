@@ -215,7 +215,6 @@ export interface RouteInfo {
 
 export interface PendingRoute {
   candidates: string[];
-  message: string;
   key: string;
   attachments: string[];
   userText: string;
@@ -1087,6 +1086,8 @@ export interface ExchangeItem extends RequestCore {
    * itself at `until` (requestTimers); after 24 h it is returned (cap).
    */
   deferred?: { until: number; dueSpan: number; send: unknown };
+  /** The first delivery remains recoverable until the receiver keeps its copy. */
+  pendingDelivery?: { text: string; until: number; ping?: string; urgent?: true };
   /**
    * AGT-209: what came back on this request (answers, results, a return), in
    * full, for `bb agents asks`. The newest REPLIES_KEPT are kept.

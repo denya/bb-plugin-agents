@@ -158,11 +158,11 @@ import {
   htmlResponse,
   notFound,
   readVis,
-  VIS_ID,
   VisTokens,
   wrapperCsp,
   wrapperDocument,
 } from "./lib/vis.ts";
+import { VIS_ID } from "./lib/visId.ts";
 import {
   describeWorkerDefault,
   migrateWorkerDefault,

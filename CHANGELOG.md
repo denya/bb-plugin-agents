@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.7.3 — 2026-12-03
+
+- Visualization IDs share one format across the plugin and its chat UI. A first request can recover after a restart without duplicating delivery. An unrelated answer cannot confirm which thread receives a message. The routine command documents how long duplicate keys are remembered (AGT-112).
+
 ## 0.7.2 — 2026-12-03
 
 - Scheduled work validates the reasoning level against the model, and a one-time routine confirms the selected time zone (AGT-112). Section name validation uses one limit, invalid root state is kept aside, and a late queue cancellation leaves the current front-desk turn waiting for its own reply.

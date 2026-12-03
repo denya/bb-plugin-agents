@@ -5,15 +5,11 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypt
 import { mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
-export const VIS_ID = /^v_[0-9a-f]{12}_[0-9]$/;
+import { VIS_ID } from "./visId.ts";
+
 export const MAX_VIS_CHARS = 20_000;
 export const MAX_VIS_PER_MESSAGE = 3;
 export const MAX_VIS_FILE_BYTES = 512 * 1024;
-
-/** A visualization found in a text, before it is stored. */
-export type FoundVis =
-  | { kind: "fence"; html: string }
-  | { kind: "file"; path: string; source: "workspace" | "thread-storage" };
 
 export interface Extracted {
   /** Text with each visualization replaced by `::agents-vis{id="…"}`. */

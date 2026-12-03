@@ -5,7 +5,6 @@ import {
   bindRoute,
   type DecideInput,
   decide,
-  emptyRoutes,
   forgetRoute,
   keyProblem,
   occurs,
@@ -18,6 +17,7 @@ import {
   routedText,
   whyNotSendable,
 } from "./route.ts";
+import { emptyRoutesFile } from "./store.ts";
 import type { PendingRoute } from "./types.ts";
 
 const TITLES = [
@@ -76,7 +76,6 @@ test("keys, confirmations and replies", () => {
   expect(keyProblem("документы", "документы по бару")).toMatch(/generic/);
   const pending: PendingRoute = {
     candidates: ["thr_vnz", "thr_prod"],
-    message: "Новые документы",
     key: "иванов",
     attachments: [],
     userText: text,
@@ -110,6 +109,18 @@ test("keys, confirmations and replies", () => {
       }),
     ),
   ).toHaveProperty("refused");
+  for (const answer of ["Сколько стоит билет?", "второй", "не в первый"]) {
+    expect(
+      decide(
+        base({
+          threadId: "thr_vnz",
+          confirmed: true,
+          pending,
+          turn: turn(answer, { entryId: "c_000012" }),
+        }),
+      ),
+    ).toHaveProperty("refused");
+  }
   // "первый" sends the stored message with the stored key, and teaches.
   expect(
     decide(
@@ -136,7 +147,7 @@ test("keys, confirmations and replies", () => {
     }),
   );
   expect(reply).toMatchObject({ send: true, rule: "reply", key: null, teach: false });
-  const routes = emptyRoutes();
+  const routes = emptyRoutesFile();
   recordRoute(routes, { threadId: "thr_bar", title: "Продажа бара", key: null, teach: false });
   expect(routes.routes[0]?.keys).toEqual([]);
   // Later "какая сумма была" has no key in the routes: Known route cannot fire.
@@ -149,7 +160,7 @@ test("keys, confirmations and replies", () => {
   expect(routes.routes[0]?.count).toBe(2);
 
   // A confirmed route for "иванов", then a second thread with the name: ask.
-  const taught = emptyRoutes();
+  const taught = emptyRoutesFile();
   recordRoute(taught, { threadId: "thr_vnz", title: "ВНЖ · Иванов", key: "Иванов", teach: true });
   const alone = [
     TITLES[0] as { id: string; title: string },
@@ -179,7 +190,7 @@ test("keys, confirmations and replies", () => {
 });
 
 test("a route the user chose sends the next message; forgetting it asks again", () => {
-  const routes = emptyRoutes();
+  const routes = emptyRoutesFile();
   recordRoute(routes, {
     threadId: "thr_k14",
     title: "Кейс 14 — резиденция",

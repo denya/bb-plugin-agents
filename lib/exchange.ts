@@ -899,6 +899,27 @@ async function returnOffTopic(
   });
 }
 
+const DELIVERY_RETRY_MS = 90_000;
+
+function firstDelivery(
+  from: string,
+  item: ExchangeItem,
+  pending: NonNullable<ExchangeItem["pendingDelivery"]>,
+) {
+  const send = requestMessage(from, item, `ask:${item.id}`, pending.text, pending.ping);
+  if (pending.urgent && send.sender?.kind === "agent") send.sender.urgent = true;
+  return send;
+}
+
+async function clearPendingDelivery(rt: Runtime, owner: string, id: string): Promise<void> {
+  await rt.store.run(owner, async () => {
+    const item = rt.store.require(owner).exchanges.items.find((i) => i.id === id);
+    if (!item?.pendingDelivery) return;
+    delete item.pendingDelivery;
+    await rt.store.saveExchanges(owner);
+  });
+}
+
 /** agents_ask. Outside the queues; takes the asker's, then the receiver's. */
 export async function ask(
   rt: Runtime,
@@ -1269,6 +1290,33 @@ export async function ask(
             ? { userSource: workSrc.user, userSourceWork: true as const }
             : {}),
       };
+      const text = composeAsk(
+        me.name,
+        args.request,
+        src,
+        workSrc
+          ? {
+              label: workSrc.label,
+              text: workSrc.user.text,
+              head: w
+                ? "The user's own message that started this work"
+                : "The user's own message behind this request",
+            }
+          : null,
+      );
+      const pending = {
+        text,
+        until: now + DELIVERY_RETRY_MS,
+        ...(args.urgent ? { urgent: true as const } : {}),
+      };
+      if (hit) {
+        item.deferred = {
+          until: hit.until,
+          dueSpan: item.due - now,
+          send: firstDelivery(from, item, pending),
+        };
+        item.askedAt = new Date(hit.until).toISOString();
+      } else item.pendingDelivery = pending;
       items.push(item);
       await rt.store.saveExchanges(from);
       await rt.append(from, {
@@ -1282,20 +1330,7 @@ export async function ask(
       });
       return {
         item,
-        text: composeAsk(
-          me.name,
-          args.request,
-          src,
-          workSrc
-            ? {
-                label: workSrc.label,
-                text: workSrc.user.text,
-                head: w
-                  ? "The user's own message that started this work"
-                  : "The user's own message behind this request",
-              }
-            : null,
-        ),
+        text,
         userSource: userQuoted && "user" in src && src.user ? src.user : (workSrc?.user ?? null),
         userSourceWork: !userQuoted && !!workSrc,
         sent,
@@ -1334,29 +1369,20 @@ export async function ask(
     } else text = `${text}\n\n(not posted to the card ${card}: ${short(posted.detail, 200)})`;
   }
   rt.metric(from, { kind: "request", ev: "open", ...(sent.origin ? { origin: sent.origin } : {}) });
-  const send = {
-    // Keyed by the exchange: a repeat of this send is the same message, never a second one.
-    clientKey: clientKeyFor(`ask:${item.id}`),
+  const pending = {
     text,
-    attachments: [],
-    replyTo: null,
-    sender: {
-      kind: "agent" as const,
-      slug: from,
-      exchange: { id: item.id, asker: from, depth: item.depth, chain: item.chain, ...sent },
-      ...(pingKey ? { ping: pingKey } : {}),
-      ...(args.urgent ? { urgent: true as const } : {}),
-      ...(userSource ? { userSource } : {}),
-      ...(userSource && userSourceWork ? { userSourceWork: true as const } : {}),
-    },
+    until: now + DELIVERY_RETRY_MS,
+    ...(pingKey ? { ping: pingKey } : {}),
+    ...(args.urgent ? { urgent: true as const } : {}),
   };
+  const send = firstDelivery(from, item, pending);
   // AGT-295 §3.7: over a cap the message waits; requestTimers sends it.
   const hold = step1.defer;
   if (hold) {
     await rt.store.run(from, async () => {
       const it = rt.store.require(from).exchanges.items.find((i) => i.id === item.id);
       if (!it) return;
-      it.deferred = { until: hold.until, dueSpan: it.due - Date.parse(it.askedAt), send };
+      it.deferred = { until: hold.until, dueSpan: it.due - now, send };
       it.askedAt = new Date(hold.until).toISOString();
       if (!card) it.sentText = text;
       await rt.store.saveExchanges(from);
@@ -1366,27 +1392,35 @@ export async function ask(
       note: `Queued (${hold.line}); goes to «${nameOfSlug(rt, item.to)}» at about ${hhmmUtc(hold.until)} UTC by itself. Go on; do not retry or wait.`,
     };
   }
-  if (!card)
-    await rt.store.run(from, async () => {
-      const it = rt.store.require(from).exchanges.items.find((i) => i.id === item.id);
-      if (it && it.pingKey) {
-        it.sentText = text;
-        await rt.store.saveExchanges(from);
-      }
-    });
+  await rt.store.run(from, async () => {
+    const it = rt.store.require(from).exchanges.items.find((i) => i.id === item.id);
+    if (!it || !isLive(it)) return;
+    it.pendingDelivery = pending;
+    if (!card && it.pingKey) it.sentText = text;
+    await rt.store.saveExchanges(from);
+  });
   // Step 2, receiver's queue (chatSend takes it): the incoming message and the outbox.
   try {
     await rt.chatSend(item.to, send);
+    await clearPendingDelivery(rt, from, item.id);
     const notes = [sent.origin === "routine" ? ROUTINE_ASK_NOTE : null, cardNote].filter(
       (n): n is string => !!n,
     );
     return notes.length ? { state: "sent", note: notes.join(" ") } : { state: "sent" };
   } catch (err) {
-    // Step 3, asker's queue again.
-    // Row 8: a real fault, red; the asker reads it in this tool's output, so no wake.
-    await rt.store.run(from, () =>
-      applyEvent(rt, from, item.id, { type: "undeliverable" }, { wake: false }),
-    );
+    // The receiver may have saved the message before reporting an error.
+    if (
+      rt.store.get(item.to) &&
+      rt.store.view(item.to).some((e) => e.kind === "user" && e.clientKey === send.clientKey)
+    ) {
+      await clearPendingDelivery(rt, from, item.id).catch(() => undefined);
+      return { state: "sent" };
+    }
+    await rt.store.run(from, async () => {
+      const current = rt.store.get(from)?.exchanges.items.find((i) => i.id === item.id);
+      if (current) delete current.pendingDelivery;
+      await applyEvent(rt, from, item.id, { type: "undeliverable" }, { wake: false });
+    });
     return {
       refused: `It could not be delivered: ${err instanceof Error ? err.message : String(err)}`,
       fault: true,
@@ -1565,7 +1599,7 @@ async function sendDeferred(rt: Runtime, now: number): Promise<void> {
   const out: { owner: string; item: ExchangeItem; send: unknown }[] = [];
   for (const owner of rt.store.slugs()) {
     const rec = rt.store.get(owner);
-    if (!rec?.exchanges.items.some((i) => i.deferred)) continue;
+    if (!rec || rec.agent.archivedAt || !rec.exchanges.items.some((i) => i.deferred)) continue;
     await rt.store.run(owner, async () => {
       for (const i of rt.store.require(owner).exchanges.items) {
         const d = i.deferred;
@@ -1585,7 +1619,19 @@ async function sendDeferred(rt: Runtime, now: number): Promise<void> {
           continue;
         }
         if (d.until > now) continue;
-        out.push({ owner, item: i, send: d.send });
+        const send = d.send as Parameters<Runtime["chatSend"]>[1] | null;
+        if (!send || typeof send.text !== "string") {
+          i.deferred = undefined;
+          await applyEvent(rt, owner, i.id, { type: "undeliverable" }, { now });
+          continue;
+        }
+        i.pendingDelivery = {
+          text: send.text,
+          until: now + DELIVERY_RETRY_MS,
+          ...(send.sender?.kind === "agent" && send.sender.ping ? { ping: send.sender.ping } : {}),
+          ...(send.sender?.kind === "agent" && send.sender.urgent ? { urgent: true } : {}),
+        };
+        out.push({ owner, item: i, send });
         i.deferred = undefined;
         i.due = now + d.dueSpan;
       }
@@ -1595,6 +1641,7 @@ async function sendDeferred(rt: Runtime, now: number): Promise<void> {
   for (const { owner, item, send } of out)
     await rt
       .chatSend(item.to, send as Parameters<Runtime["chatSend"]>[1])
+      .then(() => clearPendingDelivery(rt, owner, item.id))
       .catch((e: unknown) => rt.bb.log.warn(`deferred ${item.id} from ${owner}: ${String(e)}`));
 }
 
@@ -2505,10 +2552,45 @@ export function undeliveredFor(rt: Runtime, to: string, exchangeId: string): boo
  * accepts it, a withdrawn asker withdraws its requests, then the nudge and
  * `due` timers fire. Each agent in its own queue; nudges go out after.
  */
+async function retryPendingDeliveries(rt: Runtime, now: number): Promise<void> {
+  let remaining = 10;
+  for (const owner of rt.store.slugs()) {
+    const record = rt.store.get(owner);
+    if (!record || record.agent.archivedAt) continue;
+    for (const item of record.exchanges.items) {
+      if (!remaining) return;
+      if (!item.pendingDelivery || item.pendingDelivery.until > now || !isLive(item)) continue;
+      const send = await rt.store.run(owner, async () => {
+        const current = rt.store.get(owner)?.exchanges.items.find((i) => i.id === item.id);
+        const pending = current?.pendingDelivery;
+        if (!current || !pending || !isLive(current) || pending.until > now) return null;
+        const target = rt.store.get(current.to);
+        if (!target || target.agent.archivedAt || now >= current.due) {
+          delete current.pendingDelivery;
+          await applyEvent(rt, owner, current.id, { type: "undeliverable" }, { now });
+          return null;
+        }
+        pending.until = now + DELIVERY_RETRY_MS;
+        await rt.store.saveExchanges(owner);
+        return firstDelivery(owner, current, pending);
+      });
+      if (!send) continue;
+      remaining -= 1;
+      try {
+        await rt.chatSend(item.to, send);
+        await clearPendingDelivery(rt, owner, item.id);
+      } catch {
+        // Keep the first delivery; the next reconciliation uses the same key.
+      }
+    }
+  }
+}
+
 export async function requestTimers(rt: Runtime, now = Date.now()): Promise<void> {
   await flushIdleInboxes(rt);
   rt.armDigestNudge();
   await sendDeferred(rt, now);
+  await retryPendingDeliveries(rt, now);
   const nudges: { owner: string; item: ExchangeItem }[] = [];
   const withdrawn: { owner: string; item: ExchangeItem }[] = [];
   for (const owner of rt.store.slugs()) {
@@ -2529,7 +2611,9 @@ export async function requestTimers(rt: Runtime, now = Date.now()): Promise<void
         if (linked && !isAccepted(i))
           await applyEvent(rt, owner, i.id, { type: "accept" }, { now });
       }
-      const live = rt.store.require(owner).exchanges.items.filter((i) => isLive(i) && !i.deferred);
+      const live = rt.store
+        .require(owner)
+        .exchanges.items.filter((i) => isLive(i) && !i.deferred && !i.pendingDelivery);
       for (const [id, ev] of dueEvents(live, now)) {
         const r = await applyEvent(rt, owner, id, ev, { now });
         if (r?.effects.some((fx) => fx.kind === "nudge")) nudges.push({ owner, item: r.item });
