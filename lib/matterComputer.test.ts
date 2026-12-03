@@ -207,3 +207,20 @@ test("AGT-330 E: a tell with computer while another task holds the browser → b
   expect(task.computer).toBeUndefined();
   expect(w.calls.map((c) => c.method)).not.toContain("owner_bind_thread");
 });
+
+test("AGT-339: a browser matter used without the browser while another task holds it still goes on", async () => {
+  const w = await world(true);
+  const task = await finishedMatter(w, true);
+  w.rec.tasks.tasks.push({
+    ...task,
+    ref: "t_busy0001",
+    title: "Portal login",
+    state: "running",
+    threadId: "thr_busy",
+    matter: undefined,
+  } as Task);
+  await startTask(w.rt, "s", start("Write the summary"));
+  expect(task.threadId).toBe("thr_w1");
+  expect(task.computer).toBeUndefined();
+  expect(w.sends.at(-1)?.threadId).toBe("thr_w1");
+});

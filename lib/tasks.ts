@@ -615,7 +615,8 @@ export async function startTask(
       return startSuccessor(rt, slug, known, args, why);
     if (known && (!why || why === "full")) {
       // AGT-339 (D-032): a long thread is compacted in place, in the same send.
-      const compact = why === "full";
+      // Only an idle thread is compacted; a running one gets the plain message now.
+      const compact = why === "full" && revivable(known);
       const tokens = `${size.used ?? "?"} of ${size.window ?? "?"} tokens`;
       if (compact)
         await rt.store.appendLog(
@@ -624,6 +625,9 @@ export async function startTask(
         );
       // D-029: a use without the browser on a browser matter keeps the thread and lets the place go.
       const dropBrowser = !args.computer && !!known.computer;
+      const hadComputer = known.computer;
+      // Dropped before the tell, so another task's browser does not refuse this use.
+      if (dropBrowser) delete known.computer;
       let out: { state: string; note?: string };
       try {
         out = await tellTask(rt, slug, {
@@ -642,6 +646,7 @@ export async function startTask(
           matterUse: true,
         });
       } catch (err) {
+        if (dropBrowser && hadComputer) known.computer = hadComputer;
         if (!(err instanceof CompactFailed)) throw err;
         await rt.store.appendLog(
           slug,
@@ -649,10 +654,7 @@ export async function startTask(
         );
         return startSuccessor(rt, slug, known, args, "compact-failed");
       }
-      if (dropBrowser) {
-        delete known.computer;
-        await rt.store.saveTasks(slug);
-      }
+      if (dropBrowser) await rt.store.saveTasks(slug);
       return {
         ref: known.ref,
         state: out.state,
@@ -1130,7 +1132,8 @@ async function tellTaskInner(
     return { state: task.state, note: HELD_NOTE };
   }
   // A follow-up held earlier goes first, in the same send.
-  const heldCompact = task.pendingTell?.compactFirst;
+  const held = task.pendingTell ?? null;
+  const heldCompact = held?.compactFirst;
   ({ text, files } = withHeld(task, text, files));
   // Every send names the model, because a model passed once stays the
   // thread's model. A pick on the worker's provider applies to this follow-up only.
@@ -1156,6 +1159,8 @@ async function tellTaskInner(
       input: [{ type: "text", text, mentions: [] }, ...files],
     });
   } catch (err) {
+    // A held follow-up the failed send carried stays on the task.
+    if (held) task.pendingTell = held;
     // AGT-339: the matter goes on in a successor when compaction fails.
     if (compactFirst) throw new CompactFailed(errMessage(err));
     throw err;
@@ -1304,6 +1309,7 @@ export async function answerWorkQuestion(
     await heldNotice(rt, slug, task);
     return;
   }
+  const held = task.pendingTell ?? null;
   const out = withHeld(task, full, []);
   await syncSessionMode(
     rt,
@@ -1312,13 +1318,19 @@ export async function answerWorkQuestion(
     task.model,
     rt.settings.workerPermissionMode,
   );
-  await rt.sdk.threads.send({
-    threadId: task.threadId,
-    mode: "queue-if-active",
-    model: task.model,
-    ...(task.reasoning ? { reasoningLevel: task.reasoning } : {}),
-    input: [{ type: "text", text: out.text, mentions: [] }, ...out.files],
-  });
+  try {
+    await rt.sdk.threads.send({
+      threadId: task.threadId,
+      mode: "queue-if-active",
+      model: task.model,
+      ...(task.reasoning ? { reasoningLevel: task.reasoning } : {}),
+      ...(held?.compactFirst ? { compactFirst: true as const } : {}),
+      input: [{ type: "text", text: out.text, mentions: [] }, ...out.files],
+    });
+  } catch (err) {
+    if (held) task.pendingTell = held;
+    throw err;
+  }
   task.lastInstruction = text;
   await markRevived(rt, slug, task);
   await rt.store.saveTasks(slug);
@@ -1720,7 +1732,9 @@ export async function retryTask(
   if (!task.threadId) {
     requeue(task);
     await rt.store.saveTasks(slug);
-    await rt.drain(slug);
+    // AGT-308: a retry is the user's own click (tasks.retry): it never waits for a slot.
+    const err = await rt.spawnWorker(slug, task);
+    if (err) throw new Error(err);
     return { state: task.state };
   }
   refuseIfBrowserBusy(rt, slug, task);
