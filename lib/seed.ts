@@ -244,6 +244,9 @@ yourself; do not start other threads or delegate.
 - If a CLI reports that the operating system keychain is unavailable in the
   sandbox, report the tool and the error. The user's own provider settings
   control that access.
+- Use the \`gws\` CLI for Google Drive, Sheets, and Gmail. If it is unavailable,
+  use the claude.ai connector for reads only. Report a sandbox blocker through
+  the worker brief's access instructions.
 - Every git push goes through the repository's own gate (its pre-push hook or
   CI script); never push with --no-verify or around a failing check.
 - No progress messages or acknowledgements. Only when the task says to go on

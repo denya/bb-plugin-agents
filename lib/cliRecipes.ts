@@ -9,7 +9,12 @@ const recipes = {
     dirs: ["~/.config/.wrangler", "~/.wrangler", "~/Library/Preferences/.wrangler"],
   },
   gws: {
-    hosts: ["oauth2.googleapis.com", "www.googleapis.com"],
+    hosts: [
+      "oauth2.googleapis.com",
+      "www.googleapis.com",
+      "sheets.googleapis.com",
+      "gmail.googleapis.com",
+    ],
     dirs: ["~/.config/gws"],
   },
 };
