@@ -4,6 +4,7 @@
 import { expect, test } from "bun:test";
 import { fakeRuntime, startTurn, userTurn } from "./fakes.ts";
 import { limitFromSetting, migrateAgent } from "./migrate.ts";
+import { updateAgent } from "./ops.ts";
 import { workerLimit } from "./runtime.ts";
 import { Store } from "./store.ts";
 import { answerWorkQuestion, HELD_NOTE, startTask, tellTask } from "./tasks.ts";
@@ -210,4 +211,42 @@ test("the per-agent limit: migrated once from the old setting, then the agent's 
   await migrateAgent(w.store, "s", 1, { hindsightConfigured: false, maxWorkersByAgent: "s=5" });
   expect(a.maxWorkers).toBe(2);
   expect(w.rt.maxWorkersFor("s")).toBe(2);
+});
+
+test("a routine wake and a probe wake at the limit both queue (risk check: neither reads as the user's turn)", async () => {
+  for (const probe of [false, true]) {
+    const w = await world(1);
+    const tasks = w.store.require("s").tasks.tasks;
+    tasks.push(task("t_busy01", "running", "thr_busy"));
+    const run = task("t_run001", "done", "thr_run");
+    run.routine = {
+      id: "r_aaaaaa",
+      run: "run1",
+      rev: 1,
+      title: "Family chat",
+      report: "always",
+      ...(probe ? { probe: true as const } : {}),
+    } as Task["routine"];
+    tasks.push(run);
+    startTurn(w.store.require("s").agent.frontDesk, "wake:t_run001:1");
+    expect((await startTask(w.rt, "s", start(probe ? "from probe" : "from routine"))).state).toBe(
+      "queued",
+    );
+  }
+});
+
+test("the agent's limit set in Settings is kept on disk and starts waiting work when raised", async () => {
+  const w = await world(1);
+  w.store.require("s").tasks.tasks.push(task("t_busy01", "running", "thr_busy"));
+  startTurn(w.store.require("s").agent.frontDesk, null);
+  expect((await startTask(w.rt, "s", start("waits"))).state).toBe("queued");
+  const sum = await updateAgent(w.rt, { slug: "s", maxWorkers: 3 });
+  expect(sum.maxWorkers).toBe(3);
+  expect(sum.workerLimit).toBe(3);
+  expect(w.store.require("s").tasks.tasks.filter((t) => t.state === "starting")).toHaveLength(1);
+  const again = new Store(w.store.root);
+  await again.loadAll();
+  expect(again.require("s").agent.maxWorkers).toBe(3);
+  await updateAgent(w.rt, { slug: "s", maxWorkers: null });
+  expect(w.rt.maxWorkersFor("s")).toBe(1);
 });
