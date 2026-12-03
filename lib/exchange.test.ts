@@ -1010,6 +1010,41 @@ test("B-220: B cannot pass A's request on: one line and one wake at A, keyed by 
   expect(x2).toMatchObject({ root: x1?.id, visited: ["sandbox-a", "sandbox-b", "sandbox-c"] });
 });
 
+test("AGT-258: an off-topic request returns once with no suggested agent or worker", async () => {
+  const rt = await world();
+  const metrics: MetricEvent[] = [];
+  rt.metric = (_slug, event) => {
+    metrics.push(event);
+  };
+  const notMine = { notMine: true, request: "This falls outside my topic." };
+  await userSays(rt, "sandbox-a", "Ask B to research a sample subject.");
+  expect(await ask(rt, "sandbox-a", notMine)).toHaveProperty("refused");
+  await ask(rt, "sandbox-a", { agent: "sandbox-b", request: "Research the sample." });
+  runTurn(rt, "sandbox-b", lastUser(rt, "sandbox-b").id);
+  expect(await ask(rt, "sandbox-b", notMine)).toMatchObject({ state: "sent" });
+  expect(await ask(rt, "sandbox-b", notMine)).toHaveProperty("refused");
+  await drainReturns(rt);
+  const notices = rt.store
+    .view("sandbox-a")
+    .filter((e) => e.kind === "notice" && e.text.includes("Not done:"));
+  expect(notices).toHaveLength(1);
+  expect(notices[0]).toHaveProperty("text", expect.stringContaining(notMine.request));
+  expect(
+    rt.store
+      .view("sandbox-a")
+      .filter(
+        (e) =>
+          e.kind === "user" && e.sender.kind === "agent" && e.sender.returnOf?.kind === "returned",
+      ),
+  ).toHaveLength(1);
+  const item = rt.store.require("sandbox-a").exchanges.items[0];
+  expect(item).toMatchObject({ state: "resolved", resolution: "returned", reason: "redirect" });
+  expect(item?.pointer).toBeUndefined();
+  expect(rt.store.require("sandbox-b").tasks.tasks).toHaveLength(0);
+  const redirects = metrics.filter((event) => event.kind === "request" && event.ev === "redirect");
+  expect(redirects).toEqual([{ kind: "request", ev: "redirect" }]);
+});
+
 // A team lead asking its dev agent (named its delegate) works in
 // bursts; 3 per 10 min blocked it. A delegate gets 20 per 10 min to that agent.
 test("pair cap: an agent's named delegate may ask it 20 times in ten minutes, others 3", async () => {
