@@ -2,7 +2,7 @@
 import { expect, spyOn, test } from "bun:test";
 import { ProviderModelPicker } from "../ui/ProviderModelPicker.tsx";
 import { fakeRuntime } from "./fakes.ts";
-import { setAgentPick, summarize, updateAgent } from "./ops.ts";
+import { createAgent, setAgentPick, summarize, updateAgent } from "./ops.ts";
 import { Store } from "./store.ts";
 import type { ModelPick, UserEntry } from "./types.ts";
 
@@ -267,4 +267,34 @@ test("fresh install: no reasoning level set → the desk spawn sends none (BB re
   await say(1);
   expect(spawns).toHaveLength(1);
   expect("reasoningLevel" in (spawns[0] as object)).toBe(false);
+});
+
+test("AGT-305: new agents follow the available default provider and keep an empty pick", async () => {
+  for (const claudeAvailable of [false, true]) {
+    const { rt, root } = await fakeRuntime(
+      {},
+      {
+        providers: {
+          list: async () => [
+            { id: "codex", available: true },
+            { id: "claude-code", available: claudeAvailable },
+          ],
+          models: catalog,
+        },
+      },
+    );
+    rt.settings = { ...rt.settings, frontDeskProvider: "", frontDeskModel: "" };
+    await rt.refreshDesk();
+    await rt.refreshDesk();
+    const agent = await createAgent(rt, { name: "Inbox", role: "", bindings: [] });
+    const provider = claudeAvailable ? "claude-code" : "codex";
+    expect(agent.defaultModel.providerId).toBe(provider);
+    expect(agent.defaultModelWhy).toContain(claudeAvailable ? "first available" : "unavailable");
+    expect(agent.pick).toBeNull();
+    expect(summarize(rt, agent.slug).pick).toBeNull();
+    expect(rt.deskModel(agent.slug, null).provider).toBe(provider);
+    const reloaded = new Store(root);
+    await reloaded.loadAll();
+    expect(reloaded.require(agent.slug).agent.pick ?? null).toBeNull();
+  }
 });

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.6.2 — 2026-12-03
+
+- Opening an agent chat no longer keeps a model pick while the composer loads its catalog (AGT-305). The front-desk setting explains when BB chose the current default.
+
 ## 0.6.1 — 2026-12-03
 
 - Telegram and WhatsApp probes that include your messages keep the ones you write during a run (AGT-354). An approved outbound task can record the message ID its connector returned to keep that exact message, in that account, from waking another run.

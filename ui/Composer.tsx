@@ -205,6 +205,7 @@ export function Composer({
   const [files, setFiles] = useState<Attachment[]>([]);
   const [uploading, setUploading] = useState(0);
   const [pick, setPickState] = useState<ModelValue | null>(keptPick);
+  const pickerUsed = useRef(false);
   // The server's copy wins when it changes (another tab, a reload, a clear).
   const keptKey = keptPick
     ? `${keptPick.providerId}|${keptPick.model}|${keptPick.reasoningLevel}`
@@ -677,6 +678,12 @@ export function Composer({
             />
             <div
               className={`min-w-0 overflow-hidden rounded-md ${pick ? "bg-ring/10 ring-1 ring-ring" : ""}`}
+              onPointerDownCapture={(e) => {
+                if (e.isTrusted) pickerUsed.current = true;
+              }}
+              onKeyDownCapture={(e) => {
+                if (e.isTrusted && (e.key === "Enter" || e.key === " ")) pickerUsed.current = true;
+              }}
               title={
                 pick
                   ? "Kept for this agent: its replies and work run on this model until you clear it."
@@ -686,29 +693,30 @@ export function Composer({
               {hostId ? (
                 <ProviderModelPicker
                   value={value}
-                  onChange={(v) =>
+                  onChange={(v) => {
+                    // The BB picker may echo its catalog before the user opens it.
+                    if (!pickerUsed.current) return;
+                    pickerUsed.current = false;
                     setPick({
                       providerId: v.providerId,
                       model: v.model,
                       reasoningLevel: v.reasoningLevel,
-                    })
-                  }
+                    });
+                  }}
                   routing={{ kind: "host", hostId }}
                   align="start"
                 />
               ) : null}
             </div>
-            {pick || (hostId && defaultModel.providerId && defaultModel.model) ? (
+            {pick ? (
               <button
                 type="button"
-                aria-label={
-                  pick ? "Back to the agent's default model" : "Pin this model for this agent"
-                }
-                title={pick ? "Back to the agent's default model" : "Pin this model for this agent"}
-                onClick={() => setPick(pick ? null : defaultModel)}
+                aria-label="Back to the agent's default model"
+                title="Back to the agent's default model"
+                onClick={() => setPick(null)}
                 className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-state-hover hover:text-foreground pointer-coarse:size-8"
               >
-                <Icon name={pick ? "X" : "Pin"} className="size-3.5" />
+                <Icon name="X" className="size-3.5" />
               </button>
             ) : null}
             <button
