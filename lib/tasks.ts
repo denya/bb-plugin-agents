@@ -760,7 +760,7 @@ export async function startTask(
       `${MAX_QUEUED} tasks already wait in this agent's queue: answer the user now, and start more work when one of them finishes.`,
     );
   record.tasks.tasks.push(task);
-  if (rt.liveCount(slug) >= rt.settings.maxWorkers) {
+  if (rt.liveCount(slug) >= rt.maxWorkersFor(slug)) {
     await rt.store.saveTasks(slug);
     await rt.append(slug, {
       kind: "task",
@@ -1755,7 +1755,7 @@ async function startSuccessor(
   task.startedAt = null;
   await rt.store.saveTasks(slug);
   await rt.store.appendLog(slug, `«${task.title}»: ${task.recoveryNote} (was ${old})`);
-  if (rt.liveCount(slug) < rt.settings.maxWorkers) {
+  if (rt.liveCount(slug) < rt.maxWorkersFor(slug)) {
     const err = await rt.spawnWorker(slug, task);
     if (err) throw new Error(err);
   }

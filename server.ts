@@ -210,6 +210,13 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       default: 1,
       experimental_schema: z.number().int().min(1).max(10),
     },
+    maxWorkersByAgent: {
+      type: "string",
+      label: "Running workers, per agent",
+      description:
+        "Overrides of «Running workers per agent» for single agents: slug=n, comma-separated, n from 1 to 10 (e.g. lead=2, coder=3). Empty: every agent uses the number above.",
+      default: "",
+    },
     resetAtTokens: {
       type: "number",
       label: "Reset the front desk's context at (tokens)",
@@ -487,6 +494,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     // A stored accept-edits from before 0.5.9 reads as auto.
     workerPermissionMode: "auto",
     maxWorkers: v.maxWorkers,
+    maxWorkersByAgent: String(v.maxWorkersByAgent ?? ""),
     resetAtTokens: v.resetAtTokens,
     chatTailEntries: v.chatTailEntries,
     notifyResults: v.notifyResults,
@@ -1559,7 +1567,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     },
     "tasks.list": ({ slug }) => ({
       tasks: tasksList(rt, requireSlug(slug)),
-      maxWorkers: rt.settings.maxWorkers,
+      maxWorkers: rt.maxWorkersFor(requireSlug(slug)),
     }),
     "tasks.stop": ({ slug, task }) => store.run(requireSlug(slug), () => stopTask(rt, slug, task)),
     "tasks.close": ({ slug, task }) =>

@@ -716,6 +716,8 @@ export interface Settings {
   defaultWorkerReasoning: string;
   workerPermissionMode: "auto" | "accept-edits";
   maxWorkers: number;
+  /** Per-agent overrides of maxWorkers: "slug=n, slug=n" (1–10). */
+  maxWorkersByAgent: string;
   resetAtTokens: number;
   chatTailEntries: number;
   notifyResults: boolean;

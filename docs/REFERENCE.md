@@ -58,6 +58,7 @@ request, and a super delegate's request, count as the user's message here too
 | `defaultWorkerProvider` / `defaultWorkerModel` / `defaultWorkerReasoning` | empty: the first available coding provider, its default model and level. Also on the settings page, or `bb agents worker-model set <provider> [model] [reasoning]` / `reset` |
 | `workerPermissionMode` | `auto` |
 | `maxWorkers` | `1` |
+| `maxWorkersByAgent` | empty — per-agent overrides of `maxWorkers`: `slug=n`, comma-separated, n 1–10 (e.g. `lead=2,coder=3`) |
 | `resetAtTokens` | `128000` — the front desk starts a fresh context at this size |
 | `chatTailEntries` | `12` — recent messages given to a fresh context |
 | `notifyResults` / `notifyNeedsYou` | `true` / `true` |

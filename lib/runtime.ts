@@ -440,6 +440,23 @@ export function browserHolder(
 }
 
 /**
+ * An agent's worker limit: its entry in maxWorkersByAgent ("slug=n, …", n 1–10),
+ * else the global maxWorkers. A malformed or out-of-range entry is ignored.
+ */
+export function workerLimit(
+  settings: { maxWorkers: number; maxWorkersByAgent?: string },
+  slug: string,
+): number {
+  for (const part of (settings.maxWorkersByAgent ?? "").split(",")) {
+    const m = /^\s*([\w.-]+)\s*=\s*(\d+)\s*$/.exec(part);
+    if (!m || m[1] !== slug) continue;
+    const n = Number(m[2]);
+    if (n >= 1 && n <= 10) return n;
+  }
+  return settings.maxWorkers;
+}
+
+/**
  * The queued task drain starts next: the user's work
  * first, oldest first; a routine run only while routine runs hold fewer than
  * max(1, maxWorkers − 1) live slots. A browser task waits while another holds
@@ -4154,6 +4171,11 @@ export class Runtime {
     return n;
   }
 
+  /** How many workers this agent may run at once (workerLimit). */
+  maxWorkersFor(slug: string): number {
+    return workerLimit(this.settings, slug);
+  }
+
   liveCount(slug: string): number {
     // A routed message is not the plugin's worker: never counted.
     // B-165: work parked until a limit resets holds no slot.
@@ -4168,8 +4190,9 @@ export class Runtime {
     // An archived agent starts no new work (its front desk may be gone).
     if (record.agent.archivedAt) return;
     for (;;) {
-      if (this.liveCount(slug) >= this.settings.maxWorkers) return;
-      const next = nextToStart(record.tasks.tasks, this.settings.maxWorkers);
+      const max = this.maxWorkersFor(slug);
+      if (this.liveCount(slug) >= max) return;
+      const next = nextToStart(record.tasks.tasks, max);
       if (!next) return;
       const err = await this.spawnWorker(slug, next, true);
       if (err) {

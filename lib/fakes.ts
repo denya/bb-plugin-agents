@@ -21,6 +21,7 @@ export const testSettings: Settings = {
   defaultWorkerReasoning: "medium",
   workerPermissionMode: "auto",
   maxWorkers: 2,
+  maxWorkersByAgent: "",
   resetAtTokens: 128000,
   chatTailEntries: 12,
   notifyResults: false,

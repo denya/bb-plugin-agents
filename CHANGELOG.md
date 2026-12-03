@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.16 — 2026-12-03
+
+- Running workers per agent can differ by agent (owner 03.12): the new setting `maxWorkersByAgent` (`slug=n`, comma-separated, 1–10) overrides `maxWorkers` for the agents it names; every other agent keeps `maxWorkers`. The background panel's «x of N» shows the agent's own limit. An editable field in the agent's Settings is AGT-308.
+
 ## 0.5.15 — 2026-12-03
 
 - Protect hook, ban 3 (Security's v0.5.14 audit, critical, regression from 0.5.12): `..` after a link made in the same command is applied to the link's target, as the shell does. `ln -s ~/Documents/sub d && rm -rf d/../*` empties `~/Documents` and is denied again in agent work (0.5.12–0.5.14 let it pass). The user's own threads stay unrestricted.
