@@ -1597,7 +1597,15 @@ async function routineTask(
         choice.agent,
       ),
     pick: null,
-    routine: { id: r.id, run: run.id, rev: r.rev, title: r.title, report: r.action.report },
+    routine: {
+      id: r.id,
+      run: run.id,
+      rev: r.rev,
+      title: r.title,
+      report: r.action.report,
+      // AGT-341 (D-038): set at birth too, so the desk's wake gets the probe line.
+      ...(run.cause === "probe" ? { probe: true as const } : {}),
+    },
     where,
     sources: [],
     attachments: [],

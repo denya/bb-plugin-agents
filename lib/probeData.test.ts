@@ -128,7 +128,7 @@ test("1, 3: a probe run's brief and wake carry the probe lines; a plain routine 
   const brief = spawned.at(-1)?.input[0]?.text ?? "";
   expect(brief).toContain(`</routine-trigger>\n${PROBE_BRIEF_LINE}`);
   const run = rt.store.require("s").tasks.tasks.at(-1) as Task;
-  if (run.routine) run.routine.probe = true;
+  expect(run.routine?.probe).toBe(true);
   const wake = wakeText(rt, run);
   expect(wake).toContain(
     "This wake is the result of your routine «Family chat», set off by new messages from other people, not by the user.",
@@ -151,6 +151,17 @@ test("2: start and ask stay allowed on routine wakes, probe or not; the three ba
     expect(chain(rt, "s", "agents_ask", { agent: "money", request: "750 cash" })).toBeNull();
     // What a routine wake may not do stays refused in code (unchanged by this card).
     expect(chain(rt, "s", "agents_self_update", {})).toContain("routine");
+    // An outside action (a message to a person) cannot be authorised from a routine wake.
+    expect(
+      chain(rt, "s", "agents_task_start", {
+        title: "Reply",
+        brief: "Reply to Luba.",
+        authorised: ["send the reply to Luba"],
+      }),
+    ).toContain("routine");
+    expect(chain(rt, "s", "agents_thread_send", { thread: "thr_other1", text: "x" })).toContain(
+      "send list",
+    );
   }
 });
 
