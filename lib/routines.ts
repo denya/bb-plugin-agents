@@ -174,6 +174,49 @@ export function routineBornWake(rt: Runtime, slug: string): Task | null {
   return task?.routine || task?.fromRoutine ? task : null;
 }
 
+/**
+ * AGT-352 (D-043): the desk turn a probe run wakes is an event's report: it
+ * answers in the chat or asks the user one question, and starts, routes or
+ * asks nothing. Bound to the turn by the wake entry (plugin-owned); a wake whose
+ * work record is gone counts as such a report (R5). Scheduled runs and the run's
+ * own worker are not touched; the user's next message is a normal turn.
+ */
+export function probeWakeRefusal(
+  rt: Runtime,
+  slug: string,
+  tool: string,
+  args: Record<string, unknown>,
+): string | null {
+  if (!rt.settings.probeDeskGuard) return null;
+  const ref = wakeRefOf(rt.store.require(slug).agent.frontDesk.turnEntryId ?? "");
+  if (!ref) return null;
+  const t = rt.store.task(slug, ref);
+  if (t && !t.routine?.probe) return null;
+  const why =
+    "This turn reports a run that new messages started, not a message from the user: answer in the chat or ask the user one question";
+  switch (tool) {
+    case "agents_task_start":
+      return `${why}; no new work starts from here.`;
+    case "agents_task_tell":
+    case "agents_task_stop":
+    case "agents_task_close":
+      return t && rt.store.task(slug, String(args.ref ?? ""))?.ref === t.ref
+        ? null
+        : `${why}; other work is not changed from here.`;
+    case "agents_thread_send":
+    case "agents_thread_ask":
+      // The routine's own send list (set by the user) still takes the report.
+      if (t && routineSendTarget(rt, slug, parseThreadSource(String(args.source ?? ""))))
+        return null;
+      return `${why}; nothing is passed to another agent or thread from here.`;
+    case "agents_ask":
+    case "agents_route_forget":
+      return `${why}; nothing is passed to another agent or thread from here.`;
+    default:
+      return null;
+  }
+}
+
 /** Refusals in the wake turn of a routine run (or of work it started, B-197). */
 export function routineRefusal(
   rt: Runtime,
