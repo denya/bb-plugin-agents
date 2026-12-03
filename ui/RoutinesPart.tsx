@@ -178,7 +178,7 @@ function ProbeBlock({
       {v.trigger && v.week.batches ? (
         <p className="break-words">
           7 days: {v.week.batches} batches · {v.week.skip} skipped
-          {v.week.skipReported ? ` (${v.week.skipReported} a run reported)` : ""}
+          {v.week.skipReported ? ` (${v.week.skipReported} of them a run reported)` : ""}
           {v.week.unavailable ? ` · ${v.week.unavailable} unavailable` : ""}
           {v.week.notRelevant ? ` · ${v.week.notRelevant} not relevant` : ""}
         </p>
