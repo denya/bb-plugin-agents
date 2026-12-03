@@ -460,6 +460,27 @@ test("AGT-262 (a): a routine run sends its result into the thread on its send li
   expect(routineRefusal(rt, "s", "agents_thread_ask", args)).toBeNull();
 });
 
+test("AGT-352: a probe wake forwards its stored result to a listed thread without asking or starting work", async () => {
+  const { probeWakeRefusal } = await import("./routines.ts");
+  const { rt, calls, record } = await routineWithTargets([FOREIGN]);
+  const run = record.tasks.tasks.find((t) => t.ref === "t_rout02");
+  if (!run?.routine) throw new Error("expected a routine run");
+  run.routine.probe = true;
+  const args = { source: `src:thread:${FOREIGN}`, wake: true };
+  expect(probeWakeRefusal(rt, "s", "agents_thread_send", args)).toBeNull();
+  expect(probeWakeRefusal(rt, "s", "agents_thread_ask", args)).not.toBeNull();
+  expect(probeWakeRefusal(rt, "s", "agents_task_start", {})).not.toBeNull();
+  expect(await threadSend(rt, "s", args)).toEqual({ state: "sent" });
+  const sends = calls.filter((c) => c.method === "threads.send");
+  expect(sends).toHaveLength(1);
+  const input = sends[0]?.args.input as Array<{ text?: string }>;
+  expect(input).toHaveLength(1);
+  expect(input[0]?.text).toContain(run.result?.text ?? "");
+  expect(input[0]?.text).not.toContain("Go on with this work");
+  expect(routedTask(rt)[0]?.wake).toBe(false);
+  expect(calls.some((c) => c.method === "threads.spawn")).toBe(false);
+});
+
 test("AGT-262 (a'): a stopped send check still stops a routine's forward", async () => {
   const { rt, calls } = await routineWithTargets([FOREIGN]);
   rt.verifier = async () => ({

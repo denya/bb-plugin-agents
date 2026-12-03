@@ -428,7 +428,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       label: "A probe run's report cannot start work",
       description:
         "On: when a run started by new messages reports back, the agent only answers in its chat or asks you one question; it cannot start or route work or ask another agent from that report. Your next message works as usual. Scheduled runs are not affected.",
-      default: false,
+      default: true,
     },
     probesPerAgentDay: {
       type: "number",
@@ -549,7 +549,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     routineRunsPerDay: Number(v.routineRunsPerDay ?? 60),
     probesPerAgentDay: Number(v.probesPerAgentDay ?? 2000),
     probesStopped: v.probesStopped === true,
-    probeDeskGuard: v.probeDeskGuard === true,
+    probeDeskGuard: v.probeDeskGuard !== false,
     // AGT-353: the scout's settings are read as the classifier's defaults; the
     // scout's old model is not (it would send messages to another vendor).
     classifierMode: (["off", "shadow", "on"].includes(
