@@ -124,7 +124,18 @@ test("AGT-332 a front desk recipe requires the owner to name it in a proven turn
   await userTurn(rt.store, T, "Add access for gws.");
   expect(await apply("gh")).toContain("proven words must name this CLI");
   same();
-  expect(await apply("gws")).toContain("oauth2.googleapis.com");
+  const access = await apply("gws");
+  for (const host of [
+    "oauth2.googleapis.com",
+    "www.googleapis.com",
+    "sheets.googleapis.com",
+    "gmail.googleapis.com",
+  ]) {
+    expect(access).toContain(host);
+    expect(bookOf(rt, T).book.grants).toContainEqual(
+      expect.objectContaining({ entry: `host:${host}`, source: "recipe" }),
+    );
+  }
 });
 
 test("22: a wake (a worker's `needs access:` result) cannot grant; the file stays as it was", async () => {
