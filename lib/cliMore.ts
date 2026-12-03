@@ -1705,7 +1705,11 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
         "Push items into an inbox source from an outside script: --file items.jsonl, one {key, text, at?, chat?, from?} per line (AGT-354)",
       positionals: [{ name: "name", description: "Inbox name (a-z, 0-9, -)", required: true }],
       options: {
-        file: { type: "string", description: "JSONL file to read (≤ 1 MB)", required: true },
+        file: {
+          type: "string",
+          description: "Absolute path of the JSONL file (≤ 1 MB)",
+          required: true,
+        },
         json,
       },
       run: async ({ positionals, options }, ctx) => {
@@ -1720,6 +1724,8 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
           throw new PluginCliError(`"${name}" is not an inbox name: a-z, 0-9 and -, at most 40.`, {
             code: "usage",
           });
+        if (!isAbsolute(String(options.file)))
+          throw new PluginCliError("Give the file as an absolute path.", { code: "usage" });
         const st = await stat(String(options.file)).catch(() => null);
         if (!st?.isFile())
           throw new PluginCliError(`${options.file} is not a file.`, { code: "usage" });

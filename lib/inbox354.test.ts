@@ -26,9 +26,9 @@ test("push: duplicates kept once, bad lines rejected by number, text cut, file p
   );
   expect([r.added, r.duplicate, r.rejected.map((x) => x.line)]).toEqual([2, 1, [2, 4, 5]]);
   const items = await readInbox(root, "forms");
-  expect(items.map((i) => [i.seq, i.key, i.text.length])).toEqual([
-    [1, "a", 3],
-    [2, "c", INBOX_TEXT_MAX],
+  expect(items.map((i) => [i.seq - T0, i.key, i.text.length])).toEqual([
+    [0, "a", 3],
+    [1, "c", INBOX_TEXT_MAX],
   ]);
   expect((await stat(inboxPath(root, "forms"))).mode & 0o777).toBe(0o600);
   expect(() => inboxPath(root, "../x")).toThrow();
@@ -42,9 +42,27 @@ test("push: at most 500 items and 7 days; sequence numbers keep growing", async 
   expect(r.total).toBe(INBOX_MAX_ITEMS);
   const items = await readInbox(root, "q");
   expect(items[0]?.key).toBe("k5");
-  expect(items.at(-1)?.seq).toBe(INBOX_MAX_ITEMS + 6);
+  expect((items.at(-1)?.seq ?? 0) - (T0 + 8 * DAY)).toBe(INBOX_MAX_ITEMS + 4);
   // A broken line on disk is skipped, never the whole file.
   const path = inboxPath(root, "q");
   await Bun.write(path, `${await readFile(path, "utf8")}{broken\n`);
   expect(await readInbox(root, "q")).toHaveLength(INBOX_MAX_ITEMS);
+});
+
+test("seq never goes back, even after every item aged out", async () => {
+  const root = await mkdtemp(join(tmpdir(), "inbox-"));
+  await pushInbox(
+    root,
+    "q",
+    jl([
+      { key: "a", text: "a" },
+      { key: "b", text: "b" },
+    ]),
+    T0,
+  );
+  const before = (await readInbox(root, "q")).at(-1)?.seq ?? 0;
+  const r = await pushInbox(root, "q", "", T0 + 8 * DAY);
+  expect(r.total).toBe(0);
+  await pushInbox(root, "q", jl([{ key: "c", text: "c" }]), T0 + 8 * DAY + 1);
+  expect((await readInbox(root, "q"))[0]?.seq ?? 0).toBeGreaterThan(before);
 });
