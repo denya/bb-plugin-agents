@@ -22,7 +22,7 @@ interface Item {
   presentation?: { title?: string };
 }
 
-function label(i: Item): string {
+export function stepLabel(i: Item): string {
   const raw =
     i.type === "commandExecution"
       ? `ran ${i.command ?? i.presentation?.title ?? "a command"}`
@@ -39,6 +39,11 @@ function label(i: Item): string {
   return one.length > 160 ? `${one.slice(0, 157)}…` : one;
 }
 
+export function outwardStep(row: StepRow): Item | undefined {
+  const item = ((row.data ?? {}) as { item?: Item }).item;
+  return item?.id && OUTWARD.has(item.type ?? "") ? item : undefined;
+}
+
 export function stepLines(
   rows: readonly StepRow[],
   max = 15,
@@ -47,8 +52,8 @@ export function stepLines(
   const finished = new Map<string, Item>();
   const order: string[] = [];
   for (const r of rows) {
-    const item = ((r.data ?? {}) as { item?: Item }).item;
-    if (!item?.id || !OUTWARD.has(item.type ?? "")) continue;
+    const item = outwardStep(r);
+    if (!item?.id) continue;
     if (r.type === "item/started") {
       if (!started.has(item.id)) order.push(item.id);
       started.set(item.id, item);
@@ -61,8 +66,8 @@ export function stepLines(
   const unfinished: string[] = [];
   for (const id of order) {
     const end = finished.get(id);
-    if (end) done.push(`${end.status === "failed" ? "failed: " : ""}${label(end)}`);
-    else unfinished.push(label(started.get(id) as Item));
+    if (end) done.push(`${end.status === "failed" ? "failed: " : ""}${stepLabel(end)}`);
+    else unfinished.push(stepLabel(started.get(id) as Item));
   }
   return { done: done.slice(-max), unfinished: unfinished.slice(-max) };
 }
@@ -70,8 +75,9 @@ export function stepLines(
 /** B-153 (AGT-141): the newest step of a worker (started or finished), as one line; null for none. */
 export function lastStep(rows: readonly StepRow[]): string | null {
   for (let i = rows.length - 1; i >= 0; i--) {
-    const item = ((rows[i]?.data ?? {}) as { item?: Item }).item;
-    if (item?.id && OUTWARD.has(item.type ?? "")) return label(item);
+    const row = rows[i];
+    const item = row ? outwardStep(row) : undefined;
+    if (item) return stepLabel(item);
   }
   return null;
 }
