@@ -6,7 +6,7 @@
 // threads.interactions.list, threads.queuedMessages.list and
 // threads.queuedMessages.delete for the plugin's own row.
 
-import { askLimitProblem, isTainted, liveAgents, savedAsks } from "./ask.ts";
+import { askLimitProblem, isTainted, isYes, liveAgents, savedAsks } from "./ask.ts";
 import { boundAgent } from "./bindings.ts";
 import { chatNum, newTaskRef, wakeRefOf } from "./ids.ts";
 import { routineSendTarget, routineWakeTask } from "./routines.ts";
@@ -154,6 +154,27 @@ export type Decision =
 
 const entryNum = (id: string) => Number(/(\d+)$/.exec(id)?.[1] ?? 0);
 
+function confirmsThread(d: DecideInput, p: PendingRoute, text: string): boolean {
+  const clean = (s: string) =>
+    s
+      .trim()
+      .replace(/[.!?]$/, "")
+      .replace(/^[«"]|[»"]$/g, "")
+      .trim()
+      .toLowerCase();
+  const answer = clean(text);
+  const position = p.candidates.indexOf(d.threadId);
+  const ordinals = [
+    /^(?:(?:the |option )?(?:first|1)|(?:в )?(?:первый|первую|первая))$/,
+    /^(?:(?:the |option )?(?:second|2)|(?:в )?(?:второй|вторую|вторая))$/,
+    /^(?:(?:the |option )?(?:third|3)|(?:в )?(?:третий|третью|третья))$/,
+  ];
+  if (ordinals[position]?.test(answer)) return true;
+  if (p.candidates.length === 1 && isYes(text)) return true;
+  const named = d.titles.filter((t) => p.candidates.includes(t.id) && clean(t.title) === answer);
+  return !!answer && named.length === 1 && named[0]?.id === d.threadId;
+}
+
 export function decide(d: DecideInput): Decision {
   if (d.whyNot) return { refused: d.whyNot };
   if (d.turn && d.turn.sender !== "user")
@@ -176,6 +197,8 @@ export function decide(d: DecideInput): Decision {
       return {
         refused: "Wait for the user's answer: a confirmation cannot come in the turn that asked.",
       };
+    if (!confirmsThread(d, p, d.turn.text))
+      return { refused: "Ask the user to answer with the chosen thread's title or its number." };
     return {
       send: true,
       rule: "confirmed",
@@ -389,8 +412,6 @@ export function routedResultText(text: string): string {
 }
 
 // ----- route memory -----------------------------------------------------------
-
-export const emptyRoutes = (): RoutesJson => ({ schema: 1, routes: [] });
 
 /** After a delivered routed message: count, date, title; keys only when taught. */
 export function recordRoute(
@@ -620,7 +641,6 @@ export async function threadSend(rt: Runtime, slug: string, args: SendArgs): Pro
   if ("ask" in d) {
     agent.pendingRoute = {
       candidates: d.candidates,
-      message: "",
       key: (args.key ?? "").trim(),
       attachments: userFiles ?? [],
       userText: turn?.text ?? "",
@@ -647,7 +667,7 @@ export async function threadSend(rt: Runtime, slug: string, args: SendArgs): Pro
     return {
       state: "need_confirmation",
       candidates,
-      say: "Nothing was sent. Ask the user which thread it belongs to, naming them by title and date. When they answer, call agents_thread_send with that source and confirmed: true only.",
+      say: "Nothing was sent. Give the choices in numbered order with title and date. Ask for the thread’s number or exact title. When they answer, call agents_thread_send with that source and confirmed: true only.",
     };
   }
 

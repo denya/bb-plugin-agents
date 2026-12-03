@@ -1,7 +1,6 @@
 // Small display helpers shared by the page components.
 
 import { clockLabel } from "../lib/agentOrder.ts";
-import type { PublicEntry, TaskEntry } from "../lib/types.ts";
 
 export function decodeSlug(subPath: string): string {
   const first = subPath.split("/")[0] ?? "";
@@ -42,29 +41,4 @@ export function dayLabel(iso: string): string {
 export function timeLabel(iso: string): string {
   const d = new Date(iso);
   return Number.isNaN(d.getTime()) ? "" : clockLabel(d);
-}
-
-/**
- * One card per task, drawn from its latest event and
- * placed where that latest event happened, so a new result shows at the end.
- */
-export interface StreamItem {
-  key: string;
-  entry: PublicEntry;
-}
-
-export function streamItems(entries: readonly PublicEntry[]): StreamItem[] {
-  const lastIndex = new Map<string, number>();
-  entries.forEach((e, i) => {
-    if (e.kind === "task") lastIndex.set(e.task, i);
-  });
-  const out: StreamItem[] = [];
-  entries.forEach((e, i) => {
-    if (e.kind === "task") {
-      if (lastIndex.get(e.task) === i) out.push({ key: `task:${e.task}`, entry: e as TaskEntry });
-      return;
-    }
-    out.push({ key: e.id, entry: e });
-  });
-  return out;
 }

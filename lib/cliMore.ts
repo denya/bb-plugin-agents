@@ -1592,7 +1592,7 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
       options: {
         key: {
           type: "string",
-          description: "Idempotency key: a second fire with the same key does not run (≤ 80 chars)",
+          description: "Idempotency key while this run is retained in history (≤ 80 chars)",
         },
         data: {
           type: "string",

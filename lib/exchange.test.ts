@@ -1045,6 +1045,50 @@ test("AGT-258: an off-topic request returns once with no suggested agent or work
   expect(redirects).toEqual([{ kind: "request", ev: "redirect" }]);
 });
 
+test("L12: a first request interrupted after its durable save is recovered with the same delivery key", async () => {
+  const rt = await world();
+  const t0 = Date.now();
+  await userSays(rt, "sandbox-a", "Ask B to check this sample.");
+  const original = rt.chatSend;
+  const keys: string[] = [];
+  let release!: () => void;
+  let entered!: () => void;
+  const started = new Promise<void>((ok) => {
+    entered = ok;
+  });
+  const held = new Promise<void>((ok) => {
+    release = ok;
+  });
+  rt.chatSend = (async (slug, input) => {
+    keys.push(input.clientKey);
+    if (keys.length === 1) {
+      entered();
+      await held;
+    }
+    return original(slug, input);
+  }) as typeof rt.chatSend;
+
+  const forwarding = ask(
+    rt,
+    "sandbox-a",
+    { agent: "sandbox-b", request: "Check the sample." },
+    { now: t0 },
+  );
+  await started;
+  const durable = JSON.parse(
+    await readFile(join(rt.store.dir("sandbox-a"), "exchanges.json"), "utf8"),
+  );
+  expect(durable.items[0]?.pendingDelivery?.text).toContain("Check the sample.");
+  expect(rt.store.view("sandbox-b")).toHaveLength(0);
+  await requestTimers(rt, t0 + 2 * MIN);
+  release();
+  expect(await forwarding).toMatchObject({ state: "sent" });
+  expect(keys).toHaveLength(2);
+  expect(keys[1]).toBe(keys[0]);
+  expect(rt.store.view("sandbox-b").filter((entry) => entry.kind === "user")).toHaveLength(1);
+  expect(rt.store.require("sandbox-a").exchanges.items[0]?.pendingDelivery).toBeUndefined();
+});
+
 // A team lead asking its dev agent (named its delegate) works in
 // bursts; 3 per 10 min blocked it. A delegate gets 20 per 10 min to that agent.
 test("pair cap: an agent's named delegate may ask it 20 times in ten minutes, others 3", async () => {

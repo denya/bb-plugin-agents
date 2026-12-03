@@ -13,6 +13,7 @@ import {
   type PublicEntry,
   SECTION_NAME_MAX,
 } from "./lib/types.ts";
+import { VIS_ID } from "./lib/visId.ts";
 
 const slug = z.string().min(1).max(64);
 const json = <T>() => z.custom<T>((v) => v !== null && typeof v === "object");
@@ -643,7 +644,7 @@ export const rpcContract = defineRpcContract({
   "notes.remove": { input: z.object({ slug, id: z.string() }).strict(), output: ok },
   "notes.clearWorking": { input: z.object({ slug }).strict(), output: ok },
   "vis.source": {
-    input: z.object({ slug, id: z.string().regex(/^v_[0-9a-f]{12}_[0-9]$/) }).strict(),
+    input: z.object({ slug, id: z.string().regex(VIS_ID) }).strict(),
     output: z.object({ html: z.string() }),
   },
   "workerDefault.get": {

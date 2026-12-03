@@ -8,7 +8,7 @@ import type { rpcContract } from "../contract.ts";
 import { rewriteLocalLinks } from "../lib/localLinks.ts";
 import { VIS_THEME_VARS } from "../lib/style.ts";
 
-const MARKER = /^\s*::agents-vis\{id="(v_[0-9a-f]{12}_[0-9])"\}\s*$/;
+import { VIS_ENTRY_MARKER as MARKER } from "../lib/visId.ts";
 
 function themeVars(): Record<string, string> {
   const css = getComputedStyle(document.documentElement);

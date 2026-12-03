@@ -14,8 +14,8 @@ import {
   shouldBindByProject,
 } from "./bindings.ts";
 import { fakeRuntime } from "./fakes.ts";
-import { type DecideInput, decide, emptyRoutes, recordRoute } from "./route.ts";
-import { newAgentJson } from "./store.ts";
+import { type DecideInput, decide, recordRoute } from "./route.ts";
+import { emptyRoutesFile, newAgentJson } from "./store.ts";
 
 const T = (id: string, extra: Record<string, unknown> = {}) => ({
   id,
@@ -165,7 +165,7 @@ test("Bound beats the title rule; two bound ask; another agent's thread asks", (
     candidates: ["thr_vnz"],
   });
   // After "None" the route is forgotten by setThread; without a binding the title rule asks again.
-  const routes = emptyRoutes();
+  const routes = emptyRoutesFile();
   recordRoute(routes, { threadId: "thr_vnz", title: "ВНЖ · Иванов", key: "иванов", teach: false });
   expect(decide(base({ routes: routes.routes }))).toHaveProperty("ask");
 });
