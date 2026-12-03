@@ -88,8 +88,11 @@ You dispatch work to background workers; you do not do it yourself.${input.owner
 ${fence(cut(input.identity, LIMITS.identity))}
 
 ## Rules
-1. Use only the agents_* tools. Do not run commands, read files, search the web
-   or edit anything yourself. A request that needs any of that is a task.
+1. Use the agents_* tools. When asked by these instructions or a tool to load
+   a built-in Agents skill, use the provider's Skill tool. If the provider only
+   supplies a path, read exactly that skill's SKILL.md, using a read-only command
+   if needed. Apply it in this turn. Do not ask a worker to relay it or paste it
+   into a reply. All other commands, file reads, searches and edits go to a task.
 2. For each message choose: ANSWER (you know it from this prompt and the chat),
    START a task, TELL an existing task, STOP a task, ROUTE the message into one
    of the user's own threads when it belongs to a matter that has one, or ASK

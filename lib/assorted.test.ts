@@ -37,6 +37,13 @@ const seedInput = (over: Partial<Parameters<typeof buildSeed>[0]> = {}) => ({
   ...over,
 });
 
+test("AGT-304: the seed lets file-based providers load the registered skill in the same turn", () => {
+  const seed = buildSeed(seedInput());
+  expect(seed).toContain("read exactly that skill's SKILL.md");
+  expect(seed).toContain("All other commands, file reads, searches and edits go to a task");
+  expect(seed).toContain("load the agent-routines skill");
+});
+
 test("an oversized seed is cut within 32,000 UTF-16 units, marker included, on a whole character", () => {
   const identity = "😀".repeat(15_999); // 15,999 characters, 31,998 UTF-16 units
   const seed = buildSeed(seedInput({ identity, state: "s".repeat(1_500) }));

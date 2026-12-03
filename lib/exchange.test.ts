@@ -20,6 +20,7 @@ import {
 } from "./exchange.ts";
 import { fakeRuntime, startTurn, tick } from "./fakes.ts";
 import type { MetricEvent } from "./metrics.ts";
+import { saveRoutine } from "./routines.ts";
 import { newAgentJson } from "./store.ts";
 import type { Task, UserEntry } from "./types.ts";
 
@@ -1619,4 +1620,28 @@ test("AGT-231: from a turn that is not the user's, userWords quotes the user's m
       userWords: "сохрани это правило у Security",
     }),
   ).toMatchObject({ refused: expect.stringContaining("read someone else's text") });
+});
+
+test("AGT-306: a delegated routine saves on the first ask using the automatically quoted user message", async () => {
+  const rt = await world();
+  const said = "Remind me every day at 9 to check the example inbox.";
+  await userSays(rt, "sandbox-a", said);
+  expect(
+    await ask(rt, "sandbox-a", {
+      agent: "sandbox-b",
+      request: "Set up the requested reminder.",
+    }),
+  ).toEqual({ state: "sent" });
+  runTurn(rt, "sandbox-b", lastUser(rt, "sandbox-b").id);
+  expect(userSourceOfTurn(rt, "sandbox-b")?.text).toBe(said);
+  const reminder = {
+    title: "Check example inbox",
+    label: "every day at 9",
+    when: { type: "cron", cron: "0 9 * * *" } as const,
+    brief: "Remind the user to check the example inbox.",
+  };
+  expect(exchangeRefusal(rt, "sandbox-b", "agents_routine_save", reminder)).toBeNull();
+  const saved = await rt.store.run("sandbox-b", () => saveRoutine(rt, "sandbox-b", reminder));
+  expect(saved).toHaveProperty("id");
+  expect(rt.store.require("sandbox-b").routines.routines).toHaveLength(1);
 });

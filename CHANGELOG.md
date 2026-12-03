@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.6.4 — 2026-12-03
+
+- Agents can open their built-in skills directly when the provider exposes them as files (AGT-304). A delegated routine uses the original user message carried by the request. If the approval is missing, the receiving agent asks the sender for it (AGT-306).
+
 ## 0.6.3 — 2026-12-03
 
 - The global probe switch is visible at the top of Overview, in the agent menu, and in Routines (AGT-361/362). While probes are stopped, probe-only routines show Stopped and Routines offers Start probes.
