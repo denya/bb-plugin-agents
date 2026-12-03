@@ -63,6 +63,16 @@ test("AGT-220: the brief names the user and the reason the front desk gave", asy
   expect(b.indexOf("On whose behalf")).toBeLessThan(b.indexOf("Pre-approved extra actions"));
 });
 
+test("AGT-237: a new matter's brief names the matter; one-off work adds no Part of line", async () => {
+  const rt = await world();
+  await turnFrom(rt, { kind: "user" });
+  await startTask(rt, "ops", { ...brief, matter: "Quarterly review" });
+  const task = rt.store.require("ops").tasks.tasks.at(-1);
+  expect(task?.brief).toContain("Part of: Quarterly review");
+  await startTask(rt, "ops", { ...brief, title: "One-off", brief: "Do the separate work." });
+  expect(rt.store.require("ops").tasks.tasks.at(-1)?.brief).not.toContain("Part of:");
+});
+
 test("AGT-220: who comes from the turn, not from the front desk; no why, no Why", async () => {
   const rt = await world();
   expect(behalfLine(rt, "ops")).toBe(
