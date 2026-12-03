@@ -1,5 +1,13 @@
 import { expect, test } from "bun:test";
-import { isSwitcherKey, rankAgents, type SwitchAgent } from "./agentSearch.ts";
+import {
+  type FocusLike,
+  focusInForeignSurface,
+  isLooseEscape,
+  isSwitcherKey,
+  ownsKey,
+  rankAgents,
+  type SwitchAgent,
+} from "./agentSearch.ts";
 
 const a = (
   slug: string,
@@ -99,4 +107,70 @@ test("only a dialog that is really open keeps Cmd+K from the panel", async () =>
   expect(openForeignModal(el(open), { opacity: "0" })).toBe(false);
   // Our own panel's dialog never counts.
   expect(openForeignModal(el(open, ["data-agents-panel"]))).toBe(false);
+});
+
+// AGT-327: who owns Cmd+K and Escape on the Agents page.
+const el = (
+  tagName: string,
+  within: string[] = [],
+  attrs: Record<string, string> = {},
+): FocusLike => ({
+  tagName,
+  getAttribute: (n) => attrs[n] ?? null,
+  closest: (sel) => (within.some((w) => sel.includes(w)) ? {} : null),
+});
+const own = {
+  focusInPanel: false,
+  agentsPageVisible: true,
+  focusInForeignSurface: false,
+  foreignModal: false,
+  stepAside: false,
+};
+
+test("AGT-327: body or BB's sidebar with the Agents page in view: the page owns the key", () => {
+  expect(focusInForeignSurface(el("BODY"), false)).toBe(false);
+  expect(focusInForeignSurface(null, false)).toBe(false);
+  // The sidebar «Agents» button and a thread row are not foreign.
+  expect(focusInForeignSurface(el("BUTTON", ["data-sidebar"]), false)).toBe(false);
+  expect(ownsKey(own)).toBe(true);
+  expect(ownsKey({ ...own, focusInPanel: true, agentsPageVisible: false })).toBe(true);
+});
+
+test("AGT-327: page not in view, focus in another surface, a modal or the user's binding: BB keeps it", () => {
+  expect(ownsKey({ ...own, agentsPageVisible: false })).toBe(false);
+  expect(ownsKey({ ...own, focusInForeignSurface: true })).toBe(false);
+  expect(ownsKey({ ...own, foreignModal: true })).toBe(false);
+  expect(ownsKey({ ...own, stepAside: true })).toBe(false);
+  expect(ownsKey({ ...own, focusInPanel: true, stepAside: true })).toBe(false);
+  // A thread's composer, a terminal, the sidebar search field, a rename input, another pane.
+  expect(focusInForeignSurface(el("DIV", ["data-app-composer"], { role: "textbox" }), false)).toBe(
+    true,
+  );
+  expect(focusInForeignSurface(el("DIV", ["data-app-terminal"]), false)).toBe(true);
+  expect(focusInForeignSurface(el("BUTTON", ["data-thread-window"]), false)).toBe(true);
+  expect(focusInForeignSurface(el("INPUT", ["data-sidebar"]), false)).toBe(true);
+  expect(focusInForeignSurface({ ...el("DIV"), isContentEditable: true }, false)).toBe(true);
+  expect(focusInForeignSurface(el("BUTTON"), true)).toBe(true);
+});
+
+const esc = {
+  code: "Escape",
+  key: "Escape",
+  metaKey: false,
+  ctrlKey: false,
+  altKey: false,
+  shiftKey: false,
+  repeat: false,
+  isComposing: false,
+  defaultPrevented: false,
+};
+
+test("AGT-327: only a plain Escape nobody handled is taken", () => {
+  expect(isLooseEscape(esc)).toBe(true);
+  expect(isLooseEscape({ ...esc, defaultPrevented: true })).toBe(false);
+  expect(isLooseEscape({ ...esc, repeat: true })).toBe(false);
+  expect(isLooseEscape({ ...esc, isComposing: true })).toBe(false);
+  expect(isLooseEscape({ ...esc, metaKey: true })).toBe(false);
+  expect(isLooseEscape({ ...esc, shiftKey: true })).toBe(false);
+  expect(isLooseEscape({ ...esc, key: "Enter" })).toBe(false);
 });

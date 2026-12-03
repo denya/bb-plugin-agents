@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Agents page keys (AGT-327): Cmd+K opens «Switch agent» whenever the Agents page is in view and the focus is not in another BB surface (a thread, its composer, a terminal, a browser pane, a text field). Before, the focus had to be inside the page: after a click on chat text, a reload or the sidebar's «Agents» button, Cmd+K opened BB's thread search. Escape no longer leaves Agents: BB's «Back to app» (`app.back`) took a stray Escape to the last core page, often the Tasks list or a card. Menus, the switcher, the Background panel and the composer still close on Escape. Leave Agents with the sidebar or `Mod+[`. A user's own key for `app.back` turns the guard off, as a remapped thread search turns off the Cmd+K intercept.
+
 ## 0.5.18 — 2026-12-03
 
 - Agents list (AGT-326): a worker's result, review or failure for work the user asked for updates the agent's preview line and its blue unread dot again, and the badge reads «New results». Since B-208 (01.12) only a question counted, so about 4 of 5 updates never showed. Results that went back to an asking agent still never count.

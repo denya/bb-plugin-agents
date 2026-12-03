@@ -12,8 +12,13 @@ import {
 import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
 import { Icon } from "@/components/ui/icon";
 import {
+  BACK_ASIDE_MARK,
+  type FocusLike,
+  focusInForeignSurface,
+  isLooseEscape,
   isSwitcherKey,
   openForeignModal,
+  ownsKey,
   PANEL_MARK,
   rankAgents,
   STEP_ASIDE_MARK,
@@ -36,13 +41,36 @@ const isMac = () =>
       "",
   );
 
-/** A plugin surface that holds the focus and is on screen. */
-function focusInPanel(): boolean {
+/** The Agents panels (page, overlay) that are on screen. */
+function panelsOnScreen(): Element[] {
+  return Array.from(document.querySelectorAll(`[${PANEL_MARK}]`)).filter(
+    (el) => el.isConnected && el.getClientRects().length > 0,
+  );
+}
+
+/**
+ * AGT-327: who owns a key now. The Agents page takes it when the focus is in
+ * its panel, or when the page is in view and the focus is on body, BB's
+ * sidebar or another spot that is not a BB surface of its own.
+ */
+function agentsOwnKey(stepAside: boolean): boolean {
   const focused = document.activeElement;
-  if (!focused) return false;
-  for (const el of Array.from(document.querySelectorAll(`[${PANEL_MARK}]`)))
-    if (el.isConnected && el.getClientRects().length > 0 && el.contains(focused)) return true;
-  return false;
+  const panels = panelsOnScreen();
+  const inPanel = !!focused && panels.some((el) => el.contains(focused));
+  const page = panels.find((el) => el.hasAttribute("data-agents-current")) ?? null;
+  const pane = focused && !inPanel ? focused.closest("[data-split-pane-id]") : null;
+  return ownsKey({
+    focusInPanel: inPanel,
+    agentsPageVisible: !!page,
+    focusInForeignSurface:
+      !inPanel &&
+      focusInForeignSurface(
+        focused as unknown as FocusLike | null,
+        !!pane && !!page && !pane.contains(page),
+      ),
+    foreignModal: foreignModal(),
+    stepAside,
+  });
 }
 
 /** Another app dialog is open: Cmd+K stays BB's. */
@@ -53,24 +81,38 @@ function foreignModal(): boolean {
 }
 
 /**
- * The Cmd+K intercept (content script). It fails open: any doubt (focus not
- * in the Agents panel, a modal, the user remapped thread search or the
- * switcher, IME, repeat) leaves the key to BB.
+ * The Cmd+K intercept and the Escape guard (content script). Both fail open:
+ * any doubt (the focus in another BB surface, a modal, the user remapped
+ * thread search, the switcher or `app.back`, IME, repeat) leaves the key to BB.
  */
 export function mountSwitcherKey({ signal }: { signal: AbortSignal }): () => void {
   const mac = isMac();
+  const root = document.documentElement;
   const onKey = (e: globalThis.KeyboardEvent) => {
     // A synthetic key is the switcher's own hand-over to BB's thread search.
     if (!e.isTrusted || !isSwitcherKey(e, mac)) return;
-    if (document.documentElement.hasAttribute(STEP_ASIDE_MARK)) return;
-    if (!focusInPanel() || foreignModal()) return;
+    if (!agentsOwnKey(root.hasAttribute(STEP_ASIDE_MARK))) return;
     // No overlay mounted (the slot missing or broken): the key stays BB's.
     if (!toggleSwitcher()) return;
     e.preventDefault();
     e.stopImmediatePropagation();
   };
+  // AGT-327: BB binds Escape to `app.back`, which leaves a plugin page with
+  // its own sidebar for the last core page (often the Tasks list). On the
+  // document in the bubble phase this runs after the page's own handlers
+  // (menus, switcher, composer) and before BB's window dispatcher, which
+  // skips a cancelled event. No stopPropagation: others still see the key.
+  const onEscape = (e: globalThis.KeyboardEvent) => {
+    if (!e.isTrusted || !isLooseEscape(e)) return;
+    if (!agentsOwnKey(root.hasAttribute(BACK_ASIDE_MARK))) return;
+    e.preventDefault();
+  };
   window.addEventListener("keydown", onKey, { capture: true, signal });
-  return () => window.removeEventListener("keydown", onKey, { capture: true });
+  document.addEventListener("keydown", onEscape, { signal });
+  return () => {
+    window.removeEventListener("keydown", onKey, { capture: true });
+    document.removeEventListener("keydown", onEscape);
+  };
 }
 
 /** The header button: one tap, also on a phone. Its hit area is 44 px at
@@ -163,7 +205,7 @@ export function SwitcherOverlay() {
     return () => window.removeEventListener(SWITCHER_EVENT, onToggle);
   }, []);
 
-  // The user's own bindings win: remapped thread search or switcher → step aside.
+  // The user's own bindings win: remapped thread search, switcher or app.back → step aside.
   useEffect(() => {
     let live = true;
     void sdk.system
@@ -174,6 +216,9 @@ export function SwitcherOverlay() {
           (o) => o.command === "thread.search" || o.command === "plugin:agents/switch-agent",
         );
         document.documentElement.toggleAttribute(STEP_ASIDE_MARK, own);
+        // AGT-327: the user's own key for «Back to app» turns the Escape guard off.
+        const back = (c.keybindingOverrides ?? []).some((o) => o.command === "app.back");
+        document.documentElement.toggleAttribute(BACK_ASIDE_MARK, back);
       })
       .catch(() => undefined);
     return () => {
