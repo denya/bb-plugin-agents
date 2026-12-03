@@ -101,6 +101,13 @@ export interface ToldKey {
 
 export type ProbeState = "active" | "stale" | "failing" | "blocked";
 
+/** AGT-368: one source's health as last read: ok, stale (no new data for long) or down (cannot read). */
+export interface SourceState {
+  state: "ok" | "stale" | "down";
+  at: string;
+  why?: string;
+}
+
 export interface Probe {
   id: string;
   routineId: string;
@@ -116,6 +123,12 @@ export interface Probe {
   coveredUntil: string | null;
   /** AGT-354: when the last run settled; the user's own rows up to then never wake a run. */
   ownUntil?: string | null;
+  /**
+   * AGT-368: each source's last known health, by its scope (sourceScope), kept
+   * on disk so the routine view shows it under a stop or after a reload
+   * without reading anything.
+   */
+  sourceHealth?: Record<string, SourceState>;
   pending: ProbePending | null;
   /** Probe-started runs, rolling 24 h. */
   charges: string[];
@@ -291,6 +304,16 @@ const probeZ = z
     seen: z.array(z.string()),
     coveredUntil: isoZ.nullable(),
     ownUntil: isoZ.nullable().optional(),
+    sourceHealth: z
+      .record(
+        z.string(),
+        z.object({
+          state: z.enum(["ok", "stale", "down"]),
+          at: isoZ,
+          why: z.string().optional(),
+        }),
+      )
+      .optional(),
     pending: z
       .object({
         run: z.string(),
@@ -1138,7 +1161,15 @@ async function checkProbeOnce(
   p.last = { ...(p.last ?? {}), checkAt: iso(now), checkWhy: why };
   // Read every source; one that fails waits for its own retry and does not stop the others.
   const reads: SourceRead[] = [];
+  /** Which source each read came from (a failed or waiting source has none). */
+  const readOf = new Map<ProbeSource, SourceRead>();
   const failed: Array<{ source: ProbeSource; err: unknown }> = [];
+  const health = (s: ProbeSource, state: SourceState["state"], why?: string) => {
+    p.sourceHealth = {
+      ...(p.sourceHealth ?? {}),
+      [sourceScope(s)]: { state, at: iso(now), ...(why ? { why: why.slice(0, 160) } : {}) },
+    };
+  };
   let skipped = 0;
   const seen = new Set(p.seen);
   for (const s of p.sources) {
@@ -1183,6 +1214,14 @@ async function checkProbeOnce(
           );
       }
       reads.push(read);
+      readOf.set(s, read);
+      health(
+        s,
+        read.stale ? "stale" : "ok",
+        read.stale && read.snapshot
+          ? `the archive is ${Math.round(read.snapshot.ageMs / MINUTE)} min old`
+          : undefined,
+      );
       sourceRetry.delete(rk);
       sourceFails.delete(rk);
     } catch (err) {
@@ -1191,6 +1230,7 @@ async function checkProbeOnce(
       sourceFails.set(rk, n);
       sourceRetry.set(rk, now + (RETRY_MIN[n - 1] ?? 60) * MINUTE);
       failed.push({ source: s, err });
+      health(s, "down", errMessage(err));
     }
   }
   if (failed.length) {
@@ -1242,9 +1282,10 @@ async function checkProbeOnce(
   }
   // Staleness: a Telegram snapshot that stopped updating; a WhatsApp store nobody writes.
   const stale = reads.find((x) => x.stale);
-  for (const [i, s] of p.sources.entries())
-    if (s.kind === "tg-archive" && reads[i]?.snapshot)
-      lastSnapshot.set(s.path, reads[i].snapshot.file);
+  for (const s of p.sources) {
+    const snap = readOf.get(s)?.snapshot;
+    if (s.kind === "tg-archive" && snap) lastSnapshot.set(s.path, snap.file);
+  }
   if (stale?.snapshot) {
     p.state = "stale";
     p.note = `the Telegram archive is ${Math.round(stale.snapshot.ageMs / MINUTE)} min old`;
@@ -1260,6 +1301,7 @@ async function checkProbeOnce(
   }
   for (const s of p.sources)
     if (s.kind === "wa-db" && (await waSilent(s.path, now))) {
+      health(s, "stale", "not written for 6 h");
       p.state = "stale";
       p.note = "the WhatsApp store was not written for 6 h";
       await postNotice(
@@ -1836,7 +1878,14 @@ export interface ProbeView {
   state: "active" | "paused" | "stopped" | "routine-paused" | "agent-paused" | ProbeState;
   pausedSince: string | null;
   pausedBy: "user" | "agent" | null;
-  sources: Array<{ kind: string; account: string; chats: string[]; filters: string[] }>;
+  sources: Array<{
+    kind: string;
+    account: string;
+    chats: string[];
+    filters: string[];
+    /** AGT-368: as last read (kept on disk; nothing is read for the view). */
+    health: SourceState | null;
+  }>;
   health: ProbeState;
   note: string | null;
   last: ProbeLast;
@@ -1896,8 +1945,9 @@ export function probeView(
     state,
     pausedSince: p.paused?.since ?? null,
     pausedBy: p.paused?.by ?? null,
-    sources: p.sources.map((s) =>
-      s.kind === "gmail"
+    sources: p.sources.map((s) => ({
+      health: p.sourceHealth?.[sourceScope(s)] ?? null,
+      ...(s.kind === "gmail"
         ? {
             kind: "Gmail",
             account: "gws",
@@ -1913,8 +1963,8 @@ export function probeView(
               ),
               chats: chatsOf(s).map((c) => p.names[chatKey(s, c)] ?? c),
               filters: [],
-            },
-    ),
+            }),
+    })),
     health: p.state,
     note: p.note,
     last: p.last ?? {},

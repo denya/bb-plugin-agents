@@ -597,4 +597,48 @@ test("AGT-354: two Telegram archives with the same chat and message id are two i
   expect(w.runs()).toHaveLength(1);
 });
 
+test("AGT-368: each source's health is kept on disk and shown without a read; a stop reads nothing", async () => {
+  const w = await setup();
+  await w.save();
+  const io = await import("./probes.ts");
+  const real = io.probeIO.sql;
+  io.probeIO.sql = async () => {
+    throw new Error("database is locked");
+  };
+  try {
+    await w.tg.touch(T0 + 8 * MINUTE);
+    await sweepProbes(w.rt, T0 + 10 * MINUTE);
+  } finally {
+    io.probeIO.sql = real;
+  }
+  const scope = `tg:${w.tg.path}`;
+  expect((await w.probe()).sourceHealth?.[scope]).toMatchObject({ state: "down" });
+  const p = await w.probe();
+  const view = probeView(w.rt, "s", p.routineId, T0 + 11 * MINUTE);
+  expect(view?.sources[0]?.health?.state).toBe("down");
+  expect(view?.sources[0]?.health?.why).toContain("database is locked");
+  // Under a stop nothing is read; the view keeps what was known.
+  w.rt.settings = { ...w.rt.settings, probesStopped: true };
+  let reads = 0;
+  io.probeIO.sql = async (path, sql) => {
+    reads += 1;
+    return real(path, sql);
+  };
+  try {
+    await sweepProbes(w.rt, T0 + 90 * MINUTE);
+  } finally {
+    io.probeIO.sql = real;
+  }
+  expect(reads).toBe(0);
+  expect(probeView(w.rt, "s", p.routineId, T0 + 91 * MINUTE)?.sources[0]?.health?.state).toBe(
+    "down",
+  );
+  w.rt.settings = { ...w.rt.settings, probesStopped: false };
+  await w.tg.touch(T0 + 100 * MINUTE);
+  await sweepProbes(w.rt, T0 + 101 * MINUTE);
+  await w.tg.touch(T0 + 110 * MINUTE);
+  await sweepProbes(w.rt, T0 + 112 * MINUTE);
+  expect((await w.probe()).sourceHealth?.[scope]?.state).toBe("ok");
+});
+
 void ({} as Runtime);

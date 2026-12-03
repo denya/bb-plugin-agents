@@ -18,12 +18,9 @@ import {
 } from "./classifier.ts";
 import type { ProbeSource } from "./probe-sources.ts";
 import {
+  adapterOf,
   GMAIL_TEXT_MAX,
   type GwsRunner,
-  readGmailTexts,
-  readInboxTexts,
-  readTgTexts,
-  readWaTexts,
   type SourceText,
   type SqlRunner,
   sourceName,
@@ -49,9 +46,7 @@ const SKIPPED_MAX = 100;
 
 /** The source a message came from, as approvedScopes names it (account-level). */
 export function sourceScope(s: ProbeSource): string {
-  if (s.kind === "gmail") return "gmail";
-  if (s.kind === "inbox") return `inbox:${s.name}`;
-  return `${s.kind === "wa-db" ? "wa" : "tg"}:${s.path}`;
+  return adapterOf(s).scope(s);
 }
 
 /** The source of one fresh key. */
@@ -157,15 +152,7 @@ export async function classifyBatch(
     for (const [s, list] of bySource) {
       const ids = list.map((f) => f.id);
       // Outside the agent's queue: up to 10 gws calls may take a while (the caller checks again after).
-      const rows: SourceText[] = await rt.store.outside(slug, () =>
-        s.kind === "tg-archive"
-          ? readTgTexts(s, ids, io.sql)
-          : s.kind === "wa-db"
-            ? readWaTexts(s, ids, io.sql)
-            : s.kind === "inbox"
-              ? readInboxTexts(s, ids)
-              : readGmailTexts(ids, io.gws),
-      );
+      const rows: SourceText[] = await rt.store.outside(slug, () => adapterOf(s).texts(s, ids, io));
       const byId = new Map(list.map((f) => [f.id, f]));
       for (const r of rows) {
         const f = byId.get(r.id);
