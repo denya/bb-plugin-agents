@@ -1,7 +1,7 @@
 // Probe sources on synthetic databases: no real chat data is ever read here.
 import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
-import { mkdtemp, realpath } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { tgArchive, waDb } from "./probe-fixtures.ts";
@@ -159,4 +159,81 @@ describe("Telegram archive", () => {
     expect(r.stale).toBe(true);
     expect(r.snapshot?.file).toBe(await realpath(tg.file));
   });
+});
+
+test("Telegram resolver limits a list to its bound archive and reports invalid or excess lines", async () => {
+  const agentDir = await mkdtemp(join(tmpdir(), "probe-lists-"));
+  await mkdir(join(agentDir, "lists"));
+  const file = join(agentDir, "lists", "include.txt");
+  await writeFile(file, "# comments\n100\n200 # other account\nmalformed chat\n");
+  const tg = await tgArchive(agentDir, "one");
+  const other = await tgArchive(agentDir, "two");
+  tg.add(100, 1, NOW);
+  tg.add(300, 1, NOW);
+  other.add(200, 1, NOW);
+  const src: TgSource = {
+    kind: "tg-archive",
+    path: tg.path,
+    chatIds: [],
+    staleMinutes: 30,
+    chats: { list: "lists/include.txt" },
+  };
+  const initial = await readSource(src, { ...fresh(), agentDir }, NOW);
+  expect(initial.max).toEqual({ [`tg:${tg.path}:100`]: "1" });
+  expect(initial.selection).toMatchObject({ chats: ["100"], stale: true });
+  const note = initial.selection?.note ?? "";
+  expect(note).toContain("1 id(s) absent from this account");
+  expect(note).toContain("1 invalid line(s)");
+  tg.add(100, 2, NOW);
+  const next = await readSource(src, { ...fresh(initial.max), agentDir }, NOW);
+  expect(next.fresh.map((f) => f.id)).toEqual(["100|2"]);
+  const ids = Array.from({ length: 200 }, (_, i) => String(i + 1000));
+  await writeFile(file, [...ids, "100"].join("\n"));
+  const capped = await readSource(src, { ...fresh(), agentDir }, NOW);
+  expect(capped.selection).toMatchObject({ chats: [], stale: true });
+  expect(capped.selection?.note).toContain("list over cap: 200 of 201 read");
+
+  const outside = join(await mkdtemp(join(tmpdir(), "probe-outside-")), "include.txt");
+  await writeFile(outside, "100");
+  await symlink(outside, join(agentDir, "lists", "escape.txt"));
+  const escaped: TgSource = { ...src, chats: { list: "lists/escape.txt" } };
+  await expect(readSource(escaped, { ...fresh(), agentDir }, NOW)).rejects.toThrow(/leaves/);
+});
+
+test("Telegram private chat selection excludes listed DMs and every group", async () => {
+  const agentDir = await mkdtemp(join(tmpdir(), "probe-private-"));
+  await mkdir(join(agentDir, "lists"));
+  const list = join(agentDir, "lists", "excluded.txt");
+  await writeFile(list, "200");
+  const tg = await tgArchive(agentDir);
+  tg.add(100, 1, NOW - 60_000);
+  tg.add(200, 1, NOW - 60_000);
+  tg.add(-300, 1, NOW - 60_000);
+  const src: TgSource = {
+    kind: "tg-archive",
+    path: tg.path,
+    chatIds: [],
+    staleMinutes: 30,
+    chats: { exclude: "lists/excluded.txt", privateOnly: true },
+  };
+  const initial = await readSource(src, { ...fresh(), agentDir }, NOW);
+  expect(initial.selection).toEqual({ chats: ["100"], note: "1 chat(s) selected", stale: false });
+  tg.add(100, 2, NOW + 1000);
+  tg.add(200, 2, NOW + 1000);
+  tg.add(-300, 2, NOW + 1000);
+  tg.add(400, 1, NOW + 1000);
+  const next = await readSource(
+    src,
+    {
+      ...fresh(initial.max),
+      agentDir,
+      lastReadAt: new Date(NOW).toISOString(),
+    },
+    NOW + 5000,
+  );
+  expect(next.fresh.map((f) => f.id).sort()).toEqual(["100|2", "400|1"]);
+  await writeFile(list, Array.from({ length: 201 }, (_, i) => String(i + 1000)).join("\n"));
+  const blocked = await readSource(src, { ...fresh(initial.max), agentDir }, NOW + 5000);
+  expect(blocked.selection?.note).toContain("list over cap: 200 of 201 read");
+  expect(blocked.fresh).toEqual([]);
 });

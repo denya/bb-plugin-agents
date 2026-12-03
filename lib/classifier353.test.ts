@@ -1,7 +1,7 @@
 // AGT-353 (D-043): the per-routine classifier between a probe's settled batch
 // and its run. Synthetic texts only; no model runs (rt.classify is a fake).
 import { afterEach, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
-import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { defineCli } from "@get-bb/plugin-sdk";
@@ -659,3 +659,20 @@ test("AGT-368: each source's health is kept on disk and shown without a read; a 
 });
 
 void ({} as Runtime);
+
+test("AGT-368: the saved resolver reports its path and count and keeps classifier approval account-scoped", async () => {
+  const w = await setup();
+  const agentDir = w.rt.store.dir("s");
+  await mkdir(join(agentDir, "lists"));
+  await writeFile(join(agentDir, "lists", "watch.txt"), "100\n");
+  const saved = await w.save({ rules: RULES, mode: "on" }, false, [
+    { kind: "tg-archive", path: w.tg.path, chats: { list: "lists/watch.txt" } },
+  ]);
+  const view = probeView(w.rt, "s", saved.id, T0);
+  expect(view?.sources[0]?.filters).toEqual(["lists/watch.txt"]);
+  expect(view?.sources[0]?.health).toMatchObject({ state: "ok", why: "1 chat(s) selected" });
+  await w.say(2, T0 + MINUTE, "запиши перевод 100");
+  expect(w.runs()).toHaveLength(1);
+  expect(w.calls).toHaveLength(0);
+  expect(w.briefs[0]).toContain("chat 100");
+});

@@ -43,6 +43,8 @@ import {
   type SqlRunner,
   sourceName,
   sqliteJson,
+  type TgChatSelection,
+  tgChatSelectionZ,
   waSilent,
 } from "./probe-sources.ts";
 import {
@@ -275,7 +277,8 @@ const sourceZ = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("tg-archive"),
     path: z.string().min(1),
-    chatIds: z.array(z.string()).min(1),
+    chatIds: z.array(z.string()),
+    chats: tgChatSelectionZ.optional(),
     staleMinutes: z.number().int().min(10).max(1440),
     includeOwner: z.literal(true).optional(),
   }),
@@ -1010,7 +1013,11 @@ export function chatList(
   for (const f of fresh) byKey.set(f.key, [...(byKey.get(f.key) ?? []), f.id]);
   const lines: string[] = [];
   for (const s of p.sources) {
-    for (const c of chatsOf(s)) {
+    const prefix = s.kind === "tg-archive" && s.chats ? `tg:${s.path}:` : "";
+    const chats = prefix
+      ? [...byKey.keys()].filter((k) => k.startsWith(prefix)).map((k) => k.slice(prefix.length))
+      : chatsOf(s);
+    for (const c of chats) {
       const key = chatKey(s, c);
       const ids = byKey.get(key);
       if (!ids?.length) continue;
@@ -1225,6 +1232,7 @@ async function checkProbeOnce(
     try {
       const live = s.kind === "tg-archive" ? await loadTgLive(s.path).catch(() => []) : undefined;
       if (!active()) return stoppedCheck;
+      const previousHealth = p.sourceHealth?.[sourceScope(s)];
       const read = await readSource(
         s,
         {
@@ -1233,6 +1241,10 @@ async function checkProbeOnce(
           coveredUntil: p.coveredUntil,
           ownUntil: p.ownUntil ?? null,
           since: p.createdAt,
+          agentDir: rt.store.dir(slug),
+          ...(previousHealth && previousHealth.state !== "down"
+            ? { lastReadAt: previousHealth.at }
+            : {}),
           ...(live ? { live } : {}),
         },
         now,
@@ -1243,7 +1255,7 @@ async function checkProbeOnce(
       if (s.kind === "tg-archive") {
         // Rows the archive holds now are the archive's: drop them from memory.
         const byChat: Record<string, string> = {};
-        for (const c of s.chatIds) {
+        for (const c of read.selection?.chats ?? s.chatIds) {
           const m = read.max[chatKey(s, c)];
           if (m !== undefined) byChat[c] = m;
         }
@@ -1264,10 +1276,15 @@ async function checkProbeOnce(
       readOf.set(s, read);
       health(
         s,
-        read.stale ? "stale" : "ok",
-        read.stale && read.snapshot
-          ? `the archive is ${Math.round(read.snapshot.ageMs / MINUTE)} min old`
-          : undefined,
+        read.stale || read.selection?.stale ? "stale" : "ok",
+        [
+          read.selection?.note,
+          read.stale && read.snapshot
+            ? `the archive is ${Math.round(read.snapshot.ageMs / MINUTE)} min old`
+            : undefined,
+        ]
+          .filter(Boolean)
+          .join("; ") || undefined,
       );
       sourceRetry.delete(rk);
       sourceFails.delete(rk);
@@ -1804,7 +1821,13 @@ async function resumeFromStop(
     try {
       read = await readSource(
         s,
-        { cursor: p.cursor, seen, coveredUntil: p.coveredUntil, since: p.createdAt },
+        {
+          cursor: p.cursor,
+          seen,
+          coveredUntil: p.coveredUntil,
+          since: p.createdAt,
+          agentDir: rt.store.dir(slug),
+        },
         now,
         io.sql,
         io.gws,
@@ -2027,7 +2050,10 @@ export function probeView(
                 s.kind === "tg-archive" ? s.path.replace(/\/(imported\/)?[^/]*\.db$/, "") : s.path,
               ),
               chats: chatsOf(s).map((c) => p.names[chatKey(s, c)] ?? c),
-              filters: [],
+              filters:
+                s.kind === "tg-archive" && s.chats
+                  ? ["list" in s.chats ? s.chats.list : `Private chats except ${s.chats.exclude}`]
+                  : [],
             }),
     })),
     health: p.state,
@@ -2196,6 +2222,7 @@ export interface ProbeArgs {
     path?: string | undefined;
     jids?: string[] | undefined;
     chatIds?: Array<string | number> | undefined;
+    chats?: TgChatSelection | undefined;
     staleMinutes?: number | undefined;
     from?: string[] | undefined;
     terms?: string[] | undefined;
@@ -2214,6 +2241,7 @@ export interface ProbePlan {
   sources: ProbeSource[];
   names: Record<string, string>;
   max: Record<string, string>;
+  sourceHealth: Record<string, SourceState>;
   seen: string[];
   everyMinutes: number;
   wakeGapMinutes: number;
@@ -2266,6 +2294,7 @@ export async function planProbe(
     );
   const max: Record<string, string> = {};
   const names: Record<string, string> = {};
+  const sourceHealth: Record<string, SourceState> = {};
   const seen: string[] = [];
   const file = slug && routineId ? await loadProbes(rt, slug) : null;
   const previous = file?.probes.find((p) => p.routineId === routineId);
@@ -2279,7 +2308,12 @@ export async function planProbe(
     try {
       read = await readSource(
         src,
-        { cursor: {}, seen: new Set(), coveredUntil: null },
+        {
+          cursor: {},
+          seen: new Set(),
+          coveredUntil: null,
+          ...(slug ? { agentDir: rt.store.dir(slug) } : {}),
+        },
         now,
         probeIO.sql,
         probeIO.gws,
@@ -2289,6 +2323,14 @@ export async function planProbe(
     }
     Object.assign(max, read.max);
     if (src.kind === "wa-db") seen.push(...read.fresh.map((f) => f.id));
+    if (read.selection) {
+      sourceHealth[sourceScope(src)] = {
+        state: read.stale || read.selection.stale ? "stale" : "ok",
+        at: iso(now),
+        why: read.selection.note,
+      };
+      continue;
+    }
     const found = await chatNames(src, probeIO.sql).catch(() => ({}) as Record<string, string>);
     for (const [c, n] of Object.entries(found)) names[chatKey(src, c)] = n;
   }
@@ -2296,6 +2338,7 @@ export async function planProbe(
     sources,
     names,
     max,
+    sourceHealth,
     seen: seen.slice(-SEEN_RING),
     everyMinutes,
     wakeGapMinutes,
@@ -2364,11 +2407,19 @@ export async function storeProbe(
   }
   // Chats already watched keep their cursor; new ones start at what is there now.
   const keep: Record<string, string> = {};
-  for (const src of plan.sources)
-    for (const c of chatsOf(src)) {
-      const k = chatKey(src, c);
-      keep[k] = p.cursor[k] ?? plan.max[k] ?? "0";
+  for (const src of plan.sources) {
+    if (src.kind === "tg-archive" && src.chats) {
+      const prefix = `tg:${src.path}:`;
+      for (const k of new Set([...Object.keys(p.cursor), ...Object.keys(plan.max)]))
+        if (k.startsWith(prefix)) keep[k] = p.cursor[k] ?? plan.max[k] ?? "0";
+    } else {
+      for (const c of chatsOf(src)) {
+        const k = chatKey(src, c);
+        keep[k] = p.cursor[k] ?? plan.max[k] ?? "0";
+      }
     }
+  }
+  p.sourceHealth = { ...p.sourceHealth, ...plan.sourceHealth };
   const stop = probeStopped(rt, slug, p);
   if (stop && USER_STOPS.has(stop)) p.stop ??= { since: at, kind: stop };
   p.sources = plan.sources;
@@ -2424,6 +2475,11 @@ export function probeEcho(p: Probe): string {
     if (s.kind === "gmail") {
       const what = [...s.from, ...s.terms.map((t) => `«${t}»`)];
       return `Gmail — ${what.length ? what.join(", ") : "any incoming mail"}`;
+    }
+    if (s.kind === "tg-archive" && s.chats) {
+      const label = "list" in s.chats ? s.chats.list : `private chats except ${s.chats.exclude}`;
+      const status = p.sourceHealth?.[sourceScope(s)]?.why;
+      return `Telegram — ${label}${status ? ` (${status})` : ""}`;
     }
     const chats = chatsOf(s).map((c) => p.names[chatKey(s, c)] ?? c);
     return `${sourceName(s)} — ${chats.join(", ")}`;
