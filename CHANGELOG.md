@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.5.24 — 2026-12-03
+
+- Your messages never wait for a worker slot (AGT-308, D-041). Work you start in your own message starts at once, whatever the agent's limit: twenty messages in a row start twenty workers. Work an agent, a routine, a probe or a wake starts waits in the queue above the limit and starts when a slot frees. An agent's follow-up to idle work, or its answer to a worker's question, waits the same way: it is kept on the work (a newer one is added to it, never dropped), survives a reload, and reaches the worker once when a slot frees, or first in the next message that reopens the work. The desk is told it waits, not that it was sent. Closing the work drops a held follow-up with a note in the chat. A retry you click never waits. The limit is now set per agent in its Settings («Parallel workers», 1–10, empty = the plugin default). The old «Running workers, per agent» values are copied into each agent once and that field is no longer read. «x of N» in the background panel shows the agent's own limit; more than N running is normal when you wrote a lot.
+- A matter stays in its thread (AGT-339, D-032). A browser change no longer moves a matter to a new thread: a use with the browser binds it to the same thread, a use without it keeps the thread and tells the worker to leave the browser alone. «Full» is measured against the worker's own model window (80 %), not the desk's reset size; a full idle thread is compacted by BB in the same send as the next message, with a log line giving used and window tokens. A new thread only when the old one is gone, the provider or folder changes, or compaction fails, with the reason in plain words («another folder», «compacting the old one failed»); never «another place».
+
 ## 0.5.23 — 2026-12-03
 
 - Shared memory says why it failed (AGT-328). A memory search now waits 20 s, as writes do, and tries once more after 1 s when the first try timed out, hit a network error or got HTTP 502, 503 or 504; never after a 4xx. The reason names what happened: «did not answer in 20 s (tried twice)», «answered HTTP 503», or «can't be reached:» with the network error, at most 80 characters, with no address, header or token. Before, every failure read «Shared memory can't be reached right now.»
