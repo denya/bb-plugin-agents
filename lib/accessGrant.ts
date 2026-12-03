@@ -68,11 +68,14 @@ function blindProviders(rt: Runtime, slug: string): string[] {
 }
 
 /** Adds entries to the agent's file (add-only). Call inside the agent's queue. */
+/** AGT-345 (D-039): sources that are the user's own word (CLI, or proven by the plugin). */
+const USER_SOURCES = new Set(["cli", "user-turn", "user-words", "relay"]);
+
 export async function grantAccess(
   rt: Runtime,
   slug: string,
   input: GrantInput,
-  source: "user-named" | "cli" | "recipe",
+  source: "user-named" | "cli" | "recipe" | "user-turn" | "user-words" | "relay",
 ): Promise<GrantOutcome> {
   const file = accessFileOf(rt, slug);
   if (!file)
@@ -85,8 +88,9 @@ export async function grantAccess(
   const ok: AccessEntry[] = [];
   for (const e of all) {
     // AGT-331 v3.2 (D-030): an allow rule skips the classifier; only the user's CLI writes one.
+    // AGT-345 (D-039): or an agent's thread on the user's own message, proven by the plugin.
     const why =
-      e.kind === "allow" && source !== "cli"
+      e.kind === "allow" && !USER_SOURCES.has(source)
         ? `allow ${e.value}: only the user adds an allow rule, in their own terminal (bb agents access <slug> add allow …)`
         : rejectEntry(e);
     if (why) rejected.push(why);

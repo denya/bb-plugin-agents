@@ -2056,11 +2056,24 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         reset: cliCommand({
           summary: "Reset an agent's context now (keeps memory, rules and recent chat)",
           positionals: [{ name: "slug", description: "Agent slug", required: true }],
-          options: { json },
+          options: {
+            json,
+            "user-words": {
+              type: "string",
+              description:
+                "Verbatim words (20+ characters) of the user's own message in your agent's chat from the last 24 h that asks for this change",
+            },
+          },
           run: async ({ positionals, options }, ctx) => {
             // B-187: a worker or desk must not restart an agent through the CLI.
             const slug = needAgent(positionals.slug);
-            await refuseFromAgentWork(rt, ctx.threadId, "An agent's session", slug);
+            await refuseFromAgentWork(
+              rt,
+              ctx.threadId,
+              "An agent's session",
+              slug,
+              options["user-words"],
+            );
             const res = await store.run(slug, () => rt.resetCheck(slug, true));
             return out(
               options.json,

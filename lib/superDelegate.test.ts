@@ -353,7 +353,7 @@ test("self-promotion: on the user's own command an agent may name itself another
   } as never);
   await expect(
     refuseFromAgentWork(rt, "thr_other_worker", "An agent's settings", TARGET),
-  ).resolves.toBeUndefined();
+  ).resolves.toMatchObject({ path: "turn" });
   expect(() => refuseSelfPromotion(rt, "thr_other_worker", TARGET, [OTHER])).not.toThrow();
   expect(() => refuseSelfPromotion(rt, "thr_other_worker", TARGET, ["", "Other"])).not.toThrow();
   // The super delegate's own worker may, as before.

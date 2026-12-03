@@ -22,8 +22,12 @@ import {
   exchangeOfTurn,
   routineLineage,
   routineOrigin,
+  squash,
+  turnEntry,
   turnOrigin,
+  USER_WORDS_WINDOW,
   userCommandTurn,
+  userMessageWith,
   wakeTask,
   workerAsks,
   workerAsksText,
@@ -227,6 +231,136 @@ export function userCommandBehind(rt: Runtime, threadId: string, now = Date.now(
   return false;
 }
 
+/** AGT-345 (D-039): how a per-agent change was proven to be the user's own ask. */
+export interface UserApproval {
+  path: "turn" | "words" | "relay";
+  label: string;
+  user: { text: string; ts: string; entryId: string } | null;
+}
+
+export const USER_WORDS_REFUSED =
+  "No single message of the user from the last 24 h holds those words, or this work began from a routine, a probe or someone else's text. Say so in your result; do not ask the user.";
+
+/**
+ * AGT-345 (D-039): a per-agent config change from a plugin thread runs when the
+ * user's own message asks for it and the plugin itself proves that:
+ * - turn: the running desk turn is the user's own message, or the user's own
+ *   fresh message started this worker (userCommandBehind);
+ * - words: `words` (≥20 chars) are in exactly one of the user's own messages of
+ *   the last 24 h in the acting agent's chat (userMessageWith);
+ * - relay: a worker started by another agent's ask that carries the user's
+ *   words as the plugin attached them (`userSource`), from `target` or its
+ *   super delegate.
+ * The acting agent is `target` or its super delegate (relay: the asker is).
+ * Never in routine lineage, work a routine, a probe, a say or a thread began,
+ * a tainted turn, or a turn that is not the user's or the agent's own.
+ */
+export function userApprovedChange(
+  rt: Runtime,
+  threadId: string,
+  target: string,
+  words?: string | null,
+  now = Date.now(),
+): UserApproval | null {
+  const id = threadId.trim();
+  const who = threadAgent(rt, id);
+  const me = who.agent;
+  if (!me || who.routineOrigin) return null;
+  const rec = rt.store.get(me);
+  if (!rec) return null;
+  const mayAct = (x: string) => x === target || superDelegatesOf(rt, target).includes(x);
+  const byWords = (): UserApproval | null => {
+    if (!words) return null;
+    const hit = userMessageWith(rt, me, words, now);
+    return hit ? { path: "words", ...hit } : null;
+  };
+  if (rec.agent.frontDesk.threadId === id) {
+    if (!mayAct(me)) return null;
+    if (routineLineage(rt, me) || isTainted(rt, me)) return null;
+    const origin = turnOrigin(rt, me);
+    if (origin === "routine" || origin === "say" || origin === "thread") return null;
+    const woken = wakeTask(rt, me);
+    if (woken && (woken.startOrigin || woken.startTainted || woken.route || woken.fromRoutine))
+      return null;
+    if (userCommandTurn(rt, me)) {
+      const e = turnEntry(rt, me);
+      return (
+        byWords() ?? {
+          path: "turn",
+          label: `the user's message in the chat of ${rec.agent.name}`,
+          user: e ? { text: e.text.slice(0, 300), ts: e.ts, entryId: e.id } : null,
+        }
+      );
+    }
+    if (!ownCleanExchange(me, exchangeOfTurn(rt, me))) return null;
+    return byWords();
+  }
+  const task = rec.tasks.tasks.find((t) => t.threadId === id);
+  if (!task) return null;
+  if (
+    routineOrigin(task) ||
+    task.fromRoutine ||
+    task.route ||
+    task.startOrigin ||
+    task.startTainted
+  )
+    return null;
+  const x = task.exchange;
+  if (x && x.asker !== me) {
+    // Relay: another agent's ask; only with the user's words the plugin attached.
+    if (
+      !words ||
+      x.tainted ||
+      x.origin === "routine" ||
+      x.origin === "say" ||
+      x.origin === "thread"
+    )
+      return null;
+    if (!mayAct(x.asker)) return null;
+    const started = task.turn ? rt.store.entry(me, task.turn) : undefined;
+    const src =
+      started?.kind === "user" && (started as UserEntry).sender.kind === "agent"
+        ? (
+            started as UserEntry & {
+              sender: {
+                kind: "agent";
+                userSource?: { text: string; ts: string; entryId?: string };
+              };
+            }
+          ).sender.userSource
+        : undefined;
+    const needle = squash(words);
+    if (!src || needle.length < 20 || !squash(src.text).includes(needle)) return null;
+    const at = Date.parse(src.ts);
+    if (!Number.isFinite(at) || now - at > USER_WORDS_WINDOW) return null;
+    const asker = rt.store.get(x.asker)?.agent.name ?? x.asker;
+    return {
+      path: "relay",
+      label: `the user's message in the chat of ${asker}, relayed by the plugin`,
+      user: { text: src.text.slice(0, 300), ts: src.ts, entryId: src.entryId ?? "" },
+    };
+  }
+  if (!mayAct(me) || !ownCleanExchange(me, x)) return null;
+  if (userCommandBehind(rt, id, now)) {
+    const started = task.turn ? rt.store.entry(me, task.turn) : undefined;
+    return (
+      byWords() ?? {
+        path: "turn",
+        label: `the user's message that started this work of ${rec.agent.name}`,
+        user:
+          started?.kind === "user"
+            ? {
+                text: (started as UserEntry).text.slice(0, 300),
+                ts: started.ts,
+                entryId: started.id,
+              }
+            : null,
+      }
+    );
+  }
+  return byWords();
+}
+
 export function refuseFromPluginThread(
   rt: Runtime,
   threadId: string | undefined,
@@ -250,9 +384,18 @@ export async function refuseFromAgentWork(
   // Owner 02.12: the agent the command changes; its super delegate's thread, or
   // a thread with the user's own fresh command behind it, may change it.
   target?: string,
-): Promise<void> {
-  if (target && threadId && (superThread(rt, threadId, target) || userCommandBehind(rt, threadId)))
-    return;
+  // AGT-345 (D-039): `--user-words`, a pointer to the user's own message.
+  words?: string | null,
+): Promise<UserApproval | undefined> {
+  if (target && threadId && pluginThread(rt, threadId)) {
+    if (!words && superThread(rt, threadId, target)) return undefined;
+    const ok = userApprovedChange(rt, threadId, target, words);
+    if (ok) return ok;
+    if (words) throw new PluginCliError(USER_WORDS_REFUSED, { code: "forbidden" });
+    // Owner 02.12 (P0): any agent configures any agent on the user's own command.
+    if (userCommandBehind(rt, threadId))
+      return { path: "turn", label: "the user's own command", user: null };
+  }
   refuseFromPluginThread(rt, threadId, what);
   await refuseFromSpawnedThread(rt, threadId, () => {
     throw new PluginCliError(
@@ -260,7 +403,17 @@ export async function refuseFromAgentWork(
       { code: "forbidden" },
     );
   });
+  return undefined;
 }
+
+const APPROVAL_SOURCE = { turn: "user-turn", words: "user-words", relay: "relay" } as const;
+
+/** AGT-345 (D-039): the shared `--user-words` option of per-agent changes. */
+const userWords = {
+  type: "string" as const,
+  description:
+    "Verbatim words (20+ characters) of the user's own message in your agent's chat from the last 24 h that asks for this change",
+};
 
 const json = { type: "boolean" as const, description: "Emit machine-readable JSON" };
 const out = (asJson: boolean | undefined, value: unknown, text: string) => ({
@@ -437,6 +590,7 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
         "Change an agent: --section <name> | --no-section, --model, --provider, --reasoning (front desk), --worker-model, --worker-provider, --worker-reasoning | --no-worker-model (its workers), --emoji, --tags, --sync on|off, --delegates <agents> | --no-delegates, --super-delegates <agents> | --no-super-delegates, --areas <keys> | --no-areas, --notes-limit <n> | default, --test on|off",
       positionals: [{ name: "slug", description: "Agent slug", required: true }],
       options: {
+        "user-words": userWords,
         section: { type: "string", description: "Section name" },
         "no-section": { type: "boolean", description: "Move to Unassigned" },
         model: { type: "string", description: "Default model id ('default' = the plugin default)" },
@@ -507,7 +661,14 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
         // a spawned thread; configuring an agent is not one of the three bans.
         if (asked.every((k) => setup.includes(k)))
           refuseOtherAgentSetup(rt, ctx.threadId, slug, "An agent's settings");
-        else await refuseFromAgentWork(rt, ctx.threadId, "An agent's settings", slug);
+        else
+          await refuseFromAgentWork(
+            rt,
+            ctx.threadId,
+            "An agent's settings",
+            slug,
+            options["user-words"],
+          );
         // Owner 02.12: who speaks for the agent is the user's, or an existing super
         // delegate's: the user's command behind a thread never lets its agent name itself.
         const trust = ["delegates", "no-delegates", "super-delegates", "no-super-delegates"];
@@ -621,6 +782,7 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
       summary: "Set the picture: --file <png|jpg|webp ≤512 KB> | --clear",
       positionals: [{ name: "slug", description: "Agent slug", required: true }],
       options: {
+        "user-words": userWords,
         file: { type: "string", description: "Image file" },
         clear: { type: "boolean", description: "Back to initials" },
         generate: { type: "boolean", description: "Not available yet" },
@@ -629,7 +791,13 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
       run: async ({ positionals, options }, ctx) => {
         // B-199 (Security's audit H6): not from the plugin's own threads.
         const slug = needAgent(positionals.slug);
-        await refuseFromAgentWork(rt, ctx.threadId, "An agent's picture", slug);
+        await refuseFromAgentWork(
+          rt,
+          ctx.threadId,
+          "An agent's picture",
+          slug,
+          options["user-words"],
+        );
         if (options.generate)
           throw new PluginCliError(
             "Generating a picture is not built yet; use --file or an emoji.",
@@ -665,6 +833,7 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
         { name: "values", description: "Values", required: false, variadic: true },
       ],
       options: {
+        "user-words": userWords,
         json,
         reason: { type: "string" as const, description: "Why (kept in the access log)" },
       },
@@ -707,9 +876,15 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
         }
         if (action !== "add" && action !== "remove")
           throw new PluginCliError("Use list, add or remove.", { code: "usage" });
-        // Only the user, in their own terminal or BB thread: never an agent's desk,
-        // worker or routine run (§4; no authorisation input is added).
-        await refuseFromAgentWork(rt, ctx.threadId, "An agent's access");
+        // AGT-345 (D-039): the user, in their own terminal or BB thread, or an agent's
+        // thread on the user's own message as the plugin proves it (userApprovedChange).
+        const approval = await refuseFromAgentWork(
+          rt,
+          ctx.threadId,
+          "An agent's access",
+          slug,
+          options["user-words"],
+        );
         const kind = positionals.kind as AccessKind | undefined;
         const values = positionals.values ?? [];
         if (!kind || !ACCESS_KINDS.includes(kind) || !values.length)
@@ -727,8 +902,14 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
               grantAccess(
                 rt,
                 slug,
-                { ...input, reason: options.reason ?? "added by the user (CLI)" },
-                "cli",
+                {
+                  ...input,
+                  reason: options.reason ?? "added by the user (CLI)",
+                  ...(approval?.user
+                    ? { userQuote: `${approval.label}: ${approval.user.text}` }
+                    : {}),
+                },
+                approval ? APPROVAL_SOURCE[approval.path] : "cli",
               ),
             );
             return out(options.json, r, r.line);
@@ -753,7 +934,7 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
         { name: "action", description: "add | rm", required: false },
         { name: "rest", description: "Text or number", required: false, variadic: true },
       ],
-      options: { json },
+      options: { json, "user-words": userWords },
       run: async ({ positionals, options }, ctx) => {
         const slug = needAgent(positionals.slug);
         const rest = (positionals.rest ?? []).join(" ").trim();
@@ -761,7 +942,8 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
           // Security no. 13 / Architect's L4 (0.5.10): not refused from a spawned thread.
           refuseOtherAgentSetup(rt, ctx.threadId, slug, "Notes");
         }
-        if (positionals.action === "rm") await refuseFromAgentWork(rt, ctx.threadId, "Notes", slug);
+        if (positionals.action === "rm")
+          await refuseFromAgentWork(rt, ctx.threadId, "Notes", slug, options["user-words"]);
         if (positionals.action === "add") {
           // A note written from an agent's thread is that agent's, never «by the user».
           const fromAgent = !!ctx.threadId && pluginThread(rt, ctx.threadId);
@@ -805,12 +987,12 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
         { name: "action", description: "add | rm", required: false },
         { name: "rest", description: "Skill folder or name", required: false, variadic: true },
       ],
-      options: { json },
+      options: { json, "user-words": userWords },
       run: async ({ positionals, options }, ctx) => {
         const slug = needAgent(positionals.slug);
         const rest = (positionals.rest ?? []).join(" ").trim();
         if (positionals.action === "add" || positionals.action === "rm")
-          await refuseFromAgentWork(rt, ctx.threadId, "Skills", slug);
+          await refuseFromAgentWork(rt, ctx.threadId, "Skills", slug, options["user-words"]);
         try {
           if (positionals.action === "add") {
             if (!rest) throw new PluginCliError("Give the skill folder.", { code: "usage" });
@@ -949,10 +1131,14 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
     bind: cliCommand({
       summary: "Bind a thread to an agent",
       positionals: [{ name: "slug", description: "Agent slug", required: true }],
-      options: { thread: { type: "string", required: true, description: "Thread id" }, json },
+      options: {
+        thread: { type: "string", required: true, description: "Thread id" },
+        json,
+        "user-words": userWords,
+      },
       run: async ({ positionals, options }, ctx) => {
         const slug = needAgent(positionals.slug);
-        await refuseFromAgentWork(rt, ctx.threadId, "Bindings", slug);
+        await refuseFromAgentWork(rt, ctx.threadId, "Bindings", slug, options["user-words"]);
         await setThread(rt, options.thread, slug);
         return out(options.json, { ok: true }, "Bound.");
       },
@@ -1047,6 +1233,7 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
         "Add routines to an agent from JSON, paused: the user turns each on in the Routines panel",
       positionals: [{ name: "slug", description: "Agent slug", required: true }],
       options: {
+        "user-words": userWords,
         file: {
           type: "string",
           description:
@@ -1058,7 +1245,7 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
       run: async ({ positionals, options }, ctx) => {
         // B-199 (Security's audit H6): not from the plugin's own threads.
         const slug = needAgent(positionals.slug);
-        await refuseFromAgentWork(rt, ctx.threadId, "Routines", slug);
+        await refuseFromAgentWork(rt, ctx.threadId, "Routines", slug, options["user-words"]);
         const rows = await importRoutines(rt, await readSpecs(options), needAgent, slug);
         return importOut(options.json, rows);
       },

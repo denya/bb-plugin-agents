@@ -335,7 +335,16 @@ export function copyAccessFile(from: string, toFolder: string): boolean {
 
 // ----- the plugin's own bookkeeping (never inside the Claude file) -------------
 
-export type GrantSource = "default" | "recipe" | "user-named" | "cli" | "pre-existing";
+export type GrantSource =
+  | "default"
+  | "recipe"
+  | "user-named"
+  | "cli"
+  | "pre-existing"
+  // AGT-345 (D-039): an agent's thread on the user's own message, proven by the plugin.
+  | "user-turn"
+  | "user-words"
+  | "relay";
 
 export interface AccessGrant {
   entry: string;
