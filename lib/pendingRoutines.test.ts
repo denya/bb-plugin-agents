@@ -37,7 +37,8 @@ test("11 imported routines over 6 agents: one call turns on what fits; the rest 
   expect(off).toHaveLength(5);
   for (const r of off) expect(r.text).toContain("routineRunsPerAgentDay");
   expect(pendingApprovals(rt)).toHaveLength(5);
-});
+  // ~2.5 s on a Mac, 5.5 s on the macOS CI runner (03.12): room for a slower machine.
+}, 30_000);
 
 test("from a chat turn a never-approved routine still cannot be turned on", async () => {
   const { rt } = await fakeRuntime({});
