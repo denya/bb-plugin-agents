@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `doctor` no longer tells you to delete a healthy access file (AGT-340, D-034). When a folder move of an agent's access file was held because the new folder already had its own file, `doctor` advised making the old file readable or removing it, though it was readable and held the agent's rules. The held line now shows the recorded reason, says the old file keeps the agent's rules and must not be deleted, and only for an unreadable file says to make it readable.
 - A folder chip opens the folder (AGT-344). A chip for a folder outside the workspace (an iCloud folder, say) did nothing on click and showed a file icon. The plugin now marks folder chips when the chat is read, older messages included, and shows them with a folder icon. A click opens the folder in Finder on the computer the plugin runs on. A package (an .app and the like) is only revealed in its folder and never launched. The path comes from the stored message, never from the page. On a phone or another computer, the click copies the path and the chip says so.
 ## 0.5.21 — 2026-12-03
 
