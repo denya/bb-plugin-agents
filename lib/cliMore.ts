@@ -1111,12 +1111,19 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
     }),
     ask: cliCommand({
       summary:
-        "From a worker: ask another of the user's agents (a re-check, a review, a question) yourself; its answer comes back into this thread as a follow-up",
+        "From a worker: ping another agent about a card (--card KEY) or ask without one; a repeat replaces the unread ping; the answer comes back into this thread",
       positionals: [
         { name: "agent", description: "The agent's name or slug", required: true },
         { name: "request", description: "What you need from it", required: true, variadic: true },
       ],
-      options: { json },
+      options: {
+        card: {
+          type: "string",
+          description:
+            "The task card it is about (AGT-295): the request becomes your comment there, the agent gets one ping",
+        },
+        json,
+      },
       run: async ({ positionals, options }, ctx) => {
         const found = workerTaskOf(rt, ctx.threadId);
         if (!found)
@@ -1138,10 +1145,18 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
         const res = await ask(
           rt,
           found.slug,
-          { agent: positionals.agent, request },
+          {
+            agent: positionals.agent,
+            request,
+            ...(typeof options.card === "string" && options.card.trim()
+              ? { card: options.card }
+              : {}),
+          },
           { worker: found.task },
         );
         if ("refused" in res) throw new PluginCliError(res.refused, { code: "ask_refused" });
+        if (res.state === "merged")
+          return out(options.json, { ok: true, merged: true }, res.note ?? "Merged.");
         const id = rt.store
           .require(found.slug)
           .exchanges.items.filter((i) => i.forTask === found.task.ref)
@@ -1149,7 +1164,7 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
         return out(
           options.json,
           { ok: true, ...(id ? { id } : {}) },
-          `Sent${id ? ` as ${id}` : ""}. The answer comes back into this thread by itself. Go on with other work, or end your turn with what you have; do not wait or poll.${id ? ` Its status, the work answering it and every reply in full: bb agents asks ${id}.` : ""}`,
+          `Sent${id ? ` as ${id}` : ""}. The answer comes back into this thread by itself. Go on with other work, or end your turn with what you have; do not wait or poll.${id ? ` Its status, the work answering it and every reply in full: bb agents asks ${id}.` : ""}${res.note ? ` ${res.note}` : ""}`,
         );
       },
     }),

@@ -1021,13 +1021,18 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     mutates: true,
     outsideQueue: true,
     description:
-      "Ask another of the user's agents (listed in your history block) to do or check something in its topic; its answer and results come back to you by themselves, and a request that cannot be done comes back to you closed. The system passes your request with the source quoted word for word. While you answer another agent's request, this sends that request back to its asker naming the agent instead. Load the agent-teamwork skill first.",
+      "Ask another of the user's agents (listed in your history block) to do or check something in its topic; its answer and results come back to you by themselves, and a request that cannot be done comes back to you closed. The system passes your request with the source quoted word for word. While you answer another agent's request, this sends that request back to its asker naming the agent instead. With `card` (a task card key) the request becomes your comment in that card and the agent gets one ping «card changed»; a repeat on the same card merges into the open request. Over a volume cap the ask is merged or queued, never lost. Load the agent-teamwork skill first.",
     labels: ["Asking another agent", "Asked another agent"],
     parameters: z.object({
       agent: z.string().min(1).max(80).describe("The other agent's name, as listed"),
       request: z.string().min(1).max(1000).describe("What you need from it, in your words"),
       about: z.string().optional().describe("ref of a result of yours that you pass on"),
       wake: z.boolean().optional().describe("default true: wake me with its answer and results"),
+      card: z
+        .string()
+        .max(40)
+        .optional()
+        .describe("The task card this is about (e.g. AGT-295); answers come as comments there"),
       userWords: z
         .string()
         .max(300)

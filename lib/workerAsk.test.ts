@@ -25,6 +25,7 @@ import { fakeRuntime, startTurn } from "./fakes.ts";
 import { newAgentJson } from "./store.ts";
 import { parseEnvelope } from "./turns.ts";
 import type { ExchangeItem, Task, UserEntry } from "./types.ts";
+import { flushInbox } from "./workerInbox.ts";
 
 type Rt = Awaited<ReturnType<typeof fakeRuntime>>["rt"];
 const DEV = "dev-wa";
@@ -103,6 +104,17 @@ function worker(rt: Rt, owner: string, extra: Partial<Task> = {}): Task {
   return task;
 }
 
+/**
+ * AGT-295 §3.11: lines for a running worker are held until its turn ends; the
+ * tests end every worker turn right after the returns drain.
+ */
+async function drainAndEndTurns(rt: Rt) {
+  await drainReturns(rt);
+  for (const slug of rt.store.slugs())
+    for (const t of rt.store.require(slug).tasks.tasks)
+      if (t.inbox?.length) await rt.store.run(slug, () => flushInbox(rt, slug, t));
+}
+
 const users = (rt: Rt, slug: string) =>
   rt.store.view(slug).filter((e): e is UserEntry => e.kind === "user");
 
@@ -111,7 +123,7 @@ async function secAnswers(rt: Rt, text: string) {
   const inSec = users(rt, SEC).at(-1) as UserEntry;
   startTurn(rt.store.require(SEC).agent.frontDesk, inSec.id);
   await rt.store.run(SEC, () => returnFor(rt, SEC, { kind: "answer", text, turnId: "t1" }));
-  await drainReturns(rt);
+  await drainAndEndTurns(rt);
 }
 
 test("worker → Security: delivered as a fresh, tainted request of the worker's agent", async () => {
@@ -151,7 +163,7 @@ test("Security's answer reaches the worker's thread as a follow-up, not the fron
   expect(users(rt, DEV)).toHaveLength(0);
   expect(rt.store.view(DEV).some((e) => e.kind === "relay" && e.dir === "in")).toBe(true);
   // A replay of the drain sends nothing twice.
-  await drainReturns(rt);
+  await drainAndEndTurns(rt);
   expect(sends.filter((x) => x.threadId === task.threadId)).toHaveLength(1);
 });
 
@@ -175,13 +187,13 @@ test("work Security starts for the ask: the receipt is a line, the result reache
   await rt.store.run(SEC, () =>
     returnFor(rt, SEC, { kind: "answer", text: "Started the re-check.", turnId: "t1" }),
   );
-  await drainReturns(rt);
+  await drainAndEndTurns(rt);
   expect(sends.filter((s) => s.threadId === task.threadId)).toHaveLength(0);
   review.state = "done";
   await rt.store.run(SEC, () =>
     returnFor(rt, SEC, { kind: "result", task: review, text: "Security OK on main." }),
   );
-  await drainReturns(rt);
+  await drainAndEndTurns(rt);
   const toWorker = sends.filter((s) => s.threadId === task.threadId);
   expect(toWorker).toHaveLength(1);
   expect(toWorker[0]?.text).toContain("Security OK on main.");
@@ -213,7 +225,7 @@ test("an ask that comes back unanswered reaches the worker too", async () => {
   const task = worker(rt, DEV);
   await ask(rt, DEV, { agent: SEC, request: "Re-check main." }, { worker: task });
   await requestTimers(rt, Date.now() + 2 * 3_600_000);
-  await drainReturns(rt);
+  await drainAndEndTurns(rt);
   const toWorker = sends.filter((x) => x.threadId === task.threadId);
   expect(toWorker).toHaveLength(1);
   expect(toWorker[0]?.text).toContain("Your ask came back");
@@ -309,7 +321,7 @@ test("a routine run's ask: answered while it runs → its thread once; after it 
   const live = worker(rt, DEV, { routine: { id: "rt_live" } } as Partial<Task>);
   await ask(rt, DEV, { agent: SEC, request: "Record these two items." }, { worker: live });
   await secAnswers(rt, "Recorded.");
-  await drainReturns(rt);
+  await drainAndEndTurns(rt);
   expect(sends.filter((x) => x.threadId === live.threadId)).toHaveLength(1);
   // A run that already settled: the late answer does not revive it.
   live.state = "done";
@@ -321,8 +333,8 @@ test("a routine run's ask: answered while it runs → its thread once; after it 
   await rt.store.run(DEV, () =>
     returnFor(rt, DEV, { kind: "answer", text: "Noted.", turnId: "t2" }),
   );
-  await drainReturns(rt);
-  await drainReturns(rt);
+  await drainAndEndTurns(rt);
+  await drainAndEndTurns(rt);
   expect(sends.filter((x) => x.threadId === ended.threadId)).toHaveLength(0);
   expect(ended.state).toBe("done");
   expect(users(rt, SEC).filter((e) => e.text.includes("Noted."))).toHaveLength(1);
@@ -422,7 +434,7 @@ test("AGT-208 live trace: a finished review does not close the request while the
     await rt.store.run(SEC, () =>
       returnFor(rt, SEC, { kind: "result", task: review, text: verdict }),
     );
-    await drainReturns(rt);
+    await drainAndEndTurns(rt);
   }
   // Still open: the re-check runs. Each notice carries the verdict.
   expect(itemOf(rt).state).not.toBe("resolved");
@@ -437,7 +449,7 @@ test("AGT-208 live trace: a finished review does not close the request while the
   await rt.store.run(SEC, () =>
     returnFor(rt, SEC, { kind: "result", task: recheck, text: "OK: all closed." }),
   );
-  await drainReturns(rt);
+  await drainAndEndTurns(rt);
   expect(itemOf(rt)).toMatchObject({ state: "resolved", resolution: "done" });
   toWorker = sends.filter((s) => s.threadId === task.threadId);
   expect(toWorker).toHaveLength(4);
@@ -453,11 +465,11 @@ test("AGT-208: a failed work does not close the request while another runs", asy
   const [a, b] = secWorks(rt, ["A", "B"]) as [Task, Task];
   a.state = "stopped";
   await rt.store.run(SEC, () => returnForEnded(rt, SEC, a, "was stopped"));
-  await drainReturns(rt);
+  await drainAndEndTurns(rt);
   expect(itemOf(rt).state).not.toBe("resolved");
   b.state = "done";
   await rt.store.run(SEC, () => returnFor(rt, SEC, { kind: "result", task: b, text: "OK." }));
-  await drainReturns(rt);
+  await drainAndEndTurns(rt);
   expect(itemOf(rt)).toMatchObject({ state: "resolved", resolution: "done" });
   expect(sends.filter((s) => s.threadId === task.threadId).at(-1)?.text).toContain("OK.");
 });
@@ -469,7 +481,7 @@ test("AGT-208: never an empty notice; a long result reaches the worker and the d
   const [w] = secWorks(rt, ["Review"]) as [Task];
   w.state = "done";
   await rt.store.run(SEC, () => returnFor(rt, SEC, { kind: "result", task: w, text: "  " }));
-  await drainReturns(rt);
+  await drainAndEndTurns(rt);
   const empty = sends.filter((s) => s.threadId === task.threadId).at(-1)?.text ?? "";
   expect(empty).toContain("«Review» ended with no text");
   // A long result, to a worker: whole.
@@ -479,7 +491,7 @@ test("AGT-208: never an empty notice; a long result reaches the worker and the d
   const [w2] = secWorks(rt, ["Review 2"]) as [Task];
   w2.state = "done";
   await rt.store.run(SEC, () => returnFor(rt, SEC, { kind: "result", task: w2, text: long }));
-  await drainReturns(rt);
+  await drainAndEndTurns(rt);
   expect(sends.filter((s) => s.threadId === "thr_dev2").at(-1)?.text).toContain("END");
   // The same to a front desk (closed work): whole too (AGT-215).
   const task3 = worker(rt, DEV, { ref: "t_dev3", threadId: "thr_dev3" });
@@ -488,7 +500,7 @@ test("AGT-208: never an empty notice; a long result reaches the worker and the d
   const [w3] = secWorks(rt, ["Review 3"]) as [Task];
   w3.state = "done";
   await rt.store.run(SEC, () => returnFor(rt, SEC, { kind: "result", task: w3, text: long }));
-  await drainReturns(rt);
+  await drainAndEndTurns(rt);
   const desk = users(rt, DEV).at(-1)?.text ?? "";
   expect(desk).toContain("END");
   expect(desk).not.toContain("…");
@@ -521,7 +533,7 @@ test("AGT-209 bb agents asks: status, the works answering, every reply in full; 
   const long = `NOT OK.\n${"detail\n".repeat(400)}TAIL`;
   review.state = "done";
   await rt.store.run(SEC, () => returnFor(rt, SEC, { kind: "result", task: review, text: long }));
-  await drainReturns(rt);
+  await drainAndEndTurns(rt);
   task.startTainted = undefined;
   const one = textOf(await asks(task.threadId as string, id));
   expect(one).toContain(`${id} → Security · running`);
@@ -533,7 +545,7 @@ test("AGT-209 bb agents asks: status, the works answering, every reply in full; 
   await rt.store.run(SEC, () =>
     returnFor(rt, SEC, { kind: "result", task: recheck, text: "OK now." }),
   );
-  await drainReturns(rt);
+  await drainAndEndTurns(rt);
   const done = textOf(await asks(task.threadId as string, id));
   expect(done).toContain("· done ·");
   expect(done).toContain("OK now.");

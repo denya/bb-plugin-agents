@@ -417,6 +417,15 @@ export interface Task {
   nativeAskRedirected?: number;
   stoppedFor?: "approval";
   /** Started in an exchange turn; its wake carries the lineage on. */
+  /** AGT-295: the card of the ask this work answers, or the one its own asks carry. */
+  boardCard?: string;
+  /**
+   * AGT-295 §3.11: agent lines held while this work's turn runs; sent as one
+   * digest when the turn ends (30 lines, 30,000 characters; oldest dropped).
+   */
+  inbox?: InboxLine[];
+  /** AGT-295 §3.11: lines dropped from a full inbox since the last digest. */
+  inboxDropped?: number;
   exchange?: ExchangeRef;
   /** The revision whose result (or end without one) went back to the asker. */
   exchangeReturned?: number;
@@ -560,6 +569,8 @@ export interface UserEntry extends ChatBase {
         kind: "agent";
         slug: string;
         exchange: ExchangeRef;
+        /** AGT-295 §3.2: the ping key (`from>to#CARD` or `from>to@origin`); one unread per key. */
+        ping?: string;
         returnOf?: {
           /** B-220: `returned` is the plugin bringing a request back to its asker (returnToOwner). */
           kind: "answer" | "result" | "question" | "verdict" | "returned";
@@ -925,6 +936,20 @@ export interface BindingsJson {
 
 // ----- agents talking ------------------------------------------
 
+/** AGT-295 §3.11: one agent line held for a busy worker (lib/workerInbox.ts). */
+export interface InboxLine {
+  /** Replace key: a newer line with the same key replaces this one. */
+  key: string;
+  /** Sender agent slug (grouping). */
+  from: string;
+  card?: string;
+  at: string;
+  /** One-line summary for the digest's list. */
+  summary: string;
+  /** The full text, if any beyond the summary. */
+  text: string;
+}
+
 /** The same four fields everywhere. */
 export interface ExchangeRef {
   id: string;
@@ -980,6 +1005,13 @@ export interface ExchangeItem extends RequestCore {
    * answer, result or return goes into the worker's thread, not the front desk.
    */
   forTask?: string;
+  /**
+   * AGT-295 §3.6: later asks merged into this open request (no card), newest
+   * last; at most 20 entries and 6,000 characters. `text` is never changed.
+   */
+  updates?: { at: string; text: string }[];
+  /** AGT-295: pings sent for this request (the next ping's client key). */
+  pings?: number;
   /**
    * AGT-209: what came back on this request (answers, results, a return), in
    * full, for `bb agents asks`. The newest REPLIES_KEPT are kept.
@@ -1049,6 +1081,8 @@ export interface HeldQuestion extends QuestionRef {
 
 /** A return the receiver produced and has not yet handed to the asker. */
 export interface PendingReturn {
+  /** AGT-295 §3.4: a result on a card ask: posted as a card comment, the asker gets one ping. */
+  card?: string;
   asker: string;
   from: string;
   exchange: string;

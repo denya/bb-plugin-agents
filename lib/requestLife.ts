@@ -53,6 +53,8 @@ export interface RequestCore {
   resolution?: Resolution;
   reason?: ReturnReason;
   resolvedAt?: number;
+  /** AGT-295: the BB Tasks card this request is about; results are card comments, no MAX_RESULTS. */
+  boardCard?: string;
 }
 
 export type RequestEvent =
@@ -216,14 +218,18 @@ export function step(
             return {
               item: counted,
               effects: [
-                { kind: "deliver", key, wake: item.wake && counted.results <= MAX_RESULTS },
+                {
+                  kind: "deliver",
+                  key,
+                  wake: item.wake && (!!item.boardCard || counted.results <= MAX_RESULTS),
+                },
               ],
             };
           if (event.failed)
             return resolve(counted, "returned", "work-failed", now, key, [
               { kind: "return", key, reason: "work-failed" },
             ]);
-          if (event.final || counted.results >= MAX_RESULTS)
+          if (event.final || (!item.boardCard && counted.results >= MAX_RESULTS))
             return resolve(counted, "done", undefined, now, key, [
               { kind: "deliver", key, wake: item.wake },
             ]);

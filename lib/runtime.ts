@@ -178,6 +178,7 @@ import {
   stepsTaken,
   type ThreadRead,
 } from "./watchdog.ts";
+import { flushInbox, workerBusy } from "./workerInbox.ts";
 import { resolveDeskModel } from "./workerModel.ts";
 import { rememberRevealed } from "./workerVisibility.ts";
 
@@ -4755,6 +4756,14 @@ export class Runtime {
     }
     this.queue(info.slug, async () => {
       await this.processThread(info.slug, thread.id, failure);
+      if (info.role === "worker") {
+        // AGT-295 §3.11: the agent lines held during the turn go as one digest.
+        const task = this.store.task(info.slug, info.ref ?? "");
+        if (task?.inbox?.length && task.threadId === thread.id && !workerBusy(task))
+          await flushInbox(this, info.slug, task).catch((e: unknown) =>
+            this.bb.log.warn(`inbox ${task.ref}: ${errMessage(e)}`),
+          );
+      }
       if (info.role === "front-desk") {
         // The turn is over (idle or failed): the next held message may go.
         this.awaiting.delete(info.slug);
