@@ -28,6 +28,7 @@ import {
   NOTES_LIMIT_RANGE,
   OPEN_STATES,
   type PublicEntry,
+  SECTION_NAME_MAX,
   type Section,
   type Task,
   type WorkerModel,
@@ -600,7 +601,8 @@ export function saveSections(
     const next: Section[] = [];
     for (const item of list) {
       const name = item.name.trim();
-      if (!name || charCount(name) > 40) throw new Error("A section name has 1 to 40 characters.");
+      if (!name || charCount(name) > SECTION_NAME_MAX)
+        throw new Error(`A section name has 1 to ${SECTION_NAME_MAX} characters.`);
       if (names.has(name.toLocaleLowerCase()))
         throw new Error(`There is already a section "${name}".`);
       names.add(name.toLocaleLowerCase());

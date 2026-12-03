@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.7.2 — 2026-12-03
+
+- Scheduled work validates the reasoning level against the model, and a one-time routine confirms the selected time zone (AGT-112). Section name validation uses one limit, invalid root state is kept aside, and a late queue cancellation leaves the current front-desk turn waiting for its own reply.
+
 ## 0.7.1 — 2026-12-03
 
 - Agents see up to 120 characters of each other's first instruction line, with a visible cut marker. The Instructions page flags longer first lines. The unused area keys are retired in favour of that line (AGT-233).

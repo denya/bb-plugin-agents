@@ -5549,11 +5549,11 @@ export class Runtime {
         else await t.lost(`${row.id}:cancelled`, false);
       }
       if (t) await t.done();
-      if (kind === "cancelled" && (user || wake)) {
-        // The row the plugin was waiting on will never run: end its turn and free the outbox.
-        const fd = this.store.require(slug).agent.frontDesk;
-        const turn = fd.turnEntryId ?? "";
-        if (t?.isTurn(turn)) await this.endTurn(slug);
+      if (kind === "cancelled" && t) {
+        const turn = this.store.require(slug).agent.frontDesk.turnEntryId;
+        if (turn && !t.isTurn(turn)) return;
+        // Only the cancelled current turn can free the next outgoing message.
+        if (turn) await this.endTurn(slug);
         this.awaiting.delete(slug);
         await this.drainOutbox(slug);
       }

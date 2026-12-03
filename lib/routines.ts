@@ -775,14 +775,18 @@ async function storeRoutine(
     const why = await whyNoComputer(rt.sdk);
     if (why) throw new Error(`A browser routine needs the Agent VM plugin: ${why}.`);
   }
-  if (args.provider || args.model) {
-    const choice = await resolveModel(rt, {
-      kind,
-      provider: args.provider,
-      model: args.model,
-      reasoning: args.reasoning,
-      where: { mode: "scratch" },
-    });
+  if (args.provider || args.model || args.reasoning?.trim()) {
+    const choice = await resolveModel(
+      rt,
+      {
+        kind,
+        provider: args.provider,
+        model: args.model,
+        reasoning: args.reasoning,
+        where: { mode: "scratch" },
+      },
+      { slug },
+    );
     if ("error" in choice) throw new Error(choice.error);
   }
   // Budgets at save: the planned daily runs must fit both. A paused
@@ -796,7 +800,12 @@ async function storeRoutine(
     args.threadSendTargets === undefined || via !== "chat"
       ? undefined
       : await checkedTargets(rt, slug, args.threadSendTargets);
-  const tz = trigger.type === "cron" ? trigger.timezone : zone;
+  const tz =
+    trigger.type === "cron"
+      ? trigger.timezone
+      : args.when.type === "once"
+        ? args.when.timezone?.trim() || zone
+        : zone;
   const nextText = next.map((t) => fmtLocal(t, tz));
   const nextRunAt = next[0] === undefined ? null : iso(next[0]);
   // Turning an import on in the panel is the user's yes to its pace.
@@ -1617,6 +1626,7 @@ async function routineTask(
       kind: r.action.taskKind,
       provider: r.action.provider,
       model: r.action.model,
+      reasoning: r.action.reasoning,
       where,
     },
     { slug },
@@ -1649,9 +1659,7 @@ async function routineTask(
     modelSource: choice.source,
     ...(choice.note ? { recoveryNote: choice.note } : {}),
     reasoning:
-      (r.action.model === undefined || choice.model === r.action.model
-        ? r.action.reasoning
-        : undefined) ??
+      r.action.reasoning?.trim() ||
       defaultReasoning(
         choice.source,
         { reasoning: rt.settings.defaultWorkerReasoning },

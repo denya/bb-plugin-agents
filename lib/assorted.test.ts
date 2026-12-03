@@ -458,3 +458,19 @@ test("lines of an old MEMORY.md that look like an address or a health fact come 
   );
   expect(notes.map((n) => n.sync.state)).toEqual(["pending", "local-only", "local-only"]);
 });
+
+test("R13: unsupported top-level state is kept byte for byte before empty defaults are used", async () => {
+  const root = await mkdtemp(join(tmpdir(), "agents-root-shape-"));
+  const originals = { "sections.json": '{"schema":2,"sections":[]}', "bindings.json": "{}" };
+  for (const [file, text] of Object.entries(originals)) await writeFile(join(root, file), text);
+  const store = new Store(root);
+  await store.loadAll();
+  expect(store.sections).toEqual({ schema: 1, sections: [] });
+  expect(store.bindings).toEqual({ schema: 1, threads: {}, projects: {} });
+  expect(store.quarantined).toHaveLength(2);
+  for (const [file, text] of Object.entries(originals)) {
+    const aside = store.quarantined.find((path) => path.startsWith(join(root, file) + ".broken-"));
+    if (!aside) throw new Error(`expected ${file} to be kept aside`);
+    expect(await readFile(aside, "utf8")).toBe(text);
+  }
+});
