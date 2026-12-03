@@ -1,0 +1,216 @@
+#!/usr/bin/env python3
+"""Read committed SQLite changes over one SSH stream per configured account."""
+import argparse
+import contextlib
+from datetime import datetime, timedelta, timezone
+import json
+import os
+from pathlib import Path
+import select
+import shlex
+import sqlite3
+import subprocess
+import sys
+import threading
+import time
+
+FRAME_LIMIT = 32 * 1024
+FILE_LIMIT = 5 * 1024 * 1024
+FLAGS = (select.KQ_NOTE_WRITE | select.KQ_NOTE_EXTEND | select.KQ_NOTE_RENAME |
+         select.KQ_NOTE_DELETE | select.KQ_NOTE_ATTRIB) if hasattr(select, "kqueue") else 0
+QUERY = """SELECT id, chat_id, message_id, message_date, sender_name, is_outgoing, message_text
+           FROM messages WHERE id > ? ORDER BY id LIMIT 200"""
+
+
+def publish(value):
+    print(json.dumps(value, ensure_ascii=False, separators=(",", ":")), flush=True)
+
+
+def committed_rows(db, mark, watched):
+    floor = datetime.now(timezone.utc) - timedelta(hours=24)
+    with contextlib.closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=2)) as conn:
+        while True:
+            rows = conn.execute(QUERY, (mark,)).fetchall()
+            if not rows:
+                return mark
+            for rowid, chat, msg, date, sender, outgoing, text in rows:
+                mark = rowid
+                if str(chat) not in watched:
+                    continue
+                try:
+                    at = datetime.fromisoformat(date.replace("Z", "+00:00"))
+                    if at.tzinfo is None:
+                        at = at.replace(tzinfo=timezone.utc)
+                except (ValueError, AttributeError):
+                    continue
+                if at < floor:
+                    continue
+                publish({"rowid": str(rowid), "chat": str(chat), "msg": str(msg),
+                         "at": at.isoformat(), "from": (sender or "")[:200],
+                         "out": bool(outgoing), "text": (text or "")[:4000]})
+            publish({"head": mark})
+
+
+def emit(path, mark, watched):
+    db = (Path.home() / path).resolve()
+    if not db.is_file():
+        raise ValueError("archive unavailable")
+    watched = set(watched)
+    watchers = {}
+    with contextlib.closing(select.kqueue()) as queue:
+        def arm():
+            for source in (db.parent, db, Path(str(db) + "-wal")):
+                if source in watchers:
+                    continue
+                try:
+                    fd = os.open(source, os.O_RDONLY)
+                except FileNotFoundError:
+                    continue
+                queue.control([select.kevent(fd, filter=select.KQ_FILTER_VNODE,
+                                             flags=select.KQ_EV_ADD | select.KQ_EV_CLEAR,
+                                             fflags=FLAGS)], 0, 0)
+                watchers[source] = fd
+
+        try:
+            arm()
+            mark = committed_rows(db, mark, watched)
+            publish({"head": mark})
+            while True:
+                events = queue.control(None, 16, 25)
+                if not events:
+                    # An idle heartbeat sends no query to SQLite.
+                    publish({"head": mark})
+                    continue
+                for event in events:
+                    if event.fflags & (select.KQ_NOTE_DELETE | select.KQ_NOTE_RENAME):
+                        for source, fd in list(watchers.items()):
+                            if fd == event.ident:
+                                os.close(fd)
+                                del watchers[source]
+                arm()
+                mark = committed_rows(db, mark, watched)
+        finally:
+            for fd in watchers.values():
+                os.close(fd)
+
+
+def append(path, text):
+    fd = os.open(path, os.O_APPEND | os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as file:
+        os.fchmod(file.fileno(), 0o600)
+        file.write(text + "\n")
+
+
+def rotate(path):
+    if path.exists() and path.stat().st_size >= FILE_LIMIT:
+        archive = path.with_name(path.name + "." + str(time.time_ns()))
+        path.rename(archive)
+
+
+def write_row(folder, row, watched):
+    fields = ("rowid", "chat", "msg", "at", "from", "out", "text")
+    if set(row) != set(fields):
+        return
+    if not all(isinstance(row[k], str) for k in fields if k != "out") or type(row["out"]) is not bool:
+        return
+    if row["chat"] not in watched or not all(row[k].isdigit() and len(row[k]) <= 20 for k in ("rowid", "msg")):
+        return
+    if not row["chat"].lstrip("-").isdigit() or len(row["text"]) > 4000 or len(row["from"]) > 200:
+        return
+    try:
+        date = datetime.fromisoformat(row["at"])
+        if date.tzinfo is None:
+            return
+    except ValueError:
+        return
+    row["at"] = date.isoformat()
+    ids = folder / "live-ids.log"
+    texts = folder / "live-msgs.jsonl"
+    rotate(texts)
+    rotate(ids)
+    # A hint is visible only after its text, so the first decision can use it.
+    append(texts, json.dumps(row, ensure_ascii=False, separators=(",", ":")))
+    append(ids, "|".join(row[k] for k in ("rowid", "chat", "msg", "at")))
+
+
+def receive(config, account):
+    folder = Path(account["imported"]).expanduser().resolve()
+    checkpoint = folder / "live-ids.checkpoint"
+    watched = {str(chat) for chat in account["chats"]}
+    if not watched or not folder.is_dir():
+        raise ValueError("no watch list or imported folder")
+    script = Path(__file__).read_bytes()
+    while True:
+        try:
+            mark = int(checkpoint.read_text().strip()) if checkpoint.exists() else int(account["after"])
+            if mark < 0:
+                raise ValueError("invalid checkpoint")
+            remote = shlex.join(["python3", "-u", "-", "emit", account["db"], str(mark), *sorted(watched)])
+            ssh = ["ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
+                   "-o", "ServerAliveInterval=20", "-o", "ServerAliveCountMax=2"]
+            if config.get("identity"):
+                ssh += ["-i", str(Path(config["identity"]).expanduser()), "-o", "IdentitiesOnly=yes"]
+            with subprocess.Popen([*ssh, "--", config["ssh"], remote], stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as child:
+                try:
+                    child.stdin.write(script)
+                    child.stdin.close()
+                    for packet in iter(lambda: child.stdout.readline(FRAME_LIMIT + 1), b""):
+                        if len(packet) > FRAME_LIMIT:
+                            raise ValueError("overlong frame")
+                        row = json.loads(packet)
+                        if not isinstance(row, dict):
+                            continue
+                        head = row.get("head")
+                        if type(head) is int and head >= mark:
+                            pending = checkpoint.with_suffix(".checkpoint.next")
+                            fd = os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+                            with os.fdopen(fd, "w") as file:
+                                file.write(str(head))
+                            pending.replace(checkpoint)
+                            mark = head
+                            path = folder / "live-ids.log"
+                            if path.is_file() and not path.is_symlink():
+                                os.utime(path, None)
+                        else:
+                            write_row(folder, row, watched)
+                finally:
+                    if child.poll() is None:
+                        child.terminate()
+        except (OSError, ValueError):
+            print("Telegram probe stream interrupted; reconnecting", file=sys.stderr, flush=True)
+        time.sleep(2)  # Reconnect only. The remote waits for filesystem events.
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+    emitter = sub.add_parser("emit")
+    emitter.add_argument("db")
+    emitter.add_argument("after", type=int)
+    emitter.add_argument("chats", nargs="+")
+    receiver = sub.add_parser("receive")
+    receiver.add_argument("config", type=Path)
+    args = parser.parse_args()
+    if args.command == "emit":
+        emit(args.db, args.after, args.chats)
+        return
+    if args.config.stat().st_mode & 0o077:
+        raise ValueError("stream configuration must be private")
+    config = json.loads(args.config.read_text())
+    workers = [threading.Thread(target=receive, args=(config, account), daemon=True)
+               for account in config["accounts"]]
+    if not workers:
+        raise ValueError("stream configuration has no accounts")
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join()
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, sqlite3.Error, ValueError, KeyError):
+        print("Telegram probe stream failed; check the local configuration and SSH connection", file=sys.stderr)
+        sys.exit(1)

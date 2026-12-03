@@ -412,6 +412,17 @@ Use mode 0600 and rotate at 5 MB. Append JSON lines with string `rowid`, `chat`,
 characters). Only text matching the same account's live ID and timestamp is
 eligible. The archive owns the permanent cursor.
 
+The receiver at `scripts/telegram-probe-stream.py` opens one SSH session for
+each configured account. Run `python3 scripts/telegram-probe-stream.py receive <local-config>`
+with a private (0600) JSON file. Its `ssh` field is an existing SSH destination,
+`identity` is an optional local identity file, and `accounts` contains objects
+with the remote archive path `db`, the local destination folder `imported`, an
+explicit list of `chats` and an initial SQLite row ID `after`. The receiver
+resumes from the local checkpoint if one exists. The remote waits on SQLite
+file notifications and does not query the archive between events. Keep the
+connection settings, identity, chat list and writer output outside the checkout.
+
+
 In Agents settings, choose the decision maker backend and enter the key in its
 secret field. Jev uses the Vercel AI Gateway key or the TypeSafe key. OpenAI
 Decisions uses the OpenAI key. Grant only the intended sources with
