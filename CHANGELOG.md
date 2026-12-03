@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.5.29 — 2026-12-03
+
 - Each probe source shows its own health in Routines (AGT-368): «cannot read since …» or «stale since …» with the reason, next to the source it concerns. It is kept on disk, so it shows after a reload and while probes are stopped, without reading anything. Inside, the four source kinds (Telegram, WhatsApp, Gmail, inbox) now sit behind one adapter table (D-043).
 
 ## 0.5.28 — 2026-12-03
