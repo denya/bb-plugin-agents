@@ -457,25 +457,51 @@ test("AGT-354: a batch over 30 Telegram messages is read in chunks and classifie
   expect((await w.probe()).classWait ?? null).toBeNull();
 });
 
-test("AGT-354: the user's own message a run sent never wakes the next run", async () => {
+test("AGT-354: during a live run an owner message starts the next run and a recorded send does not", async () => {
   const w = await setup();
-  await w.save({ rules: RULES, mode: "on" }, true);
+  const other = await tgArchive(join(w.tg.path, "..", "..", ".."), "tg-archive-two");
+  other.add(100, 1, T0 - MINUTE);
+  await other.touch(T0);
+  await w.save({ rules: RULES, mode: "on" }, true, [
+    { kind: "tg-archive", path: w.tg.path, chatIds: [100], includeOwner: true },
+    { kind: "tg-archive", path: other.path, chatIds: [100], includeOwner: true },
+  ]);
   await setProbeApproval(w.rt, "s", "Transfers", true, "all", T0);
   await w.say(2, T0 + MINUTE, "запиши перевод 100", 1);
   expect(w.runs()).toHaveLength(1);
-  // The run answers in the chat from the user's account, then settles.
-  w.tg.add(100, 3, T0 + 6 * MINUTE, 1, "записал перевод");
+  const run = w.runs()[0] as Task;
+  const worker: Task = {
+    ...run,
+    ref: "t_outbound",
+    threadId: "thr_outbound",
+    authorised: ["the user asked to send the receipt"],
+  };
+  delete worker.routine;
+  w.rt.store.require("s").tasks.tasks.push(worker);
+  const cli = defineCli({ name: "agents", summary: "t", commands: moreCommands(w.rt, (s) => s) });
+  const register = (threadId: string, scope: string) =>
+    cli.run(["probe", "sent", scope, "100", "3"], {
+      signal: new AbortController().signal,
+      threadId,
+    } as never);
+  expect((await register(run.threadId ?? "", `tg:${w.tg.path}`)).exitCode).not.toBe(0);
+  expect((await register("thr_outbound", "tg:/elsewhere")).exitCode).not.toBe(0);
+  const receipt = await register("thr_outbound", `tg:${w.tg.path}`);
+  expect(receipt).toMatchObject({ exitCode: 0 });
+  w.tg.add(100, 3, T0 + 6 * MINUTE, 1, "отправленная квитанция");
+  w.tg.add(100, 4, T0 + 6 * MINUTE, 1, "запиши ещё перевод 50");
+  other.add(100, 3, T0 + 6 * MINUTE, 1, "запиши ещё перевод 75");
   setSystemTime(new Date(T0 + 7 * MINUTE));
-  await w.finish(w.runs()[0] as Task);
-  const before = w.calls.length;
+  await w.finish(run);
   await w.tg.touch(T0 + 9 * MINUTE);
+  await other.touch(T0 + 9 * MINUTE);
   await sweepProbes(w.rt, T0 + 10 * MINUTE);
   await sweepProbes(w.rt, T0 + 20 * MINUTE);
-  expect(w.calls.length).toBe(before);
-  expect(w.runs()).toHaveLength(1);
-  // A later message of the user's own is read again.
-  await w.say(4, T0 + 30 * MINUTE, "запиши перевод 50", 1);
-  expect(w.calls.length).toBe(before + 1);
+  expect(w.runs()).toHaveLength(2);
+  expect(w.calls).toHaveLength(2);
+  expect(w.calls[1]?.prompt).toContain("запиши ещё перевод 50");
+  expect(w.calls[1]?.prompt).toContain("запиши ещё перевод 75");
+  expect(w.calls[1]?.prompt).not.toContain("отправленная квитанция");
 });
 
 for (const mode of ["shadow", "on"] as const) {

@@ -431,6 +431,15 @@ async function briefFooter(
     lines.push(
       "If your result reports incoming messages from the watched chats or mailbox, list their ids under SOURCES: after the result, one per line: WhatsApp `<chat_jid>|<messages.id>`, Telegram `<chat_id>|<message_id>`, Gmail `gmail|<message id>`, inbox `inbox:<name>|<key>`.",
     );
+  if (
+    args.authorised?.length &&
+    watched.some((p) =>
+      p.sources.some((s) => (s.kind === "tg-archive" || s.kind === "wa-db") && s.includeOwner),
+    )
+  )
+    lines.push(
+      "After a user-approved Telegram or WhatsApp send to a chat watched with includeOwner, record the returned message id before finishing: bb agents probe sent 'tg:<archive path>' <chat id> <message id> (or 'wa:<messages.db path>' <JID> <message id>). Use the account that sent it. Record only the exact id the connector returned for a successful send.",
+    );
   const sources = await sourceLines(rt, args.sources ?? []);
   if (sources.length)
     lines.push(

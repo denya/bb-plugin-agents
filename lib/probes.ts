@@ -125,7 +125,6 @@ export interface Probe {
   seen: string[];
   coveredUntil: string | null;
   /** AGT-354: when the last run settled; the user's own rows up to then never wake a run. */
-  ownUntil?: string | null;
   /**
    * AGT-368: each source's last known health, by its scope (sourceScope), kept
    * on disk so the routine view shows it under a stop or after a reload
@@ -308,7 +307,6 @@ const probeZ = z
     cursor: marks,
     seen: z.array(z.string()),
     coveredUntil: isoZ.nullable(),
-    ownUntil: isoZ.nullable().optional(),
     sourceHealth: z
       .record(
         z.string(),
@@ -569,6 +567,41 @@ export async function recordTold(
     changed = true;
   }
   if (changed) await saveProbes(rt, slug, now);
+}
+
+/** Records the exact id returned by an approved routine's outbound connector. */
+export async function recordProbeSent(
+  rt: Runtime,
+  slug: string,
+  task: Task,
+  scope: string,
+  chat: string,
+  message: string,
+): Promise<void> {
+  const active = rt.store.task(slug, task.ref);
+  if (active?.state !== "running" || !active.authorised.length)
+    throw new Error("An active worker with user-authorised work records the outbound receipt.");
+  const file = await loadProbes(rt, slug);
+  const hits = file.probes.flatMap((p) => {
+    const source = p.sources.find((s) => sourceScope(s) === scope);
+    if (
+      !source ||
+      (source.kind !== "tg-archive" && source.kind !== "wa-db") ||
+      !source.includeOwner
+    )
+      return [];
+    if (source.kind === "tg-archive") {
+      if (!/^-?\d{1,20}$/.test(chat) || !/^\d{1,20}$/.test(message)) return [];
+      if (!source.chats && !source.chatIds.includes(chat)) return [];
+    } else if (!source.jids.includes(chat) || !/^[0-9A-Za-z._-]{1,128}$/.test(message)) return [];
+    return [{ p, key: `${chatKey(source, chat)}#${chat}|${message}` }];
+  });
+  if (!hits.length) throw new Error("No matching source that watches the user's own messages.");
+  const at = iso(Date.now());
+  for (const { p, key } of hits)
+    if (!p.told?.some((t) => t.k === key))
+      p.told = [...(p.told ?? []), { k: key, by: task.ref, at }].slice(-TOLD_RING);
+  await saveProbes(rt, slug);
 }
 
 /** Ids among `keys` told by work other than `self`. */
@@ -856,7 +889,6 @@ export function settlePending(rt: Runtime, slug: string, p: Probe, now: number):
     p.cursor = mergeMarks(p.cursor, p.pending.cursorAfter);
     p.seen = [...new Set([...p.seen, ...p.pending.seenAdd])].slice(-SEEN_RING);
     p.coveredUntil = p.pending.firedAt;
-    p.ownUntil = iso(now);
     // A poke after the run was fired still waits.
     if (p.pokedAt && Date.parse(p.pokedAt) <= Date.parse(p.pending.firedAt)) {
       p.pokedAt = null;
@@ -1239,7 +1271,6 @@ async function checkProbeOnce(
           cursor: p.cursor,
           seen,
           coveredUntil: p.coveredUntil,
-          ownUntil: p.ownUntil ?? null,
           since: p.createdAt,
           agentDir: rt.store.dir(slug),
           ...(previousHealth && previousHealth.state !== "down"
@@ -1389,7 +1420,8 @@ async function checkProbeOnce(
   // ids go to the seen ring, and a chat whose every fresh row was told moves on.
   const toldSet = new Set((p.told ?? []).map((t) => t.k));
   const allFresh = reads.flatMap((x) => x.fresh);
-  const toldFresh = allFresh.filter((f) => toldSet.has(f.id));
+  const wasTold = (f: (typeof allFresh)[number]) => toldSet.has(f.own ? `${f.key}#${f.id}` : f.id);
+  const toldFresh = allFresh.filter(wasTold);
   if (toldFresh.length) {
     p.seen = [
       ...new Set([
@@ -1399,7 +1431,7 @@ async function checkProbeOnce(
     ].slice(-SEEN_RING);
     dirtyFile = true;
   }
-  const fresh = allFresh.filter((f) => !toldSet.has(f.id));
+  const fresh = allFresh.filter((f) => !wasTold(f));
   const freshKeys = new Set(fresh.map((f) => f.key));
   const before = JSON.stringify(p.cursor);
   for (const x of reads)
