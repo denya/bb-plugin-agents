@@ -36,6 +36,26 @@ export function answeredAsks(entries: readonly PublicEntry[]): Map<string, strin
   return out;
 }
 
+/** Match only adjacent return notices to the wake created for the same request. */
+export function returnedNoticePeers(entries: readonly PublicEntry[]): Map<string, string> {
+  const peers = new Map<string, string>();
+  for (let i = 0; i + 1 < entries.length; i++) {
+    const notice = entries[i];
+    const wake = entries[i + 1];
+    if (
+      notice?.kind === "notice" &&
+      notice.level === "info" &&
+      !notice.settled &&
+      wake?.kind === "user" &&
+      wake.sender.kind === "agent" &&
+      wake.sender.returnOf?.kind === "returned" &&
+      notice.eventKey === `${wake.sender.exchange.id}:returned`
+    )
+      peers.set(notice.id, wake.sender.slug);
+  }
+  return peers;
+}
+
 /**
  * Who wrote it to whom, for an entry that folds; null for one that stays open:
  * the user's own messages, the agent's replies to the user, task cards that
@@ -44,10 +64,15 @@ export function answeredAsks(entries: readonly PublicEntry[]): Map<string, strin
 export function peerFold(
   e: PublicEntry,
   answered: ReadonlyMap<string, string> = NO_ANSWERS,
+  returned: ReadonlyMap<string, string> = NO_ANSWERS,
 ): { from: "peer" | "self"; tag: string | null; title: string | null; peer?: string } | null {
   if (e.kind === "agent") {
     const peer = e.answers ?? answered.get(e.id);
     return peer ? { from: "self", tag: "answer", title: null, peer } : null;
+  }
+  if (e.kind === "notice") {
+    const peer = returned.get(e.id);
+    return peer ? { from: "peer", tag: null, title: null, peer } : null;
   }
   if (e.kind === "relay")
     return { from: e.dir === "out" ? "self" : "peer", tag: null, title: e.title };
