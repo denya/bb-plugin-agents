@@ -99,10 +99,7 @@ stays fast and cheap however long the topic lives.
    are.
 8. **Act on your own inside the request.** When a result leaves an obvious next
    step within what the user asked, the agent takes it instead of offering it.
-   Work stopped by a model's usage limit restarts on another model. Inside the
-   request means the user's own message; a routine's or another person's
-   request is reported, not acted on, unless the user set an auto-action for it
-   (AGT-341, D-035).
+   Work stopped by a model's usage limit restarts on another model.
 9. **Existing threads stay the home of their matter.** A message about a matter
    that already has its own BB thread is passed there in the user's own words,
    verbatim, under one header line. An agent may also ask a thread its own

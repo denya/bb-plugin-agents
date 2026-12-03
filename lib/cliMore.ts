@@ -11,7 +11,6 @@ import { importAgents, importAgentsText } from "./agentImport.ts";
 import { skillsText } from "./agentSkills.ts";
 import { mayCopy } from "./artifacts.ts";
 import { askText, isTainted } from "./ask.ts";
-import { addAutoAct, autoActsOf, autoActText, removeAutoActs } from "./autoAct.ts";
 import { listForAgent, setProject, setThread, setTrusted } from "./bindings.ts";
 import { commentOnCard } from "./cardComment.ts";
 import { deleteAgents, listDeleted, restoreAgent } from "./deepArchive.ts";
@@ -744,88 +743,6 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
           );
         } catch (err) {
           throw new PluginCliError((err as Error).message, { code: "access" });
-        }
-      },
-    }),
-    "auto-act": cliCommand({
-      summary:
-        "What an agent may do by itself on a routine's result, another agent's routine-origin request or a thread's answer (AGT-341): list · add --what <text> --tools start,ask [--routines …] [--from …] [--threads …] [--ask-to …] · remove <id>…",
-      positionals: [
-        { name: "slug", description: "Agent slug", required: true },
-        { name: "action", description: "list | add | remove", required: false },
-        { name: "ids", description: "Entry ids for remove", required: false, variadic: true },
-      ],
-      options: {
-        json,
-        what: { type: "string" as const, description: "What is allowed, in your words" },
-        tools: { type: "string" as const, description: "start, ask or start,ask" },
-        routines: {
-          type: "string" as const,
-          description: "The agent's own routine ids, comma-separated",
-        },
-        from: {
-          type: "string" as const,
-          description: "Agents whose routine-origin requests it may act on",
-        },
-        threads: { type: "string" as const, description: "Thread ids whose answers it may act on" },
-        "ask-to": { type: "string" as const, description: "Agents an ask may go to" },
-      },
-      run: async ({ positionals, options }, ctx) => {
-        const slug = needAgent(positionals.slug);
-        const action = positionals.action ?? "list";
-        if (action === "list") {
-          const list = autoActsOf(rt, slug);
-          return out(
-            options.json,
-            list,
-            list.length ? list.map((a) => autoActText(rt, a)).join("\n") : "No auto-actions.",
-          );
-        }
-        if (action !== "add" && action !== "remove")
-          throw new PluginCliError("Use list, add or remove.", { code: "usage" });
-        // Only the user, in their own terminal or BB thread: never an agent's desk,
-        // worker or routine run (D-035).
-        await refuseFromAgentWork(rt, ctx.threadId, "An agent's auto-actions");
-        const csv = (v: string | undefined) =>
-          (v ?? "")
-            .split(",")
-            .map((x) => x.trim())
-            .filter(Boolean);
-        try {
-          if (action === "remove") {
-            const gone = await rt.store.run(slug, () =>
-              removeAutoActs(rt, slug, positionals.ids ?? []),
-            );
-            return out(
-              options.json,
-              { removed: gone.map((a) => a.id) },
-              gone.length ? `Removed ${gone.map((a) => a.id).join(", ")}.` : "Nothing to remove.",
-            );
-          }
-          const tools = csv(options.tools);
-          if (tools.some((t) => t !== "start" && t !== "ask"))
-            throw new Error("--tools takes start, ask or start,ask.");
-          const a = await rt.store.run(slug, () =>
-            addAutoAct(
-              rt,
-              slug,
-              {
-                what: options.what ?? "",
-                tools: tools as Array<"start" | "ask">,
-                routines: csv(options.routines),
-                from: csv(options.from),
-                threads: csv(options.threads),
-                askTo: csv(options["ask-to"]),
-              },
-              {
-                entryId: "cli",
-                quote: `bb agents auto-act ${slug} add --what ${options.what ?? ""}`,
-              },
-            ),
-          );
-          return out(options.json, a, `Set: ${autoActText(rt, a)}`);
-        } catch (err) {
-          throw new PluginCliError((err as Error).message, { code: "auto-act" });
         }
       },
     }),

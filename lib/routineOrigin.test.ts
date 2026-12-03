@@ -144,19 +144,7 @@ test("0.3.2: a routine wake cannot start code work or steer it; text in scratch 
   expect(start({ kind: "code", where: { mode: "scratch" } })).toBe(ROUTINE_CODE_BAN);
   for (const mode of ["edit", "write", "reuse"])
     expect(start({ kind: "text", where: { mode } })).toBe(ROUTINE_CODE_BAN);
-  // AGT-341 (D-035): without the user's auto-action even text work is refused.
-  expect(start({ kind: "text", where: { mode: "scratch" } })).toMatch(/No auto-action/);
-  store.require("s").agent.autoActs = [
-    {
-      id: "aa_test01",
-      what: "test",
-      routines: ["rt_aaaaaaaa"],
-      tools: ["start"],
-      setBy: { entryId: "cli", at: "", quote: "" },
-    },
-  ];
   expect(start({ kind: "text", where: { mode: "scratch" } })).toBeNull();
-  expect(start({ kind: "code", where: { mode: "scratch" } })).toBe(ROUTINE_CODE_BAN);
   expect(routineRefusal(rt, "s", "agents_task_tell", { ref: "t_live01" })).toBe(ROUTINE_CODE_BAN);
   expect(routineRefusal(rt, "s", "agents_task_stop", { ref: "t_live01" })).toBe(ROUTINE_CODE_BAN);
   expect(routineOrigin(run)).toBe(true);

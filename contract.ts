@@ -161,8 +161,6 @@ export const rpcContract = defineRpcContract({
         mayBeAsked: z.boolean().optional(),
         delegates: z.array(z.string().min(1).max(80)).max(10).optional(),
         superDelegates: z.array(z.string().min(1).max(80)).max(10).optional(),
-        /** AGT-341: auto-actions are only removed from the panel, never added. */
-        removeAutoActs: z.array(z.string().min(1).max(20)).max(20).optional(),
       })
       .strict(),
     output: json<AgentSummary>(),

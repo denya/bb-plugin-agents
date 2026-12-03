@@ -1621,58 +1621,6 @@ function Delegates({ agent, others }: { agent: AgentSummary; others: readonly Ag
   );
 }
 
-/** AGT-341 (D-035): what the user allowed this agent to do by itself; set in chat or CLI, removed here. */
-function AutoActs({ agent, others }: { agent: AgentSummary; others: readonly AgentSummary[] }) {
-  const rpc = useRpc<typeof rpcContract>();
-  const { act, line } = useAct();
-  const nameOf = (slug: string) => others.find((a) => a.slug === slug)?.name ?? slug;
-  const list = agent.autoActs ?? [];
-  return (
-    <div className="space-y-1.5 pt-2">
-      <div className="text-sm">Auto-actions</div>
-      <p className="text-xs text-muted-foreground/80">
-        A routine's result, another agent's request from its routine and a thread's answer are only
-        reported to you. Here is what you allowed this agent to act on by itself. Add one by telling
-        the agent in its chat, or with bb agents auto-act.
-      </p>
-      {list.length ? (
-        <ul className="space-y-1">
-          {list.map((a) => (
-            <li key={a.id} className="flex items-start gap-2 text-xs">
-              <span className="min-w-0 flex-1 break-words">
-                «{a.what}» ·{" "}
-                {a.tools
-                  .map((t) =>
-                    t === "ask" ? `ask → ${(a.askTo ?? []).map(nameOf).join(", ")}` : "start",
-                  )
-                  .join(", ")}
-                {a.from?.length ? ` · from ${a.from.map(nameOf).join(", ")}` : ""}
-                {a.routines?.length ? ` · ${a.routines.length} routine(s)` : ""}
-                {a.threads?.length ? ` · ${a.threads.length} thread(s)` : ""}
-              </span>
-              <button
-                type="button"
-                className="text-muted-foreground hover:text-foreground"
-                aria-label={`Remove auto-action ${a.what}`}
-                onClick={() =>
-                  void act(() =>
-                    rpc.call("agents.update", { slug: agent.slug, removeAutoActs: [a.id] }),
-                  )
-                }
-              >
-                Remove
-              </button>
-            </li>
-          ))}
-        </ul>
-      ) : (
-        <p className="text-xs text-muted-foreground">None: such content is only reported.</p>
-      )}
-      {line}
-    </div>
-  );
-}
-
 function SettingsPart({ agent }: { agent: AgentSummary }) {
   const rpc = useRpc<typeof rpcContract>();
   const navigate = useBbNavigate();
@@ -1779,7 +1727,6 @@ function SettingsPart({ agent }: { agent: AgentSummary }) {
           agent={agent}
           others={(data?.agents ?? []).filter((a) => a.slug !== agent.slug)}
         />
-        <AutoActs agent={agent} others={data?.agents ?? []} />
       </Section>
       <Section title="Advanced">
         <div className="space-y-2">

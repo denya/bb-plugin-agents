@@ -130,12 +130,6 @@ export interface AgentJson {
   /** B-221: short area keys this agent owns (one owner per key), shown in the registry. */
   areas?: string[];
   /**
-   * AGT-341 (D-035): what the user allowed this agent to act on by itself in a turn
-   * whose origin is not the user (a routine wake, another agent's routine-origin ask,
-   * a thread's answer). Written only from the user's own untainted turn or the CLI.
-   */
-  autoActs?: AutoAct[];
-  /**
    * AGT-331 (D-027): the folder that holds the agent's access file
    * (`.claude/settings.local.json`): its first personal workspace. Replacement desks and
    * desk-less runs reuse this environment.
@@ -1309,22 +1303,4 @@ export interface RoutinesJson {
   charges: Array<{ at: string; routine: string }>;
   /** When the last "budget reached" line was posted (one per window). */
   quotaNoticeAt?: string | null;
-}
-
-/** AGT-341 (D-035): one auto-action the user allowed. */
-export interface AutoAct {
-  id: string;
-  /** The user's words, at most 200 characters. */
-  what: string;
-  /** This agent's own routine ids whose runs it covers. */
-  routines?: string[];
-  /** Agent slugs whose routine-origin asks this agent may act on. */
-  from?: string[];
-  /** Thread ids of the user's threads whose answers this agent may act on (CEO 03.12). */
-  threads?: string[];
-  tools: Array<"start" | "ask">;
-  /** Agent slugs an `ask` may go to; required when tools has "ask". */
-  askTo?: string[];
-  /** Recorded by the plugin: the turn's entry (or "cli"), when, and the user's words. */
-  setBy: { entryId: string; at: string; quote: string };
 }

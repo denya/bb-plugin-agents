@@ -20,7 +20,6 @@ import {
   type AgentFile,
   type AgentJson,
   type AgentSkill,
-  type AutoAct,
   type Binding,
   charCount,
   FILE_LIMITS,
@@ -88,8 +87,6 @@ export interface AgentSummary {
   delegates: string[];
   /** The delegates with super-rights (owner 02.12; lib/delegate.ts). */
   superDelegates: string[];
-  /** AGT-341 (D-035): what the user allowed this agent to act on by itself. */
-  autoActs: AutoAct[];
   role: string;
   bindings: Array<{
     projectId?: string;
@@ -166,7 +163,6 @@ export function summarize(rt: Runtime, slug: string): AgentSummary {
     testAgent: isSandbox(slug, record),
     delegates: delegatesOf(rt, slug),
     superDelegates: superDelegatesOf(rt, slug),
-    autoActs: record.agent.autoActs ?? [],
     hindsightTags: record.agent.hindsightTags,
     bindings: record.agent.bindings.map((b) => ({
       ...b,
@@ -289,8 +285,6 @@ export interface AgentUpdate {
    * delegate; a delegate dropped from `delegates` loses super-rights too.
    */
   superDelegates?: string[] | undefined;
-  /** AGT-341: auto-action ids to remove (never added here). */
-  removeAutoActs?: string[] | undefined;
   /** B-221: area keys this agent owns; [] clears. One owner per key. */
   areas?: string[] | undefined;
   /** B-207: the notes limit in characters; null goes back to the default. */
@@ -480,11 +474,6 @@ export async function updateAgent(rt: Runtime, input: AgentUpdate): Promise<Agen
     }
     if (input.hindsightTags !== undefined) {
       a.hindsightTags = input.hindsightTags.slice(0, 5);
-    }
-    if (input.removeAutoActs?.length) {
-      const kept = (a.autoActs ?? []).filter((x) => !input.removeAutoActs?.includes(x.id));
-      if (kept.length) a.autoActs = kept;
-      else delete a.autoActs;
     }
     if (input.mayAsk !== undefined) a.mayAsk = input.mayAsk;
     if (input.mayBeAsked !== undefined) a.mayBeAsked = input.mayBeAsked;

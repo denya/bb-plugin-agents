@@ -89,18 +89,6 @@ async function world() {
   );
   rt.settings.workerPermissionMode = "auto";
   store.require("s").agent.bindings = [{ path: f.repo, note: "", write: true }];
-  // AGT-341 (D-035): these tests are about folders, so the user allowed the routine's
-  // follow-up work and Lead's routine-origin requests; without that, both are refused.
-  store.require("s").agent.autoActs = [
-    {
-      id: "aa_test01",
-      what: "test",
-      routines: ["rt_aaaaaaaa"],
-      from: ["lead"],
-      tools: ["start"],
-      setBy: { entryId: "cli", at: "", quote: "" },
-    },
-  ];
   return { rt, store, f, sends };
 }
 
