@@ -389,7 +389,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       type: "select",
       label: "Classifier of probe messages",
       description:
-        "For a probe with trigger rules that sets no mode of its own. A cheap model reads a settled batch of new messages and says only run or skip for the probe's own routine. shadow: it records its decision and every batch runs as before; on: a skip starts no run; off: not used. A probe without trigger rules never calls it.",
+        "For a probe with trigger rules that sets no mode of its own. A cheap model reads a settled batch of new messages and says only run or skip for the probe's own routine. shadow: it records its decision and every batch runs as before; on: a skip starts no run; off: not used. A probe without trigger rules never calls it. BB must support a session without tools or disk writes to run the classifier.",
       options: ["shadow", "on", "off"],
       default: "shadow",
     },

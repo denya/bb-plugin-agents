@@ -258,10 +258,7 @@ export function isClientThread(rt: Runtime, threadId: string, title: string): bo
 
 // ----- running the checker ---------------------------------------------------------
 
-/** Slots in use: send checks, and the classifier's own (it never takes a check's). */
-const checkSlots = { n: 0 };
-const classifierSlots = { n: 0 };
-const CLASSIFIER_SLOTS = 2;
+let checksInUse = 0;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** Verifier threads this plugin started, never a send target. */
@@ -301,47 +298,25 @@ export type PromptOutcome =
   | { outage: string; model: string; ms: number; noModel?: true }
   | { tool: string; model: string; ms: number };
 
-/**
- * One turn on a fresh hidden thread, no tools, archived after: the raw answer.
- * The checker model by default; AGT-353's classifier passes its own, with its
- * own timeout and its own slots (it never takes a send check's).
- */
-export async function runPrompt(
-  rt: Runtime,
-  prompt: string,
-  title: string,
-  pick?: { provider: string; model: string; reasoning: string | null },
-  opts?: { timeoutSec: number; pool: "classifier" },
-): Promise<PromptOutcome> {
-  // AGT-260 (Security, medium): the start no longer waits for BB's provider
-  // list, so the send check's model may not be resolved yet. Resolve it now;
-  // still none means no check can run, which blocks rather than counts as an outage.
-  if (!pick && (!rt.settings.verifierProvider.trim() || !rt.settings.verifierModel.trim()))
+/** Run the existing verifier in a fresh hidden thread and return its raw answer. */
+async function runPrompt(rt: Runtime, prompt: string, title: string): Promise<PromptOutcome> {
+  // AGT-260: a checker model may not have been resolved at plugin start.
+  if (!rt.settings.verifierProvider.trim() || !rt.settings.verifierModel.trim())
     await rt.refreshDesk().catch(() => undefined);
-  const base = rt.settings;
-  if (!pick && (!base.verifierProvider.trim() || !base.verifierModel.trim()))
+  const s = rt.settings;
+  if (!s.verifierProvider.trim() || !s.verifierModel.trim())
     return { outage: "no check model is available yet", model: "none", ms: 0, noModel: true };
-  const s = pick
-    ? {
-        ...base,
-        verifierProvider: pick.provider,
-        verifierModel: pick.model,
-        verifierReasoning: pick.reasoning ?? "",
-        verifierServiceTier: "",
-      }
-    : base;
   const model = `${s.verifierProvider}/${s.verifierModel}`;
   const start = Date.now();
-  const timeoutSec = opts?.timeoutSec ?? s.verifierTimeoutSec;
+  const timeoutSec = s.verifierTimeoutSec;
   const deadline = start + timeoutSec * 1000;
   const ms = () => Date.now() - start;
-  const pool = opts?.pool === "classifier" ? classifierSlots : checkSlots;
   // Over the cap the check waits for a free slot; that is not an outage.
-  while (pool.n >= (opts?.pool === "classifier" ? CLASSIFIER_SLOTS : s.verifierConcurrency)) {
+  while (checksInUse >= s.verifierConcurrency) {
     if (Date.now() > deadline) return { outage: "too many checks at once", model, ms: ms() };
     await sleep(200);
   }
-  pool.n += 1;
+  checksInUse += 1;
   let threadId: string | null = null;
   try {
     // After a reload the ids are set only once something needed them.
@@ -401,7 +376,7 @@ export async function runPrompt(
     const msg = err instanceof Error ? err.message : String(err);
     return { outage: cut(scrub(msg), 120) || "it could not start", model, ms: ms() };
   } finally {
-    pool.n -= 1;
+    checksInUse -= 1;
     if (threadId) {
       const id = threadId;
       void rt.sdk.threads
