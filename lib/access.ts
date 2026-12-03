@@ -360,8 +360,10 @@ export interface AccessBook {
  * from the old file's state before the thread is spawned.
  * - copy: the old file is readable (or bad JSON): a byte-equal copy, as before;
  * - snapshot: the old file is missing or unreadable, the plugin has its last copy;
- * - fresh: missing and no copy: nothing is written, plugin start's defaults follow;
- * - held: unreadable and no copy: the agent keeps its old folder, nothing written.
+ * - fresh: missing (lstat ENOENT) and no copy: nothing is written, defaults follow.
+ *   Only ever a plan made before the spawn, never a fallback for a failed step (D-033);
+ * - held: unreadable and no copy, or any step that did not carry the policy: the agent
+ *   keeps its old folder, nothing is written and the snapshot is not touched.
  * An unreadable old file is never read around, replaced or deleted (R10).
  */
 export type AccessMove = "copy" | "snapshot" | "fresh" | "held";

@@ -5,7 +5,7 @@
 // environment is gone), the new folder gets a byte-equal copy, never a file rebuilt
 // from defaults. The file is written on plugin start (offered defaults, migration), on
 // a grant and on a remove: never at thread launch.
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import {
   type AccessBook,
@@ -122,7 +122,13 @@ export async function settleAccessFolder(
     if (!env?.path) return null;
     const next: AccessFolder = { environmentId: t.environmentId, path: env.path };
     if (prev) {
-      const p = plan ?? planAccessFor(rt, slug) ?? { how: "fresh" as const };
+      // D-033: `fresh` is a plan made before the spawn (old file ENOENT, no snapshot),
+      // never a fallback. Any step that does not carry the policy holds the move.
+      // `undefined`: no caller planned (plugin start), so plan now; `null`: the caller made no plan.
+      const p: AccessPlan = (plan === undefined ? planAccessFor(rt, slug) : plan) ?? {
+        how: "held",
+        why: "no plan",
+      };
       const from = accessFilePath(prev.path);
       const to = accessFilePath(next.path);
       const { file: bf, book } = bookOf(rt, slug);
@@ -136,26 +142,59 @@ export async function settleAccessFolder(
         };
         writeBook(bf, book);
       };
-      if (p.how === "held") {
-        record_("held", p.why);
+      const bHasFile = () => readAccessFile(to).status !== "missing" || existsSync(to);
+      const writeSnapshot = (): string | null => {
+        if (!book.snapshot) return "no snapshot";
+        if (bHasFile()) return `${to} has a file`;
+        try {
+          mkdirSync(dirname(to), { recursive: true });
+          writeFileSync(to, book.snapshot, { mode: 0o600, flag: "wx" });
+          return null;
+        } catch (err) {
+          return `snapshot not written: ${errMessage(err)}`;
+        }
+      };
+      let how: AccessMove = p.how;
+      let why = p.why;
+      if (how === "copy") {
+        let copied = false;
+        let failed = "";
+        try {
+          copied = copyAccessFile(from, next.path);
+          if (!copied) failed = bHasFile() ? `${to} has a file` : `${from} gone or unreadable`;
+        } catch (err) {
+          failed = errMessage(err);
+        }
+        if (!copied) {
+          why = `copy failed: ${failed}`;
+          const snap = writeSnapshot();
+          if (snap === null) how = "snapshot";
+          else {
+            how = "held";
+            why = `${why}; ${snap}`;
+          }
+        }
+      } else if (how === "snapshot") {
+        const snap = writeSnapshot();
+        if (snap !== null) {
+          how = "held";
+          why = why ? `${why}; ${snap}` : snap;
+        }
+      }
+      if (how === "held") {
+        // Nothing written, nothing adopted, no sync: the snapshot keeps the policy.
+        record_("held", why);
         rt.bb.log.warn(
-          `access: ${slug} held: ${from} unreadable (${p.why ?? "error"}), no snapshot; the agent keeps its folder, the new one runs without the file`,
+          `access: ${slug} held: ${from} not carried (${why ?? "error"}); the agent keeps its folder, the new one runs without the file`,
         );
         return null;
       }
-      let how: AccessMove = p.how;
-      if (how === "copy" && !copyAccessFile(from, next.path))
-        how = book.snapshot ? "snapshot" : "fresh";
-      if (how === "snapshot" && book.snapshot && readAccessFile(to).status === "missing") {
-        mkdirSync(dirname(to), { recursive: true });
-        writeFileSync(to, book.snapshot, { mode: 0o600, flag: "wx" });
-      } else if (how === "snapshot") how = "fresh";
-      record_(how, p.why);
+      record_(how, why);
       rt.bb.log.info(
         how === "copy"
           ? `access: ${slug} moved to a new folder; file copied`
           : how === "snapshot"
-            ? `access: ${slug} moved to a new folder; restored from snapshot${p.why ? ` (${from} unreadable: ${p.why})` : ""}`
+            ? `access: ${slug} moved to a new folder; restored from snapshot${why ? ` (${why})` : ""}`
             : `access: ${slug} moved to a new folder; no file to carry, defaults follow`,
       );
     }

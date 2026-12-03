@@ -10,19 +10,22 @@ import {
   rmSync,
   statSync,
   symlinkSync,
+  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   type AccessMove,
   accessFilePath,
+  DEFAULT_ACCESS,
+  entryId,
   type FileState,
   mergeAccess,
   planAccessMove,
   writeBook,
 } from "./access.ts";
 import { grantAccess } from "./accessGrant.ts";
-import { bookOf } from "./accessRuntime.ts";
+import { bookOf, settleAccessFolder } from "./accessRuntime.ts";
 import { doctorFacts, doctorText } from "./doctor.ts";
 import { fakeRuntime, startTurn, waitFor } from "./fakes.ts";
 import { startTask } from "./tasks.ts";
@@ -35,7 +38,7 @@ async function world() {
   const envs = new Map<string, Env>();
   const threadEnv = new Map<string, string>();
   const order: string[] = [];
-  let onSpawn: (() => void) | null = null;
+  let onSpawn: ((bPath: string) => void) | null = null;
   const folder = (id: string) => {
     const path = mkdtempSync(join(tmpdir(), `agt338-${id}-`));
     envs.set(id, { path, status: "ready", lifecycle: { phase: "active" } });
@@ -46,7 +49,6 @@ async function world() {
     {
       spawn: async (a: Record<string, unknown>) => {
         order.push("spawn");
-        onSpawn?.();
         n += 1;
         const id = `thr_w${n}`;
         const env = a.environment as { type: string; environmentId?: string };
@@ -55,6 +57,7 @@ async function world() {
           folder(`env_new${n}`);
           threadEnv.set(id, `env_new${n}`);
         }
+        onSpawn?.(envs.get(threadEnv.get(id) as string)?.path as string);
         return { id };
       },
       get: async ({ threadId }: { threadId: string }) => ({
@@ -91,9 +94,11 @@ async function world() {
   rec.agent.accessFolder = { environmentId: "env_gone", path: a };
   const fileA = accessFilePath(a);
   mergeAccess(fileA, [{ kind: "host", value: "api.example.com" }]);
-  const setSnapshot = (s: string | null) => {
+  // Every default already offered, so the sync after a move adds nothing (B stays byte-equal).
+  const setSnapshot = (s: string | null, offerAll = true) => {
     const { file, book } = bookOf(rt, "s");
     book.snapshot = s;
+    if (offerAll) book.offeredDefaults = DEFAULT_ACCESS.map(entryId);
     writeBook(file, book);
   };
   return {
@@ -103,8 +108,10 @@ async function world() {
     fileA,
     envs,
     order,
+    folder,
+    threadEnv,
     setSnapshot,
-    onSpawn: (f: () => void) => {
+    onSpawn: (f: (bPath: string) => void) => {
       onSpawn = f;
     },
   };
@@ -196,9 +203,9 @@ for (const path of ["desk", "deskless"] as const)
         await (path === "desk" ? deskSpawn(w) : desklessRun(w));
         const b = w.rec.agent.accessFolder;
         expect(b?.environmentId).not.toBe("env_gone");
-        expect(readFileSync(accessFilePath(b?.path as string), "utf8")).toStartWith(
-          SNAP.trimEnd().slice(0, 20),
-        );
+        const got = readFileSync(accessFilePath(b?.path as string), "utf8");
+        expect(got).toBe(SNAP);
+        expect(JSON.parse(got).permissions.deny).toEqual(JSON.parse(SNAP).permissions.deny);
         const mv = bookOf(w.rt, "s").book.lastMove;
         expect(mv?.how).toBe("snapshot");
         expect(mv?.why).toBe(
@@ -316,6 +323,89 @@ test("37: doctor prints the snapshot and held lines; the log never says copied w
   expect(moves.some((l) => l.includes("restored from snapshot") && l.includes("EACCES"))).toBe(
     true,
   );
-  expect(moves.some((l) => l.includes("held:") && l.includes("no snapshot"))).toBe(true);
+  expect(moves.some((l) => l.includes("held:") && l.includes("not carried (EACCES)"))).toBe(true);
   expect(moves.some((l) => l.includes("file copied"))).toBe(false);
+});
+
+const B_OWN = '{\n  "permissions": {\n    "allow": []\n  }\n}\n';
+
+test("38: A unreadable, snapshot has deny, B already has a file: held; B, snapshot and A untouched; the work spawns", async () => {
+  if (process.getuid?.() === 0) return;
+  const w = await world();
+  w.setSnapshot(SNAP);
+  chmodSync(w.fileA, 0o000);
+  w.onSpawn((bPath) => {
+    mkdirSync(join(bPath, ".claude"), { recursive: true });
+    writeFileSync(accessFilePath(bPath), B_OWN);
+  });
+  try {
+    await desklessRun(w);
+  } finally {
+    chmodSync(w.fileA, 0o600);
+  }
+  expect(w.rec.agent.accessFolder?.path).toBe(w.a);
+  const { book } = bookOf(w.rt, "s");
+  expect(book.snapshot).toBe(SNAP);
+  expect(book.lastMove?.how).toBe("held");
+  expect(book.lastMove?.why).toContain(`${book.lastMove?.to} has a file`);
+  expect(readFileSync(book.lastMove?.to as string, "utf8")).toBe(B_OWN);
+  expect(w.rec.tasks.tasks.at(-1)?.threadId).toBeTruthy();
+});
+
+for (const c of [
+  { name: "B has a file, snapshot present", bFile: true, snap: true, want: "held" },
+  {
+    name: "A removed after the plan, snapshot present",
+    bFile: false,
+    snap: true,
+    want: "snapshot",
+  },
+  { name: "A removed after the plan, no snapshot", bFile: false, snap: false, want: "held" },
+] as const)
+  test(`39: plan copy, the copy is refused (${c.name}): ${c.want}, never fresh`, async () => {
+    const w = await world();
+    w.setSnapshot(c.snap ? SNAP : null);
+    w.onSpawn((bPath) => {
+      if (c.bFile) {
+        mkdirSync(join(bPath, ".claude"), { recursive: true });
+        writeFileSync(accessFilePath(bPath), B_OWN);
+      } else rmSync(w.fileA);
+    });
+    await desklessRun(w);
+    const { book } = bookOf(w.rt, "s");
+    expect(book.lastMove?.how).toBe(c.want);
+    expect(book.lastMove?.why).toStartWith("copy failed: ");
+    expect(book.snapshot).toBe(c.snap ? SNAP : null);
+    if (c.want === "held") {
+      expect(w.rec.agent.accessFolder?.path).toBe(w.a);
+      if (c.bFile) expect(readFileSync(book.lastMove?.to as string, "utf8")).toBe(B_OWN);
+      else expect(existsSync(book.lastMove?.to as string)).toBe(false);
+    } else {
+      expect(w.rec.agent.accessFolder?.path).not.toBe(w.a);
+      expect(readFileSync(book.lastMove?.to as string, "utf8")).toBe(SNAP);
+    }
+  });
+
+test("40: a move with a previous folder and no plan is held", async () => {
+  const w = await world();
+  w.setSnapshot(SNAP);
+  const bPath = w.folder("env_b");
+  w.threadEnv.set("thr_x", "env_b");
+  expect(await settleAccessFolder(w.rt, "s", "thr_x", null)).toBeNull();
+  const { book } = bookOf(w.rt, "s");
+  expect(w.rec.agent.accessFolder?.path).toBe(w.a);
+  expect(book.lastMove).toMatchObject({ how: "held", why: "no plan" });
+  expect(book.snapshot).toBe(SNAP);
+  expect(existsSync(accessFilePath(bPath))).toBe(false);
+});
+
+test("41: planned fresh (A ENOENT, no snapshot) still adopts B with defaults", async () => {
+  const w = await world();
+  w.setSnapshot(null, false);
+  rmSync(w.fileA);
+  await desklessRun(w);
+  const b = w.rec.agent.accessFolder;
+  expect(b?.path).not.toBe(w.a);
+  expect(bookOf(w.rt, "s").book.lastMove?.how).toBe("fresh");
+  expect(readFileSync(accessFilePath(b?.path as string), "utf8")).toContain("registry.npmjs.org");
 });
