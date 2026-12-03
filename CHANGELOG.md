@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.5.27 — 2026-12-03
+
 - The classifier reads WhatsApp and Gmail too (AGT-354, D-043). For WhatsApp it gets the chat's name (or «a WhatsApp chat»), «member N» or «the contact», never a JID or a phone number; a photo without text counts as «[image]». For Gmail it gets the sender's name (or «someone at <domain>»), the subject and Gmail's preview line, never the body; a batch of more than 10 mails runs without the classifier. A Telegram batch of more than 30 messages is no longer marked «unavailable». In shadow, a Telegram message not yet in the archive no longer turns the decision into «unavailable»: the part that can be read is classified. A WhatsApp source can include your own messages (`includeOwner`), like Telegram; with either, a message from your account dated before the last run ended (it may be the run's own reply) never starts the next one. A probe takes one source per store (one WhatsApp, one Gmail, one per Telegram archive).
 - A new probe source, `inbox` (AGT-354). An outside script you run (cron, launchd, a form handler) pushes items with `bb agents source push <name> --file /abs/path/items.jsonl`, one `{key, text, at?, chat?, from?}` per line; a probe with `{kind: "inbox", name}` starts its routine on new items, and the run gets them in its brief in full, marked as data; a run takes up to 20 items or about 2,400 characters, the rest start the next run. The plugin keeps at most 500 items, 7 days and 2,000 characters each, under the agents root; a key already there is ignored. An agent's own thread cannot push.
 
