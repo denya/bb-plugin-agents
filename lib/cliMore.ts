@@ -606,7 +606,7 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
     }),
     set: cliCommand({
       summary:
-        "Change an agent: --section <name> | --no-section, --model, --provider, --reasoning (front desk), --worker-model, --worker-provider, --worker-reasoning | --no-worker-model (its workers), --emoji, --tags, --sync on|off, --delegates <agents> | --no-delegates, --super-delegates <agents> | --no-super-delegates, --areas <keys> | --no-areas, --notes-limit <n> | default, --test on|off",
+        "Change an agent: --section <name> | --no-section, --model, --provider, --reasoning (front desk), --worker-model, --worker-provider, --worker-reasoning | --no-worker-model (its workers), --emoji, --tags, --sync on|off, --delegates <agents> | --no-delegates, --super-delegates <agents> | --no-super-delegates, --notes-limit <n> | default, --test on|off",
       positionals: [{ name: "slug", description: "Agent slug", required: true }],
       options: {
         "user-words": userWords,
@@ -650,12 +650,6 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
           type: "boolean",
           description: "Take super-rights from all delegates (they stay delegates)",
         },
-        areas: {
-          type: "string",
-          description:
-            "Area keys this agent owns, comma-separated (one owner per key), e.g. plugin-code,security",
-        },
-        "no-areas": { type: "boolean", description: "Remove all areas" },
         "notes-limit": {
           type: "string",
           description: "Notes limit in characters (1000–30000), or 'default' (15000)",
@@ -755,16 +749,6 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
             : {}),
           ...(options.sync ? { hindsightSync: options.sync === "on" } : {}),
           ...(options.test ? { quietTest: options.test === "on" } : {}),
-          ...(options["no-areas"]
-            ? { areas: [] }
-            : options.areas !== undefined
-              ? {
-                  areas: options.areas
-                    .split(",")
-                    .map((k) => k.trim().toLowerCase())
-                    .filter(Boolean),
-                }
-              : {}),
           ...(options["notes-limit"] !== undefined
             ? {
                 notesLimit:

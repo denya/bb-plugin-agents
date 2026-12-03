@@ -302,7 +302,6 @@ export interface AgentUpdate {
    */
   superDelegates?: string[] | undefined;
   /** B-221: area keys this agent owns; [] clears. One owner per key. */
-  areas?: string[] | undefined;
   /** B-207: the notes limit in characters; null goes back to the default. */
   notesLimit?: number | null | undefined;
   /** Stored, no longer read: every agent may keep health facts (lib/sensitive.ts). */
@@ -428,19 +427,6 @@ export async function updateAgent(rt: Runtime, input: AgentUpdate): Promise<Agen
       throw new Error(
         `The notes limit is a whole number of characters from ${NOTES_LIMIT_RANGE.min} to ${NOTES_LIMIT_RANGE.max}.`,
       );
-    if (input.areas !== undefined) {
-      const bad = input.areas.find((k) => !/^[a-z][a-z0-9-]{1,31}$/.test(k));
-      if (bad) throw new Error(`Area «${bad}» must be a short key such as plugin-code.`);
-      if (input.areas.length > 8) throw new Error("At most 8 areas per agent.");
-      for (const other of rt.store.slugs()) {
-        if (other === input.slug) continue;
-        const o = rt.store.require(other).agent;
-        if (o.archivedAt) continue;
-        const taken = input.areas.find((k) => o.areas?.includes(k));
-        if (taken)
-          throw new Error(`Area «${taken}» already belongs to «${o.name}»: one owner per area.`);
-      }
-    }
     if (input.mayBeAsked === false) {
       const sink = sinkRefusal(rt, input.slug);
       if (sink) throw new Error(sink);
@@ -500,11 +486,6 @@ export async function updateAgent(rt: Runtime, input: AgentUpdate): Promise<Agen
     if (input.mayBeAsked !== undefined) a.mayBeAsked = input.mayBeAsked;
     if (input.quietTest === true) a.quietTest = true;
     else if (input.quietTest === false) delete a.quietTest;
-    if (input.areas !== undefined) {
-      const keys = [...new Set(input.areas)];
-      if (keys.length) a.areas = keys;
-      else delete a.areas;
-    }
     if (input.notesLimit !== undefined) {
       if (input.notesLimit === null) delete a.notesLimit;
       else a.notesLimit = input.notesLimit;

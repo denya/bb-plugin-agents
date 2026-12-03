@@ -59,6 +59,7 @@ import { settleEdits } from "./foreignEdit.ts";
 import { handedOffLines } from "./handedOff.ts";
 import { planHandoff } from "./handoffPlan.ts";
 import { lastStep, type StepRow, stepLines } from "./handover.ts";
+import { whoLine } from "./identity.ts";
 import { chatNum, newAttachmentHandle, newTicket, wakeRefOf } from "./ids.ts";
 import { chatLabels, conversationLanguage, expectedLanguage, wrongScript } from "./language.ts";
 import {
@@ -813,9 +814,7 @@ export class Runtime {
   }
 
   /** Agents this one may ask (active, switch on, same sandbox kind). */
-  askableAgents(
-    slug: string,
-  ): Array<{ slug: string; name: string; role: string; areas: string[] }> {
+  askableAgents(slug: string): Array<{ slug: string; name: string; role: string }> {
     const me = this.store.require(slug).agent;
     if (me.mayAsk === false) return [];
     const sandbox = isSandbox(slug, this.store.get(slug));
@@ -827,8 +826,7 @@ export class Runtime {
       .map((a) => ({
         slug: a.slug,
         name: a.name,
-        role: this.roleLine(a.slug).slice(0, 100),
-        areas: a.areas ?? [],
+        role: this.roleLine(a.slug),
       }));
   }
 
@@ -877,11 +875,7 @@ export class Runtime {
       this.store.readFileText(slug, "state"),
     ]);
     record.fileMtimes = await this.store.fileMtimes(slug);
-    const first = identity
-      .split("\n")
-      .map((l) => l.replace(/^#+\s*/, "").trim())
-      .find((l) => l && l.toLowerCase() !== record.agent.name.toLowerCase());
-    this.roleLines.set(slug, (first ?? "").slice(0, 120));
+    this.roleLines.set(slug, whoLine(identity, record.agent.name));
     this.identities.set(slug, identity);
     this.seeds.set(
       slug,
@@ -1192,14 +1186,7 @@ export class Runtime {
     extra.push(...handedOffLines(this, slug));
     return buildFrontDeskInput({
       extraLines: extra,
-      otherAgents: askable.length
-        ? askable
-            .map(
-              (a) =>
-                `${a.name} — ${a.role}${a.areas.length ? ` [owns: ${a.areas.join(", ")}]` : ""}`,
-            )
-            .join("; ")
-        : null,
+      otherAgents: askable.length ? askable.map((a) => `${a.name} — ${a.role}`).join("; ") : null,
       pickLabel: opts.pickLabel ?? null,
       agent: record.agent,
       entries: this.store.view(slug),

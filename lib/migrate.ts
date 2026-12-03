@@ -124,6 +124,13 @@ export async function migrateAgent(
     await store.saveAgent(slug);
     done.push("pendingRoute");
   }
+  // Preserve any nonempty legacy data in other installations, without using it for routing.
+  const legacy = a as typeof a & { areas?: unknown };
+  if (Array.isArray(legacy.areas) && legacy.areas.length === 0) {
+    delete legacy.areas;
+    await store.saveAgent(slug);
+    done.push("retired empty topic keys");
+  }
   // Talk switches, on by default.
   if (a.mayAsk === undefined || a.mayBeAsked === undefined) {
     a.mayAsk = a.mayAsk ?? true;

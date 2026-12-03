@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.7.1 — 2026-12-03
+
+- Agents see up to 120 characters of each other's first instruction line, with a visible cut marker. The Instructions page flags longer first lines. The unused area keys are retired in favour of that line (AGT-233).
+
 ## 0.7.0 — 2026-12-03
 
 - A worker's brief names the matter its work belongs to (AGT-237), including when the work moves to a successor thread.
