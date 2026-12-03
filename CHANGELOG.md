@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 0.5.23 — 2026-12-03
+
+- Shared memory says why it failed (AGT-328). A memory search now waits 20 s, as writes do, and tries once more after 1 s when the first try timed out, hit a network error or got HTTP 502, 503 or 504; never after a 4xx. The reason names what happened: «did not answer in 20 s (tried twice)», «answered HTTP 503», or «can't be reached:» with the network error, at most 80 characters, with no address, header or token. Before, every failure read «Shared memory can't be reached right now.»
+- A file chip keeps the exact file name and label (AGT-348, D-042). A local link in a worker's text was turned into a `path | label` string and split again at the last ` | `, so a file whose name contains ` | ` got a chip on a cut path. Path and label now stay apart. A `FILES:` line is unchanged: its last ` | ` still separates the label.
+- Hidden worker threads stay hidden (AGT-325). Turning «show worker threads» off and on again revealed threads you had hidden by hand. The plugin now remembers the threads it found hidden and leaves them hidden when the setting comes back on. On an install from before this fix, the first off→on after the update behaves as before.
+- A stranded queued message is not lost (AGT-297). When a desk queue row the plugin did not write was left behind, the plugin dropped it with its own stale wakes. It now sends such a row, logs that it did, and judges a row's age by its last update; a row with no time waits.
+- A flaky desk-watch test is stable (AGT-336): fixed sleeps gave way to waiting for the event.
+
 ## 0.5.22 — 2026-12-03
 
 - Access from an agent's thread needs your proven word (AGT-349, D-040; Security's findings on 0.5.21). `bb agents access … add|remove` from an Agents thread now runs only when the plugin proves your own message asked for it: the running turn is your message, `--user-words` points at one of your messages from the last 24 h, or your words came attached to the ask that started the work. A super delegate's thread, or a worker your message started for a different agent, no longer changes access without that proof. Other per-agent settings keep working as before. A desk turn that already read a work's result, memory or a peek cannot change access, even by quoting you, so the desk makes the change first. The plugin refuses a `cli` grant that comes from one of its own threads. A probe run's wake now quotes the routine's brief as it was when the run started (AGT-347); an older run with no stored brief gets the report-only line.
