@@ -81,6 +81,12 @@ function LinkedRunLine({ slug, run, text }: { slug: string; run: RunView; text: 
   );
 }
 
+const CLASS_MODE_WORDS: Record<string, string> = {
+  off: "off",
+  shadow: "in shadow (records only)",
+  on: "on",
+};
+
 const STATE_WORDS: Record<string, string> = {
   active: "active",
   paused: "paused by you",
@@ -158,6 +164,23 @@ function ProbeBlock({
         <p className="break-words">
           Classifier ({v.last.verdict.model}): {v.last.verdict.decision} · {t(v.last.verdict.at)} ·
           classifier's reading: {v.last.verdict.why}
+        </p>
+      ) : null}
+      {v.trigger ? (
+        <p className="break-words">
+          Classifier {CLASS_MODE_WORDS[v.trigger.mode] ?? v.trigger.mode} · {v.trigger.model} ·{" "}
+          {v.trigger.rules} rule{v.trigger.rules === 1 ? "" : "s"}
+          {v.trigger.ignore ? `, ${v.trigger.ignore} ignore` : ""} · approved {v.trigger.approved}{" "}
+          of {v.trigger.sources} source{v.trigger.sources === 1 ? "" : "s"}
+          {v.trigger.skill ? ` · skill ${v.trigger.skill}` : ""}
+        </p>
+      ) : null}
+      {v.trigger && v.week.batches ? (
+        <p className="break-words">
+          7 days: {v.week.batches} batches · {v.week.skip} skipped
+          {v.week.skipReported ? ` (${v.week.skipReported} a run reported)` : ""}
+          {v.week.unavailable ? ` · ${v.week.unavailable} unavailable` : ""}
+          {v.week.notRelevant ? ` · ${v.week.notRelevant} not relevant` : ""}
         </p>
       ) : null}
       <p>

@@ -51,6 +51,7 @@ import {
   type ProbeArgs,
   probeSourcesHealth,
   probeView,
+  setProbeApproval,
   setProbePause,
 } from "./probes.ts";
 import { reportProgress, setCliEnvelope, workerTaskOf } from "./progress.ts";
@@ -1820,6 +1821,86 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
             });
           });
         return out(options.json, { ok: true, ...r }, `«${r.title}»: probe resumed.`);
+      },
+    }),
+    "probe approve": cliCommand({
+      summary:
+        "Let a routine's classifier read the probe's sources with its model (the user's grant; --scope one source, default all)",
+      positionals: [
+        {
+          name: "routine",
+          description: "Routine title (or a unique piece) or id",
+          required: true,
+          variadic: true,
+        },
+      ],
+      options: {
+        agent: { type: "string", description: "Agent slug", required: true },
+        scope: {
+          type: "string",
+          description: "One source as `probe list --json` names it (default: all)",
+        },
+        "user-words": userWords,
+        json,
+      },
+      run: async ({ positionals, options }, ctx) => {
+        const slug = needAgent(String(options.agent));
+        // AGT-353 (D-043): what leaves the machine is the user's grant, never an agent's.
+        if (
+          ctx.threadId &&
+          pluginThread(rt, ctx.threadId) &&
+          !userApprovedChange(rt, ctx.threadId, slug, options["user-words"])
+        )
+          throw new PluginCliError(
+            "Only the user lets the classifier read a probe's chats: in their terminal, or on their own message the plugin can prove.",
+            { code: "probe_refused" },
+          );
+        const scope = options.scope ? [String(options.scope)] : ("all" as const);
+        const r = await rt.store
+          .run(slug, () => setProbeApproval(rt, slug, positionals.routine.join(" "), true, scope))
+          .catch((err: unknown) => {
+            throw new PluginCliError(err instanceof Error ? err.message : String(err), {
+              code: "probe_refused",
+            });
+          });
+        return out(
+          options.json,
+          { ok: true, ...r },
+          `«${r.title}»: the classifier (${r.model}) may read ${r.approved.length} source(s).`,
+        );
+      },
+    }),
+    "probe unapprove": cliCommand({
+      summary:
+        "Stop a routine's classifier reading the probe's sources (--scope one source, default all)",
+      positionals: [
+        {
+          name: "routine",
+          description: "Routine title (or a unique piece) or id",
+          required: true,
+          variadic: true,
+        },
+      ],
+      options: {
+        agent: { type: "string", description: "Agent slug", required: true },
+        scope: { type: "string", description: "One source (default: all)" },
+        json,
+      },
+      run: async ({ positionals, options }) => {
+        const slug = needAgent(String(options.agent));
+        const scope = options.scope ? [String(options.scope)] : ("all" as const);
+        const r = await rt.store
+          .run(slug, () => setProbeApproval(rt, slug, positionals.routine.join(" "), false, scope))
+          .catch((err: unknown) => {
+            throw new PluginCliError(err instanceof Error ? err.message : String(err), {
+              code: "probe_refused",
+            });
+          });
+        return out(
+          options.json,
+          { ok: true, ...r },
+          `«${r.title}»: the classifier reads ${r.approved.length} source(s).`,
+        );
       },
     }),
     "probe list": cliCommand({

@@ -564,7 +564,7 @@ export async function saveRoutine(
       );
   }
   // The probe is checked and read once before anything is stored: a bad source refuses the save.
-  const plan = args.probe ? await planProbe(rt, args.probe, now) : null;
+  const plan = args.probe ? await planProbe(rt, args.probe, now, slug) : null;
   const out = (await storeRoutine(rt, slug, args, now, "chat")) as SaveResult;
   if ("needsConfirmation" in out) return out;
   if (args.delegate) await recordDelegation(rt, slug, out.id, args.delegate);
@@ -598,7 +598,7 @@ export async function bindProbe(
     return { id: r.id, title: r.title, probe: "removed" };
   }
   // Checked and read once before anything is stored: a bad source refuses the bind.
-  const plan = await planProbe(rt, args.probe, now);
+  const plan = await planProbe(rt, args.probe, now, slug);
   return { id: r.id, title: r.title, probe: await storeProbe(rt, slug, r.id, plan, now) };
 }
 
@@ -1337,6 +1337,14 @@ async function routineBrief(
   place: PlaceForTask | null = null,
 ): Promise<string> {
   const lines = [r.action.brief, "", await routineContext(rt, slug)];
+  // AGT-353 (D-043): the local skill the trigger names; the trigger block is its input.
+  const skill = (cachedProbes(rt, slug)?.probes ?? []).find((p) => p.routineId === r.id)?.trigger
+    ?.skill;
+  const sk = skill ? rt.store.get(slug)?.agent.skills?.find((x) => x.name === skill) : undefined;
+  if (cause === "probe" && sk)
+    lines.push(
+      `Follow the local skill \`${sk.name}\` (${sk.path}/SKILL.md); the trigger block below is its input.`,
+    );
   if (payload?.trim())
     lines.push(
       "<routine-trigger>",

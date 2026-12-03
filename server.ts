@@ -80,10 +80,11 @@ import {
 import { housePause, setAgentPause, setHousePause } from "./lib/pause.ts";
 import { peek } from "./lib/peek.ts";
 import { DEFAULT_PRESET, PRESETS } from "./lib/presets.ts";
-import { markNotRelevant } from "./lib/probeScout.ts";
+import { markNotRelevant } from "./lib/probeClassify.ts";
 import {
   probeIO,
   probeRunSettled,
+  setProbeApproval,
   setProbePause,
   stopAllProbes,
   stopWaWatches,
@@ -380,31 +381,39 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       default: 1500,
       experimental_schema: z.number().int().min(1).max(5000),
     },
-    scoutMode: {
+    classifierMode: {
       type: "select",
-      label: "Scout of probe messages",
+      label: "Classifier of probe messages",
       description:
-        "A cheap model reads the new messages a probe found: is it worth acting on, for which agent, and is there work already on it. shadow: it only records its view, every run starts as before; on: messages it calls irrelevant start no run; off: not used.",
+        "For a probe with trigger rules that sets no mode of its own. A cheap model reads a settled batch of new messages and says only run or skip for the probe's own routine. shadow: it records its decision and every batch runs as before; on: a skip starts no run; off: not used. A probe without trigger rules never calls it.",
       options: ["shadow", "on", "off"],
       default: "shadow",
     },
-    scoutModel: {
+    classifierModel: {
       type: "string",
-      label: "Scout: provider/model",
+      label: "Classifier: provider/model",
+      description:
+        "codex or claude-code only. Messages go to this model's vendor only for the sources you approved (bb agents probe approve).",
+      default: "codex/gpt-6-luna",
+    },
+    classifierFallback: {
+      type: "string",
+      label: "Classifier: fallback provider/model",
+      description:
+        "Tried once when the classifier's model fails, only if it is the same provider (your approval is per vendor).",
       default: "claude-code/claude-haiku-5-5",
     },
-    scoutPerAgentDay: {
+    classifierCallsPerAgentDay: {
       type: "number",
-      label: "Scout calls per agent in 24 hours",
+      label: "Classifier calls per agent in 24 hours",
       default: 200,
-      experimental_schema: z.number().int().min(1).max(5000),
+      experimental_schema: z.number().int().min(0).max(2000),
     },
-    scoutRoute: {
-      type: "boolean",
-      label: "Scout: send a message to work already on it",
-      description:
-        "With the scout on: a message about work that is open or finished in the last two days goes to that work as a new step with no approvals, instead of a new run.",
-      default: false,
+    classifierClaudeOnly: {
+      type: "string",
+      label: "Classifier: agents whose messages go to Anthropic models only",
+      description: "Agent slugs, comma-separated. Their probes refuse any other classifier model.",
+      default: "",
     },
     probesStopped: {
       type: "boolean",
@@ -532,12 +541,19 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     routineRunsPerDay: Number(v.routineRunsPerDay ?? 60),
     probesPerAgentDay: Number(v.probesPerAgentDay ?? 2000),
     probesStopped: v.probesStopped === true,
-    scoutMode: (["off", "shadow", "on"].includes(String(v.scoutMode))
-      ? String(v.scoutMode)
+    // AGT-353: the scout's settings are read as the classifier's defaults; the
+    // scout's old model is not (it would send messages to another vendor).
+    classifierMode: (["off", "shadow", "on"].includes(
+      String(v.classifierMode ?? (v as Record<string, unknown>).scoutMode),
+    )
+      ? String(v.classifierMode ?? (v as Record<string, unknown>).scoutMode)
       : "shadow") as "off" | "shadow" | "on",
-    scoutModel: String(v.scoutModel ?? "claude-code/claude-haiku-5-5").trim(),
-    scoutPerAgentDay: Number(v.scoutPerAgentDay ?? 200),
-    scoutRoute: v.scoutRoute === true,
+    classifierModel: String(v.classifierModel ?? "codex/gpt-6-luna").trim(),
+    classifierFallback: String(v.classifierFallback ?? "claude-code/claude-haiku-5-5").trim(),
+    classifierCallsPerAgentDay: Number(
+      v.classifierCallsPerAgentDay ?? (v as Record<string, unknown>).scoutPerAgentDay ?? 200,
+    ),
+    classifierClaudeOnly: String(v.classifierClaudeOnly ?? "").trim(),
     probeWakesPerAgentDay: Number(v.probeWakesPerAgentDay ?? 96),
     probeWakesCeilingDay: Number(v.probeWakesCeilingDay ?? 1500),
     whatsappMessagesDb: String(v.whatsappMessagesDb ?? "").trim(),
@@ -1313,6 +1329,12 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
                 .min(1)
                 .max(20),
               staleMinutes: z.number().int().min(10).max(1440).optional(),
+              includeOwner: z
+                .boolean()
+                .optional()
+                .describe(
+                  "the user's own messages in these chats join the batch too (for trigger rules about what the user wrote)",
+                ),
             }),
           ]),
         )
@@ -1321,6 +1343,36 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       everyMinutes: z.number().int().min(1).max(60).optional().describe("default 5"),
       wakeGapMinutes: z.number().int().min(1).max(120).optional().describe("default 5"),
       wakesPerDay: z.number().int().min(1).max(500).optional().describe("default 48"),
+      trigger: z
+        .object({
+          rules: z
+            .array(z.string().min(3).max(300))
+            .min(1)
+            .max(8)
+            .describe("«run when …»: what in a batch of new messages should run this routine"),
+          ignore: z.array(z.string().max(300)).max(8).optional().describe("«do not run for …»"),
+          mode: z
+            .enum(["off", "shadow", "on"])
+            .optional()
+            .describe(
+              "left out: the plugin default (shadow). shadow records only; on lets a skip start no run",
+            ),
+          model: z
+            .string()
+            .max(120)
+            .optional()
+            .describe("provider/model (codex or claude-code); left out: the plugin default"),
+          skill: z
+            .string()
+            .max(80)
+            .optional()
+            .describe("one of this agent's skills the run follows"),
+        })
+        .nullable()
+        .optional()
+        .describe(
+          "AGT-353: when a batch may run the routine. A cheap classifier answers run or skip from these rules; it reads only sources the user approved (they approve with `bb agents probe approve`). null removes it; left out keeps it",
+        ),
     })
     .nullable()
     .optional()
@@ -1453,7 +1505,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     name: "agents_routine_do",
     mutates: true,
     description:
-      "pause, resume, delete or run (now, once; the schedule stays) a routine; with `agent`, another agent's. Only on the user's own message or their approval relayed to you, except pause. probe-pause / probe-resume: only the routine's probe (its schedule goes on); probe-pause from any turn, probe-resume only on the user's own message.",
+      "pause, resume, delete or run (now, once; the schedule stays) a routine; with `agent`, another agent's. Only on the user's own message or their approval relayed to you, except pause. probe-pause / probe-resume: only the routine's probe (its schedule goes on); probe-pause from any turn, probe-resume only on the user's own message. probe-approve / probe-unapprove: the classifier may (or may no longer) read all the probe's sources with its model; approve only on the user's own message that allows it, unapprove from any turn.",
     labels: ["Changing a routine", "Changed a routine"],
     outsideQueue: true,
     parameters: z.object({
@@ -1465,7 +1517,16 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
           "Another agent's name or slug, to act on ITS routines (left out: yours). Changing them needs the user's own message or their approval relayed to you; then no second prompt",
         ),
       id: z.string().min(1).max(20),
-      action: z.enum(["pause", "resume", "delete", "run", "probe-pause", "probe-resume"]),
+      action: z.enum([
+        "pause",
+        "resume",
+        "delete",
+        "run",
+        "probe-pause",
+        "probe-resume",
+        "probe-approve",
+        "probe-unapprove",
+      ]),
       catchUp: z
         .boolean()
         .optional()
@@ -1474,6 +1535,19 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     run: (slug, { agent, catchUp, ...args }) => {
       // AGT-360 (D-044): a probe pause harms nothing, so any turn may set it (R23);
       // resume needs the user's own message, proven by the plugin.
+      // AGT-353: the classifier's access to a probe's sources is the user's grant;
+      // taking it back harms nothing.
+      if (args.action === "probe-approve" || args.action === "probe-unapprove") {
+        const on = args.action === "probe-approve";
+        return onRoutinesOf(rt, slug, agent, false, async (target) => {
+          const desk = store.require(slug).agent.frontDesk.threadId;
+          if (on && !(desk && userApprovedChange(rt, desk, target)))
+            throw new Error(
+              "Only the user lets the classifier read a probe's chats, in their own message. Ask them, naming the model's vendor.",
+            );
+          return setProbeApproval(rt, target, args.id, on, "all");
+        });
+      }
       if (args.action === "probe-pause" || args.action === "probe-resume") {
         const resume = args.action === "probe-resume";
         return onRoutinesOf(rt, slug, agent, false, async (target) => {
@@ -1716,9 +1790,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     "tasks.matterThread": ({ slug, task, keep }) =>
       store.run(requireSlug(slug), () => setMatterThread(rt, slug, task, keep)),
     "tasks.notRelevant": async ({ slug, task }) => {
-      const marked = await store.run(requireSlug(slug), () =>
-        markNotRelevant(rt, slug, task, probeIO.sql),
-      );
+      const marked = await store.run(requireSlug(slug), () => markNotRelevant(rt, slug, task));
       rt.signal(slug, "task");
       return { marked };
     },

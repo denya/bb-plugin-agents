@@ -10,6 +10,8 @@ import { sha256, slugify } from "./ids.ts";
 import { alignSync } from "./notes.ts";
 import { plainLine } from "./plainLine.ts";
 import { findPreset, isOwnCheckout, pluginSourceDir } from "./presets.ts";
+import { hasDecision } from "./probeClassify.ts";
+import { cachedProbes } from "./probes.ts";
 import { takeBack } from "./route.ts";
 import { AGENTS_ROOT_DENY, errMessage, isSandbox, type Runtime, samePick } from "./runtime.ts";
 import { scrub } from "./scrub.ts";
@@ -870,7 +872,7 @@ export interface TaskView {
   open: boolean;
   /** B-168: the matter this work is about, and whether its thread is in the sidebar. */
   matter?: { title: string; shown: boolean } | null;
-  /** AGT-27: a probe run: its card offers «Not relevant». */
+  /** AGT-353: a probe run the classifier decided: its card offers «Not relevant». */
   probeRun?: boolean;
   /** A routed message into the user's thread. */
   routed: {
@@ -919,7 +921,7 @@ export function tasksList(rt: Runtime, slug: string): TaskView[] {
     interactionId: t.needsYou?.interactionId ?? null,
     open: OPEN_STATES.includes(t.state),
     matter: t.matter ? { title: t.matter.title, shown: !!t.matter.shown } : null,
-    ...(t.routine?.probe || t.scoutRouted ? { probeRun: true } : {}),
+    ...(t.routine?.probe && hasDecision(cachedProbes(rt, slug), t.ref) ? { probeRun: true } : {}),
     routed: t.route
       ? {
           threadId: t.route.threadId,

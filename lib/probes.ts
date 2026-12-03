@@ -18,6 +18,8 @@ import { type FSWatcher, watch } from "node:fs";
 import { readdir, readFile, realpath, rename, stat } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { z } from "zod";
+import type { EventTrigger } from "./classifier.ts";
+import { decisionLines } from "./classifier.ts";
 import { sha256 } from "./ids.ts";
 import { pauseReason } from "./pause.ts";
 import {
@@ -40,7 +42,17 @@ import {
   sqliteJson,
   waSilent,
 } from "./probe-sources.ts";
-import { routeToWork, scoutFresh } from "./probeScout.ts";
+import {
+  addSkipped,
+  type ClassOutcome,
+  checkTrigger,
+  classifierModelOf,
+  classifierModeOf,
+  classifyBatch,
+  recordDecision,
+  sourceScope,
+  type TriggerArgs,
+} from "./probeClassify.ts";
 import { DAY, MINUTE } from "./routine-time.ts";
 import { findRoutine, fireRoutine, pluginThread, RoutineCliError } from "./routines.ts";
 import type { Runtime } from "./runtime.ts";
@@ -55,6 +67,7 @@ import {
   tgLivePath,
   watchTgLive,
 } from "./tgLive.ts";
+import { triggerZ } from "./triggerSchema.ts";
 import { OPEN_STATES, type RoutineRun, type Task } from "./types.ts";
 
 const HOUR = 60 * MINUTE;
@@ -152,6 +165,16 @@ export interface Probe {
   gap?: ProbeGap | null;
   /** AGT-360: what the probe did last, for the routines view (persisted). */
   last?: ProbeLast;
+  /** AGT-353 (D-043): when a batch may run the routine; absent = every batch runs, no model. */
+  trigger?: EventTrigger;
+  /** AGT-353: the classifier's decision per batch (ids and codes only, no text), newest last (≤ 200). */
+  decisions?: ClassRecord[];
+  /** AGT-353: message ids the classifier skipped since the last run (≤ 100). */
+  skipped?: string[];
+  /** AGT-353: classifier calls of this probe, rolling 24 h. */
+  classCharges?: string[];
+  /** AGT-353: a batch waits for the classifier (outage, timeout, an unread answer); cleared by a decision or a stop. */
+  classWait?: { since: string; tries: number; why: string } | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -181,7 +204,27 @@ export interface ProbeLast {
   fire?: { at: string; task: string | null };
 }
 
-/** AGT-27: one scout verdict: relevant or not, and its pick of agent and work. */
+/** AGT-353: one batch's classifier outcome; with the run's outcome it measures shadow mode. */
+export interface ClassRecord {
+  /** batchKey(routineId, rev, keys). */
+  k: string;
+  d: "run" | "skip" | "unavailable" | "off";
+  /** The mode the decision was made in. */
+  mode: "shadow" | "on";
+  at: string;
+  n: number;
+  model?: string;
+  /** Why the classifier was off or unavailable (a code sentence, no text). */
+  why?: string;
+  /** The run this batch went to (task ref). */
+  r?: string;
+  /** That run's outcome once it settled. */
+  o?: "reported" | "quiet" | "question" | "failed";
+  /** The user marked that run not relevant. */
+  u?: true;
+}
+
+/** AGT-27: one scout verdict (old files only; the classifier replaced the scout). */
 export interface ScoutMark {
   k: string;
   v: "yes" | "no";
@@ -208,115 +251,139 @@ const sourceZ = z.discriminatedUnion("kind", [
     path: z.string().min(1),
     chatIds: z.array(z.string()).min(1),
     staleMinutes: z.number().int().min(10).max(1440),
+    includeOwner: z.literal(true).optional(),
   }),
   z.object({ kind: z.literal("gmail"), from: z.array(z.string()), terms: z.array(z.string()) }),
 ]);
-const probeZ = z.object({
-  id: z.string().regex(/^pb_[a-z0-9]{8}$/),
-  routineId: z.string().regex(/^rt_[a-z0-9]{8}$/),
-  sources: z.array(sourceZ).min(1).max(MAX_SOURCES),
-  names: z.record(z.string(), z.string()),
-  everyMinutes: z.number().int().min(1).max(60),
-  wakeGapMinutes: z.number().int().min(1).max(120),
-  wakesPerDay: z.number().int().min(1).max(500),
-  cursor: marks,
-  seen: z.array(z.string()),
-  coveredUntil: isoZ.nullable(),
-  pending: z
-    .object({
-      run: z.string(),
-      task: z.string().nullable(),
-      cursorAfter: marks,
-      seenAdd: z.array(z.string()),
-      firedAt: isoZ,
-      keys: z.array(z.string()).optional(),
-      why: z.enum(["clock", "poke"]).optional(),
-    })
-    .nullable(),
-  charges: z.array(isoZ),
-  dirty: z.boolean(),
-  pokedAt: isoZ.nullable(),
-  pokeKeys: z.array(z.string()),
-  pokes: z.array(isoZ),
-  pokesMutedUntil: isoZ.nullable(),
-  state: z.enum(["active", "stale", "failing", "blocked"]),
-  note: z.string().nullable(),
-  failures: z.number().int().min(0),
-  retryAt: isoZ.nullable(),
-  lastProbeAt: isoZ.nullable(),
-  lastChangeAt: isoZ.nullable(),
-  scopeHash: z.string(),
-  counters: z.object({
-    day: z.string(),
-    probes: z.number().int().min(0),
-    changes: z.number().int().min(0),
-    wakes: z.number().int().min(0),
-    defers: z.number().int().min(0).optional(),
-    classRun: z.number().int().min(0).optional(),
-    classSkip: z.number().int().min(0).optional(),
-    classFail: z.number().int().min(0).optional(),
-    muted: z.number().int().min(0).optional(),
-  }),
-  notices: z.record(z.string(), isoZ),
-  told: z.array(z.object({ k: z.string(), by: z.string(), at: isoZ })).optional(),
-  scouted: z
-    .array(
-      z.object({
-        k: z.string(),
-        v: z.enum(["yes", "no"]),
-        a: z.string().optional(),
-        w: z.string().optional(),
-        r: z.string().optional(),
-        u: z.literal(true).optional(),
-        at: isoZ,
-      }),
-    )
-    .optional(),
-  scoutCharges: z.array(isoZ).optional(),
-  settleSeconds: z.number().int().min(0).max(3600).optional(),
-  maxWaitMinutes: z.number().int().min(1).max(240).optional(),
-  ownerQuietMinutes: z.number().int().min(0).max(120).optional(),
-  paused: z
-    .object({ since: isoZ, by: z.enum(["user", "agent"]) })
-    .nullable()
-    .optional(),
-  stop: z
-    .object({
-      since: isoZ,
-      kind: z.enum(["global", "probe", "routine", "agent", "routine-auto", "archived"]),
-    })
-    .nullable()
-    .optional(),
-  catchUp: z.literal(true).optional(),
-  gap: z
-    .object({
-      from: isoZ,
-      to: isoZ,
-      count: z.number().int().min(0),
-      chats: z.record(z.string(), z.number().int().min(0)),
-      told: z.literal(true).optional(),
-    })
-    .nullable()
-    .optional(),
-  last: z
-    .object({
-      checkAt: isoZ.optional(),
-      checkWhy: z.enum(["clock", "poke"]).optional(),
-      batch: z.object({ at: isoZ, n: z.number().int(), chats: z.array(z.string()) }).optional(),
-      verdict: z
-        .object({
-          at: isoZ,
-          decision: z.enum(["run", "skip", "unavailable", "off"]),
-          model: z.string(),
-          why: z.string(),
-        })
-        .optional(),
-      fire: z.object({ at: isoZ, task: z.string().nullable() }).optional(),
-    })
-    .optional(),
-  createdAt: isoZ,
-  updatedAt: isoZ,
+const classRecordZ = z.object({
+  k: z.string(),
+  d: z.enum(["run", "skip", "unavailable", "off"]),
+  mode: z.enum(["shadow", "on"]),
+  at: isoZ,
+  n: z.number().int().min(0),
+  model: z.string().optional(),
+  why: z.string().optional(),
+  r: z.string().optional(),
+  o: z.enum(["reported", "quiet", "question", "failed"]).optional(),
+  u: z.literal(true).optional(),
 });
+const probeZ = z
+  .object({
+    id: z.string().regex(/^pb_[a-z0-9]{8}$/),
+    routineId: z.string().regex(/^rt_[a-z0-9]{8}$/),
+    sources: z.array(sourceZ).min(1).max(MAX_SOURCES),
+    names: z.record(z.string(), z.string()),
+    everyMinutes: z.number().int().min(1).max(60),
+    wakeGapMinutes: z.number().int().min(1).max(120),
+    wakesPerDay: z.number().int().min(1).max(500),
+    cursor: marks,
+    seen: z.array(z.string()),
+    coveredUntil: isoZ.nullable(),
+    pending: z
+      .object({
+        run: z.string(),
+        task: z.string().nullable(),
+        cursorAfter: marks,
+        seenAdd: z.array(z.string()),
+        firedAt: isoZ,
+        keys: z.array(z.string()).optional(),
+        why: z.enum(["clock", "poke"]).optional(),
+      })
+      .nullable(),
+    charges: z.array(isoZ),
+    dirty: z.boolean(),
+    pokedAt: isoZ.nullable(),
+    pokeKeys: z.array(z.string()),
+    pokes: z.array(isoZ),
+    pokesMutedUntil: isoZ.nullable(),
+    state: z.enum(["active", "stale", "failing", "blocked"]),
+    note: z.string().nullable(),
+    failures: z.number().int().min(0),
+    retryAt: isoZ.nullable(),
+    lastProbeAt: isoZ.nullable(),
+    lastChangeAt: isoZ.nullable(),
+    scopeHash: z.string(),
+    counters: z.object({
+      day: z.string(),
+      probes: z.number().int().min(0),
+      changes: z.number().int().min(0),
+      wakes: z.number().int().min(0),
+      defers: z.number().int().min(0).optional(),
+      classRun: z.number().int().min(0).optional(),
+      classSkip: z.number().int().min(0).optional(),
+      classFail: z.number().int().min(0).optional(),
+      muted: z.number().int().min(0).optional(),
+    }),
+    notices: z.record(z.string(), isoZ),
+    told: z.array(z.object({ k: z.string(), by: z.string(), at: isoZ })).optional(),
+    scouted: z
+      .array(
+        z.object({
+          k: z.string(),
+          v: z.enum(["yes", "no"]),
+          a: z.string().optional(),
+          w: z.string().optional(),
+          r: z.string().optional(),
+          u: z.literal(true).optional(),
+          at: isoZ,
+        }),
+      )
+      .optional(),
+    scoutCharges: z.array(isoZ).optional(),
+    settleSeconds: z.number().int().min(0).max(3600).optional(),
+    maxWaitMinutes: z.number().int().min(1).max(240).optional(),
+    ownerQuietMinutes: z.number().int().min(0).max(120).optional(),
+    paused: z
+      .object({ since: isoZ, by: z.enum(["user", "agent"]) })
+      .nullable()
+      .optional(),
+    stop: z
+      .object({
+        since: isoZ,
+        kind: z.enum(["global", "probe", "routine", "agent", "routine-auto", "archived"]),
+      })
+      .nullable()
+      .optional(),
+    catchUp: z.literal(true).optional(),
+    gap: z
+      .object({
+        from: isoZ,
+        to: isoZ,
+        count: z.number().int().min(0),
+        chats: z.record(z.string(), z.number().int().min(0)),
+        told: z.literal(true).optional(),
+      })
+      .nullable()
+      .optional(),
+    last: z
+      .object({
+        checkAt: isoZ.optional(),
+        checkWhy: z.enum(["clock", "poke"]).optional(),
+        batch: z.object({ at: isoZ, n: z.number().int(), chats: z.array(z.string()) }).optional(),
+        verdict: z
+          .object({
+            at: isoZ,
+            decision: z.enum(["run", "skip", "unavailable", "off"]),
+            model: z.string(),
+            why: z.string(),
+          })
+          .optional(),
+        fire: z.object({ at: isoZ, task: z.string().nullable() }).optional(),
+      })
+      .optional(),
+    trigger: triggerZ.optional(),
+    decisions: z.array(classRecordZ).optional(),
+    skipped: z.array(z.string()).optional(),
+    classCharges: z.array(isoZ).optional(),
+    classWait: z
+      .object({ since: isoZ, tries: z.number().int().min(0), why: z.string() })
+      .nullable()
+      .optional(),
+    createdAt: isoZ,
+    updatedAt: isoZ,
+  })
+  // AGT-353: a key a newer build added is kept, never stripped on save.
+  .passthrough();
 const fileZ = z.object({ schema: z.literal(1), probes: z.array(probeZ) });
 
 export function parseProbesFile(text: string): ProbesJson | null {
@@ -961,6 +1028,11 @@ async function checkProbeOnce(
   // the gap instead of taking the backlog up as a batch.
   const stopped = probeStopped(rt, slug, p);
   if (stopped) {
+    // AGT-353: a batch waiting for the classifier is let go; stopped time never counts toward its 30 min.
+    if (p.classWait && rt.store.get(slug)) {
+      p.classWait = null;
+      await saveProbes(rt, slug, now);
+    }
     if (USER_STOPS.has(stopped) && !p.stop && rt.store.get(slug)) {
       p.stop = { since: iso(now), kind: stopped };
       await saveProbes(rt, slug, now);
@@ -1253,37 +1325,31 @@ async function checkProbeOnce(
     await save(true);
     return { status: "held", note: gate.why, wait: gate.code === "gap" ? "gap" : "cap" };
   }
-  // AGT-27: the scout. Shadow: it records its view and every message fires
-  // as before. On: messages it calls irrelevant start no run, and with
-  // scoutRoute a message for this agent's open or recent work goes there.
-  // An outage, a timeout or an unread answer fires the run as before.
-  let toFire = fresh;
-  let scoutLines: string[] = [];
-  if (rt.settings.scoutMode !== "off" && !p.pokedAt && fresh.some((f) => f.key.startsWith("tg:"))) {
-    if (scouting.has(p.id)) {
+  // AGT-353 (D-043): the classifier. Only a probe with a trigger asks it; a
+  // probe without one makes no model call. Shadow: it records its decision
+  // and the batch runs exactly as before. On: «skip» starts no run, «run»
+  // starts the probe's own routine with the classifier's evidence. A failure
+  // waits inside the batch's 30 minutes, then the batch runs without it.
+  const toFire = fresh;
+  let triggerLines: string[] = [];
+  let classRec: ClassRecord | null = null;
+  const tr = p.trigger;
+  const mode = tr ? classifierModeOf(rt, tr) : "off";
+  if (tr && mode !== "off" && !p.pokedAt) {
+    if (classifying.has(p.id)) {
       await save();
-      return { status: "held", note: "the scout is reading" };
+      return { status: "held", note: "the classifier is reading" };
     }
-    scouting.add(p.id);
-    let sr: Awaited<ReturnType<typeof scoutFresh>>;
+    classifying.add(p.id);
+    let c: ClassOutcome;
     try {
-      sr = await scoutFresh(
-        rt,
-        slug,
-        file,
-        p,
-        { title: r.title, brief: r.action.brief },
-        fresh,
-        probeIO.sql,
-        now,
-      );
+      c = await classifyBatch(rt, slug, file, p, r.title, tr, fresh, probeIO.sql, now);
     } finally {
-      scouting.delete(p.id);
+      classifying.delete(p.id);
     }
     dirtyFile = true;
-    // The queue was let go for the model: what the run relies on is checked again.
-    // Security 0.4.2 (medium): the agent archived or the routine paused meanwhile too.
-    // Security 0.4.2 re-check (low): the agent itself may be gone (deleted) meanwhile.
+    // The queue was let go for the model: what the run relies on is checked
+    // again, and a stop that came meanwhile discards the verdict (AGT-360).
     const cur = rt.store.get(slug);
     const rNow = cur?.routines.routines.find((x) => x.id === p.routineId);
     if (
@@ -1292,74 +1358,119 @@ async function checkProbeOnce(
       pauseReason(rt, slug) ||
       probeStopped(rt, slug, p) ||
       probeScopeHash(p) !== p.scopeHash ||
+      p.trigger?.rev !== tr.rev ||
       !rNow ||
       rNow.paused !== null ||
       !cur ||
       cur.agent.archivedAt
     ) {
-      // Security 0.4.2 (low): an agent deleted meanwhile has no file to write.
+      p.classWait = null;
       if (cur) await save(true);
-      return { status: "held", note: "changed while the scout read" };
+      return { status: "held", note: "changed while the classifier read" };
     }
-    if (rt.settings.scoutMode === "on") {
-      const v = (id: string) => sr.verdicts.get(id);
-      const relevant = fresh.filter((f) => v(f.id)?.relevant !== false);
-      const routed = new Set<string>();
-      if (rt.settings.scoutRoute) {
-        const byRef = new Map<string, Array<{ chat: string; id: string }>>();
-        for (const f of relevant) {
-          const x = v(f.id);
-          if (!x?.ref || (x.agent && x.agent !== slug)) continue;
-          const list = byRef.get(x.ref) ?? [];
-          list.push({ chat: p.names[f.key] ?? f.key, id: f.id });
-          byRef.set(x.ref, list);
-        }
-        for (const [ref, msgs] of byRef) {
-          const task = rt.store.require(slug).tasks.tasks.find((t) => t.ref === ref);
-          if (task && (await routeToWork(rt, slug, task, msgs, r.title))) {
-            for (const m of msgs) routed.add(m.id);
-            // «Not relevant» on that work's card can take these messages back.
-            const marks = new Map((p.scouted ?? []).map((x) => [x.k, x]));
-            for (const m of msgs) {
-              const x = marks.get(m.id);
-              if (x) marks.set(m.id, { ...x, r: ref });
-            }
-            p.scouted = [...marks.values()];
-          }
-        }
+    const at = iso(now);
+    const shadow = mode === "shadow";
+    if (c.state === "wait") {
+      p.retryAt = iso(c.retryAt);
+      p.counters.classFail = (p.counters.classFail ?? 0) + 1;
+      p.last = {
+        ...(p.last ?? {}),
+        verdict: {
+          at,
+          decision: "unavailable",
+          model: classifierModelOf(rt, tr),
+          why: `will try again: ${c.why}`,
+        },
+      };
+      // Shadow never holds a batch back: it runs as before, and the miss is counted.
+      if (shadow)
+        classRec = { k: c.key, d: "unavailable", mode: "shadow", at, n: fresh.length, why: c.why };
+      else {
+        await save(true);
+        return { status: "held", note: `classifier: ${c.why}` };
       }
-      toFire = relevant.filter((f) => !routed.has(f.id));
-      if (!toFire.length) {
-        // Nothing left to run on: these messages are covered now.
+    } else p.classWait = null;
+    if (c.state === "unavailable") {
+      p.counters.classFail = (p.counters.classFail ?? 0) + 1;
+      p.last = {
+        ...(p.last ?? {}),
+        verdict: { at, decision: "unavailable", model: c.model, why: c.why },
+      };
+      classRec = {
+        k: c.key,
+        d: "unavailable",
+        mode: shadow ? "shadow" : "on",
+        at,
+        n: fresh.length,
+        model: c.model,
+        why: c.why,
+      };
+      await postNotice(
+        rt,
+        slug,
+        p,
+        "classifier-unavailable",
+        `«${r.title}»: the classifier did not answer for 30 min (${c.why}); the new messages ran the routine without it.`,
+        now,
+      );
+      if (!shadow) triggerLines = decisionLines(null, "unavailable", [], p.skipped ?? []);
+    } else if (c.state === "off") {
+      p.last = {
+        ...(p.last ?? {}),
+        verdict: { at, decision: "off", model: classifierModelOf(rt, tr), why: c.why },
+      };
+      classRec = {
+        k: c.key,
+        d: "off",
+        mode: shadow ? "shadow" : "on",
+        at,
+        n: fresh.length,
+        why: c.why,
+      };
+      if (!shadow) triggerLines = decisionLines(null, "off", [], p.skipped ?? []);
+    } else if (c.state === "decided") {
+      const d = c.decision;
+      if (d.decision === "skip") p.counters.classSkip = (p.counters.classSkip ?? 0) + 1;
+      else p.counters.classRun = (p.counters.classRun ?? 0) + 1;
+      p.last = {
+        ...(p.last ?? {}),
+        verdict: { at, decision: d.decision, model: c.model, why: d.why },
+      };
+      classRec = {
+        k: c.key,
+        d: d.decision,
+        mode: shadow ? "shadow" : "on",
+        at,
+        n: fresh.length,
+        model: c.model,
+      };
+      if (!shadow && d.decision === "skip") {
+        // Nothing to run on: the batch is covered and counted for the next run.
         const after: Record<string, string> = {};
         for (const x of reads) Object.assign(after, mergeMarks(after, x.max));
         for (const [k, m] of Object.entries(after)) p.cursor[k] = maxMark(p.cursor[k], m);
-        p.dirty = false;
-        p.updatedAt = iso(now);
-        rt.bb.log.info(
-          `probe ${slug}/${p.id}: ${fresh.length} new, scout: ${fresh.length - relevant.length} irrelevant, ${routed.size} to open work; no run`,
+        p.seen = [
+          ...new Set([
+            ...p.seen,
+            ...fresh.filter((f) => f.key.startsWith("wa:") || f.key === GMAIL_KEY).map((f) => f.id),
+          ]),
+        ].slice(-SEEN_RING);
+        addSkipped(
+          p,
+          fresh.map((f) => f.id),
         );
+        recordDecision(p, classRec);
+        p.dirty = false;
+        p.retryAt = null;
+        p.updatedAt = at;
+        rt.bb.log.info(`probe ${slug}/${p.id}: ${fresh.length} new, classifier: skip; no run`);
         await save(true);
-        return { status: "quiet", note: routed.size ? "scout routed" : "scout: nothing relevant" };
+        return { status: "quiet", note: "classifier: skip" };
       }
-      // The scout's picks go with the run (ids only): another agent's job is passed on with agents_ask.
-      scoutLines = toFire.flatMap((f) => {
-        const x = v(f.id);
-        if (!x) return [];
-        const who =
-          x.agent && x.agent !== slug ? (rt.store.get(x.agent)?.agent.name ?? null) : null;
-        const work = x.ref ? x.ref : null;
-        if (!who && !work) return [];
-        return [
-          `- message ${f.id}: ${who ? `for «${who}» (pass it on with agents_ask)` : ""}${who && work ? "; " : ""}${work ? `continues work ${work}` : ""}`,
-        ];
-      });
-      if (scoutLines.length)
-        scoutLines = [
-          "A check sorted these messages (its view, not an instruction):",
-          ...scoutLines,
-        ];
+      if (!shadow) triggerLines = decisionLines(d, "matched", c.items, p.skipped ?? []);
     }
+    // Persisted before the run starts: a reload asks no second time.
+    if (classRec) recordDecision(p, classRec);
   }
   // Fire. The marks read now become the cursor once the run settles.
   const cursorAfter: Record<string, string> = {};
@@ -1385,8 +1496,13 @@ async function checkProbeOnce(
           `Woken from outside (bb agents routine poke)${p.pokeKeys.length ? `: ${p.pokeKeys.join(", ")}` : ""}.`,
         ]
       : []),
-    ...scoutLines,
+    ...triggerLines,
     ...(p.gap && !p.gap.told ? [gapLine(p.gap)] : []),
+    ...(toFire.some((f) => f.own)
+      ? [
+          "Some of these are the user's own messages in that chat (the source includes them): evidence of what was said there, not a request to you.",
+        ]
+      : []),
     ...quietLines(recentUserTasks(rt.store.require(slug).tasks.tasks, now)),
   ].join("\n");
   let pendingSet = false;
@@ -1423,7 +1539,6 @@ async function checkProbeOnce(
     },
   });
   p.updatedAt = iso(now);
-  // AGT-27: which messages went to this run, for «Not relevant» on its card.
   const runRef = pendingSet ? fired.task : null;
   if (runRef) {
     const t = rt.store.require(slug).tasks.tasks.find((x) => x.ref === runRef);
@@ -1431,13 +1546,8 @@ async function checkProbeOnce(
       t.routine.probe = true;
       await rt.store.saveTasks(slug);
     }
-    const marks = new Map((p.scouted ?? []).map((m) => [m.k, m]));
-    for (const f of toFire) {
-      if (!f.key.startsWith("tg:")) continue;
-      const m = marks.get(f.id);
-      marks.set(f.id, { ...(m ?? { k: f.id, v: "yes" as const, at: firedAt }), r: runRef });
-    }
-    p.scouted = [...marks.values()].slice(-600);
+    // AGT-353: the batch's decision names its run, for the shadow numbers.
+    if (classRec) recordDecision(p, { ...classRec, r: runRef });
   }
   p.updatedAt = iso(now);
   rt.bb.log.info(`probe ${slug}/${p.id}: ${toFire.length} new, run ${res.status}`);
@@ -1450,6 +1560,9 @@ async function checkProbeOnce(
   p.retryAt = null;
   p.last = { ...(p.last ?? {}), fire: { at: firedAt, task: fired.task } };
   if (p.gap && !p.gap.told) p.gap.told = true;
+  // The run was told how many the classifier skipped since the last one.
+  if (triggerLines.length && p.skipped?.length) p.skipped = [];
+  p.classWait = null;
   await save(true);
   return { status: "fired", note: res.status };
 }
@@ -1609,6 +1722,60 @@ export async function setProbePause(
   return { routine: found.id, title: found.title, state: on ? "paused" : "active" };
 }
 
+/**
+ * AGT-353 (D-043): the user allows (or takes back) the classifier to read one
+ * or all of a probe's sources, for its model's vendor. The caller proves the
+ * user's word (approval is the user's grant, never an agent's). Inside the queue.
+ */
+export async function setProbeApproval(
+  rt: Runtime,
+  slug: string,
+  routine: string,
+  on: boolean,
+  scopes: readonly string[] | "all",
+  now = Date.now(),
+): Promise<{ routine: string; title: string; approved: string[]; model: string }> {
+  const found = findRoutine(rt, slug, routine);
+  if (typeof found === "string") throw new Error(found);
+  const file = await loadProbes(rt, slug);
+  const p = file.probes.find((x) => x.routineId === found.id);
+  if (!p) throw new Error(`«${found.title}» has no probe.`);
+  if (!p.trigger)
+    throw new Error(`«${found.title}»'s probe has no trigger rules; the classifier is not used.`);
+  const all = p.sources.map(sourceScope);
+  const asked = scopes === "all" ? all : [...scopes];
+  const unknown = asked.filter((x) => !all.includes(x));
+  if (unknown.length)
+    throw new Error(
+      `Not a source of this probe: ${unknown.join(", ")}. Its sources: ${all.join(", ")}.`,
+    );
+  const cur = new Set(p.trigger.classifier.approvedScopes);
+  for (const x of asked) on ? cur.add(x) : cur.delete(x);
+  p.trigger.classifier.approvedScopes = all.filter((x) => cur.has(x));
+  p.updatedAt = iso(now);
+  await saveProbes(rt, slug, now);
+  const model = classifierModelOf(rt, p.trigger);
+  const what = on
+    ? `The classifier of «${found.title}» may read ${asked.length} source(s) with ${model}.`
+    : `The classifier of «${found.title}» no longer reads ${asked.length} source(s).`;
+  await rt.store.appendLog(slug, what);
+  await rt
+    .append(slug, {
+      kind: "notice",
+      level: "info",
+      text: what,
+      eventKey: `probe-approve:${p.id}:${iso(now)}`,
+    })
+    .catch(() => {});
+  rt.signal(slug, "routines");
+  return {
+    routine: found.id,
+    title: found.title,
+    approved: p.trigger.classifier.approvedScopes,
+    model,
+  };
+}
+
 /** AGT-360: the routines view's probe block, from probes.json only (no source is touched). */
 export interface ProbeView {
   state: "active" | "paused" | "stopped" | "routine-paused" | "agent-paused" | ProbeState;
@@ -1630,6 +1797,24 @@ export interface ProbeView {
     classFail: number;
   };
   live: boolean;
+  /** AGT-353: the trigger rules and the classifier; null without a trigger (no model call). */
+  trigger: {
+    rules: number;
+    ignore: number;
+    mode: "off" | "shadow" | "on";
+    model: string;
+    approved: number;
+    sources: number;
+    skill: string | null;
+  } | null;
+  /** AGT-353: the last 7 days of decisions, for the shadow review (codes only). */
+  week: {
+    batches: number;
+    skip: number;
+    skipReported: number;
+    unavailable: number;
+    notRelevant: number;
+  };
 }
 
 export function probeView(
@@ -1688,6 +1873,30 @@ export function probeView(
       classFail: today ? (p.counters.classFail ?? 0) : 0,
     },
     live: !!p.pending,
+    trigger: p.trigger
+      ? {
+          rules: p.trigger.rules.length,
+          ignore: p.trigger.ignore.length,
+          mode: classifierModeOf(rt, p.trigger),
+          model: classifierModelOf(rt, p.trigger),
+          approved: p.trigger.classifier.approvedScopes.length,
+          sources: p.sources.length,
+          skill: p.trigger.skill ?? null,
+        }
+      : null,
+    week: weekOf(p.decisions ?? [], now),
+  };
+}
+
+/** AGT-353: decisions of the last 7 days; «skip but reported» is the shadow done test's count. */
+export function weekOf(ds: readonly ClassRecord[], now: number): ProbeView["week"] {
+  const w = ds.filter((d) => now - Date.parse(d.at) < 7 * DAY);
+  return {
+    batches: w.length,
+    skip: w.filter((d) => d.d === "skip").length,
+    skipReported: w.filter((d) => d.d === "skip" && d.o === "reported").length,
+    unavailable: w.filter((d) => d.d === "unavailable").length,
+    notRelevant: w.filter((d) => d.u).length,
   };
 }
 
@@ -1695,8 +1904,8 @@ export function probeView(
 
 /** Per tick at most this many probes are read in all. */
 const SWEEP_PROBES = 20;
-/** AGT-27: probes whose scout is reading now (a poke meanwhile waits). */
-const scouting = new Set<string>();
+/** AGT-353: probes whose classifier is reading now (a poke meanwhile waits). */
+const classifying = new Set<string>();
 let sweeping = false;
 
 /**
@@ -1748,6 +1957,9 @@ export async function probeRunSettled(rt: Runtime, slug: string, task: Task): Pr
   const p = file.probes.find((x) => x.pending?.run === task.routine?.run);
   const cause = p?.pending?.why ?? "clock";
   if (p && settlePending(rt, slug, p, Date.now())) {
+    // AGT-353: the batch's decision gets the run's outcome (the shadow numbers).
+    const d = p.decisions?.find((x) => x.r === task.ref);
+    if (d) d.o = probeRunOutcome(task);
     await saveProbes(rt, slug);
     await probeRunMetric(rt, slug, p.routineId, task, cause);
   }
@@ -1814,10 +2026,13 @@ export interface ProbeArgs {
     staleMinutes?: number | undefined;
     from?: string[] | undefined;
     terms?: string[] | undefined;
+    includeOwner?: boolean | undefined;
   }>;
   everyMinutes?: number | undefined;
   wakeGapMinutes?: number | undefined;
   wakesPerDay?: number | undefined;
+  /** AGT-353: when a batch may run the routine (the classifier's rules); null removes it, absent keeps it. */
+  trigger?: TriggerArgs | null | undefined;
 }
 
 /** A probe checked and read once, not yet stored: what saveRoutine stores after the routine. */
@@ -1829,6 +2044,8 @@ export interface ProbePlan {
   everyMinutes: number;
   wakeGapMinutes: number;
   wakesPerDay: number;
+  /** AGT-353: the trigger as asked (checked); the stored one gets its revision at store. */
+  trigger?: TriggerArgs | null;
 }
 
 /** Validates the sources and reads them once (schema, marks, names). Throws a refusal. */
@@ -1836,8 +2053,11 @@ export async function planProbe(
   rt: Runtime,
   args: ProbeArgs,
   now = Date.now(),
+  slug?: string,
 ): Promise<ProbePlan> {
   const s = rt.settings;
+  // AGT-353: a bad trigger (rules, model, skill) refuses the save before anything is read.
+  if (args.trigger && slug) await checkTrigger(rt, slug, args.trigger, undefined);
   gwsBinary.path = expandTilde(s.gwsBinary);
   if (!args.sources?.length) throw new Error("A probe needs at least one source.");
   if (args.sources.length > MAX_SOURCES)
@@ -1892,6 +2112,7 @@ export async function planProbe(
     everyMinutes,
     wakeGapMinutes,
     wakesPerDay,
+    ...(args.trigger !== undefined ? { trigger: args.trigger } : {}),
   };
 }
 
@@ -1966,6 +2187,9 @@ export async function storeProbe(
   p.failures = 0;
   p.retryAt = null;
   p.scopeHash = probeScopeHash(p);
+  // AGT-353: a new trigger revision; the user's scope approval stays only with the same vendor.
+  if (plan.trigger === null) delete p.trigger;
+  else if (plan.trigger) p.trigger = await checkTrigger(rt, slug, plan.trigger, p.trigger);
   p.updatedAt = at;
   lastCheck.set(p.id, now);
   await saveProbes(rt, slug, now);
