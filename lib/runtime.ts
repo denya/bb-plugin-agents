@@ -5098,7 +5098,8 @@ export class Runtime {
   onInteractionPending(thread: ThreadDto, interaction: Interaction): void {
     // B-194: a send or approval check has no business asking for anything.
     // Also by its metadata: a card can come before spawn() returns the id.
-    const meta = (thread as { pluginMetadata?: { role?: unknown } | null }).pluginMetadata;
+    const meta = (thread as { pluginMetadata?: { role?: unknown; agent?: unknown } | null })
+      .pluginMetadata;
     if (verifierThreads.has(thread.id) || meta?.role === "verifier") {
       void this.sdk.threads.interactions
         .resolve({
@@ -5109,7 +5110,14 @@ export class Runtime {
         .catch(() => undefined);
       return;
     }
-    const info = this.roles.get(thread.id);
+    const spawningDesk =
+      thread.originPluginId === this.bb.pluginId &&
+      meta?.role === "front-desk" &&
+      typeof meta.agent === "string" &&
+      this.store.get(meta.agent)
+        ? { role: "front-desk" as const, slug: meta.agent, ref: null }
+        : undefined;
+    const info = this.roles.get(thread.id) ?? spawningDesk;
     if (!info) {
       this.onRoutedThread(thread.id, "interaction", interaction);
       return;
@@ -5119,6 +5127,30 @@ export class Runtime {
       // The plugin's own tools check who may do what
       // themselves; a provider's card for one of them is approved at once.
       if (await this.allowOwnTool(thread.id, interaction)) return;
+      const origin = (interaction as { origin?: { kind?: string } }).origin;
+      const subject = interaction.payload.kind === "approval" ? interaction.payload.subject : null;
+      if (
+        info.role === "front-desk" &&
+        origin?.kind === "provider" &&
+        subject &&
+        (subject.kind === "command" ||
+          subject.kind === "file_change" ||
+          (subject.kind === "tool_use" && !/^agents_[a-z_]+$/.test(subject.tool ?? "")))
+      ) {
+        try {
+          await this.sdk.threads.interactions.resolve({
+            threadId: thread.id,
+            interactionId: interaction.id,
+            resolution: { decision: "deny" },
+          } as never);
+        } catch (error) {
+          this.bb.log.warn(`front-desk approval refusal failed: ${errMessage(error)}`);
+          await this.sdk.threads
+            .stop({ threadId: thread.id })
+            .catch((failure) => this.bb.log.warn(`front-desk stop failed: ${errMessage(failure)}`));
+        }
+        return;
+      }
       if (info.role !== "front-desk") {
         // Not for routed or computer work: their cards keep their own path. Owner
         // 02.12: routine work is treated as the agent's direct work here.
@@ -5154,7 +5186,6 @@ export class Runtime {
       // asked for goes to that agent (it approves technical steps; the
       // question check keeps money, people and privacy the user's). Decided
       // on structure only: a provider approval, not a plugin card.
-      const origin = (interaction as { origin?: { kind?: string } | null }).origin;
       const technical =
         kind === "approval" && origin?.kind !== "plugin" && !cardTooLong(interaction);
       const toAgent = technical ? questionTarget(this, info.slug, task) : null;
