@@ -218,18 +218,23 @@ test("pair, hour and day limits with a fake clock", async () => {
   const go = (to: string, min: number) =>
     ask(rt, "sandbox-a", { agent: to, request: "x" }, { now: t0 + min * 60_000, direct: true });
   for (let i = 0; i < 3; i++) expect(await go("sandbox-b", i)).toEqual({ state: "sent" });
+  // AGT-295 §3.7: over the pair cap the ask merges into the open request.
   expect(await go("sandbox-b", 3)).toMatchObject({
-    refused: expect.stringContaining("3 times in ten minutes"),
+    state: "merged",
+    note: expect.stringContaining("pair 3/3"),
   });
   expect(await go("sandbox-b", 13)).toEqual({ state: "sent" }); // pair window passed; 4 this hour
   expect(await go("sandbox-c", 14)).toEqual({ state: "sent" });
   expect(await go("sandbox-d", 15)).toEqual({ state: "sent" }); // 6 this hour
+  // No open request to that agent: it waits and goes out by itself (one owner line).
   expect(await go("sandbox-e", 16)).toMatchObject({
-    refused: expect.stringContaining("this hour: 6 of 6 used"),
+    state: "deferred",
+    note: expect.stringContaining("hour 6/6"),
   });
-  // Day: keep under the hour limit, reach 20 within the day.
+  expect(rt.store.view("sandbox-a").filter((e) => e.kind === "notice").length).toBe(1);
+  // Day: keep under the hour limit, reach 20 within the day (the deferred one counts).
   let min = 70;
-  let sent = 6;
+  let sent = 7;
   const others = ["sandbox-c", "sandbox-d", "sandbox-e", "sandbox-f", "sandbox-g", "sandbox-h"];
   while (sent < 20) {
     expect(await go(others[sent % others.length] as string, min)).toEqual({ state: "sent" });
@@ -237,11 +242,11 @@ test("pair, hour and day limits with a fake clock", async () => {
     min += 11;
   }
   const capped = await go("sandbox-h", min + 11);
-  const refusal = "refused" in capped ? capped.refused : "";
-  expect(refusal).toContain("today: 20 of 20 used");
-  // Never a silent stall: the agent reports the numbers and names the setting.
-  expect(refusal).toContain("Tell the user now");
-  expect(refusal).toContain("agentAsksPerDay");
+  // Never a refusal and never silent: merged, with the numbers and the setting.
+  expect(capped).toMatchObject({
+    state: "merged",
+    note: expect.stringMatching(/day 20\/20, setting .*agentAsksPerDay/),
+  });
   expect(await go("sandbox-h", 24 * 60 + 200)).toEqual({ state: "sent" });
 });
 
@@ -345,11 +350,23 @@ test("crossing asks and returns never nest two agents' queues", async () => {
   // Both queues still accept writes; every outgoing line is there once.
   await rt.store.run("sandbox-a", async () => undefined);
   await rt.store.run("sandbox-b", async () => undefined);
-  const outs = rt.store
-    .view("sandbox-a")
-    .filter((e) => e.kind === "relay" && e.dir === "out").length;
-  const ins = rt.store.view("sandbox-b").filter((e) => e.kind === "user").length;
-  expect(outs).toBe(ins);
+  // Every request is one outgoing line; it reached the other agent once, unless
+  // it still waits over a cap (AGT-295 §3.7). Merged asks add no request.
+  const outs = new Set(
+    rt.store
+      .view("sandbox-a")
+      .flatMap((e) => (e.kind === "relay" && e.dir === "out" && e.exchange ? [e.exchange] : [])),
+  );
+  const ins = rt.store
+    .view("sandbox-b")
+    .flatMap((e) =>
+      e.kind === "user" && e.sender.kind === "agent" && e.sender.exchange.asker === "sandbox-a"
+        ? [e.sender.exchange.id]
+        : [],
+    );
+  const waiting = rt.store.require("sandbox-a").exchanges.items.filter((i) => i.deferred).length;
+  expect(new Set(ins).size).toBe(outs.size - waiting);
+  expect(ins.every((id) => outs.has(id))).toBe(true);
 });
 
 test("returns survive a crash: kept in the receiver's file, replayed once", async () => {
@@ -882,11 +899,13 @@ test("B-141: failed asks do not count toward the pair cap; the refusal names the
     await drainReturns(rt);
     expect(lastItem()).toMatchObject({ resolution: "done" });
   }
-  // ... and the fourth is refused with the time it becomes possible (09:14 UTC).
-  const r = await go(7);
-  const why = "refused" in r ? r.refused : "";
-  expect(why).toContain("again in 7 min (at 09:14 UTC)");
-  expect(await go(14)).toEqual({ state: "sent" });
+  // ... and the fourth waits and goes out by itself at 09:14 UTC (AGT-295 §3.7);
+  // a later ask merges into it.
+  expect(await go(7)).toMatchObject({
+    state: "deferred",
+    note: expect.stringContaining("at about 09:14 UTC"),
+  });
+  expect(await go(14)).toMatchObject({ state: "merged" });
 });
 
 test("B-141: a question return does not open a new ask; a wake of work started in a return turn does", async () => {
@@ -1003,13 +1022,15 @@ test("pair cap: an agent's named delegate may ask it 20 times in ten minutes, ot
   for (let i = 0; i < 20; i++)
     expect(await go("sandbox-a", "sandbox-b", i)).toEqual({ state: "sent" });
   expect(await go("sandbox-a", "sandbox-b", 30)).toMatchObject({
-    refused: expect.stringContaining("20 times in ten minutes"),
+    state: "merged",
+    note: expect.stringContaining("pair 20/20"),
   });
   // Not a delegate of sandbox-c: the usual 3.
   for (let i = 0; i < 3; i++)
     expect(await go("sandbox-a", "sandbox-c", 40 + i)).toEqual({ state: "sent" });
   expect(await go("sandbox-a", "sandbox-c", 50)).toMatchObject({
-    refused: expect.stringContaining("3 times in ten minutes"),
+    state: "merged",
+    note: expect.stringContaining("pair 3/3"),
   });
 });
 
@@ -1292,9 +1313,15 @@ test("asks in one matter stop at the step cap; the user's message starts afresh"
   expect(items.map((x) => x.steps ?? 1)).toEqual(
     Array.from({ length: ASK_STEPS_MAX }, (_, i) => i + 1),
   );
-  expect(await round(ASK_STEPS_MAX + 1)).toMatchObject({
-    refused: expect.stringContaining(`already taken ${ASK_STEPS_MAX} asks`),
-  });
+  // AGT-295 §3.7: past the step cap the ask waits 30 min, never refused.
+  expect(
+    await ask(
+      rt,
+      "sandbox-a",
+      { agent: "sandbox-b", request: "Ещё шаг?" },
+      { now: t0 + (ASK_STEPS_MAX + 1) * 11 * 60_000 },
+    ),
+  ).toMatchObject({ state: "deferred", note: expect.stringContaining(`steps ${ASK_STEPS_MAX}/`) });
   await userSays(rt, "sandbox-a", "Ещё раз.");
   expect(await round(ASK_STEPS_MAX + 2)).toEqual({ state: "sent" });
   expect(rt.store.require("sandbox-a").exchanges.items.at(-1)?.steps).toBeUndefined();
@@ -1454,7 +1481,7 @@ test("AGT-216: a request quoting the user's message passes the pair cap; agent c
     ).toEqual({ state: "sent" });
   expect(
     await ask(rt, "sandbox-a", { agent: "sandbox-b", request: "x" }, { now: at(1), direct: true }),
-  ).toMatchObject({ refused: expect.stringContaining("3 times in ten minutes") });
+  ).toMatchObject({ state: "merged", note: expect.stringContaining("pair 3/3") });
   // The user tells the agent to send it: it goes.
   const u = await userSays(rt, "sandbox-a", "Отправь этот баг агенту B сейчас.");
   const sent = await ask(rt, "sandbox-a", { agent: "sandbox-b", request: "Баг." }, { now: at(2) });
@@ -1462,14 +1489,18 @@ test("AGT-216: a request quoting the user's message passes the pair cap; agent c
   const item = rt.store.require("sandbox-a").exchanges.items.at(-1);
   expect(item).toMatchObject({ userErrand: u.id, userSource: { entryId: u.id } });
   expect((item?.source?.quote.length ?? 0) <= 1500).toBe(true);
-  // At most 3 such asks to one agent per user message.
-  for (let i = 0; i < 2; i++)
+  // AGT-295 §3.6: more asks from the same user message to that agent update
+  // the one request (keyed by the user's message), never a second one.
+  for (const t of ["Ещё 0.", "Ещё 1.", "Четвёртый."])
     expect(
-      await ask(rt, "sandbox-a", { agent: "sandbox-b", request: `Ещё ${i}.` }, { now: at(2) }),
-    ).toEqual({ state: "sent" });
+      await ask(rt, "sandbox-a", { agent: "sandbox-b", request: t }, { now: at(2) }),
+    ).toMatchObject({ state: "merged" });
   expect(
-    await ask(rt, "sandbox-a", { agent: "sandbox-b", request: "Четвёртый." }, { now: at(2) }),
-  ).toMatchObject({ refused: expect.stringContaining("3 times in ten minutes") });
+    rt.store
+      .require("sandbox-a")
+      .exchanges.items.at(-1)
+      ?.updates?.map((u) => u.text),
+  ).toEqual(["Ещё 0.", "Ещё 1.", "Четвёртый."]);
   // A new user message is a new errand.
   await userSays(rt, "sandbox-a", "И ещё вот это отправь.");
   expect(
@@ -1495,7 +1526,9 @@ test("AGT-216: no bypass from a tainted turn, a turn woken by another agent, or 
   const t0 = Date.now();
   for (let i = 0; i < 3; i++)
     await ask(rt, "sandbox-a", { agent: "sandbox-b", request: `x${i}` }, { now: t0, direct: true });
-  const capped = { refused: expect.stringContaining("3 times in ten minutes") };
+  // AGT-295 §3.7: no bypass, so the ask waits; it never merges into a request
+  // of another origin or taint.
+  const capped = { state: "deferred" };
   // The user's turn after reading another thread: tainted, no bypass.
   await userSays(rt, "sandbox-a", "Отправь.");
   markTainted(rt, "sandbox-a");

@@ -1012,6 +1012,15 @@ export interface ExchangeItem extends RequestCore {
   updates?: { at: string; text: string }[];
   /** AGT-295: pings sent for this request (the next ping's client key). */
   pings?: number;
+  /** AGT-295 §3.2: the replace key of a request without a card (`from>to@origin`). */
+  pingKey?: string;
+  /** AGT-295 §3.6: the message as first composed, for a rebuilt one with the updates. */
+  sentText?: string;
+  /**
+   * AGT-295 §3.7: over a volume cap the request waits here and goes out by
+   * itself at `until` (requestTimers); after 24 h it is returned (cap).
+   */
+  deferred?: { until: number; dueSpan: number; send: unknown };
   /**
    * AGT-209: what came back on this request (answers, results, a return), in
    * full, for `bb agents asks`. The newest REPLIES_KEPT are kept.

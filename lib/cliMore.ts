@@ -1155,8 +1155,8 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
           { worker: found.task },
         );
         if ("refused" in res) throw new PluginCliError(res.refused, { code: "ask_refused" });
-        if (res.state === "merged")
-          return out(options.json, { ok: true, merged: true }, res.note ?? "Merged.");
+        if (res.state !== "sent")
+          return out(options.json, { ok: true, state: res.state }, res.note ?? res.state);
         const id = rt.store
           .require(found.slug)
           .exchanges.items.filter((i) => i.forTask === found.task.ref)

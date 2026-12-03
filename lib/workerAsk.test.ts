@@ -360,8 +360,10 @@ test("a routine run's ask still keeps the cycle and step caps", async () => {
     routine: { id: "rt_y" },
     exchange: { id: "x_full", asker: LEAD, depth: 1, chain: [LEAD, DEV] },
   } as unknown as Partial<Task>);
+  // AGT-295 §3.7: past the cap it waits (never a refusal that makes it re-ask).
   expect(await ask(rt, DEV, { agent: SEC, request: "x" }, { worker: late })).toMatchObject({
-    refused: expect.stringContaining("Stop asking"),
+    state: "deferred",
+    note: expect.stringContaining("steps 99/"),
   });
 });
 

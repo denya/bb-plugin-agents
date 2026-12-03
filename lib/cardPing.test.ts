@@ -2,8 +2,10 @@
 // the card plus one ping; a repeat merges into the open request; a result is a
 // card comment posted by the plugin and one ping back.
 import { afterEach, expect, test } from "bun:test";
+import { readFile } from "node:fs/promises";
 import { type CardIo, setCardIo } from "./cardComment.ts";
-import { ask, drainReturns, returnFor, setReturnScheduler } from "./exchange.ts";
+import { moreCommands } from "./cliMore.ts";
+import { ask, drainReturns, requestTimers, returnFor, setReturnScheduler } from "./exchange.ts";
 import { fakeRuntime } from "./fakes.ts";
 import { newAgentJson } from "./store.ts";
 import type { Task, UserEntry } from "./types.ts";
@@ -61,8 +63,9 @@ async function world(deskDelivery: "sent" | "queued" = "sent") {
         sender: input.sender,
         replyTo: null,
         attachments: [],
-        // A busy desk: the message waits in BB's queue (unread).
+        // A busy desk: the message waits in the plugin's outbox (unread).
         delivery: deskDelivery,
+        ...(deskDelivery === "queued" ? { held: true } : {}),
         queuedMessageId: deskDelivery === "queued" ? `q_${++n}` : null,
         messageSequence: 1,
         intentSeq: 0,
@@ -253,4 +256,93 @@ test("a comment that cannot be posted: one retry, then the whole result with the
   expect(reply?.text).toContain("Full verdict text.");
   expect(reply?.text).toContain("(not posted to the card AGT-295: card gone)");
   expect(rt.store.require(DEV).exchanges.items[0]?.state).toBe("resolved");
+});
+
+// ----- §3.6 asks without a card, §3.7 caps ----------------------------------------
+
+test("5 asks without a card from one task: 1 request, 1 message with the original and 4 updates", async () => {
+  const { rt } = await world("queued");
+  const w = worker(rt, DEV, "t_dev1");
+  const states = [];
+  for (const t of ["Review 0.5.17.", "Addendum 1", "Addendum 2", "Addendum 3", "Final range"])
+    states.push(
+      (await ask(rt, DEV, { agent: SEC, request: t }, { worker: w })) as { state: string },
+    );
+  expect(states.map((x) => x.state)).toEqual(["sent", "merged", "merged", "merged", "merged"]);
+  expect(rt.store.require(DEV).exchanges.items).toHaveLength(1);
+  const inSec = users(rt, SEC);
+  expect(inSec).toHaveLength(1);
+  expect(inSec[0]?.text).toContain("Review 0.5.17.");
+  expect(inSec[0]?.text).toContain("Updates since (newest last):");
+  expect(inSec[0]?.text).toContain("«Final range»");
+  expect(rt.store.require(SEC).tasks.tasks).toHaveLength(0);
+});
+
+test("asks without a card from different tasks stay separate requests", async () => {
+  const { rt } = await world("queued");
+  const a = worker(rt, DEV, "t_a");
+  const b = worker(rt, DEV, "t_b");
+  await ask(rt, DEV, { agent: SEC, request: "A" }, { worker: a });
+  await ask(rt, DEV, { agent: SEC, request: "B" }, { worker: b });
+  expect(rt.store.require(DEV).exchanges.items).toHaveLength(2);
+});
+
+test("a read request: the update goes as one short message; to running work as one held note", async () => {
+  const { rt } = await world("sent");
+  const w = worker(rt, DEV, "t_dev1");
+  await ask(rt, DEV, { agent: SEC, request: "Check X." }, { worker: w });
+  await ask(rt, DEV, { agent: SEC, request: "Also Y." }, { worker: w });
+  expect(users(rt, SEC).at(-1)?.text).toContain("Update from «Dev Team»");
+  const id = rt.store.require(DEV).exchanges.items[0]?.id as string;
+  const sec = worker(rt, SEC, "t_s1", {
+    exchange: { id, asker: DEV, depth: 1, chain: [DEV, SEC] },
+  });
+  await ask(rt, DEV, { agent: SEC, request: "And Z." }, { worker: w });
+  await ask(rt, DEV, { agent: SEC, request: "And W." }, { worker: w });
+  expect(users(rt, SEC)).toHaveLength(2);
+  expect(sec.inbox).toHaveLength(1);
+  expect(sec.inbox?.[0]?.text).toContain("«And W.»");
+});
+
+test("hour cap: a new target waits and goes out by itself, exit 0; an open request takes a merge", async () => {
+  const { rt } = await world("sent");
+  rt.settings.agentAsksPerHour = 2;
+  await rt.store.create(newAgentJson({ slug: "pr-cp", name: "PR" }), "Rules.");
+  const w = worker(rt, DEV, "t_dev1");
+  const w2 = worker(rt, DEV, "t_dev2");
+  const t0 = Date.now();
+  await ask(rt, DEV, { agent: SEC, request: "1" }, { worker: w, now: t0 });
+  await ask(rt, DEV, { agent: SEC, request: "2" }, { worker: w2, now: t0 });
+  // A CLI ask from a third task to PR: over the hour cap, no open request to PR.
+  const w3 = worker(rt, DEV, "t_dev3");
+  const { defineCli } = await import("@get-bb/plugin-sdk");
+  const cli = defineCli({ name: "agents", summary: "t", commands: moreCommands(rt, (x) => x) });
+  const res = await cli.run(["ask", "pr-cp", "Notes", "please"], {
+    signal: new AbortController().signal,
+    threadId: w3.threadId as string,
+  });
+  expect(res.exitCode).toBe(0);
+  expect(res.stdout).toContain("Queued (hour 2/2");
+  expect(users(rt, "pr-cp")).toHaveLength(0);
+  const notices = rt.store.view(DEV).filter((e) => e.kind === "notice");
+  expect(notices).toHaveLength(1);
+  // Another ask to Security from a new task merges into the newest open request.
+  const w4 = worker(rt, DEV, "t_dev4");
+  expect(await ask(rt, DEV, { agent: SEC, request: "3" }, { worker: w4, now: t0 })).toMatchObject({
+    state: "merged",
+    note: expect.stringContaining("hour 3/2"), // the waiting one counts
+  });
+  // An hour later the waiting request goes out by itself, once.
+  await requestTimers(rt, t0 + 3_600_000 + 1000);
+  await requestTimers(rt, t0 + 3_600_000 + 2000);
+  expect(users(rt, "pr-cp")).toHaveLength(1);
+  const toPr = rt.store.require(DEV).exchanges.items.find((i) => i.to === "pr-cp");
+  expect(toPr?.deferred).toBeUndefined();
+  expect(toPr?.state).toBe("sent");
+});
+
+test("no cap text tells an agent to stop", async () => {
+  const src = await readFile(new URL("./exchange.ts", import.meta.url), "utf8");
+  expect(src).not.toContain("Then stop.");
+  expect(src).not.toContain("capRefusal");
 });
