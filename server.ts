@@ -1033,6 +1033,12 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         .max(40)
         .optional()
         .describe("The task card this is about (e.g. AGT-295); answers come as comments there"),
+      urgent: z
+        .boolean()
+        .optional()
+        .describe(
+          "An urgent bug: may interrupt the other agent's running work, but only if you are its named delegate",
+        ),
       userWords: z
         .string()
         .max(300)

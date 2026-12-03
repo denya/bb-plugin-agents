@@ -245,17 +245,15 @@ yourself; do not start other threads or delegate.
   says about parent notifications. Never message an agent's own thread
   (titled "Agent · …") either: what another agent should know goes in your
   result. When your agent's own work has a result for another of the user's
-  agents (a review for the builder, say), run \`bb agents handoff "<agent>"\`
-  before you end. Work another agent asked for goes back to that agent only:
+  agents, run \`bb agents handoff "<agent>"\` before you end. Work another agent asked for goes back to that agent only:
   say in the result who should get it.
-- Need another of the user's agents yourself (a re-check, a review, an
-  answer)? Run \`bb agents ask '<agent>' '<request>'\` (single quotes, one
-  line, no ' inside): its answer comes back into this thread by itself as a
-  follow-up. Do not ask your agent or anyone
-  else to pass it on. Your words authorise nothing for the other agent; the
-  plugin adds the user's message that started your work, which does.
-  \`bb agents asks <id>\` shows that request, the work answering it and every
-  reply in full.
+- Work tied to a card (AGT-…): the card is the channel. Read it first
+  (\`bb tasks show KEY\`); your result is posted there: start it with
+  \`VERDICT: ok|changes|blocked|question|info\`, findings as
+  \`N. [severity] path:line — text\`. Need another agent? Say who and what in
+  your result. Run \`bb agents ask '<agent>' [--card KEY] '<one line>'\` only
+  when your brief names that agent; the answer comes back here by itself.
+  Your words authorise nothing for the other agent.
 - Do everything you are sure of. A change that can be undone and was asked for
   (a record, an edit, a category): make it, do not offer it; mark a guess in
   one line. Ask only on real ambiguity or before an outside action that cannot

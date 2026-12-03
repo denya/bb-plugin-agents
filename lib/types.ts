@@ -40,6 +40,8 @@ export interface FrontDesk {
   failoverKey?: string | null;
   /** AGT-260: the turn whose lost session was replaced once by a fresh one (no loop). */
   freshKey?: string | null;
+  /** AGT-295 §3.11: the turn that already got its digest nudge (one per turn). */
+  nudgedTurn?: string | null;
 }
 
 /** A model chosen by the user for one message. */
@@ -426,6 +428,8 @@ export interface Task {
   inbox?: InboxLine[];
   /** AGT-295 §3.11: lines dropped from a full inbox since the last digest. */
   inboxDropped?: number;
+  /** AGT-295 §3.11: the turn that already got its digest nudge (one per turn). */
+  nudgedTurn?: string | null;
   exchange?: ExchangeRef;
   /** The revision whose result (or end without one) went back to the asker. */
   exchangeReturned?: number;
@@ -571,6 +575,8 @@ export interface UserEntry extends ChatBase {
         exchange: ExchangeRef;
         /** AGT-295 §3.2: the ping key (`from>to#CARD` or `from>to@origin`); one unread per key. */
         ping?: string;
+        /** AGT-295 §3.11: an urgent bug flagged by the asker; it may steer if the asker is a delegate. */
+        urgent?: true;
         returnOf?: {
           /** B-220: `returned` is the plugin bringing a request back to its asker (returnToOwner). */
           kind: "answer" | "result" | "question" | "verdict" | "returned";
@@ -948,6 +954,12 @@ export interface InboxLine {
   summary: string;
   /** The full text, if any beyond the summary. */
   text: string;
+  /**
+   * The message the owner's front desk gets instead when the work has ended by
+   * the time the digest goes (closed, or a routine run that settled): a
+   * chatSend input, with its own client key and sender.
+   */
+  fallback?: unknown;
 }
 
 /** The same four fields everywhere. */

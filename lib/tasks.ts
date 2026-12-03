@@ -822,6 +822,41 @@ const TELL_REPEAT_MS = 2 * 60_000;
 export async function tellTask(
   rt: Runtime,
   slug: string,
+  args: Parameters<typeof tellTaskInner>[2],
+): Promise<{ state: string; note?: string }> {
+  const out = await tellTaskInner(rt, slug, args);
+  const note = steerNotes.get(args);
+  if (!note) return out;
+  steerNotes.delete(args);
+  return { ...out, note: out.note ? `${out.note} ${note}` : note };
+}
+
+const NOT_STEERED =
+  "Queued, not steered: only the user, the asker of this work or an urgent CEO request steers.";
+
+/** AGT-295: the downgrade note of a tellTask call, keyed by its args object. */
+const steerNotes = new WeakMap<object, string>();
+
+/** AGT-295 §3.11: who may steer a running work turn. */
+export function maySteer(rt: Runtime, slug: string, task: Task): boolean {
+  const e = turnEntry(rt, slug);
+  if (!e) return false;
+  if (e.sender.kind === "user") return true;
+  if (e.sender.kind !== "agent" || e.sender.returnOf) return false;
+  const x = e.sender.exchange;
+  // The asker of this work, correcting or stopping it.
+  if (task.exchange && x.asker === task.exchange.asker) return true;
+  // An urgent request of the agent's delegate or super delegate (CEO).
+  if (e.sender.urgent && x.asker !== slug) {
+    const a = rt.store.require(slug).agent;
+    return (a.delegates ?? []).includes(x.asker) || (a.superDelegates ?? []).includes(x.asker);
+  }
+  return false;
+}
+
+async function tellTaskInner(
+  rt: Runtime,
+  slug: string,
   args: {
     ref: string;
     message: string;
@@ -871,6 +906,14 @@ export async function tellTask(
     throw new Error(
       "That is a message in the user's own thread. Send a follow-up with agents_thread_send (the user's Reply routes it there).",
     );
+  // AGT-295 §3.11 (owner 03.12): only the user, the agent that asked for this
+  // work, or an urgent request of the agent's named delegate steers a running
+  // turn; anything else waits for the next turn. Downgraded, never refused.
+  const original = args;
+  if (args.mode === "steer" && !maySteer(rt, slug, task)) {
+    steerNotes.set(original, NOT_STEERED);
+    args = { ...args, mode: "queue" };
+  }
   if (task.state === "closed") throw new Error("That work is closed; start new work instead.");
   if (!task.threadId && task.state !== "queued") {
     // Starting: the brief may already be on its way; a change here would be lost.

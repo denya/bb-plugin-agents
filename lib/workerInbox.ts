@@ -4,7 +4,7 @@
 // the key of a held one replaces it) and sends them as ONE message when the turn
 // ends. The user's own rows in BB's queue are never touched.
 import type { Runtime } from "./runtime.ts";
-import type { InboxLine, Task } from "./types.ts";
+import { type InboxLine, OPEN_STATES, type Task } from "./types.ts";
 
 const short = (t: string, max = 120) => (t.length > max ? `${t.slice(0, max - 1)}…` : t);
 
@@ -86,6 +86,7 @@ export async function workerLine(
   if (workerBusy(task)) {
     holdLine(task, line);
     await rt.store.saveTasks(slug);
+    rt.armDigestNudge?.();
     return "held";
   }
   // Lines still held from a turn whose end was missed go with this one.
@@ -103,21 +104,58 @@ export async function workerLine(
 export async function flushInbox(rt: Runtime, slug: string, task: Task): Promise<void> {
   const lines = task.inbox ?? [];
   if (!lines.length) return;
-  const nameOf = (s: string) => rt.store.get(s)?.agent.name ?? s;
-  const text = digestText(lines, nameOf, task.inboxDropped ?? 0);
-  if (task.threadId && task.state !== "closed") {
-    const { answerWorkQuestion } = await import("./tasks.ts");
-    await answerWorkQuestion(rt, slug, task, text);
-  } else {
-    // The work is gone: nothing is lost, the lines go to the agent's chat.
-    await rt.append(slug, {
-      kind: "notice",
-      level: "info",
-      text: `For the closed work «${short(task.title, 80)}»: ${text}`,
-      eventKey: `inbox:${task.ref}:${lines[lines.length - 1]?.at ?? ""}`,
-    });
-  }
   task.inbox = [];
+  const dropped = task.inboxDropped ?? 0;
   task.inboxDropped = 0;
   await rt.store.saveTasks(slug);
+  // As deliverToWorker: closed work and a routine run that already settled are
+  // not revived; each line goes to the owner's front desk as a real message.
+  const ended =
+    !task.threadId ||
+    task.state === "closed" ||
+    !!task.route ||
+    (!!task.routine && !OPEN_STATES.includes(task.state));
+  if (ended) {
+    for (const l of lines) {
+      if (l.fallback) {
+        await rt
+          .chatSend(slug, l.fallback as Parameters<Runtime["chatSend"]>[1])
+          .catch((e: unknown) => rt.bb.log.warn(`inbox fallback ${task.ref}: ${String(e)}`));
+        continue;
+      }
+      await rt.append(slug, {
+        kind: "notice",
+        level: "info",
+        text: `For the ended work «${short(task.title, 80)}», from «${rt.store.get(l.from)?.agent.name ?? l.from}»: ${short(l.summary, 300)}`,
+        eventKey: `inbox:${task.ref}:${l.key}:${l.at}`,
+      });
+    }
+    return;
+  }
+  const nameOf = (s: string) => rt.store.get(s)?.agent.name ?? s;
+  const { answerWorkQuestion } = await import("./tasks.ts");
+  try {
+    await answerWorkQuestion(rt, slug, task, digestText(lines, nameOf, dropped));
+  } catch (err) {
+    // Not sent (a busy browser, a gone thread): kept for the next try.
+    task.inbox = [...lines, ...(task.inbox ?? [])];
+    task.inboxDropped = dropped;
+    await rt.store.saveTasks(slug);
+    throw err;
+  }
+}
+
+/** Reconcile: held lines of works whose turn end was missed (a reload, a lost event). */
+export async function flushIdleInboxes(rt: Runtime): Promise<void> {
+  for (const slug of rt.store.slugs()) {
+    const tasks = rt.store.get(slug)?.tasks.tasks ?? [];
+    if (!tasks.some((t) => t.inbox?.length && !workerBusy(t))) continue;
+    await rt.store.run(slug, async () => {
+      for (const t of rt.store.require(slug).tasks.tasks)
+        if (t.inbox?.length && !workerBusy(t))
+          await flushInbox(rt, slug, t).catch((e: unknown) =>
+            rt.bb.log.warn(`inbox ${t.ref}: ${String(e)}`),
+          );
+    });
+  }
 }

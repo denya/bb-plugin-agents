@@ -114,7 +114,9 @@ test("a young row in BB's queue is not judged stranded yet", async () => {
   expect(m?.held).toBe(true);
 });
 
-test("the user's message stops a background desk turn and goes before held wakes", async () => {
+// AGT-295 §3.11: never a stop (a running push or release step would die); a
+// steer asks the background turn to end, and the user's message goes next.
+test("the user's message steers a background desk turn to end and goes before held wakes", async () => {
   let status = "active";
   const sent: string[] = [];
   const stops: string[] = [];
@@ -143,14 +145,15 @@ test("the user's message stops a background desk turn and goes before held wakes
     replyTo: null,
     sender: { kind: "user" },
   });
-  expect(stops).toEqual(["thr_fd"]);
-  expect(sent).toEqual([]);
+  expect(stops).toEqual([]);
+  expect(sent).toHaveLength(1);
+  expect(sent[0]).toContain("The user just wrote to you. Finish the current step");
 
-  // The stop lands: the desk settles and the user's message goes first.
+  // The turn ends: the desk settles and the user's message goes first.
   status = "idle";
   rt.onThreadSettled({ id: "thr_fd" } as never);
   await store.run("s", async () => undefined);
-  expect(sent).toEqual(["Ау"]);
+  expect(sent.slice(1)).toEqual(["Ау"]);
   expect(held.wakeDelivery?.held).toBe(true);
 });
 

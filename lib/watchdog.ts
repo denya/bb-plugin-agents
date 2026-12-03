@@ -1,8 +1,8 @@
-import type { EventRowLike } from "./turns.ts";
 // Worker watchdog (B-146): a model-free check of running work, run by the
 // 10-minute reconcile after the events were read (a late result wins). Pure:
 // the runtime reads the thread and the newest event, this decides.
 
+import type { EventRowLike } from "./turns.ts";
 import type { Attempt, RecoveryCause, Task } from "./types.ts";
 
 /** An active turn with no new event row for this long is stalled (E1: 4 of 277,072 gaps ≥ 30 min). */
@@ -193,4 +193,84 @@ export function parkUntil(resetsAtMs: number | null, parks: number, now: number)
   }
   const wait = PARK_UNKNOWN_MS[parks];
   return wait === undefined ? null : now + wait;
+}
+
+// ----- AGT-295 §3.11: the stall nudge (owner 03.12 01:35) --------------------------
+
+/** A thread with a pending digest and no new event row for this long gets one status steer. */
+export const DIGEST_QUIET_MS = 15 * 60_000;
+/** …or whose turn has run this long. */
+export const DIGEST_TURN_MS = 45 * 60_000;
+export const NUDGE_TEXT = (n: number) =>
+  `Status in 2 lines, then finish the current step; ${n} message${n === 1 ? " is" : "s are"} waiting in a digest for your next turn.`;
+
+const PUSH_STEP =
+  /\b(git\s+push|scripts\/release\.sh|release-notify|gh\s+release|(npm|bun)\s+publish|bb\s+plugin\s+publish)\b/;
+
+/** A running command no nudge may interrupt (a push or a release step). */
+export function pushStep(command: string | null | undefined): boolean {
+  return !!command && PUSH_STEP.test(command);
+}
+
+export interface DigestFacts {
+  pending: boolean;
+  /** Newest event row of the thread (ms), if any. */
+  newestAt: number | null;
+  /** The running turn's start (ms) and id, if known. */
+  turnStartedAt: number | null;
+  turnId: string | null;
+  /** The newest command that started and has not completed, if any. */
+  runningCommand: string | null;
+  /** The turn already got its nudge (`nudge:<thread>:<turn>`). */
+  nudged: boolean;
+}
+
+/** Pure: one nudge per turn, never during a push or release step. */
+export function digestNudgeDue(f: DigestFacts, now: number): boolean {
+  if (!f.pending || f.nudged || !f.turnId) return false;
+  if (pushStep(f.runningCommand)) return false;
+  const quiet = f.newestAt !== null && now - f.newestAt >= DIGEST_QUIET_MS;
+  const long = f.turnStartedAt !== null && now - f.turnStartedAt >= DIGEST_TURN_MS;
+  return quiet || long;
+}
+
+const at = (v: unknown): number | null => {
+  if (typeof v === "number") return v;
+  if (typeof v === "string") {
+    const t = Date.parse(v);
+    return Number.isFinite(t) ? t : null;
+  }
+  return null;
+};
+
+/** Facts of the running turn from the newest rows (newest first). Pure. */
+export function turnFacts(
+  rowsDesc: EventRowLike[],
+): Pick<DigestFacts, "newestAt" | "turnStartedAt" | "turnId" | "runningCommand"> {
+  const newestAt = at(rowsDesc[0]?.createdAt);
+  const started = rowsDesc.find((r) => r.type === "turn/started");
+  const ended = rowsDesc.findIndex((r) => r.type === "turn/completed");
+  const startIdx = started ? rowsDesc.indexOf(started) : -1;
+  const open = started && (ended === -1 || ended > startIdx);
+  const done = new Set<string>();
+  let runningCommand: string | null = null;
+  for (const r of rowsDesc) {
+    const item = (r.data as { item?: { id?: string; type?: string; command?: string } } | undefined)
+      ?.item;
+    if (!item?.id) continue;
+    if (r.type === "item/completed") done.add(item.id);
+    else if (
+      r.type === "item/started" &&
+      !done.has(item.id) &&
+      item.type === "commandExecution" &&
+      runningCommand === null
+    )
+      runningCommand = item.command ?? "";
+  }
+  return {
+    newestAt,
+    turnStartedAt: open ? at(started?.createdAt) : null,
+    turnId: open ? (started?.scope?.turnId ?? null) : null,
+    runningCommand,
+  };
 }
