@@ -726,6 +726,8 @@ export interface NoticeEntry extends ChatBase {
   editAt?: string;
   /** B-013 L1, with action "retry-front-desk": the message whose turn this notice is about. */
   retryEntry?: string;
+  /** The retry also needs sign-in, shown in the language of that chat. */
+  loginLanguage?: string;
   /** With action "send-anyway": the kept message (AgentJson.blockedSends). */
   blockedId?: string;
   /** The front-desk approval it announced is over: its turn ended (B-044). */

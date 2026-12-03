@@ -88,7 +88,7 @@ export function deadSession(error: string | null | undefined): "login" | "gone" 
   const e = error ?? "";
   if (/no conversation found with session id/i.test(e)) return "gone";
   if (
-    /not logged in|please run \/login|auth(entication)?[ _]required|not signed in|invalid api key/i.test(
+    /not logged in|please run \/login|auth(entication)?[ _]required|not signed in|invalid api key|failed to authenticate|authentication failed|\b401\s+unauthori[sz]ed/i.test(
       e,
     )
   )

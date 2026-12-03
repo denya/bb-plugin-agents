@@ -1,5 +1,6 @@
 // Optional link to the Agent VM plugin (plugin id "vm"): each agent gets its own browser place,
-// a real Chrome with a persistent profile and a screen the user can watch and take over.
+// its own Chrome profile and a screen the user can watch and take over. The user's browser
+// and its saved logins stay separate; the agent starts with an empty profile.
 // No import in either direction: everything goes through bb.sdk.plugins.callRpc, and a missing or
 // unconfigured VM plugin only means `computer` work is refused with a plain reason.
 import type { BbPluginApi } from "@get-bb/plugin-sdk";

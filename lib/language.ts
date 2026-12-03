@@ -43,6 +43,34 @@ export function conversationLanguage(texts: readonly string[], fallback: string)
   return best;
 }
 
+const CHAT_LABELS = {
+  Russian: {
+    login: "Войдите в аккаунт в настройках BB, затем повторите отправку.",
+    signIn: "Войти снова",
+    retry: "Повторить",
+    quiet: "Нечего сообщить",
+    from: (name: string) => `от ${name}`,
+  },
+  Spanish: {
+    login: "Inicia sesión en los ajustes de BB y vuelve a enviar el mensaje.",
+    signIn: "Volver a iniciar sesión",
+    retry: "Reintentar",
+    quiet: "Nada que comunicar",
+    from: (name: string) => `de ${name}`,
+  },
+  English: {
+    login: "Sign in from BB Settings, then retry your message.",
+    signIn: "Sign in again",
+    retry: "Retry",
+    quiet: "nothing to report",
+    from: (name: string) => `from ${name}`,
+  },
+};
+
+export function chatLabels(language: string) {
+  return CHAT_LABELS[language === "Russian" || language === "Spanish" ? language : "English"];
+}
+
 /** The language a task's result is due in: the latest follow-up's, else the brief's line. */
 export function expectedLanguage(task: { language?: string; brief: string }): string | null {
   if (task.language) return task.language;
