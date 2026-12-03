@@ -512,10 +512,17 @@ export function nextToStart(
   tasks: readonly Task[],
   maxWorkers: number,
   now = Date.now(),
+  probesStopped = false,
 ): Task | null {
   const browserBusy = browserHolder(tasks, null, now) !== null;
   const queued = tasks
-    .filter((t) => (t.state === "queued" || heldFor(t)) && !t.route && !(t.computer && browserBusy))
+    .filter(
+      (t) =>
+        (t.state === "queued" || heldFor(t)) &&
+        !t.route &&
+        !(t.computer && browserBusy) &&
+        !(probesStopped && t.routine?.probe),
+    )
     .sort(
       (a, b) => Number(!!a.routine) - Number(!!b.routine) || a.createdAt.localeCompare(b.createdAt),
     );
@@ -4429,7 +4436,7 @@ export class Runtime {
     for (;;) {
       const max = this.maxWorkersFor(slug);
       if (this.liveCount(slug) >= max) return;
-      const next = nextToStart(record.tasks.tasks, max);
+      const next = nextToStart(record.tasks.tasks, max, Date.now(), this.settings.probesStopped);
       if (!next) return;
       if (heldFor(next)) {
         // Taken off the task first: a failed send is not picked again in this loop.
@@ -4514,6 +4521,14 @@ export class Runtime {
     const kept = personalWs && !fd.threadId ? await accessEnvironment(this, slug) : null;
     // AGT-338 (D-031): the old file's state is read before dispatch.
     const accessPlan = personalWs && !fd.threadId && !kept ? planAccessFor(this, slug) : null;
+    if (task.routine?.probe && this.settings.probesStopped) {
+      this.roles.dropTicket(ticket);
+      task.spawnTicket = null;
+      task.spawnTicketAt = null;
+      enqueue(task);
+      await this.store.saveTasks(slug);
+      return null;
+    }
     try {
       const thread = await this.sdk.threads.spawn({
         projectId: resolved.projectId,

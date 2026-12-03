@@ -1846,15 +1846,19 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
       },
       run: async ({ positionals, options }, ctx) => {
         const slug = needAgent(String(options.agent));
+        const refuse = (): never => {
+          throw new PluginCliError(
+            "Only the user resumes a probe: in their terminal, or on their own message the plugin can prove.",
+            { code: "probe_refused" },
+          );
+        };
+        await refuseFromSpawnedThread(rt, ctx.threadId, refuse);
         if (
           ctx.threadId &&
           pluginThread(rt, ctx.threadId) &&
           !userApprovedChange(rt, ctx.threadId, slug, options["user-words"])
         )
-          throw new PluginCliError(
-            "Only the user resumes a probe: in their terminal, or on their own message the plugin can prove.",
-            { code: "probe_refused" },
-          );
+          refuse();
         const r = await rt.store
           .run(slug, () =>
             setProbePause(rt, slug, positionals.routine.join(" "), false, {
@@ -2002,13 +2006,16 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
       run: async ({ options }, ctx) => {
         if (!rt.setProbesStopped)
           throw new PluginCliError("Not available.", { code: "unavailable" });
+        const refuse = (): never => {
+          throw new PluginCliError(
+            "Only the user starts probes again: in their terminal, the settings page, or on their own message the plugin can prove.",
+            { code: "probe_refused" },
+          );
+        };
+        await refuseFromSpawnedThread(rt, ctx.threadId, refuse);
         if (ctx.threadId && pluginThread(rt, ctx.threadId)) {
           const own = rt.roles.get(ctx.threadId)?.slug;
-          if (!own || !userApprovedChange(rt, ctx.threadId, own, options["user-words"]))
-            throw new PluginCliError(
-              "Only the user starts probes again: in their terminal, the settings page, or on their own message the plugin can prove.",
-              { code: "probe_refused" },
-            );
+          if (!own || !userApprovedChange(rt, ctx.threadId, own, options["user-words"])) refuse();
         }
         await rt.setProbesStopped(false);
         return out(options.json, { ok: true, stopped: false }, "Probes start again from now.");

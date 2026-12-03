@@ -258,6 +258,7 @@ export interface ScoutMark {
 export interface ProbesJson {
   schema: 1;
   probes: Probe[];
+  detachedPauses?: Record<string, NonNullable<Probe["paused"]>>;
 }
 
 const isoZ = z.string().refine((s) => Number.isFinite(Date.parse(s)), "not a time");
@@ -419,7 +420,13 @@ const probeZ = z
   })
   // AGT-353: a key a newer build added is kept, never stripped on save.
   .passthrough();
-const fileZ = z.object({ schema: z.literal(1), probes: z.array(probeZ) });
+const fileZ = z.object({
+  schema: z.literal(1),
+  probes: z.array(probeZ),
+  detachedPauses: z
+    .record(z.string(), z.object({ since: isoZ, by: z.enum(["user", "agent"]) }))
+    .optional(),
+});
 
 export function parseProbesFile(text: string): ProbesJson | null {
   try {
@@ -504,6 +511,12 @@ export async function saveProbes(rt: Runtime, slug: string, now = Date.now()): P
     p.pokes = p.pokes.filter((c) => Date.parse(c) > now - HOUR);
     if (p.seen.length > SEEN_RING) p.seen = p.seen.slice(-SEEN_RING);
     if (p.told && p.told.length > TOLD_RING) p.told = p.told.slice(-TOLD_RING);
+  }
+  if (file.detachedPauses) {
+    for (const id of Object.keys(file.detachedPauses))
+      if (!rt.store.require(slug).routines.routines.some((r) => r.id === id))
+        delete file.detachedPauses[id];
+    if (!Object.keys(file.detachedPauses).length) delete file.detachedPauses;
   }
   await rt.store.saveProbesFile(slug, file);
   lastSaved.set(slug, now);
@@ -1684,10 +1697,14 @@ export async function stopAllProbes(rt: Runtime): Promise<number> {
           .tasks.tasks.filter(
             (t) =>
               !!t.routine?.probe &&
-              (t.state === "queued" || t.state === "starting" || t.state === "running"),
-          );
+              (t.state === "queued" ||
+                t.state === "starting" ||
+                t.state === "running" ||
+                t.state === "needs_you"),
+          )
+          .sort((a, b) => Number(b.state === "queued") - Number(a.state === "queued"));
         for (const t of runs) {
-          await stopTask(rt, slug, t.ref).catch((err) =>
+          await stopTask(rt, slug, t.ref, { keepQueue: true }).catch((err) =>
             rt.bb.log.warn(`stop probe run ${slug}/${t.ref}: ${errMessage(err)}`),
           );
           n += 1;
@@ -1795,7 +1812,10 @@ export async function setProbePause(
   const p = file.probes.find((x) => x.routineId === found.id);
   if (!p) throw new Error(`«${found.title}» has no probe.`);
   if (on) {
-    if (!p.paused) p.paused = { since: iso(now), by: opts.by };
+    if (!p.paused) {
+      p.paused = { since: iso(now), by: opts.by };
+      p.stop ??= { since: p.paused.since, kind: "probe" };
+    }
   } else {
     p.paused = null;
     if (opts.catchUp) p.catchUp = true;
@@ -2163,6 +2183,7 @@ export async function planProbe(
   args: ProbeArgs,
   now = Date.now(),
   slug?: string,
+  routineId?: string,
 ): Promise<ProbePlan> {
   const s = rt.settings;
   // AGT-353: a bad trigger (rules, model, skill) refuses the save before anything is read.
@@ -2201,7 +2222,14 @@ export async function planProbe(
   const max: Record<string, string> = {};
   const names: Record<string, string> = {};
   const seen: string[] = [];
-  for (const src of sources) {
+  const file = slug && routineId ? await loadProbes(rt, slug) : null;
+  const previous = file?.probes.find((p) => p.routineId === routineId);
+  const stopped =
+    s.probesStopped ||
+    (slug && pauseReason(rt, slug)) ||
+    previous?.paused ||
+    (routineId && file?.detachedPauses?.[routineId]);
+  for (const src of stopped ? [] : sources) {
     let read: SourceRead;
     try {
       read = await readSource(
@@ -2281,6 +2309,12 @@ export async function storeProbe(
       createdAt: at,
       updatedAt: at,
     };
+    const paused = file.detachedPauses?.[routineId];
+    if (paused) {
+      p.paused = paused;
+      p.stop = { since: paused.since, kind: "probe" };
+      delete file.detachedPauses?.[routineId];
+    }
     file.probes.push(p);
   }
   // Chats already watched keep their cursor; new ones start at what is there now.
@@ -2290,6 +2324,8 @@ export async function storeProbe(
       const k = chatKey(src, c);
       keep[k] = p.cursor[k] ?? plan.max[k] ?? "0";
     }
+  const stop = probeStopped(rt, slug, p);
+  if (stop && USER_STOPS.has(stop)) p.stop ??= { since: at, kind: stop };
   p.sources = plan.sources;
   p.names = plan.names;
   p.everyMinutes = plan.everyMinutes;
@@ -2315,12 +2351,15 @@ export async function storeProbe(
 /** Removes a routine's probe. Inside the queue. */
 export async function dropProbe(rt: Runtime, slug: string, routineId: string, now = Date.now()) {
   const file = await loadProbes(rt, slug);
-  const before = file.probes.length;
-  file.probes = file.probes.filter((p) => p.routineId !== routineId);
-  if (file.probes.length !== before) {
-    await saveProbes(rt, slug, now);
-    await rt.store.appendLog(slug, `probe removed from routine ${routineId}`);
+  const probe = file.probes.find((p) => p.routineId === routineId);
+  if (!probe) return;
+  if (probe.paused) {
+    file.detachedPauses ??= {};
+    file.detachedPauses[routineId] = probe.paused;
   }
+  file.probes = file.probes.filter((p) => p !== probe);
+  await saveProbes(rt, slug, now);
+  await rt.store.appendLog(slug, `probe removed from routine ${routineId}`);
 }
 
 /** Counts only, for logs and lists: never chat names. */
