@@ -21,6 +21,7 @@ import {
   GMAIL_TEXT_MAX,
   type GwsRunner,
   readGmailTexts,
+  readInboxTexts,
   readTgTexts,
   readWaTexts,
   type SourceText,
@@ -48,7 +49,9 @@ const SKIPPED_MAX = 100;
 
 /** The source a message came from, as approvedScopes names it (account-level). */
 export function sourceScope(s: ProbeSource): string {
-  return s.kind === "gmail" ? "gmail" : `${s.kind === "wa-db" ? "wa" : "tg"}:${s.path}`;
+  if (s.kind === "gmail") return "gmail";
+  if (s.kind === "inbox") return `inbox:${s.name}`;
+  return `${s.kind === "wa-db" ? "wa" : "tg"}:${s.path}`;
 }
 
 /** The source of one fresh key. */
@@ -57,6 +60,7 @@ export function sourceOfKey(p: Probe, key: string): ProbeSource | null {
     if (s.kind === "gmail" && key === "gmail:me") return s;
     if (s.kind === "wa-db" && key.startsWith("wa:")) return s;
     if (s.kind === "tg-archive" && key.startsWith(`tg:${s.path}:`)) return s;
+    if (s.kind === "inbox" && key === `inbox:${s.name}`) return s;
   }
   return null;
 }
@@ -157,7 +161,9 @@ export async function classifyBatch(
           ? await readTgTexts(s, ids, io.sql)
           : s.kind === "wa-db"
             ? await readWaTexts(s, ids, io.sql)
-            : await readGmailTexts(ids, io.gws);
+            : s.kind === "inbox"
+              ? await readInboxTexts(s, ids)
+              : await readGmailTexts(ids, io.gws);
       const byId = new Map(list.map((f) => [f.id, f]));
       for (const r of rows) {
         const f = byId.get(r.id);

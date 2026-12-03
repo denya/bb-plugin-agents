@@ -1,7 +1,7 @@
 // More `bb agents` verbs. Human output shows names and
 // titles, never ids; every verb takes --json.
 
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { cliCommand, PluginCliError } from "@get-bb/plugin-sdk";
 import { ACCESS_KINDS, type AccessKind, entryId } from "./access.ts";
@@ -33,6 +33,7 @@ import {
   workerAsksText,
 } from "./exchange.ts";
 import { houseStatus, statusText } from "./houseStatus.ts";
+import { INBOX_NAME, INBOX_PUSH_MAX_BYTES, pushInbox } from "./inbox.ts";
 import { pairCode, readStats, statsText } from "./metrics.ts";
 import {
   addAgentSkill,
@@ -1699,6 +1700,46 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
         }
       },
     }),
+    "source push": cliCommand({
+      summary:
+        "Push items into an inbox source from an outside script: --file items.jsonl, one {key, text, at?, chat?, from?} per line (AGT-354)",
+      positionals: [{ name: "name", description: "Inbox name (a-z, 0-9, -)", required: true }],
+      options: {
+        file: { type: "string", description: "JSONL file to read (≤ 1 MB)", required: true },
+        json,
+      },
+      run: async ({ positionals, options }, ctx) => {
+        // Pushed items reach a run as data; an agent's own worker never feeds its routines.
+        if (ctx.threadId && pluginThread(rt, ctx.threadId))
+          throw new PluginCliError(
+            "An inbox takes items from outside scripts only (a terminal, cron or launchd), not from an agent's thread.",
+            { code: "source_refused" },
+          );
+        const name = String(positionals.name);
+        if (!INBOX_NAME.test(name))
+          throw new PluginCliError(`"${name}" is not an inbox name: a-z, 0-9 and -, at most 40.`, {
+            code: "usage",
+          });
+        const st = await stat(String(options.file)).catch(() => null);
+        if (!st?.isFile())
+          throw new PluginCliError(`${options.file} is not a file.`, { code: "usage" });
+        if (st.size > INBOX_PUSH_MAX_BYTES)
+          throw new PluginCliError(`A push is at most ${INBOX_PUSH_MAX_BYTES} bytes.`, {
+            code: "usage",
+          });
+        const text = await readFile(String(options.file), "utf8");
+        const r = await inboxLock(() => pushInbox(rt.store.root, name, text, Date.now()));
+        const rejected = r.rejected
+          .slice(0, 10)
+          .map((x) => `line ${x.line}: ${x.why}`)
+          .join("; ");
+        return out(
+          options.json,
+          r,
+          `Inbox «${name}»: ${r.added} added, ${r.duplicate} already there${r.rejected.length ? `, ${r.rejected.length} rejected (${rejected})` : ""}${r.dropped ? `, ${r.dropped} old dropped` : ""}; ${r.total} kept.`,
+        );
+      },
+    }),
     "routine poke": cliCommand({
       summary:
         "Tell a routine's probe that something changed (for an outside script): it starts the run through the probe's guard; reads no data",
@@ -2103,4 +2144,12 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
       },
     }),
   };
+}
+
+/** AGT-354: one inbox write at a time in this process. */
+let inboxChain: Promise<unknown> = Promise.resolve();
+function inboxLock<T>(fn: () => Promise<T>): Promise<T> {
+  const next = inboxChain.then(fn, fn);
+  inboxChain = next.catch(() => undefined);
+  return next;
 }
