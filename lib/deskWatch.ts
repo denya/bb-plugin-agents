@@ -7,7 +7,7 @@
 import type { ThreadRead } from "./watchdog.ts";
 
 /** A message handed to the front desk with no turn started for this long. */
-export const DESK_START_MS = 3 * 60_000;
+export const DESK_START_MS = 2 * 60_000;
 /** A running desk turn with no new event row for this long. */
 export const DESK_STALL_MS = 15 * 60_000;
 
@@ -53,7 +53,15 @@ export function diagnoseDesk(f: DeskTurnFacts): DeskProblem | null {
     return { kind: "missing", minutes: mins(age), status: null };
   const status = f.thread.status;
   if (status === "error") return { kind: "error", minutes: mins(age), status };
-  if (notStarted) return { kind: "not-started", minutes: mins(age), status };
+  if (
+    notStarted ||
+    (f.entry.delivery === "sent" &&
+      !f.awaitingApproval &&
+      status === "idle" &&
+      f.newestRowAt !== null &&
+      f.newestRowAt < sentAt)
+  )
+    return { kind: "not-started", minutes: mins(age), status };
   if (f.entry.delivery !== "sent" || status === "idle" || f.awaitingApproval) return null;
   const quiet = f.newestRowAt === null ? null : f.now - f.newestRowAt;
   if (quiet !== null && quiet >= DESK_STALL_MS)

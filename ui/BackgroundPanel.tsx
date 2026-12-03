@@ -21,6 +21,8 @@ import { elapsed } from "./format.ts";
 import { isNarrow, setBackgroundOpen, setPanelPart } from "./panelState.ts";
 import { AGENT_TAB, errorText, useTasks } from "./shared.ts";
 
+import { useNow } from "./useNow.ts";
+
 // Refreshed by its contract tags (Runtime.signal), not by a refetch here.
 function useRoutines(slug: string) {
   return useRpcQuery({ contract: rpcContract, method: "routines.list", input: { slug } });
@@ -43,16 +45,6 @@ function useLive(slug: string, refs: string[], now: number): Record<string, Live
 export function tokensWords(n: number | null): string {
   if (n === null) return "";
   return n >= 1000 ? `${Math.round(n / 1000)}k tokens` : `${n} tokens`;
-}
-
-/** Re-renders every `ms` so elapsed times and countdowns move. */
-function useNow(ms: number): number {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const id = setInterval(() => setNow(Date.now()), ms);
-    return () => clearInterval(id);
-  }, [ms]);
-  return now;
 }
 
 function Section({
