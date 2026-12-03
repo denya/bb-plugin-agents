@@ -5,7 +5,7 @@ import { readFile, stat } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { cliCommand, PluginCliError } from "@get-bb/plugin-sdk";
 import { ACCESS_KINDS, type AccessKind, entryId } from "./access.ts";
-import { grantAccess, revokeAccess } from "./accessGrant.ts";
+import { grantAccess, grantRecipeAccess, revokeAccess } from "./accessGrant.ts";
 import { accessView, bookOf } from "./accessRuntime.ts";
 import { importAgents, importAgentsText } from "./agentImport.ts";
 import { skillsText } from "./agentSkills.ts";
@@ -829,11 +829,11 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
     }),
     access: cliCommand({
       summary:
-        "An agent's access file (hosts, write dirs, mach services, single MCP tools whose calls then skip the classifier): list · add <host|dir|mach|allow> <value>… · remove <host|dir|mach|allow> <value>…. From an agent's thread only on the user's proven word (their own turn, --user-words or a relay); make the change first in the turn, before reading results or memory.",
+        "An agent's access file (hosts, write dirs, mach services, single MCP tools whose calls then skip the classifier): list · add <host|dir|mach|allow|cli> <value>… · remove <host|dir|mach|allow> <value>…. From an agent's thread only on the user's proven word (their own turn, --user-words or a relay); make the change first in the turn, before reading results or memory.",
       positionals: [
         { name: "slug", description: "Agent slug", required: true },
         { name: "action", description: "list | add | remove", required: false },
-        { name: "kind", description: "host | dir | mach | allow", required: false },
+        { name: "kind", description: "host | dir | mach | allow | cli", required: false },
         { name: "values", description: "Values", required: false, variadic: true },
       ],
       options: {
@@ -892,6 +892,27 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
         );
         const kind = positionals.kind as AccessKind | undefined;
         const values = positionals.values ?? [];
+        if (positionals.kind === "cli") {
+          const [name] = values;
+          if (action !== "add" || !name || values.length !== 1)
+            throw new PluginCliError("Use add cli <gh|wrangler|gws>. Remove access per entry.", {
+              code: "usage",
+            });
+          try {
+            const recipe = await rt.store.run(slug, () =>
+              grantRecipeAccess(
+                rt,
+                slug,
+                name,
+                options.reason ?? "added by the user (CLI recipe)",
+                approval ? (approval.user?.text ?? null) : undefined,
+              ),
+            );
+            return out(options.json, recipe, recipe.line);
+          } catch (error) {
+            throw new PluginCliError((error as Error).message, { code: "access" });
+          }
+        }
         if (!kind || !ACCESS_KINDS.includes(kind) || !values.length)
           throw new PluginCliError(
             "Give a kind (host, dir, mach or allow) and at least one value.",
