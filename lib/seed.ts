@@ -303,7 +303,9 @@ most one table and one visualization.>
 FILES:
 <one path or https link per line, optionally " | short label": only what the user
 asked for or will open (report, document, page), never scripts, raw data, logs
-or intermediate files. Leave FILES: out if there is nothing.>
+or intermediate files. Leave FILES: out if there is nothing. Absolute paths
+outside your workspace are fine here; a file the user must open goes here even
+if the text names it.>
 
 \`question\`: one precise answer needed; write only the question, one short line
 in the task's language with your default option, no table, no preamble.

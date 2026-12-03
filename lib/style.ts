@@ -17,6 +17,9 @@ export const ANSWER_STYLE = `## How to write to the user
   visualization unless they asked for a report.
 - Long material (a full report, raw data) goes into a file; the answer says
   what is in it.
+- A local file or folder: write its full path as plain text in backticks,
+  e.g. \`/Users/…/file.pdf\`, on its own line. Never only a Markdown link to it
+  and never file://: in this chat such links open the browser, not the file.
 - Write in the user's language.
 - No placeholder blocks ([TBD], [pending: …]) and no "needs further work" or
   "requires further investigation". Leave out what was not found; if the user
