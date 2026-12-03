@@ -1,3 +1,5 @@
+import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
+import { basename, isAbsolute } from "node:path";
 import { z } from "zod";
 import type { BatchItem, Decision, EventTrigger } from "./classifier.ts";
 import { sha256 } from "./ids.ts";
@@ -17,9 +19,28 @@ const choice = z.object({
   choice: z.string(),
   probabilities: z.record(z.string(), probability).optional(),
 });
+const tokens = z.number().int().nonnegative();
+const apiUsage = z.object({
+  input_tokens: tokens,
+  input_tokens_details: z
+    .object({ cached_tokens: tokens.optional(), cache_write_tokens: tokens.optional() })
+    .optional(),
+  output_tokens: tokens.optional(),
+  output_tokens_details: z.object({ reasoning_tokens: tokens.optional() }).optional(),
+  total_tokens: tokens.optional(),
+});
+export const decisionUsage = z.object({
+  input: tokens,
+  cached: tokens.optional(),
+  cacheWrite: tokens.optional(),
+  output: tokens.optional(),
+  reasoning: tokens.optional(),
+  total: tokens.optional(),
+});
+export type DecisionUsage = z.infer<typeof decisionUsage>;
 const reply = z.object({
   answers: z.record(z.string(), z.union([binary, choice])),
-  usage: z.object({ input_tokens: z.number().int().nonnegative() }).optional(),
+  usage: apiUsage.optional(),
 });
 
 export interface SystemOne {
@@ -28,6 +49,56 @@ export interface SystemOne {
   key: string;
   threshold: number;
   backend?: "jev" | "openai-decisions";
+}
+
+const keyNames = ["AI_GATEWAY_API_KEY", "VERCEL_AI_GATEWAY_API_KEY"] as const;
+
+function secretFromEnv(
+  names: readonly string[],
+  localSetting?: string,
+  envFile?: string,
+  env: Record<string, string | undefined> = process.env,
+): string | undefined {
+  const local = localSetting?.trim() || names.map((name) => env[name]?.trim()).find(Boolean);
+  if (local) return local;
+  const path = envFile?.trim();
+  if (!path || !isAbsolute(path) || !/^\.env(?:\.[\w.-]+)?$/.test(basename(path))) return;
+  let fd: number | undefined;
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const info = fstatSync(fd);
+    if (!info.isFile() || info.size > 64 * 1024) return;
+    const bytes = Buffer.alloc(info.size);
+    const size = readSync(fd, bytes, 0, bytes.length, 0);
+    for (const name of names) {
+      const match = new RegExp(
+        `^\\s*(?:export[ \t]+)?${name}[ \t]*=[ \t]*(?:"([^"\\r\\n]+)"|'([^'\\r\\n]+)'|([^\\s#]+))`,
+        "m",
+      ).exec(bytes.subarray(0, size).toString("utf8"));
+      const value = (match?.[1] ?? match?.[2] ?? match?.[3])?.trim();
+      if (value) return value;
+    }
+  } catch {
+    // Configured file may be absent or unreadable. Never log any file content.
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
+export function gatewayKey(
+  localSetting?: string,
+  envFile?: string,
+  env?: Record<string, string | undefined>,
+) {
+  return secretFromEnv(keyNames, localSetting, envFile, env);
+}
+
+export function openaiDecisionKey(
+  localSetting?: string,
+  envFile?: string,
+  env?: Record<string, string | undefined>,
+) {
+  return secretFromEnv(["OPENAI_API_KEY"], localSetting, envFile, env);
 }
 
 export function systemOne(settings: Settings, override?: string): SystemOne | null {
@@ -61,10 +132,13 @@ export function decisionTargets(
   backend?: DecisionBackend,
 ): SystemOne[] {
   const preferred = backend ?? settings.decisionMakerBackend ?? "auto";
-  const model = override || settings.decisionMakerModel;
+  const typed = (model: string | undefined) =>
+    model && !/^(?:codex|claude-code)\//.test(model) ? model : undefined;
+  const model =
+    typed(override) || typed(settings.decisionMakerModel) || typed(settings.classifierModel);
   const jev = systemOne(
     settings,
-    model?.startsWith("gpt-") || model?.startsWith("openai/") ? " " : model,
+    model?.startsWith("gpt-") || model?.startsWith("openai/") ? " " : (model ?? " "),
   );
   const openai: SystemOne | null = settings.decisionMakerOpenaiKey
     ? {
@@ -98,7 +172,7 @@ const openAiReply = z.object({
       }),
     ]),
   ),
-  usage: z.object({ input_tokens: z.number().int().nonnegative() }).optional(),
+  usage: apiUsage.optional(),
 });
 
 function normalizeOpenAi(body: unknown, onlyItem: boolean): unknown {
@@ -131,7 +205,18 @@ function normalizeOpenAi(body: unknown, onlyItem: boolean): unknown {
 }
 
 type Outcome =
-  | { decision: Decision; probability: number; inputTokens?: number; ms: number }
+  | {
+      wake: boolean;
+      reason: string;
+      evidence: Decision["evidence"];
+      confidence: number;
+      probability: number;
+      ruleScores: { rule: number; p: number }[];
+      backend: "jev" | "openai-decisions";
+      model: string;
+      usage?: DecisionUsage;
+      ms: number;
+    }
   | { failure: string; ms: number };
 
 export async function decideSystemOne(
@@ -245,13 +330,10 @@ export async function decideSystemOne(
     Object.keys(evidence.probabilities ?? {}).some((id) => !Object.hasOwn(criteria, id))
   )
     return fail("missing or invalid decision answer");
-  const facts = matched
-    .flatMap((answer, index) =>
-      answer?.type === "noul" && answer.noul >= target.threshold
-        ? [{ rule: index + 1, p: answer.noul }]
-        : [],
-    )
-    .sort((a, b) => b.p - a.p);
+  const ruleScores = matched.flatMap((answer, index) =>
+    answer?.type === "noul" ? [{ rule: index + 1, p: answer.noul }] : [],
+  );
+  const facts = ruleScores.filter(({ p }) => p >= target.threshold).sort((a, b) => b.p - a.p);
   const why =
     facts.map(({ rule, p }) => `rule ${rule}: ${p.toFixed(2)}`).join("; ") ||
     `no rule met the threshold (wake ${wake.noul.toFixed(2)})`;
@@ -264,19 +346,32 @@ export async function decideSystemOne(
     : [evidence.choice];
   if (run && (!strongest || !ids.length)) return fail("decision to run lacks supporting evidence");
   return {
-    decision: {
-      decision: run ? "run" : "skip",
-      evidence:
-        run && strongest
-          ? ids.slice(0, 20).flatMap((id) => {
-              const item = items[Number(id.slice(1)) - 1];
-              return item ? [{ key: item.key, rule: strongest.rule }] : [];
-            })
-          : [],
-      why,
-    },
+    reason: why,
+    evidence:
+      run && strongest
+        ? ids.slice(0, 20).flatMap((id) => {
+            const item = items[Number(id.slice(1)) - 1];
+            return item ? [{ key: item.key, rule: strongest.rule }] : [];
+          })
+        : [],
+    wake: run,
+    confidence: Math.max(wake.noul, 1 - wake.noul),
     probability: wake.noul,
-    ...(usage ? { inputTokens: usage.input_tokens } : {}),
+    ruleScores,
+    backend: openai ? "openai-decisions" : "jev",
+    model: target.model,
+    ...(usage
+      ? {
+          usage: {
+            input: usage.input_tokens,
+            cached: usage.input_tokens_details?.cached_tokens,
+            cacheWrite: usage.input_tokens_details?.cache_write_tokens,
+            output: usage.output_tokens,
+            reasoning: usage.output_tokens_details?.reasoning_tokens,
+            total: usage.total_tokens,
+          },
+        }
+      : {}),
     ms: Date.now() - start,
   };
 }

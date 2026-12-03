@@ -2047,7 +2047,7 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
       options: { json },
       run: async ({ positionals, options }) => {
         const slugs = positionals.slug ? [needAgent(positionals.slug)] : rt.store.slugs();
-        const rows: Array<Record<string, unknown>> = [];
+        const rows = [];
         for (const slug of slugs) {
           await loadProbes(rt, slug).catch(() => null);
           for (const p of cachedProbes(rt, slug)?.probes ?? []) {
@@ -2059,10 +2059,18 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
         const text =
           (rt.settings.probesStopped ? "All probes are STOPPED (plugin setting).\n" : "") +
           (rows
-            .map(
-              (r) =>
-                `${r.agent} · «${r.title}» · ${r.state}${(r.last as { checkAt?: string }).checkAt ? ` · last check ${(r.last as { checkAt?: string }).checkAt}` : ""}${r.gap ? ` · ${(r.gap as { count: number }).count} not read while stopped` : ""}`,
-            )
+            .map((r) => {
+              const verdict = r.last.verdict;
+              const sources = r.sources.map((s) => `${s.kind} ${s.delivery}`).join(", ");
+              return (
+                `${r.agent} · «${r.title}» · ${r.state} · ${sources}` +
+                (r.last.checkAt ? ` · last check ${r.last.checkAt}` : "") +
+                (verdict
+                  ? ` · classifier ${verdict.model}: ${verdict.decision} (${verdict.why})`
+                  : "") +
+                (r.gap ? ` · ${r.gap.count} not read while stopped` : "")
+              );
+            })
             .join("\n") || "No probes.");
         return out(
           options.json,

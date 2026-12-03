@@ -33,7 +33,8 @@ import {
   userApprovedChange,
   userCommandBehind,
 } from "./lib/cliMore.ts";
-import { runClock } from "./lib/clock.ts";
+import { runClock, untilAborted } from "./lib/clock.ts";
+import { gatewayKey, openaiDecisionKey } from "./lib/decisionMaker.ts";
 import { deleteAgent, restoreAgent } from "./lib/deepArchive.ts";
 import { doctorFacts, doctorFix, doctorText, pluginVersion } from "./lib/doctor.ts";
 import { ask, drainReturns, requestTimers } from "./lib/exchange.ts";
@@ -394,7 +395,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     },
     decisionMakerBackend: {
       type: "select",
-      label: "Probe decision maker backend",
+      label: "Probe classifier backend",
       options: ["auto", "jev", "openai-decisions", "bb-thread"],
       default: "auto",
     },
@@ -403,16 +404,30 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       label: "Probe decision maker OpenAI key",
       secret: true,
     },
+    decisionMakerOpenaiEnvFile: {
+      type: "string",
+      label: "Probe classifier OpenAI env file",
+      description:
+        "Optional absolute .env path used when the secret setting and server environment have no OpenAI key.",
+      default: "",
+    },
     decisionMakerModel: {
       type: "string",
-      label: "Probe decision maker model",
+      label: "Probe classifier model",
       description: "Empty selects Jev when an approved backend is configured.",
       default: "",
     },
     decisionMakerGatewayKey: {
       type: "string",
-      label: "Probe decision maker Vercel AI Gateway key",
+      label: "Probe classifier Vercel AI Gateway key",
       secret: true,
+    },
+    decisionMakerGatewayEnvFile: {
+      type: "string",
+      label: "Probe classifier Gateway env file",
+      description:
+        "Optional absolute .env path used when the secret setting and server environment have no Gateway key. Only the Gateway key is read from the file.",
+      default: "",
     },
     decisionMakerTypesafeKey: {
       type: "string",
@@ -427,17 +442,21 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     },
     classifierModel: {
       type: "string",
-      label: "Classifier: provider/model",
+      label: "Legacy BB classifier: provider/model",
       description:
         "codex or claude-code only. Messages go to this model's vendor only for the sources you approved (bb agents probe approve).",
-      default: "codex/gpt-6-luna",
     },
     classifierFallback: {
       type: "string",
-      label: "Classifier: fallback provider/model",
+      label: "Legacy BB classifier: fallback provider/model",
       description:
         "Tried once when the classifier's model fails, only if it is the same provider (your approval is per vendor).",
-      default: "claude-code/claude-haiku-5-5",
+    },
+    decisionMakerCallsPerRoutineHour: {
+      type: "number",
+      label: "Classifier calls per routine in one hour",
+      default: 20,
+      experimental_schema: z.number().int().min(0).max(2000),
     },
     classifierCallsPerAgentDay: {
       type: "number",
@@ -593,13 +612,28 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       ? String(v.classifierMode ?? (v as Record<string, unknown>).scoutMode)
       : "shadow") as "off" | "shadow" | "on",
     decisionMakerBackend: v.decisionMakerBackend as Settings["decisionMakerBackend"],
-    decisionMakerOpenaiKey: String(v.decisionMakerOpenaiKey ?? "").trim(),
+    decisionMakerOpenaiKey:
+      openaiDecisionKey(
+        String(v.decisionMakerOpenaiKey ?? ""),
+        String(v.decisionMakerOpenaiEnvFile ?? ""),
+      ) ?? "",
     decisionMakerModel: String(v.decisionMakerModel ?? "").trim(),
-    decisionMakerGatewayKey: String(v.decisionMakerGatewayKey ?? "").trim(),
+    decisionMakerGatewayKey:
+      gatewayKey(
+        String(v.decisionMakerGatewayKey ?? ""),
+        String(v.decisionMakerGatewayEnvFile ?? ""),
+      ) ?? "",
     decisionMakerTypesafeKey: String(v.decisionMakerTypesafeKey ?? "").trim(),
     decisionMakerThreshold: Number(v.decisionMakerThreshold ?? 0.5),
-    classifierModel: String(v.classifierModel ?? "codex/gpt-6-luna").trim(),
-    classifierFallback: String(v.classifierFallback ?? "claude-code/claude-haiku-5-5").trim(),
+    classifierModel:
+      String(v.classifierModel ?? "").trim() === "codex/gpt-6-luna"
+        ? ""
+        : String(v.classifierModel ?? "").trim(),
+    classifierFallback:
+      String(v.classifierFallback ?? "").trim() === "claude-code/claude-haiku-5-5"
+        ? ""
+        : String(v.classifierFallback ?? "").trim(),
+    decisionMakerCallsPerRoutineHour: Number(v.decisionMakerCallsPerRoutineHour ?? 20),
     classifierCallsPerAgentDay: Number(
       v.classifierCallsPerAgentDay ?? (v as Record<string, unknown>).scoutPerAgentDay ?? 200,
     ),
@@ -2582,8 +2616,10 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
   bb.background.service("routines", {
     // AGT-264: returns at once when BB stops the service (reload, disable), even mid-sweep,
     // so the 5 s teardown never leaves the plugin degraded.
-    start: (signal) =>
-      runClock(
+    start: async (signal) => {
+      await untilAborted(sweepProbes(rt, Date.now(), true, true), signal);
+      if (signal.aborted) return;
+      await runClock(
         signal,
         20_000,
         [
@@ -2591,7 +2627,8 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
           ["probes", () => sweepProbes(rt, Date.now(), true)],
         ],
         (name, err) => bb.log.warn(`${name} sweep: ${errMessage(err)}`),
-      ),
+      );
+    },
   });
 
   let disposed = false;
