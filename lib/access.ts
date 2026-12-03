@@ -351,6 +351,34 @@ export interface AccessBook {
   grants: AccessGrant[];
   /** Last bytes the plugin saw or wrote: the source of a copy when the folder is gone. */
   snapshot?: string | null;
+  /** AGT-338 (D-031): the last move of the agent's folder and how its file followed. */
+  lastMove?: AccessMoveRecord | null;
+}
+
+/**
+ * AGT-338 (D-031): how the access file follows the agent into a new folder, decided
+ * from the old file's state before the thread is spawned.
+ * - copy: the old file is readable (or bad JSON): a byte-equal copy, as before;
+ * - snapshot: the old file is missing or unreadable, the plugin has its last copy;
+ * - fresh: missing and no copy: nothing is written, plugin start's defaults follow;
+ * - held: unreadable and no copy: the agent keeps its old folder, nothing written.
+ * An unreadable old file is never read around, replaced or deleted (R10).
+ */
+export type AccessMove = "copy" | "snapshot" | "fresh" | "held";
+
+export interface AccessMoveRecord {
+  from: string;
+  to: string;
+  how: AccessMove;
+  why?: string;
+  at: string;
+}
+
+/** AGT-338: pure. The plan for the old file's state and whether the book has a snapshot. */
+export function planAccessMove(old: FileState, snapshot: string | null | undefined): AccessMove {
+  if (old.status === "ok" || old.status === "invalid") return "copy";
+  if (snapshot) return "snapshot";
+  return old.status === "missing" ? "fresh" : "held";
 }
 
 export const bookPath = (agentsRoot: string, slug: string): string =>
@@ -363,9 +391,13 @@ export function readBook(file: string): AccessBook {
       offeredDefaults: Array.isArray(j.offeredDefaults) ? j.offeredDefaults : [],
       grants: Array.isArray(j.grants) ? j.grants : [],
       snapshot: typeof j.snapshot === "string" ? j.snapshot : null,
+      lastMove:
+        j.lastMove && typeof j.lastMove === "object" && typeof j.lastMove.how === "string"
+          ? j.lastMove
+          : null,
     };
   } catch {
-    return { offeredDefaults: [], grants: [], snapshot: null };
+    return { offeredDefaults: [], grants: [], snapshot: null, lastMove: null };
   }
 }
 

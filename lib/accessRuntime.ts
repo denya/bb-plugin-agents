@@ -10,9 +10,11 @@ import { dirname } from "node:path";
 import {
   type AccessBook,
   type AccessEntry,
+  type AccessMove,
   accessFilePath,
   bookPath,
   copyAccessFile,
+  planAccessMove,
   readAccessFile,
   readBook,
   syncDefaults,
@@ -71,15 +73,41 @@ export function syncAccess(rt: Runtime, slug: string): WriteResult | null {
   return res;
 }
 
+/** AGT-338: a plan made before the spawn, from the old file's state at that time. */
+export interface AccessPlan {
+  how: AccessMove;
+  why?: string;
+}
+
+/**
+ * AGT-338 (D-031): read before `threads.spawn` when the agent's folder cannot be
+ * reused: how its file will follow into the new folder. Null when there is no folder.
+ */
+export function planAccessFor(rt: Runtime, slug: string): AccessPlan | null {
+  const f = accessFolderOf(rt, slug);
+  if (!f) return null;
+  const old = readAccessFile(accessFilePath(f.path));
+  const how = planAccessMove(old, bookOf(rt, slug).book.snapshot);
+  return old.status === "unreadable" ? { how, why: old.why } : { how };
+}
+
 /**
  * After a personal-workspace thread of the agent started: the first one fixes the
- * agent's folder; one that landed in another folder (its environment was gone) gets a
- * byte-equal copy of the file and becomes the agent's folder.
+ * agent's folder; one that landed in another folder (its environment was gone) gets
+ * its file by the plan made before the spawn (AGT-338): a byte-equal copy, the
+ * plugin's last snapshot, nothing (defaults follow), or, when the old file is
+ * unreadable and there is no snapshot, the agent keeps its old folder (held) and
+ * plans again at the next launch. The old file is never touched.
+ *
+ * Known limits (D-031): the snapshot is refreshed on plugin start and on grants, so
+ * rules the user added by hand after that are not in it; BB creates the new folder
+ * only at spawn, so the file lands right after dispatch (as for the copy, D-027).
  */
 export async function settleAccessFolder(
   rt: Runtime,
   slug: string,
   threadId: string,
+  plan?: AccessPlan | null,
 ): Promise<WriteResult | null> {
   try {
     const record = rt.store.get(slug);
@@ -94,24 +122,42 @@ export async function settleAccessFolder(
     if (!env?.path) return null;
     const next: AccessFolder = { environmentId: t.environmentId, path: env.path };
     if (prev) {
-      // AGT-331 v3.3: an unreadable old file is not copied, nor replaced by the snapshot.
-      const old = readAccessFile(accessFilePath(prev.path));
-      const copied =
-        old.status !== "unreadable" && copyAccessFile(accessFilePath(prev.path), next.path);
-      if (
-        !copied &&
-        old.status !== "unreadable" &&
-        readAccessFile(accessFilePath(next.path)).status === "missing"
-      ) {
-        // The old folder is gone too: the last bytes the plugin saw.
-        const { book } = bookOf(rt, slug);
-        if (book.snapshot) {
-          const dest = accessFilePath(next.path);
-          mkdirSync(dirname(dest), { recursive: true });
-          writeFileSync(dest, book.snapshot, { mode: 0o600, flag: "wx" });
-        }
+      const p = plan ?? planAccessFor(rt, slug) ?? { how: "fresh" as const };
+      const from = accessFilePath(prev.path);
+      const to = accessFilePath(next.path);
+      const { file: bf, book } = bookOf(rt, slug);
+      const record_ = (how: AccessMove, why?: string) => {
+        book.lastMove = {
+          from,
+          to,
+          how,
+          ...(why ? { why } : {}),
+          at: new Date().toISOString(),
+        };
+        writeBook(bf, book);
+      };
+      if (p.how === "held") {
+        record_("held", p.why);
+        rt.bb.log.warn(
+          `access: ${slug} held: ${from} unreadable (${p.why ?? "error"}), no snapshot; the agent keeps its folder, the new one runs without the file`,
+        );
+        return null;
       }
-      rt.bb.log.info(`access: ${slug} moved to a new folder; file copied`);
+      let how: AccessMove = p.how;
+      if (how === "copy" && !copyAccessFile(from, next.path))
+        how = book.snapshot ? "snapshot" : "fresh";
+      if (how === "snapshot" && book.snapshot && readAccessFile(to).status === "missing") {
+        mkdirSync(dirname(to), { recursive: true });
+        writeFileSync(to, book.snapshot, { mode: 0o600, flag: "wx" });
+      } else if (how === "snapshot") how = "fresh";
+      record_(how, p.why);
+      rt.bb.log.info(
+        how === "copy"
+          ? `access: ${slug} moved to a new folder; file copied`
+          : how === "snapshot"
+            ? `access: ${slug} moved to a new folder; restored from snapshot${p.why ? ` (${from} unreadable: ${p.why})` : ""}`
+            : `access: ${slug} moved to a new folder; no file to carry, defaults follow`,
+      );
     }
     record.agent.accessFolder = next;
     await rt.store.saveAgent(slug);

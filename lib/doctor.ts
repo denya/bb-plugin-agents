@@ -10,7 +10,7 @@ import { access, cp, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { accessView, syncAccess } from "./accessRuntime.ts";
+import { accessView, bookOf, syncAccess } from "./accessRuntime.ts";
 import { saveBindingsQueued } from "./bindings.ts";
 import { DESK_START_MS, deadSession } from "./deskWatch.ts";
 import { hookLeftovers, removeCommand, removeHookEntry } from "./hookCleanup.ts";
@@ -84,6 +84,8 @@ export interface DoctorFacts {
     /** AGT-331 v3.3: files there but not readable (path redacted, error code). */
     unreadable?: number;
     unreadableFiles?: { path: string; why: string }[];
+    /** AGT-338: agents whose last folder move used the snapshot or was held. */
+    moves?: { agent: string; how: "snapshot" | "held"; from: string; why?: string }[];
   };
   logTail: string[];
 }
@@ -210,6 +212,13 @@ export function doctorText(f: DoctorFacts): string {
     );
     for (const u of f.access.unreadableFiles ?? [])
       out.push(`  unreadable: ${u.path} (${u.why}); left as is, never replaced`);
+    // AGT-338 (D-031): how the last folder move carried the file.
+    for (const m of f.access.moves ?? [])
+      out.push(
+        m.how === "snapshot"
+          ? `  ${m.agent} access restored from the plugin's last copy; hand edits to ${m.from} after that copy are not in it; ${m.from} left as is`
+          : `  ${m.agent} access held: new folders run without this file until ${m.from} is readable${m.why ? ` (${m.why})` : ""}; fix: make it readable or remove it`,
+      );
   }
   out.push("");
   out.push(`Recent plugin warnings (${f.logTail.length}):`);
@@ -371,11 +380,20 @@ export async function doctorFacts(
     noFolder: 0,
     unreadable: 0,
     unreadableFiles: [] as { path: string; why: string }[],
+    moves: [] as { agent: string; how: "snapshot" | "held"; from: string; why?: string }[],
   };
   for (const slug of rt.store.slugs()) {
     const a = rt.store.get(slug)?.agent;
     if (!a || a.archivedAt || a.deletedAt) continue;
     const v = accessView(rt, slug);
+    const mv = bookOf(rt, slug).book.lastMove;
+    if (mv && (mv.how === "snapshot" || mv.how === "held"))
+      accessCounts.moves.push({
+        agent: `A${accessCounts.moves.length + 1}`,
+        how: mv.how,
+        from: redact(mv.from, home),
+        ...(mv.why ? { why: mv.why } : {}),
+      });
     if (v.state === "ok") accessCounts.ok += 1;
     else if (v.state === "missing") accessCounts.missing += 1;
     else if (v.state === "invalid") accessCounts.invalid += 1;

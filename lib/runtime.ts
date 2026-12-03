@@ -7,7 +7,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
-import { accessEnvironment, settleAccessFolder } from "./accessRuntime.ts";
+import { accessEnvironment, planAccessFor, settleAccessFolder } from "./accessRuntime.ts";
 import { skillsBlock } from "./agentSkills.ts";
 import { addArtifactsFromEntry } from "./artifacts.ts";
 import { agePendingAsk } from "./ask.ts";
@@ -1993,6 +1993,8 @@ export class Runtime {
     const fit = await spawnModeFor(this, desk.provider, desk.model, this.deskMode(desk.provider));
     // AGT-331: a replacement desk keeps the agent's folder (and its access file).
     const kept = await accessEnvironment(this, slug);
+    // AGT-338 (D-031): the old file's state is read before dispatch.
+    const accessPlan = kept ? null : planAccessFor(this, slug);
     try {
       const thread = await this.sdk.threads.spawn({
         projectId: this.personalProjectId as string,
@@ -2013,8 +2015,9 @@ export class Runtime {
         pluginMetadata: { ticket, role: "front-desk", agent: slug },
         input: items,
       });
+      // Synchronous: the thread's events find their desk; then the file, before any other await.
       this.attachFrontDesk(slug, thread.id);
-      await settleAccessFolder(this, slug, thread.id);
+      await settleAccessFolder(this, slug, thread.id, accessPlan);
       this.metric(slug, { kind: "start", role: "front-desk" });
       this.awaiting.set(slug, Date.now());
       await this.store.saveAgent(slug);
@@ -4449,6 +4452,8 @@ export class Runtime {
     const personalWs =
       (resolved.environment as { workspace?: { type?: string } }).workspace?.type === "personal";
     const kept = personalWs && !fd.threadId ? await accessEnvironment(this, slug) : null;
+    // AGT-338 (D-031): the old file's state is read before dispatch.
+    const accessPlan = personalWs && !fd.threadId && !kept ? planAccessFor(this, slug) : null;
     try {
       const thread = await this.sdk.threads.spawn({
         projectId: resolved.projectId,
@@ -4476,6 +4481,8 @@ export class Runtime {
         pluginMetadata: { ticket, role: "worker", agent: slug, task: task.ref },
         input: resolved.input,
       });
+      // AGT-338: the new folder gets its file before any other await.
+      if (personalWs && !fd.threadId) await settleAccessFolder(this, slug, thread.id, accessPlan);
       if (!task.section && this.settings.showWorkerThreads)
         await rememberRevealed(this, thread.id).catch((e) =>
           this.bb.log.warn(`remember shown worker: ${errMessage(e)}`),
@@ -4485,7 +4492,6 @@ export class Runtime {
           this.bb.log.warn(`vm bind failed: ${errMessage(e)}`),
         );
       await this.attachWorker(slug, task, thread.id);
-      if (personalWs && !fd.threadId) await settleAccessFolder(this, slug, thread.id);
       this.metric(slug, { kind: "start", role: "worker", matter: !!task.matter });
       return null;
     } catch (err) {
