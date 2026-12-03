@@ -1,7 +1,8 @@
 // Typed probe sources: read-only checks of local message stores, no model.
 // Every query is built here from validated fields (ids, numbers); nothing an
 // agent writes reaches SQL. A probe reads ids, row numbers and dates, never text;
-// the one exception is readTgTexts, for the classifier (AGT-353), and nothing of it is stored.
+// the exception is the text readers for the classifier (AGT-353/354), and nothing
+// of it is stored. The `inbox` slot (lib/inbox.ts) holds what an outside script pushed.
 //
 // SQLite is read through the system `sqlite3` binary in read-only mode with a
 // 2 s limit: the plugin process opens no foreign database itself, and a slow
@@ -13,6 +14,7 @@ import { realpath, stat } from "node:fs/promises";
 import { connect } from "node:net";
 import { homedir } from "node:os";
 import { basename, resolve } from "node:path";
+import { INBOX_NAME, readInbox } from "./inbox.ts";
 
 /** A WhatsApp MCP message store (messages.db), watched chats by JID. */
 export interface WaSource {
@@ -48,7 +50,19 @@ export interface GmailSource {
   terms: string[];
 }
 
-export type ProbeSource = WaSource | TgSource | GmailSource;
+/**
+ * AGT-354: items an outside script pushed (`bb agents source push <name>`),
+ * kept under the agents root; the cursor is the item's sequence number.
+ */
+export interface InboxSource {
+  kind: "inbox";
+  name: string;
+}
+
+export type ProbeSource = WaSource | TgSource | GmailSource | InboxSource;
+
+/** Where inbox files live (the agents root); set by the clock and the store. */
+export const inboxRoot = { path: "" };
 
 export const MAX_SOURCES = 3;
 export const MAX_CHATS = 20;
@@ -70,11 +84,23 @@ export const MAX_TERMS = 10;
 export const GMAIL_KEY = "gmail:me";
 
 export const sourceName = (s: ProbeSource) =>
-  s.kind === "wa-db" ? "WhatsApp" : s.kind === "tg-archive" ? "Telegram" : "Gmail";
+  s.kind === "wa-db"
+    ? "WhatsApp"
+    : s.kind === "tg-archive"
+      ? "Telegram"
+      : s.kind === "inbox"
+        ? "Inbox"
+        : "Gmail";
 
 /** The watched chats of a source (Gmail: the one mailbox). */
 export function chatsOf(s: ProbeSource): string[] {
-  return s.kind === "wa-db" ? s.jids : s.kind === "tg-archive" ? s.chatIds : ["me"];
+  return s.kind === "wa-db"
+    ? s.jids
+    : s.kind === "tg-archive"
+      ? s.chatIds
+      : s.kind === "inbox"
+        ? [s.name]
+        : ["me"];
 }
 
 /** The cursor key of one watched chat. */
@@ -83,7 +109,9 @@ export function chatKey(s: ProbeSource, chat: string): string {
     ? `wa:${chat}`
     : s.kind === "tg-archive"
       ? `tg:${s.path}:${chat}`
-      : GMAIL_KEY;
+      : s.kind === "inbox"
+        ? `inbox:${s.name}`
+        : GMAIL_KEY;
 }
 
 export function expandTilde(p: string): string {
@@ -122,9 +150,16 @@ export function checkSource(
     from?: string[] | undefined;
     terms?: string[] | undefined;
     includeOwner?: boolean | undefined;
+    name?: string | undefined;
   },
   settings: SourceSettings,
 ): ProbeSource | string {
+  if (raw.kind === "inbox") {
+    const name = String(raw.name ?? "").trim();
+    if (!INBOX_NAME.test(name))
+      return "An inbox source needs a name: a-z, 0-9 and -, at most 40 (the name a script pushes to).";
+    return { kind: "inbox", name };
+  }
   if (raw.kind === "gmail") {
     const from = [
       ...new Set((raw.from ?? []).map((f) => String(f).trim().toLowerCase()).filter(Boolean)),
@@ -190,7 +225,7 @@ export function checkSource(
       ...(raw.includeOwner === true ? { includeOwner: true as const } : {}),
     };
   }
-  return `Unknown probe source "${raw.kind}": wa-db, tg-archive or gmail.`;
+  return `Unknown probe source "${raw.kind}": wa-db, tg-archive, gmail or inbox.`;
 }
 
 // ----- sqlite --------------------------------------------------------------
@@ -451,6 +486,7 @@ export function readSource(
   gws: GwsRunner = gwsJson,
 ): Promise<SourceRead> {
   if (s.kind === "gmail") return readGmail(s, st, now, gws);
+  if (s.kind === "inbox") return readInboxSource(s, st);
   return s.kind === "wa-db" ? readWa(s, st, now, sql) : readTg(s, st, now, sql);
 }
 
@@ -462,6 +498,10 @@ export async function chatNames(
   const out: Record<string, string> = {};
   if (s.kind === "gmail") {
     out.me = "Gmail";
+    return out;
+  }
+  if (s.kind === "inbox") {
+    out[s.name] = `inbox ${s.name}`;
     return out;
   }
   if (s.kind === "wa-db") {
@@ -894,4 +934,42 @@ export async function readGmailTexts(
     });
   }
   return out;
+}
+
+/** AGT-354: an inbox's new items (seq after the cursor); ids `inbox:<name>|<key>`. */
+async function readInboxSource(s: InboxSource, st: ReadState): Promise<SourceRead> {
+  if (!inboxRoot.path) throw new Error("the agents root is not known yet");
+  const key = chatKey(s, s.name);
+  const items = await readInbox(inboxRoot.path, s.name);
+  const mark = Number(markOf(st.cursor, key));
+  const out: SourceRead = { max: {}, fresh: [], covered: {} };
+  const top = items.reduce((m, i) => Math.max(m, i.seq), 0);
+  if (top) out.max[key] = String(top);
+  for (const i of items)
+    if (i.seq > mark) {
+      const at = Date.parse(i.at);
+      out.fresh.push({ key, id: `${key}|${i.key}`, ...(Number.isFinite(at) ? { at } : {}) });
+      if (out.fresh.length >= MAX_ROWS) break;
+    }
+  return out;
+}
+
+/** AGT-354: inbox items for the classifier and the run's brief, by id. */
+export async function readInboxTexts(
+  s: InboxSource,
+  ids: readonly string[],
+): Promise<SourceText[]> {
+  if (!inboxRoot.path) return [];
+  const prefix = `inbox:${s.name}|`;
+  const want = new Set(ids.filter((i) => i.startsWith(prefix)).map((i) => i.slice(prefix.length)));
+  return (await readInbox(inboxRoot.path, s.name))
+    .filter((i) => want.has(i.key))
+    .map((i) => ({
+      id: `${prefix}${i.key}`,
+      chat: i.chat,
+      from: i.from || "someone",
+      at: i.at,
+      text: [...i.text].slice(0, TEXT_MAX).join(""),
+      out: false,
+    }));
 }

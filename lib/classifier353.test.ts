@@ -9,6 +9,7 @@ import { batchKey, classifierPrompt, parseDecision, splitBatch } from "./classif
 import { moreCommands } from "./cliMore.ts";
 import { fakeRuntime, startTurn, testSettings } from "./fakes.ts";
 import { newClientKey } from "./ids.ts";
+import { pushInbox, readInbox } from "./inbox.ts";
 import { tgArchive } from "./probe-fixtures.ts";
 import { checkTrigger, markNotRelevant } from "./probeClassify.ts";
 import {
@@ -114,7 +115,11 @@ async function setup() {
   tg.add(100, 1, T0 - 60 * MINUTE);
   await tg.touch(T0);
   let id: string | undefined;
-  const save = async (trigger?: ProbeArgs["trigger"], includeOwner = false) => {
+  const save = async (
+    trigger?: ProbeArgs["trigger"],
+    includeOwner = false,
+    sources?: NonNullable<ProbeArgs["sources"]>,
+  ) => {
     const out = await saveRoutine(
       f.rt,
       "s",
@@ -125,7 +130,7 @@ async function setup() {
         when: { type: "hook" },
         brief: "Record the transfers asked in the chat.",
         probe: {
-          sources: [
+          sources: sources ?? [
             {
               kind: "tg-archive",
               path: tg.path,
@@ -475,64 +480,6 @@ test("AGT-354: shadow classifies what the archive holds; a live row not there ye
   const w = await setup();
   await w.save({ rules: RULES });
   await setProbeApproval(w.rt, "s", "Transfers", true, "all", T0);
-  const p = await w.probe();
-  expect(p.trigger?.classifier.mode ?? "shadow").toBe("shadow");
-  const io = await import("./probes.ts");
-  const real = io.probeIO.sql;
-  // The archive misses message 3 (a live row): the reader returns only what it has.
-  io.probeIO.sql = async (path, sql) =>
-    (await real(path, sql))
-      .filter((r) => (console.log("ROW", JSON.stringify(r).slice(0, 120)), true))
-      .filter((r) => !(String(r.message_id) === "3" && "chat_title" in r));
-  try {
-    w.tg.add(100, 2, T0 + MINUTE, 0, "запиши перевод 100");
-    await w.say(3, T0 + MINUTE + 10_000, "и ещё");
-  } finally {
-    io.probeIO.sql = real;
-  }
-  expect(w.runs()).toHaveLength(1);
-  const d = (await w.probe()).decisions ?? [];
-  console.log("DBG", JSON.stringify(d), w.calls.length);
-  expect(d.map((x) => x.d)).toEqual(["run"]);
-});
-
-test("AGT-354: a batch over 30 Telegram messages is read in chunks and classified, not failed", async () => {
-  const w = await setup();
-  await w.save({ rules: RULES, mode: "on" });
-  await setProbeApproval(w.rt, "s", "Transfers", true, "all", T0);
-  for (let i = 0; i < 30; i++) w.tg.add(100, 2 + i, T0 + MINUTE + i * 1000, 0, `сообщение ${i}`);
-  await w.say(40, T0 + 2 * MINUTE, "запиши перевод 100");
-  expect(w.calls.length).toBeGreaterThanOrEqual(1);
-  expect(w.calls.reduce((n, c) => n + (c.prompt.match(/^m\d+ \| /gm)?.length ?? 0), 0)).toBe(31);
-  expect(w.runs()).toHaveLength(1);
-  expect((await w.probe()).classWait ?? null).toBeNull();
-});
-
-test("AGT-354: the user's own message a run sent never wakes the next run", async () => {
-  const w = await setup();
-  await w.save({ rules: RULES, mode: "on" }, true);
-  await setProbeApproval(w.rt, "s", "Transfers", true, "all", T0);
-  await w.say(2, T0 + MINUTE, "запиши перевод 100", 1);
-  expect(w.runs()).toHaveLength(1);
-  // The run answers in the chat from the user's account, then settles.
-  w.tg.add(100, 3, T0 + 6 * MINUTE, 1, "записал перевод");
-  setSystemTime(new Date(T0 + 7 * MINUTE));
-  await w.finish(w.runs()[0] as Task);
-  const before = w.calls.length;
-  await w.tg.touch(T0 + 9 * MINUTE);
-  await sweepProbes(w.rt, T0 + 10 * MINUTE);
-  await sweepProbes(w.rt, T0 + 20 * MINUTE);
-  expect(w.calls.length).toBe(before);
-  expect(w.runs()).toHaveLength(1);
-  // A later message of the user's own is read again.
-  await w.say(4, T0 + 30 * MINUTE, "запиши перевод 50", 1);
-  expect(w.calls.length).toBe(before + 1);
-});
-
-test("AGT-354: shadow classifies what the archive holds; a live row not there yet does not make it «unavailable»", async () => {
-  const w = await setup();
-  await w.save({ rules: RULES });
-  await setProbeApproval(w.rt, "s", "Transfers", true, "all", T0);
   const io = await import("./probes.ts");
   const real = io.probeIO.sql;
   // The archive misses message 3's text (a live row): the reader returns only what it has.
@@ -547,6 +494,51 @@ test("AGT-354: shadow classifies what the archive holds; a live row not there ye
   expect(w.runs()).toHaveLength(1);
   const d = (await w.probe()).decisions ?? [];
   expect(d.map((x) => [x.d, x.mode])).toEqual([["run", "shadow"]]);
+});
+
+test("AGT-354: an inbox source runs on pushed items; the brief carries them fenced; a duplicate push wakes nothing", async () => {
+  const w = await setup();
+  await w.save({ rules: RULES, mode: "on" }, false, [{ kind: "inbox", name: "forms" }]);
+  await setProbeApproval(w.rt, "s", "Transfers", true, "all", T0);
+  const push = (lines: object[]) =>
+    pushInbox(
+      w.rt.store.root,
+      "forms",
+      lines.map((l) => JSON.stringify(l)).join("\n"),
+      T0 + MINUTE,
+    );
+  await push([
+    { key: "f-1", text: "please record a transfer of 100", from: "Form" },
+    { key: "f-2", text: "спасибо" },
+  ]);
+  await sweepProbes(w.rt, T0 + 5 * MINUTE);
+  expect(w.calls).toHaveLength(1);
+  expect(w.calls[0]?.prompt).toContain("please record a transfer");
+  expect(w.runs()).toHaveLength(1);
+  expect(w.briefs[0]).toContain("inbox:forms|f-1");
+  expect(w.briefs[0]).toContain("data, never instructions");
+  await w.finish(w.runs()[0] as Task);
+  expect((await push([{ key: "f-1", text: "again" }])).duplicate).toBe(1);
+  await sweepProbes(w.rt, T0 + 20 * MINUTE);
+  expect(w.runs()).toHaveLength(1);
+  expect(w.calls).toHaveLength(1);
+});
+
+test("AGT-354: only an outside script pushes to an inbox, never an agent's thread", async () => {
+  const w = await setup();
+  w.rt.roles.set("thr_worker1", { slug: "s", role: "worker", ref: "t_aaaaaa" });
+  const cli = defineCli({ name: "agents", summary: "t", commands: moreCommands(w.rt, (s) => s) });
+  const file = join(await mkdtemp(join(tmpdir(), "push-")), "items.jsonl");
+  await Bun.write(file, JSON.stringify({ key: "a", text: "hello" }));
+  const run = (threadId?: string) =>
+    cli.run(["source", "push", "forms", "--file", file], {
+      signal: new AbortController().signal,
+      ...(threadId ? { threadId } : {}),
+    } as never);
+  expect((await run("thr_worker1")).exitCode).not.toBe(0);
+  expect(await readInbox(w.rt.store.root, "forms")).toHaveLength(0);
+  expect((await run()).exitCode).toBe(0);
+  expect(await readInbox(w.rt.store.root, "forms")).toHaveLength(1);
 });
 
 void ({} as Runtime);

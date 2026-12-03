@@ -1304,6 +1304,15 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         .array(
           z.discriminatedUnion("kind", [
             z.object({
+              kind: z.literal("inbox"),
+              name: z
+                .string()
+                .max(40)
+                .describe(
+                  "the inbox an outside script pushes to (`bb agents source push <name> --file items.jsonl`): a-z, 0-9, -",
+                ),
+            }),
+            z.object({
               kind: z.literal("wa-db"),
               jids: z.array(z.string().max(80)).min(1).max(20),
               path: z.string().max(400).optional(),

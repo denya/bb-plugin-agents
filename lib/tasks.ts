@@ -428,7 +428,7 @@ async function briefFooter(
   const watched = (await loadProbes(rt, slug).catch(() => null))?.probes ?? [];
   if (watched.length)
     lines.push(
-      "If your result reports incoming messages from the watched chats or mailbox, list their ids under SOURCES: after the result, one per line: WhatsApp `<chat_jid>|<messages.id>`, Telegram `<chat_id>|<message_id>`, Gmail `gmail|<message id>`.",
+      "If your result reports incoming messages from the watched chats or mailbox, list their ids under SOURCES: after the result, one per line: WhatsApp `<chat_jid>|<messages.id>`, Telegram `<chat_id>|<message_id>`, Gmail `gmail|<message id>`, inbox `inbox:<name>|<key>`.",
     );
   const sources = await sourceLines(rt, args.sources ?? []);
   if (sources.length)
