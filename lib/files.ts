@@ -1,6 +1,8 @@
 // FILES: lines → file link targets.
 
 import { basename, isAbsolute, normalize, relative } from "node:path";
+import { fileURLToPath } from "node:url";
+import { isLocalDest, type LocalLink, rewriteLocalLinks } from "./localLinks.ts";
 import { scrub } from "./scrub.ts";
 import type { FileLinkRecord } from "./types.ts";
 
@@ -80,4 +82,53 @@ export function fileLinks(lines: readonly string[], ctx: FileContext): FileLinkR
     }
   }
   return out;
+}
+
+// ----- AGT-342 (D-036): local links in the text ------------------------------
+
+/** A local link's destination as an absolute path, or null when it is not one. */
+export function localPathOf(dest: string, home: string): string | null {
+  const d = dest.trim();
+  if (!isLocalDest(d)) return null;
+  if (/^file:\/\//i.test(d)) {
+    try {
+      return normalize(fileURLToPath(d));
+    } catch {
+      return null;
+    }
+  }
+  let p = d;
+  try {
+    p = decodeURI(d);
+  } catch {
+    p = d;
+  }
+  return normalize(p.startsWith("~/") ? `${home}${p.slice(1)}` : p);
+}
+
+/** Server side: the text with local links rewritten, and the links for file records. */
+export function extractLocalLinks(
+  text: string,
+  home: string,
+): { text: string; links: LocalLink[] } {
+  return rewriteLocalLinks(text, (d) => localPathOf(d, home));
+}
+
+/** File records for those links, after the ones already there; no duplicates. */
+export function withLocalLinks(
+  files: readonly FileLinkRecord[],
+  links: readonly LocalLink[],
+  ctx: FileContext,
+): FileLinkRecord[] {
+  const key = (f: FileLinkRecord) => ("url" in f ? f.url : `${f.target.kind}:${f.target.path}`);
+  const have = new Set(files.map(key));
+  const more = fileLinks(
+    links.map((l) => (l.label ? `${l.path} | ${l.label}` : l.path)),
+    ctx,
+  ).filter((f) => {
+    if (have.has(key(f))) return false;
+    have.add(key(f));
+    return true;
+  });
+  return [...files, ...more];
 }

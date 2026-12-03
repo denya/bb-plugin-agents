@@ -8,6 +8,7 @@ import {
   UrlLink,
   experimental_useAppPanel as useAppPanel,
   useBbNavigate,
+  experimental_useCanOpenFileExternally as useCanOpenFileExternally,
   useRpc,
 } from "@get-bb/plugin-sdk/app";
 import {
@@ -457,9 +458,41 @@ function UserMessage({
 
 // ----- agent reply and result (one component) ------------------------------------------
 
+/**
+ * AGT-342 (D-036): a click opens the file in the user's own app when BB can (an
+ * iCloud path outside any workspace included); otherwise BB's preview. The link's
+ * own menu (Open with, folder) stays.
+ */
+function LocalFileLink({
+  target,
+  className,
+  children,
+}: {
+  target: Extract<FileLinkRecord, { target: unknown }>["target"];
+  className: string;
+  children: ReactNode;
+}) {
+  const nav = useBbNavigate();
+  const external = useCanOpenFileExternally(target);
+  return (
+    <FileLink
+      target={target}
+      className={className}
+      onClick={(e) => {
+        if (!external) return;
+        if (nav.experimental_openFileExternally({ target, location: null })) e.preventDefault();
+      }}
+    >
+      {children}
+    </FileLink>
+  );
+}
+
 function FilesLine({ files, onMore }: { files: readonly FileLinkRecord[]; onMore: () => void }) {
   if (!files.length) return null;
-  const shown = files.slice(0, 3);
+  // AGT-342: every local file shows (inline links become file records); web links up to 3.
+  let urls = 0;
+  const shown = files.filter((f) => !("url" in f) || ++urls <= 3);
   const rest = files.length - shown.length;
   return (
     <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
@@ -474,14 +507,14 @@ function FilesLine({ files, onMore }: { files: readonly FileLinkRecord[]; onMore
             {f.label}
           </UrlLink>
         ) : (
-          <FileLink
+          <LocalFileLink
             key={`${f.target.kind}:${f.target.path}`}
             target={f.target}
             className="inline-flex items-center gap-1 text-foreground underline decoration-border underline-offset-2 hover:decoration-foreground"
           >
             <Icon name="File" className="size-3.5 text-muted-foreground" />
             {f.label}
-          </FileLink>
+          </LocalFileLink>
         ),
       )}
       {rest > 0 ? (

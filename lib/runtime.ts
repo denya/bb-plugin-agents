@@ -55,7 +55,7 @@ import {
   technicalOrigin,
 } from "./exchange.ts";
 import { chainAfter, type Link, linkKey, nextLink, parseRows } from "./fallback.ts";
-import { type FileContext, fileLinks } from "./files.ts";
+import { extractLocalLinks, type FileContext, fileLinks, withLocalLinks } from "./files.ts";
 import { settleEdits } from "./foreignEdit.ts";
 import { handedOffLines } from "./handedOff.ts";
 import { planHandoff } from "./handoffPlan.ts";
@@ -2817,6 +2817,26 @@ export class Runtime {
       askedOf?: string;
     } = {},
   ): Promise<TaskEntry | null> {
+    // AGT-342 (D-036): a local link in the text opens the app's own origin in this chat,
+    // so it becomes the path in backticks and a file link of the entry.
+    if (extra.text !== undefined) {
+      const loc = extractLocalLinks(extra.text, homedir());
+      if (loc.links.length) {
+        const ctx: FileContext = task.threadId
+          ? await this.fileContext(task)
+          : {
+              threadId: "",
+              hostId: task.hostId ?? this.primaryHostId ?? null,
+              environmentId: null,
+              storageRoot: null,
+            };
+        extra = {
+          ...extra,
+          text: loc.text,
+          files: withLocalLinks(extra.files ?? [], loc.links, ctx),
+        };
+      }
+    }
     return this.appendEntry(slug, {
       kind: "task",
       task: task.ref,
@@ -2916,7 +2936,8 @@ export class Runtime {
     }
     return {
       threadId,
-      hostId: task.hostId,
+      // AGT-342: an absolute path outside the workspace needs a host; the primary one.
+      hostId: task.hostId ?? this.primaryHostId ?? null,
       environmentId: task.environmentId,
       storageRoot: this.storageRoots.get(threadId) ?? null,
       workspacePath,

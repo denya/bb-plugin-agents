@@ -5,6 +5,7 @@
 import { Markdown, useRpc } from "@get-bb/plugin-sdk/app";
 import { useEffect, useRef, useState } from "react";
 import type { rpcContract } from "../contract.ts";
+import { rewriteLocalLinks } from "../lib/localLinks.ts";
 import { VIS_THEME_VARS } from "../lib/style.ts";
 
 const MARKER = /^\s*::agents-vis\{id="(v_[0-9a-f]{12}_[0-9])"\}\s*$/;
@@ -156,6 +157,12 @@ export function keepLineBreaks(text: string): string {
 }
 
 /** Markdown with visualizations where the text names them (only ids in `vis`). */
+/**
+ * AGT-342 (D-036): what the chat hands to BB's Markdown. A link to a local file opens
+ * the app's own origin on this page, so it is shown as its path in backticks.
+ */
+export const chatMarkdown = (text: string): string => keepLineBreaks(rewriteLocalLinks(text).text);
+
 export function RichText({
   slug,
   text,
@@ -185,7 +192,7 @@ export function RichText({
       {parts.map((p, i) =>
         p.kind === "md" ? (
           p.text.trim() ? (
-            <Markdown key={`md${i}`} content={keepLineBreaks(p.text)} />
+            <Markdown key={`md${i}`} content={chatMarkdown(p.text)} />
           ) : null
         ) : (
           <VisFrame key={p.id} slug={slug} id={p.id} />
