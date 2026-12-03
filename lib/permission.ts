@@ -15,8 +15,8 @@ import type { Runtime } from "./runtime.ts";
 
 /**
  * P0 v2: every agent off the plugin team gets this
- * line in its workers' briefs. The PreToolUse hook (scripts/protect-plugin.sh)
- * enforces it for claude-code workers; ACP workers have only this line.
+ * line in its workers' briefs. It is a rule in the brief for every provider; the
+ * provider's own mode and sandbox enforce what they can (AGT-324, D-023).
  */
 export function pluginTeamLine(
   settings: { pluginTeam: string; agentsRoot: string },

@@ -5,8 +5,7 @@ import { execFile } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { findOnPath, firstExecutable } from "../scripts/protect-plugin.ts";
-import { MAC_BB } from "./protectInstall.ts";
+import { findOnPath, firstExecutable, MAC_BB } from "./bbPath.ts";
 
 /** The bb CLI the plugin process can run, or "" when none is found. */
 export function bbCli(env: NodeJS.ProcessEnv = process.env, home = homedir()): string {

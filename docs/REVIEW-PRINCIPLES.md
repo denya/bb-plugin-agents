@@ -164,9 +164,10 @@ case.
   `accept-edits` (`7c1251d`).
 - good: `lib/authority.test.ts`, a `null` turn entry refuses.
 
-**Scope (owner, 2026-12-02).** Fail closed applies only to the three bans
-and the hook's own files (R23, R24). A failed lookup or check denies a ban
-and passes everything else; it never blocks a whole thread, and it never
+**Scope (owner, 2026-12-02; D-023, 2026-12-03).** There is no hook: fail
+closed applies only to the plugin's own tool refusals of the three bans
+(R23, R24). A failed lookup or check in the plugin denies a ban and passes
+everything else; it never blocks a whole thread, and it never
 touches the user's ordinary threads.
 
 **Source.** Fail-safe defaults (Saltzer and Schroeder).
@@ -600,7 +601,7 @@ change, code, prompt, skill, hook or doc alike.
 
 **Rule.** Agents, their workers and routine runs have full capability by
 default: everything the user's own BB thread can do. Exactly three things
-are refused without the user's own yes: (1) a message to a person (a
+are stated as rules in every brief, never done without the user's own yes: (1) a message to a person (a
 payment or order that reaches one included), (2) private data in a public
 place (a public repository, gist, post or package), (3) a delete of the
 user's data that cannot be undone. Any other limit (a refusal, a block, an
@@ -626,11 +627,10 @@ keep.
 #### R24. The user's ordinary threads are never restricted; no block-everything path · Owner
 
 **Rule.** A thread with no agent that no routine started belongs to the
-user. Plugin hooks, checks and refusals never touch it, in any project; they
+user. Plugin checks and refusals never touch it, in any project; they
 apply only to agent threads, their workers and routine runs. When BB does
 not answer whose a thread is, it is treated as a routine run: only the three
-bans and the hook's own files are guarded. Nothing fails closed for all
-threads.
+bans apply. Nothing fails closed for all threads.
 
 **Why here.** A plugin reload left the thread lookup unanswered, the hook
 failed closed, and every thread on the machine was refused almost every
@@ -654,8 +654,8 @@ whose lookup fails is treated as routine work, never as an ordinary thread.
 **Rule.** Workers of agents and routines always run in the provider's auto
 mode. No design uses accept-edits for them, asks the user to approve steps,
 or needs the user to act in a worker's chat or a console. Workers are
-limited by their brief, the hook's three bans and the sandbox's scope.
-ACP providers that have no hook keep BB's accept-edits label only to carry
+limited by their brief, the provider's mode and the sandbox's scope.
+ACP providers keep BB's accept-edits label only to carry
 the provider's own auto session option; what counts is that the worker never
 waits for an approval.
 
@@ -672,6 +672,24 @@ worker's chat.
 **Examples.**
 - fixed: `workerPermissionMode` offered accept-edits (0.5.9: auto only; a
   stored accept-edits reads as auto).
+
+#### R26. Harness-agnostic: nothing in a provider's global configuration · Owner
+
+**Rule.** No plugin code writes a provider's global configuration (for
+example `~/.claude/settings.json` or `~/.claude/hooks`). Enforcement exists
+only where it works for every provider: the plugin's own tools, CLI and
+RPC refusals, BB's own options. A rule that only one harness can enforce is
+a line in the brief, not code.
+
+**Why here.** The protect hook (0.5.13–0.5.18) guarded Claude Code workers
+only, annoyed the owner by living in the global Claude setup, and its
+explicit allow skipped Claude Code's own auto-mode classifier; Codex and
+ACP workers never had it (D-023).
+
+**Check.** Reject any change that writes outside the plugin's own data
+folders into a provider's configuration, or that adds a guard only one
+provider honours. The one-shot removal of the old hook's leftovers
+(`lib/hookCleanup.ts`) is the only code that touches `~/.claude`.
 
 ## Not adopted (one backer)
 
@@ -834,7 +852,7 @@ The owner answered these rows:
 | 19 | "Reading state": "does not jump while the user reads" | Checkable only live; loading history adds rows above [O A] | Keep; add "(checked live in the browser)". Optionally: "Earlier history and new results keep the visible reading position." | Architects |
 | 20 | §7 "checked on the strict list"; "Messages to people, payments, public posts and forms on third-party sites still need the user's own message" | Narrower than §18 and R23: technical work needs no approval; only the three bans need the user's yes [owner 2026-12-02] | Cut the strict-list and delegate-approval wording; keep one sentence: "Only the three bans (§18) need the user's own yes: their turn, or their message quoted verbatim." | Owner |
 | 21 | §9 "a separate model checks each message first … a stopped one waits for the user's \"Send anyway\"" | The user's BB threads are their own, not people; a check that stops the send adds a step for the user (R23, R25) | Cut the send check from §9; a BB route that reaches a person goes through ban 1 | Owner |
-| 22 | §14 "It is kept off the plugin and other repositories by the brief (agents off the `pluginTeam` setting), the owner's PreToolUse hook … and the sandbox write roots" | A repository limit with no concrete harm (R23); the hook guards only the three bans and its own files | Replace with: "Routine work runs in auto like any work; the hook refuses only the three bans without a grant, and edits of the hook itself." | Owner |
+| 22 | §14 "It is kept off the plugin and other repositories by … the owner's PreToolUse hook …" | Resolved by D-023 (AGT-324): the hook is gone and §14 now reads "Routine work runs in the provider's auto mode … the brief states the three bans." | Done | Owner |
 | 23 | REVIEW-PRINCIPLES R5 "refuse or take the most restrictive value" | Read alone it allows a block-everything path (R24) | Fold the R5 «Scope» paragraph into the rule text | Owner |
 
 Related fixes outside PRINCIPLES.md, for the architects: mark

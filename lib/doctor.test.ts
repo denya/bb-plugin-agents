@@ -102,7 +102,7 @@ test("doctor: a gone desk, duplicate record numbers, a gone binding and a signed
   expect(text).toContain("1 chat record number(s) used twice");
   expect(text).toContain("to threads that are gone: 1");
   expect(text).toContain("not signed in");
-  expect(text).toContain("protect-plugin hook:");
+  expect(text).toContain("protect hook leftovers in ~/.claude:");
   rt.dispose();
 });
 

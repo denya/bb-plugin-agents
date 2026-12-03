@@ -2,9 +2,8 @@
 // request counts as the user's own message for the agent (its routines, standing
 // notes, description, model, threads and settings); the user's words relayed by
 // any agent count too. A plain delegate keeps its technical grade only, an agent
-// cannot make itself a super delegate, and the protect hook's three bans hold.
+// cannot make itself a super delegate, and the three bans stay rules in every brief.
 import { expect, test } from "bun:test";
-import { decide } from "../scripts/protect-plugin.ts";
 import { forgetTaint } from "./ask.ts";
 import {
   refuseFromAgentWork,
@@ -304,28 +303,16 @@ test("messages: a super delegate reaches an agent that takes no requests from ot
   expect(await ask(rt, CHIEF, { agent: TARGET, request: "Hi" })).toMatchObject({ state: "sent" });
 });
 
-test("the protect hook's three bans still hold for every worker", () => {
-  const conf = {
-    home: "/u",
-    repo: "/u/code/plugin",
-    project: "proj_plugin",
-    agentsRoot: "/u/.bb/agents",
-    worktrees: [],
-  };
-  const who = { agent: "sd-chief", pluginTeam: false, routineOrigin: false };
-  const call = (tool: string, input: Record<string, unknown>) =>
-    decide(
-      { tool_name: tool, tool_input: input, cwd: "/u/work" } as never,
-      conf as never,
-      () => who as never,
-      { projectId: "proj_other", env: { BB_THREAD_STORAGE: "/u/.bb/thread-storage/thr_x" } },
-    );
-  expect(call("mcp__telegram-mcp__send_message", {})).toContain("needs the user's own yes");
-  expect(call("Bash", { command: "npm publish" })).toContain("publishing");
-  expect(call("mcp__telegram-mcp__delete_chat_history", {})).toContain("cannot be undone");
-  expect(call("Edit", { file_path: "/u/.claude/hooks/protect-plugin.ts" })).toContain(
-    "protect hook",
-  );
+test("AGT-324: the three bans are rules in every worker's brief, for a super delegate's work too", async () => {
+  const { AUTHORISED_NOTE, authorisedLine } = await import("./tasks.ts");
+  const { WORKER_RULES } = await import("./seed.ts");
+  for (const text of [AUTHORISED_NOTE, WORKER_RULES]) {
+    expect(text).toContain("a message to a real person");
+    expect(text).toContain("the user's private data made");
+    expect(text).toContain("a destructive delete");
+  }
+  expect(authorisedLine([])).toContain("Pre-approved extra actions");
+  expect(authorisedLine(["npm publish"])).toContain("«npm publish»");
 });
 
 test("a super delegate's request begun by a say command, a thread or a routine run carries no super-rights", async () => {

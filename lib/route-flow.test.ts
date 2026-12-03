@@ -603,7 +603,7 @@ test("AGT-262 Lead's cases: own matter thread yes; another agent's thread or a m
   const { rt, record, routine } = await routineWithTargets([FOREIGN]);
   // 1. The agent's own matter thread on the list: goes, through the send check.
   expect(await threadSend(rt, "s", { source: `src:thread:${FOREIGN}` })).toEqual({ state: "sent" });
-  // 3. A message to a person: a run cannot authorise it (the hook denies the send tools too).
+  // 3. A message to a person: a run cannot authorise it (the brief forbids the send too).
   expect(
     routineRefusal(rt, "s", "agents_task_start", {
       authorised: ["reply to the buyer on WhatsApp"],

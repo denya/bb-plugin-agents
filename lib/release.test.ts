@@ -93,7 +93,7 @@ test("the guard fails closed in the hooks without a denylist, and checks file na
     "docs/marketplace-plan.md",
   ])
     expect(REPORT_FILE.test(f)).toBe(true);
-  for (const f of ["docs/REVIEW-PRINCIPLES.md", "docs/REFERENCE.md", "docs/PROTECT-PLUGIN.md"])
+  for (const f of ["docs/REVIEW-PRINCIPLES.md", "docs/REFERENCE.md", "docs/PRINCIPLES.md"])
     expect(REPORT_FILE.test(f)).toBe(false);
   // File names: a private value in a path is a hit.
   expect(

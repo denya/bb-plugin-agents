@@ -94,9 +94,9 @@ stays fast and cheap however long the topic lives.
    agent's setup directly. The user's own words quoted by the plugin in any
    agent's request count the same way for the receiving agent's setup. A say
    command, a thread or a routine run behind the request still carry nothing,
-   and the protect hook's three bans (a message to a person, publishing
-   private data, a delete that cannot be undone, each without the user's
-   grant) and its own files stay as they are.
+   and the three bans (a message to a person, publishing private data, a
+   delete that cannot be undone, each without the user's grant) stay as they
+   are.
 8. **Act on your own inside the request.** When a result leaves an obvious next
    step within what the user asked, the agent takes it instead of offering it.
    Work stopped by a model's usage limit restarts on another model.
@@ -146,11 +146,8 @@ stays fast and cheap however long the topic lives.
     runs under an hour apart need the user's yes, 30 runs a day per agent and
     60 across agents by default, 12 routines per agent, three failures in a
     row pause it. A run that finds nothing stays quiet.
-    Routine work runs in auto like any work, and the plugin decides no
-    approval cards. It is kept off the plugin and other repositories by the
-    brief (agents off the `pluginTeam` setting), the owner's PreToolUse hook
-    (scripts/protect-plugin.sh) and the sandbox write roots; ACP workers by
-    the brief only.
+    Routine work runs in the provider's auto mode, and the plugin decides no
+    approval cards; the brief states the three bans.
 15. **Models are the user's choice.** The model for a piece of work is, first
     match wins: (1) one the user picked for the message (the kept composer
     pick on their own messages; not for images); (2) one named in the task
@@ -185,23 +182,24 @@ stays fast and cheap however long the topic lives.
     principle wins over any narrower text elsewhere in this file (the strict
     lists in §7, the send check in §9, the repository limits in §14); those
     passages are listed for removal in REVIEW-PRINCIPLES.md, «Proposed
-    changes».
+    changes». The bans are rules in every worker's and routine's brief;
+    enforcement is the provider's own mode and sandbox. The plugin installs
+    nothing into a provider's global configuration (D-023, 2026-12-03).
 19. **The user's ordinary threads are never restricted** (owner,
     2026-12-02). A thread with no agent that no routine started belongs to
-    the user: the plugin's hooks, checks and refusals never touch it, in any
+    the user: the plugin's checks and refusals never touch it, in any
     project. They apply only to agent threads, their workers and routine
     runs. When BB does not answer whose a thread is, the thread is treated as
-    a routine run: only the three bans and the hook's own files are guarded,
-    and nothing else blocks. No failure of the plugin, a lookup or a check
+    a routine run: only the three bans apply, and nothing else blocks. No failure of the plugin, a lookup or a check
     may block every thread.
 20. **Workers run in auto mode** (owner, 2026-12-01). Workers of agents and
     of routines always run in the provider's auto mode: never accept-edits,
     never step-by-step approval by the user. They are limited by their brief,
-    the hook's three bans and the sandbox's scope, never by prompts the user
-    has to answer. The user does nothing by hand: no approvals in a worker's
-    chat, no console steps. (An ACP provider with no hook keeps BB's
-    accept-edits label only to carry its own auto session option; the worker
-    still never waits for an approval.)
+    the provider's mode and the sandbox, never by prompts the user has to
+    answer. The user does nothing by hand: no approvals in a worker's chat,
+    no console steps. (An ACP provider keeps BB's accept-edits label only to
+    carry its own auto session option; the worker still never waits for an
+    approval.)
 
 ## Agents that ship with the plugin
 

@@ -13,7 +13,7 @@ test("P0 v2: the brief line goes to every agent off the plugin team, never to a 
   expect(pluginTeamLine({ pluginTeam: "", agentsRoot: "/r" }, "forge")).not.toBeNull();
 });
 
-test("0.3.2: thread-agent tells the hook the agent, the team and routine lineage", async () => {
+test("0.3.2: thread-agent tells the agent, the team and routine lineage", async () => {
   const { fakeRuntime } = await import("./fakes.ts");
   const { threadAgent } = await import("./threadAgent.ts");
   const { rt, store } = await fakeRuntime({});

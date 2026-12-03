@@ -10,9 +10,8 @@ on:
 permissions:
   contents: read
 jobs:
-  # macOS, as the pre-push gate (owner 03.12): the plugin runs only on macOS and the
-  # protect hook folds paths as on its case-insensitive file system; on Linux seven
-  # hook tests failed that pass on every Mac (02.12–03.12).
+  # macOS, as the pre-push gate (owner 03.12): the plugin runs only on macOS, and CI
+  # runs exactly what the gate runs there.
   guard:
     runs-on: macos-latest
     steps:

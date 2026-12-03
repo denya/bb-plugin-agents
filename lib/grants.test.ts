@@ -1,6 +1,5 @@
 // AGT-268 (owner 02.12): only items naming a ban need the user's approval.
 import { expect, test } from "bun:test";
-import { parseWho } from "../scripts/protect-plugin.ts";
 import { fakeRuntime } from "./fakes.ts";
 import { banItems, grantOfItem, grantsOfItem, grantsOfItems } from "./grants.ts";
 import { assertMayAuthorise } from "./tasks.ts";
@@ -27,19 +26,6 @@ test("AGT-268: technical items pass from a turn that is not the user's own (a re
   expect(() => assertMayAuthorise(rt, "s", banItems(["отправь письмо клиенту"]))).toThrow(
     /Refused/,
   );
-});
-
-test("AGT-268: the hook reads grants from thread-agent", () => {
-  const w = parseWho(
-    JSON.stringify({
-      agent: "x",
-      pluginTeam: false,
-      routineOrigin: false,
-      userApproved: true,
-      grants: ["people", "bogus"],
-    }),
-  );
-  expect((w as { grants?: string[] }).grants).toEqual(["people"]);
 });
 
 test("Security 0.5.9 (high): technical verbs are not bans; an item can name two", () => {
@@ -74,47 +60,6 @@ test("Security 0.5.10 second read: any addressee after напиши/ответь
     expect(grantsOfItem(t)).toContain("people");
   for (const t of ["payment form UI", "send button styling"])
     expect(grantsOfItem(t)).not.toContain("people");
-});
-
-// Security's verdict on 0.5.9 (high): one classification. The hook (a single file the
-// installer copies) cannot import lib/, so parity is a test: the grant a user's words
-// give covers the ban the hook finds for the matching action.
-test("grants and the hook agree: the user's words for an action grant the ban the hook finds", async () => {
-  const { decide } = await import("../scripts/protect-plugin.ts");
-  const conf = {
-    home: "/u-par",
-    repo: "/u-par/code/x",
-    project: "p",
-    agentsRoot: "/u-par/.bb/agents",
-    worktrees: [],
-  };
-  const ban = (tool: string, input: Record<string, unknown>) =>
-    decide(
-      { tool_name: tool, tool_input: input, cwd: "/u-par/work" } as never,
-      conf as never,
-      () => ({ agent: "a", pluginTeam: false, routineOrigin: false }) as never,
-      { projectId: "q" },
-    );
-  const cases: [string, string, Record<string, unknown>][] = [
-    ["отправь клиенту ответ в Telegram", "mcp__telegram-mcp__send_message", {}],
-    ["send the email to the landlord", "Bash", { command: "gws gmail send --to a@b.c" }],
-    ["post a tweet about the release", "mcp__x-twitter__post_tweet", {}],
-    ["npm publish the package", "Bash", { command: "npm publish" }],
-    ["create a public gist with the notes", "Bash", { command: "gh gist create --public n.txt" }],
-    ["сделай репозиторий публичным", "Bash", { command: "gh repo edit --visibility public" }],
-    ["удали старые бэкапы в Documents", "Bash", { command: "rm -rf /u-par/Documents/old" }],
-    ["delete the Telegram chat history", "mcp__telegram-mcp__delete_chat_history", {}],
-  ];
-  for (const [words, tool, input] of cases) {
-    const denied = ban(tool, input);
-    expect(denied).not.toBeNull();
-    const cls = /message to a person/.test(denied as string)
-      ? "people"
-      : /publishing/.test(denied as string)
-        ? "publish"
-        : "destroy";
-    expect([words, grantsOfItem(words)]).toEqual([words, expect.arrayContaining([cls])]);
-  }
 });
 
 test("Cyrillic stems match whole words only", () => {

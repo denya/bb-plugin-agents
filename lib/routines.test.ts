@@ -230,6 +230,10 @@ describe("fire", () => {
     expect(brief).toContain("Agent for the accountant letters.");
     expect(brief).toContain("Waiting for the tax certificate.");
     expect(brief).toContain("Authorised outside actions: none.");
+    // AGT-324: with no hook the three bans are rules in the brief.
+    expect(brief).toContain("send a message to another person");
+    expect(brief).toContain("publish or make the user's data public");
+    expect(brief).toContain("delete the user's data");
     // Owner 02.12: the same rights as a direct request; only people and deletes wait.
     expect(brief).toContain("rights this agent has on the user's direct request");
     expect(brief).toContain("send a message to another person");

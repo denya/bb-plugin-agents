@@ -1,7 +1,7 @@
-// For the protect-plugin hook (scripts/protect-plugin.ts, 0.3.2): whose BB thread
-// this is, whether that agent is on the plugin team, and whether the work in it is
-// routine lineage (a routine run, work it started, or a front desk turn that wakes
-// on one). Stored fields only; the hook asks on every guarded call, never caches.
+// Whose BB thread this is, whether that agent is on the plugin team, and whether the
+// work in it is routine lineage (a routine run, work it started, or a front desk turn
+// that wakes on one). Stored fields only. Used by the plugin's own refusals
+// (refuseFromSpawnedThread); the protect hook that also read it is gone (AGT-324).
 // 0.3.2: for routine lineage it also names the folders bound
 // to the routine's agent (canonical), where that work may change code.
 

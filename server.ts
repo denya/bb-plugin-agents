@@ -37,6 +37,7 @@ import { ask, drainReturns, exchangeRefusal, requestTimers } from "./lib/exchang
 import { find } from "./lib/find.ts";
 import { Hindsight, parseHeaders } from "./lib/hindsight.ts";
 import { foreignServerRefusal } from "./lib/homeGuard.ts";
+import { removeHookLeftovers } from "./lib/hookCleanup.ts";
 import { newClientKey, sha256, slugify } from "./lib/ids.ts";
 import { MemorySync } from "./lib/memsync.ts";
 import { migrateAll } from "./lib/migrate.ts";
@@ -78,7 +79,6 @@ import { DEFAULT_PRESET, PRESETS } from "./lib/presets.ts";
 import { markNotRelevant } from "./lib/probeScout.ts";
 import { probeIO, probeRunSettled, stopWaWatches, sweepProbes } from "./lib/probes.ts";
 import { workerTaskOf } from "./lib/progress.ts";
-import { ensurePluginHook, scheduleOrphanCheck } from "./lib/protectInstall.ts";
 import { answerQuestion, questionAnswerParams } from "./lib/questionRoute.ts";
 import { Roles } from "./lib/roles.ts";
 import { forgetRoute, parseThreadSource, sendAnyway, takeBack, threadSend } from "./lib/route.ts";
@@ -2041,7 +2041,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         }),
         doctor: cliCommand({
           summary:
-            "Check the setup when an agent does not answer: versions, providers and sign-in, front-desk settings, the agents folder (front desks, bindings, chat logs, duplicate record numbers), the protect-plugin hook, stalled work and recent plugin warnings. No message text, names or personal paths: safe to paste to the plugin's author. --fix also repairs what is safe (task state, gone sessions, files written again from memory; its lines name agents)",
+            "Check the setup when an agent does not answer: versions, providers and sign-in, front-desk settings, the agents folder (front desks, bindings, chat logs, duplicate record numbers), leftovers of the old protect hook, stalled work and recent plugin warnings. No message text, names or personal paths: safe to paste to the plugin's author. --fix also repairs what is safe (task state, gone sessions, files written again from memory; its lines name agents)",
           options: {
             fix: {
               type: "boolean",
@@ -2308,9 +2308,6 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         signal,
         20_000,
         [
-          // An entry dropped by someone else's rewrite of ~/.claude/settings.json comes
-          // back within ten minutes (it was lost that way on 02.12).
-          ["hook", () => Date.now() - hookCheckedAt > 10 * 60_000 && keepHook("check")],
           ["routines", () => sweepRoutines(rt)],
           ["probes", () => sweepProbes(rt)],
         ],
@@ -2318,28 +2315,23 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       ),
   });
 
-  let hookCheckedAt = 0;
-  const keepHook = (when: string) => {
-    hookCheckedAt = Date.now();
-    try {
-      const r = ensurePluginHook(bb.pluginId || "agents");
-      if (r.problem) bb.log.warn(`${when}: protect-plugin hook not registered: ${r.problem}`);
-      else if (r.changed.length)
-        bb.log.info(`${when}: protect-plugin hook ${r.changed.join(", ")} written`);
-    } catch (err) {
-      bb.log.warn(`${when}: protect-plugin hook: ${errMessage(err)}`);
-    }
-  };
-
   let disposed = false;
   const startup = setTimeout(() => {
     void (async () => {
       if (disposed) return;
       try {
-        // 0.5.13 (owner 02.12): the plugin installs its own protect hook, so the three
-        // bans hold on a plain marketplace install, and repairs it after a reload.
-        keepHook("startup");
-      } catch {}
+        // AGT-324 (D-023): the plugin installs nothing into ~/.claude; the protect hook
+        // of 0.5.13–0.5.18 is taken out once per load. A clean install is not touched.
+        const gone = removeHookLeftovers(homedir());
+        if (gone.entry || gone.files.length)
+          bb.log.info(
+            `startup: removed the old protect hook (${gone.entry ? "settings entry, " : ""}${gone.files.length} file(s))`,
+          );
+        if (gone.unreadable)
+          bb.log.warn("startup: ~/.claude/settings.json is not JSON; left untouched");
+      } catch (err) {
+        bb.log.warn(`startup: protect hook cleanup: ${errMessage(err)}`);
+      }
       try {
         await rt.ensureContext();
         await rt.refreshProjectNames();
@@ -2358,12 +2350,6 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
   bb.onDispose(() => {
     disposed = true;
     clearTimeout(startup);
-    // Owner 02.12: BB has no uninstall event and dispose also runs on reload, so a
-    // detached check after a wait takes the hook out only if the plugin is then gone
-    // or disabled (never on reload, a daemon restart or an unreadable answer).
-    try {
-      scheduleOrphanCheck();
-    } catch {}
     stopWaWatches();
     rt.dispose();
   });

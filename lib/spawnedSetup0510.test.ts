@@ -1,5 +1,5 @@
 // Security no. 13 / Architect's L4 (0.5.10): creating or setting up an agent is not one
-// of the protect hook's three bans, so a thread an agent's work or a routine spawned is
+// of the three bans, so a thread an agent's work or a routine spawned is
 // not refused for it. Routine fire/enable and refuseFromAgentWork keep their guard.
 // Made-up names only.
 import { expect, test } from "bun:test";

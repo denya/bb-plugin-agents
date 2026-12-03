@@ -179,7 +179,7 @@ then on those super delegates. The user's own words quoted by the plugin in
 any agent's request count the same way for the receiving agent's setup
 (description and model included). An agent with `mayBeAsked` off still takes
 requests from its super delegates. Outward actions keep the approval check and
-the protect hook's three bans.
+the three bans of the brief.
 
 A brief a delegate's request starts (also from the delegate's routine run, from
 a wake on a result, or passed on by another agent when the delegate itself sent
@@ -259,7 +259,8 @@ plugin version, providers (available, models, default, permission modes), the
 front-desk and worker settings, the agents folder, each agent's front-desk
 state (as A1, A2…: session gone, duplicate chat record numbers, unreadable
 lines, stalled work, provider signed out), thread bindings to gone threads, the
-protect-plugin hook and the plugin's last warnings. Home paths become `~`, BB
+leftovers of the old protect hook in `~/.claude` (`--fix` removes them) and the
+plugin's last warnings. Home paths become `~`, BB
 ids and long tokens are masked; no message text or agent names. `--fix` drops
 front desks whose session is gone and writes every agent's files (agent,
 tasks, requests, routes) and the bindings again from the running plugin's

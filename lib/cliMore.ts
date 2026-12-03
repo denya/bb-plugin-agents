@@ -1531,7 +1531,7 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
     }),
     "thread-agent": cliCommand({
       summary:
-        "For the protect-plugin hook: the agent a BB thread works for (front desk, worker, routine run), whether it is on the plugin team, and whether the work is routine lineage",
+        "The agent a BB thread works for (front desk, worker, routine run), whether it is on the plugin team, and whether the work is routine lineage",
       positionals: [{ name: "thread", description: "Thread id", required: true }],
       options: { json },
       run: async ({ positionals, options }) => {

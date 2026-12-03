@@ -10,10 +10,9 @@ import { access, cp, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { hookRegistered as hookIsRegistered } from "../scripts/protect-plugin.ts";
 import { saveBindingsQueued } from "./bindings.ts";
 import { DESK_START_MS, deadSession } from "./deskWatch.ts";
-import { ensurePluginHook } from "./protectInstall.ts";
+import { hookLeftovers, removeHookLeftovers } from "./hookCleanup.ts";
 import { httpStatus, type Runtime } from "./runtime.ts";
 
 export interface DoctorProvider {
@@ -68,7 +67,8 @@ export interface DoctorFacts {
   agentsRoot: { path: string; exists: boolean; writable: boolean };
   agents: DoctorAgent[];
   bindings: { threads: number; missing: number };
-  hook: { installed: boolean; registered: boolean; orphan: boolean };
+  /** AGT-324: leftovers of the removed protect hook in ~/.claude (0.5.13–0.5.18). */
+  hookLeftovers: { found: boolean; unreadable: boolean };
   logTail: string[];
 }
 
@@ -183,7 +183,7 @@ export function doctorText(f: DoctorFacts): string {
     `Thread bindings: ${f.bindings.threads} · to threads that are gone: ${f.bindings.missing}`,
   );
   out.push(
-    `protect-plugin hook: installed ${yes(f.hook.installed)} · registered in Claude Code settings ${yes(f.hook.registered)}${f.hook.orphan ? " · its script is gone (--fix removes the entry)" : ""}`,
+    `protect hook leftovers in ~/.claude: ${f.hookLeftovers.found ? "found (fix: doctor --fix)" : "none"}${f.hookLeftovers.unreadable ? " · settings.json is not JSON (left untouched)" : ""}`,
   );
   out.push("");
   out.push(`Recent plugin warnings (${f.logTail.length}):`);
@@ -333,20 +333,7 @@ export async function doctorFacts(rt: Runtime, logFile?: string): Promise<Doctor
   let missing = 0;
   const bound = Object.keys(rt.store.bindings.threads);
   for (const id of bound) if ((await threadState(rt, id)) === "gone") missing += 1;
-  const claude = join(homedir(), ".claude");
-  const hookInstalled = await stat(join(claude, "hooks", "protect-plugin.sh")).then(
-    () => true,
-    () => false,
-  );
-  const hookRegistered = hookIsRegistered(homedir());
-  // A settings entry whose script or copy of the hook is gone: harmless (it exits 0), but
-  // `--fix` takes it out.
-  const hookOrphan =
-    hookRegistered &&
-    !(await stat(join(claude, "hooks", "protect-plugin.ts")).then(
-      () => true,
-      () => false,
-    ));
+  const left = hookLeftovers(homedir());
   return {
     pluginVersion: await pluginVersion(),
     platform: `${process.platform}-${process.arch}`,
@@ -371,7 +358,7 @@ export async function doctorFacts(rt: Runtime, logFile?: string): Promise<Doctor
     agentsRoot: { path: redact(root), exists, writable },
     agents,
     bindings: { threads: bound.length, missing },
-    hook: { installed: hookInstalled, registered: hookRegistered, orphan: hookOrphan },
+    hookLeftovers: { found: left.entry || left.files.length > 0, unreadable: left.unreadable },
     logTail: (await logTail(logFile ?? bbRoot)).map((l) => redactNames(l, names)),
   };
 }
@@ -448,9 +435,11 @@ export async function doctorFix(rt: Runtime, home = homedir()): Promise<string[]
   }
   await saveBindingsQueued(rt);
   done.push(`wrote ${i} agent(s) and the thread bindings from memory`);
-  // 0.5.13: the plugin keeps its own hook; --fix puts back a lost entry or a stale copy.
-  const h = ensurePluginHook(rt.bb.pluginId || "agents", home);
-  if (h.problem) done.push(`protect-plugin hook not registered: ${h.problem}`);
-  else if (h.changed.length) done.push(`protect-plugin hook: ${h.changed.join(", ")} written`);
+  // AGT-324: the old protect hook's leftovers in ~/.claude go (other settings stay).
+  const h = removeHookLeftovers(home);
+  if (h.entry || h.files.length)
+    done.push(
+      `removed the old protect hook (${h.entry ? "settings entry, " : ""}${h.files.length} file(s))`,
+    );
   return done;
 }
