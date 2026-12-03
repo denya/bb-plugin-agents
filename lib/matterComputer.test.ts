@@ -172,10 +172,11 @@ test("AGT-330 D: a tell with computer on an idle worker binds its thread and sen
 test("AGT-330 D': a queued tell with computer goes into the brief; the spawn binds it", async () => {
   const w = await world(true);
   w.rt.settings = { ...w.rt.settings, maxWorkers: 0 };
-  await userTurn(w.rt);
+  // AGT-308: only work not started by the user waits at the limit (a wake here).
   const first = await startTask(w.rt, "s", start("Trip plan"));
   const task = w.rec.tasks.tasks.find((t) => t.ref === first.ref) as Task;
   expect(task.state).toBe("queued");
+  await userTurn(w.rt);
   await tellTask(w.rt, "s", {
     ref: task.ref,
     message: "Use the site.",

@@ -128,6 +128,7 @@ import {
   markStarting,
   newRevision,
   resume,
+  revivable,
   revive,
   startFailed,
 } from "./taskLife.ts";
@@ -474,13 +475,17 @@ export function browserHolder(
 }
 
 /**
- * An agent's worker limit: its entry in maxWorkersByAgent ("slug=n, …", n 1–10),
+ * An agent's worker limit: its own maxWorkers (agent Settings, AGT-308), else, before
+ * the migration, its entry in maxWorkersByAgent ("slug=n, …", n 1–10),
  * else the global maxWorkers. A malformed or out-of-range entry is ignored.
  */
 export function workerLimit(
   settings: { maxWorkers: number; maxWorkersByAgent?: string },
   slug: string,
+  /** AGT-308: the agent's own value; once migrated (null or a number), the old string is not read. */
+  own?: number | null,
 ): number {
+  if (own !== undefined) return own !== null && own >= 1 && own <= 10 ? own : settings.maxWorkers;
   for (const part of (settings.maxWorkersByAgent ?? "").split(",")) {
     const m = /^\s*([\w.-]+)\s*=\s*(\d+)\s*$/.exec(part);
     if (!m || m[1] !== slug) continue;
@@ -490,8 +495,15 @@ export function workerLimit(
   return settings.maxWorkers;
 }
 
+/** AGT-308: idle work with an agent's follow-up held for a free slot. */
+export function heldFor(t: Task): boolean {
+  return (
+    !!t.pendingTell && !!t.threadId && t.state !== "closed" && t.state !== "queued" && revivable(t)
+  );
+}
+
 /**
- * The queued task drain starts next: the user's work
+ * The queued task drain starts next (or a held follow-up it sends, AGT-308): the user's work
  * first, oldest first; a routine run only while routine runs hold fewer than
  * max(1, maxWorkers − 1) live slots. A browser task waits while another holds
  * the agent's browser.
@@ -503,7 +515,7 @@ export function nextToStart(
 ): Task | null {
   const browserBusy = browserHolder(tasks, null, now) !== null;
   const queued = tasks
-    .filter((t) => t.state === "queued" && !t.route && !(t.computer && browserBusy))
+    .filter((t) => (t.state === "queued" || heldFor(t)) && !t.route && !(t.computer && browserBusy))
     .sort(
       (a, b) => Number(!!a.routine) - Number(!!b.routine) || a.createdAt.localeCompare(b.createdAt),
     );
@@ -4396,7 +4408,7 @@ export class Runtime {
 
   /** How many workers this agent may run at once (workerLimit). */
   maxWorkersFor(slug: string): number {
-    return workerLimit(this.settings, slug);
+    return workerLimit(this.settings, slug, this.store.get(slug)?.agent.maxWorkers);
   }
 
   liveCount(slug: string): number {
@@ -4417,6 +4429,12 @@ export class Runtime {
       if (this.liveCount(slug) >= max) return;
       const next = nextToStart(record.tasks.tasks, max);
       if (!next) return;
+      if (heldFor(next)) {
+        // Taken off the task first: a failed send is not picked again in this loop.
+        const { deliverHeld } = await import("./tasks.ts");
+        await deliverHeld(this, slug, next);
+        continue;
+      }
       const err = await this.spawnWorker(slug, next, true);
       if (err) {
         this.bb.log.warn(`queued task failed to start: ${err}`);

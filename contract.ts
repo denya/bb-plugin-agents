@@ -155,6 +155,8 @@ export const rpcContract = defineRpcContract({
           })
           .nullable()
           .optional(),
+        /** AGT-308: parallel workers 1–10; null = the plugin default. */
+        maxWorkers: z.number().int().min(1).max(10).nullable().optional(),
         hindsightTags: z.array(z.string().max(60)).max(5).optional(),
         hindsightSync: z.boolean().optional(),
         mayAsk: z.boolean().optional(),
