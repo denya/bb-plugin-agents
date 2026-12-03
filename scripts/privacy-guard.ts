@@ -140,15 +140,17 @@ export function privateValues(root = repoRoot()): string[] {
 }
 
 /**
- * Spans a file may hold: the repository's own address anywhere (install lines),
- * the author's name in LICENSE and package.json. They come from package.json,
- * so no private value is written here; they are cut before the check.
+ * Spans a file may hold: the repository's own address and the plugin's website
+ * domain (package.json homepage) anywhere, the author's name in LICENSE and
+ * package.json. They come from package.json, so no private value is written
+ * here; they are cut before the check.
  */
 export function allowedSpans(root: string, file: string): string[] {
   const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
   const repo = String(pkg.repository?.url ?? "").match(/github\.com\/[^/]+\/[^/.]+/)?.[0];
+  const site = String(pkg.homepage ?? "").match(/^https:\/\/([^/?#:]+)/)?.[1] ?? "";
   const author = file === "LICENSE" || file === "package.json" ? String(pkg.author ?? "") : "";
-  return [author, repo ?? ""].filter((v) => v.length > 0);
+  return [author, repo ?? "", site].filter((v) => v.length > 0);
 }
 
 /** A denylist line `exact:Value` matches with case; any other line ignores case. */

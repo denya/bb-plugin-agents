@@ -4,6 +4,8 @@ Agents that run your [BB](https://getbb.app) threads for you: write in one chat
 per agent, and an ensemble of threads on different models does the work. Not
 only for code: money, family, a car sale, a product.
 
+**Website:** [bb-agents.denyamsk.com](https://bb-agents.denyamsk.com/?utm_source=github&utm_medium=readme)
+
 ![An agent's chat: two background results with a spending chart, and its pinned files](docs/screenshots/hero.png)
 
 An area you work on, such as money, a car sale or a product, starts as one

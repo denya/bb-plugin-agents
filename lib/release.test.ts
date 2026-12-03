@@ -48,6 +48,9 @@ test("the guard catches tailnet addresses, home paths and denylisted values", ()
     scanText("package.json", "github.com/someone/repo", ["someone"], ["github.com/someone/repo"]),
   ).toEqual([]);
   expect(allowedSpans(root, "LICENSE").length).toBeGreaterThan(0);
+  // The plugin's website domain (package.json homepage) may appear in any file.
+  const site = new URL(JSON.parse(read("package.json")).homepage).host;
+  expect(allowedSpans(root, "README.md")).toContain(site);
   // Tailscale IPv6: a device address is caught, the range prefix is not.
   const v6 = ["fd7a", "115c", "a1e0"].join(":");
   expect(scan(`dns ${v6}:ab12:4843:cd96:6258:b240`)).toHaveLength(1);
