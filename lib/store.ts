@@ -112,10 +112,7 @@ const brokenPath = (path: string) =>
  * R13 (review cycle 2): what a state file must hold. A file without its list
  * (`{}`) or of a newer schema is moved aside like broken JSON, never written over.
  */
-interface StateShape {
-  list: string;
-  schema: number;
-}
+type StateShape = { schema: number } & ({ list: string } | { records: readonly string[] });
 
 async function readState<T>(path: string, aside: string[], shape?: StateShape): Promise<T | null> {
   let text: string;
@@ -134,7 +131,13 @@ async function readState<T>(path: string, aside: string[], shape?: StateShape): 
   // Every state file is an object; `null`, a number or an array is as unreadable as bad JSON.
   const fits = (v: Record<string, unknown>) =>
     !shape ||
-    (Array.isArray(v[shape.list]) && !(typeof v.schema === "number" && v.schema > shape.schema));
+    (!(typeof v.schema === "number" && v.schema > shape.schema) &&
+      ("list" in shape
+        ? Array.isArray(v[shape.list])
+        : shape.records.every((key) => {
+            const field = v[key];
+            return field !== null && typeof field === "object" && !Array.isArray(field);
+          })));
   if (
     value !== null &&
     typeof value === "object" &&
@@ -488,15 +491,14 @@ export class Store {
   async loadAll(): Promise<void> {
     await mkdir(this.root, { recursive: true });
     const q = this.quarantined;
-    this.sections = (await readState<SectionsJson>(join(this.root, "sections.json"), q)) ?? {
+    this.sections = (await readState<SectionsJson>(join(this.root, "sections.json"), q, {
+      list: "sections",
       schema: 1,
-      sections: [],
-    };
-    this.bindings = (await readState<BindingsJson>(join(this.root, "bindings.json"), q)) ?? {
+    })) ?? { schema: 1, sections: [] };
+    this.bindings = (await readState<BindingsJson>(join(this.root, "bindings.json"), q, {
+      records: ["threads", "projects"],
       schema: 1,
-      threads: {},
-      projects: {},
-    };
+    })) ?? { schema: 1, threads: {}, projects: {} };
     const names = await readdir(this.root, { withFileTypes: true });
     for (const entry of names) {
       if (!entry.isDirectory() || entry.name.startsWith(".")) continue;

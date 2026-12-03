@@ -853,6 +853,7 @@ export interface Settings {
 
 /** Limits in characters of the seed's parts; the whole seed is capped by SEED_MAX_CHARS (lib/seed.ts). */
 export const WHO_LINE_MAX = 120;
+export const SECTION_NAME_MAX = 40;
 
 export const LIMITS = {
   identity: 16_000,

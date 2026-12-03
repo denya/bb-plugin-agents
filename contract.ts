@@ -6,7 +6,13 @@ import type { forThreads, listForAgent } from "./lib/bindings.ts";
 import type { AgentSummary, TaskView } from "./lib/ops.ts";
 import type { artifactsList, NotesView, starsList } from "./lib/panel.ts";
 import type { ProbeView } from "./lib/probes.ts";
-import { FILE_LIMITS, type Note, type PublicEntry } from "./lib/types.ts";
+import {
+  charCount,
+  FILE_LIMITS,
+  type Note,
+  type PublicEntry,
+  SECTION_NAME_MAX,
+} from "./lib/types.ts";
 
 const slug = z.string().min(1).max(64);
 const json = <T>() => z.custom<T>((v) => v !== null && typeof v === "object");
@@ -204,7 +210,13 @@ export const rpcContract = defineRpcContract({
             z
               .object({
                 id: z.string().optional(),
-                name: z.string().max(80),
+                name: z
+                  .string()
+                  .trim()
+                  .min(1)
+                  .refine((name) => charCount(name) <= SECTION_NAME_MAX, {
+                    message: `A section name has 1 to ${SECTION_NAME_MAX} characters.`,
+                  }),
                 collapsed: z.boolean(),
               })
               .strict(),

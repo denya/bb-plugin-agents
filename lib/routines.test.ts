@@ -25,7 +25,7 @@ import { waitingOnUser } from "./waiting.ts";
 
 const NOW = Date.parse("2026-11-29T12:00:00Z");
 
-async function setup(opts: { maxWorkers?: number } = {}) {
+async function setup(opts: { maxWorkers?: number; reasoning?: () => string[] } = {}) {
   const spawned: Array<{ input: Array<{ text?: string }>; title: string }> = [];
   const f = await fakeRuntime(
     {
@@ -45,7 +45,17 @@ async function setup(opts: { maxWorkers?: number } = {}) {
       providers: {
         list: async () => [],
         models: async () => ({
-          models: [{ id: "w", model: "w", displayName: "W", isDefault: true }],
+          models: [
+            {
+              id: "w",
+              model: "w",
+              displayName: "W",
+              isDefault: true,
+              supportedReasoningEfforts: (opts.reasoning?.() ?? []).map((reasoningEffort) => ({
+                reasoningEffort,
+              })),
+            },
+          ],
         }),
       },
     },
@@ -154,6 +164,23 @@ describe("save", () => {
       new Date(NOW + 3 * MINUTE).toISOString(),
     );
   });
+  test("L16: a one-time routine echoes the zone the user selected", async () => {
+    const { rt } = await setup();
+    await userTurn(rt);
+    const saved = await saveRoutine(
+      rt,
+      "s",
+      {
+        ...weekly,
+        when: { type: "once", at: "2026-12-01T10:00", timezone: "Asia/Tokyo" },
+      },
+      NOW,
+    );
+    expect(saved).toMatchObject({
+      timezone: "Asia/Tokyo",
+      next: [expect.stringContaining("10:00")],
+    });
+  });
 });
 
 describe("fire", () => {
@@ -199,6 +226,26 @@ describe("fire", () => {
     if (!("id" in saved)) throw new Error(`expected a save: ${JSON.stringify(saved)}`);
     await fireRoutine(rt, "s", saved.id, { cause: "manual", scheduledFor: null, now: NOW });
     expect(rt.store.require("s").tasks.tasks[0]?.reasoning).toBe("low");
+  });
+
+  test("R17: default-model reasoning is checked on save and again before a scheduled run", async () => {
+    let levels = ["low", "high"];
+    const { rt, spawned } = await setup({ reasoning: () => levels });
+    await userTurn(rt);
+    await expect(saveRoutine(rt, "s", { ...weekly, reasoning: "medium" }, NOW)).rejects.toThrow(
+      /no reasoning level "medium"/,
+    );
+    const saved = await saveRoutine(rt, "s", { ...weekly, reasoning: "low" }, NOW);
+    if (!("id" in saved)) throw new Error("expected a save");
+    levels = ["high"];
+    const out = await fireRoutine(rt, "s", saved.id, {
+      cause: "manual",
+      scheduledFor: null,
+      now: NOW,
+    });
+    expect(out.status).toBe("failed");
+    expect(out.note).toContain('no reasoning level "low"');
+    expect(spawned).toHaveLength(0);
   });
 
   test("a run is a quiet worker task with the agent's context and no approvals", async () => {

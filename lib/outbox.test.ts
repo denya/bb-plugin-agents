@@ -139,6 +139,46 @@ test("a cancelled queued row or a missed idle does not stall the outbox", async 
   expect(sent).toEqual(["m1", "m2", "m3"]);
 });
 
+test("cancelling an earlier row keeps the current turn's outbox wait", async () => {
+  const sent: string[] = [];
+  const { rt, store } = await fakeRuntime({
+    get: async () => ({ id: "thr_fd", status: "idle", queuedMessageCount: 0 }),
+    send: async (args: { input: Array<{ text: string; visibility?: string }> }) => {
+      sent.push(textOf(args));
+      return { ok: true, delivery: "queued", queuedMessage: { id: `qm${sent.length}` } };
+    },
+    queuedMessages: { list: async () => [] },
+    interactions: { list: async () => [] },
+  });
+  const say = (n: number) =>
+    rt.chatSend("s", {
+      clientKey: key(n),
+      text: `m${n}`,
+      attachments: [],
+      replyTo: null,
+      sender: { kind: "user" },
+    });
+  await say(1);
+  await say(2);
+  const current = store.view("s").find((e): e is UserEntry => e.kind === "user" && e.text === "m2");
+  if (!current) throw new Error("expected the current message");
+  await store.patch("s", current.id, { delivery: "sent", held: false });
+  store.require("s").agent.frontDesk.turnEntryId = current.id;
+  await say(3);
+  rt.onQueueEvent("cancelled", {
+    id: "qm1",
+    threadId: "thr_fd",
+    content: [],
+    updatedAt: 1,
+  } as never);
+  await store.run("s", async () => undefined);
+  expect(store.require("s").agent.frontDesk.turnEntryId).toBe(current.id);
+  expect(sent).toEqual(["m1"]);
+  expect(store.view("s").find((e) => e.kind === "user" && e.text === "m3")).toMatchObject({
+    held: true,
+  });
+});
+
 test("a settle without a new turn still clears the working line", async () => {
   const { rt, store, signals } = await fakeRuntime({
     get: async () => ({ id: "thr_fd", status: "idle", queuedMessageCount: 0 }),
