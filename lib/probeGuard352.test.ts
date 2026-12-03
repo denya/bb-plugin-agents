@@ -1,32 +1,19 @@
 // AGT-352 (D-043): the desk turn a probe run wakes reports only: it cannot start,
 // route or ask. Behind the setting probeDeskGuard (on by default).
 import { expect, test } from "bun:test";
-import { threadTextRefusal } from "./ask.ts";
-import { exchangeRefusal } from "./exchange.ts";
 import { fakeRuntime, startTurn, testSettings } from "./fakes.ts";
 import { newClientKey } from "./ids.ts";
-import {
-  fireRoutine,
-  probeWakeRefusal,
-  routineRefusal,
-  saveRoutine,
-  settleRun,
-} from "./routines.ts";
+import { fireRoutine, probeWakeRefusal, saveRoutine, settleRun } from "./routines.ts";
 import type { Runtime } from "./runtime.ts";
 import { newAgentJson } from "./store.ts";
-import { firstRefusal } from "./toolGate.ts";
+import { turnAuthority } from "./turnAuthority.ts";
 import type { Task, UserEntry } from "./types.ts";
 
 const NOW = Date.parse("2026-11-29T12:00:00Z");
 const BRIEF = "Report new messages from the family chat.";
 
 const chain = (rt: Runtime, slug: string, tool: string, args: Record<string, unknown> = {}) =>
-  firstRefusal([
-    ["exchange", () => exchangeRefusal(rt, slug, tool, args)],
-    ["probe-wake", () => probeWakeRefusal(rt, slug, tool, args)],
-    ["routine", () => routineRefusal(rt, slug, tool, args)],
-    ["thread-text", () => threadTextRefusal(rt, slug, tool, args)],
-  ])?.text ?? null;
+  turnAuthority(rt, slug, tool, args)?.text ?? null;
 
 async function setup() {
   const spawned: Array<{ input: Array<{ text?: string }> }> = [];

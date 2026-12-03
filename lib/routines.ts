@@ -6,7 +6,7 @@
 // store.run(x) calls store.run(y). The sweep takes the agents one by one.
 
 import { resolve } from "node:path";
-import { isTainted, userTurn as userEntryOfTurn } from "./ask.ts";
+import { isTainted, userEntryOfTurn } from "./ask.ts";
 import { boundAgent, listForAgent } from "./bindings.ts";
 import { computerBriefLines, ensurePlace, type PlaceForTask, whyNoComputer } from "./computer.ts";
 import { delegateOfTurn, superDelegateOfTurn, superOver, userSourceOfTurn } from "./delegate.ts";
