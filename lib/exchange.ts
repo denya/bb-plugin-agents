@@ -34,7 +34,7 @@ import {
 } from "./delegate.ts";
 import { tellRoute } from "./foreignEdit.ts";
 import { sha256, wakeRefOf } from "./ids.ts";
-import { pairCode } from "./metrics.ts";
+import { type MetricOrigin, pairCode } from "./metrics.ts";
 import {
   countsForPair,
   dueEvents,
@@ -438,6 +438,10 @@ export function turnOrigin(rt: Runtime, slug: string): NonNullable<ExchangeRef["
     if (woken?.startOrigin) return woken.startOrigin;
     return woken?.route ? "thread" : "wake";
   }
+  return entryOrigin(e);
+}
+
+function entryOrigin(e: UserEntry): "user" | "say" | "thread" | "agent" | "routine" {
   switch (e.sender.kind) {
     case "user":
       return "user";
@@ -453,6 +457,35 @@ export function turnOrigin(rt: Runtime, slug: string): NonNullable<ExchangeRef["
       return up === "say" || up === "thread" || up === "routine" ? up : "agent";
     }
   }
+}
+
+export function workMetricOrigin(
+  store: Runtime["store"],
+  slug: string,
+  entryId: string | null | undefined,
+  task?: Task,
+): MetricOrigin {
+  const seen = new Set<string>();
+  for (;;) {
+    if (task) {
+      if (routineOrigin(task) || task.startOrigin === "routine") return "routine";
+      if (task.startOrigin === "say" || task.exchange?.origin === "say") return "cli";
+      if (task.route || task.startOrigin === "thread" || task.exchange?.origin === "thread")
+        return "thread";
+      if (task.exchange && task.exchange.asker !== slug) return "agent";
+      entryId = task.turn;
+    }
+    const ref = wakeRefOf(entryId);
+    if (!ref) break;
+    if (seen.has(ref)) return "unknown";
+    seen.add(ref);
+    task = store.task(slug, ref);
+    if (!task) return "unknown";
+  }
+  const entry = entryId ? store.entry(slug, entryId) : undefined;
+  if (entry?.kind !== "user") return "unknown";
+  const origin = entryOrigin(entry);
+  return origin === "say" ? "cli" : origin;
 }
 
 /** The task whose wake is the running turn, if any. */
