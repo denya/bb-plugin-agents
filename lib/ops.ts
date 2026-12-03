@@ -73,6 +73,7 @@ export interface AgentSummary {
   pick: { providerId: string; model: string; reasoningLevel: string } | null;
   /** The agent has its own model (agent.json model), not the plugin default. */
   ownModel: boolean;
+  defaultModelWhy: string | null;
   /** AGT-310: the model its workers run on: its own, or the plugin default worker model. */
   workerModel: { providerId: string; model: string; reasoningLevel: string };
   /** AGT-308: the agent's own parallel-worker limit (null = plugin default) and the one in force. */
@@ -159,6 +160,12 @@ export function summarize(rt: Runtime, slug: string): AgentSummary {
       : null,
     role: rt.roleLine(slug),
     ownModel: record.agent.model !== null,
+    defaultModelWhy:
+      record.agent.model || rt.deskError || rt.deskFromSettings
+        ? null
+        : rt.settings.frontDeskProvider === "codex"
+          ? "Claude Code was unavailable when BB chose this default."
+          : "BB chose the default model of the first available provider.",
     workerModel: workerModelOf(rt, record.agent),
     ownWorkerModel: !!record.agent.workerModel,
     maxWorkers: record.agent.maxWorkers ?? null,

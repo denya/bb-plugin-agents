@@ -112,6 +112,8 @@ export function ModelRow({
             routing={{ kind: "host", hostId }}
             align="start"
           />
+        ) : !value.providerId || !value.model ? (
+          <span className="text-xs text-muted-foreground">Waiting for the default model</span>
         ) : null}
         {own ? (
           <button type="button" className={btn} onClick={onDefault}>
@@ -1663,7 +1665,7 @@ function SettingsPart({ agent }: { agent: AgentSummary }) {
         <div className="flex flex-col gap-3">
           <ModelRow
             label="Front desk"
-            hint="Reads your messages."
+            hint={agent.defaultModelWhy ?? "Reads your messages."}
             own={agent.ownModel}
             value={agent.defaultModel}
             hostId={hostId}

@@ -3517,6 +3517,7 @@ export class Runtime {
   deskError: string | null = null;
   /** AGT-260 (doctor): the front-desk provider came from the settings, not BB's pick. */
   deskFromSettings = true;
+  private resolvedDeskSettings: Settings | null = null;
 
   /**
    * B-169: fills empty front-desk and send-check model settings from BB's
@@ -3563,12 +3564,16 @@ export class Runtime {
         return m?.model ?? null;
       },
     };
-    this.deskFromSettings = !!this.settings.frontDeskProvider.trim();
-    // The settings this answer is for: a change meanwhile wins (Security, low).
+    // A repeat refresh sees the resolved pair, which is not a user setting.
     const asked = this.settings;
+    const fromSettings =
+      asked === this.resolvedDeskSettings
+        ? this.deskFromSettings
+        : !!asked.frontDeskProvider.trim();
     try {
       const r = await resolveDeskModel(io, asked);
       if (this.settings !== asked) return;
+      this.deskFromSettings = fromSettings;
       if ("error" in r) {
         this.deskError = r.error;
         this.bb.log.warn(`front desk model: ${r.error}`);
@@ -3576,7 +3581,9 @@ export class Runtime {
       }
       this.deskError = null;
       this.settings = { ...asked, ...r };
+      this.resolvedDeskSettings = this.settings;
     } catch (err) {
+      if (this.settings !== asked) return;
       this.deskError = `The provider list could not be read: ${errMessage(err)}`;
       this.bb.log.warn(`front desk model: ${this.deskError}`);
     }
