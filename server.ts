@@ -671,8 +671,13 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       bb.log.warn("agentsRoot changed; reload the plugin to use the new folder");
     }
     const ownerChanged = updated.ownerName !== rt.settings.ownerName;
+    const limitsChanged =
+      updated.maxWorkers !== rt.settings.maxWorkers ||
+      updated.maxWorkersByAgent !== rt.settings.maxWorkersByAgent;
     rt.settings = { ...updated, agentsRoot: rt.settings.agentsRoot };
     void rt.refreshDesk();
+    // A raised worker limit starts queued work now, not at the next reconcile.
+    if (limitsChanged) void rt.drainAll();
     if (memoryChanged || ownerChanged) reseedAll();
     bb.rpc.experimental_invalidateAll();
   });

@@ -5703,6 +5703,19 @@ export class Runtime {
     }
   }
 
+  /**
+   * Starts queued work in every agent whose worker limit may have risen (a
+   * settings change): without it the queue waited for the next finished task
+   * or the 10-minute reconcile (owner 03.12).
+   */
+  async drainAll(): Promise<void> {
+    for (const slug of this.store.slugs()) {
+      await this.store
+        .run(slug, () => this.drain(slug))
+        .catch((err) => this.bb.log.warn(`drain ${slug} failed: ${errMessage(err)}`));
+    }
+  }
+
   async reconcileAll(full: boolean): Promise<DoctorReport> {
     const report: DoctorReport = { agents: [] };
     for (const slug of this.store.slugs()) {

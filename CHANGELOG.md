@@ -8,7 +8,7 @@
 
 ## 0.5.16 — 2026-12-03
 
-- Running workers per agent can differ by agent (owner 03.12): the new setting `maxWorkersByAgent` (`slug=n`, comma-separated, 1–10) overrides `maxWorkers` for the agents it names; every other agent keeps `maxWorkers`. The background panel's «x of N» shows the agent's own limit. An editable field in the agent's Settings is AGT-308.
+- Running workers per agent can differ by agent (owner 03.12): the new setting `maxWorkersByAgent` (`slug=n`, comma-separated, 1–10) overrides `maxWorkers` for the agents it names; every other agent keeps `maxWorkers`. The background panel's «x of N» shows the agent's own limit. Changing either setting starts queued work at once (before, the queue waited for a finished task or the 10-minute reconcile). An editable field in the agent's Settings is AGT-308.
 
 ## 0.5.15 — 2026-12-03
 
