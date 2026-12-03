@@ -9,6 +9,7 @@
 export type RefusalCode =
   | "unsolicited"
   | "exchange"
+  | "probe-wake"
   | "routine"
   | "thread-text"
   | "tell-authorised";

@@ -101,6 +101,7 @@ import {
   onRoutinesOf,
   onThreadFailed,
   pluginThread,
+  probeWakeRefusal,
   routineDo,
   routineRefusal,
   saveRoutine,
@@ -422,6 +423,13 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         "On: no probe reads a chat or mail, no model sorts messages, and no run starts from a message; running probe runs are stopped. Scheduled routines, your messages and the outside archivers (Telegram, WhatsApp, Gmail) keep running. Off: probes start again from now; what came meanwhile is counted on each routine, not run.",
       default: false,
     },
+    probeDeskGuard: {
+      type: "boolean",
+      label: "A probe run's report cannot start work",
+      description:
+        "On: when a run started by new messages reports back, the agent only answers in its chat or asks you one question; it cannot start or route work or ask another agent from that report. Your next message works as usual. Scheduled runs are not affected.",
+      default: false,
+    },
     probesPerAgentDay: {
       type: "number",
       label: "Probe checks per agent in 24 hours",
@@ -541,6 +549,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     routineRunsPerDay: Number(v.routineRunsPerDay ?? 60),
     probesPerAgentDay: Number(v.probesPerAgentDay ?? 2000),
     probesStopped: v.probesStopped === true,
+    probeDeskGuard: v.probeDeskGuard === true,
     // AGT-353: the scout's settings are read as the classifier's defaults; the
     // scout's old model is not (it would send messages to another vendor).
     classifierMode: (["off", "shadow", "on"].includes(
@@ -767,6 +776,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     const as = { authorised: args.authorised };
     return (
       exchangeRefusal(r, slug, "agents_task_start", as) ??
+      probeWakeRefusal(r, slug, "agents_task_tell", args) ??
       routineRefusal(r, slug, "agents_task_start", as) ??
       threadTextRefusal(r, slug, "agents_task_start", as)
     );
@@ -810,6 +820,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
             const a = args as Record<string, unknown>;
             const refusal = firstRefusal([
               ["exchange", () => exchangeRefusal(rt, slug, spec.name, a)],
+              ["probe-wake", () => probeWakeRefusal(rt, slug, spec.name, a)],
               ["routine", () => routineRefusal(rt, slug, spec.name, a)],
               ["thread-text", () => threadTextRefusal(rt, slug, spec.name, a)],
               ["tell-authorised", () => tellAuthorisedRefusal(rt, slug, spec.name, a)],

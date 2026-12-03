@@ -803,6 +803,11 @@ export interface Settings {
   probesPerAgentDay: number;
   /** AGT-360 (D-044): every probe stopped: nothing is read, classified or started from messages. */
   probesStopped: boolean;
+  /**
+   * AGT-352 (D-043): the desk turn a probe run wakes reports the result only:
+   * it cannot start or route work, nor ask another agent.
+   */
+  probeDeskGuard: boolean;
   /** AGT-353: the classifier's mode for a probe with trigger rules that sets none: off, shadow (records only) or on. */
   classifierMode: "off" | "shadow" | "on";
   /** AGT-353: the classifier's model, provider/model. */

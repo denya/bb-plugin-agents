@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A new setting, «A probe run's report cannot start work» (AGT-352, D-043), off for now. On: when a run that new messages started reports back, the agent answers in its chat or asks you one question; it cannot start new work, change other work, pass anything to a thread or another agent from that report (the routine's own send list still gets it). A report whose run record is gone counts the same. Scheduled runs, the run's own worker and your next message are not affected. It stays off until a family routine stops handing money lines to another agent from its report (AGT-355/356).
+
 ## 0.5.27 — 2026-12-03
 
 - The classifier reads WhatsApp and Gmail too (AGT-354, D-043). For WhatsApp it gets the chat's name (or «a WhatsApp chat»), «member N» or «the contact», never a JID or a phone number; a photo without text counts as «[image]». For Gmail it gets the sender's name (or «someone at <domain>»), the subject and Gmail's preview line, never the body; a batch of more than 10 mails runs without the classifier. A Telegram batch of more than 30 messages is no longer marked «unavailable». In shadow, a Telegram message not yet in the archive no longer turns the decision into «unavailable»: the part that can be read is classified. A WhatsApp source can include your own messages (`includeOwner`), like Telegram; with either, a message from your account dated before the last run ended (it may be the run's own reply) never starts the next one. A probe takes one source per store (one WhatsApp, one Gmail, one per Telegram archive).

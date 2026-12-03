@@ -104,6 +104,11 @@ stays fast and cheap however long the topic lives.
    Telegram, mail) is reported, not acted on, unless the routine's brief names
    that follow-up. The probe limit is prompt-only; a model may still over-reach
    into internal work. The three bans stay in code.
+   With the setting «A probe run's report cannot start work» on (AGT-352,
+   D-043), the desk side is code: the turn a probe run wakes answers in the
+   chat or asks the user one question, and cannot start or route work or ask
+   another agent; a wake whose record is gone counts as such a turn. Inside the
+   run's own worker the limit stays prompt-only.
 9. **Existing threads stay the home of their matter.** A message about a matter
    that already has its own BB thread is passed there in the user's own words,
    verbatim, under one header line. An agent may also ask a thread its own
