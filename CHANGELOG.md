@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.5.28 — 2026-12-03
+
 - A new setting, «A probe run's report cannot start work» (AGT-352, D-043), off for now. On: when a run that new messages started reports back, the agent answers in its chat or asks you one question; it cannot start new work, change other work, pass anything to a thread or another agent from that report (the routine's own send list still gets it). A report whose run record is gone counts the same. Scheduled runs, the run's own worker and your next message are not affected. It stays off until a family routine stops handing money lines to another agent from its report (AGT-355/356).
 
 ## 0.5.27 — 2026-12-03
