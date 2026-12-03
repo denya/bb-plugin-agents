@@ -150,7 +150,12 @@ function ProbeBlock({
       </p>
       {v.sources.map((s) => (
         <p key={`${s.kind}:${s.account}`} className="break-words">
-          {s.kind} · {s.account}
+          {s.kind} · {s.account} ·{" "}
+          {s.delivery === "snapshot"
+            ? "archive snapshot"
+            : s.delivery === "poll"
+              ? "polls up to every 2 min"
+              : "live events"}
           {s.chats.length ? ` · ${s.chats.join(", ")}` : ""}
           {s.filters.length ? ` · ${s.filters.join(", ")}` : ""}
           {s.health && s.health.state !== "ok"
@@ -168,8 +173,12 @@ function ProbeBlock({
       </p>
       {v.last.verdict ? (
         <p className="break-words">
-          Classifier ({v.last.verdict.model}): {v.last.verdict.decision} · {t(v.last.verdict.at)} ·
-          classifier's reading: {v.last.verdict.why}
+          Decision ({v.last.verdict.model}): {v.last.verdict.decision}
+          {v.last.verdict.fallback ? " · fallback" : ""}
+          {v.last.verdict.probability !== undefined
+            ? ` · ${v.last.verdict.probability.toFixed(2)}`
+            : ""}{" "}
+          · {t(v.last.verdict.at)} · classifier's reading: {v.last.verdict.why}
         </p>
       ) : null}
       {v.trigger ? (
@@ -179,6 +188,12 @@ function ProbeBlock({
           {v.trigger.ignore ? `, ${v.trigger.ignore} ignore` : ""} · approved {v.trigger.approved}{" "}
           of {v.trigger.sources} source{v.trigger.sources === 1 ? "" : "s"}
           {v.trigger.skill ? ` · skill ${v.trigger.skill}` : ""}
+        </p>
+      ) : null}
+      {v.speed ? (
+        <p>
+          Event to decision request, 24 h: p50 {v.speed.p50} ms · p95 {v.speed.p95} ms ·{" "}
+          {v.speed.samples} samples · {v.speed.inputTokens} input tokens
         </p>
       ) : null}
       {v.trigger && v.week.batches ? (

@@ -16,6 +16,7 @@ import {
   splitModel,
   triggerZ,
 } from "./classifier.ts";
+import { type DecisionBackend, decideSystemOne, decisionTargets } from "./decisionMaker.ts";
 import type { ProbeSource } from "./probe-sources.ts";
 import {
   adapterOf,
@@ -28,6 +29,7 @@ import {
 import type { ClassRecord, Probe, ProbesJson } from "./probes.ts";
 import type { Runtime } from "./runtime.ts";
 import { errMessage } from "./runtime.ts";
+import { readTgLiveTexts } from "./tgLive.ts";
 import type { PromptOutcome } from "./verify.ts";
 
 export type Classify = (
@@ -65,7 +67,40 @@ export function classifierModeOf(rt: Runtime, t: EventTrigger): "off" | "shadow"
 }
 
 export function classifierModelOf(rt: Runtime, t: EventTrigger): string {
-  return (t.classifier.model?.trim() || rt.settings.classifierModel).trim();
+  const explicit = t.decisionMaker?.model?.trim() || t.classifier.model?.trim();
+  return (
+    explicit ||
+    rt.settings.decisionMakerModel ||
+    decisionTargets(rt.settings)[0]?.model ||
+    (rt.settings.classifierModel === "codex/gpt-6-luna" && !rt.classify
+      ? "auto"
+      : rt.settings.classifierModel)
+  );
+}
+
+export type DecisionVendor = "openai" | "anthropic" | "typesafe";
+
+export function approvalMap(
+  rt: Runtime,
+  t: EventTrigger,
+): NonNullable<EventTrigger["classifier"]["approved"]> {
+  const prior = t.classifier.approved;
+  if (prior) return prior;
+  const legacy = splitModel(t.classifier.model?.trim() || rt.settings.classifierModel);
+  return { [legacy?.[0] === "claude-code" ? "anthropic" : "openai"]: t.classifier.approvedScopes };
+}
+
+export function selectedVendor(rt: Runtime, slug: string, t: EventTrigger): DecisionVendor {
+  if (claudeOnly(rt, slug)) return "anthropic";
+  const explicit = t.decisionMaker?.model?.trim() || t.classifier.model?.trim();
+  const backend = t.decisionMaker?.backend ?? rt.settings.decisionMakerBackend;
+  if (backend === "openai-decisions") return "openai";
+  if (backend === "jev") return "typesafe";
+  const first = decisionTargets(rt.settings, explicit, backend)[0];
+  const model = classifierModelOf(rt, t);
+  if (first?.backend === "openai-decisions") return "openai";
+  if (first || /^(typesafe-ai\/|jev-)/.test(model)) return "typesafe";
+  return splitModel(model)?.[0] === "claude-code" ? "anthropic" : "openai";
 }
 
 /** Classifier calls of this agent in the last 24 h, from its probes file (survives a reload). */
@@ -77,10 +112,22 @@ export function classCallsToday(file: ProbesJson, now: number): number {
 }
 
 export type ClassOutcome =
-  | { state: "decided"; decision: Decision; items: BatchItem[]; model: string; key: string }
+  | {
+      state: "decided";
+      decision: Decision;
+      items: BatchItem[];
+      model: string;
+      key: string;
+      probability?: number;
+      inputTokens?: number;
+      ms?: number;
+      fallback?: boolean;
+      eventToCallMs?: number;
+    }
   | { state: "off"; why: string; key: string }
   | { state: "stopped" }
   | { state: "archive"; retryAt: number }
+  | { state: "cap"; retryAt: number; why: string }
   | { state: "wait"; why: string; key: string; retryAt: number }
   | { state: "unavailable"; why: string; key: string; model: string; archive?: true };
 
@@ -108,6 +155,7 @@ export async function classifyBatch(
   io: { sql: SqlRunner; gws: GwsRunner },
   now: number,
   active: () => boolean,
+  eventAt?: number,
 ): Promise<ClassOutcome> {
   // AGT-354: a message is its chat key (which carries the account) and its id:
   // two Telegram accounts can hold the same «chat|message».
@@ -117,12 +165,38 @@ export async function classifyBatch(
     fresh.map((f) => `${f.key}#${f.id}`),
   );
   const classify = rt.classify;
-  if (!classify)
+  const override = t.decisionMaker?.model?.trim() || t.classifier.model?.trim();
+  const cfg = approvalMap(rt, t);
+  const scopes = new Set(
+    fresh.flatMap((f) => {
+      const source = sourceOfKey(p, f.key);
+      return source ? [sourceScope(source)] : [];
+    }),
+  );
+  const backend = t.decisionMaker?.backend ?? rt.settings.decisionMakerBackend;
+  const candidates = claudeOnly(rt, slug) ? [] : decisionTargets(rt.settings, override, backend);
+  const targets = candidates.filter((candidate) =>
+    [...scopes].every((scope) =>
+      cfg[candidate.backend === "openai-decisions" ? "openai" : "typesafe"]?.includes(scope),
+    ),
+  );
+  const typed = targets[0];
+  let model = typed?.model ?? classifierModelOf(rt, t);
+  if (!typed && !classify) {
+    if (Object.values(cfg).some((scopes) => scopes.length > 0))
+      return failed(
+        p,
+        key,
+        "no decision maker: key or approved vendor scope missing; BB thread fallback needs AGT-369",
+        model,
+        now,
+      );
     return {
       state: "off",
-      why: "BB cannot yet run the classifier with tools and disk writes disabled",
+      why: "no decision maker: configure a key and approve its scope; BB thread fallback needs AGT-369",
       key,
     };
+  }
   // A decision already made for this exact batch (a reload, or a crash before the run started).
   const done = (p.decisions ?? []).find((d) => d.k === key && (d.d === "run" || d.d === "skip"));
   if (done?.d === "skip")
@@ -133,14 +207,19 @@ export async function classifyBatch(
       model: done.model ?? "",
       key,
     };
-  const model = classifierModelOf(rt, t);
   const pick = splitModel(model);
-  if (!pick || !(CLASSIFIER_PROVIDERS as readonly string[]).includes(pick[0]))
-    return { state: "off", why: `the classifier model «${model}» is not allowed`, key };
-  if (claudeOnly(rt, slug) && pick[0] !== "claude-code")
+  if (!typed && (!pick || !(CLASSIFIER_PROVIDERS as readonly string[]).includes(pick[0])))
+    return { state: "off", why: "no decision maker for this model", key };
+  if (!typed && claudeOnly(rt, slug) && pick?.[0] !== "claude-code")
     return { state: "off", why: "this agent's text goes to Anthropic models only", key };
-  // Only sources the user approved for this model's vendor.
-  const approved = new Set(t.classifier.approvedScopes);
+  const vendor = typed
+    ? typed.backend === "openai-decisions"
+      ? "openai"
+      : "typesafe"
+    : pick?.[0] === "claude-code"
+      ? "anthropic"
+      : "openai";
+  const approved = new Set(approvalMap(rt, t)[vendor] ?? []);
   const bySource = new Map<ProbeSource, Fresh[]>();
   for (const f of fresh) {
     const s = sourceOfKey(p, f.key);
@@ -149,7 +228,31 @@ export async function classifyBatch(
       return { state: "off", why: `${sourceName(s)} is not approved for the classifier`, key };
     bySource.set(s, [...(bySource.get(s) ?? []), f]);
   }
-  if (fresh.some((f) => f.live)) {
+  const liveTexts = new Map<string, SourceText>();
+  for (const [s, list] of bySource) {
+    if (s.kind !== "tg-archive" || !list.some((f) => f.live)) continue;
+    const requested = new Map(
+      list.flatMap((f) => (f.live && f.at !== undefined ? [[f.id, f.at] as const] : [])),
+    );
+    const rows = await rt.store.outside(slug, async () =>
+      active() ? readTgLiveTexts(s.path, requested) : null,
+    );
+    if (!rows || !active()) return { state: "stopped" };
+    for (const item of list) {
+      if (!item.live) continue;
+      const row = rows.get(item.id);
+      if (row && (!row.out || s.includeOwner))
+        liveTexts.set(`${item.key}#${item.id}`, {
+          id: item.id,
+          chat: row.chat,
+          from: row.from,
+          at: row.at,
+          text: row.text,
+          out: row.out,
+        });
+    }
+  }
+  if (fresh.some((f) => f.live && !liveTexts.has(`${f.key}#${f.id}`))) {
     const oldest = Math.min(now, ...fresh.map((f) => f.at ?? now));
     const deadline = oldest + CLASS_MAX_WAIT_MS;
     if (now < deadline) return { state: "archive", retryAt: Math.min(now + 60_000, deadline) };
@@ -164,19 +267,37 @@ export async function classifyBatch(
   const mails = [...bySource].find(([s]) => s.kind === "gmail")?.[1].length ?? 0;
   if (mails > GMAIL_TEXT_MAX)
     return { state: "off", why: `more than ${GMAIL_TEXT_MAX} mails in one batch`, key };
-  if (classCallsToday(file, now) >= rt.settings.classifierCallsPerAgentDay)
+  if (classCallsToday(file, now) >= rt.settings.classifierCallsPerAgentDay) {
+    if (typed) {
+      const cut = now - DAY_MS;
+      const earliest = file.probes
+        .flatMap((p) => p.classCharges ?? [])
+        .map(Date.parse)
+        .filter((at) => at > cut)
+        .sort((a, b) => a - b)[0];
+      return {
+        state: "cap",
+        retryAt: earliest === undefined ? now + 60_000 : earliest + DAY_MS + 1,
+        why: "daily decision cap reached; messages wait",
+      };
+    }
     return { state: "off", why: "the classifier's daily cap is reached", key };
+  }
   const items: BatchItem[] = [];
   try {
     for (const [s, list] of bySource) {
-      const ids = list.map((f) => f.id);
+      const ids = list.filter((f) => !f.live).map((f) => f.id);
+      const streamed = list.flatMap((f) => {
+        const row = liveTexts.get(`${f.key}#${f.id}`);
+        return row ? [row] : [];
+      });
       // Outside the agent's queue: up to 10 gws calls may take a while (the caller checks again after).
       const rows: SourceText[] | null = await rt.store.outside(slug, async () =>
-        active() ? adapterOf(s).texts(s, ids, io) : null,
+        !active() ? null : ids.length ? adapterOf(s).texts(s, ids, io) : [],
       );
       if (!rows || !active()) return { state: "stopped" };
       const byId = new Map(list.map((f) => [f.id, f]));
-      for (const r of rows) {
+      for (const r of [...rows, ...streamed]) {
         const f = byId.get(r.id);
         if (!f) continue;
         byId.delete(r.id);
@@ -200,9 +321,89 @@ export async function classifyBatch(
   }
   if (items.length < fresh.length)
     return failed(p, key, "could not read every message in the batch", model, now);
+  if (typed && done?.d === "run" && done.evidence?.length) {
+    return {
+      state: "decided",
+      key,
+      items,
+      model: done.model ?? model,
+      decision: { decision: "run", why: done.why ?? "decided before", evidence: done.evidence },
+      ...(done.probability !== undefined
+        ? { probability: done.probability, inputTokens: done.inputTokens ?? 0, ms: done.ms ?? 0 }
+        : {}),
+    };
+  }
   const runs: Decision[] = [];
   const why: string[] = [];
-  for (const part of splitBatch(items)) {
+  let probability: number | undefined;
+  let inputTokens = 0;
+  let ms = 0;
+  let fallback = false;
+  let eventToCallMs: number | undefined;
+  const groups = new Map<string, BatchItem[]>();
+  if (typed)
+    for (const item of items) {
+      const chat = item.key.split("#")[0] ?? item.key;
+      const group = groups.get(chat) ?? [];
+      group.push(item);
+      groups.set(chat, group);
+    }
+  const parts = typed ? [...groups.values()].flatMap(splitBatch) : splitBatch(items);
+  for (const part of parts) {
+    if (typed) {
+      let lastFailure = "no eligible decision maker";
+      let answered = false;
+      for (const [index, target] of targets.entries()) {
+        const hour = now - 60 * 60_000;
+        const recent = (p.classCharges ?? []).filter((c) => Date.parse(c) > hour);
+        if (
+          recent.length >= 20 ||
+          classCallsToday(file, now) >= rt.settings.classifierCallsPerAgentDay
+        ) {
+          return {
+            state: "cap",
+            retryAt:
+              recent.length >= 20
+                ? Date.parse(recent[0] as string) + 60 * 60_000 + 1
+                : now + 60_000,
+            why: "decision cap reached; messages wait",
+          };
+        }
+        p.classCharges = [
+          ...(p.classCharges ?? []).filter((c) => now - Date.parse(c) < DAY_MS),
+          new Date(now).toISOString(),
+        ];
+        const result = await rt.store.outside(slug, async () => {
+          if (!active()) return null;
+          if (eventAt !== undefined) eventToCallMs ??= Math.max(0, Date.now() - eventAt);
+          return decideSystemOne(target, t, part, fetch, `${p.routineId}:${t.rev}`);
+        });
+        if (!result || !active()) return { state: "stopped" };
+        if ("failure" in result) {
+          lastFailure = result.failure;
+          continue;
+        }
+        answered = true;
+        model = target.model;
+        fallback =
+          fallback ||
+          index > 0 ||
+          target !== candidates[0] ||
+          backend === "bb-thread" ||
+          (backend === "openai-decisions" && target.backend !== backend) ||
+          (backend === "jev" && target.backend === "openai-decisions");
+        probability = Math.max(probability ?? 0, result.probability);
+        inputTokens += result.inputTokens ?? 0;
+        ms += result.ms;
+        why.push(result.decision.why);
+        if (result.decision.decision === "run") runs.push(result.decision);
+        rt.bb.log.info(`probe decision ${model} took ${result.ms} ms`);
+        break;
+      }
+      if (!answered) return failed(p, key, lastFailure, model, now);
+      continue;
+    }
+    if (!pick || !classify) return { state: "off", why: "no decision maker", key };
     const { prompt, ids } = classifierPrompt({
       title,
       trigger: t,
@@ -248,6 +449,8 @@ export async function classifyBatch(
     items,
     model,
     key,
+    ...(probability !== undefined ? { probability, inputTokens, ms, fallback } : {}),
+    ...(eventToCallMs !== undefined ? { eventToCallMs } : {}),
   };
 }
 
@@ -266,7 +469,7 @@ async function ask(
   if (!o || !active()) return null;
   if (!("outage" in o)) return o;
   const fb = splitModel(rt.settings.classifierFallback.trim());
-  if (!fb || fb[0] !== pick[0] || fb[1] === pick[1]) return o;
+  if (!fb || fb[1] === "claude-haiku-5-5" || fb[0] !== pick[0] || fb[1] === pick[1]) return o;
   rt.bb.log.info(
     `classifier ${slug}: ${pick.join("/")} failed; trying the fallback ${fb.join("/")}`,
   );
@@ -315,6 +518,13 @@ export interface TriggerArgs {
   mode?: "off" | "shadow" | "on" | undefined;
   model?: string | undefined;
   skill?: string | undefined;
+  decisionMaker?:
+    | {
+        model?: string | undefined;
+        reasoning?: string | undefined;
+        backend?: DecisionBackend | undefined;
+      }
+    | undefined;
 }
 
 /**
@@ -339,6 +549,7 @@ export async function checkTrigger(
       approvedScopes: [],
     },
     ...(args.skill?.trim() ? { skill: args.skill.trim() } : {}),
+    ...(args.decisionMaker ? { decisionMaker: args.decisionMaker } : {}),
     rev: (prev?.rev ?? 0) + 1,
   });
   if (!shaped.success)
@@ -346,18 +557,30 @@ export async function checkTrigger(
       `The trigger is not valid: 1–8 rules of 3–300 characters, up to 8 «ignore» lines. (${shaped.error.issues[0]?.message ?? "bad shape"})`,
     );
   const t = shaped.data;
-  const effective = model || rt.settings.classifierModel;
+  const effective =
+    args.decisionMaker?.model?.trim() ||
+    model ||
+    rt.settings.decisionMakerModel ||
+    rt.settings.classifierModel;
+  const explicitBackend = args.decisionMaker?.backend;
+  const typed =
+    explicitBackend === "openai-decisions" ||
+    /^(typesafe-ai\/[\w.-]+|jev-[\w.-]+|gpt-[\w.-]+|openai\/gpt-[\w.-]+)$/.test(effective);
+  if (typed && claudeOnly(rt, slug))
+    throw new Error("This agent's messages go to Anthropic models only.");
+  const auto = !effective;
   const pick = splitModel(effective);
-  if (!pick) throw new Error(`The classifier model is provider/model; got «${effective}».`);
-  if (!(CLASSIFIER_PROVIDERS as readonly string[]).includes(pick[0]))
+  if (!typed && !auto && !pick)
+    throw new Error(`The classifier model is provider/model; got «${effective}».`);
+  if (!typed && pick && !(CLASSIFIER_PROVIDERS as readonly string[]).includes(pick[0]))
     throw new Error(
       `The classifier runs only on ${CLASSIFIER_PROVIDERS.join(" or ")} (the plugin can see a tool call there and throw the answer away); got «${pick[0]}».`,
     );
-  if (claudeOnly(rt, slug) && pick[0] !== "claude-code")
+  if (!typed && pick && claudeOnly(rt, slug) && pick[0] !== "claude-code")
     throw new Error(
       `This agent's messages go to Anthropic models only (setting classifierClaudeOnly); pick a claude-code model.`,
     );
-  if (!(await inCatalog(rt, pick[0], pick[1])))
+  if (!typed && pick && !(await inCatalog(rt, pick[0], pick[1])))
     throw new Error(`«${effective}» is not in BB's model list for ${pick[0]}.`);
   if (t.skill) {
     const skills = rt.store.require(slug).agent.skills ?? [];
@@ -366,12 +589,11 @@ export async function checkTrigger(
         `«${t.skill}» is not a skill of this agent${skills.length ? ` (it has: ${skills.map((s) => s.name).join(", ")})` : ""}.`,
       );
   }
-  // The user's approval is for one vendor: kept while the provider stays the same.
-  const prevPick = prev
-    ? splitModel(prev.classifier.model?.trim() || rt.settings.classifierModel)
-    : null;
-  if (prev && prevPick && prevPick[0] === pick[0])
-    t.classifier.approvedScopes = [...prev.classifier.approvedScopes];
+  if (prev) {
+    t.classifier.approved = approvalMap(rt, prev);
+    const vendor = selectedVendor(rt, slug, t);
+    t.classifier.approvedScopes = [...(t.classifier.approved[vendor] ?? [])];
+  }
   return t;
 }
 

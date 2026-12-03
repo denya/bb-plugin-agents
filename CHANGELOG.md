@@ -15,6 +15,8 @@ The version reached v0.9.x through four feature releases under the earlier minor
 
 ## Unreleased
 
+- Probe sources can wake checks by event. Eligible probes use typed decisions through Jev or OpenAI Decisions with separately approved source scopes (AGT-371).
+
 - Adjacent request-return notices and their matching wakes appear together in the peer stack (AGT-204).
 
 ## 0.9.3 — 2026-12-03

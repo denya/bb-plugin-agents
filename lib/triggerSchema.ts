@@ -15,8 +15,22 @@ export const triggerZ = z.object({
       model: z.string().optional(),
       /** Sources whose text the user allowed to this model's vendor; a vendor change clears it. */
       approvedScopes: z.array(z.string()).default([]),
+      approved: z
+        .object({
+          openai: z.array(z.string()).optional(),
+          anthropic: z.array(z.string()).optional(),
+          typesafe: z.array(z.string()).optional(),
+        })
+        .optional(),
     })
     .default({ approvedScopes: [] }),
+  decisionMaker: z
+    .object({
+      model: z.string().optional(),
+      reasoning: z.string().optional(),
+      backend: z.enum(["auto", "jev", "openai-decisions", "bb-thread"]).optional(),
+    })
+    .optional(),
   /** A local skill of this agent the run follows; the trigger block is its input. */
   skill: z.string().optional(),
   rev: z.number().int().min(1),

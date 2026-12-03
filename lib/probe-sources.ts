@@ -507,6 +507,7 @@ async function readTg(
       out.covered[key] = String(Math.max(prev, Number(row.r)));
     } else {
       const id = `${row.c}|${row.r}`;
+      if (st.seen.has(`tg-stream:${key}#${id}`)) continue;
       out.fresh.push({
         key,
         id,
@@ -528,7 +529,7 @@ async function readTg(
     if (Number(r.msg) <= Number(out.max[key] ?? 0)) continue;
     if (r.at <= until) continue;
     const id = `${r.chat}|${r.msg}`;
-    if (have.has(`${key}#${id}`)) continue;
+    if (have.has(`${key}#${id}`) || st.seen.has(`tg-stream:${key}#${id}`)) continue;
     have.add(`${key}#${id}`);
     out.fresh.push({ key, id, at: r.at, live: true });
     out.liveUpTo ??= {};

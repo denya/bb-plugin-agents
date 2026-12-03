@@ -817,6 +817,13 @@ export interface Settings {
   classifierMode: "off" | "shadow" | "on";
   /** AGT-353: the classifier's model, provider/model. */
   classifierModel: string;
+  decisionMakerBackend?: "auto" | "jev" | "openai-decisions" | "bb-thread";
+  decisionMakerOpenaiKey?: string;
+  decisionMakerModel?: string;
+  decisionMakerGatewayKey?: string;
+  decisionMakerTypesafeKey?: string;
+  decisionMakerThreshold?: number;
+
   /** AGT-353: tried when the classifier's model fails, only with the same provider (the user's approval is per vendor). */
   classifierFallback: string;
   /** AGT-353: classifier calls per agent in 24 hours. */

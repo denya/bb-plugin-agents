@@ -14,6 +14,7 @@ import {
   loadTgLive,
   noteTgLive,
   parseLiveLines,
+  parseLiveTexts,
   stopTgWatches,
   tgLiveHealth,
   tgLivePath,
@@ -260,4 +261,28 @@ describe("live stream", () => {
     expect(rows.length).toBe(500);
     expect(rows.at(-1)?.msg).toBe("2000");
   });
+});
+
+test("live text only matches known IDs and timestamps for this account", () => {
+  const at = "2026-12-03T22:00:00Z";
+  const row = {
+    rowid: "7",
+    chat: "100",
+    msg: "9",
+    at,
+    from: "sender",
+    out: false,
+    text: "Synthetic evidence",
+  };
+  const expected = new Map([["100|9", Date.parse(at)]]);
+  const rows = [
+    { ...row, chat: "200" },
+    { ...row, at: "2026-12-03T22:00:01Z" },
+    { ...row, text: "x".repeat(4001) },
+    row,
+  ]
+    .map((item) => JSON.stringify(item))
+    .join("\n");
+  expect([...parseLiveTexts(`${rows}\n{partial`, expected)]).toEqual([["100|9", row]]);
+  expect(parseLiveTexts(JSON.stringify(row), new Map()).size).toBe(0);
 });

@@ -398,3 +398,25 @@ settings and at the top of the agents list.
 `bb agents stats` lists requests by outcome, redirects, returns, nudges, late
 results and time to resolve; the 10-minute reconcile logs live requests past
 their deadline.
+
+
+## Probe event streams and decisions
+
+WhatsApp writes, Telegram archive events and inbox pushes wake the probe directly.
+Source events for a probe wait for five seconds of quiet, capped at twenty seconds
+from the first event. Gmail checks on an interval and appears as polling.
+The probe row shows whether Telegram provides live text or archive snapshots.
+A Telegram writer can put `live-msgs.jsonl` next to `live-ids.log` and `latest.db`.
+Use mode 0600 and rotate at 5 MB. Append JSON lines with string `rowid`, `chat`,
+`msg`, ISO `at`, string `from`, Boolean `out` and string `text` (up to 4,000
+characters). Only text matching the same account's live ID and timestamp is
+eligible. The archive owns the permanent cursor.
+
+In Agents settings, choose the decision maker backend and enter the key in its
+secret field. Jev uses the Vercel AI Gateway key or the TypeSafe key. OpenAI
+Decisions uses the OpenAI key. Grant only the intended sources with
+`bb agents probe approve --agent <slug> --vendor typesafe <routine>` for Jev or
+`--vendor openai` for OpenAI Decisions. This grant authorizes sending source
+message text to that vendor. A probe cannot use a second vendor as a fallback
+without its own grant. An unavailable decision maker leaves a visible reason.
+The BB hidden-thread backend waits for a contained session.
