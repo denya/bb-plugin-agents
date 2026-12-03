@@ -23,8 +23,10 @@ import {
 import { Icon } from "@/components/ui/icon";
 import { rpcContract } from "../contract.ts";
 import { PARTS, routinesLabel, SETTINGS_TABS, TOP_TABS, topTabOf } from "../lib/agentNav.ts";
+import { firstIdentityLine } from "../lib/identity.ts";
 import type { AgentSummary } from "../lib/ops.ts";
 import type { StarImage, StarRow } from "../lib/stars.ts";
+import { WHO_LINE_MAX } from "../lib/types.ts";
 import { Avatar } from "./Avatar.tsx";
 import { DeleteAgent } from "./DeleteAgent.tsx";
 import { Menu, type MenuItem } from "./Menu.tsx";
@@ -876,7 +878,7 @@ function AvatarAndName({ agent }: { agent: AgentSummary }) {
   );
 }
 
-function Instructions({ slug }: { slug: string }) {
+function Instructions({ slug, name }: { slug: string; name: string }) {
   const rpc = useRpc<typeof rpcContract>();
   const q = useRpcQuery({
     contract: rpcContract,
@@ -886,6 +888,7 @@ function Instructions({ slug }: { slug: string }) {
   const [draft, setDraft] = useState<string | null>(null);
   const { act, line } = useAct();
   const n = draft === null ? 0 : chars(draft);
+  const whoLength = Array.from(firstIdentityLine(draft ?? q.data?.content ?? "", name)).length;
   const save = () =>
     void act(async () => {
       if (draft === null || !q.data) return;
@@ -901,6 +904,11 @@ function Instructions({ slug }: { slug: string }) {
     }, "Saved. The agent uses it from its next message.");
   return (
     <Section title="Instructions" hint="Who this agent is and the rules it always follows.">
+      {whoLength > WHO_LINE_MAX ? (
+        <p className="text-xs text-warning-text">
+          The first line has {whoLength} characters. Other agents see {WHO_LINE_MAX}.
+        </p>
+      ) : null}
       {draft === null ? (
         <>
           <div className="max-h-[28rem] overflow-y-auto rounded-lg border border-border px-3 py-2 text-sm">
@@ -1736,7 +1744,7 @@ function SettingsPart({ agent }: { agent: AgentSummary }) {
           </label>
         </div>
       </Section>
-      <Instructions slug={agent.slug} />
+      <Instructions slug={agent.slug} name={agent.name} />
       <WhereItWorks agent={agent} />
       <Section
         title="Other agents"

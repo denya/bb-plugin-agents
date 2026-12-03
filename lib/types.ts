@@ -132,8 +132,6 @@ export interface AgentJson {
    * technical work. Set by the user, or by an existing super delegate.
    */
   superDelegates?: string[];
-  /** B-221: short area keys this agent owns (one owner per key), shown in the registry. */
-  areas?: string[];
   /**
    * AGT-331 (D-027): the folder that holds the agent's access file
    * (`.claude/settings.local.json`): its first personal workspace. Replacement desks and
@@ -854,6 +852,8 @@ export interface Settings {
 }
 
 /** Limits in characters of the seed's parts; the whole seed is capped by SEED_MAX_CHARS (lib/seed.ts). */
+export const WHO_LINE_MAX = 120;
+
 export const LIMITS = {
   identity: 16_000,
   notes: 15_000,

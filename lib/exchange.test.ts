@@ -1285,16 +1285,15 @@ test("B-220: a silent reply closes the request with one grey line, no wake, no l
   ).toHaveLength(0);
 });
 
-test("B-221: a returned request's wake names who owns which area", async () => {
+test("AGT-233: a returned request's wake uses the plain return choices", async () => {
   const rt = await world();
-  rt.store.require("sandbox-c").agent.areas = ["billing"];
   await userSays(rt, "sandbox-a", "Попроси B.");
   const t0 = Date.now();
   await ask(rt, "sandbox-a", { agent: "sandbox-b", request: "Счёт." }, { now: t0 });
   await requestTimers(rt, t0 + 31 * MIN);
   await drainReturns(rt);
   const [wake] = returnedWakes(rt, "sandbox-a");
-  expect(wake?.text).toContain("Areas: «SANDBOX C»: billing.");
+  expect(wake?.text).toContain("Close it yourself");
 });
 
 test("B-223: a redirect is counted by pair code; stats name the pair only locally", async () => {
