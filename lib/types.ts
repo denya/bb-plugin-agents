@@ -1324,6 +1324,8 @@ export interface RoutinesJson {
 export interface PendingTell {
   text: string;
   files: Array<{ type: "localFile" | "localImage"; path: string; sourceProjectId: string }>;
+  /** AGT-339: the thread is compacted before this message. */
+  compactFirst?: true;
   /** The agent (slug) whose turn sent it. */
   from: string;
   at: string;

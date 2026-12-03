@@ -353,21 +353,15 @@ async function world4(thread: Record<string, unknown>, usedTokens: number | null
   return { rt, updates, sends, rec, task };
 }
 
-test("done 6: a full thread → a new thread on the same record, prev set, the old one not archived", async () => {
+test("done 6 (AGT-339, D-032): a full thread is compacted in place, no new thread", async () => {
   const { rt, updates, sends, rec, task } = await world4({ status: "idle" }, 130_000);
   const out = await startTask(rt, "s", start("Ivanov passport", { matter: "Ivanov NIE" }));
   expect(out.ref).toBe(task.ref);
   expect(rec.tasks.tasks.filter((t) => t.matter?.key === "ivanov nie")).toHaveLength(1);
-  expect(task.matter?.prev).toEqual(["thr_m1"]);
-  expect(task.threadId).not.toBe("thr_m1");
-  // AGT-308: a successor of the user's own message starts at once.
-  expect(task.state).toBe("starting");
-  expect(task.recoveryNote).toContain("old one was full");
-  expect(task.brief).toContain("Earlier work on it ran in thread thr_m1");
-  expect(task.brief).toContain("FILES:\n/x/form.pdf");
-  expect(sends).toEqual([]);
+  expect(task.threadId).toBe("thr_m1");
+  expect(task.matter?.prev).toBeUndefined();
+  expect(sends).toEqual(["thr_m1"]);
   expect(updates.some((u) => u.archived)).toBe(false);
-  void rt;
 });
 
 test("done 6: under the limit the same thread goes on; a provider change starts a new one", async () => {
