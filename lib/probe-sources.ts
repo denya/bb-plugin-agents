@@ -487,9 +487,63 @@ export function readSource(
   sql: SqlRunner = sqliteJson,
   gws: GwsRunner = gwsJson,
 ): Promise<SourceRead> {
-  if (s.kind === "gmail") return readGmail(s, st, now, gws);
-  if (s.kind === "inbox") return readInboxSource(s, st);
-  return s.kind === "wa-db" ? readWa(s, st, now, sql) : readTg(s, st, now, sql);
+  return adapterOf(s).check(s, st, now, { sql, gws });
+}
+
+/** What an adapter reads through (the test seams of probes.ts). */
+export interface SourceIO {
+  sql: SqlRunner;
+  gws: GwsRunner;
+}
+
+/**
+ * AGT-354/368 (D-043): one slot per source kind. `check` reads ids, marks and
+ * dates (never text); `texts` reads the text of given ids for the classifier
+ * only; `scope` is the account-level name an approval uses. The daemons that
+ * fill the stores (archivers, bridges, gws auth) stay outside the plugin.
+ */
+export interface SourceAdapter<S extends ProbeSource = ProbeSource> {
+  kind: S["kind"];
+  name: string;
+  scope(s: S): string;
+  check(s: S, st: ReadState, now: number, io: SourceIO): Promise<SourceRead>;
+  texts(s: S, ids: readonly string[], io: SourceIO): Promise<SourceText[]>;
+}
+
+const ADAPTERS: { [K in ProbeSource["kind"]]: SourceAdapter<Extract<ProbeSource, { kind: K }>> } = {
+  "tg-archive": {
+    kind: "tg-archive",
+    name: "Telegram",
+    scope: (s) => `tg:${s.path}`,
+    check: (s, st, now, io) => readTg(s, st, now, io.sql),
+    texts: (s, ids, io) => readTgTexts(s, ids, io.sql),
+  },
+  "wa-db": {
+    kind: "wa-db",
+    name: "WhatsApp",
+    scope: (s) => `wa:${s.path}`,
+    check: (s, st, now, io) => readWa(s, st, now, io.sql),
+    texts: (s, ids, io) => readWaTexts(s, ids, io.sql),
+  },
+  gmail: {
+    kind: "gmail",
+    name: "Gmail",
+    scope: () => "gmail",
+    check: (s, st, now, io) => readGmail(s, st, now, io.gws),
+    texts: (_s, ids, io) => readGmailTexts(ids, io.gws),
+  },
+  inbox: {
+    kind: "inbox",
+    name: "Inbox",
+    scope: (s) => `inbox:${s.name}`,
+    check: (s, st) => readInboxSource(s, st),
+    texts: (s, ids) => readInboxTexts(s, ids),
+  },
+};
+
+/** The adapter of a source. */
+export function adapterOf<S extends ProbeSource>(s: S): SourceAdapter<S> {
+  return ADAPTERS[s.kind] as unknown as SourceAdapter<S>;
 }
 
 /** Chat names for the save echo and the run's payload; empty when not found. */
