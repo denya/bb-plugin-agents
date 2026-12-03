@@ -1,5 +1,18 @@
 # Changelog
 
+## Release numbering
+
+On December 3, 2026, the release process moved to batches. Changes can land on main after the repository checks pass. The next patch is versioned and tagged after the release owner approves the batch. The latest published tag at the switch was v0.9.3.
+
+The version reached v0.9.x through four feature releases under the earlier minor-for-features rule. Times below are when GitHub recorded each tag's CI run (CET).
+
+| Tag | Time | Feature |
+|---|---|---|
+| v0.6.0 | 20:48:44 | Telegram chat lists and filters (AGT-368) |
+| v0.7.0 | 21:36:24 | Matter names in worker briefs (AGT-237) |
+| v0.8.0 | 22:24:54 | Token usage grouped by agent and circle (AGT-239–241) |
+| v0.9.0 | 22:39:35 | Monthly metrics rotation (AGT-242) |
+
 ## Unreleased
 
 - Adjacent request-return notices and their matching wakes appear together in the peer stack (AGT-204).
