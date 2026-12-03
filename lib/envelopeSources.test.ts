@@ -16,3 +16,22 @@ test("SOURCES: before or after FILES:, cut from the body, valid keys only, at mo
   expect(b.sources).toHaveLength(50);
   expect(parseEnvelope("STATUS: done\nNo blocks").sources).toBeUndefined();
 });
+
+test("AGT-301: separates the answer, technical details, files and incoming-message IDs", () => {
+  const result = parseEnvelope(
+    "STATUS: done\nCreated the agent.\nDETAILS:\n- Ran `bun test`.\n  All passed.\nFILES:\n/tmp/proof.pdf\nSOURCES:\nexample|1",
+  );
+  expect(result).toEqual({
+    status: "done",
+    text: "Created the agent.",
+    details: "- Ran `bun test`.\n  All passed.",
+    files: ["/tmp/proof.pdf"],
+    sources: ["example|1"],
+  });
+  const oversized = parseEnvelope(
+    `STATUS: done\nReady.\nDETAILS:\n${"Test passed. ".repeat(1_000)}`,
+  );
+  expect(oversized.text).toBe("Ready.");
+  expect(oversized.details?.length).toBeLessThan(6_200);
+  expect(oversized.details).toContain("The rest is in the work");
+});

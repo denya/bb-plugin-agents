@@ -234,6 +234,7 @@ export interface WorkerEnvelope {
   stepKind?: StepKind;
   text: string;
   files: string[];
+  details?: string;
   /** B-191: ids of incoming messages the result reports (`chat|id`, `gmail|id`), at most 50. */
   sources?: string[];
 }
@@ -243,7 +244,7 @@ function blockLines(rest: readonly string[], at: number): string[] {
   if (at < 0) return [];
   const out: string[] = [];
   for (const l of rest.slice(at + 1)) {
-    if (/^\s*\**(FILES|SOURCES):\**\s*$/i.test(l)) break;
+    if (/^\s*\**(FILES|SOURCES|DETAILS):\**\s*$/i.test(l)) break;
     const t = l
       .trim()
       .replace(/^[-*]\s+/, "")
@@ -251,6 +252,20 @@ function blockLines(rest: readonly string[], at: number): string[] {
     if (t) out.push(t);
   }
   return out;
+}
+
+const DETAILS_HEADING = /^[ \t]*\**DETAILS:\**[ \t]*$/im;
+
+/** Keep the marked technical section available without adding it to the answer. */
+export function splitResultDetails(text: string): { text: string; details?: string } {
+  const match = DETAILS_HEADING.exec(text);
+  if (!match) return { text };
+  const details = text.slice(match.index + match[0].length).trim();
+  return { text: text.slice(0, match.index).trim(), ...(details ? { details } : {}) };
+}
+
+export function withResultDetails(text: string, details?: string): string {
+  return details ? `${text}\n\nDETAILS:\n${details}`.trim() : text;
 }
 
 /** Parses the worker result envelope (STATUS, then FILES and SOURCES in either order). */
@@ -265,7 +280,19 @@ export function parseEnvelope(raw: string): WorkerEnvelope {
   const rest = lines.slice(at + 1);
   const filesAt = rest.findIndex((l) => /^\s*\**FILES:\**\s*$/i.test(l));
   const sourcesAt = rest.findIndex((l) => /^\s*\**SOURCES:\**\s*$/i.test(l));
-  const firstBlock = [filesAt, sourcesAt].filter((i) => i >= 0).sort((a, b) => a - b)[0];
+  const detailsAt = rest.findIndex((l) => DETAILS_HEADING.test(l));
+  const blocks = [filesAt, sourcesAt, detailsAt].filter((i) => i >= 0).sort((a, b) => a - b);
+  const firstBlock = blocks[0];
+  const detailsEnd = blocks.find((i) => i > detailsAt);
+  const details =
+    detailsAt < 0
+      ? ""
+      : cutResult(
+          rest
+            .slice(detailsAt + 1, detailsEnd)
+            .join("\n")
+            .trim(),
+        );
   const after = (firstBlock === undefined ? rest : rest.slice(0, firstBlock)).join("\n").trim();
   // AGT-208: a worker that wrote its text first and the STATUS line last
   // (Security's review, 02.12) meant that text, not an empty result.
@@ -286,6 +313,7 @@ export function parseEnvelope(raw: string): WorkerEnvelope {
     status,
     text,
     files,
+    ...(details ? { details } : {}),
     ...(stepKind ? { stepKind } : {}),
     ...(sources.length ? { sources } : {}),
   };

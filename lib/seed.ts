@@ -301,6 +301,9 @@ STATUS: done | question | failed
 <the answer, in the language named in the task: outcome, then evidence, then
 what you did not verify; usually 3 to 6 lines that read well on a phone, plus at
 most one table and one visualization.>
+DETAILS:
+<optional verification, commands, tool names and technical paths. Keep these out
+of the answer. Omit DETAILS: when there is nothing to add.>
 FILES:
 <one path or https link per line, optionally " | short label": only what the user
 asked for or will open (report, document, page), never scripts, raw data, logs
