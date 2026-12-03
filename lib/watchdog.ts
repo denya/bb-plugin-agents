@@ -243,18 +243,25 @@ const at = (v: unknown): number | null => {
   return null;
 };
 
-/** Facts of the running turn from the newest rows (newest first). Pure. */
+/**
+ * Facts of the running turn from the newest rows (newest first). Pure. A long
+ * turn's `turn/started` may lie outside the window: the turn id then comes from
+ * the newest row and the start is unknown (the caller uses its first sight).
+ */
 export function turnFacts(
   rowsDesc: EventRowLike[],
 ): Pick<DigestFacts, "newestAt" | "turnStartedAt" | "turnId" | "runningCommand"> {
   const newestAt = at(rowsDesc[0]?.createdAt);
-  const started = rowsDesc.find((r) => r.type === "turn/started");
-  const ended = rowsDesc.findIndex((r) => r.type === "turn/completed");
-  const startIdx = started ? rowsDesc.indexOf(started) : -1;
-  const open = started && (ended === -1 || ended > startIdx);
+  const si = rowsDesc.findIndex((r) => r.type === "turn/started");
+  const ei = rowsDesc.findIndex((r) => r.type === "turn/completed");
+  const open = rowsDesc.length > 0 && (ei === -1 || (si !== -1 && si < ei));
+  if (!open) return { newestAt, turnStartedAt: null, turnId: null, runningCommand: null };
+  const started = si === -1 ? undefined : rowsDesc[si];
+  const turnId = started?.scope?.turnId ?? rowsDesc[0]?.scope?.turnId ?? null;
   const done = new Set<string>();
   let runningCommand: string | null = null;
-  for (const r of rowsDesc) {
+  for (const r of si === -1 ? rowsDesc : rowsDesc.slice(0, si)) {
+    if (turnId && r.scope?.turnId && r.scope.turnId !== turnId) continue;
     const item = (r.data as { item?: { id?: string; type?: string; command?: string } } | undefined)
       ?.item;
     if (!item?.id) continue;
@@ -269,8 +276,8 @@ export function turnFacts(
   }
   return {
     newestAt,
-    turnStartedAt: open ? at(started?.createdAt) : null,
-    turnId: open ? (started?.scope?.turnId ?? null) : null,
+    turnStartedAt: started ? at(started.createdAt) : null,
+    turnId,
     runningCommand,
   };
 }

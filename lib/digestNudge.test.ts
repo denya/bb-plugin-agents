@@ -159,3 +159,43 @@ test("maySteer: the user and the work's asker steer; an urgent delegate steers; 
   store.require("s").agent.delegates = ["ceo"];
   expect(maySteer(rt, "s", task)).toBe(true);
 });
+
+test("a long turn whose start row is outside the window: the turn id from the newest row, the start from first sight", async () => {
+  const window = [
+    {
+      seq: 900,
+      type: "item/completed",
+      createdAt: iso(60_000),
+      scope: { kind: "turn", turnId: "u9" },
+      data: { item: { id: "m9", type: "agentMessage", text: "still going" } },
+    },
+  ];
+  const f = turnFacts(window as never);
+  expect(f.turnId).toBe("u9");
+  expect(f.turnStartedAt).toBeNull();
+  const { rt, task, steers } = await world(window);
+  holdLine(task, { key: "a", from: "pr", at: iso(0), summary: "x", text: "x" });
+  await rt.checkDigestNudges(NOW);
+  expect(steers).toHaveLength(0);
+  await rt.checkDigestNudges(NOW + DIGEST_TURN_MS);
+  expect(steers).toHaveLength(1);
+  expect(task.nudgedTurn).toBe("u9");
+});
+
+test("a completed newest turn is not open: no nudge", () => {
+  const rowsDesc = [
+    {
+      seq: 3,
+      type: "turn/completed",
+      createdAt: iso(DIGEST_TURN_MS),
+      scope: { kind: "turn", turnId: "u1" },
+    },
+    {
+      seq: 1,
+      type: "turn/started",
+      createdAt: iso(DIGEST_TURN_MS * 2),
+      scope: { kind: "turn", turnId: "u1" },
+    },
+  ];
+  expect(turnFacts(rowsDesc as never).turnId).toBeNull();
+});

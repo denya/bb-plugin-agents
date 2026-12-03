@@ -3910,6 +3910,9 @@ export class Runtime {
     }
   }
 
+  /** AGT-295 §3.11: first sight of a turn whose start row was not read. */
+  private readonly nudgeSeen = new Map<string, { turn: string; at: number }>();
+
   /** AGT-295 §3.11: a one-minute check while any digest is pending. */
   armDigestNudge(): void {
     if (this.disposed || this.timers.has("digestNudge", "all")) return;
@@ -3965,6 +3968,12 @@ export class Runtime {
           continue;
         }
         const f = turnFacts(rows);
+        // A long turn's start may be outside the rows read: counted from first sight.
+        if (f.turnId && f.turnStartedAt === null) {
+          const seen = this.nudgeSeen.get(x.threadId);
+          if (seen?.turn === f.turnId) f.turnStartedAt = seen.at;
+          else this.nudgeSeen.set(x.threadId, { turn: f.turnId, at: now });
+        }
         const due = digestNudgeDue(
           { pending: true, ...f, nudged: !!f.turnId && x.holder.nudgedTurn === f.turnId },
           now,

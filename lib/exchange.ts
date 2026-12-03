@@ -2358,6 +2358,7 @@ export function undeliveredFor(rt: Runtime, to: string, exchangeId: string): boo
  */
 export async function requestTimers(rt: Runtime, now = Date.now()): Promise<void> {
   await flushIdleInboxes(rt);
+  rt.armDigestNudge();
   await sendDeferred(rt, now);
   const nudges: { owner: string; item: ExchangeItem }[] = [];
   const withdrawn: { owner: string; item: ExchangeItem }[] = [];

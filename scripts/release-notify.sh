@@ -1,7 +1,7 @@
 #!/bin/sh
 # AGT-225, AGT-295 §3.9: after a release is pushed and tagged, say it is ready.
 #   scripts/release-notify.sh <version> [changelog]
-# By default no agent is asked (D-022/D-023: CEO is the hub and decides on PR);
+# By default no agent is asked (D-022/D-024: CEO is the hub and decides on PR);
 # the line goes to stdout and the release worker's result carries it to CEO.
 # RELEASE_NOTIFY_AGENT=<name> keeps the old ask of that agent (setups without a
 # hub). Never fails the release: any problem is a warning and exit 0.

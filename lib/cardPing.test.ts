@@ -1,4 +1,4 @@
-// AGT-295 (D-023): the card is the channel. A card ask is the asker's comment in
+// AGT-295 (D-024): the card is the channel. A card ask is the asker's comment in
 // the card plus one ping; a repeat merges into the open request; a result is a
 // card comment posted by the plugin and one ping back.
 import { afterEach, expect, test } from "bun:test";
