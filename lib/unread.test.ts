@@ -27,12 +27,17 @@ const task = (n: number, event: string, needsType?: string) =>
   ({ id: id(n), ts: "", kind: "task", task: "t", event, title: "T", needsType }) as PublicEntry;
 
 describe("countsForUnread", () => {
-  test("B-208: replies and questions to the user count; results, their messages and status lines do not", () => {
+  test("B-208 + AGT-326: replies, questions and results of the user's work count; agent traffic and status lines do not", () => {
     expect(countsForUnread(agent(1))).toBe(true);
     expect(countsForUnread(mine(1))).toBe(false);
-    expect(countsForUnread(task(1, "result"))).toBe(false);
-    expect(countsForUnread(task(1, "review"))).toBe(false);
-    expect(countsForUnread(task(1, "failed"))).toBe(false);
+    expect(countsForUnread(task(1, "result"))).toBe(true);
+    expect(countsForUnread(task(1, "review"))).toBe(true);
+    expect(countsForUnread(task(1, "failed"))).toBe(true);
+    expect(countsForUnread({ ...task(1, "result"), returnedTo: "Lead" } as PublicEntry)).toBe(
+      false,
+    );
+    expect(countsForUnread({ ...task(1, "result"), askedBy: "agent" } as PublicEntry)).toBe(false);
+    expect(countsForUnread(task(1, "needs_you", "step"))).toBe(true);
     expect(countsForUnread(task(1, "needs_you", "question"))).toBe(true);
     expect(countsForUnread(task(1, "needs_you", "approval"))).toBe(false);
     expect(countsForUnread(task(1, "started"))).toBe(false);
@@ -466,7 +471,7 @@ describe("agent-to-agent traffic never marks the chat unread", () => {
                 },
               } as unknown as PublicEntry)
             : n === 2
-              ? task(i, "result")
+              ? ({ ...task(i, "result"), returnedTo: "Lead" } as PublicEntry)
               : ({
                   id: id(i),
                   ts: "",
@@ -495,7 +500,7 @@ test("B-210: after agent-to-agent traffic the preview shows the last message mea
       text: "Add item 19",
       sender: { kind: "agent", slug: "money" },
     },
-    task(4, "result"),
+    { ...task(4, "result"), returnedTo: "Money" },
     { id: id(5), ts: "", kind: "relay", dir: "in", peer: "money", text: "r in" },
     { id: id(6), ts: "", kind: "relay", dir: "out", peer: "money", text: "r out" },
   ] as PublicEntry[];
@@ -518,4 +523,21 @@ test("AGT-127: a closed work's «· closed» lands on its last message card, not
     t("c_2", "needs_you", { needsType: "question", cardId: "pint_card", askedBy: "worker" }),
   ];
   expect(lastMessageCardOfTask(entries).get("t_work01")).toBe("c_1");
+});
+
+// AGT-326: a worker's result for the user is the update the user waits for:
+// it is the preview, it counts once, and reading it clears the count.
+test("AGT-326: a result of the user's work becomes the preview and the unread count", async () => {
+  const { lastPublic } = await import("./ops.ts");
+  const started = { ...agent(1, "2026-12-03T10:11:13.000Z"), text: "Запустил…" } as PublicEntry;
+  const done = {
+    ...task(2, "result"),
+    title: "Готово",
+    ts: "2026-12-03T10:11:21.000Z",
+  } as PublicEntry;
+  expect(lastPublic([started, done])).toEqual({ line: "Готово", at: done.ts });
+  const read = { cursor: id(1), ahead: [] };
+  expect(unreadSummary([started, done], read).count).toBe(1);
+  const after = advanceRead([started, done], read, [done.id]);
+  expect(unreadSummary([started, done], after).count).toBe(0);
 });

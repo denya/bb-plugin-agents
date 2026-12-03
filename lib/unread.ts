@@ -28,10 +28,11 @@ export const READ_DWELL_MS = 2500;
 
 /**
  * B-208 (the owner's rule: only live messages to the user count): only
- * what the agent writes to the user counts: its replies, and a question its
- * work asks the user. Agent-to-agent traffic never counts: another agent's
- * message, the agent's answer to an agent, task results, relays, wakes,
- * notices and status lines.
+ * what the agent writes to the user counts: its replies, and the results,
+ * failures, questions and steps of work the user asked for (AGT-326).
+ * Agent-to-agent traffic never counts: another agent's message, the agent's
+ * answer to an agent, results that went back to an asking agent
+ * (returnedTo), relays, wakes, notices and status lines.
  */
 export function countsForUnread(e: PublicEntry): boolean {
   switch (e.kind) {
@@ -39,14 +40,10 @@ export function countsForUnread(e: PublicEntry): boolean {
       // An answer that goes back to the agent that asked is agents' business.
       return !e.answers;
     case "task":
-      // A question the user is to answer; results and failures are not counted.
-      return (
-        !e.cardId &&
-        !e.returnedTo &&
-        e.event === "needs_you" &&
-        e.needsType === "question" &&
-        isMessageTask(e)
-      );
+      // AGT-326: results, reviews, failures, questions and steps of work the
+      // user asked for count; a result that went back to an asking agent
+      // (returnedTo) or a work another agent asked for (askedBy) does not.
+      return !e.cardId && !e.returnedTo && isMessageTask(e);
     default:
       return false;
   }
@@ -55,7 +52,8 @@ export function countsForUnread(e: PublicEntry): boolean {
 /**
  * B-210 (AGT-189): the entries the sidebar and Board preview may show: what
  * counts for unread, plus the user's own messages. Agent-to-agent traffic
- * (another agent's message, an answer to an agent, results, relays) never.
+ * (another agent's message, an answer to an agent, results returned to an
+ * agent, relays) never.
  */
 export function isLiveForUser(e: PublicEntry): boolean {
   if (e.kind === "user") return e.sender.kind === "user";

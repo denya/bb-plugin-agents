@@ -43,7 +43,14 @@ test("B-216: agent-to-agent traffic does not move an agent up in the time order"
       sender: { kind: "agent", slug: "money" },
       ts: at(16),
     }),
-    entry(4, { kind: "task", event: "result", title: "T", task: "t", ts: at(16) }),
+    entry(4, {
+      kind: "task",
+      event: "result",
+      title: "T",
+      task: "t",
+      returnedTo: "Money",
+      ts: at(16),
+    }),
     entry(5, { kind: "relay", dir: "in", peer: "money", text: "r", ts: at(16) }),
   ];
   // Budget: a live reply to the user at 12:00.
