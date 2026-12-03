@@ -826,8 +826,8 @@ export const pingBase = (key: string) => key.replace(/:(urgent|note)$/, "");
 const cardPingText = (card: string, by: string) =>
   `Card ${card} changed (by «${by}»), look: bb tasks show ${card}. Write your answer as a comment there.`;
 
-const USER_WORDS_WINDOW = 24 * 3_600_000;
-const squash = (t: string) => t.replace(/\s+/g, " ").trim().toLowerCase();
+export const USER_WORDS_WINDOW = 24 * 3_600_000;
+export const squash = (t: string) => t.replace(/\s+/g, " ").trim().toLowerCase();
 
 /**
  * AGT-231 (owner 02.12): the user's own message in the asker's chat (last 24 h)
