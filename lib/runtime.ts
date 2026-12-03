@@ -168,7 +168,7 @@ import type {
   WorkerModel,
 } from "./types.ts";
 import { notesLimitOf, OPEN_STATES } from "./types.ts";
-import { runPrompt, threadVerifier, type Verifier, verifierThreads } from "./verify.ts";
+import { threadVerifier, type Verifier, verifierThreads } from "./verify.ts";
 import { extractVis, MAX_VIS_FILE_BYTES, withoutVis, writeVisFiles } from "./vis.ts";
 import {
   capsAllow,
@@ -650,15 +650,8 @@ export class Runtime {
   approvalChecker: ApprovalChecker = threadApprovalChecker;
   /** B-148: the second check of an important result; tests put a fake here. */
   resultChecker: ResultChecker = threadResultChecker;
-  /** AGT-353: the per-routine classifier of probe batches; tests put a fake here. */
-  classify: Classify = (rt, prompt, pick) =>
-    runPrompt(
-      rt,
-      prompt,
-      "Agents · classifier",
-      { provider: pick.provider, model: pick.model, reasoning: "low" },
-      { timeoutSec: 45, pool: "classifier" },
-    );
+  // AGT-369: install a classifier only once BB can enforce no tools and no writes.
+  classify?: Classify;
   /** Whether an agent may answer a question of work it requested (B-142); tests put a fake here. */
   questionChecker: QuestionChecker = threadQuestionChecker;
 

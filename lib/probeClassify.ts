@@ -116,6 +116,13 @@ export async function classifyBatch(
     t.rev,
     fresh.map((f) => `${f.key}#${f.id}`),
   );
+  const classify = rt.classify;
+  if (!classify)
+    return {
+      state: "off",
+      why: "BB cannot yet run the classifier with tools and disk writes disabled",
+      key,
+    };
   // A decision already made for this exact batch (a reload, or a crash before the run started).
   const done = (p.decisions ?? []).find((d) => d.k === key && (d.d === "run" || d.d === "skip"));
   if (done?.d === "skip")
@@ -206,7 +213,7 @@ export async function classifyBatch(
       ...(p.classCharges ?? []).filter((c) => now - Date.parse(c) < DAY_MS),
       new Date(now).toISOString(),
     ];
-    const o = await ask(rt, slug, prompt, pick, active);
+    const o = await ask(rt, slug, classify, prompt, pick, active);
     if (!o || !active()) return { state: "stopped" };
     rt.bb.log.info(
       `classifier ${slug}/${p.id}: ${"text" in o ? "answered" : "outage" in o ? `outage (${o.outage})` : `used a tool (${o.tool})`} for ${part.length} message(s) (${o.model}, ${o.ms} ms)`,
@@ -248,12 +255,13 @@ export async function classifyBatch(
 async function ask(
   rt: Runtime,
   slug: string,
+  classify: Classify,
   prompt: string,
   pick: [string, string],
   active: () => boolean,
 ): Promise<PromptOutcome | null> {
   const o = await rt.store.outside(slug, async () =>
-    active() ? rt.classify(rt, prompt, { provider: pick[0], model: pick[1] }) : null,
+    active() ? classify(rt, prompt, { provider: pick[0], model: pick[1] }) : null,
   );
   if (!o || !active()) return null;
   if (!("outage" in o)) return o;
@@ -263,7 +271,7 @@ async function ask(
     `classifier ${slug}: ${pick.join("/")} failed; trying the fallback ${fb.join("/")}`,
   );
   return rt.store.outside(slug, async () =>
-    active() ? rt.classify(rt, prompt, { provider: fb[0], model: fb[1] }) : null,
+    active() ? classify(rt, prompt, { provider: fb[0], model: fb[1] }) : null,
   );
 }
 

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.8.1 — 2026-12-03
+
+- Probe classifiers stay off until BB can start them without tools or write access, including in shadow mode. Existing probe routines continue to run as before (AGT-353).
+
 ## 0.8.0 — 2026-12-03
 
 - Local token metrics record the origin and circle of front-desk and worker turns. Run `bb agents stats --by agent` or `--by circle` for token totals, origin shares and measurement coverage (AGT-239–241).
