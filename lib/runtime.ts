@@ -160,6 +160,7 @@ import type {
   TaskEvent,
   UserEntry,
   WakeDelivery,
+  WorkerModel,
 } from "./types.ts";
 import { notesLimitOf, OPEN_STATES } from "./types.ts";
 import { runPrompt, threadVerifier, type Verifier, verifierThreads } from "./verify.ts";
@@ -867,8 +868,20 @@ export class Runtime {
         ownerName: this.settings.ownerName,
         sharedMemory: this.memoryOn(slug),
         skills: record.agent.skills ?? [],
+        workerModel: this.workerModelLabel(record.agent),
       }),
     );
+  }
+
+  /** AGT-310: the seed's label of the model the agent's workers run on; "" when BB picks. */
+  workerModelLabel(a: { workerModel?: WorkerModel | null }): string {
+    const w = a.workerModel ?? {
+      provider: this.settings.defaultWorkerProvider,
+      model: this.settings.defaultWorkerModel,
+      reasoning: this.settings.defaultWorkerReasoning,
+    };
+    if (!w.model.trim()) return "";
+    return `${w.provider ? `${w.provider} / ` : ""}${w.model}${w.reasoning ? ` (${w.reasoning})` : ""}`;
   }
 
   /**

@@ -5,10 +5,28 @@
 import { addArtifactsFromEntry } from "./artifacts.ts";
 import { notesFromMemory } from "./notes.ts";
 import { emptyFrontDesk, type Store } from "./store.ts";
+import type { AgentJson, WorkerModel } from "./types.ts";
 
 export interface MigrationOptions {
   /** Hindsight configured (address on the tailnet). */
   hindsightConfigured: boolean;
+  /** AGT-310: the plugin's front-desk provider, for a desk model stored without one. */
+  frontDeskProvider?: string;
+}
+
+/**
+ * AGT-310: the agent's worker model, once, from its front-desk model. undefined
+ * when no provider is known (left unset: retried at the next start). Pure.
+ */
+export function workerModelFrom(
+  a: Pick<AgentJson, "model" | "frontDesk">,
+  frontDeskProvider: string,
+): WorkerModel | null | undefined {
+  if (!a.model) return null;
+  const provider =
+    a.model.provider?.trim() || frontDeskProvider.trim() || a.frontDesk.provider?.trim() || "";
+  if (!provider) return undefined;
+  return { provider, model: a.model.model, reasoning: a.model.reasoning };
 }
 
 export async function migrateAll(store: Store, opts: MigrationOptions): Promise<string[]> {
@@ -30,6 +48,8 @@ export async function migrateAll(store: Store, opts: MigrationOptions): Promise<
     );
     if (done.length) notes.push(`${slug}: ${done.join(", ")}`);
   }
+  // R10: an agent whose files cannot be read is skipped, never guessed.
+  for (const slug of store.unreadable) notes.push(`${slug}: skipped (agent files unreadable)`);
   return notes;
 }
 
@@ -58,6 +78,16 @@ export async function migrateAgent(
     a.schema = 2;
     await store.saveAgent(slug);
     done.push("agent.json schema 2");
+  }
+  // AGT-310: the worker model starts as the agent's desk model; never overwritten.
+  if (a.workerModel === undefined) {
+    const wm = workerModelFrom(a, opts.frontDeskProvider ?? "");
+    if (wm === undefined) done.push("workerModel left unset (no provider known)");
+    else {
+      a.workerModel = wm;
+      await store.saveAgent(slug);
+      done.push(`workerModel ${wm ? `${wm.provider}/${wm.model}` : "plugin default"}`);
+    }
   }
   if (!(await store.exists(slug, "notes.json"))) {
     const memory = await store.readFileText(slug, "memory");

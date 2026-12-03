@@ -1535,12 +1535,16 @@ async function routineTask(
   await rt.ensureContext();
   const where = r.action.where;
   // A saved model that is gone fails the run; it never falls back to another quota.
-  const choice = await resolveModel(rt, {
-    kind: r.action.taskKind,
-    provider: r.action.provider,
-    model: r.action.model,
-    where,
-  });
+  const choice = await resolveModel(
+    rt,
+    {
+      kind: r.action.taskKind,
+      provider: r.action.provider,
+      model: r.action.model,
+      where,
+    },
+    { slug },
+  );
   if ("error" in choice) throw new PermanentStartError(choice.error);
   const planned = await rt.planWhere(where);
   if (typeof planned === "string") throw new Error(planned);
@@ -1566,11 +1570,17 @@ async function routineTask(
     provider: choice.provider,
     model: choice.model,
     modelLabel: choice.label,
+    modelSource: choice.source,
+    ...(choice.note ? { recoveryNote: choice.note } : {}),
     reasoning:
       (r.action.model === undefined || choice.model === r.action.model
         ? r.action.reasoning
         : undefined) ??
-      defaultReasoning(choice.source, { reasoning: rt.settings.defaultWorkerReasoning }),
+      defaultReasoning(
+        choice.source,
+        { reasoning: rt.settings.defaultWorkerReasoning },
+        choice.agent,
+      ),
     pick: null,
     routine: { id: r.id, run: run.id, rev: r.rev, title: r.title, report: r.action.report },
     where,

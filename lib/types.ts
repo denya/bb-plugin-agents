@@ -44,6 +44,16 @@ export interface FrontDesk {
   nudgedTurn?: string | null;
 }
 
+/** AGT-310: an agent's own worker model; the provider is always stored. */
+export interface WorkerModel {
+  provider: string;
+  model: string;
+  reasoning: string;
+}
+
+/** AGT-310: which layer chose a task's model (PRINCIPLES 15). */
+export type TaskModelSource = "pick" | "explicit" | "routing" | "agent" | "default";
+
 /** A model chosen by the user for one message. */
 export interface ModelPick {
   provider: string;
@@ -81,6 +91,11 @@ export interface AgentJson {
   avatar: Avatar | null;
   /** The agent's own front-desk model; no provider on old records (the settings provider). */
   model: { provider?: string; model: string; reasoning: string } | null;
+  /**
+   * AGT-310: the model of the work this agent starts; null = the plugin default.
+   * Missing on records not migrated yet (lib/migrate.ts copies `model` once).
+   */
+  workerModel?: WorkerModel | null;
   /** The model the user chose in the composer; it stays until they clear it. */
   pick?: ModelPick | null;
   hindsightTags: string[];
@@ -360,6 +375,8 @@ export interface Task {
   provider: string;
   model: string;
   modelLabel: string;
+  /** AGT-310: the layer that chose the model (shown in `bb agents tasks`). */
+  modelSource?: TaskModelSource;
   reasoning: string | null;
   where: Where;
   /**

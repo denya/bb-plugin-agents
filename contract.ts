@@ -146,6 +146,15 @@ export const rpcContract = defineRpcContract({
           })
           .nullable()
           .optional(),
+        /** AGT-310: the agent's worker model; null = the plugin default. Checked against the catalog. */
+        workerModel: z
+          .object({
+            provider: z.string().min(1).max(80).optional(),
+            model: z.string().min(1).max(120),
+            reasoning: z.string().min(1).max(40).optional(),
+          })
+          .nullable()
+          .optional(),
         hindsightTags: z.array(z.string().max(60)).max(5).optional(),
         hindsightSync: z.boolean().optional(),
         mayAsk: z.boolean().optional(),

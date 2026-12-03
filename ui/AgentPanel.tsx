@@ -74,6 +74,57 @@ function Section({ title, hint, children }: { title: string; hint?: string; chil
   );
 }
 
+type ModelPick = { providerId: string; model: string; reasoningLevel: string };
+
+/**
+ * AGT-310: one model setting (front desk or workers). Unset shows the plugin
+ * default with a muted caption; "Use the plugin default" only when set. Below
+ * 400 px the label, picker and button stack.
+ */
+export function ModelRow({
+  label,
+  hint,
+  own,
+  value,
+  hostId,
+  onPick,
+  onDefault,
+}: {
+  label: string;
+  hint: string;
+  own: boolean;
+  value: ModelPick;
+  hostId: string | null | undefined;
+  onPick: (v: ModelPick) => void;
+  onDefault: () => void;
+}) {
+  return (
+    <div className="flex flex-col gap-1.5 min-[400px]:flex-row min-[400px]:items-center min-[400px]:gap-3">
+      <div className="min-w-0 min-[400px]:w-28 min-[400px]:shrink-0">
+        <div className="text-sm text-foreground">{label}</div>
+        <div className="text-xs text-muted-foreground/80">{hint}</div>
+      </div>
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
+        {hostId ? (
+          <ProviderModelPicker
+            value={value}
+            onChange={onPick}
+            routing={{ kind: "host", hostId }}
+            align="start"
+          />
+        ) : null}
+        {own ? (
+          <button type="button" className={btn} onClick={onDefault}>
+            Use the plugin default
+          </button>
+        ) : (
+          <span className="text-xs text-muted-foreground">plugin default</span>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function useAct() {
   const [msg, setMsg] = useState<{ text: string; error: boolean } | null>(null);
   const act = async (work: () => Promise<unknown>, done?: string): Promise<boolean> => {
@@ -1606,40 +1657,50 @@ function SettingsPart({ agent }: { agent: AgentSummary }) {
         </select>
       </Section>
       <Section
-        title="Default model"
-        hint="The model that reads your messages. Any provider: a new provider starts a new conversation session. A pick in the composer overrides it until you clear it."
+        title="Models"
+        hint="Any provider: a new front-desk provider starts a new conversation session. A pick in the composer overrides both until you clear it."
       >
-        <div className="flex items-center gap-2">
-          {hostId ? (
-            <ProviderModelPicker
-              value={agent.defaultModel}
-              onChange={(v) =>
-                void act(() =>
-                  rpc.call("agents.update", {
-                    slug: agent.slug,
-                    model: {
-                      provider: v.providerId,
-                      model: v.model,
-                      reasoning: v.reasoningLevel,
-                    },
-                  }),
-                )
-              }
-              routing={{ kind: "host", hostId }}
-              align="start"
-            />
-          ) : null}
-          {agent.ownModel ? (
-            <button
-              type="button"
-              className={btn}
-              onClick={() =>
-                void act(() => rpc.call("agents.update", { slug: agent.slug, model: null }))
-              }
-            >
-              Use the plugin default
-            </button>
-          ) : null}
+        <div className="flex flex-col gap-3">
+          <ModelRow
+            label="Front desk"
+            hint="Reads your messages."
+            own={agent.ownModel}
+            value={agent.defaultModel}
+            hostId={hostId}
+            onPick={(v) =>
+              void act(() =>
+                rpc.call("agents.update", {
+                  slug: agent.slug,
+                  model: { provider: v.providerId, model: v.model, reasoning: v.reasoningLevel },
+                }),
+              )
+            }
+            onDefault={() =>
+              void act(() => rpc.call("agents.update", { slug: agent.slug, model: null }))
+            }
+          />
+          <ModelRow
+            label="Workers"
+            hint="Runs the work this agent starts."
+            own={agent.ownWorkerModel}
+            value={agent.workerModel}
+            hostId={hostId}
+            onPick={(v) =>
+              void act(() =>
+                rpc.call("agents.update", {
+                  slug: agent.slug,
+                  workerModel: {
+                    provider: v.providerId,
+                    model: v.model,
+                    reasoning: v.reasoningLevel,
+                  },
+                }),
+              )
+            }
+            onDefault={() =>
+              void act(() => rpc.call("agents.update", { slug: agent.slug, workerModel: null }))
+            }
+          />
         </div>
       </Section>
       <Instructions slug={agent.slug} />

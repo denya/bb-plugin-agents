@@ -431,7 +431,7 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
     }),
     set: cliCommand({
       summary:
-        "Change an agent: --section <name> | --no-section, --model, --provider, --reasoning, --emoji, --tags, --sync on|off, --delegates <agents> | --no-delegates, --super-delegates <agents> | --no-super-delegates, --areas <keys> | --no-areas, --notes-limit <n> | default, --test on|off",
+        "Change an agent: --section <name> | --no-section, --model, --provider, --reasoning (front desk), --worker-model, --worker-provider, --worker-reasoning | --no-worker-model (its workers), --emoji, --tags, --sync on|off, --delegates <agents> | --no-delegates, --super-delegates <agents> | --no-super-delegates, --areas <keys> | --no-areas, --notes-limit <n> | default, --test on|off",
       positionals: [{ name: "slug", description: "Agent slug", required: true }],
       options: {
         section: { type: "string", description: "Section name" },
@@ -442,6 +442,20 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
           description: "Provider id for --model, such as codex (default: the front-desk provider)",
         },
         reasoning: { type: "string", description: "Reasoning level for --model" },
+        "worker-model": {
+          type: "string",
+          description:
+            "Model id for the work this agent starts (AGT-310); the provider is found in the catalogs when not given",
+        },
+        "worker-provider": { type: "string", description: "Provider id for --worker-model" },
+        "worker-reasoning": {
+          type: "string",
+          description: "Reasoning level for --worker-model (default: the model's own)",
+        },
+        "no-worker-model": {
+          type: "boolean",
+          description: "Workers use the plugin default worker model again",
+        },
         emoji: { type: "string", description: "One emoji as the picture" },
         tags: { type: "string", description: "Shared-memory topic tags, comma-separated" },
         sync: { type: "string", description: "Copy notes to shared memory: on | off" },
@@ -518,6 +532,26 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
           throw new PluginCliError("--provider and --reasoning go with --model.", {
             code: "usage",
           });
+        if ((options["worker-provider"] || options["worker-reasoning"]) && !options["worker-model"])
+          throw new PluginCliError(
+            "--worker-provider and --worker-reasoning go with --worker-model.",
+            {
+              code: "usage",
+            },
+          );
+        if (options["worker-model"] && options["no-worker-model"])
+          throw new PluginCliError("--worker-model or --no-worker-model, not both.", {
+            code: "usage",
+          });
+        const workerModel = options["no-worker-model"]
+          ? null
+          : options["worker-model"]
+            ? {
+                ...(options["worker-provider"] ? { provider: options["worker-provider"] } : {}),
+                model: options["worker-model"],
+                ...(options["worker-reasoning"] ? { reasoning: options["worker-reasoning"] } : {}),
+              }
+            : undefined;
         if (options.sync && options.sync !== "on" && options.sync !== "off")
           throw new PluginCliError("--sync takes on or off.", { code: "usage" });
         if (options.test && options.test !== "on" && options.test !== "off")
@@ -526,6 +560,7 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
           slug,
           ...(sectionId !== undefined ? { sectionId } : {}),
           ...(model !== undefined ? { model } : {}),
+          ...(workerModel !== undefined ? { workerModel } : {}),
           ...(options.emoji ? { emoji: options.emoji } : {}),
           ...(options.tags !== undefined
             ? {

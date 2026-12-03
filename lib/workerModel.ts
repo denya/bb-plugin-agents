@@ -1,6 +1,7 @@
 // The default worker model: a plugin setting (provider, model, reasoning).
-// Order for a worker task: an explicit pick > a row of routing-defaults.json
-// for the task kind > this setting. Empty fields mean "let BB choose": the
+// Order for a worker task (PRINCIPLES 15): the user's turn pick > an explicit
+// model > a row of routing-defaults.json for the task kind > the agent's own
+// worker model (AGT-310) > this setting. Empty fields mean "let BB choose": the
 // first available coding provider and its catalog default model.
 
 export interface WorkerDefault {
@@ -22,7 +23,7 @@ export const LEGACY_WORKER_DEFAULT: WorkerDefault = {
 /** kv key: set once the upgrade below has run on this install. */
 export const WORKER_DEFAULT_MIGRATION_KEY = "migration.workerDefault.v1";
 
-export type ModelSource = "explicit" | "routing" | "default";
+export type ModelSource = "explicit" | "routing" | "agent" | "default";
 
 const PREFERRED = ["claude-code", "codex"];
 
@@ -35,7 +36,10 @@ export function preferredProvider(available: readonly string[]): string | undefi
 export function defaultReasoning(
   source: ModelSource,
   setting: Pick<WorkerDefault, "reasoning">,
+  /** AGT-310: the agent's worker model, used when it chose the model. */
+  agent?: Pick<WorkerDefault, "reasoning"> | null,
 ): string | null {
+  if (source === "agent") return agent?.reasoning.trim() || null;
   return source === "default" ? setting.reasoning.trim() || null : null;
 }
 

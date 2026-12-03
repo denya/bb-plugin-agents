@@ -38,6 +38,8 @@ export interface SeedInput {
   sharedMemory?: boolean;
   /** The agent's own skills (lib/agentSkills.ts); its workers get the paths. */
   skills?: readonly { name: string; description: string }[];
+  /** AGT-310: the model the agent's workers run on (its own or the plugin default). */
+  workerModel?: string;
 }
 
 const RECALL_RULE = `14. When the user refers to something that is not in this prompt or the chat (a
@@ -123,7 +125,7 @@ ${fence(cut(input.identity, LIMITS.identity))}
    user" state line beats the rules: leave both out. A strong model only for
    real thinking (a one-off, non-standard letter, an ensemble seat); routine
    drafts and steps a skill or known procedure covers take the default. Mixed
-   task: by its main part.
+   task: by its main part.${input.workerModel ? `\n   Your workers run on ${input.workerModel.replace(/[\r\n]/g, " ")} unless a rule or the user\n   names another model; for work on it, leave provider and model out.` : ""}
 10. The system shows results to the user. Do not repeat one; build on it.
 11. When the user states a lasting rule or preference, save it as a note with
     agents_remember. One note is one rule or fact. To change one, replace it by

@@ -448,8 +448,9 @@ before work starts, never replaced silently.
 
 **Why here.** A silent fallback spends a different quota than the user picked.
 
-**Check.** Trace the resolved triple into the BB call for each path; test an
-invalid explicit choice.
+**Check.** Trace the resolved triple into the BB call for each path (start,
+queued start, `routines run`, `retarget`, retry); test an invalid explicit
+choice and an invalid agent worker model.
 
 **Examples.**
 - fixed: #6 (O4, N17). The agent model was not checked against the catalog

@@ -219,6 +219,7 @@ export function newAgentJson(fields: {
     order: fields.order ?? 1,
     avatar: null,
     model: null,
+    workerModel: null,
     hindsightTags: [],
     hindsightSync: false,
     seedDirty: false,

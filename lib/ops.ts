@@ -15,7 +15,7 @@ import { AGENTS_ROOT_DENY, errMessage, isSandbox, type Runtime, samePick } from 
 import { scrub } from "./scrub.ts";
 import { newAgentJson } from "./store.ts";
 import { stopUnstarted } from "./taskLife.ts";
-import { archiveCheck } from "./tasks.ts";
+import { archiveCheck, resolveModel } from "./tasks.ts";
 import {
   type AgentFile,
   type AgentJson,
@@ -28,6 +28,7 @@ import {
   type PublicEntry,
   type Section,
   type Task,
+  type WorkerModel,
 } from "./types.ts";
 import {
   advanceRead,
@@ -70,6 +71,10 @@ export interface AgentSummary {
   pick: { providerId: string; model: string; reasoningLevel: string } | null;
   /** The agent has its own model (agent.json model), not the plugin default. */
   ownModel: boolean;
+  /** AGT-310: the model its workers run on: its own, or the plugin default worker model. */
+  workerModel: { providerId: string; model: string; reasoningLevel: string };
+  /** AGT-310: the agent has its own worker model (agent.json workerModel). */
+  ownWorkerModel: boolean;
   hindsightSync: boolean;
   hindsightTags: string[];
   /** What the avatar shows. */
@@ -149,6 +154,8 @@ export function summarize(rt: Runtime, slug: string): AgentSummary {
       : null,
     role: rt.roleLine(slug),
     ownModel: record.agent.model !== null,
+    workerModel: workerModelOf(rt, record.agent),
+    ownWorkerModel: !!record.agent.workerModel,
     hindsightSync: record.agent.hindsightSync,
     activity: activityOf(rt, slug),
     mayAsk: record.agent.mayAsk !== false,
@@ -263,6 +270,8 @@ export interface AgentUpdate {
   sectionId?: string | null | undefined;
   emoji?: string | null | undefined;
   model?: { provider?: string; model: string; reasoning: string } | null | undefined;
+  /** AGT-310: the agent's worker model; null = the plugin default. */
+  workerModel?: { provider?: string; model: string; reasoning?: string } | null | undefined;
   hindsightTags?: string[] | undefined;
   hindsightSync?: boolean | undefined;
   mayAsk?: boolean | undefined;
@@ -298,6 +307,49 @@ function defaultModelOf(
     providerId: rt.settings.frontDeskProvider,
     model: rt.settings.frontDeskModel,
     reasoningLevel: rt.settings.frontDeskReasoning,
+  };
+}
+
+/** AGT-310: the model the agent's workers run on, without routing rows or picks. */
+export function workerModelOf(
+  rt: Runtime,
+  a: AgentJson,
+): { providerId: string; model: string; reasoningLevel: string } {
+  if (a.workerModel)
+    return {
+      providerId: a.workerModel.provider,
+      model: a.workerModel.model,
+      reasoningLevel: a.workerModel.reasoning,
+    };
+  return {
+    providerId: rt.settings.defaultWorkerProvider,
+    model: rt.settings.defaultWorkerModel,
+    reasoningLevel: rt.settings.defaultWorkerReasoning,
+  };
+}
+
+/**
+ * AGT-310 (R17): a worker model is checked as a start would resolve it (catalog
+ * and reasoning level); an unknown one is an error, never saved. A model-only
+ * value finds its provider in the catalogs.
+ */
+export async function checkWorkerModel(
+  rt: Runtime,
+  wm: { provider?: string; model: string; reasoning?: string },
+): Promise<WorkerModel> {
+  if (!wm.model.trim()) throw new Error("Name a worker model.");
+  const choice = await resolveModel(rt, {
+    kind: "text",
+    provider: wm.provider?.trim() || undefined,
+    model: wm.model.trim(),
+    reasoning: wm.reasoning?.trim() || undefined,
+    where: { mode: "scratch" },
+  });
+  if ("error" in choice) throw new Error(choice.error);
+  return {
+    provider: choice.provider,
+    model: choice.model,
+    reasoning: wm.reasoning?.trim() || choice.defaultReasoning || "",
   };
 }
 
@@ -387,6 +439,9 @@ export async function updateAgent(rt: Runtime, input: AgentUpdate): Promise<Agen
           reasoningLevel: input.model.reasoning,
         })
       : input.model;
+    const workerModel = input.workerModel
+      ? await checkWorkerModel(rt, input.workerModel)
+      : input.workerModel;
     let seedChanged = false;
     if (input.name?.trim() && input.name.trim() !== a.name) {
       a.name = input.name.trim();
@@ -409,6 +464,14 @@ export async function updateAgent(rt: Runtime, input: AgentUpdate): Promise<Agen
       a.model = model
         ? { provider: model.provider, model: model.model, reasoning: model.reasoning }
         : null;
+    if (
+      workerModel !== undefined &&
+      JSON.stringify(workerModel) !== JSON.stringify(a.workerModel)
+    ) {
+      a.workerModel = workerModel;
+      // The seed names the model the agent's workers run on.
+      seedChanged = true;
+    }
     if (input.hindsightTags !== undefined) {
       a.hindsightTags = input.hindsightTags.slice(0, 5);
     }
@@ -776,6 +839,8 @@ export interface TaskView {
   state: Task["state"];
   kind: Task["kind"];
   modelLabel: string;
+  /** AGT-310: the layer that chose the model. */
+  modelSource?: string | null;
   /** B-146/B-147: the one line about a recovery or a model change. */
   recoveryNote: string | null;
   whereLabel: string;
@@ -827,6 +892,7 @@ export function tasksList(rt: Runtime, slug: string): TaskView[] {
     state: t.state,
     kind: t.kind,
     modelLabel: t.modelLabel,
+    modelSource: t.modelSource ?? null,
     recoveryNote: OPEN_STATES.includes(t.state) ? (t.recoveryNote ?? null) : null,
     whereLabel: whereLabel(t, (id) => rt.projectName(id)),
     createdAt: t.createdAt,

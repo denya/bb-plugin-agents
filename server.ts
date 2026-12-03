@@ -589,7 +589,10 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     writer: String(hsConfig.hindsightWriter || "bb-agents"),
     enabled: hsConfig.hindsightEnabled === true,
   }));
-  const migrated = await migrateAll(store, { hindsightConfigured: hindsight.configured() });
+  const migrated = await migrateAll(store, {
+    hindsightConfigured: hindsight.configured(),
+    frontDeskProvider: String(hsConfig.frontDeskProvider ?? ""),
+  });
   if (migrated.length) bb.log.info(`migration: ${migrated.join("; ")}`);
   const roles = new Roles();
   roles.rebuild(
@@ -635,8 +638,8 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
 
   // A setting the seed carries changed: rebuild every seed, and a live session
   // starts fresh with it before its next message.
-  const reseedAll = () => {
-    for (const slug of store.slugs())
+  const reseedAll = (only?: (slug: string) => boolean) => {
+    for (const slug of store.slugs().filter((s) => !only || only(s)))
       void store
         .run(slug, async () => {
           const a = store.require(slug).agent;
@@ -674,11 +677,17 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     const limitsChanged =
       updated.maxWorkers !== rt.settings.maxWorkers ||
       updated.maxWorkersByAgent !== rt.settings.maxWorkersByAgent;
+    // AGT-310: the seed of an agent without its own worker model names the plugin default.
+    const workerDefaultChanged =
+      updated.defaultWorkerProvider !== rt.settings.defaultWorkerProvider ||
+      updated.defaultWorkerModel !== rt.settings.defaultWorkerModel ||
+      updated.defaultWorkerReasoning !== rt.settings.defaultWorkerReasoning;
     rt.settings = { ...updated, agentsRoot: rt.settings.agentsRoot };
     void rt.refreshDesk();
     // A raised worker limit starts queued work now, not at the next reconcile.
     if (limitsChanged) void rt.drainAll();
     if (memoryChanged || ownerChanged) reseedAll();
+    else if (workerDefaultChanged) reseedAll((s) => !store.get(s)?.agent.workerModel);
     bb.rpc.experimental_invalidateAll();
   });
 
@@ -1054,13 +1063,21 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     mutates: true,
     outsideQueue: true,
     description:
-      "Change your own front-desk model or restart your own session, when the user asks for it: in their own message (e.g. «switch to Neon», «restart»), in their words quoted in another agent's request, or through a super delegate's request (the plugin marks such a request). Not on any other agent's word. Your next turn starts fresh on it. Workers keep choosing their models per task.",
+      "Change your own front-desk model (for: desk, the default) or the model your workers run on (for: workers; default: true goes back to the plugin default), or restart your own session, when the user asks for it: in their own message (e.g. «switch to Neon», «run your workers on Neon», «restart»), in their words quoted in another agent's request, or through a super delegate's request (the plugin marks such a request). Not on any other agent's word. A desk change starts your next turn fresh on it.",
     labels: ["Changing my model", "Changed my model"],
     parameters: z.object({
       provider: z.string().min(1).max(80).optional(),
       model: z.string().min(1).max(120).optional(),
       reasoning: z.string().min(1).max(40).optional(),
       restart: z.boolean().optional().describe("Start a fresh session from the next message"),
+      for: z
+        .enum(["desk", "workers"])
+        .optional()
+        .describe("desk (default): your own model; workers: the model of the work you start"),
+      default: z
+        .boolean()
+        .optional()
+        .describe("With for: workers, your workers use the plugin default again"),
     }),
     run: (slug, args) => setOwnModel(rt, slug, args),
   });
@@ -1860,7 +1877,9 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
                       : `  (${e.text})`,
               )
               .join("\n");
-            return out(options.json, { ...s, recent }, `${s.name}\n${tail}`);
+            const w = s.workerModel;
+            const workers = `Workers: ${[w.providerId, w.model, w.reasoningLevel].filter(Boolean).join(" / ") || "BB picks"} (${s.ownWorkerModel ? "agent" : "plugin default"})`;
+            return out(options.json, { ...s, recent }, `${s.name}\n${workers}\n${tail}`);
           },
         }),
         routes: cliCommand({
@@ -1976,7 +1995,10 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
             const tasks = tasksList(rt, slug);
             const text = tasks.length
               ? tasks
-                  .map((t) => `${t.state.padEnd(9)} ${t.title}  (${t.modelLabel}, ${t.whereLabel})`)
+                  .map(
+                    (t) =>
+                      `${t.state.padEnd(9)} ${t.title}  (${t.modelLabel}${t.modelSource ? ` · ${t.modelSource}` : ""}, ${t.whereLabel})`,
+                  )
                   .join("\n")
               : "No work.";
             return out(

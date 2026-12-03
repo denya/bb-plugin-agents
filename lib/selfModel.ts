@@ -17,18 +17,54 @@ export interface OwnModelArgs {
   model?: string | undefined;
   reasoning?: string | undefined;
   restart?: boolean | undefined;
+  /** AGT-310: desk (default) or the agent's workers. */
+  for?: "desk" | "workers" | undefined;
+  /** With for: workers, back to the plugin default. */
+  default?: boolean | undefined;
 }
 
 export async function setOwnModel(
   rt: Runtime,
   slug: string,
   args: OwnModelArgs,
-): Promise<{ model: AgentSummary["defaultModel"] | null; session: string; mode: string }> {
+): Promise<{
+  model: AgentSummary["defaultModel"] | null;
+  session: string;
+  mode: string;
+  workers?: string;
+}> {
   // Owner 02.12: also the user's words quoted in another agent's request, or a super delegate's request.
   if (!userCommandTurn(rt, slug) && !userSayOfTurn(rt, slug))
     throw new Error(
       "Refused: only the user's own message (or their words quoted by another agent, or a super delegate's request) can change your model or restart you. Tell them it stays as it is.",
     );
+  if (args.for === "workers") {
+    if (!args.default && !args.model)
+      throw new Error("Give the model (provider and reasoning optional), or default: true.");
+    const s = await updateAgent(rt, {
+      slug,
+      workerModel: args.default
+        ? null
+        : {
+            ...(args.provider ? { provider: args.provider } : {}),
+            model: args.model as string,
+            ...(args.reasoning ? { reasoning: args.reasoning } : {}),
+          },
+    });
+    await rt.store.run(slug, () =>
+      rt.store.appendLog(
+        slug,
+        `worker model set by the agent at the user's request: ${s.ownWorkerModel ? `${s.workerModel.providerId}/${s.workerModel.model}:${s.workerModel.reasoningLevel}` : "plugin default"}`,
+      ),
+    );
+    const w = s.workerModel;
+    return {
+      model: null,
+      session: "unchanged",
+      mode: `workers ${rt.settings.workerPermissionMode}`,
+      workers: `${[w.providerId, w.model, w.reasoningLevel].filter(Boolean).join(" / ") || "BB picks"} (${s.ownWorkerModel ? "agent" : "plugin default"})`,
+    };
+  }
   const changes = !!(args.provider || args.model || args.reasoning);
   if (!changes && !args.restart)
     throw new Error("Give provider, model and reasoning, or restart: true.");

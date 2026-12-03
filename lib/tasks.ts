@@ -73,6 +73,7 @@ import {
   type Task,
   type TaskKind,
   type Where,
+  type WorkerModel,
 } from "./types.ts";
 import { defaultReasoning, type ModelSource, preferredProvider } from "./workerModel.ts";
 
@@ -181,6 +182,10 @@ type ModelChoice =
       source: ModelSource;
       /** The catalog's default level for the model, when it lists one. */
       defaultReasoning?: string;
+      /** AGT-310: the agent's worker model when it chose the model (its reasoning applies). */
+      agent?: WorkerModel;
+      /** AGT-310: a visible line when the agent's worker model was stepped over. */
+      note?: string;
     }
   | { error: string };
 
@@ -194,11 +199,15 @@ export async function resolveModel(
     skipRouting?: boolean;
     /** Resolve this default instead of rt.settings' (settings page preview). */
     setting?: { provider: string; model: string };
+    /** AGT-310: the agent whose worker model sits between the routing row and the setting. */
+    slug?: string;
   } = {},
 ): Promise<ModelChoice> {
   let provider = args.provider?.trim() || undefined;
   let model = args.model?.trim() || undefined;
   let source: ModelSource = "explicit";
+  let agent: WorkerModel | undefined;
+  let stepped: WorkerModel | undefined;
   if (!provider && !model) {
     const routing = opts.skipRouting ? null : await rt.store.readRoutingDefaults();
     const row = routing?.[args.kind];
@@ -214,11 +223,30 @@ export async function resolveModel(
       provider = rowProvider;
       model = rowModel;
     } else {
-      source = "default";
-      provider = setting.provider.trim() || undefined;
-      model = setting.model.trim() || undefined;
+      const own = opts.slug ? rt.store.get(opts.slug)?.agent.workerModel : null;
+      // A model that cannot run code steps down for code work, with a line.
+      if (own?.model && needsCodeProvider(args) && !CODE_PROVIDERS.includes(own.provider))
+        stepped = own;
+      else if (own?.model) {
+        source = "agent";
+        agent = own;
+        provider = own.provider.trim() || undefined;
+        model = own.model;
+      }
+      if (!agent) {
+        source = "default";
+        provider = setting.provider.trim() || undefined;
+        model = setting.model.trim() || undefined;
+      }
     }
   }
+  const withNote = <T extends { label: string }>(
+    c: T,
+  ): T & { note?: string; agent?: WorkerModel } => ({
+    ...c,
+    ...(agent ? { agent } : {}),
+    ...(stepped ? { note: `${stepped.model} cannot run code work; runs on ${c.label}` } : {}),
+  });
   const hostId = rt.primaryHostId as string;
   if (!provider) {
     const coding = needsCodeProvider(args);
@@ -266,7 +294,7 @@ export async function resolveModel(
   if (catalog.modelLoadError || models.length === 0) {
     if (!model)
       return { error: `Provider "${providerId}" has no model catalog right now; name a model.` };
-    return { provider: providerId, model, label: model, source };
+    return withNote({ provider: providerId, model, label: model, source });
   }
   const chosen = model
     ? models.find((m) => m.model === model || m.id === model)
@@ -282,18 +310,18 @@ export async function resolveModel(
   }
   // R17 (review cycle 2): a named reasoning level must be one the model lists.
   const levels = (chosen.supportedReasoningEfforts ?? []).map((r) => r.reasoningEffort);
-  const want = args.reasoning?.trim();
+  const want = args.reasoning?.trim() || agent?.reasoning.trim();
   if (want && levels.length && !levels.includes(want))
     return {
       error: `${chosen.displayName || chosen.model} has no reasoning level "${want}". Levels: ${levels.join(", ")}.`,
     };
-  return {
+  return withNote({
     provider: providerId,
     model: chosen.model,
     label: chosen.displayName || chosen.model,
     source,
     ...(chosen.defaultReasoningEffort ? { defaultReasoning: chosen.defaultReasoningEffort } : {}),
-  };
+  });
 }
 
 /**
@@ -631,7 +659,7 @@ export async function startTask(
       model: turnPick.model,
       reasoning: turnPick.reasoning,
     };
-  const choice = await resolveModel(rt, args);
+  const choice = await resolveModel(rt, args, { slug });
   if ("error" in choice) throw new Error(choice.error);
   const failedBefore = samePermanentFailure(
     record.tasks.tasks,
@@ -696,9 +724,15 @@ export async function startTask(
     provider: choice.provider,
     model: choice.model,
     modelLabel: choice.label,
+    modelSource: turnPick && args.kind !== "image" ? "pick" : choice.source,
+    ...(choice.note ? { recoveryNote: choice.note } : {}),
     reasoning:
       args.reasoning ??
-      defaultReasoning(choice.source, { reasoning: rt.settings.defaultWorkerReasoning }),
+      defaultReasoning(
+        choice.source,
+        { reasoning: rt.settings.defaultWorkerReasoning },
+        choice.agent,
+      ),
     pick: turnPick ?? null,
     ...(exchange ? { exchange } : {}),
     ...startMark(rt, slug),
@@ -1744,12 +1778,14 @@ async function startSuccessor(
   let provider = task.provider;
   let model = task.model;
   let label = task.modelLabel;
+  let source = task.modelSource;
   if (asked.provider || asked.model) {
-    const choice = await resolveModel(rt, asked);
+    const choice = await resolveModel(rt, asked, { slug });
     if ("error" in choice) throw new Error(choice.error);
     provider = choice.provider;
     model = choice.model;
     label = choice.label;
+    source = pick ? "pick" : choice.source;
   }
   const where = why === "where" ? args.where : task.where;
   const plan = await rt.planWhere(where);
@@ -1784,6 +1820,7 @@ async function startSuccessor(
   task.provider = provider;
   task.model = model;
   task.modelLabel = label;
+  if (source) task.modelSource = source;
   const reasoning = args.reasoning ?? pick?.reasoning;
   if (reasoning) task.reasoning = reasoning;
   task.where = where;

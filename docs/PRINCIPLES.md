@@ -152,9 +152,15 @@ stays fast and cheap however long the topic lives.
     (scripts/protect-plugin.sh) and the sandbox write roots; ACP workers by
     the brief only.
 15. **Models are the user's choice.** The model for a piece of work is, first
-    match wins: one the user picked for the message, one from the user's
-    model-routing rules, a row in `<agentsRoot>/routing-defaults.json`, then
-    the default worker model setting. Every provider and model pair is checked
+    match wins: (1) one the user picked for the message (the kept composer
+    pick on their own messages; not for images); (2) one named in the task
+    call, from the user's model-routing rules or words (ensemble seats too);
+    (3) a row in `<agentsRoot>/routing-defaults.json` for the kind; (4) the
+    agent's own worker model (AGT-310; a model that cannot run code steps down
+    for code work, with a visible line); (5) the plugin's default worker model;
+    (6) all empty: BB picks. The front desk's model is, first match wins: the
+    message pick, the kept composer pick, the agent's own model, the plugin's
+    front-desk setting. Every provider and model pair is checked
     against BB's catalog; a missing one is an error, never a silent fallback.
     Work that stops on a
     model's usage limit goes on on the next model of the fallback row in the
