@@ -144,7 +144,7 @@ test("recall wraps facts as data; off and errors give a reason", async () => {
   const down = await setup(TS, () => ({ status: 500 }));
   expect(await down.sync.recall("s", "x", "all")).toEqual({
     ok: false,
-    reason: "Shared memory can't be reached right now.",
+    reason: "Shared memory answered HTTP 500.",
   });
 });
 

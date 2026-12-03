@@ -3,7 +3,7 @@
 import { expect, test } from "bun:test";
 import { chatMarkdown } from "../ui/Vis.tsx";
 import { fakeRuntime } from "./fakes.ts";
-import { extractLocalLinks, withLocalLinks } from "./files.ts";
+import { extractLocalLinks, fileLinks, withLocalLinks } from "./files.ts";
 import { rewriteLocalLinks } from "./localLinks.ts";
 import type { Task } from "./types.ts";
 
@@ -87,4 +87,20 @@ test("the chat UI never hands BB's Markdown a local href (a desk reply included)
   expect(rewriteLocalLinks("file:///home-of/user/a%20b.pdf [h](~/h.pdf)").text).toBe(
     "`/home-of/user/a b.pdf` h `~/h.pdf`",
   );
+});
+
+test("AGT-348 (D-042): a ' | ' in a file name or a label stays whole; FILES text is unchanged", () => {
+  const ctx = { threadId: "thr_w1", environmentId: null, storageRoot: null, hostId: "host_1" };
+  const odd = `${ICLOUD}/Plan | v2.pdf`;
+  expect(withLocalLinks([], [{ path: odd, label: null }], ctx)).toEqual([
+    { label: "Plan | v2.pdf", target: { kind: "host", hostId: "host_1", path: odd } },
+  ]);
+  const long = `Scan | page 1 ${"x".repeat(200)}`;
+  const [rec] = withLocalLinks([], [{ path: "/home-of/user/a.pdf", label: long }], ctx);
+  expect(rec?.label).toBe(long.slice(0, 120));
+  // A FILES line: the last " | " still separates the label.
+  expect(fileLinks(["/home-of/user/a.pdf | The scan", "https://boe.es/x.pdf"], ctx)).toEqual([
+    { label: "The scan", target: { kind: "host", hostId: "host_1", path: "/home-of/user/a.pdf" } },
+    { label: "boe.es · x.pdf", url: "https://boe.es/x.pdf" },
+  ]);
 });

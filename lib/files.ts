@@ -40,48 +40,50 @@ export function fileLinks(lines: readonly string[], ctx: FileContext): FileLinkR
   const out: FileLinkRecord[] = [];
   for (const rawLine of lines) {
     const [line, given] = splitLabel(rawLine.trim());
-    if (/^https?:\/\//i.test(line)) {
-      try {
-        const url = new URL(line);
-        out.push({ label: scrub(given ?? linkLabel(url)) || url.hostname, url: url.toString() });
-      } catch {
-        // not a link
-      }
-      continue;
-    }
-    if (!looksLikePath(line)) continue;
-    const label = scrub(given ?? (basename(line) || line)) || "file";
-    if (isAbsolute(line)) {
-      const path = normalize(line);
-      if (ctx.storageRoot) {
-        const rel = relative(ctx.storageRoot, path);
-        if (rel && !rel.startsWith("..") && !isAbsolute(rel)) {
-          out.push({
-            label,
-            target: { kind: "thread-storage", threadId: ctx.threadId, path: rel },
-          });
-          continue;
-        }
-      }
-      if (ctx.workspacePath && ctx.environmentId) {
-        const rel = relative(ctx.workspacePath, path);
-        if (rel && !rel.startsWith("..") && !isAbsolute(rel)) {
-          out.push({
-            label,
-            target: { kind: "workspace", environmentId: ctx.environmentId, path: rel },
-          });
-          continue;
-        }
-      }
-      if (ctx.hostId) out.push({ label, target: { kind: "host", hostId: ctx.hostId, path } });
-      continue;
-    }
-    if (ctx.environmentId) {
-      const path = normalize(line).replace(/^\.\//, "");
-      out.push({ label, target: { kind: "workspace", environmentId: ctx.environmentId, path } });
-    }
+    const rec = fileLinkOf(line, given, ctx);
+    if (rec) out.push(rec);
   }
   return out;
+}
+
+/** AGT-348 (D-042): one record from a path (or URL) and its label, kept apart. */
+export function fileLinkOf(
+  line: string,
+  labelIn: string | null,
+  ctx: FileContext,
+): FileLinkRecord | null {
+  const given = labelIn?.trim() ? labelIn.trim().slice(0, 120) : null;
+  if (/^https?:\/\//i.test(line)) {
+    try {
+      const url = new URL(line);
+      return { label: scrub(given ?? linkLabel(url)) || url.hostname, url: url.toString() };
+    } catch {
+      return null; // not a link
+    }
+  }
+  if (!looksLikePath(line)) return null;
+  const label = scrub(given ?? (basename(line) || line)) || "file";
+  if (isAbsolute(line)) {
+    const path = normalize(line);
+    if (ctx.storageRoot) {
+      const rel = relative(ctx.storageRoot, path);
+      if (rel && !rel.startsWith("..") && !isAbsolute(rel))
+        return { label, target: { kind: "thread-storage", threadId: ctx.threadId, path: rel } };
+    }
+    if (ctx.workspacePath && ctx.environmentId) {
+      const rel = relative(ctx.workspacePath, path);
+      if (rel && !rel.startsWith("..") && !isAbsolute(rel))
+        return {
+          label,
+          target: { kind: "workspace", environmentId: ctx.environmentId, path: rel },
+        };
+    }
+    if (ctx.hostId) return { label, target: { kind: "host", hostId: ctx.hostId, path } };
+    return null;
+  }
+  if (!ctx.environmentId) return null;
+  const path = normalize(line).replace(/^\.\//, "");
+  return { label, target: { kind: "workspace", environmentId: ctx.environmentId, path } };
 }
 
 // ----- AGT-342 (D-036): local links in the text ------------------------------
@@ -122,13 +124,13 @@ export function withLocalLinks(
 ): FileLinkRecord[] {
   const key = (f: FileLinkRecord) => ("url" in f ? f.url : `${f.target.kind}:${f.target.path}`);
   const have = new Set(files.map(key));
-  const more = fileLinks(
-    links.map((l) => (l.label ? `${l.path} | ${l.label}` : l.path)),
-    ctx,
-  ).filter((f) => {
-    if (have.has(key(f))) return false;
-    have.add(key(f));
-    return true;
-  });
+  const more = links
+    .map((l) => fileLinkOf(l.path, l.label ?? null, ctx))
+    .filter((f): f is FileLinkRecord => f !== null)
+    .filter((f) => {
+      if (have.has(key(f))) return false;
+      have.add(key(f));
+      return true;
+    });
   return [...files, ...more];
 }

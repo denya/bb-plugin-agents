@@ -252,3 +252,54 @@ test("the same work is not queued twice, and the queue holds at most MAX_QUEUED"
     MAX_QUEUED,
   );
 });
+
+// AGT-297: a row the plugin did not write (typed straight into the desk thread in
+// BB) is the user's own: it is sent, never dropped. A row with no time waits.
+test("a stranded unknown row is sent, a stranded wake is dropped, a row with no time waits", async () => {
+  const old = Date.now() - STRANDED_MS - 1000;
+  let rows: Array<Record<string, unknown> & { id: string }> = [
+    {
+      id: "qm_wake",
+      threadId: "thr_fd",
+      content: [{ type: "text", text: "<agents-key>wake:t_aaaaa1:1</agents-key>" }],
+      updatedAt: old,
+    },
+    {
+      id: "qm_typed",
+      threadId: "thr_fd",
+      content: [{ type: "text", text: "ты тут?" }],
+      updatedAt: old,
+    },
+    { id: "qm_notime", threadId: "thr_fd", content: [{ type: "text", text: "x" }] },
+  ];
+  const deleted: string[] = [];
+  const sentRows: string[] = [];
+  const { rt, store } = await fakeRuntime({
+    get: async () => ({ id: "thr_fd", status: "idle", queuedMessageCount: rows.length }),
+    send: async () => ({ ok: true, delivery: "sent", messageSequence: 1 }),
+    queuedMessages: {
+      list: async () => rows,
+      delete: async (a: { queuedMessageId: string }) => {
+        deleted.push(a.queuedMessageId);
+        rows = rows.filter((r) => r.id !== a.queuedMessageId);
+      },
+      send: async (a: { queuedMessageId: string }) => {
+        sentRows.push(a.queuedMessageId);
+      },
+    },
+    interactions: { list: async () => [] },
+  });
+  store.require("s").tasks.tasks = [wakeTask("t_aaaaa1", "queued", false, "qm_wake")];
+  await rt.chatSend("s", {
+    clientKey: key(1),
+    text: "m1",
+    attachments: [],
+    replyTo: null,
+    sender: { kind: "user" },
+  });
+  expect(deleted).toEqual(["qm_wake"]);
+  expect(sentRows).toEqual(["qm_typed"]);
+  expect(deleted).not.toContain("qm_typed");
+  expect(deleted).not.toContain("qm_notime");
+  expect(sentRows).not.toContain("qm_notime");
+});

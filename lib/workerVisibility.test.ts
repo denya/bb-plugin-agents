@@ -59,3 +59,31 @@ test("B-112: a thread the switch showed and the user hid by hand stays hidden af
   const later = planVisibility(true, [{ id: "a", visibility: "hidden", archivedAt: 1 }], ["a"]);
   expect(later.revealed).toEqual([]);
 });
+
+// AGT-325: off → on never shows a thread the user hid by hand.
+test("AGT-325: on, the user hides A, off, on: A stays hidden, B is shown", () => {
+  const W = (id: string, visibility: string, archivedAt: string | null = null) => ({
+    id,
+    visibility,
+    archivedAt,
+  });
+  // On: both shown and remembered.
+  const p1 = planVisibility(true, [W("A", "hidden"), W("B", "hidden")], [], []);
+  expect(p1.show).toEqual(["A", "B"]);
+  // The user hides A by hand; off hides B and keeps A as hand-hidden.
+  const p2 = planVisibility(
+    false,
+    [W("A", "hidden"), W("B", "visible")],
+    p1.revealed,
+    p1.handHidden,
+  );
+  expect(p2.hide).toEqual(["B"]);
+  expect(p2.handHidden).toEqual(["A"]);
+  // On again: B comes back, A stays hidden.
+  const p3 = planVisibility(true, [W("A", "hidden"), W("B", "hidden")], p2.revealed, p2.handHidden);
+  expect(p3.show).toEqual(["B"]);
+  expect(p3.handHidden).toEqual(["A"]);
+  // A shown again by hand leaves the record; an archived id leaves too.
+  expect(planVisibility(true, [W("A", "visible")], [], ["A"]).handHidden).toEqual([]);
+  expect(planVisibility(true, [W("A", "hidden", "2026-12-03")], [], ["A"]).handHidden).toEqual([]);
+});
