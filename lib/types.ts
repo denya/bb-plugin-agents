@@ -564,7 +564,9 @@ export type FileTarget =
   | { kind: "thread-storage"; threadId: string; path: string };
 
 /** A file or link a result declared. */
-export type FileLinkRecord = { label: string; target: FileTarget } | { label: string; url: string };
+export type FileLinkRecord =
+  /** AGT-344: `dir` is set when the chat is read (lib/folders.ts), never stored. */
+  { label: string; target: FileTarget; dir?: true } | { label: string; url: string };
 
 export type TaskEvent =
   | "queued"

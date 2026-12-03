@@ -488,7 +488,65 @@ function LocalFileLink({
   );
 }
 
-function FilesLine({ files, onMore }: { files: readonly FileLinkRecord[]; onMore: () => void }) {
+/**
+ * AGT-344: a folder chip. BB's FileLink and its external open do nothing for a
+ * folder, so the plugin opens it in Finder on its own host (the path comes from
+ * the stored message). Where that cannot happen (a phone, another computer) the
+ * path is copied and the chip says so.
+ */
+function FolderLink({
+  slug,
+  entryId,
+  target,
+  className,
+  children,
+}: {
+  slug: string;
+  entryId: string;
+  target: Extract<FileLinkRecord, { target: unknown }>["target"];
+  className: string;
+  children: ReactNode;
+}) {
+  const rpc = useRpc<typeof rpcContract>();
+  const here = useCanOpenFileExternally(target);
+  const [note, setNote] = useState<string | null>(null);
+  const copy = (why: string) => {
+    void copyToClipboard({ text: target.path });
+    setNote(`${why}: path copied`);
+  };
+  return (
+    <span className="inline-flex items-center gap-1">
+      <button
+        type="button"
+        title={target.path}
+        className={className}
+        onClick={() => {
+          setNote(null);
+          if (!here) return copy("Not on this device");
+          void rpc
+            .call("files.openFolder", { slug, entry: entryId, path: target.path })
+            .then((r) => (r.opened ? undefined : copy(r.why ?? "Could not open")))
+            .catch(() => copy("Could not open"));
+        }}
+      >
+        {children}
+      </button>
+      {note ? <span className="text-xs text-muted-foreground">{note}</span> : null}
+    </span>
+  );
+}
+
+function FilesLine({
+  slug,
+  entryId,
+  files,
+  onMore,
+}: {
+  slug: string;
+  entryId: string;
+  files: readonly FileLinkRecord[];
+  onMore: () => void;
+}) {
   if (!files.length) return null;
   // AGT-342: every local file shows (inline links become file records); web links up to 3.
   let urls = 0;
@@ -506,6 +564,17 @@ function FilesLine({ files, onMore }: { files: readonly FileLinkRecord[]; onMore
             <Icon name="Link" className="size-3.5 text-muted-foreground" />
             {f.label}
           </UrlLink>
+        ) : f.dir ? (
+          <FolderLink
+            key={`${f.target.kind}:${f.target.path}`}
+            slug={slug}
+            entryId={entryId}
+            target={f.target}
+            className="inline-flex items-center gap-1 text-foreground underline decoration-border underline-offset-2 hover:decoration-foreground"
+          >
+            <Icon name="Folder" className="size-3.5 text-muted-foreground" />
+            {f.label}
+          </FolderLink>
         ) : (
           <LocalFileLink
             key={`${f.target.kind}:${f.target.path}`}
@@ -2633,7 +2702,14 @@ export function AgentChat({
             warning={live}
             footer={
               <>
-                {link ? null : <FilesLine files={e.files ?? []} onMore={onOpenFiles} />}
+                {link ? null : (
+                  <FilesLine
+                    slug={slug}
+                    entryId={e.id}
+                    files={e.files ?? []}
+                    onMore={onOpenFiles}
+                  />
+                )}
                 {e.event === "needs_you" && e.needsType === "step" && live ? (
                   // B-152 (AGT-140): Done is the user's own reply to the card,
                   // so the work goes on the usual way; Snooze hides it for a day.

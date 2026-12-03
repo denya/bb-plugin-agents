@@ -500,6 +500,13 @@ export const rpcContract = defineRpcContract({
     input: z.object({ slug, purpose: z.enum(["diagnostics", "interaction"]) }).strict(),
     output: z.object({ threadId: z.string().nullable() }),
   },
+  // AGT-344: a folder chip opens in Finder on the plugin's host (path from the stored entry).
+  "files.openFolder": {
+    input: z
+      .object({ slug, entry: z.string().regex(/^c_\d{6}$/), path: z.string().min(1).max(4096) })
+      .strict(),
+    output: z.object({ opened: z.boolean(), why: z.string().optional() }),
+  },
   "stars.set": {
     input: z.object({ slug, key: z.string().regex(/^e:c_\d{6}$/), starred: z.boolean() }).strict(),
     output: ok,

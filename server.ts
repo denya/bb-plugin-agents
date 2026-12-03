@@ -37,6 +37,7 @@ import { deleteAgent, restoreAgent } from "./lib/deepArchive.ts";
 import { doctorFacts, doctorFix, doctorText, pluginVersion } from "./lib/doctor.ts";
 import { ask, drainReturns, exchangeRefusal, requestTimers } from "./lib/exchange.ts";
 import { find } from "./lib/find.ts";
+import { openFolder, withFolderMarks } from "./lib/folders.ts";
 import { Hindsight, parseHeaders } from "./lib/hindsight.ts";
 import { foreignServerRefusal } from "./lib/homeGuard.ts";
 import { removeHookEntry } from "./lib/hookCleanup.ts";
@@ -1532,7 +1533,11 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       await restoreAgent(rt, slug);
       return { restored: true as const };
     },
-    "chat.list": (input) => chatList(rt, { ...input, slug: requireSlug(input.slug) }),
+    "chat.list": (input) => {
+      const out = chatList(rt, { ...input, slug: requireSlug(input.slug) });
+      return { ...out, entries: withFolderMarks(rt, out.entries) };
+    },
+    "files.openFolder": (input) => openFolder(rt, { ...input, slug: requireSlug(input.slug) }),
     "chat.send": async (input) =>
       rt.chatSend(requireSlug(input.slug), {
         clientKey: input.clientKey,
