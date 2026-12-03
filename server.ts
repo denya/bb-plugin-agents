@@ -83,8 +83,10 @@ import { DEFAULT_PRESET, PRESETS } from "./lib/presets.ts";
 import { tgChatSelectionZ } from "./lib/probe-sources.ts";
 import { markNotRelevant } from "./lib/probeClassify.ts";
 import {
+  cachedProbes,
   probeIO,
   probeRunSettled,
+  probeStopped,
   setProbeApproval,
   setProbePause,
   stopAllProbes,
@@ -1625,6 +1627,16 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         sections: store.sections.sections,
         housePaused: housePause(rt),
         probesStopped: rt.settings.probesStopped,
+        activeProbes: store
+          .slugs()
+          .reduce(
+            (sum, slug) =>
+              sum +
+              (cachedProbes(rt, slug)?.probes.filter(
+                (probe) => probe.state !== "blocked" && !probeStopped(rt, slug, probe),
+              ).length ?? 0),
+            0,
+          ),
       };
     },
     "agents.create": async (input) =>

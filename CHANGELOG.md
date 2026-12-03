@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.6.3 — 2026-12-03
+
+- The global probe switch is visible at the top of Overview, in the agent menu, and in Routines (AGT-361/362). While probes are stopped, probe-only routines show Stopped and Routines offers Start probes.
+
 ## 0.6.2 — 2026-12-03
 
 - Opening an agent chat no longer keeps a model pick while the composer loads its catalog (AGT-305). The front-desk setting explains when BB chose the current default.

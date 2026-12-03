@@ -124,11 +124,12 @@ function ProbeBlock({
           minute: "2-digit",
         })
       : "—";
-  const toggle = async (on: boolean) => {
+  const toggle = async (on: boolean, all = false) => {
     setBusy(true);
     setErr(null);
     try {
-      await rpc.call("routines.probe", { slug, id, on, ...(on ? {} : { catchUp }) });
+      if (all) await rpc.call("probes.stop", { on });
+      else await rpc.call("routines.probe", { slug, id, on, ...(on ? {} : { catchUp }) });
     } catch (e) {
       setErr(errorText(e));
     } finally {
@@ -199,16 +200,28 @@ function ProbeBlock({
         </p>
       ) : null}
       <div className="flex flex-wrap items-center gap-2 pt-0.5">
+        {v.state !== "stopped" ? (
+          <button
+            type="button"
+            disabled={
+              busy ||
+              (!paused && v.state !== "active" && v.state !== "stale" && v.state !== "failing")
+            }
+            className={action}
+            onClick={() => void toggle(!paused)}
+          >
+            {paused ? "Resume probe" : "Pause probe"}
+          </button>
+        ) : null}
         <button
           type="button"
-          disabled={
-            busy ||
-            (!paused && v.state !== "active" && v.state !== "stale" && v.state !== "failing")
+          className={
+            v.state === "stopped" ? action : `${action} border-destructive/50 text-destructive-text`
           }
-          className={action}
-          onClick={() => void toggle(!paused)}
+          disabled={busy}
+          onClick={() => void toggle(v.state !== "stopped", true)}
         >
-          {paused ? "Resume probe" : "Pause probe"}
+          {v.state === "stopped" ? "Start probes" : "Stop all probes"}
         </button>
         {paused ? (
           <label className="flex items-center gap-1.5 max-md:pointer-coarse:min-h-10 max-md:pointer-coarse:text-sm">
@@ -236,7 +249,12 @@ export function RoutineRow({ slug, r, zone }: { slug: string; r: View; zone: str
   // A new routine shows what it does: turning it on is the user's approval.
   const [showBrief, setShowBrief] = useState(!r.approved);
   const [msg, setMsg] = useState<{ text: string; error: boolean } | null>(null);
-  const look = r.approved || r.state !== "paused" ? STATE_LOOK[r.state] : NEW_LOOK;
+  const look =
+    r.kind === "hook" && r.state === "active" && r.probeInfo?.state === "stopped"
+      ? { ...STATE_LOOK.paused, label: "Stopped" }
+      : r.approved || r.state !== "paused"
+        ? STATE_LOOK[r.state]
+        : NEW_LOOK;
   const lastOpen = r.last?.status === "running" || r.last?.status === "reserved";
   // A note ("Started…") answers one press and fades after 8 s, or when the
   // run it speaks of ends. A refusal stays until the routine moves on.
