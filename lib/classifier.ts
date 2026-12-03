@@ -21,8 +21,10 @@ export { type EventTrigger, triggerZ };
 
 /** One message of a settled batch, read from a source row (never from a model). */
 export interface BatchItem {
-  /** The probe's message id («chat|message», `wa|…`, `gmail|…`). */
+  /** Unique in the batch: the chat key (with its account) and the message id. */
   key: string;
+  /** The message id the run knows («chat|message», `jid|id`, `gmail|id`); the key when absent. */
+  ref?: string;
   source: string;
   chat: string;
   sender: string;
@@ -193,7 +195,7 @@ export function decisionLines(
       const it = by.get(e.key);
       if (!it) continue;
       lines.push(
-        `- ${it.source} · ${cut(it.chat, 60)} · ${cut(it.sender, 60)}${it.fromOwner ? " (the user)" : ""} · ${it.at} · ${e.key} · rule ${e.rule} · «${cut(it.text, QUOTE_MAX)}»`,
+        `- ${it.source} · ${cut(it.chat, 60)} · ${cut(it.sender, 60)}${it.fromOwner ? " (the user)" : ""} · ${it.at} · ${it.ref ?? e.key} · rule ${e.rule} · «${cut(it.text, QUOTE_MAX)}»`,
       );
     }
   }

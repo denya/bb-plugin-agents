@@ -17,7 +17,16 @@ import {
   triggerZ,
 } from "./classifier.ts";
 import type { ProbeSource } from "./probe-sources.ts";
-import { readTgTexts, type SqlRunner, sourceName } from "./probe-sources.ts";
+import {
+  GMAIL_TEXT_MAX,
+  type GwsRunner,
+  readGmailTexts,
+  readTgTexts,
+  readWaTexts,
+  type SourceText,
+  type SqlRunner,
+  sourceName,
+} from "./probe-sources.ts";
 import type { ClassRecord, Probe, ProbesJson } from "./probes.ts";
 import type { Runtime } from "./runtime.ts";
 import { errMessage } from "./runtime.ts";
@@ -93,13 +102,20 @@ export async function classifyBatch(
   title: string,
   t: EventTrigger,
   fresh: readonly Fresh[],
-  sql: SqlRunner,
+  io: { sql: SqlRunner; gws: GwsRunner },
   now: number,
+  /**
+   * Shadow: a message not in the archive yet (a live Telegram row) does not
+   * fail the batch; the part that can be read is classified (the run fires anyway).
+   */
+  partial = false,
 ): Promise<ClassOutcome> {
+  // AGT-354: a message is its chat key (which carries the account) and its id:
+  // two Telegram accounts can hold the same «chat|message».
   const key = batchKey(
     p.routineId,
     t.rev,
-    fresh.map((f) => f.id),
+    fresh.map((f) => `${f.key}#${f.id}`),
   );
   // A decision already made for this exact batch (a reload, or a crash before the run started).
   const done = (p.decisions ?? []).find((d) => d.k === key && (d.d === "run" || d.d === "skip"));
@@ -117,45 +133,54 @@ export async function classifyBatch(
     return { state: "off", why: `the classifier model «${model}» is not allowed`, key };
   if (claudeOnly(rt, slug) && pick[0] !== "claude-code")
     return { state: "off", why: "this agent's text goes to Anthropic models only", key };
-  // Only sources the user approved for this model's vendor; WhatsApp and Gmail
-  // texts come with AGT-354: a batch holding any of them runs as today.
+  // Only sources the user approved for this model's vendor.
   const approved = new Set(t.classifier.approvedScopes);
   const bySource = new Map<ProbeSource, Fresh[]>();
   for (const f of fresh) {
     const s = sourceOfKey(p, f.key);
     if (!s) return { state: "off", why: "a message of an unknown source", key };
-    if (s.kind !== "tg-archive")
-      return { state: "off", why: `${sourceName(s)} text is not read for the classifier yet`, key };
     if (!approved.has(sourceScope(s)))
       return { state: "off", why: `${sourceName(s)} is not approved for the classifier`, key };
     bySource.set(s, [...(bySource.get(s) ?? []), f]);
   }
+  const mails = [...bySource].find(([s]) => s.kind === "gmail")?.[1].length ?? 0;
+  if (mails > GMAIL_TEXT_MAX)
+    return { state: "off", why: `more than ${GMAIL_TEXT_MAX} mails in one batch`, key };
   if (classCallsToday(file, now) >= rt.settings.classifierCallsPerAgentDay)
     return { state: "off", why: "the classifier's daily cap is reached", key };
   const items: BatchItem[] = [];
   try {
     for (const [s, list] of bySource) {
-      if (s.kind !== "tg-archive") continue;
-      const rows = await readTgTexts(
-        s,
-        list.map((f) => f.id),
-        sql,
-      );
-      for (const r of rows)
+      const ids = list.map((f) => f.id);
+      const rows: SourceText[] =
+        s.kind === "tg-archive"
+          ? await readTgTexts(s, ids, io.sql)
+          : s.kind === "wa-db"
+            ? await readWaTexts(s, ids, io.sql)
+            : await readGmailTexts(ids, io.gws);
+      const byId = new Map(list.map((f) => [f.id, f]));
+      for (const r of rows) {
+        const f = byId.get(r.id);
+        if (!f) continue;
+        byId.delete(r.id);
+        // A Telegram chat keeps the name read at save; a WhatsApp one never shows its JID.
+        const saved = s.kind === "tg-archive" ? p.names[f.key] : undefined;
         items.push({
-          key: r.id,
-          source: `Telegram`,
-          chat: p.names[`tg:${s.path}:${r.id.split("|")[0]}`] ?? r.chat,
+          key: `${f.key}#${f.id}`,
+          ref: f.id,
+          source: sourceName(s),
+          chat: saved ?? r.chat,
           sender: r.from,
           at: r.at,
           text: r.text,
           ...(r.out ? { fromOwner: true } : {}),
         });
+      }
     }
   } catch (err) {
     return failed(p, key, `could not read the messages: ${errMessage(err)}`, model, now);
   }
-  if (items.length < fresh.length)
+  if (items.length < fresh.length && !(partial && items.length))
     return failed(p, key, "some messages are not in the archive yet", model, now);
   const runs: Decision[] = [];
   const why: string[] = [];

@@ -1307,6 +1307,12 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
               kind: z.literal("wa-db"),
               jids: z.array(z.string().max(80)).min(1).max(20),
               path: z.string().max(400).optional(),
+              includeOwner: z
+                .boolean()
+                .optional()
+                .describe(
+                  "the user's own messages in these chats join the batch too (for trigger rules about what the user wrote)",
+                ),
             }),
             z.object({
               kind: z.literal("gmail"),
