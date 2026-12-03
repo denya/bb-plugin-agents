@@ -402,6 +402,10 @@ async function briefFooter(
     );
   }
   if (args.kind === "judge") lines.push(judgeBriefLine(args.where));
+  // AGT-331 (D-027): access comes from the agent's access file; a worker never widens it.
+  lines.push(
+    "If the sandbox blocks a host or folder you need (a proxy 403, `deny network-outbound <host>`, EPERM on a path), you may retry that one call through your harness's own per-call permission; either way end your result with one line `needs access: host <host>` or `needs access: dir <path>`. Never edit a settings file yourself.",
+  );
   if (args.where.mode === "read") {
     lines.push(`Folder to read (read-only; change nothing there): ${args.where.path}`);
   }

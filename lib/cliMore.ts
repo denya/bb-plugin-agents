@@ -4,6 +4,9 @@
 import { readFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { cliCommand, PluginCliError } from "@get-bb/plugin-sdk";
+import { ACCESS_KINDS, type AccessKind, entryId } from "./access.ts";
+import { grantAccess, revokeAccess } from "./accessGrant.ts";
+import { accessView, bookOf } from "./accessRuntime.ts";
 import { importAgents, importAgentsText } from "./agentImport.ts";
 import { skillsText } from "./agentSkills.ts";
 import { mayCopy } from "./artifacts.ts";
@@ -650,6 +653,95 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
           `data:image/${mime};base64,${bytes.toString("base64")}`,
         );
         return out(options.json, { v }, "Picture set.");
+      },
+    }),
+    access: cliCommand({
+      summary:
+        "An agent's access file (hosts, write dirs, mach services, read-only MCP tools its runs may use): list · add <host|dir|mach|allow> <value>… · remove <host|dir|mach|allow> <value>…",
+      positionals: [
+        { name: "slug", description: "Agent slug", required: true },
+        { name: "action", description: "list | add | remove", required: false },
+        { name: "kind", description: "host | dir | mach | allow", required: false },
+        { name: "values", description: "Values", required: false, variadic: true },
+      ],
+      options: {
+        json,
+        reason: { type: "string" as const, description: "Why (kept in the access log)" },
+      },
+      run: async ({ positionals, options }, ctx) => {
+        const slug = needAgent(positionals.slug);
+        const action = positionals.action ?? "list";
+        if (action === "list") {
+          const v = accessView(rt, slug);
+          const { book } = bookOf(rt, slug);
+          const src = new Map(book.grants.map((g) => [g.entry, g]));
+          const rows = v.entries.map((e) => {
+            const g = src.get(entryId(e));
+            return {
+              kind: e.kind,
+              value: e.value,
+              source: g?.source ?? "user",
+              date: g?.date?.slice(0, 10) ?? null,
+            };
+          });
+          const head =
+            v.state === "no-folder"
+              ? "No folder yet: the agent gets its access file with its first message or run."
+              : v.state === "invalid"
+                ? `${v.file}: not valid JSON (${v.why}); the plugin leaves it as is. Fix or delete it.`
+                : v.state === "missing"
+                  ? `${v.file}: missing; the next plugin start creates it.`
+                  : `${v.file}`;
+          return out(
+            options.json,
+            { file: v.file, state: v.state, entries: rows },
+            [
+              head,
+              ...rows.map(
+                (r) => `${r.kind} ${r.value}  (${r.source}${r.date ? `, ${r.date}` : ""})`,
+              ),
+            ].join("\n"),
+          );
+        }
+        if (action !== "add" && action !== "remove")
+          throw new PluginCliError("Use list, add or remove.", { code: "usage" });
+        // Only the user, in their own terminal or BB thread: never an agent's desk,
+        // worker or routine run (§4; no authorisation input is added).
+        await refuseFromAgentWork(rt, ctx.threadId, "An agent's access");
+        const kind = positionals.kind as AccessKind | undefined;
+        const values = positionals.values ?? [];
+        if (!kind || !ACCESS_KINDS.includes(kind) || !values.length)
+          throw new PluginCliError(
+            "Give a kind (host, dir, mach or allow) and at least one value.",
+            {
+              code: "usage",
+            },
+          );
+        const key = { host: "hosts", dir: "dirs", mach: "machLookup", allow: "allow" }[kind];
+        const input = { [key]: values };
+        try {
+          if (action === "add") {
+            const r = await rt.store.run(slug, () =>
+              grantAccess(
+                rt,
+                slug,
+                { ...input, reason: options.reason ?? "added by the user (CLI)" },
+                "cli",
+              ),
+            );
+            return out(options.json, r, r.line);
+          }
+          const removed = await rt.store.run(slug, async () => revokeAccess(rt, slug, input));
+          return out(
+            options.json,
+            { removed },
+            removed.length
+              ? `Removed ${removed.map((e) => e.value).join(", ")}.`
+              : "Nothing to remove.",
+          );
+        } catch (err) {
+          throw new PluginCliError((err as Error).message, { code: "access" });
+        }
       },
     }),
     notes: cliCommand({

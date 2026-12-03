@@ -7,6 +7,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
+import { accessEnvironment, settleAccessFolder } from "./accessRuntime.ts";
 import { skillsBlock } from "./agentSkills.ts";
 import { addArtifactsFromEntry } from "./artifacts.ts";
 import { agePendingAsk } from "./ask.ts";
@@ -1987,10 +1988,12 @@ export class Runtime {
     record.agent.seedDirty = false;
     // An unknown or "full"-only provider keeps the setting; BB then says why.
     const fit = await spawnModeFor(this, desk.provider, desk.model, this.deskMode(desk.provider));
+    // AGT-331: a replacement desk keeps the agent's folder (and its access file).
+    const kept = await accessEnvironment(this, slug);
     try {
       const thread = await this.sdk.threads.spawn({
         projectId: this.personalProjectId as string,
-        environment: {
+        environment: kept ?? {
           type: "host",
           hostId: this.primaryHostId as string,
           workspace: { type: "personal" },
@@ -2008,6 +2011,7 @@ export class Runtime {
         input: items,
       });
       this.attachFrontDesk(slug, thread.id);
+      await settleAccessFolder(this, slug, thread.id);
       this.metric(slug, { kind: "start", role: "front-desk" });
       this.awaiting.set(slug, Date.now());
       await this.store.saveAgent(slug);
@@ -4437,10 +4441,15 @@ export class Runtime {
       await prebindPlace(this.sdk, slug, fd.threadId).catch((e) =>
         this.bb.log.warn(`vm prebind failed: ${errMessage(e)}`),
       );
+    // AGT-331: a desk-less scratch/read run or routine starts in the agent's folder,
+    // so its access file applies; with a desk BB puts the child in the desk's folder.
+    const personalWs =
+      (resolved.environment as { workspace?: { type?: string } }).workspace?.type === "personal";
+    const kept = personalWs && !fd.threadId ? await accessEnvironment(this, slug) : null;
     try {
       const thread = await this.sdk.threads.spawn({
         projectId: resolved.projectId,
-        environment: resolved.environment,
+        environment: kept ?? resolved.environment,
         providerId: task.provider,
         model: task.model,
         ...(task.reasoning ? { reasoningLevel: task.reasoning } : {}),
@@ -4473,6 +4482,7 @@ export class Runtime {
           this.bb.log.warn(`vm bind failed: ${errMessage(e)}`),
         );
       await this.attachWorker(slug, task, thread.id);
+      if (personalWs && !fd.threadId) await settleAccessFolder(this, slug, thread.id);
       this.metric(slug, { kind: "start", role: "worker", matter: !!task.matter });
       return null;
     } catch (err) {

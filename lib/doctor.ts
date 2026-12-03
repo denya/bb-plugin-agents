@@ -10,6 +10,7 @@ import { access, cp, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { accessView, syncAccess } from "./accessRuntime.ts";
 import { saveBindingsQueued } from "./bindings.ts";
 import { DESK_START_MS, deadSession } from "./deskWatch.ts";
 import { hookLeftovers, removeHookLeftovers } from "./hookCleanup.ts";
@@ -69,6 +70,8 @@ export interface DoctorFacts {
   bindings: { threads: number; missing: number };
   /** AGT-324: leftovers of the removed protect hook in ~/.claude (0.5.13–0.5.18). */
   hookLeftovers: { found: boolean; unreadable: boolean };
+  /** AGT-331: per-agent access files (counts only: no names or paths). */
+  access?: { ok: number; missing: number; invalid: number; noFolder: number };
   logTail: string[];
 }
 
@@ -185,6 +188,10 @@ export function doctorText(f: DoctorFacts): string {
   out.push(
     `protect hook leftovers in ~/.claude: ${f.hookLeftovers.found ? "found (fix: doctor --fix)" : "none"}${f.hookLeftovers.unreadable ? " · settings.json is not JSON (left untouched)" : ""}`,
   );
+  if (f.access)
+    out.push(
+      `access files: ${f.access.ok} ok · ${f.access.missing} missing${f.access.missing ? " (fix: doctor --fix)" : ""} · ${f.access.invalid} not JSON${f.access.invalid ? " (left as is; `bb agents access <slug> list` names the file)" : ""} · ${f.access.noFolder} without a folder yet`,
+    );
   out.push("");
   out.push(`Recent plugin warnings (${f.logTail.length}):`);
   for (const l of f.logTail) out.push(`  ${l}`);
@@ -334,6 +341,16 @@ export async function doctorFacts(rt: Runtime, logFile?: string): Promise<Doctor
   const bound = Object.keys(rt.store.bindings.threads);
   for (const id of bound) if ((await threadState(rt, id)) === "gone") missing += 1;
   const left = hookLeftovers(homedir());
+  const accessCounts = { ok: 0, missing: 0, invalid: 0, noFolder: 0 };
+  for (const slug of rt.store.slugs()) {
+    const a = rt.store.get(slug)?.agent;
+    if (!a || a.archivedAt || a.deletedAt) continue;
+    const v = accessView(rt, slug);
+    if (v.state === "ok") accessCounts.ok += 1;
+    else if (v.state === "missing") accessCounts.missing += 1;
+    else if (v.state === "invalid") accessCounts.invalid += 1;
+    else accessCounts.noFolder += 1;
+  }
   return {
     pluginVersion: await pluginVersion(),
     platform: `${process.platform}-${process.arch}`,
@@ -359,6 +376,7 @@ export async function doctorFacts(rt: Runtime, logFile?: string): Promise<Doctor
     agents,
     bindings: { threads: bound.length, missing },
     hookLeftovers: { found: left.entry || left.files.length > 0, unreadable: left.unreadable },
+    access: accessCounts,
     logTail: (await logTail(logFile ?? bbRoot)).map((l) => redactNames(l, names)),
   };
 }
@@ -441,5 +459,14 @@ export async function doctorFix(rt: Runtime, home = homedir()): Promise<string[]
     done.push(
       `removed the old protect hook (${h.entry ? "settings entry, " : ""}${h.files.length} file(s))`,
     );
+  // AGT-331: the add-only merge (never a rewrite) for every agent with a folder.
+  let merged = 0;
+  for (const slug of rt.store.slugs()) {
+    const a = rt.store.get(slug)?.agent;
+    if (!a || a.archivedAt || a.deletedAt) continue;
+    const r = syncAccess(rt, slug);
+    if (r && (r.status === "created" || r.status === "changed")) merged += 1;
+  }
+  if (merged) done.push(`access files: created or completed ${merged}`);
   return done;
 }
