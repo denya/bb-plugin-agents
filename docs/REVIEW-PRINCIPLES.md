@@ -77,6 +77,9 @@ one home for the model: the seed for rules that always apply, a skill for a
 procedure, a tool description for an argument. No two model-facing texts give
 conflicting instructions. Where a limit exists only as an instruction (a worker
 asked not to do something), the docs say so instead of promising it.
+The probe limit (AGT-341, D-038: a sender's request in probe input is reported,
+not acted on) is prompt-only; a model may still over-reach into internal work.
+The three bans stay in code.
 
 **Why here.** The front desk is a model that reads untrusted text; it will
 sometimes ignore a prompt. The seed, eight skills and about 30 tool descriptions
