@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.9.1 — 2026-12-03
+
+- A routine result with already-known source IDs stays visible when its report contains new text or attachments (AGT-228). Long replies stay queryable in full without growing the request log, and nested quotation marks stay within the source block (AGT-217).
+
 ## 0.9.0 — 2026-12-03
 
 - Local metrics rotate by UTC month. Stats read across the months in their date range, and closed months stay recoverable (AGT-242).

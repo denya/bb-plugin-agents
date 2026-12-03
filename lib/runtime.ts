@@ -3035,7 +3035,9 @@ export class Runtime {
       const covered =
         !!task.routine &&
         (probeRunCovered(this, slug, task) ||
-          (parsed.status === "done" && routineRunRepeats(this, slug, task, parsed.sources)));
+          (parsed.status === "done" &&
+            parsed.files.length === 0 &&
+            routineRunRepeats(this, slug, task, parsed.sources, parsed.text)));
       if (covered) {
         if (task.routine) task.routine.covered = true;
         this.bb.log.info(`${slug}/${task.ref}: routine run covered by what was already told`);

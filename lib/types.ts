@@ -1104,6 +1104,8 @@ export interface ExchangeReply {
   /** The answering work's title (a result), if any. */
   title: string | null;
   text: string;
+  /** text holds a preview when the full reply is stored beside the request log. */
+  archivedBody?: true;
   at: string;
   late?: true;
   failed?: true;

@@ -13,6 +13,7 @@ import {
 } from "./delegate.ts";
 import {
   ask,
+  composeAsk,
   drainReturns,
   exchangeRefusal,
   requestTimers,
@@ -537,6 +538,8 @@ test("AGT-209 bb agents asks: status, the works answering, every reply in full; 
   await rt.store.run(SEC, () => returnFor(rt, SEC, { kind: "result", task: review, text: long }));
   await drainAndEndTurns(rt);
   task.startTainted = undefined;
+  expect(itemOf(rt).replies?.[0]?.archivedBody).toBe(true);
+  expect(itemOf(rt).replies?.[0]?.text).not.toContain("TAIL");
   const one = textOf(await asks(task.threadId as string, id));
   expect(one).toContain(`${id} → Security · running`);
   expect(one).toContain("«Re-check main» · running");
@@ -567,6 +570,13 @@ test("AGT-209 bb agents asks: status, the works answering, every reply in full; 
   expect(other.startTainted).toBeUndefined();
   // Not a worker: refused.
   await expect(asks("thr_nobody")).rejects.toThrow("Only a worker");
+});
+
+test("embedded closing marks stay inside the verbatim request source", () => {
+  const quote = "A quote with » and a ` ``` marker.";
+  expect(composeAsk("A", "B", { label: "source", quote })).toContain(
+    ["````", quote, "````"].join("\n"),
+  );
 });
 
 test("AGT-231: a worker's ask carries the user's message that started its work", async () => {
