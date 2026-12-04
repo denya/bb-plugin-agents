@@ -146,9 +146,11 @@ import {
   reduceTurns,
   runningTurn,
   solicitedTurn,
+  splitResultDetails,
   TURN_EVENT_TYPES,
   type TurnOutcome,
   turnRequests,
+  withResultDetails,
 } from "./turns.ts";
 import type {
   AgentFile,
@@ -2849,6 +2851,7 @@ export class Runtime {
     key: string,
     extra: {
       text?: string;
+      details?: string;
       needsType?: NeedsYou["type"];
       files?: ReturnType<typeof fileLinks>;
       vis?: string[];
@@ -2888,6 +2891,9 @@ export class Runtime {
       model: task.modelLabel,
       ...(extra.text !== undefined
         ? { text: scrub(extra.text, this.titleOf(slug), this.noteIdOf(slug)) }
+        : {}),
+      ...(extra.details
+        ? { details: scrub(extra.details, this.titleOf(slug), this.noteIdOf(slug)) }
         : {}),
       ...(extra.needsType ? { needsType: extra.needsType } : {}),
       ...(extra.files ? { files: extra.files } : {}),
@@ -3022,7 +3028,7 @@ export class Runtime {
         fromText.status === null && cli
           ? {
               status: cli.status,
-              text: o.text.trim(),
+              ...splitResultDetails(o.text.trim()),
               files: cli.files,
               ...(cli.sources.length ? { sources: cli.sources } : {}),
               ...(cli.status === "step" ? { stepKind: cli.stepKind ?? "other" } : {}),
@@ -3094,6 +3100,11 @@ export class Runtime {
           : {
               fullText: await this.store.handoffText(slug, r.whole, undefined, task.ref),
             };
+      const details = env.details ? cutResult(maskSecrets(env.details)) : undefined;
+      if (details && (env.status === "done" || env.status === "failed" || env.status === null)) {
+        r.plain = withResultDetails(r.plain, details);
+        r.whole = withResultDetails(r.whole, details);
+      }
       const ranMs = o.ranMs;
       if (quiet) {
         // handled above: no card unless the routine reports always, no push
@@ -3115,6 +3126,7 @@ export class Runtime {
         });
         const entry = await this.taskEntry(slug, task, "result", key("result"), {
           text: r.text,
+          ...(details ? { details } : {}),
           files,
           vis: r.vis,
           ranMs,
@@ -3238,6 +3250,7 @@ export class Runtime {
         });
         await this.taskEntry(slug, task, "failed", key("failed"), {
           text: r.text,
+          ...(details ? { details } : {}),
           vis: r.vis,
           ranMs,
         });
@@ -3252,6 +3265,7 @@ export class Runtime {
         const files = fileLinks(env.files, await this.fileContext(task));
         const entry = await this.taskEntry(slug, task, "review", key("review"), {
           text: r.text,
+          ...(details ? { details } : {}),
           files,
           vis: r.vis,
           ranMs,

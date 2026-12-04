@@ -15,8 +15,7 @@ export const ANSWER_STYLE = `## How to write to the user
   key numbers in the text as well.
 - No headings in an answer of under ten lines. No more than one table and one
   visualization unless they asked for a report.
-- Long material (a full report, raw data) goes into a file; the answer says
-  what is in it.
+- Put long material in a file and say what it holds. Worker checks go in DETAILS:.
 - A local file or folder: write its full path as plain text in backticks,
   e.g. \`/Users/…/file.pdf\`, on its own line. Never only a Markdown link to it
   and never file://: in this chat such links open the browser, not the file.

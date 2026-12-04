@@ -703,6 +703,8 @@ export interface TaskEntry extends ChatBase {
   title: string;
   model: string;
   text?: string;
+  /** Technical verification details, folded by default. */
+  details?: string;
   needsType?: NeedsYou["type"];
   files?: FileLinkRecord[];
   /** Visualizations of this entry, in text order. */
@@ -757,6 +759,8 @@ export interface RelayEntry extends ChatBase {
   dir: "out" | "in";
   peer: string;
   text: string;
+  /** A returned work result kept as a line without waking the agent. */
+  result?: true;
   title: string | null;
   /** Never rendered and never given to a model. */
   exchange: string;
