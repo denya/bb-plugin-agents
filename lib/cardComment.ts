@@ -184,6 +184,24 @@ function previewText(text: string) {
   );
 }
 
+function plainPreview(text: string) {
+  // Remove source references before removing their IDs, so markers cannot be left dangling.
+  return previewText(
+    text
+      .replace(
+        /\b(?:source:\s*)?(?:request|decision|spec(?:\s+v\d+)?)(?:\s+\d+)?\s*(?:→\s*comment\s*)?\x60?[0-9A-HJKMNP-TV-Z]{26}\x60?/gi,
+        "",
+      )
+      .replace(/\(\s*[,;]*\s*\)/g, "")
+      .replace(/\[\s*([^\]\n]+)\]\([^)\s]+\)/g, "$1")
+      .replace(/\*\*|__|\x60\s*\x60/g, "")
+      .replace(/^[ \t]*#{1,6}\s+/gm, "")
+      .replace(/^\s*(?:---+|\*\*\*+)\s*$/gm, "")
+      .replace(/[ \t]+([),;:.])/g, "$1")
+      .replace(/[ \t]+$/gm, ""),
+  );
+}
+
 export function cardPreview(data: unknown) {
   const parsed = cardDetail.safeParse(data);
   if (!parsed.success) return null;
@@ -194,7 +212,7 @@ export function cardPreview(data: unknown) {
     .split("\n")
     .filter(
       (line) =>
-        !/^\s*(?:Current:.*\bcomment\b|ref:|size\s*[:=-]|размер\s*[:=-]|(?:release|версия)\s*[:=]?\s*v?\d+\.\d+\.\d+)/i.test(
+        !/^\s*(?:Current:.*\bcomment\b|(?:\*\*)?spec v\d+\s+in force:|ref:|size\s*[:=-]|размер\s*[:=-]|(?:release|версия)\s*[:=]?\s*v?\d+\.\d+\.\d+)/i.test(
           line,
         ) && !/\x60[^\x60\n]+\.\w+:\d+\x60/.test(line),
     )
@@ -209,9 +227,9 @@ export function cardPreview(data: unknown) {
   const names = labels.map(({ name }) => previewText(name));
   return {
     key,
-    title: clipTo(previewText(task.title), 300),
-    description: clipTo(previewText(description), 500),
-    decision: summary ? clipTo(previewText(summary), 320) || null : null,
+    title: clipTo(plainPreview(task.title), 300),
+    description: clipTo(plainPreview(description), 500),
+    decision: summary ? clipTo(plainPreview(summary), 320) || null : null,
     status: previewText(task.status),
     priority: previewText(task.priority),
     labels: names,
@@ -219,7 +237,7 @@ export function cardPreview(data: unknown) {
     size:
       names
         .concat(task.description.split("\n"))
-        .map((s) => /(?:^|\s)(?:size|размер)\s*[:=-]\s*(XS|S|M|L|XL)\b/i.exec(s)?.[1])
+        .map((s) => /(?:^|\s)(?:size|размер)(?:\s*[:=-]\s*|\s+)(XS|S|M|L|XL)\b/i.exec(s)?.[1])
         .find(Boolean) ?? null,
     done: subtasks.filter(({ status }) => status === "done").length,
     total: subtasks.length,
