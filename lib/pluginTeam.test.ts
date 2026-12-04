@@ -7,6 +7,8 @@ test("P0 v2: the brief line goes to every agent off the plugin team, never to a 
   const line = pluginTeamLine(s, "movers") ?? "";
   expect(line).toContain("Do not change, commit, release or reload the Agents plugin");
   expect(line).toContain("/r/agents");
+  expect(line).toContain("bb agents skills movers add");
+  expect(pluginTeamLine(s, "movers", "/access")).toContain("/access/skills/<name>/SKILL.md");
   for (const p of [".claude/", "CLAUDE.md", "AGENTS.md", ".mcp.json"]) expect(line).toContain(p);
   expect(pluginTeamLine(s, "forge")).toBeNull();
   expect(pluginTeamLine(s, "lead")).toBeNull();
