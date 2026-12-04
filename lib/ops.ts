@@ -9,8 +9,9 @@ import { type Activity, activityOf } from "./bindings.ts";
 import { circleDecision } from "./circles.ts";
 import { delegatesOf, superDelegatesOf } from "./delegate.ts";
 import { sha256, slugify } from "./ids.ts";
+import { chatLabels, conversationLanguage } from "./language.ts";
 import { alignSync } from "./notes.ts";
-import { cardResult } from "./peerLine.ts";
+import { answeredAsks, cardResult } from "./peerLine.ts";
 import { plainLine } from "./plainLine.ts";
 import { findPreset, isOwnCheckout, pluginSourceDir } from "./presets.ts";
 import { hasDecision } from "./probeClassify.ts";
@@ -21,6 +22,7 @@ import { scrub } from "./scrub.ts";
 import { newAgentJson } from "./store.ts";
 import { stopUnstarted } from "./taskLife.ts";
 import { archiveCheck, resolveModel } from "./tasks.ts";
+import { splitResultDetails } from "./turns.ts";
 import {
   type AgentFile,
   type AgentJson,
@@ -38,7 +40,7 @@ import {
 } from "./types.ts";
 import {
   advanceRead,
-  isLiveForUser,
+  countsForUnread,
   type ReadState,
   readAll,
   type UnreadSummary,
@@ -111,16 +113,33 @@ export interface AgentSummary {
   skills: AgentSkill[];
 }
 
-/** B-210: the newest entry meant for the user (lib/unread.ts isLiveForUser). */
-export function lastPublic(entries: readonly PublicEntry[]): { line: string; at: string | null } {
+/** The last substantive reply or worker output intended for the user. */
+export function lastPublic(
+  entries: readonly PublicEntry[],
+  workingTitle = "",
+): { line: string; at: string | null } {
+  const foldedReplies = answeredAsks(entries);
   for (let i = entries.length - 1; i >= 0; i--) {
     const e = entries[i];
-    if (!e || !isLiveForUser(e)) continue;
-    if (e.kind === "agent" || e.kind === "user")
-      return { line: plainLine(withoutVis(e.text)), at: e.ts };
-    if (e.kind === "task") return { line: plainLine(e.title), at: e.ts };
+    if (!e || !countsForUnread(e) || foldedReplies.has(e.id)) continue;
+    if (e.kind !== "agent" && e.kind !== "task") continue;
+    const text = e.kind === "task" ? splitResultDetails(e.text ?? "").text : e.text;
+    const line = plainLine(
+      withoutVis(text).replace(/^[ \t]*(?:\[\[silent\]\]|::task\{[^\n]*\})[ \t]*$/gim, ""),
+    );
+    if (line) return { line, at: e.ts };
   }
-  return { line: "", at: null };
+  if (!workingTitle) return { line: "", at: null };
+  const labels = chatLabels(
+    conversationLanguage(
+      entries
+        .filter((e) => e.kind === "user" && e.sender.kind === "user")
+        .slice(-50)
+        .map((e) => e.text ?? ""),
+      "",
+    ),
+  );
+  return { line: plainLine(labels.workingOn(workingTitle)), at: null };
 }
 
 export function summarize(rt: Runtime, slug: string): AgentSummary {
@@ -132,15 +151,16 @@ export function summarize(rt: Runtime, slug: string): AgentSummary {
   const unreadCount = newest ? unreadSummary(entries, read).count : 0;
   const waiting = waitingOfAgent(record.agent, tasks, entries);
   const asks = asksOfAgent(tasks);
-  const last = lastPublic(entries);
+  const running = tasks.filter(
+    (t) => t.state === "running" || t.state === "starting" || t.state === "queued",
+  );
+  const last = lastPublic(entries, plainLine(running.at(-1)?.title ?? ""));
   return {
     slug,
     name: record.agent.name,
     lastLine: last.line,
     lastAt: last.at,
-    running: tasks.filter(
-      (t) => t.state === "running" || t.state === "starting" || t.state === "queued",
-    ).length,
+    running: running.length,
     needsYou: waiting.length,
     waiting,
     asks: asks.length,

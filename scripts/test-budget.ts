@@ -21,6 +21,7 @@ const slowFiles: Record<string, number> = {
   "lib/probes.test.ts": 5,
   "lib/release.test.ts": 6,
   "lib/route-flow.test.ts": 4,
+  "lib/routineCross.test.ts": 3,
   "lib/routines.test.ts": 9,
   "lib/routines-events.test.ts": 3,
   "lib/routines-import.test.ts": 5,

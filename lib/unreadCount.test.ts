@@ -13,9 +13,15 @@ test("an empty chat has nothing unread", async () => {
 test("agent replies count; the user's own messages do not; reading clears them", async () => {
   const { rt } = await fakeRuntime({});
   await rt.append("s", { kind: "agent", text: "One." });
+  expect(summarize(rt, "s").lastLine).toBe("One.");
   await rt.append("s", { kind: "agent", text: "Two." });
   await rt.append("s", { kind: "agent", text: "Three." });
-  expect(summarize(rt, "s")).toMatchObject({ unread: true, unreadCount: 3 });
+  expect(summarize(rt, "s")).toMatchObject({
+    unread: true,
+    unreadCount: 3,
+    lastLine: "Three.",
+    lastAt: rt.store.view("s").at(-1)?.ts,
+  });
   const ids = rt.store.view("s").map((e) => e.id);
   await markRead(rt, "s", ids.slice(0, 2));
   expect(summarize(rt, "s")).toMatchObject({ unread: true, unreadCount: 1 });

@@ -188,9 +188,9 @@ function OverviewRow({
           ) : null}
           <span
             className={`min-w-0 flex-1 truncate text-[13px] leading-5 ${agent.unread ? "text-foreground" : "text-muted-foreground"}`}
-            title={agent.askLine ?? undefined}
+            title={agent.lastLine || undefined}
           >
-            {agent.askLine || agent.lastLine || agent.role || " "}
+            {agent.lastLine || agent.role || " "}
           </span>
           <UnreadMark unreadCount={agent.unreadCount} />
         </span>

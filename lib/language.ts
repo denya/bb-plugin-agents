@@ -45,6 +45,7 @@ export function conversationLanguage(texts: readonly string[], fallback: string)
 
 const CHAT_LABELS = {
   Russian: {
+    workingOn: (title: string) => `Работаю над ${title}`,
     login: "Войдите в аккаунт в настройках BB, затем повторите отправку.",
     signIn: "Войти снова",
     retry: "Повторить",
@@ -60,6 +61,7 @@ const CHAT_LABELS = {
     from: (name: string) => `от ${name}`,
   },
   Spanish: {
+    workingOn: (title: string) => `Trabajando en ${title}`,
     login: "Inicia sesión en los ajustes de BB y vuelve a enviar el mensaje.",
     signIn: "Volver a iniciar sesión",
     retry: "Reintentar",
@@ -75,6 +77,7 @@ const CHAT_LABELS = {
     from: (name: string) => `de ${name}`,
   },
   English: {
+    workingOn: (title: string) => `Working on ${title}`,
     login: "Sign in from BB Settings, then retry your message.",
     signIn: "Sign in again",
     retry: "Retry",
