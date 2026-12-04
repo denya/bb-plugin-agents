@@ -155,32 +155,70 @@ const cardDetail = z.object({
   }),
   labels: z.array(z.object({ name: z.string() })),
   subtasks: z.array(z.object({ status: z.string() })),
+  comments: z.array(z.object({ body: z.string().optional() })).optional(),
 });
+
+function planOf(body: string): string | undefined {
+  const section = body
+    .split(/\n(?=#{1,4} )/)
+    .find((part) =>
+      /^#{1,4} (?:proposal|fix(?: checklist)?|solution|решение|план)(?:\s|[:(]|$)/i.test(part),
+    );
+  return section
+    ?.split("\n")
+    .slice(1)
+    .map((line) => line.trim().replace(/^(?:[-*]|\d+\.)\s+(?:\[[ x]\]\s+)?/i, ""))
+    .find((line) => line && !/^\x60{3}|^>/.test(line));
+}
+
+function previewText(text: string) {
+  return maskSecrets(
+    scrub(
+      text
+        .replace(/\b[0-9A-HJKMNP-TV-Z]{26}\b/g, "")
+        .replace(/\bx_[a-z0-9]{6,}\b/g, "")
+        .replace(/\x60[^\x60\n]*[/:][^\x60\n]*\x60/g, "")
+        .replace(/(?:\/Users\/|~\/|\/private\/)[^\s\x60"'»),]+/g, "")
+        .replace(/\x60([^\x60\n]+)\x60/g, "$1"),
+    ),
+  );
+}
 
 export function cardPreview(data: unknown) {
   const parsed = cardDetail.safeParse(data);
   if (!parsed.success) return null;
-  const { task, labels, subtasks } = parsed.data;
+  const { task, labels, subtasks, comments } = parsed.data;
   const key = cardKey(task.key);
   if (!key) return null;
-  const safe = (value: string) =>
-    maskSecrets(scrub(value.replace(/\b[0-9A-HJKMNP-TV-Z]{26}\b/g, "")));
   const description = task.description
     .split("\n")
-    .filter((line) => !/^\s*(?:Current:.*\bcomment\b|ref:)/i.test(line))
+    .filter(
+      (line) =>
+        !/^\s*(?:Current:.*\bcomment\b|ref:|size\s*[:=-]|размер\s*[:=-]|(?:release|версия)\s*[:=]?\s*v?\d+\.\d+\.\d+)/i.test(
+          line,
+        ) && !/\x60[^\x60\n]+\.\w+:\d+\x60/.test(line),
+    )
     .join("\n");
-  const names = labels.map(({ name }) => safe(name));
+  const decision =
+    (comments ?? [])
+      .slice()
+      .reverse()
+      .map(({ body }) => (body && /^\s*(?:\*\*)?DECISION\b/i.test(body) ? planOf(body) : undefined))
+      .find(Boolean) ?? planOf(task.description);
+  const summary = decision?.split(/(?<=[.!?])\s+|\s*:\s+/)[0];
+  const names = labels.map(({ name }) => previewText(name));
   return {
     key,
-    title: clipTo(safe(task.title), 300),
-    description: clipTo(safe(description), 500),
-    status: safe(task.status),
-    priority: safe(task.priority),
+    title: clipTo(previewText(task.title), 300),
+    description: clipTo(previewText(description), 500),
+    decision: summary ? clipTo(previewText(summary), 320) || null : null,
+    status: previewText(task.status),
+    priority: previewText(task.priority),
     labels: names,
     version: names.find((name) => /^(?:next-|release[- :]+|v)?\d+\.\d+\.\d+$/i.test(name)) ?? null,
     size:
       names
-        .concat(description.split("\n"))
+        .concat(task.description.split("\n"))
         .map((s) => /(?:^|\s)(?:size|размер)\s*[:=-]\s*(XS|S|M|L|XL)\b/i.exec(s)?.[1])
         .find(Boolean) ?? null,
     done: subtasks.filter(({ status }) => status === "done").length,
