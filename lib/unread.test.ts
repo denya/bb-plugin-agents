@@ -489,7 +489,6 @@ describe("agent-to-agent traffic never marks the chat unread", () => {
 // B-210 (AGT-189): the sidebar and Board preview follow the unread rule.
 test("B-210: after agent-to-agent traffic the preview shows the last message meant for the user", async () => {
   const { lastPublic } = await import("./ops.ts");
-  const { isLiveForUser } = await import("./unread.ts");
   const toUser = { ...agent(1), text: "Your list is ready." } as PublicEntry;
   const traffic = [
     { ...agent(2), text: "Added item 18 for money.", answers: { slug: "money" } },
@@ -504,14 +503,24 @@ test("B-210: after agent-to-agent traffic the preview shows the last message mea
     { id: id(5), ts: "", kind: "relay", dir: "in", peer: "money", text: "r in" },
     { id: id(6), ts: "", kind: "relay", dir: "out", peer: "money", text: "r out" },
   ] as PublicEntry[];
-  for (const e of traffic) expect(isLiveForUser(e)).toBe(false);
   expect(lastPublic([toUser, ...traffic])).toEqual({ line: "Your list is ready.", at: toUser.ts });
-  // The user's own message stays in the preview; an empty or all-traffic chat has none.
+  // The user's own message does not replace the last reply.
   const own = { ...mine(7), text: "Thanks", ts: "2026-11-29T14:00:00.000Z" } as PublicEntry;
-  expect(lastPublic([toUser, ...traffic, own]).line).toBe("Thanks");
+  expect(lastPublic([toUser, ...traffic, own])).toEqual({
+    line: "Your list is ready.",
+    at: toUser.ts,
+  });
+  expect(lastPublic([own], "the list")).toEqual({ line: "Working on the list", at: null });
+  const russian = { ...own, text: "Проверь список." } as PublicEntry;
+  expect(lastPublic([russian], "списком")).toEqual({ line: "Работаю над списком", at: null });
   expect(lastPublic(traffic)).toEqual({ line: "", at: null });
   // A question to the user counts, as for unread.
-  expect(lastPublic([...traffic, task(8, "needs_you", "question")]).line).toBe("T");
+  expect(
+    lastPublic([...traffic, { ...task(8, "needs_you", "question"), text: "Which date?" }]).line,
+  ).toBe("Which date?");
+  const oldPeerReply = { ...agent(9), text: "An answer for Money." } as PublicEntry;
+  const peerAsk = { ...own, sender: { kind: "agent", slug: "money" } } as PublicEntry;
+  expect(lastPublic([toUser, peerAsk, oldPeerReply]).line).toBe("Your list is ready.");
 });
 
 test("AGT-127: a closed work's «· closed» lands on its last message card, not on a question card", async () => {
@@ -532,10 +541,13 @@ test("AGT-326: a result of the user's work becomes the preview and the unread co
   const started = { ...agent(1, "2026-12-03T10:11:13.000Z"), text: "Запустил…" } as PublicEntry;
   const done = {
     ...task(2, "result"),
-    title: "Готово",
+    title: "Заголовок из запроса",
+    text: "**Готово**.\n\nDETAILS:\nInternal result",
     ts: "2026-12-03T10:11:21.000Z",
   } as PublicEntry;
-  expect(lastPublic([started, done])).toEqual({ line: "Готово", at: done.ts });
+  expect(lastPublic([started, done])).toEqual({ line: "Готово.", at: done.ts });
+  const empty = { ...done, text: '[[silent]]\n::agents-vis{id="demo"}' } as PublicEntry;
+  expect(lastPublic([started, done, empty])).toEqual({ line: "Готово.", at: done.ts });
   const read = { cursor: id(1), ahead: [] };
   expect(unreadSummary([started, done], read).count).toBe(1);
   const after = advanceRead([started, done], read, [done.id]);

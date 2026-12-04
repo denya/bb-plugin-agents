@@ -183,9 +183,9 @@ function AgentRow({
             </span>
             <span
               className="block truncate text-xs leading-4 text-muted-foreground"
-              title={agent.askLine ? `Asks you: ${agent.askLine}` : undefined}
+              title={agent.lastLine || undefined}
             >
-              {agent.askLine || agent.lastLine || agent.role || " "}
+              {agent.lastLine || agent.role || " "}
             </span>
           </span>
           <span className="flex min-w-5 shrink-0 items-center justify-end gap-1 group-focus-within/row:invisible group-hover/row:invisible group-has-[[data-state=open]]/row:invisible">
