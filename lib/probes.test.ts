@@ -4,6 +4,7 @@ import { mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fakeRuntime, startTurn, testSettings } from "./fakes.ts";
+import { gmailGateway } from "./gmail-gateway.ts";
 import { newClientKey } from "./ids.ts";
 import { readMetricsText } from "./metrics.ts";
 import { tgArchive, waDb } from "./probe-fixtures.ts";
@@ -481,6 +482,67 @@ describe("additions", () => {
     const brief = String(routineTasks(rt)[0]?.brief ?? "");
     expect(brief).toContain("row after 0 up to 1");
     expect(brief).toContain("anything newer comes in the next run");
+  });
+
+  test("Gmail quota failure waits without moving the cursor or prompting login, even on poke", async () => {
+    const { rt } = await setup();
+    const previous = probeIO.gws;
+    let now = T0;
+    let hist = 0;
+    const logs: string[] = [];
+    rt.bb.log.warn = (line) => {
+      logs.push(line);
+    };
+    probeIO.gws = gmailGateway(
+      async (args) => {
+        if (args[2] === "getProfile") return { exit: 0, json: { historyId: "100" } };
+        hist++;
+        if (hist === 1)
+          return {
+            exit: 1,
+            json: { error: { code: 403, reason: "quotaExceeded", message: "private@example.org" } },
+            retryAfter: "30",
+          };
+        return { exit: 0, json: { historyId: "102", history: [] } };
+      },
+      {
+        now: () => now,
+        sleep: async (ms) => {
+          now += ms;
+        },
+        random: () => 0,
+      },
+    );
+    try {
+      await saveWatcher(rt, { sources: [gmail], everyMinutes: 5 }, T0);
+      now = T0 + 5 * MINUTE;
+      await sweepProbes(rt, now);
+      const p = await probeOf(rt);
+      expect(p.sourceHealth?.gmail).toMatchObject({
+        state: "waiting",
+        why: expect.stringContaining("quotaExceeded"),
+      });
+      expect(p.cursor["gmail:me"]).toBe("100");
+      expect(p.failures).toBe(0);
+      now += 2000;
+      await cliPoke(rt, "s", { routine: "Покупатели" }, now);
+      expect(hist).toBe(1);
+      expect(p.cursor["gmail:me"]).toBe("100");
+      expect(logs.join(" ")).toContain("history.list HTTP 403 quotaExceeded");
+      expect(logs.join(" ")).not.toContain("private@example.org");
+      expect(
+        rt.store
+          .require("s")
+          .chat.some((e) => e.kind === "notice" && e.text.includes("gws auth login")),
+      ).toBe(false);
+      now += 5 * MINUTE;
+      await sweepProbes(rt, now);
+      expect(hist).toBe(2);
+      expect(p.sourceHealth?.gmail?.state).toBe("ok");
+      expect(p.cursor["gmail:me"]).toBe("102");
+    } finally {
+      probeIO.gws = previous;
+    }
   });
 
   test("new mail from a watched sender: the run gets the message ids; the seen ring takes them at settle", async () => {

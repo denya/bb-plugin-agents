@@ -1,3 +1,4 @@
+import { gmailErrorDetail } from "./gmail-gateway.ts";
 // Probes: a routine that watches named chats checks them every few minutes
 // without a model and starts its run only when a watched chat got a new
 // incoming message (B-139; the shared first part of RFC-0003 watchers).
@@ -127,7 +128,7 @@ export type ProbeState = "active" | "stale" | "failing" | "blocked";
 /** AGT-368: one source's health as last read: ok, stale (no new data for long) or down (cannot read). */
 export interface SourceState {
   liveText?: true;
-  state: "ok" | "stale" | "down";
+  state: "ok" | "stale" | "down" | "waiting";
   at: string;
   why?: string;
 }
@@ -371,7 +372,7 @@ const probeZ = z
         z.string(),
         z.object({
           liveText: z.literal(true).optional(),
-          state: z.enum(["ok", "stale", "down"]),
+          state: z.enum(["ok", "stale", "down", "waiting"]),
           at: isoZ,
           why: z.string().optional(),
         }),
@@ -1447,9 +1448,9 @@ async function checkProbeOnce(
       guard();
       return probeIO.sql(...args);
     },
-    gws: (...args) => {
+    gws: (args, read) => {
       guard();
-      return probeIO.gws(...args);
+      return probeIO.gws(args, { ...read, beforeStart: guard });
     },
   };
   const stoppedCheck: CheckResult = { status: "skipped", note: "stopped during check" };
@@ -1585,6 +1586,7 @@ async function checkProbeOnce(
     };
   };
   let skipped = 0;
+  let rateNote: string | null = null;
   const heldRun = streamingDecision && !durable ? p.pending : null;
   if (eventMode && readSources.some((source) => source.kind === "gmail")) pollCheckedAt.set(p, now);
   const seen = new Set([...p.seen, ...(heldRun?.seenAdd ?? [])]);
@@ -1676,6 +1678,15 @@ async function checkProbeOnce(
       sourceFails.delete(rk);
     } catch (err) {
       if (!active()) return stoppedCheck;
+      if (err instanceof GmailProbeError && err.kind === "rate") {
+        rateNote = gmailErrorDetail(err, now);
+        sourceRetry.set(rk, Math.max(now + 1000, err.retryAt ?? 0));
+        health(s, "waiting", rateNote);
+        rt.bb.log.warn(`probe ${slug}/${p.id}: read waiting: ${rateNote}`);
+        dirtyFile = true;
+        skipped += 1;
+        continue;
+      }
       const auth = err instanceof GmailProbeError && err.kind === "auth";
       const n = auth ? RETRY_MIN.length + 1 : (sourceFails.get(rk) ?? 0) + 1;
       sourceFails.set(rk, n);
@@ -1711,8 +1722,11 @@ async function checkProbeOnce(
         `Probe of «${r.title}» cannot read its chats (${p.note}). It keeps trying every hour; scheduled runs go on.`,
         now,
       );
+    const gmailFailures = failed.flatMap(({ err }) =>
+      err instanceof GmailProbeError ? [gmailErrorDetail(err, now)] : [],
+    );
     rt.bb.log.warn(
-      `probe ${slug}/${p.id}: read failed (${p.failures}; ${failed.length} of ${p.sources.length} sources)`,
+      `probe ${slug}/${p.id}: read failed (${p.failures}; ${failed.length} of ${p.sources.length} sources)${gmailFailures.length ? `: ${gmailFailures.join("; ")}` : ""}`,
     );
   }
   if (!reads.length && !(durable && (p.queue?.length || p.pokedAt))) {
@@ -1721,7 +1735,9 @@ async function checkProbeOnce(
     await save(failed.length > 0);
     return failed.length
       ? { status: "failed", note: p.note ?? "read failed" }
-      : { status: "skipped", note: "sources wait to retry" };
+      : rateNote
+        ? { status: "held", note: rateNote, wait: "cap" }
+        : { status: "skipped", note: "sources wait to retry" };
   }
   if (!durable && (failed.length || skipped)) p.retryAt = null;
   const wasState = p.state;
@@ -2034,6 +2050,12 @@ async function checkProbeOnce(
           why: c.why,
         },
       };
+      if (durable) await retryQueue(c.retryAt);
+      else await save(true);
+      return { status: "held", note: c.why, wait: "cap" };
+    }
+    if (c.state === "source-wait") {
+      p.retryAt = iso(c.retryAt);
       if (durable) await retryQueue(c.retryAt);
       else await save(true);
       return { status: "held", note: c.why, wait: "cap" };
@@ -2442,6 +2464,7 @@ async function resumeFromStop(
         {
           cursor: p.cursor,
           seen,
+          freshGmail: true,
           coveredUntil: p.queue ? null : p.coveredUntil,
           ...(p.queue ? { editMark: {} } : {}),
           since: p.createdAt,
@@ -2453,6 +2476,11 @@ async function resumeFromStop(
       );
     } catch (err) {
       if (!active()) return { status: "skipped", note: "stopped during resume" };
+      if (err instanceof GmailProbeError && err.kind === "rate") {
+        const note = gmailErrorDetail(err, now);
+        rt.bb.log.warn(`probe ${slug}/${p.id}: resume read waiting: ${note}`);
+        return { status: "held", note, wait: "cap" };
+      }
       rt.bb.log.warn(`probe ${slug}/${p.id}: resume read failed: ${errMessage(err)}`);
       return { status: "failed", note: "resume read failed; tried again next check" };
     }
@@ -2815,6 +2843,7 @@ export async function sweepProbes(
   if (sweeping || rt.disposed) return;
   sweeping = true;
   gwsBinary.path = expandTilde(rt.settings.gwsBinary);
+  gwsBinary.log = (line) => rt.bb.log.info(line);
   inboxRoot.path = rt.store.root;
   try {
     // Load every agent first: the all-agents cap is counted synchronously at fire.
@@ -3385,16 +3414,20 @@ export async function probeSourcesHealth(rt: Runtime, now = Date.now()): Promise
     }
   }
   try {
-    const r = await readSource(
+    await readSource(
       { kind: "gmail", from: [], terms: [] },
       { cursor: {}, seen: new Set(), coveredUntil: null },
       now,
       probeIO.sql,
       probeIO.gws,
     );
-    out.push({ source: "Gmail (gws)", ok: true, detail: `history id ${r.max[GMAIL_KEY] ?? "?"}` });
+    out.push({ source: "Gmail (gws)", ok: true, detail: "profile reachable" });
   } catch (err) {
-    out.push({ source: "Gmail (gws)", ok: false, detail: errMessage(err) });
+    out.push({
+      source: "Gmail (gws)",
+      ok: false,
+      detail: err instanceof GmailProbeError ? gmailErrorDetail(err, now) : errMessage(err),
+    });
   }
   return out;
 }

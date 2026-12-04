@@ -1,3 +1,4 @@
+import { GmailProbeError, gmailErrorDetail } from "./gmail-gateway.ts";
 // AGT-353 (D-043): the classifier between a probe's settled batch and its run
 // (lib/classifier.ts has the prompt and the strict parser). Replaces the
 // AGT-27 scout: no agents, no works, no routing; one call per routine and
@@ -126,6 +127,7 @@ export type ClassOutcome =
   | { state: "off"; why: string; key: string }
   | { state: "stopped" }
   | { state: "archive"; retryAt: number }
+  | { state: "source-wait"; retryAt: number; why: string }
   | { state: "cap"; retryAt: number; why: string }
   | { state: "wait"; why: string; key: string; retryAt: number }
   | { state: "unavailable"; why: string; key: string; model: string; archive?: true };
@@ -338,6 +340,12 @@ export async function classifyBatch(
     }
   } catch (err) {
     if (!active()) return { state: "stopped" };
+    if (err instanceof GmailProbeError && err.kind === "rate")
+      return {
+        state: "source-wait",
+        retryAt: Math.max(now + 1000, err.retryAt ?? 0),
+        why: gmailErrorDetail(err, now),
+      };
     return failed(p, key, `could not read the messages: ${errMessage(err)}`, model, now);
   }
   if (items.length < fresh.length)

@@ -160,7 +160,7 @@ function ProbeBlock({
           {s.chats.length ? ` · ${s.chats.join(", ")}` : ""}
           {s.filters.length ? ` · ${s.filters.join(", ")}` : ""}
           {s.health && s.health.state !== "ok"
-            ? ` · ${s.health.state === "down" ? "cannot read" : "stale"} since ${t(s.health.at)}${s.health.why ? ` (${s.health.why})` : ""}`
+            ? ` · ${s.health.state === "down" ? "cannot read" : s.health.state === "waiting" ? "waiting" : "stale"} since ${t(s.health.at)}${s.health.why ? ` (${s.health.why})` : ""}`
             : s.health?.why
               ? ` · ${s.health.why}`
               : ""}
