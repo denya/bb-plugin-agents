@@ -3,7 +3,7 @@
 
 import { expect, test } from "bun:test";
 import { fakeRuntime } from "./fakes.ts";
-import { resolveSidebarSection } from "./sidebarSection.ts";
+import { ensureSidebarSection, resolveSidebarSection } from "./sidebarSection.ts";
 import { startTask, tellTask } from "./tasks.ts";
 
 const sections = [
@@ -22,6 +22,27 @@ test("a section resolves by id, exact name, or name ignoring case and spaces", a
   await expect(resolveSidebarSection(sdk, "General")).rejects.toThrow(/No sidebar section/);
   await expect(resolveSidebarSection(sdk, "Twice")).rejects.toThrow(/Pass the id/);
   await expect(resolveSidebarSection(sdk, " ")).rejects.toThrow(/empty/);
+});
+
+test("AGT-380: matter placement uses the first exact match and creates a missing name once", async () => {
+  const made: string[] = [];
+  const sdk = {
+    threadSections: {
+      list: async () => sections,
+      create: async ({ name }: { name: string }) => {
+        made.push(name);
+        return { id: "sec_new", name };
+      },
+    },
+  } as never;
+  expect((await ensureSidebarSection(sdk, "Twice")).id).toBe("sec_dup1");
+  const [a, b] = await Promise.all([
+    ensureSidebarSection(sdk, "Other"),
+    ensureSidebarSection(sdk, "Other"),
+  ]);
+  expect(a).toEqual({ id: "sec_new", name: "Other" });
+  expect(b).toEqual(a);
+  expect(made).toEqual(["Other"]);
 });
 
 const models = {

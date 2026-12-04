@@ -46,37 +46,35 @@ export interface MatterRow {
   projectId: string | null;
   at: string;
   uses: number;
+  threadKept?: string;
+  filesMissing?: boolean;
 }
 
-/**
- * B-068: the agent's matters, newest use first: open ones, and the archive
- * (closed by the owner's archive or a closed record). One row per matter key:
- * the newest record speaks for it.
- */
+/** Matters are ordered by last use. Each archived record can be restored. */
 export function matterRows(tasks: readonly Task[]): { open: MatterRow[]; archive: MatterRow[] } {
-  const newest = new Map<string, Task>();
-  for (const t of tasks) {
-    if (!t.matter || t.route) continue;
-    const had = newest.get(t.matter.key);
-    if (!had || (t.matter.lastUseAt ?? "") > (had.matter?.lastUseAt ?? ""))
-      newest.set(t.matter.key, t);
+  const matters = tasks
+    .filter((t): t is Task & { matter: NonNullable<Task["matter"]> } => !!t.matter && !t.route)
+    .sort((a, b) => (b.matter.lastUseAt ?? "").localeCompare(a.matter.lastUseAt ?? ""));
+  const open: MatterRow[] = [];
+  const archive: MatterRow[] = [];
+  const seen = new Set<string>();
+  for (const t of matters) {
+    const row = {
+      ref: t.ref,
+      title: t.matter.title ?? t.title,
+      state: t.state,
+      threadId: t.threadId,
+      projectId: t.projectId,
+      at: t.matter.lastUseAt ?? whenOf(t),
+      uses: t.matter.uses ?? 1,
+      ...(t.matter.threadKept ? { threadKept: t.matter.threadKept } : {}),
+      ...(t.matter.filesMissing ? { filesMissing: true } : {}),
+    };
+    if (t.matter.closedAt || t.state === "closed") archive.push(row);
+    else if (!seen.has(t.matter.key)) {
+      seen.add(t.matter.key);
+      open.push(row);
+    }
   }
-  const rows = [...newest.values()]
-    .sort((a, b) => (b.matter?.lastUseAt ?? "").localeCompare(a.matter?.lastUseAt ?? ""))
-    .map((t) => ({
-      row: {
-        ref: t.ref,
-        title: t.matter?.title ?? t.title,
-        state: t.state,
-        threadId: t.threadId,
-        projectId: t.projectId,
-        at: t.matter?.lastUseAt ?? whenOf(t),
-        uses: t.matter?.uses ?? 1,
-      },
-      closed: !!t.matter?.closedAt || t.state === "closed",
-    }));
-  return {
-    open: rows.filter((r) => !r.closed).map((r) => r.row),
-    archive: rows.filter((r) => r.closed).map((r) => r.row),
-  };
+  return { open, archive };
 }

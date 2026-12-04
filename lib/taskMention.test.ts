@@ -1,0 +1,55 @@
+import { expect, test } from "bun:test";
+import { plainText, richParts, taskMention } from "../ui/Vis.tsx";
+import { cardPreview } from "./cardComment.ts";
+
+test("a standalone task mention is extracted without losing its neighboring text", () => {
+  const text = 'Plan\n::task{title="Fix it" key="agt-393"}\nDone.';
+  expect(richParts(text)).toEqual([
+    { kind: "md", text: "Plan" },
+    { kind: "task", key: "AGT-393", title: "Fix it" },
+    { kind: "md", text: "Done." },
+  ]);
+  expect(plainText(text)).toBe("Plan\nAGT-393 · Fix it\nDone.");
+});
+
+test("task mentions in code or with invalid attributes do not fetch tasks", () => {
+  const code = '````md\n```\n::task{key="AGT-393"}\n````';
+  expect(richParts(code)).toEqual([{ kind: "md", text: code }]);
+  for (const line of [
+    '::task{key="../AGT-393"}',
+    '::task{key="AGT-393" key="AGT-1"}',
+    '::task{key="AGT-393" onload="foo"}',
+    'See ::task{key="AGT-393"}',
+  ])
+    expect(taskMention(line)).toBeNull();
+});
+
+test("previews show task metadata and progress without internal IDs or comment text", () => {
+  expect(
+    cardPreview({
+      task: {
+        key: "AGT-393",
+        title: "Fix task card",
+        status: "todo",
+        priority: "high",
+        description:
+          "Current: REQUEST → comment 01M909EX599ZP856X29AG9E52F\nShow a task card.\nSize: S",
+        id: "01M909EX186SJV49XDG4H4GKBV",
+      },
+      labels: [{ name: "bugfix", id: "hidden" }, { name: "next-0.9.5" }],
+      subtasks: [{ status: "done" }, { status: "todo" }],
+      comments: [{ body: "private comment" }],
+    }),
+  ).toEqual({
+    key: "AGT-393",
+    title: "Fix task card",
+    description: "Show a task card.\nSize: S",
+    status: "todo",
+    priority: "high",
+    labels: ["bugfix", "next-0.9.5"],
+    version: "next-0.9.5",
+    size: "S",
+    done: 1,
+    total: 2,
+  });
+});

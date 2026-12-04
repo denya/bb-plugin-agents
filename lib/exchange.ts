@@ -163,8 +163,8 @@ export const RETURN_EXITS =
 
 /**
  * B-220: every unhappy end of a request comes back to its asker here: one
- * grey line in the asker's chat and, unless the asker is in its own turn
- * already, one wake through the outbox. The request is already resolved when
+ * entry in the asker's chat. When the asker is already in its own turn
+ * the entry is a notice; otherwise the wake through the outbox is the entry. The request is already resolved when
  * this runs; no model has to act for it to close. Run it inside the asker's
  * queue (it writes only the asker's files).
  */
@@ -186,13 +186,16 @@ async function returnToOwner(
   const tried = item.visited.filter((s) => s !== owner).map((s) => nameOfSlug(rt, s));
   const detail = opts.detail ? ` (${short(opts.detail, 300)})` : "";
   const text = `Not done: «${short(item.text)}». «${who}» ${WHY[reason]}${detail}. Tried: ${tried.join(", ")}.${opts.pointer ? ` «${nameOfSlug(rt, opts.pointer)}» can do it.` : ""}`;
-  await rt.append(owner, {
-    kind: "notice",
-    level: "info",
-    text,
-    eventKey: `${item.id}:returned`,
-  });
-  if (opts.wake === false) return;
+  if (opts.wake === false) {
+    if (reason === "undeliverable") return; // the failed send already has a fault line
+    await rt.append(owner, {
+      kind: "notice",
+      level: "info",
+      text,
+      eventKey: `${item.id}:returned`,
+    });
+    return;
+  }
   // The wake ignores the request's `wake: false`: a return needs the owner's eyes once.
   await queueReturn(rt, owner, {
     asker: owner,
@@ -259,7 +262,7 @@ async function applyEvent(
         origin: opts.origin,
         tainted: opts.tainted,
       });
-    else if (fx.kind === "fault")
+    else if (fx.kind === "fault" && opts.wake === false)
       await rt.append(owner, {
         kind: "notice",
         level: "error",
@@ -1043,13 +1046,12 @@ export async function ask(
   // AGT-295 §3.1: explicit, or inherited from the work; never guessed from text.
   const inherit = opts.worker ?? opts.handoff;
   const rawCard = args.card?.trim() || (inherit ? cardOfTask(rt, from, inherit) : undefined);
-  let card: string | null = null;
-  let cardNote: string | null = null;
-  if (rawCard) {
-    const k = cardKey(rawCard);
-    if (k && (await cardIo().known(k))) card = k;
-    else cardNote = `«${short(rawCard, 40)}» is not a card bb tasks knows: sent without a card.`;
-  }
+  const key = cardKey(rawCard);
+  const card = key && (await cardIo().known(key)) ? key : null;
+  const cardNote =
+    rawCard && !card
+      ? `«${short(rawCard, 40)}» is not a card bb tasks knows: sent without a card.`
+      : null;
   // Row 5: the receiver tried to pass the request on; it goes back to its asker.
   let redirect: { owner: string; id: string; to: string } | null = null;
   // Row 2: why an open was refused, for the metric (null: not a row-2 refusal).
@@ -1403,19 +1405,7 @@ export async function ask(
       const body =
         requestBlock(args.request, requestContext) +
         (args.about ? `\n\nSource, word for word — ${src.label}:\n${fence(src.quote, true)}` : "");
-      const project = !rawCard ? me.board : undefined;
-      const title = args.request.trim().split(/\r?\n/, 1)[0] || "Agent request";
-      if (!card && project) {
-        const create = cardIo().create;
-        if (!create) throw new Error("BB Tasks card creation is unavailable.");
-        card = await create(project, title, body);
-      }
       const posted = card ? await postRequest(card, body, me.name, requestContext) : null;
-      if (project && card && posted && cardIo().describe)
-        await cardIo().describe?.(
-          card,
-          `Current: REQUEST → comment ${posted.id}\n\n${short(title, 200)}`,
-        );
       const item: ExchangeItem = {
         id,
         to,
@@ -2076,7 +2066,7 @@ async function ownComments(
     (c) =>
       c.createdAt >= since &&
       !/\nref: \S+\s*$/.test(c.body) &&
-      !/^(?:REQUEST|DECISION|SPEC v\d+)\b/.test(c.body) &&
+      !/^(?:\*\*)?(?:REQUEST|GOAL v\d+|CONFLICT|SPEC v\d+|DECISION|SHIPPED)\b/.test(c.body) &&
       ((!!task?.threadId && c.threadId === task.threadId) || c.authorName === by),
   );
 }
@@ -2348,21 +2338,29 @@ async function deliverToWorker(
       item.delivered = [...(item.delivered ?? []), mark];
       await rt.store.saveExchanges(r.asker);
     }
-    // One line in the agent's chat, so the user sees the answer arrived.
-    await rt.append(r.asker, {
-      kind: "relay",
-      dir: "in",
-      peer: r.from,
-      text: short(text, 300),
-      title: task.title,
-      exchange: r.exchange,
-      eventKey: mark,
-    });
+    // A request returned by the plugin is not a message from the receiver.
+    if (r.kind === "returned")
+      await rt.append(r.asker, {
+        kind: "notice",
+        level: "info",
+        text: r.text,
+        eventKey: r.key,
+      });
+    else
+      await rt.append(r.asker, {
+        kind: "relay",
+        dir: "in",
+        peer: r.from,
+        text: short(text, 300),
+        title: task.title,
+        exchange: r.exchange,
+        eventKey: mark,
+      });
     return true;
   });
 }
 
-/** B-220: the wake of a request that came back (returnToOwner); its line is already there. */
+/** B-220: deliver a returned request to its owner or the worker that sent it. */
 async function deliverReturned(rt: Runtime, r: PendingReturn): Promise<void> {
   const item = await rt.store.run(r.asker, async () => {
     const found = rt.store.require(r.asker).exchanges.items.find((i) => i.id === r.exchange);
@@ -2774,7 +2772,29 @@ export async function requestTimers(rt: Runtime, now = Date.now()): Promise<void
         .require(owner)
         .exchanges.items.filter((i) => isLive(i) && !i.deferred && !i.pendingDelivery);
       for (const [id, ev] of dueEvents(live, now)) {
-        const r = await applyEvent(rt, owner, id, ev, { now });
+        const item = live.find((i) => i.id === id);
+        // Older card results could leave the request open after its workers finished.
+        const work =
+          item?.boardCard && item.results > 0 && ev.type === "expire"
+            ? rt.store.get(item.to)?.tasks.tasks.filter((t) => t.exchange?.id === id)
+            : undefined;
+        const workFinished =
+          work?.some((t) => {
+            const key = `${id}:result:${t.ref}:${t.revision}`;
+            return (
+              (t.state === "done" || t.state === "review") &&
+              item?.delivered?.some(
+                (mark) => mark === key || mark === `${key}#line` || mark === `${key}#late`,
+              )
+            );
+          }) && !work.some((t) => IN_WORK.includes(t.state));
+        const r = await applyEvent(
+          rt,
+          owner,
+          id,
+          ev.type === "expire" && workFinished ? { ...ev, workFinished: true } : ev,
+          { now },
+        );
         if (r?.effects.some((fx) => fx.kind === "nudge")) nudges.push({ owner, item: r.item });
       }
     });

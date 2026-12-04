@@ -22,6 +22,7 @@ test("MEMORY.md becomes dated notes; files unchanged; a second start changes not
       "seedDirty",
     ])
       delete legacy[k];
+    legacy.board = "EX";
     await store.create(legacy as never, "Rules.");
     await writeFile(
       join(store.dir(slug), "MEMORY.md"),
@@ -36,6 +37,9 @@ test("MEMORY.md becomes dated notes; files unchanged; a second start changes not
   for (const slug of ["budget-copy", "sandbox-test"]) await rm(join(store.dir(slug), "notes.json"));
   const memBefore = await readFile(join(store.dir("budget-copy"), "MEMORY.md"));
   await migrateAll(store, { hindsightConfigured: true });
+  const config = JSON.parse(await readFile(join(store.dir("budget-copy"), "agent.json"), "utf8"));
+  expect(config).not.toHaveProperty("board");
+  expect(await store.readFileText("budget-copy", "identity")).toBe("Rules.");
   const notes = store.require("budget-copy").notes.notes;
   expect(notes.map((n) => [n.createdAt.slice(0, 10), n.text])).toEqual([
     ["2026-11-20", "Перед изменениями в бюджете показывать таблицу."],

@@ -131,31 +131,6 @@ test("a 5,000-character ask and a 20,000-character user message reach the card w
   expect(sent[0]?.text).not.toContain(table);
 });
 
-test("a configured board creates the card, posts its request and points the description at it", async () => {
-  const { rt, events, sent } = await world();
-  rt.store.require("s").agent.board = "EX";
-  setCardIo({
-    ...cardIo(),
-    create: async (project, title, description) => {
-      expect(project).toBe("EX");
-      expect(title).toBe("Prepare the examples");
-      expect(description).toStartWith("REQUEST\nPrepare the examples\n");
-      expect(description).toContain(TABLE_A);
-      events.push("create");
-      return CARD;
-    },
-    describe: async (key, description) => {
-      expect(key).toBe(CARD);
-      expect(description).toContain("Current: REQUEST → comment test-comment-2");
-      events.push("describe");
-    },
-  });
-  await reply(rt, false);
-  await ask(rt, "s", { agent: "peer", request: "Prepare the examples\nChoose items 2 and 3." });
-  expect(events).toEqual(["create", "comment", "describe", "ping"]);
-  expect(sent[0]?.text).toContain(`Card ${CARD}, comment test-comment-2`);
-});
-
 test("a lost card ping is retried after reopening exchanges without a second comment", async () => {
   const { rt, root, events, comments, sent, attachSend } = await world();
   const now = Date.now();
@@ -198,7 +173,7 @@ test("a failed merged ping retries the exact new comment without writing it twic
   expect(sent[1]?.text).not.toContain("Second instruction");
 });
 
-test("with no board the ask includes the whole reply context and all oversized updates have a file", async () => {
+test("without a card the ask includes the whole reply context and all oversized updates have a file", async () => {
   const { rt, sent, comments } = await world();
   await reply(rt, false);
   await ask(rt, "s", { agent: "peer", request: "Do the chosen items" });
