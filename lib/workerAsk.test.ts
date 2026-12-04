@@ -21,9 +21,11 @@ import {
   returnForEnded,
   setReturnScheduler,
   workerSent,
+  workUserSource,
 } from "./exchange.ts";
-import { fakeRuntime, startTurn } from "./fakes.ts";
+import { fakeRuntime, startTurn, userTurn } from "./fakes.ts";
 import { newAgentJson } from "./store.ts";
+import { tellTask } from "./tasks.ts";
 import { parseEnvelope } from "./turns.ts";
 import type { ExchangeItem, Task, UserEntry } from "./types.ts";
 import { flushInbox } from "./workerInbox.ts";
@@ -36,11 +38,15 @@ const OUT = "movers-wa";
 
 async function world() {
   const sends: { threadId: string; text: string }[] = [];
+  let queuedTell: string | null = null;
   const { rt } = await fakeRuntime({
     send: async (a: { threadId: string; input: { text?: string }[] }) => {
       sends.push({ threadId: a.threadId, text: a.input[0]?.text ?? "" });
-      return { delivery: "sent", messageSequence: 1 };
+      return queuedTell
+        ? { delivery: "queued", queuedMessage: { id: queuedTell } }
+        : { delivery: "sent", messageSequence: 1 };
     },
+    queuedMessages: { list: async () => (queuedTell ? [{ id: queuedTell }] : []) },
     update: async () => ({}),
   });
   for (const [slug, name] of [
@@ -76,7 +82,13 @@ async function world() {
         tasksHash: null,
       });
     })) as unknown as Rt["chatSend"];
-  return { rt, sends };
+  return {
+    rt,
+    sends,
+    queueNextTell: (id: string | null) => {
+      queuedTell = id;
+    },
+  };
 }
 
 function worker(rt: Rt, owner: string, extra: Partial<Task> = {}): Task {
@@ -617,6 +629,81 @@ test("AGT-231: a worker's ask carries the user's message that started its work",
   // Still no delegate or requester grade: the worker's words approve nothing.
   expect(delegateOfTurn(rt, SEC)).toBeNull();
   expect(requesterOfTurn(rt, SEC)).toBeNull();
+});
+
+test("AGT-411: an agent follow-up clears the opening user quote in the next ask", async () => {
+  const { rt } = await world();
+  const opening = "Use Sol for the first job.";
+  const task = worker(rt, DEV, { turn: await userTurn(rt.store, DEV, opening) });
+  startTurn(rt.store.require(DEV).agent.frontDesk, "wake:t_earlier:1");
+  await tellTask(rt, DEV, { ref: task.ref, message: "Check the card display.", mode: "queue" });
+  expect(task.tellTurn).toBeNull();
+  await ask(rt, DEV, { agent: SEC, request: "Review the card display." }, { worker: task });
+  const reply = users(rt, SEC).at(-1) as UserEntry;
+  expect(reply.text).not.toContain(opening);
+  startTurn(rt.store.require(SEC).agent.frontDesk, reply.id);
+  expect(userSourceOfTurn(rt, SEC)).toBeNull();
+  expect(mayCheckApproval(rt, SEC)).toBe(false);
+  delete task.tellTurn;
+  delete task.lastTellHash;
+  expect(workUserSource(rt, DEV, task)).toBeNull(); // Previously reused tasks lack a known source.
+});
+
+test("AGT-411: the worker quotes the user follow-up only after BB delivers it", async () => {
+  const { rt, queueNextTell } = await world();
+  const opening = "Use Sol for the first job.";
+  const current = "Проверь, что карточка показывает свежий заголовок.";
+  const task = worker(rt, DEV, { turn: await userTurn(rt.store, DEV, opening) });
+  const threadId = task.threadId as string;
+  rt.roles.set(threadId, { slug: DEV, role: "worker", ref: task.ref });
+  const say = async (id: string, text: string) => {
+    queueNextTell(id);
+    await userTurn(rt.store, DEV, text);
+    await tellTask(rt, DEV, { ref: task.ref, message: text, mode: "queue" });
+  };
+  await say("cancelled-tell", "A different instruction that never arrives.");
+  rt.onQueueEvent("cancelled", { id: "cancelled-tell", threadId } as never);
+  await rt.store.run(DEV, async () => {});
+  expect(workUserSource(rt, DEV, task)?.user.text).toBe(opening);
+  await say("queued-tell", current);
+  expect(workUserSource(rt, DEV, task)?.user.text).toBe(opening);
+  queueNextTell(null);
+  await ask(rt, DEV, { agent: OUT, request: "Check delivery." }, { worker: task });
+  expect(users(rt, OUT).at(-1)?.text).not.toContain(opening);
+  expect(users(rt, OUT).at(-1)?.text).not.toContain(current);
+  rt.onQueueEvent("dispatched", { id: "queued-tell", threadId } as never);
+  await rt.store.run(DEV, async () => {});
+  await ask(rt, DEV, { agent: SEC, request: "Review the current work." }, { worker: task });
+  const reply = users(rt, SEC).at(-1) as UserEntry;
+  expect(reply.text).toContain(current);
+  expect(reply.text).not.toContain(opening);
+  startTurn(rt.store.require(SEC).agent.frontDesk, reply.id);
+  expect(userSourceOfTurn(rt, SEC)?.text).toBe(current);
+});
+
+test("AGT-411: a handoff keeps the delivered user context and drops it after an agent follow-up", async () => {
+  const { rt } = await world();
+  const opening = "Use Sol for the first job.";
+  const current = "Подготовь свежую карточку для проверки.";
+  const task = worker(rt, DEV, { turn: await userTurn(rt.store, DEV, opening) });
+  await userTurn(rt.store, DEV, current);
+  await tellTask(rt, DEV, { ref: task.ref, message: "Prepare the card.", mode: "queue" });
+  task.result = { text: "The updated card is ready." } as Task["result"];
+  await ask(rt, DEV, { agent: SEC, request: "Review.", about: task.ref }, { handoff: task });
+  expect(users(rt, SEC).at(-1)?.text).toContain(current);
+  expect(users(rt, SEC).at(-1)?.text).not.toContain(opening);
+  startTurn(rt.store.require(DEV).agent.frontDesk, "wake:t_card:1");
+  await tellTask(rt, DEV, { ref: task.ref, message: "Now review the other card.", mode: "queue" });
+  await ask(
+    rt,
+    DEV,
+    { agent: OUT, request: "Review the other card.", about: task.ref },
+    { handoff: task },
+  );
+  const reply = users(rt, OUT).at(-1);
+  expect(reply?.text).toContain("The updated card is ready.");
+  expect(reply?.text).not.toContain(opening);
+  expect(reply?.text).not.toContain(current);
 });
 
 test("AGT-231: work begun in another thread or a routine carries no user quote", async () => {

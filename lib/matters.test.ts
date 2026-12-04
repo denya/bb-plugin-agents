@@ -4,6 +4,7 @@ import { expect, test } from "bun:test";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { rpcContract } from "../contract.ts";
+import { workUserSource } from "./exchange.ts";
 import { fakeRuntime, startTurn, tick } from "./fakes.ts";
 import { backfillMatterSections, findMatter, matterKey } from "./matters.ts";
 import { setMatterArchived, startTask } from "./tasks.ts";
@@ -286,6 +287,18 @@ test("done 4: use 2 shows the thread under its title, once; an unnamed start sta
   const u = await startTask(rt, "s", start("Weather"));
   expect(rec.tasks.tasks.find((t) => t.ref === u.ref)?.matter).toBeUndefined();
   expect(updates).toHaveLength(1);
+});
+
+test("AGT-411: a matter's new use replaces the previous follow-up source", async () => {
+  const { rt, rec } = await world3();
+  await userTurn(rt, "Open work on the form.");
+  const first = await startTask(rt, "s", start("Prepare the form", { matter: "Forms" }));
+  const task = rec.tasks.tasks.find((t) => t.ref === first.ref) as Task;
+  Object.assign(task, { state: "done", threadId: "thr_m1", tellTurn: task.turn });
+  const current = "Проверь обновлённую форму.";
+  await userTurn(rt, current);
+  await startTask(rt, "s", start("Review the updated form", { matter: "Forms" }));
+  expect(workUserSource(rt, "s", task)?.user).toMatchObject({ entryId: task.turn, text: current });
 });
 
 test("done 4: a tell on finished unnamed work from a later user turn makes it a matter and shows it", async () => {
