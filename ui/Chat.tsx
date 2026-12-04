@@ -72,6 +72,7 @@ import { chatLang, groupStacks, type StackItem, stackOpen } from "../lib/peerSta
 import { settledLabel } from "../lib/questions.ts";
 import { SWIPE_REPLY_PX, swipeAxis, swipeOffset } from "../lib/reply.ts";
 import { queuedLabel, type RunningItem, runningItems } from "../lib/runningBar.ts";
+import { splitResultDetails, withResultDetails } from "../lib/turns.ts";
 import type {
   Avatar as AvatarValue,
   FileLinkRecord,
@@ -607,6 +608,70 @@ function FilesLine({
   );
 }
 
+function returnedResult(entry: PublicEntry): boolean {
+  return (
+    (entry.kind === "user" &&
+      entry.sender.kind === "agent" &&
+      entry.sender.returnOf?.kind === "result") ||
+    (entry.kind === "relay" && entry.result === true)
+  );
+}
+
+function workResult(entry: PublicEntry): boolean {
+  return (
+    returnedResult(entry) ||
+    (entry.kind === "task" &&
+      (entry.event === "result" || entry.event === "review" || entry.event === "failed"))
+  );
+}
+
+function WorkResultText({
+  slug,
+  entry,
+}: {
+  slug: string;
+  entry: PublicEntry & { text: string; vis?: string[] };
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const returned = returnedResult(entry);
+  const { text, details } =
+    entry.kind === "task" && entry.details
+      ? { text: entry.text, details: entry.details }
+      : splitResultDetails(entry.text);
+  const lines = text.split("\n");
+  const limit = returned ? 1 : 6;
+  const canExpand = returned || !!details || lines.length > limit;
+  return (
+    <>
+      {!expanded && returned ? (
+        <p className="truncate">{plainText(lines[0] ?? "")}</p>
+      ) : (
+        <RichText
+          slug={slug}
+          text={expanded ? text : lines.slice(0, limit).join("\n")}
+          vis={entry.vis}
+        />
+      )}
+      {expanded && details ? (
+        <div className="mt-2 border-l border-border pl-2">
+          <RichText slug={slug} text={details} vis={undefined} />
+        </div>
+      ) : null}
+      {canExpand ? (
+        <button
+          type="button"
+          className="my-1 inline-flex min-h-7 items-center rounded px-2 text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground pointer-coarse:min-h-10"
+          aria-expanded={expanded}
+          aria-label={expanded ? "Show less of this result" : "More about this result"}
+          onClick={() => setExpanded(!expanded)}
+        >
+          {expanded ? "Show less" : "More"}
+        </button>
+      ) : null}
+    </>
+  );
+}
+
 function AgentMessage({
   slug,
   entry,
@@ -645,7 +710,11 @@ function AgentMessage({
           </div>
         ) : null}
         <div data-agents-text className={`min-w-0 text-sm leading-6 ${CONTAIN}`}>
-          <RichText slug={slug} text={entry.text} vis={entry.vis} />
+          {workResult(entry) ? (
+            <WorkResultText slug={slug} entry={entry} />
+          ) : (
+            <RichText slug={slug} text={entry.text} vis={entry.vis} />
+          )}
         </div>
         {footer}
       </div>
@@ -653,7 +722,13 @@ function AgentMessage({
         align="left"
         starred={starred}
         onStar={onStar}
-        onCopy={() => void copyToClipboard({ text: plainText(entry.text) })}
+        onCopy={() =>
+          void copyToClipboard({
+            text: plainText(
+              withResultDetails(entry.text, entry.kind === "task" ? entry.details : undefined),
+            ),
+          })
+        }
         onReply={onReply}
       />
     </div>
@@ -2409,7 +2484,7 @@ export function AgentChat({
     }
     const isUnread = unreadIds.has(e.id);
     // Messages between agents fold to one line; a click opens the whole one.
-    const fold = peerFold(e, answered, returnedPeers);
+    const fold = workResult(e) ? null : peerFold(e, answered, returnedPeers);
     const foldStart = rows.length;
     const foldLine = (open: boolean, full?: ReactNode) => {
       if (!fold) return null;

@@ -1948,6 +1948,7 @@ async function deliverReturn(rt: Runtime, r: PendingReturn): Promise<void> {
         dir: "in",
         peer: r.from,
         text: deskText,
+        ...(r.kind === "result" ? { result: true as const } : {}),
         title: r.title,
         exchange: item.id,
         eventKey: r.key,
