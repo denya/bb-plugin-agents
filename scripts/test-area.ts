@@ -1,0 +1,61 @@
+import { resolve } from "node:path";
+
+const root = resolve(import.meta.dir, "..");
+
+// Prefixes ending in * cover a family. Other entries are exact names.
+const areas = {
+  routines: "routine* pendingRoutines clock",
+  probes: "probe* classifier* sources* inbox* watchdog decisionMaker tgLive alreadyTold",
+  desk: "desk* homeAgent homeGuard retiredDesks acp* agentWorkerModel outbox pick retryEntry selfModel timers turnRun turns",
+  workers:
+    "worker* spawn* delegate superDelegate background verify computer browserQueue disposed fallback followup recovery startErrors startMark tokenMetrics",
+  access:
+    "access* grants permission authority turnAuthority toolGate owner behalf writer* foreign* agentCreate agentDeleteGuard agentImport bindings checkModel folder* hookCleanup pluginTeam quietTest selfIdentity userApprovedChange writeWhere",
+  routing:
+    "route* question* handoff* handover chain exchange card* ask reply* mention agentRequest agent-delegation task-delivery deliveryTracker handedOff limits longReturn nativeQuestion pause progress recordedEvents refetch requestLife resultCheck review silent sinkGuard steps taskLifeTable waiting",
+  memory:
+    "notes* noteAuthor memsync keptRules recall* store matter* identity seed sensitive hindsight migrate dataFence healthNotes deepArchive threadAgentDeep",
+  ui: "composer* chat* panel menu* sidebar* stars starImage reorder order unread* rowMark agentNav agentOrder agentSearch landingFollow peerLine peerStack switcherKey threadsByAgent uploadCard digestNudge vis",
+  cli: "cli* readOnlyCommand doctor tasks agentSkills presets",
+  release:
+    "release* cleanTree guard privacy language* plainLine pure branchCheck envelopeSources errorText localLinks maskSecrets metrics approvalExpiry houseStatus",
+};
+
+const e2e = ["route-flow", "routineCross", "superDelegate", "chain", "turnRun", "deskProvider"];
+
+export function testPlan() {
+  const tests = [...new Bun.Glob("**/*.test.ts").scanSync({ cwd: resolve(root, "lib") })].sort();
+  const names = Object.keys(areas);
+  const plan = new Map(names.map((name) => [name, [] as string[]]));
+  plan.set("e2e", []);
+  const rules = Object.values(areas).map((patterns) => patterns.split(" "));
+  for (const file of tests) {
+    const stem = file.slice(0, -".test.ts".length);
+    const matches = names.filter((_, i) =>
+      rules[i]?.some((rule) =>
+        rule.endsWith("*") ? stem.startsWith(rule.slice(0, -1)) : stem === rule,
+      ),
+    );
+    if (matches.length !== 1)
+      throw new Error(`${file}: expected one test area, got ${matches.join(", ") || "none"}`);
+    const area = matches[0];
+    if (area) plan.get(area)?.push(`lib/${file}`);
+    if (e2e.includes(stem)) plan.get("e2e")?.push(`lib/${file}`);
+  }
+  return plan;
+}
+
+if (import.meta.main) {
+  const plan = testPlan();
+  const area = process.argv[2];
+  if (!area) for (const [name, files] of plan) console.log(`${name}\t${files.length} files`);
+  else {
+    const files = plan.get(area);
+    if (!files?.length) throw new Error(`Unknown or empty test area: ${area}`);
+    const run = Bun.spawnSync([process.execPath, "test", "--parallel", ...files], {
+      cwd: root,
+      stdio: ["inherit", "inherit", "inherit"],
+    });
+    process.exit(run.exitCode ?? 1);
+  }
+}

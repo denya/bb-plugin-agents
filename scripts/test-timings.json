@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "files": {
+    "lib/classifier.test.ts": 950,
+    "lib/cleanTree.test.ts": 2700,
+    "lib/exchange.test.ts": 1050,
+    "lib/pendingRoutines.test.ts": 2200,
+    "lib/probes.test.ts": 1600,
+    "lib/release.test.ts": 500,
+    "lib/routineCross.test.ts": 1000,
+    "lib/routines.test.ts": 4600,
+    "lib/routines-view.test.ts": 1100,
+    "lib/route-flow.test.ts": 1500,
+    "lib/superDelegate.test.ts": 1300
+  }
+}

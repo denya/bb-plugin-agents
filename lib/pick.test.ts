@@ -3,6 +3,7 @@
 import { expect, test } from "bun:test";
 import { fakeRuntime, startTurn } from "./fakes.ts";
 import { updateAgent } from "./ops.ts";
+import { Store } from "./store.ts";
 import { startTask, tellTask } from "./tasks.ts";
 import type { ModelPick, Task } from "./types.ts";
 
@@ -146,4 +147,15 @@ test("an agent's model is checked against the catalog; a refused update changes 
     model: "claude-sonnet-5-5",
     reasoning: "low",
   });
+});
+
+test("the turn's pick is on disk, so a restart keeps it", async () => {
+  const { rt, root } = await fakeRuntime({});
+  const fd = rt.store.require("s").agent.frontDesk;
+  startTurn(fd, "c_000003");
+  fd.turnPick = FABLE;
+  await rt.store.saveAgent("s");
+  const again = new Store(root);
+  await again.loadAll();
+  expect(again.require("s").agent.frontDesk.turnPick?.model).toBe("claude-fable-5-2");
 });
