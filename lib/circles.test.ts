@@ -1,8 +1,11 @@
 import { expect, spyOn, test } from "bun:test";
+import { setThread } from "./bindings.ts";
 import { canReach } from "./circles.ts";
 import { ask } from "./exchange.ts";
-import { fakeRuntime } from "./fakes.ts";
+import { fakeRuntime, userTurn } from "./fakes.ts";
+import { find } from "./find.ts";
 import { saveCircle, saveSections } from "./ops.ts";
+import { dropTitleCache, threadSend } from "./route.ts";
 import { newAgentJson, Store } from "./store.ts";
 import type { Section } from "./types.ts";
 
@@ -132,4 +135,41 @@ test("log-only records a refusal without blocking, enforcement blocks it before 
       { direct: true },
     ),
   ).toEqual({ state: "sent" });
+});
+
+test("find and send respect a known thread circle only in enforce mode", async () => {
+  const ordinary = {
+    id: "thr_plain",
+    title: "Shared example",
+    visibility: "visible",
+    projectId: "proj_personal",
+    updatedAt: Date.now(),
+  };
+  const worker = { ...ordinary, id: "thr_circle", title: "Private example" };
+  const { rt, store } = await fakeRuntime({
+    list: async () => [worker, ordinary],
+    get: async ({ threadId }: { threadId: string }) => (threadId === worker.id ? worker : ordinary),
+  });
+  store.sections = { schema: 1, sections };
+  store.require("s").agent.sectionId = A.id;
+  await store.create(newAgentJson({ slug: south.slug, name: "South Lead", sectionId: B.id }), "");
+  rt.roles.set(worker.id, { slug: south.slug, role: "worker", ref: "t_aaaaaa" });
+  await userTurn(store);
+  dropTitleCache();
+  const logs = spyOn(rt.bb.log, "info");
+  const check = spyOn(rt, "verifier");
+  const list = async () => (await find(rt, "s", { kinds: ["thread"] })).map((row) => row.handle);
+  expect(await list()).toContain("src:thread:thr_circle");
+  expect(logs.mock.calls.filter(([line]) => line.includes("would hide"))).toHaveLength(1);
+  rt.settings = { ...rt.settings, circlesMode: "enforce" };
+  expect(await list()).toEqual(["src:thread:thr_plain"]);
+  await setThread(rt, ordinary.id, south.slug);
+  expect(await list()).toEqual(["src:thread:thr_plain"]);
+  expect(await threadSend(rt, "s", { source: "src:thread:thr_circle" })).toEqual({
+    refused: "This thread belongs to an agent in another circle.",
+  });
+  expect(check).not.toHaveBeenCalled();
+  expect(store.sections.sections).toEqual(sections);
+  store.require(south.slug).agent.sectionId = "missing";
+  expect(await list()).toContain("src:thread:thr_circle");
 });

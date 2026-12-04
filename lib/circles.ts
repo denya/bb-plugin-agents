@@ -71,3 +71,20 @@ export function circleDecision(
     },
   });
 }
+
+/** AGT-246: agent-owned threads only, with both circles known. */
+export function outsideThreadCircle(rt: Runtime, slug: string, threadId: string): boolean {
+  const role = rt.roles.get(threadId);
+  if (!role) return false;
+  const target = rt.store.get(role.slug)?.agent;
+  const source = rt.store.get(slug)?.agent;
+  if (!target || target.archivedAt || !source || source.sectionId === target.sectionId)
+    return false;
+  const sections = rt.store.sections.sections;
+  return (
+    sections.some(({ id }) => id === target.sectionId) &&
+    sections.some(({ id }) => id === source.sectionId)
+  );
+}
+
+export const THREAD_OUTSIDE_CIRCLE = "This thread belongs to an agent in another circle.";
