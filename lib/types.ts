@@ -849,6 +849,8 @@ export interface Settings {
   classifierFallback: string;
   /** AGT-353: classifier calls per agent in 24 hours. */
   decisionMakerCallsPerRoutineHour?: number;
+  probeRunsPerHour?: number;
+  probeRunsPerDay?: number;
   classifierCallsPerAgentDay: number;
   /** AGT-353: agent slugs whose message text goes to Anthropic (claude-code) classifiers only. */
   classifierClaudeOnly: string;

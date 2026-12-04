@@ -1,3 +1,4 @@
+import { decisionApi } from "./probe-queue.ts";
 // More `bb agents` verbs. Human output shows names and
 // titles, never ids; every verb takes --json.
 
@@ -2080,7 +2081,13 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
                 `${r.agent} · «${r.title}» · ${r.state} · ${sources}` +
                 (r.last.checkAt ? ` · last check ${r.last.checkAt}` : "") +
                 (verdict
-                  ? ` · classifier ${verdict.model}: ${verdict.decision} (${verdict.why})`
+                  ? ` · classifier ${decisionApi(verdict.backend)} · ${verdict.model}: ${verdict.decision} (${verdict.why})`
+                  : "") +
+                (r.trigger
+                  ? ` · configured: ${r.trigger.api ?? "API not recorded"} · ${r.trigger.model}`
+                  : "") +
+                (r.queue
+                  ? ` · queue: ${r.queue.count} since ${r.queue.since}${r.queue.next ? ` · next ${r.queue.next}` : ""} (${r.queue.wait})`
                   : "") +
                 (r.gap ? ` · ${r.gap.count} not read while stopped` : "")
               );

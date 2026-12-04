@@ -25,6 +25,7 @@ export interface BatchItem {
   key: string;
   /** The message id the run knows («chat|message», `jid|id`, `gmail|id`); the key when absent. */
   ref?: string;
+  editOf?: string;
   source: string;
   chat: string;
   sender: string;
@@ -118,7 +119,7 @@ export function classifierPrompt(c: {
     f.open,
     ...c.items.map(
       (it, i) =>
-        `${ids[i]} | ${it.source} | ${cut(it.chat, 60)} | ${cut(it.sender, 60)}${it.fromOwner ? " (the user)" : ""} | ${localTime(it.at, c.timeZone)} | ${cut(it.text, ITEM_TEXT_MAX)}`,
+        `${ids[i]} | ${it.source} | ${cut(it.chat, 60)} | ${cut(it.sender, 60)}${it.fromOwner ? " (the user)" : ""}${it.editOf ? ` (edit of ${it.editOf})` : ""} | ${localTime(it.at, c.timeZone)} | ${cut(it.text, ITEM_TEXT_MAX)}`,
     ),
     f.close,
     "</batch>",
@@ -195,7 +196,7 @@ export function decisionLines(
       const it = by.get(e.key);
       if (!it) continue;
       lines.push(
-        `- ${it.source} · ${cut(it.chat, 60)} · ${cut(it.sender, 60)}${it.fromOwner ? " (the user)" : ""} · ${it.at} · ${it.ref ?? e.key} · rule ${e.rule} · «${cut(it.text, QUOTE_MAX)}»`,
+        `- ${it.source} · ${cut(it.chat, 60)} · ${cut(it.sender, 60)}${it.fromOwner ? " (the user)" : ""}${it.editOf ? ` (edit of ${it.editOf})` : ""} · ${it.at} · ${it.ref ?? e.key} · rule ${e.rule} · «${cut(it.text, QUOTE_MAX)}»`,
       );
     }
   }

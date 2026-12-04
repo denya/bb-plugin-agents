@@ -229,7 +229,7 @@ export async function decideSystemOne(
   const start = Date.now();
   const fail = (failure: string): Outcome => ({ failure, ms: Date.now() - start });
   const criteria = Object.fromEntries(
-    items.map((item, index) => [`m${index + 1}`, `Message m${index + 1} in state`]),
+    items.map((_item, index) => [`m${index + 1}`, `Message m${index + 1} in state`]),
   );
   const questions = {
     wake: {
@@ -260,6 +260,7 @@ export async function decideSystemOne(
       source: item.source,
       chat: item.chat,
       sender: item.sender,
+      ...(item.editOf ? { editOf: item.editOf } : {}),
       fromOwner: item.fromOwner === true,
       at: item.at,
       text: item.text.slice(0, 500),

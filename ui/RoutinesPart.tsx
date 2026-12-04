@@ -1,3 +1,4 @@
+import { decisionApi } from "../lib/probe-queue.ts";
 // The agent's Routines part: what each routine
 // does and when, its last run, and pause/resume, Run now and delete. Creating
 // and changing schedules stays in the chat with the agent.
@@ -173,7 +174,8 @@ function ProbeBlock({
       </p>
       {v.last.verdict ? (
         <p className="break-words">
-          Classifier ({v.last.verdict.model}): {v.last.verdict.decision}
+          Classifier ({decisionApi(v.last.verdict.backend)} · {v.last.verdict.model}):{" "}
+          {v.last.verdict.decision}
           {v.last.verdict.fallback ? " · fallback" : ""}
           {v.last.verdict.probability !== undefined
             ? ` · ${v.last.verdict.probability.toFixed(2)}`
@@ -183,11 +185,18 @@ function ProbeBlock({
       ) : null}
       {v.trigger ? (
         <p className="break-words">
-          Classifier {CLASS_MODE_WORDS[v.trigger.mode] ?? v.trigger.mode} · {v.trigger.model} ·{" "}
-          {v.trigger.rules} rule{v.trigger.rules === 1 ? "" : "s"}
+          Classifier {CLASS_MODE_WORDS[v.trigger.mode] ?? v.trigger.mode} ·{" "}
+          {v.trigger.api ?? "API not recorded"} · {v.trigger.model} · {v.trigger.rules} rule
+          {v.trigger.rules === 1 ? "" : "s"}
           {v.trigger.ignore ? `, ${v.trigger.ignore} ignore` : ""} · approved {v.trigger.approved}{" "}
           of {v.trigger.sources} source{v.trigger.sources === 1 ? "" : "s"}
           {v.trigger.skill ? ` · skill ${v.trigger.skill}` : ""}
+        </p>
+      ) : null}
+      {v.queue ? (
+        <p className="break-words">
+          Queue: {v.queue.count} waiting since {t(v.queue.since)}
+          {v.queue.next ? ` · next ${t(v.queue.next)}` : ""} ({v.queue.wait})
         </p>
       ) : null}
       {v.speed ? (
@@ -205,8 +214,8 @@ function ProbeBlock({
         </p>
       ) : null}
       <p>
-        24 h: {v.day.checks} checks · {v.day.batches} batches · {v.day.runs} of {v.day.wakesPerDay}{" "}
-        runs{v.day.muted ? ` · ${v.day.muted} poke${v.day.muted === 1 ? "" : "s"} muted` : ""}
+        24 h: {v.day.checks} checks · {v.day.batches} batches · {v.day.runs} dispatches
+        {v.day.muted ? ` · ${v.day.muted} poke${v.day.muted === 1 ? "" : "s"} muted` : ""}
       </p>
       {v.gap ? (
         <p className="break-words">
