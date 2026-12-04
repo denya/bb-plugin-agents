@@ -13,6 +13,12 @@ The version reached v0.9.x through four feature releases under the earlier minor
 | v0.8.0 | 22:24:54 | Token usage grouped by agent and circle (AGT-239–241) |
 | v0.9.0 | 22:39:35 | Monthly metrics rotation (AGT-242) |
 
+## 0.9.9 — 2026-12-04
+
+- Gmail probes share a request budget and combine identical polls.
+- Repeated checks reuse recently fetched message details.
+- Gmail rate limits pause all mailbox reads without asking you to sign in again (AGT-416).
+
 ## 0.9.8 — 2026-12-04
 
 - Test fixtures use synthetic record IDs. The privacy guard flags real IDs in new changes (AGT-414).
