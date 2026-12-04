@@ -10,14 +10,14 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { defineCli } from "@get-bb/plugin-sdk";
 import { ALLOW_WARNING, accessFilePath, mergeAccess, readAccessFile } from "./access.ts";
 import { ACCESS_RECIPES, deskGrantAccess, GRANT_REFUSED } from "./accessGrant.ts";
 import { bookOf, startupAccess, syncAccess } from "./accessRuntime.ts";
 import { forgetTaint, markReadOthers } from "./ask.ts";
-import { moreCommands } from "./cliMore.ts";
+import { moreCommands, userApprovedChange } from "./cliMore.ts";
 import { doctorFacts, doctorText } from "./doctor.ts";
 import { fakeRuntime, startTurn, userTurn } from "./fakes.ts";
 import { updateAgent } from "./ops.ts";
@@ -86,6 +86,57 @@ function unchanged(file: string) {
     expect(statSync(file).mtimeMs).toBe(t);
   };
 }
+
+test("AGT-332 owner CLI recipes add exact entries once and allow individual removal", async () => {
+  const { rt, file } = await world();
+  const cli = defineCli({ name: "agents", summary: "test", commands: moreCommands(rt, (s) => s) });
+  const ctx = { signal: new AbortController().signal } as never;
+  const call = (action: string, kind: string, value: string) =>
+    cli.run(["access", T, action, kind, value], ctx);
+  expect((await call("add", "cli", "gh")).exitCode).toBe(0);
+  const added = bookOf(rt, T).book.grants;
+  expect(added.filter((it) => it.source === "recipe").map((it) => it.entry)).toEqual([
+    "host:api.github.com",
+    "host:github.com",
+    `dir:${join(homedir(), ".config/gh")}`,
+  ]);
+  const same = unchanged(file);
+  expect((await call("add", "cli", "gh")).exitCode).toBe(0);
+  same();
+  expect((await call("add", "cli", "__proto__")).exitCode).not.toBe(0);
+  same();
+  expect((await call("remove", "host", "api.github.com")).exitCode).toBe(0);
+  expect(readFileSync(file, "utf8")).not.toContain("api.github.com");
+});
+
+test("AGT-332 a front desk recipe requires the owner to name it in a proven turn", async () => {
+  const { rt, file } = await world();
+  const threadId = rt.store.require(T).agent.frontDesk.threadId as string;
+  const apply = (cli: string) => {
+    const quote = userApprovedChange(rt, threadId, T)?.user?.text;
+    return rt.store.run(T, () => deskGrantAccess(rt, T, { cli, reason: "test" }, quote));
+  };
+  const same = unchanged(file);
+  startTurn(rt.store.require(T).agent.frontDesk, "wake:t_abc123:1");
+  expect(await apply("gh")).toBe(GRANT_REFUSED);
+  await turnOf(rt, { kind: "cli" }, "Add access for gh.");
+  expect(await apply("gh")).toBe(GRANT_REFUSED);
+  await userTurn(rt.store, T, "Add access for gws.");
+  expect(await apply("gh")).toContain("proven words must name this CLI");
+  same();
+  const access = await apply("gws");
+  for (const host of [
+    "oauth2.googleapis.com",
+    "www.googleapis.com",
+    "sheets.googleapis.com",
+    "gmail.googleapis.com",
+  ]) {
+    expect(access).toContain(host);
+    expect(bookOf(rt, T).book.grants).toContainEqual(
+      expect.objectContaining({ entry: `host:${host}`, source: "recipe" }),
+    );
+  }
+});
 
 test("22: a wake (a worker's `needs access:` result) cannot grant; the file stays as it was", async () => {
   const { rt, file } = await world();
