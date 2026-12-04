@@ -286,6 +286,13 @@ export function RichText({
   });
 }
 
+/** A one-line preview (a reply quote) may hold a task mention mid-line: show it as «KEY · title». */
+export const inlineTasks = (text: string) =>
+  text.replace(/::task\{[^}\n]*\}/g, (raw) => {
+    const mention = taskMention(raw);
+    return mention ? [mention.key, mention.title].filter(Boolean).join(" · ") : raw;
+  });
+
 export const plainText = (text: string) =>
   richParts(text)
     .map((part) =>

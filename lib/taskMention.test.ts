@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { plainText, richParts, taskMention } from "../ui/Vis.tsx";
+import { inlineTasks, plainText, richParts, taskMention } from "../ui/Vis.tsx";
 import { cardPreview } from "./cardComment.ts";
 
 test("a standalone task mention is extracted without losing its neighboring text", () => {
@@ -10,6 +10,9 @@ test("a standalone task mention is extracted without losing its neighboring text
     { kind: "md", text: "Done." },
   ]);
   expect(plainText(text)).toBe("Plan\nAGT-393 · Fix it\nDone.");
+  expect(inlineTasks('Card ::task{key="AGT-406" title="Pushes"} sent. ::task{key="../x"}')).toBe(
+    'Card AGT-406 · Pushes sent. ::task{key="../x"}',
+  );
 });
 
 test("task mentions in code or with invalid attributes do not fetch tasks", () => {
@@ -72,4 +75,17 @@ test("previews show task metadata and progress without internal IDs or comment t
   });
   expect(card?.description).toBe("Choose a model.\nCause\nRead docs.");
   expect(card?.size).toBe("S");
+  const live = cardPreview({
+    task: {
+      key: "AGT-388",
+      title: "Tests",
+      status: "todo",
+      priority: "high",
+      description:
+        "P1, after AGT-388. **Spec in force: SPEC v1 01M90994T91343ECVMVPXW5DDA** (DECISION 01M9094427K12X6XA19WTFX9P5; user's words: REQUEST 01M90943WCYC1ZGJ5BYN03DGRF).\nArea ≤ 10 s (`bun run test:<area>`, `test:changed`), budget.",
+    },
+    labels: [],
+    subtasks: [],
+  });
+  expect(live?.description).toBe("P1, after AGT-388.\nArea ≤ 10 s, budget.");
 });

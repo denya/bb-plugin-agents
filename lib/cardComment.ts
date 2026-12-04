@@ -185,20 +185,37 @@ function previewText(text: string) {
 }
 
 function plainPreview(text: string) {
+  // A sentence that only points at comment IDs says nothing once they are gone: drop it
+  // whole, or «Spec in force: (; user's words:).» is left (AGT-396 review).
+  const withoutRefs = text
+    .split("\n")
+    .map((line) =>
+      line
+        .split(/(?<=[.!?][*_»"')\]]*)\s+/)
+        .filter((sentence) => !/\b[0-9A-HJKMNP-TV-Z]{26}\b/.test(sentence))
+        .join(" "),
+    )
+    .join("\n");
   // Remove source references before removing their IDs, so markers cannot be left dangling.
-  return previewText(
-    text
-      .replace(
-        /\b(?:source:\s*)?(?:request|decision|spec(?:\s+v\d+)?)(?:\s+\d+)?\s*(?:→\s*comment\s*)?\x60?[0-9A-HJKMNP-TV-Z]{26}\x60?/gi,
-        "",
-      )
-      .replace(/\(\s*[,;]*\s*\)/g, "")
-      .replace(/\[\s*([^\]\n]+)\]\([^)\s]+\)/g, "$1")
-      .replace(/\*\*|__|\x60\s*\x60/g, "")
-      .replace(/^[ \t]*#{1,6}\s+/gm, "")
-      .replace(/^\s*(?:---+|\*\*\*+)\s*$/gm, "")
+  return (
+    previewText(
+      withoutRefs
+        .replace(
+          /\b(?:source:\s*)?(?:request|decision|spec(?:\s+v\d+)?)(?:\s+\d+)?\s*(?:→\s*comment\s*)?\x60?[0-9A-HJKMNP-TV-Z]{26}\x60?/gi,
+          "",
+        )
+        .replace(/\(\s*[,;]*\s*\)/g, "")
+        .replace(/\[\s*([^\]\n]+)\]\([^)\s]+\)/g, "$1")
+        .replace(/\*\*|__|\x60\s*\x60/g, "")
+        .replace(/^[ \t]*#{1,6}\s+/gm, "")
+        .replace(/^\s*(?:---+|\*\*\*+)\s*$/gm, "")
+        .replace(/[ \t]+([),;:.])/g, "$1")
+        .replace(/[ \t]+$/gm, ""),
+    )
+      // previewText drops code spans with paths or colons; what held them is left empty: «(,, )».
+      .replace(/[ \t]*\(\s*[,;:\s]*\)/g, "")
       .replace(/[ \t]+([),;:.])/g, "$1")
-      .replace(/[ \t]+$/gm, ""),
+      .replace(/[ \t]{2,}/g, " ")
   );
 }
 
