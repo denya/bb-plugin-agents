@@ -192,8 +192,18 @@ function plainPreview(text: string) {
     .map((line) =>
       line
         .split(/(?<=[.!?][*_»"')\]]*)\s+/)
-        .filter((sentence) => !/\b[0-9A-HJKMNP-TV-Z]{26}\b/.test(sentence))
-        .join(" "),
+        .filter(
+          (sentence) =>
+            !(
+              /^\s*(?:[*_]+)?spec(?:\s+v\d+)?\s+in force\s*:/i.test(sentence) &&
+              /\b[0-9A-HJKMNP-TV-Z]{26}\b/.test(sentence)
+            ),
+        )
+        .join(" ")
+        .replace(
+          /\(\s*(?:request|decision|source:|user['’]s words:)\b[^()\n]*\b[0-9A-HJKMNP-TV-Z]{26}\b[^()\n]*\)/gi,
+          "",
+        ),
     )
     .join("\n");
   // Remove source references before removing their IDs, so markers cannot be left dangling.
