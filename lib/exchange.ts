@@ -21,6 +21,7 @@ import {
   type Verdict,
   verdictOf,
 } from "./cardComment.ts";
+import { circleDecision } from "./circles.ts";
 import {
   delegateOfTurn,
   delegatesOf,
@@ -1093,9 +1094,16 @@ export async function ask(
             refused: `«${other.name}» asked for this work: end with STATUS: question and it is passed to «${other.name}».`,
           };
       }
-      if (me.mayAsk === false) return { refused: "Asking other agents is switched off for you." };
+      const enforcing = rt.settings.circlesMode === "enforce";
+      const inCircle =
+        enforcing &&
+        !!me.sectionId &&
+        me.sectionId === other.sectionId &&
+        rt.store.sections.sections.some((circle) => circle.id === me.sectionId);
+      if (!inCircle && me.mayAsk === false)
+        return { refused: "Asking other agents is switched off for you." };
       // Owner 02.12: a super delegate always reaches the agent.
-      if (other.mayBeAsked === false && !superDelegatesOf(rt, to).includes(from))
+      if (!inCircle && other.mayBeAsked === false && !superDelegatesOf(rt, to).includes(from))
         return { refused: `«${other.name}» does not take requests from other agents.` };
       if (isSandbox(from, rt.store.get(from)) !== isSandbox(to, rt.store.get(to)))
         return { refused: `«${other.name}» cannot be asked from here.` };
@@ -1141,6 +1149,16 @@ export async function ask(
             ? `Sent back to «${origin}». Nothing more to do.`
             : `Sent back to «${origin}», naming «${other.name}». Nothing more to do.`,
         };
+      }
+      if (!isSandbox(from, rt.store.get(from))) {
+        const reach = circleDecision(rt, me, other);
+        if (!reach.allowed) {
+          if (enforcing) return { refused: reach.reason };
+          const kind = opts.handoff ? "handoff" : "ask";
+          rt.bb.log.info(`circle check would refuse ${kind} ${from} → ${to}: ${reach.reason}`);
+        } else if (reach.unconfigured && enforcing) {
+          rt.bb.log.info(`circle check skipped for ${from} → ${to}: configuration incomplete`);
+        }
       }
       // B-220 re-ask: a turn woken by a returned request joins its root.
       const back = opts.handoff || opts.direct || w ? null : returnedOfTurn(rt, from);
@@ -1938,6 +1956,7 @@ async function deliverReturn(rt: Runtime, r: PendingReturn): Promise<void> {
         dir: "in",
         peer: r.from,
         text: deskText,
+        ...(r.kind === "result" ? { result: true as const } : {}),
         title: r.title,
         exchange: item.id,
         eventKey: r.key,

@@ -706,6 +706,8 @@ export interface TaskEntry extends ChatBase {
   title: string;
   model: string;
   text?: string;
+  /** Technical verification details, folded by default. */
+  details?: string;
   needsType?: NeedsYou["type"];
   files?: FileLinkRecord[];
   /** Visualizations of this entry, in text order. */
@@ -760,6 +762,8 @@ export interface RelayEntry extends ChatBase {
   dir: "out" | "in";
   peer: string;
   text: string;
+  /** A returned work result kept as a line without waking the agent. */
+  result?: true;
   title: string | null;
   /** Never rendered and never given to a model. */
   exchange: string;
@@ -823,6 +827,8 @@ export interface Settings {
   probesPerAgentDay: number;
   /** AGT-360 (D-044): every probe stopped: nothing is read, classified or started from messages. */
   probesStopped: boolean;
+  circlesMode: "log-only" | "enforce";
+  personalBot: string;
   /**
    * AGT-352 (D-043): the desk turn a probe run wakes reports the result only:
    * it cannot start or route work, nor ask another agent.
@@ -932,6 +938,9 @@ export interface Section {
   id: string;
   name: string;
   collapsed: boolean;
+  /** Missing before configuration; null only when the user chose None. */
+  communicator?: string | null;
+  writesTo?: string[];
 }
 
 export interface SectionsJson {

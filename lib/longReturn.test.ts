@@ -78,7 +78,7 @@ test("AGT-215: an 8,000-character worker result reaches the asking desk uncut; t
     onOutcome(DOER, task, {
       turnId: "u1",
       status: "completed",
-      text: `STATUS: done\n${body}`,
+      text: `STATUS: done\n${body}\nDETAILS:\nVerified with bun test.`,
       error: null,
       seq: 5,
       ranMs: 1,
@@ -94,4 +94,9 @@ test("AGT-215: an 8,000-character worker result reaches the asking desk uncut; t
   expect(got?.text).not.toContain("The rest is in the work");
   // The work's own card and stored result keep the 6,000 cut.
   expect(task.result?.text).toContain("The rest is in the work");
+  expect(task.result?.text).toContain("DETAILS:\nVerified with bun test.");
+  expect(got?.text).toContain("DETAILS:\nVerified with bun test.");
+  const card = rt.store.view(DOER).find((e) => e.kind === "task" && e.event === "result");
+  expect(card).toMatchObject({ details: "Verified with bun test." });
+  expect(card?.text).not.toContain("bun test");
 });

@@ -41,6 +41,8 @@ export const testSettings: Settings = {
   routineRunsPerDay: 60,
   probesPerAgentDay: 2000,
   probesStopped: false,
+  circlesMode: "log-only",
+  personalBot: "",
   probeDeskGuard: true,
   probeWakesPerAgentDay: 96,
   probeWakesCeilingDay: 1500,

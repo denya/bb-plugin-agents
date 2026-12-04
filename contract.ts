@@ -2,6 +2,7 @@
 
 import { defineRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";
+import type { AgentCard } from "./lib/agentCard.ts";
 import type { forThreads, listForAgent } from "./lib/bindings.ts";
 import { CARD_KEY } from "./lib/cardKey.ts";
 import type { AgentSummary, TaskView } from "./lib/ops.ts";
@@ -119,6 +120,51 @@ export const rpcContract = defineRpcContract({
       })
       .strict(),
     output: ok,
+  },
+  "circles.list": {
+    input: z.null(),
+    output: z.object({
+      mode: z.enum(["log-only", "enforce"]),
+      personalBot: z.string(),
+      sections: z.array(
+        z.object({
+          id: z.string(),
+          name: z.string(),
+          communicator: z.string().nullable().optional(),
+          writesTo: z.array(z.string()).optional(),
+        }),
+      ),
+      agents: z.array(z.object({ slug, name: z.string(), sectionId: z.string().nullable() })),
+    }),
+    tags: () => ["agents", "sections", "circles"],
+  },
+  "circles.save": {
+    input: z
+      .object({
+        circle: z.string().min(1).max(80),
+        communicator: z.string().max(120).nullable().optional(),
+        link: z
+          .object({ circle: z.string().min(1).max(80), on: z.boolean() })
+          .strict()
+          .optional(),
+        noLinks: z.boolean().optional(),
+      })
+      .strict(),
+    output: ok,
+  },
+  "circles.settings": {
+    input: z
+      .object({
+        mode: z.enum(["log-only", "enforce"]).optional(),
+        personalBot: z.string().max(120).optional(),
+      })
+      .strict(),
+    output: ok,
+  },
+  "agents.card": {
+    input: z.object({ slug }).strict(),
+    output: json<AgentCard | null>(),
+    tags: ({ slug }) => ["agents", "sections", `chat:${slug}`, `routines:${slug}`, `tasks:${slug}`],
   },
   "agents.create": {
     input: z
@@ -279,6 +325,7 @@ export const rpcContract = defineRpcContract({
       hasMore: z.boolean(),
       hasNewer: z.boolean(),
       working: z.boolean(),
+      deskPending: z.object({ at: z.string(), first: z.boolean() }).nullable(),
       starred: z.array(z.string()),
       read: z.object({ cursor: z.string().nullable(), ahead: z.array(z.string()) }),
       unread: z.object({
@@ -342,11 +389,28 @@ export const rpcContract = defineRpcContract({
   /** B-153 (AGT-141): the last step and context size of running workers; `at` buckets time so it refreshes. */
   "tasks.live": {
     input: z
-      .object({ slug, refs: z.array(z.string()).max(10), at: z.number().int().optional() })
+      .object({
+        slug,
+        refs: z.array(z.string()).max(10),
+        at: z.number().int().optional(),
+        statusOnly: z.boolean().optional(),
+      })
       .strict(),
     output: z.record(
       z.string(),
-      z.object({ step: z.string().nullable(), tokens: z.number().nullable() }),
+      z.object({
+        step: z.string().nullable(),
+        tokens: z.number().nullable(),
+        activity: z
+          .object({
+            phase: z.enum(["working", "running", "quiet", "checking", "retrying"]),
+            label: z.string().nullable(),
+            detail: z.string().nullable(),
+            sig: z.string(),
+            shownAt: z.number(),
+          })
+          .optional(),
+      }),
     ),
   },
   "tasks.stop": {

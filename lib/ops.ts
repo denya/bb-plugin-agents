@@ -1,10 +1,12 @@
 // Agent-level operations shared by RPC (page) and CLI.
 
 import { randomBytes } from "node:crypto";
+import { buildAgentCard } from "./agentCard.ts";
 import { readSkillRef, refreshSkillRefs, withoutSkill, withSkill } from "./agentSkills.ts";
 import { markMissing } from "./artifacts.ts";
 import { clearAvatar, decodeDataUrl, isSingleEmoji, writeAvatar } from "./avatar.ts";
 import { type Activity, activityOf } from "./bindings.ts";
+import { circleDecision } from "./circles.ts";
 import { delegatesOf, superDelegatesOf } from "./delegate.ts";
 import { sha256, slugify } from "./ids.ts";
 import { alignSync } from "./notes.ts";
@@ -191,6 +193,35 @@ export function summarize(rt: Runtime, slug: string): AgentSummary {
 
 export function listAgents(rt: Runtime): AgentSummary[] {
   return rt.store.slugs().map((s) => summarize(rt, s));
+}
+
+/** The owner can open About; an agent can only read a card it can reach. */
+export function agentCard(rt: Runtime, target: string, from?: string) {
+  const record = rt.store.get(target);
+  const caller = from ? rt.store.get(from)?.agent : undefined;
+  if (
+    !record ||
+    record.agent.archivedAt ||
+    (from &&
+      (!caller ||
+        isSandbox(from, rt.store.get(from)) !== isSandbox(target, record) ||
+        (from !== target && !circleDecision(rt, caller, record.agent).allowed)))
+  )
+    return null;
+  return buildAgentCard(
+    {
+      who: rt.roleLine(target),
+      routines: record.routines.routines,
+      tasks: record.tasks.tasks,
+      requests: rt.store.slugs().flatMap((asker) =>
+        rt.store
+          .require(asker)
+          .exchanges.items.filter((item) => item.to === target)
+          .map((item) => ({ asker, item })),
+      ),
+    },
+    (slug) => rt.store.get(slug)?.agent.name ?? slug,
+  );
 }
 
 export async function createAgent(
@@ -586,7 +617,7 @@ async function skillsChanged(rt: Runtime, slug: string): Promise<void> {
 // ----- sections ------------------------------------------------------
 
 let sectionsQueue: Promise<unknown> = Promise.resolve();
-const inSections = <T>(work: () => Promise<T>): Promise<T> => {
+export const inSections = <T>(work: () => Promise<T>): Promise<T> => {
   const next = sectionsQueue.then(work, work);
   sectionsQueue = next.catch(() => undefined);
   return next;
@@ -609,9 +640,10 @@ export function saveSections(
       if (names.has(name.toLocaleLowerCase()))
         throw new Error(`There is already a section "${name}".`);
       names.add(name.toLocaleLowerCase());
-      const known = item.id && rt.store.sections.sections.some((x) => x.id === item.id);
+      const known = item.id ? rt.store.sections.sections.find((x) => x.id === item.id) : undefined;
       next.push({
-        id: known ? (item.id as string) : newSectionId(),
+        ...known,
+        id: known?.id ?? newSectionId(),
         name,
         collapsed: item.collapsed,
       });
@@ -631,6 +663,70 @@ export function saveSections(
     }
     rt.signal("", "sections");
     return next;
+  });
+}
+
+export function saveCircle(
+  rt: Runtime,
+  patch: {
+    circle: string;
+    communicator?: string | null | undefined;
+    link?: { circle: string; on: boolean } | undefined;
+    noLinks?: boolean | undefined;
+  },
+): Promise<void> {
+  return inSections(async () => {
+    if (patch.communicator === undefined && !patch.link && !patch.noLinks)
+      throw new Error("Choose a communicator or change a link.");
+    const file = rt.store.sections;
+    const find = (name: string) =>
+      file.sections.find(
+        (section) =>
+          section.id === name || section.name.toLowerCase() === name.trim().toLowerCase(),
+      );
+    const section = find(patch.circle);
+    if (!section) throw new Error("No circle by that name.");
+    const next = { ...section };
+    if (patch.communicator !== undefined) {
+      if (patch.communicator === null) next.communicator = null;
+      else {
+        const name = patch.communicator.trim().toLowerCase();
+        const agent = rt.store
+          .slugs()
+          .map((slug) => rt.store.require(slug).agent)
+          .find((entry) => entry.slug === name || entry.name.toLowerCase() === name);
+        if (
+          !agent ||
+          agent.archivedAt ||
+          agent.sectionId !== section.id ||
+          agent.slug === rt.settings.personalBot ||
+          isSandbox(agent.slug, rt.store.get(agent.slug))
+        )
+          throw new Error("Choose a member of this circle as communicator.");
+        next.communicator = agent.slug;
+      }
+    }
+    if (patch.noLinks) next.writesTo = [];
+    if (patch.link) {
+      const target = find(patch.link.circle);
+      if (!target || target.id === section.id)
+        throw new Error("Choose another circle for the link.");
+      const links = new Set(next.writesTo ?? []);
+      if (patch.link.on) links.add(target.id);
+      else links.delete(target.id);
+      next.writesTo = [...links];
+    }
+    rt.store.sections = {
+      ...file,
+      sections: file.sections.map((entry) => (entry === section ? next : entry)),
+    };
+    try {
+      await rt.store.saveSections();
+    } catch (error) {
+      rt.store.sections = file;
+      throw error;
+    }
+    rt.signal("", "sections");
   });
 }
 
@@ -852,6 +948,7 @@ export function chatList(
   hasMore: boolean;
   hasNewer: boolean;
   working: boolean;
+  deskPending: { at: string; first: boolean } | null;
   starred: string[];
   read: ReadState;
   unread: UnreadSummary;
@@ -876,11 +973,27 @@ export function chatList(
   }
   const record = rt.store.require(input.slug);
   const read = readStateOf(record.agent);
+  const pending = all.find((entry) => entry.id === record.agent.frontDesk.turnEntryId);
+  let deskPending: { at: string; first: boolean } | null = null;
+  if (
+    pending?.kind === "user" &&
+    pending.sender.kind === "user" &&
+    pending.delivery !== "failed" &&
+    pending.delivery !== "queued"
+  ) {
+    const at = pending.sentAt ?? pending.ts;
+    if (!all.some((e) => e.kind === "notice" && e.retryEntry === pending.id && e.ts >= at))
+      deskPending = {
+        at,
+        first: all.find((e) => e.kind === "user" && e.sender.kind === "user") === pending,
+      };
+  }
   return {
     entries: all.slice(start, stop),
     hasMore: start > 0,
     hasNewer: stop < all.length,
     working: rt.working.has(input.slug),
+    deskPending,
     starred: record.starred.items.map((i) => i.key),
     read,
     unread: unreadSummary(all, read),

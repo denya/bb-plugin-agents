@@ -20,7 +20,7 @@ describe("agent header", () => {
     expect([...HEADER_PARTS]).toEqual(["starred", "files", "routines"]);
   });
   test("the ⋯ menu holds Threads, then Settings and its sub-tabs", () => {
-    expect([...MENU_PARTS]).toEqual(["threads", "settings", "memory", "skills"]);
+    expect([...MENU_PARTS]).toEqual(["threads", "settings", "about", "memory", "skills"]);
     expect(topTabOf("threads")).toBe("threads");
     for (const part of MENU_PARTS.slice(1)) expect(topTabOf(part)).toBe("settings");
   });
@@ -66,7 +66,7 @@ describe("agent tab", () => {
     expect(topTabOf("threads")).toBe("threads");
     expect(topTabOf("settings")).toBe("settings");
     expect(topTabOf("files")).toBe("files");
-    expect(SETTINGS_TABS.map((t) => t.id)).toEqual(["settings", "memory", "skills"]);
+    expect(SETTINGS_TABS.map((t) => t.id)).toEqual(["settings", "about", "memory", "skills"]);
   });
   test("every part has exactly one tab", () => {
     const shown = [
