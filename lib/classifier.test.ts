@@ -12,9 +12,10 @@ import { fakeRuntime, startTurn, testSettings } from "./fakes.ts";
 import { newClientKey } from "./ids.ts";
 import { pushInbox, readInbox } from "./inbox.ts";
 import { tgArchive } from "./probe-fixtures.ts";
+import { capFreeAt, latestVersions, nextRunAt, queueKey } from "./probe-queue.ts";
 import { checkTrigger, markNotRelevant } from "./probeClassify.ts";
 import {
-  chatBatches,
+  checkProbe,
   loadProbes,
   type ProbeArgs,
   probeRunSettled,
@@ -24,7 +25,6 @@ import {
   setProbeApproval,
   setProbePause,
   stopAllProbes,
-  streamBatchAt,
   sweepProbes,
 } from "./probes.ts";
 import { MINUTE } from "./routine-time.ts";
@@ -622,7 +622,7 @@ test("stream wake checks an inbox after the burst, with no reads on idle ticks",
     expect(checks).toHaveBeenCalledTimes(1);
     await checks.mock.results[0]?.value;
     expect((await w.probe()).last?.checkAt).toBe(new Date(later).toISOString());
-    mock.timers.tick(4_999);
+    mock.timers.tick(29_999);
     expect(checks).toHaveBeenCalledTimes(1);
     expect(w.calls).toHaveLength(0);
     expect(w.runs()).toHaveLength(0);
@@ -710,28 +710,101 @@ test("stream catch-up reads an existing batch on resume without a source event",
   expect(w.runs()).toHaveLength(1);
 });
 
-test("stream quiet windows are independent and repeated reads do not extend them", () => {
-  const chats = new Map();
-  const quiet = { key: "first", id: "1" };
-  const busy = { key: "second", id: "1" };
-  expect(chatBatches(chats, [quiet, busy], 0).next).toBe(5_000);
-  const newer = { key: "second", id: "2" };
-  expect(chatBatches(chats, [quiet, busy, newer], 4_000).next).toBe(5_000);
-  const settled = chatBatches(chats, [quiet, busy, newer], 5_000);
-  expect([...settled.waiting]).toEqual(["second"]);
-  expect(settled.first).toBe(0);
-  expect(settled.next).toBe(9_000);
-  const stillBusy = [busy, newer];
-  for (let at = 8_000; at < 20_000; at += 4_000) {
-    stillBusy.push({ key: "second", id: String(at) });
-    expect(chatBatches(chats, stillBusy, at).waiting.has("second")).toBe(true);
+test("the newest item restarts quiet time and only the latest edit goes into the batch", () => {
+  const first = { key: "tg:archive:1", id: "1|23", enq: T0 };
+  const edit = { ...first, enq: T0 + 20_000, v: 1, editOf: first.id };
+  expect(queueKey(edit)).not.toBe(queueKey(first));
+  expect(latestVersions([edit, first])).toEqual([edit]);
+  for (let seconds = 0; seconds <= 120; seconds += 20) {
+    expect(nextRunAt([first, { ...edit, enq: T0 + seconds * 1000 }], 0, 0)).toBe(
+      T0 + seconds * 1000 + 30_000,
+    );
   }
-  expect(chatBatches(chats, stillBusy, 20_000).waiting.size).toBe(0);
 });
 
-test("stream coalescing places a hard bound on a continuous burst", () => {
-  expect(streamBatchAt(0, 3_000)).toBe(8_000);
-  expect(streamBatchAt(0, 18_000)).toBe(20_000);
+test("probe dispatch has a fixed one-minute gap and shared rolling limits", () => {
+  const charges = Array.from({ length: 10 }, (_, index) => T0 + index * 1000);
+  expect(nextRunAt([{ enq: T0 }], T0 + 9000, 0)).toBe(T0 + 69_000);
+  expect(capFreeAt(charges, T0 + 10_000, 10, 100)).toBe(T0 + 60 * MINUTE);
+  expect(capFreeAt(charges, T0 + 10_000, 100, 10)).toBe(T0 + 24 * 60 * MINUTE);
+  expect(nextRunAt([{ enq: T0 }], T0 + 9000, T0 + 60 * MINUTE, true)).toBe(T0 + 60 * MINUTE);
+  expect(capFreeAt(charges, T0 + 60 * MINUTE, 10, 100)).toBe(0);
+});
+
+test("a snapshot edit after an empty edit baseline reaches the classifier and the worker", async () => {
+  const w = await setup();
+  w.tg.db.run("ALTER TABLE messages ADD COLUMN edit_date TEXT");
+  await w.save({ rules: RULES, mode: "on" });
+  await setProbeApproval(w.rt, "s", "Transfers", true, "all", T0);
+  await sweepProbes(w.rt, T0, true, true);
+  const checkAt = T0 + MINUTE;
+  w.tg.db.run("UPDATE messages SET message_text = ?, edit_date = ? WHERE message_id = 1", [
+    "revised transfer",
+    new Date(checkAt).toISOString(),
+  ]);
+  const p = await w.probe();
+  await w.rt.store.run("s", () => checkProbe(w.rt, "s", p, "clock", checkAt, true));
+  expect(w.calls).toHaveLength(0);
+  expect(p.queue?.[0]?.editOf).toBe("100|1");
+  await w.rt.store.run("s", () => checkProbe(w.rt, "s", p, "clock", checkAt + 30_000, true));
+  expect(w.calls).toHaveLength(1);
+  expect(w.calls[0]?.prompt).toContain("(edit of 100|1)");
+  expect(w.calls[0]?.prompt).toContain("revised transfer");
+  expect(w.briefs[0]).toContain("100|1 (edited");
+  const task = w.runs()[0];
+  expect(task).toBeDefined();
+  if (task) await w.finish(task);
+  expect(p.queue).toEqual([]);
+});
+
+test("the queue and its cursor persist together while dispatch is capped", async () => {
+  const w = await setup();
+  w.rt.settings.probeRunsPerHour = 1;
+  await w.save({ rules: RULES, mode: "on" });
+  await setProbeApproval(w.rt, "s", "Transfers", true, "all", T0);
+  await sweepProbes(w.rt, T0, true, true);
+  const p = await w.probe();
+  p.charges.push(new Date(T0).toISOString());
+  w.tg.add(100, 2, T0 + MINUTE);
+  w.tg.add(100, 3, T0 + MINUTE + 100);
+  await w.rt.store.run("s", () => checkProbe(w.rt, "s", p, "clock", T0 + 2 * MINUTE, true));
+  const disk = JSON.parse(await readFile(join(w.rt.store.dir("s"), "probes.json"), "utf8"));
+  expect(disk.probes[0].queue.map((item: { id: string }) => item.id)).toEqual(["100|2", "100|3"]);
+  expect(Object.values(disk.probes[0].cursor)).toEqual(["3"]);
+  expect(disk.probes[0].queueDueAt).toBe(new Date(T0 + 60 * MINUTE).toISOString());
+  expect(w.calls).toHaveLength(0);
+  await w.rt.store.run("s", () => checkProbe(w.rt, "s", p, "clock", T0 + 60 * MINUTE, true));
+  expect(w.calls).toHaveLength(1);
+  expect(w.calls[0]?.prompt.match(/^m\d+ \|/gm)).toHaveLength(2);
+});
+
+test("the streaming classifier retries at a fixed minute and then drains the same batch", async () => {
+  const w = await setup();
+  await w.save({ rules: RULES, mode: "on" });
+  await setProbeApproval(w.rt, "s", "Transfers", true, "all", T0);
+  await sweepProbes(w.rt, T0, true, true);
+  w.setAnswer(() => null);
+  const p = await w.probe();
+  w.tg.add(100, 2, T0 + MINUTE);
+  const check = (now: number) =>
+    w.rt.store.run("s", () => checkProbe(w.rt, "s", p, "clock", now, true));
+  await check(T0 + MINUTE);
+  const first = T0 + 90_000;
+  await check(first);
+  expect(w.calls).toHaveLength(1);
+  expect(p.queueDueAt).toBe(new Date(first + MINUTE).toISOString());
+  await check(first + MINUTE - 1);
+  expect(w.calls).toHaveLength(1);
+  await check(first + MINUTE);
+  expect(w.calls).toHaveLength(2);
+  expect(p.queueDueAt).toBe(new Date(first + 2 * MINUTE).toISOString());
+  await check(first + 30 * MINUTE);
+  expect(w.calls).toHaveLength(3);
+  expect(w.runs()).toHaveLength(1);
+  expect(p.last?.verdict?.decision).toBe("unavailable");
+  const task = w.runs()[0];
+  if (task) await w.finish(task);
+  expect(p.queue).toEqual([]);
 });
 
 test("AGT-354: only an outside script pushes to an inbox, never an agent's thread", async () => {

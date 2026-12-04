@@ -25,6 +25,8 @@ import {
   type SourceText,
   type SqlRunner,
   sourceName,
+  TEXT_MAX_ROWS,
+  watchedTgChats,
 } from "./probe-sources.ts";
 import type { ClassRecord, Probe, ProbesJson } from "./probes.ts";
 import type { Runtime } from "./runtime.ts";
@@ -37,6 +39,8 @@ export type Classify = (
   prompt: string,
   pick: { provider: string; model: string },
 ) => Promise<PromptOutcome>;
+
+import { type ProbeMessage, queueKey } from "./probe-queue.ts";
 
 const DAY_MS = 24 * 3_600_000;
 /** How long a batch may wait for the classifier before it runs without it (D-043 item 4). */
@@ -111,6 +115,7 @@ export type ClassOutcome =
       decision: Decision;
       items: BatchItem[];
       model: string;
+      backend?: string;
       key: string;
       probability?: number;
       inputTokens?: number;
@@ -126,12 +131,7 @@ export type ClassOutcome =
   | { state: "unavailable"; why: string; key: string; model: string; archive?: true };
 
 /** One fresh message of the probe: chat key and message id. */
-interface Fresh {
-  key: string;
-  id: string;
-  at?: number;
-  live?: true;
-}
+type Fresh = ProbeMessage;
 
 /**
  * Asks the classifier about one settled batch. Inside the agent's queue; the
@@ -150,14 +150,23 @@ export async function classifyBatch(
   now: number,
   active: () => boolean,
   eventAt?: number,
+  durable?: { charge: () => Promise<number | null>; save: () => Promise<void> },
 ): Promise<ClassOutcome> {
   // AGT-354: a message is its chat key (which carries the account) and its id:
   // two Telegram accounts can hold the same «chat|message».
   const key = batchKey(
     p.routineId,
     t.rev,
-    fresh.map((f) => `${f.key}#${f.id}`),
+    fresh.map((f) => (durable ? queueKey(f) : `${f.key}#${f.id}`)),
   );
+  const unavailable = durable && p.decisions?.find((d) => d.k === key && d.d === "unavailable");
+  if (unavailable)
+    return {
+      state: "unavailable",
+      why: unavailable.why ?? "no decision was available",
+      model: unavailable.model ?? classifierModelOf(rt, t),
+      key,
+    };
   const classify = rt.classify;
   const override = t.decisionMaker?.model?.trim() || t.classifier.model?.trim();
   const cfg = approvalMap(rt, t);
@@ -177,7 +186,7 @@ export async function classifyBatch(
   const typed = targets[0];
   let model = typed?.model ?? classifierModelOf(rt, t);
   if (!typed && !classify) {
-    if (Object.values(cfg).some((scopes) => scopes.length > 0))
+    if (!durable && Object.values(cfg).some((scopes) => scopes.length > 0))
       return failed(
         p,
         key,
@@ -199,6 +208,7 @@ export async function classifyBatch(
       decision: { decision: "skip", evidence: [], why: "decided before" },
       items: [],
       model: done.model ?? "",
+      ...(done.backend ? { backend: done.backend } : {}),
       key,
     };
   const pick = splitModel(model);
@@ -223,14 +233,21 @@ export async function classifyBatch(
     bySource.set(s, [...(bySource.get(s) ?? []), f]);
   }
   const liveTexts = new Map<string, SourceText>();
+  const agentDir = rt.store.dir(slug);
   for (const [s, list] of bySource) {
     if (s.kind !== "tg-archive" || !list.some((f) => f.live)) continue;
     const requested = new Map(
       list.flatMap((f) => (f.live && f.at !== undefined ? [[f.id, f.at] as const] : [])),
     );
-    const rows = await rt.store.outside(slug, async () =>
-      active() ? readTgLiveTexts(s.path, requested) : null,
-    );
+    const rows = await rt.store
+      .outside(slug, async () => {
+        if (!active()) return null;
+        const watched = new Set(await watchedTgChats(s, agentDir, io.sql));
+        for (const id of requested.keys())
+          if (!watched.has(id.split("|")[0] ?? "")) requested.delete(id);
+        return active() ? readTgLiveTexts(s.path, requested) : null;
+      })
+      .catch(() => (active() ? new Map() : null));
     if (!rows || !active()) return { state: "stopped" };
     for (const item of list) {
       if (!item.live) continue;
@@ -246,7 +263,7 @@ export async function classifyBatch(
         });
     }
   }
-  if (fresh.some((f) => f.live && !liveTexts.has(`${f.key}#${f.id}`))) {
+  if (!durable && fresh.some((f) => f.live && !liveTexts.has(`${f.key}#${f.id}`))) {
     const oldest = Math.min(now, ...fresh.map((f) => f.at ?? now));
     const deadline = oldest + CLASS_MAX_WAIT_MS;
     if (now < deadline) return { state: "archive", retryAt: Math.min(now + 60_000, deadline) };
@@ -259,9 +276,9 @@ export async function classifyBatch(
     };
   }
   const mails = [...bySource].find(([s]) => s.kind === "gmail")?.[1].length ?? 0;
-  if (mails > GMAIL_TEXT_MAX)
+  if (!durable && mails > GMAIL_TEXT_MAX)
     return { state: "off", why: `more than ${GMAIL_TEXT_MAX} mails in one batch`, key };
-  if (classCallsToday(file, now) >= rt.settings.classifierCallsPerAgentDay) {
+  if (!durable && classCallsToday(file, now) >= rt.settings.classifierCallsPerAgentDay) {
     if (typed) {
       const cut = now - DAY_MS;
       const earliest = file.probes
@@ -280,15 +297,24 @@ export async function classifyBatch(
   const items: BatchItem[] = [];
   try {
     for (const [s, list] of bySource) {
-      const ids = list.filter((f) => !f.live).map((f) => f.id);
+      const ids = list
+        .filter((f) => !f.live || (durable && !liveTexts.has(`${f.key}#${f.id}`)))
+        .map((f) => f.id);
       const streamed = list.flatMap((f) => {
         const row = liveTexts.get(`${f.key}#${f.id}`);
         return row ? [row] : [];
       });
       // Outside the agent's queue: up to 10 gws calls may take a while (the caller checks again after).
-      const rows: SourceText[] | null = await rt.store.outside(slug, async () =>
-        !active() ? null : ids.length ? adapterOf(s).texts(s, ids, io) : [],
-      );
+      const rows: SourceText[] | null = await rt.store.outside(slug, async () => {
+        if (!active()) return null;
+        const out: SourceText[] = [];
+        const limit = s.kind === "gmail" ? GMAIL_TEXT_MAX : TEXT_MAX_ROWS;
+        for (let i = 0; i < ids.length; i += limit) {
+          if (!active()) return null;
+          out.push(...(await adapterOf(s).texts(s, ids.slice(i, i + limit), { ...io, agentDir })));
+        }
+        return out;
+      });
       if (!rows || !active()) return { state: "stopped" };
       const byId = new Map(list.map((f) => [f.id, f]));
       for (const r of [...rows, ...streamed]) {
@@ -300,6 +326,7 @@ export async function classifyBatch(
         items.push({
           key: `${f.key}#${f.id}`,
           ref: f.id,
+          ...(f.editOf ? { editOf: f.editOf } : {}),
           source: sourceName(s),
           chat: saved ?? r.chat,
           sender: r.from,
@@ -315,12 +342,13 @@ export async function classifyBatch(
   }
   if (items.length < fresh.length)
     return failed(p, key, "could not read every message in the batch", model, now);
-  if (typed && done?.d === "run" && done.evidence?.length) {
+  if ((typed || durable) && done?.d === "run" && done.evidence?.length) {
     return {
       state: "decided",
       key,
       items,
       model: done.model ?? model,
+      ...(done.backend ? { backend: done.backend } : {}),
       decision: { decision: "run", why: done.why ?? "decided before", evidence: done.evidence },
       ...(done.probability !== undefined
         ? { probability: done.probability, inputTokens: done.inputTokens ?? 0, ms: done.ms ?? 0 }
@@ -334,6 +362,7 @@ export async function classifyBatch(
   let ms = 0;
   let fallback = false;
   let eventToCallMs: number | undefined;
+  let api: string | undefined;
   const groups = new Map<string, BatchItem[]>();
   if (typed)
     for (const item of items) {
@@ -342,9 +371,27 @@ export async function classifyBatch(
       group.push(item);
       groups.set(chat, group);
     }
-  const parts = typed ? [...groups.values()].flatMap(splitBatch) : splitBatch(items);
-  for (const part of parts) {
+  const parts = typed && !durable ? [...groups.values()].flatMap(splitBatch) : splitBatch(items);
+  for (const [partIndex, part] of parts.entries()) {
     if (typed) {
+      const partKey = durable && parts.length > 1 ? `${key}:part:${partIndex}` : null;
+      const previous = partKey ? p.decisions?.find((d) => d.k === partKey) : undefined;
+      if (previous) {
+        model = previous.model ?? model;
+        api = previous.backend ?? api;
+        probability = Math.max(probability ?? 0, previous.probability ?? 0);
+        inputTokens += previous.inputTokens ?? 0;
+        ms += previous.ms ?? 0;
+        fallback ||= previous.fallback ?? false;
+        why.push(previous.why ?? "");
+        if (previous.d === "run")
+          runs.push({
+            decision: "run",
+            why: previous.why ?? "",
+            evidence: previous.evidence ?? [],
+          });
+        continue;
+      }
       let lastFailure = "no eligible decision maker";
       let answered = false;
       for (const [index, target] of targets.entries()) {
@@ -352,7 +399,11 @@ export async function classifyBatch(
         const recent = (p.classCharges ?? []).filter((c) => Date.parse(c) > hour);
         const hourlyLimit = rt.settings.decisionMakerCallsPerRoutineHour ?? 20;
         const oldest = recent[0];
-        if (
+        if (durable) {
+          const until = await durable.charge();
+          if (until !== null)
+            return { state: "cap", retryAt: until, why: "global probe limit; messages wait" };
+        } else if (
           recent.length >= hourlyLimit ||
           classCallsToday(file, now) >= rt.settings.classifierCallsPerAgentDay
         ) {
@@ -365,10 +416,11 @@ export async function classifyBatch(
             why: `decision cap reached; ${fresh.length} message(s) waiting`,
           };
         }
-        p.classCharges = [
-          ...(p.classCharges ?? []).filter((c) => now - Date.parse(c) < DAY_MS),
-          new Date(now).toISOString(),
-        ];
+        if (!durable)
+          p.classCharges = [
+            ...(p.classCharges ?? []).filter((c) => now - Date.parse(c) < DAY_MS),
+            new Date(now).toISOString(),
+          ];
         const result = await rt.store.outside(slug, async () => {
           if (!active()) return null;
           if (eventAt !== undefined) eventToCallMs ??= Math.max(0, Date.now() - eventAt);
@@ -382,6 +434,8 @@ export async function classifyBatch(
             model: target.model,
             backend: target.backend === "openai-decisions" ? "openai-decisions" : "jev",
             ms: result.ms,
+            n: part.length,
+            edits: part.filter((item) => item.editOf).length,
             ...("failure" in result ? { failed: true as const } : { usage: result.usage }),
           },
         ];
@@ -391,6 +445,7 @@ export async function classifyBatch(
         }
         answered = true;
         model = target.model;
+        api = result.backend;
         fallback =
           fallback ||
           index > 0 ||
@@ -404,6 +459,24 @@ export async function classifyBatch(
         why.push(result.reason);
         if (result.wake)
           runs.push({ decision: "run", why: result.reason, evidence: result.evidence });
+        if (partKey && durable) {
+          recordDecision(p, {
+            k: partKey,
+            d: result.wake ? "run" : "skip",
+            mode: classifierModeOf(rt, t) === "shadow" ? "shadow" : "on",
+            at: new Date(now).toISOString(),
+            model,
+            backend: api,
+            probability: result.probability,
+            inputTokens: result.usage?.input ?? 0,
+            evidence: result.evidence,
+            why: result.reason,
+            ms: result.ms,
+            n: part.length,
+            fallback,
+          });
+          await durable.save();
+        }
         rt.bb.log.info(`probe decision ${model} took ${result.ms} ms`);
         break;
       }
@@ -417,11 +490,17 @@ export async function classifyBatch(
       items: part,
       timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
     });
-    p.classCharges = [
-      ...(p.classCharges ?? []).filter((c) => now - Date.parse(c) < DAY_MS),
-      new Date(now).toISOString(),
-    ];
+    if (durable) {
+      const until = await durable.charge();
+      if (until !== null)
+        return { state: "cap", retryAt: until, why: "global probe limit; messages wait" };
+    } else
+      p.classCharges = [
+        ...(p.classCharges ?? []).filter((c) => now - Date.parse(c) < DAY_MS),
+        new Date(now).toISOString(),
+      ];
     const o = await ask(rt, slug, classify, prompt, pick, active);
+    api = pick[0];
     if (!o || !active()) return { state: "stopped" };
     rt.bb.log.info(
       `classifier ${slug}/${p.id}: ${"text" in o ? "answered" : "outage" in o ? `outage (${o.outage})` : `used a tool (${o.tool})`} for ${part.length} message(s) (${o.model}, ${o.ms} ms)`,
@@ -455,6 +534,7 @@ export async function classifyBatch(
       : { decision: "skip", evidence: [], why: why.join(" ").slice(0, 240) },
     items,
     model,
+    ...(api ? { backend: api } : {}),
     key,
     ...(probability !== undefined ? { probability, inputTokens, ms, fallback } : {}),
     ...(eventToCallMs !== undefined ? { eventToCallMs } : {}),
@@ -493,7 +573,7 @@ function failed(p: Probe, key: string, why: string, model: string, now: number):
   p.classWait = w;
   if (now - Date.parse(w.since) >= CLASS_MAX_WAIT_MS)
     return { state: "unavailable", why: w.why, key, model };
-  const mins = RETRY_MIN[Math.min(w.tries - 1, RETRY_MIN.length - 1)] ?? 15;
+  const mins = p.queue ? 1 : (RETRY_MIN[Math.min(w.tries - 1, RETRY_MIN.length - 1)] ?? 15);
   const at = Math.min(now + mins * 60_000, Date.parse(w.since) + CLASS_MAX_WAIT_MS);
   return { state: "wait", why: w.why, key, retryAt: at };
 }

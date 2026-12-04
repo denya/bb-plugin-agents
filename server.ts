@@ -30,7 +30,6 @@ import {
   moreCommands,
   refuseCreateFromRoutine,
   refuseFromAgentWork,
-  refuseFromPluginThread,
   userApprovedChange,
   userCommandBehind,
 } from "./lib/cliMore.ts";
@@ -90,7 +89,6 @@ import { tgChatSelectionZ } from "./lib/probe-sources.ts";
 import { markNotRelevant } from "./lib/probeClassify.ts";
 import {
   cachedProbes,
-  probeIO,
   probeRunSettled,
   probeStopped,
   setProbeApproval,
@@ -381,13 +379,13 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     probeWakesPerAgentDay: {
       type: "number",
       label: "Runs started by probes, per agent in 24 hours",
-      description:
-        "Probes watch source changes for new messages. Gmail checks on an interval because it does not push here. These runs are counted here, not in the routine budget.",
+      description: "Legacy setting, unused by probes since AGT-405.",
       default: 96,
       experimental_schema: z.number().int().min(1).max(500),
     },
     probeWakesCeilingDay: {
       type: "number",
+      description: "Legacy setting, unused by probes since AGT-405.",
       label: "Runs started by probes, all agents in 24 hours",
       default: 1500,
       experimental_schema: z.number().int().min(1).max(5000),
@@ -461,12 +459,26 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     },
     decisionMakerCallsPerRoutineHour: {
       type: "number",
+      description: "Legacy setting, unused by probes since AGT-405.",
       label: "Classifier calls per routine in one hour",
       default: 20,
       experimental_schema: z.number().int().min(0).max(2000),
     },
+    probeRunsPerHour: {
+      type: "number",
+      label: "Probe dispatches per hour, across agents",
+      default: 600,
+      experimental_schema: z.number().int().min(1).max(5000),
+    },
+    probeRunsPerDay: {
+      type: "number",
+      label: "Probe dispatches per day, across agents",
+      default: 3000,
+      experimental_schema: z.number().int().min(1).max(50000),
+    },
     classifierCallsPerAgentDay: {
       type: "number",
+      description: "Legacy setting, unused by probes since AGT-405.",
       label: "Classifier calls per agent in 24 hours",
       default: 200,
       experimental_schema: z.number().int().min(0).max(2000),
@@ -654,6 +666,8 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         ? ""
         : String(v.classifierFallback ?? "").trim(),
     decisionMakerCallsPerRoutineHour: Number(v.decisionMakerCallsPerRoutineHour ?? 20),
+    probeRunsPerHour: Number(v.probeRunsPerHour ?? 600),
+    probeRunsPerDay: Number(v.probeRunsPerDay ?? 3000),
     classifierCallsPerAgentDay: Number(
       v.classifierCallsPerAgentDay ?? (v as Record<string, unknown>).scoutPerAgentDay ?? 200,
     ),
@@ -1472,7 +1486,13 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         .min(1)
         .max(3),
       everyMinutes: z.number().int().min(1).max(60).optional().describe("default 5"),
-      wakeGapMinutes: z.number().int().min(1).max(120).optional().describe("default 5"),
+      wakeGapMinutes: z
+        .number()
+        .int()
+        .min(1)
+        .max(120)
+        .optional()
+        .describe("Legacy setting. The gap is 1 min."),
       wakesPerDay: z.number().int().min(1).max(500).optional().describe("default 48"),
       trigger: z
         .object({

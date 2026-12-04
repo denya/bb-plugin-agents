@@ -16,6 +16,7 @@ import { homedir } from "node:os";
 import { basename, join, resolve, sep } from "node:path";
 import { z } from "zod";
 import { INBOX_BATCH, INBOX_BATCH_CHARS, INBOX_NAME, INBOX_TEXT_MAX, readInbox } from "./inbox.ts";
+import type { ProbeMessage } from "./probe-queue.ts";
 
 /** A WhatsApp MCP message store (messages.db), watched chats by JID. */
 export interface WaSource {
@@ -288,7 +289,9 @@ export interface SourceRead {
   /** Highest row seen per chat key (rowid / message_id). */
   max: Record<string, string>;
   /** Incoming rows after the cursor that no run has covered yet; `at` in ms when the store dates it. */
-  fresh: Array<{ key: string; id: string; at?: number; own?: true; live?: true }>;
+  fresh: ProbeMessage[];
+  editMax?: Record<string, string>;
+  receivedMax?: Record<string, string>;
   /** B-182: per chat key, when the user last wrote there (ms); absent when unknown or the query failed. */
   lastOut?: Record<string, number>;
   /** AGT-354: an inbox holds more new items than one run takes. */
@@ -309,6 +312,8 @@ export interface SourceRead {
 }
 
 export interface ReadState {
+  editMark?: Record<string, string>;
+  liveAhead?: ReadonlySet<string>;
   cursor: Record<string, string>;
   /** Gmail: when the probe was saved (the search window when no run settled yet). */
   since?: string | null | undefined;
@@ -320,7 +325,7 @@ export interface ReadState {
   /** Baseline for newly discovered private chats after a prior successful check. */
   lastReadAt?: string;
   /** B-204: Telegram live rows of this source's archive (lib/tgLive.ts). */
-  live?: ReadonlyArray<{ chat: string; msg: string; at: number }>;
+  live?: ReadonlyArray<{ chat: string; msg: string; at: number; out?: boolean }>;
 }
 
 function markOf(cursor: Record<string, string>, key: string): string {
@@ -348,15 +353,19 @@ async function readWa(
        ORDER BY rowid LIMIT ${MAX_ROWS})`,
   );
   const out: SourceRead = { max: {}, fresh: [], covered: {} };
+  if (rows.filter((row) => row.k === "new").length === MAX_ROWS) out.receivedMax = {};
   for (const row of rows) {
     const key = chatKey(s, String(row.c));
     if (row.k === "max") out.max[key] = String(row.r);
-    else if (!st.seen.has(`${row.c}|${row.id}`)) {
+    else {
+      if (out.receivedMax) out.receivedMax[key] = String(row.r);
+      if (st.seen.has(`${row.c}|${row.id}`)) continue;
       const mine = Number(row.o ?? 0) === 1;
       const at = secAt(row.t);
       out.fresh.push({
         key,
         id: `${row.c}|${row.id}`,
+        ...(st.editMark ? { mark: String(row.r) } : {}),
         ...at,
         ...(mine ? { own: true as const } : {}),
       });
@@ -453,6 +462,12 @@ async function resolveTgSelection(
   };
 }
 
+export async function watchedTgChats(s: TgSource, agentDir: string, sql: SqlRunner) {
+  return s.chats
+    ? (await resolveTgSelection(await realpath(s.path), s.chats, agentDir, sql)).chats
+    : s.chatIds;
+}
+
 async function readTg(
   s: TgSource,
   st: ReadState,
@@ -492,6 +507,7 @@ async function readTg(
      UNION ALL SELECT * FROM (SELECT 'new', CAST(chat_id AS TEXT), CAST(message_id AS TEXT), message_date, coalesce(is_outgoing, 0) ${joined}
        WHERE ${fresh}${s.includeOwner ? "" : " AND coalesce(is_outgoing, 0) = 0"} ORDER BY message_id LIMIT ${MAX_ROWS})`,
   );
+  if (rows.filter((row) => row.k === "new").length === MAX_ROWS) out.receivedMax = {};
   const until = st.coveredUntil ? Date.parse(st.coveredUntil) : Number.NEGATIVE_INFINITY;
   for (const row of rows) {
     const key = chatKey(s, String(row.c));
@@ -499,6 +515,7 @@ async function readTg(
       out.max[key] = String(row.r);
       continue;
     }
+    if (out.receivedMax) out.receivedMax[key] = String(row.r);
     const at = Date.parse(String(row.d));
     // The live Telegram stream covers incoming messages only.
     const own = Number(row.o ?? 0) === 1;
@@ -507,13 +524,69 @@ async function readTg(
       out.covered[key] = String(Math.max(prev, Number(row.r)));
     } else {
       const id = `${row.c}|${row.r}`;
+      if (st.liveAhead?.has(`${key}#${id}@0`)) continue;
       if (st.seen.has(`tg-stream:${key}#${id}`)) continue;
       out.fresh.push({
         key,
         id,
+        ...(st.editMark ? { mark: String(row.r) } : {}),
         ...(Number.isFinite(at) ? { at } : {}),
         ...(own ? { own: true as const } : {}),
       });
+    }
+  }
+  if (st.editMark) {
+    out.editMax = {};
+    const pending = new Map(out.fresh.map((item) => [item.id, item]));
+    for (const chat of chatIds) {
+      const key = chatKey(s, chat);
+      const [after, afterId = "0"] = st.editMark[key]?.split("|") ?? [];
+      const incoming = s.includeOwner ? "" : " AND coalesce(is_outgoing, 0) = 0";
+      const condition = `chat_id = ${chat} AND edit_date IS NOT NULL${incoming}`;
+      const time = after && `julianday(${q(after)})`;
+      const edits = await sql(
+        file,
+        time
+          ? `SELECT CAST(message_id AS TEXT) AS r, edit_date AS d, coalesce(is_outgoing, 0) AS o FROM messages
+             WHERE ${condition} AND (julianday(edit_date) > ${time}
+               OR (julianday(edit_date) = ${time} AND message_id > ${Number(afterId)}))
+             ORDER BY julianday(edit_date), message_id LIMIT ${MAX_ROWS}`
+          : `SELECT CAST(message_id AS TEXT) AS r, edit_date AS d FROM messages WHERE ${condition}
+             ORDER BY julianday(edit_date) DESC, message_id DESC LIMIT 1`,
+      ).catch((error: unknown) => {
+        if (error instanceof Error && /no such column: .*edit_date/i.test(error.message)) return [];
+        throw error;
+      });
+      if (!after && !edits.length) out.editMax[key] = new Date(0).toISOString();
+      for (const row of edits) {
+        const d = String(row.d ?? "");
+        const at = Date.parse(d);
+        if (!Number.isFinite(at)) continue;
+        const id = `${chat}|${String(row.r)}`;
+        if (
+          after !== undefined &&
+          !pending.has(id) &&
+          Number(row.r) > Number(markOf(st.cursor, key))
+        )
+          break;
+        out.editMax[key] = `${new Date(at).toISOString()}|${row.r}`;
+        if (after === undefined) continue;
+        const original = pending.get(id);
+        if (original) {
+          original.v = at;
+          original.at = at;
+          original.editOf = id;
+          continue;
+        }
+        out.fresh.push({
+          key,
+          id,
+          v: at,
+          at,
+          editOf: id,
+          ...(Number(row.o) === 1 ? { own: true } : {}),
+        });
+      }
     }
   }
   // B-204: live rows the archive does not hold yet join `fresh` (deduplicated by
@@ -522,16 +595,17 @@ async function readTg(
   const watched = new Set(chatIds);
   const have = new Set(out.fresh.map((f) => `${f.key}#${f.id}`));
   for (const r of st.live ?? []) {
-    if (!watched.has(r.chat)) continue;
+    if (!watched.has(r.chat) || (r.out && !s.includeOwner)) continue;
     const key = chatKey(s, r.chat);
     if (s.chats && st.cursor[key] === undefined && !st.lastReadAt) continue;
     if (Number(r.msg) <= Number(markOf(st.cursor, key))) continue;
     if (Number(r.msg) <= Number(out.max[key] ?? 0)) continue;
     if (r.at <= until) continue;
     const id = `${r.chat}|${r.msg}`;
+    if (st.liveAhead?.has(`${key}#${id}@0`)) continue;
     if (have.has(`${key}#${id}`) || st.seen.has(`tg-stream:${key}#${id}`)) continue;
     have.add(`${key}#${id}`);
-    out.fresh.push({ key, id, at: r.at, live: true });
+    out.fresh.push({ key, id, at: r.at, live: true, ...(r.out ? { own: true } : {}) });
     out.liveUpTo ??= {};
     out.liveUpTo[key] = String(Math.max(Number(out.liveUpTo[key] ?? 0), Number(r.msg)));
   }
@@ -586,6 +660,7 @@ export function readSource(
 export interface SourceIO {
   sql: SqlRunner;
   gws: GwsRunner;
+  agentDir?: string;
 }
 
 /**
@@ -608,7 +683,7 @@ const ADAPTERS: { [K in ProbeSource["kind"]]: SourceAdapter<Extract<ProbeSource,
     name: "Telegram",
     scope: (s) => `tg:${s.path}`,
     check: (s, st, now, io) => readTg(s, st, now, io.sql),
-    texts: (s, ids, io) => readTgTexts(s, ids, io.sql),
+    texts: (s, ids, io) => readTgTexts(s, ids, io.sql, io.agentDir),
   },
   "wa-db": {
     kind: "wa-db",
@@ -858,9 +933,11 @@ async function readGmail(
     return out;
   }
   let incoming: string[] = [];
+  const historyIds = new Map<string, string>();
   let last = mark;
   try {
     let pageToken: string | undefined;
+    let lastEvent = mark;
     for (let i = 0; i < MAX_PAGES; i++) {
       const body = await gwsCall(run, [
         "gmail",
@@ -877,16 +954,24 @@ async function readGmail(
       ]);
       const hid = String(body.historyId ?? "");
       if (HISTORY.test(hid)) last = hid;
-      for (const h of Array.isArray(body.history) ? body.history : [])
-        for (const a of Array.isArray(obj(h).messagesAdded)
-          ? (obj(h).messagesAdded as unknown[])
-          : []) {
-          const m = obj(obj(a).message);
-          const id = String(m.id ?? "");
-          if (ID.test(id) && isIncoming(m.labelIds)) incoming.push(id);
+      for (const raw of Array.isArray(body.history) ? body.history : []) {
+        const h = obj(raw);
+        const eventId = String(h.id ?? "");
+        if (HISTORY.test(eventId)) lastEvent = eventId;
+        for (const entry of Array.isArray(h.messagesAdded) ? h.messagesAdded : []) {
+          const message = obj(obj(entry).message);
+          const id = String(message.id ?? "");
+          if (!ID.test(id) || !isIncoming(message.labelIds)) continue;
+          incoming.push(id);
+          if (HISTORY.test(eventId) && !historyIds.has(id)) historyIds.set(id, eventId);
         }
+      }
       pageToken = typeof body.nextPageToken === "string" ? body.nextPageToken : undefined;
       if (!pageToken) break;
+    }
+    if (st.editMark && pageToken) {
+      last = lastEvent;
+      out.more = true;
     }
   } catch (err) {
     if (!(err instanceof GmailProbeError && err.message === "404")) throw err;
@@ -897,11 +982,17 @@ async function readGmail(
   out.max[GMAIL_KEY] = last;
   incoming = [...new Set(incoming)];
   if (!incoming.length) return out;
-  const watched =
+  let watched =
     s.from.length || s.terms.length ? await searchIds(run, gmailQuery(s, afterSec)) : incoming;
+  if (st.editMark) {
+    const matches = new Set(watched);
+    watched = incoming.filter((id) => matches.has(id));
+  }
   for (const id of new Set(watched)) {
     const seenId = `gmail|${id}`;
-    if (!st.seen.has(seenId)) out.fresh.push({ key: GMAIL_KEY, id: seenId });
+    const mark = st.editMark && historyIds.get(id);
+    if (!st.seen.has(seenId))
+      out.fresh.push({ key: GMAIL_KEY, id: seenId, ...(mark ? { mark } : {}) });
   }
   return out;
 }
@@ -939,17 +1030,21 @@ export async function readTgTexts(
   s: TgSource,
   ids: readonly string[],
   sql: SqlRunner,
+  agentDir?: string,
 ): Promise<SourceText[]> {
+  const file = await realpath(s.path);
+  const allowed = s.chats
+    ? (await resolveTgSelection(file, s.chats, agentDir, sql)).chats
+    : s.chatIds;
   const pairs = ids
     .map((id) => id.split("|"))
     .filter(
       (p): p is [string, string] =>
         p.length === 2 && CHAT_ID.test(p[0] ?? "") && /^\d{1,12}$/.test(p[1] ?? ""),
     )
-    .filter(([c]) => s.chatIds.includes(c))
+    .filter(([c]) => allowed.includes(c))
     .slice(0, TEXT_MAX_ROWS);
   if (!pairs.length) return [];
-  const file = await realpath(s.path);
   const out: SourceText[] = [];
   for (const part of chunks(pairs, TEXT_CHUNK)) {
     const where = part.map(([c, m]) => `(chat_id = ${c} AND message_id = ${m})`).join(" OR ");
@@ -1107,7 +1202,12 @@ async function readInboxSource(s: InboxSource, st: ReadState): Promise<SourceRea
         break;
       }
       const at = Date.parse(i.pushedAt);
-      out.fresh.push({ key, id: `${key}|${i.key}`, ...(Number.isFinite(at) ? { at } : {}) });
+      out.fresh.push({
+        key,
+        id: `${key}|${i.key}`,
+        ...(st.editMark ? { mark: String(i.seq) } : {}),
+        ...(Number.isFinite(at) ? { at } : {}),
+      });
       chars += n;
       last = i.seq;
     }

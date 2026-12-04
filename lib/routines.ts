@@ -1095,7 +1095,10 @@ export interface FireOptions {
    * and daily budget. `admit` checks and charges it synchronously (null = go);
    * `reserved` gets the run row before the task starts.
    */
-  probe?: { admit: () => string | null; reserved: (run: RoutineRun) => void } | null;
+  probe?: {
+    admit: () => string | null;
+    reserved: (run: RoutineRun) => void | Promise<void>;
+  } | null;
 }
 
 /** Why a fire did not start a run; the CLI maps it to its error codes. */
@@ -1290,7 +1293,7 @@ export async function fireRoutine(
     status: "reserved",
     note: null,
   });
-  if (opts.cause === "probe") opts.probe?.reserved(run);
+  if (opts.cause === "probe") await opts.probe?.reserved(run);
   else file.charges.push({ at: iso(now), routine: r.id });
   r.lastStartAt = iso(now);
   await rt.store.saveRoutines(slug, now);
