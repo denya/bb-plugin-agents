@@ -213,13 +213,15 @@ function TaskMention({ taskKey, title }: { taskKey: string; title?: string }) {
         {taskKey}
         {(card?.title || title) && ` · ${card?.title || title}`}
       </button>
-      {card?.description && <p className="whitespace-pre-line text-sm">{card.description}</p>}
+      {card?.description && <p className="mt-1 whitespace-pre-line text-sm">{card.description}</p>}
       {card?.decision && (
         <p className="mt-1 text-sm">
           <strong>Plan</strong> · {card.decision}
         </p>
       )}
-      {details.length > 0 && <p className="text-xs text-muted-foreground">{details.join(" · ")}</p>}
+      {details.length > 0 && (
+        <p className="mt-1 text-xs text-muted-foreground">{details.join(" · ")}</p>
+      )}
     </div>
   );
 }
