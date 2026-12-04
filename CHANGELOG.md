@@ -13,6 +13,12 @@ The version reached v0.9.x through four feature releases under the earlier minor
 | v0.8.0 | 22:24:54 | Token usage grouped by agent and circle (AGT-239–241) |
 | v0.9.0 | 22:39:35 | Monthly metrics rotation (AGT-242) |
 
+## 0.9.8 — 2026-12-04
+
+- Test fixtures use synthetic record IDs. The privacy guard flags real IDs in new changes (AGT-414).
+
+- Editing a queued instruction clears its stored user approval source. Rescheduling preserves the source when the input stays the same (AGT-415).
+
 ## 0.9.7 — 2026-12-04
 
 - Worker requests and handoffs quote the user's words behind the latest delivered instruction. An agent's follow-up clears the quote (AGT-411).

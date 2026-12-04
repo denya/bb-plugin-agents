@@ -43,6 +43,20 @@ const NEUTRAL_EMAIL =
 /** Addresses in 100.64.0.0/10 that name no one's machine: the range itself and Tailscale's 100.100.100.100. */
 const NEUTRAL_ADDRESSES = new Set(["100.64.0.0", "100.100.100.100"]);
 
+const ULID = /\b[0-7][0-9A-HJKMNP-TV-Z]{25}\b/g;
+const ULID_REASON = "a real BB record id (ULID)";
+const hashId = (id: string) => new Bun.CryptoHasher("sha256").update(id).digest("hex");
+// Remove when history is rewritten (AGT-414). The old IDs were recorded only in fixture diffs.
+const PUBLISHED_ULID_SHA256 = new Set([
+  "b7eb2cdb34f409eed28d138fcb8e88963bf09aaef39db0f752830bababcb322e",
+  "4c3a7be8c03263d93e798e3d39765783e73c876bedf8173f7c24d116516f4e67",
+  "95c73590aa07f366f56740b896100d76cd1eb28a1ba56c2566ec322c9337794b",
+  "c9e03b2b7251d084af591aa949c03ed9c9e7c1b43a9c3a7573cc0d9cd84a03e0",
+  "6f5627dea7c094d020520d14cea1d0f5934c44d811121c40f381ddce7655f0fe",
+  "4840d1ba23cd93b5b742a6bd5f63fd582df5975c4549a6a7bd385d6543976fa8",
+  "8163f4a1e37aad50f6efbd3c2f9e84e869e6fee77ece986261f63d29375890fe",
+]);
+
 export const GENERIC: { why: string; re: RegExp; skip?: (m: string) => boolean }[] = [
   { why: "a home directory path", re: /\/Users\/(?!x\/)[A-Za-z]|\/home\/[a-z]+\//g },
   { why: "a local session or volume path", re: /\/private\/tmp\/claude|\/Volumes\/[A-Za-z]/g },
@@ -77,6 +91,7 @@ export const GENERIC: { why: string; re: RegExp; skip?: (m: string) => boolean }
     re: /\bq_[0-9a-f]{10}\b/g,
     skip: (m) => SYNTHETIC_Q.has(m),
   },
+  { why: ULID_REASON, re: ULID, skip: (m) => /0000/.test(m) },
   { why: "a 1Password item reference", re: /\bop:\/\/[^\s"'`)]+/gi },
   {
     why: "an email address",
@@ -169,11 +184,18 @@ export function scanText(
   raw: string,
   values: readonly string[],
   spans: readonly string[],
+  historicalUlids?: ReadonlySet<string>,
 ): string[] {
   const text = spans.reduce((t, span) => t.split(span).join(""), raw);
   const hits: string[] = [];
   for (const { why, re, skip } of GENERIC) {
-    for (const m of text.matchAll(re)) if (!skip?.(m[0])) hits.push(`${where}: ${why}: ${m[0]}`);
+    for (const m of text.matchAll(re)) {
+      if (skip?.(m[0])) continue;
+      if (why === ULID_REASON) {
+        if (!historicalUlids?.has(hashId(m[0])))
+          hits.push(`${where.replace(ULID, "[record id]")}: ${why}`);
+      } else hits.push(`${where}: ${why}: ${m[0]}`);
+    }
   }
   for (const v of values) {
     if (valueRe(v).test(text))
@@ -263,6 +285,7 @@ export function scanRange(
   range: string | string[],
   root = repoRoot(),
   values = privateValues(root),
+  historicalUlids: ReadonlySet<string> = PUBLISHED_ULID_SHA256,
 ): string[] {
   const revs = Array.isArray(range) ? range : range.split(/\s+/).filter(Boolean);
   if (!revs.length) return [];
@@ -293,7 +316,15 @@ export function scanRange(
       else if (l.startsWith("+")) byFile.set(file, [...(byFile.get(file) ?? []), l]);
     }
     for (const [f, added] of byFile)
-      hits.push(...scanText(`${short} diff ${f}`, added.join("\n"), values, allowedSpans(root, f)));
+      hits.push(
+        ...scanText(
+          `${short} diff ${f}`,
+          added.join("\n"),
+          values,
+          allowedSpans(root, f),
+          historicalUlids,
+        ),
+      );
     for (const l of lines)
       if (l.startsWith("+++ b/") || l.startsWith("--- a/"))
         hits.push(...scanName(`${short} ${l.slice(6)}`, values));

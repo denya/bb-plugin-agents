@@ -101,7 +101,7 @@ import {
   sendQuestion,
 } from "./questionRoute.ts";
 import { newQuestionId, questionsToSettle, type ToSettle } from "./questions.ts";
-import { settleQueuedTells } from "./queuedTells.ts";
+import { queuedContentHash, settleQueuedTells } from "./queuedTells.ts";
 import { readOnlyCommand, readOnlyTool } from "./readOnlyCommand.ts";
 import { quoteOf, replyLine, turnOfKeys, turnWork, workOf } from "./reply.ts";
 import { isLive as requestLive } from "./requestLife.ts";
@@ -5701,7 +5701,14 @@ export class Runtime {
         const turns = task?.queuedTellTurns;
         if (!task || task.threadId !== row.threadId || !turns || !Object.hasOwn(turns, row.id))
           return;
-        if (kind === "dispatched") task.tellTurn = turns[row.id] ?? null;
+        if (kind === "dispatched") {
+          const saved = turns[row.id];
+          const hash = queuedContentHash(row.content);
+          task.tellTurn =
+            hash && saved && typeof saved === "object" && saved.contentHash === hash
+              ? saved.turn
+              : null;
+        }
         delete turns[row.id];
         if (!Object.keys(turns).length) delete task.queuedTellTurns;
         await this.store.saveTasks(info.slug);

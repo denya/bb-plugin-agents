@@ -489,8 +489,11 @@ export interface Task {
   turn?: string | null;
   /** User entry behind the latest delivered instruction; null clears the opening quote. */
   tellTurn?: string | null;
-  /** A future instruction is keyed by BB's queue id until it reaches the worker. */
-  queuedTellTurns?: Record<string, string | null>;
+  /** A future instruction is bound to the queued input; older records have only the entry id. */
+  queuedTellTurns?: Record<
+    string,
+    { turn: string | null; contentHash: string | null } | string | null
+  >;
   /** A run of a routine: quiet cards, its own wake line. */
   routine?: TaskRoutine;
   /** B-197: started in a routine run's turn; its wakes keep the routine origin. */

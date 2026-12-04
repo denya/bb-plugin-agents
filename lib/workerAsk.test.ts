@@ -39,12 +39,13 @@ const OUT = "movers-wa";
 async function world() {
   const sends: { threadId: string; text: string }[] = [];
   let queuedTell: string | null = null;
+  let queuedContent: unknown;
   const { rt } = await fakeRuntime({
     send: async (a: { threadId: string; input: { text?: string }[] }) => {
       sends.push({ threadId: a.threadId, text: a.input[0]?.text ?? "" });
-      return queuedTell
-        ? { delivery: "queued", queuedMessage: { id: queuedTell } }
-        : { delivery: "sent", messageSequence: 1 };
+      if (!queuedTell) return { delivery: "sent", messageSequence: 1 };
+      queuedContent = structuredClone(a.input);
+      return { delivery: "queued", queuedMessage: { id: queuedTell, content: queuedContent } };
     },
     queuedMessages: { list: async () => (queuedTell ? [{ id: queuedTell }] : []) },
     update: async () => ({}),
@@ -85,6 +86,7 @@ async function world() {
   return {
     rt,
     sends,
+    queuedInput: () => structuredClone(queuedContent),
     queueNextTell: (id: string | null) => {
       queuedTell = id;
     },
@@ -650,7 +652,7 @@ test("AGT-411: an agent follow-up clears the opening user quote in the next ask"
 });
 
 test("AGT-411: the worker quotes the user follow-up only after BB delivers it", async () => {
-  const { rt, queueNextTell } = await world();
+  const { rt, queueNextTell, queuedInput } = await world();
   const opening = "Use Sol for the first job.";
   const current = "Проверь, что карточка показывает свежий заголовок.";
   const task = worker(rt, DEV, { turn: await userTurn(rt.store, DEV, opening) });
@@ -671,7 +673,7 @@ test("AGT-411: the worker quotes the user follow-up only after BB delivers it", 
   await ask(rt, DEV, { agent: OUT, request: "Check delivery." }, { worker: task });
   expect(users(rt, OUT).at(-1)?.text).not.toContain(opening);
   expect(users(rt, OUT).at(-1)?.text).not.toContain(current);
-  rt.onQueueEvent("dispatched", { id: "queued-tell", threadId } as never);
+  rt.onQueueEvent("dispatched", { id: "queued-tell", threadId, content: queuedInput() } as never);
   await rt.store.run(DEV, async () => {});
   await ask(rt, DEV, { agent: SEC, request: "Review the current work." }, { worker: task });
   const reply = users(rt, SEC).at(-1) as UserEntry;
@@ -679,6 +681,64 @@ test("AGT-411: the worker quotes the user follow-up only after BB delivers it", 
   expect(reply.text).not.toContain(opening);
   startTurn(rt.store.require(SEC).agent.frontDesk, reply.id);
   expect(userSourceOfTurn(rt, SEC)?.text).toBe(current);
+});
+
+test("AGT-415: queue edits and unknown delivery clear the source; a schedule change keeps it", async () => {
+  const { rt, queueNextTell, queuedInput } = await world();
+  const task = worker(rt, DEV, { turn: await userTurn(rt.store, DEV, "Initial instruction.") });
+  const threadId = task.threadId as string;
+  rt.roles.set(threadId, { slug: DEV, role: "worker", ref: task.ref });
+
+  const enqueue = async (id: string, text: string) => {
+    queueNextTell(id);
+    const turn = await userTurn(rt.store, DEV, text);
+    await tellTask(rt, DEV, { ref: task.ref, message: text, mode: "queue" });
+    return turn;
+  };
+  const dispatch = async (row: {
+    id: string;
+    threadId: string;
+    content?: unknown;
+    updatedAt?: number;
+  }) => {
+    rt.onQueueEvent("dispatched", row as never);
+    await rt.store.run(DEV, async () => {});
+  };
+
+  const rescheduled = "Check the approved fixture.";
+  await enqueue("rescheduled", rescheduled);
+  const content = queuedInput() as Record<string, unknown>[];
+  await dispatch({
+    id: "rescheduled",
+    threadId,
+    updatedAt: Date.now() + 60_000,
+    content: content.map((item) => Object.fromEntries(Object.entries(item).reverse())),
+  });
+  expect(workUserSource(rt, DEV, task)?.user.text).toBe(rescheduled);
+
+  const edited = "Deploy the approved fixture.";
+  await enqueue("edited", edited);
+  await dispatch({
+    id: "edited",
+    threadId,
+    content: [{ type: "text", text: "Build the fixture locally.", mentions: [] }],
+  });
+  await ask(rt, DEV, { agent: SEC, request: "Review the local fixture." }, { worker: task });
+  const reply = users(rt, SEC).at(-1) as UserEntry;
+  expect(reply.text).not.toContain(edited);
+  expect(reply.text).not.toContain(rescheduled);
+  startTurn(rt.store.require(SEC).agent.frontDesk, reply.id);
+  expect(userSourceOfTurn(rt, SEC)).toBeNull();
+  expect(mayCheckApproval(rt, SEC)).toBe(false);
+
+  await enqueue("unverified", "Check the new fixture.");
+  await dispatch({ id: "unverified", threadId });
+  expect(workUserSource(rt, DEV, task)).toBeNull();
+
+  const legacyTurn = await enqueue("legacy", "Check the legacy fixture.");
+  task.queuedTellTurns = { legacy: legacyTurn };
+  await dispatch({ id: "legacy", threadId, content: queuedInput() });
+  expect(workUserSource(rt, DEV, task)).toBeNull();
 });
 
 test("AGT-411: a handoff keeps the delivered user context and drops it after an agent follow-up", async () => {
