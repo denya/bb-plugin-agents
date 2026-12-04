@@ -202,6 +202,46 @@ export function Composer({
 }) {
   const rpc = useRpc<typeof rpcContract>();
   const sdk = useSdk();
+  const workerProvider = workerModel.providerId;
+  const workerId = workerModel.model;
+  const [workerCatalogLabel, setWorkerCatalogLabel] = useState<{
+    hostId: string;
+    provider: string;
+    model: string;
+    label: string;
+  } | null>(null);
+  useEffect(() => {
+    if (!hostId || !workerProvider || !workerId) return;
+    let active = true;
+    sdk.providers
+      .models({ hostId, providerId: workerProvider, preferCached: true })
+      .then(({ models }) => {
+        if (!active) return;
+        const found = models.find((m) => m.model === workerId || m.id === workerId);
+        setWorkerCatalogLabel(
+          found
+            ? {
+                hostId,
+                provider: workerProvider,
+                model: workerId,
+                label: found.displayName || found.model,
+              }
+            : null,
+        );
+      })
+      .catch(() => {
+        if (active) setWorkerCatalogLabel(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [sdk, hostId, workerProvider, workerId]);
+  const workerLabel =
+    workerCatalogLabel?.hostId === hostId &&
+    workerCatalogLabel.provider === workerProvider &&
+    workerCatalogLabel.model === workerId
+      ? workerCatalogLabel.label
+      : modelName(workerId) || "BB picks";
   const [text, setText] = useState(() => loadDraft(slug).text);
   const [voice, setVoice] = useState(false);
   const [files, setFiles] = useState<Attachment[]>([]);
@@ -658,13 +698,13 @@ export function Composer({
               />
             </div>
           </div>
-          <div className="flex min-w-0 items-center gap-1 px-2 pb-2 pt-1">
+          <div className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-1 px-2 pb-2 pt-1">
             <button
               type="button"
               aria-label="Attach files"
               onClick={() => fileInput.current?.click()}
               disabled={!personalProjectId}
-              className="flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-state-hover hover:text-foreground pointer-coarse:size-10"
+              className="col-start-1 row-start-2 flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground sm:row-start-1 hover:bg-state-hover hover:text-foreground pointer-coarse:size-10"
             >
               <Icon name="Plus" className="size-4" />
             </button>
@@ -678,11 +718,11 @@ export function Composer({
                 e.target.value = "";
               }}
             />
-            <div className="flex min-w-0 flex-1 flex-col items-start gap-0.5 sm:flex-row sm:items-center sm:gap-2">
+            <div className="col-span-3 row-start-1 flex min-w-0 flex-col items-start gap-0.5 sm:col-span-1 sm:col-start-2 sm:flex-row sm:items-center sm:gap-2">
               <div className="flex w-full min-w-0 items-center gap-1 sm:w-auto">
                 <span className="shrink-0 text-xs text-muted-foreground">Front desk</span>
                 <fieldset
-                  className={`min-w-0 overflow-hidden rounded-md ${pick ? "bg-ring/10 ring-1 ring-ring" : ""}`}
+                  className={`min-w-0 flex-1 overflow-hidden rounded-md sm:flex-initial ${pick ? "bg-ring/10 ring-1 ring-ring" : ""}`}
                   onPointerDownCapture={(e) => {
                     if (e.isTrusted) pickerUsed.current = true;
                   }}
@@ -728,7 +768,7 @@ export function Composer({
                 ) : null}
               </div>
               <span className="min-w-0 break-words text-xs text-muted-foreground">
-                Workers: {modelName(workerModel.model) || "BB picks"}
+                Workers: {workerLabel}
               </span>
             </div>
             <button
@@ -748,7 +788,7 @@ export function Composer({
                 press();
               }}
               disabled={sendingVoice || !sendEnabled(sendState)}
-              className={`ml-auto flex size-8 shrink-0 items-center justify-center rounded-md bg-foreground text-background transition-colors hover:bg-foreground/90 pointer-coarse:size-10 ${sendingVoice ? "disabled:opacity-100" : "disabled:opacity-50"}`}
+              className={`col-start-3 row-start-2 ml-auto flex size-8 shrink-0 sm:row-start-1 items-center justify-center rounded-md bg-foreground text-background transition-colors hover:bg-foreground/90 pointer-coarse:size-10 ${sendingVoice ? "disabled:opacity-100" : "disabled:opacity-50"}`}
             >
               {sendingVoice ? (
                 <Icon name="Spinner" className="size-4 animate-spin" />
