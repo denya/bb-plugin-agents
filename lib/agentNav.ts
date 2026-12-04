@@ -6,6 +6,7 @@ export type PanelPart =
   | "starred"
   | "routines"
   | "settings"
+  | "about"
   | "memory"
   | "skills"
   | "threads";
@@ -24,6 +25,7 @@ export const PARTS: Record<PanelPart, PartInfo> = {
   // The files and links the agent made: its work, not a folder on disk.
   files: { label: "Artifacts", icon: "agents-artifacts", fallback: "File" },
   routines: { label: "Routines", icon: "agents-routines", fallback: "Clock" },
+  about: { label: "About", icon: "Info", fallback: "Info" },
   settings: { label: "Settings", icon: "Settings", fallback: "Settings" },
   memory: { label: "Memory", icon: "agents-memory", fallback: "ListTodo" },
   skills: { label: "Skills", icon: "Zap", fallback: "Zap" },
@@ -37,7 +39,13 @@ export const PARTS: Record<PanelPart, PartInfo> = {
 export const HEADER_PARTS: readonly PanelPart[] = ["starred", "files", "routines"];
 
 /** The ⋯ menu in the chat header: Threads, then Settings and its less-used sub-tabs. */
-export const MENU_PARTS: readonly PanelPart[] = ["threads", "settings", "memory", "skills"];
+export const MENU_PARTS: readonly PanelPart[] = [
+  "threads",
+  "settings",
+  "about",
+  "memory",
+  "skills",
+];
 
 /**
  * Top tabs of the Agent tab: the header buttons, Threads (the agent's matters
@@ -55,6 +63,7 @@ export const TOP_TABS: ReadonlyArray<{ id: TopTab; label: string }> = [
 /** Sub-tabs under Settings: the things looked at less often. */
 export const SETTINGS_TABS: ReadonlyArray<{ id: PanelPart; label: string }> = [
   { id: "settings", label: "General" },
+  { id: "about", label: "About" },
   { id: "memory", label: "Memory" },
   { id: "skills", label: "Skills" },
 ];
