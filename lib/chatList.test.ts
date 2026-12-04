@@ -1,6 +1,8 @@
-import { expect, test } from "bun:test";
+import { expect, setSystemTime, test } from "bun:test";
 import { fakeRuntime } from "./fakes.ts";
 import { chatList } from "./ops.ts";
+import { newAgentJson } from "./store.ts";
+import type { Task } from "./types.ts";
 
 test("chat.list opens a window around an old entry and reports what is beyond it", async () => {
   const { rt } = await fakeRuntime({});
@@ -16,4 +18,74 @@ test("chat.list opens a window around an old entry and reports what is beyond it
   const newest = chatList(rt, { slug: "s", limit: 6 });
   expect(newest.entries.some((e) => e.id === target)).toBe(false);
   expect(newest.hasMore).toBe(true);
+});
+
+test("an old timeout is hidden only when the card result and earlier completion are recorded", async () => {
+  const { rt } = await fakeRuntime({});
+  await rt.store.create(newAgentJson({ slug: "forge", name: "Forge" }), "");
+  const exchange = { id: "x_example", asker: "s", depth: 1, chain: ["s", "forge"] };
+  const started = Date.parse("2026-01-01T10:00:00Z");
+  const expired = started + 24 * 60 * 60_000;
+  const task = {
+    exchange,
+    boardCard: "AGT-310",
+    createdAt: new Date(started - 1000).toISOString(),
+    finishedAt: new Date(started).toISOString(),
+    state: "done",
+  } as Task;
+  rt.store.require("forge").tasks.tasks.push(task);
+  const user = {
+    kind: "user" as const,
+    replyTo: null,
+    attachments: [],
+    delivery: "sent" as const,
+    queuedMessageId: null,
+    messageSequence: null,
+    intentSeq: null,
+    stateRange: null,
+    historyFor: null,
+    tasksHash: null,
+  };
+  const sender = { kind: "agent" as const, slug: "forge", exchange };
+  const text = "Not done: «Review». «Forge» its work has run 24 h; the request is closed.";
+  try {
+    setSystemTime(started);
+    const result = await rt.store.append("s", {
+      ...user,
+      clientKey: "card-result",
+      text: "Card AGT-310: comment by «Forge», verdict ok. Look: bb tasks show AGT-310.",
+      sender: {
+        ...sender,
+        ping: "card:forge>s#AGT-310",
+        returnOf: { kind: "result", title: null },
+      },
+    });
+    if (!result) throw new Error("Missing card result");
+    setSystemTime(expired);
+    const notice = await rt.store.append("s", {
+      kind: "notice",
+      level: "info",
+      text,
+      eventKey: "x_example:returned",
+    });
+    const wake = await rt.store.append("s", {
+      ...user,
+      clientKey: "card-timeout",
+      text,
+      sender: { ...sender, returnOf: { kind: "returned", title: null } },
+    });
+    if (!notice || !wake) throw new Error("Missing historical return");
+    expect(chatList(rt, { slug: "s", limit: 1 }).entries.map((e) => e.id)).toEqual([result.id]);
+    expect(rt.store.view("s").map((e) => e.id)).toEqual([result.id, notice.id, wake.id]);
+
+    // A genuinely late completion must not erase the original timeout.
+    task.finishedAt = new Date(expired + 1000).toISOString();
+    expect(chatList(rt, { slug: "s", limit: 3 }).entries.map((e) => e.id)).toEqual([
+      result.id,
+      notice.id,
+      wake.id,
+    ]);
+  } finally {
+    setSystemTime();
+  }
 });
