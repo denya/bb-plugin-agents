@@ -82,10 +82,12 @@ test("previews show task metadata and progress without internal IDs or comment t
       status: "todo",
       priority: "high",
       description:
-        "P1, after AGT-388. **Spec in force: SPEC v1 01M90994T91343ECVMVPXW5DDA** (DECISION 01M9094427K12X6XA19WTFX9P5; user's words: REQUEST 01M90943WCYC1ZGJ5BYN03DGRF).\nArea ≤ 10 s (`bun run test:<area>`, `test:changed`), budget.",
+        "P1, after AGT-388. **Spec in force: SPEC v1 01M90994T91343ECVMVPXW5DDA** (DECISION 01M9094427K12X6XA19WTFX9P5; user's words: REQUEST 01M90943WCYC1ZGJ5BYN03DGRF).\nArea ≤ 10 s (`bun run test:<area>`, `test:changed`), budget.\nPreserve the visible goal (REQUEST 01M90943WCYC1ZGJ5BYN03DGRF) after the edit.",
     },
     labels: [],
     subtasks: [],
   });
-  expect(live?.description).toBe("P1, after AGT-388.\nArea ≤ 10 s, budget.");
+  expect(live?.description).toBe(
+    "P1, after AGT-388.\nArea ≤ 10 s, budget.\nPreserve the visible goal after the edit.",
+  );
 });
