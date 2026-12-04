@@ -8,13 +8,18 @@
 // outside git; the same check runs in the pre-commit, commit-msg and pre-push
 // hooks (.githooks, `bun run hooks`).
 
-import { expect, test } from "bun:test";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   allowedSpans,
-  denylistFiles,
+  identityAllowed,
   publicFiles,
+  REPORT_FILE,
+  repoRoot,
+  scanHistory,
   scanText,
   scanTree,
 } from "../scripts/privacy-guard.ts";
@@ -22,8 +27,54 @@ import {
 const root = join(import.meta.dir, "..");
 const read = (p: string) => readFileSync(join(root, p), "utf8");
 
-test("public files hold no owner data", () => {
-  expect(scanTree(root)).toEqual([]);
+let fixtureHome: string;
+let repo: string;
+const gitEnv = {
+  ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_"))),
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_CONFIG_NOSYSTEM: "1",
+};
+const git = (cwd: string, ...args: string[]) =>
+  execFileSync("git", args, { cwd, encoding: "utf8", env: gitEnv });
+
+beforeAll(() => {
+  fixtureHome = mkdtempSync(join(tmpdir(), "guard-test-"));
+  repo = join(fixtureHome, "checkout");
+  git(fixtureHome, "init", "-q", repo);
+  repo = repoRoot(repo);
+  writeFileSync(join(repo, "package.json"), "{}");
+  writeFileSync(join(repo, ".gitignore"), "private.tmp\n");
+  writeFileSync(join(repo, "README.md"), "# Safe fixture\n");
+  writeFileSync(join(repo, "private.tmp"), "example-laptop");
+  git(repo, "add", "package.json", ".gitignore", "README.md");
+});
+afterAll(() => rmSync(fixtureHome, { recursive: true, force: true }));
+
+test("the tree guard scans tracked and unignored files, including file names", () => {
+  const denylist = join(fixtureHome, "fixture-denylist");
+  writeFileSync(denylist, "\n# fixture entry\nexample-laptop\n");
+  const previous = {
+    HOME: process.env.HOME,
+    BB_AGENTS_PRIVATE_DENYLIST: process.env.BB_AGENTS_PRIVATE_DENYLIST,
+  };
+  const name = "example-laptop.md";
+  const path = join(repo, name);
+  try {
+    process.env.HOME = fixtureHome;
+    process.env.BB_AGENTS_PRIVATE_DENYLIST = denylist;
+    expect(scanTree(repo)).toEqual([]);
+    writeFileSync(path, "example-laptop");
+    expect(scanTree(repo)).toEqual([
+      `${name} (file name): a private value (14 chars)`,
+      `${name}: a private value (14 chars)`,
+    ]);
+  } finally {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    rmSync(path, { force: true });
+  }
 });
 
 test("the guard catches tailnet addresses, home paths and denylisted values", () => {
@@ -59,35 +110,36 @@ test("the guard catches tailnet addresses, home paths and denylisted values", ()
   expect(scan(`thread ${"thr"}_ab12cd34ef`)).toHaveLength(1);
 });
 
-test("the guard fails closed in the hooks without a denylist, and checks file names", async () => {
-  const { spawnSync } = await import("node:child_process");
-  const { mkdtemp, writeFile } = await import("node:fs/promises");
-  const { tmpdir } = await import("node:os");
-  const home = await mkdtemp(join(tmpdir(), "guard-home-"));
+test("the guard fails closed without a denylist and refuses invalid modes", () => {
   const guard = join(root, "scripts", "privacy-guard.ts");
-  const run = (env: Record<string, string>, ...args: string[]) =>
-    spawnSync("bun", [guard, ...args], {
+  // Launch Bun from the source directory to avoid slow launches from the system temp directory.
+  const run = (denylist: string, ...args: string[]) =>
+    spawnSync(process.execPath, [guard, ...args], {
       cwd: root,
+      env: {
+        ...gitEnv,
+        GIT_DIR: join(repo, ".git"),
+        GIT_WORK_TREE: repo,
+        HOME: fixtureHome,
+        BB_AGENTS_PRIVATE_DENYLIST: denylist,
+      },
       encoding: "utf8",
-      env: { ...process.env, HOME: home, BB_AGENTS_PRIVATE_DENYLIST: "", ...env },
     });
-  // No denylist anywhere (a worktree of this repo may still have a .private-denylist in
-  // the main checkout: only assert when none is found).
-  const prev = process.env.HOME;
-  process.env.HOME = home;
-  const none = denylistFiles(root).length === 0;
-  process.env.HOME = prev;
-  if (none) expect(run({}, "--staged").status).toBe(1);
-  // A named list that does not exist: refused in every mode.
-  expect(run({ BB_AGENTS_PRIVATE_DENYLIST: join(home, "missing") }, "--staged").status).toBe(1);
-  // An empty list is a deliberate «no private values».
-  await writeFile(join(home, "empty"), "");
-  expect(run({ BB_AGENTS_PRIVATE_DENYLIST: join(home, "empty") }, "--staged").status).toBe(0);
-  // A bad mode or a mode without its argument is an error, not a tree scan.
-  expect(run({ BB_AGENTS_PRIVATE_DENYLIST: join(home, "empty") }, "--nope").status).toBe(2);
-  expect(run({ BB_AGENTS_PRIVATE_DENYLIST: join(home, "empty") }, "--range").status).toBe(2);
+  const empty = join(fixtureHome, "empty");
+  writeFileSync(empty, "");
+  const absent = run("", "--staged");
+  const missing = run(join(fixtureHome, "missing"), "--staged");
+  expect(absent.status).toBe(1);
+  expect(absent.stderr).toContain("no local denylist");
+  expect(missing.status).toBe(1);
+  expect(missing.stderr).toContain("names a missing file");
+  expect(run(empty, "--staged").status).toBe(0);
+  expect(run(empty, "--nope").status).toBe(2);
+  expect(run(empty, "--range").status).toBe(2);
+});
+
+test("report file names are refused and public reference documents are allowed", () => {
   // Reports under docs/ (reviews, audits, ensembles, dated notes) are refused by name.
-  const { REPORT_FILE } = await import("../scripts/privacy-guard.ts");
   for (const f of [
     "docs/review-2026-01-15.md",
     "docs/token-audit-2026-01-15.md",
@@ -98,17 +150,7 @@ test("the guard fails closed in the hooks without a denylist, and checks file na
     expect(REPORT_FILE.test(f)).toBe(true);
   for (const f of ["docs/REVIEW-PRINCIPLES.md", "docs/REFERENCE.md", "docs/PRINCIPLES.md"])
     expect(REPORT_FILE.test(f)).toBe(false);
-  // File names: a private value in a path is a hit.
-  expect(
-    scanText(
-      "docs/example-laptop.md (file name)",
-      "docs/example-laptop.md",
-      ["example-laptop"],
-      [],
-    ),
-  ).toHaveLength(1);
-  // Several guard runs in child processes: slow under a loaded full run.
-}, 60_000);
+});
 
 test("the guard catches ids, emails, phones, JIDs, chat ids, LAN addresses and op:// refs", () => {
   // Built from parts so this file itself passes the tree scan.
@@ -136,42 +178,58 @@ test("the guard catches ids, emails, phones, JIDs, chat ids, LAN addresses and o
   expect(scanText("f", "open the acme vault", ["exact:Acme Vault"], [])).toEqual([]);
 });
 
-test("history mode refuses a non-noreply identity and reads tags and ref names", async () => {
-  const { scanHistory } = await import("../scripts/privacy-guard.ts");
-  const { mkdtemp } = await import("node:fs/promises");
-  const { tmpdir } = await import("node:os");
-  const { execFileSync } = await import("node:child_process");
-  const dir = await mkdtemp(join(tmpdir(), "guard-hist-"));
-  const g = (...a: string[]) => execFileSync("git", a, { cwd: dir, encoding: "utf8" });
-  g("init", "-q");
-  const { writeFileSync } = await import("node:fs");
+test("history mode rejects private identities, messages, file contents and ref names", () => {
+  const dir = join(fixtureHome, "history");
+  git(fixtureHome, "init", "-q", dir);
   writeFileSync(join(dir, "package.json"), "{}");
-  g("add", ".");
+  writeFileSync(join(dir, "fixture.txt"), "example-laptop");
+  git(dir, "add", ".");
+  const run = (mail: string, ...args: string[]) =>
+    git(dir, "-c", "user.name=A", "-c", `user.email=${mail}`, ...args);
   const mail = ["someone", "example.net"].join("@");
-  g("-c", "user.name=A", "-c", `user.email=${mail}`, "commit", "-qm", "one");
-  g("-c", "user.name=A", "-c", `user.email=${mail}`, "tag", "-a", "v1", "-m", "tag msg");
-  const hits = scanHistory(["HEAD", "refs/tags/v1"], dir, []);
-  expect(hits.some((h) => h.includes("author: not a noreply"))).toBe(true);
-  expect(hits.some((h) => h.includes("tagger: not a noreply"))).toBe(true);
-  const ok = ["572768+u", "users.noreply.github.com"].join("@");
-  g(
-    "-c",
-    "user.name=A",
-    "-c",
-    `user.email=${ok}`,
-    "commit",
-    "-q",
-    "--allow-empty",
-    "-m",
-    "Cmd two (a message that starts with C)",
+  run(mail, "commit", "-qm", "example-laptop commit message");
+  run(mail, "tag", "-a", "v1", "-m", "example-laptop tag message");
+
+  const ref = ["bb/x-thr", "ab12cd34ef"].join("_");
+  const values = ["example-laptop"];
+  const hits = scanHistory(["HEAD", "refs/tags/v1", ref, `--name=${ref}`], dir, values);
+  const commit = git(dir, "rev-parse", "--short=7", "HEAD").trim();
+  expect(hits).toEqual(
+    expect.arrayContaining([
+      `${commit} author: not a noreply address`,
+      `${commit} committer: not a noreply address`,
+      "tag refs/tags/v1 tagger: not a noreply address",
+      `${commit} message: a private value (14 chars)`,
+      `${commit} diff fixture.txt: a private value (14 chars)`,
+      "tag refs/tags/v1 message: a private value (14 chars)",
+      `ref ${ref}: a BB thread id in a ref name`,
+      `remote ref ${ref}: a BB thread id in a ref name`,
+    ]),
   );
-  expect(scanHistory(["HEAD~1..HEAD"], dir, [])).toEqual([]);
-  expect(scanHistory([["bb/x-thr", "ab12cd34ef"].join("_")], dir, []).length).toBeGreaterThan(0);
+
+  const ok = ["572768+u", "users.noreply.github.com"].join("@");
+  run(ok, "commit", "-q", "--allow-empty", "-m", "Cmd two (a message that starts with C)");
+  expect(scanHistory(["HEAD~1..HEAD"], dir, values)).toEqual([]);
 });
 
 test("prompts, skills, code and docs use they, not he/his/him, for the user", () => {
-  const promptFiles = publicFiles().filter(
-    (f) => /\.(ts|tsx|md)$/.test(f) && f !== "lib/release.test.ts",
+  // A source archive has no index. Use the fixture Git metadata to honor its ignore files.
+  const files = existsSync(join(root, ".git"))
+    ? publicFiles(root)
+    : git(
+        root,
+        "--git-dir",
+        join(repo, ".git"),
+        "--work-tree",
+        root,
+        "ls-files",
+        "-z",
+        "--cached",
+        "--others",
+        "--exclude-standard",
+      ).split("\0");
+  const promptFiles = files.filter(
+    (f) => /\.(ts|tsx|md)$/.test(f) && f !== "lib/release.test.ts" && existsSync(join(root, f)),
   );
   const hits: string[] = [];
   for (const f of promptFiles) {
@@ -256,8 +314,7 @@ test("PLUGIN_OVERVIEW.md follows the overview rules", () => {
   for (const m of text.matchAll(/\]\(([^)]+)\)/g)) expect(m[1]).toMatch(/^https:\/\//);
 });
 
-test("D-001: the owner's identity (by hash) and dotless placeholders pass; other addresses do not", async () => {
-  const { identityAllowed } = await import("../scripts/privacy-guard.ts");
+test("D-001: the owner's identity (by hash) and dotless placeholders pass; other addresses do not", () => {
   expect(identityAllowed(`A <${["572768+u", "users.noreply.github.com"].join("@")}>`)).toBe(true);
   expect(identityAllowed("w <x@x>")).toBe(true);
   expect(identityAllowed(`A <${["someone", "example.net"].join("@")}>`)).toBe(false);

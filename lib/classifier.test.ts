@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, setSystemTime, spyOn, test } f
 import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { mock } from "node:test";
 import { defineCli } from "@get-bb/plugin-sdk";
 import { batchKey, classifierPrompt, parseDecision, splitBatch } from "./classifier.ts";
 import { moreCommands, userApprovedChange } from "./cliMore.ts";
@@ -603,8 +604,7 @@ test("stream wake checks an inbox after the burst, with no reads on idle ticks",
   const initial = (await w.probe()).lastProbeAt;
   await sweepProbes(w.rt, T0, true);
   expect((await w.probe()).lastProbeAt).toBe(initial);
-  setSystemTime();
-  const later = Date.now();
+  const later = T0 + MINUTE;
   await pushInbox(
     w.rt.store.root,
     "forms",
@@ -614,11 +614,28 @@ test("stream wake checks an inbox after the burst, with no reads on idle ticks",
   await sweepProbes(w.rt, later, true);
   expect(w.calls).toHaveLength(0);
   expect((await w.probe()).lastProbeAt).toBe(initial);
-  probeSourceChanged(w.rt, "inbox", "forms");
-  for (let i = 0; i < 80 && !w.runs().length; i++) await Bun.sleep(100);
-  expect(w.calls).toHaveLength(1);
-  expect(w.runs()).toHaveLength(1);
-}, 10_000);
+  const checks = spyOn(w.rt.store, "run");
+  mock.timers.enable({ apis: ["Date", "setTimeout"], now: later });
+  try {
+    probeSourceChanged(w.rt, "inbox", "forms");
+    mock.timers.tick(0);
+    expect(checks).toHaveBeenCalledTimes(1);
+    await checks.mock.results[0]?.value;
+    expect((await w.probe()).last?.checkAt).toBe(new Date(later).toISOString());
+    mock.timers.tick(4_999);
+    expect(checks).toHaveBeenCalledTimes(1);
+    expect(w.calls).toHaveLength(0);
+    expect(w.runs()).toHaveLength(0);
+    mock.timers.tick(1);
+    expect(checks).toHaveBeenCalledTimes(2);
+    await checks.mock.results[1]?.value;
+    expect(w.calls).toHaveLength(1);
+    expect(w.runs()).toHaveLength(1);
+  } finally {
+    mock.timers.reset();
+    checks.mockRestore();
+  }
+});
 
 test("approved Jev is a fallback, while approval of only OpenAI cannot send text to Jev", async () => {
   const w = await setup();

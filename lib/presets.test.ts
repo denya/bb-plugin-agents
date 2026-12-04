@@ -2,13 +2,21 @@
 // plugin expert, the plugin's own source folder.
 
 import { describe, expect, test } from "bun:test";
-import { mkdir, mkdtemp } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { rpcContract } from "../contract.ts";
 import { fakeRuntime } from "./fakes.ts";
 import { createAgent } from "./ops.ts";
-import { isOwnCheckout, pluginSourceDir } from "./presets.ts";
+import { isOwnCheckout } from "./presets.ts";
+
+async function sourceFixture(root: string) {
+  await mkdir(join(root, "lib"), { recursive: true });
+  await mkdir(join(root, ".git"));
+  await writeFile(join(root, "server.ts"), "");
+  await writeFile(join(root, "package.json"), "{}");
+  return pathToFileURL(join(root, "lib", "presets.ts")).href;
+}
 
 describe("presets", () => {
   test("the page's preset request passes the contract; a blank name without a preset does not", () => {
@@ -29,35 +37,24 @@ describe("presets", () => {
   });
 
   test("the plugin expert starts bound to the plugin source with its instructions", async () => {
-    const { rt } = await fakeRuntime({});
-    const made = await createAgent(rt, {
-      name: "",
-      role: "",
-      bindings: [],
-      preset: "plugin-expert",
-    });
+    const { rt, root } = await fakeRuntime({});
+    expect(isOwnCheckout(root)).toBe(false);
+    const source = join(root, "checkout");
+    const from = await sourceFixture(source);
+    const input = { name: "", role: "", bindings: [], preset: "plugin-expert" };
+    const made = await createAgent(rt, input, from);
     const agent = rt.store.require(made.slug).agent;
     expect(agent.name).toBe("Manetes");
     expect(agent.avatar).toEqual({ kind: "emoji", value: "🛠️" });
-    const source = pluginSourceDir();
-    expect(source).not.toBeNull();
-    expect(agent.bindings.map((b) => b.path)).toEqual([source ?? ""]);
+    expect(agent.bindings.map((b) => b.path)).toEqual([source]);
     expect(await rt.store.readFileText(made.slug, "identity")).toContain(
       "developer of this Front Desk",
     );
-  });
 
-  test("a folder in BB's plugin cache is not the user's checkout", async () => {
-    const home = await mkdtemp(join(tmpdir(), "agents-cache-"));
-    const cached = join(home, ".bb", "plugins", "cache", "git", "github.com", "o", "r");
-    const own = join(home, "code", "r");
-    await mkdir(join(cached, ".git"), { recursive: true });
-    await mkdir(join(own, ".git"), { recursive: true });
-    expect(isOwnCheckout(cached)).toBe(false);
-    expect(isOwnCheckout(own)).toBe(true);
-    expect(isOwnCheckout("/nonexistent/checkout")).toBe(false);
-    const source = pluginSourceDir();
-    if (source) expect(isOwnCheckout(source)).toBe(true);
+    const cache = join(root, ".bb", "plugins", "cache", "git", "github.com", "o", "r");
+    const cachedFrom = await sourceFixture(cache);
+    const cached = await createAgent(rt, input, cachedFrom);
+    expect(rt.store.require(cached.slug).agent.bindings).toEqual([]);
   });
 
   test("a typed name and role win over the preset's", async () => {

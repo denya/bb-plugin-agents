@@ -125,3 +125,14 @@ A demo with made-up agents: [demo/README.md](demo/README.md).
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+
+## Tests
+
+- `bun run check` runs lint, typecheck, privacy and the full test suite once.
+- `bun run test:area` lists the suites. Run one with `bun run test:probes`, `bun run test:ui`, or another listed name.
+- `bun run test:changed` uses Bun's Git dependency filter. It selects affected tests from changes against HEAD. For a branch baseline, run `bun test lib --parallel --changed=origin/main`.
+- `bun run test:e2e` exercises user, front-desk, worker and handoff flows through the plugin with a simulated BB SDK. `bun run test:voice-host` checks the installed BB voice-control contract when its app bundle is available.
+- `bun run test:repeat` repeats the suite to investigate flaky cases. `bun run ci` runs the same full gate as GitHub Actions and pre-push, including the privacy history scan and a clean build.
+
+Add a test to its feature suite when it proves behavior that existing tests miss. Prefer observable effects and controllable time. Consolidate overlapping cases before raising the budget in `scripts/test-budget.ts`, and record why the extra coverage is needed.

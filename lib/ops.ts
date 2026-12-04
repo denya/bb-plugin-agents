@@ -203,6 +203,7 @@ export async function createAgent(
     sectionId?: string | null;
     preset?: string | null;
   },
+  pluginSourceFrom?: string,
 ): Promise<AgentSummary> {
   const preset = input.preset ? findPreset(input.preset) : undefined;
   if (input.preset && !preset) throw new Error(`No preset "${input.preset}".`);
@@ -212,7 +213,7 @@ export async function createAgent(
   for (let i = 2; rt.store.taken(slug); i++) slug = `${slugify(name)}-${i}`;
   rt.store.reserved.add(slug);
   try {
-    return await createReserved(rt, input, preset, name, slug);
+    return await createReserved(rt, input, preset, name, slug, pluginSourceFrom);
   } finally {
     rt.store.reserved.delete(slug);
   }
@@ -224,11 +225,12 @@ async function createReserved(
   preset: ReturnType<typeof findPreset>,
   name: string,
   slug: string,
+  pluginSourceFrom?: string,
 ): Promise<AgentSummary> {
   const role = input.role.trim() || preset?.identity.trim() || "";
   const identity = role ? `${role}\n` : "";
   const bindings = input.bindings.map((b) => ({ ...b, note: b.note ?? "" }));
-  const found = preset?.bindPluginSource ? pluginSourceDir() : null;
+  const found = preset?.bindPluginSource ? pluginSourceDir(pluginSourceFrom) : null;
   const source = found && isOwnCheckout(found) ? found : null;
   if (source && !bindings.some((b) => b.path === source))
     bindings.push({ path: source, note: "The plugin's source checkout" });
