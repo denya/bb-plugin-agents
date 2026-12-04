@@ -13,6 +13,12 @@ The version reached v0.9.x through four feature releases under the earlier minor
 | v0.8.0 | 22:24:54 | Token usage grouped by agent and circle (AGT-239–241) |
 | v0.9.0 | 22:39:35 | Monthly metrics rotation (AGT-242) |
 
+## 0.9.7 — 2026-12-04
+
+- Worker requests and handoffs quote the user's words behind the latest delivered instruction. An agent's follow-up clears the quote (AGT-411).
+
+- Task cards omit dangling comment references, and a quoted reply shows a task mention as its key and title (AGT-393).
+
 ## 0.9.6 — 2026-12-04
 
 - Messenger probes persist pending events, batch follow-up messages, and detect Telegram edits when a new archive snapshot arrives. Probe status shows the decision API and model (AGT-405).
