@@ -430,6 +430,7 @@ function AgentsPageBody({ subPath }: { subPath: string }) {
       personalProjectId={data?.personalProjectId ?? null}
       hostId={data?.primaryHostId ?? null}
       defaultModel={agent.defaultModel}
+      workerModel={agent.workerModel}
       keptPick={agent.pick}
       onOpenFiles={() => {
         setPanelPart(agent.slug, "files");

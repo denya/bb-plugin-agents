@@ -448,7 +448,7 @@ function UserMessage({
         ) : null}
         <span className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
           {starred ? <StarMark entryId={entry.id} /> : null}
-          {entry.pick ? <span>{entry.pick.label}</span> : null}
+          {entry.pick ? <span>Front desk: {entry.pick.label}</span> : null}
           {entry.delivery === "pending" && Date.now() - Date.parse(entry.ts) < 15 * 60_000 ? (
             <span>sending…</span>
           ) : null}
@@ -861,6 +861,7 @@ function QuestionLine({ entry, onOpen }: { entry: TaskEntry; onOpen: () => void 
         <Icon name={entry.settled ? "Check" : "MessageSquare"} className="size-3.5 shrink-0" />
         <span className="min-w-0 max-w-full truncate font-medium">{entry.title}</span>
         <span className="min-w-0">· {label}</span>
+        {entry.model ? <span className="break-all">· Worker: {entry.model}</span> : null}
         <span className="ml-auto flex shrink-0 gap-0.5">
           {entry.text ? (
             <button
@@ -977,7 +978,7 @@ function StatusLine({
     : entry.event === "queued"
       ? "waiting for a free slot"
       : entry.event === "started"
-        ? `working${task?.modelLabel ? ` · ${task.modelLabel}` : ""}${task?.startedAt ? ` · ${elapsed(task.startedAt, now)}` : ""}${
+        ? `working${task?.startedAt ? ` · ${elapsed(task.startedAt, now)}` : ""}${
             task?.queued?.count ? ` · ${queuedLabel(task.queued.count)}` : ""
           }`
         : entry.event === "stopped"
@@ -1015,6 +1016,9 @@ function StatusLine({
         <span className="min-w-0 break-words">
           <span className="font-medium">{entry.title}</span>{" "}
           <span className={quiet ? "text-warning-text" : undefined}>· {phaseLabel}</span>
+          {entry.model || task?.modelLabel ? (
+            <span> · Worker: {entry.model || task?.modelLabel}</span>
+          ) : null}
         </span>
         <span className="ml-auto flex shrink-0 gap-0.5">
           {running ? (
@@ -1096,12 +1100,13 @@ function RunningBar({
             />
             <span className="min-w-0 break-words">
               <span className="font-medium text-foreground">{i.title}</span>
+              {i.modelLabel ? ` · Worker: ${i.modelLabel}` : ""}
               {" · "}
               <span className={quiet ? "text-warning-text" : undefined}>
                 {i.state === "queued"
                   ? "waiting for a free slot"
                   : (activity?.label ??
-                    `${i.modelLabel}${i.startedAt ? ` · ${elapsed(i.startedAt, now)}` : ""}`)}
+                    `working${i.startedAt ? ` · ${elapsed(i.startedAt, now)}` : ""}`)}
               </span>
               {i.queued > 0 ? (
                 <span className="text-warning-text"> · {queuedLabel(i.queued)}</span>
@@ -1155,6 +1160,9 @@ function CardAsk({
         <span className="min-w-0 flex-1 break-words">
           {entry.text ?? entry.title}
           <span className="whitespace-nowrap"> · {outcome ? outcomeLabel(outcome) : "closed"}</span>
+          {entry.model || task?.modelLabel ? (
+            <span> · Worker: {entry.model || task?.modelLabel}</span>
+          ) : null}
         </span>
         {threadId ? (
           <button
@@ -1178,7 +1186,10 @@ function CardAsk({
         <Icon name="AlertCircle" className="mt-0.5 size-4 shrink-0 text-warning-text" />
         <div className="min-w-0 flex-1">
           <p className="break-words text-sm text-foreground">{entry.text ?? entry.title}</p>
-          <p className="truncate text-xs text-muted-foreground">{entry.title}</p>
+          <p className="break-words text-xs text-muted-foreground">
+            {entry.title}
+            {entry.model || task?.modelLabel ? ` · Worker: ${entry.model || task?.modelLabel}` : ""}
+          </p>
         </div>
         <span className="flex shrink-0 flex-wrap justify-end gap-0.5">
           {threadId ? (
@@ -1465,6 +1476,7 @@ export function AgentChat({
   personalProjectId,
   hostId,
   defaultModel,
+  workerModel,
   keptPick,
   onOpenFiles,
 }: {
@@ -1473,6 +1485,7 @@ export function AgentChat({
   personalProjectId: string | null;
   hostId: string | null;
   defaultModel: ModelValue;
+  workerModel: ModelValue;
   /** The composer's pick kept for the agent; null: the default model. */
   keptPick: ModelValue | null;
   onOpenFiles: () => void;
@@ -2710,7 +2723,7 @@ export function AgentChat({
           onStar={() => star(e.id)}
           unread={isUnread}
           onReply={() => replyTo(e)}
-          caption={starred.has(`e:${e.id}`) ? <span>{agentName}</span> : undefined}
+          caption={<span>Front desk</span>}
         />,
       );
     } else if (e.kind === "task" && e.cardId) {
@@ -2782,7 +2795,9 @@ export function AgentChat({
           </div>
         ) : (
           <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-muted-foreground">
-            {e.model ? <span className="whitespace-nowrap">{e.model}</span> : null}
+            {e.model || task?.modelLabel ? (
+              <span className="break-all">Worker: {e.model || task?.modelLabel}</span>
+            ) : null}
             {task?.matter ? (
               // B-176: a long matter title is cut, never broken inside the other items.
               <span className="min-w-0 max-w-full truncate" title={task.matter.title}>
@@ -3246,6 +3261,7 @@ export function AgentChat({
             personalProjectId={personalProjectId}
             hostId={hostId}
             defaultModel={defaultModel}
+            workerModel={workerModel}
             keptPick={keptPick}
             reply={reply}
             setReply={setReply}

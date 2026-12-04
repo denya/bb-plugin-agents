@@ -4,6 +4,7 @@ import { ProviderModelPicker } from "../ui/ProviderModelPicker.tsx";
 import { fakeRuntime } from "./fakes.ts";
 import { createAgent, setAgentPick, summarize, updateAgent } from "./ops.ts";
 import { Store } from "./store.ts";
+import { startTask } from "./tasks.ts";
 import type { ModelPick, UserEntry } from "./types.ts";
 
 const SOL: ModelPick = {
@@ -22,7 +23,7 @@ const catalog = async ({ providerId }: { providerId: string }) => ({
             model: "gpt-6.2-sol",
             displayName: "GPT-6.2-Sol",
             isDefault: true,
-            supportedReasoningEfforts: [{ reasoningEffort: "high" }],
+            supportedReasoningEfforts: [{ reasoningEffort: "high" }, { reasoningEffort: "medium" }],
           },
         ]
       : [
@@ -35,6 +36,51 @@ const catalog = async ({ providerId }: { providerId: string }) => ({
           },
         ],
   modelLoadError: null,
+});
+
+test("the composer sends to the Opus desk and delegated work runs on the configured Sol worker", async () => {
+  const { rt, sends, spawns, say } = await setup();
+  const pick = { providerId: "claude-code", model: "claude-opus-5-5", reasoningLevel: "medium" };
+  await setAgentPick(rt, "s", pick);
+  const updated = await updateAgent(rt, {
+    slug: "s",
+    workerModel: { provider: "codex", model: "gpt-6.2-sol", reasoning: "medium" },
+  });
+  expect(updated.pick).toEqual(pick);
+  expect((await setAgentPick(rt, "s", pick)).workerModel).toEqual({
+    providerId: "codex",
+    model: "gpt-6.2-sol",
+    reasoningLevel: "medium",
+  });
+  await say(1);
+  expect(sends[0]).toMatchObject({ threadId: "thr_fd", model: "claude-opus-5-5" });
+  expect(JSON.stringify(sends[0]?.input)).toContain(
+    "Front-desk model chosen by the user: Opus 5.5",
+  );
+  expect(JSON.stringify(sends[0]?.input)).toContain("Workers use their own model settings");
+  const task = {
+    title: "Draft",
+    brief: "Write a draft.",
+    kind: "text" as const,
+    where: { mode: "scratch" as const },
+  };
+  await startTask(rt, "s", task);
+  const sol = rt.store.require("s").tasks.tasks.at(-1);
+  expect(sol).toMatchObject({ provider: "codex", model: "gpt-6.2-sol", modelSource: "agent" });
+  expect(sol?.pick).toBeUndefined();
+  expect(spawns[0]).toMatchObject({ providerId: "codex", model: "gpt-6.2-sol" });
+  await startTask(rt, "s", {
+    ...task,
+    title: "Explicit draft",
+    provider: "claude-code",
+    model: "claude-opus-5-5",
+  });
+  expect(rt.store.require("s").tasks.tasks.at(-1)).toMatchObject({
+    provider: "claude-code",
+    model: "claude-opus-5-5",
+    modelSource: "explicit",
+  });
+  expect(spawns[1]).toMatchObject({ providerId: "claude-code", model: "claude-opus-5-5" });
 });
 
 const key = (n: number) => `ck_${String(n).padStart(16, "0")}`;
@@ -50,6 +96,9 @@ async function setup() {
         status: "idle",
         queuedMessageCount: 0,
       }),
+      queuedMessages: { list: async () => [] },
+      interactions: { list: async () => [] },
+      clearContext: async () => ({}),
       send: async (a: Record<string, unknown>) => {
         sends.push(a);
         return { ok: true, delivery: "sent", messageSequence: sends.length };

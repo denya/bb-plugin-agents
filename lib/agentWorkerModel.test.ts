@@ -1,5 +1,5 @@
 // AGT-310: each agent has a worker model of its own. Order for a worker task:
-// the user's turn pick › an explicit model › the routing row for the kind ›
+// an explicit model › the routing row for the kind ›
 // the agent's worker model › the plugin default › BB picks. A model that cannot
 // run code steps down for code work with a visible line.
 import { expect, test } from "bun:test";
@@ -148,7 +148,7 @@ test("3: an explicit model in the call beats the agent's worker model", async ()
   expect(last(rt)).toMatchObject({ model: "claude-fable-5-2", modelSource: "explicit" });
 });
 
-test("4: the user's turn pick beats an explicit model and the agent's worker model", async () => {
+test("4: an explicit worker model wins even when the desk has a pick", async () => {
   const { rt } = await world();
   await turnFrom(rt, { kind: "user" });
   rt.store.require("sec").agent.frontDesk.turnPick = {
@@ -158,7 +158,7 @@ test("4: the user's turn pick beats an explicit model and the agent's worker mod
     label: "gpt-x",
   } as never;
   await startTask(rt, "sec", { ...judge, provider: "claude-code", model: "claude-fable-5-2" });
-  expect(last(rt)).toMatchObject({ model: "gpt-x", reasoning: "low", modelSource: "pick" });
+  expect(last(rt)).toMatchObject({ model: "claude-fable-5-2", modelSource: "explicit" });
 });
 
 test("5: an ensemble seat (strictModel) with its model and no pick keeps the seat's model", async () => {
@@ -388,6 +388,8 @@ test("13: the seed names the agent's worker model, or the plugin default when un
     bindings: [],
     projectName: () => null,
   });
+  expect(bare).toContain("sets the front desk only");
+  expect(bare).not.toContain("state line beats the rules");
   expect(bare).not.toContain("Your workers run on");
 });
 

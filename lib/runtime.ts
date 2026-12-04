@@ -2290,8 +2290,7 @@ export class Runtime {
       return;
     }
     await this.resetIfDirty(slug);
-    // A wake's turn follows the pick its task was started under.
-    const pick = task.pick ?? null;
+    const pick = this.store.require(slug).agent.pick ?? null;
     await this.beginTurn(slug, key, pick);
     // Every open question of the work rides on this wake (plan step 3).
     this.claimQuestions(slug, key);

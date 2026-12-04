@@ -422,7 +422,7 @@ export interface Task {
   /** B-168: the lasting matter this work is about; never pruned while open. */
   matter?: TaskMatter;
   wakeDelivery: WakeDelivery | null;
-  /** The pick the task was started under (also for image tasks). */
+  /** Legacy desk pick that was applied when this task started. */
   pick?: ModelPick | null;
   /** A generated avatar. */
   purpose?: "avatar" | null;
@@ -665,7 +665,7 @@ export interface UserEntry extends ChatBase {
   held?: boolean;
   /** AGT-260: when the plugin last handed this message to the front desk (the desk watch counts from it). */
   sentAt?: string;
-  /** Model chosen for this message. */
+  /** Front-desk model chosen for this message. */
   pick?: ModelPick | null;
   /**
    * The user's messages sent with this one as one front-desk turn (they came

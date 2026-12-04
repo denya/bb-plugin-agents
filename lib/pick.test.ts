@@ -1,4 +1,4 @@
-// A model pick reaches work, follow-ups and wakes.
+// A model pick reaches front-desk turns and wakes. Workers keep their own model.
 
 import { expect, test } from "bun:test";
 import { fakeRuntime, startTurn } from "./fakes.ts";
@@ -40,25 +40,26 @@ const catalog = async ({ providerId }: { providerId: string }) => ({
   modelLoadError: null,
 });
 
-test("a picked turn starts work on the pick, except images; the task stores the pick", async () => {
+test("the desk pick leaves explicit and image worker models alone", async () => {
   const { rt } = await fakeRuntime({}, { providers: { models: catalog, list: async () => [] } });
-  rt.settings = { ...rt.settings, maxWorkers: 0 }; // keep the task queued: no spawn in a unit test
+  rt.settings = { ...rt.settings, maxWorkers: 0 };
   rt.store.require("s").agent.frontDesk.turnPick = FABLE;
   const brief = { title: "Draft", brief: "Write it.", where: { mode: "scratch" as const } };
   await startTask(rt, "s", { ...brief, kind: "text", provider: "codex", model: "gpt-6.2-sol" });
   await startTask(rt, "s", { ...brief, kind: "image", provider: "codex", model: "gpt-6.2-sol" });
-  const [text, image] = rt.store.require("s").tasks.tasks;
-  expect(text).toMatchObject({
-    provider: "claude-code",
-    model: "claude-fable-5-2",
-    reasoning: "high",
-    pick: FABLE,
-  });
-  expect(image).toMatchObject({ provider: "codex", model: "gpt-6.2-sol" });
-  expect(image?.pick).toEqual(FABLE);
+  const tasks = rt.store.require("s").tasks.tasks;
+  expect(tasks).toHaveLength(2);
+  for (const task of tasks) {
+    expect(task).toMatchObject({
+      provider: "codex",
+      model: "gpt-6.2-sol",
+      modelSource: "explicit",
+    });
+    expect(task.pick).toBeUndefined();
+  }
 });
 
-test("follow-ups always name the model; a pick on another provider is not applied", async () => {
+test("follow-ups use the worker model with any desk pick", async () => {
   const sends: Array<Record<string, unknown>> = [];
   const { rt } = await fakeRuntime({ send: async (a: Record<string, unknown>) => sends.push(a) });
   const task = {
@@ -78,19 +79,18 @@ test("follow-ups always name the model; a pick on another provider is not applie
   fd.turnPick = FABLE;
   await tellTask(rt, "s", { ref: task.ref, message: "a", mode: "queue" });
   fd.turnPick = SOL;
-  const other = await tellTask(rt, "s", { ref: task.ref, message: "b", mode: "queue" });
+  await tellTask(rt, "s", { ref: task.ref, message: "b", mode: "queue" });
   fd.turnPick = null;
   await tellTask(rt, "s", { ref: task.ref, message: "c", mode: "queue" });
 
   expect(sends.map((s) => [s.model, s.reasoningLevel])).toEqual([
-    ["claude-fable-5-2", "high"],
+    ["claude-sonnet-5-5", "low"],
     ["claude-sonnet-5-5", "low"],
     ["claude-sonnet-5-5", "low"],
   ]);
-  expect(other.note).toContain("kept it");
 });
 
-test("a wake carries the task's pick into the dispatcher's turn", async () => {
+test("a worker wake uses the current front-desk pick", async () => {
   const sends: Array<Record<string, unknown>> = [];
   const { rt } = await fakeRuntime({
     get: async () => ({ id: "thr_fd", status: "idle", queuedMessageCount: 0 }),
@@ -106,8 +106,9 @@ test("a wake carries the task's pick into the dispatcher's turn", async () => {
       ref: "t_bbbbbb",
       revision: sends.length + 1,
       title: "R",
-      pick,
+      pick: pick === FABLE ? SOL : FABLE,
     } as unknown as Task;
+    rt.store.require("s").agent.pick = pick;
     rt.store.require("s").tasks.tasks = [task];
     startTurn(rt.store.require("s").agent.frontDesk, null);
     (rt as unknown as { awaiting: Map<string, number> }).awaiting.clear();

@@ -43,7 +43,7 @@ import {
   textareaPaddingBottom,
   voiceSendReady,
 } from "../lib/composerInput.ts";
-import { ProviderModelPicker } from "./ProviderModelPicker.tsx";
+import { modelName, ProviderModelPicker } from "./ProviderModelPicker.tsx";
 import { errorText, randomKey, useAgents } from "./shared.ts";
 
 interface Attachment {
@@ -178,6 +178,7 @@ export function Composer({
   personalProjectId,
   hostId,
   defaultModel,
+  workerModel,
   keptPick,
   reply,
   setReply,
@@ -189,11 +190,12 @@ export function Composer({
   personalProjectId: string | null;
   hostId: string | null;
   defaultModel: ModelValue;
-  /** The pick kept for the agent on the server; it stays until cleared. */
+  workerModel: ModelValue;
+  /** The front-desk pick kept for the agent on the server; it stays until cleared. */
   keptPick: ModelValue | null;
   reply: ReplyTarget | null;
   setReply: (r: ReplyTarget | null) => void;
-  /** Called as a message goes out, so the chat follows it to the end. */
+  /** Called at send time so the chat knows whether the reader is at the end. */
   onSend?: () => void;
   /** Called when that message did not go out. */
   onSendFailed?: () => void;
@@ -676,49 +678,59 @@ export function Composer({
                 e.target.value = "";
               }}
             />
-            <div
-              className={`min-w-0 overflow-hidden rounded-md ${pick ? "bg-ring/10 ring-1 ring-ring" : ""}`}
-              onPointerDownCapture={(e) => {
-                if (e.isTrusted) pickerUsed.current = true;
-              }}
-              onKeyDownCapture={(e) => {
-                if (e.isTrusted && (e.key === "Enter" || e.key === " ")) pickerUsed.current = true;
-              }}
-              title={
-                pick
-                  ? "Kept for this agent: its replies and work run on this model until you clear it."
-                  : "Agent default. Work is assigned by your routing table."
-              }
-            >
-              {hostId ? (
-                <ProviderModelPicker
-                  value={value}
-                  onChange={(v) => {
-                    // The BB picker may echo its catalog before the user opens it.
-                    if (!pickerUsed.current) return;
-                    pickerUsed.current = false;
-                    setPick({
-                      providerId: v.providerId,
-                      model: v.model,
-                      reasoningLevel: v.reasoningLevel,
-                    });
+            <div className="flex min-w-0 flex-1 flex-col items-start gap-0.5 sm:flex-row sm:items-center sm:gap-2">
+              <div className="flex w-full min-w-0 items-center gap-1 sm:w-auto">
+                <span className="shrink-0 text-xs text-muted-foreground">Front desk</span>
+                <fieldset
+                  className={`min-w-0 overflow-hidden rounded-md ${pick ? "bg-ring/10 ring-1 ring-ring" : ""}`}
+                  onPointerDownCapture={(e) => {
+                    if (e.isTrusted) pickerUsed.current = true;
                   }}
-                  routing={{ kind: "host", hostId }}
-                  align="start"
-                />
-              ) : null}
+                  onKeyDownCapture={(e) => {
+                    if (e.isTrusted && (e.key === "Enter" || e.key === " "))
+                      pickerUsed.current = true;
+                  }}
+                  aria-label="Front desk model"
+                  title="Front-desk model for this chat"
+                >
+                  {hostId ? (
+                    <ProviderModelPicker
+                      value={value}
+                      onChange={(v) => {
+                        // The BB picker may echo its catalog before the user opens it.
+                        if (!pickerUsed.current) return;
+                        pickerUsed.current = false;
+                        setPick({
+                          providerId: v.providerId,
+                          model: v.model,
+                          reasoningLevel: v.reasoningLevel,
+                        });
+                      }}
+                      routing={{ kind: "host", hostId }}
+                      align="start"
+                    />
+                  ) : (
+                    <span className="text-xs text-muted-foreground">
+                      {modelName(value.model) || "BB picks"}
+                    </span>
+                  )}
+                </fieldset>
+                {pick ? (
+                  <button
+                    type="button"
+                    aria-label="Back to the default front-desk model"
+                    title="Back to the default front-desk model"
+                    onClick={() => setPick(null)}
+                    className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-state-hover hover:text-foreground pointer-coarse:size-8"
+                  >
+                    <Icon name="X" className="size-3.5" />
+                  </button>
+                ) : null}
+              </div>
+              <span className="min-w-0 break-words text-xs text-muted-foreground">
+                Workers: {modelName(workerModel.model) || "BB picks"}
+              </span>
             </div>
-            {pick ? (
-              <button
-                type="button"
-                aria-label="Back to the agent's default model"
-                title="Back to the agent's default model"
-                onClick={() => setPick(null)}
-                className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-state-hover hover:text-foreground pointer-coarse:size-8"
-              >
-                <Icon name="X" className="size-3.5" />
-              </button>
-            ) : null}
             <button
               type="button"
               aria-label={sendLabel(voice, sendingVoice)}

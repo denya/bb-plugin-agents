@@ -292,7 +292,7 @@ export function buildFrontDeskInput(input: BuildInput): BuiltInput {
   if (input.replyQuote) parts.push(input.replyQuote);
   if (input.pickLabel)
     parts.push(
-      `Model chosen ${input.sender.kind === "user" ? "by the user" : "for this message"}: ${input.pickLabel}. Work you start now runs on it; leave provider and model out.`,
+      `Front-desk model chosen ${input.sender.kind === "user" ? "by the user" : "for this message"}: ${input.pickLabel}. Workers use their own model settings and routing. When the user names a model for a task, pass it explicitly.`,
     );
   if (input.attachments.length)
     parts.push(
