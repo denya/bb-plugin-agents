@@ -58,4 +58,18 @@ test("previews show task metadata and progress without internal IDs or comment t
     done: 1,
     total: 2,
   });
+  const card = cardPreview({
+    task: {
+      key: "AGT-390",
+      title: "Model menu",
+      status: "in_review",
+      priority: "high",
+      description:
+        "**SPEC v1 in force: `01M908XS6E5R2XM2EW74M3N1DJ`**. Size S, release 0.9.5.\n**Choose a model.** (REQUEST `01M908XS6E5R2XM2EW74M3N1DJ`; DECISION `01M9094427K12X6XA19WTFX9P5`)\n## Cause\nRead [docs](https://example.com/x).",
+    },
+    labels: [],
+    subtasks: [],
+  });
+  expect(card?.description).toBe("Choose a model.\nCause\nRead docs.");
+  expect(card?.size).toBe("S");
 });
