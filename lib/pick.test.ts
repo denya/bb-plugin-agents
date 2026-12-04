@@ -4,7 +4,7 @@ import { expect, test } from "bun:test";
 import { fakeRuntime, startTurn } from "./fakes.ts";
 import { updateAgent } from "./ops.ts";
 import { Store } from "./store.ts";
-import { startTask, tellTask } from "./tasks.ts";
+import { resolveModel, startTask, tellTask } from "./tasks.ts";
 import type { ModelPick, Task } from "./types.ts";
 
 const FABLE: ModelPick = {
@@ -62,22 +62,33 @@ test("the desk pick leaves explicit and image worker models alone", async () => 
 
 test("an Opus desk choice keeps each requested ensemble model on its own catalog entry", async () => {
   const catalogs: Record<string, string[]> = {
-    codex: ["gpt-6-astra", "gpt-6.2-astra"],
-    "claude-code": ["fable", "claude-fable-5-1", "claude-fable-5-2", "claude-opus-5-5"],
+    codex: ["gpt-6-astra", "gpt-6.2-astra", "gpt-spark"],
+    "claude-code": [
+      "fable",
+      "claude-fable-5-1",
+      "claude-fable-5-2",
+      "claude-opus-5-5",
+      "claude-spark",
+    ],
     "acp-antigravity": ["gemini-pro-orchestrator-neon", "gemini-4-neon"],
   };
+  let catalogFailure: "error" | "throw" | undefined;
   const { rt } = await fakeRuntime(
     {},
     {
       providers: {
-        models: async ({ providerId }: { providerId: string }) => ({
-          models: (catalogs[providerId] ?? []).map((model) => ({
-            id: model,
-            model,
-            displayName: model,
-          })),
-          modelLoadError: null,
-        }),
+        models: async ({ providerId }: { providerId: string }) => {
+          if (providerId === "claude-code" && catalogFailure === "throw")
+            throw new Error("offline");
+          return {
+            models: (catalogs[providerId] ?? []).map((model) => ({
+              id: model,
+              model,
+              displayName: model,
+            })),
+            modelLoadError: providerId === "claude-code" && catalogFailure ? "offline" : null,
+          };
+        },
         list: async () => Object.keys(catalogs).map((id) => ({ id, available: true })),
       },
     },
@@ -111,6 +122,23 @@ test("an Opus desk choice keeps each requested ensemble model on its own catalog
   await expect(
     startTask(rt, "s", { ...brief, title: "Missing", model: "Imaginary" }),
   ).rejects.toThrow(/Unknown model.*Valid models:.*codex\/gpt-6.2-astra/);
+  await expect(
+    startTask(rt, "s", { ...brief, title: "Ambiguous spark", model: "spark" }),
+  ).rejects.toThrow(/Ambiguous model.*codex\/gpt-spark.*claude-code\/claude-spark/);
+  for (const failure of ["error", "throw"] as const) {
+    catalogFailure = failure;
+    await expect(
+      startTask(rt, "s", { ...brief, title: "Incomplete spark", model: "spark" }),
+    ).rejects.toThrow(/catalogs are unavailable: claude-code/);
+  }
+  expect(workers).toHaveLength(3);
+  expect(await resolveModel(rt, { ...brief, provider: "codex", model: "gpt-spark" })).toMatchObject(
+    { provider: "codex", model: "gpt-spark" },
+  );
+  expect(await resolveModel(rt, { ...brief, model: "Astra" })).toMatchObject({
+    provider: "codex",
+    model: "gpt-6.2-astra",
+  });
   catalogs.codex = ["gpt-6-astra"];
   await expect(
     startTask(rt, "s", { ...brief, title: "Unavailable", model: "Astra" }),
