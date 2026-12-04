@@ -13,7 +13,7 @@ The version reached v0.9.x through four feature releases under the earlier minor
 | v0.8.0 | 22:24:54 | Token usage grouped by agent and circle (AGT-239–241) |
 | v0.9.0 | 22:39:35 | Monthly metrics rotation (AGT-242) |
 
-## Unreleased
+## 0.9.4 — 2026-12-04
 
 - Agent handoffs on BB Tasks point to the full request comment, including the user’s verbatim reply and the table or list it answers. Agents can select a default board project (AGT-372).
 
