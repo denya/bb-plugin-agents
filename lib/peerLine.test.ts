@@ -214,6 +214,18 @@ test("card pings expose their card and outcome without the comment pointer", () 
   expect(
     cardResult({ ...entry, text: `Late, the request was already closed: ${ping}` } as PublicEntry),
   ).toEqual({ card: "AGT-310", verdict: "ok" });
+  const answer = {
+    ...user({
+      kind: "agent",
+      slug: "forge",
+      exchange,
+      ping: "card:peer>forge#AGT-393",
+      returnOf: { kind: "answer", title: null },
+    }),
+    text: "Card AGT-393: comment by «Dev Team», verdict info. Comment 01M909. Look: bb tasks show AGT-393.",
+  } as PublicEntry;
+  expect(peerFold(answer)?.tag).toBe("answer");
+  expect(cardResult(answer)).toEqual({ card: "AGT-393", verdict: "info" });
   expect(cardResult({ ...entry, text: "Исправил три ошибки." } as PublicEntry)).toBeNull();
   expect(cardResult({ ...user({ kind: "user" }), text: ping } as PublicEntry)).toBeNull();
 });
