@@ -8,6 +8,7 @@ import { type Activity, activityOf } from "./bindings.ts";
 import { delegatesOf, superDelegatesOf } from "./delegate.ts";
 import { sha256, slugify } from "./ids.ts";
 import { alignSync } from "./notes.ts";
+import { cardResult } from "./peerLine.ts";
 import { plainLine } from "./plainLine.ts";
 import { findPreset, isOwnCheckout, pluginSourceDir } from "./presets.ts";
 import { hasDecision } from "./probeClassify.ts";
@@ -792,6 +793,51 @@ export async function unarchiveAgent(rt: Runtime, slug: string): Promise<AgentSu
   });
 }
 
+// A result could already be delivered when an old card request timed out.
+function withoutFalseReturns(
+  rt: Runtime,
+  owner: string,
+  entries: readonly PublicEntry[],
+): readonly PublicEntry[] {
+  const reported = new Map<string, { peer: string; card: string }>();
+  const hidden = new Set<string>();
+  for (const e of entries) {
+    if (e.kind === "user" && e.sender.kind === "agent" && e.sender.returnOf?.kind === "result") {
+      const result = cardResult(e);
+      if (result?.verdict === "ok" || result?.verdict === "info")
+        reported.set(e.sender.exchange.id, { peer: e.sender.slug, card: result.card });
+    }
+    const id =
+      e.kind === "notice" && e.eventKey?.endsWith(":returned")
+        ? e.eventKey.slice(0, -":returned".length)
+        : e.kind === "user" && e.sender.kind === "agent" && e.sender.returnOf?.kind === "returned"
+          ? e.sender.exchange.id
+          : null;
+    if (!id || !("text" in e) || !e.text?.includes("its work has run 24 h; the request is closed"))
+      continue;
+    const result = reported.get(id);
+    if (!result) continue;
+    const at = Date.parse(e.ts);
+    const work = rt.store
+      .get(result.peer)
+      ?.tasks.tasks.filter(
+        (task) =>
+          task.exchange?.id === id &&
+          task.exchange.asker === owner &&
+          task.boardCard === result.card &&
+          Date.parse(task.createdAt) <= at,
+      );
+    if (
+      work?.length &&
+      work.every(
+        (task) => task.state === "done" && !!task.finishedAt && Date.parse(task.finishedAt) <= at,
+      )
+    )
+      hidden.add(e.id);
+  }
+  return hidden.size ? entries.filter((entry) => !hidden.has(entry.id)) : entries;
+}
+
 export function chatList(
   rt: Runtime,
   input: {
@@ -810,7 +856,7 @@ export function chatList(
   read: ReadState;
   unread: UnreadSummary;
 } {
-  const all = rt.store.view(input.slug);
+  const all = withoutFalseReturns(rt, input.slug, rt.store.view(input.slug));
   let start: number;
   let stop: number;
   const at = (id: string | undefined) => (id ? all.findIndex((e) => e.id === id) : -1);
