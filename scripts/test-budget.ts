@@ -8,6 +8,10 @@ const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;
 
+// Smaller runners have fewer workers for the same full suite. Three cores
+// get 60 seconds; hosts with nine or more keep the 20-second budget.
+const timingScale = Math.max(1, 9 / Math.max(1, navigator.hardwareConcurrency));
+
 // These suites exercise real Git subprocesses, or several full runtime and disk flows.
 const slowFiles: Record<string, number> = {
   "lib/classifier.test.ts": 4,
@@ -63,18 +67,24 @@ try {
     const issues = [];
     if (count > TEST_CEILING)
       issues.push(`${count} tests exceeds ${TEST_CEILING}; consolidate or document a new budget.`);
-    if (wall > MAX_RUN_SECONDS)
-      issues.push(`Test run took ${wall.toFixed(2)} s (budget ${MAX_RUN_SECONDS} s).`);
+    const runBudget = MAX_RUN_SECONDS * timingScale;
+    if (wall > runBudget)
+      issues.push(`Test run took ${wall.toFixed(2)} s (budget ${runBudget.toFixed(2)} s).`);
     for (const [tag, kind] of xml.matchAll(/<(testsuite|testcase)\b[^>]*>/g)) {
       const file = attr(tag, "file") ?? "";
       const took = Number(attr(tag, "time"));
       if (!Number.isFinite(took)) throw new Error(`Missing elapsed time for ${file}`);
       const exception = slowFiles[file];
-      const max = exception ?? (kind === "testsuite" ? MAX_SUITE_SECONDS : MAX_TEST_SECONDS);
+      const max =
+        (exception ?? (kind === "testsuite" ? MAX_SUITE_SECONDS : MAX_TEST_SECONDS)) * timingScale;
       if (took > max)
-        issues.push(`${file} ${attr(tag, "name")}: ${took.toFixed(2)} s (budget ${max} s)`);
+        issues.push(
+          `${file} ${attr(tag, "name")}: ${took.toFixed(2)} s (budget ${max.toFixed(2)} s)`,
+        );
     }
-    console.log(`Test budget: ${count}/${TEST_CEILING} checks in ${wall.toFixed(2)} s.`);
+    console.log(
+      `Test budget: ${count}/${TEST_CEILING} checks in ${wall.toFixed(2)} s (limit ${runBudget.toFixed(2)} s).`,
+    );
     if (issues.length) {
       console.error(issues.join("\n"));
       process.exitCode = 1;
