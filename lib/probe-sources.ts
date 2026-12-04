@@ -1,3 +1,4 @@
+import { GmailProbeError, type GwsRunner, gmailBody, gmailGateway } from "./gmail-gateway.ts";
 // Typed probe sources: read-only checks of local message stores, no model.
 // Every query is built here from validated fields (ids, numbers); nothing an
 // agent writes reaches SQL. A probe reads ids, row numbers and dates, never text;
@@ -312,6 +313,8 @@ export interface SourceRead {
 }
 
 export interface ReadState {
+  /** Resuming without catch-up needs the mailbox head after the pause. */
+  freshGmail?: true;
   editMark?: Record<string, string>;
   liveAhead?: ReadonlySet<string>;
   cursor: Record<string, string>;
@@ -783,11 +786,12 @@ export async function waSilent(path: string, now: number): Promise<boolean> {
 // ----- Gmail through gws -------------------------------------------------------
 
 /** gws: parsed stdout JSON and the exit code; rejects only when the binary cannot run. */
-export type GwsRunner = (args: string[]) => Promise<{ exit: number; json: unknown }>;
+export type { GwsRunner } from "./gmail-gateway.ts";
+export { GmailProbeError } from "./gmail-gateway.ts";
 
 export const GWS_TIMEOUT_MS = 10_000;
 /** Where gws is (the setting gwsBinary; "gws" means the PATH). */
-export const gwsBinary = { path: "gws" };
+export const gwsBinary: { path: string; log?: (line: string) => void } = { path: "gws" };
 
 /** stdout of gws: JSON, maybe after a line that is not ("Using keyring backend…"). */
 export function parseGwsOut(text: string): unknown {
@@ -806,35 +810,41 @@ export function parseGwsOut(text: string): unknown {
   }
 }
 
-export const gwsJson: GwsRunner = (args) =>
+const gwsExec: GwsRunner = (args) =>
   new Promise((ok, fail) => {
     execFile(
       gwsBinary.path,
       args,
       { timeout: GWS_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024 },
-      (err, stdout) => {
+      (err, stdout, stderr) => {
         const e = err as (NodeJS.ErrnoException & { killed?: boolean; code?: unknown }) | null;
-        if (e && typeof e.code === "string") {
-          fail(new GmailProbeError("auth", `gws cannot run (${e.code}) at ${gwsBinary.path}`));
-          return;
-        }
         if (e?.killed) {
-          fail(new GmailProbeError("transient", `gws timed out after ${GWS_TIMEOUT_MS / 1000} s`));
+          fail(
+            new GmailProbeError(
+              "transient",
+              `Gmail gws timed out after ${GWS_TIMEOUT_MS / 1000} s`,
+            ),
+          );
           return;
         }
-        ok({ exit: e ? Number(e.code ?? 1) : 0, json: parseGwsOut(String(stdout)) });
+        if (e && typeof e.code === "string") {
+          fail(new GmailProbeError("transient", "Gmail gws executable unavailable"));
+          return;
+        }
+        const retryAfter = /^\s*retry-after:\s*([^\r\n]+)$/im.exec(String(stderr))?.[1];
+        ok({
+          exit: e ? Number(e.code ?? 1) : 0,
+          json: parseGwsOut(String(stdout)) ?? (e ? parseGwsOut(String(stderr)) : null),
+          ...(retryAfter ? { retryAfter } : {}),
+        });
       },
     );
   });
 
-/** "auth": needs `gws auth login` (no retries every few minutes); the rest retry. */
-export class GmailProbeError extends Error {
-  readonly kind: "auth" | "transient";
-  constructor(kind: "auth" | "transient", message: string) {
-    super(message);
-    this.kind = kind;
-  }
-}
+export const gwsJson = gmailGateway(gwsExec, {
+  scope: () => `${gwsBinary.path}\n${process.env.GOOGLE_WORKSPACE_CLI_CONFIG_DIR ?? ""}`,
+  log: (line) => gwsBinary.log?.(line),
+});
 
 /** Gmail's history and search: ids and labels only. */
 const EXCLUDED_LABELS = ["SENT", "DRAFT", "SPAM", "TRASH"];
@@ -854,23 +864,7 @@ const HISTORY = /^\d{1,20}$/;
 const MAX_PAGES = 5;
 
 async function gwsCall(run: GwsRunner, args: string[]): Promise<Json> {
-  const { exit, json } = await run(args);
-  const body = obj(json);
-  const error = obj(body.error);
-  const code = Number(error.code ?? 0);
-  if (code === 404) throw new GmailProbeError("transient", "404");
-  if (code === 401 || exit === 2)
-    throw new GmailProbeError("auth", "gws is not logged in to Gmail (run `gws auth login`)");
-  if (code === 403 && !/rate/i.test(String(error.reason ?? "")))
-    throw new GmailProbeError(
-      "auth",
-      `Gmail refused the read (403 ${String(error.reason ?? "")})`.trim(),
-    );
-  if (code || exit !== 0)
-    throw new GmailProbeError("transient", `gws exit ${exit}${code ? `, Gmail ${code}` : ""}`);
-  if (json === null)
-    throw new GmailProbeError("transient", "gws returned something that is not JSON");
-  return body;
+  return gmailBody(await run(args), args);
 }
 
 const params = (p: Json) => ["--params", JSON.stringify({ userId: "me", ...p })];
@@ -923,23 +917,25 @@ async function readGmail(
   now: number,
   run: GwsRunner,
 ): Promise<SourceRead> {
+  const read: GwsRunner = st.freshGmail ? (args) => run(args, { uncached: true }) : run;
   const out: SourceRead = { max: {}, fresh: [], covered: {} };
   const mark = st.cursor[GMAIL_KEY];
   const sinceIso = st.coveredUntil ?? st.since ?? null;
   const afterSec = ((sinceIso ? Date.parse(sinceIso) : now) - 10 * 60_000) / 1000;
   if (mark === undefined || !HISTORY.test(mark) || mark === "0") {
     // First read: the mark is "now"; nothing before the save wakes a run.
-    out.max[GMAIL_KEY] = await profileHistoryId(run);
+    out.max[GMAIL_KEY] = await profileHistoryId(read);
     return out;
   }
   let incoming: string[] = [];
+  let recoveredBySearch = false;
   const historyIds = new Map<string, string>();
   let last = mark;
   try {
     let pageToken: string | undefined;
     let lastEvent = mark;
     for (let i = 0; i < MAX_PAGES; i++) {
-      const body = await gwsCall(run, [
+      const body = await gwsCall(read, [
         "gmail",
         "users",
         "history",
@@ -974,16 +970,19 @@ async function readGmail(
       out.more = true;
     }
   } catch (err) {
-    if (!(err instanceof GmailProbeError && err.message === "404")) throw err;
+    if (!(err instanceof GmailProbeError && err.httpCode === 404)) throw err;
     // The mark expired: a new one first, so nothing between the two calls is lost.
-    last = await profileHistoryId(run);
-    incoming = await searchIds(run, gmailQuery(s, afterSec));
+    last = await profileHistoryId(read);
+    incoming = await searchIds(read, gmailQuery(s, afterSec));
+    recoveredBySearch = true;
   }
   out.max[GMAIL_KEY] = last;
   incoming = [...new Set(incoming)];
   if (!incoming.length) return out;
   let watched =
-    s.from.length || s.terms.length ? await searchIds(run, gmailQuery(s, afterSec)) : incoming;
+    !recoveredBySearch && (s.from.length || s.terms.length)
+      ? await searchIds(read, gmailQuery(s, afterSec))
+      : incoming;
   if (st.editMark) {
     const matches = new Set(watched);
     watched = incoming.filter((id) => matches.has(id));
