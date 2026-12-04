@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fakeRuntime, startTurn, testSettings } from "./fakes.ts";
 import { newClientKey } from "./ids.ts";
+import { readMetricsText } from "./metrics.ts";
 import { tgArchive, waDb } from "./probe-fixtures.ts";
 import {
   cliPoke,
@@ -723,13 +724,8 @@ test("B-183: a probe check and a probe run land in metrics.jsonl with codes only
   await sweepProbes(f.rt, T0 + 4 * MINUTE); // fired
   const run = routineTasks(f.rt)[0] as Task;
   await finish(f.rt, run);
-  // rt.metric appends without awaiting: let the writes land.
-  for (let i = 0; i < 50; i++) {
-    const t = await readFile(join(f.rt.store.root, "metrics.jsonl"), "utf8").catch(() => "");
-    if (t.includes('"probe-run"')) break;
-    await new Promise((r) => setTimeout(r, 10));
-  }
-  const lines = (await readFile(join(f.rt.store.root, "metrics.jsonl"), "utf8"))
+  // The reader queues behind the pending metric writes.
+  const lines = (await readMetricsText(f.rt.store.root))
     .trim()
     .split("\n")
     .map((l) => JSON.parse(l))

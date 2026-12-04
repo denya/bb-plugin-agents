@@ -957,8 +957,8 @@ test("B-141: a question return does not open a new ask; a wake of work started i
   });
 });
 
-// B-190 (AGT-167) / B-220: a redirect returns the request to its asker: one line and one wake.
-test("B-220: B cannot pass A's request on: one line and one wake at A, keyed by the exchange; a replay adds none", async () => {
+// B-190 (AGT-167) / B-220: a redirect returns the request to its asker once.
+test("B-220: B cannot pass A's request on: one wake at A, keyed by the exchange; a replay adds none", async () => {
   const rt = await world();
   await userSays(rt, "sandbox-a", "Попроси B проверить сумму.");
   await ask(rt, "sandbox-a", { agent: "sandbox-b", request: "Проверь сумму счёта." });
@@ -968,12 +968,6 @@ test("B-220: B cannot pass A's request on: one line and one wake at A, keyed by 
     rt.store.view("sandbox-a").filter((e) => e.kind === "notice" && /Not done/.test(e.text));
   await ask(rt, "sandbox-b", { agent: "sandbox-c", request: "C, проверь." });
   await ask(rt, "sandbox-b", { agent: "sandbox-c", request: "C, проверь ещё раз." });
-  expect(notices()).toHaveLength(1);
-  const text = (notices()[0] as { text: string }).text;
-  expect(text).toContain("«Проверь сумму счёта.»");
-  expect(text).toContain("«SANDBOX B» said it is not theirs");
-  expect(text).toContain("«SANDBOX C» can do it.");
-  expect(notices()[0]).toMatchObject({ level: "info" });
   expect(rt.store.view("sandbox-c").some((e) => e.kind === "user")).toBe(false);
   await drainReturns(rt);
   await drainReturns(rt);
@@ -983,8 +977,13 @@ test("B-220: B cannot pass A's request on: one line and one wake at A, keyed by 
       (e) =>
         e.kind === "user" && e.sender.kind === "agent" && e.sender.returnOf?.kind === "returned",
     );
+  expect(notices()).toHaveLength(0);
   expect(wakes).toHaveLength(1);
-  expect((wakes[0] as UserEntry).text).toContain("Close it yourself");
+  const text = (wakes[0] as UserEntry).text;
+  expect(text).toContain("«Проверь сумму счёта.»");
+  expect(text).toContain("«SANDBOX B» said it is not theirs");
+  expect(text).toContain("«SANDBOX C» can do it.");
+  expect(text).toContain("Close it yourself");
   expect(rt.store.require("sandbox-a").exchanges.items[0]).toMatchObject({
     state: "resolved",
     resolution: "returned",
@@ -1027,16 +1026,10 @@ test("AGT-258: an off-topic request returns once with no suggested agent or work
   const notices = rt.store
     .view("sandbox-a")
     .filter((e) => e.kind === "notice" && e.text.includes("Not done:"));
-  expect(notices).toHaveLength(1);
-  expect(notices[0]).toHaveProperty("text", expect.stringContaining(notMine.request));
-  expect(
-    rt.store
-      .view("sandbox-a")
-      .filter(
-        (e) =>
-          e.kind === "user" && e.sender.kind === "agent" && e.sender.returnOf?.kind === "returned",
-      ),
-  ).toHaveLength(1);
+  expect(notices).toHaveLength(0);
+  const wakes = returnedWakes(rt, "sandbox-a");
+  expect(wakes).toHaveLength(1);
+  expect(wakes[0]?.text).toContain(notMine.request);
   const item = rt.store.require("sandbox-a").exchanges.items[0];
   expect(item).toMatchObject({ state: "resolved", resolution: "returned", reason: "redirect" });
   expect(item?.pointer).toBeUndefined();
@@ -1125,7 +1118,7 @@ const returnedWakes = (rt: Rt, slug: string) =>
         e.kind === "user" && e.sender.kind === "agent" && e.sender.returnOf?.kind === "returned",
     );
 
-test("B-220: no answer: one nudge at 15 min, the request comes back at 30 with one line and one wake; a late answer is a line", async () => {
+test("B-220: no answer: one nudge at 15 min, the request comes back at 30 with one wake; a late answer is a line", async () => {
   const rt = await world();
   const metrics: MetricEvent[] = [];
   rt.metric = (_s: string, ev: MetricEvent) => void metrics.push(ev);
@@ -1145,8 +1138,7 @@ test("B-220: no answer: one nudge at 15 min, the request comes back at 30 with o
   const item = rt.store.require("sandbox-a").exchanges.items[0];
   expect(item).toMatchObject({ state: "resolved", resolution: "returned", reason: "no-reply" });
   const lines = rt.store.view("sandbox-a").filter((e) => e.kind === "notice");
-  expect(lines).toHaveLength(1);
-  expect(lines[0]).toMatchObject({ level: "info" });
+  expect(lines).toHaveLength(0);
   expect(returnedWakes(rt, "sandbox-a")).toHaveLength(1);
   // B answers after all: a line in A's chat, no second wake.
   runTurn(rt, "sandbox-b", (inB[0] as UserEntry).id);
@@ -1243,7 +1235,7 @@ test("B-220: delivery failure is a red fault and resolves the request at once, w
   const item = rt.store.require("sandbox-a").exchanges.items[0];
   expect(item).toMatchObject({ resolution: "returned", reason: "undeliverable" });
   const notices = rt.store.view("sandbox-a").filter((e) => e.kind === "notice");
-  expect(notices.map((e) => (e.kind === "notice" ? e.level : ""))).toEqual(["error", "info"]);
+  expect(notices.map((e) => (e.kind === "notice" ? e.level : ""))).toEqual(["error"]);
   expect(rt.store.require("sandbox-a").exchanges.outbox ?? []).toEqual([]);
 });
 

@@ -18,23 +18,27 @@ want="$(tr -d ' \n' < .bun-version)"
 have="$(bun --version)"
 [ "$have" = "$want" ] || { echo "ci-local: bun $have, CI uses $want (.bun-version)" >&2; exit 1; }
 [ -d node_modules ] || bun install --frozen-lockfile
-echo "ci-local: privacy (tree)"
-bun scripts/privacy-guard.ts
+(echo "ci-local: privacy (tree)"; bun scripts/privacy-guard.ts) &
+tree=$!
 if [ "${1:-}" = "--history" ]; then
   shift
-  echo "ci-local: privacy (what this push publishes)"
-  bun scripts/privacy-guard.ts --history "$@"
+  (echo "ci-local: privacy (what this push publishes)"; bun scripts/privacy-guard.ts --history "$@") &
 else
-  echo "ci-local: privacy (history and tags)"
   # shellcheck disable=SC2046
-  bun scripts/privacy-guard.ts --history HEAD $(git tag --list | sed 's#^#refs/tags/#')
+  (echo "ci-local: privacy (history and tags)"; bun scripts/privacy-guard.ts --history HEAD $(git tag --list | sed 's#^#refs/tags/#')) &
 fi
-echo "ci-local: lint"
-bunx biome check .
-echo "ci-local: typecheck"
-bunx tsc --noEmit
-echo "ci-local: tests"
-bun test lib
+history=$!
+(echo "ci-local: lint"; bun run lint) &
+lint=$!
+(echo "ci-local: typecheck"; bun run typecheck) &
+types=$!
+(echo "ci-local: tests"; bun run test) &
+tests=$!
+failed=0
+for job in "$tree" "$history" "$lint" "$types" "$tests"; do
+  wait "$job" || failed=1
+done
+[ "$failed" -eq 0 ] || exit 1
 echo "ci-local: build"
 bun run build
 echo "ci-local: ok"

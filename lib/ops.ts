@@ -90,7 +90,6 @@ export interface AgentSummary {
   activity: Activity;
   mayAsk: boolean;
   mayBeAsked: boolean;
-  board: string | null;
   /** A test agent: a `sandbox…` slug or the quiet-test flag (AGT-37). */
   testAgent: boolean;
   /** Agents whose requests count as the user's for technical work (lib/delegate.ts). */
@@ -178,7 +177,6 @@ export function summarize(rt: Runtime, slug: string): AgentSummary {
     activity: activityOf(rt, slug),
     mayAsk: record.agent.mayAsk !== false,
     mayBeAsked: record.agent.mayBeAsked !== false,
-    board: record.agent.board ?? null,
     testAgent: isSandbox(slug, record),
     delegates: delegatesOf(rt, slug),
     superDelegates: superDelegatesOf(rt, slug),
@@ -234,6 +232,7 @@ export async function createAgent(
     sectionId?: string | null;
     preset?: string | null;
   },
+  pluginSourceFrom?: string,
 ): Promise<AgentSummary> {
   const preset = input.preset ? findPreset(input.preset) : undefined;
   if (input.preset && !preset) throw new Error(`No preset "${input.preset}".`);
@@ -243,7 +242,7 @@ export async function createAgent(
   for (let i = 2; rt.store.taken(slug); i++) slug = `${slugify(name)}-${i}`;
   rt.store.reserved.add(slug);
   try {
-    return await createReserved(rt, input, preset, name, slug);
+    return await createReserved(rt, input, preset, name, slug, pluginSourceFrom);
   } finally {
     rt.store.reserved.delete(slug);
   }
@@ -255,11 +254,12 @@ async function createReserved(
   preset: ReturnType<typeof findPreset>,
   name: string,
   slug: string,
+  pluginSourceFrom?: string,
 ): Promise<AgentSummary> {
   const role = input.role.trim() || preset?.identity.trim() || "";
   const identity = role ? `${role}\n` : "";
   const bindings = input.bindings.map((b) => ({ ...b, note: b.note ?? "" }));
-  const found = preset?.bindPluginSource ? pluginSourceDir() : null;
+  const found = preset?.bindPluginSource ? pluginSourceDir(pluginSourceFrom) : null;
   const source = found && isOwnCheckout(found) ? found : null;
   if (source && !bindings.some((b) => b.path === source))
     bindings.push({ path: source, note: "The plugin's source checkout" });
@@ -326,7 +326,6 @@ export interface AgentUpdate {
   hindsightSync?: boolean | undefined;
   mayAsk?: boolean | undefined;
   mayBeAsked?: boolean | undefined;
-  board?: string | null | undefined;
   /** AGT-37: a quiet test agent (no pushes, no shared memory, asks test agents only). */
   quietTest?: boolean | undefined;
   /** Delegate agents (slugs); [] clears. */
@@ -519,8 +518,6 @@ export async function updateAgent(rt: Runtime, input: AgentUpdate): Promise<Agen
     }
     if (input.mayAsk !== undefined) a.mayAsk = input.mayAsk;
     if (input.mayBeAsked !== undefined) a.mayBeAsked = input.mayBeAsked;
-    if (input.board === null) delete a.board;
-    else if (input.board !== undefined) a.board = input.board;
     if (input.quietTest === true) a.quietTest = true;
     else if (input.quietTest === false) delete a.quietTest;
     if (input.notesLimit !== undefined) {

@@ -2,6 +2,7 @@
 // request: otherwise it multiplies spam endlessly). No Node imports: the
 // page uses this. The summary is a cheap heuristic, never a model call.
 
+import type { Verdict } from "./cardComment.ts";
 import type { PublicEntry } from "./types.ts";
 
 /** Longest summary kept; the row cuts it further to its width. */
@@ -36,24 +37,57 @@ export function answeredAsks(entries: readonly PublicEntry[]): Map<string, strin
   return out;
 }
 
-/** Match only adjacent return notices to the wake created for the same request. */
-export function returnedNoticePeers(entries: readonly PublicEntry[]): Map<string, string> {
-  const peers = new Map<string, string>();
-  for (let i = 0; i + 1 < entries.length; i++) {
-    const notice = entries[i];
-    const wake = entries[i + 1];
+/** The old implementation logged a return before delivering the same event. */
+export function duplicateReturnEntries(entries: readonly PublicEntry[]): Set<string> {
+  const wakeKeys = new Set(
+    entries.flatMap((e) =>
+      e.kind === "user" && e.sender.kind === "agent" && e.sender.returnOf?.kind === "returned"
+        ? [`${e.sender.exchange.id}:returned`]
+        : [],
+    ),
+  );
+  const noticeKeys = new Set(
+    entries.flatMap((e) =>
+      e.kind === "notice" && e.eventKey?.endsWith(":returned") ? [e.eventKey] : [],
+    ),
+  );
+  const duplicates = new Set<string>();
+  for (const e of entries) {
+    if (e.kind === "notice" && e.eventKey && wakeKeys.has(e.eventKey)) duplicates.add(e.id);
     if (
-      notice?.kind === "notice" &&
-      notice.level === "info" &&
-      !notice.settled &&
-      wake?.kind === "user" &&
-      wake.sender.kind === "agent" &&
-      wake.sender.returnOf?.kind === "returned" &&
-      notice.eventKey === `${wake.sender.exchange.id}:returned`
+      e.kind === "relay" &&
+      e.eventKey?.endsWith(":returned@worker") &&
+      (noticeKeys.has(e.eventKey.slice(0, -7)) || wakeKeys.has(e.eventKey.slice(0, -7)))
     )
-      peers.set(notice.id, wake.sender.slug);
+      duplicates.add(e.id);
   }
-  return peers;
+  return duplicates;
+}
+
+/** A plugin outcome, even on old records that stored the assignee as sender. */
+export function isRequestReturn(e: PublicEntry): boolean {
+  if (e.kind === "notice") return e.eventKey?.endsWith(":returned") ?? false;
+  if (e.kind === "relay") return e.eventKey?.endsWith(":returned@worker") ?? false;
+  return e.kind === "user" && e.sender.kind === "agent" && e.sender.returnOf?.kind === "returned";
+}
+
+/** Model-facing card pointers get a short, localized display label. */
+export function cardResult(e: PublicEntry): { card: string; verdict: Verdict } | null {
+  if (e.kind === "user") {
+    if (
+      e.sender.kind !== "agent" ||
+      !e.sender.ping ||
+      (e.sender.returnOf?.kind !== "answer" && e.sender.returnOf?.kind !== "result")
+    )
+      return null;
+  } else if (e.kind !== "relay" || e.dir !== "in") return null;
+  const match =
+    /^(?:Late, the request was already closed: )?Card ([A-Z][A-Z0-9]*-\d+): (?:comment by «[^»]+», verdict (ok|info)\.|«[^»]+» — (BLOCKED|CHANGES|QUESTION)\.)/.exec(
+      e.text,
+    );
+  return match?.[1]
+    ? { card: match[1], verdict: (match[2] ?? match[3] ?? "info").toLowerCase() as Verdict }
+    : null;
 }
 
 /**
@@ -64,16 +98,12 @@ export function returnedNoticePeers(entries: readonly PublicEntry[]): Map<string
 export function peerFold(
   e: PublicEntry,
   answered: ReadonlyMap<string, string> = NO_ANSWERS,
-  returned: ReadonlyMap<string, string> = NO_ANSWERS,
 ): { from: "peer" | "self"; tag: string | null; title: string | null; peer?: string } | null {
   if (e.kind === "agent") {
     const peer = e.answers ?? answered.get(e.id);
     return peer ? { from: "self", tag: "answer", title: null, peer } : null;
   }
-  if (e.kind === "notice") {
-    const peer = returned.get(e.id);
-    return peer ? { from: "peer", tag: null, title: null, peer } : null;
-  }
+  if (isRequestReturn(e)) return null;
   if (e.kind === "relay")
     return { from: e.dir === "out" ? "self" : "peer", tag: null, title: e.title };
   if (e.kind === "user") {

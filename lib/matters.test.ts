@@ -1,10 +1,12 @@
 // B-168 step 1: a matter keeps one record and one thread with no time limit;
 // each use carries only its own grants.
 import { expect, test } from "bun:test";
+import { rpcContract } from "../contract.ts";
 import { fakeRuntime, startTurn, tick } from "./fakes.ts";
-import { findMatter, matterKey } from "./matters.ts";
-import { startTask } from "./tasks.ts";
+import { backfillMatterSections, findMatter, matterKey } from "./matters.ts";
+import { setMatterArchived, startTask } from "./tasks.ts";
 import type { Task } from "./types.ts";
+import { matterRows } from "./workerThreads.ts";
 
 const catalog = {
   providers: {
@@ -125,7 +127,7 @@ test("done 1: the same matter 30 days later, 25 one-offs between → one record,
   expect(task.matter?.uses).toBe(2);
 });
 
-test("done 2: prune keeps 20 one-offs and every open matter; a closed one is pruned like the rest", async () => {
+test("done 2: prune keeps 20 one-offs and every matter, including archived ones", async () => {
   const { rt, rec } = await world();
   for (let i = 0; i < 25; i++) rec.tasks.tasks.push(unnamed(i));
   for (const [i, closed] of [
@@ -151,7 +153,7 @@ test("done 2: prune keeps 20 one-offs and every open matter; a closed one is pru
     "m100",
     "m101",
   ]);
-  expect(left.some((t) => t.matter?.key === "m102")).toBe(false);
+  expect(matterRows(left).archive.map((m) => m.title)).toEqual(["M102"]);
 });
 
 test("done 7: use 1's grant does not carry to use 2", async () => {
@@ -364,7 +366,7 @@ test("done 6 (AGT-339, D-032): a full thread is compacted in place, no new threa
   expect(updates.some((u) => u.archived)).toBe(false);
 });
 
-test("done 6: under the limit the same thread goes on; a provider change starts a new one", async () => {
+test("done 6: under the limit reuse the thread unless the worker model or provider changes", async () => {
   const a = await world4({ status: "idle" }, 20_000);
   await startTask(a.rt, "s", start("Ivanov passport", { matter: "Ivanov NIE" }));
   expect(a.sends).toEqual(["thr_m1"]);
@@ -376,12 +378,12 @@ test("done 6: under the limit the same thread goes on; a provider change starts 
     start("x", { provider: "codex" }),
   );
   expect(why).toBe("provider");
-  const same = await (await import("./tasks.ts")).successorReason(
+  const changedModel = await (await import("./tasks.ts")).successorReason(
     b.rt,
     { ...b.task, threadId: "thr_m1" },
     start("x", { provider: "claude-code", model: "other" }),
   );
-  expect(same).toBeNull();
+  expect(changedModel).toBe("model");
 });
 
 test("AGT-237: a successor uses the stored matter title, capped at 300 characters", async () => {
@@ -427,4 +429,229 @@ test("prune archives the worker thread of pruned work; a routed message's thread
   await tick();
   expect(rec.tasks.tasks).toHaveLength(20);
   expect(archived).toEqual(["thr_w1", "thr_w2"]);
+});
+
+test("AGT-380: opening into an agent section uses its current name without moving placed threads", async () => {
+  const personal = { id: "sec_personal", name: "Personal" };
+  const sections = [personal];
+  const positions = new Map<string, string>([["thr_u2", "sec_manual"]]);
+  const { rt, store } = await fakeRuntime(
+    {
+      get: async ({ threadId }: { threadId: string }) => ({ sectionId: positions.get(threadId) }),
+      update: async ({ threadId, sectionId }: { threadId: string; sectionId?: string }) => {
+        if (sectionId) positions.set(threadId, sectionId);
+      },
+    },
+    {
+      threadSections: {
+        list: async () => sections,
+        create: async ({ name }: { name: string }) => {
+          const section = { name, id: "sec_created" };
+          sections.push(section);
+          return section;
+        },
+      },
+    },
+  );
+  const rec = store.require("s");
+  rec.agent.sectionId = "s_personal";
+  store.sections.sections = [{ id: "s_personal", name: "Personal", collapsed: false }];
+  const first = unnamed(1);
+  const moved = unnamed(2);
+  const third = unnamed(3);
+  const sandbox = unnamed(4);
+  rec.tasks.tasks.push(first, moved, third, sandbox);
+  await setMatterThread(rt, "s", first.ref, true);
+  expect(positions.get("thr_u1")).toBe(personal.id);
+  await setMatterThread(rt, "s", moved.ref, true);
+  expect(positions.get("thr_u2")).toBe("sec_manual");
+  const section = store.sections.sections[0];
+  if (!section) throw new Error("expected a section");
+  section.name = "Family";
+  await setMatterThread(rt, "s", third.ref, true);
+  expect(positions.get("thr_u3")).toBe("sec_created");
+  expect(sections.map((s) => s.name)).toEqual(["Personal", "Family"]);
+  rec.agent.quietTest = true;
+  await setMatterThread(rt, "s", sandbox.ref, true);
+  expect(positions.has("thr_u4")).toBe(false);
+});
+
+test("AGT-380: backfill places only open shown matters without a section, once", async () => {
+  const updates: Array<{ threadId: string; sectionId: string }> = [];
+  const { rt, store } = await fakeRuntime(
+    {
+      get: async ({ threadId }: { threadId: string }) => ({
+        sectionId: threadId === "thr_u2" ? "sec_manual" : null,
+      }),
+      update: async (a: (typeof updates)[number]) => updates.push(a),
+    },
+    { threadSections: { list: async () => [{ id: "sec_f", name: "Family" }] } },
+  );
+  const rec = store.require("s");
+  rec.agent.sectionId = "s_f";
+  store.sections.sections = [{ id: "s_f", name: "Family", collapsed: false }];
+  for (const [i, shown, closed] of [
+    [1, true, false],
+    [2, true, false],
+    [3, false, false],
+    [4, true, true],
+  ] as const) {
+    const task = unnamed(i);
+    task.matter = {
+      key: task.ref,
+      title: task.title,
+      uses: 2,
+      lastUseAt: ago(DAY),
+      shown,
+      ...(closed ? { closedAt: ago(1) } : {}),
+    };
+    rec.tasks.tasks.push(task);
+  }
+  await backfillMatterSections(rt);
+  await backfillMatterSections(rt);
+  expect(updates).toEqual([{ threadId: "thr_u1", sectionId: "sec_f" }]);
+});
+
+test("AGT-380: a shown matter's successor inherits the old BB section", async () => {
+  const updates: Array<Record<string, unknown>> = [];
+  const { rt, store } = await fakeRuntime(
+    {
+      get: async ({ threadId }: { threadId: string }) => ({
+        id: threadId,
+        sectionId: threadId === "thr_u1" ? "sec_manual" : null,
+        projectId: "proj_personal",
+        status: "idle",
+      }),
+      spawn: async () => ({ id: "thr_successor" }),
+      update: async (a: Record<string, unknown>) => updates.push(a),
+    },
+    catalog,
+  );
+  const rec = store.require("s");
+  rec.agent.sectionId = "s_f";
+  store.sections.sections = [{ id: "s_f", name: "Family", collapsed: false }];
+  const task = unnamed(1);
+  task.matter = { key: "tax", title: "Tax", shown: true, uses: 2, lastUseAt: ago(DAY) };
+  rec.tasks.tasks.push(task);
+  await userTurn(rt);
+  expect(
+    (await startTask(rt, "s", start("Continue", { matter: "Tax", provider: "codex" }))).ref,
+  ).toBe(task.ref);
+  expect(updates).toEqual([
+    { threadId: "thr_u1", visibility: "hidden" },
+    {
+      threadId: "thr_successor",
+      visibility: "visible",
+      title: "Tax",
+      parentThreadId: null,
+      sectionId: "sec_manual",
+    },
+  ]);
+});
+
+test("AGT-381: archive survives 25 newer tasks and reopening continues the same matter and thread", async () => {
+  const calls: string[] = [];
+  const archived = new Set<string>();
+  const { rt, store } = await fakeRuntime(
+    {
+      send: async ({ threadId }: { threadId: string }) => calls.push(`send ${threadId}`),
+      update: async ({ threadId }: { threadId: string }) => calls.push(`show ${threadId}`),
+      get: async ({ threadId }: { threadId: string }) => ({
+        status: "idle",
+        archivedAt: archived.has(threadId) ? 1 : null,
+      }),
+      archive: async ({ threadId }: { threadId: string }) => {
+        archived.add(threadId);
+        calls.push(`archive ${threadId}`);
+      },
+      unarchive: async ({ threadId }: { threadId: string }) => {
+        archived.delete(threadId);
+        calls.push(`unarchive ${threadId}`);
+      },
+    },
+    catalog,
+  );
+  const rec = store.require("s");
+  const task = unnamed(50);
+  task.matter = { key: "tax", title: "Tax", shown: true, uses: 2, lastUseAt: ago(30 * DAY) };
+  task.finishedAt = ago(30 * DAY);
+  rec.tasks.tasks.push(task);
+  const log = store.view("s").length;
+  expect(await setMatterArchived(rt, "s", task.ref, true)).toEqual({ ok: true });
+  expect(task.state).toBe("done");
+  expect(store.view("s")).toHaveLength(log);
+  for (let i = 0; i < 25; i++) rec.tasks.tasks.push(unnamed(i));
+  rt.pruneTasks("s");
+  expect(matterRows(rec.tasks.tasks).archive.map((r) => r.ref)).toEqual([task.ref]);
+  expect(await setMatterArchived(rt, "s", task.ref, false)).toEqual({ ok: true });
+  expect(matterRows(rec.tasks.tasks).open.map((r) => r.ref)).toEqual([task.ref]);
+  await userTurn(rt);
+  const next = await startTask(rt, "s", start("Next tax step", { matter: "Tax" }));
+  expect(next.ref).toBe(task.ref);
+  expect(calls.filter((call) => call.endsWith("thr_u50"))).toEqual([
+    "archive thr_u50",
+    "unarchive thr_u50",
+    "show thr_u50",
+    "send thr_u50",
+  ]);
+});
+
+test("AGT-381: busy matters cannot archive, and a newer open matter blocks restoration", async () => {
+  const calls: string[] = [];
+  const { rt, store } = await fakeRuntime({
+    get: async () => ({ status: "active" }),
+    archive: async () => calls.push("archive"),
+    unarchive: async () => calls.push("unarchive"),
+  });
+  const task = unnamed(1);
+  task.matter = { key: "tax", title: "Tax", uses: 1, lastUseAt: ago(DAY) };
+  const list = store.require("s").tasks.tasks;
+  list.push(task);
+  for (const state of ["queued", "running", "needs_you", "done"] as const) {
+    task.state = state;
+    await expect(setMatterArchived(rt, "s", task.ref, true)).rejects.toThrow(
+      "Stop its work first.",
+    );
+    expect(task.matter.closedAt).toBeUndefined();
+  }
+  task.matter.closedAt = ago(1);
+  const newer = unnamed(2);
+  newer.matter = { key: "tax", title: "Tax", uses: 1, lastUseAt: ago(1) };
+  list.push(newer);
+  expect(await setMatterArchived(rt, "s", task.ref, false)).toEqual({
+    ok: false,
+    newer: { title: "Tax", threadId: "thr_u2" },
+  });
+  expect(task.matter.closedAt).toBeTruthy();
+  expect(calls).toEqual([]);
+});
+
+test("AGT-381: archive records why the BB thread was kept and restores the matter quietly", async () => {
+  const calls: string[] = [];
+  const { rt, store } = await fakeRuntime({
+    get: async () => ({ status: "idle", environmentId: "env_dirty" }),
+    archive: async () => calls.push("archive"),
+    unarchive: async () => calls.push("unarchive"),
+  });
+  const task = unnamed(1);
+  task.matter = { key: "tax", title: "Tax", uses: 1, lastUseAt: ago(DAY) };
+  const list = store.require("s").tasks.tasks;
+  list.push(task);
+  expect(await setMatterArchived(rt, "s", task.ref, true)).toEqual({
+    ok: true,
+    kept: "could not verify git status",
+  });
+  expect(matterRows(list).archive[0]?.threadKept).toBe("could not verify git status");
+  expect(await setMatterArchived(rt, "s", task.ref, false)).toEqual({ ok: true });
+  expect(matterRows(list).open[0]?.threadKept).toBeUndefined();
+  expect(calls).toEqual([]);
+});
+
+test("AGT-381: the archive RPC requires a boolean action and can return a thread conflict", () => {
+  const method = rpcContract["tasks.matterArchive"];
+  expect(method.input.safeParse({ slug: "s", task: "t_a", archived: false }).success).toBe(true);
+  expect(method.input.safeParse({ slug: "s", task: "t_a" }).success).toBe(false);
+  expect(
+    method.output.safeParse({ ok: false, newer: { title: "Tax", threadId: "thr_a" } }).success,
+  ).toBe(true);
 });

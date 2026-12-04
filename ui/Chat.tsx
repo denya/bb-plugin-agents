@@ -66,9 +66,11 @@ import { deskStatusLabel, type LiveStatus } from "../lib/liveStatus.ts";
 import type { TaskView } from "../lib/ops.ts";
 import {
   answeredAsks,
+  cardResult,
+  duplicateReturnEntries,
+  isRequestReturn,
   peerFold,
   peerSummary,
-  returnedNoticePeers,
   withoutBbPrefix,
 } from "../lib/peerLine.ts";
 import { chatLang, groupStacks, type StackItem, stackOpen } from "../lib/peerStack.ts";
@@ -746,8 +748,6 @@ const FOLD_TAG: Record<string, string> = {
   answer: "answer",
   result: "result",
   failed: "failed",
-  // B-220: the plugin brought the agent's own request back (a grey tag, not a fault).
-  returned: "came back",
 };
 
 /** The one-line row of a message between agents; a button that opens it. */
@@ -2524,10 +2524,16 @@ export function AgentChat({
   );
   const rows: ReactNode[] = [];
   // B-206: rows of messages between agents (row index → entry id) and what a stack shows of them.
-  const returnedPeers = returnedNoticePeers(entries);
+  const duplicateReturns = duplicateReturnEntries(entries);
   const memberAt = new Map<number, string>();
   const stackMeta = new Map<string, StackMember>();
-  for (const e of entries) {
+  for (const original of entries) {
+    if (duplicateReturns.has(original.id)) continue;
+    const card = cardResult(original);
+    const e =
+      card && (original.kind === "user" || original.kind === "relay")
+        ? { ...original, text: `${card.card} · ${copy.cardResult[card.verdict]}` }
+        : original;
     const day = dayLabel(e.ts);
     if (day && day !== lastDay) {
       lastDay = day;
@@ -2557,8 +2563,26 @@ export function AgentChat({
       );
     }
     const isUnread = unreadIds.has(e.id);
+    if (isRequestReturn(e)) {
+      const subject = "text" in e ? /^Not done: «(.+?)»\. «/.exec(e.text ?? "")?.[1] : undefined;
+      rows.push(
+        <div key={e.id} data-entry={e.id} data-unread={isUnread ? "1" : undefined}>
+          <Notice
+            entry={{
+              id: e.id,
+              ts: e.ts,
+              kind: "notice",
+              level: "info",
+              text: [copy.requestReturned, subject].filter(Boolean).join(" · "),
+            }}
+            onAction={onNotice}
+          />
+        </div>,
+      );
+      continue;
+    }
     // Messages between agents fold to one line; a click opens the whole one.
-    const fold = workResult(e) ? null : peerFold(e, answered, returnedPeers);
+    const fold = peerFold(e, answered);
     const foldStart = rows.length;
     const foldLine = (open: boolean, full?: ReactNode) => {
       if (!fold) return null;
@@ -2578,7 +2602,7 @@ export function AgentChat({
               ? "Command line"
               : "Another thread";
       const text = "text" in e && typeof e.text === "string" ? e.text : "";
-      const title = fold.title ? `${fold.title}: ` : "";
+      const title = !card && fold.title ? `${fold.title}: ` : "";
       stackMeta.set(e.id, {
         id: e.id,
         name: other,
@@ -2605,7 +2629,7 @@ export function AgentChat({
               ? { slug: peerSlug, name: peer?.name ?? peerSlug, avatar: peer?.avatar ?? null }
               : null
           }
-          tag={fold.tag}
+          tag={card ? null : fold.tag}
           summary={open ? "" : `${title}${peerSummary(text)}`}
           ts={e.ts}
           starred={starred.has(`e:${e.id}`)}

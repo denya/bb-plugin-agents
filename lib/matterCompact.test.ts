@@ -112,6 +112,15 @@ test("E: compaction fails → a successor with the plain reason", async () => {
   expect(w.task.recoveryNote).toBe("continued in a new thread (compacting the old one failed)");
 });
 
+test("an explicitly requested model on the same provider starts a successor", async () => {
+  const w = await world({ usedTokens: 1_000, modelContextWindow: 1_000_000 });
+  const out = await w.use({ provider: "w", model: "w2" });
+  expect(w.spawned).toHaveLength(1);
+  expect(w.sends).toEqual([]);
+  expect(w.task).toMatchObject({ provider: "w", model: "w2", modelSource: "explicit" });
+  expect(out.note).toContain("another worker model");
+});
+
 test("F: a provider change → a successor with the plain reason; a folder change says folder", async () => {
   const w = await world({ usedTokens: 1_000, modelContextWindow: 1_000_000 });
   const { successorReason } = await import("./tasks.ts");

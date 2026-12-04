@@ -25,6 +25,7 @@ import {
   setThread,
   whyNotBindable,
 } from "./lib/bindings.ts";
+import { readCardPreview } from "./lib/cardComment.ts";
 import {
   moreCommands,
   refuseCreateFromRoutine,
@@ -44,6 +45,7 @@ import { Hindsight, parseHeaders } from "./lib/hindsight.ts";
 import { foreignServerRefusal } from "./lib/homeGuard.ts";
 import { removeHookEntry } from "./lib/hookCleanup.ts";
 import { newClientKey, sha256, slugify } from "./lib/ids.ts";
+import { backfillMatterSections } from "./lib/matters.ts";
 import { MemorySync } from "./lib/memsync.ts";
 import { migrateAll } from "./lib/migrate.ts";
 import {
@@ -145,6 +147,7 @@ import {
   rememberArgs,
   resolveModel,
   retryTask,
+  setMatterArchived,
   setMatterThread,
   snoozeStep,
   startTask,
@@ -773,6 +776,9 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
   } else if (!existsSync(welcomeMarker)) {
     await writeFile(welcomeMarker, `${new Date().toISOString()}\n`).catch(() => undefined);
   }
+  void backfillMatterSections(rt).catch((err) =>
+    bb.log.warn(`matter sections: ${errMessage(err)}`),
+  );
   void reconcileBindings(rt).catch((err) => bb.log.warn(`bindings reconcile: ${errMessage(err)}`));
   void drainReturns(rt).catch((err) => bb.log.warn(`returns: ${errMessage(err)}`));
   // Off unless configured: align is a no-op then, health and flush return at once.
@@ -927,7 +933,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     name: "agents_task_start",
     mutates: true,
     description:
-      "Start background work for the user in a new worker thread. Returns { ref, state }. The plugin shows the result to the user; you do not. Not for changing a routine: save that yourself with agents_routine_save.",
+      "Start background work for the user in a new worker thread. Returns { ref, state, note? }. The plugin shows the result to the user; you do not. Not for changing a routine: save that yourself with agents_routine_save.",
     labels: ["Starting work", "Started work"],
     parameters: z.object({
       title: z.string().min(1).max(80).describe("Shown to the user, in their language"),
@@ -937,7 +943,10 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       card: z.string().optional().describe("BB Tasks card key for this work"),
       kind: z.enum(["text", "code", "architecture", "judge", "ui", "image", "other"]),
       provider: z.string().optional(),
-      model: z.string().optional(),
+      model: z
+        .string()
+        .optional()
+        .describe("Model ID or unambiguous short name, such as Astra or Fable"),
       reasoning: z.string().min(1).max(20).optional().describe("A level the model lists"),
       avoid: z
         .array(z.string().max(80))
@@ -1973,6 +1982,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       await clearWorking(rt, requireSlug(slug));
       return { ok: true as const };
     },
+    "boardCard.preview": async ({ key }) => ({ card: await readCardPreview(key) }),
     "vis.source": async ({ slug, id }) => {
       const html = await readVis(store.dir(requireSlug(slug)), id);
       if (html === null) throw new Error("No such visualization.");
@@ -1996,6 +2006,8 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       store.run(requireSlug(slug), () => closeTask(rt, slug, task)),
     "tasks.matterThread": ({ slug, task, keep }) =>
       store.run(requireSlug(slug), () => setMatterThread(rt, slug, task, keep)),
+    "tasks.matterArchive": ({ slug, task, archived }) =>
+      store.run(requireSlug(slug), () => setMatterArchived(rt, slug, task, archived)),
     "tasks.notRelevant": async ({ slug, task }) => {
       const marked = await store.run(requireSlug(slug), () => markNotRelevant(rt, slug, task));
       rt.signal(slug, "task");

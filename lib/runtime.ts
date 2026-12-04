@@ -79,7 +79,7 @@ import {
   liveStatus,
   updateLiveProgress,
 } from "./liveStatus.ts";
-import { isOpenMatter } from "./matters.ts";
+import { isOpenMatter, showMatterThread } from "./matters.ts";
 import type { MemorySync } from "./memsync.ts";
 import { mentions } from "./mention.ts";
 import { type MetricEvent, metric, WorkerTurnMetrics } from "./metrics.ts";
@@ -4505,7 +4505,7 @@ export class Runtime {
 
   // ----- worker spawn and cap -------------------------------------
 
-  /** Keeps open tasks and the 20 most recent finished ones. */
+  /** Keeps every matter, open tasks and the 20 most recent finished one-offs. */
   pruneTasks(slug: string): void {
     const record = this.store.require(slug);
     const finished = (t: Task) =>
@@ -4513,13 +4513,12 @@ export class Runtime {
     const newest = (ts: Task[]) =>
       ts.sort((a, b) => (b.finishedAt ?? b.createdAt).localeCompare(a.finishedAt ?? a.createdAt));
     // Routine runs keep their own ten, so they never push the user's work out.
-    const done = record.tasks.tasks.filter((t) => finished(t) && !isOpenMatter(t));
+    const done = record.tasks.tasks.filter((t) => finished(t) && !t.matter);
     const keep = new Set([
       ...newest(done.filter((t) => !t.routine)).slice(0, 20),
       ...newest(done.filter((t) => !!t.routine)).slice(0, 10),
     ]);
-    // B-168: an open matter is kept whatever its age; only unnamed work is pruned.
-    const kept = (t: Task) => !finished(t) || keep.has(t) || isOpenMatter(t);
+    const kept = (t: Task) => !finished(t) || keep.has(t) || !!t.matter;
     const pruned = record.tasks.tasks.filter((t) => !kept(t));
     record.tasks.tasks = record.tasks.tasks.filter(kept);
     // B-113 (AGT-102): the worker thread of pruned work goes to the archive, so
@@ -5053,6 +5052,10 @@ export class Runtime {
     } catch (err) {
       this.bb.log.warn(`threads.get after spawn failed: ${errMessage(err)}`);
     }
+    if (task.matter?.prev?.length && task.matter.uses >= 2 && isOpenMatter(task))
+      await showMatterThread(this, slug, task, "successor").catch((err) =>
+        this.bb.log.warn(`show matter thread ${threadId}: ${errMessage(err)}`),
+      );
     await this.store.saveTasks(slug);
     // The card for a task that started directly was written by the start tool.
     this.signal(slug, "task");

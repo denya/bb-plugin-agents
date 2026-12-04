@@ -1,0 +1,85 @@
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { testPlan } from "./test-area.ts";
+
+const TEST_CEILING = 1566;
+const MAX_RUN_SECONDS = 20;
+const MAX_SUITE_SECONDS = 2;
+const MAX_TEST_SECONDS = 1;
+
+// These suites exercise real Git subprocesses, or several full runtime and disk flows.
+const slowFiles: Record<string, number> = {
+  "lib/classifier.test.ts": 4,
+  "lib/cleanTree.test.ts": 8,
+  "lib/exchange.test.ts": 4,
+  "lib/pendingRoutines.test.ts": 8,
+  "lib/probes.test.ts": 5,
+  "lib/release.test.ts": 6,
+  "lib/route-flow.test.ts": 4,
+  "lib/routines.test.ts": 9,
+  "lib/routines-import.test.ts": 5,
+  "lib/routines-view.test.ts": 4,
+  "lib/superDelegate.test.ts": 5,
+};
+const root = resolve(import.meta.dir, "..");
+const plan = testPlan();
+for (const [area, files] of plan) {
+  if (!files.length) throw new Error(`No tests in ${area}`);
+  for (const file of files)
+    if (/\d{3,}/.test(file)) throw new Error(`Name test files by behavior: ${file}`);
+}
+
+const folder = mkdtempSync(join(tmpdir(), "agents-tests-"));
+const report = join(folder, "tests.xml");
+
+function attr(tag: string, name: string) {
+  return new RegExp(`\\s${name}="([^"]*)"`).exec(tag)?.[1];
+}
+
+try {
+  const started = performance.now();
+  const result = Bun.spawnSync(
+    [
+      process.execPath,
+      "test",
+      "lib",
+      "--parallel",
+      "--only-failures",
+      "--timings=scripts/test-timings.json",
+      "--reporter=junit",
+      `--reporter-outfile=${report}`,
+    ],
+    { cwd: root, stdio: ["inherit", "inherit", "inherit"] },
+  );
+  if (result.exitCode !== 0) process.exitCode = result.exitCode ?? 1;
+  else {
+    const wall = (performance.now() - started) / 1000;
+    const xml = readFileSync(report, "utf8");
+    const header = /<testsuites\b[^>]*>/.exec(xml)?.[0] ?? "";
+    const count = Number(attr(header, "tests"));
+    if (!Number.isInteger(count) || count < 1)
+      throw new Error("Missing test count in Bun's JUnit report");
+    const issues = [];
+    if (count > TEST_CEILING)
+      issues.push(`${count} tests exceeds ${TEST_CEILING}; consolidate or document a new budget.`);
+    if (wall > MAX_RUN_SECONDS)
+      issues.push(`Test run took ${wall.toFixed(2)} s (budget ${MAX_RUN_SECONDS} s).`);
+    for (const [tag, kind] of xml.matchAll(/<(testsuite|testcase)\b[^>]*>/g)) {
+      const file = attr(tag, "file") ?? "";
+      const took = Number(attr(tag, "time"));
+      if (!Number.isFinite(took)) throw new Error(`Missing elapsed time for ${file}`);
+      const exception = slowFiles[file];
+      const max = exception ?? (kind === "testsuite" ? MAX_SUITE_SECONDS : MAX_TEST_SECONDS);
+      if (took > max)
+        issues.push(`${file} ${attr(tag, "name")}: ${took.toFixed(2)} s (budget ${max} s)`);
+    }
+    console.log(`Test budget: ${count}/${TEST_CEILING} checks in ${wall.toFixed(2)} s.`);
+    if (issues.length) {
+      console.error(issues.join("\n"));
+      process.exitCode = 1;
+    }
+  }
+} finally {
+  rmSync(folder, { recursive: true, force: true });
+}

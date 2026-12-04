@@ -230,6 +230,35 @@ test("2 results before the asker reads: 2 comments in §3.5 format, 1 ping; a re
   expect(sends.filter((s) => s.threadId === w.threadId)).toHaveLength(1);
 });
 
+test.each([false, true])(
+  "the last card result prevents a false return (legacy open item: %s)",
+  async (legacy) => {
+    const { rt } = await world();
+    const x = await cardAsk(rt);
+    const first = worker(rt, SEC, "t_first", { exchange: x, state: "done" });
+    const last = worker(rt, SEC, "t_last", { exchange: x });
+    await rt.store.run(SEC, () =>
+      returnFor(rt, SEC, { kind: "result", task: first, text: "VERDICT: info" }),
+    );
+    await drainReturns(rt);
+    const item = () => rt.store.require(DEV).exchanges.items[0];
+    expect(item()).toMatchObject({ state: "accepted", results: 1 });
+    if (!legacy) last.state = "done";
+    await rt.store.run(SEC, () =>
+      returnFor(rt, SEC, { kind: "result", task: last, text: "VERDICT: ok" }),
+    );
+    await drainReturns(rt);
+    expect(item()).toMatchObject({ state: legacy ? "accepted" : "resolved", results: 2 });
+    last.state = "done";
+    await requestTimers(rt, item()?.due);
+    await drainReturns(rt);
+    expect(item()).toMatchObject({ state: "resolved", resolution: "done", results: 2 });
+    expect(users(rt, DEV)).toHaveLength(2);
+    expect(rt.store.view(DEV).some((entry) => entry.eventKey === `${x.id}:returned`)).toBe(false);
+    expect(comments).toHaveLength(3);
+  },
+);
+
 test("a comment that cannot be posted: one retry, then the whole result with the reason", async () => {
   const { rt } = await world("sent");
   const w = worker(rt, DEV, "t_dev1", { state: "done" });
@@ -365,7 +394,7 @@ async function cardAsk(rt: Rt, w?: Task) {
     rt,
     DEV,
     { agent: SEC, request: "Audit 0.5.19.", card: "AGT-330" },
-    w ? { worker: w } : {},
+    w ? { worker: w } : { direct: true },
   );
   const item = rt.store.require(DEV).exchanges.items[0];
   return { id: item?.id as string, asker: DEV, depth: 1, chain: [DEV, SEC] };
@@ -421,6 +450,38 @@ test("AGT-333 replay: the worker's own NOT OK comment makes the result blocked; 
   );
   expect(line?.text).toContain("2. bb-plugin-vm/vm/broker/src/download.test.ts:9");
   setCardIo(io);
+});
+
+test.each([
+  ["GOAL v2", "ok"],
+  ["**GOAL v2**", "ok"],
+  ["CONFLICT", "ok"],
+  ["SHIPPED", "ok"],
+  ["REVIEW", "changes"],
+] as const)("a card marker %s gives the worker result %s", async (marker, verdict) => {
+  const { rt } = await world("sent");
+  const w = worker(rt, DEV, "t_dev1");
+  const x = await cardAsk(rt, w);
+  const task = worker(rt, SEC, "t_s1", { exchange: x, state: "done" });
+  setCardIo({
+    ...io,
+    comments: async () => [
+      {
+        id: "c_marker",
+        kind: "agent",
+        authorName: "Security",
+        threadId: "thr_t_s1",
+        createdAt: task.createdAt,
+        body: `${marker}\n1. [high] a.ts:1 — risk noted in the card`,
+      },
+    ],
+  });
+  comments.length = 0;
+  await rt.store.run(SEC, () => returnFor(rt, SEC, { kind: "result", task, text: "VERDICT: ok" }));
+  await drainReturns(rt);
+  expect(comments).toHaveLength(1);
+  expect(comments[0]?.body.split("\n")[0]).toBe(`VERDICT: ${verdict}`);
+  expect(w.inbox?.[0]?.text).toContain(verdict === "ok" ? "verdict ok." : "— CHANGES.");
 });
 
 test("AGT-333 unreadable comments: the verdict comes from the result alone, a warning, the work goes on", async () => {

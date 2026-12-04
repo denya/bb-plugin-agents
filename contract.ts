@@ -4,6 +4,7 @@ import { defineRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import type { AgentCard } from "./lib/agentCard.ts";
 import type { forThreads, listForAgent } from "./lib/bindings.ts";
+import { CARD_KEY } from "./lib/cardKey.ts";
 import type { AgentSummary, TaskView } from "./lib/ops.ts";
 import type { artifactsList, NotesView, starsList } from "./lib/panel.ts";
 import type { ProbeView } from "./lib/probes.ts";
@@ -243,7 +244,6 @@ export const rpcContract = defineRpcContract({
         hindsightSync: z.boolean().optional(),
         mayAsk: z.boolean().optional(),
         mayBeAsked: z.boolean().optional(),
-        board: z.string().trim().min(1).max(80).nullable().optional(),
         delegates: z.array(z.string().min(1).max(80)).max(10).optional(),
         superDelegates: z.array(z.string().min(1).max(80)).max(10).optional(),
       })
@@ -430,6 +430,16 @@ export const rpcContract = defineRpcContract({
   "tasks.matterThread": {
     input: z.object({ slug, task: z.string(), keep: z.boolean() }).strict(),
     output: ok,
+  },
+  "tasks.matterArchive": {
+    input: z.object({ slug, task: z.string(), archived: z.boolean() }).strict(),
+    output: z.discriminatedUnion("ok", [
+      z.object({ ok: z.literal(true), kept: z.string().optional() }),
+      z.object({
+        ok: z.literal(false),
+        newer: z.object({ title: z.string(), threadId: z.string().nullable() }),
+      }),
+    ]),
   },
   // The user's button on a message the send check stopped.
   "route.sendAnyway": {
@@ -714,6 +724,25 @@ export const rpcContract = defineRpcContract({
   },
   "notes.remove": { input: z.object({ slug, id: z.string() }).strict(), output: ok },
   "notes.clearWorking": { input: z.object({ slug }).strict(), output: ok },
+  "boardCard.preview": {
+    input: z.object({ key: z.string().regex(CARD_KEY) }).strict(),
+    output: z.object({
+      card: z
+        .object({
+          key: z.string(),
+          title: z.string(),
+          description: z.string(),
+          status: z.string(),
+          priority: z.string(),
+          labels: z.array(z.string()),
+          version: z.string().nullable(),
+          size: z.string().nullable(),
+          done: z.number(),
+          total: z.number(),
+        })
+        .nullable(),
+    }),
+  },
   "vis.source": {
     input: z.object({ slug, id: z.string().regex(VIS_ID) }).strict(),
     output: z.object({ html: z.string() }),
