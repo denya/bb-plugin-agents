@@ -14,20 +14,25 @@ export interface FollowState {
   backToLatest: boolean;
   /** The reader was at the newest message before this entry arrived. */
   wasAtBottom: boolean;
-  /** The reader sent a message moments ago. */
-  justSent: boolean;
+  /** The reader sent this message while at the newest entry. */
+  sentAtEnd: boolean;
 }
 
 /**
  * Scroll to the newest entry only when the reader expects it: first show,
- * back to latest, already at the bottom, or after their own send. Otherwise
+ * back to latest, already at the bottom, or a send made at the bottom. Otherwise
  * the reading position stays where it is.
  */
 export function followNewest(s: FollowState): boolean {
-  return s.firstShow || s.backToLatest || s.wasAtBottom || s.justSent;
+  return s.firstShow || s.backToLatest || s.wasAtBottom || s.sentAtEnd;
 }
 
-/** How long after a send the next new entry still scrolls the list to the end. */
+/** An older window never shows the newest message, even at its own bottom. */
+export function sendFollows(atEndAtSend: boolean, inWindow: boolean): boolean {
+  return atEndAtSend && !inWindow;
+}
+
+/** How long an eligible send can make its matching entry follow to the end. */
 export const SENT_FOLLOW_MS = 15_000;
 
 /**
@@ -91,14 +96,14 @@ export function pressHeld(at: number, now: number, connected: boolean): boolean 
 
 /**
  * B-137: a landing decided while a press holds its row. Opening the chat and
- * their own send still land; anything else (a fresher page, an arrival, a late
+ * a send made at the end still land; anything else (a fresher page, an arrival, a late
  * "N new" line) leaves the view where the press put it.
  */
 export function landingWhileHeld(
   where: "line" | "end" | "stay",
-  s: { held: boolean; firstShow: boolean; justSent: boolean },
+  s: { held: boolean; firstShow: boolean; sentAtEnd: boolean },
 ): "line" | "end" | "stay" {
-  if (!s.held || s.firstShow || s.justSent) return where;
+  if (!s.held || s.firstShow || s.sentAtEnd) return where;
   return "stay";
 }
 
@@ -200,11 +205,11 @@ export function atBottomOnArrival(measured: boolean, jumpUntil: number, now: num
 }
 
 /**
- * Their own send moves the list to the end: the new entry is their message and
- * they sent it moments ago. An agent's reply or a status line never does.
+ * Match the arriving entry to a recent send made while at the end.
+ * An agent's reply or a status line cannot consume the send stamp.
  */
-export function followsOwnSend(newestIsHis: boolean, sentAt: number, now: number): boolean {
-  return newestIsHis && sentAt > 0 && now - sentAt < SENT_FOLLOW_MS;
+export function followsOwnSend(newestIsHis: boolean, sentAtEndTime: number, now: number): boolean {
+  return newestIsHis && sentAtEndTime > 0 && now - sentAtEndTime < SENT_FOLLOW_MS;
 }
 
 // ----- the landing follows late growth (2026-11-30, B-124) ----------------------
