@@ -773,11 +773,18 @@ export function composeAsk(
     : base;
 }
 
+/** Legacy reused work did not record which message its follow-up came from. */
+export function workInstructionTurn(task: Task): string | null {
+  if (task.tellTurn !== undefined) return task.tellTurn;
+  if (task.lastTellHash || task.lastInstructionAt) return null;
+  return task.turn ?? null;
+}
+
 /**
- * AGT-P0 (02.12): the user's own message that started a worker's work, quoted
+ * AGT-411: the user's own message behind a worker's latest delivered instruction, quoted
  * by the plugin from the owner's chat (never from the worker's text), so a
  * worker's ask carries the user's approval for that work to the agent it asks.
- * Only for work the user started in the owner's own chat: not for a routine
+ * Only for work from the owner's own chat: not for a routine
  * run, a say command, another thread, or work another agent asked for.
  */
 export function workUserSource(
@@ -789,9 +796,11 @@ export function workUserSource(
   user: { text: string; ts: string; entryId: string };
   shown?: ShownReply;
 } | null {
-  if (w.routine || w.fromRoutine || w.startOrigin || !w.turn) return null;
+  if (w.routine || w.fromRoutine || w.startOrigin) return null;
   if (w.exchange && w.exchange.asker !== owner) return null;
-  const e = rt.store.entry(owner, w.turn);
+  const at = workInstructionTurn(w);
+  if (!at) return null;
+  const e = rt.store.entry(owner, at);
   if (e?.kind !== "user" || e.sender.kind !== "user") return null;
   const said = runText(rt, owner, e as UserEntry, true);
   if (!said.trim()) return null;
@@ -801,6 +810,18 @@ export function workUserSource(
     user: { text: said, ts: e.ts, entryId: e.id },
     ...shownFields(rt, owner, e),
   };
+}
+
+async function deliveredWorkUserSource(rt: Runtime, owner: string, task: Task) {
+  const source = workUserSource(rt, owner, task);
+  if (!source || !task.threadId || !task.queuedTellTurns) return source;
+  // A dispatch event can be missed while the plugin reloads. If a tracked row
+  // has left the queue and its delivery is unknown, the old quote is unsafe.
+  const queue = await rt.sdk.threads.queuedMessages
+    .list({ threadId: task.threadId })
+    .catch(() => null);
+  const waiting = new Set(queue?.map(({ id }) => id));
+  return Object.keys(task.queuedTellTurns).every((id) => waiting.has(id)) ? source : null;
 }
 
 export function findAgent(rt: Runtime, nameOrSlug: string): string | null {
@@ -1224,10 +1245,10 @@ export async function ask(
                   : {}),
               };
       const userQuoted = "user" in src && !!src.user && quotesUser(sent);
-      // AGT-P0: a worker's ask carries the user's message that started its work.
+      // AGT-411: a worker's ask carries the user's message behind its latest instruction.
       // AGT-231: a front desk not in the user's turn points at the user's message.
       const workSrc = w
-        ? workUserSource(rt, from, w)
+        ? await deliveredWorkUserSource(rt, from, w)
         : !userQuoted && args.userWords && !opts.handoff && !sent.tainted
           ? userMessageWith(rt, from, args.userWords, now)
           : null;
@@ -1256,7 +1277,9 @@ export async function ask(
             : {}),
       };
       // A handoff can quote the original work's context without giving its result approval.
-      const originalWork = opts.handoff ? workUserSource(rt, from, opts.handoff) : null;
+      const originalWork = opts.handoff
+        ? await deliveredWorkUserSource(rt, from, opts.handoff)
+        : null;
       const requestContext: HandoffContext = {
         ...context,
         ...("user" in src && src.user
@@ -1459,7 +1482,9 @@ export async function ask(
                   label: workSrc.label,
                   text: workSrc.user.text,
                   head: w
-                    ? "The user's own message that started this work"
+                    ? w.tellTurn === undefined
+                      ? "The user's own message that started this work"
+                      : "The user's own message behind the latest instruction"
                     : "The user's own message behind this request",
                 }
               : null,

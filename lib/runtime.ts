@@ -5695,6 +5695,19 @@ export class Runtime {
       this.onRoutedThread(row.threadId, "cancelled", row.id);
       return;
     }
+    if (info?.role === "worker" && kind !== "queued") {
+      this.queue(info.slug, async () => {
+        const task = this.store.task(info.slug, info.ref ?? "");
+        const turns = task?.queuedTellTurns;
+        if (!task || task.threadId !== row.threadId || !turns || !Object.hasOwn(turns, row.id))
+          return;
+        if (kind === "dispatched") task.tellTurn = turns[row.id] ?? null;
+        delete turns[row.id];
+        if (!Object.keys(turns).length) delete task.queuedTellTurns;
+        await this.store.saveTasks(info.slug);
+      });
+      return;
+    }
     if (info?.role !== "front-desk") return;
     this.queue(info.slug, async () => {
       const slug = info.slug;
