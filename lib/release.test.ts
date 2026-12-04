@@ -20,6 +20,8 @@ import {
   REPORT_FILE,
   repoRoot,
   scanHistory,
+  scanRange,
+  scanStaged,
   scanText,
   scanTree,
 } from "../scripts/privacy-guard.ts";
@@ -210,6 +212,39 @@ test("history mode rejects private identities, messages, file contents and ref n
   const ok = ["572768+u", "users.noreply.github.com"].join("@");
   run(ok, "commit", "-q", "--allow-empty", "-m", "Cmd two (a message that starts with C)");
   expect(scanHistory(["HEAD~1..HEAD"], dir, values)).toEqual([]);
+});
+
+test("BB record IDs are redacted and the published history exemption applies only to added lines", () => {
+  const id = "01M9" + "A".repeat(22);
+  const placeholder = "01TEST000000000000000000A1";
+  expect(scanText("text", id, [], [])).toEqual(["text: a real BB record id (ULID)"]);
+  expect(scanText("text", placeholder, [], [])).toEqual([]);
+  expect(scanText("text", "01ab" + "f".repeat(22), [], [])).toEqual([]);
+
+  const dir = join(fixtureHome, "record-history");
+  git(fixtureHome, "init", "-q", dir);
+  writeFileSync(join(dir, "package.json"), "{}");
+  writeFileSync(join(dir, "fixture.txt"), id);
+  git(dir, "add", ".");
+  expect(scanTree(dir, [])).toEqual(["fixture.txt: a real BB record id (ULID)"]);
+  expect(scanStaged(dir, [])).toEqual(["fixture.txt: a real BB record id (ULID)"]);
+  const commit = (...args: string[]) =>
+    git(
+      dir,
+      "-c",
+      "user.name=Fixture",
+      "-c",
+      "user.email=fixture@users.noreply.github.com",
+      "commit",
+      "-q",
+      ...args,
+    );
+  commit("-m", "Stored fixture");
+  const historical = new Set([new Bun.CryptoHasher("sha256").update(id).digest("hex")]);
+  expect(scanRange("HEAD", dir, [])).toHaveLength(1);
+  expect(scanRange("HEAD", dir, [], historical)).toEqual([]);
+  commit("--allow-empty", "-m", id);
+  expect(scanRange("HEAD", dir, [], historical)).toHaveLength(1);
 });
 
 test("prompts, skills, code and docs use they, not he/his/him, for the user", () => {

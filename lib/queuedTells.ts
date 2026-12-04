@@ -3,9 +3,31 @@
 // on the task so the agent's chat shows what waits and the mark goes when BB
 // delivers it (no plugin-side counter to clear by hand).
 
+import { sha256 } from "./ids.ts";
 import type { Runtime } from "./runtime.ts";
 import { scrub } from "./scrub.ts";
 import { OPEN_STATES, type Task } from "./types.ts";
+
+/** Bind the source to the content without including the row's schedule or metadata. */
+export function queuedContentHash(content: unknown): string | null {
+  if (
+    !Array.isArray(content) ||
+    !content.length ||
+    !content.every((item) => item && typeof item === "object" && typeof item.type === "string")
+  )
+    return null;
+  try {
+    return sha256(
+      JSON.stringify(content, (_, value: unknown) =>
+        value && typeof value === "object" && !Array.isArray(value)
+          ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b)))
+          : value,
+      ),
+    );
+  } catch {
+    return null;
+  }
+}
 
 type Row = { content?: unknown; createdAt?: unknown };
 
