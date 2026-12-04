@@ -18,6 +18,7 @@ import {
 } from "./access.ts";
 import { accessFileOf, bookOf } from "./accessRuntime.ts";
 import { isTainted, readOthersInTurn } from "./ask.ts";
+import { cliRecipe } from "./cliRecipes.ts";
 import { superDelegateOfTurn, userQuotedForNote, userSourceOfTurn } from "./delegate.ts";
 import { turnEntry, turnOrigin, userCommandTurn } from "./exchange.ts";
 import { addNote } from "./notes.ts";
@@ -152,6 +153,31 @@ export async function grantAccess(
   return { added, already, rejected, line: parts.join(" ") };
 }
 
+/** Both callers prove the user's approval before expanding a CLI's access. */
+export async function grantRecipeAccess(
+  rt: Runtime,
+  slug: string,
+  cli: string,
+  reason: string,
+  quote: string | null | undefined,
+): Promise<GrantOutcome> {
+  const recipe = cliRecipe(cli);
+  if (
+    quote !== undefined &&
+    !quote
+      ?.toLowerCase()
+      .split(/[^\p{L}\p{N}_-]+/u)
+      .includes(recipe.tool)
+  )
+    throw new Error("The user's proven words must name this CLI.");
+  return grantAccess(
+    rt,
+    slug,
+    { ...recipe, reason, ...(quote ? { userQuote: quote } : {}) },
+    "recipe",
+  );
+}
+
 /** The user's remove (CLI). */
 export function revokeAccess(rt: Runtime, slug: string, input: Omit<GrantInput, "reason">) {
   const file = accessFileOf(rt, slug);
@@ -254,8 +280,19 @@ export function grantOrigin(
 export async function deskGrantAccess(
   rt: Runtime,
   slug: string,
-  input: Omit<GrantInput, "userQuote" | "allow">,
+  input: Omit<GrantInput, "userQuote" | "allow"> & { cli?: string | undefined },
+  proof?: string | null,
 ): Promise<string> {
+  if (input.cli !== undefined) {
+    if (input.hosts?.length || input.dirs?.length || input.machLookup?.length || input.tool)
+      return "Specify a CLI recipe on its own.";
+    if (!proof) return GRANT_REFUSED;
+    try {
+      return (await grantRecipeAccess(rt, slug, input.cli, input.reason, proof)).line;
+    } catch (error) {
+      return error instanceof Error ? error.message : String(error);
+    }
+  }
   const who = grantOrigin(rt, slug, input);
   if ("refuse" in who) return who.refuse;
   const r = await grantAccess(
