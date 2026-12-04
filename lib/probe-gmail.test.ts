@@ -1,5 +1,6 @@
 // Gmail probe source on a fake gws: no real mailbox is read here.
 import { describe, expect, test } from "bun:test";
+import { gmailBody, gmailGateway } from "./gmail-gateway.ts";
 import {
   checkSource,
   GMAIL_KEY,
@@ -9,6 +10,7 @@ import {
   gmailQuery,
   isIncoming,
   parseGwsOut,
+  readGmailTexts,
   readSource,
 } from "./probe-sources.ts";
 
@@ -160,13 +162,10 @@ describe("Gmail source", () => {
     const g = fakeGws({
       [HIST]: { exit: 1, json: { error: { code: 404, reason: "notFound" } } },
       [PROFILE]: { json: { historyId: "6000000" } },
-      [LIST]: [
-        { json: { messages: [{ id: "bbbbbb01" }] } },
-        { json: { messages: [{ id: "bbbbbb01" }] } },
-      ],
+      [LIST]: { json: { messages: [{ id: "bbbbbb01" }] } },
     });
     const r = await readSource(src, st({ [GMAIL_KEY]: "1" }), NOW, undefined, g.run);
-    expect(g.calls.map((c) => c.method).slice(0, 2)).toEqual([HIST, PROFILE]);
+    expect(g.calls.map((c) => c.method)).toEqual([HIST, PROFILE, LIST]);
     expect(r.max[GMAIL_KEY]).toBe("6000000");
     expect(r.fresh.map((f) => f.id)).toEqual(["gmail|bbbbbb01"]);
   });
@@ -188,4 +187,146 @@ describe("Gmail source", () => {
     );
     expect((err as GmailProbeError).kind).toBe("transient");
   });
+});
+
+test("Gmail gateway coalesces identical polls and retains metadata for one hour", async () => {
+  let now = NOW;
+  const g = fakeGws({
+    [HIST]: { json: { historyId: "5", history: [] } },
+    "gmail users messages get": { json: { snippet: "fixture" } },
+  });
+  const run = gmailGateway(g.run, {
+    now: () => now,
+    sleep: async (ms) => {
+      now += ms;
+    },
+  });
+  const poll = () => readSource(src, st({ [GMAIL_KEY]: "5" }), now, undefined, run);
+  await Promise.all([poll(), poll()]);
+  await poll();
+  expect(g.calls.filter((c) => c.method === HIST)).toHaveLength(1);
+  await readSource(src, { ...st({ [GMAIL_KEY]: "5" }), freshGmail: true }, now, undefined, run);
+  expect(g.calls.filter((c) => c.method === HIST)).toHaveLength(2);
+  now += 60_001;
+  await poll();
+  expect(g.calls.filter((c) => c.method === HIST)).toHaveLength(3);
+  await readGmailTexts(["gmail|abcdef"], run);
+  now += 59 * 60_000;
+  await readGmailTexts(["gmail|abcdef"], run);
+  expect(g.calls.filter((c) => c.method.endsWith("get"))).toHaveLength(1);
+  now += 60_001;
+  await readGmailTexts(["gmail|abcdef"], run);
+  expect(g.calls.filter((c) => c.method.endsWith("get"))).toHaveLength(2);
+});
+
+test("Gmail gateway shares quota backoff, honors Retry-After, and resets after success", async () => {
+  let now = NOW;
+  const replies: Awaited<ReturnType<GwsRunner>>[] = [
+    { exit: 1, json: { error: { code: 429, message: "private@example.org" } } },
+    { exit: 1, json: { error: { code: 403, errors: [{ reason: "userRateLimitExceeded" }] } } },
+    { exit: 1, json: { error: { code: 403, reason: "quotaExceeded" } }, retryAfter: "30" },
+    { exit: 0, json: { historyId: "6" } },
+    { exit: 1, json: { error: { code: 429 } } },
+  ];
+  let calls = 0;
+  const run = gmailGateway(
+    async () => {
+      calls += 1;
+      const r = replies.shift();
+      if (!r) throw new Error("unexpected call");
+      return r;
+    },
+    {
+      now: () => now,
+      random: () => 0,
+      sleep: async (ms) => {
+        now += ms;
+      },
+    },
+  );
+  const args = ["gmail", "users", "history", "list"];
+  const wait = async (ms: number) => {
+    const err = await run(args).catch((e) => e);
+    expect(err).toMatchObject({ kind: "rate", retryAt: now + ms });
+    expect(err.message).not.toContain("private@example.org");
+    const count = calls;
+    const other = await readGmailTexts(["gmail|abcdef"], run).catch((e) => e);
+    expect(other.kind).toBe("rate");
+    expect(calls).toBe(count);
+    now += ms;
+  };
+  await wait(1000);
+  await wait(2000);
+  await wait(30_000);
+  expect((await run(args)).json).toEqual({ historyId: "6" });
+  now += 250;
+  const refreshed = [...args, "--params", "{}"];
+  await expect(run(refreshed)).rejects.toMatchObject({ kind: "rate", retryAt: now + 1000 });
+  expect(calls).toBe(5);
+
+  expect(() =>
+    gmailBody(
+      { exit: 1, json: { error: { code: 403, reason: "insufficientPermissions" } } },
+      args,
+      now,
+    ),
+  ).toThrow(expect.objectContaining({ kind: "auth" }));
+  const when = new Date(now + 70_000).toISOString();
+  expect(() =>
+    gmailBody(
+      {
+        exit: 1,
+        json: { error: { status: "RESOURCE_EXHAUSTED", message: `Retry after ${when}.` } },
+      },
+      args,
+      now,
+    ),
+  ).toThrow(expect.objectContaining({ kind: "rate", retryAt: now + 70_000 }));
+});
+
+test("Gmail gateway limits 1000 distinct calls to 300 units per rolling minute with one request in flight", async () => {
+  let now = NOW;
+  let active = 0;
+  let peak = 0;
+  const starts: number[] = [];
+  const run = gmailGateway(
+    async () => {
+      starts.push(now);
+      peak = Math.max(peak, ++active);
+      await Promise.resolve();
+      active--;
+      return { exit: 0, json: {} };
+    },
+    {
+      now: () => now,
+      sleep: async (ms) => {
+        now += ms;
+      },
+    },
+  );
+  const invoke = async (i: number) => {
+    const args = [
+      "gmail",
+      "users",
+      "messages",
+      "get",
+      "--params",
+      JSON.stringify({ id: i, format: "metadata" }),
+    ];
+    for (;;) {
+      try {
+        await run(args);
+        return;
+      } catch (err) {
+        if (!(err instanceof GmailProbeError) || err.kind !== "rate" || !err.retryAt) throw err;
+        now = Math.max(now, err.retryAt);
+      }
+    }
+  };
+  await Promise.all([invoke(0), invoke(1), invoke(2)]);
+  for (let i = 3; i < 1000; i++) await invoke(i);
+  expect(peak).toBe(1);
+  expect(starts).toHaveLength(1000);
+  expect(starts.every((at, i) => i === 0 || at - (starts[i - 1] ?? at) >= 250)).toBe(true);
+  expect(starts.every((at, i) => i < 15 || at - (starts[i - 15] ?? at) >= 60_000)).toBe(true);
 });
