@@ -33,17 +33,23 @@ test("previews show task metadata and progress without internal IDs or comment t
         status: "todo",
         priority: "high",
         description:
-          "Current: REQUEST → comment 01M909EX599ZP856X29AG9E52F\nShow a task card.\nSize: S",
+          "Current: REQUEST → comment 01M909EX599ZP856X29AG9E52F\nShow a task card.\nSee `ui/Chat.tsx:2548` for internals.\nSize: S",
         id: "01M909EX186SJV49XDG4H4GKBV",
       },
       labels: [{ name: "bugfix", id: "hidden" }, { name: "next-0.9.5" }],
       subtasks: [{ status: "done" }, { status: "todo" }],
-      comments: [{ body: "private comment" }],
+      comments: [
+        {
+          body: "DECISION 2: implementation context\n\n## Why\nPrivate diagnostic.\n\n## Fix checklist\n- [ ] Render the task card with a readable plan.",
+        },
+        { body: "private comment" },
+      ],
     }),
   ).toEqual({
     key: "AGT-393",
     title: "Fix task card",
-    description: "Show a task card.\nSize: S",
+    description: "Show a task card.",
+    decision: "Render the task card with a readable plan.",
     status: "todo",
     priority: "high",
     labels: ["bugfix", "next-0.9.5"],

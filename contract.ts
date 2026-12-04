@@ -668,6 +668,7 @@ export const rpcContract = defineRpcContract({
           key: z.string(),
           title: z.string(),
           description: z.string(),
+          decision: z.string().nullable(),
           status: z.string(),
           priority: z.string(),
           labels: z.array(z.string()),
