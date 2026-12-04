@@ -1421,7 +1421,9 @@ async function routineBrief(
     // messages to people and deletes of the user's data still wait for the user's yes.
     "Authorised outside actions: none. You have the rights this agent has on the user's direct request: open sites, log in through the browser and 1Password, click, fill and submit forms, run scripts, use the agent's tools. Still never, without the user's yes: send a message to another person (chat, email, post, comment, invite, share), publish or make the user's data public, or delete the user's data: draft it in the result.",
     "Do not create BB automations, routines or other threads.",
-    ...[pluginTeamLine(rt.settings, slug)].filter((l): l is string => !!l),
+    ...[pluginTeamLine(rt.settings, slug, rt.store.get(slug)?.agent.accessFolder?.path)].filter(
+      (l): l is string => !!l,
+    ),
     "If there is nothing worth the user's attention, end with exactly `STATUS: nothing` and no text.",
     `Your workspace is shared with other work of this agent. Put every file you create under ./${workDirName()}/ and list those paths under FILES:.`,
   );

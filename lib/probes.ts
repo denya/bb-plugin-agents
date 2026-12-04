@@ -361,11 +361,11 @@ const probeZ = z
     sources: z.array(sourceZ).min(1).max(MAX_SOURCES),
     names: z.record(z.string(), z.string()),
     everyMinutes: z.number().int().min(1).max(60),
-    wakeGapMinutes: z.number().int().min(1).max(120),
-    wakesPerDay: z.number().int().min(1).max(500),
+    wakeGapMinutes: z.number().int().min(1).max(120).default(5),
+    wakesPerDay: z.number().int().min(1).max(500).default(48),
     cursor: marks,
     seen: z.array(z.string()),
-    coveredUntil: isoZ.nullable(),
+    coveredUntil: isoZ.nullable().default(null),
     sourceHealth: z
       .record(
         z.string(),
@@ -1189,10 +1189,10 @@ function dayOf(now: number): string {
   return iso(now).slice(0, 10);
 }
 
-function countProbe(p: Probe, now: number, changed: boolean): void {
+function countProbe(p: Probe, now: number, changed: boolean, read = true): void {
   if (p.counters.day !== dayOf(now))
     p.counters = { day: dayOf(now), probes: 0, changes: 0, wakes: 0 };
-  p.counters.probes += 1;
+  if (read) p.counters.probes += 1;
   if (changed) p.counters.changes += 1;
 }
 
@@ -1498,6 +1498,7 @@ async function checkProbeOnce(
   const eventMode = streaming.has(rt);
   const durable = eventMode;
   if (durable && !p.queue) {
+    if (p.pending) return { status: "waiting", note: "an earlier probe run is live" };
     p.queue = [];
     p.editMark = {};
     p.coveredUntil = null;
@@ -1796,6 +1797,7 @@ async function checkProbeOnce(
   };
   let sourceBacklog = false;
   if (durable) {
+    countProbe(p, now, false, !!(reads.length || failed.length));
     sourceBacklog = enqueueReads(p, reads, now);
     const queued = (p.queue ?? []).filter(
       (item) => !p.pending?.queueBatch || item.b !== p.pending.queueBatch,
@@ -1864,7 +1866,7 @@ async function checkProbeOnce(
   }
   const freshKeys = new Set(fresh.map((f) => f.key));
   const changed = fresh.length > 0 || p.pokedAt !== null;
-  if (!durable || reads.length || failed.length) countProbe(p, now, changed);
+  if (!durable || changed) countProbe(p, now, changed, !durable);
   p.lastProbeAt = iso(now);
   if (!changed) {
     if (p.dirty) {

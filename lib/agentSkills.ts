@@ -61,6 +61,7 @@ export async function readSkillRef(
   input: string,
   denied: readonly string[],
   now: string,
+  owner?: string,
 ): Promise<AgentSkill> {
   const raw = expand(input.trim());
   if (!isAbsolute(raw)) throw new Error("Give the absolute path of the skill folder.");
@@ -71,13 +72,15 @@ export async function readSkillRef(
   } catch {
     throw new Error(`No folder at ${dir}.`);
   }
-  for (const d of denied) {
+  for (const [index, d] of denied.entries()) {
     let root = resolve(expand(d));
     try {
       root = await realpath(root);
     } catch {
       // not created yet: compare the plain path
     }
+    const ownSkills = index === 0 && owner ? join(root, owner, "skills") : null;
+    if (ownSkills && inside(dir, ownSkills)) continue;
     if (inside(dir, root) || inside(root, dir))
       throw new DeniedSkillError(
         `${dir} is closed to workers (${root}); keep the skill elsewhere.`,
@@ -117,13 +120,14 @@ export async function readSkillRef(
 export async function refreshSkillRefs(
   list: readonly AgentSkill[],
   denied: readonly string[],
+  owner?: string,
 ): Promise<AgentSkill[]> {
   const out: AgentSkill[] = [];
   const free = (name: string) => !out.some((x) => x.name === name);
   for (const s of list) {
     let next: AgentSkill | null = s;
     try {
-      const fresh = await readSkillRef(s.path, denied, s.addedAt);
+      const fresh = await readSkillRef(s.path, denied, s.addedAt, owner);
       next = free(fresh.name) ? fresh : null;
     } catch (err) {
       if (err instanceof DeniedSkillError) next = null;
