@@ -209,8 +209,7 @@ test("W5 desk half: unanswered for 20 min the card is denied; a plugin card stay
 
   const p = await cardWorld();
   p.card("plugin");
-  await waitFor(() => p.task.state === "needs_you");
-  await tick(5);
+  await waitFor(() => p.task.state === "needs_you" && p.pushes.length === 1);
   expect(p.wakes).toEqual([]);
   expect(p.task.needsYou?.askedOf).toBeUndefined();
   expect(p.pushes).toHaveLength(1);
