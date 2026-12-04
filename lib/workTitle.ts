@@ -26,8 +26,8 @@ export async function showWorkCard(rt: Runtime, slug: string, task: Task, value:
     throw new Error("This work has no active worker thread.");
   const card = await cardIo().preview?.(key);
   if (!card || card.key !== key) throw new Error(`Card ${key} could not be read.`);
-  const topic = titlePart(task.matter?.title || rt.store.require(slug).agent.name, 32);
-  const title = [topic, key, titlePart(card.title, 52)].filter(Boolean).join(" · ");
+  const topic = titlePart(rt.store.require(slug).agent.name, 32);
+  const title = [topic, key, titlePart(card.title, 60)].filter(Boolean).join(" · ");
   if ((await rt.sdk.threads.get({ threadId })).title !== title)
     await rt.sdk.threads.update({ threadId, title });
   return title;

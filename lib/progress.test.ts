@@ -91,6 +91,7 @@ test("a worker switches cards in the same BB title without changing result routi
     },
   });
   const task = work({ boardCard: "AGT-1" });
+  task.matter = { title: "Old card from the first turn" } as NonNullable<Task["matter"]>;
   store.require("s").tasks.tasks.push(task);
   const old = cardIo();
   setCardIo({
