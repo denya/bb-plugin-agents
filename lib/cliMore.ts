@@ -246,7 +246,7 @@ export function userCommandBehind(rt: Runtime, threadId: string, now = Date.now(
 
 /** AGT-345 (D-039): how a per-agent change was proven to be the user's own ask. */
 export interface UserApproval {
-  path: "turn" | "words" | "relay";
+  path: "turn" | "words" | "relay" | "self";
   label: string;
   user: { text: string; ts: string; entryId: string } | null;
 }
@@ -401,8 +401,16 @@ export async function refuseFromAgentWork(
   // AGT-345 (D-039): `--user-words`, a pointer to the user's own message.
   words?: string | null,
   // AGT-349 (D-040): access needs the plugin's proof; no super-delegate or fallback exit.
-  opts: { proofRequired?: boolean } = {},
+  opts: { proofRequired?: boolean; selfOk?: boolean } = {},
 ): Promise<UserApproval | undefined> {
+  if (
+    opts.selfOk &&
+    target &&
+    threadId &&
+    pluginThread(rt, threadId) &&
+    threadAgent(rt, threadId).agent === target
+  )
+    return { path: "self", label: "the agent's own skills", user: null };
   if (opts.proofRequired && threadId && pluginThread(rt, threadId)) {
     const ok = target ? userApprovedChange(rt, threadId, target, words) : null;
     if (ok) return ok;
@@ -427,7 +435,12 @@ export async function refuseFromAgentWork(
   return undefined;
 }
 
-const APPROVAL_SOURCE = { turn: "user-turn", words: "user-words", relay: "relay" } as const;
+const APPROVAL_SOURCE = {
+  turn: "user-turn",
+  words: "user-words",
+  relay: "relay",
+  self: "self",
+} as const;
 
 /** AGT-345 (D-039): the shared `--user-words` option of per-agent changes. */
 const userWords = {
@@ -936,7 +949,7 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
                     ? { userQuote: `${approval.label}: ${approval.user.text}` }
                     : {}),
                 },
-                approval ? APPROVAL_SOURCE[approval.path] : "cli",
+                approval && approval.path !== "self" ? APPROVAL_SOURCE[approval.path] : "cli",
                 ctx.threadId,
               ),
             );
@@ -1019,17 +1032,22 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
       run: async ({ positionals, options }, ctx) => {
         const slug = needAgent(positionals.slug);
         const rest = (positionals.rest ?? []).join(" ").trim();
-        if (positionals.action === "add" || positionals.action === "rm")
-          await refuseFromAgentWork(rt, ctx.threadId, "Skills", slug, options["user-words"]);
+        const approval =
+          positionals.action === "add" || positionals.action === "rm"
+            ? await refuseFromAgentWork(rt, ctx.threadId, "Skills", slug, options["user-words"], {
+                selfOk: true,
+              })
+            : undefined;
+        const selfThread = approval?.path === "self" ? ctx.threadId : undefined;
         try {
           if (positionals.action === "add") {
             if (!rest) throw new PluginCliError("Give the skill folder.", { code: "usage" });
-            const ref = await addAgentSkill(rt, slug, rest);
+            const ref = await addAgentSkill(rt, slug, rest, selfThread);
             return out(options.json, ref, `Skill ${ref.name} added: ${ref.path}`);
           }
           if (positionals.action === "rm") {
             if (!rest) throw new PluginCliError("Give the skill name.", { code: "usage" });
-            await removeAgentSkill(rt, slug, rest);
+            await removeAgentSkill(rt, slug, rest, selfThread);
             return out(options.json, { removed: rest }, `Skill ${rest} removed.`);
           }
         } catch (err) {

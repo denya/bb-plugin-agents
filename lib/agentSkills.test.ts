@@ -5,6 +5,7 @@ import { expect, test } from "bun:test";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { defineCli } from "@get-bb/plugin-sdk";
 import {
   MAX_AGENT_SKILLS,
   parseFrontmatter,
@@ -14,8 +15,9 @@ import {
   withoutSkill,
   withSkill,
 } from "./agentSkills.ts";
-import { fakeRuntime } from "./fakes.ts";
-import { addAgentSkill, removeAgentSkill } from "./ops.ts";
+import { moreCommands, refuseFromAgentWork } from "./cliMore.ts";
+import { fakeRuntime, startTurn } from "./fakes.ts";
+import { addAgentSkill, refreshAllSkills, removeAgentSkill } from "./ops.ts";
 import { newAgentJson } from "./store.ts";
 import type { AgentSkill } from "./types.ts";
 
@@ -123,6 +125,64 @@ test("configure: only the agent's own workers get its skills; the front desk get
   await removeAgentSkill(rt, "s", "crm-sync");
   expect(cfgFor(rt, "thr_w_s").instructions).not.toContain("crm-sync");
   expect(cfgFor(rt, "thr_fd").instructions).not.toContain("## Skills");
+});
+
+test("skills CLI: a relayed or routine worker manages only its own skills", async () => {
+  const { rt, store } = await fakeRuntime({});
+  await store.create(newAgentJson({ slug: "other", name: "Other" }), "");
+  const workerId = "thr_own_skill_worker";
+  const agent = store.require("s");
+  const task = {
+    ref: "t_own_skill",
+    threadId: workerId,
+    startTainted: true,
+    exchange: { id: "x_request", asker: "other", origin: "user", chain: ["other", "s"], depth: 1 },
+  };
+  agent.tasks.tasks.push(task as never);
+  const scope = join(store.dir("s"), "skills");
+  const mine = await skillDir("own", "name: example-skill\ndescription: Check an example.", scope);
+  const replacement = await skillDir(
+    "own-new",
+    "name: example-skill\ndescription: Revised.",
+    scope,
+  );
+  const foreign = await skillDir(
+    "foreign",
+    "name: foreign\ndescription: Private.",
+    join(store.dir("other"), "skills"),
+  );
+  const state = await skillDir(
+    "near-state",
+    "name: near-state\ndescription: Private.",
+    store.dir("s"),
+  );
+  const cli = defineCli({
+    name: "agents",
+    summary: "test",
+    commands: moreCommands(rt, (slug) => slug),
+  });
+  const run = (slug: string, action: string, value: string, threadId = workerId) =>
+    cli.run(["skills", slug, action, value], {
+      signal: new AbortController().signal,
+      threadId,
+    } as never);
+  expect((await run("other", "add", mine)).exitCode).not.toBe(0);
+  expect((await run("s", "add", foreign)).exitCode).not.toBe(0);
+  expect((await run("s", "add", state)).exitCode).not.toBe(0);
+  expect((await run("s", "add", mine)).exitCode).toBe(0);
+  const approval = await refuseFromAgentWork(rt, workerId, "Skills", "s", null, { selfOk: true });
+  expect(approval?.path).toBe("self");
+  task.exchange.origin = "routine";
+  Object.assign(task, { fromRoutine: true, startOrigin: "routine" });
+  expect((await run("s", "add", replacement)).exitCode).toBe(0);
+  await refreshAllSkills(rt);
+  rt.roles.set("thr_new_own_worker", { slug: "s", role: "worker", ref: "t_fresh" });
+  rt.roles.set("thr_new_other_worker", { slug: "other", role: "worker", ref: "t_other" });
+  expect(cfgFor(rt, "thr_new_own_worker").instructions).toContain(join(replacement, "SKILL.md"));
+  expect(cfgFor(rt, "thr_new_other_worker").instructions).not.toContain("example-skill");
+  startTurn(agent.agent.frontDesk, "wake:t_own_skill:1");
+  expect((await run("s", "rm", "example-skill", "thr_fd")).exitCode).toBe(0);
+  expect(agent.agent.skills).toEqual([]);
 });
 
 test("frontmatter: BOM, a --- prefix line and a blank line inside a block scalar", () => {
