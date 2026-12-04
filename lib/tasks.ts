@@ -568,7 +568,7 @@ async function briefFooter(
     lines.push(
       "This work is a lasting matter: the user reads its thread. Write your result for a person, with no STATUS:, KIND:, FILES: or SOURCES: lines. Instead, right before your final message, run `bb agents result done` (or question, failed, nothing; a step only the user can do: `bb agents result step --kind payment|communicate|physical|other`), adding `--files a,b` for files you made and `--sources id,id` for message ids you report.",
     );
-  const team = pluginTeamLine(rt.settings, slug);
+  const team = pluginTeamLine(rt.settings, slug, rt.store.get(slug)?.agent.accessFolder?.path);
   if (team) lines.push(team);
   // B-170: secrets come through the agent's browser login card, never `op` in a worker.
   lines.push(

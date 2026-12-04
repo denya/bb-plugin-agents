@@ -593,23 +593,57 @@ export async function updateAgent(rt: Runtime, input: AgentUpdate): Promise<Agen
 // ----- per-agent skills ----------------------------------------------------------
 
 /** Attaches a skill folder by reference; the same path again refreshes it. */
-export async function addAgentSkill(rt: Runtime, slug: string, path: string): Promise<AgentSkill> {
+export async function addAgentSkill(
+  rt: Runtime,
+  slug: string,
+  path: string,
+  selfThread?: string,
+): Promise<AgentSkill> {
   rt.store.require(slug);
-  const ref = await readSkillRef(path, AGENTS_ROOT_DENY(rt.store.root), new Date().toISOString());
+  const ref = await readSkillRef(
+    path,
+    AGENTS_ROOT_DENY(rt.store.root),
+    new Date().toISOString(),
+    selfThread ? slug : undefined,
+  );
   return rt.store.run(slug, async () => {
     const a = rt.store.require(slug).agent;
-    a.skills = withSkill(a.skills ?? [], ref);
+    const skills = a.skills ?? [];
+    a.skills = withSkill(
+      selfThread ? skills.filter((skill) => skill.name !== ref.name) : skills,
+      ref,
+    );
     await skillsChanged(rt, slug);
+    if (selfThread) await logSelfSkill(rt, slug, selfThread, "attached", ref.name);
     return ref;
   });
 }
 
-export async function removeAgentSkill(rt: Runtime, slug: string, name: string): Promise<void> {
+export async function removeAgentSkill(
+  rt: Runtime,
+  slug: string,
+  name: string,
+  selfThread?: string,
+): Promise<void> {
   await rt.store.run(slug, async () => {
     const a = rt.store.require(slug).agent;
     a.skills = withoutSkill(a.skills ?? [], name);
     await skillsChanged(rt, slug);
+    if (selfThread) await logSelfSkill(rt, slug, selfThread, "detached", name);
   });
+}
+
+async function logSelfSkill(
+  rt: Runtime,
+  slug: string,
+  thread: string,
+  action: string,
+  name: string,
+) {
+  const agent = rt.store.require(slug);
+  const task = agent.tasks.tasks.find((task) => task.threadId === thread);
+  const origin = task?.startOrigin ?? (task?.exchange ? "ask" : task ? "worker" : "front desk");
+  await rt.store.appendLog(slug, `self skill ${action}: ${name} (thread ${thread}, ${origin})`);
 }
 
 /** At start: each agent's skills re-read from their SKILL.md files, in memory. */
@@ -617,7 +651,7 @@ export async function refreshAllSkills(rt: Runtime): Promise<void> {
   for (const slug of rt.store.slugs()) {
     const a = rt.store.require(slug).agent;
     if (!a.skills?.length) continue;
-    const next = await refreshSkillRefs(a.skills, AGENTS_ROOT_DENY(rt.store.root));
+    const next = await refreshSkillRefs(a.skills, AGENTS_ROOT_DENY(rt.store.root), slug);
     if (JSON.stringify(next) === JSON.stringify(a.skills)) continue;
     a.skills = next;
     a.seedDirty = a.frontDesk.threadId !== null;
