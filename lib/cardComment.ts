@@ -283,6 +283,7 @@ export async function readCardPreview(key: string) {
 
 /** AGT-295: card I/O, swapped out by tests. */
 export interface CardIo {
+  preview?(key: string): Promise<{ key: string; title: string } | null>;
   known(key: string): Promise<boolean>;
   comment(key: string, body: string, author: string): Promise<CardCommentResult>;
   /** AGT-333: the card's comments; null when they cannot be read. Absent in older fakes. */
@@ -290,6 +291,7 @@ export interface CardIo {
 }
 
 let io: CardIo = {
+  preview: readCardPreview,
   known: (k) => cardKnown(k),
   comment: (k, b, a) => commentOnCard(k, b, a),
   comments: (k) => cardComments(k),

@@ -1,4 +1,5 @@
 import { decisionApi } from "./probe-queue.ts";
+import { showWorkCard } from "./workTitle.ts";
 // More `bb agents` verbs. Human output shows names and
 // titles, never ids; every verb takes --json.
 
@@ -1609,6 +1610,22 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
         } catch (err) {
           throw new PluginCliError((err as Error).message, { code: "status_refused" });
         }
+      },
+    }),
+    "work-card": cliCommand({
+      summary: "Show the current card in the title of your worker thread",
+      positionals: [{ name: "key", description: "BB Tasks card key", required: true }],
+      options: { json },
+      run: async ({ positionals, options }, ctx) => {
+        const found = workerTaskOf(rt, ctx.threadId);
+        if (!found || found.task.threadId !== ctx.threadId || found.task.state !== "running")
+          throw new PluginCliError("Only a running worker can set its current card.", {
+            code: "not_a_worker",
+          });
+        const title = await rt.store.run(found.slug, () =>
+          showWorkCard(rt, found.slug, found.task, positionals.key),
+        );
+        return out(options.json, { title }, title);
       },
     }),
     progress: cliCommand({

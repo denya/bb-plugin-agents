@@ -1,3 +1,4 @@
+import { showWorkCard } from "./workTitle.ts";
 // Task operations behind the front-desk tools and the page.
 
 import { resolve } from "node:path";
@@ -1299,6 +1300,7 @@ async function tellTaskInner(
     rt.settings.workerPermissionMode,
   );
   const compactFirst = !!args.compactFirst || !!heldCompact;
+  const wasRunning = task.state === "running";
   try {
     await rt.sdk.threads.send({
       threadId: task.threadId,
@@ -1329,6 +1331,10 @@ async function tellTaskInner(
   task.lastInstructionAt = new Date().toISOString();
   // AGT-370: a queued follow-up is visible on the work's line, read from BB's queue.
   if (args.mode === "queue") await settleQueuedTells(rt, slug, task, false);
+  if (args.card && (args.mode === "steer" || !wasRunning) && !task.queuedTells)
+    await showWorkCard(rt, slug, task, args.card).catch((err) =>
+      rt.bb.log.warn(`worker title ${task.ref}: ${errMessage(err)}`),
+    );
   await markRevived(rt, slug, task);
   await rt.store.saveTasks(slug);
   return { state: task.state };

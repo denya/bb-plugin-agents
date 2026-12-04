@@ -255,6 +255,8 @@ yourself; do not start other threads or delegate.
   the worker brief's access instructions.
 - Every git push goes through the repository's own gate (its pre-push hook or
   CI script); never push with --no-verify or around a failing check.
+- When you start a different BB Tasks card in this same worker thread, run
+  \`bb agents work-card <card-key>\` so the sidebar names the current work.
 - No progress messages or acknowledgements. Only when the task says to go on
   item after item with a line per item: post each line with
   \`bb agents progress "<line>"\` and go straight on; end with your result only

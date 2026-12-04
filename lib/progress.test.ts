@@ -1,6 +1,9 @@
 // A worker's progress line reaches the owner's chat and the asking agent's chat
 // without ending the work; refused for a non-worker, a finished task, too often.
 import { expect, test } from "bun:test";
+import { defineCli } from "@get-bb/plugin-sdk";
+import { cardIo, setCardIo } from "./cardComment.ts";
+import { moreCommands } from "./cliMore.ts";
 import { drainReturns, setReturnScheduler } from "./exchange.ts";
 import { fakeRuntime } from "./fakes.ts";
 import { reportProgress, workerTaskOf } from "./progress.ts";
@@ -74,4 +77,48 @@ test("finished work and an empty line are refused", async () => {
   await expect(reportProgress(rt, "s", task, "x")).rejects.toThrow("not running");
   task.state = "running";
   await expect(reportProgress(rt, "s", task, "   ")).rejects.toThrow("Write the line");
+});
+
+test("a worker switches cards in the same BB title without changing result routing", async () => {
+  let title = "Old automatically generated title";
+  const updates: Array<{ threadId: string; title: string }> = [];
+  const { rt, store } = await fakeRuntime({
+    get: async () => ({ title }),
+    update: async (input: { threadId: string; title: string }) => {
+      updates.push(input);
+      title = input.title;
+      return {};
+    },
+  });
+  const task = work({ boardCard: "AGT-1" });
+  store.require("s").tasks.tasks.push(task);
+  const old = cardIo();
+  setCardIo({
+    ...old,
+    preview: async (key) => ({
+      key,
+      title: key === "AGT-2" ? "Preview and reply" : "Rename the thread",
+    }),
+  });
+  try {
+    const cli = defineCli({
+      name: "agents",
+      summary: "test",
+      commands: moreCommands(rt, (slug) => slug),
+    });
+    const run = (key: string, threadId = "thr_w") =>
+      cli.run(["work-card", key], { threadId, signal: new AbortController().signal } as never);
+    expect((await run("AGT-2", "thr_fd")).exitCode).not.toBe(0);
+    expect((await run("AGT-2")).exitCode).toBe(0);
+    expect((await run("AGT-2")).exitCode).toBe(0);
+    expect((await run("AGT-3")).exitCode).toBe(0);
+    expect(updates).toEqual([
+      { threadId: "thr_w", title: "S · AGT-2 · Preview and reply" },
+      { threadId: "thr_w", title: "S · AGT-3 · Rename the thread" },
+    ]);
+    expect(task.boardCard).toBe("AGT-1");
+    expect(task.title).toBe("Backlog in a row");
+  } finally {
+    setCardIo(old);
+  }
 });
