@@ -2,9 +2,15 @@
 // never placed in BB's page: it runs in a sandboxed frame served by the
 // plugin, which itself frames the HTML once more (wrapper → body).
 
-import { Markdown, useRpc } from "@get-bb/plugin-sdk/app";
+import {
+  Markdown,
+  useBbNavigate,
+  useRpc,
+  experimental_useRpcQuery as useRpcQuery,
+} from "@get-bb/plugin-sdk/app";
 import { useEffect, useRef, useState } from "react";
-import type { rpcContract } from "../contract.ts";
+import { rpcContract } from "../contract.ts";
+import { cardKey } from "../lib/cardKey.ts";
 import { rewriteLocalLinks } from "../lib/localLinks.ts";
 import { VIS_THEME_VARS } from "../lib/style.ts";
 
@@ -163,6 +169,93 @@ export function keepLineBreaks(text: string): string {
  */
 export const chatMarkdown = (text: string): string => keepLineBreaks(rewriteLocalLinks(text).text);
 
+export function taskMention(line: string): { key: string; title?: string } | null {
+  const body = /^ {0,3}::task\{(.*)\}[ \t\r]*$/.exec(line)?.[1];
+  if (!body) return null;
+  const fields: Record<string, string> = {};
+  let rest = body.trim();
+  while (rest) {
+    const match = /^(key|title)=(?:"([^"\r\n]*)"|'([^'\r\n]*)')(?:\s+|$)/.exec(rest);
+    if (!match?.[1] || match[1] in fields) return null;
+    fields[match[1]] = match[2] ?? match[3] ?? "";
+    rest = rest.slice(match[0].length);
+  }
+  const key = cardKey(fields.key);
+  if (!key) return null;
+  const title = fields.title?.trim().slice(0, 300);
+  return title ? { key, title } : { key };
+}
+
+function TaskMention({ taskKey, title }: { taskKey: string; title?: string }) {
+  const navigate = useBbNavigate();
+  const { data } = useRpcQuery({
+    contract: rpcContract,
+    method: "boardCard.preview",
+    input: { key: taskKey },
+  });
+  const card = data?.card;
+  const version = card?.version?.replace(/^(?:next-|release[- :]+|v)/i, "");
+  const details = [
+    card?.status.replaceAll("_", " "),
+    card?.priority && card.priority !== "none" ? `${card.priority} priority` : null,
+    version && `v${version}`,
+    card?.size && `Size ${card.size}`,
+    card?.total ? `${card.done}/${card.total} done` : null,
+    ...(card?.labels.filter((label) => label !== card.version) ?? []),
+  ].filter(Boolean);
+  return (
+    <div className="my-2 rounded-lg border border-border bg-card px-3 py-2 [overflow-wrap:anywhere]">
+      <button
+        type="button"
+        className="text-left font-medium hover:underline"
+        onClick={() => navigate.toPluginPanel("tasks", { subPath: `task/${taskKey}` })}
+      >
+        {taskKey}
+        {(card?.title || title) && ` · ${card?.title || title}`}
+      </button>
+      {card?.description && <p className="whitespace-pre-line text-sm">{card.description}</p>}
+      {details.length > 0 && <p className="text-xs text-muted-foreground">{details.join(" · ")}</p>}
+    </div>
+  );
+}
+
+type RichPart =
+  | { kind: "md"; text: string }
+  | { kind: "vis"; id: string }
+  | { kind: "task"; key: string; title?: string };
+
+export function richParts(text: string, vis?: readonly string[]): RichPart[] {
+  const allowed = new Set(vis ?? []);
+  const parts: RichPart[] = [];
+  let buf: string[] = [];
+  let fence: string | undefined;
+  const flush = () => {
+    if (buf.length) parts.push({ kind: "md", text: buf.join("\n") });
+    buf = [];
+  };
+  for (const line of text.split("\n")) {
+    const mark = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (mark?.[1]) {
+      if (!fence) fence = mark[1];
+      else if (mark[1].startsWith(fence) && !mark[2]?.trim()) fence = undefined;
+      buf.push(line);
+      continue;
+    }
+    const mention = !fence && taskMention(line);
+    const m = !fence && MARKER.exec(line);
+    if (mention || m) {
+      flush();
+      if (mention) parts.push({ kind: "task", ...mention });
+      // A marker that is not this entry's own draws nothing.
+      if (m && allowed.has(m[1] ?? "") && m[1]) parts.push({ kind: "vis", id: m[1] });
+      continue;
+    }
+    buf.push(line);
+  }
+  flush();
+  return parts;
+}
+
 export function RichText({
   slug,
   text,
@@ -172,39 +265,28 @@ export function RichText({
   text: string;
   vis: readonly string[] | undefined;
 }) {
-  const allowed = new Set(vis ?? []);
-  const parts: Array<{ kind: "md"; text: string } | { kind: "vis"; id: string }> = [];
-  let buf: string[] = [];
-  for (const line of text.split("\n")) {
-    const m = MARKER.exec(line);
-    if (m) {
-      if (buf.length) parts.push({ kind: "md", text: buf.join("\n") });
-      buf = [];
-      // A marker that is not this entry's own draws nothing.
-      if (m[1] && allowed.has(m[1])) parts.push({ kind: "vis", id: m[1] });
-      continue;
-    }
-    buf.push(line);
-  }
-  if (buf.length) parts.push({ kind: "md", text: buf.join("\n") });
-  return (
-    <>
-      {parts.map((p, i) =>
-        p.kind === "md" ? (
-          p.text.trim() ? (
-            <Markdown key={`md${i}`} content={chatMarkdown(p.text)} />
-          ) : null
-        ) : (
-          <VisFrame key={p.id} slug={slug} id={p.id} />
-        ),
-      )}
-    </>
-  );
+  return richParts(text, vis).map((part, i) => {
+    if (part.kind === "vis") return <VisFrame key={part.id} slug={slug} id={part.id} />;
+    if (part.kind === "task")
+      return (
+        <TaskMention
+          key={`${part.key}-${i}`}
+          taskKey={part.key}
+          {...(part.title ? { title: part.title } : {})}
+        />
+      );
+    return part.text.trim() ? <Markdown key={`md${i}`} content={chatMarkdown(part.text)} /> : null;
+  });
 }
 
 export const plainText = (text: string) =>
-  text
-    .split("\n")
-    .filter((l) => !MARKER.test(l))
+  richParts(text)
+    .map((part) =>
+      part.kind === "md"
+        ? part.text
+        : part.kind === "task"
+          ? [part.key, part.title].filter(Boolean).join(" · ")
+          : "",
+    )
     .join("\n")
     .trim();

@@ -608,7 +608,7 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
     }),
     set: cliCommand({
       summary:
-        "Change an agent: --section <name> | --no-section, --model, --provider, --reasoning (front desk), --worker-model, --worker-provider, --worker-reasoning | --no-worker-model (its workers), --emoji, --tags, --sync on|off, --delegates <agents> | --no-delegates, --super-delegates <agents> | --no-super-delegates, --notes-limit <n> | default, --test on|off, --board <project> | --no-board",
+        "Change an agent: --section <name> | --no-section, --model, --provider, --reasoning (front desk), --worker-model, --worker-provider, --worker-reasoning | --no-worker-model (its workers), --emoji, --tags, --sync on|off, --delegates <agents> | --no-delegates, --super-delegates <agents> | --no-super-delegates, --notes-limit <n> | default, --test on|off",
       positionals: [{ name: "slug", description: "Agent slug", required: true }],
       options: {
         "user-words": userWords,
@@ -637,8 +637,6 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
         emoji: { type: "string", description: "One emoji as the picture" },
         tags: { type: "string", description: "Shared-memory topic tags, comma-separated" },
         sync: { type: "string", description: "Copy notes to shared memory: on | off" },
-        board: { type: "string", description: "BB Tasks project for new requests" },
-        "no-board": { type: "boolean", description: "Clear the BB Tasks project" },
         delegates: {
           type: "string",
           description:
@@ -759,11 +757,6 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
                   options["notes-limit"] === "default" ? null : Number(options["notes-limit"]),
               }
             : {}),
-          ...(options["no-board"]
-            ? { board: null }
-            : options.board !== undefined
-              ? { board: options.board.trim() || null }
-              : {}),
           ...(options["no-delegates"]
             ? { delegates: [] }
             : options.delegates !== undefined

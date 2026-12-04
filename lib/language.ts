@@ -49,6 +49,14 @@ const CHAT_LABELS = {
     signIn: "Войти снова",
     retry: "Повторить",
     quiet: "Нечего сообщить",
+    requestReturned: "Запрос возвращён",
+    cardResult: {
+      ok: "Готово",
+      info: "Есть ответ",
+      blocked: "Работа заблокирована",
+      changes: "Нужны правки",
+      question: "Есть вопрос",
+    },
     from: (name: string) => `от ${name}`,
   },
   Spanish: {
@@ -56,6 +64,14 @@ const CHAT_LABELS = {
     signIn: "Volver a iniciar sesión",
     retry: "Reintentar",
     quiet: "Nada que comunicar",
+    requestReturned: "Solicitud devuelta",
+    cardResult: {
+      ok: "Listo",
+      info: "Hay una respuesta",
+      blocked: "Trabajo bloqueado",
+      changes: "Se necesitan cambios",
+      question: "Hay una pregunta",
+    },
     from: (name: string) => `de ${name}`,
   },
   English: {
@@ -63,6 +79,14 @@ const CHAT_LABELS = {
     signIn: "Sign in again",
     retry: "Retry",
     quiet: "nothing to report",
+    requestReturned: "Request returned",
+    cardResult: {
+      ok: "Done",
+      info: "Response received",
+      blocked: "Work blocked",
+      changes: "Changes needed",
+      question: "Question received",
+    },
     from: (name: string) => `from ${name}`,
   },
 };

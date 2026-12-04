@@ -3,10 +3,12 @@
 import { expect, test } from "bun:test";
 import {
   answeredAsks,
+  cardResult,
+  duplicateReturnEntries,
+  isRequestReturn,
   PEER_SUMMARY_MAX,
   peerFold,
   peerSummary,
-  returnedNoticePeers,
   withoutBbPrefix,
 } from "./peerLine.ts";
 import type { PublicEntry, UserEntry } from "./types.ts";
@@ -168,7 +170,7 @@ test("withoutBbPrefix drops only the leading BB line", () => {
   );
 });
 
-test("an adjacent return notice and its wake fold under the same peer", () => {
+test("a historical return notice and its wake yield one neutral row", () => {
   const notice = {
     id: "c_000005",
     ts: "2026-12-03T19:00Z",
@@ -186,12 +188,32 @@ test("an adjacent return notice and its wake fold under the same peer", () => {
     }),
     id: "c_000006",
   };
-  expect(peerFold(notice, undefined, returnedNoticePeers([notice, wake]))).toMatchObject({
-    peer: "peer",
-    tag: null,
-  });
-  expect(peerFold(wake)?.tag).toBe("returned");
-  expect(peerFold(notice, undefined, returnedNoticePeers([notice]))).toBeNull();
   const unrelated = { ...notice, id: "c_000004", eventKey: "x_else:returned" };
-  expect(returnedNoticePeers([unrelated, wake]).size).toBe(0);
+  expect(duplicateReturnEntries([notice, unrelated, wake])).toEqual(new Set([notice.id]));
+  expect(duplicateReturnEntries([notice]).size).toBe(0);
+  expect(isRequestReturn(wake)).toBe(true);
+  expect(isRequestReturn(notice)).toBe(true);
+  expect(peerFold(wake)).toBeNull();
+  expect(peerFold(notice)).toBeNull();
+});
+
+test("card pings expose their card and outcome without the comment pointer", () => {
+  const entry = user({
+    kind: "agent",
+    slug: "peer",
+    exchange,
+    ping: "card:peer>forge#AGT-310",
+    returnOf: { kind: "result", title: null },
+  });
+  const ping =
+    "Card AGT-310: comment by «Security», verdict ok. Comment 01M909. Look: bb tasks show AGT-310.";
+  expect(cardResult({ ...entry, text: ping } as PublicEntry)).toEqual({
+    card: "AGT-310",
+    verdict: "ok",
+  });
+  expect(
+    cardResult({ ...entry, text: `Late, the request was already closed: ${ping}` } as PublicEntry),
+  ).toEqual({ card: "AGT-310", verdict: "ok" });
+  expect(cardResult({ ...entry, text: "Исправил три ошибки." } as PublicEntry)).toBeNull();
+  expect(cardResult({ ...user({ kind: "user" }), text: ping } as PublicEntry)).toBeNull();
 });

@@ -21,7 +21,6 @@ import {
   useState,
 } from "react";
 import { Icon } from "@/components/ui/icon";
-import { Input } from "@/components/ui/input";
 import { rpcContract } from "../contract.ts";
 import { PARTS, routinesLabel, SETTINGS_TABS, TOP_TABS, topTabOf } from "../lib/agentNav.ts";
 import { firstIdentityLine } from "../lib/identity.ts";
@@ -1261,36 +1260,67 @@ interface MatterItem {
   project: string;
   at: string;
   uses: number;
+  threadKept?: string;
+  filesMissing?: boolean;
 }
 
 /** B-068: matters as compact rows: title, status, project chip, last use. */
-function MatterRows({ rows, onOpen }: { rows: MatterItem[]; onOpen: (threadId: string) => void }) {
+function MatterRows({
+  rows,
+  onOpen,
+  action,
+  onAction,
+}: {
+  rows: MatterItem[];
+  onOpen: (threadId: string) => void;
+  action: "Archive" | "Unarchive";
+  onAction: (ref: string) => void;
+}) {
   return (
     <ul className="divide-y divide-border">
       {rows.map((m) => (
         <li key={m.ref}>
-          <button
-            type="button"
-            disabled={!m.threadId}
-            onClick={() => m.threadId && onOpen(m.threadId)}
-            className="flex w-full items-start gap-2 py-1.5 text-left disabled:cursor-default"
-          >
-            <span className="min-w-0 flex-1">
-              <span className="line-clamp-2 break-words text-sm hover:underline">{m.title}</span>
-              <span className="mt-0.5 flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
-                {m.project ? (
-                  <span className="max-w-[10rem] truncate rounded bg-secondary px-1 leading-4">
-                    {m.project}
+          <div className="flex items-start gap-1">
+            <button
+              type="button"
+              disabled={!m.threadId}
+              onClick={() => m.threadId && onOpen(m.threadId)}
+              className="flex min-w-0 flex-1 items-start gap-2 py-1.5 text-left disabled:cursor-default"
+            >
+              <span className="min-w-0 flex-1">
+                <span className="line-clamp-2 break-words text-sm hover:underline">{m.title}</span>
+                <span className="mt-0.5 flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
+                  {m.project ? (
+                    <span className="max-w-[10rem] truncate rounded bg-secondary px-1 leading-4">
+                      {m.project}
+                    </span>
+                  ) : null}
+                  <span>
+                    {day(m.at)}
+                    {m.uses > 1 ? ` · ${m.uses}×` : ""}
                   </span>
-                ) : null}
-                <span>
-                  {day(m.at)}
-                  {m.uses > 1 ? ` · ${m.uses}×` : ""}
                 </span>
               </span>
-            </span>
-            <StateChip state={m.state} />
-          </button>
+              <StateChip state={m.state} />
+            </button>
+            <button
+              type="button"
+              aria-label={`${action} ${m.title}`}
+              title={action}
+              onClick={() => onAction(m.ref)}
+              className="grid size-8 shrink-0 place-items-center rounded text-muted-foreground hover:bg-secondary hover:text-foreground"
+            >
+              <Icon name={action === "Archive" ? "Archive" : "ArchiveRestore"} className="size-4" />
+            </button>
+          </div>
+          {m.threadKept ? (
+            <p className="pb-1 text-xs text-muted-foreground">Thread kept: {m.threadKept}.</p>
+          ) : null}
+          {m.filesMissing ? (
+            <p className="pb-1 text-xs text-muted-foreground">
+              Files from its workspace may be gone.
+            </p>
+          ) : null}
         </li>
       ))}
     </ul>
@@ -1300,18 +1330,27 @@ function MatterRows({ rows, onOpen }: { rows: MatterItem[]; onOpen: (threadId: s
 /** B-068: the Threads tab: matters, small tasks, the archive, then the user's own threads. */
 function ThreadsTab({ agent }: { agent: AgentSummary }) {
   const navigate = useBbNavigate();
+  const rpc = useRpc<typeof rpcContract>();
+  const { act, line } = useAct();
+  const [newer, setNewer] = useState<{ title: string; threadId: string | null } | null>(null);
   const q = useRpcQuery({
     contract: rpcContract,
     method: "bindings.listForAgent",
     input: { slug: agent.slug },
   });
   const [allSmall, setAllSmall] = useState(false);
-  const [showArchive, setShowArchive] = useState(false);
   const open = q.data?.matters?.open ?? [];
   const archive = q.data?.matters?.archive ?? [];
   const small = q.data?.workers ?? { rows: [], total: 0 };
   const smallRows = allSmall ? small.rows : small.rows.slice(0, 6);
   const go = (threadId: string) => navigate.toThread(threadId);
+  const setArchived = (task: string, archived: boolean) => {
+    setNewer(null);
+    void act(async () => {
+      const result = await rpc.call("tasks.matterArchive", { slug: agent.slug, task, archived });
+      if (!result.ok) setNewer(result.newer);
+    });
+  };
   return (
     <>
       <Section
@@ -1319,11 +1358,17 @@ function ThreadsTab({ agent }: { agent: AgentSummary }) {
         hint="Clients, cases and projects this agent keeps coming back to. Each goes on in its own thread."
       >
         {open.length ? (
-          <MatterRows rows={open} onOpen={go} />
+          <MatterRows
+            rows={open}
+            onOpen={go}
+            action="Archive"
+            onAction={(ref) => setArchived(ref, true)}
+          />
         ) : (
           <p className="text-xs text-muted-foreground">None yet.</p>
         )}
       </Section>
+      {line}
       <Section title={`Small tasks${small.total ? ` · ${small.total}` : ""}`}>
         {smallRows.length ? (
           <ul className="divide-y divide-border">
@@ -1364,10 +1409,26 @@ function ThreadsTab({ agent }: { agent: AgentSummary }) {
       </Section>
       {archive.length ? (
         <Section title="Archive">
-          <button type="button" className={btn} onClick={() => setShowArchive(!showArchive)}>
-            {showArchive ? "Hide" : `Show ${archive.length} closed`}
-          </button>
-          {showArchive ? <MatterRows rows={archive} onOpen={go} /> : null}
+          <MatterRows
+            rows={archive}
+            onOpen={go}
+            action="Unarchive"
+            onAction={(ref) => setArchived(ref, false)}
+          />
+          {newer ? (
+            <p role="status" className="text-xs text-destructive-text">
+              A newer «{newer.title}» is open.
+              {newer.threadId ? (
+                <button
+                  type="button"
+                  className="ml-1 underline"
+                  onClick={() => newer.threadId && go(newer.threadId)}
+                >
+                  Open thread
+                </button>
+              ) : null}
+            </p>
+          ) : null}
         </Section>
       ) : null}
       <ThreadsOfAgent agent={agent} />
@@ -1821,19 +1882,6 @@ function SettingsPart({ agent }: { agent: AgentSummary }) {
             {k === "mayAsk" ? "May ask other agents" : "May be asked by other agents"}
           </label>
         ))}
-        <label className="block text-sm" htmlFor={`agent-board-${agent.slug}`}>
-          BB Tasks project
-          <Input
-            id={`agent-board-${agent.slug}`}
-            key={`${agent.slug}:${agent.board ?? ""}`}
-            defaultValue={agent.board ?? ""}
-            onBlur={(e) => {
-              const board = e.target.value.trim() || null;
-              if (board !== agent.board)
-                void act(() => rpc.call("agents.update", { slug: agent.slug, board }));
-            }}
-          />
-        </label>
         <Delegates
           agent={agent}
           others={(data?.agents ?? []).filter((a) => a.slug !== agent.slug)}

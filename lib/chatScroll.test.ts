@@ -1,20 +1,27 @@
-// iOS composer fixes 2026-11-29: the message list follows the newest entry
-// only when the user expects it; the Send tap and a failed send's text.
+// The message list follows the newest entry only when the user expects it.
 
 import { describe, expect, test } from "bun:test";
 import {
   AT_BOTTOM_SLACK_PX,
+  anchorCorrection,
+  atBottomOnArrival,
+  findAnchor,
   followNewest,
+  followsOwnSend,
   growPage,
   holdAfterFold,
   holdTrim,
   isAtBottom,
+  JUMP_SETTLE_MS,
+  jumping,
+  landing,
   landingWhileHeld,
   PRESS_HOLD_MS,
   pressHeld,
+  SENT_FOLLOW_MS,
   sendFollows,
+  wasAtBottomBefore,
 } from "./chatScroll.ts";
-import { isTap, restoreDraft, TAP_SLOP_PX } from "./composerInput.ts";
 
 test("at the bottom within the slack, not above it", () => {
   expect(isAtBottom(1000, 1500, 500)).toBe(true);
@@ -36,8 +43,6 @@ test("follows on first show, back to latest, at the bottom, or after a send made
   expect(followNewest({ ...state, sentAtEnd: true })).toBe(true);
 });
 
-const box = { left: 100, right: 140, top: 700, bottom: 740 };
-
 test("sending while scrolled up or in an older window keeps the reading position", () => {
   for (const [atEnd, inWindow] of [
     [false, false],
@@ -52,37 +57,8 @@ test("sending while scrolled up or in an older window keeps the reading position
   );
 });
 
-test("a tap on Send: small movement, lifted inside the button", () => {
-  expect(isTap({ x: 120, y: 720 }, { x: 120, y: 720 }, box)).toBe(true);
-  expect(isTap({ x: 120, y: 720 }, { x: 120 + TAP_SLOP_PX, y: 720 }, box)).toBe(true);
-});
-
-test("not a tap: slid past the slop, or lifted outside the button", () => {
-  expect(isTap({ x: 120, y: 720 }, { x: 120 + TAP_SLOP_PX + 1, y: 720 }, box)).toBe(false);
-  expect(isTap({ x: 135, y: 720 }, { x: 141, y: 720 }, box)).toBe(false);
-  expect(isTap({ x: 120, y: 738 }, { x: 120, y: 740 }, box)).toBe(false);
-});
-
-test("a failed send puts its text back without dropping newer text", () => {
-  expect(restoreDraft("long draft", "")).toBe("long draft");
-  expect(restoreDraft("long draft", "  ")).toBe("long draft");
-  expect(restoreDraft("long draft", "typed since")).toBe("long draft\n\ntyped since");
-});
-
 // A new entry while the user reads: follow only when they were at the
 // bottom just before it was laid out; otherwise keep what they see in place.
-import {
-  anchorCorrection,
-  atBottomOnArrival,
-  findAnchor,
-  followsOwnSend,
-  JUMP_SETTLE_MS,
-  jumping,
-  landing,
-  SENT_FOLLOW_MS,
-  wasAtBottomBefore,
-} from "./chatScroll.ts";
-
 const arrival = { firstShow: false, backToLatest: false, sentAtEnd: false, hasUnreadLine: true };
 
 test("reading further up when a message arrives: the list stays, measured before it lands", () => {

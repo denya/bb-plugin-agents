@@ -144,11 +144,9 @@ health fact it does not recognise is copied like any other note.
 
 ### Delegates
 
-Set **BB Tasks project** in an agent's **Other agents** settings (or use
-`bb agents set SLUG --board PROJECT`) to create a card automatically for an
-`agents_ask` without a card. The request comment contains the user's words
-and what they replied to. The ping contains the card and comment IDs plus
-the user's words. Clear the setting with `--no-board`.
+Name the agent’s tracker or board in its instructions. Pass an existing BB Tasks
+card key as `card` on `agents_ask` to record the request and its context on
+that card. Without a card, the request goes directly to the other agent.
 
 In an agent's Settings → Other agents → Trusted delegates (or `bb agents set
 <slug> --delegates <slug,…>` / `--no-delegates`, refused from the plugin's own
@@ -374,8 +372,8 @@ daily budget, a run still open, or a changed scope each give an error code.
 
 Every request one agent sends another is `sent`, then `accepted` once work
 starts for it, then `resolved` (answered, done, returned or withdrawn). The
-asker owns it: whatever goes wrong comes back to the asker as one grey line
-and one wake. Limits, set in `lib/requestLife.ts`:
+asker owns it: whatever goes wrong comes back to the asker as one chat entry. The entry also wakes the asker
+when they are outside the current turn. Limits, set in `lib/requestLife.ts`:
 
 | Limit | Value |
 |---|---|

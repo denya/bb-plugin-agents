@@ -3,6 +3,7 @@
 import { expect, test } from "bun:test";
 import { fakeRuntime, startTurn } from "./fakes.ts";
 import { updateAgent } from "./ops.ts";
+import { Store } from "./store.ts";
 import { startTask, tellTask } from "./tasks.ts";
 import type { ModelPick, Task } from "./types.ts";
 
@@ -57,6 +58,63 @@ test("the desk pick leaves explicit and image worker models alone", async () => 
     });
     expect(task.pick).toBeUndefined();
   }
+});
+
+test("an Opus desk choice keeps each requested ensemble model on its own catalog entry", async () => {
+  const catalogs: Record<string, string[]> = {
+    codex: ["gpt-6-astra", "gpt-6.2-astra"],
+    "claude-code": ["fable", "claude-fable-5-1", "claude-fable-5-2", "claude-opus-5-5"],
+    "acp-antigravity": ["gemini-pro-orchestrator-neon", "gemini-4-neon"],
+  };
+  const { rt } = await fakeRuntime(
+    {},
+    {
+      providers: {
+        models: async ({ providerId }: { providerId: string }) => ({
+          models: (catalogs[providerId] ?? []).map((model) => ({
+            id: model,
+            model,
+            displayName: model,
+          })),
+          modelLoadError: null,
+        }),
+        list: async () => Object.keys(catalogs).map((id) => ({ id, available: true })),
+      },
+    },
+  );
+  rt.settings = { ...rt.settings, maxWorkers: 0 };
+  rt.store.require("s").agent.frontDesk.turnPick = {
+    provider: "claude-code",
+    model: "claude-opus-5-5",
+    reasoning: "medium",
+    label: "Opus 5.5",
+  };
+  const brief = {
+    brief: "Design it.",
+    kind: "architecture" as const,
+    where: { mode: "scratch" as const },
+  };
+  for (const model of ["Fable", "Neon", "astra"])
+    await startTask(rt, "s", { ...brief, title: model, model });
+
+  const workers = rt.store.require("s").tasks.tasks;
+  expect(workers.map(({ provider, model, modelSource }) => [provider, model, modelSource])).toEqual(
+    [
+      ["claude-code", "claude-fable-5-2", "explicit"],
+      ["acp-antigravity", "gemini-4-neon", "explicit"],
+      ["codex", "gpt-6.2-astra", "explicit"],
+    ],
+  );
+  await expect(startTask(rt, "s", { ...brief, title: "Ambiguous", model: "6" })).rejects.toThrow(
+    /Ambiguous model.*codex\/gpt-6-astra.*codex\/gpt-6.2-astra/,
+  );
+  await expect(
+    startTask(rt, "s", { ...brief, title: "Missing", model: "Imaginary" }),
+  ).rejects.toThrow(/Unknown model.*Valid models:.*codex\/gpt-6.2-astra/);
+  catalogs.codex = ["gpt-6-astra"];
+  await expect(
+    startTask(rt, "s", { ...brief, title: "Unavailable", model: "Astra" }),
+  ).rejects.toThrow(/gpt-6.2-astra.*unavailable.*Valid models:.*codex\/gpt-6-astra/);
 });
 
 test("follow-ups use the worker model with any desk pick", async () => {
@@ -146,4 +204,15 @@ test("an agent's model is checked against the catalog; a refused update changes 
     model: "claude-sonnet-5-5",
     reasoning: "low",
   });
+});
+
+test("the turn's pick is on disk, so a restart keeps it", async () => {
+  const { rt, root } = await fakeRuntime({});
+  const fd = rt.store.require("s").agent.frontDesk;
+  startTurn(fd, "c_000003");
+  fd.turnPick = FABLE;
+  await rt.store.saveAgent("s");
+  const again = new Store(root);
+  await again.loadAll();
+  expect(again.require("s").agent.frontDesk.turnPick?.model).toBe("claude-fable-5-2");
 });

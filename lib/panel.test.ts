@@ -3,7 +3,7 @@
 
 import { expect, test } from "bun:test";
 import { existsSync } from "node:fs";
-import { mkdtemp, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { markMissing, mayCopy } from "./artifacts.ts";
@@ -33,19 +33,25 @@ test("pinning copies an ordinary file and refuses agent data and .env files", as
   const ok = join(dir, "quotes.md");
   const env = join(dir, ".env.local");
   const other = join(rt.store.root, "other-agent", "IDENTITY.md");
+  const escapeLink = join(dir, "escape");
   await writeFile(ok, "quotes");
   await writeFile(env, "SECRET=1");
-  await (await import("node:fs/promises")).mkdir(join(rt.store.root, "other-agent"), {
-    recursive: true,
-  });
+  await mkdir(join(rt.store.root, "other-agent"), { recursive: true });
   await writeFile(other, "someone else's rules");
+  await symlink(other, escapeLink);
   const file = rt.store.require("s").artifacts;
-  file.items.push(item("a_ok", ok), item("a_env", env), item("a_other", other), {
-    ...item("a_link", ""),
-    kind: "link",
-    target: null,
-    url: "https://example.com/x",
-  });
+  file.items.push(
+    item("a_ok", ok),
+    item("a_env", env),
+    item("a_other", other),
+    item("a_escape", escapeLink),
+    {
+      ...item("a_link", ""),
+      kind: "link",
+      target: null,
+      url: "https://example.com/x",
+    },
+  );
 
   expect(await artifactsPin(rt, { slug: "s", id: "a_ok", pinned: true })).toEqual({ copied: true });
   const kept = file.items.find((a) => a.id === "a_ok")?.kept?.path ?? "";
@@ -55,12 +61,13 @@ test("pinning copies an ordinary file and refuses agent data and .env files", as
     copied: false,
     reason: "this file is not copied",
   });
-  expect(await artifactsPin(rt, { slug: "s", id: "a_other", pinned: true })).toEqual({
-    copied: false,
-    reason: "this file is not copied",
-  });
+  for (const id of ["a_other", "a_escape"])
+    expect(await artifactsPin(rt, { slug: "s", id, pinned: true }), id).toEqual({
+      copied: false,
+      reason: "this file is not copied",
+    });
   expect(await artifactsPin(rt, { slug: "s", id: "a_link", pinned: true })).toEqual({});
-  expect(file.items.filter((a) => a.pinnedAt).length).toBe(4);
+  expect(file.items.filter((a) => a.pinnedAt).length).toBe(5);
   // Unpinning keeps the copy.
   await artifactsPin(rt, { slug: "s", id: "a_ok", pinned: false });
   expect(file.items.find((a) => a.id === "a_ok")?.kept).not.toBeNull();
@@ -93,7 +100,6 @@ test("a file in a BB worktree under ~/.bb is copied; escapes and secrets are not
     "worktrees",
     "thr_x-1",
   );
-  const { mkdir, symlink } = await import("node:fs/promises");
   await mkdir(join(ws, "out"), { recursive: true });
   await mkdir(join(home, ".bb", "secrets"), { recursive: true });
   await mkdir(join(home, ".ssh"), { recursive: true });

@@ -5,6 +5,7 @@
 import { expect, test } from "bun:test";
 import { fakeRuntime } from "./fakes.ts";
 import type { Runtime } from "./runtime.ts";
+import { startTask } from "./tasks.ts";
 import type { TurnOutcome } from "./turns.ts";
 import type { ChatEntry, Task } from "./types.ts";
 import { STALL_MS } from "./watchdog.ts";
@@ -402,6 +403,24 @@ test("a worker that only wrote «quota» in its message is no limit", async () =
   expect(
     classifyFailure({ error: null, lastText: "You've hit your weekly limit · resets 3am" }).kind,
   ).toBe("limit");
+});
+
+test("a booked explicit worker model returns the fallback note at start", async () => {
+  const { rt, calls } = await setup({ status: "active" });
+  rt.store.require("s").tasks.tasks = [];
+  await Bun.write(
+    `${rt.store.root}/limits.json`,
+    JSON.stringify({ "claude-code": Date.now() + 3_600_000 }),
+  );
+  const out = await startTask(rt, "s", {
+    title: "Design something",
+    brief: "Design it.",
+    kind: "architecture",
+    model: "Fable",
+    where: { mode: "scratch" },
+  });
+  expect(calls.spawn[0]).toMatchObject({ providerId: "codex", model: "gpt-6.2-sol" });
+  expect(out.note).toMatch(/claude-fable-5-2 is at its limit.*runs on gpt-6.2-sol/);
 });
 
 test("new work does not start on a booked model: the next link is used, no attempt counted", async () => {

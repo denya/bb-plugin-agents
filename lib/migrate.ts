@@ -125,7 +125,12 @@ export async function migrateAgent(
     done.push("pendingRoute");
   }
   // Preserve any nonempty legacy data in other installations, without using it for routing.
-  const legacy = a as typeof a & { areas?: unknown };
+  const legacy = a as typeof a & { areas?: unknown; board?: unknown };
+  if (Object.hasOwn(legacy, "board")) {
+    delete legacy.board;
+    await store.saveAgent(slug);
+    done.push("retired board setting");
+  }
   if (Array.isArray(legacy.areas) && legacy.areas.length === 0) {
     delete legacy.areas;
     await store.saveAgent(slug);

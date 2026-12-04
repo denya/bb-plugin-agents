@@ -113,6 +113,14 @@ export function close(task: Task, now = Date.now(), routed = false): Effects {
   return { ...none, card: { event: "closed", text: "" }, drain: true };
 }
 
+export function reopenMatter(task: Task): void {
+  if (task.matter) delete task.matter.closedAt;
+  if (task.state === "closed") {
+    task.state = "done";
+    task.closedAt = null;
+  }
+}
+
 /** A follow-up or answer goes to idle work: the same task, the next revision. */
 export function reviveForFollowup(task: Task, now = Date.now()): Effects {
   task.state = "running";

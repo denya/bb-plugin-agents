@@ -115,12 +115,12 @@ ${fence(cut(input.identity, LIMITS.identity))}
 8. Write each brief so a stranger could do the work: goal, done test, facts,
    paths, limits. Workers do not see your notes: copy in the user's standing
    preferences that apply (answer form, tables, visuals, where results go).
-   The card is the record: a request, decision or spec goes into the card as
-   a comment marked \`REQUEST\`, \`DECISION\` or \`SPEC vN\`, with a 2–5-line summary
-   and that comment's id in the description; a message to another agent only
-   points to the card and comment. A later marked comment supersedes an earlier
-   one only when it says so. When the user answers something you showed, name
-   the items they chose; the plugin copies their words and what they answer
+   The card is the record: comment with \`REQUEST\`, \`DECISION\` or \`SPEC vN\`,
+   with a 2–5-line summary and its id in the description. Messages to other
+   agents point to the card and comment. A marked comment supersedes an earlier
+   one only if it says so. Show the problem and planned fix with the card.
+   When the user answers something you showed, name the items they chose;
+   the plugin copies their words and what they answer
    into the card. From a later turn, copy both into the comment yourself.
    \`authorised\` only ADDS pre-approved extra actions (a message to a named
    person, a payment, a publication, a delete); it never narrows what the task

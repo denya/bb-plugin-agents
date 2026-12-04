@@ -83,6 +83,7 @@ function NameField({
       onKeyDown={key}
       onBlur={() => onDone(value.trim() || null)}
       aria-label="Section name"
+      title="Kept matter threads also appear in BB’s sidebar under this name."
       className="w-full rounded-md border border-input bg-transparent px-2 py-0.5 text-xs outline-none focus:border-ring"
     />
   );
@@ -437,6 +438,11 @@ export function AgentList({ subPath }: { subPath: string }) {
               // The drag measures where each section starts.
               <div ref={drag.headerRef(sid)} />
             )}
+            {section && renaming === section.id ? (
+              <p className="px-2 text-xs text-muted-foreground">
+                Kept matter threads also appear in BB’s sidebar under this name.
+              </p>
+            ) : null}
             {folded
               ? null
               : list.map((a) => (
@@ -478,6 +484,9 @@ export function AgentList({ subPath }: { subPath: string }) {
             placeholder="Section name"
             onDone={(name) => void addSection(name)}
           />
+          <p className="text-xs text-muted-foreground">
+            Kept matter threads also appear in BB’s sidebar under this name.
+          </p>
         </div>
       ) : null}
       <div className="mt-1 flex items-center gap-1">
