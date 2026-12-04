@@ -24,7 +24,7 @@ const deskOutcome = (rt: unknown): OutcomeFn => {
 const ago = (ms: number) => new Date(now - ms).toISOString();
 const thread = (status: string) => ({ status, archivedAt: null, deletedAt: null });
 
-test("a message with no turn started: quiet before 3 min, a problem after", () => {
+test("a message with no turn started: quiet before 2 min, a problem after", () => {
   const f = (age: number) =>
     diagnoseDesk({
       entry: { delivery: "pending", ts: ago(age) },

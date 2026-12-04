@@ -73,6 +73,12 @@ import {
   readLimitBook,
   writeLimitBook,
 } from "./limits.ts";
+import {
+  type LiveProgress,
+  type LiveStatus,
+  liveStatus,
+  updateLiveProgress,
+} from "./liveStatus.ts";
 import { isOpenMatter } from "./matters.ts";
 import type { MemorySync } from "./memsync.ts";
 import { mentions } from "./mention.ts";
@@ -2353,15 +2359,74 @@ export class Runtime {
    * file change, a tool) and the thread's context size. Outside the queue:
    * reads only. A worker with no thread yet, or a failed read, gives nulls.
    */
+  private liveProgress = new Map<
+    string,
+    {
+      revision: number;
+      progress: LiveProgress;
+      newestAt: number | null;
+      status: LiveStatus;
+    }
+  >();
+
+  private async runningStatus(task: Task, threadId: string): Promise<LiveStatus | null> {
+    const revision = task.revision;
+    const previous = this.liveProgress.get(threadId);
+    const cursor = previous?.revision === revision ? previous.progress.seq : null;
+    try {
+      const [rows, thread] = await Promise.all([
+        cursor === null
+          ? this.sdk.threads.events
+              .list({ threadId, order: "desc", limit: "100" })
+              .then((r) => [...(r as unknown as EventRowLike[])].reverse())
+          : this.listEvents(threadId, cursor, null, 100),
+        this.sdk.threads.get({ threadId }),
+      ]);
+      if (task.revision !== revision || task.threadId !== threadId || task.state !== "running")
+        return null;
+      const latest = this.liveProgress.get(threadId);
+      const old = latest?.revision === revision ? latest : undefined;
+      const now = Date.now();
+      const progress = updateLiveProgress(old?.progress, rows, now);
+      const at = rows[rows.length - 1]?.createdAt;
+      const stamp = typeof at === "number" ? at : Date.parse(at ?? "");
+      const newestAt =
+        Math.max(old?.newestAt ?? 0, Number.isFinite(stamp) ? stamp : rows.length ? now : 0) ||
+        null;
+      const diagnosis = diagnose({ task, thread, newestRowAt: newestAt, now });
+      const status = liveStatus(task, progress, newestAt, diagnosis, now, old?.status);
+      this.liveProgress.delete(threadId);
+      this.liveProgress.set(threadId, { revision, progress, newestAt, status });
+      for (const id of this.liveProgress.keys()) {
+        if (this.liveProgress.size <= 128) break;
+        this.liveProgress.delete(id);
+      }
+      return status;
+    } catch {
+      return previous?.revision === revision ? previous.status : null;
+    }
+  }
+
   async liveLines(
     slug: string,
     refs: readonly string[],
-  ): Promise<Record<string, { step: string | null; tokens: number | null }>> {
-    const out: Record<string, { step: string | null; tokens: number | null }> = {};
+    statusOnly = false,
+  ): Promise<
+    Record<string, { step: string | null; tokens: number | null; activity?: LiveStatus }>
+  > {
+    const out: Record<
+      string,
+      { step: string | null; tokens: number | null; activity?: LiveStatus }
+    > = {};
     for (const ref of refs.slice(0, 10)) {
       const t = this.store.task(slug, ref);
       if (!t?.threadId || t.route || !isLive(t)) continue;
       const threadId = t.threadId;
+      if (statusOnly) {
+        const activity = t.state === "running" ? await this.runningStatus(t, threadId) : null;
+        if (activity) out[ref] = { step: null, tokens: null, activity };
+        continue;
+      }
       const rows = await this.sdk.threads.events
         .list({
           threadId,
