@@ -53,6 +53,7 @@ import {
   createAgent,
   filesRead,
   filesWrite,
+  inSections,
   listAgents,
   markAllRead,
   markRead,
@@ -61,6 +62,7 @@ import {
   refreshAllSkills,
   removeAgentSkill,
   removeAvatar,
+  saveCircle,
   saveSections,
   setAgentPick,
   setAvatar,
@@ -109,6 +111,7 @@ import {
   saveRoutine,
   settleRun,
   sweepRoutines,
+  userTurn,
 } from "./lib/routines.ts";
 import {
   allRoutines,
@@ -119,7 +122,7 @@ import {
   routinesView,
   turnOnMany,
 } from "./lib/routines-view.ts";
-import { errMessage, expandPath, Runtime } from "./lib/runtime.ts";
+import { errMessage, expandPath, isSandbox, Runtime } from "./lib/runtime.ts";
 import { maskSecrets } from "./lib/scrub.ts";
 import { selfUpdate } from "./lib/selfIdentity.ts";
 import { setOwnModel } from "./lib/selfModel.ts";
@@ -470,6 +473,17 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       description: "Agent slugs, comma-separated. Their probes refuse any other classifier model.",
       default: "",
     },
+    circlesMode: {
+      type: "string",
+      label: "Circle request checks",
+      default: "log-only",
+      experimental_schema: z.enum(["log-only", "enforce"]),
+    },
+    personalBot: {
+      type: "string",
+      label: "Personal bot for circles",
+      default: "",
+    },
     probesStopped: {
       type: "boolean",
       label: "Stop all probes and event triggers",
@@ -603,6 +617,8 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     routineRunsPerDay: Number(v.routineRunsPerDay ?? 60),
     probesPerAgentDay: Number(v.probesPerAgentDay ?? 2000),
     probesStopped: v.probesStopped === true,
+    circlesMode: v.circlesMode === "enforce" ? "enforce" : "log-only",
+    personalBot: String(v.personalBot ?? "").trim(),
     probeDeskGuard: v.probeDeskGuard !== false,
     // AGT-353: the scout's settings are read as the classifier's defaults; the
     // scout's old model is not (it would send messages to another vendor).
@@ -1492,6 +1508,20 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       "Watch named chats without a model: checked every few minutes, a run starts only when a watched chat got a new incoming message. Use with when: hook (or a slow cron as a heartbeat). null removes it",
     );
   tool({
+    name: "agents_circles_set",
+    mutates: true,
+    description:
+      "Apply the user's direct request to choose a communicator or change a Writes to link. Use the existing circle and agent names. Explicit null chooses None. Leave every unrelated setting unchanged.",
+    labels: ["Updating a circle", "Updated a circle"],
+    parameters: rpcContract["circles.save"].input,
+    run: async (slug, patch) => {
+      if (!userTurn(rt, slug) || isTainted(rt, slug))
+        return { refused: "The user changes circles from Settings or in their own message." };
+      await saveCircle(rt, patch);
+      return { ok: true };
+    },
+  });
+  tool({
     name: "agents_routine_save",
     mutates: true,
     description:
@@ -1718,6 +1748,47 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
           ),
       };
     },
+    "circles.list": () => ({
+      mode: rt.settings.circlesMode,
+      personalBot: rt.settings.personalBot,
+      sections: store.sections.sections,
+      agents: store.slugs().flatMap((slug) => {
+        const agent = store.require(slug).agent;
+        return agent.archivedAt || isSandbox(slug, store.get(slug))
+          ? []
+          : [{ slug, name: agent.name, sectionId: agent.sectionId ?? null }];
+      }),
+    }),
+    "circles.save": async (patch) => {
+      await saveCircle(rt, patch);
+      return { ok: true as const };
+    },
+    "circles.settings": (patch) =>
+      inSections(async () => {
+        if (
+          patch.mode === "enforce" &&
+          !store.sections.sections.some((section) => section.writesTo !== undefined)
+        )
+          throw new Error("Set the circle links before enabling enforcement.");
+        if (patch.personalBot) {
+          const target = store.get(patch.personalBot)?.agent;
+          if (
+            !target ||
+            target.archivedAt ||
+            isSandbox(patch.personalBot, store.get(patch.personalBot))
+          )
+            throw new Error("Choose an active agent as the personal bot.");
+          if (store.sections.sections.some((section) => section.communicator === patch.personalBot))
+            throw new Error("Clear this agent's communicator selection first.");
+        }
+        const next = await settingsHandle.experimental_set({
+          ...(patch.mode ? { circlesMode: patch.mode } : {}),
+          ...(patch.personalBot !== undefined ? { personalBot: patch.personalBot } : {}),
+        });
+        rt.settings = { ...toSettings(next), agentsRoot: rt.settings.agentsRoot };
+        bb.rpc.experimental_invalidateAll();
+        return { ok: true as const };
+      }),
     "agents.create": async (input) =>
       createAgent(rt, { ...input, bindings: input.bindings.map((b) => ({ ...b })) }),
     "presets.list": () => ({

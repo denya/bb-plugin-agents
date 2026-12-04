@@ -588,7 +588,7 @@ async function skillsChanged(rt: Runtime, slug: string): Promise<void> {
 // ----- sections ------------------------------------------------------
 
 let sectionsQueue: Promise<unknown> = Promise.resolve();
-const inSections = <T>(work: () => Promise<T>): Promise<T> => {
+export const inSections = <T>(work: () => Promise<T>): Promise<T> => {
   const next = sectionsQueue.then(work, work);
   sectionsQueue = next.catch(() => undefined);
   return next;
@@ -611,9 +611,10 @@ export function saveSections(
       if (names.has(name.toLocaleLowerCase()))
         throw new Error(`There is already a section "${name}".`);
       names.add(name.toLocaleLowerCase());
-      const known = item.id && rt.store.sections.sections.some((x) => x.id === item.id);
+      const known = item.id ? rt.store.sections.sections.find((x) => x.id === item.id) : undefined;
       next.push({
-        id: known ? (item.id as string) : newSectionId(),
+        ...known,
+        id: known?.id ?? newSectionId(),
         name,
         collapsed: item.collapsed,
       });
@@ -633,6 +634,70 @@ export function saveSections(
     }
     rt.signal("", "sections");
     return next;
+  });
+}
+
+export function saveCircle(
+  rt: Runtime,
+  patch: {
+    circle: string;
+    communicator?: string | null | undefined;
+    link?: { circle: string; on: boolean } | undefined;
+    noLinks?: boolean | undefined;
+  },
+): Promise<void> {
+  return inSections(async () => {
+    if (patch.communicator === undefined && !patch.link && !patch.noLinks)
+      throw new Error("Choose a communicator or change a link.");
+    const file = rt.store.sections;
+    const find = (name: string) =>
+      file.sections.find(
+        (section) =>
+          section.id === name || section.name.toLowerCase() === name.trim().toLowerCase(),
+      );
+    const section = find(patch.circle);
+    if (!section) throw new Error("No circle by that name.");
+    const next = { ...section };
+    if (patch.communicator !== undefined) {
+      if (patch.communicator === null) next.communicator = null;
+      else {
+        const name = patch.communicator.trim().toLowerCase();
+        const agent = rt.store
+          .slugs()
+          .map((slug) => rt.store.require(slug).agent)
+          .find((entry) => entry.slug === name || entry.name.toLowerCase() === name);
+        if (
+          !agent ||
+          agent.archivedAt ||
+          agent.sectionId !== section.id ||
+          agent.slug === rt.settings.personalBot ||
+          isSandbox(agent.slug, rt.store.get(agent.slug))
+        )
+          throw new Error("Choose a member of this circle as communicator.");
+        next.communicator = agent.slug;
+      }
+    }
+    if (patch.noLinks) next.writesTo = [];
+    if (patch.link) {
+      const target = find(patch.link.circle);
+      if (!target || target.id === section.id)
+        throw new Error("Choose another circle for the link.");
+      const links = new Set(next.writesTo ?? []);
+      if (patch.link.on) links.add(target.id);
+      else links.delete(target.id);
+      next.writesTo = [...links];
+    }
+    rt.store.sections = {
+      ...file,
+      sections: file.sections.map((entry) => (entry === section ? next : entry)),
+    };
+    try {
+      await rt.store.saveSections();
+    } catch (error) {
+      rt.store.sections = file;
+      throw error;
+    }
+    rt.signal("", "sections");
   });
 }
 
