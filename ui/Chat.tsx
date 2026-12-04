@@ -128,7 +128,7 @@ import {
   useTasks,
 } from "./shared.ts";
 import { useDocumentVisible, useNow } from "./useNow.ts";
-import { plainText, RichText } from "./Vis.tsx";
+import { inlineTasks, plainText, RichText } from "./Vis.tsx";
 
 /** Opens an entry's star in the Starred part of the Agent panel. */
 const ShowStar = createContext<(entryId: string) => void>(() => undefined);
@@ -277,10 +277,11 @@ function QuoteBlock({
   text: string;
   onClick: (() => void) | null;
 }) {
+  const shown = inlineTasks(text);
   const body = (
     <>
       <span className="block truncate font-medium text-brand">{by}</span>
-      {text ? <span className="block truncate text-muted-foreground">{text}</span> : null}
+      {shown ? <span className="block truncate text-muted-foreground">{shown}</span> : null}
     </>
   );
   const cls =
@@ -290,7 +291,7 @@ function QuoteBlock({
       type="button"
       className={`${cls} hover:bg-state-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring`}
       title="Show the original message"
-      aria-label={`Show the original message from ${by}${text ? `: ${text}` : ""}`}
+      aria-label={`Show the original message from ${by}${shown ? `: ${shown}` : ""}`}
       onClick={onClick}
     >
       {body}
