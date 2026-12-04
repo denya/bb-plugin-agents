@@ -67,7 +67,7 @@ export type RequestEvent =
   /** Row 6: the timer's reminder. */
   | { type: "nudge" }
   /** Rows 7 and 12: `due` passed. */
-  | { type: "expire" }
+  | { type: "expire"; workFinished?: true }
   /** Row 8: the request could not be delivered. */
   | { type: "undeliverable" }
   /** Rows 9–11: a result of the work; `final` when the work ended, `failed` when it ended with none. */
@@ -85,7 +85,7 @@ export type RequestMetric =
 export type Effect =
   /** Hand the answer or result to the asker; `wake` says whether it starts a turn. */
   | { kind: "deliver"; key: string; wake: boolean; late?: boolean }
-  /** returnToOwner: a grey line at the asker and one wake. */
+  /** returnToOwner: one notice or wake at the asker. */
   | { kind: "return"; key: string; reason: ReturnReason; pointer?: string }
   /** One reminder to the receiver. */
   | { kind: "nudge"; key: string }
@@ -195,6 +195,8 @@ export function step(
           };
         case "expire": {
           if (now < item.due) return illegal();
+          if (item.boardCard && item.results > 0 && event.workFinished)
+            return resolve(item, "done", undefined, now, key, []);
           const reason: ReturnReason = sent ? "no-reply" : "work-expired";
           return resolve(item, "returned", reason, now, key, [{ kind: "return", key, reason }]);
         }

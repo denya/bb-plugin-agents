@@ -43,7 +43,7 @@ test("the list is capped, the total is not", () => {
   expect(out.rows[0]?.title).toBe("t59");
 });
 
-test("B-068: matters are their own group, newest use first, one row per key; closed ones in the archive", () => {
+test("B-068: matters are their own group, newest use first, one open row per key; closed records in the archive", () => {
   const m = (key: string, at: string, extra: Partial<NonNullable<Task["matter"]>> = {}) => ({
     key,
     title: `Matter ${key}`,
@@ -63,7 +63,7 @@ test("B-068: matters are their own group, newest use first, one row per key; clo
     ["m2", "Matter petrov", "done"],
     ["m1", "Matter ivanov", "running"],
   ]);
-  expect(rows.archive.map((r) => r.ref)).toEqual(["m4"]);
+  expect(rows.archive.map((r) => r.ref)).toEqual(["m3", "m4"]);
   // Small tasks leave the matters out.
   expect(workerThreads(tasks).rows.map((r) => r.title)).toEqual(["s1"]);
 });

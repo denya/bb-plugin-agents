@@ -5,7 +5,13 @@ import { execFile } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+import { z } from "zod";
 import { findOnPath, firstExecutable, MAC_BB } from "./bbPath.ts";
+
+import { cardKey } from "./cardKey.ts";
+import { maskSecrets, scrub } from "./scrub.ts";
+
+export { cardKey } from "./cardKey.ts";
 
 /** The bb CLI the plugin process can run, or "" when none is found. */
 export function bbCli(env: NodeJS.ProcessEnv = process.env, home = homedir()): string {
@@ -125,48 +131,75 @@ export function cardComments(key: string, bb = bbCli()): Promise<CardCommentView
   });
 }
 
-async function taskCommand(args: string[]): Promise<string> {
+async function taskCommand(args: string[], maxBuffer = 1 << 20): Promise<string> {
   const bb = bbCli();
   if (!bb) throw new Error("The bb CLI was not found.");
   return new Promise((resolve, reject) =>
     execFile(
       bb,
       ["tasks", ...args, "--json"],
-      { timeout: 30_000, maxBuffer: 1 << 20 },
+      { timeout: 30_000, maxBuffer },
       (err, stdout, stderr) =>
         err ? reject(new Error(stderr.trim() || err.message)) : resolve(stdout),
     ),
   );
 }
 
-async function createCard(project: string, title: string, description: string): Promise<string> {
-  const dir = mkdtempSync(join(tmpdir(), "agents-card-"));
-  const file = join(dir, "description.md");
+const cardDetail = z.object({
+  task: z.object({
+    key: z.string(),
+    title: z.string(),
+    description: z.string(),
+    status: z.string(),
+    priority: z.string(),
+  }),
+  labels: z.array(z.object({ name: z.string() })),
+  subtasks: z.array(z.object({ status: z.string() })),
+});
+
+export function cardPreview(data: unknown) {
+  const parsed = cardDetail.safeParse(data);
+  if (!parsed.success) return null;
+  const { task, labels, subtasks } = parsed.data;
+  const key = cardKey(task.key);
+  if (!key) return null;
+  const safe = (value: string) =>
+    maskSecrets(scrub(value.replace(/\b[0-9A-HJKMNP-TV-Z]{26}\b/g, "")));
+  const description = task.description
+    .split("\n")
+    .filter((line) => !/^\s*(?:Current:.*\bcomment\b|ref:)/i.test(line))
+    .join("\n");
+  const names = labels.map(({ name }) => safe(name));
+  return {
+    key,
+    title: clipTo(safe(task.title), 300),
+    description: clipTo(safe(description), 500),
+    status: safe(task.status),
+    priority: safe(task.priority),
+    labels: names,
+    version: names.find((name) => /^(?:next-|release[- :]+|v)?\d+\.\d+\.\d+$/i.test(name)) ?? null,
+    size:
+      names
+        .concat(description.split("\n"))
+        .map((s) => /(?:^|\s)(?:size|размер)\s*[:=-]\s*(XS|S|M|L|XL)\b/i.exec(s)?.[1])
+        .find(Boolean) ?? null,
+    done: subtasks.filter(({ status }) => status === "done").length,
+    total: subtasks.length,
+  };
+}
+
+export async function readCardPreview(key: string) {
+  const valid = cardKey(key);
+  if (!valid) return null;
   try {
-    writeFileSync(file, description, { mode: 0o600 });
-    const parsed = JSON.parse(
-      await taskCommand([
-        "create",
-        "--project",
-        project,
-        "--title",
-        title,
-        "--description-file",
-        file,
-      ]),
-    );
-    const key = cardKey(parsed.task?.key);
-    if (!key) throw new Error("BB Tasks did not return a card key.");
-    return key;
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
+    return cardPreview(JSON.parse(await taskCommand(["show", valid], 4 << 20)));
+  } catch {
+    return null;
   }
 }
 
 /** AGT-295: card I/O, swapped out by tests. */
 export interface CardIo {
-  create?(project: string, title: string, description: string): Promise<string>;
-  describe?(key: string, description: string): Promise<void>;
   known(key: string): Promise<boolean>;
   comment(key: string, body: string, author: string): Promise<CardCommentResult>;
   /** AGT-333: the card's comments; null when they cannot be read. Absent in older fakes. */
@@ -174,10 +207,6 @@ export interface CardIo {
 }
 
 let io: CardIo = {
-  create: createCard,
-  describe: async (key, description) => {
-    await taskCommand(["update", key, "--description", description]);
-  },
   known: (k) => cardKnown(k),
   comment: (k, b, a) => commentOnCard(k, b, a),
   comments: (k) => cardComments(k),
@@ -188,12 +217,6 @@ export function cardIo(): CardIo {
 /** Tests only. */
 export function setCardIo(next: CardIo): void {
   io = next;
-}
-
-/** A plain card key (`AGT-295`), upper-cased, or null. */
-export function cardKey(raw: string | undefined | null): string | null {
-  const k = (raw ?? "").trim().toUpperCase();
-  return /^[A-Z][A-Z0-9]{0,15}-\d{1,7}$/.test(k) ? k : null;
 }
 
 export const VERDICTS = ["ok", "changes", "blocked", "question", "info"] as const;

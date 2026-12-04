@@ -50,6 +50,7 @@ import { conversationLanguage, detectLanguage, languageOf } from "./language.ts"
 import {
   findMatter,
   hideMatterThread,
+  isOpenMatter,
   lastClosedMatter,
   matterApplies,
   matterKey,
@@ -79,6 +80,7 @@ import { resolveSidebarSection, showInSection } from "./sidebarSection.ts";
 import { mattersTable, openMatters, recentTable, recentTasks, taskTable } from "./stateblock.ts";
 import {
   close,
+  reopenMatter,
   requeue,
   revivable,
   revive,
@@ -212,6 +214,51 @@ type ModelChoice =
     }
   | { error: string };
 
+type ModelCatalog = Awaited<ReturnType<Runtime["sdk"]["providers"]["models"]>>;
+type CatalogModel = ModelCatalog["models"][number];
+
+// The owner's named models denote these catalog entries, not older versions or related models.
+const preferredNamedModels = new Map([
+  ["astra", "codex/gpt-6.2-astra"],
+  ["fable", "claude-code/claude-fable-5-2"],
+  ["neon", "acp-antigravity/gemini-4-neon"],
+]);
+
+function findNamedModel(
+  name: string,
+  candidates: Array<{ provider: string; model: CatalogModel }>,
+) {
+  const fullId = ({ provider, model }: (typeof candidates)[number]) => `${provider}/${model.model}`;
+  const preferred = preferredNamedModels.get(name.toLowerCase());
+  const exact = candidates.filter((candidate) =>
+    preferred
+      ? fullId(candidate) === preferred
+      : candidate.model.model === name || candidate.model.id === name,
+  );
+  const words = (value: string) =>
+    value
+      .toLowerCase()
+      .match(/[\p{L}\p{N}]+/gu)
+      ?.join(" ") || "";
+  const short = words(name);
+  const matches =
+    preferred || exact.length || !short
+      ? exact
+      : candidates.filter(({ model }) =>
+          [model.model, model.id, model.displayName || ""].some((value) =>
+            ` ${words(value)} `.includes(` ${short} `),
+          ),
+        );
+  const unique = new Map(matches.map((candidate) => [fullId(candidate), candidate]));
+  if (unique.size === 1) return [...unique.values()][0]!;
+  const ids = unique.size ? [...unique.keys()] : [...new Set(candidates.map(fullId))];
+  return {
+    error: unique.size
+      ? `Ambiguous model "${name}". Matches: ${ids.join(", ")}.`
+      : `${preferred ? `Model "${name}" (${preferred}) is unavailable.` : `Unknown model "${name}".`} Valid models: ${ids.join(", ") || "none available"}.`,
+  };
+}
+
 export async function resolveModel(
   rt: Runtime,
   args: Pick<StartArgs, "kind" | "provider" | "model" | "where"> & {
@@ -271,15 +318,34 @@ export async function resolveModel(
     ...(stepped ? { note: `${stepped.model} cannot run code work; runs on ${c.label}` } : {}),
   });
   const hostId = rt.primaryHostId as string;
+  const modelsFor = (providerId: string) =>
+    rt.sdk.providers.models({ hostId, providerId, preferCached: true });
+  let named: CatalogModel | undefined;
   if (!provider) {
     const coding = needsCodeProvider(args);
     try {
       const providers = (await rt.sdk.providers.list()).filter((p) => p.available);
-      if (model) {
+      if (model && source === "explicit") {
+        const catalogs = await Promise.all(
+          providers.map(async (p) => ({
+            provider: p.id,
+            catalog: await modelsFor(p.id).catch(() => null),
+          })),
+        );
+        const match = findNamedModel(
+          model,
+          catalogs.flatMap(({ provider, catalog }) =>
+            catalog && !catalog.modelLoadError
+              ? catalog.models.map((model) => ({ provider, model }))
+              : [],
+          ),
+        );
+        if ("error" in match) return match;
+        provider = match.provider;
+        named = match.model;
+      } else if (model) {
         for (const p of providers) {
-          const cat = await rt.sdk.providers
-            .models({ hostId, providerId: p.id, preferCached: true })
-            .catch(() => null);
+          const cat = await modelsFor(p.id).catch(() => null);
           if (cat?.models.some((m) => m.model === model || m.id === model)) {
             provider = p.id;
             break;
@@ -307,29 +373,45 @@ export async function resolveModel(
       error: `Coding work runs only on ${CODE_PROVIDERS.join(" or ")}; "${providerId}" is not allowed for it.`,
     };
   }
-  let catalog: Awaited<ReturnType<Runtime["sdk"]["providers"]["models"]>>;
-  try {
-    catalog = await rt.sdk.providers.models({ hostId, providerId, preferCached: true });
-  } catch (err) {
-    return { error: `Unknown provider "${providerId}": ${errMessage(err)}` };
-  }
-  const models = catalog.models;
-  if (catalog.modelLoadError || models.length === 0) {
-    if (!model)
-      return { error: `Provider "${providerId}" has no model catalog right now; name a model.` };
-    return withNote({ provider: providerId, model, label: model, source });
-  }
-  const chosen = model
-    ? models.find((m) => m.model === model || m.id === model)
-    : (models.find((m) => m.isDefault) ?? models[0]);
+  let chosen = named;
   if (!chosen) {
-    const valid = models
-      .map((m) => m.model)
-      .slice(0, 30)
-      .join(", ");
-    return {
-      error: `Unknown model "${model}" for provider "${providerId}". Valid models: ${valid}.`,
-    };
+    let catalog: ModelCatalog;
+    try {
+      catalog = await modelsFor(providerId);
+    } catch (err) {
+      return { error: `Unknown provider "${providerId}": ${errMessage(err)}` };
+    }
+    const models = catalog.models;
+    if (catalog.modelLoadError || models.length === 0) {
+      if (model && source === "explicit" && preferredNamedModels.has(model.toLowerCase()))
+        return {
+          error: `Cannot resolve model "${model}": ${providerId} has no model catalog right now.`,
+        };
+      if (!model)
+        return { error: `Provider "${providerId}" has no model catalog right now; name a model.` };
+      return withNote({ provider: providerId, model, label: model, source });
+    }
+    if (model && source === "explicit") {
+      const match = findNamedModel(
+        model,
+        models.map((model) => ({ provider: providerId, model })),
+      );
+      if ("error" in match) return match;
+      chosen = match.model;
+    } else {
+      chosen = model
+        ? models.find((m) => m.model === model || m.id === model)
+        : (models.find((m) => m.isDefault) ?? models[0]);
+    }
+    if (!chosen) {
+      const valid = models
+        .map((m) => m.model)
+        .slice(0, 30)
+        .join(", ");
+      return {
+        error: `Unknown model "${model}" for provider "${providerId}". Valid models: ${valid}.`,
+      };
+    }
   }
   // R17 (review cycle 2): a named reasoning level must be one the model lists.
   const levels = (chosen.supportedReasoningEfforts ?? []).map((r) => r.reasoningEffort);
@@ -641,7 +723,14 @@ export async function startTask(
   const key = matterTitle ? matterKey(matterTitle) || null : null;
   let prevChain: string[] | undefined;
   if (key) {
-    const known = findMatter(record.tasks.tasks, key);
+    let known = findMatter(record.tasks.tasks, key);
+    if (known && args.model?.trim()) {
+      const choice = await resolveModel(rt, args, { slug });
+      if ("error" in choice) throw new Error(choice.error);
+      args = { ...args, provider: choice.provider, model: choice.model };
+      if (!known.threadId && (known.provider !== choice.provider || known.model !== choice.model))
+        known = null;
+    }
     const size: { used?: number; window?: number } = {};
     const why = known ? await successorReason(rt, known, args, size) : null;
     if (known && why === "archived") {
@@ -896,7 +985,11 @@ export async function startTask(
   // the started card before the spawn.
   const err = await rt.spawnWorker(slug, task);
   if (err) throw new Error(err);
-  return { ref: task.ref, state: task.state === "queued" ? "queued" : "starting" };
+  return {
+    ref: task.ref,
+    state: task.state === "queued" ? "queued" : "starting",
+    ...(task.recoveryNote ? { note: task.recoveryNote } : {}),
+  };
 }
 
 /**
@@ -1043,7 +1136,8 @@ async function tellTaskInner(
     steerNotes.set(original, NOT_STEERED);
     args = { ...args, mode: "queue" };
   }
-  if (task.state === "closed") throw new Error("That work is closed; start new work instead.");
+  if (task.state === "closed" || task.matter?.closedAt)
+    throw new Error("That work is closed; start new work instead.");
   if (!task.threadId && task.state !== "queued") {
     // Starting: the brief may already be on its way; a change here would be lost.
     throw new Error("That work is still starting; send the follow-up once it runs.");
@@ -1218,7 +1312,7 @@ async function tellTaskInner(
   rt.metric(slug, { kind: "reuse", matter: !!task.matter || promote });
   if (promote) promoteToMatter(task);
   if (task.matter && task.matter.uses >= 2)
-    await showMatterThread(rt, task).catch((e) =>
+    await showMatterThread(rt, slug, task).catch((e) =>
       rt.bb.log.warn(`show matter thread ${task.threadId}: ${String(e)}`),
     );
   task.lastInstruction = instruction;
@@ -1305,7 +1399,8 @@ export async function deliverHeld(rt: Runtime, slug: string, task: Task): Promis
       text: `A held follow-up to «${task.title}» was not sent (${why}): ${p.text.slice(0, 300)}`,
       eventKey: `held-lost:${task.ref}:${p.at}`,
     });
-  if (!task.threadId || task.state === "closed") return void (await lost("the work ended"));
+  if (!task.threadId || task.state === "closed" || task.matter?.closedAt)
+    return void (await lost("the work ended"));
   try {
     await syncSessionMode(
       rt,
@@ -1546,6 +1641,7 @@ const gitStatusSchema = z
 export async function archiveCheck(
   rt: Runtime,
   threadId: string,
+  requireIdle = false,
 ): Promise<{ ok: true } | { ok: false; reason: string; path: string | null }> {
   let thread: Awaited<ReturnType<Runtime["sdk"]["threads"]["get"]>>;
   try {
@@ -1555,6 +1651,14 @@ export async function archiveCheck(
     if (httpStatus(err) === 404) return { ok: true };
     return { ok: false, reason: "could not verify git status", path: null };
   }
+  if (
+    requireIdle &&
+    (thread.status === "active" ||
+      thread.status === "starting" ||
+      thread.status === "pending" ||
+      thread.status === "stopping")
+  )
+    throw new Error("Stop its work first.");
   if (!thread.environmentId) return { ok: true };
   let env: Awaited<ReturnType<Runtime["sdk"]["environments"]["get"]>>;
   try {
@@ -1742,27 +1846,31 @@ export async function closeTask(
     model: task.modelLabel,
     eventKey: `${task.ref}:${task.revision}:closed`,
   });
-  let kept: string | undefined;
-  if (task.threadId) {
-    const check = await archiveCheck(rt, task.threadId);
-    if (check.ok) {
-      await rt.sdk.threads.archive({ threadId: task.threadId }).catch((err) => {
-        kept = `could not archive: ${errMessage(err)}`;
-      });
-      // Its workspace is retired with the thread; uncopied files go missing.
-      if (
-        !kept &&
-        task.environmentId &&
-        markMissing(rt.store.require(slug).artifacts, task.environmentId)
-      )
-        await rt.store.saveArtifacts(slug);
-    } else {
-      kept = check.reason;
-    }
-  }
+  const { kept } = await archiveTaskThread(rt, slug, task);
   rt.pruneTasks(slug);
   await rt.store.saveTasks(slug);
   return kept ? { state: "closed", kept } : { state: "closed" };
+}
+
+async function archiveTaskThread(
+  rt: Runtime,
+  slug: string,
+  task: Task,
+  requireIdle = false,
+): Promise<{ kept?: string; filesMissing?: boolean }> {
+  if (!task.threadId) return {};
+  const check = await archiveCheck(rt, task.threadId, requireIdle);
+  if (!check.ok) return { kept: check.reason };
+  try {
+    await rt.sdk.threads.archive({ threadId: task.threadId });
+  } catch (err) {
+    return { kept: `could not archive: ${errMessage(err)}` };
+  }
+  // Its workspace is retired with the thread; uncopied files go missing.
+  if (!task.environmentId || !markMissing(rt.store.require(slug).artifacts, task.environmentId))
+    return {};
+  await rt.store.saveArtifacts(slug);
+  return { filesMissing: true };
 }
 
 /** tasks.retry. Inside the agent queue. */
@@ -1774,7 +1882,7 @@ export async function retryTask(
   const task = requireTask(rt, slug, ref);
   if (task.route)
     throw new Error("A routed message is not retried; send it again if the user wants.");
-  if (task.state === "closed") throw new Error("That work is closed.");
+  if (task.state === "closed" || task.matter?.closedAt) throw new Error("That work is closed.");
   if (!task.threadId && task.state === "starting") {
     throw new Error("That work is still starting; its outcome is being checked.");
   }
@@ -2007,11 +2115,12 @@ export async function setMatterThread(
 ): Promise<{ ok: true }> {
   const task = requireTask(rt, slug, ref);
   if (!task.threadId) throw new Error("That work has no thread yet.");
+  if (task.matter?.closedAt) throw new Error("That matter is archived.");
   if (keep) {
     if (!task.matter && !promoteToMatter(task))
       throw new Error("Only work about a matter can be kept as a thread.");
     if (task.matter && task.matter.uses < 2) task.matter.uses = Math.max(task.matter.uses, 1);
-    await showMatterThread(rt, task, true);
+    await showMatterThread(rt, slug, task, "keep");
   } else {
     if (!task.matter) throw new Error("That work is not kept as a thread.");
     await hideMatterThread(rt, task);
@@ -2019,6 +2128,53 @@ export async function setMatterThread(
   await rt.store.saveTasks(slug);
   rt.signal(slug, "task");
   return { ok: true };
+}
+
+/** AGT-381: archive or reopen a matter from Threads, inside the agent queue. */
+export async function setMatterArchived(
+  rt: Runtime,
+  slug: string,
+  ref: string,
+  archived: boolean,
+): Promise<
+  { ok: true; kept?: string } | { ok: false; newer: { title: string; threadId: string | null } }
+> {
+  const task = requireTask(rt, slug, ref);
+  const matter = task.matter;
+  if (!matter || task.route) throw new Error("That work is not a matter.");
+  const open = isOpenMatter(task);
+  if (archived) {
+    if (!open) return matter.threadKept ? { ok: true, kept: matter.threadKept } : { ok: true };
+    if (isLive(task) || task.state === "queued" || task.state === "needs_you")
+      throw new Error("Stop its work first.");
+    const { kept, filesMissing } = await archiveTaskThread(rt, slug, task, true);
+    matter.closedAt = new Date().toISOString();
+    if (kept) matter.threadKept = kept;
+    if (filesMissing) matter.filesMissing = true;
+  } else {
+    if (open) return { ok: true };
+    const newer = findMatter(rt.store.require(slug).tasks.tasks, matter.key);
+    if (newer) return { ok: false, newer: { title: newer.matter.title, threadId: newer.threadId } };
+    if (task.threadId) {
+      let exists = true;
+      if (!matter.threadKept)
+        try {
+          await rt.sdk.threads.unarchive({ threadId: task.threadId });
+        } catch (error) {
+          if (httpStatus(error) !== 404) throw error;
+          exists = false;
+        }
+      if (exists && matter.shown)
+        await showMatterThread(rt, slug, task, "restore").catch((error) =>
+          rt.bb.log.warn(`show unarchived matter ${task.ref}: ${errMessage(error)}`),
+        );
+    }
+    reopenMatter(task);
+    delete matter.threadKept;
+  }
+  await rt.store.saveTasks(slug);
+  rt.signal(slug, "task");
+  return matter.threadKept ? { ok: true, kept: matter.threadKept } : { ok: true };
 }
 
 /**
@@ -2045,6 +2201,7 @@ export async function successorReason(
   if (thread.archivedAt) return "archived";
   const provider = args.provider;
   if (provider && provider !== known.provider) return "provider";
+  if (args.model && args.model !== known.model) return "model";
   // AGT-339 (D-032): a browser change is no reason: the use goes on in the same thread.
   if (args.where.mode !== "scratch" && JSON.stringify(args.where) !== JSON.stringify(known.where))
     return "where";
@@ -2151,7 +2308,7 @@ async function startSuccessor(
   task.modelLabel = label;
   if (source) task.modelSource = source;
   if (args.provider || args.model) delete task.pick;
-  if (args.reasoning) task.reasoning = args.reasoning;
+  if (args.reasoning || args.provider || args.model) task.reasoning = args.reasoning ?? null;
   task.where = where;
   task.projectId = plan.projectId;
   task.environmentId = null;
@@ -2169,10 +2326,6 @@ async function startSuccessor(
     const err = await rt.spawnWorker(slug, task);
     if (err) throw new Error(err);
   }
-  if (task.threadId && task.matter.uses >= 2)
-    await showMatterThread(rt, task).catch((e) =>
-      rt.bb.log.warn(`show matter thread ${task.threadId}: ${String(e)}`),
-    );
   return {
     ref: task.ref,
     state: task.state,

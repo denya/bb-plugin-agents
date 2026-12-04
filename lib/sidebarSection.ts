@@ -10,6 +10,30 @@ export interface SidebarSection {
 }
 
 type SectionLister = { threadSections: Pick<Sdk["threadSections"], "list"> };
+type SectionWriter = { threadSections: Pick<Sdk["threadSections"], "list" | "create"> };
+const matterSections = new WeakMap<SectionWriter, Map<string, Promise<SidebarSection>>>();
+
+/** Coalesce lookups and creation for concurrent placements of the same name. */
+export async function ensureSidebarSection(
+  sdk: SectionWriter,
+  name: string,
+): Promise<SidebarSection> {
+  const sections = matterSections.get(sdk) ?? new Map<string, Promise<SidebarSection>>();
+  matterSections.set(sdk, sections);
+  let pending = sections.get(name);
+  if (!pending) {
+    pending = sdk.threadSections
+      .list()
+      .then((all) => all.find((s) => s.name === name) ?? sdk.threadSections.create({ name }));
+    sections.set(name, pending);
+  }
+  try {
+    return await pending;
+  } catch (error) {
+    if (sections.get(name) === pending) sections.delete(name);
+    throw error;
+  }
+}
 
 /**
  * The sidebar section `value` names: its id, else its exact name, else a name

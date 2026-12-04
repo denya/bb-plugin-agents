@@ -127,7 +127,6 @@ export interface AgentJson {
   /** Talk switches. */
   mayAsk?: boolean;
   mayBeAsked?: boolean;
-  board?: string;
   /**
    * Agents (slugs) whose direct requests count as the user's for technical work
    * (lib/delegate.ts). Set only by the user: the panel or the CLI, never a tool.
@@ -371,6 +370,10 @@ export interface TaskMatter {
   lastUseAt: string;
   /** Set when the matter ends (the owner archived its thread). */
   closedAt?: string;
+  /** Why the BB thread stayed in place when this matter was archived. */
+  threadKept?: string;
+  /** Archiving retired a workspace with uncopied files. */
+  filesMissing?: boolean;
   /** Earlier thread ids of this matter, oldest first (successors). */
   prev?: string[];
   /** Its thread is shown in the sidebar (use 2 or «Keep as thread»). */

@@ -3,13 +3,14 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { testPlan } from "./test-area.ts";
 
-const TEST_CEILING = 1533;
+const TEST_CEILING = 1554;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;
 
 // These suites exercise real Git subprocesses, or several full runtime and disk flows.
 const slowFiles: Record<string, number> = {
+  "lib/classifier.test.ts": 4,
   "lib/cleanTree.test.ts": 8,
   "lib/pendingRoutines.test.ts": 5,
   "lib/probes.test.ts": 5,

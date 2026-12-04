@@ -15,7 +15,7 @@ const areas = {
     "route* question* handoff* handover chain exchange card* ask reply* mention agentRequest agent-delegation task-delivery deliveryTracker handedOff limits longReturn nativeQuestion pause progress recordedEvents refetch requestLife resultCheck review silent sinkGuard steps taskLifeTable waiting",
   memory:
     "notes* noteAuthor memsync keptRules recall* store matter* identity seed sensitive hindsight migrate dataFence healthNotes deepArchive threadAgentDeep",
-  ui: "composer* chat* panel menu* sidebar* stars starImage reorder order unread* rowMark agentNav agentOrder agentSearch landingFollow peerLine peerStack switcherKey threadsByAgent uploadCard digestNudge vis",
+  ui: "composer* chat* panel menu* sidebar* stars starImage reorder order unread* rowMark agentNav agentOrder agentSearch landingFollow peerLine peerStack taskMention switcherKey threadsByAgent uploadCard digestNudge vis",
   cli: "cli* readOnlyCommand doctor tasks agentSkills presets",
   release:
     "release* cleanTree guard privacy language* plainLine pure branchCheck envelopeSources errorText localLinks maskSecrets metrics approvalExpiry houseStatus",
