@@ -261,14 +261,14 @@ describe("ReadClock basics", () => {
 });
 
 describe("landing", () => {
-  const s = { firstShow: false, backToLatest: false, wasAtBottom: false, justSent: false };
+  const s = { firstShow: false, backToLatest: false, wasAtBottom: false, sentAtEnd: false };
   test("opening with unread lands on the line; otherwise followNewest decides", () => {
     expect(landing({ ...s, firstShow: true, hasUnreadLine: true })).toBe("line");
     expect(landing({ ...s, firstShow: true, hasUnreadLine: false })).toBe("end");
     // Already open: a new message never yanks them to the line.
     expect(landing({ ...s, wasAtBottom: true, hasUnreadLine: true })).toBe("end");
     expect(landing({ ...s, hasUnreadLine: true })).toBe("stay");
-    expect(landing({ ...s, justSent: true, hasUnreadLine: true })).toBe("end");
+    expect(landing({ ...s, sentAtEnd: true, hasUnreadLine: true })).toBe("end");
   });
 });
 
