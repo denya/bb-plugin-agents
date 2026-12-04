@@ -382,7 +382,7 @@ const AGT330_COMMENT = `VERDICT: NOT OK — Agents 1b4db166, VM af3603b
 
 1. bb-plugin-agents/lib/hookCleanup.ts:111 · critical · Startup cleanup can permanently delete user-owned data · If settings.json resolves to the legacy backup, startup deletes the active settings file. A directory at an expected file path is also removed recursively. · Preserve the resolved active settings target and unlink only verified legacy files. Preserve unknown directory contents.
 2. bb-plugin-vm/vm/broker/src/download.test.ts:9 · critical · The VM release tree retains private school-chat attachment identifiers from 48c7b28, already present at the range base · Public source distribution would expose the private object paths and chat identifiers even with a dummy signature. Remote visibility was not verified. · Use synthetic fixtures and check whether any existing refs exposed the original paths before publishing.`;
-const AGT330_RESULT = `CEO запросил полный аудит изменений к 0.5.19 в Agents (\`1b4db166\`) и VM (\`af3603b\`). В AGT-330 опубликован один комментарий **VERDICT: NOT OK**, ID \`01M8XZQ0RZ53TBE284FE9R16DN\`.
+const AGT330_RESULT = `CEO запросил полный аудит изменений к 0.5.19 в Agents (\`1b4db166\`) и VM (\`af3603b\`). В AGT-330 опубликован один комментарий **VERDICT: NOT OK**, ID \`01TEST000000000000000000A1\`.
 
 - **Критично, \`lib/hookCleanup.ts:111\`.** Очистка при запуске может удалить действующий файл настроек Claude или рекурсивно удалить пользовательские файлы. Нужно сохранить цель активной ссылки и удалять только подтверждённые файлы старого хука.
 - **Критично, \`vm/broker/src/download.test.ts:9\`.** В тестах VM остались идентификаторы вложений приватного школьного чата. Перед публикацией их нужно заменить синтетическими и проверить, какие ветки и теги уже содержат исходные данные.
@@ -414,7 +414,7 @@ test("AGT-333 replay: the worker's own NOT OK comment makes the result blocked; 
     ...io,
     comments: async () => [
       {
-        id: "01M8XZQ0RZ53TBE284FE9R16DN",
+        id: "01TEST000000000000000000A1",
         kind: "agent",
         authorName: "Security",
         threadId: "thr_secaudit",
@@ -440,7 +440,7 @@ test("AGT-333 replay: the worker's own NOT OK comment makes the result blocked; 
   expect(comments).toHaveLength(1);
   expect(comments[0]?.body.split("\n").slice(0, 2)).toEqual([
     "VERDICT: blocked",
-    "Worker's own comment: 01M8XZQ0RZ53TBE284FE9R16DN",
+    "Worker's own comment: 01TEST000000000000000000A1",
   ]);
   expect(comments[0]?.body).toContain("опубликован один комментарий");
   const line = w.inbox?.[0];

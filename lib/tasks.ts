@@ -65,7 +65,7 @@ import { addNote, notesUsed, removeNote, replaceNote } from "./notes.ts";
 import { pauseReason } from "./pause.ts";
 import { pluginTeamLine, syncSessionMode } from "./permission.ts";
 import { loadProbes } from "./probes.ts";
-import { settleQueuedTells } from "./queuedTells.ts";
+import { queuedContentHash, settleQueuedTells } from "./queuedTells.ts";
 import { isRoutedOpen, takeBack } from "./route.ts";
 import { routineBornWake } from "./routines.ts";
 import {
@@ -1357,7 +1357,11 @@ function rememberTellTurn(
   if (delivery?.delivery === "queued") {
     task.tellTurn = prior;
     task.queuedTellTurns ??= {};
-    task.queuedTellTurns[delivery.queuedMessage.id] = turn;
+    const contentHash = queuedContentHash(delivery.queuedMessage.content);
+    task.queuedTellTurns[delivery.queuedMessage.id] = {
+      turn: contentHash ? turn : null,
+      contentHash,
+    };
   } else task.tellTurn = turn;
 }
 

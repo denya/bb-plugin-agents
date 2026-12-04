@@ -36,8 +36,8 @@ test("previews show task metadata and progress without internal IDs or comment t
         status: "todo",
         priority: "high",
         description:
-          "Current: REQUEST → comment 01M909EX599ZP856X29AG9E52F\nShow a task card.\nSee `ui/Chat.tsx:2548` for internals.\nSize: S",
-        id: "01M909EX186SJV49XDG4H4GKBV",
+          "Current: REQUEST → comment 01TEST000000000000000000A7\nShow a task card.\nSee `ui/Chat.tsx:2548` for internals.\nSize: S",
+        id: "01TEST000000000000000000A6",
       },
       labels: [{ name: "bugfix", id: "hidden" }, { name: "next-0.9.5" }],
       subtasks: [{ status: "done" }, { status: "todo" }],
@@ -68,7 +68,7 @@ test("previews show task metadata and progress without internal IDs or comment t
       status: "in_review",
       priority: "high",
       description:
-        "**SPEC v1 in force: `01M908XS6E5R2XM2EW74M3N1DJ`**. Size S, release 0.9.5.\n**Choose a model.** (REQUEST `01M908XS6E5R2XM2EW74M3N1DJ`; DECISION `01M9094427K12X6XA19WTFX9P5`)\n## Cause\nRead [docs](https://example.com/x).",
+        "**SPEC v1 in force: `01TEST000000000000000000A2`**. Size S, release 0.9.5.\n**Choose a model.** (REQUEST `01TEST000000000000000000A2`; DECISION `01TEST000000000000000000A4`)\n## Cause\nRead [docs](https://example.com/x).",
     },
     labels: [],
     subtasks: [],
@@ -82,7 +82,7 @@ test("previews show task metadata and progress without internal IDs or comment t
       status: "todo",
       priority: "high",
       description:
-        "P1, after AGT-388. **Spec in force: SPEC v1 01M90994T91343ECVMVPXW5DDA** (DECISION 01M9094427K12X6XA19WTFX9P5; user's words: REQUEST 01M90943WCYC1ZGJ5BYN03DGRF).\nArea ≤ 10 s (`bun run test:<area>`, `test:changed`), budget.\nPreserve the visible goal (REQUEST 01M90943WCYC1ZGJ5BYN03DGRF) after the edit.",
+        "P1, after AGT-388. **Spec in force: SPEC v1 01TEST000000000000000000A5** (DECISION 01TEST000000000000000000A4; user's words: REQUEST 01TEST000000000000000000A3).\nArea ≤ 10 s (`bun run test:<area>`, `test:changed`), budget.\nPreserve the visible goal (REQUEST 01TEST000000000000000000A3) after the edit.",
     },
     labels: [],
     subtasks: [],
