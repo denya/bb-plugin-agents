@@ -809,6 +809,7 @@ export function chatList(
   hasMore: boolean;
   hasNewer: boolean;
   working: boolean;
+  deskPending: { at: string; first: boolean } | null;
   starred: string[];
   read: ReadState;
   unread: UnreadSummary;
@@ -833,11 +834,27 @@ export function chatList(
   }
   const record = rt.store.require(input.slug);
   const read = readStateOf(record.agent);
+  const pending = all.find((entry) => entry.id === record.agent.frontDesk.turnEntryId);
+  let deskPending: { at: string; first: boolean } | null = null;
+  if (
+    pending?.kind === "user" &&
+    pending.sender.kind === "user" &&
+    pending.delivery !== "failed" &&
+    pending.delivery !== "queued"
+  ) {
+    const at = pending.sentAt ?? pending.ts;
+    if (!all.some((e) => e.kind === "notice" && e.retryEntry === pending.id && e.ts >= at))
+      deskPending = {
+        at,
+        first: all.find((e) => e.kind === "user" && e.sender.kind === "user") === pending,
+      };
+  }
   return {
     entries: all.slice(start, stop),
     hasMore: start > 0,
     hasNewer: stop < all.length,
     working: rt.working.has(input.slug),
+    deskPending,
     starred: record.starred.items.map((i) => i.key),
     read,
     unread: unreadSummary(all, read),
