@@ -1,6 +1,8 @@
 // B-168 step 1: a matter keeps one record and one thread with no time limit;
 // each use carries only its own grants.
 import { expect, test } from "bun:test";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { rpcContract } from "../contract.ts";
 import { fakeRuntime, startTurn, tick } from "./fakes.ts";
 import { backfillMatterSections, findMatter, matterKey } from "./matters.ts";
@@ -549,35 +551,51 @@ test("AGT-380: a shown matter's successor inherits the old BB section", async ()
   ]);
 });
 
-test("AGT-381: archive survives 25 newer tasks and reopening continues the same matter and thread", async () => {
+test("archiving a matter keeps its ignored workspace file and reopens the same thread", async () => {
   const calls: string[] = [];
-  const archived = new Set<string>();
   const { rt, store } = await fakeRuntime(
     {
       send: async ({ threadId }: { threadId: string }) => calls.push(`send ${threadId}`),
-      update: async ({ threadId }: { threadId: string }) => calls.push(`show ${threadId}`),
-      get: async ({ threadId }: { threadId: string }) => ({
-        status: "idle",
-        archivedAt: archived.has(threadId) ? 1 : null,
-      }),
-      archive: async ({ threadId }: { threadId: string }) => {
-        archived.add(threadId);
-        calls.push(`archive ${threadId}`);
+      update: async ({ threadId, visibility }: { threadId: string; visibility: string }) =>
+        calls.push(`${visibility} ${threadId}`),
+      get: async () => ({ status: "idle", environmentId: "env_managed" }),
+      archive: async ({ threadId }: { threadId: string }) => calls.push(`archive ${threadId}`),
+      unarchive: async ({ threadId }: { threadId: string }) => calls.push(`unarchive ${threadId}`),
+    },
+    {
+      ...catalog,
+      environments: {
+        get: async () => ({ workspaceProvisionType: "managed-worktree", path: store.root }),
       },
-      unarchive: async ({ threadId }: { threadId: string }) => {
-        archived.delete(threadId);
-        calls.push(`unarchive ${threadId}`);
+      plugins: {
+        callRpc: async () => ({
+          outcome: "available",
+          workspace: { workingTree: { fileCount: 0 } },
+        }),
       },
     },
-    catalog,
   );
+  const workspace = join(store.root, "fixture-workspace");
+  await mkdir(workspace);
+  const localFile = join(workspace, "only-copy.txt");
+  await writeFile(join(workspace, ".gitignore"), "only-copy.txt\n");
+  await writeFile(localFile, "Untracked work");
+  expect(Bun.spawnSync(["git", "init", "-q"], { cwd: workspace }).exitCode).toBe(0);
+  expect(Bun.spawnSync(["git", "check-ignore", "only-copy.txt"], { cwd: workspace }).exitCode).toBe(
+    0,
+  );
+
   const rec = store.require("s");
   const task = unnamed(50);
   task.matter = { key: "tax", title: "Tax", shown: true, uses: 2, lastUseAt: ago(30 * DAY) };
   task.finishedAt = ago(30 * DAY);
   rec.tasks.tasks.push(task);
   const log = store.view("s").length;
-  expect(await setMatterArchived(rt, "s", task.ref, true)).toEqual({ ok: true });
+  expect(await setMatterArchived(rt, "s", task.ref, true)).toEqual({
+    ok: true,
+    kept: "workspace preserved",
+  });
+  expect(calls).toEqual(["hidden thr_u50"]);
   expect(task.state).toBe("done");
   expect(store.view("s")).toHaveLength(log);
   for (let i = 0; i < 25; i++) rec.tasks.tasks.push(unnamed(i));
@@ -585,13 +603,13 @@ test("AGT-381: archive survives 25 newer tasks and reopening continues the same 
   expect(matterRows(rec.tasks.tasks).archive.map((r) => r.ref)).toEqual([task.ref]);
   expect(await setMatterArchived(rt, "s", task.ref, false)).toEqual({ ok: true });
   expect(matterRows(rec.tasks.tasks).open.map((r) => r.ref)).toEqual([task.ref]);
+  expect(await readFile(localFile, "utf8")).toBe("Untracked work");
   await userTurn(rt);
   const next = await startTask(rt, "s", start("Next tax step", { matter: "Tax" }));
   expect(next.ref).toBe(task.ref);
   expect(calls.filter((call) => call.endsWith("thr_u50"))).toEqual([
-    "archive thr_u50",
-    "unarchive thr_u50",
-    "show thr_u50",
+    "hidden thr_u50",
+    "visible thr_u50",
     "send thr_u50",
   ]);
 });
@@ -626,10 +644,13 @@ test("AGT-381: busy matters cannot archive, and a newer open matter blocks resto
   expect(calls).toEqual([]);
 });
 
-test("AGT-381: archive records why the BB thread was kept and restores the matter quietly", async () => {
+test("an unknown thread can be archived locally without calling BB archive", async () => {
   const calls: string[] = [];
   const { rt, store } = await fakeRuntime({
-    get: async () => ({ status: "idle", environmentId: "env_dirty" }),
+    get: async () => {
+      throw new Error("Unreachable");
+    },
+    update: async () => calls.push("update"),
     archive: async () => calls.push("archive"),
     unarchive: async () => calls.push("unarchive"),
   });
@@ -639,12 +660,16 @@ test("AGT-381: archive records why the BB thread was kept and restores the matte
   list.push(task);
   expect(await setMatterArchived(rt, "s", task.ref, true)).toEqual({
     ok: true,
-    kept: "could not verify git status",
+    kept: "BB thread left unchanged",
   });
-  expect(matterRows(list).archive[0]?.threadKept).toBe("could not verify git status");
   expect(await setMatterArchived(rt, "s", task.ref, false)).toEqual({ ok: true });
   expect(matterRows(list).open[0]?.threadKept).toBeUndefined();
   expect(calls).toEqual([]);
+
+  // Old records actually archived in BB can still be reopened.
+  task.matter.closedAt = ago(1);
+  expect(await setMatterArchived(rt, "s", task.ref, false)).toEqual({ ok: true });
+  expect(calls).toEqual(["unarchive"]);
 });
 
 test("AGT-381: the archive RPC requires a boolean action and can return a thread conflict", () => {

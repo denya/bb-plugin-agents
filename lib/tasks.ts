@@ -326,12 +326,21 @@ export async function resolveModel(
     try {
       const providers = (await rt.sdk.providers.list()).filter((p) => p.available);
       if (model && source === "explicit") {
+        const pinnedProvider = preferredNamedModels.get(model.toLowerCase())?.split("/")[0];
+        const candidates = providers.filter(({ id }) => !pinnedProvider || id === pinnedProvider);
         const catalogs = await Promise.all(
-          providers.map(async (p) => ({
+          candidates.map(async (p) => ({
             provider: p.id,
             catalog: await modelsFor(p.id).catch(() => null),
           })),
         );
+        const unavailable = catalogs
+          .filter(({ catalog }) => !catalog || catalog.modelLoadError)
+          .map(({ provider }) => provider);
+        if (unavailable.length)
+          return {
+            error: `Cannot resolve model "${model}" while these catalogs are unavailable: ${unavailable.join(", ")}. Retry or specify both the provider and full model ID.`,
+          };
         const match = findNamedModel(
           model,
           catalogs.flatMap(({ provider, catalog }) =>
@@ -1641,7 +1650,6 @@ const gitStatusSchema = z
 export async function archiveCheck(
   rt: Runtime,
   threadId: string,
-  requireIdle = false,
 ): Promise<{ ok: true } | { ok: false; reason: string; path: string | null }> {
   let thread: Awaited<ReturnType<Runtime["sdk"]["threads"]["get"]>>;
   try {
@@ -1651,14 +1659,6 @@ export async function archiveCheck(
     if (httpStatus(err) === 404) return { ok: true };
     return { ok: false, reason: "could not verify git status", path: null };
   }
-  if (
-    requireIdle &&
-    (thread.status === "active" ||
-      thread.status === "starting" ||
-      thread.status === "pending" ||
-      thread.status === "stopping")
-  )
-    throw new Error("Stop its work first.");
   if (!thread.environmentId) return { ok: true };
   let env: Awaited<ReturnType<Runtime["sdk"]["environments"]["get"]>>;
   try {
@@ -1856,10 +1856,9 @@ async function archiveTaskThread(
   rt: Runtime,
   slug: string,
   task: Task,
-  requireIdle = false,
-): Promise<{ kept?: string; filesMissing?: boolean }> {
+): Promise<{ kept?: string }> {
   if (!task.threadId) return {};
-  const check = await archiveCheck(rt, task.threadId, requireIdle);
+  const check = await archiveCheck(rt, task.threadId);
   if (!check.ok) return { kept: check.reason };
   try {
     await rt.sdk.threads.archive({ threadId: task.threadId });
@@ -1870,7 +1869,7 @@ async function archiveTaskThread(
   if (!task.environmentId || !markMissing(rt.store.require(slug).artifacts, task.environmentId))
     return {};
   await rt.store.saveArtifacts(slug);
-  return { filesMissing: true };
+  return {};
 }
 
 /** tasks.retry. Inside the agent queue. */
@@ -2147,10 +2146,24 @@ export async function setMatterArchived(
     if (!open) return matter.threadKept ? { ok: true, kept: matter.threadKept } : { ok: true };
     if (isLive(task) || task.state === "queued" || task.state === "needs_you")
       throw new Error("Stop its work first.");
-    const { kept, filesMissing } = await archiveTaskThread(rt, slug, task, true);
+    if (task.threadId) {
+      const threadId = task.threadId;
+      const thread = await rt.sdk.threads.get({ threadId }).catch(() => null);
+      if (thread && ["active", "starting", "pending", "stopping"].includes(thread.status))
+        throw new Error("Stop its work first.");
+      // BB archive would retire this workspace and any dependent workspaces.
+      // Keep the thread alive and remember that reopen only restores visibility.
+      if (!thread?.archivedAt) {
+        matter.threadKept = thread ? "workspace preserved" : "BB thread left unchanged";
+        if (thread && matter.shown)
+          await rt.sdk.threads
+            .update({ threadId, visibility: "hidden" })
+            .catch((error) =>
+              rt.bb.log.warn(`hide archived matter ${task.ref}: ${errMessage(error)}`),
+            );
+      }
+    }
     matter.closedAt = new Date().toISOString();
-    if (kept) matter.threadKept = kept;
-    if (filesMissing) matter.filesMissing = true;
   } else {
     if (open) return { ok: true };
     const newer = findMatter(rt.store.require(slug).tasks.tasks, matter.key);
