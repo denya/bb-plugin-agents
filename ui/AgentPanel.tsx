@@ -31,7 +31,7 @@ import { WHO_LINE_MAX } from "../lib/types.ts";
 import { Avatar } from "./Avatar.tsx";
 import { DeleteAgent } from "./DeleteAgent.tsx";
 import { Menu, type MenuItem } from "./Menu.tsx";
-import { ProviderModelPicker } from "./ProviderModelPicker.tsx";
+import { modelName, ProviderModelPicker } from "./ProviderModelPicker.tsx";
 import {
   isNarrow,
   jumpFromStar,
@@ -50,15 +50,6 @@ const chars = (s: string) => [...s].length;
 const fmt = (n: number) => n.toLocaleString("en-US");
 const day = (iso: string) =>
   new Date(iso).toLocaleDateString(undefined, { day: "numeric", month: "short" });
-
-/** "claude-<name>-5-5" → "<Name> 5.5"; "gpt-<n>-<name>" → "<Name> <n>". */
-export function modelName(id: string): string {
-  const m = /^claude-([a-z]+)-(\d+)-(\d+)/.exec(id);
-  if (m?.[1]) return `${m[1][0]?.toUpperCase()}${m[1].slice(1)} ${m[2]}.${m[3]}`;
-  const g = /^gpt-([\d.]+)-([a-z]+)/.exec(id);
-  if (g?.[2]) return `${g[2][0]?.toUpperCase()}${g[2].slice(1)} ${g[1]}`;
-  return id;
-}
 
 const btn =
   "inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground disabled:opacity-40";
@@ -1669,7 +1660,7 @@ function SettingsPart({ agent }: { agent: AgentSummary }) {
       </Section>
       <Section
         title="Models"
-        hint="Any provider: a new front-desk provider starts a new conversation session. A pick in the composer overrides both until you clear it."
+        hint="A new front-desk provider starts a new conversation session. The chat picker overrides the front desk until you clear it."
       >
         <div className="flex flex-col gap-3">
           <ModelRow
@@ -1692,7 +1683,7 @@ function SettingsPart({ agent }: { agent: AgentSummary }) {
           />
           <ModelRow
             label="Workers"
-            hint="Runs the work this agent starts."
+            hint="Default for the work this agent starts. Routing and a model named for a task can override it."
             own={agent.ownWorkerModel}
             value={agent.workerModel}
             hostId={hostId}
@@ -1894,7 +1885,7 @@ export function AgentTab({ subPath }: { subPath: string }) {
             <p className="line-clamp-2 text-xs text-muted-foreground">{agent.role}</p>
           ) : null}
           <p className="mt-0.5 text-xs text-muted-foreground">
-            {modelName((agent.pick ?? agent.defaultModel).model)} ·{" "}
+            Front desk: {modelName((agent.pick ?? agent.defaultModel).model)} ·{" "}
             {(agent.pick ?? agent.defaultModel).reasoningLevel}
           </p>
         </div>

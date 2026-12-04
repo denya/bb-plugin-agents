@@ -121,10 +121,8 @@ test("F: a provider change → a successor with the plain reason; a folder chang
     kind: "other" as const,
     where: { mode: "scratch" as const },
   };
-  expect(await successorReason(w.rt, w.task, { ...args, provider: "other" }, null)).toBe(
-    "provider",
-  );
-  expect(await successorReason(w.rt, w.task, { ...args, computer: true }, null)).toBeNull();
+  expect(await successorReason(w.rt, w.task, { ...args, provider: "other" })).toBe("provider");
+  expect(await successorReason(w.rt, w.task, { ...args, computer: true })).toBeNull();
   const { successorNote } = await import("./matters.ts");
   expect(successorNote("where")).toBe("continued in a new thread (another folder)");
 });

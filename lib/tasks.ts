@@ -643,9 +643,7 @@ export async function startTask(
   if (key) {
     const known = findMatter(record.tasks.tasks, key);
     const size: { used?: number; window?: number } = {};
-    const why = known
-      ? await successorReason(rt, known, args, record.agent.frontDesk.turnPick, size)
-      : null;
+    const why = known ? await successorReason(rt, known, args, size) : null;
     if (known && why === "archived") {
       // §8: the owner archived the matter's thread: the matter is closed there,
       // and this use starts a new record that remembers the old thread.
@@ -720,8 +718,7 @@ export async function startTask(
     !args.sources?.length &&
     !args.wake &&
     !args.provider &&
-    !args.model &&
-    !record.agent.frontDesk.turnPick;
+    !args.model;
   if (
     tellCarries &&
     !key &&
@@ -745,16 +742,6 @@ export async function startTask(
   const records = rt.attachmentRecords(slug);
   const unknown = (args.attachments ?? []).filter((h) => !records.has(h));
   if (unknown.length) throw new Error(`Unknown attachment handle(s): ${unknown.join(", ")}.`);
-  // The user's pick for this turn replaces provider, model and reasoning
-  // (not for images, which follow the routing table); the task keeps the pick.
-  const turnPick = record.agent.frontDesk.turnPick;
-  if (turnPick && args.kind !== "image")
-    args = {
-      ...args,
-      provider: turnPick.provider,
-      model: turnPick.model,
-      reasoning: turnPick.reasoning,
-    };
   const choice = await resolveModel(rt, args, { slug });
   if ("error" in choice) throw new Error(choice.error);
   const failedBefore = samePermanentFailure(
@@ -821,7 +808,7 @@ export async function startTask(
     provider: choice.provider,
     model: choice.model,
     modelLabel: choice.label,
-    modelSource: turnPick && args.kind !== "image" ? "pick" : choice.source,
+    modelSource: choice.source,
     ...(choice.note ? { recoveryNote: choice.note } : {}),
     reasoning:
       args.reasoning ??
@@ -830,7 +817,6 @@ export async function startTask(
         { reasoning: rt.settings.defaultWorkerReasoning },
         choice.agent,
       ),
-    pick: turnPick ?? null,
     ...(exchange ? { exchange } : {}),
     ...(boardCard ? { boardCard } : {}),
     ...startMark(rt, slug),
@@ -880,8 +866,7 @@ export async function startTask(
       t.kind === task.kind &&
       t.provider === task.provider &&
       t.model === task.model &&
-      same(t.brief) === same(task.brief) &&
-      JSON.stringify(t.pick ?? null) === JSON.stringify(task.pick ?? null),
+      same(t.brief) === same(task.brief),
   );
   if (twin) return { ref: twin.ref, state: "queued" };
   if (
@@ -1202,15 +1187,12 @@ async function tellTaskInner(
   const held = task.pendingTell ?? null;
   const heldCompact = held?.compactFirst;
   ({ text, files } = withHeld(task, text, files));
-  // Every send names the model, because a model passed once stays the
-  // thread's model. A pick on the worker's provider applies to this follow-up only.
-  const pick = rt.store.require(slug).agent.frontDesk.turnPick;
-  const usePick = pick !== null && pick.provider === task.provider;
+  // Every send names the work's model, because a model passed once stays in the thread.
   await syncSessionMode(
     rt,
     task.threadId,
     task.provider,
-    usePick ? pick.model : task.model,
+    task.model,
     rt.settings.workerPermissionMode,
   );
   const compactFirst = !!args.compactFirst || !!heldCompact;
@@ -1218,10 +1200,8 @@ async function tellTaskInner(
     await rt.sdk.threads.send({
       threadId: task.threadId,
       mode: args.mode === "steer" ? "steer-if-active" : "queue-if-active",
-      model: usePick ? pick.model : task.model,
-      ...((usePick ? pick.reasoning : task.reasoning)
-        ? { reasoningLevel: (usePick ? pick.reasoning : task.reasoning) as string }
-        : {}),
+      model: task.model,
+      ...(task.reasoning ? { reasoningLevel: task.reasoning } : {}),
       ...(compactFirst ? { compactFirst: true as const } : {}),
       input: [{ type: "text", text, mentions: [] }, ...files],
     });
@@ -1248,12 +1228,7 @@ async function tellTaskInner(
   if (args.mode === "queue") await settleQueuedTells(rt, slug, task, false);
   await markRevived(rt, slug, task);
   await rt.store.saveTasks(slug);
-  return pick && !usePick
-    ? {
-        state: task.state,
-        note: `This work runs on ${task.modelLabel || task.model} and kept it; the user's choice applies only to new work.`,
-      }
-    : { state: task.state };
+  return { state: task.state };
 }
 
 // ----- AGT-308 (D-041): the worker limit binds agents' work, never the user's -----
@@ -2054,7 +2029,6 @@ export async function successorReason(
   rt: Runtime,
   known: Task,
   args: StartArgs,
-  pick: { provider: string } | null,
   /** AGT-339: filled with the thread's used tokens and window, when BB reports them. */
   size: { used?: number; window?: number } = {},
 ): Promise<SuccessorWhy | "archived" | null> {
@@ -2069,7 +2043,7 @@ export async function successorReason(
   }
   if (thread.deletedAt) return "gone";
   if (thread.archivedAt) return "archived";
-  const provider = pick?.provider ?? args.provider;
+  const provider = args.provider;
   if (provider && provider !== known.provider) return "provider";
   // AGT-339 (D-032): a browser change is no reason: the use goes on in the same thread.
   if (args.where.mode !== "scratch" && JSON.stringify(args.where) !== JSON.stringify(known.where))
@@ -2113,21 +2087,17 @@ async function startSuccessor(
 ): Promise<{ ref: string; state: string; note: string }> {
   const record = rt.store.require(slug);
   const old = task.threadId as string;
-  const pick = record.agent.frontDesk.turnPick;
-  const asked = pick
-    ? { ...args, provider: pick.provider, model: pick.model, reasoning: pick.reasoning }
-    : args;
   let provider = task.provider;
   let model = task.model;
   let label = task.modelLabel;
   let source = task.modelSource;
-  if (asked.provider || asked.model) {
-    const choice = await resolveModel(rt, asked, { slug });
+  if (args.provider || args.model) {
+    const choice = await resolveModel(rt, args, { slug });
     if ("error" in choice) throw new Error(choice.error);
     provider = choice.provider;
     model = choice.model;
     label = choice.label;
-    source = pick ? "pick" : choice.source;
+    source = choice.source;
   }
   const where = why === "where" ? args.where : task.where;
   const plan = await rt.planWhere(where);
@@ -2180,8 +2150,8 @@ async function startSuccessor(
   task.model = model;
   task.modelLabel = label;
   if (source) task.modelSource = source;
-  const reasoning = args.reasoning ?? pick?.reasoning;
-  if (reasoning) task.reasoning = reasoning;
+  if (args.provider || args.model) delete task.pick;
+  if (args.reasoning) task.reasoning = args.reasoning;
   task.where = where;
   task.projectId = plan.projectId;
   task.environmentId = null;

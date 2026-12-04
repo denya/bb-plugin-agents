@@ -374,14 +374,12 @@ test("done 6: under the limit the same thread goes on; a provider change starts 
     b.rt,
     { ...b.task, threadId: "thr_m1" },
     start("x", { provider: "codex" }),
-    null,
   );
   expect(why).toBe("provider");
   const same = await (await import("./tasks.ts")).successorReason(
     b.rt,
     { ...b.task, threadId: "thr_m1" },
     start("x", { provider: "claude-code", model: "other" }),
-    null,
   );
   expect(same).toBeNull();
 });

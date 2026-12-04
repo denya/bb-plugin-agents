@@ -131,8 +131,9 @@ ${fence(cut(input.identity, LIMITS.identity))}
    unless a note asks for it.
 9. Model: per the model-routing rules in your instructions; a model the
    user names wins. A row with only a provider: pass only that. No row
-   fits, or only the general default: leave both out. A "Model chosen by the
-   user" state line beats the rules: leave both out. A strong model only for
+   fits, or only the general default: leave both out. The chat's model picker
+   sets the front desk only. Pass a model the user names for a task explicitly.
+   A strong model only for
    real thinking (a one-off, non-standard letter, an ensemble seat); routine
    drafts and steps a skill or known procedure covers take the default. Mixed
    task: by its main part.${input.workerModel ? `\n   Your workers run on ${input.workerModel.replace(/[\r\n]/g, " ")} unless a rule or the user\n   names another model; for work on it, leave provider and model out.` : ""}
