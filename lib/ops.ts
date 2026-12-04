@@ -1,10 +1,12 @@
 // Agent-level operations shared by RPC (page) and CLI.
 
 import { randomBytes } from "node:crypto";
+import { buildAgentCard } from "./agentCard.ts";
 import { readSkillRef, refreshSkillRefs, withoutSkill, withSkill } from "./agentSkills.ts";
 import { markMissing } from "./artifacts.ts";
 import { clearAvatar, decodeDataUrl, isSingleEmoji, writeAvatar } from "./avatar.ts";
 import { type Activity, activityOf } from "./bindings.ts";
+import { circleDecision } from "./circles.ts";
 import { delegatesOf, superDelegatesOf } from "./delegate.ts";
 import { sha256, slugify } from "./ids.ts";
 import { alignSync } from "./notes.ts";
@@ -192,6 +194,35 @@ export function summarize(rt: Runtime, slug: string): AgentSummary {
 
 export function listAgents(rt: Runtime): AgentSummary[] {
   return rt.store.slugs().map((s) => summarize(rt, s));
+}
+
+/** The owner can open About; an agent can only read a card it can reach. */
+export function agentCard(rt: Runtime, target: string, from?: string) {
+  const record = rt.store.get(target);
+  const caller = from ? rt.store.get(from)?.agent : undefined;
+  if (
+    !record ||
+    record.agent.archivedAt ||
+    (from &&
+      (!caller ||
+        isSandbox(from, rt.store.get(from)) !== isSandbox(target, record) ||
+        (from !== target && !circleDecision(rt, caller, record.agent).allowed)))
+  )
+    return null;
+  return buildAgentCard(
+    {
+      who: rt.roleLine(target),
+      routines: record.routines.routines,
+      tasks: record.tasks.tasks,
+      requests: rt.store.slugs().flatMap((asker) =>
+        rt.store
+          .require(asker)
+          .exchanges.items.filter((item) => item.to === target)
+          .map((item) => ({ asker, item })),
+      ),
+    },
+    (slug) => rt.store.get(slug)?.agent.name ?? slug,
+  );
 }
 
 export async function createAgent(

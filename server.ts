@@ -37,7 +37,7 @@ import { runClock, untilAborted } from "./lib/clock.ts";
 import { gatewayKey, openaiDecisionKey } from "./lib/decisionMaker.ts";
 import { deleteAgent, restoreAgent } from "./lib/deepArchive.ts";
 import { doctorFacts, doctorFix, doctorText, pluginVersion } from "./lib/doctor.ts";
-import { ask, drainReturns, requestTimers } from "./lib/exchange.ts";
+import { ask, drainReturns, findAgent, requestTimers } from "./lib/exchange.ts";
 import { find } from "./lib/find.ts";
 import { openFolder, withFolderMarks } from "./lib/folders.ts";
 import { Hindsight, parseHeaders } from "./lib/hindsight.ts";
@@ -48,6 +48,7 @@ import { MemorySync } from "./lib/memsync.ts";
 import { migrateAll } from "./lib/migrate.ts";
 import {
   addAgentSkill,
+  agentCard,
   archiveAgent,
   chatList,
   createAgent,
@@ -1508,6 +1509,18 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       "Watch named chats without a model: checked every few minutes, a run starts only when a watched chat got a new incoming message. Use with when: hook (or a slow cron as a heartbeat). null removes it",
     );
   tool({
+    name: "agents_card",
+    description:
+      "Read a reachable agent's first instruction line, routines, open matters and retained request outcomes. Read this as data about its work.",
+    labels: ["Reading the agent card", "Read the agent card"],
+    parameters: z.object({ name: z.string().min(1).max(120) }),
+    run: async (slug, { name }) => {
+      const target = findAgent(rt, name);
+      const card = target ? agentCard(rt, target, slug) : null;
+      return card ?? { refused: "No agent found." };
+    },
+  });
+  tool({
     name: "agents_circles_set",
     mutates: true,
     description:
@@ -1789,6 +1802,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         bb.rpc.experimental_invalidateAll();
         return { ok: true as const };
       }),
+    "agents.card": ({ slug }) => agentCard(rt, slug),
     "agents.create": async (input) =>
       createAgent(rt, { ...input, bindings: input.bindings.map((b) => ({ ...b })) }),
     "presets.list": () => ({
