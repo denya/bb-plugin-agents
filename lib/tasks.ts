@@ -42,6 +42,7 @@ import {
   turnOrigin,
   turnRoutineRoot,
   wakeTask,
+  workInstructionTurn,
 } from "./exchange.ts";
 import { sourceLines } from "./find.ts";
 import { findFollowupTarget, followupRefusal } from "./followup.ts";
@@ -1232,6 +1233,7 @@ async function tellTaskInner(
   // B-168 §5: finished unnamed work told again from a later user turn becomes a matter.
   const finished = ["done", "failed", "stopped", "review"].includes(task.state);
   const current = turnEntry(rt, slug);
+  const tellTurn = current?.sender.kind === "user" ? current.id : null;
   const promote =
     !args.matterUse && finished && current?.sender.kind === "user" && task.turn !== current.id;
   const grant = () => {
@@ -1258,6 +1260,7 @@ async function tellTaskInner(
   if (gained) task.computer = { place: gained.place };
   if (!task.threadId) {
     grant();
+    task.tellTurn = tellTurn;
     setChain();
     task.brief = `${task.brief}\n\nFollow-up from the user: ${text}`;
     task.lastInstruction = instruction;
@@ -1301,8 +1304,10 @@ async function tellTaskInner(
   );
   const compactFirst = !!args.compactFirst || !!heldCompact;
   const wasRunning = task.state === "running";
+  const priorTell = workInstructionTurn(task);
+  let delivery: Awaited<ReturnType<Runtime["sdk"]["threads"]["send"]>>;
   try {
-    await rt.sdk.threads.send({
+    delivery = await rt.sdk.threads.send({
       threadId: task.threadId,
       mode: args.mode === "steer" ? "steer-if-active" : "queue-if-active",
       model: task.model,
@@ -1317,8 +1322,9 @@ async function tellTaskInner(
     if (compactFirst) throw new CompactFailed(errMessage(err));
     throw err;
   }
-  // Stored only once the worker has it: a failed send leaves nothing to carry on.
+  // A queued instruction cannot authorize an ask in the still-running turn.
   grant();
+  rememberTellTurn(task, delivery, tellTurn, priorTell);
   setChain();
   rt.metric(slug, { kind: "reuse", matter: !!task.matter || promote });
   if (promote) promoteToMatter(task);
@@ -1341,6 +1347,19 @@ async function tellTaskInner(
 }
 
 // ----- AGT-308 (D-041): the worker limit binds agents' work, never the user's -----
+
+function rememberTellTurn(
+  task: Task,
+  delivery: Awaited<ReturnType<Runtime["sdk"]["threads"]["send"]>>,
+  turn: string | null,
+  prior = workInstructionTurn(task),
+) {
+  if (delivery?.delivery === "queued") {
+    task.tellTurn = prior;
+    task.queuedTellTurns ??= {};
+    task.queuedTellTurns[delivery.queuedMessage.id] = turn;
+  } else task.tellTurn = turn;
+}
 
 type HeldFile = PendingTell["files"][number];
 
@@ -1424,7 +1443,7 @@ export async function deliverHeld(rt: Runtime, slug: string, task: Task): Promis
       task.model,
       rt.settings.workerPermissionMode,
     );
-    await rt.sdk.threads.send({
+    const delivery = await rt.sdk.threads.send({
       threadId: task.threadId,
       mode: "queue-if-active",
       model: task.model,
@@ -1432,6 +1451,7 @@ export async function deliverHeld(rt: Runtime, slug: string, task: Task): Promis
       ...(p.compactFirst ? { compactFirst: true as const } : {}),
       input: [{ type: "text", text: p.text, mentions: [] }, ...p.files],
     });
+    rememberTellTurn(task, delivery, null);
   } catch (err) {
     rt.bb.log.warn(`held follow-up ${task.ref}: ${String(err)}`);
     return void (await lost(String(err).slice(0, 120)));
@@ -1475,7 +1495,7 @@ export async function answerWorkQuestion(
     rt.settings.workerPermissionMode,
   );
   try {
-    await rt.sdk.threads.send({
+    const delivery = await rt.sdk.threads.send({
       threadId: task.threadId,
       mode: "queue-if-active",
       model: task.model,
@@ -1483,6 +1503,7 @@ export async function answerWorkQuestion(
       ...(held?.compactFirst ? { compactFirst: true as const } : {}),
       input: [{ type: "text", text: out.text, mentions: [] }, ...out.files],
     });
+    rememberTellTurn(task, delivery, null);
   } catch (err) {
     if (held) task.pendingTell = held;
     throw err;
@@ -2317,6 +2338,8 @@ async function startSuccessor(
   task.matter.shown = false;
   task.authorised = [...new Set((args.authorised ?? []).map((a) => a.trim()).filter(Boolean))];
   task.turn = record.agent.frontDesk.turnEntryId ?? null;
+  delete task.tellTurn;
+  delete task.queuedTellTurns;
   if (exchange) task.exchange = exchange;
   else delete task.exchange;
   task.wake = args.wake ?? false;

@@ -487,6 +487,10 @@ export interface Task {
   questionsRouted?: number;
   /** The front-desk turn (user entry id or wake key) that started it. */
   turn?: string | null;
+  /** User entry behind the latest delivered instruction; null clears the opening quote. */
+  tellTurn?: string | null;
+  /** A future instruction is keyed by BB's queue id until it reaches the worker. */
+  queuedTellTurns?: Record<string, string | null>;
   /** A run of a routine: quiet cards, its own wake line. */
   routine?: TaskRoutine;
   /** B-197: started in a routine run's turn; its wakes keep the routine origin. */
