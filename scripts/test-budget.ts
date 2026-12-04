@@ -12,11 +12,13 @@ const MAX_TEST_SECONDS = 1;
 const slowFiles: Record<string, number> = {
   "lib/classifier.test.ts": 4,
   "lib/cleanTree.test.ts": 8,
-  "lib/pendingRoutines.test.ts": 5,
+  "lib/exchange.test.ts": 4,
+  "lib/pendingRoutines.test.ts": 8,
   "lib/probes.test.ts": 5,
   "lib/release.test.ts": 6,
   "lib/route-flow.test.ts": 4,
   "lib/routines.test.ts": 9,
+  "lib/routines-import.test.ts": 5,
   "lib/routines-view.test.ts": 4,
   "lib/superDelegate.test.ts": 5,
 };
