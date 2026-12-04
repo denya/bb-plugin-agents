@@ -56,6 +56,7 @@ import {
   pressChangedContent,
   pressHeld,
   scrollsByInput,
+  sendFollows,
   wasAtBottomBefore,
 } from "../lib/chatScroll.ts";
 import { shownLevel } from "../lib/handoffPlan.ts";
@@ -1806,7 +1807,7 @@ export function AgentChat({
   // view stays put when an agent writes. Nothing here marks anything read:
   // the dwell clock above does.
   const atBottom = useRef(true);
-  const sentAt = useRef(0);
+  const sentAtEndTime = useRef(0);
   // A new entry arrives: measured while the old content
   // is still on screen, i.e. during the render that brings it, before React
   // writes it to the page. Following to the end then depends on where they
@@ -2142,12 +2143,12 @@ export function AgentChat({
     if (prev && prev.slug === slug && !prev.win && prev.lastId === lastId) return;
     const prevNum = chatNum(prev?.lastId ?? null);
     const arrived = entriesRef.current.filter((e) => chatNum(e.id) > prevNum);
-    const justSent = followsOwnSend(
+    const sentAtEnd = followsOwnSend(
       arrived.some((e) => e.kind === "user" && e.sender.kind === "user"),
-      sentAt.current,
+      sentAtEndTime.current,
       Date.now(),
     );
-    if (justSent) sentAt.current = 0;
+    if (sentAtEnd) sentAtEndTime.current = 0;
     const firstShow = prev?.slug !== slug;
     // AGT-22: the cached page landed this visit on the end with no line; the
     // fresh page brings the line while that landing still follows.
@@ -2157,22 +2158,22 @@ export function AgentChat({
       opened?.slug === slug &&
       Date.now() - opened.at < LINE_LATE_MS &&
       following.current === "end" &&
-      !justSent;
+      !sentAtEnd;
     // B-137 (AGT-126): a pressed row holds the view against a fresher page or
-    // an arrival; opening the chat or their own send land as usual.
+    // an arrival; opening the chat or a send at the end can still land.
     const listEl = scrollRef.current;
-    const isHeld = !firstShow && !justSent && !!listEl && keepHeld(listEl);
+    const isHeld = !firstShow && !sentAtEnd && !!listEl && keepHeld(listEl);
     if (!isHeld) pressedRow.current = null;
     const where = landingWhileHeld(
       landing({
         firstShow,
         backToLatest: prev?.slug === slug && prev.win,
         wasAtBottom: arrivedAtBottom.current,
-        justSent,
+        sentAtEnd,
         hasUnreadLine: hasLine,
         lineLate,
       }),
-      { held: isHeld, firstShow, justSent },
+      { held: isHeld, firstShow, sentAtEnd },
     );
     openedWithoutLine.current =
       firstShow && where === "end" && !hasLine ? { slug, at: Date.now() } : null;
@@ -2242,6 +2243,7 @@ export function AgentChat({
     el.scrollTo({ top: el.scrollHeight, behavior: reduce ? "auto" : "smooth" });
   };
   const newCount = newBelow ? countBelow(entries, newBelow) : 0;
+  const showNewBelow = newBelow && !win && (!toEnd || newCount === 0) && !(jump && liveCount > 0);
 
   // "Waiting on you": Next goes through the waiting cards in
   // chat order and flashes each; a card older than the page loads around it.
@@ -3001,7 +3003,7 @@ export function AgentChat({
                 <div ref={holdEl} aria-hidden />
               </div>
             </div>
-            {toEnd ? (
+            {toEnd && !showNewBelow ? (
               // Telegram-style, at the right: clear of the centred pills at 360 px.
               <button
                 type="button"
@@ -3020,7 +3022,7 @@ export function AgentChat({
                 ) : null}
               </button>
             ) : null}
-            {newBelow && !toEnd && !(jump && liveCount > 0) ? (
+            {showNewBelow ? (
               <div className="pointer-events-none absolute inset-x-0 bottom-3 z-10 flex justify-center px-4">
                 <button
                   type="button"
@@ -3108,12 +3110,15 @@ export function AgentChat({
             reply={reply}
             setReply={setReply}
             onSend={() => {
-              sentAt.current = Date.now();
-              // Sent from older entries: go to the newest, where it lands.
-              setWin(null);
+              const el = scrollRef.current;
+              const atEnd =
+                !!el &&
+                el.clientHeight > 0 &&
+                isAtBottom(el.scrollTop, el.scrollHeight, el.clientHeight);
+              sentAtEndTime.current = sendFollows(atEnd, !!win) ? Date.now() : 0;
             }}
             onSendFailed={() => {
-              sentAt.current = 0;
+              sentAtEndTime.current = 0;
             }}
           />
         </div>

@@ -12,6 +12,7 @@ import {
   landingWhileHeld,
   PRESS_HOLD_MS,
   pressHeld,
+  sendFollows,
 } from "./chatScroll.ts";
 import { isTap, restoreDraft, TAP_SLOP_PX } from "./composerInput.ts";
 
@@ -22,20 +23,34 @@ test("at the bottom within the slack, not above it", () => {
   expect(isAtBottom(0, 400, 500)).toBe(true); // shorter than the view
 });
 
-const state = { firstShow: false, backToLatest: false, wasAtBottom: false, justSent: false };
+const state = { firstShow: false, backToLatest: false, wasAtBottom: false, sentAtEnd: false };
 
 test("reading further up: a new agent entry does not move the view", () => {
   expect(followNewest(state)).toBe(false);
 });
 
-test("follows on first show, back to latest, at the bottom, or after their own send", () => {
+test("follows on first show, back to latest, at the bottom, or after a send made at the end", () => {
   expect(followNewest({ ...state, firstShow: true })).toBe(true);
   expect(followNewest({ ...state, backToLatest: true })).toBe(true);
   expect(followNewest({ ...state, wasAtBottom: true })).toBe(true);
-  expect(followNewest({ ...state, justSent: true })).toBe(true);
+  expect(followNewest({ ...state, sentAtEnd: true })).toBe(true);
 });
 
 const box = { left: 100, right: 140, top: 700, bottom: 740 };
+
+test("sending while scrolled up or in an older window keeps the reading position", () => {
+  for (const [atEnd, inWindow] of [
+    [false, false],
+    [true, true],
+  ] as const) {
+    const sentAtEnd = sendFollows(atEnd, inWindow);
+    expect(sentAtEnd).toBe(false);
+    expect(landing({ ...state, sentAtEnd, hasUnreadLine: false })).toBe("stay");
+  }
+  expect(landing({ ...state, sentAtEnd: sendFollows(true, false), hasUnreadLine: false })).toBe(
+    "end",
+  );
+});
 
 test("a tap on Send: small movement, lifted inside the button", () => {
   expect(isTap({ x: 120, y: 720 }, { x: 120, y: 720 }, box)).toBe(true);
@@ -68,7 +83,7 @@ import {
   wasAtBottomBefore,
 } from "./chatScroll.ts";
 
-const arrival = { firstShow: false, backToLatest: false, justSent: false, hasUnreadLine: true };
+const arrival = { firstShow: false, backToLatest: false, sentAtEnd: false, hasUnreadLine: true };
 
 test("reading further up when a message arrives: the list stays, measured before it lands", () => {
   // 3000 px of chat, 600 px list, they are at 1500: far from the end.
@@ -164,7 +179,7 @@ test("anchor: an entry that starts exactly at the list's top is in view", () => 
   expect(findAnchor(kidsOf(t), 0, 700)?.node).toBe("b");
 });
 
-test("their own send follows; an agent reply or status line in the send window does not", () => {
+test("a send made at the end follows when its entry arrives", () => {
   const now = 100_000;
   expect(followsOwnSend(true, now - 1000, now)).toBe(true);
   expect(followsOwnSend(false, now - 1000, now)).toBe(false);
@@ -193,7 +208,7 @@ describe("a jump of ours under way (Jump to unread lands on the oldest, 2026-11-
         firstShow: false,
         backToLatest: false,
         wasAtBottom: at,
-        justSent: false,
+        sentAtEnd: false,
         hasUnreadLine: true,
       }),
     ).toBe("stay");
@@ -222,7 +237,7 @@ test("B-206 AC5: a fold at the end leaves a spacer that never moves the view", (
 // B-047 (AGT-22): back to an agent, the cached page lands on the end with no
 // line; the fresh page that brings the "N new" line lands on it.
 test("a late unread line on the same visit lands on the line; otherwise new entries follow as before", () => {
-  const base = { firstShow: false, backToLatest: false, wasAtBottom: true, justSent: false };
+  const base = { firstShow: false, backToLatest: false, wasAtBottom: true, sentAtEnd: false };
   expect(landing({ ...base, hasUnreadLine: true, lineLate: true })).toBe("line");
   expect(landing({ ...base, hasUnreadLine: true })).toBe("end");
   expect(landing({ ...base, hasUnreadLine: false, lineLate: true })).toBe("end");
@@ -252,11 +267,11 @@ test("a pressed row holds until PRESS_HOLD_MS and only while it is on the page",
   expect(pressHeld(1000, 900, true)).toBe(false);
 });
 
-test("while a press holds its row, only opening the chat or their own send land", () => {
-  const held = { held: true, firstShow: false, justSent: false };
+test("while a press holds its row, only opening the chat or a send at the end can land", () => {
+  const held = { held: true, firstShow: false, sentAtEnd: false };
   expect(landingWhileHeld("end", held)).toBe("stay");
   expect(landingWhileHeld("line", held)).toBe("stay");
   expect(landingWhileHeld("end", { ...held, firstShow: true })).toBe("end");
-  expect(landingWhileHeld("end", { ...held, justSent: true })).toBe("end");
+  expect(landingWhileHeld("end", { ...held, sentAtEnd: true })).toBe("end");
   expect(landingWhileHeld("end", { ...held, held: false })).toBe("end");
 });
