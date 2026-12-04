@@ -8,14 +8,14 @@ const areas = {
   probes: "probe* classifier* sources* inbox* watchdog decisionMaker tgLive alreadyTold",
   desk: "desk* homeAgent homeGuard retiredDesks acp* agentWorkerModel outbox pick retryEntry selfModel timers turnRun turns",
   workers:
-    "worker* spawn* delegate superDelegate background verify computer browserQueue disposed fallback followup recovery startErrors startMark tokenMetrics",
+    "worker* spawn* delegate superDelegate background verify computer browserQueue disposed fallback followup recovery startErrors startMark tokenMetrics liveStatus",
   access:
     "access* grants permission authority turnAuthority toolGate owner behalf writer* foreign* agentCreate agentDeleteGuard agentImport bindings checkModel folder* hookCleanup pluginTeam quietTest selfIdentity userApprovedChange writeWhere",
   routing:
-    "route* question* handoff* handover chain exchange card* ask reply* mention agentRequest agent-delegation task-delivery deliveryTracker handedOff limits longReturn nativeQuestion pause progress recordedEvents refetch requestLife resultCheck review silent sinkGuard steps taskLifeTable waiting",
+    "route* question* handoff* handover chain exchange card* ask reply* mention agentRequest agent-delegation task-delivery agentCard deliveryTracker handedOff limits longReturn nativeQuestion pause progress recordedEvents refetch requestLife resultCheck review silent sinkGuard steps taskLifeTable waiting",
   memory:
     "notes* noteAuthor memsync keptRules recall* store matter* identity seed sensitive hindsight migrate dataFence healthNotes deepArchive threadAgentDeep",
-  ui: "composer* chat* panel menu* sidebar* stars starImage reorder order unread* rowMark agentNav agentOrder agentSearch landingFollow peerLine peerStack taskMention switcherKey threadsByAgent uploadCard digestNudge vis",
+  ui: "composer* chat* panel menu* sidebar* stars starImage reorder order unread* rowMark agentNav agentOrder agentSearch landingFollow peerLine peerStack taskMention switcherKey circles threadsByAgent uploadCard digestNudge vis",
   cli: "cli* readOnlyCommand doctor tasks agentSkills presets",
   release:
     "release* cleanTree guard privacy language* plainLine pure branchCheck envelopeSources errorText localLinks maskSecrets metrics approvalExpiry houseStatus",

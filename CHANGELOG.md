@@ -13,6 +13,22 @@ The version reached v0.9.x through four feature releases under the earlier minor
 | v0.8.0 | 22:24:54 | Token usage grouped by agent and circle (AGT-239–241) |
 | v0.9.0 | 22:39:35 | Monthly metrics rotation (AGT-242) |
 
+## 0.9.5 — 2026-12-04
+
+- Sending or replying above the end of an agent chat preserves the reading position. Task references show a readable card with its plan and available metadata. Service pings fold into localized status lines, and answered requests no longer show false or duplicate returns (AGT-389, AGT-393–395).
+
+- The chat model picker controls the front desk. Workers use their own settings or an explicit model, and result cards name the model that ran. Short model names are resolved against complete catalogs unless they identify a pinned model (AGT-378, AGT-390, AGT-400).
+
+- Shown matters can use matching BB sidebar sections. Archive and Unarchive in Threads keep workspace files, including files ignored by Git (AGT-380, AGT-381, AGT-399).
+
+- Agent cards, About, circle settings and sidebar visibility are available in the agent panel. Running work shows current activity, and result details can be expanded in place (AGT-233, AGT-236, AGT-243, AGT-245, AGT-246, AGT-256, AGT-301).
+
+- Agents name their board in their instructions. The plugin no longer creates cards from an agent-level default board setting (AGT-391).
+
+- Sandboxed workers can use configured CLI access recipes. Google Workspace work uses the gws CLI by default (AGT-329, AGT-332).
+
+- The full test gate runs in parallel, with scoped and changed-file runs available for development (AGT-388).
+
 ## 0.9.4 — 2026-12-04
 
 - Agent handoffs on BB Tasks point to the full request comment, including the user’s verbatim reply and the table or list it answers. Agents can select a default board project (AGT-372).

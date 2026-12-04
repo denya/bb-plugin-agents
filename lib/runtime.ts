@@ -73,6 +73,12 @@ import {
   readLimitBook,
   writeLimitBook,
 } from "./limits.ts";
+import {
+  type LiveProgress,
+  type LiveStatus,
+  liveStatus,
+  updateLiveProgress,
+} from "./liveStatus.ts";
 import { isOpenMatter, showMatterThread } from "./matters.ts";
 import type { MemorySync } from "./memsync.ts";
 import { mentions } from "./mention.ts";
@@ -146,9 +152,11 @@ import {
   reduceTurns,
   runningTurn,
   solicitedTurn,
+  splitResultDetails,
   TURN_EVENT_TYPES,
   type TurnOutcome,
   turnRequests,
+  withResultDetails,
 } from "./turns.ts";
 import type {
   AgentFile,
@@ -231,6 +239,8 @@ export const FRONT_DESK_TOOLS = [
   "agents_routines",
   "agents_routine_do",
   "agents_routine_probe",
+  "agents_circles_set",
+  "agents_card",
 ] as const;
 export const FRONT_DESK_SKILLS = [
   "agent-dispatch",
@@ -2350,15 +2360,74 @@ export class Runtime {
    * file change, a tool) and the thread's context size. Outside the queue:
    * reads only. A worker with no thread yet, or a failed read, gives nulls.
    */
+  private liveProgress = new Map<
+    string,
+    {
+      revision: number;
+      progress: LiveProgress;
+      newestAt: number | null;
+      status: LiveStatus;
+    }
+  >();
+
+  private async runningStatus(task: Task, threadId: string): Promise<LiveStatus | null> {
+    const revision = task.revision;
+    const previous = this.liveProgress.get(threadId);
+    const cursor = previous?.revision === revision ? previous.progress.seq : null;
+    try {
+      const [rows, thread] = await Promise.all([
+        cursor === null
+          ? this.sdk.threads.events
+              .list({ threadId, order: "desc", limit: "100" })
+              .then((r) => [...(r as unknown as EventRowLike[])].reverse())
+          : this.listEvents(threadId, cursor, null, 100),
+        this.sdk.threads.get({ threadId }),
+      ]);
+      if (task.revision !== revision || task.threadId !== threadId || task.state !== "running")
+        return null;
+      const latest = this.liveProgress.get(threadId);
+      const old = latest?.revision === revision ? latest : undefined;
+      const now = Date.now();
+      const progress = updateLiveProgress(old?.progress, rows, now);
+      const at = rows[rows.length - 1]?.createdAt;
+      const stamp = typeof at === "number" ? at : Date.parse(at ?? "");
+      const newestAt =
+        Math.max(old?.newestAt ?? 0, Number.isFinite(stamp) ? stamp : rows.length ? now : 0) ||
+        null;
+      const diagnosis = diagnose({ task, thread, newestRowAt: newestAt, now });
+      const status = liveStatus(task, progress, newestAt, diagnosis, now, old?.status);
+      this.liveProgress.delete(threadId);
+      this.liveProgress.set(threadId, { revision, progress, newestAt, status });
+      for (const id of this.liveProgress.keys()) {
+        if (this.liveProgress.size <= 128) break;
+        this.liveProgress.delete(id);
+      }
+      return status;
+    } catch {
+      return previous?.revision === revision ? previous.status : null;
+    }
+  }
+
   async liveLines(
     slug: string,
     refs: readonly string[],
-  ): Promise<Record<string, { step: string | null; tokens: number | null }>> {
-    const out: Record<string, { step: string | null; tokens: number | null }> = {};
+    statusOnly = false,
+  ): Promise<
+    Record<string, { step: string | null; tokens: number | null; activity?: LiveStatus }>
+  > {
+    const out: Record<
+      string,
+      { step: string | null; tokens: number | null; activity?: LiveStatus }
+    > = {};
     for (const ref of refs.slice(0, 10)) {
       const t = this.store.task(slug, ref);
       if (!t?.threadId || t.route || !isLive(t)) continue;
       const threadId = t.threadId;
+      if (statusOnly) {
+        const activity = t.state === "running" ? await this.runningStatus(t, threadId) : null;
+        if (activity) out[ref] = { step: null, tokens: null, activity };
+        continue;
+      }
       const rows = await this.sdk.threads.events
         .list({
           threadId,
@@ -2848,6 +2917,7 @@ export class Runtime {
     key: string,
     extra: {
       text?: string;
+      details?: string;
       needsType?: NeedsYou["type"];
       files?: ReturnType<typeof fileLinks>;
       vis?: string[];
@@ -2887,6 +2957,9 @@ export class Runtime {
       model: task.modelLabel,
       ...(extra.text !== undefined
         ? { text: scrub(extra.text, this.titleOf(slug), this.noteIdOf(slug)) }
+        : {}),
+      ...(extra.details
+        ? { details: scrub(extra.details, this.titleOf(slug), this.noteIdOf(slug)) }
         : {}),
       ...(extra.needsType ? { needsType: extra.needsType } : {}),
       ...(extra.files ? { files: extra.files } : {}),
@@ -3021,7 +3094,7 @@ export class Runtime {
         fromText.status === null && cli
           ? {
               status: cli.status,
-              text: o.text.trim(),
+              ...splitResultDetails(o.text.trim()),
               files: cli.files,
               ...(cli.sources.length ? { sources: cli.sources } : {}),
               ...(cli.status === "step" ? { stepKind: cli.stepKind ?? "other" } : {}),
@@ -3093,6 +3166,11 @@ export class Runtime {
           : {
               fullText: await this.store.handoffText(slug, r.whole, undefined, task.ref),
             };
+      const details = env.details ? cutResult(maskSecrets(env.details)) : undefined;
+      if (details && (env.status === "done" || env.status === "failed" || env.status === null)) {
+        r.plain = withResultDetails(r.plain, details);
+        r.whole = withResultDetails(r.whole, details);
+      }
       const ranMs = o.ranMs;
       if (quiet) {
         // handled above: no card unless the routine reports always, no push
@@ -3114,6 +3192,7 @@ export class Runtime {
         });
         const entry = await this.taskEntry(slug, task, "result", key("result"), {
           text: r.text,
+          ...(details ? { details } : {}),
           files,
           vis: r.vis,
           ranMs,
@@ -3237,6 +3316,7 @@ export class Runtime {
         });
         await this.taskEntry(slug, task, "failed", key("failed"), {
           text: r.text,
+          ...(details ? { details } : {}),
           vis: r.vis,
           ranMs,
         });
@@ -3251,6 +3331,7 @@ export class Runtime {
         const files = fileLinks(env.files, await this.fileContext(task));
         const entry = await this.taskEntry(slug, task, "review", key("review"), {
           text: r.text,
+          ...(details ? { details } : {}),
           files,
           vis: r.vis,
           ranMs,

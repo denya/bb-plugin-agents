@@ -10,6 +10,7 @@ import {
   useBbNavigate,
   experimental_useCanOpenFileExternally as useCanOpenFileExternally,
   useRpc,
+  experimental_useRpcQuery as useRpcQuery,
 } from "@get-bb/plugin-sdk/app";
 import {
   createContext,
@@ -26,7 +27,7 @@ import {
 import { flushSync } from "react-dom";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
-import type { rpcContract } from "../contract.ts";
+import { rpcContract } from "../contract.ts";
 import { cardLive, outcomeLabel } from "../lib/cardAsk.ts";
 import { edgeLoad, nextWaiting, showToEnd, waitingInChat } from "../lib/chatNav.ts";
 import { chatNum } from "../lib/chatNum.ts";
@@ -61,6 +62,7 @@ import {
 } from "../lib/chatScroll.ts";
 import { shownLevel } from "../lib/handoffPlan.ts";
 import { chatLabels, conversationLanguage } from "../lib/language.ts";
+import { deskStatusLabel, type LiveStatus } from "../lib/liveStatus.ts";
 import type { TaskView } from "../lib/ops.ts";
 import {
   answeredAsks,
@@ -75,6 +77,7 @@ import { chatLang, groupStacks, type StackItem, stackOpen } from "../lib/peerSta
 import { settledLabel } from "../lib/questions.ts";
 import { SWIPE_REPLY_PX, swipeAxis, swipeOffset } from "../lib/reply.ts";
 import { queuedLabel, type RunningItem, runningItems } from "../lib/runningBar.ts";
+import { splitResultDetails, withResultDetails } from "../lib/turns.ts";
 import type {
   Avatar as AvatarValue,
   FileLinkRecord,
@@ -124,6 +127,7 @@ import {
   useChat,
   useTasks,
 } from "./shared.ts";
+import { useDocumentVisible, useNow } from "./useNow.ts";
 import { plainText, RichText } from "./Vis.tsx";
 
 /** Opens an entry's star in the Starred part of the Agent panel. */
@@ -610,6 +614,70 @@ function FilesLine({
   );
 }
 
+function returnedResult(entry: PublicEntry): boolean {
+  return (
+    (entry.kind === "user" &&
+      entry.sender.kind === "agent" &&
+      entry.sender.returnOf?.kind === "result") ||
+    (entry.kind === "relay" && entry.result === true)
+  );
+}
+
+function workResult(entry: PublicEntry): boolean {
+  return (
+    returnedResult(entry) ||
+    (entry.kind === "task" &&
+      (entry.event === "result" || entry.event === "review" || entry.event === "failed"))
+  );
+}
+
+function WorkResultText({
+  slug,
+  entry,
+}: {
+  slug: string;
+  entry: PublicEntry & { text: string; vis?: string[] };
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const returned = returnedResult(entry);
+  const { text, details } =
+    entry.kind === "task" && entry.details
+      ? { text: entry.text, details: entry.details }
+      : splitResultDetails(entry.text);
+  const lines = text.split("\n");
+  const limit = returned ? 1 : 6;
+  const canExpand = returned || !!details || lines.length > limit;
+  return (
+    <>
+      {!expanded && returned ? (
+        <p className="truncate">{plainText(lines[0] ?? "")}</p>
+      ) : (
+        <RichText
+          slug={slug}
+          text={expanded ? text : lines.slice(0, limit).join("\n")}
+          vis={entry.vis}
+        />
+      )}
+      {expanded && details ? (
+        <div className="mt-2 border-l border-border pl-2">
+          <RichText slug={slug} text={details} vis={undefined} />
+        </div>
+      ) : null}
+      {canExpand ? (
+        <button
+          type="button"
+          className="my-1 inline-flex min-h-7 items-center rounded px-2 text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground pointer-coarse:min-h-10"
+          aria-expanded={expanded}
+          aria-label={expanded ? "Show less of this result" : "More about this result"}
+          onClick={() => setExpanded(!expanded)}
+        >
+          {expanded ? "Show less" : "More"}
+        </button>
+      ) : null}
+    </>
+  );
+}
+
 function AgentMessage({
   slug,
   entry,
@@ -648,7 +716,11 @@ function AgentMessage({
           </div>
         ) : null}
         <div data-agents-text className={`min-w-0 text-sm leading-6 ${CONTAIN}`}>
-          <RichText slug={slug} text={entry.text} vis={entry.vis} />
+          {workResult(entry) ? (
+            <WorkResultText slug={slug} entry={entry} />
+          ) : (
+            <RichText slug={slug} text={entry.text} vis={entry.vis} />
+          )}
         </div>
         {footer}
       </div>
@@ -656,7 +728,13 @@ function AgentMessage({
         align="left"
         starred={starred}
         onStar={onStar}
-        onCopy={() => void copyToClipboard({ text: plainText(entry.text) })}
+        onCopy={() =>
+          void copyToClipboard({
+            text: plainText(
+              withResultDetails(entry.text, entry.kind === "task" ? entry.details : undefined),
+            ),
+          })
+        }
         onReply={onReply}
       />
     </div>
@@ -816,6 +894,8 @@ function QuestionLine({ entry, onOpen }: { entry: TaskEntry; onOpen: () => void 
 function StatusLine({
   entry,
   task,
+  now,
+  activity,
   live,
   onStop,
   onRetry,
@@ -825,6 +905,8 @@ function StatusLine({
 }: {
   entry: TaskEntry;
   task: TaskView | undefined;
+  now: number;
+  activity: LiveStatus | undefined;
   /** A needs_you line the task still waits on (lib/waiting.ts needsCardLive). */
   live: boolean;
   /** Resolves to the task's state after the call, or null when the call failed. */
@@ -858,7 +940,7 @@ function StatusLine({
             ? "needs you: an approval in the thread"
             : "needs you: a question in the thread"
         : entry.event === "started"
-          ? `working${task?.startedAt ? ` · ${elapsed(task.startedAt)}` : ""}`
+          ? `working${task?.startedAt ? ` · ${elapsed(task.startedAt, now)}` : ""}`
           : entry.event === "stopped"
             ? "stopped"
             : w === "busy"
@@ -896,7 +978,7 @@ function StatusLine({
     : entry.event === "queued"
       ? "waiting for a free slot"
       : entry.event === "started"
-        ? `working${task?.startedAt ? ` · ${elapsed(task.startedAt)}` : ""}${
+        ? `working${task?.startedAt ? ` · ${elapsed(task.startedAt, now)}` : ""}${
             task?.queued?.count ? ` · ${queuedLabel(task.queued.count)}` : ""
           }`
         : entry.event === "stopped"
@@ -907,14 +989,22 @@ function StatusLine({
               ? "approval needed"
               : "question in the work";
   // B-146/B-147: why it was restarted, moved to another model or ended.
-  const note = running ? task?.recoveryNote : entry.event === "stopped" ? entry.text : null;
+  const note = running
+    ? (activity?.detail ?? task?.recoveryNote)
+    : entry.event === "stopped"
+      ? entry.text
+      : null;
+  const phaseLabel = running && activity?.label ? activity.label : label;
+  const quiet = running && activity?.phase === "quiet";
   return (
     <div
       className={`my-2 text-xs ${approval ? "text-warning-text" : "text-muted-foreground"}`}
       data-entry={entry.id}
     >
       <div className="flex items-start gap-x-2">
-        {running ? (
+        {quiet ? (
+          <Icon name="Clock" className="mt-px size-3.5 shrink-0 text-warning-text" />
+        ) : running ? (
           <Icon name="Spinner" className="mt-px size-3.5 shrink-0 animate-spin" />
         ) : (
           <Icon
@@ -924,7 +1014,8 @@ function StatusLine({
         )}
         {/* B-166: the whole title, wrapped; a phone has no hover to read a cut one. */}
         <span className="min-w-0 break-words">
-          <span className="font-medium">{entry.title}</span> <span>· {label}</span>
+          <span className="font-medium">{entry.title}</span>{" "}
+          <span className={quiet ? "text-warning-text" : undefined}>· {phaseLabel}</span>
           {entry.model || task?.modelLabel ? (
             <span> · Worker: {entry.model || task?.modelLabel}</span>
           ) : null}
@@ -975,9 +1066,13 @@ function StatusLine({
 function RunningBar({
   items,
   onOpen,
+  statuses,
+  now,
 }: {
   items: readonly RunningItem[];
   onOpen: (i: RunningItem) => void;
+  statuses: Readonly<Record<string, { activity?: LiveStatus }>>;
+  now: number;
 }) {
   // A phone shows at most two lines; the rest is a count (the ⋯ panel lists all).
   if (items.length === 0) return null;
@@ -988,31 +1083,38 @@ function RunningBar({
       aria-label="Working now"
       className="mx-auto mt-1 flex w-full max-w-3xl flex-col gap-0.5 px-4 text-xs text-muted-foreground md:px-6"
     >
-      {shown.map((i) => (
-        <button
-          key={i.ref}
-          type="button"
-          onClick={() => onOpen(i)}
-          className="flex min-w-0 items-start gap-1.5 rounded py-0.5 text-left hover:bg-state-hover [@media(hover:none)_and_(pointer:coarse)]:py-1.5"
-        >
-          <Icon
-            name={i.state === "queued" ? "Clock" : "Spinner"}
-            className={`mt-px size-3.5 shrink-0 ${i.state === "queued" ? "" : "animate-spin"}`}
-          />
-          <span className="min-w-0 break-words">
-            <span className="font-medium text-foreground">{i.title}</span>
-            {i.modelLabel ? ` · Worker: ${i.modelLabel}` : ""}
-            {i.state === "queued"
-              ? " · waiting for a free slot"
-              : i.startedAt
-                ? ` · ${elapsed(i.startedAt)}`
-                : ""}
-            {i.queued > 0 ? (
-              <span className="text-warning-text"> · {queuedLabel(i.queued)}</span>
-            ) : null}
-          </span>
-        </button>
-      ))}
+      {shown.map((i) => {
+        const activity = statuses[i.ref]?.activity;
+        const quiet = activity?.phase === "quiet";
+        const waiting = i.state === "queued" || quiet;
+        return (
+          <button
+            key={i.ref}
+            type="button"
+            onClick={() => onOpen(i)}
+            className="flex min-w-0 items-start gap-1.5 rounded py-0.5 text-left hover:bg-state-hover [@media(hover:none)_and_(pointer:coarse)]:py-1.5"
+          >
+            <Icon
+              name={waiting ? "Clock" : "Spinner"}
+              className={`mt-px size-3.5 shrink-0 ${quiet ? "text-warning-text" : waiting ? "" : "animate-spin"}`}
+            />
+            <span className="min-w-0 break-words">
+              <span className="font-medium text-foreground">{i.title}</span>
+              {i.modelLabel ? ` · Worker: ${i.modelLabel}` : ""}
+              {" · "}
+              <span className={quiet ? "text-warning-text" : undefined}>
+                {i.state === "queued"
+                  ? "waiting for a free slot"
+                  : (activity?.label ??
+                    `working${i.startedAt ? ` · ${elapsed(i.startedAt, now)}` : ""}`)}
+              </span>
+              {i.queued > 0 ? (
+                <span className="text-warning-text"> · {queuedLabel(i.queued)}</span>
+              ) : null}
+            </span>
+          </button>
+        );
+      })}
       {more > 0 ? <span className="pl-5">+{more} more working</span> : null}
     </section>
   );
@@ -1523,6 +1625,38 @@ export function AgentChat({
     [tasks.data],
   );
   const running = useMemo(() => runningItems(tasks.data?.tasks), [tasks.data]);
+  const [justSentDesk, setJustSentDesk] = useState(0);
+  const pollRefs = running
+    .filter((item) => item.state === "running" && item.threadId)
+    .slice(0, 10)
+    .map((item) => item.ref);
+  const visible = useDocumentVisible();
+  const pendingDesk = chatData?.deskPending;
+  const waitingToStart = pendingDesk && Date.now() - Date.parse(pendingDesk.at) < 120_000;
+  const now = useNow(1000, visible && (running.length > 0 || justSentDesk > 0 || !!waitingToStart));
+  const liveWork = useRpcQuery({
+    contract: rpcContract,
+    method: "tasks.live",
+    input: { slug, refs: pollRefs, at: Math.floor(now / 30_000), statusOnly: true },
+    enabled: visible && pollRefs.length > 0,
+  });
+  const lastLiveWork = useRef<typeof liveWork.data>(undefined);
+  if (liveWork.data) lastLiveWork.current = liveWork.data;
+  const liveStatuses = liveWork.data ?? lastLiveWork.current ?? {};
+  useEffect(() => {
+    if (!justSentDesk) return;
+    const timer = setTimeout(() => setJustSentDesk(0), 2_000);
+    return () => clearTimeout(timer);
+  }, [justSentDesk]);
+  const pendingAge = pendingDesk ? Math.max(0, now - Date.parse(pendingDesk.at)) : null;
+  const firstSend = pendingDesk?.first || (!!justSentDesk && entries.length === 0);
+  const deskLine = deskStatusLabel({
+    name: agentName,
+    working: chatData?.working ?? false,
+    age: pendingAge,
+    first: firstSend,
+    justSent: justSentDesk > 0,
+  });
   const lastId = entries[entries.length - 1]?.id;
   const entriesRef = useRef(entries);
   entriesRef.current = entries;
@@ -2884,6 +3018,8 @@ export function AgentChat({
             key={e.id}
             entry={e}
             task={task}
+            now={now}
+            activity={liveStatuses[e.task]?.activity}
             live={live}
             onStop={async () => {
               let after: string | null = null;
@@ -2960,7 +3096,6 @@ export function AgentChat({
     );
   });
 
-  const agent = chatData;
   const showStar = (entryId: string) => {
     focusStar(slug, `e:${entryId}`);
     panel.openTab({ tab: AGENT_TAB });
@@ -3033,12 +3168,6 @@ export function AgentChat({
                     </button>
                   </div>
                 ) : null}
-                {agent?.working ? (
-                  <p className="my-3 flex items-center gap-2 text-xs text-muted-foreground">
-                    <Icon name="Spinner" className="size-3.5 animate-spin" /> {agentName} is
-                    writing…
-                  </p>
-                ) : null}
                 <div ref={holdEl} aria-hidden />
               </div>
             </div>
@@ -3093,7 +3222,18 @@ export function AgentChat({
               </div>
             ) : null}
           </div>
-          <RunningBar items={running} onOpen={(i) => open(i.ref, i.title, i.threadId)} />
+          {deskLine ? (
+            <p className="mx-auto flex w-full max-w-3xl items-center gap-2 px-4 pt-1.5 text-xs text-muted-foreground md:px-6">
+              <Icon name="Spinner" className="size-3.5 shrink-0 animate-spin" />
+              <span>{deskLine}</span>
+            </p>
+          ) : null}
+          <RunningBar
+            items={running}
+            statuses={liveStatuses}
+            now={now}
+            onOpen={(i) => open(i.ref, i.title, i.threadId)}
+          />
           <WaitingBar
             items={waiting}
             onNext={toNextWaiting}
@@ -3155,10 +3295,13 @@ export function AgentChat({
                 !!el &&
                 el.clientHeight > 0 &&
                 isAtBottom(el.scrollTop, el.scrollHeight, el.clientHeight);
-              sentAtEndTime.current = sendFollows(atEnd, !!win) ? Date.now() : 0;
+              const now = Date.now();
+              sentAtEndTime.current = sendFollows(atEnd, !!win) ? now : 0;
+              setJustSentDesk(now);
             }}
             onSendFailed={() => {
               sentAtEndTime.current = 0;
+              setJustSentDesk(0);
             }}
           />
         </div>
