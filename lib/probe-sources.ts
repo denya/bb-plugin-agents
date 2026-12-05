@@ -286,7 +286,7 @@ const q = (s: string) => `'${s.replace(/'/g, "''")}'`;
 
 // ----- reading -------------------------------------------------------------
 
-export type GmailConnection = { id: string; mailbox: string };
+export type GmailConnection = { id: string; mailbox: string; confirmed?: true };
 
 export interface SourceRead {
   retentionGap?: true;
@@ -318,6 +318,8 @@ export interface SourceRead {
 }
 
 export interface ReadState {
+  /** Inclusive rowid of a proven WhatsApp replay page. */
+  replayThrough?: string;
   rebaseGap?: true;
   gmailConnection?: GmailConnection;
   recheckGmail?: Array<{ id: string; enq: number }>;
@@ -353,6 +355,10 @@ async function readWa(
   for (const j of s.jids) if (!JID.test(j)) throw new Error("a stored JID is not valid");
   const inList = s.jids.map(q).join(",");
   const since = Math.floor((now - WA_RECENT_MS) / 1000);
+  const end = st.replayThrough;
+  if (end !== undefined && !MARK.test(end)) throw new Error("Invalid WhatsApp replay boundary");
+  const window =
+    end === undefined ? `CAST(strftime('%s', timestamp) AS INTEGER) > ${since}` : `rowid <= ${end}`;
   const after = s.jids
     .map((j) => `(chat_jid = ${q(j)} AND rowid > ${markOf(st.cursor, chatKey(s, j))})`)
     .join(" OR ");
@@ -360,7 +366,7 @@ async function readWa(
     s.path,
     `SELECT 'max' AS k, chat_jid AS c, max(rowid) AS r, NULL AS id, NULL AS t, NULL AS o FROM messages WHERE chat_jid IN (${inList}) GROUP BY chat_jid
      UNION ALL SELECT * FROM (SELECT 'new', chat_jid, rowid, id, CAST(strftime('%s', timestamp) AS INTEGER), coalesce(is_from_me, 0) FROM messages
-       WHERE (${after})${s.includeOwner ? "" : " AND is_from_me = 0"} AND CAST(strftime('%s', timestamp) AS INTEGER) > ${since}
+       WHERE (${after})${s.includeOwner ? "" : " AND is_from_me = 0"} AND ${window}
        ORDER BY rowid LIMIT ${MAX_ROWS})`,
   );
   const out: SourceRead = { max: {}, fresh: [], covered: {} };

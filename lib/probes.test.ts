@@ -448,6 +448,11 @@ describe("additions", () => {
     return async (args: string[]) => {
       const method = args.slice(0, args.indexOf("--params")).join(" ");
       const one = by[method]?.shift();
+      if (!one && method === "gmail users getProfile")
+        return {
+          exit: 0,
+          json: { historyId: "100", emailAddress: "fixture-mail@example.invalid" },
+        };
       if (!one && method === "gmail users messages get")
         return { exit: 0, json: { snippet: "fixture inbound mail" } };
       if (!one) throw new Error(`unexpected ${method}`);
@@ -463,7 +468,7 @@ describe("additions", () => {
     const { rt, wa, spawned } = await setup();
     const real = probeIO.gws;
     probeIO.gws = gws({
-      [PROFILE]: [{ json: { historyId: "100" } }],
+      [PROFILE]: [{ json: { historyId: "100", emailAddress: "fixture-mail@example.invalid" } }],
       [HIST]: [{ exit: 1, json: { error: { code: 401, reason: "authError" } } }],
     });
     try {
@@ -501,7 +506,11 @@ describe("additions", () => {
     };
     probeIO.gws = gmailGateway(
       async (args) => {
-        if (args[2] === "getProfile") return { exit: 0, json: { historyId: "100" } };
+        if (args[2] === "getProfile")
+          return {
+            exit: 0,
+            json: { historyId: "100", emailAddress: "fixture-mail@example.invalid" },
+          };
         hist++;
         if (hist === 1)
           return {
@@ -555,7 +564,7 @@ describe("additions", () => {
     const { rt, spawned } = await setup();
     const real = probeIO.gws;
     probeIO.gws = gws({
-      [PROFILE]: [{ json: { historyId: "100" } }],
+      [PROFILE]: [{ json: { historyId: "100", emailAddress: "fixture-mail@example.invalid" } }],
       [HIST]: [
         {
           json: {

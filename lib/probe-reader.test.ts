@@ -4,7 +4,11 @@ import { join } from "node:path";
 import { fakeRuntime } from "./fakes.ts";
 import { pushInbox } from "./inbox.ts";
 import { BUYER_A, BUYER_B, tgArchive, waDb } from "./probe-fixtures.ts";
-import { type ReaderSubscription, readSharedSource } from "./probe-reader.ts";
+import {
+  confirmedGmailProfile,
+  type ReaderSubscription,
+  readSharedSource,
+} from "./probe-reader.ts";
 import {
   GMAIL_KEY,
   type GwsRunner,
@@ -55,11 +59,13 @@ test("one Gmail History pass and one search per predicate feed distinct cursors 
       json: { messages: [{ id: String(params.q).includes("from:") ? "abc001" : "abc002" }] },
     };
   };
+  const gmail = { kind: "gmail" as const, from: [], terms: [] };
+  const { binding: gmailConnection } = await confirmedGmailProfile(gmail, gws);
   const filter = "test-sender@example.invalid";
-  const newer = { ...base(), cursor: { [GMAIL_KEY]: "101" } };
+  const newer = { ...base(), gmailConnection, cursor: { [GMAIL_KEY]: "101" } };
   const one: ReaderSubscription = {
     source: { kind: "gmail", from: [filter], terms: ["in body"] },
-    state: { ...base(), cursor: { [GMAIL_KEY]: "100" } },
+    state: { ...base(), gmailConnection, cursor: { [GMAIL_KEY]: "100" } },
   };
   const two: ReaderSubscription = {
     source: { kind: "gmail", from: [filter], terms: [] },
@@ -215,9 +221,12 @@ test("Gmail history expiry captures a fresh boundary before a recovering search"
     expect(params.q).toContain("in:inbox");
     return { exit: 0, json: { messages: [{ id: "cafe1234" }, { id: "cafe1234" }] } };
   };
+  const source = { kind: "gmail" as const, from: [], terms: [] };
+  const { binding: gmailConnection } = await confirmedGmailProfile(source, gws);
+  calls.length = 0;
   const sub: ReaderSubscription = {
-    source: { kind: "gmail", from: [], terms: [] },
-    state: { ...base(), cursor: { [GMAIL_KEY]: "90" } },
+    source,
+    state: { ...base(), gmailConnection, cursor: { [GMAIL_KEY]: "90" } },
   };
   const recovered = await readSharedSource(rt, sub, [sub], T0 + 60_000, { gws, sql: sqliteJson });
   expect(recovered.fresh.map(({ id, mark }) => [id, mark])).toEqual([["gmail|cafe1234", "110"]]);
@@ -281,4 +290,20 @@ test("replay of a pruned Telegram edit keeps its original version and edit water
   const replay = await readSharedSource(rt, subscriber, [subscriber], later, io);
   expect(replay.fresh.map(({ id, v }) => [id, v])).toEqual([["100|1", T0]]);
   expect(replay.editMax).toEqual({ [key]: `${new Date(T0).toISOString()}|1` });
+});
+
+test("WhatsApp replays the proven rowid page after the ordinary lookback expires", async () => {
+  const { rt, root } = await fakeRuntime({});
+  const wa = await waDb(join(root, "wa"));
+  wa.add("archived", BUYER_A, T0);
+  const source = { kind: "wa-db" as const, path: wa.path, jids: [BUYER_A] };
+  const subscriber = { source, state: base() };
+  const io = { sql: sqliteJson, gws: noGws };
+  const first = await readSharedSource(rt, subscriber, [subscriber], T0, io);
+  expect(first.fresh.map(({ id }) => id)).toEqual([`${BUYER_A}|archived`]);
+  const later = T0 + 8 * 86400_000;
+  wa.add("fresh", BUYER_A, later);
+  const replay = await readSharedSource(rt, subscriber, [subscriber], later, io);
+  expect(replay.fresh.map(({ id }) => id)).toEqual([`${BUYER_A}|archived`, `${BUYER_A}|fresh`]);
+  expect(replay.max).toEqual({ [`wa:${BUYER_A}`]: "2" });
 });

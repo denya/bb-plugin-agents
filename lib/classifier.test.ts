@@ -30,7 +30,7 @@ import {
   sweepProbes,
 } from "./probes.ts";
 import { MINUTE } from "./routine-time.ts";
-import { fireRoutine, saveRoutine, settleRun } from "./routines.ts";
+import { bindProbe, fireRoutine, saveRoutine, settleRun } from "./routines.ts";
 import type { Runtime } from "./runtime.ts";
 import { newAgentJson } from "./store.ts";
 import { tgLivePath } from "./tgLive.ts";
@@ -1142,4 +1142,126 @@ test("four old subscriptions preserve their queue and watermarks in an idempoten
   await startProbeRuntime(w.rt);
   expect(await readFile(path, "utf8")).toBe(original);
   expect(w.runs()).toEqual([]);
+});
+
+test("a saved Gmail grant and cursor never follow a different mailbox after restart", async () => {
+  const w = await setup();
+  const original = probeIO.gws;
+  const calls = { history: 0, metadata: 0 };
+  let mailbox = "original-mailbox@example.invalid";
+  probeIO.gws = async (args) => {
+    if (args.includes("getProfile"))
+      return { exit: 0, json: { historyId: "100", emailAddress: mailbox } };
+    if (args.includes("history")) calls.history += 1;
+    else calls.metadata += 1;
+    throw new Error("Unbound mailbox must not be read");
+  };
+  try {
+    await w.save({ rules: RULES, mode: "on" }, false, [{ kind: "gmail" }]);
+    await setProbeApproval(w.rt, "s", "Transfers", true, "all", T0);
+    const binding = (await w.probe()).gmailConnection;
+    expect(binding).toMatchObject({ mailbox, confirmed: true });
+    mailbox = "changed-mailbox@example.invalid";
+    await w.store.loadAll();
+    await startProbeRuntime(w.rt);
+    await sweepProbes(w.rt, T0 + 2 * MINUTE, true);
+    const probe = await w.probe();
+    expect(probe.gmailConnection).toEqual(binding);
+    expect(probe.cursor["gmail:me"]).toBe("100");
+    expect(probe.sourceHealth?.gmail?.why).toContain("Gmail account changed");
+    await expect(
+      setProbeApproval(w.rt, "s", "Transfers", true, "all", T0 + 2 * MINUTE),
+    ).rejects.toThrow("mailbox changed");
+    expect(calls).toEqual({ history: 0, metadata: 0 });
+    expect(w.calls).toEqual([]);
+    expect(w.runs()).toEqual([]);
+  } finally {
+    probeIO.gws = original;
+  }
+});
+
+test("legacy Gmail references are held until a mailbox is confirmed and the user grants access anew", async () => {
+  const w = await setup();
+  const original = probeIO.gws;
+  probeIO.gws = async (args) => {
+    if (args.includes("getProfile"))
+      return { exit: 0, json: { historyId: "100", emailAddress: "fixture-mail@example.invalid" } };
+    throw new Error("No mail query expected while re-enrolling");
+  };
+  try {
+    await w.save({ rules: RULES }, false, [{ kind: "gmail" }]);
+    await setProbeApproval(w.rt, "s", "Transfers", true, "all", T0);
+    const legacy = await w.probe();
+    if (legacy.gmailConnection) delete legacy.gmailConnection.confirmed;
+    const queued = { id: "gmail|caffe0", key: "gmail:me", v: 0, enq: T0 };
+    legacy.queue = [{ ...queued, k: queueKey(queued) }];
+    legacy.cursor["gmail:me"] = "80";
+    await saveProbes(w.rt, "s", T0);
+    await w.store.loadAll();
+    await startProbeRuntime(w.rt);
+    await sweepProbes(w.rt, T0 + 2 * MINUTE, true);
+    const held = await w.probe();
+    expect(held.queue).toHaveLength(1);
+    expect(held.trigger?.classifier.approvedScopes).toEqual([]);
+    expect(held.cursor["gmail:me"]).toBe("80");
+    expect(w.calls).toEqual([]);
+    await expect(setProbeApproval(w.rt, "s", "Transfers", true, "all", T0)).rejects.toThrow(
+      "confirm its Gmail mailbox",
+    );
+    await bindProbe(
+      w.rt,
+      "s",
+      { routine: "Transfers", probe: { sources: [{ kind: "gmail" }] } },
+      T0,
+    );
+    const enrolled = await w.probe();
+    expect(enrolled.gmailConnection).toMatchObject({ confirmed: true });
+    expect(enrolled.legacyGmail).toMatchObject({ cursor: "80", queue: [queued] });
+    expect(enrolled.cursor["gmail:me"]).toBe("100");
+    expect(enrolled.trigger?.classifier.approvedScopes).toEqual([]);
+    await setProbeApproval(w.rt, "s", "Transfers", true, ["gmail"], T0);
+    expect(enrolled.trigger?.classifier.approvedScopes).toEqual(["gmail"]);
+    expect(w.runs()).toEqual([]);
+  } finally {
+    probeIO.gws = original;
+  }
+});
+
+test("a confirmed Gmail run stays queued for reconsideration when the account changes before worker start", async () => {
+  const w = await setup();
+  const original = probeIO.gws;
+  let mailbox = "original-mailbox@example.invalid";
+  probeIO.gws = async (args) => {
+    if (args.includes("getProfile"))
+      return { exit: 0, json: { historyId: "100", emailAddress: mailbox } };
+    expect(JSON.parse(args.at(-1) ?? "{}").userId).toBe("original-mailbox@example.invalid");
+    if (args.includes("history"))
+      return {
+        exit: 0,
+        json: {
+          historyId: "101",
+          history: [
+            { id: "101", messagesAdded: [{ message: { id: "abc123", labelIds: ["INBOX"] } }] },
+          ],
+        },
+      };
+    return { exit: 0, json: { snippet: "Synthetic approved original message" } };
+  };
+  try {
+    await w.save({ rules: RULES }, false, [{ kind: "gmail" }]);
+    await setProbeApproval(w.rt, "s", "Transfers", true, "all", T0);
+    const drain = w.rt.drain.bind(w.rt);
+    w.rt.drain = async () => {};
+    await sweepProbes(w.rt, T0 + 5 * MINUTE);
+    expect(w.runs()[0]?.state).toBe("queued");
+    expect(w.calls).toHaveLength(1);
+    mailbox = "changed-mailbox@example.invalid";
+    await w.store.loadAll();
+    await w.rt.store.run("s", () => drain("s"));
+    expect(w.briefs).toEqual([]);
+    expect(w.runs()[0]?.state).toBe("closed");
+    expect((await w.probe()).cursor["gmail:me"]).toBe("100");
+  } finally {
+    probeIO.gws = original;
+  }
 });

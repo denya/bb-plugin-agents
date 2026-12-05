@@ -35,7 +35,12 @@ import {
   queuedMessage,
   queueKey,
 } from "./probe-queue.ts";
-import { gwsForMailbox, makeProbeSourceDue, readSharedSource } from "./probe-reader.ts";
+import {
+  confirmedGmailProfile,
+  gwsForMailbox,
+  makeProbeSourceDue,
+  readSharedSource,
+} from "./probe-reader.ts";
 import {
   chatKey,
   chatNames,
@@ -166,6 +171,7 @@ export interface Probe {
    */
   sourceHealth?: Record<string, SourceState>;
   gmailConnection?: GmailConnection;
+  legacyGmail?: { cursor: string | null; seen: string[]; queue: QueuedMessage[] };
   decisionEpoch?: number;
   recheckGmail?: true;
   queue?: QueuedMessage[];
@@ -383,7 +389,16 @@ const probeZ = z
     cursor: marks,
     seen: z.array(z.string()),
     coveredUntil: isoZ.nullable().default(null),
-    gmailConnection: z.object({ id: z.string(), mailbox: z.string() }).optional(),
+    gmailConnection: z
+      .object({ id: z.string(), mailbox: z.string(), confirmed: z.literal(true).optional() })
+      .optional(),
+    legacyGmail: z
+      .object({
+        cursor: z.string().nullable(),
+        seen: z.array(z.string()),
+        queue: z.array(queuedMessage),
+      })
+      .optional(),
     decisionEpoch: z.number().int().nonnegative().optional(),
     recheckGmail: z.literal(true).optional(),
     sourceHealth: z
@@ -607,7 +622,13 @@ export async function loadProbes(rt: Runtime, slug: string): Promise<ProbesJson>
       p.pokeKeys = [];
       p.note = "Cleared a legacy poke without a source event.";
     }
-    if (p.trigger) p.trigger.classifier.approved = approvalMap(rt, p.trigger);
+    if (p.trigger) {
+      p.trigger.classifier.approved = approvalMap(rt, p.trigger);
+      if (p.sources.some((source) => source.kind === "gmail") && !p.gmailConnection?.confirmed) {
+        clearGmailGrants(p.trigger);
+        p.note = "Confirm the Gmail mailbox by saving the probe, then approve Gmail access again.";
+      }
+    }
   }
   files.set(record, file);
   return file;
@@ -635,7 +656,9 @@ export function probeApprovalValid(
   if (
     !proof ||
     (task ? pending?.run !== task.routine?.run || pending?.task !== task.ref : proof.key !== key) ||
-    proof.revision !== decisionRevision(rt, slug, p, r.title, p.trigger)
+    proof.revision !== decisionRevision(rt, slug, p, r.title, p.trigger) ||
+    (!p.gmailConnection?.confirmed &&
+      proof.events.some((event) => event.startsWith(`${GMAIL_KEY}#`)))
   )
     return false;
   if (!p.queue) return true;
@@ -643,6 +666,31 @@ export function probeApprovalValid(
   return proof.events.every(
     (event) => latest.get(event.slice(0, event.lastIndexOf("@"))) === event,
   );
+}
+
+/** Verify the account again immediately before launching a previously queued Gmail run. */
+export async function verifyProbeMailboxAtStart(
+  rt: Runtime,
+  slug: string,
+  task: Task,
+): Promise<boolean> {
+  const p = cachedProbes(rt, slug)?.probes.find(
+    (probe) => probe.pending?.run === task.routine?.run,
+  );
+  if (!p?.pending?.approval?.events.some((event) => event.startsWith(`${GMAIL_KEY}#`))) return true;
+  const gmail = p.sources.find((source) => source.kind === "gmail");
+  if (!gmail || !p.gmailConnection?.confirmed) return false;
+  try {
+    gwsBinary.path = expandTilde(rt.settings.gwsBinary);
+    const { binding } = await confirmedGmailProfile(gmail, probeIO.gws);
+    if (binding.id === p.gmailConnection.id) return true;
+  } catch {
+    // A profile error cannot authorize a worker to read mail.
+  }
+  p.decisionEpoch = (p.decisionEpoch ?? 0) + 1;
+  p.note = "Could not confirm the approved Gmail mailbox before dispatch.";
+  await saveProbes(rt, slug);
+  return false;
 }
 
 export async function saveProbes(rt: Runtime, slug: string, now = Date.now()): Promise<void> {
@@ -1739,17 +1787,23 @@ async function checkProbeOnce(
         delete state.editMark;
         delete state.liveAhead;
       }
+      if (s.kind === "gmail" && !p.gmailConnection?.confirmed)
+        throw new Error(
+          "Gmail mailbox is unconfirmed. Save the probe and approve Gmail access again.",
+        );
       const read = durable
         ? await readSharedSource(rt, { source: s, state }, sharedSubscriptions(rt), now, io)
-        : await readSource(s, state, now, io.sql, io.gws);
+        : await readSource(
+            s,
+            state,
+            now,
+            io.sql,
+            gwsForMailbox(io.gws, s.kind === "gmail" ? p.gmailConnection?.mailbox : undefined),
+          );
       if (read.recheckedGmail) {
         const keep = new Set(read.recheckedGmail);
         p.queue = p.queue?.filter((item) => item.key !== GMAIL_KEY || keep.has(item.id));
         delete p.recheckGmail;
-        dirtyFile = true;
-      }
-      if (read.gmailConnection && !p.gmailConnection) {
-        p.gmailConnection = read.gmailConnection;
         dirtyFile = true;
       }
       if (!active()) return stoppedCheck;
@@ -1936,7 +1990,10 @@ async function checkProbeOnce(
     sourceBacklog = enqueueReads(p, reads, now);
     const queued = (p.queue ?? []).filter(
       (item) =>
-        (!p.recheckGmail || item.key !== GMAIL_KEY) &&
+        (item.key !== GMAIL_KEY ||
+          (p.gmailConnection?.confirmed &&
+            !p.recheckGmail &&
+            p.sourceHealth?.gmail?.state !== "down")) &&
         (!p.pending?.queueBatch || item.b !== p.pending.queueBatch),
     );
     if (p.queue?.length === PROBE_QUEUE_LIMIT)
@@ -2583,11 +2640,21 @@ async function resumeFromStop(
     if (!active()) return { status: "skipped", note: "stopped during resume" };
     let read: SourceRead;
     try {
+      if (s.kind === "gmail" && !p.gmailConnection?.confirmed)
+        return {
+          status: "held",
+          note: "Gmail mailbox is unconfirmed. Save the probe and approve Gmail access again.",
+        };
       const state = { ...readerState(rt, slug, p), seen, rebaseGap: true as const };
       read = streaming.has(rt)
         ? await readSharedSource(rt, { source: s, state }, sharedSubscriptions(rt), now, io)
-        : await readSource(s, { ...state, freshGmail: true }, now, io.sql, io.gws);
-      if (read.gmailConnection && !p.gmailConnection) p.gmailConnection = read.gmailConnection;
+        : await readSource(
+            s,
+            { ...state, freshGmail: true },
+            now,
+            io.sql,
+            gwsForMailbox(io.gws, s.kind === "gmail" ? p.gmailConnection?.mailbox : undefined),
+          );
     } catch (err) {
       if (!active()) return { status: "skipped", note: "stopped during resume" };
       if (err instanceof GmailProbeError && err.kind === "rate") {
@@ -2688,6 +2755,17 @@ export async function setProbePause(
  * or all of a probe's sources, for its model's vendor. The caller proves the
  * user's word (approval is the user's grant, never an agent's). Inside the queue.
  */
+function clearGmailGrants(trigger: EventTrigger): void {
+  for (const vendor of ["openai", "anthropic", "typesafe"] as const) {
+    const grants = trigger.classifier.approved?.[vendor];
+    if (grants?.includes("gmail") && trigger.classifier.approved)
+      trigger.classifier.approved[vendor] = grants.filter((scope) => scope !== "gmail");
+  }
+  trigger.classifier.approvedScopes = trigger.classifier.approvedScopes.filter(
+    (scope) => scope !== "gmail",
+  );
+}
+
 export async function setProbeApproval(
   rt: Runtime,
   slug: string,
@@ -2715,6 +2793,17 @@ export async function setProbeApproval(
   const chosen = vendor ?? selectedVendor(rt, slug, trigger);
   if (on && chosen !== "anthropic" && claudeOnly(rt, slug))
     throw new Error("This agent can only give the decision maker Anthropic access.");
+  const gmail = p.sources.find((source) => source.kind === "gmail");
+  if (on && gmail && asked.includes("gmail")) {
+    if (!p.gmailConnection?.confirmed)
+      throw new Error("Save the probe to confirm its Gmail mailbox before approving Gmail access.");
+    gwsBinary.path = expandTilde(rt.settings.gwsBinary);
+    const { binding } = await confirmedGmailProfile(gmail, probeIO.gws);
+    if (binding.id !== p.gmailConnection.id)
+      throw new Error(
+        "The connected Gmail mailbox changed. Rebind the probe before approving access.",
+      );
+  }
   const approved = { ...approvalMap(rt, trigger) };
   const affected = !on && !vendor ? (["openai", "anthropic", "typesafe"] as const) : [chosen];
   for (const v of affected) {
@@ -3124,6 +3213,7 @@ export interface ProbePlan {
   names: Record<string, string>;
   max: Record<string, string>;
   sourceHealth: Record<string, SourceState>;
+  gmailConnection?: GmailConnection;
   seen: string[];
   everyMinutes: number;
   wakeGapMinutes: number;
@@ -3188,9 +3278,18 @@ export async function planProbe(
     (slug && pauseReason(rt, slug)) ||
     previous?.paused ||
     (routineId && file?.detachedPauses?.[routineId]);
+  let gmailConnection = previous?.gmailConnection?.confirmed ? previous.gmailConnection : undefined;
   for (const src of stopped ? [] : sources) {
     let read: SourceRead;
     try {
+      if (src.kind === "gmail") {
+        const { binding, historyId } = await confirmedGmailProfile(src, probeIO.gws);
+        if (gmailConnection && gmailConnection.id !== binding.id)
+          throw new Error("The connected Gmail mailbox changed. Remove and add this source again.");
+        gmailConnection = binding;
+        max[GMAIL_KEY] = historyId;
+        continue;
+      }
       const state: ReadState = {
         cursor: {},
         seen: new Set(),
@@ -3232,6 +3331,7 @@ export async function planProbe(
     names,
     max,
     sourceHealth,
+    ...(gmailConnection ? { gmailConnection } : {}),
     seen: seen.slice(-SEEN_RING),
     everyMinutes,
     wakeGapMinutes,
@@ -3322,6 +3422,32 @@ export async function storeProbe(
     p.queue?.some((item) => item.key === GMAIL_KEY)
   )
     p.recheckGmail = true;
+  const enrollGmail = newGmail && plan.gmailConnection?.confirmed && !p.gmailConnection?.confirmed;
+  if (
+    enrollGmail &&
+    oldGmail &&
+    (p.cursor[GMAIL_KEY] !== undefined ||
+      p.gmailConnection ||
+      p.queue?.some((item) => item.key === GMAIL_KEY))
+  ) {
+    p.legacyGmail ??= {
+      cursor: p.cursor[GMAIL_KEY] ?? null,
+      seen: p.seen.filter((item) => item.startsWith("gmail|")),
+      queue: (p.queue ?? []).filter((item) => item.key === GMAIL_KEY),
+    };
+    p.queue = p.queue?.filter((item) => item.key !== GMAIL_KEY);
+    p.seen = p.seen.filter((item) => !item.startsWith("gmail|"));
+    p.told = p.told?.filter((item) => !item.k.startsWith("gmail|"));
+    if (p.pending) {
+      delete p.pending.cursorAfter[GMAIL_KEY];
+      p.pending.seenAdd = p.pending.seenAdd.filter((item) => !item.startsWith("gmail|"));
+      p.pending.keys = p.pending.keys?.filter((item) => !item.startsWith("gmail|"));
+    }
+    if (p.editMark) delete p.editMark[GMAIL_KEY];
+    keep[GMAIL_KEY] = plan.max[GMAIL_KEY] ?? "0";
+    delete p.recheckGmail;
+  }
+  if (newGmail && plan.gmailConnection?.confirmed) p.gmailConnection = plan.gmailConnection;
   if (!newGmail) {
     delete p.recheckGmail;
     delete p.gmailConnection;
@@ -3345,6 +3471,8 @@ export async function storeProbe(
   // AGT-353: a new trigger revision; the user's scope approval stays only with the same vendor.
   if (plan.trigger === null) delete p.trigger;
   else if (plan.trigger) p.trigger = await checkTrigger(rt, slug, plan.trigger, p.trigger);
+  if (p.trigger && (enrollGmail || !newGmail || !p.gmailConnection?.confirmed))
+    clearGmailGrants(p.trigger);
   if (p.queue && (oldScope !== p.scopeHash || oldRev !== p.trigger?.rev)) {
     if (oldScope !== p.scopeHash) {
       // The old batch was authorized under the old set of watched chats.
@@ -3398,7 +3526,7 @@ export function probeEcho(p: Probe): string {
   const by = p.sources.map((s) => {
     if (s.kind === "gmail") {
       const what = [...s.from, ...s.terms.map((t) => `«${t}»`)];
-      return `Gmail — ${what.length ? what.join(", ") : "any incoming mail"}`;
+      return `Gmail (${p.gmailConnection?.confirmed ? p.gmailConnection.mailbox : "mailbox unconfirmed"}) — ${what.length ? what.join(", ") : "any incoming mail"}`;
     }
     if (s.kind === "tg-archive" && s.chats) {
       const label = "list" in s.chats ? s.chats.list : `private chats except ${s.chats.exclude}`;

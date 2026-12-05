@@ -100,6 +100,7 @@ import {
   probeRunKeys,
   recordTold,
   routineRunWakesDesk,
+  verifyProbeMailboxAtStart,
 } from "./probes.ts";
 import {
   escalateQuestions,
@@ -4926,7 +4927,8 @@ export class Runtime {
     const kept = personalWs && !fd.threadId ? await accessEnvironment(this, slug) : null;
     // AGT-338 (D-031): the old file's state is read before dispatch.
     const accessPlan = personalWs && !fd.threadId && !kept ? planAccessFor(this, slug) : null;
-    if (!validProbe()) return returnToProbe();
+    if (probe && (!(await verifyProbeMailboxAtStart(this, slug, task)) || !validProbe()))
+      return returnToProbe();
     try {
       const thread = await this.sdk.threads.spawn({
         projectId: resolved.projectId,

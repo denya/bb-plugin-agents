@@ -7,6 +7,7 @@ import {
   chatKey,
   chatsOf,
   GMAIL_KEY,
+  type GmailConnection,
   type GwsRunner,
   gmailProfile,
   gmailQuery,
@@ -130,6 +131,21 @@ async function explicit(source: ProbeSource, state: ReadState, io: SourceIO) {
   const selection = await telegramSelection(source, state.agentDir ?? "", io.sql);
   const { chats: _, ...rest } = source;
   return { source: { ...rest, chatIds: selection?.chats ?? [] }, selection };
+}
+
+const mailboxId = (connectionId: string, mailbox: string): string =>
+  sha256(JSON.stringify([connectionId, mailbox]));
+
+/** The only enrollment path. The identity and history boundary come from one profile response. */
+export async function confirmedGmailProfile(
+  source: Extract<ProbeSource, { kind: "gmail" }>,
+  run: GwsRunner,
+): Promise<{ binding: GmailConnection & { confirmed: true }; historyId: string }> {
+  const identity = await connection(source);
+  const { mailbox, historyId } = await gmailProfile(run);
+  if (!/^[^@\s/]+@[^@\s/]+$/.test(mailbox) || identity !== (await connection(source)))
+    throw new Error("The Gmail mailbox identity is unavailable.");
+  return { binding: { id: mailboxId(identity, mailbox), mailbox, confirmed: true }, historyId };
 }
 
 export function gwsForMailbox(run: GwsRunner, mailbox?: string): GwsRunner {
@@ -265,6 +281,7 @@ async function recoverPage(
       coveredUntil: null,
       editMark: proof.edit ? { [proof.key]: proof.from } : {},
       since: new Date(proof.since).toISOString(),
+      ...(source.kind === "wa-db" && !proof.edit ? { replayThrough: proof.to } : {}),
     },
     now,
     io.sql,
@@ -306,7 +323,9 @@ async function poll(
   }
   const id = sha256(identity);
   if (mailbox) {
-    peers = peers.filter(({ state }) => !state.gmailConnection || state.gmailConnection.id === id);
+    peers = peers.filter(
+      ({ state }) => state.gmailConnection?.confirmed === true && state.gmailConnection.id === id,
+    );
     if (!peers.length)
       throw new Error(
         "Gmail account changed. Rebind this source and approve decision maker access.",
@@ -474,6 +493,10 @@ export async function readSharedSource(
   io: SourceIO,
   headOnly = false,
 ): Promise<SourceRead> {
+  if (subscription.source.kind === "gmail" && !subscription.state.gmailConnection?.confirmed)
+    throw new Error(
+      "Gmail mailbox is unconfirmed. Save the probe for the connected mailbox and obtain a new grant.",
+    );
   const id = await connection(subscription.source);
   let aliases = watchAliases.get(rt);
   if (!aliases) {
@@ -568,7 +591,7 @@ export async function readSharedSource(
   )
     throw new Error("Gmail account changed. Rebind this source and approve decision maker access.");
   const gmailConnection = shared.mailbox
-    ? { id: shared.identity, mailbox: shared.mailbox }
+    ? { id: shared.identity, mailbox: shared.mailbox, confirmed: true as const }
     : undefined;
   if (headOnly)
     return {

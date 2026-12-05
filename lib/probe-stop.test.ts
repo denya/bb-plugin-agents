@@ -240,7 +240,7 @@ test("a stop during a source read prevents the next query, the next source and t
   const real = { ...probeIO };
   probeIO.gws = async () => {
     gmailReads += 1;
-    return { exit: 0, json: { historyId: "100" } };
+    return { exit: 0, json: { historyId: "100", emailAddress: "fixture-mail@example.invalid" } };
   };
   try {
     await bindProbe(

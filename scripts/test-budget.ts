@@ -9,7 +9,8 @@ import { testPlan } from "./test-area.ts";
 // Three cover grouped delivery and edits to text or attachments after a lost reply.
 // Ten net regressions cover shared sources, admission, replay, retention and reservations.
 // Three cover verified archive replay, edits and migration of legacy subscriptions.
-const TEST_CEILING = 1623;
+// Four cover mailbox consent, queued dispatch, legacy enrollment and bounded WhatsApp replay.
+const TEST_CEILING = 1627;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

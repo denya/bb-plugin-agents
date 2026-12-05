@@ -133,7 +133,7 @@ export function decisionRevision(
       routineRev,
       title,
       p.sources,
-      p.gmailConnection?.id,
+      p.gmailConnection,
       p.decisionEpoch ?? 0,
       trigger,
       classifierModeOf(rt, trigger),
@@ -287,6 +287,8 @@ export async function classifyBatch(
   for (const f of fresh) {
     const s = sourceOfKey(p, f.key);
     if (!s) return { state: "off", why: "a message of an unknown source", key };
+    if (s.kind === "gmail" && !p.gmailConnection?.confirmed)
+      return { state: "off", why: "Gmail mailbox is unconfirmed", key };
     if (!approved.has(sourceScope(s)))
       return { state: "off", why: `${sourceName(s)} is not approved for the classifier`, key };
     bySource.set(s, [...(bySource.get(s) ?? []), f]);
