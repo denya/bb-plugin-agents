@@ -7,8 +7,8 @@ import { testPlan } from "./test-area.ts";
 // Two more cover concurrent section folds and request-status ownership.
 // Eight cover worker continuation, authority and delivery.
 // Three cover grouped delivery and edits to text or attachments after a lost reply.
-// Eight net regressions cover shared sources, admission, Gmail replay and retention.
-const TEST_CEILING = 1618;
+// Ten net regressions cover shared sources, admission, replay, retention and reservations.
+const TEST_CEILING = 1620;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

@@ -1215,7 +1215,16 @@ export async function fireRoutine(
       "Use Run in the Routines panel for a manual run. Send events through an approved source and signal it with routine poke.",
       "blocked",
     );
-  if (file.runs.some((x) => x.slot === slot && x.status !== "skipped"))
+  const existing = file.runs.find((run) => run.slot === slot && run.status !== "skipped");
+  const retry =
+    opts.cause === "probe" &&
+    existing?.status === "failed" &&
+    existing.neverStarted &&
+    existing.task &&
+    !rt.store.task(slug, existing.task)
+      ? existing
+      : undefined;
+  if (existing && !retry)
     return {
       status: "duplicate",
       note: "That run already happened.",
@@ -1289,19 +1298,27 @@ export async function fireRoutine(
     }
     return skipped(note, "budget");
   }
-  const ref = newTaskRef();
-  const run = recordRun(file, {
-    id: newRunId(),
-    routine: r.id,
-    rev: r.rev,
-    slot,
-    cause: opts.cause,
-    scheduledFor: opts.scheduledFor === null ? null : iso(opts.scheduledFor),
-    firedAt: iso(now),
-    task: ref,
-    status: "reserved",
-    note: null,
-  });
+  const ref = retry?.task ?? newTaskRef();
+  const run =
+    retry ??
+    recordRun(file, {
+      id: newRunId(),
+      routine: r.id,
+      rev: r.rev,
+      slot,
+      cause: opts.cause,
+      scheduledFor: opts.scheduledFor === null ? null : iso(opts.scheduledFor),
+      firedAt: iso(now),
+      task: ref,
+      status: "reserved",
+      note: null,
+    });
+  if (retry) {
+    retry.status = "reserved";
+    retry.firedAt = iso(now);
+    retry.note = null;
+    delete retry.neverStarted;
+  }
   if (opts.cause === "probe") await opts.probe?.reserved(run);
   else file.charges.push({ at: iso(now), routine: r.id });
   r.lastStartAt = iso(now);
@@ -1314,6 +1331,7 @@ export async function fireRoutine(
     const note = `could not start: ${errMessage(err)}`;
     run.status = "failed";
     run.note = note.slice(0, 300);
+    if (opts.cause === "probe") run.neverStarted = true;
     if (err instanceof PermanentStartError) await pauseOnPermanent(rt, slug, r, note, null);
     else await countFailure(rt, slug, r, note, null);
     await rt.store.saveRoutines(slug);
@@ -1883,6 +1901,7 @@ async function settleOpen(rt: Runtime, slug: string, now: number): Promise<void>
       continue;
     }
     if (run.status === "reserved" && now - Date.parse(run.firedAt) < RESERVE_TIMEOUT) continue;
+    if (run.status === "reserved" && run.cause === "probe") run.neverStarted = true;
     run.status = run.status === "reserved" ? "failed" : "reported";
     run.note = run.status === "failed" ? "did not start" : "its work is no longer listed";
     await rt.store.saveRoutines(slug);

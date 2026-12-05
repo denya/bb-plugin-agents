@@ -191,3 +191,30 @@ test("an unread retention gap holds the subscriber until the boundary is confirm
     max: { "inbox:gap-forms": String(T0) },
   });
 });
+
+test("Gmail history expiry captures a fresh boundary before a recovering search", async () => {
+  const { rt } = await fakeRuntime({});
+  const calls: string[] = [];
+  const gws: GwsRunner = async (args) => {
+    if (args.includes("getProfile")) {
+      calls.push("profile");
+      return { exit: 0, json: { emailAddress: "recovery@example.invalid", historyId: "110" } };
+    }
+    if (args.includes("history")) {
+      calls.push("history");
+      return { exit: 1, json: { error: { code: 404 } } };
+    }
+    calls.push("search");
+    const params = JSON.parse(args.at(-1) ?? "{}");
+    expect(params.q).toContain("in:inbox");
+    return { exit: 0, json: { messages: [{ id: "cafe1234" }, { id: "cafe1234" }] } };
+  };
+  const sub: ReaderSubscription = {
+    source: { kind: "gmail", from: [], terms: [] },
+    state: { ...base(), cursor: { [GMAIL_KEY]: "90" } },
+  };
+  const recovered = await readSharedSource(rt, sub, [sub], T0 + 60_000, { gws, sql: sqliteJson });
+  expect(recovered.fresh.map(({ id, mark }) => [id, mark])).toEqual([["gmail|cafe1234", "110"]]);
+  expect(recovered.max[GMAIL_KEY]).toBe("110");
+  expect(calls).toEqual(["profile", "history", "profile", "search"]);
+});

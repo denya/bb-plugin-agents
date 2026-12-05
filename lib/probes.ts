@@ -1158,6 +1158,12 @@ export async function startProbeRuntime(rt: Runtime): Promise<void> {
             : {
                 slug,
                 probes: raw,
+                routines: record.routines.routines.map(({ id, rev, lastStartAt, paused }) => ({
+                  id,
+                  rev,
+                  lastStartAt,
+                  paused,
+                })),
                 runs: record.routines.runs.filter((run) => run.cause === "probe"),
                 tasks: record.tasks.tasks
                   .filter((task) => task.routine?.probe)

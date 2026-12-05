@@ -88,6 +88,7 @@ const run = z.object({
   task: z.string().nullable(),
   status: z.enum(["reserved", "running", "reported", "quiet", "failed", "skipped", "missed"]),
   note: z.string().nullable(),
+  neverStarted: z.literal(true).optional(),
 });
 
 const file = z.object({

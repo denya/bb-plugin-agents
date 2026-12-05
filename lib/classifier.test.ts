@@ -1080,3 +1080,25 @@ test("Groceries fixture: native Gmail candidate, decision and run link exactly o
     probeIO.gws = original;
   }
 });
+
+test("a proven pre-worker failure retries the same probe reservation", async () => {
+  const w = await setup();
+  await w.save({ rules: RULES, mode: "on" });
+  await setProbeApproval(w.rt, "s", "Transfers", true, "all", T0);
+  const ensureContext = w.rt.ensureContext.bind(w.rt);
+  w.rt.ensureContext = async () => {
+    throw new Error("temporary fixture failure before worker creation");
+  };
+  await w.say(2, T0 + MINUTE, "Record a fictional transfer.");
+  const initial = w.rt.store.require("s").routines.runs.at(-1);
+  expect(initial).toMatchObject({ status: "failed", neverStarted: true });
+  expect(w.runs()).toHaveLength(0);
+  w.rt.ensureContext = ensureContext;
+  await w.tg.touch(T0 + 19 * MINUTE);
+  await sweepProbes(w.rt, T0 + 20 * MINUTE);
+  expect(w.runs()).toHaveLength(1);
+  const runs = w.rt.store.require("s").routines.runs;
+  expect(runs).toHaveLength(1);
+  expect(runs[0]?.id).toBe(initial?.id);
+  expect(w.runs()[0]?.ref).toBe(initial?.task ?? "");
+});

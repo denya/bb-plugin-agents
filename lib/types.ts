@@ -1386,6 +1386,8 @@ export interface RoutineRun {
   task: string | null;
   status: RoutineRunStatus;
   note: string | null;
+  /** Persisted proof that the reservation ended before any worker existed. */
+  neverStarted?: true;
 }
 
 export interface RoutinesJson {
