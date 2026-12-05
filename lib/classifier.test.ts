@@ -1136,7 +1136,7 @@ test("four old subscriptions preserve their queue and watermarks in an idempoten
     expect(p?.pokedAt).toBeNull();
     expect(p?.cursor[chat]).toBe(String(index + 2));
     expect(p?.queue?.map((item) => item.id)).toEqual([`100|${index + 2}`]);
-    expect(p?.trigger?.classifier.mode).toBe([undefined, "off", "shadow", "on"][index]);
+    expect(p?.trigger?.classifier.mode).toBe(([undefined, "off", "shadow", "on"] as const)[index]);
     await saveProbes(w.rt, slug, T0);
   }
   await startProbeRuntime(w.rt);
