@@ -92,7 +92,7 @@ export async function setOwnModel(
         : "restart asked by the user",
     );
   });
-  const provider = summary?.defaultModel.providerId ?? rt.deskProvider(slug);
+  const provider = summary?.defaultModel.providerId ?? rt.deskModel(slug, null).provider;
   return {
     model: summary?.defaultModel ?? null,
     session: "fresh from the next message",

@@ -21,8 +21,13 @@ type Outcome = (slug: string, task: Task, o: TurnOutcome) => Promise<void>;
 async function setup(opts: { busy?: boolean } = {}) {
   const rows: Row[] = [];
   const sends: string[] = [];
+  let busy = opts.busy ?? false;
   const { rt } = await fakeRuntime({
-    get: async (a: Record<string, unknown>) => ({ id: a.threadId, environmentId: null }),
+    get: async (a: Record<string, unknown>) => ({
+      id: a.threadId,
+      environmentId: null,
+      status: a.threadId === "thr_fd" && busy ? "active" : "idle",
+    }),
     storageLocation: async () => ({ storageRootPath: "/nowhere" }),
     send: async (a: Record<string, unknown>) => {
       const items = a.input as Array<{ text?: string }>;
@@ -36,8 +41,6 @@ async function setup(opts: { busy?: boolean } = {}) {
     interactions: { list: async () => [] },
     queuedMessages: { list: async () => [], delete: async () => ({}) },
   });
-  let busy = opts.busy ?? false;
-  (rt as unknown as { frontDeskBusy: () => Promise<boolean> }).frontDeskBusy = async () => busy;
   const pushes: string[] = [];
   rt.notify = async (_slug, _task, text) => {
     pushes.push(text);
@@ -105,6 +108,7 @@ async function setup(opts: { busy?: boolean } = {}) {
     questionCards,
     setBusy: (b: boolean) => {
       busy = b;
+      if (!b) (rt as unknown as { awaiting: Map<string, number> }).awaiting.clear();
     },
   };
 }

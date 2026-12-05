@@ -198,22 +198,22 @@ test("a finished turn's entry comes from its own request keys, the latest first"
 
 // ----- chat.send end to end ----------------------------------------------------------
 
-type Rt = Awaited<ReturnType<typeof fakeRuntime>>["rt"];
-const setBusy = (rt: Rt, busy: boolean) => {
-  (rt as unknown as { frontDeskBusy: () => Promise<boolean> }).frontDeskBusy = async () => busy;
-};
-
 async function sendSetup() {
+  let busy = false;
   const sent: Array<Array<{ text?: string }>> = [];
   const { rt, store } = await fakeRuntime({
-    get: async () => ({ id: "thr_fd", status: "idle", archivedAt: null, deletedAt: null }),
+    get: async () => ({
+      id: "thr_fd",
+      status: busy ? "active" : "idle",
+      archivedAt: null,
+      deletedAt: null,
+    }),
     send: async (a: { input: Array<{ text?: string }> }) => {
       sent.push(a.input);
       return { delivery: "sent", messageSequence: sent.length };
     },
     queuedMessages: { list: async () => [] },
   });
-  setBusy(rt, false);
   const rec = store.require("s");
   rec.tasks.tasks.push(
     task("t_aaaaaa", { title: "Compare quotes", state: "done" }),
@@ -223,7 +223,14 @@ async function sendSetup() {
       route: { threadId: "thr_bar", title: "Bar sale" } as Task["route"],
     }),
   );
-  return { rt, store, sent };
+  return {
+    rt,
+    store,
+    sent,
+    setBusy: (value: boolean) => {
+      busy = value;
+    },
+  };
 }
 
 const stateOf = (input: Array<{ text?: string }> | undefined) =>
@@ -332,13 +339,13 @@ test("chat.send: a reply to a message with no work still quotes it; unknown entr
 });
 
 test("a held message keeps its reply when it goes out later", async () => {
-  const { rt, store, sent } = await sendSetup();
+  const { rt, store, sent, setBusy } = await sendSetup();
   const notice = (await store.append("s", {
     kind: "agent",
     text: "Done with the quotes.",
     about: "t_aaaaaa",
   })) as AgentEntry;
-  setBusy(rt, true);
+  setBusy(true);
   const held = await rt.chatSend("s", {
     clientKey: "ck_ffffffffffffffff",
     text: "Which was cheapest?",
@@ -349,7 +356,7 @@ test("a held message keeps its reply when it goes out later", async () => {
   });
   expect(held.delivery).toBe("queued");
   expect(sent.length).toBe(0);
-  setBusy(rt, false);
+  setBusy(false);
   await rt.drainOutbox("s");
   const state = stateOf(sent.at(-1));
   expect(state).toContain("Reply target: t_aaaaaa");
