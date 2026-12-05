@@ -13,6 +13,11 @@ The version reached v0.9.x through four feature releases under the earlier minor
 | v0.8.0 | 22:24:54 | Token usage grouped by agent and circle (AGT-239–241) |
 | v0.9.0 | 22:39:35 | Monthly metrics rotation (AGT-242) |
 
+## 0.9.10 — 2026-12-05
+
+- Front desks open a compatible session when the provider changes and carry over chat context. Retrying a grouped turn preserves its messages and attachments and prevents duplicate deliveries (AGT-418).
+- Worker titles follow the current task card, and card previews preserve text beside references (AGT-396, AGT-410).
+
 ## 0.9.9 — 2026-12-04
 
 - Gmail probes share a request budget and combine identical polls.
