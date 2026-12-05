@@ -13,6 +13,12 @@ The version reached v0.9.x through four feature releases under the earlier minor
 | v0.8.0 | 22:24:54 | Token usage grouped by agent and circle (AGT-239–241) |
 | v0.9.0 | 22:39:35 | Monthly metrics rotation (AGT-242) |
 
+## 0.9.11 — 2026-12-06
+
+- Routines that watch messages share one reader per source. A decision maker must approve the exact batch before the routine starts, including after a restart. Gmail consent stays with the verified mailbox, and archived events can be recovered when the source still contains the original page (AGT-421).
+- Continuing an existing worker uses the applicable current model and keeps queued instructions and attachments tied to their verified delivery (AGT-418).
+- A collapsed circle keeps its communicator visible, and request status reports the exact request (AGT-420, AGT-253).
+
 ## 0.9.10 — 2026-12-05
 
 - Front desks open a compatible session when the provider changes and carry over chat context. Retrying a grouped turn preserves its messages and attachments and prevents duplicate deliveries (AGT-418).
