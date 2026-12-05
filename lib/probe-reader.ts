@@ -334,6 +334,7 @@ export async function readSharedSource(
   const max: Record<string, string> = {};
   const editMax: Record<string, string> = {};
   const lastOut: Record<string, number> = {};
+  let retentionGap = false;
   for (const key of watched) {
     const targetKey = sourceKey(shared.source, key, source);
     if (shared.snapshot.cursor[key] !== undefined) max[targetKey] = shared.snapshot.cursor[key]!;
@@ -342,11 +343,15 @@ export async function readSharedSource(
     const lost = shared.snapshot.dropped[key];
     const lostEdit = shared.snapshot.droppedEdits[key];
     if (
-      !headOnly &&
-      ((lost && after(lost, state.cursor[targetKey])) ||
-        (lostEdit && editedAfter(lostEdit, state.editMark?.[targetKey])))
-    )
-      throw new Error("Probe source retention gap; confirm a new boundary before resuming.");
+      (lost && after(lost, state.cursor[targetKey])) ||
+      (lostEdit && editedAfter(lostEdit, state.editMark?.[targetKey]))
+    ) {
+      if (!headOnly && !state.rebaseGap)
+        throw new Error(
+          "Probe source retention gap. To confirm the new boundary, pause and resume without catch-up.",
+        );
+      retentionGap = true;
+    }
   }
   if (
     source.kind === "gmail" &&
@@ -454,6 +459,7 @@ export async function readSharedSource(
         covered: {},
         more: true,
         ...(gmailConnection ? { gmailConnection } : {}),
+        ...(retentionGap ? { retentionGap: true as const } : {}),
       };
     }
   }
@@ -461,6 +467,7 @@ export async function readSharedSource(
     max,
     fresh,
     editMax,
+    ...(retentionGap ? { retentionGap: true as const } : {}),
     ...(recheckedGmail ? { recheckedGmail } : {}),
     lastOut,
     covered: {},

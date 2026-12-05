@@ -289,6 +289,7 @@ const q = (s: string) => `'${s.replace(/'/g, "''")}'`;
 export type GmailConnection = { id: string; mailbox: string };
 
 export interface SourceRead {
+  retentionGap?: true;
   gmailConnection?: GmailConnection;
   recheckedGmail?: string[];
   /** Highest row seen per chat key (rowid / message_id). */
@@ -317,6 +318,7 @@ export interface SourceRead {
 }
 
 export interface ReadState {
+  rebaseGap?: true;
   gmailConnection?: GmailConnection;
   recheckGmail?: Array<{ id: string; enq: number }>;
   /** Resuming without catch-up needs the mailbox head after the pause. */

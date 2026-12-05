@@ -250,6 +250,7 @@ export interface ProbeGap {
   count: number;
   /** Chat name → messages not read. */
   chats: Record<string, number>;
+  unavailable?: true;
   told?: true;
 }
 
@@ -485,6 +486,7 @@ const probeZ = z
         count: z.number().int().min(0),
         chats: z.record(z.string(), z.number().int().min(0)),
         told: z.literal(true).optional(),
+        unavailable: z.literal(true).optional(),
       })
       .nullable()
       .optional(),
@@ -2522,7 +2524,7 @@ export function gapLine(g: ProbeGap): string {
   const chats = Object.entries(g.chats)
     .map(([c, n]) => `${c}: ${n}`)
     .join(", ");
-  return `Not read while the probe was stopped (${g.from} – ${g.to}): ${g.count} message${g.count === 1 ? "" : "s"}${chats ? ` (${chats})` : ""}. Read them with your own tools only if this routine's brief needs it.`;
+  return `Not read while the probe was stopped (${g.from} – ${g.to}): ${g.count} message${g.count === 1 ? "" : "s"}${chats ? ` (${chats})` : ""}.${g.unavailable ? " The source no longer has the entire interval, so this is a partial count." : ""} Read them with your own tools only if this routine's brief needs it.`;
 }
 
 /**
@@ -2555,6 +2557,7 @@ async function resumeFromStop(
   }
   const chats: Record<string, number> = {};
   let count = 0;
+  let unavailable = false;
   const seenAdd: string[] = [];
   const edits = { ...p.editMark };
   const counted = new Set<string>();
@@ -2574,7 +2577,7 @@ async function resumeFromStop(
     if (!active()) return { status: "skipped", note: "stopped during resume" };
     let read: SourceRead;
     try {
-      const state = { ...readerState(rt, slug, p), seen };
+      const state = { ...readerState(rt, slug, p), seen, rebaseGap: true as const };
       read = streaming.has(rt)
         ? await readSharedSource(rt, { source: s, state }, sharedSubscriptions(rt), now, io)
         : await readSource(s, { ...state, freshGmail: true }, now, io.sql, io.gws);
@@ -2589,6 +2592,9 @@ async function resumeFromStop(
       rt.bb.log.warn(`probe ${slug}/${p.id}: resume read failed: ${errMessage(err)}`);
       return { status: "failed", note: "resume read failed; tried again next check" };
     }
+    if (read.more)
+      return { status: "held", note: "Waiting for the complete source window before resuming" };
+    unavailable ||= !!read.retentionGap;
     Object.assign(head, mergeMarks(head, read.max));
     Object.assign(edits, read.editMax);
     read.fresh.forEach(countItem);
@@ -2607,7 +2613,13 @@ async function resumeFromStop(
   p.dirty = false;
   p.pokedAt = null;
   p.pokeKeys = [];
-  p.gap = { from: stop.since, to: iso(now), count, chats };
+  p.gap = {
+    from: stop.since,
+    to: iso(now),
+    count,
+    chats,
+    ...(unavailable ? { unavailable: true } : {}),
+  };
   p.stop = null;
   p.updatedAt = iso(now);
   p.last = { ...(p.last ?? {}), checkAt: iso(now), checkWhy: "clock" };

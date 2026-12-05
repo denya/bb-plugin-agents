@@ -164,3 +164,30 @@ test("Inbox journal restores source references without copying message text", as
   expect(raw).toContain("inbox:test-forms|first");
   expect(raw).not.toContain(firstText);
 });
+
+test("an unread retention gap holds the subscriber until the boundary is confirmed", async () => {
+  const { rt, root } = await fakeRuntime({});
+  inboxRoot.path = root;
+  const subscription: ReaderSubscription = {
+    source: { kind: "inbox", name: "gap-forms" },
+    state: base(),
+  };
+  const io = { sql: sqliteJson, gws: noGws };
+  await pushInbox(
+    root,
+    "gap-forms",
+    JSON.stringify({ key: "first", text: "Fixture message." }),
+    T0,
+  );
+  await readSharedSource(rt, subscription, [subscription], T0, io);
+  const later = T0 + 8 * 86400_000;
+  await expect(readSharedSource(rt, subscription, [subscription], later, io)).rejects.toThrow(
+    "retention gap",
+  );
+  const confirmed: ReaderSubscription = { ...subscription, state: { ...base(), rebaseGap: true } };
+  expect(await readSharedSource(rt, confirmed, [confirmed], later, io)).toMatchObject({
+    retentionGap: true,
+    fresh: [],
+    max: { "inbox:gap-forms": String(T0) },
+  });
+});
