@@ -150,6 +150,7 @@ import {
   newestSystemError,
   parseEnvelope,
   reduceTurns,
+  requestOrigin,
   runningTurn,
   solicitedTurn,
   splitResultDetails,
@@ -165,6 +166,7 @@ import type {
   ModelPick,
   NeedsYou,
   NewEntry,
+  NoticeEntry,
   QuestionSettled,
   RecoveryCause,
   Settings,
@@ -208,6 +210,7 @@ export const USER_QUOTE_LINE =
 
 export type Sdk = BbPluginApi["sdk"];
 type ThreadDto = Awaited<ReturnType<Sdk["threads"]["get"]>>;
+type DeskRead = ThreadDto | "busy" | "missing" | "unknown" | "waiting";
 /** A row older than this in BB's queue of an idle desk is stranded. */
 export const STRANDED_MS = 20_000;
 /** A background desk turn with no new event this long is dead. */
@@ -1038,7 +1041,7 @@ export class Runtime {
         order: "desc",
         limit: "1",
       })) as unknown as EventRowLike[];
-      return rows[0]?.seq ?? null;
+      return rows[0]?.seq ?? 0;
     } catch {
       return null;
     }
@@ -1268,7 +1271,8 @@ export class Runtime {
         replyTo: replyToRef,
         ...(quoted && quote ? { replyEntry: quoted.id, quote } : {}),
         attachments,
-        delivery: "pending",
+        delivery: "queued",
+        held: true,
         queuedMessageId: null,
         messageSequence: null,
         intentSeq: null,
@@ -1281,15 +1285,8 @@ export class Runtime {
       const entry = added as UserEntry;
       this.signal(slug, "user");
       const wait = !input.text.trim() && attachments.length ? this.holdFilesMs : this.holdMs;
-      if (input.sender.kind === "user" && wait > 0) {
-        await this.store.patch(slug, entry.id, {
-          delivery: "queued",
-          held: true,
-          queuedMessageId: null,
-        });
-        this.signal(slug, "delivery");
-        this.holdFor(slug, wait);
-      } else await this.dispatchEntry(slug, entry, true);
+      if (input.sender.kind === "user" && wait > 0) this.holdFor(slug, wait);
+      else await this.dispatchEntry(slug, entry);
       return this.store.entry(slug, entry.id) as UserEntry;
     });
   }
@@ -1300,7 +1297,14 @@ export class Runtime {
       if (entry?.kind !== "user") throw new Error("No such message.");
       if (entry.delivery !== "failed") return entry;
       await this.ensureContext();
-      await this.dispatchEntry(slug, entry, true);
+      await this.store.patch(slug, entry.id, {
+        delivery: "queued",
+        held: true,
+        queuedMessageId: null,
+        deskLookupSince: null,
+        turnWith: null,
+      });
+      await this.dispatchEntry(slug, this.store.entry(slug, entry.id) as UserEntry);
       return this.store.entry(slug, entry.id) as UserEntry;
     });
   }
@@ -1317,27 +1321,59 @@ export class Runtime {
   private async dispatchEntry(
     slug: string,
     entry: UserEntry,
-    checkBusy: boolean,
+    read?: DeskRead,
     /** Held messages of the user right after `entry`, sent with it as one turn. */
-    extras: readonly UserEntry[] = [],
+    extras = this.savedRunExtras(slug, entry),
   ): Promise<void> {
     const fd = this.store.require(slug).agent.frontDesk;
     // AGT-260: the start does not wait for BB's provider list; a send does.
     if (!this.settings.frontDeskProvider.trim() || this.deskError) await this.refreshDesk();
-    // Busy also means a front-desk spawn still in doubt: a second spawn now
-    // could leave two front desks if the first one did start.
-    if (checkBusy && (await this.frontDeskBusy(slug))) {
+    const desk = read ?? (await this.readDesk(slug));
+    const thread = typeof desk === "object" ? desk : null;
+    const want = this.deskModel(slug, entry.pick ?? null);
+    const switchDesk =
+      fd.threadId &&
+      (desk === "missing" || (thread?.providerId && thread.providerId !== want.provider));
+    if (switchDesk) {
+      // A reload between saving the new generation and sending still sees this outbox row.
       await this.store.patch(slug, entry.id, {
         delivery: "queued",
         held: true,
         queuedMessageId: null,
+        turnWith: extras.length ? extras.map((x) => x.id) : null,
+      });
+    }
+    const waitingOnDelivery =
+      switchDesk && thread && !(await this.reconcileDeskBeforeSwitch(slug, thread));
+    const intentSeq =
+      thread && !switchDesk && thread.providerId ? await this.newestSeq(thread.id) : null;
+    const unknown =
+      desk === "unknown" ||
+      (thread !== null && (!thread.providerId || (!switchDesk && intentSeq === null))) ||
+      waitingOnDelivery;
+    if (desk === "busy" || desk === "waiting" || unknown) {
+      const lookupSince = entry.deskLookupSince ?? nowIso();
+      const expired = unknown && Date.now() - Date.parse(lookupSince) >= DESK_START_MS;
+      await this.store.patch(slug, entry.id, {
+        delivery: expired ? "failed" : "queued",
+        held: !expired,
+        queuedMessageId: null,
+        deskLookupSince: unknown ? lookupSince : null,
       });
       this.signal(slug, "delivery");
-      if (entry.sender.kind === "user") await this.preemptForUser(slug);
-      else this.armDigestNudge();
+      if (expired) return;
+      if (unknown && !this.timers.has("deskLookup", slug)) {
+        this.timers.set("deskLookup", slug, 15_000, () =>
+          this.queue(slug, () => this.drainOutbox(slug, false)),
+        );
+      } else if (desk === "busy" && entry.sender.kind === "user") await this.preemptForUser(slug);
+      else if (desk === "busy") this.armDigestNudge();
       return;
     }
-    await this.switchDeskIfNeeded(slug, entry.pick ?? null);
+    if (switchDesk) {
+      await this.switchDeskIfNeeded(slug, want.provider, thread?.providerId ?? null);
+      if (desk === "missing") await this.reconcileSends(slug);
+    }
     if (fd.threadId) await this.resetIfDirty(slug);
     // AGT-295: a digest of several agents' returns is data: the turn carries no
     // one's approval, whoever sent the first line.
@@ -1378,19 +1414,31 @@ export class Runtime {
           text: `<agents-key>${x.clientKey}</agents-key>`,
         });
     const threadId = fd.threadId;
-    const intentSeq = threadId ? await this.newestSeq(threadId) : null;
+    const sentAt = nowIso();
     await this.store.patch(slug, entry.id, {
       delivery: "pending",
       held: false,
       queuedMessageId: null,
+      messageSequence: null,
       intentSeq,
       stateRange: built.stateRange,
       historyFor: built.historyFor,
       tasksHash: built.tasksHash,
       // The messages that share this turn (lib/turnRun.ts); null on a turn of its own.
       turnWith: extras.length ? extras.map((x) => x.id) : null,
-      sentAt: nowIso(),
+      sentAt,
+      strandedRowId: null,
+      deskLookupSince: null,
     });
+    for (const x of extras)
+      await this.store.patch(slug, x.id, {
+        delivery: "pending",
+        held: false,
+        queuedMessageId: null,
+        messageSequence: null,
+        sentAt,
+        intentSeq,
+      });
     // A question about where to route lasts the user's next two messages.
     agePendingRoute(this, slug, entry);
     // THREAD-ASK S1: only the next message of the user can say yes to a question.
@@ -1399,8 +1447,8 @@ export class Runtime {
     // AGT-260: a turn the user waits on that never starts says so in the chat.
     if (entry.sender.kind === "user") this.armDeskWatch(slug);
     const fresh = this.store.entry(slug, entry.id) as UserEntry;
-    if (!threadId) await this.spawnFrontDesk(slug, fresh, built.items);
-    else await this.sendNow(slug, fresh, built.items);
+    if (!threadId) await this.spawnFrontDesk(slug, fresh, built.items, want);
+    else await this.sendNow(slug, fresh, built.items, want);
     // The merged messages share the turn: they show the same delivery.
     const after = this.store.entry(slug, entry.id) as UserEntry;
     for (const x of extras)
@@ -1421,31 +1469,42 @@ export class Runtime {
     this.timers.set("hold", slug, ms, () => this.queue(slug, () => this.drainOutbox(slug)));
   }
 
+  private savedRunExtras(slug: string, entry: UserEntry): UserEntry[] {
+    if (!digestable(entry)) return runOf(this, slug, entry).slice(1);
+    // A digest can span several agents. Every dispatch applies the digest's taint again.
+    return (entry.turnWith ?? [])
+      .map((id) => this.store.entry(slug, id))
+      .filter((e): e is UserEntry => e?.kind === "user" && digestable(e));
+  }
+
   /** The user's held messages right after `first`, up to the next other sender or wake. */
   private heldRun(slug: string, first: UserEntry): UserEntry[] {
+    const entries = this.store.view(slug);
+    const grouped = this.groupedOutboxMembers(entries);
     // AGT-295 §3.11: other agents' answers and results held while the desk was
     // busy go as one turn. Requests, returned requests, questions and verdicts
     // keep a turn of their own: the desk's reply goes to one asker.
     if (digestable(first))
-      return this.store
-        .view(slug)
-        .filter(
-          (e): e is UserEntry =>
-            e.kind === "user" &&
-            e.id !== first.id &&
-            e.held === true &&
-            e.delivery === "queued" &&
-            digestable(e),
-        );
+      return entries.filter(
+        (e): e is UserEntry =>
+          e.kind === "user" &&
+          e.id !== first.id &&
+          !e.turnWith?.length &&
+          !grouped.has(e.id) &&
+          e.held === true &&
+          e.delivery === "queued" &&
+          digestable(e),
+      );
     if (first.sender.kind !== "user") return [];
     const out: UserEntry[] = [];
     let after = false;
-    for (const e of this.store.view(slug)) {
+    for (const e of entries) {
       if (e.id === first.id) {
         after = true;
         continue;
       }
       if (!after || e.kind !== "user") continue;
+      if (e.turnWith?.length || grouped.has(e.id)) break;
       if (e.sender.kind !== "user" || e.held !== true || e.delivery !== "queued") break;
       // A reply to something, or another model: the turn carries one reply
       // target and one pick (the first message's), so this one gets its own turn.
@@ -1550,47 +1609,18 @@ export class Runtime {
   }
 
   /** Puts an ACP desk's own session mode back to auto before a send (desks made before 0.2.79). */
-  private async syncDeskMode(slug: string): Promise<void> {
-    const fd = this.store.require(slug).agent.frontDesk;
-    const provider = this.deskProvider(slug);
-    if (!fd.threadId || !provider.startsWith("acp-")) return;
-    const want = this.threadModel(slug, fd.turnPick);
-    await syncSessionMode(this, fd.threadId, provider, want.model, "auto").catch(() => undefined);
-  }
-
-  /** The provider the front-desk thread runs on (old records: the settings provider). */
-  deskProvider(slug: string): string {
-    return this.store.require(slug).agent.frontDesk.provider || this.settings.frontDeskProvider;
+  private async syncDeskMode(threadId: string, provider: string, model?: string): Promise<void> {
+    if (!provider.startsWith("acp-")) return;
+    await syncSessionMode(this, threadId, provider, model, "auto").catch(() => undefined);
   }
 
   /**
-   * A send to the running thread: the model resolved for the turn when it is
-   * on the thread's provider, else the agent's own model when that is, else
-   * the thread keeps its model (a wake never moves the session).
+   * BB cannot change the provider of an existing thread. Start a new generation
+   * while keeping the old thread and its child work available.
    */
-  private threadModel(
-    slug: string,
-    pick: ModelPick | null,
-  ): { model: string | undefined; reasoning: string | undefined } {
-    const on = this.deskProvider(slug);
-    for (const want of [this.deskModel(slug, pick), this.agentModel(slug)])
-      if (want.provider === on) return { model: want.model, reasoning: want.reasoning };
-    return { model: undefined, reasoning: undefined };
-  }
-
-  /**
-   * The provider chosen for this turn differs from the front desk's: BB
-   * cannot change a thread's provider, so the session is dropped and the
-   * message starts a new one on the chosen provider (history included, as
-   * after a reset). The old thread stays as it is (hidden): running workers
-   * are its children. Inside the queue, with the front desk idle.
-   */
-  private async switchDeskIfNeeded(slug: string, pick: ModelPick | null): Promise<void> {
+  private async switchDeskIfNeeded(slug: string, want: string, was: string | null): Promise<void> {
     const fd = this.store.require(slug).agent.frontDesk;
-    if (!fd.threadId) return;
-    const want = this.deskModel(slug, pick).provider;
-    const was = this.deskProvider(slug);
-    if (want === was) return;
+    if (!fd.threadId || want === was) return;
     const old = fd.threadId;
     this.dropFrontDesk(slug);
     // AGT-51: remembered, so archiving the agent archives it too.
@@ -1648,13 +1678,17 @@ export class Runtime {
     }
   }
 
-  private async sendNow(slug: string, entry: UserEntry, items: TextItem[]): Promise<void> {
+  private async sendNow(
+    slug: string,
+    entry: UserEntry,
+    items: TextItem[],
+    desk: ReturnType<Runtime["deskModel"]>,
+  ): Promise<void> {
     const fd = this.store.require(slug).agent.frontDesk;
     const threadId = fd.threadId as string;
     this.awaiting.set(slug, Date.now());
     try {
-      await this.syncDeskMode(slug);
-      const desk = this.threadModel(slug, fd.turnPick);
+      await this.syncDeskMode(threadId, desk.provider, desk.model);
       const result = await this.sdk.threads.send({
         threadId,
         mode: "queue-if-active",
@@ -1681,11 +1715,6 @@ export class Runtime {
       const status = httpStatus(err);
       const definite = status !== null && status >= 400 && status < 500;
       this.bb.log.warn(`front-desk send failed (${status ?? "no status"}): ${errMessage(err)}`);
-      if (status === 404) {
-        // The front desk is gone: forget it so the next send spawns a new one.
-        this.dropFrontDesk(slug);
-        await this.store.saveAgent(slug);
-      }
       await this.store.patch(slug, entry.id, {
         delivery: definite ? "failed" : "uncertain",
         held: false,
@@ -1712,84 +1741,154 @@ export class Runtime {
    * A front-desk turn is in flight, queued in BB, or the thread is not idle;
    * with no front desk yet, its spawn is still in doubt.
    */
-  private async frontDeskBusy(slug: string, trustAwaiting = true): Promise<boolean> {
+  private async readDesk(slug: string, trustAwaiting = true): Promise<DeskRead> {
     const fd = this.store.require(slug).agent.frontDesk;
-    if (!fd.threadId) return this.spawnInDoubt(slug);
-    const since = this.awaiting.get(slug);
-    // Reconcile passes trustAwaiting=false: BB's own status decides, so a
-    // missed thread.idle cannot stall the outbox.
-    if (trustAwaiting && since !== undefined && Date.now() - since < 15 * 60_000) return true;
-    if (this.working.has(slug)) return true;
-    try {
-      const thread = await this.sdk.threads.get({ threadId: fd.threadId });
-      if (thread.status !== "idle" && thread.status !== "error") return true;
-      // A row left in BB's queue on an idle desk (a stop or a crash parked it)
-      // waits for a turn that never comes: it is sent or dropped, never waited on.
-      if (thread.queuedMessageCount > 0 && (await this.flushStranded(slug, fd.threadId)))
-        return true;
-    } catch {
-      return false;
+    if (!fd.threadId && fd.spawnTicket && !this.spawnInDoubt(slug)) {
+      await this.settleSpawnTicket(slug);
+      if (fd.threadId) await this.processThread(slug, fd.threadId);
+      await this.reconcileSends(slug);
     }
+    const threadId = fd.threadId;
+    if (!threadId) return fd.spawnTicket ? "busy" : "missing";
+    const since = this.awaiting.get(slug);
+    // Reconcile trusts BB's status, so a missed thread.idle cannot stall the outbox.
+    if (trustAwaiting && since !== undefined && Date.now() - since < 15 * 60_000) return "busy";
+    if (this.working.has(slug)) return "busy";
+    let thread: ThreadDto;
+    try {
+      thread = await this.sdk.threads.get({ threadId });
+    } catch (err) {
+      return httpStatus(err) === 404 ? "missing" : "unknown";
+    }
+    if (thread.id !== threadId || fd.threadId !== threadId) return "unknown";
+    if (thread.archivedAt || thread.deletedAt) return "missing";
+    if (thread.providerId && thread.providerId !== fd.provider) {
+      fd.provider = thread.providerId;
+      await this.store.saveAgent(slug);
+    }
+    if (thread.status !== "idle" && thread.status !== "error") return "busy";
+    if (!thread.providerId) return "unknown";
+    if (
+      (thread.queuedMessageCount > 0 || this.strandedEntries(slug).length > 0) &&
+      (await this.flushStranded(slug, thread))
+    )
+      return "waiting";
     this.awaiting.delete(slug);
-    return false;
+    return thread;
   }
 
-  /**
-   * Rows in BB's queue of an idle front desk, older than STRANDED_MS: the
-   * user's own message is sent now; a wake or another agent's message is
-   * dropped (its result is already in the chat). Returns true while the desk
-   * is still busy (a row was sent, or a row is too young to judge). Inside the queue.
-   */
-  private async flushStranded(slug: string, threadId: string): Promise<boolean> {
-    const rows = await this.sdk.threads.queuedMessages
-      .list({ threadId })
-      .catch(() => null as QueuedRow[] | null);
+  private strandedEntries(slug: string): UserEntry[] {
+    return this.store
+      .view(slug)
+      .filter((e): e is UserEntry => e.kind === "user" && !!e.strandedRowId);
+  }
+
+  /** An idle BB queue may have inputs parked after a stop or provider failure. */
+  private async flushStranded(slug: string, thread: ThreadDto): Promise<boolean> {
+    const threadId = thread.id;
+    const rows = await this.queuedRows(threadId);
     if (!rows) return true;
+    const recovering = new Map(this.strandedEntries(slug).map((e) => [e.strandedRowId, e]));
     let busy = false;
+    let revisit = false;
     for (const row of rows) {
-      // AGT-297: judged by updatedAt, else createdAt; a row with neither waits a tick.
-      const r = row as { updatedAt?: unknown; createdAt?: unknown };
-      const upd = Number(r.updatedAt ?? 0);
-      const made =
-        typeof r.createdAt === "string" ? Date.parse(r.createdAt) : Number(r.createdAt ?? 0);
-      const at =
-        Number.isFinite(upd) && upd > 0 ? upd : Number.isFinite(made) && made > 0 ? made : 0;
-      if (!at || Date.now() - at < STRANDED_MS) {
+      const updated = Number(row.updatedAt);
+      const created = new Date(row.createdAt).getTime();
+      const at = updated > 0 ? updated : created;
+      if (
+        !at ||
+        Date.now() - at < STRANDED_MS ||
+        row.state === "claimed" ||
+        row.state === "scheduled"
+      ) {
         busy = true;
         continue;
       }
-      const { user, wake } = this.findByQueued(slug, row);
-      // AGT-297: a row the plugin did not write (typed into the desk thread in BB)
-      // is the user's own: sent, never dropped.
-      if (!user && !wake) {
-        this.bb.log.warn(`${slug}: a stranded queued row the plugin did not write is sent now`);
+
+      // BB's origin or a saved queue id proves ownership. Text alone can come
+      // from someone typing directly into the BB thread.
+      const found = this.findByQueued(slug, row);
+      const user = recovering.get(row.id) ?? found.user;
+      const wake = found.wake;
+      if (!user && !wake && row.originPluginId === this.bb.pluginId) {
+        busy = true;
+        continue;
+      }
+      const want = user ? this.deskModel(slug, user.pick ?? null) : null;
+      const compatible =
+        want?.provider === thread.providerId &&
+        want?.model === row.model &&
+        (!want.reasoning || want.reasoning === row.reasoningLevel);
+      if ((!user && !wake) || (user && compatible && !user.strandedRowId)) {
         await this.sdk.threads.queuedMessages
           .send({ threadId, queuedMessageId: row.id, mode: "auto" })
           .catch((err: unknown) => this.bb.log.warn(`stranded send: ${errMessage(err)}`));
         busy = true;
         continue;
       }
-      if (user && user.sender.kind === "user") {
-        this.bb.log.warn(`${slug}: a stranded queued message of the user is sent now`);
-        await this.sdk.threads.queuedMessages
-          .send({ threadId, queuedMessageId: row.id, mode: "auto" })
-          .catch((err: unknown) => this.bb.log.warn(`stranded send: ${errMessage(err)}`));
-        busy = true;
-        continue;
+
+      if (user && !user.strandedRowId) {
+        // Persist the handoff before cancelling BB's copy, so reloads can
+        // distinguish a cancellation for migration from a discarded message.
+        await this.store.patch(slug, user.id, { strandedRowId: row.id });
       }
-      this.bb.log.warn(`${slug}: a stranded queued ${wake ? "wake" : "message"} is dropped`);
-      await this.sdk.threads.queuedMessages
+      const deleted = await this.sdk.threads.queuedMessages
         .delete({ threadId, queuedMessageId: row.id })
-        .catch((err: unknown) => this.bb.log.warn(`stranded delete: ${errMessage(err)}`));
-      const t = user ? this.userTracker(slug, user) : wake ? this.wakeTracker(slug, wake) : null;
-      if (t && t.delivery !== "sent") {
-        await t.lost(`${row.id}:stranded`, false, true);
-        if (t.isTurn(this.store.require(slug).agent.frontDesk.turnEntryId ?? ""))
-          await this.endTurn(slug);
-        await t.done();
-      }
+        .then(
+          () => true,
+          () => false,
+        );
+      if (user) {
+        recovering.delete(row.id);
+        revisit = true;
+        if (deleted) await this.finishStranded(slug, threadId, user);
+        busy = true;
+      } else if (wake && deleted) {
+        const tracker = this.wakeTracker(slug, wake);
+        if (tracker.delivery !== "sent") {
+          await tracker.lost(`${row.id}:stranded`, true, true);
+          await tracker.done();
+        }
+      } else busy = true;
+    }
+    for (const [rowId, user] of recovering) {
+      if (rows.some((row) => row.id === rowId)) continue;
+      await this.finishStranded(slug, threadId, user);
+      revisit = true;
+      busy = true;
+    }
+    if (revisit) {
+      this.timers.set("stranded", slug, this.strandedEntries(slug).length ? 15_000 : 0, () =>
+        this.queue(slug, () => this.drainOutbox(slug, false)),
+      );
     }
     return busy;
+  }
+
+  /** BB may have taken the input while cancellation was in flight. */
+  private async finishStranded(slug: string, threadId: string, user: UserEntry): Promise<void> {
+    const current = await this.sdk.threads.get({ threadId }).catch(() => null);
+    if (current?.status !== "idle" && current?.status !== "error") return;
+    const seq = await this.findDispatched(
+      threadId,
+      user.clientKey,
+      user.intentSeq ?? 0,
+      true,
+    ).catch(() => undefined);
+    if (seq === undefined) return;
+    if (seq !== null) await this.applyDelivery(slug, user);
+    const group = this.savedRunExtras(slug, user);
+    for (const e of [...group, user])
+      await this.store.patch(slug, e.id, {
+        delivery: seq === null ? "queued" : "sent",
+        held: seq === null && e.id === user.id,
+        queuedMessageId: null,
+        messageSequence: seq,
+        strandedRowId: null,
+      });
+    const fd = this.store.require(slug).agent.frontDesk;
+    if (fd.turnEntryId === user.id) await this.endTurn(slug);
+    this.signal(slug, "delivery");
   }
 
   /**
@@ -1866,31 +1965,35 @@ export class Runtime {
     return true;
   }
 
+  /** Members of a persisted group wait for their own leading entry. */
+  private groupedOutboxMembers(entries: ReturnType<Store["view"]>): Set<string> {
+    return new Set(
+      entries.flatMap((e) =>
+        e.kind === "user" && (e.held || e.strandedRowId) ? (e.turnWith ?? []) : [],
+      ),
+    );
+  }
+
   /** Oldest held message or wake of an agent, in arrival order. */
   private nextHeld(slug: string): { entry?: UserEntry; wake?: Task } | null {
-    const user = this.store
-      .view(slug)
-      .find((e): e is UserEntry => e.kind === "user" && e.held === true && e.delivery === "queued");
+    const entries = this.store.view(slug);
+    const grouped = this.groupedOutboxMembers(entries);
+    const held = entries.filter(
+      (e): e is UserEntry =>
+        e.kind === "user" && e.held === true && e.delivery === "queued" && !grouped.has(e.id),
+    );
+    // The user's own messages go before wakes and other agents' messages.
+    const mine = held.find((e) => e.sender.kind === "user");
+    if (mine) return { entry: mine };
+    const user = held[0];
     const wake = this.store
       .require(slug)
       .tasks.tasks.filter((t) => t.wakeDelivery?.held)
       .sort((a, b) =>
         (a.wakeDelivery?.heldAt ?? "").localeCompare(b.wakeDelivery?.heldAt ?? ""),
       )[0];
-    if (!user && !wake) return null;
-    // The user's own messages go before wakes and other agents' messages.
-    const mine = this.store
-      .view(slug)
-      .find(
-        (e): e is UserEntry =>
-          e.kind === "user" &&
-          e.sender.kind === "user" &&
-          e.held === true &&
-          e.delivery === "queued",
-      );
-    if (mine) return { entry: mine };
-    if (user && wake && (wake.wakeDelivery?.heldAt ?? "") < user.ts) return { wake };
-    return user ? { entry: user } : { wake: wake as Task };
+    if (wake && (!user || (wake.wakeDelivery?.heldAt ?? "") < user.ts)) return { wake };
+    return user ? { entry: user } : null;
   }
 
   /** Sends the next held item when the front desk is free. Inside the queue. */
@@ -1914,19 +2017,38 @@ export class Runtime {
       await this.wakeLost(slug, wd.key);
       next = this.nextHeld(slug);
     }
+    if (
+      !next &&
+      !this.store
+        .view(slug)
+        .some(
+          (e) =>
+            e.kind === "user" &&
+            !e.held &&
+            e.delivery === "queued" &&
+            (e.strandedRowId || e.queuedMessageId),
+        )
+    )
+      return;
+    const desk = await this.readDesk(slug, trustAwaiting);
+    next = this.nextHeld(slug);
     if (!next) return;
-    if (await this.frontDeskBusy(slug, trustAwaiting)) {
-      if (next.entry?.sender.kind === "user") await this.preemptForUser(slug);
+    if (desk === "busy" || desk === "waiting") {
+      if (desk === "busy" && next.entry?.sender.kind === "user") await this.preemptForUser(slug);
       return;
     }
     if (next.wake) {
-      await this.sendWake(slug, next.wake);
+      await this.sendWake(slug, next.wake, undefined, desk);
       return;
     }
     // The user may still be adding to it: the wait's end drains it.
     if (this.timers.has("hold", slug)) return;
     const entry = next.entry as UserEntry;
-    await this.dispatchEntry(slug, entry, false, this.heldRun(slug, entry));
+    const extras =
+      entry.turnWith || entry.retryNoticeIds?.length
+        ? this.savedRunExtras(slug, entry)
+        : this.heldRun(slug, entry);
+    await this.dispatchEntry(slug, entry, desk, extras);
   }
 
   /** AGT-260: checks the user's running desk turn once the start window is over. */
@@ -2000,6 +2122,7 @@ export class Runtime {
     const fd = this.store.require(slug).agent.frontDesk;
     if (fd.threadId) this.roles.delete(fd.threadId);
     fd.threadId = null;
+    fd.provider = null;
     fd.generation += 1;
     fd.baselineTokens = null;
     fd.turnsSinceReset = 0;
@@ -2011,16 +2134,19 @@ export class Runtime {
     this.awaiting.delete(slug);
   }
 
-  private async spawnFrontDesk(slug: string, entry: UserEntry, items: TextItem[]): Promise<void> {
+  private async spawnFrontDesk(
+    slug: string,
+    entry: UserEntry,
+    items: TextItem[],
+    desk: ReturnType<Runtime["deskModel"]>,
+  ): Promise<void> {
     await this.ensureContext();
     const record = this.store.require(slug);
     const fd = record.agent.frontDesk;
     const ticket = newTicket();
-    const desk = this.deskModel(slug, entry.pick ?? null);
     fd.spawnTicket = ticket;
     fd.spawnTicketAt = nowIso();
-    // Saved with the ticket: a thread found by it later runs on this provider.
-    fd.provider = desk.provider;
+    fd.provider = null;
     await this.store.saveAgent(slug);
     this.roles.addTicket(ticket, { slug, role: "front-desk", ref: null });
     await this.rebuildSeed(slug);
@@ -2053,7 +2179,7 @@ export class Runtime {
         input: items,
       });
       // Synchronous: the thread's events find their desk; then the file, before any other await.
-      this.attachFrontDesk(slug, thread.id);
+      this.attachFrontDesk(slug, thread.id, thread.providerId ?? null);
       await settleAccessFolder(this, slug, thread.id, accessPlan);
       this.metric(slug, { kind: "start", role: "front-desk" });
       this.awaiting.set(slug, Date.now());
@@ -2064,7 +2190,7 @@ export class Runtime {
       this.bb.log.warn(`front-desk spawn failed: ${errMessage(err)}`);
       const found = await this.findOwnThreadByTicket(ticket);
       if (found) {
-        this.attachFrontDesk(slug, found);
+        await this.attachRecoveredDesk(slug, found);
         await this.store.saveAgent(slug);
         return;
       }
@@ -2102,9 +2228,12 @@ export class Runtime {
     // Reloaded while the lookup ran: the new instance owns the files now.
     if (this.disposed) return;
     if (found) {
-      this.attachFrontDesk(slug, found);
+      await this.attachRecoveredDesk(slug, found);
       notes.push("attached the front desk found by its ticket");
-    } else if (Date.now() - Date.parse(fd.spawnTicketAt ?? nowIso()) > SPAWN_TICKET_MS) {
+    } else if (
+      found === null &&
+      Date.now() - Date.parse(fd.spawnTicketAt ?? nowIso()) > SPAWN_TICKET_MS
+    ) {
       this.roles.dropTicket(fd.spawnTicket);
       fd.spawnTicket = null;
       fd.spawnTicketAt = null;
@@ -2149,11 +2278,18 @@ export class Runtime {
     this.signal(slug, "reconcile");
   }
 
-  private attachFrontDesk(slug: string, threadId: string): void {
+  private async attachRecoveredDesk(slug: string, threadId: string): Promise<void> {
+    const thread = await this.sdk.threads.get({ threadId }).catch(() => null);
+    if (!this.disposed)
+      this.attachFrontDesk(slug, threadId, thread?.id === threadId ? thread.providerId : null);
+  }
+
+  private attachFrontDesk(slug: string, threadId: string, provider: string | null): void {
     const fd = this.store.require(slug).agent.frontDesk;
     this.timers.clear("spawnCheck", slug);
     if (fd.spawnTicket) this.roles.dropTicket(fd.spawnTicket);
     fd.threadId = threadId;
+    fd.provider = provider;
     fd.spawnTicket = null;
     fd.spawnTicketAt = null;
     fd.eventCursor = 0;
@@ -2185,96 +2321,171 @@ export class Runtime {
     return out;
   }
 
-  async findOwnThreadByTicket(ticket: string): Promise<string | null> {
+  async findOwnThreadByTicket(ticket: string): Promise<string | null | undefined> {
     try {
       const hit = (await this.ownThreadMetadata()).find((m) => m.metadata.ticket === ticket);
       return hit?.threadId ?? null;
     } catch (err) {
       this.bb.log.warn(`ticket search failed: ${errMessage(err)}`);
-      return null;
+      return undefined;
     }
   }
 
-  /**
-   * Notice "Retry". BB's threads.retry replays the failed
-   * turn with its recorded model, so a model fixed in settings since then
-   * would fail again; in that case the last message is sent again instead.
-   */
+  private async retryOwner(
+    slug: string,
+    notice: NoticeEntry,
+    member: UserEntry,
+  ): Promise<UserEntry> {
+    const candidates = this.store
+      .view(slug)
+      .filter((e): e is UserEntry => e.kind === "user" && !!e.turnWith?.includes(member.id));
+    if (!candidates.length) return member;
+
+    // Legacy spawn could leave the leader without a sequence. Use the failed
+    // turn's request to distinguish that group from a later solo dispatch.
+    const [, threadId, turnId, failedAt] =
+      /^([^:]+):([^:]+):(?:failed:(\d+)|mixed|unanswered)$/.exec(notice.eventKey ?? "") ?? [];
+    const agent = this.store.require(slug).agent;
+    if (
+      threadId &&
+      turnId &&
+      (agent.frontDesk.threadId === threadId || agent.retiredDesks?.includes(threadId))
+    ) {
+      const rows = await this.listEvents(
+        threadId,
+        member.intentSeq ?? 0,
+        ["client/turn/requested", "turn/started", "turn/completed"],
+        20_000,
+      ).catch((err: unknown) => {
+        if (httpStatus(err) === 404) return [];
+        throw err;
+      });
+      // Some providers reuse a turn ID after Retry.
+      const priorEnd = failedAt
+        ? rows
+            .map((r) =>
+              r.type === "turn/completed" && r.scope?.turnId === turnId && r.seq < Number(failedAt)
+                ? r.seq
+                : 0,
+            )
+            .reduce((latest, seq) => Math.max(latest, seq), 0)
+        : 0;
+      const attempt = rows.filter(
+        (r) => r.seq > priorEnd && (!failedAt || r.seq <= Number(failedAt)),
+      );
+      const keys = turnRequests(attempt, turnId)
+        .reverse()
+        .filter((r) => requestOrigin(r) === this.bb.pluginId)
+        .map((r) => correlationKeysOf(((r.data ?? {}) as { input?: unknown[] }).input ?? []))
+        .find((keys) => keys.includes(member.clientKey));
+      if (keys) return candidates.find((e) => keys.includes(e.clientKey)) ?? member;
+    }
+
+    return (
+      candidates.find(
+        (e) =>
+          (e.queuedMessageId !== null && e.queuedMessageId === member.queuedMessageId) ||
+          (e.messageSequence !== null &&
+            e.messageSequence === member.messageSequence &&
+            e.intentSeq === member.intentSeq &&
+            (!member.sentAt || e.sentAt === member.sentAt)),
+      ) ?? member
+    );
+  }
+
+  /** Retry named input through the outbox. BB's retry endpoint cannot name a turn. */
   async retryFrontDesk(slug: string, noticeId?: string): Promise<void> {
     await this.store.run(slug, async () => {
       const fd = this.store.require(slug).agent.frontDesk;
-      // AGT-260: a session that never started or went quiet is stopped and
-      // left; the message goes again to a fresh one.
-      const stuck = noticeId ? this.store.entry(slug, noticeId) : undefined;
-      if (
-        stuck?.kind === "notice" &&
-        stuck.deskStuck &&
-        stuck.retryEntry &&
-        // The session it was about is still the one running that message (or none).
-        (fd.turnEntryId === null || fd.turnEntryId === stuck.retryEntry)
-      ) {
-        const msg = this.store.entry(slug, stuck.retryEntry);
-        if (msg?.kind !== "user") throw new Error("That message is gone.");
-        const old = fd.threadId;
-        if (old) {
-          await this.sdk.threads.stop({ threadId: old }).catch(() => null);
-          const rows = await this.queuedRows(old);
-          if (rows) await this.deleteQueued(old, rows);
-        }
-        this.dropFrontDesk(slug);
-        fd.spawnTicket = null;
-        fd.spawnTicketAt = null;
+      const notice = noticeId
+        ? this.store.entry(slug, noticeId)
+        : this.store
+            .view(slug)
+            .reverse()
+            .find((e) => e.kind === "notice" && e.action === "retry-front-desk");
+      if (notice?.kind !== "notice" || notice.action !== "retry-front-desk" || !notice.retryEntry)
+        return;
+      const key = notice.retryEntry;
+      if (key.startsWith("wake:")) {
+        await this.wakeLost(slug, key);
+        return;
+      }
+      const member = this.store.entry(slug, key);
+      if (member?.kind !== "user" || member.held || (member.sentAt && member.sentAt > notice.ts))
+        return;
+      let entry = await this.retryOwner(slug, notice, member);
+      if (entry.held || entry.strandedRowId) return;
+      if (entry.retryNoticeIds?.includes(notice.id) || (entry.sentAt && entry.sentAt > notice.ts))
+        return;
+      const stalled = notice.deskStuck && fd.turnEntryId === entry.id ? fd.threadId : null;
+      if (!stalled && (entry.delivery === "pending" || entry.delivery === "uncertain")) {
+        await this.reconcileSends(slug);
+        const current = this.store.entry(slug, entry.id);
+        if (current?.kind !== "user") return;
+        entry = current;
+      }
+      if (!stalled && entry.delivery !== "sent" && entry.delivery !== "failed") return;
+
+      // A desk-watch Retry can stop its own stalled session when BB has no queued input.
+      if (stalled) {
+        const rows = await this.queuedRows(stalled);
+        if (rows?.length !== 0) return;
+        await this.sdk.threads.stop({ threadId: stalled });
+      }
+      await this.store.patch(slug, entry.id, {
+        delivery: "queued",
+        held: true,
+        queuedMessageId: null,
+        deskLookupSince: null,
+        retryNoticeIds: [...(entry.retryNoticeIds ?? []), notice.id],
+      });
+      this.signal(slug, "delivery");
+      if (stalled) {
+        await this.switchDeskIfNeeded(
+          slug,
+          this.deskModel(slug, entry.pick ?? null).provider,
+          null,
+        );
         await this.endTurn(slug);
-        await this.dispatchEntry(slug, msg, false);
-        return;
+      } else if (
+        notice.deskStuck &&
+        fd.threadId &&
+        notice.eventKey?.startsWith(`${fd.threadId}:`)
+      ) {
+        const thread = await this.readDesk(slug);
+        if (
+          typeof thread === "object" &&
+          thread.status === "error" &&
+          (await this.reconcileDeskBeforeSwitch(slug, thread))
+        )
+          await this.switchDeskIfNeeded(
+            slug,
+            this.deskModel(slug, entry.pick ?? null).provider,
+            null,
+          );
       }
-      if (!fd.threadId) throw new Error("The agent has no conversation yet.");
-      const threadId = fd.threadId;
-      const rows = await this.listEvents(threadId, 0, ["client/turn/requested"], 10_000);
-      const last = rows[rows.length - 1];
-      const lastModel = ((last?.data ?? {}) as { execution?: { model?: string } }).execution?.model;
-      // B-013 L1: the message the pressed notice is about, not just the last one.
-      const notice = noticeId ? this.store.entry(slug, noticeId) : undefined;
-      const named =
-        notice?.kind === "notice" && notice.retryEntry
-          ? this.store.entry(slug, notice.retryEntry)
-          : undefined;
-      const entry =
-        named?.kind === "user"
-          ? named
-          : [...this.store.view(slug)]
-              .reverse()
-              .find((e): e is UserEntry => e.kind === "user" && e.delivery !== "failed");
-      // Compare with the model resolved for that entry (pick › agent › settings).
-      const want = entry ? this.deskModel(slug, entry.pick ?? null) : null;
-      const same =
-        want !== null && want.provider === this.deskProvider(slug) && lastModel === want.model;
-      if (!lastModel || !entry || same) {
-        try {
-          await this.sdk.threads.retry({ threadId });
-          return;
-        } catch (err) {
-          // No failed turn (the turn ran but mixed in another
-          // thread's input and was not published): send the message again.
-          if (!entry || (httpStatus(err) !== 409 && !/no failed turn/i.test(errMessage(err))))
-            throw err;
-        }
-        await this.dispatchEntry(slug, entry, true);
-        return;
-      }
-      // Re-sent as a fresh delivery: dispatchEntry rebuilds the state range,
-      // history and table hash, so stateCursor moves by what this send carried.
-      await this.dispatchEntry(slug, entry, false);
+      const queued = this.store.entry(slug, entry.id) as UserEntry;
+      await this.dispatchEntry(slug, queued);
     });
   }
 
   // ----- wake ---------------------------------------------------
 
-  async sendWake(slug: string, task: Task, tag?: string): Promise<void> {
+  async sendWake(slug: string, task: Task, tag?: string, read?: DeskRead): Promise<void> {
     const fd = this.store.require(slug).agent.frontDesk;
     if (!fd.threadId) return;
-    const key = `wake:${task.ref}:${task.revision}${tag ? `:${tag}` : ""}`;
-    if (await this.frontDeskBusy(slug)) {
+    const key =
+      read === undefined
+        ? `wake:${task.ref}:${task.revision}${tag ? `:${tag}` : ""}`
+        : (task.wakeDelivery?.key ?? `wake:${task.ref}:${task.revision}`);
+    if (
+      task.wakeDelivery?.key === key &&
+      !task.wakeDelivery.held &&
+      (!task.needsYou || task.needsYou.wakeKey === key)
+    )
+      return;
+    const thread = read ?? (await this.readDesk(slug));
+    if (thread === "busy" || thread === "waiting") {
       task.wakeDelivery = {
         key,
         delivery: "pending",
@@ -2289,8 +2500,27 @@ export class Runtime {
       await this.store.saveTasks(slug);
       return;
     }
-    await this.resetIfDirty(slug);
     const pick = this.store.require(slug).agent.pick ?? null;
+    const provider = typeof thread === "object" ? thread.providerId : null;
+    const desk = this.deskModel(slug, pick);
+    const intentSeq = desk.provider === provider ? await this.newestSeq(fd.threadId) : null;
+    if (intentSeq === null) {
+      task.wakeDelivery = {
+        key,
+        delivery: "failed",
+        queuedMessageId: null,
+        stateRange: null,
+        historyFor: null,
+        tasksHash: null,
+        intentSeq: null,
+        held: false,
+      };
+      this.claimQuestions(slug, key);
+      await this.store.saveTasks(slug);
+      await this.wakeLost(slug, key);
+      return;
+    }
+    await this.resetIfDirty(slug);
     await this.beginTurn(slug, key, pick);
     // Every open question of the work rides on this wake (plan step 3).
     this.claimQuestions(slug, key);
@@ -2313,15 +2543,14 @@ export class Runtime {
       stateRange: built.stateRange,
       historyFor: built.historyFor,
       tasksHash: built.tasksHash,
-      intentSeq: await this.newestSeq(fd.threadId),
+      intentSeq,
       held: false,
     };
     task.wakeDelivery = wd;
     await this.store.saveTasks(slug);
     this.awaiting.set(slug, Date.now());
     try {
-      await this.syncDeskMode(slug);
-      const desk = this.threadModel(slug, pick);
+      await this.syncDeskMode(fd.threadId, desk.provider, desk.model);
       const result = await this.sdk.threads.send({
         threadId: fd.threadId,
         mode: "queue-if-active",
@@ -2557,12 +2786,17 @@ export class Runtime {
           // What this turn answered, from its own requests: the running turn's
           // entry only when this is the one live outcome (not a replayed batch).
           turnEntryId:
-            turnOfKeys(
-              turnRequests(rows, outcome.turnId).flatMap((r) =>
-                correlationKeysOf(((r.data ?? {}) as { input?: unknown[] }).input ?? []),
-              ),
-              this.store.view(slug),
-            ) ?? (outcomes.length === 1 ? record.agent.frontDesk.turnEntryId : null),
+            turnRequests(rows, outcome.turnId)
+              .filter((r) => requestOrigin(r) === this.bb.pluginId)
+              .reverse()
+              .map((r) =>
+                turnOfKeys(
+                  correlationKeysOf(((r.data ?? {}) as { input?: unknown[] }).input ?? []),
+                  this.store.view(slug),
+                ),
+              )
+              .find((id) => id !== null) ??
+            (outcomes.length === 1 ? record.agent.frontDesk.turnEntryId : null),
         });
       else if (task) await this.onWorkerOutcome(slug, task, outcome);
     }
@@ -2579,7 +2813,12 @@ export class Runtime {
   /** The message that spawned the front desk becomes sent on its first turn. */
   private async markFirstSendSent(slug: string): Promise<void> {
     for (const e of this.store.view(slug)) {
-      if (e.kind === "user" && e.delivery === "pending" && e.intentSeq === null) {
+      if (
+        e.id === this.store.require(slug).agent.frontDesk.turnEntryId &&
+        e.kind === "user" &&
+        e.delivery === "pending" &&
+        e.intentSeq === null
+      ) {
         await this.store.patch(slug, e.id, { delivery: "sent" });
         await this.applyDelivery(slug, e);
       }
@@ -2761,7 +3000,7 @@ export class Runtime {
     this.timers.after(0, () =>
       this.queue(slug, async () => {
         const live = this.store.entry(slug, turnKey);
-        if (live?.kind === "user") await this.dispatchEntry(slug, live, true);
+        if (live?.kind === "user") await this.dispatchEntry(slug, live);
       }),
     );
     return true;
@@ -2818,7 +3057,7 @@ export class Runtime {
           await this.sendWake(slug, task);
         } else if (entry?.kind === "user") {
           const live = this.store.entry(slug, entry.id);
-          if (live?.kind === "user") await this.dispatchEntry(slug, live, true);
+          if (live?.kind === "user") await this.dispatchEntry(slug, live);
         }
       }),
     );
@@ -5101,6 +5340,7 @@ export class Runtime {
     }
     this.queue(info.slug, async () => {
       if (info.role === "front-desk") {
+        if (this.store.require(info.slug).agent.frontDesk.threadId !== thread.id) return;
         this.working.add(info.slug);
         this.signal(info.slug, "front-desk-active");
         return;
@@ -5152,6 +5392,11 @@ export class Runtime {
       return;
     }
     this.queue(info.slug, async () => {
+      if (
+        info.role === "front-desk" &&
+        this.store.require(info.slug).agent.frontDesk.threadId !== thread.id
+      )
+        return;
       await this.processThread(info.slug, thread.id, failure);
       if (info.role === "worker") {
         // AGT-295 §3.11: the agent lines held during the turn go as one digest.
@@ -5267,9 +5512,17 @@ export class Runtime {
         if (t && !t.route && !t.computer)
           if (await this.allowWorkerRead(thread.id, interaction)) return;
         if (t && (await this.restoreAcpMode(thread.id, t, interaction))) return;
-      } else if (this.deskProvider(info.slug).startsWith("acp-")) {
-        // The desk's next turn runs in auto again (syncDeskMode also runs before each send).
-        await this.syncDeskMode(info.slug);
+      } else {
+        const fd = this.store.require(info.slug).agent.frontDesk;
+        if (thread.id === fd.threadId && thread.providerId?.startsWith("acp-")) {
+          // Restore the old desk's mode with its own provider while it still runs.
+          const desk = this.deskModel(info.slug, fd.turnPick);
+          await this.syncDeskMode(
+            thread.id,
+            thread.providerId,
+            thread.providerId === desk.provider ? desk.model : undefined,
+          );
+        }
       }
       if (info.role === "front-desk") {
         await this.append(info.slug, {
@@ -5671,7 +5924,8 @@ export class Runtime {
   // ----- queue events (front desk) ------------------------------------------
 
   private findByQueued(slug: string, row: QueuedRow): { user?: UserEntry; wake?: Task } {
-    const keys = correlationKeysOf(row.content);
+    if (row.originPluginId !== undefined && row.originPluginId !== this.bb.pluginId) return {};
+    const keys = row.originPluginId === this.bb.pluginId ? correlationKeysOf(row.content) : [];
     const user = this.store
       .view(slug)
       .find(
@@ -5718,7 +5972,15 @@ export class Runtime {
     if (info?.role !== "front-desk") return;
     this.queue(info.slug, async () => {
       const slug = info.slug;
+      if (this.store.require(slug).agent.frontDesk.threadId !== row.threadId) return;
       const { user, wake } = this.findByQueued(slug, row);
+      if (
+        user &&
+        (user.held ||
+          user.strandedRowId ||
+          (kind === "cancelled" && row.id !== user.queuedMessageId))
+      )
+        return;
       // B-162: one tracker for a user message and a wake.
       const t = user ? this.userTracker(slug, user) : wake ? this.wakeTracker(slug, wake) : null;
       if (t && t.delivery !== "sent") {
@@ -5983,16 +6245,37 @@ export class Runtime {
     }
   }
 
-  private async reconcileSends(slug: string): Promise<string[]> {
+  private async reconcileDeskBeforeSwitch(slug: string, thread: ThreadDto): Promise<boolean> {
+    await this.reconcileSends(slug, thread);
+    const unconfirmed = (d: { delivery: string; held?: boolean }) =>
+      !d.held &&
+      (d.delivery === "pending" || d.delivery === "uncertain" || d.delivery === "queued");
+    const record = this.store.require(slug);
+    const entries = this.store.view(slug);
+    const grouped = this.groupedOutboxMembers(entries);
+    return (
+      !entries.some((e) => e.kind === "user" && !grouped.has(e.id) && unconfirmed(e)) &&
+      !record.tasks.tasks.some((t) => t.wakeDelivery && unconfirmed(t.wakeDelivery))
+    );
+  }
+
+  private async reconcileSends(slug: string, read?: ThreadDto): Promise<string[]> {
     const notes: string[] = [];
     const fd = this.store.require(slug).agent.frontDesk;
     const threadId = fd.threadId;
     const open = (d: string) => d === "pending" || d === "queued" || d === "uncertain";
     // B-162: user messages and wakes through one tracker, by the same rules.
+    const entries = this.store.view(slug);
+    const grouped = this.groupedOutboxMembers(entries);
     const tracked: DeliveryTracker[] = [
-      ...this.store
-        .view(slug)
-        .filter((e): e is UserEntry => e.kind === "user" && e.held !== true && open(e.delivery))
+      ...entries
+        .filter(
+          (e): e is UserEntry =>
+            e.kind === "user" &&
+            e.held !== true &&
+            open(e.delivery) &&
+            (!threadId || (!e.strandedRowId && !grouped.has(e.id))),
+        )
         .map((e) => this.userTracker(slug, e)),
       ...this.store
         .require(slug)
@@ -6014,28 +6297,30 @@ export class Runtime {
       return notes;
     }
     if (tracked.length === 0) return notes;
-    const queue = await this.sdk.threads.queuedMessages
-      .list({ threadId })
-      .catch(() => [] as QueuedRow[]);
-    let thread: ThreadDto | null = null;
-    try {
-      thread = await this.sdk.threads.get({ threadId });
-    } catch {
-      thread = null;
-    }
+    const queue = await this.queuedRows(threadId);
+    if (!queue) return notes;
+    const thread = read ?? (await this.sdk.threads.get({ threadId }).catch(() => null));
     for (const t of tracked) {
-      const inQueue = queue.find(
-        (q) => correlationKeysOf(q.content).includes(t.key) || q.id === t.queuedMessageId,
+      const inQueue = queue.find((q) =>
+        q.originPluginId === this.bb.pluginId
+          ? q.id === t.queuedMessageId || correlationKeysOf(q.content).includes(t.key)
+          : q.originPluginId === undefined && q.id === t.queuedMessageId,
       );
       if (inQueue) {
         if (t.delivery !== "queued" || t.queuedMessageId !== inQueue.id)
           await t.queued(inQueue.id, null);
       } else {
-        const seq = await this.findDispatched(threadId, t.key, t.intentSeq ?? 0);
+        const seq = await this.findDispatched(threadId, t.key, t.intentSeq ?? 0).catch(
+          () => undefined,
+        );
+        if (seq === undefined) continue;
         if (seq !== null) {
           await t.sent(seq, null);
           if (t.sentNote) notes.push(t.sentNote);
-        } else if (thread && thread.status === "idle" && queue.length === 0) {
+        } else if (
+          (thread?.status === "idle" || (read && thread?.status === "error")) &&
+          queue.length === 0
+        ) {
           await t.lost(null, t.endsTurnWhenLost);
           notes.push(t.lostNote);
         } else if (t.delivery !== "uncertain") await t.uncertain();
@@ -6050,7 +6335,7 @@ export class Runtime {
    * one turn) as a tracker. Store patches are keyed when an event drives them.
    */
   private userTracker(slug: string, user: UserEntry): DeliveryTracker {
-    const run = () => [user, ...runOf(this, slug, user).slice(1)];
+    const run = () => [user, ...this.savedRunExtras(slug, user)];
     const patchAll = async (fields: Partial<UserEntry>, key: string | null) => {
       for (const e of key ? run() : [user])
         await this.store.patch(slug, e.id, fields, key ? `${key}:${e.id}` : undefined);
@@ -6074,7 +6359,9 @@ export class Runtime {
       },
       lost: async (key, endTurn, clear) => {
         await patchAll(
-          clear ? { delivery: "failed", queuedMessageId: null } : { delivery: "failed" },
+          clear
+            ? { delivery: "failed", queuedMessageId: null, strandedRowId: null }
+            : { delivery: "failed" },
           key,
         );
         if (endTurn && fd().turnEntryId === user.id) await this.endTurn(slug);
@@ -6124,20 +6411,18 @@ export class Runtime {
     threadId: string,
     key: string,
     afterSeq: number,
+    ownOnly = false,
   ): Promise<number | null> {
-    try {
-      const rows = await this.listEvents(
-        threadId,
-        Math.max(0, afterSeq),
-        ["client/turn/requested"],
-        500,
-      );
-      for (const r of rows) {
-        const input = ((r.data ?? {}) as { input?: unknown[] }).input ?? [];
-        if (correlationKeysOf(input).includes(key)) return r.seq;
-      }
-    } catch (err) {
-      this.bb.log.warn(`dispatched search failed: ${errMessage(err)}`);
+    const rows = await this.listEvents(
+      threadId,
+      Math.max(0, afterSeq),
+      ["client/turn/requested"],
+      500,
+    );
+    for (const r of rows) {
+      if (ownOnly && requestOrigin(r) !== this.bb.pluginId) continue;
+      const input = ((r.data ?? {}) as { input?: unknown[] }).input ?? [];
+      if (correlationKeysOf(input).includes(key)) return r.seq;
     }
     return null;
   }

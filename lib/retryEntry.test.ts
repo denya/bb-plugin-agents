@@ -23,10 +23,9 @@ async function say(rt: Awaited<ReturnType<typeof fakeRuntime>>["rt"], text: stri
   })) as UserEntry;
 }
 
-test("Retry on a failed turn's notice resends that turn's message", async () => {
+test("Retry resends the named message when the front desk is gone", async () => {
   const { rt } = await fakeRuntime({});
   await rt.store.create(newAgentJson({ slug: "s", name: "S" }), "Rules.");
-  rt.store.require("s").agent.frontDesk.threadId = "thr_fd";
   const first = await say(rt, "first message");
   const notice = await rt.store.append("s", {
     kind: "notice",
@@ -40,14 +39,11 @@ test("Retry on a failed turn's notice resends that turn's message", async () => 
   const r = rt as unknown as Record<string, unknown>;
   r.listEvents = async () => [];
   r.dispatchEntry = async (_s: string, e: UserEntry) => void sent.push(e.text);
-  (rt.sdk.threads as unknown as { retry: () => Promise<never> }).retry = async () => {
-    throw Object.assign(new Error("no failed turn"), { status: 409 });
-  };
   await rt.retryFrontDesk("s", notice?.id);
   expect(sent).toEqual(["first message"]);
-  // No notice named (an older client): the last message, as before.
+  // Without a notice id, an older client can repeat only the latest notice's action.
   await rt.retryFrontDesk("s");
-  expect(sent).toEqual(["first message", "second message"]);
+  expect(sent).toEqual(["first message"]);
 });
 
 // AGT-122: a Retry that fails again shows a new line with its attempt.

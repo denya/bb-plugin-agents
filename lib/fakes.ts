@@ -78,6 +78,18 @@ export async function fakeRuntime(
   await store.create({ ...newAgentJson({ slug: "s", name: "S" }), frontDesk: fd }, "");
   const roles = new Roles();
   roles.set("thr_fd", { slug: "s", role: "front-desk", ref: null });
+  // Most existing fixtures model a Claude thread; individual tests can return
+  // a different provider or track a response with providerId left unavailable.
+  const get = threads.get;
+  if (typeof get === "function") {
+    threads = {
+      ...threads,
+      get: async (args: { threadId: string }) => {
+        const thread = await get(args);
+        return thread == null ? thread : { providerId: "claude-code", ...thread };
+      },
+    };
+  }
   const sdk = {
     projects: { list: async () => [{ id: "proj_personal", name: "Personal", kind: "personal" }] },
     system: { config: async () => ({ primaryHostId: "host_1" }) },

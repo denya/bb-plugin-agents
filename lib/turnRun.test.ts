@@ -7,8 +7,10 @@ import { expect, test } from "bun:test";
 import { ask } from "./exchange.ts";
 import { fakeRuntime } from "./fakes.ts";
 import { threadSend } from "./route.ts";
+import { correlationKeysOf } from "./stateblock.ts";
 import { newAgentJson } from "./store.ts";
 import { runAttachments, runOf, runText } from "./turnRun.ts";
+import type { EventRowLike } from "./turns.ts";
 import type { ModelPick, UserEntry } from "./types.ts";
 
 const key = (n: number) => `ck_${String(n).padStart(16, "0")}`;
@@ -103,6 +105,82 @@ test("the first message of a merged turn lists the others; a turn of its own lis
   expect(runAttachments(rt, "s", user(2)).map((a) => a.name)).toEqual(["a.png", "b.png"]);
   expect(runText(rt, "s", user(1))).toBe("m1");
 });
+
+async function checkGroupedRetry(scenario: "grouped" | "legacy spawn" | "later single send") {
+  const { rt, store, say, settle, user } = await setup();
+  await say(1);
+  await say(2, { files: ["first.png"] });
+  await say(3);
+  await settle();
+  const inputs = [key(2), key(3)].map((k) => ({
+    type: "text",
+    text: `<agents-key>${k}</agents-key>`,
+  }));
+  const rows: EventRowLike[] = [
+    {
+      seq: 10,
+      type: "client/turn/requested",
+      scope: { kind: "thread" },
+      data: { input: inputs, originPluginId: "agents" },
+    },
+    { seq: 11, type: "turn/started", scope: { kind: "turn", turnId: "t_group" }, data: {} },
+    {
+      seq: 12,
+      type: "turn/completed",
+      scope: { kind: "turn", turnId: "t_group" },
+      data: { status: "failed" },
+    },
+  ];
+  (rt.sdk.threads.events as unknown as { list: unknown }).list = async ({
+    afterSeq,
+  }: {
+    afterSeq?: string;
+  }) => rows.filter((r) => r.seq > Number(afterSeq ?? 0));
+  await settle();
+  const notice = store
+    .view("s")
+    .find((e) => e.kind === "notice" && e.action === "retry-front-desk");
+  expect(notice).toMatchObject({ retryEntry: user(2).id });
+
+  // Legacy spawn marked the lead sent without a sequence; reconcile found only the member.
+  if (scenario !== "grouped") {
+    await store.patch("s", user(2).id, { messageSequence: null, intentSeq: null });
+    await store.patch("s", user(3).id, { messageSequence: 10, intentSeq: null });
+    await store.patch("s", notice?.id ?? "", { retryEntry: user(3).id });
+  }
+  const single = scenario === "later single send";
+  if (single) {
+    // The same member key can be dispatched alone in a later turn.
+    rows.push(
+      { ...rows[0]!, seq: 20, data: { input: [inputs[1]!], originPluginId: "agents" } },
+      { ...rows[1]!, seq: 21, scope: { kind: "turn", turnId: "t_group" } },
+      { ...rows[2]!, seq: 22, scope: { kind: "turn", turnId: "t_group" } },
+    );
+    await store.patch("s", user(3).id, { messageSequence: 20, intentSeq: null });
+    await store.patch("s", notice?.id ?? "", { eventKey: "thr_fd:t_group:failed:22" });
+  }
+  const spawns: Array<Record<string, unknown>> = [];
+  (rt.sdk.threads as unknown as { spawn: unknown }).spawn = async (
+    input: Record<string, unknown>,
+  ) => {
+    spawns.push(input);
+    return { id: "thr_new", providerId: "codex" };
+  };
+  rt.settings = { ...rt.settings, frontDeskProvider: "codex", frontDeskModel: "gpt-6.1-terra" };
+  await Promise.all([rt.retryFrontDesk("s", notice?.id), rt.retryFrontDesk("s", notice?.id)]);
+  expect(spawns).toHaveLength(1);
+  expect(spawns[0]).toMatchObject({ providerId: "codex", model: "gpt-6.1-terra" });
+  const input = spawns[0]?.input as Array<{ type: string; text?: string }>;
+  expect(correlationKeysOf(input).sort()).toEqual(single ? [key(3)] : [key(2), key(3)]);
+  expect(JSON.stringify(input).includes("first.png")).toBe(!single);
+  expect(textOf({ input: input as Array<{ text: string }> })).toBe(single ? "m3" : "m2\n\nm3");
+  rt.dispose();
+}
+
+test.each(["grouped", "legacy spawn", "later single send"] as const)(
+  "retry of a %s failure uses only the original request's keys and attachments, once",
+  checkGroupedRetry,
+);
 
 test("a message routed to a thread carries every text and every file of the turn", async () => {
   const { rt, store, say, settle, user } = await setup();

@@ -41,7 +41,7 @@ export interface FrontDesk {
   /** The user entry (or wake key) whose turn runs now, and its pick. */
   turnEntryId: string | null;
   turnPick: ModelPick | null;
-  /** Provider the front-desk thread was spawned on; missing on old records (the settings provider). */
+  /** Last confirmed provider of the bound BB thread. Missing on old records or when unconfirmed. */
   provider?: string | null;
   /** B-165: the turn (entry id or wake key) already sent again on a fallback model after a limit. */
   failoverKey?: string | null;
@@ -675,6 +675,12 @@ export interface UserEntry extends ChatBase {
   held?: boolean;
   /** AGT-260: when the plugin last handed this message to the front desk (the desk watch counts from it). */
   sentAt?: string;
+  /** Start of an outbox wait for BB to confirm the session's provider. */
+  deskLookupSince?: string | null;
+  /** BB queue row being recovered into the outbox. */
+  strandedRowId?: string | null;
+  /** Retry notices that already queued this input, persisted with the delivery intent. */
+  retryNoticeIds?: string[];
   /** Front-desk model chosen for this message. */
   pick?: ModelPick | null;
   /**
