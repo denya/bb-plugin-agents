@@ -320,6 +320,8 @@ export interface SourceRead {
 export interface ReadState {
   /** Inclusive rowid of a proven WhatsApp replay page. */
   replayThrough?: string;
+  /** Original observation time of that page. */
+  replayObservedAt?: number;
   rebaseGap?: true;
   gmailConnection?: GmailConnection;
   recheckGmail?: Array<{ id: string; enq: number }>;
@@ -354,11 +356,16 @@ async function readWa(
 ): Promise<SourceRead> {
   for (const j of s.jids) if (!JID.test(j)) throw new Error("a stored JID is not valid");
   const inList = s.jids.map(q).join(",");
-  const since = Math.floor((now - WA_RECENT_MS) / 1000);
+  const since = Math.floor(((st.replayObservedAt ?? now) - WA_RECENT_MS) / 1000);
   const end = st.replayThrough;
   if (end !== undefined && !MARK.test(end)) throw new Error("Invalid WhatsApp replay boundary");
+  const recent = `CAST(strftime('%s', timestamp) AS INTEGER) > ${since}`;
   const window =
-    end === undefined ? `CAST(strftime('%s', timestamp) AS INTEGER) > ${since}` : `rowid <= ${end}`;
+    end === undefined
+      ? recent
+      : st.replayObservedAt === undefined
+        ? `rowid <= ${end}`
+        : `rowid <= ${end} AND ${recent}`;
   const after = s.jids
     .map((j) => `(chat_jid = ${q(j)} AND rowid > ${markOf(st.cursor, chatKey(s, j))})`)
     .join(" OR ");

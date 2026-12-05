@@ -307,3 +307,34 @@ test("WhatsApp replays the proven rowid page after the ordinary lookback expires
   expect(replay.fresh.map(({ id }) => id)).toEqual([`${BUYER_A}|archived`, `${BUYER_A}|fresh`]);
   expect(replay.max).toEqual({ [`wa:${BUYER_A}`]: "2" });
 });
+
+test("WhatsApp replay uses each original page's time filter even with older rows between its IDs", async () => {
+  const { rt, root } = await fakeRuntime({});
+  const wa = await waDb(join(root, "wa"));
+  wa.add("first", BUYER_A, T0);
+  wa.add("too-old", BUYER_A, T0 - 2 * 86400_000);
+  wa.add("third", BUYER_A, T0);
+  const source = { kind: "wa-db" as const, path: wa.path, jids: [BUYER_A] };
+  const subscriber = { source, state: base() };
+  const io = { sql: sqliteJson, gws: noGws };
+  const ids = (read: Awaited<ReturnType<typeof readSharedSource>>) =>
+    read.fresh.map(({ id }) => id.split("|")[1]);
+  const first = await readSharedSource(rt, subscriber, [subscriber], T0, io);
+  expect(ids(first)).toEqual(["first", "third"]);
+
+  const secondReadAt = T0 + 2 * 86400_000;
+  wa.add("late-old", BUYER_A, T0);
+  wa.add("fifth", BUYER_A, secondReadAt);
+  await readSharedSource(rt, subscriber, [subscriber], secondReadAt, io);
+
+  const replayAt = T0 + 10 * 86400_000;
+  wa.add("new", BUYER_A, replayAt);
+  const replay = await readSharedSource(rt, subscriber, [subscriber], replayAt, io);
+  expect(ids(replay)).toEqual(["first", "third"]);
+  expect(replay.max).toEqual({ [`wa:${BUYER_A}`]: "3" });
+  expect(replay.more).toBe(true);
+  const following = { source, state: { ...base(), cursor: replay.max } };
+  const next = await readSharedSource(rt, following, [following], replayAt + 1000, io);
+  expect(ids(next)).toEqual(["fifth", "new"]);
+  expect(next.max).toEqual({ [`wa:${BUYER_A}`]: "6" });
+});

@@ -35,6 +35,7 @@ const replayProof = z.object({
   digest: z.string(),
   since: z.number(),
   edit: z.boolean(),
+  whatsappReadAt: z.number().optional(),
 });
 const watermarks = z.record(z.string(), z.string());
 const journal = z.object({
@@ -207,7 +208,12 @@ function pageDigest(items: readonly ProbeMessage[], edit: boolean): string {
   return sha256(JSON.stringify(values.sort()));
 }
 
-function recordEvictions(next: Journal, evicted: Journal["events"], now: number) {
+function recordEvictions(
+  next: Journal,
+  evicted: Journal["events"],
+  now: number,
+  whatsapp: boolean,
+) {
   const groups = new Map<string, Journal["events"]>();
   for (const item of evicted) {
     for (const edit of [false, true]) {
@@ -232,8 +238,19 @@ function recordEvictions(next: Journal, evicted: Journal["events"], now: number)
       );
     let from = cutoff ?? origin[key];
     for (let offset = 0; offset < sorted.length; ) {
-      let end = offset + REPLAY_PAGE;
-      while (end < sorted.length && position(sorted[end - 1]!) === position(sorted[end]!)) end += 1;
+      const whatsappReadAt = whatsapp ? sorted[offset]!.enq : undefined;
+      let end = Math.min(offset + REPLAY_PAGE, sorted.length);
+      if (whatsappReadAt !== undefined) {
+        end = offset + 1;
+        while (
+          end < Math.min(offset + REPLAY_PAGE, sorted.length) &&
+          Math.floor(sorted[end]!.enq / 1000) === Math.floor(whatsappReadAt / 1000)
+        )
+          end += 1;
+      } else {
+        while (end < sorted.length && position(sorted[end - 1]!) === position(sorted[end]!))
+          end += 1;
+      }
       const page = sorted.slice(offset, end);
       const to = position(page.at(-1)!);
       // A legacy journal without a proven origin still exposes the gap to its subscriber.
@@ -245,6 +262,7 @@ function recordEvictions(next: Journal, evicted: Journal["events"], now: number)
           to,
           digest: pageDigest(page, edit),
           since: Math.min(now, ...page.map((item) => item.windowAt ?? item.at ?? item.enq)),
+          ...(whatsappReadAt === undefined ? {} : { whatsappReadAt }),
         });
       dropped[key] = to;
       from = to;
@@ -281,7 +299,14 @@ async function recoverPage(
       coveredUntil: null,
       editMark: proof.edit ? { [proof.key]: proof.from } : {},
       since: new Date(proof.since).toISOString(),
-      ...(source.kind === "wa-db" && !proof.edit ? { replayThrough: proof.to } : {}),
+      ...(source.kind === "wa-db" && !proof.edit
+        ? {
+            replayThrough: proof.to,
+            ...(proof.whatsappReadAt === undefined
+              ? {}
+              : { replayObservedAt: proof.whatsappReadAt }),
+          }
+        : {}),
     },
     now,
     io.sql,
@@ -445,7 +470,7 @@ async function poll(
     if (source.kind === "gmail" && item.mark)
       while (next.events[0]?.mark === item.mark) evicted.push(next.events.shift()!);
   }
-  recordEvictions(next, evicted, now);
+  recordEvictions(next, evicted, now, source.kind === "wa-db");
   await rt.store.saveProbeReader(id, next);
   const recovered = new Map<string, ProbeMessage[]>();
   // The account reader alone replays a bounded number of pages, after committing its head.
