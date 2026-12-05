@@ -2,7 +2,7 @@ import { realpath } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { z } from "zod";
 import { sha256 } from "./ids.ts";
-import { queuedMessage, queueKey } from "./probe-queue.ts";
+import { type ProbeMessage, queuedMessage, queueKey } from "./probe-queue.ts";
 import {
   chatKey,
   chatsOf,
@@ -25,6 +25,16 @@ import { loadTgLive } from "./tgLive.ts";
 const RETAIN_MS = 7 * 86400_000;
 const LIMIT = 10_000;
 const POLL_MS = 120_000;
+const PAGE_PROOFS = 500;
+const REPLAY_PAGE = 500;
+const replayProof = z.object({
+  key: z.string(),
+  from: z.string(),
+  to: z.string(),
+  digest: z.string(),
+  since: z.number(),
+  edit: z.boolean(),
+});
 const watermarks = z.record(z.string(), z.string());
 const journal = z.object({
   schema: z.literal(1),
@@ -34,6 +44,9 @@ const journal = z.object({
   edits: watermarks,
   dropped: watermarks,
   droppedEdits: watermarks,
+  origins: watermarks.default({}),
+  editOrigins: watermarks.default({}),
+  replay: z.array(replayProof).max(PAGE_PROOFS).default([]),
   events: z
     .array(
       queuedMessage.extend({
@@ -52,6 +65,7 @@ type Reader = {
   read: SourceRead;
   matches: Map<string, Promise<Set<string>>>;
   mailbox?: string;
+  recovered: Map<string, ProbeMessage[]>;
 };
 export type ReaderSubscription = { source: ProbeSource; state: ReadState };
 type InFlight = { promise: Promise<Reader>; at: number };
@@ -144,8 +158,128 @@ function emptyJournal(): Journal {
     edits: {},
     dropped: {},
     droppedEdits: {},
+    origins: {},
+    editOrigins: {},
+    replay: [],
     events: [],
   };
+}
+
+type ReplayProof = z.infer<typeof replayProof>;
+
+function editPosition(item: ProbeMessage): string | undefined {
+  return item.v ? `${new Date(item.v).toISOString()}|${item.id.split("|").at(-1)}` : undefined;
+}
+
+function readPosition(item: ProbeMessage): string | undefined {
+  return item.mark ?? (item.live ? item.id.split("|").at(-1) : undefined);
+}
+
+function later(edit: boolean, value: string, mark?: string): boolean {
+  return edit ? editedAfter(value, mark) : after(value, mark);
+}
+
+// The page hash lets us distinguish complete replay from a partially pruned archive.
+function pageDigest(items: readonly ProbeMessage[], edit: boolean): string {
+  const values = items.map((item) =>
+    JSON.stringify([
+      queueKey(item),
+      edit ? editPosition(item) : readPosition(item),
+      item.own === true,
+    ]),
+  );
+  return sha256(JSON.stringify(values.sort()));
+}
+
+function recordEvictions(next: Journal, evicted: Journal["events"], now: number) {
+  const groups = new Map<string, Journal["events"]>();
+  for (const item of evicted) {
+    for (const edit of [false, true]) {
+      const position = edit ? editPosition(item) : readPosition(item);
+      if (!position) continue;
+      const key = JSON.stringify([item.key, edit]);
+      const group = groups.get(key) ?? [];
+      group.push(item);
+      groups.set(key, group);
+    }
+  }
+  for (const [group, items] of groups) {
+    const [key, edit] = JSON.parse(group) as [string, boolean];
+    const dropped = edit ? next.droppedEdits : next.dropped;
+    const origin = edit ? next.editOrigins : next.origins;
+    const position = (item: ProbeMessage) => (edit ? editPosition(item) : readPosition(item))!;
+    const cutoff = dropped[key];
+    const sorted = items
+      .filter((item) => later(edit, position(item), cutoff))
+      .sort((a, b) =>
+        later(edit, position(a), position(b)) ? 1 : later(edit, position(b), position(a)) ? -1 : 0,
+      );
+    let from = cutoff ?? origin[key];
+    for (let offset = 0; offset < sorted.length; ) {
+      let end = offset + REPLAY_PAGE;
+      while (end < sorted.length && position(sorted[end - 1]!) === position(sorted[end]!)) end += 1;
+      const page = sorted.slice(offset, end);
+      const to = position(page.at(-1)!);
+      // A legacy journal without a proven origin still exposes the gap to its subscriber.
+      if (from !== undefined)
+        next.replay.push({
+          key,
+          edit,
+          from,
+          to,
+          digest: pageDigest(page, edit),
+          since: Math.min(now, ...page.map((item) => item.windowAt ?? item.at ?? item.enq)),
+        });
+      dropped[key] = to;
+      from = to;
+      offset = end;
+    }
+  }
+  next.replay = next.replay.slice(-PAGE_PROOFS);
+}
+
+function replayId(proof: ReplayProof): string {
+  return JSON.stringify([proof.key, proof.edit, proof.from, proof.to, proof.digest]);
+}
+
+function sliceSource(source: ProbeSource, key: string): ProbeSource {
+  if (source.kind === "wa-db") return { ...source, jids: [key.slice("wa:".length)] };
+  if (source.kind === "tg-archive")
+    return { ...source, chatIds: [key.slice(`tg:${source.path}:`.length)] };
+  return source;
+}
+
+async function recoverPage(
+  source: ProbeSource,
+  proof: ReplayProof,
+  snapshot: Journal,
+  now: number,
+  io: SourceIO,
+): Promise<ProbeMessage[] | null> {
+  const cursor = { [proof.key]: proof.edit ? (snapshot.cursor[proof.key] ?? "0") : proof.from };
+  const read = await readSource(
+    sliceSource(source, proof.key),
+    {
+      cursor,
+      seen: new Set(),
+      coveredUntil: null,
+      editMark: proof.edit ? { [proof.key]: proof.from } : {},
+      since: new Date(proof.since).toISOString(),
+    },
+    now,
+    io.sql,
+    io.gws,
+  );
+  const items = read.fresh.filter((item) => {
+    const value = proof.edit ? editPosition(item) : readPosition(item);
+    return (
+      item.key === proof.key &&
+      !!value &&
+      later(proof.edit, value, proof.from) &&
+      !later(proof.edit, value, proof.to)
+    );
+  });
+  return pageDigest(items, proof.edit) === proof.digest ? items : null;
 }
 
 async function poll(
@@ -240,7 +374,26 @@ async function poll(
   );
   if (rt.disposed || rt.settings.probesStopped) throw new Error("The probe reader stopped.");
   const keys = new Map(prior.events.map((event, index) => [event.k, index]));
-  const next = { ...prior, at: read.more ? prior.at : now, events: [...prior.events] };
+  const next = {
+    ...prior,
+    at: read.more ? prior.at : now,
+    events: [...prior.events],
+    replay: [...prior.replay],
+    dropped: { ...prior.dropped },
+    droppedEdits: { ...prior.droppedEdits },
+    origins: { ...prior.origins },
+    editOrigins: { ...prior.editOrigins },
+  };
+  if (saved === null || Object.keys(prior.cursor).length) {
+    for (const chat of chatsOf(source)) {
+      const key = chatKey(source, chat);
+      if (saved === null || prior.cursor[key] === undefined)
+        next.origins[key] ??= cursor[key] ?? read.max[key] ?? "0";
+      if (saved === null || prior.edits[key] === undefined)
+        if (editMark[key] ?? read.editMax?.[key])
+          next.editOrigins[key] ??= (editMark[key] ?? read.editMax?.[key])!;
+    }
+  }
   const sessionMax = read.receivedMax ?? read.max;
   next.cursor = { ...cursor, ...sessionMax };
   next.edits = { ...editMark, ...read.editMax };
@@ -263,25 +416,51 @@ async function poll(
       ...(mailbox ? { windowAt } : {}),
     });
   }
-  // Old entries only leave the journal after their per-chat boundary is recorded.
+  // Persist the proof and boundary atomically with removing the references.
+  const evicted: Journal["events"] = [];
   while (next.events.length > LIMIT || (next.events[0]?.enq ?? now) < now - RETAIN_MS) {
     const item = next.events.shift();
     if (!item) break;
-    const mark = item.mark ?? (item.live ? item.id.split("|").at(-1) : undefined);
-    if (mark && (!next.dropped[item.key] || after(mark, next.dropped[item.key])))
-      next.dropped[item.key] = mark;
-    if (item.v) {
-      const edit = `${new Date(item.v).toISOString()}|${item.id.split("|").at(-1)}`;
-      if (editedAfter(edit, next.droppedEdits[item.key])) next.droppedEdits[item.key] = edit;
+    evicted.push(item);
+    // A single Gmail historyId can contain multiple messages. Never split that boundary.
+    if (source.kind === "gmail" && item.mark)
+      while (next.events[0]?.mark === item.mark) evicted.push(next.events.shift()!);
+  }
+  recordEvictions(next, evicted, now);
+  await rt.store.saveProbeReader(id, next);
+  const recovered = new Map<string, ProbeMessage[]>();
+  // The account reader alone replays a bounded number of pages, after committing its head.
+  const wanted = new Map<string, ReplayProof>();
+  for (const proof of next.replay) {
+    const subscribers = lists.filter(({ source: subscribed }) =>
+      chatsOf(subscribed).some((chat) => chatKey(source, chat) === proof.key),
+    );
+    for (const { original, state } of subscribers) {
+      if (state.rebaseGap) continue;
+      const key = sourceKey(source, proof.key, original);
+      const mark =
+        (proof.edit ? state.editMark?.[key] : state.cursor[key]) ??
+        (proof.edit ? new Date(0).toISOString() : "0");
+      if (!later(proof.edit, proof.from, mark) && later(proof.edit, proof.to, mark)) {
+        wanted.set(replayId(proof), proof);
+        break;
+      }
     }
   }
-  await rt.store.saveProbeReader(id, next);
+  const scopedIO = { ...io, gws: gwsForMailbox(io.gws, mailbox) };
+  // Prefer one earlier page per chat so a slow subscriber cannot consume the source turn.
+  for (const proof of [...wanted.values()].slice(0, 4)) {
+    if (rt.disposed || rt.settings.probesStopped) break;
+    const items = await recoverPage(source, proof, next, now, scopedIO).catch(() => null);
+    if (items) recovered.set(replayId(proof), items);
+  }
   return {
     identity: id,
     source,
     snapshot: next,
     read,
     matches: new Map(),
+    recovered,
     ...(mailbox ? { mailbox } : {}),
   };
 }
@@ -335,22 +514,51 @@ export async function readSharedSource(
   const editMax: Record<string, string> = {};
   const lastOut: Record<string, number> = {};
   let retentionGap = false;
+  let recoveryPending = false;
+  const replayed: ProbeMessage[] = [];
+  const replayAges = new Map<string, number>();
+  const bounds = new Map<string, { cursor?: string; edit?: string }>();
   for (const key of watched) {
     const targetKey = sourceKey(shared.source, key, source);
     if (shared.snapshot.cursor[key] !== undefined) max[targetKey] = shared.snapshot.cursor[key]!;
     if (shared.snapshot.edits[key] !== undefined) editMax[targetKey] = shared.snapshot.edits[key]!;
     if (shared.read.lastOut?.[key] !== undefined) lastOut[targetKey] = shared.read.lastOut[key]!;
-    const lost = shared.snapshot.dropped[key];
-    const lostEdit = shared.snapshot.droppedEdits[key];
-    if (
-      (lost && after(lost, state.cursor[targetKey])) ||
-      (lostEdit && editedAfter(lostEdit, state.editMark?.[targetKey]))
-    ) {
-      if (!headOnly && !state.rebaseGap)
+    for (const edit of [false, true]) {
+      const lost = (edit ? shared.snapshot.droppedEdits : shared.snapshot.dropped)[key];
+      const mark =
+        (edit ? state.editMark?.[targetKey] : state.cursor[targetKey]) ??
+        (edit ? new Date(0).toISOString() : "0");
+      if (!lost || !later(edit, lost, mark)) continue;
+      if (headOnly || state.rebaseGap) {
+        retentionGap = true;
+        continue;
+      }
+      const proof = shared.snapshot.replay.find(
+        (entry) =>
+          entry.key === key &&
+          entry.edit === edit &&
+          !later(edit, entry.from, mark) &&
+          later(edit, entry.to, mark),
+      );
+      const recovered = proof && shared.recovered.get(replayId(proof));
+      if (!proof || !recovered)
         throw new Error(
           "Probe source retention gap. To confirm the new boundary, pause and resume without catch-up.",
         );
-      retentionGap = true;
+      replayed.push(...recovered);
+      for (const item of recovered) replayAges.set(item.id, proof.since);
+      if (later(edit, lost, proof.to)) {
+        recoveryPending = true;
+        const position = bounds.get(key) ?? {};
+        if (edit) {
+          editMax[targetKey] = proof.to;
+          position.edit = proof.to;
+        } else {
+          max[targetKey] = proof.to;
+          position.cursor = proof.to;
+        }
+        bounds.set(key, position);
+      }
     }
   }
   if (
@@ -373,12 +581,27 @@ export async function readSharedSource(
       ...(selection ? { selection } : {}),
     };
   let recheckedGmail: string[] | undefined;
-  let fresh = shared.snapshot.events
+  const stored = shared.snapshot.events.filter((item) => {
+    const limit = bounds.get(item.key);
+    if (!limit) return true;
+    const edit = editPosition(item);
+    const mark = readPosition(item);
+    return (
+      (!limit.edit || !edit || !later(true, edit, limit.edit)) &&
+      (!limit.cursor || (!!mark && !later(false, mark, limit.cursor)))
+    );
+  });
+  const distinct = new Map<string, ProbeMessage>();
+  const references = stored.map(
+    ({ seq: _, k: _key, enq: _enq, windowAt: _windowAt, ...item }) => item,
+  );
+  for (const item of [...replayed, ...references]) distinct.set(queueKey(item), item);
+  let fresh = [...distinct.values()]
     .filter(
       (item) =>
         watched.has(item.key) && (!item.own || ("includeOwner" in source && source.includeOwner)),
     )
-    .map(({ seq: _, k: _key, enq: _enq, windowAt: _windowAt, ...item }) => ({
+    .map((item) => ({
       ...item,
       key: sourceKey(shared.source, item.key, source),
     }))
@@ -420,6 +643,7 @@ export async function readSharedSource(
         Math.min(
           now,
           ...shared.snapshot.events.map((item) => item.windowAt ?? item.enq),
+          ...replayAges.values(),
           ...(recheck?.map((item) => item.enq) ?? []),
         ) - 600_000,
       ) / 1000;
@@ -443,7 +667,11 @@ export async function readSharedSource(
     const waiting = fresh.some(
       (item) =>
         !matched.has(item.id) &&
-        now - (shared.snapshot.events.find((event) => event.id === item.id)?.enq ?? now) < POLL_MS,
+        now -
+          (shared.snapshot.events.find((event) => event.id === item.id)?.enq ??
+            replayAges.get(item.id) ??
+            now) <
+          POLL_MS,
     );
     fresh = fresh.filter((item) => matched.has(item.id));
     if (recheck && !waiting)
@@ -477,6 +705,6 @@ export async function readSharedSource(
     ...(source.kind === "tg-archive" && shared.read.snapshot
       ? { stale: shared.read.snapshot.ageMs > source.staleMinutes * 60_000 }
       : {}),
-    ...(shared.read.more || shared.read.receivedMax ? { more: true } : {}),
+    ...(recoveryPending || shared.read.more || shared.read.receivedMax ? { more: true } : {}),
   };
 }

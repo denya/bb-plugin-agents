@@ -8,7 +8,8 @@ import { testPlan } from "./test-area.ts";
 // Eight cover worker continuation, authority and delivery.
 // Three cover grouped delivery and edits to text or attachments after a lost reply.
 // Ten net regressions cover shared sources, admission, replay, retention and reservations.
-const TEST_CEILING = 1620;
+// Three cover verified archive replay, edits and migration of legacy subscriptions.
+const TEST_CEILING = 1623;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

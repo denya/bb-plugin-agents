@@ -181,14 +181,20 @@ test("an unread retention gap holds the subscriber until the boundary is confirm
   );
   await readSharedSource(rt, subscription, [subscription], T0, io);
   const later = T0 + 8 * 86400_000;
+  await pushInbox(
+    root,
+    "gap-forms",
+    JSON.stringify({ key: "recent", text: "Fixture message." }),
+    later,
+  );
   await expect(readSharedSource(rt, subscription, [subscription], later, io)).rejects.toThrow(
     "retention gap",
   );
   const confirmed: ReaderSubscription = { ...subscription, state: { ...base(), rebaseGap: true } };
   expect(await readSharedSource(rt, confirmed, [confirmed], later, io)).toMatchObject({
     retentionGap: true,
-    fresh: [],
-    max: { "inbox:gap-forms": String(T0) },
+    fresh: [expect.objectContaining({ id: "inbox:gap-forms|recent" })],
+    max: { "inbox:gap-forms": String(later) },
   });
 });
 
@@ -217,4 +223,62 @@ test("Gmail history expiry captures a fresh boundary before a recovering search"
   expect(recovered.fresh.map(({ id, mark }) => [id, mark])).toEqual([["gmail|cafe1234", "110"]]);
   expect(recovered.max[GMAIL_KEY]).toBe("110");
   expect(calls).toEqual(["profile", "history", "profile", "search"]);
+});
+
+test("the archive reader replays a verified evicted page once for two slow subscriptions", async () => {
+  const { rt, root } = await fakeRuntime({});
+  const tg = await tgArchive(root);
+  tg.add(100, 1, T0);
+  tg.add(100, 2, T0);
+  const source = { kind: "tg-archive" as const, path: tg.path, chatIds: ["100"], staleMinutes: 30 };
+  const chat = `tg:${tg.path}:100`;
+  const behind = { source, state: base() };
+  const partlyRead = { source, state: { ...base(), cursor: { [chat]: "1" } } };
+  const current = { source, state: { ...base(), cursor: { [chat]: "2" } } };
+  const peers = [behind, partlyRead, current];
+  let scans = 0;
+  const sql: SqlRunner = (path, query) => {
+    if (query.includes("UNION ALL")) scans += 1;
+    return sqliteJson(path, query);
+  };
+  const io = { sql, gws: noGws };
+  await readSharedSource(rt, behind, peers, T0, io);
+  const later = T0 + 8 * 86400_000;
+  tg.add(100, 3, later);
+  await tg.touch(later);
+  const results = await Promise.all(
+    peers.map((peer) => readSharedSource(rt, peer, peers, later, io)),
+  );
+  expect(scans).toBe(3); // Initial read, one new head and one replay shared by both subscribers.
+  expect(results.map((result) => result.fresh.map(({ id }) => id))).toEqual([
+    ["100|1", "100|2", "100|3"],
+    ["100|2", "100|3"],
+    ["100|3"],
+  ]);
+});
+
+test("replay of a pruned Telegram edit keeps its original version and edit watermark", async () => {
+  const { rt, root } = await fakeRuntime({});
+  const tg = await tgArchive(root);
+  tg.db.run("ALTER TABLE messages ADD COLUMN edit_date TEXT");
+  tg.add(100, 1, T0 - 20_000);
+  tg.db.run("UPDATE messages SET edit_date = ? WHERE message_id = 1", [new Date(T0).toISOString()]);
+  const key = `tg:${tg.path}:100`;
+  const source = { kind: "tg-archive" as const, path: tg.path, chatIds: ["100"], staleMinutes: 30 };
+  const subscriber = {
+    source,
+    state: {
+      ...base(),
+      cursor: { [key]: "1" },
+      editMark: { [key]: new Date(T0 - 1000).toISOString() },
+    },
+  };
+  const io = { sql: sqliteJson, gws: noGws };
+  const first = await readSharedSource(rt, subscriber, [subscriber], T0, io);
+  expect(first.fresh.map(({ id, v }) => [id, v])).toEqual([["100|1", T0]]);
+  const later = T0 + 8 * 86400_000;
+  await tg.touch(later);
+  const replay = await readSharedSource(rt, subscriber, [subscriber], later, io);
+  expect(replay.fresh.map(({ id, v }) => [id, v])).toEqual([["100|1", T0]]);
+  expect(replay.editMax).toEqual({ [key]: `${new Date(T0).toISOString()}|1` });
 });

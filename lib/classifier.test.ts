@@ -1,7 +1,7 @@
 // AGT-353 (D-043): the per-routine classifier between a probe's settled batch
 // and its run. Synthetic texts only; no model runs (rt.classify is a fake).
 import { afterEach, beforeEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mock } from "node:test";
@@ -25,12 +25,14 @@ import {
   saveProbes,
   setProbeApproval,
   setProbePause,
+  startProbeRuntime,
   stopAllProbes,
   sweepProbes,
 } from "./probes.ts";
 import { MINUTE } from "./routine-time.ts";
 import { fireRoutine, saveRoutine, settleRun } from "./routines.ts";
 import type { Runtime } from "./runtime.ts";
+import { newAgentJson } from "./store.ts";
 import { tgLivePath } from "./tgLive.ts";
 import type { Task, UserEntry } from "./types.ts";
 
@@ -1101,4 +1103,43 @@ test("a proven pre-worker failure retries the same probe reservation", async () 
   expect(runs).toHaveLength(1);
   expect(runs[0]?.id).toBe(initial?.id);
   expect(w.runs()[0]?.ref).toBe(initial?.task ?? "");
+});
+
+test("four old subscriptions preserve their queue and watermarks in an idempotent private migration", async () => {
+  const w = await setup();
+  await w.save({ rules: RULES, mode: "on" });
+  await setProbeApproval(w.rt, "s", "Transfers", true, "all", T0);
+  const sample = await w.probe();
+  const chat = `tg:${w.tg.path}:100`;
+  const slugs = ["s", "fixture-two", "fixture-three", "fixture-four"];
+  for (const [index, slug] of slugs.entries()) {
+    if (slug !== "s") await w.store.create(newAgentJson({ slug, name: slug }), "");
+    const probe = structuredClone(sample);
+    const id = `100|${index + 2}`;
+    probe.cursor = { [chat]: String(index + 2) };
+    probe.queue = [{ k: queueKey({ id, key: chat }), id, key: chat, v: 0, enq: T0 }];
+    probe.pokedAt = new Date(T0).toISOString();
+    if (index === 0) delete probe.trigger;
+    else if (probe.trigger && index === 1) probe.trigger.classifier.mode = "off";
+    else if (probe.trigger && index === 2) probe.trigger.classifier.mode = "shadow";
+    await w.store.saveProbesFile(slug, { schema: 1, probes: [probe] });
+  }
+  await w.store.loadAll();
+  await startProbeRuntime(w.rt);
+  const path = join(w.store.root, "probe-reader-upgrade-v1.json");
+  const original = await readFile(path, "utf8");
+  expect(JSON.parse(original).agents).toHaveLength(4);
+  expect((await stat(path)).mode & 0o777).toBe(0o600);
+  for (const [index, slug] of slugs.entries()) {
+    const { probes } = await loadProbes(w.rt, slug);
+    const p = probes[0];
+    expect(p?.pokedAt).toBeNull();
+    expect(p?.cursor[chat]).toBe(String(index + 2));
+    expect(p?.queue?.map((item) => item.id)).toEqual([`100|${index + 2}`]);
+    expect(p?.trigger?.classifier.mode).toBe([undefined, "off", "shadow", "on"][index]);
+    await saveProbes(w.rt, slug, T0);
+  }
+  await startProbeRuntime(w.rt);
+  expect(await readFile(path, "utf8")).toBe(original);
+  expect(w.runs()).toEqual([]);
 });
