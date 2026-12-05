@@ -398,6 +398,8 @@ export interface Task {
   modelLabel: string;
   /** AGT-310: the layer that chose the model (shown in `bb agents tasks`). */
   modelSource?: TaskModelSource;
+  /** Explicit choice for this work, separate from the model of its last attempt. */
+  workerModelPin?: Omit<ModelPick, "label">;
   reasoning: string | null;
   where: Where;
   /**
@@ -539,7 +541,12 @@ export interface Task {
   /** B-165: an ensemble seat: on a limit it parks, never changes model. */
   strictModel?: boolean;
   /** B-146: the brief and workspace of a replacement thread not started yet (it may queue). */
-  handover?: { brief: string; projectId: string | null; environmentId: string | null } | null;
+  handover?: {
+    brief: string;
+    projectId: string | null;
+    environmentId: string | null;
+    files?: PendingTell["files"];
+  } | null;
 }
 
 export type RecoveryCause =
@@ -1398,6 +1405,20 @@ export interface PendingTell {
   files: Array<{ type: "localFile" | "localImage"; path: string; sourceProjectId: string }>;
   /** AGT-339: the thread is compacted before this message. */
   compactFirst?: true;
+  modelOverride?: { provider?: string; model?: string; reasoning?: string };
+  followup?: { hash: string; instruction: string };
+  /** Authority captured from the originating turn while the old one still runs. */
+  instruction?: {
+    turn: string | null;
+    origin: Task["startOrigin"];
+    tainted: Task["startTainted"];
+    authorised: string[];
+    matterUse?: boolean;
+    wake?: boolean;
+    card?: string;
+  };
+  /** Persist before sending. Uncertain replies are reconciled without a resend. */
+  submitted?: { threadId: string; key: string; afterSeq: number };
   /** The agent (slug) whose turn sent it. */
   from: string;
   at: string;

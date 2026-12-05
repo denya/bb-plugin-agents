@@ -25,6 +25,7 @@ async function world(usage: Record<string, unknown> | null, failCompact = false)
       update: async () => ({}),
       get: async ({ threadId }: { threadId: string }) => ({
         id: threadId,
+        providerId: "claude-code",
         status: "idle",
         projectId: "proj_personal",
         environmentId: null,
@@ -73,7 +74,7 @@ async function world(usage: Record<string, unknown> | null, failCompact = false)
     matter: "Ivanov NIE",
   });
   const task = rec.tasks.tasks.find((t) => t.ref === first.ref) as Task;
-  Object.assign(task, { state: "done", threadId: "thr_m1", provider: "w", model: "w" });
+  Object.assign(task, { state: "done", threadId: "thr_m1", provider: "claude-code", model: "w" });
   spawned.length = 0;
   await turn("дальше по Иванову");
   const use = (extra: Record<string, unknown> = {}) =>
@@ -112,13 +113,12 @@ test("E: compaction fails → a successor with the plain reason", async () => {
   expect(w.task.recoveryNote).toBe("continued in a new thread (compacting the old one failed)");
 });
 
-test("an explicitly requested model on the same provider starts a successor", async () => {
+test("an explicitly requested model on the same provider keeps the thread", async () => {
   const w = await world({ usedTokens: 1_000, modelContextWindow: 1_000_000 });
-  const out = await w.use({ provider: "w", model: "w2" });
-  expect(w.spawned).toHaveLength(1);
-  expect(w.sends).toEqual([]);
-  expect(w.task).toMatchObject({ provider: "w", model: "w2", modelSource: "explicit" });
-  expect(out.note).toContain("another worker model");
+  await w.use({ provider: "claude-code", model: "w2" });
+  expect(w.spawned).toHaveLength(0);
+  expect(w.sends).toEqual([{ threadId: "thr_m1" }]);
+  expect(w.task).toMatchObject({ provider: "claude-code", model: "w2", modelSource: "explicit" });
 });
 
 test("F: a provider change → a successor with the plain reason; a folder change says folder", async () => {

@@ -1,0 +1,274 @@
+import { expect, spyOn, test } from "bun:test";
+import { fakeRuntime, userTurn } from "./fakes.ts";
+import { startTask, tellTask } from "./tasks.ts";
+import type { Task } from "./types.ts";
+
+const work = {
+  title: "Shopping list",
+  kind: "text" as const,
+  where: { mode: "scratch" as const },
+  matter: "Shopping list",
+};
+
+async function setup(pinned = false) {
+  const starts: Array<{
+    providerId: string;
+    model: string;
+    reasoningLevel?: string;
+    pluginMetadata: { ticket: string };
+    input: Array<{ type: string; text?: string; path?: string }>;
+  }> = [];
+  const sends: Array<Record<string, unknown>> = [];
+  let oldStatus = "idle";
+  let lookupDown = false;
+  let loseSpawnReply = false;
+  let loseSendReply = false;
+  let readAcceptedSend = false;
+  const { rt, store } = await fakeRuntime(
+    {
+      get: async ({ threadId }: { threadId: string }) => {
+        if (threadId === "thr_old" && lookupDown)
+          throw Object.assign(new Error("worker lookup unavailable"), { status: 503 });
+        return {
+          id: threadId,
+          providerId: threadId === "thr_new" ? "codex" : "claude-code",
+          status: threadId === "thr_old" ? oldStatus : "idle",
+          projectId: "proj_personal",
+          environmentId: null,
+          queuedMessageCount: 0,
+        };
+      },
+      spawn: async (args: (typeof starts)[number]) => {
+        starts.push(args);
+        if (loseSpawnReply) throw new Error("transport lost the reply");
+        return { id: "thr_new" };
+      },
+      list: async ({ offset, archived }: { offset: number; archived: boolean }) =>
+        loseSpawnReply && !archived && offset === 0 ? [{ id: "thr_new" }] : [],
+      experimental_listPluginMetadata: async () => ({
+        threads: [{ threadId: "thr_new", metadata: starts[0]?.pluginMetadata }],
+      }),
+      send: async (args: Record<string, unknown>) => {
+        sends.push(args);
+        if (loseSendReply) throw new Error("transport lost the send reply");
+        return { delivery: "sent", messageSequence: 6 };
+      },
+      events: {
+        list: async ({ afterSeq }: { afterSeq?: string }) =>
+          readAcceptedSend && Number(afterSeq ?? 0) < 6
+            ? [
+                {
+                  type: "client/turn/requested",
+                  seq: 6,
+                  data: { input: sends[0]?.input, originPluginId: "agents" },
+                },
+              ]
+            : [],
+      },
+    },
+    {
+      providers: {
+        models: async ({ providerId }: { providerId: string }) => ({
+          models: (providerId === "claude-code" ? ["old", "new-claude"] : ["sol"]).map((model) => ({
+            id: model,
+            model,
+            displayName: model,
+          })),
+        }),
+      },
+    },
+  );
+  const task = {
+    ...work,
+    ref: "t_example",
+    state: "done",
+    threadId: "thr_old",
+    provider: "claude-code",
+    model: "old",
+    modelLabel: "Old",
+    modelSource: pinned ? "explicit" : null,
+    reasoning: "medium",
+    revision: 1,
+    eventCursor: 4,
+    projectId: "proj_personal",
+    environmentId: null,
+    turn: "c_000000",
+    authorised: [],
+    attachments: [],
+    sources: [],
+    brief: "Earlier instruction.",
+    lastInstruction: "Earlier instruction.",
+    result: { status: "done", text: "Earlier result." },
+    createdAt: new Date().toISOString(),
+    matter: { key: "shopping list", title: work.title, uses: 1 },
+  } as unknown as Task;
+  rt.roles.set("thr_old", { slug: "s", role: "worker", ref: task.ref });
+  store.require("s").tasks.tasks.push(task);
+  const entry = await userTurn(store, "s", "Review the new item.");
+  await store.patch("s", entry, {
+    attachments: [
+      {
+        handle: "file:receipt",
+        name: "receipt.txt",
+        type: "localFile",
+        path: "/tmp/fake-receipt.txt",
+        mimeType: "text/plain",
+        sourceProjectId: "proj_personal",
+      },
+    ],
+  });
+  const chooseCodex = () => {
+    rt.settings = { ...rt.settings, defaultWorkerProvider: "codex", defaultWorkerModel: "sol" };
+  };
+  chooseCodex();
+  const tell = () =>
+    store.run("s", () =>
+      tellTask(rt, "s", {
+        ref: task.ref,
+        message: "Review the new item.",
+        attachments: ["file:receipt"],
+        mode: "queue",
+      }),
+    );
+  return {
+    rt,
+    store,
+    task,
+    starts,
+    sends,
+    tell,
+    entry,
+    busy: () => {
+      oldStatus = "active";
+      task.state = "running";
+    },
+    idle: () => {
+      oldStatus = "idle";
+      task.state = "done";
+    },
+    unavailable: (value: boolean) => {
+      lookupDown = value;
+    },
+    loseReply: () => {
+      loseSpawnReply = true;
+    },
+    loseDeliveryReply: () => {
+      loseSendReply = true;
+    },
+    confirmDelivery: () => {
+      readAcceptedSend = true;
+    },
+  };
+}
+
+test.each(["tell", "named"] as const)(
+  "%s moves a legacy worker to the configured provider and preserves its instruction",
+  async (mode) => {
+    const w = await setup();
+    const send =
+      mode === "tell"
+        ? w.tell
+        : () =>
+            w.store.run("s", () =>
+              startTask(w.rt, "s", {
+                ...work,
+                brief: "Review the new item.",
+                attachments: ["file:receipt"],
+              }),
+            );
+    w.loseReply();
+    await Promise.all([send(), send()]);
+    expect(w.sends).toEqual([]);
+    expect(w.starts).toHaveLength(1);
+    const prompt = w.starts[0]?.input[0]?.text;
+    expect(w.starts[0]).toMatchObject({
+      providerId: "codex",
+      model: "sol",
+      reasoningLevel: "medium",
+      input: [
+        expect.objectContaining({ text: expect.stringContaining("Review the new item.") }),
+        expect.objectContaining({ path: "/tmp/fake-receipt.txt" }),
+      ],
+    });
+    expect(prompt).toContain("thr_old");
+    expect(prompt).toContain("Earlier result.");
+    expect(w.task).toMatchObject({
+      ref: "t_example",
+      threadId: "thr_new",
+      revision: 2,
+      tellTurn: w.entry,
+      matter: { prev: ["thr_old"] },
+    });
+    expect(w.task.attempts).toBeUndefined();
+  },
+);
+
+test("an active old worker and a subsequent lookup outage defer the instruction without mutating its authority", async () => {
+  const w = await setup();
+  w.busy();
+  expect((await w.tell()).note).toContain("still active");
+  expect(w.task.tellTurn).toBeUndefined();
+  expect(w.task.lastInstruction).toBe("Earlier instruction.");
+  expect(w.sends).toEqual([]);
+  expect(w.starts).toEqual([]);
+  w.idle();
+  w.unavailable(true);
+  await w.rt.drain("s");
+  expect(w.task.pendingTell?.files[0]?.path).toBe("/tmp/fake-receipt.txt");
+  expect(w.starts).toEqual([]);
+  w.unavailable(false);
+  const save = spyOn(w.store, "saveTasks").mockRejectedValueOnce(new Error("disk unavailable"));
+  await expect(w.rt.drain("s")).rejects.toThrow("disk unavailable");
+  save.mockRestore();
+  expect(w.task.threadId).toBe("thr_old");
+  expect(w.task.pendingTell?.text).toContain("Review the new item.");
+  expect(w.starts).toEqual([]);
+  await w.rt.drain("s");
+  await w.rt.drain("s");
+  expect(w.task.tellTurn).toBe(w.entry);
+  expect(w.starts).toHaveLength(1);
+  expect(w.sends).toEqual([]);
+  expect(w.task.pendingTell).toBeNull();
+});
+
+test("a held send with a lost reply is confirmed by its recorded key without a resend", async () => {
+  const w = await setup(true);
+  w.unavailable(true);
+  await w.tell();
+  w.unavailable(false);
+  w.loseDeliveryReply();
+  await w.rt.drain("s");
+  await w.rt.drain("s");
+  expect(w.task.pendingTell?.submitted?.threadId).toBe("thr_old");
+  expect(w.sends).toHaveLength(1);
+  w.confirmDelivery();
+  await w.rt.drain("s");
+  expect(w.task.pendingTell).toBeNull();
+  expect(w.sends).toHaveLength(1);
+});
+
+test("an old explicit pin stays put while a new model and reasoning on the same provider reuse the thread", async () => {
+  const pinned = await setup(true);
+  await pinned.tell();
+  expect(pinned.sends[0]).toMatchObject({
+    threadId: "thr_old",
+    model: "old",
+    reasoningLevel: "medium",
+  });
+  expect(pinned.starts).toEqual([]);
+
+  const inherited = await setup();
+  inherited.rt.settings = {
+    ...inherited.rt.settings,
+    defaultWorkerProvider: "claude-code",
+    defaultWorkerModel: "new-claude",
+    defaultWorkerReasoning: "high",
+  };
+  await inherited.tell();
+  expect(inherited.sends[0]).toMatchObject({
+    threadId: "thr_old",
+    model: "new-claude",
+    reasoningLevel: "high",
+  });
+  expect(inherited.starts).toEqual([]);
+});

@@ -530,12 +530,13 @@ export function nextToStart(
   maxWorkers: number,
   now = Date.now(),
   probesStopped = false,
+  deferredHeld: ReadonlySet<string> = new Set(),
 ): Task | null {
   const browserBusy = browserHolder(tasks, null, now) !== null;
   const queued = tasks
     .filter(
       (t) =>
-        (t.state === "queued" || heldFor(t)) &&
+        (t.state === "queued" || (heldFor(t) && !deferredHeld.has(t.ref))) &&
         !t.route &&
         !(t.computer && browserBusy) &&
         !(probesStopped && t.routine?.probe),
@@ -4809,15 +4810,21 @@ export class Runtime {
     const record = this.store.require(slug);
     // An archived agent starts no new work (its front desk may be gone).
     if (record.agent.archivedAt) return;
+    const deferredHeld = new Set<string>();
     for (;;) {
       const max = this.maxWorkersFor(slug);
       if (this.liveCount(slug) >= max) return;
-      const next = nextToStart(record.tasks.tasks, max, Date.now(), this.settings.probesStopped);
+      const next = nextToStart(
+        record.tasks.tasks,
+        max,
+        Date.now(),
+        this.settings.probesStopped,
+        deferredHeld,
+      );
       if (!next) return;
       if (heldFor(next)) {
-        // Taken off the task first: a failed send is not picked again in this loop.
         const { deliverHeld } = await import("./tasks.ts");
-        await deliverHeld(this, slug, next);
+        if (!(await deliverHeld(this, slug, next))) deferredHeld.add(next.ref);
         continue;
       }
       const err = await this.spawnWorker(slug, next, true);
@@ -5051,6 +5058,7 @@ export class Runtime {
     const input: WorkerPlan["input"] = [
       { type: "text", text: override.brief ?? h?.brief ?? task.brief, mentions: [] },
     ];
+    if (h?.files) return { ...where, ...fit, input: [...input, ...h.files] };
     const records = this.attachmentRecords(slug);
     for (const handle of task.attachments) {
       const rec = records.get(handle);

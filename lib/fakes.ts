@@ -93,7 +93,22 @@ export async function fakeRuntime(
   const sdk = {
     projects: { list: async () => [{ id: "proj_personal", name: "Personal", kind: "personal" }] },
     system: { config: async () => ({ primaryHostId: "host_1" }) },
-    threads: { events: { list: async () => [] }, ...threads },
+    providers: {
+      models: async () => ({
+        models: [{ id: "w", model: "w", displayName: "W", isDefault: true }],
+      }),
+    },
+    threads: {
+      get: async ({ threadId }: { threadId: string }) => ({
+        id: threadId,
+        providerId: "claude-code",
+        status: "idle",
+        projectId: "proj_personal",
+        environmentId: null,
+      }),
+      events: { list: async () => [] },
+      ...threads,
+    },
     ...extraSdk,
   };
   const signals: unknown[] = [];
