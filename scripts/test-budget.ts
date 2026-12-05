@@ -5,8 +5,8 @@ import { testPlan } from "./test-area.ts";
 
 // Fifteen regressions cover front-desk provider changes, outbox recovery and legacy Retry.
 // Two more cover concurrent section folds and request-status ownership.
-// Five cover worker continuation after a model change.
-const TEST_CEILING = 1604;
+// Eight cover worker continuation, authority and delivery.
+const TEST_CEILING = 1607;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;
