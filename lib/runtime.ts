@@ -237,6 +237,7 @@ export const FRONT_DESK_TOOLS = [
   "agents_peek",
   "agents_route_forget",
   "agents_ask",
+  "agents_request_status",
   "agents_question_answer",
   "agents_routine_save",
   "agents_routines",

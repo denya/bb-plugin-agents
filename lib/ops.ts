@@ -699,12 +699,11 @@ export function saveSections(
         ...known,
         id: known?.id ?? newSectionId(),
         name,
-        collapsed: item.collapsed,
+        collapsed: known?.collapsed ?? item.collapsed,
       });
     }
     const kept = new Set(next.map((x) => x.id));
-    rt.store.sections = { schema: 1, sections: next };
-    await rt.store.saveSections();
+    await writeSections(rt, next);
     // Agents of a deleted section become unassigned; nothing else changes.
     for (const slug of rt.store.slugs()) {
       const a = rt.store.require(slug).agent;
@@ -717,6 +716,31 @@ export function saveSections(
     }
     rt.signal("", "sections");
     return next;
+  });
+}
+
+async function writeSections(rt: Runtime, sections: Section[]) {
+  const prior = rt.store.sections;
+  rt.store.sections = { ...prior, sections };
+  try {
+    await rt.store.saveSections();
+  } catch (error) {
+    rt.store.sections = prior;
+    throw error;
+  }
+}
+
+export function collapseSection(rt: Runtime, id: string, collapsed: boolean): Promise<void> {
+  return inSections(async () => {
+    const sections = rt.store.sections.sections;
+    const section = sections.find((entry) => entry.id === id);
+    if (!section) throw new Error("No such section.");
+    if (section.collapsed === collapsed) return;
+    await writeSections(
+      rt,
+      sections.map((entry) => (entry === section ? { ...section, collapsed } : entry)),
+    );
+    rt.signal("", "sections");
   });
 }
 
@@ -770,16 +794,10 @@ export function saveCircle(
       else links.delete(target.id);
       next.writesTo = [...links];
     }
-    rt.store.sections = {
-      ...file,
-      sections: file.sections.map((entry) => (entry === section ? next : entry)),
-    };
-    try {
-      await rt.store.saveSections();
-    } catch (error) {
-      rt.store.sections = file;
-      throw error;
-    }
+    await writeSections(
+      rt,
+      file.sections.map((entry) => (entry === section ? next : entry)),
+    );
     rt.signal("", "sections");
   });
 }

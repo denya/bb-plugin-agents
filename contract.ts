@@ -84,6 +84,13 @@ const workerDefault = z.object({
 });
 const budget = z.object({ used: z.number().int(), limit: z.number().int() });
 
+const sectionView = z.object({
+  id: z.string(),
+  name: z.string(),
+  collapsed: z.boolean(),
+  communicator: z.string().nullable().optional(),
+});
+
 export const rpcContract = defineRpcContract({
   "agents.list": {
     input: z.null(),
@@ -95,7 +102,7 @@ export const rpcContract = defineRpcContract({
       primaryHostId: z.string().nullable(),
       frontDeskProvider: z.string(),
       hindsight: z.enum(["off", "ok", "down"]),
-      sections: z.array(z.object({ id: z.string(), name: z.string(), collapsed: z.boolean() })),
+      sections: z.array(sectionView),
       /** AGT-133: since when the emergency pause is on for all agents, or null. */
       housePaused: z.string().nullable(),
       /** AGT-360: the plugin setting «Stop all probes» is on. */
@@ -256,6 +263,10 @@ export const rpcContract = defineRpcContract({
       .strict(),
     output: ok,
   },
+  "sections.collapse": {
+    input: z.object({ id: z.string().min(1), collapsed: z.boolean() }).strict(),
+    output: ok,
+  },
   "sections.save": {
     input: z
       .object({
@@ -279,7 +290,7 @@ export const rpcContract = defineRpcContract({
       })
       .strict(),
     output: z.object({
-      sections: z.array(z.object({ id: z.string(), name: z.string(), collapsed: z.boolean() })),
+      sections: z.array(sectionView),
     }),
   },
   "avatar.set": {

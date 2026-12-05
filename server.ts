@@ -37,7 +37,7 @@ import { runClock, untilAborted } from "./lib/clock.ts";
 import { gatewayKey, openaiDecisionKey } from "./lib/decisionMaker.ts";
 import { deleteAgent, restoreAgent } from "./lib/deepArchive.ts";
 import { doctorFacts, doctorFix, doctorText, pluginVersion } from "./lib/doctor.ts";
-import { ask, drainReturns, findAgent, requestTimers } from "./lib/exchange.ts";
+import { ask, drainReturns, findAgent, requestStatus, requestTimers } from "./lib/exchange.ts";
 import { find } from "./lib/find.ts";
 import { openFolder, withFolderMarks } from "./lib/folders.ts";
 import { Hindsight, parseHeaders } from "./lib/hindsight.ts";
@@ -52,6 +52,7 @@ import {
   agentCard,
   archiveAgent,
   chatList,
+  collapseSection,
   createAgent,
   filesRead,
   filesWrite,
@@ -1275,6 +1276,15 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     run: (slug, args) => ask(rt, slug, args),
   });
   tool({
+    name: "agents_request_status",
+    description:
+      "Read the holder, time, linked work and recorded waiting reason of one request you sent. A missing reason means the plugin has no recorded reason. Does not contact the holder or spend an ask.",
+    labels: ["Checking request status", "Checked request status"],
+    parameters: z.object({ id: z.string().trim().min(1).max(80) }),
+    run: async (slug, { id }) =>
+      requestStatus(rt, slug, id) ?? { refused: "No request of yours by that ID." },
+  });
+  tool({
     name: "agents_my_model",
     mutates: true,
     outsideQueue: true,
@@ -1918,6 +1928,10 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       }),
     "agents.move": async (input) => {
       await moveAgent(rt, input);
+      return { ok: true as const };
+    },
+    "sections.collapse": async ({ id, collapsed }) => {
+      await collapseSection(rt, id, collapsed);
       return { ok: true as const };
     },
     "sections.save": async ({ sections }) => ({ sections: await saveSections(rt, sections) }),

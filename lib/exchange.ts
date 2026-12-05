@@ -2173,6 +2173,54 @@ async function postResultComment(
   return { text: resultPingText(card, by, verdict, source.text, postedId), verdict };
 }
 
+/** Reads only the caller's request metadata. Worker requests belong to that work. */
+export function requestStatus(rt: Runtime, owner: string, id: string, taskRef?: string) {
+  const item = rt.store
+    .get(owner)
+    ?.exchanges.items.find((entry) => entry.id === id && entry.forTask === taskRef);
+  if (!item) return null;
+  const holder = nameOfSlug(rt, item.to);
+  const base = { id: item.id, holder, since: item.askedAt };
+  if (!isLive(item))
+    return {
+      ...base,
+      status: item.resolution ?? "resolved",
+      since: item.resolvedAt ? new Date(item.resolvedAt).toISOString() : base.since,
+      reason: item.reason ?? null,
+    };
+  if (item.deferred)
+    return {
+      ...base,
+      status: "waiting",
+      reason: "delivery-cap",
+      until: new Date(item.deferred.until).toISOString(),
+    };
+  if (item.pendingDelivery || item.pendingCardUpdates?.length)
+    return { ...base, status: "delivering", reason: null };
+  const work = rt.store
+    .get(item.to)
+    ?.tasks.tasks.find(
+      (entry) =>
+        entry.exchange?.id === item.id &&
+        entry.exchange.asker === owner &&
+        IN_WORK.includes(entry.state),
+    );
+  if (work)
+    return {
+      ...base,
+      status: work.state,
+      since: work.startedAt ?? work.createdAt ?? base.since,
+      work: work.ref,
+      reason: work.state === "needs_you" ? (work.needsYou?.type ?? null) : null,
+    };
+  return {
+    ...base,
+    status: isAccepted(item) ? "accepted" : "sent",
+    since: item.acceptedAt ? new Date(item.acceptedAt).toISOString() : base.since,
+    reason: null,
+  };
+}
+
 /** AGT-209: one request a worker sent, as `bb agents asks` shows it. */
 export interface WorkerAskView {
   id: string;
