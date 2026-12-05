@@ -47,7 +47,7 @@ import {
 import { sourceLines } from "./find.ts";
 import { findFollowupTarget, followupRefusal } from "./followup.ts";
 import { banItems } from "./grants.ts";
-import { newTaskRef, sha256 } from "./ids.ts";
+import { newClientKey, newTaskRef, sha256 } from "./ids.ts";
 import { conversationLanguage, detectLanguage, languageOf } from "./language.ts";
 import {
   findMatter,
@@ -79,7 +79,14 @@ import {
 } from "./runtime.ts";
 import { maskSecrets, scrub } from "./scrub.ts";
 import { resolveSidebarSection, showInSection } from "./sidebarSection.ts";
-import { mattersTable, openMatters, recentTable, recentTasks, taskTable } from "./stateblock.ts";
+import {
+  correlationKeysOf,
+  mattersTable,
+  openMatters,
+  recentTable,
+  recentTasks,
+  taskTable,
+} from "./stateblock.ts";
 import {
   close,
   reopenMatter,
@@ -98,6 +105,7 @@ import {
   type PendingTell,
   type Task,
   type TaskKind,
+  type TaskModelSource,
   type Where,
   type WorkerModel,
 } from "./types.ts";
@@ -734,16 +742,11 @@ export async function startTask(
   const key = matterTitle ? matterKey(matterTitle) || null : null;
   let prevChain: string[] | undefined;
   if (key) {
-    let known = findMatter(record.tasks.tasks, key);
-    if (known && args.model?.trim()) {
-      const choice = await resolveModel(rt, args, { slug });
-      if ("error" in choice) throw new Error(choice.error);
-      args = { ...args, provider: choice.provider, model: choice.model };
-      if (!known.threadId && (known.provider !== choice.provider || known.model !== choice.model))
-        known = null;
-    }
+    const known = findMatter(record.tasks.tasks, key);
     const size: { used?: number; window?: number } = {};
-    const why = known ? await successorReason(rt, known, args, size) : null;
+    const why = known
+      ? await successorReason(rt, known, { ...args, provider: undefined, model: undefined }, size)
+      : null;
     if (known && why === "archived") {
       // §8: the owner archived the matter's thread: the matter is closed there,
       // and this use starts a new record that remembers the old thread.
@@ -785,6 +788,15 @@ export async function startTask(
           ...(args.chain ? { chain: true } : {}),
           ...(args.computer ? { computer: true } : {}),
           ...(compact ? { compactFirst: true } : {}),
+          ...(args.provider || args.model || args.reasoning
+            ? {
+                modelOverride: {
+                  ...(args.provider ? { provider: args.provider } : {}),
+                  ...(args.model ? { model: args.model } : {}),
+                  ...(args.reasoning ? { reasoning: args.reasoning } : {}),
+                },
+              }
+            : {}),
           matterUse: true,
           ...(boardCard ? { card: boardCard } : {}),
         });
@@ -909,6 +921,15 @@ export async function startTask(
     model: choice.model,
     modelLabel: choice.label,
     modelSource: choice.source,
+    ...(choice.source === "explicit"
+      ? {
+          workerModelPin: {
+            provider: choice.provider,
+            model: choice.model,
+            reasoning: args.reasoning ?? "",
+          },
+        }
+      : {}),
     ...(choice.note ? { recoveryNote: choice.note } : {}),
     reasoning:
       args.reasoning ??
@@ -1042,6 +1063,183 @@ function requireTask(rt: Runtime, slug: string, ref: string): Task {
 /** AGT-46: a repeat of the same follow-up within this window is not sent again. */
 const TELL_REPEAT_MS = 2 * 60_000;
 
+type WorkerChoice = {
+  provider: string;
+  model: string;
+  label: string;
+  reasoning: string | null;
+  source: TaskModelSource | undefined;
+};
+
+async function workerChoice(
+  rt: Runtime,
+  slug: string,
+  task: Task,
+  override?: PendingTell["modelOverride"],
+): Promise<WorkerChoice> {
+  const prior = task.attempts?.find(
+    (a) => a.cause === "limit" && (a.step === "restart" || a.step === "switch"),
+  );
+  const legacyPin =
+    task.modelSource === "explicit"
+      ? {
+          provider: prior?.provider ?? task.provider,
+          model: prior?.model ?? task.model,
+          reasoning: prior ? undefined : (task.reasoning ?? undefined),
+        }
+      : null;
+  const pin = task.pick ?? task.workerModelPin ?? legacyPin;
+  const selected =
+    override && (override.provider || override.model)
+      ? override
+      : override
+        ? { ...pin, ...override }
+        : pin;
+  const choice = await resolveModel(
+    rt,
+    {
+      kind: task.kind,
+      where: task.where,
+      provider: selected?.provider,
+      model: selected?.model,
+      reasoning: selected?.reasoning || undefined,
+    },
+    { slug },
+  );
+  if ("error" in choice) throw new Error(choice.error);
+  return {
+    ...choice,
+    source: !override && task.pick ? "pick" : choice.source,
+    reasoning:
+      (selected?.reasoning ||
+        defaultReasoning(
+          choice.source,
+          { reasoning: rt.settings.defaultWorkerReasoning },
+          choice.agent,
+        )) ??
+      choice.defaultReasoning ??
+      null,
+  };
+}
+
+async function workerContinuation(
+  rt: Runtime,
+  slug: string,
+  task: Task,
+  threadId: string,
+  mode: "steer" | "queue",
+  override?: PendingTell["modelOverride"],
+) {
+  const thread = await rt.sdk.threads.get({ threadId }).catch((err: unknown) => {
+    if (httpStatus(err) === 404) return null;
+    throw err;
+  });
+  const busy = thread?.status === "active" || (thread?.queuedMessageCount ?? 0) > 0;
+  if (thread && !thread.providerId) throw new Error("The worker's provider could not be verified.");
+  if (mode === "steer" && thread?.status === "active" && thread.providerId === task.provider)
+    return {
+      choice: {
+        provider: task.provider,
+        model: task.model,
+        label: task.modelLabel,
+        reasoning: task.reasoning,
+        source: task.modelSource,
+      },
+      move: false,
+      wait: false,
+    };
+  const choice = await workerChoice(rt, slug, task, override);
+  const move =
+    !thread || !!thread.deletedAt || !!thread.archivedAt || thread.providerId !== choice.provider;
+  const changed = move || choice.model !== task.model || choice.reasoning !== task.reasoning;
+  return { choice, move, wait: changed && (busy || task.state === "starting") };
+}
+
+function applyWorkerChoice(
+  task: Task,
+  choice: WorkerChoice,
+  override?: PendingTell["modelOverride"],
+) {
+  if (task.provider !== choice.provider || task.model !== choice.model || !task.modelLabel)
+    task.modelLabel = choice.label;
+  task.provider = choice.provider;
+  task.model = choice.model;
+  task.reasoning = choice.reasoning;
+  if (choice.source) task.modelSource = choice.source;
+  if (override?.provider || override?.model) {
+    delete task.pick;
+    task.workerModelPin = {
+      provider: choice.provider,
+      model: choice.model,
+      reasoning: choice.reasoning ?? "",
+    };
+  }
+}
+
+/** Stage the next worker before spawn. Its usual ticket reconciles a lost reply. */
+async function stageWorkerContinuation(
+  rt: Runtime,
+  slug: string,
+  task: Task,
+  old: string,
+  choice: WorkerChoice,
+  text: string,
+  files: HeldFile[],
+  finish: () => void,
+  override?: PendingTell["modelOverride"],
+): Promise<void> {
+  const previous = await rt.store.handoffText(
+    slug,
+    [
+      `Earlier work ran in thread ${old}: read it for context if needed. Leave that thread intact.`,
+      ...(task.result ? [`Last result:\n${task.result.fullText ?? task.result.text}`] : []),
+    ].join("\n"),
+    undefined,
+    task.ref,
+  );
+  const attachments = [...rt.attachmentRecords(slug)]
+    .filter(([, record]) =>
+      files.some(
+        (file) => file.path === record.path && file.sourceProjectId === record.sourceProjectId,
+      ),
+    )
+    .map(([handle]) => handle);
+  const saved = structuredClone(task);
+  const shown = task.matter?.shown;
+  try {
+    finish();
+    task.brief = `${text}\n\n${previous}`;
+    task.attachments = attachments;
+    task.handover = {
+      brief: task.brief,
+      files,
+      projectId: task.projectId,
+      environmentId: task.routine || task.fromRoutine ? null : task.environmentId,
+    };
+    if (task.matter) {
+      task.matter.prev = [...(task.matter.prev ?? []), old];
+      task.matter.shown = false;
+    }
+    applyWorkerChoice(task, choice, override);
+    task.revision += 1;
+    task.startedAt = null;
+    task.recovery = null;
+    delete task.queuedTells;
+    delete task.queuedTellTurns;
+    revive(task, { newThread: true, note: successorNote("provider") });
+    await rt.store.saveTasks(slug);
+  } catch (err) {
+    for (const key of Object.keys(task)) Reflect.deleteProperty(task, key);
+    Object.assign(task, saved);
+    throw err;
+  }
+  rt.roles.delete(old);
+  if (shown)
+    await rt.sdk.threads
+      .update({ threadId: old, visibility: "hidden" })
+      .catch((err) => rt.bb.log.warn(`hide old worker ${old}: ${errMessage(err)}`));
+}
+
 export async function tellTask(
   rt: Runtime,
   slug: string,
@@ -1109,6 +1307,8 @@ async function tellTaskInner(
     computer?: boolean | undefined;
     /** AGT-339: BB compacts the thread before this message (a long matter thread). */
     compactFirst?: boolean | undefined;
+    /** A named work's explicitly chosen next model. */
+    modelOverride?: PendingTell["modelOverride"] | undefined;
   },
 ): Promise<{ state: string; note?: string }> {
   // Approvals travel on a follow-up only from the user's own message, never from a
@@ -1149,6 +1349,10 @@ async function tellTaskInner(
   }
   if (task.state === "closed" || task.matter?.closedAt)
     throw new Error("That work is closed; start new work instead.");
+  if (task.pendingTell?.submitted)
+    throw new Error(
+      "Delivery of the previous follow-up is still being verified. This instruction was not sent.",
+    );
   if (!task.threadId && task.state !== "queued") {
     // Starting: the brief may already be on its way; a change here would be lost.
     throw new Error("That work is still starting; send the follow-up once it runs.");
@@ -1259,6 +1463,10 @@ async function tellTaskInner(
   };
   if (gained) task.computer = { place: gained.place };
   if (!task.threadId) {
+    if (args.matterUse || args.modelOverride) {
+      const choice = await workerChoice(rt, slug, task, args.modelOverride);
+      applyWorkerChoice(task, choice, args.modelOverride);
+    }
     grant();
     task.tellTurn = tellTurn;
     setChain();
@@ -1276,42 +1484,94 @@ async function tellTaskInner(
     if (gained) delete task.computer;
     throw err;
   }
-  // AGT-308 (D-041): an agent's follow-up to idle work waits while the agent's
-  // workers are at the limit; drain sends it when a slot frees. The user's never waits.
-  if (!userTurn(rt, slug) && revivable(task) && atLimit(rt, slug)) {
-    grant();
-    setChain();
+  const capacityWait = !userTurn(rt, slug) && revivable(task) && atLimit(rt, slug);
+  const override = args.modelOverride ?? task.pendingTell?.modelOverride;
+  const continuation = capacityWait
+    ? null
+    : await workerContinuation(rt, slug, task, task.threadId, args.mode, override).catch(
+        (err: unknown) => ({ error: errMessage(err) }),
+      );
+  if (!continuation || "error" in continuation || continuation.wait) {
+    const previous = task.pendingTell;
+    if (!continuation && !previous?.instruction) {
+      grant();
+      setChain();
+    }
     holdTell(rt, slug, task, text, files);
+    if (continuation && task.pendingTell) {
+      const mark = startMark(rt, slug);
+      task.pendingTell.instruction = {
+        turn: previous ? null : tellTurn,
+        origin: previous ? undefined : mark.startOrigin,
+        tainted: previous ? true : mark.startTainted,
+        authorised: previous ? [] : granted,
+        ...(args.matterUse ? { matterUse: true, wake: args.wake ?? false } : {}),
+        ...(args.card ? { card: args.card } : {}),
+      };
+    }
     if (args.compactFirst && task.pendingTell) task.pendingTell.compactFirst = true;
+    if (override && task.pendingTell) task.pendingTell.modelOverride = override;
     task.lastInstruction = instruction;
     task.lastTellHash = tellHash;
     task.lastInstructionAt = new Date().toISOString();
     await rt.store.saveTasks(slug);
-    await heldNotice(rt, slug, task);
-    return { state: task.state, note: HELD_NOTE };
+    if (!continuation) {
+      await heldNotice(rt, slug, task);
+      return { state: task.state, note: HELD_NOTE };
+    }
+    const why = "error" in continuation ? continuation.error : "the previous turn is still active";
+    await continuationNotice(rt, slug, task, why);
+    return { state: task.state, note: `The follow-up is saved and waiting: ${why}.` };
   }
   // A follow-up held earlier goes first, in the same send.
   const held = task.pendingTell ?? null;
   const heldCompact = held?.compactFirst;
   ({ text, files } = withHeld(task, text, files));
-  // Every send names the work's model, because a model passed once stays in the thread.
-  await syncSessionMode(
-    rt,
-    task.threadId,
-    task.provider,
-    task.model,
-    rt.settings.workerPermissionMode,
-  );
   const compactFirst = !!args.compactFirst || !!heldCompact;
   const wasRunning = task.state === "running";
   const priorTell = workInstructionTurn(task);
+  const threadId = task.threadId;
+  const { choice } = continuation;
+  if (continuation.move) {
+    if (args.matterUse && task.matter) text += `\nPart of: ${task.matter.title.slice(0, 300)}`;
+    await stageWorkerContinuation(
+      rt,
+      slug,
+      task,
+      threadId,
+      choice,
+      text,
+      files,
+      () => {
+        task.pendingTell = null;
+        grant();
+        task.tellTurn = tellTurn;
+        setChain();
+        if (promote) promoteToMatter(task);
+        task.lastInstruction = instruction;
+        task.lastTellHash = tellHash;
+        task.lastInstructionAt = new Date().toISOString();
+      },
+      override,
+    );
+    const err = await rt.spawnWorker(slug, task);
+    if (err) throw new Error(err);
+    return { state: task.state, ...(task.recoveryNote ? { note: task.recoveryNote } : {}) };
+  }
   let delivery: Awaited<ReturnType<Runtime["sdk"]["threads"]["send"]>>;
   try {
+    await syncSessionMode(
+      rt,
+      threadId,
+      choice.provider,
+      choice.model,
+      rt.settings.workerPermissionMode,
+    );
     delivery = await rt.sdk.threads.send({
-      threadId: task.threadId,
+      threadId,
       mode: args.mode === "steer" ? "steer-if-active" : "queue-if-active",
-      model: task.model,
-      ...(task.reasoning ? { reasoningLevel: task.reasoning } : {}),
+      model: choice.model,
+      ...(choice.reasoning ? { reasoningLevel: choice.reasoning } : {}),
       ...(compactFirst ? { compactFirst: true as const } : {}),
       input: [{ type: "text", text, mentions: [] }, ...files],
     });
@@ -1322,6 +1582,8 @@ async function tellTaskInner(
     if (compactFirst) throw new CompactFailed(errMessage(err));
     throw err;
   }
+  task.pendingTell = null;
+  applyWorkerChoice(task, choice, override);
   // A queued instruction cannot authorize an ask in the still-running turn.
   grant();
   rememberTellTurn(task, delivery, tellTurn, priorTell);
@@ -1388,11 +1650,21 @@ function holdTell(rt: Runtime, slug: string, task: Task, text: string, files: He
   const from = e?.sender.kind === "agent" ? e.sender.slug : slug;
   const prev = task.pendingTell;
   task.pendingTell = {
+    ...prev,
     text: prev ? `${prev.text}\n\n---\n\n${text}` : text,
     files: [...(prev?.files ?? []), ...files],
     from,
     at: new Date().toISOString(),
   };
+}
+
+async function continuationNotice(rt: Runtime, slug: string, task: Task, why: string) {
+  await rt.append(slug, {
+    kind: "notice",
+    level: "info",
+    text: `A follow-up to «${task.title}» is saved and waiting: ${scrub(why).slice(0, 180)}.`,
+    eventKey: `held-worker:${task.ref}:${task.pendingTell?.at}`,
+  });
 }
 
 async function heldNotice(rt: Runtime, slug: string, task: Task): Promise<void> {
@@ -1405,7 +1677,7 @@ async function heldNotice(rt: Runtime, slug: string, task: Task): Promise<void> 
   });
 }
 
-/** A held follow-up goes first in the next send to the work; taken off the task. */
+/** A held follow-up goes first in the next send to the work. */
 function withHeld(
   task: Task,
   text: string,
@@ -1413,23 +1685,36 @@ function withHeld(
 ): { text: string; files: HeldFile[] } {
   const p = task.pendingTell;
   if (!p) return { text, files };
-  task.pendingTell = null;
   return {
     text: `Held while workers were busy:\n${p.text}\n\n---\n\n${text}`,
     files: [...p.files, ...files],
   };
 }
 
-/**
- * drain: a held follow-up reaches its worker once a slot frees. Inside the
- * agent's queue. Taken off the task before the send, so it is sent at most once;
- * a failed send or ended work leaves a notice in the chat instead.
- */
-export async function deliverHeld(rt: Runtime, slug: string, task: Task): Promise<void> {
+function applyHeldInstruction(task: Task, p: PendingTell) {
+  const instruction = p.instruction;
+  if (!instruction) return;
+  if (instruction.origin) task.startOrigin = instruction.origin;
+  else delete task.startOrigin;
+  if (instruction.tainted) task.startTainted = instruction.tainted;
+  else delete task.startTainted;
+  if (instruction.card) task.boardCard = instruction.card;
+  if (instruction.matterUse) {
+    task.authorised = instruction.authorised;
+    task.turn = instruction.turn;
+    delete task.exchange;
+    task.wake = instruction.wake ?? false;
+    if (task.matter) {
+      task.matter.uses += 1;
+      task.matter.lastUseAt = p.at;
+    }
+  } else task.authorised = [...new Set([...task.authorised, ...instruction.authorised])];
+}
+
+/** Drain a held follow-up in the agent's queue. Persist its marker before sending. */
+export async function deliverHeld(rt: Runtime, slug: string, task: Task): Promise<boolean> {
   const p = task.pendingTell;
-  if (!p) return;
-  task.pendingTell = null;
-  await rt.store.saveTasks(slug);
+  if (!p) return true;
   const lost = async (why: string) =>
     rt.append(slug, {
       kind: "notice",
@@ -1437,32 +1722,119 @@ export async function deliverHeld(rt: Runtime, slug: string, task: Task): Promis
       text: `A held follow-up to «${task.title}» was not sent (${why}): ${p.text.slice(0, 300)}`,
       eventKey: `held-lost:${task.ref}:${p.at}`,
     });
-  if (!task.threadId || task.state === "closed" || task.matter?.closedAt)
-    return void (await lost("the work ended"));
+  const threadId = task.threadId;
+  if (!threadId || task.state === "closed" || task.matter?.closedAt) {
+    task.pendingTell = null;
+    await rt.store.saveTasks(slug);
+    await lost("the work ended");
+    return true;
+  }
+  if (p.submitted) {
+    const sent = p.submitted;
+    const rows = await rt
+      .listEvents(sent.threadId, sent.afterSeq, ["client/turn/requested"], 1_000)
+      .catch(() => []);
+    const verified = rows.some((row) => {
+      const event = row.data as { input?: unknown[]; originPluginId?: string } | null;
+      return (
+        event?.originPluginId === rt.bb.pluginId &&
+        correlationKeysOf(event.input ?? []).includes(sent.key)
+      );
+    });
+    if (!verified) {
+      await continuationNotice(rt, slug, task, "confirmation of delivery has not arrived");
+      return false;
+    }
+    task.pendingTell = null;
+    await rt.store.saveTasks(slug);
+    return true;
+  }
+  const continuation = await workerContinuation(
+    rt,
+    slug,
+    task,
+    threadId,
+    "queue",
+    p.modelOverride,
+  ).catch((err: unknown) => ({ error: errMessage(err) }));
+  if ("error" in continuation || continuation.wait) {
+    await continuationNotice(
+      rt,
+      slug,
+      task,
+      "error" in continuation ? continuation.error : "the previous turn is still active",
+    );
+    return false;
+  }
+  const { choice } = continuation;
+  if (continuation.move) {
+    await stageWorkerContinuation(
+      rt,
+      slug,
+      task,
+      threadId,
+      choice,
+      p.text,
+      p.files,
+      () => {
+        task.pendingTell = null;
+        task.lastInstructionAt = new Date().toISOString();
+        applyHeldInstruction(task, p);
+        task.tellTurn = p.instruction?.turn ?? null;
+      },
+      p.modelOverride,
+    );
+    await rt.spawnWorker(slug, task, true);
+    return true;
+  }
   try {
     await syncSessionMode(
       rt,
-      task.threadId,
-      task.provider,
-      task.model,
+      threadId,
+      choice.provider,
+      choice.model,
       rt.settings.workerPermissionMode,
     );
-    const delivery = await rt.sdk.threads.send({
-      threadId: task.threadId,
-      mode: "queue-if-active",
-      model: task.model,
-      ...(task.reasoning ? { reasoningLevel: task.reasoning } : {}),
-      ...(p.compactFirst ? { compactFirst: true as const } : {}),
-      input: [{ type: "text", text: p.text, mentions: [] }, ...p.files],
+    const key = newClientKey();
+    p.submitted = { threadId, key, afterSeq: task.eventCursor ?? 0 };
+    await rt.store.saveTasks(slug).catch((err: unknown) => {
+      delete p.submitted;
+      throw err;
     });
-    rememberTellTurn(task, delivery, null);
+    const delivery = await rt.sdk.threads.send({
+      threadId,
+      mode: "queue-if-active",
+      model: choice.model,
+      ...(choice.reasoning ? { reasoningLevel: choice.reasoning } : {}),
+      ...(p.compactFirst ? { compactFirst: true as const } : {}),
+      input: [
+        { type: "text", text: p.text, mentions: [] },
+        {
+          type: "text",
+          text: `<agents-key>${key}</agents-key>`,
+          mentions: [],
+          visibility: "agent-only",
+        },
+        ...p.files,
+      ],
+    });
+    task.pendingTell = null;
+    task.lastInstructionAt = new Date().toISOString();
+    applyHeldInstruction(task, p);
+    applyWorkerChoice(task, choice, p.modelOverride);
+    rememberTellTurn(task, delivery, p.instruction?.turn ?? null);
   } catch (err) {
-    rt.bb.log.warn(`held follow-up ${task.ref}: ${String(err)}`);
-    return void (await lost(String(err).slice(0, 120)));
+    const status = httpStatus(err);
+    if (status !== null && status < 500) {
+      delete p.submitted;
+      await rt.store.saveTasks(slug);
+    }
+    await continuationNotice(rt, slug, task, errMessage(err));
+    return false;
   }
-  task.lastInstructionAt = new Date().toISOString();
   await markRevived(rt, slug, task);
   await rt.store.saveTasks(slug);
+  return true;
 }
 
 /**
@@ -1477,6 +1849,8 @@ export async function answerWorkQuestion(
   text: string,
 ): Promise<void> {
   if (!task.threadId) throw new Error("That work has no thread any more.");
+  if (task.pendingTell?.submitted)
+    throw new Error("Delivery of the previous follow-up is still being verified.");
   refuseIfBrowserBusy(rt, slug, task);
   const language = task.language ?? agentLanguage(rt, slug, text);
   const full = `${text}\n\nResult language: ${language}`;
@@ -1508,6 +1882,7 @@ export async function answerWorkQuestion(
       input: [{ type: "text", text: out.text, mentions: [] }, ...out.files],
     });
     rememberTellTurn(task, delivery, null);
+    task.pendingTell = null;
   } catch (err) {
     if (held) task.pendingTell = held;
     throw err;
@@ -2288,19 +2663,16 @@ async function startSuccessor(
 ): Promise<{ ref: string; state: string; note: string }> {
   const record = rt.store.require(slug);
   const old = task.threadId as string;
-  let provider = task.provider;
-  let model = task.model;
-  let label = task.modelLabel;
-  let source = task.modelSource;
-  if (args.provider || args.model) {
-    const choice = await resolveModel(rt, args, { slug });
-    if ("error" in choice) throw new Error(choice.error);
-    provider = choice.provider;
-    model = choice.model;
-    label = choice.label;
-    source = choice.source;
-  }
   const where = why === "where" ? args.where : task.where;
+  const override =
+    args.provider || args.model || args.reasoning
+      ? {
+          ...(args.provider ? { provider: args.provider } : {}),
+          ...(args.model ? { model: args.model } : {}),
+          ...(args.reasoning ? { reasoning: args.reasoning } : {}),
+        }
+      : undefined;
+  const choice = await workerChoice(rt, slug, { ...task, where }, override);
   const plan = await rt.planWhere(where);
   if (typeof plan === "string") throw new Error(plan);
   // AGT-330: a use with computer keeps (or gets) the agent's browser in the new
@@ -2349,12 +2721,7 @@ async function startSuccessor(
   task.wake = args.wake ?? false;
   task.attachments = args.attachments ?? [];
   task.sources = args.sources ?? [];
-  task.provider = provider;
-  task.model = model;
-  task.modelLabel = label;
-  if (source) task.modelSource = source;
-  if (args.provider || args.model) delete task.pick;
-  if (args.reasoning || args.provider || args.model) task.reasoning = args.reasoning ?? null;
+  applyWorkerChoice(task, choice, override);
   task.where = where;
   task.projectId = plan.projectId;
   task.environmentId = null;

@@ -17,28 +17,38 @@ type Row = { id: string; threadId: string; content: unknown[]; createdAt: string
 async function world() {
   const sends: { mode: string; text: string }[] = [];
   let rows: Row[] = [];
-  const { rt, store } = await fakeRuntime({
-    send: async (a: { threadId: string; mode: string; input: { text?: string }[] }) => {
-      const text = a.input[0]?.text ?? "";
-      sends.push({ mode: a.mode, text });
-      // The worker's turn is running: a queue send waits in BB's queue.
-      if (a.mode === "queue-if-active")
-        rows.push({
-          id: `qm_${rows.length + 1}`,
-          threadId: a.threadId,
-          content: [{ type: "text", text }],
-          createdAt: "2026-12-03T19:27:09.000Z",
-        });
-      return { ok: true, delivery: "sent", messageSequence: sends.length };
-    },
-    queuedMessages: {
-      list: async () => rows,
-      delete: async (a: { queuedMessageId: string }) => {
-        rows = rows.filter((r) => r.id !== a.queuedMessageId);
+  const { rt, store } = await fakeRuntime(
+    {
+      get: async ({ threadId }: { threadId: string }) => ({
+        id: threadId,
+        providerId: "codex",
+        status: "active",
+      }),
+      send: async (a: { threadId: string; mode: string; input: { text?: string }[] }) => {
+        const text = a.input[0]?.text ?? "";
+        sends.push({ mode: a.mode, text });
+        // The worker's turn is running: a queue send waits in BB's queue.
+        if (a.mode === "queue-if-active")
+          rows.push({
+            id: `qm_${rows.length + 1}`,
+            threadId: a.threadId,
+            content: [{ type: "text", text }],
+            createdAt: "2026-12-03T19:27:09.000Z",
+          });
+        return { ok: true, delivery: "sent", messageSequence: sends.length };
       },
+      queuedMessages: {
+        list: async () => rows,
+        delete: async (a: { queuedMessageId: string }) => {
+          rows = rows.filter((r) => r.id !== a.queuedMessageId);
+        },
+      },
+      interactions: { list: async () => [] },
     },
-    interactions: { list: async () => [] },
-  });
+    {
+      providers: { models: async () => ({ models: [{ id: "m-cheap", model: "m-cheap" }] }) },
+    },
+  );
   await store.create(newAgentJson({ slug: "ceo", name: "CEO" }), "");
   const task = {
     ref: "t_agt370",
@@ -48,6 +58,7 @@ async function world() {
     threadId: "thr_w370",
     provider: "codex",
     model: "m-cheap",
+    modelSource: "explicit",
     modelLabel: "M-Cheap",
     reasoning: "medium",
     where: { mode: "scratch" },

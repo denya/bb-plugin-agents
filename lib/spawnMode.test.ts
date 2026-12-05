@@ -238,7 +238,9 @@ describe("a told or retried worker gets its mode back", () => {
       threadId: "thr_w",
       provider,
       model: MODEL[provider]?.model,
+      modelSource: "explicit",
       reasoning: null,
+      where: { mode: "scratch" },
       brief: "b",
       attachments: [],
       authorised: [],
@@ -257,7 +259,7 @@ describe("a told or retried worker gets its mode back", () => {
             calls.push("update");
             updates.push(a.sessionOptions);
           },
-          get: async () => ({ id: "thr_w", status: threadStatus }),
+          get: async () => ({ id: "thr_w", status: threadStatus, providerId: provider }),
           retry: async () => calls.push("retry"),
         },
         { providers },

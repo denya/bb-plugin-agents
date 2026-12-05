@@ -147,7 +147,14 @@ test("an Opus desk choice keeps each requested ensemble model on its own catalog
 
 test("follow-ups use the worker model with any desk pick", async () => {
   const sends: Array<Record<string, unknown>> = [];
-  const { rt } = await fakeRuntime({ send: async (a: Record<string, unknown>) => sends.push(a) });
+  const { rt } = await fakeRuntime(
+    { send: async (a: Record<string, unknown>) => sends.push(a) },
+    {
+      providers: {
+        models: async () => ({ models: [{ id: "claude-sonnet-5-5", model: "claude-sonnet-5-5" }] }),
+      },
+    },
+  );
   const task = {
     ref: "t_aaaaaa",
     title: "Draft",
@@ -155,8 +162,10 @@ test("follow-ups use the worker model with any desk pick", async () => {
     threadId: "thr_w",
     provider: "claude-code",
     model: "claude-sonnet-5-5",
+    modelSource: "explicit",
     modelLabel: "Sonnet 5.5",
     reasoning: "low",
+    where: { mode: "scratch" },
     route: undefined,
   } as unknown as Task;
   rt.store.require("s").tasks.tasks.push(task);

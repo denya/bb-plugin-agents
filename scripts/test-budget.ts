@@ -3,8 +3,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { testPlan } from "./test-area.ts";
 
-// Fifteen regressions cover front-desk provider changes, outbox recovery and legacy Retry.
-const TEST_CEILING = 1597;
+// Includes five regressions for worker continuation after a model change.
+const TEST_CEILING = 1602;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;
