@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
 import { readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fakeRuntime, startTurn, testSettings } from "./fakes.ts";
@@ -573,6 +573,9 @@ describe("settle", () => {
 });
 
 describe("a run's open question (B-052)", () => {
+  beforeEach(() => setSystemTime(new Date(NOW)));
+  afterEach(() => setSystemTime());
+
   const ask = async (rt: Runtime, savedId: string, now: number) => {
     await fireRoutine(rt, "s", savedId, { cause: "manual", scheduledFor: null, now });
     const task = rt.store.require("s").tasks.tasks.at(-1) as Task;
@@ -608,19 +611,27 @@ describe("a run's open question (B-052)", () => {
       true,
     );
     // Unanswered for 24 h: the run fails and counts toward the 3-failure pause.
-    const since = Date.parse(task.needsYou?.since as string);
-    await sweepRoutines(rt, since + ROUTINE_QUESTION_MS + MINUTE);
-    const run = rt.store.require("s").routines.runs.find((x) => x.id === task.routine?.run);
+    const expiredAt = NOW + ROUTINE_QUESTION_MS + MINUTE;
+    setSystemTime(new Date(expiredAt));
+    await sweepRoutines(rt, expiredAt);
+    const { runs, routines } = rt.store.require("s").routines;
+    const run = runs.find((x) => x.id === task.routine?.run);
     expect(run?.status).toBe("failed");
-    expect(rt.store.require("s").routines.routines[0]?.failures).toBe(1);
-    // The question is no longer holding the routine.
-    const next = await fireAt(rt, saved.id, since + ROUTINE_QUESTION_MS + 2 * MINUTE);
-    expect(next.status).toBe("started");
+    expect(routines[0]?.failures).toBe(1);
+    expect(spawned).toHaveLength(1);
     // Nor waiting on the user: the run is over (B-110).
     expect(task.needsYou?.dismissedAt).toBeTruthy();
     expect(
       waitingOnUser([task], rt.store.view("s"), { cursor: null, ahead: [] }).map((w) => w.ref),
     ).toEqual([]);
+    // The next actual clock slot starts once after the question expires.
+    const nextSlot = Date.parse(routines[0]?.nextRunAt ?? "");
+    expect(nextSlot).toBeGreaterThan(expiredAt);
+    setSystemTime(new Date(nextSlot));
+    await sweepRoutines(rt, nextSlot);
+    await sweepRoutines(rt, nextSlot);
+    expect(runs.at(-1)).toMatchObject({ status: "running", cause: "schedule" });
+    expect(spawned).toHaveLength(2);
   });
 
   test("dismissing the question ends the run and lets the routine run again", async () => {
