@@ -97,6 +97,7 @@ async function setup(pinned = false) {
     attachments: [],
     sources: [],
     brief: "Earlier instruction.",
+    lastInstruction: "Earlier instruction.",
     result: { status: "done", text: "Earlier result." },
     createdAt: new Date().toISOString(),
     matter: { key: "shopping list", title: work.title, uses: 1 },
@@ -207,6 +208,7 @@ test("an active old worker and a subsequent lookup outage defer the instruction 
   w.busy();
   expect((await w.tell()).note).toContain("still active");
   expect(w.task.tellTurn).toBeUndefined();
+  expect(w.task.lastInstruction).toBe("Earlier instruction.");
   expect(w.sends).toEqual([]);
   expect(w.starts).toEqual([]);
   w.idle();

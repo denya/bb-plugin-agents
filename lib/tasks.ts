@@ -1414,6 +1414,9 @@ async function tellTaskInner(
   // call retried after a slow answer) reaches the worker once.
   const repeatMs = task.lastInstructionAt ? Date.now() - Date.parse(task.lastInstructionAt) : NaN;
   const tellHash = sha256(args.message);
+  const pending = task.pendingTell;
+  if (pending?.followup?.hash === tellHash && Date.now() - Date.parse(pending.at) < TELL_REPEAT_MS)
+    return { state: task.state, note: "The same follow-up is already saved and waiting." };
   if (
     (task.lastTellHash ? task.lastTellHash === tellHash : task.lastInstruction === args.message) &&
     repeatMs >= 0 &&
@@ -1511,9 +1514,7 @@ async function tellTaskInner(
     }
     if (args.compactFirst && task.pendingTell) task.pendingTell.compactFirst = true;
     if (override && task.pendingTell) task.pendingTell.modelOverride = override;
-    task.lastInstruction = instruction;
-    task.lastTellHash = tellHash;
-    task.lastInstructionAt = new Date().toISOString();
+    if (task.pendingTell) task.pendingTell.followup = { hash: tellHash, instruction };
     await rt.store.saveTasks(slug);
     if (!continuation) {
       await heldNotice(rt, slug, task);
@@ -1692,6 +1693,11 @@ function withHeld(
 }
 
 function applyHeldInstruction(task: Task, p: PendingTell) {
+  if (p.followup) {
+    task.lastInstruction = p.followup.instruction;
+    task.lastTellHash = p.followup.hash;
+    task.lastInstructionAt = new Date().toISOString();
+  }
   const instruction = p.instruction;
   if (!instruction) return;
   if (instruction.origin) task.startOrigin = instruction.origin;
@@ -1746,6 +1752,8 @@ export async function deliverHeld(rt: Runtime, slug: string, task: Task): Promis
       return false;
     }
     task.pendingTell = null;
+    applyHeldInstruction(task, p);
+    task.tellTurn = p.instruction?.turn ?? null;
     await rt.store.saveTasks(slug);
     return true;
   }
