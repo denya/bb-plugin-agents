@@ -1273,7 +1273,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
           "When this turn is not the user's message (a wake, a result) but the user approved this work earlier in your chat: a piece of that message, word for word. The plugin finds the user's message (last 24 h) and quotes it whole, so the other agent takes it as the user's approval.",
         ),
     }),
-    run: (slug, args) => ask(rt, slug, args),
+    run: (slug, args) => ask(rt, slug, args, { returnId: true }),
   });
   tool({
     name: "agents_request_status",

@@ -1726,8 +1726,17 @@ test("request status reads only the sender's work and leaves request state and t
   const rt = await world();
   const owner = "sandbox-a";
   const holder = "sandbox-b";
-  await ask(rt, owner, { agent: holder, request: "Work on this sample." }, { direct: true });
+  const result = await ask(
+    rt,
+    owner,
+    { agent: holder, request: "Work on this sample." },
+    {
+      direct: true,
+      returnId: true,
+    },
+  );
   const item = rt.store.require(owner).exchanges.items[0]!;
+  expect(result).toEqual({ state: "sent", id: item.id });
   item.forTask = "t_sender";
   const work = {
     ref: "t_holder",

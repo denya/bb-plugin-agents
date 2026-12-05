@@ -1533,15 +1533,16 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
               ? { card: options.card }
               : {}),
           },
-          { worker: found.task },
+          { worker: found.task, returnId: true },
         );
         if ("refused" in res) throw new PluginCliError(res.refused, { code: "ask_refused" });
+        const { id } = res;
         if (res.state !== "sent")
-          return out(options.json, { ok: true, state: res.state }, res.note ?? res.state);
-        const id = rt.store
-          .require(found.slug)
-          .exchanges.items.filter((i) => i.forTask === found.task.ref)
-          .at(-1)?.id;
+          return out(
+            options.json,
+            { ok: true, state: res.state, ...(id ? { id } : {}) },
+            `${res.note ?? res.state}${id ? ` Request ID: ${id}.` : ""}`,
+          );
         return out(
           options.json,
           { ok: true, ...(id ? { id } : {}) },
