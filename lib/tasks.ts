@@ -1436,7 +1436,7 @@ async function tellTaskInner(
     return { state: task.state, note: "The same follow-up is already saved and waiting." };
   if (
     (task.lastTellHash
-      ? task.lastTellHash === tellHash
+      ? task.lastTellHash === tellHash || task.lastTellEarlierHashes?.includes(tellHash)
       : !hasExtras && task.lastInstruction === args.message) &&
     repeatMs >= 0 &&
     repeatMs < TELL_REPEAT_MS
@@ -1451,6 +1451,7 @@ async function tellTaskInner(
     args.message,
     args.card ?? cardOfTask(rt, slug, task),
   );
+  const followup = { hash: tellHash, instruction, earlier: pendingHashes };
   let text = `${instruction}${args.chain ? `\n\n${CHAIN_BRIEF_LINE}` : ""}\n\n${tail.join("\n")}`;
   const setChain = () => {
     if (args.chain === true) task.chain = newChain(task);
@@ -1506,8 +1507,7 @@ async function tellTaskInner(
     task.tellTurn = tellTurn;
     setChain();
     task.brief = `${task.brief}\n\nFollow-up from the user: ${text}`;
-    task.lastInstruction = instruction;
-    task.lastTellHash = tellHash;
+    rememberFollowup(task, followup);
     await rt.store.saveTasks(slug);
     return { state: task.state };
   }
@@ -1536,8 +1536,7 @@ async function tellTaskInner(
     if (continuation && task.pendingTell) task.pendingTell.instruction = instructionMark(previous);
     if (args.compactFirst && task.pendingTell) task.pendingTell.compactFirst = true;
     if (override && task.pendingTell) task.pendingTell.modelOverride = override;
-    if (task.pendingTell)
-      task.pendingTell.followup = { hash: tellHash, instruction, earlier: pendingHashes };
+    if (task.pendingTell) task.pendingTell.followup = followup;
     await rt.store.saveTasks(slug);
     if (!continuation) {
       await heldNotice(rt, slug, task);
@@ -1573,9 +1572,7 @@ async function tellTaskInner(
         task.tellTurn = tellTurn;
         setChain();
         if (promote) promoteToMatter(task);
-        task.lastInstruction = instruction;
-        task.lastTellHash = tellHash;
-        task.lastInstructionAt = new Date().toISOString();
+        rememberFollowup(task, followup);
       },
       override,
     );
@@ -1588,7 +1585,7 @@ async function tellTaskInner(
     files,
     from: held?.from ?? slug,
     at: new Date().toISOString(),
-    followup: { hash: tellHash, instruction },
+    followup,
     instruction: instructionMark(held),
     ...(compactFirst ? { compactFirst: true as const } : {}),
     ...(override ? { modelOverride: override } : {}),
@@ -1616,9 +1613,7 @@ async function tellTaskInner(
     await showMatterThread(rt, slug, task).catch((e) =>
       rt.bb.log.warn(`show matter thread ${task.threadId}: ${String(e)}`),
     );
-  task.lastInstruction = instruction;
-  task.lastTellHash = tellHash;
-  task.lastInstructionAt = new Date().toISOString();
+  rememberFollowup(task, followup);
   // AGT-370: a queued follow-up is visible on the work's line, read from BB's queue.
   if (args.mode === "queue") await settleQueuedTells(rt, slug, task, false);
   if (args.card && (args.mode === "steer" || !wasRunning) && !task.queuedTells)
@@ -1718,12 +1713,15 @@ function keepWorkerOrigin(task: Task, instruction: NonNullable<PendingTell["inst
   if (instruction.tainted) task.startTainted = true;
 }
 
+function rememberFollowup(task: Task, followup: NonNullable<PendingTell["followup"]>) {
+  task.lastInstruction = followup.instruction;
+  task.lastTellHash = followup.hash;
+  task.lastTellEarlierHashes = followup.earlier;
+  task.lastInstructionAt = new Date().toISOString();
+}
+
 function applyHeldInstruction(task: Task, p: PendingTell) {
-  if (p.followup) {
-    task.lastInstruction = p.followup.instruction;
-    task.lastTellHash = p.followup.hash;
-    task.lastInstructionAt = new Date().toISOString();
-  }
+  if (p.followup) rememberFollowup(task, p.followup);
   const instruction = p.instruction;
   if (!instruction) return;
   keepWorkerOrigin(task, instruction);
@@ -1743,6 +1741,19 @@ function applyHeldInstruction(task: Task, p: PendingTell) {
 function rejectedFollowup(err: unknown): boolean {
   const status = httpStatus(err);
   return status !== null && status >= 400 && status < 500 && status !== 408;
+}
+
+function workerFollowupInput(p: PendingTell, key: string) {
+  return [
+    { type: "text" as const, text: p.text, mentions: [] },
+    {
+      type: "text" as const,
+      text: `<agents-key>${key}</agents-key>`,
+      mentions: [],
+      visibility: "agent-only" as const,
+    },
+    ...p.files,
+  ];
 }
 
 async function sendWorkerFollowup(
@@ -1779,16 +1790,7 @@ async function sendWorkerFollowup(
       model: choice.model,
       ...(choice.reasoning ? { reasoningLevel: choice.reasoning } : {}),
       ...(p.compactFirst ? { compactFirst: true as const } : {}),
-      input: [
-        { type: "text", text: p.text, mentions: [] },
-        {
-          type: "text",
-          text: `<agents-key>${key}</agents-key>`,
-          mentions: [],
-          visibility: "agent-only",
-        },
-        ...p.files,
-      ],
+      input: workerFollowupInput(p, key),
     });
   } catch (err) {
     if (rejectedFollowup(err)) {
@@ -1807,17 +1809,21 @@ async function reconcileWorkerFollowup(rt: Runtime, slug: string, task: Task): P
   const rows = await rt
     .listEvents(sent.threadId, sent.afterSeq, ["client/turn/requested"], 1_000)
     .catch(() => []);
-  const verified = rows.some((row) => {
-    const event = row.data as { input?: unknown[]; originPluginId?: string } | null;
-    return (
-      event?.originPluginId === rt.bb.pluginId &&
-      correlationKeysOf(event.input ?? []).includes(sent.key)
+  const delivered = rows
+    .map((row) => row.data as { input?: unknown[]; originPluginId?: string } | null)
+    .find(
+      (event) =>
+        event?.originPluginId === rt.bb.pluginId &&
+        Array.isArray(event.input) &&
+        correlationKeysOf(event.input).includes(sent.key),
     );
-  });
-  if (!verified) return false;
+  if (!delivered) return false;
+  // An edited queue row can retain its key, but it no longer carries the original approval.
+  const expected = queuedContentHash(workerFollowupInput(p, sent.key));
+  const unchanged = expected !== null && expected === queuedContentHash(delivered.input);
   task.pendingTell = null;
-  applyHeldInstruction(task, p);
-  task.tellTurn = p.instruction?.turn ?? null;
+  if (unchanged) applyHeldInstruction(task, p);
+  task.tellTurn = unchanged ? (p.instruction?.turn ?? null) : null;
   await rt.store.saveTasks(slug);
   return true;
 }
@@ -1923,6 +1929,7 @@ export async function answerWorkQuestion(
     holdTell(rt, slug, task, full, []);
     task.lastInstruction = text;
     delete task.lastTellHash;
+    delete task.lastTellEarlierHashes;
     await rt.store.saveTasks(slug);
     await heldNotice(rt, slug, task);
     return;
@@ -1951,8 +1958,12 @@ export async function answerWorkQuestion(
     if (held) task.pendingTell = held;
     throw err;
   }
+  if (held?.followup) rememberFollowup(task, held.followup);
+  else {
+    delete task.lastTellHash;
+    delete task.lastTellEarlierHashes;
+  }
   task.lastInstruction = text;
-  delete task.lastTellHash;
   await markRevived(rt, slug, task);
   await rt.store.saveTasks(slug);
 }
@@ -2793,6 +2804,7 @@ async function startSuccessor(
   delete task.handover;
   task.lastInstruction = null;
   delete task.lastTellHash;
+  delete task.lastTellEarlierHashes;
   task.revision += 1;
   addStartMark(rt, slug, task);
   revive(task, { newThread: true, note: successorNote(why) });
