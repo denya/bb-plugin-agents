@@ -40,12 +40,12 @@
       "tasks-and-workflows"
     ],
     "screenshots": [
-      "docs/screenshots/hero.png",
-      "docs/screenshots/team.png",
-      "docs/screenshots/routines.png",
-      "docs/screenshots/models.png",
-      "docs/screenshots/starred.png",
-      "docs/screenshots/phone.png"
+      "./docs/screenshots/hero.png",
+      "./docs/screenshots/team.png",
+      "./docs/screenshots/routines.png",
+      "./docs/screenshots/models.png",
+      "./docs/screenshots/starred.png",
+      "./docs/screenshots/phone.png"
     ]
   },
   "scripts": {
