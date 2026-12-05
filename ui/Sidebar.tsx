@@ -251,8 +251,11 @@ export function AgentList({ subPath }: { subPath: string }) {
       setError(errorText(err));
     }
   };
-  const saveSections = (next: Array<{ id?: string; name: string; collapsed: boolean }>) =>
-    act(() => rpc.call("sections.save", { sections: next }));
+  const writeSections = (next: Array<{ id?: string; name: string; collapsed: boolean }>) =>
+    rpc.call("sections.save", {
+      sections: next.map(({ id, name, collapsed }) => ({ id, name, collapsed })),
+    });
+  const saveSections = (next: SectionView[]) => act(() => writeSections(next));
   const move = (slug: string, sectionId: string | null, before: string | null = null) =>
     act(() => rpc.call("agents.move", { slug, sectionId, before }));
 
@@ -307,9 +310,7 @@ export function AgentList({ subPath }: { subPath: string }) {
     setAdding(null);
     if (!name) return;
     await act(async () => {
-      const r = await rpc.call("sections.save", {
-        sections: [...sections, { name, collapsed: false }],
-      });
+      const r = await writeSections([...sections, { name, collapsed: false }]);
       const created = r.sections.find((s) => s.name === name);
       if (pending?.moveSlug && created)
         await rpc.call("agents.move", {
