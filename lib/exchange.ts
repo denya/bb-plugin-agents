@@ -1052,9 +1052,10 @@ export async function ask(
   // `handoff`: B-181, a worker's result passed on by the plugin, with the
   // lineage of the request that work was for (no turn behind it).
   // `worker`: a worker's own ask (`bb agents ask`); its returns go to that work.
-  opts: { now?: number; direct?: boolean; handoff?: Task; worker?: Task } = {},
+  opts: { now?: number; direct?: boolean; handoff?: Task; worker?: Task; returnId?: boolean } = {},
 ): Promise<
-  { state: "sent" | "merged" | "deferred"; note?: string } | { refused: string; fault?: true }
+  | { state: "sent" | "merged" | "deferred"; note?: string; id?: string }
+  | { refused: string; fault?: true }
 > {
   const now = opts.now ?? Date.now();
   if (args.notMine) {
@@ -1530,9 +1531,17 @@ export async function ask(
       );
     return step1;
   }
-  if ("merged" in step1) return mergeCardAsk(rt, from, step1.merged, step1.n, step1.pointer);
+  const ref = (id: string) => (opts.returnId ? { id } : {});
+  if ("merged" in step1)
+    return {
+      ...(await mergeCardAsk(rt, from, step1.merged, step1.n, step1.pointer)),
+      ...ref(step1.merged.id),
+    };
   if ("update" in step1)
-    return deliverUpdate(rt, from, step1.update, step1.n, step1.cap, step1.pointer);
+    return {
+      ...(await deliverUpdate(rt, from, step1.update, step1.n, step1.cap, step1.pointer)),
+      ...ref(step1.update.id),
+    };
   const { item, pending, sent } = step1;
   rt.metric(from, { kind: "request", ev: "open", ...(sent.origin ? { origin: sent.origin } : {}) });
   const send = firstDelivery(from, item, pending);
@@ -1540,6 +1549,7 @@ export async function ask(
   if (hold) {
     return {
       state: "deferred",
+      ...ref(item.id),
       note: `Queued (${hold.line}); goes to «${nameOfSlug(rt, item.to)}» at about ${hhmmUtc(hold.until)} UTC by itself. Go on; do not retry or wait.`,
     };
   }
@@ -1550,7 +1560,7 @@ export async function ask(
     const notes = [sent.origin === "routine" ? ROUTINE_ASK_NOTE : null, cardNote].filter(
       (n): n is string => !!n,
     );
-    return notes.length ? { state: "sent", note: notes.join(" ") } : { state: "sent" };
+    return { state: "sent", ...ref(item.id), ...(notes.length ? { note: notes.join(" ") } : {}) };
   } catch (err) {
     // The receiver may have saved the message before reporting an error.
     if (
@@ -1558,11 +1568,12 @@ export async function ask(
       rt.store.view(item.to).some((e) => e.kind === "user" && e.clientKey === send.clientKey)
     ) {
       await clearPendingDelivery(rt, from, item.id).catch(() => undefined);
-      return { state: "sent" };
+      return { state: "sent", ...ref(item.id) };
     }
     if (item.boardCard)
       return {
         state: "deferred",
+        ...ref(item.id),
         note: `The REQUEST is on ${item.boardCard}; its pointer will be retried.`,
       };
     await rt.store.run(from, async () => {
@@ -2171,6 +2182,54 @@ async function postResultComment(
     await rt.store.saveExchanges(r.asker);
   });
   return { text: resultPingText(card, by, verdict, source.text, postedId), verdict };
+}
+
+/** Reads only the caller's request metadata. Worker requests belong to that work. */
+export function requestStatus(rt: Runtime, owner: string, id: string, taskRef?: string) {
+  const item = rt.store
+    .get(owner)
+    ?.exchanges.items.find((entry) => entry.id === id && entry.forTask === taskRef);
+  if (!item) return null;
+  const holder = nameOfSlug(rt, item.to);
+  const base = { id: item.id, holder, since: item.askedAt };
+  if (!isLive(item))
+    return {
+      ...base,
+      status: item.resolution ?? "resolved",
+      since: item.resolvedAt ? new Date(item.resolvedAt).toISOString() : base.since,
+      reason: item.reason ?? null,
+    };
+  if (item.deferred)
+    return {
+      ...base,
+      status: "waiting",
+      since: null,
+      reason: "delivery-cap",
+      until: new Date(item.deferred.until).toISOString(),
+    };
+  if (item.pendingDelivery) return { ...base, status: "delivering", reason: null };
+  const work = rt.store
+    .get(item.to)
+    ?.tasks.tasks.find(
+      (entry) =>
+        entry.exchange?.id === item.id &&
+        entry.exchange.asker === owner &&
+        IN_WORK.includes(entry.state),
+    );
+  if (work)
+    return {
+      ...base,
+      status: work.state,
+      since: work.startedAt ?? work.createdAt ?? base.since,
+      work: work.ref,
+      reason: work.state === "needs_you" ? (work.needsYou?.type ?? null) : null,
+    };
+  return {
+    ...base,
+    status: isAccepted(item) ? "accepted" : "sent",
+    since: item.acceptedAt ? new Date(item.acceptedAt).toISOString() : base.since,
+    reason: null,
+  };
 }
 
 /** AGT-209: one request a worker sent, as `bb agents asks` shows it. */

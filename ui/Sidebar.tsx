@@ -39,6 +39,7 @@ interface SectionView {
   id: string;
   name: string;
   collapsed: boolean;
+  communicator?: string | null | undefined;
 }
 
 function RightMark({ agent }: { agent: AgentSummary }) {
@@ -103,9 +104,11 @@ function AgentRow({
   onMarkRead,
   onKeyMove,
   onLongPress,
+  nested,
 }: {
   agent: AgentSummary;
   active: boolean;
+  nested: boolean;
   sections: SectionView[];
   rowRef: (el: HTMLElement | null) => void;
   /** Being dragged: raised above the list. */
@@ -145,7 +148,7 @@ function AgentRow({
       <div
         ref={rowRef}
         data-agent-row={agent.slug}
-        className={`group/row relative rounded-lg ${lifted ? "z-20 bg-background shadow-[0_6px_20px_rgb(0_0_0/0.18)]" : ""}`}
+        className={`group/row relative rounded-lg ${nested ? "ml-3" : ""} ${lifted ? "z-20 bg-background shadow-[0_6px_20px_rgb(0_0_0/0.18)]" : ""}`}
       >
         <button
           type="button"
@@ -256,6 +259,12 @@ export function AgentList({ subPath }: { subPath: string }) {
   // Drag and keyboard moves: the new order shows at once, an aria-live line
   // says where the agent is now, and an error puts the list back.
   const reorder = async (slug: string, at: DropAt) => {
+    const target = groups.find((g) => (g.section?.id ?? null) === at.sectionId);
+    const lead = target?.agents.find((a) => a.slug === target.section?.communicator);
+    if (lead?.slug === slug) return;
+    if (lead && at.before === lead.slug) {
+      at = { ...at, before: target?.agents.find((a) => a !== lead)?.slug ?? null };
+    }
     if (isNoop(model(groups), slug, at)) return;
     const next = model(applyMove(groups, slug, at));
     const { n, of } = positionIn(next, slug);
@@ -354,9 +363,16 @@ export function AgentList({ subPath }: { subPath: string }) {
       {groups.map(({ section, agents: list }, gi) => {
         const sid = section?.id ?? null;
         const folded = section?.collapsed ?? false;
-        const flag = list.some((a) => a.needsYou > 0)
+        const communicator = list.find((a) => a.slug === section?.communicator);
+        const members = list.filter((a) => a !== communicator);
+        const visible = communicator
+          ? [communicator, ...(folded ? [] : members)]
+          : folded
+            ? []
+            : list;
+        const flag = members.some((a) => a.needsYou > 0)
           ? "needs"
-          : list.some((a) => a.unread)
+          : members.some((a) => a.unread)
             ? "unread"
             : null;
         const showHeader = section !== null || sections.length > 0;
@@ -382,10 +398,8 @@ export function AgentList({ subPath }: { subPath: string }) {
                     aria-expanded={section ? !folded : undefined}
                     onClick={() =>
                       section &&
-                      void saveSections(
-                        sections.map((x) =>
-                          x.id === section.id ? { ...x, collapsed: !x.collapsed } : x,
-                        ),
+                      void act(() =>
+                        rpc.call("sections.collapse", { id: section.id, collapsed: !folded }),
                       )
                     }
                     className="flex min-w-0 flex-1 items-center gap-1 text-left text-[11px] font-medium text-muted-foreground hover:text-foreground disabled:hover:text-muted-foreground"
@@ -397,7 +411,7 @@ export function AgentList({ subPath }: { subPath: string }) {
                       />
                     ) : null}
                     <span className="truncate">{section?.name ?? "Unassigned"}</span>
-                    {folded && list.some((a) => a.activity.thinking) ? (
+                    {folded && members.some((a) => a.activity.thinking) ? (
                       <span
                         className="ml-1 size-2 rounded-full border border-brand/30 border-t-brand animate-spin motion-reduce:animate-none"
                         title="Thinking"
@@ -443,37 +457,47 @@ export function AgentList({ subPath }: { subPath: string }) {
                 Kept matter threads also appear in BB’s sidebar under this name.
               </p>
             ) : null}
-            {folded
-              ? null
-              : list.map((a) => (
-                  <AgentRow
-                    key={a.slug}
-                    agent={a}
-                    active={a.slug === current}
-                    sections={sections}
-                    rowRef={drag.rowRef(a.slug, sid)}
-                    lifted={drag.dragging === a.slug}
-                    reorderable={order === "manual"}
-                    onOpen={() => navigate.toPluginPanel(PANEL_ID, { subPath: a.slug })}
-                    onMove={(to) => void move(a.slug, to)}
-                    onNewSectionFor={() => setAdding({ moveSlug: a.slug })}
-                    onArchive={() => void act(() => rpc.call("agents.archive", { slug: a.slug }))}
-                    onMarkRead={() =>
-                      void act(() => rpc.call("chat.markAllRead", { slug: a.slug }))
-                    }
-                    onKeyMove={(dir) => {
-                      const at = stepTarget(model(groups), a.slug, dir);
-                      if (!at) return;
-                      refocus.current = a.slug;
-                      void reorder(a.slug, at);
-                    }}
-                    onLongPress={() => {
-                      if (drag.moved()) return false;
-                      drag.cancel();
-                      return true;
-                    }}
-                  />
-                ))}
+            {visible.map((a) => (
+              <AgentRow
+                key={a.slug}
+                agent={a}
+                nested={!!communicator && a !== communicator}
+                active={a.slug === current}
+                sections={sections}
+                rowRef={drag.rowRef(a.slug, sid)}
+                lifted={drag.dragging === a.slug}
+                reorderable={order === "manual"}
+                onOpen={() => navigate.toPluginPanel(PANEL_ID, { subPath: a.slug })}
+                onMove={(to) => void move(a.slug, to)}
+                onNewSectionFor={() => setAdding({ moveSlug: a.slug })}
+                onArchive={() => void act(() => rpc.call("agents.archive", { slug: a.slug }))}
+                onMarkRead={() => void act(() => rpc.call("chat.markAllRead", { slug: a.slug }))}
+                onKeyMove={(dir) => {
+                  const keyboard = groups.map((group) => {
+                    const lead = group.section?.communicator;
+                    const slugs = group.agents.map((entry) => entry.slug);
+                    return {
+                      sectionId: group.section?.id ?? null,
+                      slugs:
+                        lead === a.slug
+                          ? [a.slug]
+                          : group.section?.collapsed
+                            ? []
+                            : slugs.filter((slug) => slug !== lead),
+                    };
+                  });
+                  const at = stepTarget(keyboard, a.slug, dir);
+                  if (!at) return;
+                  refocus.current = a.slug;
+                  void reorder(a.slug, at);
+                }}
+                onLongPress={() => {
+                  if (drag.moved()) return false;
+                  drag.cancel();
+                  return true;
+                }}
+              />
+            ))}
           </div>
         );
       })}

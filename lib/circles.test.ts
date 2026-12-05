@@ -4,7 +4,7 @@ import { canReach } from "./circles.ts";
 import { ask } from "./exchange.ts";
 import { fakeRuntime, userTurn } from "./fakes.ts";
 import { find } from "./find.ts";
-import { saveCircle, saveSections } from "./ops.ts";
+import { collapseSection, saveCircle, saveSections } from "./ops.ts";
 import { dropTitleCache, threadSend } from "./route.ts";
 import { newAgentJson, Store } from "./store.ts";
 import type { Section } from "./types.ts";
@@ -88,8 +88,9 @@ test("a link and a deliberate None survive reload and an unrelated section renam
     link: { circle: B.name, on: true },
   });
   await saveCircle(rt, { circle: B.id, communicator: null });
+  await collapseSection(rt, A.id, true);
   await saveSections(rt, [
-    { id: A.id, name: "North team", collapsed: true },
+    { id: A.id, name: "North team", collapsed: false },
     { id: B.id, name: B.name, collapsed: false },
   ]);
   const reloaded = new Store(root);
@@ -98,6 +99,31 @@ test("a link and a deliberate None survive reload and an unrelated section renam
     { id: A.id, name: "North team", collapsed: true, communicator: north.slug, writesTo: [B.id] },
     { id: B.id, name: B.name, collapsed: false, communicator: null },
   ]);
+});
+
+test("a stale fold preserves a concurrent structural edit and rolls back on write failure", async () => {
+  const { rt, store } = await fakeRuntime({});
+  store.sections = { schema: 1, sections: [A, B] };
+  await store.create(newAgentJson({ slug: north.slug, name: "North Lead", sectionId: A.id }), "");
+  const route = () => canReach(north, south, { ...rules, sections: store.sections.sections });
+  const before = route();
+  await Promise.all([
+    saveSections(rt, [A, B, { name: "New team", collapsed: false }]),
+    collapseSection(rt, A.id, true),
+  ]);
+  expect(store.sections.sections.map(({ name, collapsed }) => [name, collapsed])).toEqual([
+    [A.name, true],
+    [B.name, false],
+    ["New team", false],
+  ]);
+  expect(store.require(north.slug).agent.sectionId).toBe(A.id);
+  expect(route()).toEqual(before);
+  const write = spyOn(store, "saveSections").mockRejectedValueOnce(new Error("write failed"));
+  await expect(collapseSection(rt, A.id, false)).rejects.toThrow("write failed");
+  expect(store.sections.sections[0]?.collapsed).toBe(true);
+  await collapseSection(rt, A.id, false);
+  expect(store.sections.sections[0]?.collapsed).toBe(false);
+  write.mockRestore();
 });
 
 test("log-only records a refusal without blocking, enforcement blocks it before opening a request", async () => {

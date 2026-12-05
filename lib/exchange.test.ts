@@ -13,6 +13,7 @@ import {
   exchangeBriefLine,
   exchangeOfTurn,
   exchangeRefusal,
+  requestStatus,
   requestTimers,
   returnFor,
   setReturnScheduler,
@@ -1719,4 +1720,43 @@ test("AGT-306: a delegated routine saves on the first ask using the automaticall
   const saved = await rt.store.run("sandbox-b", () => saveRoutine(rt, "sandbox-b", reminder));
   expect(saved).toHaveProperty("id");
   expect(rt.store.require("sandbox-b").routines.routines).toHaveLength(1);
+});
+
+test("request status reads only the sender's work and leaves request state and turns untouched", async () => {
+  const rt = await world();
+  const owner = "sandbox-a";
+  const holder = "sandbox-b";
+  const result = await ask(
+    rt,
+    owner,
+    { agent: holder, request: "Work on this sample." },
+    {
+      direct: true,
+      returnId: true,
+    },
+  );
+  const item = rt.store.require(owner).exchanges.items[0]!;
+  expect(result).toEqual({ state: "sent", id: item.id });
+  item.forTask = "t_sender";
+  const work = {
+    ref: "t_holder",
+    state: "needs_you",
+    needsYou: { type: "approval", text: "private details" },
+    exchange: { id: item.id, asker: owner },
+  } as unknown as Task;
+  rt.store.require(holder).tasks.tasks = [work];
+  const snapshot = () => JSON.stringify([item, work, rt.store.view(owner), rt.store.view(holder)]);
+  const before = snapshot();
+  expect(requestStatus(rt, owner, item.id)).toBeNull();
+  expect(requestStatus(rt, owner, item.id, "t_other")).toBeNull();
+  expect(requestStatus(rt, "sandbox-c", item.id, "t_sender")).toBeNull();
+  expect(requestStatus(rt, owner, item.id, "t_sender")).toMatchObject({
+    status: "needs_you",
+    work: "t_holder",
+    reason: "approval",
+  });
+  expect(JSON.stringify(requestStatus(rt, owner, item.id, "t_sender"))).not.toContain(
+    "private details",
+  );
+  expect(snapshot()).toBe(before);
 });

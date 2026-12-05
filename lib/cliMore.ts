@@ -22,6 +22,7 @@ import {
   ask,
   delegateOrigin,
   exchangeOfTurn,
+  requestStatus,
   routineLineage,
   routineOrigin,
   squash,
@@ -1532,20 +1533,34 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
               ? { card: options.card }
               : {}),
           },
-          { worker: found.task },
+          { worker: found.task, returnId: true },
         );
         if ("refused" in res) throw new PluginCliError(res.refused, { code: "ask_refused" });
+        const { id } = res;
         if (res.state !== "sent")
-          return out(options.json, { ok: true, state: res.state }, res.note ?? res.state);
-        const id = rt.store
-          .require(found.slug)
-          .exchanges.items.filter((i) => i.forTask === found.task.ref)
-          .at(-1)?.id;
+          return out(
+            options.json,
+            { ok: true, state: res.state, ...(id ? { id } : {}) },
+            `${res.note ?? res.state}${id ? ` Request ID: ${id}.` : ""}`,
+          );
         return out(
           options.json,
           { ok: true, ...(id ? { id } : {}) },
           `Sent${id ? ` as ${id}` : ""}. The answer comes back into this thread by itself. Go on with other work, or end your turn with what you have; do not wait or poll.${id ? ` Its status, the work answering it and every reply in full: bb agents asks ${id}.` : ""}${res.note ? ` ${res.note}` : ""}`,
         );
+      },
+    }),
+    "request-status": cliCommand({
+      summary: "From a worker: read one of this work’s requests without contacting its holder",
+      positionals: [{ name: "id", description: "The request ID (x_…)", required: true }],
+      options: { json },
+      run: async ({ positionals, options }, ctx) => {
+        const found = workerTaskOf(rt, ctx.threadId);
+        const id = String(positionals.id).trim();
+        const status = found && requestStatus(rt, found.slug, id, found.task.ref);
+        if (!status)
+          throw new PluginCliError("No request of yours by that ID.", { code: "no_request" });
+        return out(options.json, status, JSON.stringify(status, null, 2));
       },
     }),
     asks: cliCommand({
