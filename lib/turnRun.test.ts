@@ -104,6 +104,60 @@ test("the first message of a merged turn lists the others; a turn of its own lis
   expect(runText(rt, "s", user(1))).toBe("m1");
 });
 
+test("a failed grouped turn retries both keys and the first attachment exactly once", async () => {
+  const { rt, store, say, settle, user } = await setup();
+  await say(1);
+  await say(2, { files: ["first.png"] });
+  await say(3);
+  await settle();
+  const inputs = [key(2), key(3)].map((k) => ({
+    type: "text",
+    text: `<agents-key>${k}</agents-key>`,
+  }));
+  const rows = [
+    {
+      seq: 10,
+      type: "client/turn/requested",
+      scope: { kind: "thread" },
+      data: { input: inputs, originPluginId: "agents" },
+    },
+    { seq: 11, type: "turn/started", scope: { kind: "turn", turnId: "t_group" }, data: {} },
+    {
+      seq: 12,
+      type: "turn/completed",
+      scope: { kind: "turn", turnId: "t_group" },
+      data: { status: "failed" },
+    },
+  ];
+  (rt.sdk.threads.events as unknown as { list: unknown }).list = async ({
+    afterSeq,
+  }: {
+    afterSeq?: string;
+  }) => rows.filter((r) => r.seq > Number(afterSeq ?? 0));
+  await settle();
+  const notice = store
+    .view("s")
+    .find((e) => e.kind === "notice" && e.action === "retry-front-desk");
+  expect(notice).toMatchObject({ retryEntry: user(2).id });
+
+  // Old notices pointed to the last member, whose delivery metadata still identifies the group.
+  await store.patch("s", notice?.id ?? "", { retryEntry: user(3).id });
+  const spawns: Array<Record<string, unknown>> = [];
+  (rt.sdk.threads as unknown as { spawn: unknown }).spawn = async (
+    input: Record<string, unknown>,
+  ) => {
+    spawns.push(input);
+    return { id: "thr_new", providerId: "codex" };
+  };
+  rt.settings = { ...rt.settings, frontDeskProvider: "codex", frontDeskModel: "gpt-6.1-terra" };
+  await Promise.all([rt.retryFrontDesk("s", notice?.id), rt.retryFrontDesk("s", notice?.id)]);
+  expect(spawns).toHaveLength(1);
+  expect(spawns[0]).toMatchObject({ providerId: "codex", model: "gpt-6.1-terra" });
+  const input = JSON.stringify(spawns[0]?.input);
+  for (const value of [key(2), key(3), "first.png", "m2", "m3"]) expect(input).toContain(value);
+  rt.dispose();
+});
+
 test("a message routed to a thread carries every text and every file of the turn", async () => {
   const { rt, store, say, settle, user } = await setup();
   await say(1);

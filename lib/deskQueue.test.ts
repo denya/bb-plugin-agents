@@ -5,7 +5,9 @@
 import { expect, test } from "bun:test";
 import { undeliveredFor } from "./exchange.ts";
 import { fakeRuntime, startTurn } from "./fakes.ts";
-import { DESK_QUIET_MS, STRANDED_MS } from "./runtime.ts";
+import { Roles } from "./roles.ts";
+import { DESK_QUIET_MS, Runtime, STRANDED_MS } from "./runtime.ts";
+import { Store } from "./store.ts";
 import type { Task, UserEntry } from "./types.ts";
 
 const key = (n: number) => `ck_${String(n).padStart(16, "0")}`;
@@ -49,6 +51,7 @@ test("a stranded wake row on an idle desk is dropped and the user's message goes
   let rows = [
     {
       id: "qm_wake",
+      originPluginId: "agents",
       threadId: "thr_fd",
       content: [{ type: "text", text: "<agents-key>wake:t_aaaaa1:1</agents-key>" }],
       updatedAt: Date.now() - STRANDED_MS - 1000,
@@ -85,6 +88,213 @@ test("a stranded wake row on an idle desk is dropped and the user's message goes
   expect(deleted).toEqual(["qm_wake"]);
   expect(sent).toEqual(["hello?"]);
   expect(task.wakeDelivery?.delivery).toBe("failed");
+});
+
+const strandedKeyItem = (n: number) => ({
+  type: "text",
+  text: `<agents-key>${key(n)}</agents-key>`,
+});
+
+test.each(["user", "agent"] as const)(
+  "a stranded Terra request from %s moves from Claude to Codex",
+  async (kind) => {
+    const row = {
+      id: "qm_move",
+      originPluginId: "agents",
+      threadId: "thr_fd",
+      model: "gpt-6.1-terra",
+      updatedAt: Date.now() - STRANDED_MS - 1000,
+      content: [strandedKeyItem(1)],
+    };
+    let rows = [row];
+    let eventReadUnavailable = false;
+    const nativeSends: string[] = [];
+    const deletes: string[] = [];
+    const spawns: Record<string, unknown>[] = [];
+    const { rt, store, root } = await fakeRuntime({
+      get: async ({ threadId }: { threadId: string }) => ({
+        id: threadId,
+        status: "idle",
+        providerId: threadId === "thr_fd" ? "claude-code" : "codex",
+        queuedMessageCount: rows.length,
+      }),
+      events: {
+        list: async () => {
+          if (eventReadUnavailable) throw new Error("event log temporarily unavailable");
+          return [];
+        },
+      },
+      queuedMessages: {
+        list: async () => rows,
+        delete: async ({ queuedMessageId }: { queuedMessageId: string }) => {
+          deletes.push(queuedMessageId);
+          rows = [];
+          eventReadUnavailable = kind === "agent";
+          return { ok: true };
+        },
+        send: async ({ queuedMessageId }: { queuedMessageId: string }) => {
+          nativeSends.push(queuedMessageId);
+        },
+      },
+      spawn: async (input: Record<string, unknown>) => {
+        spawns.push(input);
+        return { id: "thr_new", providerId: "codex" };
+      },
+    });
+    const sender: UserEntry["sender"] =
+      kind === "user"
+        ? { kind }
+        : {
+            kind,
+            slug: "other",
+            exchange: { id: "x_aaaaaa", asker: "other", depth: 1, chain: ["other"] },
+          };
+    const entry = await store.append("s", {
+      kind: "user",
+      sender,
+      text: "Original forwarded request",
+      clientKey: key(1),
+      attachments: [],
+      replyTo: null,
+      delivery: "queued",
+      queuedMessageId: row.id,
+      messageSequence: null,
+      intentSeq: 0,
+      stateRange: null,
+      historyFor: null,
+      tasksHash: null,
+    });
+    if (kind === "user") {
+      const member = await store.append("s", {
+        kind: "user",
+        sender,
+        text: "Second part",
+        clientKey: key(2),
+        attachments: [
+          {
+            handle: "af_test",
+            name: "second.txt",
+            path: "/tmp/second.txt",
+            type: "localFile",
+            mimeType: "text/plain",
+            sourceProjectId: "proj_personal",
+          },
+        ],
+        replyTo: null,
+        delivery: "queued",
+        queuedMessageId: row.id,
+        messageSequence: null,
+        intentSeq: 0,
+        stateRange: null,
+        historyFor: null,
+        tasksHash: null,
+      });
+      await store.patch("s", entry?.id ?? "", { turnWith: [member?.id] });
+      row.content.push(strandedKeyItem(2));
+    }
+    rt.settings = { ...rt.settings, frontDeskProvider: "codex", frontDeskModel: "gpt-6.1-terra" };
+    await store.run("s", async () => {
+      await rt.drainOutbox("s", false);
+      rt.timers.clear("stranded", "s");
+    });
+    let running = rt;
+    if (kind === "agent") {
+      expect(store.entry("s", entry?.id ?? "")).toMatchObject({ strandedRowId: row.id, sender });
+      rt.dispose();
+      eventReadUnavailable = false;
+      const reloaded = new Store(root);
+      await reloaded.loadAll();
+      const record = reloaded.require("s");
+      const roles = new Roles();
+      roles.addAgent(record.agent, record.tasks.tasks);
+      running = new Runtime(rt.bb, reloaded, roles, rt.settings);
+      running.personalProjectId = rt.personalProjectId;
+      running.primaryHostId = rt.primaryHostId;
+      await reloaded.run("s", () => running.drainOutbox("s", false));
+    }
+    const current = running.store;
+    expect(current.entry("s", entry?.id ?? "")).toMatchObject({ held: true, sender });
+    running.onQueueEvent("cancelled", row as never);
+    await current.run("s", () => running.drainOutbox("s", false));
+    await current.run("s", () => running.drainOutbox("s", false));
+    expect(nativeSends).toEqual([]);
+    expect(deletes).toEqual([row.id]);
+    expect(spawns).toHaveLength(1);
+    expect(spawns[0]).toMatchObject({ providerId: "codex", model: "gpt-6.1-terra" });
+    const input = JSON.stringify(spawns[0]?.input);
+    expect(input).toContain(key(1));
+    expect(input).toContain("Original forwarded request");
+    if (kind === "user") {
+      expect(input).toContain(key(2));
+      expect(input).toContain("second.txt");
+    }
+    expect(current.require("s").agent.retiredDesks).toEqual(["thr_fd"]);
+    running.dispose();
+  },
+);
+
+test("a queued request already accepted by BB is never delivered again after an uncertain cancellation", async () => {
+  const row = {
+    id: "qm_race",
+    originPluginId: "agents",
+    threadId: "thr_fd",
+    model: "gpt-6.1-terra",
+    updatedAt: Date.now() - STRANDED_MS - 1000,
+    content: [strandedKeyItem(1)],
+  };
+  let queued = true;
+  const { rt, store } = await fakeRuntime({
+    get: async () => ({ id: "thr_fd", status: "idle", queuedMessageCount: Number(queued) }),
+    events: {
+      list: async () =>
+        queued
+          ? []
+          : [
+              {
+                type: "client/turn/requested",
+                seq: 8,
+                data: { originPluginId: "agents", input: row.content },
+              },
+            ],
+    },
+    queuedMessages: {
+      list: async () => (queued ? [row] : []),
+      delete: async () => {
+        queued = false;
+        throw new Error("transport failed after BB accepted the original input");
+      },
+      send: async () => {
+        throw new Error("must not send");
+      },
+    },
+  });
+  const entry = await store.append("s", {
+    kind: "user",
+    sender: { kind: "user" },
+    text: "Old request",
+    clientKey: key(1),
+    attachments: [],
+    replyTo: null,
+    delivery: "queued",
+    queuedMessageId: row.id,
+    messageSequence: null,
+    intentSeq: 0,
+    stateRange: null,
+    historyFor: null,
+    tasksHash: null,
+  });
+  rt.settings = { ...rt.settings, frontDeskProvider: "codex", frontDeskModel: "gpt-6.1-terra" };
+  await store.run("s", () => rt.drainOutbox("s", false));
+  expect(store.entry("s", entry?.id ?? "")).toMatchObject({ strandedRowId: row.id });
+  await store.run("s", () => rt.drainOutbox("s", false));
+  expect(store.entry("s", entry?.id ?? "")).toMatchObject({
+    strandedRowId: null,
+    delivery: "sent",
+    messageSequence: 8,
+    held: false,
+  });
+  expect(store.require("s").agent.frontDesk.threadId).toBe("thr_fd");
+  rt.dispose();
 });
 
 test("a young row in BB's queue is not judged stranded yet", async () => {
@@ -260,14 +470,16 @@ test("a stranded unknown row is sent, a stranded wake is dropped, a row with no 
   let rows: Array<Record<string, unknown> & { id: string }> = [
     {
       id: "qm_wake",
+      originPluginId: "agents",
       threadId: "thr_fd",
       content: [{ type: "text", text: "<agents-key>wake:t_aaaaa1:1</agents-key>" }],
       updatedAt: old,
     },
     {
       id: "qm_typed",
+      originPluginId: null,
       threadId: "thr_fd",
-      content: [{ type: "text", text: "ты тут?" }],
+      content: [{ type: "text", text: "ты тут? <agents-key>wake:t_aaaaa1:1</agents-key>" }],
       updatedAt: old,
     },
     { id: "qm_notime", threadId: "thr_fd", content: [{ type: "text", text: "x" }] },

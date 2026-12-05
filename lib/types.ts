@@ -677,6 +677,8 @@ export interface UserEntry extends ChatBase {
   sentAt?: string;
   /** Start of an outbox wait for BB to confirm the session's provider. */
   deskLookupSince?: string | null;
+  /** BB queue row being recovered into the outbox. */
+  strandedRowId?: string | null;
   /** Retry notices that already queued this input, persisted with the delivery intent. */
   retryNoticeIds?: string[];
   /** Front-desk model chosen for this message. */

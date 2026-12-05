@@ -3,8 +3,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { testPlan } from "./test-area.ts";
 
-// Eight regressions cover front-desk provider changes and outbox recovery.
-const TEST_CEILING = 1590;
+// Twelve regressions cover front-desk provider changes and outbox recovery.
+const TEST_CEILING = 1594;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

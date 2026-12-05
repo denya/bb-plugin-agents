@@ -150,6 +150,7 @@ import {
   newestSystemError,
   parseEnvelope,
   reduceTurns,
+  requestOrigin,
   runningTurn,
   solicitedTurn,
   splitResultDetails,
@@ -208,7 +209,7 @@ export const USER_QUOTE_LINE =
 
 export type Sdk = BbPluginApi["sdk"];
 type ThreadDto = Awaited<ReturnType<Sdk["threads"]["get"]>>;
-type DeskRead = ThreadDto | "busy" | "missing" | "unknown";
+type DeskRead = ThreadDto | "busy" | "missing" | "unknown" | "waiting";
 /** A row older than this in BB's queue of an idle desk is stranded. */
 export const STRANDED_MS = 20_000;
 /** A background desk turn with no new event this long is dead. */
@@ -1349,7 +1350,7 @@ export class Runtime {
       desk === "unknown" ||
       (thread !== null && (!thread.providerId || (!switchDesk && intentSeq === null))) ||
       waitingOnDelivery;
-    if (desk === "busy" || unknown) {
+    if (desk === "busy" || desk === "waiting" || unknown) {
       const lookupSince = entry.deskLookupSince ?? nowIso();
       const expired = unknown && Date.now() - Date.parse(lookupSince) >= DESK_START_MS;
       await this.store.patch(slug, entry.id, {
@@ -1412,6 +1413,7 @@ export class Runtime {
           text: `<agents-key>${x.clientKey}</agents-key>`,
         });
     const threadId = fd.threadId;
+    const sentAt = nowIso();
     await this.store.patch(slug, entry.id, {
       delivery: "pending",
       held: false,
@@ -1423,7 +1425,8 @@ export class Runtime {
       tasksHash: built.tasksHash,
       // The messages that share this turn (lib/turnRun.ts); null on a turn of its own.
       turnWith: extras.length ? extras.map((x) => x.id) : null,
-      sentAt: nowIso(),
+      sentAt,
+      strandedRowId: null,
       deskLookupSince: null,
     });
     for (const x of extras)
@@ -1432,6 +1435,7 @@ export class Runtime {
         held: false,
         queuedMessageId: null,
         messageSequence: null,
+        sentAt,
         intentSeq,
       });
     // A question about where to route lasts the user's next two messages.
@@ -1474,29 +1478,32 @@ export class Runtime {
 
   /** The user's held messages right after `first`, up to the next other sender or wake. */
   private heldRun(slug: string, first: UserEntry): UserEntry[] {
+    const entries = this.store.view(slug);
+    const grouped = this.groupedOutboxMembers(entries);
     // AGT-295 §3.11: other agents' answers and results held while the desk was
     // busy go as one turn. Requests, returned requests, questions and verdicts
     // keep a turn of their own: the desk's reply goes to one asker.
     if (digestable(first))
-      return this.store
-        .view(slug)
-        .filter(
-          (e): e is UserEntry =>
-            e.kind === "user" &&
-            e.id !== first.id &&
-            e.held === true &&
-            e.delivery === "queued" &&
-            digestable(e),
-        );
+      return entries.filter(
+        (e): e is UserEntry =>
+          e.kind === "user" &&
+          e.id !== first.id &&
+          !e.turnWith?.length &&
+          !grouped.has(e.id) &&
+          e.held === true &&
+          e.delivery === "queued" &&
+          digestable(e),
+      );
     if (first.sender.kind !== "user") return [];
     const out: UserEntry[] = [];
     let after = false;
-    for (const e of this.store.view(slug)) {
+    for (const e of entries) {
       if (e.id === first.id) {
         after = true;
         continue;
       }
       if (!after || e.kind !== "user") continue;
+      if (e.turnWith?.length || grouped.has(e.id)) break;
       if (e.sender.kind !== "user" || e.held !== true || e.delivery !== "queued") break;
       // A reply to something, or another model: the turn carries one reply
       // target and one pick (the first message's), so this one gets its own turn.
@@ -1759,67 +1766,128 @@ export class Runtime {
       await this.store.saveAgent(slug);
     }
     if (thread.status !== "idle" && thread.status !== "error") return "busy";
-    if (thread.queuedMessageCount > 0 && (await this.flushStranded(slug, threadId))) return "busy";
+    if (!thread.providerId) return "unknown";
+    if (
+      (thread.queuedMessageCount > 0 || this.strandedEntries(slug).length > 0) &&
+      (await this.flushStranded(slug, thread))
+    )
+      return "waiting";
     this.awaiting.delete(slug);
     return thread;
   }
 
-  /**
-   * Rows in BB's queue of an idle front desk, older than STRANDED_MS: the
-   * user's own message is sent now; a wake or another agent's message is
-   * dropped (its result is already in the chat). Returns true while the desk
-   * is still busy (a row was sent, or a row is too young to judge). Inside the queue.
-   */
-  private async flushStranded(slug: string, threadId: string): Promise<boolean> {
-    const rows = await this.sdk.threads.queuedMessages
-      .list({ threadId })
-      .catch(() => null as QueuedRow[] | null);
+  private strandedEntries(slug: string): UserEntry[] {
+    return this.store
+      .view(slug)
+      .filter((e): e is UserEntry => e.kind === "user" && !!e.strandedRowId);
+  }
+
+  /** An idle BB queue may have inputs parked after a stop or provider failure. */
+  private async flushStranded(slug: string, thread: ThreadDto): Promise<boolean> {
+    const threadId = thread.id;
+    const rows = await this.queuedRows(threadId);
     if (!rows) return true;
+    const recovering = new Map(this.strandedEntries(slug).map((e) => [e.strandedRowId, e]));
     let busy = false;
+    let revisit = false;
     for (const row of rows) {
-      // AGT-297: judged by updatedAt, else createdAt; a row with neither waits a tick.
-      const r = row as { updatedAt?: unknown; createdAt?: unknown };
-      const upd = Number(r.updatedAt ?? 0);
-      const made =
-        typeof r.createdAt === "string" ? Date.parse(r.createdAt) : Number(r.createdAt ?? 0);
-      const at =
-        Number.isFinite(upd) && upd > 0 ? upd : Number.isFinite(made) && made > 0 ? made : 0;
-      if (!at || Date.now() - at < STRANDED_MS) {
+      const updated = Number(row.updatedAt);
+      const created = new Date(row.createdAt).getTime();
+      const at = updated > 0 ? updated : created;
+      if (
+        !at ||
+        Date.now() - at < STRANDED_MS ||
+        row.state === "claimed" ||
+        row.state === "scheduled"
+      ) {
         busy = true;
         continue;
       }
-      const { user, wake } = this.findByQueued(slug, row);
-      // AGT-297: a row the plugin did not write (typed into the desk thread in BB)
-      // is the user's own: sent, never dropped.
-      if (!user && !wake) {
-        this.bb.log.warn(`${slug}: a stranded queued row the plugin did not write is sent now`);
+
+      // BB's origin or a saved queue id proves ownership. Text alone can come
+      // from someone typing directly into the BB thread.
+      const found = this.findByQueued(slug, row);
+      const user = recovering.get(row.id) ?? found.user;
+      const wake = found.wake;
+      if (!user && !wake && row.originPluginId === this.bb.pluginId) {
+        busy = true;
+        continue;
+      }
+      const want = user ? this.deskModel(slug, user.pick ?? null) : null;
+      const compatible =
+        want?.provider === thread.providerId &&
+        want?.model === row.model &&
+        (!want.reasoning || want.reasoning === row.reasoningLevel);
+      if ((!user && !wake) || (user && compatible && !user.strandedRowId)) {
         await this.sdk.threads.queuedMessages
           .send({ threadId, queuedMessageId: row.id, mode: "auto" })
           .catch((err: unknown) => this.bb.log.warn(`stranded send: ${errMessage(err)}`));
         busy = true;
         continue;
       }
-      if (user && user.sender.kind === "user") {
-        this.bb.log.warn(`${slug}: a stranded queued message of the user is sent now`);
-        await this.sdk.threads.queuedMessages
-          .send({ threadId, queuedMessageId: row.id, mode: "auto" })
-          .catch((err: unknown) => this.bb.log.warn(`stranded send: ${errMessage(err)}`));
-        busy = true;
-        continue;
+
+      if (user && !user.strandedRowId) {
+        // Persist the handoff before cancelling BB's copy, so reloads can
+        // distinguish a cancellation for migration from a discarded message.
+        await this.store.patch(slug, user.id, { strandedRowId: row.id });
       }
-      this.bb.log.warn(`${slug}: a stranded queued ${wake ? "wake" : "message"} is dropped`);
-      await this.sdk.threads.queuedMessages
+      const deleted = await this.sdk.threads.queuedMessages
         .delete({ threadId, queuedMessageId: row.id })
-        .catch((err: unknown) => this.bb.log.warn(`stranded delete: ${errMessage(err)}`));
-      const t = user ? this.userTracker(slug, user) : wake ? this.wakeTracker(slug, wake) : null;
-      if (t && t.delivery !== "sent") {
-        await t.lost(`${row.id}:stranded`, false, true);
-        if (t.isTurn(this.store.require(slug).agent.frontDesk.turnEntryId ?? ""))
-          await this.endTurn(slug);
-        await t.done();
-      }
+        .then(
+          () => true,
+          () => false,
+        );
+      if (user) {
+        recovering.delete(row.id);
+        revisit = true;
+        if (deleted) await this.finishStranded(slug, threadId, user);
+        busy = true;
+      } else if (wake && deleted) {
+        const tracker = this.wakeTracker(slug, wake);
+        if (tracker.delivery !== "sent") {
+          await tracker.lost(`${row.id}:stranded`, true, true);
+          await tracker.done();
+        }
+      } else busy = true;
+    }
+    for (const [rowId, user] of recovering) {
+      if (rows.some((row) => row.id === rowId)) continue;
+      await this.finishStranded(slug, threadId, user);
+      revisit = true;
+      busy = true;
+    }
+    if (revisit) {
+      this.timers.set("stranded", slug, this.strandedEntries(slug).length ? 15_000 : 0, () =>
+        this.queue(slug, () => this.drainOutbox(slug, false)),
+      );
     }
     return busy;
+  }
+
+  /** BB may have taken the input while cancellation was in flight. */
+  private async finishStranded(slug: string, threadId: string, user: UserEntry): Promise<void> {
+    const current = await this.sdk.threads.get({ threadId }).catch(() => null);
+    if (current?.status !== "idle" && current?.status !== "error") return;
+    const seq = await this.findDispatched(
+      threadId,
+      user.clientKey,
+      user.intentSeq ?? 0,
+      true,
+    ).catch(() => undefined);
+    if (seq === undefined) return;
+    if (seq !== null) await this.applyDelivery(slug, user);
+    const group = this.savedRunExtras(slug, user);
+    for (const e of [...group, user])
+      await this.store.patch(slug, e.id, {
+        delivery: seq === null ? "queued" : "sent",
+        held: seq === null && e.id === user.id,
+        queuedMessageId: null,
+        messageSequence: seq,
+        strandedRowId: null,
+      });
+    const fd = this.store.require(slug).agent.frontDesk;
+    if (fd.turnEntryId === user.id) await this.endTurn(slug);
+    this.signal(slug, "delivery");
   }
 
   /**
@@ -1896,31 +1964,35 @@ export class Runtime {
     return true;
   }
 
+  /** Members of a persisted group wait for their own leading entry. */
+  private groupedOutboxMembers(entries: ReturnType<Store["view"]>): Set<string> {
+    return new Set(
+      entries.flatMap((e) =>
+        e.kind === "user" && (e.held || e.strandedRowId) ? (e.turnWith ?? []) : [],
+      ),
+    );
+  }
+
   /** Oldest held message or wake of an agent, in arrival order. */
   private nextHeld(slug: string): { entry?: UserEntry; wake?: Task } | null {
-    const user = this.store
-      .view(slug)
-      .find((e): e is UserEntry => e.kind === "user" && e.held === true && e.delivery === "queued");
+    const entries = this.store.view(slug);
+    const grouped = this.groupedOutboxMembers(entries);
+    const held = entries.filter(
+      (e): e is UserEntry =>
+        e.kind === "user" && e.held === true && e.delivery === "queued" && !grouped.has(e.id),
+    );
+    // The user's own messages go before wakes and other agents' messages.
+    const mine = held.find((e) => e.sender.kind === "user");
+    if (mine) return { entry: mine };
+    const user = held[0];
     const wake = this.store
       .require(slug)
       .tasks.tasks.filter((t) => t.wakeDelivery?.held)
       .sort((a, b) =>
         (a.wakeDelivery?.heldAt ?? "").localeCompare(b.wakeDelivery?.heldAt ?? ""),
       )[0];
-    if (!user && !wake) return null;
-    // The user's own messages go before wakes and other agents' messages.
-    const mine = this.store
-      .view(slug)
-      .find(
-        (e): e is UserEntry =>
-          e.kind === "user" &&
-          e.sender.kind === "user" &&
-          e.held === true &&
-          e.delivery === "queued",
-      );
-    if (mine) return { entry: mine };
-    if (user && wake && (wake.wakeDelivery?.heldAt ?? "") < user.ts) return { wake };
-    return user ? { entry: user } : { wake: wake as Task };
+    if (wake && (!user || (wake.wakeDelivery?.heldAt ?? "") < user.ts)) return { wake };
+    return user ? { entry: user } : null;
   }
 
   /** Sends the next held item when the front desk is free. Inside the queue. */
@@ -1944,10 +2016,24 @@ export class Runtime {
       await this.wakeLost(slug, wd.key);
       next = this.nextHeld(slug);
     }
-    if (!next) return;
+    if (
+      !next &&
+      !this.store
+        .view(slug)
+        .some(
+          (e) =>
+            e.kind === "user" &&
+            !e.held &&
+            e.delivery === "queued" &&
+            (e.strandedRowId || e.queuedMessageId),
+        )
+    )
+      return;
     const desk = await this.readDesk(slug, trustAwaiting);
-    if (desk === "busy") {
-      if (next.entry?.sender.kind === "user") await this.preemptForUser(slug);
+    next = this.nextHeld(slug);
+    if (!next) return;
+    if (desk === "busy" || desk === "waiting") {
+      if (desk === "busy" && next.entry?.sender.kind === "user") await this.preemptForUser(slug);
       return;
     }
     if (next.wake) {
@@ -2261,15 +2347,30 @@ export class Runtime {
         await this.wakeLost(slug, key);
         return;
       }
-      let entry = this.store.entry(slug, key);
-      if (entry?.kind !== "user" || entry.held) return;
+      const member = this.store.entry(slug, key);
+      if (member?.kind !== "user" || member.held) return;
+      const owner = this.store
+        .view(slug)
+        .find(
+          (e): e is UserEntry =>
+            e.kind === "user" &&
+            !!e.turnWith?.includes(member.id) &&
+            ((e.queuedMessageId !== null && e.queuedMessageId === member.queuedMessageId) ||
+              (e.messageSequence !== null &&
+                e.messageSequence === member.messageSequence &&
+                e.intentSeq === member.intentSeq &&
+                (!member.sentAt || e.sentAt === member.sentAt))),
+        );
+      let entry = owner ?? member;
+      if (entry.held || entry.strandedRowId) return;
       if (entry.retryNoticeIds?.includes(notice.id) || (entry.sentAt && entry.sentAt > notice.ts))
         return;
       const stalled = notice.deskStuck && fd.turnEntryId === entry.id ? fd.threadId : null;
       if (!stalled && (entry.delivery === "pending" || entry.delivery === "uncertain")) {
         await this.reconcileSends(slug);
-        entry = this.store.entry(slug, key);
-        if (entry?.kind !== "user") return;
+        const current = this.store.entry(slug, entry.id);
+        if (current?.kind !== "user") return;
+        entry = current;
       }
       if (!stalled && entry.delivery !== "sent" && entry.delivery !== "failed") return;
 
@@ -2332,7 +2433,7 @@ export class Runtime {
     )
       return;
     const thread = read ?? (await this.readDesk(slug));
-    if (thread === "busy") {
+    if (thread === "busy" || thread === "waiting") {
       task.wakeDelivery = {
         key,
         delivery: "pending",
@@ -2633,12 +2734,17 @@ export class Runtime {
           // What this turn answered, from its own requests: the running turn's
           // entry only when this is the one live outcome (not a replayed batch).
           turnEntryId:
-            turnOfKeys(
-              turnRequests(rows, outcome.turnId).flatMap((r) =>
-                correlationKeysOf(((r.data ?? {}) as { input?: unknown[] }).input ?? []),
-              ),
-              this.store.view(slug),
-            ) ?? (outcomes.length === 1 ? record.agent.frontDesk.turnEntryId : null),
+            turnRequests(rows, outcome.turnId)
+              .filter((r) => requestOrigin(r) === this.bb.pluginId)
+              .reverse()
+              .map((r) =>
+                turnOfKeys(
+                  correlationKeysOf(((r.data ?? {}) as { input?: unknown[] }).input ?? []),
+                  this.store.view(slug),
+                ),
+              )
+              .find((id) => id !== null) ??
+            (outcomes.length === 1 ? record.agent.frontDesk.turnEntryId : null),
         });
       else if (task) await this.onWorkerOutcome(slug, task, outcome);
     }
@@ -5766,7 +5872,8 @@ export class Runtime {
   // ----- queue events (front desk) ------------------------------------------
 
   private findByQueued(slug: string, row: QueuedRow): { user?: UserEntry; wake?: Task } {
-    const keys = correlationKeysOf(row.content);
+    if (row.originPluginId !== undefined && row.originPluginId !== this.bb.pluginId) return {};
+    const keys = row.originPluginId === this.bb.pluginId ? correlationKeysOf(row.content) : [];
     const user = this.store
       .view(slug)
       .find(
@@ -5815,6 +5922,13 @@ export class Runtime {
       const slug = info.slug;
       if (this.store.require(slug).agent.frontDesk.threadId !== row.threadId) return;
       const { user, wake } = this.findByQueued(slug, row);
+      if (
+        user &&
+        (user.held ||
+          user.strandedRowId ||
+          (kind === "cancelled" && row.id !== user.queuedMessageId))
+      )
+        return;
       // B-162: one tracker for a user message and a wake.
       const t = user ? this.userTracker(slug, user) : wake ? this.wakeTracker(slug, wake) : null;
       if (t && t.delivery !== "sent") {
@@ -6085,8 +6199,10 @@ export class Runtime {
       !d.held &&
       (d.delivery === "pending" || d.delivery === "uncertain" || d.delivery === "queued");
     const record = this.store.require(slug);
+    const entries = this.store.view(slug);
+    const grouped = this.groupedOutboxMembers(entries);
     return (
-      !this.store.view(slug).some((e) => e.kind === "user" && unconfirmed(e)) &&
+      !entries.some((e) => e.kind === "user" && !grouped.has(e.id) && unconfirmed(e)) &&
       !record.tasks.tasks.some((t) => t.wakeDelivery && unconfirmed(t.wakeDelivery))
     );
   }
@@ -6097,10 +6213,17 @@ export class Runtime {
     const threadId = fd.threadId;
     const open = (d: string) => d === "pending" || d === "queued" || d === "uncertain";
     // B-162: user messages and wakes through one tracker, by the same rules.
+    const entries = this.store.view(slug);
+    const grouped = this.groupedOutboxMembers(entries);
     const tracked: DeliveryTracker[] = [
-      ...this.store
-        .view(slug)
-        .filter((e): e is UserEntry => e.kind === "user" && e.held !== true && open(e.delivery))
+      ...entries
+        .filter(
+          (e): e is UserEntry =>
+            e.kind === "user" &&
+            e.held !== true &&
+            open(e.delivery) &&
+            (!threadId || (!e.strandedRowId && !grouped.has(e.id))),
+        )
         .map((e) => this.userTracker(slug, e)),
       ...this.store
         .require(slug)
@@ -6126,8 +6249,10 @@ export class Runtime {
     if (!queue) return notes;
     const thread = read ?? (await this.sdk.threads.get({ threadId }).catch(() => null));
     for (const t of tracked) {
-      const inQueue = queue.find(
-        (q) => correlationKeysOf(q.content).includes(t.key) || q.id === t.queuedMessageId,
+      const inQueue = queue.find((q) =>
+        q.originPluginId === this.bb.pluginId
+          ? q.id === t.queuedMessageId || correlationKeysOf(q.content).includes(t.key)
+          : q.originPluginId === undefined && q.id === t.queuedMessageId,
       );
       if (inQueue) {
         if (t.delivery !== "queued" || t.queuedMessageId !== inQueue.id)
@@ -6158,7 +6283,7 @@ export class Runtime {
    * one turn) as a tracker. Store patches are keyed when an event drives them.
    */
   private userTracker(slug: string, user: UserEntry): DeliveryTracker {
-    const run = () => [user, ...runOf(this, slug, user).slice(1)];
+    const run = () => [user, ...this.savedRunExtras(slug, user)];
     const patchAll = async (fields: Partial<UserEntry>, key: string | null) => {
       for (const e of key ? run() : [user])
         await this.store.patch(slug, e.id, fields, key ? `${key}:${e.id}` : undefined);
@@ -6182,7 +6307,9 @@ export class Runtime {
       },
       lost: async (key, endTurn, clear) => {
         await patchAll(
-          clear ? { delivery: "failed", queuedMessageId: null } : { delivery: "failed" },
+          clear
+            ? { delivery: "failed", queuedMessageId: null, strandedRowId: null }
+            : { delivery: "failed" },
           key,
         );
         if (endTurn && fd().turnEntryId === user.id) await this.endTurn(slug);
@@ -6232,6 +6359,7 @@ export class Runtime {
     threadId: string,
     key: string,
     afterSeq: number,
+    ownOnly = false,
   ): Promise<number | null> {
     const rows = await this.listEvents(
       threadId,
@@ -6240,6 +6368,7 @@ export class Runtime {
       500,
     );
     for (const r of rows) {
+      if (ownOnly && requestOrigin(r) !== this.bb.pluginId) continue;
       const input = ((r.data ?? {}) as { input?: unknown[] }).input ?? [];
       if (correlationKeysOf(input).includes(key)) return r.seq;
     }

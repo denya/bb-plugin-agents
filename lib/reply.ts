@@ -105,8 +105,8 @@ export function turnWork(
 
 /**
  * The front-desk turn (user entry id or wake key) a finished turn answered,
- * from the correlation keys of its requests: the last one, as a turn that
- * took several messages answers the latest. Null when none is known.
+ * from the keys in one request. A grouped request belongs to the entry
+ * that carries its saved group. Otherwise the latest known key wins.
  */
 export function turnOfKeys(
   keys: readonly string[],
@@ -116,7 +116,11 @@ export function turnOfKeys(
     const k = keys[i] as string;
     if (k.startsWith("wake:")) return k;
     const e = entries.find((x) => x.kind === "user" && x.clientKey === k);
-    if (e) return e.id;
+    if (!e) continue;
+    const owner = entries.find(
+      (x) => x.kind === "user" && keys.includes(x.clientKey) && x.turnWith?.includes(e.id),
+    );
+    return (owner ?? e).id;
   }
   return null;
 }
