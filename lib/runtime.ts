@@ -166,6 +166,7 @@ import type {
   ModelPick,
   NeedsYou,
   NewEntry,
+  NoticeEntry,
   QuestionSettled,
   RecoveryCause,
   Settings,
@@ -2330,6 +2331,68 @@ export class Runtime {
     }
   }
 
+  private async retryOwner(
+    slug: string,
+    notice: NoticeEntry,
+    member: UserEntry,
+  ): Promise<UserEntry> {
+    const candidates = this.store
+      .view(slug)
+      .filter((e): e is UserEntry => e.kind === "user" && !!e.turnWith?.includes(member.id));
+    if (!candidates.length) return member;
+
+    // Legacy spawn could leave the leader without a sequence. Use the failed
+    // turn's request to distinguish that group from a later solo dispatch.
+    const [, threadId, turnId, failedAt] =
+      /^([^:]+):([^:]+):(?:failed:(\d+)|mixed|unanswered)$/.exec(notice.eventKey ?? "") ?? [];
+    const agent = this.store.require(slug).agent;
+    if (
+      threadId &&
+      turnId &&
+      (agent.frontDesk.threadId === threadId || agent.retiredDesks?.includes(threadId))
+    ) {
+      const rows = await this.listEvents(
+        threadId,
+        member.intentSeq ?? 0,
+        ["client/turn/requested", "turn/started", "turn/completed"],
+        20_000,
+      ).catch((err: unknown) => {
+        if (httpStatus(err) === 404) return [];
+        throw err;
+      });
+      // Some providers reuse a turn ID after Retry.
+      const priorEnd = failedAt
+        ? rows
+            .map((r) =>
+              r.type === "turn/completed" && r.scope?.turnId === turnId && r.seq < Number(failedAt)
+                ? r.seq
+                : 0,
+            )
+            .reduce((latest, seq) => Math.max(latest, seq), 0)
+        : 0;
+      const attempt = rows.filter(
+        (r) => r.seq > priorEnd && (!failedAt || r.seq <= Number(failedAt)),
+      );
+      const keys = turnRequests(attempt, turnId)
+        .reverse()
+        .filter((r) => requestOrigin(r) === this.bb.pluginId)
+        .map((r) => correlationKeysOf(((r.data ?? {}) as { input?: unknown[] }).input ?? []))
+        .find((keys) => keys.includes(member.clientKey));
+      if (keys) return candidates.find((e) => keys.includes(e.clientKey)) ?? member;
+    }
+
+    return (
+      candidates.find(
+        (e) =>
+          (e.queuedMessageId !== null && e.queuedMessageId === member.queuedMessageId) ||
+          (e.messageSequence !== null &&
+            e.messageSequence === member.messageSequence &&
+            e.intentSeq === member.intentSeq &&
+            (!member.sentAt || e.sentAt === member.sentAt)),
+      ) ?? member
+    );
+  }
+
   /** Retry named input through the outbox. BB's retry endpoint cannot name a turn. */
   async retryFrontDesk(slug: string, noticeId?: string): Promise<void> {
     await this.store.run(slug, async () => {
@@ -2348,20 +2411,9 @@ export class Runtime {
         return;
       }
       const member = this.store.entry(slug, key);
-      if (member?.kind !== "user" || member.held) return;
-      const owner = this.store
-        .view(slug)
-        .find(
-          (e): e is UserEntry =>
-            e.kind === "user" &&
-            !!e.turnWith?.includes(member.id) &&
-            ((e.queuedMessageId !== null && e.queuedMessageId === member.queuedMessageId) ||
-              (e.messageSequence !== null &&
-                e.messageSequence === member.messageSequence &&
-                e.intentSeq === member.intentSeq &&
-                (!member.sentAt || e.sentAt === member.sentAt))),
-        );
-      let entry = owner ?? member;
+      if (member?.kind !== "user" || member.held || (member.sentAt && member.sentAt > notice.ts))
+        return;
+      let entry = await this.retryOwner(slug, notice, member);
       if (entry.held || entry.strandedRowId) return;
       if (entry.retryNoticeIds?.includes(notice.id) || (entry.sentAt && entry.sentAt > notice.ts))
         return;
