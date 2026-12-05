@@ -512,6 +512,7 @@ export interface Task {
   /** AGT-46: when lastInstruction reached the worker (a repeat within a minute or two is dropped). */
   lastInstructionAt?: string;
   lastTellHash?: string;
+  lastTellEarlierHashes?: string[];
   /** The result language of the latest follow-up; else the brief's line. */
   language?: string;
   /** The revision whose result was sent back once for the wrong script (plan step 4). */
