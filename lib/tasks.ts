@@ -1349,7 +1349,7 @@ async function tellTaskInner(
   }
   if (task.state === "closed" || task.matter?.closedAt)
     throw new Error("That work is closed; start new work instead.");
-  if (task.pendingTell?.submitted)
+  if (task.pendingTell?.submitted && !(await reconcileWorkerFollowup(rt, slug, task)))
     throw new Error(
       "Delivery of the previous follow-up is still being verified. This instruction was not sent.",
     );
@@ -1413,12 +1413,31 @@ async function tellTaskInner(
   // AGT-46 (B-036): the same follow-up told twice within two minutes (a tool
   // call retried after a slow answer) reaches the worker once.
   const repeatMs = task.lastInstructionAt ? Date.now() - Date.parse(task.lastInstructionAt) : NaN;
-  const tellHash = sha256(args.message);
+  const hasExtras = !!(args.attachments?.length || args.sources?.length || args.modelOverride);
+  const tellHash = sha256(
+    hasExtras
+      ? JSON.stringify([
+          args.message,
+          args.attachments ?? [],
+          args.sources ?? [],
+          args.modelOverride,
+        ])
+      : args.message,
+  );
   const pending = task.pendingTell;
-  if (pending?.followup?.hash === tellHash && Date.now() - Date.parse(pending.at) < TELL_REPEAT_MS)
+  const pendingHashes = pending?.followup
+    ? [...(pending.followup.earlier ?? []), pending.followup.hash]
+    : [];
+  if (
+    pending &&
+    pendingHashes.includes(tellHash) &&
+    Date.now() - Date.parse(pending.at) < TELL_REPEAT_MS
+  )
     return { state: task.state, note: "The same follow-up is already saved and waiting." };
   if (
-    (task.lastTellHash ? task.lastTellHash === tellHash : task.lastInstruction === args.message) &&
+    (task.lastTellHash
+      ? task.lastTellHash === tellHash
+      : !hasExtras && task.lastInstruction === args.message) &&
     repeatMs >= 0 &&
     repeatMs < TELL_REPEAT_MS
   )
@@ -1441,6 +1460,19 @@ async function tellTaskInner(
   const finished = ["done", "failed", "stopped", "review"].includes(task.state);
   const current = turnEntry(rt, slug);
   const tellTurn = current?.sender.kind === "user" ? current.id : null;
+  const instructionMark = (
+    earlier: PendingTell | null | undefined,
+  ): NonNullable<PendingTell["instruction"]> => {
+    const mark = startMark(rt, slug);
+    return {
+      turn: earlier ? null : tellTurn,
+      origin: earlier?.instruction?.origin ?? mark.startOrigin,
+      tainted: earlier ? true : mark.startTainted,
+      authorised: earlier ? [] : granted,
+      ...(args.matterUse ? { matterUse: true, wake: args.wake ?? false } : {}),
+      ...(args.card ? { card: args.card } : {}),
+    };
+  };
   const promote =
     !args.matterUse && finished && current?.sender.kind === "user" && task.turn !== current.id;
   const grant = () => {
@@ -1501,20 +1533,11 @@ async function tellTaskInner(
       setChain();
     }
     holdTell(rt, slug, task, text, files);
-    if (continuation && task.pendingTell) {
-      const mark = startMark(rt, slug);
-      task.pendingTell.instruction = {
-        turn: previous ? null : tellTurn,
-        origin: previous ? undefined : mark.startOrigin,
-        tainted: previous ? true : mark.startTainted,
-        authorised: previous ? [] : granted,
-        ...(args.matterUse ? { matterUse: true, wake: args.wake ?? false } : {}),
-        ...(args.card ? { card: args.card } : {}),
-      };
-    }
+    if (continuation && task.pendingTell) task.pendingTell.instruction = instructionMark(previous);
     if (args.compactFirst && task.pendingTell) task.pendingTell.compactFirst = true;
     if (override && task.pendingTell) task.pendingTell.modelOverride = override;
-    if (task.pendingTell) task.pendingTell.followup = { hash: tellHash, instruction };
+    if (task.pendingTell)
+      task.pendingTell.followup = { hash: tellHash, instruction, earlier: pendingHashes };
     await rt.store.saveTasks(slug);
     if (!continuation) {
       await heldNotice(rt, slug, task);
@@ -1545,6 +1568,7 @@ async function tellTaskInner(
       files,
       () => {
         task.pendingTell = null;
+        if (held?.instruction) keepWorkerOrigin(task, held.instruction);
         grant();
         task.tellTurn = tellTurn;
         setChain();
@@ -1559,32 +1583,29 @@ async function tellTaskInner(
     if (err) throw new Error(err);
     return { state: task.state, ...(task.recoveryNote ? { note: task.recoveryNote } : {}) };
   }
+  const sending: PendingTell = {
+    text,
+    files,
+    from: held?.from ?? slug,
+    at: new Date().toISOString(),
+    followup: { hash: tellHash, instruction },
+    instruction: instructionMark(held),
+    ...(compactFirst ? { compactFirst: true as const } : {}),
+    ...(override ? { modelOverride: override } : {}),
+  };
   let delivery: Awaited<ReturnType<Runtime["sdk"]["threads"]["send"]>>;
   try {
-    await syncSessionMode(
-      rt,
-      threadId,
-      choice.provider,
-      choice.model,
-      rt.settings.workerPermissionMode,
-    );
-    delivery = await rt.sdk.threads.send({
-      threadId,
-      mode: args.mode === "steer" ? "steer-if-active" : "queue-if-active",
-      model: choice.model,
-      ...(choice.reasoning ? { reasoningLevel: choice.reasoning } : {}),
-      ...(compactFirst ? { compactFirst: true as const } : {}),
-      input: [{ type: "text", text, mentions: [] }, ...files],
-    });
+    delivery = await sendWorkerFollowup(rt, slug, task, threadId, choice, sending, args.mode);
   } catch (err) {
-    // A held follow-up the failed send carried stays on the task.
-    if (held) task.pendingTell = held;
-    // AGT-339: the matter goes on in a successor when compaction fails.
-    if (compactFirst) throw new CompactFailed(errMessage(err));
+    if (sending.submitted)
+      await continuationNotice(rt, slug, task, "confirmation of delivery has not arrived");
+    // AGT-339: only a confirmed compaction refusal can safely start a successor.
+    else if (compactFirst && rejectedFollowup(err)) throw new CompactFailed(errMessage(err));
     throw err;
   }
   task.pendingTell = null;
   applyWorkerChoice(task, choice, override);
+  if (held?.instruction) keepWorkerOrigin(task, held.instruction);
   // A queued instruction cannot authorize an ask in the still-running turn.
   grant();
   rememberTellTurn(task, delivery, tellTurn, priorTell);
@@ -1692,6 +1713,11 @@ function withHeld(
   };
 }
 
+function keepWorkerOrigin(task: Task, instruction: NonNullable<PendingTell["instruction"]>) {
+  if (!task.startOrigin && instruction.origin) task.startOrigin = instruction.origin;
+  if (instruction.tainted) task.startTainted = true;
+}
+
 function applyHeldInstruction(task: Task, p: PendingTell) {
   if (p.followup) {
     task.lastInstruction = p.followup.instruction;
@@ -1700,10 +1726,7 @@ function applyHeldInstruction(task: Task, p: PendingTell) {
   }
   const instruction = p.instruction;
   if (!instruction) return;
-  if (instruction.origin) task.startOrigin = instruction.origin;
-  else delete task.startOrigin;
-  if (instruction.tainted) task.startTainted = instruction.tainted;
-  else delete task.startTainted;
+  keepWorkerOrigin(task, instruction);
   if (instruction.card) task.boardCard = instruction.card;
   if (instruction.matterUse) {
     task.authorised = instruction.authorised;
@@ -1715,6 +1738,88 @@ function applyHeldInstruction(task: Task, p: PendingTell) {
       task.matter.lastUseAt = p.at;
     }
   } else task.authorised = [...new Set([...task.authorised, ...instruction.authorised])];
+}
+
+function rejectedFollowup(err: unknown): boolean {
+  const status = httpStatus(err);
+  return status !== null && status >= 400 && status < 500 && status !== 408;
+}
+
+async function sendWorkerFollowup(
+  rt: Runtime,
+  slug: string,
+  task: Task,
+  threadId: string,
+  choice: WorkerChoice,
+  p: PendingTell,
+  mode: "queue" | "steer",
+) {
+  await syncSessionMode(
+    rt,
+    threadId,
+    choice.provider,
+    choice.model,
+    rt.settings.workerPermissionMode,
+  );
+  const previous = task.pendingTell;
+  const key = newClientKey();
+  p.submitted = { threadId, key, afterSeq: task.eventCursor ?? 0 };
+  task.pendingTell = p;
+  try {
+    await rt.store.saveTasks(slug);
+  } catch (err) {
+    task.pendingTell = previous ?? null;
+    delete p.submitted;
+    throw err;
+  }
+  try {
+    return await rt.sdk.threads.send({
+      threadId,
+      mode: mode === "steer" ? "steer-if-active" : "queue-if-active",
+      model: choice.model,
+      ...(choice.reasoning ? { reasoningLevel: choice.reasoning } : {}),
+      ...(p.compactFirst ? { compactFirst: true as const } : {}),
+      input: [
+        { type: "text", text: p.text, mentions: [] },
+        {
+          type: "text",
+          text: `<agents-key>${key}</agents-key>`,
+          mentions: [],
+          visibility: "agent-only",
+        },
+        ...p.files,
+      ],
+    });
+  } catch (err) {
+    if (rejectedFollowup(err)) {
+      task.pendingTell = previous ?? null;
+      delete p.submitted;
+      await rt.store.saveTasks(slug);
+    }
+    throw err;
+  }
+}
+
+async function reconcileWorkerFollowup(rt: Runtime, slug: string, task: Task): Promise<boolean> {
+  const p = task.pendingTell;
+  const sent = p?.submitted;
+  if (!p || !sent) return true;
+  const rows = await rt
+    .listEvents(sent.threadId, sent.afterSeq, ["client/turn/requested"], 1_000)
+    .catch(() => []);
+  const verified = rows.some((row) => {
+    const event = row.data as { input?: unknown[]; originPluginId?: string } | null;
+    return (
+      event?.originPluginId === rt.bb.pluginId &&
+      correlationKeysOf(event.input ?? []).includes(sent.key)
+    );
+  });
+  if (!verified) return false;
+  task.pendingTell = null;
+  applyHeldInstruction(task, p);
+  task.tellTurn = p.instruction?.turn ?? null;
+  await rt.store.saveTasks(slug);
+  return true;
 }
 
 /** Drain a held follow-up in the agent's queue. Persist its marker before sending. */
@@ -1736,25 +1841,10 @@ export async function deliverHeld(rt: Runtime, slug: string, task: Task): Promis
     return true;
   }
   if (p.submitted) {
-    const sent = p.submitted;
-    const rows = await rt
-      .listEvents(sent.threadId, sent.afterSeq, ["client/turn/requested"], 1_000)
-      .catch(() => []);
-    const verified = rows.some((row) => {
-      const event = row.data as { input?: unknown[]; originPluginId?: string } | null;
-      return (
-        event?.originPluginId === rt.bb.pluginId &&
-        correlationKeysOf(event.input ?? []).includes(sent.key)
-      );
-    });
-    if (!verified) {
+    if (!(await reconcileWorkerFollowup(rt, slug, task))) {
       await continuationNotice(rt, slug, task, "confirmation of delivery has not arrived");
       return false;
     }
-    task.pendingTell = null;
-    applyHeldInstruction(task, p);
-    task.tellTurn = p.instruction?.turn ?? null;
-    await rt.store.saveTasks(slug);
     return true;
   }
   const continuation = await workerContinuation(
@@ -1796,47 +1886,13 @@ export async function deliverHeld(rt: Runtime, slug: string, task: Task): Promis
     return true;
   }
   try {
-    await syncSessionMode(
-      rt,
-      threadId,
-      choice.provider,
-      choice.model,
-      rt.settings.workerPermissionMode,
-    );
-    const key = newClientKey();
-    p.submitted = { threadId, key, afterSeq: task.eventCursor ?? 0 };
-    await rt.store.saveTasks(slug).catch((err: unknown) => {
-      delete p.submitted;
-      throw err;
-    });
-    const delivery = await rt.sdk.threads.send({
-      threadId,
-      mode: "queue-if-active",
-      model: choice.model,
-      ...(choice.reasoning ? { reasoningLevel: choice.reasoning } : {}),
-      ...(p.compactFirst ? { compactFirst: true as const } : {}),
-      input: [
-        { type: "text", text: p.text, mentions: [] },
-        {
-          type: "text",
-          text: `<agents-key>${key}</agents-key>`,
-          mentions: [],
-          visibility: "agent-only",
-        },
-        ...p.files,
-      ],
-    });
+    const delivery = await sendWorkerFollowup(rt, slug, task, threadId, choice, p, "queue");
     task.pendingTell = null;
     task.lastInstructionAt = new Date().toISOString();
     applyHeldInstruction(task, p);
     applyWorkerChoice(task, choice, p.modelOverride);
     rememberTellTurn(task, delivery, p.instruction?.turn ?? null);
   } catch (err) {
-    const status = httpStatus(err);
-    if (status !== null && status < 500) {
-      delete p.submitted;
-      await rt.store.saveTasks(slug);
-    }
     await continuationNotice(rt, slug, task, errMessage(err));
     return false;
   }

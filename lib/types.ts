@@ -1406,7 +1406,7 @@ export interface PendingTell {
   /** AGT-339: the thread is compacted before this message. */
   compactFirst?: true;
   modelOverride?: { provider?: string; model?: string; reasoning?: string };
-  followup?: { hash: string; instruction: string };
+  followup?: { hash: string; instruction: string; earlier?: string[] };
   /** Authority captured from the originating turn while the old one still runs. */
   instruction?: {
     turn: string | null;
