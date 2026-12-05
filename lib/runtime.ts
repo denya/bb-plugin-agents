@@ -2335,7 +2335,7 @@ export class Runtime {
     slug: string,
     notice: NoticeEntry,
     member: UserEntry,
-  ): Promise<UserEntry> {
+  ): Promise<UserEntry | null> {
     const candidates = this.store
       .view(slug)
       .filter((e): e is UserEntry => e.kind === "user" && !!e.turnWith?.includes(member.id));
@@ -2389,7 +2389,7 @@ export class Runtime {
             e.messageSequence === member.messageSequence &&
             e.intentSeq === member.intentSeq &&
             (!member.sentAt || e.sentAt === member.sentAt)),
-      ) ?? member
+      ) ?? null
     );
   }
 
@@ -2414,6 +2414,15 @@ export class Runtime {
       if (member?.kind !== "user" || member.held || (member.sentAt && member.sentAt > notice.ts))
         return;
       let entry = await this.retryOwner(slug, notice, member);
+      if (!entry) {
+        await this.append(slug, {
+          kind: "notice",
+          level: "info",
+          text: "The full turn could not be verified for Retry. The original messages and attachments are still in this chat.",
+          eventKey: `retry-unavailable:${notice.id}`,
+        });
+        return;
+      }
       if (entry.held || entry.strandedRowId) return;
       if (entry.retryNoticeIds?.includes(notice.id) || (entry.sentAt && entry.sentAt > notice.ts))
         return;

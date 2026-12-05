@@ -106,8 +106,10 @@ test("the first message of a merged turn lists the others; a turn of its own lis
   expect(runText(rt, "s", user(1))).toBe("m1");
 });
 
-async function checkGroupedRetry(scenario: "grouped" | "legacy spawn" | "later single send") {
-  const { rt, store, say, settle, user } = await setup();
+async function checkGroupedRetry(
+  scenario: "grouped" | "legacy spawn" | "later single send" | "legacy with missing journal",
+) {
+  const { rt, store, sent, say, settle, user } = await setup();
   await say(1);
   await say(2, { files: ["first.png"] });
   await say(3);
@@ -131,11 +133,15 @@ async function checkGroupedRetry(scenario: "grouped" | "legacy spawn" | "later s
       data: { status: "failed" },
     },
   ];
+  let journalMissing = false;
   (rt.sdk.threads.events as unknown as { list: unknown }).list = async ({
     afterSeq,
   }: {
     afterSeq?: string;
-  }) => rows.filter((r) => r.seq > Number(afterSeq ?? 0));
+  }) => {
+    if (journalMissing) throw Object.assign(new Error("not found"), { status: 404 });
+    return rows.filter((r) => r.seq > Number(afterSeq ?? 0));
+  };
   await settle();
   const notice = store
     .view("s")
@@ -167,7 +173,30 @@ async function checkGroupedRetry(scenario: "grouped" | "legacy spawn" | "later s
     return { id: "thr_new", providerId: "codex" };
   };
   rt.settings = { ...rt.settings, frontDeskProvider: "codex", frontDeskModel: "gpt-6.1-terra" };
-  await Promise.all([rt.retryFrontDesk("s", notice?.id), rt.retryFrontDesk("s", notice?.id)]);
+  const retryTwice = () =>
+    Promise.all([rt.retryFrontDesk("s", notice?.id), rt.retryFrontDesk("s", notice?.id)]);
+  if (scenario === "legacy with missing journal") {
+    const agent = store.require("s").agent;
+    agent.retiredDesks = ["thr_fd"];
+    agent.frontDesk.threadId = null;
+    journalMissing = true;
+    const original = structuredClone([user(2), user(3)]);
+    await retryTwice();
+    expect(spawns).toHaveLength(0);
+    expect(sent).toEqual(["m1", "m2\n\nm3"]);
+    expect([user(2), user(3)]).toEqual(original);
+    expect(store.view("s").filter((e) => e.eventKey === `retry-unavailable:${notice?.id}`)).toEqual(
+      [
+        expect.objectContaining({
+          kind: "notice",
+          level: "info",
+          text: expect.stringContaining("full turn"),
+        }),
+      ],
+    );
+    journalMissing = false;
+  }
+  await retryTwice();
   expect(spawns).toHaveLength(1);
   expect(spawns[0]).toMatchObject({ providerId: "codex", model: "gpt-6.1-terra" });
   const input = spawns[0]?.input as Array<{ type: string; text?: string }>;
@@ -177,8 +206,8 @@ async function checkGroupedRetry(scenario: "grouped" | "legacy spawn" | "later s
   rt.dispose();
 }
 
-test.each(["grouped", "legacy spawn", "later single send"] as const)(
-  "retry of a %s failure uses only the original request's keys and attachments, once",
+test.each(["grouped", "legacy spawn", "later single send", "legacy with missing journal"] as const)(
+  "retry of a %s failure sends only the verified request's keys and attachments, once",
   checkGroupedRetry,
 );
 
