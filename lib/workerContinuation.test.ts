@@ -1,5 +1,8 @@
 import { expect, spyOn, test } from "bun:test";
+import { userApprovedChange } from "./cliMore.ts";
+import { workUserSource } from "./exchange.ts";
 import { fakeRuntime, userTurn } from "./fakes.ts";
+import { Store } from "./store.ts";
 import { startTask, tellTask } from "./tasks.ts";
 import type { Task } from "./types.ts";
 
@@ -23,7 +26,9 @@ async function setup(pinned = false) {
   let lookupDown = false;
   let loseSpawnReply = false;
   let loseSendReply = false;
-  let readAcceptedSend = false;
+  let deliveredInput:
+    | ((input: Array<{ type: string; path?: string; text?: string }>) => unknown[])
+    | undefined;
   const { rt, store } = await fakeRuntime(
     {
       get: async ({ threadId }: { threadId: string }) => {
@@ -55,12 +60,17 @@ async function setup(pinned = false) {
       },
       events: {
         list: async ({ afterSeq }: { afterSeq?: string }) =>
-          readAcceptedSend && Number(afterSeq ?? 0) < 6
+          deliveredInput && Number(afterSeq ?? 0) < 6
             ? [
                 {
                   type: "client/turn/requested",
                   seq: 6,
-                  data: { input: sends[0]?.input, originPluginId: "agents" },
+                  data: {
+                    input: deliveredInput(
+                      sends[0]?.input as Array<{ type: string; path?: string; text?: string }>,
+                    ),
+                    originPluginId: "agents",
+                  },
                 },
               ]
             : [],
@@ -115,18 +125,27 @@ async function setup(pinned = false) {
         mimeType: "text/plain",
         sourceProjectId: "proj_personal",
       },
+      {
+        handle: "file:second-receipt",
+        name: "second-receipt.txt",
+        type: "localFile",
+        path: "/tmp/fake-second-receipt.txt",
+        mimeType: "text/plain",
+        sourceProjectId: "proj_personal",
+      },
     ],
   });
   const chooseCodex = () => {
     rt.settings = { ...rt.settings, defaultWorkerProvider: "codex", defaultWorkerModel: "sol" };
   };
   chooseCodex();
-  const tell = () =>
+  const tell = (attachment = "file:receipt", authorised: string[] = []) =>
     store.run("s", () =>
       tellTask(rt, "s", {
         ref: task.ref,
         message: "Review the new item.",
-        attachments: ["file:receipt"],
+        attachments: [attachment],
+        authorised,
         mode: "queue",
       }),
     );
@@ -155,8 +174,8 @@ async function setup(pinned = false) {
     loseDeliveryReply: () => {
       loseSendReply = true;
     },
-    confirmDelivery: () => {
-      readAcceptedSend = true;
+    confirmDelivery: (transform: NonNullable<typeof deliveredInput> = (input) => input) => {
+      deliveredInput = transform;
     },
   };
 }
@@ -230,6 +249,108 @@ test("an active old worker and a subsequent lookup outage defer the instruction 
   expect(w.sends).toEqual([]);
   expect(w.task.pendingTell).toBeNull();
 });
+
+test("deferred continuation keeps a marked work's refusal of user approval", async () => {
+  const w = await setup();
+  const words = "Confirm the approval for this test fixture";
+  await userTurn(w.store, "s", words);
+  expect(userApprovedChange(w.rt, "thr_old", "s", words)?.path).toBe("words");
+  w.task.startOrigin = "thread";
+  w.task.startTainted = true;
+  w.busy();
+  await w.tell();
+  w.idle();
+  await w.rt.drain("s");
+  expect(w.task).toMatchObject({ threadId: "thr_new", startOrigin: "thread", startTainted: true });
+  expect(userApprovedChange(w.rt, "thr_new", "s", words)).toBeNull();
+});
+
+test("a direct send with a lost reply preserves its marker and does not repeat the attachment", async () => {
+  const w = await setup(true);
+  w.loseDeliveryReply();
+  await expect(w.tell()).rejects.toThrow("transport lost the send reply");
+  const reloaded = new Store(w.store.root);
+  await reloaded.loadAll();
+  expect(reloaded.task("s", w.task.ref)?.pendingTell?.submitted?.threadId).toBe("thr_old");
+  await expect(w.tell()).rejects.toThrow("still being verified");
+  w.confirmDelivery();
+  expect((await w.tell()).note).toContain("was not sent again");
+  expect(w.task.tellTurn).toBe(w.entry);
+  expect(w.sends).toHaveLength(1);
+  expect(w.sends[0]?.input).toContainEqual(
+    expect.objectContaining({ path: "/tmp/fake-receipt.txt" }),
+  );
+});
+
+test("held follow-ups with identical text keep distinct attachments and suppress an exact repeat", async () => {
+  const w = await setup();
+  w.busy();
+  await w.tell();
+  await w.tell("file:second-receipt");
+  expect((await w.tell()).note).toContain("already saved");
+  w.idle();
+  await w.rt.drain("s");
+  expect(w.starts).toHaveLength(1);
+  expect(w.starts[0]?.input.flatMap((item) => item.path ?? [])).toEqual([
+    "/tmp/fake-receipt.txt",
+    "/tmp/fake-second-receipt.txt",
+  ]);
+  const reloaded = new Store(w.store.root);
+  await reloaded.loadAll();
+  expect(reloaded.task("s", w.task.ref)?.lastTellEarlierHashes).toHaveLength(1);
+  expect((await w.tell()).note).toContain("was not sent again");
+  expect(w.sends).toHaveLength(0);
+  expect(w.starts).toHaveLength(1);
+});
+
+test("a lost reply for a direct send including a held follow-up remembers both parts", async () => {
+  const w = await setup(true);
+  w.unavailable(true);
+  await w.tell();
+  w.unavailable(false);
+  w.loseDeliveryReply();
+  await expect(w.tell("file:second-receipt")).rejects.toThrow("transport lost the send reply");
+  w.confirmDelivery();
+  expect((await w.tell()).note).toContain("was not sent again");
+  expect((await w.tell("file:second-receipt")).note).toContain("was not sent again");
+  expect(w.sends).toHaveLength(1);
+  expect(w.sends[0]?.input).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ path: "/tmp/fake-receipt.txt" }),
+      expect.objectContaining({ path: "/tmp/fake-second-receipt.txt" }),
+    ]),
+  );
+});
+
+test.each(["text", "attachment"])(
+  "a lost reply with edited %s settles without restoring the original authority",
+  async (change) => {
+    const w = await setup(true);
+    w.loseDeliveryReply();
+    await expect(w.tell("file:receipt", ["test approval"])).rejects.toThrow(
+      "transport lost the send reply",
+    );
+    expect(w.task.pendingTell?.instruction).toMatchObject({
+      turn: w.entry,
+      authorised: ["test approval"],
+    });
+    w.confirmDelivery((input) =>
+      input.map((item, index) => {
+        if (change === "text" && index === 0) return { ...item, text: "Edited follow-up." };
+        if (change === "attachment" && item.type === "localFile")
+          return { ...item, path: "/tmp/fake-edited-receipt.txt" };
+        return item;
+      }),
+    );
+    await w.rt.drain("s");
+    expect(w.task.pendingTell).toBeNull();
+    expect(w.task.lastInstruction).toBe("Earlier instruction.");
+    expect(w.task.tellTurn).toBeNull();
+    expect(w.task.authorised).toEqual([]);
+    expect(workUserSource(w.rt, "s", w.task)).toBeNull();
+    expect(w.sends).toHaveLength(1);
+  },
+);
 
 test("a held send with a lost reply is confirmed by its recorded key without a resend", async () => {
   const w = await setup(true);

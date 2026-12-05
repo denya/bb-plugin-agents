@@ -18,7 +18,8 @@ async function world(usage: Record<string, unknown> | null, failCompact = false)
         return { id: spawned.at(-1) };
       },
       send: async (a: Send) => {
-        if (a.compactFirst && failCompact) throw new Error("compaction is not supported");
+        if (a.compactFirst && failCompact)
+          throw Object.assign(new Error("compaction is not supported"), { status: 400 });
         sends.push({ threadId: a.threadId, ...(a.compactFirst ? { compactFirst: true } : {}) });
         return {};
       },

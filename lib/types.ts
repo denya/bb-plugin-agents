@@ -512,6 +512,7 @@ export interface Task {
   /** AGT-46: when lastInstruction reached the worker (a repeat within a minute or two is dropped). */
   lastInstructionAt?: string;
   lastTellHash?: string;
+  lastTellEarlierHashes?: string[];
   /** The result language of the latest follow-up; else the brief's line. */
   language?: string;
   /** The revision whose result was sent back once for the wrong script (plan step 4). */
@@ -1406,7 +1407,7 @@ export interface PendingTell {
   /** AGT-339: the thread is compacted before this message. */
   compactFirst?: true;
   modelOverride?: { provider?: string; model?: string; reasoning?: string };
-  followup?: { hash: string; instruction: string };
+  followup?: { hash: string; instruction: string; earlier?: string[] };
   /** Authority captured from the originating turn while the old one still runs. */
   instruction?: {
     turn: string | null;
