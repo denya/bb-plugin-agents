@@ -5,8 +5,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fakeRuntime, startTurn, testSettings } from "./fakes.ts";
 import { newClientKey } from "./ids.ts";
-import { tgArchive } from "./probe-fixtures.ts";
-import { loadProbes, type ProbeArgs, probeRunSettled, sweepProbes } from "./probes.ts";
+import { fixtureClassifier, fixtureTrigger, tgArchive } from "./probe-fixtures.ts";
+import {
+  loadProbes,
+  type ProbeArgs,
+  probeRunSettled,
+  setProbeApproval,
+  sweepProbes,
+} from "./probes.ts";
 import { MINUTE } from "./routine-time.ts";
 import { saveRoutine, settleRun } from "./routines.ts";
 import type { Runtime } from "./runtime.ts";
@@ -16,6 +22,7 @@ import {
   parseLiveLines,
   parseLiveTexts,
   stopTgWatches,
+  TG_LIVE_TEXT_FILE,
   tgLiveHealth,
   tgLivePath,
 } from "./tgLive.ts";
@@ -95,12 +102,28 @@ async function setup() {
     maxWorkers: 4,
     telegramArchives: `${dir}/tg-archive*/imported/latest.db`,
   };
+  fixtureClassifier(f.rt);
   f.rt.onRoutineSettled = async (slug, task) => {
     await settleRun(f.rt, slug, task);
     await probeRunSettled(f.rt, slug, task);
   };
   const live = tgLivePath(tg.path);
   const push = async (text: string, at: number) => {
+    const companion = parseLiveLines(text).map(({ chat, msg, at }) =>
+      JSON.stringify({
+        rowid: msg,
+        chat,
+        msg,
+        at: iso(at),
+        from: "fixture",
+        out: false,
+        text: "Synthetic evidence",
+      }),
+    );
+    if (companion.length)
+      await appendFile(join(live, "..", TG_LIVE_TEXT_FILE), `${companion.join("\n")}\n`, {
+        mode: 0o600,
+      });
     await appendFile(live, text);
     noteTgLive(tg.path, at);
   };
@@ -132,11 +155,12 @@ async function save(rt: Runtime, probe: ProbeArgs, now: number) {
       label: "проверка чатов покупателей",
       when: { type: "hook" as const },
       brief: "Read new buyer messages and draft replies.",
-      probe,
+      probe: { trigger: fixtureTrigger, ...probe },
     },
     now,
   );
   if (!("id" in out)) throw new Error(JSON.stringify(out));
+  await setProbeApproval(rt, "s", out.id, true, "all", now);
 }
 const probeOf = async (rt: Runtime) =>
   (await loadProbes(rt, "s")).probes[0] as NonNullable<
@@ -172,7 +196,7 @@ describe("live stream", () => {
     await sweepProbes(f.rt, T0 + 2 * MINUTE + 20_000);
     expect(f.spawned).toHaveLength(1);
     const brief = runs(f.rt)[0]?.brief ?? "";
-    expect(brief).toContain("message_id after 1 up to 2");
+    expect(brief).toContain("ids: 100|2");
     expect(brief).toContain(
       "newer than the archive snapshot: read those chats through Telegram MCP",
     );

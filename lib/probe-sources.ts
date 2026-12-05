@@ -286,7 +286,11 @@ const q = (s: string) => `'${s.replace(/'/g, "''")}'`;
 
 // ----- reading -------------------------------------------------------------
 
+export type GmailConnection = { id: string; mailbox: string };
+
 export interface SourceRead {
+  gmailConnection?: GmailConnection;
+  recheckedGmail?: string[];
   /** Highest row seen per chat key (rowid / message_id). */
   max: Record<string, string>;
   /** Incoming rows after the cursor that no run has covered yet; `at` in ms when the store dates it. */
@@ -313,6 +317,8 @@ export interface SourceRead {
 }
 
 export interface ReadState {
+  gmailConnection?: GmailConnection;
+  recheckGmail?: Array<{ id: string; enq: number }>;
   /** Resuming without catch-up needs the mailbox head after the pause. */
   freshGmail?: true;
   editMark?: Record<string, string>;
@@ -463,6 +469,10 @@ async function resolveTgSelection(
     note: [`${chats.length} chat(s) selected`, ...issues].join(", "),
     stale: issues.length > 0,
   };
+}
+
+export async function telegramSelection(s: TgSource, agentDir: string, sql: SqlRunner) {
+  return s.chats ? resolveTgSelection(await realpath(s.path), s.chats, agentDir, sql) : undefined;
 }
 
 export async function watchedTgChats(s: TgSource, agentDir: string, sql: SqlRunner) {
@@ -869,11 +879,23 @@ async function gwsCall(run: GwsRunner, args: string[]): Promise<Json> {
 
 const params = (p: Json) => ["--params", JSON.stringify({ userId: "me", ...p })];
 
-async function profileHistoryId(run: GwsRunner): Promise<string> {
+export async function gmailProfile(
+  run: GwsRunner,
+): Promise<{ historyId: string; mailbox: string }> {
   const body = await gwsCall(run, ["gmail", "users", "getProfile", ...params({})]);
-  const id = String(body.historyId ?? "");
-  if (!HISTORY.test(id)) throw new GmailProbeError("transient", "Gmail profile has no historyId");
-  return id;
+  const historyId = String(body.historyId ?? "");
+  if (!HISTORY.test(historyId))
+    throw new GmailProbeError("transient", "Gmail profile has no historyId");
+  return {
+    historyId,
+    mailbox: String(body.emailAddress ?? "")
+      .trim()
+      .toLowerCase(),
+  };
+}
+
+async function profileHistoryId(run: GwsRunner): Promise<string> {
+  return (await gmailProfile(run)).historyId;
 }
 
 /** The search query, built only from validated senders and terms. */
@@ -883,7 +905,7 @@ export function gmailQuery(s: GmailSource, afterSec: number): string {
   return `in:inbox -in:drafts after:${Math.max(0, Math.floor(afterSec))}${scope}`;
 }
 
-async function searchIds(run: GwsRunner, q: string): Promise<string[]> {
+export async function searchIds(run: GwsRunner, q: string, complete = false): Promise<string[]> {
   const ids: string[] = [];
   let pageToken: string | undefined;
   for (let i = 0; i < MAX_PAGES; i++) {
@@ -901,6 +923,8 @@ async function searchIds(run: GwsRunner, q: string): Promise<string[]> {
     pageToken = typeof body.nextPageToken === "string" ? body.nextPageToken : undefined;
     if (!pageToken) break;
   }
+  if (complete && pageToken)
+    throw new GmailProbeError("transient", "Gmail search window is incomplete");
   return ids;
 }
 
@@ -933,8 +957,7 @@ async function readGmail(
   let last = mark;
   try {
     let pageToken: string | undefined;
-    let lastEvent = mark;
-    for (let i = 0; i < MAX_PAGES; i++) {
+    for (let i = 0; i < (st.editMark ? 100 : MAX_PAGES); i++) {
       const body = await gwsCall(read, [
         "gmail",
         "users",
@@ -953,7 +976,6 @@ async function readGmail(
       for (const raw of Array.isArray(body.history) ? body.history : []) {
         const h = obj(raw);
         const eventId = String(h.id ?? "");
-        if (HISTORY.test(eventId)) lastEvent = eventId;
         for (const entry of Array.isArray(h.messagesAdded) ? h.messagesAdded : []) {
           const message = obj(obj(entry).message);
           const id = String(message.id ?? "");
@@ -965,15 +987,13 @@ async function readGmail(
       pageToken = typeof body.nextPageToken === "string" ? body.nextPageToken : undefined;
       if (!pageToken) break;
     }
-    if (st.editMark && pageToken) {
-      last = lastEvent;
-      out.more = true;
-    }
+    if (st.editMark && pageToken)
+      throw new GmailProbeError("transient", "Gmail history window is incomplete; cursor held");
   } catch (err) {
     if (!(err instanceof GmailProbeError && err.httpCode === 404)) throw err;
     // The mark expired: a new one first, so nothing between the two calls is lost.
     last = await profileHistoryId(read);
-    incoming = await searchIds(read, gmailQuery(s, afterSec));
+    incoming = await searchIds(read, gmailQuery(s, afterSec), !!st.editMark);
     recoveredBySearch = true;
   }
   out.max[GMAIL_KEY] = last;
@@ -989,7 +1009,7 @@ async function readGmail(
   }
   for (const id of new Set(watched)) {
     const seenId = `gmail|${id}`;
-    const mark = st.editMark && historyIds.get(id);
+    const mark = st.editMark && (historyIds.get(id) ?? (recoveredBySearch ? last : undefined));
     if (!st.seen.has(seenId))
       out.fresh.push({ key: GMAIL_KEY, id: seenId, ...(mark ? { mark } : {}) });
   }

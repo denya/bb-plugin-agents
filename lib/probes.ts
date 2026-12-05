@@ -35,6 +35,7 @@ import {
   queuedMessage,
   queueKey,
 } from "./probe-queue.ts";
+import { gwsForMailbox, makeProbeSourceDue, readSharedSource } from "./probe-reader.ts";
 import {
   chatKey,
   chatNames,
@@ -42,6 +43,7 @@ import {
   checkSource,
   expandTilde,
   GMAIL_KEY,
+  type GmailConnection,
   GmailProbeError,
   type GwsRunner,
   gwsBinary,
@@ -49,6 +51,7 @@ import {
   inboxRoot,
   MAX_SOURCES,
   type ProbeSource,
+  type ReadState,
   readInboxTexts,
   readSource,
   type SourceIO,
@@ -70,6 +73,7 @@ import {
   classifyBatch,
   claudeOnly,
   type DecisionVendor,
+  decisionRevision,
   recordDecision,
   selectedVendor,
   sourceScope,
@@ -84,7 +88,6 @@ import type { AgentRecord } from "./store.ts";
 import {
   loadTgLive,
   pruneTgLive,
-  readTgLiveTexts,
   stopTgWatches,
   TG_LIVE_TEXT_FILE,
   tgLiveDue,
@@ -101,7 +104,16 @@ const iso = (ms: number) => new Date(ms).toISOString();
 
 // ----- shape -----------------------------------------------------------------
 
+const approvalShape = z.object({
+  key: z.string(),
+  revision: z.string(),
+  events: z.array(z.string()).min(1),
+});
+type ProbeApproval = z.infer<typeof approvalShape>;
+const currentApprovals = new WeakMap<Probe, ProbeApproval>();
+
 export interface ProbePending {
+  approval?: ProbeApproval;
   run: string;
   task: string | null;
   /** The marks read when the run was fired: the cursor once it settles. */
@@ -153,6 +165,9 @@ export interface Probe {
    * without reading anything.
    */
   sourceHealth?: Record<string, SourceState>;
+  gmailConnection?: GmailConnection;
+  decisionEpoch?: number;
+  recheckGmail?: true;
   queue?: QueuedMessage[];
   queueDueAt?: string | null;
   editMark?: Record<string, string>;
@@ -162,7 +177,7 @@ export interface Probe {
   charges: string[];
   /** A change was seen that no settled run has covered yet. */
   dirty: boolean;
-  /** A poke waits to be covered by a run. */
+  /** Legacy wake markers, cleared when the file is loaded. */
   pokedAt: string | null;
   pokeKeys: string[];
   /** Pokes in the last hour; over POKES_PER_HOUR they are ignored for an hour. */
@@ -211,7 +226,7 @@ export interface Probe {
   gap?: ProbeGap | null;
   /** AGT-360: what the probe did last, for the routines view (persisted). */
   last?: ProbeLast;
-  /** AGT-353 (D-043): when a batch may run the routine; absent = every batch runs, no model. */
+  /** The decision maker rules. Legacy probes without rules hold their events. */
   trigger?: EventTrigger;
   /** AGT-353: the classifier's decision per batch (ids and codes only, no text), newest last (≤ 200). */
   decisions?: ClassRecord[];
@@ -367,6 +382,9 @@ const probeZ = z
     cursor: marks,
     seen: z.array(z.string()),
     coveredUntil: isoZ.nullable().default(null),
+    gmailConnection: z.object({ id: z.string(), mailbox: z.string() }).optional(),
+    decisionEpoch: z.number().int().nonnegative().optional(),
+    recheckGmail: z.literal(true).optional(),
     sourceHealth: z
       .record(
         z.string(),
@@ -398,6 +416,7 @@ const probeZ = z
         task: z.string().nullable(),
         cursorAfter: marks,
         queueBatch: z.string().optional(),
+        approval: approvalShape.optional(),
         seenAdd: z.array(z.string()),
         firedAt: isoZ,
         keys: z.array(z.string()).optional(),
@@ -580,8 +599,14 @@ export async function loadProbes(rt: Runtime, slug: string): Promise<ProbesJson>
         .catch(() => {});
     }
   }
-  for (const p of file.probes)
+  for (const p of file.probes) {
+    if (p.pokedAt) {
+      p.pokedAt = null;
+      p.pokeKeys = [];
+      p.note = "Cleared a legacy poke without a source event.";
+    }
     if (p.trigger) p.trigger.classifier.approved = approvalMap(rt, p.trigger);
+  }
   files.set(record, file);
   return file;
 }
@@ -590,6 +615,32 @@ export async function loadProbes(rt: Runtime, slug: string): Promise<ProbesJson>
 export function cachedProbes(rt: Runtime, slug: string): ProbesJson | null {
   const record = rt.store.get(slug);
   return record ? (files.get(record) ?? null) : null;
+}
+
+export function probeApprovalValid(
+  rt: Runtime,
+  slug: string,
+  routineId: string,
+  key: string | null | undefined,
+  task?: Task,
+): boolean {
+  const p = cachedProbes(rt, slug)?.probes.find((probe) => probe.routineId === routineId);
+  const r = rt.store.get(slug)?.routines.routines.find((routine) => routine.id === routineId);
+  if (!p?.trigger || !r || probeStopped(rt, slug, p) || classifierModeOf(rt, p.trigger) !== "on")
+    return false;
+  const pending = p.pending;
+  const proof = task ? pending?.approval : currentApprovals.get(p);
+  if (
+    !proof ||
+    (task ? pending?.run !== task.routine?.run || pending?.task !== task.ref : proof.key !== key) ||
+    proof.revision !== decisionRevision(rt, slug, p, r.title, p.trigger)
+  )
+    return false;
+  if (!p.queue) return true;
+  const latest = new Map(latestVersions(p.queue).map((item) => [`${item.key}#${item.id}`, item.k]));
+  return proof.events.every(
+    (event) => latest.get(event.slice(0, event.lastIndexOf("@"))) === event,
+  );
 }
 
 export async function saveProbes(rt: Runtime, slug: string, now = Date.now()): Promise<void> {
@@ -712,7 +763,6 @@ export function probeRunCovered(rt: Runtime, slug: string, task: Task): boolean 
   const pend = p?.pending;
   if (!p || !pend?.keys?.length) return false;
   // A poke always reports.
-  if (p.pokedAt && Date.parse(p.pokedAt) <= Date.parse(pend.firedAt)) return false;
   const told = toldByOther(p, pend.keys, `run:${r.run}`);
   if (told.size < pend.keys.length) return false;
   r.covered = true;
@@ -960,7 +1010,8 @@ export function pendingOutcome(rt: Runtime, slug: string, pend: ProbePending): O
   const task = pend.task ? rt.store.task(slug, pend.task) : undefined;
   // A question to the user: the run did read the messages (design §4, step 5).
   if (task?.state === "needs_you" && task.needsYou?.type === "question") return "advance";
-  if (!run) return "drop";
+  if (!run) return task?.threadId ? "advance" : "drop";
+  if (task?.threadId && run.status === "failed") return "advance";
   if (run.status === "reported" || run.status === "quiet") return "advance";
   if (run.status === "reserved" || run.status === "running") return "wait";
   return "drop";
@@ -980,12 +1031,7 @@ export function settlePending(rt: Runtime, slug: string, p: Probe, now: number):
       -(p.queue ? PROBE_QUEUE_LIMIT : SEEN_RING),
     );
     if (!p.queue) p.coveredUntil = p.pending.firedAt;
-    // A poke after the run was fired still waits.
-    if (p.pokedAt && Date.parse(p.pokedAt) <= Date.parse(p.pending.firedAt)) {
-      p.pokedAt = null;
-      p.pokeKeys = [];
-    }
-    p.dirty = p.pokedAt !== null || !!p.queue?.length;
+    p.dirty = !!p.queue?.length;
   } else {
     p.dirty = true;
     if (p.pending.queueBatch) {
@@ -1091,6 +1137,45 @@ function waWriteDue(p: Probe, last: number | null, now: number): boolean {
 }
 
 const streaming = new WeakSet<Runtime>();
+/** Capture persisted positions before an upgraded runtime can reconcile or read sources. */
+export async function startProbeRuntime(rt: Runtime): Promise<void> {
+  await rt.store.snapshotProbeUpgrade(async () => ({
+    at: iso(Date.now()),
+    agents: (
+      await Promise.all(
+        rt.store.slugs().map(async (slug) => {
+          const record = rt.store.require(slug);
+          const raw = await readFile(join(rt.store.dir(slug), "probes.json"), "utf8").catch(
+            (err: NodeJS.ErrnoException) => {
+              if (err.code === "ENOENT") return null;
+              throw err;
+            },
+          );
+          return raw === null
+            ? null
+            : {
+                slug,
+                probes: raw,
+                runs: record.routines.runs.filter((run) => run.cause === "probe"),
+                tasks: record.tasks.tasks
+                  .filter((task) => task.routine?.probe)
+                  .map((task) => ({
+                    ref: task.ref,
+                    routine: task.routine?.id,
+                    run: task.routine?.run,
+                    state: task.state,
+                    threadId: task.threadId,
+                    spawnTicket: task.spawnTicket,
+                  })),
+              };
+        }),
+      )
+    ).filter(Boolean),
+  }));
+  for (const slug of rt.store.slugs()) await loadProbes(rt, slug);
+  streaming.add(rt);
+}
+
 const pollCheckedAt = new WeakMap<Probe, number>();
 const streamTimers = new WeakMap<
   Probe,
@@ -1144,18 +1229,23 @@ export function probeSourceChanged(
   value: string,
 ): void {
   if (!streaming.has(rt) || rt.disposed || rt.settings.probesStopped) return;
-  for (const slug of rt.store.slugs())
-    for (const probe of cachedProbes(rt, slug)?.probes ?? [])
-      if (
-        probe.sources.some((source) =>
-          source.kind === "inbox"
-            ? kind === "inbox" && source.name === value
-            : source.kind === kind &&
-              (source.kind === "wa-db" || source.kind === "tg-archive") &&
-              source.path === value,
-        )
-      )
-        queueStreamCheck(rt, slug, probe);
+  const subscribed = rt.store.slugs().flatMap((slug) =>
+    (cachedProbes(rt, slug)?.probes ?? []).flatMap((probe) => {
+      if (probeStopped(rt, slug, probe)) return [];
+      const source = probe.sources.find((source) =>
+        source.kind === "inbox"
+          ? kind === "inbox" && source.name === value
+          : source.kind === kind &&
+            (source.kind === "wa-db" || source.kind === "tg-archive") &&
+            source.path === value,
+      );
+      return source ? [{ slug, probe, source }] : [];
+    }),
+  );
+  const first = subscribed[0];
+  if (!first) return;
+  makeProbeSourceDue(rt, first.source);
+  for (const { slug, probe } of subscribed) queueStreamCheck(rt, slug, probe);
 }
 
 async function postNotice(
@@ -1302,6 +1392,34 @@ export async function checkProbe(
   return res;
 }
 
+function readerState(rt: Runtime, slug: string, probe: Probe): ReadState {
+  return {
+    cursor: probe.cursor,
+    editMark: probe.editMark ?? {},
+    seen: new Set(probe.seen),
+    liveAhead: new Set(probe.liveAhead ?? []),
+    coveredUntil: probe.coveredUntil,
+    since: probe.createdAt,
+    agentDir: rt.store.dir(slug),
+    ...(probe.gmailConnection ? { gmailConnection: probe.gmailConnection } : {}),
+    ...(probe.recheckGmail
+      ? { recheckGmail: (probe.queue ?? []).filter((item) => item.key === GMAIL_KEY) }
+      : {}),
+  };
+}
+
+function sharedSubscriptions(rt: Runtime) {
+  return rt.store
+    .slugs()
+    .flatMap((slug) =>
+      (cachedProbes(rt, slug)?.probes ?? []).flatMap((p) =>
+        probeStopped(rt, slug, p)
+          ? []
+          : p.sources.map((source) => ({ source, state: readerState(rt, slug, p) })),
+      ),
+    );
+}
+
 function enqueueReads(p: Probe, reads: readonly SourceRead[], now: number): boolean {
   p.queue ??= [];
   const queue = p.queue;
@@ -1401,6 +1519,7 @@ async function checkProbeOnce(
     }
     if (USER_STOPS.has(stopped) && !p.stop && rt.store.get(slug)) {
       p.stop = { since: iso(now), kind: stopped };
+      p.decisionEpoch = (p.decisionEpoch ?? 0) + 1;
       await saveProbes(rt, slug, now);
     }
     return { status: "skipped", note: "stopped" };
@@ -1506,12 +1625,7 @@ async function checkProbeOnce(
     dirtyFile = true;
   }
   const queuedDue = durable && Date.parse(p.queueDueAt ?? "") <= now;
-  const retryDue = !!(
-    (p.dirty || p.pokedAt) &&
-    !p.pending &&
-    p.retryAt &&
-    Date.parse(p.retryAt) <= now
-  );
+  const retryDue = !!(p.dirty && !p.pending && p.retryAt && Date.parse(p.retryAt) <= now);
   const polls = sources.filter((source) => source.kind === "gmail");
   const streamReads = sources.filter((source) => source.kind !== "gmail");
   const readSources =
@@ -1599,40 +1713,37 @@ async function checkProbeOnce(
       continue;
     }
     try {
-      const live = s.kind === "tg-archive" ? await loadTgLive(s.path).catch(() => []) : undefined;
-      const liveRows =
-        durable && s.kind === "tg-archive" && live?.length
-          ? await readTgLiveTexts(
-              s.path,
-              new Map(live.map((row) => [`${row.chat}|${row.msg}`, row.at])),
-            )
-          : null;
-      const safeLive = liveRows
-        ? live?.flatMap((row) => {
-            const text = liveRows.get(`${row.chat}|${row.msg}`);
-            return text ? [{ ...row, out: text.out }] : [];
-          })
-        : live;
+      const live =
+        !durable && s.kind === "tg-archive" ? await loadTgLive(s.path).catch(() => []) : undefined;
       if (!active()) return stoppedCheck;
       const previousHealth = p.sourceHealth?.[sourceScope(s)];
-      const read = await readSource(
-        s,
-        {
-          cursor: readCursor,
-          seen,
-          coveredUntil: durable ? null : p.coveredUntil,
-          ...(durable ? { editMark: p.editMark ?? {}, liveAhead: new Set(p.liveAhead ?? []) } : {}),
-          since: p.createdAt,
-          agentDir: rt.store.dir(slug),
-          ...(previousHealth && previousHealth.state !== "down"
-            ? { lastReadAt: previousHealth.at }
-            : {}),
-          ...(safeLive ? { live: safeLive } : {}),
-        },
-        now,
-        io.sql,
-        io.gws,
-      );
+      const state: ReadState = {
+        ...readerState(rt, slug, p),
+        cursor: readCursor,
+        seen,
+        coveredUntil: durable ? null : p.coveredUntil,
+        ...(previousHealth && previousHealth.state !== "down"
+          ? { lastReadAt: previousHealth.at }
+          : {}),
+        ...(live ? { live } : {}),
+      };
+      if (!durable) {
+        delete state.editMark;
+        delete state.liveAhead;
+      }
+      const read = durable
+        ? await readSharedSource(rt, { source: s, state }, sharedSubscriptions(rt), now, io)
+        : await readSource(s, state, now, io.sql, io.gws);
+      if (read.recheckedGmail) {
+        const keep = new Set(read.recheckedGmail);
+        p.queue = p.queue?.filter((item) => item.key !== GMAIL_KEY || keep.has(item.id));
+        delete p.recheckGmail;
+        dirtyFile = true;
+      }
+      if (read.gmailConnection && !p.gmailConnection) {
+        p.gmailConnection = read.gmailConnection;
+        dirtyFile = true;
+      }
       if (!active()) return stoppedCheck;
       let liveText: true | undefined;
       if (s.kind === "tg-archive") {
@@ -1729,7 +1840,7 @@ async function checkProbeOnce(
       `probe ${slug}/${p.id}: read failed (${p.failures}; ${failed.length} of ${p.sources.length} sources)${gmailFailures.length ? `: ${gmailFailures.join("; ")}` : ""}`,
     );
   }
-  if (!reads.length && !(durable && (p.queue?.length || p.pokedAt))) {
+  if (!reads.length && !(durable && p.queue?.length)) {
     // Nothing read: the whole probe waits for the earliest source retry.
     if (failed.length) p.retryAt = iso(now + (RETRY_MIN[p.failures - 1] ?? 60) * MINUTE);
     await save(failed.length > 0);
@@ -1816,7 +1927,9 @@ async function checkProbeOnce(
     countProbe(p, now, false, !!(reads.length || failed.length));
     sourceBacklog = enqueueReads(p, reads, now);
     const queued = (p.queue ?? []).filter(
-      (item) => !p.pending?.queueBatch || item.b !== p.pending.queueBatch,
+      (item) =>
+        (!p.recheckGmail || item.key !== GMAIL_KEY) &&
+        (!p.pending?.queueBatch || item.b !== p.pending.queueBatch),
     );
     if (p.queue?.length === PROBE_QUEUE_LIMIT)
       await postNotice(
@@ -1827,9 +1940,14 @@ async function checkProbeOnce(
         "Probe queue is full. Messages wait at the source.",
         now,
       );
-    if (queued.length || p.pokedAt) {
+    if (queued.length) {
       const pendingBatch = queued.find((item) => item.b)?.b;
-      const selected = pendingBatch ? queued.filter((item) => item.b === pendingBatch) : queued;
+      const pendingKeys = new Set(
+        queued.filter((item) => item.b === pendingBatch).map((item) => `${item.key}#${item.id}`),
+      );
+      const selected = pendingBatch
+        ? queued.filter((item) => pendingKeys.has(`${item.key}#${item.id}`))
+        : queued;
       const decided =
         pendingBatch &&
         p.decisions?.some((d) => d.k === pendingBatch && (d.d === "run" || d.d === "skip"));
@@ -1839,7 +1957,7 @@ async function checkProbeOnce(
         ? Math.max(now, retryNotBefore)
         : catchUpNow
           ? Math.max(last + MINUTE, cap)
-          : Math.max(nextRunAt(selected, last, cap, !!p.pokedAt), p.pokedAt ? 0 : retryNotBefore);
+          : Math.max(nextRunAt(selected, last, cap), retryNotBefore);
       if (when > now || classifying.has(p.id)) {
         if (cap > now)
           await postNotice(
@@ -1881,7 +1999,7 @@ async function checkProbeOnce(
     if (JSON.stringify(p.cursor) !== before) dirtyFile = true;
   }
   const freshKeys = new Set(fresh.map((f) => f.key));
-  const changed = fresh.length > 0 || p.pokedAt !== null;
+  const changed = fresh.length > 0;
   if (!durable || changed) countProbe(p, now, changed, !durable);
   p.lastProbeAt = iso(now);
   if (!changed) {
@@ -1901,14 +2019,14 @@ async function checkProbeOnce(
   p.dirty = true;
   const routineTitle = r.title;
   async function fireHold(useOldCadence: boolean): Promise<CheckResult | null> {
-    if (useOldCadence && !p.pokedAt) {
+    if (useOldCadence) {
       const lastRun = Date.parse((durable ? p.last?.fire?.at : p.charges.at(-1)) ?? "");
       const until = lastRun + p.everyMinutes * MINUTE;
       if (until > now) {
         p.retryAt = iso(until);
         if (durable) await retryQueue(until);
         else await save(true);
-        return { status: "held", note: "waiting for the unclassified run interval", wait: "gap" };
+        return { status: "held", note: "waiting for the routine’s probe interval", wait: "gap" };
       }
     }
     if (p.pending) {
@@ -1923,8 +2041,8 @@ async function checkProbeOnce(
       }
       return null;
     }
-    // B-182: let a conversation settle, and hold while the user is in it. A poke goes now.
-    if (!p.pokedAt) {
+    // Let a conversation settle before dispatching its messages.
+    {
       const lastOut: Record<string, number> = {};
       for (const x of reads) Object.assign(lastOut, x.lastOut ?? {});
       const sg = settleGate(
@@ -1966,17 +2084,20 @@ async function checkProbeOnce(
     const hold = await fireHold(eventMode);
     if (hold) return hold;
   }
-  // AGT-353 (D-043): the classifier. Only a probe with a trigger asks it; a
-  // probe without one makes no model call. Shadow: it records its decision
-  // and the batch runs exactly as before. On: «skip» starts no run, «run»
-  // starts the probe's own routine with the classifier's evidence. A failure
-  // waits inside the batch's 30 minutes, then the batch runs without it.
-  const toFire = fresh;
+  let toFire = fresh;
+  let deferredUntil: number | undefined;
   let triggerLines: string[] = [];
   let classRec: ClassRecord | null = null;
   const tr = p.trigger;
-  const mode = tr ? classifierModeOf(rt, tr) : "off";
-  if (tr && mode !== "off" && !p.pokedAt) {
+  if (!tr?.rules.length || classifierModeOf(rt, tr) !== "on") {
+    const note = "Waiting for decision maker rules in on mode";
+    p.note = note;
+    if (durable) await retryQueue(now + 15 * MINUTE);
+    else await save(true);
+    return { status: "held", note };
+  }
+  const revision = decisionRevision(rt, slug, p, r.title, tr);
+  {
     if (classifying.has(p.id)) {
       await save();
       return { status: "held", note: "the classifier is reading" };
@@ -1992,7 +2113,7 @@ async function checkProbeOnce(
         r.title,
         tr,
         fresh,
-        io,
+        { ...io, gws: gwsForMailbox(io.gws, p.gmailConnection?.mailbox) },
         now,
         active,
         eventAt,
@@ -2027,6 +2148,7 @@ async function checkProbeOnce(
       probeScopeHash(p) !== p.scopeHash ||
       p.trigger?.rev !== tr.rev ||
       !rNow ||
+      revision !== decisionRevision(rt, slug, p, rNow.title, tr) ||
       rNow.paused !== null ||
       !cur ||
       cur.agent.archivedAt
@@ -2036,7 +2158,6 @@ async function checkProbeOnce(
       return { status: "held", note: "changed while the classifier read" };
     }
     const at = iso(now);
-    const shadow = mode === "shadow";
     if ("why" in c && c.why.startsWith("no decision maker"))
       await postNotice(rt, slug, p, "no-decision-maker", `«${r.title}»: ${c.why}.`, now);
     if (c.state === "cap") {
@@ -2078,60 +2199,48 @@ async function checkProbeOnce(
           why: `will try again: ${c.why}`,
         },
       };
-      if (durable) for (const item of p.queue ?? []) if (item.b === queueBatch) delete item.b;
-      // Shadow never holds a batch back: it runs as before, and the miss is counted.
-      if (shadow)
-        classRec = { k: c.key, d: "unavailable", mode: "shadow", at, n: fresh.length, why: c.why };
-      else {
-        if (durable) await retryQueue(c.retryAt);
-        else await save(true);
-        return { status: "held", note: `classifier: ${c.why}` };
-      }
-    } else p.classWait = null;
-    if (c.state === "unavailable") {
-      if (!c.archive) p.counters.classFail = (p.counters.classFail ?? 0) + 1;
+      if (durable) await retryQueue(c.retryAt);
+      else await save(true);
+      return { status: "held", note: `classifier: ${c.why}` };
+    }
+    if (c.state === "unavailable" || c.state === "off") {
+      const note = c.why;
+      p.note = note;
       p.last = {
         ...(p.last ?? {}),
-        verdict: { at, decision: "unavailable", model: c.model, why: c.why },
+        verdict: { at, decision: c.state, model: classifierModelOf(rt, tr), why: note },
       };
-      if (!c.archive)
-        classRec = {
-          k: c.key,
-          d: "unavailable",
-          mode: shadow ? "shadow" : "on",
-          at,
-          n: fresh.length,
-          model: c.model,
-          why: c.why,
-        };
-      if (!c.why.startsWith("no decision maker"))
+      if (c.state === "unavailable") {
+        if (!c.archive) p.counters.classFail = (p.counters.classFail ?? 0) + 1;
         await postNotice(
           rt,
           slug,
           p,
           "classifier-unavailable",
-          c.archive
-            ? `«${r.title}»: ${c.why}; the routine continued without the classifier.`
-            : `«${r.title}»: the classifier did not answer for 30 min (${c.why}); the new messages ran the routine without it.`,
+          `«${r.title}»: ${note}; messages remain queued.`,
           now,
         );
-      if (!shadow) triggerLines = decisionLines(null, "unavailable", [], p.skipped ?? []);
-    } else if (c.state === "off") {
-      p.last = {
-        ...(p.last ?? {}),
-        verdict: { at, decision: "off", model: classifierModelOf(rt, tr), why: c.why },
-      };
-      classRec = {
-        k: c.key,
-        d: "off",
-        mode: shadow ? "shadow" : "on",
-        at,
-        n: fresh.length,
-        why: c.why,
-      };
-      if (!shadow) triggerLines = decisionLines(null, "off", [], p.skipped ?? []);
+      }
+      p.retryAt = iso(now + 15 * MINUTE);
+      if (durable) await retryQueue(now + 15 * MINUTE);
+      else await save(true);
+      return { status: "held", note };
     } else if (c.state === "decided") {
+      deferredUntil = c.retryAt;
+      if (!deferredUntil) p.classWait = null;
+      const approved = new Set(c.runKeys);
+      const rejected = new Set(c.skipKeys);
+      const eventKey = (item: ProbeMessage) => `${item.key}#${item.id}`;
       const d = c.decision;
+      if (durable) {
+        p.queue = p.queue?.filter((item) => item.b !== queueBatch || !rejected.has(eventKey(item)));
+        addSkipped(
+          p,
+          fresh.filter((item) => rejected.has(eventKey(item))).map((item) => item.id),
+        );
+        for (const item of p.queue ?? [])
+          if (item.b === queueBatch && !approved.has(eventKey(item))) delete item.b;
+      }
       if (d.decision === "skip") p.counters.classSkip = (p.counters.classSkip ?? 0) + 1;
       else p.counters.classRun = (p.counters.classRun ?? 0) + 1;
       const usage =
@@ -2158,7 +2267,7 @@ async function checkProbeOnce(
       classRec = {
         k: c.key,
         d: d.decision,
-        mode: shadow ? "shadow" : "on",
+        mode: "on",
         at,
         n: fresh.length,
         model: c.model,
@@ -2166,19 +2275,14 @@ async function checkProbeOnce(
         ...(c.backend ? { backend: c.backend } : {}),
         evidence: d.evidence,
       };
-      if (!shadow && d.decision === "skip") {
+      if (d.decision === "skip") {
         if (durable) {
-          p.queue = p.queue?.filter((item) => item.b !== queueBatch);
           recordDecision(p, classRec);
-          addSkipped(
-            p,
-            fresh.map((item) => item.id),
-          );
           p.dirty = !!p.queue?.length;
           p.retryAt = null;
           p.queueDueAt = null;
           p.updatedAt = at;
-          if (p.queue?.length || sourceBacklog) await retryQueue(now);
+          if (p.queue?.length || sourceBacklog) await retryQueue(deferredUntil ?? now);
           else await save(true);
           return { status: "quiet", note: "classifier: skip" };
         }
@@ -2215,13 +2319,23 @@ async function checkProbeOnce(
         await save(true);
         return { status: "quiet", note: "classifier: skip" };
       }
-      if (!shadow) triggerLines = decisionLines(d, "matched", c.items, p.skipped ?? []);
+      toFire = fresh.filter((item) => approved.has(eventKey(item)));
+      triggerLines = decisionLines(
+        d,
+        "matched",
+        c.items.filter((item) => approved.has(item.key)),
+        p.skipped ?? [],
+      );
     }
     // Persisted before the run starts: a reload asks no second time.
     if (classRec) recordDecision(p, classRec);
   }
+  if (classRec?.d !== "run" || !toFire.length) {
+    await save(true);
+    return { status: "held", note: "No run decision for the selected messages" };
+  }
   if (streamingDecision || durable) {
-    const hold = await fireHold(classRec?.d !== "run" && classRec?.d !== "skip");
+    const hold = await fireHold(true);
     if (hold) {
       if (classRec) await save(true);
       return hold;
@@ -2265,16 +2379,11 @@ async function checkProbeOnce(
     );
   }
   const payload = [
-    "New incoming messages in the chats this routine watches (found by a check without a model; read them with your own tools, the archive, MCP or gws). This run covers this batch; anything newer comes in the next run:",
-    chatList(p, toFire, mergeMarks(cursorAfter, liveUpTo), durable) || "- none listed",
+    "The decision maker approved this batch of new incoming messages. Read only the listed IDs through the archive, MCP or gws. Newer messages wait for another decision:",
+    chatList(p, toFire, mergeMarks(cursorAfter, liveUpTo), true) || "- none listed",
     ...(hasLive
       ? [
           "Some messages are newer than the archive snapshot: read those chats through Telegram MCP.",
-        ]
-      : []),
-    ...(p.pokedAt
-      ? [
-          `Woken from outside (bb agents routine poke)${p.pokeKeys.length ? `: ${p.pokeKeys.join(", ")}` : ""}.`,
         ]
       : []),
     ...triggerLines,
@@ -2289,8 +2398,11 @@ async function checkProbeOnce(
   ].join("\n");
   let pendingSet = false;
   const fired: { task: string | null } = { task: null };
+  const approval = { key: classRec.k, revision, events: toFire.map(queueKey) };
+  currentApprovals.set(p, approval);
   const res = await fireRoutine(rt, slug, r.id, {
     cause: "probe",
+    slotKey: approval.key,
     scheduledFor: null,
     now,
     payload,
@@ -2321,14 +2433,15 @@ async function checkProbeOnce(
           firedAt,
           keys: toFire.map((f) => f.id),
           ...(queueBatch ? { queueBatch } : {}),
-          why: p.pokedAt ? "poke" : "clock",
+          why: "clock",
+          approval,
         };
         pendingSet = true;
         fired.task = run.task;
-        if (durable) await save(true);
+        await save(true);
       },
     },
-  });
+  }).finally(() => currentApprovals.delete(p));
   p.updatedAt = iso(now);
   const runRef = pendingSet ? fired.task : null;
   if (runRef) {
@@ -2349,8 +2462,10 @@ async function checkProbeOnce(
     else await save(true);
     return { status: "held", note: res.note ?? res.status };
   }
-  p.retryAt = null;
-  if (durable) p.queueDueAt = sourceBacklog ? iso(now + MINUTE) : null;
+  p.retryAt = deferredUntil === undefined ? null : iso(deferredUntil);
+  if (durable)
+    p.queueDueAt =
+      deferredUntil === undefined ? (sourceBacklog ? iso(now + MINUTE) : null) : iso(deferredUntil);
   p.last = { ...(p.last ?? {}), fire: { at: firedAt, task: fired.task } };
   if (p.gap && !p.gap.told) p.gap.told = true;
   // The run was told how many the classifier skipped since the last one.
@@ -2459,21 +2574,11 @@ async function resumeFromStop(
     if (!active()) return { status: "skipped", note: "stopped during resume" };
     let read: SourceRead;
     try {
-      read = await readSource(
-        s,
-        {
-          cursor: p.cursor,
-          seen,
-          freshGmail: true,
-          coveredUntil: p.queue ? null : p.coveredUntil,
-          ...(p.queue ? { editMark: {} } : {}),
-          since: p.createdAt,
-          agentDir: rt.store.dir(slug),
-        },
-        now,
-        io.sql,
-        io.gws,
-      );
+      const state = { ...readerState(rt, slug, p), seen };
+      read = streaming.has(rt)
+        ? await readSharedSource(rt, { source: s, state }, sharedSubscriptions(rt), now, io)
+        : await readSource(s, { ...state, freshGmail: true }, now, io.sql, io.gws);
+      if (read.gmailConnection && !p.gmailConnection) p.gmailConnection = read.gmailConnection;
     } catch (err) {
       if (!active()) return { status: "skipped", note: "stopped during resume" };
       if (err instanceof GmailProbeError && err.kind === "rate") {
@@ -2529,6 +2634,7 @@ export async function setProbePause(
   const p = file.probes.find((x) => x.routineId === found.id);
   if (!p) throw new Error(`«${found.title}» has no probe.`);
   probeStopEpoch.set(p, (probeStopEpoch.get(p) ?? 0) + 1);
+  p.decisionEpoch = (p.decisionEpoch ?? 0) + 1;
   if (on) {
     if (!p.paused) {
       p.paused = { since: iso(now), by: opts.by };
@@ -2598,10 +2704,17 @@ export async function setProbeApproval(
     for (const scope of asked) on ? cur.add(scope) : cur.delete(scope);
     approved[v] = all.filter((scope) => cur.has(scope));
   }
+  if (JSON.stringify(approved) !== JSON.stringify(approvalMap(rt, trigger)))
+    p.decisionEpoch = (p.decisionEpoch ?? 0) + 1;
   trigger.classifier.approved = approved;
   trigger.classifier.approvedScopes = [...(approved[chosen] ?? [])];
   p.updatedAt = iso(now);
+  p.retryAt = null;
+  p.classWait = null;
+  if (p.queue?.length) p.queueDueAt = iso(now);
   await saveProbes(rt, slug, now);
+  if (p.queue?.length && streaming.has(rt) && !probeStopped(rt, slug, p))
+    queueStreamCheck(rt, slug, p, now);
   const model = classifierModelOf(rt, trigger);
   const vendorLabel =
     chosen === "typesafe" ? "TypeSafe (including Vercel AI Gateway when configured)" : chosen;
@@ -2983,7 +3096,7 @@ export interface ProbeArgs {
   everyMinutes?: number | undefined;
   wakeGapMinutes?: number | undefined;
   wakesPerDay?: number | undefined;
-  /** AGT-353: when a batch may run the routine (the classifier's rules); null removes it, absent keeps it. */
+  /** Rules are required. Omitting them keeps a valid existing trigger. */
   trigger?: TriggerArgs | null | undefined;
 }
 
@@ -3010,8 +3123,13 @@ export async function planProbe(
   routineId?: string,
 ): Promise<ProbePlan> {
   const s = rt.settings;
-  // AGT-353: a bad trigger (rules, model, skill) refuses the save before anything is read.
-  if (args.trigger && slug) await checkTrigger(rt, slug, args.trigger, undefined);
+  const file = slug && routineId ? await loadProbes(rt, slug) : null;
+  const previous = file?.probes.find((p) => p.routineId === routineId);
+  const proposed =
+    args.trigger && slug ? await checkTrigger(rt, slug, args.trigger, previous?.trigger) : null;
+  const effective = args.trigger === undefined ? previous?.trigger : proposed;
+  if (!effective || classifierModeOf(rt, effective) !== "on")
+    throw new Error("A probe requires decision maker rules in on mode.");
   gwsBinary.path = expandTilde(s.gwsBinary);
   inboxRoot.path = rt.store.root;
   if (!args.sources?.length) throw new Error("A probe needs at least one source.");
@@ -3047,8 +3165,6 @@ export async function planProbe(
   const names: Record<string, string> = {};
   const sourceHealth: Record<string, SourceState> = {};
   const seen: string[] = [];
-  const file = slug && routineId ? await loadProbes(rt, slug) : null;
-  const previous = file?.probes.find((p) => p.routineId === routineId);
   const stopped =
     s.probesStopped ||
     (slug && pauseReason(rt, slug)) ||
@@ -3057,18 +3173,26 @@ export async function planProbe(
   for (const src of stopped ? [] : sources) {
     let read: SourceRead;
     try {
-      read = await readSource(
-        src,
-        {
-          cursor: {},
-          seen: new Set(),
-          coveredUntil: null,
-          ...(slug ? { agentDir: rt.store.dir(slug) } : {}),
-        },
-        now,
-        probeIO.sql,
-        probeIO.gws,
-      );
+      const state: ReadState = {
+        cursor: {},
+        seen: new Set(),
+        coveredUntil: null,
+        ...(slug ? { agentDir: rt.store.dir(slug) } : {}),
+        ...(previous?.gmailConnection ? { gmailConnection: previous.gmailConnection } : {}),
+      };
+      if (streaming.has(rt)) {
+        const requested = { source: src, state };
+        read = await readSharedSource(
+          rt,
+          requested,
+          [...sharedSubscriptions(rt), requested],
+          now,
+          probeIO,
+          true,
+        );
+      } else {
+        read = await readSource(src, state, now, probeIO.sql, probeIO.gws);
+      }
     } catch (err) {
       throw new Error(`Cannot read the ${sourceName(src)} source: ${errMessage(err)}`);
     }
@@ -3171,6 +3295,19 @@ export async function storeProbe(
     }
   }
   const oldScope = probeScopeHash(p);
+  const oldGmail = p.sources.find((source) => source.kind === "gmail");
+  const newGmail = plan.sources.find((source) => source.kind === "gmail");
+  if (
+    newGmail &&
+    oldGmail &&
+    JSON.stringify(oldGmail) !== JSON.stringify(newGmail) &&
+    p.queue?.some((item) => item.key === GMAIL_KEY)
+  )
+    p.recheckGmail = true;
+  if (!newGmail) {
+    delete p.recheckGmail;
+    delete p.gmailConnection;
+  }
   const oldRev = p.trigger?.rev;
   p.sourceHealth = { ...p.sourceHealth, ...plan.sourceHealth };
   const stop = probeStopped(rt, slug, p);
@@ -3193,10 +3330,15 @@ export async function storeProbe(
   if (p.queue && (oldScope !== p.scopeHash || oldRev !== p.trigger?.rev)) {
     if (oldScope !== p.scopeHash) {
       // The old batch was authorized under the old set of watched chats.
-      const currentKeys = new Set(
-        plan.sources.flatMap((source) => chatsOf(source).map((chat) => chatKey(source, chat))),
+      p.queue = p.queue.filter((item) =>
+        plan.sources.some(
+          (source) =>
+            (source.kind === "tg-archive" && source.chats
+              ? item.key.startsWith(`tg:${source.path}:`)
+              : chatsOf(source).some((chat) => chatKey(source, chat) === item.key)) &&
+            (!item.own || ("includeOwner" in source && source.includeOwner)),
+        ),
       );
-      p.queue = p.queue.filter((item) => currentKeys.has(item.key) && !item.own);
     }
     for (const item of p.queue) if (item.b !== p.pending?.queueBatch) delete item.b;
     p.classWait = null;
@@ -3248,7 +3390,7 @@ export function probeEcho(p: Probe): string {
     const chats = chatsOf(s).map((c) => p.names[chatKey(s, c)] ?? c);
     return `${sourceName(s)} — ${chats.join(", ")}`;
   });
-  return `Checks every ${p.everyMinutes} min without a model: ${by.join("; ")}. A run starts on a new or edited incoming message, at most once a minute after 30 s of quiet; no confirmation needed.`;
+  return `Checks every ${p.everyMinutes} min with a required decision maker: ${by.join("; ")}. A run starts on a new or edited incoming message, at most once a minute after 30 s of quiet; no confirmation needed.`;
 }
 
 /** Probe-started runs of this routine in the last 24 h (0 without a probe). */
@@ -3272,16 +3414,21 @@ export function probeLine(
   const p = cachedProbes(rt, slug)?.probes.find((x) => x.routineId === routineId);
   if (!p) return null;
   const runs = inLast(p.charges, now, DAY).length;
-  const state = p.state === "active" ? "" : ` · ${p.state}${p.note ? `: ${p.note}` : ""}`;
-  return `Probe: ${probeSummary(p)}, no model · ${runs} of ${p.wakesPerDay} probe runs in 24 h${p.pending ? " · run live" : p.dirty ? " · new messages wait" : ""}${state}`;
+  const state =
+    p.state === "active"
+      ? p.note
+        ? ` · ${p.note}`
+        : ""
+      : ` · ${p.state}${p.note ? `: ${p.note}` : ""}`;
+  return `Probe: ${probeSummary(p)}, decision maker required · ${runs} of ${p.wakesPerDay} probe runs in 24 h${p.pending ? " · run live" : p.dirty ? " · new messages wait" : ""}${state}`;
 }
 
 // ----- poke --------------------------------------------------------------------------------
 
 /**
  * `bb agents routine poke`: an outside script says "something changed". It
- * marks the probe and goes through the same guard; it reads no data and runs
- * no agent code. Refused from the plugin's own threads. Takes the agent's queue.
+ * asks the source reader to check. Only queued events with an approved decision
+ * can start the routine. Refused from the plugin's own threads.
  */
 export async function cliPoke(
   rt: Runtime,
@@ -3349,8 +3496,7 @@ export async function cliPoke(
       await saveProbes(rt, slug, now);
       return { ...base, status: "muted" as const, note: "more than 30 pokes in an hour" };
     }
-    p.pokedAt = iso(now);
-    if (key && !p.pokeKeys.includes(key)) p.pokeKeys = [...p.pokeKeys, key].slice(-10);
+    await saveProbes(rt, slug, now);
     const out = await checkProbe(rt, slug, p, "poke", now);
     return { ...base, status: out.status, note: out.note ?? null };
   });

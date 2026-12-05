@@ -1,0 +1,166 @@
+import { expect, test } from "bun:test";
+import { readdir, readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { fakeRuntime } from "./fakes.ts";
+import { pushInbox } from "./inbox.ts";
+import { BUYER_A, BUYER_B, tgArchive, waDb } from "./probe-fixtures.ts";
+import { type ReaderSubscription, readSharedSource } from "./probe-reader.ts";
+import {
+  GMAIL_KEY,
+  type GwsRunner,
+  inboxRoot,
+  type SqlRunner,
+  sqliteJson,
+} from "./probe-sources.ts";
+import { Runtime } from "./runtime.ts";
+
+const T0 = Date.parse("2026-11-30T00:00:00Z");
+const base = () => ({
+  cursor: {},
+  seen: new Set<string>(),
+  coveredUntil: null,
+  since: new Date(T0).toISOString(),
+});
+const noGws: GwsRunner = async () => {
+  throw new Error("Unexpected Gmail request");
+};
+
+test("one Gmail History pass and one search per predicate feed distinct cursors and native OR filters", async () => {
+  const { rt } = await fakeRuntime({});
+  let history = 0;
+  let nativeSearches = 0;
+  let authenticatedMailbox = "test-mailbox@example.invalid";
+  const gws: GwsRunner = async (args) => {
+    const params = JSON.parse(args.at(-1) ?? "{}");
+    if (args.includes("getProfile"))
+      return { exit: 0, json: { emailAddress: authenticatedMailbox, historyId: "102" } };
+    expect(params.userId).toBe(authenticatedMailbox);
+    if (args.includes("history")) {
+      history += 1;
+      expect(params.startHistoryId).toBe("100");
+      return {
+        exit: 0,
+        json: {
+          historyId: "102",
+          history: [
+            { id: "101", messagesAdded: [{ message: { id: "abc001", labelIds: ["INBOX"] } }] },
+            { id: "102", messagesAdded: [{ message: { id: "abc002", labelIds: ["INBOX"] } }] },
+          ],
+        },
+      };
+    }
+    nativeSearches += 1;
+    return {
+      exit: 0,
+      json: { messages: [{ id: String(params.q).includes("from:") ? "abc001" : "abc002" }] },
+    };
+  };
+  const filter = "test-sender@example.invalid";
+  const newer = { ...base(), cursor: { [GMAIL_KEY]: "101" } };
+  const one: ReaderSubscription = {
+    source: { kind: "gmail", from: [filter], terms: ["in body"] },
+    state: { ...base(), cursor: { [GMAIL_KEY]: "100" } },
+  };
+  const two: ReaderSubscription = {
+    source: { kind: "gmail", from: [filter], terms: [] },
+    state: newer,
+  };
+  const three: ReaderSubscription = {
+    source: { kind: "gmail", from: [], terms: [] },
+    state: newer,
+  };
+  const list = [one, two, three];
+  const io = { sql: sqliteJson, gws };
+  const [a, b, c] = await Promise.all(list.map((item) => readSharedSource(rt, item, list, T0, io)));
+  expect(history).toBe(1);
+  expect(nativeSearches).toBe(2);
+  expect(a?.fresh.map(({ id }) => id)).toEqual(["gmail|abc001", "gmail|abc002"]);
+  expect(b?.fresh).toEqual([]);
+  expect(b?.max[GMAIL_KEY]).toBeUndefined(); // Gmail may still be indexing the new event.
+  expect(c?.fresh.map(({ id }) => id)).toEqual(["gmail|abc002"]);
+  expect(a?.gmailConnection?.mailbox).toBe(authenticatedMailbox);
+  if (!a?.gmailConnection) throw new Error("Gmail account not bound");
+  const bound = { ...one, state: { ...one.state, gmailConnection: a.gmailConnection } };
+  authenticatedMailbox = "other-mailbox@example.invalid";
+  await expect(readSharedSource(rt, bound, [bound], T0 + 120_000, io)).rejects.toThrow(
+    "Gmail account changed",
+  );
+  expect(history).toBe(1);
+});
+
+test("one WhatsApp scan supplies independent chat and owner filters", async () => {
+  const { rt, root } = await fakeRuntime({});
+  const wa = await waDb(join(root, "wa"));
+  wa.add("first", BUYER_A, T0);
+  wa.add("own", BUYER_A, T0, 1);
+  wa.add("second", BUYER_B, T0);
+  const one: ReaderSubscription = {
+    source: { kind: "wa-db", path: wa.path, jids: [BUYER_A] },
+    state: base(),
+  };
+  const two: ReaderSubscription = {
+    source: { kind: "wa-db", path: wa.path, jids: [BUYER_A, BUYER_B], includeOwner: true },
+    state: { ...base(), cursor: { [`wa:${BUYER_A}`]: "1" } },
+  };
+  let scans = 0;
+  const sql: SqlRunner = (path, query) => {
+    if (query.includes("UNION ALL")) scans += 1;
+    return sqliteJson(path, query);
+  };
+  const list = [one, two];
+  const io = { sql, gws: noGws };
+  const results = await Promise.all(list.map((item) => readSharedSource(rt, item, list, T0, io)));
+  expect(scans).toBe(1);
+  expect(results.map((result) => result.fresh.map(({ id }) => id.split("|")[1]))).toEqual([
+    ["first"],
+    ["own", "second"],
+  ]);
+});
+
+test("one Telegram archive scan feeds different chat subscriptions", async () => {
+  const { rt, root } = await fakeRuntime({});
+  const tg = await tgArchive(root);
+  tg.add(100, 1, T0);
+  tg.add(200, 1, T0);
+  await tg.touch(T0);
+  const list: ReaderSubscription[] = [100, 200].map((chat) => ({
+    source: { kind: "tg-archive", path: tg.path, chatIds: [String(chat)], staleMinutes: 30 },
+    state: base(),
+  }));
+  let scans = 0;
+  const sql: SqlRunner = (path, query) => {
+    if (query.includes("UNION ALL")) scans += 1;
+    return sqliteJson(path, query);
+  };
+  const results = await Promise.all(
+    list.map((item) => readSharedSource(rt, item, list, T0, { sql, gws: noGws })),
+  );
+  expect(scans).toBe(1);
+  expect(results.map((result) => result.fresh.map(({ id }) => id))).toEqual([["100|1"], ["200|1"]]);
+});
+
+test("Inbox journal restores source references without copying message text", async () => {
+  const { rt, root, store } = await fakeRuntime({});
+  inboxRoot.path = root;
+  const one: ReaderSubscription = { source: { kind: "inbox", name: "test-forms" }, state: base() };
+  const io = { sql: sqliteJson, gws: noGws };
+  const firstText = "This is fixture body text.";
+  await pushInbox(root, "test-forms", JSON.stringify({ key: "first", text: firstText }), T0);
+  const first = await readSharedSource(rt, one, [one], T0, io);
+  expect(first.fresh.map(({ id }) => id)).toEqual(["inbox:test-forms|first"]);
+  const secondRuntime = new Runtime(rt.bb, store, rt.roles, rt.settings);
+  const two: ReaderSubscription = { source: one.source, state: { ...base(), cursor: first.max } };
+  await pushInbox(
+    root,
+    "test-forms",
+    JSON.stringify({ key: "second", text: "new fixture" }),
+    T0 + 6000,
+  );
+  const result = await readSharedSource(secondRuntime, two, [one, two], T0 + 6000, io);
+  expect(result.fresh.map(({ id }) => id)).toEqual(["inbox:test-forms|second"]);
+  const [file] = (await readdir(root)).filter((name) => name.startsWith("probe-reader-"));
+  if (!file) throw new Error("No saved source journal");
+  const raw = await readFile(join(root, file), "utf8");
+  expect(raw).toContain("inbox:test-forms|first");
+  expect(raw).not.toContain(firstText);
+});

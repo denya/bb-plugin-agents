@@ -93,7 +93,14 @@ import {
   syncSessionMode,
 } from "./permission.ts";
 import type { Classify } from "./probeClassify.ts";
-import { probeRunCovered, probeRunKeys, recordTold, routineRunWakesDesk } from "./probes.ts";
+import {
+  loadProbes,
+  probeApprovalValid,
+  probeRunCovered,
+  probeRunKeys,
+  recordTold,
+  routineRunWakesDesk,
+} from "./probes.ts";
 import {
   escalateQuestions,
   heldQuestionLines,
@@ -4851,6 +4858,21 @@ export class Runtime {
     await this.ensureContext();
     const record = this.store.require(slug);
     const fd = record.agent.frontDesk;
+    const probe = task.routine?.probe ? task.routine : null;
+    const validProbe = () => !probe || probeApprovalValid(this, slug, probe.id, null, task);
+    const returnToProbe = async () => {
+      if (task.spawnTicket) this.roles.dropTicket(task.spawnTicket);
+      task.spawnTicket = null;
+      task.spawnTicketAt = null;
+      closeEnded(task);
+      await this.store.saveTasks(slug);
+      if (this.onRoutineSettled) await this.onRoutineSettled(slug, task);
+      return "The probe decision expired before start; its events wait for a new decision.";
+    };
+    if (probe) {
+      await loadProbes(this, slug);
+      if (!validProbe()) return returnToProbe();
+    }
     // One browser task per agent: this one waits in the queue; drain starts it later.
     if (task.computer && browserHolder(record.tasks.tasks, task)) {
       if (task.state !== "queued") {
@@ -4904,14 +4926,7 @@ export class Runtime {
     const kept = personalWs && !fd.threadId ? await accessEnvironment(this, slug) : null;
     // AGT-338 (D-031): the old file's state is read before dispatch.
     const accessPlan = personalWs && !fd.threadId && !kept ? planAccessFor(this, slug) : null;
-    if (task.routine?.probe && this.settings.probesStopped) {
-      this.roles.dropTicket(ticket);
-      task.spawnTicket = null;
-      task.spawnTicketAt = null;
-      enqueue(task);
-      await this.store.saveTasks(slug);
-      return null;
-    }
+    if (!validProbe()) return returnToProbe();
     try {
       const thread = await this.sdk.threads.spawn({
         projectId: resolved.projectId,

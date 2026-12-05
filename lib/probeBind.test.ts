@@ -9,7 +9,7 @@ import { moreCommands } from "./cliMore.ts";
 import { exchangeRefusal } from "./exchange.ts";
 import { fakeRuntime, startTurn, testSettings } from "./fakes.ts";
 import { newClientKey } from "./ids.ts";
-import { tgArchive } from "./probe-fixtures.ts";
+import { fixtureTrigger, tgArchive } from "./probe-fixtures.ts";
 import { loadProbes } from "./probes.ts";
 import { bindProbe, onRoutinesOf, routineRefusal, saveRoutine } from "./routines.ts";
 import type { Runtime } from "./runtime.ts";
@@ -78,6 +78,7 @@ async function ownRoutine(rt: Runtime): Promise<string> {
 }
 
 const tgProbe = (path: string) => ({
+  trigger: fixtureTrigger,
   sources: [{ kind: "tg-archive", path, chatIds: [CHAT] }],
 });
 
@@ -91,7 +92,7 @@ test("an agent binds a Telegram probe to its own routine with no user message", 
     bindProbe(rt, "s", { routine: id, probe: tgProbe(tg.path) }, T0),
   );
   expect(r).toMatchObject({ id, title: "Family chat" });
-  expect(r.probe).toContain("without a model");
+  expect(r.probe).toContain("with a required decision maker");
   const p = (await loadProbes(rt, "s")).probes.find((x) => x.routineId === id);
   expect(p?.sources[0]).toMatchObject({ kind: "tg-archive", chatIds: [String(CHAT)] });
   // And removes it the same way.

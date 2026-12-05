@@ -5,6 +5,7 @@ import { constants } from "node:fs";
 // per-agent queue, atomic JSON/Markdown writes and an append-only chat.
 
 import {
+  access,
   appendFile,
   mkdir,
   readdir,
@@ -731,6 +732,31 @@ export class Store {
   /** probes.json (lib/probes.ts owns its shape and its check). */
   async saveProbesFile(slug: string, value: unknown): Promise<void> {
     await this.saveJson(slug, "probes.json", value);
+  }
+
+  async snapshotProbeUpgrade(snapshot: () => Promise<unknown>): Promise<void> {
+    const path = join(this.root, "probe-reader-upgrade-v1.json");
+    try {
+      await access(path);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      await this.write(path, JSON.stringify(await snapshot()), 0o600);
+    }
+  }
+
+  async readProbeReader(id: string): Promise<unknown> {
+    const path = join(this.root, `probe-reader-${id}.json`);
+    const value = await readFile(path, "utf8").catch((err: NodeJS.ErrnoException) => {
+      if (err.code === "ENOENT") return null;
+      throw err;
+    });
+    return value === null ? null : JSON.parse(value);
+  }
+
+  async saveProbeReader(id: string, value: unknown): Promise<void> {
+    if (this.writerToken && (await readFile(this.writerPath(), "utf8")) !== this.writerToken)
+      throw new StoreClosedError();
+    await this.write(join(this.root, `probe-reader-${id}.json`), JSON.stringify(value), 0o600);
   }
 
   /** bindings.json, written inside the global queue of lib/bindings.ts. */

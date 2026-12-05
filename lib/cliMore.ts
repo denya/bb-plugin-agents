@@ -1824,7 +1824,7 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
     }),
     "routine poke": cliCommand({
       summary:
-        "Tell a routine's probe that something changed (for an outside script): it starts the run through the probe's guard; reads no data",
+        "Ask a routine's probe to check its sources. A current decision maker approval is required to start a run.",
       positionals: [
         { name: "slug", description: "Agent slug", required: true },
         {

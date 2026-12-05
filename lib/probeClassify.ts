@@ -18,6 +18,7 @@ import {
   triggerZ,
 } from "./classifier.ts";
 import { type DecisionBackend, decideSystemOne, decisionTargets } from "./decisionMaker.ts";
+import { sha256 } from "./ids.ts";
 import type { ProbeSource } from "./probe-sources.ts";
 import {
   adapterOf,
@@ -44,7 +45,7 @@ export type Classify = (
 import { type ProbeMessage, queueKey } from "./probe-queue.ts";
 
 const DAY_MS = 24 * 3_600_000;
-/** How long a batch may wait for the classifier before it runs without it (D-043 item 4). */
+/** When a pending classifier failure becomes visible as unavailable. */
 export const CLASS_MAX_WAIT_MS = 30 * 60_000;
 /** Backoff between classifier tries, minutes. */
 const RETRY_MIN = [1, 2, 4, 8, 15];
@@ -110,11 +111,47 @@ export function classCallsToday(file: ProbesJson, now: number): number {
   );
 }
 
+export function decisionRevision(
+  rt: Runtime,
+  slug: string,
+  p: Probe,
+  title: string,
+  trigger: EventTrigger,
+): string {
+  const routineRev = rt.store.get(slug)?.routines.routines.find((r) => r.id === p.routineId)?.rev;
+  const targets = decisionTargets(
+    rt.settings,
+    trigger.decisionMaker?.model || trigger.classifier.model,
+    trigger.decisionMaker?.backend,
+  ).map(({ backend, endpoint, model, threshold }) => [backend, endpoint, model, threshold]);
+  return sha256(
+    JSON.stringify([
+      "probe-decision-v1",
+      slug,
+      p.id,
+      p.routineId,
+      routineRev,
+      title,
+      p.sources,
+      p.gmailConnection?.id,
+      p.decisionEpoch ?? 0,
+      trigger,
+      classifierModeOf(rt, trigger),
+      classifierModelOf(rt, trigger),
+      claudeOnly(rt, slug),
+      targets,
+    ]),
+  );
+}
+
 export type ClassOutcome =
   | {
       state: "decided";
       decision: Decision;
       items: BatchItem[];
+      runKeys: string[];
+      skipKeys: string[];
+      retryAt?: number;
       model: string;
       backend?: string;
       key: string;
@@ -135,6 +172,50 @@ export type ClassOutcome =
 /** One fresh message of the probe: chat key and message id. */
 type Fresh = ProbeMessage;
 
+const decisionText = new WeakMap<Runtime, Map<string, Promise<SourceText | undefined>>>();
+
+/** Coalesce reads of the same version; a subscriber must pass its own filter and grant first. */
+async function readDecisionTexts(
+  rt: Runtime,
+  source: ProbeSource,
+  messages: readonly Fresh[],
+  io: { sql: SqlRunner; gws: GwsRunner; agentDir: string },
+  mailbox: string | undefined,
+): Promise<SourceText[]> {
+  const validMessages =
+    source.kind === "tg-archive" && source.chats
+      ? new Set(await watchedTgChats(source, io.agentDir, io.sql))
+      : null;
+  let cache = decisionText.get(rt);
+  if (!cache) {
+    cache = new Map();
+    decisionText.set(rt, cache);
+  }
+  const access = cache;
+  const keys = new Map(
+    messages
+      .filter((item) => !validMessages || validMessages.has(item.id.split("|")[0] ?? ""))
+      .map((item) => [item.id, JSON.stringify([sourceScope(source), mailbox, queueKey(item)])]),
+  );
+  const missing = [...keys].filter(([, key]) => !access.has(key));
+  if (missing.length) {
+    const rows = adapterOf(source)
+      .texts(
+        source,
+        missing.map(([id]) => id),
+        io,
+      )
+      .then((rows) => new Map(rows.map((row) => [row.id, row])));
+    for (const [id, key] of missing) {
+      const reading = rows.then((items) => items.get(id));
+      access.set(key, reading);
+      void reading.finally(() => access.delete(key)).catch(() => {});
+    }
+  }
+  const rows = await Promise.all([...keys.values()].map((key) => access.get(key)));
+  return rows.filter((row): row is SourceText => row !== undefined);
+}
+
 /**
  * Asks the classifier about one settled batch. Inside the agent's queue; the
  * model call lets it go (store.outside), so the caller checks again after.
@@ -154,21 +235,8 @@ export async function classifyBatch(
   eventAt?: number,
   durable?: { charge: () => Promise<number | null>; save: () => Promise<void> },
 ): Promise<ClassOutcome> {
-  // AGT-354: a message is its chat key (which carries the account) and its id:
-  // two Telegram accounts can hold the same «chat|message».
-  const key = batchKey(
-    p.routineId,
-    t.rev,
-    fresh.map((f) => (durable ? queueKey(f) : `${f.key}#${f.id}`)),
-  );
-  const unavailable = durable && p.decisions?.find((d) => d.k === key && d.d === "unavailable");
-  if (unavailable)
-    return {
-      state: "unavailable",
-      why: unavailable.why ?? "no decision was available",
-      model: unavailable.model ?? classifierModelOf(rt, t),
-      key,
-    };
+  const revision = decisionRevision(rt, slug, p, title, t);
+  let key = batchKey(p.routineId, t.rev, [revision, ...fresh.map(queueKey)]);
   const classify = rt.classify;
   const override = t.decisionMaker?.model?.trim() || t.classifier.model?.trim();
   const cfg = approvalMap(rt, t);
@@ -202,17 +270,6 @@ export async function classifyBatch(
       key,
     };
   }
-  // A decision already made for this exact batch (a reload, or a crash before the run started).
-  const done = (p.decisions ?? []).find((d) => d.k === key && (d.d === "run" || d.d === "skip"));
-  if (done?.d === "skip")
-    return {
-      state: "decided",
-      decision: { decision: "skip", evidence: [], why: "decided before" },
-      items: [],
-      model: done.model ?? "",
-      ...(done.backend ? { backend: done.backend } : {}),
-      key,
-    };
   const pick = splitModel(model);
   if (!typed && (!pick || !(CLASSIFIER_PROVIDERS as readonly string[]).includes(pick[0])))
     return { state: "off", why: "no decision maker for this model", key };
@@ -299,9 +356,9 @@ export async function classifyBatch(
   const items: BatchItem[] = [];
   try {
     for (const [s, list] of bySource) {
-      const ids = list
-        .filter((f) => !f.live || (durable && !liveTexts.has(`${f.key}#${f.id}`)))
-        .map((f) => f.id);
+      const archived = list.filter(
+        (f) => !f.live || (durable && !liveTexts.has(`${f.key}#${f.id}`)),
+      );
       const streamed = list.flatMap((f) => {
         const row = liveTexts.get(`${f.key}#${f.id}`);
         return row ? [row] : [];
@@ -311,9 +368,17 @@ export async function classifyBatch(
         if (!active()) return null;
         const out: SourceText[] = [];
         const limit = s.kind === "gmail" ? GMAIL_TEXT_MAX : TEXT_MAX_ROWS;
-        for (let i = 0; i < ids.length; i += limit) {
+        for (let i = 0; i < archived.length; i += limit) {
           if (!active()) return null;
-          out.push(...(await adapterOf(s).texts(s, ids.slice(i, i + limit), { ...io, agentDir })));
+          out.push(
+            ...(await readDecisionTexts(
+              rt,
+              s,
+              archived.slice(i, i + limit),
+              { ...io, agentDir },
+              p.gmailConnection?.id,
+            )),
+          );
         }
         return out;
       });
@@ -322,6 +387,7 @@ export async function classifyBatch(
       for (const r of [...rows, ...streamed]) {
         const f = byId.get(r.id);
         if (!f) continue;
+        if (s.kind === "tg-archive" && r.out && !s.includeOwner) continue;
         byId.delete(r.id);
         // A Telegram chat keeps the name read at save; a WhatsApp one never shows its JID.
         const saved = s.kind === "tg-archive" ? p.names[f.key] : undefined;
@@ -350,19 +416,11 @@ export async function classifyBatch(
   }
   if (items.length < fresh.length)
     return failed(p, key, "could not read every message in the batch", model, now);
-  if ((typed || durable) && done?.d === "run" && done.evidence?.length) {
-    return {
-      state: "decided",
-      key,
-      items,
-      model: done.model ?? model,
-      ...(done.backend ? { backend: done.backend } : {}),
-      decision: { decision: "run", why: done.why ?? "decided before", evidence: done.evidence },
-      ...(done.probability !== undefined
-        ? { probability: done.probability, inputTokens: done.inputTokens ?? 0, ms: done.ms ?? 0 }
-        : {}),
-    };
-  }
+  // The text can change even when a source has not yet exposed an edit watermark.
+  key = sha256(JSON.stringify([key, items]));
+  const runKeys: string[] = [];
+  const skipKeys: string[] = [];
+  let retryAt: number | undefined;
   const runs: Decision[] = [];
   const why: string[] = [];
   let probability: number | undefined;
@@ -380,9 +438,9 @@ export async function classifyBatch(
       groups.set(chat, group);
     }
   const parts = typed && !durable ? [...groups.values()].flatMap(splitBatch) : splitBatch(items);
-  for (const [partIndex, part] of parts.entries()) {
+  partsLoop: for (const part of parts) {
     if (typed) {
-      const partKey = durable && parts.length > 1 ? `${key}:part:${partIndex}` : null;
+      const partKey = durable ? `${key}:part:${sha256(JSON.stringify(part))}` : null;
       const previous = partKey ? p.decisions?.find((d) => d.k === partKey) : undefined;
       if (previous) {
         model = previous.model ?? model;
@@ -392,12 +450,16 @@ export async function classifyBatch(
         ms += previous.ms ?? 0;
         fallback ||= previous.fallback ?? false;
         why.push(previous.why ?? "");
-        if (previous.d === "run")
+        if (previous.d === "run") {
+          runKeys.push(...part.map((item) => item.key));
           runs.push({
             decision: "run",
             why: previous.why ?? "",
             evidence: previous.evidence ?? [],
           });
+        } else {
+          skipKeys.push(...part.map((item) => item.key));
+        }
         continue;
       }
       let lastFailure = "no eligible decision maker";
@@ -409,8 +471,12 @@ export async function classifyBatch(
         const oldest = recent[0];
         if (durable) {
           const until = await durable.charge();
-          if (until !== null)
-            return { state: "cap", retryAt: until, why: "global probe limit; messages wait" };
+          if (until !== null) {
+            if (!runKeys.length && !skipKeys.length)
+              return { state: "cap", retryAt: until, why: "global probe limit; messages wait" };
+            retryAt = until;
+            break partsLoop;
+          }
         } else if (
           recent.length >= hourlyLimit ||
           classCallsToday(file, now) >= rt.settings.classifierCallsPerAgentDay
@@ -465,8 +531,12 @@ export async function classifyBatch(
         inputTokens += result.usage?.input ?? 0;
         ms += result.ms;
         why.push(result.reason);
-        if (result.wake)
+        if (result.wake) {
+          runKeys.push(...part.map((item) => item.key));
           runs.push({ decision: "run", why: result.reason, evidence: result.evidence });
+        } else {
+          skipKeys.push(...part.map((item) => item.key));
+        }
         if (partKey && durable) {
           recordDecision(p, {
             k: partKey,
@@ -488,7 +558,12 @@ export async function classifyBatch(
         rt.bb.log.info(`probe decision ${model} took ${result.ms} ms`);
         break;
       }
-      if (!answered) return failed(p, key, lastFailure, model, now);
+      if (!answered) {
+        const problem = failed(p, key, lastFailure, model, now);
+        if (!durable || (!runKeys.length && !skipKeys.length)) return problem;
+        retryAt = problem.state === "wait" ? problem.retryAt : now + 15 * 60_000;
+        break;
+      }
       continue;
     }
     if (!pick || !classify) return { state: "off", why: "no decision maker", key };
@@ -529,7 +604,12 @@ export async function classifyBatch(
     );
     if (!d) return failed(p, key, "its answer could not be read", model, now);
     why.push(d.why);
-    if (d.decision === "run") runs.push(d);
+    if (d.decision === "run") {
+      runKeys.push(...part.map((item) => item.key));
+      runs.push(d);
+    } else {
+      skipKeys.push(...part.map((item) => item.key));
+    }
   }
   return {
     state: "decided",
@@ -541,6 +621,9 @@ export async function classifyBatch(
         }
       : { decision: "skip", evidence: [], why: why.join(" ").slice(0, 240) },
     items,
+    runKeys,
+    skipKeys,
+    ...(retryAt === undefined ? {} : { retryAt }),
     model,
     ...(api ? { backend: api } : {}),
     key,
@@ -573,7 +656,7 @@ async function ask(
   );
 }
 
-/** A failed try: wait inside the batch's 30 minutes, then run without the classifier. */
+/** Back off after each failure. The queued events stay eligible for a later decision. */
 function failed(p: Probe, key: string, why: string, model: string, now: number): ClassOutcome {
   const w = p.classWait ?? { since: new Date(now).toISOString(), tries: 0, why };
   w.tries += 1;
@@ -581,7 +664,7 @@ function failed(p: Probe, key: string, why: string, model: string, now: number):
   p.classWait = w;
   if (now - Date.parse(w.since) >= CLASS_MAX_WAIT_MS)
     return { state: "unavailable", why: w.why, key, model };
-  const mins = p.queue ? 1 : (RETRY_MIN[Math.min(w.tries - 1, RETRY_MIN.length - 1)] ?? 15);
+  const mins = RETRY_MIN[Math.min(w.tries - 1, RETRY_MIN.length - 1)] ?? 15;
   const at = Math.min(now + mins * 60_000, Date.parse(w.since) + CLASS_MAX_WAIT_MS);
   return { state: "wait", why: w.why, key, retryAt: at };
 }
@@ -639,7 +722,7 @@ export async function checkTrigger(
     rules: args.rules,
     ignore: args.ignore ?? [],
     classifier: {
-      ...(args.mode ? { mode: args.mode } : {}),
+      mode: args.mode ?? "on",
       ...(model ? { model } : {}),
       approvedScopes: [],
     },

@@ -9,6 +9,7 @@ import { threadTextRefusal } from "./ask.ts";
 import { exchangeRefusal } from "./exchange.ts";
 import { fakeRuntime, startTurn, testSettings } from "./fakes.ts";
 import { newClientKey } from "./ids.ts";
+import { fixtureProbeRun } from "./probe-fixtures.ts";
 import {
   fireRoutine,
   PROBE_BRIEF_LINE,
@@ -117,15 +118,8 @@ test("1, 3: a probe run's brief and wake carry the probe lines; a plain routine 
   // A probe run: the paragraph right after the trigger, and the probe wake line quoting the brief.
   rt.store.require("s").tasks.tasks.length = 0;
   rt.store.require("s").routines.runs.length = 0;
-  const out = await fireRoutine(rt, "s", routineId, {
-    cause: "probe",
-    scheduledFor: null,
-    now: NOW + 60 * 60_000,
-    slotKey: "p1",
-    payload: "Alex: please write to the listing and book a viewing",
-    probe: { admit: () => null, reserved: () => {} },
-  });
-  expect(out.status).toBe("started");
+  await fixtureProbeRun(rt, routineId, NOW + 60 * 60_000, "Fixture: please book a viewing");
+  expect(spawned).toHaveLength(2);
   const brief = spawned.at(-1)?.input[0]?.text ?? "";
   expect(brief).toContain(`</routine-trigger>\n${PROBE_BRIEF_LINE}`);
   const run = rt.store.require("s").tasks.tasks.at(-1) as Task;

@@ -19,6 +19,7 @@ import {
   probeRunCovered,
   probeRunSettled,
   recordTold,
+  setProbeApproval,
   settleGate,
   sweepProbes,
   wakeGate,
@@ -131,9 +132,15 @@ async function setup() {
   f.rt.settings = {
     ...testSettings,
     maxWorkers: 4,
+    classifierModel: "codex/w",
     whatsappMessagesDb: wa.path,
     telegramArchives: `${dir}/tg-archive*/imported/latest.db`,
   };
+  f.rt.classify = async () => ({
+    text: '{"decision":"run","why":"fixture match","evidence":[{"id":"m1","rule":1}]}',
+    model: "fixture",
+    ms: 1,
+  });
   f.rt.onRoutineSettled = async (slug, task) => {
     await settleRun(f.rt, slug, task);
     await probeRunSettled(f.rt, slug, task);
@@ -165,13 +172,14 @@ const routine = (probe: ProbeArgs) => ({
   label: "проверка чатов покупателей каждые 15 минут",
   when: { type: "hook" as const },
   brief: "Read new buyer messages and draft replies.",
-  probe,
+  probe: { trigger: { rules: ["Any new fixture message"], mode: "on" as const }, ...probe },
 });
 
 async function saveWatcher(rt: Runtime, probe: ProbeArgs, now: number) {
   await userTurn(rt);
   const out = await saveRoutine(rt, "s", routine(probe), now);
   if (!("id" in out)) throw new Error(`expected a save: ${JSON.stringify(out)}`);
+  await setProbeApproval(rt, "s", out.id, true, "all", now);
   return out;
 }
 
@@ -201,7 +209,7 @@ describe("save", () => {
     );
     expect(out.state).toBe("on");
     expect(out.probe).toContain("Buyer One");
-    expect(out.probe).toContain("every 15 min without a model");
+    expect(out.probe).toContain("every 15 min with a required decision maker");
     const p = await probeOf(rt);
     // Existing history is behind the cursor: saving wakes nothing.
     expect(p.cursor[`wa:${A}`]).toBe("1");
@@ -294,19 +302,16 @@ describe("cursor", () => {
     const task = routineTasks(f.rt)[0] as Task;
     return { ...f, task };
   }
-  test("a failed run leaves the cursor; the next run after the gap covers the same messages", async () => {
+  test("a worker that previously started is not launched again for the same events", async () => {
     const { rt, task, spawned } = await fired();
     await finish(rt, task, "failed");
     const p = await probeOf(rt);
-    expect(p.cursor[`wa:${A}`]).toBe("0");
+    expect(p.cursor[`wa:${A}`]).toBe("1");
     expect(p.pending).toBeNull();
-    expect(p.dirty).toBe(true);
-    await sweepProbes(rt, T0 + 7 * MINUTE); // inside the 5-min gap
-    expect(spawned).toHaveLength(1);
     await sweepProbes(rt, T0 + 10 * MINUTE);
-    expect(spawned).toHaveLength(2);
-    expect((await probeOf(rt)).pending?.cursorAfter[`wa:${A}`]).toBe("1");
+    expect(spawned).toHaveLength(1);
   });
+
   test("a run ending with a question advances the cursor and does not hold the next probe run", async () => {
     const { rt, task, wa, spawned } = await fired();
     task.state = "needs_you";
@@ -419,16 +424,15 @@ async function setupFired() {
 }
 
 describe("poke", () => {
-  test("a poke starts the run through the guard; refused from plugin threads; muted over 30 an hour", async () => {
+  test("an empty poke starts no run; refused from plugin threads; muted over 30 an hour", async () => {
     const f = await setup();
     await saveWatcher(f.rt, { sources: [{ kind: "wa-db", jids: [A] }] }, T0);
     await expect(
       cliPoke(f.rt, "s", { routine: "Покупатели", callerThreadId: "thr_fd" }, T0 + MINUTE),
     ).rejects.toThrow(/own threads/);
     const out = await cliPoke(f.rt, "s", { routine: "Покупатели", key: "gmail:new" }, T0 + MINUTE);
-    expect(out.status).toBe("fired");
-    expect(f.spawned).toHaveLength(1);
-    expect(routineTasks(f.rt)[0]?.brief).toContain("gmail:new");
+    expect(out.status).toBe("quiet");
+    expect(f.spawned).toHaveLength(0);
     let last = out.status as string;
     for (let i = 0; i < 31; i++)
       last = (await cliPoke(f.rt, "s", { routine: "Покупатели" }, T0 + 2 * MINUTE)).status;
@@ -444,6 +448,8 @@ describe("additions", () => {
     return async (args: string[]) => {
       const method = args.slice(0, args.indexOf("--params")).join(" ");
       const one = by[method]?.shift();
+      if (!one && method === "gmail users messages get")
+        return { exit: 0, json: { snippet: "fixture inbound mail" } };
       if (!one) throw new Error(`unexpected ${method}`);
       return { exit: one.exit ?? 0, json: one.json };
     };
@@ -480,8 +486,8 @@ describe("additions", () => {
       true,
     );
     const brief = String(routineTasks(rt)[0]?.brief ?? "");
-    expect(brief).toContain("row after 0 up to 1");
-    expect(brief).toContain("anything newer comes in the next run");
+    expect(brief).toContain(`ids: ${A}|n1`);
+    expect(brief).toContain("Newer messages wait for another decision");
   });
 
   test("Gmail quota failure waits without moving the cursor or prompting login, even on poke", async () => {
@@ -757,7 +763,7 @@ describe("B-182 runs", () => {
     expect(f.spawned).toHaveLength(1);
     expect((await probeOf(f.rt)).pending?.keys).toHaveLength(2);
   });
-  test("the payload lists the user's own work of the last 15 min and the quiet rule; no text", async () => {
+  test("the payload lists the user's recent work and the quiet rule", async () => {
     const f = await setup();
     await saveWatcher(f.rt, { sources: [{ kind: "wa-db", jids: [A] }], everyMinutes: 1 }, T0);
     f.rt.store.require("s").tasks.tasks.push({
@@ -774,7 +780,7 @@ describe("B-182 runs", () => {
     expect(run.brief).toContain("«Reply to the buyer about the sofa»");
     expect(run.brief).toContain("end with `STATUS: nothing`");
     expect(run.brief).toContain("acknowledgement, thanks, a greeting or an emoji");
-    expect(run.brief).not.toContain("synthetic");
+    expect(run.brief).toContain("The decision maker approved this batch");
   });
 });
 

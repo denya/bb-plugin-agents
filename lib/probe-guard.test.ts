@@ -3,6 +3,7 @@
 import { expect, test } from "bun:test";
 import { fakeRuntime, startTurn, testSettings } from "./fakes.ts";
 import { newClientKey } from "./ids.ts";
+import { fixtureProbeRun } from "./probe-fixtures.ts";
 import { fireRoutine, probeWakeRefusal, saveRoutine, settleRun } from "./routines.ts";
 import type { Runtime } from "./runtime.ts";
 import { newAgentJson } from "./store.ts";
@@ -75,18 +76,8 @@ async function setup() {
 }
 
 async function probeRun(f: Awaited<ReturnType<typeof setup>>, probe: boolean) {
-  await fireRoutine(f.rt, "s", f.routineId, {
-    cause: probe ? "probe" : "manual",
-    scheduledFor: null,
-    now: NOW,
-    ...(probe
-      ? {
-          slotKey: "p1",
-          payload: "Alex: 750 cash",
-          probe: { admit: () => null, reserved: () => {} },
-        }
-      : {}),
-  });
+  if (probe) await fixtureProbeRun(f.rt, f.routineId, NOW, "Fixture: 750 cash");
+  else await fireRoutine(f.rt, "s", f.routineId, { cause: "manual", scheduledFor: null, now: NOW });
   return f.rt.store.require("s").tasks.tasks.at(-1) as Task;
 }
 

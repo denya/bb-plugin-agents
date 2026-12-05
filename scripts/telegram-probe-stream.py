@@ -130,7 +130,7 @@ def write_row(folder, row, watched):
     rotate(ids)
     # A hint is visible only after its text, so the first decision can use it.
     append(texts, json.dumps(row, ensure_ascii=False, separators=(",", ":")))
-    append(ids, "|".join(row[k] for k in ("rowid", "chat", "msg", "at")))
+    append(ids, "|".join([*(row[k] for k in ("rowid", "chat", "msg", "at")), "1" if row["out"] else "0"]))
 
 
 def receive(config, account):

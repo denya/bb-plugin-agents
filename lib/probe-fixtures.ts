@@ -3,6 +3,47 @@ import { Database } from "bun:sqlite";
 import { mkdir, symlink, utimes } from "node:fs/promises";
 import { join } from "node:path";
 
+import { pushInbox } from "./inbox.ts";
+import { setProbeApproval, sweepProbes } from "./probes.ts";
+import { bindProbe } from "./routines.ts";
+import type { Runtime } from "./runtime.ts";
+
+export const fixtureTrigger = {
+  rules: ["Any new fixture message"],
+  mode: "on" as const,
+  model: "codex/w",
+};
+
+export function fixtureClassifier(rt: Runtime) {
+  rt.classify = async () => ({
+    text: '{"decision":"run","why":"fixture match","evidence":[{"id":"m1","rule":1}]}',
+    model: "fixture",
+    ms: 1,
+  });
+}
+
+export async function fixtureProbeRun(rt: Runtime, id: string, at: number, body: string) {
+  fixtureClassifier(rt);
+  const name = "fixture-probe";
+  await bindProbe(
+    rt,
+    "s",
+    {
+      routine: id,
+      probe: { trigger: fixtureTrigger, sources: [{ kind: "inbox", name }], everyMinutes: 1 },
+    },
+    at - 240_000,
+  );
+  await setProbeApproval(rt, "s", id, true, "all", at - 240_000);
+  await pushInbox(
+    rt.store.root,
+    name,
+    JSON.stringify({ key: "fixture-event", text: body }),
+    at - 180_000,
+  );
+  await sweepProbes(rt, at);
+}
+
 export const BUYER_A = "34600000001@s.whatsapp.net";
 export const BUYER_B = "34600000002@s.whatsapp.net";
 

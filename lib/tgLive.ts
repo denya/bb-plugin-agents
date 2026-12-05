@@ -23,13 +23,14 @@ export const TG_LIVE_DEAD_MS = 10 * 60_000;
 const FIRST_READ_BYTES = 64 * 1024;
 const MAX_LINE = 120;
 const LINE =
-  /^(\d{1,20})\|(-?\d{1,20})\|(\d{1,20})\|(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?(?:Z|[+-]\d\d:\d\d))$/;
+  /^(\d{1,20})\|(-?\d{1,20})\|(\d{1,20})\|(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?(?:Z|[+-]\d\d:\d\d))(?:\|([01]))?$/;
 
 export interface LiveRow {
   chat: string;
   msg: string;
   /** message_date in ms. */
   at: number;
+  out?: boolean;
 }
 
 /** The live file of an archive path (…/imported/latest.db → …/imported/live-ids.log). */
@@ -45,7 +46,12 @@ export function parseLiveLines(text: string): LiveRow[] {
     if (!m) continue;
     const at = Date.parse(m[4] as string);
     if (!Number.isFinite(at)) continue;
-    out.push({ chat: m[2] as string, msg: m[3] as string, at });
+    out.push({
+      chat: m[2] as string,
+      msg: m[3] as string,
+      at,
+      ...(m[5] ? { out: m[5] === "1" } : {}),
+    });
   }
   return out;
 }

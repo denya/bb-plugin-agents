@@ -9,7 +9,7 @@ import { defineCli } from "@get-bb/plugin-sdk";
 import { moreCommands } from "./cliMore.ts";
 import { fakeRuntime, startTurn, testSettings } from "./fakes.ts";
 import { newClientKey } from "./ids.ts";
-import { BUYER_A as A, waDb } from "./probe-fixtures.ts";
+import { BUYER_A as A, fixtureClassifier, fixtureTrigger, waDb } from "./probe-fixtures.ts";
 import {
   cliPoke,
   loadProbes,
@@ -18,6 +18,7 @@ import {
   probeIO,
   probeRunSettled,
   probeView,
+  setProbeApproval,
   setProbePause,
   stopAllProbes,
   sweepProbes,
@@ -80,6 +81,7 @@ async function setup() {
   const dir = await mkdtemp(join(tmpdir(), "probe-stop-"));
   const wa = await waDb(join(dir, "wa"));
   f.rt.settings = { ...testSettings, maxWorkers: 4, whatsappMessagesDb: wa.path };
+  fixtureClassifier(f.rt);
   f.rt.onRoutineSettled = async (slug, task) => {
     await settleRun(f.rt, slug, task);
     await probeRunSettled(f.rt, slug, task);
@@ -108,11 +110,12 @@ async function setup() {
       label: "buyer chats",
       when: { type: "hook" as const },
       brief: "Read new buyer messages and draft replies.",
-      probe: { sources: [{ kind: "wa-db", jids: [A] }], everyMinutes: 1 },
+      probe: { trigger: fixtureTrigger, sources: [{ kind: "wa-db", jids: [A] }], everyMinutes: 1 },
     },
     T0,
   );
   if (!("id" in out)) throw new Error("expected a save");
+  await setProbeApproval(f.rt, "s", out.id, true, "all", T0);
   startTurn(f.rt.store.require("s").agent.frontDesk, null);
   const p = (await loadProbes(f.rt, "s")).probes[0];
   if (!p) throw new Error("no probe");
@@ -245,7 +248,11 @@ test("a stop during a source read prevents the next query, the next source and t
       "s",
       {
         routine: "Buyers",
-        probe: { everyMinutes: 1, sources: [{ kind: "wa-db", jids: [A] }, { kind: "gmail" }] },
+        probe: {
+          trigger: fixtureTrigger,
+          everyMinutes: 1,
+          sources: [{ kind: "wa-db", jids: [A] }, { kind: "gmail" }],
+        },
       },
       T0,
     );
@@ -384,7 +391,10 @@ test("a detached probe retains its routine's pause when a worker binds it again"
     await bindProbe(
       w.rt,
       "s",
-      { routine: "Buyers", probe: { sources: [{ kind: "wa-db", jids: [A] }] } },
+      {
+        routine: "Buyers",
+        probe: { trigger: fixtureTrigger, sources: [{ kind: "wa-db", jids: [A] }] },
+      },
       T0 + MINUTE,
     );
     await sweepProbes(w.rt, T0 + 2 * MINUTE);

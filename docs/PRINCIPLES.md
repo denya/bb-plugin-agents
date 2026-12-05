@@ -166,13 +166,19 @@ stays fast and cheap however long the topic lives.
     fires nothing. Anyone may stop; only the user starts again. A resume from a
     stop the user made does not replay the backlog: what came meanwhile is
     counted and passed once to the next run (AGT-360, D-044).
-    A probe reads ids and dates, not text. The exceptions: a routine's
-    decision maker reads the batch text only for sources the user approved for
-    that vendor. Live Telegram text stays in a separate private writer file and
-    is matched against the account's live message IDs (AGT-371), and the `inbox` source keeps what
-    an outside script pushed (under the agents root, out of workers' reach, at
-    most 500 items, 7 days, 2,000 characters each). Only an outside script
-    pushes; an agent's thread cannot (AGT-354).
+    One Agents reader per connected mailbox, archive, message store or Inbox
+    records message IDs and versions. Each subscription applies its own filters
+    and advances its own position. Only a current decision maker's `run` for the
+    exact selected events can start a probe routine. A skip acknowledges those
+    events. Missing rules, consent or a valid response hold the events, including
+    queued starts after a reload. A poke requests a source check. A manual run
+    from Routines and a scheduled run keep their existing paths (AGT-421,
+    superseding the launch without a decision in D-043, D-045, D-048 and D-056).
+    The decision maker gets text only under the user's source and vendor grant.
+    Telegram live text lives in the account's private writer file. An Inbox holds
+    items outside scripts push under the agents root, out of workers' reach.
+    The Inbox keeps up to 500 items for 7 days, with up to 2,000 characters each
+    (AGT-354, AGT-371).
 15. **Models are the user's choice.** The model for a piece of work is, first
     match wins: (1) one the user picked for the message (the kept composer
     pick on their own messages; not for images); (2) one named in the task

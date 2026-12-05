@@ -94,6 +94,7 @@ import {
   probeStopped,
   setProbeApproval,
   setProbePause,
+  startProbeRuntime,
   stopAllProbes,
   stopWaWatches,
   sweepProbes,
@@ -395,7 +396,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       type: "select",
       label: "Classifier of probe messages",
       description:
-        "For a probe with trigger rules that sets no mode of its own. A decision maker evaluates a settled batch of new messages and says only run or skip for the probe's own routine. shadow: it records its decision and every batch runs as before; on: a skip starts no run; off: not used. A probe without trigger rules never calls it.",
+        "Applies to legacy probes with no saved mode. Only on permits a valid run decision to start the routine. Shadow and off hold incoming events until the probe has an active decision maker.",
       options: ["shadow", "on", "off"],
       default: "shadow",
     },
@@ -757,6 +758,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       .map((r) => ({ agent: r.agent, tasks: r.tasks.tasks })),
   );
   const rt = new Runtime(bb, store, roles, settings);
+  await startProbeRuntime(rt);
   // B-169: empty front-desk and send-check models are BB's pick. AGT-260: not
   // awaited: on a fresh BB the provider list takes longer than BB's 30 s load limit.
   rt.refreshDeskInBackground();
@@ -1515,9 +1517,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
           mode: z
             .enum(["off", "shadow", "on"])
             .optional()
-            .describe(
-              "left out: the plugin default (shadow). shadow records only; on lets a skip start no run",
-            ),
+            .describe("New probes require on mode. Omit to use on."),
           model: z
             .string()
             .max(120)

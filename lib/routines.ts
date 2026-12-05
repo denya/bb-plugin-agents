@@ -25,8 +25,10 @@ import { pluginTeamLine } from "./permission.ts";
 import {
   cachedProbes,
   dropProbe,
+  loadProbes,
   type ProbeArgs,
   planProbe,
+  probeApprovalValid,
   probeLine,
   storeProbe,
 } from "./probes.ts";
@@ -1206,6 +1208,13 @@ export async function fireRoutine(
     return skipped(`The routine is blocked${r.pausedNote ? `: ${r.pausedNote}` : ""}.`, "blocked");
   if ((opts.cause !== "manual" || unapproved(r)) && r.paused !== null)
     return skipped(`The routine is ${stateOf(r)}.`, "paused");
+  if (opts.cause === "probe" && !probeApprovalValid(rt, slug, r.id, opts.slotKey))
+    return skipped("A current decision maker run decision is required.", "blocked");
+  if (opts.cause === "cli" && (await loadProbes(rt, slug)).probes.some((p) => p.routineId === r.id))
+    return skipped(
+      "Use Run in the Routines panel for a manual run. Send events through an approved source and signal it with routine poke.",
+      "blocked",
+    );
   if (file.runs.some((x) => x.slot === slot && x.status !== "skipped"))
     return {
       status: "duplicate",
@@ -1358,8 +1367,7 @@ const STARTED_BY: Record<RoutineRun["cause"], string> = {
   cli: "started from the command line (`bb agents routine fire`)",
   panel: "started now by the user from the agent's Routines screen",
   thread: "started because a thread bound to the agent failed",
-  probe:
-    "started because a check without a model found new incoming messages in the chats this routine watches",
+  probe: "started because its decision maker approved this batch of new incoming messages",
 };
 
 /** AGT-341 (D-038): the probe-run paragraph, right after the trigger. */
