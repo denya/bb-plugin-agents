@@ -63,6 +63,7 @@ import {
 } from "./probes.ts";
 import { reportProgress, setCliEnvelope, workerTaskOf } from "./progress.ts";
 import { serverTimezone } from "./routine-time.ts";
+import { routineCaseThread } from "./routineCase.ts";
 import {
   bindProbe,
   cliFire,
@@ -1717,6 +1718,41 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
             });
           throw err;
         }
+      },
+    }),
+    "routine case-thread": cliCommand({
+      summary: "Open or reuse a verified case thread from an explicitly enabled probe run",
+      positionals: [{ name: "caseKey", description: "Stable case identifier", required: true }],
+      options: {
+        event: {
+          type: "string",
+          description: "An exact source event ID from this run",
+          required: true,
+        },
+        source: {
+          type: "string",
+          description: "Source number in the configured probe",
+          required: true,
+        },
+        json,
+      },
+      run: async ({ positionals, options }, ctx) => {
+        const found = workerTaskOf(rt, ctx.threadId);
+        const source = Number(options.source);
+        if (!found || found.task.threadId !== ctx.threadId)
+          throw new PluginCliError("Only the running routine worker may open a case thread.", {
+            code: "forbidden",
+          });
+        if (!Number.isSafeInteger(source) || source < 1)
+          throw new PluginCliError("Choose a positive source number.", { code: "usage" });
+        const opened = await rt.store.run(found.slug, () =>
+          routineCaseThread(rt, found.slug, found.task, {
+            caseKey: positionals.caseKey,
+            event: options.event,
+            source,
+          }),
+        );
+        return out(options.json, opened, `@thread:${opened.threadId}`);
       },
     }),
     "routine probe": cliCommand({

@@ -30,6 +30,7 @@ import {
   sweepProbes,
 } from "./probes.ts";
 import { MINUTE } from "./routine-time.ts";
+import { routineCaseThread } from "./routineCase.ts";
 import { bindProbe, fireRoutine, saveRoutine, settleRun } from "./routines.ts";
 import type { Runtime } from "./runtime.ts";
 import { newAgentJson } from "./store.ts";
@@ -42,11 +43,16 @@ afterEach(() => setSystemTime());
 
 const RULES = ["someone asks to record a money transfer between two accounts"];
 
-async function setup() {
+async function setup(caseThreads = false) {
   const briefs: string[] = [];
+  let caseSpawns = 0;
   const f = await fakeRuntime(
     {
       spawn: async (a: { input: Array<{ text?: string }> }) => {
+        if (caseThreads && !a.input.length) {
+          caseSpawns += 1;
+          throw new Error("transport lost the creation acknowledgement");
+        }
         briefs.push(a.input[0]?.text ?? "");
         return { id: `thr_w${briefs.length}` };
       },
@@ -55,6 +61,7 @@ async function setup() {
         environmentId: null,
         projectId: "proj_personal",
         status: "active",
+        ...(threadId === "thr_review" ? { originPluginId: "agents" } : {}),
       }),
       archive: async () => ({}),
       send: async () => ({}),
@@ -138,6 +145,7 @@ async function setup() {
         label: "record transfers from the family chat",
         when: { type: "hook" },
         brief: "Record the transfers asked in the chat.",
+        ...(caseThreads ? { caseThreads: true } : {}),
         probe: {
           sources: sources ?? [
             {
@@ -176,7 +184,19 @@ async function setup() {
     t.result = { text, files: [], at: new Date().toISOString() } as never;
     await f.rt.onRoutineSettled?.("s", t);
   };
-  return { ...f, tg, briefs, calls, save, probe, setAnswer, say, runs, finish };
+  return {
+    ...f,
+    tg,
+    briefs,
+    calls,
+    save,
+    probe,
+    setAnswer,
+    say,
+    runs,
+    finish,
+    caseSpawns: () => caseSpawns,
+  };
 }
 
 describe("parser", () => {
@@ -973,6 +993,34 @@ test("an expired decision cannot start its queued worker", async () => {
   await w.rt.store.run("s", () => drain("s"));
   expect(w.briefs).toEqual([]);
   expect(w.runs()[0]?.state).toBe("closed");
+});
+
+test("the approved case allocation reconciles a lost reply and concurrent duplicate events", async () => {
+  const w = await setup(true);
+  const saved = await w.save({ rules: RULES, mode: "on" });
+  await setProbeApproval(w.rt, "s", "Transfers", true, "all", T0);
+  await w.say(2, T0 + MINUTE, "A document for a fictional case.");
+  const task = w.runs()[0];
+  if (!task) throw new Error("Missing probe worker");
+  w.rt.findOwnThreadByTicket = async () => "thr_review";
+  const open = (caseKey: string, event: string) =>
+    w.rt.store.run("s", () => routineCaseThread(w.rt, "s", task, { caseKey, event, source: 1 }));
+  await expect(open("test-case", "100|3")).rejects.toThrow("not approved");
+  const [first, second] = await Promise.allSettled([
+    open("test-case", "100|2"),
+    open("test-case", "100|2"),
+  ]);
+  expect(first).toMatchObject({ status: "rejected" });
+  expect(second).toEqual({
+    status: "fulfilled",
+    value: { threadId: "thr_review", created: false },
+  });
+  await expect(open("another-case", "100|2")).rejects.toThrow("different case");
+  expect(w.caseSpawns()).toBe(1);
+  const record = w.rt.store.require("s");
+  const routine = record.routines.routines.find((r) => r.id === saved.id);
+  expect(routine?.caseThreads?.[0]?.threadId).toBe("thr_review");
+  expect(JSON.stringify(routine?.caseThreads)).not.toContain("test-case");
 });
 
 test("an unavailable part stays queued when another part's run decision permits dispatch", async () => {

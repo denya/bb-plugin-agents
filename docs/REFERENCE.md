@@ -442,3 +442,11 @@ Use `--before <sequence>` or `--after <sequence>` to page through 25 events at
 a time. The command never fetches messages or advances the subscription.
 Telegram sources can use `chats: { privateOnly: true }` to discover direct
 chats or keep an `exclude` list in the agent's folder.
+
+An approved probe routine can opt into `caseThreads`. Its running worker can
+call `bb agents routine case-thread <case-key> --source 1 --event <source-id>`
+after resolving a case. Use the same canonical case identifier each time and an
+exact event ID from the approved batch. This opens an empty BB thread or returns
+the existing thread for that case. No source text or attachments are sent to it.
+If creation was interrupted, use the same case identifier to reconcile the
+thread. An uncertain attempt never starts a second thread.

@@ -57,6 +57,7 @@ const routine = z.object({
     report: z.enum(["always", "when-something"]),
     wake: z.boolean(),
     computer: z.boolean().optional(),
+    caseThreads: z.boolean().optional(),
   }),
   authorised: z.array(z.string()),
   paused: z.enum(["user", "failures", "expired", "blocked"]).nullable(),
@@ -74,6 +75,20 @@ const routine = z.object({
   threadSendTargets: z
     .array(z.string().regex(/^thr_[a-z0-9]+$/))
     .max(THREAD_SEND_TARGETS_MAX)
+    .optional(),
+  caseThreads: z
+    .array(
+      z.object({
+        key: z.string().regex(/^[a-f0-9]{64}$/),
+        event: z.string().regex(/^[a-f0-9]{64}$/),
+        ticket: z.string().uuid(),
+        threadId: z
+          .string()
+          .regex(/^thr_[a-z0-9]+$/)
+          .optional(),
+      }),
+    )
+    .max(1000)
     .optional(),
 });
 
