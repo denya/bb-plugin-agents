@@ -174,6 +174,34 @@ test("private Telegram history pages in either direction without polling or adva
   expect(sub.state.cursor).toEqual({ [`tg:${tg.path}:100`]: "0" });
 });
 
+test("a DM discovered after an archive delay keeps the first post-enrollment event", async () => {
+  const { rt, root } = await fakeRuntime({});
+  const tg = await tgArchive(root);
+  tg.add(100, 1, T0 - 1000);
+  await tg.touch(T0);
+  const source = {
+    kind: "tg-archive" as const,
+    path: tg.path,
+    chatIds: [],
+    chats: { privateOnly: true as const },
+    staleMinutes: 30,
+  };
+  const sub = { source, state: base() };
+  const io = { sql: sqliteJson, gws: noGws };
+  const head = await readSharedSource(rt, sub, [sub], T0, io, true);
+  expect(head.max).toEqual({ [`tg:${tg.path}:100`]: "1" });
+  tg.add(200, 1, T0 - 1000);
+  tg.add(200, 2, T0 + 1000);
+  tg.add(-300, 1, T0 + 1000);
+  await tg.touch(T0 + 5000);
+  const later = {
+    source,
+    state: { ...base(), cursor: head.max, lastReadAt: new Date(T0 + 3000).toISOString() },
+  };
+  const read = await readSharedSource(rt, later, [later], T0 + 5000, io);
+  expect(read.fresh.map((item) => item.id)).toEqual(["200|2"]);
+});
+
 test("Inbox journal restores source references without copying message text", async () => {
   const { rt, root, store } = await fakeRuntime({});
   inboxRoot.path = root;

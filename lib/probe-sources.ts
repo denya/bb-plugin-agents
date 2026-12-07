@@ -339,6 +339,8 @@ export interface ReadState {
   agentDir?: string;
   /** Baseline for newly discovered private chats after a prior successful check. */
   lastReadAt?: string;
+  /** Shared reader: earliest enrollment for chats that have no cursor yet. */
+  newChatSince?: string;
   /** B-204: Telegram live rows of this source's archive (lib/tgLive.ts). */
   live?: ReadonlyArray<{ chat: string; msg: string; at: number; out?: boolean }>;
 }
@@ -525,17 +527,21 @@ async function readTg(
   const watch = chatIds.map((id) => {
     const key = chatKey(s, id);
     const mark = st.cursor[key];
-    const since = s.chats && "privateOnly" in s.chats ? st.lastReadAt : undefined;
-    return `(${id},${mark !== undefined ? markOf(st.cursor, key) : s.chats && !since ? "NULL" : "0"},${since && mark === undefined ? q(since) : "NULL"})`;
+    const since = s.chats && "privateOnly" in s.chats ? st.lastReadAt : st.newChatSince;
+    return `(${id},${mark !== undefined ? markOf(st.cursor, key) : (s.chats || st.newChatSince) && !since ? "NULL" : "0"},${since && mark === undefined ? q(since) : "NULL"})`;
   });
   const sqlWatch = `WITH watch(c, mark, since) AS (VALUES ${watch.join(",")})`;
-  const joined = `FROM watch JOIN messages ON messages.chat_id = watch.c${s.chats && "privateOnly" in s.chats ? " AND messages.chat_type = 'dm'" : ""}`;
+  const isDirect = s.chats && "privateOnly" in s.chats ? " AND messages.chat_type = 'dm'" : "";
+  const joined = `FROM watch CROSS JOIN messages ON messages.chat_id = watch.c${isDirect}`;
   const fresh =
     "message_id > mark AND (since IS NULL OR julianday(message_date) > julianday(since))";
   const rows = await sql(
     file,
     `${sqlWatch}
-     SELECT 'max' AS k, CAST(chat_id AS TEXT) AS c, CAST(max(message_id) AS TEXT) AS r, NULL AS d, NULL AS o ${joined} GROUP BY chat_id
+     SELECT 'max' AS k, CAST(c AS TEXT) AS c, CAST((
+       SELECT message_id FROM messages WHERE chat_id = watch.c${isDirect}
+       ORDER BY message_id DESC LIMIT 1
+     ) AS TEXT) AS r, NULL AS d, NULL AS o FROM watch
      UNION ALL SELECT * FROM (SELECT 'new', CAST(chat_id AS TEXT), CAST(message_id AS TEXT), message_date, coalesce(is_outgoing, 0) ${joined}
        WHERE ${fresh}${s.includeOwner ? "" : " AND coalesce(is_outgoing, 0) = 0"} ORDER BY message_id LIMIT ${MAX_ROWS})`,
   );
@@ -544,7 +550,7 @@ async function readTg(
   for (const row of rows) {
     const key = chatKey(s, String(row.c));
     if (row.k === "max") {
-      out.max[key] = String(row.r);
+      if (row.r != null) out.max[key] = String(row.r);
       continue;
     }
     if (out.receivedMax) out.receivedMax[key] = String(row.r);

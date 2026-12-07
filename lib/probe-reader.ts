@@ -431,6 +431,15 @@ async function poll(
   }
   const cursor = { ...marks, ...prior.cursor };
   const editMark = { ...edits, ...prior.edits };
+  const dynamicChats = peers.filter(({ source }) => source.kind === "tg-archive" && source.chats);
+  const newChatSince = dynamicChats
+    .map(({ source, state }) =>
+      source.kind === "tg-archive" && source.chats && "privateOnly" in source.chats
+        ? state.since
+        : undefined,
+    )
+    .filter((value): value is string => !!value)
+    .sort()[0];
   const since = prior.at
     ? new Date(prior.at).toISOString()
     : peers
@@ -450,6 +459,7 @@ async function poll(
       coveredUntil: null,
       editMark,
       since,
+      ...(dynamicChats.length ? { newChatSince: newChatSince ?? new Date(now).toISOString() } : {}),
       ...(live ? { live } : {}),
     },
     now,
@@ -695,10 +705,11 @@ export async function readSharedSource(
     }))
     .filter((item) => {
       if (source.kind === "tg-archive" && source.chats && state.cursor[item.key] === undefined) {
+        const enrolledAt = state.since ?? state.lastReadAt;
         if (
           !("privateOnly" in source.chats) ||
-          !state.lastReadAt ||
-          (item.at ?? 0) <= Date.parse(state.lastReadAt)
+          !enrolledAt ||
+          (item.at ?? 0) <= Date.parse(enrolledAt)
         )
           return false;
       }
