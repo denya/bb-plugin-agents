@@ -958,6 +958,23 @@ test("revoked classification access blocks an already queued worker after reload
   expect(Object.values((await w.probe()).cursor)).not.toContain("2");
 });
 
+test("an expired decision cannot start its queued worker", async () => {
+  const w = await setup();
+  await w.save({ rules: RULES, mode: "on" });
+  await setProbeApproval(w.rt, "s", "Transfers", true, "all", T0);
+  const drain = w.rt.drain.bind(w.rt);
+  w.rt.drain = async () => {};
+  await w.say(2, T0 + MINUTE, "Record a fictional transfer.");
+  const p = await w.probe();
+  expect(w.runs()[0]?.state).toBe("queued");
+  expect(p.pending?.approval?.expiresAt).toBeGreaterThan(0);
+  if (!p.pending?.approval) throw new Error("Missing decision");
+  p.pending.approval.expiresAt = Date.now() - 1;
+  await w.rt.store.run("s", () => drain("s"));
+  expect(w.briefs).toEqual([]);
+  expect(w.runs()[0]?.state).toBe("closed");
+});
+
 test("an unavailable part stays queued when another part's run decision permits dispatch", async () => {
   const w = await setup();
   w.rt.classify = undefined;

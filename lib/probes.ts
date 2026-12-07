@@ -77,6 +77,7 @@ import {
   classifierModeOf,
   classifyBatch,
   claudeOnly,
+  DECISION_TTL_MS,
   type DecisionVendor,
   decisionRevision,
   recordDecision,
@@ -113,6 +114,7 @@ const approvalShape = z.object({
   key: z.string(),
   revision: z.string(),
   events: z.array(z.string()).min(1),
+  expiresAt: z.number().optional(),
 });
 type ProbeApproval = z.infer<typeof approvalShape>;
 const currentApprovals = new WeakMap<Probe, ProbeApproval>();
@@ -655,6 +657,7 @@ export function probeApprovalValid(
   const proof = task ? pending?.approval : currentApprovals.get(p);
   if (
     !proof ||
+    (proof.expiresAt !== undefined && proof.expiresAt <= Date.now()) ||
     (task ? pending?.run !== task.routine?.run || pending?.task !== task.ref : proof.key !== key) ||
     proof.revision !== decisionRevision(rt, slug, p, r.title, p.trigger) ||
     (!p.gmailConnection?.confirmed &&
@@ -2153,6 +2156,7 @@ async function checkProbeOnce(
   let deferredUntil: number | undefined;
   let triggerLines: string[] = [];
   let classRec: ClassRecord | null = null;
+  let expiresAt = 0;
   const tr = p.trigger;
   if (!tr?.rules.length || classifierModeOf(rt, tr) !== "on") {
     const note = "Waiting for decision maker rules in on mode";
@@ -2162,6 +2166,7 @@ async function checkProbeOnce(
     return { status: "held", note };
   }
   const revision = decisionRevision(rt, slug, p, r.title, tr);
+  const decisionStartedAt = Date.now();
   {
     if (classifying.has(p.id)) {
       await save();
@@ -2291,6 +2296,7 @@ async function checkProbeOnce(
       else await save(true);
       return { status: "held", note };
     } else if (c.state === "decided") {
+      expiresAt = decisionStartedAt + DECISION_TTL_MS - (now - c.decisionAt);
       deferredUntil = c.retryAt;
       if (!deferredUntil) p.classWait = null;
       const approved = new Set(c.runKeys);
@@ -2463,7 +2469,7 @@ async function checkProbeOnce(
   ].join("\n");
   let pendingSet = false;
   const fired: { task: string | null } = { task: null };
-  const approval = { key: classRec.k, revision, events: toFire.map(queueKey) };
+  const approval = { key: classRec.k, revision, events: toFire.map(queueKey), expiresAt };
   currentApprovals.set(p, approval);
   const res = await fireRoutine(rt, slug, r.id, {
     cause: "probe",

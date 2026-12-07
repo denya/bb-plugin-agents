@@ -435,3 +435,10 @@ Decisions uses the OpenAI key. Grant only the intended sources with
 message text to that vendor. A probe cannot use a second vendor as a fallback
 without its own grant. An unavailable decision maker leaves a visible reason.
 The BB hidden-thread backend waits for a contained session.
+
+Use `bb agents probe history <slug> <routine> --source 1` from the owner's
+terminal to inspect the retained metadata of the first configured connection.
+Use `--before <sequence>` or `--after <sequence>` to page through 25 events at
+a time. The command never fetches messages or advances the subscription.
+Telegram sources can use `chats: { privateOnly: true }` to discover direct
+chats or keep an `exclude` list in the agent's folder.

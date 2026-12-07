@@ -184,6 +184,46 @@ function emptyJournal(): Journal {
 
 type ReplayProof = z.infer<typeof replayProof>;
 
+/** Read the retained connection journal without polling or touching a subscription. */
+export async function probeHistory(
+  rt: Runtime,
+  source: ProbeSource,
+  mailbox: GmailConnection | undefined,
+  edge: { before?: number; after?: number },
+) {
+  const identity = await connection(source);
+  if (source.kind === "gmail" && !mailbox?.confirmed)
+    throw new Error("The Gmail mailbox must be confirmed.");
+  const key =
+    source.kind === "gmail" && mailbox ? mailboxId(identity, mailbox.mailbox) : sha256(identity);
+  if (source.kind === "gmail" && key !== mailbox?.id)
+    throw new Error("The Gmail connection has changed.");
+  const stored = await rt.store.readProbeReader(key);
+  const snapshot = stored === null ? emptyJournal() : journal.parse(stored);
+  const pageSize = 25;
+  const selected = snapshot.events.filter(
+    ({ seq }) =>
+      (edge.before === undefined || seq < edge.before) &&
+      (edge.after === undefined || seq > edge.after),
+  );
+  const page = edge.after === undefined ? selected.slice(-pageSize) : selected.slice(0, pageSize);
+  return {
+    events: page.map(({ seq, id, key, v, own, enq, at }) => ({
+      seq,
+      id,
+      chat: key,
+      version: v,
+      outgoing: own === true,
+      receivedAt: enq,
+      messageAt: at,
+    })),
+    oldest: snapshot.events[0]?.seq ?? null,
+    newest: snapshot.events.at(-1)?.seq ?? null,
+    // The high water mark can be ahead of the oldest retained event after pruning.
+    highWater: snapshot.seq,
+  };
+}
+
 function editPosition(item: ProbeMessage): string | undefined {
   return item.v ? `${new Date(item.v).toISOString()}|${item.id.split("|").at(-1)}` : undefined;
 }
@@ -391,6 +431,15 @@ async function poll(
   }
   const cursor = { ...marks, ...prior.cursor };
   const editMark = { ...edits, ...prior.edits };
+  const dynamicChats = peers.filter(({ source }) => source.kind === "tg-archive" && source.chats);
+  const newChatSince = dynamicChats
+    .map(({ source, state }) =>
+      source.kind === "tg-archive" && source.chats && "privateOnly" in source.chats
+        ? state.since
+        : undefined,
+    )
+    .filter((value): value is string => !!value)
+    .sort()[0];
   const since = prior.at
     ? new Date(prior.at).toISOString()
     : peers
@@ -410,6 +459,7 @@ async function poll(
       coveredUntil: null,
       editMark,
       since,
+      ...(dynamicChats.length ? { newChatSince: newChatSince ?? new Date(now).toISOString() } : {}),
       ...(live ? { live } : {}),
     },
     now,
@@ -655,10 +705,11 @@ export async function readSharedSource(
     }))
     .filter((item) => {
       if (source.kind === "tg-archive" && source.chats && state.cursor[item.key] === undefined) {
+        const enrolledAt = state.since ?? state.lastReadAt;
         if (
-          !("exclude" in source.chats) ||
-          !state.lastReadAt ||
-          (item.at ?? 0) <= Date.parse(state.lastReadAt)
+          !("privateOnly" in source.chats) ||
+          !enrolledAt ||
+          (item.at ?? 0) <= Date.parse(enrolledAt)
         )
           return false;
       }
