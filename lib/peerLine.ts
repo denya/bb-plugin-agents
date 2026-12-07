@@ -90,9 +90,18 @@ export function cardResult(e: PublicEntry): { card: string; verdict: Verdict } |
     : null;
 }
 
+export function returnedResult(entry: PublicEntry): boolean {
+  return (
+    (entry.kind === "user" &&
+      entry.sender.kind === "agent" &&
+      entry.sender.returnOf?.kind === "result") ||
+    (entry.kind === "relay" && entry.result === true)
+  );
+}
+
 /**
  * Who wrote it to whom, for an entry that folds; null for one that stays open:
- * the user's own messages, the agent's replies to the user, task cards that
+ * the user's own messages, replies and results for the user, task cards that
  * need the user, and anything else that is not traffic between agents.
  */
 export function peerFold(
@@ -103,7 +112,7 @@ export function peerFold(
     const peer = e.answers ?? answered.get(e.id);
     return peer ? { from: "self", tag: "answer", title: null, peer } : null;
   }
-  if (isRequestReturn(e)) return null;
+  if (isRequestReturn(e) || returnedResult(e)) return null;
   if (e.kind === "relay")
     return { from: e.dir === "out" ? "self" : "peer", tag: null, title: e.title };
   if (e.kind === "user") {
