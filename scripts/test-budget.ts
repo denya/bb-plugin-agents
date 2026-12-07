@@ -19,7 +19,8 @@ const MAX_TEST_SECONDS = 1;
 
 // Smaller runners have fewer workers for the same full suite. Three cores
 // get 60 seconds; hosts with nine or more keep the 20-second budget.
-const timingScale = Math.max(1, 9 / Math.max(1, navigator.hardwareConcurrency));
+const workerCount = Math.min(9, Math.max(1, navigator.hardwareConcurrency));
+const timingScale = 9 / workerCount;
 
 // These suites exercise real Git subprocesses, or several full runtime and disk flows.
 const slowFiles: Record<string, number> = {
@@ -59,7 +60,7 @@ try {
       process.execPath,
       "test",
       "lib",
-      "--parallel",
+      `--parallel=${workerCount}`,
       "--only-failures",
       "--timings=scripts/test-timings.json",
       "--reporter=junit",
