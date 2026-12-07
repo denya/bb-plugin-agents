@@ -1298,6 +1298,7 @@ export interface RoutineAction {
   wake: boolean;
   /** true: each run gets the agent's own browser (Agent VM). Absent in routines saved before it. */
   computer?: boolean;
+  caseThreads?: boolean;
 }
 
 export type RoutinePause = "user" | "failures" | "expired" | "blocked";
@@ -1349,6 +1350,7 @@ export interface Routine {
    * Set only in the user's own message; any other thread stays refused.
    */
   threadSendTargets?: string[];
+  caseThreads?: Array<{ key: string; event: string; ticket: string; threadId?: string }>;
   pendingEdit?: {
     args: Record<string, unknown>;
     /** The routine's scopeHash when proposed: Apply refuses a stale proposal. */

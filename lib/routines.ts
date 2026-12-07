@@ -360,6 +360,7 @@ export interface SaveArgs {
   wake?: boolean | undefined;
   /** true: each run gets the agent's own browser (needs the Agent VM plugin). */
   computer?: boolean | undefined;
+  caseThreads?: boolean | undefined;
   confirmed?: boolean | undefined;
   /** Watch named chats without a model; a run starts only on a new message. null removes it. */
   probe?: ProbeArgs | null | undefined;
@@ -383,6 +384,8 @@ export function delegatedChangeRefusal(
   const d = r?.delegated;
   if (!r || !d) return "the user has not left changes of this routine to you";
   if (args.delegate !== undefined) return "only the user changes what is left to you";
+  if (args.caseThreads !== undefined && args.caseThreads !== !!r.action.caseThreads)
+    return "only the user can change whether this routine creates case threads";
   if (
     args.threadSendTargets !== undefined &&
     !sameTargets(args.threadSendTargets, r.threadSendTargets)
@@ -581,6 +584,8 @@ export async function saveRoutine(
   // agent's routines; `tainted` is that turn's.
   onBehalf?: { tainted: boolean },
 ): Promise<SaveResult> {
+  if (args.caseThreads !== undefined && (onBehalf?.tainted ?? isTainted(rt, slug)))
+    throw new Error("A tainted turn cannot change case thread creation.");
   if (!onBehalf && !routineAuthority(rt, slug)) {
     // AGT-205: a change the user left to the agent is saved as asked; the
     // delegation is the user's yes, so no preview waits for another one.
@@ -827,6 +832,7 @@ async function storeRoutine(
     report: args.report ?? "when-something",
     wake: args.wake ?? true,
     ...(args.computer ? { computer: true } : {}),
+    ...((args.caseThreads ?? existing?.action.caseThreads) ? { caseThreads: true } : {}),
   };
   const at = iso(now);
   const label = scrub(args.label.trim()).slice(0, 120);
@@ -1446,7 +1452,9 @@ async function routineBrief(
     // Owner 02.12 10:22: a run has the agent's full rights on a direct request; only
     // messages to people and deletes of the user's data still wait for the user's yes.
     "Authorised outside actions: none. You have the rights this agent has on the user's direct request: open sites, log in through the browser and 1Password, click, fill and submit forms, run scripts, use the agent's tools. Still never, without the user's yes: send a message to another person (chat, email, post, comment, invite, share), publish or make the user's data public, or delete the user's data: draft it in the result.",
-    "Do not create BB automations, routines or other threads.",
+    r.action.caseThreads
+      ? "Do not create BB automations or routines. For an event that identifies a verified case, use `bb agents routine case-thread <case-key> --source <number> --event <source-id>` to open or reuse its BB case thread. Use the same canonical case key across events and an exact event id listed for this run. No other threads may be created."
+      : "Do not create BB automations, routines or other threads.",
     ...[pluginTeamLine(rt.settings, slug, rt.store.get(slug)?.agent.accessFolder?.path)].filter(
       (l): l is string => !!l,
     ),
@@ -2361,6 +2369,8 @@ export async function proposeEdit(
 ): Promise<{ state: "proposed"; note: string }> {
   const r = rt.store.require(slug).routines.routines.find((x) => x.id === args.id);
   if (!r) throw new Error("No such routine. Call agents_routines for the list.");
+  if (args.caseThreads !== undefined && args.caseThreads !== !!r.action.caseThreads)
+    throw new Error("Case thread creation changes only in the user's own request.");
   if (
     args.threadSendTargets !== undefined &&
     !sameTargets(args.threadSendTargets, r.threadSendTargets)

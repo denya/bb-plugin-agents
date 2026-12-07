@@ -1617,6 +1617,12 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         .optional()
         .describe("when-something (default): a run that finds nothing leaves no card"),
       wake: z.boolean().optional().describe("default true: you get each result and act on it"),
+      caseThreads: z
+        .boolean()
+        .optional()
+        .describe(
+          "Allow a run started by an approved probe to create one private BB thread per verified case. Change only when the user requested it.",
+        ),
       computer: z
         .boolean()
         .optional()
