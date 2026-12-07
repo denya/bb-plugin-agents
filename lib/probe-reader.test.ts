@@ -6,6 +6,7 @@ import { pushInbox } from "./inbox.ts";
 import { BUYER_A, BUYER_B, tgArchive, waDb } from "./probe-fixtures.ts";
 import {
   confirmedGmailProfile,
+  probeHistory,
   type ReaderSubscription,
   readSharedSource,
 } from "./probe-reader.ts";
@@ -143,6 +144,34 @@ test("one Telegram archive scan feeds different chat subscriptions", async () =>
   );
   expect(scans).toBe(1);
   expect(results.map((result) => result.fresh.map(({ id }) => id))).toEqual([["100|1"], ["200|1"]]);
+});
+
+test("private Telegram history pages in either direction without polling or advancing the reader", async () => {
+  const { rt, root } = await fakeRuntime({});
+  const tg = await tgArchive(root);
+  tg.add(-100, 1, T0);
+  for (let id = 1; id <= 28; id += 1) tg.add(100, id, T0);
+  await tg.touch(T0);
+  const sub: ReaderSubscription = {
+    source: {
+      kind: "tg-archive",
+      path: tg.path,
+      chatIds: [],
+      chats: { privateOnly: true },
+      staleMinutes: 30,
+    },
+    state: { ...base(), cursor: { [`tg:${tg.path}:100`]: "0" } },
+  };
+  await readSharedSource(rt, sub, [sub], T0, { sql: sqliteJson, gws: noGws });
+  const latest = await probeHistory(rt, sub.source, undefined, {});
+  expect(latest.events[0]).toMatchObject({ seq: 4, id: "100|4" });
+  const older = await probeHistory(rt, sub.source, undefined, { before: 4 });
+  expect(older.events.map((item) => item.id)).toEqual(["100|1", "100|2", "100|3"]);
+  tg.add(100, 29, T0 + 5000);
+  const newer = await probeHistory(rt, sub.source, undefined, { after: 3 });
+  expect(newer).toEqual(latest);
+  expect(newer.highWater).toBe(28);
+  expect(sub.state.cursor).toEqual({ [`tg:${tg.path}:100`]: "0" });
 });
 
 test("Inbox journal restores source references without copying message text", async () => {

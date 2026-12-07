@@ -48,6 +48,7 @@ import {
 } from "./ops.ts";
 import { artifactsList, notesList, notesRemove, notesSave, starsList } from "./panel.ts";
 import { housePause, pauseReason, setAgentPause, setHousePause } from "./pause.ts";
+import { probeHistory } from "./probe-reader.ts";
 import {
   cachedProbes,
   cliPoke,
@@ -66,6 +67,7 @@ import {
   bindProbe,
   cliFire,
   cliToggle,
+  findRoutine,
   pluginThread,
   RoutineCliError,
   routineRows,
@@ -2147,6 +2149,60 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
           options.json,
           { ok: true, stopped: rt.settings.probesStopped, probes: rows },
           text,
+        );
+      },
+    }),
+    "probe history": cliCommand({
+      summary: "Read a connection's retained event metadata without polling it or moving a cursor",
+      positionals: [
+        { name: "slug", description: "Agent slug", required: true },
+        { name: "routine", description: "Routine id or title", required: true },
+      ],
+      options: {
+        source: { type: "string", description: "Source number in the probe, starting at 1" },
+        before: { type: "string", description: "Read older events before this sequence" },
+        after: { type: "string", description: "Read newer events after this sequence" },
+        json,
+      },
+      run: async ({ positionals, options }, ctx) => {
+        const refuse = () => {
+          throw new PluginCliError("Connection history is available only in the user's terminal.", {
+            code: "forbidden",
+          });
+        };
+        await refuseFromSpawnedThread(rt, ctx.threadId, refuse);
+        if (ctx.threadId && pluginThread(rt, ctx.threadId)) refuse();
+        const slug = needAgent(positionals.slug);
+        const routine = findRoutine(rt, slug, positionals.routine);
+        if (typeof routine === "string") throw new PluginCliError(routine, { code: "usage" });
+        const file = await loadProbes(rt, slug);
+        const probe = file.probes.find((p) => p.routineId === routine.id);
+        const index = Number(options.source ?? 1);
+        const source = probe?.sources[index - 1];
+        if (!source || !Number.isSafeInteger(index))
+          throw new PluginCliError("Choose a valid source number for this probe.", {
+            code: "usage",
+          });
+        const before = options.before === undefined ? undefined : Number(options.before);
+        const after = options.after === undefined ? undefined : Number(options.after);
+        if (
+          (before !== undefined && after !== undefined) ||
+          [before, after].some(
+            (edge) => edge !== undefined && (!Number.isSafeInteger(edge) || edge < 1),
+          )
+        )
+          throw new PluginCliError("Use one positive sequence with --before or --after.", {
+            code: "usage",
+          });
+        const history = await probeHistory(rt, source, probe?.gmailConnection, {
+          ...(before !== undefined ? { before } : {}),
+          ...(after !== undefined ? { after } : {}),
+        });
+        return out(
+          options.json,
+          history,
+          history.events.map((e) => `${e.seq}\t${e.id}\t${e.version}`).join("\n") ||
+            "No retained events in this range.",
         );
       },
     }),

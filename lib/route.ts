@@ -575,7 +575,8 @@ export async function threadSend(rt: Runtime, slug: string, args: SendArgs): Pro
   // AGT-262: a routine run's own wake passes its result into a thread on the
   // routine's send list; the plugin writes the text, the agent adds nothing.
   const forward = !turn && wakeRef ? routineSendTarget(rt, slug, threadId) : null;
-  const runResult = forward ? (routineWakeTask(rt, slug)?.result?.text ?? "").trim() : "";
+  const forwardWork = forward ? routineWakeTask(rt, slug) : null;
+  const runResult = (forwardWork?.result?.text ?? "").trim();
   if (forward && whyNot) return { refused: whyNot };
   if (forward && !runResult) return { refused: "This run has no result to pass on." };
   // The thread may have gone to another agent since the user listed it.
@@ -584,6 +585,16 @@ export async function threadSend(rt: Runtime, slug: string, args: SendArgs): Pro
     return {
       refused: `That thread now belongs to ${rt.store.get(forwardOwner)?.agent.name ?? "another agent"}; a routine does not write into it.`,
     };
+  if (
+    forward &&
+    record.tasks.tasks.some(
+      (t) =>
+        t.route?.forward?.work === forwardWork?.ref &&
+        t.route?.threadId === threadId &&
+        (isRoutedOpen(t) || t.route?.intentSeq != null),
+    )
+  )
+    return { refused: "A delivery already waits or has been attempted for this run and thread." };
 
   let messageHits: string[] = [];
   if (args.key && !args.confirmed && !forward) {
@@ -688,7 +699,10 @@ export async function threadSend(rt: Runtime, slug: string, args: SendArgs): Pro
     await rt.store.saveAgent(slug);
   }
 
-  const footer = routedFooter(agent.name);
+  const ref = newTaskRef();
+  const footer = forward
+    ? `${routedFooter(agent.name)}\nDelivery reference: ${ref}`
+    : routedFooter(agent.name);
   const header = forward
     ? routineForwardHeader(agent.name, forward.title)
     : routedHeader(agent.name, d.rule, d.key);
@@ -700,7 +714,7 @@ export async function threadSend(rt: Runtime, slug: string, args: SendArgs): Pro
   }
   const title = scrub(thread.title ?? thread.titleFallback ?? "Thread") || "Thread";
   const task: Task = {
-    ref: newTaskRef(),
+    ref,
     title,
     kind: "other",
     state: "queued",
@@ -750,6 +764,9 @@ export async function threadSend(rt: Runtime, slug: string, args: SendArgs): Pro
       requestId: null,
       turnId: null,
       teach: d.teach,
+      ...(forward && forwardWork
+        ? { forward: { routine: forward.id, revision: forward.rev, work: forwardWork.ref } }
+        : {}),
     },
   };
   // The send check, before anything is saved or sent.
@@ -802,7 +819,11 @@ export async function threadSend(rt: Runtime, slug: string, args: SendArgs): Pro
   if (task.state === "failed")
     return { refused: task.result?.text ?? "The message could not be sent." };
   return {
-    state: task.route?.queuedMessageId ? "queued" : "sent",
+    state: task.route?.queuedMessageId
+      ? "queued"
+      : task.route?.forward && task.route.deliverySeq === null
+        ? "held"
+        : "sent",
     ...(note ? { note } : {}),
   };
 }
@@ -810,18 +831,21 @@ export async function threadSend(rt: Runtime, slug: string, args: SendArgs): Pro
 /** Sends a routed message. Inside the agent queue. */
 export async function deliver(rt: Runtime, slug: string, task: Task): Promise<void> {
   const r = task.route as NonNullable<Task["route"]>;
+  if (r.forward && r.intentSeq !== null) return;
   const record = rt.store.require(slug);
   const fd = record.agent.frontDesk;
+  const intentSeq = (await rt.newestSeq(r.threadId)) ?? 0;
+  const targetProblem = r.rule === "routine" ? await forwardProblem(rt, slug, r) : null;
   // The circle may have changed during the check or while the message was held.
   const circleBlocked =
     rt.settings.circlesMode === "enforce" &&
     r.rule !== "ask" &&
     r.check?.result !== "override" &&
     outsideThreadCircle(rt, slug, r.threadId);
-  if (!r.check || r.check.result === "fail" || circleBlocked) {
-    const text = circleBlocked
-      ? THREAD_OUTSIDE_CIRCLE
-      : "Not sent: the send check did not pass it.";
+  if (!r.check || r.check.result === "fail" || circleBlocked || targetProblem) {
+    const text =
+      targetProblem ??
+      (circleBlocked ? THREAD_OUTSIDE_CIRCLE : "Not sent: the send check did not pass it.");
     failRouted(task, text);
     await rt.store.saveTasks(slug);
     await rt.taskEntry(slug, task, "failed", `${task.ref}:route:unchecked`, {
@@ -832,7 +856,22 @@ export async function deliver(rt: Runtime, slug: string, task: Task): Promise<vo
     return;
   }
   r.held = false;
-  r.intentSeq = (await rt.newestSeq(r.threadId)) ?? 0;
+  r.intentSeq = intentSeq;
+  if (r.forward) {
+    await rt.store.saveTasks(slug);
+    const changed = forwardConfigurationProblem(rt, slug, r);
+    if (changed) {
+      r.intentSeq = null;
+      failRouted(task, changed);
+      await rt.store.saveTasks(slug);
+      await rt.taskEntry(slug, task, "failed", `${task.ref}:route:changed`, {
+        text: changed,
+        link: { threadId: r.threadId, title: r.title },
+      });
+      rt.signal(slug, "task");
+      return;
+    }
+  }
   try {
     const res = await rt.sdk.threads.send({
       threadId: r.threadId,
@@ -857,6 +896,17 @@ export async function deliver(rt: Runtime, slug: string, task: Task): Promise<vo
       link: { threadId: r.threadId, title: r.title },
     });
   } catch (err) {
+    if (r.forward) {
+      // The transport can fail after accepting the message. Keep the intent for
+      // the target's event receipt and never send a second copy automatically.
+      rt.bb.log.warn(`routine delivery acknowledgement missing: ${r.threadId}`);
+      await rt.taskEntry(slug, task, "queued", `${task.ref}:route:receipt`, {
+        text: "Delivery could not be confirmed. Waiting for the target thread's receipt.",
+        link: { threadId: r.threadId, title: r.title },
+      });
+      rt.signal(slug, "task");
+      return;
+    }
     const text = `Could not send it to the thread: ${scrub(errMessage(err)).slice(0, 300)}`;
     failRouted(task, text);
     await rt.store.saveTasks(slug);
@@ -866,6 +916,25 @@ export async function deliver(rt: Runtime, slug: string, task: Task): Promise<vo
     });
   }
   rt.signal(slug, "task");
+}
+
+async function forwardProblem(rt: Runtime, slug: string, route: NonNullable<Task["route"]>) {
+  const thread = await rt.sdk.threads.get({ threadId: route.threadId }).catch(() => null);
+  if (!thread) return "The delivery target no longer exists.";
+  return whyNotSendable(thread, pluginThreads(rt)) ?? forwardConfigurationProblem(rt, slug, route);
+}
+
+function forwardConfigurationProblem(rt: Runtime, slug: string, route: NonNullable<Task["route"]>) {
+  const config = route.forward;
+  const routine = rt.store.require(slug).routines.routines.find((r) => r.id === config?.routine);
+  if (
+    !routine ||
+    routine.rev !== config?.revision ||
+    routine.paused !== null ||
+    !routine.threadSendTargets?.includes(route.threadId)
+  )
+    return "The routine's confirmed delivery target has changed.";
+  return ownerProblem(rt, slug, route);
 }
 
 /**
@@ -932,7 +1001,7 @@ export async function sendAnyway(
     await rt.store.saveAgent(slug);
     throw new Error(task.result?.text ?? "It could not be sent.");
   }
-  return r.queuedMessageId ? "queued" : "sent";
+  return r.queuedMessageId ? "queued" : r.forward && r.deliverySeq === null ? "held" : "sent";
 }
 
 /**

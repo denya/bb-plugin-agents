@@ -47,6 +47,7 @@ import { type ProbeMessage, queueKey } from "./probe-queue.ts";
 const DAY_MS = 24 * 3_600_000;
 /** When a pending classifier failure becomes visible as unavailable. */
 export const CLASS_MAX_WAIT_MS = 30 * 60_000;
+export const DECISION_TTL_MS = 30 * 60_000;
 /** Backoff between classifier tries, minutes. */
 const RETRY_MIN = [1, 2, 4, 8, 15];
 const DECISIONS_MAX = 200;
@@ -139,6 +140,8 @@ export function decisionRevision(
       classifierModeOf(rt, trigger),
       classifierModelOf(rt, trigger),
       claudeOnly(rt, slug),
+      approvalMap(rt, trigger),
+      !!rt.classify,
       targets,
     ]),
   );
@@ -155,6 +158,7 @@ export type ClassOutcome =
       model: string;
       backend?: string;
       key: string;
+      decisionAt: number;
       probability?: number;
       inputTokens?: number;
       ms?: number;
@@ -431,19 +435,32 @@ export async function classifyBatch(
   let fallback = false;
   let eventToCallMs: number | undefined;
   let api: string | undefined;
+  let decisionAt = now;
   const groups = new Map<string, BatchItem[]>();
-  if (typed)
-    for (const item of items) {
-      const chat = item.key.split("#")[0] ?? item.key;
-      const group = groups.get(chat) ?? [];
-      group.push(item);
-      groups.set(chat, group);
-    }
-  const parts = typed && !durable ? [...groups.values()].flatMap(splitBatch) : splitBatch(items);
+  for (const item of items) {
+    const key = item.key.slice(0, item.key.lastIndexOf("#"));
+    const source = sourceOfKey(p, key);
+    const isolated =
+      (typed && !durable) ||
+      (source?.kind === "tg-archive" && source.chats && "privateOnly" in source.chats);
+    const groupKey = isolated ? key : "";
+    const group = groups.get(groupKey) ?? [];
+    group.push(item);
+    groups.set(groupKey, group);
+  }
+  const parts = [...groups.values()].flatMap(splitBatch);
   partsLoop: for (const part of parts) {
     if (typed) {
       const partKey = durable ? `${key}:part:${sha256(JSON.stringify(part))}` : null;
-      const previous = partKey ? p.decisions?.find((d) => d.k === partKey) : undefined;
+      const previous = partKey
+        ? p.decisions?.find(
+            (d) =>
+              d.k === partKey &&
+              d.mode === "on" &&
+              Date.parse(d.at) + DECISION_TTL_MS > now &&
+              targets.some((target) => target.backend === d.backend && target.model === d.model),
+          )
+        : undefined;
       if (previous) {
         model = previous.model ?? model;
         api = previous.backend ?? api;
@@ -453,6 +470,7 @@ export async function classifyBatch(
         fallback ||= previous.fallback ?? false;
         why.push(previous.why ?? "");
         if (previous.d === "run") {
+          decisionAt = Math.min(decisionAt, Date.parse(previous.at));
           runKeys.push(...part.map((item) => item.key));
           runs.push({
             decision: "run",
@@ -629,6 +647,7 @@ export async function classifyBatch(
     model,
     ...(api ? { backend: api } : {}),
     key,
+    decisionAt,
     ...(probability !== undefined ? { probability, inputTokens, ms, fallback } : {}),
     ...(eventToCallMs !== undefined ? { eventToCallMs } : {}),
   };

@@ -34,7 +34,7 @@ const listPath = z
   .regex(/^lists\/[A-Za-z0-9][A-Za-z0-9._-]*\.txt$/);
 export const tgChatSelectionZ = z.union([
   z.strictObject({ list: listPath }),
-  z.strictObject({ exclude: listPath, privateOnly: z.literal(true) }),
+  z.strictObject({ exclude: listPath.optional(), privateOnly: z.literal(true) }),
 ]);
 export type TgChatSelection = z.infer<typeof tgChatSelectionZ>;
 
@@ -416,15 +416,8 @@ async function readWa(
 const MAX_LIST_IDS = 200;
 const MAX_LIST_BYTES = 128 * 1024;
 
-async function resolveTgSelection(
-  file: string,
-  config: TgChatSelection,
-  agentDir: string | undefined,
-  sql: SqlRunner,
-): Promise<NonNullable<SourceRead["selection"]>> {
+async function readTgList(relative: string, agentDir: string | undefined): Promise<string[]> {
   if (!agentDir) throw new Error("Telegram chat lists need the agent's folder");
-  const parsed = tgChatSelectionZ.parse(config);
-  const relative = "list" in parsed ? parsed.list : parsed.exclude;
   const root = await realpath(agentDir);
   const path = await realpath(join(root, relative));
   if (!path.startsWith(`${join(root, "lists")}${sep}`))
@@ -440,11 +433,22 @@ async function resolveTgSelection(
     await handle.close();
   }
   if (length > MAX_LIST_BYTES) throw new Error("Telegram chat list exceeds 128 KiB");
-  const lines = bytes
+  return bytes
     .toString("utf8", 0, length)
     .split(/\r?\n/)
     .map((line) => line.split("#", 1)[0]?.trim() ?? "")
     .filter(Boolean);
+}
+
+async function resolveTgSelection(
+  file: string,
+  config: TgChatSelection,
+  agentDir: string | undefined,
+  sql: SqlRunner,
+): Promise<NonNullable<SourceRead["selection"]>> {
+  const parsed = tgChatSelectionZ.parse(config);
+  const relative = "list" in parsed ? parsed.list : parsed.exclude;
+  const lines = relative ? await readTgList(relative, agentDir) : [];
   const bad = lines.filter((line) => !CHAT_ID.test(line)).length;
   const ids = [...new Set(lines.filter((line) => CHAT_ID.test(line)))];
   const wanted = ids.slice(0, MAX_LIST_IDS);
@@ -453,7 +457,7 @@ async function resolveTgSelection(
   if (ids.length > MAX_LIST_IDS)
     issues.push(`list over cap: ${MAX_LIST_IDS} of ${ids.length} read`);
   // In exclusion mode a truncated list could admit a chat that was excluded.
-  if ("exclude" in parsed && wanted.length < ids.length)
+  if ("privateOnly" in parsed && wanted.length < ids.length)
     return { chats: [], note: `${issues.join(", ")}; private chats held`, stale: true };
   const existing = new Set(
     wanted.length
@@ -521,11 +525,11 @@ async function readTg(
   const watch = chatIds.map((id) => {
     const key = chatKey(s, id);
     const mark = st.cursor[key];
-    const since = s.chats && "exclude" in s.chats ? st.lastReadAt : undefined;
+    const since = s.chats && "privateOnly" in s.chats ? st.lastReadAt : undefined;
     return `(${id},${mark !== undefined ? markOf(st.cursor, key) : s.chats && !since ? "NULL" : "0"},${since && mark === undefined ? q(since) : "NULL"})`;
   });
   const sqlWatch = `WITH watch(c, mark, since) AS (VALUES ${watch.join(",")})`;
-  const joined = `FROM watch JOIN messages ON messages.chat_id = watch.c${s.chats && "exclude" in s.chats ? " AND messages.chat_type = 'dm'" : ""}`;
+  const joined = `FROM watch JOIN messages ON messages.chat_id = watch.c${s.chats && "privateOnly" in s.chats ? " AND messages.chat_type = 'dm'" : ""}`;
   const fresh =
     "message_id > mark AND (since IS NULL OR julianday(message_date) > julianday(since))";
   const rows = await sql(
@@ -566,25 +570,39 @@ async function readTg(
   if (st.editMark) {
     out.editMax = {};
     const pending = new Map(out.fresh.map((item) => [item.id, item]));
+    const watchEdits = chatIds.map((chat) => {
+      const [after, id = "0"] = st.editMark?.[chatKey(s, chat)]?.split("|") ?? [];
+      return `(${chat},${after ? `julianday(${q(after)})` : "NULL"},${MARK.test(id) ? id : "0"})`;
+    });
+    const rows = await sql(
+      file,
+      `WITH watch(c, after, id) AS (VALUES ${watchEdits.join(",")}), ranked AS (
+        SELECT watch.c, CAST(message_id AS TEXT) AS r, edit_date AS d, coalesce(is_outgoing, 0) AS o,
+          CASE WHEN watch.after IS NULL THEN 1 ELSE ${MAX_ROWS} END AS cap,
+          row_number() OVER (PARTITION BY watch.c ORDER BY
+            CASE WHEN watch.after IS NULL THEN julianday(edit_date) END DESC,
+            CASE WHEN watch.after IS NULL THEN message_id END DESC,
+            julianday(edit_date), message_id) AS n
+        FROM watch JOIN messages ON messages.chat_id = watch.c
+        WHERE edit_date IS NOT NULL${s.includeOwner ? "" : " AND coalesce(is_outgoing, 0) = 0"}
+          AND (watch.after IS NULL OR julianday(edit_date) > watch.after
+            OR (julianday(edit_date) = watch.after AND message_id > watch.id))
+      ) SELECT CAST(c AS TEXT) AS c, r, d, o FROM ranked WHERE n <= cap ORDER BY c, n`,
+    ).catch((error: unknown) => {
+      if (error instanceof Error && /no such column: .*edit_date/i.test(error.message)) return [];
+      throw error;
+    });
+    const byChat = new Map<string, typeof rows>();
+    for (const row of rows) {
+      const chat = String(row.c);
+      const edits = byChat.get(chat) ?? [];
+      edits.push(row);
+      byChat.set(chat, edits);
+    }
     for (const chat of chatIds) {
       const key = chatKey(s, chat);
-      const [after, afterId = "0"] = st.editMark[key]?.split("|") ?? [];
-      const incoming = s.includeOwner ? "" : " AND coalesce(is_outgoing, 0) = 0";
-      const condition = `chat_id = ${chat} AND edit_date IS NOT NULL${incoming}`;
-      const time = after && `julianday(${q(after)})`;
-      const edits = await sql(
-        file,
-        time
-          ? `SELECT CAST(message_id AS TEXT) AS r, edit_date AS d, coalesce(is_outgoing, 0) AS o FROM messages
-             WHERE ${condition} AND (julianday(edit_date) > ${time}
-               OR (julianday(edit_date) = ${time} AND message_id > ${Number(afterId)}))
-             ORDER BY julianday(edit_date), message_id LIMIT ${MAX_ROWS}`
-          : `SELECT CAST(message_id AS TEXT) AS r, edit_date AS d FROM messages WHERE ${condition}
-             ORDER BY julianday(edit_date) DESC, message_id DESC LIMIT 1`,
-      ).catch((error: unknown) => {
-        if (error instanceof Error && /no such column: .*edit_date/i.test(error.message)) return [];
-        throw error;
-      });
+      const after = st.editMark[key];
+      const edits = byChat.get(chat) ?? [];
       if (!after && !edits.length) out.editMax[key] = new Date(0).toISOString();
       for (const row of edits) {
         const d = String(row.d ?? "");
@@ -1082,19 +1100,27 @@ export async function readTgTexts(
   const out: SourceText[] = [];
   for (const part of chunks(pairs, TEXT_CHUNK)) {
     const where = part.map(([c, m]) => `(chat_id = ${c} AND message_id = ${m})`).join(" OR ");
-    const rows = await sql(
-      file,
-      `SELECT chat_id, message_id, chat_title, sender_name, message_date, coalesce(is_outgoing, 0) AS o, substr(coalesce(message_text, ''), 1, ${TEXT_MAX}) AS t FROM messages WHERE ${where}`,
+    const select = `SELECT chat_id, message_id, chat_title, sender_name, message_date, coalesce(is_outgoing, 0) AS o, substr(coalesce(message_text, ''), 1, ${TEXT_MAX}) AS t`;
+    const rows = await sql(file, `${select}, media_type FROM messages WHERE ${where}`).catch(
+      (error: unknown) => {
+        if (error instanceof Error && /no such column: .*media_type/i.test(error.message))
+          return sql(file, `${select} FROM messages WHERE ${where}`);
+        throw error;
+      },
     );
-    for (const r of rows)
+    for (const r of rows) {
+      const media = String(r.media_type ?? "");
+      const prefix =
+        /^[\w-]{1,32}$/.test(media) && media !== "none" ? `[attachment: ${media}] ` : "";
       out.push({
         id: `${r.chat_id}|${r.message_id}`,
         chat: String(r.chat_title ?? ""),
         from: String(r.sender_name ?? ""),
         at: String(r.message_date ?? ""),
-        text: String(r.t ?? ""),
+        text: prefix + String(r.t ?? ""),
         out: Number(r.o ?? 0) === 1,
       });
+    }
   }
   return out;
 }

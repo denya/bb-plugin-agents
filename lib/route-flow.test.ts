@@ -31,7 +31,7 @@ interface Row {
   data: Record<string, unknown>;
 }
 
-async function setup(opts: { busy?: boolean } = {}) {
+async function setup(opts: { busy?: boolean; loseReceipt?: boolean } = {}) {
   let sends = 0;
   const calls: Array<{ method: string; args: Record<string, unknown> }> = [];
   const rows: Row[] = [];
@@ -82,6 +82,7 @@ async function setup(opts: { busy?: boolean } = {}) {
           input: [{ type: "text", text: `[bb message from thread:thr_fd]\n\n${text}` }],
         },
       });
+      if (opts.loseReceipt) throw new Error("transport timeout after delivery");
       return { delivery: "sent", messageSequence: seq };
     },
     events: {
@@ -400,9 +401,9 @@ test("a user's reply to a routine report sends into their thread; a routine wake
 
 // AGT-262: a routine's own send list. Only its own run, only the listed thread;
 // the send check still reads the message; everything else as before.
-async function routineWithTargets(targets?: string[]) {
+async function routineWithTargets(targets?: string[], opts?: Parameters<typeof setup>[0]) {
   const { saveRoutine } = await import("./routines.ts");
-  const env = await setup();
+  const env = await setup(opts);
   const record = env.rt.store.require("s");
   const out = await saveRoutine(env.rt, "s", {
     title: "Buyers",
@@ -478,7 +479,35 @@ test("AGT-352: a probe wake forwards its stored result to a listed thread withou
   expect(input[0]?.text).toContain(run.result?.text ?? "");
   expect(input[0]?.text).not.toContain("Go on with this work");
   expect(routedTask(rt)[0]?.wake).toBe(false);
+  expect(await threadSend(rt, "s", args)).toHaveProperty("refused");
+  expect(calls.filter((c) => c.method === "threads.send")).toHaveLength(1);
   expect(calls.some((c) => c.method === "threads.spawn")).toBe(false);
+});
+
+test("a routine forward holds its old generation when the target changes during the send check", async () => {
+  const { rt, calls, routine } = await routineWithTargets([FOREIGN]);
+  rt.verifier = async () => {
+    routine.rev += 1;
+    return { verdict: { ok: true }, model: "fake/check", ms: 1 };
+  };
+  expect(await threadSend(rt, "s", { source: `src:thread:${FOREIGN}` })).toMatchObject({
+    refused: expect.stringContaining("delivery target has changed"),
+  });
+  expect(calls.some((c) => c.method === "threads.send")).toBe(false);
+});
+
+test("a forward with a lost transport acknowledgement recovers by its exact target receipt", async () => {
+  const { rt, calls, turn } = await routineWithTargets([FOREIGN], { loseReceipt: true });
+  rt.verifier = async () => ({ verdict: { ok: true }, model: "fake/check", ms: 1 });
+  expect(await threadSend(rt, "s", { source: `src:thread:${FOREIGN}` })).toEqual({ state: "held" });
+  const [task] = routedTask(rt);
+  if (!task) throw new Error("Missing delivery intent");
+  await deliver(rt, "s", task);
+  expect(calls.filter((c) => c.method === "threads.send")).toHaveLength(1);
+  turn("tr_receipt", "completed", "Received.");
+  await trackRoute(rt, "s", task);
+  expect(task.route?.requestSeq).toBe(1);
+  expect(task.state).toBe("done");
 });
 
 test("AGT-262 (a'): a stopped send check still stops a routine's forward", async () => {
