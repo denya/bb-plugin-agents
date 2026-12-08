@@ -675,3 +675,13 @@ test("AGT-262 Lead's cases: own matter thread yes; another agent's thread or a m
     }),
   ).rejects.toThrow(/belongs to O/);
 });
+
+test("routine forward fails immediately on deterministic 4xx send error instead of staying held (P1-6)", async () => {
+  const { rt } = await routineWithTargets([FOREIGN]);
+  rt.sdk.threads.send = (async () => {
+    throw Object.assign(new Error("Thread archived"), { status: 404 });
+  }) as typeof rt.sdk.threads.send;
+  const out = await threadSend(rt, "s", { source: `src:thread:${FOREIGN}` });
+  expect(out).toMatchObject({ refused: expect.stringContaining("Thread archived") });
+  expect(routedTask(rt).at(-1)?.state).toBe("failed");
+});

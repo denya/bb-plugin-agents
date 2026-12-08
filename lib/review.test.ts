@@ -5,7 +5,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fakeRuntime } from "./fakes.ts";
 import { newAgentJson, Store } from "./store.ts";
-import { grantedItems, startTask } from "./tasks.ts";
+import { grantedItems } from "./tasks.ts";
 
 test("a clearContext with an unknown outcome is recovered from the context_clear event", async () => {
   let cleared = false;

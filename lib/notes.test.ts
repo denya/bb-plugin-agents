@@ -1,8 +1,16 @@
 import { expect, test } from "bun:test";
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { defineCli } from "@get-bb/plugin-sdk";
+import { scanText } from "../scripts/privacy-guard.ts";
+import { moreCommands } from "./cliMore.ts";
+import { fakeRuntime } from "./fakes.ts";
 import { noteItem } from "./hindsight.ts";
-import { addNote, alignSync, replaceNote } from "./notes.ts";
+import { addNote, alignSync, renderNotes, replaceNote } from "./notes.ts";
 import { refusedKind, sensitiveKind } from "./sensitive.ts";
-import type { Note } from "./types.ts";
+import { newAgentJson, Store } from "./store.ts";
+import type { Note, NotesJson } from "./types.ts";
 
 // Made-up examples, here and below.
 const ADDRESS_AND_HEALTH = [
@@ -122,4 +130,69 @@ test("a note already in shared memory, edited to an address or a health fact, st
     // Not pending: the sender takes only pending notes, so the new text never leaves.
     if (b.ok) expect(b.note.sync.state, was).toBe("local-only");
   }
+});
+
+test("sensitive patterns; links, UUIDs and long file names are fine", () => {
+  for (const bad of [
+    "IBAN ES9121000418450200051332",
+    "карта 4111 1111 1111 1111",
+    "4111111111111111",
+    "NIE X1234567L",
+    "паспорт AB1234567",
+    "пароль: hunter2",
+    "sk-abcdefghijklmnopqrstuvwxyz0123",
+    "ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+    "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abc",
+    "key Ab3dEf6hIj9kLm2nOp5qRs8tUv1wXy4zA7bC0dE",
+  ]) {
+    expect(sensitiveKind(bad), bad).not.toBeNull();
+    expect(refusedKind(bad), bad).not.toBeNull();
+  }
+  for (const ok of [
+    "id 123e4567-e89b-12d3-a456-426614174000",
+    "см. https://www.notion.so/Clients-Ab3dEf6hIj9kLm2nOp5qRs8tUv1wXy4z?pvs=4",
+    "файл weekly-report-for-the-accountant-november-2026-final.md",
+    "Показывать таблицу «было → станет» перед правками в бюджете.",
+  ]) {
+    expect(sensitiveKind(ok), ok).toBeNull();
+    expect(refusedKind(ok), ok).toBeNull();
+  }
+});
+
+test("bb agents set --health-notes is an unknown option now", async () => {
+  const { rt } = await fakeRuntime({});
+  const cli = defineCli({ name: "agents", summary: "t", commands: moreCommands(rt, (s) => s) });
+  const out = await cli.run(["set", "s", "--health-notes", "on"], {
+    signal: new AbortController().signal,
+  });
+  expect(out.exitCode).not.toBe(0);
+  expect(`${out.stdout ?? ""}${out.stderr ?? ""}`).toMatch(/health-notes/);
+});
+
+test("an agent.json that still carries healthNotes: true loads", async () => {
+  const root = await mkdtemp(join(tmpdir(), "agents-hn-"));
+  const first = new Store(root);
+  await first.loadAll();
+  await first.create({ ...newAgentJson({ slug: "h", name: "H" }), healthNotes: true }, "");
+  const again = new Store(root);
+  await again.loadAll();
+  expect(again.get("h")?.agent.name).toBe("H");
+});
+
+test("AGT-230: a note from another agent is marked in the seed; own and user notes are not", () => {
+  const file = { notes: [] } as unknown as NotesJson;
+  const a = addNote(file, { text: "Always answer in Spanish.", by: "agent", from: "lead" }, false);
+  const b = addNote(file, { text: "Keep it short.", by: "user" }, false);
+  expect(a.ok && b.ok).toBe(true);
+  if (!a.ok || !b.ok) return;
+  const seed = renderNotes([a.note, b.note]);
+  expect(seed).toContain("(written by the agent «lead», not the user) Always answer in Spanish.");
+  expect(seed).toMatch(/· Keep it short\.$/m);
+});
+
+test("P0 kept 2: a private value or a secret in a public file is caught by the privacy guard", () => {
+  expect(scanText("a.md", "call Jane Q. Example", ["Jane Q. Example"], [])).toEqual([
+    "a.md: a private value (15 chars)",
+  ]);
+  expect(scanText("c.md", "nothing private here", ["Jane Q. Example"], [])).toEqual([]);
 });

@@ -57,7 +57,7 @@ async function world() {
         historyFor: null,
         tasksHash: null,
       });
-      if (!entry || entry.kind !== "user") throw new Error("Cannot save fake ping");
+      if (entry?.kind !== "user") throw new Error("Cannot save fake ping");
       return entry;
     };
   };

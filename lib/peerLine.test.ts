@@ -1,6 +1,7 @@
 // Folded messages between agents: which entries fold and their one-line summary.
 
 import { expect, test } from "bun:test";
+import { resolveLineHeight } from "../ui/resultPreview.ts";
 import {
   answeredAsks,
   cardResult,
@@ -39,7 +40,7 @@ test("the user's own messages and the agent's replies stay open", () => {
   ).toBeNull();
 });
 
-test("asks, answers, results, thread and CLI messages fold", () => {
+test("asks, answers, thread and CLI messages fold while results use the result preview", () => {
   expect(peerFold(user({ kind: "agent", slug: "forge", exchange }))).toEqual({
     from: "peer",
     tag: "ask",
@@ -54,10 +55,10 @@ test("asks, answers, results, thread and CLI messages fold", () => {
         returnOf: { kind: "result", title: "Fix the build" },
       }),
     ),
-  ).toEqual({ from: "peer", tag: "result", title: "Fix the build" });
+  ).toBeNull();
   expect(peerFold(user({ kind: "agent-thread", threadId: "thr_x" }))?.from).toBe("peer");
   expect(peerFold(user({ kind: "cli" }))?.from).toBe("peer");
-  const relay = (dir: "out" | "in"): PublicEntry => ({
+  const relay = (dir: "out" | "in"): Extract<PublicEntry, { kind: "relay" }> => ({
     id: "c_000003",
     ts: "",
     kind: "relay",
@@ -69,6 +70,7 @@ test("asks, answers, results, thread and CLI messages fold", () => {
   });
   expect(peerFold(relay("out"))?.from).toBe("self");
   expect(peerFold(relay("in"))?.from).toBe("peer");
+  expect(peerFold({ ...relay("in"), result: true })).toBeNull();
 });
 
 test("routed results stay open (AGT-257); a failed routed send folds", () => {
@@ -228,4 +230,10 @@ test("card pings expose their card and outcome without the comment pointer", () 
   expect(cardResult(answer)).toEqual({ card: "AGT-393", verdict: "info" });
   expect(cardResult({ ...entry, text: "Исправил три ошибки." } as PublicEntry)).toBeNull();
   expect(cardResult({ ...user({ kind: "user" }), text: ping } as PublicEntry)).toBeNull();
+});
+
+test("resolveLineHeight handles CSS normal and invalid values without NaN (P2-3)", () => {
+  expect(resolveLineHeight("21px", "14px")).toBe(21);
+  expect(resolveLineHeight("normal", "14px")).toBeCloseTo(19.6);
+  expect(resolveLineHeight("normal", "auto")).toBe(20);
 });

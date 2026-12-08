@@ -30,7 +30,6 @@ import {
   requesterOfTurn,
   superDelegateOfTurn,
   superDelegatesOf,
-  userQuotedForNote,
   userSayOfTurn,
   userSourceOfTurn,
 } from "./delegate.ts";

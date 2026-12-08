@@ -216,9 +216,8 @@ function writeNote(rt: Runtime, slug: string, text: string): void {
 }
 
 /**
- * AGT-331 v3.1 (D-030): recipes of tools (AGT-332): the hosts, dirs and mach services a
- * named tool needs. A wake may add an entry only when it is in the recipe of a tool the
- * user already named for this agent. Empty until AGT-332 ships the recipes.
+ * AGT-331 v3.1 (D-030): tool-access recipes kept empty here (CLI tool recipes
+ * live in lib/cliRecipes.ts; access gating tests import ACCESS_RECIPES).
  */
 export const ACCESS_RECIPES: Record<
   string,

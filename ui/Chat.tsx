@@ -19,6 +19,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -71,6 +72,7 @@ import {
   isRequestReturn,
   peerFold,
   peerSummary,
+  returnedResult,
   withoutBbPrefix,
 } from "../lib/peerLine.ts";
 import { chatLang, groupStacks, type StackItem, stackOpen } from "../lib/peerStack.ts";
@@ -117,6 +119,7 @@ import {
   useBackgroundOpen,
   useScrollRequest,
 } from "./panelState.ts";
+import { measureResultCut } from "./resultPreview.ts";
 import {
   AGENT_TAB,
   errorText,
@@ -615,15 +618,6 @@ function FilesLine({
   );
 }
 
-function returnedResult(entry: PublicEntry): boolean {
-  return (
-    (entry.kind === "user" &&
-      entry.sender.kind === "agent" &&
-      entry.sender.returnOf?.kind === "result") ||
-    (entry.kind === "relay" && entry.result === true)
-  );
-}
-
 function workResult(entry: PublicEntry): boolean {
   return (
     returnedResult(entry) ||
@@ -640,39 +634,126 @@ function WorkResultText({
   entry: PublicEntry & { text: string; vis?: string[] };
 }) {
   const [expanded, setExpanded] = useState(false);
-  const returned = returnedResult(entry);
+  const [bottom, setBottom] = useState<number>();
+  const [prefix, setPrefix] = useState("");
+  const id = useId();
+  const content = useRef<HTMLDivElement>(null);
+  const toggle = useRef<HTMLButtonElement>(null);
+  const firstHidden = useRef<HTMLElement>(null);
   const { text, details } =
     entry.kind === "task" && entry.details
       ? { text: entry.text, details: entry.details }
       : splitResultDetails(entry.text);
-  const lines = text.split("\n");
-  const limit = returned ? 1 : 6;
-  const canExpand = returned || !!details || lines.length > limit;
+
+  useLayoutEffect(() => {
+    const body = content.current;
+    const list = body?.closest<HTMLElement>("[data-agents-chat-list]");
+    if (!body || !list) return;
+    let restore: (() => void) | undefined;
+    const measure = () => {
+      const cut = measureResultCut(body, list.clientHeight);
+      restore?.();
+      restore = undefined;
+      firstHidden.current = cut?.firstHidden ?? null;
+      setBottom(cut?.bottom);
+      setPrefix(expanded ? "" : (cut?.paragraph?.text ?? ""));
+      if (expanded || !cut) return;
+
+      // Inert keeps clipped links, controls and frames out of keyboard and AT navigation.
+      const hidden = cut.hidden.filter((node) => !node.inert);
+      for (const node of hidden) node.inert = true;
+      cut.paragraph?.node.setAttribute("aria-hidden", "true");
+      restore = () => {
+        for (const node of hidden) node.inert = false;
+        cut.paragraph?.node.removeAttribute("aria-hidden");
+      };
+    };
+    measure();
+    const resize = new ResizeObserver(measure);
+    resize.observe(list);
+    resize.observe(body);
+    const mutation = new MutationObserver(measure);
+    mutation.observe(body, { childList: true, characterData: true, subtree: true });
+    return () => {
+      resize.disconnect();
+      mutation.disconnect();
+      restore?.();
+    };
+  }, [expanded]);
+
+  const folded = bottom !== undefined;
+  const previewHeight = expanded ? undefined : bottom;
   return (
     <>
-      {!expanded && returned ? (
-        <p className="truncate">{plainText(lines[0] ?? "")}</p>
-      ) : (
-        <RichText
-          slug={slug}
-          text={expanded ? text : lines.slice(0, limit).join("\n")}
-          vis={entry.vis}
-        />
-      )}
-      {expanded && details ? (
-        <div className="mt-2 border-l border-border pl-2">
-          <RichText slug={slug} text={details} vis={undefined} />
-        </div>
-      ) : null}
-      {canExpand ? (
-        <button
-          type="button"
-          className="my-1 inline-flex min-h-7 items-center rounded px-2 text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground pointer-coarse:min-h-10"
-          aria-expanded={expanded}
-          aria-label={expanded ? "Show less of this result" : "More about this result"}
-          onClick={() => setExpanded(!expanded)}
+      <div id={id}>
+        <div
+          className={
+            previewHeight === undefined
+              ? undefined
+              : "flow-root overflow-clip [&_[inert]]:invisible"
+          }
+          style={
+            previewHeight === undefined
+              ? undefined
+              : {
+                  maxHeight: previewHeight,
+                  maskImage: "linear-gradient(#000 calc(100% - 28px), transparent)",
+                }
+          }
         >
-          {expanded ? "Show less" : "More"}
+          <div ref={content} className="flow-root">
+            <RichText slug={slug} text={text} vis={entry.vis} />
+          </div>
+        </div>
+        {prefix ? <span className="sr-only">{prefix}</span> : null}
+        {expanded && details ? (
+          <div className="mt-2 border-l border-border pl-2">
+            <RichText slug={slug} text={details} vis={undefined} />
+          </div>
+        ) : null}
+      </div>
+      {folded || details ? (
+        <button
+          ref={toggle}
+          type="button"
+          className="my-1 inline-flex min-h-11 min-w-11 items-center gap-1.5 rounded-md px-2 text-sm font-medium text-[#0369a1] hover:bg-state-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-current [html.dark_&]:text-[#7dd3fc] forced-colors:text-[LinkText]"
+          aria-expanded={expanded}
+          aria-controls={id}
+          onClick={(event) => {
+            const byKeyboard = event.detail === 0;
+            const reveal = firstHidden.current;
+            flushSync(() => setExpanded(!expanded));
+            if (!byKeyboard || !toggle.current) return;
+            if (expanded) {
+              toggle.current.focus();
+              toggle.current.scrollIntoView({ block: "nearest" });
+              return;
+            }
+            const list = toggle.current.closest("[data-agents-chat-list]");
+            if (
+              !list ||
+              toggle.current.getBoundingClientRect().bottom <= list.getBoundingClientRect().bottom
+            )
+              return;
+            const target = reveal ?? content.current?.parentElement?.nextElementSibling;
+            if (!(target instanceof HTMLElement)) return;
+            if (!target.hasAttribute("tabindex")) {
+              target.tabIndex = -1;
+              target.addEventListener("blur", () => target.removeAttribute("tabindex"), {
+                once: true,
+              });
+            }
+            target.focus({ preventScroll: true });
+          }}
+        >
+          <Icon name={expanded ? "ChevronUp" : "ChevronDown"} className="size-4" aria-hidden />
+          {folded
+            ? expanded
+              ? "Show less"
+              : "Show full result"
+            : expanded
+              ? "Hide details"
+              : "Show details"}
         </button>
       ) : null}
     </>
@@ -2894,7 +2975,7 @@ export function AgentChat({
                           label: "Not relevant",
                           onSelect: () =>
                             void act(async () => {
-                              const r = await rpc.call("tasks.notRelevant", {
+                              await rpc.call("tasks.notRelevant", {
                                 slug,
                                 task: e.task,
                               });
@@ -3135,6 +3216,7 @@ export function AgentChat({
           <div className="relative flex min-h-0 flex-1 flex-col">
             <div
               ref={scrollRef}
+              data-agents-chat-list
               onScroll={onListScroll}
               className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden"
             >

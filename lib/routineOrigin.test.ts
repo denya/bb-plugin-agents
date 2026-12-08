@@ -189,7 +189,7 @@ test("0.3.2 hop 2: an ask from a routine turn: turn origin routine, code start a
 });
 
 test("0.3.2: provenance stays on the task; workers plan in auto; the backstop refuses code places for routine lineage", async () => {
-  const { ROUTINE_CODE_BAN, routineOrigin } = await import("./exchange.ts");
+  const { routineOrigin } = await import("./exchange.ts");
   const { rt } = await fakeRuntime({});
   rt.settings.workerPermissionMode = "auto";
   const viaAsk = { exchange: { origin: "routine" }, where: { mode: "scratch" } } as unknown as Task;

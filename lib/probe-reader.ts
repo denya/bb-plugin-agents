@@ -184,6 +184,19 @@ function emptyJournal(): Journal {
 
 type ReplayProof = z.infer<typeof replayProof>;
 
+async function loadJournal(
+  rt: Runtime,
+  id: string,
+): Promise<{ snapshot: Journal; existed: boolean }> {
+  const stored = await rt.store.readProbeReader(id);
+  if (stored === null) return { snapshot: emptyJournal(), existed: false };
+  const parsed = journal.safeParse(stored);
+  if (parsed.success) return { snapshot: parsed.data, existed: true };
+  await rt.store.quarantineProbeReader(id).catch(() => null);
+  rt.bb.log.warn(`probe reader ${id}: quarantined invalid state`);
+  return { snapshot: emptyJournal(), existed: false };
+}
+
 /** Read the retained connection journal without polling or touching a subscription. */
 export async function probeHistory(
   rt: Runtime,
@@ -198,8 +211,7 @@ export async function probeHistory(
     source.kind === "gmail" && mailbox ? mailboxId(identity, mailbox.mailbox) : sha256(identity);
   if (source.kind === "gmail" && key !== mailbox?.id)
     throw new Error("The Gmail connection has changed.");
-  const stored = await rt.store.readProbeReader(key);
-  const snapshot = stored === null ? emptyJournal() : journal.parse(stored);
+  const { snapshot } = await loadJournal(rt, key);
   const pageSize = 25;
   const selected = snapshot.events.filter(
     ({ seq }) =>
@@ -396,8 +408,7 @@ async function poll(
         "Gmail account changed. Rebind this source and approve decision maker access.",
       );
   }
-  const saved = await rt.store.readProbeReader(id);
-  const prior = saved === null ? emptyJournal() : journal.parse(saved);
+  const { snapshot: prior, existed } = await loadJournal(rt, id);
   const marks: Record<string, string> = {};
   const edits: Record<string, string> = {};
   const lists = await Promise.all(
@@ -478,12 +489,12 @@ async function poll(
     origins: { ...prior.origins },
     editOrigins: { ...prior.editOrigins },
   };
-  if (saved === null || Object.keys(prior.cursor).length) {
+  if (!existed || Object.keys(prior.cursor).length) {
     for (const chat of chatsOf(source)) {
       const key = chatKey(source, chat);
-      if (saved === null || prior.cursor[key] === undefined)
+      if (!existed || prior.cursor[key] === undefined)
         next.origins[key] ??= cursor[key] ?? read.max[key] ?? "0";
-      if (saved === null || prior.edits[key] === undefined)
+      if (!existed || prior.edits[key] === undefined)
         if (editMark[key] ?? read.editMax?.[key])
           next.editOrigins[key] ??= (editMark[key] ?? read.editMax?.[key])!;
     }

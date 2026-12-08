@@ -7,7 +7,7 @@ import { fakeRuntime, startTurn, testSettings } from "./fakes.ts";
 import { gmailGateway } from "./gmail-gateway.ts";
 import { newClientKey } from "./ids.ts";
 import { readMetricsText } from "./metrics.ts";
-import { tgArchive, waDb } from "./probe-fixtures.ts";
+import { fastSql, tgArchive, waDb } from "./probe-fixtures.ts";
 import {
   cliPoke,
   currentGapMinutes,
@@ -27,6 +27,7 @@ import {
 import { MINUTE } from "./routine-time.ts";
 import {
   addRoutine,
+  alreadyToldBlock,
   fireRoutine,
   listRoutines,
   saveRoutine,
@@ -50,10 +51,15 @@ const at = (ms: number) => new Date(ms).toISOString();
 
 // Runs and tasks stamp the real clock; pin it to the simulated day, so the
 // tests do not depend on today's date.
+const origSql = probeIO.sql;
 beforeEach(() => {
   setSystemTime(new Date(T0));
+  probeIO.sql = fastSql();
+  probeIO.watch = false;
 });
 afterEach(() => {
+  probeIO.sql = origSql;
+  probeIO.watch = true;
   setSystemTime();
 });
 
@@ -817,4 +823,36 @@ test("B-183: a probe check and a probe run land in metrics.jsonl with codes only
   const runLine = lines.find((l) => l.kind === "probe-run");
   expect(runLine).toMatchObject({ cause: "clock", desk: run.wake });
   expect(JSON.stringify(lines)).not.toContain("synthetic");
+});
+
+test("already-told: result cards of the last 36 h (routine runs too), at most 10, capped", async () => {
+  const { rt, store } = await fakeRuntime({});
+  const now = Date.now() + 60_000;
+  const tasks = store.require("s").tasks.tasks;
+  tasks.push({ ref: "t_task01", title: "Shop", routine: undefined } as unknown as Task);
+  tasks.push({ ref: "t_rout01", title: "Probe", routine: { id: "rt_x" } } as unknown as Task);
+  const add = (task: string, title: string, text: string, ts: string) =>
+    store.append("s", { kind: "task", event: "result", task, title, text, ts } as never);
+  await add(
+    "t_task01",
+    "Shop",
+    "A buyer wrote about the sale: price agreed.",
+    "2026-12-01T10:00:00Z",
+  );
+  await add("t_rout01", "Probe", "routine card", "2026-12-01T12:20:00Z");
+  const block = alreadyToldBlock(rt, "s", now).join("\n");
+  expect(block).toContain("<already-told>");
+  expect(block).toContain("A buyer wrote about the sale");
+  expect(block).toContain("routine card");
+  expect(alreadyToldBlock(rt, "s", now + 36 * 60 * 60_000 + 120_000)).toEqual([]);
+  for (let i = 0; i < 14; i++)
+    await add("t_task01", `T${i}`, "x".repeat(400), "2026-12-01T12:30:00Z");
+  const many = alreadyToldBlock(rt, "s", now).join("\n");
+  expect((many.match(/^- /gm) ?? []).length).toBeLessThanOrEqual(10);
+  expect(many.length).toBeLessThan(3800);
+});
+
+test("already-told: nothing told, no block", async () => {
+  const { rt } = await fakeRuntime({});
+  expect(alreadyToldBlock(rt, "s")).toEqual([]);
 });

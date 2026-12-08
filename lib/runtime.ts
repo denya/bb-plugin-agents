@@ -2819,13 +2819,26 @@ export class Runtime {
             (outcomes.length === 1 ? record.agent.frontDesk.turnEntryId : null),
         });
       else if (task?.threadId === threadId) {
-        if (task.pendingTell?.instruction?.review && task.pendingTell.submitted) {
+        const submittedReviewKey =
+          task.pendingTell?.instruction?.review && task.pendingTell.submitted
+            ? task.pendingTell.submitted.key
+            : null;
+        const matchesPendingSubmitted =
+          !!submittedReviewKey &&
+          turnRequests(rows, outcome.turnId).some((row) => {
+            const input = (row.data as { input?: unknown[] } | null)?.input;
+            return (
+              requestOrigin(row) === this.bb.pluginId &&
+              Array.isArray(input) &&
+              correlationKeysOf(input).includes(submittedReviewKey)
+            );
+          });
+        if (matchesPendingSubmitted) {
           const { reconcileWorkerFollowup } = await import("./tasks.ts");
           await reconcileWorkerFollowup(this, slug, task);
+          if (task.reviewInput?.key !== submittedReviewKey) continue;
         }
         const expected = task.reviewInput;
-        if (task.pendingTell?.instruction?.review && task.pendingTell.submitted && !expected)
-          continue;
         if (expected) {
           const matched = turnRequests(rows, outcome.turnId).some((row) => {
             const input = (row.data as { input?: unknown[] } | null)?.input;
@@ -2850,6 +2863,15 @@ export class Runtime {
         if (outcome.seq > task.eventCursor || outcome.turnId === "start")
           await this.onWorkerOutcome(slug, task, outcome);
       }
+    }
+    if (
+      info.role !== "front-desk" &&
+      task?.threadId === threadId &&
+      task.pendingTell?.instruction?.review &&
+      task.pendingTell.submitted
+    ) {
+      const { reconcileWorkerFollowup } = await import("./tasks.ts");
+      await reconcileWorkerFollowup(this, slug, task);
     }
     if (info.role === "front-desk" && outcomes.length > 0) {
       const anyStarted = rows.some((r) => r.type === "turn/started");
@@ -3179,7 +3201,7 @@ export class Runtime {
     const acts = this.turnActs.get(slug);
     if (!acts || acts.entryId !== entryId || acts.acted) return;
     const entry = this.store.entry(slug, entryId);
-    if (!entry || entry.kind !== "user" || entry.sender.kind !== "user") return;
+    if (entry?.kind !== "user" || entry.sender.kind !== "user") return;
     await this.append(slug, {
       kind: "notice",
       level: "info",
@@ -4718,7 +4740,7 @@ export class Runtime {
    * One automatic follow-up when a result came in the wrong script: the same
    * answer again in the task's language. False when it could not be sent.
    */
-  private async askAgainInLanguage(slug: string, task: Task, language: string): Promise<boolean> {
+  private async askAgainInLanguage(_slug: string, task: Task, language: string): Promise<boolean> {
     if (!task.threadId) return false;
     task.languageRetried = task.revision;
     try {

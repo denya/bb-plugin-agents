@@ -6,9 +6,9 @@ import { gmailErrorDetail } from "./gmail-gateway.ts";
 // - State lives in <agent>/probes.json, never in routines.json: a strict
 //   older parser of routines.json would quarantine every routine for a field it
 //   does not know. A broken probes.json is moved aside; routines keep running.
-// - The cursor advances only when the run it started settles as done, quiet or
-//   with a question: a skip, a refusal or a failed run leaves it, so the next
-//   run covers the same messages. Nothing is lost when a gate says no.
+// - The cursor advances when the run it started settles as done, quiet, with a
+//   question, or failed after a worker thread actually started (`pendingOutcome`),
+//   preventing duplicate wakeups; a skip, refusal, or pre-thread failure leaves it.
 // - Probe-started runs have their own guard (gap, slow-down, daily caps), are
 //   charged here, not in routines.json, and never need the user's yes.
 //
@@ -55,7 +55,9 @@ import {
   gwsJson,
   inboxRoot,
   MAX_SOURCES,
+  maxMark,
   type ProbeSource,
+  parseBigMark,
   type ReadState,
   readInboxTexts,
   readSource,
@@ -655,16 +657,17 @@ export function probeApprovalValid(
     return false;
   const pending = p.pending;
   const proof = task ? pending?.approval : currentApprovals.get(p);
+  const preLaunch = !task?.threadId;
   if (
     !proof ||
-    (proof.expiresAt !== undefined && proof.expiresAt <= Date.now()) ||
+    (preLaunch && proof.expiresAt !== undefined && proof.expiresAt <= Date.now()) ||
     (task ? pending?.run !== task.routine?.run || pending?.task !== task.ref : proof.key !== key) ||
     proof.revision !== decisionRevision(rt, slug, p, r.title, p.trigger) ||
     (!p.gmailConnection?.confirmed &&
       proof.events.some((event) => event.startsWith(`${GMAIL_KEY}#`)))
   )
     return false;
-  if (!p.queue) return true;
+  if (!preLaunch || !p.queue) return true;
   const latest = new Map(latestVersions(p.queue).map((item) => [`${item.key}#${item.id}`, item.k]));
   return proof.events.every(
     (event) => latest.get(event.slice(0, event.lastIndexOf("@"))) === event,
@@ -700,6 +703,7 @@ export async function saveProbes(rt: Runtime, slug: string, now = Date.now()): P
   const file = await loadProbes(rt, slug);
   for (const p of file.probes) {
     p.charges = p.charges.filter((c) => Date.parse(c) > now - DAY);
+    if (p.classCharges) p.classCharges = p.classCharges.filter((c) => Date.parse(c) > now - DAY);
     p.pokes = p.pokes.filter((c) => Date.parse(c) > now - HOUR);
     const seenLimit = p.queue ? PROBE_QUEUE_LIMIT : SEEN_RING;
     if (p.seen.length > seenLimit) p.seen = p.seen.slice(-seenLimit);
@@ -720,18 +724,27 @@ const SEEN_RING = 300;
 export const TOLD_RING = 600;
 
 /** The ids among `keys` that belong to a chat (or mailbox) this probe watches. */
-export function validKeys(p: Pick<Probe, "sources">, keys: readonly string[]): string[] {
+export function validKeys(
+  p: Pick<Probe, "sources"> & Partial<Pick<Probe, "cursor" | "names" | "queue" | "pending">>,
+  keys: readonly string[],
+): string[] {
   return keys.filter((k) => {
     const chat = k.slice(0, k.indexOf("|"));
-    return p.sources.some((s) =>
-      s.kind === "wa-db"
-        ? s.jids.includes(chat)
-        : s.kind === "tg-archive"
-          ? s.chatIds.includes(chat)
-          : s.kind === "inbox"
-            ? chat === `inbox:${s.name}`
-            : chat === "gmail",
-    );
+    return p.sources.some((s) => {
+      if (s.kind === "wa-db") return s.jids.includes(chat);
+      if (s.kind === "inbox") return chat === `inbox:${s.name}`;
+      if (s.kind === "gmail") return chat === "gmail";
+      if (!s.chats) return s.chatIds.includes(chat);
+      if (!/^-?\d{1,20}$/.test(chat)) return false;
+      if (p.cursor === undefined) return true;
+      const key = chatKey(s, chat);
+      return (
+        key in p.cursor ||
+        key in (p.names ?? {}) ||
+        !!p.queue?.some((item) => item.key === key) ||
+        !!p.pending?.approval?.events.some((event) => event.startsWith(`${key}#`))
+      );
+    });
   });
 }
 
@@ -1041,9 +1054,6 @@ function capsFor(rt: Runtime, slug: string, now: number): Caps {
 
 // ----- cursor ----------------------------------------------------------------------
 
-const maxMark = (a: string | undefined, b: string | undefined): string =>
-  String(Math.max(Number(a ?? 0), Number(b ?? 0)));
-
 /** Marks merged upward: a cursor never moves back. */
 export function mergeMarks(
   cursor: Record<string, string>,
@@ -1102,7 +1112,11 @@ export function settlePending(rt: Runtime, slug: string, p: Probe, now: number):
 // ----- one check ---------------------------------------------------------------------
 
 /** Test seam: the SQL and gws runners every probe read goes through. */
-export const probeIO: { sql: SqlRunner; gws: GwsRunner } = { sql: sqliteJson, gws: gwsJson };
+export const probeIO: { sql: SqlRunner; gws: GwsRunner; watch: boolean } = {
+  sql: sqliteJson,
+  gws: gwsJson,
+  watch: true,
+};
 
 // ----- wake on a WhatsApp write --------------------------------------------------------
 
@@ -1369,11 +1383,13 @@ export function chatList(
   fresh: ReadonlyArray<ProbeMessage>,
   upTo: Record<string, string>,
   queued = false,
+  numbered = false,
 ): string {
   const byKey = new Map<string, string[]>();
   for (const f of fresh) byKey.set(f.key, [...(byKey.get(f.key) ?? []), f.id]);
   const lines: string[] = [];
-  for (const s of p.sources) {
+  for (const [index, s] of p.sources.entries()) {
+    const tag = numbered ? `[source ${index + 1}] ` : "";
     const prefix = s.kind === "tg-archive" && s.chats ? `tg:${s.path}:` : "";
     const chats = prefix
       ? [...byKey.keys()].filter((k) => k.startsWith(prefix)).map((k) => k.slice(prefix.length))
@@ -1393,13 +1409,13 @@ export function chatList(
         );
       if (s.kind === "inbox") {
         lines.push(
-          `- Inbox «${s.name}» (pushed by an outside script): ${n} new item${n === 1 ? "" : "s"}, ids: ${ids.slice(0, 50).join(", ")}${n > 50 ? ", …" : ""}`,
+          `- ${tag}Inbox «${s.name}» (pushed by an outside script): ${n} new item${n === 1 ? "" : "s"}, ids: ${ids.slice(0, 50).join(", ")}${n > 50 ? ", …" : ""}`,
         );
         continue;
       }
       if (s.kind === "gmail") {
         lines.push(
-          `- Gmail: ${n} new incoming message${n === 1 ? "" : "s"} from watched senders or terms (history ${after} up to ${to}), ids: ${ids.map((i) => i.replace(/^gmail\|/, "")).join(", ")}`,
+          `- ${tag}Gmail: ${n} new incoming message${n === 1 ? "" : "s"} from watched senders or terms (history ${after} up to ${to}), ids: ${ids.map((i) => i.replace(/^gmail\|/, "")).join(", ")}`,
         );
         continue;
       }
@@ -1410,7 +1426,7 @@ export function chatList(
       const unit = s.kind === "wa-db" ? "row" : "message_id";
       const range = queued ? `ids: ${ids.join(", ")}` : `${unit} after ${after} up to ${to}`;
       lines.push(
-        `- ${where}: ${n}${n >= 500 ? "+" : ""} new incoming, ${range}${edited.length ? `; ${edited.join(", ")}` : ""}`,
+        `- ${tag}${where}: ${n}${n >= 500 ? "+" : ""} new incoming, ${range}${edited.length ? `; ${edited.join(", ")}` : ""}`,
       );
     }
   }
@@ -1538,12 +1554,12 @@ function enqueueReads(p: Probe, reads: readonly SourceRead[], now: number): bool
   p.liveAhead = [...live].filter((key) => {
     const hash = key.lastIndexOf("#");
     const id = /\|(\d+)@0$/.exec(key)?.[1];
-    return !!id && Number(id) > Number(p.cursor[key.slice(0, hash)] ?? 0);
+    return !!id && parseBigMark(id) > parseBigMark(p.cursor[key.slice(0, hash)]);
   });
   return hasBacklog;
 }
 
-function globalCap(rt: Runtime, now: number): number {
+function globalRunCap(rt: Runtime, now: number): number {
   const charges = rt.store
     .slugs()
     .flatMap((slug) =>
@@ -1554,6 +1570,23 @@ function globalCap(rt: Runtime, now: number): number {
     now,
     rt.settings.probeRunsPerHour ?? 600,
     rt.settings.probeRunsPerDay ?? 3000,
+  );
+}
+
+function globalCap(rt: Runtime, now: number): number {
+  const classCharges = rt.store
+    .slugs()
+    .flatMap((slug) =>
+      (cachedProbes(rt, slug)?.probes ?? []).flatMap((p) => (p.classCharges ?? []).map(Date.parse)),
+    );
+  return Math.max(
+    globalRunCap(rt, now),
+    capFreeAt(
+      classCharges,
+      now,
+      rt.settings.probeRunsPerHour ?? 600,
+      rt.settings.probeRunsPerDay ?? 3000,
+    ),
   );
 }
 
@@ -2019,7 +2052,10 @@ async function checkProbeOnce(
       const decided =
         pendingBatch &&
         p.decisions?.some((d) => d.k === pendingBatch && (d.d === "run" || d.d === "skip"));
-      const last = Date.parse(p.charges.at(-1) ?? "") || 0;
+      const last = Math.max(
+        Date.parse(p.charges.at(-1) ?? "") || 0,
+        Date.parse(p.classCharges?.at(-1) ?? "") || 0,
+      );
       const cap = dispatchCap();
       const when = decided
         ? Math.max(now, retryNotBefore)
@@ -2193,7 +2229,10 @@ async function checkProbeOnce(
                 const at = now;
                 const cap = globalCap(rt, at);
                 if (cap > at) return cap;
-                p.charges = [...p.charges.filter((stamp) => at - Date.parse(stamp) < DAY), iso(at)];
+                p.classCharges = [
+                  ...(p.classCharges ?? []).filter((stamp) => at - Date.parse(stamp) < DAY),
+                  iso(at),
+                ];
                 await save(true);
                 return null;
               },
@@ -2406,7 +2445,7 @@ async function checkProbeOnce(
     return { status: "held", note: "No run decision for the selected messages" };
   }
   if (streamingDecision || durable) {
-    const hold = await fireHold(true);
+    const hold = await fireHold(!durable);
     if (hold) {
       if (classRec) await save(true);
       return hold;
@@ -2451,7 +2490,8 @@ async function checkProbeOnce(
   }
   const payload = [
     "The decision maker approved this batch of new incoming messages. Read only the listed IDs through the archive, MCP or gws. Newer messages wait for another decision:",
-    chatList(p, toFire, mergeMarks(cursorAfter, liveUpTo), true) || "- none listed",
+    chatList(p, toFire, mergeMarks(cursorAfter, liveUpTo), true, !!r.action.caseThreads) ||
+      "- none listed",
     ...(hasLive
       ? [
           "Some messages are newer than the archive snapshot: read those chats through Telegram MCP.",
@@ -2483,10 +2523,8 @@ async function checkProbeOnce(
         // AGT-360: a stop that came while this check ran: nothing fires.
         if (!active()) return "probe stopped or changed";
         if (durable) {
-          if (classRec?.d !== "run" && classRec?.d !== "skip") {
-            if (dispatchCap() > now) return "global probe limit";
-            p.charges.push(firedAt);
-          }
+          if (globalRunCap(rt, now) > now) return "global probe limit";
+          p.charges.push(firedAt);
         } else {
           const g = wakeGate(p, now, capsFor(rt, slug, now));
           if (!g.ok) return g.why;
@@ -2970,7 +3008,13 @@ export function probeView(
               chats: chatsOf(s).map((c) => p.names[chatKey(s, c)] ?? c),
               filters:
                 s.kind === "tg-archive" && s.chats
-                  ? ["list" in s.chats ? s.chats.list : `Private chats except ${s.chats.exclude}`]
+                  ? [
+                      "list" in s.chats
+                        ? s.chats.list
+                        : s.chats.exclude
+                          ? `Private chats except ${s.chats.exclude}`
+                          : "Private chats",
+                    ]
                   : [],
             }),
     })),
@@ -3010,7 +3054,12 @@ export function probeView(
                 ? "run live"
                 : globalCap(rt, now) > now
                   ? "limit"
-                  : now < (Date.parse(p.charges.at(-1) ?? "") || 0) + MINUTE
+                  : now <
+                      Math.max(
+                        Date.parse(p.charges.at(-1) ?? "") || 0,
+                        Date.parse(p.classCharges?.at(-1) ?? "") || 0,
+                      ) +
+                        MINUTE
                     ? "gap"
                     : p.classWait
                       ? "retry"
@@ -3082,7 +3131,7 @@ export async function sweepProbes(
       const file = cachedProbes(rt, slug);
       if (!file?.probes.length) continue;
       // AGT-360: no watch for a stopped probe; with the global stop every watch is closed.
-      if (!rt.settings.probesStopped)
+      if (!rt.settings.probesStopped && probeIO.watch)
         for (const p of file.probes)
           if (!probeStopped(rt, slug, p))
             for (const s of p.sources)
@@ -3535,7 +3584,12 @@ export function probeEcho(p: Probe): string {
       return `Gmail (${p.gmailConnection?.confirmed ? p.gmailConnection.mailbox : "mailbox unconfirmed"}) — ${what.length ? what.join(", ") : "any incoming mail"}`;
     }
     if (s.kind === "tg-archive" && s.chats) {
-      const label = "list" in s.chats ? s.chats.list : `private chats except ${s.chats.exclude}`;
+      const label =
+        "list" in s.chats
+          ? s.chats.list
+          : s.chats.exclude
+            ? `private chats except ${s.chats.exclude}`
+            : "private chats";
       const status = p.sourceHealth?.[sourceScope(s)]?.why;
       return `Telegram — ${label}${status ? ` (${status})` : ""}`;
     }

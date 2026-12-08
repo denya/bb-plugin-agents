@@ -11,7 +11,7 @@ import { boundAgent } from "./bindings.ts";
 import { outsideThreadCircle, THREAD_OUTSIDE_CIRCLE } from "./circles.ts";
 import { chatNum, newTaskRef, wakeRefOf } from "./ids.ts";
 import { routineSendTarget, routineWakeTask } from "./routines.ts";
-import { describeInteraction, errMessage, type Runtime, type Sdk } from "./runtime.ts";
+import { describeInteraction, errMessage, httpStatus, type Runtime, type Sdk } from "./runtime.ts";
 import { maskSecrets, scrub } from "./scrub.ts";
 import {
   awaitCard,
@@ -896,7 +896,9 @@ export async function deliver(rt: Runtime, slug: string, task: Task): Promise<vo
       link: { threadId: r.threadId, title: r.title },
     });
   } catch (err) {
-    if (r.forward) {
+    const status = httpStatus(err);
+    const deterministic = status !== null && status >= 400 && status < 500 && status !== 408;
+    if (r.forward && !deterministic) {
       // The transport can fail after accepting the message. Keep the intent for
       // the target's event receipt and never send a second copy automatically.
       rt.bb.log.warn(`routine delivery acknowledgement missing: ${r.threadId}`);

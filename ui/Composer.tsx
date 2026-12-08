@@ -313,7 +313,6 @@ export function Composer({
 
   // As BB's composer: the cursor is in the box when a chat opens, except on a
   // phone, where focus would pop up the keyboard.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: once per opened agent
   useEffect(() => {
     if (!touch) textRef.current?.focus({ preventScroll: true });
   }, [slug]);

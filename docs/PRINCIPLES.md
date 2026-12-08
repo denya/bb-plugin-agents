@@ -179,20 +179,19 @@ stays fast and cheap however long the topic lives.
     items outside scripts push under the agents root, out of workers' reach.
     The Inbox keeps up to 500 items for 7 days, with up to 2,000 characters each
     (AGT-354, AGT-371).
-15. **Models are the user's choice.** The model for a piece of work is, first
-    match wins: (1) one the user picked for the message (the kept composer
-    pick on their own messages; not for images); (2) one named in the task
-    call, from the user's model-routing rules or words (ensemble seats too);
-    (3) a row in `<agentsRoot>/routing-defaults.json` for the kind; (4) the
-    agent's own worker model (AGT-310; a model that cannot run code steps down
-    for code work, with a visible line); (5) the plugin's default worker model;
-    (6) all empty: BB picks. The front desk's model is, first match wins: the
-    message pick, the kept composer pick, the agent's own model, the plugin's
-    front-desk setting. Every provider and model pair is checked
-    against BB's catalog; a missing one is an error, never a silent fallback.
-    Work that stops on a
-    model's usage limit goes on on the next model of the fallback row in the
-    settings, a model the user picked included, always with a visible line.
+15. **Models are the user's choice.** A worker's model is, first match wins:
+    (1) one the user picked for the message (or `agents_work` `modelOverride`);
+    (2) one named in the task call, from the user's model-routing rules or
+    words (ensemble seats too); (3) a row in `<agentsRoot>/routing-defaults.json`
+    for the kind; (4) the agent's own worker model (AGT-310; a model that cannot
+    run code steps down for code work, with a visible line); (5) the plugin's
+    default worker model; (6) all empty: BB picks. The front desk's model is
+    separate (AGT-390), first match wins: the message pick, the kept composer
+    pick, the agent's own model, the plugin's front-desk setting. Every
+    provider and model pair is checked against BB's catalog; a missing one is an
+    error, never a silent fallback. Work that stops on a model's usage limit
+    goes on on the next model of the fallback row in the settings, a model the
+    user picked included, always with a visible line.
 16. **Nothing about the owner is built in.** Prompts say "the user" and "they".
     The user's name (`ownerName`) is an optional setting.
 17. **The plugin speaks English.** Everything the plugin writes (interface,

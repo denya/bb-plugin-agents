@@ -9,6 +9,7 @@
       "!hooks",
       "!lib/portal-scope.ts",
       "!lib/utils.ts",
+      "!.dev",
       "!**/*.md"
     ]
   },

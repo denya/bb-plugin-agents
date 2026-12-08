@@ -802,3 +802,166 @@ test("repeat reviews use the request of each revision, including held work and r
     comments.length = 0;
   }
 });
+
+test("queued review X2 does not drop finishing review X1 even when X2 already requested its turn (AGT-430)", async () => {
+  const rows: EventRowLike[] = [];
+  let sendCount = 0;
+  let queuedMode = false;
+  const capturedInputs: unknown[][] = [];
+  const workerStatus: "idle" | "active" = "idle";
+  const thread = "thr_card_queue_race";
+  const fixture = await world("sent", {
+    get: async ({ threadId }: { threadId: string }) => ({
+      id: threadId,
+      status: workerStatus,
+      projectId: "proj_personal",
+      environmentId: null,
+    }),
+    events: {
+      list: async ({ afterSeq }: { afterSeq?: string }) =>
+        rows.filter((row) => row.seq > Number(afterSeq ?? 0)),
+    },
+    send: async (request: { input: unknown[] }) => {
+      sendCount += 1;
+      capturedInputs.push(request.input);
+      if (queuedMode && sendCount === 1) {
+        return { delivery: "queued", queuedMessage: { id: "q_r2" } };
+      }
+      rows.push({
+        seq: rows.length + 1,
+        type: "client/turn/requested",
+        scope: { kind: "turn", turnId: `r-${sendCount}` },
+        data: { originPluginId: "agents", input: request.input },
+      });
+      return { delivery: "sent", messageSequence: rows.length };
+    },
+  });
+  const { rt } = fixture;
+  setCardIo(io);
+  const requests = () => rt.store.require(DEV).exchanges.items;
+  const askCard = async (label: string) => {
+    await userTurn(rt.store, DEV, `Ask ${label}`);
+    await ask(rt, DEV, { agent: SEC, request: `Review ${label}`, card: "AGT-330" });
+    rt.store.require(SEC).agent.frontDesk.turnEntryId = users(rt, SEC).at(-1)?.id ?? null;
+    return requests().at(-1)?.id as string;
+  };
+  const first = await askCard("first");
+  const started = await startTask(rt, SEC, {
+    title: "Race fixture",
+    brief: "Review v1.",
+    kind: "text",
+    where: { mode: "scratch" },
+    matter: "Race fixture",
+  });
+  const ref = started.ref;
+  const current = () => rt.store.task(SEC, ref) as Task;
+  const r1Input = [{ type: "text", text: "Review v1." }];
+  current().threadId = thread;
+  current().state = "done";
+  rt.roles.set(thread, { slug: SEC, role: "worker", ref });
+  rows.push({
+    seq: rows.length + 1,
+    type: "client/turn/requested",
+    scope: { kind: "turn", turnId: "r-1" },
+    data: { originPluginId: "agents", input: r1Input },
+  });
+  await rt.store.saveTasks(SEC);
+
+  // Queue X2 while BB returns { delivery: "queued" }, leaving pendingTell.submitted.
+  queuedMode = true;
+  const second = await askCard("second");
+  await tellTask(rt, SEC, { ref, message: "Review v2.", mode: "queue" });
+  expect(current().pendingTell?.submitted).toBeDefined();
+
+  // R1 finishes AND X2 has already dequeued (client/turn/requested for r-2 is in events) before processThread runs!
+  for (const row of [
+    {
+      type: "turn/started",
+      scope: { kind: "turn" as const, turnId: "r-1" },
+      data: {},
+    },
+    {
+      type: "item/completed",
+      scope: { kind: "turn" as const, turnId: "r-1" },
+      data: {
+        item: { type: "agentMessage", text: "STATUS: done\nVERDICT: ok\nFirst race result." },
+      },
+    },
+    {
+      type: "turn/completed",
+      scope: { kind: "turn" as const, turnId: "r-1" },
+      data: { status: "completed" },
+    },
+    {
+      type: "client/turn/requested",
+      scope: { kind: "turn" as const, turnId: "r-2" },
+      data: { originPluginId: "agents", input: capturedInputs[0] ?? [] },
+    },
+  ])
+    rows.push({ ...row, seq: rows.length + 1 });
+  await rt.store.run(SEC, () => rt.processThread(SEC, thread));
+  await drainReturns(rt);
+  expect(requests().find((x) => x.id === first)).toMatchObject({ state: "resolved", results: 1 });
+  expect(comments.find((c) => c.body.includes("First race result."))).toBeDefined();
+  expect(current().exchange?.id).toBe(second);
+  expect(current().reviewInput).toBeDefined();
+
+  // Finish X2 as well.
+  for (const row of [
+    {
+      type: "turn/started",
+      scope: { kind: "turn" as const, turnId: "r-2" },
+      data: {},
+    },
+    {
+      type: "item/completed",
+      scope: { kind: "turn" as const, turnId: "r-2" },
+      data: {
+        item: { type: "agentMessage", text: "STATUS: done\nVERDICT: ok\nSecond race result." },
+      },
+    },
+    {
+      type: "turn/completed",
+      scope: { kind: "turn" as const, turnId: "r-2" },
+      data: { status: "completed" },
+    },
+  ])
+    rows.push({ ...row, seq: rows.length + 1 });
+  await rt.store.run(SEC, () => rt.processThread(SEC, thread));
+  await drainReturns(rt);
+  expect(requests().find((x) => x.id === second)).toMatchObject({ state: "resolved", results: 1 });
+  expect(comments.find((c) => c.body.includes("Second race result."))).toBeDefined();
+});
+
+test("non-card matterUse ask on a finished card task replaces task.exchange instead of posting to old card (AGT-430)", async () => {
+  const { rt } = await world("sent");
+  await rt.store.create(newAgentJson({ slug: "other", name: "Other" }), "Rules.");
+  setCardIo(io);
+  await userTurn(rt.store, DEV, "Card request");
+  await ask(rt, DEV, { agent: SEC, request: "Check AGT-330", card: "AGT-330" });
+  rt.store.require(SEC).agent.frontDesk.turnEntryId = users(rt, SEC).at(-1)?.id ?? null;
+  const started = await startTask(rt, SEC, {
+    title: "Mixed fixture",
+    brief: "Initial card.",
+    kind: "text",
+    where: { mode: "scratch" },
+    matter: "Mixed fixture",
+  });
+  const task = rt.store.task(SEC, started.ref) as Task;
+  task.state = "done";
+  task.threadId = "thr_mixed";
+  task.finishedAt = new Date().toISOString();
+
+  await userTurn(rt.store, "other", "Direct non-card ask");
+  await ask(rt, "other", { agent: SEC, request: "Check non-card followup" });
+  const otherAskId = rt.store.require("other").exchanges.items.at(-1)?.id;
+  rt.store.require(SEC).agent.frontDesk.turnEntryId = users(rt, SEC).at(-1)?.id ?? null;
+  await startTask(rt, SEC, {
+    title: "Mixed fixture",
+    brief: "Non-card followup.",
+    kind: "text",
+    where: { mode: "scratch" },
+    matter: "Mixed fixture",
+  });
+  expect(task.exchange).toMatchObject({ asker: "other", id: otherAskId });
+});

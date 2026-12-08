@@ -14,8 +14,12 @@ import {
   isTap,
   pasteTakesFiles,
   restoreDraft,
+  sendAction,
+  sendEnabled,
+  stopPlan,
   TAP_SLOP_PX,
   TOUCH_QUERY,
+  voiceSendReady,
 } from "./composerInput.ts";
 
 const key = (over: Partial<EnterKey> = {}) => ({
@@ -128,4 +132,28 @@ test("a failed send puts its text back without dropping newer text", () => {
   expect(restoreDraft("long draft", "")).toBe("long draft");
   expect(restoreDraft("long draft", "  ")).toBe("long draft");
   expect(restoreDraft("long draft", "typed since")).toBe("long draft\n\ntyped since");
+});
+
+const composerState = (text: string, voice = false, uploading = 0) => ({ text, voice, uploading });
+
+test("voice input: recording enables Send without text, uploads hold Send, Stop transitions safely", () => {
+  expect(sendEnabled(composerState(""))).toBe(false);
+  expect(sendEnabled(composerState("", true))).toBe(true);
+  expect(sendAction(composerState("", true))).toBe("stop-and-send");
+  expect(sendEnabled(composerState("hi", false, 1))).toBe(false);
+  expect(sendEnabled(composerState("", true, 2))).toBe(false);
+  expect(sendAction(composerState("", true, 1))).toBe("none");
+  expect(stopPlan({ label: "Stop and add text", disabled: false })).toBe("click");
+  expect(stopPlan({ label: "Stop and add text", disabled: true })).toBe("wait");
+  expect(stopPlan({ label: "Transcribing voice input", disabled: true })).toBe("wait");
+  expect(stopPlan(null)).toBe("missing");
+  expect(stopPlan({ label: "Something else", disabled: false })).toBe("missing");
+});
+
+test("voice transcript sends only after non-whitespace transcript text lands", () => {
+  expect(voiceSendReady("", "hello")).toBe(true);
+  expect(voiceSendReady("typed", "typed hello")).toBe(true);
+  expect(voiceSendReady("", "")).toBe(false);
+  expect(voiceSendReady("typed", "typed")).toBe(false);
+  expect(voiceSendReady("", "  ")).toBe(false);
 });

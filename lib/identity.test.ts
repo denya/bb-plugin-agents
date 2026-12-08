@@ -20,7 +20,7 @@ test("AGT-233: Other agents keeps the full 115 characters and marks a longer Who
   const visible = roles.find((r) => r.slug === "long")?.role ?? "";
   expect(visible.endsWith("…(cut)")).toBe(true);
   expect(Array.from(visible)).toHaveLength(WHO_LINE_MAX);
-  expect(visible).toBe("🧭".repeat(WHO_LINE_MAX - "…(cut)".length) + "…(cut)");
+  expect(visible).toBe(`${"🧭".repeat(WHO_LINE_MAX - "…(cut)".length)}…(cut)`);
   expect(Array.from(firstIdentityLine(`# Long\n${long}`, "Long"))).toHaveLength(160);
 });
 

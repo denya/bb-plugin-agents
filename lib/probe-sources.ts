@@ -345,6 +345,17 @@ export interface ReadState {
   live?: ReadonlyArray<{ chat: string; msg: string; at: number; out?: boolean }>;
 }
 
+export function parseBigMark(value: string | undefined): bigint {
+  return value !== undefined && /^\d+$/.test(value) ? BigInt(value) : 0n;
+}
+
+export function maxMark(a: string | undefined, b: string | undefined): string {
+  const ba = parseBigMark(a);
+  const bb = parseBigMark(b);
+  if (ba >= bb) return ba.toString();
+  return bb.toString();
+}
+
 function markOf(cursor: Record<string, string>, key: string): string {
   const m = cursor[key];
   return m !== undefined && MARK.test(m) ? m : "0";
@@ -558,8 +569,7 @@ async function readTg(
     // The live Telegram stream covers incoming messages only.
     const own = Number(row.o ?? 0) === 1;
     if (!own && Number.isFinite(at) && at <= until) {
-      const prev = Number(out.covered[key] ?? 0);
-      out.covered[key] = String(Math.max(prev, Number(row.r)));
+      out.covered[key] = maxMark(out.covered[key], String(row.r ?? "0"));
     } else {
       const id = `${row.c}|${row.r}`;
       if (st.liveAhead?.has(`${key}#${id}@0`)) continue;
@@ -618,7 +628,7 @@ async function readTg(
         if (
           after !== undefined &&
           !pending.has(id) &&
-          Number(row.r) > Number(markOf(st.cursor, key))
+          parseBigMark(String(row.r)) > parseBigMark(markOf(st.cursor, key))
         )
           break;
         out.editMax[key] = `${new Date(at).toISOString()}|${row.r}`;
@@ -650,8 +660,8 @@ async function readTg(
     if (!watched.has(r.chat) || (r.out && !s.includeOwner)) continue;
     const key = chatKey(s, r.chat);
     if (s.chats && st.cursor[key] === undefined && !st.lastReadAt) continue;
-    if (Number(r.msg) <= Number(markOf(st.cursor, key))) continue;
-    if (Number(r.msg) <= Number(out.max[key] ?? 0)) continue;
+    if (parseBigMark(r.msg) <= parseBigMark(markOf(st.cursor, key))) continue;
+    if (parseBigMark(r.msg) <= parseBigMark(out.max[key])) continue;
     if (r.at <= until) continue;
     const id = `${r.chat}|${r.msg}`;
     if (st.liveAhead?.has(`${key}#${id}@0`)) continue;
@@ -659,7 +669,7 @@ async function readTg(
     have.add(`${key}#${id}`);
     out.fresh.push({ key, id, at: r.at, live: true, ...(r.out ? { own: true } : {}) });
     out.liveUpTo ??= {};
-    out.liveUpTo[key] = String(Math.max(Number(out.liveUpTo[key] ?? 0), Number(r.msg)));
+    out.liveUpTo[key] = maxMark(out.liveUpTo[key], r.msg);
   }
   if (out.fresh.length)
     out.lastOut = await sql(
@@ -1040,7 +1050,7 @@ async function readGmail(
   if (!incoming.length) return out;
   let watched =
     !recoveredBySearch && (s.from.length || s.terms.length)
-      ? await searchIds(read, gmailQuery(s, afterSec))
+      ? await searchIds(read, gmailQuery(s, afterSec), !!st.editMark)
       : incoming;
   if (st.editMark) {
     const matches = new Set(watched);

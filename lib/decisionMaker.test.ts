@@ -130,3 +130,21 @@ test("Gateway key can come from an existing env file without overriding the serv
   );
   expect(gatewayKey(undefined, join(dir, "unknown.env"), {})).toBeUndefined();
 });
+
+test("systemOne records backend: jev and explicit bb-thread yields no external targets (P1-3)", () => {
+  const gw = systemOne({ ...testSettings, decisionMakerGatewayKey: "fixture-gw" });
+  const direct = systemOne({ ...testSettings, decisionMakerTypesafeKey: "fixture-ts" });
+  expect(gw?.backend).toBe("jev");
+  expect(direct?.backend).toBe("jev");
+  expect(
+    decisionTargets(
+      {
+        ...testSettings,
+        decisionMakerGatewayKey: "fixture-gw",
+        decisionMakerOpenaiKey: "fixture-oai",
+      },
+      undefined,
+      "bb-thread",
+    ),
+  ).toEqual([]);
+});

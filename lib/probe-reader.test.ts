@@ -1,23 +1,19 @@
 import { expect, test } from "bun:test";
-import { readdir, readFile } from "node:fs/promises";
+import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fakeRuntime } from "./fakes.ts";
 import { pushInbox } from "./inbox.ts";
-import { BUYER_A, BUYER_B, tgArchive, waDb } from "./probe-fixtures.ts";
+import { BUYER_A, BUYER_B, fastSql, tgArchive, waDb } from "./probe-fixtures.ts";
 import {
   confirmedGmailProfile,
   probeHistory,
   type ReaderSubscription,
   readSharedSource,
 } from "./probe-reader.ts";
-import {
-  GMAIL_KEY,
-  type GwsRunner,
-  inboxRoot,
-  type SqlRunner,
-  sqliteJson,
-} from "./probe-sources.ts";
+import { GMAIL_KEY, type GwsRunner, inboxRoot, type SqlRunner } from "./probe-sources.ts";
 import { Runtime } from "./runtime.ts";
+
+const sqliteJson = fastSql();
 
 const T0 = Date.parse("2026-11-30T00:00:00Z");
 const base = () => ({
@@ -394,4 +390,22 @@ test("WhatsApp replay uses each original page's time filter even with older rows
   const next = await readSharedSource(rt, following, [following], replayAt + 1000, io);
   expect(ids(next)).toEqual(["fifth", "new"]);
   expect(next.max).toEqual({ [`wa:${BUYER_A}`]: "6" });
+});
+
+test("R10: corrupt or invalid-schema probe-reader state is quarantined aside without crashing", async () => {
+  const { rt, root } = await fakeRuntime({});
+  const inbox = {
+    source: { kind: "inbox" as const, name: "alerts" },
+    state: base(),
+  };
+  const first = await readSharedSource(rt, inbox, [inbox], T0, { sql: sqliteJson, gws: noGws });
+  expect(first.fresh).toEqual([]);
+  const files = await readdir(root);
+  const stateName = files.find((f) => f.startsWith("probe-reader-") && f.endsWith(".json"));
+  expect(stateName).toBeDefined();
+  const statePath = join(root, stateName as string);
+  await writeFile(statePath, "{corrupt json");
+  const recovered = await probeHistory(rt, inbox.source, undefined, {});
+  expect(recovered.events).toEqual([]);
+  expect((await readdir(root)).some((f) => f.includes(".json.broken-"))).toBe(true);
 });

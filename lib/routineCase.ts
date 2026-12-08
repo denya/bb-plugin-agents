@@ -2,10 +2,12 @@ import { randomUUID } from "node:crypto";
 import { sha256 } from "./ids.ts";
 import { pauseReason } from "./pause.ts";
 import { sourceOfKey } from "./probeClassify.ts";
-import { cachedProbes, probeApprovalValid } from "./probes.ts";
+import { loadProbes, probeApprovalValid } from "./probes.ts";
 import { scopeHashOf, unapproved } from "./routines.ts";
-import type { Runtime } from "./runtime.ts";
+import { httpStatus, type Runtime } from "./runtime.ts";
 import type { Task } from "./types.ts";
+
+const CASE_RESERVATION_TTL_MS = 5 * 60_000;
 
 /** Inside the agent queue. The selected event must be part of this running worker's approval. */
 export async function routineCaseThread(
@@ -14,6 +16,7 @@ export async function routineCaseThread(
   task: Task,
   args: { caseKey: string; source: number; event: string },
 ) {
+  const file = await loadProbes(rt, slug);
   const record = rt.store.require(slug);
   const routine = record.routines.routines.find((r) => r.id === task.routine?.id);
   const projectId = task.projectId;
@@ -35,53 +38,92 @@ export async function routineCaseThread(
     );
   if (!/^[\w.:-]{8,100}$/.test(args.caseKey))
     throw new Error("Use a stable case identifier of 8 to 100 letters, digits or separators.");
-  const probe = cachedProbes(rt, slug)?.probes.find((p) => p.routineId === routine.id);
+  const probe = file.probes.find((p) => p.routineId === routine.id);
   const source = probe?.sources[args.source - 1];
-  const event = probe?.pending?.approval?.events.find((ref) => {
-    const hash = ref.lastIndexOf("#");
-    const version = ref.lastIndexOf("@");
-    return (
-      ref.slice(hash + 1, version) === args.event &&
-      sourceOfKey(probe, ref.slice(0, hash)) === source
-    );
-  });
+  const event =
+    source &&
+    probe?.pending?.approval?.events.find((ref) => {
+      const hash = ref.lastIndexOf("#");
+      const version = ref.lastIndexOf("@");
+      const id = ref.slice(hash + 1, version);
+      return (
+        (id === args.event || (source.kind === "gmail" && id === `gmail|${args.event}`)) &&
+        sourceOfKey(probe, ref.slice(0, hash)) === source
+      );
+    });
   if (!source || !event)
     throw new Error("The selected source and event are not approved for this run.");
   const eventKey = sha256(event.slice(0, event.lastIndexOf("@")));
   const key = sha256(args.caseKey);
   routine.caseThreads ??= [];
   const cases = routine.caseThreads;
+  const expireStale = async (entry: (typeof cases)[number]): Promise<string | null> => {
+    const id = entry.threadId ?? (await rt.findOwnThreadByTicket(entry.ticket).catch(() => null));
+    if (id) {
+      if (!entry.threadId) {
+        entry.threadId = id;
+        await rt.store.saveRoutines(slug);
+      }
+      return id;
+    }
+    const createdAt = entry.createdAt ? Date.parse(entry.createdAt) : NaN;
+    if (Number.isFinite(createdAt) && Date.now() - createdAt >= CASE_RESERVATION_TTL_MS) {
+      const idx = cases.indexOf(entry);
+      if (idx !== -1) {
+        cases.splice(idx, 1);
+        await rt.store.saveRoutines(slug);
+      }
+      return "expired";
+    }
+    return null;
+  };
   const existing = cases.find((entry) => entry.key === key);
   if (existing) {
-    const id = existing.threadId ?? (await rt.findOwnThreadByTicket(existing.ticket));
-    if (!id)
+    const resolved = await expireStale(existing);
+    if (!resolved)
       throw new Error(
         "Case thread creation is unconfirmed. This event will not create a second thread.",
       );
-    const thread = await rt.sdk.threads.get({ threadId: id }).catch(() => null);
-    if (
-      !allowed() ||
-      !thread ||
-      thread.deletedAt ||
-      thread.archivedAt ||
-      thread.projectId !== projectId ||
-      thread.originPluginId !== rt.bb.pluginId
-    )
-      throw new Error("The existing case thread is unavailable or no longer in scope.");
-    if (!existing.threadId) {
-      existing.threadId = id;
+    if (resolved !== "expired") {
+      const thread = await rt.sdk.threads.get({ threadId: resolved }).catch(() => null);
+      if (
+        !allowed() ||
+        !thread ||
+        thread.deletedAt ||
+        thread.archivedAt ||
+        thread.projectId !== projectId ||
+        thread.originPluginId !== rt.bb.pluginId
+      )
+        throw new Error("The existing case thread is unavailable or no longer in scope.");
+      return { threadId: resolved, created: false };
+    }
+  }
+  const byEvent = cases.find((entry) => entry.event === eventKey);
+  if (byEvent) {
+    const resolved = byEvent.threadId ? byEvent.threadId : await expireStale(byEvent);
+    if (resolved !== "expired")
+      throw new Error("This event is already linked to a different case.");
+  }
+  if (cases.length >= 1000) throw new Error("This routine's case thread limit has been reached.");
+  const entry: (typeof cases)[number] = {
+    key,
+    event: eventKey,
+    ticket: randomUUID(),
+    createdAt: new Date().toISOString(),
+  };
+  const rollback = async () => {
+    const idx = cases.indexOf(entry);
+    if (idx !== -1) {
+      cases.splice(idx, 1);
       await rt.store.saveRoutines(slug);
     }
-    return { threadId: id, created: false };
-  }
-  if (cases.some((entry) => entry.event === eventKey))
-    throw new Error("This event is already linked to a different case.");
-  if (cases.length >= 1000) throw new Error("This routine's case thread limit has been reached.");
-  const entry: (typeof cases)[number] = { key, event: eventKey, ticket: randomUUID() };
+  };
   cases.push(entry);
   await rt.store.saveRoutines(slug);
-  if (!allowed())
+  if (!allowed()) {
+    await rollback();
     throw new Error("The routine's approval changed before the case thread could start.");
+  }
   try {
     const thread = await rt.sdk.threads.spawn({
       projectId,
@@ -95,7 +137,11 @@ export async function routineCaseThread(
       input: [],
     });
     entry.threadId = thread.id;
-  } catch {
+  } catch (err) {
+    if (httpStatus(err) !== null) {
+      await rollback();
+      throw err;
+    }
     throw new Error(
       "Case thread creation is unconfirmed. Retry the lookup with the same case key.",
     );

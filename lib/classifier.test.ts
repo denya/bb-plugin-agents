@@ -11,15 +11,17 @@ import { moreCommands, userApprovedChange } from "./cliMore.ts";
 import { fakeRuntime, startTurn, testSettings } from "./fakes.ts";
 import { newClientKey } from "./ids.ts";
 import { pushInbox, readInbox } from "./inbox.ts";
-import { tgArchive } from "./probe-fixtures.ts";
+import { fastSql, tgArchive } from "./probe-fixtures.ts";
 import { capFreeAt, latestVersions, nextRunAt, queueKey } from "./probe-queue.ts";
 import { checkTrigger, markNotRelevant } from "./probeClassify.ts";
 import {
+  chatList,
   checkProbe,
   loadProbes,
   type ProbeArgs,
   probeIO,
   probeRunSettled,
+  probeRuns24h,
   probeSourceChanged,
   probeView,
   saveProbes,
@@ -38,8 +40,17 @@ import { tgLivePath } from "./tgLive.ts";
 import type { Task, UserEntry } from "./types.ts";
 
 const T0 = Date.parse("2026-11-30T00:00:00Z");
-beforeEach(() => setSystemTime(new Date(T0)));
-afterEach(() => setSystemTime());
+const origSql = probeIO.sql;
+beforeEach(() => {
+  setSystemTime(new Date(T0));
+  probeIO.sql = fastSql();
+  probeIO.watch = false;
+});
+afterEach(() => {
+  probeIO.sql = origSql;
+  probeIO.watch = true;
+  setSystemTime();
+});
 
 const RULES = ["someone asks to record a money transfer between two accounts"];
 
@@ -1329,4 +1340,170 @@ test("a confirmed Gmail run stays queued for reconsideration when the account ch
   } finally {
     probeIO.gws = original;
   }
+});
+
+test("AGT-426: Gmail ID match, [source N] in brief, reload pre-sweep, long/edited worker, and 4xx rollback", async () => {
+  const w = await setup(true);
+  const origGws = probeIO.gws;
+  let spawnMode: "ok" | "bad" = "bad";
+  probeIO.gws = async (args) => {
+    if (args.includes("getProfile"))
+      return { exit: 0, json: { historyId: "100", emailAddress: "case-box@example.invalid" } };
+    if (args.includes("history"))
+      return {
+        exit: 0,
+        json: {
+          historyId: "101",
+          history: [
+            { id: "101", messagesAdded: [{ message: { id: "abc999", labelIds: ["INBOX"] } }] },
+          ],
+        },
+      };
+    return { exit: 0, json: { snippet: "New case email" } };
+  };
+  w.rt.sdk.threads.spawn = (async (a: { input: unknown[] }) => {
+    if (!a.input.length) {
+      if (spawnMode === "bad")
+        throw Object.assign(new Error("Invalid case thread model"), { status: 400 });
+      return { id: "thr_review" };
+    }
+    w.briefs.push((a.input[0] as { text?: string })?.text ?? "");
+    return { id: `thr_w${w.briefs.length}` };
+  }) as unknown as typeof w.rt.sdk.threads.spawn;
+  w.rt.sdk.threads.get = (async ({ threadId }: { threadId: string }) => ({
+    id: threadId,
+    environmentId: null,
+    projectId: "proj_personal",
+    status: "active",
+    originPluginId: "agents",
+  })) as unknown as typeof w.rt.sdk.threads.get;
+  try {
+    const saved = await w.save({ rules: RULES, mode: "on" }, false, [{ kind: "gmail" }]);
+    await setProbeApproval(w.rt, "s", "Transfers", true, "all", T0);
+    await sweepProbes(w.rt, T0 + 5 * MINUTE);
+    const task = w.runs()[0];
+    if (!task) throw new Error("Missing Gmail probe worker");
+    expect(w.briefs[0]).toContain("[source 1] Gmail:");
+    expect(w.briefs[0]).toContain("ids: abc999");
+
+    // Simulate reload before sweepProbes has warmed cache, expired approval TTL, and newer @v2 in queue.
+    await w.store.loadAll();
+    const reloadedProbe = (await loadProbes(w.rt, "s")).probes[0];
+    if (!reloadedProbe?.pending?.approval) throw new Error("Missing approval");
+    reloadedProbe.pending.approval.expiresAt = Date.now() - 1;
+    reloadedProbe.queue = [
+      { k: "gmail:me#gmail|abc999@2", key: "gmail:me", id: "gmail|abc999", v: 2, enq: T0 },
+    ];
+    await saveProbes(w.rt, "s", T0);
+    await w.store.loadAll();
+
+    // Deterministic 4xx spawn failure rolls back reservation so retry succeeds cleanly.
+    const reloadedTask = w.rt.store.task("s", task.ref) as Task;
+    await expect(
+      w.rt.store.run("s", () =>
+        routineCaseThread(w.rt, "s", reloadedTask, {
+          caseKey: "case-gmail-99",
+          source: 1,
+          event: "abc999",
+        }),
+      ),
+    ).rejects.toThrow("Invalid case thread model");
+    spawnMode = "ok";
+    const opened = await w.rt.store.run("s", () =>
+      routineCaseThread(w.rt, "s", reloadedTask, {
+        caseKey: "case-gmail-99",
+        source: 1,
+        event: "abc999",
+      }),
+    );
+    expect(opened).toEqual({ threadId: "thr_review", created: true });
+    expect(
+      chatList(reloadedProbe, [{ key: "gmail:me", id: "gmail|abc999" }], {}, true, true),
+    ).toContain("- [source 1] Gmail:");
+    void saved;
+  } finally {
+    probeIO.gws = origGws;
+  }
+});
+
+test("Decision Maker Jev: probeView reports Jev and partial durable batch hits Jev cache (P1-3)", async () => {
+  const w = await setup();
+  w.rt.classify = undefined;
+  w.rt.settings = {
+    ...w.rt.settings,
+    decisionMakerBackend: "jev",
+    decisionMakerGatewayKey: "fixture-jev",
+  };
+  const saved = await w.save({ rules: RULES, mode: "on" });
+  await setProbeApproval(w.rt, "s", "Transfers", true, "all", T0, "typesafe");
+  expect(probeView(w.rt, "s", saved.id, T0)?.trigger?.api).toBe("Jev (TypeSafe)");
+  await sweepProbes(w.rt, T0, true, true);
+
+  let fetchCalls = 0;
+  let failSecond = true;
+  const fetcher = spyOn(globalThis, "fetch").mockImplementation(
+    Object.assign(
+      async () => {
+        fetchCalls += 1;
+        if (fetchCalls === 2 && failSecond) {
+          w.rt.probeStopEpoch += 1;
+          return new Response(null, { status: 503 });
+        }
+        return Response.json({
+          answers: {
+            wake: { type: "noul", noul: 0.9 },
+            rule_1: { type: "noul", noul: 0.9 },
+            evidence: { type: "choice", choice: "m1" },
+          },
+          usage: { input_tokens: 10 },
+        });
+      },
+      { preconnect: fetch.preconnect },
+    ),
+  );
+  try {
+    for (let id = 2; id <= 32; id++) w.tg.add(100, id, T0 + MINUTE, 0, "fixture transfer");
+    const p = await w.probe();
+    await w.rt.store.run("s", () => checkProbe(w.rt, "s", p, "clock", T0 + MINUTE, true));
+    await w.rt.store.run("s", () => checkProbe(w.rt, "s", p, "clock", T0 + MINUTE + 30_000, true));
+    expect(fetchCalls).toBe(2);
+    expect(w.runs()).toHaveLength(0);
+    expect(p.decisions?.some((d) => d.backend === "jev")).toBe(true);
+    failSecond = false;
+    await w.rt.store.run("s", () =>
+      checkProbe(w.rt, "s", p, "clock", T0 + 2 * MINUTE + 30_000, true),
+    );
+    // Re-checking cached vs uncached remaining part invokes fetch once for the second part only.
+    expect(fetchCalls).toBe(3);
+    expect(w.runs()).toHaveLength(1);
+  } finally {
+    fetcher.mockRestore();
+  }
+});
+
+test("Durable probes: skip does not inflate runs/charges, and run does not wait on legacy everyMinutes (P1-4)", async () => {
+  const w = await setup();
+  const saved = await w.save({ rules: RULES, mode: "on" });
+  const p = await w.probe();
+  p.everyMinutes = 15;
+  await setProbeApproval(w.rt, "s", "Transfers", true, "all", T0);
+  await sweepProbes(w.rt, T0, true, true);
+
+  w.tg.add(100, 2, T0 + MINUTE, 0, "спасибо");
+  await w.rt.store.run("s", () => checkProbe(w.rt, "s", p, "clock", T0 + MINUTE, true));
+  await w.rt.store.run("s", () => checkProbe(w.rt, "s", p, "clock", T0 + MINUTE + 30_000, true));
+  expect(w.runs()).toHaveLength(0);
+  expect(p.charges).toEqual([]);
+  expect(p.classCharges).toHaveLength(1);
+  expect(probeRuns24h(w.rt, "s", saved.id, T0 + 2 * MINUTE)).toBe(0);
+  expect(probeView(w.rt, "s", saved.id, T0 + 2 * MINUTE)?.day.runs).toBe(0);
+
+  w.tg.add(100, 3, T0 + 3 * MINUTE, 0, "запиши перевод 500");
+  await w.rt.store.run("s", () => checkProbe(w.rt, "s", p, "clock", T0 + 3 * MINUTE, true));
+  await w.rt.store.run("s", () =>
+    checkProbe(w.rt, "s", p, "clock", T0 + 3 * MINUTE + 30_000, true),
+  );
+  expect(w.runs()).toHaveLength(1);
+  expect(p.charges).toHaveLength(1);
+  expect(probeRuns24h(w.rt, "s", saved.id, T0 + 4 * MINUTE)).toBe(1);
 });
