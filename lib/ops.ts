@@ -55,6 +55,8 @@ export interface AgentSummary {
   lastLine: string;
   /** When the entry behind lastLine was written; null for an empty chat. */
   lastAt: string | null;
+  /** When the agent last returned substantive completed work to another agent. */
+  lastWorkCompletedAt: string | null;
   running: number;
   /** What waits on the user (lib/waiting.ts); needsYou is its length. */
   needsYou: number;
@@ -113,6 +115,12 @@ export interface AgentSummary {
   skills: AgentSkill[];
 }
 
+function previewLine(text: string): string {
+  return plainLine(
+    withoutVis(text).replace(/^[ \t]*(?:\[\[silent\]\]|::task\{[^\n]*\})[ \t]*$/gim, ""),
+  );
+}
+
 /** The last substantive reply or worker output intended for the user. */
 export function lastPublic(
   entries: readonly PublicEntry[],
@@ -124,9 +132,7 @@ export function lastPublic(
     if (!e || !countsForUnread(e) || foldedReplies.has(e.id)) continue;
     if (e.kind !== "agent" && e.kind !== "task") continue;
     const text = e.kind === "task" ? splitResultDetails(e.text ?? "").text : e.text;
-    const line = plainLine(
-      withoutVis(text).replace(/^[ \t]*(?:\[\[silent\]\]|::task\{[^\n]*\})[ \t]*$/gim, ""),
-    );
+    const line = previewLine(text);
     if (line) return { line, at: e.ts };
   }
   if (!workingTitle) return { line: "", at: null };
@@ -140,6 +146,21 @@ export function lastPublic(
     ),
   );
   return { line: plainLine(labels.workingOn(workingTitle)), at: null };
+}
+
+function lastWorkCompleted(entries: readonly PublicEntry[]): string | null {
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const entry = entries[i];
+    if (
+      entry?.kind === "task" &&
+      (entry.event === "result" || entry.event === "review") &&
+      entry.returnedTo &&
+      !entry.cardId &&
+      previewLine(splitResultDetails(entry.text ?? "").text)
+    )
+      return entry.ts;
+  }
+  return null;
 }
 
 export function summarize(rt: Runtime, slug: string): AgentSummary {
@@ -160,6 +181,7 @@ export function summarize(rt: Runtime, slug: string): AgentSummary {
     name: record.agent.name,
     lastLine: last.line,
     lastAt: last.at,
+    lastWorkCompletedAt: lastWorkCompleted(entries),
     running: running.length,
     needsYou: waiting.length,
     waiting,

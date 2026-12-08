@@ -8,7 +8,7 @@
 // or moves with Alt+ArrowUp/Down, as in the sidebar (ui/listDrag.ts).
 
 import { type KeyboardEvent, useLayoutEffect, useRef, useState } from "react";
-import { type ListOrder, lastWhen, sortAgents } from "../lib/agentOrder.ts";
+import { type ListOrder, sortAgents } from "../lib/agentOrder.ts";
 import type { AgentSummary } from "../lib/ops.ts";
 import {
   applyMove,
@@ -19,6 +19,7 @@ import {
   stepTarget,
 } from "../lib/reorder.ts";
 import { waitingLabel } from "../lib/waiting.ts";
+import { LastReplyDate, WorkCompletedDate } from "./AgentActivityDates.tsx";
 import {
   AgentMenuArea,
   AgentMenuContent,
@@ -135,7 +136,6 @@ function OverviewRow({
   onKeyDown?: (e: KeyboardEvent<HTMLButtonElement>) => void;
   keyshortcuts?: string;
 }) {
-  const when = lastWhen(agent.lastAt);
   return (
     <button
       type="button"
@@ -158,14 +158,7 @@ function OverviewRow({
           >
             {agent.name}
           </span>
-          {when ? (
-            <span
-              title={when.full}
-              className={`shrink-0 text-xs tabular-nums ${agent.unread ? "text-ring" : "text-muted-foreground"}`}
-            >
-              {when.short}
-            </span>
-          ) : null}
+          <LastReplyDate agent={agent} />
         </span>
         <span className="mt-0.5 flex min-w-0 items-center gap-1.5">
           {agent.needsYou > 0 ? (
@@ -194,6 +187,7 @@ function OverviewRow({
           </span>
           <UnreadMark unreadCount={agent.unreadCount} />
         </span>
+        <WorkCompletedDate agent={agent} />
       </span>
     </button>
   );

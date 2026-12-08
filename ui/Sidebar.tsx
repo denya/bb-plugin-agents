@@ -11,7 +11,6 @@ import { type KeyboardEvent, useId, useLayoutEffect, useRef, useState } from "re
 import { useIsCompactViewport } from "@/components/ui/hooks/use-compact-viewport";
 import { Icon } from "@/components/ui/icon";
 import type { rpcContract } from "../contract.ts";
-import { lastWhen } from "../lib/agentOrder.ts";
 import { sidebarGroups } from "../lib/homeAgent.ts";
 import type { AgentSummary } from "../lib/ops.ts";
 import {
@@ -23,6 +22,7 @@ import {
   stepTarget,
 } from "../lib/reorder.ts";
 import { waitingLabel } from "../lib/waiting.ts";
+import { LastReplyDate, WorkCompletedDate } from "./AgentActivityDates.tsx";
 import {
   AgentMenuArea,
   AgentMenuContent,
@@ -128,7 +128,6 @@ function AgentRow({
   /** False when a drag is under way: the hold then moves, it opens no menu. */
   onLongPress: () => boolean;
 }) {
-  const when = lastWhen(agent.lastAt);
   const here =
     agent.sectionId && sections.some((s) => s.id === agent.sectionId) ? agent.sectionId : null;
   const menu: AgentMenuProps = {
@@ -165,7 +164,7 @@ function AgentRow({
           }}
           aria-current={active ? "page" : undefined}
           aria-keyshortcuts={reorderable ? "Alt+ArrowUp Alt+ArrowDown" : undefined}
-          className={`flex h-14 w-full items-center gap-2.5 rounded-lg px-2 text-left hover:bg-state-hover ${active ? "bg-state-active" : ""}`}
+          className={`flex min-h-14 w-full items-center gap-2.5 rounded-lg px-2 py-1 text-left hover:bg-state-hover ${active ? "bg-state-active" : ""}`}
         >
           <Avatar
             slug={agent.slug}
@@ -179,14 +178,7 @@ function AgentRow({
               <span className="min-w-0 flex-1 truncate text-sm font-medium leading-5">
                 {agent.name}
               </span>
-              {when ? (
-                <span
-                  title={when.full}
-                  className={`shrink-0 text-[11px] tabular-nums leading-5 ${agent.unread ? "text-ring" : "text-muted-foreground"}`}
-                >
-                  {when.short}
-                </span>
-              ) : null}
+              <LastReplyDate agent={agent} />
             </span>
             {communicator ? (
               <span className="block truncate text-xs leading-4 text-muted-foreground">
@@ -199,6 +191,7 @@ function AgentRow({
             >
               {agent.lastLine || agent.role || " "}
             </span>
+            <WorkCompletedDate agent={agent} />
           </span>
           <span className="flex min-w-5 shrink-0 items-center justify-end gap-1 group-focus-within/row:invisible group-hover/row:invisible group-has-[[data-state=open]]/row:invisible">
             <RightMark agent={agent} />
