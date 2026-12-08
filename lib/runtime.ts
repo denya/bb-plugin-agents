@@ -41,6 +41,7 @@ import {
   ask,
   askerOfTurn,
   boundFolders,
+  cardOfTask,
   delegateOrigin,
   insideFolders,
   queueReturn,
@@ -522,9 +523,9 @@ export function workerLimit(
 
 /** AGT-308: idle work with an agent's follow-up held for a free slot. */
 export function heldFor(t: Task): boolean {
-  return (
-    !!t.pendingTell && !!t.threadId && t.state !== "closed" && t.state !== "queued" && revivable(t)
-  );
+  const ordinary = t.pendingTell && !t.pendingTell.instruction?.review;
+  const review = t.pendingTell?.instruction?.review || t.reviewQueue?.length;
+  return !!t.threadId && revivable(t) && (!!ordinary || (!!review && t.state !== "needs_you"));
 }
 
 /**
@@ -2817,7 +2818,38 @@ export class Runtime {
               .find((id) => id !== null) ??
             (outcomes.length === 1 ? record.agent.frontDesk.turnEntryId : null),
         });
-      else if (task) await this.onWorkerOutcome(slug, task, outcome);
+      else if (task?.threadId === threadId) {
+        if (task.pendingTell?.instruction?.review && task.pendingTell.submitted) {
+          const { reconcileWorkerFollowup } = await import("./tasks.ts");
+          await reconcileWorkerFollowup(this, slug, task);
+        }
+        const expected = task.reviewInput;
+        if (task.pendingTell?.instruction?.review && task.pendingTell.submitted && !expected)
+          continue;
+        if (expected) {
+          const matched = turnRequests(rows, outcome.turnId).some((row) => {
+            const input = (row.data as { input?: unknown[] } | null)?.input;
+            return (
+              requestOrigin(row) === this.bb.pluginId &&
+              Array.isArray(input) &&
+              correlationKeysOf(input).includes(expected.key) &&
+              queuedContentHash(input) === expected.hash
+            );
+          });
+          if (!matched) {
+            await this.append(slug, {
+              kind: "notice",
+              level: "info",
+              text: "A worker turn could not be matched to the current review. Its thread holds the outcome.",
+              eventKey: `${threadId}:${outcome.turnId}:unbound-review`,
+            });
+            continue;
+          }
+          delete task.reviewInput;
+        }
+        if (outcome.seq > task.eventCursor || outcome.turnId === "start")
+          await this.onWorkerOutcome(slug, task, outcome);
+      }
     }
     if (info.role === "front-desk" && outcomes.length > 0) {
       const anyStarted = rows.some((r) => r.type === "turn/started");
@@ -3666,6 +3698,16 @@ export class Runtime {
         failedText = "interrupted";
       }
     }
+    const pendingReview = !!task.reviewQueue?.length || !!task.pendingTell?.instruction?.review;
+    if (
+      terminal &&
+      (pendingReview || (task.exchange && cardOfTask(this, slug, task))) &&
+      failedText !== null &&
+      !limitHit
+    ) {
+      await returnFor(this, slug, { kind: "result", task, text: failedText });
+      failedText = null;
+    }
     task.eventCursor = Math.max(task.eventCursor, o.seq);
     if (terminal) {
       task.finishedAt = nowIso();
@@ -3674,7 +3716,7 @@ export class Runtime {
     }
     await this.store.saveTasks(slug);
     if (terminal) {
-      await this.drain(slug);
+      if (!pendingReview) await this.drain(slug);
       // The standing order sends the same worker on; the front desk is not needed.
       const chained = chainStep?.kind === "now" && (await continueChain(this, slug, task));
       // A routine run wakes on a result only: not when quiet, not when failed
@@ -3691,6 +3733,7 @@ export class Runtime {
         await this.wakeForQuestion(slug, task);
       } else if (
         limitHit &&
+        !pendingReview &&
         !task.wake &&
         !task.pick &&
         !task.routine &&
@@ -3705,6 +3748,7 @@ export class Runtime {
       }
       if (failedText !== null)
         await returnFor(this, slug, { kind: "result", task, text: failedText });
+      if (pendingReview) await this.drain(slug);
       if (task.routine && this.onRoutineSettled) await this.onRoutineSettled(slug, task);
     }
   }
@@ -3798,12 +3842,12 @@ export class Runtime {
     this.pruneTasks(slug);
     await this.store.saveTasks(slug);
     if (fx.card) await this.taskEntry(slug, task, fx.card.event, key, { text: fx.card.text });
-    if (fx.drain) await this.drain(slug);
     if (fx.wake && (task.state === "failed" || task.state === "stopped"))
       await this.sendWake(slug, task);
     // A stopped card tells the asker itself (afterEntry); a failed end does here.
     if (fx.returnText !== null)
       await returnFor(this, slug, { kind: "result", task, text: fx.returnText });
+    if (fx.drain) await this.drain(slug);
     if (fx.routineSettle && this.onRoutineSettled) await this.onRoutineSettled(slug, task);
   }
 
@@ -3815,6 +3859,10 @@ export class Runtime {
   async endGone(slug: string, task: Task, why: "archived" | "deleted" | "missing"): Promise<void> {
     if (task.state === "closed" || task.state === "stopped") return;
     if (task.threadId) this.roles.delete(task.threadId);
+    if (task.reviewQueue?.length || task.pendingTell?.instruction?.review) {
+      const { cancelQueuedReviews } = await import("./tasks.ts");
+      await cancelQueuedReviews(this, slug, task, "the worker thread is gone");
+    }
     if (!OPEN_STATES.includes(task.state)) {
       closeEnded(task);
       await this.store.appendLog(slug, `closed «${task.title}» (thread gone)`);
@@ -4773,6 +4821,7 @@ export class Runtime {
     // Routine runs keep their own ten, so they never push the user's work out.
     const done = record.tasks.tasks.filter((t) => finished(t) && !t.matter);
     const keep = new Set([
+      ...done.filter((t) => !!t.reviewQueue?.length || !!t.pendingTell?.instruction?.review),
       ...newest(done.filter((t) => !t.routine)).slice(0, 20),
       ...newest(done.filter((t) => !!t.routine)).slice(0, 10),
     ]);
@@ -5381,7 +5430,12 @@ export class Runtime {
         return;
       }
       const task = this.store.task(info.slug, info.ref ?? "");
-      if (!task) return;
+      if (!task || task.threadId !== thread.id) return;
+      if (task.pendingTell?.instruction?.review && task.pendingTell.submitted) {
+        const { reconcileWorkerFollowup } = await import("./tasks.ts");
+        await reconcileWorkerFollowup(this, info.slug, task);
+        return;
+      }
       if (task.state === "starting") {
         markRunning(task);
       } else if (

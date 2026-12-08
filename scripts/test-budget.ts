@@ -13,7 +13,8 @@ import { testPlan } from "./test-area.ts";
 // One covers the original time filter of a WhatsApp replay page.
 // Five cover connection history, late DMs, decision expiry and delivery receipts.
 // One covers case thread allocation, reconciliation, and concurrent replay.
-const TEST_CEILING = 1634;
+// One covers the addressing and recovery of repeated card reviews.
+const TEST_CEILING = 1635;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;
