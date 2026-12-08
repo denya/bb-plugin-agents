@@ -231,7 +231,7 @@ async function settle(
 }
 
 /** The accepted text into the work, keeping its revision. Inside the owner's queue. */
-async function sendEdit(rt: Runtime, owner: string, task: Task, e: ProposedEdit): Promise<void> {
+async function sendEdit(rt: Runtime, _owner: string, task: Task, e: ProposedEdit): Promise<void> {
   const head = `Change from «${nameOf(rt, e.from)}», accepted by «${nameOf(rt, e.askedOf)}», who asked for this work: carry it out as part of this work. Money, messages to people and privacy still need the user's own yes.`;
   if (!task.threadId) {
     task.brief = `${task.brief}\n\n${head}\n${e.message}`;
@@ -300,7 +300,7 @@ export async function decideEdit(
   }
   const out = await rt.store.run(held.owner, async (): Promise<{ state: string; to?: string }> => {
     const f = findEdit(rt, held);
-    if (!f || f.e.state !== "open" || f.e.askedOf !== holder)
+    if (f?.e.state !== "open" || f.e.askedOf !== holder)
       return { state: `already settled: ${f?.e.state ?? "the work is gone"}` };
     const { task, e } = f;
     if (answerGrade(rt, holder, held.owner, task) === "data")

@@ -1,6 +1,7 @@
 // Folded messages between agents: which entries fold and their one-line summary.
 
 import { expect, test } from "bun:test";
+import { resolveLineHeight } from "../ui/resultPreview.ts";
 import {
   answeredAsks,
   cardResult,
@@ -229,4 +230,10 @@ test("card pings expose their card and outcome without the comment pointer", () 
   expect(cardResult(answer)).toEqual({ card: "AGT-393", verdict: "info" });
   expect(cardResult({ ...entry, text: "Исправил три ошибки." } as PublicEntry)).toBeNull();
   expect(cardResult({ ...user({ kind: "user" }), text: ping } as PublicEntry)).toBeNull();
+});
+
+test("resolveLineHeight handles CSS normal and invalid values without NaN (P2-3)", () => {
+  expect(resolveLineHeight("21px", "14px")).toBe(21);
+  expect(resolveLineHeight("normal", "14px")).toBeCloseTo(19.6);
+  expect(resolveLineHeight("normal", "auto")).toBe(20);
 });

@@ -4,9 +4,23 @@ import { mkdir, symlink, utimes } from "node:fs/promises";
 import { join } from "node:path";
 
 import { pushInbox } from "./inbox.ts";
+import type { SqlRunner } from "./probe-sources.ts";
 import { setProbeApproval, sweepProbes } from "./probes.ts";
 import { bindProbe } from "./routines.ts";
 import type { Runtime } from "./runtime.ts";
+
+/** In-memory/direct bun:sqlite SqlRunner to avoid sqlite3 subprocess overhead in orchestration tests. */
+export function fastSql(): SqlRunner {
+  return async (path, sql) => {
+    const db = new Database(path, { readonly: true });
+    try {
+      db.run("PRAGMA busy_timeout = 1000");
+      return db.query(sql).all() as Array<Record<string, unknown>>;
+    } finally {
+      db.close();
+    }
+  };
+}
 
 export const fixtureTrigger = {
   rules: ["Any new fixture message"],

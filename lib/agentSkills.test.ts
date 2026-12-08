@@ -211,3 +211,21 @@ test("refreshSkillRefs: re-reads, drops a now-closed skill, keeps names unique",
   ]);
   expect(await refreshSkillRefs([old("a", a)], [base])).toEqual([]);
 });
+
+test("owner addAgentSkill allows own <agentsRoot>/<slug>/skills while keeping foreign agent dirs denied (P0-2)", async () => {
+  const { rt, store } = await fakeRuntime({});
+  await store.create(newAgentJson({ slug: "other", name: "Other" }), "");
+  const ownDir = await skillDir(
+    "own-owner-skill",
+    "name: own-owner-skill\ndescription: Owner attached skill.",
+    join(store.dir("s"), "skills"),
+  );
+  const foreignDir = await skillDir(
+    "foreign-owner-skill",
+    "name: foreign-owner-skill\ndescription: Foreign skill.",
+    join(store.dir("other"), "skills"),
+  );
+  const added = await addAgentSkill(rt, "s", ownDir);
+  expect(added.name).toBe("own-owner-skill");
+  await expect(addAgentSkill(rt, "s", foreignDir)).rejects.toThrow(/closed to workers/);
+});

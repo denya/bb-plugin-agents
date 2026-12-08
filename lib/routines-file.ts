@@ -82,6 +82,7 @@ const routine = z.object({
         key: z.string().regex(/^[a-f0-9]{64}$/),
         event: z.string().regex(/^[a-f0-9]{64}$/),
         ticket: z.string().uuid(),
+        createdAt: iso.optional(),
         threadId: z
           .string()
           .regex(/^thr_[a-z0-9]+$/)

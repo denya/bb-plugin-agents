@@ -2975,7 +2975,7 @@ export function AgentChat({
                           label: "Not relevant",
                           onSelect: () =>
                             void act(async () => {
-                              const r = await rpc.call("tasks.notRelevant", {
+                              await rpc.call("tasks.notRelevant", {
                                 slug,
                                 task: e.task,
                               });

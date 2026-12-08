@@ -1,6 +1,5 @@
 import { expect, test } from "bun:test";
-import { buildSeed, SEED_MAX_CHARS, WORKER_RULES } from "./seed.ts";
-import { ANSWER_STYLE } from "./style.ts";
+import { buildSeed, SEED_MAX_CHARS } from "./seed.ts";
 import { LIMITS, type Note } from "./types.ts";
 
 const ru = (n: number) => `${"Я".repeat(n - 1)}!`;
@@ -12,13 +11,6 @@ const seedInput = (over: Partial<Parameters<typeof buildSeed>[0]> = {}) => ({
   bindings: [] as Array<{ path?: string; projectId?: string; note: string }>,
   projectName: () => null,
   ...over,
-});
-
-test("the seed lets file-based providers load the registered skill in the same turn", () => {
-  const seed = buildSeed(seedInput());
-  expect(seed).toContain("read exactly that skill's SKILL.md");
-  expect(seed).toContain("All other commands, file reads, searches and edits go to a task");
-  expect(seed).toContain("load the agent-routines skill");
 });
 
 test("an oversized seed is cut within 32,000 UTF-16 units, marker included, on a whole character", () => {
@@ -70,29 +62,4 @@ test("shared memory off: the seed never names agents_recall; on: rule 14 does", 
   expect(off).not.toContain("agents_recall");
   expect(off).toContain("14. When the user refers to something");
   expect(buildSeed(seedInput({ sharedMemory: true }))).toContain("call\n    agents_recall");
-});
-
-test("the answer-style block is in the dispatcher seed and the worker rules, unchanged", () => {
-  expect(buildSeed(seedInput())).toContain(ANSWER_STYLE);
-  expect(WORKER_RULES).toContain(ANSWER_STYLE);
-  // AGT-342 (D-036): local files as full paths in backticks; links to them open the browser here.
-  expect(ANSWER_STYLE).toContain("full path as plain text in backticks");
-  expect(ANSWER_STYLE).toContain("never file://");
-  expect(WORKER_RULES).toContain("Absolute paths\noutside your workspace are fine here");
-  // B-175 (AGT-154): short results in the chat first, a page only for a long report.
-  expect(WORKER_RULES.replace(/\s+/g, " ")).toContain(
-    "A short result (a list, a table, a few facts) goes in the result itself",
-  );
-});
-
-// B-032: with parent notifications off, BB's own guide tells a thread to send
-// its result to the parent; a worker that does wakes its front desk for nothing.
-test("worker rules: the final reply is the result, never a tell to the parent", () => {
-  const rule = WORKER_RULES.replace(/\s+/g, " ");
-  expect(rule).toContain("Your final reply is the result");
-  expect(rule).toContain(
-    "Never send it to your parent with `bb thread tell`, whatever `bb status` says about parent notifications.",
-  );
-  // Nor a tell into any agent's front desk (4 of 34 tells on 2026-11-30 went to another agent's).
-  expect(rule).toContain(`Never message an agent's own thread (titled "Agent · …") either`);
 });

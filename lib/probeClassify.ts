@@ -261,16 +261,10 @@ export async function classifyBatch(
   let model = typed?.model ?? classifierModelOf(rt, t);
   if (!typed && !classify) {
     if (!durable && Object.values(cfg).some((scopes) => scopes.length > 0))
-      return failed(
-        p,
-        key,
-        "no decision maker: key or approved vendor scope missing; BB thread fallback needs AGT-369",
-        model,
-        now,
-      );
+      return failed(p, key, "no decision maker: key or approved vendor scope missing", model, now);
     return {
       state: "off",
-      why: "no decision maker: configure a key and approve its scope; BB thread fallback needs AGT-369",
+      why: "no decision maker: configure a key and approve its scope",
       key,
     };
   }

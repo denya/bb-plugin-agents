@@ -10,7 +10,15 @@ test("abort mid-tick: the clock returns at once although the sweep never ends", 
   const run = runClock(
     ac.signal,
     10,
-    [["hang", () => (started++, new Promise(() => {}))]],
+    [
+      [
+        "hang",
+        () => {
+          started++;
+          return new Promise(() => {});
+        },
+      ],
+    ],
     () => {},
   );
   await new Promise((r) => setTimeout(r, 50));

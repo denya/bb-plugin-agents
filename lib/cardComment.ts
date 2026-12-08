@@ -329,9 +329,9 @@ const WORDS: Array<[RegExp, Verdict]> = [
     "blocked",
   ],
   [new RegExp(String.raw`^(request(ed)?\s+changes|needs?\s+changes|changes)${END}`), "changes"],
-  [new RegExp(String.raw`^(ok|okay|pass(ed)?|approved?|lgtm|ок)${END}`), "ok"],
-  [new RegExp(String.raw`^question${END}`), "question"],
-  [new RegExp(String.raw`^info${END}`), "info"],
+  [new RegExp(`^(ok|okay|pass(ed)?|approved?|lgtm|ок)${END}`), "ok"],
+  [new RegExp(`^question${END}`), "question"],
+  [new RegExp(`^info${END}`), "info"],
 ];
 
 /** The verdict a text states on a `VERDICT:` line in its first 5 non-empty lines; null when none. */

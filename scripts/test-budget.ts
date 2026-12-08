@@ -14,7 +14,8 @@ import { testPlan } from "./test-area.ts";
 // Five cover connection history, late DMs, decision expiry and delivery receipts.
 // One covers case thread allocation, reconciliation, and concurrent replay.
 // One covers the addressing and recovery of repeated card reviews.
-const TEST_CEILING = 1635;
+// AGT-433 consolidated redundant test files and added targeted review/probe/routing regressions.
+const TEST_CEILING = 1634;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;
@@ -26,19 +27,14 @@ const timingScale = 9 / workerCount;
 
 // These suites exercise real Git subprocesses, or several full runtime and disk flows.
 const slowFiles: Record<string, number> = {
-  "lib/classifier.test.ts": 4,
-  "lib/cleanTree.test.ts": 8,
-  "lib/exchange.test.ts": 4,
-  "lib/pendingRoutines.test.ts": 8,
-  "lib/probes.test.ts": 5,
-  "lib/release.test.ts": 6,
-  "lib/route-flow.test.ts": 4,
-  "lib/routineCross.test.ts": 3,
-  "lib/routines.test.ts": 9,
-  "lib/routines-events.test.ts": 3,
-  "lib/routines-import.test.ts": 5,
-  "lib/routines-view.test.ts": 4,
-  "lib/superDelegate.test.ts": 5,
+  "lib/cleanTree.test.ts": 6,
+  "lib/exchange.test.ts": 3,
+  "lib/pendingRoutines.test.ts": 5,
+  "lib/probes.test.ts": 3,
+  "lib/route-flow.test.ts": 3,
+  "lib/routines.test.ts": 7,
+  "lib/routines-view.test.ts": 3,
+  "lib/superDelegate.test.ts": 3,
 };
 const root = resolve(import.meta.dir, "..");
 const plan = testPlan();

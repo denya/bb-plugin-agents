@@ -109,6 +109,7 @@ export function systemOne(settings: Settings, override?: string): SystemOne | nu
     (!configured || /^typesafe-ai\/[\w.-]+$/.test(configured))
   ) {
     return {
+      backend: "jev",
       endpoint: GATEWAY_URL,
       model: configured || GATEWAY_MODEL,
       key: settings.decisionMakerGatewayKey,
@@ -117,6 +118,7 @@ export function systemOne(settings: Settings, override?: string): SystemOne | nu
   }
   if (settings.decisionMakerTypesafeKey && (!configured || /^jev-[\w.-]+$/.test(configured))) {
     return {
+      backend: "jev",
       endpoint: TYPESAFE_URL,
       model: configured || DIRECT_MODEL,
       key: settings.decisionMakerTypesafeKey,
@@ -132,6 +134,7 @@ export function decisionTargets(
   backend?: DecisionBackend,
 ): SystemOne[] {
   const preferred = backend ?? settings.decisionMakerBackend ?? "auto";
+  if (preferred === "bb-thread") return [];
   const typed = (model: string | undefined) =>
     model && !/^(?:codex|claude-code)\//.test(model) ? model : undefined;
   const model =

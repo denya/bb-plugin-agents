@@ -626,7 +626,7 @@ export async function addAgentSkill(
     path,
     AGENTS_ROOT_DENY(rt.store.root),
     new Date().toISOString(),
-    selfThread ? slug : undefined,
+    slug,
   );
   return rt.store.run(slug, async () => {
     const a = rt.store.require(slug).agent;

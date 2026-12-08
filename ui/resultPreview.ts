@@ -54,12 +54,20 @@ function paragraphCut(node: HTMLElement, limit: number) {
   return prefix.trim() ? { bottom, paragraph: { node, text: prefix } } : undefined;
 }
 
+export function resolveLineHeight(lineHeight: string, fontSize: string): number {
+  const parsed = Number.parseFloat(lineHeight);
+  if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  const size = Number.parseFloat(fontSize);
+  return Number.isFinite(size) && size > 0 ? size * 1.4 : 20;
+}
+
 export function measureResultCut(
   content: HTMLElement,
   viewportHeight: number,
 ): ResultCut | undefined {
   const box = content.getBoundingClientRect();
-  const line = Number.parseFloat(getComputedStyle(content).lineHeight);
+  const style = getComputedStyle(content);
+  const line = resolveLineHeight(style.lineHeight, style.fontSize);
   const limit = box.top + Math.min(PREVIEW_LINES * line, viewportHeight * PREVIEW_VIEWPORT_SHARE);
   if (!viewportHeight || box.bottom <= limit + 0.5) return;
   const blocks = blockChildren(content).flatMap((node) =>

@@ -426,3 +426,47 @@ test("R13: a state file without its list, or of a newer schema, is moved aside, 
   const kept = names.find((n) => n.startsWith("starred.json.broken-")) as string;
   expect(JSON.parse(await readFile(join(dir, kept), "utf8"))).toMatchObject({ schema: 9 });
 });
+
+test("R12: saveExchanges removes orphaned archived reply files when old items rotate", async () => {
+  const store = new Store(await mkdtemp(join(tmpdir(), "agents-r12-")));
+  await store.loadAll();
+  await store.create(agent("sandbox"), "");
+  const old = new Date(Date.now() - 3 * 86_400_000).toISOString();
+  const items = store.require("sandbox").exchanges.items;
+  items.push({
+    id: "x_old",
+    to: "o",
+    text: "q",
+    depth: 1,
+    chain: ["o"],
+    wake: true,
+    state: "resolved",
+    askedAt: old,
+    results: 1,
+    due: Date.now() + 60_000,
+    root: "x_old",
+    visited: ["o"],
+    replies: [{ key: "r_old_key", from: "o", text: "z".repeat(500), at: old }],
+  } as never);
+  await store.saveExchanges("sandbox");
+  const dir = store.dir("sandbox");
+  expect((await readdir(dir)).some((n) => n.startsWith("exchange-reply."))).toBe(true);
+  items.length = 0;
+  for (let i = 0; i < 51; i++)
+    items.push({
+      id: `x_${i}`,
+      to: "o",
+      text: "q",
+      depth: 1,
+      chain: ["o"],
+      wake: true,
+      state: "resolved",
+      askedAt: new Date().toISOString(),
+      results: 0,
+      due: Date.now() + 60_000,
+      root: `x_${i}`,
+      visited: ["o"],
+    } as never);
+  await store.saveExchanges("sandbox");
+  expect((await readdir(dir)).some((n) => n.startsWith("exchange-reply."))).toBe(false);
+});

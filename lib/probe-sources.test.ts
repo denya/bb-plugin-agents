@@ -5,7 +5,15 @@ import { mkdir, mkdtemp, realpath, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { tgArchive, waDb } from "./probe-fixtures.ts";
-import { checkSource, readSource, type TgSource, type WaSource } from "./probe-sources.ts";
+import {
+  checkSource,
+  maxMark,
+  parseBigMark,
+  readSource,
+  type TgSource,
+  type WaSource,
+} from "./probe-sources.ts";
+import { validKeys } from "./probes.ts";
 
 const NOW = Date.parse("2026-11-30T18:00:00Z");
 const A = "34600000001@s.whatsapp.net";
@@ -236,4 +244,26 @@ test("Telegram private chat selection excludes listed DMs and every group", asyn
   const blocked = await readSource(src, { ...fresh(initial.max), agentDir }, NOW + 5000);
   expect(blocked.selection?.note).toContain("list over cap: 200 of 201 read");
   expect(blocked.fresh).toEqual([]);
+});
+
+test("parseBigMark/maxMark compare 20-digit IDs exactly and validKeys admits dynamic TG chats (P1-6)", () => {
+  const low = "10000000000000000001";
+  const high = "10000000000000000002";
+  expect(parseBigMark(high) > parseBigMark(low)).toBe(true);
+  expect(maxMark(low, high)).toBe(high);
+  expect(parseBigMark("not-a-mark")).toBe(0n);
+  const probe = {
+    sources: [
+      {
+        kind: "tg-archive" as const,
+        path: "/tmp/tg/latest.db",
+        chatIds: [],
+        staleMinutes: 30,
+        chats: { privateOnly: true as const },
+      },
+    ],
+    cursor: { "tg:/tmp/tg/latest.db:100": "5" },
+    names: {},
+  };
+  expect(validKeys(probe, ["100|6", "999|1", "bad|1"])).toEqual(["100|6"]);
 });

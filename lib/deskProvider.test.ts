@@ -534,15 +534,22 @@ test("a pick is checked against the catalog; a refused pick changes nothing", as
   expect(rt.store.require("s").agent.model).toBeNull();
 });
 
-test("a wake never moves the session: on another provider the thread keeps its model", async () => {
-  const { rt, sends, spawns } = await setup();
-  const task = { ref: "t_cccccc", revision: 1, title: "R", pick: SOL } as never;
-  rt.store.require("s").tasks.tasks = [task];
+test("wake keeps the thread's model on the same provider, and fails cleanly when agent.pick switches provider", async () => {
+  const { rt, sends, spawns, store, chooseCodex } = await setup();
+  const task = { ref: "t_cccccc", revision: 1, title: "R" } as never;
+  store.require("s").tasks.tasks = [task];
   await rt.sendWake("s", task);
   await rt.sendWake("s", task);
   expect(spawns).toHaveLength(0);
-  // The agent's own model is on the thread's provider: it is used.
   expect(sends.map((s) => [s.threadId, s.model])).toEqual([["thr_fd", "m"]]);
+  (rt as unknown as { awaiting: Map<string, number> }).awaiting.clear();
+  chooseCodex();
+  const switched = { ref: "t_dddddd", revision: 1, title: "R2" } as Task;
+  store.require("s").tasks.tasks = [switched];
+  await rt.sendWake("s", switched);
+  expect(switched.wakeDelivery).toMatchObject({ delivery: "failed", held: false });
+  expect(spawns).toHaveLength(0);
+  expect(sends).toHaveLength(1);
   rt.dispose();
 });
 

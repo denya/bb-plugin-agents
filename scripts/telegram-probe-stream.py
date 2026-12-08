@@ -56,6 +56,32 @@ def emit(path, mark, watched):
     if not db.is_file():
         raise ValueError("archive unavailable")
     watched = set(watched)
+    if not hasattr(select, "kqueue"):
+        mark = committed_rows(db, mark, watched)
+        publish({"head": mark})
+        wal = Path(str(db) + "-wal")
+        def stamp():
+            out = []
+            for p in (db, wal):
+                try:
+                    st = p.stat()
+                    out.append((st.st_mtime_ns, st.st_size))
+                except FileNotFoundError:
+                    out.append(None)
+            return tuple(out)
+        prev = stamp()
+        last_beat = time.monotonic()
+        while True:
+            time.sleep(1)
+            cur = stamp()
+            if cur != prev:
+                prev = cur
+                mark = committed_rows(db, mark, watched)
+                publish({"head": mark})
+                last_beat = time.monotonic()
+            elif time.monotonic() - last_beat >= 25:
+                publish({"head": mark})
+                last_beat = time.monotonic()
     watchers = {}
     with contextlib.closing(select.kqueue()) as queue:
         def arm():
@@ -101,10 +127,21 @@ def append(path, text):
         file.write(text + "\n")
 
 
+ARCHIVE_KEEP = 3
+
+
 def rotate(path):
     if path.exists() and path.stat().st_size >= FILE_LIMIT:
         archive = path.with_name(path.name + "." + str(time.time_ns()))
         path.rename(archive)
+        prefix = path.name + "."
+        archives = sorted(
+            (p for p in path.parent.iterdir() if p.name.startswith(prefix) and p.name[len(prefix):].isdigit()),
+            key=lambda p: int(p.name[len(prefix):]),
+            reverse=True,
+        )
+        for stale in archives[ARCHIVE_KEEP:]:
+            stale.unlink(missing_ok=True)
 
 
 def write_row(folder, row, watched):
@@ -162,7 +199,7 @@ def receive(config, account):
                         if not isinstance(row, dict):
                             continue
                         head = row.get("head")
-                        if type(head) is int and head >= mark:
+                        if type(head) is int and head > mark:
                             pending = checkpoint.with_suffix(".checkpoint.next")
                             fd = os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
                             with os.fdopen(fd, "w") as file:

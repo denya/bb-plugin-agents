@@ -1,13 +1,13 @@
 // B-168 step 1: a matter keeps one record and one thread with no time limit;
 // each use carries only its own grants.
-import { expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { rpcContract } from "../contract.ts";
 import { workUserSource } from "./exchange.ts";
-import { fakeRuntime, startTurn, tick } from "./fakes.ts";
+import { fakeRuntime, startTurn, tick, waitFor } from "./fakes.ts";
 import { backfillMatterSections, findMatter, matterKey } from "./matters.ts";
-import { setMatterArchived, startTask } from "./tasks.ts";
+import { setMatterArchived, startTask, tellTask } from "./tasks.ts";
 import type { Task } from "./types.ts";
 import { matterRows } from "./workerThreads.ts";
 
@@ -252,7 +252,7 @@ test("no reuse window is left in lib", async () => {
 
 // ----- step 3: the matter's thread shows from use 2; Keep as thread / Hide ----
 
-import { setMatterThread, tellTask } from "./tasks.ts";
+import { setMatterThread } from "./tasks.ts";
 
 async function world3() {
   const updates: Array<Record<string, unknown>> = [];
@@ -404,7 +404,7 @@ test("done 6: under the limit reuse the thread unless the worker model or provid
 test("AGT-237: a successor uses the stored matter title, capped at 300 characters", async () => {
   const { rt, task } = await world4({ status: "idle" }, 20_000);
   if (!task.matter) throw new Error("expected a stored matter");
-  task.matter.title = "Old matter " + "x".repeat(340);
+  task.matter.title = `Old matter ${"x".repeat(340)}`;
   const out = await startTask(
     rt,
     "s",
@@ -692,4 +692,361 @@ test("AGT-381: the archive RPC requires a boolean action and can return a thread
   expect(
     method.output.safeParse({ ok: false, newer: { title: "Tax", threadId: "thr_a" } }).success,
   ).toBe(true);
+});
+
+describe("compaction", () => {
+  type Send = { threadId: string; compactFirst?: true };
+
+  async function compactWorld(usage: Record<string, unknown> | null, failCompact = false) {
+    const sends: Send[] = [];
+    const spawned: string[] = [];
+    const { rt } = await fakeRuntime(
+      {
+        spawn: async () => {
+          spawned.push(`thr_n${spawned.length + 1}`);
+          return { id: spawned.at(-1) };
+        },
+        send: async (a: Send) => {
+          if (a.compactFirst && failCompact)
+            throw Object.assign(new Error("compaction is not supported"), { status: 400 });
+          sends.push({ threadId: a.threadId, ...(a.compactFirst ? { compactFirst: true } : {}) });
+          return {};
+        },
+        update: async () => ({}),
+        get: async ({ threadId }: { threadId: string }) => ({
+          id: threadId,
+          providerId: "claude-code",
+          status: "idle",
+          projectId: "proj_personal",
+          environmentId: null,
+        }),
+        context: async () => ({ usage }),
+      },
+      {
+        providers: {
+          list: async () => [],
+          models: async () => ({
+            models: [
+              { id: "w", model: "w", displayName: "W", isDefault: true },
+              { id: "w2", model: "w2", displayName: "W2", isDefault: false },
+            ],
+            modelLoadError: null,
+          }),
+        },
+      },
+    );
+    rt.settings = { ...rt.settings, maxWorkers: 3 };
+    const rec = rt.store.require("s");
+    const turn = async (text: string) => {
+      const e = await rt.store.append("s", {
+        kind: "user",
+        text,
+        clientKey: `ck_${Math.random().toString(36).slice(2, 18).padEnd(16, "0")}`,
+        sender: { kind: "user" },
+        replyTo: null,
+        attachments: [],
+        delivery: "sent",
+        queuedMessageId: null,
+        messageSequence: 1,
+        intentSeq: null,
+        stateRange: null,
+        historyFor: null,
+        tasksHash: null,
+      } as never);
+      startTurn(rec.agent.frontDesk, e?.id ?? null);
+    };
+    await turn("по делу Иванова");
+    const first = await startTask(rt, "s", {
+      title: "Ivanov form",
+      brief: "Fill the form.",
+      kind: "other",
+      where: { mode: "scratch" },
+      matter: "Ivanov NIE",
+    });
+    const task = rec.tasks.tasks.find((t) => t.ref === first.ref) as Task;
+    Object.assign(task, { state: "done", threadId: "thr_m1", provider: "claude-code", model: "w" });
+    spawned.length = 0;
+    await turn("дальше по Иванову");
+    const use = (extra: Record<string, unknown> = {}) =>
+      startTask(rt, "s", {
+        title: "Ivanov passport",
+        brief: "Check the passport.",
+        kind: "other",
+        where: { mode: "scratch" },
+        matter: "Ivanov NIE",
+        ...extra,
+      });
+    return { rt, sends, spawned, task, use };
+  }
+
+  test("C: 150k on a 1M window → a plain send in the same thread, no compaction", async () => {
+    const w = await compactWorld({ usedTokens: 150_000, modelContextWindow: 1_000_000 });
+    await w.use();
+    expect(w.sends).toEqual([{ threadId: "thr_m1" }]);
+    expect(w.spawned).toEqual([]);
+  });
+
+  test("D: over 80 % of its own window → one send with compactFirst, same thread, no successor", async () => {
+    const w = await compactWorld({ usedTokens: 850_000, modelContextWindow: 1_000_000 });
+    const out = await w.use();
+    expect(w.sends).toEqual([{ threadId: "thr_m1", compactFirst: true }]);
+    expect(w.spawned).toEqual([]);
+    expect(w.task.threadId).toBe("thr_m1");
+    expect(out.note).toContain("compacted first");
+  });
+
+  test("E: compaction fails → a successor with the plain reason", async () => {
+    const w = await compactWorld({ usedTokens: 850_000, modelContextWindow: 1_000_000 }, true);
+    await w.use();
+    expect(w.spawned).toHaveLength(1);
+    expect(w.task.matter?.prev).toEqual(["thr_m1"]);
+    expect(w.task.recoveryNote).toBe("continued in a new thread (compacting the old one failed)");
+  });
+
+  test("an explicitly requested model on the same provider keeps the thread", async () => {
+    const w = await compactWorld({ usedTokens: 1_000, modelContextWindow: 1_000_000 });
+    await w.use({ provider: "claude-code", model: "w2" });
+    expect(w.spawned).toHaveLength(0);
+    expect(w.sends).toEqual([{ threadId: "thr_m1" }]);
+    expect(w.task).toMatchObject({ provider: "claude-code", model: "w2", modelSource: "explicit" });
+  });
+
+  test("F: a provider change → a successor with the plain reason; a folder change says folder", async () => {
+    const w = await compactWorld({ usedTokens: 1_000, modelContextWindow: 1_000_000 });
+    const { successorReason } = await import("./tasks.ts");
+    const args = {
+      title: "x",
+      brief: "x",
+      kind: "other" as const,
+      where: { mode: "scratch" as const },
+    };
+    expect(await successorReason(w.rt, w.task, { ...args, provider: "other" })).toBe("provider");
+    expect(await successorReason(w.rt, w.task, { ...args, computer: true })).toBeNull();
+    const { successorNote } = await import("./matters.ts");
+    expect(successorNote("where")).toBe("continued in a new thread (another folder)");
+  });
+});
+
+describe("browser matter", () => {
+  let vmN = 0;
+  async function vmTurn(rt: Rt, text = "дальше по делу") {
+    vmN += 1;
+    const entry = await rt.store.append("s", {
+      kind: "user",
+      text,
+      clientKey: `vm_${String(vmN).padStart(16, "c")}`,
+      sender: { kind: "user" },
+      replyTo: null,
+      attachments: [],
+      delivery: "sent",
+      queuedMessageId: null,
+      messageSequence: vmN,
+      intentSeq: null,
+      stateRange: null,
+      historyFor: null,
+      tasksHash: null,
+    });
+    if (!entry) throw new Error("append failed");
+    startTurn(rt.store.require("s").agent.frontDesk, entry.id);
+  }
+
+  async function vmWorld(vm: boolean) {
+    const calls: Array<{ method: string; input: Record<string, unknown> | null }> = [];
+    const spawned: Array<{ input: Array<{ text?: string }> }> = [];
+    const sends: Array<{ threadId: string; input: Array<{ text?: string }> }> = [];
+    const { rt } = await fakeRuntime(
+      {
+        spawn: async (a: { input: Array<{ text?: string }> }) => {
+          spawned.push(a);
+          return { id: `thr_w${spawned.length}` };
+        },
+        send: async (a: (typeof sends)[number]) => sends.push(a),
+        update: async () => ({}),
+        archive: async () => ({}),
+        get: async ({ threadId }: { threadId: string }) => ({
+          id: threadId,
+          environmentId: null,
+          projectId: "proj_personal",
+          status: "idle",
+        }),
+        context: async () => ({ usage: { usedTokens: 1_000 } }),
+      },
+      {
+        providers: catalog.providers,
+        plugins: {
+          callRpc: async ({
+            method,
+            input,
+          }: {
+            method: string;
+            input: Record<string, unknown>;
+          }) => {
+            calls.push({ method, input });
+            if (!vm) throw new Error("no such plugin");
+            if (method === "integration_info") return { api: 1, configured: true, reachable: true };
+            if (method === "owner_ensure_place")
+              return { place: "agent-s", created: false, screenPath: "/vm/screen/agent-s" };
+            return { place: "agent-s" };
+          },
+        },
+      },
+    );
+    rt.settings = { ...rt.settings, maxWorkers: 2 };
+    return { rt, calls, spawned, sends, rec: rt.store.require("s") };
+  }
+
+  const vmStart = (title: string, extra: Record<string, unknown> = {}) => ({
+    title,
+    brief: `Do ${title}.`,
+    kind: "text" as const,
+    where: { mode: "scratch" as const },
+    matter: "Family trip",
+    ...extra,
+  });
+
+  async function finishedMatter(w: Awaited<ReturnType<typeof vmWorld>>, computer: boolean) {
+    await vmTurn(w.rt);
+    const first = await startTask(
+      w.rt,
+      "s",
+      vmStart("Trip plan", computer ? { computer: true } : {}),
+    );
+    const task = w.rec.tasks.tasks.find((t) => t.ref === first.ref) as Task;
+    await waitFor(() => task.threadId === "thr_w1");
+    Object.assign(task, { state: "done", finishedAt: new Date().toISOString() });
+    w.calls.length = 0;
+    await vmTurn(w.rt, "проверь цены на Booking");
+    return task;
+  }
+
+  test("AGT-330 A: matter started without computer, reused with computer → same thread, place bound", async () => {
+    const w = await vmWorld(true);
+    const task = await finishedMatter(w, false);
+    expect(task.computer).toBeUndefined();
+    const out = await startTask(w.rt, "s", vmStart("Booking prices", { computer: true }));
+    expect(out.ref).toBe(task.ref);
+    expect(task.threadId).toBe("thr_w1");
+    expect(w.spawned).toHaveLength(1);
+    expect(task.computer).toEqual({ place: "agent-s" });
+    expect(task.matter?.prev).toBeUndefined();
+    expect(w.calls.find((c) => c.method === "owner_bind_thread")?.input).toMatchObject({
+      key: "s",
+      threadId: "thr_w1",
+    });
+    expect(w.sends.at(-1)?.input[0]?.text).toContain("Browser: you have this agent's own place");
+  });
+
+  test("AGT-330 B: no VM plugin → plain refusal, no successor, record unchanged", async () => {
+    const w = await vmWorld(false);
+    const task = await finishedMatter(w, false);
+    const before = JSON.stringify(task);
+    await expect(
+      startTask(w.rt, "s", vmStart("Booking prices", { computer: true })),
+    ).rejects.toThrow(/^Cannot start browser work: /);
+    expect(JSON.stringify(task)).toBe(before);
+    expect(w.spawned).toHaveLength(1);
+  });
+
+  test("AGT-330 C: browser matter reused without computer → same thread, place released", async () => {
+    const w = await vmWorld(true);
+    const task = await finishedMatter(w, true);
+    expect(task.computer).toEqual({ place: "agent-s" });
+    await startTask(w.rt, "s", vmStart("Write the summary"));
+    expect(task.threadId).toBe("thr_w1");
+    expect(w.spawned).toHaveLength(1);
+    expect(task.computer).toBeUndefined();
+    expect(w.sends.at(-1)?.input[0]?.text).toContain("This use does not need the browser");
+    expect(w.calls.map((c) => c.method)).not.toContain("owner_bind_thread");
+    expect(w.calls.map((c) => c.method)).not.toContain("owner_prebind");
+  });
+
+  test("AGT-330 D: tell with computer binds idle worker thread; repeat tell avoids rebind", async () => {
+    const w = await vmWorld(true);
+    const task = await finishedMatter(w, false);
+    await tellTask(w.rt, "s", {
+      ref: task.ref,
+      message: "Check Booking prices.",
+      mode: "queue",
+      computer: true,
+    });
+    expect(task.computer).toEqual({ place: "agent-s" });
+    expect(task.threadId).toBe("thr_w1");
+    expect(w.calls.find((c) => c.method === "owner_bind_thread")?.input).toEqual({
+      key: "s",
+      threadId: "thr_w1",
+    });
+    const text = w.sends.at(-1)?.input[0]?.text ?? "";
+    expect(text).toContain("Browser: you have this agent's own place");
+    expect(text).toContain("bb vm browser");
+    w.calls.length = 0;
+    task.state = "done";
+    await vmTurn(w.rt, "и ещё раз");
+    await tellTask(w.rt, "s", {
+      ref: task.ref,
+      message: "Once more.",
+      mode: "queue",
+      computer: true,
+    });
+    expect(w.calls.map((c) => c.method)).not.toContain("owner_bind_thread");
+  });
+
+  test("AGT-330 D': queued tell with computer goes into brief; spawn binds it", async () => {
+    const w = await vmWorld(true);
+    w.rt.settings = { ...w.rt.settings, maxWorkers: 0 };
+    const first = await startTask(w.rt, "s", vmStart("Trip plan"));
+    const task = w.rec.tasks.tasks.find((t) => t.ref === first.ref) as Task;
+    expect(task.state).toBe("queued");
+    await vmTurn(w.rt);
+    await tellTask(w.rt, "s", {
+      ref: task.ref,
+      message: "Use the site.",
+      mode: "queue",
+      computer: true,
+    });
+    expect(task.computer).toEqual({ place: "agent-s" });
+    expect(task.brief).toContain("Browser: you have this agent's own place");
+    expect(task.brief).not.toContain("next session");
+    expect(w.calls.map((c) => c.method)).not.toContain("owner_bind_thread");
+  });
+
+  test("AGT-330 E: tell with computer while another task holds browser → busy refusal", async () => {
+    const w = await vmWorld(true);
+    const task = await finishedMatter(w, false);
+    w.rec.tasks.tasks.push({
+      ...task,
+      ref: "t_busy0001",
+      title: "Portal login",
+      state: "running",
+      threadId: "thr_busy",
+      computer: { place: "agent-s" },
+      matter: undefined,
+    } as Task);
+    await expect(
+      tellTask(w.rt, "s", {
+        ref: task.ref,
+        message: "Check prices.",
+        mode: "queue",
+        computer: true,
+      }),
+    ).rejects.toThrow(/The agent's browser is busy with «Portal login»/);
+    expect(task.computer).toBeUndefined();
+    expect(w.calls.map((c) => c.method)).not.toContain("owner_bind_thread");
+  });
+
+  test("AGT-339: browser matter reused without computer succeeds while another task holds browser", async () => {
+    const w = await vmWorld(true);
+    const task = await finishedMatter(w, true);
+    w.rec.tasks.tasks.push({
+      ...task,
+      ref: "t_busy0001",
+      title: "Portal login",
+      state: "running",
+      threadId: "thr_busy",
+      matter: undefined,
+    } as Task);
+    await startTask(w.rt, "s", vmStart("Write the summary"));
+    expect(task.threadId).toBe("thr_w1");
+    expect(task.computer).toBeUndefined();
+    expect(w.sends.at(-1)?.threadId).toBe("thr_w1");
+  });
 });

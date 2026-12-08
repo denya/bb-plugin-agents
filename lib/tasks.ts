@@ -1558,10 +1558,7 @@ async function tellTaskInner(
       ...(args.card ? { card: args.card } : {}),
     };
   };
-  const sameReview =
-    !!task.exchange &&
-    !!cardOfTask(rt, slug, task) &&
-    (current?.sender.kind === "agent" || !finished);
+  const sameReview = !!task.exchange && addressed?.x.id === task.exchange.id;
   const replaceMatterUse = args.matterUse && !sameReview;
   const promote =
     !args.matterUse && finished && current?.sender.kind === "user" && task.turn !== current.id;
@@ -1970,6 +1967,10 @@ async function acceptReviewInput(
     Object.assign(task, previous);
     throw err;
   }
+  if (task.threadId && p.instruction?.section)
+    await showInSection(rt.sdk, task.threadId, p.instruction.section).catch((err) =>
+      rt.bb.log.warn(`show section ${task.ref}: ${errMessage(err)}`),
+    );
   await appendRevived(rt, slug, task);
 }
 
@@ -2050,7 +2051,7 @@ export async function deliverHeld(rt: Runtime, slug: string, task: Task): Promis
   if (review && continuation.busy) return false;
   if (review && p.instruction?.computer && !task.computer) {
     if (browserHolder(rt.store.require(slug).tasks.tasks, task)) return false;
-    await bindPlace(rt.sdk, slug, threadId, null);
+    if (!continuation.move) await bindPlace(rt.sdk, slug, threadId, null);
   }
   if (queuedReview) {
     const previous = task.reviewQueue;

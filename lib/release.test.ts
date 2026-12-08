@@ -215,11 +215,11 @@ test("history mode rejects private identities, messages, file contents and ref n
 });
 
 test("BB record IDs are redacted and the published history exemption applies only to added lines", () => {
-  const id = "01M9" + "A".repeat(22);
+  const id = `01M9${"A".repeat(22)}`;
   const placeholder = "01TEST000000000000000000A1";
   expect(scanText("text", id, [], [])).toEqual(["text: a real BB record id (ULID)"]);
   expect(scanText("text", placeholder, [], [])).toEqual([]);
-  expect(scanText("text", "01ab" + "f".repeat(22), [], [])).toEqual([]);
+  expect(scanText("text", `01ab${"f".repeat(22)}`, [], [])).toEqual([]);
 
   const dir = join(fixtureHome, "record-history");
   git(fixtureHome, "init", "-q", dir);

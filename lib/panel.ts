@@ -6,7 +6,7 @@ import { fileIcon, keepCopy, MAX_KEPT_BYTES, mayCopy, orderedArtifacts } from ".
 import { addNote, notesUsed, removeNote, replaceNote } from "./notes.ts";
 import type { Runtime } from "./runtime.ts";
 import { starRows } from "./stars.ts";
-import { LIMITS, type Note, type NoteKind, notesLimitOf } from "./types.ts";
+import { type Note, type NoteKind, notesLimitOf } from "./types.ts";
 
 export interface NotesView {
   notes: Note[];

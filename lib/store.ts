@@ -13,6 +13,7 @@ import {
   rename,
   stat,
   truncate,
+  unlink,
   writeFile,
 } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -417,7 +418,7 @@ export class Store {
   async outside<T>(slug: string, wait: () => Promise<T>): Promise<T> {
     const held = this.holding.getStore();
     const hold = held?.get(slug);
-    if (!held || !hold || !hold.live || hold.out) return wait();
+    if (!held || !hold?.live || hold.out) return wait();
     const lock = this.lock(slug);
     const rest = new Map(held);
     rest.delete(slug);
@@ -688,7 +689,20 @@ export class Store {
         }
       }
     }
+    const retainedReplies = new Set(
+      file.items.flatMap((item) =>
+        (item.replies ?? [])
+          .filter((reply) => reply.archivedBody)
+          .map((reply) => `exchange-reply.${sha256(reply.key)}.txt`),
+      ),
+    );
     await this.saveJson(slug, "exchanges.json", file);
+    const dir = this.dir(slug);
+    const names = await readdir(dir).catch(() => []);
+    for (const name of names) {
+      if (name.startsWith("exchange-reply.") && name.endsWith(".txt") && !retainedReplies.has(name))
+        await unlink(join(dir, name)).catch(() => undefined);
+    }
   }
 
   private replyBodyPath(slug: string, key: string): string {
@@ -700,9 +714,32 @@ export class Store {
     const scope = workRef && /^t_[a-z0-9_]+$/i.test(workRef) ? workRef : "exchanges";
     const dir = join(this.dir(slug), "handoffs", scope);
     await mkdir(dir, { recursive: true, mode: 0o700 });
-    const path = join(dir, `${sha256(text)}.txt`);
+    const name = `${sha256(text)}.txt`;
+    const path = join(dir, name);
     await this.write(path, text, 0o600);
+    await this.pruneHandoffs(dir, name).catch(() => undefined);
     return `Full text (${text.length} characters): ${path}`;
+  }
+
+  private async pruneHandoffs(dir: string, keepName: string): Promise<void> {
+    const cutoff = Date.now() - 7 * 86_400_000;
+    const maxFiles = 100;
+    const files: Array<{ name: string; mtime: number }> = [];
+    for (const name of await readdir(dir)) {
+      if (name === keepName || !name.endsWith(".txt")) continue;
+      const info = await stat(join(dir, name)).catch(() => null);
+      if (!info?.isFile()) continue;
+      if (info.mtimeMs < cutoff) {
+        await unlink(join(dir, name)).catch(() => undefined);
+        continue;
+      }
+      files.push({ name, mtime: info.mtimeMs });
+    }
+    if (files.length >= maxFiles) {
+      files.sort((a, b) => b.mtime - a.mtime);
+      for (const old of files.slice(maxFiles - 1))
+        await unlink(join(dir, old.name)).catch(() => undefined);
+    }
   }
 
   async readReplyText(slug: string, reply: ExchangeReply): Promise<string> {
@@ -744,13 +781,31 @@ export class Store {
     }
   }
 
+  async quarantineProbeReader(id: string): Promise<string | null> {
+    const path = join(this.root, `probe-reader-${id}.json`);
+    const aside = brokenPath(path);
+    try {
+      await rename(path, aside);
+      return aside;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
+      throw err;
+    }
+  }
+
   async readProbeReader(id: string): Promise<unknown> {
     const path = join(this.root, `probe-reader-${id}.json`);
     const value = await readFile(path, "utf8").catch((err: NodeJS.ErrnoException) => {
       if (err.code === "ENOENT") return null;
       throw err;
     });
-    return value === null ? null : JSON.parse(value);
+    if (value === null) return null;
+    try {
+      return JSON.parse(value);
+    } catch {
+      await this.quarantineProbeReader(id).catch(() => null);
+      return null;
+    }
   }
 
   async saveProbeReader(id: string, value: unknown): Promise<void> {

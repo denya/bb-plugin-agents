@@ -9,7 +9,13 @@ import { defineCli } from "@get-bb/plugin-sdk";
 import { moreCommands } from "./cliMore.ts";
 import { fakeRuntime, startTurn, testSettings } from "./fakes.ts";
 import { newClientKey } from "./ids.ts";
-import { BUYER_A as A, fixtureClassifier, fixtureTrigger, waDb } from "./probe-fixtures.ts";
+import {
+  BUYER_A as A,
+  fastSql,
+  fixtureClassifier,
+  fixtureTrigger,
+  waDb,
+} from "./probe-fixtures.ts";
 import {
   cliPoke,
   loadProbes,
@@ -29,8 +35,17 @@ import type { Runtime } from "./runtime.ts";
 import type { Task, UserEntry } from "./types.ts";
 
 const T0 = Date.parse("2026-11-30T00:00:00Z");
-beforeEach(() => setSystemTime(new Date(T0)));
-afterEach(() => setSystemTime());
+const origSql = probeIO.sql;
+beforeEach(() => {
+  setSystemTime(new Date(T0));
+  probeIO.sql = fastSql();
+  probeIO.watch = false;
+});
+afterEach(() => {
+  probeIO.sql = origSql;
+  probeIO.watch = true;
+  setSystemTime();
+});
 
 async function setup() {
   const briefs: string[] = [];

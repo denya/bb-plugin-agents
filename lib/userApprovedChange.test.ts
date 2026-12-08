@@ -21,7 +21,6 @@ import { fakeRuntime, startTurn, userTurn } from "./fakes.ts";
 import { updateAgent } from "./ops.ts";
 import { newAgentJson } from "./store.ts";
 
-type Rt = Awaited<ReturnType<typeof fakeRuntime>>["rt"];
 type St = Awaited<ReturnType<typeof fakeRuntime>>["store"];
 const T = "ua-target"; // Target
 const CHIEF = "ua-chief"; // CEO: super delegate of T
