@@ -130,7 +130,7 @@ export function Menu({
                       onClose();
                       item.onSelect?.();
                     }}
-                    className={`flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-state-hover focus:bg-state-hover focus:outline-none disabled:opacity-40 ${item.danger ? "text-destructive-text" : ""}`}
+                    className={`flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left max-md:min-h-11 hover:bg-state-hover focus:bg-state-hover focus:outline-none disabled:opacity-40 ${item.danger ? "text-destructive-text" : ""}`}
                   >
                     {item.icon ? (
                       <span
