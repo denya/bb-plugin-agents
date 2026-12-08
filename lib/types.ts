@@ -475,6 +475,10 @@ export interface Task {
    * appended. drain sends it once a slot frees; any revival sends it first.
    */
   pendingTell?: PendingTell | null;
+  /** Separate requests to review the same card, oldest first. */
+  reviewQueue?: PendingTell[];
+  /** A reused thread must answer the input of this revision, never an old turn. */
+  reviewInput?: { key: string; hash: string };
   /**
    * AGT-370: follow-ups waiting in BB's queue of the worker thread behind its
    * running turn, as last read from that queue (BB is the source of truth;
@@ -1253,6 +1257,8 @@ export interface PendingReturn {
   others?: boolean;
   /** B-220, kind "returned": why the request came back. */
   reason?: ReturnReason;
+  /** Card comment lookup is limited to the work's original revision. */
+  work?: { threadId: string | null; since: string; until: string };
   /** AGT-333, a card result: the final verdict (sets the ping's class). */
   verdict?: "ok" | "changes" | "blocked" | "question" | "info";
 }
@@ -1422,9 +1428,25 @@ export interface PendingTell {
     matterUse?: boolean;
     wake?: boolean;
     card?: string;
+    review?: ExchangeRef;
+    language?: string;
+    chain?: boolean;
+    computer?: NonNullable<Task["computer"]>;
+    section?: NonNullable<Task["section"]>;
   };
   /** Persist before sending. Uncertain replies are reconciled without a resend. */
-  submitted?: { threadId: string; key: string; afterSeq: number };
+  submitted?: {
+    threadId: string;
+    key: string;
+    afterSeq: number;
+    choice?: {
+      provider: string;
+      model: string;
+      label: string;
+      reasoning: string | null;
+      source?: TaskModelSource;
+    };
+  };
   /** The agent (slug) whose turn sent it. */
   from: string;
   at: string;

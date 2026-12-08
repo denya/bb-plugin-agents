@@ -114,6 +114,11 @@ const REPLIES_KEPT = 8;
 
 /** Work that has not produced its result yet. */
 const IN_WORK: readonly TaskState[] = ["queued", "starting", "running", "needs_you"];
+const hasRequestWork = (task: Task, id: string): boolean =>
+  (task.exchange?.id === id && IN_WORK.includes(task.state)) ||
+  task.pendingTell?.instruction?.review?.id === id ||
+  !!task.reviewQueue?.some((pending) => pending.instruction?.review?.id === id);
+
 /** Work that ended with no result (B-141: such an ask does not count toward the pair cap). */
 const ENDED_WITHOUT_RESULT: readonly TaskState[] = ["failed", "stopped", "closed"];
 
@@ -1834,8 +1839,15 @@ export function setReturnScheduler(fn: (run: () => void) => void): void {
 /** Called inside the receiver's queue. */
 export async function queueReturn(rt: Runtime, receiver: string, r: PendingReturn): Promise<void> {
   const file = rt.store.require(receiver).exchanges;
-  file.outbox = [...(file.outbox ?? []).filter((x) => x.key !== r.key), r];
-  await rt.store.saveExchanges(receiver);
+  const previous = file.outbox;
+  file.outbox = [...(previous ?? []).filter((x) => x.key !== r.key), r];
+  try {
+    await rt.store.saveExchanges(receiver);
+  } catch (err) {
+    if (previous) file.outbox = previous;
+    else delete file.outbox;
+    throw err;
+  }
   scheduleDrain(() => void drainReturns(rt));
 }
 
@@ -2103,26 +2115,18 @@ export function unreadPingEntry(rt: Runtime, slug: string, key: string): UserEnt
  * thread or under its agent's name, after the work started, not the plugin's own
  * (those end with a ref line). Unreadable comments: none, with a warning.
  */
-async function ownComments(
-  rt: Runtime,
-  card: string,
+function ownComments(
+  list: CardCommentView[],
   by: string,
-  task: Task | undefined,
-): Promise<CardCommentView[]> {
-  const read = cardIo().comments;
-  if (!read) return [];
-  const list = await read(card).catch(() => null);
-  if (!list) {
-    rt.bb.log.warn(`card ${card}: comments not readable; the verdict comes from the result only`);
-    return [];
-  }
-  const since = task?.startedAt ?? task?.createdAt ?? "";
+  work?: PendingReturn["work"],
+): CardCommentView[] {
   return list.filter(
     (c) =>
-      c.createdAt >= since &&
+      c.createdAt >= (work?.since ?? "") &&
+      (!work?.until || c.createdAt <= work.until) &&
       !/\nref: \S+\s*$/.test(c.body) &&
       !/^(?:\*\*)?(?:REQUEST|GOAL v\d+|CONFLICT|SPEC v\d+|DECISION|SHIPPED)\b/.test(c.body) &&
-      ((!!task?.threadId && c.threadId === task.threadId) || c.authorName === by),
+      ((!!work?.threadId && c.threadId === work.threadId) || c.authorName === by),
   );
 }
 
@@ -2141,7 +2145,23 @@ async function postResultComment(
   // AGT-333: the final verdict is the strongest among the worker's own comments and
   // its result; the ping quotes the findings of the source that gave it.
   const task = rt.store.get(r.from)?.tasks.tasks.find((t) => t.ref === ref);
-  const own = await ownComments(rt, card, by, task);
+  const io = cardIo();
+  const resultRef = `${id}/${ref ?? "?"}/${rev ?? "?"}`;
+  const previous = await io.comments?.(card).catch(() => null);
+  if (previous === null)
+    rt.bb.log.warn(`card ${card}: comments not readable; the verdict comes from the result only`);
+  const existing = (list: CardCommentView[] | null | undefined) =>
+    list?.find((c) => c.authorName === by && c.body.trimEnd().endsWith(`\nref: ${resultRef}`));
+  const own = ownComments(
+    previous ?? [],
+    by,
+    r.work ??
+      (task && {
+        threadId: task.threadId,
+        since: task.startedAt ?? task.createdAt,
+        until: "",
+      }),
+  );
   const sources = [...own.map((c) => ({ text: c.body, id: c.id })), { text: r.text, id: null }];
   const verdicts = sources.map((x) => verdictOf(x.text));
   const verdict = strongest(verdicts);
@@ -2154,7 +2174,6 @@ async function postResultComment(
     const item = rt.store.require(r.asker).exchanges.items.find((i) => i.id === r.exchange);
     return item?.delivered?.find((key) => key.startsWith(mark));
   });
-  const resultRef = `${id}/${ref ?? "?"}/${rev ?? "?"}`;
   if (done)
     return {
       text: resultPingText(card, by, verdict, source.text, done.slice(mark.length)),
@@ -2164,17 +2183,26 @@ async function postResultComment(
   const bounded = await rt.store.handoffText(r.from, full, RETURN_TEXT_MAX - 200, ref);
   const body =
     bounded === full ? full : resultComment(bounded, resultRef, Infinity, verdict, ownId);
-  let res = await cardIo().comment(card, body, by);
-  if (!res.ok) res = await cardIo().comment(card, body, by);
-  if (!res.ok)
-    return {
-      text: await rt.store.handoffText(
-        r.from,
-        `${r.text}\n\n(not posted to the card ${card}: ${short(res.detail, 200)})`,
-      ),
-      verdict,
-    };
-  const postedId = res.id ?? commentId(res.detail);
+  const recovered = existing(previous);
+  let postedId = recovered?.id;
+  if (!recovered) {
+    let res = await io.comment(card, body, by);
+    if (!res.ok) {
+      // The CLI can lose the response after the card accepted the comment.
+      const saved = existing(await io.comments?.(card).catch(() => null));
+      if (saved) postedId = saved.id;
+      else res = await io.comment(card, body, by);
+    }
+    if (!res.ok && !postedId)
+      return {
+        text: await rt.store.handoffText(
+          r.from,
+          `${r.text}\n\n(not posted to the card ${card}: ${short(res.detail, 200)})`,
+        ),
+        verdict,
+      };
+    postedId ??= res.id ?? commentId(res.detail);
+  }
   await rt.store.run(r.asker, async () => {
     const item = rt.store.require(r.asker).exchanges.items.find((i) => i.id === r.exchange);
     if (!item) return;
@@ -2667,9 +2695,7 @@ export async function returnFor(
     if (x.asker === slug) return;
     // Work started for this request has no result yet: the answer only says so.
     // Waking the asker for it costs a turn that restates the receipt (B-033).
-    const receipt = rt.store
-      .require(slug)
-      .tasks.tasks.some((t) => t.exchange?.id === x.id && IN_WORK.includes(t.state));
+    const receipt = rt.store.require(slug).tasks.tasks.some((t) => hasRequestWork(t, x.id));
     const card = rt.store.get(x.asker)?.exchanges.items.find((i) => i.id === x.id)?.boardCard;
     await queueReturn(rt, slug, {
       ...(card ? { card } : {}),
@@ -2700,7 +2726,6 @@ export async function returnFor(
   }
   const x = what.task.exchange;
   if (!x || x.asker === slug) return;
-  what.task.exchangeReturned = what.task.revision;
   const failed = what.failed || ENDED_WITHOUT_RESULT.includes(what.task.state);
   // B-220: the work ended with this result (rows 10, 11), or more may come (row 9).
   const final = !IN_WORK.includes(what.task.state);
@@ -2708,9 +2733,7 @@ export async function returnFor(
   // is not closed by this one (02.12: a finished review closed the re-check's).
   const others = rt.store
     .require(slug)
-    .tasks.tasks.some(
-      (t) => t.ref !== what.task.ref && t.exchange?.id === x.id && IN_WORK.includes(t.state),
-    );
+    .tasks.tasks.some((t) => t.ref !== what.task.ref && hasRequestWork(t, x.id));
   // AGT-208, AGT-215: the whole result (the caller passes it uncut), never empty.
   const text =
     what.text.trim() ||
@@ -2719,7 +2742,16 @@ export async function returnFor(
   const card = rt.store.get(x.asker)?.exchanges.items.find((i) => i.id === x.id)?.boardCard;
   if (card && !what.task.boardCard) what.task.boardCard = card;
   await queueReturn(rt, slug, {
-    ...(card ? { card } : {}),
+    ...(card
+      ? {
+          card,
+          work: {
+            threadId: what.task.threadId,
+            since: what.task.startedAt ?? what.task.createdAt,
+            until: new Date().toISOString(),
+          },
+        }
+      : {}),
     asker: x.asker,
     from: slug,
     exchange: x.id,
@@ -2743,6 +2775,7 @@ export async function returnFor(
       ? { tainted: true }
       : {}),
   });
+  what.task.exchangeReturned = what.task.revision;
 }
 
 /**
@@ -2865,9 +2898,7 @@ export async function requestTimers(rt: Runtime, now = Date.now()): Promise<void
           if (r) withdrawn.push({ owner, item: r.item });
           continue;
         }
-        const linked = rt.store
-          .get(i.to)
-          ?.tasks.tasks.some((t) => t.exchange?.id === i.id && IN_WORK.includes(t.state));
+        const linked = rt.store.get(i.to)?.tasks.tasks.some((t) => hasRequestWork(t, i.id));
         if (linked && !isAccepted(i))
           await applyEvent(rt, owner, i.id, { type: "accept" }, { now });
       }

@@ -1,13 +1,17 @@
 // AGT-295 (D-024): the card is the channel. A card ask is the asker's comment in
 // the card plus one ping; a repeat merges into the open request; a result is a
 // card comment posted by the plugin and one ping back.
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { type CardIo, setCardIo } from "./cardComment.ts";
 import { moreCommands } from "./cliMore.ts";
 import { ask, drainReturns, requestTimers, returnFor, setReturnScheduler } from "./exchange.ts";
-import { fakeRuntime } from "./fakes.ts";
-import { newAgentJson } from "./store.ts";
+import { fakeRuntime, userTurn } from "./fakes.ts";
+import { Roles } from "./roles.ts";
+import { Runtime } from "./runtime.ts";
+import { newAgentJson, Store } from "./store.ts";
+import { startTask, tellTask } from "./tasks.ts";
+import type { EventRowLike } from "./turns.ts";
 import type { Task, UserEntry } from "./types.ts";
 import { flushInbox } from "./workerInbox.ts";
 
@@ -30,7 +34,10 @@ afterEach(() => {
   failComments = false;
 });
 
-async function world(deskDelivery: "sent" | "queued" = "sent") {
+async function world(
+  deskDelivery: "sent" | "queued" = "sent",
+  workerHost: Record<string, unknown> = {},
+) {
   setCardIo(io);
   const sends: { threadId: string; text: string; mode?: string }[] = [];
   const { rt } = await fakeRuntime({
@@ -39,6 +46,7 @@ async function world(deskDelivery: "sent" | "queued" = "sent") {
       return { delivery: "sent", messageSequence: 1 };
     },
     update: async () => ({}),
+    ...workerHost,
   });
   for (const [slug, name] of [
     [DEV, "Dev Team"],
@@ -47,34 +55,37 @@ async function world(deskDelivery: "sent" | "queued" = "sent") {
     await rt.store.create(newAgentJson({ slug, name }), "Rules.");
   setReturnScheduler(() => undefined);
   let n = 0;
-  rt.chatSend = (async (
-    slug: string,
-    input: { text: string; sender: UserEntry["sender"]; clientKey: string },
-  ) =>
-    rt.store.run(slug, async () => {
-      const same = rt.store
-        .view(slug)
-        .find((e) => e.kind === "user" && e.clientKey === input.clientKey);
-      if (same) return same;
-      return rt.store.append(slug, {
-        kind: "user",
-        text: input.text,
-        clientKey: input.clientKey,
-        sender: input.sender,
-        replyTo: null,
-        attachments: [],
-        // A busy desk: the message waits in the plugin's outbox (unread).
-        delivery: deskDelivery,
-        ...(deskDelivery === "queued" ? { held: true } : {}),
-        queuedMessageId: deskDelivery === "queued" ? `q_${++n}` : null,
-        messageSequence: 1,
-        intentSeq: 0,
-        stateRange: null,
-        historyFor: null,
-        tasksHash: null,
-      });
-    })) as unknown as Rt["chatSend"];
-  return { rt, sends };
+  const installDesk = (rt: Rt) => {
+    rt.chatSend = (async (
+      slug: string,
+      input: { text: string; sender: UserEntry["sender"]; clientKey: string },
+    ) =>
+      rt.store.run(slug, async () => {
+        const same = rt.store
+          .view(slug)
+          .find((e) => e.kind === "user" && e.clientKey === input.clientKey);
+        if (same) return same;
+        return rt.store.append(slug, {
+          kind: "user",
+          text: input.text,
+          clientKey: input.clientKey,
+          sender: input.sender,
+          replyTo: null,
+          attachments: [],
+          // A busy desk: the message waits in the plugin's outbox (unread).
+          delivery: deskDelivery,
+          ...(deskDelivery === "queued" ? { held: true } : {}),
+          queuedMessageId: deskDelivery === "queued" ? `q_${++n}` : null,
+          messageSequence: 1,
+          intentSeq: 0,
+          stateRange: null,
+          historyFor: null,
+          tasksHash: null,
+        });
+      })) as unknown as Rt["chatSend"];
+  };
+  installDesk(rt);
+  return { rt, sends, installDesk };
 }
 
 function worker(rt: Rt, owner: string, ref: string, extra: Partial<Task> = {}): Task {
@@ -578,4 +589,216 @@ test("AGT-333 the worker brief: the final text starts with the VERDICT line", as
   expect(WORKER_RULES.replace(/\s+/g, " ")).toContain(
     "Your final text starts with the VERDICT line even when you already posted a comment yourself.",
   );
+});
+
+test("repeat reviews use the request of each revision, including held work and replay", async () => {
+  for (const overlap of [false, true]) {
+    const rows: EventRowLike[] = [];
+    let busy = false;
+    let loseSendReply = false;
+    let input: unknown[] = [];
+    const fixture = await world("sent", {
+      get: async ({ threadId }: { threadId: string }) => ({
+        id: threadId,
+        status: busy ? "active" : "idle",
+        projectId: "proj_personal",
+        environmentId: null,
+      }),
+      events: {
+        list: async ({ afterSeq }: { afterSeq?: string }) =>
+          rows.filter((row) => row.seq > Number(afterSeq ?? 0)),
+      },
+      send: async (request: { input: unknown[] }) => {
+        input = request.input;
+        if (loseSendReply) throw new Error("Send response lost");
+        return { delivery: "sent", messageSequence: 10 };
+      },
+    });
+    let { rt } = fixture;
+    const restart = async () => {
+      const restored = new Store(rt.store.root);
+      await restored.loadAll();
+      const roles = new Roles();
+      for (const slug of restored.slugs()) {
+        const { agent, tasks } = restored.require(slug);
+        roles.addAgent(agent, tasks.tasks);
+      }
+      rt = new Runtime(rt.bb, restored, roles, rt.settings);
+      fixture.installDesk(rt);
+    };
+    const card = "AGT-330";
+    const requests = () => rt.store.require(DEV).exchanges.items;
+    const request = async (label: string, key = card) => {
+      await userTurn(rt.store, DEV, `Review this fixture: ${label}`);
+      expect(
+        await ask(rt, DEV, { agent: SEC, request: `Review ${label}`, card: key }),
+      ).toMatchObject({ state: "sent" });
+      rt.store.require(SEC).agent.frontDesk.turnEntryId = users(rt, SEC).at(-1)?.id ?? null;
+      return requests().at(-1)?.id as string;
+    };
+    const thread = "thr_card_repeat";
+    const appendTurn = (id: string, answer: string, from: unknown[] = []) => {
+      const scope = { kind: "turn", turnId: id } as const;
+      const add = (type: string, data: unknown) =>
+        rows.push({ type, data, scope, seq: rows.length + 1 });
+      if (from.length) add("client/turn/requested", { originPluginId: "agents", input: from });
+      add("turn/started", {});
+      add("item/completed", { item: { type: "agentMessage", text: answer } });
+      add("turn/completed", { status: "completed" });
+    };
+    const receipt = async () => {
+      await rt.store.run(SEC, () =>
+        returnFor(rt, SEC, { kind: "answer", text: "Taken.", turnId: "desk" }),
+      );
+      await drainReturns(rt);
+    };
+    const first = await request("first");
+    rt.settings = { ...rt.settings, maxWorkers: 0 };
+    const started = await startTask(rt, SEC, {
+      title: "Review fixture",
+      brief: "Review the first version.",
+      kind: "text",
+      where: { mode: "scratch" },
+      matter: "Repeat fixture",
+      authorised: ["Fixture scope for R1"],
+    });
+    const ref = started.ref;
+    const current = () => rt.store.task(SEC, ref) as Task;
+    const readRequest = (id: string) => requests().find((item) => item.id === id);
+    // Initial spawn is simulated by BB's attached thread. Its request binding came from startTask.
+    current().threadId = thread;
+    current().state = "running";
+    rt.roles.set(thread, { slug: SEC, role: "worker", ref });
+    rt.settings = { ...rt.settings, maxWorkers: 1 };
+    await rt.store.saveTasks(SEC);
+    expect(current().exchange?.id).toBe(first);
+    await receipt();
+    expect(readRequest(first)?.state).toBe("accepted");
+
+    const finishFirst = async () => {
+      busy = false;
+      appendTurn("review-1", "STATUS: done\nVERDICT: ok\nFirst full result.");
+      await rt.store.run(SEC, () => rt.processThread(SEC, thread));
+      await drainReturns(rt);
+      expect(readRequest(first)).toMatchObject({ state: "resolved", results: 1 });
+    };
+    if (!overlap) await finishFirst();
+    busy = overlap;
+    const second = await request("second");
+    expect(second).not.toBe(first);
+    if (overlap) {
+      // A held request survives a process restart and a lost worker-send response.
+      loseSendReply = true;
+      const used = await startTask(rt, SEC, {
+        title: "Review fixture",
+        brief: "Review the second version.",
+        kind: "text",
+        where: { mode: "scratch" },
+        matter: "Repeat fixture",
+      });
+      expect(used.ref).toBe(ref);
+      expect(current()).toMatchObject({
+        revision: 1,
+        exchange: { id: first },
+        authorised: ["Fixture scope for R1"],
+      });
+      await receipt();
+      expect(readRequest(second)?.state).toBe("accepted");
+      await restart();
+      await finishFirst();
+      expect(current().pendingTell?.instruction?.review?.id).toBe(second);
+      expect(current().pendingTell?.submitted).toBeDefined();
+      await restart();
+      loseSendReply = false;
+    } else {
+      await tellTask(rt, SEC, { ref, message: "Review the second version.", mode: "queue" });
+      await receipt();
+      expect(readRequest(second)?.state).toBe("accepted");
+      expect(current()).toMatchObject({ revision: 2, exchange: { id: second }, authorised: [] });
+      await tellTask(rt, SEC, { ref, message: "Review the second version.", mode: "queue" });
+      expect(current().revision).toBe(2);
+    }
+    appendTurn("late-old-worker-turn", "STATUS: done\nVERDICT: changes\nUnbound stale result.");
+    appendTurn("review-2", "STATUS: done\nVERDICT: ok\nSecond full result.", input);
+    await rt.store.run(SEC, () => rt.processThread(SEC, thread));
+    expect(current()).toMatchObject({
+      ref,
+      threadId: thread,
+      revision: 2,
+      exchange: { id: second },
+      authorised: [],
+    });
+    expect(current().result?.text).toContain("Second full result.");
+    const outbox = rt.store.require(SEC).exchanges.outbox ?? [];
+    expect(outbox.some((r) => r.key === `${second}:result:${ref}:2`)).toBe(true);
+    await restart();
+
+    // Simulate a process dying after the card accepts the comment, before its local marker is written.
+    setCardIo({
+      ...io,
+      comments: async (key) =>
+        comments.flatMap((c, i) =>
+          c.key === key
+            ? [
+                {
+                  id: `comment-${i + 1}`,
+                  kind: "agent",
+                  authorName: c.author,
+                  threadId: null,
+                  createdAt: new Date().toISOString(),
+                  body: c.body,
+                },
+              ]
+            : [],
+        ),
+    });
+    const store = rt.store;
+    const save = store.saveExchanges.bind(store);
+    const broken = spyOn(store, "saveExchanges").mockImplementation(async (slug) => {
+      if (
+        slug === DEV &&
+        readRequest(second)?.delivered?.some((key) =>
+          key.startsWith(`${second}:result:${ref}:2#card:`),
+        )
+      )
+        throw new Error("Simulated restart before saving the card marker");
+      await save(slug);
+    });
+    await drainReturns(rt);
+    broken.mockRestore();
+    await restart();
+    await drainReturns(rt);
+    await rt.store.run(SEC, () => rt.processThread(SEC, thread));
+    await drainReturns(rt);
+    for (const [exchange, rev, text] of [
+      [first, 1, "First"],
+      [second, 2, "Second"],
+    ] as const) {
+      expect(readRequest(exchange)).toMatchObject({ state: "resolved", results: 1 });
+      const key = `${exchange}:result:${ref}:${rev}`;
+      const delivered = readRequest(exchange)?.delivered?.filter(
+        (item) => item === key || item.startsWith(`${key}#`),
+      );
+      expect(delivered?.filter((item) => !item.includes("#card:"))).toEqual([key]);
+      const posted = comments.filter((c) => c.body.endsWith(`ref: ${exchange}/${ref}/${rev}`));
+      expect(posted).toHaveLength(1);
+      expect(posted[0]?.body).toContain(`${text} full result.`);
+      expect(posted[0]?.body).not.toContain("Unbound stale result.");
+    }
+    await request("different card", "AGT-331");
+    await expect(tellTask(rt, SEC, { ref, message: "Wrong card.", mode: "queue" })).rejects.toThrow(
+      "different card",
+    );
+    expect(current().exchange?.id).toBe(second);
+    await userTurn(rt.store, "s", "Another requester wants a different review of this card.");
+    expect(
+      await ask(rt, "s", { agent: SEC, request: "Another agent's review.", card }),
+    ).toMatchObject({ state: "sent" });
+    rt.store.require(SEC).agent.frontDesk.turnEntryId = users(rt, SEC).at(-1)?.id ?? null;
+    await expect(
+      tellTask(rt, SEC, { ref, message: "Other owner.", mode: "queue" }),
+    ).rejects.toThrow("Another agent requested");
+    expect(current().exchange?.id).toBe(second);
+    comments.length = 0;
+  }
 });

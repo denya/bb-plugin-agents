@@ -36,6 +36,7 @@ import {
   postRequest,
   RETURN_TEXT_MAX,
   requestBlock,
+  returnFor,
   routineBannedTask,
   routineLineage,
   turnEntry,
@@ -756,9 +757,11 @@ export async function startTask(
     const closed = known && why === "archived" ? known : lastClosedMatter(record.tasks.tasks, key);
     if (closed?.matter)
       prevChain = [...(closed.matter.prev ?? []), ...(closed.threadId ? [closed.threadId] : [])];
-    if (known && why && why !== "archived" && why !== "full")
+    const addressed = known && why !== "archived" && incomingCardReview(rt, slug, known);
+    const review = addressed && addressed.x.id !== known?.exchange?.id;
+    if (known && why && why !== "archived" && why !== "full" && !review)
       return startSuccessor(rt, slug, known, args, why, boardCard);
-    if (known && (!why || why === "full")) {
+    if (known && (!why || why === "full" || review)) {
       // AGT-339 (D-032): a long thread is compacted in place, in the same send.
       // Only an idle thread is compacted; a running one gets the plain message now.
       const compact = why === "full" && revivable(known);
@@ -769,7 +772,7 @@ export async function startTask(
           `«${known.title}»: compacting thread ${known.threadId} before the next use (${tokens})`,
         );
       // D-029: a use without the browser on a browser matter keeps the thread and lets the place go.
-      const dropBrowser = !args.computer && !!known.computer;
+      const dropBrowser = !review && !args.computer && !!known.computer;
       const hadComputer = known.computer;
       // Dropped before the tell, so another task's browser does not refuse this use.
       if (dropBrowser) delete known.computer;
@@ -1147,12 +1150,13 @@ async function workerContinuation(
       },
       move: false,
       wait: false,
+      busy,
     };
   const choice = await workerChoice(rt, slug, task, override);
   const move =
     !thread || !!thread.deletedAt || !!thread.archivedAt || thread.providerId !== choice.provider;
   const changed = move || choice.model !== task.model || choice.reasoning !== task.reasoning;
-  return { choice, move, wait: changed && (busy || task.state === "starting") };
+  return { choice, move, busy, wait: changed && (busy || task.state === "starting") };
 }
 
 function applyWorkerChoice(
@@ -1280,6 +1284,21 @@ export function maySteer(rt: Runtime, slug: string, task: Task): boolean {
   return false;
 }
 
+function incomingCardReview(rt: Runtime, slug: string, task: Task) {
+  const entry = turnEntry(rt, slug);
+  if (entry?.sender.kind !== "agent" || entry.sender.returnOf) return null;
+  const x = entry.sender.exchange;
+  const item = rt.store.get(x.asker)?.exchanges.items.find((request) => request.id === x.id);
+  if (!item?.boardCard) return null;
+  if (entry.sender.slug !== x.asker || x.asker === slug || item.to !== slug)
+    throw new Error("This card request does not address this agent.");
+  if (item.boardCard !== cardOfTask(rt, slug, task))
+    throw new Error("This request is for a different card. Start work for the requested card.");
+  if (task.exchange && task.exchange.asker !== x.asker)
+    throw new Error("Another agent requested this work. Start a separate review.");
+  return { entry, x, item };
+}
+
 async function tellTaskInner(
   rt: Runtime,
   slug: string,
@@ -1335,6 +1354,20 @@ async function tellTaskInner(
   }
 
   const task = requireTask(rt, slug, args.ref);
+  const addressed = incomingCardReview(rt, slug, task);
+  const review = addressed?.x.id === task.exchange?.id ? null : addressed;
+  if (addressed && args.card && cardKey(args.card) !== addressed.item.boardCard)
+    throw new Error("The follow-up card does not match the addressed request.");
+  if (
+    addressed?.item.resolvedAt !== undefined ||
+    (review &&
+      (task.pendingTell?.instruction?.review?.id === review.x.id ||
+        task.reviewQueue?.some((p) => p.instruction?.review?.id === review.x.id) ||
+        rt.store
+          .require(slug)
+          .exchanges.outbox?.some((r) => r.key.startsWith(`${review.x.id}:result:${task.ref}:`))))
+  )
+    return { state: task.state, note: "This review request is already recorded." };
   if (task.route)
     throw new Error(
       "That is a message in the user's own thread. Send a follow-up with agents_thread_send (the user's Reply routes it there).",
@@ -1349,11 +1382,15 @@ async function tellTaskInner(
   }
   if (task.state === "closed" || task.matter?.closedAt)
     throw new Error("That work is closed; start new work instead.");
-  if (task.pendingTell?.submitted && !(await reconcileWorkerFollowup(rt, slug, task)))
+  if (!review && task.pendingTell?.instruction?.review)
+    throw new Error(
+      "A separate card review is waiting to start. Try again after its input is delivered.",
+    );
+  if (!review && task.pendingTell?.submitted && !(await reconcileWorkerFollowup(rt, slug, task)))
     throw new Error(
       "Delivery of the previous follow-up is still being verified. This instruction was not sent.",
     );
-  if (!task.threadId && task.state !== "queued") {
+  if (!review && !task.threadId && task.state !== "queued") {
     // Starting: the brief may already be on its way; a change here would be lost.
     throw new Error("That work is still starting; send the follow-up once it runs.");
   }
@@ -1370,7 +1407,7 @@ async function tellTaskInner(
   }
   // An unknown section refuses the whole follow-up, before anything is sent.
   const section = args.section ? await resolveSidebarSection(rt.sdk, args.section) : null;
-  if (section) {
+  if (section && !review) {
     if (task.threadId) await showInSection(rt.sdk, task.threadId, section);
     task.section = section;
   }
@@ -1409,7 +1446,7 @@ async function tellTaskInner(
         : []),
       "",
     );
-  task.language = agentLanguage(rt, slug, args.message);
+  if (!review) task.language = agentLanguage(rt, slug, args.message);
   // AGT-46 (B-036): the same follow-up told twice within two minutes (a tool
   // call retried after a slow answer) reaches the worker once.
   const repeatMs = task.lastInstructionAt ? Date.now() - Date.parse(task.lastInstructionAt) : NaN;
@@ -1429,12 +1466,14 @@ async function tellTaskInner(
     ? [...(pending.followup.earlier ?? []), pending.followup.hash]
     : [];
   if (
+    !review &&
     pending &&
     pendingHashes.includes(tellHash) &&
     Date.now() - Date.parse(pending.at) < TELL_REPEAT_MS
   )
     return { state: task.state, note: "The same follow-up is already saved and waiting." };
   if (
+    !review &&
     (task.lastTellHash
       ? task.lastTellHash === tellHash || task.lastTellEarlierHashes?.includes(tellHash)
       : !hasExtras && task.lastInstruction === args.message) &&
@@ -1453,6 +1492,51 @@ async function tellTaskInner(
   );
   const followup = { hash: tellHash, instruction, earlier: pendingHashes };
   let text = `${instruction}${args.chain ? `\n\n${CHAIN_BRIEF_LINE}` : ""}\n\n${tail.join("\n")}`;
+  if (review) {
+    const { entry, x, item } = review;
+    const mark = startMark(rt, slug);
+    const previousQueue = task.reviewQueue;
+    task.reviewQueue = [
+      ...(previousQueue ?? []),
+      {
+        text,
+        files,
+        from: x.asker,
+        at: new Date().toISOString(),
+        followup: { hash: tellHash, instruction },
+        instruction: {
+          review: x,
+          card: item.boardCard,
+          turn: entry.id,
+          origin: mark.startOrigin,
+          tainted: mark.startTainted,
+          authorised: granted,
+          language: agentLanguage(rt, slug, args.message),
+          wake: args.wake ?? false,
+          ...(args.matterUse ? { matterUse: true } : {}),
+          ...(args.chain === undefined ? {} : { chain: args.chain }),
+          ...(gained ? { computer: { place: gained.place } } : {}),
+          ...(section ? { section } : {}),
+        },
+        ...(args.compactFirst ? { compactFirst: true as const } : {}),
+        ...(args.modelOverride ? { modelOverride: args.modelOverride } : {}),
+      },
+    ];
+    try {
+      await rt.store.saveTasks(slug);
+    } catch (err) {
+      if (previousQueue) task.reviewQueue = previousQueue;
+      else delete task.reviewQueue;
+      throw err;
+    }
+    await rt.drain(slug);
+    return {
+      state: task.state,
+      ...(task.exchange?.id === x.id
+        ? {}
+        : { note: "This review request is saved for its own revision." }),
+    };
+  }
   const setChain = () => {
     if (args.chain === true) task.chain = newChain(task);
     else if (args.chain === false) task.chain = null;
@@ -1470,16 +1554,21 @@ async function tellTaskInner(
       origin: earlier?.instruction?.origin ?? mark.startOrigin,
       tainted: earlier ? true : mark.startTainted,
       authorised: earlier ? [] : granted,
-      ...(args.matterUse ? { matterUse: true, wake: args.wake ?? false } : {}),
+      ...(replaceMatterUse ? { matterUse: true, wake: args.wake ?? false } : {}),
       ...(args.card ? { card: args.card } : {}),
     };
   };
+  const sameReview =
+    !!task.exchange &&
+    !!cardOfTask(rt, slug, task) &&
+    (current?.sender.kind === "agent" || !finished);
+  const replaceMatterUse = args.matterUse && !sameReview;
   const promote =
     !args.matterUse && finished && current?.sender.kind === "user" && task.turn !== current.id;
   const grant = () => {
     if (args.card) task.boardCard = args.card;
     addStartMark(rt, slug, task);
-    if (args.matterUse) {
+    if (replaceMatterUse) {
       // B-168 §7: each use of a matter carries only its own grants, turn and asker.
       const exchange = exchangeOfTurn(rt, slug);
       task.authorised = [...new Set(granted)];
@@ -1592,7 +1681,7 @@ async function tellTaskInner(
   };
   let delivery: Awaited<ReturnType<Runtime["sdk"]["threads"]["send"]>>;
   try {
-    delivery = await sendWorkerFollowup(rt, slug, task, threadId, choice, sending, args.mode);
+    ({ delivery } = await sendWorkerFollowup(rt, slug, task, threadId, choice, sending, args.mode));
   } catch (err) {
     if (sending.submitted)
       await continuationNotice(rt, slug, task, "confirmation of delivery has not arrived");
@@ -1726,12 +1815,22 @@ function applyHeldInstruction(task: Task, p: PendingTell) {
   if (!instruction) return;
   keepWorkerOrigin(task, instruction);
   if (instruction.card) task.boardCard = instruction.card;
-  if (instruction.matterUse) {
+  if (instruction.review) {
+    task.exchange = instruction.review;
+    task.questionsRouted = 0;
+    task.language = instruction.language;
+    if (instruction.chain !== undefined) task.chain = instruction.chain ? newChain(task) : null;
+    else task.chain = null;
+    task.handoff = null;
+    if (instruction.computer) task.computer = instruction.computer;
+    if (instruction.section) task.section = instruction.section;
+  }
+  if (instruction.matterUse || instruction.review) {
     task.authorised = instruction.authorised;
     task.turn = instruction.turn;
-    delete task.exchange;
+    if (!instruction.review) delete task.exchange;
     task.wake = instruction.wake ?? false;
-    if (task.matter) {
+    if (instruction.matterUse && task.matter) {
       task.matter.uses += 1;
       task.matter.lastUseAt = p.at;
     }
@@ -1774,7 +1873,12 @@ async function sendWorkerFollowup(
   );
   const previous = task.pendingTell;
   const key = newClientKey();
-  p.submitted = { threadId, key, afterSeq: task.eventCursor ?? 0 };
+  p.submitted = {
+    threadId,
+    key,
+    afterSeq: task.eventCursor ?? 0,
+    ...(p.instruction?.review ? { choice } : {}),
+  };
   task.pendingTell = p;
   try {
     await rt.store.saveTasks(slug);
@@ -1784,7 +1888,7 @@ async function sendWorkerFollowup(
     throw err;
   }
   try {
-    return await rt.sdk.threads.send({
+    const delivery = await rt.sdk.threads.send({
       threadId,
       mode: mode === "steer" ? "steer-if-active" : "queue-if-active",
       model: choice.model,
@@ -1792,6 +1896,7 @@ async function sendWorkerFollowup(
       ...(p.compactFirst ? { compactFirst: true as const } : {}),
       input: workerFollowupInput(p, key),
     });
+    return { delivery, key };
   } catch (err) {
     if (rejectedFollowup(err)) {
       task.pendingTell = previous ?? null;
@@ -1802,7 +1907,11 @@ async function sendWorkerFollowup(
   }
 }
 
-async function reconcileWorkerFollowup(rt: Runtime, slug: string, task: Task): Promise<boolean> {
+export async function reconcileWorkerFollowup(
+  rt: Runtime,
+  slug: string,
+  task: Task,
+): Promise<boolean> {
   const p = task.pendingTell;
   const sent = p?.submitted;
   if (!p || !sent) return true;
@@ -1821,6 +1930,11 @@ async function reconcileWorkerFollowup(rt: Runtime, slug: string, task: Task): P
   // An edited queue row can retain its key, but it no longer carries the original approval.
   const expected = queuedContentHash(workerFollowupInput(p, sent.key));
   const unchanged = expected !== null && expected === queuedContentHash(delivered.input);
+  if (p.instruction?.review) {
+    if (unchanged && expected) await acceptReviewInput(rt, slug, task, p, sent.key, expected);
+    else await declineQueuedReview(rt, slug, task, p, "the submitted input was changed");
+    return true;
+  }
   task.pendingTell = null;
   if (unchanged) applyHeldInstruction(task, p);
   task.tellTurn = unchanged ? (p.instruction?.turn ?? null) : null;
@@ -1828,10 +1942,68 @@ async function reconcileWorkerFollowup(rt: Runtime, slug: string, task: Task): P
   return true;
 }
 
+async function acceptReviewInput(
+  rt: Runtime,
+  slug: string,
+  task: Task,
+  p: PendingTell,
+  key: string,
+  hash: string,
+) {
+  const previous = structuredClone(task);
+  task.pendingTell = null;
+  applyHeldInstruction(task, p);
+  if (p.submitted?.choice)
+    applyWorkerChoice(
+      task,
+      { ...p.submitted.choice, source: p.submitted.choice.source },
+      p.modelOverride,
+    );
+  task.tellTurn = null;
+  task.reviewInput = { key, hash };
+  reviveForFollowup(task);
+  task.finishedAt = null;
+  try {
+    await rt.store.saveTasks(slug);
+  } catch (err) {
+    for (const field of Object.keys(task)) Reflect.deleteProperty(task, field);
+    Object.assign(task, previous);
+    throw err;
+  }
+  await appendRevived(rt, slug, task);
+}
+
+async function declineQueuedReview(
+  rt: Runtime,
+  slug: string,
+  task: Task,
+  p: PendingTell,
+  why: string,
+) {
+  const x = p.instruction?.review;
+  if (!x) return;
+  await returnFor(rt, slug, {
+    kind: "result",
+    task: { ...task, exchange: x, revision: task.revision + 1, state: "failed" },
+    text: `«${task.title}» could not start this review: ${why}.`,
+    failed: true,
+  });
+  if (task.pendingTell === p) task.pendingTell = null;
+  task.reviewQueue = task.reviewQueue?.filter((entry) => entry !== p) ?? [];
+  await rt.store.saveTasks(slug);
+}
+
+export async function cancelQueuedReviews(rt: Runtime, slug: string, task: Task, why: string) {
+  for (const p of [task.pendingTell, ...(task.reviewQueue ?? [])])
+    if (p?.instruction?.review) await declineQueuedReview(rt, slug, task, p, why);
+}
+
 /** Drain a held follow-up in the agent's queue. Persist its marker before sending. */
 export async function deliverHeld(rt: Runtime, slug: string, task: Task): Promise<boolean> {
-  const p = task.pendingTell;
+  const queuedReview = !task.pendingTell ? task.reviewQueue?.[0] : undefined;
+  const p = task.pendingTell ?? queuedReview;
   if (!p) return true;
+  const review = p.instruction?.review;
   const lost = async (why: string) =>
     rt.append(slug, {
       kind: "notice",
@@ -1841,6 +2013,10 @@ export async function deliverHeld(rt: Runtime, slug: string, task: Task): Promis
     });
   const threadId = task.threadId;
   if (!threadId || task.state === "closed" || task.matter?.closedAt) {
+    if (review) {
+      await declineQueuedReview(rt, slug, task, p, "the work ended");
+      return true;
+    }
     task.pendingTell = null;
     await rt.store.saveTasks(slug);
     await lost("the work ended");
@@ -1871,6 +2047,23 @@ export async function deliverHeld(rt: Runtime, slug: string, task: Task): Promis
     return false;
   }
   const { choice } = continuation;
+  if (review && continuation.busy) return false;
+  if (review && p.instruction?.computer && !task.computer) {
+    if (browserHolder(rt.store.require(slug).tasks.tasks, task)) return false;
+    await bindPlace(rt.sdk, slug, threadId, null);
+  }
+  if (queuedReview) {
+    const previous = task.reviewQueue;
+    task.pendingTell = p;
+    task.reviewQueue = previous?.slice(1) ?? [];
+    try {
+      await rt.store.saveTasks(slug);
+    } catch (err) {
+      task.pendingTell = null;
+      task.reviewQueue = previous ?? [];
+      throw err;
+    }
+  }
   if (continuation.move) {
     await stageWorkerContinuation(
       rt,
@@ -1884,7 +2077,8 @@ export async function deliverHeld(rt: Runtime, slug: string, task: Task): Promis
         task.pendingTell = null;
         task.lastInstructionAt = new Date().toISOString();
         applyHeldInstruction(task, p);
-        task.tellTurn = p.instruction?.turn ?? null;
+        delete task.reviewInput;
+        task.tellTurn = review ? null : (p.instruction?.turn ?? null);
       },
       p.modelOverride,
     );
@@ -1892,13 +2086,32 @@ export async function deliverHeld(rt: Runtime, slug: string, task: Task): Promis
     return true;
   }
   try {
-    const delivery = await sendWorkerFollowup(rt, slug, task, threadId, choice, p, "queue");
+    const { delivery, key } = await sendWorkerFollowup(
+      rt,
+      slug,
+      task,
+      threadId,
+      choice,
+      p,
+      "queue",
+    );
+    if (review) {
+      if (delivery?.delivery === "queued") return false;
+      const hash = queuedContentHash(workerFollowupInput(p, key));
+      if (!hash) return false;
+      await acceptReviewInput(rt, slug, task, p, key, hash);
+      return true;
+    }
     task.pendingTell = null;
     task.lastInstructionAt = new Date().toISOString();
     applyHeldInstruction(task, p);
     applyWorkerChoice(task, choice, p.modelOverride);
     rememberTellTurn(task, delivery, p.instruction?.turn ?? null);
   } catch (err) {
+    if (review && !p.submitted && rejectedFollowup(err)) {
+      await declineQueuedReview(rt, slug, task, p, "the worker rejected the follow-up");
+      return true;
+    }
     await continuationNotice(rt, slug, task, errMessage(err));
     return false;
   }
@@ -1988,6 +2201,10 @@ export async function markRevived(rt: Runtime, slug: string, task: Task): Promis
   reviveForFollowup(task);
   task.finishedAt = null;
   await rt.store.saveTasks(slug);
+  await appendRevived(rt, slug, task);
+}
+
+async function appendRevived(rt: Runtime, slug: string, task: Task) {
   await rt.append(slug, {
     kind: "task",
     task: task.ref,
@@ -2042,6 +2259,7 @@ export async function stopTask(
   }
   if (!task.threadId || !isLive(task)) return { state: task.state };
   const threadId = task.threadId;
+  const revision = task.revision;
   const queued = opts.keepQueue
     ? []
     : await rt.sdk.threads.queuedMessages.list({ threadId }).catch(() => []);
@@ -2079,6 +2297,7 @@ export async function stopTask(
     // The wait let the queue go: the work may have been pruned or taken on meanwhile.
     if (rt.store.task(slug, ref) !== task) return { state: task.state };
     await rt.processThread(slug, threadId);
+    if (task.revision !== revision) return { state: task.state };
   }
   if (task.state === "running" || task.state === "starting" || task.state === "needs_you") {
     stopLive(task);
@@ -2305,6 +2524,7 @@ export async function closeTask(
   }
   if (isLive(task)) throw new Error("That work is still running; stop it first.");
   await rt.store.appendLog(slug, `closed «${task.title}» (${task.state})`);
+  await cancelQueuedReviews(rt, slug, task, "the work was closed");
   // AGT-308: a follow-up still held for this work is never sent into a closed thread.
   if (task.pendingTell) {
     const p = task.pendingTell;
