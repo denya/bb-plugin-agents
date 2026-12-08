@@ -28,6 +28,7 @@ import type { AgentSummary } from "../lib/ops.ts";
 import type { StarImage, StarRow } from "../lib/stars.ts";
 import { WHO_LINE_MAX } from "../lib/types.ts";
 import { Avatar } from "./Avatar.tsx";
+import { CircleConfiguration } from "./CirclesSettings.tsx";
 import { DeleteAgent } from "./DeleteAgent.tsx";
 import { Menu, type MenuItem } from "./Menu.tsx";
 import { modelName, ProviderModelPicker } from "./ProviderModelPicker.tsx";
@@ -1755,15 +1756,18 @@ function SettingsPart({ agent }: { agent: AgentSummary }) {
   const { data } = useAgents();
   const { act, line } = useAct();
   const sections = data?.sections ?? [];
+  const section = sections.find((entry) => entry.id === agent.sectionId);
+  const [configuration, setConfiguration] = useState<{
+    sectionId: string;
+    opener: HTMLElement;
+  } | null>(null);
   const hostId = data?.primaryHostId ?? null;
   return (
     <div>
       <AvatarAndName agent={agent} />
       <Section title="Section">
         <select
-          value={
-            agent.sectionId && sections.some((s) => s.id === agent.sectionId) ? agent.sectionId : ""
-          }
+          value={section?.id ?? ""}
           onChange={(e) =>
             void act(() =>
               rpc.call("agents.move", {
@@ -1783,6 +1787,26 @@ function SettingsPart({ agent }: { agent: AgentSummary }) {
             </option>
           ))}
         </select>
+        {section ? (
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              aria-haspopup="dialog"
+              className={`${btn} min-h-11`}
+              onClick={(event) =>
+                setConfiguration({ sectionId: section.id, opener: event.currentTarget })
+              }
+            >
+              Configuration…
+            </button>
+            {section.communicator === agent.slug ? (
+              <span className="text-xs text-muted-foreground">Communicator</span>
+            ) : null}
+          </div>
+        ) : null}
+        {configuration ? (
+          <CircleConfiguration {...configuration} onClose={() => setConfiguration(null)} />
+        ) : null}
       </Section>
       <Section
         title="Models"

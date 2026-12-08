@@ -7,7 +7,8 @@
 // keep it until the list reloads.
 
 import { useBbNavigate, useRpc } from "@get-bb/plugin-sdk/app";
-import { type KeyboardEvent, useLayoutEffect, useRef, useState } from "react";
+import { type KeyboardEvent, useId, useLayoutEffect, useRef, useState } from "react";
+import { useIsCompactViewport } from "@/components/ui/hooks/use-compact-viewport";
 import { Icon } from "@/components/ui/icon";
 import type { rpcContract } from "../contract.ts";
 import { lastWhen } from "../lib/agentOrder.ts";
@@ -30,6 +31,7 @@ import {
   DropdownMenuTrigger,
 } from "./AgentMenu.tsx";
 import { Avatar } from "./Avatar.tsx";
+import { CircleConfiguration } from "./CirclesSettings.tsx";
 import { useListDrag } from "./listDrag.ts";
 import { Menu, type MenuItem } from "./Menu.tsx";
 import { errorText, PANEL_ID, useAgents, useCurrentAgent } from "./shared.ts";
@@ -104,10 +106,12 @@ function AgentRow({
   onMarkRead,
   onKeyMove,
   onLongPress,
+  communicator,
   nested,
 }: {
   agent: AgentSummary;
   active: boolean;
+  communicator: boolean;
   nested: boolean;
   sections: SectionView[];
   rowRef: (el: HTMLElement | null) => void;
@@ -184,6 +188,11 @@ function AgentRow({
                 </span>
               ) : null}
             </span>
+            {communicator ? (
+              <span className="block truncate text-xs leading-4 text-muted-foreground">
+                Communicator
+              </span>
+            ) : null}
             <span
               className="block truncate text-xs leading-4 text-muted-foreground"
               title={agent.lastLine || undefined}
@@ -227,7 +236,12 @@ export function AgentList({ subPath }: { subPath: string }) {
   const [showArchived, setShowArchived] = useState(false);
   const [renaming, setRenaming] = useState<string | null>(null);
   const [adding, setAdding] = useState<{ moveSlug: string | null } | null>(null);
-  const [sectionMenu, setSectionMenu] = useState<string | null>(null);
+  const [sectionMenu, setSectionMenu] = useState<{ id: string; opener: HTMLButtonElement } | null>(
+    null,
+  );
+  const [configuration, setConfiguration] = useState<typeof sectionMenu>(null);
+  const compact = useIsCompactViewport();
+  const listId = useId();
   // A move shown before the list reloads with it (AGT-16).
   const [pending, setPending] = useState<{ slug: string; at: DropAt } | null>(null);
   const [said, setSaid] = useState("");
@@ -332,6 +346,7 @@ export function AgentList({ subPath }: { subPath: string }) {
       void saveSections(next);
     };
     return [
+      { label: "Configuration…", onSelect: () => setConfiguration(sectionMenu) },
       { label: "Rename", onSelect: () => setRenaming(s.id) },
       { label: "Move up", disabled: i === 0, onSelect: () => swap(i - 1) },
       { label: "Move down", disabled: i === sections.length - 1, onSelect: () => swap(i + 1) },
@@ -366,21 +381,76 @@ export function AgentList({ subPath }: { subPath: string }) {
         const folded = section?.collapsed ?? false;
         const communicator = list.find((a) => a.slug === section?.communicator);
         const members = list.filter((a) => a !== communicator);
-        const visible = communicator
-          ? [communicator, ...(folded ? [] : members)]
-          : folded
-            ? []
-            : list;
+        const memberListId = `${listId}-${section?.id ?? "unassigned"}`;
+        const toggle = () => {
+          if (section)
+            void act(() => rpc.call("sections.collapse", { id: section.id, collapsed: !folded }));
+        };
         const flag = members.some((a) => a.needsYou > 0)
           ? "needs"
           : members.some((a) => a.unread)
             ? "unread"
             : null;
+        const hiddenActivity =
+          folded && communicator
+            ? [
+                members.some((a) => a.activity.thinking) && "Thinking",
+                members.some((a) => a.activity.working) && "Working",
+                members.some((a) => a.activity.waiting) && "Waiting",
+                members.some((a) => a.unread) && "New results",
+                members.some((a) => a.needsYou) && "Waiting on you",
+              ].filter(Boolean)
+            : [];
+        const row = (a: AgentSummary) => (
+          <AgentRow
+            key={a.slug}
+            agent={a}
+            communicator={a === communicator}
+            nested={!!communicator && a !== communicator}
+            active={a.slug === current}
+            sections={sections}
+            rowRef={drag.rowRef(a.slug, sid)}
+            lifted={drag.dragging === a.slug}
+            reorderable={order === "manual" && a !== communicator}
+            onOpen={() => navigate.toPluginPanel(PANEL_ID, { subPath: a.slug })}
+            onMove={(to) => void move(a.slug, to)}
+            onNewSectionFor={() => setAdding({ moveSlug: a.slug })}
+            onArchive={() => void act(() => rpc.call("agents.archive", { slug: a.slug }))}
+            onMarkRead={() => void act(() => rpc.call("chat.markAllRead", { slug: a.slug }))}
+            onKeyMove={(dir) => {
+              const keyboard = groups.map((group) => {
+                const lead = group.section?.communicator;
+                const slugs = group.agents.map((entry) => entry.slug);
+                return {
+                  sectionId: group.section?.id ?? null,
+                  slugs:
+                    lead === a.slug
+                      ? [a.slug]
+                      : group.section?.collapsed
+                        ? []
+                        : slugs.filter((slug) => slug !== lead),
+                };
+              });
+              const at = stepTarget(keyboard, a.slug, dir);
+              if (!at) return;
+              refocus.current = a.slug;
+              void reorder(a.slug, at);
+            }}
+            onLongPress={() => {
+              if (drag.moved()) return false;
+              drag.cancel();
+              return true;
+            }}
+          />
+        );
         const showHeader = section !== null || sections.length > 0;
         return (
           <div key={sid ?? "unassigned"} className={gi > 0 && showHeader ? "mt-2" : ""}>
             {showHeader ? (
-              <div ref={drag.headerRef(sid)} className="group/sec flex h-7 items-center gap-1 px-2">
+              <div
+                ref={drag.headerRef(sid)}
+                className={`group/sec flex items-center gap-1 px-2 ${compact ? "min-h-11" : "h-7"}`}
+              >
                 {section && renaming === section.id ? (
                   <NameField
                     initial={section.name}
@@ -392,26 +462,23 @@ export function AgentList({ subPath }: { subPath: string }) {
                         );
                     }}
                   />
+                ) : communicator || !section ? (
+                  <span className="min-w-0 flex-1 truncate text-[11px] font-medium text-muted-foreground">
+                    {section?.name ?? "Unassigned"}
+                  </span>
                 ) : (
                   <button
                     type="button"
-                    disabled={!section}
-                    aria-expanded={section ? !folded : undefined}
-                    onClick={() =>
-                      section &&
-                      void act(() =>
-                        rpc.call("sections.collapse", { id: section.id, collapsed: !folded }),
-                      )
-                    }
-                    className="flex min-w-0 flex-1 items-center gap-1 text-left text-[11px] font-medium text-muted-foreground hover:text-foreground disabled:hover:text-muted-foreground"
+                    aria-expanded={!folded}
+                    aria-controls={memberListId}
+                    onClick={toggle}
+                    className={`flex min-w-0 flex-1 items-center gap-1 text-left text-[11px] font-medium text-muted-foreground hover:text-foreground ${compact ? "min-h-11" : ""}`}
                   >
-                    {section ? (
-                      <Icon
-                        name={folded ? "ChevronRight" : "ChevronDown"}
-                        className="size-3 shrink-0"
-                      />
-                    ) : null}
-                    <span className="truncate">{section?.name ?? "Unassigned"}</span>
+                    <Icon
+                      name={folded ? "ChevronRight" : "ChevronDown"}
+                      className="size-3 shrink-0"
+                    />
+                    <span className="truncate">{section.name}</span>
                     {folded && members.some((a) => a.activity.thinking) ? (
                       <span
                         className="ml-1 size-2 rounded-full border border-brand/30 border-t-brand animate-spin motion-reduce:animate-none"
@@ -429,19 +496,31 @@ export function AgentList({ subPath }: { subPath: string }) {
                   </button>
                 )}
                 {section && renaming !== section.id ? (
-                  <div className="opacity-0 focus-within:opacity-100 group-hover/sec:opacity-100">
+                  <div
+                    className={
+                      compact
+                        ? ""
+                        : "opacity-0 focus-within:opacity-100 group-hover/sec:opacity-100"
+                    }
+                  >
                     <Menu
-                      open={sectionMenu === section.id}
+                      open={sectionMenu?.id === section.id}
                       onClose={() => setSectionMenu(null)}
                       items={sectionItems(section, gi)}
                     >
                       <button
                         type="button"
                         aria-label={`${section.name}: menu`}
-                        onClick={() =>
-                          setSectionMenu(sectionMenu === section.id ? null : section.id)
+                        onClick={(event) =>
+                          setSectionMenu(
+                            sectionMenu?.id === section.id
+                              ? null
+                              : { id: section.id, opener: event.currentTarget },
+                          )
                         }
-                        className="flex size-5 items-center justify-center rounded text-muted-foreground hover:bg-state-hover hover:text-foreground"
+                        aria-expanded={sectionMenu?.id === section.id}
+                        aria-haspopup="menu"
+                        className={`flex items-center justify-center rounded text-muted-foreground hover:bg-state-hover hover:text-foreground ${compact ? "size-11" : "size-5"}`}
                       >
                         <Icon name="MoreHorizontal" className="size-3.5" />
                       </button>
@@ -458,50 +537,63 @@ export function AgentList({ subPath }: { subPath: string }) {
                 Kept matter threads also appear in BB’s sidebar under this name.
               </p>
             ) : null}
-            {visible.map((a) => (
-              <AgentRow
-                key={a.slug}
-                agent={a}
-                nested={!!communicator && a !== communicator}
-                active={a.slug === current}
-                sections={sections}
-                rowRef={drag.rowRef(a.slug, sid)}
-                lifted={drag.dragging === a.slug}
-                reorderable={order === "manual"}
-                onOpen={() => navigate.toPluginPanel(PANEL_ID, { subPath: a.slug })}
-                onMove={(to) => void move(a.slug, to)}
-                onNewSectionFor={() => setAdding({ moveSlug: a.slug })}
-                onArchive={() => void act(() => rpc.call("agents.archive", { slug: a.slug }))}
-                onMarkRead={() => void act(() => rpc.call("chat.markAllRead", { slug: a.slug }))}
-                onKeyMove={(dir) => {
-                  const keyboard = groups.map((group) => {
-                    const lead = group.section?.communicator;
-                    const slugs = group.agents.map((entry) => entry.slug);
-                    return {
-                      sectionId: group.section?.id ?? null,
-                      slugs:
-                        lead === a.slug
-                          ? [a.slug]
-                          : group.section?.collapsed
-                            ? []
-                            : slugs.filter((slug) => slug !== lead),
-                    };
-                  });
-                  const at = stepTarget(keyboard, a.slug, dir);
-                  if (!at) return;
-                  refocus.current = a.slug;
-                  void reorder(a.slug, at);
-                }}
-                onLongPress={() => {
-                  if (drag.moved()) return false;
-                  drag.cancel();
-                  return true;
-                }}
-              />
-            ))}
+            {communicator ? row(communicator) : null}
+            {communicator && members.length ? (
+              <button
+                type="button"
+                aria-expanded={!folded}
+                aria-controls={memberListId}
+                onClick={toggle}
+                className="ml-3 flex min-h-11 min-w-11 items-center gap-2 rounded-lg border border-border px-2 text-left text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground"
+              >
+                {folded ? (
+                  <span className="isolate flex -space-x-2" aria-hidden="true">
+                    {members.slice(0, 3).map((member, index) => (
+                      <span
+                        key={member.slug}
+                        className="rounded-full bg-background ring-2 ring-background"
+                        style={{ zIndex: 3 - index }}
+                      >
+                        <Avatar
+                          slug={member.slug}
+                          name={member.name}
+                          avatar={member.avatar}
+                          size={20}
+                        />
+                      </span>
+                    ))}
+                  </span>
+                ) : null}
+                <span>{folded ? `Show ${members.length} more` : "Collapse"}</span>
+                <span className="sr-only"> in {section?.name}</span>
+                {folded && hiddenActivity.length ? (
+                  <>
+                    <span
+                      aria-hidden="true"
+                      className={`size-2 shrink-0 rounded-full ${flag === "needs" ? "bg-warning" : flag === "unread" ? "bg-ring" : "border border-brand"}`}
+                    />
+                    <span className="sr-only">{`: ${hiddenActivity.join(", ")}`}</span>
+                  </>
+                ) : null}
+                <Icon
+                  name={folded ? "ChevronDown" : "ChevronUp"}
+                  className="ml-auto size-4 shrink-0"
+                />
+              </button>
+            ) : null}
+            <div id={memberListId} hidden={folded}>
+              {folded ? null : members.map(row)}
+            </div>
           </div>
         );
       })}
+      {configuration ? (
+        <CircleConfiguration
+          sectionId={configuration.id}
+          opener={configuration.opener}
+          onClose={() => setConfiguration(null)}
+        />
+      ) : null}
       {adding ? (
         <div className="mt-2 px-2">
           <NameField
