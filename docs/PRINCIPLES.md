@@ -87,7 +87,13 @@ stays fast and cheap however long the topic lives.
    the strict list; a say command, a thread or a routine run behind the
    request still carry nothing. Messages to
    people, payments, public posts and forms on third-party sites still need
-   the user's own message.
+   the user's own message. A short confirmation grants a continuation when
+   it replies to the exact reviewed proposal in the owner's BB chat. The
+   proposal shows the destination, the existing task, its card if linked and
+   the versions of the selected files. The owner can revoke it before delivery.
+   A scoped continuation names the agent, existing
+   task and exact instruction in the owner's chat. That proof delivers the
+   instruction without adding grants or answering an owner-only card.
    Owner's decision 02.12 («the user must always be able to manage their
    agents through agents»): the user may name a delegate a *super delegate*;
    its direct request counts as the user's own message for that agent, its
@@ -126,7 +132,9 @@ stays fast and cheap however long the topic lives.
     counts for its technical steps; it is never the user's permission for
     money, messages to people or privacy. A request goes one agent far: the
     asked agent answers, does the work with its own workers, or says who can;
-    it never passes the request on to a third agent. Every request ends: one
+    it may pass a scoped owner continuation through one intermediate agent to
+    the exact agent named by the owner. Review and file checks apply again
+    when the destination sends a queued continuation. Every request ends: one
     that the asked agent cannot do comes back to the agent that asked, which
     does it itself, asks the agent named as able to, or drops it and says so;
     only product, money, messages to people or privacy go to the user. One

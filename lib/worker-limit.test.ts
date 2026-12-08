@@ -199,6 +199,9 @@ test("below the limit an agent's follow-up revives at once; the user's never wai
 test("the per-agent limit: migrated once from the old setting, then the agent's value decides", async () => {
   expect(limitFromSetting("lead=5, other=3", "lead")).toBe(5);
   expect(limitFromSetting("lead=11", "lead")).toBeNull();
+  for (const entries of ["lead=0", "junk", "other=4", ""])
+    expect(workerLimit({ maxWorkers: 2, maxWorkersByAgent: entries }, "lead")).toBe(2);
+  expect(limitFromSetting("other=1, lead = 3", "lead")).toBe(3);
   expect(workerLimit({ maxWorkers: 2, maxWorkersByAgent: "s=4" }, "s")).toBe(4);
   expect(workerLimit({ maxWorkers: 2, maxWorkersByAgent: "s=4" }, "s", null)).toBe(2);
   expect(workerLimit({ maxWorkers: 2, maxWorkersByAgent: "s=4" }, "s", 7)).toBe(7);

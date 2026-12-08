@@ -36,6 +36,7 @@ import {
 import { tellRoute } from "./foreignEdit.ts";
 import { sha256, wakeRefOf } from "./ids.ts";
 import { type MetricOrigin, pairCode } from "./metrics.ts";
+import { ownerContinuationScope, ownerContinuationTarget } from "./ownerContinuation.ts";
 import { shownBefore, USER_WORDS_WINDOW } from "./reply.ts";
 import {
   countsForPair,
@@ -616,7 +617,7 @@ export function exchangeRefusal(
     case "agents_task_tell": {
       // B-174: a non-requester's change is put to the requester (lib/foreignEdit.ts).
       const task = rt.store.require(slug).tasks.tasks.find((t) => t.ref === args.ref);
-      const route = tellRoute(rt, slug, task);
+      const route = tellRoute(rt, slug, task, args);
       return typeof route === "object" && "refuse" in route ? route.refuse : null;
     }
     case "agents_task_stop":
@@ -1142,18 +1143,31 @@ export async function ask(
         : opts.direct || w
           ? null
           : askContext(rt, from);
+      const current = turnEntry(rt, from);
+      const ownerRelay =
+        !!ctx0 &&
+        !opts.handoff &&
+        !opts.direct &&
+        !w &&
+        !args.about &&
+        current?.sender.kind === "agent" &&
+        !current.sender.returnOf &&
+        !isTainted(rt, from) &&
+        ownerContinuationTarget(rt, from, ctx0) === to;
+      const maxDepth = ownerRelay ? MAX_DEPTH + 1 : MAX_DEPTH;
       // B-205: the receiver's named delegate for technical work (Lead for
       // Forge) always reaches it: its relay is a fresh request, not a second
       // hop, whoever started the matter it answers.
-      const ctx = ctx0 && !opts.handoff && delegatesOf(rt, to).includes(from) ? null : ctx0;
+      const ctx =
+        ctx0 && !ownerRelay && !opts.handoff && delegatesOf(rt, to).includes(from) ? null : ctx0;
       const depth = ctx ? ctx.depth + 1 : 1;
       const chain = ctx ? ctx.chain : [from];
       // A turn of this agent's own request (a question of the work it asked for).
-      if (ctx && ctx.asker === from && (chain.includes(to) || depth > MAX_DEPTH))
+      if (ctx && ctx.asker === from && (chain.includes(to) || depth > maxDepth))
         return {
           refused: `«${other.name}» is already part of this request; answer the question with agents_question_answer. You can ask «${other.name}» again once this request is answered, or in reply to the user's own message.`,
         };
-      if (ctx && (chain.includes(to) || depth > MAX_DEPTH)) {
+      if (ctx && (chain.includes(to) || depth > maxDepth)) {
         const origin = nameOfSlug(rt, ctx.asker);
         refusal = null;
         if (opts.handoff)
@@ -1249,7 +1263,29 @@ export async function ask(
                   ? { tainted: true }
                   : {}),
               };
+      // Only a live front-desk request can extend an owner continuation chain.
+      const parent =
+        !w &&
+        !opts.handoff &&
+        !opts.direct &&
+        !args.about &&
+        !sent.tainted &&
+        current?.sender.kind === "agent" &&
+        !current.sender.returnOf &&
+        prevRef &&
+        prev?.to === from &&
+        isLive(prev) &&
+        ownerRelay
+          ? { id: prevRef.id, asker: prevRef.asker }
+          : undefined;
       const userQuoted = "user" in src && !!src.user && quotesUser(sent);
+      const ownerContinuationRoot =
+        userQuoted &&
+        current?.sender.kind === "user" &&
+        src.user?.text === current.text &&
+        ownerContinuationScope(rt, from, current)
+          ? current.id
+          : undefined;
       // AGT-411: a worker's ask carries the user's message behind its latest instruction.
       // AGT-231: a front desk not in the user's turn points at the user's message.
       const workSrc = w
@@ -1324,7 +1360,10 @@ export async function ask(
       const sameSource = (i: ExchangeItem) =>
         i.origin === sent.origin &&
         !!i.tainted === !!sent.tainted &&
-        (i.userSource?.entryId ?? null) === srcEntry;
+        (i.userSource?.entryId ?? null) === srcEntry &&
+        i.parent?.id === parent?.id &&
+        i.parent?.asker === parent?.asker &&
+        i.ownerContinuationRoot === ownerContinuationRoot;
       // AGT-295 §3.3: an open request on the same card from this agent to that
       // one takes the ask: no new request, message or work (before any cap).
       if (card) {
@@ -1466,6 +1505,8 @@ export async function ask(
         ...(sent.origin ? { origin: sent.origin } : {}),
         ...(sent.tainted ? { tainted: true } : {}),
         ...(w ? { forTask: w.ref } : {}),
+        ...(parent ? { parent } : {}),
+        ...(ownerContinuationRoot ? { ownerContinuationRoot } : {}),
         ...(card && posted ? { boardCard: card, cardPointer: posted.text } : {}),
         ...(plainKey ? { pingKey: plainKey } : {}),
         ...(errand && errandEntry ? { userErrand: errandEntry } : {}),
@@ -2694,7 +2735,17 @@ export async function returnFor(
     if (x.asker === slug) return;
     // Work started for this request has no result yet: the answer only says so.
     // Waking the asker for it costs a turn that restates the receipt (B-033).
-    const receipt = rt.store.require(slug).tasks.tasks.some((t) => hasRequestWork(t, x.id));
+    const record = rt.store.require(slug);
+    const receipt =
+      record.tasks.tasks.some(
+        (t) =>
+          hasRequestWork(t, x.id) ||
+          (t.pendingTell?.ownerContinuation?.id === x.id &&
+            t.pendingTell.ownerContinuation.asker === x.asker),
+      ) ||
+      record.exchanges.items.some(
+        (i) => i.parent?.id === x.id && i.parent.asker === x.asker && isLive(i),
+      );
     const card = rt.store.get(x.asker)?.exchanges.items.find((i) => i.id === x.id)?.boardCard;
     await queueReturn(rt, slug, {
       ...(card ? { card } : {}),

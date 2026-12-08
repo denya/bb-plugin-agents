@@ -75,6 +75,12 @@ import {
   updateAgent,
 } from "./lib/ops.ts";
 import {
+  ownerContinuationDispatchRefusal,
+  proposeOwnerContinuation,
+  readOwnerProposalFile,
+  reviewOwnerContinuation,
+} from "./lib/ownerContinuation.ts";
+import {
   artifactsList,
   artifactsPin,
   clearWorking,
@@ -153,7 +159,7 @@ import {
   startTask,
   stopTask,
   TASK_READ_MAX,
-  tellTask,
+  tellFromDesk,
 } from "./lib/tasks.ts";
 import { declined, failed } from "./lib/toolGate.ts";
 import { turnAuthority } from "./lib/turnAuthority.ts";
@@ -1043,10 +1049,24 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     run: (slug, args) => startTask(rt, slug, args),
   });
   tool({
+    name: "agents_propose_continuation",
+    mutates: true,
+    outsideQueue: true,
+    description:
+      "Show the user a proposed continuation of an existing task at another agent. Supply its exact slug and task ref, plus BB attachment handles or kept artifact IDs from this chat. The proposal grants nothing until the user reviews and replies to it.",
+    labels: ["Preparing a task continuation", "Proposed a task continuation"],
+    parameters: z.object({
+      agent: z.string().min(1),
+      ref: z.string().min(1),
+      artifacts: z.array(z.string().min(1)).min(1).max(20),
+    }),
+    run: (slug, args) => proposeOwnerContinuation(rt, slug, args),
+  });
+  tool({
     name: "agents_task_tell",
     mutates: true,
     description:
-      "Send a follow-up to existing work: running, or finished (done, failed, stopped), which it reopens with its context. Corrections, additions and next steps on the same matter go here, not to a new task. Also answers its plain question. steer = now, queue = after its current step. A change to work another agent asked for is that agent's to make: when a third agent asks for it, the plugin refuses and names who decides.",
+      "Send a follow-up to existing work: running, or finished (done, failed, stopped), which it reopens with its context. Corrections, additions and next steps on the same matter go here, not to a new task. Also answers its plain question. steer = now, queue = after its current step. A third agent can only pass an exact owner continuation verified against the user's BB chat. Use the exact text after 'Continue agent/task-ref:' or 'Продолжи agent/task-ref:' in the owner's message, without extra options except mode. Otherwise the work's requester decides.",
     labels: ["Passing on a follow-up", "Passed on a follow-up"],
     parameters: z.object({
       ref: z.string(),
@@ -1080,11 +1100,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
           "true: the worker also gets this agent's own browser (the Agent VM place) for browser work on this matter. Refused when the VM is not available or another task holds the browser",
         ),
     }),
-    run: async (slug, args) => {
-      // B-189: a change from an agent that did not request the work is refused
-      // (exchangeRefusal → tellRoute) and names who decides; nothing is relayed.
-      return tellTask(rt, slug, args);
-    },
+    run: (slug, args) => tellFromDesk(rt, slug, args),
   });
   tool({
     name: "agents_access_add",
@@ -1505,7 +1521,13 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         .max(120)
         .optional()
         .describe("Legacy setting. The gap is 1 min."),
-      wakesPerDay: z.number().int().min(1).max(500).optional().describe("default 48"),
+      wakesPerDay: z
+        .number()
+        .int()
+        .min(1)
+        .max(500)
+        .optional()
+        .describe("Legacy per-routine limit. Live probes use the global dispatch limits."),
       trigger: z
         .object({
           rules: z
@@ -1932,6 +1954,10 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         sender: { kind: "user" },
         pick: input.pick ? await rt.validatePick(input.pick) : null,
       }),
+    "chat.ownerProposalReview": async ({ slug, entryId, revoke }) => {
+      await reviewOwnerContinuation(rt, requireSlug(slug), entryId, revoke);
+      return { ok: true as const };
+    },
     "agents.move": async (input) => {
       await moveAgent(rt, input);
       return { ok: true as const };
@@ -2598,6 +2624,28 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     { auth: "local" },
   );
 
+  bb.http.route(
+    "GET",
+    "/owner-proposal-file",
+    async (c) => {
+      const slug = c.req.query("slug") ?? "";
+      const entry = c.req.query("entry") ?? "";
+      const index = c.req.query("index") ?? "";
+      if (!store.get(slug) || !/^\d{1,2}$/.test(index)) return notFound();
+      const file = await readOwnerProposalFile(rt, slug, entry, Number(index)).catch(() => null);
+      if (!file) return notFound();
+      return new Response(new Uint8Array(file.bytes), {
+        headers: {
+          "Content-Type": "application/octet-stream",
+          "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(file.name)}`,
+          "Cache-Control": "private, no-store",
+          "X-Content-Type-Options": "nosniff",
+        },
+      });
+    },
+    { auth: "local" },
+  );
+
   // ----- images of starred messages (Starred cards) -----------------------
   // Only a path an entry itself records as an image attachment or a host
   // result file is served; never an arbitrary path from the query.
@@ -2720,7 +2768,9 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
 
   // Red alerts: another thread's message waits while a front desk answers the user.
   // Fail-open: any error lets the message through (a throw would fail the send).
-  bb.experimental_hooks.on("message.dispatch", (ctx) => {
+  bb.experimental_hooks.on("message.dispatch", async (ctx) => {
+    const ownerRefusal = await ownerContinuationDispatchRefusal(rt, ctx);
+    if (ownerRefusal) return { action: "reject", message: ownerRefusal };
     try {
       const origin = typeof ctx.originPluginId === "string" ? ctx.originPluginId : null;
       const reason = rt.foreignDispatchWait(ctx.thread.id, origin === "mixed" ? null : origin);

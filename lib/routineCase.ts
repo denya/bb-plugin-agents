@@ -7,8 +7,6 @@ import { scopeHashOf, unapproved } from "./routines.ts";
 import { httpStatus, type Runtime } from "./runtime.ts";
 import type { Task } from "./types.ts";
 
-const CASE_RESERVATION_TTL_MS = 5 * 60_000;
-
 /** Inside the agent queue. The selected event must be part of this running worker's approval. */
 export async function routineCaseThread(
   rt: Runtime,
@@ -57,59 +55,36 @@ export async function routineCaseThread(
   const key = sha256(args.caseKey);
   routine.caseThreads ??= [];
   const cases = routine.caseThreads;
-  const expireStale = async (entry: (typeof cases)[number]): Promise<string | null> => {
-    const id = entry.threadId ?? (await rt.findOwnThreadByTicket(entry.ticket).catch(() => null));
-    if (id) {
-      if (!entry.threadId) {
-        entry.threadId = id;
-        await rt.store.saveRoutines(slug);
-      }
-      return id;
-    }
-    const createdAt = entry.createdAt ? Date.parse(entry.createdAt) : NaN;
-    if (Number.isFinite(createdAt) && Date.now() - createdAt >= CASE_RESERVATION_TTL_MS) {
-      const idx = cases.indexOf(entry);
-      if (idx !== -1) {
-        cases.splice(idx, 1);
-        await rt.store.saveRoutines(slug);
-      }
-      return "expired";
-    }
-    return null;
-  };
   const existing = cases.find((entry) => entry.key === key);
   if (existing) {
-    const resolved = await expireStale(existing);
-    if (!resolved)
+    const id = existing.threadId ?? (await rt.findOwnThreadByTicket(existing.ticket));
+    if (!id)
       throw new Error(
         "Case thread creation is unconfirmed. This event will not create a second thread.",
       );
-    if (resolved !== "expired") {
-      const thread = await rt.sdk.threads.get({ threadId: resolved }).catch(() => null);
-      if (
-        !allowed() ||
-        !thread ||
-        thread.deletedAt ||
-        thread.archivedAt ||
-        thread.projectId !== projectId ||
-        thread.originPluginId !== rt.bb.pluginId
-      )
-        throw new Error("The existing case thread is unavailable or no longer in scope.");
-      return { threadId: resolved, created: false };
+    const thread = await rt.sdk.threads.get({ threadId: id }).catch(() => null);
+    if (
+      !allowed() ||
+      !thread ||
+      thread.deletedAt ||
+      thread.archivedAt ||
+      thread.projectId !== projectId ||
+      thread.originPluginId !== rt.bb.pluginId
+    )
+      throw new Error("The existing case thread is unavailable or no longer in scope.");
+    if (!existing.threadId) {
+      existing.threadId = id;
+      await rt.store.saveRoutines(slug);
     }
+    return { threadId: id, created: false };
   }
-  const byEvent = cases.find((entry) => entry.event === eventKey);
-  if (byEvent) {
-    const resolved = byEvent.threadId ? byEvent.threadId : await expireStale(byEvent);
-    if (resolved !== "expired")
-      throw new Error("This event is already linked to a different case.");
-  }
+  if (cases.some((entry) => entry.event === eventKey))
+    throw new Error("This event is already linked to a different case.");
   if (cases.length >= 1000) throw new Error("This routine's case thread limit has been reached.");
   const entry: (typeof cases)[number] = {
     key,
     event: eventKey,
     ticket: randomUUID(),
-    createdAt: new Date().toISOString(),
   };
   const rollback = async () => {
     const idx = cases.indexOf(entry);
@@ -138,7 +113,8 @@ export async function routineCaseThread(
     });
     entry.threadId = thread.id;
   } catch (err) {
-    if (httpStatus(err) !== null) {
+    const status = httpStatus(err);
+    if (status !== null && status >= 400 && status < 500 && status !== 408) {
       await rollback();
       throw err;
     }

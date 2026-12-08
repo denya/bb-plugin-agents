@@ -63,6 +63,12 @@ import {
   successorNote,
 } from "./matters.ts";
 import { addNote, notesUsed, removeNote, replaceNote } from "./notes.ts";
+import {
+  ownerContinuationFilesValid,
+  ownerContinuationOfTurn,
+  ownerContinuationText,
+  recordOwnerContinuation,
+} from "./ownerContinuation.ts";
 import { pauseReason } from "./pause.ts";
 import { pluginTeamLine, syncSessionMode } from "./permission.ts";
 import { loadProbes } from "./probes.ts";
@@ -98,6 +104,7 @@ import {
   stopLive,
   stopUnstarted,
 } from "./taskLife.ts";
+import { turnAuthority } from "./turnAuthority.ts";
 import {
   charCount,
   LIMITS,
@@ -1244,6 +1251,16 @@ async function stageWorkerContinuation(
       .catch((err) => rt.bb.log.warn(`hide old worker ${old}: ${errMessage(err)}`));
 }
 
+export async function tellFromDesk(
+  rt: Runtime,
+  slug: string,
+  args: Parameters<typeof tellTaskInner>[2],
+) {
+  const refusal = turnAuthority(rt, slug, "agents_task_tell", args);
+  if (refusal) throw new Error(refusal.text);
+  return tellTask(rt, slug, args);
+}
+
 export async function tellTask(
   rt: Runtime,
   slug: string,
@@ -1271,11 +1288,6 @@ export function maySteer(rt: Runtime, slug: string, task: Task): boolean {
   const x = e.sender.exchange;
   // The asker of this work, correcting or stopping it.
   if (task.exchange && x.asker === task.exchange.asker) return true;
-  // AGT-370 (D-046): the user's own message, relayed. The plugin quoted it from
-  // the asker's running turn, which the user started, and nothing outside was
-  // read in that turn: the user's word, so it steers like the user's own.
-  if (e.sender.userSource && !e.sender.userSourceWork && x.origin === "user" && !x.tainted)
-    return true;
   // An urgent request of the agent's delegate or super delegate (CEO).
   if (e.sender.urgent && x.asker !== slug) {
     const a = rt.store.require(slug).agent;
@@ -1330,6 +1342,40 @@ async function tellTaskInner(
     modelOverride?: PendingTell["modelOverride"] | undefined;
   },
 ): Promise<{ state: string; note?: string }> {
+  const task = requireTask(rt, slug, args.ref);
+  const relay = ownerContinuationOfTurn(rt, slug, task, args);
+  if (relay) {
+    const { proof } = relay;
+    if (task.ownerContinuationReceipts?.includes(proof.key))
+      return { state: task.state, note: "This owner continuation is already recorded." };
+    if (task.pendingTell?.ownerContinuation?.key === proof.key)
+      return { state: task.state, note: "This owner continuation is already waiting." };
+    if (task.pendingTell)
+      throw new Error("An earlier follow-up is still waiting. Retry after it is delivered.");
+    const pending: PendingTell = {
+      text: "",
+      files: relay.files,
+      from: slug,
+      at: new Date().toISOString(),
+      ownerContinuation: proof,
+    };
+    task.pendingTell = pending;
+    try {
+      await rt.store.saveTasks(slug);
+    } catch (err) {
+      task.pendingTell = null;
+      throw err;
+    }
+    const delivered =
+      !!task.threadId &&
+      (await deliverHeld(rt, slug, task, args.mode === "steer" ? "steer" : "queue"));
+    return {
+      state: task.state,
+      ...(delivered ? {} : { note: "The verified continuation is waiting for the worker." }),
+    };
+  }
+  if (task.pendingTell?.ownerContinuation)
+    throw new Error("A verified owner continuation is still waiting. Retry after it is delivered.");
   // Approvals travel on a follow-up only from the user's own message, never from a
   // wake (it could move one task's approval to another).
   // A follow-up carries a ban grant only on the user's own turn or their verified words,
@@ -1353,7 +1399,6 @@ async function tellTaskInner(
     if (ban) throw new Error(ban);
   }
 
-  const task = requireTask(rt, slug, args.ref);
   const addressed = incomingCardReview(rt, slug, task);
   const review = addressed?.x.id === task.exchange?.id ? null : addressed;
   if (addressed && args.card && cardKey(args.card) !== addressed.item.boardCard)
@@ -1554,12 +1599,15 @@ async function tellTaskInner(
       origin: earlier?.instruction?.origin ?? mark.startOrigin,
       tainted: earlier ? true : mark.startTainted,
       authorised: earlier ? [] : granted,
-      ...(replaceMatterUse ? { matterUse: true, wake: args.wake ?? false } : {}),
+      ...(replaceMatterUse
+        ? { matterUse: true, exchange: matterExchange ?? undefined, wake: args.wake ?? false }
+        : {}),
       ...(args.card ? { card: args.card } : {}),
     };
   };
   const sameReview = !!task.exchange && addressed?.x.id === task.exchange.id;
   const replaceMatterUse = args.matterUse && !sameReview;
+  const matterExchange = replaceMatterUse ? exchangeOfTurn(rt, slug) : null;
   const promote =
     !args.matterUse && finished && current?.sender.kind === "user" && task.turn !== current.id;
   const grant = () => {
@@ -1567,7 +1615,8 @@ async function tellTaskInner(
     addStartMark(rt, slug, task);
     if (replaceMatterUse) {
       // B-168 §7: each use of a matter carries only its own grants, turn and asker.
-      const exchange = exchangeOfTurn(rt, slug);
+      const exchange = matterExchange;
+      if (exchange && !args.card) delete task.boardCard;
       task.authorised = [...new Set(granted)];
       task.turn = rt.store.require(slug).agent.frontDesk.turnEntryId ?? null;
       if (exchange) task.exchange = exchange;
@@ -1825,7 +1874,12 @@ function applyHeldInstruction(task: Task, p: PendingTell) {
   if (instruction.matterUse || instruction.review) {
     task.authorised = instruction.authorised;
     task.turn = instruction.turn;
-    if (!instruction.review) delete task.exchange;
+    if (!instruction.review) {
+      if (instruction.exchange) {
+        task.exchange = instruction.exchange;
+        if (!instruction.card) delete task.boardCard;
+      } else delete task.exchange;
+    }
     task.wake = instruction.wake ?? false;
     if (instruction.matterUse && task.matter) {
       task.matter.uses += 1;
@@ -1869,7 +1923,9 @@ async function sendWorkerFollowup(
     rt.settings.workerPermissionMode,
   );
   const previous = task.pendingTell;
-  const key = newClientKey();
+  const key = p.ownerContinuation ? `oc_${p.ownerContinuation.key}` : newClientKey();
+  if (p.ownerContinuation && !ownerContinuationText(rt, slug, task, p.ownerContinuation))
+    throw new Error("The verified owner continuation expired before delivery.");
   p.submitted = {
     threadId,
     key,
@@ -1885,6 +1941,14 @@ async function sendWorkerFollowup(
     throw err;
   }
   try {
+    if (
+      p.ownerContinuation &&
+      !(await ownerContinuationFilesValid(rt, slug, task, p.ownerContinuation))
+    ) {
+      delete p.submitted;
+      await rt.store.saveTasks(slug);
+      throw new Error("The verified owner continuation expired before delivery.");
+    }
     const delivery = await rt.sdk.threads.send({
       threadId,
       mode: mode === "steer" ? "steer-if-active" : "queue-if-active",
@@ -1908,14 +1972,18 @@ export async function reconcileWorkerFollowup(
   rt: Runtime,
   slug: string,
   task: Task,
+  observed?: readonly import("./turns.ts").EventRowLike[],
 ): Promise<boolean> {
   const p = task.pendingTell;
   const sent = p?.submitted;
   if (!p || !sent) return true;
-  const rows = await rt
-    .listEvents(sent.threadId, sent.afterSeq, ["client/turn/requested"], 1_000)
-    .catch(() => []);
+  const rows =
+    observed ??
+    (await rt
+      .listEvents(sent.threadId, sent.afterSeq, ["client/turn/requested"], 1_000)
+      .catch(() => []));
   const delivered = rows
+    .filter((row) => row.type === "client/turn/requested" && row.seq > sent.afterSeq)
     .map((row) => row.data as { input?: unknown[]; originPluginId?: string } | null)
     .find(
       (event) =>
@@ -1933,7 +2001,10 @@ export async function reconcileWorkerFollowup(
     return true;
   }
   task.pendingTell = null;
-  if (unchanged) applyHeldInstruction(task, p);
+  if (unchanged) {
+    applyHeldInstruction(task, p);
+    if (p.ownerContinuation) recordOwnerContinuation(task, p.ownerContinuation);
+  }
   task.tellTurn = unchanged ? (p.instruction?.turn ?? null) : null;
   await rt.store.saveTasks(slug);
   return true;
@@ -2000,7 +2071,12 @@ export async function cancelQueuedReviews(rt: Runtime, slug: string, task: Task,
 }
 
 /** Drain a held follow-up in the agent's queue. Persist its marker before sending. */
-export async function deliverHeld(rt: Runtime, slug: string, task: Task): Promise<boolean> {
+export async function deliverHeld(
+  rt: Runtime,
+  slug: string,
+  task: Task,
+  mode: "steer" | "queue" = "queue",
+): Promise<boolean> {
   const queuedReview = !task.pendingTell ? task.reviewQueue?.[0] : undefined;
   const p = task.pendingTell ?? queuedReview;
   if (!p) return true;
@@ -2009,7 +2085,7 @@ export async function deliverHeld(rt: Runtime, slug: string, task: Task): Promis
     rt.append(slug, {
       kind: "notice",
       level: "info",
-      text: `A held follow-up to «${task.title}» was not sent (${why}): ${p.text.slice(0, 300)}`,
+      text: `A held follow-up to «${task.title}» was not sent (${why}).${p.ownerContinuation ? "" : ` ${p.text.slice(0, 300)}`}`,
       eventKey: `held-lost:${task.ref}:${p.at}`,
     });
   const threadId = task.threadId;
@@ -2024,18 +2100,42 @@ export async function deliverHeld(rt: Runtime, slug: string, task: Task): Promis
     return true;
   }
   if (p.submitted) {
+    if (review) {
+      await rt.processThread(slug, threadId);
+      return task.pendingTell !== p;
+    }
     if (!(await reconcileWorkerFollowup(rt, slug, task))) {
       await continuationNotice(rt, slug, task, "confirmation of delivery has not arrived");
       return false;
     }
     return true;
   }
+  const proof = p.ownerContinuation;
+  if (proof) {
+    const text = ownerContinuationText(rt, slug, task, proof);
+    if (!text) {
+      task.pendingTell = null;
+      await rt.store.saveTasks(slug);
+      rt.bb.log.info(
+        `AGT-244 expired source=${proof.entryId} delivery=${proof.id} target=${task.ref}`,
+      );
+      await lost("the verified owner instruction expired or the work changed");
+      return true;
+    }
+    // Keep an owner continuation in the plugin queue until its last check.
+    if (mode === "queue" || task.state !== "running") {
+      const thread = await rt.sdk.threads.get({ threadId }).catch(() => null);
+      if (!thread || thread.status === "active" || (thread.queuedMessageCount ?? 0) > 0)
+        return false;
+    }
+    p.text = text;
+  }
   const continuation = await workerContinuation(
     rt,
     slug,
     task,
     threadId,
-    "queue",
+    mode,
     p.modelOverride,
   ).catch((err: unknown) => ({ error: errMessage(err) }));
   if ("error" in continuation || continuation.wait) {
@@ -2066,6 +2166,15 @@ export async function deliverHeld(rt: Runtime, slug: string, task: Task): Promis
     }
   }
   if (continuation.move) {
+    if (proof) {
+      await continuationNotice(
+        rt,
+        slug,
+        task,
+        "the owner continuation requires its existing worker thread",
+      );
+      return false;
+    }
     await stageWorkerContinuation(
       rt,
       slug,
@@ -2094,8 +2203,9 @@ export async function deliverHeld(rt: Runtime, slug: string, task: Task): Promis
       threadId,
       choice,
       p,
-      "queue",
+      review ? "queue" : mode,
     );
+    if (proof && delivery.delivery === "queued") return false;
     if (review) {
       if (delivery?.delivery === "queued") return false;
       const hash = queuedContentHash(workerFollowupInput(p, key));
@@ -2104,6 +2214,12 @@ export async function deliverHeld(rt: Runtime, slug: string, task: Task): Promis
       return true;
     }
     task.pendingTell = null;
+    if (proof) {
+      recordOwnerContinuation(task, proof);
+      rt.bb.log.info(
+        `AGT-244 delivered source=${proof.entryId} delivery=${proof.id} target=${task.ref}`,
+      );
+    }
     task.lastInstructionAt = new Date().toISOString();
     applyHeldInstruction(task, p);
     applyWorkerChoice(task, choice, p.modelOverride);
@@ -2533,7 +2649,7 @@ export async function closeTask(
     await rt.append(slug, {
       kind: "notice",
       level: "info",
-      text: `A held follow-up to «${task.title}» was not sent (the work was closed): ${p.text.slice(0, 300)}`,
+      text: `A held follow-up to «${task.title}» was not sent (the work was closed).${p.ownerContinuation ? "" : ` ${p.text.slice(0, 300)}`}`,
       eventKey: `held-lost:${task.ref}:${p.at}`,
     });
   }

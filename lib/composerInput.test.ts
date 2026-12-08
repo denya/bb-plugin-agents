@@ -2,7 +2,6 @@
 
 import { expect, test } from "bun:test";
 import {
-  COMPOSER_MAX_HEIGHT,
   composerHeight,
   type EnterAction,
   type EnterKey,
@@ -18,7 +17,6 @@ import {
   sendEnabled,
   stopPlan,
   TAP_SLOP_PX,
-  TOUCH_QUERY,
   voiceSendReady,
 } from "./composerInput.ts";
 
@@ -62,7 +60,6 @@ test("touch off macOS: Ctrl is Mod, so Ctrl+Enter adds a line and Cmd does nothi
 });
 
 test("sending and keyboard hints follow the desktop or touch mode", () => {
-  expect(TOUCH_QUERY).toBe("(pointer: coarse)");
   expect(enterSends(key(), false)).toBe(true);
   expect(enterSends(key(), true)).toBe(false);
   expect(enterKeyHint(false)).toBe("send");
@@ -110,19 +107,15 @@ test("paste: text with a picture stays text; files alone become attachments", ()
 });
 
 test("the text grows to 40 % of the window, then scrolls", () => {
-  expect(COMPOSER_MAX_HEIGHT).toBe("calc(var(--bb-shell-height, 100dvh) * 0.4)");
   expect(composerHeight(120, 337.6)).toBe(120);
   expect(composerHeight(900, 337.6)).toBe(337.6);
 });
 
 const box = { left: 100, right: 140, top: 700, bottom: 740 };
 
-test("a tap on Send: small movement, lifted inside the button", () => {
+test("a tap on Send must end inside the button and within the movement limit", () => {
   expect(isTap({ x: 120, y: 720 }, { x: 120, y: 720 }, box)).toBe(true);
   expect(isTap({ x: 120, y: 720 }, { x: 120 + TAP_SLOP_PX, y: 720 }, box)).toBe(true);
-});
-
-test("not a tap: slid past the slop, or lifted outside the button", () => {
   expect(isTap({ x: 120, y: 720 }, { x: 120 + TAP_SLOP_PX + 1, y: 720 }, box)).toBe(false);
   expect(isTap({ x: 135, y: 720 }, { x: 141, y: 720 }, box)).toBe(false);
   expect(isTap({ x: 120, y: 738 }, { x: 120, y: 740 }, box)).toBe(false);

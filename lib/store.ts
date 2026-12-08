@@ -17,7 +17,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { chatId, chatNum, sha256 } from "./ids.ts";
 import { isLive, migrate } from "./requestLife.ts";
 import { emptyRoutines, parseRoutinesFile, schemaFor } from "./routines-file.ts";
@@ -667,14 +667,18 @@ export class Store {
 
   async saveExchanges(slug: string): Promise<void> {
     const file = this.require(slug).exchanges;
+    const removedBodies = new Set<string>();
     if (file.items.length > 50) {
       // An open exchange still waits for its answer, and the ask caps count the last day:
       // only closed items older than a day and outside the last 50 are dropped.
       const day = Date.now() - 86_400_000;
       const keepFrom = file.items.length - 50;
-      file.items = file.items.filter(
-        (x, i) => i >= keepFrom || isLive(x) || Date.parse(x.askedAt) > day,
-      );
+      file.items = file.items.filter((item, index) => {
+        if (index >= keepFrom || isLive(item) || Date.parse(item.askedAt) > day) return true;
+        for (const reply of item.replies ?? [])
+          if (reply.archivedBody) removedBodies.add(reply.key);
+        return false;
+      });
     }
     for (const item of file.items) {
       for (const reply of item.replies ?? []) {
@@ -689,19 +693,12 @@ export class Store {
         }
       }
     }
-    const retainedReplies = new Set(
-      file.items.flatMap((item) =>
-        (item.replies ?? [])
-          .filter((reply) => reply.archivedBody)
-          .map((reply) => `exchange-reply.${sha256(reply.key)}.txt`),
-      ),
-    );
     await this.saveJson(slug, "exchanges.json", file);
-    const dir = this.dir(slug);
-    const names = await readdir(dir).catch(() => []);
-    for (const name of names) {
-      if (name.startsWith("exchange-reply.") && name.endsWith(".txt") && !retainedReplies.has(name))
-        await unlink(join(dir, name)).catch(() => undefined);
+    if (removedBodies.size) {
+      for (const item of file.items)
+        for (const reply of item.replies ?? []) removedBodies.delete(reply.key);
+      for (const key of removedBodies)
+        await unlink(this.replyBodyPath(slug, key)).catch(() => undefined);
     }
   }
 
@@ -712,9 +709,9 @@ export class Store {
   async handoffText(slug: string, text: string, max = 30_000, workRef?: string): Promise<string> {
     if (text.length <= max) return text;
     const scope = workRef && /^t_[a-z0-9_]+$/i.test(workRef) ? workRef : "exchanges";
-    const dir = join(this.dir(slug), "handoffs", scope);
+    const dir = join(`${resolve(this.root)}-handoffs`, slug);
     await mkdir(dir, { recursive: true, mode: 0o700 });
-    const name = `${sha256(text)}.txt`;
+    const name = `${scope}.${sha256(text)}.txt`;
     const path = join(dir, name);
     await this.write(path, text, 0o600);
     await this.pruneHandoffs(dir, name).catch(() => undefined);
@@ -726,7 +723,8 @@ export class Store {
     const maxFiles = 100;
     const files: Array<{ name: string; mtime: number }> = [];
     for (const name of await readdir(dir)) {
-      if (name === keepName || !name.endsWith(".txt")) continue;
+      if (name === keepName || !/^(?:exchanges|t_[a-z0-9_]+)\.[0-9a-f]{64}\.txt$/i.test(name))
+        continue;
       const info = await stat(join(dir, name)).catch(() => null);
       if (!info?.isFile()) continue;
       if (info.mtimeMs < cutoff) {
@@ -786,6 +784,7 @@ export class Store {
     const aside = brokenPath(path);
     try {
       await rename(path, aside);
+      this.quarantined.push(aside);
       return aside;
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
@@ -803,7 +802,7 @@ export class Store {
     try {
       return JSON.parse(value);
     } catch {
-      await this.quarantineProbeReader(id).catch(() => null);
+      await this.quarantineProbeReader(id);
       return null;
     }
   }

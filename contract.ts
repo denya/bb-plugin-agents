@@ -383,6 +383,12 @@ export const rpcContract = defineRpcContract({
       .strict(),
     output: json<PublicEntry>(),
   },
+  "chat.ownerProposalReview": {
+    input: z
+      .object({ slug, entryId: z.string().regex(/^c_[0-9]{6,}$/), revoke: z.boolean() })
+      .strict(),
+    output: ok,
+  },
   "chat.retrySend": {
     input: z.object({ slug, entryId: z.string() }).strict(),
     output: json<PublicEntry>(),

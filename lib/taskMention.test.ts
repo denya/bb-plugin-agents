@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { inlineTasks, plainText, richParts, taskMention } from "../ui/Vis.tsx";
-import { cardPreview } from "./cardComment.ts";
+import { cardPreview, cardPreviewReader } from "./cardComment.ts";
 
 test("a standalone task mention is extracted without losing its neighboring text", () => {
   const text = 'Plan\n::task{title="Fix it" key="agt-393"}\nDone.';
@@ -90,4 +90,22 @@ test("previews show task metadata and progress without internal IDs or comment t
   expect(live?.description).toBe(
     "P1, after AGT-388.\nArea ≤ 10 s, budget.\nPreserve the visible goal after the edit.",
   );
+});
+
+test("previews share an in-flight read and bound simultaneous task processes", async () => {
+  const release: Array<(value: string) => void> = [];
+  const preview = cardPreviewReader(() => new Promise((resolve) => release.push(resolve)));
+  const first = preview("AGT-1");
+  expect(preview("agt-1")).toBe(first);
+  const rest = [2, 3, 4, 5].map((n) => preview(`AGT-${n}`));
+  expect(release).toHaveLength(4);
+  release[0]?.("invalid");
+  expect(await first).toBeNull();
+  expect(release).toHaveLength(5);
+  for (const finish of release) finish("{}");
+  await Promise.all(rest);
+  const next = preview("AGT-1");
+  expect(release).toHaveLength(6);
+  release[5]?.("{}");
+  await next;
 });

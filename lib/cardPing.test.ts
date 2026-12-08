@@ -899,7 +899,8 @@ test("queued review X2 does not drop finishing review X1 even when X2 already re
     },
   ])
     rows.push({ ...row, seq: rows.length + 1 });
-  await rt.store.run(SEC, () => rt.processThread(SEC, thread));
+  rt.onThreadActive({ id: thread } as never);
+  await rt.store.run(SEC, async () => {});
   await drainReturns(rt);
   expect(requests().find((x) => x.id === first)).toMatchObject({ state: "resolved", results: 1 });
   expect(comments.find((c) => c.body.includes("First race result."))).toBeDefined();
@@ -964,4 +965,5 @@ test("non-card matterUse ask on a finished card task replaces task.exchange inst
     matter: "Mixed fixture",
   });
   expect(task.exchange).toMatchObject({ asker: "other", id: otherAskId });
+  expect(task.boardCard).toBeUndefined();
 });

@@ -97,7 +97,7 @@ export function selectedVendor(rt: Runtime, slug: string, t: EventTrigger): Deci
   const backend = t.decisionMaker?.backend ?? rt.settings.decisionMakerBackend;
   if (backend === "openai-decisions") return "openai";
   if (backend === "jev") return "typesafe";
-  const first = decisionTargets(rt.settings, explicit, backend)[0];
+  const first = decisionTargets(rt.settings, explicit, t.decisionMaker?.backend)[0];
   const model = classifierModelOf(rt, t);
   if (first?.backend === "openai-decisions") return "openai";
   if (first || /^(typesafe-ai\/|jev-)/.test(model)) return "typesafe";
@@ -251,7 +251,9 @@ export async function classifyBatch(
     }),
   );
   const backend = t.decisionMaker?.backend ?? rt.settings.decisionMakerBackend;
-  const candidates = claudeOnly(rt, slug) ? [] : decisionTargets(rt.settings, override, backend);
+  const candidates = claudeOnly(rt, slug)
+    ? []
+    : decisionTargets(rt.settings, override, t.decisionMaker?.backend);
   const targets = candidates.filter((candidate) =>
     [...scopes].every((scope) =>
       cfg[candidate.backend === "openai-decisions" ? "openai" : "typesafe"]?.includes(scope),
@@ -662,7 +664,7 @@ async function ask(
   if (!o || !active()) return null;
   if (!("outage" in o)) return o;
   const fb = splitModel(rt.settings.classifierFallback.trim());
-  if (!fb || fb[1] === "claude-haiku-5-5" || fb[0] !== pick[0] || fb[1] === pick[1]) return o;
+  if (!fb || fb[0] !== pick[0] || fb[1] === pick[1]) return o;
   rt.bb.log.info(
     `classifier ${slug}: ${pick.join("/")} failed; trying the fallback ${fb.join("/")}`,
   );

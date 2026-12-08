@@ -621,6 +621,7 @@ export async function loadProbes(rt: Runtime, slug: string): Promise<ProbesJson>
     }
   }
   for (const p of file.probes) {
+    p.classCharges ??= [...p.charges];
     if (p.pokedAt) {
       p.pokedAt = null;
       p.pokeKeys = [];
@@ -725,7 +726,7 @@ export const TOLD_RING = 600;
 
 /** The ids among `keys` that belong to a chat (or mailbox) this probe watches. */
 export function validKeys(
-  p: Pick<Probe, "sources"> & Partial<Pick<Probe, "cursor" | "names" | "queue" | "pending">>,
+  p: Pick<Probe, "sources" | "cursor"> & Partial<Pick<Probe, "names" | "queue" | "pending">>,
   keys: readonly string[],
 ): string[] {
   return keys.filter((k) => {
@@ -736,7 +737,6 @@ export function validKeys(
       if (s.kind === "gmail") return chat === "gmail";
       if (!s.chats) return s.chatIds.includes(chat);
       if (!/^-?\d{1,20}$/.test(chat)) return false;
-      if (p.cursor === undefined) return true;
       const key = chatKey(s, chat);
       return (
         key in p.cursor ||
@@ -2124,7 +2124,7 @@ async function checkProbeOnce(
   const routineTitle = r.title;
   async function fireHold(useOldCadence: boolean): Promise<CheckResult | null> {
     if (useOldCadence) {
-      const lastRun = Date.parse((durable ? p.last?.fire?.at : p.charges.at(-1)) ?? "");
+      const lastRun = Date.parse(p.charges.at(-1) ?? "");
       const until = lastRun + p.everyMinutes * MINUTE;
       if (until > now) {
         p.retryAt = iso(until);
@@ -2139,8 +2139,9 @@ async function checkProbeOnce(
       return { status: "waiting", note: "a run is live" };
     }
     if (durable) {
-      if (useOldCadence && dispatchCap() > now) {
-        await retryQueue(dispatchCap());
+      const until = globalRunCap(rt, now);
+      if (until > now) {
+        await retryQueue(until);
         return { status: "held", note: "global probe limit", wait: "cap" };
       }
       return null;
@@ -2913,6 +2914,7 @@ export interface ProbeView {
     checks: number;
     batches: number;
     runs: number;
+    /** Legacy polling limit, retained for older clients. */
     wakesPerDay: number;
     muted: number;
     classRun: number;
@@ -3316,14 +3318,10 @@ export async function planProbe(
   if (!(wakeGapMinutes >= 1 && wakeGapMinutes <= 120))
     throw new Error("wakeGapMinutes is between 1 and 120.");
   const wakesPerDay = Math.round(args.wakesPerDay ?? Math.min(48, s.probeWakesPerAgentDay));
-  if (!(wakesPerDay >= 1) || wakesPerDay > s.probeWakesPerAgentDay)
-    throw new Error(
-      `wakesPerDay is between 1 and ${s.probeWakesPerAgentDay} (probeWakesPerAgentDay); asked ${wakesPerDay}.`,
-    );
-  if (wakesPerDay > s.probeWakesCeilingDay)
-    throw new Error(
-      `wakesPerDay ${wakesPerDay} is over the all-agents ceiling ${s.probeWakesCeilingDay}.`,
-    );
+  if (!(wakesPerDay >= 1 && wakesPerDay <= 500))
+    throw new Error("wakesPerDay is between 1 and 500.");
+  if (!streaming.has(rt) && wakesPerDay > Math.min(s.probeWakesPerAgentDay, s.probeWakesCeilingDay))
+    throw new Error("wakesPerDay exceeds the polling limit.");
   const max: Record<string, string> = {};
   const names: Record<string, string> = {};
   const sourceHealth: Record<string, SourceState> = {};
@@ -3626,7 +3624,7 @@ export function probeLine(
         ? ` · ${p.note}`
         : ""
       : ` · ${p.state}${p.note ? `: ${p.note}` : ""}`;
-  return `Probe: ${probeSummary(p)}, decision maker required · ${runs} of ${p.wakesPerDay} probe runs in 24 h${p.pending ? " · run live" : p.dirty ? " · new messages wait" : ""}${state}`;
+  return `Probe: ${probeSummary(p)}, decision maker required · ${runs} probe runs in 24 h${p.pending ? " · run live" : p.dirty ? " · new messages wait" : ""}${state}`;
 }
 
 // ----- poke --------------------------------------------------------------------------------

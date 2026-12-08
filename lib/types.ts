@@ -475,6 +475,7 @@ export interface Task {
    * appended. drain sends it once a slot frees; any revival sends it first.
    */
   pendingTell?: PendingTell | null;
+  ownerContinuationReceipts?: string[];
   /** Separate requests to review the same card, oldest first. */
   reviewQueue?: PendingTell[];
   /** A reused thread must answer the input of this revision, never an old turn. */
@@ -676,6 +677,8 @@ export interface UserEntry extends ChatBase {
   /** The chat entry the user replied to, and its quote as it was then. */
   replyEntry?: string | null;
   quote?: ReplyQuote | null;
+  /** A direct owner reply confirmed this exact, reviewed continuation proposal. */
+  ownerContinuationProposal?: string;
   attachments: AttachmentRecord[];
   delivery: Delivery;
   queuedMessageId: string | null;
@@ -703,6 +706,20 @@ export interface UserEntry extends ChatBase {
   turnWith?: string[] | null;
 }
 
+export interface OwnerContinuationProposal {
+  slug: string;
+  ref: string;
+  card?: string;
+  revision: number;
+  message: string;
+  files: Array<{
+    source: string;
+    name: string;
+    digest: string;
+    attachment: PendingTell["files"][number];
+  }>;
+}
+
 export interface AgentEntry extends ChatBase {
   kind: "agent";
   text: string;
@@ -711,6 +728,9 @@ export interface AgentEntry extends ChatBase {
   about?: string;
   /** The agent whose ask this reply answers (its slug): the reply goes back to it. */
   answers?: string;
+  ownerProposal?: OwnerContinuationProposal;
+  /** Separate owner review of this version. A revoked proposal cannot be reopened. */
+  ownerProposalReview?: "reviewed" | "revoked";
 }
 
 /** A replied message, kept on the reply so it shows and reaches the agent unchanged. */
@@ -1122,6 +1142,8 @@ export interface ExchangeItem extends RequestCore {
   delivered?: string[];
   /** B-142: the exchange of the turn this ask was sent from (one hop up), if any. */
   parent?: { id: string; asker: string };
+  /** Set at open only in the actual owner turn for a scoped continuation. */
+  ownerContinuationRoot?: string;
   /** B-142: questions the receiver's work sent back on this ask (cap 3). */
   questions?: number;
   /** B-149: this ask's step in its matter between agents (absent: 1). */
@@ -1417,6 +1439,15 @@ export interface RoutinesJson {
   quotaNoticeAt?: string | null;
 }
 
+/** AGT-244: a pointer to the live request and the owner instruction behind it. */
+export interface OwnerContinuation {
+  asker: string;
+  id: string;
+  key: string;
+  entryId: string;
+  revision: number;
+}
+
 /** AGT-308: an agent's follow-up held until a worker slot frees. */
 export interface PendingTell {
   text: string;
@@ -1432,6 +1463,7 @@ export interface PendingTell {
     tainted: Task["startTainted"];
     authorised: string[];
     matterUse?: boolean;
+    exchange?: ExchangeRef | undefined;
     wake?: boolean;
     card?: string;
     review?: ExchangeRef;
@@ -1453,6 +1485,7 @@ export interface PendingTell {
       source?: TaskModelSource;
     };
   };
+  ownerContinuation?: OwnerContinuation;
   /** The agent (slug) whose turn sent it. */
   from: string;
   at: string;

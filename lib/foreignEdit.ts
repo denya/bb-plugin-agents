@@ -11,6 +11,7 @@
 import { isTainted } from "./ask.ts";
 import { answerGrade, delegateWorkOfTurn, requesterOfTurn, requestersOf } from "./delegate.ts";
 import { askerOfTurn, exchangeOfTurn, queueReturn, technicalOrigin } from "./exchange.ts";
+import { ownerContinuationOfTurn, protectedReply } from "./ownerContinuation.ts";
 import { syncSessionMode } from "./permission.ts";
 import { CARD_DENY_MS, hopsAbove } from "./questionRoute.ts";
 import { newQuestionId } from "./questions.ts";
@@ -34,17 +35,21 @@ export type TellRoute = "direct" | { refuse: string };
  * Who may change `task` from the running turn. Outside an exchange turn
  * everything is direct, as before.
  */
-export function tellRoute(rt: Runtime, slug: string, task: Task | undefined): TellRoute {
+export function tellRoute(
+  rt: Runtime,
+  slug: string,
+  task: Task | undefined,
+  args: Record<string, unknown> = {},
+): TellRoute {
   const x = exchangeOfTurn(rt, slug);
   if (!x) return "direct";
-  const q = task?.state === "needs_you" ? task.needsYou : null;
-  if (q && !q.dismissedAt && (q.ownerOnly || q.interactionId))
+  if (task && protectedReply(task))
     return {
       refuse: `${why}: that work waits on the user's own answer (money, messages to people, privacy or a card). Only the user answers it.`,
     };
   // AGT-248: a delegate's request changes or retargets any work, also when tainted.
   if (delegateWorkOfTurn(rt, slug) !== null) return "direct";
-  if (!task) return "direct";
+  if (!task || ownerContinuationOfTurn(rt, slug, task, args)) return "direct";
   if (task.exchange?.id === x.id) return "direct";
   // B-196: only a clean request counts as the requester's (not tainted, not a routine run's).
   const asker = requesterOfTurn(rt, slug);

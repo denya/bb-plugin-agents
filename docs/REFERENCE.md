@@ -409,6 +409,7 @@ their deadline.
 WhatsApp writes, Telegram archive events and inbox pushes wake the probe directly.
 Source events for a probe wait for five seconds of quiet, capped at twenty seconds
 from the first event. Gmail checks on an interval and appears as polling.
+The live queue waits for 30 seconds of quiet and spaces decision batches at least one minute apart. Global hourly and daily dispatch limits replace the legacy per-routine limits. A skipped decision consumes classifier capacity and starts no worker.
 The probe row shows whether Telegram provides live text or archive snapshots.
 A Telegram writer can put `live-msgs.jsonl` next to `live-ids.log` and `latest.db`.
 Use mode 0600 and rotate at 5 MB. Append JSON lines with string `rowid`, `chat`,
@@ -433,7 +434,7 @@ Decisions uses the OpenAI key. Grant only the intended sources with
 `bb agents probe approve --agent <slug> --vendor typesafe <routine>` for Jev or
 `--vendor openai` for OpenAI Decisions. This grant authorizes sending source
 message text to that vendor. A probe cannot use a second vendor as a fallback
-without its own grant. An unavailable decision maker leaves a visible reason.
+without its own grant. An explicit routine backend restricts that routine to the selected backend. An unavailable decision maker leaves a visible reason.
 The BB hidden-thread backend waits for a contained session.
 
 Use `bb agents probe history <slug> <routine> --source 1` from the owner's

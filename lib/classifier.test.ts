@@ -1345,7 +1345,7 @@ test("a confirmed Gmail run stays queued for reconsideration when the account ch
 test("AGT-426: Gmail ID match, [source N] in brief, reload pre-sweep, long/edited worker, and 4xx rollback", async () => {
   const w = await setup(true);
   const origGws = probeIO.gws;
-  let spawnMode: "ok" | "bad" = "bad";
+  let spawnMode: "bad" | "uncertain" = "bad";
   probeIO.gws = async (args) => {
     if (args.includes("getProfile"))
       return { exit: 0, json: { historyId: "100", emailAddress: "case-box@example.invalid" } };
@@ -1363,6 +1363,8 @@ test("AGT-426: Gmail ID match, [source N] in brief, reload pre-sweep, long/edite
   };
   w.rt.sdk.threads.spawn = (async (a: { input: unknown[] }) => {
     if (!a.input.length) {
+      if (spawnMode === "uncertain")
+        throw Object.assign(new Error("gateway timeout"), { status: 504 });
       if (spawnMode === "bad")
         throw Object.assign(new Error("Invalid case thread model"), { status: 400 });
       return { id: "thr_review" };
@@ -1408,15 +1410,21 @@ test("AGT-426: Gmail ID match, [source N] in brief, reload pre-sweep, long/edite
         }),
       ),
     ).rejects.toThrow("Invalid case thread model");
-    spawnMode = "ok";
-    const opened = await w.rt.store.run("s", () =>
-      routineCaseThread(w.rt, "s", reloadedTask, {
-        caseKey: "case-gmail-99",
-        source: 1,
-        event: "abc999",
-      }),
-    );
-    expect(opened).toEqual({ threadId: "thr_review", created: true });
+    spawnMode = "uncertain";
+    const retry = () =>
+      w.rt.store.run("s", () =>
+        routineCaseThread(w.rt, "s", reloadedTask, {
+          caseKey: "case-gmail-99",
+          source: 1,
+          event: "abc999",
+        }),
+      );
+    await expect(retry()).rejects.toThrow("unconfirmed");
+    w.rt.findOwnThreadByTicket = async () => undefined;
+    await expect(retry()).rejects.toThrow("unconfirmed");
+    w.rt.findOwnThreadByTicket = async () => "thr_review";
+    const opened = await retry();
+    expect(opened).toEqual({ threadId: "thr_review", created: false });
     expect(
       chatList(reloadedProbe, [{ key: "gmail:me", id: "gmail|abc999" }], {}, true, true),
     ).toContain("- [source 1] Gmail:");

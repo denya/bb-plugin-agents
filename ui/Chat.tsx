@@ -2830,6 +2830,46 @@ export function AgentChat({
           unread={isUnread}
           onReply={() => replyTo(e)}
           caption={<span>Front desk</span>}
+          footer={
+            e.ownerProposal ? (
+              <div className="mt-1 flex flex-wrap items-center gap-2 text-xs">
+                {e.ownerProposal.files.map((file, index) => (
+                  <a
+                    className="text-brand underline"
+                    href={`/api/v1/plugins/agents/http/owner-proposal-file?slug=${encodeURIComponent(slug)}&entry=${encodeURIComponent(e.id)}&index=${index}`}
+                    key={file.source}
+                    download={file.name}
+                  >
+                    {file.name}
+                  </a>
+                ))}
+                {e.ownerProposalReview === "revoked" ? (
+                  <span className="text-muted-foreground">Proposal revoked</span>
+                ) : (
+                  <>
+                    {e.ownerProposalReview === "reviewed" ? (
+                      <span className="text-muted-foreground">Reviewed</span>
+                    ) : null}
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() =>
+                        void act(() =>
+                          rpc.call("chat.ownerProposalReview", {
+                            slug,
+                            entryId: e.id,
+                            revoke: e.ownerProposalReview === "reviewed",
+                          }),
+                        )
+                      }
+                    >
+                      {e.ownerProposalReview === "reviewed" ? "Revoke proposal" : "Mark reviewed"}
+                    </Button>
+                  </>
+                )}
+              </div>
+            ) : null
+          }
         />,
       );
     } else if (e.kind === "task" && e.cardId) {

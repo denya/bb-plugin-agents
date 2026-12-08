@@ -433,6 +433,10 @@ test("R12: saveExchanges removes orphaned archived reply files when old items ro
   await store.create(agent("sandbox"), "");
   const old = new Date(Date.now() - 3 * 86_400_000).toISOString();
   const items = store.require("sandbox").exchanges.items;
+  const handoff = await store.handoffText("sandbox", "full body", 4, "t_work");
+  const path = handoff.slice(handoff.indexOf(": ") + 2);
+  expect(path.startsWith(`${store.root}/`)).toBe(false);
+  expect(await readFile(path, "utf8")).toBe("full body");
   items.push({
     id: "x_old",
     to: "o",
@@ -451,7 +455,7 @@ test("R12: saveExchanges removes orphaned archived reply files when old items ro
   await store.saveExchanges("sandbox");
   const dir = store.dir("sandbox");
   expect((await readdir(dir)).some((n) => n.startsWith("exchange-reply."))).toBe(true);
-  items.length = 0;
+  await writeFile(join(dir, "exchange-reply.notes.txt"), "keep");
   for (let i = 0; i < 51; i++)
     items.push({
       id: `x_${i}`,
@@ -468,5 +472,7 @@ test("R12: saveExchanges removes orphaned archived reply files when old items ro
       visited: ["o"],
     } as never);
   await store.saveExchanges("sandbox");
-  expect((await readdir(dir)).some((n) => n.startsWith("exchange-reply."))).toBe(false);
+  expect((await readdir(dir)).filter((n) => n.startsWith("exchange-reply."))).toEqual([
+    "exchange-reply.notes.txt",
+  ]);
 });

@@ -192,7 +192,7 @@ async function loadJournal(
   if (stored === null) return { snapshot: emptyJournal(), existed: false };
   const parsed = journal.safeParse(stored);
   if (parsed.success) return { snapshot: parsed.data, existed: true };
-  await rt.store.quarantineProbeReader(id).catch(() => null);
+  await rt.store.quarantineProbeReader(id);
   rt.bb.log.warn(`probe reader ${id}: quarantined invalid state`);
   return { snapshot: emptyJournal(), existed: false };
 }

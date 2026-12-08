@@ -46,6 +46,7 @@ import {
   setAvatar,
   updateAgent,
 } from "./ops.ts";
+import { ownerContinuationOfTurn } from "./ownerContinuation.ts";
 import { artifactsList, notesList, notesRemove, notesSave, starsList } from "./panel.ts";
 import { housePause, pauseReason, setAgentPause, setHousePause } from "./pause.ts";
 import { probeHistory } from "./probe-reader.ts";
@@ -76,6 +77,7 @@ import {
 import { type ImportRow, importItems, importRoutines } from "./routines-import.ts";
 import type { Runtime } from "./runtime.ts";
 import { scrub } from "./scrub.ts";
+import { tellFromDesk } from "./tasks.ts";
 import { refuseFromSpawnedThread, threadAgent, threadAgentDeep } from "./threadAgent.ts";
 import { tokenStats, tokenStatsText } from "./tokenStats.ts";
 import type { ExchangeRef, PublicEntry, UserEntry } from "./types.ts";
@@ -554,6 +556,47 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
     return s;
   };
   return {
+    continue: cliCommand({
+      summary:
+        "Apply an exact owner continuation from the receiving agent's active front-desk request",
+      positionals: [
+        { name: "ref", description: "Existing task ref", required: true },
+        { name: "message", description: "Exact approved follow-up text", required: true },
+      ],
+      options: {
+        queue: { type: "boolean", description: "Wait for the current worker turn to finish" },
+      },
+      run: async ({ positionals, options }, ctx) => {
+        const role = ctx.threadId ? rt.roles.get(ctx.threadId) : undefined;
+        if (role?.role !== "front-desk")
+          throw new PluginCliError(
+            "Continue requires the receiving agent's active front-desk request.",
+            {
+              code: "owner_continuation_required",
+            },
+          );
+        const slug = role.slug;
+        return rt.store.run(slug, async () => {
+          const args = {
+            ref: positionals.ref,
+            message: positionals.message,
+            mode: options.queue ? ("queue" as const) : ("steer" as const),
+          };
+          const task = rt.store.task(slug, args.ref);
+          if (
+            !task ||
+            !(await rt.solicitedNow(slug)) ||
+            !ownerContinuationOfTurn(rt, slug, task, args)
+          )
+            throw new PluginCliError("No matching verified owner continuation for that work.", {
+              code: "owner_continuation_required",
+            });
+          const result = await tellFromDesk(rt, slug, args);
+          rt.noteAction(slug);
+          return { exitCode: 0, stdout: JSON.stringify(result) };
+        });
+      },
+    }),
     sections: cliCommand({
       summary: "List sections; add <name> · rename <name> <new name> · rm <name> · order <name>…",
       positionals: [

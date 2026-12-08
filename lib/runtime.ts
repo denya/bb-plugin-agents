@@ -1,3 +1,4 @@
+import { confirmedOwnerProposal } from "./ownerContinuation.ts";
 // The plugin runtime: everything that talks to BB through bb.sdk. Pure logic
 // lives in the sibling modules; this file sequences it inside each agent's
 // queue and owns the event handlers.
@@ -84,6 +85,7 @@ import { isOpenMatter, showMatterThread } from "./matters.ts";
 import type { MemorySync } from "./memsync.ts";
 import { mentions } from "./mention.ts";
 import { type MetricEvent, metric, WorkerTurnMetrics } from "./metrics.ts";
+import { ownerContinuationText, recordOwnerContinuation } from "./ownerContinuation.ts";
 import {
   modeDrifted,
   modelSessionOptions,
@@ -1267,6 +1269,10 @@ export class Runtime {
       // A reply names the entry; its task and quote come from the server's copy.
       const quoted = input.replyEntry ? this.store.entry(slug, input.replyEntry) : undefined;
       const quote = quoted ? quoteOf(quoted) : null;
+      const ownerContinuationProposal =
+        input.sender.kind === "user" && !attachments.length
+          ? await confirmedOwnerProposal(this, slug, input.text, quoted)
+          : undefined;
       const fromEntry = quoted && quote ? workOf(quoted, record.tasks.tasks) : null;
       // A bare task ref only from callers that name no entry (old drafts, agents).
       const replyToRef = input.replyEntry
@@ -1281,6 +1287,7 @@ export class Runtime {
         sender: input.sender,
         replyTo: replyToRef,
         ...(quoted && quote ? { replyEntry: quoted.id, quote } : {}),
+        ...(ownerContinuationProposal ? { ownerContinuationProposal } : {}),
         attachments,
         delivery: "queued",
         held: true,
@@ -2819,6 +2826,7 @@ export class Runtime {
             (outcomes.length === 1 ? record.agent.frontDesk.turnEntryId : null),
         });
       else if (task?.threadId === threadId) {
+        if (outcome.turnId !== "start" && outcome.seq <= task.eventCursor) continue;
         const submittedReviewKey =
           task.pendingTell?.instruction?.review && task.pendingTell.submitted
             ? task.pendingTell.submitted.key
@@ -2835,7 +2843,7 @@ export class Runtime {
           });
         if (matchesPendingSubmitted) {
           const { reconcileWorkerFollowup } = await import("./tasks.ts");
-          await reconcileWorkerFollowup(this, slug, task);
+          await reconcileWorkerFollowup(this, slug, task, rows);
           if (task.reviewInput?.key !== submittedReviewKey) continue;
         }
         const expected = task.reviewInput;
@@ -2860,8 +2868,7 @@ export class Runtime {
           }
           delete task.reviewInput;
         }
-        if (outcome.seq > task.eventCursor || outcome.turnId === "start")
-          await this.onWorkerOutcome(slug, task, outcome);
+        await this.onWorkerOutcome(slug, task, outcome);
       }
     }
     if (
@@ -2871,7 +2878,7 @@ export class Runtime {
       task.pendingTell.submitted
     ) {
       const { reconcileWorkerFollowup } = await import("./tasks.ts");
-      await reconcileWorkerFollowup(this, slug, task);
+      await reconcileWorkerFollowup(this, slug, task, rows);
     }
     if (info.role === "front-desk" && outcomes.length > 0) {
       const anyStarted = rows.some((r) => r.type === "turn/started");
@@ -5000,7 +5007,28 @@ export class Runtime {
     const accessPlan = personalWs && !fd.threadId && !kept ? planAccessFor(this, slug) : null;
     if (probe && (!(await verifyProbeMailboxAtStart(this, slug, task)) || !validProbe()))
       return returnToProbe();
+    const pending = wasQueued && !task.threadId ? task.pendingTell : null;
+    const proof = pending?.ownerContinuation;
+    const continuation = proof ? ownerContinuationText(this, slug, task, proof) : null;
+    if (proof) {
+      // Reserve before spawn. The spawn ticket handles uncertain launches.
+      task.pendingTell = null;
+      if (continuation) recordOwnerContinuation(task, proof);
+      await this.store.saveTasks(slug);
+      this.bb.log.info(
+        `AGT-244 ${continuation ? "reserved-start" : "expired"} source=${proof.entryId} delivery=${proof.id} target=${task.ref}`,
+      );
+    }
     try {
+      const relayText = proof && continuation && ownerContinuationText(this, slug, task, proof);
+      if (proof && continuation && !relayText) {
+        task.ownerContinuationReceipts =
+          task.ownerContinuationReceipts?.filter((key) => key !== proof.key) ?? [];
+        await this.store.saveTasks(slug);
+        this.bb.log.info(
+          `AGT-244 expired source=${proof.entryId} delivery=${proof.id} target=${task.ref}`,
+        );
+      }
       const thread = await this.sdk.threads.spawn({
         projectId: resolved.projectId,
         environment: kept ?? resolved.environment,
@@ -5025,7 +5053,9 @@ export class Runtime {
           : {}),
         title: task.title,
         pluginMetadata: { ticket, role: "worker", agent: slug, task: task.ref },
-        input: resolved.input,
+        input: relayText
+          ? [...resolved.input, { type: "text", text: relayText, mentions: [] }]
+          : resolved.input,
       });
       // AGT-338: the new folder gets its file before any other await.
       if (personalWs && !fd.threadId) await settleAccessFolder(this, slug, thread.id, accessPlan);
@@ -5454,8 +5484,7 @@ export class Runtime {
       const task = this.store.task(info.slug, info.ref ?? "");
       if (!task || task.threadId !== thread.id) return;
       if (task.pendingTell?.instruction?.review && task.pendingTell.submitted) {
-        const { reconcileWorkerFollowup } = await import("./tasks.ts");
-        await reconcileWorkerFollowup(this, info.slug, task);
+        await this.processThread(info.slug, thread.id);
         return;
       }
       if (task.state === "starting") {
@@ -6063,6 +6092,31 @@ export class Runtime {
     if (info?.role === "worker" && kind !== "queued") {
       this.queue(info.slug, async () => {
         const task = this.store.task(info.slug, info.ref ?? "");
+        const pending = task?.pendingTell;
+        const proof = pending?.ownerContinuation;
+        if (
+          task &&
+          proof &&
+          pending.submitted?.threadId === row.threadId &&
+          row.originPluginId === this.bb.pluginId &&
+          correlationKeysOf(row.content).includes(pending.submitted.key)
+        ) {
+          const instruction = row.content[0];
+          const applied =
+            kind === "dispatched" &&
+            instruction?.type === "text" &&
+            instruction.text === pending.text;
+          task.pendingTell = null;
+          if (applied) {
+            recordOwnerContinuation(task, proof);
+            task.tellTurn = null;
+          }
+          await this.store.saveTasks(info.slug);
+          this.bb.log.info(
+            `AGT-244 ${applied ? "delivered" : "cancelled"} source=${proof.entryId} delivery=${proof.id} target=${task.ref}`,
+          );
+          return;
+        }
         const turns = task?.queuedTellTurns;
         if (!task || task.threadId !== row.threadId || !turns || !Object.hasOwn(turns, row.id))
           return;

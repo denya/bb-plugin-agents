@@ -18,6 +18,7 @@ The version reached v0.9.x through four feature releases under the earlier minor
 - Routines that watch messages share one reader per source. A decision maker must approve the exact batch before the routine starts, including after a restart. Gmail consent stays with the verified mailbox, and archived events can be recovered when the source still contains the original page (AGT-421).
 - Continuing an existing worker uses the applicable current model and keeps queued instructions and attachments tied to their verified delivery (AGT-418).
 - A collapsed circle keeps its communicator visible, and request status reports the exact request (AGT-420, AGT-253).
+- An exact, task-scoped continuation from the owner's BB chat can reach existing work through another agent, including one intermediate agent. Its original scope is checked again before queued delivery (AGT-244).
 
 ## 0.9.10 — 2026-12-05
 

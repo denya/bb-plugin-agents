@@ -155,6 +155,8 @@ export function decisionTargets(
         threshold: settings.decisionMakerThreshold ?? 0.5,
       }
     : null;
+  if (backend === "jev") return jev ? [jev] : [];
+  if (backend === "openai-decisions") return openai ? [openai] : [];
   const list =
     preferred === "openai-decisions" ||
     (preferred === "auto" && /^(?:openai\/)?gpt-/.test(model ?? ""))

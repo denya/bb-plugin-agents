@@ -9,7 +9,7 @@ import { setProbeApproval, sweepProbes } from "./probes.ts";
 import { bindProbe } from "./routines.ts";
 import type { Runtime } from "./runtime.ts";
 
-/** In-memory/direct bun:sqlite SqlRunner to avoid sqlite3 subprocess overhead in orchestration tests. */
+/** Direct read-only bun:sqlite SqlRunner to avoid sqlite3 subprocess overhead in orchestration tests. */
 export function fastSql(): SqlRunner {
   return async (path, sql) => {
     const db = new Database(path, { readonly: true });

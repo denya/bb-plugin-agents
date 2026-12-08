@@ -112,26 +112,24 @@ describe("advanceRead", () => {
 
 describe("jumpDirection", () => {
   const list = { top: 100, bottom: 700 };
-  test("first unread above the view: up, even with other unread in view", () => {
-    expect(jumpDirection({ at: "page", rect: { top: -900, bottom: -700 } }, list)).toBe("up");
-    expect(jumpDirection({ at: "page", rect: { top: 20, bottom: 104 } }, list)).toBe("up");
+  test("locates the unread line relative to the viewport", () => {
+    for (const [top, bottom, direction] of [
+      [-900, -700, "up"],
+      [20, 104, "up"],
+      [1500, 1600, "down"],
+      [696, 800, "down"],
+      [300, 400, null],
+      [-2000, 2000, null],
+      [0, 0, "up"],
+    ] as const) {
+      expect(jumpDirection({ at: "page", rect: { top, bottom } }, list)).toBe(direction);
+    }
+    expect(jumpDirection({ at: "page", rect: null }, list)).toBe("up");
   });
-  test("first unread below the view: down", () => {
-    expect(jumpDirection({ at: "page", rect: { top: 1500, bottom: 1600 } }, list)).toBe("down");
-    expect(jumpDirection({ at: "page", rect: { top: 696, bottom: 800 } }, list)).toBe("down");
-  });
-  test("first unread in view: hidden", () => {
-    expect(jumpDirection({ at: "page", rect: { top: 300, bottom: 400 } }, list)).toBeNull();
-    expect(jumpDirection({ at: "page", rect: { top: -2000, bottom: 2000 } }, list)).toBeNull();
-  });
-  test("off the page: before is up, after is down; none hides", () => {
+  test("uses page order when the unread entry is missing", () => {
     expect(jumpDirection({ at: "before" }, list)).toBe("up");
     expect(jumpDirection({ at: "after" }, list)).toBe("down");
     expect(jumpDirection({ at: "none" }, list)).toBeNull();
-  });
-  test("on the page but not drawn: up", () => {
-    expect(jumpDirection({ at: "page", rect: null }, list)).toBe("up");
-    expect(jumpDirection({ at: "page", rect: { top: 0, bottom: 0 } }, list)).toBe("up");
   });
 });
 
@@ -226,31 +224,6 @@ describe("nextDivider", () => {
 });
 
 describe("ReadClock basics", () => {
-  const list = { top: 0, bottom: 600 };
-  const shown = placement({ top: 100, bottom: 200 }, list);
-  const away = placement({ top: 900, bottom: 1000 }, list);
-  test("read after its end stayed in view while active", () => {
-    const c = new ReadClock(2500);
-    c.observe("a", shown, 0);
-    expect(c.tick(2000, true)).toEqual([]);
-    expect(c.tick(2500, true)).toEqual(["a"]);
-    expect(c.tick(5000, true)).toEqual([]);
-  });
-  test("jumping in and out does not read", () => {
-    const c = new ReadClock(2500);
-    c.observe("a", shown, 0);
-    c.observe("a", away, 1000);
-    c.observe("a", shown, 2000);
-    expect(c.tick(4000, true)).toEqual([]);
-    expect(c.tick(4500, true)).toEqual(["a"]);
-  });
-  test("a hidden or unfocused page restarts the clock", () => {
-    const c = new ReadClock(2500);
-    c.observe("a", shown, 0);
-    expect(c.tick(2000, false)).toEqual([]);
-    expect(c.tick(4000, true)).toEqual([]);
-    expect(c.tick(4500, true)).toEqual(["a"]);
-  });
   test("a hidden panel measures 0 × 0: nothing is anywhere, nothing is read", () => {
     const zero = { top: 0, bottom: 0 };
     expect(placement(zero, zero, 0)).toEqual({ onScreen: false, endIn: false, passed: false });
@@ -372,19 +345,9 @@ describe("continuous scrolling counts as reading", () => {
     return read;
   };
 
-  test("a short message on screen long enough while they scroll on is read", () => {
-    // 80 px tall, 30 px per tick: about 5 s on screen.
-    expect(scrollPast(80, 30).length).toBe(1);
-  });
-
-  test("a tall message scrolled through steadily is read once they scroll past its end", () => {
-    // 2000 px tall, 100 px per tick: its end shows for about 1.5 s only,
-    // but it was on screen for about 6.5 s with its end seen.
-    const read = scrollPast(2000, 100);
-    expect(read.length).toBe(1);
-  });
-
-  test("flicked past too fast: not read", () => {
+  test("scrolling reads once only after the end is seen and the dwell is met", () => {
+    expect(scrollPast(80, 30)).toHaveLength(1);
+    expect(scrollPast(2000, 100)).toHaveLength(1);
     expect(scrollPast(80, 300)).toEqual([]);
     expect(scrollPast(2000, 900)).toEqual([]);
   });

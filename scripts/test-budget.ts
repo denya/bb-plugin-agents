@@ -11,6 +11,8 @@ import { testPlan } from "./test-area.ts";
 // Three cover verified archive replay, edits and migration of legacy subscriptions.
 // Four cover mailbox consent, queued dispatch, legacy enrollment and bounded WhatsApp replay.
 // One covers the original time filter of a WhatsApp replay page.
+// Five net regressions cover verified owner continuations and their delivery.
+// Three cover reviewed short confirmations, file or review changes, and the card CLI path.
 // Five cover connection history, late DMs, decision expiry and delivery receipts.
 // One covers case thread allocation, reconciliation, and concurrent replay.
 // One covers the addressing and recovery of repeated card reviews.

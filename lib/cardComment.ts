@@ -271,15 +271,36 @@ export function cardPreview(data: unknown) {
   };
 }
 
-export async function readCardPreview(key: string) {
-  const valid = cardKey(key);
-  if (!valid) return null;
-  try {
-    return cardPreview(JSON.parse(await taskCommand(["show", valid], 4 << 20)));
-  } catch {
-    return null;
+export function cardPreviewReader(read: (key: string) => Promise<string>) {
+  const flights = new Map<string, Promise<ReturnType<typeof cardPreview>>>();
+  const waiting: Array<() => void> = [];
+  let active = 0;
+  async function load(key: string) {
+    if (active >= 4) await new Promise<void>((ready) => waiting.push(ready));
+    else active++;
+    try {
+      return cardPreview(JSON.parse(await read(key)));
+    } catch {
+      return null;
+    } finally {
+      flights.delete(key);
+      const next = waiting.shift();
+      if (next) next();
+      else active--;
+    }
   }
+  return (key: string) => {
+    const valid = cardKey(key);
+    if (!valid) return Promise.resolve(null);
+    const pending = flights.get(valid);
+    if (pending) return pending;
+    const reading = load(valid);
+    flights.set(valid, reading);
+    return reading;
+  };
 }
+
+export const readCardPreview = cardPreviewReader((key) => taskCommand(["show", key], 4 << 20));
 
 /** AGT-295: card I/O, swapped out by tests. */
 export interface CardIo {
