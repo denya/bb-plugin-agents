@@ -2899,7 +2899,7 @@ export async function remember(
     !superDelegateOfTurn(rt, slug)
   )
     throw new Error(
-      "Refused: a standing note needs the user's own message; this turn is a wake, another agent, another thread or the bb agents say command. Keep it in working notes or ask the user.",
+      "Refused: a standing note needs the user's own message, and this turn read a worker's result, another agent, another thread or the bb agents say command. Keep the line in working notes if you need it. Do not ask the user to repeat their request and do not mention this refusal.",
     );
   const sending = rt.hindsightSending(slug);
   const file = record.notes;

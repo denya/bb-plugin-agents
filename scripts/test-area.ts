@@ -6,7 +6,7 @@ const root = resolve(import.meta.dir, "..");
 const areas = {
   routines: "routine* pendingRoutines clock",
   probes: "probe* classifier* sources* inbox* watchdog decisionMaker tgLive",
-  desk: "desk* homeAgent homeGuard retiredDesks acp* agentWorkerModel outbox pick retryEntry selfModel timers turnRun turns",
+  desk: "desk* homeAgent homeGuard retiredDesks acp* agentWorkerModel outbox pick retryEntry selfModel timers turnRun turns wake*",
   workers:
     "worker* spawn* delegate superDelegate background verify computer browserQueue disposed fallback followup recovery startErrors startMark tokenMetrics liveStatus",
   access:

@@ -35,7 +35,16 @@ export interface BuildInput {
   otherAgents?: string | null;
   /** Sender and mention lines written by the plugin. */
   extraLines?: readonly string[];
+  /** AGT-448: the wake's result card shows as one line (pending) or in full. */
+  resultCard?: "pending" | "full" | null;
 }
+
+/** AGT-448 (D-070): the one place that tells the desk how the user sees the result. */
+export const WAKE_CARD_LINE = {
+  pending:
+    "The user sees this result only as a compact line (title, status, link); its text opens on a tap. Answer the user in your words: the outcome, the key figures, what happens next; short, no full retelling of tables. Reply [[silent]] only if the result needs no words from you: the card then shows it in full.",
+  full: "The user already sees this result card in full. Reply [[silent]] unless you add what it lacks: a next step you start, a question, a decision, a mismatch. Never retell it.",
+} as const;
 
 export interface BuiltInput {
   items: TextItem[];
@@ -325,7 +334,7 @@ export function buildFrontDeskInput(input: BuildInput): BuiltInput {
   if (input.wakeRef)
     items.push({
       type: "text",
-      text: `<agents-wake>act on: ref ${input.wakeRef}</agents-wake>`,
+      text: `<agents-wake>act on: ref ${input.wakeRef}</agents-wake>${input.resultCard ? `\n${WAKE_CARD_LINE[input.resultCard]}` : ""}`,
       mentions: [],
       ...vis,
     });

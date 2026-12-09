@@ -1,0 +1,195 @@
+// AGT-448 (D-070): one question, one answer with content plus a compact result
+// card. The card is one line only while the desk's wake reply carries it.
+
+import { expect, test } from "bun:test";
+import { fakeRuntime } from "./fakes.ts";
+import type { MetricEvent } from "./metrics.ts";
+import { WAKE_CARD_LINE } from "./stateblock.ts";
+import type { TurnOutcome } from "./turns.ts";
+import type { Task, TaskEntry } from "./types.ts";
+
+type Outcome = (slug: string, task: Task, o: TurnOutcome) => Promise<void>;
+
+const TABLE = [
+  "| Item | Sum |",
+  "|---|---|",
+  "| Item A | 1 351,75 |",
+  "| Item B | 220.10 |",
+  "| Item C | 75.00 |",
+].join("\n");
+
+async function setup(opts: { busy?: boolean } = {}) {
+  const rows: Array<Record<string, unknown>> = [];
+  const sends: string[] = [];
+  let busy = opts.busy ?? false;
+  const { rt } = await fakeRuntime({
+    get: async (a: Record<string, unknown>) => ({
+      id: a.threadId,
+      environmentId: null,
+      status: a.threadId === "thr_fd" && busy ? "active" : "idle",
+    }),
+    storageLocation: async () => ({ storageRootPath: "/nowhere" }),
+    send: async (a: Record<string, unknown>) => {
+      const items = a.input as Array<{ text?: string }>;
+      sends.push(items.map((i) => i.text ?? "").join("\n"));
+      return { delivery: "sent", messageSequence: sends.length };
+    },
+    events: {
+      list: async (a: Record<string, unknown>) =>
+        a.threadId === "thr_fd" ? rows.filter((r) => Number(r.seq) > Number(a.afterSeq ?? 0)) : [],
+    },
+    interactions: { list: async () => [] },
+    queuedMessages: { list: async () => [], delete: async () => ({}) },
+  });
+  rt.notify = async () => undefined;
+  const metrics: MetricEvent[] = [];
+  rt.metric = (_slug, ev) => {
+    metrics.push(ev);
+  };
+  const task = (over: Partial<Task> = {}) => {
+    const t = {
+      ref: "t_test01",
+      revision: 1,
+      title: "Ledger totals",
+      state: "running",
+      threadId: "thr_t_test01",
+      environmentId: "env_x",
+      eventCursor: 0,
+      wake: true,
+      pick: null,
+      brief: "Sum the ledger",
+      kind: "scratch",
+      createdAt: new Date().toISOString(),
+      ...over,
+    } as unknown as Task;
+    rt.store.require("s").tasks.tasks = [t];
+    return t;
+  };
+  const onOutcome = (rt as unknown as { onWorkerOutcome: Outcome }).onWorkerOutcome.bind(rt);
+  const result = (t: Task, text: string, status = "done") =>
+    onOutcome("s", t, {
+      turnId: "u1",
+      status: "completed",
+      text: `STATUS: ${status}\n${text}`,
+      error: null,
+      seq: 5,
+    } as TurnOutcome);
+  const deskTurn = async (id: string, text: string) => {
+    const s = rows.length;
+    rows.push(
+      {
+        seq: s + 1,
+        type: "client/turn/requested",
+        scope: { kind: "thread" },
+        data: { originPluginId: "agents", target: { kind: "new-turn" }, input: [] },
+      },
+      { seq: s + 2, type: "turn/started", scope: { kind: "turn", turnId: id }, data: {} },
+      {
+        seq: s + 3,
+        type: "item/completed",
+        scope: { kind: "turn", turnId: id },
+        data: { item: { type: "agentMessage", text } },
+      },
+      {
+        seq: s + 4,
+        type: "turn/completed",
+        scope: { kind: "turn", turnId: id },
+        data: { status: "completed" },
+      },
+    );
+    await rt.processThread("s", "thr_fd");
+  };
+  const card = () =>
+    rt.store.view("s").find((e): e is TaskEntry => e.kind === "task" && e.event !== "stopped");
+  const agentReplies = () => rt.store.view("s").filter((e) => e.kind === "agent");
+  return {
+    rt,
+    sends,
+    metrics,
+    task,
+    result,
+    deskTurn,
+    card,
+    agentReplies,
+    setBusy: (b: boolean) => {
+      busy = b;
+      if (!b) (rt as unknown as { awaiting: Map<string, number> }).awaiting.clear();
+    },
+  };
+}
+
+test("a substantive wake reply folds the card to one line; the wake line says so", async () => {
+  const a = await setup();
+  const t = a.task();
+  await a.result(t, `Totals for the ledger.\n\n${TABLE}`);
+  expect(a.card()?.compact).toBe("pending");
+  expect(a.sends[0]).toContain(WAKE_CARD_LINE.pending);
+  await a.deskTurn("w1", "Item A is the largest at 1 351,75; B and C are small. Next: I file it.");
+  expect(a.card()?.compact).toBe("on");
+  expect(t.resultCard?.compact).toBe("on");
+  expect(a.agentReplies()).toHaveLength(1);
+  expect(a.metrics).toContainEqual(
+    expect.objectContaining({ kind: "wake-reply", compacted: true }),
+  );
+});
+
+test("silent or a one-line reply leaves the card full; no wake sets nothing", async () => {
+  const a = await setup();
+  await a.result(a.task(), `Totals.\n\n${TABLE}`);
+  await a.deskTurn("w1", "[[silent]]");
+  expect(a.card()?.compact).toBeNull();
+
+  const b = await setup();
+  await b.result(
+    b.task(),
+    `Totals for the ledger, item by item.\n\n${TABLE}\n\n${"Notes. ".repeat(40)}`,
+  );
+  await b.deskTurn("w1", "Filed.");
+  expect(b.card()?.compact).toBeNull();
+  expect(b.agentReplies()).toHaveLength(1);
+
+  const c = await setup();
+  await c.result(c.task({ wake: false }), TABLE);
+  expect(c.card()?.compact).toBeUndefined();
+  expect(c.sends).toHaveLength(0);
+});
+
+test("a held wake shows the card in full; a late retelling is not published, a question is", async () => {
+  const a = await setup({ busy: true });
+  const t = a.task();
+  await a.result(t, `Totals.\n\n${TABLE}`);
+  expect(a.card()?.compact).toBeNull();
+  expect(t.resultCard?.compact).toBe("full");
+  a.setBusy(false);
+  await a.rt.drainOutbox("s");
+  expect(a.sends.at(-1)).toContain(WAKE_CARD_LINE.full);
+  await a.deskTurn("w1", `Here are the totals:\n\n${TABLE}`);
+  expect(a.agentReplies()).toHaveLength(0);
+  expect(a.card()?.compact).toBeNull();
+  expect(a.metrics).toContainEqual(
+    expect.objectContaining({ kind: "dup-wake", rows: 3, rowsCovered: 3 }),
+  );
+
+  const b = await setup({ busy: true });
+  await b.result(b.task(), `Totals.\n\n${TABLE}`);
+  b.setBusy(false);
+  await b.rt.drainOutbox("s");
+  await b.deskTurn("w1", `${TABLE}\n\nShall I file it under March?`);
+  expect(b.agentReplies()).toHaveLength(1);
+});
+
+test("a failed result never folds; a restart shows a pending card in full", async () => {
+  const a = await setup();
+  await a.result(a.task(), "The ledger file is missing.", "failed");
+  expect(a.card()?.event).toBe("failed");
+  expect(a.card()?.compact).toBeUndefined();
+  expect(a.sends[0] ?? "").not.toContain("compact line");
+
+  const b = await setup();
+  const t = b.task();
+  await b.result(t, TABLE);
+  expect(b.card()?.compact).toBe("pending");
+  await b.rt.releasePendingCards();
+  expect(b.card()?.compact).toBeNull();
+  expect(t.resultCard?.compact).toBe("full");
+});

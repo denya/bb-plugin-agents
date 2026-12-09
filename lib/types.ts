@@ -426,6 +426,11 @@ export interface Task {
   /** B-168: the lasting matter this work is about; never pruned while open. */
   matter?: TaskMatter;
   wakeDelivery: WakeDelivery | null;
+  /**
+   * AGT-448 (D-070): this revision's result card and how it shows: "pending" while
+   * the desk's wake turn runs, "on" once its reply carries the content, "full" else.
+   */
+  resultCard?: { entryId: string; revision: number; compact: "pending" | "on" | "full" } | null;
   /** Legacy desk pick that was applied when this task started. */
   pick?: ModelPick | null;
   /** A generated avatar. */
@@ -772,6 +777,11 @@ export interface TaskEntry extends ChatBase {
   settled?: QuestionSettled;
   /** B-144: a result of agent-requested work went back to this agent (its name); not unread here. */
   returnedTo?: string;
+  /**
+   * AGT-448 (D-070): a result card shown as one line, because the front desk's
+   * wake reply carries its content. Patch lines set it; null or unset: full.
+   */
+  compact?: "pending" | "on" | null;
 }
 
 export interface NoticeEntry extends ChatBase {

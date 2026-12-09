@@ -885,6 +885,15 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       throw new Error("Only an agent's front desk can use this tool.");
     return info.slug;
   }
+  // AGT-448: tools that take the work a step on; a wake reply after one is never a mere retelling.
+  const STEP_TOOLS = new Set([
+    "agents_task_start",
+    "agents_task_tell",
+    "agents_task_close",
+    "agents_ask",
+    "agents_thread_send",
+    "agents_thread_ask",
+  ]);
   function tool<S extends z.ZodType>(spec: {
     name: string;
     description: string;
@@ -926,6 +935,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
             ? await spec.run(slug, args)
             : await store.run(slug, () => spec.run(slug, args));
           if (spec.mutates) rt.noteAction(slug);
+          if (STEP_TOOLS.has(spec.name)) rt.noteStep(slug);
           return asText(out, spec.maxChars);
         } catch (err) {
           return fail(err);
@@ -2850,6 +2860,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         await rt.ensureContext();
         await rt.refreshProjectNames();
         for (const slug of store.slugs()) await rt.rebuildSeed(slug);
+        await rt.releasePendingCards();
         const report = await rt.reconcileAll(true);
         const notes = report.agents.flatMap((a) => a.notes.map((n) => `${a.slug}: ${n}`));
         bb.log.info(`startup reconcile done${notes.length ? `: ${notes.join("; ")}` : ""}`);

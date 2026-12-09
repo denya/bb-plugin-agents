@@ -24,6 +24,17 @@ export type MetricEvent =
   | { kind: "reuse"; matter: boolean }
   | { kind: "context"; usedTokens: number; window: number }
   | { kind: "silent"; wake: boolean }
+  /** AGT-448: a wake reply that only retold a full result card, not published. */
+  | {
+      kind: "dup-wake";
+      rows: number;
+      rowsCovered: number;
+      nums: number;
+      numsCovered: number;
+      chars: number;
+    }
+  /** AGT-448: a published wake reply about a result card; copied table rows counted. */
+  | { kind: "wake-reply"; compacted: boolean; chars: number; tableRowsFromCard: number }
   | {
       kind: "refusal";
       /** B-219: `handoff` is a worker's result another agent's checks sent back; `tool` a front-desk tool's pre-check. */

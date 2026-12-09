@@ -191,6 +191,7 @@ import type {
 import { notesLimitOf, OPEN_STATES } from "./types.ts";
 import { threadVerifier, type Verifier, verifierThreads } from "./verify.ts";
 import { extractVis, MAX_VIS_FILE_BYTES, withoutVis, writeVisFiles } from "./vis.ts";
+import { repeatsCard, substantiveReply, tableRows, wakeRepeat } from "./wakeDup.ts";
 import {
   capsAllow,
   DENIAL_EVENT_TYPES,
@@ -613,7 +614,7 @@ export class Runtime {
    * agents_* tool succeeded in it. A turn that answered the user's message
    * with [[silent]] and did nothing leaves a notice (principle 3).
    */
-  readonly turnActs = new Map<string, { entryId: string; acted: boolean }>();
+  readonly turnActs = new Map<string, { entryId: string; acted: boolean; stepped?: boolean }>();
   /** Agents with a front-desk turn the plugin started and not yet settled. */
   readonly awaiting = new Map<string, number>();
   private readonly limitWakes = new LimitWakes();
@@ -1226,7 +1227,14 @@ export class Runtime {
       wakeRef: opts.wakeRef,
       userText: opts.text,
       agentOnly: this.agentOnly,
+      resultCard: this.wakeCardLine(slug, opts.key),
     });
+  }
+
+  /** AGT-448: how the user sees the result card this wake is about, if one was posted. */
+  private wakeCardLine(slug: string, key: string): "pending" | "full" | null {
+    const card = this.wakeCard(slug, key)?.card.compact;
+    return card === "pending" || card === "full" ? card : null;
   }
 
   /** The zone of the state block's clock line and of routines without their own. */
@@ -1555,6 +1563,12 @@ export class Runtime {
   noteAction(slug: string): void {
     const acts = this.turnActs.get(slug);
     if (acts) acts.acted = true;
+  }
+
+  /** AGT-448: the running turn started or told work, or asked someone (not a note). */
+  noteStep(slug: string): void {
+    const acts = this.turnActs.get(slug);
+    if (acts) acts.stepped = true;
   }
 
   private async endTurn(slug: string): Promise<void> {
@@ -2503,7 +2517,10 @@ export class Runtime {
 
   async sendWake(slug: string, task: Task, tag?: string, read?: DeskRead): Promise<void> {
     const fd = this.store.require(slug).agent.frontDesk;
-    if (!fd.threadId) return;
+    if (!fd.threadId) {
+      await this.settleResultCard(slug, `wake:${task.ref}:${task.revision}`, "full");
+      return;
+    }
     const key =
       read === undefined
         ? `wake:${task.ref}:${task.revision}${tag ? `:${tag}` : ""}`
@@ -2528,6 +2545,8 @@ export class Runtime {
         heldAt: nowIso(),
       };
       await this.store.saveTasks(slug);
+      // AGT-448: the desk is busy; the card shows in full and stays so.
+      await this.settleResultCard(slug, key, "full");
       return;
     }
     const provider = typeof thread === "object" ? thread.providerId : null;
@@ -2925,6 +2944,7 @@ export class Runtime {
         // A wake's turn, not a message of the user's: there is nothing of
         // theirs to retry. What the agent said is not published, so the
         // workers' questions the wake carried are shown as they are.
+        await this.settleResultCard(slug, mixedKey, "full");
         await this.afterWake(slug, mixedKey, null);
       } else if (who.mixed)
         await this.append(slug, {
@@ -2953,8 +2973,19 @@ export class Runtime {
         ...(o.usage ?? { usage: "none" }),
       });
     }
+    const wakeKey = who.turnEntryId === undefined ? fd.turnEntryId : who.turnEntryId;
+    // AGT-448: how this turn leaves a result card it woke on (null: untouched).
+    let card: "on" | "full" | null = o.status === "failed" ? null : "full";
     if (o.status === "completed") {
-      if (o.text.trim() === "[[silent]]") {
+      const repeat = o.text.trim() === "[[silent]]" ? null : this.wakeRetells(slug, wakeKey, o);
+      if (repeat) {
+        // D-070: a late wake that only retells the full card: the [[silent]] path.
+        this.metric(slug, { kind: "dup-wake", ...repeat });
+        this.bb.log.info(
+          `wake reply not published, it retells the card: ${o.text.slice(0, 2_000)}`,
+        );
+        this.metric(slug, { kind: "silent", wake: true });
+      } else if (o.text.trim() === "[[silent]]") {
         this.metric(slug, {
           kind: "silent",
           wake: !!o.turnId && (fd.turnEntryId ?? "").startsWith("wake:"),
@@ -2984,6 +3015,7 @@ export class Runtime {
             eventKey,
           });
           said = withoutVis(text);
+          card = this.wakeReplyCard(slug, wakeKey, about, said);
           // An answer to another agent's ask goes back to it.
           await returnFor(this, slug, { kind: "answer", text: withoutVis(text), turnId: o.turnId });
         }
@@ -3001,6 +3033,7 @@ export class Runtime {
       if (dead && (await this.freshDesk(slug, threadId, o, turnKey ?? null, dead))) {
         // A fresh session answers instead (AGT-260).
       } else if (!(await this.deskFailover(slug, threadId, o, turnKey ?? null))) {
+        card = "full";
         // AGT-122: a Retry that fails again shows a new line with its attempt,
         // not the same one (a retried turn may keep its id).
         const before = turnKey
@@ -3044,6 +3077,7 @@ export class Runtime {
       await this.silentWithoutAction(slug, threadId, o, who);
     }
     const turnKey = who.turnEntryId === undefined ? fd.turnEntryId : who.turnEntryId;
+    if (turnKey?.startsWith("wake:") && card) await this.settleResultCard(slug, turnKey, card);
     if (turnKey?.startsWith("wake:")) await this.afterWake(slug, turnKey, said);
     fd.eventCursor = Math.max(fd.eventCursor, o.seq);
     await this.store.saveAgent(slug);
@@ -3150,6 +3184,103 @@ export class Runtime {
    * agent spoke, one push with its words; when it said nothing (or the turn
    * failed) and the question is still open, the worker's question is shown.
    */
+  /**
+   * AGT-448 (D-070): the result wake goes out at once after the card (the same
+   * checks as the send after a result and sendWake's own early returns), so the
+   * card may start as one line while the desk reads it.
+   */
+  private wakesAtOnce(slug: string, task: Task, chainStep: ChainStep | null): boolean {
+    const key = `wake:${task.ref}:${task.revision}`;
+    return (
+      task.wake &&
+      !!this.store.require(slug).agent.frontDesk.threadId &&
+      chainStep?.kind !== "now" &&
+      !(task.routine && !routineRunWakesDesk(task)) &&
+      !(task.wakeDelivery?.key === key && !task.wakeDelivery.held)
+    );
+  }
+
+  /** AGT-448: after a restart no wake turn is known to run: pending cards show in full. */
+  async releasePendingCards(): Promise<void> {
+    for (const slug of this.store.slugs())
+      await this.store.run(slug, async () => {
+        for (const t of this.store.require(slug).tasks.tasks)
+          if (t.resultCard?.compact === "pending")
+            await this.settleResultCard(slug, `wake:${t.ref}:${t.resultCard.revision}`, "full");
+      });
+  }
+
+  /** The result card a wake turn's key points at, for this revision, with its entry. */
+  private wakeCard(slug: string, key: string | null | undefined) {
+    const ref = key ? wakeRefOf(key) : null;
+    const task = ref ? this.store.task(slug, ref) : null;
+    const card = task?.resultCard;
+    if (!task || !card || key !== `wake:${task.ref}:${card.revision}`) return null;
+    const entry = this.store.entry(slug, card.entryId);
+    return entry?.kind === "task" ? { task, card, entry } : null;
+  }
+
+  /**
+   * D-070 guard: a late wake's reply on a card the user already sees in full that
+   * starts no step, answers no other agent and only repeats the card's table and
+   * numbers. Its counts, or null to publish. Unknown turn acts (a restart): publish.
+   */
+  private wakeRetells(slug: string, key: string | null | undefined, o: TurnOutcome) {
+    const at = this.wakeCard(slug, key);
+    if (at?.card.compact !== "full") return null;
+    const acts = this.turnActs.get(slug);
+    if (!acts || acts.entryId !== key || acts.stepped || askerOfTurn(this, slug)) return null;
+    const r = wakeRepeat(o.text, {
+      text: at.entry.text ?? "",
+      details: at.entry.details,
+      files: at.entry.files ? [JSON.stringify(at.entry.files)] : [],
+    });
+    if (!repeatsCard(r)) return null;
+    const { asks: _a, linksCovered: _l, ...counts } = r;
+    return { ...counts, chars: o.text.length };
+  }
+
+  /** A published wake reply: the card folds to a line if the reply stands for it. */
+  private wakeReplyCard(
+    slug: string,
+    key: string | null | undefined,
+    about: string | null,
+    said: string,
+  ): "on" | "full" | null {
+    const at = this.wakeCard(slug, key);
+    if (!at) return "full";
+    const compacted =
+      at.card.compact === "pending" &&
+      about === at.task.ref &&
+      substantiveReply(said, at.entry.text ?? "");
+    const cardRows = new Set(tableRows(at.entry.text ?? "", true));
+    this.metric(slug, {
+      kind: "wake-reply",
+      compacted,
+      chars: said.length,
+      tableRowsFromCard: tableRows(said, false).filter((r) => cardRows.has(r)).length,
+    });
+    return compacted ? "on" : "full";
+  }
+
+  private markResultCard(task: Task, entryId: string): void {
+    task.resultCard = { entryId, revision: task.revision, compact: "pending" };
+  }
+
+  /**
+   * AGT-448: the wake `key` of a pending result card ended. "on": the desk's reply
+   * carries the content; "full": anything else. A full card never folds again.
+   */
+  private async settleResultCard(slug: string, key: string, to: "on" | "full"): Promise<void> {
+    const ref = wakeRefOf(key);
+    const task = ref ? this.store.task(slug, ref) : null;
+    const card = task?.resultCard;
+    if (!task || card?.compact !== "pending" || key !== `wake:${task.ref}:${card.revision}`) return;
+    card.compact = to;
+    await this.store.patch(slug, card.entryId, { compact: to === "on" ? "on" : null });
+    await this.store.saveTasks(slug);
+  }
+
   private async afterWake(slug: string, wakeKey: string, said: string | null): Promise<void> {
     const open = this.store
       .require(slug)
@@ -3189,6 +3320,7 @@ export class Runtime {
    * push, exactly as after a silent wake turn.
    */
   private async wakeLost(slug: string, wakeKey: string): Promise<void> {
+    await this.settleResultCard(slug, wakeKey, "full");
     await this.afterWake(slug, wakeKey, null);
   }
 
@@ -3246,6 +3378,7 @@ export class Runtime {
       askedBy?: "agent";
       cardId?: string;
       askedOf?: string;
+      compact?: "pending";
     } = {},
   ): Promise<TaskEntry | null> {
     // AGT-342 (D-036): a local link in the text opens the app's own origin in this chat,
@@ -3289,6 +3422,7 @@ export class Runtime {
       ...(extra.askedBy ? { askedBy: extra.askedBy } : {}),
       ...(extra.cardId ? { cardId: extra.cardId } : {}),
       ...(extra.askedOf ? { askedOf: extra.askedOf } : {}),
+      ...(extra.compact ? { compact: extra.compact } : {}),
       ...(event === "result" || event === "review" || event === "failed"
         ? returnedTo(this, slug, task)
         : {}),
@@ -3510,20 +3644,23 @@ export class Runtime {
           turnId: o.turnId,
           ...(await fullResult()),
         });
+        // A standing order goes on by itself: no push and no asker turn per run.
+        chainStep = chainAfterRun(task);
+        const pending = this.wakesAtOnce(slug, task, chainStep);
         const entry = await this.taskEntry(slug, task, "result", key("result"), {
           text: r.text,
           ...(details ? { details } : {}),
           files,
           vis: r.vis,
           ranMs,
+          ...(pending ? { compact: "pending" as const } : {}),
         });
+        if (entry && pending) this.markResultCard(task, entry.id);
         if (entry && addArtifactsFromEntry(this.store.require(slug).artifacts, entry))
           await this.store.saveArtifacts(slug);
         await this.recordToldFor(slug, task, env.sources);
         // B-181: the worker asked for its result to go to another agent.
         if (task.handoff) this.handOffLater(slug, task);
-        // A standing order goes on by itself: no push and no asker turn per run.
-        chainStep = chainAfterRun(task);
         if (chainStep?.kind === "now") {
           await chainRelay(this, slug, task, `Run ${task.chain?.runs} ended; going on. ${r.plain}`);
         } else {
@@ -3649,13 +3786,16 @@ export class Runtime {
           ...(await fullResult()),
         });
         const files = fileLinks(env.files, await this.fileContext(task));
+        const pending = this.wakesAtOnce(slug, task, null);
         const entry = await this.taskEntry(slug, task, "review", key("review"), {
           text: r.text,
           ...(details ? { details } : {}),
           files,
           vis: r.vis,
           ranMs,
+          ...(pending ? { compact: "pending" as const } : {}),
         });
+        if (entry && pending) this.markResultCard(task, entry.id);
         if (entry && addArtifactsFromEntry(this.store.require(slug).artifacts, entry))
           await this.store.saveArtifacts(slug);
         await this.recordToldFor(slug, task, env.sources);

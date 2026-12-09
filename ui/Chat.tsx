@@ -833,6 +833,96 @@ function AgentMessage({
   );
 }
 
+// ----- AGT-448: a result whose content the desk's reply carries ------------------
+
+/**
+ * One 44 px line: status, title, run time, the tracker card, files and Open.
+ * A tap on the line shows the whole result card in place (its own folding, AGT-447).
+ */
+function CompactResult({
+  entry,
+  boardCard,
+  unread,
+  onOpen,
+  children,
+}: {
+  entry: TaskEntry;
+  boardCard?: string | undefined;
+  unread?: boolean | undefined;
+  onOpen?: (() => void) | undefined;
+  children: ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  const id = useId();
+  const pending = entry.compact === "pending";
+  const files = entry.files?.length ?? 0;
+  return (
+    <div
+      className={`@container my-0.5 ${open ? "" : tint(unread)}`}
+      data-entry={open ? undefined : entry.id}
+      data-unread={!open && unread ? "1" : undefined}
+    >
+      <div className="flex min-h-11 min-w-0 items-center gap-1 text-sm">
+        <button
+          type="button"
+          aria-expanded={open}
+          aria-controls={id}
+          title={open ? "Hide result" : "Show result"}
+          onClick={() => setOpen(!open)}
+          className="flex min-h-11 min-w-0 flex-1 items-center gap-1.5 rounded-md px-1 text-left hover:bg-state-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          <Icon
+            name={open ? "ChevronDown" : "ChevronRight"}
+            className="size-3.5 shrink-0 text-muted-foreground"
+            aria-hidden
+          />
+          {pending ? (
+            <Icon name="Spinner" className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+          ) : (
+            <Icon
+              name="Check"
+              className={`size-3.5 shrink-0 ${entry.event === "review" ? "text-muted-foreground" : "text-success"}`}
+              aria-hidden
+            />
+          )}
+          <span className="min-w-0 truncate font-medium">{entry.title}</span>
+          {pending ? (
+            <span className="hidden shrink-0 text-xs text-muted-foreground @sm:inline">
+              · Agent is reading the result…
+            </span>
+          ) : entry.ranMs !== undefined ? (
+            <span className="hidden shrink-0 text-xs text-muted-foreground @sm:inline">
+              · {duration(entry.ranMs)}
+            </span>
+          ) : null}
+          {boardCard ? (
+            <span className="shrink-0 rounded border border-border px-1 font-mono text-xs text-muted-foreground">
+              {boardCard}
+            </span>
+          ) : null}
+          {files > 0 ? (
+            <span className="inline-flex shrink-0 items-center gap-0.5 text-xs text-muted-foreground">
+              <Icon name="File" className="size-3" aria-hidden />
+              {files}
+            </span>
+          ) : null}
+          <span className="sr-only">{open ? "Hide result" : "Show result"}</span>
+        </button>
+        {onOpen ? (
+          <button
+            type="button"
+            className="inline-flex min-h-11 shrink-0 items-center rounded-md px-2 text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground"
+            onClick={onOpen}
+          >
+            Open
+          </button>
+        ) : null}
+      </div>
+      <div id={id}>{open ? children : null}</div>
+    </div>
+  );
+}
+
 // ----- a message between agents: one line, open on click --------------------------
 
 const FOLD_TAG: Record<string, string> = {
@@ -3183,7 +3273,7 @@ export function AgentChat({
             ) : null}
           </div>
         );
-        rows.push(
+        const message = (
           <AgentMessage
             key={e.id}
             slug={slug}
@@ -3249,7 +3339,24 @@ export function AgentChat({
               </>
             }
             onReply={() => replyTo(e)}
-          />,
+          />
+        );
+        rows.push(
+          // AGT-448 (D-070): the desk's reply carries this result; the card is one line.
+          (e.event === "result" || e.event === "review") &&
+            (e.compact === "pending" || e.compact === "on") ? (
+            <CompactResult
+              key={e.id}
+              entry={e}
+              boardCard={task?.boardCard}
+              unread={isUnread}
+              onOpen={thread ? () => open(e.task, e.title, thread) : undefined}
+            >
+              {message}
+            </CompactResult>
+          ) : (
+            message
+          ),
         );
       } else if (e.event === "needs_you" && (e.settled || e.askedOf)) {
         // B-142: a question that went to the asking agent, or is settled: one

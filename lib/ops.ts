@@ -1085,6 +1085,8 @@ export interface TaskView {
   matter?: { title: string; shown: boolean } | null;
   /** AGT-353: a probe run the classifier decided: its card offers «Not relevant». */
   probeRun?: boolean;
+  /** AGT-448: the BB Tasks card this work belongs to, shown on its compact result line. */
+  boardCard?: string;
   /** AGT-370: follow-ups waiting in BB's queue behind the running turn. */
   queued?: { count: number; since: string; text: string } | null;
   /** A routed message into the user's thread. */
@@ -1136,6 +1138,7 @@ export function tasksList(rt: Runtime, slug: string): TaskView[] {
     open: OPEN_STATES.includes(t.state),
     matter: t.matter ? { title: t.matter.title, shown: !!t.matter.shown } : null,
     ...(t.routine?.probe && hasDecision(cachedProbes(rt, slug), t.ref) ? { probeRun: true } : {}),
+    ...(t.boardCard ? { boardCard: t.boardCard } : {}),
     routed: t.route
       ? {
           threadId: t.route.threadId,
