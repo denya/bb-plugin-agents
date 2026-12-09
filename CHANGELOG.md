@@ -13,6 +13,15 @@ The version reached v0.9.x through four feature releases under the earlier minor
 | v0.8.0 | 22:24:54 | Token usage grouped by agent and circle (AGT-239–241) |
 | v0.9.0 | 22:39:35 | Monthly metrics rotation (AGT-242) |
 
+## 0.9.13 — 2026-12-09
+
+- One question gets one answer: when the agent answers a worker's result in its own words, the result card shrinks to one line with its status, title and an Open link, and a tap shows the whole result. If the agent stays silent or adds only a line, the card shows in full as before. A late reply that only repeats a card already on screen is not posted, and a note refused after a result no longer asks you to repeat "remember" (AGT-448).
+- Results fold only when they are really long: 36 lines or 1.65 screens, up to 18,000 characters, and the details show at once (AGT-447).
+- Probe decisions are read answer by answer, and a classifier outage raises an alert (AGT-421).
+- An agent can rewrite its own routines when you ask, also from a result or through its worker (AGT-449).
+- A worker's proposed continuation passes the same refusal and taint checks as other requests (AGT-444).
+- The pre-push check runs its clean checkout outside the system temp folder, so its subprocess tests no longer run past their time budget.
+
 ## 0.9.12 — 2026-12-09
 
 - Scrolling up in a chat keeps your place: an older page of messages waits until the list stops moving and then loads without jumping to its oldest message, on iPhone too (AGT-435, AGT-436).
