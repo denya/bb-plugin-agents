@@ -877,7 +877,11 @@ function CompactResult({
             aria-hidden
           />
           {pending ? (
-            <Icon name="Spinner" className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+            <Icon
+              name="Spinner"
+              className="size-3.5 shrink-0 animate-spin text-muted-foreground motion-reduce:animate-none"
+              aria-hidden
+            />
           ) : (
             <Icon
               name="Check"
@@ -906,9 +910,13 @@ function CompactResult({
               {files}
             </span>
           ) : null}
-          <span className="sr-only">{open ? "Hide result" : "Show result"}</span>
+          <span className="sr-only">
+            {pending ? "Agent is reading the result. " : ""}
+            {open ? "Hide result" : "Show result"}
+          </span>
         </button>
-        {onOpen ? (
+        {/* Open: once in the line while folded; the full card below has its own. */}
+        {onOpen && !open ? (
           <button
             type="button"
             className="inline-flex min-h-11 shrink-0 items-center rounded-md px-2 text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground"
