@@ -13,6 +13,19 @@ The version reached v0.9.x through four feature releases under the earlier minor
 | v0.8.0 | 22:24:54 | Token usage grouped by agent and circle (AGT-239–241) |
 | v0.9.0 | 22:39:35 | Monthly metrics rotation (AGT-242) |
 
+## 0.9.12 — 2026-12-09
+
+- Scrolling up in a chat keeps your place: an older page of messages waits until the list stops moving and then loads without jumping to its oldest message, on iPhone too (AGT-435, AGT-436).
+- On a phone, a chat opens with a small first window of messages, which keeps memory low (AGT-434).
+- The chat's model picker sets the model for workers, the same setting as Settings > Models > Workers. The front-desk model is one read-only line that opens the settings, and both fit at 360 px (AGT-437).
+- Circle configuration opens from the circle's section and from the agent's settings, and shows hidden members (AGT-428).
+- The agent list tells your own replies apart from finished agent work, so a fresh card review no longer looks idle (AGT-429).
+- A repeated card review returns to its own request, not to an earlier closed one (AGT-430).
+- Long results are easier to expand.
+- Approved chat-watching routines can open one thread per case. New Telegram chats stay within the enrollment window, and probe decisions and delivery receipts are stricter (AGT-426).
+- Codex workers in BB use BB's own browser automation instead of the built-in Chrome that ChatGPT Desktop refuses, and quote that error instead of switching browsers silently (AGT-439).
+- Routing, probe and owner-continuation fixes from an independent review, and a leaner test suite (AGT-433).
+
 ## 0.9.11 — 2026-12-06
 
 - Routines that watch messages share one reader per source. A decision maker must approve the exact batch before the routine starts, including after a restart. Gmail consent stays with the verified mailbox, and archived events can be recovered when the source still contains the original page (AGT-421).
