@@ -17,7 +17,9 @@ import { testPlan } from "./test-area.ts";
 // One covers case thread allocation, reconciliation, and concurrent replay.
 // One covers the addressing and recovery of repeated card reviews.
 // AGT-433 consolidated redundant test files and added targeted review/probe/routing regressions.
-const TEST_CEILING = 1634;
+// One covers the AGT-447 fold threshold; four the AGT-448 compact result card and
+// its wake line; two its retelling guard and the note refusal in a wake.
+const TEST_CEILING = 1641;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;
