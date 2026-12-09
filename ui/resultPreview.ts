@@ -70,9 +70,12 @@ export function measureResultCut(
   const line = resolveLineHeight(style.lineHeight, style.fontSize);
   const limit = box.top + Math.min(PREVIEW_LINES * line, viewportHeight * PREVIEW_VIEWPORT_SHARE);
   if (!viewportHeight || box.bottom <= limit + 0.5) return;
-  const blocks = blockChildren(content).flatMap((node) =>
-    node.hasAttribute("data-markdown-preview") ? blockChildren(node) : [node],
-  );
+  // AGT-447: the details block is cut line by line like the text, not hidden whole.
+  const flat = (node: HTMLElement): HTMLElement[] =>
+    node.hasAttribute("data-markdown-preview") || node.hasAttribute("data-result-details")
+      ? blockChildren(node).flatMap(flat)
+      : [node];
+  const blocks = blockChildren(content).flatMap(flat);
   for (const [index, node] of blocks.entries()) {
     const rect = node.getBoundingClientRect();
     if (rect.bottom <= limit + 0.5) continue;

@@ -74,7 +74,7 @@ async function setup(opts: { busy?: boolean } = {}) {
       error: null,
       seq: 5,
     } as TurnOutcome);
-  const deskTurn = async (id: string, text: string) => {
+  const deskTurn = async (id: string, text: string, status = "completed") => {
     const s = rows.length;
     rows.push(
       {
@@ -94,7 +94,7 @@ async function setup(opts: { busy?: boolean } = {}) {
         seq: s + 4,
         type: "turn/completed",
         scope: { kind: "turn", turnId: id },
-        data: { status: "completed" },
+        data: { status, ...(status === "failed" ? { error: "provider error" } : {}) },
       },
     );
     await rt.processThread("s", "thr_fd");
@@ -176,6 +176,15 @@ test("a held wake shows the card in full; a late retelling is not published, a q
   await b.rt.drainOutbox("s");
   await b.deskTurn("w1", `${TABLE}\n\nShall I file it under March?`);
   expect(b.agentReplies()).toHaveLength(1);
+
+  // The same retelling after the turn started work is a step on: published.
+  const c = await setup({ busy: true });
+  await c.result(c.task(), `Totals.\n\n${TABLE}`);
+  c.setBusy(false);
+  await c.rt.drainOutbox("s");
+  c.rt.noteStep("s");
+  await c.deskTurn("w1", `Started the filing for:\n\n${TABLE}`);
+  expect(c.agentReplies()).toHaveLength(1);
 });
 
 test("a failed result never folds; a restart shows a pending card in full", async () => {
@@ -192,4 +201,10 @@ test("a failed result never folds; a restart shows a pending card in full", asyn
   await b.rt.releasePendingCards();
   expect(b.card()?.compact).toBeNull();
   expect(t.resultCard?.compact).toBe("full");
+
+  // A failed wake turn that nothing takes over: the card shows in full.
+  const c = await setup();
+  await c.result(c.task(), TABLE);
+  await c.deskTurn("w1", "", "failed");
+  expect(c.card()?.compact).toBeNull();
 });

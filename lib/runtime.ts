@@ -3015,7 +3015,8 @@ export class Runtime {
             eventKey,
           });
           said = withoutVis(text);
-          card = this.wakeReplyCard(slug, wakeKey, about, said);
+          // An answer to another agent folds to a peer row: the card keeps the content.
+          card = answers ? "full" : this.wakeReplyCard(slug, wakeKey, about, said);
           // An answer to another agent's ask goes back to it.
           await returnFor(this, slug, { kind: "answer", text: withoutVis(text), turnId: o.turnId });
         }
@@ -3207,6 +3208,10 @@ export class Runtime {
         for (const t of this.store.require(slug).tasks.tasks)
           if (t.resultCard?.compact === "pending")
             await this.settleResultCard(slug, `wake:${t.ref}:${t.resultCard.revision}`, "full");
+        // A reload between the card and its task's save leaves no task pointing at it.
+        for (const e of this.store.view(slug))
+          if (e.kind === "task" && e.compact === "pending")
+            await this.store.patch(slug, e.id, { compact: null });
       });
   }
 
@@ -3278,6 +3283,7 @@ export class Runtime {
     if (!task || card?.compact !== "pending" || key !== `wake:${task.ref}:${card.revision}`) return;
     card.compact = to;
     await this.store.patch(slug, card.entryId, { compact: to === "on" ? "on" : null });
+    this.signal(slug, "task");
     await this.store.saveTasks(slug);
   }
 
