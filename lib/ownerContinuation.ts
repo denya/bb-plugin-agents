@@ -130,6 +130,11 @@ export async function proposeOwnerContinuation(
   input: { agent: string; ref: string; artifacts: string[] },
 ) {
   return rt.store.run(slug, async () => {
+    // AGT-444: a turn that read another thread or session proposes nothing.
+    if (isTainted(rt, slug))
+      throw new Error(
+        "This turn read another thread or session; propose this on the user's own message.",
+      );
     const task = rt.store.task(input.agent, input.ref);
     const target = rt.store.get(input.agent)?.agent;
     const origin = rt.store.require(slug).agent;

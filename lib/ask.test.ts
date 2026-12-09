@@ -501,6 +501,7 @@ test("Neon 2: a turn woken by a thread's answer cannot authorise or ask", async 
   expect(threadTextRefusal(rt, "s", "agents_ask", {})).toBeTruthy();
   expect(threadTextRefusal(rt, "s", "agents_remember", { target: "note" })).toBeTruthy();
   expect(threadTextRefusal(rt, "s", "agents_remember", { target: "working" })).toBeNull();
+  expect(threadTextRefusal(rt, "s", "agents_propose_continuation", {})).toBeTruthy();
 });
 
 test("subthreads: inherited at any depth; a tombstone stops it; unbinding cascades", async () => {
@@ -551,6 +552,8 @@ test("peek: any of the user's threads, bound or not (owner 02.12); capped; marks
   expect(out).toContain("Готово.");
   expect(out.length).toBeLessThan(4000);
   expect(threadTextRefusal(rt, "s", "agents_task_start", { authorised: ["x"] })).toBeTruthy();
+  // AGT-444: a peeked turn proposes no continuation.
+  expect(threadTextRefusal(rt, "s", "agents_propose_continuation", {})).toBeTruthy();
   // No folders: no local session.
   expect(await peek(rt, "s", { source: "src:claude:0000aaaa-1111" })).toContain("refused");
 });

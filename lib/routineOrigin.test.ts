@@ -37,6 +37,7 @@ test("H4 re-check: work a routine run started is refused like the run itself, an
   expect(routineRefusal(rt, "s", "agents_task_start", { authorised: ["send"] })).not.toBeNull();
   expect(routineRefusal(rt, "s", "agents_task_tell", { ref: "t_child2" })).toBeNull();
   expect(routineRefusal(rt, "s", "agents_task_tell", { ref: "t_other" })).not.toBeNull();
+  expect(routineRefusal(rt, "s", "agents_propose_continuation", {})).not.toBeNull();
   expect(answerGrade(rt, "s", "s", child)).toBe("data");
 });
 

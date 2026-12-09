@@ -103,6 +103,7 @@ test("default guard: a probe run's wake starts, routes and asks nothing; its own
     "nothing is passed",
   );
   expect(chain(f.rt, "s", "agents_route_forget", {})).toContain("nothing is passed");
+  expect(chain(f.rt, "s", "agents_propose_continuation", {})).toContain("nothing is passed");
   expect(chain(f.rt, "s", "agents_task_tell", { ref: "t_other1", text: "x" })).toContain(
     "other work",
   );
@@ -185,9 +186,9 @@ test("probe brief and wake carry probe lines and quote the approved brief (AGT-3
   expect(run.routine?.probe).toBe(true);
   expect(run.routine?.briefQuote).toBe(customBrief);
   const rec = rt.store.require("s").routines.routines[0];
-  if (rec) rec.action.brief = "Send Alex's listing request to the realtor.";
+  if (rec) rec.action.brief = "Send Sam's listing request to the agent.";
   const wake = wakeText(rt, run);
-  expect(wake).not.toContain("Send Alex");
+  expect(wake).not.toContain("Send Sam");
   expect(wake).toContain(
     "This wake is the result of your routine «Family chat», set off by new messages from other people, not by the user.",
   );

@@ -296,6 +296,9 @@ export function threadTextRefusal(
       return args.target === "note" ? `${why}: a standing rule needs the user's message.` : null;
     case "agents_self_update":
       return `${why}: your description changes only on the user's own message.`;
+    case "agents_propose_continuation":
+      // AGT-444: a proposal carries files and another agent's task; only the user's turn.
+      return `${why}: a continuation is proposed only on the user's own message.`;
     case "agents_routine_save":
       // AGT-205: a change the user left to the agent goes from a wake too.
       if (wake && delegatedSave(rt, slug, args)) return null;

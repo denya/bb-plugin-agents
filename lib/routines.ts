@@ -213,6 +213,7 @@ export function probeWakeRefusal(
     case "agents_thread_ask":
     case "agents_ask":
     case "agents_route_forget":
+    case "agents_propose_continuation":
       return `${why}; nothing is passed to another agent or thread from here.`;
     default:
       return null;
@@ -261,6 +262,8 @@ export function routineRefusal(
       // AGT-262: a thread on this routine's own send list takes the run's result.
       if (routineSendTarget(rt, slug, parseThreadSource(String(args.source ?? "")))) return null;
       return `${why}: nothing goes into the user's own threads from here, except threads on this routine's send list (set by the user in their own message, agents_routine_save threadSendTargets); this thread is not on it. Tell the user what you would pass on: their own next message, a reply to this report included, is their turn with full authority and can send it.`;
+    case "agents_propose_continuation":
+      return `${why}: a continuation is proposed only in the user's own message.`;
     case "agents_route_forget":
       return `${why}: nothing goes into the user's own threads from here. Tell the user what you would pass on: their own next message, a reply to this report included, is their turn with full authority and can send it.`;
     case "agents_routine_save":
