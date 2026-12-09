@@ -1,6 +1,7 @@
 // Shared constants and data hooks for the Agents page.
 
 import { experimental_useRpcQuery as useRpcQuery } from "@get-bb/plugin-sdk/app";
+import { useIsCompactViewport } from "@/components/ui/hooks/use-compact-viewport";
 import { rpcContract } from "../contract.ts";
 import { shownAgent } from "../lib/homeAgent.ts";
 import type { AgentSummary } from "../lib/ops.ts";
@@ -55,10 +56,11 @@ export function useAgents() {
 }
 
 export function useChat(slug: string, window: { around?: string; after?: string } = {}) {
+  const latestLimit = useIsCompactViewport() ? 50 : 300;
   return useRpcQuery({
     contract: rpcContract,
     method: "chat.list",
-    input: { slug, limit: window.around ? 200 : 300, ...window },
+    input: { slug, limit: window.around ? 200 : latestLimit, ...window },
     enabled: slug !== "",
   });
 }

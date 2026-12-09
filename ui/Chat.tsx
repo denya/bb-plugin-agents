@@ -1821,7 +1821,10 @@ export function AgentChat({
     const frame = requestAnimationFrame(() => {
       const el = scrollRef.current;
       if (t.keep !== undefined && el) {
-        const n = el.querySelector<HTMLElement>(`[data-entry="${t.anchor}"]`);
+        const anchor = CSS.escape(t.anchor);
+        const n =
+          el.querySelector<HTMLElement>(`[data-entry="${anchor}"]`) ??
+          el.querySelector<HTMLElement>(`[data-entries~="${anchor}"]`);
         // Loaded, yet not on the page: nothing to keep in place; never wait on it.
         if (!n) return setTarget(null);
         const top = n.getBoundingClientRect().top - el.getBoundingClientRect().top;
@@ -1843,11 +1846,14 @@ export function AgentChat({
     if (!el) return;
     // The first or last entry on screen: not every entry renders (an old
     // task's status line does not), and the anchor must be found again.
-    const shown = Array.from(el.querySelectorAll<HTMLElement>("[data-entry]")).filter(
-      (n) => !n.parentElement?.closest("[data-entry]"),
+    const selector = "[data-entry], [data-entries]";
+    const shown = Array.from(el.querySelectorAll<HTMLElement>(selector)).filter(
+      (n) => !n.parentElement?.closest(selector),
     );
-    const n = dir === "older" ? shown[0] : shown[shown.length - 1];
-    const id = n?.dataset.entry;
+    const n = dir === "older" ? shown[0] : shown.at(-1);
+    const members = n?.dataset.entries?.split(" ");
+    // A folded stack represents its newest row, even when paging backwards.
+    const id = (dir === "older" ? members?.[0] : members?.at(-1)) ?? n?.dataset.entry;
     if (!n || !id) return;
     const keep = n.getBoundingClientRect().top - el.getBoundingClientRect().top;
     takeView();
