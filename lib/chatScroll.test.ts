@@ -17,6 +17,7 @@ import {
   landing,
   landingWhileHeld,
   PRESS_HOLD_MS,
+  pageShift,
   pressHeld,
   SENT_FOLLOW_MS,
   sendFollows,
@@ -111,6 +112,37 @@ test("anchor: the first entry that starts in view stays where it was", () => {
   expect(anchorCorrection(-10, -53)).toBe(-43);
   expect(anchorCorrection(null, 5)).toBe(0);
   expect(anchorCorrection(5, null)).toBe(0);
+  // AGT-436: a page loaded at an edge keeps what they read.
+  // 150 entries came above: the entry they read moved 27 313 px down.
+  const now = new Map([
+    ["c_451", 27_129],
+    ["c_452", 27_330],
+  ]);
+  const at = (id: string) => now.get(id) ?? null;
+  expect(
+    pageShift(
+      [
+        { id: "c_451", offset: -184 },
+        { id: "c_452", offset: 17 },
+      ],
+      at,
+    ),
+  ).toEqual({ id: "c_451", shift: 27_313 });
+  // An anchor that left the page is skipped for the next one.
+  expect(
+    pageShift(
+      [
+        { id: "gone", offset: 0 },
+        { id: "c_452", offset: 30 },
+      ],
+      at,
+    ),
+  ).toEqual({ id: "c_452", shift: 27_300 });
+  // No anchor on the new page: null, so the loss is reported.
+  expect(pageShift([{ id: "x", offset: 0 }], at)).toBeNull();
+  expect(pageShift([], at)).toBeNull();
+  // Already in place (the browser anchored the scroll): no shift.
+  expect(pageShift([{ id: "c_451", offset: 27_128.6 }], at)).toEqual({ id: "c_451", shift: 0 });
 });
 
 // B-045: a chart's frame inside the entry cut by the top edge

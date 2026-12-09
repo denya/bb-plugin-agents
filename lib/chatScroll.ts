@@ -344,3 +344,38 @@ export function holdTrim(
   const below = scrollHeight - clientHeight - scrollTop;
   return below > 0 ? Math.max(0, hold - below) : hold;
 }
+
+// ----- a page loaded at an edge (AGT-436) -------------------------------------
+//
+// Scrolling up loads a window of older entries that replaces the page. The
+// entries they were reading stay where they were: the ones in view are noted
+// by id in the render that brings the new page (the old page still on
+// screen), and the first of them found on the new page goes back to its
+// distance from the list's top in the same commit. Only entries count: a
+// button, a day line or the "N new" line is never an anchor.
+
+/** An entry in view and its distance from the list's top, before the new page. */
+export interface PageAnchor {
+  id: string;
+  offset: number;
+}
+
+/** The most entries in view noted as anchors: the first is used, the rest stand in when it left the page. */
+export const PAGE_ANCHORS = 4;
+
+/**
+ * How far to scroll so the first anchor still on the new page is back where
+ * it was, or null when none of them is on it. `offsetNow` gives an entry's
+ * distance from the list's top on the new page, or null when it is not there.
+ */
+export function pageShift(
+  anchors: readonly PageAnchor[],
+  offsetNow: (id: string) => number | null,
+): { id: string; shift: number } | null {
+  for (const a of anchors) {
+    const now = offsetNow(a.id);
+    if (now === null) continue;
+    return { id: a.id, shift: anchorCorrection(a.offset, now) };
+  }
+  return null;
+}

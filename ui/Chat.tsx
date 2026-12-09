@@ -54,7 +54,10 @@ import {
   landingWhileHeld,
   OWN_SCROLL_INPUTS,
   ownScrollEvent,
+  PAGE_ANCHORS,
+  type PageAnchor,
   type Placed,
+  pageShift,
   pressChangedContent,
   pressHeld,
   scrollsByInput,
@@ -1552,6 +1555,44 @@ function readingShift(el: HTMLElement, r: Reading): number {
   return 0;
 }
 
+/** AGT-436: the top-level entries in view, by id, with their distance from the list's top. */
+function measurePage(el: HTMLElement): PageAnchor[] {
+  const box = el.getBoundingClientRect();
+  if (box.height <= 0) return [];
+  const selector = "[data-entry], [data-entries]";
+  const out: PageAnchor[] = [];
+  for (const n of Array.from(el.querySelectorAll<HTMLElement>(selector))) {
+    if (n.parentElement?.closest(selector)) continue;
+    const r = n.getBoundingClientRect();
+    if (!r.height || r.bottom <= box.top) continue;
+    if (r.top >= box.bottom || out.length >= PAGE_ANCHORS) break;
+    // A folded stack is found again by any of its members.
+    const id = n.dataset.entry ?? n.dataset.entries?.split(" ")[0];
+    if (id) out.push({ id, offset: r.top - box.top });
+  }
+  return out;
+}
+
+/** AGT-436: an entry's distance from the list's top, or null when it is not on the page. */
+function entryOffset(el: HTMLElement, id: string): number | null {
+  const key = CSS.escape(id);
+  const n =
+    el.querySelector<HTMLElement>(`[data-entry="${key}"]`) ??
+    el.querySelector<HTMLElement>(`[data-entries~="${key}"]`);
+  if (!n) return null;
+  const r = n.getBoundingClientRect();
+  if (r.width === 0 && r.height === 0) return null;
+  return r.top - el.getBoundingClientRect().top;
+}
+
+/** AGT-436: a page asked for at an edge that has not come by then is given up. */
+const PAGE_WAIT_MS = 15_000;
+
+/** A touch screen: a flick's momentum there runs on after the finger lifts. */
+function coarsePointer(): boolean {
+  return typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches;
+}
+
 export function AgentChat({
   slug,
   agentName,
@@ -1574,11 +1615,12 @@ export function AgentChat({
 }) {
   // Null shows the newest page; `around` shows a window of older entries.
   const [win, setWin] = useState<{ around: string } | null>(null);
-  // `keep`: the anchor goes back to this distance from the list's top (a page
-  // loaded at an edge); without it the anchor is centred (a jump).
-  const [target, setTarget] = useState<{ anchor: string; flash: boolean; keep?: number } | null>(
-    null,
-  );
+  // The entry a window was opened for: it is centred (a jump) and may flash.
+  const [target, setTarget] = useState<{ anchor: string; flash: boolean } | null>(null);
+  // AGT-436: a page loaded at an edge, on its way: the window asked for, when
+  // it was asked for, and the entries in view noted in the render that brings
+  // it (lib/chatScroll.ts pageShift). It alone moves the list for that page.
+  const pageKeep = useRef<{ around: string; at: number; snap: PageAnchor[] | null } | null>(null);
   const chat = useChat(slug, win ?? {});
   /** AGT-54: the reader is above the end of the newest page (kept by the scroll handler). */
   const readingUp = useRef(false);
@@ -1813,26 +1855,11 @@ export function AgentChat({
     return null;
   };
 
-  // A window just loaded: show the entry it was opened for. A page loaded at
-  // an edge keeps the entry they were looking at where it was.
+  // A window just loaded: show the entry it was opened for.
   useEffect(() => {
     if (!target || chat.isFetching) return;
     const t = target;
     const frame = requestAnimationFrame(() => {
-      const el = scrollRef.current;
-      if (t.keep !== undefined && el) {
-        const anchor = CSS.escape(t.anchor);
-        const n =
-          el.querySelector<HTMLElement>(`[data-entry="${anchor}"]`) ??
-          el.querySelector<HTMLElement>(`[data-entries~="${anchor}"]`);
-        // Loaded, yet not on the page: nothing to keep in place; never wait on it.
-        if (!n) return setTarget(null);
-        const top = n.getBoundingClientRect().top - el.getBoundingClientRect().top;
-        ownScrollUntil.current = Date.now() + 150;
-        el.scrollTop += top - t.keep;
-        setTarget(null);
-        return;
-      }
       if (reveal(t.anchor, t.flash, false)) setTarget(null);
     });
     return () => cancelAnimationFrame(frame);
@@ -1854,10 +1881,11 @@ export function AgentChat({
     const members = n?.dataset.entries?.split(" ");
     // A folded stack represents its newest row, even when paging backwards.
     const id = (dir === "older" ? members?.[0] : members?.at(-1)) ?? n?.dataset.entry;
-    if (!n || !id) return;
-    const keep = n.getBoundingClientRect().top - el.getBoundingClientRect().top;
+    if (!n || !id || win?.around === id) return;
     takeView();
-    setTarget({ anchor: id, flash: false, keep });
+    // AGT-436: what they read is measured when the page comes, not now: a
+    // flick goes on moving the list while the page loads.
+    pageKeep.current = { around: id, at: Date.now(), snap: null };
     setWin({ around: id });
   };
 
@@ -2071,6 +2099,13 @@ export function AgentChat({
       };
     }
   }
+  // AGT-436: the render that brings a page loaded at an edge, the old page
+  // still on screen: note the entries in view where they are now.
+  {
+    const k = pageKeep.current;
+    const el = scrollRef.current;
+    if (k && !k.snap && el && chat.data && win?.around === k.around) k.snap = measurePage(el);
+  }
   // The reading position (B-045, 2026-11-30): what sits at the list's top
   // edge and its distance from the list's top, measured on every scroll.
   // Content that changes height with no new entry and no scroll of theirs (a
@@ -2151,7 +2186,10 @@ export function AgentChat({
       hasMore: !!chatData?.hasMore,
       hasNewer: !!chatData?.hasNewer,
       inWindow: !!win,
-      busy: chat.isFetching || !!target,
+      busy:
+        chat.isFetching ||
+        !!target ||
+        (!!pageKeep.current && Date.now() - pageKeep.current.at < PAGE_WAIT_MS),
       ownScroll: own && !jumping(jumpUntil.current, Date.now()),
       dy,
     });
@@ -2166,6 +2204,42 @@ export function AgentChat({
         setNewBelow(null);
     }
   };
+  // AGT-436: the page loaded at an edge is on the page: the entries they read
+  // go back where they were in this same commit, before the frame is
+  // painted, so nothing in between moves the list. On a touch screen the
+  // list stops scrolling for a frame first: iOS runs a flick's momentum on
+  // in its own process and writes it over any scroll set meanwhile, which
+  // left the list at the top of the new page, on its oldest entry.
+  useLayoutEffect(() => {
+    const k = pageKeep.current;
+    const el = scrollRef.current;
+    if (!k) return;
+    // Another navigation took the view, or the page never came.
+    if (win?.around !== k.around || Date.now() - k.at > PAGE_WAIT_MS) {
+      pageKeep.current = null;
+      return;
+    }
+    if (!k.snap || !el) return;
+    pageKeep.current = null;
+    const touch = coarsePointer();
+    if (touch) el.style.overflowY = "hidden";
+    const found = pageShift(k.snap, (id) => entryOffset(el, id));
+    if (!found)
+      console.warn("[agents] AGT-436: no entry they read is on the loaded page", {
+        around: k.around,
+        anchors: k.snap.map((a) => a.id),
+      });
+    else if (found.shift) {
+      ownScrollUntil.current = Date.now() + 150;
+      el.scrollTop += found.shift;
+    }
+    if (touch)
+      requestAnimationFrame(() => {
+        el.style.overflowY = "";
+      });
+    reading.current = measureReading(el);
+    lastTop.current = el.scrollTop;
+  });
   const hasLine = !!divider;
   // Keep what they see in place when an entry arrives and they are not at the
   // end. Where the browser anchors the scroll itself this is a no-op.
