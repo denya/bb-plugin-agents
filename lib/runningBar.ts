@@ -41,3 +41,38 @@ export function queuedLabel(n: number): string {
     ? "1 message waits for its current step"
     : `${n} messages wait for its current step`;
 }
+
+export interface StackSummary {
+  /** Work items in the bar. */
+  count: number;
+  /** Messages waiting in all of them together. */
+  queuedTotal: number;
+  /** How many of them have a message waiting. */
+  queuedWorkers: number;
+}
+
+/**
+ * AGT-438: what the collapsed stack shows on its one line. The queue of every
+ * item counts, so a hidden line never hides a waiting message (D-046).
+ */
+export function stackSummary(items: readonly Pick<RunningItem, "queued">[]): StackSummary {
+  let queuedTotal = 0;
+  let queuedWorkers = 0;
+  for (const i of items) {
+    if (i.queued > 0) {
+      queuedTotal += i.queued;
+      queuedWorkers += 1;
+    }
+  }
+  return { count: items.length, queuedTotal, queuedWorkers };
+}
+
+/**
+ * The queue badge's label: one worker reads as `queuedLabel`, several as
+ * "3 messages wait in 2 workers"; "" when nothing waits.
+ */
+export function stackQueuedLabel(s: StackSummary): string {
+  if (s.queuedTotal <= 0) return "";
+  if (s.queuedWorkers <= 1) return queuedLabel(s.queuedTotal);
+  return `${s.queuedTotal} messages wait in ${s.queuedWorkers} workers`;
+}
