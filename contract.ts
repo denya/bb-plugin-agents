@@ -355,6 +355,8 @@ export const rpcContract = defineRpcContract({
           .regex(/^c_[0-9]{6,}$/)
           .nullable()
           .default(null),
+        /** AGT-437: ignored; a page on an older bundle still sends it. */
+        pick: z.unknown().optional(),
       })
       .strict(),
     output: json<PublicEntry>(),

@@ -702,7 +702,7 @@ export function Composer({
               />
             </div>
           </div>
-          <div className="flex min-w-0 items-center gap-1 px-2 pb-2 pt-1">
+          <div className="flex min-w-0 items-center gap-0.5 px-2 pb-2 pt-1 sm:gap-1">
             <button
               type="button"
               aria-label="Attach files"
@@ -722,39 +722,45 @@ export function Composer({
                 e.target.value = "";
               }}
             />
-            <span className="hidden shrink-0 text-xs text-muted-foreground sm:inline">Workers</span>
-            <fieldset
-              className="min-w-0 shrink-0 rounded-md"
-              onPointerDownCapture={(e) => {
-                if (e.isTrusted) pickerUsed.current = true;
-              }}
-              onKeyDownCapture={(e) => {
-                if (e.isTrusted && (e.key === "Enter" || e.key === " ")) pickerUsed.current = true;
-              }}
-              aria-label="Worker model"
-              title="Model for the work this agent starts. Same setting as Settings → Models → Workers."
-            >
-              {hostId ? (
-                <ProviderModelPicker
-                  value={workers}
-                  onChange={(v) => {
-                    // The BB picker may echo its catalog before the user opens it;
-                    // without this guard opening the chat would write a setting.
-                    if (!pickerUsed.current) return;
-                    pickerUsed.current = false;
-                    setWorkers({
-                      providerId: v.providerId,
-                      model: v.model,
-                      reasoningLevel: v.reasoningLevel,
-                    });
-                  }}
-                  routing={{ kind: "host", hostId }}
-                  align="start"
-                />
-              ) : (
-                <span className="text-xs text-muted-foreground">{workerLabel}</span>
-              )}
-            </fieldset>
+            {/* AGT-437: on a phone each label sits small above its value, all in one row. */}
+            <div className="flex min-w-0 shrink-0 flex-col items-start sm:flex-row sm:items-center sm:gap-1">
+              <span className="shrink-0 whitespace-nowrap pl-1 text-[10px] leading-3 text-muted-foreground sm:pl-0 sm:text-xs">
+                Workers
+              </span>
+              <fieldset
+                className="min-w-0 shrink-0 rounded-md"
+                onPointerDownCapture={(e) => {
+                  if (e.isTrusted) pickerUsed.current = true;
+                }}
+                onKeyDownCapture={(e) => {
+                  if (e.isTrusted && (e.key === "Enter" || e.key === " "))
+                    pickerUsed.current = true;
+                }}
+                aria-label="Worker model"
+                title="Model for the work this agent starts. Same setting as Settings → Models → Workers."
+              >
+                {hostId ? (
+                  <ProviderModelPicker
+                    value={workers}
+                    onChange={(v) => {
+                      // The BB picker may echo its catalog before the user opens it;
+                      // without this guard opening the chat would write a setting.
+                      if (!pickerUsed.current) return;
+                      pickerUsed.current = false;
+                      setWorkers({
+                        providerId: v.providerId,
+                        model: v.model,
+                        reasoningLevel: v.reasoningLevel,
+                      });
+                    }}
+                    routing={{ kind: "host", hostId }}
+                    align="start"
+                  />
+                ) : (
+                  <span className="text-xs text-muted-foreground">{workerLabel}</span>
+                )}
+              </fieldset>
+            </div>
             <button
               type="button"
               onClick={() => {
@@ -763,10 +769,18 @@ export function Composer({
               }}
               title="Front-desk model. Change it in Settings → Models."
               aria-label={`Front desk: ${deskLabel}. Open settings`}
-              className="min-w-0 flex-1 truncate rounded-md px-1 text-left text-xs text-muted-foreground hover:text-foreground"
+              className="flex min-w-0 flex-1 flex-col items-start rounded-md px-0.5 text-left text-muted-foreground hover:text-foreground sm:flex-row sm:items-center sm:gap-1"
               data-desk-model=""
             >
-              Front desk: {deskLabel}
+              <span className="shrink-0 whitespace-nowrap text-[10px] leading-3 sm:text-xs">
+                Front desk<span className="hidden sm:inline">:</span>
+              </span>
+              <span className="w-full min-w-0 truncate text-xs sm:w-auto">
+                {modelName(defaultModel.model) || "BB picks"}
+                {defaultModel.reasoningLevel ? (
+                  <span className="hidden sm:inline"> · {defaultModel.reasoningLevel}</span>
+                ) : null}
+              </span>
             </button>
             <button
               type="button"

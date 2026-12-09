@@ -162,6 +162,20 @@ test("2 (AGT-437): the composer picker writes the worker model; no context reset
   expect(again).toMatchObject({ model: "gemini-4-neon", source: "agent" });
 });
 
+test("2b (AGT-437): work started on the plugin default keeps its model after the first picker choice", async () => {
+  const { rt } = await world({ workerModel: null });
+  await turnFrom(rt, { kind: "user" });
+  await startTask(rt, "sec", judge);
+  const before = last(rt);
+  expect(before).toMatchObject({ model: "claude-opus-5-5", modelSource: "default" });
+  await updateAgent(rt, { slug: "sec", workerModel: NEON });
+  if (!before) throw new Error("no task");
+  expect(await workerChoice(rt, "sec", before)).toMatchObject({
+    model: "claude-opus-5-5",
+    source: "default",
+  });
+});
+
 test("3: an explicit model in the call beats the agent's worker model", async () => {
   const { rt } = await world();
   await turnFrom(rt, fromDev);

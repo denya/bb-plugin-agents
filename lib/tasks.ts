@@ -1102,7 +1102,7 @@ export async function workerChoice(
   // AGT-437: the picker changes the agent's worker model at any time; a work
   // started on it keeps the model it started on (its first one, before a limit switch).
   const agentPin =
-    task.modelSource === "agent" && (prior?.model ?? task.model)
+    (task.modelSource === "agent" || task.modelSource === "default") && (prior?.model ?? task.model)
       ? {
           provider: prior?.provider ?? task.provider,
           model: prior?.model ?? task.model,
@@ -1134,7 +1134,7 @@ export async function workerChoice(
       !override && task.pick
         ? "pick"
         : !(override?.provider || override?.model) && pin === agentPin && agentPin
-          ? "agent"
+          ? task.modelSource
           : choice.source,
     reasoning:
       (selected?.reasoning ||
