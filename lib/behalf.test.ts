@@ -130,3 +130,20 @@ test("authorised is additive: the brief and the worker rules say so (P0, 02.12)"
   );
   expect(rules).not.toContain("only those listed as authorised");
 });
+
+// AGT-439: ChatGPT Desktop rejects browser access from processes it did not
+// start (dynamic_app_tools_peer_rejected reason=untrusted-process-ancestry), so
+// built-in Chrome fails in BB Codex threads. Workers quote the error and never
+// fall back to another browser path silently.
+test("worker rules quote built-in Chrome errors and forbid a browser fallback", () => {
+  const rules = WORKER_RULES.replace(/\s+/g, " ");
+  for (const error of [
+    "The browser access host is unavailable",
+    "Local browser access is unavailable for this chat",
+    "native pipe closed before response",
+  ])
+    expect(rules).toContain(error);
+  expect(rules).toContain("until OpenAI lets Desktop authorise external threads");
+  expect(rules).toContain("never switch to headless Chrome, port 9222 or your own scripts");
+  expect(rules).toContain("when a source fails, try another (not the browser above)");
+});
