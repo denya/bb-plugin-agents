@@ -20,7 +20,9 @@ import { testPlan } from "./test-area.ts";
 // One covers the AGT-447 fold threshold; four the AGT-448 compact result card and
 // its wake line; two its retelling guard and the note refusal in a wake.
 // AGT-449: nine cover routine changes from a wake, patch saves and `routine update`.
-const TEST_CEILING = 1650;
+// AGT-438: three cover the running work line (state, no command text, one
+// layout at every width) and the beta-vs-main release check.
+const TEST_CEILING = 1653;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

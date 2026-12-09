@@ -20,9 +20,7 @@ test("AGT-438: the stack sums the queue of every item, hidden ones included", ()
     queuedTotal: 3,
     queuedWorkers: 2,
   });
-});
-
-test("AGT-438: the stack's queue label", () => {
+  // The stack's queue label.
   expect(stackQueuedLabel(stackSummary([{ queued: 0 }, { queued: 0 }]))).toBe("");
   expect(stackQueuedLabel(stackSummary([{ queued: 0 }, { queued: 2 }]))).toBe(queuedLabel(2));
   expect(stackQueuedLabel(stackSummary([{ queued: 1 }, { queued: 0 }, { queued: 2 }]))).toBe(
@@ -30,7 +28,7 @@ test("AGT-438: the stack's queue label", () => {
   );
 });
 
-test("AGT-438 v2: a work's state is a word and a time, never its command", () => {
+test("AGT-438 v2: a work's state is a word and a time, never its command", async () => {
   expect(workStateLine("running", undefined, "3 min")).toBe("working · 3 min");
   expect(workStateLine("running", "running", "1 min")).toBe("working · 1 min");
   expect(workStateLine("running", "quiet", "16 min")).toBe("quiet · 16 min");
@@ -38,13 +36,12 @@ test("AGT-438 v2: a work's state is a word and a time, never its command", () =>
   expect(workStateLine("running", "checking", "")).toBe("checking");
   expect(workStateLine("queued", undefined, "4 min")).toBe("waiting for a slot");
   expect(workStateWord("starting", "working")).toBe("working");
-});
 
-// AGT-438 v2: the chat never prints a worker's command, on a phone or a desktop.
-// The live label, the live detail and the panel's live step carry the command;
-// one component draws each line at every width, so a width-only branch that
-// drops the state (as the tray's time did under 400 px) fails here too.
-test("AGT-438 v2: no command text in the chat's work lines, one layout at every width", async () => {
+  // AGT-438 v2: the chat never prints a worker's command, on a phone or a desktop.
+  // The live label, the live detail and the panel's live step carry the command;
+  // one component draws each line at every width, so a width-only branch that
+  // drops the state (as the tray's time did under 400 px) fails here too.
+  // No command text in the chat's work lines, one layout at every width.
   const chat = await Bun.file(new URL("../ui/Chat.tsx", import.meta.url)).text();
   const panel = await Bun.file(new URL("../ui/BackgroundPanel.tsx", import.meta.url)).text();
   for (const src of [chat, panel]) {
