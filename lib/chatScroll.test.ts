@@ -146,23 +146,20 @@ test("anchor: the first entry that starts in view stays where it was", () => {
   expect(pageShift([], at)).toBeNull();
   // Already in place (the browser anchored the scroll): no shift.
   expect(pageShift([{ id: "c_451", offset: 27_128.6 }], at)).toEqual({ id: "c_451", shift: 0 });
-});
-
-// AGT-435: a page that comes while the list moves waits until it stops. A
-// flick's momentum sends a scroll event every frame; a finger on the screen
-// may hold the list still and still move it next.
-test("a page goes in only once the list has stopped", () => {
-  const t = 10_000;
+  // AGT-435: a page that comes while the list moves waits until it stops. A
+  // flick's momentum sends a scroll event every frame; a finger on the
+  // screen may hold the list still and still move it next.
+  const clock = 10_000;
   // Momentum: the last scroll event a frame ago.
-  expect(listSettled(t - 16, false, t)).toBe(false);
-  expect(settleIn(t - 16, t)).toBe(PAGE_SETTLE_MS - 16);
+  expect(listSettled(clock - 16, false, clock)).toBe(false);
+  expect(settleIn(clock - 16, clock)).toBe(PAGE_SETTLE_MS - 16);
   // A finger rests on the list: still theirs, however long it rests.
-  expect(listSettled(t - 5_000, true, t)).toBe(false);
+  expect(listSettled(clock - 5_000, true, clock)).toBe(false);
   // Finger up, no scroll event since: stopped.
-  expect(listSettled(t - PAGE_SETTLE_MS, false, t)).toBe(true);
-  expect(settleIn(t - PAGE_SETTLE_MS, t)).toBe(0);
+  expect(listSettled(clock - PAGE_SETTLE_MS, false, clock)).toBe(true);
+  expect(settleIn(clock - PAGE_SETTLE_MS, clock)).toBe(0);
   // Never scrolled (the page came for a still list): goes in at once.
-  expect(listSettled(0, false, t)).toBe(true);
+  expect(listSettled(0, false, clock)).toBe(true);
 });
 
 // B-045: a chart's frame inside the entry cut by the top edge
