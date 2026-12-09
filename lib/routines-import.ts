@@ -47,6 +47,21 @@ const spec = z.object({
   probe: z.any().optional(),
 });
 
+/**
+ * AGT-449: what `bb agents routine update` takes: the same fields and limits
+ * as an import, all optional; null clears provider, model or reasoning. Case
+ * threads and the probe are not changed from there.
+ */
+export const updateSpec = spec
+  .omit({ caseThreads: true, probe: true })
+  .partial()
+  .extend({
+    provider: z.string().min(1).nullable().optional(),
+    model: z.string().min(1).nullable().optional(),
+    reasoning: z.string().min(1).max(20).nullable().optional(),
+  })
+  .strict();
+
 /** One item: the spec itself, or `{ agent, args: spec }` (also `{ agent, ...spec }`). */
 export interface ImportItem {
   agent: string | null;

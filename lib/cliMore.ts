@@ -76,15 +76,14 @@ import {
   RoutineCliError,
   routineRows,
   updateRoutine,
-  type When,
 } from "./routines.ts";
-import { type ImportRow, importItems, importRoutines } from "./routines-import.ts";
+import { type ImportRow, importItems, importRoutines, updateSpec } from "./routines-import.ts";
 import type { Runtime } from "./runtime.ts";
 import { scrub } from "./scrub.ts";
 import { tellFromDesk } from "./tasks.ts";
 import { refuseFromSpawnedThread, threadAgent, threadAgentDeep } from "./threadAgent.ts";
 import { tokenStats, tokenStatsText } from "./tokenStats.ts";
-import type { ExchangeRef, PublicEntry, RoutineAction, TaskKind, UserEntry } from "./types.ts";
+import type { ExchangeRef, PublicEntry, UserEntry } from "./types.ts";
 import { gate } from "./verify.ts";
 import { waitingOfAgent } from "./waiting.ts";
 
@@ -1442,28 +1441,34 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
         };
         if (options.brief !== undefined && options["brief-file"])
           throw usage("Give the brief as --brief or --brief-file, not both.");
-        const brief = options["brief-file"]
-          ? await readFile(String(options["brief-file"]), "utf8")
-          : options.brief;
+        const file = options["brief-file"];
+        // The plugin server reads the file, from its own folder: a relative path would miss.
+        if (file !== undefined && !isAbsolute(file))
+          throw usage(`Give the brief file as an absolute path: ${file}`);
+        let brief = options.brief;
+        if (file !== undefined)
+          try {
+            brief = await readFile(file, "utf8");
+          } catch (err) {
+            throw new PluginCliError(`Cannot read ${file}: ${(err as Error).message}`, {
+              code: "file_unreadable",
+            });
+          }
         if (options.wake && options["no-wake"]) throw usage("--wake or --no-wake, not both.");
         if (options.computer && options["no-computer"])
           throw usage("--computer or --no-computer, not both.");
         const cleared = (v: string | undefined) => (v === undefined ? undefined : v.trim() || null);
-        const args = {
+        const raw = {
           ...(options.title !== undefined ? { title: options.title } : {}),
           ...(brief !== undefined ? { brief } : {}),
-          ...(options.when !== undefined ? { when: parse<When>("when", options.when) } : {}),
+          ...(options.when !== undefined ? { when: parse<unknown>("when", options.when) } : {}),
           ...(options.label !== undefined ? { label: options.label } : {}),
-          ...(options.kind !== undefined ? { kind: options.kind as TaskKind } : {}),
-          ...(options.where !== undefined
-            ? { where: parse<RoutineAction["where"]>("where", options.where) }
-            : {}),
+          ...(options.kind !== undefined ? { kind: options.kind } : {}),
+          ...(options.where !== undefined ? { where: parse<unknown>("where", options.where) } : {}),
           ...(options.provider !== undefined ? { provider: cleared(options.provider) } : {}),
           ...(options.model !== undefined ? { model: cleared(options.model) } : {}),
           ...(options.reasoning !== undefined ? { reasoning: cleared(options.reasoning) } : {}),
-          ...(options.report !== undefined
-            ? { report: options.report as RoutineAction["report"] }
-            : {}),
+          ...(options.report !== undefined ? { report: options.report } : {}),
           ...(options.wake ? { wake: true } : options["no-wake"] ? { wake: false } : {}),
           ...(options.computer
             ? { computer: true }
@@ -1471,7 +1476,13 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
               ? { computer: false }
               : {}),
         };
-        if (!Object.keys(args).length) throw usage("Give at least one field to change.");
+        if (!Object.keys(raw).length) throw usage("Give at least one field to change.");
+        const checked = updateSpec.safeParse(raw);
+        if (!checked.success)
+          throw usage(
+            `Not changed: ${checked.error.issues.map((i) => `${i.path.join(".") || "input"}: ${i.message}`).join("; ")}`,
+          );
+        const args = checked.data as unknown as Parameters<typeof updateRoutine>[3];
         let r: Awaited<ReturnType<typeof updateRoutine>>;
         try {
           r = await updateRoutine(rt, slug, positionals.routine, args, {

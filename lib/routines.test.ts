@@ -22,6 +22,7 @@ import { routinesView } from "./routines-view.ts";
 import { nextToStart, type Runtime } from "./runtime.ts";
 import { emptyFrontDesk, newAgentJson, Store } from "./store.ts";
 import { dismissNeeds } from "./tasks.ts";
+import { turnAuthority } from "./turnAuthority.ts";
 import { parseEnvelope } from "./turns.ts";
 import type { Routine, Task, UserEntry } from "./types.ts";
 import { waitingOnUser } from "./waiting.ts";
@@ -961,6 +962,10 @@ describe("AGT-449: an agent rewrites its own routine on the user's word", () => 
   test("the wake of work the user asked for saves the brief; only brief, rev, updatedAt and scopeHash change", async () => {
     const { rt, r, before } = await owned();
     markReadOthers(rt, "s"); // the desk read the worker's result to take the text
+    // The tool's own gate (turnAuthority) lets this wake through to the save.
+    expect(
+      turnAuthority(rt, "s", "agents_routine_save", { id: r.id, brief: NEW_BRIEF }),
+    ).toBeNull();
     const out = await saveRoutine(rt, "s", { id: r.id, brief: NEW_BRIEF }, NOW + MINUTE);
     expect(out).toMatchObject({ state: "on", changed: ["brief"] });
     const after = rt.store.require("s").routines.routines[0] as Routine;

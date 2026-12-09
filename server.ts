@@ -1752,7 +1752,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     name: "agents_routine_do",
     mutates: true,
     description:
-      "pause, resume, delete or run (now, once; the schedule stays) a routine; with `agent`, another agent's. Only on the user's own message or their approval relayed to you, except pause. probe-pause / probe-resume: only the routine's probe (its schedule goes on); probe-pause from any turn, probe-resume only on the user's own message. probe-approve / probe-unapprove: the classifier may (or may no longer) read all the probe's sources with its model; approve only on the user's own message that allows it, unapprove from any turn.",
+      "pause, resume, delete or run (now, once; the schedule stays) a routine; with `agent`, another agent's. Only on the user's own message or their approval relayed to you, except pause; resume of your own routine also in the wake of work the user's own message asked for. probe-pause / probe-resume: only the routine's probe (its schedule goes on); probe-pause from any turn, probe-resume only on the user's own message. probe-approve / probe-unapprove: the classifier may (or may no longer) read all the probe's sources with its model; approve only on the user's own message that allows it, unapprove from any turn.",
     labels: ["Changing a routine", "Changed a routine"],
     outsideQueue: true,
     parameters: z.object({

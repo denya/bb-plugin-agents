@@ -320,8 +320,15 @@ describe("AGT-449: routine update from the CLI", () => {
     expect(r?.action.brief).toBe(BRIEF);
     expect(r?.label).toBe(daily.label);
     expect(JSON.parse(out.stdout ?? "{}")).toMatchObject({ changed: ["brief"], rev: 2 });
+    const bad = await ok.run(["--where", '{"mode":"write","path":"/tmp"}'], "thr_wk1");
+    expect(bad.exitCode).not.toBe(0);
+    expect(ok.rt.store.require("s").routines.routines[0]?.action.where).toEqual({
+      mode: "scratch",
+    });
     const run = await world("user", true);
-    expect((await run.run(["--brief", BRIEF], "thr_wk1")).exitCode).not.toBe(0);
+    const refused = await run.run(["--brief", BRIEF], "thr_wk1");
+    expect(refused.exitCode).not.toBe(0);
+    expect(refused.stdout ?? refused.stderr ?? "").toContain("No single message of the user");
     const woke = await world("wake");
     expect((await woke.run(["--brief", BRIEF], "thr_wk1")).exitCode).not.toBe(0);
     expect(woke.rt.store.require("s").routines.routines[0]?.action.brief).toBe(daily.brief);
@@ -331,6 +338,18 @@ describe("AGT-449: routine update from the CLI", () => {
     const woke = await world("wake");
     const words = await woke.run(["--brief", BRIEF, "--user-words", "включи"], "thr_wk1");
     expect(words.exitCode).not.toBe(0); // under 20 characters
+    await userTurn(woke.rt);
+    const said = woke.rt.store
+      .view("s")
+      .filter((e) => e.kind === "user")
+      .at(-1) as UserEntry;
+    await woke.rt.store.patch("s", said.id, { text: "перепиши утреннюю сводку по новому скиллу" });
+    startTurn(woke.rt.store.require("s").agent.frontDesk, null);
+    const quoted = await woke.run(
+      ["--brief", BRIEF, "--user-words", "утреннюю сводку по новому скиллу"],
+      "thr_wk1",
+    );
+    expect(quoted.exitCode, quoted.stdout ?? quoted.stderr).toBe(0);
     const term = await woke.run(["--brief", BRIEF]);
     expect(term.exitCode, term.stdout ?? term.stderr).toBe(0);
     const { rt } = await setup();
