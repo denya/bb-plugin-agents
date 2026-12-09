@@ -327,16 +327,41 @@ test("failure holds messages after 30 minutes and a later decision can run them"
   const w = await setup();
   await w.save({ rules: RULES, mode: "on" });
   await setProbeApproval(w.rt, "s", "Transfers", true, "all", T0);
+  // AGT-421: an outage reaches the user as an error notice and one push.
+  const pushes: string[] = [];
+  w.rt.settings = { ...w.rt.settings, notifyNeedsYou: true };
+  (w.rt.sdk as unknown as { plugins: unknown }).plugins = {
+    callRpc: async (a: { method: string; input: { body: string } }) => {
+      if (a.method === "notifications.send") pushes.push(a.input.body);
+      return { ok: true };
+    },
+  };
   w.setAnswer(() => null);
   await w.say(2, T0 + MINUTE, "Запиши перевод 50");
   expect((await w.probe()).classWait?.tries).toBe(1);
-  for (let m = 6; m <= 40; m += 2) await sweepProbes(w.rt, T0 + m * MINUTE);
+  for (let m = 6; m <= 80; m += 2) await sweepProbes(w.rt, T0 + m * MINUTE);
   expect(w.runs()).toHaveLength(0);
   expect((await w.probe()).last?.verdict?.decision).toBe("unavailable");
+  const alarms = () =>
+    w.rt.store
+      .require("s")
+      .chat.filter(
+        (e) => e.kind === "notice" && e.level === "error" && e.text.includes("classifier"),
+      );
+  expect(alarms()).toHaveLength(1);
+  const alarm = alarms()[0];
+  expect(alarm?.kind === "notice" ? alarm.text : "").toContain("1 message(s) wait in the queue");
+  expect(pushes).toHaveLength(1);
+  expect(pushes[0]).toStartWith("Needs you · ");
   w.setAnswer(() => '{"decision":"run","why":"approved","evidence":[{"id":"m1","rule":1}]}');
-  await w.tg.touch(T0 + 50 * MINUTE);
-  await sweepProbes(w.rt, T0 + 50 * MINUTE);
+  await w.tg.touch(T0 + 90 * MINUTE);
+  await sweepProbes(w.rt, T0 + 90 * MINUTE);
   expect(w.runs()).toHaveLength(1);
+  // Recovery re-arms the alarm for the next outage.
+  const p = await w.probe();
+  expect(p.classWait ?? null).toBeNull();
+  expect(p.notices["classifier-push"]).toBeUndefined();
+  expect(p.notices["classifier-unavailable"]).toBeUndefined();
 });
 
 test("a configured probe without a decision key holds the batch", async () => {

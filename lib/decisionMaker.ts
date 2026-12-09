@@ -38,10 +38,12 @@ export const decisionUsage = z.object({
   total: tokens.optional(),
 });
 export type DecisionUsage = z.infer<typeof decisionUsage>;
-const reply = z.object({
-  answers: z.record(z.string(), z.union([binary, choice])),
-  usage: apiUsage.optional(),
-});
+/** One answer as the plugin reads it; anything it cannot use is "refused" with the type it got. */
+type Answer = z.infer<typeof binary> | z.infer<typeof choice> | { type: "refused"; got: string };
+interface Reply {
+  answers: Record<string, Answer>;
+  usage?: z.infer<typeof apiUsage>;
+}
 
 export interface SystemOne {
   endpoint: string;
@@ -165,48 +167,94 @@ export function decisionTargets(
   return list.filter((target): target is SystemOne => target !== null);
 }
 
-const openAiReply = z.object({
-  answers: z.array(
-    z.discriminatedUnion("type", [
-      z.object({ name: z.string(), type: z.literal("predicate"), probability }),
-      z.object({
-        name: z.string(),
-        type: z.literal("choice"),
-        choice: z.string(),
-        probabilities: z.array(z.object({ value: z.string(), probability })).optional(),
-      }),
-    ]),
-  ),
-  usage: apiUsage.optional(),
+const openAiPredicate = z.object({ type: z.literal("predicate"), probability });
+const openAiChoice = z.object({
+  type: z.literal("choice"),
+  choice: z.string(),
+  probabilities: z.array(z.object({ value: z.string(), probability })).optional(),
 });
+const named = z.object({ name: z.string().min(1), type: z.string() }).passthrough();
+const shapeType = (type: unknown) =>
+  typeof type === "string" ? type.replace(/[^\w-]/g, "").slice(0, 24) || "?" : typeof type;
 
-function normalizeOpenAi(body: unknown, onlyItem: boolean): unknown {
-  const parsed = openAiReply.safeParse(body);
-  if (!parsed.success) return null;
-  const answers: Record<string, unknown> = Object.create(null);
-  for (const answer of parsed.data.answers) {
-    if (Object.hasOwn(answers, answer.name)) return null;
-    Object.defineProperty(answers, answer.name, {
-      enumerable: true,
-      value:
-        answer.type === "predicate"
-          ? { type: "noul", noul: answer.probability }
-          : {
+/**
+ * Reads a decision reply answer by answer (AGT-421). An answer the plugin
+ * cannot use (OpenAI Decisions answers `{"type":"refusal"}` to the evidence
+ * choice when no message fits) no longer voids the whole reply: it is kept as
+ * "refused" and the caller decides whether that answer was needed. `shape`
+ * lists only question names and answer types, never message text, so it can
+ * go to the log.
+ */
+export function readReply(
+  body: unknown,
+  openai: boolean,
+  onlyItem: boolean,
+): { reply: Reply; shape: string } | { failure: string; shape: string } {
+  const rows: [string, unknown][] = [];
+  const raw = body && typeof body === "object" ? (body as Record<string, unknown>) : null;
+  if (openai) {
+    if (!raw || !Array.isArray(raw.answers))
+      return { failure: "invalid decision maker response", shape: "no answers list" };
+    for (const entry of raw.answers) {
+      const row = named.safeParse(entry);
+      if (!row.success)
+        return { failure: "invalid decision maker response", shape: "unnamed answer" };
+      rows.push([row.data.name, entry]);
+    }
+  } else {
+    if (!raw?.answers || typeof raw.answers !== "object" || Array.isArray(raw.answers))
+      return { failure: "invalid decision maker response", shape: "no answers map" };
+    rows.push(...Object.entries(raw.answers as Record<string, unknown>));
+  }
+  const answers: Record<string, Answer> = Object.create(null);
+  const shape: string[] = [];
+  for (const [name, value] of rows) {
+    if (Object.hasOwn(answers, name))
+      return {
+        failure: "invalid decision maker response",
+        shape: `duplicate answer ${shapeType(name)}`,
+      };
+    let answer: Answer;
+    if (openai) {
+      const predicate = openAiPredicate.safeParse(value);
+      const picked = openAiChoice.safeParse(value);
+      answer = predicate.success
+        ? { type: "noul", noul: predicate.data.probability }
+        : picked.success
+          ? {
               type: "choice",
-              choice: answer.choice,
-              ...(answer.probabilities
+              choice: picked.data.choice,
+              ...(picked.data.probabilities
                 ? {
                     probabilities: Object.fromEntries(
-                      answer.probabilities.map((row) => [row.value, row.probability]),
+                      picked.data.probabilities.map((row) => [row.value, row.probability]),
                     ),
                   }
                 : {}),
-            },
-    });
+            }
+          : { type: "refused", got: shapeType((value as { type?: unknown })?.type) };
+    } else {
+      const parsed = z.union([binary, choice]).safeParse(value);
+      answer = parsed.success
+        ? parsed.data
+        : { type: "refused", got: shapeType((value as { type?: unknown })?.type) };
+    }
+    Object.defineProperty(answers, name, { enumerable: true, value: answer });
+    shape.push(
+      `${shapeType(name)}:${answer.type === "refused" ? `${answer.got}(unusable)` : answer.type}`,
+    );
   }
   if (onlyItem && !Object.hasOwn(answers, "evidence"))
-    answers.evidence = { type: "choice", choice: "m1" };
-  return { answers, usage: parsed.data.usage };
+    Object.defineProperty(answers, "evidence", {
+      enumerable: true,
+      value: { type: "choice", choice: "m1" },
+    });
+  // Usage is bookkeeping: a changed usage block never voids a decision.
+  const usage = apiUsage.safeParse(raw?.usage);
+  return {
+    reply: { answers, ...(usage.success ? { usage: usage.data } : {}) },
+    shape: shape.join(" ").slice(0, 300),
+  };
 }
 
 type Outcome =
@@ -222,7 +270,7 @@ type Outcome =
       usage?: DecisionUsage;
       ms: number;
     }
-  | { failure: string; ms: number };
+  | { failure: string; ms: number; detail?: string };
 
 export async function decideSystemOne(
   target: SystemOne,
@@ -232,7 +280,11 @@ export async function decideSystemOne(
   cacheKey?: string,
 ): Promise<Outcome> {
   const start = Date.now();
-  const fail = (failure: string): Outcome => ({ failure, ms: Date.now() - start });
+  const fail = (failure: string, detail?: string): Outcome => ({
+    failure,
+    ms: Date.now() - start,
+    ...(detail ? { detail } : {}),
+  });
   const criteria = Object.fromEntries(
     items.map((_item, index) => [`m${index + 1}`, `Message m${index + 1} in state`]),
   );
@@ -322,35 +374,50 @@ export async function decideSystemOne(
     // Includes timeouts. Never return the exception or HTTP body: they may hold private input.
     return fail("decision maker request failed or timed out");
   }
-  const parsed = reply.safeParse(openai ? normalizeOpenAi(body, items.length === 1) : body);
-  if (!parsed.success) return fail("invalid decision maker response");
-  const { answers, usage } = parsed.data;
+  const read = readReply(body, openai, items.length === 1);
+  if ("failure" in read) return fail(read.failure, read.shape);
+  const { answers, usage } = read.reply;
   const wake = answers.wake;
   const evidence = answers.evidence;
   const matched = trigger.rules.map((_, index) => answers[`rule_${index + 1}`]);
-  if (
-    wake?.type !== "noul" ||
-    evidence?.type !== "choice" ||
-    !Object.hasOwn(criteria, evidence.choice) ||
-    matched.some((answer) => answer?.type !== "noul") ||
-    Object.keys(evidence.probabilities ?? {}).some((id) => !Object.hasOwn(criteria, id))
-  )
-    return fail("missing or invalid decision answer");
+  if (wake?.type !== "noul")
+    return fail(
+      `decision maker gave no usable wake answer (${wake ? (wake.type === "refused" ? wake.got : wake.type) : "missing"})`,
+      read.shape,
+    );
+  const badRule = matched.findIndex((answer) => answer?.type !== "noul");
+  if (badRule >= 0) {
+    const answer = matched[badRule];
+    return fail(
+      `decision maker gave no usable rule_${badRule + 1} answer (${answer ? (answer.type === "refused" ? answer.got : answer.type) : "missing"})`,
+      read.shape,
+    );
+  }
   const ruleScores = matched.flatMap((answer, index) =>
     answer?.type === "noul" ? [{ rule: index + 1, p: answer.noul }] : [],
   );
   const facts = ruleScores.filter(({ p }) => p >= target.threshold).sort((a, b) => b.p - a.p);
+  // A rule at or above the threshold runs even when «wake» is below it, so no
+  // message the owner asked for is skipped (AGT-421). «wake» asks whether any
+  // rule is met, so it can also pass while no single rule does: the run is
+  // then credited to the best-scoring rule.
+  const run = wake.noul >= target.threshold || facts.length > 0;
+  const best = [...ruleScores].sort((a, b) => b.p - a.p)[0];
+  const strongest = facts[0] ?? (run ? best : undefined);
   const why =
     facts.map(({ rule, p }) => `rule ${rule}: ${p.toFixed(2)}`).join("; ") ||
-    `no rule met the threshold (wake ${wake.noul.toFixed(2)})`;
-  const run = wake.noul >= target.threshold;
-  const strongest = facts[0];
-  const ids = evidence.probabilities
-    ? Object.entries(evidence.probabilities)
-        .filter(([, p]) => p >= 0.2)
-        .map(([id]) => id)
-    : [evidence.choice];
-  if (run && (!strongest || !ids.length)) return fail("decision to run lacks supporting evidence");
+    (run && best
+      ? `wake ${wake.noul.toFixed(2)}; closest rule ${best.rule}: ${best.p.toFixed(2)}`
+      : `no rule met the threshold (wake ${wake.noul.toFixed(2)})`);
+  // Evidence only names messages for a run. A refused or unknown evidence
+  // answer falls back to the model's pick, then to the whole batch.
+  const picked =
+    evidence?.type === "choice" && Object.hasOwn(criteria, evidence.choice) ? evidence : null;
+  const likely = Object.entries(picked?.probabilities ?? {})
+    .filter(([id, p]) => Object.hasOwn(criteria, id) && p >= 0.2)
+    .map(([id]) => id);
+  const ids = likely.length ? likely : picked ? [picked.choice] : Object.keys(criteria);
+  if (run && !strongest) return fail("decision to run names no routine rule", read.shape);
   return {
     reason: why,
     evidence:

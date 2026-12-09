@@ -531,6 +531,10 @@ export async function classifyBatch(
         ];
         if ("failure" in result) {
           lastFailure = result.failure;
+          // Answer names and types only: the shape never carries message text.
+          rt.bb.log.warn(
+            `probe decision ${target.model} failed for ${slug}/${p.id}: ${result.failure}${result.detail ? ` [${result.detail}]` : ""}`,
+          );
           continue;
         }
         answered = true;

@@ -18,6 +18,7 @@ const item: BatchItem = {
 };
 const trigger = { rules: ["Record a stated transfer"], ignore: ["Plans"] };
 
+// A rule at the threshold runs whatever wake says (AGT-421).
 test.each([0.49, 0.5])("Jev wake threshold and trusted evidence for %f", async (p) => {
   const request = async (url: string, options: RequestInit) => {
     expect(url).toBe("https://ai-gateway.vercel.sh/typesafe/v1/systemone");
@@ -39,13 +40,13 @@ test.each([0.49, 0.5])("Jev wake threshold and trusted evidence for %f", async (
   const result = await decideSystemOne(target, trigger, [item], request);
   expect(result).toMatchObject({
     probability: p,
-    wake: p >= 0.5,
+    wake: true,
     confidence: 1 - p,
     ruleScores: [{ rule: 1, p: 0.8 }],
     model: "typesafe-ai/jev",
     backend: "jev",
     usage: { input: 17 },
-    evidence: p === 0.5 ? [{ key: item.key, rule: 1 }] : [],
+    evidence: [{ key: item.key, rule: 1 }],
     reason: "rule 1: 0.80",
   });
 });
@@ -57,7 +58,7 @@ test("errors cannot copy remote text or credentials into the outcome", async () 
   });
   const broken = async () => Response.json({ answers: { wake: { type: "noul", noul: 3 } } });
   expect(await decideSystemOne(target, trigger, [item], broken)).toMatchObject({
-    failure: "invalid decision maker response",
+    failure: "decision maker gave no usable wake answer (noul)",
   });
   expect(systemOne(testSettings)).toBeNull();
 });
@@ -112,7 +113,129 @@ test("OpenAI Decisions uses named predicates and normalizes the same threshold r
     await decideSystemOne(primary, trigger, [item], async () =>
       Response.json({ answers: [{ name: "wake", type: "refusal" }] }),
     ),
-  ).toMatchObject({ failure: "invalid decision maker response" });
+  ).toMatchObject({ failure: "decision maker gave no usable wake answer (refusal)" });
+});
+
+// Live reply shapes from OpenAI Decisions (AGT-421): the evidence choice is
+// refused when no message fits; that refusal must not void a skip.
+const batch: BatchItem[] = Array.from({ length: 8 }, (_, i) => ({
+  ...item,
+  key: `account#row${i + 1}`,
+  text: `Fixture message ${i + 1}`,
+}));
+const openaiTarget = decisionTargets({
+  ...testSettings,
+  decisionMakerBackend: "openai-decisions",
+  decisionMakerOpenaiKey: "fixture-openai",
+})[0];
+if (!openaiTarget) throw new Error("Missing test transport");
+const answer =
+  (answers: unknown[], usage: unknown = { input_tokens: 9 }) =>
+  async () =>
+    Response.json({ model: "fixture", answers, usage });
+const predicates = (wake: number, ...rules: number[]) => [
+  { type: "predicate", name: "wake", probability: wake },
+  ...rules.map((p, i) => ({ type: "predicate", name: `rule_${i + 1}`, probability: p })),
+];
+const two = { rules: ["Rule one", "Rule two"], ignore: [] };
+
+test("unusable evidence or extra answers never void a usable wake and rule answers", async () => {
+  const result = await decideSystemOne(
+    openaiTarget,
+    two,
+    batch,
+    answer([...predicates(0, 0, 0), { type: "refusal", name: "evidence" }]),
+  );
+  expect(result).toMatchObject({ wake: false, evidence: [], probability: 0 });
+  expect("failure" in result).toBe(false);
+
+  // a refused evidence choice on a run credits the whole batch
+  {
+    const result = await decideSystemOne(
+      openaiTarget,
+      two,
+      batch.slice(0, 3),
+      answer([...predicates(0.9, 0.2, 0.8), { type: "refusal", name: "evidence" }]),
+    );
+    expect(result).toMatchObject({ wake: true, reason: "rule 2: 0.80" });
+    if ("failure" in result) throw new Error(result.failure);
+    expect(result.evidence).toEqual(batch.slice(0, 3).map((b) => ({ key: b.key, rule: 2 })));
+  }
+  // wake above the threshold with every rule below it runs on the closest rule
+  {
+    const result = await decideSystemOne(
+      openaiTarget,
+      two,
+      batch.slice(0, 2),
+      answer([
+        ...predicates(0.7, 0.4, 0.1),
+        {
+          type: "choice",
+          name: "evidence",
+          choice: "m2",
+          probabilities: [
+            { value: "m1", probability: 0.1 },
+            { value: "m2", probability: 0.1 },
+          ],
+        },
+      ]),
+    );
+    expect(result).toMatchObject({
+      wake: true,
+      reason: "wake 0.70; closest rule 1: 0.40",
+      evidence: [{ key: "account#row2", rule: 1 }],
+    });
+  }
+  // a rule at the threshold runs even when wake is below it
+  {
+    const result = await decideSystemOne(
+      openaiTarget,
+      two,
+      batch.slice(0, 1),
+      answer(predicates(0.3, 0.1, 0.6)),
+    );
+    expect(result).toMatchObject({ wake: true, reason: "rule 2: 0.60", probability: 0.3 });
+    if ("failure" in result) throw new Error(result.failure);
+    expect(result.evidence).toEqual(batch.slice(0, 1).map((b) => ({ key: b.key, rule: 2 })));
+  }
+  // unknown answer types and a changed usage block do not void the decision
+  {
+    const result = await decideSystemOne(
+      openaiTarget,
+      two,
+      batch.slice(0, 2),
+      answer(
+        [
+          ...predicates(0.1, 0, 0),
+          { type: "ranking", name: "evidence", ranks: [] },
+          { type: "x", name: "extra" },
+        ],
+        { tokens: "many" },
+      ),
+    );
+    expect(result).toMatchObject({ wake: false, probability: 0.1 });
+    expect(result).not.toHaveProperty("usage");
+  }
+});
+
+test("a refused rule answer is an outage that names the question, never a skip", async () => {
+  const result = await decideSystemOne(
+    openaiTarget,
+    two,
+    batch.slice(0, 2),
+    answer([...predicates(0.1, 0), { type: "refusal", name: "rule_2" }]),
+  );
+  expect(result).toMatchObject({
+    failure: "decision maker gave no usable rule_2 answer (refusal)",
+    detail: "wake:noul rule_1:noul rule_2:refusal(unusable)",
+  });
+  const duplicate = await decideSystemOne(
+    openaiTarget,
+    two,
+    batch.slice(0, 2),
+    answer([...predicates(0.1, 0, 0), ...predicates(0.9)]),
+  );
+  expect(duplicate).toMatchObject({ failure: "invalid decision maker response" });
 });
 
 test("Gateway key can come from an existing env file without overriding the server environment", async () => {

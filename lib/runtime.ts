@@ -4985,6 +4985,31 @@ export class Runtime {
     }
   }
 
+  /**
+   * A push about the agent's own machinery that the user must see (a probe
+   * classifier that stopped answering, AGT-421). Same channel and rules as
+   * notify: the needs-you switch, never from a test agent.
+   */
+  async alert(slug: string, text: string): Promise<boolean> {
+    if (!this.settings.notifyNeedsYou) return false;
+    if (isSandbox(slug, this.store.get(slug))) return false;
+    const record = this.store.get(slug);
+    const title = scrub(record?.agent.name ?? slug).slice(0, 80);
+    const body = `Needs you · ${scrub(text, this.titleOf(slug))}`.slice(0, 180);
+    try {
+      await this.sdk.plugins.callRpc({
+        pluginId: "push-notifications",
+        method: "notifications.send",
+        input: { title, body },
+        outputSchema: z.object({ ok: z.literal(true) }).passthrough(),
+      });
+      return true;
+    } catch (err) {
+      this.bb.log.info(`push skipped: ${errMessage(err)}`);
+      return false;
+    }
+  }
+
   // ----- worker spawn and cap -------------------------------------
 
   /** Keeps every matter, open tasks and the 20 most recent finished one-offs. */

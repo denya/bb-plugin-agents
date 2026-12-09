@@ -1329,6 +1329,7 @@ async function postNotice(
   text: string,
   now: number,
   every = DAY,
+  level: "info" | "error" = "info",
 ): Promise<void> {
   const probes =
     kind === "no-decision-maker"
@@ -1342,7 +1343,7 @@ async function postNotice(
   await rt
     .append(slug, {
       kind: "notice",
-      level: "info",
+      level,
       text,
       eventKey: `probe-${kind}:${p.id}:${iso(now)}`,
     })
@@ -2322,14 +2323,23 @@ async function checkProbeOnce(
       };
       if (c.state === "unavailable") {
         if (!c.archive) p.counters.classFail = (p.counters.classFail ?? 0) + 1;
-        await postNotice(
-          rt,
-          slug,
-          p,
-          "classifier-unavailable",
-          `«${r.title}»: ${note}; messages remain queued.`,
-          now,
-        );
+        // AGT-421: an outage must reach the user, not only the chat log. The
+        // chat notice is an error (once a day per probe); the push goes once
+        // per outage across all agents, and the throttle resets on recovery.
+        const since = p.classWait?.since ?? iso(now);
+        const queued = durable ? (p.queue?.length ?? 0) : fresh.length;
+        const text = `«${r.title}»: the classifier has not answered since ${since.slice(0, 16).replace("T", " ")} UTC (${note}); ${queued} message(s) wait in the queue and the routine does not wake on them.`;
+        await postNotice(rt, slug, p, "classifier-unavailable", text, now, DAY, "error");
+        const pushed = rt.store
+          .slugs()
+          .flatMap((key) => cachedProbes(rt, key)?.probes ?? [p])
+          .concat(p)
+          .some(
+            (probe) =>
+              (Date.parse(probe.notices["classifier-push"] ?? "") || 0) >= Date.parse(since),
+          );
+        if (!pushed && !c.archive && (await rt.alert(slug, text)))
+          p.notices["classifier-push"] = iso(now);
       }
       p.retryAt = iso(now + 15 * MINUTE);
       if (durable) await retryQueue(now + 15 * MINUTE);
@@ -2338,7 +2348,14 @@ async function checkProbeOnce(
     } else if (c.state === "decided") {
       expiresAt = decisionStartedAt + DECISION_TTL_MS - (now - c.decisionAt);
       deferredUntil = c.retryAt;
-      if (!deferredUntil) p.classWait = null;
+      if (!deferredUntil) {
+        // A recovered classifier re-arms the outage notice and push.
+        if (p.classWait) {
+          delete p.notices["classifier-unavailable"];
+          delete p.notices["classifier-push"];
+        }
+        p.classWait = null;
+      }
       const approved = new Set(c.runKeys);
       const rejected = new Set(c.skipKeys);
       const eventKey = (item: ProbeMessage) => `${item.key}#${item.id}`;
