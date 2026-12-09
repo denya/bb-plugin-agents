@@ -2182,7 +2182,16 @@ export function AgentChat({
     const members = n?.dataset.entries?.split(" ");
     // A folded stack represents its newest row, even when paging backwards.
     const id = (dir === "older" ? members?.[0] : members?.at(-1)) ?? n?.dataset.entry;
-    if (!n || !id || win?.around === id) return;
+    if (!n || !id) {
+      // AGT-434: a page of hidden events still has a server cursor to page from.
+      const edge = dir === "older" ? rawEntries[0] : rawEntries.at(-1);
+      if (!edge) return;
+      takeView();
+      setTarget(null);
+      setWin({ around: edge.id });
+      return;
+    }
+    if (win?.around === id) return;
     takeView();
     // AGT-436: what they read is measured when the page comes, not now: a
     // flick goes on moving the list while the page loads.
