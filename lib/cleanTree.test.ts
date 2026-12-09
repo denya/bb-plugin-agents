@@ -55,7 +55,9 @@ test("a clean tree builds, then edits and new files stop it and are named", () =
   expect(r.stderr).toContain(" M a.ts");
   expect(r.stderr).toContain("?? b.ts");
   expect(r.stderr).toContain("bun run build:dev");
-});
+  // Two Bun launches; on a loaded host under the gate's parallel workers they
+  // passed the default 5 s (v0.9.12 pre-push).
+}, 30_000);
 
 test("a long list is cut with a count", () => {
   const lines = Array.from({ length: 25 }, (_, i) => ` M f${i}.ts`);
