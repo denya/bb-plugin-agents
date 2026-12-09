@@ -17,7 +17,7 @@ import { MINUTE } from "./routine-time.ts";
 import { saveRoutine, sweepRoutines } from "./routines.ts";
 import { buildSeed } from "./seed.ts";
 import { newAgentJson, Store } from "./store.ts";
-import { startTask } from "./tasks.ts";
+import { startTask, workerChoice } from "./tasks.ts";
 import type { AgentJson, UserEntry } from "./types.ts";
 
 const CATALOGS: Record<string, { model: string; isDefault?: boolean; levels?: string[] }[]> = {
@@ -122,23 +122,44 @@ test("1: the agent's worker model runs a judge task with no model: Neon, high, s
   });
 });
 
-test("2 (the bug): work started on another agent's ask runs on the agent's worker model, not the kept pick or the default", async () => {
+test("2 (AGT-437): the composer picker writes the worker model; no context reset; new work from the user and from another agent runs on it; running work keeps its model", async () => {
   const { rt } = await world();
-  rt.store.require("sec").agent.pick = {
-    provider: "codex",
-    model: "gpt-x",
-    reasoning: "high",
-    label: "gpt-x",
-  } as never;
-  // An agent's message carries no pick, so the turn has none (lib/runtime.ts chatSend).
-  await turnFrom(rt, fromDev);
-  expect(rt.store.require("sec").agent.frontDesk.turnPick).toBeNull();
+  const a = rt.store.require("sec").agent;
+  a.frontDesk.threadId = "thr_desk";
+  a.seedDirty = false;
+  await turnFrom(rt, { kind: "user" });
   await startTask(rt, "sec", judge);
-  expect(last(rt)).toMatchObject({
-    provider: "acp-antigravity",
-    model: "gemini-4-neon",
-    modelSource: "agent",
+  const before = last(rt);
+  expect(before).toMatchObject({ model: "gemini-4-neon", modelSource: "agent" });
+  // The picker sends exactly this (ui/Composer.tsx setWorkers).
+  await updateAgent(rt, {
+    slug: "sec",
+    workerModel: { provider: "claude-code", model: "claude-fable-5-2", reasoning: "high" },
   });
+  expect(a.seedDirty).toBe(false);
+  const built = JSON.stringify(
+    (rt as unknown as { buildInput: (slug: string, o: unknown) => unknown }).buildInput("sec", {
+      sender: { kind: "user" },
+      replyToRef: null,
+      attachments: [],
+      key: "k1",
+      wakeRef: null,
+      text: "next",
+    }),
+  );
+  expect(built).toContain("Your workers run on claude-code / claude-fable-5-2 (high)");
+  // The front desk is not touched by the picker.
+  expect(summarize(rt, "sec").defaultModel.model).not.toBe("claude-fable-5-2");
+  await turnFrom(rt, { kind: "user" });
+  await startTask(rt, "sec", judge);
+  expect(last(rt)).toMatchObject({ model: "claude-fable-5-2", modelSource: "agent" });
+  await turnFrom(rt, fromDev);
+  await startTask(rt, "sec", judge);
+  expect(last(rt)).toMatchObject({ model: "claude-fable-5-2", modelSource: "agent" });
+  // A continuation of the work started before the change stays on its model.
+  if (!before) throw new Error("no task");
+  const again = await workerChoice(rt, "sec", before);
+  expect(again).toMatchObject({ model: "gemini-4-neon", source: "agent" });
 });
 
 test("3: an explicit model in the call beats the agent's worker model", async () => {
@@ -298,7 +319,7 @@ test("10: a routine run with no model of its own runs on the agent's worker mode
   expect(t).toMatchObject({ model: "gemini-4-neon", reasoning: "high", modelSource: "agent" });
 });
 
-test("11: migration copies the desk model once; pick never; unset when no provider is known", async () => {
+test("11: migration copies the desk model once; a pick is erased, copied never; unset when no provider is known", async () => {
   const fd = (provider: string | null) => ({ provider }) as AgentJson["frontDesk"];
   expect(
     workerModelFrom({ model: { model: "m", reasoning: "high" }, frontDesk: fd(null) }, "codex"),
@@ -323,8 +344,8 @@ test("11: migration copies the desk model once; pick never; unset when no provid
   await store.create(
     old("desk", {
       model: { model: "claude-opus-5-5", reasoning: "medium" },
-      pick: { provider: "codex", model: "gpt-x", reasoning: "high", label: "gpt-x" } as never,
-    }),
+      pick: { provider: "codex", model: "gpt-x", reasoning: "high", label: "gpt-x" },
+    } as Partial<AgentJson>),
     "",
   );
   await store.create(old("none", { model: null }), "");
@@ -335,6 +356,8 @@ test("11: migration copies the desk model once; pick never; unset when no provid
   );
   const opts = { hindsightConfigured: false, frontDeskProvider: "claude-code" };
   await migrateAll(store, opts);
+  // AGT-437: a kept composer pick is erased, copied nowhere.
+  expect(Object.hasOwn(store.require("desk").agent, "pick")).toBe(false);
   expect(store.require("desk").agent.workerModel).toEqual({
     provider: "claude-code",
     model: "claude-opus-5-5",
@@ -369,17 +392,26 @@ test("11: migration copies the desk model once; pick never; unset when no provid
   expect(n2.join("\n")).toContain("ok: skipped");
 });
 
-test("13: the seed names the agent's worker model, or the plugin default when unset", async () => {
+test("13: the state names the agent's worker model, or the plugin default when unset; the seed does not", async () => {
   const { rt } = await world();
-  await rt.rebuildSeed("sec");
-  expect(rt.seeds.get("sec")).toContain(
+  const input = () =>
+    JSON.stringify(
+      (rt as unknown as { buildInput: (slug: string, o: unknown) => unknown }).buildInput("sec", {
+        sender: { kind: "user" },
+        replyToRef: null,
+        attachments: [],
+        key: "k1",
+        wakeRef: null,
+        text: "hi",
+      }),
+    );
+  expect(input()).toContain(
     "Your workers run on acp-antigravity / gemini-4-neon (high) unless a rule or the user",
   );
   rt.store.require("sec").agent.workerModel = null;
+  expect(input()).toContain("Your workers run on claude-code / claude-opus-5-5 (medium)");
   await rt.rebuildSeed("sec");
-  expect(rt.seeds.get("sec")).toContain(
-    "Your workers run on claude-code / claude-opus-5-5 (medium)",
-  );
+  expect(rt.seeds.get("sec")).not.toContain("Your workers run on");
   const bare = buildSeed({
     name: "x",
     identity: "",
@@ -388,9 +420,9 @@ test("13: the seed names the agent's worker model, or the plugin default when un
     bindings: [],
     projectName: () => null,
   });
-  expect(bare).toContain("sets the front desk only");
+  expect(bare).toContain("sets your workers' model");
+  expect(bare).not.toContain("sets the front desk only");
   expect(bare).not.toContain("state line beats the rules");
-  expect(bare).not.toContain("Your workers run on");
 });
 
 test("12: a limit moves a source-agent task along its row; strictModel never moves; avoid holds", async () => {

@@ -431,7 +431,6 @@ function AgentsPageBody({ subPath }: { subPath: string }) {
       hostId={data?.primaryHostId ?? null}
       defaultModel={agent.defaultModel}
       workerModel={agent.workerModel}
-      keptPick={agent.pick}
       onOpenFiles={() => {
         setPanelPart(agent.slug, "files");
         panel.openTab({ tab: AGENT_TAB });

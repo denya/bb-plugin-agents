@@ -1,7 +1,7 @@
 // The default worker model: a plugin setting (provider, model, reasoning).
-// Order for a worker task (PRINCIPLES 15): the user's turn pick > an explicit
-// model > a row of routing-defaults.json for the task kind > the agent's own
-// worker model (AGT-310) > this setting. Empty fields mean "let BB choose": the
+// Order for a worker task (PRINCIPLES 15): an explicit model > a row of
+// routing-defaults.json for the task kind > the agent's own worker model
+// (AGT-310; the chat's picker sets it, AGT-437) > this setting. Empty fields mean "let BB choose": the
 // first available coding provider and its catalog default model.
 
 export interface WorkerDefault {

@@ -103,8 +103,6 @@ export interface AgentJson {
    * Missing on records not migrated yet (lib/migrate.ts copies `model` once).
    */
   workerModel?: WorkerModel | null;
-  /** The model the user chose in the composer; it stays until they clear it. */
-  pick?: ModelPick | null;
   hindsightTags: string[];
   /**
    * AGT-308: how many workers this agent runs at once (1–10); null = the plugin

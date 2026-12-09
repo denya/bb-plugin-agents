@@ -910,12 +910,11 @@ export class Runtime {
         ownerName: this.settings.ownerName,
         sharedMemory: this.memoryOn(slug),
         skills: record.agent.skills ?? [],
-        workerModel: this.workerModelLabel(record.agent),
       }),
     );
   }
 
-  /** AGT-310: the seed's label of the model the agent's workers run on; "" when BB picks. */
+  /** AGT-310: the label of the model the agent's workers run on; "" when BB picks. */
   workerModelLabel(a: { workerModel?: WorkerModel | null }): string {
     const w = a.workerModel ?? {
       provider: this.settings.defaultWorkerProvider,
@@ -1095,6 +1094,12 @@ export class Runtime {
     const record = this.store.require(slug);
     const nameOf = (x: string) => this.store.get(x)?.agent.name ?? x;
     const extra: string[] = [];
+    // AGT-437: per turn, not in the seed, so a picker change keeps the context.
+    const workers = this.workerModelLabel(record.agent);
+    if (workers)
+      extra.push(
+        `Your workers run on ${workers.replace(/[\r\n]/g, " ")} unless a rule or the user names another model; for work on it, leave provider and model out.`,
+      );
     if (opts.wakeRef) {
       // Workers' questions the user has not seen: the agent asks them (plan step 3).
       const asks = record.tasks.tasks.filter(
@@ -1297,8 +1302,8 @@ export class Runtime {
         stateRange: null,
         historyFor: null,
         tasksHash: null,
-        // The user's kept composer pick applies to their messages without one.
-        pick: input.pick ?? (input.sender.kind === "user" ? (record.agent.pick ?? null) : null),
+        // AGT-437: only an explicit one-message pick (bb agents say --model).
+        pick: input.pick ?? null,
       });
       const entry = added as UserEntry;
       this.signal(slug, "user");
@@ -1561,18 +1566,16 @@ export class Runtime {
   }
 
   /**
-   * The dispatcher's provider and model for a turn: the message's pick › the
-   * agent's kept pick › the agent's own model › settings. Any provider: a
+   * The dispatcher's provider and model for a turn: the message's one-off pick
+   * (bb agents say --model) › the agent's own model › settings. Any provider: a
    * provider other than the front desk's starts a new session (switchDeskIfNeeded).
    */
   deskModel(
     slug: string,
     pick: ModelPick | null,
   ): { provider: string; model: string; reasoning: string } {
-    const a = this.store.require(slug).agent;
-    const chosen = pick ?? a.pick ?? null;
-    const want = chosen
-      ? { provider: chosen.provider, model: chosen.model, reasoning: chosen.reasoning }
+    const want = pick
+      ? { provider: pick.provider, model: pick.model, reasoning: pick.reasoning }
       : this.agentModel(slug);
     return this.deskFallback(want) ?? want;
   }
@@ -2527,9 +2530,8 @@ export class Runtime {
       await this.store.saveTasks(slug);
       return;
     }
-    const pick = this.store.require(slug).agent.pick ?? null;
     const provider = typeof thread === "object" ? thread.providerId : null;
-    const desk = this.deskModel(slug, pick);
+    const desk = this.deskModel(slug, null);
     const intentSeq = desk.provider === provider ? await this.newestSeq(fd.threadId) : null;
     if (intentSeq === null) {
       task.wakeDelivery = {
@@ -2548,7 +2550,7 @@ export class Runtime {
       return;
     }
     await this.resetIfDirty(slug);
-    await this.beginTurn(slug, key, pick);
+    await this.beginTurn(slug, key, null);
     // Every open question of the work rides on this wake (plan step 3).
     this.claimQuestions(slug, key);
     const built = this.buildInput(slug, {
@@ -2558,7 +2560,6 @@ export class Runtime {
       key,
       wakeRef: task.ref,
       text: null,
-      pickLabel: pick?.label ?? null,
       exchange: task.exchange ?? null,
       routine: task.routine ?? null,
       fromRoutine: !!task.fromRoutine,

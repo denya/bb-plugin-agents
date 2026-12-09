@@ -131,6 +131,13 @@ export async function migrateAgent(
     await store.saveAgent(slug);
     done.push("retired board setting");
   }
+  // AGT-437: the composer no longer overrides the front desk; erase a kept pick, copy nothing.
+  const kept = a as typeof a & { pick?: unknown };
+  if (Object.hasOwn(kept, "pick")) {
+    delete kept.pick;
+    await store.saveAgent(slug);
+    done.push("retired composer pick");
+  }
   if (Array.isArray(legacy.areas) && legacy.areas.length === 0) {
     delete legacy.areas;
     await store.saveAgent(slug);

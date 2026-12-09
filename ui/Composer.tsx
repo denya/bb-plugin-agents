@@ -4,6 +4,7 @@
 // phone; the text grows to 40 % of the window, then scrolls.
 
 import {
+  experimental_useAppPanel as useAppPanel,
   useRpc,
   useSdk,
   experimental_VoiceInputTextarea as VoiceInputTextarea,
@@ -44,7 +45,8 @@ import {
   voiceSendReady,
 } from "../lib/composerInput.ts";
 import { modelName, ProviderModelPicker } from "./ProviderModelPicker.tsx";
-import { errorText, randomKey, useAgents } from "./shared.ts";
+import { setPanelPart } from "./panelState.ts";
+import { AGENT_TAB, errorText, randomKey, useAgents } from "./shared.ts";
 
 interface Attachment {
   type: "localFile" | "localImage";
@@ -179,7 +181,6 @@ export function Composer({
   hostId,
   defaultModel,
   workerModel,
-  keptPick,
   reply,
   setReply,
   onSend,
@@ -191,8 +192,6 @@ export function Composer({
   hostId: string | null;
   defaultModel: ModelValue;
   workerModel: ModelValue;
-  /** The front-desk pick kept for the agent on the server; it stays until cleared. */
-  keptPick: ModelValue | null;
   reply: ReplyTarget | null;
   setReply: (r: ReplyTarget | null) => void;
   /** Called at send time so the chat knows whether the reader is at the end. */
@@ -246,24 +245,33 @@ export function Composer({
   const [voice, setVoice] = useState(false);
   const [files, setFiles] = useState<Attachment[]>([]);
   const [uploading, setUploading] = useState(0);
-  const [pick, setPickState] = useState<ModelValue | null>(keptPick);
+  // AGT-437: the picker sets the agent's worker model (Settings → Models → Workers).
+  const [workers, setWorkersState] = useState<ModelValue>(workerModel);
   const pickerUsed = useRef(false);
-  // The server's copy wins when it changes (another tab, a reload, a clear).
-  const keptKey = keptPick
-    ? `${keptPick.providerId}|${keptPick.model}|${keptPick.reasoningLevel}`
-    : "";
+  const panel = useAppPanel();
+  // The server's copy wins when it changes (settings, another tab, a reload).
+  const workerKey = `${workerModel.providerId}|${workerModel.model}|${workerModel.reasoningLevel}`;
   useEffect(() => {
-    setPickState(keptPick);
-  }, [keptKey]);
-  /** A pick is kept for the agent until the user clears it. */
-  const setPick = (next: ModelValue | null) => {
-    setPickState(next);
-    rpc.call("agents.pick", { slug, pick: next }).catch((err) => {
-      // A newer choice or a server update may already have replaced this one.
-      setPickState((current) => (current === next ? keptPick : current));
-      setError(errorText(err));
-    });
+    setWorkersState(workerModel);
+  }, [workerKey]);
+  const setWorkers = (next: ModelValue) => {
+    setWorkersState(next);
+    rpc
+      .call("agents.update", {
+        slug,
+        workerModel: {
+          provider: next.providerId,
+          model: next.model,
+          reasoning: next.reasoningLevel,
+        },
+      })
+      .catch((err) => {
+        // A newer choice or a server update may already have replaced this one.
+        setWorkersState((current) => (current === next ? workerModel : current));
+        setError(errorText(err));
+      });
   };
+  const deskLabel = `${modelName(defaultModel.model) || "BB picks"}${defaultModel.reasoningLevel ? ` · ${defaultModel.reasoningLevel}` : ""}`;
   const [error, setError] = useState("");
   const [dragging, setDragging] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -420,7 +428,6 @@ export function Composer({
     const body = text;
     const attachments = files;
     const target = reply;
-    const chosen = pick;
     const sameAs = JSON.stringify([
       body,
       attachments,
@@ -443,7 +450,6 @@ export function Composer({
         attachments,
         replyTo: target?.ref ?? null,
         replyEntry: target?.entryId ?? null,
-        pick: chosen,
       });
     } catch (err) {
       failedSend.current = { body: sameAs, key: clientKey };
@@ -591,7 +597,6 @@ export function Composer({
     void upload(e.dataTransfer.files);
   };
 
-  const value = pick ?? defaultModel;
   return (
     <div className="px-3 pb-[calc(0.75rem+var(--bb-content-bottom-inset,env(safe-area-inset-bottom)))] pt-2 md:px-6 md:pb-4">
       <div className="mx-auto w-full min-w-0 max-w-3xl">
@@ -697,13 +702,13 @@ export function Composer({
               />
             </div>
           </div>
-          <div className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-1 px-2 pb-2 pt-1">
+          <div className="flex min-w-0 items-center gap-1 px-2 pb-2 pt-1">
             <button
               type="button"
               aria-label="Attach files"
               onClick={() => fileInput.current?.click()}
               disabled={!personalProjectId}
-              className="col-start-1 row-start-2 flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground sm:row-start-1 hover:bg-state-hover hover:text-foreground pointer-coarse:size-10"
+              className="flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-state-hover hover:text-foreground pointer-coarse:size-10"
             >
               <Icon name="Plus" className="size-4" />
             </button>
@@ -717,59 +722,52 @@ export function Composer({
                 e.target.value = "";
               }}
             />
-            <div className="col-span-3 row-start-1 flex min-w-0 flex-col items-start gap-0.5 sm:col-span-1 sm:col-start-2 sm:flex-row sm:items-center sm:gap-2">
-              <div className="flex w-full min-w-0 items-center gap-1 sm:w-auto">
-                <span className="shrink-0 text-xs text-muted-foreground">Front desk</span>
-                <fieldset
-                  className={`min-w-0 flex-1 overflow-hidden rounded-md sm:flex-initial ${pick ? "bg-ring/10 ring-1 ring-ring" : ""}`}
-                  onPointerDownCapture={(e) => {
-                    if (e.isTrusted) pickerUsed.current = true;
+            <span className="hidden shrink-0 text-xs text-muted-foreground sm:inline">Workers</span>
+            <fieldset
+              className="min-w-0 shrink-0 rounded-md"
+              onPointerDownCapture={(e) => {
+                if (e.isTrusted) pickerUsed.current = true;
+              }}
+              onKeyDownCapture={(e) => {
+                if (e.isTrusted && (e.key === "Enter" || e.key === " ")) pickerUsed.current = true;
+              }}
+              aria-label="Worker model"
+              title="Model for the work this agent starts. Same setting as Settings → Models → Workers."
+            >
+              {hostId ? (
+                <ProviderModelPicker
+                  value={workers}
+                  onChange={(v) => {
+                    // The BB picker may echo its catalog before the user opens it;
+                    // without this guard opening the chat would write a setting.
+                    if (!pickerUsed.current) return;
+                    pickerUsed.current = false;
+                    setWorkers({
+                      providerId: v.providerId,
+                      model: v.model,
+                      reasoningLevel: v.reasoningLevel,
+                    });
                   }}
-                  onKeyDownCapture={(e) => {
-                    if (e.isTrusted && (e.key === "Enter" || e.key === " "))
-                      pickerUsed.current = true;
-                  }}
-                  aria-label="Front desk model"
-                  title="Front-desk model for this chat"
-                >
-                  {hostId ? (
-                    <ProviderModelPicker
-                      value={value}
-                      onChange={(v) => {
-                        // The BB picker may echo its catalog before the user opens it.
-                        if (!pickerUsed.current) return;
-                        pickerUsed.current = false;
-                        setPick({
-                          providerId: v.providerId,
-                          model: v.model,
-                          reasoningLevel: v.reasoningLevel,
-                        });
-                      }}
-                      routing={{ kind: "host", hostId }}
-                      align="start"
-                    />
-                  ) : (
-                    <span className="text-xs text-muted-foreground">
-                      {modelName(value.model) || "BB picks"}
-                    </span>
-                  )}
-                </fieldset>
-                {pick ? (
-                  <button
-                    type="button"
-                    aria-label="Back to the default front-desk model"
-                    title="Back to the default front-desk model"
-                    onClick={() => setPick(null)}
-                    className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-state-hover hover:text-foreground pointer-coarse:size-8"
-                  >
-                    <Icon name="X" className="size-3.5" />
-                  </button>
-                ) : null}
-              </div>
-              <span className="min-w-0 break-words text-xs text-muted-foreground">
-                Workers: {workerLabel}
-              </span>
-            </div>
+                  routing={{ kind: "host", hostId }}
+                  align="start"
+                />
+              ) : (
+                <span className="text-xs text-muted-foreground">{workerLabel}</span>
+              )}
+            </fieldset>
+            <button
+              type="button"
+              onClick={() => {
+                setPanelPart(slug, "settings");
+                panel.openTab({ tab: AGENT_TAB });
+              }}
+              title="Front-desk model. Change it in Settings → Models."
+              aria-label={`Front desk: ${deskLabel}. Open settings`}
+              className="min-w-0 flex-1 truncate rounded-md px-1 text-left text-xs text-muted-foreground hover:text-foreground"
+              data-desk-model=""
+            >
+              Front desk: {deskLabel}
+            </button>
             <button
               type="button"
               aria-label={sendLabel(voice, sendingVoice)}
@@ -787,7 +785,7 @@ export function Composer({
                 press();
               }}
               disabled={sendingVoice || !sendEnabled(sendState)}
-              className={`col-start-3 row-start-2 ml-auto flex size-8 shrink-0 sm:row-start-1 items-center justify-center rounded-md bg-foreground text-background transition-colors hover:bg-foreground/90 pointer-coarse:size-10 ${sendingVoice ? "disabled:opacity-100" : "disabled:opacity-50"}`}
+              className={`ml-auto flex size-8 shrink-0 items-center justify-center rounded-md bg-foreground text-background transition-colors hover:bg-foreground/90 pointer-coarse:size-10 ${sendingVoice ? "disabled:opacity-100" : "disabled:opacity-50"}`}
             >
               {sendingVoice ? (
                 <Icon name="Spinner" className="size-4 animate-spin" />

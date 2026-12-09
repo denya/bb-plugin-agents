@@ -17,7 +17,7 @@ import { findPreset, isOwnCheckout, pluginSourceDir } from "./presets.ts";
 import { hasDecision } from "./probeClassify.ts";
 import { cachedProbes } from "./probes.ts";
 import { takeBack } from "./route.ts";
-import { AGENTS_ROOT_DENY, errMessage, isSandbox, type Runtime, samePick } from "./runtime.ts";
+import { AGENTS_ROOT_DENY, errMessage, isSandbox, type Runtime } from "./runtime.ts";
 import { scrub } from "./scrub.ts";
 import { newAgentJson } from "./store.ts";
 import { stopUnstarted } from "./taskLife.ts";
@@ -77,8 +77,6 @@ export interface AgentSummary {
   order: number;
   avatar: AgentJson["avatar"];
   defaultModel: { providerId: string; model: string; reasoningLevel: string };
-  /** The composer's kept pick; null: the agent's default model. */
-  pick: { providerId: string; model: string; reasoningLevel: string } | null;
   /** The agent has its own model (agent.json model), not the plugin default. */
   ownModel: boolean;
   defaultModelWhy: string | null;
@@ -197,13 +195,6 @@ export function summarize(rt: Runtime, slug: string): AgentSummary {
     order: record.agent.order ?? 0,
     avatar: record.agent.avatar ?? null,
     defaultModel: defaultModelOf(rt, record.agent),
-    pick: record.agent.pick
-      ? {
-          providerId: record.agent.pick.provider,
-          model: record.agent.pick.model,
-          reasoningLevel: record.agent.pick.reasoning,
-        }
-      : null,
     role: rt.roleLine(slug),
     ownModel: record.agent.model !== null,
     defaultModelWhy:
@@ -384,7 +375,7 @@ export interface AgentUpdate {
   /** Stored, no longer read: every agent may keep health facts (lib/sensitive.ts). */
 }
 
-/** The agent's default front-desk model, without the composer's pick. */
+/** The agent's front-desk model: its own, else the plugin setting. */
 function defaultModelOf(
   rt: Runtime,
   a: AgentJson,
@@ -443,30 +434,6 @@ export async function checkWorkerModel(
     model: choice.model,
     reasoning: wm.reasoning?.trim() || choice.defaultReasoning || "",
   };
-}
-
-/** Keeps (or clears) the composer's pick for the agent's next messages. */
-export async function setAgentPick(
-  rt: Runtime,
-  slug: string,
-  pick: { providerId: string; model: string; reasoningLevel: string } | null,
-): Promise<AgentSummary> {
-  return rt.store.run(slug, async () => {
-    const a = rt.store.require(slug).agent;
-    const checked = pick ? await rt.validatePick(pick) : null;
-    const previous = a.pick;
-    if (!samePick(previous, checked) || previous?.label !== checked?.label) {
-      a.pick = checked;
-      try {
-        await rt.store.saveAgent(slug);
-      } catch (error) {
-        a.pick = previous;
-        throw error;
-      }
-      rt.signal(slug, "updated");
-    }
-    return summarize(rt, slug);
-  });
 }
 
 /**
@@ -547,9 +514,8 @@ export async function updateAgent(rt: Runtime, input: AgentUpdate): Promise<Agen
       workerModel !== undefined &&
       JSON.stringify(workerModel) !== JSON.stringify(a.workerModel)
     ) {
+      // AGT-437: the per-turn state names it; the seed does not, so no context reset.
       a.workerModel = workerModel;
-      // The seed names the model the agent's workers run on.
-      seedChanged = true;
     }
     if (input.hindsightTags !== undefined) {
       a.hindsightTags = input.hindsightTags.slice(0, 5);

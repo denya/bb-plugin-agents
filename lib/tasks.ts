@@ -1081,7 +1081,8 @@ type WorkerChoice = {
   source: TaskModelSource | undefined;
 };
 
-async function workerChoice(
+/** Exported for tests. */
+export async function workerChoice(
   rt: Runtime,
   slug: string,
   task: Task,
@@ -1098,7 +1099,17 @@ async function workerChoice(
           reasoning: prior ? undefined : (task.reasoning ?? undefined),
         }
       : null;
-  const pin = task.pick ?? task.workerModelPin ?? legacyPin;
+  // AGT-437: the picker changes the agent's worker model at any time; a work
+  // started on it keeps the model it started on (its first one, before a limit switch).
+  const agentPin =
+    task.modelSource === "agent" && (prior?.model ?? task.model)
+      ? {
+          provider: prior?.provider ?? task.provider,
+          model: prior?.model ?? task.model,
+          reasoning: prior ? undefined : (task.reasoning ?? undefined),
+        }
+      : null;
+  const pin = task.pick ?? task.workerModelPin ?? legacyPin ?? agentPin;
   const selected =
     override && (override.provider || override.model)
       ? override
@@ -1119,7 +1130,12 @@ async function workerChoice(
   if ("error" in choice) throw new Error(choice.error);
   return {
     ...choice,
-    source: !override && task.pick ? "pick" : choice.source,
+    source:
+      !override && task.pick
+        ? "pick"
+        : !(override?.provider || override?.model) && pin === agentPin && agentPin
+          ? "agent"
+          : choice.source,
     reasoning:
       (selected?.reasoning ||
         defaultReasoning(

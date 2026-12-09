@@ -67,7 +67,6 @@ import {
   removeAvatar,
   saveCircle,
   saveSections,
-  setAgentPick,
   setAvatar,
   summarize,
   tasksList,
@@ -852,11 +851,6 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     const limitsChanged =
       updated.maxWorkers !== rt.settings.maxWorkers ||
       updated.maxWorkersByAgent !== rt.settings.maxWorkersByAgent;
-    // AGT-310: the seed of an agent without its own worker model names the plugin default.
-    const workerDefaultChanged =
-      updated.defaultWorkerProvider !== rt.settings.defaultWorkerProvider ||
-      updated.defaultWorkerModel !== rt.settings.defaultWorkerModel ||
-      updated.defaultWorkerReasoning !== rt.settings.defaultWorkerReasoning;
     // AGT-360: the global probe stop acts on the change event, no restart.
     const probesStopNow = updated.probesStopped && !rt.settings.probesStopped;
     rt.settings = { ...updated, agentsRoot: rt.settings.agentsRoot };
@@ -864,8 +858,8 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     void rt.refreshDesk();
     // A raised worker limit starts queued work now, not at the next reconcile.
     if (limitsChanged) void rt.drainAll();
+    // AGT-437: the worker model is in the per-turn state, not the seed.
     if (memoryChanged || ownerChanged) reseedAll();
-    else if (workerDefaultChanged) reseedAll((s) => !store.get(s)?.agent.workerModel);
     bb.rpc.experimental_invalidateAll();
   });
 
@@ -1876,7 +1870,6 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       items: PRESETS.map(({ id, name, emoji, blurb }) => ({ id, name, emoji, blurb })),
     }),
     "agents.update": (input) => updateAgent(rt, input),
-    "agents.pick": (input) => setAgentPick(rt, requireSlug(input.slug), input.pick),
     "agents.skills.add": async (input) => {
       await addAgentSkill(rt, input.slug, input.path);
       return summarize(rt, input.slug);
@@ -1952,7 +1945,6 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         replyTo: input.replyTo,
         replyEntry: input.replyEntry,
         sender: { kind: "user" },
-        pick: input.pick ? await rt.validatePick(input.pick) : null,
       }),
     "chat.ownerProposalReview": async ({ slug, entryId, revoke }) => {
       await reviewOwnerContinuation(rt, requireSlug(slug), entryId, revoke);

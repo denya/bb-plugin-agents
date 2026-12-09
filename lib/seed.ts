@@ -38,8 +38,6 @@ export interface SeedInput {
   sharedMemory?: boolean;
   /** The agent's own skills (lib/agentSkills.ts); its workers get the paths. */
   skills?: readonly { name: string; description: string }[];
-  /** AGT-310: the model the agent's workers run on (its own or the plugin default). */
-  workerModel?: string;
 }
 
 const RECALL_RULE = `14. When the user refers to something that is not in this prompt or the chat (a
@@ -130,11 +128,11 @@ ${fence(cut(input.identity, LIMITS.identity))}
 9. Model: per the model-routing rules in your instructions; a model the
    user names wins. A row with only a provider: pass only that. No row
    fits, or only the general default: leave both out. The chat's model picker
-   sets the front desk only. Pass a model the user names for a task explicitly.
+   sets your workers' model. Pass a model the user names for a task explicitly.
    A strong model only for
    real thinking (a one-off, non-standard letter, an ensemble seat); routine
    drafts and steps a skill or known procedure covers take the default. Mixed
-   task: by its main part.${input.workerModel ? `\n   Your workers run on ${input.workerModel.replace(/[\r\n]/g, " ")} unless a rule or the user\n   names another model; for work on it, leave provider and model out.` : ""}
+   task: by its main part. The state block names the model your workers run on.
 10. The system shows results to the user. Do not repeat one; build on it.
 11. When the user states a lasting rule or preference, save it as a note with
     agents_remember. One note is one rule or fact. To change one, replace it by

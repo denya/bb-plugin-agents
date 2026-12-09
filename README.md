@@ -61,8 +61,10 @@ WhatsApp or Gmail. The connectors will come as separate plugins.
 
 ### Use the right model for each piece of work
 
-Which model runs a piece of work: your pick in the composer, then the
-model-routing rules in your BB instructions, then the default worker model.
+Which model runs a piece of work: a model you name for it or your BB
+model-routing rules, then the agent's worker model (the picker in the chat
+sets it), then the default worker model. The chat shows the agent's own
+front-desk model in one line; you change it in the agent's settings.
 
 ![Three results in one chat, each from a different model](docs/screenshots/models.png)
 

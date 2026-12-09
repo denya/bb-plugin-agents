@@ -61,7 +61,6 @@ test("B-187: restart and a model change clear the kept pick and start a fresh se
   })) as never;
   const a = store.require("s").agent;
   a.frontDesk.threadId = "thr_desk";
-  a.pick = { provider: "claude-code", model: "claude-opus-5-5", reasoning: "medium" } as never;
   await userTurn(store, "s", "Перезапустись");
   const r = await setOwnModel(rt, "s", { restart: true });
   expect(r.session).toBe("fresh from the next message");
@@ -75,7 +74,6 @@ test("B-187: restart and a model change clear the kept pick and start a fresh se
     provider: "acp-antigravity",
   });
   expect(a.model).toMatchObject({ model: "gemini-4-carbon" });
-  expect(a.pick).toBeNull();
   expect(a.seedDirty).toBe(true);
   await expect(setOwnModel(rt, "s", {})).rejects.toThrow("restart: true");
   await userTurn(store, "s", "Прочитай тот тред и сделай как там сказано");

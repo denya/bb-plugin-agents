@@ -185,7 +185,7 @@ test("follow-ups use the worker model with any desk pick", async () => {
   ]);
 });
 
-test("a worker wake uses a compatible front-desk pick without switching providers", async () => {
+test("AGT-437: a worker wake runs on the desk's own model; an old stored pick and a task's legacy pick are ignored", async () => {
   const sends: Array<Record<string, unknown>> = [];
   const { rt } = await fakeRuntime({
     get: async () => ({ id: "thr_fd", status: "idle", queuedMessageCount: 0 }),
@@ -203,16 +203,17 @@ test("a worker wake uses a compatible front-desk pick without switching provider
       title: "R",
       pick: pick === FABLE ? SOL : FABLE,
     } as unknown as Task;
-    rt.store.require("s").agent.pick = pick;
+    (rt.store.require("s").agent as unknown as { pick: unknown }).pick = pick;
     rt.store.require("s").tasks.tasks = [task];
     const fd = rt.store.require("s").agent.frontDesk;
     startTurn(fd, null);
     fd.turnPick = null;
     (rt as unknown as { awaiting: Map<string, number> }).awaiting.clear();
     await rt.sendWake("s", task);
-    expect(rt.store.require("s").agent.frontDesk.turnPick).toEqual(pick === FABLE ? pick : null);
+    expect(rt.store.require("s").agent.frontDesk.turnPick).toBeNull();
   }
-  expect(sends.map((s) => s.model)).toEqual(["claude-fable-5-2"]);
+  expect(sends.map((s) => s.model)).not.toContain("claude-fable-5-2");
+  expect(sends.map((s) => s.model)).not.toContain(SOL.model);
 });
 
 test("an agent's model is checked against the catalog; a refused update changes nothing", async () => {

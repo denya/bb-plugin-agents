@@ -193,9 +193,11 @@ stays fast and cheap however long the topic lives.
     words (ensemble seats too); (3) a row in `<agentsRoot>/routing-defaults.json`
     for the kind; (4) the agent's own worker model (AGT-310; a model that cannot
     run code steps down for code work, with a visible line); (5) the plugin's
-    default worker model; (6) all empty: BB picks. The front desk's model is
-    separate (AGT-390), first match wins: the message pick, the kept composer
-    pick, the agent's own model, the plugin's front-desk setting. Every
+    default worker model; (6) all empty: BB picks. The chat's model picker
+    sets (4), the same field as the agent's settings (AGT-437). The front
+    desk's model is separate (AGT-390), first match wins: a one-message pick
+    (`bb agents say --model`), the agent's own model, the plugin's front-desk
+    setting; it is changed in the agent's settings, not in the chat. Every
     provider and model pair is checked against BB's catalog; a missing one is an
     error, never a silent fallback. Work that stops on a model's usage limit
     goes on on the next model of the fallback row in the settings, a model the

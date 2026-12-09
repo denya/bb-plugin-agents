@@ -1808,10 +1808,7 @@ function SettingsPart({ agent }: { agent: AgentSummary }) {
           <CircleConfiguration {...configuration} onClose={() => setConfiguration(null)} />
         ) : null}
       </Section>
-      <Section
-        title="Models"
-        hint="A new front-desk provider starts a new conversation session. The chat picker overrides the front desk until you clear it."
-      >
+      <Section title="Models" hint="A new front-desk provider starts a new conversation session.">
         <div className="flex flex-col gap-3">
           <ModelRow
             label="Front desk"
@@ -1833,7 +1830,7 @@ function SettingsPart({ agent }: { agent: AgentSummary }) {
           />
           <ModelRow
             label="Workers"
-            hint="Default for the work this agent starts. Routing and a model named for a task can override it."
+            hint="Default for the work this agent starts; the chat's model menu changes the same setting. Routing and a model named for a task can override it."
             own={agent.ownWorkerModel}
             value={agent.workerModel}
             hostId={hostId}
@@ -2022,8 +2019,7 @@ export function AgentTab({ subPath }: { subPath: string }) {
             <p className="line-clamp-2 text-xs text-muted-foreground">{agent.role}</p>
           ) : null}
           <p className="mt-0.5 text-xs text-muted-foreground">
-            Front desk: {modelName((agent.pick ?? agent.defaultModel).model)} ·{" "}
-            {(agent.pick ?? agent.defaultModel).reasoningLevel}
+            Front desk: {modelName(agent.defaultModel.model)} · {agent.defaultModel.reasoningLevel}
           </p>
         </div>
       </div>

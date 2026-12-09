@@ -1,9 +1,9 @@
-// The agent's front desk on any provider, and a composer pick that stays.
+// The agent's front desk on any provider; the composer picker sets workers only (AGT-437).
 import { expect, spyOn, test } from "bun:test";
 import { ProviderModelPicker } from "../ui/ProviderModelPicker.tsx";
 import { DESK_START_MS } from "./deskWatch.ts";
 import { fakeRuntime } from "./fakes.ts";
-import { createAgent, setAgentPick, summarize, updateAgent } from "./ops.ts";
+import { createAgent, summarize, updateAgent } from "./ops.ts";
 import { Roles } from "./roles.ts";
 import { Runtime } from "./runtime.ts";
 import { Store } from "./store.ts";
@@ -41,26 +41,27 @@ const catalog = async ({ providerId }: { providerId: string }) => ({
   modelLoadError: null,
 });
 
-test("the composer sends to the Opus desk and delegated work runs on the configured Sol worker", async () => {
+test("the desk answers on its own model and delegated work runs on the worker model the picker set", async () => {
   const { rt, sends, spawns, say } = await setup();
-  const pick = { providerId: "claude-code", model: "claude-opus-5-5", reasoningLevel: "medium" };
-  await setAgentPick(rt, "s", pick);
+  await updateAgent(rt, {
+    slug: "s",
+    model: { provider: "claude-code", model: "claude-opus-5-5", reasoning: "medium" },
+  });
+  // The composer picker writes this field (AGT-437).
   const updated = await updateAgent(rt, {
     slug: "s",
     workerModel: { provider: "codex", model: "gpt-6.2-sol", reasoning: "medium" },
   });
-  expect(updated.pick).toEqual(pick);
-  expect((await setAgentPick(rt, "s", pick)).workerModel).toEqual({
+  expect(updated.workerModel).toEqual({
     providerId: "codex",
     model: "gpt-6.2-sol",
     reasoningLevel: "medium",
   });
+  expect(updated.defaultModel.model).toBe("claude-opus-5-5");
   await say(1);
   expect(sends[0]).toMatchObject({ threadId: "thr_fd", model: "claude-opus-5-5" });
-  expect(JSON.stringify(sends[0]?.input)).toContain(
-    "Front-desk model chosen by the user: Opus 5.5",
-  );
-  expect(JSON.stringify(sends[0]?.input)).toContain("Workers use their own model settings");
+  expect(JSON.stringify(sends[0]?.input)).not.toContain("Front-desk model chosen");
+  expect(JSON.stringify(sends[0]?.input)).toContain("Your workers run on codex / gpt-6.2-sol");
   const task = {
     title: "Draft",
     brief: "Write a draft.",
@@ -376,9 +377,10 @@ test("deskModel: message pick › kept pick › agent model › settings; old re
     model: "gpt-6.2-sol",
     reasoning: "high",
   });
-  a.pick = { ...SOL, model: "gpt-6.1-sol" };
-  expect(rt.deskModel("s", null).model).toBe("gpt-6.1-sol");
-  expect(rt.deskModel("s", SOL).model).toBe("gpt-6.2-sol");
+  // An old record's kept pick is ignored; only a one-message pick (bb agents say --model) counts.
+  (a as unknown as { pick: unknown }).pick = { ...SOL, model: "gpt-6.1-sol" };
+  expect(rt.deskModel("s", null).model).toBe("gpt-6.2-sol");
+  expect(rt.deskModel("s", { ...SOL, model: "gpt-6.1-sol" }).model).toBe("gpt-6.1-sol");
   expect(a.frontDesk.provider).toBeFalsy();
 });
 
@@ -414,44 +416,23 @@ test("an agent's model on another provider is saved and moves the front desk to 
   ]);
 });
 
-test("a composer pick stays for the next messages, survives a reload and is cleared by null", async () => {
-  const { rt, root, sends, spawns, say, signals } = await setup();
-  const before = signals.length;
-  const kept = await setAgentPick(rt, "s", {
-    providerId: "codex",
+test("AGT-437: an old stored pick no longer moves the front desk; messages carry no pick", async () => {
+  const { rt, sends, spawns, say } = await setup();
+  (rt.store.require("s").agent as unknown as { pick: unknown }).pick = {
+    provider: "codex",
     model: "gpt-6.2-sol",
-    reasoningLevel: "high",
-  });
-  expect(kept.pick).toEqual({ providerId: "codex", model: "gpt-6.2-sol", reasoningLevel: "high" });
-  // Open pages refresh: the same signal as any other change of the agent.
-  expect(JSON.stringify(signals.slice(before))).toContain("updated");
-
-  // Saved to disk: a fresh store (a reload) still has it.
-  const again = new Store(root);
-  await again.loadAll();
-  expect(again.require("s").agent.pick).toMatchObject({ provider: "codex", model: "gpt-6.2-sol" });
-
+    reasoning: "high",
+    label: "gpt-6.2-sol",
+  };
   await say(1);
   await say(2);
-  await say(3);
   const users = rt.store.view("s").filter((e): e is UserEntry => e.kind === "user");
-  expect(users.map((e) => e.pick?.model)).toEqual(["gpt-6.2-sol", "gpt-6.2-sol", "gpt-6.2-sol"]);
-  expect(spawns.map((s) => s.providerId)).toEqual(["codex"]);
-  expect(sends.map((s) => s.model)).toEqual(["gpt-6.2-sol", "gpt-6.2-sol"]);
-
-  const cleared = await setAgentPick(rt, "s", null);
-  expect(cleared.pick).toBeNull();
-  expect(summarize(rt, "s").defaultModel.providerId).toBe("claude-code");
-  await say(4);
-  // Back to the default provider: one more new session, on claude-code.
-  expect(spawns.map((s) => [s.providerId, s.model])).toEqual([
-    ["codex", "gpt-6.2-sol"],
-    ["claude-code", "m"],
+  expect(users.map((e) => e.pick ?? null)).toEqual([null, null]);
+  expect(spawns).toHaveLength(0);
+  expect(sends.map((s) => [s.threadId, s.model])).toEqual([
+    ["thr_fd", "m"],
+    ["thr_fd", "m"],
   ]);
-  // The new session gets the conversation so far.
-  const text = JSON.stringify(spawns[1]?.input);
-  expect(text).toContain("m1");
-  expect(text).toContain("m3");
 });
 
 test("the picker forwards changes to the three saved fields and ignores echoed values", () => {
@@ -471,70 +452,15 @@ test("the picker forwards changes to the three saved fields and ignores echoed v
   expect(changes).toEqual(edits);
 });
 
-test("replayed and concurrent picks write and notify once per change, including clear", async () => {
+test("a desk model is checked against the catalog; a refused one changes nothing", async () => {
   const { rt } = await setup();
-  const save = spyOn(rt.store, "saveAgent");
-  const signal = spyOn(rt, "signal");
-  const pick = { providerId: "codex", model: "gpt-6.2-sol", reasoningLevel: "high" };
-  await setAgentPick(rt, "s", null);
-  const copies = await Promise.all([
-    setAgentPick(rt, "s", pick),
-    setAgentPick(rt, "s", { ...pick }),
-  ]);
-  expect(copies.map((a) => a.pick)).toEqual([pick, pick]);
-  expect(save).toHaveBeenCalledTimes(1);
-  expect(signal).toHaveBeenCalledTimes(1);
-  await setAgentPick(rt, "s", null);
-  expect((await setAgentPick(rt, "s", null)).pick).toBeNull();
-  expect(save).toHaveBeenCalledTimes(2);
-  expect(signal).toHaveBeenCalledTimes(2);
-});
-
-test("a clear received during pin validation takes effect after the pin", async () => {
-  const { rt } = await setup();
-  const gate = Promise.withResolvers<void>();
-  const validate = rt.validatePick.bind(rt);
-  spyOn(rt, "validatePick").mockImplementationOnce(async (input) => {
-    await gate.promise;
-    return validate(input);
-  });
-  const pin = setAgentPick(rt, "s", {
-    providerId: "codex",
-    model: "gpt-6.2-sol",
-    reasoningLevel: "high",
-  });
-  const clear = setAgentPick(rt, "s", null);
-  gate.resolve();
-  await Promise.all([pin, clear]);
-  expect(summarize(rt, "s").pick).toBeNull();
-});
-
-test("a failed save can be retried with the same pick", async () => {
-  const { rt } = await setup();
-  const pick = { providerId: "codex", model: "gpt-6.2-sol", reasoningLevel: "high" };
-  const save = spyOn(rt.store, "saveAgent").mockRejectedValueOnce(new Error("disk full"));
-  const signal = spyOn(rt, "signal");
-  await expect(setAgentPick(rt, "s", pick)).rejects.toThrow("disk full");
-  expect(summarize(rt, "s").pick).toBeNull();
-  expect(signal).not.toHaveBeenCalled();
-  expect((await setAgentPick(rt, "s", pick)).pick).toEqual(pick);
-  expect(save).toHaveBeenCalledTimes(2);
-  expect(signal).toHaveBeenCalledTimes(1);
-});
-
-test("a pick is checked against the catalog; a refused pick changes nothing", async () => {
-  const { rt } = await setup();
-  await expect(
-    setAgentPick(rt, "s", { providerId: "codex", model: "nope", reasoningLevel: "high" }),
-  ).rejects.toThrow(/Unknown model/);
   await expect(
     updateAgent(rt, { slug: "s", model: { provider: "codex", model: "nope", reasoning: "high" } }),
   ).rejects.toThrow(/Unknown model/);
-  expect(rt.store.require("s").agent.pick ?? null).toBeNull();
   expect(rt.store.require("s").agent.model).toBeNull();
 });
 
-test("wake keeps the thread's model on the same provider, and fails cleanly when agent.pick switches provider", async () => {
+test("wake keeps the thread's model on the same provider, and fails cleanly when the desk setting switches provider", async () => {
   const { rt, sends, spawns, store, chooseCodex } = await setup();
   const task = { ref: "t_cccccc", revision: 1, title: "R" } as never;
   store.require("s").tasks.tasks = [task];
@@ -562,7 +488,7 @@ test("fresh install: no reasoning level set → the desk spawn sends none (BB re
   expect("reasoningLevel" in (spawns[0] as object)).toBe(false);
 });
 
-test("AGT-305: new agents follow the available default provider and keep an empty pick", async () => {
+test("AGT-305: new agents follow the available default provider and store no pick", async () => {
   for (const claudeAvailable of [false, true]) {
     const { rt, root } = await fakeRuntime(
       {},
@@ -583,11 +509,10 @@ test("AGT-305: new agents follow the available default provider and keep an empt
     const provider = claudeAvailable ? "claude-code" : "codex";
     expect(agent.defaultModel.providerId).toBe(provider);
     expect(agent.defaultModelWhy).toContain(claudeAvailable ? "first available" : "unavailable");
-    expect(agent.pick).toBeNull();
-    expect(summarize(rt, agent.slug).pick).toBeNull();
+    expect(summarize(rt, agent.slug).defaultModel.providerId).toBe(provider);
     expect(rt.deskModel(agent.slug, null).provider).toBe(provider);
     const reloaded = new Store(root);
     await reloaded.loadAll();
-    expect(reloaded.require(agent.slug).agent.pick ?? null).toBeNull();
+    expect(Object.hasOwn(reloaded.require(agent.slug).agent, "pick")).toBe(false);
   }
 });

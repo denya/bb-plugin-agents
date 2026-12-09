@@ -9,7 +9,7 @@
  */
 import { userSayOfTurn } from "./delegate.ts";
 import { userCommandTurn } from "./exchange.ts";
-import { type AgentSummary, setAgentPick, updateAgent } from "./ops.ts";
+import { type AgentSummary, updateAgent } from "./ops.ts";
 import type { Runtime } from "./runtime.ts";
 
 export interface OwnModelArgs {
@@ -77,8 +77,6 @@ export async function setOwnModel(
     if (!model || !reasoning)
       throw new Error("Give the model and reasoning too when you change the provider.");
     summary = await updateAgent(rt, { slug, model: { provider, model, reasoning } });
-    // The composer's kept pick wins over the agent's model: clear it, or nothing changes.
-    await setAgentPick(rt, slug, null);
   }
   await rt.store.run(slug, async () => {
     const a = rt.store.require(slug).agent;

@@ -77,16 +77,20 @@ request, and a super delegate's request, count as the user's message here too
 | `hindsightUrl` / `hindsightBank` / `hindsightWriter` | empty / empty / `bb-agents` |
 | `hindsightHeaders` | secret: JSON object of request headers |
 
-The agent's own conversation (its front desk) runs on, first match wins: the
-model picked in the composer; the agent's default model (settings page, any
-provider); `frontDeskProvider` / `frontDeskModel`. A composer pick stays for
-the agent until you clear it with ×. BB cannot move a thread to another
-provider, so a new provider starts a new session, which gets the recent chat.
+The agent's own conversation (its front desk) runs on, first match wins: a
+model given for one message with `bb agents say --model`; the agent's default
+model (settings page → Models → Front desk, any provider);
+`frontDeskProvider` / `frontDeskModel`. The chat shows it as one line of text;
+tap it to open the settings. BB cannot move a thread to another provider, so
+a new provider starts a new session, which gets the recent chat.
 
-Which model runs a piece of work, first match wins: the model picked in the
-composer; one from model-routing rules in your BB instructions
-(custom instructions or `AGENTS.md`); a row for the task kind in
-`<agentsRoot>/routing-defaults.json`; the default worker model.
+Which model runs a piece of work, first match wins: a model named for the task
+(in your words or from model-routing rules in your BB instructions — custom
+instructions or `AGENTS.md`); a row for the task kind in
+`<agentsRoot>/routing-defaults.json`; the agent's worker model; the default
+worker model. The model picker in the chat sets the agent's worker model, the
+same setting as settings page → Models → Workers; it applies to work started
+after the change, not to work already running.
 
 ### Optional: shared memory
 
