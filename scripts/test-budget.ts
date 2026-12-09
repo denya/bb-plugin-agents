@@ -40,7 +40,10 @@ const slowFiles: Record<string, number> = {
   // parallel guard, lint and typecheck jobs (AGT-448), 0.5 s alone.
   "lib/release.test.ts": 9,
   "lib/route-flow.test.ts": 3,
-  "lib/routines.test.ts": 7,
+  // AGT-449 routine updates from a wake and from a worker: on a three-core GitHub
+  // runner routines-import took 8.7–13.2 s and routines 27.6 s against 6 s and 21 s.
+  "lib/routines-import.test.ts": 6,
+  "lib/routines.test.ts": 12,
   "lib/routines-view.test.ts": 3,
   "lib/superDelegate.test.ts": 3,
 };
