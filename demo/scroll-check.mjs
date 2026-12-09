@@ -8,6 +8,9 @@
 //   DEMO_HOME=… [DEMO_PORT=48886] DEMO_PLAYWRIGHT=/path/to/playwright-core/index.mjs \
 //   node demo/scroll-check.mjs
 //
+// The plugin reads the history once: on a fresh demo run the script, then
+// `demo/bb.sh plugin reload agents`, then the script again.
+//
 // On 0b0df11c it fails (the entry lands 279 px off in WebKit at 360 and
 // 430 px, and leaves the view in Chromium at 1440 px); it passes since AGT-435.
 
