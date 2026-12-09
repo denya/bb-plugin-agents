@@ -379,3 +379,25 @@ export function pageShift(
   }
   return null;
 }
+
+// ----- a page waits for the list to stop (AGT-435) ----------------------------
+//
+// A page that comes while the list still moves (a finger on the screen, a
+// flick's momentum, a wheel) waits on screen-side: the old page stays until
+// the list stops, and only then the new one goes in with the entries they
+// read put back. Scrolling a moving list fights the motion: iOS runs a
+// flick's momentum in its own process and its position wins over ours, so
+// the list ended tens of pixels off. A stopped list takes the shift exactly.
+
+/** The list counts as stopped this long after its last scroll event. */
+export const PAGE_SETTLE_MS = 120;
+
+/** The list has stopped: no finger on it and no scroll event for PAGE_SETTLE_MS. */
+export function listSettled(lastMove: number, touching: boolean, now: number): boolean {
+  return !touching && now - lastMove >= PAGE_SETTLE_MS;
+}
+
+/** How long until the list counts as stopped, if nothing moves it meanwhile. */
+export function settleIn(lastMove: number, now: number): number {
+  return Math.max(0, PAGE_SETTLE_MS - (now - lastMove));
+}
