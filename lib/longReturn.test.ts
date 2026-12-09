@@ -71,8 +71,8 @@ test("AGT-215: an 8,000-character worker result reaches the asking desk uncut; t
     exchange: { id: x?.id, asker: ASKER, depth: 1, chain: [ASKER, DOER] },
   } as unknown as Task;
   rt.store.require(DOER).tasks.tasks.push(task);
-  const body = `${"A paragraph of the report that matters.\n\n".repeat(200)}THE-END`;
-  expect(body.length).toBeGreaterThan(8_000);
+  const body = `${"A paragraph of the report that matters.\n\n".repeat(500)}THE-END`;
+  expect(body.length).toBeGreaterThan(18_000);
   const onOutcome = (rt as unknown as { onWorkerOutcome: Outcome }).onWorkerOutcome.bind(rt);
   await rt.store.run(DOER, () =>
     onOutcome(DOER, task, {

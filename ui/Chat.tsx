@@ -642,6 +642,7 @@ function WorkResultText({
   const [expanded, setExpanded] = useState(false);
   const [bottom, setBottom] = useState<number>();
   const [prefix, setPrefix] = useState("");
+  const [detailsHidden, setDetailsHidden] = useState(false);
   const id = useId();
   const content = useRef<HTMLDivElement>(null);
   const toggle = useRef<HTMLButtonElement>(null);
@@ -662,6 +663,7 @@ function WorkResultText({
       restore = undefined;
       firstHidden.current = cut?.firstHidden ?? null;
       setBottom(cut?.bottom);
+      setDetailsHidden(!!cut?.firstHidden.closest("[data-result-details]"));
       setPrefix(expanded ? "" : (cut?.paragraph?.text ?? ""));
       if (expanded || !cut) return;
 
@@ -688,6 +690,7 @@ function WorkResultText({
   }, [expanded]);
 
   const folded = bottom !== undefined;
+  const inDetails = folded && detailsHidden;
   const previewHeight = expanded ? undefined : bottom;
   return (
     <>
@@ -709,16 +712,17 @@ function WorkResultText({
         >
           <div ref={content} className="flow-root">
             <RichText slug={slug} text={text} vis={entry.vis} />
+            {/* AGT-447: details show at once; only the whole result past the threshold folds. */}
+            {details ? (
+              <div className="mt-2 border-l border-border pl-2" data-result-details>
+                <RichText slug={slug} text={details} vis={undefined} />
+              </div>
+            ) : null}
           </div>
         </div>
         {prefix ? <span className="sr-only">{prefix}</span> : null}
-        {expanded && details ? (
-          <div className="mt-2 border-l border-border pl-2">
-            <RichText slug={slug} text={details} vis={undefined} />
-          </div>
-        ) : null}
       </div>
-      {folded || details ? (
+      {folded ? (
         <button
           ref={toggle}
           type="button"
@@ -753,13 +757,13 @@ function WorkResultText({
           }}
         >
           <Icon name={expanded ? "ChevronUp" : "ChevronDown"} className="size-4" aria-hidden />
-          {folded
+          {inDetails
             ? expanded
-              ? "Show less"
-              : "Show full result"
-            : expanded
               ? "Hide details"
-              : "Show details"}
+              : "Show details"
+            : expanded
+              ? "Show less"
+              : "Show full result"}
         </button>
       ) : null}
     </>

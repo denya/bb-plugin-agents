@@ -56,9 +56,9 @@ test("AGT-301: separates the answer, technical details, files and incoming-messa
     sources: ["example|1"],
   });
   const oversized = parseEnvelope(
-    `STATUS: done\nReady.\nDETAILS:\n${"Test passed. ".repeat(1_000)}`,
+    `STATUS: done\nReady.\nDETAILS:\n${"Test passed. ".repeat(2_000)}`,
   );
   expect(oversized.text).toBe("Ready.");
-  expect(oversized.details?.length).toBeLessThan(6_200);
+  expect(oversized.details?.length).toBeLessThan(18_200);
   expect(oversized.details).toContain("The rest is in the work");
 });

@@ -326,7 +326,7 @@ export function parseEnvelope(raw: string): WorkerEnvelope {
 /** B-152 (AGT-140): pay, call or write, go somewhere or sign; anything else. */
 export type StepKind = "payment" | "communicate" | "physical" | "other";
 
-export const RESULT_MAX_CHARS = 6_000;
+export const RESULT_MAX_CHARS = 18_000;
 
 /** A visualization marker as the extractor writes it; anything else counts as text. */
 const VIS_MARKER = /^\s*::agents-vis\{id="v_[0-9a-z_]{1,40}"\}\s*$/;

@@ -5,8 +5,8 @@ export type ResultCut = {
   paragraph?: { node: HTMLElement; text: string };
 };
 
-const PREVIEW_LINES = 12;
-const PREVIEW_VIEWPORT_SHARE = 0.55;
+const PREVIEW_LINES = 36;
+const PREVIEW_VIEWPORT_SHARE = 1.65;
 
 function blockChildren(node: Element): HTMLElement[] {
   return Array.from(node.children).filter(
