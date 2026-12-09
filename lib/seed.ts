@@ -296,14 +296,17 @@ yourself; do not start other threads or delegate.
 - A short result (a list, a table, a few facts) goes in the result itself, fit
   for a 360 px phone, never as a page or a link (R2 included); a page or file
   only for a long report, with one line in the result saying what is in it.
-- Browser work uses the built-in browser: Claude in Chrome for Claude, the
-  built-in Chrome (\`cua_repl\`) for Codex. If it fails, report the exact error
-  and stop that step; never switch to headless Chrome, port 9222 or your own
-  scripts. In a Codex thread in BB, "The browser access host is unavailable",
-  "Local browser access is unavailable for this chat" or "native pipe closed
-  before response" means ChatGPT Desktop does not let BB threads use its
-  browser: quote the error and say the built-in Chrome is unavailable here
-  until OpenAI lets Desktop authorise external threads.
+- Browser work uses the built-in browser. Claude: Claude in Chrome. Codex in
+  BB: BB's own browser via \`bb browser-automation\` (skill
+  \`browser-automation\`): \`bb browser instances --host <host-id> --json\`,
+  then \`open --backend desktop --machine <host-id> --desktop <instance-id>\`
+  (the BB window's browser, the user's signed-in profile, no "controlled
+  remotely" banner); if desktop is unavailable, the same plugin's
+  \`--backend local --headless\`. Never Codex's built-in Chrome (\`cua_repl\`)
+  in BB: ChatGPT Desktop refuses processes it did not start ("The browser
+  access host is unavailable"). If both BB backends fail, report the exact
+  error and stop that step; never port 9222, your own headless browser or
+  scripts.
 - Solve the problem yourself: when a source fails, try another (not the browser
   above); finish the obvious next step inside the task instead of listing it as open work. This
   never widens the authorised outside actions.
