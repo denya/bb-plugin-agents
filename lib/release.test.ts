@@ -138,7 +138,9 @@ test("the guard fails closed without a denylist and refuses invalid modes", () =
   expect(run(empty, "--staged").status).toBe(0);
   expect(run(empty, "--nope").status).toBe(2);
   expect(run(empty, "--range").status).toBe(2);
-});
+  // Five Bun launches: under the gate's 9 parallel workers they took over the
+  // default 5 s (v0.9.12 pre-push), so the kill left status null.
+}, 30_000);
 
 test("report file names are refused and public reference documents are allowed", () => {
   // Reports under docs/ (reviews, audits, ensembles, dated notes) are refused by name.
