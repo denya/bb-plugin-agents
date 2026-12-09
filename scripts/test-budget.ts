@@ -35,6 +35,9 @@ const slowFiles: Record<string, number> = {
   "lib/exchange.test.ts": 3,
   "lib/pendingRoutines.test.ts": 5,
   "lib/probes.test.ts": 3,
+  // Five Bun launches of the privacy guard with a fixture HOME: 6.4 s under the gate's
+  // parallel guard, lint and typecheck jobs (AGT-448), 0.5 s alone.
+  "lib/release.test.ts": 9,
   "lib/route-flow.test.ts": 3,
   "lib/routines.test.ts": 7,
   "lib/routines-view.test.ts": 3,
