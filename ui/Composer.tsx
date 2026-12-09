@@ -702,7 +702,7 @@ export function Composer({
               />
             </div>
           </div>
-          <div className="flex min-w-0 items-center gap-0.5 px-2 pb-2 pt-1 sm:gap-1">
+          <div className="flex min-w-0 items-center gap-0.5 px-1.5 pb-2 pt-1 sm:gap-1 sm:px-2">
             <button
               type="button"
               aria-label="Attach files"
@@ -775,7 +775,7 @@ export function Composer({
               <span className="shrink-0 whitespace-nowrap text-[10px] leading-3 sm:text-xs">
                 Front desk<span className="hidden sm:inline">:</span>
               </span>
-              <span className="w-full min-w-0 truncate text-xs sm:w-auto">
+              <span className="w-full min-w-0 truncate text-[11px] sm:w-auto sm:text-xs">
                 {modelName(defaultModel.model) || "BB picks"}
                 {defaultModel.reasoningLevel ? (
                   <span className="hidden sm:inline"> · {defaultModel.reasoningLevel}</span>
