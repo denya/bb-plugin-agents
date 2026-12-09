@@ -8,7 +8,12 @@ set -eu
 sha="$1"
 for v in $(env | sed -n 's/^\(GIT_[A-Z_]*\)=.*/\1/p'); do unset "$v"; done
 root="$(git rev-parse --show-toplevel)"
-tmp="$(mktemp -d "${TMPDIR:-/tmp}/agents-ci-XXXXXX")"
+# Inside the repository's git folder, not the system temp folder: on macOS each Bun
+# launch from $TMPDIR (/var/folders/…) takes about a second, which pushed the
+# subprocess tests past their budget (AGT-448). Git never tracks this folder.
+common="$(cd "$(git -C "$root" rev-parse --git-common-dir)" && pwd)"
+mkdir -p "$common/ci-clean"
+tmp="$(mktemp -d "$common/ci-clean/agents-ci-XXXXXX")"
 cleanup() {
   git -C "$root" worktree remove --force "$tmp/w" >/dev/null 2>&1 || true
   rm -rf "$tmp"
