@@ -41,3 +41,63 @@ export function queuedLabel(n: number): string {
     ? "1 message waits for its current step"
     : `${n} messages wait for its current step`;
 }
+
+export interface StackSummary {
+  /** Work items in the bar. */
+  count: number;
+  /** Messages waiting in all of them together. */
+  queuedTotal: number;
+  /** How many of them have a message waiting. */
+  queuedWorkers: number;
+}
+
+/**
+ * AGT-438: what the collapsed stack shows on its one line. The queue of every
+ * item counts, so a hidden line never hides a waiting message (D-046).
+ */
+export function stackSummary(items: readonly Pick<RunningItem, "queued">[]): StackSummary {
+  let queuedTotal = 0;
+  let queuedWorkers = 0;
+  for (const i of items) {
+    if (i.queued > 0) {
+      queuedTotal += i.queued;
+      queuedWorkers += 1;
+    }
+  }
+  return { count: items.length, queuedTotal, queuedWorkers };
+}
+
+/**
+ * The queue badge's label: one worker reads as `queuedLabel`, several as
+ * "3 messages wait in 2 workers"; "" when nothing waits.
+ */
+export function stackQueuedLabel(s: StackSummary): string {
+  if (s.queuedTotal <= 0) return "";
+  if (s.queuedWorkers <= 1) return queuedLabel(s.queuedTotal);
+  return `${s.queuedTotal} messages wait in ${s.queuedWorkers} workers`;
+}
+
+/**
+ * AGT-438 v2: the one word for how a work is going, the same in the tray and in
+ * the work's line in the chat, on a phone and on a desktop. It comes from the
+ * task's state and the live phase only, never from the live label or detail:
+ * those carry the worker's command, which the chat never shows.
+ */
+export function workStateWord(
+  state: TaskView["state"] | undefined,
+  phase: "working" | "running" | "quiet" | "checking" | "retrying" | undefined,
+): string {
+  if (state === "queued") return "waiting for a slot";
+  if (phase === "quiet" || phase === "checking" || phase === "retrying") return phase;
+  return "working";
+}
+
+/** "working · 3 min", "quiet · 16 min", or "waiting for a slot" (no time while it waits). */
+export function workStateLine(
+  state: TaskView["state"] | undefined,
+  phase: Parameters<typeof workStateWord>[1],
+  time: string,
+): string {
+  const word = workStateWord(state, phase);
+  return state === "queued" || !time ? word : `${word} · ${time}`;
+}

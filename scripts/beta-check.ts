@@ -1,0 +1,84 @@
+// AGT-438: a fix that lived only in a private beta was lost when the release was
+// cut from main (0.9.13 brought the old running bar back). Before a release,
+// every change of the installed beta must be in main.
+//   bun scripts/beta-check.ts [<beta clone>]
+// Without an argument it checks the clone the installed `agents` plugin runs
+// from (bb plugin list). Version-bump commits ("Build/Prepare private beta…")
+// are skipped; scripts/beta-reworked.txt and AGENTS_BETA_DROPPED="<sha> …"
+// name changes that reached main in another form or were dropped on purpose.
+// Exits 1 and lists what main lacks; 0 when nothing is missing or there is no
+// beta clone to check.
+import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+
+import { type Commit, missingFromMain } from "../lib/releaseBetaCheck.ts";
+
+function git(dir: string, args: string[], input?: string): string {
+  const r = spawnSync("git", ["-C", dir, ...args], { encoding: "utf8", input, maxBuffer: 1 << 28 });
+  if (r.status !== 0) throw new Error(`git ${args[0]} in ${dir}: ${r.stderr.trim()}`);
+  return r.stdout;
+}
+
+function commits(dir: string, since: string): Commit[] {
+  const log = git(dir, ["log", "--no-merges", `--since=${since}`, "-p", "--format=commit %H"]);
+  const pids = new Map<string, string>();
+  for (const line of git(dir, ["patch-id", "--stable"], log).split("\n")) {
+    const [pid, sha] = line.split(" ");
+    if (pid && sha) pids.set(sha, pid);
+  }
+  return git(dir, ["log", "--no-merges", `--since=${since}`, "--format=%H%x09%s"])
+    .split("\n")
+    .filter(Boolean)
+    .map((l) => {
+      const [sha = "", subject = ""] = l.split("\t");
+      return { sha, subject, pid: pids.get(sha) ?? "" };
+    });
+}
+
+function installedSource(): string | null {
+  const r = spawnSync("bb", ["plugin", "list"], { encoding: "utf8" });
+  const m = /^agents@\S+[^\n]*\n\s+source: path:(\S+)/m.exec(r.stdout ?? "");
+  return m?.[1] ?? null;
+}
+
+if (import.meta.main) {
+  const dir = process.argv[2] ?? installedSource();
+  const isGit = dir ? spawnSync("git", ["-C", dir, "rev-parse", "--git-dir"]).status === 0 : false;
+  if (!dir || !isGit) {
+    console.log(
+      `beta-check: no beta clone to check (${dir ?? "agents not installed from a path"})`,
+    );
+    process.exit(0);
+  }
+  const main = commits(process.cwd(), "90 days ago");
+  const missing = missingFromMain(
+    commits(dir, "30 days ago"),
+    new Set(main.map((c) => c.pid)),
+    new Set(main.map((c) => c.subject)),
+    [
+      ...(process.env.AGENTS_BETA_DROPPED ?? "").split(/\s+/),
+      ...readFileSync(new URL("./beta-reworked.txt", import.meta.url), "utf8")
+        .split("\n")
+        .filter((l) => !l.startsWith("#"))
+        .map((l) => l.split(" ")[0] ?? ""),
+    ].filter(Boolean),
+  );
+  // A change merged under another commit (squashed, rebased with edits) is in
+  // main when its diff reverses cleanly on main's tree.
+  const inTree = (sha: string) =>
+    spawnSync("git", ["apply", "--check", "-R"], {
+      cwd: process.cwd(),
+      input: git(dir, ["show", "--format=", sha]),
+    }).status === 0;
+  const lacking = missing.filter((c) => !inTree(c.sha));
+  missing.length = 0;
+  missing.push(...lacking);
+  if (missing.length === 0) {
+    console.log(`beta-check: every change of ${dir} is in main`);
+    process.exit(0);
+  }
+  console.error(`beta-check: ${missing.length} change(s) of ${dir} are not in main:`);
+  for (const c of missing) console.error(`  ${c.sha.slice(0, 9)} ${c.subject}`);
+  console.error("Merge them, or name the ones dropped on purpose in AGENTS_BETA_DROPPED.");
+  process.exit(1);
+}

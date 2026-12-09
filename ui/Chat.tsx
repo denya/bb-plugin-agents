@@ -84,7 +84,15 @@ import {
 import { chatLang, groupStacks, type StackItem, stackOpen } from "../lib/peerStack.ts";
 import { settledLabel } from "../lib/questions.ts";
 import { SWIPE_REPLY_PX, swipeAxis, swipeOffset } from "../lib/reply.ts";
-import { queuedLabel, type RunningItem, runningItems } from "../lib/runningBar.ts";
+import {
+  queuedLabel,
+  type RunningItem,
+  runningItems,
+  type StackSummary,
+  stackQueuedLabel,
+  stackSummary,
+  workStateLine,
+} from "../lib/runningBar.ts";
 import { splitResultDetails, withResultDetails } from "../lib/turns.ts";
 import type {
   Avatar as AvatarValue,
@@ -1163,55 +1171,54 @@ function StatusLine({
       </div>
     );
   }
+  // A finished or waiting line; a running one is drawn below on its own.
   const label = entry.askedBy
     ? "question asked"
-    : entry.event === "queued"
-      ? "waiting for a free slot"
-      : entry.event === "started"
-        ? `working${task?.startedAt ? ` · ${elapsed(task.startedAt, now)}` : ""}${
-            task?.queued?.count ? ` · ${queuedLabel(task.queued.count)}` : ""
-          }`
-        : entry.event === "stopped"
-          ? "stopped"
-          : settled
-            ? `${entry.needsType === "approval" ? "approval" : "question"} · ${settledLabel}`
-            : entry.needsType === "approval"
-              ? "approval needed"
-              : "question in the work";
-  // B-146/B-147: why it was restarted, moved to another model or ended.
-  const note = running
-    ? (activity?.detail ?? task?.recoveryNote)
     : entry.event === "stopped"
-      ? entry.text
-      : null;
-  const phaseLabel = running && activity?.label ? activity.label : label;
+      ? "stopped"
+      : settled
+        ? `${entry.needsType === "approval" ? "approval" : "question"} · ${settledLabel}`
+        : entry.needsType === "approval"
+          ? "approval needed"
+          : "question in the work";
+  // B-146/B-147: why it was restarted, moved to another model or ended. A running
+  // work's live detail is left out: it carries the worker's command (AGT-438 v2).
+  const note = running ? task?.recoveryNote : entry.event === "stopped" ? entry.text : null;
   const quiet = running && activity?.phase === "quiet";
-  return (
-    <div
-      className={`my-2 text-xs ${approval ? "text-warning-text" : "text-muted-foreground"}`}
-      data-entry={entry.id}
-    >
-      <div className="flex items-start gap-x-2">
-        {quiet ? (
-          <Icon name="Clock" className="mt-px size-3.5 shrink-0 text-warning-text" />
-        ) : running ? (
-          <Icon name="Spinner" className="mt-px size-3.5 shrink-0 animate-spin" />
-        ) : (
+  const openable = Boolean(entry.thread || task?.threadId);
+  if (running) {
+    // AGT-438 v2: one line, as in the tray: title · state · time · Stop · ›.
+    // The state never comes from the live label (the command); no model here,
+    // the tray and the composer show it.
+    const state = workStateLine(
+      entry.event === "queued" ? "queued" : task?.state,
+      activity?.phase,
+      task?.startedAt ? elapsed(task.startedAt, now) : "",
+    );
+    const queued = task?.queued?.count ? queuedLabel(task.queued.count) : "";
+    return (
+      <div className="my-2 text-xs text-muted-foreground" data-entry={entry.id}>
+        <div className="flex min-h-8 items-center gap-2">
           <Icon
-            name={entry.askedBy ? "MessageSquare" : approval ? "AlertCircle" : "CircleX"}
-            className="mt-px size-3.5 shrink-0"
+            name={quiet || entry.event === "queued" ? "Clock" : "Spinner"}
+            className={`size-3.5 shrink-0 ${quiet || entry.event === "queued" ? "" : "animate-spin"}`}
           />
-        )}
-        {/* B-166: the whole title, wrapped; a phone has no hover to read a cut one. */}
-        <span className="min-w-0 break-words">
-          <span className="font-medium">{entry.title}</span>{" "}
-          <span className={quiet ? "text-warning-text" : undefined}>· {phaseLabel}</span>
-          {entry.model || task?.modelLabel ? (
-            <span> · Worker: {entry.model || task?.modelLabel}</span>
+          <span className="min-w-0 flex-1 truncate font-medium text-foreground" title={entry.title}>
+            {entry.title}
+          </span>
+          <span className="shrink-0 tabular-nums">{state}</span>
+          {queued ? (
+            <span
+              className="inline-flex shrink-0 items-center gap-0.5 tabular-nums"
+              role="img"
+              aria-label={queued}
+              title={queued}
+            >
+              <Icon name="MessageSquare" className="size-3" />
+              {task?.queued?.count}
+            </span>
           ) : null}
-        </span>
-        <span className="ml-auto flex shrink-0 gap-0.5">
-          {running ? (
+          <span className="flex shrink-0 items-center gap-2">
             <button
               type="button"
               // 44 px to the touch, the line's height unchanged (D2).
@@ -1230,13 +1237,46 @@ function StatusLine({
             >
               {stopping ? "stopping…" : "Stop"}
             </button>
+            {openable ? (
+              <button
+                type="button"
+                aria-label={`Open worker: ${entry.title}`}
+                onClick={onOpen}
+                className="flex size-8 items-center justify-center rounded text-foreground hover:bg-state-hover [@media(hover:none)_and_(pointer:coarse)]:-my-1.5 [@media(hover:none)_and_(pointer:coarse)]:size-11"
+              >
+                <Icon name="ChevronRight" className="size-[18px]" />
+              </button>
+            ) : null}
+          </span>
+        </div>
+        {note ? <div className="whitespace-normal break-words pl-[22px]">{note}</div> : null}
+      </div>
+    );
+  }
+  return (
+    <div
+      className={`my-2 text-xs ${approval ? "text-warning-text" : "text-muted-foreground"}`}
+      data-entry={entry.id}
+    >
+      <div className="flex items-start gap-x-2">
+        <Icon
+          name={entry.askedBy ? "MessageSquare" : approval ? "AlertCircle" : "CircleX"}
+          className="mt-px size-3.5 shrink-0"
+        />
+        {/* B-166: the whole title, wrapped; a phone has no hover to read a cut one. */}
+        <span className="min-w-0 break-words">
+          <span className="font-medium">{entry.title}</span> <span>· {label}</span>
+          {entry.model || task?.modelLabel ? (
+            <span> · Worker: {entry.model || task?.modelLabel}</span>
           ) : null}
+        </span>
+        <span className="ml-auto flex shrink-0 gap-0.5">
           {entry.event === "stopped" ? (
             <button type="button" className={btn} onClick={onRetry}>
               Retry
             </button>
           ) : null}
-          {entry.thread || task?.threadId ? (
+          {openable ? (
             <button type="button" className={btn} onClick={onOpen}>
               Open
             </button>
@@ -1253,60 +1293,201 @@ function StatusLine({
 
 // ----- AGT-370: work running now, above the composer --------------------------------------
 
+/**
+ * AGT-438: one line per work item in a tray lighter than the chat: no command
+ * line, nothing yellow (yellow is kept for what waits on the user). Only the
+ * arrow at the end of a line opens the worker; with two or more items the tray
+ * is a stack that the line's body expands and the header collapses.
+ */
 function RunningBar({
   items,
   onOpen,
+  onResize,
   statuses,
   now,
 }: {
   items: readonly RunningItem[];
   onOpen: (i: RunningItem) => void;
+  /** The tray is about to change its height (the chat keeps its place). */
+  onResize?: () => void;
   statuses: Readonly<Record<string, { activity?: LiveStatus }>>;
   now: number;
 }) {
-  // A phone shows at most two lines; the rest is a count (the ⋯ panel lists all).
+  const [expanded, setExpanded] = useState(false);
+  const stacked = items.length > 1;
+  const rest = useRef<HTMLDivElement>(null);
+  // Fewer than two: no stack, and the next one starts collapsed.
+  useEffect(() => {
+    if (!stacked) setExpanded(false);
+  }, [stacked]);
+  const open = stacked && expanded;
+  // Hidden lines stay out of keyboard and screen-reader navigation.
+  useLayoutEffect(() => {
+    if (rest.current) rest.current.inert = !open;
+  }, [open, stacked]);
   if (items.length === 0) return null;
-  const shown = items.slice(0, 2);
-  const more = items.length - shown.length;
+  const [first, ...others] = items;
+  if (!first) return null;
+  const summary = stackSummary(items);
+  const toggle = (next: boolean) => {
+    onResize?.();
+    setExpanded(next);
+  };
+  const row = (i: RunningItem, opts: { top: boolean; stackHead: boolean }) => (
+    <RunningRow
+      key={i.ref}
+      item={i}
+      activity={statuses[i.ref]?.activity}
+      now={now}
+      top={opts.top}
+      stack={opts.stackHead && !open ? summary : null}
+      onExpand={opts.stackHead && !open ? () => toggle(true) : null}
+      onOpen={() => onOpen(i)}
+    />
+  );
   return (
     <section
       aria-label="Working now"
-      className="mx-auto mt-1 flex w-full max-w-3xl flex-col gap-0.5 px-4 text-xs text-muted-foreground md:px-6"
+      className="mx-auto mt-1.5 w-full max-w-3xl px-3 text-xs text-muted-foreground md:px-6"
     >
-      {shown.map((i) => {
-        const activity = statuses[i.ref]?.activity;
-        const quiet = activity?.phase === "quiet";
-        const waiting = i.state === "queued" || quiet;
-        return (
-          <button
-            key={i.ref}
-            type="button"
-            onClick={() => onOpen(i)}
-            className="flex min-w-0 items-start gap-1.5 rounded py-0.5 text-left hover:bg-state-hover [@media(hover:none)_and_(pointer:coarse)]:py-1.5"
+      <div
+        className={`relative transition-[margin] duration-[180ms] ease-out motion-reduce:transition-none ${
+          stacked && !open ? "mb-3" : "mb-0"
+        }`}
+      >
+        {stacked ? (
+          <div
+            aria-hidden="true"
+            className={`transition-opacity duration-[180ms] ease-out motion-reduce:transition-none ${
+              open ? "opacity-0" : "opacity-100"
+            }`}
           >
-            <Icon
-              name={waiting ? "Clock" : "Spinner"}
-              className={`mt-px size-3.5 shrink-0 ${quiet ? "text-warning-text" : waiting ? "" : "animate-spin"}`}
-            />
-            <span className="min-w-0 break-words">
-              <span className="font-medium text-foreground">{i.title}</span>
-              {i.modelLabel ? ` · Worker: ${i.modelLabel}` : ""}
-              {" · "}
-              <span className={quiet ? "text-warning-text" : undefined}>
-                {i.state === "queued"
-                  ? "waiting for a free slot"
-                  : (activity?.label ??
-                    `working${i.startedAt ? ` · ${elapsed(i.startedAt, now)}` : ""}`)}
-              </span>
-              {i.queued > 0 ? (
-                <span className="text-warning-text"> · {queuedLabel(i.queued)}</span>
+            <span className="absolute inset-x-2.5 -bottom-1.5 h-3.5 rounded-b-[14px] border border-t-0 border-border bg-muted/30" />
+            {items.length > 2 ? (
+              <span className="absolute inset-x-5 -bottom-[11px] h-3.5 rounded-b-[14px] border border-t-0 border-border bg-muted/30 opacity-70" />
+            ) : null}
+          </div>
+        ) : null}
+        {/* Opaque under the tint, so the layers under a collapsed stack do not show through. */}
+        <div className="relative rounded-[14px] bg-background">
+          <div className="overflow-hidden rounded-[14px] border border-border bg-muted/50">
+            {open ? (
+              <button
+                type="button"
+                aria-expanded="true"
+                onClick={() => toggle(false)}
+                className="flex h-8 w-full items-center gap-2 border-b border-border px-3 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground hover:bg-state-hover"
+              >
+                <span>{items.length} working</span>
+                <span className="ml-auto flex items-center gap-1">
+                  Collapse
+                  <Icon name="ChevronUp" className="size-3.5" />
+                </span>
+              </button>
+            ) : null}
+            <div className={open ? "max-h-[220px] overflow-y-auto" : undefined}>
+              {row(first, { top: true, stackHead: stacked })}
+              {stacked ? (
+                <div
+                  ref={rest}
+                  className={`grid transition-[grid-template-rows] duration-[180ms] ease-out motion-reduce:transition-none ${
+                    open ? "grid-rows-[1fr]" : "grid-rows-[0fr]"
+                  }`}
+                >
+                  <div className="min-h-0 overflow-hidden">
+                    {others.map((i) => row(i, { top: false, stackHead: false }))}
+                  </div>
+                </div>
               ) : null}
-            </span>
-          </button>
-        );
-      })}
-      {more > 0 ? <span className="pl-5">+{more} more working</span> : null}
+            </div>
+          </div>
+        </div>
+      </div>
     </section>
+  );
+}
+
+function RunningRow({
+  item: i,
+  activity,
+  now,
+  top,
+  stack,
+  onExpand,
+  onOpen,
+}: {
+  item: RunningItem;
+  activity: LiveStatus | undefined;
+  now: number;
+  top: boolean;
+  /** The collapsed stack's summary, shown on its one line. */
+  stack: StackSummary | null;
+  onExpand: (() => void) | null;
+  onOpen: () => void;
+}) {
+  const waiting = i.state === "queued" || activity?.phase === "quiet";
+  const queued = stack ? stack.queuedTotal : i.queued;
+  const queuedText = stack ? stackQueuedLabel(stack) : queuedLabel(i.queued);
+  const body = (
+    <>
+      <Icon
+        name={waiting ? "Clock" : "Spinner"}
+        className={`size-3.5 shrink-0 ${waiting ? "" : "animate-spin"}`}
+      />
+      <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground" title={i.title}>
+        {i.title}
+      </span>
+      {/* AGT-438 v2: under 400 px the model gives way, the state and time stay. */}
+      {i.modelLabel ? (
+        <span className="hidden shrink-0 min-[400px]:inline">{i.modelLabel}</span>
+      ) : null}
+      {stack ? (
+        <span className="h-5 min-w-[22px] shrink-0 rounded-full bg-state-hover px-1.5 text-center text-xs font-semibold leading-5 tabular-nums text-foreground">
+          {stack.count}
+        </span>
+      ) : (
+        <span className="shrink-0 tabular-nums">
+          {workStateLine(i.state, activity?.phase, i.startedAt ? elapsed(i.startedAt, now) : "")}
+        </span>
+      )}
+      {queued > 0 ? (
+        <span
+          className="inline-flex shrink-0 items-center gap-0.5 tabular-nums"
+          role="img"
+          aria-label={queuedText}
+          title={queuedText}
+        >
+          <Icon name="MessageSquare" className="size-3" />
+          {queued}
+        </span>
+      ) : null}
+    </>
+  );
+  const bodyClass = "flex h-full min-w-0 flex-1 items-center gap-2 pr-2 pl-3";
+  return (
+    <div className={`flex h-11 items-center ${top ? "" : "border-t border-border"}`}>
+      {onExpand && stack ? (
+        <button
+          type="button"
+          aria-expanded="false"
+          aria-label={`Expand: ${stack.count} working`}
+          onClick={onExpand}
+          className={`${bodyClass} text-left hover:bg-state-hover`}
+        >
+          {body}
+        </button>
+      ) : (
+        <div className={bodyClass}>{body}</div>
+      )}
+      <button
+        type="button"
+        aria-label={`Open worker: ${i.title}`}
+        onClick={onOpen}
+        className="flex size-11 shrink-0 items-center justify-center border-l border-border text-foreground hover:bg-state-hover"
+      >
+        <Icon name="ChevronRight" className="size-[18px]" />
+      </button>
+    </div>
   );
 }
 
@@ -2001,7 +2182,16 @@ export function AgentChat({
     const members = n?.dataset.entries?.split(" ");
     // A folded stack represents its newest row, even when paging backwards.
     const id = (dir === "older" ? members?.[0] : members?.at(-1)) ?? n?.dataset.entry;
-    if (!n || !id || win?.around === id) return;
+    if (!n || !id) {
+      // AGT-434: a page of hidden events still has a server cursor to page from.
+      const edge = dir === "older" ? rawEntries[0] : rawEntries.at(-1);
+      if (!edge) return;
+      takeView();
+      setTarget(null);
+      setWin({ around: edge.id });
+      return;
+    }
+    if (win?.around === id) return;
     takeView();
     // AGT-436: what they read is measured when the page comes, not now: a
     // flick goes on moving the list while the page loads.
@@ -2447,6 +2637,20 @@ export function AgentChat({
     ro.observe(content);
     return () => ro.disconnect();
   }, [keepHeld]);
+  // AGT-438 (D-050): the running tray grows or shrinks above the composer;
+  // at the end the chat stays at the end through the 180 ms change. Further
+  // up the top of the view does not move, so the read message stays put.
+  const keepEndOnTray = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el || !atBottom.current) return;
+    const until = Date.now() + 260;
+    const step = () => {
+      ownScrollUntil.current = Date.now() + 150;
+      el.scrollTop = el.scrollHeight;
+      if (Date.now() < until) requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+  }, []);
   // Land on the end or on the "N new" line, and note what they read there.
   const landOn = useCallback((el: HTMLElement, where: "end" | "line") => {
     ownScrollUntil.current = Date.now() + 150;
@@ -3600,6 +3804,7 @@ export function AgentChat({
             items={running}
             statuses={liveStatuses}
             now={now}
+            onResize={keepEndOnTray}
             onOpen={(i) => open(i.ref, i.title, i.threadId)}
           />
           <WaitingBar

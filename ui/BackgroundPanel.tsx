@@ -123,11 +123,6 @@ function WorkerRow({
             {time ? ` · ${time}` : ""}
             {live?.tokens != null ? ` · ${tokensWords(live.tokens)}` : ""}
           </span>
-          {live?.step ? (
-            <span className="block break-all font-mono text-[11px] leading-snug text-muted-foreground">
-              {live.step}
-            </span>
-          ) : null}
           {item.question ? (
             <span className="mt-1 block whitespace-pre-wrap break-words rounded-md border-l-2 border-warning bg-state-hover/60 px-2 py-1 text-xs leading-snug">
               {item.question}
