@@ -129,14 +129,9 @@ test("authorised is additive: the brief and the worker rules say so (P0, 02.12)"
     "a message to a real person, money, the user's private data made public, a destructive delete",
   );
   expect(rules).not.toContain("only those listed as authorised");
-});
-
-// AGT-439: ChatGPT Desktop rejects browser access from processes it did not
-// start (dynamic_app_tools_peer_rejected reason=untrusted-process-ancestry), so
-// built-in Chrome fails in BB Codex threads. Workers quote the error and never
-// fall back to another browser path silently.
-test("worker rules quote built-in Chrome errors and forbid a browser fallback", () => {
-  const rules = WORKER_RULES.replace(/\s+/g, " ");
+  // AGT-439: ChatGPT Desktop rejects browser access from processes it did not
+  // start (untrusted-process-ancestry), so built-in Chrome fails in BB Codex
+  // threads. Workers quote the error and never fall back to another browser.
   for (const error of [
     "The browser access host is unavailable",
     "Local browser access is unavailable for this chat",
