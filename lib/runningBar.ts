@@ -76,3 +76,28 @@ export function stackQueuedLabel(s: StackSummary): string {
   if (s.queuedWorkers <= 1) return queuedLabel(s.queuedTotal);
   return `${s.queuedTotal} messages wait in ${s.queuedWorkers} workers`;
 }
+
+/**
+ * AGT-438 v2: the one word for how a work is going, the same in the tray and in
+ * the work's line in the chat, on a phone and on a desktop. It comes from the
+ * task's state and the live phase only, never from the live label or detail:
+ * those carry the worker's command, which the chat never shows.
+ */
+export function workStateWord(
+  state: TaskView["state"] | undefined,
+  phase: "working" | "running" | "quiet" | "checking" | "retrying" | undefined,
+): string {
+  if (state === "queued") return "waiting for a slot";
+  if (phase === "quiet" || phase === "checking" || phase === "retrying") return phase;
+  return "working";
+}
+
+/** "working · 3 min", "quiet · 16 min", or "waiting for a slot" (no time while it waits). */
+export function workStateLine(
+  state: TaskView["state"] | undefined,
+  phase: Parameters<typeof workStateWord>[1],
+  time: string,
+): string {
+  const word = workStateWord(state, phase);
+  return state === "queued" || !time ? word : `${word} · ${time}`;
+}

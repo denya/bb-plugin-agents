@@ -17,6 +17,8 @@ prev=$(git describe --tags --abbrev=0 2>/dev/null || true)
 # The release commit is fixed now: what is checked and built is what is tagged,
 # never a later HEAD of main or another worker's commit (v0.2.93, 01.12).
 sha=$(git rev-parse HEAD)
+# AGT-438: nothing of the installed private beta may be missing from main.
+bun scripts/beta-check.ts || { echo "the installed beta has changes main lacks; nothing tagged" >&2; exit 1; }
 bun run check
 bun run build
 [ "$(git rev-parse HEAD)" = "$sha" ] || { echo "HEAD moved during the build; nothing tagged" >&2; exit 1; }

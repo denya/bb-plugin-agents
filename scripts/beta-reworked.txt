@@ -1,0 +1,4 @@
+# Beta commits whose change reached main in another form (scripts/beta-check.ts).
+# <sha> <why>
+126242f AGT-244 short confirmations: reworked into main by AGT-433 (c70828b0)
+022975f AGT-244 owner continuations: reworked into main by AGT-433 (c70828b0)
