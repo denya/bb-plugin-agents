@@ -22,6 +22,7 @@ import {
   useId,
   useLayoutEffect,
   useMemo,
+  useReducer,
   useRef,
   useState,
 } from "react";
@@ -52,6 +53,7 @@ import {
   type ListGeometry,
   landing,
   landingWhileHeld,
+  listSettled,
   OWN_SCROLL_INPUTS,
   ownScrollEvent,
   PAGE_ANCHORS,
@@ -62,6 +64,7 @@ import {
   pressHeld,
   scrollsByInput,
   sendFollows,
+  settleIn,
   wasAtBottomBefore,
 } from "../lib/chatScroll.ts";
 import { shownLevel } from "../lib/handoffPlan.ts";
@@ -1588,11 +1591,6 @@ function entryOffset(el: HTMLElement, id: string): number | null {
 /** AGT-436: a page asked for at an edge that has not come by then is given up. */
 const PAGE_WAIT_MS = 15_000;
 
-/** A touch screen: a flick's momentum there runs on after the finger lifts. */
-function coarsePointer(): boolean {
-  return typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches;
-}
-
 export function AgentChat({
   slug,
   agentName,
@@ -1618,6 +1616,10 @@ export function AgentChat({
   // it was asked for, and the entries in view noted in the render that brings
   // it (lib/chatScroll.ts pageShift). It alone moves the list for that page.
   const pageKeep = useRef<{ around: string; at: number; snap: PageAnchor[] | null } | null>(null);
+  // Set while our jump scrolls (lib/chatScroll.ts JUMP_SETTLE_MS): an entry
+  // arriving meanwhile must not pull the list back to the newest one, and its
+  // scroll events load no page.
+  const jumpUntil = useRef(0);
   const chat = useChat(slug, win ?? {});
   /** AGT-54: the reader is above the end of the newest page (kept by the scroll handler). */
   const readingUp = useRef(false);
@@ -1627,9 +1629,25 @@ export function AgentChat({
   // reading position survives. Only between windows: "Jump to latest" keeps
   // its own landing rules, which start from an empty list.
   const held = useRef<{ slug: string; data: NonNullable<typeof chat.data> } | null>(null);
-  if (chat.data) held.current = { slug, data: chat.data };
-  const chatData =
-    chat.data ?? (win && held.current?.slug === slug ? held.current.data : undefined);
+  // AGT-435: when the list last moved, and whether a finger is on it. A page
+  // loaded at an edge that comes while the list moves waits, the old page on
+  // screen, until it stops (lib/chatScroll.ts listSettled).
+  const lastMove = useRef(0);
+  const touching = useRef(false);
+  const [, settled] = useReducer((n: number) => n + 1, 0);
+  const pageWaits =
+    !!chat.data &&
+    !!pageKeep.current &&
+    !pageKeep.current.snap &&
+    win?.around === pageKeep.current.around &&
+    held.current?.slug === slug &&
+    // Never past the give-up: a finger that never lifts lets it in then.
+    Date.now() - pageKeep.current.at < PAGE_WAIT_MS &&
+    !listSettled(lastMove.current, touching.current, Date.now());
+  if (chat.data && !pageWaits) held.current = { slug, data: chat.data };
+  const chatData = pageWaits
+    ? held.current?.data
+    : (chat.data ?? (win && held.current?.slug === slug ? held.current.data : undefined));
   const chatLoading = !chatData && chat.isLoading;
   const tasks = useTasks(slug);
   const rpc = useRpc<typeof rpcContract>();
@@ -1717,6 +1735,9 @@ export function AgentChat({
       }
       if (!el) return false;
       takeView();
+      // AGT-435: a smooth jump is ours until it settles: its scroll events
+      // load no page midway.
+      if (smooth) jumpUntil.current = Date.now() + JUMP_SETTLE_MS;
       el.scrollIntoView({ block: "center", behavior: smooth ? "smooth" : "auto" });
       if (!flash) return true;
       const ring = ["ring-2", "ring-brand/60", "ring-offset-4", "ring-offset-background"];
@@ -2037,9 +2058,6 @@ export function AgentChat({
     const frame = requestAnimationFrame(updateJump);
     return () => cancelAnimationFrame(frame);
   });
-  // Set while our jump scrolls (lib/chatScroll.ts JUMP_SETTLE_MS): an entry
-  // arriving meanwhile must not pull the list back to the newest one.
-  const jumpUntil = useRef(0);
   const toUnread = () => {
     const el = scrollRef.current;
     const t = jumpTarget();
@@ -2101,7 +2119,8 @@ export function AgentChat({
   {
     const k = pageKeep.current;
     const el = scrollRef.current;
-    if (k && !k.snap && el && chat.data && win?.around === k.around) k.snap = measurePage(el);
+    if (k && !k.snap && el && chat.data && !pageWaits && win?.around === k.around)
+      k.snap = measurePage(el);
   }
   // The reading position (B-045, 2026-11-30): what sits at the list's top
   // edge and its distance from the list's top, measured on every scroll.
@@ -2167,6 +2186,7 @@ export function AgentChat({
     reading.current = measureReading(el);
     const dy = el.scrollTop - lastTop.current;
     lastTop.current = el.scrollTop;
+    if (dy) lastMove.current = Date.now();
     setToEnd(showToEnd(el, !!win));
     // A scroll of theirs that sent no input we listen for (find in page, focus
     // moving into the list): the sizes did not change, the position did.
@@ -2186,6 +2206,7 @@ export function AgentChat({
       busy:
         chat.isFetching ||
         !!target ||
+        pageWaits ||
         (!!pageKeep.current && Date.now() - pageKeep.current.at < PAGE_WAIT_MS),
       ownScroll: own && !jumping(jumpUntil.current, Date.now()),
       dy,
@@ -2201,24 +2222,34 @@ export function AgentChat({
         setNewBelow(null);
     }
   };
-  // AGT-436: the page loaded at an edge is on the page: the entries they read
-  // go back where they were in this same commit, before the frame is
-  // painted, so nothing in between moves the list. On a touch screen the
-  // list stops scrolling for a frame first: iOS runs a flick's momentum on
-  // in its own process and writes it over any scroll set meanwhile, which
-  // left the list at the top of the new page, on its oldest entry.
+  // AGT-435: the page came while the list moves: look again once it may
+  // have stopped. Each scroll event pushes the moment on.
+  useEffect(() => {
+    // A finger on the list: its lifting looks again (below).
+    if (!pageWaits || touching.current) return;
+    const t = setTimeout(settled, settleIn(lastMove.current, Date.now()) + 16);
+    return () => clearTimeout(t);
+  });
+  // AGT-436: the page loaded at an edge is on the page, the list stopped
+  // (AGT-435): the entries they read go back where they were in this same
+  // commit, before the frame is painted, so nothing in between moves the
+  // list. A moving list is never shifted: iOS runs a flick's momentum on in
+  // its own process and its position wins over ours.
   useLayoutEffect(() => {
     const k = pageKeep.current;
     const el = scrollRef.current;
     if (!k) return;
-    // Another navigation took the view, or the page never came.
-    if (win?.around !== k.around || Date.now() - k.at > PAGE_WAIT_MS) {
+    // Another navigation took the view, or the page never came. A page that
+    // came and waits for the list to stop is never given up.
+    if (win?.around !== k.around || (!chat.data && Date.now() - k.at > PAGE_WAIT_MS)) {
       pageKeep.current = null;
       return;
     }
     if (!k.snap || !el) return;
     pageKeep.current = null;
-    const touch = coarsePointer();
+    // A guard for a list that only looked stopped: on a touch screen it takes
+    // no scroll for this frame, so momentum cannot write over the shift.
+    const touch = typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches;
     if (touch) el.style.overflowY = "hidden";
     const found = pageShift(k.snap, (id) => entryOffset(el, id));
     if (!found)
@@ -2237,6 +2268,22 @@ export function AgentChat({
     reading.current = measureReading(el);
     lastTop.current = el.scrollTop;
   });
+  // A finger lifts anywhere (the entry under it may have left the page): the
+  // list may stop now; a page that waits looks again.
+  useEffect(() => {
+    const up = (e: WindowEventMap["touchend"]) => {
+      if (e.touches.length || !touching.current) return;
+      touching.current = false;
+      lastMove.current = Date.now();
+      settled();
+    };
+    window.addEventListener("touchend", up, { passive: true });
+    window.addEventListener("touchcancel", up, { passive: true });
+    return () => {
+      window.removeEventListener("touchend", up);
+      window.removeEventListener("touchcancel", up);
+    };
+  }, []);
   const hasLine = !!divider;
   // Keep what they see in place when an entry arrives and they are not at the
   // end. Where the browser anchors the scroll itself this is a no-op.
@@ -3334,6 +3381,9 @@ export function AgentChat({
               ref={scrollRef}
               data-agents-chat-list
               onScroll={onListScroll}
+              onTouchStart={() => {
+                touching.current = true;
+              }}
               className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden"
             >
               <div className="mx-auto w-full min-w-0 max-w-3xl px-4 py-4 md:px-6">
