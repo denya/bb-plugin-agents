@@ -2,6 +2,8 @@
 // only from the Routines panel, then enable/disable from the CLI too.
 
 import { describe, expect, test } from "bun:test";
+import { defineCli } from "@get-bb/plugin-sdk";
+import { moreCommands } from "./cliMore.ts";
 import { fakeRuntime, startTurn, testSettings } from "./fakes.ts";
 import { newClientKey } from "./ids.ts";
 import { MINUTE } from "./routine-time.ts";
@@ -16,12 +18,13 @@ import {
   saveRoutine,
   settleRun,
   sweepRoutines,
+  updateRoutine,
 } from "./routines.ts";
 import { parseRoutinesFile } from "./routines-file.ts";
 import { importItems, importRoutines } from "./routines-import.ts";
 import { panelRoutineDo } from "./routines-view.ts";
 import type { Runtime } from "./runtime.ts";
-import type { UserEntry } from "./types.ts";
+import type { Task, UserEntry } from "./types.ts";
 
 const NOW = Date.parse("2026-11-29T12:00:00Z");
 
@@ -267,5 +270,74 @@ describe("all-agents budget", () => {
     expect(allRunsLimit(rt)).toBe(10);
     rt.settings = { ...rt.settings, routineRunsPerDay: 60 };
     expect(allRunsLimit(rt)).toBe(60);
+  });
+});
+
+describe("AGT-449: routine update from the CLI", () => {
+  const BRIEF = "Run the morning skill by its scheduled run contract.";
+  async function world(turn: "user" | "wake", routineRun = false) {
+    const f = await setup();
+    await userTurn(f.rt);
+    const saved = await saveRoutine(f.rt, "s", daily, NOW);
+    if (!("id" in saved)) throw new Error("expected a save");
+    const asked = f.rt.store
+      .view("s")
+      .filter((e) => e.kind === "user")
+      .at(-1) as UserEntry;
+    f.rt.store.require("s").tasks.tasks.push({
+      ref: "t_upd001",
+      title: "Rewrite",
+      state: "running",
+      threadId: "thr_wk1",
+      authorised: [],
+      brief: "Rewrite the routine.",
+      turn: turn === "user" ? asked.id : "wake:t_old001:1",
+      ...(routineRun ? { routine: { id: saved.id } } : {}),
+    } as unknown as Task);
+    startTurn(f.rt.store.require("s").agent.frontDesk, null);
+    const needAgent = (slug: string) => {
+      if (!f.rt.store.get(slug)) throw new Error(`No agent "${slug}".`);
+      return slug;
+    };
+    const cli = defineCli({
+      name: "agents",
+      summary: "t",
+      commands: moreCommands(f.rt, needAgent),
+    });
+    const run = (argv: string[], threadId?: string) =>
+      cli.run(["routine", "update", "s", daily.title, ...argv, "--json"], {
+        signal: new AbortController().signal,
+        ...(threadId ? { threadId } : {}),
+      });
+    return { ...f, id: saved.id, run };
+  }
+
+  test("the user's worker patches the brief and logs the quote; a routine run's thread and work from a wake are refused", async () => {
+    const ok = await world("user");
+    const out = await ok.run(["--brief", BRIEF], "thr_wk1");
+    expect(out.exitCode, out.stdout ?? out.stderr).toBe(0);
+    const r = ok.rt.store.require("s").routines.routines[0];
+    expect(r?.action.brief).toBe(BRIEF);
+    expect(r?.label).toBe(daily.label);
+    expect(JSON.parse(out.stdout ?? "{}")).toMatchObject({ changed: ["brief"], rev: 2 });
+    const run = await world("user", true);
+    expect((await run.run(["--brief", BRIEF], "thr_wk1")).exitCode).not.toBe(0);
+    const woke = await world("wake");
+    expect((await woke.run(["--brief", BRIEF], "thr_wk1")).exitCode).not.toBe(0);
+    expect(woke.rt.store.require("s").routines.routines[0]?.action.brief).toBe(daily.brief);
+  });
+
+  test("--user-words from work begun in a wake, the terminal and an unapproved routine", async () => {
+    const woke = await world("wake");
+    const words = await woke.run(["--brief", BRIEF, "--user-words", "включи"], "thr_wk1");
+    expect(words.exitCode).not.toBe(0); // under 20 characters
+    const term = await woke.run(["--brief", BRIEF]);
+    expect(term.exitCode, term.stdout ?? term.stderr).toBe(0);
+    const { rt } = await setup();
+    await addRoutine(rt, "s", daily, NOW);
+    const id = rt.store.require("s").routines.routines[0]?.id as string;
+    await expect(updateRoutine(rt, "s", id, { brief: BRIEF }, { via: "cli" }, NOW)).rejects.toThrow(
+      /never turned on/,
+    );
   });
 });

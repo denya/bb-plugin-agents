@@ -51,7 +51,7 @@ import {
   reaskRefusal,
   step,
 } from "./requestLife.ts";
-import { delegatedSave } from "./routines.ts";
+import { delegatedSave, routineSayOfWake } from "./routines.ts";
 import { expandPath, isSandbox, type Runtime } from "./runtime.ts";
 import { scrub } from "./scrub.ts";
 import { fence } from "./seed.ts";
@@ -647,6 +647,12 @@ export function exchangeRefusal(
     case "agents_routine_do":
       // AGT-205: a change the user left to the agent goes from here too.
       if (tool === "agents_routine_save" && delegatedSave(rt, slug, args)) return null;
+      // AGT-449 (D-068): the wake of the agent's own work the user asked for.
+      if (
+        (tool === "agents_routine_save" ? typeof args.id === "string" : args.action === "resume") &&
+        routineSayOfWake(rt, slug) !== null
+      )
+        return null;
       // Lead 02.12 (P0): the user's approval relayed by a delegate or quoted
       // word for word is their say; the owner applies it without asking again.
       if (delegate || userSourceOfTurn(rt, slug) || superDelegateOfTurn(rt, slug)) return null;

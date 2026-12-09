@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
 import { readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { markReadOthers, markTainted } from "./ask.ts";
 import { fakeRuntime, startTurn, testSettings } from "./fakes.ts";
 import { newClientKey } from "./ids.ts";
 import { MINUTE } from "./routine-time.ts";
 import {
+  blockedReason,
   decideEdit,
   fireRoutine,
   listRoutines,
@@ -12,6 +14,7 @@ import {
   routineDo,
   routineRefusal,
   saveRoutine,
+  scopeHashOf,
   settleRun,
   sweepRoutines,
 } from "./routines.ts";
@@ -20,7 +23,7 @@ import { nextToStart, type Runtime } from "./runtime.ts";
 import { emptyFrontDesk, newAgentJson, Store } from "./store.ts";
 import { dismissNeeds } from "./tasks.ts";
 import { parseEnvelope } from "./turns.ts";
-import type { Task, UserEntry } from "./types.ts";
+import type { Routine, Task, UserEntry } from "./types.ts";
 import { waitingOnUser } from "./waiting.ts";
 
 const NOW = Date.parse("2026-11-29T12:00:00Z");
@@ -926,5 +929,185 @@ describe("AGT-205: a routine the user left to the agent", () => {
     await userTurn(rt, "s", "больше не трогай её без меня");
     await saveRoutine(rt, "s", { id: r.id, ...weekly, delegate: "none" }, NOW);
     expect(rt.store.require("s").routines.routines[0]?.delegated).toBeUndefined();
+  });
+});
+
+describe("AGT-449: an agent rewrites its own routine on the user's word", () => {
+  /** A saved routine with settings a text change must keep, and work the user's message started. */
+  async function owned(opts: { turn?: string | null; tellTurn?: string | null } = {}) {
+    const f = await setup();
+    const asked = await userTurn(f.rt, "s", "перепиши текст рутины Почта по новому скиллу");
+    const saved = await saveRoutine(f.rt, "s", weekly, NOW);
+    if (!("id" in saved)) throw new Error("expected a save");
+    const r = f.rt.store.require("s").routines.routines[0] as Routine;
+    Object.assign(r.action, { model: "w", report: "always", wake: false, computer: true });
+    r.scopeHash = scopeHashOf(r);
+    const task = {
+      ref: "t_work01",
+      title: "Rewrite the routine",
+      state: "done",
+      threadId: "thr_w9",
+      authorised: [],
+      brief: "Prepare the new brief.",
+      turn: opts.turn === undefined ? asked.id : opts.turn,
+      ...(opts.tellTurn !== undefined ? { tellTurn: opts.tellTurn } : {}),
+    } as unknown as Task;
+    f.rt.store.require("s").tasks.tasks.push(task);
+    startTurn(f.rt.store.require("s").agent.frontDesk, "wake:t_work01:1");
+    return { ...f, r, asked, before: JSON.parse(JSON.stringify(r)) as Routine };
+  }
+  const NEW_BRIEF = "Run the mail skill by its scheduled run contract.";
+
+  test("the wake of work the user asked for saves the brief; only brief, rev, updatedAt and scopeHash change", async () => {
+    const { rt, r, before } = await owned();
+    markReadOthers(rt, "s"); // the desk read the worker's result to take the text
+    const out = await saveRoutine(rt, "s", { id: r.id, brief: NEW_BRIEF }, NOW + MINUTE);
+    expect(out).toMatchObject({ state: "on", changed: ["brief"] });
+    const after = rt.store.require("s").routines.routines[0] as Routine;
+    const { action, rev, updatedAt, scopeHash, ...rest } = after;
+    const { action: a0, rev: r0, updatedAt: u0, scopeHash: s0, ...rest0 } = before;
+    expect(rest).toEqual(rest0);
+    expect(action).toEqual({ ...a0, brief: NEW_BRIEF });
+    expect(Object.keys(action)).toEqual(Object.keys(a0));
+    expect(rev).toBe(r0 + 1);
+    expect(blockedReason(rt, "s", after)).toBeNull();
+    expect(after.pendingEdit ?? null).toBeNull();
+  });
+
+  test("a tell from the user's newer message counts; a tell from a wake does not", async () => {
+    const later = await owned({ turn: "wake:t_old001:1" });
+    const told = await userTurn(later.rt, "s", "и обнови ещё раз");
+    later.rt.store.require("s").tasks.tasks[0]!.tellTurn = told.id;
+    startTurn(later.rt.store.require("s").agent.frontDesk, "wake:t_work01:2");
+    expect(
+      await saveRoutine(later.rt, "s", { id: later.r.id, brief: NEW_BRIEF }, NOW),
+    ).toMatchObject({
+      state: "on",
+    });
+    const cleared = await owned({ tellTurn: null });
+    expect(
+      await saveRoutine(cleared.rt, "s", { id: cleared.r.id, brief: NEW_BRIEF }, NOW),
+    ).toMatchObject({ state: "proposed" });
+    expect(cleared.rt.store.require("s").routines.routines[0]?.action.brief).toBe(weekly.brief);
+  });
+
+  test("a paused routine stays paused after a change; resume and only resume passes in that wake", async () => {
+    const { rt, r } = await owned();
+    r.paused = "failures";
+    r.pausedNote = "three failures";
+    const out = await saveRoutine(rt, "s", { id: r.id, brief: NEW_BRIEF }, NOW);
+    expect(out).toMatchObject({ paused: "failures" });
+    expect(rt.store.require("s").routines.routines[0]?.paused).toBe("failures");
+    await expect(routineDo(rt, "s", { id: r.id, action: "delete" }, NOW)).rejects.toThrow(
+      /Only the user/,
+    );
+    await routineDo(rt, "s", { id: r.id, action: "resume" }, NOW);
+    expect(rt.store.require("s").routines.routines[0]?.paused).toBeNull();
+  });
+
+  test("userWords: one message of the user's proves a wake of other work; two hits or short words do not", async () => {
+    const { rt, r } = await owned({ turn: "wake:t_old001:1" });
+    const short = await saveRoutine(
+      rt,
+      "s",
+      { id: r.id, brief: NEW_BRIEF, userWords: "рутины" },
+      NOW,
+    );
+    expect(short).toMatchObject({ state: "proposed" });
+    const ok = await saveRoutine(
+      rt,
+      "s",
+      { id: r.id, brief: NEW_BRIEF, userWords: "перепиши текст рутины Почта" },
+      NOW,
+    );
+    expect(ok).toMatchObject({ state: "on", changed: ["brief"] });
+    await userTurn(rt, "s", "перепиши текст рутины Почта ещё раз");
+    startTurn(rt.store.require("s").agent.frontDesk, "wake:t_work01:3");
+    const twice = await saveRoutine(
+      rt,
+      "s",
+      { id: r.id, brief: "x two", userWords: "перепиши текст рутины Почта" },
+      NOW,
+    );
+    expect(twice).toMatchObject({ state: "proposed" });
+  });
+
+  test("negatives: an old message, a tainted turn, a routine's wake, the send list, a new routine", async () => {
+    const old = await owned();
+    const late = Date.parse(old.asked.ts) + 25 * 60 * MINUTE;
+    expect(await saveRoutine(old.rt, "s", { id: old.r.id, brief: NEW_BRIEF }, late)).toMatchObject({
+      state: "proposed",
+    });
+    const peek = await owned();
+    markTainted(peek.rt, "s");
+    expect(await saveRoutine(peek.rt, "s", { id: peek.r.id, brief: NEW_BRIEF }, NOW)).toMatchObject(
+      { state: "proposed" },
+    );
+    const run = await owned();
+    (run.rt.store.require("s").tasks.tasks[0] as Task).routine = {
+      id: run.r.id,
+    } as Task["routine"];
+    expect(routineRefusal(run.rt, "s", "agents_routine_save", { id: run.r.id })).toMatch(
+      /scheduled routine run/,
+    );
+    const w = await owned();
+    await expect(
+      saveRoutine(w.rt, "s", { id: w.r.id, threadSendTargets: ["thr_abc"] }, NOW),
+    ).rejects.toThrow(/write into/);
+    await expect(saveRoutine(w.rt, "s", { ...weekly, title: "Другая" }, NOW)).rejects.toThrow(
+      /Only the user/,
+    );
+    expect(w.rt.store.require("s").routines.routines).toHaveLength(1);
+  });
+
+  test("a patch in the user's turn keeps an interval's next run; null clears the model", async () => {
+    const { rt } = await setup();
+    await userTurn(rt);
+    const saved = await saveRoutine(
+      rt,
+      "s",
+      {
+        ...weekly,
+        label: "каждые 4 часа",
+        when: { type: "interval", everyMinutes: 240 },
+      },
+      NOW,
+    );
+    if (!("id" in saved)) throw new Error("expected a save");
+    const saved0 = rt.store.require("s").routines.routines[0] as Routine;
+    saved0.action.model = "w";
+    saved0.scopeHash = scopeHashOf(saved0);
+    const next = saved0.nextRunAt;
+    await saveRoutine(rt, "s", { id: saved.id, brief: NEW_BRIEF, model: null }, NOW + 60 * MINUTE);
+    const r = rt.store.require("s").routines.routines[0];
+    expect(r?.nextRunAt).toBe(next);
+    expect(r?.action.model).toBeUndefined();
+    expect(r?.action.brief).toBe(NEW_BRIEF);
+  });
+
+  test("Apply of a partial proposal keeps the settings; a direct save settles the card", async () => {
+    const { rt, r } = await owned({ turn: "wake:t_old001:1" });
+    const p = await saveRoutine(rt, "s", { id: r.id, brief: "proposed text" }, NOW);
+    expect(p).toMatchObject({ state: "proposed" });
+    const at = rt.store.require("s").routines.routines[0]?.pendingEdit?.proposedAt as string;
+    expect(
+      await rt.store.run("s", () => decideEdit(rt, "s", { id: r.id, at, apply: true }, NOW)),
+    ).toEqual({ ok: true, text: "Applied." });
+    const after = rt.store.require("s").routines.routines[0];
+    expect(after?.action).toMatchObject({
+      brief: "proposed text",
+      model: "w",
+      computer: true,
+      report: "always",
+      wake: false,
+    });
+    await saveRoutine(rt, "s", { id: r.id, brief: "again proposed" }, NOW);
+    await userTurn(rt, "s", "сохрани как есть");
+    await saveRoutine(rt, "s", { id: r.id, brief: NEW_BRIEF }, NOW);
+    const live = rt.store
+      .view("s")
+      .filter((e) => e.kind === "notice" && e.action === "routine-edit" && !e.settled);
+    expect(live).toHaveLength(0);
+    expect(rt.store.require("s").routines.routines[0]?.pendingEdit ?? null).toBeNull();
   });
 });

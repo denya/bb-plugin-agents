@@ -19,7 +19,8 @@ import { testPlan } from "./test-area.ts";
 // AGT-433 consolidated redundant test files and added targeted review/probe/routing regressions.
 // One covers the AGT-447 fold threshold; four the AGT-448 compact result card and
 // its wake line; two its retelling guard and the note refusal in a wake.
-const TEST_CEILING = 1641;
+// AGT-449: nine cover routine changes from a wake, patch saves and `routine update`.
+const TEST_CEILING = 1650;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

@@ -960,7 +960,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     name: "agents_task_start",
     mutates: true,
     description:
-      "Start background work for the user in a new worker thread. Returns { ref, state, note? }. The plugin shows the result to the user; you do not. Not for changing a routine: save that yourself with agents_routine_save.",
+      "Start background work for the user in a new worker thread. Returns { ref, state, note? }. The plugin shows the result to the user; you do not. A routine change the user asked for: save it yourself with agents_routine_save, or start work that saves it with `bb agents routine update` (or that prepares the text, which you then save in its wake).",
     labels: ["Starting work", "Started work"],
     parameters: z.object({
       title: z.string().min(1).max(80).describe("Shown to the user, in their language"),
@@ -1603,7 +1603,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     name: "agents_routine_save",
     mutates: true,
     description:
-      "Create a routine (work this agent runs by itself: on a schedule, when fired from the command line, or when a bound thread fails), or change one when id is given; with `agent`, another agent's routine (e.g. the user asks you to fix two agents' routines so they do not clash: do it yourself, never send the user to each agent). Only on the user's own message or their approval relayed to you by another agent (their words quoted, or their delegate), except a change the user left to you with `delegate` (then also from a wake or a routine turn). Runs read and draft only. Returns { id, next: three run times, timezone, note? } or { needsConfirmation, preview }. Load the agent-routines skill first.",
+      "Create a routine (work this agent runs by itself: on a schedule, when fired from the command line, or when a bound thread fails), or change one when id is given; with `agent`, another agent's routine (e.g. the user asks you to fix two agents' routines so they do not clash: do it yourself, never send the user to each agent). Only on the user's own message or their approval relayed to you by another agent (their words quoted, or their delegate), except a change the user left to you with `delegate` (then also from a wake or a routine turn). Your own existing routine also changes in the wake of work the user's own message asked for (no second question), or in a wake with `userWords` quoting their message. With id, only the fields you give change; the rest (schedule, model, browser, report, wake, pause) stays as saved. Runs read and draft only. Returns { id, next: three run times, timezone, changed?, paused?, note? } or { needsConfirmation, preview }. Load the agent-routines skill first.",
     labels: ["Saving a routine", "Saved a routine"],
     outsideQueue: true,
     parameters: z.object({
@@ -1615,18 +1615,29 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
           "Another agent's name or slug, to act on ITS routines (left out: yours). Changing them needs the user's own message or their approval relayed to you; then no second prompt",
         ),
       id: z.string().max(20).optional().describe("The routine to change; leave out to create"),
-      title: z.string().min(1).max(80).describe("Shown to the user, in their language"),
+      title: z
+        .string()
+        .min(1)
+        .max(80)
+        .optional()
+        .describe("Shown to the user, in their language. Needed to create"),
       label: z
         .string()
         .min(1)
         .max(120)
-        .describe('The schedule in the user\'s words: "every Sunday at 9:00"'),
-      when,
+        .optional()
+        .describe(
+          'The schedule in the user\'s words: "every Sunday at 9:00". Needed to create and with a new `when`',
+        ),
+      when: when.optional().describe("Needed to create; left out with id, the schedule stays"),
       brief: z
         .string()
         .min(1)
         .max(4000)
-        .describe("What each run does: goal, sources, what counts as worth reporting"),
+        .optional()
+        .describe(
+          "What each run does: goal, sources, what counts as worth reporting. Needed to create",
+        ),
       kind: z.enum(["text", "architecture", "judge", "ui", "other"]).optional(),
       where: z
         .discriminatedUnion("mode", [
@@ -1635,9 +1646,9 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         ])
         .optional()
         .describe("scratch (default), or read a folder bound to this agent"),
-      provider: z.string().optional(),
-      model: z.string().optional(),
-      reasoning: z.string().min(1).max(20).optional(),
+      provider: z.string().nullable().optional().describe("null clears the saved one"),
+      model: z.string().nullable().optional().describe("null clears the saved one"),
+      reasoning: z.string().min(1).max(20).nullable().optional(),
       report: z
         .enum(["when-something", "always"])
         .optional()
@@ -1673,9 +1684,18 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
           "Only in the user's own message, when the user leaves the choice to you («pick the schedule yourself», «tune it as you see fit»): schedule, all, or none to take it back. Later changes inside it need no new message.",
         ),
       probe: probeSchema,
+      userWords: z
+        .string()
+        .max(500)
+        .optional()
+        .describe(
+          "In a wake only, for your own routine: verbatim words (20+ characters) of the user's own message in your chat from the last 24 h that asks for this change",
+        ),
     }),
-    run: (slug, { agent, ...args }) =>
-      onRoutinesOf(rt, slug, agent, true, (target, other) =>
+    run: (slug, { agent, ...args }) => {
+      if (!args.id && !(args.title && args.label && args.when && args.brief))
+        throw new Error("A new routine needs title, label, when and brief.");
+      return onRoutinesOf(rt, slug, agent, true, (target, other) =>
         saveRoutine(
           rt,
           target,
@@ -1683,7 +1703,8 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
           Date.now(),
           other ? { tainted: isTainted(rt, slug) } : undefined,
         ),
-      ),
+      );
+    },
   });
   tool({
     name: "agents_routine_probe",

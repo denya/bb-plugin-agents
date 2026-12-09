@@ -15,8 +15,13 @@ import {
   findAgent,
   routineBannedTask,
   routineCodeBan,
+  routineLineage,
   routineRootOf,
   turnEntry,
+  turnOrigin,
+  userMessageWith,
+  wakeTask,
+  workInstructionTurn,
 } from "./exchange.ts";
 import { newRoutineId, newRunId, newTaskRef, sha256, wakeRefOf } from "./ids.ts";
 import { renderNotes } from "./notes.ts";
@@ -73,6 +78,7 @@ import {
   type RoutineRun,
   type Task,
   type TaskKind,
+  type UserEntry,
 } from "./types.ts";
 import { verifierThreads } from "./verify.ts";
 import { defaultReasoning } from "./workerModel.ts";
@@ -134,6 +140,81 @@ export function routineAuthority(rt: Runtime, slug: string): boolean {
     superDelegateOfTurn(rt, slug) !== null ||
     userSourceOfTurn(rt, slug) !== null
   );
+}
+
+/** AGT-449 (D-068): how long the user's message behind a work's latest instruction lets its wake change a routine. */
+export const ROUTINE_EDIT_WINDOW = 24 * 60 * 60 * 1000;
+
+/**
+ * AGT-449 (D-068): the running turn is a wake of this agent's own work whose
+ * latest instruction came from the user's own untainted message in this chat
+ * (workInstructionTurn: start, tell or follow-up at dispatch), within
+ * ROUTINE_EDIT_WINDOW. Read from the plugin's records only, never from the
+ * wake's text. Not in routine lineage, a tainted turn, routed, say, thread or
+ * routine-born work, or work another agent asked for. A read of the work's
+ * result in this turn does not undo it: the right comes from the user's entry.
+ */
+export function routineSayOfWake(
+  rt: Runtime,
+  slug: string,
+  now = Date.now(),
+): { task: Task; user: UserEntry } | null {
+  const w = cleanOwnWake(rt, slug);
+  const id = w ? workInstructionTurn(w) : null;
+  if (!w) return null;
+  const e = id ? rt.store.entry(slug, id) : undefined;
+  if (e?.kind !== "user" || (e as UserEntry).sender.kind !== "user") return null;
+  const at = Date.parse(e.ts);
+  if (!Number.isFinite(at) || now - at > ROUTINE_EDIT_WINDOW) return null;
+  return { task: w, user: e as UserEntry };
+}
+
+/** AGT-449: a wake of this agent's own clean work (no routine, route, say, thread, taint or asker). */
+function cleanOwnWake(rt: Runtime, slug: string): Task | null {
+  if (turnEntry(rt, slug) || routineLineage(rt, slug) || isTainted(rt, slug)) return null;
+  if (turnOrigin(rt, slug) !== "wake") return null;
+  const w = wakeTask(rt, slug);
+  if (!w || w.routine || w.fromRoutine || w.route || w.startOrigin || w.startTainted) return null;
+  const x = w.exchange;
+  if (x && (x.asker !== slug || x.tainted || x.origin)) return null;
+  return w;
+}
+
+/**
+ * AGT-449 (D-068): the second proof in such a wake: the desk points at the
+ * user's own words (`userWords`, ≥20 characters, exactly one message of theirs
+ * in this chat, ≤24 h) and the plugin quotes that message.
+ */
+export function routineWordsOfWake(
+  rt: Runtime,
+  slug: string,
+  words: string | undefined,
+  now = Date.now(),
+): { text: string; ts: string } | null {
+  if (!words || !cleanOwnWake(rt, slug)) return null;
+  const hit = userMessageWith(rt, slug, words, now);
+  return hit ? { text: hit.user.text, ts: hit.user.ts } : null;
+}
+
+/**
+ * AGT-449 (D-068): what a wake (or a worker's `routine update`) may change on
+ * the user's word: one of the agent's own existing, approved routines, never
+ * its send list, case threads, delegation or probe. Null when inside; else why not.
+ */
+export function ownEditRefusal(r: Routine | undefined, args: Partial<SaveArgs>): string | null {
+  if (!r) return "no such routine of this agent";
+  if (unapproved(r))
+    return `«${r.title}» was never turned on; the user turns it on in the Routines panel`;
+  if (args.delegate !== undefined) return "only the user changes what is left to you";
+  if (args.probe !== undefined) return "a probe changes with agents_routine_probe";
+  if (args.caseThreads !== undefined && args.caseThreads !== !!r.action.caseThreads)
+    return "only the user can change whether this routine creates case threads";
+  if (
+    args.threadSendTargets !== undefined &&
+    !sameTargets(args.threadSendTargets, r.threadSendTargets)
+  )
+    return "only the user, in their own message, changes which threads its runs may write into";
+  return null;
 }
 
 /**
@@ -350,15 +431,19 @@ export type When =
 
 export interface SaveArgs {
   id?: string | undefined;
-  title: string;
-  label: string;
-  when: When;
-  brief: string;
+  /** AGT-449 (D-068): with `id`, a field left out keeps its saved value. */
+  title?: string | undefined;
+  /** Needed with a new `when`; left out, the saved one stays. */
+  label?: string | undefined;
+  /** Left out (with `id`): the trigger and the next run stay as saved. */
+  when?: When | undefined;
+  brief?: string | undefined;
   kind?: TaskKind | undefined;
   where?: RoutineAction["where"] | undefined;
-  provider?: string | undefined;
-  model?: string | undefined;
-  reasoning?: string | undefined;
+  /** null clears the saved value. */
+  provider?: string | null | undefined;
+  model?: string | null | undefined;
+  reasoning?: string | null | undefined;
   report?: RoutineAction["report"] | undefined;
   wake?: boolean | undefined;
   /** true: each run gets the agent's own browser (needs the Agent VM plugin). */
@@ -371,6 +456,8 @@ export interface SaveArgs {
   delegate?: "schedule" | "all" | "none" | undefined;
   /** AGT-262, only in the user's own message: threads a run may write into. Left out: unchanged; [] clears. */
   threadSendTargets?: string[] | undefined;
+  /** AGT-449: in a wake, the user's own words (≥20 chars) asking for this change of an own routine. */
+  userWords?: string | undefined;
 }
 
 /**
@@ -572,6 +659,10 @@ export type SaveResult =
       timezone: string;
       next: string[];
       note?: string;
+      /** AGT-449: with id, the fields that changed. */
+      changed?: string[];
+      /** AGT-449: a change keeps a pause; this says it still holds. */
+      paused?: string;
       /** The probe's echo: which chats, how often. */
       probe?: string;
     }
@@ -590,21 +681,37 @@ export async function saveRoutine(
   if (args.caseThreads !== undefined && (onBehalf?.tainted ?? isTainted(rt, slug)))
     throw new Error("A tainted turn cannot change case thread creation.");
   if (!onBehalf && !routineAuthority(rt, slug)) {
+    // AGT-449 (D-068): the wake of work the user's own message asked for
+    // saves a change of this agent's own routine, no second question.
+    if (args.id) {
+      const r = rt.store.require(slug).routines.routines.find((x) => x.id === args.id);
+      const say = routineSayOfWake(rt, slug, now);
+      const words = say ? null : routineWordsOfWake(rt, slug, args.userWords, now);
+      if ((say || words) && ownEditRefusal(r, args) === null)
+        return (await storeRoutine(
+          rt,
+          slug,
+          args,
+          now,
+          "chat",
+          say
+            ? { via: "wake", task: say.task.ref, user: { text: say.user.text, ts: say.user.ts } }
+            : { via: "user-words", user: words },
+        )) as SaveResult;
+    }
     // AGT-205: a change the user left to the agent is saved as asked; the
     // delegation is the user's yes, so no preview waits for another one.
     if (delegatedSave(rt, slug, args as unknown as Record<string, unknown>))
-      return (await storeRoutine(
-        rt,
-        slug,
-        { ...args, confirmed: true },
-        now,
-        "chat",
-      )) as SaveResult;
+      return (await storeRoutine(rt, slug, { ...args, confirmed: true }, now, "chat", {
+        via: "delegated",
+      })) as SaveResult;
     // B-171: a change worked out outside the user's message (a worker's
     // diagnosis) waits as one Apply / Discard card; nothing live changes.
     if (args.id && !args.probe && !routineBornWake(rt, slug))
       return proposeEdit(rt, slug, args, now) as unknown as SaveResult;
-    throw new Error("Only the user can create or change a routine, in their own message.");
+    throw new Error(
+      "Only the user can create or change a routine, in their own message, or in the wake of work their message asked for.",
+    );
   }
   // AGT-262: a turn that read someone else's text cannot widen where runs write.
   if (args.threadSendTargets !== undefined && (onBehalf?.tainted ?? isTainted(rt, slug))) {
@@ -618,7 +725,19 @@ export async function saveRoutine(
   }
   // The probe is checked and read once before anything is stored: a bad source refuses the save.
   const plan = args.probe ? await planProbe(rt, args.probe, now, slug, args.id) : null;
-  const out = (await storeRoutine(rt, slug, args, now, "chat")) as SaveResult;
+  const e = onBehalf ? null : userEntryOfTurn(rt, slug);
+  const out = (await storeRoutine(
+    rt,
+    slug,
+    args,
+    now,
+    "chat",
+    onBehalf
+      ? { via: "other-agent" }
+      : e
+        ? { via: "user-turn", user: { text: e.text, ts: e.ts } }
+        : { via: "relay" },
+  )) as SaveResult;
   if ("needsConfirmation" in out) return out;
   if (args.delegate) await recordDelegation(rt, slug, out.id, args.delegate);
   if (plan) return { ...out, probe: await storeProbe(rt, slug, out.id, plan, now) };
@@ -723,26 +842,100 @@ type StoreResult =
   | SaveResult
   | { id: string; state: "paused"; label: string; timezone: string; next: string[] };
 
+/** AGT-449 (D-068): who stands behind a change of a routine, for its log line. */
+export interface ChangeSource {
+  via:
+    | "user-turn"
+    | "wake"
+    | "user-words"
+    | "relay"
+    | "cli"
+    | "delegated"
+    | "apply"
+    | "other-agent";
+  /** The work whose wake saved it. */
+  task?: string;
+  /** The user's message as the plugin quotes it from the chat. */
+  user?: { text: string; ts: string } | null;
+}
+
+/** The routine fields a change touched, in the words of agents_routine_save. */
+function changedFields(
+  r: Routine,
+  title: string,
+  label: string,
+  t: RoutineTrigger,
+  a: RoutineAction,
+) {
+  const out: string[] = [];
+  const same = (x: unknown, y: unknown) => JSON.stringify(x) === JSON.stringify(y);
+  if (r.title !== title) out.push("title");
+  if (r.label !== label) out.push("label");
+  if (!same(r.trigger, t)) out.push("when");
+  const keys: Array<[keyof RoutineAction, string]> = [
+    ["brief", "brief"],
+    ["taskKind", "kind"],
+    ["where", "where"],
+    ["provider", "provider"],
+    ["model", "model"],
+    ["reasoning", "reasoning"],
+    ["report", "report"],
+    ["wake", "wake"],
+    ["computer", "computer"],
+    ["caseThreads", "caseThreads"],
+  ];
+  for (const [k, name] of keys) if (!same(r.action[k], a[k])) out.push(name);
+  return out;
+}
+
+function sourceText(s: ChangeSource | undefined): string {
+  if (!s) return "";
+  const via = s.via === "wake" && s.task ? `wake of ${s.task}` : s.via;
+  const quote = s.user
+    ? ` · user: «${s.user.text.replace(/\s+/g, " ").slice(0, 300)}» (${s.user.ts})`
+    : "";
+  return ` · via ${via}${quote}`;
+}
+
+/**
+ * Creates a routine or changes one. AGT-449 (D-068): a change is a patch: a
+ * field left out keeps its saved value (null clears provider, model or
+ * reasoning), a left-out `when` keeps the trigger and the next run, and a
+ * pause stays (resume is explicit) except a block, which a save lifts.
+ */
 async function storeRoutine(
   rt: Runtime,
   slug: string,
   args: SaveArgs,
   now: number,
-  via: "chat" | "import",
+  via: "chat" | "import" | "cli",
+  source?: ChangeSource,
 ): Promise<StoreResult> {
   const record = rt.store.require(slug);
   if (record.agent.archivedAt) throw new Error("This agent is archived.");
   const file = record.routines;
   const existing = args.id ? file.routines.find((r) => r.id === args.id) : undefined;
   if (args.id && !existing) throw new Error("No such routine. Call agents_routines for the list.");
+  const live = via !== "import";
+  if (
+    !existing &&
+    (args.title === undefined ||
+      args.label === undefined ||
+      args.when === undefined ||
+      args.brief === undefined)
+  )
+    throw new Error("A new routine needs title, label, when and brief.");
+  if (existing && args.when !== undefined && args.label === undefined)
+    throw new Error("A new schedule needs its label: the schedule in the user's words.");
+  const title = scrub(String(args.title ?? existing?.title ?? "").trim()).slice(0, 80);
   // A save from the chat would turn it on and skip the user's Turn on; so would a copy.
-  const wanted = scrub(args.title.trim()).slice(0, 80).toLowerCase();
+  const wanted = title.toLowerCase();
   const twin = existing
     ? unapproved(existing)
       ? existing
       : undefined
     : file.routines.find((r) => unapproved(r) && r.title.toLowerCase() === wanted);
-  if (twin && via === "chat")
+  if (twin && live)
     throw new Error(
       `«${twin.title}» was added from the command line and is off. The user turns it on in the Routines panel; that is their approval. Do not save it or a copy of it from the chat.`,
     );
@@ -750,59 +943,69 @@ async function storeRoutine(
     throw new Error(
       `This agent has ${file.routines.length} routines, the limit is ${rt.settings.routinesPerAgent}. Delete one first.`,
     );
-  const title = scrub(args.title.trim()).slice(0, 80);
-  const brief = args.brief.trim();
+  const brief = String(args.brief ?? existing?.action.brief ?? "").trim();
   if (!title) throw new Error("A routine needs a title.");
   if (!brief) throw new Error("A routine needs a brief: what the run should do.");
   if (brief.length > MAX_BRIEF) throw new Error(`A brief holds at most ${MAX_BRIEF} characters.`);
   const zone = rt.clockZone();
-  const trigger: RoutineTrigger | string =
-    args.when.type === "thread"
+  const when = args.when;
+  const trigger: RoutineTrigger | string = !when
+    ? (existing as Routine).trigger
+    : when.type === "thread"
       ? {
           type: "thread",
-          threadId: await resolveBoundThread(rt, slug, args.when.thread),
+          threadId: await resolveBoundThread(rt, slug, when.thread),
           on: "failed",
         }
-      : triggerOf(args.when, zone, now);
+      : triggerOf(when, zone, now);
   if (typeof trigger === "string") throw new Error(trigger);
   const event = isEventTrigger(trigger);
   const gap = minGapMinutes(trigger, now);
-  if (gap < MIN_GAP_MINUTES)
+  if (when && gap < MIN_GAP_MINUTES)
     throw new Error(
       `Runs would be ${Math.round(gap)} minutes apart; routines run at most every ${MIN_GAP_MINUTES} minutes.`,
     );
   const next = occurrencesAfter(trigger, now, 3);
-  if (next.length === 0 && !event) throw new Error("That schedule never runs.");
-  const where = args.where ?? { mode: "scratch" as const };
-  if (where.mode === "read") {
-    const refusal = readPathAllowed(rt, slug, where.path);
+  if (when && next.length === 0 && !event) throw new Error("That schedule never runs.");
+  const where = args.where ?? existing?.action.where ?? { mode: "scratch" as const };
+  if (args.where?.mode === "read" || (!existing && where.mode === "read")) {
+    const refusal = readPathAllowed(rt, slug, (where as { path: string }).path);
     if (refusal) throw new Error(refusal);
   }
-  const kind = args.kind ?? "text";
+  const kind = args.kind ?? existing?.action.taskKind ?? "text";
   if (kind === "code" || kind === "image")
     throw new Error("A routine reads and drafts; it cannot run code or image work.");
-  if (args.computer && via === "chat") {
+  if (args.computer && live) {
     const why = await whyNoComputer(rt.sdk);
     if (why) throw new Error(`A browser routine needs the Agent VM plugin: ${why}.`);
   }
-  if (args.provider || args.model || args.reasoning?.trim()) {
+  const pick = (given: string | null | undefined, saved: string | undefined) =>
+    given === null ? undefined : (given ?? saved)?.trim() || undefined;
+  const provider = pick(args.provider, existing?.action.provider);
+  const model = pick(args.model, existing?.action.model);
+  const reasoning = pick(args.reasoning, existing?.action.reasoning);
+  const modelTouched =
+    args.provider !== undefined || args.model !== undefined || args.reasoning !== undefined;
+  if ((existing ? modelTouched : true) && (provider || model || reasoning)) {
     const choice = await resolveModel(
       rt,
-      {
-        kind,
-        provider: args.provider,
-        model: args.model,
-        reasoning: args.reasoning,
-        where: { mode: "scratch" },
-      },
+      { kind, provider, model, reasoning, where: { mode: "scratch" } },
       { slug },
     );
     if ("error" in choice) throw new Error(choice.error);
   }
+  // A pause stays through a change; a block (scope, approvals) is what a save cures,
+  // and a new time revives a spent one-time routine.
+  const pausedAfter =
+    !existing ||
+    existing.paused === "blocked" ||
+    (existing.paused === "expired" && when !== undefined)
+      ? null
+      : existing.paused;
   // Budgets at save: the planned daily runs must fit both. A paused
   // import plans nothing yet; the check runs when the user turns it on.
   const perDay = plannedPerDay(trigger, now);
-  if (via === "chat") {
+  if (live && pausedAfter === null && (!existing || when || existing.paused !== null)) {
     const over = plannedBudgetProblem(rt, slug, trigger, existing?.id ?? null, now);
     if (over) throw new Error(over);
   }
@@ -813,34 +1016,63 @@ async function storeRoutine(
   const tz =
     trigger.type === "cron"
       ? trigger.timezone
-      : args.when.type === "once"
-        ? args.when.timezone?.trim() || zone
+      : when?.type === "once"
+        ? when.timezone?.trim() || zone
         : zone;
   const nextText = next.map((t) => fmtLocal(t, tz));
-  const nextRunAt = next[0] === undefined ? null : iso(next[0]);
+  const computed = next[0] === undefined ? null : iso(next[0]);
+  const nextRunAt =
+    existing && !when && existing.paused === pausedAfter ? existing.nextRunAt : computed;
   // Turning an import on in the panel is the user's yes to its pace.
-  if (via === "chat" && gap < CONFIRM_BELOW_MINUTES && args.confirmed !== true)
+  if (live && when && gap < CONFIRM_BELOW_MINUTES && args.confirmed !== true) {
+    if (via === "cli")
+      throw new Error(
+        `Runs about every ${Math.round(gap)} minutes need the user's yes: ask in the chat.`,
+      );
     return {
       needsConfirmation: true,
       preview: `«${title}» would run every ${Math.round(gap)} minutes or so (up to ${perDay} runs a day), next ${nextText.join(", ")} (${tz}). Ask the user; call again with confirmed: true only after their yes.`,
     };
-  const action: RoutineAction = {
-    kind: "work",
-    brief,
-    taskKind: kind,
-    where,
-    ...(args.provider ? { provider: args.provider } : {}),
-    ...(args.model ? { model: args.model } : {}),
-    ...(args.reasoning ? { reasoning: args.reasoning } : {}),
-    report: args.report ?? "when-something",
-    wake: args.wake ?? true,
-    ...(args.computer ? { computer: true } : {}),
-    ...((args.caseThreads ?? existing?.action.caseThreads) ? { caseThreads: true } : {}),
-  };
-  const at = iso(now);
-  const label = scrub(args.label.trim()).slice(0, 120);
-  let r: Routine;
+  }
+  const computer = args.computer ?? existing?.action.computer ?? false;
+  const caseThreads = args.caseThreads ?? existing?.action.caseThreads ?? false;
+  const report = args.report ?? existing?.action.report ?? "when-something";
+  const wake = args.wake ?? existing?.action.wake ?? true;
+  let action: RoutineAction;
   if (existing) {
+    // The saved key order is kept, so a text-only change touches only the brief.
+    action = { ...existing.action, brief, taskKind: kind, where, report, wake };
+    const opt = <K extends "provider" | "model" | "reasoning">(k: K, v: string | undefined) => {
+      if (v) action[k] = v;
+      else delete action[k];
+    };
+    opt("provider", provider);
+    opt("model", model);
+    opt("reasoning", reasoning);
+    if (computer) action.computer = true;
+    else delete action.computer;
+    if (caseThreads) action.caseThreads = true;
+    else delete action.caseThreads;
+  } else
+    action = {
+      kind: "work",
+      brief,
+      taskKind: kind,
+      where,
+      ...(provider ? { provider } : {}),
+      ...(model ? { model } : {}),
+      ...(reasoning ? { reasoning } : {}),
+      report,
+      wake,
+      ...(computer ? { computer: true } : {}),
+      ...(caseThreads ? { caseThreads: true } : {}),
+    };
+  const at = iso(now);
+  const label = scrub(String(args.label ?? existing?.label ?? "").trim()).slice(0, 120);
+  let r: Routine;
+  let fields: string[] = [];
+  if (existing) {
+    fields = changedFields(existing, title, label, trigger, action);
     const changed =
       JSON.stringify([existing.trigger, existing.action]) !== JSON.stringify([trigger, action]);
     existing.title = title;
@@ -853,12 +1085,19 @@ async function storeRoutine(
       else delete existing.threadSendTargets;
     }
     if (changed) existing.rev += 1;
-    existing.paused = null;
-    existing.pausedNote = null;
-    existing.failures = 0;
+    if (pausedAfter === null && existing.paused !== null) {
+      existing.paused = null;
+      existing.pausedNote = null;
+      existing.failures = 0;
+    }
     existing.scopeHash = scopeHashOf(existing);
     existing.nextRunAt = nextRunAt;
     existing.updatedAt = at;
+    // A direct save settles a proposal of this routine still waiting on its card.
+    if (existing.pendingEdit) {
+      existing.pendingEdit = null;
+      await settleEditCards(rt, slug, existing.id);
+    }
     r = existing;
   } else {
     const imported = via === "import";
@@ -890,22 +1129,32 @@ async function storeRoutine(
     slug,
     via === "import"
       ? `routine added paused from the command line «${r.title}» (${r.label}); waits for the user to turn it on`
-      : `routine ${existing ? "changed" : "created"} «${r.title}» (${r.label}); ${event ? triggerText(trigger) : `next ${nextText[0]} (${tz})`}`,
+      : `routine ${existing ? "changed" : "created"} «${r.title}» (${r.label}); ${event ? triggerText(trigger) : `next ${nextText[0]} (${tz})`}${existing ? ` · fields: ${fields.join(",") || "none"}` : ""}${sourceText(source)}`,
   );
   rt.signal(slug, "routines");
   if (via === "import")
     return { id: r.id, state: "paused", label: r.label, timezone: tz, next: nextText };
+  const notes = [
+    ...(event
+      ? [
+          `${triggerText(trigger)}; at most once every ${EVENT_GAP_MINUTES} minutes.${trigger.type === "hook" ? ` Command: bb agents routine fire ${slug} "${r.title.replace(/["\\$`]/g, "")}"` : ""}`,
+        ]
+      : []),
+    ...(r.paused !== null
+      ? [
+          `It stays paused (${r.paused}); resume it with agents_routine_do only if the user asked to turn it back on or fix it.`,
+        ]
+      : []),
+  ];
   return {
     id: r.id,
     state: "on",
     label: r.label,
     timezone: tz,
     next: nextText,
-    ...(event
-      ? {
-          note: `${triggerText(trigger)}; at most once every ${EVENT_GAP_MINUTES} minutes.${trigger.type === "hook" ? ` Command: bb agents routine fire ${slug} "${r.title.replace(/["\\$`]/g, "")}"` : ""}`,
-        }
-      : {}),
+    ...(notes.length ? { note: notes.join(" ") } : {}),
+    ...(existing ? { changed: fields } : {}),
+    ...(r.paused !== null ? { paused: r.paused } : {}),
   };
 }
 
@@ -987,7 +1236,11 @@ export async function routineDo(
   onBehalf = false,
 ): Promise<Record<string, unknown>> {
   // Pause is allowed in a routine's own wake; the rest only with the user's say.
-  const say = onBehalf || routineAuthority(rt, slug);
+  // AGT-449 (D-068): the wake of work the user asked for may resume its own routine.
+  const say =
+    onBehalf ||
+    routineAuthority(rt, slug) ||
+    (args.action === "resume" && routineSayOfWake(rt, slug, now) !== null);
   if (args.action !== "pause" && !say)
     throw new Error("Only the user can resume, delete or run a routine, in their own message.");
   if (args.action === "pause" && !say && !routineBornWake(rt, slug))
@@ -2142,6 +2395,48 @@ export function findRoutine(rt: Runtime, slug: string, ref: string): Routine | s
     : `"${want}" matches ${hits.length} routines: ${hits.map((r) => `«${r.title}»`).join(", ")}. Give the full title or the id.`;
 }
 
+/**
+ * AGT-449 (D-068): `bb agents routine update`: a patch of one of the agent's
+ * own existing routines, on a proof the CLI checked (`source`). Only the
+ * fields given change; the send list, case threads, delegation and probe do
+ * not change from here. Takes the agent's queue.
+ */
+export async function updateRoutine(
+  rt: Runtime,
+  slug: string,
+  ref: string,
+  args: Omit<SaveArgs, "id" | "confirmed">,
+  source: ChangeSource,
+  now = Date.now(),
+): Promise<{
+  id: string;
+  title: string;
+  changed: string[];
+  rev: number;
+  next: string[];
+  timezone: string;
+  paused: string | null;
+}> {
+  return rt.store.run(slug, async () => {
+    const r = findRoutine(rt, slug, ref);
+    if (typeof r === "string") throw new Error(r);
+    const why = ownEditRefusal(r, args);
+    if (why) throw new Error(`Not changed: ${why}.`);
+    const out = await storeRoutine(rt, slug, { ...args, id: r.id }, now, "cli", source);
+    if (!("id" in out))
+      throw new Error("Not changed: this change needs the user's yes in the chat.");
+    return {
+      id: r.id,
+      title: r.title,
+      changed: "changed" in out ? (out.changed ?? []) : [],
+      rev: r.rev,
+      next: out.next,
+      timezone: out.timezone,
+      paused: r.paused,
+    };
+  });
+}
+
 export interface CliFireArgs {
   routine: string;
   key?: string | undefined;
@@ -2448,6 +2743,7 @@ export async function decideEdit(
     { ...(p.args as unknown as SaveArgs), id: r.id },
     now,
     "chat",
+    { via: "apply" },
   )) as {
     needsConfirmation?: unknown;
   };

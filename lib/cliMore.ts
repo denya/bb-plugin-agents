@@ -34,6 +34,7 @@ import {
   wakeTask,
   workerAsks,
   workerAsksText,
+  workInstructionTurn,
 } from "./exchange.ts";
 import { houseStatus, statusText } from "./houseStatus.ts";
 import { INBOX_NAME, INBOX_PUSH_MAX_BYTES, pushInbox } from "./inbox.ts";
@@ -71,8 +72,11 @@ import {
   cliToggle,
   findRoutine,
   pluginThread,
+  ROUTINE_EDIT_WINDOW,
   RoutineCliError,
   routineRows,
+  updateRoutine,
+  type When,
 } from "./routines.ts";
 import { type ImportRow, importItems, importRoutines } from "./routines-import.ts";
 import type { Runtime } from "./runtime.ts";
@@ -80,7 +84,7 @@ import { scrub } from "./scrub.ts";
 import { tellFromDesk } from "./tasks.ts";
 import { refuseFromSpawnedThread, threadAgent, threadAgentDeep } from "./threadAgent.ts";
 import { tokenStats, tokenStatsText } from "./tokenStats.ts";
-import type { ExchangeRef, PublicEntry, UserEntry } from "./types.ts";
+import type { ExchangeRef, PublicEntry, RoutineAction, TaskKind, UserEntry } from "./types.ts";
 import { gate } from "./verify.ts";
 import { waitingOfAgent } from "./waiting.ts";
 
@@ -381,6 +385,47 @@ export function userApprovedChange(
     );
   }
   return byWords();
+}
+
+/**
+ * AGT-449 (D-068): `routine update` from a plugin thread. The agent's own
+ * worker passes on the user's own message behind its work's latest
+ * instruction (start, tell or follow-up), at most ROUTINE_EDIT_WINDOW old;
+ * otherwise the D-039 proofs (turn, --user-words, relay). Never on the
+ * thread alone (no selfOk): a routine run or a probe never rewrites a brief.
+ */
+export function routineUpdateApproval(
+  rt: Runtime,
+  threadId: string,
+  target: string,
+  words?: string | null,
+  now = Date.now(),
+): UserApproval | null {
+  const id = threadId.trim();
+  const rec = rt.store.get(target);
+  const task = rec?.tasks.tasks.find((t) => t.threadId === id);
+  if (
+    rec &&
+    task &&
+    !threadAgent(rt, id).routineOrigin &&
+    !routineOrigin(task) &&
+    !task.fromRoutine &&
+    !task.route &&
+    !task.startOrigin &&
+    !task.startTainted &&
+    ownCleanExchange(target, task.exchange)
+  ) {
+    const turn = workInstructionTurn(task);
+    const e = turn ? rt.store.entry(target, turn) : undefined;
+    const at = e ? Date.parse(e.ts) : Number.NaN;
+    if (own(e) && Number.isFinite(at) && now - at <= ROUTINE_EDIT_WINDOW)
+      return {
+        path: "turn",
+        label: `the user's message behind this work of ${rec.agent.name}`,
+        user: { text: e.text.slice(0, 300), ts: e.ts, entryId: e.id },
+      };
+  }
+  return userApprovedChange(rt, id, target, words, now);
 }
 
 export function refuseFromPluginThread(
@@ -1343,6 +1388,108 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
         await refuseFromAgentWork(rt, ctx.threadId, "Routines", slug, options["user-words"]);
         const rows = await importRoutines(rt, await readSpecs(options), needAgent, slug);
         return importOut(options.json, rows);
+      },
+    }),
+    "routine update": cliCommand({
+      summary:
+        "Change one of an agent's own routines: only the fields given change (schedule, model, browser, report and pause stay). From its worker: on the user's message behind the work, or --user-words",
+      positionals: [
+        { name: "slug", description: "Agent slug", required: true },
+        { name: "routine", description: "The routine's title or id", required: true },
+      ],
+      options: {
+        title: { type: "string", description: "New title" },
+        brief: { type: "string", description: "New brief: what each run does" },
+        "brief-file": { type: "string", description: "Read the new brief from this file" },
+        when: {
+          type: "string",
+          description: "New schedule as JSON, as agents_routine_save `when`; needs --label",
+        },
+        label: { type: "string", description: "The schedule in the user's words" },
+        kind: { type: "string", description: "text, architecture, judge, ui or other" },
+        where: {
+          type: "string",
+          description: 'JSON: {"mode":"scratch"} or {"mode":"read","path":…}',
+        },
+        provider: { type: "string", description: "Provider; an empty value clears it" },
+        model: { type: "string", description: "Model; an empty value clears it" },
+        reasoning: { type: "string", description: "Reasoning; an empty value clears it" },
+        report: { type: "string", description: "when-something or always" },
+        wake: { type: "boolean", description: "The agent gets each result" },
+        "no-wake": { type: "boolean", description: "The agent does not get each result" },
+        computer: { type: "boolean", description: "Each run uses the agent's own browser" },
+        "no-computer": { type: "boolean", description: "Runs without the agent's browser" },
+        "user-words": userWords,
+        json,
+      },
+      run: async ({ positionals, options }, ctx) => {
+        const slug = needAgent(positionals.slug);
+        const words = options["user-words"];
+        const approval =
+          ctx.threadId && pluginThread(rt, ctx.threadId)
+            ? routineUpdateApproval(rt, ctx.threadId, slug, words)
+            : await refuseFromAgentWork(rt, ctx.threadId, "Routines", slug, words);
+        if (ctx.threadId && pluginThread(rt, ctx.threadId) && !approval)
+          throw new PluginCliError(USER_WORDS_REFUSED, { code: "forbidden" });
+        const usage = (m: string) => new PluginCliError(m, { code: "usage" });
+        const parse = <T>(name: string, v: string | undefined): T | undefined => {
+          if (v === undefined) return undefined;
+          try {
+            return JSON.parse(v) as T;
+          } catch {
+            throw usage(`--${name} is not valid JSON.`);
+          }
+        };
+        if (options.brief !== undefined && options["brief-file"])
+          throw usage("Give the brief as --brief or --brief-file, not both.");
+        const brief = options["brief-file"]
+          ? await readFile(String(options["brief-file"]), "utf8")
+          : options.brief;
+        if (options.wake && options["no-wake"]) throw usage("--wake or --no-wake, not both.");
+        if (options.computer && options["no-computer"])
+          throw usage("--computer or --no-computer, not both.");
+        const cleared = (v: string | undefined) => (v === undefined ? undefined : v.trim() || null);
+        const args = {
+          ...(options.title !== undefined ? { title: options.title } : {}),
+          ...(brief !== undefined ? { brief } : {}),
+          ...(options.when !== undefined ? { when: parse<When>("when", options.when) } : {}),
+          ...(options.label !== undefined ? { label: options.label } : {}),
+          ...(options.kind !== undefined ? { kind: options.kind as TaskKind } : {}),
+          ...(options.where !== undefined
+            ? { where: parse<RoutineAction["where"]>("where", options.where) }
+            : {}),
+          ...(options.provider !== undefined ? { provider: cleared(options.provider) } : {}),
+          ...(options.model !== undefined ? { model: cleared(options.model) } : {}),
+          ...(options.reasoning !== undefined ? { reasoning: cleared(options.reasoning) } : {}),
+          ...(options.report !== undefined
+            ? { report: options.report as RoutineAction["report"] }
+            : {}),
+          ...(options.wake ? { wake: true } : options["no-wake"] ? { wake: false } : {}),
+          ...(options.computer
+            ? { computer: true }
+            : options["no-computer"]
+              ? { computer: false }
+              : {}),
+        };
+        if (!Object.keys(args).length) throw usage("Give at least one field to change.");
+        let r: Awaited<ReturnType<typeof updateRoutine>>;
+        try {
+          r = await updateRoutine(rt, slug, positionals.routine, args, {
+            via:
+              approval && approval.path !== "self"
+                ? approval.path === "turn"
+                  ? "user-turn"
+                  : approval.path === "words"
+                    ? "user-words"
+                    : "relay"
+                : "cli",
+            user: approval?.user ? { text: approval.user.text, ts: approval.user.ts } : null,
+          });
+        } catch (err) {
+          throw new PluginCliError((err as Error).message, { code: "usage" });
+        }
+        const text = `«${r.title}» (${r.id}): ${r.changed.length ? `changed ${r.changed.join(", ")}` : "nothing changed"} · rev ${r.rev}${r.next[0] ? ` · next ${r.next[0]} (${r.timezone})` : ""}${r.paused ? ` · still paused (${r.paused})` : ""}`;
+        return out(options.json, r, text);
       },
     }),
     import: cliCommand({
