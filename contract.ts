@@ -9,6 +9,13 @@ import type { AgentSummary, TaskView } from "./lib/ops.ts";
 import type { artifactsList, NotesView, starsList } from "./lib/panel.ts";
 import type { ProbeView } from "./lib/probes.ts";
 import {
+  BRIEF_MAX,
+  EVERY_MAX,
+  EVERY_MIN,
+  type ScheduleView,
+  TITLE_MAX,
+} from "./lib/routineEditForm.ts";
+import {
   charCount,
   FILE_LIMITS,
   type Note,
@@ -76,6 +83,8 @@ const routineView = z.object({
   caseThreads: z.boolean(),
   /** AGT-360: the probe block, from probes.json only. */
   probeInfo: json<ProbeView>().nullable().optional(),
+  /** AGT-492: the saved trigger, to fill the Edit form. */
+  schedule: json<ScheduleView>(),
 });
 // The default worker model setting; empty fields mean "BB picks".
 const workerDefault = z.object({
@@ -574,6 +583,53 @@ export const rpcContract = defineRpcContract({
         z.object({ slug: z.string(), id: z.string(), ok: z.boolean(), text: z.string() }),
       ),
     }),
+  },
+  // AGT-492 (D-096): Save in a routine row's Edit form; only the changed fields.
+  "routines.save": {
+    input: z
+      .object({
+        slug,
+        id: z.string().regex(/^rt_[a-z0-9]{8}$/),
+        title: z.string().trim().min(1).max(TITLE_MAX).optional(),
+        brief: z.string().trim().min(1).max(BRIEF_MAX).optional(),
+        when: z
+          .discriminatedUnion("type", [
+            z
+              .object({
+                type: z.literal("cron"),
+                cron: z.string().min(9).max(120),
+                timezone: z.string().min(1).max(64),
+              })
+              .strict(),
+            z
+              .object({
+                type: z.literal("interval"),
+                everyMinutes: z.number().int().min(EVERY_MIN).max(EVERY_MAX),
+              })
+              .strict(),
+            z
+              .object({
+                type: z.literal("once"),
+                at: z.string().min(1).max(40),
+                timezone: z.string().min(1).max(64),
+              })
+              .strict(),
+          ])
+          .optional(),
+      })
+      .strict()
+      .refine((x) => x.title !== undefined || x.brief !== undefined || x.when !== undefined, {
+        message: "Nothing to save.",
+      }),
+    output: z.discriminatedUnion("ok", [
+      z.object({
+        ok: z.literal(true),
+        next: z.array(z.string()),
+        timezone: z.string(),
+        changed: z.array(z.string()),
+      }),
+      z.object({ ok: z.literal(false), code: z.string(), text: z.string() }),
+    ]),
   },
   "routines.do": {
     input: z

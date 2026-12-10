@@ -35,6 +35,7 @@ import {
   sweepRoutines,
 } from "./routines.ts";
 import { parseRoutinesFile } from "./routines-file.ts";
+import { panelRoutineSave } from "./routines-view.ts";
 import type { Runtime } from "./runtime.ts";
 import type { Task, UserEntry } from "./types.ts";
 
@@ -205,6 +206,41 @@ const finish = async (rt: Runtime, t: Task, state: Task["state"] = "done") => {
 };
 
 describe("save", () => {
+  test("AGT-492: a panel Edit of a probe routine keeps its probe, classifier approval, send list, case threads and delegation", async () => {
+    const { rt } = await setup();
+    const out = await saveWatcher(rt, { sources: [{ kind: "wa-db", jids: [A, B] }] }, T0);
+    const r = rt.store.require("s").routines.routines.find((x) => x.id === out.id);
+    if (!r) throw new Error("no routine");
+    r.threadSendTargets = ["thr_target1"];
+    r.action.caseThreads = true;
+    r.delegated = { scope: "schedule", at: new Date(T0).toISOString(), quote: "сам" };
+    const keep = (x: typeof r) =>
+      JSON.parse(
+        JSON.stringify({
+          t: x.threadSendTargets,
+          c: x.action.caseThreads,
+          d: x.delegated,
+          trigger: x.trigger,
+          next: x.nextRunAt,
+        }),
+      );
+    const before = keep(r);
+    const probeBefore = JSON.parse(JSON.stringify(await probeOf(rt)));
+    startTurn(rt.store.require("s").agent.frontDesk, null);
+    const saved = await panelRoutineSave(
+      rt,
+      "s",
+      { id: out.id, title: "Покупатели 2", brief: "Read buyer messages; draft short replies." },
+      T0 + MINUTE,
+    );
+    expect(saved).toMatchObject({ ok: true, changed: ["title", "brief"] });
+    const after = rt.store.require("s").routines.routines.find((x) => x.id === out.id);
+    if (!after) throw new Error("no routine");
+    expect(keep(after)).toEqual(before);
+    const probeAfter = await probeOf(rt);
+    expect(probeAfter.sources).toEqual(probeBefore.sources);
+    expect(JSON.stringify(probeAfter.trigger)).toBe(JSON.stringify(probeBefore.trigger));
+  });
   test("a probe routine saves at once: no confirmation, an echo with the chat names", async () => {
     const { rt, wa } = await setup();
     wa.add("m1", A, T0 - HOUR);
