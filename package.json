@@ -113,5 +113,8 @@
     "type": "git",
     "url": "git+https://github.com/denya/bb-plugin-agents.git"
   },
-  "homepage": "https://bb-agents.denyamsk.com/"
+  "homepage": "https://bb-agents.denyamsk.com/",
+  "overrides": {
+    "cross-spawn": "7.1.2"
+  }
 }
