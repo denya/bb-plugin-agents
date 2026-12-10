@@ -454,10 +454,19 @@ each configured account. Run `python3 scripts/telegram-probe-stream.py receive <
 with a private (0600) JSON file. Its `ssh` field is an existing SSH destination,
 `identity` is an optional local identity file, and `accounts` contains objects
 with the remote archive path `db`, the local destination folder `imported`, an
-explicit list of `chats` and an initial SQLite row ID `after`. The receiver
+optional extra list of `chats` and an initial SQLite row ID `after`. The receiver
 resumes from the local checkpoint if one exists. The remote waits on SQLite
 file notifications and does not query the archive between events. Keep the
 connection settings, identity, chat list and writer output outside the checkout.
+
+The plugin writes the watch list itself: about once a minute it puts
+`live-watch.json` (0600) next to each account's `latest.db`, with the chats of
+every probe of every agent on that archive (`chatIds` and list files), and for a
+«private chats except a list» probe `dm: true` with the chats left out in
+`dmExcept`. The emitter then passes every private chat but those, so the first
+message of a new private chat is streamed too. The receiver reconnects with the
+new list when the file changes. A list file that cannot be read leaves the old
+watch file in place.
 
 
 In Agents settings, choose the decision maker backend and enter the key in its

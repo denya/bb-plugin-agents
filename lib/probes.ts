@@ -103,6 +103,7 @@ import {
   tgLivePath,
   watchTgLive,
 } from "./tgLive.ts";
+import { buildTgWatch, type TgWatchEntry, tgWatchPath, writeTgWatch } from "./tgWatch.ts";
 import { triggerZ } from "./triggerSchema.ts";
 import { OPEN_STATES, type RoutineRun, type Task } from "./types.ts";
 import { dataFence } from "./verify.ts";
@@ -152,6 +153,8 @@ export interface SourceState {
   state: "ok" | "stale" | "down" | "waiting";
   at: string;
   why?: string;
+  /** AGT-509: chats a list or «private except» selection resolved to at the last read. */
+  chats?: number;
 }
 
 export interface Probe {
@@ -413,6 +416,8 @@ const probeZ = z
           state: z.enum(["ok", "stale", "down", "waiting"]),
           at: isoZ,
           why: z.string().optional(),
+          /** AGT-509: chats a list or «private except» selection resolved to at the last read. */
+          chats: z.number().int().nonnegative().optional(),
         }),
       )
       .optional(),
@@ -1781,7 +1786,15 @@ async function checkProbeOnce(
   /** Which source each read came from (a failed or waiting source has none). */
   const readOf = new Map<ProbeSource, SourceRead>();
   const failed: Array<{ source: ProbeSource; err: unknown }> = [];
-  const health = (s: ProbeSource, state: SourceState["state"], why?: string, liveText?: true) => {
+  const health = (
+    s: ProbeSource,
+    state: SourceState["state"],
+    why?: string,
+    liveText?: true,
+    selected?: number,
+  ) => {
+    // AGT-509: a chat-list source keeps its last resolved chat count across failures.
+    const chats = selected ?? p.sourceHealth?.[sourceScope(s)]?.chats;
     p.sourceHealth = {
       ...(p.sourceHealth ?? {}),
       [sourceScope(s)]: {
@@ -1789,6 +1802,7 @@ async function checkProbeOnce(
         at: iso(now),
         ...(liveText ? { liveText } : {}),
         ...(why ? { why: why.slice(0, 160) } : {}),
+        ...(chats !== undefined ? { chats } : {}),
       },
     };
   };
@@ -1883,6 +1897,7 @@ async function checkProbeOnce(
           .filter(Boolean)
           .join("; ") || undefined,
         liveText,
+        read.selection?.chats.length,
       );
       sourceRetry.delete(rk);
       sourceFails.delete(rk);
@@ -3124,6 +3139,35 @@ const SWEEP_PROBES = 20;
 const classifying = new Set<string>();
 let sweeping = false;
 
+/** AGT-509: how often the stream watch files are rebuilt from the probes. */
+export const TG_WATCH_SYNC_MS = 60_000;
+let tgWatchSyncedAt = Number.NEGATIVE_INFINITY;
+
+/**
+ * AGT-509: writes each Telegram archive's stream watch list (lib/tgWatch.ts)
+ * from every probe of every agent, paused ones included (they may resume).
+ * At most once a minute; a failure is logged and the old file stays.
+ */
+export async function syncTgWatch(rt: Runtime, now = Date.now(), force = false): Promise<void> {
+  if (!force && now - tgWatchSyncedAt < TG_WATCH_SYNC_MS) return;
+  tgWatchSyncedAt = now;
+  const entries: TgWatchEntry[] = [];
+  for (const slug of rt.store.slugs())
+    for (const p of cachedProbes(rt, slug)?.probes ?? [])
+      for (const s of p.sources)
+        if (s.kind === "tg-archive") entries.push({ source: s, agentDir: rt.store.dir(slug) });
+  if (!entries.length) return;
+  try {
+    for (const [path, watch] of await buildTgWatch(entries))
+      if (await writeTgWatch(path, watch).catch(() => false))
+        rt.bb.log.info(
+          `Telegram stream watch list ${tgWatchPath(path)}: ${watch.chats.length} chat(s)${watch.dm ? `, private chats except ${watch.dmExcept.length}` : ""}`,
+        );
+  } catch (err) {
+    rt.bb.log.warn(`Telegram stream watch list: ${errMessage(err)}`);
+  }
+}
+
 /**
  * One tick of probes, after sweepRoutines in the same 20 s loop. Not bound by
  * the routine sweep's worker caps: a probe that finds nothing starts nothing.
@@ -3147,6 +3191,7 @@ export async function sweepProbes(
       await loadProbes(rt, slug).catch((err) =>
         rt.bb.log.warn(`probes ${slug}: ${errMessage(err)}`),
       );
+    if (probeIO.watch) await syncTgWatch(rt, now);
     let budget = SWEEP_PROBES;
     for (const slug of rt.store.slugs()) {
       const file = cachedProbes(rt, slug);
@@ -3587,7 +3632,12 @@ export function probeSummary(p: Probe): string {
   const parts = p.sources.map((s) => {
     if (s.kind === "gmail")
       return `Gmail ${s.from.length} sender${s.from.length === 1 ? "" : "s"}, ${s.terms.length} term${s.terms.length === 1 ? "" : "s"}`;
-    const n = chatsOf(s).length;
+    // AGT-509: a list or «private except» source has no chatIds; its count is the last resolution.
+    const n =
+      s.kind === "tg-archive" && s.chats
+        ? p.sourceHealth?.[sourceScope(s)]?.chats
+        : chatsOf(s).length;
+    if (n === undefined) return `${sourceName(s)} chat list (not read yet)`;
     return `${sourceName(s)} ${n} chat${n === 1 ? "" : "s"}`;
   });
   return `${parts.join(", ")} every ${p.everyMinutes} min`;

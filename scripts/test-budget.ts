@@ -75,7 +75,8 @@ import { testPlan } from "./test-area.ts";
 // AGT-505: one proves a Telegram reaction (hidden edit) starts no probe run.
 // AGT-503: two cover a finished worker woken by its own background task.
 // AGT-501: five cover the held interim turn and the amended result of a self-wake.
-const TEST_CEILING = 1800;
+// AGT-509: +2 for the Telegram stream watch list (lib/tgWatch.test.ts).
+const TEST_CEILING = 1802;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

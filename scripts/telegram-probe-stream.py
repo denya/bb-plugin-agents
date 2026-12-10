@@ -18,8 +18,34 @@ FRAME_LIMIT = 32 * 1024
 FILE_LIMIT = 5 * 1024 * 1024
 FLAGS = (select.KQ_NOTE_WRITE | select.KQ_NOTE_EXTEND | select.KQ_NOTE_RENAME |
          select.KQ_NOTE_DELETE | select.KQ_NOTE_ATTRIB) if hasattr(select, "kqueue") else 0
-QUERY = """SELECT id, chat_id, message_id, message_date, sender_name, is_outgoing, message_text
+QUERY = """SELECT id, chat_id, message_id, message_date, sender_name, is_outgoing, message_text,
+                  chat_type = 'dm'
            FROM messages WHERE id > ? ORDER BY id LIMIT 200"""
+# AGT-509: the plugin writes the watch list next to the archive copy.
+WATCH_FILE = "live-watch.json"
+WATCH_LIMIT = 256 * 1024
+
+
+class Watch:
+    """Chats by id, plus (dm) every private chat except some."""
+
+    def __init__(self, chats=(), dm=False, dm_except=()):
+        self.chats = {str(c) for c in chats}
+        self.dm = bool(dm)
+        self.dm_except = {str(c) for c in dm_except}
+
+    def wants(self, chat, private):
+        chat = str(chat)
+        return chat in self.chats or (self.dm and bool(private) and chat not in self.dm_except)
+
+    def __bool__(self):
+        return bool(self.chats) or self.dm
+
+    def args(self):
+        out = sorted(self.chats)
+        if self.dm:
+            out += ["--dm", *(["--dm-except", *sorted(self.dm_except)] if self.dm_except else [])]
+        return out
 
 
 def publish(value):
@@ -33,9 +59,9 @@ def committed_rows(db, mark, watched):
             rows = conn.execute(QUERY, (mark,)).fetchall()
             if not rows:
                 return mark
-            for rowid, chat, msg, date, sender, outgoing, text in rows:
+            for rowid, chat, msg, date, sender, outgoing, text, private in rows:
                 mark = rowid
-                if str(chat) not in watched:
+                if not watched.wants(chat, private):
                     continue
                 try:
                     at = datetime.fromisoformat(date.replace("Z", "+00:00"))
@@ -47,7 +73,7 @@ def committed_rows(db, mark, watched):
                     continue
                 publish({"rowid": str(rowid), "chat": str(chat), "msg": str(msg),
                          "at": at.isoformat(), "from": (sender or "")[:200],
-                         "out": bool(outgoing), "text": (text or "")[:4000]})
+                         "out": bool(outgoing), "dm": bool(private), "text": (text or "")[:4000]})
             publish({"head": mark})
 
 
@@ -55,7 +81,6 @@ def emit(path, mark, watched):
     db = (Path.home() / path).resolve()
     if not db.is_file():
         raise ValueError("archive unavailable")
-    watched = set(watched)
     if not hasattr(select, "kqueue"):
         mark = committed_rows(db, mark, watched)
         publish({"head": mark})
@@ -145,12 +170,16 @@ def rotate(path):
 
 
 def write_row(folder, row, watched):
-    fields = ("rowid", "chat", "msg", "at", "from", "out", "text")
+    fields = ("rowid", "chat", "msg", "at", "from", "out", "dm", "text")
     if set(row) != set(fields):
         return
-    if not all(isinstance(row[k], str) for k in fields if k != "out") or type(row["out"]) is not bool:
+    if not all(isinstance(row[k], str) for k in fields if k not in ("out", "dm")):
         return
-    if row["chat"] not in watched or not all(row[k].isdigit() and len(row[k]) <= 20 for k in ("rowid", "msg")):
+    if type(row["out"]) is not bool or type(row["dm"]) is not bool:
+        return
+    if not watched.wants(row["chat"], row.pop("dm")):
+        return
+    if not all(row[k].isdigit() and len(row[k]) <= 20 for k in ("rowid", "msg")):
         return
     if not row["chat"].lstrip("-").isdigit() or len(row["text"]) > 4000 or len(row["from"]) > 200:
         return
@@ -170,19 +199,53 @@ def write_row(folder, row, watched):
     append(ids, "|".join([*(row[k] for k in ("rowid", "chat", "msg", "at")), "1" if row["out"] else "0"]))
 
 
+def watch_stamp(folder):
+    try:
+        st = (folder / WATCH_FILE).stat()
+        return (st.st_mtime_ns, st.st_size, st.st_ino)
+    except FileNotFoundError:
+        return None
+
+
+def load_watch(folder, extra):
+    """The plugin's watch file merged with the account's own `chats`."""
+    data = {}
+    try:
+        fd = os.open(folder / WATCH_FILE, os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(fd, "rb") as file:
+            raw = file.read(WATCH_LIMIT + 1)
+        if len(raw) <= WATCH_LIMIT:
+            data = json.loads(raw)
+    except (FileNotFoundError, ValueError):
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+
+    def ids(value):
+        if not isinstance(value, list):
+            return []
+        return [str(v) for v in value if str(v).lstrip("-").isdigit() and len(str(v)) <= 21]
+
+    return Watch([*ids(data.get("chats")), *ids(extra)], data.get("dm") is True, ids(data.get("dmExcept")))
+
+
 def receive(config, account):
     folder = Path(account["imported"]).expanduser().resolve()
     checkpoint = folder / "live-ids.checkpoint"
-    watched = {str(chat) for chat in account["chats"]}
-    if not watched or not folder.is_dir():
-        raise ValueError("no watch list or imported folder")
+    if not folder.is_dir():
+        raise ValueError("no imported folder")
     script = Path(__file__).read_bytes()
     while True:
         try:
+            stamp = watch_stamp(folder)
+            watched = load_watch(folder, account.get("chats", []))
+            if not watched:
+                time.sleep(10)  # Nothing to watch yet: the plugin writes the list.
+                continue
             mark = int(checkpoint.read_text().strip()) if checkpoint.exists() else int(account["after"])
             if mark < 0:
                 raise ValueError("invalid checkpoint")
-            remote = shlex.join(["python3", "-u", "-", "emit", account["db"], str(mark), *sorted(watched)])
+            remote = shlex.join(["python3", "-u", "-", "emit", account["db"], str(mark), *watched.args()])
             ssh = ["ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
                    "-o", "ServerAliveInterval=20", "-o", "ServerAliveCountMax=2"]
             if config.get("identity"):
@@ -199,17 +262,21 @@ def receive(config, account):
                         if not isinstance(row, dict):
                             continue
                         head = row.get("head")
-                        if type(head) is int and head > mark:
-                            pending = checkpoint.with_suffix(".checkpoint.next")
-                            fd = os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
-                            with os.fdopen(fd, "w") as file:
-                                file.write(str(head))
-                            pending.replace(checkpoint)
-                            mark = head
+                        if type(head) is int and head >= mark:
+                            if head > mark:
+                                pending = checkpoint.with_suffix(".checkpoint.next")
+                                fd = os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+                                with os.fdopen(fd, "w") as file:
+                                    file.write(str(head))
+                                pending.replace(checkpoint)
+                                mark = head
+                            # AGT-509: every heartbeat, idle ones too, marks the stream alive.
                             path = folder / "live-ids.log"
                             if path.is_file() and not path.is_symlink():
                                 os.utime(path, None)
-                        else:
+                            if watch_stamp(folder) != stamp:
+                                break  # The watch list changed: reconnect with it.
+                        elif "head" not in row:
                             write_row(folder, row, watched)
                 finally:
                     if child.poll() is None:
@@ -225,12 +292,14 @@ def main():
     emitter = sub.add_parser("emit")
     emitter.add_argument("db")
     emitter.add_argument("after", type=int)
-    emitter.add_argument("chats", nargs="+")
+    emitter.add_argument("chats", nargs="*")
+    emitter.add_argument("--dm", action="store_true")
+    emitter.add_argument("--dm-except", nargs="*", default=[])
     receiver = sub.add_parser("receive")
     receiver.add_argument("config", type=Path)
     args = parser.parse_args()
     if args.command == "emit":
-        emit(args.db, args.after, args.chats)
+        emit(args.db, args.after, Watch(args.chats, args.dm, args.dm_except))
         return
     if args.config.stat().st_mode & 0o077:
         raise ValueError("stream configuration must be private")

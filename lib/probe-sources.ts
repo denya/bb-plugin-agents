@@ -87,7 +87,7 @@ export const QUERY_TIMEOUT_MS = 2000;
 export const WA_RECENT_MS = 24 * 60 * 60 * 1000;
 
 const JID = /^[0-9A-Za-z._-]{1,64}@(s\.whatsapp\.net|g\.us|lid|broadcast|newsletter)$/;
-const CHAT_ID = /^-?\d{1,20}$/;
+export const CHAT_ID = /^-?\d{1,20}$/;
 const MARK = /^\d{1,20}$/;
 const ADDRESS = /^([A-Za-z0-9._%+-]{1,64}@)?[A-Za-z0-9.-]{1,190}\.[A-Za-z]{2,24}$/;
 const DOMAIN = /^@[A-Za-z0-9.-]{1,190}\.[A-Za-z]{2,24}$/;
@@ -456,7 +456,10 @@ async function readWa(
 const MAX_LIST_IDS = 200;
 const MAX_LIST_BYTES = 128 * 1024;
 
-async function readTgList(relative: string, agentDir: string | undefined): Promise<string[]> {
+export async function readTgList(
+  relative: string,
+  agentDir: string | undefined,
+): Promise<string[]> {
   if (!agentDir) throw new Error("Telegram chat lists need the agent's folder");
   const root = await realpath(agentDir);
   const path = await realpath(join(root, relative));
