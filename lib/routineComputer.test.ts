@@ -32,7 +32,9 @@ async function setup(vm: { configured?: boolean; secrets?: boolean } | null) {
         }),
       },
       plugins: {
-        callRpc: async ({ method }: { method: string }) => {
+        callRpc: async ({ method, pluginId }: { method: string; pluginId?: string }) => {
+          // AGT-406: the push level of a new thread is not a VM call.
+          if (pluginId === "push-notifications") return { ok: true };
           calls.push(method);
           if (!vm) throw new Error("no such plugin");
           if (method === "integration_info")

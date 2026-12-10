@@ -28,7 +28,10 @@ import { testPlan } from "./test-area.ts";
 // covers a blocked or outside-changed routine, which only the user unblocks;
 // AGT-461 one keeps the denylist secret out of every step that installs packages;
 // AGT-446 one keeps cross-spawn at 7.1.2 or later in the lockfile.
-const TEST_CEILING = 1663;
+// AGT-406: nine cover the user's push (no verdicts, the desk's words, the chat's
+// language, one per event, BB quiet on agent threads, the silent-desk template,
+// a failure, a late reply).
+const TEST_CEILING = 1672;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

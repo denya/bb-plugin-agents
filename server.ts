@@ -47,6 +47,7 @@ import { newClientKey, sha256, slugify } from "./lib/ids.ts";
 import { backfillMatterSections } from "./lib/matters.ts";
 import { MemorySync } from "./lib/memsync.ts";
 import { migrateAll } from "./lib/migrate.ts";
+import { backfillLevels, restoreLevels } from "./lib/notifyLevel.ts";
 import {
   addAgentSkill,
   agentCard,
@@ -2888,15 +2889,26 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         // The switch and BB's list agree after a crash or a change while unloaded.
         const shown = await syncWorkerVisibility(rt, rt.settings.showWorkerThreads);
         if (shown) bb.log.info(`startup: work threads aligned with the switch: ${shown}`);
+        // AGT-406: BB's own pushes stay off the plugin's threads.
+        const quiet = await backfillLevels(rt);
+        if (quiet) bb.log.info(`startup: push level set on ${quiet} thread(s)`);
       } catch (err) {
         bb.log.warn(`startup reconcile failed: ${errMessage(err)}`);
       }
     })();
   }, 1500);
-  bb.onDispose(() => {
+  bb.onDispose(async () => {
     disposed = true;
     clearTimeout(startup);
     stopWaWatches();
+    // AGT-406: threads get back the push level they had before the plugin
+    // (a reload sets it again at start). The old instance handles no event
+    // meanwhile (B-109); at most 3 s, then the store closes.
+    rt.disposed = true;
+    await Promise.race([
+      restoreLevels(rt).catch((err) => bb.log.info(`push levels not restored: ${errMessage(err)}`)),
+      new Promise((r) => setTimeout(r, 3_000)),
+    ]);
     rt.dispose();
   });
   bb.log.info(`loaded ${store.slugs().length} agent(s) from ${store.root}`);

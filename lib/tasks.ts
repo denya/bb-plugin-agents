@@ -2632,8 +2632,9 @@ export async function expireApprovals(rt: Runtime, slug: string, now = Date.now(
     const asked = (task.needsYou?.text ?? "").replace(/\s+/g, " ").slice(0, 200);
     const why = `an approval waited ${Math.round(APPROVAL_WAIT_MS / 3_600_000)} h unanswered${asked ? ` (${asked})` : ""}. Retry starts it again.`;
     try {
-      const keptNote = await stopBlocked(rt, slug, task, why);
-      await rt.notify(slug, task, `Stopped: ${why}${keptNote}`, "needs_you");
+      await stopBlocked(rt, slug, task, why);
+      // AGT-406: the chat line stays as it is; the push is a line in the chat's language.
+      await rt.notify(slug, task, "", "needs_you", { template: "stopped" });
     } catch (err) {
       rt.bb.log.warn(`approval expiry ${task.ref}: ${errMessage(err)}`);
     }

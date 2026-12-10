@@ -769,6 +769,15 @@ export class Store {
     await this.saveJson(slug, "probes.json", value);
   }
 
+  /** AGT-406: thread push levels the plugin changed, and the last push keys. */
+  async readPushState(): Promise<unknown> {
+    return readJson<unknown>(join(this.root, "push-state.json"));
+  }
+
+  async savePushState(value: unknown): Promise<void> {
+    await this.write(join(this.root, "push-state.json"), JSON.stringify(value), 0o600);
+  }
+
   async snapshotProbeUpgrade(snapshot: () => Promise<unknown>): Promise<void> {
     const path = join(this.root, "probe-reader-upgrade-v1.json");
     try {

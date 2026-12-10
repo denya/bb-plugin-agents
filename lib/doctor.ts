@@ -14,6 +14,7 @@ import { accessView, bookOf, syncAccess } from "./accessRuntime.ts";
 import { saveBindingsQueued } from "./bindings.ts";
 import { DESK_START_MS, deadSession } from "./deskWatch.ts";
 import { hookLeftovers, removeCommand, removeHookEntry } from "./hookCleanup.ts";
+import { pushState } from "./notifyLevel.ts";
 import { httpStatus, type Runtime } from "./runtime.ts";
 
 export interface DoctorProvider {
@@ -54,6 +55,8 @@ export interface DoctorFacts {
   runtime: string;
   personalProject: boolean;
   primaryHost: boolean;
+  /** AGT-406: BB refused the plugin's push level on its threads (last error). */
+  pushLevelError?: string | null;
   providers: DoctorProvider[] | { error: string };
   desk: {
     provider: string;
@@ -132,6 +135,10 @@ export function doctorText(f: DoctorFacts): string {
   out.push(`personal project: ${yes(f.personalProject)} · primary host: ${yes(f.primaryHost)}`);
   if (!f.personalProject) problems.push("BB has no Personal project: agents cannot start.");
   if (!f.primaryHost) problems.push("BB reports no primary host: agents cannot start.");
+  if (f.pushLevelError)
+    problems.push(
+      `BB refused the push level of an agent thread (${f.pushLevelError}): BB may push every finished turn of it.`,
+    );
   out.push("");
   out.push("Providers:");
   if ("error" in f.providers) {
@@ -426,6 +433,7 @@ export async function doctorFacts(
     runtime: typeof Bun !== "undefined" ? `bun ${Bun.version}` : `node ${process.version}`,
     personalProject: !!rt.personalProjectId,
     primaryHost: !!rt.primaryHostId,
+    pushLevelError: pushState(rt).error ? redact(pushState(rt).error as string) : null,
     providers,
     desk: {
       provider: s.frontDeskProvider,

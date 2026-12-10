@@ -352,7 +352,9 @@ test("failure holds messages after 30 minutes and a later decision can run them"
   const alarm = alarms()[0];
   expect(alarm?.kind === "notice" ? alarm.text : "").toContain("1 message(s) wait in the queue");
   expect(pushes).toHaveLength(1);
-  expect(pushes[0]).toStartWith("Needs you · ");
+  // AGT-406: no English prefix in front of the user's push.
+  expect(pushes[0]).not.toContain("Needs you");
+  expect(pushes[0]).toContain("classifier");
   w.setAnswer(() => '{"decision":"run","why":"approved","evidence":[{"id":"m1","rule":1}]}');
   await w.tg.touch(T0 + 90 * MINUTE);
   await sweepProbes(w.rt, T0 + 90 * MINUTE);

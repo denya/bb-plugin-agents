@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { sha256 } from "./ids.ts";
+import { quietThread } from "./notifyLevel.ts";
 import { pauseReason } from "./pause.ts";
 import { sourceOfKey } from "./probeClassify.ts";
 import { loadProbes, probeApprovalValid } from "./probes.ts";
@@ -112,6 +113,7 @@ export async function routineCaseThread(
       input: [],
     });
     entry.threadId = thread.id;
+    void quietThread(rt, thread.id, "routine-case");
   } catch (err) {
     const status = httpStatus(err);
     if (status !== null && status >= 400 && status < 500 && status !== 408) {

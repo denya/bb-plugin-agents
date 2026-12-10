@@ -85,6 +85,7 @@ import { isOpenMatter, showMatterThread } from "./matters.ts";
 import type { MemorySync } from "./memsync.ts";
 import { mentions } from "./mention.ts";
 import { type MetricEvent, metric, WorkerTurnMetrics } from "./metrics.ts";
+import { loadPushState, quietThread, savePushState } from "./notifyLevel.ts";
 import { ownerContinuationText, recordOwnerContinuation } from "./ownerContinuation.ts";
 import {
   modeDrifted,
@@ -105,6 +106,7 @@ import {
   routineRunWakesDesk,
   verifyProbeMailboxAtStart,
 } from "./probes.ts";
+import { notForUser, type PushTemplate, pushBody, pushTemplate, textKey } from "./push.ts";
 import {
   escalateQuestions,
   heldQuestionLines,
@@ -2329,6 +2331,8 @@ export class Runtime {
     fd.spawnTicketAt = null;
     fd.eventCursor = 0;
     this.roles.set(threadId, { slug, role: "front-desk", ref: null });
+    // AGT-406: BB pushes nothing of this thread but questions and errors.
+    void quietThread(this, threadId, "front-desk");
   }
 
   /** Metadata of every thread this plugin created (archived included), paged. */
@@ -3019,6 +3023,9 @@ export class Runtime {
           card = answers ? "full" : this.wakeReplyCard(slug, wakeKey, about, said);
           // An answer to another agent's ask goes back to it.
           await returnFor(this, slug, { kind: "answer", text: withoutVis(text), turnId: o.turnId });
+          // AGT-406: a late answer to the user's own message (they may have left
+          // the chat) is pushed; a quick one is read in the chat.
+          if (!answers) await this.pushLateReply(slug, turnId, said, eventKey);
         }
         // Nothing left to show after cleaning: the same as a silent turn.
         else await this.silentWithoutAction(slug, threadId, o, who);
@@ -3078,7 +3085,8 @@ export class Runtime {
       await this.silentWithoutAction(slug, threadId, o, who);
     }
     const turnKey = who.turnEntryId === undefined ? fd.turnEntryId : who.turnEntryId;
-    if (turnKey?.startsWith("wake:") && card) await this.settleResultCard(slug, turnKey, card);
+    if (turnKey?.startsWith("wake:") && card)
+      await this.settleResultCard(slug, turnKey, card, said);
     if (turnKey?.startsWith("wake:")) await this.afterWake(slug, turnKey, said);
     fd.eventCursor = Math.max(fd.eventCursor, o.seq);
     await this.store.saveAgent(slug);
@@ -3276,7 +3284,12 @@ export class Runtime {
    * AGT-448: the wake `key` of a pending result card ended. "on": the desk's reply
    * carries the content; "full": anything else. A full card never folds again.
    */
-  private async settleResultCard(slug: string, key: string, to: "on" | "full"): Promise<void> {
+  private async settleResultCard(
+    slug: string,
+    key: string,
+    to: "on" | "full",
+    said: string | null = null,
+  ): Promise<void> {
     const ref = wakeRefOf(key);
     const task = ref ? this.store.task(slug, ref) : null;
     const card = task?.resultCard;
@@ -3285,6 +3298,8 @@ export class Runtime {
     await this.store.patch(slug, card.entryId, { compact: to === "on" ? "on" : null });
     this.signal(slug, "task");
     await this.store.saveTasks(slug);
+    // AGT-406: the card's push waited for this wake's end.
+    await this.pushWakeEnd(slug, task, key, said);
   }
 
   private async afterWake(slug: string, wakeKey: string, said: string | null): Promise<void> {
@@ -3302,7 +3317,8 @@ export class Runtime {
     let pushed = false;
     for (const t of open) {
       if (said !== null) {
-        if (!pushed) await this.notify(slug, t, said, "needs_you");
+        if (!pushed)
+          await this.notify(slug, t, said, "needs_you", { key: `${slug}:${wakeKey}:said` });
         pushed = true;
       } else await this.showQuestion(slug, t);
       if (t.needsYou) t.needsYou.askedAt = nowIso();
@@ -3407,7 +3423,7 @@ export class Runtime {
         };
       }
     }
-    return this.appendEntry(slug, {
+    const added = (await this.appendEntry(slug, {
       kind: "task",
       task: task.ref,
       thread: task.threadId,
@@ -3433,7 +3449,12 @@ export class Runtime {
         ? returnedTo(this, slug, task)
         : {}),
       eventKey: key,
-    }) as Promise<TaskEntry | null>;
+    })) as TaskEntry | null;
+    // AGT-406: a failure of the user's work is pushed once, in the chat's
+    // language (work another agent asked for goes back to it, not the phone).
+    if (added && event === "failed")
+      await this.notify(slug, task, "", "failed", { key: `${slug}:${key}`, template: "failed" });
+    return added;
   }
 
   private async appendEntry(slug: string, entry: NewEntry): Promise<ChatEntry | null> {
@@ -3671,7 +3692,9 @@ export class Runtime {
           await chainRelay(this, slug, task, `Run ${task.chain?.runs} ended; going on. ${r.plain}`);
         } else {
           // B-191: a card already posted (a replay) is not pushed again.
-          if (entry) await this.notify(slug, task, r.plain, "result");
+          // AGT-406: a card that wakes the desk is pushed with the desk's reply.
+          if (entry && !pending)
+            await this.notify(slug, task, r.plain, "result", { template: "done" });
           await returnFor(this, slug, { kind: "result", task, text: r.whole });
           if (chainStep?.kind === "pause")
             await this.append(slug, {
@@ -3810,7 +3833,8 @@ export class Runtime {
         if (entry && addArtifactsFromEntry(this.store.require(slug).artifacts, entry))
           await this.store.saveArtifacts(slug);
         await this.recordToldFor(slug, task, env.sources);
-        if (entry) await this.notify(slug, task, r.plain, "review");
+        if (entry && !pending)
+          await this.notify(slug, task, r.plain, "review", { template: "done" });
         await returnFor(this, slug, { kind: "result", task, text: r.whole });
       }
     } else if (o.status === "empty") {
@@ -4960,8 +4984,19 @@ export class Runtime {
     if (added) await this.notify(slug, task, q.text, "needs_you");
   }
 
-  /** Every push to the user's phone goes through here (tests count the calls). */
-  async notify(slug: string, task: Task, text: string, kind: "result" | "review" | "needs_you") {
+  /**
+   * Every push to the user's phone goes through here (tests count the calls).
+   * AGT-406: a push only for the user, in words they were already told (the
+   * desk's reply, the question), never an internal verdict or another agent's
+   * exchange; one push per event.
+   */
+  async notify(
+    slug: string,
+    task: Task,
+    text: string,
+    kind: "result" | "review" | "needs_you" | "failed",
+    opts: { key?: string; template?: PushTemplate } = {},
+  ): Promise<void> {
     if (kind === "needs_you" ? !this.settings.notifyNeedsYou : !this.settings.notifyResults) return;
     // B-144: a result of work another agent asked for goes back to that agent
     // (the exchange return), not to the user's phone. A question the user must
@@ -4969,25 +5004,69 @@ export class Runtime {
     if (kind !== "needs_you" && returnsTo(this, slug, task)) return;
     // Test agents never push.
     if (isSandbox(slug, this.store.get(slug))) return;
+    const clean = scrub(text, this.titleOf(slug));
+    let body = notForUser(clean) ? "" : pushBody(clean);
+    if (!body && opts.template)
+      body = pushTemplate(this.chatLanguage(slug), opts.template, scrub(task.title));
+    if (!body) return;
+    await this.sendPush(
+      slug,
+      opts.key ??
+        `${slug}:${task.ref}:${task.revision}:${kind}:${task.needsYou?.since ?? task.finishedAt ?? ""}:${textKey(body)}`,
+      body,
+    );
+  }
+
+  /** The one place that calls BB's push: deduped, opens the agent's desk thread. */
+  private async sendPush(slug: string, key: string, body: string): Promise<boolean> {
     const record = this.store.require(slug);
-    const firstLine =
-      scrub(text, this.titleOf(slug))
-        .split("\n")
-        .find((l) => l.trim()) ?? "";
+    const state = await loadPushState(this);
+    if (!state.keys.claim(key)) return false;
+    await savePushState(this);
     const title = scrub(record.agent.name).slice(0, 80);
-    const prefix =
-      kind === "needs_you" ? "Needs you · " : kind === "review" ? "Reply to check · " : "";
-    const body = `${prefix}${scrub(task.title)} — ${firstLine}`.slice(0, 180);
-    try {
-      await this.sdk.plugins.callRpc({
+    const threadId = record.agent.frontDesk.threadId ?? undefined;
+    const send = (withThread: boolean) =>
+      this.sdk.plugins.callRpc({
         pluginId: "push-notifications",
         method: "notifications.send",
-        input: { title, body },
+        input: { title, body, ...(withThread && threadId ? { threadId } : {}) },
         outputSchema: z.object({ ok: z.literal(true) }).passthrough(),
       });
+    try {
+      await send(true);
+      return true;
     } catch (err) {
+      // A desk thread BB no longer knows must not cost the push itself.
+      if (threadId) {
+        try {
+          await send(false);
+          return true;
+        } catch (again) {
+          this.bb.log.info(`push skipped: ${errMessage(again)}`);
+          return false;
+        }
+      }
       this.bb.log.info(`push skipped: ${errMessage(err)}`);
+      return false;
     }
+  }
+
+  /** AGT-406: how long after the user's message a reply is pushed (they may have left). */
+  static readonly LATE_REPLY_MS = 120_000;
+
+  private async pushLateReply(
+    slug: string,
+    turnId: string | null | undefined,
+    said: string,
+    eventKey: string,
+  ): Promise<void> {
+    if (!turnId || turnId.startsWith("wake:") || !this.settings.notifyResults) return;
+    const asked = this.store.entry(slug, turnId);
+    if (asked?.kind !== "user" || asked.sender.kind !== "user") return;
+    if (Date.now() - Date.parse(asked.ts) < Runtime.LATE_REPLY_MS) return;
+    if (isSandbox(slug, this.store.get(slug)) || notForUser(said)) return;
+    const body = pushBody(scrub(said, this.titleOf(slug)));
+    if (body) await this.sendPush(slug, `${slug}:${eventKey}`, body);
   }
 
   /**
@@ -4998,21 +5077,31 @@ export class Runtime {
   async alert(slug: string, text: string): Promise<boolean> {
     if (!this.settings.notifyNeedsYou) return false;
     if (isSandbox(slug, this.store.get(slug))) return false;
-    const record = this.store.get(slug);
-    const title = scrub(record?.agent.name ?? slug).slice(0, 80);
-    const body = `Needs you · ${scrub(text, this.titleOf(slug))}`.slice(0, 180);
-    try {
-      await this.sdk.plugins.callRpc({
-        pluginId: "push-notifications",
-        method: "notifications.send",
-        input: { title, body },
-        outputSchema: z.object({ ok: z.literal(true) }).passthrough(),
-      });
-      return true;
-    } catch (err) {
-      this.bb.log.info(`push skipped: ${errMessage(err)}`);
-      return false;
-    }
+    if (!this.store.get(slug)) return false;
+    const body = pushBody(scrub(text, this.titleOf(slug)));
+    if (!body) return false;
+    return this.sendPush(slug, `${slug}:alert:${textKey(body)}:${nowIso().slice(0, 13)}`, body);
+  }
+
+  /**
+   * AGT-406 (SPEC v1 C, v1.1): the result of the user's own work woke the desk;
+   * the desk's reply is the push. A desk that said nothing, failed or was cut
+   * short gives one push in the chat's language instead.
+   */
+  private async pushWakeEnd(
+    slug: string,
+    task: Task,
+    wakeKey: string,
+    said: string | null,
+  ): Promise<void> {
+    const failed = task.state === "failed";
+    const spoke = said !== null && !notForUser(said);
+    // No reply (busy desk, lost wake, restart): the card's own words, else a template.
+    const text = spoke ? said : said === null ? (task.result?.text ?? "") : "";
+    await this.notify(slug, task, text, failed ? "failed" : "result", {
+      key: `${slug}:${wakeKey}:${spoke ? "said" : "end"}`,
+      template: failed ? "failed" : "done",
+    });
   }
 
   // ----- worker spawn and cap -------------------------------------
@@ -5236,6 +5325,8 @@ export class Runtime {
       });
       // AGT-338: the new folder gets its file before any other await.
       if (personalWs && !fd.threadId) await settleAccessFolder(this, slug, thread.id, accessPlan);
+      // AGT-406: the worker's turns never push by themselves; Agents does.
+      void quietThread(this, thread.id, "worker");
       if (!task.section && this.settings.showWorkerThreads)
         await rememberRevealed(this, thread.id).catch((e) =>
           this.bb.log.warn(`remember shown worker: ${errMessage(e)}`),
