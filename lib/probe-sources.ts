@@ -284,6 +284,33 @@ export const sqliteJson: SqlRunner = (path, sql) =>
 
 const q = (s: string) => `'${s.replace(/'/g, "''")}'`;
 
+/**
+ * AGT-505: a reaction (👍, a like) reaches the archive as an edit Telegram hides
+ * (`edit_hide` in the stored message): its edit_date moves, its text does not.
+ * Such an edit starts nothing. A hidden edit still counts when the text or the
+ * file differ from the version the probe last saw (a real edit, then a reaction
+ * before the next read), judged by the archiver's message_versions.
+ * "flag": the archive has no versions, so every hidden edit is skipped; "none":
+ * no stored message either, so every edit counts as before.
+ */
+type ReactionFilter = "versions" | "flag" | "none";
+const reactionFilter = new Map<string, ReactionFilter>();
+const HIDDEN = `coalesce(CASE WHEN json_valid(messages.raw_json) THEN json_extract(messages.raw_json, '$.edit_hide') END, 0) = 0`;
+const SNAP = (field: string) => `json_extract(v.snapshot_json, '$.${field}')`;
+
+function notReactionOnly(level: ReactionFilter): string {
+  if (level === "none") return "";
+  if (level === "flag") return `\n          AND ${HIDDEN}`;
+  // The newest saved version at or before the edit mark is what the probe last saw.
+  const seen = `(SELECT coalesce(${SNAP("message_text")}, '') IS NOT coalesce(messages.message_text, '')
+              OR coalesce(${SNAP("media_type")}, '') IS NOT coalesce(messages.media_type, '')
+              OR coalesce(${SNAP("media_telegram_id")}, 0) IS NOT coalesce(messages.media_telegram_id, 0)
+            FROM message_versions v WHERE v.message_row_id = messages.id AND json_valid(v.snapshot_json)
+              AND (watch.after IS NULL OR ${SNAP("edit_date")} IS NULL OR julianday(${SNAP("edit_date")}) <= watch.after)
+            ORDER BY julianday(${SNAP("edit_date")}) DESC, v.id DESC LIMIT 1)`;
+  return `\n          AND (${HIDDEN} OR coalesce(${seen}, 0) = 1)`;
+}
+
 // ----- reading -------------------------------------------------------------
 
 export type GmailConnection = { id: string; mailbox: string; confirmed?: true };
@@ -590,8 +617,7 @@ async function readTg(
       const [after, id = "0"] = st.editMark?.[chatKey(s, chat)]?.split("|") ?? [];
       return `(${chat},${after ? `julianday(${q(after)})` : "NULL"},${MARK.test(id) ? id : "0"})`;
     });
-    const rows = await sql(
-      file,
+    const editQuery = (level: ReactionFilter) =>
       `WITH watch(c, after, id) AS (VALUES ${watchEdits.join(",")}), ranked AS (
         SELECT watch.c, CAST(message_id AS TEXT) AS r, edit_date AS d, coalesce(is_outgoing, 0) AS o,
           CASE WHEN watch.after IS NULL THEN 1 ELSE ${MAX_ROWS} END AS cap,
@@ -602,12 +628,23 @@ async function readTg(
         FROM watch JOIN messages ON messages.chat_id = watch.c
         WHERE edit_date IS NOT NULL${s.includeOwner ? "" : " AND coalesce(is_outgoing, 0) = 0"}
           AND (watch.after IS NULL OR julianday(edit_date) > watch.after
-            OR (julianday(edit_date) = watch.after AND message_id > watch.id))
-      ) SELECT CAST(c AS TEXT) AS c, r, d, o FROM ranked WHERE n <= cap ORDER BY c, n`,
-    ).catch((error: unknown) => {
-      if (error instanceof Error && /no such column: .*edit_date/i.test(error.message)) return [];
-      throw error;
-    });
+            OR (julianday(edit_date) = watch.after AND message_id > watch.id))${notReactionOnly(level)}
+      ) SELECT CAST(c AS TEXT) AS c, r, d, o FROM ranked WHERE n <= cap ORDER BY c, n`;
+    const run = async (level: ReactionFilter): Promise<Array<Record<string, unknown>>> => {
+      try {
+        const rows = await sql(file, editQuery(level));
+        reactionFilter.set(file, level);
+        return rows;
+      } catch (error) {
+        const why = error instanceof Error ? error.message : "";
+        if (/no such column: .*edit_date/i.test(why)) return [];
+        // An older archive without versions or the raw message: the strongest filter it allows.
+        if (level === "versions" && /no such (table|column)/i.test(why)) return run("flag");
+        if (level === "flag" && /no such column: .*raw_json/i.test(why)) return run("none");
+        throw error;
+      }
+    };
+    const rows = await run(reactionFilter.get(file) ?? "versions");
     const byChat = new Map<string, typeof rows>();
     for (const row of rows) {
       const chat = String(row.c);
