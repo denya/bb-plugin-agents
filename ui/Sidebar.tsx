@@ -151,7 +151,7 @@ function AgentRow({
       <div
         ref={rowRef}
         data-agent-row={agent.slug}
-        className={`group/row relative rounded-lg ${nested ? "ml-3" : ""} ${lifted ? "z-20 bg-background shadow-[0_6px_20px_rgb(0_0_0/0.18)]" : ""}`}
+        className={`group/row relative rounded-lg ${lifted ? "z-20 bg-background shadow-[0_6px_20px_rgb(0_0_0/0.18)]" : ""}`}
       >
         <button
           type="button"
@@ -164,13 +164,13 @@ function AgentRow({
           }}
           aria-current={active ? "page" : undefined}
           aria-keyshortcuts={reorderable ? "Alt+ArrowUp Alt+ArrowDown" : undefined}
-          className={`flex min-h-14 w-full items-center gap-2.5 rounded-lg px-2 py-1 text-left hover:bg-state-hover ${active ? "bg-state-active" : ""}`}
+          className={`flex w-full items-center gap-2.5 rounded-lg px-2 py-1 text-left hover:bg-state-hover ${nested ? "min-h-12" : "min-h-14"} ${active ? "bg-state-active" : ""}`}
         >
           <Avatar
             slug={agent.slug}
             name={agent.name}
             avatar={agent.avatar}
-            size={40}
+            size={nested ? 32 : 40}
             activity={agent.activity}
           />
           <span className="min-w-0 flex-1">
@@ -532,15 +532,32 @@ export function AgentList({ subPath }: { subPath: string }) {
             ) : null}
             {communicator ? row(communicator) : null}
             {communicator && members.length ? (
+              // AGT-470: a quiet fold row under the communicator, aligned with its
+              // text column (8 + 40 + 10 px). No visible words: folded it shows the
+              // chevron, the first three faces and one activity dot; open, only
+              // the turned chevron.
               <button
                 type="button"
                 aria-expanded={!folded}
                 aria-controls={memberListId}
+                aria-label={`${folded ? "Show" : "Hide"} agents in ${section?.name ?? ""}${hiddenActivity.length ? `: ${hiddenActivity.join(", ")}` : ""}`}
                 onClick={toggle}
-                className="ml-3 flex min-h-11 min-w-11 items-center gap-2 rounded-lg border border-border px-2 text-left text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground"
+                className={`relative flex w-full items-center gap-2 rounded-lg pl-[58px] pr-2 text-left text-muted-foreground hover:bg-state-hover hover:text-foreground ${
+                  folded
+                    ? compact
+                      ? "min-h-11"
+                      : "h-8"
+                    : compact
+                      ? "h-7 after:absolute after:inset-x-0 after:-inset-y-2 after:content-['']"
+                      : "h-6"
+                }`}
               >
+                <Icon
+                  name="ChevronRight"
+                  className={`size-3.5 shrink-0 transition-transform duration-150 motion-reduce:transition-none ${folded ? "" : "rotate-90"}`}
+                />
                 {folded ? (
-                  <span className="isolate flex -space-x-2" aria-hidden="true">
+                  <span className="isolate flex -space-x-1.5" aria-hidden="true">
                     {members.slice(0, 3).map((member, index) => (
                       <span
                         key={member.slug}
@@ -551,30 +568,29 @@ export function AgentList({ subPath }: { subPath: string }) {
                           slug={member.slug}
                           name={member.name}
                           avatar={member.avatar}
-                          size={20}
+                          size={18}
                         />
                       </span>
                     ))}
                   </span>
                 ) : null}
-                <span>{folded ? `Show ${members.length} more` : "Collapse"}</span>
-                <span className="sr-only"> in {section?.name}</span>
                 {folded && hiddenActivity.length ? (
-                  <>
-                    <span
-                      aria-hidden="true"
-                      className={`size-2 shrink-0 rounded-full ${flag === "needs" ? "bg-warning" : flag === "unread" ? "bg-ring" : "border border-brand"}`}
-                    />
-                    <span className="sr-only">{`: ${hiddenActivity.join(", ")}`}</span>
-                  </>
+                  <span
+                    aria-hidden="true"
+                    className={`size-1.5 shrink-0 rounded-full ${flag === "needs" ? "bg-warning" : flag === "unread" ? "bg-ring" : "border border-ring"}`}
+                  />
                 ) : null}
-                <Icon
-                  name={folded ? "ChevronDown" : "ChevronUp"}
-                  className="ml-auto size-4 shrink-0"
-                />
               </button>
             ) : null}
-            <div id={memberListId} hidden={folded}>
+            <div
+              id={memberListId}
+              hidden={folded}
+              className={
+                communicator
+                  ? "relative ml-7 pl-2 before:absolute before:inset-y-1 before:left-0 before:w-px before:bg-border before:content-['']"
+                  : undefined
+              }
+            >
               {folded ? null : members.map(row)}
             </div>
           </div>

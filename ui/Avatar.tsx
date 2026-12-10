@@ -24,7 +24,7 @@ export function initials(name: string): string {
 export const avatarUrl = (slug: string, v: number) =>
   `/api/v1/plugins/agents/http/avatar?slug=${encodeURIComponent(slug)}&v=${v}`;
 
-type Size = 20 | 28 | 40 | 72 | 96;
+type Size = 18 | 20 | 28 | 32 | 40 | 72 | 96;
 
 /** The avatar with its activity marks: ring, up to three dots, "+". */
 export function Avatar({
