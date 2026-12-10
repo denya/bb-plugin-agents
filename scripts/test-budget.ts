@@ -26,6 +26,9 @@ const TEST_CEILING = 1653;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;
+// The whole suite on a nine-core host (8.4–8.6 s, AGT-438); per-test budgets are
+// set against it.
+const REFERENCE_RUN_SECONDS = 9;
 
 // Smaller runners have fewer workers for the same full suite. Three cores
 // get 60 seconds; hosts with nine or more keep the 20-second budget.
@@ -93,20 +96,26 @@ try {
     const runBudget = MAX_RUN_SECONDS * timingScale;
     if (wall > runBudget)
       issues.push(`Test run took ${wall.toFixed(2)} s (budget ${runBudget.toFixed(2)} s).`);
+    // AGT-438: a test's budget scales with how slow this whole run is, not only
+    // with the worker count. A three-core GitHub runner ran the suite 6.3 times
+    // slower than a nine-core Mac (53.7 s against 8.5 s), not 3 times, so tests
+    // passed the pre-push gate and failed on GitHub. Against the run's own speed
+    // a test fails where it takes a larger share of the run, on any machine.
+    const fileScale = Math.max(timingScale, wall / REFERENCE_RUN_SECONDS);
     for (const [tag, kind] of xml.matchAll(/<(testsuite|testcase)\b[^>]*>/g)) {
       const file = attr(tag, "file") ?? "";
       const took = Number(attr(tag, "time"));
       if (!Number.isFinite(took)) throw new Error(`Missing elapsed time for ${file}`);
       const exception = slowFiles[file];
       const max =
-        (exception ?? (kind === "testsuite" ? MAX_SUITE_SECONDS : MAX_TEST_SECONDS)) * timingScale;
+        (exception ?? (kind === "testsuite" ? MAX_SUITE_SECONDS : MAX_TEST_SECONDS)) * fileScale;
       if (took > max)
         issues.push(
           `${file} ${attr(tag, "name")}: ${took.toFixed(2)} s (budget ${max.toFixed(2)} s)`,
         );
     }
     console.log(
-      `Test budget: ${count}/${TEST_CEILING} checks in ${wall.toFixed(2)} s (limit ${runBudget.toFixed(2)} s).`,
+      `Test budget: ${count}/${TEST_CEILING} checks in ${wall.toFixed(2)} s (limit ${runBudget.toFixed(2)} s; per-test ×${fileScale.toFixed(2)}).`,
     );
     if (issues.length) {
       console.error(issues.join("\n"));
