@@ -1,5 +1,2 @@
 # bun audit waivers (AGT-458, D-084): the gate fails on any high or critical
 # advisory not listed here. One per line: <advisory id> <card> <reason>.
-GHSA-ghv9-86vm-4v8m AGT-446 cross-spawn 7.0.6 via @get-bb/plugin-sdk: Windows only, the plugin runs only on macOS
-GHSA-m6qr-m48x-3xhh AGT-446 cross-spawn 7.0.6 via @get-bb/plugin-sdk: Windows only, the plugin runs only on macOS
-GHSA-w3gc-668g-rf8f AGT-446 cross-spawn 7.0.6 via @get-bb/plugin-sdk: Windows only, the plugin runs only on macOS
