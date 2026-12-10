@@ -45,6 +45,14 @@ export function conversationLanguage(texts: readonly string[], fallback: string)
 
 const CHAT_LABELS = {
   Russian: {
+    choice: {
+      action: "Действие:",
+      other: "Другой ответ…",
+      chosen: (label: string) => `Вы выбрали: «${label}»`,
+      text: "Отвечено в чате",
+      closed: "Вопрос закрыт",
+      taken: "На этот вопрос уже ответили",
+    },
     workingOn: (title: string) => `Работаю над ${title}`,
     login: "Войдите в аккаунт в настройках BB, затем повторите отправку.",
     signIn: "Войти снова",
@@ -61,6 +69,14 @@ const CHAT_LABELS = {
     from: (name: string) => `от ${name}`,
   },
   Spanish: {
+    choice: {
+      action: "Acción:",
+      other: "Otra respuesta…",
+      chosen: (label: string) => `Elegiste: «${label}»`,
+      text: "Respondido en el chat",
+      closed: "Pregunta cerrada",
+      taken: "Esta pregunta ya tiene respuesta",
+    },
     workingOn: (title: string) => `Trabajando en ${title}`,
     login: "Inicia sesión en los ajustes de BB y vuelve a enviar el mensaje.",
     signIn: "Volver a iniciar sesión",
@@ -77,6 +93,14 @@ const CHAT_LABELS = {
     from: (name: string) => `de ${name}`,
   },
   English: {
+    choice: {
+      action: "Action:",
+      other: "Other answer…",
+      chosen: (label: string) => `You chose: «${label}»`,
+      text: "Answered in the chat",
+      closed: "Question closed",
+      taken: "This question is already answered",
+    },
     workingOn: (title: string) => `Working on ${title}`,
     login: "Sign in from BB Settings, then retry your message.",
     signIn: "Sign in again",

@@ -24,6 +24,7 @@ import {
   chainRelay,
   continueChain,
 } from "./chain.ts";
+import { offerTaskChoice, settleChoiceOfEntry } from "./choices.ts";
 import {
   agentPlace,
   bindPlace,
@@ -259,6 +260,7 @@ export const FRONT_DESK_TOOLS = [
   "agents_ask",
   "agents_request_status",
   "agents_question_answer",
+  "agents_choice",
   "agents_routine_save",
   "agents_routines",
   "agents_routine_do",
@@ -722,6 +724,13 @@ export class Runtime {
     if (e?.kind !== "task" || e.settled) return false;
     const settled: QuestionSettled = { how, at: nowIso(), ...(by ? { by } : {}) };
     await this.store.patch(slug, entryId, { settled });
+    // AGT-496: an open choice card on it closes (a tap's own delivery set it chosen first).
+    await settleChoiceOfEntry(
+      this,
+      slug,
+      entryId,
+      how === "answered" ? "answered-in-text" : "closed",
+    );
     this.signal(slug, "task");
     return true;
   }
@@ -1319,6 +1328,8 @@ export class Runtime {
       replyEntry?: string | null;
       sender: UserEntry["sender"];
       pick?: ModelPick | null;
+      /** AGT-496: the user's tap on this choice card (only the tap route sets it). */
+      choice?: string;
     },
   ): Promise<UserEntry> {
     return this.store.run(slug, async () => {
@@ -1370,6 +1381,7 @@ export class Runtime {
         tasksHash: null,
         // AGT-437: only an explicit one-message pick (bb agents say --model).
         pick: input.pick ?? null,
+        ...(input.choice && input.sender.kind === "user" ? { choice: input.choice } : {}),
       });
       const entry = added as UserEntry;
       if (input.sender.kind === "user" && replyToRef) this.cardDecision(slug, entry, replyToRef);
@@ -3838,8 +3850,11 @@ export class Runtime {
         // AGT-460 (Security, medium): not work begun in a say, another thread or
         // a tainted turn: its question would ride in a clean wake that may
         // rewrite the agent's routines; it comes to the user as a card.
+        // AGT-496: a question with answer options is a card with buttons the plugin shows itself.
+        const withOptions = !card && !!env.options?.length;
         const viaAgent =
           !card &&
+          !withOptions &&
           !task.routine &&
           !task.fromRoutine &&
           !task.route &&
@@ -3865,6 +3880,8 @@ export class Runtime {
             interactionId: card,
             since: nowIso(),
             questionId: routedCard?.questionId ?? newQuestionId(),
+            ...(withOptions && env.options ? { options: env.options } : {}),
+            ...(withOptions && env.action ? { action: env.action } : {}),
             ...(viaAgent ? { viaAgent: true } : {}),
             ...(routedCard
               ? {
@@ -3889,6 +3906,8 @@ export class Runtime {
             : {}),
         });
         if (qEntry && task.needsYou) task.needsYou.entryId = qEntry.id;
+        // AGT-496: asked of the user here: the buttons go on the question card.
+        if (!askedOf && !routedCard) await offerTaskChoice(this, slug, task);
         if (askedOf) {
           task.questionsRouted = (task.questionsRouted ?? 0) + 1;
           await sendQuestion(this, slug, task, askedOf);

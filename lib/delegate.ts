@@ -16,6 +16,7 @@
 
 import { isTainted } from "./ask.ts";
 import { authorisedItem, bansOfVerdict } from "./banCheck.ts";
+import { consentedItems, markConsentUsed, tapOf } from "./choices.ts";
 import {
   askerOfTurn,
   delegateOrigin,
@@ -510,6 +511,30 @@ export async function approveForTurn(
     record();
     return;
   }
+  // AGT-496 §5.3 (D-097): the user's tap on a consent card approves exactly its
+  // stored action, decided in code (no model call), once per turn that uses it.
+  const tapSrc = userSourceOfTurn(rt, slug);
+  const useKey = `${slug}:${entryId}`;
+  const tap = consentedItems(rt, tapSrc, bans, useKey);
+  if (tap && tapSrc) {
+    await rt.store.outside(slug, () => markConsentUsed(rt, tapSrc.agent, tap.choice.id, useKey));
+    if (rt.store.get(slug)?.agent.frontDesk.turnEntryId !== entryId)
+      throw new Error("Refused: the turn changed meanwhile. Ask again.");
+    rt.bb.log.info(`approval by tap ${tap.choice.id} for ${slug}`);
+    bans = bans.filter((b) => !tap.items.includes(b));
+    if (!bans.length) {
+      record();
+      return;
+    }
+  }
+  // A tap approves only what its card showed: no model reads more into a button.
+  const tapCard = tapOf(rt, tapSrc);
+  if (tapCard)
+    throw new Error(
+      tapCard.action && tapCard.options[tapCard.chosen?.option ?? -1]?.consent
+        ? `Refused: the user approved with a button exactly «${tapCard.action}»${tapCard.usedFor && tapCard.usedFor !== useKey ? ", and that approval was already used" : ""}. Put that exact text in authorised, or ask the user again.`
+        : "Refused: the user's button answer approves no outside action. Ask the user.",
+    );
   const asker = e.sender.slug;
   const delegate = delegateWorkOfTurn(rt, slug) !== null;
   const strict = delegate && delegateOfTurn(rt, slug) === null;

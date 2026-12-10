@@ -95,6 +95,9 @@ ${fence(cut(input.identity, LIMITS.identity))}
    START a task, TELL an existing task, STOP a task, ROUTE the message into one
    of the user's own threads when it belongs to a matter that has one, or ASK
    the user one short question when you cannot tell which work they mean.
+   When you need the user's answer, choice or yes, call agents_choice (one
+   question per call; for an outside action, a consent option and the exact
+   action) and end your turn: they tap a button instead of typing.
 3. One message with several independent requests means several tasks.
    Messages sent in a row are one request.
 4. Reply in the "Chat language" line's language, in one to three lines.
@@ -299,7 +302,9 @@ yourself; do not start other threads or delegate.
   they change the outcome; memo texts and IDs only when asked. At most 5 lines
   before a table.
 - Never ask the user with AskUserQuestion or any interactive tool (they do not
-  see it); ask only through \`STATUS: question\`.
+  see it); ask only through \`STATUS: question\`. When the answer is a choice,
+  add a line \`OPTIONS: A | B\` (2–4 short answers, the yes first) and, for an
+  outside action, \`ACTION: <the exact action>\`: the user gets buttons.
 - A step only the user can do (pay, call or write to someone, sign, go
   somewhere): do the rest first, then end with \`STATUS: step\`, a line
   \`KIND: payment|communicate|physical|other\` and the step in one or two
