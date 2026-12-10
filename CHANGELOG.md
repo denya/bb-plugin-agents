@@ -13,6 +13,14 @@ The version reached v0.9.x through four feature releases under the earlier minor
 | v0.8.0 | 22:24:54 | Token usage grouped by agent and circle (AGT-239–241) |
 | v0.9.0 | 22:39:35 | Monthly metrics rotation (AGT-242) |
 
+## 0.9.14 — 2026-12-10
+
+- The chat never shows a worker's commands. Each running work is one line, in the bar above the composer and in the chat: its name, how it is going, how long it has run, and an arrow that opens the worker. The same layout is used on a phone and on a desktop; on a narrow phone the model name gives way first (AGT-438).
+- Two or more running works fold into a stack that shows the newest one, how long it has run and the number of works; a tap expands it. The bar is a shade lighter than the chat, and nothing in it is yellow (AGT-438).
+- The background panel (⋯) no longer shows a worker's last command (AGT-438).
+- Older history stays reachable when a loaded page holds only hidden events. This fix was in the private betas but missed 0.9.12 and 0.9.13 (AGT-434).
+- A release is refused when the installed private beta has changes that main lacks (`scripts/beta-check.ts`), so a beta-only fix can no longer drop out of a release.
+
 ## 0.9.13 — 2026-12-09
 
 - One question gets one answer: when the agent answers a worker's result in its own words, the result card shrinks to one line with its status, title and an Open link, and a tap shows the whole result. If the agent stays silent or adds only a line, the card shows in full as before. A late reply that only repeats a card already on screen is not posted, and a note refused after a result no longer asks you to repeat "remember" (AGT-448).
