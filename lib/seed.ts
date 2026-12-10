@@ -57,6 +57,8 @@ export function renderBindings(
   bindings: readonly Binding[],
   projectName: (projectId: string) => string | null,
 ): string {
+  // AGT-468: the one writable folder is the agent's home: scratch and read work run there.
+  const home = bindings.filter((b) => b.path && b.write).length === 1;
   return bindings.length === 0
     ? "(none)"
     : bindings
@@ -66,7 +68,7 @@ export function renderBindings(
             : `folder ${b.path ?? ""}`;
           const write =
             b.path && b.write
-              ? ` (writable: for changes here start workers with where {mode: "write", path: "${b.path}"}; they work in the live folder and can merge, build and push)`
+              ? ` (writable${home ? ", your home folder: work you start without where, and reads, run in it with its CLAUDE.md, hooks, skills and data, several at once" : ""}; for code changes here start workers with where {mode: "write", path: "${b.path}"}; they work in the live folder and can merge, build and push)`
               : "";
           return `- ${where}${write}${b.note ? ` — ${b.note}` : ""}`;
         })

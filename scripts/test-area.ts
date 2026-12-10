@@ -8,7 +8,7 @@ const areas = {
   probes: "probe* classifier* sources* inbox* watchdog decisionMaker tgLive",
   desk: "desk* homeAgent homeGuard retiredDesks acp* agentWorkerModel outbox pick retryEntry selfModel timers turnRun turns wake*",
   workers:
-    "worker* spawn* delegate superDelegate background verify computer browserQueue disposed fallback followup recovery startErrors startMark tokenMetrics liveStatus",
+    "worker* spawn* homeFolder delegate superDelegate background verify computer browserQueue disposed fallback followup recovery startErrors startMark tokenMetrics liveStatus",
   access:
     "access* grants permission authority toolGate owner behalf writer* foreign* agentCreate agentDeleteGuard agentImport bindings checkModel folder* hookCleanup pluginTeam quietTest selfIdentity userApprovedChange writeWhere",
   routing:

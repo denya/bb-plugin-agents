@@ -48,6 +48,7 @@ import {
 import { sourceLines } from "./find.ts";
 import { findFollowupTarget, followupRefusal } from "./followup.ts";
 import { banItems } from "./grants.ts";
+import { homeFolder, homeForTask, homeMode } from "./home.ts";
 import { newClientKey, newTaskRef, sha256 } from "./ids.ts";
 import { conversationLanguage, detectLanguage, languageOf } from "./language.ts";
 import {
@@ -146,6 +147,11 @@ export function authorisedLine(items: readonly string[] | undefined, scope = "")
   const list = (items ?? []).map((a) => `«${a}»`).join("; ");
   const head = `Pre-approved extra actions${scope ? ` ${scope}` : ""}, on top of everything the task and project skills cover`;
   return `${head}: ${list || "none"}. ${AUTHORISED_NOTE}`;
+}
+
+/** AGT-468: how a worker shares its agent's home folder with the agent's other workers. */
+export function homeBriefLine(path: string): string {
+  return `You work in this agent's folder ${path}: its CLAUDE.md or AGENTS.md, hooks, skills and data apply; follow them. Other workers of this agent may work here at the same time: change only the files your task needs; never stash, reset, clean, check out or switch branches, and never overwrite or commit files you did not change (commit your own files by path, never \`git add -A\`). Files of your own that do not belong in this folder (drafts, notes, reports) go under $BB_THREAD_STORAGE; list the paths you made under FILES:.`;
 }
 
 export function judgeBriefLine(where: Where): string {
@@ -541,7 +547,14 @@ async function briefFooter(
 ): Promise<string> {
   const lines: string[] = ["", "---"];
   if (place) lines.push(...computerBriefLines(place));
-  if (args.where.mode === "scratch" || args.where.mode === "read") {
+  // AGT-468: in the agent's home folder the worker shares a live folder: its
+  // own files go to thread storage, never as loose folders into the repository.
+  const home = homeMode(args.where)
+    ? await homeFolder(rt, slug, turnRoutineRoot(rt, slug)).catch(() => null)
+    : null;
+  if (home) {
+    lines.push(homeBriefLine(home.path));
+  } else if (args.where.mode === "scratch" || args.where.mode === "read") {
     lines.push(
       `Shared workspace: put every file you create under ./${workDirName()}/ and list those paths under FILES:.`,
     );
@@ -753,7 +766,13 @@ export async function startTask(
     const known = findMatter(record.tasks.tasks, key);
     const size: { used?: number; window?: number } = {};
     const why = known
-      ? await successorReason(rt, known, { ...args, provider: undefined, model: undefined }, size)
+      ? await successorReason(
+          rt,
+          known,
+          { ...args, provider: undefined, model: undefined },
+          size,
+          slug,
+        )
       : null;
     if (known && why === "archived") {
       // §8: the owner archived the matter's thread: the matter is closed there,
@@ -886,7 +905,9 @@ export async function startTask(
   // Checked before anything is created: an unknown section creates no task.
   const section = args.section ? await resolveSidebarSection(rt.sdk, args.section) : null;
   const ref = newTaskRef();
-  const where = await rt.planWhere(args.where);
+  // AGT-468: scratch and read work run in the agent's home folder when it has one.
+  const home = homeMode(args.where) ? await homeFolder(rt, slug, turnRoutineRoot(rt, slug)) : null;
+  const where = await rt.planWhere(args.where, home);
   if (typeof where === "string") throw new Error(where);
   // Work started while answering another agent carries the lineage
   // and a line that no confirmation exemption applies.
@@ -1148,6 +1169,22 @@ export async function workerChoice(
   };
 }
 
+/**
+ * AGT-468: the worker's thread runs outside the agent's home folder although its
+ * work now belongs there (it started before the folder became its home): the
+ * follow-up goes on in a new thread in the folder.
+ */
+async function outsideHome(
+  rt: Runtime,
+  slug: string,
+  task: Task,
+  environmentId: string | null | undefined,
+): Promise<boolean> {
+  if (!environmentId || !homeMode(task.where)) return false;
+  const home = await homeForTask(rt, slug, task).catch(() => null);
+  return !!home && !(await rt.environmentIn(environmentId, home.path));
+}
+
 async function workerContinuation(
   rt: Runtime,
   slug: string,
@@ -1177,7 +1214,11 @@ async function workerContinuation(
     };
   const choice = await workerChoice(rt, slug, task, override);
   const move =
-    !thread || !!thread.deletedAt || !!thread.archivedAt || thread.providerId !== choice.provider;
+    !thread ||
+    !!thread.deletedAt ||
+    !!thread.archivedAt ||
+    thread.providerId !== choice.provider ||
+    (await outsideHome(rt, slug, task, thread.environmentId));
   const changed = move || choice.model !== task.model || choice.reasoning !== task.reasoning;
   return { choice, move, busy, wait: changed && (busy || task.state === "starting") };
 }
@@ -3035,10 +3076,12 @@ export async function successorReason(
   args: StartArgs,
   /** AGT-339: filled with the thread's used tokens and window, when BB reports them. */
   size: { used?: number; window?: number } = {},
+  /** AGT-468: the agent, to move a matter into its home folder. */
+  slug: string | null = null,
 ): Promise<SuccessorWhy | "archived" | null> {
   const threadId = known.threadId;
   if (!threadId) return null;
-  let thread: { archivedAt?: unknown; deletedAt?: unknown };
+  let thread: { archivedAt?: unknown; deletedAt?: unknown; environmentId?: string | null };
   try {
     thread = (await rt.sdk.threads.get({ threadId })) as typeof thread;
   } catch (err) {
@@ -3052,6 +3095,13 @@ export async function successorReason(
   if (args.model && args.model !== known.model) return "model";
   // AGT-339 (D-032): a browser change is no reason: the use goes on in the same thread.
   if (args.where.mode !== "scratch" && JSON.stringify(args.where) !== JSON.stringify(known.where))
+    return "where";
+  // AGT-468: a matter that ran before its agent had a home folder moves there.
+  if (
+    slug &&
+    homeMode(args.where) &&
+    (await outsideHome(rt, slug, { ...known, where: args.where }, thread.environmentId))
+  )
     return "where";
   type Ctx = {
     usage?: {
@@ -3102,7 +3152,7 @@ async function startSuccessor(
         }
       : undefined;
   const choice = await workerChoice(rt, slug, { ...task, where }, override);
-  const plan = await rt.planWhere(where);
+  const plan = await rt.planWhere(where, await homeForTask(rt, slug, { ...task, where }));
   if (typeof plan === "string") throw new Error(plan);
   // AGT-330: a use with computer keeps (or gets) the agent's browser in the new
   // thread, refused like a fresh start when the VM cannot serve it; a use without
