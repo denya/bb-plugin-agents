@@ -75,3 +75,28 @@ export async function homeForTask(
   const root = routineOrigin(task as Task) ? routineRootOf(slug, task as Task) : null;
   return homeFolder(rt, slug, root);
 }
+
+/** AGT-468: how a worker shares its agent's home folder with the agent's other workers. */
+export function homeBriefLine(path: string): string {
+  return `You work in this agent's folder ${path}: its CLAUDE.md or AGENTS.md, hooks, skills and data apply; follow them. Other workers of this agent may work here at the same time: change only the files your task needs; never stash, reset, clean, check out or switch branches, and never overwrite or commit files you did not change (commit your own files by path, never \`git add -A\`). Files of your own that do not belong in this folder (drafts, notes, reports) go under $BB_THREAD_STORAGE; list the paths you made under FILES:.`;
+}
+
+/** Lines of older briefs that sent the worker into a personal-workspace subfolder. */
+const SCRATCH_LINES = [
+  "Shared workspace: put every file you create under ./",
+  "Your workspace is shared with other work of this agent. Put every file you create under ./",
+];
+
+/**
+ * A brief for a worker that lands in the home folder: without the old
+ * personal-workspace line, with the home line once (a follow-up moved home, a
+ * respawn of older work, a routine run).
+ */
+export function withHomeLine(brief: string, path: string): string {
+  const line = homeBriefLine(path);
+  const kept = brief
+    .split("\n")
+    .filter((l) => !SCRATCH_LINES.some((p) => l.startsWith(p)))
+    .join("\n");
+  return kept.includes(line) ? kept : `${kept}\n${line}`;
+}

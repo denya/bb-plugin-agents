@@ -23,6 +23,7 @@ The version reached v0.9.x through four feature releases under the earlier minor
 - Your reply to one case's card can no longer end up in another case's work: the plugin, not the model, checks where the message goes and refuses a mismatch, so the agent sends it to the right case or asks you (AGT-441).
 - Done on a "your step" card closes it and nothing starts after it. To go on, reply to the card. A case's thread that got your reply becomes its home, so the next message about that case goes there instead of opening new work (AGT-442).
 - Pushes to your phone come only when something is for you: the result of work you asked for, a question that waits on you, or a failure that matters. The push says it in the words your agent used in the chat, in your language, without internal verdicts or English prefixes, and one event gives one push. BB no longer pushes every finished turn of an agent's own threads; their earlier push setting comes back when the plugin is turned off (AGT-406).
+- An agent bound to one folder with write access now runs its work in that folder by default: work without a place, reads and routine runs get the folder's CLAUDE.md, hooks, skills and the data git does not hold. Several workers share the folder at once without blocking a writer, and a follow-up of older work moves there in a new thread. Agents with no such folder, or with two, work as before (AGT-468).
 
 ## 0.9.13 — 2026-12-09
 
