@@ -6,6 +6,7 @@ import { z } from "zod";
 import { markMissing } from "./artifacts.ts";
 import { isTainted } from "./ask.ts";
 import { cardIo, cardKey } from "./cardComment.ts";
+import { briefCard } from "./cardStatus.ts";
 import { CHAIN_BRIEF_LINE, newChain } from "./chain.ts";
 import {
   bindPlace,
@@ -738,7 +739,9 @@ export async function startTask(
   const explicitCard = args.card && cardKey(args.card);
   if (args.card && (!explicitCard || !(await cardIo().known(explicitCard))))
     throw new Error("That BB Tasks card could not be found.");
-  const boardCard = explicitCard || turnCard(rt, slug);
+  // AGT-466 §2.4: with no card given or inherited, the brief's one known key links it.
+  const boardCard =
+    explicitCard || turnCard(rt, slug) || (await briefCard(args.brief)) || undefined;
   // B-168: a known matter goes on in its own record and thread, whenever it comes.
   const matterTitle =
     args.matter?.trim() &&
@@ -2670,8 +2673,11 @@ export async function closeTask(
       eventKey: `held-lost:${task.ref}:${p.at}`,
     });
   }
+  // AGT-466: closing delivered work is its acceptance; its card goes to Done.
+  const delivered = task.state === "done" || task.state === "review";
   close(task);
   await rt.store.saveTasks(slug);
+  if (delivered) rt.moveTaskCard(slug, task, "accept");
   await rt.append(slug, {
     kind: "task",
     task: task.ref,

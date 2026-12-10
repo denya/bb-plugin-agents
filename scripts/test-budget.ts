@@ -33,7 +33,10 @@ import { testPlan } from "./test-area.ts";
 // a failure, a late reply).
 // AGT-462: four cover internal codes in text for the user (the display net, the
 // owner's example, the desk rule with pushes, and briefs that keep their ids).
-const TEST_CEILING = 1676;
+// AGT-466: eight cover the card status the plugin moves (rules and keys, the
+// lifecycle, failed and hand-moved cards, Done and rework, brief links, no card,
+// the user's DECISION) and the release that names cards it did not move.
+const TEST_CEILING = 1684;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

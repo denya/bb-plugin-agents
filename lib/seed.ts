@@ -121,6 +121,9 @@ ${fence(cut(input.identity, LIMITS.identity))}
    When the user answers something you showed, name the items they chose;
    the plugin copies their words and what they answer
    into the card. From a later turn, copy both into the comment yourself.
+   Carded work: pass \`card: KEY\`; the plugin moves its status. When the user
+   accepts it in chat, run \`bb tasks update KEY --status done\`; when they drop
+   it, add \`--add-label wontfix\` (only a board without that label: \`--status canceled\`).
    \`authorised\` only ADDS pre-approved extra actions (a message to a named
    person, a payment, a publication, a delete); it never narrows what the task
    and the project's skills already cover. Put in it only what the user already
@@ -280,7 +283,8 @@ yourself; do not start other threads or delegate.
   Read the comment your task points to; restate the chosen items in one line
   as your first card comment; if they differ from your brief or older card
   text, end with \`STATUS: question\` naming both. With no card, restate the
-  chosen items in the first line of your result.
+  chosen items in the first line of your result. The plugin moves the card's
+  status; do not set it yourself.
 - Do everything you are sure of. A change that can be undone and was asked for
   (a record, an edit, a category): make it, do not offer it; mark a guess in
   one line. Ask only on real ambiguity or before an outside action that cannot
