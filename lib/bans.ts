@@ -354,8 +354,29 @@ const TOOL_REACH = new Set([
 ]);
 const TOOL_SHELL = new Set(["bash", "shell", "sh", "zsh", "terminal", "exec", "command", "run"]);
 
+/**
+ * The plugin's own tools that talk to the user's agents and threads, and the
+ * provider's own message to another agent (Claude's SendMessage): a technical
+ * step inside the plugin, never a message to a person (AGT-270, Denis 10.12
+ * 15:24). agents_thread_send keeps its own send check.
+ */
+const AGENT_TALK = new Set([
+  "agents_ask",
+  "agents_thread_ask",
+  "agents_thread_send",
+  "agents_task_start",
+  "agents_task_tell",
+]);
+function agentTalk(tool: string): boolean {
+  const t = tool.trim();
+  if (t === "SendMessage") return true;
+  const name = /^mcp__[^_].*?__([a-z_]+)$/.exec(t)?.[1] ?? t;
+  return AGENT_TALK.has(name);
+}
+
 /** The bans a tool's name says it does (a send, a publish, a delete). */
 export function toolBans(tool: string): Grant[] {
+  if (agentTalk(tool)) return [];
   const w = toolWords(tool);
   // A draft or a reaction reaches no one by itself.
   if (w.includes("draft")) return [];

@@ -90,6 +90,30 @@ test("tool names: a send, a delete or a publish is a ban; a read or a draft is n
     expect(toolBans(t)).toEqual([]);
 });
 
+test("AGT-270: talking to our own agents is a technical step; a message to a person still waits for the user", () => {
+  for (const t of [
+    "agents_thread_send",
+    "mcp__bb-bridge__agents_thread_send",
+    "agents_thread_ask",
+    "agents_ask",
+    "agents_task_tell",
+    "SendMessage",
+  ])
+    expect(toolBans(t)).toEqual([]);
+  expect(cardBans("approval: use agents_thread_send\nIn: /work/ws")).toEqual([]);
+  expect(cardBans("approval: use SendMessage")).toEqual([]);
+  // Look-alikes of other services stay a message to a person.
+  for (const t of [
+    "mcp__whatsapp__send_message",
+    "mcp__telegram-mcp__send_message",
+    "mcp__claude_ai_Slack__slack_send_message",
+    "mcp__chat__SendMessage",
+    "agents_thread_send_email",
+    "mcp__claude_ai_Gmail__send_message",
+  ])
+    expect(toolBans(t)).toContain("people");
+});
+
 test("approval cards are read from the stored card text; one that cannot be read goes to the user", () => {
   expect(cardBans("approval: run `bun run build`\nIn: /work/ws")).toEqual([]);
   // A command over several lines is read whole.
