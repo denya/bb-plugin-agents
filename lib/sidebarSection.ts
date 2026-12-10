@@ -76,6 +76,8 @@ export interface PlacedThread {
   parentThreadId: string | null;
   visibility?: string | null;
   sectionId: string | null;
+  archivedAt?: number | string | null;
+  deletedAt?: number | string | null;
 }
 
 /**
@@ -85,7 +87,7 @@ export interface PlacedThread {
  * successor goes to the same place, "Threads" (no section) included.
  */
 export function userPlacement(t: PlacedThread | null): { sectionId: string | null } | null {
-  if (!t || t.parentThreadId !== null) return null;
+  if (!t || t.parentThreadId !== null || t.archivedAt || t.deletedAt) return null;
   if (t.visibility && t.visibility !== "visible") return null;
   return { sectionId: t.sectionId };
 }

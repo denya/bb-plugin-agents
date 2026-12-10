@@ -2267,6 +2267,11 @@ export class Runtime {
       // Synchronous: the thread's events find their desk; then the file, before any other await.
       this.attachFrontDesk(slug, thread.id, thread.providerId ?? null);
       await settleAccessFolder(this, slug, thread.id, accessPlan);
+      // The replaced chat stays (its work threads hang under it) but leaves the list.
+      if (place && fd.prevThreadId)
+        await this.sdk.threads
+          .update({ threadId: fd.prevThreadId, visibility: "hidden" })
+          .catch((e) => this.bb.log.warn(`hide replaced chat: ${errMessage(e)}`));
       fd.prevThreadId = null;
       this.metric(slug, { kind: "start", role: "front-desk" });
       this.awaiting.set(slug, Date.now());
@@ -5331,7 +5336,8 @@ export class Runtime {
     if (probe && (!(await verifyProbeMailboxAtStart(this, slug, task)) || !validProbe()))
       return returnToProbe();
     // AGT-467: a new thread for the same work takes the place the user gave the old one.
-    const place = await placementOf(this.sdk, task.placeFrom);
+    // Without the chat a worker starts top-level, so a shown one is not a sign of a move.
+    const place = fd.threadId ? await placementOf(this.sdk, task.placeFrom) : null;
     const pending = wasQueued && !task.threadId ? task.pendingTell : null;
     const proof = pending?.ownerContinuation;
     const continuation = proof ? ownerContinuationText(this, slug, task, proof) : null;

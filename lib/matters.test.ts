@@ -1168,3 +1168,34 @@ test("AGT-467: a matter's successor keeps Threads (no section) when the user put
     sectionId: null,
   });
 });
+
+test("AGT-467: reopening a shown matter shows its thread again and sets no section", async () => {
+  const updates: Array<Record<string, unknown>> = [];
+  const { rt, store } = await fakeRuntime(
+    {
+      update: async (a: Record<string, unknown>) => updates.push(a),
+      get: async ({ threadId }: { threadId: string }) => ({
+        id: threadId,
+        status: "idle",
+        parentThreadId: null,
+        visibility: "visible",
+        sectionId: null,
+        archivedAt: null,
+      }),
+      archive: async () => ({}),
+      unarchive: async () => ({}),
+    },
+    catalog,
+  );
+  const rec = store.require("s");
+  rec.agent.sectionId = "s_f";
+  store.sections.sections = [{ id: "s_f", name: "Family", collapsed: false }];
+  const task = unnamed(60);
+  task.matter = { key: "tax", title: "Tax", shown: true, uses: 2, lastUseAt: ago(DAY) };
+  task.finishedAt = ago(DAY);
+  rec.tasks.tasks.push(task);
+  await setMatterArchived(rt, "s", task.ref, true);
+  updates.length = 0;
+  expect(await setMatterArchived(rt, "s", task.ref, false)).toEqual({ ok: true });
+  expect(updates).toEqual([{ threadId: "thr_u60", visibility: "visible" }]);
+});

@@ -186,6 +186,7 @@ test("AGT-467: a new worker thread for the same work takes the place the user ga
     visibility: "visible",
     sectionId: threadId === "thr_old" ? null : "sec_x",
   })) as typeof rt.sdk.threads.get;
+  rt.store.require("s").agent.frontDesk.threadId = "thr_desk";
   const { ref } = await startTask(rt, "s", brief);
   const task = rt.store.task("s", ref);
   if (!task) throw new Error("no task");
@@ -197,9 +198,8 @@ test("AGT-467: a new worker thread for the same work takes the place the user ga
   expect(spawns[0]?.visibility).toBe("visible");
   expect(spawns[0]?.sectionId).toBeNull();
   expect(task.placeFrom).toBeNull();
-  expect(updates.some((u) => u.parentThreadId === null)).toBe(
-    rt.store.require("s").agent.frontDesk.threadId !== null,
-  );
+  expect(spawns[0]?.parentThreadId).toBe("thr_desk");
+  expect(updates).toContainEqual({ threadId: "thr_w1", parentThreadId: null });
 });
 
 test("AGT-467: a replaced agent chat the user put in a section starts there, not hidden", async () => {
