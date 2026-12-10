@@ -78,7 +78,6 @@ import {
 } from "./routines.ts";
 import { type ImportRow, importItems, importRoutines, updateSpec } from "./routines-import.ts";
 import type { Runtime } from "./runtime.ts";
-import { scrub } from "./scrub.ts";
 import { tellFromDesk } from "./tasks.ts";
 import { refuseFromSpawnedThread, threadAgent, threadAgentDeep } from "./threadAgent.ts";
 import { tokenStats, tokenStatsText } from "./tokenStats.ts";
@@ -1165,7 +1164,7 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
       // help; it is kept because it only reads (nothing is sent, no check skipped).
       hidden: true,
       summary:
-        "For tests: run the send check on a question an agent would write into a thread; nothing is sent",
+        "For tests: run the send rules on a question an agent would write into a thread; nothing is sent",
       positionals: [
         { name: "slug", description: "Agent slug", required: true },
         { name: "text", description: "The agent's question", required: true, variadic: true },
@@ -1177,20 +1176,14 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
       },
       run: async ({ positionals, options }, ctx) => {
         // Security's re-check of H6: not from the plugin's own threads.
-        await refuseFromAgentWork(rt, ctx.threadId, "The send check");
+        await refuseFromAgentWork(rt, ctx.threadId, "The send rules");
         const slug = needAgent(positionals.slug);
         const t = await rt.sdk.threads.get({ threadId: options.thread });
-        const title = scrub(t.title ?? t.titleFallback ?? "Thread") || "Thread";
         const name = rt.store.require(slug).agent.name;
         const g = await gate(rt, slug, {
           kind: "ask",
           threadId: t.id,
-          title,
-          projectId: t.projectId,
           text: askText(name, positionals.text.join(" ")),
-          userRequest: options.request ?? null,
-          similar: [],
-          tainted: false,
         });
         const r =
           "send" in g
@@ -1221,12 +1214,15 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
       },
     }),
     trust: cliCommand({
+      // AGT-270: no model checks a message into the user's own threads any more,
+      // so the mark changes no send; kept so older bindings and scripts still work.
+      hidden: true,
       summary:
-        "Let an agent's messages into a thread you bound to it (and its subthreads) go even while the send check is unavailable (--off undoes)",
+        "Legacy: mark a thread you bound to an agent trusted (--off undoes). Since AGT-270 it changes nothing: messages into your own threads are not checked by a model",
       positionals: [{ name: "slug", description: "Agent slug", required: true }],
       options: {
         thread: { type: "string", required: true, description: "Thread id" },
-        off: { type: "boolean", description: "Hold messages again while the check is down" },
+        off: { type: "boolean", description: "Remove the mark" },
         yes: { type: "boolean", description: "Confirm" },
         json,
       },
@@ -1237,7 +1233,7 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
         if (on && !options.yes) {
           const t = await rt.sdk.threads.get({ threadId: options.thread }).catch(() => null);
           throw new PluginCliError(
-            `«${t?.title ?? t?.titleFallback ?? options.thread}» (${rt.projectName(t?.projectId ?? "") ?? "?"}): the agent's messages would go there even when the send check is down. Run again with --yes.`,
+            `«${t?.title ?? t?.titleFallback ?? options.thread}» (${rt.projectName(t?.projectId ?? "") ?? "?"}): marks the thread trusted (it changes no send since AGT-270). Run again with --yes.`,
             { code: "usage" },
           );
         }
@@ -1246,8 +1242,8 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
           options.json,
           { ok: true, trusted: on, title: r.title },
           on
-            ? `«${r.title}» is trusted: messages go there even when the send check is down.`
-            : `«${r.title}»: messages wait for you again while the send check is down.`,
+            ? `«${r.title}» is marked trusted (it changes no send).`
+            : `«${r.title}»: the trusted mark is removed.`,
         );
       },
     }),

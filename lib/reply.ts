@@ -239,7 +239,7 @@ export type ReplyTarget = { ref: string } | { matterKey: string } | { threadId: 
  * replied to. Refuses only a proven mismatch: the reply's work has a matter and
  * the target belongs to another matter (or is another work with no shared
  * matter). Anything it cannot tell passes (a thread of the user's it does not
- * know, a start whose reply work has no matter); the send check reads content.
+ * know, a start whose reply work has no matter).
  */
 export function replyTargetRefusal(
   rt: Pick<Runtime, "store">,

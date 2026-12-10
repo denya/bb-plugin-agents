@@ -460,7 +460,6 @@ test("AGT-270 SPEC v4 done test 1: a technical question is answered by the reque
     return { outage: "timeout", model: "fake/check", ms: 0 } as const;
   };
   w.rt.approvalChecker = down;
-  w.rt.verifier = down as never;
   w.rt.questionChecker = down;
   const calls = fakeBanCheck(w.rt, () => "none");
   const t = await w.work({ asker: HUB });

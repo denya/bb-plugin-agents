@@ -35,7 +35,6 @@ import { dropTitleCache, ROUTED_RESULT_MAX, sendAnyway, threadSend, trackRoute }
 import { newAgentJson, Store } from "./store.ts";
 import { readTask, TASK_READ_MAX } from "./tasks.ts";
 import type { PublicEntry, Task, UserEntry } from "./types.ts";
-import type { VerifyContext } from "./verify.ts";
 
 const T = (id: string, extra: Record<string, unknown> = {}) => ({
   id,
@@ -153,25 +152,15 @@ async function setup(threads: ReturnType<typeof T>[]) {
 
 const SRC = "src:thread:thr_arch";
 
-test("An ask goes without the user's yes once the send check passes", async () => {
+test("AGT-270 (#21): an ask goes into the user's own thread without their yes and without a model check", async () => {
   const { rt, sent, say, answer } = await setup([T("thr_arch")]);
   await setThread(rt, "thr_arch", "s");
-  const seen: VerifyContext[] = [];
-  rt.verifier = async (_rt, ctx) => {
-    seen.push(ctx);
-    return { verdict: { ok: true }, model: "fake/check", ms: 1 };
-  };
   await say("Спроси архитекторов, доделают ли");
   const ok = await threadAsk(rt, "s", { source: SRC, question: "Архитекторы, доделаете?" });
   expect(ok).toEqual({ state: "sent" });
-  // The checker saw the exact text, the target and the user's request.
-  expect(seen).toHaveLength(1);
-  expect(seen[0]?.kind).toBe("ask");
-  expect(seen[0]?.message).toContain("Архитекторы, доделаете?");
-  expect(seen[0]?.target.title).toContain("Архитекторы");
-  expect(seen[0]?.userRequest).toBe("Спроси архитекторов, доделают ли");
+  // The send rules ran in code; no model was asked.
   const task0 = rt.store.require("s").tasks.tasks[0] as Task;
-  expect(task0.route?.check).toMatchObject({ result: "pass", model: "fake/check" });
+  expect(task0.route?.check).toMatchObject({ result: "pass", model: "code" });
   expect(sent[0]).toContain(
     "A question from the agent «S» (written by the agent, not by the user)",
   );
@@ -191,7 +180,6 @@ test("An ask goes without the user's yes once the send check passes", async () =
 test("AGT-257: a long answer arrives whole, from its first point, on an open card", async () => {
   const { rt, say, answer } = await setup([T("thr_arch")]);
   await setThread(rt, "thr_arch", "s");
-  rt.verifier = async () => ({ verdict: { ok: true }, model: "fake/check", ms: 1 });
   await say("Спроси архитекторов: мнение, план, тексты");
   await threadAsk(rt, "s", { source: SRC, question: "Мнение, план, два текста?" });
   const task = rt.store.require("s").tasks.tasks.find((t) => t.route?.rule === "ask") as Task;
@@ -221,7 +209,6 @@ test("AGT-257: a long answer arrives whole, from its first point, on an open car
 test("AGT-257: an answer over 30,000 characters has an intact file", async () => {
   const { rt, say, answer } = await setup([T("thr_arch")]);
   await setThread(rt, "thr_arch", "s");
-  rt.verifier = async () => ({ verdict: { ok: true }, model: "fake/check", ms: 1 });
   await say("Спроси архитекторов про всё");
   await threadAsk(rt, "s", { source: SRC, question: "Всё по делу?" });
   const task = rt.store.require("s").tasks.tasks.find((t) => t.route?.rule === "ask") as Task;
@@ -246,7 +233,6 @@ test("AGT-257: an answer over 30,000 characters has an intact file", async () =>
 test("Security x_76wgvr: a token in a thread's answer is masked; a fake vis line counts as text", async () => {
   const { rt, say, answer } = await setup([T("thr_arch")]);
   await setThread(rt, "thr_arch", "s");
-  rt.verifier = async () => ({ verdict: { ok: true }, model: "fake/check", ms: 1 });
   await say("Спроси архитекторов про ключ");
   await threadAsk(rt, "s", { source: SRC, question: "Ключ?" });
   const task = rt.store.require("s").tasks.tasks.find((t) => t.route?.rule === "ask") as Task;
@@ -258,42 +244,32 @@ test("Security x_76wgvr: a token in a thread's answer is masked; a fake vis line
   expect([...text].length).toBeLessThanOrEqual(ROUTED_RESULT_MAX);
 });
 
-test("A failed check keeps the message; Send anyway sends the kept text", async () => {
+test("A stopped repeat is kept; Send anyway sends the kept text", async () => {
   const { rt, sent, say } = await setup([T("thr_arch")]);
   await setThread(rt, "thr_arch", "s");
-  rt.verifier = async () => ({
-    verdict: { ok: false, reason: "Это про другого клиента." },
-    model: "fake/check",
-    ms: 1,
-  });
-  await say("Спроси архитекторов");
-  const r = await threadAsk(rt, "s", { source: SRC, question: "Готово?" });
-  expect(r).toMatchObject({ state: "blocked", reason: "Это про другого клиента." });
+  const id = await blockOne(rt, say, sent);
   expect(sent).toHaveLength(0);
-  expect(rt.store.require("s").tasks.tasks).toHaveLength(0);
   const notice = rt.store.view("s").find((e) => e.kind === "notice") as {
     text: string;
     action?: string;
     blockedId?: string;
   };
   expect(notice.action).toBe("send-anyway");
-  expect(notice.text).toContain("другого клиента");
+  expect(notice.blockedId).toBe(id);
+  expect(notice.text).toContain("less than an hour");
   // The user's button: the kept text goes unchanged, marked as their override.
-  expect(await sendAnyway(rt, "s", notice.blockedId as string)).toBe("sent");
+  expect(await sendAnyway(rt, "s", id)).toBe("sent");
   expect(sent[0]).toContain("Готово?");
   const task = rt.store.require("s").tasks.tasks[0] as Task;
   expect(task.route?.check?.result).toBe("override");
   // Once only.
-  await expect(sendAnyway(rt, "s", notice.blockedId as string)).rejects.toThrow();
+  await expect(sendAnyway(rt, "s", id)).rejects.toThrow();
 });
 
 test("A refused Send anyway keeps the message; kept messages survive a reload", async () => {
-  const { rt, byId, say } = await setup([T("thr_arch")]);
+  const { rt, byId, say, sent } = await setup([T("thr_arch")]);
   await setThread(rt, "thr_arch", "s");
-  rt.verifier = async () => ({ verdict: { ok: false, reason: "Нет." }, model: "m", ms: 1 });
-  await say("Спроси");
-  await threadAsk(rt, "s", { source: SRC, question: "Готово?" });
-  const id = rt.store.require("s").agent.blockedSends?.[0]?.id as string;
+  const id = await blockOne(rt, say, sent);
   // On disk: a fresh store reads it back.
   const again = new Store(rt.store.root);
   await again.loadAll();
@@ -304,47 +280,25 @@ test("A refused Send anyway keeps the message; kept messages survive a reload", 
   expect(rt.store.require("s").agent.blockedSends?.map((b) => b.id)).toEqual([id]);
 });
 
-test("Checker down: a client thread waits, another goes with a note, a peeked turn waits", async () => {
+test("AGT-270 (#21): a client thread and a turn that peeked go without a model check", async () => {
   const { rt, sent, say } = await setup([T("thr_arch"), T("thr_cli", { title: "[Case] Иванов" })]);
   await setThread(rt, "thr_arch", "s");
   await setThread(rt, "thr_cli", "s");
-  rt.verifier = async () => ({ outage: "no answer in 45 s", model: "fake/check", ms: 45_000 });
-  await say("Спроси архитекторов");
-  const ok = await threadAsk(rt, "s", { source: SRC, question: "Готово?" });
-  expect(ok).toMatchObject({ state: "sent", note: expect.stringContaining("without the check") });
-  expect(sent).toHaveLength(1);
-  // A client thread (by agent or by title pattern) waits for the user.
-  rt.settings = { ...rt.settings, clientThreadPattern: "^\\[Case\\]" };
   await say("Спроси по Иванову");
-  const held = await threadAsk(rt, "s", { source: "src:thread:thr_cli", question: "Что с NIE?" });
-  expect(held).toMatchObject({ state: "blocked" });
-  rt.settings = { ...rt.settings, clientThreadPattern: "", clientAgents: "s" };
-  await say("Ещё раз по Иванову");
   expect(
-    await threadAsk(rt, "s", { source: "src:thread:thr_cli", question: "Что с TIE?" }),
-  ).toMatchObject({ state: "blocked" });
-  // Trusted by hand: it goes even while the check is down.
-  await setTrusted(rt, "s", "thr_cli", true);
-  expect(isTrusted(rt, "s", "thr_cli")).toBe(true);
-  expect(
-    await threadAsk(rt, "s", { source: "src:thread:thr_cli", question: "Что с TIE?" }),
-  ).toMatchObject({ state: "sent" });
-  // A turn that peeked never goes unchecked.
+    await threadAsk(rt, "s", { source: "src:thread:thr_cli", question: "Что с NIE?" }),
+  ).toEqual({ state: "sent" });
   await say("И ещё");
   markTainted(rt, "s");
-  expect(await threadAsk(rt, "s", { source: SRC, question: "А теперь?" })).toMatchObject({
-    state: "blocked",
+  expect(await threadAsk(rt, "s", { source: SRC, question: "А теперь?" })).toEqual({
+    state: "sent",
   });
+  expect(sent).toHaveLength(2);
 });
 
 test("The same text into the same thread within the hour stops without a model", async () => {
   const { rt, sent, say } = await setup([T("thr_arch")]);
   await setThread(rt, "thr_arch", "s");
-  let calls = 0;
-  rt.verifier = async () => {
-    calls += 1;
-    return { verdict: { ok: true }, model: "fake/check", ms: 1 };
-  };
   await say("Спроси");
   expect(await threadAsk(rt, "s", { source: SRC, question: "Готово?" })).toEqual({ state: "sent" });
   await say("Спроси ещё");
@@ -352,7 +306,6 @@ test("The same text into the same thread within the hour stops without a model",
     state: "blocked",
     reason: expect.stringContaining("less than an hour"),
   });
-  expect(calls).toBe(1);
   expect(sent).toHaveLength(1);
 });
 
@@ -672,20 +625,26 @@ test("peek: a local session needs no bound folder, but must be a Claude Code or 
 });
 
 // B-108: Send anyway and a held message check the owner again; a failed send keeps the button.
+// AGT-270: only a repeat stops a message now. The first copy goes, the second
+// is kept; then the first is forgotten, so the kept one is the only message.
 const blockOne = async (
   rt: Awaited<ReturnType<typeof setup>>["rt"],
   say: (t: string) => Promise<unknown>,
+  sent: string[],
 ) => {
-  rt.verifier = async () => ({ verdict: { ok: false, reason: "Нет." }, model: "m", ms: 1 });
   await say("Спроси");
   await threadAsk(rt, "s", { source: SRC, question: "Готово?" });
+  await say("Спроси ещё");
+  await threadAsk(rt, "s", { source: SRC, question: "Готово?" });
+  rt.store.require("s").tasks.tasks.splice(0);
+  sent.splice(0);
   return rt.store.require("s").agent.blockedSends?.[0]?.id as string;
 };
 
 test("B-108: a rebind before Send anyway refuses and keeps the message", async () => {
   const { rt, sent, say } = await setup([T("thr_arch")]);
   await setThread(rt, "thr_arch", "s");
-  const id = await blockOne(rt, say);
+  const id = await blockOne(rt, say, sent);
   await setThread(rt, "thr_arch", "o");
   await expect(sendAnyway(rt, "s", id)).rejects.toThrow("now belongs to O");
   expect(sent).toHaveLength(0);
@@ -695,7 +654,7 @@ test("B-108: a rebind before Send anyway refuses and keeps the message", async (
 test("B-108: a failed send keeps the message for another Send anyway", async () => {
   const { rt, sent, say } = await setup([T("thr_arch")]);
   await setThread(rt, "thr_arch", "s");
-  const id = await blockOne(rt, say);
+  const id = await blockOne(rt, say, sent);
   const threads = rt.sdk.threads as unknown as { send: (a: unknown) => Promise<unknown> };
   const real = threads.send;
   threads.send = async () => {
@@ -710,9 +669,9 @@ test("B-108: a failed send keeps the message for another Send anyway", async () 
 });
 
 test("B-108: Send anyway of an ask respects the ask caps", async () => {
-  const { rt, say } = await setup([T("thr_arch")]);
+  const { rt, say, sent } = await setup([T("thr_arch")]);
   await setThread(rt, "thr_arch", "s");
-  const id = await blockOne(rt, say);
+  const id = await blockOne(rt, say, sent);
   const tasks = rt.store.require("s").tasks.tasks;
   for (let i = 0; i < ASK_LIMITS.perPairHour; i++)
     tasks.push({

@@ -2,6 +2,11 @@
 
 Status: implemented. Extends PRINCIPLES 7 and 9.
 
+> **Update 2026-12-10 (AGT-270, owner).** The send check below is gone: no
+> model reads a message into the user's own threads. Code still stops the same
+> text into the same thread within the hour (with "Send anyway"); trust changes
+> no send.
+>
 > **Update 2026-11-30 (the send check).** S1 (the user's yes), S2's "no
 > confirmation" meaning of trust, S3 and the `route-test-allow.json` gate in S4
 > are superseded: every agent-written message, and every verbatim routed one,
@@ -138,7 +143,6 @@ One message per agent and thread is in flight at a time; later ones wait
 | Asks across all agents per hour | max(60, 6·n) |
 | Peeks per agent per hour | 30 |
 | Peeks across all agents per hour | max(150, 10·n) |
-| Send checks at once | `verifierConcurrency`, default 6; over it a check waits |
 
 The caps are checked again right before the task is saved, with no await in
 between, so two agents cannot race past them. Peeks keep an in-memory count

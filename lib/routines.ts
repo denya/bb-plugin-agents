@@ -106,8 +106,12 @@ export function scopeHashOf(
 }
 
 /**
- * AGT-262: the routine whose own run is the running wake, when its send list
- * holds this thread. Work a run started (fromRoutine) is never on the list.
+ * AGT-262, AGT-270 (#21, Denis 10.12): the routine whose own run is the running
+ * wake, when it is not paused. A scheduled run's result may go into any of the
+ * user's own threads; a probe run's report only into a thread on the routine's
+ * send list (D-043), whatever the probe desk guard setting. The send path still
+ * checks that the thread can take it. Work a run started (fromRoutine) is never
+ * such a wake.
  */
 export function routineSendTarget(
   rt: Runtime,
@@ -119,7 +123,8 @@ export function routineSendTarget(
   if (!t?.routine) return null;
   const r = rt.store.require(slug).routines.routines.find((x) => x.id === t.routine?.id);
   if (!r || r.paused !== null) return null;
-  return r.threadSendTargets?.includes(threadId) ? r : null;
+  if (t.routine.probe && !r.threadSendTargets?.includes(threadId)) return null;
+  return r;
 }
 
 /** A turn of the user's own message (not a wake, an agent's ask or another thread). */
@@ -350,9 +355,9 @@ export function routineRefusal(
     }
     case "agents_thread_send":
     case "agents_thread_ask":
-      // AGT-262: a thread on this routine's own send list takes the run's result.
+      // AGT-262, AGT-270: the run's own wake passes its result into any of the user's threads.
       if (routineSendTarget(rt, slug, parseThreadSource(String(args.source ?? "")))) return null;
-      return `${why}: nothing goes into the user's own threads from here, except threads on this routine's send list (set by the user in their own message, agents_routine_save threadSendTargets); this thread is not on it. Tell the user what you would pass on: their own next message, a reply to this report included, is their turn with full authority and can send it.`;
+      return `${why}: only the routine run's own report passes its result into the user's threads (a probe run's report only into the threads on its send list), and this routine is paused, this is not that report, or this thread is not on a probe's list. Tell the user what you would pass on: their own next message, a reply to this report included, is their turn with full authority and can send it.`;
     case "agents_propose_continuation":
       return `${why}: a continuation is proposed only in the user's own message.`;
     case "agents_route_forget":

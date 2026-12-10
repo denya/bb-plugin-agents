@@ -125,7 +125,7 @@ export async function migrateWorkerDefault(deps: {
     : null;
 }
 
-/** B-169: the front desk's and the send check's model when the settings leave them empty. */
+/** B-169: the front desk's and the check model's model when the settings leave them empty. */
 export interface DeskModels {
   frontDeskProvider: string;
   frontDeskModel: string;
@@ -144,7 +144,7 @@ export interface CatalogIO {
 
 /**
  * Empty front desk → BB's pick: a coding provider first, its catalog default
- * model. Empty send check → the front desk's resolved pair with reasoning
+ * model. Empty check model → the front desk's resolved pair with reasoning
  * low; a provider named without a model takes that provider's default.
  * Fields the user set are kept as they are.
  */

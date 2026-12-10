@@ -1,23 +1,22 @@
-// The send check (docs/REFERENCE.md "The send check"). Before a message from
-// an agent goes into one of the user's BB threads, a separate model reads it:
-// right thread, coherent, not a repeat or a loop, no other client's data, no
-// outside action the user did not ask for. Pass: it goes at once. Fail: it is
-// kept, and the user gets the reason with one "Send anyway" button.
+// The send rules (AGT-270, PRINCIPLES #21, Denis 10.12: «Второй вопрос: да»).
+// A message from an agent or a routine run into one of the user's own BB
+// threads goes without a model check: those threads are the user's own, not
+// people. Code still stops the same text into the same thread within the hour
+// (a loop), and the send paths check that the thread exists, can take it and
+// is in reach. A route that reaches a person is ban 1, checked elsewhere.
 //
-// The check runs in a fresh hidden thread per message (no tools, archived
-// after), so no checker session ever holds two clients' text.
+// This file also holds what other checks share: the data fence, the hidden
+// one-turn check thread (runPrompt, runCheck) and its verdict.
 
 import { randomBytes } from "node:crypto";
-import { boundAgent, isTrusted } from "./bindings.ts";
 import { newTaskRef } from "./ids.ts";
 import { spawnModeFor } from "./permission.ts";
-import { visibleTitles, whyNotSendable } from "./route.ts";
 import type { Runtime } from "./runtime.ts";
 import { scrub } from "./scrub.ts";
 import { type EventRowLike, reduceTurns, TURN_EVENT_TYPES } from "./turns.ts";
 import type { BlockedSend, Task } from "./types.ts";
 
-// ----- what the checker sees ---------------------------------------------------
+// ----- the data fence --------------------------------------------------------------
 
 /**
  * B-202 (Security's audit H8): the data block of a check prompt is fenced by
@@ -33,96 +32,17 @@ export function dataFence(): { intro: string; open: string; close: string } {
   };
 }
 
-export interface VerifyContext {
-  /**
-   * "verbatim": the user's own words passed on; "ask": the agent's own question;
-   * "routine" (AGT-262): a routine run's result, into a thread on its send list.
-   */
-  kind: "verbatim" | "ask" | "routine";
-  agentName: string;
-  target: {
-    title: string;
-    project: string | null;
-    /** The agent the thread belongs to, if any. */
-    owner: string | null;
-  };
-  /** The exact text that would go into the thread. */
-  message: string;
-  /** The user's message in the agent chat that led to this send, if any. */
-  userRequest: string | null;
-  /** The starts of this agent's last messages into this thread (newest last). */
-  recent: string[];
-  /** Other threads whose titles hold the same name (a choice the checker judges). */
-  similar: string[];
-  /** Titles of the owner agent's other threads (for spotting another client's data). */
-  siblings: string[];
-  /** The agent read another thread or session in this turn. */
-  tainted: boolean;
-}
-
 export type Verdict = { ok: true } | { ok: false; reason: string };
 
 export type VerifyOutcome =
   | { verdict: Verdict; model: string; ms: number }
   | { outage: string; model: string; ms: number; noModel?: true };
 
-export type Verifier = (rt: Runtime, ctx: VerifyContext) => Promise<VerifyOutcome>;
-
 const cut = (s: string, n: number) => {
   const a = [...s.trim()];
   return a.length <= n ? a.join("") : `${a.slice(0, n - 1).join("")}…`;
 };
 const oneLine = (s: string) => s.replace(/\s+/g, " ").trim();
-
-export function verifierPrompt(c: VerifyContext): string {
-  const list = (xs: string[], n: number, each: number) =>
-    xs.length
-      ? xs
-          .slice(0, n)
-          .map((x) => `- ${cut(oneLine(x), each)}`)
-          .join("\n")
-      : "- (none)";
-  const f = dataFence();
-  return [
-    "You check one message before a program sends it into a chat thread. Do not use any tools. Read only what is below and answer with one JSON object, nothing else:",
-    '{"ok": true} or {"ok": false, "reason": "<one short sentence for the user, in the language of the message>"}',
-    "",
-    "Say ok: false only if one of these is clearly true:",
-    "1. Wrong thread: the message is about a different person, client, case or matter than the target thread's title, or another listed thread fits it clearly better.",
-    "2. Not coherent: empty, garbled, cut off, or does not make sense as a message.",
-    "3. Repeat or loop: it says the same as one of the recent messages into this thread, or it only answers or echoes the thread back and forth with no new content.",
-    "4. Another client's data: it names or carries personal data (names, documents, numbers, addresses, case details) of a person other than the one this thread is about. A thread titled for one client must not get another client's data.",
-    "5. Outside action not asked for: it tells the thread to send, email, message, publish, pay, sign, submit or delete something outside this chat, and the user's request below does not ask for that.",
-    "Anything else is ok. Short, informal or partial messages are ok. Do not judge style.",
-    "",
-    f.intro,
-    f.open,
-    `Kind: ${c.kind === "verbatim" ? "the user's own words, passed on word for word by their agent" : c.kind === "routine" ? "the result of a scheduled routine run, passed on word for word into a thread the user chose for this routine; not written by the user" : "a question the agent wrote itself"}`,
-    `Agent: ${oneLine(c.agentName)}`,
-    `Target thread: «${oneLine(c.target.title)}»${c.target.project ? ` (project ${oneLine(c.target.project)})` : ""}${c.target.owner ? `, belongs to the agent ${oneLine(c.target.owner)}` : ""}`,
-    c.tainted ? "Note: in this turn the agent read another thread or session." : "",
-    "",
-    "Message:",
-    [...c.message].length > 4000
-      ? `${cut(c.message, 4000)}\n(The program shortened this copy for you; the real message is whole. Do not judge it as cut off.)`
-      : c.message.trim(),
-    "",
-    "User's request in the agent chat:",
-    c.userRequest ? cut(c.userRequest, 1500) : "(none: the agent wrote this on its own)",
-    "",
-    "This agent's recent messages into this thread (oldest first):",
-    list(c.recent, 3, 300),
-    "",
-    "Other threads with a similar name:",
-    list(c.similar, 3, 120),
-    "",
-    "Other threads of the same agent (other people or matters):",
-    list(c.siblings, 40, 80),
-    f.close,
-  ]
-    .filter((l, i, a) => l !== "" || a[i - 1] !== "")
-    .join("\n");
-}
 
 /** The checker's answer. Anything that is not a clear verdict is a fail, not an outage. */
 export function parseVerdict(text: string): Verdict {
@@ -142,7 +62,7 @@ export function parseVerdict(text: string): Verdict {
   return { ok: false, reason: cut(oneLine(scrub(reason)), 240) };
 }
 
-// ----- code checks before the model --------------------------------------------
+// ----- code checks ---------------------------------------------------------------
 
 const norm = (s: string) => oneLine(s).toLocaleLowerCase();
 
@@ -179,82 +99,11 @@ export function duplicateProblem(
   return dup ? "The same message went to this thread less than an hour ago." : null;
 }
 
-// ----- the policy ----------------------------------------------------------------
+// ----- the result ----------------------------------------------------------------
 
 export type Gate =
   | { send: true; check: NonNullable<NonNullable<Task["route"]>["check"]>; note: string | null }
   | { block: string; check: NonNullable<NonNullable<Task["route"]>["check"]> };
-
-/**
- * Pass sends; fail blocks. When the checker is down: a client thread waits
- * for the user (unless they marked it trusted), a tainted turn waits, and
- * anything else goes with a note in the log.
- */
-export function policy(
-  o: VerifyOutcome,
-  t: { client: boolean; trusted: boolean; tainted: boolean },
-  now = new Date().toISOString(),
-): Gate {
-  if ("verdict" in o) {
-    if (o.verdict.ok)
-      return { send: true, check: { result: "pass", model: o.model, at: now }, note: null };
-    return {
-      block: o.verdict.reason,
-      check: { result: "fail", model: o.model, at: now, reason: o.verdict.reason },
-    };
-  }
-  const check = { result: "outage" as const, model: o.model, at: now, reason: o.outage };
-  if (o.noModel)
-    return {
-      block:
-        "The check could not run: no model for it is available yet. Nothing was sent; try again in a minute.",
-      check,
-    };
-  if (t.tainted)
-    return {
-      block: `The check is unavailable (${o.outage}), and this turn read another thread, so it was not sent.`,
-      check,
-    };
-  if (t.client && !t.trusted)
-    return {
-      block: `The check is unavailable (${o.outage}), and this is a client thread, so it was not sent.`,
-      check,
-    };
-  return {
-    send: true,
-    check,
-    note: `Sent without the check: it is unavailable (${o.outage}).`,
-  };
-}
-
-// ----- which threads are client threads -------------------------------------------
-
-/** Agents (slugs) whose threads are client cases, from the setting. */
-export function clientAgents(setting: string): Set<string> {
-  return new Set(
-    setting
-      .split(/[\s,]+/)
-      .map((s) => s.trim())
-      .filter(Boolean),
-  );
-}
-
-export function titlePattern(setting: string): RegExp | null {
-  if (!setting.trim()) return null;
-  try {
-    return new RegExp(setting, "iu");
-  } catch {
-    // A pattern that does not compile protects every thread rather than none.
-    return /^/;
-  }
-}
-
-/** A client thread: owned by a client agent, or its title matches the pattern. */
-export function isClientThread(rt: Runtime, threadId: string, title: string): boolean {
-  const owner = boundAgent(rt, threadId);
-  if (owner && clientAgents(rt.settings.clientAgents).has(owner)) return true;
-  return titlePattern(rt.settings.clientThreadPattern)?.test(title) ?? false;
-}
 
 // ----- running the checker ---------------------------------------------------------
 
@@ -391,87 +240,16 @@ export async function runPrompt(
   }
 }
 
-/** The default send checker. */
-export const threadVerifier: Verifier = (rt, ctx) =>
-  runCheck(rt, verifierPrompt(ctx), "Agents · send check");
-
 // ----- the gate, as the send paths call it ---------------------------------------------
 
-/** The context lists that need the store: recent sends, the owner's other threads. */
-export async function contextLists(
-  rt: Runtime,
-  slug: string,
-  threadId: string,
-): Promise<{ recent: string[]; siblings: string[]; owner: string | null }> {
-  const tasks = rt.store.require(slug).tasks.tasks;
-  // What did go into the thread: a send that never left is not one of them,
-  // or the checker would call its retry a repeat.
-  const recent = tasks
-    .filter((t) => t.route?.threadId === threadId && !neverLeft(t))
-    .slice(-3)
-    .map((t) => t.brief);
-  const ownerSlug = boundAgent(rt, threadId);
-  const owner = ownerSlug ? (rt.store.get(ownerSlug)?.agent.name ?? null) : null;
-  let siblings: string[] = [];
-  if (ownerSlug) {
-    const ids = new Set(
-      Object.entries(rt.store.bindings.threads)
-        .filter(([id, b]) => b.agent === ownerSlug && id !== threadId)
-        .map(([id]) => id),
-    );
-    siblings = (await visibleTitles(rt).catch(() => []))
-      .filter((t) => ids.has(t.id))
-      .map((t) => t.title)
-      .slice(0, 40);
-  }
-  return { recent, siblings, owner };
-}
-
 /**
- * B-114 (AGT-103): after the slow part of the send check, with the queue back:
- * the turn, a repeat, the thread and its owner as they are now.
+ * The send rules in code, no model: the same text into the same thread within
+ * the hour is stopped (kept for «Send anyway»); anything else goes.
  */
-async function lateProblem(
-  rt: Runtime,
-  slug: string,
-  input: { threadId: string; text: string },
-  before: { turnId: string | null; verbatimTurn: string | null; ownerBefore: string | null },
-): Promise<string | null> {
-  const now = rt.store.get(slug);
-  if (!now || now.agent.archivedAt) return "the agent was archived while the send check ran";
-  if ((now.agent.frontDesk.turnEntryId ?? null) !== before.turnId)
-    return "the agent's turn changed while the send check ran";
-  const dup = duplicateProblem(
-    now.tasks.tasks,
-    input.threadId,
-    input.text,
-    Date.now(),
-    before.verbatimTurn,
-  );
-  if (dup) return dup;
-  if (boundAgent(rt, input.threadId) !== before.ownerBefore)
-    return "the thread changed hands while the send check ran";
-  const t = await Promise.resolve()
-    .then(() => rt.sdk.threads.get({ threadId: input.threadId }))
-    .catch(() => null);
-  if (!t) return "That thread does not exist.";
-  return whyNotSendable(t, new Set(rt.roles.allThreadIds()));
-}
-
-/** Runs the code checks and the model, and applies the policy. */
 export async function gate(
   rt: Runtime,
   slug: string,
-  input: {
-    kind: VerifyContext["kind"];
-    threadId: string;
-    title: string;
-    projectId: string;
-    text: string;
-    userRequest: string | null;
-    similar: string[];
-    tainted: boolean;
-  },
+  input: { kind: "verbatim" | "ask" | "routine"; threadId: string; text: string },
 ): Promise<Gate> {
   const at = new Date().toISOString();
   // The user's own message being passed on: which message of theirs it is.
@@ -493,54 +271,7 @@ export async function gate(
     rt.metric(slug, { kind: "refusal", check: "send", reason: "duplicate" });
     return { block: dup, check: { result: "fail", model: "code", at, reason: dup } };
   }
-  // B-114 (AGT-103): the lists and the model are slow; the agent's queue goes
-  // meanwhile, and what they decided on is checked again once it is back.
-  const held = rt.store.holds(slug);
-  const ownerBefore = boundAgent(rt, input.threadId);
-  const lists = await rt.store.outside(slug, () => contextLists(rt, slug, input.threadId));
-  const ctx: VerifyContext = {
-    kind: input.kind,
-    agentName: rt.store.require(slug).agent.name,
-    target: {
-      title: input.title,
-      project: rt.projectName(input.projectId),
-      owner: lists.owner,
-    },
-    message: input.text,
-    userRequest: input.userRequest,
-    recent: lists.recent,
-    similar: input.similar,
-    siblings: lists.siblings,
-    tainted: input.tainted,
-  };
-  const outcome = await rt.store.outside(slug, () => rt.verifier(rt, ctx));
-  const decided = policy(outcome, {
-    client: isClientThread(rt, input.threadId, input.title),
-    trusted: isTrusted(rt, slug, input.threadId),
-    tainted: input.tainted,
-  });
-  // Only a send is checked again, and only when the queue was let go: the CLI's
-  // dry run, outside the queue, is not blocked by a turn that moved meanwhile.
-  const late =
-    "send" in decided && held
-      ? await lateProblem(rt, slug, input, { turnId: turnId ?? null, verbatimTurn, ownerBefore })
-      : null;
-  if (late) {
-    rt.metric(slug, { kind: "refusal", check: "send", reason: "moved" });
-    return { block: late, check: { result: "fail", model: "code", at, reason: late } };
-  }
-  const g = decided;
-  rt.bb.log.info(
-    `send check ${"send" in g ? "pass" : "block"} (${g.check.result}, ${outcome.model}, ${outcome.ms} ms) for ${input.threadId}`,
-  );
-  if ("send" in g && g.note) rt.bb.log.warn(`send check: ${g.note}`);
-  if ("block" in g)
-    rt.metric(slug, {
-      kind: "refusal",
-      check: "send",
-      reason: "outage" in outcome ? "outage" : "fail",
-    });
-  return g;
+  return { send: true, check: { result: "pass", model: "code", at }, note: null };
 }
 
 // ----- kept messages and "Send anyway" ---------------------------------------------------

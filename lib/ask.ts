@@ -192,7 +192,7 @@ export function decideAsk(d: AskInput): AskDecision {
   if (!q) return { refused: "question is missing." };
   if ([...q].length > ASK_LIMITS.questionMax)
     return { refused: `The question is longer than ${ASK_LIMITS.questionMax} characters.` };
-  // No yes from the user; the send check reads it before it goes.
+  // No yes from the user: the thread is the user's own (AGT-270).
   return { send: true, question: q, fromPending: false };
 }
 
@@ -393,7 +393,7 @@ export async function threadAsk(rt: Runtime, slug: string, args: AskArgs): Promi
   const title = scrub(thread.title ?? thread.titleFallback ?? "Thread") || "Thread";
 
   const pending = d.fromPending ? agent.pendingAsk : null;
-  // Read afresh: the send check lets the queue go, and a prune replaces the list.
+  // Read afresh: a prune replaces the list.
   const openNow = () =>
     record.tasks.tasks.filter((t) => t.route?.threadId === threadId && isRoutedOpen(t));
   if (openNow().filter((t) => t.route?.held).length >= ASK_LIMITS.heldPerThread)
@@ -454,18 +454,8 @@ export async function threadAsk(rt: Runtime, slug: string, args: AskArgs): Promi
       teach: false,
     },
   };
-  // The send check instead of the user's yes. A turn that peeked is
-  // marked for the checker, and waits for the user if the checker is down.
-  const g = await gate(rt, slug, {
-    kind: "ask",
-    threadId,
-    title,
-    projectId: thread.projectId,
-    text,
-    userRequest: user ? runText(rt, slug, user) : null,
-    similar: [],
-    tainted: isTainted(rt, slug),
-  });
+  // The send rules in code (no model): the thread is the user's own.
+  const g = await gate(rt, slug, { kind: "ask", threadId, text });
   (task.route as NonNullable<Task["route"]>).check = g.check;
   if ("block" in g) {
     await keepBlocked(rt, slug, task, g.block);

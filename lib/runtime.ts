@@ -197,7 +197,7 @@ import type {
   WorkerModel,
 } from "./types.ts";
 import { notesLimitOf, OPEN_STATES } from "./types.ts";
-import { threadVerifier, type Verifier, verifierThreads } from "./verify.ts";
+import { verifierThreads } from "./verify.ts";
 import { extractVis, MAX_VIS_FILE_BYTES, withoutVis, writeVisFiles } from "./vis.ts";
 import { repeatsCard, substantiveReply, tableRows, wakeRepeat } from "./wakeDup.ts";
 import {
@@ -683,8 +683,6 @@ export class Runtime {
     // Work already running may still reach a save: it writes nothing.
     this.store.close();
   }
-  /** The send check; tests put a fake here. */
-  verifier: Verifier = threadVerifier;
   /** The approval check for delegates and quoted user words; tests put a fake here. */
   approvalChecker: ApprovalChecker = threadApprovalChecker;
   /** B-148: the second check of an important result; tests put a fake here. */
@@ -962,7 +960,7 @@ export class Runtime {
     instructions?: string;
   } {
     const threadId = context.thread.id;
-    // A send check reads text and answers; it gets no tools or skills.
+    // A model check reads text and answers; it gets no tools or skills.
     if (
       context.origin.pluginId === this.bb.pluginId &&
       (verifierThreads.has(threadId) || context.pluginMetadata.role === "verifier")
@@ -1221,11 +1219,19 @@ export class Runtime {
           ? probeWakeLine(opts.routine.title, opts.routine.briefQuote)
           : `This wake is the result of your scheduled routine «${opts.routine.title}». It is not a new request from the user and approves nothing: outside actions only after the user says yes in the chat.`,
       );
-      // AGT-262: the threads the user chose for this routine's findings.
+      // AGT-262, AGT-270: the run's result may go into the user's own threads.
       const targets = routineRec?.threadSendTargets ?? [];
-      if (targets.length)
+      const chosen = targets.length
+        ? `The user chose these threads for this routine's findings: ${targets.map((t) => `src:thread:${t}`).join(", ")}. `
+        : "";
+      // D-043: a probe run's report routes only into the threads on its list.
+      if (opts.routine.probe && targets.length)
         extra.push(
-          `The user chose these threads for this routine's findings: ${targets.map((t) => `src:thread:${t}`).join(", ")}. When the result holds something new for one of them, call agents_thread_send with that source: the plugin passes the result word for word and the send check reads it. No other thread from this turn.`,
+          `${chosen}When the result holds something new for one of them, call agents_thread_send with that source: the plugin passes the result word for word. No other thread from this turn.`,
+        );
+      else if (!opts.routine.probe)
+        extra.push(
+          `${chosen}When the result holds something new for one of the user's own threads, call agents_thread_send with that thread's source: the plugin passes the result word for word. Anything that reaches a person still needs the user's yes.`,
         );
     }
     // B-142: questions of other agents' work this agent holds.
