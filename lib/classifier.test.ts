@@ -526,6 +526,17 @@ test("AGT-479 incident replay: a worker of another agent's ask approves on the u
     .find((t) => t.includes("may read"));
   expect(notice).toContain(said);
   expect(notice).toContain("On the user's message of");
+  // A thread the worker spawned is refused, words or not.
+  w.rt.sdk.threads.get = (async ({ threadId }: { threadId: string }) => ({
+    id: threadId,
+    environmentId: null,
+    parentThreadId: threadId === "thr_kid" ? "thr_cases_w" : null,
+  })) as never;
+  const kid = await cli.run(
+    ["probe", "approve", "Transfers", "--agent", "s", "--user-words", said],
+    { signal: new AbortController().signal, threadId: "thr_kid" } as never,
+  );
+  expect(kid.exitCode).not.toBe(0);
 });
 
 test("an old probes file (no trigger) reads, and an unknown newer key is kept on save", async () => {

@@ -142,10 +142,9 @@ test("2, 3: self — the user's own turn with no flag; a later wake with --user-
   expect(allows(w.file)).toHaveLength(2);
   const list = await w.cli.run(["access", T, "list"], { signal: new AbortController().signal });
   expect(list.stdout).toContain("(user-turn, ");
-  // A wake: within 6 h on the user's fresh message (AGT-226 desk branch), later only with words.
+  // 3 h later, a wake: only with words that point at that message.
   startTurn(w.store.require(T).agent.frontDesk, "wake:t_abc123:1");
-  expect(userConsent(w.rt, `thr_${T}`, T)?.path).toBe("turn");
-  expect(userConsent(w.rt, `thr_${T}`, T, null, Date.now() + 7 * HOUR)).toBeNull();
+  expect(userConsent(w.rt, `thr_${T}`, T)).toBeNull();
   const ok = userConsent(w.rt, `thr_${T}`, T, WORDS, Date.now() + 3 * HOUR);
   expect(ok?.path).toBe("words");
   expect(ok?.user?.text).toBe(SAID);
@@ -181,8 +180,7 @@ test("7, 11: agent-only or forged words are refused", async () => {
   await userTurn(w.store, T, `${SAID}, ещё раз`);
   expect(userConsent(w.rt, `thr_${T}`, T, WORDS)).not.toBeNull(); // own turn
   startTurn(w.store.require(T).agent.frontDesk, "wake:t_abc123:1");
-  // Two hits; 7 h on, the wake's fresh-message branch no longer covers it either.
-  expect(userConsent(w.rt, `thr_${T}`, T, WORDS, Date.now() + 7 * HOUR)).toBeNull();
+  expect(userConsent(w.rt, `thr_${T}`, T, WORDS)).toBeNull(); // two hits
 });
 
 test("8: a relay from an agent that is neither the target nor its super delegate is refused", async () => {

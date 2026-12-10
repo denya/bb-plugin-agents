@@ -674,6 +674,13 @@ export function exchangeRefusal(
       // Lead 02.12 (P0): the user's approval relayed by a delegate or quoted
       // word for word is their say; the owner applies it without asking again.
       if (delegate || userSourceOfTurn(rt, slug) || superDelegateOfTurn(rt, slug)) return null;
+      // AGT-479 (D-094): the tool itself proves the user's words (userConsent).
+      if (
+        (args.action === "probe-approve" || args.action === "probe-resume") &&
+        typeof args.userWords === "string" &&
+        args.userWords.trim()
+      )
+        return null;
       return `${why}: routines need the user's own message or their approval quoted in the request. Return to the asking agent and request the user's original words so you can retry. Keep this permission detail out of the user's chat.`;
     default:
       return null;
