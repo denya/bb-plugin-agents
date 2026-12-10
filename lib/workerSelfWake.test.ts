@@ -117,8 +117,8 @@ test("a self-wake after the result: no new revision, no second result", async ()
   await b.rt.processThread("s", THREAD);
   expect(b.task.state).toBe("done");
   expect(b.results()).toHaveLength(1);
-  expect(b.results()[0]?.text).toContain("agentbox усыплён.");
-  expect(b.results()[0]?.text).not.toContain("ещё раз");
+  // AGT-501: the self-wake's restatement updates the one result shown.
+  expect(b.results()[0]?.text).toBe("agentbox усыплён, ещё раз.");
 });
 
 test("a real follow-up reopens the work; a wake after a turn without STATUS posts the result", async () => {

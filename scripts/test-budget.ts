@@ -74,7 +74,8 @@ import { testPlan } from "./test-area.ts";
 // AGT-501 (D-098): three cover the one right-hung header line of a chat message.
 // AGT-505: one proves a Telegram reaction (hidden edit) starts no probe run.
 // AGT-503: two cover a finished worker woken by its own background task.
-const TEST_CEILING = 1795;
+// AGT-501: five cover the held interim turn and the amended result of a self-wake.
+const TEST_CEILING = 1800;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

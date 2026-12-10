@@ -512,3 +512,64 @@ export function runningTurn(rows: readonly EventRowLike[]): string | null {
   }
   return null;
 }
+
+// ----- background tasks (AGT-501) ------------------------------------
+
+/** Rows that start or end a provider background task (a backgrounded command, a monitor). */
+export const BACKGROUND_EVENT_TYPES = ["item/started", "item/backgroundTask/completed"] as const;
+
+/** A held turn is published anyway once it has waited this long (a server that never ends). */
+export const BACKGROUND_HOLD_MAX_MS = 30 * 60_000;
+/** After the last background task ended, the provider's own wake is awaited this long. */
+export const BACKGROUND_WAKE_GRACE_MS = 60_000;
+
+const bgItem = (r: EventRowLike): string | null => {
+  const item = rec(rec(r.data).item);
+  return item.type === "backgroundTask" && typeof item.id === "string" ? item.id : null;
+};
+
+/**
+ * AGT-501: what to do with a worker turn that ended without a STATUS line.
+ * A provider (Claude Code) wakes its thread by itself when a background task
+ * ends: a turn that ended while one of its background tasks still ran is
+ * interim text («checking again in a minute»), not the work's result.
+ * - go: publish it as today;
+ * - skip: a later turn of the same work already ended: that one speaks;
+ * - hold: keep the work running and the cursor before this turn.
+ * `rows` are the turn rows after the cursor, `bg` the background rows after it.
+ */
+export function backgroundHold(
+  rows: readonly EventRowLike[],
+  bg: readonly EventRowLike[],
+  turn: { turnId: string; seq: number },
+  laterOutcome: boolean,
+  now: number,
+): "go" | "skip" | "hold" {
+  const started = new Map<string, number>();
+  const ended = new Map<string, EventRowLike>();
+  for (const r of bg) {
+    const id = bgItem(r);
+    if (!id) continue;
+    if (r.type === "item/started" && r.seq < turn.seq) started.set(id, r.seq);
+    else if (r.type === "item/backgroundTask/completed") ended.set(id, r);
+  }
+  const openAtEnd = [...started.keys()].filter((id) => {
+    const end = ended.get(id);
+    return !end || end.seq > turn.seq;
+  });
+  if (openAtEnd.length === 0) return "go";
+  if (laterOutcome) return "skip";
+  // A later turn (the provider's wake) is running: it will speak when it ends.
+  if (rows.some((r) => isRootStart(r) && r.seq > turn.seq)) return "hold";
+  const endRow = rows.find((r) => r.type === "turn/completed" && r.seq === turn.seq);
+  const endedAt = msOf(endRow?.createdAt) ?? now;
+  if (now - endedAt >= BACKGROUND_HOLD_MAX_MS) return "go";
+  const ends = openAtEnd.map((id) => ended.get(id));
+  if (ends.some((e) => !e)) return "hold";
+  const lastEnd = Math.max(...ends.map((e) => msOf(e?.createdAt) ?? now));
+  return now - lastEnd < BACKGROUND_WAKE_GRACE_MS ? "hold" : "go";
+}
+
+/** An item/started row of a background task (the other item/started rows are dropped). */
+export const isBackgroundStart = (r: EventRowLike): boolean =>
+  r.type === "item/started" && bgItem(r) !== null;

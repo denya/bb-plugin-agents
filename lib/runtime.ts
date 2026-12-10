@@ -164,8 +164,11 @@ import {
 import { Timers } from "./timers.ts";
 import { runOf } from "./turnRun.ts";
 import {
+  BACKGROUND_EVENT_TYPES,
+  backgroundHold,
   cutResult,
   type EventRowLike,
+  isBackgroundStart,
   mixedTurn,
   newestSystemError,
   parseEnvelope,
@@ -2908,6 +2911,7 @@ export class Runtime {
       const last = outcomes[outcomes.length - 1];
       if (last && last.status === "failed" && !last.error) last.error = failure.error;
     }
+    let bgRows: EventRowLike[] | undefined;
     for (const outcome of outcomes) {
       if (info.role === "front-desk")
         await this.onFrontDeskOutcome(slug, threadId, outcome, {
@@ -2932,16 +2936,36 @@ export class Runtime {
         });
       else if (task?.threadId === threadId) {
         if (outcome.turnId !== "start" && outcome.seq <= task.eventCursor) continue;
+        // AGT-503/AGT-501: a turn nobody asked for (the provider woke the
+        // thread when a background task ended) after the result was told: no
+        // second result, no second return; new facts go into the result shown.
         if (
-          task.state === "done" &&
           outcome.turnId !== "start" &&
+          task.state === "done" &&
           turnRequests(rows, outcome.turnId).length === 0
         ) {
-          // AGT-503: a turn nobody asked for after the result (the provider
-          // woke the worker for its own background task) adds no second result.
-          task.eventCursor = Math.max(task.eventCursor, outcome.seq);
-          await this.store.saveTasks(slug);
+          await this.amendResult(slug, task, outcome);
           continue;
+        }
+        // AGT-501: interim text while a background task still runs is no result.
+        if (
+          outcome.turnId !== "start" &&
+          outcome.status === "completed" &&
+          task.state === "running" &&
+          parseEnvelope(outcome.text).status === null &&
+          task.cliEnvelope?.rev !== task.revision
+        ) {
+          bgRows ??= await this.listEvents(threadId, cursor, [...BACKGROUND_EVENT_TYPES], 20_000)
+            .then((r) => r.filter((x) => x.type !== "item/started" || isBackgroundStart(x)))
+            .catch(() => []);
+          const later = outcomes.some((o) => o.seq > outcome.seq);
+          const hold = backgroundHold(rows, bgRows, outcome, later, Date.now());
+          if (hold === "hold") break;
+          if (hold === "skip") {
+            task.eventCursor = Math.max(task.eventCursor, outcome.seq);
+            await this.store.saveTasks(slug);
+            continue;
+          }
         }
         const submittedReviewKey =
           task.pendingTell?.instruction?.review && task.pendingTell.submitted
@@ -3685,6 +3709,52 @@ export class Runtime {
     } catch {
       // try again on the next event
     }
+  }
+
+  /**
+   * AGT-501: an unrequested turn of finished work (the provider woke the
+   * thread when a background task ended). Its STATUS: done text updates the
+   * result already shown: a restatement replaces it, a short addition is
+   * appended. No new card, push or return; anything else is dropped.
+   */
+  private async amendResult(slug: string, task: Task, o: TurnOutcome): Promise<void> {
+    task.eventCursor = Math.max(task.eventCursor, o.seq);
+    const threadId = task.threadId as string;
+    const env = o.status === "completed" ? parseEnvelope(o.text) : null;
+    const prev = task.result?.turnId;
+    const entry = prev
+      ? this.store
+          .view(slug)
+          .find(
+            (e): e is TaskEntry => e.kind === "task" && e.eventKey === `${threadId}:${prev}:result`,
+          )
+      : undefined;
+    if (env?.status === "done" && env.text.trim() && entry && task.result) {
+      const r = await this.resultText(
+        slug,
+        env.text,
+        `${threadId}:${o.turnId}:result-update`,
+        task,
+      );
+      const fresh = scrub(r.text, this.titleOf(slug), this.noteIdOf(slug));
+      const old = entry.text ?? "";
+      if (fresh.trim() && fresh.trim() !== old.trim()) {
+        const merged = cutResult(fresh.length >= old.length * 0.6 ? fresh : `${old}\n\n${fresh}`);
+        const vis = [...new Set([...(entry.vis ?? []), ...r.vis])].filter((id) =>
+          merged.includes(id),
+        );
+        await this.store.patch(
+          slug,
+          entry.id,
+          { text: merged, ...(vis.length ? { vis } : {}) },
+          `${entry.id}:amend:${o.turnId}`,
+        );
+        task.result = { ...task.result, text: withoutVis(merged) };
+        this.signal(slug, "task");
+      }
+    }
+    this.bb.log.info(`${slug}/${task.ref}: unrequested turn ${o.turnId} after the result`);
+    await this.store.saveTasks(slug);
   }
 
   private async onWorkerOutcome(slug: string, task: Task, o: TurnOutcome): Promise<void> {
