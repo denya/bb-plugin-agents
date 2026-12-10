@@ -1059,6 +1059,15 @@ describe("browser matter", () => {
     expect(added.some((e) => e.kind === "notice")).toBe(false);
   });
 
+  test("AGT-337: reusing a finished browser matter does not pause its place", async () => {
+    const w = await vmWorld(true);
+    const task = await finishedMatter(w, true);
+    await startTask(w.rt, "s", vmStart("Booking prices", { computer: true }));
+    await tellTask(w.rt, "s", { ref: task.ref, message: "And the hotel.", mode: "queue" });
+    await w.rt.browserPause;
+    expect(w.calls.map((c) => c.method)).not.toContain("owner_pause");
+  });
+
   test("AGT-337: an older VM plugin without owner_pause: the end is quiet; the brief forbids asking about the browser", async () => {
     const w = await vmWorld(true);
     const task = await finishedMatter(w, true);
