@@ -129,6 +129,10 @@ try {
       "test",
       "lib",
       `--parallel=${workerCount}`,
+      // AGT-493: Bun's 5 s default killed subprocess tests on a loaded three-core
+      // GitHub runner (v0.9.14: card comment, then the security step). The hard
+      // timeout only catches hangs; speed is checked by the scaled budgets below.
+      "--timeout=30000",
       "--only-failures",
       "--timings=scripts/test-timings.json",
       "--reporter=junit",
