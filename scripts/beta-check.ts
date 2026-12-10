@@ -22,7 +22,18 @@ function git(dir: string, args: string[], input?: string): string {
 }
 
 function commits(dir: string, since: string): Commit[] {
-  const log = git(dir, ["log", "--no-merges", `--since=${since}`, "-p", "--format=commit %H"]);
+  // AGT-471: patch-id hashes a binary file's `index` line, and each clone abbreviates
+  // object ids to its own length; full ids make the same commit match in every clone.
+  const log = git(dir, [
+    "log",
+    "--no-merges",
+    `--since=${since}`,
+    "-p",
+    "--full-index",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--format=commit %H",
+  ]);
   const pids = new Map<string, string>();
   for (const line of git(dir, ["patch-id", "--stable"], log).split("\n")) {
     const [pid, sha] = line.split(" ");
