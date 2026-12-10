@@ -3023,6 +3023,9 @@ export class Runtime {
           card = answers ? "full" : this.wakeReplyCard(slug, wakeKey, about, said);
           // An answer to another agent's ask goes back to it.
           await returnFor(this, slug, { kind: "answer", text: withoutVis(text), turnId: o.turnId });
+          // AGT-406: a late answer to the user's own message (they may have left
+          // the chat) is pushed; a quick one is read in the chat.
+          if (!answers) await this.pushLateReply(slug, turnId, said, eventKey);
         }
         // Nothing left to show after cleaning: the same as a silent turn.
         else await this.silentWithoutAction(slug, threadId, o, who);
@@ -3420,7 +3423,7 @@ export class Runtime {
         };
       }
     }
-    return this.appendEntry(slug, {
+    const added = (await this.appendEntry(slug, {
       kind: "task",
       task: task.ref,
       thread: task.threadId,
@@ -3446,7 +3449,12 @@ export class Runtime {
         ? returnedTo(this, slug, task)
         : {}),
       eventKey: key,
-    }) as Promise<TaskEntry | null>;
+    })) as TaskEntry | null;
+    // AGT-406: a failure of the user's work is pushed once, in the chat's
+    // language (work another agent asked for goes back to it, not the phone).
+    if (added && event === "failed")
+      await this.notify(slug, task, "", "failed", { key: `${slug}:${key}`, template: "failed" });
+    return added;
   }
 
   private async appendEntry(slug: string, entry: NewEntry): Promise<ChatEntry | null> {
@@ -3685,7 +3693,8 @@ export class Runtime {
         } else {
           // B-191: a card already posted (a replay) is not pushed again.
           // AGT-406: a card that wakes the desk is pushed with the desk's reply.
-          if (entry && !pending) await this.notify(slug, task, r.plain, "result");
+          if (entry && !pending)
+            await this.notify(slug, task, r.plain, "result", { template: "done" });
           await returnFor(this, slug, { kind: "result", task, text: r.whole });
           if (chainStep?.kind === "pause")
             await this.append(slug, {
@@ -3819,7 +3828,8 @@ export class Runtime {
         if (entry && addArtifactsFromEntry(this.store.require(slug).artifacts, entry))
           await this.store.saveArtifacts(slug);
         await this.recordToldFor(slug, task, env.sources);
-        if (entry && !pending) await this.notify(slug, task, r.plain, "review");
+        if (entry && !pending)
+          await this.notify(slug, task, r.plain, "review", { template: "done" });
         await returnFor(this, slug, { kind: "result", task, text: r.whole });
       }
     } else if (o.status === "empty") {
@@ -4996,7 +5006,8 @@ export class Runtime {
     if (!body) return;
     await this.sendPush(
       slug,
-      opts.key ?? `${slug}:${task.ref}:${task.revision}:${kind}:${textKey(body)}`,
+      opts.key ??
+        `${slug}:${task.ref}:${task.revision}:${kind}:${task.needsYou?.since ?? task.finishedAt ?? ""}:${textKey(body)}`,
       body,
     );
   }
@@ -5033,6 +5044,24 @@ export class Runtime {
       this.bb.log.info(`push skipped: ${errMessage(err)}`);
       return false;
     }
+  }
+
+  /** AGT-406: how long after the user's message a reply is pushed (they may have left). */
+  static readonly LATE_REPLY_MS = 120_000;
+
+  private async pushLateReply(
+    slug: string,
+    turnId: string | null | undefined,
+    said: string,
+    eventKey: string,
+  ): Promise<void> {
+    if (!turnId || turnId.startsWith("wake:") || !this.settings.notifyResults) return;
+    const asked = this.store.entry(slug, turnId);
+    if (asked?.kind !== "user" || asked.sender.kind !== "user") return;
+    if (Date.now() - Date.parse(asked.ts) < Runtime.LATE_REPLY_MS) return;
+    if (isSandbox(slug, this.store.get(slug)) || notForUser(said)) return;
+    const body = pushBody(scrub(said, this.titleOf(slug)));
+    if (body) await this.sendPush(slug, `${slug}:${eventKey}`, body);
   }
 
   /**

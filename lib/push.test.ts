@@ -38,12 +38,14 @@ async function setup() {
         pushes.push(a.input as Push);
         return { ok: true, channels: ["mobile"] };
       }
+      // BB 0.51's shape: only threads with their own level, keyed by id.
       if (a.method === "threadNotifications.list")
         return {
-          threads: (a.input.threadIds as string[]).map((threadId) => ({
-            threadId,
-            own: levels.get(threadId) ?? "inherit",
-          })),
+          threads: Object.fromEntries(
+            (a.input.threadIds as string[])
+              .filter((id) => levels.has(id) && levels.get(id) !== "inherit")
+              .map((id) => [id, { own: levels.get(id), ancestorCap: null }]),
+          ),
         };
       if (a.method === "threadNotifications.set") {
         levels.set(a.input.threadId as string, a.input.level as string);
@@ -109,10 +111,11 @@ async function setup() {
   return { rt, pushes, levels, task, result, deskTurn };
 }
 
-test("1. internal text never pushes: a verdict result, a silent reply", async () => {
+// Work another agent asked for never pushes: lib/agentRequest.test.ts (B-144).
+test("1. internal text never reaches the phone: a verdict result, a silent reply", async () => {
   const a = await setup();
   await a.result(a.task({ wake: false }), "STATUS: done\nVERDICT: info\nThe site build is ready.");
-  expect(a.pushes).toEqual([]);
+  expect(a.pushes.map((p) => p.body)).toEqual(["Done: “Ledger totals”"]);
   expect(notForUser("[[silent]]")).toBe(true);
   expect(notForUser("VERDICT: info\nBuilt 0.9.5")).toBe(true);
   expect(notForUser("**VERDICT: changes**")).toBe(true);
@@ -181,6 +184,32 @@ test("7. a silent desk on the user's work: one push from the template, never the
   await b.deskTurn("w1", "VERDICT: info\nnothing for the user");
   expect(b.pushes).toHaveLength(1);
   expect(b.pushes[0]?.body).not.toContain("VERDICT");
+});
+
+test("a failure of the user's work: one push in the chat's language", async () => {
+  const a = await setup();
+  await a.result(a.task({ wake: false }), "STATUS: failed\nThe ledger file is missing.");
+  await a.result(a.rt.store.require("s").tasks.tasks[0] as Task, "STATUS: failed\nagain");
+  expect(a.pushes.map((p) => p.body)).toEqual(["Didn't work out: “Ledger totals”"]);
+});
+
+test("a reply to the user's own message: pushed only when it comes late", async () => {
+  for (const late of [false, true]) {
+    const a = await setup();
+    await a.rt.chatSend("s", {
+      clientKey: `ck_${"7".padStart(16, "0")}`,
+      text: "сверь счета",
+      attachments: [],
+      replyTo: null,
+      sender: { kind: "user" },
+    });
+    const asked = a.rt.store.view("s").find((e) => e.kind === "user");
+    if (!asked) throw new Error("no user entry");
+    if (late)
+      await a.rt.store.patch("s", asked.id, { ts: new Date(Date.now() - 300_000).toISOString() });
+    await a.deskTurn("d1", "Сверил: расхождений нет.\n\nПодробности ниже.");
+    expect(a.pushes.map((p) => p.body)).toEqual(late ? ["Сверил: расхождений нет."] : []);
+  }
 });
 
 test("the body is the first paragraph cut at a sentence", () => {

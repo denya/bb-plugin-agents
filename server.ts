@@ -2902,7 +2902,9 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     clearTimeout(startup);
     stopWaWatches();
     // AGT-406: threads get back the push level they had before the plugin
-    // (a reload sets it again at start). At most 3 s, then the plugin stops.
+    // (a reload sets it again at start). The old instance handles no event
+    // meanwhile (B-109); at most 3 s, then the store closes.
+    rt.disposed = true;
     await Promise.race([
       restoreLevels(rt).catch((err) => bb.log.info(`push levels not restored: ${errMessage(err)}`)),
       new Promise((r) => setTimeout(r, 3_000)),

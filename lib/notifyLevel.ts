@@ -38,20 +38,29 @@ export function pushState(rt: Runtime): PushState {
   return s;
 }
 
-export async function loadPushState(rt: Runtime): Promise<PushState> {
-  const s = pushState(rt);
-  if (s.loaded) return s;
-  s.loaded = true;
-  const raw = (await rt.store.readPushState().catch(() => null)) as {
-    threads?: Record<string, Changed>;
-    keys?: string[];
-  } | null;
-  if (raw?.threads)
-    for (const [id, c] of Object.entries(raw.threads))
-      if (LEVELS.includes(c?.prev) && LEVELS.includes(c?.set)) s.threads[id] = c;
-  if (Array.isArray(raw?.keys))
-    s.keys = new PushKeys(raw.keys.filter((k) => typeof k === "string"));
-  return s;
+const loading = new WeakMap<Runtime, Promise<PushState>>();
+
+/** Read once per runtime; concurrent first callers share the same read. */
+export function loadPushState(rt: Runtime): Promise<PushState> {
+  let p = loading.get(rt);
+  if (!p) {
+    p = (async () => {
+      const s = pushState(rt);
+      const raw = (await rt.store.readPushState().catch(() => null)) as {
+        threads?: Record<string, Changed>;
+        keys?: string[];
+      } | null;
+      if (raw?.threads)
+        for (const [id, c] of Object.entries(raw.threads))
+          if (LEVELS.includes(c?.prev) && LEVELS.includes(c?.set)) s.threads[id] = c;
+      if (Array.isArray(raw?.keys))
+        s.keys = new PushKeys(raw.keys.filter((k) => typeof k === "string"));
+      s.loaded = true;
+      return s;
+    })();
+    loading.set(rt, p);
+  }
+  return p;
 }
 
 export async function savePushState(rt: Runtime): Promise<void> {
@@ -61,23 +70,29 @@ export async function savePushState(rt: Runtime): Promise<void> {
     .catch((err) => rt.bb.log.info(`push state not saved: ${errMessage(err)}`));
 }
 
-const ownLevel = z
-  .object({
-    threads: z.array(z.object({ threadId: z.string(), own: z.string().optional() }).passthrough()),
-  })
+// BB 0.51: `{ threads: { [threadId]: { own, ancestorCap } } }`; a thread
+// without its own level is missing from the map ("inherit").
+const listed = z
+  .object({ threads: z.record(z.string(), z.object({ own: z.string() }).passthrough()) })
   .passthrough();
 
-async function readOwn(rt: Runtime, threadId: string): Promise<PushLevel> {
-  const out = await rt.sdk.plugins.callRpc({
-    pluginId: "push-notifications",
-    method: "threadNotifications.list",
-    input: { threadIds: [threadId] },
-    outputSchema: z.unknown(),
-  });
-  const parsed = ownLevel.safeParse(out);
-  const row = parsed.success ? parsed.data.threads.find((t) => t.threadId === threadId) : null;
-  const own = (row?.own ?? (out as { own?: string } | null)?.own) as PushLevel | undefined;
-  return own && LEVELS.includes(own) ? own : "inherit";
+/** Each thread's own level (missing: inherit), up to 200 per call. */
+async function readOwn(rt: Runtime, threadIds: readonly string[]): Promise<Map<string, PushLevel>> {
+  const out = new Map<string, PushLevel>();
+  for (let i = 0; i < threadIds.length; i += 200) {
+    const ids = threadIds.slice(i, i + 200);
+    const res = await rt.sdk.plugins.callRpc({
+      pluginId: "push-notifications",
+      method: "threadNotifications.list",
+      input: { threadIds: ids },
+      outputSchema: listed,
+    });
+    for (const id of ids) {
+      const own = res.threads[id]?.own as PushLevel | undefined;
+      out.set(id, own && LEVELS.includes(own) ? own : "inherit");
+    }
+  }
+  return out;
 }
 
 async function setLevel(rt: Runtime, threadId: string, level: PushLevel): Promise<void> {
@@ -106,7 +121,7 @@ export async function quietThread(rt: Runtime, threadId: string, role: string): 
   const had = s.threads[threadId];
   if (had?.set === want) return true;
   try {
-    const prev = had ? had.prev : await readOwn(rt, threadId);
+    const prev = had ? had.prev : ((await readOwn(rt, [threadId])).get(threadId) ?? "inherit");
     await setLevel(rt, threadId, want);
     s.threads[threadId] = { prev, set: want };
     s.error = null;
@@ -133,14 +148,47 @@ export function pluginThreads(rt: Runtime): Array<{ threadId: string; role: stri
   return out;
 }
 
-/** At start: every known thread of the plugin gets its level (backfill). */
+/**
+ * At start: every known thread of the plugin gets its level (backfill). The
+ * real level is read, so a thread an interrupted restore gave back is set again.
+ */
 export async function backfillLevels(rt: Runtime): Promise<number> {
-  let n = 0;
-  for (const { threadId, role } of pluginThreads(rt)) {
-    if (rt.disposed) break;
-    if (await quietThread(rt, threadId, role)) n++;
-    else if (pushState(rt).error) break;
+  const s = await loadPushState(rt);
+  const all = pluginThreads(rt);
+  let own: Map<string, PushLevel>;
+  try {
+    own = await readOwn(
+      rt,
+      all.map((t) => t.threadId),
+    );
+  } catch (err) {
+    s.error = errMessage(err);
+    rt.bb.log.warn(`push levels not read: ${s.error}`);
+    return 0;
   }
+  let n = 0;
+  for (const { threadId, role } of all) {
+    if (rt.disposed) break;
+    const want = levelFor(role);
+    const now = own.get(threadId) ?? "inherit";
+    if (now === want) {
+      if (!s.threads[threadId]) s.threads[threadId] = { prev: now, set: want };
+      n++;
+      continue;
+    }
+    try {
+      await setLevel(rt, threadId, want);
+      // The level before the plugin: kept from the first change, else what BB had.
+      s.threads[threadId] = { prev: s.threads[threadId]?.prev ?? now, set: want };
+      s.error = null;
+      n++;
+    } catch (err) {
+      s.error = errMessage(err);
+      rt.bb.log.warn(`push level of ${threadId} not set: ${s.error}`);
+      break;
+    }
+  }
+  await savePushState(rt);
   return n;
 }
 
@@ -153,6 +201,7 @@ export async function restoreLevels(rt: Runtime): Promise<number> {
       await setLevel(rt, threadId, c.prev);
       delete s.threads[threadId];
       n++;
+      await savePushState(rt);
     } catch (err) {
       rt.bb.log.info(`push level of ${threadId} not restored: ${errMessage(err)}`);
       if (/not.?found|unknown thread|deleted/i.test(errMessage(err))) delete s.threads[threadId];
