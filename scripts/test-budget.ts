@@ -73,7 +73,8 @@ import { testPlan } from "./test-area.ts";
 // diff and checks, a probe routine's approvals kept).
 // AGT-501 (D-098): four cover the one right-hung header line of a chat message.
 // AGT-505: one proves a Telegram reaction (hidden edit) starts no probe run.
-const TEST_CEILING = 1794;
+// AGT-503: two cover a finished worker woken by its own background task.
+const TEST_CEILING = 1796;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

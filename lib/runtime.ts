@@ -2932,6 +2932,17 @@ export class Runtime {
         });
       else if (task?.threadId === threadId) {
         if (outcome.turnId !== "start" && outcome.seq <= task.eventCursor) continue;
+        if (
+          task.state === "done" &&
+          outcome.turnId !== "start" &&
+          turnRequests(rows, outcome.turnId).length === 0
+        ) {
+          // AGT-503: a turn nobody asked for after the result (the provider
+          // woke the worker for its own background task) adds no second result.
+          task.eventCursor = Math.max(task.eventCursor, outcome.seq);
+          await this.store.saveTasks(slug);
+          continue;
+        }
         const submittedReviewKey =
           task.pendingTell?.instruction?.review && task.pendingTell.submitted
             ? task.pendingTell.submitted.key
@@ -5950,8 +5961,13 @@ export class Runtime {
       }
       if (task.state === "starting") {
         markRunning(task);
+      } else if (task.state === "done") {
+        // AGT-503: the provider wakes a finished worker on its own (a
+        // background task it started has ended). Only new input reopens it.
+        const asked = await this.answeredInThread(thread.id, task.eventCursor).catch(() => false);
+        if (!asked) return;
+        await this.startNewRevision(info.slug, task);
       } else if (
-        task.state === "done" ||
         task.state === "review" ||
         task.state === "failed" ||
         task.state === "stopped" ||
