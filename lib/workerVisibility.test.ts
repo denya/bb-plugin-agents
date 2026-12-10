@@ -88,14 +88,29 @@ test("AGT-325: on, the user hides A, off, on: A stays hidden, B is shown", () =>
   expect(planVisibility(true, [W("A", "hidden", "2026-12-03")], [], ["A"]).handHidden).toEqual([]);
 });
 
-test("AGT-467: off leaves a revealed work thread the user moved out to Threads", () => {
-  const plan = planVisibility(
+test("AGT-467: off hides what on showed, except a thread shown under its chat that the user moved out", () => {
+  const on = planVisibility(
+    true,
+    [
+      { id: "nested", visibility: "hidden", parentThreadId: "thr_desk" },
+      { id: "moved", visibility: "hidden", parentThreadId: "thr_desk" },
+      { id: "routine", visibility: "hidden", parentThreadId: null },
+    ],
+    [],
+  );
+  expect(on.nested).toEqual(["nested", "moved"]);
+  const off = planVisibility(
     false,
     [
       { id: "nested", visibility: "visible", parentThreadId: "thr_desk" },
       { id: "moved", visibility: "visible", parentThreadId: null },
+      { id: "routine", visibility: "visible", parentThreadId: null },
     ],
-    ["nested", "moved"],
+    on.revealed,
+    [],
+    on.nested,
   );
-  expect(plan.hide).toEqual(["nested"]);
+  // A top-level routine run is hidden again; only the one moved out stays.
+  expect(off.hide).toEqual(["nested", "routine"]);
+  expect(off.nested).toEqual([]);
 });

@@ -5448,7 +5448,7 @@ export class Runtime {
           .update({ threadId: thread.id, parentThreadId: null })
           .catch((e) => this.bb.log.warn(`keep moved worker's place: ${errMessage(e)}`));
       if (!place && !task.section && this.settings.showWorkerThreads)
-        await rememberRevealed(this, thread.id).catch((e) =>
+        await rememberRevealed(this, thread.id, !!fd.threadId).catch((e) =>
           this.bb.log.warn(`remember shown worker: ${errMessage(e)}`),
         );
       if (task.computer)
