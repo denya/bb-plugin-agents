@@ -35,6 +35,7 @@ export const testSettings: Settings = {
   superDelegatesForNew: "",
   ownerName: "",
   workerMemoryHint: "",
+  routineRunFile: false,
   routineTimezone: "Europe/Madrid",
   routinesPerAgent: 12,
   routineRunsPerAgentDay: 30,

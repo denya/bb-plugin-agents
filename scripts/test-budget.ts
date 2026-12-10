@@ -79,7 +79,8 @@ import { testPlan } from "./test-area.ts";
 // AGT-504 (D-100): +14 for the front desk: its resolver, the one asker turn, the
 // typed answer, closing every copy, steps and approvals there, agents_choice
 // for another agent's request, returns shown open, and the one «Agents · N» line.
-const TEST_CEILING = 1816;
+// AGT-511: one covers the routine run's split brief (same first message, data file, off).
+const TEST_CEILING = 1817;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

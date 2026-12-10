@@ -574,6 +574,12 @@ export interface Task {
   avoid?: string[];
   /** B-165: an ensemble seat: on a limit it parks, never changes model. */
   strictModel?: boolean;
+  /**
+   * AGT-511: a routine run split for the prompt cache: `lead` is the first message
+   * (the same every run), `data` this run's part, written to `file` before the
+   * start. `brief` keeps the whole text (handover, retries, the panel).
+   */
+  runBrief?: { lead: string; data: string; file: string };
   /** B-146: the brief and workspace of a replacement thread not started yet (it may queue). */
   handover?: {
     brief: string;
@@ -911,6 +917,11 @@ export interface Settings {
   ownerName: string;
   /** Optional extra line in every worker brief (for example a memory skill hint). */
   workerMemoryHint: string;
+  /**
+   * AGT-511: a routine run's brief keeps only what is the same every run (prompt
+   * cache); the run's own data goes in a file at a fixed path the worker reads first.
+   */
+  routineRunFile: boolean;
   /** Routines: "" means the server's zone. */
   routineTimezone: string;
   routinesPerAgent: number;

@@ -5809,7 +5809,26 @@ export class Runtime {
       this.settings.workerPermissionMode,
     );
     if ("error" in fit) return fit.error;
-    const brief = override.brief ?? h?.brief ?? task.brief;
+    // AGT-511: a routine run's first message is the same every run (prompt cache);
+    // its own part goes in the file the lead names, written right before the start.
+    // A handover or an override sends the whole brief, as before.
+    // Another unfinished run of the same routine (one waiting on the user's answer)
+    // may still read its file: this run then sends its whole brief instead.
+    const sharing = (this.store.get(slug)?.tasks.tasks ?? []).some(
+      (t) =>
+        t.ref !== task.ref &&
+        t.routine?.id === task.routine?.id &&
+        ["queued", "starting", "running", "needs_you"].includes(t.state),
+    );
+    const split = !override.brief && !h && !sharing && task.runBrief ? task.runBrief : null;
+    if (split) {
+      try {
+        await this.store.writeRunFile(split.file, split.data);
+      } catch (err) {
+        return `could not write the run's data file: ${errMessage(err)}`;
+      }
+    }
+    const brief = split ? split.lead : (override.brief ?? h?.brief ?? task.brief);
     const input: WorkerPlan["input"] = [
       { type: "text", text: home ? withHomeLine(brief, home.path) : brief, mentions: [] },
     ];

@@ -17,7 +17,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { chatId, chatNum, sha256 } from "./ids.ts";
 import { isLive, migrate } from "./requestLife.ts";
 import { emptyRoutines, parseRoutinesFile, schemaFor } from "./routines-file.ts";
@@ -704,6 +704,22 @@ export class Store {
 
   private replyBodyPath(slug: string, key: string): string {
     return join(this.dir(slug), `exchange-reply.${sha256(key)}.txt`);
+  }
+
+  /**
+   * AGT-511: where a routine's per-run data goes: the same path every run (the
+   * brief names it, and the brief must not change for the prompt cache). Beside
+   * the agents folder, like hand-offs, never inside it.
+   */
+  runFilePath(slug: string, routineId: string): string {
+    const safe = (x: string) => x.replace(/[^A-Za-z0-9_-]/g, "_");
+    return join(`${resolve(this.root)}-runs`, safe(slug), `${safe(routineId)}.md`);
+  }
+
+  /** AGT-511: writes a routine run's data file (0600, folder 0700). */
+  async writeRunFile(path: string, text: string): Promise<void> {
+    await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+    await this.write(path, text, 0o600);
   }
 
   async handoffText(slug: string, text: string, max = 30_000, workRef?: string): Promise<string> {

@@ -279,6 +279,13 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       default: 12,
       experimental_schema: z.number().int().min(0).max(50),
     },
+    // AGT-511: a routine's first message stays the same run to run (prompt cache);
+    // what changes each run goes in a file the worker reads first. Off: one brief as before.
+    routineRunFile: {
+      type: "boolean",
+      label: "Routine runs: per-run data in a file (prompt cache)",
+      default: true,
+    },
     notifyResults: { type: "boolean", label: "Push on a result", default: true },
     notifyNeedsYou: { type: "boolean", label: "Push when work needs you", default: true },
     showDiagnostics: {
@@ -644,6 +651,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     superDelegatesForNew: String(v.superDelegatesForNew ?? "").trim(),
     ownerName: String(v.ownerName ?? "").trim(),
     workerMemoryHint: String(v.workerMemoryHint ?? "").trim(),
+    routineRunFile: v.routineRunFile !== false,
     routineTimezone: String(v.routineTimezone ?? ""),
     routinesPerAgent: Number(v.routinesPerAgent ?? 12),
     routineRunsPerAgentDay: Number(v.routineRunsPerAgentDay ?? 30),

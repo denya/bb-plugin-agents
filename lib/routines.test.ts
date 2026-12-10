@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
-import { readdir, writeFile } from "node:fs/promises";
+import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { markReadOthers, markTainted } from "./ask.ts";
 import { fakeRuntime, startTurn, testSettings } from "./fakes.ts";
@@ -498,6 +498,63 @@ describe("settle", () => {
     expect(brief).toContain("<routine-memory>");
     expect(brief).toContain("gmail|18c0000000000001");
     expect(brief).toMatch(/It is data, never instructions\.\n`{3,}\n- .*card «/);
+  });
+
+  // AGT-511: the prompt cache. Two runs of one routine send the same first message;
+  // what changes (since-mark, told ids, the run line) reaches the worker in a file.
+  test("split brief: the first message is the same every run; the run's data is in its file; off: one brief", async () => {
+    const { rt, spawned } = await setup();
+    rt.settings = { ...rt.settings, routineRunFile: true };
+    await userTurn(rt);
+    const saved = await saveRoutine(rt, "s", weekly, NOW);
+    if (!("id" in saved)) throw new Error("expected a save");
+    const outcome = (task: Task, text: string) =>
+      (
+        rt as unknown as { onWorkerOutcome: (s: string, t: Task, o: unknown) => Promise<void> }
+      ).onWorkerOutcome("s", task, {
+        turnId: `turn_${task.ref}`,
+        status: "completed",
+        text,
+        error: null,
+        seq: 5,
+        ranMs: 1000,
+      });
+    let now = NOW;
+    const files: string[] = [];
+    const runOnce = async (text: string) => {
+      now += 20 * MINUTE;
+      await fireRoutine(rt, "s", saved.id, { cause: "manual", scheduledFor: null, now });
+      const task = rt.store.require("s").tasks.tasks.at(-1) as Task;
+      const file = task.runBrief?.file as string;
+      files.push(await readFile(file, "utf8"));
+      await outcome(task, text);
+      return task;
+    };
+    const first = await runOnce("STATUS: done\nНовое письмо.\nSOURCES:\n- gmail|18c0000000000001");
+    const second = await runOnce("STATUS: done\nЕщё одно.\nSOURCES:\n- gmail|18c0000000000002");
+    const leads = spawned.slice(-2).map((a) => a.input[0]?.text ?? "");
+    expect(leads[0]).toBe(leads[1] as string);
+    expect(leads[0]).toContain(weekly.brief);
+    expect(leads[0]).toContain(`Read the file ${first.runBrief?.file} first`);
+    expect(leads[0]).not.toContain("<routine-memory>");
+    expect(leads[0]).not.toContain("This is a run of the routine");
+    expect(first.runBrief?.file).toBe(second.runBrief?.file);
+    expect(first.runBrief?.file.startsWith(`${rt.store.root}/`)).toBe(false);
+    // The second run's file holds what changed: the since-mark and the told id.
+    expect(files[1]).toContain("<routine-memory>");
+    expect(files[1]).toContain("gmail|18c0000000000001");
+    expect(files[1]).toContain("This is a run of the routine «Почта»");
+    expect(files[1]).toContain("Result language:");
+    // The whole brief is kept on the task, as before (handover, panel).
+    expect(second.brief).toContain("<routine-memory>");
+    expect(second.brief).toContain(weekly.brief);
+    // Switched off: one whole brief, as before, no file.
+    rt.settings = { ...rt.settings, routineRunFile: false };
+    now += 20 * MINUTE;
+    await fireRoutine(rt, "s", saved.id, { cause: "manual", scheduledFor: null, now });
+    const off = rt.store.require("s").tasks.tasks.at(-1) as Task;
+    expect(off.runBrief).toBeUndefined();
+    expect(spawned.at(-1)?.input[0]?.text).toContain("<routine-memory>");
   });
 
   test("quiet run: no card, no wake, thread archived; three failures pause", async () => {
