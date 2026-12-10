@@ -251,28 +251,38 @@ export function userAnswerOf(
 /**
  * The user's quoted words in the running turn that may answer `task`'s plain
  * question only the user answers (D-090 §4): a clean request's own quote,
- * newer than the question. tellRoute and tellAsUserAnswer use this one test.
+ * written in the chat of an agent that holds this very id, after the id reached
+ * it (`held.at`, D-093; Security AGT-471 review 4, medium), and not already the
+ * answer to another question. tellRoute and tellAsUserAnswer use this one test.
  */
 export function relayedQuestionAnswer(rt: Runtime, slug: string, task: Task): UserSaid | null {
   const q = task.needsYou;
-  if (q?.type !== "question" || q.interactionId || q.dismissedAt) return null;
-  // The question's own time: its entry in the owner's chat, else when it was routed.
-  const asked = (q.entryId && rt.store.entry(slug, q.entryId)?.ts) || q.askedOfAt || q.since;
-  // D-093: one id, one text; only words newer than this very question answer it.
-  return asked ? relayedUserAnswer(rt, slug, asked) : null;
+  if (q?.type !== "question" || q.interactionId || q.dismissedAt || !q.questionId) return null;
+  const src = relayedUserSource(rt, slug);
+  if (!src) return null;
+  const held = (rt.store.get(src.agent)?.exchanges.questions ?? []).find(
+    (h) => h.id === q.questionId && h.owner === slug && h.task === task.ref && !h.edit,
+  );
+  // D-093: one id, one text; only words written after this id reached that agent answer it.
+  if (!held || !(Date.parse(src.ts) > Date.parse(held.at))) return null;
+  return usedUserMessage(rt, src, q.questionId) ? null : src;
 }
 
 /**
  * The user's words quoted in the running turn's request, for D-090: only a
  * clean request's own quote (never a worker's quote of the message that
- * started its work, Security AGT-471 high), written after `after`.
+ * started its work, Security AGT-471 high).
  */
-export function relayedUserAnswer(rt: Runtime, slug: string, after: string): UserSaid | null {
+function relayedUserSource(rt: Runtime, slug: string): UserSaid | null {
   const e = turnEntry(rt, slug);
   if (e?.sender.kind !== "agent" || e.sender.userSourceWork) return null;
-  const src = userSourceOfTurn(rt, slug);
-  if (!src || !(Date.parse(src.ts) > Date.parse(after))) return null;
-  return src;
+  return userSourceOfTurn(rt, slug);
+}
+
+/** relayedUserSource, written after `after`. */
+export function relayedUserAnswer(rt: Runtime, slug: string, after: string): UserSaid | null {
+  const src = relayedUserSource(rt, slug);
+  return src && Date.parse(src.ts) > Date.parse(after) ? src : null;
 }
 
 /**
@@ -306,11 +316,58 @@ export async function deliverUserAnswer(
   }
 }
 
-/** Another question this holder held was answered with this very message of the user. */
-function usedUserMessage(rt: Runtime, holder: string, entryId: string, id: string): boolean {
-  return (rt.store.get(holder)?.exchanges.questions ?? []).some(
-    (h) => h.id !== id && h.userEntry === entryId,
+// Security AGT-471 (high, reviews 2 and 4): one message of the user answers one
+// question, on every path. The mark lives with the agent in whose chat the user
+// wrote it (`said.agent`), whoever holds the question or relays the words.
+const USED_USER_MESSAGE =
+  "That message of the user already answered another question. Ask the user about this one, then answer with their new words.";
+/** Marks older than this are dropped: no question waits that long on one message. */
+const USER_MARK_MS = 30 * 86_400_000;
+
+/** The user's message already answered a question other than `id`. A read; no queue needed. */
+function usedUserMessage(rt: Runtime, said: UserSaid, id: string): boolean {
+  return (rt.store.get(said.agent)?.exchanges.userAnswers ?? []).some(
+    (m) => m.entry === said.entryId && m.question !== id,
   );
+}
+
+/**
+ * Records that the user's message answers question `id`: "new" (this call made
+ * the mark), "same" (already marked for this id), or null when it answered
+ * another one. Check and mark in one step inside `said.agent`'s queue, right
+ * before the delivery. Call it holding no queue (or from store.outside). Only a
+ * failed delivery frees it again (fail closed: when in doubt, ask the user again).
+ */
+async function claimUserMessage(
+  rt: Runtime,
+  said: UserSaid,
+  id: string,
+): Promise<"new" | "same" | null> {
+  return rt.store.run(said.agent, async () => {
+    const file = rt.store.require(said.agent).exchanges;
+    const marks = file.userAnswers ?? [];
+    if (marks.some((m) => m.entry === said.entryId && m.question !== id)) return null;
+    if (marks.some((m) => m.entry === said.entryId)) return "same";
+    const now = Date.now();
+    file.userAnswers = [
+      ...marks.filter((m) => now - Date.parse(m.at) < USER_MARK_MS),
+      { entry: said.entryId, question: id, at: new Date(now).toISOString() },
+    ].slice(-500);
+    await rt.store.saveExchanges(said.agent);
+    return "new";
+  });
+}
+
+/** The delivery failed: the mark this call made goes. Same queue rule as claimUserMessage. */
+async function releaseUserMessage(rt: Runtime, said: UserSaid, id: string): Promise<void> {
+  await rt.store.run(said.agent, async () => {
+    const file = rt.store.require(said.agent).exchanges;
+    const marks = file.userAnswers ?? [];
+    const rest = marks.filter((m) => !(m.entry === said.entryId && m.question === id));
+    if (rest.length === marks.length) return;
+    file.userAnswers = rest;
+    await rt.store.saveExchanges(said.agent);
+  });
 }
 
 /** The narrow D-090 check: do the user's own words answer this question? Outside the queues. */
@@ -406,11 +463,8 @@ export async function answerQuestion(
     };
   });
   if (!held) throw new Error(`There is no question ${args.id} for you.`);
-  // Security AGT-471 (high, review 2): a message of the user that already answered one question answers no other.
-  if (said && usedUserMessage(rt, holder, said.entryId, held.id))
-    throw new Error(
-      "That message of the user already answered another question. Ask the user about this one, then answer with their new words.",
-    );
+  // Security AGT-471 (high, reviews 2 and 4): a message of the user that already answered one question answers no other.
+  if (said && usedUserMessage(rt, said, held.id)) throw new Error(USED_USER_MESSAGE);
   const asked = () => rt.store.get(held.owner)?.tasks.tasks.find((t) => t.ref === held.task);
   const card = await rt.store.run(held.owner, async () =>
     Boolean(asked()?.needsYou?.interactionId),
@@ -488,8 +542,12 @@ export async function answerQuestion(
       else ownerOnly = `${agentBan}; the user's words do not answer it: ${u.reason}`;
     }
   }
+  // Security AGT-471 (high, review 4): the user's message is checked and marked in one
+  // step right before the delivery; only a failed delivery frees it again.
+  const claim = byUser && said ? await claimUserMessage(rt, said, held.id) : null;
+  if (byUser && said && !claim) throw new Error(USED_USER_MESSAGE);
   // The owner's queue: the compare-and-set and the send to the same task.
-  const outcome = await rt.store.run(
+  const running = rt.store.run(
     held.owner,
     async (): Promise<
       | { settled: string }
@@ -595,13 +653,16 @@ export async function answerQuestion(
       return { answered: true };
     },
   );
+  const outcome = await running.catch(async (err) => {
+    if (claim === "new" && said) await releaseUserMessage(rt, said, held.id);
+    throw err;
+  });
   // The holder's record follows the outcome.
   await rt.store.run(holder, async () => {
     const h = (rt.store.require(holder).exchanges.questions ?? []).find((x) => x.id === args.id);
     if (!h) return;
     // D-090: refused at the top, the question stays open with this holder.
     if ("refused" in outcome && !outcome.up) return;
-    if ("answered" in outcome && byUser && said) h.userEntry = said.entryId;
     h.state =
       "settled" in outcome
         ? "settled"
@@ -746,10 +807,21 @@ export async function tellAsUserAnswer(
     q.dismissedAt
   )
     return null;
+  const id = q.questionId;
   const said = relayedQuestionAnswer(rt, slug, task);
-  if (!said) return null;
-  const at = { revision: task.revision, id: q.questionId };
-  const u = await rt.store.outside(slug, () => userWordsAnswer(rt, slug, task.title, q.text, said));
+  if (!id) return null;
+  if (!said) {
+    // Security AGT-471 (high, review 4): a quote that already answered another question is refused here.
+    const src = relayedUserSource(rt, slug);
+    if (src && usedUserMessage(rt, src, id)) throw new Error(USED_USER_MESSAGE);
+    return null;
+  }
+  const at = { revision: task.revision, id };
+  // The check and the mark run with this queue let go; the mark takes said.agent's queue.
+  const { u, claimed } = await rt.store.outside(slug, async () => {
+    const u = await userWordsAnswer(rt, slug, task.title, q.text, said);
+    return { u, claimed: u.ok ? await claimUserMessage(rt, said, id) : null };
+  });
   const t = rt.store.task(slug, args.ref);
   if (
     !t ||
@@ -763,9 +835,15 @@ export async function tellAsUserAnswer(
     throw new Error(
       `Refused: that work waits on the user's own answer, and the user's words in this request do not answer its question (${u.reason}). Ask the user.`,
     );
+  if (!claimed) throw new Error(USED_USER_MESSAGE);
   const by = turnEntry(rt, slug);
   const from = by?.sender.kind === "agent" ? nameOf(rt, by.sender.slug) : nameOf(rt, slug);
   const note = turnReadOutside(rt, slug) ? null : { by: from, text: args.message.trim() };
-  await deliverUserAnswer(rt, slug, t, said, note, slug);
+  try {
+    await deliverUserAnswer(rt, slug, t, said, note, slug);
+  } catch (err) {
+    if (claimed === "new") await rt.store.outside(slug, () => releaseUserMessage(rt, said, id));
+    throw err;
+  }
   return { state: "answered" };
 }

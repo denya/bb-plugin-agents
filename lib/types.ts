@@ -1264,8 +1264,20 @@ export interface HeldQuestion extends QuestionRef {
   from: string;
   at: string;
   state: "open" | "answered" | "passed" | "settled";
-  /** AGT-471: the user's message (entry id) that answered it; it answers no other question. */
-  userEntry?: string;
+}
+
+/**
+ * AGT-471 (Security review 4, high): a message of the user that answered a
+ * question, kept in the exchanges of the agent in whose chat the user wrote it.
+ * Every path (agents_question_answer, agents_task_tell) checks and records it
+ * here, so one message answers one question.
+ */
+export interface UserAnswerMark {
+  /** The user's message (entry id in this agent's chat). */
+  entry: string;
+  /** The question id it answered. */
+  question: string;
+  at: string;
 }
 
 /** A return the receiver produced and has not yet handed to the asker. */
@@ -1317,6 +1329,8 @@ export interface ExchangesJson {
   outbox?: PendingReturn[];
   /** B-142, asker side: questions of other agents' work this agent holds. */
   questions?: HeldQuestion[];
+  /** AGT-471: messages of the user written in this agent's chat that answered a question. */
+  userAnswers?: UserAnswerMark[];
 }
 
 // ----- routines --------------------------------------

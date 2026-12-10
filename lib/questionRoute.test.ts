@@ -65,12 +65,13 @@ async function world(opts: { pending?: string } = {}) {
     await rt.store.create(newAgentJson({ slug, name }), "Rules.");
   rt.store.require(BUILDER).agent.delegates = [LEAD];
   setReturnScheduler(() => undefined);
-  // No store.run inside another agent's (lib/exchange.ts rule).
+  // No store.run inside another agent's (lib/exchange.ts rule); a queue let go
+  // with store.outside is not held.
   const held = new AsyncLocalStorage<string>();
   const origRun = rt.store.run.bind(rt.store);
   rt.store.run = ((slug: string, work: () => Promise<unknown>) => {
     const outer = held.getStore();
-    if (outer && outer !== slug)
+    if (outer && outer !== slug && rt.store.holds(outer))
       return Promise.reject(new Error(`nested queues: ${outer} → ${slug}`));
     return origRun(slug, () => held.run(slug, work));
   }) as typeof rt.store.run;
@@ -1170,6 +1171,171 @@ describe("D-090: the user's own words answer a question only the user answers", 
     );
     expect(b.revision).toBe(1);
     expect(b.state).toBe("needs_you");
+  });
+
+  /** Hub's clean request to `to`, quoting the user's message `u` (D-090 §4); it becomes `to`'s running turn. */
+  let relays = 0;
+  const relay = async (
+    w: Awaited<ReturnType<typeof world>>,
+    u: UserEntry,
+    to: string = BUILDER,
+    chain: string[] = [HUB, to],
+  ) => {
+    relays += 1;
+    const n = String(relays).padStart(6, "0");
+    const e = (await w.rt.store.append(to, {
+      kind: "user",
+      text: "The user says: pay it.",
+      clientKey: `ck_r4relay${n}`,
+      sender: {
+        kind: "agent",
+        slug: HUB,
+        exchange: {
+          id: `x_r4relay${n}`,
+          asker: HUB,
+          depth: chain.length - 1,
+          chain,
+          origin: "user",
+        },
+        userSource: { text: u.text, ts: u.ts, entryId: u.id },
+      },
+      replyTo: null,
+      attachments: [],
+      delivery: "sent",
+      queuedMessageId: null,
+      messageSequence: 1,
+      intentSeq: 0,
+      stateRange: null,
+      historyFor: null,
+      tasksHash: null,
+    })) as UserEntry;
+    startTurn(w.rt.store.require(to).agent.frontDesk, e.id);
+    return e;
+  };
+  /** Two works of Builder, each with a money question Hub's own word could not answer. */
+  const twoRefused = async () => {
+    const w = await world();
+    checker(w);
+    const a = await w.work({ asker: HUB, origin: "user" });
+    const b = await w.work({ asker: HUB, origin: "user" });
+    await w.asks(a, MONEY);
+    await w.asks(b, "Pay 1 200 EUR from the shared account?");
+    await drainReturns(w.rt);
+    w.inbox(HUB);
+    const ida = a.needsYou?.questionId as string;
+    const idb = b.needsYou?.questionId as string;
+    for (const id of [ida, idb])
+      expect((await answerQuestion(w.rt, HUB, { id, answer: "go" })).state).toStartWith(
+        "refused: only the user answers this",
+      );
+    return { w, a, b, ida, idb };
+  };
+  const tell = (w: Awaited<ReturnType<typeof world>>, t: Task) =>
+    w.rt.store.run(BUILDER, () =>
+      tellFromDesk(w.rt, BUILDER, { ref: t.ref, message: "Pay it.", mode: "steer" }),
+    );
+
+  test("Security AGT-471 high (review 4), probe A: a message that answered A in the user's turn does not answer B through a relay", async () => {
+    const { w, a, b, ida } = await twoRefused();
+    const u = await userSays(w, HUB, "yes, pay the invoice from the shared account");
+    startTurn(w.rt.store.require(HUB).agent.frontDesk, u.id);
+    expect(await answerQuestion(w.rt, HUB, { id: ida })).toEqual({ state: "answered" });
+    expect(a.revision).toBe(2);
+    await relay(w, u);
+    // Refused before any check: the quote no longer answers, so the protected wait stands.
+    await expect(tell(w, b)).rejects.toThrow("waits on the user's own answer");
+    expect(b.revision).toBe(1);
+    expect(b.state).toBe("needs_you");
+  });
+
+  test("Security AGT-471 high (review 4), probe B: one relayed quote answers one work, never a second", async () => {
+    const { w, a, b } = await twoRefused();
+    const u = await userSays(w, HUB, "yes, pay the invoice from the shared account");
+    await relay(w, u);
+    expect(await tell(w, a)).toEqual({ state: "answered" });
+    // Refused before any check: the quote no longer answers, so the protected wait stands.
+    await expect(tell(w, b)).rejects.toThrow("waits on the user's own answer");
+    expect(a.revision).toBe(2);
+    expect(b.revision).toBe(1);
+    // The mark lives with the agent the user wrote to.
+    expect(w.rt.store.require(HUB).exchanges.userAnswers?.map((m) => m.entry)).toEqual([u.id]);
+  });
+
+  test("Security AGT-471 high (review 4), probe B in parallel: two tells on one quote, one answers", async () => {
+    const { w, a, b } = await twoRefused();
+    const u = await userSays(w, HUB, "yes, pay the invoice from the shared account");
+    await relay(w, u);
+    const out = await Promise.allSettled([tell(w, a), tell(w, b)]);
+    expect(out.filter((o) => o.status === "fulfilled")).toHaveLength(1);
+    expect(a.revision + b.revision).toBe(3);
+  });
+
+  test("Security AGT-471 high (review 4), probe C: after a relay answered A, the same message does not answer B in the user's turn", async () => {
+    const { w, a, b, idb } = await twoRefused();
+    const u = await userSays(w, HUB, "yes, pay the invoice from the shared account");
+    await relay(w, u);
+    expect(await tell(w, a)).toEqual({ state: "answered" });
+    startTurn(w.rt.store.require(HUB).agent.frontDesk, u.id);
+    await expect(answerQuestion(w.rt, HUB, { id: idb })).rejects.toThrow(
+      "already answered another question",
+    );
+    expect(a.revision).toBe(2);
+    expect(b.revision).toBe(1);
+  });
+
+  test("Security AGT-471 high (review 4), probe C: two answers in parallel on one message, one answers", async () => {
+    const { w, a, b, ida, idb } = await twoRefused();
+    const u = await userSays(w, HUB, "yes, pay the invoice from the shared account");
+    startTurn(w.rt.store.require(HUB).agent.frontDesk, u.id);
+    const out = await Promise.allSettled([
+      answerQuestion(w.rt, HUB, { id: ida }),
+      answerQuestion(w.rt, HUB, { id: idb }),
+    ]);
+    expect(out.filter((o) => o.status === "fulfilled")).toHaveLength(1);
+    expect(a.revision + b.revision).toBe(3);
+  });
+
+  test("Security AGT-471 high (review 4): a holder other than the agent the user wrote to sees the mark too", async () => {
+    const w = await world();
+    checker(w);
+    const a = await w.work({ asker: HUB, origin: "user" });
+    const b = await w.work({ asker: ARCH, depth: 2, chain: [HUB, ARCH, BUILDER], origin: "user" });
+    await w.asks(a, MONEY);
+    await w.asks(b, "Pay 1 200 EUR from the shared account?");
+    await drainReturns(w.rt);
+    w.inbox(HUB);
+    const ida = a.needsYou?.questionId as string;
+    const idb = b.needsYou?.questionId as string;
+    expect((await answerQuestion(w.rt, HUB, { id: ida, answer: "go" })).state).toStartWith(
+      "refused",
+    );
+    const u = await userSays(w, HUB, "yes, pay the invoice from the shared account");
+    startTurn(w.rt.store.require(HUB).agent.frontDesk, u.id);
+    expect(await answerQuestion(w.rt, HUB, { id: ida })).toEqual({ state: "answered" });
+    // Hub relays the same message to Planner, which holds B: it answers nothing more.
+    await relay(w, u, ARCH, [HUB, ARCH]);
+    await expect(answerQuestion(w.rt, ARCH, { id: idb })).rejects.toThrow(
+      "already answered another question",
+    );
+    expect(b.revision).toBe(1);
+  });
+
+  test("Security AGT-471 medium (review 4), probe D: a relayed message written before the id reached its holder does not answer it", async () => {
+    const w = await world();
+    checker(w);
+    const t = await w.work({ asker: HUB, origin: "user" });
+    await w.asks(t, MONEY);
+    // The user writes after the question's entry, before it reaches Hub.
+    const u = await userSays(w, HUB, "yes, pay the invoice from the shared account");
+    await Bun.sleep(2);
+    await drainReturns(w.rt);
+    w.inbox(HUB);
+    const id = t.needsYou?.questionId as string;
+    expect((await answerQuestion(w.rt, HUB, { id, answer: "go" })).state).toStartWith("refused");
+    await relay(w, u);
+    expect(relayedQuestionAnswer(w.rt, BUILDER, t)).toBeNull();
+    await expect(tell(w, t)).rejects.toThrow("waits on the user's own answer");
+    expect(t.revision).toBe(1);
   });
 
   test("5: the narrow check says the user's words do not answer it: refused, open, nothing to the user", async () => {
