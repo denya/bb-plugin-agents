@@ -25,6 +25,7 @@ import {
   continueChain,
 } from "./chain.ts";
 import { offerTaskChoice, settleChoiceOfEntry } from "./choices.ts";
+import { outsideCircle } from "./circles.ts";
 import {
   agentPlace,
   bindPlace,
@@ -879,6 +880,18 @@ export class Runtime {
       }));
   }
 
+  /** AGT-507 (D-102): a closed circle shows outsiders one line, its communicator; members stay hidden. */
+  otherAgentsLine(slug: string, askable: Array<{ slug: string; name: string; role: string }>) {
+    const lines = askable.flatMap((a) => {
+      const outside = outsideCircle(this, slug, a.slug);
+      if (!outside) return [`${a.name} — ${a.role}`];
+      return outside.communicator === a.slug
+        ? [`${a.name} — ${outside.circle}: ask it for anything in this circle`]
+        : [];
+    });
+    return lines.length ? lines.join("; ") : null;
+  }
+
   /** The note flusher and recall; set by the server, off until configured. */
   memory: MemorySync | null = null;
 
@@ -1286,7 +1299,7 @@ export class Runtime {
     extra.push(...handedOffLines(this, slug));
     return buildFrontDeskInput({
       extraLines: extra,
-      otherAgents: askable.length ? askable.map((a) => `${a.name} — ${a.role}`).join("; ") : null,
+      otherAgents: this.otherAgentsLine(slug, askable),
       pickLabel: opts.pickLabel ?? null,
       agent: record.agent,
       entries: this.store.view(slug),

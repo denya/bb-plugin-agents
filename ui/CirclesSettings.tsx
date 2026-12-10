@@ -158,13 +158,19 @@ function CirclesForm({ sectionId }: { sectionId?: string }) {
               <p className="text-xs text-muted-foreground">
                 The configured communicator is unavailable, so this section is open for now.
               </p>
+            ) : communicatorExists ? (
+              <p className="text-xs text-muted-foreground">
+                Closed circle: other circles see only the communicator, and their requests to any
+                member go to it. Nothing is refused.
+              </p>
             ) : null}
             <div className="space-y-1">
               <p className="text-sm">
                 Writes to
-                {circle.communicator === null ? (
-                  <span className="text-muted-foreground"> (no effect without a communicator)</span>
-                ) : null}
+                <span className="text-muted-foreground">
+                  {" "}
+                  (kept for reference; no effect on requests)
+                </span>
               </p>
               <div className="flex flex-wrap gap-1.5">
                 {data.sections

@@ -1138,6 +1138,55 @@ async function clearPendingDelivery(rt: Runtime, owner: string, id: string): Pro
   });
 }
 
+type AskOpts = {
+  now?: number;
+  direct?: boolean;
+  handoff?: Task;
+  worker?: Task;
+  returnId?: boolean;
+};
+type AskResult =
+  | { state: "sent" | "merged" | "deferred"; note?: string; id?: string }
+  | { refused: string; fault?: true };
+
+/**
+ * AGT-507 (D-099, D-102): a new request from outside a closed circle to one of
+ * its members, other than the communicator, goes to the communicator. Never a
+ * refusal: the sender is told where it went and goes on.
+ */
+function circleRoute(
+  rt: Runtime,
+  from: string,
+  name: string,
+): { to: string; member: string; circle: string } | null {
+  const target = findAgent(rt, name);
+  const me = rt.store.get(from);
+  const other = target ? rt.store.get(target) : undefined;
+  if (!target || target === from || !me || !other || other.agent.archivedAt) return null;
+  if (isSandbox(from, me) || isSandbox(target, other)) return null;
+  const reach = circleDecision(rt, me.agent, other.agent);
+  return "route" in reach && reach.route !== from
+    ? { to: reach.route, member: target, circle: reach.circle }
+    : null;
+}
+
+/** AGT-507: `from` is the communicator woken by a request routed to it, asking a member of its own circle. */
+function relaysRouted(
+  rt: Runtime,
+  from: string,
+  to: string,
+  ctx: { asker: string; id: string },
+): boolean {
+  const item = rt.store.get(ctx.asker)?.exchanges.items.find((i) => i.id === ctx.id);
+  const circle = rt.store.get(from)?.agent.sectionId;
+  return (
+    !!item?.routedFor &&
+    item.to === from &&
+    !!circle &&
+    rt.store.get(to)?.agent.sectionId === circle
+  );
+}
+
 /** agents_ask. Outside the queues; takes the asker's, then the receiver's. */
 export async function ask(
   rt: Runtime,
@@ -1147,11 +1196,35 @@ export async function ask(
   // `handoff`: B-181, a worker's result passed on by the plugin, with the
   // lineage of the request that work was for (no turn behind it).
   // `worker`: a worker's own ask (`bb agents ask`); its returns go to that work.
-  opts: { now?: number; direct?: boolean; handoff?: Task; worker?: Task; returnId?: boolean } = {},
-): Promise<
-  | { state: "sent" | "merged" | "deferred"; note?: string; id?: string }
-  | { refused: string; fault?: true }
-> {
+  opts: AskOpts = {},
+): Promise<AskResult> {
+  const route = args.notMine || !args.agent?.trim() ? null : circleRoute(rt, from, args.agent);
+  if (!route) return askOnce(rt, from, args, opts, null);
+  const member = nameOfSlug(rt, route.member);
+  const communicator = nameOfSlug(rt, route.to);
+  const res = await askOnce(
+    rt,
+    from,
+    {
+      ...args,
+      agent: route.to,
+      request: `Meant for «${member}» (${route.circle}). You are its communicator: pass it on with agents_ask, or answer it yourself.\n\n${args.request}`,
+    },
+    opts,
+    route.member,
+  );
+  if ("refused" in res) return res;
+  const note = `Went to «${communicator}», who answers for «${route.circle}»; its answer comes back to you. Go on with your work.`;
+  return { ...res, note: res.note ? `${note} ${res.note}` : note };
+}
+
+async function askOnce(
+  rt: Runtime,
+  from: string,
+  args: AskArgs,
+  opts: AskOpts,
+  routedFor: string | null,
+): Promise<AskResult> {
   const now = opts.now ?? Date.now();
   if (args.notMine) {
     if (opts.direct || opts.worker || opts.handoff)
@@ -1248,8 +1321,15 @@ export async function ask(
       // B-205: the receiver's named delegate for technical work (Lead for
       // Forge) always reaches it: its relay is a fresh request, not a second
       // hop, whoever started the matter it answers.
+      // AGT-507: the communicator passing a routed request on inside its own
+      // circle starts a fresh request too.
       const ctx =
-        ctx0 && !ownerRelay && !opts.handoff && delegatesOf(rt, to).includes(from) ? null : ctx0;
+        ctx0 &&
+        !ownerRelay &&
+        !opts.handoff &&
+        (delegatesOf(rt, to).includes(from) || relaysRouted(rt, from, to, ctx0))
+          ? null
+          : ctx0;
       const depth = ctx ? ctx.depth + 1 : 1;
       const chain = ctx ? ctx.chain : [from];
       // A turn of this agent's own request (a question of the work it asked for).
@@ -1281,12 +1361,13 @@ export async function ask(
         };
       }
       if (!isSandbox(from, rt.store.get(from))) {
+        // AGT-507: a routed target never gets here (ask() retargets first).
         const reach = circleDecision(rt, me, other);
-        if (!reach.allowed) {
+        if ("allowed" in reach && !reach.allowed) {
           if (enforcing) return { refused: reach.reason };
           const kind = opts.handoff ? "handoff" : "ask";
           rt.bb.log.info(`circle check would refuse ${kind} ${from} → ${to}: ${reach.reason}`);
-        } else if (reach.unconfigured && enforcing) {
+        } else if ("unconfigured" in reach && reach.unconfigured && enforcing) {
           rt.bb.log.info(`circle check skipped for ${from} → ${to}: configuration incomplete`);
         }
       }
@@ -1446,7 +1527,8 @@ export async function ask(
         (i.userSource?.entryId ?? null) === srcEntry &&
         i.parent?.id === parent?.id &&
         i.parent?.asker === parent?.asker &&
-        i.ownerContinuationRoot === ownerContinuationRoot;
+        i.ownerContinuationRoot === ownerContinuationRoot &&
+        (i.routedFor ?? null) === routedFor;
       // AGT-295 §3.3: an open request on the same card from this agent to that
       // one takes the ask: no new request, message or work (before any cap).
       if (card) {
@@ -1591,6 +1673,7 @@ export async function ask(
         ...(w ? { forTask: w.ref } : {}),
         ...(parent ? { parent } : {}),
         ...(ownerContinuationRoot ? { ownerContinuationRoot } : {}),
+        ...(routedFor ? { routedFor } : {}),
         ...(card && posted ? { boardCard: card, cardPointer: posted.text } : {}),
         ...(plainKey ? { pingKey: plainKey } : {}),
         ...(errand && errandEntry ? { userErrand: errandEntry } : {}),

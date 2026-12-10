@@ -8,7 +8,7 @@
 
 import { askLimitProblem, isYes, liveAgents, savedAsks } from "./ask.ts";
 import { boundAgent } from "./bindings.ts";
-import { outsideThreadCircle, THREAD_OUTSIDE_CIRCLE } from "./circles.ts";
+import { outsideThreadCircle, threadOutsideCircle } from "./circles.ts";
 import { chatNum, newTaskRef, wakeRefOf } from "./ids.ts";
 import { replyTargetRefusal } from "./reply.ts";
 import { routineSendTarget, routineWakeTask } from "./routines.ts";
@@ -559,12 +559,10 @@ export async function threadSend(rt: Runtime, slug: string, args: SendArgs): Pro
   // AGT-441: the user's reply to one case never goes into another case's thread.
   const wrongCase = replyTargetRefusal(rt, slug, { threadId });
   if (wrongCase) return { refused: wrongCase };
-  if (outsideThreadCircle(rt, slug, threadId)) {
-    if (rt.settings.circlesMode === "enforce") return { refused: THREAD_OUTSIDE_CIRCLE };
-    rt.bb.log.info("circle check would refuse agents_thread_send to a thread in another circle");
-  }
-  const inReach = (id: string) =>
-    rt.settings.circlesMode !== "enforce" || !outsideThreadCircle(rt, slug, id);
+  // AGT-507 (D-102): in every mode, a calm pointer to the circle's communicator.
+  const outside = outsideThreadCircle(rt, slug, threadId);
+  if (outside) return { refused: threadOutsideCircle(outside) };
+  const inReach = (id: string) => !outsideThreadCircle(rt, slug, id);
   let thread: Awaited<ReturnType<Sdk["threads"]["get"]>>;
   try {
     thread = await rt.sdk.threads.get({ threadId });
@@ -846,14 +844,15 @@ export async function deliver(rt: Runtime, slug: string, task: Task): Promise<vo
   const targetProblem = r.rule === "routine" ? await forwardProblem(rt, slug, r) : null;
   // The circle may have changed during the check or while the message was held.
   const circleBlocked =
-    rt.settings.circlesMode === "enforce" &&
-    r.rule !== "ask" &&
-    r.check?.result !== "override" &&
-    outsideThreadCircle(rt, slug, r.threadId);
+    r.rule !== "ask" && r.check?.result !== "override"
+      ? outsideThreadCircle(rt, slug, r.threadId)
+      : null;
   if (!r.check || r.check.result === "fail" || circleBlocked || targetProblem) {
     const text =
       targetProblem ??
-      (circleBlocked ? THREAD_OUTSIDE_CIRCLE : "Not sent: the send rules did not pass it.");
+      (circleBlocked
+        ? threadOutsideCircle(circleBlocked)
+        : "Not sent: the send rules did not pass it.");
     failRouted(task, text);
     await rt.store.saveTasks(slug);
     await rt.taskEntry(slug, task, "failed", `${task.ref}:route:unchecked`, {

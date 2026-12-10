@@ -4,7 +4,7 @@ import { basename, join } from "node:path";
 import type { MessageDispatchHookContext } from "@get-bb/plugin-sdk";
 import { MAX_KEPT_BYTES, mayCopy } from "./artifacts.ts";
 import { isTainted } from "./ask.ts";
-import { circleDecision } from "./circles.ts";
+import { circleDecision, reachable } from "./circles.ts";
 import { cardOfTask, turnEntry, userCommandTurn } from "./exchange.ts";
 import { sha256 } from "./ids.ts";
 import { isSandbox, type Runtime } from "./runtime.ts";
@@ -43,9 +43,9 @@ function source(rt: Runtime, target: string, last: Hop) {
       recipient.agent.archivedAt ||
       record.agent.archivedAt ||
       isSandbox(hop.asker, record) !== isSandbox(receiver, recipient) ||
-      (rt.settings.circlesMode === "enforce" &&
-        !isSandbox(hop.asker, record) &&
-        !circleDecision(rt, record.agent, recipient.agent).allowed) ||
+      // AGT-507: a target in another closed circle is routed, never an owner relay.
+      (!isSandbox(hop.asker, record) &&
+        !reachable(circleDecision(rt, record.agent, recipient.agent))) ||
       !item ||
       (item.state !== "sent" && item.state !== "accepted") ||
       item.due <= Date.now() ||
@@ -141,15 +141,12 @@ export async function proposeOwnerContinuation(
       throw new Error("Propose a continuation only on the user's own message in this chat.");
     const task = rt.store.task(input.agent, input.ref);
     const target = rt.store.get(input.agent)?.agent;
-    const origin = rt.store.require(slug).agent;
     if (
       !task ||
       !target ||
       slug === target.slug ||
-      isSandbox(slug, rt.store.get(slug)) !== isSandbox(target.slug, rt.store.get(target.slug)) ||
-      (rt.settings.circlesMode === "enforce" &&
-        !isSandbox(slug, rt.store.get(slug)) &&
-        !circleDecision(rt, origin, target).allowed)
+      // AGT-507: the user's own words; circle rules do not apply.
+      isSandbox(slug, rt.store.get(slug)) !== isSandbox(target.slug, rt.store.get(target.slug))
     )
       throw new Error("Choose an existing task at an agent reachable from this chat.");
     const scope = {

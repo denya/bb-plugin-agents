@@ -72,10 +72,8 @@ export async function find(
       const add = (t: ThreadLike, snippets: string[]) => {
         if (own.has(t.id) || seen.has(t.id)) return;
         seen.add(t.id);
-        if (outsideThreadCircle(rt, slug, t.id)) {
-          if (rt.settings.circlesMode === "enforce") return;
-          rt.bb.log.info("circle check would hide a thread in agents_find");
-        }
+        // AGT-507 (D-102): a closed circle's threads are hidden from outsiders in every mode.
+        if (outsideThreadCircle(rt, slug, t.id)) return;
         const title = t.title ?? t.titleFallback ?? "(untitled)";
         const route = routes.find((r) => r.threadId === t.id);
         const why = whyNotSendable(t, plugin);

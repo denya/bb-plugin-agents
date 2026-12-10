@@ -69,19 +69,22 @@ test("AGT-233: an inaccessible and an unknown agent both have no readable card",
     newAgentJson({ slug: "subject", name: "Subject", sectionId: "south" }),
     "Checks receipts.",
   );
+  await store.create(newAgentJson({ slug: "front", name: "Front", sectionId: "south" }), "");
   await rt.rebuildSeed("subject");
+  // AGT-507 (D-102): a closed circle's member is hidden from outsiders; its communicator is not.
   store.sections = {
     schema: 1,
     sections: [
       { id: "north", name: "North", collapsed: false, communicator: "reader", writesTo: [] },
-      { id: "south", name: "South", collapsed: false, communicator: "subject", writesTo: [] },
+      { id: "south", name: "South", collapsed: false, communicator: "front", writesTo: [] },
     ],
   };
   expect(agentCard(rt, "subject", "reader")).toBeNull();
   expect(agentCard(rt, "nonexistent", "reader")).toBeNull();
   expect(agentCard(rt, "subject")?.who).toBe("Checks receipts.");
-  const north = store.sections.sections[0];
-  if (!north) throw new Error("expected circle");
-  north.writesTo = ["south"];
+  expect(agentCard(rt, "front", "reader")).not.toBeNull();
+  const south = store.sections.sections[1];
+  if (!south) throw new Error("expected circle");
+  south.communicator = "subject";
   expect(agentCard(rt, "subject", "reader")).toEqual(agentCard(rt, "subject"));
 });

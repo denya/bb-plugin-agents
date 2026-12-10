@@ -1173,6 +1173,8 @@ export interface ExchangeItem extends RequestCore {
   parent?: { id: string; asker: string };
   /** Set at open only in the actual owner turn for a scoped continuation. */
   ownerContinuationRoot?: string;
+  /** AGT-507: the member of a closed circle this request was meant for; it went to the communicator. */
+  routedFor?: string;
   /** B-142: questions the receiver's work sent back on this ask (cap 3). */
   questions?: number;
   /** B-149: this ask's step in its matter between agents (absent: 1). */

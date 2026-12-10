@@ -6,7 +6,7 @@ import { readSkillRef, refreshSkillRefs, withoutSkill, withSkill } from "./agent
 import { markMissing } from "./artifacts.ts";
 import { clearAvatar, decodeDataUrl, isSingleEmoji, writeAvatar } from "./avatar.ts";
 import { type Activity, activityOf } from "./bindings.ts";
-import { circleDecision } from "./circles.ts";
+import { circleDecision, reachable } from "./circles.ts";
 import { delegatesOf, superDelegatesOf } from "./delegate.ts";
 import { sha256, slugify } from "./ids.ts";
 import { chatLabels, conversationLanguage } from "./language.ts";
@@ -238,7 +238,7 @@ export function agentCard(rt: Runtime, target: string, from?: string) {
     (from &&
       (!caller ||
         isSandbox(from, rt.store.get(from)) !== isSandbox(target, record) ||
-        (from !== target && !circleDecision(rt, caller, record.agent).allowed)))
+        (from !== target && !reachable(circleDecision(rt, caller, record.agent)))))
   )
     return null;
   return buildAgentCard(
