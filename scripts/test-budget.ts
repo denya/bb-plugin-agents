@@ -80,7 +80,10 @@ import { testPlan } from "./test-area.ts";
 // typed answer, closing every copy, steps and approvals there, agents_choice
 // for another agent's request, returns shown open, and the one «Agents · N» line.
 // AGT-511: one covers the routine run's split brief (same first message, data file, off).
-const TEST_CEILING = 1817;
+// AGT-506 (D-101): +9 for a question's life: a reply closes it, history heals,
+// the same request's card closes from another chat, copies close together, ✕,
+// «Later» on a desk and a worker card, gone work and a ✕ told again.
+const TEST_CEILING = 1826;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;
