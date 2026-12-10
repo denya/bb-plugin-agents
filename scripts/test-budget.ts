@@ -51,7 +51,10 @@ import { testPlan } from "./test-area.ts";
 // AGT-337: one more checks that reusing a finished browser matter does not pause it.
 // AGT-469: one covers a section without a communicator under enforce (a request
 // each way, its threads and agent cards).
-const TEST_CEILING = 1715;
+// AGT-270 (SPEC v4): twenty cover the ban check: commands by code, free text by
+// one narrow model call, its failure policy, and what still stops (people,
+// payments, publications, deletes).
+const TEST_CEILING = 1735;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;
