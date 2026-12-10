@@ -118,23 +118,20 @@ independent switches:
   notifications, no shared memory, and they can ask only each other.
 - `route-test-allow.json` no longer gates anything (ADR-0019, 2026-11-30).
 
-### The send check
+### The send rules
 
-Every message an agent writes into one of your threads (`agents_thread_send`,
-`agents_thread_ask`) is read first by a separate model in a fresh hidden thread
-(settings `verifierProvider` / `verifierModel`, default `codex` /
-`gpt-6.2-astra`, low reasoning, fast tier). It stops the message when it goes
-to the wrong thread, makes no sense, repeats one sent within the hour or loops,
-carries another client's data, or tells the thread to do an outside action you
-did not ask for. Passed: sent at once, no question to you. Stopped: a notice
-with the reason and a **Send anyway** button (kept 24 hours). When the checker
-is unavailable (`verifierTimeoutSec`, default 45 s), the message goes with a
-note in the log, except into a client thread (`clientAgents`,
-`clientThreadPattern`) or from a turn that peeked; those wait for the button.
-`bb agents trust` now means: send even while the checker is down.
-`bb agents check <slug> --thread <id> [--request <text>] <question>` runs the
-check on a question without sending it. It is a test command, so it is not
-listed in `bb agents --help`.
+A message an agent or a routine run writes into one of your own threads
+(`agents_thread_send`, `agents_thread_ask`) goes without your yes and without
+a model's check: your BB threads are yours, not people (owner 2026-12-10,
+AGT-270, PRINCIPLES §9). Code checks remain: the thread exists, is not one of
+the plugin's own, is in the agent's circle and not bound to another agent, the
+ask caps, and the same text into the same thread within the hour is stopped. A
+stopped message gets a notice with the reason and a **Send anyway** button
+(kept 24 hours). A route that reaches a person is ban 1. The settings
+`clientAgents` and `clientThreadPattern` are gone; `bb agents trust` is kept
+for old bindings but changes no send. `bb agents check <slug> --thread <id>
+<question>` runs the send rules on a question without sending it. It is a test
+command, so it is not listed in `bb agents --help`.
 
 ### What notes refuse, and what stays on this machine
 
@@ -163,7 +160,7 @@ it passes in `authorised` needs no approval (owner 10.12, AGT-270). One ban chec
 stored on the work. An item it names a ban (a message to a person, a payment or
 order included; a publication; deleting the user's data; or unsure) passes only on the user's own turn, or with the user's
 own message quoted by the plugin from a clean turn (never the asking agent's
-wording): the send check's model, in a fresh hidden thread, answers only
+wording): the check model (`verifierProvider` / `verifierModel`), in a fresh hidden thread, answers only
 whether those words plainly approve that very action. Without the words, in a
 delegate's tainted turn, on a fail or when the check is down, the ban item is
 dropped and the technical items stay. When the ban check gives no verdict, every
@@ -340,17 +337,18 @@ only in the chat, in the user's own message.
 
 ### A routine's send list
 
-A routine run's wake cannot write into the user's own threads, except threads
-on that routine's `threadSendTargets` (at most 5, saved with
+Since AGT-270 (owner 2026-12-10) a scheduled routine run's own wake may pass
+its result into any of the user's own threads: `agents_thread_send` sends the
+run's result word for word under a header naming the routine (the agent adds
+nothing; the answer never wakes the agent), and `agents_thread_ask` sends the
+agent's question. No model checks it; a paused routine sends nothing, and a
+thread bound to another agent or a plugin thread is refused. Work a run
+started stays refused. `threadSendTargets` (at most 5, saved with
 `agents_routine_save` in the user's own message in a turn that read no other
 thread; never from a wake, a delegation, a proposed change or the command
-line). Each id must be an existing thread of the user's, not a plugin thread
-and not bound to another agent. There, `agents_thread_send` passes the run's
-result word for word under a header naming the routine (the agent adds
-nothing; the answer never wakes the agent) and `agents_thread_ask` sends the
-agent's question; the send check reads each message as usual. Work a run
-started, and every other thread, stay refused. The list is part of the
-routine's scope hash only when set.
+line) now names the threads the run is pointed to; for a probe run with
+«A probe run's report cannot start work» on (D-043) it is still the only place
+its report may go. The list is part of the routine's scope hash only when set.
 
 ### Deleting an agent
 

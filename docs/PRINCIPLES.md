@@ -125,9 +125,10 @@ stays fast and cheap however long the topic lives.
    that already has its own BB thread is passed there in the user's own words,
    verbatim, under one header line. An agent may also ask a thread its own
    question, marked as the agent's (docs/THREAD-ASK.md). Neither waits for the
-   user's yes: a separate model checks each message first (right thread,
-   coherent, no repeat or loop, no other client's data, no unapproved outside
-   action) and a stopped one waits for the user's "Send anyway".
+   user's yes or a model's check: the user's BB threads are their own, not
+   people (owner 2026-12-10, AGT-270). Code still stops the same text into the
+   same thread within the hour, and a stopped one waits for the user's
+   "Send anyway". A route that reaches a person is ban 1 (§18).
    Messages to people outside BB stay drafts. Subthreads of a bound thread
    belong to the same agent.
 10. **Agents can ask each other, within limits.** An agent may ask another
@@ -261,8 +262,8 @@ stays fast and cheap however long the topic lives.
 
 - Agents whose slug starts with `sandbox` are quiet test agents: no push
   notifications, no shared memory, and they can ask only each other.
-- The routing allowlist (`route-test-allow.json`) is gone; the send check
-  replaces it (ADR-0019).
+- The routing allowlist (`route-test-allow.json`) is gone (ADR-0019); so is
+  the model's send check (AGT-270).
 
 ## Reading state
 

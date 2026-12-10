@@ -191,7 +191,6 @@ test("find and send respect a known thread circle only in enforce mode", async (
   await userTurn(store);
   dropTitleCache();
   const logs = spyOn(rt.bb.log, "info");
-  const check = spyOn(rt, "verifier");
   const list = async () => (await find(rt, "s", { kinds: ["thread"] })).map((row) => row.handle);
   expect(await list()).toContain("src:thread:thr_circle");
   expect(logs.mock.calls.filter(([line]) => line.includes("would hide"))).toHaveLength(1);
@@ -202,7 +201,6 @@ test("find and send respect a known thread circle only in enforce mode", async (
   expect(await threadSend(rt, "s", { source: "src:thread:thr_circle" })).toEqual({
     refused: "This thread belongs to an agent in another circle.",
   });
-  expect(check).not.toHaveBeenCalled();
   expect(store.sections.sections).toEqual(sections);
   store.require(south.slug).agent.sectionId = "missing";
   expect(await list()).toContain("src:thread:thr_circle");

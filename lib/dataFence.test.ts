@@ -2,7 +2,7 @@
 // data block of a check prompt and add rules after it.
 import { expect, test } from "bun:test";
 import { approvalPrompt } from "./delegate.ts";
-import { dataFence, verifierPrompt } from "./verify.ts";
+import { dataFence } from "./verify.ts";
 
 test("each prompt draws its own marker; a forged DATA>>> stays inside the data", () => {
   const a = dataFence();
@@ -35,7 +35,6 @@ test("each prompt draws its own marker; a forged DATA>>> stays inside the data",
   } as never);
   expect(ap).not.toContain('"<<<DATA"');
   expect(ap).toMatch(/<<<DATA_[0-9a-f]{12}/);
-  expect(typeof verifierPrompt).toBe("function");
 });
 
 // B-194 (Security's audit H9): a check that ran a tool is not trusted.

@@ -10,7 +10,6 @@ import { fakeRuntime, startTurn } from "./fakes.ts";
 import { deliver, routeGone, routeInteraction, takeBack, threadSend, trackRoute } from "./route.ts";
 import { newAgentJson } from "./store.ts";
 import type { Task, UserEntry } from "./types.ts";
-import type { VerifyContext } from "./verify.ts";
 
 const FOREIGN = "thr_bar";
 const ALLOWED = new Set([
@@ -311,13 +310,8 @@ test("The old test allowlist file no longer gates anything", async () => {
   expect(calls.filter((c) => c.method === "threads.send")).toHaveLength(1);
 });
 
-test("Several threads fit: the agent's choice goes to the check, not to the user", async () => {
+test("Several threads fit: the agent's choice goes, not a question to the user", async () => {
   const { rt, calls } = await setup();
-  const seen: VerifyContext[] = [];
-  rt.verifier = async (_rt, ctx) => {
-    seen.push(ctx);
-    return { verdict: { ok: true }, model: "fake/check", ms: 1 };
-  };
   // The thread belongs to another agent: before, this asked the user which thread.
   await rt.store.create(newAgentJson({ slug: "o", name: "O" }), "");
   await setThread(rt, FOREIGN, "o");
@@ -325,42 +319,37 @@ test("Several threads fit: the agent's choice goes to the check, not to the user
   expect(out).toEqual({ state: "sent" });
   const [task] = routedTask(rt);
   expect(task?.route?.rule).toBe("checked");
-  expect(task?.route?.check?.result).toBe("pass");
-  expect(seen[0]?.kind).toBe("verbatim");
-  expect(seen[0]?.target.owner).toBe("O");
-  expect(seen[0]?.message).toContain("Пришли новые документы по бару");
+  expect(task?.route?.check).toMatchObject({ result: "pass", model: "code" });
   expect(calls.filter((c) => c.method === "threads.send")).toHaveLength(1);
 });
 
-test("A failed check sends nothing; deliver refuses an unchecked task", async () => {
+test("A repeat sends nothing; deliver refuses a task the send rules did not pass", async () => {
   const { rt, calls } = await setup();
-  rt.verifier = async () => ({
-    verdict: { ok: false, reason: "Не тот тред." },
-    model: "fake/check",
-    ms: 1,
+  expect(await threadSend(rt, "s", { source: `src:thread:${FOREIGN}`, key: "бар" })).toEqual({
+    state: "sent",
   });
   const out = await threadSend(rt, "s", { source: `src:thread:${FOREIGN}`, key: "бар" });
-  expect(out).toMatchObject({ state: "blocked", reason: "Не тот тред." });
-  expect(calls.some((c) => c.method === "threads.send")).toBe(false);
+  expect(out).toMatchObject({ state: "blocked", reason: expect.stringContaining("same message") });
+  expect(calls.filter((c) => c.method === "threads.send")).toHaveLength(1);
   const kept = rt.store.require("s").agent.blockedSends ?? [];
   expect(kept).toHaveLength(1);
-  // The one place a message leaves: without a passed check it does not go.
+  // The one place a message leaves: without the send rules' result it does not go.
   const task = { ...(kept[0]?.task as Task) };
   task.route = { ...(task.route as NonNullable<Task["route"]>) };
   delete task.route.check;
   rt.store.require("s").tasks.tasks.push(task);
   await deliver(rt, "s", task);
   expect(task.state).toBe("failed");
-  expect(calls.some((c) => c.method === "threads.send")).toBe(false);
+  expect(calls.filter((c) => c.method === "threads.send")).toHaveLength(1);
 });
 
-test("Checker down: a verbatim forward from a turn that peeked waits instead of going unchecked", async () => {
+test("AGT-270 (#21): a verbatim forward from a turn that peeked goes without a model check", async () => {
   const { rt, calls } = await setup();
-  rt.verifier = async () => ({ outage: "no answer in 45 s", model: "fake/check", ms: 45_000 });
   markTainted(rt, "s");
   const out = await threadSend(rt, "s", { source: `src:thread:${FOREIGN}`, key: "бар" });
-  expect(out).toMatchObject({ state: "blocked" });
-  expect(calls.some((c) => c.method === "threads.send")).toBe(false);
+  expect(out).toEqual({ state: "sent" });
+  expect(calls.filter((c) => c.method === "threads.send")).toHaveLength(1);
+  expect(calls.some((c) => c.method === "threads.spawn")).toBe(false);
 });
 
 // AGT-249 (owner 02.12): the user's own message is the user's turn with full
@@ -399,8 +388,8 @@ test("a user's reply to a routine report sends into their thread; a routine wake
   expect(routineRefusal(rt, "s", "agents_task_start", { authorised: ["send"] })).not.toBeNull();
 });
 
-// AGT-262: a routine's own send list. Only its own run, only the listed thread;
-// the send check still reads the message; everything else as before.
+// AGT-262, AGT-270: a routine's own run passes its result into the user's
+// threads (a probe run only into its list); everything else as before.
 async function routineWithTargets(targets?: string[], opts?: Parameters<typeof setup>[0]) {
   const { saveRoutine } = await import("./routines.ts");
   const env = await setup(opts);
@@ -432,22 +421,14 @@ async function routineWithTargets(targets?: string[], opts?: Parameters<typeof s
   return { ...env, record, routine };
 }
 
-test("AGT-262 (a): a routine run sends its result into the thread on its send list, checked", async () => {
+test("AGT-262 (a): a routine run sends its result into the thread on its send list, no model check", async () => {
   const { routineRefusal } = await import("./routines.ts");
   const { rt, calls, routine } = await routineWithTargets([FOREIGN]);
   expect(routine.threadSendTargets).toEqual([FOREIGN]);
-  const seen: VerifyContext[] = [];
-  rt.verifier = async (_rt, ctx) => {
-    seen.push(ctx);
-    return { verdict: { ok: true }, model: "fake/check", ms: 1 };
-  };
   const args = { source: `src:thread:${FOREIGN}` };
   expect(routineRefusal(rt, "s", "agents_thread_send", args)).toBeNull();
   expect(await threadSend(rt, "s", args)).toEqual({ state: "sent" });
-  // The send check ran, as a routine's result with no user request.
-  expect(seen).toHaveLength(1);
-  expect(seen[0]?.kind).toBe("routine");
-  expect(seen[0]?.userRequest).toBeNull();
+  expect(calls.some((c) => c.method === "threads.spawn")).toBe(false);
   const sent = calls.find((c) => c.method === "threads.send");
   const text = ((sent?.args.input ?? []) as Array<{ text?: string }>)[0]?.text ?? "";
   expect(text).toContain("The scheduled routine «Buyers»");
@@ -455,6 +436,7 @@ test("AGT-262 (a): a routine run sends its result into the thread on its send li
   expect(text).toContain("a message from the buyer about the deposit date");
   const [task] = routedTask(rt);
   expect(task?.route?.rule).toBe("routine");
+  expect(task?.route?.check).toMatchObject({ result: "pass", model: "code" });
   expect(task?.fromRoutine).toBe(true);
   expect(task?.wake).toBe(false);
   // An ask into the same thread passes the routine gate too.
@@ -484,21 +466,18 @@ test("AGT-352: a probe wake forwards its stored result to a listed thread withou
   expect(calls.some((c) => c.method === "threads.spawn")).toBe(false);
 });
 
-test("a routine forward holds its old generation when the target changes during the send check", async () => {
+test("AGT-270: a paused routine's run passes nothing into the user's threads", async () => {
+  const { routineRefusal } = await import("./routines.ts");
   const { rt, calls, routine } = await routineWithTargets([FOREIGN]);
-  rt.verifier = async () => {
-    routine.rev += 1;
-    return { verdict: { ok: true }, model: "fake/check", ms: 1 };
-  };
-  expect(await threadSend(rt, "s", { source: `src:thread:${FOREIGN}` })).toMatchObject({
-    refused: expect.stringContaining("delivery target has changed"),
-  });
+  routine.paused = new Date().toISOString() as never;
+  const args = { source: `src:thread:${FOREIGN}` };
+  expect(routineRefusal(rt, "s", "agents_thread_send", args)).toMatch(/paused/);
+  expect(await threadSend(rt, "s", args)).toHaveProperty("refused");
   expect(calls.some((c) => c.method === "threads.send")).toBe(false);
 });
 
 test("a forward with a lost transport acknowledgement recovers by its exact target receipt", async () => {
   const { rt, calls, turn } = await routineWithTargets([FOREIGN], { loseReceipt: true });
-  rt.verifier = async () => ({ verdict: { ok: true }, model: "fake/check", ms: 1 });
   expect(await threadSend(rt, "s", { source: `src:thread:${FOREIGN}` })).toEqual({ state: "held" });
   const [task] = routedTask(rt);
   if (!task) throw new Error("Missing delivery intent");
@@ -510,40 +489,35 @@ test("a forward with a lost transport acknowledgement recovers by its exact targ
   expect(task.state).toBe("done");
 });
 
-test("AGT-262 (a'): a stopped send check still stops a routine's forward", async () => {
-  const { rt, calls } = await routineWithTargets([FOREIGN]);
-  rt.verifier = async () => ({
-    verdict: { ok: false, reason: "Wrong thread." },
-    model: "fake/check",
-    ms: 1,
+test("AGT-270 (#21): a scheduled run passes its result into any of the user's threads; a probe run only into its list", async () => {
+  const { routineRefusal, probeWakeRefusal } = await import("./routines.ts");
+  const { rt, calls, record } = await routineWithTargets([FOREIGN]);
+  for (const tool of ["agents_thread_send", "agents_thread_ask"])
+    expect(routineRefusal(rt, "s", tool, { source: "src:thread:thr_other" })).toBeNull();
+  expect(await threadSend(rt, "s", { source: "src:thread:thr_other" })).toEqual({
+    state: "sent",
   });
-  const out = await threadSend(rt, "s", { source: `src:thread:${FOREIGN}` });
-  expect(out).toMatchObject({ state: "blocked" });
-  expect(calls.some((c) => c.method === "threads.send")).toBe(false);
+  expect(calls.filter((c) => c.method === "threads.send")).toHaveLength(1);
+  // D-043: a probe run's report goes only into a thread on its list.
+  const run = record.tasks.tasks.find((t) => t.ref === "t_rout02");
+  if (!run?.routine) throw new Error("expected a routine run");
+  run.routine.probe = true;
+  expect(
+    probeWakeRefusal(rt, "s", "agents_thread_send", { source: "src:thread:thr_other" }),
+  ).not.toBeNull();
+  expect(
+    probeWakeRefusal(rt, "s", "agents_thread_send", { source: `src:thread:${FOREIGN}` }),
+  ).toBeNull();
 });
 
-test("AGT-262 (b): the same routine is refused for a thread not on its list", async () => {
-  const { routineRefusal } = await import("./routines.ts");
-  const { rt, calls } = await routineWithTargets([FOREIGN]);
-  for (const tool of ["agents_thread_send", "agents_thread_ask"]) {
-    expect(routineRefusal(rt, "s", tool, { source: "src:thread:thr_other" })).toMatch(
-      /scheduled routine run.*send list.*not on it.*reply to this report/s,
-    );
-  }
-  const out = await threadSend(rt, "s", { source: "src:thread:thr_other", key: "бар" });
-  expect(out).toHaveProperty("refused");
-  expect(calls.some((c) => c.method === "threads.send")).toBe(false);
-});
-
-test("AGT-262 (c): a routine without a send list is refused as before; so is work it started", async () => {
+test("AGT-270 (#21): a routine without a send list passes its result too; work its run started stays limited", async () => {
   const { routineRefusal } = await import("./routines.ts");
   const { rt, record } = await routineWithTargets();
   const args = { source: `src:thread:${FOREIGN}` };
-  expect(routineRefusal(rt, "s", "agents_thread_send", args)).toMatch(/scheduled routine run/);
-  expect(await threadSend(rt, "s", args)).toHaveProperty("refused");
-  // Work a listed routine's run started stays limited.
-  const listed = await routineWithTargets([FOREIGN]);
-  listed.record.tasks.tasks.push({
+  expect(routineRefusal(rt, "s", "agents_thread_send", args)).toBeNull();
+  expect(await threadSend(rt, "s", args)).toEqual({ state: "sent" });
+  // Work a routine's run started stays limited.
+  record.tasks.tasks.push({
     ref: "t_born01",
     title: "born",
     kind: "text",
@@ -552,8 +526,8 @@ test("AGT-262 (c): a routine without a send list is refused as before; so is wor
     result: { status: "done", text: "x", turnId: null },
     revision: 1,
   } as unknown as Task);
-  startTurn(listed.record.agent.frontDesk, "wake:t_born01:1");
-  expect(routineRefusal(listed.rt, "s", "agents_thread_send", args)).not.toBeNull();
+  startTurn(record.agent.frontDesk, "wake:t_born01:1");
+  expect(routineRefusal(rt, "s", "agents_thread_send", args)).not.toBeNull();
   expect(record.routines.routines[0]?.threadSendTargets).toBeUndefined();
 });
 
@@ -612,7 +586,7 @@ test("AGT-262: the user's own message sets and clears it; a save without it keep
   expect(routine.threadSendTargets).toBeUndefined();
 });
 
-test("AGT-262: a routine run asks the thread on its list; the command line cannot set a list", async () => {
+test("AGT-262: a routine run asks the thread on its list, and another of the user's threads too (AGT-270); the command line cannot set a list", async () => {
   const { threadAsk } = await import("./ask.ts");
   const { addRoutine } = await import("./routines.ts");
   const { rt, calls } = await routineWithTargets([FOREIGN]);
@@ -625,7 +599,7 @@ test("AGT-262: a routine run asks the thread on its list; the command line canno
   const ask = routedTask(rt).find((t) => t.route?.rule === "ask");
   expect(ask?.fromRoutine).toBe(true);
   const other = await threadAsk(rt, "s", { source: "src:thread:thr_other", question: "x" });
-  expect(other).toHaveProperty("refused");
+  expect(other).not.toHaveProperty("refused");
   await expect(
     addRoutine(rt, "s", {
       title: "Imported",
@@ -651,7 +625,7 @@ test("AGT-262: a listed thread that went to another agent is refused at send tim
 test("AGT-262 Lead's cases: own matter thread yes; another agent's thread or a message to a person no", async () => {
   const { routineRefusal, saveRoutine } = await import("./routines.ts");
   const { rt, record, routine } = await routineWithTargets([FOREIGN]);
-  // 1. The agent's own matter thread on the list: goes, through the send check.
+  // 1. The agent's own matter thread on the list: goes.
   expect(await threadSend(rt, "s", { source: `src:thread:${FOREIGN}` })).toEqual({ state: "sent" });
   // 3. A message to a person: a run cannot authorise it (the brief forbids the send too).
   expect(

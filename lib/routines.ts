@@ -106,8 +106,10 @@ export function scopeHashOf(
 }
 
 /**
- * AGT-262: the routine whose own run is the running wake, when its send list
- * holds this thread. Work a run started (fromRoutine) is never on the list.
+ * AGT-262, AGT-270 (#21, Denis 10.12): the routine whose own run is the running
+ * wake, when it is not paused. Its result may go into any of the user's own
+ * threads; the send path still checks that the thread can take it. Work a run
+ * started (fromRoutine) is never such a wake.
  */
 export function routineSendTarget(
   rt: Runtime,
@@ -119,7 +121,16 @@ export function routineSendTarget(
   if (!t?.routine) return null;
   const r = rt.store.require(slug).routines.routines.find((x) => x.id === t.routine?.id);
   if (!r || r.paused !== null) return null;
-  return r.threadSendTargets?.includes(threadId) ? r : null;
+  return r;
+}
+
+/**
+ * D-043: a probe run's wake reports events and routes nothing, except into a
+ * thread the user put on the routine's send list (threadSendTargets).
+ */
+function probeSendTarget(rt: Runtime, slug: string, threadId: string | null): Routine | null {
+  const r = routineSendTarget(rt, slug, threadId);
+  return r && threadId && r.threadSendTargets?.includes(threadId) ? r : null;
 }
 
 /** A turn of the user's own message (not a wake, an agent's ask or another thread). */
@@ -298,8 +309,7 @@ export function probeWakeRefusal(
         : `${why}; other work is not changed from here.`;
     case "agents_thread_send":
       // The routine's own send list (set by the user) still takes the report.
-      if (t && routineSendTarget(rt, slug, parseThreadSource(String(args.source ?? ""))))
-        return null;
+      if (t && probeSendTarget(rt, slug, parseThreadSource(String(args.source ?? "")))) return null;
       return `${why}; nothing is passed to another agent or thread from here.`;
     case "agents_thread_ask":
     case "agents_ask":
@@ -350,9 +360,9 @@ export function routineRefusal(
     }
     case "agents_thread_send":
     case "agents_thread_ask":
-      // AGT-262: a thread on this routine's own send list takes the run's result.
+      // AGT-262, AGT-270: the run's own wake passes its result into any of the user's threads.
       if (routineSendTarget(rt, slug, parseThreadSource(String(args.source ?? "")))) return null;
-      return `${why}: nothing goes into the user's own threads from here, except threads on this routine's send list (set by the user in their own message, agents_routine_save threadSendTargets); this thread is not on it. Tell the user what you would pass on: their own next message, a reply to this report included, is their turn with full authority and can send it.`;
+      return `${why}: only the routine run's own report passes its result into the user's threads, and this routine is paused or this is not that report. Tell the user what you would pass on: their own next message, a reply to this report included, is their turn with full authority and can send it.`;
     case "agents_propose_continuation":
       return `${why}: a continuation is proposed only in the user's own message.`;
     case "agents_route_forget":

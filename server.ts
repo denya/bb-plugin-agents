@@ -570,47 +570,35 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         "The Google Workspace CLI a Gmail probe runs to see new mail (message ids only, read-only), as the account gws is logged in to. Empty: gws on the PATH.",
       default: "",
     },
-    // The send check before an agent writes into one of your threads.
+    // The model of the plugin's short checks (approvals, answers, results).
+    // AGT-270: a message into one of your own threads is not checked by it.
     verifierProvider: {
       type: "string",
-      label: "Send check: provider",
+      label: "Check model: provider",
       description:
-        "A separate model reads every message an agent writes into one of your threads before it goes: right thread, makes sense, not a repeat, no other client's data, no outside action you did not ask for. Empty: the front desk's model with reasoning low.",
+        "A separate model the plugin asks short questions in a hidden thread: whether an approval holds one of the three bans, whether your message answers a question, whether a result holds. Empty: the front desk's model with reasoning low.",
       default: "",
     },
-    verifierModel: { type: "string", label: "Send check: model", default: "" },
-    verifierReasoning: { type: "string", label: "Send check: reasoning level", default: "" },
+    verifierModel: { type: "string", label: "Check model: model", default: "" },
+    verifierReasoning: { type: "string", label: "Check model: reasoning level", default: "" },
     verifierServiceTier: {
       type: "string",
-      label: "Send check: service tier",
+      label: "Check model: service tier",
       description: "For example fast. Empty: the provider's default.",
       default: "",
     },
     verifierTimeoutSec: {
       type: "number",
-      label: "Send check: seconds to wait",
+      label: "Check model: seconds to wait",
       description: "After this the check counts as unavailable.",
       default: 45,
       experimental_schema: z.number().int().min(5).max(300),
     },
     verifierConcurrency: {
       type: "number",
-      label: "Send checks at once",
+      label: "Checks at once",
       default: 6,
       experimental_schema: z.number().int().min(1).max(20),
-    },
-    clientAgents: {
-      type: "string",
-      label: "Agents whose threads are client cases",
-      description:
-        "Agent ids, comma-separated. When the send check is unavailable, a message into their threads waits for you; others go with a note in the log.",
-      default: "",
-    },
-    clientThreadPattern: {
-      type: "string",
-      label: "Client thread titles (regular expression)",
-      description: "Threads whose title matches are client cases too. Empty: none.",
-      default: "",
     },
     // B-147: where work goes on when its model hits a usage limit.
     fallbackChain: {
@@ -705,8 +693,6 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     verifierServiceTier: String(v.verifierServiceTier ?? "").trim(),
     verifierTimeoutSec: Number(v.verifierTimeoutSec ?? 45),
     verifierConcurrency: Number(v.verifierConcurrency ?? 6),
-    clientAgents: String(v.clientAgents ?? ""),
-    clientThreadPattern: String(v.clientThreadPattern ?? ""),
     fallbackChain: String(v.fallbackChain ?? ""),
   });
 
@@ -1690,7 +1676,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         .max(5)
         .optional()
         .describe(
-          "Only in the user's own message, when they say this routine's findings go into a thread of theirs: thread ids (thr_…) a run may write into with agents_thread_send (its result, word for word) or agents_thread_ask. The send check still reads each message. Left out: unchanged; [] clears",
+          "Only in the user's own message, when they say this routine's findings go into a thread of theirs: thread ids (thr_…) the run is pointed to. A scheduled run may pass its result into any of the user's threads; a probe run only into these. Left out: unchanged; [] clears",
         ),
       delegate: z
         .enum(["schedule", "all", "none"])

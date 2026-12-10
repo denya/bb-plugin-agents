@@ -118,7 +118,7 @@ export interface AgentJson {
   pendingRoute?: PendingRoute | null;
   /** THREAD-ASK S1: the agent's own question waiting for the user's yes. */
   pendingAsk?: PendingAsk | null;
-  /** Messages the send check stopped, waiting for "Send anyway" (24 h, at most 10). */
+  /** Messages the send rules stopped, waiting for "Send anyway" (24 h, at most 10). */
   blockedSends?: BlockedSend[];
   /**
    * B-018 (AGT-37): a quiet test agent, like a `sandbox…` slug: no pushes, no
@@ -166,7 +166,7 @@ export interface AgentSkill {
   addedAt: string;
 }
 
-/** "checked": several threads fit; the agent chose and the send check agreed. */
+/** "checked": several threads fit and the agent chose one of them. */
 export type RouteRule =
   | "reply"
   | "bound"
@@ -178,7 +178,7 @@ export type RouteRule =
   /** AGT-262: a routine run's result, into a thread on the routine's list. */
   | "routine";
 
-/** The send check's result for a routed message, set before it is sent. */
+/** The send rules' result for a routed message, set before it is sent (model "code"). */
 export interface SendCheck {
   /** outage: the checker was down and the policy let it go; override: the user pressed Send anyway. */
   result: "pass" | "fail" | "outage" | "override";
@@ -220,7 +220,7 @@ export interface RouteInfo {
   /** AGT-442: the matter of the card the user replied to; the route learns it. */
   matterKey?: string;
   forward?: { routine: string; revision: number; work: string };
-  /** Set by the send check; deliver() sends nothing without it. */
+  /** Set by the send rules (gate); deliver() sends nothing without it. */
   check?: SendCheck;
 }
 
@@ -942,10 +942,6 @@ export interface Settings {
   verifierServiceTier: string;
   verifierTimeoutSec: number;
   verifierConcurrency: number;
-  /** Agents (slugs) whose threads are client cases: held when the check is down. */
-  clientAgents: string;
-  /** A title regex that marks client threads too. Empty: none. */
-  clientThreadPattern: string;
   /** B-147/B-169: the fallback rows, «provider/model:level, …; …». */
   fallbackChain: string;
 }
