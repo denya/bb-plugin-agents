@@ -146,6 +146,7 @@ import { Store } from "./lib/store.ts";
 import {
   closeTask,
   dismissNeeds,
+  doneStep,
   expireApprovals,
   listTasks,
   readTask,
@@ -2102,6 +2103,10 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       const marked = await store.run(requireSlug(slug), () => markNotRelevant(rt, slug, task));
       rt.signal(slug, "task");
       return { marked };
+    },
+    "tasks.doneStep": async ({ slug, task }) => {
+      await store.run(requireSlug(slug), () => doneStep(rt, slug, task));
+      return { ok: true as const };
     },
     "tasks.snoozeStep": async ({ slug, task, hours }) => {
       await store.run(requireSlug(slug), () => snoozeStep(rt, slug, task, hours));

@@ -31,7 +31,9 @@ import { testPlan } from "./test-area.ts";
 // AGT-406: nine cover the user's push (no verdicts, the desk's words, the chat's
 // language, one per event, BB quiet on agent threads, the silent-desk template,
 // a failure, a late reply).
-const TEST_CEILING = 1672;
+// AGT-441: five cover the Reply target check of tell, start and thread send and a
+// step card's reply; AGT-442 two cover Done closing a step and the case's thread.
+const TEST_CEILING = 1679;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

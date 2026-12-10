@@ -685,3 +685,37 @@ test("routine forward fails immediately on deterministic 4xx send error instead 
   expect(out).toMatchObject({ refused: expect.stringContaining("Thread archived") });
   expect(routedTask(rt).at(-1)?.state).toBe("failed");
 });
+
+// AGT-442 (SPEC v1 B): a send on a reply to a case's card, with no key,
+// makes the thread that case's home; the next start of the case goes there.
+test("AGT-442: the reply's case teaches the route; a start of that case is sent to its thread", async () => {
+  const { rt } = await setup();
+  const t = {
+    ref: "t_aaaaaa",
+    revision: 1,
+    title: "Jurado check A",
+    state: "done",
+    kind: "matter",
+    matter: { key: "client a", title: "Client A", uses: 1, lastUseAt: "2026-12-09T10:00:00.000Z" },
+    createdAt: "2026-12-09T10:00:00.000Z",
+  } as unknown as Task;
+  rt.store.require("s").tasks.tasks.push(t);
+  const user = rt.store.view("s").find((e) => e.kind === "user") as UserEntry;
+  user.replyTo = "t_aaaaaa";
+  const out = await threadSend(rt, "s", { source: `src:thread:${FOREIGN}`, key: "бар" });
+  expect(out).toEqual({ state: "sent" });
+  expect(rt.store.require("s").routes.routes[0]?.keys).toEqual(["client a"]);
+  const { startTask } = await import("./tasks.ts");
+  const start = (separate?: boolean) =>
+    startTask(rt, "s", {
+      title: "More for A",
+      brief: "b",
+      matter: "Client A",
+      where: { mode: "scratch" },
+      ...(separate ? { separate } : {}),
+    } as never);
+  await expect(start()).rejects.toThrow(
+    `already has its thread «Продажа бара» (src:thread:${FOREIGN})`,
+  );
+  await expect(start(true)).rejects.not.toThrow(/already has its thread/);
+});

@@ -291,7 +291,7 @@ yourself; do not start other threads or delegate.
 - A step only the user can do (pay, call or write to someone, sign, go
   somewhere): do the rest first, then end with \`STATUS: step\`, a line
   \`KIND: payment|communicate|physical|other\` and the step in one or two
-  lines. You go on when they mark it done.
+  lines. Their Done closes the card and nothing goes on after it, so finish every other part first.
 - Save long output (a diff, a log, a report) in files in your workspace or in
   $BB_THREAD_STORAGE and pass the path, never the text itself.
 - A short result (a list, a table, a few facts) goes in the result itself, fit

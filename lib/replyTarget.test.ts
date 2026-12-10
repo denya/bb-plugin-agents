@@ -116,3 +116,25 @@ test("5. a reply to a step card keeps its work as the Reply target", () => {
   expect(canQuote(step)).toBe(true);
   expect(workOf(step, [{ ref: "t_aaaaaa" } as Task])).toBe("t_aaaaaa");
 });
+
+// AGT-442 (D-069): Done on a step card closes it; nothing goes on.
+test("AGT-442: Done on a step closes the card and starts nothing; on other work it is refused", async () => {
+  const { rt, a, b } = await world(null);
+  const { doneStep } = await import("./tasks.ts");
+  a.state = "needs_you";
+  a.needsYou = { type: "step", text: "Sign the form", since: "2026-12-09T13:00:00.000Z" } as never;
+  const entries = rt.store.view("s").length;
+  const outbox = JSON.stringify(rt.store.require("s").agent.frontDesk);
+  await doneStep(rt, "s", a.ref);
+  expect(a.state as string).toBe("done");
+  expect(a.needsYou).toBeNull();
+  expect(a.pendingTell).toBeUndefined();
+  expect(a.matter?.closedAt).toBeUndefined();
+  const added = rt.store.view("s").slice(entries);
+  expect(added.map((e) => e.kind)).toEqual(["notice"]);
+  expect(JSON.stringify(rt.store.require("s").agent.frontDesk)).toBe(outbox);
+
+  const before = JSON.stringify(b);
+  await expect(doneStep(rt, "s", b.ref)).rejects.toThrow("not waiting on a step of yours");
+  expect(JSON.stringify(b)).toBe(before);
+});

@@ -691,6 +691,11 @@ export async function threadSend(rt: Runtime, slug: string, args: SendArgs): Pro
   }
 
   if (!("send" in d)) return { refused: "Nothing to send." };
+  // AGT-442 (SPEC v1 B): the user replied to a case's card: the thread that
+  // gets it becomes that case's home (its matter is the route's key), so the
+  // next start of the case goes on here instead of opening new work.
+  const replyMatter = !forward && user ? taskOf(user.replyTo)?.matter : null;
+  if (replyMatter) d = { ...d, key: replyMatter.title, teach: true };
   const pending = d.fromPending ? (agent.pendingRoute ?? null) : null;
   const userText = forward ? runResult : (pending?.userText ?? turn?.text ?? "");
   // The user's files from the message that is sent; the dispatcher does not choose.
