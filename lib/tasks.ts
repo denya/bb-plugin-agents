@@ -1524,6 +1524,8 @@ async function tellTaskInner(
   // AGT-330: a follow-up can give the worker the agent's browser; refused like a
   // fresh start when the VM cannot serve it, before anything changes.
   let gained: PlaceForTask | null = null;
+  // AGT-376 (1): a later use that needs the browser keeps it past the running turn.
+  if (args.computer) delete task.dropBrowserAfterTurn;
   if (args.computer && !task.computer) {
     const no = await whyNoComputer(rt.sdk);
     if (no)

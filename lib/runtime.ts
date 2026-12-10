@@ -26,6 +26,7 @@ import {
 import {
   agentPlace,
   bindPlace,
+  pausePlace,
   prebindPlace,
   screenLink,
   unprebindPlace,
@@ -477,6 +478,9 @@ function agentDigest(rt: Runtime, entries: UserEntry[]): string {
     ...rows.map((e) => `— «${name(from(e))}» · ${what(e)}:\n${e.text.trim()}`),
   ].join("\n");
 }
+
+/** A task that has ended: its browser may be paused (AGT-337). Not needs_you or review. */
+const ENDED: ReadonlySet<Task["state"]> = new Set(["done", "failed", "stopped", "closed"]);
 
 export function isLive(t: Task): boolean {
   if (t.state === "starting" || t.state === "running") return true;
@@ -3510,7 +3514,34 @@ export class Runtime {
     // A routine's run is quiet: its third failure pauses it and that pushes.
     if (added && event === "failed" && !task.routine && !task.fromRoutine)
       await this.notify(slug, task, "", "failed", { key: `${slug}:${key}`, template: "failed" });
+    if (added && ENDED.has(task.state) && (task.computer || this.usedBrowser.has(task))) {
+      this.usedBrowser.delete(task);
+      this.pauseBrowser(slug, task);
+    }
     return added;
+  }
+
+  /** Browser tasks whose place was let go at their last turn's end (AGT-376), not yet paused. */
+  private usedBrowser = new WeakSet<Task>();
+  /** AGT-337: the last browser pause asked of the VM plugin, so tests can wait for it. */
+  browserPause: Promise<unknown> = Promise.resolve();
+
+  /**
+   * AGT-337 (D-029): a browser task that ended pauses the agent's place (profile kept),
+   * unless another task of this agent holds the browser or waits to start with it. The VM
+   * plugin leaves it while the user is on it; an older VM plugin, or none, is not an error.
+   * Nothing is told to the user or the worker.
+   */
+  private pauseBrowser(slug: string, task: Task): void {
+    const tasks = this.store.get(slug)?.tasks.tasks ?? [];
+    if (browserHolder(tasks, task)) return;
+    if (tasks.some((t) => t !== task && t.computer && t.state === "queued")) return;
+    this.browserPause = pausePlace(this.sdk, slug)
+      .then(async (r) => {
+        if (r?.paused)
+          await this.store.appendLog(slug, `browser paused after «${task.title}» (${task.ref})`);
+      })
+      .catch(() => null);
   }
 
   private async appendEntry(slug: string, entry: NewEntry): Promise<ChatEntry | null> {
@@ -3619,6 +3650,8 @@ export class Runtime {
     if (task.dropBrowserAfterTurn) {
       delete task.dropBrowserAfterTurn;
       delete task.computer;
+      // The turn that just ended used the browser: its end may still pause it (AGT-337).
+      this.usedBrowser.add(task);
     }
     const threadId = task.threadId as string;
     const key = (what: string) => `${threadId}:${o.turnId}:${what}`;
