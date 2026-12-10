@@ -332,41 +332,26 @@ function usedUserMessage(rt: Runtime, said: UserSaid, id: string): boolean {
 }
 
 /**
- * Records that the user's message answers question `id`: "new" (this call made
- * the mark), "same" (already marked for this id), or null when it answered
- * another one. Check and mark in one step inside `said.agent`'s queue, right
- * before the delivery. Call it holding no queue (or from store.outside). Only a
- * failed delivery frees it again (fail closed: when in doubt, ask the user again).
+ * Records that the user's message answers question `id`; false when it already
+ * answered another one. Check and mark in one step inside `said.agent`'s queue, right
+ * before the delivery. Call it holding no queue (or from store.outside). A mark
+ * is never taken back, also when the delivery fails or the work stops waiting:
+ * a retry on the same id passes; another question needs the user's new
+ * words (fail closed: when in doubt, ask the user again).
  */
-async function claimUserMessage(
-  rt: Runtime,
-  said: UserSaid,
-  id: string,
-): Promise<"new" | "same" | null> {
+async function claimUserMessage(rt: Runtime, said: UserSaid, id: string): Promise<boolean> {
   return rt.store.run(said.agent, async () => {
     const file = rt.store.require(said.agent).exchanges;
     const marks = file.userAnswers ?? [];
-    if (marks.some((m) => m.entry === said.entryId && m.question !== id)) return null;
-    if (marks.some((m) => m.entry === said.entryId)) return "same";
+    if (marks.some((m) => m.entry === said.entryId && m.question !== id)) return false;
+    if (marks.some((m) => m.entry === said.entryId)) return true;
     const now = Date.now();
     file.userAnswers = [
       ...marks.filter((m) => now - Date.parse(m.at) < USER_MARK_MS),
       { entry: said.entryId, question: id, at: new Date(now).toISOString() },
     ].slice(-500);
     await rt.store.saveExchanges(said.agent);
-    return "new";
-  });
-}
-
-/** The delivery failed: the mark this call made goes. Same queue rule as claimUserMessage. */
-async function releaseUserMessage(rt: Runtime, said: UserSaid, id: string): Promise<void> {
-  await rt.store.run(said.agent, async () => {
-    const file = rt.store.require(said.agent).exchanges;
-    const marks = file.userAnswers ?? [];
-    const rest = marks.filter((m) => !(m.entry === said.entryId && m.question === id));
-    if (rest.length === marks.length) return;
-    file.userAnswers = rest;
-    await rt.store.saveExchanges(said.agent);
+    return true;
   });
 }
 
@@ -543,11 +528,11 @@ export async function answerQuestion(
     }
   }
   // Security AGT-471 (high, review 4): the user's message is checked and marked in one
-  // step right before the delivery; only a failed delivery frees it again.
-  const claim = byUser && said ? await claimUserMessage(rt, said, held.id) : null;
-  if (byUser && said && !claim) throw new Error(USED_USER_MESSAGE);
+  // step right before the delivery; it is never taken back.
+  if (byUser && said && !(await claimUserMessage(rt, said, held.id)))
+    throw new Error(USED_USER_MESSAGE);
   // The owner's queue: the compare-and-set and the send to the same task.
-  const running = rt.store.run(
+  const outcome = await rt.store.run(
     held.owner,
     async (): Promise<
       | { settled: string }
@@ -653,10 +638,6 @@ export async function answerQuestion(
       return { answered: true };
     },
   );
-  const outcome = await running.catch(async (err) => {
-    if (claim === "new" && said) await releaseUserMessage(rt, said, held.id);
-    throw err;
-  });
   // The holder's record follows the outcome.
   await rt.store.run(holder, async () => {
     const h = (rt.store.require(holder).exchanges.questions ?? []).find((x) => x.id === args.id);
@@ -820,7 +801,7 @@ export async function tellAsUserAnswer(
   // The check and the mark run with this queue let go; the mark takes said.agent's queue.
   const { u, claimed } = await rt.store.outside(slug, async () => {
     const u = await userWordsAnswer(rt, slug, task.title, q.text, said);
-    return { u, claimed: u.ok ? await claimUserMessage(rt, said, id) : null };
+    return { u, claimed: u.ok && (await claimUserMessage(rt, said, id)) };
   });
   const t = rt.store.task(slug, args.ref);
   if (
@@ -839,11 +820,6 @@ export async function tellAsUserAnswer(
   const by = turnEntry(rt, slug);
   const from = by?.sender.kind === "agent" ? nameOf(rt, by.sender.slug) : nameOf(rt, slug);
   const note = turnReadOutside(rt, slug) ? null : { by: from, text: args.message.trim() };
-  try {
-    await deliverUserAnswer(rt, slug, t, said, note, slug);
-  } catch (err) {
-    if (claimed === "new") await rt.store.outside(slug, () => releaseUserMessage(rt, said, id));
-    throw err;
-  }
+  await deliverUserAnswer(rt, slug, t, said, note, slug);
   return { state: "answered" };
 }
