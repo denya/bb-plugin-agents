@@ -1,3 +1,6 @@
+// AGT-479 (D-094) supersedes the relay path and the taint refusals for words: the
+// user's words count from any turn when they are in the chat of the target or its
+// super delegate. Kept below as the D-039/D-040 cases, rewritten to D-094.
 // AGT-345 (D-039): an agent changes its own setup (a super delegate: the agent it
 // serves) from a plugin thread when the user's own message asks for it and the
 // plugin proves that: the running turn, `--user-words` pointing at one message of
@@ -11,12 +14,7 @@ import { defineCli } from "@get-bb/plugin-sdk";
 import { accessFilePath, mergeAccess, readAccessFile } from "./access.ts";
 import { grantAccess } from "./accessGrant.ts";
 import { forgetTaint, markReadOthers, markTainted } from "./ask.ts";
-import {
-  moreCommands,
-  refuseFromAgentWork,
-  USER_WORDS_REFUSED,
-  userApprovedChange,
-} from "./cliMore.ts";
+import { moreCommands, refuseFromAgentWork, userConsent } from "./cliMore.ts";
 import { fakeRuntime, startTurn, userTurn } from "./fakes.ts";
 import { updateAgent } from "./ops.ts";
 import { newAgentJson } from "./store.ts";
@@ -27,6 +25,8 @@ const CHIEF = "ua-chief"; // CEO: super delegate of T
 const DEV = "ua-dev"; // Dev Team: does the work CHIEF asks for
 const OTHER = "ua-other"; // no rights over T
 const HOUR = 3_600_000;
+// AGT-479 (D-094): one refusal for every gate.
+const REFUSED = "No message of the user proves this. Pass --user-words";
 const SAID = "Я явно прошу, одобряю: включи отправку файлов в телеграм для Target";
 const WORDS = "включи отправку файлов в телеграм";
 const base = {
@@ -124,14 +124,15 @@ const allows = (file: string) => {
   return st.entries.filter((e) => e.kind === "allow").map((e) => e.value);
 };
 
-test("1: relay — CEO asks Dev Team with the user's words; Dev Team's worker writes both allows", async () => {
+test("1: CEO asks Dev Team; Dev Team's worker points at the user's words in CEO's chat", async () => {
   const w = await world();
+  await userTurn(w.store, CHIEF, SAID);
   await relayTask(w.store, CHIEF, { source: { text: SAID, ts: new Date().toISOString() } });
   const r = await run(w, "thr_dev_w", ["--user-words", WORDS]);
   expect(r.exitCode).toBe(0);
   expect(allows(w.file)).toEqual(["mcp__chat-mcp__send_file", "mcp__chat-mcp-two__send_file"]);
   const list = await w.cli.run(["access", T, "list"], { signal: new AbortController().signal });
-  expect(list.stdout).toContain("allow mcp__chat-mcp__send_file  (relay, ");
+  expect(list.stdout).toContain("allow mcp__chat-mcp__send_file  (user-words, ");
 });
 
 test("2, 3: self — the user's own turn with no flag; a later wake with --user-words", async () => {
@@ -141,10 +142,11 @@ test("2, 3: self — the user's own turn with no flag; a later wake with --user-
   expect(allows(w.file)).toHaveLength(2);
   const list = await w.cli.run(["access", T, "list"], { signal: new AbortController().signal });
   expect(list.stdout).toContain("(user-turn, ");
-  // 3 h later, a wake: only with words that point at that message.
+  // A wake: within 6 h on the user's fresh message (AGT-226 desk branch), later only with words.
   startTurn(w.store.require(T).agent.frontDesk, "wake:t_abc123:1");
-  expect(userApprovedChange(w.rt, `thr_${T}`, T)).toBeNull();
-  const ok = userApprovedChange(w.rt, `thr_${T}`, T, WORDS, Date.now() + 3 * HOUR);
+  expect(userConsent(w.rt, `thr_${T}`, T)?.path).toBe("turn");
+  expect(userConsent(w.rt, `thr_${T}`, T, null, Date.now() + 7 * HOUR)).toBeNull();
+  const ok = userConsent(w.rt, `thr_${T}`, T, WORDS, Date.now() + 3 * HOUR);
   expect(ok?.path).toBe("words");
   expect(ok?.user?.text).toBe(SAID);
 });
@@ -167,50 +169,57 @@ test("7, 11: agent-only or forged words are refused", async () => {
   // An ask with no plugin-attached words: the flag alone proves nothing.
   await relayTask(w.store, CHIEF, { source: null });
   let r = await run(w, "thr_dev_w", ["--user-words", WORDS]);
-  expect(`${r.stdout}${r.stderr}`).toContain(USER_WORDS_REFUSED);
+  expect(`${r.stdout}${r.stderr}`).toContain(REFUSED);
   r = await run(w, "thr_dev_w");
   expect(r.exitCode).not.toBe(0);
   expect(allows(w.file)).toEqual([]);
   // Words shorter than 20 characters, or found in two of the user's messages.
   w.store.require(DEV).tasks.tasks.length = 0;
   await relayTask(w.store, CHIEF, { source: { text: SAID, ts: new Date().toISOString() } });
-  expect(userApprovedChange(w.rt, "thr_dev_w", T, "в телеграм")).toBeNull();
+  expect(userConsent(w.rt, "thr_dev_w", T, "в телеграм")).toBeNull();
   await userTurn(w.store, T, SAID);
   await userTurn(w.store, T, `${SAID}, ещё раз`);
-  expect(userApprovedChange(w.rt, `thr_${T}`, T, WORDS)).not.toBeNull(); // own turn
+  expect(userConsent(w.rt, `thr_${T}`, T, WORDS)).not.toBeNull(); // own turn
   startTurn(w.store.require(T).agent.frontDesk, "wake:t_abc123:1");
-  expect(userApprovedChange(w.rt, `thr_${T}`, T, WORDS)).toBeNull(); // two hits
+  // Two hits; 7 h on, the wake's fresh-message branch no longer covers it either.
+  expect(userConsent(w.rt, `thr_${T}`, T, WORDS, Date.now() + 7 * HOUR)).toBeNull();
 });
 
 test("8: a relay from an agent that is neither the target nor its super delegate is refused", async () => {
   const w = await world();
   await relayTask(w.store, OTHER, { source: { text: SAID, ts: new Date().toISOString() } });
   const r = await run(w, "thr_dev_w", ["--user-words", WORDS]);
-  expect(`${r.stdout}${r.stderr}`).toContain(USER_WORDS_REFUSED);
+  expect(`${r.stdout}${r.stderr}`).toContain(REFUSED);
   expect(allows(w.file)).toEqual([]);
 });
 
-test("9: routine, probe or thread lineage is refused even with matching words", async () => {
-  for (const task of [
-    { startOrigin: "routine" },
-    { startOrigin: "thread" },
-    { startTainted: true },
-    { fromRoutine: true },
-  ]) {
+test("9: routine lineage is refused even with matching words; thread, say and taint are not (D-094)", async () => {
+  for (const [task, ok] of [
+    [{ startOrigin: "routine" }, false],
+    [{ fromRoutine: true }, false],
+    [{ startOrigin: "thread" }, true],
+    [{ startTainted: true }, true],
+  ] as const) {
     const w = await world();
+    await userTurn(w.store, CHIEF, SAID);
     await relayTask(w.store, CHIEF, {
       source: { text: SAID, ts: new Date().toISOString() },
       task,
     });
-    expect(userApprovedChange(w.rt, "thr_dev_w", T, WORDS)).toBeNull();
+    expect(!!userConsent(w.rt, "thr_dev_w", T, WORDS)).toBe(ok);
   }
-  for (const origin of ["routine", "thread", "say"]) {
+  for (const [origin, ok] of [
+    ["routine", false],
+    ["thread", true],
+    ["say", true],
+  ] as const) {
     const w = await world();
+    await userTurn(w.store, CHIEF, SAID);
     await relayTask(w.store, CHIEF, {
       source: { text: SAID, ts: new Date().toISOString() },
       origin,
     });
-    expect(userApprovedChange(w.rt, "thr_dev_w", T, WORDS)).toBeNull();
+    expect(!!userConsent(w.rt, "thr_dev_w", T, WORDS)).toBe(ok);
   }
 });
 
@@ -219,21 +228,22 @@ test("10: words older than 24 h are refused", async () => {
   await relayTask(w.store, CHIEF, {
     source: { text: SAID, ts: new Date(Date.now() - 25 * HOUR).toISOString() },
   });
-  expect(userApprovedChange(w.rt, "thr_dev_w", T, WORDS)).toBeNull();
+  expect(userConsent(w.rt, "thr_dev_w", T, WORDS)).toBeNull();
   await userTurn(w.store, T, SAID);
   startTurn(w.store.require(T).agent.frontDesk, "wake:t_abc123:1");
-  expect(userApprovedChange(w.rt, `thr_${T}`, T, WORDS, Date.now() + 25 * HOUR)).toBeNull();
+  expect(userConsent(w.rt, `thr_${T}`, T, WORDS, Date.now() + 25 * HOUR)).toBeNull();
 });
 
-test("12, 13: a tainted desk turn, and words in a non-delegate's chat, are refused", async () => {
+test("12, 13: a tainted desk turn needs words (D-094); words in a non-delegate's chat are refused", async () => {
   const w = await world();
   await userTurn(w.store, T, SAID);
   markTainted(w.rt, T);
-  expect(userApprovedChange(w.rt, `thr_${T}`, T, WORDS)).toBeNull();
+  expect(userConsent(w.rt, `thr_${T}`, T)).toBeNull();
+  expect(userConsent(w.rt, `thr_${T}`, T, WORDS)?.path).toBe("words");
   await userTurn(w.store, OTHER, SAID);
-  expect(userApprovedChange(w.rt, `thr_${OTHER}`, T, WORDS)).toBeNull();
+  expect(userConsent(w.rt, `thr_${OTHER}`, T, WORDS)).toBeNull();
   const r = await run(w, `thr_${OTHER}`, ["--user-words", WORDS]);
-  expect(`${r.stdout}${r.stderr}`).toContain(USER_WORDS_REFUSED);
+  expect(`${r.stdout}${r.stderr}`).toContain(REFUSED);
 });
 
 test("14: plugin-wide commands stay owner-only, words or not", async () => {
@@ -265,7 +275,7 @@ test("D-040 1, 8: a super delegate's worker changes access only with proof; sett
   const w = await world();
   const thr = await ownWorker(w.store, CHIEF, null);
   const r = await run(w, thr);
-  expect(`${r.stdout}${r.stderr}`).toContain(USER_WORDS_REFUSED);
+  expect(`${r.stdout}${r.stderr}`).toContain(REFUSED);
   for (const kind of [
     ["host", "x.example.com"],
     ["dir", "/home-of/user/x"],
@@ -274,7 +284,7 @@ test("D-040 1, 8: a super delegate's worker changes access only with proof; sett
       signal: new AbortController().signal,
       threadId: thr,
     } as never);
-    expect(`${h.stdout}${h.stderr}`).toContain(USER_WORDS_REFUSED);
+    expect(`${h.stdout}${h.stderr}`).toContain(REFUSED);
   }
   expect(allows(w.file)).toEqual([]);
   // 8: other per-agent commands keep the super delegate's exit (D-039).
@@ -286,7 +296,7 @@ test("D-040 2, 5: the user's-command fallback gives no access; CEO's worker with
   // OTHER is no delegate of T: its worker started by the user's message passed before.
   const thr = await ownWorker(w.store, OTHER, SAID);
   const r = await run(w, thr);
-  expect(`${r.stdout}${r.stderr}`).toContain(USER_WORDS_REFUSED);
+  expect(`${r.stdout}${r.stderr}`).toContain(REFUSED);
   expect(allows(w.file)).toEqual([]);
   // CEO's worker, started by the user's message in CEO's chat, with those words.
   const w2 = await world();
@@ -296,15 +306,18 @@ test("D-040 2, 5: the user's-command fallback gives no access; CEO's worker with
   expect(list.stdout).toContain("(user-words, ");
 });
 
-test("D-040 4: a desk turn that read a result or memory cannot change access, words or not", async () => {
+test("D-040 4 / D-094: a desk turn that read a result or memory changes access only with words", async () => {
   const w = await world();
   await userTurn(w.store, T, SAID);
   markReadOthers(w.rt, T);
-  expect(userApprovedChange(w.rt, `thr_${T}`, T, WORDS)).toBeNull();
-  expect(userApprovedChange(w.rt, `thr_${T}`, T)).toBeNull();
-  const r = await run(w, `thr_${T}`, ["--user-words", WORDS]);
-  expect(`${r.stdout}${r.stderr}`).toContain(USER_WORDS_REFUSED);
+  expect(userConsent(w.rt, `thr_${T}`, T)).toBeNull();
+  expect(userConsent(w.rt, `thr_${T}`, T, WORDS)?.path).toBe("words");
+  const r0 = await run(w, `thr_${T}`);
+  expect(`${r0.stdout}${r0.stderr}`).toContain(REFUSED);
   expect(allows(w.file)).toEqual([]);
+  const r = await run(w, `thr_${T}`, ["--user-words", WORDS]);
+  expect(r.exitCode).toBe(0);
+  expect(allows(w.file)).toHaveLength(2);
 });
 
 test("D-040 7: grantAccess refuses the cli source from a plugin thread", async () => {

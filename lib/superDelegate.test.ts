@@ -274,12 +274,12 @@ test("CLI: the super delegate's threads change the target's settings; nobody pro
     expect(superThread(rt, `thr_${slug}`, TARGET)).toBe(false);
     await expect(
       refuseFromAgentWork(rt, `thr_${slug}`, "An agent's settings", TARGET),
-    ).rejects.toThrow(/plugin's own threads/);
+    ).rejects.toThrow(/No message of the user proves this/);
   }
   // Nor for an agent the chief has no super-rights over (itself included).
   await expect(
     refuseFromAgentWork(rt, `thr_${CHIEF}`, "An agent's settings", OTHER),
-  ).rejects.toThrow(/plugin's own threads/);
+  ).rejects.toThrow(/No message of the user proves this/);
   // A routine run of the super delegate has no super-rights.
   store.require(CHIEF).tasks.tasks.push({
     ref: "t_run01",

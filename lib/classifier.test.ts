@@ -7,8 +7,8 @@ import { join } from "node:path";
 import { mock } from "node:test";
 import { defineCli } from "@get-bb/plugin-sdk";
 import { batchKey, classifierPrompt, parseDecision, splitBatch } from "./classifier.ts";
-import { moreCommands, userApprovedChange } from "./cliMore.ts";
-import { fakeRuntime, startTurn, testSettings } from "./fakes.ts";
+import { moreCommands, userConsent } from "./cliMore.ts";
+import { fakeRuntime, startTurn, testSettings, userTurn } from "./fakes.ts";
 import { newClientKey } from "./ids.ts";
 import { pushInbox, readInbox } from "./inbox.ts";
 import { fastSql, tgArchive } from "./probe-fixtures.ts";
@@ -468,6 +468,66 @@ test("who: only the user approves the classifier's sources; anyone may take them
   expect((await w.probe()).trigger?.classifier.approvedScopes).toEqual([]);
 });
 
+// AGT-479 (D-094), the incident of 10.12: Cases's worker was started by another
+// agent's ask; the user agreed later in Cases's chat; the worker's probe approve
+// with --user-words was refused four times. Now it passes, quotes the message,
+// and the refusal without words says how to pass.
+test("AGT-479 incident replay: a worker of another agent's ask approves on the user's words in its chat", async () => {
+  const w = await setup();
+  await w.save({ rules: RULES });
+  await w.rt.store.create(newAgentJson({ slug: "chief", name: "Chief" }), "Rules.");
+  const ask = (await w.rt.store.append("s", {
+    kind: "user",
+    text: "Prepare the case files.",
+    clientKey: newClientKey(),
+    sender: {
+      kind: "agent",
+      slug: "chief",
+      exchange: { id: "x_chief1", asker: "chief", depth: 1, chain: ["chief", "s"], origin: "user" },
+    },
+    replyTo: null,
+    attachments: [],
+    delivery: "sent",
+    queuedMessageId: null,
+    messageSequence: null,
+    intentSeq: null,
+    stateRange: null,
+    historyFor: null,
+    tasksHash: null,
+  } as never)) as UserEntry;
+  w.rt.store.require("s").tasks.tasks.push({
+    ref: "t_cas001",
+    title: "case files",
+    state: "running",
+    revision: 1,
+    threadId: "thr_cases_w",
+    turn: ask.id,
+    exchange: { id: "x_chief1", asker: "chief", depth: 1, chain: ["chief", "s"], origin: "user" },
+    brief: "x",
+    lastInstruction: null,
+  } as never);
+  w.rt.roles.set("thr_cases_w", { slug: "s", role: "worker", ref: "t_cas001" });
+  const said = "Разрешаю классификатор OpenAI для чатов активных кейсов";
+  await userTurn(w.rt.store, "s", said);
+  const cli = defineCli({ name: "agents", summary: "t", commands: moreCommands(w.rt, (x) => x) });
+  const run = (args: string[]) =>
+    cli.run(args, { signal: new AbortController().signal, threadId: "thr_cases_w" } as never);
+  const refused = await run(["probe", "approve", "Transfers", "--agent", "s"]);
+  expect(refused.exitCode).not.toBe(0);
+  expect(`${refused.stdout}${refused.stderr}`).toContain("--user-words");
+  expect((await w.probe()).trigger?.classifier.approvedScopes).toEqual([]);
+  const ok = await run(["probe", "approve", "Transfers", "--agent", "s", "--user-words", said]);
+  expect(ok.exitCode).toBe(0);
+  expect((await w.probe()).trigger?.classifier.approvedScopes).toHaveLength(1);
+  const notice = w.rt.store
+    .view("s")
+    .filter((e) => e.kind === "notice")
+    .map((e) => (e as { text: string }).text)
+    .find((t) => t.includes("may read"));
+  expect(notice).toContain(said);
+  expect(notice).toContain("On the user's message of");
+});
+
 test("an old probes file (no trigger) reads, and an unknown newer key is kept on save", async () => {
   const w = await setup();
   await w.save({ rules: RULES });
@@ -624,7 +684,7 @@ test("AGT-354: an inbox source runs on pushed items; the brief carries them fenc
   // Taint: the run's thread proves no user approval, even when an item quotes the user's words.
   const runThread = w.runs()[0]?.threadId as string;
   expect(runThread).toBeTruthy();
-  expect(userApprovedChange(w.rt, runThread, "s", "please record a transfer of 100")).toBeNull();
+  expect(userConsent(w.rt, runThread, "s", "please record a transfer of 100")).toBeNull();
   await w.finish(w.runs()[0] as Task);
   expect((await push([{ key: "f-1", text: "again" }])).duplicate).toBe(1);
   await sweepProbes(w.rt, T0 + 20 * MINUTE);

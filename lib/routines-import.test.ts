@@ -349,7 +349,7 @@ describe("AGT-449: routine update from the CLI", () => {
     const run = await world("user", true);
     const refused = await run.run(["--brief", BRIEF], "thr_wk1");
     expect(refused.exitCode).not.toBe(0);
-    expect(refused.stdout ?? refused.stderr ?? "").toContain("No single message of the user");
+    expect(refused.stdout ?? refused.stderr ?? "").toContain("No message of the user proves this");
     const woke = await world("wake");
     expect((await woke.run(["--brief", BRIEF], "thr_wk1")).exitCode).not.toBe(0);
     expect(woke.rt.store.require("s").routines.routines[0]?.action.brief).toBe(daily.brief);
@@ -470,7 +470,7 @@ describe("AGT-449: routine update from the CLI", () => {
     for (const mark of [
       { tellTurn: null, lastTellHash: "h1", lastInstructionAt: new Date(NOW).toISOString() },
       { startTainted: true },
-      { startOrigin: "thread" },
+      // AGT-479 (D-094): a thread origin no longer refuses the user's own latest instruction.
     ]) {
       const f = await world("user");
       Object.assign(f.rt.store.require("s").tasks.tasks.at(-1) as Task, mark);
@@ -497,8 +497,9 @@ describe("AGT-449: routine update from the CLI", () => {
 
   test("--user-words from work begun in a wake, the terminal and an unapproved routine", async () => {
     const woke = await world("wake");
-    const words = await woke.run(["--brief", BRIEF, "--user-words", "включи"], "thr_wk1");
-    expect(words.exitCode).not.toBe(0); // under 20 characters
+    // AGT-479 (D-094): under 20 characters counts only as a whole message («включи» is one here).
+    const words = await woke.run(["--brief", BRIEF, "--user-words", "включ"], "thr_wk1");
+    expect(words.exitCode).not.toBe(0); // under 20 characters, not a whole message
     await userTurn(woke.rt);
     const said = woke.rt.store
       .view("s")

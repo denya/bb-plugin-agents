@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
-import { userApprovedChange } from "./cliMore.ts";
+import { userConsent } from "./cliMore.ts";
 import { workUserSource } from "./exchange.ts";
 import { fakeRuntime, userTurn } from "./fakes.ts";
 import { Store } from "./store.ts";
@@ -254,7 +254,7 @@ test("deferred continuation keeps a marked work's refusal of user approval", asy
   const w = await setup();
   const words = "Confirm the approval for this test fixture";
   await userTurn(w.store, "s", words);
-  expect(userApprovedChange(w.rt, "thr_old", "s", words)?.path).toBe("words");
+  expect(userConsent(w.rt, "thr_old", "s", words)?.path).toBe("words");
   w.task.startOrigin = "thread";
   w.task.startTainted = true;
   w.busy();
@@ -262,7 +262,9 @@ test("deferred continuation keeps a marked work's refusal of user approval", asy
   w.idle();
   await w.rt.drain("s");
   expect(w.task).toMatchObject({ threadId: "thr_new", startOrigin: "thread", startTainted: true });
-  expect(userApprovedChange(w.rt, "thr_new", "s", words)).toBeNull();
+  // AGT-479 (D-094): the user's words count from tainted work; the turn alone does not.
+  expect(userConsent(w.rt, "thr_new", "s", words)?.path).toBe("words");
+  expect(userConsent(w.rt, "thr_new", "s")).toBeNull();
 });
 
 test("a direct send with a lost reply preserves its marker and does not repeat the attachment", async () => {

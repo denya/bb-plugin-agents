@@ -1008,6 +1008,65 @@ export function userMessageWith(
   };
 }
 
+/** AGT-479 (D-094): the head of the user's words pointed at from a turn that read other text. */
+export const TAINTED_WORDS_HEAD =
+  "The user's words, word for word (pointed at from a turn that read other text: proof for settings, not for money, people or private data)";
+
+/** AGT-479 (D-094): a long pointer (≥20 chars) or a short reply that is a whole message. */
+export const CONSENT_LONG = 20;
+
+/**
+ * AGT-479 (D-094): the user's own message of the last 24 h, in one of `chats`,
+ * that `words` point at. Long words (≥20 chars squashed): exactly one message
+ * across the chats holds them. Short words («да», «ок, включай»): the newest
+ * message across the chats that is exactly those words. The plugin quotes the
+ * whole message; a short one comes with what the agent showed before it.
+ */
+export function userConsentMessage(
+  rt: Runtime,
+  chats: readonly string[],
+  words: string,
+  now: number,
+): {
+  chat: string;
+  label: string;
+  user: { text: string; ts: string; entryId: string };
+  shown?: ShownReply;
+} | null {
+  const needle = squash(words);
+  if (!needle) return null;
+  const long = needle.length >= CONSENT_LONG;
+  const hits: { chat: string; said: string; e: UserEntry }[] = [];
+  for (const chat of new Set(chats)) {
+    const rec = rt.store.get(chat);
+    if (!rec) continue;
+    const entries = rt.store.view(chat);
+    for (let i = entries.length - 1; i >= 0; i--) {
+      const e = entries[i];
+      if (e?.kind !== "user" || e.sender.kind !== "user") continue;
+      if (now - Date.parse(e.ts) > USER_WORDS_WINDOW) break;
+      const said = runText(rt, chat, e as UserEntry, true);
+      const s = squash(said);
+      if (long ? !s.includes(needle) : s !== needle) continue;
+      // Long: the same text sent twice is one message (Security's read of 2dedcaa8).
+      if (!long || !hits.some((h) => h.said === said)) hits.push({ chat, said, e: e as UserEntry });
+    }
+  }
+  const hit = long
+    ? hits.length === 1
+      ? hits[0]
+      : undefined
+    : hits.sort((a, b) => Date.parse(b.e.ts) - Date.parse(a.e.ts))[0];
+  if (!hit) return null;
+  const name = rt.store.require(hit.chat).agent.name;
+  return {
+    chat: hit.chat,
+    label: `the user's message in the chat of ${name} (${fmtDate(hit.e.ts)})`,
+    user: { text: hit.said, ts: hit.e.ts, entryId: hit.e.id },
+    ...(long ? {} : shownFields(rt, hit.chat, hit.e, now)),
+  };
+}
+
 async function returnOffTopic(
   rt: Runtime,
   from: string,
@@ -1309,16 +1368,14 @@ export async function ask(
       // AGT-231: a front desk not in the user's turn points at the user's message.
       const workSrc = w
         ? await deliveredWorkUserSource(rt, from, w)
-        : !userQuoted && args.userWords && !opts.handoff && !sent.tainted
+        : !userQuoted && args.userWords && !opts.handoff
           ? userMessageWith(rt, from, args.userWords, now)
           : null;
-      // Security's read of 2dedcaa8 (medium): a turn that read someone else's
-      // text cannot point at the user's words.
-      if (!w && !userQuoted && args.userWords && sent.tainted)
-        return {
-          refused:
-            "This turn read someone else's text, so it cannot pass on the user's words. Ask without userWords, or ask the user.",
-        };
+      // AGT-479 (D-094): a turn that read someone else's text may still point at
+      // the user's words. The exchange stays tainted, so the receiver never reads
+      // them as an answer to a question only the user answers (D-090/D-093): they
+      // prove per-agent settings only.
+      const pointedTainted = !w && !userQuoted && !!workSrc && !!sent.tainted;
       if (!w && !userQuoted && args.userWords && !workSrc)
         return {
           refused:
@@ -1508,6 +1565,7 @@ export async function ask(
       const id = newExchangeId();
       const body =
         requestBlock(args.request, requestContext) +
+        (pointedTainted ? `\n\n(${TAINTED_WORDS_HEAD})` : "") +
         (args.about ? `\n\nSource, word for word — ${src.label}:\n${fence(src.quote, true)}` : "");
       const posted = card ? await postRequest(card, body, me.name, requestContext) : null;
       const item: ExchangeItem = {
@@ -1532,7 +1590,8 @@ export async function ask(
         source: { label: src.label, quote: src.quote },
         ...context,
         ...(requestContext.shown ? { shown: requestContext.shown } : {}),
-        ...(workSrc ? { userSourceWork: true as const } : {}),
+        // A tainted pointer is no work quote: the receiver reads it as tainted (D-094).
+        ...(workSrc && !pointedTainted ? { userSourceWork: true as const } : {}),
       };
       const text =
         posted?.text ??
@@ -1550,7 +1609,9 @@ export async function ask(
                     ? w.tellTurn === undefined
                       ? "The user's own message that started this work"
                       : "The user's own message behind the latest instruction"
-                    : "The user's own message behind this request",
+                    : pointedTainted
+                      ? TAINTED_WORDS_HEAD
+                      : "The user's own message behind this request",
                 }
               : null,
           ) + (originalWork ? contextBlock(requestContext) : shownBlock(context)),
