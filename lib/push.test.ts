@@ -1,0 +1,192 @@
+// AGT-406 (SPEC v1 + v1.1): a push only for the user, in words they were told
+// (the desk's reply), never an internal verdict; one push per event; BB's own
+// turn pushes stay off the plugin's threads.
+
+import { expect, test } from "bun:test";
+import { fakeRuntime } from "./fakes.ts";
+import { backfillLevels, restoreLevels } from "./notifyLevel.ts";
+import { notForUser, pushBody, pushTemplate } from "./push.ts";
+import type { TurnOutcome } from "./turns.ts";
+import type { Task } from "./types.ts";
+
+type Outcome = (slug: string, task: Task, o: TurnOutcome) => Promise<void>;
+type Push = { title: string; body: string; threadId?: string };
+
+async function setup() {
+  const rows: Array<Record<string, unknown>> = [];
+  const pushes: Push[] = [];
+  // BB's push plugin: the global level is "all", every thread inherits it.
+  const levels = new Map<string, string>();
+  const { rt } = await fakeRuntime({
+    get: async (a: Record<string, unknown>) => ({
+      id: a.threadId,
+      environmentId: null,
+      status: "idle",
+    }),
+    storageLocation: async () => ({ storageRootPath: "/nowhere" }),
+    send: async () => ({ delivery: "sent", messageSequence: 1 }),
+    events: {
+      list: async (a: Record<string, unknown>) =>
+        a.threadId === "thr_fd" ? rows.filter((r) => Number(r.seq) > Number(a.afterSeq ?? 0)) : [],
+    },
+    interactions: { list: async () => [] },
+    queuedMessages: { list: async () => [], delete: async () => ({}) },
+  });
+  (rt.sdk as unknown as { plugins: unknown }).plugins = {
+    callRpc: async (a: { method: string; input: Record<string, unknown> }) => {
+      if (a.method === "notifications.send") {
+        pushes.push(a.input as Push);
+        return { ok: true, channels: ["mobile"] };
+      }
+      if (a.method === "threadNotifications.list")
+        return {
+          threads: (a.input.threadIds as string[]).map((threadId) => ({
+            threadId,
+            own: levels.get(threadId) ?? "inherit",
+          })),
+        };
+      if (a.method === "threadNotifications.set") {
+        levels.set(a.input.threadId as string, a.input.level as string);
+        return { ok: true };
+      }
+      throw new Error(`unexpected ${a.method}`);
+    },
+  };
+  rt.settings = { ...rt.settings, notifyResults: true, notifyNeedsYou: true };
+  const task = (over: Partial<Task> = {}) => {
+    const t = {
+      ref: "t_test01",
+      revision: 1,
+      title: "Ledger totals",
+      state: "running",
+      threadId: "thr_t_test01",
+      environmentId: "env_x",
+      eventCursor: 0,
+      wake: true,
+      pick: null,
+      brief: "Sum the ledger",
+      kind: "scratch",
+      createdAt: new Date().toISOString(),
+      ...over,
+    } as unknown as Task;
+    rt.store.require("s").tasks.tasks = [t];
+    return t;
+  };
+  const onOutcome = (rt as unknown as { onWorkerOutcome: Outcome }).onWorkerOutcome.bind(rt);
+  const result = (t: Task, text: string) =>
+    onOutcome("s", t, {
+      turnId: "u1",
+      status: "completed",
+      text,
+      error: null,
+      seq: 5,
+    } as TurnOutcome);
+  const deskTurn = async (id: string, text: string) => {
+    const s = rows.length;
+    rows.push(
+      {
+        seq: s + 1,
+        type: "client/turn/requested",
+        scope: { kind: "thread" },
+        data: { originPluginId: "agents", target: { kind: "new-turn" }, input: [] },
+      },
+      { seq: s + 2, type: "turn/started", scope: { kind: "turn", turnId: id }, data: {} },
+      {
+        seq: s + 3,
+        type: "item/completed",
+        scope: { kind: "turn", turnId: id },
+        data: { item: { type: "agentMessage", text } },
+      },
+      {
+        seq: s + 4,
+        type: "turn/completed",
+        scope: { kind: "turn", turnId: id },
+        data: { status: "completed" },
+      },
+    );
+    await rt.processThread("s", "thr_fd");
+  };
+  return { rt, pushes, levels, task, result, deskTurn };
+}
+
+test("1. internal text never pushes: a verdict result, a silent reply", async () => {
+  const a = await setup();
+  await a.result(a.task({ wake: false }), "STATUS: done\nVERDICT: info\nThe site build is ready.");
+  expect(a.pushes).toEqual([]);
+  expect(notForUser("[[silent]]")).toBe(true);
+  expect(notForUser("VERDICT: info\nBuilt 0.9.5")).toBe(true);
+  expect(notForUser("**VERDICT: changes**")).toBe(true);
+  expect(notForUser("Built 0.9.5 and it waits for the designer.")).toBe(false);
+});
+
+test("2. the user's result: one push, the desk's first paragraph, with the desk thread", async () => {
+  const a = await setup();
+  const t = a.task();
+  await a.result(t, "STATUS: done\nTotals: A 1 351,75, B 220,10.");
+  // The card waits for the desk: nothing yet.
+  expect(a.pushes).toEqual([]);
+  await a.deskTurn(
+    "w1",
+    "Посчитал итоги: больше всего A, 1 351,75. Нужно только проверить B.\n\nДетали в карточке.",
+  );
+  expect(a.pushes).toHaveLength(1);
+  const p = a.pushes[0] as Push;
+  expect(p.body).toBe("Посчитал итоги: больше всего A, 1 351,75. Нужно только проверить B.");
+  expect(p.threadId).toBe("thr_fd");
+  for (const bad of ["Reply to check", "Needs you", "VERDICT", "t_test01", "thr_"])
+    expect(p.body).not.toContain(bad);
+});
+
+test("3. the push is in the chat's language: a Spanish reply, Spanish and Russian templates", async () => {
+  const a = await setup();
+  await a.result(a.task(), "STATUS: done\nTotales listos.");
+  await a.deskTurn("w1", "Listo: el total más alto es A, 1 351,75.\n\nEl resto en la tarjeta.");
+  expect(a.pushes.map((p) => p.body)).toEqual(["Listo: el total más alto es A, 1 351,75."]);
+  expect(pushTemplate("Spanish", "done", "Ledger totals")).toBe("Listo: «Ledger totals»");
+  expect(pushTemplate("Russian", "failed", "Итоги")).toBe("Не получилось: «Итоги»");
+  expect(pushTemplate("Klingon", "done", "X")).toBe("Done: “X”");
+});
+
+test("4. one push per event: the same key twice pushes once", async () => {
+  const a = await setup();
+  const t = a.task({ wake: false, state: "needs_you" } as Partial<Task>);
+  await a.rt.notify("s", t, "Нужно ваше решение: оплатить счёт?", "needs_you", { key: "k1" });
+  await a.rt.notify("s", t, "Нужно ваше решение: оплатить счёт?", "needs_you", { key: "k1" });
+  expect(a.pushes).toHaveLength(1);
+  expect(a.pushes[0]?.body).toBe("Нужно ваше решение: оплатить счёт?");
+});
+
+test("5. BB stays quiet on the plugin's threads; unloading gives the old level back", async () => {
+  const a = await setup();
+  a.task({ threadId: "thr_w1" });
+  a.levels.set("thr_w1", "all");
+  expect(await backfillLevels(a.rt)).toBe(2);
+  expect(a.levels.get("thr_fd")).toBe("input-only");
+  expect(a.levels.get("thr_w1")).toBe("muted");
+  // A second start never takes its own level for the user's.
+  expect(await backfillLevels(a.rt)).toBe(2);
+  await restoreLevels(a.rt);
+  expect(a.levels.get("thr_fd")).toBe("inherit");
+  expect(a.levels.get("thr_w1")).toBe("all");
+});
+
+test("7. a silent desk on the user's work: one push from the template, never the verdict", async () => {
+  const a = await setup();
+  await a.result(a.task(), "STATUS: done\nVERDICT: ok\nTotals filed.");
+  await a.deskTurn("w1", "[[silent]]");
+  expect(a.pushes.map((p) => p.body)).toEqual(["Done: “Ledger totals”"]);
+
+  const b = await setup();
+  await b.result(b.task(), "STATUS: done\nTotals filed.");
+  await b.deskTurn("w1", "VERDICT: info\nnothing for the user");
+  expect(b.pushes).toHaveLength(1);
+  expect(b.pushes[0]?.body).not.toContain("VERDICT");
+});
+
+test("the body is the first paragraph cut at a sentence", () => {
+  const long = `${"Первое предложение достаточно длинное, чтобы занять место. ".repeat(3)}Хвост без точки который не влезет никогда и никак`;
+  const b = pushBody(`- **${long}**\n\nВторой абзац.`);
+  expect(b.length).toBeLessThanOrEqual(180);
+  expect(b.endsWith(".")).toBe(true);
+  expect(b).not.toContain("**");
+});

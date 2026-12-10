@@ -20,6 +20,7 @@ The version reached v0.9.x through four feature releases under the earlier minor
 - The background panel (⋯) no longer shows a worker's last command (AGT-438).
 - Older history stays reachable when a loaded page holds only hidden events. This fix was in the private betas but missed 0.9.12 and 0.9.13 (AGT-434).
 - A release is refused when the installed private beta has changes that main lacks (`scripts/beta-check.ts`), so a beta-only fix can no longer drop out of a release.
+- Pushes to your phone come only when something is for you: the result of work you asked for, a question that waits on you, or a failure that matters. The push says it in the words your agent used in the chat, in your language, without internal verdicts or English prefixes, and one event gives one push. BB no longer pushes every finished turn of an agent's own threads; their earlier push setting comes back when the plugin is turned off (AGT-406).
 
 ## 0.9.13 — 2026-12-09
 

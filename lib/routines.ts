@@ -2020,7 +2020,7 @@ async function countFailure(
   const text = `Routine «${r.title}» is paused after 3 failed runs in a row. Ask the agent to resume it when the cause is fixed.`;
   await notice(rt, slug, text, `routine-paused:${r.id}:${r.rev}:${r.updatedAt}`, "error");
   await rt.store.appendLog(slug, `routine paused after 3 failures «${r.title}»`);
-  if (task) await rt.notify(slug, task, text, "needs_you");
+  if (task) await rt.notify(slug, task, "", "needs_you", { template: "paused" });
   rt.signal(slug, "routines");
 }
 
@@ -2063,7 +2063,7 @@ async function pauseOnPermanent(
   const text = `Routine «${r.title}» is paused: its run could not start, and running it again fails the same way (${note.slice(0, 200)}). Ask the agent to resume it when the cause is fixed.`;
   await notice(rt, slug, text, `routine-paused:${r.id}:${r.rev}:${r.updatedAt}`, "error");
   await rt.store.appendLog(slug, `routine paused on a permanent start error «${r.title}»`);
-  if (task) await rt.notify(slug, task, text, "needs_you");
+  if (task) await rt.notify(slug, task, "", "needs_you", { template: "paused" });
   rt.signal(slug, "routines");
 }
 

@@ -12,7 +12,7 @@ const areas = {
   access:
     "access* grants permission authority toolGate owner behalf writer* foreign* agentCreate agentDeleteGuard agentImport bindings checkModel folder* hookCleanup pluginTeam quietTest selfIdentity userApprovedChange writeWhere",
   routing:
-    "route* question* handoff* handover chain exchange card* ask reply* mention agentRequest agent-delegation task-delivery agentCard deliveryTracker handedOff limits longReturn nativeQuestion pause progress recordedEvents refetch requestLife resultCheck review silent sinkGuard steps taskLifeTable waiting",
+    "route* question* handoff* handover chain exchange card* ask reply* mention agentRequest agent-delegation task-delivery agentCard deliveryTracker handedOff limits longReturn nativeQuestion pause progress push recordedEvents refetch requestLife resultCheck review silent sinkGuard steps taskLifeTable waiting",
   memory:
     "notes* memsync recall* store matter* identity seed hindsight migrate dataFence deepArchive threadAgentDeep",
   ui: "composer* chat* panel runningBar menu* sidebar* stars starImage reorder order unread* rowMark agentNav agentOrder agentSearch landingFollow peerLine resultPreview peerStack taskMention switcherKey circles threadsByAgent uploadCard digestNudge vis",
