@@ -4,6 +4,7 @@ import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import type { chatLabels } from "../lib/language.ts";
 import type { ChoiceView } from "../lib/types.ts";
+import { timeLabel } from "./format.ts";
 
 type Labels = ReturnType<typeof chatLabels>["choice"];
 
@@ -61,8 +62,8 @@ export function ChoiceCard({
         <div className="whitespace-pre-wrap break-words">{choice.question}</div>
       ) : null}
       {choice.action ? (
-        <div className="break-words text-xs text-muted-foreground">
-          {labels.action} {choice.action}
+        <div className="break-words text-sm text-foreground">
+          <span className="text-xs text-muted-foreground">{labels.action}</span> {choice.action}
         </div>
       ) : null}
       {choice.state === "open" ? (
@@ -93,7 +94,7 @@ export function ChoiceCard({
       ) : (
         <div className="text-xs text-muted-foreground">
           {choice.state === "chosen" && picked
-            ? labels.chosen(picked.label)
+            ? `${labels.chosen(picked.label)} · ${timeLabel(choice.chosen?.at ?? "")}`
             : choice.state === "answered-in-text"
               ? labels.text
               : labels.closed}

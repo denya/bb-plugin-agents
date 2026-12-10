@@ -1658,12 +1658,14 @@ function WaitingBar({
               <Icon name="AlertCircle" className="size-3.5 shrink-0" />
               <span className="min-w-0 flex-1 basis-48">
                 <span className="font-medium">Waiting on you:</span>{" "}
-                {i.type === "step"
-                  ? `your step for «${i.title}». Show the card and press Done when it is done.`
-                  : i.type === "question"
-                    ? `a question from «${i.title}». Answer it here in the chat; reading it clears this mark.`
-                    : `${i.type === "approval" ? "an approval" : "a question"} in «${i.title}». Open goes to that thread to answer it.`}
-                {i.type !== "question" && i.text ? (
+                {i.type === "choice"
+                  ? `a choice: «${i.title}». Tap an answer on the card.`
+                  : i.type === "step"
+                    ? `your step for «${i.title}». Show the card and press Done when it is done.`
+                    : i.type === "question"
+                      ? `a question from «${i.title}». Answer it here in the chat; reading it clears this mark.`
+                      : `${i.type === "approval" ? "an approval" : "a question"} in «${i.title}». Open goes to that thread to answer it.`}
+                {i.type !== "question" && i.type !== "choice" && i.text ? (
                   <span className="mt-0.5 block break-words font-mono text-[11px] opacity-80">
                     {i.text}
                   </span>
@@ -1672,7 +1674,7 @@ function WaitingBar({
               <span className="flex shrink-0 gap-0.5">
                 {i.entryId ? (
                   <button type="button" className={btn} onClick={() => onShow(i)}>
-                    {i.type === "question" ? "Answer" : "Show"}
+                    {i.type === "question" || i.type === "choice" ? "Answer" : "Show"}
                   </button>
                 ) : null}
                 {i.threadId && i.type !== "step" ? (
@@ -1682,7 +1684,7 @@ function WaitingBar({
                 ) : null}
                 <button
                   type="button"
-                  className={`${btn} ${i.type === "step" ? "hidden" : ""}`}
+                  className={`${btn} ${i.type === "step" || i.type === "choice" ? "hidden" : ""}`}
                   onClick={() => onDismiss(i)}
                   title={
                     i.type === "question" || i.routed
