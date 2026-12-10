@@ -138,7 +138,7 @@ export function waitingKey(i: Pick<WaitingItem, "ref" | "entryId" | "text">): st
 
 /**
  * The items minus those the user just dismissed on this page. Dismiss runs in
- * the agent's queue and can wait behind other work (a send check, a turn's
+ * the agent's queue and can wait behind other work (a model check, a turn's
  * bookkeeping), so the page hides the item on the click instead of after the
  * server answers (B-044). A new question of the same task has a new key.
  */

@@ -1213,7 +1213,9 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       confirmed: z
         .boolean()
         .optional()
-        .describe("Legacy: only for a question asked before the send check; not needed now"),
+        .describe(
+          "Legacy: only for a question asked before the send rules of 2026-11-30; not needed now",
+        ),
       wake: z.boolean().optional(),
     }),
     run: (slug, args) => threadSend(rt, slug, args),
@@ -1235,7 +1237,9 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       confirmed: z
         .boolean()
         .optional()
-        .describe("Legacy: only for a question shown to the user before the send check"),
+        .describe(
+          "Legacy: only for a question shown to the user before the send rules of 2026-11-30",
+        ),
       wake: z.boolean().optional().describe("default true: wake me with the answer"),
     }),
     run: (slug, args) => threadAsk(rt, slug, args),

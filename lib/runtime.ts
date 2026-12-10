@@ -960,7 +960,7 @@ export class Runtime {
     instructions?: string;
   } {
     const threadId = context.thread.id;
-    // A send check reads text and answers; it gets no tools or skills.
+    // A model check reads text and answers; it gets no tools or skills.
     if (
       context.origin.pluginId === this.bb.pluginId &&
       (verifierThreads.has(threadId) || context.pluginMetadata.role === "verifier")

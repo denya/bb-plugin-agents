@@ -940,6 +940,10 @@ function forwardConfigurationProblem(rt: Runtime, slug: string, route: NonNullab
   const routine = rt.store.require(slug).routines.routines.find((r) => r.id === config?.routine);
   if (!routine || routine.rev !== config?.revision || routine.paused !== null)
     return "The routine changed or was paused before its result went.";
+  // D-043: a probe run's report goes only to its list; a list edit keeps the rev.
+  const work = rt.store.task(slug, config.work);
+  if (work?.routine?.probe && !routine.threadSendTargets?.includes(route.threadId))
+    return "The routine's send list no longer holds this thread.";
   return ownerProblem(rt, slug, route);
 }
 

@@ -510,6 +510,41 @@ test("AGT-270 (#21): a scheduled run passes its result into any of the user's th
   ).toBeNull();
 });
 
+test("AGT-270: a probe run's report stays on its list even with the probe desk guard off", async () => {
+  const { routineRefusal } = await import("./routines.ts");
+  const { rt, calls, record } = await routineWithTargets([FOREIGN]);
+  rt.settings = { ...rt.settings, probeDeskGuard: false };
+  const run = record.tasks.tasks.find((t) => t.ref === "t_rout02");
+  if (!run?.routine) throw new Error("expected a routine run");
+  run.routine.probe = true;
+  const other = { source: "src:thread:thr_other" };
+  for (const tool of ["agents_thread_send", "agents_thread_ask"])
+    expect(routineRefusal(rt, "s", tool, other)).toMatch(/probe's list/);
+  expect(await threadSend(rt, "s", other)).toHaveProperty("refused");
+  expect(calls.some((c) => c.method === "threads.send")).toBe(false);
+  expect(await threadSend(rt, "s", { source: `src:thread:${FOREIGN}` })).toEqual({
+    state: "sent",
+  });
+});
+
+test("a routine forward not yet sent is refused when the routine changed before it went", async () => {
+  const { rt, calls, routine } = await routineWithTargets([FOREIGN]);
+  expect(await threadSend(rt, "s", { source: `src:thread:${FOREIGN}` })).toEqual({ state: "sent" });
+  const [sent] = routedTask(rt);
+  if (!sent?.route) throw new Error("Missing delivery");
+  // The same forward again, as if it still waited for its turn.
+  const task = structuredClone(sent);
+  task.ref = "t_again1";
+  task.state = "queued";
+  (task.route as NonNullable<Task["route"]>).intentSeq = null;
+  rt.store.require("s").tasks.tasks.push(task);
+  routine.rev += 1;
+  await deliver(rt, "s", task);
+  expect(task.state as string).toBe("failed");
+  expect(task.result?.text).toContain("routine changed");
+  expect(calls.filter((c) => c.method === "threads.send")).toHaveLength(1);
+});
+
 test("AGT-270 (#21): a routine without a send list passes its result too; work its run started stays limited", async () => {
   const { routineRefusal } = await import("./routines.ts");
   const { rt, record } = await routineWithTargets();

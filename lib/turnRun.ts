@@ -2,7 +2,7 @@
 // go to the front desk as one turn (Runtime.heldRun); the turn is recorded
 // under its first message, which lists the others in `turnWith`. Whatever
 // passes on "what the user said in this turn" (a message routed to a thread,
-// the source quoted in a request to another agent, the send check) reads the
+// the source quoted in a request to another agent, the ban check) reads the
 // whole run here, never the first message alone.
 
 import type { Runtime } from "./runtime.ts";

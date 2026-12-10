@@ -430,11 +430,11 @@ export function userAnswerPrompt(c: QuestionCheckContext): string {
   ].join("\n");
 }
 
-/** The default user-answer checker: the send check's runner with this prompt. */
+/** The default user-answer checker: the check model's runner with this prompt. */
 export const threadQuestionChecker: QuestionChecker = (rt, ctx) =>
   runCheck(rt, userAnswerPrompt(ctx), "Agents · user answer check");
 
-/** The default approval checker: the send check's runner with this prompt. */
+/** The default approval checker: the check model's runner with this prompt. */
 export const threadApprovalChecker: ApprovalChecker = (rt, ctx) =>
   runCheck(rt, approvalPrompt(ctx), "Agents · approval check");
 

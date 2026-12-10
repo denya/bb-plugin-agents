@@ -1,6 +1,6 @@
 // B-148 (AGT-136): an independent check of an important result (money,
 // clients, publications) by a second model before the result card. The same
-// hidden check thread as the send check (lib/verify.ts runCheck).
+// hidden check thread as the other checks (lib/verify.ts runCheck).
 
 import type { Runtime } from "./runtime.ts";
 import type { Task } from "./types.ts";
