@@ -442,10 +442,18 @@ async function ownerProposalFixture({ via = true, card }: { via?: boolean; card?
     replyTo: null,
     sender: { kind: "user" },
   });
+  const artifacts = upload.attachments.map((file) => file.handle);
+  // AGT-444 (C): a wake (no user message in the turn) proposes nothing.
+  const fd = store.require("ceo").agent.frontDesk;
+  fd.turnEntryId = null;
+  await expect(
+    proposeOwnerContinuation(rt, "ceo", { agent: "s", ref: task.ref, artifacts }),
+  ).rejects.toThrow(/user's own message/);
+  fd.turnEntryId = upload.id;
   const proposal = await proposeOwnerContinuation(rt, "ceo", {
     agent: "s",
     ref: task.ref,
-    artifacts: upload.attachments.map((file) => file.handle),
+    artifacts,
   });
   const relay = async (entry: UserEntry) => {
     rt.chatSend = (async (slug, input) =>

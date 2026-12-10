@@ -598,6 +598,9 @@ export function exchangeRefusal(
   const delegate = delegateOfTurn(rt, slug) !== null;
   const authorises = Array.isArray(args.authorised) && args.authorised.length > 0;
   switch (tool) {
+    // AGT-444 (C): another agent's request never puts a continuation card in the chat.
+    case "agents_propose_continuation":
+      return `${why}: a continuation is proposed only on the user's own message.`;
     case "agents_task_start":
       // The asking agent's technical approvals go to the approval check
       // its rule 1 refuses money, people and privacy.

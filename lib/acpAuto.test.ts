@@ -192,4 +192,8 @@ test("a Neon agent asked cleanly may start an Opus worker on claude-code; a say-
   expect(exchangeRefusal(rt, "security", "agents_task_start", opus)).toContain(
     "only the user picks",
   );
+  // AGT-444 (C): another agent's request never proposes a continuation.
+  expect(exchangeRefusal(rt, "security", "agents_propose_continuation", {})).toContain(
+    "only on the user's own message",
+  );
 });
