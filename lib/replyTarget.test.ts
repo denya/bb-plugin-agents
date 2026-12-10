@@ -100,21 +100,39 @@ test("4. the same case's successor passes; a turn with no reply is not checked",
   expect(replyTargetRefusal(one.rt, "s", { ref: "t_aaaaaa" })).toBeNull();
   const none = await world(null);
   expect(replyTargetRefusal(none.rt, "s", { ref: "t_bbbbbb" })).toBeNull();
+  // A reply to work with no matter: a start of any case passes (SPEC v1 A).
+  const plain = await world("t_aaaaaa");
+  delete (plain.a as { matter?: unknown }).matter;
+  expect(replyTargetRefusal(plain.rt, "s", { matterKey: matterKey("Client B") })).toBeNull();
 });
 
-test("5. a reply to a step card keeps its work as the Reply target", () => {
-  const step = {
-    id: "c_000282",
-    ts: "2026-12-09T13:09:00.000Z",
+test("5. a reply to a step card keeps its work as the Reply target", async () => {
+  const { rt } = await world(null);
+  const card = (await rt.store.append("s", {
     kind: "task",
     task: "t_aaaaaa",
     thread: null,
     event: "needs_you",
     needsType: "step",
     title: "Jurado check A",
-  } as unknown as TaskEntry;
-  expect(canQuote(step)).toBe(true);
-  expect(workOf(step, [{ ref: "t_aaaaaa" } as Task])).toBe("t_aaaaaa");
+    eventKey: "step-card",
+  } as never)) as TaskEntry;
+  expect(canQuote(card)).toBe(true);
+  expect(workOf(card, rt.store.require("s").tasks.tasks)).toBe("t_aaaaaa");
+  await rt.chatSend("s", {
+    clientKey: `ck_${"5".padStart(16, "0")}`,
+    text: "done, what next?",
+    attachments: [],
+    replyTo: null,
+    replyEntry: card.id,
+    sender: { kind: "user" },
+  });
+  const sent = rt.store
+    .view("s")
+    .filter((e): e is UserEntry => e.kind === "user")
+    .at(-1);
+  expect(sent?.replyTo).toBe("t_aaaaaa");
+  expect(sent?.replyEntry).toBe(card.id);
 });
 
 // AGT-442 (D-069): Done on a step card closes it; nothing goes on.

@@ -214,6 +214,8 @@ export interface RouteInfo {
   turnId: string | null;
   /** Whether the user chose this thread for the key (a Confirmed send). */
   teach: boolean;
+  /** AGT-442: the matter of the card the user replied to; the route learns it. */
+  matterKey?: string;
   forward?: { routine: string; revision: number; work: string };
   /** Set by the send check; deliver() sends nothing without it. */
   check?: SendCheck;

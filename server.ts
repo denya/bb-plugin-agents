@@ -2911,7 +2911,9 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     // meanwhile (B-109); at most 3 s, then the store closes.
     rt.disposed = true;
     await Promise.race([
-      restoreLevels(rt).catch((err) => bb.log.info(`push levels not restored: ${errMessage(err)}`)),
+      restoreLevels(rt)
+        .then((n) => bb.log.info(`unload: push level restored on ${n} thread(s)`))
+        .catch((err) => bb.log.info(`push levels not restored: ${errMessage(err)}`)),
       new Promise((r) => setTimeout(r, 3_000)),
     ]);
     rt.dispose();

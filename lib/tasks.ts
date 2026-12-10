@@ -753,9 +753,8 @@ export async function startTask(
   if (key) {
     const known = findMatter(record.tasks.tasks, key);
     // AGT-441: a matter start is a tell of that matter's work: the reply's case only.
-    const wrongCase =
-      replyTargetRefusal(rt, slug, { matterKey: key }) ??
-      (known ? replyTargetRefusal(rt, slug, { ref: known.ref }) : null);
+    // A reply to work with no matter lets the start through (SPEC v1 A).
+    const wrongCase = replyTargetRefusal(rt, slug, { matterKey: key });
     if (wrongCase) throw new Error(wrongCase);
     // AGT-442 (SPEC v1 B): a case whose thread of the user's got a message is
     // continued there, even when the agent has its own record of the matter.
@@ -2626,6 +2625,12 @@ export async function doneStep(rt: Runtime, slug: string, ref: string): Promise<
   task.finishedAt = new Date().toISOString();
   task.needsYou = null;
   await rt.store.saveTasks(slug);
+  // Another agent that asked for this work is not left waiting.
+  await returnFor(rt, slug, {
+    kind: "result",
+    task,
+    text: "The user marked their step done; nothing more was done on this work.",
+  });
   await rt.append(slug, {
     kind: "notice",
     level: "info",

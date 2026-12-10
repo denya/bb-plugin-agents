@@ -704,7 +704,8 @@ test("AGT-442: the reply's case teaches the route; a start of that case is sent 
   user.replyTo = "t_aaaaaa";
   const out = await threadSend(rt, "s", { source: `src:thread:${FOREIGN}`, key: "бар" });
   expect(out).toEqual({ state: "sent" });
-  expect(rt.store.require("s").routes.routes[0]?.keys).toEqual(["client a"]);
+  expect(rt.store.require("s").routes.routes[0]?.keys).toContain("client a");
+  expect(rt.store.require("s").routes.routes[0]?.confirmedByUser).toBe(false);
   const { startTask } = await import("./tasks.ts");
   const start = (separate?: boolean) =>
     startTask(rt, "s", {
@@ -717,5 +718,18 @@ test("AGT-442: the reply's case teaches the route; a start of that case is sent 
   await expect(start()).rejects.toThrow(
     `already has its thread «Продажа бара» (src:thread:${FOREIGN})`,
   );
-  await expect(start(true)).rejects.not.toThrow(/already has its thread/);
+  // separate: true goes past the case's thread to the usual start checks.
+  const other = await start(true).then(
+    () => "started",
+    (e: Error) => e.message,
+  );
+  expect(other).not.toContain("already has its thread");
+});
+
+// The gap AGT-442 leaves (SPEC v1 «Чего это не ловит»): a reply whose words do
+// not name the case still needs a key the model takes from the user's text.
+test("AGT-442: a nameless reply to a case's card is still refused without a key", async () => {
+  const { rt } = await setup();
+  const out = await threadSend(rt, "s", { source: `src:thread:${FOREIGN}` });
+  expect(out).toEqual({ refused: expect.stringContaining("key is missing") });
 });

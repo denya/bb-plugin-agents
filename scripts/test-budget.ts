@@ -32,8 +32,8 @@ import { testPlan } from "./test-area.ts";
 // language, one per event, BB quiet on agent threads, the silent-desk template,
 // a failure, a late reply).
 // AGT-441: five cover the Reply target check of tell, start and thread send and a
-// step card's reply; AGT-442 two cover Done closing a step and the case's thread.
-const TEST_CEILING = 1679;
+// step card's reply; AGT-442 three cover Done closing a step, the case's thread and its nameless-reply gap.
+const TEST_CEILING = 1680;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;
