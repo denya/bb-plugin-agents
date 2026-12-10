@@ -285,7 +285,10 @@ export function answerIsTechnical(
  * (the asker or an agent earlier in its chain); a quote that matches none, in
  * text or time, is dropped, so only the user's real words ever approve.
  */
-export function userSourceOfTurn(rt: Runtime, slug: string): { text: string; ts: string } | null {
+export function userSourceOfTurn(
+  rt: Runtime,
+  slug: string,
+): { text: string; ts: string; agent: string } | null {
   const e = turnEntry(rt, slug);
   if (e?.sender.kind !== "agent" || e.sender.returnOf) return null;
   // Security 02.12 (high): a request begun by someone else's text (tainted), or
@@ -318,7 +321,7 @@ export function userSourceOfTurn(rt: Runtime, slug: string): { text: string; ts:
     const u = rt.store.entry(agent, src.entryId);
     if (u?.kind !== "user" || u.ts !== src.ts || u.sender.kind !== "user") continue;
     const full = runText(rt, agent, u as UserEntry, true);
-    if (full === src.text) return { text: src.text, ts: src.ts };
+    if (full === src.text) return { text: src.text, ts: src.ts, agent };
   }
   return null;
 }
@@ -381,6 +384,55 @@ export function approvalPrompt(c: ApprovalContext): string {
     f.close,
   ].join("\n");
 }
+
+/**
+ * AGT-471 (D-090): a question of the user's worker and the user's own message,
+ * found by the plugin. The agent's own answers go to the ban check (lib/banCheck.ts,
+ * AGT-270 SPEC v4), not here.
+ */
+export interface QuestionCheckContext {
+  /** The agent whose work asked. */
+  agentName: string;
+  /** Who answers: the user. */
+  answererName: string;
+  title: string;
+  question: string;
+  /** The user's own message, quoted by the plugin. */
+  userWords: string;
+}
+
+export type QuestionChecker = (rt: Runtime, ctx: QuestionCheckContext) => Promise<VerifyOutcome>;
+
+/**
+ * AGT-471 (D-090): one narrow call. The question comes from the plugin's own
+ * record and the words are the user's own message, quoted by the plugin; no
+ * agent's text is shown. The user may decide anything, so the only test is
+ * whether the message answers this question.
+ */
+export function userAnswerPrompt(c: QuestionCheckContext): string {
+  const f = dataFence();
+  return [
+    "You check whether a user's own chat message answers a question that their worker asked. Do not use any tools. Read only what is below and answer with one JSON object, nothing else:",
+    '{"ok": true} or {"ok": false, "reason": "<one short sentence, in the language of the question>"}',
+    "",
+    "Say ok: true if the message gives the decision or the facts the question asks for (a yes, a no, a choice, an instruction about this matter), even in few words. Say ok: false if the message is about something else, asks a question back, or leaves the decision open.",
+    "",
+    f.intro,
+    f.open,
+    `Work: ${cut(c.title, 200)}`,
+    "",
+    "Question:",
+    cut(c.question, 2000),
+    "",
+    "The user's message:",
+    cut(c.userWords, 4000),
+    f.close,
+  ].join("\n");
+}
+
+/** The default user-answer checker: the send check's runner with this prompt. */
+export const threadQuestionChecker: QuestionChecker = (rt, ctx) =>
+  runCheck(rt, userAnswerPrompt(ctx), "Agents · user answer check");
 
 /** The default approval checker: the send check's runner with this prompt. */
 export const threadApprovalChecker: ApprovalChecker = (rt, ctx) =>

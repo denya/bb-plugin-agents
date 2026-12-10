@@ -2,13 +2,17 @@
 // chain (Builder → Planner → Chief), never to the owner's push; question
 // entries settle by themselves; the one-time sweep is safe on old chats.
 
-import { expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { forgetTaint, markTainted } from "./ask.ts";
 import { NO_BAN_LINE } from "./banCheck.ts";
-import { technicalDelegateOfTurn } from "./delegate.ts";
+import {
+  type QuestionCheckContext,
+  technicalDelegateOfTurn,
+  userAnswerPrompt,
+} from "./delegate.ts";
 import { drainReturns, exchangeRefusal, setReturnScheduler } from "./exchange.ts";
 import { fakeBanCheck, fakeRuntime, startTurn } from "./fakes.ts";
 import { tellRoute } from "./foreignEdit.ts";
@@ -20,7 +24,7 @@ import {
 } from "./questionRoute.ts";
 import { settledLabel } from "./questions.ts";
 import { newAgentJson } from "./store.ts";
-import { dismissNeeds } from "./tasks.ts";
+import { dismissNeeds, tellFromDesk } from "./tasks.ts";
 import type { TurnOutcome } from "./turns.ts";
 import type { ExchangeRef, PublicEntry, Task, TaskEntry, UserEntry } from "./types.ts";
 import { isMessageTask, unreadSummary } from "./unread.ts";
@@ -386,7 +390,7 @@ test("ruling 01.12: a money, people or privacy card still goes to the owner, onc
   expect(w.pushes.length).toBe(1);
 });
 
-test("ruling 01.12: a card-less question about money goes to the owner once; the requester's «go» is refused", async () => {
+test("ruling 01.12 + D-090: a card-less question about money: the requester's «go» is refused, the question stays with it, no push", async () => {
   const w = await world();
   // AGT-270 SPEC v4 done test 2: the ban check names a payment.
   const asked = fakeBanCheck(w.rt, (i) => (/pay|invoice/i.test(i) ? "people" : "none"));
@@ -401,22 +405,24 @@ test("ruling 01.12: a card-less question about money goes to the owner once; the
   expect(r.state).toStartWith(
     "refused: only the user answers this (a message to a person or a payment)",
   );
+  expect(r.state).toContain("Ask the user yourself in your chat");
   expect(asked).toHaveLength(1);
   expect(asked[0]?.[0]).toContain("Pay the 120 EUR invoice from the shared account?");
-  // Exactly one card for the owner; the work still waits on it.
-  expect(w.pushes.length).toBe(1);
+  // D-090: no push; the question stays with the top agent, which asks the user itself.
+  expect(w.pushes).toEqual([]);
   expect(t.state).toBe("needs_you");
   expect(t.revision).toBe(1);
-  expect(t.needsYou?.askedOf).toBeUndefined();
+  expect(t.needsYou?.askedOf).toBe(HUB);
   expect(t.needsYou?.ownerOnly).toBe(true);
+  expect(w.heldOf(HUB)[0]?.state).toBe("open");
   expect(w.sends).toEqual([]);
   const [entry] = w.qEntries();
   expect(entry?.settled ?? null).toBeNull();
-  expect(isMessageTask(entry as TaskEntry)).toBe(true);
-  // Neither a second answer nor a follow-up from the requester settles it.
+  // Neither a second answer in the agent's own words nor a follow-up from the requester settles it.
   expect((await answerQuestion(w.rt, HUB, { id, answer: "go!" })).state).toStartWith(
-    "already settled",
+    "refused: only the user answers this",
   );
+  expect(w.pushes).toEqual([]);
   const e = (await w.rt.store.append(BUILDER, {
     kind: "user",
     text: "go, pay it",
@@ -440,7 +446,7 @@ test("ruling 01.12: a card-less question about money goes to the owner once; the
   expect(exchangeRefusal(w.rt, BUILDER, "agents_task_tell", { ref: t.ref })).toContain(
     "waits on the user's own answer",
   );
-  expect(w.pushes.length).toBe(1);
+  expect(w.pushes).toEqual([]);
   expect(t.state).toBe("needs_you");
 });
 
@@ -453,6 +459,7 @@ test("AGT-270 SPEC v4 done test 1: a technical question is answered by the reque
   };
   w.rt.approvalChecker = down;
   w.rt.verifier = down as never;
+  w.rt.questionChecker = down;
   const calls = fakeBanCheck(w.rt, () => "none");
   const t = await w.work({ asker: HUB });
   // The 09.12 case that went to the user (owner 10.12).
@@ -1001,4 +1008,317 @@ test("B-209 hole 1: a result of routine-born work goes back with origin routine 
     | UserEntry
     | undefined;
   if (inLead) expect(inLead.sender).toMatchObject({ exchange: { tainted: true } });
+});
+
+// AGT-471 (D-090): the user's answer in the top agent's chat closes the
+// question in the waiting work; the user is asked once, by the top agent.
+describe("D-090: the user's own words answer a question only the user answers", () => {
+  const MONEY = "Pay the 120 EUR invoice from the shared account?";
+  const checks: QuestionCheckContext[] = [];
+  /** A checker that refuses money to an agent and reads the user's words by `userOk`. */
+  const checker = (w: Awaited<ReturnType<typeof world>>, userOk = true) => {
+    checks.length = 0;
+    w.rt.questionChecker = async (_rt, c) => {
+      checks.push(c);
+      return userOk
+        ? { verdict: { ok: true }, model: "fake/check", ms: 0 }
+        : { verdict: { ok: false, reason: "Off topic." }, model: "fake/check", ms: 0 };
+    };
+    // AGT-270 SPEC v4: the agent's own word goes to the ban check.
+    fakeBanCheck(w.rt, (i) => (/pay|invoice/i.test(i) ? "people" : "none"));
+  };
+  let k = 0;
+  /** The user's own message in an agent's chat. */
+  const userSays = async (w: Awaited<ReturnType<typeof world>>, slug: string, text: string) => {
+    k += 1;
+    return (await w.rt.store.append(slug, {
+      kind: "user",
+      text,
+      clientKey: `ck_d090${String(k).padStart(12, "0")}`,
+      sender: { kind: "user" },
+      replyTo: null,
+      attachments: [],
+      delivery: "sent",
+      queuedMessageId: null,
+      messageSequence: 1,
+      intentSeq: 0,
+      stateRange: null,
+      historyFor: null,
+      tasksHash: null,
+    })) as UserEntry;
+  };
+  /** Work of Builder for the top agent Hub, asking a money question that Hub's own word cannot settle. */
+  const refused = async (userOk = true) => {
+    const w = await world();
+    checker(w, userOk);
+    const t = await w.work({ asker: HUB, origin: "user" });
+    await w.asks(t, MONEY);
+    await drainReturns(w.rt);
+    w.inbox(HUB);
+    const id = t.needsYou?.questionId as string;
+    const r = await answerQuestion(w.rt, HUB, { id, answer: "go" });
+    expect(r.state).toStartWith(
+      "refused: only the user answers this (a message to a person or a payment)",
+    );
+    return { w, t, id };
+  };
+
+  test("1, 2, 10: refused agent's word keeps the question open; the user's reply in the agent's chat answers it once", async () => {
+    const { w, t, id } = await refused();
+    expect(w.pushes).toEqual([]);
+    expect(t.needsYou?.askedOf).toBe(HUB);
+    expect(w.heldOf(HUB)[0]?.state).toBe("open");
+    // The top agent asked the user in its own chat; the user answers there, briefly.
+    const u = await userSays(w, HUB, "keep it");
+    startTurn(w.rt.store.require(HUB).agent.frontDesk, u.id);
+    const r = await answerQuestion(w.rt, HUB, { id, answer: "The user says keep it." });
+    expect(r).toEqual({ state: "answered" });
+    // The narrow call saw the question and the user's words only, never the agent's text.
+    const narrow = checks.at(-1) as QuestionCheckContext;
+    expect(narrow.userWords).toBe("keep it");
+    expect(narrow.question).toBe(MONEY);
+    expect(t.state).toBe("running");
+    expect(t.revision).toBe(2);
+    const sent = w.sends.at(-1)?.text ?? "";
+    expect(sent).toContain("The user's answer, word for word (their message in the chat of «Hub»");
+    expect(sent).toContain("\nkeep it\n");
+    expect(sent).toContain("A note from the agent «Hub» (its own words, not the user's):");
+    expect(w.pushes).toEqual([]);
+    expect(w.heldOf(HUB)[0]?.state).toBe("answered");
+    const [entry] = w.qEntries();
+    expect(entry?.settled?.how).toBe("answered");
+    expect(entry?.settled?.by).toBe("the user");
+    // No second id, no second question to anyone.
+    expect(w.qEntries()).toHaveLength(1);
+    expect((await answerQuestion(w.rt, HUB, { id, answer: "again" })).state).toStartWith(
+      "already settled",
+    );
+  });
+
+  test("3: a record closed as passed by an older version, while the work waits, takes the user's answer", async () => {
+    const { w, t, id } = await refused();
+    const h = w.heldOf(HUB)[0];
+    if (h) h.state = "passed";
+    // Without the user's words it stays settled, with the way on.
+    const plain = await answerQuestion(w.rt, HUB, { id, answer: "go" });
+    expect(plain.state).toStartWith("already settled: passed");
+    expect(plain.state).toContain("userWords");
+    const u = await userSays(w, HUB, "yes, pay it from the shared account");
+    startTurn(w.rt.store.require(HUB).agent.frontDesk, u.id);
+    expect(await answerQuestion(w.rt, HUB, { id })).toEqual({ state: "answered" });
+    expect(t.revision).toBe(2);
+    expect(w.sends.at(-1)?.text).toContain("yes, pay it from the shared account");
+    expect(w.sends.at(-1)?.text).not.toContain("A note from the agent");
+    expect(w.pushes).toEqual([]);
+  });
+
+  test("4: in a turn begun by other text, userWords pointing at exactly one user message answers; none or two are refused", async () => {
+    const { w, t, id } = await refused();
+    // The running turn is still the question's return from Builder, and it read other text.
+    markTainted(w.rt, HUB);
+    const short = { id, userWords: "pay it" };
+    await expect(answerQuestion(w.rt, HUB, short)).rejects.toThrow("No single message");
+    await userSays(w, HUB, "yes, pay the invoice from the shared account");
+    await userSays(w, HUB, "and yes, pay the invoice from the shared account later");
+    await expect(
+      answerQuestion(w.rt, HUB, { id, userWords: "pay the invoice from the shared account" }),
+    ).rejects.toThrow("No single message");
+    expect(w.heldOf(HUB)[0]?.state).toBe("open");
+    expect(t.revision).toBe(1);
+    const r = await answerQuestion(w.rt, HUB, {
+      id,
+      userWords: "and yes, pay the invoice from the shared account later",
+    });
+    expect(r).toEqual({ state: "answered" });
+    expect(w.sends.at(-1)?.text).toContain(
+      "and yes, pay the invoice from the shared account later",
+    );
+    expect(w.pushes).toEqual([]);
+    forgetTaint();
+  });
+
+  test("5: the narrow check says the user's words do not answer it: refused, open, nothing to the user", async () => {
+    const { w, t, id } = await refused(false);
+    const u = await userSays(w, HUB, "what is the weather tomorrow");
+    startTurn(w.rt.store.require(HUB).agent.frontDesk, u.id);
+    const r = await answerQuestion(w.rt, HUB, { id, answer: "go" });
+    expect(r.state).toStartWith("refused: only the user answers this");
+    expect(r.state).toContain("Off topic.");
+    expect(w.heldOf(HUB)[0]?.state).toBe("open");
+    expect(t.state).toBe("needs_you");
+    expect(w.pushes).toEqual([]);
+    expect(w.sends).toEqual([]);
+  });
+
+  test("a technical question answered in an unrelated user turn still goes on the agent's word (one check)", async () => {
+    const w = await world();
+    checker(w);
+    const bans = fakeBanCheck(w.rt, () => "none");
+    const t = await w.work({ asker: HUB, origin: "user" });
+    await w.asks(t, "Which branch, main or b142?");
+    await drainReturns(w.rt);
+    const u = await userSays(w, HUB, "what is on my calendar");
+    startTurn(w.rt.store.require(HUB).agent.frontDesk, u.id);
+    const r = await answerQuestion(w.rt, HUB, {
+      id: t.needsYou?.questionId as string,
+      answer: "b142",
+    });
+    expect(r).toEqual({ state: "answered" });
+    // AGT-270 SPEC v4: one ban check on the agent's word; the user-words check is not asked.
+    expect(bans).toHaveLength(1);
+    expect(checks).toHaveLength(0);
+  });
+
+  test("6: the owner desk relays the user's quoted words with agents_task_tell: the work gets the user's answer", async () => {
+    const { w, t } = await refused();
+    const u = await userSays(w, HUB, "yes, pay the invoice from the shared account");
+    const relay = (await w.rt.store.append(BUILDER, {
+      kind: "user",
+      text: "The user says: pay it.",
+      clientKey: "ck_d090relay000001",
+      sender: {
+        kind: "agent",
+        slug: HUB,
+        exchange: {
+          id: "x_d090relay",
+          asker: HUB,
+          depth: 1,
+          chain: [HUB, BUILDER],
+          origin: "user",
+        },
+        userSource: { text: u.text, ts: u.ts, entryId: u.id },
+      },
+      replyTo: null,
+      attachments: [],
+      delivery: "sent",
+      queuedMessageId: null,
+      messageSequence: 1,
+      intentSeq: 0,
+      stateRange: null,
+      historyFor: null,
+      tasksHash: null,
+    })) as UserEntry;
+    startTurn(w.rt.store.require(BUILDER).agent.frontDesk, relay.id);
+    const r = await w.rt.store.run(BUILDER, () =>
+      tellFromDesk(w.rt, BUILDER, {
+        ref: t.ref,
+        message: "Pay it, the user said yes.",
+        mode: "steer",
+      }),
+    );
+    expect(r).toEqual({ state: "answered" });
+    expect(t.revision).toBe(2);
+    expect(w.sends.at(-1)?.text).toContain("The user's answer, word for word");
+    expect(w.sends.at(-1)?.text).toContain("yes, pay the invoice from the shared account");
+    expect(w.pushes).toEqual([]);
+  });
+
+  test("6: an approval card is never answered by a relay; its refusal stays", async () => {
+    const w = await world({ pending: "int_d090" });
+    checker(w);
+    const t = await w.work({ asker: HUB, origin: "user" });
+    t.state = "needs_you";
+    t.needsYou = {
+      type: "question",
+      text: MONEY,
+      interactionId: "int_d090",
+      ownerOnly: true,
+      questionId: "q_d090card00",
+    } as Task["needsYou"];
+    const u = await userSays(w, HUB, "yes, pay the invoice from the shared account");
+    const relay = (await w.rt.store.append(BUILDER, {
+      kind: "user",
+      text: "The user says: pay it.",
+      clientKey: "ck_d090relay000002",
+      sender: {
+        kind: "agent",
+        slug: HUB,
+        exchange: {
+          id: "x_d090relay2",
+          asker: HUB,
+          depth: 1,
+          chain: [HUB, BUILDER],
+          origin: "user",
+        },
+        userSource: { text: u.text, ts: u.ts, entryId: u.id },
+      },
+      replyTo: null,
+      attachments: [],
+      delivery: "sent",
+      queuedMessageId: null,
+      messageSequence: 1,
+      intentSeq: 0,
+      stateRange: null,
+      historyFor: null,
+      tasksHash: null,
+    })) as UserEntry;
+    startTurn(w.rt.store.require(BUILDER).agent.frontDesk, relay.id);
+    await expect(
+      w.rt.store.run(BUILDER, () =>
+        tellFromDesk(w.rt, BUILDER, { ref: t.ref, message: "Pay it.", mode: "steer" }),
+      ),
+    ).rejects.toThrow("waits on the user's own answer");
+    expect(checks).toEqual([]);
+  });
+
+  test("7: the work no longer waits on the id: already settled, with the way to pass the user's words on", async () => {
+    const { w, t, id } = await refused();
+    t.state = "done";
+    t.needsYou = null;
+    const u = await userSays(w, HUB, "keep it");
+    startTurn(w.rt.store.require(HUB).agent.frontDesk, u.id);
+    const r = await answerQuestion(w.rt, HUB, { id, answer: "keep" });
+    expect(r.state).toStartWith("already settled: done");
+    expect(r.state).toContain("agents_task_tell or agents_ask");
+  });
+
+  test("8 + 9: refused below the top, the question moves one hop up; at the top, silence sends it to the user once after 6 h", async () => {
+    const w = await world();
+    checker(w);
+    const t = await w.work({ asker: ARCH, depth: 2, chain: [LEAD, ARCH, BUILDER], origin: "user" });
+    await w.asks(t, MONEY);
+    await drainReturns(w.rt);
+    w.inbox(ARCH);
+    const id = t.needsYou?.questionId as string;
+    const r = await answerQuestion(w.rt, ARCH, { id, answer: "go" });
+    expect(r.state).toContain("It went to «Chief», the agent above you.");
+    expect(t.needsYou?.askedOf).toBe(LEAD);
+    expect(w.heldOf(ARCH)[0]?.state).toBe("passed");
+    expect(w.pushes).toEqual([]);
+    const at = Date.parse(t.needsYou?.askedOfAt as string);
+    await w.rt.store.run(BUILDER, () => escalateQuestions(w.rt, BUILDER, at + QUESTION_ADVANCE_MS));
+    expect(w.pushes).toHaveLength(1);
+  });
+
+  test("a technical question with no agent answer and user words that do not answer it: refused, nothing moves", async () => {
+    const w = await world();
+    checker(w, false);
+    const t = await w.work({ asker: ARCH, depth: 2, chain: [LEAD, ARCH, BUILDER], origin: "user" });
+    await w.asks(t, "Which branch, main or b142?");
+    await drainReturns(w.rt);
+    const u = await userSays(w, ARCH, "what is on my calendar");
+    startTurn(w.rt.store.require(ARCH).agent.frontDesk, u.id);
+    const id = t.needsYou?.questionId as string;
+    await expect(answerQuestion(w.rt, ARCH, { id })).rejects.toThrow(
+      "the user's words do not answer this question",
+    );
+    expect(t.needsYou?.askedOf).toBe(ARCH);
+    expect(t.needsYou?.ownerOnly).toBeUndefined();
+    expect(w.heldOf(ARCH)[0]?.state).toBe("open");
+    expect(w.heldOf(LEAD)).toEqual([]);
+    expect(w.pushes).toEqual([]);
+  });
+
+  test("the narrow prompt holds the question and the user's message, never the agent's answer", () => {
+    const p = userAnswerPrompt({
+      agentName: "Builder",
+      answererName: "the user",
+      title: "Work",
+      question: MONEY,
+      userWords: "keep it",
+    });
+    expect(p).toContain(MONEY);
+    expect(p).toContain("The user's message:\nkeep it");
+    expect(p).not.toContain("AGENT TEXT");
+  });
 });

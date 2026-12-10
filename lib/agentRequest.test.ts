@@ -286,6 +286,30 @@ test("B-144 / W5: a card about money goes to the user once; Lead's allow is refu
   expect(w.resolves).toEqual([]);
   expect(w.pushes).toHaveLength(1);
   expect(t.needsYou?.ownerOnly).toBe(true);
+  // AGT-471 (D-090): a later turn of the user's own does not reopen the card for Lead.
+  const u = (await w.rt.store.append(LEAD, {
+    kind: "user",
+    text: "sure, go ahead with it",
+    clientKey: "ck_d090cardturn001",
+    sender: { kind: "user" },
+    replyTo: null,
+    attachments: [],
+    delivery: "sent",
+    queuedMessageId: null,
+    messageSequence: 1,
+    intentSeq: 0,
+    stateRange: null,
+    historyFor: null,
+    tasksHash: null,
+  })) as UserEntry;
+  startTurn(w.rt.store.require(LEAD).agent.frontDesk, u.id);
+  const again = await answerQuestion(w.rt, LEAD, {
+    id: t.needsYou?.questionId as string,
+    decision: "allow",
+  });
+  expect(again.state).toStartWith("already settled: passed");
+  expect(w.resolves).toEqual([]);
+  expect(w.pushes).toHaveLength(1);
 });
 
 test("AGT-270 SPEC v4 done test 5: a card deleting the user's folder is the user's with no model call; a build-output delete passes after one ban check", async () => {

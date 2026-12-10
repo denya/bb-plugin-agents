@@ -36,8 +36,10 @@ import {
 import {
   type ApprovalChecker,
   delegatesOf,
+  type QuestionChecker,
   superDelegatesOf,
   threadApprovalChecker,
+  threadQuestionChecker,
 } from "./delegate.ts";
 import { DESK_START_MS, deadSession, deskProblemText, diagnoseDesk } from "./deskWatch.ts";
 import {
@@ -689,6 +691,8 @@ export class Runtime {
   resultChecker: ResultChecker = threadResultChecker;
   // AGT-369: install a classifier only once BB can enforce no tools and no writes.
   classify?: Classify;
+  /** AGT-471 (D-090): whether the user's own words answer a question; tests put a fake here. */
+  questionChecker: QuestionChecker = threadQuestionChecker;
   /** AGT-270 SPEC v4 (D-092): the ban-only check of free text; tests put a fake here. */
   banChecker: BanChecker = threadBanChecker;
 

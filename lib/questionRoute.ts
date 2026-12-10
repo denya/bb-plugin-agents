@@ -1,5 +1,7 @@
 import { z } from "zod";
+import { turnEntry, userCommandTurn } from "./exchange.ts";
 import { userTurn } from "./routines.ts";
+import { runText } from "./turnRun.ts";
 // B-142: a plain question of work another agent asked for goes back up the
 // chain, not to the user.
 //
@@ -21,8 +23,8 @@ import { userTurn } from "./routines.ts";
 
 import { cardItem, itemBan, NO_BAN_LINE, questionItem } from "./banCheck.ts";
 import { banLabel, cardBans, textBans } from "./bans.ts";
-import { answerGrade, BANS_NEED_USER } from "./delegate.ts";
-import { queueReturn } from "./exchange.ts";
+import { answerGrade, BANS_NEED_USER, userSourceOfTurn } from "./delegate.ts";
+import { fmtDate, queueReturn, userMessageWith } from "./exchange.ts";
 import { decideEdit, editOpen } from "./foreignEdit.ts";
 import { newQuestionId, QUESTION_ID_RE } from "./questions.ts";
 import { CARD_AGENT_MAX, type Runtime } from "./runtime.ts";
@@ -93,7 +95,7 @@ function questionText(rt: Runtime, owner: string, task: Task, id: string, text: 
     `The work «${task.title}» of «${nameOf(rt, owner)}», which you asked for, has a question (${id}):`,
     text.trim(),
     "",
-    `Answer it with agents_question_answer { id: "${id}", answer }: the same work continues with your answer. If you cannot answer, pass it one hop up with agents_question_answer { id: "${id}", pass: true }. If no agent is above you, ask the user yourself in your own words, then answer with the tool.`,
+    `Answer it with agents_question_answer { id: "${id}", answer }: the same work continues with your answer. If you cannot answer, pass it one hop up with agents_question_answer { id: "${id}", pass: true }. If no agent is above you, ask the user yourself in your own words, then answer with the tool. If the user answered you in your chat, answer with the tool in their words: in their turn, or with userWords; do not ask them again.`,
   ].join("\n");
 }
 
@@ -187,6 +189,102 @@ export interface AnswerArgs {
   pass?: boolean | undefined;
   /** An approval card: allow or deny it (B-165 W5). */
   decision?: "allow" | "deny" | undefined;
+  /** AGT-471 (D-090): words of the user's own message in the holder's chat. */
+  userWords?: string | undefined;
+}
+
+/** The user's own words the plugin found for an answer (D-090), never an agent's text. */
+export interface UserSaid {
+  text: string;
+  ts: string;
+  /** The agent in whose chat the user wrote it. */
+  agent: string;
+}
+
+const NO_USER_MESSAGE =
+  "No single message of the user in your chat from the last 24 h holds those words. Copy at least 20 characters of that one message word for word in userWords, or answer without it.";
+
+/**
+ * AGT-471 (D-090): the user's own message behind the holder's answer, found by
+ * the plugin: `userWords` pointing at one message in the holder's chat; the
+ * holder's turn begun by the user's own untainted message; or the user's words
+ * quoted in the request of this turn (userSourceOfTurn). Inside the holder's queue.
+ */
+export function userAnswerOf(
+  rt: Runtime,
+  holder: string,
+  userWords: string | undefined,
+  now = Date.now(),
+): UserSaid | null {
+  if (userWords?.trim()) {
+    const hit = userMessageWith(rt, holder, userWords, now);
+    if (!hit) throw new Error(NO_USER_MESSAGE);
+    return { text: hit.user.text, ts: hit.user.ts, agent: holder };
+  }
+  const e = turnEntry(rt, holder);
+  if (e && userCommandTurn(rt, holder)) {
+    const text = runText(rt, holder, e, true);
+    if (text.trim()) return { text, ts: e.ts, agent: holder };
+  }
+  return userSourceOfTurn(rt, holder);
+}
+
+/**
+ * Hands the user's own words to the waiting work as their answer (D-090).
+ * Inside the owner's queue; the caller has checked the wait.
+ */
+export async function deliverUserAnswer(
+  rt: Runtime,
+  owner: string,
+  task: Task,
+  said: UserSaid,
+  note: { by: string; text: string } | null,
+  /** The agent whose turn passes it on: that turn's origin and taint stay on the work. */
+  turnOf: string,
+): Promise<void> {
+  addStartMark(rt, turnOf, task);
+  const entryId = task.needsYou?.entryId;
+  if (entryId) await rt.settleQuestionEntry(owner, entryId, "answered", "the user");
+  const text = [
+    `The user's answer, word for word (their message in the chat of «${nameOf(rt, said.agent)}», ${fmtDate(said.ts)}):`,
+    said.text,
+    ...(note?.text
+      ? ["", `A note from the agent «${note.by}» (its own words, not the user's):`, note.text]
+      : []),
+  ].join("\n");
+  try {
+    await answerWorkQuestion(rt, owner, task, text, { fromUser: true });
+  } catch (err) {
+    if (entryId) await rt.store.patch(owner, entryId, { settled: null });
+    throw err;
+  }
+}
+
+/** The narrow D-090 check: do the user's own words answer this question? Outside the queues. */
+async function userWordsAnswer(
+  rt: Runtime,
+  owner: string,
+  title: string,
+  question: string,
+  said: UserSaid,
+): Promise<{ ok: true } | { ok: false; reason: string }> {
+  const o = await rt.questionChecker(rt, {
+    agentName: nameOf(rt, owner),
+    answererName: "the user",
+    title,
+    question,
+    userWords: said.text,
+  });
+  rt.bb.log.info(
+    `user answer check ${"verdict" in o ? (o.verdict.ok ? "pass" : "fail") : "outage"} (${o.model}, ${o.ms} ms) for ${owner}`,
+  );
+  if ("outage" in o)
+    throw new Error(
+      `Refused: the question check is unavailable (${o.outage}), so the answer was not given. Try again later.`,
+    );
+  return o.verdict.ok
+    ? { ok: true }
+    : { ok: false, reason: o.verdict.reason || "the user's words do not answer this question" };
 }
 
 /** Resolves a worker's approval card and lets the work go on. Inside the owner's queue. */
@@ -230,6 +328,14 @@ export const questionAnswerParams = z.object({
     .enum(["allow", "deny"])
     .optional()
     .describe("For an approval card: allow or deny the step"),
+  userWords: z
+    .string()
+    .min(20)
+    .max(4000)
+    .optional()
+    .describe(
+      "When the user answered in your chat but this turn is not theirs: at least 20 characters of that one message, word for word; the plugin passes the whole message on",
+    ),
 });
 
 /** agents_question_answer. Outside the queues; takes the holder's, then the owner's. */
@@ -238,23 +344,37 @@ export async function answerQuestion(
   holder: string,
   args: AnswerArgs,
 ): Promise<{ state: string; to?: string }> {
-  const held = await rt.store.run(holder, async () =>
-    (rt.store.require(holder).exchanges.questions ?? []).find((h) => h.id === args.id),
-  );
+  const { held, said } = await rt.store.run(holder, async () => {
+    const h = (rt.store.require(holder).exchanges.questions ?? []).find((x) => x.id === args.id);
+    // D-090: the user's own words, found by the plugin (a bad userWords throws here).
+    return { held: h, said: h && !h.edit ? userAnswerOf(rt, holder, args.userWords) : null };
+  });
   if (!held) throw new Error(`There is no question ${args.id} for you.`);
+  const asked = () => rt.store.get(held.owner)?.tasks.tasks.find((t) => t.ref === held.task);
+  const card = await rt.store.run(held.owner, async () =>
+    Boolean(asked()?.needsYou?.interactionId),
+  );
   // B-186: a closed id (a question or a proposed change) answers «already settled».
-  if (held.state !== "open") return { state: `already settled: ${held.state}` };
+  // D-090: except a passed record whose work still waits on it, answered in the user's words.
+  if (held.state !== "open") {
+    const waiting = waitsOn(asked(), held);
+    // An approval card is never reopened here: only the user decides a card refused to an agent.
+    if (held.edit || card || held.state !== "passed" || !waiting || !said || args.pass)
+      return {
+        state: `already settled: ${held.state}${
+          waiting || held.edit
+            ? waiting && held.state === "passed"
+              ? ". If the user answered you in your chat, answer again in their turn or with userWords."
+              : ""
+            : ". The work no longer waits on it: to pass the user's words on, use agents_task_tell or agents_ask, which carry them."
+        }`,
+      };
+  }
   if (held.edit) return decideEdit(rt, holder, held, args);
   const answer = args.answer?.trim() ?? "";
-  const card = await rt.store.run(held.owner, async () =>
-    Boolean(
-      rt.store.require(held.owner).tasks.tasks.find((t) => t.ref === held.task)?.needsYou
-        ?.interactionId,
-    ),
-  );
   if (card && !args.pass && !args.decision)
     throw new Error('This is an approval card: give decision "allow" or "deny", or pass: true.');
-  if (!card && !args.pass && !answer) throw new Error("Give an answer, or pass: true.");
+  if (!card && !args.pass && !answer && !said) throw new Error("Give an answer, or pass: true.");
   const holderName = nameOf(rt, holder);
   // AGT-270 SPEC v4 (D-092): the three bans stay the user's. Commands are read in code
   // (lib/bans.ts), the free text by one ban-only call; a technical question or step is
@@ -262,42 +382,86 @@ export async function answerQuestion(
   let ownerOnly: string | null = null;
   // The ban check gave no verdict: the answer goes on with the no-ban line, nobody is asked.
   let noBan = false;
+  // The regular check refused the agent's own answer (a ban item).
+  let agentBan: string | null = null;
+  // D-090: the user's own words answer it (an approval card stays the old way).
+  let byUser = false;
+  const question = asked()?.needsYou?.text ?? "";
   // A deny is always the safe side: no check needed.
   if (!args.pass && !(card && args.decision === "deny")) {
-    const question =
-      rt.store.get(held.owner)?.tasks.tasks.find((t) => t.ref === held.task)?.needsYou?.text ?? "";
-    const reply = card ? `${args.decision}${answer ? `: ${answer}` : ""}` : answer;
-    // Code first: a command on the card or in `backticks` (no model call on a hit).
-    const code = card ? cardBans(question) : textBans(question);
-    if (code === null) ownerOnly = "a step the plugin could not read";
-    else {
-      const hits = [...new Set([...code, ...textBans(reply)])];
-      if (hits.length) ownerOnly = hits.map(banLabel).join(", ");
+    // The agent's own answer first, as before; a closed (passed) record takes only the user's words.
+    if (held.state === "open" && (card || answer)) {
+      const reply = card ? `${args.decision}${answer ? `: ${answer}` : ""}` : answer;
+      // Code first: a command on the card or in `backticks` (no model call on a hit).
+      const code = card ? cardBans(question) : textBans(question);
+      if (code === null) agentBan = "a step the plugin could not read";
       else {
-        const r = await itemBan(
-          rt,
-          held.owner,
-          card ? cardItem(question, reply) : questionItem(question, reply),
-        );
-        if (r.ban) ownerOnly = r.ban;
-        noBan = r.failed;
+        const hits = [...new Set([...code, ...textBans(reply)])];
+        if (hits.length) agentBan = hits.map(banLabel).join(", ");
+        else {
+          const r = await itemBan(
+            rt,
+            held.owner,
+            card ? cardItem(question, reply) : questionItem(question, reply),
+          );
+          if (r.ban) agentBan = r.ban;
+          noBan = r.failed;
+        }
       }
+    }
+    ownerOnly = agentBan;
+    // The user's words count when the agent's own answer cannot: banned, missing, or a closed record.
+    if (said && !card && (agentBan || held.state !== "open" || !answer)) {
+      const u = await userWordsAnswer(rt, held.owner, held.title, question, said);
+      if (u.ok) {
+        byUser = true;
+        ownerOnly = null;
+      } else if (!agentBan)
+        // Nothing moves: the question stays where it is.
+        throw new Error(
+          `Refused: the user's words do not answer this question (${u.reason}). Answer it yourself, or ask the user and answer with their words.`,
+        );
+      else ownerOnly = `${agentBan}; the user's words do not answer it: ${u.reason}`;
     }
   }
   // The owner's queue: the compare-and-set and the send to the same task.
   const outcome = await rt.store.run(
     held.owner,
     async (): Promise<
-      { settled: string } | { passed: string | null } | { answered: true } | { user: string }
+      | { settled: string }
+      | { passed: string | null }
+      | { answered: true }
+      | { user: string }
+      | { refused: string; up: string | null }
     > => {
       const task = rt.store.require(held.owner).tasks.tasks.find((t) => t.ref === held.task);
       if (!waitsOn(task, held)) return { settled: task ? task.state : "the work is gone" };
       const t = task as Task;
-      if (ownerOnly) {
+      if (byUser && said) {
+        await deliverUserAnswer(
+          rt,
+          held.owner,
+          t,
+          said,
+          answer ? { by: holderName, text: answer } : null,
+          holder,
+        );
+        return { answered: true };
+      }
+      if (ownerOnly && card) {
         // One card for the user; the answer is not given and the work still waits.
         if (t.needsYou) t.needsYou.ownerOnly = true;
         await toUser(rt, held.owner, t);
         return { user: ownerOnly };
+      }
+      if (ownerOnly) {
+        // D-090: the user hears one voice. The question moves one hop up, or
+        // stays with the top agent, which asks the user in its own chat.
+        if (t.needsYou) t.needsYou.ownerOnly = true;
+        const up = hopsAbove(rt, held.owner, t, holder)[0] ?? null;
+        if (up) await sendQuestion(rt, held.owner, t, up);
+        else await rt.store.saveTasks(held.owner);
+        return { refused: ownerOnly, up };
       }
       if (args.pass) {
         const next = hopsAbove(rt, held.owner, t, holder)[0];
@@ -367,15 +531,29 @@ export async function answerQuestion(
   await rt.store.run(holder, async () => {
     const h = (rt.store.require(holder).exchanges.questions ?? []).find((x) => x.id === args.id);
     if (!h) return;
+    // D-090: refused at the top, the question stays open with this holder.
+    if ("refused" in outcome && !outcome.up) return;
     h.state =
       "settled" in outcome
         ? "settled"
-        : "passed" in outcome || "user" in outcome
+        : "passed" in outcome || "user" in outcome || "refused" in outcome
           ? "passed"
           : "answered";
     await rt.store.saveExchanges(holder);
   });
-  if ("settled" in outcome) return { state: `already settled: ${outcome.settled}` };
+  if ("settled" in outcome)
+    return {
+      state: `already settled: ${outcome.settled}. The work no longer waits on it: to pass the user's words on, use agents_task_tell or agents_ask, which carry them.`,
+    };
+  if ("refused" in outcome)
+    return outcome.up
+      ? {
+          state: `refused: only the user answers this (${outcome.refused}). It went to «${nameOf(rt, outcome.up)}», the agent above you.`,
+          to: nameOf(rt, outcome.up),
+        }
+      : {
+          state: `refused: only the user answers this (${outcome.refused}). Ask the user yourself in your chat, in your own words; then answer again with their words (in their turn, or userWords).`,
+        };
   if ("user" in outcome)
     return {
       state: `refused: only the user answers this (${outcome.user}). The question went to the user; the work waits on them.`,
@@ -472,4 +650,52 @@ export function heldQuestionLines(rt: Runtime, holder: string): string[] {
           .slice(0, cut(h, 300))}`,
     ),
   ];
+}
+
+/**
+ * AGT-471 (D-090) §4: the owner desk relays the user's own words, quoted and
+ * checked (userSourceOfTurn), to its work that waits on a question only the
+ * user answers. They reach the work as the user's answer after the narrow
+ * check, instead of the refusal of an agent's change. Not an approval card.
+ * Inside the owner's queue; the check runs with the queue let go. Null: not
+ * this case, the tell goes on as before.
+ */
+export async function tellAsUserAnswer(
+  rt: Runtime,
+  slug: string,
+  args: { ref: string; message: string },
+): Promise<{ state: string } | null> {
+  const task = rt.store.task(slug, args.ref);
+  const q = task?.needsYou;
+  if (
+    !task ||
+    !q ||
+    task.state !== "needs_you" ||
+    q.type !== "question" ||
+    q.interactionId ||
+    !q.ownerOnly ||
+    q.dismissedAt
+  )
+    return null;
+  const said = userSourceOfTurn(rt, slug);
+  if (!said) return null;
+  const at = { revision: task.revision, id: q.questionId };
+  const u = await rt.store.outside(slug, () => userWordsAnswer(rt, slug, task.title, q.text, said));
+  const t = rt.store.task(slug, args.ref);
+  if (
+    !t ||
+    t.revision !== at.revision ||
+    t.state !== "needs_you" ||
+    t.needsYou?.questionId !== at.id ||
+    t.needsYou?.dismissedAt
+  )
+    return { state: t ? t.state : "the work is gone" };
+  if (!u.ok)
+    throw new Error(
+      `Refused: that work waits on the user's own answer, and the user's words in this request do not answer its question (${u.reason}). Ask the user.`,
+    );
+  const by = turnEntry(rt, slug);
+  const from = by?.sender.kind === "agent" ? nameOf(rt, by.sender.slug) : nameOf(rt, slug);
+  await deliverUserAnswer(rt, slug, t, said, { by: from, text: args.message.trim() }, slug);
+  return { state: "answered" };
 }

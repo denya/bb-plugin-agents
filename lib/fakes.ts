@@ -126,6 +126,8 @@ export async function fakeRuntime(
   const rt = new Runtime(bb, store, roles, { ...testSettings });
   // The send check passes unless a test says otherwise.
   rt.verifier = async () => ({ verdict: { ok: true }, model: "fake/check", ms: 0 });
+  // The user's own words answer a question unless a test says otherwise (AGT-471).
+  rt.questionChecker = async () => ({ verdict: { ok: true }, model: "fake/check", ms: 0 });
   // The ban check stands in for the model with a plain reading (AGT-270 SPEC v4);
   // tests that count calls or need another verdict use fakeBanCheck.
   rt.banChecker = async (_rt, items) => ({
