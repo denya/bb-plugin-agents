@@ -823,6 +823,12 @@ export async function addRoutine(
     throw new Error(
       "Threads a routine may write into are set only in the chat, in the user's own message.",
     );
+  // AGT-445: case threads (up to 1000 visible BB threads per probe event) are turned on
+  // only in the user's own chat message, as the send list; an import never carries them.
+  if (args.caseThreads)
+    throw new Error(
+      "Case threads cannot be turned on from the command line. Add the routine without them, then ask the agent in the chat.",
+    );
   if (args.probe)
     throw new Error(
       "A probe cannot be added from the command line. Add the routine without it, then ask the agent in the chat to watch the chats.",
@@ -2646,6 +2652,7 @@ export function routineRows(rt: Runtime, slug: string, now = Date.now()) {
         .length,
       timezone: tz,
       ...(r.threadSendTargets?.length ? { threadSendTargets: r.threadSendTargets } : {}),
+      ...(r.action.caseThreads ? { caseThreads: true } : {}),
     };
   });
 }

@@ -27,7 +27,7 @@ import {
 } from "./routines.ts";
 import { parseRoutinesFile } from "./routines-file.ts";
 import { importItems, importRoutines } from "./routines-import.ts";
-import { panelRoutineDo } from "./routines-view.ts";
+import { panelRoutineDo, routinesView } from "./routines-view.ts";
 import type { Runtime } from "./runtime.ts";
 import type { Routine, Task, UserEntry } from "./types.ts";
 
@@ -265,6 +265,22 @@ describe("importRoutines", () => {
       NOW,
     );
     expect(other[0]?.state).toBe("error");
+    // AGT-445: an import never turns case threads on; a routine with them shows it.
+    const cases = await importRoutines(
+      rt,
+      importItems(JSON.stringify({ ...daily, title: "Cases", caseThreads: true })),
+      resolve,
+      "s",
+      NOW,
+    );
+    expect(cases[0]?.state).toBe("error");
+    expect(rt.store.require("s").routines.routines).toHaveLength(1);
+    const saved = rt.store.require("s").routines.routines[0] as Routine;
+    expect(routineRows(rt, "s", NOW)[0]).not.toHaveProperty("caseThreads");
+    expect((await routinesView(rt, "s", NOW)).routines[0]?.caseThreads).toBe(false);
+    saved.action.caseThreads = true;
+    expect(routineRows(rt, "s", NOW)[0]?.caseThreads).toBe(true);
+    expect((await routinesView(rt, "s", NOW)).routines[0]?.caseThreads).toBe(true);
   });
 });
 

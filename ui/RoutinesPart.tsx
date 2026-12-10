@@ -323,6 +323,7 @@ export function RoutineRow({ slug, r, zone }: { slug: string; r: View; zone: str
           ) : r.probe ? (
             <p className="break-words text-xs text-muted-foreground">{r.probe}</p>
           ) : null}
+          {r.caseThreads ? <CaseThreadsLine /> : null}
         </div>
         <span className={`mt-0.5 inline-flex shrink-0 items-center gap-1.5 text-xs ${look.text}`}>
           <span className={`size-2 rounded-full ${look.dot}`} aria-hidden />
@@ -702,5 +703,14 @@ export function PendingRoutines({ slug }: { slug?: string } = {}) {
         </ul>
       ) : null}
     </section>
+  );
+}
+
+/** AGT-445: a routine that opens a visible BB thread per case says so before Turn on. */
+export function CaseThreadsLine() {
+  return (
+    <p className="break-words text-xs text-warning-text">
+      Opens a new BB thread for each case it finds
+    </p>
   );
 }
