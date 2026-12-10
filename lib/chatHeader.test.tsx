@@ -39,7 +39,7 @@ test("5-7: the worker on hover of the whole line; tone colours that compile", ()
   const h = html({ details: ["Worker: Opus 5.5", "matter: X"] });
   expect(h).toMatch(/^<div data-agents-header="" title="Worker: Opus 5.5 · matter: X"/);
   expect(h).not.toContain(">Worker: Opus 5.5<");
-  expect(html()).toContain("text-ring");
+  expect(html()).toContain("text-(--timeline-accent)");
   expect(html({ tone: "desk" })).toContain("font-medium text-muted-foreground");
   expect(html({ tone: "warning" })).toContain("text-warning-text");
   expect(html({ suffix: "· failed", failed: true })).toContain("text-destructive-text");

@@ -10,10 +10,12 @@ import { timeLabel } from "./format.ts";
 
 /**
  * Title colours. `text-brand` compiles to nothing in the plugin's Tailwind
- * pass, so work titles take `text-ring` (BB's accent; readable in both themes).
+ * pass. `text-ring` is the theme's --primary: blue in some themes but grey in
+ * BB's default one (82% in dark, next to the 78% grey of «Front desk»), so work
+ * titles take BB's own timeline blue (--timeline-accent, light and dark).
  */
 export const HEADER_TONE = {
-  work: "text-ring",
+  work: "text-(--timeline-accent)",
   desk: "text-muted-foreground",
   peer: "text-foreground/80",
   warning: "text-warning-text",
