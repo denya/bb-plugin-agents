@@ -1,7 +1,8 @@
 import { decisionApi } from "../lib/probe-queue.ts";
 // The agent's Routines part: what each routine
-// does and when, its last run, and pause/resume, Run now and delete. Creating
-// and changing schedules stays in the chat with the agent.
+// does and when, its last run, and pause/resume, Run now, Edit and delete.
+// AGT-492: name, schedule and task are changed with Edit in the row (or in the
+// chat); creating a routine stays in the chat with the agent.
 
 import {
   experimental_useAppPanel as useAppPanel,
@@ -11,6 +12,18 @@ import {
 import { createContext, useContext, useEffect, useRef, useState } from "react";
 import { Icon } from "@/components/ui/icon";
 import { rpcContract } from "../contract.ts";
+import { cronWords } from "../lib/cronWords.ts";
+import {
+  BRIEF_MAX,
+  type ClockKind,
+  type EditField,
+  type EditForm,
+  editPatch,
+  formFrom,
+  isClock,
+  patchEmpty,
+  switchKind,
+} from "../lib/routineEditForm.ts";
 import type { RoutineRunView as RunView, RoutineView as View } from "../lib/routines-view.ts";
 import { isNarrow, requestScroll } from "./panelState.ts";
 import { errorText } from "./shared.ts";
@@ -270,6 +283,7 @@ export function RoutineRow({ slug, r, zone }: { slug: string; r: View; zone: str
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState(false);
   const [history, setHistory] = useState(false);
+  const [editing, setEditing] = useState(false);
   // A new routine shows what it does: turning it on is the user's approval.
   const [showBrief, setShowBrief] = useState(!r.approved);
   const [msg, setMsg] = useState<{ text: string; error: boolean } | null>(null);
@@ -363,7 +377,17 @@ export function RoutineRow({ slug, r, zone }: { slug: string; r: View; zone: str
             : `${r.runs24h} run${r.runs24h === 1 ? "" : "s"} in the last 24 h`}
         </p>
       </div>
-      {confirm ? (
+      {editing ? (
+        <RoutineEdit
+          slug={slug}
+          r={r}
+          zone={zone}
+          onDone={(text) => {
+            setEditing(false);
+            if (text) setMsg({ text, error: false });
+          }}
+        />
+      ) : confirm ? (
         <fieldset className="mt-2 rounded-lg border border-destructive/40 px-3 py-2">
           <legend className="sr-only">Confirm delete</legend>
           <p className="text-xs">
@@ -432,6 +456,20 @@ export function RoutineRow({ slug, r, zone }: { slug: string; r: View; zone: str
             <Icon name={showBrief ? "ChevronDown" : "ChevronRight"} className="size-3.5" />
             What it does
           </button>
+          <button
+            type="button"
+            disabled={busy}
+            className={action}
+            aria-label={`Edit ${r.title}`}
+            onClick={() => {
+              setMsg(null);
+              setConfirm(false);
+              setEditing(true);
+            }}
+          >
+            <Icon name="Edit" className="size-3.5" />
+            Edit
+          </button>
           {r.recent.length > 1 ? (
             <button
               type="button"
@@ -484,6 +522,277 @@ export function RoutineRow({ slug, r, zone }: { slug: string; r: View; zone: str
   );
 }
 
+// Inputs: full width, 16 px under a finger so iOS Safari does not zoom.
+const input =
+  "box-border w-full min-w-0 rounded-md border border-border bg-transparent px-2 py-1.5 font-sans text-sm text-foreground max-md:pointer-coarse:text-base";
+const fieldLabel = "block text-xs font-medium text-foreground";
+
+const KIND_WORDS: Record<ClockKind, string> = {
+  cron: "Cron",
+  interval: "Every N minutes",
+  once: "Once at",
+};
+
+function FieldError({ id, text }: { id: string; text: string | undefined }) {
+  return text ? (
+    <p id={id} className="mt-1 break-words text-xs text-destructive-text" role="alert">
+      {text}
+    </p>
+  ) : null;
+}
+
+/**
+ * AGT-492 (D-096): the Edit form of a routine row. Filled once from the row;
+ * a refresh of the row while it is open does not reset what was typed. Save
+ * sends only the changed fields; an untouched schedule is not sent.
+ */
+function RoutineEdit({
+  slug,
+  r,
+  zone,
+  onDone,
+}: {
+  slug: string;
+  r: View;
+  zone: string;
+  onDone: (text: string | null) => void;
+}) {
+  const rpc = useRpc<typeof rpcContract>();
+  const [start] = useState<EditForm>(() => formFrom({ ...r, zone }));
+  const [form, setForm] = useState<EditForm>(start);
+  const [tried, setTried] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [refusal, setRefusal] = useState<string | null>(null);
+  const top = useRef<HTMLFieldSetElement>(null);
+  useEffect(() => {
+    top.current?.scrollIntoView?.({ block: "nearest" });
+  }, []);
+  const { patch, errors } = editPatch(form, start, zone);
+  const empty = patchEmpty(patch);
+  const bad = Object.keys(errors).length > 0;
+  // A field's error shows once that field was changed, or after Save was pressed.
+  const touched: Record<EditField, boolean> = {
+    title: form.title !== start.title,
+    brief: form.brief !== start.brief,
+    cron: form.kind !== start.kind || form.cron !== start.cron,
+    every: form.kind !== start.kind || form.every !== start.every,
+    at: form.kind !== start.kind || form.at !== start.at,
+  };
+  const err = (f: EditField) => (tried || touched[f] ? errors[f] : undefined);
+  const set = (patchForm: Partial<EditForm>) => {
+    setRefusal(null);
+    setForm((f) => ({ ...f, ...patchForm }));
+  };
+  const save = async () => {
+    setTried(true);
+    if (bad || empty) return;
+    setBusy(true);
+    setRefusal(null);
+    try {
+      const out = await rpc.call("routines.save", { slug, id: r.id, ...patch });
+      if (!out.ok) setRefusal(out.text);
+      else
+        onDone(
+          out.next.length ? `Saved. Next: ${out.next.join(", ")} (${out.timezone}).` : "Saved.",
+        );
+    } catch (e) {
+      setRefusal(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const id = (f: string) => `rt-edit-${r.id}-${f}`;
+  const words = form.kind === "cron" && form.cron.trim() ? cronWords(form.cron) : null;
+  return (
+    <form
+      className="mt-2 min-w-0"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void save();
+      }}
+      onKeyDown={(e) => {
+        if (e.key === "Escape") {
+          e.stopPropagation();
+          onDone(null);
+        }
+      }}
+    >
+      <fieldset
+        ref={top}
+        className="min-w-0 space-y-3 rounded-lg border border-border px-3 py-2.5"
+        disabled={busy}
+      >
+        <legend className="sr-only">Edit routine</legend>
+        <div>
+          <label htmlFor={id("title")} className={fieldLabel}>
+            Name
+          </label>
+          <input
+            id={id("title")}
+            className={`${input} mt-1`}
+            value={form.title}
+            maxLength={120}
+            aria-invalid={!!err("title")}
+            aria-describedby={err("title") ? id("title-err") : undefined}
+            onChange={(e) => set({ title: e.target.value })}
+          />
+          <FieldError id={id("title-err")} text={err("title")} />
+        </div>
+        <div className="min-w-0">
+          <p className={fieldLabel}>Schedule</p>
+          {isClock(start.kind) ? (
+            <div className="mt-1 space-y-2">
+              <select
+                aria-label="Kind of schedule"
+                className={input}
+                value={form.kind}
+                onChange={(e) => {
+                  setRefusal(null);
+                  const k = e.target.value as ClockKind;
+                  setForm((f) =>
+                    k === start.kind
+                      ? { ...f, ...start, title: f.title, brief: f.brief }
+                      : switchKind(f, k, zone),
+                  );
+                }}
+              >
+                {(Object.keys(KIND_WORDS) as ClockKind[]).map((k) => (
+                  <option key={k} value={k}>
+                    {KIND_WORDS[k]}
+                  </option>
+                ))}
+              </select>
+              {form.kind === "cron" ? (
+                <>
+                  <div>
+                    <label htmlFor={id("cron")} className="block text-xs text-muted-foreground">
+                      Cron expression (minute hour day month weekday)
+                    </label>
+                    <input
+                      id={id("cron")}
+                      className={`${input} mt-1 font-mono`}
+                      value={form.cron}
+                      autoCapitalize="off"
+                      autoCorrect="off"
+                      spellCheck={false}
+                      placeholder="0 9 * * 1-5"
+                      aria-invalid={!!err("cron")}
+                      onChange={(e) => set({ cron: e.target.value })}
+                    />
+                    {form.cron.trim() ? (
+                      <p className="mt-1 break-words text-xs text-muted-foreground">
+                        {words ??
+                          "Not a schedule I can read in words; the server checks it on Save."}
+                      </p>
+                    ) : null}
+                    <FieldError id={id("cron-err")} text={err("cron")} />
+                  </div>
+                  <div>
+                    <label htmlFor={id("tz")} className="block text-xs text-muted-foreground">
+                      Time zone
+                    </label>
+                    <input
+                      id={id("tz")}
+                      className={`${input} mt-1`}
+                      value={form.timezone}
+                      autoCapitalize="off"
+                      autoCorrect="off"
+                      spellCheck={false}
+                      onChange={(e) => set({ timezone: e.target.value })}
+                    />
+                  </div>
+                </>
+              ) : form.kind === "interval" ? (
+                <div>
+                  <label htmlFor={id("every")} className="block text-xs text-muted-foreground">
+                    Minutes between runs (15 or more)
+                  </label>
+                  <input
+                    id={id("every")}
+                    type="number"
+                    inputMode="numeric"
+                    min={15}
+                    step={1}
+                    className={`${input} mt-1`}
+                    value={form.every}
+                    aria-invalid={!!err("every")}
+                    onChange={(e) => set({ every: e.target.value })}
+                  />
+                  <FieldError id={id("every-err")} text={err("every")} />
+                </div>
+              ) : (
+                <div>
+                  <label htmlFor={id("at")} className="block text-xs text-muted-foreground">
+                    Date and time ({zone})
+                  </label>
+                  <input
+                    id={id("at")}
+                    type="datetime-local"
+                    className={`${input} mt-1`}
+                    value={form.at}
+                    aria-invalid={!!err("at")}
+                    onChange={(e) => set({ at: e.target.value })}
+                  />
+                  <FieldError id={id("at-err")} text={err("at")} />
+                </div>
+              )}
+            </div>
+          ) : (
+            <p className="mt-1 break-words text-xs text-muted-foreground">
+              {r.schedule.type === "thread"
+                ? `Runs when the thread «${r.schedule.thread}» fails. Change this in the chat.`
+                : "Runs when fired from the command line."}
+            </p>
+          )}
+        </div>
+        <div>
+          <label htmlFor={id("brief")} className={fieldLabel}>
+            Task
+          </label>
+          <textarea
+            id={id("brief")}
+            rows={8}
+            className={`${input} mt-1 max-h-[60vh] resize-y overflow-auto whitespace-pre-wrap`}
+            value={form.brief}
+            aria-invalid={!!err("brief")}
+            aria-describedby={id("brief-count")}
+            onChange={(e) => set({ brief: e.target.value })}
+          />
+          <p
+            id={id("brief-count")}
+            className={`mt-0.5 text-right text-xs ${form.brief.trim().length > BRIEF_MAX ? "text-destructive-text" : "text-muted-foreground"}`}
+          >
+            {form.brief.trim().length} / {BRIEF_MAX}
+          </p>
+          <FieldError id={id("brief-err")} text={err("brief")} />
+          {r.running ? (
+            <p className="mt-1 break-words text-xs text-muted-foreground">
+              A run is going now; it finishes with the old text. The next run uses the new one.
+            </p>
+          ) : null}
+        </div>
+        {refusal ? (
+          <p className="break-words text-xs text-destructive-text" role="alert">
+            {refusal}
+          </p>
+        ) : null}
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="submit"
+            disabled={busy || empty || (tried && bad)}
+            className="inline-flex h-8 items-center gap-1.5 rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground disabled:opacity-50 max-md:pointer-coarse:h-10 max-md:pointer-coarse:px-4 max-md:pointer-coarse:text-sm"
+          >
+            {busy ? "Saving…" : "Save"}
+          </button>
+          <button type="button" className={action} onClick={() => onDone(null)}>
+            Cancel
+          </button>
+        </div>
+      </fieldset>
+    </form>
+  );
+}
+
 export function RoutinesPart({ slug, name }: { slug: string; name: string }) {
   const q = useRpcQuery({ contract: rpcContract, method: "routines.list", input: { slug } });
   const others = useRpcQuery({ contract: rpcContract, method: "routines.others", input: { slug } });
@@ -527,7 +836,7 @@ export function RoutinesPart({ slug, name }: { slug: string; name: string }) {
       )}
       {data?.routines.length ? (
         <p className="mt-2 text-xs text-muted-foreground/80">
-          To create a routine or change its schedule, ask {name} in the chat.
+          To create a routine, ask {name} in the chat.
         </p>
       ) : null}
       {o && o.others > 0 ? (

@@ -859,7 +859,7 @@ export async function addRoutine(
   });
 }
 
-type StoreResult =
+export type StoreResult =
   | SaveResult
   | { id: string; state: "paused"; label: string; timezone: string; next: string[] };
 
@@ -873,7 +873,9 @@ export interface ChangeSource {
     | "cli"
     | "delegated"
     | "apply"
-    | "other-agent";
+    | "other-agent"
+    /** AGT-492 (D-096): the user's own Save in the Routines panel. */
+    | "panel";
   /** The work whose wake saved it. */
   task?: string;
   /** The user's message as the plugin quotes it from the chat. */
@@ -970,7 +972,9 @@ async function storeRoutine(
       ? existing
       : undefined
     : file.routines.find((r) => unapproved(r) && r.title.toLowerCase() === wanted);
-  if (twin && live)
+  // AGT-492 (D-096): the user's own Edit in the panel may change a routine that is
+  // still off; it stays off and unapproved, and Turn on remains the approval.
+  if (twin && live && source?.via !== "panel")
     throw new Error(
       `«${twin.title}» was added from the command line and is off. The user turns it on in the Routines panel; that is their approval. Do not save it or a copy of it from the chat.`,
     );
@@ -2482,6 +2486,23 @@ export async function updateRoutine(
       paused: r.paused,
     };
   });
+}
+
+/**
+ * AGT-492 (D-096): Save in the Routines panel. The click is the user's own
+ * action, like Turn on: no consent proof, no second yes (`confirmed`), and a
+ * block or an outside scope change is lifted as by a save in the user's own
+ * message. Only title, brief and a clock schedule come from the panel; a
+ * left-out field keeps its saved value, a left-out `when` keeps the trigger and
+ * the next run. The caller holds the agent's queue.
+ */
+export async function storeFromPanel(
+  rt: Runtime,
+  slug: string,
+  args: { id: string; title?: string; brief?: string; when?: When; label?: string },
+  now: number,
+): Promise<StoreResult> {
+  return storeRoutine(rt, slug, { ...args, confirmed: true }, now, "chat", { via: "panel" });
 }
 
 export interface CliFireArgs {
