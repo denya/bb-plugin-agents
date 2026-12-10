@@ -23,12 +23,16 @@ async function setup() {
   const rows: EventRowLike[] = [];
   const made = await fakeRuntime({
     events: {
-      list: async (a: { afterSeq?: string; types?: string[] }) =>
-        rows.filter(
+      list: async (a: { afterSeq?: string; types?: string[]; order?: string }) => {
+        const out = rows.filter(
           (r) => r.seq > Number(a.afterSeq ?? 0) && (!a.types?.length || a.types.includes(r.type)),
-        ),
+        );
+        return a.order === "desc" ? out.reverse() : out;
+      },
     },
     storageLocation: async () => ({ storageRootPath: null }),
+    queuedMessages: { list: async () => [] },
+    send: async () => ({ delivery: "sent" }),
   });
   const { rt } = made;
   live.push(rt);
@@ -148,6 +152,10 @@ test("the reported case: interim turn held, then one result and one push for thr
   expect(w.task.state).toBe("running");
   expect(w.told()).toHaveLength(0);
   expect(w.task.eventCursor).toBe(0);
+  // The watchdog sees an idle thread with no result: a held turn is not nudged.
+  await w.rt.watchTasks("s", Date.now() + 5 * 60_000);
+  expect(w.task.attempts ?? []).toHaveLength(0);
+  expect(w.task.state).toBe("running");
 
   // bg1 ends: the provider wakes the thread (no request) and t2 runs.
   w.ev.bgEnd("bg1");

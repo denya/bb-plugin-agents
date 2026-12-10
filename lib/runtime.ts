@@ -165,6 +165,7 @@ import { Timers } from "./timers.ts";
 import { runOf } from "./turnRun.ts";
 import {
   BACKGROUND_EVENT_TYPES,
+  BACKGROUND_HOLD_MAX_MS,
   backgroundHold,
   cutResult,
   type EventRowLike,
@@ -2960,10 +2961,17 @@ export class Runtime {
         ) {
           bgRows ??= await this.listEvents(threadId, cursor, [...BACKGROUND_EVENT_TYPES], 20_000)
             .then((r) => r.filter((x) => x.type !== "item/started" || isBackgroundStart(x)))
-            .catch(() => []);
+            .catch((err) => {
+              this.bb.log.warn(`background events of ${threadId}: ${errMessage(err)}`);
+              return [];
+            });
           const later = outcomes.some((o) => o.seq > outcome.seq);
           const hold = backgroundHold(rows, bgRows, outcome, later, Date.now());
-          if (hold === "hold") break;
+          if (hold === "hold") {
+            if (!this.heldSince.has(task)) this.heldSince.set(task, Date.now());
+            break;
+          }
+          this.heldSince.delete(task);
           if (hold === "skip") {
             task.eventCursor = Math.max(task.eventCursor, outcome.seq);
             await this.store.saveTasks(slug);
@@ -3593,6 +3601,8 @@ export class Runtime {
 
   /** Tasks whose standing order runs again at once: their end keeps the browser (AGT-337). */
   private chainNow = new WeakSet<Task>();
+  /** AGT-501: work whose last turn is held for a background task, since when (ms). */
+  heldSince = new WeakMap<Task, number>();
   /** Browser tasks whose place was let go at their last turn's end (AGT-376), not yet paused. */
   private usedBrowser = new WeakSet<Task>();
   /** AGT-337: the last browser pause asked of the VM plugin, so tests can wait for it. */
@@ -5008,6 +5018,9 @@ export class Runtime {
           continue;
         }
       }
+      // AGT-501: a turn held for its background task is not idle work: no nudge.
+      const held = this.heldSince.get(task);
+      if (held !== undefined && now - held < BACKGROUND_HOLD_MAX_MS) continue;
       const d = diagnose({ task, thread, newestRowAt, now });
       if (!d) continue;
       if (d.w === "W1") {
