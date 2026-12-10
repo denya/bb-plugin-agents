@@ -2,10 +2,11 @@
 // only from the Routines panel, then enable/disable from the CLI too.
 
 import { describe, expect, test } from "bun:test";
-import { mkdtemp, realpath, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { defineCli } from "@get-bb/plugin-sdk";
+import { readCliFile } from "./briefFile.ts";
 import { moreCommands } from "./cliMore.ts";
 import { fakeRuntime, startTurn, testSettings } from "./fakes.ts";
 import { newClientKey } from "./ids.ts";
@@ -312,7 +313,7 @@ describe("AGT-449: routine update from the CLI", () => {
         signal: new AbortController().signal,
         ...(threadId ? { threadId } : {}),
       });
-    return { ...f, id: saved.id, run };
+    return { ...f, id: saved.id, run, cli };
   }
 
   test("the user's worker patches the brief and logs the quote; a routine run's thread and work from a wake are refused", async () => {
@@ -383,6 +384,41 @@ describe("AGT-449: routine update from the CLI", () => {
     const term = await w.run(["--brief-file", join(outside, "term.md")]);
     expect(term.exitCode, term.stdout ?? term.stderr).toBe(0);
     expect(brief()).toBe("From the terminal: run the weekly skill.");
+    // The agent's store (never a source) and `routine add --file` from the worker.
+    await writeFile(join(w.rt.store.root, "s", "spec.json"), JSON.stringify(daily));
+    sdk.environments = {
+      get: async () => ({ id: "env_ws", path: dirname(await realpath(w.rt.store.root)) }),
+    };
+    const store = await w.run(["--brief-file", join(w.rt.store.root, "s", "spec.json")], "thr_wk1");
+    expect(store.exitCode).not.toBe(0);
+    sdk.environments = { get: async () => ({ id: "env_ws", path: ws }) };
+    await writeFile(join(outside, "spec.json"), JSON.stringify(daily));
+    const add = await w.cli.run(["routine", "add", "s", "--file", join(outside, "spec.json")], {
+      signal: new AbortController().signal,
+      threadId: "thr_wk1",
+    });
+    expect(add.stdout ?? add.stderr ?? "").toContain("only a file in its workspace");
+    // The worker's thread storage and its own agent's access folder count; probing does not.
+    const home = await realpath(await mkdtemp(join(tmpdir(), "agt459-home-")));
+    const storage = join(home, ".bb", "thread-storage", "thr_wk1");
+    await mkdir(storage, { recursive: true });
+    await writeFile(join(storage, "b.md"), "from storage");
+    expect(await readCliFile(w.rt, "thr_wk1", join(storage, "b.md"), 100, { home })).toBe(
+      "from storage",
+    );
+    w.rt.store.require("s").agent.accessFolder = { environmentId: "env_a", path: outside };
+    expect(await readCliFile(w.rt, "thr_wk1", join(outside, "term.md"), 100, { home })).toContain(
+      "terminal",
+    );
+    w.rt.store.require("s").agent.accessFolder = null;
+    const probes = await Promise.all(
+      ["/nope", "/dev/zero", join(outside, "term.md")].map((p) =>
+        readCliFile(w.rt, "thr_wk1", p, 100, { home }).catch((e: Error) => e.message),
+      ),
+    );
+    expect(probes.map((m) => m.replace(/^Not read: \S+: /, ""))).toEqual(
+      Array(3).fill("from an agent's thread, only a file in its workspace or thread storage"),
+    );
   });
 
   test("--user-words from work begun in a wake, the terminal and an unapproved routine", async () => {

@@ -512,7 +512,6 @@ const day = (iso: string) => iso.slice(0, 10);
 async function readSpecs(
   rt: Runtime,
   threadId: string | undefined,
-  slug: string | null,
   o: { file?: string | undefined; spec?: string | undefined },
 ) {
   if (!!o.file === !!o.spec)
@@ -521,7 +520,7 @@ async function readSpecs(
     });
   // AGT-459: the same guard as --brief-file (folders, regular file, size cap).
   const text = o.file
-    ? await readCliFile(rt, threadId, slug, o.file, SPEC_FILE_MAX_BYTES)
+    ? await readCliFile(rt, threadId, o.file, SPEC_FILE_MAX_BYTES)
     : (o.spec as string);
   try {
     return importItems(text);
@@ -1386,7 +1385,7 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
         await refuseFromAgentWork(rt, ctx.threadId, "Routines", slug, options["user-words"]);
         const rows = await importRoutines(
           rt,
-          await readSpecs(rt, ctx.threadId, slug, options),
+          await readSpecs(rt, ctx.threadId, options),
           needAgent,
           slug,
         );
@@ -1449,7 +1448,7 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
         // AGT-459: from an agent's thread only its own folders; a regular file, at most 16 KB.
         const brief =
           file !== undefined
-            ? await readCliFile(rt, ctx.threadId, slug, file, BRIEF_FILE_MAX_BYTES)
+            ? await readCliFile(rt, ctx.threadId, file, BRIEF_FILE_MAX_BYTES)
             : options.brief;
         if (options.wake && options["no-wake"]) throw usage("--wake or --no-wake, not both.");
         if (options.computer && options["no-computer"])
@@ -1542,7 +1541,7 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
         await refuseFromAgentWork(rt, ctx.threadId, "Routines");
         const rows = await importRoutines(
           rt,
-          await readSpecs(rt, ctx.threadId, null, { file: positionals.file }),
+          await readSpecs(rt, ctx.threadId, { file: positionals.file }),
           needAgent,
           null,
         );
