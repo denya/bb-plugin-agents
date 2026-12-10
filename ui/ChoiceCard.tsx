@@ -106,7 +106,8 @@ export function ChoiceCard({
             <Button
               size="icon"
               variant="ghost"
-              className="size-8 shrink-0 text-muted-foreground [@media(pointer:coarse)]:size-11"
+              // Negative margins: the 32/44 px tap target does not make the head row taller.
+              className="-my-1.5 size-8 shrink-0 text-muted-foreground [@media(pointer:coarse)]:-my-3 [@media(pointer:coarse)]:size-11"
               aria-label={labels.dismiss}
               disabled={!open}
               onClick={() => void send("dismiss")}
