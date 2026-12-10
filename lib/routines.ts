@@ -201,10 +201,19 @@ export function routineWordsOfWake(
  * the user's word: one of the agent's own existing, approved routines, never
  * its send list, case threads, delegation or probe. Null when inside; else why not.
  */
-export function ownEditRefusal(r: Routine | undefined, args: Partial<SaveArgs>): string | null {
+export function ownEditRefusal(
+  r: Routine | undefined,
+  args: Partial<SaveArgs>,
+  opts: { terminal?: boolean } = {},
+): string | null {
   if (!r) return "no such routine of this agent";
   if (unapproved(r))
     return `«${r.title}» was never turned on; the user turns it on in the Routines panel`;
+  // AGT-460 (Security, high): a save lifts a block and re-signs the scope, so a
+  // blocked or outside-changed routine changes only on the user's own message
+  // in the chat or from their terminal, never from a wake or an agent's thread.
+  if (!opts.terminal && (r.paused === "blocked" || scopeHashOf(r) !== r.scopeHash))
+    return `«${r.title}» is blocked or was changed outside the chat; only the user unblocks it, in their own message or in the Routines panel`;
   if (args.delegate !== undefined) return "only the user changes what is left to you";
   if (args.probe !== undefined) return "a probe changes with agents_routine_probe";
   if (args.caseThreads !== undefined && args.caseThreads !== !!r.action.caseThreads)
@@ -916,6 +925,20 @@ async function storeRoutine(
   const file = record.routines;
   const existing = args.id ? file.routines.find((r) => r.id === args.id) : undefined;
   if (args.id && !existing) throw new Error("No such routine. Call agents_routines for the list.");
+  // AGT-460: the second guard. A wake, quoted words or an agent's thread on the CLI
+  // never lift a block or re-sign a scope changed outside the chat.
+  const agentSide =
+    source?.via === "wake" ||
+    source?.via === "user-words" ||
+    (via === "cli" && source !== undefined && source.via !== "cli");
+  if (
+    existing &&
+    agentSide &&
+    (existing.paused === "blocked" || scopeHashOf(existing) !== existing.scopeHash)
+  )
+    throw new Error(
+      `«${existing.title}» is blocked or was changed outside the chat; only the user unblocks it.`,
+    );
   const live = via !== "import";
   if (
     !existing &&
@@ -2408,6 +2431,8 @@ export async function updateRoutine(
   args: Omit<SaveArgs, "id" | "confirmed">,
   source: ChangeSource,
   now = Date.now(),
+  /** True only when the CLI ran outside every agent thread (the user's terminal). */
+  terminal = false,
 ): Promise<{
   id: string;
   title: string;
@@ -2420,7 +2445,7 @@ export async function updateRoutine(
   return rt.store.run(slug, async () => {
     const r = findRoutine(rt, slug, ref);
     if (typeof r === "string") throw new Error(r);
-    const why = ownEditRefusal(r, args);
+    const why = ownEditRefusal(r, args, { terminal });
     if (why) throw new Error(`Not changed: ${why}.`);
     const out = await storeRoutine(rt, slug, { ...args, id: r.id }, now, "cli", source);
     if (!("id" in out))

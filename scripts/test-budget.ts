@@ -25,7 +25,9 @@ import { testPlan } from "./test-area.ts";
 // One more: a beta that would drop an installed change is refused (AGT-438).
 // AGT-458: five cover the gate's security step and the public-repo audit attestation.
 // AGT-459: one covers the --brief-file folder, type and size guard.
-const TEST_CEILING = 1660;
+// AGT-459: one covers the --brief-file folder, type and size guard; AGT-460 one
+// covers a blocked or outside-changed routine, which only the user unblocks.
+const TEST_CEILING = 1661;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

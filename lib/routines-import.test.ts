@@ -16,6 +16,7 @@ import {
   allRunsLimit,
   cliToggle,
   fireRoutine,
+  ownEditRefusal,
   RoutineCliError,
   routineDo,
   routineRows,
@@ -28,7 +29,7 @@ import { parseRoutinesFile } from "./routines-file.ts";
 import { importItems, importRoutines } from "./routines-import.ts";
 import { panelRoutineDo } from "./routines-view.ts";
 import type { Runtime } from "./runtime.ts";
-import type { Task, UserEntry } from "./types.ts";
+import type { Routine, Task, UserEntry } from "./types.ts";
 
 const NOW = Date.parse("2026-11-29T12:00:00Z");
 
@@ -419,6 +420,33 @@ describe("AGT-449: routine update from the CLI", () => {
     expect(probes.map((m) => m.replace(/^Not read: \S+: /, ""))).toEqual(
       Array(3).fill("from an agent's thread, only a file in its workspace or thread storage"),
     );
+  });
+
+  test("AGT-460: a worker or a wake never lifts a block or re-signs a scope changed outside the chat", async () => {
+    const w = await world("user");
+    const r = () => w.rt.store.require("s").routines.routines[0] as Routine;
+    // routines.json edited by hand: a send list added, the scope hash left as it was.
+    r().threadSendTargets = [{ threadId: "thr_other", label: "Other" }] as never;
+    r().paused = "blocked";
+    const hash = r().scopeHash;
+    const worker = await w.run(["--title", "Renamed"], "thr_wk1");
+    expect(worker.exitCode).not.toBe(0);
+    expect(worker.stdout ?? worker.stderr ?? "").toContain("only the user unblocks it");
+    expect([r().paused, r().scopeHash, r().title]).toEqual(["blocked", hash, daily.title]);
+    // Tampered but not yet blocked by a sweep: the same.
+    r().paused = null;
+    expect((await w.run(["--brief", BRIEF], "thr_wk1")).exitCode).not.toBe(0);
+    expect(ownEditRefusal(r(), { brief: BRIEF })).toContain("changed outside the chat");
+    await expect(
+      updateRoutine(w.rt, "s", r().id, { brief: BRIEF }, { via: "wake", task: "t_upd001" }, NOW),
+    ).rejects.toThrow(/only the user unblocks it/);
+    expect(r().scopeHash).toBe(hash);
+    // The user's terminal may: it re-signs and lifts the block.
+    r().paused = "blocked";
+    const term = await w.run(["--title", "Renamed"]);
+    expect(term.exitCode, term.stdout ?? term.stderr).toBe(0);
+    expect(r().paused).toBeNull();
+    expect(r().scopeHash).not.toBe(hash);
   });
 
   test("--user-words from work begun in a wake, the terminal and an unapproved routine", async () => {

@@ -1481,17 +1481,25 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
         const args = checked.data as unknown as Parameters<typeof updateRoutine>[3];
         let r: Awaited<ReturnType<typeof updateRoutine>>;
         try {
-          r = await updateRoutine(rt, slug, positionals.routine, args, {
-            via:
-              approval && approval.path !== "self"
-                ? approval.path === "turn"
-                  ? "user-turn"
-                  : approval.path === "words"
-                    ? "user-words"
-                    : "relay"
-                : "cli",
-            user: approval?.user ? { text: approval.user.text, ts: approval.user.ts } : null,
-          });
+          r = await updateRoutine(
+            rt,
+            slug,
+            positionals.routine,
+            args,
+            {
+              via:
+                approval && approval.path !== "self"
+                  ? approval.path === "turn"
+                    ? "user-turn"
+                    : approval.path === "words"
+                      ? "user-words"
+                      : "relay"
+                  : "cli",
+              user: approval?.user ? { text: approval.user.text, ts: approval.user.ts } : null,
+            },
+            undefined,
+            !(ctx.threadId && pluginThread(rt, ctx.threadId)),
+          );
         } catch (err) {
           throw new PluginCliError((err as Error).message, { code: "usage" });
         }
