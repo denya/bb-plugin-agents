@@ -960,6 +960,63 @@ describe("browser matter", () => {
     expect(w.calls.map((c) => c.method)).not.toContain("owner_prebind");
   });
 
+  test("AGT-376 (1): a use without the browser while the turn runs keeps the place until the turn ends", async () => {
+    const w = await vmWorld(true);
+    const task = await finishedMatter(w, true);
+    Object.assign(task, { state: "running", finishedAt: undefined });
+    await startTask(w.rt, "s", vmStart("Write the summary"));
+    expect(task.threadId).toBe("thr_w1");
+    expect(task.computer).toEqual({ place: "agent-s" });
+    expect(task.dropBrowserAfterTurn).toBe(true);
+    const onOutcome = (
+      w.rt as unknown as {
+        onWorkerOutcome: (s: string, t: Task, o: unknown) => Promise<void>;
+      }
+    ).onWorkerOutcome.bind(w.rt);
+    await onOutcome("s", task, {
+      turnId: "u1",
+      status: "completed",
+      text: "Done.",
+      error: null,
+      seq: 9,
+    });
+    expect(task.computer).toBeUndefined();
+    expect(task.dropBrowserAfterTurn).toBeUndefined();
+  });
+
+  test("AGT-376 (2): a note held for the old thread is not sent into the successor's", async () => {
+    const { deliverHeld, dropHeldElsewhere } = await import("./tasks.ts");
+    const w = await vmWorld(true);
+    const task = await finishedMatter(w, false);
+    const at = new Date().toISOString();
+    const held = (threadId: string) => ({
+      text: "Use the March numbers.",
+      files: [
+        { type: "localFile" as const, path: "/tmp/march.csv", sourceProjectId: "proj_personal" },
+      ],
+      from: null,
+      at,
+      target: { threadId, revision: task.revision },
+    });
+    task.pendingTell = held("thr_w1") as never;
+    expect(await dropHeldElsewhere(w.rt, "s", task)).toBe(false);
+    expect(task.pendingTell).not.toBeNull();
+    task.pendingTell = held("thr_old") as never;
+    w.sends.length = 0;
+    expect(await deliverHeld(w.rt, "s", task)).toBe(true);
+    expect(task.pendingTell).toBeNull();
+    expect(w.sends).toHaveLength(0);
+    const rows = w.rt.store
+      .view("s")
+      .filter(
+        (e) =>
+          e.kind === "notice" &&
+          (e as { text: string }).text.includes("was not sent (the work moved to a new thread"),
+      );
+    expect(rows).toHaveLength(1);
+    expect((rows[0] as { text: string }).text).toContain("Use the March numbers.");
+  });
+
   test("AGT-330 D: tell with computer binds idle worker thread; repeat tell avoids rebind", async () => {
     const w = await vmWorld(true);
     const task = await finishedMatter(w, false);

@@ -38,7 +38,7 @@ import { testPlan } from "./test-area.ts";
 // the user's DECISION) and the release that names cards it did not move.
 // AGT-441: five cover the Reply target check of tell, start and thread send and a
 // step card's reply; AGT-442 three cover Done closing a step, the case's thread and its nameless-reply gap.
-const TEST_CEILING = 1692;
+const TEST_CEILING = 1696;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

@@ -799,7 +799,11 @@ export async function startTask(
       const dropBrowser = !review && !args.computer && !!known.computer;
       const hadComputer = known.computer;
       // Dropped before the tell, so another task's browser does not refuse this use.
-      if (dropBrowser) delete known.computer;
+      // AGT-376 (1): a worker whose turn still runs keeps the place until that
+      // turn ends, so no other work takes its tab from under it.
+      const dropLater = dropBrowser && isLive(known);
+      if (dropLater) known.dropBrowserAfterTurn = true;
+      else if (dropBrowser) delete known.computer;
       let out: { state: string; note?: string };
       try {
         out = await tellTask(rt, slug, {
@@ -829,6 +833,7 @@ export async function startTask(
         });
       } catch (err) {
         if (dropBrowser && hadComputer) known.computer = hadComputer;
+        if (dropLater) delete known.dropBrowserAfterTurn;
         if (!(err instanceof CompactFailed)) throw err;
         await rt.store.appendLog(
           slug,
@@ -1017,8 +1022,10 @@ export async function startTask(
       same(t.brief) === same(task.brief),
   );
   if (twin) return { ref: twin.ref, state: "queued" };
+  // AGT-376 (3): the user's own message is never turned away by the queue's length.
   if (
     !task.routine &&
+    !userTurn(rt, slug) &&
     record.tasks.tasks.filter((t) => t.state === "queued" && !t.routine).length >= MAX_QUEUED
   )
     throw new Error(
@@ -1717,7 +1724,8 @@ async function tellTaskInner(
     await continuationNotice(rt, slug, task, why);
     return { state: task.state, note: `The follow-up is saved and waiting: ${why}.` };
   }
-  // A follow-up held earlier goes first, in the same send.
+  // A follow-up held earlier goes first, in the same send (not one meant for another thread).
+  await dropHeldElsewhere(rt, slug, task);
   const held = task.pendingTell ?? null;
   const heldCompact = held?.compactFirst;
   ({ text, files } = withHeld(task, text, files));
@@ -1843,7 +1851,29 @@ function holdTell(rt: Runtime, slug: string, task: Task, text: string, files: He
     files: [...(prev?.files ?? []), ...files],
     from,
     at: new Date().toISOString(),
+    target: prev?.target ?? { threadId: task.threadId ?? null, revision: task.revision },
   };
+}
+
+/**
+ * AGT-376 (2): a held message written for a thread the work has since left
+ * (a successor on another provider or folder) is not sent into the new one:
+ * it is dropped with a visible "not sent" line that keeps its text; its files
+ * go nowhere. True when it was dropped.
+ */
+export async function dropHeldElsewhere(rt: Runtime, slug: string, task: Task): Promise<boolean> {
+  const p = task.pendingTell;
+  const was = p?.target?.threadId;
+  if (!p || !was || was === task.threadId) return false;
+  task.pendingTell = null;
+  await rt.store.saveTasks(slug);
+  await rt.append(slug, {
+    kind: "notice",
+    level: "info",
+    text: `A held follow-up to «${task.title}» was not sent (the work moved to a new thread; it was written for the old one).${p.ownerContinuation ? "" : ` ${p.text.slice(0, 300)}`}`,
+    eventKey: `held-lost:${task.ref}:${p.at}`,
+  });
+  return true;
 }
 
 async function continuationNotice(rt: Runtime, slug: string, task: Task, why: string) {
@@ -2113,6 +2143,7 @@ export async function deliverHeld(
   task: Task,
   mode: "steer" | "queue" = "queue",
 ): Promise<boolean> {
+  if (await dropHeldElsewhere(rt, slug, task)) return true;
   const queuedReview = !task.pendingTell ? task.reviewQueue?.[0] : undefined;
   const p = task.pendingTell ?? queuedReview;
   if (!p) return true;
@@ -2283,6 +2314,7 @@ export async function answerWorkQuestion(
   slug: string,
   task: Task,
   text: string,
+  opts: { fromUser?: boolean } = {},
 ): Promise<void> {
   if (!task.threadId) throw new Error("That work has no thread any more.");
   if (task.pendingTell?.submitted)
@@ -2291,7 +2323,8 @@ export async function answerWorkQuestion(
   const language = task.language ?? agentLanguage(rt, slug, text);
   const full = `${text}\n\nResult language: ${language}`;
   // AGT-308: an agent's answer is agent work: it waits for a slot like any.
-  if (revivable(task) && atLimit(rt, slug)) {
+  // AGT-376 (3): the user's own answer goes at once, like their own message.
+  if (!opts.fromUser && revivable(task) && atLimit(rt, slug)) {
     holdTell(rt, slug, task, full, []);
     task.lastInstruction = text;
     delete task.lastTellHash;
@@ -2300,6 +2333,7 @@ export async function answerWorkQuestion(
     await heldNotice(rt, slug, task);
     return;
   }
+  await dropHeldElsewhere(rt, slug, task);
   const held = task.pendingTell ?? null;
   const out = withHeld(task, full, []);
   await syncSessionMode(
