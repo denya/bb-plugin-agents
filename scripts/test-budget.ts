@@ -22,7 +22,8 @@ import { testPlan } from "./test-area.ts";
 // AGT-449: nine cover routine changes from a wake, patch saves and `routine update`.
 // AGT-438: three cover the running work line (state, no command text, one
 // layout at every width) and the beta-vs-main release check.
-const TEST_CEILING = 1653;
+// One more: a beta that would drop an installed change is refused (AGT-438).
+const TEST_CEILING = 1654;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

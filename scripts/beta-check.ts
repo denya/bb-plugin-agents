@@ -1,9 +1,11 @@
 // AGT-438: a fix that lived only in a private beta was lost when the release was
 // cut from main (0.9.13 brought the old running bar back). Before a release,
 // every change of the installed beta must be in main.
-//   bun scripts/beta-check.ts [<beta clone>]
-// Without an argument it checks the clone the installed `agents` plugin runs
-// from (bb plugin list). Version-bump commits ("Build/Prepare private beta…")
+//   bun scripts/beta-check.ts [<beta clone>] [--into <checkout>]
+// Without a clone it checks the one the installed `agents` plugin runs from
+// (bb plugin list); without --into it checks against the current checkout
+// (main). scripts/install-beta.sh runs it with --into <the new beta>, so a new
+// beta never drops what is installed now. Version-bump commits ("Build/Prepare private beta…")
 // are skipped; scripts/beta-reworked.txt and AGENTS_BETA_DROPPED="<sha> …"
 // name changes that reached main in another form or were dropped on purpose.
 // Exits 1 and lists what main lacks; 0 when nothing is missing or there is no
@@ -42,7 +44,14 @@ function installedSource(): string | null {
 }
 
 if (import.meta.main) {
-  const dir = process.argv[2] ?? installedSource();
+  const args = process.argv.slice(2);
+  const at = args.indexOf("--into");
+  const into = at >= 0 ? args[at + 1] : undefined;
+  if (at >= 0 && !into) throw new Error("--into needs a checkout");
+  if (at >= 0) args.splice(at, 2);
+  const target = into ?? process.cwd();
+  const name = into ?? "main";
+  const dir = args[0] ?? installedSource();
   const isGit = dir ? spawnSync("git", ["-C", dir, "rev-parse", "--git-dir"]).status === 0 : false;
   if (!dir || !isGit) {
     console.log(
@@ -50,7 +59,7 @@ if (import.meta.main) {
     );
     process.exit(0);
   }
-  const main = commits(process.cwd(), "90 days ago");
+  const main = commits(target, "90 days ago");
   const missing = missingFromMain(
     commits(dir, "30 days ago"),
     new Set(main.map((c) => c.pid)),
@@ -67,18 +76,20 @@ if (import.meta.main) {
   // main when its diff reverses cleanly on main's tree.
   const inTree = (sha: string) =>
     spawnSync("git", ["apply", "--check", "-R"], {
-      cwd: process.cwd(),
+      cwd: target,
       input: git(dir, ["show", "--format=", sha]),
     }).status === 0;
   const lacking = missing.filter((c) => !inTree(c.sha));
   missing.length = 0;
   missing.push(...lacking);
   if (missing.length === 0) {
-    console.log(`beta-check: every change of ${dir} is in main`);
+    console.log(`beta-check: every change of ${dir} is in ${name}`);
     process.exit(0);
   }
-  console.error(`beta-check: ${missing.length} change(s) of ${dir} are not in main:`);
+  console.error(`beta-check: ${missing.length} change(s) of ${dir} are not in ${name}:`);
   for (const c of missing) console.error(`  ${c.sha.slice(0, 9)} ${c.subject}`);
-  console.error("Merge them, or name the ones dropped on purpose in AGENTS_BETA_DROPPED.");
+  console.error(
+    "Merge them into main and build again, or name the ones dropped on purpose in AGENTS_BETA_DROPPED.",
+  );
   process.exit(1);
 }
