@@ -1,3 +1,4 @@
+import { superDelegatesOf } from "./delegate.ts";
 import { isSandbox, type Runtime } from "./runtime.ts";
 import type { Section } from "./types.ts";
 
@@ -6,6 +7,8 @@ type Rules = {
   sections: readonly Section[];
   personalBot: string;
   isMember: (slug: string, circle: string) => boolean;
+  /** AGT-507 (Denis 11.12): the target's super delegate configures it in any circle. */
+  isSuperDelegate?: (from: string, to: string) => boolean;
   name: (slug: string) => string;
 };
 
@@ -31,6 +34,7 @@ export function canReach(from: Party, to: Party, rules: Rules): CircleDecision {
   const target = rules.sections.find((circle) => circle.id === to.sectionId);
   if (!target) return { allowed: true, unconfigured: true };
   if (rules.personalBot && from.slug === rules.personalBot) return { allowed: true };
+  if (rules.isSuperDelegate?.(from.slug, to.slug)) return { allowed: true };
   if (from.sectionId === target.id) return { allowed: true };
   // AGT-469: a section without a communicator is an ordinary open section.
   const receiver = communicatorOf(target, rules.isMember);
@@ -58,6 +62,7 @@ export function circleDecision(
     personalBot: rt.settings.personalBot,
     name: (slug) => rt.store.get(slug)?.agent.name ?? slug,
     isMember: memberOf(rt),
+    isSuperDelegate: (from, to) => superDelegatesOf(rt as Runtime, to).includes(from),
   });
 }
 
@@ -88,6 +93,7 @@ export function outsideCircle(
 ): { circle: string; communicator: string } | null {
   if (isSandbox(viewer, rt.store.get(viewer))) return null;
   if (rt.settings.personalBot && viewer === rt.settings.personalBot) return null;
+  if (superDelegatesOf(rt as Runtime, target).includes(viewer)) return null;
   const other = rt.store.get(target)?.agent;
   const me = rt.store.get(viewer)?.agent;
   if (!other || other.archivedAt || !me || me.sectionId === other.sectionId) return null;

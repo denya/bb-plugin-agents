@@ -303,6 +303,23 @@ test("AGT-507 tests 12–15: outsiders see one line per closed circle, no member
     expect(maker).toContain(shown);
   expect(maker).not.toContain("cases agent");
   expect(maker).not.toContain("Team: ask it");
+  // Denis 11.12: a super delegate of a member reaches it directly from any circle.
+  Object.assign(store.require("maker").agent, { delegates: ["desk"], superDelegates: ["desk"] });
+  expect(agentCard(rt, "maker", "desk")).not.toBeNull();
+  expect(await list("desk")).toContain("src:thread:thr_work");
+  expect(roster("desk")).toContain("maker agent");
+  expect(roster("desk")).not.toContain("designer agent");
+  spyOn(rt, "chatSend").mockImplementation(async () => ({}) as never);
+  expect(await ask(rt, "desk", { agent: "maker", request: "Fix your setting." }, direct)).toEqual({
+    state: "sent",
+  });
+  expect(store.require("desk").exchanges.items.at(-1)).toMatchObject({ to: "maker" });
+  expect(store.require("desk").exchanges.items.at(-1)?.routedFor).toBeUndefined();
+  // A plain delegate is still routed.
+  store.require("maker").agent.superDelegates = [];
+  expect(await ask(rt, "desk", { agent: "maker", request: "Another fix." }, direct)).toMatchObject({
+    note: expect.stringContaining("«lead agent»"),
+  });
 });
 
 test("AGT-507 test 8: a worker's ask and a hand-off are routed the same way", async () => {
