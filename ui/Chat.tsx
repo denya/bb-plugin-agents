@@ -122,6 +122,7 @@ import {
 import { needsCardLive, type WaitingItem, waitingKey, withoutHidden } from "../lib/waiting.ts";
 import { Avatar } from "./Avatar.tsx";
 import { BackgroundPanel } from "./BackgroundPanel.tsx";
+import { ChoiceCard } from "./ChoiceCard.tsx";
 import { Composer, type ModelValue, type ReplyTarget } from "./Composer.tsx";
 import { dayLabel, elapsed, timeLabel } from "./format.ts";
 import { Menu } from "./Menu.tsx";
@@ -3598,6 +3599,20 @@ export function AgentChat({
       // ask for something, or report an error, show.
       if (!e.settled && !(e.level === "info" && e.text === "The agent was stopped."))
         rows.push(<Notice key={e.id} entry={e} onAction={onNotice} />);
+    }
+    // AGT-496: a question with answer buttons, under the message that asks it.
+    if ((e.kind === "agent" || e.kind === "task") && e.choice) {
+      rows.push(
+        <ChoiceCard
+          key={`${e.id}:choice`}
+          slug={slug}
+          choice={e.choice}
+          labels={copy.choice}
+          showQuestion={false}
+          onOther={() => replyTo(e)}
+          onError={(text) => say(text)}
+        />,
+      );
     }
     if (fold && rows.length > foldStart) {
       rows.push(foldLine(true, rows.splice(foldStart)));

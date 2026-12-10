@@ -241,6 +241,51 @@ export interface WorkerEnvelope {
   details?: string;
   /** B-191: ids of incoming messages the result reports (`chat|id`, `gmail|id`), at most 50. */
   sources?: string[];
+  /** AGT-496: a question's answer options (`OPTIONS: A | B`), 2–4. */
+  options?: string[];
+  /** AGT-496: the exact outside action a «yes» approves (`ACTION: …`). */
+  action?: string;
+}
+
+const OPTIONS_LINE = /^[ \t]*\**OPTIONS:\**[ \t]*(.+)$/im;
+const ACTION_LINE = /^[ \t]*\**ACTION:\**[ \t]*(.+)$/im;
+
+/** AGT-496: the OPTIONS: and ACTION: lines of a question, taken out of its text. */
+export function questionChoices(text: string): {
+  text: string;
+  options?: string[];
+  action?: string;
+} {
+  let out = text;
+  let options: string[] | undefined;
+  let action: string | undefined;
+  const o = OPTIONS_LINE.exec(out);
+  if (o) {
+    const list = [
+      ...new Set(
+        (o[1] ?? "")
+          .split("|")
+          .map((x) =>
+            x
+              .trim()
+              .replace(/^\*+|\*+$/g, "")
+              .trim()
+              .slice(0, 60),
+          )
+          .filter(Boolean),
+      ),
+    ];
+    if (list.length >= 2 && list.length <= 4) options = list;
+    out = out.replace(o[0], "");
+  }
+  const a = ACTION_LINE.exec(out);
+  if (a) {
+    const t = (a[1] ?? "").trim().slice(0, 300);
+    if (t) action = t;
+    out = out.replace(a[0], "");
+  }
+  out = out.replace(/\n{3,}/g, "\n\n").trim();
+  return { text: out, ...(options ? { options } : {}), ...(options && action ? { action } : {}) };
 }
 
 /** Lines of a block after its heading, up to the next block heading. */
@@ -313,9 +358,19 @@ export function parseEnvelope(raw: string): WorkerEnvelope {
     stepKind = ((k?.[1] ?? "other").toLowerCase() as StepKind) || "other";
     if (k) text = text.slice(k[0].length).trim();
   }
+  let choice: { options?: string[]; action?: string } = {};
+  if (status === "question") {
+    const q = questionChoices(text);
+    text = q.text;
+    choice = {
+      ...(q.options ? { options: q.options } : {}),
+      ...(q.action ? { action: q.action } : {}),
+    };
+  }
   return {
     status,
     text,
+    ...choice,
     files,
     ...(details ? { details } : {}),
     ...(stepKind ? { stepKind } : {}),

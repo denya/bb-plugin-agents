@@ -23,6 +23,7 @@ import { runText } from "./turnRun.ts";
 
 import { cardItem, itemBan, NO_BAN_LINE, questionItem } from "./banCheck.ts";
 import { banLabel, cardBans, textBans } from "./bans.ts";
+import { offerHeldChoice, offerTaskChoice } from "./choices.ts";
 import { answerGrade, BANS_NEED_USER, userSourceOfTurn } from "./delegate.ts";
 import { fmtDate, queueReturn, userMessageWith } from "./exchange.ts";
 import { decideEdit, editOpen } from "./foreignEdit.ts";
@@ -153,6 +154,8 @@ async function toUser(rt: Runtime, owner: string, task: Task): Promise<void> {
   delete q.askedOfName;
   await rt.store.saveTasks(owner);
   if (q.entryId) await rt.store.patch(owner, q.entryId, { askedOf: null });
+  // AGT-496: the worker's answer options become buttons on that card.
+  await offerTaskChoice(rt, owner, task);
   rt.signal(owner, "task");
   await rt.notify(owner, task, q.text, "needs_you");
 }
@@ -295,10 +298,13 @@ export async function deliverUserAnswer(
   task: Task,
   said: UserSaid,
   note: { by: string; text: string } | null,
-  /** The agent whose turn passes it on: that turn's origin and taint stay on the work. */
-  turnOf: string,
+  /**
+   * The agent whose turn passes it on: that turn's origin and taint stay on the
+   * work. null: the user's own tap on a card (AGT-496), no agent turn passes it.
+   */
+  turnOf: string | null,
 ): Promise<void> {
-  addStartMark(rt, turnOf, task);
+  if (turnOf !== null) addStartMark(rt, turnOf, task);
   const entryId = task.needsYou?.entryId;
   if (entryId) await rt.settleQuestionEntry(owner, entryId, "answered", "the user");
   const text = [
@@ -639,11 +645,17 @@ export async function answerQuestion(
     },
   );
   // The holder's record follows the outcome.
-  await rt.store.run(holder, async () => {
+  const ownerQ = asked()?.needsYou;
+  const carded = await rt.store.run(holder, async () => {
     const h = (rt.store.require(holder).exchanges.questions ?? []).find((x) => x.id === args.id);
-    if (!h) return;
+    if (!h) return false;
     // D-090: refused at the top, the question stays open with this holder.
-    if ("refused" in outcome && !outcome.up) return;
+    // AGT-496: with answer options the plugin shows the user the card here itself.
+    if ("refused" in outcome && !outcome.up)
+      return offerHeldChoice(rt, holder, h, {
+        options: ownerQ?.questionId === h.id ? ownerQ.options : undefined,
+        action: ownerQ?.questionId === h.id ? ownerQ.action : undefined,
+      });
     h.state =
       "settled" in outcome
         ? "settled"
@@ -651,6 +663,7 @@ export async function answerQuestion(
           ? "passed"
           : "answered";
     await rt.store.saveExchanges(holder);
+    return false;
   });
   if ("settled" in outcome)
     return {
@@ -662,9 +675,13 @@ export async function answerQuestion(
           state: `refused: only the user answers this (${outcome.refused}). It went to «${nameOf(rt, outcome.up)}», the agent above you.`,
           to: nameOf(rt, outcome.up),
         }
-      : {
-          state: `refused: only the user answers this (${outcome.refused}). Ask the user yourself in your chat, in your own words; then answer again with their words (in their turn, or userWords).`,
-        };
+      : carded
+        ? {
+            state: `only the user answers this (${outcome.refused}). The plugin showed the user this question as a card with buttons in your chat; their tap goes to the work by itself. Do not ask it again.`,
+          }
+        : {
+            state: `refused: only the user answers this (${outcome.refused}). Ask the user yourself in your chat, in your own words; then answer again with their words (in their turn, or userWords).`,
+          };
   if ("user" in outcome)
     return {
       state: `refused: only the user answers this (${outcome.user}). The question went to the user; the work waits on them.`,

@@ -287,6 +287,10 @@ export type Where =
 
 export interface NeedsYou {
   type: "approval" | "native-question" | "question" | "step";
+  /** AGT-496: the worker's answer options (OPTIONS: line or a native question's options). */
+  options?: string[];
+  /** AGT-496: the exact outside action a «yes» approves (ACTION: line). */
+  action?: string;
   /** B-152 (AGT-140): a step only the user can do: its kind, and until when it is snoozed. */
   stepKind?: "payment" | "communicate" | "physical" | "other";
   snoozedUntil?: string | null;
@@ -722,6 +726,8 @@ export interface UserEntry extends ChatBase {
    * within the wait): their ids, in order. See lib/turnRun.ts.
    */
   turnWith?: string[] | null;
+  /** AGT-496: the user tapped an option of this choice card (its id). */
+  choice?: string;
 }
 
 export interface OwnerContinuationProposal {
@@ -749,6 +755,8 @@ export interface AgentEntry extends ChatBase {
   ownerProposal?: OwnerContinuationProposal;
   /** Separate owner review of this version. A revoked proposal cannot be reopened. */
   ownerProposalReview?: "reviewed" | "revoked";
+  /** AGT-496: a choice card under this message. */
+  choice?: ChoiceView;
 }
 
 /** A replied message, kept on the reply so it shows and reaches the agent unchanged. */
@@ -797,6 +805,8 @@ export interface TaskEntry extends ChatBase {
    * wake reply carries its content. Patch lines set it; null or unset: full.
    */
   compact?: "pending" | "on" | null;
+  /** AGT-496: a choice card under this question. */
+  choice?: ChoiceView;
 }
 
 export interface NoticeEntry extends ChatBase {
@@ -1327,6 +1337,49 @@ export interface ExchangesJson {
   questions?: HeldQuestion[];
   /** AGT-471: messages of the user written in this agent's chat that answered a question. */
   userAnswers?: UserAnswerMark[];
+  /** AGT-496 (D-097): choice cards shown in this agent's chat; a tap answers one of them. */
+  choices?: Choice[];
+}
+
+/** AGT-496 (D-097): one option of a choice card. */
+export interface ChoiceOption {
+  label: string;
+  /** Tapping it approves exactly the card's `action`. */
+  consent?: true;
+}
+
+/**
+ * AGT-496 (D-097): a question shown to the user as buttons in this agent's
+ * chat. A tap answers exactly this question; a consent option approves exactly
+ * the stored `action`, once for a rights-widening step.
+ */
+export interface Choice {
+  id: string;
+  at: string;
+  question: string;
+  options: ChoiceOption[];
+  action?: string;
+  /** Who asks: a desk's own question, a worker's (task in this chat), or one held for another agent's work. */
+  from:
+    | { kind: "desk" }
+    | { kind: "task"; task: string; questionId: string }
+    | { kind: "held"; held: string; owner: string; task: string };
+  /** The chat entry that shows the card. */
+  entryId: string;
+  state: "open" | "chosen" | "answered-in-text" | "closed";
+  chosen?: { option: number; at: string; entryId?: string };
+  /** The one turn (agent:turn entry) whose rights-widening step this consent approved (single use). */
+  usedFor?: string;
+}
+
+/** What a chat entry carries to draw a choice card (kept in step with the record by patches). */
+export interface ChoiceView {
+  id: string;
+  question: string;
+  options: ChoiceOption[];
+  action?: string;
+  state: Choice["state"];
+  chosen?: { option: number; at: string };
 }
 
 // ----- routines --------------------------------------

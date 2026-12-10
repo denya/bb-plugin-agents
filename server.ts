@@ -26,6 +26,7 @@ import {
   whyNotBindable,
 } from "./lib/bindings.ts";
 import { readCardPreview } from "./lib/cardComment.ts";
+import { askChoice, CHOICE_ID_RE, choiceParams, tapChoice } from "./lib/choices.ts";
 import {
   consentNote,
   consentRefused,
@@ -1344,6 +1345,14 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     labels: ["Answering a question", "Answered a question"],
     parameters: questionAnswerParams,
     run: (slug, args) => answerQuestion(rt, slug, args),
+  });
+  tool({
+    name: "agents_choice",
+    description:
+      "Ask the user one question with 2–4 answer buttons in your chat (AGT-496). One question per call. For an outside action (a message to a person, a payment, a publication, a delete) set consent to the option that says yes and action to the exact action; that tap then approves exactly that action once, and the agents you ask with the user's tap carry it. The tap comes back as the user's own message replying to the card. End your turn after this call.",
+    labels: ["Asking the user", "Asked the user"],
+    parameters: choiceParams,
+    run: (slug, args) => askChoice(rt, slug, args),
   });
   tool({
     name: "agents_route_forget",
@@ -2667,6 +2676,31 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
           "X-Content-Type-Options": "nosniff",
         },
       });
+    },
+    { auth: "local" },
+  );
+
+  // ----- AGT-496 (D-097): the user's tap on a choice card -----------------
+  // Not an RPC: `bb plugin rpc call` and agents_* tools cannot reach it. A
+  // browser POST always carries Origin; the BB app's own origin is required
+  // here (BB's local auth also lets a request with no Origin through).
+  const choiceTapBody = z.object({
+    slug: z.string().min(1).max(80),
+    choiceId: z.string().regex(CHOICE_ID_RE),
+    option: z.number().int().min(0).max(3),
+  });
+  bb.http.route(
+    "POST",
+    "/choice",
+    async (c) => {
+      const forwarded = c.req.header("x-forwarded-host")?.split(",")[0]?.trim() ?? null;
+      if (!checkOrigin(c.req.header("origin") ?? null, c.req.header("host") ?? null, forwarded))
+        return Response.json({ ok: false, error: "Bad origin" }, { status: 403 });
+      const body = choiceTapBody.safeParse(await c.req.json().catch(() => null));
+      if (!body.success || !store.get(body.data.slug))
+        return Response.json({ ok: false, error: "Bad request" }, { status: 400 });
+      const out = await tapChoice(rt, body.data.slug, body.data.choiceId, body.data.option);
+      return Response.json(out, { status: out.ok ? 200 : out.status });
     },
     { auth: "local" },
   );

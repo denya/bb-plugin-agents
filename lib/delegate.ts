@@ -16,6 +16,7 @@
 
 import { isTainted } from "./ask.ts";
 import { authorisedItem, bansOfVerdict } from "./banCheck.ts";
+import { consentedItems, markConsentUsed } from "./choices.ts";
 import {
   askerOfTurn,
   delegateOrigin,
@@ -509,6 +510,22 @@ export async function approveForTurn(
   if (!bans.length) {
     record();
     return;
+  }
+  // AGT-496 §5.3 (D-097): the user's tap on a consent card approves exactly its
+  // stored action, decided in code (no model call), once per turn that uses it.
+  const tapSrc = userSourceOfTurn(rt, slug);
+  const useKey = `${slug}:${entryId}`;
+  const tap = consentedItems(rt, tapSrc, bans, useKey);
+  if (tap && tapSrc) {
+    await rt.store.outside(slug, () => markConsentUsed(rt, tapSrc.agent, tap.choice.id, useKey));
+    if (rt.store.get(slug)?.agent.frontDesk.turnEntryId !== entryId)
+      throw new Error("Refused: the turn changed meanwhile. Ask again.");
+    rt.bb.log.info(`approval by tap ${tap.choice.id} for ${slug}`);
+    bans = bans.filter((b) => !tap.items.includes(b));
+    if (!bans.length) {
+      record();
+      return;
+    }
   }
   const asker = e.sender.slug;
   const delegate = delegateWorkOfTurn(rt, slug) !== null;
