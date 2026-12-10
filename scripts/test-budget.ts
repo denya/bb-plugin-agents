@@ -64,7 +64,10 @@ import { testPlan } from "./test-area.ts";
 // AGT-471 SPEC v2 (D-093): five more: a yes to the first ask never answers another amount,
 // recipient or matter under a new id; the same text under a new id needs new words; the
 // message that answered the first ask never answers the second.
-const TEST_CEILING = 1758;
+// AGT-471 (Security's review 4): seven more: probes A-D of the review (one message, one
+// question on the tell path too; the relay counts after the id reached its holder), the two
+// parallel pairs, and a holder other than the agent the user wrote to.
+const TEST_CEILING = 1765;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;
