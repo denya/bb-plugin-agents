@@ -78,12 +78,28 @@ export function ChoiceCard({
   const field = choice.typed && (writing || choice.options.length === 0);
   const tapTarget = "[@media(pointer:coarse)]:min-h-11";
   const isOpen = choice.state === "open";
+  // AGT-506: with nothing to show above the buttons, ✕ sits at the end of their
+  // row instead of a row of its own (an empty band at the card's top).
+  const headRow = !!choice.head || (isOpen && (showQuestion || later));
+  const dismissButton = (
+    <Button
+      size="icon"
+      variant="ghost"
+      // Negative margins: the 32/44 px tap target does not make the head row taller.
+      className={`${headRow ? "-my-1.5 [@media(pointer:coarse)]:-my-3" : "-mr-2"} size-8 shrink-0 text-muted-foreground [@media(pointer:coarse)]:size-11`}
+      aria-label={labels.dismiss}
+      disabled={!open}
+      onClick={() => void send("dismiss")}
+    >
+      ✕
+    </Button>
+  );
   return (
     <div
       className="mt-1 flex max-w-full flex-col gap-2 rounded-lg border border-border px-3 py-2 text-sm"
       data-choice={choice.id}
     >
-      {choice.head || isOpen ? (
+      {headRow ? (
         <div className="-mr-2 -mt-1 flex min-w-0 items-start gap-2">
           <div className="min-w-0 flex-1 pt-1">
             {choice.head ? (
@@ -102,19 +118,7 @@ export function ChoiceCard({
               </div>
             ) : null}
           </div>
-          {isOpen ? (
-            <Button
-              size="icon"
-              variant="ghost"
-              // Negative margins: the 32/44 px tap target does not make the head row taller.
-              className="-my-1.5 size-8 shrink-0 text-muted-foreground [@media(pointer:coarse)]:-my-3 [@media(pointer:coarse)]:size-11"
-              aria-label={labels.dismiss}
-              disabled={!open}
-              onClick={() => void send("dismiss")}
-            >
-              ✕
-            </Button>
-          ) : null}
+          {isOpen ? dismissButton : null}
         </div>
       ) : null}
       {!isOpen && showQuestion ? (
@@ -127,42 +131,47 @@ export function ChoiceCard({
       ) : null}
       {isOpen ? (
         <>
-          <div className="flex flex-wrap gap-2">
-            {choice.options.map((o, i) => (
-              <Button
-                key={i}
-                size="sm"
-                variant={o.consent || i === 0 ? "default" : "outline"}
-                // A long label wraps: the button grows with it (size sm is a fixed h-8).
-                className={`h-auto min-h-9 max-w-full whitespace-normal break-words py-2 text-left ${tapTarget}`}
-                disabled={!open}
-                onClick={() => void send(i)}
-              >
-                {o.label}
-              </Button>
-            ))}
-            {field ? null : (
-              <Button
-                size="sm"
-                variant="ghost"
-                className={`min-h-9 ${tapTarget}`}
-                disabled={!open}
-                onClick={() => (choice.typed ? setWriting(true) : onOther())}
-              >
-                {choice.options.length ? labels.other : labels.reply}
-              </Button>
-            )}
-            {later ? null : (
-              <Button
-                size="sm"
-                variant="ghost"
-                className={`min-h-9 text-muted-foreground ${tapTarget}`}
-                disabled={!open}
-                onClick={() => void send("later")}
-              >
-                {labels.later}
-              </Button>
-            )}
+          <div className="flex min-w-0 items-start gap-2">
+            {/* Without a head row the ✕ sits to the right of the buttons, so on a
+              phone it never wraps onto a row of its own (AGT-506). */}
+            <div className="flex min-w-0 flex-1 flex-wrap gap-2">
+              {choice.options.map((o, i) => (
+                <Button
+                  key={i}
+                  size="sm"
+                  variant={o.consent || i === 0 ? "default" : "outline"}
+                  // A long label wraps: the button grows with it (size sm is a fixed h-8).
+                  className={`h-auto min-h-9 max-w-full whitespace-normal break-words py-2 text-left ${tapTarget}`}
+                  disabled={!open}
+                  onClick={() => void send(i)}
+                >
+                  {o.label}
+                </Button>
+              ))}
+              {field ? null : (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className={`min-h-9 ${tapTarget}`}
+                  disabled={!open}
+                  onClick={() => (choice.typed ? setWriting(true) : onOther())}
+                >
+                  {choice.options.length ? labels.other : labels.reply}
+                </Button>
+              )}
+              {later ? null : (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className={`min-h-9 text-muted-foreground ${tapTarget}`}
+                  disabled={!open}
+                  onClick={() => void send("later")}
+                >
+                  {labels.later}
+                </Button>
+              )}
+            </div>
+            {headRow ? null : dismissButton}
           </div>
           {field ? (
             <form
