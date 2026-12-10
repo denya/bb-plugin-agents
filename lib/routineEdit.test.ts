@@ -83,7 +83,7 @@ async function userTurn(rt: Runtime) {
 const brief = "Check the inbox and list what needs the user.";
 
 /** One routine of each kind, saved in the user's turn; then the turn ends (no user turn after). */
-async function seed(rt: Runtime) {
+async function seed(rt: Runtime, only?: string[]) {
   await userTurn(rt);
   const ids: Record<string, string> = {};
   const all: Array<[string, SaveArgs["when"]]> = [
@@ -94,6 +94,7 @@ async function seed(rt: Runtime) {
     ["thread", { type: "thread", thread: "сборка" }],
   ];
   for (const [title, when] of all) {
+    if (only && !only.includes(title)) continue;
     const out = await saveRoutine(rt, "s", { title, label: title, brief, when }, NOW);
     if (!("id" in out)) throw new Error("expected a save");
     ids[title] = out.id;
@@ -110,9 +111,18 @@ const routineOf = (rt: Runtime, id: string) => {
 const snap = (x: unknown) => JSON.parse(JSON.stringify(x));
 
 describe("routines.save", () => {
-  test("title only: trigger, next run, rev, scope hash, label and brief stay", async () => {
+  test("untouched fields stay: title only, then a brief for every kind; the view's schedules; missing and archived refused", async () => {
     const { rt } = await setup();
-    const { cron } = await seed(rt);
+    const ids = await seed(rt);
+    const { cron } = ids;
+    const view = rpcContract["routines.list"].output.parse(await routinesView(rt, "s", NOW));
+    expect(view.routines.map((r) => r.schedule)).toEqual([
+      { type: "cron", cron: "0 9 * * 1-5", timezone: TZ },
+      { type: "interval", everyMinutes: 120 },
+      { type: "once", at: "2026-11-30T18:30" },
+      { type: "hook" },
+      { type: "thread", thread: "Сборка релиза" },
+    ]);
     const before = snap(routineOf(rt, cron));
     const out = await panelRoutineSave(rt, "s", { id: cron, title: "Почта утром" }, NOW + MINUTE);
     expect(out).toMatchObject({ ok: true, changed: ["title"] });
@@ -120,11 +130,6 @@ describe("routines.save", () => {
     expect(after.title).toBe("Почта утром");
     for (const k of ["trigger", "nextRunAt", "rev", "scopeHash", "label", "action"] as const)
       expect(snap(after[k])).toEqual(before[k]);
-  });
-
-  test("brief only, for every kind: the trigger and the next run are the same; rev goes up by one", async () => {
-    const { rt } = await setup();
-    const ids = await seed(rt);
     for (const [kind, id] of Object.entries(ids)) {
       const before = snap(routineOf(rt, id));
       const out = await panelRoutineSave(
@@ -141,11 +146,24 @@ describe("routines.save", () => {
       expect(after.rev).toBe(before.rev + 1);
       expect(after.action.brief).toBe(`New text for ${kind}.`);
     }
+    expect(await panelRoutineSave(rt, "s", { id: "rt_zzzzzzzz", title: "x" }, NOW)).toEqual({
+      ok: false,
+      code: "missing",
+      text: "This routine no longer exists.",
+    });
+    rt.store.require("s").agent.archivedAt = new Date(NOW).toISOString();
+    expect(await panelRoutineSave(rt, "s", { id: cron, title: "x" }, NOW)).toEqual({
+      ok: false,
+      code: "archived",
+      text: "The agent is archived.",
+    });
+    expect(routineOf(rt, cron).title).toBe("Почта утром");
   });
 
-  test("a new cron: trigger, next run and label follow it; three next times come back", async () => {
+  test("a new schedule: cron, one-time date and interval; floor, budget, past time and zone refused", async () => {
     const { rt } = await setup();
-    const { cron } = await seed(rt);
+    const { cron, interval, once } = await seed(rt, ["cron", "interval", "once"]);
+    rt.settings = { ...rt.settings, routineRunsPerAgentDay: 100, routineRunsPerDay: 200 };
     const out = await panelRoutineSave(
       rt,
       "s",
@@ -153,35 +171,25 @@ describe("routines.save", () => {
       NOW,
     );
     expect(out.ok).toBe(true);
-    if (!out.ok) return;
-    expect(out.next).toHaveLength(3);
-    expect(out.timezone).toBe(TZ);
-    expect(out.changed).toEqual(["label", "when"]);
+    expect(out.ok ? out.next : []).toHaveLength(3);
+    expect(out.ok && out.timezone).toBe(TZ);
+    expect(out.ok && out.changed).toEqual(["label", "when"]);
     const r = routineOf(rt, cron);
     expect(r.trigger).toEqual({ type: "cron", cron: "0 10 * * 1-5", timezone: TZ });
     expect(r.label).toBe(`every weekday 10:00 ${TZ}`);
     expect(r.nextRunAt).toBe("2026-11-30T09:00:00.000Z");
-  });
-
-  test("a new one-time date: label names the date, not «tomorrow»", async () => {
-    const { rt } = await setup();
-    const { once } = await seed(rt);
-    const out = await panelRoutineSave(
-      rt,
-      "s",
-      { id: once, when: { type: "once", at: "2026-12-02T08:15", timezone: TZ } },
-      NOW,
-    );
-    expect(out).toMatchObject({ ok: true });
-    const r = routineOf(rt, once);
-    expect(r.nextRunAt).toBe("2026-12-02T07:15:00.000Z");
-    expect(r.label).toBe(`once Wed 2026-12-02 08:15 ${TZ}`);
-  });
-
-  test("a 30-minute interval saves with no second yes; under 15 minutes and over budget are refused, nothing stored", async () => {
-    const { rt } = await setup();
-    const { cron, interval } = await seed(rt);
-    rt.settings = { ...rt.settings, routineRunsPerAgentDay: 100, routineRunsPerDay: 200 };
+    {
+      const out = await panelRoutineSave(
+        rt,
+        "s",
+        { id: once, when: { type: "once", at: "2026-12-02T08:15", timezone: TZ } },
+        NOW,
+      );
+      expect(out).toMatchObject({ ok: true });
+      const r = routineOf(rt, once);
+      expect(r.nextRunAt).toBe("2026-12-02T07:15:00.000Z");
+      expect(r.label).toBe(`once Wed 2026-12-02 08:15 ${TZ}`);
+    }
     const ok = await panelRoutineSave(
       rt,
       "s",
@@ -230,7 +238,7 @@ describe("routines.save", () => {
 
   test("pauses: a user pause stays, a block is lifted, «New · off» stays off and unapproved, a spent one-time routine with a new time comes back", async () => {
     const { rt } = await setup();
-    const { cron, interval, once } = await seed(rt);
+    const { cron, interval, once } = await seed(rt, ["cron", "interval", "once"]);
     routineOf(rt, cron).paused = "user";
     await panelRoutineSave(rt, "s", { id: cron, brief: "x y z" }, NOW);
     expect(routineOf(rt, cron).paused).toBe("user");
@@ -269,7 +277,7 @@ describe("routines.save", () => {
 
   test("a run in progress keeps the old text; the next run takes the new one, once per slot", async () => {
     const { rt } = await setup();
-    const { interval } = await seed(rt);
+    const { interval } = await seed(rt, ["interval"]);
     const res = await rt.store.run("s", () =>
       fireRoutine(rt, "s", interval, { cause: "panel", scheduledFor: null, now: NOW }),
     );
@@ -344,23 +352,6 @@ describe("routines.save", () => {
     expect(logs.join("\n")).toMatch(/routine changed «Без чата 2».*via panel/);
   });
 
-  test("missing routine and archived agent are refused as data", async () => {
-    const { rt } = await setup();
-    const { cron } = await seed(rt);
-    expect(await panelRoutineSave(rt, "s", { id: "rt_zzzzzzzz", title: "x" }, NOW)).toEqual({
-      ok: false,
-      code: "missing",
-      text: "This routine no longer exists.",
-    });
-    rt.store.require("s").agent.archivedAt = new Date(NOW).toISOString();
-    expect(await panelRoutineSave(rt, "s", { id: cron, title: "x" }, NOW)).toEqual({
-      ok: false,
-      code: "archived",
-      text: "The agent is archived.",
-    });
-    expect(routineOf(rt, cron).title).toBe("cron");
-  });
-
   test("the contract: strict input, clock kinds only, at least one field", () => {
     const input = rpcContract["routines.save"].input;
     const base = { slug: "s", id: "rt_abcdefgh" };
@@ -375,19 +366,6 @@ describe("routines.save", () => {
     expect(input.safeParse({ ...base, brief: "x".repeat(4001) }).success).toBe(false);
     expect(input.safeParse({ ...base, id: "rt_ABC", title: "x" }).success).toBe(false);
   });
-
-  test("the view carries each kind's schedule for the form", async () => {
-    const { rt } = await setup();
-    await seed(rt);
-    const view = rpcContract["routines.list"].output.parse(await routinesView(rt, "s", NOW));
-    expect(view.routines.map((r) => r.schedule)).toEqual([
-      { type: "cron", cron: "0 9 * * 1-5", timezone: TZ },
-      { type: "interval", everyMinutes: 120 },
-      { type: "once", at: "2026-11-30T18:30" },
-      { type: "hook" },
-      { type: "thread", thread: "Сборка релиза" },
-    ]);
-  });
 });
 
 describe("the Edit form", () => {
@@ -398,7 +376,7 @@ describe("the Edit form", () => {
     schedule: { type: "cron" as const, cron: "0 9 * * 1-5", timezone: TZ },
   };
 
-  test("filled from the row; nothing changed means nothing to send", () => {
+  test("filled from the row; only changed fields are sent; hook and thread schedules never", () => {
     const start = formFrom(row);
     expect(start).toMatchObject({
       title: "Почта",
@@ -413,23 +391,16 @@ describe("the Edit form", () => {
     expect(
       patchEmpty(editPatch({ ...start, cron: " 0  9 * * 1-5 ", title: "Почта " }, start, TZ).patch),
     ).toBe(true);
-  });
-
-  test("changing only the task sends only the brief, no schedule", () => {
-    const start = formFrom(row);
     expect(editPatch({ ...start, brief: "Check mail twice." }, start, TZ).patch).toEqual({
       brief: "Check mail twice.",
     });
-  });
-
-  test("hook and thread schedules are never sent", () => {
     for (const schedule of [{ type: "hook" as const }, { type: "thread" as const, thread: "X" }]) {
       const start = formFrom({ ...row, schedule });
       expect(editPatch({ ...start, title: "Новое" }, start, TZ).patch).toEqual({ title: "Новое" });
     }
   });
 
-  test("a new schedule of each clock kind", () => {
+  test("a new schedule of each clock kind, and errors in words per field", () => {
     const start = formFrom(row);
     expect(editPatch({ ...start, cron: "0 10 * * *" }, start, TZ).patch).toEqual({
       when: { type: "cron", cron: "0 10 * * *", timezone: TZ },
@@ -443,10 +414,6 @@ describe("the Edit form", () => {
     expect(editPatch(once, start, TZ).patch).toEqual({
       when: { type: "once", at: "2026-12-01T09:00", timezone: TZ },
     });
-  });
-
-  test("errors in words, per field", () => {
-    const start = formFrom(row);
     expect(editPatch({ ...start, title: "  " }, start, TZ).errors.title).toBe(
       "Give the routine a name.",
     );
@@ -459,9 +426,9 @@ describe("the Edit form", () => {
     expect(editPatch({ ...start, cron: "0 9" }, start, TZ).errors.cron).toBe(
       "Write the cron expression, e.g. 0 9 * * 1-5.",
     );
-    const every = switchKind(start, "interval", TZ);
+    const blank = switchKind(start, "interval", TZ);
     for (const bad of ["", "10", "15.5", "abc"])
-      expect(editPatch({ ...every, every: bad }, start, TZ).errors.every).toBe(
+      expect(editPatch({ ...blank, every: bad }, start, TZ).errors.every).toBe(
         "A whole number of minutes, 15 or more.",
       );
     expect(editPatch(switchKind(start, "once", TZ), start, TZ).errors.at).toBe(
