@@ -1,0 +1,10 @@
+# gitleaks (AGT-458, D-084): the default rules plus these exceptions. Pinned version:
+# .gitleaks-version. Run by scripts/security-scan.sh in the gate (pre-push and CI).
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Test fixtures, not secrets"
+# Fake client keys (ck_…) of a fresh-install test, kept in history.
+regexTarget = "match"
+regexes = ['''clientKey: "ck_[a-c]1b2c3d4e5f6a7b8"''']

@@ -28,6 +28,17 @@ jobs:
           umask 077
           printf '%s\n' "$PRIVATE_DENYLIST" > "$RUNNER_TEMP/denylist"
           echo "BB_AGENTS_PRIVATE_DENYLIST=$RUNNER_TEMP/denylist" >> "$GITHUB_ENV"
+      # The gate's secret scan (scripts/security-scan.sh): the pinned gitleaks of
+      # .gitleaks-version, checked against the release's published checksum.
+      - name: gitleaks
+        run: |
+          v="$(tr -d ' \n' < .gitleaks-version)"
+          f="gitleaks_${v}_darwin_arm64.tar.gz"
+          curl -fsSLo "$RUNNER_TEMP/$f" "https://github.com/gitleaks/gitleaks/releases/download/v$v/$f"
+          echo "b40ab0ae55c505963e365f271a8d3846efbc170aa17f2607f13df610a9aeb6a5  $RUNNER_TEMP/$f" | shasum -a 256 -c -
+          mkdir -p "$RUNNER_TEMP/bin"
+          tar -xzf "$RUNNER_TEMP/$f" -C "$RUNNER_TEMP/bin" gitleaks
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
