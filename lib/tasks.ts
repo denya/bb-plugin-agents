@@ -2703,6 +2703,8 @@ export async function doneStep(rt: Runtime, slug: string, ref: string): Promise<
   task.finishedAt = new Date().toISOString();
   task.needsYou = null;
   await rt.store.saveTasks(slug);
+  // AGT-466: the user's Done is the work's acceptance; its card goes to Done.
+  rt.moveTaskCard(slug, task, "accept");
   // Another agent that asked for this work is not left waiting.
   await returnFor(rt, slug, {
     kind: "result",
