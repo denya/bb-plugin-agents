@@ -332,6 +332,8 @@ export interface NeedsYou {
    * or privacy (the question check said so): only the user answers it.
    */
   ownerOnly?: boolean;
+  /** AGT-510 (D-103): a block stopped a step; «Разрешить» opens it or passes consent. */
+  blocked?: { kind: "host" | "dir" | "step"; value: string };
 }
 
 /** B-142: how a question shown in the chat was settled. */
@@ -553,6 +555,8 @@ export interface Task {
   placeFrom?: string | null;
   eventCursor: number;
   needsYou: NeedsYou | null;
+  /** AGT-510: blocks the user already answered on this work (blockedKey): never asked again. */
+  blockedAnswered?: string[];
   result: TaskResult | null;
   stoppedByPlugin: boolean;
   createdAt: string;
@@ -597,7 +601,9 @@ export type RecoveryCause =
   | "stall"
   | "provisioning"
   | "denial"
-  | "host";
+  | "host"
+  /** AGT-510: the user opened a blocked host or folder; the work starts again. */
+  | "access";
 
 export interface Attempt {
   /** The thread the action was taken on (the old one for a restart). */

@@ -309,6 +309,11 @@ yourself; do not start other threads or delegate.
   see it); ask only through \`STATUS: question\`. When the answer is a choice,
   add a line \`OPTIONS: A | B\` (2–4 short answers, the yes first) and, for an
   outside action, \`ACTION: <the exact action>\`: the user gets buttons.
+- A block that stops a step (the sandbox, or the automatic check refused an
+  action): do the rest first, then \`STATUS: question\` with «Сделано: …», one
+  plain question (what is not done, why, «Разрешить?»), \`OPTIONS: Разрешить |
+  Не надо\`, \`ACTION: <the step>\` and \`BLOCKED: host|dir|step <value>\`. No
+  other access line; never route around the block.
 - A step only the user can do (pay, call or write to someone, sign, go
   somewhere): do the rest first, then end with \`STATUS: step\`, a line
   \`KIND: payment|communicate|physical|other\` and the step in one or two

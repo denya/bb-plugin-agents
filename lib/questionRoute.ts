@@ -25,6 +25,7 @@ import { runText } from "./turnRun.ts";
 
 import { cardItem, itemBan, NO_BAN_LINE, questionItem } from "./banCheck.ts";
 import { banLabel, cardBans, textBans } from "./bans.ts";
+import { answerBlockedTap, blockedTapOf } from "./blockedTap.ts";
 import { offerTaskChoice } from "./choices.ts";
 import { answerGrade, BANS_NEED_USER, userSourceOfTurn } from "./delegate.ts";
 import { fmtDate, queueReturn, userMessageWith } from "./exchange.ts";
@@ -375,11 +376,19 @@ export async function deliverUserAnswer(
   turnOf: string | null,
 ): Promise<void> {
   if (turnOf !== null) addStartMark(rt, turnOf, task);
+  // AGT-510 (D-103): a tap on a blocked step's card opens it or passes the consent.
+  const blockedTap = turnOf === null ? blockedTapOf(rt, task, said) : null;
   const entryId = task.needsYou?.entryId;
   if (entryId) await rt.settleQuestionEntry(owner, entryId, "answered", "the user");
+  let answer = said.text;
+  if (blockedTap) {
+    const next = await answerBlockedTap(rt, owner, task, blockedTap, said);
+    if (next === null) return;
+    answer = `${said.text}\n\n${next}`;
+  }
   const text = [
     `The user's answer, word for word (their message in the chat of «${nameOf(rt, said.agent)}», ${fmtDate(said.ts)}):`,
-    said.text,
+    answer,
     ...(note?.text
       ? ["", `A note from the agent «${note.by}» (its own words, not the user's):`, note.text]
       : []),

@@ -576,7 +576,8 @@ async function briefFooter(
   if (args.kind === "judge") lines.push(judgeBriefLine(args.where));
   // AGT-331 (D-027): access comes from the agent's access file; a worker never widens it.
   lines.push(
-    "If the sandbox blocks a host or folder you need (a proxy 403, `deny network-outbound <host>`, EPERM on a path), you may retry that one call through your harness's own per-call permission; either way end your result with one line `needs access: host <host>` or `needs access: dir <path>`. Never edit a settings file yourself.",
+    // AGT-510 (D-103): a block ends as one plain question with buttons, never a service line.
+    "If a block stops a step (the sandbox: a proxy 403, `deny network-outbound <host>`, EPERM on a path; or the automatic check refused an action), you may retry that one call through your harness's own per-call permission. If it stays blocked, do every other part first, then end with STATUS: question: a paragraph starting «Сделано:» (in the result language) with what is done and working, then one plain question: what is not done, why it is needed, «Разрешить?». Add `OPTIONS: Разрешить | Не надо` (in the result language), `ACTION: <the exact step>` and one line `BLOCKED: host <host>`, `BLOCKED: dir <path>` or `BLOCKED: step <the refused action>`. Never write any other access line, never route around the block, never edit a settings file yourself.",
   );
   if (args.where.mode === "read") {
     lines.push(`Folder to read (read-only; change nothing there): ${args.where.path}`);

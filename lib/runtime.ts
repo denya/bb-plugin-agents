@@ -13,6 +13,7 @@ import { skillsBlock } from "./agentSkills.ts";
 import { addArtifactsFromEntry } from "./artifacts.ts";
 import { agePendingAsk } from "./ask.ts";
 import { type BanChecker, threadBanChecker } from "./banCheck.ts";
+import { blockedEnvelope, blockedKey, takeBlocked } from "./blocked.ts";
 import { type CardLike, cardAsk, cardOutcome } from "./cardAsk.ts";
 import { cardIo } from "./cardComment.ts";
 import { type CardEvent, decisionComment, moveCard } from "./cardStatus.ts";
@@ -3840,7 +3841,7 @@ export class Runtime {
   private async amendResult(slug: string, task: Task, o: TurnOutcome): Promise<void> {
     task.eventCursor = Math.max(task.eventCursor, o.seq);
     const threadId = task.threadId as string;
-    const env = o.status === "completed" ? parseEnvelope(o.text) : null;
+    const env = o.status === "completed" ? parseEnvelope(takeBlocked(o.text).text) : null;
     const prev = task.result?.turnId;
     const entry = prev
       ? this.store
@@ -3898,13 +3899,15 @@ export class Runtime {
       // B-072 (AGT-68): a matter's worker sets its envelope with `bb agents
       // result` and writes plain text in the thread the user reads; lines in
       // the text, when there are any, still win.
-      const fromText = parseEnvelope(o.text);
+      // AGT-510 (D-103): a BLOCKED / needs access line never reaches the user as is.
+      const taken = takeBlocked(o.text);
+      const fromText = parseEnvelope(taken.text);
       const cli = task.cliEnvelope?.rev === task.revision ? task.cliEnvelope : null;
       const parsed =
         fromText.status === null && cli
           ? {
               status: cli.status,
-              ...splitResultDetails(o.text.trim()),
+              ...splitResultDetails(taken.text.trim()),
               files: cli.files,
               ...(cli.sources.length ? { sources: cli.sources } : {}),
               ...(cli.status === "step" ? { stepKind: cli.stepKind ?? "other" } : {}),
@@ -3925,10 +3928,16 @@ export class Runtime {
         this.bb.log.info(`${slug}/${task.ref}: routine run covered by what was already told`);
       }
       const quiet = (parsed.status === "nothing" && !!task.routine) || covered;
-      const env =
+      const plain =
         parsed.status === "nothing" && !quiet
           ? { ...parsed, status: "done" as const, text: parsed.text || "Nothing to report." }
           : parsed;
+      // AGT-510: a block the user has not answered on this work becomes one question.
+      const blocked =
+        !quiet && taken.blocked && !(task.blockedAnswered ?? []).includes(blockedKey(taken.blocked))
+          ? taken.blocked
+          : null;
+      const env = blocked ? blockedEnvelope(plain, blocked, expectedLanguage(task)) : plain;
       if (
         !quiet &&
         (env.status === "done" || env.status === null) &&
@@ -4053,6 +4062,8 @@ export class Runtime {
         // rewrite the agent's routines; it comes to the user as a card.
         // AGT-496: a question with answer options is a card with buttons the plugin shows itself.
         const withOptions = !card && !!env.options?.length;
+        // AGT-510: a blocked step is the user's alone: a card for them, never an agent's turn.
+        const asBlocked = !card && blocked && withOptions && env.action ? blocked : null;
         const viaAgent =
           !card &&
           !withOptions &&
@@ -4066,7 +4077,7 @@ export class Runtime {
           !!this.store.require(slug).agent.frontDesk.threadId;
         // B-142: work another agent asked for asks that agent (one hop up the
         // chain), not the user; a card stays the user's (decided on structure only).
-        const askedOf = card ? null : questionTarget(this, slug, task);
+        const askedOf = card || asBlocked ? null : questionTarget(this, slug, task);
         // B-144 / W5: the card it waits on already went to the asking agent.
         const routedCard =
           card && task.needsYou?.interactionId === card && task.needsYou.askedOf
@@ -4083,6 +4094,7 @@ export class Runtime {
             questionId: routedCard?.questionId ?? newQuestionId(),
             ...(withOptions && env.options ? { options: env.options } : {}),
             ...(withOptions && env.action ? { action: env.action } : {}),
+            ...(asBlocked ? { blocked: asBlocked, ownerOnly: true } : {}),
             ...(viaAgent ? { viaAgent: true } : {}),
             ...(routedCard
               ? {
@@ -4836,6 +4848,16 @@ export class Runtime {
     await this.store.appendLog(slug, `«${task.title}»: ${task.recoveryNote}`);
     await this.sendToWorker(task, UNPARK_TEXT);
     this.signal(slug, "task");
+  }
+
+  /**
+   * AGT-510 (D-103): the user opened a blocked host or folder by tap; the same
+   * work starts again in a new thread (the sandbox reads access at start) in its
+   * workspace. Inside the owner's queue.
+   */
+  async restartWork(slug: string, task: Task, note: string): Promise<boolean> {
+    if (!task.threadId) return false;
+    return this.respawn(slug, task, "access", { note, reuseEnv: true });
   }
 
   /**

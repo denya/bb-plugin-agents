@@ -83,7 +83,8 @@ import { testPlan } from "./test-area.ts";
 // AGT-506 (D-101): +9 for a question's life: a reply closes it, history heals,
 // the same request's card closes from another chat, copies close together, ✕,
 // «Later» on a desk and a worker card, gone work and a ✕ told again.
-const TEST_CEILING = 1826;
+// AGT-510 (D-103): +4 for a block as a question with Разрешить / Не надо (lib/blocked.test.ts, questionRoute).
+const TEST_CEILING = 1830;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

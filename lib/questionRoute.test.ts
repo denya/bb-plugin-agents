@@ -2114,3 +2114,33 @@ describe("AGT-504 (D-100): what only the user settles surfaces at the front desk
     ).rejects.toThrow("already has this question as a card");
   });
 });
+
+test("AGT-510: a blocked step of Chief → Builder work goes to the user at the front desk, never to Chief; the tap there passes the consent", async () => {
+  const w = await world();
+  const t = await w.work({ asker: LEAD, origin: "user" });
+  await w.rt.store.run(BUILDER, () =>
+    (w.rt as unknown as { onWorkerOutcome: Outcome }).onWorkerOutcome(BUILDER, t, {
+      turnId: "blk1",
+      status: "completed",
+      text: "STATUS: done\nVERDICT: changes\nDone: the list.\nneeds access: create and load LaunchAgent local.x; the automatic check refused it.",
+      error: null,
+      seq: 5,
+      ranMs: 1,
+    } as TurnOutcome),
+  );
+  expect(t.state).toBe("needs_you");
+  expect(t.needsYou?.blocked?.kind).toBe("step");
+  expect(t.needsYou?.ownerOnly).toBe(true);
+  await drainReturns(w.rt);
+  // Chief got no question to answer: only the user's card at its desk.
+  expect(w.heldOf(LEAD).every((h) => h.forUser)).toBe(true);
+  const [card] = w.rt.store.require(LEAD).exchanges.choices ?? [];
+  expect(card?.options).toEqual([{ label: "Allow", consent: true }, { label: "Don't" }]);
+  expect(card?.question).not.toContain("needs access");
+  const { tapChoice } = await import("./choices.ts");
+  expect(await tapChoice(w.rt, LEAD, card?.id as string, 0)).toMatchObject({ ok: true });
+  const sent = w.sends.at(-1)?.text ?? "";
+  expect(sent).toContain("The user approved by tap, word for word");
+  expect(sent).toContain("Do this step now: create and load LaunchAgent local.x");
+  expect(t.blockedAnswered).toHaveLength(1);
+});
