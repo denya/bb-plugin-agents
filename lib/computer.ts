@@ -108,6 +108,24 @@ export async function unprebindPlace(sdk: RpcCaller, slug: string, parentThreadI
   );
 }
 
+/**
+ * AGT-337 (D-029): pause the agent's place at the end of its work (stopped, profile kept).
+ * The VM plugin leaves it alone while the user is on it. Null when the VM plugin cannot
+ * (not installed, or an older build without owner_pause): nothing is told to anyone.
+ */
+export async function pausePlace(sdk: RpcCaller, slug: string) {
+  try {
+    return await call(
+      sdk,
+      "owner_pause",
+      { key: slug },
+      z.object({ paused: z.boolean(), reason: z.string().nullable() }),
+    );
+  } catch {
+    return null;
+  }
+}
+
 export async function agentPlace(sdk: RpcCaller, slug: string) {
   try {
     return await call(sdk, "owner_place", { key: slug }, owned);
@@ -121,6 +139,7 @@ export function computerBriefLines(p: PlaceForTask): string[] {
   return [
     `Browser: you have this agent's own place "${p.place}", a real Chrome with a persistent profile, through the browser_* tools. The user can watch it at ${link}.`,
     "Your task runs alone in this browser: no other task of this agent uses it until yours ends. Keep your work in one tab and close tabs you opened when you finish.",
+    "At the end the plugin pauses your browser. If the user has the browser, leave it; never ask the user to stop, pause or give back the browser, and never tell them a `bb vm` command.",
     // secrets: undefined is an older VM plugin without browser_request_login.
     p.secrets === undefined
       ? "A login: fill a password from 1Password only with browser_fill_secret (browser_secret_items lists the allowed items); never read a secret into your own context and never run the 1Password CLI (op) yourself. Type a password with browser_act only when the task itself gives it."

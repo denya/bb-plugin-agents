@@ -1017,6 +1017,84 @@ describe("browser matter", () => {
     expect((rows[0] as { text: string }).text).toContain("Use the March numbers.");
   });
 
+  const outcome = (w: Awaited<ReturnType<typeof vmWorld>>) =>
+    (
+      w.rt as unknown as {
+        onWorkerOutcome: (s: string, t: Task, o: unknown) => Promise<void>;
+      }
+    ).onWorkerOutcome.bind(w.rt);
+  const ends = (text: string, n = 9) => ({
+    turnId: `u${n}`,
+    status: "completed",
+    text,
+    error: null,
+    seq: n,
+  });
+
+  test("AGT-337: a browser task that ends pauses the agent's place; a question or a sibling keeps it", async () => {
+    const w = await vmWorld(true);
+    const task = await finishedMatter(w, true);
+    const paused = () => w.calls.filter((c) => c.method === "owner_pause");
+    // A question keeps the page for the user.
+    Object.assign(task, { state: "running", finishedAt: undefined });
+    await outcome(w)("s", task, ends("STATUS: question\nWhich date?", 10));
+    await w.rt.browserPause;
+    expect(task.state).toBe("needs_you");
+    expect(paused()).toHaveLength(0);
+    // Another browser task of the agent still running: its page stays.
+    const sibling = { ...task, ref: "t_sib0001", state: "running", threadId: "thr_sib" } as Task;
+    w.rec.tasks.tasks.push(sibling);
+    Object.assign(task, { state: "running", needsYou: null });
+    await outcome(w)("s", task, ends("STATUS: done\nBooked.", 11));
+    await w.rt.browserPause;
+    expect(paused()).toHaveLength(0);
+    // Alone: the end pauses the place, once, and tells nobody.
+    w.rec.tasks.tasks = w.rec.tasks.tasks.filter((t) => t !== sibling);
+    Object.assign(task, { state: "running", revision: task.revision + 1 });
+    const entries = w.rt.store.view("s").length;
+    await outcome(w)("s", task, ends("STATUS: done\nBooked again.", 12));
+    await w.rt.browserPause;
+    expect(paused().map((c) => c.input)).toEqual([{ key: "s" }]);
+    const added = w.rt.store.view("s").slice(entries);
+    expect(added.some((e) => e.kind === "notice")).toBe(false);
+  });
+
+  test("AGT-337: an older VM plugin without owner_pause: the end is quiet; the brief forbids asking about the browser", async () => {
+    const w = await vmWorld(true);
+    const task = await finishedMatter(w, true);
+    const call = w.rt.sdk.plugins.callRpc.bind(w.rt.sdk.plugins);
+    (w.rt.sdk.plugins as { callRpc: typeof call }).callRpc = (async (a: { method: string }) => {
+      if (a.method === "owner_pause") throw new Error("unknown method owner_pause");
+      return call(a as never);
+    }) as typeof call;
+    Object.assign(task, { state: "running", finishedAt: undefined });
+    const entries = w.rt.store.view("s").length;
+    await outcome(w)("s", task, ends("STATUS: done\nDone."));
+    await w.rt.browserPause;
+    expect(task.state).toBe("done");
+    const added = w.rt.store.view("s").slice(entries);
+    expect(added.map((e) => e.kind)).toEqual(["task"]);
+    const brief = w.spawned[0]?.input[0]?.text ?? "";
+    expect(brief).toContain("At the end the plugin pauses your browser.");
+    expect(brief).toContain("never tell them a `bb vm` command");
+  });
+
+  test("AGT-376 (1): a later use with the browser keeps it past the running turn", async () => {
+    const w = await vmWorld(true);
+    const task = await finishedMatter(w, true);
+    Object.assign(task, { state: "running", finishedAt: undefined });
+    await startTask(w.rt, "s", vmStart("Write the summary"));
+    expect(task.dropBrowserAfterTurn).toBe(true);
+    await tellTask(w.rt, "s", {
+      ref: task.ref,
+      message: "Check the site again.",
+      mode: "queue",
+      computer: true,
+    });
+    expect(task.dropBrowserAfterTurn).toBeUndefined();
+    expect(task.computer).toEqual({ place: "agent-s" });
+  });
+
   test("AGT-330 D: tell with computer binds idle worker thread; repeat tell avoids rebind", async () => {
     const w = await vmWorld(true);
     const task = await finishedMatter(w, false);
