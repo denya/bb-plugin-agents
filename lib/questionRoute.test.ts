@@ -7,9 +7,10 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { forgetTaint, markTainted } from "./ask.ts";
+import { NO_BAN_LINE } from "./banCheck.ts";
 import { technicalDelegateOfTurn } from "./delegate.ts";
 import { drainReturns, exchangeRefusal, setReturnScheduler } from "./exchange.ts";
-import { fakeRuntime, startTurn } from "./fakes.ts";
+import { fakeBanCheck, fakeRuntime, startTurn } from "./fakes.ts";
 import { tellRoute } from "./foreignEdit.ts";
 import {
   answerQuestion,
@@ -387,13 +388,8 @@ test("ruling 01.12: a money, people or privacy card still goes to the owner, onc
 
 test("ruling 01.12: a card-less question about money goes to the owner once; the requester's «go» is refused", async () => {
   const w = await world();
-  const asked: string[] = [];
-  w.rt.questionChecker = async (_rt, c) => {
-    asked.push(c.question);
-    return /pay|invoice/i.test(c.question)
-      ? { verdict: { ok: false, reason: "A payment." }, model: "fake/check", ms: 0 }
-      : { verdict: { ok: true }, model: "fake/check", ms: 0 };
-  };
+  // AGT-270 SPEC v4 done test 2: the ban check names a payment.
+  const asked = fakeBanCheck(w.rt, (i) => (/pay|invoice/i.test(i) ? "people" : "none"));
   const t = await w.work({ asker: HUB });
   await w.asks(t, "Pay the 120 EUR invoice from the shared account?");
   expect(t.needsYou?.askedOf).toBe(HUB);
@@ -402,8 +398,11 @@ test("ruling 01.12: a card-less question about money goes to the owner once; the
   w.inbox(HUB);
   const id = t.needsYou?.questionId as string;
   const r = await answerQuestion(w.rt, HUB, { id, answer: "go" });
-  expect(r.state).toStartWith("refused: only the user answers this (A payment.)");
-  expect(asked).toEqual(["Pay the 120 EUR invoice from the shared account?"]);
+  expect(r.state).toStartWith(
+    "refused: only the user answers this (a message to a person or a payment)",
+  );
+  expect(asked).toHaveLength(1);
+  expect(asked[0]?.[0]).toContain("Pay the 120 EUR invoice from the shared account?");
   // Exactly one card for the owner; the work still waits on it.
   expect(w.pushes.length).toBe(1);
   expect(t.state).toBe("needs_you");
@@ -445,21 +444,84 @@ test("ruling 01.12: a card-less question about money goes to the owner once; the
   expect(t.state).toBe("needs_you");
 });
 
-test("ruling 01.12: the question check down: nothing is answered, nothing reaches the owner", async () => {
+test("AGT-270 SPEC v4 done test 1: a technical question is answered by the requester after one ban check, no other model call", async () => {
   const w = await world();
-  w.rt.questionChecker = async () => ({ outage: "timeout", model: "fake/check", ms: 0 });
+  let other = 0;
+  const down = async () => {
+    other++;
+    return { outage: "timeout", model: "fake/check", ms: 0 } as const;
+  };
+  w.rt.approvalChecker = down;
+  w.rt.verifier = down as never;
+  const calls = fakeBanCheck(w.rt, () => "none");
   const t = await w.work({ asker: HUB });
-  await w.asks(t, "Which branch?");
+  // The 09.12 case that went to the user (owner 10.12).
+  await w.asks(t, "Ждать конца переноса тегов, потом мержить?");
   await drainReturns(w.rt);
   w.inbox(HUB);
   const id = t.needsYou?.questionId as string;
-  await expect(answerQuestion(w.rt, HUB, { id, answer: "main" })).rejects.toThrow(
-    "question check is unavailable",
-  );
-  expect(t.state).toBe("needs_you");
-  expect(t.needsYou?.askedOf).toBe(HUB);
+  const r = await answerQuestion(w.rt, HUB, { id, answer: "да, жди конца переноса, потом мержи" });
+  expect(r.state).toBe("answered");
+  expect(t.needsYou?.ownerOnly).toBeUndefined();
   expect(w.pushes).toEqual([]);
-  expect(w.heldOf(HUB)[0]?.state).toBe("open");
+  expect(calls).toHaveLength(1);
+  expect(calls[0]?.[0]).toContain("Ждать конца переноса тегов");
+  expect(calls[0]?.[0]).toContain("да, жди конца переноса");
+  expect(other).toBe(0);
+  expect(w.sends.at(-1)?.text).not.toContain("approves none of the three bans");
+});
+
+test("AGT-270 SPEC v4 done tests 2–3: a ban or an unsure verdict makes the question the user's", async () => {
+  for (const v of ["people", "publish", "destroy", "unsure"] as const) {
+    const w = await world();
+    fakeBanCheck(w.rt, () => v);
+    const t = await w.work({ asker: HUB });
+    await w.asks(t, "Следующий шаг: «Отправить клиенту письмо с договором». Делать?");
+    await drainReturns(w.rt);
+    w.inbox(HUB);
+    const r = await answerQuestion(w.rt, HUB, {
+      id: t.needsYou?.questionId as string,
+      answer: "да",
+    });
+    expect(r.state).toStartWith("refused: only the user answers this");
+    expect(t.needsYou?.ownerOnly).toBe(true);
+    expect(t.state).toBe("needs_you");
+  }
+});
+
+test("AGT-270 SPEC v4 done test 4: a ban check with no verdict delivers the answer with the no-ban line; nobody is asked, nothing granted", async () => {
+  const w = await world();
+  const calls = fakeBanCheck(w.rt, () => "failure");
+  const t = await w.work({ asker: HUB });
+  await w.asks(t, "Какую ветку взять за основу?");
+  await drainReturns(w.rt);
+  w.inbox(HUB);
+  const r = await answerQuestion(w.rt, HUB, {
+    id: t.needsYou?.questionId as string,
+    answer: "main",
+  });
+  expect(r.state).toBe("answered");
+  expect(calls).toHaveLength(1);
+  expect(t.needsYou?.ownerOnly).toBeUndefined();
+  expect(w.pushes).toEqual([]);
+  const sent = w.sends.at(-1)?.text ?? "";
+  expect(sent).toContain("main");
+  expect(sent).toContain(NO_BAN_LINE);
+});
+
+test("AGT-270 SPEC v4: a `backticked` command that deletes the user's data is decided in code, no model call", async () => {
+  const w = await world();
+  const calls = fakeBanCheck(w.rt, () => "none");
+  const t = await w.work({ asker: HUB });
+  await w.asks(t, "Run `rm -rf ~/Documents/Clients/x` to clean up?");
+  await drainReturns(w.rt);
+  w.inbox(HUB);
+  const r = await answerQuestion(w.rt, HUB, {
+    id: t.needsYou?.questionId as string,
+    answer: "yes",
+  });
+  expect(r.state).toStartWith("refused: only the user answers this (deleting the user's data)");
+  expect(calls).toHaveLength(0);
 });
 
 test("depth 2: Builder asks Planner, Planner passes, Chief answers the same task", async () => {

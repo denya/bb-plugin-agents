@@ -10,7 +10,7 @@ const areas = {
   workers:
     "worker* spawn* homeFolder delegate superDelegate background verify computer browserQueue disposed fallback followup recovery startErrors startMark tokenMetrics liveStatus",
   access:
-    "access* grants permission authority toolGate owner behalf writer* foreign* agentCreate agentDeleteGuard agentImport bindings checkModel folder* hookCleanup pluginTeam quietTest selfIdentity userApprovedChange writeWhere",
+    "access* bans banCheck permission authority toolGate owner behalf writer* foreign* agentCreate agentDeleteGuard agentImport bindings checkModel folder* hookCleanup pluginTeam quietTest selfIdentity userApprovedChange writeWhere",
   routing:
     "route* question* handoff* handover chain exchange card* ask reply* mention agentRequest agent-delegation task-delivery agentCard deliveryTracker handedOff limits longReturn nativeQuestion pause progress push recordedEvents refetch requestLife resultCheck review silent sinkGuard steps taskLifeTable waiting",
   memory:

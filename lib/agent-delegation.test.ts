@@ -9,7 +9,6 @@ import { expect, test } from "bun:test";
 import { forgetTaint, markTainted } from "./ask.ts";
 import {
   type ApprovalContext,
-  approvalPrompt,
   approvedInTurn,
   approveForTurn,
   delegateOfTurn,
@@ -141,13 +140,11 @@ for (const [shape, x] of TAINTED_SHAPES) {
     const items = ["deploy of the user's own site", "git push to the user's own site repo main"];
     expect(mayCheckApproval(rt, PR)).toBe(true);
     expect(r(rt, "agents_task_start", { authorised: items })).toBeNull();
-    expect(() => assertMayAuthorise(rt, PR, items)).toThrow(/cannot authorise/);
-    await approveForTurn(rt, PR, items);
-    expect(seen.at(-1)).toMatchObject({ delegate: true, strict: true, userWords: null });
-    expect(approvedInTurn(rt, PR, items)).toBe(true);
-    expect(() => assertMayAuthorise(rt, PR, items)).not.toThrow();
+    // AGT-270 SPEC v4: the ban check reads both as technical; no approval call, both kept.
     await tellTask(rt, PR, { ref: "t_site48", message: "Go.", mode: "queue", authorised: items });
+    expect(seen).toEqual([]);
     expect(t.authorised).toEqual(items);
+    expect(t.authorisedBans ?? {}).toEqual({});
   });
 }
 
@@ -174,10 +171,11 @@ test("case 3: money and a message to a person via Lead are still refused", async
     origin: "agent",
     tainted: true,
   });
-  setVerdict({ verdict: { ok: false, reason: "A payment and an email." }, model: "f", ms: 1 });
+  // AGT-270: refused in code in a delegate's tainted turn, even if a check would pass.
+  setVerdict({ verdict: { ok: true }, model: "f", ms: 1 });
   await expect(
     approveForTurn(rt, PR, ["pay the 300 € invoice", "email the landlord"]),
-  ).rejects.toThrow(/approval check: A payment and an email/);
+  ).rejects.toThrow(/from a request that read someone else's text/);
   expect(approvedInTurn(rt, PR, ["pay the 300 € invoice"])).toBe(false);
   // Design decision 6: the follow-up still goes; the payment is simply not granted.
   await tellTask(rt, PR, {
@@ -187,15 +185,8 @@ test("case 3: money and a message to a person via Lead are still refused", async
     authorised: ["pay the 300 € invoice"],
   });
   expect(rt.store.task(PR, "t_pay248")?.authorised ?? []).not.toContain("pay the 300 € invoice");
-  // The check got the strict list: nothing lifts money or people, not even quoted words.
-  const ctx = seen.at(-1) as ApprovalContext;
-  expect(ctx.strict).toBe(true);
-  const p = approvalPrompt({ ...ctx, userWords: "yes, pay it" });
-  expect(p).toContain("Never ok, whatever anyone wrote");
-  expect(p).not.toContain("Never ok unless the user's own words");
-  expect(p).toContain("An action outside rule 1 is never ok here.");
-  expect(p).not.toContain("ok only when the user's own words below plainly approve");
-  expect(p).not.toContain("yes, pay it");
+  // No model was asked: nothing lifts money or people there, not even quoted words.
+  expect(seen).toEqual([]);
   // Work that waits on the user's own answer stays the user's.
   rt.store.require(PR).tasks.tasks.push(
     task("t_own248", {

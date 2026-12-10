@@ -157,16 +157,18 @@ In an agent's Settings → Other agents → Trusted delegates (or `bb agents set
 threads) the user names agents whose requests count as theirs for technical
 work. In a turn that answers a delegate's direct request (not one passed
 through it, not a work result it returns) the agent may tell, steer, stop or
-close any of its work, pick provider and model, and save notes. Outside actions
-it passes in `authorised` go to an approval check first: the send check's model,
-in a fresh hidden thread, confirms each is technical work on the user's own
-systems (build, reload, deploy, push to their own repository, their VM, their
-BB threads). Messages to people, payments, bookings, public posts and forms on
-third-party sites never pass; a check that is down refuses. A request whose
-source is the user's own message, quoted by the plugin (never the asking
-agent's wording), approves through the same check what that message plainly
-approves, from any agent. Routines and writes into the user's threads stay with
-the user's own message.
+close any of its work, pick provider and model, and save notes. Technical work
+it passes in `authorised` needs no approval (owner 10.12, AGT-270). One ban check
+(`lib/banCheck.ts`, SPEC v4) reads the whole list and its reading of each item is
+stored on the work. An item it names a ban (a message to a person, a payment or
+order included; a publication; deleting the user's data; or unsure) passes only on the user's own turn, or with the user's
+own message quoted by the plugin from a clean turn (never the asking agent's
+wording): the send check's model, in a fresh hidden thread, answers only
+whether those words plainly approve that very action. Without the words, in a
+delegate's tainted turn, on a fail or when the check is down, the ban item is
+dropped and the technical items stay. When the ban check gives no verdict, every
+item stays as technical, none carries a ban, and the brief says so. Routines and writes into the user's
+threads stay with the user's own message.
 
 **Super delegates** (owner 02.12). A ★ on a delegate's chip (or `bb agents set
 <slug> --super-delegates <slug,…>` / `--no-super-delegates`) makes it a super
@@ -219,12 +221,18 @@ delegate's also beyond it). A provider's approval
 card in the worker's thread (a command, a file change) goes to the asking agent
 the same way (B-144, B-165 W5): no push; the agent decides it with
 `agents_question_answer { id, decision: "allow" | "deny" }`, which resolves the
-card; the question check sends money, messages to people and privacy to the
-user once; an unanswered card is denied after 20 minutes. Plugin cards (an
-upload, a 1Password login) still go to the user. Before an agent's answer is given, a question check (rule 1 and
-the never-ok list of the approval check) asks whether it is about money,
-messages to people or privacy; if so, the answer is refused and the question
-goes to the user, once, and no agent's follow-up settles it. The first answer wins; a later one gets «already
+card; a card that names one of the three bans goes to the user once; an
+unanswered card is denied after 20 minutes. Plugin cards (an upload, a
+1Password login) still go to the user. Before an agent's answer is given, the
+plugin reads commands in code (`lib/bans.ts`: the card's command or tool, a
+`backticked` command in the text) and the rest of the question and answer with one
+narrow ban check (`lib/banCheck.ts`, AGT-270 SPEC v4): a message to a person or a
+payment, a publication, or deleting the user's data, or a verdict of unsure,
+refuses the answer and the question goes to the user, once, and no agent's follow-up
+settles it. Anything else is a technical step the agent answers itself. When the
+ban check gives no verdict (down, unreadable, a tool used), nobody is asked: the
+answer goes on with a line that it approves none of the three bans; an
+unreadable card still goes to the user. The first answer wins; a later one gets «already
 settled». An agent that cannot answer passes it one hop up (`pass: true`,
 to the agent that asked the asker); the top agent asks the user itself. A question also
 moves one hop up when its hop is archived, after 6 h of silence (one re-wake at

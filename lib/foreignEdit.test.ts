@@ -13,7 +13,7 @@ import {
   MAX_RESULTS,
   setReturnScheduler,
 } from "./exchange.ts";
-import { fakeRuntime, startTurn } from "./fakes.ts";
+import { fakeBanCheck, fakeRuntime, startTurn } from "./fakes.ts";
 import { proposeEdit, settleEdits, tellRoute } from "./foreignEdit.ts";
 import { answerQuestion, CARD_DENY_MS, hopsAbove } from "./questionRoute.ts";
 import { newAgentJson } from "./store.ts";
@@ -374,24 +374,33 @@ test("5 DT3: deny wakes Architect with the reason whatever its ask's state; once
   a.quiet();
 });
 
-test("6 + 7: the check: a fail declines with its reason (no ownerOnly), an outage keeps it open; nothing reaches the owner", async () => {
+test("6 + 7 / AGT-270 SPEC v4: a change the ban check names a ban is declined (no ownerOnly); nothing reaches the owner", async () => {
   const w = await world();
+  const calls = fakeBanCheck(w.rt, (i) => (/email/i.test(i) ? "people" : "none"));
   await w.turnFrom(ARCH);
   await w.propose("Email the client the plan.");
   await drainReturns(w.rt);
-  w.rt.questionChecker = async () => ({ outage: "timeout", model: "fake", ms: 0 }) as never;
-  await expect(allow(w)).rejects.toThrow("unavailable");
-  expect(w.task.edits?.[0]?.state).toBe("open");
-  w.rt.questionChecker = async () => ({
-    verdict: { ok: false, reason: "it emails a client" },
-    model: "fake",
-    ms: 0,
-  });
   expect((await allow(w)).state).toContain("declined by the check");
-  expect(w.task.edits?.[0]).toMatchObject({ state: "declined", why: "it emails a client" });
+  expect(w.task.edits?.[0]).toMatchObject({
+    state: "declined",
+    why: "a message to a person or a payment: only the user decides it",
+  });
   expect(w.task.needsYou).toBeNull();
   await drainReturns(w.rt);
   expect(w.users(ARCH)[0]?.text).toContain("Only the user can ask for that");
+  expect(calls).toHaveLength(1);
+  w.quiet();
+});
+
+test("AGT-270 SPEC v4 §3: a ban check with no verdict on a proposed change asks no one; the agent's allow stands", async () => {
+  const w = await world();
+  fakeBanCheck(w.rt, () => "failure");
+  await w.turnFrom(ARCH);
+  await w.propose("Use the second layout.");
+  await drainReturns(w.rt);
+  expect((await allow(w)).state).not.toContain("declined");
+  expect(w.task.edits?.[0]?.state).not.toBe("declined");
+  expect(w.task.needsYou ?? null).toBeNull();
   w.quiet();
 });
 

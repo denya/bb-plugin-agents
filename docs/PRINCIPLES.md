@@ -83,11 +83,15 @@ stays fast and cheap however long the topic lives.
    02.12). The delegate's decisions and approvals for technical work count
    as the user's also when the delegate's turn read the user's other agents'
    results or its worker asks (AGT-248, owner 02.12): the receiver may change,
-   retarget or stop its work and pass `authorised` to its worker, checked on
-   the strict list; a say command, a thread or a routine run behind the
-   request still carry nothing. Messages to
-   people, payments, public posts and forms on third-party sites still need
-   the user's own message. A short confirmation grants a continuation when
+   retarget or stop its work and pass `authorised` to its worker; a say
+   command, a thread or a routine run behind the request still carry nothing.
+   Technical work never waits for anyone's approval and no model check can
+   refuse it (owner, 10.12). Only the three bans (§18) need the user's own
+   yes, given in their own turn or quoted word for word by the plugin: a
+   message to a person (a payment, purchase, booking, signature, order or
+   committing form included), private data in a public place, and deleting
+   the user's data. Everything else an agent, its worker or its delegate
+   decides itself. A short confirmation grants a continuation when
    it replies to the exact reviewed proposal in the owner's BB chat. The
    proposal shows the destination, the existing task, its card if linked and
    the versions of the selected files. The owner can revoke it before delivery.
@@ -129,8 +133,8 @@ stays fast and cheap however long the topic lives.
 10. **Agents can ask each other, within limits.** An agent may ask another
     agent (`agentAsksPerHour`, `agentAsksPerDay`). An answer or approval from
     the agent that requested the work settles a question of that work and
-    counts for its technical steps; it is never the user's permission for
-    money, messages to people or privacy. A request goes one agent far: the
+    counts for its technical steps; it is never the user's yes to one of the
+    three bans (§18). A request goes one agent far: the
     asked agent answers, does the work with its own workers, or says who can;
     it may pass a scoped owner continuation through one intermediate agent to
     the exact agent named by the owner. Review and file checks apply again
@@ -219,8 +223,8 @@ stays fast and cheap however long the topic lives.
     private data in a public place, and a delete of the user's data that
     cannot be undone. Any other limit is added only with the concrete harm it
     prevents, named in the change; a limit with no such harm goes. This
-    principle wins over any narrower text elsewhere in this file (the strict
-    lists in §7, the send check in §9, the repository limits in §14); those
+    principle wins over any narrower text elsewhere in this file (the send
+    check in §9, the repository limits in §14); those
     passages are listed for removal in REVIEW-PRINCIPLES.md, «Proposed
     changes». The bans are rules in every worker's and routine's brief;
     enforcement is the provider's own mode and sandbox. The plugin installs

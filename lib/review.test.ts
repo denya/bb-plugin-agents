@@ -73,9 +73,9 @@ test("a turn started by another agent thread grants no ban: the work starts with
     tasksHash: null,
   });
   // Its own turn is another thread's: the email is not granted, the technical item stays.
-  expect(await grantedItems(rt, "s", ["send the email to the client", "build the report"])).toEqual(
-    ["build the report"],
-  );
+  const g = await grantedItems(rt, "s", ["send the email to the client", "build the report"]);
+  expect(g.authorised).toEqual(["build the report"]);
+  expect(g.bans).toEqual({});
 });
 
 test("a corrupt chat line does not hide the lines after it", async () => {

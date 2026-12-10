@@ -12,6 +12,7 @@ import { accessEnvironment, planAccessFor, settleAccessFolder } from "./accessRu
 import { skillsBlock } from "./agentSkills.ts";
 import { addArtifactsFromEntry } from "./artifacts.ts";
 import { agePendingAsk } from "./ask.ts";
+import { type BanChecker, threadBanChecker } from "./banCheck.ts";
 import { type CardLike, cardAsk, cardOutcome } from "./cardAsk.ts";
 import { cardIo } from "./cardComment.ts";
 import { type CardEvent, decisionComment, moveCard } from "./cardStatus.ts";
@@ -35,10 +36,8 @@ import {
 import {
   type ApprovalChecker,
   delegatesOf,
-  type QuestionChecker,
   superDelegatesOf,
   threadApprovalChecker,
-  threadQuestionChecker,
 } from "./delegate.ts";
 import { DESK_START_MS, deadSession, deskProblemText, diagnoseDesk } from "./deskWatch.ts";
 import {
@@ -690,8 +689,8 @@ export class Runtime {
   resultChecker: ResultChecker = threadResultChecker;
   // AGT-369: install a classifier only once BB can enforce no tools and no writes.
   classify?: Classify;
-  /** Whether an agent may answer a question of work it requested (B-142); tests put a fake here. */
-  questionChecker: QuestionChecker = threadQuestionChecker;
+  /** AGT-270 SPEC v4 (D-092): the ban-only check of free text; tests put a fake here. */
+  banChecker: BanChecker = threadBanChecker;
 
   constructor(
     readonly bb: BbPluginApi,

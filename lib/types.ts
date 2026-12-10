@@ -1,5 +1,6 @@
 // Shared data shapes for the plain-file store.
 
+import type { Grant } from "./grants.ts";
 import type { RequestCore, ReturnReason } from "./requestLife.ts";
 import type { RoutineTrigger } from "./routine-time.ts";
 
@@ -414,6 +415,12 @@ export interface Task {
   sources: string[];
   attachments: string[];
   authorised: string[];
+  /**
+   * AGT-270 SPEC v4 (D-092): the bans each `authorised` item names, as the ban check
+   * read it when it was granted. An item without an entry grants no ban (a technical
+   * item, a check with no verdict, or work from before SPEC v4).
+   */
+  authorisedBans?: Record<string, Grant[]>;
   wake: boolean;
   /** The worker drives this agent's browser place in the Agent VM plugin. */
   computer?: { place: string } | null;

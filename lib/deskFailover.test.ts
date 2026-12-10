@@ -154,7 +154,7 @@ async function cardWorld() {
   } as unknown as Task;
   rt.store.require("s").tasks.tasks.push(task);
   rt.roles.set("thr_w", { slug: "s", role: "worker", ref: task.ref });
-  const card = (origin: string | null) => {
+  const card = (origin: string | null, command = "bun test lib") => {
     rt.onInteractionPending(
       { id: "thr_w" } as never,
       {
@@ -167,7 +167,7 @@ async function cardWorld() {
           reason: null,
           subject: {
             kind: "command",
-            command: "bun test lib",
+            command,
             cwd: null,
             itemId: "i1",
             actions: [],
@@ -215,18 +215,21 @@ test("W5 desk half: unanswered for 20 min the card is denied; a plugin card stay
   expect(p.pushes).toHaveLength(1);
 });
 
-test("W5 desk half: an allow the check finds is the user's (money, people, privacy) goes to the user", async () => {
-  const w = await cardWorld();
-  w.rt.questionChecker = async () => ({
-    verdict: { ok: false, reason: "sends an email to a client" },
-    model: "fake/check",
-    ms: 0,
+for (const command of [
+  "rm -rf ~/Library/CloudStorage/GoogleDrive/client-folder",
+  "cd ~/Documents && rm -rf clients",
+  'bash -c "rm -rf ~/Documents/clients"',
+  "echo start\nrm -rf ~/Documents/clients",
+  "git push public main",
+]) {
+  test(`W5 desk half / AGT-270: an allow of a ban card goes to the user (${command.split("\n").join(" ")})`, async () => {
+    const w = await cardWorld();
+    w.card("provider", command);
+    await waitFor(() => w.wakes.length === 1);
+    const id = w.rt.store.require("s").exchanges.questions?.[0]?.id as string;
+    const out = await answerQuestion(w.rt, "s", { id, decision: "allow" });
+    expect(out.state).toContain("only the user");
+    expect(w.resolves).toEqual([]);
+    expect(w.pushes).toHaveLength(1);
   });
-  w.card("provider");
-  await waitFor(() => w.wakes.length === 1);
-  const id = w.rt.store.require("s").exchanges.questions?.[0]?.id as string;
-  const out = await answerQuestion(w.rt, "s", { id, decision: "allow" });
-  expect(out.state).toContain("only the user");
-  expect(w.resolves).toEqual([]);
-  expect(w.pushes).toHaveLength(1);
-});
+}

@@ -12,7 +12,7 @@ import {
   routineRootOf,
   turnRoutineRoot,
 } from "./exchange.ts";
-import { type Grant, grantsOfItems } from "./grants.ts";
+import type { Grant } from "./grants.ts";
 import { expandTilde } from "./probe-sources.ts";
 import type { Runtime } from "./runtime.ts";
 
@@ -55,7 +55,10 @@ export function threadAgent(rt: Runtime, threadId: string): ThreadAgent {
         routine = routineOrigin(task);
         if (routine) root = routineRootOf(s, task);
         approved = !routine && (task.authorised ?? []).some((a) => a.trim().length > 0);
-        grants = grantsOfItems(task.authorised ?? []);
+        // AGT-270 SPEC v4: the ban check's reading, stored when each item was granted.
+        grants = [
+          ...new Set((task.authorised ?? []).flatMap((a) => task.authorisedBans?.[a] ?? [])),
+        ];
       }
       break;
     }

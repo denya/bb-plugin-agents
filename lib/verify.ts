@@ -299,7 +299,11 @@ export type PromptOutcome =
   | { tool: string; model: string; ms: number };
 
 /** Run the existing verifier in a fresh hidden thread and return its raw answer. */
-async function runPrompt(rt: Runtime, prompt: string, title: string): Promise<PromptOutcome> {
+export async function runPrompt(
+  rt: Runtime,
+  prompt: string,
+  title: string,
+): Promise<PromptOutcome> {
   // AGT-260: a checker model may not have been resolved at plugin start.
   if (!rt.settings.verifierProvider.trim() || !rt.settings.verifierModel.trim())
     await rt.refreshDesk().catch(() => undefined);

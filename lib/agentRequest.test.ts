@@ -6,7 +6,7 @@
 import { expect, test } from "bun:test";
 import { delegateBriefLine } from "./delegate.ts";
 import { drainReturns, exchangeBriefLine, setReturnScheduler } from "./exchange.ts";
-import { fakeRuntime, startTurn } from "./fakes.ts";
+import { fakeBanCheck, fakeRuntime, startTurn } from "./fakes.ts";
 import { answerQuestion, CARD_DENY_MS, escalateQuestions } from "./questionRoute.ts";
 import { newAgentJson } from "./store.ts";
 import type { TurnOutcome } from "./turns.ts";
@@ -273,10 +273,6 @@ test("B-144 / W5: a worker that also ends with a question behind a routed card p
 
 test("B-144 / W5: a card about money goes to the user once; Lead's allow is refused", async () => {
   const w = await world();
-  w.rt.questionChecker = async (_rt, c) =>
-    /stripe|pay/i.test(c.question)
-      ? { verdict: { ok: false, reason: "A payment." }, model: "fake/check", ms: 0 }
-      : { verdict: { ok: true }, model: "fake/check", ms: 0 };
   const t = await w.work(LEAD);
   await w.card(t, "int_m1", "stripe pay --amount 120");
   expect(w.pushes).toEqual([]);
@@ -290,6 +286,34 @@ test("B-144 / W5: a card about money goes to the user once; Lead's allow is refu
   expect(w.resolves).toEqual([]);
   expect(w.pushes).toHaveLength(1);
   expect(t.needsYou?.ownerOnly).toBe(true);
+});
+
+test("AGT-270 SPEC v4 done test 5: a card deleting the user's folder is the user's with no model call; a build-output delete passes after one ban check", async () => {
+  for (const [cmd, user] of [
+    ["rm -rf ~/Documents/Clients/x", true],
+    ["rm -rf ./node_modules", false],
+  ] as const) {
+    const w = await world();
+    const calls = fakeBanCheck(w.rt, () => "none");
+    const t = await w.work(LEAD);
+    (t.exchange as { origin?: string }).origin = "agent";
+    await w.card(t, `int_d${user ? 1 : 2}`, cmd);
+    await drainReturns(w.rt);
+    startTurn(w.rt.store.require(LEAD).agent.frontDesk, w.fromForge().at(-1)?.id ?? null);
+    const r = await answerQuestion(w.rt, LEAD, {
+      id: t.needsYou?.questionId as string,
+      decision: "allow",
+    });
+    if (user) {
+      expect(r.state).toStartWith("refused: only the user answers this (deleting the user's data)");
+      expect(calls).toHaveLength(0);
+      expect(w.resolves).toEqual([]);
+    } else {
+      expect(r).toEqual({ state: "answered" });
+      expect(calls).toHaveLength(1);
+      expect(w.resolves).toHaveLength(1);
+    }
+  }
 });
 
 test("B-144 / W5: an unanswered card is denied after 20 min, never pushed; own work's card still pushes", async () => {

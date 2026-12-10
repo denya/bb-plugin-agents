@@ -126,8 +126,13 @@ export async function fakeRuntime(
   const rt = new Runtime(bb, store, roles, { ...testSettings });
   // The send check passes unless a test says otherwise.
   rt.verifier = async () => ({ verdict: { ok: true }, model: "fake/check", ms: 0 });
-  // An agent may answer the questions of work it requested unless a test says otherwise.
-  rt.questionChecker = async () => ({ verdict: { ok: true }, model: "fake/check", ms: 0 });
+  // The ban check stands in for the model with a plain reading (AGT-270 SPEC v4);
+  // tests that count calls or need another verdict use fakeBanCheck.
+  rt.banChecker = async (_rt, items) => ({
+    verdicts: items.map(fakeBanReading),
+    model: "fake/check",
+    ms: 0,
+  });
   rt.personalProjectId = "proj_personal";
   // Tests send at once; the hold-window tests set it themselves.
   rt.holdMs = 0;
@@ -178,4 +183,46 @@ export async function waitFor(cond: () => boolean, limitMs = 2_000): Promise<voi
     if (Date.now() > end) throw new Error("waitFor: condition not met in time");
     await tick(2);
   }
+}
+
+/**
+ * AGT-270 SPEC v4: a fake ban check. `rule` gives each item's verdict, or "failure"
+ * for a check with no verdict. Returns the items it was called with, one list per call.
+ */
+export function fakeBanCheck(
+  rt: Runtime,
+  rule: (item: string) => import("./banCheck.ts").BanVerdict | "failure",
+): string[][] {
+  const calls: string[][] = [];
+  rt.banChecker = async (_rt, items) => {
+    calls.push([...items]);
+    const v = items.map(rule);
+    if (v.includes("failure")) return { failure: "fake outage", model: "fake/check", ms: 0 };
+    return { verdicts: v as import("./banCheck.ts").BanVerdict[], model: "fake/check", ms: 0 };
+  };
+  return calls;
+}
+
+/**
+ * The fake model's reading of an item, for tests only (the shipped check is a model
+ * call, lib/banCheck.ts): obvious sends and payments, public posts, deletes of a
+ * client's or the user's things. Anything else is none.
+ */
+export function fakeBanReading(item: string): import("./banCheck.ts").BanVerdict {
+  const t = item.toLowerCase();
+  if (/\b(publish|public)\b|опубликова|публичн/.test(t) && !/local|локальн|dry-run/.test(t))
+    return "publish";
+  if (
+    /\b(delete|remove|wipe|erase)\b|удали|снеси|стере/.test(t) &&
+    /client|клиент|drive|диск|photo|фото|email|письм|backup/.test(t)
+  )
+    return "destroy";
+  if (
+    /\b(pay|paid|invoice|purchase|buy|send|email|e-mail|forward|reply|book|sign|submit|tweet|message)\b|оплат|заплат|купи|отправ|перешл|пошли|напиш|ответь|забронир|подпис|подать|подай/.test(
+      t,
+    ) &&
+    !/\b(pr|pull request|commit|branch|tests?)\b|ветк|коммит|тест/.test(t)
+  )
+    return "people";
+  return "none";
 }

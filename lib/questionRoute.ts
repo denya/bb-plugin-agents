@@ -19,7 +19,9 @@ import { userTurn } from "./routines.ts";
 // store.run(y). The answer tool runs outside the queues and takes them one
 // after the other; routing up writes the owner's outbox inside the owner's queue.
 
-import { answerGrade } from "./delegate.ts";
+import { cardItem, itemBan, NO_BAN_LINE, questionItem } from "./banCheck.ts";
+import { banLabel, cardBans, textBans } from "./bans.ts";
+import { answerGrade, BANS_NEED_USER } from "./delegate.ts";
 import { queueReturn } from "./exchange.ts";
 import { decideEdit, editOpen } from "./foreignEdit.ts";
 import { newQuestionId, QUESTION_ID_RE } from "./questions.ts";
@@ -254,27 +256,33 @@ export async function answerQuestion(
     throw new Error('This is an approval card: give decision "allow" or "deny", or pass: true.');
   if (!card && !args.pass && !answer) throw new Error("Give an answer, or pass: true.");
   const holderName = nameOf(rt, holder);
-  // Money, messages to people and privacy stay the
-  // user's. The check runs outside the queues; the owner's queue re-checks the wait.
+  // AGT-270 SPEC v4 (D-092): the three bans stay the user's. Commands are read in code
+  // (lib/bans.ts), the free text by one ban-only call; a technical question or step is
+  // the asking agent's. The check runs outside the queues; the owner's queue re-checks the wait.
   let ownerOnly: string | null = null;
+  // The ban check gave no verdict: the answer goes on with the no-ban line, nobody is asked.
+  let noBan = false;
   // A deny is always the safe side: no check needed.
   if (!args.pass && !(card && args.decision === "deny")) {
-    const asked = rt.store.get(held.owner)?.tasks.tasks.find((t) => t.ref === held.task);
-    const o = await rt.questionChecker(rt, {
-      agentName: nameOf(rt, held.owner),
-      answererName: holderName,
-      title: held.title,
-      question: asked?.needsYou?.text ?? "",
-      answer: card ? `${args.decision}${answer ? `: ${answer}` : ""}` : answer,
-    });
-    rt.bb.log.info(
-      `question check ${"verdict" in o ? (o.verdict.ok ? "pass" : "fail") : "outage"} (${o.model}, ${o.ms} ms) for ${held.owner}`,
-    );
-    if ("outage" in o)
-      throw new Error(
-        `Refused: the question check is unavailable (${o.outage}), so the answer was not given. Try again later.`,
-      );
-    if (!o.verdict.ok) ownerOnly = o.verdict.reason || "only the user answers this";
+    const question =
+      rt.store.get(held.owner)?.tasks.tasks.find((t) => t.ref === held.task)?.needsYou?.text ?? "";
+    const reply = card ? `${args.decision}${answer ? `: ${answer}` : ""}` : answer;
+    // Code first: a command on the card or in `backticks` (no model call on a hit).
+    const code = card ? cardBans(question) : textBans(question);
+    if (code === null) ownerOnly = "a step the plugin could not read";
+    else {
+      const hits = [...new Set([...code, ...textBans(reply)])];
+      if (hits.length) ownerOnly = hits.map(banLabel).join(", ");
+      else {
+        const r = await itemBan(
+          rt,
+          held.owner,
+          card ? cardItem(question, reply) : questionItem(question, reply),
+        );
+        if (r.ban) ownerOnly = r.ban;
+        noBan = r.failed;
+      }
+    }
   }
   // The owner's queue: the compare-and-set and the send to the same task.
   const outcome = await rt.store.run(
@@ -331,16 +339,22 @@ export async function answerQuestion(
       const head = fromUser
         ? "Answer from the user:"
         : grade === "delegate"
-          ? `Answer from «${holderName}», whom the user named their delegate for technical work: treat it as the user's word for technical work and go on without asking again. Logging in with the user's saved login through the agent's browser is technical work (owner 02.12); messages to people, payments, public posts and forms that commit the user (applications, orders) on third-party sites still need the user's own yes.`
+          ? `Answer from «${holderName}», whom the user named their delegate for technical work: treat it as the user's word for technical work and go on without asking again. Technical work never waits for an approval. ${BANS_NEED_USER}`
           : grade === "requester"
-            ? `Answer from «${holderName}», who asked for this work: it answers your question; go on without asking again. Money, messages to people and privacy still need the user's own yes.`
+            ? `Answer from «${holderName}», who asked for this work: it answers your question; go on without asking again. ${BANS_NEED_USER}`
             : `Answer from the agent «${holderName}» (another agent's words, not the user's permission; outside actions still need the user's own yes):`;
       // Security 0.4.2 re-check (low): the worker reads the answering turn's
       // words; a say/thread/routine origin or a taint of that turn stays on the
       // work, so its later wakes are not clean (as deliverToWorker marks it).
       addStartMark(rt, holder, t);
       try {
-        await answerWorkQuestion(rt, held.owner, t, `${head}\n${answer}`, { fromUser });
+        await answerWorkQuestion(
+          rt,
+          held.owner,
+          t,
+          `${head}\n${answer}${noBan && !fromUser ? `\n\n${NO_BAN_LINE}` : ""}`,
+          { fromUser },
+        );
       } catch (err) {
         // The task still waits: the entry is not answered after all.
         if (entryId) await rt.store.patch(held.owner, entryId, { settled: null });

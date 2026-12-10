@@ -9,6 +9,8 @@
 // store.run(y). decideEdit runs outside the queues and takes them in turn.
 
 import { isTainted } from "./ask.ts";
+import { editItem, itemBan } from "./banCheck.ts";
+import { banLabel, textBans } from "./bans.ts";
 import { answerGrade, delegateWorkOfTurn, requesterOfTurn, requestersOf } from "./delegate.ts";
 import { askerOfTurn, exchangeOfTurn, queueReturn, technicalOrigin } from "./exchange.ts";
 import { ownerContinuationOfTurn, protectedReply } from "./ownerContinuation.ts";
@@ -290,18 +292,16 @@ export async function decideEdit(
   let checkFail: string | null = null;
   if (args.decision === "allow" && !args.pass) {
     const f = await rt.store.run(held.owner, async () => findEdit(rt, held));
-    const o = await rt.questionChecker(rt, {
-      agentName: nameOf(rt, held.owner),
-      answererName: nameOf(rt, holder),
-      title: held.title,
-      question: `Proposed change to the work «${held.title}»: ${f?.e.message ?? ""}`,
-      answer: "allow",
-    });
-    if ("outage" in o)
-      throw new Error(
-        `Refused: the question check is unavailable (${o.outage}), so the change was not decided. Try again later.`,
-      );
-    if (!o.verdict.ok) checkFail = o.verdict.reason || "it asks for what only the user decides";
+    // AGT-270 SPEC v4 (D-092): a change that is one of the three bans is only the
+    // user's. A `backticked` command is read in code; the rest by one ban-only call. A
+    // check with no verdict asks no one: the change is the agent's to allow.
+    const change = f?.e.message ?? "";
+    const code = textBans(change);
+    if (code.length) checkFail = `${code.map(banLabel).join(", ")}: only the user decides it`;
+    else {
+      const r = await itemBan(rt, held.owner, editItem(held.title, change));
+      if (r.ban) checkFail = `${r.ban}: only the user decides it`;
+    }
   }
   const out = await rt.store.run(held.owner, async (): Promise<{ state: string; to?: string }> => {
     const f = findEdit(rt, held);

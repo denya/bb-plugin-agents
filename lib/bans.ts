@@ -1,0 +1,457 @@
+// AGT-270 (owner 10.12, PRINCIPLES proposal #20): a technical step never waits for a
+// model's approval. Only the three bans need the user's own yes: a message to a person
+// (payments and orders included), private data in a public place, and deleting the
+// user's data. SPEC v4 (D-092): this module reads commands and tool names by their
+// structure (a shell command on an approval card, a `backticked` command in any text);
+// free text is read by one narrow model call (lib/banCheck.ts), never by word lists
+// here. When in doubt about a delete, or when a card cannot be read, it says ban.
+
+import type { Grant } from "./grants.ts";
+
+const uniq = (g: Grant[]): Grant[] => [...new Set(g)];
+
+const TEMP_ROOTS = ["/tmp/", "/private/tmp/", "/var/folders/", "/private/var/folders/"];
+const isTemp = (p: string) => TEMP_ROOTS.some((r) => p.startsWith(r) && p.length > r.length);
+
+/**
+ * A folder that is the work's own: a temp folder, a git worktree or a thread's storage.
+ * An agent's home folder or the user's checkout is not: it holds the user's files.
+ */
+export function ownFolder(cwd: string | null): boolean {
+  if (!cwd) return false;
+  const p = cwd.replace(/\/+$/, "");
+  return isTemp(`${p}/`) || /\/worktrees\/[^/]+/.test(p) || /\/thread-storage\/[^/]+/.test(p);
+}
+
+/** Build output, caches and logs: the work's own wherever they sit. */
+const OWN_NAME =
+  /^(\.\/)?(node_modules|dist|build|out|target|coverage|tmp|temp|\.tmp|\.cache|\.turbo|\.next|\.parcel-cache|__pycache__|\.pytest_cache|\.mypy_cache|\.venv|venv)(\/.*)?$|\.(log|pyc|tmp)$/;
+
+/** A source file in the repository: git keeps it (Security's review of c851a1c8, medium 8). */
+const CODE_FILE =
+  /^(?!.*\/\.\.\/)[\w./-]+\.(ts|tsx|js|jsx|mjs|cjs|py|sh|rb|go|rs|swift|kt|css|scss)$/;
+
+const unquote = (s: string) => s.replace(/^['"]|['"]$/g, "");
+
+/** A delete target that is provably the work's own. */
+export function ownPath(raw: string, cwd: string | null, cwdOwn = ownFolder(cwd)): boolean {
+  const p = unquote(raw.trim());
+  if (!p) return true;
+  if (/^\$\{?TMPDIR\}?\//.test(p)) return !p.split("/").includes("..");
+  if (/[$`~]/.test(p) || p.split("/").includes("..")) return false;
+  if (!p.startsWith("/")) {
+    // The whole folder itself (`.`, `*`) is never provably the work's.
+    if (/^(\.\/?)?\*?$/.test(p)) return false;
+    return cwdOwn || OWN_NAME.test(p) || CODE_FILE.test(p) || /(^|\/)worktrees\/[^/]+/.test(p);
+  }
+  if (isTemp(p) || /\/(worktrees|thread-storage)\/[^/]+\/./.test(p)) return true;
+  const home = cwd?.replace(/\/+$/, "");
+  if (!home || home.length <= 1 || !p.startsWith(`${home}/`)) return false;
+  return cwdOwn || OWN_NAME.test(p.slice(home.length + 1));
+}
+
+/** Splits a shell command into simple commands (; && || | & newline), outside quotes. */
+function segments(cmd: string): string[] {
+  const out: string[] = [];
+  let cur = "";
+  let q: string | null = null;
+  for (let i = 0; i < cmd.length; i++) {
+    const c = cmd[i] as string;
+    if (q) {
+      if (c === "\\" && q === '"') {
+        cur += c + (cmd[i + 1] ?? "");
+        i++;
+        continue;
+      }
+      if (c === q) q = null;
+      cur += c;
+      continue;
+    }
+    if (c === '"' || c === "'") {
+      q = c;
+      cur += c;
+      continue;
+    }
+    if (c === ";" || c === "\n" || c === "|" || c === "&") {
+      if (cur.trim()) out.push(cur.trim());
+      cur = "";
+      continue;
+    }
+    cur += c;
+  }
+  if (cur.trim()) out.push(cur.trim());
+  return out;
+}
+
+const tokens = (seg: string) => seg.match(/"(?:\\.|[^"\\])*"|'[^']*'|\S+/g) ?? [];
+
+/** Leading `sudo`, `env`, `VAR=x`, `command`, `nohup` and `time` say nothing about the act. */
+function head(toks: string[]): string[] {
+  let i = 0;
+  while (
+    i < toks.length &&
+    (/^(sudo|env|command|nohup|time|exec|builtin)$/.test(toks[i] as string) ||
+      /^[A-Za-z_][A-Za-z0-9_]*=/.test(toks[i] as string))
+  )
+    i++;
+  return toks.slice(i);
+}
+
+const base = (t: string | undefined) => unquote(t ?? "").replace(/^.*\//, "");
+const args = (toks: string[]) => toks.slice(1).filter((t) => !t.startsWith("-"));
+const DELETER = /^(rm|rmdir|shred|unlink|trash|srm)$/;
+
+/** The bans one shell command names, read from its structure. */
+export function commandBans(command: string, cwd: string | null, depth = 0): Grant[] {
+  const out: Grant[] = [];
+  // SQL that removes a table's data, wherever it is written.
+  if (
+    /\b(drop\s+(table|database|schema)|truncate\s+(table\s+)?[\w"`]+|delete\s+from\s+[\w"`]+)/i.test(
+      command,
+    )
+  )
+    out.push("destroy");
+  // A mail or chat service named anywhere (python3 -c, node -e, a URL in a script).
+  if (MESSAGE_HOST.test(command)) out.push("people");
+  // A nested shell too deep to follow is not read as harmless.
+  if (depth > 3) return uniq([...out, "destroy"]);
+  let cur = cwd;
+  let curOwn = ownFolder(cwd);
+  for (const seg of segments(command)) {
+    const toks = head(tokens(seg));
+    const cmd = base(toks[0]);
+    const flags = toks.filter((t) => t.startsWith("-"));
+    // `cd` moves where relative paths point.
+    if (cmd === "cd" || cmd === "pushd") {
+      const to = unquote(args(toks)[0] ?? "~");
+      if (to.startsWith("/") && !/[$`~]/.test(to) && !to.split("/").includes("..")) {
+        cur = to;
+        curOwn = ownFolder(to);
+      } else if (!/^[$`~]/.test(to) && !to.split("/").includes("..") && cur) {
+        cur = `${cur.replace(/\/+$/, "")}/${to}`;
+      } else {
+        cur = null;
+        curOwn = false;
+      }
+      continue;
+    }
+    // A command inside a shell string: read it the same way.
+    if (/^(bash|sh|zsh|dash|ksh|fish)$/.test(cmd)) {
+      const c = toks.findIndex((t) => /^-[a-z]*c[a-z]*$/.test(t));
+      const inner = c > 0 ? toks[c + 1] : undefined;
+      if (inner) out.push(...commandBans(unquote(inner), cur, depth + 1));
+      continue;
+    }
+    if (cmd === "eval") {
+      out.push(...commandBans(toks.slice(1).map(unquote).join(" "), cur, depth + 1));
+      continue;
+    }
+    // xargs rm / parallel rm: the targets are not on the line.
+    if ((cmd === "xargs" || cmd === "parallel") && toks.slice(1).some((t) => DELETER.test(base(t))))
+      out.push("destroy");
+    if (DELETER.test(cmd)) {
+      const targets = args(toks);
+      if (!targets.length || targets.some((t) => !ownPath(t, cur, curOwn))) out.push("destroy");
+    }
+    if (cmd === "find") {
+      const exec = toks.findIndex((t) => t === "-exec" || t === "-execdir" || t === "-ok");
+      const deletes =
+        toks.includes("-delete") || (exec > 0 && DELETER.test(base(toks[exec + 1] ?? "")));
+      if (deletes) {
+        const end = toks.findIndex((t, i) => i > 0 && (t.startsWith("-") || t === "("));
+        const roots = toks.slice(1, end < 0 ? toks.length : end);
+        // `find .` walks the current folder: only the work's own.
+        const inside = (r: string) => (r === "." || r === "./" ? curOwn : ownPath(r, cur, curOwn));
+        if (!roots.length || roots.some((r) => !inside(r))) out.push("destroy");
+      }
+    }
+    if (cmd === "rsync" && flags.some((f) => /^--(delete|remove-source-files)/.test(f))) {
+      const a = args(toks);
+      const dest = a.at(-1);
+      const src = a.length > 1 ? a.slice(0, -1) : [];
+      if (!dest || !ownPath(dest, cur, curOwn)) out.push("destroy");
+      if (flags.includes("--remove-source-files") && src.some((s) => !ownPath(s, cur, curOwn)))
+        out.push("destroy");
+    }
+    if (cmd === "git") {
+      const c = toks.indexOf("-C");
+      const where = c > 0 ? unquote(toks[c + 1] ?? "") : null;
+      const sub = toks.slice(1).find((t, i, a) => !t.startsWith("-") && a[i - 1] !== "-C");
+      // Untracked files in someone else's folder may be the user's only copy.
+      const own = where ? ownFolder(where) : curOwn;
+      if (sub === "clean" && !own) out.push("destroy");
+      // Uncommitted edits in someone else's checkout are lost for good.
+      const rest = toks.slice(toks.indexOf(sub ?? "") + 1).map(unquote);
+      if (!own) {
+        if (sub === "reset" && rest.includes("--hard")) out.push("destroy");
+        if (sub === "stash" && /^(drop|clear)$/.test(rest[0] ?? "")) out.push("destroy");
+        if ((sub === "checkout" || sub === "restore") && rest.includes("--") && rest.includes("."))
+          out.push("destroy");
+        if (sub === "restore" && rest.includes(".") && !rest.includes("--staged"))
+          out.push("destroy");
+      }
+      if (sub === "push") {
+        const rest = toks.slice(toks.indexOf("push") + 1).filter((t) => !t.startsWith("-"));
+        const remote = rest[0];
+        // The repository's own private remote is origin (D-084); any other can be public.
+        if (remote && remote !== "origin") out.push("publish");
+      }
+    }
+    if (cmd === "gh") {
+      const line = toks.join(" ");
+      if (
+        /^gh (repo (create|edit)|gist create)\b/.test(line) &&
+        /--public|--visibility[= ]public|\s-p\b/.test(line)
+      )
+        out.push("publish");
+      if (/^gh (repo|release|gist) delete\b/.test(line)) out.push("destroy");
+      // A write through the API (comments, releases, settings) is a publication.
+      if (/^gh api\b/.test(line) && /\s(-X|--method)[= ]?(?!GET\b)[A-Z]+/i.test(line))
+        out.push("publish");
+      if (
+        /^gh api\b/.test(line) &&
+        /\s(-f|-F|--field|--raw-field|--input)[= ]/.test(line) &&
+        !/\s(-X|--method)[= ]?GET\b/i.test(line)
+      )
+        out.push("publish");
+      // A PR, issue or comment in another repository is a public post.
+      if (/^gh (pr|issue) (create|comment)\b/.test(line) && /\s(--repo|-R)[= ]/.test(line))
+        out.push("publish");
+    }
+    if (
+      /^(npm|bun|pnpm|yarn|cargo|gem|twine|poetry|flit|vsce|ovsx)$/.test(cmd) &&
+      toks.slice(1).some((t) => /^(publish|upload|push)$/.test(t)) &&
+      !flags.some((f) => /^--dry-?run$/.test(f))
+    )
+      out.push("publish");
+    if (/^(mail|mailx|sendmail|msmtp|mutt)$/.test(cmd)) out.push("people");
+    // Security's review of c851a1c8 (high 3): a send over HTTP or by a script.
+    if (/^(curl|wget|http|https|xh|httpie)$/.test(cmd)) {
+      const line = toks.map(unquote).join(" ");
+      const url = toks.map(unquote).find((t) => /^https?:\/\//.test(t)) ?? "";
+      const local = /^https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])([:/]|$)/.test(url);
+      if (MESSAGE_HOST.test(line)) out.push("people");
+      else if (!local && url) {
+        const method = /(^|\s)(-X|--request)\s*(\S+)/.exec(line)?.[3]?.toUpperCase();
+        if (method === "DELETE") out.push("destroy");
+        else if (
+          (method && method !== "GET" && method !== "HEAD") ||
+          /(^|\s)(-d|--data\S*|-F|--form\S*|--json|-T|--upload-file|--post-data|--post-file)(\s|=|$)/.test(
+            line,
+          ) ||
+          (cmd !== "curl" && cmd !== "wget" && /\s\w+=/.test(line))
+        )
+          out.push("people");
+      }
+    }
+    // A script whose name says it sends («send_telegram.py», «notify-x»).
+    const named = [
+      cmd,
+      ...args(toks)
+        .slice(0, 3)
+        .filter((t) => /[._/-]/.test(unquote(t)))
+        .map(base),
+    ];
+    if (named.some((n) => SENDER_NAME.test(n))) out.push("people");
+    // Cloud storage: a delete, or a public copy.
+    const line = toks.map(unquote).join(" ");
+    if (
+      /^(aws s3 (rm|rb)|aws s3api delete-\S+|gsutil (rm|rb)|gcloud storage (rm|buckets delete)|rclone (delete|purge|deletefile|rmdirs?)|wrangler r2 object delete)\b/.test(
+        line,
+      )
+    )
+      out.push("destroy");
+    if (/^(aws s3 sync|rclone sync)\b/.test(line) && /--delete/.test(line)) out.push("destroy");
+    if (
+      /--acl[= ]public-read|\bgsutil (acl|iam) ch\b.*\ball(Authenticated)?Users\b|--public-read\b|\bmake_public\b/.test(
+        line,
+      )
+    )
+      out.push("publish");
+    // Moving the user's files away is how a delete starts.
+    if (cmd === "mv") {
+      const a = args(toks);
+      if (
+        a.length >= 2 &&
+        a.slice(0, -1).some((x) => !ownPath(x, cur, curOwn)) &&
+        isTemp(unquote(a.at(-1) ?? ""))
+      )
+        out.push("destroy");
+    }
+    if (cmd === "gws" && /\b(send|reply|forward)\b/.test(seg)) out.push("people");
+    if (
+      cmd === "gws" &&
+      /\bcalendar\b/.test(seg) &&
+      /\b(insert|create|update|patch|move|quickAdd)\b/.test(seg)
+    )
+      out.push("people");
+  }
+  return uniq(out);
+}
+
+/** Words of a tool name: `mcp__claude_ai_Gmail__send_message` → mcp, claude, ai, gmail, send, message. */
+const toolWords = (tool: string) =>
+  tool
+    .replace(/([a-z])([A-Z])/g, "$1 $2")
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+
+const TOOL_PEOPLE = new Set([
+  "send",
+  "reply",
+  "forward",
+  "post",
+  "tweet",
+  "retweet",
+  "quote",
+  "invite",
+  "share",
+  "pay",
+  "purchase",
+  "checkout",
+  "order",
+  "book",
+  "sign",
+  "submit",
+  "respond",
+]);
+const TOOL_PUBLISH = new Set(["publish", "unpublish"]);
+const TOOL_DESTROY = new Set(["delete", "trash", "remove", "clear", "wipe", "purge", "destroy"]);
+const TOOL_WRITE = new Set([
+  "create",
+  "update",
+  "edit",
+  "schedule",
+  "add",
+  "set",
+  "pin",
+  "upload",
+  "insert",
+  "patch",
+  "move",
+  "rsvp",
+]);
+const TOOL_REACH = new Set([
+  "message",
+  "messages",
+  "event",
+  "events",
+  "poll",
+  "group",
+  "participants",
+  "comment",
+  "reaction",
+  "status",
+  "story",
+  "channel",
+  "invite",
+  "invites",
+  "email",
+  "mail",
+  "admin",
+  "chat",
+]);
+const TOOL_SHELL = new Set(["bash", "shell", "sh", "zsh", "terminal", "exec", "command", "run"]);
+
+/** The bans a tool's name says it does (a send, a publish, a delete). */
+export function toolBans(tool: string): Grant[] {
+  const w = toolWords(tool);
+  // A draft or a reaction reaches no one by itself.
+  if (w.includes("draft")) return [];
+  const out: Grant[] = [];
+  if (w.some((x) => TOOL_PEOPLE.has(x))) out.push("people");
+  if (w.some((x) => TOOL_PUBLISH.has(x))) out.push("publish");
+  if (w.some((x) => TOOL_DESTROY.has(x))) out.push("destroy");
+  // A bot button, a poll vote or joining a chat acts in front of other people.
+  if ((w.includes("inline") && w.includes("button")) || (w.includes("vote") && w.includes("poll")))
+    out.push("people");
+  if (w.includes("join") && w.some((x) => ["chat", "group", "channel", "link"].includes(x)))
+    out.push("people");
+  // A write to something people see: an event (invites), a message, a poll, a group.
+  if (w.some((x) => TOOL_WRITE.has(x)) && w.some((x) => TOOL_REACH.has(x))) out.push("people");
+  return uniq(out);
+}
+
+/** Hosts and names of message, mail and chat services. */
+const MESSAGE_HOST =
+  /api\.telegram\.org|hooks\.slack\.com|slack\.com\/api|discord(app)?\.com\/api|api\.resend\.com|api\.sendgrid\.com|api\.mailgun\.net|api\.postmarkapp\.com|api\.twilio\.com|graph\.facebook\.com|api\.whatsapp|gmail\.googleapis\.com|api\.brevo\.com|smtp[.:]|mandrillapp\.com|api\.mailjet\.com/i;
+const SENDER_NAME =
+  /(^|[_\-.])(send|sends|sender|mail|mailer|email|sms|notify|message|messages|tweet|post|telegram|whatsapp|slack)([_\-.]|$)/i;
+
+/** The bans of every `backticked` command written in a free text (its words go to the model). */
+export function textBans(text: string, cwd: string | null = null): Grant[] {
+  return uniq([...text.matchAll(/`([^`\n]+)`/g)].flatMap((m) => commandBans(m[1] as string, cwd)));
+}
+
+const MARKERS = ["\nFull command: ", "\nIn: ", "\nDetails: ", "\nReason given: "];
+/** The value of a cardDetail line: from its marker to the next marker (it may span lines). */
+function field(text: string, marker: string): string | null {
+  const at = text.indexOf(marker);
+  if (at < 0) return null;
+  const from = at + marker.length;
+  const ends = MARKERS.map((m) => text.indexOf(m, from)).filter((i) => i >= 0);
+  return text.slice(from, ends.length ? Math.min(...ends) : text.length);
+}
+
+/** A shell command a tool card carries (its presentation), or null. */
+function toolCommand(details: string | null): string | null {
+  if (!details) return null;
+  try {
+    const d = JSON.parse(details) as {
+      command?: unknown;
+      input?: { command?: unknown };
+      presentation?: { detail?: unknown; title?: unknown };
+    };
+    for (const v of [d.command, d.input?.command, d.presentation?.detail, d.presentation?.title])
+      if (typeof v === "string" && v.trim()) return v;
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+/**
+ * A worker's approval card, as the plugin stores it (runtime.ts cardDetail): the
+ * command or tool, its folder, the provider's reason. Null when it cannot be read:
+ * the card then goes to the user.
+ */
+export function cardBans(cardText: string): Grant[] | null {
+  const t = `\n${cardText}`;
+  const cwd = field(t, "\nIn: ")?.trim() || null;
+  const out: Grant[] = [];
+  if (cardText.startsWith("approval: run `")) {
+    // The whole command, also across lines: the full one when the card has it.
+    let command = field(t, "\nFull command: ");
+    if (command === null) {
+      const body = cardText.slice("approval: run `".length);
+      const stop = MARKERS.map((m) => body.indexOf(m)).filter((i) => i >= 0);
+      const shown = body.slice(0, stop.length ? Math.min(...stop) : body.length);
+      if (!shown.endsWith("`")) return null;
+      command = shown.slice(0, -1);
+    }
+    out.push(...commandBans(command, cwd));
+    return uniq(out);
+  }
+  const tool = /^approval: use ([^\n]+)/.exec(cardText)?.[1]?.trim();
+  if (tool) {
+    out.push(...toolBans(tool));
+    if (toolWords(tool).some((w) => TOOL_SHELL.has(w))) {
+      const command = toolCommand(field(t, "\nDetails: ")?.trim() ?? null);
+      if (command === null) return null;
+      out.push(...commandBans(command, cwd));
+    }
+    return uniq(out);
+  }
+  if (/^approval: (change files|a plan|permissions)\b/.test(cardText)) return uniq(out);
+  return null;
+}
+
+/** A ban in words the user reads. */
+export function banLabel(g: Grant): string {
+  return g === "people"
+    ? "a message to a person or a payment"
+    : g === "publish"
+      ? "a publication"
+      : "deleting the user's data";
+}

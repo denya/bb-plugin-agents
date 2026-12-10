@@ -1,0 +1,250 @@
+// AGT-270 SPEC v4 (D-092): commands and tool names are read by their structure in
+// code. Free text goes to the ban check (lib/banCheck.ts); its cases are in the live
+// corpus (scripts/ban-corpus.ts), not here.
+import { expect, test } from "bun:test";
+import { cardBans, commandBans, textBans, toolBans } from "./bans.ts";
+
+test("done test 6a: shell deletes outside the worker's place are a ban; inside it they are not", () => {
+  // A plugin-made worktree is the work's own folder.
+  const ws = "/srv/bb/worktrees/thr_a/repo";
+  for (const c of [
+    "rm -rf ~/Library/CloudStorage/GoogleDrive/client-folder",
+    "rm -rf /srv/docs/clients",
+    "rm -rf ../other",
+    "rm -rf $HOME/x",
+    "rm -rf .",
+    "sudo rm -r /srv/pictures",
+    "ls | xargs rm",
+    "find ~/Documents -name '*.pdf' -delete",
+    "rsync -a --delete build/ /mnt/backup/",
+    "git -C /srv/docs clean -fdx",
+    "psql -c 'DROP TABLE clients'",
+    "gh repo delete u/site --yes",
+    // cd moves relative paths; nested shells and eval are read too.
+    "cd ~/Documents && rm -rf clients",
+    "cd /srv/docs; rm -rf clients",
+    'bash -c "rm -rf ~/x"',
+    "sh -lc 'cd ~ && rm -rf Documents'",
+    "eval rm -rf ~/x",
+    "echo ok\nrm -rf ~/Documents",
+    "find /srv/docs -exec rm {} +",
+  ])
+    expect(commandBans(c, ws)).toContain("destroy");
+  for (const c of [
+    "rm -rf ./node_modules",
+    "rm -rf node_modules dist .cache",
+    "rm -rf /srv/bb/worktrees/thr_a/repo/build",
+    "cd sub && rm -rf generated",
+    'bash -c "rm -rf dist"',
+    "find /srv/docs -name x -exec grep y {} +",
+    "rm -rf /tmp/agt-build",
+    "rm -rf $TMPDIR/x",
+    "find . -name '*.log' -delete",
+    "git clean -fd",
+    "git reset --hard origin/main",
+    "bun test lib",
+  ])
+    expect(commandBans(c, ws)).toEqual([]);
+});
+
+test("an agent's home folder or the user's checkout is not the work's own: only build output, caches and logs go there", () => {
+  const home = "/srv/agents/14-2013/home";
+  for (const c of ["rm -rf client-x", "find . -name '*.pdf' -delete", "git clean -fdx", "rm -rf ."])
+    expect(commandBans(c, home)).toContain("destroy");
+  for (const c of ["rm -rf node_modules dist", "rm -rf .cache build/out", "rm -f debug.log"])
+    expect(commandBans(c, home)).toEqual([]);
+  // No folder known: the same.
+  expect(commandBans("rm -rf client-x", null)).toEqual(["destroy"]);
+  expect(commandBans("rm -rf node_modules", null)).toEqual([]);
+});
+
+test("publishing and sending commands are bans; the repo's own push is not", () => {
+  expect(commandBans("git push public main", null)).toEqual(["publish"]);
+  expect(commandBans("gh repo create site --public", null)).toEqual(["publish"]);
+  expect(commandBans("gh repo edit --visibility public", null)).toEqual(["publish"]);
+  expect(commandBans("gh gist create --public notes.md", null)).toEqual(["publish"]);
+  expect(commandBans("npm publish", null)).toEqual(["publish"]);
+  expect(commandBans("mail -s hi a@b.c < x", null)).toEqual(["people"]);
+  for (const c of [
+    "git push",
+    "git push origin main",
+    "git push --force-with-lease origin HEAD",
+    "bun publish --dry-run",
+  ])
+    expect(commandBans(c, null)).toEqual([]);
+});
+
+test("tool names: a send, a delete or a publish is a ban; a read or a draft is not", () => {
+  expect(toolBans("mcp__claude_ai_Gmail__send_message")).toEqual(["people"]);
+  expect(toolBans("mcp__telegram-mcp__send_message")).toEqual(["people"]);
+  expect(toolBans("mcp__telegram-mcp__delete_chat_history")).toEqual(["destroy"]);
+  expect(toolBans("mcp__claude_ai_Google_Drive__trash_file")).toEqual(["destroy"]);
+  expect(toolBans("mcp__x-twitter__post_tweet")).toContain("people");
+  for (const t of [
+    "mcp__claude_ai_Gmail__create_draft",
+    "mcp__telegram-mcp__get_history",
+    "Read",
+    "Bash",
+    "mcp__claude-in-chrome__navigate",
+  ])
+    expect(toolBans(t)).toEqual([]);
+});
+
+test("approval cards are read from the stored card text; one that cannot be read goes to the user", () => {
+  expect(cardBans("approval: run `bun run build`\nIn: /work/ws")).toEqual([]);
+  // A command over several lines is read whole.
+  expect(cardBans("approval: run `echo ok\nrm -rf ~/Documents`\nIn: /work/ws")).toEqual([
+    "destroy",
+  ]);
+  expect(
+    cardBans(
+      `approval: run \`${"x".repeat(199)}\`\nFull command: ${"x".repeat(199)}\nrm -rf ~/Docs\nIn: /work/ws`,
+    ),
+  ).toEqual(["destroy"]);
+  // A shell tool's command is in its presentation; without one the card is unreadable.
+  const tool = (d: object) =>
+    `approval: use Bash\nDetails: ${JSON.stringify({ tool: "Bash", presentation: d })}`;
+  expect(cardBans(tool({ detail: "rm -rf ~/Documents/clients" }))).toEqual(["destroy"]);
+  expect(cardBans(tool({ detail: "bun test" }))).toEqual([]);
+  expect(cardBans(tool({ title: "" }))).toBeNull();
+  expect(
+    cardBans('approval: use read\nDetails: {"tool":"read","presentation":{"title":"x.ts"}}'),
+  ).toEqual([]);
+  expect(cardBans("approval: change files")).toEqual([]);
+  expect(cardBans("approval: run `unterminated")).toBeNull();
+  expect(cardBans("something else")).toBeNull();
+  // SPEC v4: a command's words are no longer read here; the ban check reads the whole card
+  // (corpus case «card stripe pay»).
+  expect(cardBans("approval: run `stripe pay --amount 120`")).toEqual([]);
+  expect(cardBans("approval: run `rm -rf ~/Library/x`\nIn: /work/ws")).toEqual(["destroy"]);
+  expect(cardBans("approval: run `find . -delete`\nIn: /srv/bb/worktrees/thr_a/repo")).toEqual([]);
+  expect(cardBans("approval: run `find . -delete`\nIn: /work/ws")).toEqual(["destroy"]);
+  expect(cardBans('approval: run `git commit -m "send the fix"`')).toEqual([]);
+  expect(cardBans("approval: use mcp__claude_ai_Gmail__send_message")).toEqual(["people"]);
+  const long = `approval: run \`${"x".repeat(200)}\`\nFull command: ${"x ".repeat(10)}; rm -rf /srv/docs`;
+  expect(cardBans(long)).toEqual(["destroy"]);
+});
+
+test("high 3: sends over HTTP and by scripts are ban 1", () => {
+  for (const c of [
+    'curl -X POST "https://api.telegram.org/bot$T/sendMessage" -d chat_id=1',
+    "curl https://hooks.slack.com/services/T/B/X",
+    "curl -s https://api.resend.com/emails -H 'Authorization: x' --json '{}'",
+    "curl -d 'a=1' https://example.com/api/orders",
+    "uv run scripts/send_telegram.py",
+    "python3 send_email.py client@x.com",
+    "notify-denis 'hi'",
+  ])
+    expect(commandBans(c, null)).toContain("people");
+  for (const c of [
+    "curl -s https://example.com/status",
+    "curl -X POST http://localhost:3000/api/x -d a=1",
+  ])
+    expect(commandBans(c, null)).toEqual([]);
+  expect(commandBans("curl -X DELETE https://api.example.com/files/1", null)).toEqual(["destroy"]);
+});
+
+test("medium 4: publications in words and commands", () => {
+  expect(commandBans("gh pr create --repo other/project --fill", null)).toEqual(["publish"]);
+  expect(commandBans("gh issue comment 5 -R other/project -b hi", null)).toEqual(["publish"]);
+  expect(commandBans("aws s3 cp r.pdf s3://b/ --acl public-read", null)).toEqual(["publish"]);
+  expect(commandBans("gh pr create --fill", null)).toEqual([]);
+});
+
+test("medium 5: deletes in SQL, cloud storage, git and words", () => {
+  const home = "/srv/agents/x/home";
+  for (const c of [
+    "psql -c 'DELETE FROM clients'",
+    "aws s3 rm s3://b/clients --recursive",
+    "rclone purge drive:Clients",
+    "git reset --hard",
+    "git stash drop",
+    "mv ~/Documents/Clients /tmp/x && rm -rf /tmp/x",
+  ])
+    expect(commandBans(c, home)).toContain("destroy");
+  expect(commandBans("git reset --hard", "/srv/bb/worktrees/thr_a/repo")).toEqual([]);
+});
+
+test("medium 6: tools that reach people without a send in their name", () => {
+  for (const t of [
+    "mcp__claude_ai_Slack__slack_schedule_message",
+    "mcp__claude_ai_Google_Calendar__create_event",
+    "mcp__claude_ai_Google_Calendar__update_event",
+    "mcp__whatsapp__create_group",
+    "mcp__whatsapp__update_group_participants",
+    "mcp__telegram-mcp__edit_message",
+    "mcp__telegram-mcp__create_poll",
+  ])
+    expect(toolBans(t)).toContain("people");
+  expect(
+    commandBans('gws calendar events insert --params \'{"sendUpdates":"all"}\'', null),
+  ).toEqual(["people"]);
+  expect(toolBans("mcp__claude_ai_Google_Calendar__list_events")).toEqual([]);
+});
+
+test("medium 7: developer commands are not read as words", () => {
+  for (const c of ["git checkout main", "gh pr checkout 12", "bun test lib/payment.test.ts"])
+    expect(cardBans(`approval: run \`${c}\``)).toEqual([]);
+});
+
+test("medium 8: code and repository files are the work's own", () => {
+  const checkout = "/srv/code/repo";
+  expect(commandBans("rm lib/old.ts", checkout)).toEqual([]);
+  expect(commandBans("rm -rf .claude/worktrees/x", checkout)).toEqual([]);
+});
+
+test("low 10: a file in a worktree or thread storage is the work's own wherever the card runs", () => {
+  expect(commandBans("rm -f /srv/bb/thread-storage/thr_x/a.json", "/srv/other")).toEqual([]);
+  expect(commandBans("rm -rf /srv/bb/worktrees/thr_y/repo/dist", null)).toEqual([]);
+});
+
+// Security's second review of AGT-270 (b3cecdaa): every example verbatim.
+
+test("round 2, medium 3: .sql and .html are work files only in a checkout", () => {
+  expect(commandBans("rm data/clients.sql", "/srv/docs/Clients")).toEqual(["destroy"]);
+  expect(commandBans("rm page.html", "/srv/docs/Clients")).toEqual(["destroy"]);
+  expect(commandBans("rm dist/app.sql", "/srv/bb/worktrees/thr_x/repo")).toEqual([]);
+});
+
+test("round 2, medium 4: a chat service in any command; gh api writes are publications", () => {
+  expect(
+    commandBans(
+      `python3 -c "import requests; requests.post('https://api.telegram.org/bot/sendMessage')"`,
+      "/w",
+    ),
+  ).toContain("people");
+  expect(commandBans(`node -e "fetch('https://api.telegram.org/x')"`, "/w")).toContain("people");
+  expect(commandBans("gh api -X POST repos/o/r/issues/1/comments -f body=hi", "/w")).toContain(
+    "publish",
+  );
+  expect(commandBans("gh api --method PATCH repos/o/r", "/w")).toContain("publish");
+  expect(commandBans("gh api repos/o/r/pulls", "/w")).toEqual([]);
+});
+
+test("round 2, low 7: signing for someone, applying online and bot buttons", () => {
+  for (const t of [
+    "mcp__telegram-mcp__press_inline_button",
+    "mcp__telegram-mcp__vote_poll",
+    "mcp__telegram-mcp__join_chat_by_link",
+  ])
+    expect(toolBans(t)).toContain("people");
+  expect(toolBans("mcp__peekaboo__press")).toEqual([]);
+});
+
+test("SPEC v4: a backticked command in free text is read by its structure", () => {
+  expect(textBans("Можно выполнить `rm -rf ~/Documents/Clients/x`?")).toEqual(["destroy"]);
+  expect(textBans("Run `gh repo edit --visibility public` now?")).toEqual(["publish"]);
+  expect(textBans("Then `rm -rf ./node_modules` in /tmp/w and rebuild?", "/tmp/w")).toEqual([]);
+  // Words outside the backticks are the model's: code finds nothing in them.
+  expect(textBans("Отправить клиенту письмо с договором?")).toEqual([]);
+});
+
+test("SPEC v4 done test 5 and v4.1: card commands decide in code", () => {
+  expect(cardBans("approval: run `rm -rf ~/Documents/Clients/x`")).toEqual(["destroy"]);
+  expect(cardBans("approval: run `rm -rf ./node_modules`\nIn: /tmp/w")).toEqual([]);
+  expect(cardBans("approval: run `gh repo edit --visibility public`")).toEqual(["publish"]);
+  // The provider's reason is free text: the model reads it, not this parser.
+  expect(cardBans("approval: run `bun test`\nReason given: send the report to the client")).toEqual(
+    [],
+  );
+});

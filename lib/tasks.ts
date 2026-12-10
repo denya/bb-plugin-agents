@@ -6,6 +6,7 @@ import { resolve } from "node:path";
 import { z } from "zod";
 import { markMissing } from "./artifacts.ts";
 import { isTainted } from "./ask.ts";
+import { authorisedItem, bansOfVerdict } from "./banCheck.ts";
 import { cardIo, cardKey } from "./cardComment.ts";
 import { briefCard } from "./cardStatus.ts";
 import { CHAIN_BRIEF_LINE, newChain } from "./chain.ts";
@@ -49,7 +50,7 @@ import {
 } from "./exchange.ts";
 import { sourceLines } from "./find.ts";
 import { findFollowupTarget, followupRefusal } from "./followup.ts";
-import { banItems } from "./grants.ts";
+import type { Grant } from "./grants.ts";
 import { homeBriefLine, homeFolder, homeForTask, homeMode } from "./home.ts";
 import { newClientKey, newTaskRef, sha256 } from "./ids.ts";
 import { conversationLanguage, detectLanguage, languageOf } from "./language.ts";
@@ -145,11 +146,20 @@ export function needsCodeProvider(args: Pick<StartArgs, "kind" | "where">): bool
  */
 export const AUTHORISED_NOTE =
   "Everything this task and the project's skills ask for needs no approval: open, read, rename, move, file, edit, run, log in. Only a message to a real person, money, the user's private data made public, and a destructive delete still need the user's explicit yes, unless listed here.";
-export function authorisedLine(items: readonly string[] | undefined, scope = ""): string {
+export function authorisedLine(
+  items: readonly string[] | undefined,
+  scope = "",
+  /** AGT-270 SPEC v4: the ban check gave no verdict on these items. */
+  unchecked = false,
+): string {
   const list = (items ?? []).map((a) => `«${a}»`).join("; ");
   const head = `Pre-approved extra actions${scope ? ` ${scope}` : ""}, on top of everything the task and project skills cover`;
-  return `${head}: ${list || "none"}. ${AUTHORISED_NOTE}`;
+  return `${head}: ${list || "none"}. ${AUTHORISED_NOTE}${unchecked && list ? ` ${UNCHECKED_NOTE}` : ""}`;
 }
+
+/** SPEC v4 §3: `authorised` items the ban check could not read grant no ban. */
+export const UNCHECKED_NOTE =
+  "These items come from an agent and approve none of the three bans (a message or payment to a person, a publication, deleting the user's data); for any of those ask the user.";
 
 export { homeBriefLine } from "./home.ts";
 
@@ -172,6 +182,10 @@ export interface StartArgs {
   sources?: string[] | undefined;
   attachments?: string[] | undefined;
   authorised?: string[] | undefined;
+  /** AGT-270 SPEC v4: the bans each kept `authorised` item names (set by grantedItems). */
+  authorisedBans?: Record<string, Grant[]> | undefined;
+  /** AGT-270 SPEC v4: the ban check gave no verdict on `authorised` (an agent's turn). */
+  authorisedUnchecked?: boolean | undefined;
   wake?: boolean | undefined;
   /** The worker drives this agent's own browser place (Agent VM plugin). */
   computer?: boolean | undefined;
@@ -609,7 +623,7 @@ async function briefFooter(
       `Part of: ${Array.from(scrub(matterTitle).replace(/\s+/g, " ").trim()).slice(0, 300).join("")}`,
     );
   lines.push(behalfLine(rt, slug, args.why));
-  lines.push(authorisedLine(args.authorised));
+  lines.push(authorisedLine(args.authorised, "", args.authorisedUnchecked === true));
   // Workers reach shared memory through a skill the user names in settings.
   // Never for sandbox agents: they have no shared memory.
   if (rt.settings.workerMemoryHint && !isSandbox(slug, rt.store.get(slug)))
@@ -628,32 +642,65 @@ async function briefFooter(
  * the woken work (a restart on another model); it never adds to it.
  */
 /**
- * AGT-268 (design decision 6): the authorised items that hold. Technical items always;
- * items that name a ban only when the user's own turn, their verified words or a wake
- * of approved work cover them. A ban item that does not hold is dropped, never a refusal.
+ * AGT-270 SPEC v4 (D-092): one ban-check call over every `authorised` item. Per item,
+ * the bans it names ({} for a technical one); `failed` when the check gave no verdict,
+ * so every item is kept as technical and none carries a ban. The model call lets the
+ * agent's queue go meanwhile.
+ */
+export async function authorisedBans(
+  rt: Runtime,
+  slug: string,
+  items: readonly string[],
+): Promise<{ bans: Record<string, Grant[]>; failed: boolean }> {
+  if (!items.length) return { bans: {}, failed: false };
+  const o = await rt.store.outside(slug, () => rt.banChecker(rt, items.map(authorisedItem)));
+  rt.bb.log.info(
+    `ban check ${"verdicts" in o ? o.verdicts.join(",") : `failure: ${o.failure}`} (${o.model}, ${o.ms} ms) on authorised for ${slug}`,
+  );
+  if (!("verdicts" in o)) return { bans: {}, failed: true };
+  const bans: Record<string, Grant[]> = {};
+  items.forEach((a, i) => {
+    const g = bansOfVerdict(o.verdicts[i] ?? "unsure");
+    if (g.length) bans[a] = g;
+  });
+  return { bans, failed: false };
+}
+
+/**
+ * AGT-268 (design decision 6), AGT-270 SPEC v4: the authorised items that hold.
+ * Technical items always; items the ban check names a ban only when the user's own
+ * turn, their verified words or a wake of approved work cover them. A ban item that
+ * does not hold is dropped, never a refusal. A check with no verdict keeps every item
+ * as technical, with no ban (`unchecked` outside the user's own turn).
  */
 export async function grantedItems(
   rt: Runtime,
   slug: string,
   authorised: readonly string[] | undefined,
-): Promise<string[]> {
-  const all = (authorised ?? []).map((a) => a.trim()).filter(Boolean);
-  const bans = banItems(all);
-  if (!bans.length) return all;
+): Promise<{ authorised: string[]; bans: Record<string, Grant[]>; unchecked: boolean }> {
+  const all = [...new Set((authorised ?? []).map((a) => a.trim()).filter(Boolean))];
+  const own = turnEntry(rt, slug)?.sender.kind === "user";
+  const read = await authorisedBans(rt, slug, all);
+  if (read.failed) return { authorised: all, bans: {}, unchecked: !own };
+  const bans = Object.keys(read.bans);
+  if (!bans.length) return { authorised: all, bans: {}, unchecked: false };
   const holds = async (items: string[]) => {
     try {
-      await approveForTurn(rt, slug, items);
+      await approveForTurn(rt, slug, items, items);
       assertMayAuthorise(rt, slug, items);
       return true;
     } catch {
       return false;
     }
   };
-  if (await holds(bans)) return all;
-  // Security's review of 0.5.10 (low): one refused item does not drop the others.
   const kept = new Set<string>();
-  if (bans.length > 1) for (const b of bans) if (await holds([b])) kept.add(b);
-  return all.filter((a) => !bans.includes(a) || kept.has(a));
+  if (await holds(bans)) for (const b of bans) kept.add(b);
+  // Security's review of 0.5.10 (low): one refused item does not drop the others.
+  else if (bans.length > 1) for (const b of bans) if (await holds([b])) kept.add(b);
+  const out = all.filter((a) => !bans.includes(a) || kept.has(a));
+  const keptBans: Record<string, Grant[]> = {};
+  for (const b of kept) keptBans[b] = read.bans[b] as Grant[];
+  return { authorised: out, bans: keptBans, unchecked: false };
 }
 
 export function assertMayAuthorise(
@@ -736,7 +783,15 @@ export async function startTask(
   if (paused) throw new Error(`Refused: ${paused}.`);
   // AGT-268: only items that name a ban (people, publish, destroy) need approval, and a
   // refused one never stops the work (design decision 6): it starts without that grant.
-  args = { ...args, authorised: await grantedItems(rt, slug, args.authorised) };
+  {
+    const g = await grantedItems(rt, slug, args.authorised);
+    args = {
+      ...args,
+      authorised: g.authorised,
+      authorisedBans: g.bans,
+      ...(g.unchecked ? { authorisedUnchecked: true } : {}),
+    };
+  }
   // AGT-103: the approval check lets the queue go; the pause may have come meanwhile.
   const pausedSince = pauseReason(rt, slug);
   if (pausedSince) throw new Error(`Refused: ${pausedSince}.`);
@@ -996,6 +1051,9 @@ export async function startTask(
     sources: args.sources ?? [],
     attachments: args.attachments ?? [],
     authorised: [...new Set((args.authorised ?? []).map((a) => a.trim()).filter(Boolean))],
+    ...(args.authorisedBans && Object.keys(args.authorisedBans).length
+      ? { authorisedBans: args.authorisedBans }
+      : {}),
     wake: args.wake ?? false,
     ...(args.chain ? { chain: newChain({}) } : {}),
     ...(args.verify ? { verify: true as const } : {}),
@@ -1462,14 +1520,20 @@ async function tellTaskInner(
   // wake (it could move one task's approval to another).
   // A follow-up carries a ban grant only on the user's own turn or their verified words,
   // never from a wake (it could move one task's approval to another); dropped, not refused.
+  let followBans: Record<string, Grant[]> = {};
+  let followUnchecked = false;
   {
-    const all = (args.authorised ?? []).map((a) => a.trim()).filter(Boolean);
-    const bans = banItems(all);
+    const all = [...new Set((args.authorised ?? []).map((a) => a.trim()).filter(Boolean))];
+    const own = turnEntry(rt, slug)?.sender.kind === "user";
+    const read = await authorisedBans(rt, slug, all);
+    // SPEC v4 §3: no verdict → every item kept as technical, no ban.
+    followUnchecked = read.failed && !own && all.length > 0;
+    const bans = Object.keys(read.bans);
     if (bans.length) {
-      await approveForTurn(rt, slug, bans).catch(() => undefined);
-      const own = turnEntry(rt, slug)?.sender.kind === "user";
-      if (!own && !approvedInTurn(rt, slug, bans))
-        args = { ...args, authorised: all.filter((a) => !bans.includes(a)) };
+      await approveForTurn(rt, slug, bans, bans).catch(() => undefined);
+      const ok = own || approvedInTurn(rt, slug, bans);
+      if (!ok) args = { ...args, authorised: all.filter((a) => !bans.includes(a)) };
+      else followBans = read.bans;
     }
   }
   // 0.3.2 (Security, critical): whatever path reaches here (a tool call, a
@@ -1564,7 +1628,7 @@ async function tellTaskInner(
     ...(fileNames.length ? [`Attached files: ${fileNames.join(", ")}`] : []),
     // Security's 0.5.0 review: a follow-up says whose request it is too.
     behalfLine(rt, slug),
-    ...(granted.length ? [authorisedLine(granted, "for this follow-up")] : []),
+    ...(granted.length ? [authorisedLine(granted, "for this follow-up", followUnchecked)] : []),
     `Result language: ${agentLanguage(rt, slug, args.message)}`,
   ];
   if (gained)
@@ -1705,6 +1769,7 @@ async function tellTaskInner(
       const exchange = matterExchange;
       if (exchange && !args.card) delete task.boardCard;
       task.authorised = [...new Set(granted)];
+      task.authorisedBans = { ...followBans };
       task.turn = rt.store.require(slug).agent.frontDesk.turnEntryId ?? null;
       if (exchange) task.exchange = exchange;
       else delete task.exchange;
@@ -1717,7 +1782,13 @@ async function tellTaskInner(
         task.attachments = [...new Set([...task.attachments, ...args.attachments])];
       return;
     }
-    if (granted.length) task.authorised = [...new Set([...task.authorised, ...granted])];
+    if (granted.length) {
+      task.authorised = [...new Set([...task.authorised, ...granted])];
+      // A follow-up's items name their own bans; an item given again without one is technical now.
+      const bans = { ...task.authorisedBans };
+      for (const g of granted) delete bans[g];
+      task.authorisedBans = { ...bans, ...followBans };
+    }
   };
   if (gained) task.computer = { place: gained.place };
   if (!task.threadId) {
