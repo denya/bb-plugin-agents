@@ -2,6 +2,9 @@
 // only from the Routines panel, then enable/disable from the CLI too.
 
 import { describe, expect, test } from "bun:test";
+import { mkdtemp, realpath, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { defineCli } from "@get-bb/plugin-sdk";
 import { moreCommands } from "./cliMore.ts";
 import { fakeRuntime, startTurn, testSettings } from "./fakes.ts";
@@ -332,6 +335,54 @@ describe("AGT-449: routine update from the CLI", () => {
     const woke = await world("wake");
     expect((await woke.run(["--brief", BRIEF], "thr_wk1")).exitCode).not.toBe(0);
     expect(woke.rt.store.require("s").routines.routines[0]?.action.brief).toBe(daily.brief);
+  });
+
+  test("AGT-459: --brief-file from a worker reads only its own folders, a regular file, at most 16 KB", async () => {
+    const w = await world("user");
+    const ws = await realpath(await mkdtemp(join(tmpdir(), "agt459-ws-")));
+    const outside = await realpath(await mkdtemp(join(tmpdir(), "agt459-out-")));
+    const sdk = w.rt.sdk as unknown as Record<string, unknown> & {
+      threads: { get: (a: { threadId: string }) => Promise<unknown> };
+    };
+    const get = sdk.threads.get;
+    sdk.threads.get = async (a) => ({
+      ...((await get(a)) as object),
+      environmentId: a.threadId === "thr_wk1" ? "env_ws" : null,
+    });
+    sdk.environments = {
+      get: async ({ environmentId }: { environmentId: string }) =>
+        environmentId === "env_ws" ? { id: "env_ws", path: ws } : null,
+    };
+    const brief = () => w.rt.store.require("s").routines.routines[0]?.action.brief;
+    await writeFile(join(ws, "brief.md"), BRIEF);
+    const ok = await w.run(["--brief-file", join(ws, "brief.md")], "thr_wk1");
+    expect(ok.exitCode, ok.stdout ?? ok.stderr).toBe(0);
+    expect(brief()).toBe(BRIEF);
+    // A key file elsewhere on the server, directly or through a link in the workspace.
+    await writeFile(join(outside, "id_key"), "SECRET KEY");
+    await symlink(join(outside, "id_key"), join(ws, "link.md"));
+    for (const path of [join(outside, "id_key"), join(ws, "link.md")]) {
+      const r = await w.run(["--brief-file", path], "thr_wk1");
+      expect(r.exitCode).not.toBe(0);
+      expect(r.stdout ?? r.stderr ?? "").not.toContain("SECRET");
+    }
+    // A device or a huge file: refused before any read, from a worker and from a terminal.
+    await writeFile(join(ws, "big.md"), "x".repeat(16 * 1024 + 1));
+    for (const [path, thread] of [
+      ["/dev/zero", "thr_wk1"],
+      ["/dev/zero", undefined],
+      [join(ws, "big.md"), "thr_wk1"],
+      [join(ws, "big.md"), undefined],
+    ] as const) {
+      const r = await w.run(["--brief-file", path], thread);
+      expect(r.exitCode, path).not.toBe(0);
+    }
+    expect(brief()).toBe(BRIEF);
+    // The user's own terminal may still name any regular small file.
+    await writeFile(join(outside, "term.md"), "From the terminal: run the weekly skill.");
+    const term = await w.run(["--brief-file", join(outside, "term.md")]);
+    expect(term.exitCode, term.stdout ?? term.stderr).toBe(0);
+    expect(brief()).toBe("From the terminal: run the weekly skill.");
   });
 
   test("--user-words from work begun in a wake, the terminal and an unapproved routine", async () => {

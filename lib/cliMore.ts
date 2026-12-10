@@ -14,6 +14,7 @@ import { skillsText } from "./agentSkills.ts";
 import { mayCopy } from "./artifacts.ts";
 import { askText, isTainted, readOthersInTurn } from "./ask.ts";
 import { listForAgent, setProject, setThread, setTrusted } from "./bindings.ts";
+import { BRIEF_FILE_MAX_BYTES, readCliFile, SPEC_FILE_MAX_BYTES } from "./briefFile.ts";
 import { commentOnCard } from "./cardComment.ts";
 import { deleteAgents, listDeleted, restoreAgent } from "./deepArchive.ts";
 import { superDelegatesOf, superOver } from "./delegate.ts";
@@ -508,22 +509,20 @@ const out = (asJson: boolean | undefined, value: unknown, text: string) => ({
 });
 const day = (iso: string) => iso.slice(0, 10);
 
-async function readSpecs(o: { file?: string | undefined; spec?: string | undefined }) {
+async function readSpecs(
+  rt: Runtime,
+  threadId: string | undefined,
+  slug: string | null,
+  o: { file?: string | undefined; spec?: string | undefined },
+) {
   if (!!o.file === !!o.spec)
     throw new PluginCliError("Give the routines as --file <path> or --spec '<json>'.", {
       code: "usage",
     });
-  // The plugin server reads the file, from its own folder: a relative path would miss.
-  if (o.file && !isAbsolute(o.file))
-    throw new PluginCliError(`Give the file as an absolute path: ${o.file}`, { code: "usage" });
-  let text: string;
-  try {
-    text = o.file ? await readFile(o.file, "utf8") : (o.spec as string);
-  } catch (err) {
-    throw new PluginCliError(`Cannot read ${o.file}: ${(err as Error).message}`, {
-      code: "file_unreadable",
-    });
-  }
+  // AGT-459: the same guard as --brief-file (folders, regular file, size cap).
+  const text = o.file
+    ? await readCliFile(rt, threadId, slug, o.file, SPEC_FILE_MAX_BYTES)
+    : (o.spec as string);
   try {
     return importItems(text);
   } catch (err) {
@@ -1385,7 +1384,12 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
         // B-199 (Security's audit H6): not from the plugin's own threads.
         const slug = needAgent(positionals.slug);
         await refuseFromAgentWork(rt, ctx.threadId, "Routines", slug, options["user-words"]);
-        const rows = await importRoutines(rt, await readSpecs(options), needAgent, slug);
+        const rows = await importRoutines(
+          rt,
+          await readSpecs(rt, ctx.threadId, slug, options),
+          needAgent,
+          slug,
+        );
         return importOut(options.json, rows);
       },
     }),
@@ -1442,18 +1446,11 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
         if (options.brief !== undefined && options["brief-file"])
           throw usage("Give the brief as --brief or --brief-file, not both.");
         const file = options["brief-file"];
-        // The plugin server reads the file, from its own folder: a relative path would miss.
-        if (file !== undefined && !isAbsolute(file))
-          throw usage(`Give the brief file as an absolute path: ${file}`);
-        let brief = options.brief;
-        if (file !== undefined)
-          try {
-            brief = await readFile(file, "utf8");
-          } catch (err) {
-            throw new PluginCliError(`Cannot read ${file}: ${(err as Error).message}`, {
-              code: "file_unreadable",
-            });
-          }
+        // AGT-459: from an agent's thread only its own folders; a regular file, at most 16 KB.
+        const brief =
+          file !== undefined
+            ? await readCliFile(rt, ctx.threadId, slug, file, BRIEF_FILE_MAX_BYTES)
+            : options.brief;
         if (options.wake && options["no-wake"]) throw usage("--wake or --no-wake, not both.");
         if (options.computer && options["no-computer"])
           throw usage("--computer or --no-computer, not both.");
@@ -1545,7 +1542,7 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
         await refuseFromAgentWork(rt, ctx.threadId, "Routines");
         const rows = await importRoutines(
           rt,
-          await readSpecs({ file: positionals.file }),
+          await readSpecs(rt, ctx.threadId, null, { file: positionals.file }),
           needAgent,
           null,
         );
