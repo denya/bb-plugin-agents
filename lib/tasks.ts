@@ -2391,19 +2391,49 @@ export async function answerWorkQuestion(
     task.model,
     rt.settings.workerPermissionMode,
   );
+  // AGT-376 (4): a held note goes out marked as submitted and saved first, like
+  // sendWorkerFollowup, so an uncertain send is reconciled, never sent twice.
+  const threadId = task.threadId;
+  const key = held ? newClientKey() : null;
+  const sending: PendingTell | null =
+    held && key
+      ? {
+          ...held,
+          text: out.text,
+          files: out.files,
+          submitted: { threadId, key, afterSeq: task.eventCursor ?? 0 },
+        }
+      : null;
+  if (sending) {
+    task.pendingTell = sending;
+    try {
+      await rt.store.saveTasks(slug);
+    } catch (err) {
+      task.pendingTell = held;
+      throw err;
+    }
+  }
   try {
     const delivery = await rt.sdk.threads.send({
-      threadId: task.threadId,
+      threadId,
       mode: "queue-if-active",
       model: task.model,
       ...(task.reasoning ? { reasoningLevel: task.reasoning } : {}),
       ...(held?.compactFirst ? { compactFirst: true as const } : {}),
-      input: [{ type: "text", text: out.text, mentions: [] }, ...out.files],
+      input:
+        sending && key
+          ? workerFollowupInput(sending, key)
+          : [{ type: "text", text: out.text, mentions: [] }, ...out.files],
     });
     rememberTellTurn(task, delivery, null);
     task.pendingTell = null;
   } catch (err) {
-    if (held) task.pendingTell = held;
+    // Refused outright: nothing went out, the note waits as before. Otherwise it may
+    // have gone: it stays submitted until reconcileWorkerFollowup settles it.
+    if (held && (!sending || rejectedFollowup(err))) {
+      task.pendingTell = held;
+      if (sending) await rt.store.saveTasks(slug);
+    }
     throw err;
   }
   if (held?.followup) rememberFollowup(task, held.followup);
