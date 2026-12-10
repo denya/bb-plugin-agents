@@ -10,6 +10,7 @@ import { askLimitProblem, isTainted, isYes, liveAgents, savedAsks } from "./ask.
 import { boundAgent } from "./bindings.ts";
 import { outsideThreadCircle, THREAD_OUTSIDE_CIRCLE } from "./circles.ts";
 import { chatNum, newTaskRef, wakeRefOf } from "./ids.ts";
+import { replyTargetRefusal } from "./reply.ts";
 import { routineSendTarget, routineWakeTask } from "./routines.ts";
 import { describeInteraction, errMessage, httpStatus, type Runtime, type Sdk } from "./runtime.ts";
 import { maskSecrets, scrub } from "./scrub.ts";
@@ -542,6 +543,9 @@ export async function threadSend(rt: Runtime, slug: string, args: SendArgs): Pro
   const fd = agent.frontDesk;
   const threadId = parseThreadSource(args.source);
   if (!threadId) return { refused: "source must be a src:thread handle from agents_find." };
+  // AGT-441: the user's reply to one case never goes into another case's thread.
+  const wrongCase = replyTargetRefusal(rt, slug, { threadId });
+  if (wrongCase) return { refused: wrongCase };
   if (outsideThreadCircle(rt, slug, threadId)) {
     if (rt.settings.circlesMode === "enforce") return { refused: THREAD_OUTSIDE_CIRCLE };
     rt.bb.log.info("circle check would refuse agents_thread_send to a thread in another circle");

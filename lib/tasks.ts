@@ -1,3 +1,4 @@
+import { replyTargetRefusal } from "./reply.ts";
 import { showWorkCard } from "./workTitle.ts";
 // Task operations behind the front-desk tools and the page.
 
@@ -751,6 +752,11 @@ export async function startTask(
   let prevChain: string[] | undefined;
   if (key) {
     const known = findMatter(record.tasks.tasks, key);
+    // AGT-441: a matter start is a tell of that matter's work: the reply's case only.
+    const wrongCase =
+      replyTargetRefusal(rt, slug, { matterKey: key }) ??
+      (known ? replyTargetRefusal(rt, slug, { ref: known.ref }) : null);
+    if (wrongCase) throw new Error(wrongCase);
     const size: { used?: number; window?: number } = {};
     const why = known
       ? await successorReason(rt, known, { ...args, provider: undefined, model: undefined }, size)
@@ -1274,6 +1280,9 @@ export async function tellFromDesk(
 ) {
   const refusal = turnAuthority(rt, slug, "agents_task_tell", args);
   if (refusal) throw new Error(refusal.text);
+  // AGT-441: the user's reply to one case never goes to another case's work.
+  const wrongCase = replyTargetRefusal(rt, slug, { ref: args.ref });
+  if (wrongCase) throw new Error(wrongCase);
   return tellTask(rt, slug, args);
 }
 
