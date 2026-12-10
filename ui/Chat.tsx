@@ -138,7 +138,6 @@ import {
   AGENT_TAB,
   errorText,
   PANEL_ID,
-  randomKey,
   TASK_TAB,
   useAgents,
   useChat,
@@ -3511,24 +3510,14 @@ export function AgentChat({
                   />
                 )}
                 {e.event === "needs_you" && e.needsType === "step" && live ? (
-                  // B-152 (AGT-140): Done is the user's own reply to the card,
-                  // so the work goes on the usual way; Snooze hides it for a day.
+                  // D-069 (AGT-442): Done closes the card and nothing goes on; to
+                  // go on, the user replies to the card. Snooze hides it for a day.
                   <div className="mt-1.5 flex flex-wrap gap-2">
                     <button
                       type="button"
                       className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border px-2.5 text-xs font-medium hover:bg-state-hover"
                       onClick={() =>
-                        void act(() =>
-                          rpc.call("chat.send", {
-                            slug,
-                            clientKey: randomKey(),
-                            // Fixed words: the worker's text never goes out as the user's own.
-                            text: `Done: my step for «${e.title}».`,
-                            attachments: [],
-                            replyTo: e.task,
-                            replyEntry: e.id,
-                          }),
-                        )
+                        void act(() => rpc.call("tasks.doneStep", { slug, task: e.task }))
                       }
                     >
                       <Icon name="Check" className="size-3.5" />

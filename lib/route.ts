@@ -10,6 +10,7 @@ import { askLimitProblem, isTainted, isYes, liveAgents, savedAsks } from "./ask.
 import { boundAgent } from "./bindings.ts";
 import { outsideThreadCircle, THREAD_OUTSIDE_CIRCLE } from "./circles.ts";
 import { chatNum, newTaskRef, wakeRefOf } from "./ids.ts";
+import { replyTargetRefusal } from "./reply.ts";
 import { routineSendTarget, routineWakeTask } from "./routines.ts";
 import { describeInteraction, errMessage, httpStatus, type Runtime, type Sdk } from "./runtime.ts";
 import { maskSecrets, scrub } from "./scrub.ts";
@@ -412,7 +413,14 @@ export const ROUTED_RESULT_MAX = 30_000;
 /** After a delivered routed message: count, date, title; keys only when taught. */
 export function recordRoute(
   file: RoutesJson,
-  r: { threadId: string; title: string; key: string | null; teach: boolean },
+  r: {
+    threadId: string;
+    title: string;
+    key: string | null;
+    teach: boolean;
+    /** AGT-442: a case's matter, learned without marking the thread as the user's choice. */
+    matterKey?: string | undefined;
+  },
   now = new Date().toISOString(),
 ): void {
   let route = file.routes.find((x) => x.threadId === r.threadId);
@@ -437,6 +445,11 @@ export function recordRoute(
       if (route.keys.length > 8) route.keys.splice(0, route.keys.length - 8);
     }
     route.confirmedByUser = true;
+  }
+  const m = r.matterKey ? fold(r.matterKey.trim()) : "";
+  if (m && !route.keys.includes(m)) {
+    route.keys.push(m);
+    if (route.keys.length > 8) route.keys.splice(0, route.keys.length - 8);
   }
 }
 
@@ -542,6 +555,9 @@ export async function threadSend(rt: Runtime, slug: string, args: SendArgs): Pro
   const fd = agent.frontDesk;
   const threadId = parseThreadSource(args.source);
   if (!threadId) return { refused: "source must be a src:thread handle from agents_find." };
+  // AGT-441: the user's reply to one case never goes into another case's thread.
+  const wrongCase = replyTargetRefusal(rt, slug, { threadId });
+  if (wrongCase) return { refused: wrongCase };
   if (outsideThreadCircle(rt, slug, threadId)) {
     if (rt.settings.circlesMode === "enforce") return { refused: THREAD_OUTSIDE_CIRCLE };
     rt.bb.log.info("circle check would refuse agents_thread_send to a thread in another circle");
@@ -687,6 +703,10 @@ export async function threadSend(rt: Runtime, slug: string, args: SendArgs): Pro
   }
 
   if (!("send" in d)) return { refused: "Nothing to send." };
+  // AGT-442 (SPEC v1 B): the user replied to a case's card: the thread that
+  // gets it becomes that case's home (the route learns its matter besides the
+  // agent's key), so the next start of the case goes on here.
+  const replyMatter = !forward && user ? taskOf(user.replyTo)?.matter : null;
   const pending = d.fromPending ? (agent.pendingRoute ?? null) : null;
   const userText = forward ? runResult : (pending?.userText ?? turn?.text ?? "");
   // The user's files from the message that is sent; the dispatcher does not choose.
@@ -764,6 +784,7 @@ export async function threadSend(rt: Runtime, slug: string, args: SendArgs): Pro
       requestId: null,
       turnId: null,
       teach: d.teach,
+      ...(replyMatter ? { matterKey: replyMatter.title } : {}),
       ...(forward && forwardWork
         ? { forward: { routine: forward.id, revision: forward.rev, work: forwardWork.ref } }
         : {}),
@@ -888,6 +909,7 @@ export async function deliver(rt: Runtime, slug: string, task: Task): Promise<vo
         title: r.title,
         key: r.key,
         teach: r.teach,
+        matterKey: r.matterKey,
       });
       await rt.store.saveRoutes(slug);
     }

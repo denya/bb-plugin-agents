@@ -3493,7 +3493,8 @@ export class Runtime {
     })) as TaskEntry | null;
     // AGT-406: a failure of the user's work is pushed once, in the chat's
     // language (work another agent asked for goes back to it, not the phone).
-    if (added && event === "failed")
+    // A routine's run is quiet: its third failure pauses it and that pushes.
+    if (added && event === "failed" && !task.routine && !task.fromRoutine)
       await this.notify(slug, task, "", "failed", { key: `${slug}:${key}`, template: "failed" });
     return added;
   }
