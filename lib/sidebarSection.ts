@@ -70,3 +70,33 @@ export async function showInSection(
 ): Promise<void> {
   await sdk.threads.update({ threadId, sectionId: section.id, visibility: "visible" });
 }
+
+/** A thread as BB lists it: only what its place reads. */
+export interface PlacedThread {
+  parentThreadId: string | null;
+  visibility?: string | null;
+  sectionId: string | null;
+  archivedAt?: number | string | null;
+  deletedAt?: number | string | null;
+}
+
+/**
+ * AGT-467 (D-088): where the user put a thread the plugin replaces. The plugin
+ * starts its threads hidden or under the agent's chat; a shown, top-level one
+ * was placed by the user (or by the plugin on the user's word), and its
+ * successor goes to the same place, "Threads" (no section) included.
+ */
+export function userPlacement(t: PlacedThread | null): { sectionId: string | null } | null {
+  if (!t || t.parentThreadId !== null || t.archivedAt || t.deletedAt) return null;
+  if (t.visibility && t.visibility !== "visible") return null;
+  return { sectionId: t.sectionId };
+}
+
+/** The live place of a replaced thread; null when it is hidden, nested or gone. */
+export async function placementOf(
+  sdk: { threads: Pick<Sdk["threads"], "get"> },
+  threadId: string | null | undefined,
+): Promise<{ sectionId: string | null } | null> {
+  if (!threadId) return null;
+  return userPlacement(await sdk.threads.get({ threadId }).catch(() => null));
+}

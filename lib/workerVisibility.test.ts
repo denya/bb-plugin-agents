@@ -87,3 +87,15 @@ test("AGT-325: on, the user hides A, off, on: A stays hidden, B is shown", () =>
   expect(planVisibility(true, [W("A", "visible")], [], ["A"]).handHidden).toEqual([]);
   expect(planVisibility(true, [W("A", "hidden", "2026-12-03")], [], ["A"]).handHidden).toEqual([]);
 });
+
+test("AGT-467: off leaves a revealed work thread the user moved out to Threads", () => {
+  const plan = planVisibility(
+    false,
+    [
+      { id: "nested", visibility: "visible", parentThreadId: "thr_desk" },
+      { id: "moved", visibility: "visible", parentThreadId: null },
+    ],
+    ["nested", "moved"],
+  );
+  expect(plan.hide).toEqual(["nested"]);
+});

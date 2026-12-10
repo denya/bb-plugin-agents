@@ -21,6 +21,7 @@ import { rpcContract } from "../contract.ts";
 import { agentMenuEntry } from "../lib/agentMenu.ts";
 import type { AgentSummary } from "../lib/ops.ts";
 import { rowMark } from "../lib/rowMark.ts";
+import { NO_SECTION, sectionMoveEntry, sectionMoveWrites } from "../lib/sectionMove.ts";
 import { Avatar, initials } from "./Avatar.tsx";
 import { Menu, type MenuItem } from "./Menu.tsx";
 import { setPanelPart } from "./panelState.ts";
@@ -96,10 +97,10 @@ export const threadAgentAction: PluginThreadActionRegistration<ActionData> = {
   },
 };
 
-// AGT-300: BB's own "Move to section" leaves out hidden threads and child threads,
-// and an agent's chat and work threads are one or the other. Its chat (a top-level
-// thread) gets the same entry here, which also shows it in the list; a work thread
-// sits under its agent's chat, so the entry says why it cannot move.
+// AGT-300, AGT-467 (D-088): BB's own "Move to section" leaves out hidden threads and
+// child threads, and an agent's chat and work threads are one or the other. Every
+// such thread gets the entry here, any thread at all, and it moves the way BB's own
+// drag does (lib/sectionMove.ts): a work thread comes out from under its agent's chat.
 
 function useSectionData({ threadIds }: { threadIds: readonly string[] }) {
   const rows = useThreadRows(threadIds);
@@ -110,7 +111,6 @@ function useSectionData({ threadIds }: { threadIds: readonly string[] }) {
   return { rows, sections, sdk };
 }
 type SectionData = ReturnType<typeof useSectionData>;
-const NO_SECTION = "__threads";
 
 export const threadSectionAction: PluginThreadActionRegistration<SectionData> = {
   id: "agent-section",
@@ -121,34 +121,27 @@ export const threadSectionAction: PluginThreadActionRegistration<SectionData> = 
   useData: useSectionData,
   item({ thread, data }) {
     const row = data?.rows[thread.id];
-    if (!data || !row?.worker || thread.archivedAt !== null) return null;
-    if (thread.parentThreadId !== null)
-      return {
-        label: "Move to section",
-        detail: `Stays under ${row.worker.name}'s chat`,
-        icon: "SectionMove",
-        disabled: true,
-        run: () => {},
-      };
-    // A shown top-level thread has BB's own entry.
-    if (!row.hidden) return null;
-    const here = thread.pinnedAt === null ? thread.sectionId : undefined;
+    if (!data || !row) return null;
+    const entry = sectionMoveEntry(thread, row.hidden);
+    if (!entry) return null;
     return {
       label: "Move to section",
       icon: "SectionMove",
       choices: {
         items: [
-          { id: NO_SECTION, label: "Threads", selected: here === null },
-          ...data.sections.map((x) => ({ id: x.id, label: x.name, selected: here === x.id })),
+          { id: NO_SECTION, label: "Threads", selected: entry.current === null },
+          ...data.sections.map((x) => ({
+            id: x.id,
+            label: x.name,
+            selected: entry.current === x.id,
+          })),
         ],
       },
       run: async ({ value }) => {
         if (!value) return;
-        await data.sdk.threads.update({
-          threadId: thread.id,
-          sectionId: value === NO_SECTION ? null : value,
-          visibility: "visible",
-        });
+        const w = sectionMoveWrites(thread, value);
+        if (w.unpin) await data.sdk.threads.unpin({ threadId: thread.id });
+        await data.sdk.threads.update({ threadId: thread.id, ...w.update });
       },
     };
   },

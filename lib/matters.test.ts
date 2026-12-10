@@ -1107,3 +1107,95 @@ describe("browser matter", () => {
     expect(w.sends.at(-1)?.threadId).toBe("thr_w1");
   });
 });
+
+test("AGT-467: use 2 of a matter the user already moved only renames its thread", async () => {
+  const updates: Array<Record<string, unknown>> = [];
+  const { rt } = await fakeRuntime(
+    {
+      send: async () => ({}),
+      get: async ({ threadId }: { threadId: string }) => ({
+        id: threadId,
+        status: "idle",
+        parentThreadId: null,
+        visibility: "visible",
+        sectionId: "sec_mine",
+      }),
+      update: async (a: Record<string, unknown>) => updates.push(a),
+    },
+    catalog,
+  );
+  rt.settings = { ...rt.settings, maxWorkers: 0 };
+  const rec = rt.store.require("s");
+  await userTurn(rt);
+  const first = await startTask(rt, "s", start("Ivanov form", { matter: "Ivanov NIE" }));
+  const task = rec.tasks.tasks.find((t) => t.ref === first.ref) as Task;
+  Object.assign(task, { state: "done", threadId: "thr_m1" });
+  await userTurn(rt, "дальше по Иванову");
+  await startTask(rt, "s", start("Ivanov passport", { matter: "Ivanov NIE" }));
+  expect(updates).toEqual([{ threadId: "thr_m1", title: "Ivanov NIE" }]);
+  expect(task.matter?.shown).toBe(true);
+});
+
+test("AGT-467: a matter's successor keeps Threads (no section) when the user put the old one there", async () => {
+  const updates: Array<Record<string, unknown>> = [];
+  const { rt, store } = await fakeRuntime(
+    {
+      get: async ({ threadId }: { threadId: string }) => ({
+        id: threadId,
+        sectionId: null,
+        parentThreadId: threadId === "thr_u1" ? null : "thr_desk",
+        projectId: "proj_personal",
+        status: "idle",
+      }),
+      spawn: async () => ({ id: "thr_successor" }),
+      update: async (a: Record<string, unknown>) => updates.push(a),
+    },
+    catalog,
+  );
+  const rec = store.require("s");
+  rec.agent.sectionId = "s_f";
+  store.sections.sections = [{ id: "s_f", name: "Family", collapsed: false }];
+  const task = unnamed(1);
+  task.matter = { key: "tax", title: "Tax", shown: true, uses: 2, lastUseAt: ago(DAY) };
+  rec.tasks.tasks.push(task);
+  await userTurn(rt);
+  await startTask(rt, "s", start("Continue", { matter: "Tax", provider: "codex" }));
+  expect(updates.at(-1)).toEqual({
+    threadId: "thr_successor",
+    visibility: "visible",
+    title: "Tax",
+    parentThreadId: null,
+    sectionId: null,
+  });
+});
+
+test("AGT-467: reopening a shown matter shows its thread again and sets no section", async () => {
+  const updates: Array<Record<string, unknown>> = [];
+  const { rt, store } = await fakeRuntime(
+    {
+      update: async (a: Record<string, unknown>) => updates.push(a),
+      get: async ({ threadId }: { threadId: string }) => ({
+        id: threadId,
+        status: "idle",
+        parentThreadId: null,
+        visibility: "visible",
+        sectionId: null,
+        archivedAt: null,
+      }),
+      archive: async () => ({}),
+      unarchive: async () => ({}),
+    },
+    catalog,
+  );
+  const rec = store.require("s");
+  rec.agent.sectionId = "s_f";
+  store.sections.sections = [{ id: "s_f", name: "Family", collapsed: false }];
+  const task = unnamed(60);
+  task.matter = { key: "tax", title: "Tax", shown: true, uses: 2, lastUseAt: ago(DAY) };
+  task.finishedAt = ago(DAY);
+  rec.tasks.tasks.push(task);
+  await setMatterArchived(rt, "s", task.ref, true);
+  updates.length = 0;
+  expect(await setMatterArchived(rt, "s", task.ref, false)).toEqual({ ok: true });
+  expect(updates).toEqual([{ threadId: "thr_u60", visibility: "visible" }]);
+});

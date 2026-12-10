@@ -1535,7 +1535,10 @@ async function tellTaskInner(
   // An unknown section refuses the whole follow-up, before anything is sent.
   const section = args.section ? await resolveSidebarSection(rt.sdk, args.section) : null;
   if (section && !review) {
-    if (task.threadId) await showInSection(rt.sdk, task.threadId, section);
+    // AGT-467: the same section again is no new instruction; the user may have
+    // moved the thread since, and the plugin never moves it back.
+    if (task.threadId && task.section?.id !== section.id)
+      await showInSection(rt.sdk, task.threadId, section);
     task.section = section;
   }
   const granted = (args.authorised ?? []).map((a) => a.trim()).filter(Boolean);
@@ -2143,7 +2146,11 @@ async function acceptReviewInput(
     Object.assign(task, previous);
     throw err;
   }
-  if (task.threadId && p.instruction?.section)
+  if (
+    task.threadId &&
+    p.instruction?.section &&
+    previous.section?.id !== p.instruction.section.id // AGT-467: same section, no move
+  )
     await showInSection(rt.sdk, task.threadId, p.instruction.section).catch((err) =>
       rt.bb.log.warn(`show section ${task.ref}: ${errMessage(err)}`),
     );

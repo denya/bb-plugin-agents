@@ -5,7 +5,7 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { httpStatus, isSandbox, type Runtime } from "./runtime.ts";
-import { ensureSidebarSection } from "./sidebarSection.ts";
+import { ensureSidebarSection, userPlacement } from "./sidebarSection.ts";
 import type { Task, TaskMatter } from "./types.ts";
 
 /** NFKC, lower case, punctuation gone, spaces collapsed: «ООО „Ромашка“» → «ооо ромашка». */
@@ -92,26 +92,54 @@ export async function showMatterThread(
   if (!m || !task.threadId) return false;
   if (m.hidden && mode !== "keep") return false;
   if (m.shown && mode !== "keep" && mode !== "restore") return false;
-  const name = matterSectionName(rt, slug);
-  let sectionId: string | undefined;
-  if (name && (!m.shown || mode === "restore")) {
-    const thread = await rt.sdk.threads.get({ threadId: task.threadId });
-    if (!thread.sectionId) {
-      const old = mode === "successor" ? m.prev?.at(-1) : undefined;
-      const previous = old ? await rt.sdk.threads.get({ threadId: old }).catch(() => null) : null;
-      sectionId = previous?.sectionId ?? (await ensureSidebarSection(rt.sdk, name)).id;
+  const threadId = task.threadId;
+  // AGT-467 (D-088): the plugin re-places a thread only while it is still where
+  // the plugin put it; a thread the user moved keeps its place.
+  if (mode === "restore") {
+    // Reopen only shows it again; its section is whatever it had.
+    await rt.sdk.threads.update({ threadId, visibility: "visible" });
+  } else {
+    const thread = await rt.sdk.threads.get({ threadId });
+    if (mode !== "keep" && userPlacement(thread)) {
+      await rt.sdk.threads.update({ threadId, title: m.title });
+    } else {
+      const placement = await matterPlacement(rt, slug, task, thread, mode);
+      await rt.sdk.threads.update({
+        threadId,
+        visibility: "visible",
+        title: m.title,
+        parentThreadId: null,
+        ...placement,
+      });
     }
   }
-  await rt.sdk.threads.update({
-    threadId: task.threadId,
-    visibility: "visible",
-    title: m.title,
-    parentThreadId: null,
-    ...(sectionId ? { sectionId } : {}),
-  });
   m.shown = true;
   delete m.hidden;
   return true;
+}
+
+/**
+ * Where a matter's thread goes when the plugin shows it. A successor takes the
+ * place of the thread it replaces, "Threads" (no section) included; the
+ * agent's matter section only when that one was never shown or is gone.
+ */
+async function matterPlacement(
+  rt: Runtime,
+  slug: string,
+  task: Task,
+  thread: { sectionId: string | null },
+  mode: "keep" | "successor" | undefined,
+): Promise<{ sectionId?: string | null }> {
+  const m = task.matter;
+  const old = mode === "successor" ? m?.prev?.at(-1) : undefined;
+  const previous = old ? await rt.sdk.threads.get({ threadId: old }).catch(() => null) : null;
+  // The plugin hid the old thread when it replaced it; out from under the chat
+  // it was shown, so its place, "Threads" (no section) included, carries over.
+  if (previous && !previous.parentThreadId) return { sectionId: previous.sectionId ?? null };
+  if (thread.sectionId) return {};
+  const name = matterSectionName(rt, slug);
+  if (!name || (m?.shown && mode === "keep")) return {};
+  return { sectionId: (await ensureSidebarSection(rt.sdk, name)).id };
 }
 
 /** «Hide»: the matter's thread goes back out of the sidebar; later uses keep it there. */
