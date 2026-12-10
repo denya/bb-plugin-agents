@@ -126,6 +126,14 @@ import { ChoiceCard } from "./ChoiceCard.tsx";
 import { Composer, type ModelValue, type ReplyTarget } from "./Composer.tsx";
 import { dayLabel, elapsed, timeLabel } from "./format.ts";
 import { Menu } from "./Menu.tsx";
+import {
+  HEADER_TONE,
+  MessageHeader,
+  type MessageHeaderProps,
+  OpenArrow,
+  runTime,
+  TimeStamp,
+} from "./MessageHeader.tsx";
 import { PeerStack, type StackMember } from "./PeerStack.tsx";
 import {
   clearBack,
@@ -166,14 +174,6 @@ function StarMark({ entryId }: { entryId: string }) {
 }
 
 const NO_IDS: ReadonlySet<string> = new Set();
-
-function duration(ms: number | undefined): string {
-  if (ms === undefined) return "";
-  const s = Math.round(ms / 1000);
-  if (s < 60) return `${s}s`;
-  const m = Math.round(s / 60);
-  return m < 60 ? `${m} min` : `${Math.round(m / 6) / 10} h`;
-}
 
 /**
  * Nothing in a message is wider than the column: long words and links wrap.
@@ -783,7 +783,7 @@ function AgentMessage({
   entry,
   starred,
   onStar,
-  caption,
+  header,
   warning,
   footer,
   onReply,
@@ -793,7 +793,8 @@ function AgentMessage({
   entry: PublicEntry & { text: string; vis?: string[] };
   starred: boolean;
   onStar: () => void;
-  caption?: ReactNode;
+  /** AGT-501: the one right-hung header line (title, run time, arrow, time). */
+  header?: MessageHeaderProps | undefined;
   warning?: boolean;
   footer?: ReactNode;
   onReply?: (() => void) | undefined;
@@ -809,10 +810,17 @@ function AgentMessage({
     >
       <SwipeHint dx={swipe.dx} />
       <div className={warning ? "border-l-2 border-warning pl-3" : ""} style={swipe.style}>
-        {caption ? (
-          <div className="mb-0.5 flex items-center gap-1.5 text-xs text-muted-foreground">
-            {starred ? <StarMark entryId={entry.id} /> : null}
-            {caption}
+        {header ? (
+          <div className="mb-0.5">
+            <MessageHeader
+              {...header}
+              lead={
+                <>
+                  {starred ? <StarMark entryId={entry.id} /> : null}
+                  {header.lead}
+                </>
+              }
+            />
           </div>
         ) : null}
         <div data-agents-text className={`min-w-0 text-sm leading-6 ${CONTAIN}`}>
@@ -826,6 +834,8 @@ function AgentMessage({
       </div>
       <ActionBar
         align="left"
+        // AGT-501: hung from the left, so the hover bar does not cover the time.
+        anchor="left"
         starred={starred}
         onStar={onStar}
         onCopy={() =>
@@ -875,7 +885,9 @@ function CompactResult({
           type="button"
           aria-expanded={open}
           aria-controls={id}
-          title={open ? "Hide result" : "Show result"}
+          title={[open ? "Hide result" : "Show result", entry.model ? `Worker: ${entry.model}` : ""]
+            .filter(Boolean)
+            .join(" · ")}
           onClick={() => setOpen(!open)}
           className="flex min-h-11 min-w-0 flex-1 items-center gap-1.5 rounded-md px-1 text-left hover:bg-state-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
@@ -897,14 +909,10 @@ function CompactResult({
               aria-hidden
             />
           )}
-          <span className="min-w-0 truncate font-medium">{entry.title}</span>
+          <span className={`min-w-0 truncate font-medium ${HEADER_TONE.work}`}>{entry.title}</span>
           {pending ? (
             <span className="hidden shrink-0 text-xs text-muted-foreground @sm:inline">
               · Agent is reading the result…
-            </span>
-          ) : entry.ranMs !== undefined ? (
-            <span className="hidden shrink-0 text-xs text-muted-foreground @sm:inline">
-              · {duration(entry.ranMs)}
             </span>
           ) : null}
           {boardCard ? (
@@ -923,15 +931,18 @@ function CompactResult({
             {open ? "Hide result" : "Show result"}
           </span>
         </button>
-        {/* Open: once in the line while folded; the full card below has its own. */}
-        {onOpen && !open ? (
-          <button
-            type="button"
-            className="inline-flex min-h-11 shrink-0 items-center rounded-md px-2 text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground"
-            onClick={onOpen}
-          >
-            Open
-          </button>
+        {/* AGT-501: run time, the arrow and the time at the right edge, while
+            folded; the full card below has its own header. */}
+        {!open ? (
+          <span className="flex shrink-0 items-center gap-1.5 pr-0 text-xs text-muted-foreground">
+            {!pending && entry.ranMs !== undefined ? (
+              <span className="tabular-nums">{runTime(entry.ranMs)}</span>
+            ) : null}
+            <OpenArrow
+              open={onOpen ? { label: `Open thread: ${entry.title}`, onOpen } : undefined}
+            />
+            <TimeStamp ts={entry.ts} />
+          </span>
         ) : null}
       </div>
       <div id={id}>{open ? children : null}</div>
@@ -1027,12 +1038,8 @@ function PeerLine({
         {starred ? (
           <Icon name="Star" className="size-3 shrink-0 fill-current text-warning-text" />
         ) : null}
-        <span
-          className="hidden shrink-0 tabular-nums @lg:inline"
-          title={new Date(ts).toLocaleString()}
-        >
-          {timeLabel(ts)}
-        </span>
+        {/* AGT-501: the time at every width, at the right edge. */}
+        <TimeStamp ts={ts} />
       </button>
       {children}
     </div>
@@ -1055,13 +1062,17 @@ function QuestionLine({ entry, onOpen }: { entry: TaskEntry; onOpen: () => void 
     "rounded px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground";
   return (
     <div className="my-2 text-xs text-muted-foreground" data-entry={entry.id}>
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-        <Icon name={entry.settled ? "Check" : "MessageSquare"} className="size-3.5 shrink-0" />
-        <span className="min-w-0 max-w-full truncate font-medium">{entry.title}</span>
-        <span className="min-w-0">· {label}</span>
-        {entry.model ? <span className="break-all">· Worker: {entry.model}</span> : null}
-        <span className="ml-auto flex shrink-0 gap-0.5">
-          {entry.text ? (
+      <MessageHeader
+        title={entry.title}
+        tone="work"
+        suffix={`· ${label}`}
+        lead={
+          <Icon name={entry.settled ? "Check" : "MessageSquare"} className="size-3.5 shrink-0" />
+        }
+        details={entry.model ? [`Worker: ${entry.model}`] : undefined}
+        ts={entry.ts}
+        extra={
+          entry.text ? (
             <button
               type="button"
               className={btn}
@@ -1070,14 +1081,10 @@ function QuestionLine({ entry, onOpen }: { entry: TaskEntry; onOpen: () => void 
             >
               {shown ? "Hide" : "Show"}
             </button>
-          ) : null}
-          {entry.thread ? (
-            <button type="button" className={btn} onClick={onOpen}>
-              Open
-            </button>
-          ) : null}
-        </span>
-      </div>
+          ) : null
+        }
+        open={entry.thread ? { label: `Open thread: ${entry.title}`, onOpen } : undefined}
+      />
       {shown && entry.text ? (
         <div className="mt-1 whitespace-pre-wrap break-words border-l border-border pl-2">
           {entry.text.replace(/^\s*::agents-vis\b.*$/gm, "").trim()}
@@ -1147,27 +1154,34 @@ function StatusLine({
                 ? "waiting for your earlier message there"
                 : "sent, working";
     return (
-      <div
-        className={`my-2 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs ${approval ? "text-warning-text" : "text-muted-foreground"}`}
-        data-entry={entry.id}
-      >
-        {running ? (
-          <Icon name="Spinner" className="size-3.5 animate-spin" />
-        ) : (
-          <Icon name={approval ? "AlertCircle" : "CircleX"} className="size-3.5" />
-        )}
-        <span className="min-w-0 break-words font-medium">↗ {routed.title}</span>
-        <span className="min-w-0">— {label}</span>
-        <span className="ml-auto flex shrink-0 gap-0.5">
-          {task?.routed?.canTakeBack ? (
-            <button type="button" className={btn} onClick={onTakeBack}>
-              Take back
-            </button>
-          ) : null}
-          <button type="button" className={btn} onClick={() => onOpenThread(routed.threadId)}>
-            Open thread
-          </button>
-        </span>
+      <div className="my-2" data-entry={entry.id}>
+        <MessageHeader
+          title={`↗ ${routed.title}`}
+          tone={approval ? "warning" : "work"}
+          suffix={`— ${label}`}
+          lead={
+            running ? (
+              <Icon name="Spinner" className="size-3.5 shrink-0 animate-spin" />
+            ) : (
+              <Icon
+                name={approval ? "AlertCircle" : "CircleX"}
+                className={`size-3.5 shrink-0 ${approval ? "text-warning-text" : ""}`}
+              />
+            )
+          }
+          ts={entry.ts}
+          extra={
+            task?.routed?.canTakeBack ? (
+              <button type="button" className={btn} onClick={onTakeBack}>
+                Take back
+              </button>
+            ) : null
+          }
+          open={{
+            label: `Open thread: ${routed.title}`,
+            onOpen: () => onOpenThread(routed.threadId),
+          }}
+        />
       </div>
     );
   }
@@ -1247,6 +1261,7 @@ function StatusLine({
                 <Icon name="ChevronRight" className="size-[18px]" />
               </button>
             ) : null}
+            <TimeStamp ts={entry.ts} />
           </span>
         </div>
         {note ? <div className="whitespace-normal break-words pl-[22px]">{note}</div> : null}
@@ -1258,31 +1273,31 @@ function StatusLine({
       className={`my-2 text-xs ${approval ? "text-warning-text" : "text-muted-foreground"}`}
       data-entry={entry.id}
     >
-      <div className="flex items-start gap-x-2">
-        <Icon
-          name={entry.askedBy ? "MessageSquare" : approval ? "AlertCircle" : "CircleX"}
-          className="mt-px size-3.5 shrink-0"
-        />
-        {/* B-166: the whole title, wrapped; a phone has no hover to read a cut one. */}
-        <span className="min-w-0 break-words">
-          <span className="font-medium">{entry.title}</span> <span>· {label}</span>
-          {entry.model || task?.modelLabel ? (
-            <span> · Worker: {entry.model || task?.modelLabel}</span>
-          ) : null}
-        </span>
-        <span className="ml-auto flex shrink-0 gap-0.5">
-          {entry.event === "stopped" ? (
+      <MessageHeader
+        title={entry.title}
+        tone={approval ? "warning" : "work"}
+        suffix={`· ${label}`}
+        lead={
+          <Icon
+            name={entry.askedBy ? "MessageSquare" : approval ? "AlertCircle" : "CircleX"}
+            className="size-3.5 shrink-0"
+          />
+        }
+        details={
+          entry.model || task?.modelLabel
+            ? [`Worker: ${entry.model || task?.modelLabel}`]
+            : undefined
+        }
+        ts={entry.ts}
+        extra={
+          entry.event === "stopped" ? (
             <button type="button" className={btn} onClick={onRetry}>
               Retry
             </button>
-          ) : null}
-          {openable ? (
-            <button type="button" className={btn} onClick={onOpen}>
-              Open
-            </button>
-          ) : null}
-        </span>
-      </div>
+          ) : null
+        }
+        open={openable ? { label: `Open thread: ${entry.title}`, onOpen } : undefined}
+      />
       {note ? (
         // B-167: wrapped in full and aligned with the title (icon 14 px + gap 8 px).
         <div className="whitespace-normal break-words pl-[22px]">{note}</div>
@@ -1523,27 +1538,21 @@ function CardAsk({
       entry.cardOutcome ??
       (task?.needsDismissed && task.interactionId === entry.cardId ? "dismissed" : null);
     return (
-      <div
-        className="my-2 flex min-w-0 items-start gap-2 text-xs text-muted-foreground"
-        data-entry={entry.id}
-      >
-        <Icon name={outcome === "done" ? "Check" : "CircleX"} className="mt-px size-3.5 shrink-0" />
-        <span className="min-w-0 flex-1 break-words">
-          {entry.text ?? entry.title}
-          <span className="whitespace-nowrap"> · {outcome ? outcomeLabel(outcome) : "closed"}</span>
-          {entry.model || task?.modelLabel ? (
-            <span> · Worker: {entry.model || task?.modelLabel}</span>
-          ) : null}
-        </span>
-        {threadId ? (
-          <button
-            type="button"
-            className={`${btn} shrink-0 text-muted-foreground`}
-            onClick={onOpen}
-          >
-            Open
-          </button>
-        ) : null}
+      <div className="my-2" data-entry={entry.id}>
+        <MessageHeader
+          title={entry.text ?? entry.title}
+          tone="work"
+          suffix={`· ${outcome ? outcomeLabel(outcome) : "closed"}`}
+          lead={
+            <Icon name={outcome === "done" ? "Check" : "CircleX"} className="size-3.5 shrink-0" />
+          }
+          details={[
+            entry.text ? entry.title : "",
+            entry.model || task?.modelLabel ? `Worker: ${entry.model || task?.modelLabel}` : "",
+          ]}
+          ts={entry.ts}
+          open={threadId ? { label: `Open thread: ${entry.title}`, onOpen } : undefined}
+        />
       </div>
     );
   }
@@ -1557,9 +1566,15 @@ function CardAsk({
         <Icon name="AlertCircle" className="mt-0.5 size-4 shrink-0 text-warning-text" />
         <div className="min-w-0 flex-1">
           <p className="break-words text-sm text-foreground">{entry.text ?? entry.title}</p>
-          <p className="break-words text-xs text-muted-foreground">
+          <p
+            className="break-words text-xs text-muted-foreground"
+            title={
+              entry.model || task?.modelLabel
+                ? `Worker: ${entry.model || task?.modelLabel}`
+                : undefined
+            }
+          >
             {entry.title}
-            {entry.model || task?.modelLabel ? ` · Worker: ${entry.model || task?.modelLabel}` : ""}
           </p>
         </div>
         <span className="flex shrink-0 flex-wrap justify-end gap-0.5">
@@ -3171,37 +3186,29 @@ export function AgentChat({
           onStar={() => star(e.id)}
           unread={isUnread}
           onReply={() => replyTo(e)}
-          caption={
-            <span className="flex items-center gap-1.5">
+          header={{
+            title: `${ret ? (peer?.name ?? e.sender.slug) : copy.from(peer?.name ?? e.sender.slug)}${ret?.title ? ` · ${ret.title}` : ""}`,
+            tone: "peer",
+            lead: (
               <Avatar
                 slug={e.sender.slug}
                 name={peer?.name ?? e.sender.slug}
                 avatar={peer?.avatar ?? null}
                 size={20}
               />
-              <span className="truncate">
-                {ret ? (peer?.name ?? e.sender.slug) : copy.from(peer?.name ?? e.sender.slug)}
-                {ret?.title ? ` · ${ret.title}` : ""}
-              </span>
-            </span>
-          }
-          footer={
-            ret?.kind === "result" ? (
-              <div className="mt-1 text-xs text-muted-foreground">
-                <button
-                  type="button"
-                  className="rounded px-1 hover:bg-state-hover hover:text-foreground"
-                  onClick={() =>
-                    navigate.toPluginPanel(PANEL_ID, {
-                      subPath: e.sender.kind === "agent" ? e.sender.slug : "",
-                    })
+            ),
+            ts: e.ts,
+            open:
+              ret?.kind === "result"
+                ? {
+                    label: `Open ${peer?.name ?? e.sender.slug}'s chat`,
+                    onOpen: () =>
+                      navigate.toPluginPanel(PANEL_ID, {
+                        subPath: e.sender.kind === "agent" ? e.sender.slug : "",
+                      }),
                   }
-                >
-                  Open {peer?.name ?? ""}'s chat
-                </button>
-              </div>
-            ) : undefined
-          }
+                : undefined,
+          }}
         />,
       );
     } else if (e.kind === "relay") {
@@ -3215,24 +3222,23 @@ export function AgentChat({
           onStar={() => star(e.id)}
           unread={isUnread}
           onReply={() => replyTo(e)}
-          caption={
-            e.dir === "out" ? (
-              <span>→ {peer?.name ?? e.peer}</span>
-            ) : (
-              <span className="flex items-center gap-1.5">
+          header={{
+            title:
+              e.dir === "out"
+                ? `→ ${peer?.name ?? e.peer}`
+                : `${peer?.name ?? e.peer}${e.title ? ` · ${e.title}` : ""}`,
+            tone: "peer",
+            lead:
+              e.dir === "out" ? null : (
                 <Avatar
                   slug={e.peer}
                   name={peer?.name ?? e.peer}
                   avatar={peer?.avatar ?? null}
                   size={20}
                 />
-                <span className="truncate">
-                  {peer?.name ?? e.peer}
-                  {e.title ? ` · ${e.title}` : ""}
-                </span>
-              </span>
-            )
-          }
+              ),
+            ts: e.ts,
+          }}
         />,
       );
     } else if (e.kind === "user") {
@@ -3261,7 +3267,7 @@ export function AgentChat({
           onStar={() => star(e.id)}
           unread={isUnread}
           onReply={() => replyTo(e)}
-          caption={<span>Front desk</span>}
+          header={{ title: "Front desk", tone: "desk", ts: e.ts }}
           footer={
             e.ownerProposal ? (
               <div className="mt-1 flex flex-wrap items-center gap-2 text-xs">
@@ -3352,141 +3358,118 @@ export function AgentChat({
         const canManage = !link && latest && !!task && task.state !== "closed";
         // The task's last card says it was closed: its "closed" line itself is hidden.
         const closedHere = !link && task?.state === "closed" && lastCardOfTask.get(e.task) === e.id;
-        const footer = link ? (
-          <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-muted-foreground">
-            <button
-              type="button"
-              className="rounded px-1 hover:bg-state-hover hover:text-foreground"
-              onClick={() =>
-                // A worker's own thread opens beside the chat; a routed one is the user's.
-                task?.routed
-                  ? navigate.toThread(link.threadId)
-                  : open(e.task, e.title, link.threadId)
-              }
-            >
-              Open thread
-            </button>
-            {e.ranMs !== undefined ? (
-              <span className="whitespace-nowrap">· {duration(e.ranMs)}</span>
-            ) : null}
-            <span className="whitespace-nowrap">· {timeLabel(e.ts)}</span>
-          </div>
-        ) : (
-          <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-muted-foreground">
-            {e.model || task?.modelLabel ? (
-              <span className="break-all">Worker: {e.model || task?.modelLabel}</span>
-            ) : null}
-            {task?.matter ? (
-              // B-176: a long matter title is cut, never broken inside the other items.
-              <span className="min-w-0 max-w-full truncate" title={task.matter.title}>
-                · matter: {task.matter.title}
-              </span>
-            ) : null}
-            {e.ranMs !== undefined ? (
-              <span className="whitespace-nowrap">· {duration(e.ranMs)}</span>
-            ) : null}
-            <span className="whitespace-nowrap">· {timeLabel(e.ts)}</span>
-            {thread ? (
-              <button
-                type="button"
-                className="rounded px-1 hover:bg-state-hover hover:text-foreground"
-                onClick={() => open(e.task, e.title, thread)}
-              >
-                Open
-              </button>
-            ) : null}
-            {canManage ? (
-              // The plugin's popup menu: an outside tap or Escape closes it (H2).
-              <Menu
-                open={menu === e.id}
-                onClose={() => setMenu(null)}
-                align="start"
-                items={[
-                  {
-                    label: "Close this work",
-                    onSelect: () =>
-                      void act(async () => {
-                        const r = await rpc.call("tasks.close", { slug, task: e.task });
-                        if (r.kept) say(`Closed; the workspace was kept: ${r.kept}.`, false);
-                      }),
-                  },
-                  ...(task?.threadId &&
-                  !task.routed &&
-                  task.kind !== "judge" &&
-                  task.kind !== "image"
-                    ? [
-                        task.matter?.shown
-                          ? {
-                              label: "Hide",
-                              onSelect: () =>
-                                void act(() =>
-                                  rpc.call("tasks.matterThread", {
-                                    slug,
-                                    task: e.task,
-                                    keep: false,
-                                  }),
-                                ),
-                            }
-                          : {
-                              label: "Keep as thread",
-                              onSelect: () =>
-                                void act(() =>
-                                  rpc.call("tasks.matterThread", {
-                                    slug,
-                                    task: e.task,
-                                    keep: true,
-                                  }),
-                                ),
-                            },
-                      ]
-                    : []),
-                  // AGT-353: a probe run that was not worth it counts against the classifier's decision.
-                  ...(task?.probeRun
-                    ? [
-                        {
-                          label: "Not relevant",
+        const menuNode = canManage ? (
+          // The plugin's popup menu: an outside tap or Escape closes it (H2).
+          <Menu
+            open={menu === e.id}
+            onClose={() => setMenu(null)}
+            align="end"
+            items={[
+              {
+                label: "Close this work",
+                onSelect: () =>
+                  void act(async () => {
+                    const r = await rpc.call("tasks.close", { slug, task: e.task });
+                    if (r.kept) say(`Closed; the workspace was kept: ${r.kept}.`, false);
+                  }),
+              },
+              ...(task?.threadId && !task.routed && task.kind !== "judge" && task.kind !== "image"
+                ? [
+                    task.matter?.shown
+                      ? {
+                          label: "Hide",
                           onSelect: () =>
-                            void act(async () => {
-                              await rpc.call("tasks.notRelevant", {
+                            void act(() =>
+                              rpc.call("tasks.matterThread", {
                                 slug,
                                 task: e.task,
-                              });
-                              say(
-                                "Noted: this run counts as not relevant in the classifier's numbers.",
-                                false,
-                              );
-                            }),
-                        },
-                      ]
-                    : []),
-                  ...(e.event === "failed"
-                    ? [
-                        {
-                          label: "Retry",
+                                keep: false,
+                              }),
+                            ),
+                        }
+                      : {
+                          label: "Keep as thread",
                           onSelect: () =>
-                            void act(() => rpc.call("tasks.retry", { slug, task: e.task })),
+                            void act(() =>
+                              rpc.call("tasks.matterThread", {
+                                slug,
+                                task: e.task,
+                                keep: true,
+                              }),
+                            ),
                         },
-                      ]
-                    : []),
-                ]}
-              >
-                <button
-                  type="button"
-                  aria-label="More"
-                  aria-haspopup="menu"
-                  aria-expanded={menu === e.id}
-                  // B-176: a real target (28 px, 36 px on touch), not the 20×16 px glyph.
-                  className="-my-1.5 inline-flex h-7 min-w-7 items-center justify-center rounded px-1.5 hover:bg-state-hover hover:text-foreground pointer-coarse:h-9 pointer-coarse:min-w-9"
-                  onClick={() => setMenu(menu === e.id ? null : e.id)}
-                >
-                  ⋯
-                </button>
-              </Menu>
-            ) : closedHere ? (
-              <span>· closed</span>
-            ) : null}
-          </div>
-        );
+                  ]
+                : []),
+              // AGT-353: a probe run that was not worth it counts against the classifier's decision.
+              ...(task?.probeRun
+                ? [
+                    {
+                      label: "Not relevant",
+                      onSelect: () =>
+                        void act(async () => {
+                          await rpc.call("tasks.notRelevant", {
+                            slug,
+                            task: e.task,
+                          });
+                          say(
+                            "Noted: this run counts as not relevant in the classifier's numbers.",
+                            false,
+                          );
+                        }),
+                    },
+                  ]
+                : []),
+              ...(e.event === "failed"
+                ? [
+                    {
+                      label: "Retry",
+                      onSelect: () =>
+                        void act(() => rpc.call("tasks.retry", { slug, task: e.task })),
+                    },
+                  ]
+                : []),
+            ]}
+          >
+            <button
+              type="button"
+              aria-label="More"
+              aria-haspopup="menu"
+              aria-expanded={menu === e.id}
+              // B-176: a real target (28 px, 36 px on touch), not the 20×16 px glyph.
+              className="-my-1.5 inline-flex h-7 min-w-7 items-center justify-center rounded px-1.5 hover:bg-state-hover hover:text-foreground pointer-coarse:h-9 pointer-coarse:min-w-9"
+              onClick={() => setMenu(menu === e.id ? null : e.id)}
+            >
+              ⋯
+            </button>
+          </Menu>
+        ) : null;
+        const model = e.model || task?.modelLabel;
+        const header: MessageHeaderProps = {
+          title: link ? `↗ ${link.title}` : e.title,
+          tone: live ? "warning" : "work",
+          suffix: suffix.trim() || undefined,
+          failed: e.event === "failed",
+          // AGT-501: the model and matter on hover or a tap, never as a line.
+          details: link
+            ? undefined
+            : [model ? `Worker: ${model}` : "", task?.matter ? `matter: ${task.matter.title}` : ""],
+          ranMs: e.ranMs,
+          ts: e.ts,
+          open: link
+            ? {
+                label: `Open thread: ${link.title}`,
+                // A worker's own thread opens beside the chat; a routed one is the user's.
+                onOpen: () =>
+                  task?.routed
+                    ? navigate.toThread(link.threadId)
+                    : open(e.task, e.title, link.threadId),
+              }
+            : thread
+              ? { label: `Open thread: ${e.title}`, onOpen: () => open(e.task, e.title, thread) }
+              : undefined,
+          menu: menuNode,
+          extra: closedHere && !canManage ? <span className="shrink-0">closed</span> : null,
+        };
         const message = (
           <AgentMessage
             key={e.id}
@@ -3495,12 +3478,7 @@ export function AgentChat({
             starred={starred.has(`e:${e.id}`)}
             onStar={() => star(e.id)}
             unread={isUnread}
-            caption={
-              <span className={`truncate ${live ? "text-warning-text" : ""}`}>
-                {link ? `↗ ${link.title}` : e.title}
-                {suffix}
-              </span>
-            }
+            header={header}
             warning={live}
             footer={
               <>
@@ -3539,7 +3517,6 @@ export function AgentChat({
                     </button>
                   </div>
                 ) : null}
-                {footer}
               </>
             }
             onReply={() => replyTo(e)}
