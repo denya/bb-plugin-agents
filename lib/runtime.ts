@@ -481,6 +481,7 @@ function agentDigest(rt: Runtime, entries: UserEntry[]): string {
 
 /** A task that has ended: its browser may be paused (AGT-337). Not needs_you or review. */
 const ENDED: ReadonlySet<Task["state"]> = new Set(["done", "failed", "stopped", "closed"]);
+const END_EVENTS: ReadonlySet<TaskEvent> = new Set(["result", "failed", "stopped", "closed"]);
 
 export function isLive(t: Task): boolean {
   if (t.state === "starting" || t.state === "running") return true;
@@ -3514,13 +3515,24 @@ export class Runtime {
     // A routine's run is quiet: its third failure pauses it and that pushes.
     if (added && event === "failed" && !task.routine && !task.fromRoutine)
       await this.notify(slug, task, "", "failed", { key: `${slug}:${key}`, template: "failed" });
-    if (added && ENDED.has(task.state) && (task.computer || this.usedBrowser.has(task))) {
+    if (
+      added &&
+      END_EVENTS.has(event) &&
+      ENDED.has(task.state) &&
+      (task.computer || this.usedBrowser.has(task)) &&
+      // More work comes for this thread: a held follow-up, a queued review, a chain's next run.
+      !task.pendingTell &&
+      !task.reviewQueue?.length &&
+      !this.chainNow.has(task)
+    ) {
       this.usedBrowser.delete(task);
       this.pauseBrowser(slug, task);
     }
     return added;
   }
 
+  /** Tasks whose standing order runs again at once: their end keeps the browser (AGT-337). */
+  private chainNow = new WeakSet<Task>();
   /** Browser tasks whose place was let go at their last turn's end (AGT-376), not yet paused. */
   private usedBrowser = new WeakSet<Task>();
   /** AGT-337: the last browser pause asked of the VM plugin, so tests can wait for it. */
@@ -3768,6 +3780,8 @@ export class Runtime {
         });
         // A standing order goes on by itself: no push and no asker turn per run.
         chainStep = chainAfterRun(task);
+        if (chainStep?.kind === "now") this.chainNow.add(task);
+        else this.chainNow.delete(task);
         const pending = this.wakesAtOnce(slug, task, chainStep);
         const entry = await this.taskEntry(slug, task, "result", key("result"), {
           text: r.text,
