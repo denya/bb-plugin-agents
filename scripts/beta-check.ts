@@ -4,7 +4,7 @@
 //   bun scripts/beta-check.ts [<beta clone>] [--into <checkout>]
 // Without a clone it checks the one the installed `agents` plugin runs from
 // (bb plugin list); without --into it checks against the current checkout
-// (main). scripts/install-beta.sh runs it with --into <the new beta>, so a new
+// (main). scripts/beta.sh and scripts/release.sh run it against main, so a new
 // beta never drops what is installed now. Version-bump commits ("Build/Prepare private beta…")
 // are skipped; scripts/beta-reworked.txt and AGENTS_BETA_DROPPED="<sha> …"
 // name changes that reached main in another form or were dropped on purpose.
@@ -52,18 +52,22 @@ if (import.meta.main) {
   const target = into ?? process.cwd();
   const name = into ?? "main";
   const dir = args[0] ?? installedSource();
-  const isGit = dir ? spawnSync("git", ["-C", dir, "rev-parse", "--git-dir"]).status === 0 : false;
-  if (!dir || !isGit) {
-    console.log(
-      `beta-check: no beta clone to check (${dir ?? "agents not installed from a path"})`,
-    );
+  if (!dir) {
+    // Installed from git or a registry: nothing beyond what is published.
+    console.log("beta-check: agents is not installed from a path; nothing to check");
     process.exit(0);
+  }
+  // AGT-454: a path without git cannot be compared, so it is refused, not passed.
+  if (spawnSync("git", ["-C", dir, "rev-parse", "--git-dir"]).status !== 0) {
+    console.error(
+      `beta-check: the installed build at ${dir} has no git history, so it cannot be compared with ${into ?? "main"}. Nothing installed or tagged.`,
+    );
+    process.exit(1);
   }
   const main = commits(target, "90 days ago");
   const missing = missingFromMain(
     commits(dir, "30 days ago"),
     new Set(main.map((c) => c.pid)),
-    new Set(main.map((c) => c.subject)),
     [
       ...(process.env.AGENTS_BETA_DROPPED ?? "").split(/\s+/),
       ...readFileSync(new URL("./beta-reworked.txt", import.meta.url), "utf8")
