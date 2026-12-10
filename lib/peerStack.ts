@@ -71,13 +71,25 @@ export function messagesLabel(n: number, lang: StackLang): string {
 
 /** «Forge, Architect»; three or more: «Forge, Architect и ещё 2». */
 export function namesLabel(names: readonly string[], lang: StackLang): string {
-  const uniq = [...new Set(names)];
+  const uniq = [...new Set(names.filter(Boolean))];
   if (uniq.length <= 2) return uniq.join(", ");
   const more = uniq.length - 2;
   const and =
     lang === "ru" ? `и ещё ${more}` : lang === "es" ? `y ${more} más` : `and ${more} more`;
   return `${uniq.slice(0, 2).join(", ")} ${and}`;
 }
+
+/**
+ * AGT-504 (D-100): the run's one muted line names up to three agents, then «+N»:
+ * «Forge, Architect, Scout +2».
+ */
+export function agentNames(names: readonly string[]): string {
+  const uniq = [...new Set(names.filter(Boolean))];
+  return uniq.length <= 3 ? uniq.join(", ") : `${uniq.slice(0, 3).join(", ")} +${uniq.length - 3}`;
+}
+
+/** AGT-504: «Agents · 7» (the interface is in English). */
+export const agentsCount = (n: number): string => `Agents · ${n}`;
 
 /** The fixed words of the stack in the chat's language. */
 export function stackWords(lang: StackLang) {

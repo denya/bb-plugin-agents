@@ -10,12 +10,14 @@ import { runText } from "./turnRun.ts";
 // exchange work waits on the immediate asker (task.exchange.asker): no push,
 // no unread message in the owner's chat. The asker answers with
 // agents_question_answer keyed by the question id; the answer goes to the same
-// task (first answer wins: compare-and-set on task, revision and id). An agent
-// that cannot answer passes it one hop up the chain (worker's agent → the agent
-// that asked it → the agent that asked that one). The top agent asks the user itself, in its own chat: the user hears
-// one voice. A question also moves one hop up when its hop is archived or
-// stays silent (re-woken once at 1 h, moved at 6 h), and after 3 questions of
-// one request. Only when no hop remains does it reach the user the old way.
+// task (first answer wins: compare-and-set on task, revision and id).
+//
+// AGT-504 (D-100): the asker gets one turn. When it passes, its answer is
+// refused as the user's (money, people, privacy), its woken turn ends without
+// settling it, its turn has not run in 15 min, or it is archived, the plugin
+// shows the user the question as one card in the front desk (frontDeskOf: the
+// top of the work's chain) with one push there. No middle agent gets a turn;
+// no hour-long waits.
 //
 // Locking (lib/exchange.ts rule): nothing inside store.run(x) calls
 // store.run(y). The answer tool runs outside the queues and takes them one
@@ -23,7 +25,7 @@ import { runText } from "./turnRun.ts";
 
 import { cardItem, itemBan, NO_BAN_LINE, questionItem } from "./banCheck.ts";
 import { banLabel, cardBans, textBans } from "./bans.ts";
-import { offerHeldChoice, offerTaskChoice } from "./choices.ts";
+import { offerTaskChoice } from "./choices.ts";
 import { answerGrade, BANS_NEED_USER, userSourceOfTurn } from "./delegate.ts";
 import { fmtDate, queueReturn, userMessageWith } from "./exchange.ts";
 import { decideEdit, editOpen } from "./foreignEdit.ts";
@@ -33,14 +35,15 @@ import { resume } from "./taskLife.ts";
 import { addStartMark, answerWorkQuestion } from "./tasks.ts";
 import type { HeldQuestion, Task } from "./types.ts";
 
-/** Questions one request may route to agents; the next one moves a hop up. */
+/** Questions one request may route to agents; the next one goes to the user (AGT-504). */
 export const QUESTION_CAP = 3;
 /** B-165 W5: an approval card routed to an agent and left unanswered is denied after this. */
 export const CARD_DENY_MS = 20 * 60_000;
-/** A silent hop is woken once after this… */
-export const QUESTION_REWAKE_MS = 60 * 60_000;
-/** …and the question moves one hop up after this. */
-export const QUESTION_ADVANCE_MS = 6 * 60 * 60_000;
+/** Question ids inside a message's text (the question message names its id). */
+export const QUESTION_ID_IN_TEXT = /\bq_[a-z0-9]{8,12}\b/g;
+
+/** AGT-504 (D-100): a question whose asker has not settled it after this goes to the user. */
+export const QUESTION_BACKSTOP_MS = 15 * 60_000;
 
 const alive = (rt: Runtime, slug: string) => {
   const r = rt.store.get(slug);
@@ -67,6 +70,17 @@ export function hopsAbove(rt: Runtime, owner: string, task: Task, above?: string
 }
 
 /**
+ * AGT-504 (D-100): the chat where the user is asked about this task: for work
+ * another agent asked for, the top of the work's chain (the first one alive);
+ * for the agent's own work, routines and probes, the owner itself.
+ */
+export function frontDeskOf(rt: Runtime, owner: string, task: Task): string {
+  const x = task.exchange;
+  if (!x || x.asker === owner || task.routine || task.route || task.computer) return owner;
+  return x.chain.find((s) => s !== owner && alive(rt, s)) ?? owner;
+}
+
+/**
  * Where a card-less question of this task goes, or null for the user (today's
  * path). Inside the owner's queue.
  */
@@ -74,14 +88,15 @@ export function questionTarget(rt: Runtime, owner: string, task: Task): string |
   if (task.routine || task.route || task.computer) return null;
   const x = task.exchange;
   if (!x || x.asker === owner) return null;
-  const hops = hopsAbove(rt, owner, task);
+  // AGT-504 (D-100): only the immediate asker gets a turn; past it, the user.
+  const hops = hopsAbove(rt, owner, task).filter((s) => s === x.asker);
   const used = rt.store
     .require(owner)
     .tasks.tasks.filter((t) => t.exchange?.id === x.id)
     .reduce((n, t) => n + (t.questionsRouted ?? 0), 0);
-  // The cap: the fourth question of one request goes one hop further up.
-  const pick = used >= QUESTION_CAP ? hops.slice(1) : hops;
-  return pick[0] ?? null;
+  // The cap: the fourth question of one request goes to the user (AGT-504: no
+  // agent past the immediate asker gets a turn on it).
+  return used >= QUESTION_CAP ? null : (hops[0] ?? null);
 }
 
 function questionText(rt: Runtime, owner: string, task: Task, id: string, text: string): string {
@@ -90,13 +105,13 @@ function questionText(rt: Runtime, owner: string, task: Task, id: string, text: 
       `The work «${task.title}» of «${nameOf(rt, owner)}», which you asked for, waits on an approval card (${id}):`,
       text.trim(),
       "",
-      `Decide it with agents_question_answer { id: "${id}", decision: "allow" or "deny", answer: "why, in one line" }. You approve technical steps of this work (build, tests, a commit, the user's own repository, VM or BB threads); a step about money, messages to people or privacy goes to the user. If you cannot decide, pass it one hop up with agents_question_answer { id: "${id}", pass: true }. Unanswered for ${CARD_DENY_MS / 60_000} min, it is denied.`,
+      `Decide it with agents_question_answer { id: "${id}", decision: "allow" or "deny", answer: "why, in one line" }. You approve technical steps of this work (build, tests, a commit, the user's own repository, VM or BB threads); a step about money, messages to people or privacy goes to the user. If you cannot decide, pass it with agents_question_answer { id: "${id}", pass: true }: the plugin asks the user. Unanswered for ${CARD_DENY_MS / 60_000} min, it is denied.`,
     ].join("\n");
   return [
     `The work «${task.title}» of «${nameOf(rt, owner)}», which you asked for, has a question (${id}):`,
     text.trim(),
     "",
-    `Answer it with agents_question_answer { id: "${id}", answer }: the same work continues with your answer. If you cannot answer, pass it one hop up with agents_question_answer { id: "${id}", pass: true }. If no agent is above you, ask the user yourself in your own words, then answer with the tool. If the user answered you in your chat, answer with the tool in their words: in their turn, or with userWords; do not ask them again.`,
+    `Answer it in this turn with agents_question_answer { id: "${id}", answer }: the same work continues with your answer. If you cannot answer, pass it: agents_question_answer { id: "${id}", pass: true }; the plugin then asks the user in their chat. Do not ask the user yourself. If the user answered you in your chat, answer with the tool in their words: in their turn, or with userWords.`,
   ].join("\n");
 }
 
@@ -160,31 +175,86 @@ async function toUser(rt: Runtime, owner: string, task: Task): Promise<void> {
   await rt.notify(owner, task, q.text, "needs_you");
 }
 
+/**
+ * AGT-504 (D-100): only the user can settle the task's question, step or
+ * approval: one card at the front desk, one push there. The owner's chat keeps
+ * a status line («waits on you in <desk>'s chat»), no card, no push. Inside
+ * the owner's queue; the card is posted from the owner's outbox (it survives a
+ * restart). Returns the front desk.
+ */
+export async function toFrontDesk(rt: Runtime, owner: string, task: Task): Promise<string> {
+  const q = task.needsYou;
+  const x = task.exchange;
+  if (!q) return owner;
+  const fd = frontDeskOf(rt, owner, task);
+  if (fd === owner || !x) {
+    delete q.atDesk;
+    await toUser(rt, owner, task);
+    return owner;
+  }
+  if (!q.questionId) q.questionId = newQuestionId();
+  q.askedOf = fd;
+  q.askedOfName = nameOf(rt, fd);
+  q.askedOfAt = new Date().toISOString();
+  q.atDesk = fd;
+  delete q.rewokenAt;
+  await rt.store.saveTasks(owner);
+  if (q.entryId)
+    await rt.store.patch(owner, q.entryId, { askedOf: nameOf(rt, fd), askedUser: true });
+  rt.signal(owner, "task");
+  await queueReturn(rt, owner, {
+    asker: fd,
+    from: owner,
+    exchange: x.id,
+    kind: "question",
+    text: q.text,
+    title: task.title,
+    key: `${x.id}:desk:${q.questionId}:${fd}`,
+    question: {
+      id: q.questionId,
+      owner,
+      task: task.ref,
+      revision: task.revision,
+      exchange: x.id,
+    },
+    desk: {
+      type: q.type,
+      ...(q.options?.length ? { options: q.options } : {}),
+      ...(q.action ? { action: q.action } : {}),
+    },
+  });
+  return fd;
+}
+
+/**
+ * AGT-504 (D-100) §4.3: the asker's one turn on a question ended. A question
+ * it neither answered nor passed goes to the user at the front desk at once.
+ * Inside the owner's queue.
+ */
+export async function afterAskerTurn(
+  rt: Runtime,
+  owner: string,
+  asker: string,
+  q: Pick<HeldQuestion, "id" | "revision" | "task">,
+): Promise<boolean> {
+  const task = rt.store.get(owner)?.tasks.tasks.find((t) => t.ref === q.task);
+  if (!waitsOn(task, q) || task?.needsYou?.askedOf !== asker || task.needsYou.atDesk) return false;
+  // A routed approval keeps its 20 min deny (B-165 W5): the asker decides those.
+  if (task.needsYou.type !== "question") return false;
+  await toFrontDesk(rt, owner, task);
+  return true;
+}
+
 /** The task still waits on this very question. */
-const waitsOn = (task: Task | undefined, q: Pick<HeldQuestion, "id" | "revision">) =>
+export const waitsOn = (task: Task | undefined, q: Pick<HeldQuestion, "id" | "revision">) =>
   !!task &&
   task.state === "needs_you" &&
   (task.needsYou?.type === "question" ||
+    task.needsYou?.type === "step" ||
     (task.needsYou?.type === "approval" && !!task.needsYou.interactionId)) &&
   task.needsYou.questionId === q.id &&
   task.revision === q.revision &&
   !task.needsYou.dismissedAt;
-
-/**
- * Moves the question one hop above `from` (or to the user when none is left).
- * Inside the owner's queue.
- */
-export async function advanceQuestion(
-  rt: Runtime,
-  owner: string,
-  task: Task,
-  from: string,
-): Promise<string | null> {
-  const next = hopsAbove(rt, owner, task, from)[0] ?? null;
-  if (next) await sendQuestion(rt, owner, task, next);
-  else await toUser(rt, owner, task);
-  return next;
-}
 
 export interface AnswerArgs {
   id: string;
@@ -389,7 +459,7 @@ async function userWordsAnswer(
 }
 
 /** Resolves a worker's approval card and lets the work go on. Inside the owner's queue. */
-async function decideCard(
+export async function decideCard(
   rt: Runtime,
   owner: string,
   task: Task,
@@ -424,7 +494,10 @@ async function decideCard(
 export const questionAnswerParams = z.object({
   id: z.string().regex(QUESTION_ID_RE).describe("The question id, q_…"),
   answer: z.string().min(1).max(4000).optional(),
-  pass: z.boolean().optional().describe("Send it one hop up instead of answering"),
+  pass: z
+    .boolean()
+    .optional()
+    .describe("Only the user can answer it: the plugin shows them the question as a card"),
   decision: z
     .enum(["allow", "deny"])
     .optional()
@@ -480,6 +553,23 @@ export async function answerQuestion(
       };
   }
   if (held.edit) return decideEdit(rt, holder, held, args);
+  // AGT-504 (D-100): a front-desk copy is the user's: a card in this chat. Only
+  // their words (their turn, userWords, a clean relay) answer it, never the desk's.
+  if (held.forUser) {
+    if (args.pass)
+      return {
+        state:
+          "It is already the user's: a card in your chat. Their answer goes to the work by itself; do nothing more.",
+      };
+    if (card)
+      throw new Error(
+        "Only the user decides this approval: it is a card in your chat, and their tap goes to the work.",
+      );
+    if (!said)
+      throw new Error(
+        "Only the user answers this: it is a card in your chat with an answer field. Do not answer it yourself or ask it again. If the user answered you in your chat, answer with their words: in their turn, or with userWords.",
+      );
+  }
   const answer = args.answer?.trim() ?? "";
   if (card && !args.pass && !args.decision)
     throw new Error('This is an approval card: give decision "allow" or "deny", or pass: true.');
@@ -499,7 +589,7 @@ export async function answerQuestion(
   // A deny is always the safe side: no check needed.
   if (!args.pass && !(card && args.decision === "deny")) {
     // The agent's own answer first, as before; a closed (passed) record takes only the user's words.
-    if (held.state === "open" && (card || answer)) {
+    if (held.state === "open" && !held.forUser && (card || answer)) {
       const reply = card ? `${args.decision}${answer ? `: ${answer}` : ""}` : answer;
       // Code first: a command on the card or in `backticks` (no model call on a hit).
       const code = card ? cardBans(question) : textBans(question);
@@ -520,12 +610,17 @@ export async function answerQuestion(
     }
     ownerOnly = agentBan;
     // The user's words count when the agent's own answer cannot: banned, missing, or a closed record.
-    if (said && !card && (agentBan || held.state !== "open" || !answer)) {
+    if (said && !card && (agentBan || held.state !== "open" || held.forUser || !answer)) {
       const u = await userWordsAnswer(rt, held.owner, held.title, question, said);
       if (u.ok) {
         byUser = true;
         ownerOnly = null;
-      } else if (!agentBan)
+      } else if (held.forUser)
+        // AGT-504: nothing moves: it stays the user's card in this chat.
+        throw new Error(
+          `Refused: the user's words do not answer this question (${u.reason}). It stays a card in your chat for the user to answer.`,
+        );
+      else if (!agentBan)
         // Nothing moves: the question stays where it is.
         throw new Error(
           `Refused: the user's words do not answer this question (${u.reason}). Answer it yourself, or ask the user and answer with their words.`,
@@ -544,8 +639,7 @@ export async function answerQuestion(
       | { settled: string }
       | { passed: string | null }
       | { answered: true }
-      | { user: string }
-      | { refused: string; up: string | null }
+      | { user: string; desk: string }
     > => {
       const task = rt.store.require(held.owner).tasks.tasks.find((t) => t.ref === held.task);
       if (!waitsOn(task, held)) return { settled: task ? task.state : "the work is gone" };
@@ -558,36 +652,22 @@ export async function answerQuestion(
           said,
           // Security medium: no note beside the user's words when the agent's own
           // answer was refused, or when this turn read someone else's text.
-          answer && !agentBan && !turnReadOutside(rt, holder)
+          answer && !agentBan && !held.forUser && !turnReadOutside(rt, holder)
             ? { by: holderName, text: answer }
             : null,
           holder,
         );
         return { answered: true };
       }
-      if (ownerOnly && card) {
-        // One card for the user; the answer is not given and the work still waits.
-        if (t.needsYou) t.needsYou.ownerOnly = true;
-        await toUser(rt, held.owner, t);
-        return { user: ownerOnly };
-      }
       if (ownerOnly) {
-        // D-090: the user hears one voice. The question moves one hop up, or
-        // stays with the top agent, which asks the user in its own chat.
+        // AGT-504 (D-100): only the user answers it: one card at the front desk,
+        // at once; no agent above gets a turn. The answer is not given; the work waits.
         if (t.needsYou) t.needsYou.ownerOnly = true;
-        const up = hopsAbove(rt, held.owner, t, holder)[0] ?? null;
-        if (up) await sendQuestion(rt, held.owner, t, up);
-        else await rt.store.saveTasks(held.owner);
-        return { refused: ownerOnly, up };
+        return { user: ownerOnly, desk: await toFrontDesk(rt, held.owner, t) };
       }
       if (args.pass) {
-        const next = hopsAbove(rt, held.owner, t, holder)[0];
-        if (!next)
-          throw new Error(
-            "No agent is above you in this request. Ask the user yourself in your reply, then answer with agents_question_answer.",
-          );
-        await advanceQuestion(rt, held.owner, t, holder);
-        return { passed: next };
+        // AGT-504: a pass goes to the user at once (the front desk), never to another agent.
+        return { user: "passed", desk: await toFrontDesk(rt, held.owner, t) };
       }
       // The agent that requested the work answers its
       // questions and approves its technical steps, delegate or not.
@@ -608,8 +688,10 @@ export async function answerQuestion(
           rt.bb.log.warn(
             `card decide ${t.ref}: ${err instanceof Error ? err.message : String(err)}`,
           );
-          await toUser(rt, held.owner, t);
-          return { user: "the card could not be decided from here" };
+          return {
+            user: "the card could not be decided from here",
+            desk: await toFrontDesk(rt, held.owner, t),
+          };
         }
         return { answered: true };
       }
@@ -645,57 +727,49 @@ export async function answerQuestion(
     },
   );
   // The holder's record follows the outcome.
-  const ownerQ = asked()?.needsYou;
-  const carded = await rt.store.run(holder, async () => {
+  await rt.store.run(holder, async () => {
     const h = (rt.store.require(holder).exchanges.questions ?? []).find((x) => x.id === args.id);
-    if (!h) return false;
-    // D-090: refused at the top, the question stays open with this holder.
-    // AGT-496: with answer options the plugin shows the user the card here itself.
-    if ("refused" in outcome && !outcome.up)
-      return offerHeldChoice(rt, holder, h, {
-        options: ownerQ?.questionId === h.id ? ownerQ.options : undefined,
-        action: ownerQ?.questionId === h.id ? ownerQ.action : undefined,
-      });
-    h.state =
-      "settled" in outcome
-        ? "settled"
-        : "passed" in outcome || "user" in outcome || "refused" in outcome
-          ? "passed"
-          : "answered";
+    if (!h) return;
+    // AGT-504: this holder is the front desk itself: its record becomes the
+    // user's copy (the card the outbox posts here finds it).
+    if ("user" in outcome && outcome.desk === holder) {
+      h.forUser = true;
+      h.state = "open";
+    } else
+      h.state =
+        "settled" in outcome
+          ? "settled"
+          : "passed" in outcome || "user" in outcome
+            ? "passed"
+            : "answered";
     await rt.store.saveExchanges(holder);
-    return false;
   });
   if ("settled" in outcome)
     return {
       state: `already settled: ${outcome.settled}. The work no longer waits on it: to pass the user's words on, use agents_task_tell or agents_ask, which carry them.`,
     };
-  if ("refused" in outcome)
-    return outcome.up
-      ? {
-          state: `refused: only the user answers this (${outcome.refused}). It went to «${nameOf(rt, outcome.up)}», the agent above you.`,
-          to: nameOf(rt, outcome.up),
-        }
-      : carded
-        ? {
-            state: `only the user answers this (${outcome.refused}). The plugin showed the user this question as a card with buttons in your chat; their tap goes to the work by itself. Do not ask it again.`,
-          }
-        : {
-            state: `refused: only the user answers this (${outcome.refused}). Ask the user yourself in your chat, in your own words; then answer again with their words (in their turn, or userWords).`,
-          };
-  if ("user" in outcome)
+  if ("user" in outcome) {
+    const where =
+      outcome.desk === holder
+        ? "your chat"
+        : outcome.desk === held.owner
+          ? `the chat of «${nameOf(rt, held.owner)}»`
+          : `the chat of «${nameOf(rt, outcome.desk)}»`;
     return {
-      state: `refused: only the user answers this (${outcome.user}). The question went to the user; the work waits on them.`,
+      state:
+        outcome.user === "passed"
+          ? `passed to the user: the plugin shows it as a card in ${where}; their answer goes to the work by itself. Do not ask it again.`
+          : `refused: only the user answers this (${outcome.user}). The plugin shows it as a card in ${where}; their answer goes to the work by itself. Do not ask it again.`,
     };
-  if ("passed" in outcome)
-    return outcome.passed
-      ? { state: "passed", to: nameOf(rt, outcome.passed) }
-      : { state: "passed to the user" };
+  }
+  if ("passed" in outcome) return { state: "passed to the user" };
   return { state: "answered" };
 }
 
 /**
- * Reconcile, inside the owner's queue: a question whose hop is archived moves
- * up; a silent hop is woken once, then passed over.
+ * Reconcile, inside the owner's queue. AGT-504 (D-100): a question whose
+ * asker is archived, or has not settled it in 15 min, goes to the user at the
+ * front desk; a front desk that is archived passes it to the next one alive.
  */
 export async function escalateQuestions(
   rt: Runtime,
@@ -706,10 +780,14 @@ export async function escalateQuestions(
     const q = task.needsYou;
     if (task.state !== "needs_you" || !q?.askedOf || q.dismissedAt) continue;
     const since = Date.parse(q.askedOfAt ?? "");
+    if (q.atDesk) {
+      if (!alive(rt, q.atDesk)) await toFrontDesk(rt, owner, task);
+      continue;
+    }
     if (q.type === "approval" && q.interactionId) {
       // B-165 W5: a routed card is never pushed later; silence denies it.
       if (q.ownerOnly) continue;
-      if (!alive(rt, q.askedOf)) await advanceQuestion(rt, owner, task, q.askedOf);
+      if (!alive(rt, q.askedOf)) await toFrontDesk(rt, owner, task);
       else if (Number.isFinite(since) && now - since >= CARD_DENY_MS)
         await decideCard(rt, owner, task, "deny", { by: "no answer", settle: "moved on" }).catch(
           async (err) => {
@@ -717,18 +795,14 @@ export async function escalateQuestions(
               `card deny ${task.ref}: ${err instanceof Error ? err.message : String(err)}`,
             );
             // Nobody could decide it: the user is told, once.
-            await toUser(rt, owner, task);
+            await toFrontDesk(rt, owner, task);
           },
         );
       continue;
     }
     if (q.type !== "question") continue;
-    if (!alive(rt, q.askedOf)) await advanceQuestion(rt, owner, task, q.askedOf);
-    else if (Number.isFinite(since) && now - since >= QUESTION_ADVANCE_MS)
-      // One hop up; from the top, the user (the old way: a message and the push).
-      await advanceQuestion(rt, owner, task, q.askedOf);
-    else if (Number.isFinite(since) && now - since >= QUESTION_REWAKE_MS && !q.rewokenAt)
-      await sendQuestion(rt, owner, task, q.askedOf, { rewake: true });
+    if (!alive(rt, q.askedOf) || (Number.isFinite(since) && now - since >= QUESTION_BACKSTOP_MS))
+      await toFrontDesk(rt, owner, task);
   }
 }
 
@@ -741,6 +815,31 @@ export function heldQuestionLines(rt: Runtime, holder: string): string[] {
     return waitsOn(task, h) && task?.needsYou?.askedOf === holder;
   });
   if (!held.length) return [];
+  // AGT-504: the user's copies (cards in this chat) are listed apart: the desk never answers them.
+  const forUser = held.filter((h) => h.forUser);
+  const userLines = forUser.length
+    ? [
+        "Questions of work that wait on the user as cards in your chat (they answer on the card; do not answer or ask them yourself). If the user answered one in your chat in words, pass their words on with agents_question_answer { id, userWords } or in their turn:",
+        ...forUser.map(
+          (h) =>
+            `- ${h.id} · «${nameOf(rt, h.owner)}» · «${h.title.replace(/\s+/g, " ").slice(0, 80)}»: ${h.text
+              .replace(/\s+/g, " ")
+              .slice(0, 300)}`,
+        ),
+      ]
+    : [];
+  if (forUser.length === held.length) return userLines;
+  return [
+    ...userLines,
+    ...agentHeldLines(
+      rt,
+      holder,
+      held.filter((h) => !h.forUser),
+    ),
+  ];
+}
+
+function agentHeldLines(rt: Runtime, holder: string, held: HeldQuestion[]): string[] {
   // B-195: an approval card is shown whole (cardTooLong keeps it short enough);
   // a plain question keeps the short line.
   const cut = (h: (typeof held)[number], plain = 400) =>
@@ -766,7 +865,7 @@ export function heldQuestionLines(rt: Runtime, holder: string): string[] {
   if (!others.length) return ownLines;
   return [
     ...ownLines,
-    "Questions of work you asked other agents for wait on you (answer with agents_question_answer, or pass: true to send one up; the user does not see them):",
+    "Questions of work you asked other agents for wait on you (answer each in this turn with agents_question_answer, or pass: true and the plugin asks the user; the user does not see them otherwise):",
     ...others.map(
       (h) =>
         `- ${h.id} · «${nameOf(rt, h.owner)}» · «${h.title.replace(/\s+/g, " ").slice(0, 80)}»: ${(

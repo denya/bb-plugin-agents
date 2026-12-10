@@ -237,3 +237,69 @@ test("resolveLineHeight handles CSS normal and invalid values without NaN (P2-3)
   expect(resolveLineHeight("normal", "14px")).toBeCloseTo(19.6);
   expect(resolveLineHeight("normal", "auto")).toBe(20);
 });
+
+// AGT-504 (D-100): what needs the user never folds; agent talk folds into one line.
+const agentMsg = (id: string, over: Record<string, unknown> = {}): PublicEntry =>
+  ({ id, ts: "2026-12-10T22:16:00.000Z", kind: "agent", text: "x", ...over }) as PublicEntry;
+const ask = (id: string, slug = "hub"): PublicEntry => ({
+  ...(user({
+    kind: "agent",
+    slug,
+    exchange: { id: "x_9", asker: slug, depth: 1, chain: [slug] },
+  }) as UserEntry),
+  id,
+});
+
+test("AGT-504 test 12: the incident: a desk card after another agent's ask never folds; the ask and the answer fold", () => {
+  const card = agentMsg("c_card", {
+    text: "Создать карточку?",
+    choice: { id: "c_x", question: "Создать карточку?", options: [], state: "open" },
+  });
+  const reply = agentMsg("c_reply", { answers: "hub", text: "Создал." });
+  const entries = [ask("c_ask"), card, reply];
+  const answered = answeredAsks(entries);
+  expect(peerFold(card, answered)).toBeNull();
+  expect(peerFold(entries[0] as PublicEntry, answered)?.tag).toBe("ask");
+  expect(peerFold(reply, answered)?.tag).toBe("answer");
+});
+
+test("AGT-504 test 13: answeredAsks guesses only before the chat's first reply that carries `answers`", () => {
+  const legacy = [ask("c_a1"), agentMsg("c_r1")];
+  const later = [ask("c_a2"), agentMsg("c_r2", { answers: "hub" }), ask("c_a3"), agentMsg("c_r3")];
+  const answered = answeredAsks([...legacy, ...later]);
+  expect(answered.get("c_r1")).toBe("hub");
+  expect(answered.has("c_r3")).toBe(false);
+  expect(peerFold(agentMsg("c_r3"), answered)).toBeNull();
+});
+
+test("AGT-504 test 15: results of agents' own requests fold; the user's own requests stay open", () => {
+  const result = (origin?: string, extra: Partial<UserEntry> = {}) =>
+    ({
+      ...(user({
+        kind: "agent",
+        slug: "forge",
+        exchange: { ...exchange, ...(origin ? { origin } : {}) },
+        returnOf: { kind: "result", title: "Fix" },
+      } as UserEntry["sender"]) as UserEntry),
+      ...extra,
+    }) as PublicEntry;
+  expect(peerFold(result("agent"))?.tag).toBe("result");
+  expect(peerFold(result("routine"))?.tag).toBe("result");
+  expect(peerFold(result("user"))).toBeNull();
+  // No origin recorded (older entries): when in doubt, open.
+  expect(peerFold(result())).toBeNull();
+  // §4.6: a return the desk said nothing about is shown open.
+  expect(peerFold(result("agent", { forUser: true }))).toBeNull();
+  const relay = {
+    id: "c_rel",
+    ts: "",
+    kind: "relay",
+    dir: "in",
+    peer: "forge",
+    text: "the answer",
+    title: null,
+    exchange: "x_1",
+  } as PublicEntry;
+  expect(peerFold(relay)).not.toBeNull();
+  expect(peerFold({ ...relay, forUser: true } as PublicEntry)).toBeNull();
+});

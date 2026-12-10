@@ -26,7 +26,13 @@ import {
   whyNotBindable,
 } from "./lib/bindings.ts";
 import { readCardPreview } from "./lib/cardComment.ts";
-import { askChoice, CHOICE_ID_RE, choiceParams, tapChoice } from "./lib/choices.ts";
+import {
+  askChoiceAnywhere,
+  CHOICE_ID_RE,
+  CHOICE_TEXT_MAX,
+  choiceParams,
+  tapChoice,
+} from "./lib/choices.ts";
 import {
   consentNote,
   consentRefused,
@@ -1341,7 +1347,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     mutates: true,
     outsideQueue: true,
     description:
-      "Answer a question that work you asked another agent for sent back to you (its id is in the message and in your state block). The answer goes to that same work, which continues. pass: true sends it one hop up instead (to the agent that asked you); at the top, ask the user yourself first. When the user answered in your chat, answer in their turn, or give userWords: the plugin passes their whole message on as their answer. An approval card of that work takes decision allow or deny.",
+      "Answer a question that work you asked another agent for sent back to you (its id is in the message and in your state block), in the turn it reaches you. The answer goes to that same work, which continues. pass: true when only the user can answer: the plugin shows the user the question as a card in their chat (do not ask it yourself). A question you leave unanswered when your turn ends goes to the user the same way. When the user answered in your chat, answer in their turn, or give userWords: the plugin passes their whole message on as their answer. An approval card of that work takes decision allow or deny.",
     labels: ["Answering a question", "Answered a question"],
     parameters: questionAnswerParams,
     run: (slug, args) => answerQuestion(rt, slug, args),
@@ -1349,10 +1355,11 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
   tool({
     name: "agents_choice",
     description:
-      "Ask the user one question with 2–4 answer buttons in your chat (AGT-496). One question per call. For an outside action (a message to a person, a payment, a publication, a delete) set consent to the option that says yes and action to the exact action; that tap then approves exactly that action once, and the agents you ask in the tap's turn carry it (they put the same action text in authorised). For a question of another agent's work you hold that only the user answers, give about: its q_ id; the tap then goes to that work by itself. The tap comes back as the user's own message replying to the card. End your turn after this call.",
+      "Ask the user one question with 2–4 answer buttons in your chat (AGT-496); in a turn for another agent's request, the card shows in the chat at the top of that request, where the user is (AGT-504). One question per call. For an outside action (a message to a person, a payment, a publication, a delete) set consent to the option that says yes and action to the exact action; that tap then approves exactly that action once, and the agents you ask in the tap's turn carry it (they put the same action text in authorised). A question of another agent's work that only the user answers is shown to them as a card by the plugin itself; do not ask it again (about: its q_ id only when you hold it open and it is not a card yet). The tap comes back as the user's own message replying to the card. End your turn after this call.",
     labels: ["Asking the user", "Asked the user"],
+    outsideQueue: true,
     parameters: choiceParams,
-    run: (slug, args) => askChoice(rt, slug, args),
+    run: (slug, args) => askChoiceAnywhere(rt, slug, args),
   });
   tool({
     name: "agents_route_forget",
@@ -2684,11 +2691,19 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
   // Not an RPC: `bb plugin rpc call` and agents_* tools cannot reach it. A
   // browser POST always carries Origin; the BB app's own origin is required
   // here (BB's local auth also lets a request with no Origin through).
-  const choiceTapBody = z.object({
-    slug: z.string().min(1).max(80),
-    choiceId: z.string().regex(CHOICE_ID_RE),
-    option: z.number().int().min(0).max(3),
-  });
+  // AGT-504: an option's index, or the answer typed in the card's field.
+  const choiceTapBody = z.union([
+    z.object({
+      slug: z.string().min(1).max(80),
+      choiceId: z.string().regex(CHOICE_ID_RE),
+      option: z.number().int().min(0).max(3),
+    }),
+    z.object({
+      slug: z.string().min(1).max(80),
+      choiceId: z.string().regex(CHOICE_ID_RE),
+      text: z.string().trim().min(1).max(CHOICE_TEXT_MAX),
+    }),
+  ]);
   bb.http.route(
     "POST",
     "/choice",
@@ -2699,7 +2714,13 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       const body = choiceTapBody.safeParse(await c.req.json().catch(() => null));
       if (!body.success || !store.get(body.data.slug))
         return Response.json({ ok: false, error: "Bad request" }, { status: 400 });
-      const out = await tapChoice(rt, body.data.slug, body.data.choiceId, body.data.option);
+      const d = body.data;
+      const out = await tapChoice(
+        rt,
+        d.slug,
+        d.choiceId,
+        "text" in d ? { text: d.text } : d.option,
+      );
       return Response.json(out, { status: out.ok ? 200 : out.status });
     },
     { auth: "local" },

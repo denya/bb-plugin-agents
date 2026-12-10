@@ -252,12 +252,17 @@ settles it. Anything else is a technical step the agent answers itself. When the
 ban check gives no verdict (down, unreadable, a tool used), nobody is asked: the
 answer goes on with a line that it approves none of the three bans; an
 unreadable card still goes to the user. The first answer wins; a later one gets «already
-settled». An agent that cannot answer passes it one hop up (`pass: true`,
-to the agent that asked the asker); the top agent asks the user itself. A question also
-moves one hop up when its hop is archived, after 6 h of silence (one re-wake at
-1 h) and after 3 questions of one request; with no agent hop left it reaches the
-user the old way. A question with a card, browser work, routine runs and routed
-messages keep the old path. An asker may steer work it asked for earlier with
+settled». The asking agent gets one turn on a question (AGT-504, D-100). When it
+passes (`pass: true`), its answer is refused as the user's, its turn ends without
+settling it, it is archived, 15 min pass, or a request asks a fourth question, the
+plugin shows the user one card in the front desk: the chat of the first agent alive
+at the top of the work's chain (the owner's own chat for its own work). The card has
+the worker's options as buttons and an answer field (only the field without options;
+Allow / Deny for an approval; Done for a step); a tap or a typed answer goes to the
+work by id, with one push in that chat. The owner's chat keeps a status line. The
+first answer wins and closes every copy. No agent in the middle of a chain gets a
+turn. A question with a card, browser work, routine runs and routed messages keep
+the old path. An asker may steer work it asked for earlier with
 `agents_task_tell` from a new ask.
 
 A question in the chat settles by itself when its work resumes, finishes, is

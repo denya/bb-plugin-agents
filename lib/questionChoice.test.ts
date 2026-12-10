@@ -280,12 +280,16 @@ test("another agent's work: an owner-only question stays with the top agent as a
     if (got) startTurn(w.rt.store.require(HUB).agent.frontDesk, got.id);
     const qid = t.needsYou?.questionId as string;
     const r = await answerQuestion(w.rt, HUB, { id: qid, answer: "go" });
-    expect(r.state).toContain("card with buttons");
+    expect(r.state).toContain("a card in your chat");
+    // AGT-504: the card comes from Builder's outbox, with one push in Hub's chat.
+    await drainReturns(w.rt);
     const [card] = w.choices(HUB);
+    expect(card?.head).toBe(`Builder · ${t.title}`);
     expect(card?.from).toEqual({ kind: "held", held: qid, owner: BUILDER, task: t.ref });
     expect(card?.action).toBe("pay invoice 120 EUR");
     // Asking again posts no second card.
     await answerQuestion(w.rt, HUB, { id: qid, answer: "go" }).catch(() => null);
+    await drainReturns(w.rt);
     expect(w.choices(HUB)).toHaveLength(1);
     expect(await tapChoice(w.rt, HUB, card?.id as string, 0)).toEqual({
       ok: true,

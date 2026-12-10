@@ -61,6 +61,8 @@ export function waitingOnUser(
     // B-152: a snoozed step comes back when its time is up.
     if (t.needsYou.snoozedUntil && Date.parse(t.needsYou.snoozedUntil) > Date.now()) continue;
     const entry = asked.get(t.ref) ?? null;
+    // AGT-504 (D-100): it waits on the user as a card at another agent's front desk; the mark is there.
+    if (t.needsYou.atDesk) continue;
     // Routines and routed threads keep their mark (plan step 3).
     if (t.needsYou.type === "question" && !t.needsYou.interactionId && !t.routine && !t.route)
       continue;

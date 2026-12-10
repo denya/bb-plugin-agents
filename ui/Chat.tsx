@@ -1071,7 +1071,10 @@ function QuestionLine({ entry, onOpen }: { entry: TaskEntry; onOpen: () => void 
   const [shown, setShown] = useState(false);
   const label = entry.settled
     ? `question · ${settledLabel(entry.settled)}`
-    : `question → ${entry.askedOf} · waiting`;
+    : entry.askedUser
+      ? // AGT-504: the user answers it on the card in the front desk's chat.
+        `question → you, in ${entry.askedOf}'s chat · waiting`
+      : `question → ${entry.askedOf} · waiting`;
   const btn =
     "rounded px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground";
   return (
@@ -3107,6 +3110,24 @@ export function AgentChat({
     const isUnread = unreadIds.has(e.id);
     if (isRequestReturn(e)) {
       const subject = "text" in e ? /^Not done: «(.+?)»\. «/.exec(e.text ?? "")?.[1] : undefined;
+      // AGT-504 (D-100): a notice about agent traffic joins the run's one line.
+      const peerSlug =
+        e.kind === "relay"
+          ? e.peer
+          : e.kind === "user" && e.sender.kind === "agent"
+            ? e.sender.slug
+            : null;
+      stackMeta.set(e.id, {
+        id: e.id,
+        name: peerSlug ? (peers.get(peerSlug)?.name ?? peerSlug) : "",
+        avatar: null,
+        ts: e.ts,
+        summary: [copy.requestReturned, subject].filter(Boolean).join(" · "),
+        failed: false,
+        starred: false,
+        unread: isUnread,
+      });
+      memberAt.set(rows.length, e.id);
       rows.push(
         <div key={e.id} data-entry={e.id} data-unread={isUnread ? "1" : undefined}>
           <Notice

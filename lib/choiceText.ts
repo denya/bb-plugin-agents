@@ -14,7 +14,10 @@ export function tappedText(
 ): string | null {
   if (!e.choice) return null;
   const c = (rt.store.get(slug)?.exchanges.choices ?? []).find((x) => x.id === e.choice);
-  return c?.chosen ? tapText(c, c.chosen.option) : null;
+  if (!c?.chosen) return null;
+  // AGT-504: typed in the card's field (never a consent): the words themselves.
+  if (c.chosen.option < 0) return c.text ?? null;
+  return tapText(c, c.chosen.option);
 }
 
 /** The user's answer as the waiting work reads it. */

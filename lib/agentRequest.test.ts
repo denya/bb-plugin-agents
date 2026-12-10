@@ -284,7 +284,13 @@ test("B-144 / W5: a card about money goes to the user once; Lead's allow is refu
   });
   expect(r.state).toStartWith("refused: only the user answers this");
   expect(w.resolves).toEqual([]);
+  // AGT-504: an Allow / Deny card at the front desk (Lead), one push there.
+  await drainReturns(w.rt);
   expect(w.pushes).toHaveLength(1);
+  expect(w.rt.store.require(LEAD).exchanges.choices?.[0]?.options.map((o) => o.label)).toEqual([
+    "Allow",
+    "Deny",
+  ]);
   expect(t.needsYou?.ownerOnly).toBe(true);
   // AGT-471 (D-090): a later turn of the user's own does not reopen the card for Lead.
   const u = (await w.rt.store.append(LEAD, {
@@ -303,11 +309,9 @@ test("B-144 / W5: a card about money goes to the user once; Lead's allow is refu
     tasksHash: null,
   })) as UserEntry;
   startTurn(w.rt.store.require(LEAD).agent.frontDesk, u.id);
-  const again = await answerQuestion(w.rt, LEAD, {
-    id: t.needsYou?.questionId as string,
-    decision: "allow",
-  });
-  expect(again.state).toStartWith("already settled: passed");
+  await expect(
+    answerQuestion(w.rt, LEAD, { id: t.needsYou?.questionId as string, decision: "allow" }),
+  ).rejects.toThrow("Only the user decides this approval");
   expect(w.resolves).toEqual([]);
   expect(w.pushes).toHaveLength(1);
 });
@@ -395,5 +399,6 @@ test("B-144 / W5: a card that cannot be resolved goes to the user once", async (
     decision: "allow",
   });
   expect(r.state).toStartWith("refused: only the user answers this");
+  await drainReturns(w.rt);
   expect(w.pushes).toHaveLength(1);
 });

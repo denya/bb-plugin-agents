@@ -19,10 +19,11 @@
 import { randomBytes } from "node:crypto";
 import { z } from "zod";
 import { tapText } from "./choiceText.ts";
-import { deliverUserAnswer } from "./questionRoute.ts";
+import { exchangeOfTurn } from "./exchange.ts";
+import { decideCard, deliverUserAnswer, waitsOn } from "./questionRoute.ts";
 import { QUESTION_ID_RE } from "./questions.ts";
 import type { Runtime } from "./runtime.ts";
-import type { Choice, ChoiceOption, ChoiceView, Task } from "./types.ts";
+import type { Choice, ChoiceOption, ChoiceView, PendingReturn, Task } from "./types.ts";
 
 export const CHOICE_ID_RE = /^c_[0-9a-z]{10}$/;
 /** Open cards kept per agent; the oldest open one closes past this. */
@@ -59,7 +60,40 @@ export function choiceView(c: Choice): ChoiceView {
     ...(c.action ? { action: c.action } : {}),
     state: c.state,
     ...(c.chosen ? { chosen: { option: c.chosen.option, at: c.chosen.at } } : {}),
+    ...(c.typed ? { typed: true as const } : {}),
+    ...(c.text ? { text: c.text } : {}),
+    ...(c.head ? { head: c.head } : {}),
   };
+}
+
+/** AGT-504 4.5: a card shown in another agent's chat carries whose record it is. */
+const viewFor = (slug: string, c: Choice): ChoiceView =>
+  c.shownIn && c.shownIn !== slug ? { ...choiceView(c), owner: slug } : choiceView(c);
+
+/**
+ * Keeps the card's entry in step with the record. A card shown in another
+ * agent's chat (AGT-504 4.5) is patched there, in that agent's queue, after
+ * this one (the lock rule: no queue inside another).
+ */
+async function showView(rt: Runtime, slug: string, c: Choice): Promise<void> {
+  if (!c.entryId) return;
+  if (!c.shownIn || c.shownIn === slug) {
+    await rt.store.patch(slug, c.entryId, { choice: choiceView(c) });
+    return;
+  }
+  const at = c.shownIn;
+  const view = viewFor(slug, c);
+  const entryId = c.entryId;
+  rt.timers.after(0, () => {
+    void rt.store
+      .run(at, async () => {
+        await rt.store.patch(at, entryId, { choice: view });
+        rt.signal(at, "user");
+      })
+      .catch((err) =>
+        rt.bb.log.warn(`choice view ${at}: ${err instanceof Error ? err.message : String(err)}`),
+      );
+  });
 }
 
 const list = (rt: Runtime, slug: string): Choice[] => {
@@ -81,7 +115,7 @@ async function setState(
 ): Promise<void> {
   c.state = state;
   await rt.store.saveExchanges(slug);
-  await rt.store.patch(slug, c.entryId, { choice: choiceView(c) });
+  await showView(rt, slug, c);
   rt.signal(slug, "user");
 }
 
@@ -143,6 +177,12 @@ export async function postChoice(
     from: Choice["from"];
     attachTo?: string | undefined;
     eventKey?: string | undefined;
+    /** AGT-504: the card takes a typed answer in its field. */
+    typed?: boolean | undefined;
+    /** AGT-504: the card's header («Dev Team · AGT-504»). */
+    head?: string | undefined;
+    /** AGT-504 4.5: the card's entry, already posted in another agent's chat. */
+    shownIn?: { slug: string; entryId: string } | undefined;
   },
 ): Promise<Choice> {
   const all = list(rt, slug);
@@ -163,10 +203,15 @@ export async function postChoice(
       ? { action: input.action.trim().slice(0, 300) }
       : {}),
     from: input.from,
-    entryId: input.attachTo ?? "",
+    entryId: input.shownIn?.entryId ?? input.attachTo ?? "",
     state: "open",
+    ...(input.typed ? { typed: true as const } : {}),
+    ...(input.head ? { head: input.head.slice(0, 120) } : {}),
+    ...(input.shownIn ? { shownIn: input.shownIn.slug } : {}),
   };
-  if (input.attachTo) {
+  if (input.shownIn) {
+    await showView(rt, slug, c);
+  } else if (input.attachTo) {
     await rt.store.patch(slug, input.attachTo, { choice: choiceView(c) });
   } else {
     const added = await rt.store.append(slug, {
@@ -186,7 +231,7 @@ export async function postChoice(
   const open = keep.filter((x) => x.state === "open");
   for (const old of open.slice(0, Math.max(0, open.length - CHOICE_OPEN_MAX))) {
     old.state = "closed";
-    await rt.store.patch(slug, old.entryId, { choice: choiceView(old) });
+    await showView(rt, slug, old);
   }
   rt.store.require(slug).exchanges.choices = keep;
   await rt.store.saveExchanges(slug);
@@ -194,26 +239,116 @@ export async function postChoice(
   return c;
 }
 
+/**
+ * AGT-504 4.5 (D-100): a desk whose turn is for another agent's request asks
+ * the user at that request's front desk: the first agent alive at the top of
+ * its chain. Its own request, or none: its own chat. A read.
+ */
+export function choiceDeskOf(rt: Runtime, slug: string): string {
+  const x = exchangeOfTurn(rt, slug);
+  if (!x) return slug;
+  const top = x.chain.find((s) => {
+    const r = rt.store.get(s);
+    return !!r && !r.agent.archivedAt;
+  });
+  return top ?? slug;
+}
+
+/**
+ * agents_choice, outside the queues. AGT-504 4.5: in a turn for another
+ * agent's request the card is posted at that request's front desk (its entry
+ * there first, then the record here); the tap comes back to this desk.
+ */
+export async function askChoiceAnywhere(
+  rt: Runtime,
+  slug: string,
+  args: z.output<typeof choiceParams>,
+): Promise<{ id: string; note: string }> {
+  const at = rt.store.get(slug) ? choiceDeskOf(rt, slug) : slug;
+  if (at === slug || args.about) return rt.store.run(slug, () => askChoice(rt, slug, args));
+  checkChoiceArgs(args);
+  const name = rt.store.get(slug)?.agent.name ?? slug;
+  const id = newChoiceId();
+  const head = `${name} asks`;
+  const labels = choiceLabels(args);
+  const draft: Choice = {
+    id,
+    at: new Date().toISOString(),
+    question: args.question.trim().slice(0, 600),
+    options: labels.map((label, i) => (i === args.consent ? { label, consent: true } : { label })),
+    ...(args.action && args.consent !== undefined
+      ? { action: args.action.trim().slice(0, 300) }
+      : {}),
+    from: { kind: "desk", desk: slug },
+    entryId: "",
+    state: "open",
+    // The field: a typed answer comes back to this desk, never through the other chat's desk.
+    typed: true,
+    head,
+    shownIn: at,
+  };
+  const entryId = await rt.store.run(at, async () => {
+    const added = await rt.store.append(at, {
+      kind: "agent",
+      text: draft.question,
+      choice: { ...choiceView(draft), owner: slug },
+      eventKey: `choice:${slug}:${id}`,
+    });
+    rt.signal(at, "user");
+    return added?.id ?? null;
+  });
+  if (!entryId) throw new Error("The card could not be posted.");
+  await rt.store.run(slug, async () => {
+    const all = list(rt, slug);
+    all.push({ ...draft, entryId });
+    await rt.store.saveExchanges(slug);
+  });
+  // One push there (D-100): the card waits on the user in that chat.
+  await rt.pushText(at, `choice:${at}:${id}`, `${head}: ${draft.question}`);
+  return {
+    id,
+    note: `The card is in the chat of «${rt.store.get(at)?.agent.name ?? at}», where the user started this request. End your turn: the user's tap comes back here as their message, a reply to this question.`,
+  };
+}
+
+function checkChoiceArgs(args: z.output<typeof choiceParams>): void {
+  if (questionCount(args.question) > 1)
+    throw new Error("One question per card: call agents_choice once for each question.");
+  if (choiceLabels(args).length < 2) throw new Error("Give 2–4 different options.");
+  if (
+    args.consent !== undefined &&
+    (args.consent >= choiceLabels(args).length || !args.action?.trim())
+  )
+    throw new Error("consent names one of the options and needs the exact action.");
+  if (args.action && args.consent === undefined)
+    throw new Error("An action needs the consent option that approves it.");
+}
+
+const choiceLabels = (args: z.output<typeof choiceParams>) => [
+  ...new Set(args.options.map((o) => o.trim()).filter(Boolean)),
+];
+
 /** agents_choice. Inside the desk's queue. */
 export async function askChoice(
   rt: Runtime,
   slug: string,
   args: z.output<typeof choiceParams>,
 ): Promise<{ id: string; note: string }> {
-  if (questionCount(args.question) > 1)
-    throw new Error("One question per card: call agents_choice once for each question.");
-  const labels = [...new Set(args.options.map((o) => o.trim()).filter(Boolean))];
-  if (labels.length < 2) throw new Error("Give 2–4 different options.");
-  if (args.consent !== undefined && (args.consent >= labels.length || !args.action?.trim()))
-    throw new Error("consent names one of the options and needs the exact action.");
-  if (args.action && args.consent === undefined)
-    throw new Error("An action needs the consent option that approves it.");
+  checkChoiceArgs(args);
+  const labels = choiceLabels(args);
   let from: Choice["from"] = { kind: "desk" };
   if (args.about) {
     const h = (rt.store.require(slug).exchanges.questions ?? []).find(
       (x) => x.id === args.about && !x.edit && (x.state === "open" || x.state === "passed"),
     );
     if (!h) throw new Error(`You hold no open question ${args.about}.`);
+    // AGT-504: the plugin already shows the user this question as a card: never a second one.
+    const atDesk = rt.store.get(h.owner)?.tasks.tasks.find((t) => t.ref === h.task)
+      ?.needsYou?.atDesk;
+    if (h.forUser || atDesk)
+      throw new Error(
+        `The user already has this question as a card${atDesk && atDesk !== slug ? ` in the chat of «${rt.store.get(atDesk)?.agent.name ?? atDesk}»` : " in your chat"}; their answer goes to the work by itself. Do not ask it again.`,
+      );
     from = { kind: "held", held: h.id, owner: h.owner, task: h.task };
   }
   const c = await postChoice(rt, slug, {
@@ -233,7 +368,7 @@ export async function askChoice(
   };
 }
 
-/** The task still waits on this question id. */
+/** The task still waits on this question id (AGT-504: a step or an approval at the front desk too). */
 function waitsOnQuestion(task: Task | undefined, questionId: string): task is Task {
   return (
     !!task &&
@@ -241,9 +376,15 @@ function waitsOnQuestion(task: Task | undefined, questionId: string): task is Ta
     !!task.needsYou &&
     !task.needsYou.dismissedAt &&
     task.needsYou.questionId === questionId &&
-    (task.needsYou.type === "question" || task.needsYou.type === "native-question")
+    (task.needsYou.type === "question" ||
+      task.needsYou.type === "native-question" ||
+      task.needsYou.type === "step" ||
+      (task.needsYou.type === "approval" && !!task.needsYou.interactionId))
   );
 }
+
+/** AGT-504: the longest answer typed in a card's field. */
+export const CHOICE_TEXT_MAX = 4000;
 
 export type TapOutcome =
   | { ok: true; state: Choice["state"] }
@@ -257,11 +398,14 @@ export async function tapChoice(
   rt: Runtime,
   slug: string,
   choiceId: string,
-  option: number,
+  /** An option's index, or (AGT-504) the answer typed in the card's field. */
+  pick: number | { text: string },
 ): Promise<TapOutcome> {
   if (!CHOICE_ID_RE.test(choiceId) || !rt.store.get(slug))
     return { ok: false, status: 404, error: "No such card." };
-  // 1. Compare-and-set: one tap per card, on any device.
+  const typed = typeof pick === "object" ? pick.text.trim().slice(0, CHOICE_TEXT_MAX) : null;
+  const option = typeof pick === "number" ? pick : -1;
+  // 1. Compare-and-set: one answer per card, on any device.
   const won = await rt.store.run(slug, async () => {
     const c = choiceOf(rt, slug, choiceId);
     if (!c) return { ok: false as const, status: 404 as const, error: "No such card." };
@@ -272,6 +416,21 @@ export async function tapChoice(
         state: c.state,
         error: "This card is already answered.",
       };
+    if (typed !== null) {
+      // AGT-504: a typed answer never takes an option's index, so it is never a consent.
+      // A desk's own card takes a reply in its chat instead (4.5 cards shown elsewhere take it here).
+      if (!c.typed || (c.from.kind === "desk" && !c.shownIn) || !typed)
+        return {
+          ok: false as const,
+          status: 409 as const,
+          state: c.state,
+          error: "This card takes no typed answer.",
+        };
+      c.text = typed;
+      c.chosen = { option: -1, at: new Date().toISOString() };
+      await setState(rt, slug, c, "answered-in-text");
+      return { ok: true as const, c: structuredClone(c) };
+    }
     if (!Number.isInteger(option) || option < 0 || option >= c.options.length)
       return { ok: false as const, status: 409 as const, state: c.state, error: "No such option." };
     c.chosen = { option, at: new Date().toISOString() };
@@ -287,18 +446,27 @@ export async function tapChoice(
       `choice deliver failed ${slug}/${c.id}: ${err instanceof Error ? err.message : String(err)}`,
     );
   }
-  return { ok: true, state: "chosen" };
+  return { ok: true, state: c.state };
+}
+
+/** What the waiting work reads for a tap or a typed answer. */
+function answerText(c: Choice, option: number): string {
+  if (option < 0 && c.text !== undefined)
+    return `${c.text}\n\n(typed in the chat as the answer to: «${c.question}»)`;
+  return tapText(c, option);
 }
 
 async function deliver(rt: Runtime, slug: string, c: Choice, option: number): Promise<void> {
   if (c.from.kind === "desk") {
-    // The user's own message in this chat, a reply to the card: a desk turn of origin user.
+    // The user's own message in the asking desk's chat, a reply to the card: a desk turn of origin user.
     const entry = await rt.chatSend(slug, {
       clientKey: `choice:${c.id}`,
-      text: c.options[option]?.label ?? "",
+      // AGT-504 4.5: a typed answer is the user's own words, word for word.
+      text: option >= 0 ? (c.options[option]?.label ?? "") : (c.text ?? ""),
       attachments: [],
       replyTo: null,
-      replyEntry: c.entryId,
+      // AGT-504 4.5: the card sits in another chat; the reply names no entry here.
+      ...(c.shownIn && c.shownIn !== slug ? {} : { replyEntry: c.entryId }),
       sender: { kind: "user" },
       choice: c.id,
     });
@@ -312,7 +480,7 @@ async function deliver(rt: Runtime, slug: string, c: Choice, option: number): Pr
     return;
   }
   const said = {
-    text: tapText(c, option),
+    text: answerText(c, option),
     ts: c.chosen?.at ?? new Date().toISOString(),
     agent: slug,
     // A tap answers only its own card: its mark is the card, never a message of the chat.
@@ -336,6 +504,15 @@ async function deliver(rt: Runtime, slug: string, c: Choice, option: number): Pr
     ? await rt.store.run(owner, async () => {
         const task = rt.store.get(owner)?.tasks.tasks.find((t) => t.ref === ref);
         if (!waitsOnQuestion(task, heldId) || task.revision !== held.revision) return false;
+        // AGT-504: an approval at the front desk is decided by the user's tap.
+        if (task.needsYou?.type === "approval") {
+          const label = c.options[option]?.label;
+          await decideCard(rt, owner, task, label === APPROVAL_OPTIONS[0] ? "allow" : "deny", {
+            by: "the user",
+            settle: "answered",
+          });
+          return true;
+        }
         await deliverUserAnswer(rt, owner, task, said, null, null);
         return true;
       })
@@ -381,14 +558,122 @@ export async function settleChoiceOfEntry(
  */
 export async function offerTaskChoice(rt: Runtime, owner: string, task: Task): Promise<void> {
   const q = task.needsYou;
-  if (!q?.options?.length || !q.questionId || !q.entryId || q.interactionId) return;
+  // AGT-504 (D-100): a question without options gets a card with only the answer field.
+  if (q?.type !== "question" || q.viaAgent || !q.questionId || !q.entryId || q.interactionId)
+    return;
   await postChoice(rt, owner, {
     question: questionLine(q.text),
-    options: optionList(q.options, q.action),
+    options: optionList(q.options ?? [], q.action),
     action: q.action,
     from: { kind: "task", task: task.ref, questionId: q.questionId },
     attachTo: q.entryId,
+    typed: true,
   });
+}
+
+/** AGT-504: the buttons of an approval card at the front desk; the first allows. */
+export const APPROVAL_OPTIONS = ["Allow", "Deny"] as const;
+/** AGT-504: the button of a step card at the front desk. */
+const STEP_DONE = "Done";
+
+/**
+ * AGT-504 (D-100): the front desk's card for a question, step or approval of
+ * another agent's work that only the user settles. The desk holds it as the
+ * user's copy (`forUser`); one card per id and desk, one push there. From the
+ * owner's outbox; takes the desk's queue.
+ */
+export async function deliverDeskCard(rt: Runtime, r: PendingReturn): Promise<void> {
+  const q = r.question;
+  const d = r.desk;
+  if (!q || !d) return;
+  const fd = r.asker;
+  const owner = rt.store.get(q.owner);
+  const task = owner?.tasks.tasks.find((t) => t.ref === q.task);
+  const ownerName = owner?.agent.name ?? q.owner;
+  const title = r.title ?? task?.title ?? "";
+  const posted = await rt.store.run(fd, async () => {
+    const file = rt.store.require(fd).exchanges;
+    const held = file.questions ?? [];
+    let h = held.find((x) => x.id === q.id);
+    if (!h) {
+      h = {
+        ...q,
+        title,
+        text: r.text,
+        from: r.from,
+        at: new Date().toISOString(),
+        state: "open",
+        forUser: true,
+      };
+      held.push(h);
+      const keep = held.slice(-50);
+      for (const x of held.slice(0, -50)) if (x.edit && x.state === "open") keep.unshift(x);
+      file.questions = keep;
+    } else {
+      h.forUser = true;
+      if (h.state !== "answered") h.state = "open";
+    }
+    await rt.store.saveExchanges(fd);
+    if (!waitsOn(task, h)) return false;
+    const options: ChoiceOption[] =
+      d.type === "approval"
+        ? APPROVAL_OPTIONS.map((label) => ({ label }))
+        : d.type === "step"
+          ? [{ label: STEP_DONE }]
+          : optionList(d.options ?? [], d.action);
+    await postChoice(rt, fd, {
+      question: questionLine(r.text),
+      options,
+      action: d.type === "question" ? d.action : undefined,
+      from: { kind: "held", held: q.id, owner: q.owner, task: q.task },
+      eventKey: `choice:${fd}:${q.id}`,
+      typed: d.type !== "approval",
+      head: `${ownerName}${title ? ` · ${title}` : ""}`,
+    });
+    return true;
+  });
+  if (posted && task) await rt.notify(fd, task, r.text, "needs_you", { key: `${fd}:desk:${q.id}` });
+}
+
+/**
+ * AGT-504 (D-100) §4.4: first answer wins and settles every copy. A card at a
+ * front desk whose work no longer waits on its id closes, and so does the
+ * desk's record. Inside `slug`'s queue (reconcile, and after any settle).
+ */
+export async function closeDeskCards(rt: Runtime, slug: string): Promise<void> {
+  const ex = rt.store.get(slug)?.exchanges;
+  if (!ex) return;
+  let changed = false;
+  for (const h of ex.questions ?? []) {
+    if (!h.forUser || h.state !== "open") continue;
+    const task = rt.store.get(h.owner)?.tasks.tasks.find((t) => t.ref === h.task);
+    // Its question entry in the owner's chat settles first, before the work moves on.
+    const entryId = task?.needsYou?.entryId;
+    const settled = entryId ? rt.store.entry(h.owner, entryId) : undefined;
+    if (
+      waitsOn(task, h) &&
+      task?.needsYou?.atDesk === slug &&
+      !(settled?.kind === "task" && settled.settled)
+    )
+      continue;
+    h.state = "settled";
+    changed = true;
+  }
+  if (changed) await rt.store.saveExchanges(slug);
+  for (const c of ex.choices ?? []) {
+    if (c.state !== "open" || c.from.kind !== "held") continue;
+    const { held: id, owner, task: ref } = c.from;
+    const h = (ex.questions ?? []).find((x) => x.id === id);
+    if (!h?.forUser || h.state === "open") continue;
+    // The work went on past this id: it was answered elsewhere; otherwise it is no longer needed.
+    const task = rt.store.get(owner)?.tasks.tasks.find((t) => t.ref === ref);
+    const qEntry = task?.needsYou?.questionId === id ? task.needsYou.entryId : undefined;
+    const e = qEntry ? rt.store.entry(owner, qEntry) : undefined;
+    const answered =
+      (e?.kind === "task" && e.settled?.how === "answered") ||
+      (!!task && task.needsYou?.questionId !== id && !["stopped", "failed"].includes(task.state));
+    await setState(rt, slug, c, answered ? "answered-in-text" : "closed");
+  }
 }
 
 /**

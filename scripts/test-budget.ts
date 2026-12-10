@@ -76,7 +76,10 @@ import { testPlan } from "./test-area.ts";
 // AGT-503: two cover a finished worker woken by its own background task.
 // AGT-501: five cover the held interim turn and the amended result of a self-wake.
 // AGT-509: +2 for the Telegram stream watch list (lib/tgWatch.test.ts).
-const TEST_CEILING = 1802;
+// AGT-504 (D-100): +14 for the front desk: its resolver, the one asker turn, the
+// typed answer, closing every copy, steps and approvals there, agents_choice
+// for another agent's request, returns shown open, and the one «Agents · N» line.
+const TEST_CEILING = 1816;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;
@@ -95,6 +98,8 @@ const slowFiles: Record<string, number> = {
   "lib/exchange.test.ts": 3,
   "lib/pendingRoutines.test.ts": 5,
   "lib/probes.test.ts": 3,
+  // AGT-504: sixty-six request worlds with outbox drains (2.2 s under the gate's parallel jobs).
+  "lib/questionRoute.test.ts": 3,
   // Five Bun launches of the privacy guard with a fixture HOME: 6.4 s under the gate's
   // parallel guard, lint and typecheck jobs (AGT-448), 0.5 s alone.
   "lib/release.test.ts": 9,

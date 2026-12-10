@@ -24,7 +24,7 @@ import {
   chainRelay,
   continueChain,
 } from "./chain.ts";
-import { offerTaskChoice, settleChoiceOfEntry } from "./choices.ts";
+import { closeDeskCards, offerTaskChoice, settleChoiceOfEntry } from "./choices.ts";
 import { outsideCircle } from "./circles.ts";
 import {
   agentPlace,
@@ -115,10 +115,14 @@ import {
 } from "./probes.ts";
 import { notForUser, type PushTemplate, pushBody, pushTemplate, textKey } from "./push.ts";
 import {
+  afterAskerTurn,
   escalateQuestions,
+  frontDeskOf,
   heldQuestionLines,
+  QUESTION_ID_IN_TEXT,
   questionTarget,
   sendQuestion,
+  toFrontDesk,
 } from "./questionRoute.ts";
 import { newQuestionId, questionsToSettle, type ToSettle } from "./questions.ts";
 import { queuedContentHash, settleQueuedTells } from "./queuedTells.ts";
@@ -740,7 +744,73 @@ export class Runtime {
       how === "answered" ? "answered-in-text" : "closed",
     );
     this.signal(slug, "task");
+    // AGT-504 §4.4: its copies at front desks close too, each in its own queue.
+    this.closeDeskCopiesLater(slug);
     return true;
+  }
+
+  /**
+   * AGT-504 (D-100) §4.6: the desk's turn on the answer or result of a request
+   * the user made said nothing: that return shows open in the chat, so the
+   * answer they asked for is never only inside the agent talk. Inside the queue.
+   */
+  private async returnShownOpen(slug: string, turnKey: string | null): Promise<void> {
+    const e = turnKey ? this.store.entry(slug, turnKey) : undefined;
+    if (
+      e?.kind !== "user" ||
+      e.forUser ||
+      e.sender.kind !== "agent" ||
+      (e.sender.returnOf?.kind !== "answer" && e.sender.returnOf?.kind !== "result") ||
+      e.sender.exchange.origin !== "user" ||
+      e.sender.exchange.asker !== slug
+    )
+      return;
+    await this.store.patch(slug, e.id, { forUser: true });
+    this.signal(slug, "user");
+  }
+
+  /**
+   * AGT-504 (D-100) §4.3: the desk's turn on another agent's question ended.
+   * Each question it holds from that message and left unsettled goes to the
+   * user at the front desk, in the owner's queue after this one. The 15 min
+   * backstop (escalateQuestions) catches one a restart drops.
+   */
+  private questionTurnEnded(slug: string, turnKey: string | null): void {
+    const e = turnKey ? this.store.entry(slug, turnKey) : undefined;
+    if (
+      e?.kind !== "user" ||
+      e.sender.kind !== "agent" ||
+      e.sender.returnOf?.kind !== "question" ||
+      e.sender.returnOf.edit
+    )
+      return;
+    const ids = new Set(e.text.match(QUESTION_ID_IN_TEXT) ?? []);
+    const open = (this.store.get(slug)?.exchanges.questions ?? []).filter(
+      (h) => ids.has(h.id) && h.state === "open" && !h.forUser && !h.edit,
+    );
+    for (const h of open)
+      this.timers.after(0, () => {
+        void this.store
+          .run(h.owner, () => afterAskerTurn(this, h.owner, slug, h))
+          .catch((err) => this.bb.log.warn(`question turn ${h.id}: ${errMessage(err)}`));
+      });
+  }
+
+  /** AGT-504 §4.4: front desks holding a copy of `owner`'s questions close the settled ones. */
+  closeDeskCopiesLater(owner: string): void {
+    const desks = this.store
+      .slugs()
+      .filter((s) =>
+        (this.store.get(s)?.exchanges.questions ?? []).some(
+          (h) => h.forUser && h.state === "open" && h.owner === owner,
+        ),
+      );
+    for (const desk of desks)
+      this.timers.after(0, () => {
+        void this.store
+          .run(desk, () => closeDeskCards(this, desk))
+          .catch((err) => this.bb.log.warn(`desk cards ${desk}: ${errMessage(err)}`));
+      });
   }
 
   /**
@@ -3138,6 +3208,7 @@ export class Runtime {
         // B-220: a silent reply to another agent's ask closes it quietly (no false "not done").
         await returnFor(this, slug, { kind: "answer", text: "", turnId: o.turnId, silent: true });
         await this.silentWithoutAction(slug, threadId, o, who);
+        await this.returnShownOpen(slug, wakeKey ?? null);
       } else {
         const eventKey = `${threadId}:${o.turnId}:agent`;
         const ex = await this.extract(slug, o.text, eventKey, null);
@@ -3169,7 +3240,10 @@ export class Runtime {
           if (!answers) await this.pushLateReply(slug, turnId, said, eventKey);
         }
         // Nothing left to show after cleaning: the same as a silent turn.
-        else await this.silentWithoutAction(slug, threadId, o, who);
+        else {
+          await this.silentWithoutAction(slug, threadId, o, who);
+          await this.returnShownOpen(slug, wakeKey ?? null);
+        }
       }
       if (!fd.countedTurns.includes(o.turnId)) {
         fd.countedTurns.push(o.turnId);
@@ -3224,8 +3298,11 @@ export class Runtime {
     } else if (o.status === "empty") {
       // A turn that ended with no message at all, the same.
       await this.silentWithoutAction(slug, threadId, o, who);
+      await this.returnShownOpen(slug, wakeKey ?? null);
     }
     const turnKey = who.turnEntryId === undefined ? fd.turnEntryId : who.turnEntryId;
+    // AGT-504 §4.3: the asker had its one turn on a worker's question.
+    if (o.status !== "interrupted") this.questionTurnEnded(slug, turnKey ?? null);
     if (turnKey?.startsWith("wake:") && card)
       await this.settleResultCard(slug, turnKey, card, said);
     if (turnKey?.startsWith("wake:")) await this.afterWake(slug, turnKey, said);
@@ -4014,12 +4091,17 @@ export class Runtime {
             : {}),
         });
         if (qEntry && task.needsYou) task.needsYou.entryId = qEntry.id;
-        // AGT-496: asked of the user here: the buttons go on the question card.
-        if (!askedOf && !routedCard) await offerTaskChoice(this, slug, task);
         if (askedOf) {
           task.questionsRouted = (task.questionsRouted ?? 0) + 1;
           await sendQuestion(this, slug, task, askedOf);
-        } else if (!viaAgent && !routedCard) await this.notify(slug, task, r.plain, "needs_you");
+        } else if (!card && frontDeskOf(this, slug, task) !== slug)
+          // AGT-504 (D-100): no agent may answer it: a card at the front desk, one push there.
+          await toFrontDesk(this, slug, task);
+        else if (!routedCard) {
+          // AGT-496: asked of the user here: the buttons (or the answer field) go on the question card.
+          await offerTaskChoice(this, slug, task);
+          if (!viaAgent) await this.notify(slug, task, r.plain, "needs_you");
+        }
       } else if (env.status === "step") {
         // B-152 (AGT-140): a step only the user can do (pay, call, sign, go
         // somewhere). A card with Done and Snooze; Done is the user's own reply,
@@ -4042,7 +4124,9 @@ export class Runtime {
           vis: r.vis,
         });
         if (sEntry && task.needsYou) task.needsYou.entryId = sEntry.id;
-        await this.notify(slug, task, r.plain, "needs_you");
+        // AGT-504 (D-100): a step of another agent's request is a card at its front desk.
+        if (frontDeskOf(this, slug, task) !== slug) await toFrontDesk(this, slug, task);
+        else await this.notify(slug, task, r.plain, "needs_you");
       } else if (env.status === "failed") {
         finish(task, "failed", {
           status: "failed",
@@ -5265,6 +5349,17 @@ export class Runtime {
     );
   }
 
+  /**
+   * AGT-504 (D-100): a push for a card that waits on the user in this agent's
+   * chat with no task of its own (a card another desk posted here). Same
+   * settings, scrub and dedupe as notify.
+   */
+  async pushText(slug: string, key: string, text: string): Promise<void> {
+    if (!this.settings.notifyNeedsYou || isSandbox(slug, this.store.get(slug))) return;
+    const body = pushBody(scrub(text, this.titleOf(slug)));
+    if (body) await this.sendPush(slug, key, body);
+  }
+
   /** The one place that calls BB's push: deduped, opens the agent's desk thread. */
   private async sendPush(slug: string, key: string, body: string): Promise<boolean> {
     const record = this.store.require(slug);
@@ -6318,7 +6413,16 @@ export class Runtime {
       // A card does not count toward the 3 questions of a request.
       if (toAgent) await sendQuestion(this, info.slug, task, toAgent);
       else if (toDesk) await this.cardToDesk(info.slug, task);
-      else await this.notify(info.slug, task, ask, "needs_you");
+      else if (
+        kind === "approval" &&
+        origin?.kind !== "plugin" &&
+        frontDeskOf(this, info.slug, task) !== info.slug
+      ) {
+        // AGT-504 (D-100): an approval of another agent's request that only the
+        // user decides is a card at its front desk (Allow / Deny), one push there.
+        if (task.needsYou && !task.needsYou.questionId) task.needsYou.questionId = newQuestionId();
+        await toFrontDesk(this, info.slug, task);
+      } else await this.notify(info.slug, task, ask, "needs_you");
     });
   }
 
@@ -6998,6 +7102,8 @@ export class Runtime {
     // B-142: routed questions whose hop is archived or silent move up; then the
     // sweep settles question entries their work no longer waits on.
     await escalateQuestions(this, slug);
+    // AGT-504: a front-desk card whose work no longer waits on it closes.
+    await closeDeskCards(this, slug);
     await settleEdits(this, slug);
     await this.sweepQuestions(slug);
     // 5. Unconfirmed sends.

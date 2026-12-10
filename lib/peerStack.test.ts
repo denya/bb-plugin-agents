@@ -97,3 +97,19 @@ test("labels: Russian plurals, names, span, language", () => {
   expect(chatLang(["¿Qué tal?"])).toBe("es");
   expect(chatLang([])).toBe("en");
 });
+
+test("AGT-504 test 16: a run of agent talk is one line «Agents · N»; anything for the user splits it", async () => {
+  const { agentNames, agentsCount, groupStacks } = await import("./peerStack.ts");
+  const m = (id: string) => ({ kind: "member" as const, id, row: id });
+  const run = [m("a1"), m("a2"), m("a3"), m("a4"), m("a5"), m("a6"), m("a7")];
+  expect(groupStacks(run)).toEqual([
+    { kind: "stack", ids: ["a1", "a2", "a3", "a4", "a5", "a6", "a7"], rows: run.map((x) => x.id) },
+  ]);
+  const split = groupStacks([m("a1"), m("a2"), { kind: "other", row: "user" }, m("a3"), m("a4")]);
+  expect(split.map((p) => p.kind)).toEqual(["stack", "row", "stack"]);
+  expect(agentsCount(7)).toBe("Agents · 7");
+  expect(agentNames(["Forge", "Scout", "Forge", "Architect", "Hub", "Chief"])).toBe(
+    "Forge, Scout, Architect +2",
+  );
+  expect(agentNames(["Forge", "Scout"])).toBe("Forge, Scout");
+});

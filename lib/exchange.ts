@@ -21,6 +21,7 @@ import {
   type Verdict,
   verdictOf,
 } from "./cardComment.ts";
+import { deliverDeskCard } from "./choices.ts";
 import { circleDecision } from "./circles.ts";
 import {
   delegateOfTurn,
@@ -2105,7 +2106,7 @@ async function deliverReturn(rt: Runtime, r: PendingReturn): Promise<void> {
   if (!asker || asker.agent.archivedAt) {
     // Row 14: the asker is gone. Its live request is withdrawn, and the
     // outcome goes to the sink as one line instead of a silent drop. A
-    // question is moved one hop up by the owner's reconcile (B-142).
+    // question goes to the user at the front desk by the owner's reconcile (AGT-504).
     if (r.kind === "answer" || r.kind === "result") await withdrawnReturn(rt, r);
     return;
   }
@@ -2215,6 +2216,8 @@ async function deliverReturn(rt: Runtime, r: PendingReturn): Promise<void> {
         peer: r.from,
         text: deskText,
         ...(r.kind === "result" ? { result: true as const } : {}),
+        // AGT-504 §4.6: no desk turn relays it: the answer the user asked for shows open.
+        ...(item.origin === "user" && !r.receipt ? { forUser: true as const } : {}),
         title: r.title,
         exchange: item.id,
         eventKey: r.key,
@@ -2837,6 +2840,11 @@ async function deliverVerdict(rt: Runtime, r: PendingReturn): Promise<void> {
 async function deliverQuestion(rt: Runtime, r: PendingReturn): Promise<void> {
   const q = r.question;
   if (!q) return;
+  // AGT-504 (D-100): for the user, as a card at the front desk; no agent turn.
+  if (r.desk) {
+    await deliverDeskCard(rt, r);
+    return;
+  }
   const qt = rt.store.get(q.owner)?.tasks.tasks.find((t) => t.ref === q.task);
   const x = qt?.exchange;
   // B-209: the question keeps how its work began: a routine run, work it

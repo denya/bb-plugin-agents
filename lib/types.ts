@@ -312,16 +312,21 @@ export interface NeedsYou {
   entryId?: string;
   /**
    * B-142: a card-less question of work another agent asked for waits on that
-   * agent (its slug), not on the user. Moves one hop up the chain on `pass`,
-   * an archived hop or long silence.
+   * agent (its slug), not on the user. AGT-504: on `pass`, a refusal, the end of
+   * its turn, 15 min of silence or an archived asker it goes to the user (`atDesk`).
    */
   askedOf?: string;
   /** Its name when it was asked (for the state block). */
   askedOfName?: string;
   /** When it went to `askedOf` (silence is counted from here). */
   askedOfAt?: string;
-  /** The one re-wake of a silent hop was sent. */
+  /** The one re-wake of a silent hop was sent (before AGT-504; no longer set). */
   rewokenAt?: string;
+  /**
+   * AGT-504 (D-100): only the user answers it, and it is a card at this front
+   * desk (an agent's slug other than the owner): `askedOf` is that desk too.
+   */
+  atDesk?: string;
   /**
    * The question is about money, messages to people
    * or privacy (the question check said so): only the user answers it.
@@ -659,6 +664,11 @@ export interface UserEntry extends ChatBase {
   kind: "user";
   text: string;
   clientKey: string;
+  /**
+   * AGT-504 §4.6: a return of a request the user made whose desk turn said
+   * nothing: shown open, never agent talk (a patch sets it).
+   */
+  forUser?: true;
   sender:
     | { kind: "user" }
     | { kind: "agent-thread"; threadId: string }
@@ -796,6 +806,8 @@ export interface TaskEntry extends ChatBase {
   cardOutcome?: "done" | "declined" | "cancelled" | "expired" | "closed" | "dismissed";
   /** B-142: a question that went to the asking agent (its name), not to the user. */
   askedOf?: string;
+  /** AGT-504: it waits on the user as a card in the chat of `askedOf` (the front desk). */
+  askedUser?: true;
   /** B-142: the question is settled (a patch line sets it; the text never changes). */
   settled?: QuestionSettled;
   /** B-144: a result of agent-requested work went back to this agent (its name); not unread here. */
@@ -848,6 +860,8 @@ export interface RelayEntry extends ChatBase {
   exchange: string;
   /** B-174: the outcome of a proposed change: no unread. */
   edit?: true;
+  /** AGT-504 §4.6: the answer or result of a request the user made: shown open, never agent talk. */
+  forUser?: true;
 }
 
 export type ChatEntry = UserEntry | AgentEntry | TaskEntry | NoticeEntry | RelayEntry | PatchEntry;
@@ -1272,6 +1286,11 @@ export interface HeldQuestion extends QuestionRef {
   from: string;
   at: string;
   state: "open" | "answered" | "passed" | "settled";
+  /**
+   * AGT-504 (D-100): a front-desk copy: only the user answers it (a tap, a
+   * typed answer, or their words cited by this desk); the desk's own words never do.
+   */
+  forUser?: true;
 }
 
 /**
@@ -1301,6 +1320,15 @@ export interface PendingReturn {
   key: string;
   /** B-142, kind "question": the question's id and where it lives. */
   question?: QuestionRef;
+  /**
+   * AGT-504 (D-100), kind "question": not for the agent but for the user, as a
+   * card at this front desk (no agent turn, one push there).
+   */
+  desk?: {
+    type: NeedsYou["type"];
+    options?: string[];
+    action?: string;
+  };
   /**
    * An answer keeps how the request it answers began (ExchangeRef.origin), so
    * that a request sent from someone else's text does not come back clean.
@@ -1361,15 +1389,27 @@ export interface Choice {
   question: string;
   options: ChoiceOption[];
   action?: string;
-  /** Who asks: a desk's own question, a worker's (task in this chat), or one held for another agent's work. */
+  /**
+   * Who asks: a desk's own question, a worker's (task in this chat), or one held
+   * for another agent's work. `desk.desk`: AGT-504 4.5, the desk that asked when
+   * the card sits in another chat (the front desk).
+   */
   from:
-    | { kind: "desk" }
+    | { kind: "desk"; desk?: string }
     | { kind: "task"; task: string; questionId: string }
     | { kind: "held"; held: string; owner: string; task: string };
   /** The chat entry that shows the card. */
   entryId: string;
   state: "open" | "chosen" | "answered-in-text" | "closed";
   chosen?: { option: number; at: string; entryId?: string };
+  /** AGT-504: the card takes a typed answer in its field (a worker's question or step). */
+  typed?: true;
+  /** AGT-504: a typed answer in the card's field (never a consent). */
+  text?: string;
+  /** AGT-504 4.5: the chat that shows it, when not this agent's own (a front desk). */
+  shownIn?: string;
+  /** AGT-504: whose work or question it is («Dev Team · AGT-504»). */
+  head?: string;
   /** The one turn (agent:turn entry) whose rights-widening step this consent approved (single use). */
   usedFor?: string;
 }
@@ -1382,6 +1422,14 @@ export interface ChoiceView {
   action?: string;
   state: Choice["state"];
   chosen?: { option: number; at: string };
+  /** AGT-504: the card takes a typed answer (a worker's question): delivered by id, no model. */
+  typed?: true;
+  /** AGT-504 4.5: the agent whose record it is, when not the chat's own (taps go there). */
+  owner?: string;
+  /** AGT-504: what the user typed, when answered that way. */
+  text?: string;
+  /** AGT-504: whose work or question it is, shown in the card's header («Dev Team · AGT-504»). */
+  head?: string;
 }
 
 // ----- routines --------------------------------------

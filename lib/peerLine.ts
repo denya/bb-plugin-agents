@@ -22,16 +22,20 @@ const NO_ANSWERS: ReadonlyMap<string, string> = new Map();
 /**
  * The agent's replies that answer another agent's ask, by entry id, for
  * entries written before replies carried `answers`: a reply right after an
- * ask, until the next message or a task card that reports back.
+ * ask, until the next message or a task card that reports back. AGT-504
+ * (D-100): only before the chat's first reply that carries `answers` (later
+ * replies say it themselves), and a reply with a card for the user never is one.
  */
 export function answeredAsks(entries: readonly PublicEntry[]): Map<string, string> {
   const out = new Map<string, string>();
   let asker: string | null = null;
-  for (const e of entries) {
+  const cutoff = entries.findIndex((e) => e.kind === "agent" && !!e.answers);
+  const legacy = cutoff < 0 ? entries : entries.slice(0, cutoff);
+  for (const e of legacy) {
     if (e.kind === "user")
       asker = e.sender.kind === "agent" && !e.sender.returnOf ? e.sender.slug : null;
     else if (e.kind === "agent") {
-      if (asker) out.set(e.id, asker);
+      if (asker && !e.choice) out.set(e.id, asker);
     } else if (e.kind !== "task" || (e.event !== "queued" && e.event !== "started")) asker = null;
   }
   return out;
@@ -100,19 +104,38 @@ export function returnedResult(entry: PublicEntry): boolean {
 }
 
 /**
+ * AGT-504 (D-100): a return (answer or result) of a request no message of the
+ * user started is agent talk; one of the user's own requests, or one whose
+ * origin is not recorded, stays open (when in doubt, it does not fold).
+ */
+function agentOnlyReturn(e: PublicEntry): boolean {
+  if (e.kind === "relay") return e.dir === "in" && !e.forUser && e.result !== true;
+  if (e.kind !== "user" || e.forUser || e.sender.kind !== "agent") return false;
+  const ret = e.sender.returnOf;
+  if (ret?.kind !== "result" && ret?.kind !== "answer") return false;
+  // A wake may carry work the user started: only plainly agent-born requests fold.
+  const origin = e.sender.exchange.origin;
+  return origin === "agent" || origin === "routine";
+}
+
+/**
  * Who wrote it to whom, for an entry that folds; null for one that stays open:
  * the user's own messages, replies and results for the user, task cards that
  * need the user, and anything else that is not traffic between agents.
+ * AGT-504: a message with a card for the user never folds.
  */
 export function peerFold(
   e: PublicEntry,
   answered: ReadonlyMap<string, string> = NO_ANSWERS,
 ): { from: "peer" | "self"; tag: string | null; title: string | null; peer?: string } | null {
   if (e.kind === "agent") {
+    if (e.choice) return null;
     const peer = e.answers ?? answered.get(e.id);
     return peer ? { from: "self", tag: "answer", title: null, peer } : null;
   }
-  if (isRequestReturn(e) || returnedResult(e)) return null;
+  if ("forUser" in e && e.forUser) return null;
+  if (isRequestReturn(e)) return null;
+  if (returnedResult(e) && !agentOnlyReturn(e)) return null;
   if (e.kind === "relay")
     return { from: e.dir === "out" ? "self" : "peer", tag: null, title: e.title };
   if (e.kind === "user") {

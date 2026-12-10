@@ -19,8 +19,8 @@ import { tellRoute } from "./foreignEdit.ts";
 import {
   answerQuestion,
   escalateQuestions,
-  QUESTION_ADVANCE_MS,
-  QUESTION_REWAKE_MS,
+  frontDeskOf,
+  QUESTION_BACKSTOP_MS,
   relayedQuestionAnswer,
 } from "./questionRoute.ts";
 import { settledLabel } from "./questions.ts";
@@ -77,7 +77,7 @@ async function world(opts: { pending?: string } = {}) {
   }) as typeof rt.store.run;
   rt.chatSend = (async (
     slug: string,
-    input: { text: string; sender: UserEntry["sender"]; clientKey: string },
+    input: { text: string; sender: UserEntry["sender"]; clientKey: string; choice?: string },
   ) =>
     rt.store.run(slug, async () => {
       const same = rt.store
@@ -89,6 +89,7 @@ async function world(opts: { pending?: string } = {}) {
         text: input.text,
         clientKey: input.clientKey,
         sender: input.sender,
+        ...(input.choice ? { choice: input.choice } : {}),
         replyTo: null,
         attachments: [],
         delivery: "sent",
@@ -102,6 +103,9 @@ async function world(opts: { pending?: string } = {}) {
     })) as unknown as Rt["chatSend"];
   const pushes: string[] = [];
   rt.notify = async (slug, _task, text) => {
+    pushes.push(`${slug}: ${text}`);
+  };
+  rt.pushText = async (slug, _key, text) => {
     pushes.push(`${slug}: ${text}`);
   };
   const onOutcome = (rt as unknown as { onWorkerOutcome: Outcome }).onWorkerOutcome.bind(rt);
@@ -407,24 +411,31 @@ test("ruling 01.12 + D-090: a card-less question about money: the requester's «
   expect(r.state).toStartWith(
     "refused: only the user answers this (a message to a person or a payment)",
   );
-  expect(r.state).toContain("Ask the user yourself in your chat");
+  expect(r.state).toContain("a card in your chat");
   expect(asked).toHaveLength(1);
   expect(asked[0]?.[0]).toContain("Pay the 120 EUR invoice from the shared account?");
-  // D-090: no push; the question stays with the top agent, which asks the user itself.
-  expect(w.pushes).toEqual([]);
+  // AGT-504: the requester is the front desk: the user's copy is a card there, one push there.
   expect(t.state).toBe("needs_you");
   expect(t.revision).toBe(1);
   expect(t.needsYou?.askedOf).toBe(HUB);
+  expect(t.needsYou?.atDesk).toBe(HUB);
   expect(t.needsYou?.ownerOnly).toBe(true);
-  expect(w.heldOf(HUB)[0]?.state).toBe("open");
+  expect(w.heldOf(HUB)[0]).toMatchObject({ state: "open", forUser: true });
   expect(w.sends).toEqual([]);
   const [entry] = w.qEntries();
   expect(entry?.settled ?? null).toBeNull();
+  expect(entry?.askedUser).toBe(true);
+  await drainReturns(w.rt);
+  expect(w.pushes.filter((p) => p.startsWith(`${HUB}:`)).length).toBe(1);
+  expect(w.heldOf(HUB)).toHaveLength(1);
+  const cards = w.rt.store.require(HUB).exchanges.choices ?? [];
+  expect(cards).toHaveLength(1);
+  expect(cards[0]).toMatchObject({ state: "open", typed: true, options: [] });
   // Neither a second answer in the agent's own words nor a follow-up from the requester settles it.
-  expect((await answerQuestion(w.rt, HUB, { id, answer: "go!" })).state).toStartWith(
-    "refused: only the user answers this",
+  await expect(answerQuestion(w.rt, HUB, { id, answer: "go!" })).rejects.toThrow(
+    "Only the user answers this",
   );
-  expect(w.pushes).toEqual([]);
+  expect(w.pushes.length).toBe(1);
   const e = (await w.rt.store.append(BUILDER, {
     kind: "user",
     text: "go, pay it",
@@ -448,7 +459,7 @@ test("ruling 01.12 + D-090: a card-less question about money: the requester's «
   expect(exchangeRefusal(w.rt, BUILDER, "agents_task_tell", { ref: t.ref })).toContain(
     "waits on the user's own answer",
   );
-  expect(w.pushes).toEqual([]);
+  expect(w.pushes.length).toBe(1);
   expect(t.state).toBe("needs_you");
 });
 
@@ -532,7 +543,7 @@ test("AGT-270 SPEC v4: a `backticked` command that deletes the user's data is de
   expect(calls).toHaveLength(0);
 });
 
-test("depth 2: Builder asks Planner, Planner passes, Chief answers the same task", async () => {
+test("AGT-504 test 3: depth 2, Planner passes: one card in Chief's chat, one push there; Chief's own words do not answer it", async () => {
   const w = await world();
   const t = await w.work({ asker: ARCH, depth: 2, chain: [LEAD, ARCH, BUILDER] });
   await w.asks(t, "Ship as P1?");
@@ -540,22 +551,32 @@ test("depth 2: Builder asks Planner, Planner passes, Chief answers the same task
   await drainReturns(w.rt);
   w.inbox(ARCH);
   const id = t.needsYou?.questionId as string;
-  expect(await answerQuestion(w.rt, ARCH, { id, pass: true })).toEqual({
-    state: "passed",
-    to: "Chief",
-  });
+  expect((await answerQuestion(w.rt, ARCH, { id, pass: true })).state).toStartWith(
+    "passed to the user: the plugin shows it as a card in the chat of «Chief»",
+  );
   expect(t.needsYou?.askedOf).toBe(LEAD);
-  expect(w.qEntries()[0]?.askedOf).toBe("Chief");
+  expect(t.needsYou?.atDesk).toBe(LEAD);
+  expect(w.qEntries()[0]).toMatchObject({ askedOf: "Chief", askedUser: true });
   await drainReturns(w.rt);
-  expect(w.inbox(LEAD)?.text).toContain("Ship as P1?");
-  // Chief is at the top: it cannot pass further.
-  await expect(answerQuestion(w.rt, LEAD, { id, pass: true })).rejects.toThrow("No agent is above");
-  expect(await answerQuestion(w.rt, LEAD, { id, answer: "yes" })).toEqual({ state: "answered" });
-  expect(t.revision).toBe(2);
+  // No agent turn: Chief gets a card, not a message.
+  expect(w.inbox(LEAD)).toBeUndefined();
+  expect(w.heldOf(LEAD)[0]).toMatchObject({ id, state: "open", forUser: true });
   expect(w.heldOf(ARCH)[0]?.state).toBe("passed");
-  expect(w.heldOf(LEAD)[0]?.state).toBe("answered");
-  expect(w.qEntries()[0]?.settled?.by).toBe("Chief");
-  expect(w.pushes).toEqual([]);
+  const cards = w.rt.store.require(LEAD).exchanges.choices ?? [];
+  expect(cards).toHaveLength(1);
+  expect(cards[0]?.head).toBe("Builder · Work 1");
+  expect(w.pushes).toEqual([`${LEAD}: Ship as P1?`]);
+  // A second drain posts nothing more.
+  await drainReturns(w.rt);
+  expect(w.rt.store.require(LEAD).exchanges.choices ?? []).toHaveLength(1);
+  expect(w.pushes.length).toBe(1);
+  // Neither Planner nor Builder chat gets a card.
+  expect(w.rt.store.require(ARCH).exchanges.choices ?? []).toHaveLength(0);
+  expect(w.rt.store.require(BUILDER).exchanges.choices ?? []).toHaveLength(0);
+  await expect(answerQuestion(w.rt, LEAD, { id, answer: "yes" })).rejects.toThrow(
+    "Only the user answers this",
+  );
+  expect(t.revision).toBe(1);
 });
 
 test("the immediate asker comes first even when the chain holds an agent between", async () => {
@@ -564,12 +585,20 @@ test("the immediate asker comes first even when the chain holds an agent between
   const t = await w.work({ asker: LEAD, depth: 2, chain: [LEAD, ARCH, BUILDER] });
   await w.asks(t, "q");
   expect(t.needsYou?.askedOf).toBe(LEAD);
-  // Chief is the top: no pass, and Planner (who did not ask) is never asked.
+  // AGT-504 two-agent case: the asker is the front desk; its pass makes its own
+  // record the user's copy (one record, one card, one push), Planner is never asked.
   await drainReturns(w.rt);
   w.inbox(LEAD);
-  await expect(
-    answerQuestion(w.rt, LEAD, { id: t.needsYou?.questionId as string, pass: true }),
-  ).rejects.toThrow("No agent is above");
+  const id = t.needsYou?.questionId as string;
+  expect((await answerQuestion(w.rt, LEAD, { id, pass: true })).state).toStartWith(
+    "passed to the user: the plugin shows it as a card in your chat",
+  );
+  await drainReturns(w.rt);
+  expect(w.heldOf(LEAD)).toHaveLength(1);
+  expect(w.heldOf(LEAD)[0]).toMatchObject({ state: "open", forUser: true });
+  expect(w.rt.store.require(LEAD).exchanges.choices ?? []).toHaveLength(1);
+  expect(w.pushes).toEqual([`${LEAD}: q`]);
+  expect(w.heldOf(ARCH)).toEqual([]);
 });
 
 test("a failed send to the work takes the «answered» mark back", async () => {
@@ -593,62 +622,67 @@ test("a question with a pending card goes to the owner the old way", async () =>
   const t = await w.work({ asker: LEAD }, {});
   t.needsYou = { type: "question", text: "x", interactionId: "int_1" };
   await w.asks(t, "Approve the upload?");
-  expect(t.needsYou?.askedOf).toBeUndefined();
+  expect(t.needsYou?.atDesk).toBeUndefined();
   expect(w.pushes.length).toBe(1);
   expect(w.qEntries()[0]?.askedOf).toBeUndefined();
 });
 
-test("an archived hop, a silent hop and the fourth question each move exactly one hop up", async () => {
-  // Archived at the start: the question skips it.
+test("AGT-504: an archived asker, 15 min of silence and the fourth question go to the user at the front desk", async () => {
+  const desk = (w: Awaited<ReturnType<typeof world>>, slug: string) =>
+    (w.rt.store.require(BUILDER).exchanges.outbox ?? []).filter(
+      (r) => r.kind === "question" && r.desk && r.asker === slug,
+    );
+  // Archived at the start: the immediate asker is gone, no middle agent gets a
+  // turn: the top of the chain shows the user the card.
   const w = await world();
   w.rt.store.require(ARCH).agent.archivedAt = new Date().toISOString();
   const a = await w.work({ asker: ARCH, depth: 2, chain: [LEAD, ARCH, BUILDER] });
   await w.asks(a, "q1");
   expect(a.needsYou?.askedOf).toBe(LEAD);
+  expect(a.needsYou?.atDesk).toBe(LEAD);
+  expect(desk(w, LEAD).length).toBe(1);
 
-  // Archived later: reconcile moves it up one hop.
+  // Archived later: reconcile sends it to the front desk at once.
   const w2 = await world();
   const b = await w2.work({ asker: ARCH, depth: 2, chain: [LEAD, ARCH, BUILDER] });
   await w2.asks(b, "q2");
   expect(b.needsYou?.askedOf).toBe(ARCH);
   w2.rt.store.require(ARCH).agent.archivedAt = new Date().toISOString();
   await w2.rt.store.run(BUILDER, () => escalateQuestions(w2.rt, BUILDER));
-  expect(b.needsYou?.askedOf).toBe(LEAD);
-  expect(w2.pushes).toEqual([]);
+  expect(b.needsYou?.atDesk).toBe(LEAD);
+  expect(desk(w2, LEAD).length).toBe(1);
 
-  // Silent: one re-wake at 1 h, one hop up at 6 h, the top keeps it.
+  // Silent: no re-wake and no hop; at 15 min the user is asked at the front desk.
   const w3 = await world();
   const c = await w3.work({ asker: ARCH, depth: 2, chain: [LEAD, ARCH, BUILDER] });
   await w3.asks(c, "q3");
   const t0 = Date.parse(c.needsYou?.askedOfAt as string);
-  await w3.rt.store.run(BUILDER, () => escalateQuestions(w3.rt, BUILDER, t0 + QUESTION_REWAKE_MS));
-  expect(c.needsYou?.askedOf).toBe(ARCH);
-  expect(c.needsYou?.rewokenAt).toBeDefined();
-  const outbox = () => (w3.rt.store.require(BUILDER).exchanges.outbox ?? []).map((r) => r.key);
-  expect(outbox().filter((k) => k.endsWith(":rewake")).length).toBe(1);
   await w3.rt.store.run(BUILDER, () =>
-    escalateQuestions(w3.rt, BUILDER, t0 + QUESTION_REWAKE_MS + 1),
+    escalateQuestions(w3.rt, BUILDER, t0 + QUESTION_BACKSTOP_MS - 1),
   );
-  expect(outbox().filter((k) => k.endsWith(":rewake")).length).toBe(1);
-  await w3.rt.store.run(BUILDER, () => escalateQuestions(w3.rt, BUILDER, t0 + QUESTION_ADVANCE_MS));
-  expect(c.needsYou?.askedOf).toBe(LEAD);
+  expect(c.needsYou?.askedOf).toBe(ARCH);
+  expect(c.needsYou?.atDesk).toBeUndefined();
+  await w3.rt.store.run(BUILDER, () =>
+    escalateQuestions(w3.rt, BUILDER, t0 + QUESTION_BACKSTOP_MS),
+  );
+  expect(c.needsYou?.atDesk).toBe(LEAD);
+  // Later reconciles post nothing more.
+  await w3.rt.store.run(BUILDER, () =>
+    escalateQuestions(w3.rt, BUILDER, t0 + 10 * QUESTION_BACKSTOP_MS),
+  );
+  expect(desk(w3, LEAD).length).toBe(1);
   expect(w3.pushes).toEqual([]);
-  // The top stays silent too: only now the owner, the old way.
-  const t1 = Date.parse(c.needsYou?.askedOfAt as string);
-  await w3.rt.store.run(BUILDER, () => escalateQuestions(w3.rt, BUILDER, t1 + QUESTION_ADVANCE_MS));
-  expect(c.needsYou?.askedOf).toBeUndefined();
-  expect(w3.pushes.length).toBe(1);
 
-  // The fourth question of one request goes one hop further up.
+  // The fourth question of one request goes to the user, not to another agent.
   const w4 = await world();
   const d = await w4.work(
     { asker: ARCH, depth: 2, chain: [LEAD, ARCH, BUILDER] },
     { questionsRouted: 3 },
   );
   await w4.asks(d, "q4");
-  expect(d.needsYou?.askedOf).toBe(LEAD);
+  expect(d.needsYou?.atDesk).toBe(LEAD);
 
-  // No hop left (the only asker archived): the owner, the old way.
+  // No agent alive above (the only asker archived): the owner, the old way.
   const w5 = await world();
   const e = await w5.work({ asker: HUB });
   await w5.asks(e, "q5");
@@ -1341,10 +1375,9 @@ describe("D-090: the user's own words answer a question only the user answers", 
     const { w, t, id } = await refused(false);
     const u = await userSays(w, HUB, "what is the weather tomorrow");
     startTurn(w.rt.store.require(HUB).agent.frontDesk, u.id);
-    const r = await answerQuestion(w.rt, HUB, { id, answer: "go" });
-    expect(r.state).toStartWith("refused: only the user answers this");
-    expect(r.state).toContain("Off topic.");
-    expect(w.heldOf(HUB)[0]?.state).toBe("open");
+    // AGT-504: the record is the user's card here; words that do not answer it change nothing.
+    await expect(answerQuestion(w.rt, HUB, { id, answer: "go" })).rejects.toThrow("Off topic.");
+    expect(w.heldOf(HUB)[0]).toMatchObject({ state: "open", forUser: true });
     expect(t.state).toBe("needs_you");
     expect(w.pushes).toEqual([]);
     expect(w.sends).toEqual([]);
@@ -1472,7 +1505,7 @@ describe("D-090: the user's own words answer a question only the user answers", 
     expect(r.state).toContain("agents_task_tell or agents_ask");
   });
 
-  test("8 + 9: refused below the top, the question moves one hop up; at the top, silence sends it to the user once after 6 h", async () => {
+  test("AGT-504 test 6: refused below the top, the question goes to the user at Chief's chat at once; no second hop, no later push", async () => {
     const w = await world();
     checker(w);
     const t = await w.work({ asker: ARCH, depth: 2, chain: [LEAD, ARCH, BUILDER], origin: "user" });
@@ -1481,12 +1514,19 @@ describe("D-090: the user's own words answer a question only the user answers", 
     w.inbox(ARCH);
     const id = t.needsYou?.questionId as string;
     const r = await answerQuestion(w.rt, ARCH, { id, answer: "go" });
-    expect(r.state).toContain("It went to «Chief», the agent above you.");
+    expect(r.state).toContain("a card in the chat of «Chief»");
     expect(t.needsYou?.askedOf).toBe(LEAD);
+    expect(t.needsYou?.atDesk).toBe(LEAD);
     expect(w.heldOf(ARCH)[0]?.state).toBe("passed");
     expect(w.pushes).toEqual([]);
+    await drainReturns(w.rt);
+    expect(w.inbox(LEAD)).toBeUndefined();
+    expect(w.pushes).toHaveLength(1);
     const at = Date.parse(t.needsYou?.askedOfAt as string);
-    await w.rt.store.run(BUILDER, () => escalateQuestions(w.rt, BUILDER, at + QUESTION_ADVANCE_MS));
+    await w.rt.store.run(BUILDER, () =>
+      escalateQuestions(w.rt, BUILDER, at + 100 * QUESTION_BACKSTOP_MS),
+    );
+    await drainReturns(w.rt);
     expect(w.pushes).toHaveLength(1);
   });
 
@@ -1750,5 +1790,327 @@ describe("D-090: the user's own words answer a question only the user answers", 
     expect(p).toContain(MONEY);
     expect(p).toContain("The user's message:\nkeep it");
     expect(p).not.toContain("AGENT TEXT");
+  });
+});
+
+describe("AGT-504 (D-100): what only the user settles surfaces at the front desk", () => {
+  const stepOutcome = (w: Awaited<ReturnType<typeof world>>, t: Task, text: string) =>
+    w.rt.store.run(BUILDER, () =>
+      (w.rt as unknown as { onWorkerOutcome: Outcome }).onWorkerOutcome.call(w.rt, BUILDER, t, {
+        turnId: `s${Math.random()}`,
+        status: "completed",
+        text,
+        error: null,
+        seq: 7,
+        ranMs: 1,
+      } as TurnOutcome),
+    );
+
+  test("1: frontDeskOf is the first agent alive at the top of the chain; own work is the owner's", async () => {
+    const w = await world();
+    const a = await w.work({ asker: ARCH, depth: 2, chain: [LEAD, ARCH, BUILDER] });
+    expect(frontDeskOf(w.rt, BUILDER, a)).toBe(LEAD);
+    w.rt.store.require(LEAD).agent.archivedAt = new Date().toISOString();
+    expect(frontDeskOf(w.rt, BUILDER, a)).toBe(ARCH);
+    const own = await w.work({ asker: BUILDER, chain: [BUILDER] });
+    expect(frontDeskOf(w.rt, BUILDER, own)).toBe(BUILDER);
+    const routine = await w.work({ asker: ARCH }, { routine: { id: "r1" } } as Partial<Task>);
+    expect(frontDeskOf(w.rt, BUILDER, routine)).toBe(BUILDER);
+  });
+
+  test("4: the asker's woken turn ends without an answer or a pass: the card goes to the front desk at once", async () => {
+    const w = await world();
+    const t = await w.work({ asker: ARCH, depth: 2, chain: [LEAD, ARCH, BUILDER] });
+    await w.asks(t, "Ship as P1?");
+    await drainReturns(w.rt);
+    const e = w.inbox(ARCH);
+    expect(t.needsYou?.atDesk).toBeUndefined();
+    (w.rt as unknown as { questionTurnEnded(s: string, k: string): void }).questionTurnEnded(
+      ARCH,
+      e?.id as string,
+    );
+    await Bun.sleep(20);
+    expect(t.needsYou?.atDesk).toBe(LEAD);
+    await drainReturns(w.rt);
+    expect(w.rt.store.require(LEAD).exchanges.choices ?? []).toHaveLength(1);
+    expect(w.pushes).toHaveLength(1);
+  });
+
+  test("2: an answered question never reaches the user when the asker's turn ends", async () => {
+    const w = await world();
+    const t = await w.work({ asker: ARCH, depth: 2, chain: [LEAD, ARCH, BUILDER] });
+    await w.asks(t, "Which branch?");
+    await drainReturns(w.rt);
+    const e = w.inbox(ARCH);
+    const id = t.needsYou?.questionId as string;
+    expect(await answerQuestion(w.rt, ARCH, { id, answer: "main" })).toEqual({ state: "answered" });
+    (w.rt as unknown as { questionTurnEnded(s: string, k: string): void }).questionTurnEnded(
+      ARCH,
+      e?.id as string,
+    );
+    await Bun.sleep(20);
+    await drainReturns(w.rt);
+    expect(w.rt.store.require(LEAD).exchanges.choices ?? []).toHaveLength(0);
+    expect(w.pushes).toEqual([]);
+    expect(t.revision).toBe(2);
+  });
+
+  test("7 + 9: a typed answer in the card's field goes to the work by id; one of two parallel answers wins; the late agent answer finds it settled", async () => {
+    const w = await world();
+    const t = await w.work({ asker: ARCH, depth: 2, chain: [LEAD, ARCH, BUILDER] });
+    await w.asks(
+      t,
+      "Pay the 120 EUR invoice?\nOPTIONS: Pay | Do not pay\nACTION: pay invoice 120 EUR",
+    );
+    await drainReturns(w.rt);
+    w.inbox(ARCH);
+    const id = t.needsYou?.questionId as string;
+    await answerQuestion(w.rt, ARCH, { id, pass: true });
+    await drainReturns(w.rt);
+    const [card] = w.rt.store.require(LEAD).exchanges.choices ?? [];
+    expect(card?.typed).toBe(true);
+    expect(card?.options.map((o) => o.label)).toEqual(["Pay", "Do not pay"]);
+    const { tapChoice } = await import("./choices.ts");
+    const [a, b] = await Promise.all([
+      tapChoice(w.rt, LEAD, card?.id as string, { text: "wait until Monday" }),
+      tapChoice(w.rt, LEAD, card?.id as string, { text: "pay it now" }),
+    ]);
+    expect([a.ok, b.ok].filter(Boolean)).toHaveLength(1);
+    expect([a, b].find((x) => !x.ok)).toMatchObject({ status: 409 });
+    expect(t.revision).toBe(2);
+    const sent = w.sends.at(-1)?.text ?? "";
+    expect(sent).toContain("The user's answer, word for word");
+    // A typed answer is never the consent option.
+    expect(sent).not.toContain("This approves exactly");
+    const after = w.rt.store.require(LEAD).exchanges.choices?.[0];
+    expect(after?.state).toBe("answered-in-text");
+    expect(after?.chosen?.option).toBe(-1);
+    // The owner's question line is settled; the late answer of Planner changes nothing.
+    expect(w.qEntries()[0]?.settled?.how).toBe("answered");
+    expect((await answerQuestion(w.rt, ARCH, { id, answer: "pay" })).state).toStartWith(
+      "already settled",
+    );
+    expect(t.revision).toBe(2);
+    // A typed answer on a desk's own card is refused.
+    const { askChoice } = await import("./choices.ts");
+    const own = await w.rt.store.run(LEAD, () =>
+      askChoice(w.rt, LEAD, { question: "Lunch?", options: ["Yes", "No"] }),
+    );
+    expect(await tapChoice(w.rt, LEAD, own.id, { text: "maybe" })).toMatchObject({
+      ok: false,
+      status: 409,
+    });
+  });
+
+  test("9: answered in the owner's own chat, the front-desk copy closes too", async () => {
+    const w = await world();
+    const t = await w.work({ asker: ARCH, depth: 2, chain: [LEAD, ARCH, BUILDER] });
+    await w.asks(t, "Ship as P1?");
+    await drainReturns(w.rt);
+    w.inbox(ARCH);
+    const id = t.needsYou?.questionId as string;
+    await answerQuestion(w.rt, ARCH, { id, pass: true });
+    await drainReturns(w.rt);
+    expect(w.rt.store.require(LEAD).exchanges.choices?.[0]?.state).toBe("open");
+    // The work is stopped elsewhere: the copy says it is no longer needed.
+    t.state = "stopped";
+    t.needsYou = null;
+    const { closeDeskCards } = await import("./choices.ts");
+    await w.rt.store.run(LEAD, () => closeDeskCards(w.rt, LEAD));
+    expect(w.rt.store.require(LEAD).exchanges.choices?.[0]?.state).toBe("closed");
+    expect(w.heldOf(LEAD)[0]?.state).toBe("settled");
+  });
+
+  test("10: STATUS: step of another agent's request is a Done card in the top chat, not the owner's", async () => {
+    const w = await world();
+    const t = await w.work({ asker: ARCH, depth: 2, chain: [LEAD, ARCH, BUILDER] });
+    await stepOutcome(w, t, "STATUS: step\nKIND: payment\nPay the notary 60 EUR.");
+    expect(t.needsYou?.type).toBe("step");
+    expect(t.needsYou?.atDesk).toBe(LEAD);
+    expect(w.pushes).toEqual([]);
+    await drainReturns(w.rt);
+    const [card] = w.rt.store.require(LEAD).exchanges.choices ?? [];
+    expect(card?.options.map((o) => o.label)).toEqual(["Done"]);
+    expect(w.pushes).toHaveLength(1);
+    expect(w.pushes[0]).toStartWith(`${LEAD}:`);
+    const { tapChoice } = await import("./choices.ts");
+    expect((await tapChoice(w.rt, LEAD, card?.id as string, 0)).ok).toBe(true);
+    expect(t.revision).toBe(2);
+  });
+
+  test("11: agents_choice in Planner's turn begun by Chief's ask posts the card in Chief's chat; the tap comes back to Planner", async () => {
+    const w = await world();
+    const ask = (await w.rt.store.append(ARCH, {
+      kind: "user",
+      text: "Make a card for it?",
+      clientKey: "ck_choice00000000001",
+      sender: {
+        kind: "agent",
+        slug: LEAD,
+        exchange: { id: "x_c504", asker: LEAD, depth: 1, chain: [LEAD], origin: "user" },
+      },
+      replyTo: null,
+      attachments: [],
+      delivery: "sent",
+      queuedMessageId: null,
+      messageSequence: 1,
+      intentSeq: 0,
+      stateRange: null,
+      historyFor: null,
+      tasksHash: null,
+    })) as UserEntry;
+    startTurn(w.rt.store.require(ARCH).agent.frontDesk, ask.id);
+    const { askChoiceAnywhere, tapChoice, consentedItems } = await import("./choices.ts");
+    const out = await askChoiceAnywhere(w.rt, ARCH, {
+      question: "Create the card?",
+      options: ["Yes", "No"],
+      consent: 0,
+      action: "create card AGT-999",
+    });
+    expect(out.note).toContain("«Chief»");
+    // One push in Chief's chat.
+    expect(w.pushes).toEqual([`${LEAD}: Planner asks: Create the card?`]);
+    // The card is drawn in Chief's chat, never folded into Planner's agent talk.
+    const shown = w.rt.store.view(LEAD).find((e) => e.kind === "agent" && e.choice?.id === out.id);
+    expect(shown?.kind === "agent" && shown.choice?.owner).toBe(ARCH);
+    expect(w.rt.store.view(ARCH).some((e) => e.kind === "agent" && e.choice)).toBe(false);
+    expect(w.rt.store.require(ARCH).exchanges.choices?.[0]?.shownIn).toBe(LEAD);
+    expect(await tapChoice(w.rt, ARCH, out.id, 0)).toEqual({ ok: true, state: "chosen" });
+    const reply = [...w.rt.store.view(ARCH)]
+      .reverse()
+      .find((e): e is UserEntry => e.kind === "user" && e.sender.kind === "user");
+    expect(reply?.choice).toBe(out.id);
+    expect(reply?.text).toBe("Yes");
+    expect(
+      consentedItems(
+        w.rt,
+        { agent: ARCH, entryId: reply?.id as string },
+        ["create card AGT-999"],
+        "k1",
+      )?.items,
+    ).toEqual(["create card AGT-999"]);
+    await Bun.sleep(20);
+    const view = w.rt.store.view(LEAD).find((e) => e.kind === "agent" && e.choice?.id === out.id);
+    expect(view?.kind === "agent" && view.choice?.state).toBe("chosen");
+  });
+
+  test("11b: a typed answer on a card shown at the front desk comes back to the asking desk as the user's words, never a consent", async () => {
+    const w = await world();
+    const ask = (await w.rt.store.append(ARCH, {
+      kind: "user",
+      text: "Make a card for it?",
+      clientKey: "ck_choice00000000002",
+      sender: {
+        kind: "agent",
+        slug: LEAD,
+        exchange: { id: "x_c505", asker: LEAD, depth: 1, chain: [LEAD], origin: "user" },
+      },
+      replyTo: null,
+      attachments: [],
+      delivery: "sent",
+      queuedMessageId: null,
+      messageSequence: 1,
+      intentSeq: 0,
+      stateRange: null,
+      historyFor: null,
+      tasksHash: null,
+    })) as UserEntry;
+    startTurn(w.rt.store.require(ARCH).agent.frontDesk, ask.id);
+    const { askChoiceAnywhere, tapChoice, consentedItems } = await import("./choices.ts");
+    const { tappedText } = await import("./choiceText.ts");
+    const out = await askChoiceAnywhere(w.rt, ARCH, {
+      question: "Create the card?",
+      options: ["Yes", "No"],
+      consent: 0,
+      action: "create card AGT-999",
+    });
+    expect(await tapChoice(w.rt, ARCH, out.id, { text: "only after the review" })).toEqual({
+      ok: true,
+      state: "answered-in-text",
+    });
+    const reply = [...w.rt.store.view(ARCH)]
+      .reverse()
+      .find((e): e is UserEntry => e.kind === "user" && e.sender.kind === "user");
+    expect(reply?.text).toBe("only after the review");
+    expect(tappedText(w.rt, ARCH, reply as UserEntry)).toBe("only after the review");
+    expect(
+      consentedItems(
+        w.rt,
+        { agent: ARCH, entryId: reply?.id as string },
+        ["create card AGT-999"],
+        "k",
+      ),
+    ).toBeNull();
+    // Nothing reached Chief's own desk.
+    expect(w.rt.store.view(LEAD).some((e) => e.kind === "user")).toBe(false);
+  });
+
+  test("4.6: a return of the user's own request that the desk turn said nothing about shows open", async () => {
+    const w = await world();
+    const ret = (origin: "user" | "agent", key: string) =>
+      w.rt.store.append(HUB, {
+        kind: "user",
+        text: "The result: done.",
+        clientKey: key,
+        sender: {
+          kind: "agent",
+          slug: BUILDER,
+          exchange: { id: `x_${key}`, asker: HUB, depth: 1, chain: [HUB], origin },
+          returnOf: { kind: "result", title: "Fix" },
+        },
+        replyTo: null,
+        attachments: [],
+        delivery: "sent",
+        queuedMessageId: null,
+        messageSequence: 1,
+        intentSeq: 0,
+        stateRange: null,
+        historyFor: null,
+        tasksHash: null,
+      }) as Promise<UserEntry>;
+    const mine = await ret("user", "ck_agt504ret000001");
+    const theirs = await ret("agent", "ck_agt504ret000002");
+    const open = (w.rt as unknown as { returnShownOpen(s: string, k: string): Promise<void> })
+      .returnShownOpen;
+    await w.rt.store.run(HUB, () => open.call(w.rt, HUB, mine.id));
+    await w.rt.store.run(HUB, () => open.call(w.rt, HUB, theirs.id));
+    const view = w.rt.store.view(HUB);
+    expect((view.find((e) => e.id === mine.id) as UserEntry).forUser).toBe(true);
+    expect((view.find((e) => e.id === theirs.id) as UserEntry).forUser).toBeUndefined();
+  });
+
+  test("the owner's «waits on you» mark leaves for the front desk; a middle agent cannot post a second card", async () => {
+    const w = await world();
+    const t = await w.work({ asker: ARCH, depth: 2, chain: [LEAD, ARCH, BUILDER] });
+    await stepOutcome(w, t, "STATUS: step\nKIND: payment\nPay the notary 60 EUR.");
+    const { waitingOfAgent } = await import("./waiting.ts");
+    expect(
+      waitingOfAgent(
+        w.rt.store.require(BUILDER).agent,
+        w.rt.store.require(BUILDER).tasks.tasks,
+        w.rt.store.view(BUILDER),
+      ),
+    ).toEqual([]);
+    await drainReturns(w.rt);
+    expect(
+      waitingOfAgent(
+        w.rt.store.require(LEAD).agent,
+        w.rt.store.require(LEAD).tasks.tasks,
+        w.rt.store.view(LEAD),
+      ).map((i) => i.type),
+    ).toEqual(["choice"]);
+    // A question passed by Planner: Planner's about: card is refused.
+    const q = await w.work({ asker: ARCH, depth: 2, chain: [LEAD, ARCH, BUILDER] });
+    await w.asks(q, "Ship as P1?");
+    await drainReturns(w.rt);
+    w.inbox(ARCH);
+    const id = q.needsYou?.questionId as string;
+    await answerQuestion(w.rt, ARCH, { id, pass: true });
+    const { askChoice } = await import("./choices.ts");
+    await expect(
+      w.rt.store.run(ARCH, () =>
+        askChoice(w.rt, ARCH, { question: "Ship it?", options: ["Yes", "No"], about: id }),
+      ),
+    ).rejects.toThrow("already has this question as a card");
   });
 });
