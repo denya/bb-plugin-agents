@@ -64,7 +64,7 @@ import { settleEdits } from "./foreignEdit.ts";
 import { handedOffLines } from "./handedOff.ts";
 import { planHandoff } from "./handoffPlan.ts";
 import { lastStep, type StepRow, stepLines } from "./handover.ts";
-import { type Home, homeForTask, homeMode } from "./home.ts";
+import { type Home, homeForTask, homeMode, withHomeLine } from "./home.ts";
 import { whoLine } from "./identity.ts";
 import { chatNum, newAttachmentHandle, newTicket, wakeRefOf } from "./ids.ts";
 import { chatLabels, conversationLanguage, expectedLanguage, wrongScript } from "./language.ts";
@@ -5455,7 +5455,9 @@ export class Runtime {
     // does not keep it out.
     const home = override.environment ? null : await homeForTask(this, slug, task);
     const keptEnv = h?.environmentId && h.projectId ? h.environmentId : null;
-    const keepOld = !!keptEnv && !(home && !(await this.environmentIn(keptEnv, home.path)));
+    // An unknown environment keeps the handover (a lookup blip moves nothing).
+    const keepOld =
+      !!keptEnv && !(home && (await this.environmentIn(keptEnv, home.path)) === false);
     const kept =
       keepOld && h?.projectId && keptEnv
         ? {
@@ -5502,8 +5504,9 @@ export class Runtime {
       this.settings.workerPermissionMode,
     );
     if ("error" in fit) return fit.error;
+    const brief = override.brief ?? h?.brief ?? task.brief;
     const input: WorkerPlan["input"] = [
-      { type: "text", text: override.brief ?? h?.brief ?? task.brief, mentions: [] },
+      { type: "text", text: home ? withHomeLine(brief, home.path) : brief, mentions: [] },
     ];
     if (h?.files) return { ...where, ...fit, input: [...input, ...h.files] };
     const records = this.attachmentRecords(slug);
@@ -5546,10 +5549,11 @@ export class Runtime {
     return null;
   }
 
-  /** AGT-468: the environment's folder is `path` (canonical); false when unknown. */
-  async environmentIn(environmentId: string, path: string): Promise<boolean> {
+  /** AGT-468: the environment's folder is `path` (canonical); null when the lookup fails. */
+  async environmentIn(environmentId: string, path: string): Promise<boolean | null> {
     const e = await this.sdk.environments.get({ environmentId }).catch(() => null);
-    return !!e?.path && (await canonicalPath(e.path)) === path;
+    if (!e?.path) return null;
+    return (await canonicalPath(e.path)) === path;
   }
 
   /** A project's source folders (canonical), on one machine or all; [] when unknown. */

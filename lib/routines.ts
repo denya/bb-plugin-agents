@@ -1710,6 +1710,7 @@ async function routineBrief(
   place: PlaceForTask | null = null,
 ): Promise<string> {
   const lines = [r.action.brief, "", await routineContext(rt, slug)];
+  const home = homeMode(r.action.where) ? await homeFolder(rt, slug, slug).catch(() => null) : null;
   // AGT-353 (D-043): the local skill the trigger names; the trigger block is its input.
   const skill = (cachedProbes(rt, slug)?.probes ?? []).find((p) => p.routineId === r.id)?.trigger
     ?.skill;
@@ -1745,7 +1746,12 @@ async function routineBrief(
       (l): l is string => !!l,
     ),
     "If there is nothing worth the user's attention, end with exactly `STATUS: nothing` and no text.",
-    `Your workspace is shared with other work of this agent. Put every file you create under ./${workDirName()}/ and list those paths under FILES:.`,
+    // AGT-468: a run of an agent with a home folder works there (planWorker adds the line).
+    ...(home
+      ? []
+      : [
+          `Your workspace is shared with other work of this agent. Put every file you create under ./${workDirName()}/ and list those paths under FILES:.`,
+        ]),
   );
   if (r.action.where.mode === "read")
     lines.push(`Folder to read (read-only; change nothing there): ${r.action.where.path}`);

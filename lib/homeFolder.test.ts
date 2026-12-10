@@ -170,6 +170,18 @@ test("a handover from a thread outside the home folder does not keep the worker 
   });
   const plan = await rt.planWorker("s", away);
   expect((plan as { environment: unknown }).environment).toEqual(unmanaged(repo));
+  // The moved worker's brief says how to share the folder.
+  const text = (plan as { input: Array<{ text?: string }> }).input[0]?.text ?? "";
+  expect(text).toContain(homeBriefLine(repo));
+  // An environment BB cannot report (a lookup blip) keeps the handover: nothing moves.
+  const blip = await rt.planWorker(
+    "s",
+    task({ handover: { brief: "go on", projectId: "proj_repo", environmentId: "env_gone" } }),
+  );
+  expect((blip as { environment: unknown }).environment).toEqual({
+    type: "reuse",
+    environmentId: "env_gone",
+  });
   // A handover inside the home folder keeps its environment.
   envs.push({ id: "env_repo", path: repo });
   const home = task({
@@ -185,9 +197,17 @@ test("a handover from a thread outside the home folder does not keep the worker 
 test("routine lineage: home only when it is the routine agent's own bound folder", async () => {
   const { rt, store, repo } = await world();
   // The agent's own routine run: its home is its routine's folder.
-  const run = task({ routine: { id: "rt_aaaaaaaa", run: "rn_1" } });
+  const run = task({
+    routine: { id: "rt_aaaaaaaa", run: "rn_1" },
+    brief:
+      "Check.\nYour workspace is shared with other work of this agent. Put every file you create under ./work-x/ and list those paths under FILES:.",
+  });
   const plan = await rt.planWorker("s", run);
   expect((plan as { environment: unknown }).environment).toEqual(unmanaged(repo));
+  // The run's brief loses the personal-workspace subfolder and gets the home line once.
+  const runText = (plan as { input: Array<{ text?: string }> }).input[0]?.text ?? "";
+  expect(runText).not.toContain("./work-x/");
+  expect(runText.split(homeBriefLine(repo)).length).toBe(2);
   // An ask from another agent's routine run: the folder is not that agent's: personal workspace.
   await store.create(newAgentJson({ slug: "lead", name: "Lead" }), "Rules.");
   const asked = task({
@@ -236,5 +256,7 @@ test("a fresh start without where and a continuation of older work both land at 
   await tellTask(rt, "s", { ref: "t_old001", message: "Add one more line.", mode: "queue" });
   expect(spawns.length).toBe(before + 1);
   expect(spawns.at(-1)?.environment).toEqual(unmanaged(repo));
+  expect(spawns.at(-1)?.input[0]?.text).toContain(homeBriefLine(repo));
+  expect(spawns.at(-1)?.input[0]?.text).toContain("Add one more line.");
   expect(store.task("s", "t_old001")?.threadId).not.toBe("thr_old");
 });

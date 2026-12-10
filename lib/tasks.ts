@@ -50,7 +50,7 @@ import {
 import { sourceLines } from "./find.ts";
 import { findFollowupTarget, followupRefusal } from "./followup.ts";
 import { banItems } from "./grants.ts";
-import { homeFolder, homeForTask, homeMode } from "./home.ts";
+import { homeBriefLine, homeFolder, homeForTask, homeMode } from "./home.ts";
 import { newClientKey, newTaskRef, sha256 } from "./ids.ts";
 import { conversationLanguage, detectLanguage, languageOf } from "./language.ts";
 import {
@@ -151,10 +151,7 @@ export function authorisedLine(items: readonly string[] | undefined, scope = "")
   return `${head}: ${list || "none"}. ${AUTHORISED_NOTE}`;
 }
 
-/** AGT-468: how a worker shares its agent's home folder with the agent's other workers. */
-export function homeBriefLine(path: string): string {
-  return `You work in this agent's folder ${path}: its CLAUDE.md or AGENTS.md, hooks, skills and data apply; follow them. Other workers of this agent may work here at the same time: change only the files your task needs; never stash, reset, clean, check out or switch branches, and never overwrite or commit files you did not change (commit your own files by path, never \`git add -A\`). Files of your own that do not belong in this folder (drafts, notes, reports) go under $BB_THREAD_STORAGE; list the paths you made under FILES:.`;
-}
+export { homeBriefLine } from "./home.ts";
 
 export function judgeBriefLine(where: Where): string {
   return where.mode === "edit" || where.mode === "write"
@@ -1206,7 +1203,8 @@ async function outsideHome(
 ): Promise<boolean> {
   if (!environmentId || !homeMode(task.where)) return false;
   const home = await homeForTask(rt, slug, task).catch(() => null);
-  return !!home && !(await rt.environmentIn(environmentId, home.path));
+  // An unknown environment counts as in place: a lookup blip moves nothing.
+  return !!home && (await rt.environmentIn(environmentId, home.path)) === false;
 }
 
 async function workerContinuation(
