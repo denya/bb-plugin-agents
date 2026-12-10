@@ -1349,7 +1349,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
   tool({
     name: "agents_choice",
     description:
-      "Ask the user one question with 2–4 answer buttons in your chat (AGT-496). One question per call. For an outside action (a message to a person, a payment, a publication, a delete) set consent to the option that says yes and action to the exact action; that tap then approves exactly that action once, and the agents you ask with the user's tap carry it. The tap comes back as the user's own message replying to the card. End your turn after this call.",
+      "Ask the user one question with 2–4 answer buttons in your chat (AGT-496). One question per call. For an outside action (a message to a person, a payment, a publication, a delete) set consent to the option that says yes and action to the exact action; that tap then approves exactly that action once, and the agents you ask in the tap's turn carry it (they put the same action text in authorised). For a question of another agent's work you hold that only the user answers, give about: its q_ id; the tap then goes to that work by itself. The tap comes back as the user's own message replying to the card. End your turn after this call.",
     labels: ["Asking the user", "Asked the user"],
     parameters: choiceParams,
     run: (slug, args) => askChoice(rt, slug, args),

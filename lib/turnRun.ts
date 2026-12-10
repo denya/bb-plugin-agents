@@ -5,6 +5,7 @@
 // the source quoted in a request to another agent, the ban check) reads the
 // whole run here, never the first message alone.
 
+import { tappedText } from "./choices.ts";
 import type { Runtime } from "./runtime.ts";
 import type { AttachmentRecord, UserEntry } from "./types.ts";
 
@@ -48,7 +49,11 @@ export function runText(
   verbatim = false,
 ): string {
   return runOf(rt, slug, first)
-    .map((e) => (verbatim ? e.text : e.text.trim()))
+    .map((e) => {
+      // AGT-496: a tap reads as its label, its question and the action it approves.
+      const text = tappedText(rt, slug, e) ?? e.text;
+      return verbatim ? text : text.trim();
+    })
     .filter(Boolean)
     .join("\n\n");
 }

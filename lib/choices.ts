@@ -19,6 +19,7 @@
 import { randomBytes } from "node:crypto";
 import { z } from "zod";
 import { deliverUserAnswer } from "./questionRoute.ts";
+import { QUESTION_ID_RE } from "./questions.ts";
 import type { Runtime } from "./runtime.ts";
 import type { Choice, ChoiceOption, ChoiceView, Task } from "./types.ts";
 
@@ -103,6 +104,13 @@ export const choiceParams = z.object({
     .optional()
     .describe(
       "Index of the option that approves `action` (e.g. 0 for «Да»), only for an outside action",
+    ),
+  about: z
+    .string()
+    .regex(QUESTION_ID_RE)
+    .optional()
+    .describe(
+      "The id (q_…) of a question of another agent's work you hold that only the user answers: the tap then goes to that work by itself",
     ),
   action: z
     .string()
@@ -199,16 +207,44 @@ export async function askChoice(
     throw new Error("consent names one of the options and needs the exact action.");
   if (args.action && args.consent === undefined)
     throw new Error("An action needs the consent option that approves it.");
+  let from: Choice["from"] = { kind: "desk" };
+  if (args.about) {
+    const h = (rt.store.require(slug).exchanges.questions ?? []).find(
+      (x) => x.id === args.about && !x.edit && (x.state === "open" || x.state === "passed"),
+    );
+    if (!h) throw new Error(`You hold no open question ${args.about}.`);
+    from = { kind: "held", held: h.id, owner: h.owner, task: h.task };
+  }
   const c = await postChoice(rt, slug, {
     question: args.question,
     options: labels.map((label, i) => (i === args.consent ? { label, consent: true } : { label })),
     action: args.action,
-    from: { kind: "desk" },
+    from,
   });
+  if (c.from.kind === "held")
+    return {
+      id: c.id,
+      note: "The card is in the chat. End your turn: the user's tap goes to that work by itself; do not answer the question yourself.",
+    };
   return {
     id: c.id,
     note: "The card is in the chat. End your turn: the user's tap comes back as their message, a reply to this question.",
   };
+}
+
+/**
+ * The text a tap stands for wherever the user's message is quoted (the desk's
+ * input, a relayed userSource): the label, the question, and the exact action a
+ * consent approves. Null for an entry that is not a tap.
+ */
+export function tappedText(
+  rt: Pick<Runtime, "store">,
+  slug: string,
+  e: { choice?: string | undefined },
+): string | null {
+  if (!e.choice) return null;
+  const c = (rt.store.get(slug)?.exchanges.choices ?? []).find((x) => x.id === e.choice);
+  return c?.chosen ? tapText(c, c.chosen.option) : null;
 }
 
 /** The user's answer as the waiting work reads it. */
@@ -439,6 +475,14 @@ export function consentedItems(
   if (!hit.length) return null;
   if (c.usedFor && c.usedFor !== useKey) return null;
   return { choice: c, items: hit };
+}
+
+/** The card behind a user's message that is a tap, if any. A read. */
+export function tapOf(rt: Runtime, src: { agent: string; entryId: string } | null): Choice | null {
+  if (!src) return null;
+  const e = rt.store.entry(src.agent, src.entryId);
+  if (e?.kind !== "user" || e.sender.kind !== "user" || !e.choice) return null;
+  return choiceOf(rt, src.agent, e.choice) ?? null;
 }
 
 /** Records the single use of a consent tap. Outside the queues. */

@@ -7,7 +7,7 @@ import { approvedInTurn, approveForTurn } from "./delegate.ts";
 import { ask, drainReturns, setReturnScheduler } from "./exchange.ts";
 import { fakeBanCheck, fakeRuntime, startTurn } from "./fakes.ts";
 import { answerQuestion } from "./questionRoute.ts";
-import { newAgentJson } from "./store.ts";
+import { newAgentJson, Store } from "./store.ts";
 import { parseEnvelope, type TurnOutcome } from "./turns.ts";
 import type { AgentEntry, ExchangeRef, Task, TaskEntry, UserEntry } from "./types.ts";
 
@@ -376,8 +376,48 @@ test("the «Да, оба» case: a consent tap relayed with a request approves e
   await approveForTurn(w.rt, BUILDER, [action]);
   expect(approvedInTurn(w.rt, BUILDER, [action])).toBe(true);
   expect(w.choices(HUB)[0]?.usedFor).toBe(`${BUILDER}:${inTo?.id}`);
-  // Anything else the tap did not show goes the old way (here: the stubbed model check).
+  // The receiver reads the exact action the user approved, word for word.
+  expect(inTo?.sender.kind === "agent" && inTo.sender.userSource?.text).toContain(
+    `This approves exactly: «${action}»`,
+  );
+  // Anything else the tap did not show is refused in code, naming the approved action.
   await expect(approveForTurn(w.rt, BUILDER, ["publish the whole repository"])).rejects.toThrow(
-    "approvalChecker must not run",
+    `exactly «${action}»`,
+  );
+});
+
+test("a desk card about a held question (about: q_…) goes to that work by id; the store keeps cards across a reload", async () => {
+  const w = await world();
+  const t = await w.work(BUILDER, { asker: HUB });
+  await w.asks(BUILDER, t, "Pay the 120 EUR invoice?");
+  await drainReturns(w.rt);
+  const qid = t.needsYou?.questionId as string;
+  await expect(
+    w.rt.store.run(HUB, () =>
+      askChoice(w.rt, HUB, { question: "Pay it?", options: ["Pay", "No"], about: "q_000000000" }),
+    ),
+  ).rejects.toThrow("no open question");
+  const { id } = await w.rt.store.run(HUB, () =>
+    askChoice(w.rt, HUB, {
+      question: "Builder asks: pay the 120 EUR invoice?",
+      options: ["Pay", "No"],
+      consent: 0,
+      action: "pay invoice 120 EUR",
+      about: qid,
+    }),
+  );
+  // On disk: a fresh store reads the card and its view back.
+  const again = new Store(w.rt.store.root);
+  await again.loadAll();
+  const kept = again.require(HUB).exchanges.choices?.[0];
+  expect(kept?.id).toBe(id);
+  expect((again.entry(HUB, kept?.entryId as string) as AgentEntry).choice?.id).toBe(id);
+  expect(await tapChoice(w.rt, HUB, id, 0)).toEqual({ ok: true, state: "chosen" });
+  expect(t.revision).toBe(2);
+  expect(w.sends.at(-1)?.text).toContain("This approves exactly: «pay invoice 120 EUR»");
+  expect(w.rt.store.require(HUB).exchanges.questions?.[0]?.state).toBe("answered");
+  // No desk turn: the tap wrote no user message in Hub's chat.
+  expect(w.rt.store.view(HUB).some((e) => e.kind === "user" && e.sender.kind === "user")).toBe(
+    false,
   );
 });

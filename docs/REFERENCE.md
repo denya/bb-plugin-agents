@@ -206,6 +206,28 @@ per pair in 10 minutes (20 when the sender is a delegate the receiver named,
 such as a team lead asking its dev agent) counts only asks that were delivered and whose work did
 not fail, stop or never start; a refusal names the time of the next allowed ask.
 
+### Answer buttons (AGT-496, D-097)
+
+When an agent needs the user's answer, choice or yes, the user taps a button
+instead of typing. A front desk calls `agents_choice { question, options,
+consent?, action?, about? }`: one question per call, 2–4 options. For an outside
+action, `consent` names the option that says yes and `action` is the exact
+action, shown on the card. A worker ends with `STATUS: question` and the lines
+`OPTIONS: A | B` and, for an outside action, `ACTION: <exact action>`; the
+buttons then appear on its question card in the owner's chat. A question of
+another agent's work that only the user answers gets a card in the chat of the
+top agent holding it (when it is refused there, or when that agent calls
+`agents_choice` with `about: <q_ id>`).
+
+A tap goes to the plugin's local HTTP route `POST /http/choice` (the BB app's
+own Origin; not an RPC, so `bb plugin rpc call` and agents_* tools cannot make
+one). One tap per card, on any device: a second tap gets 409. A desk card's tap
+becomes the user's own message replying to the card; a worker's question gets
+the answer by its id with no model check. A consent tap that the asking agent
+relays in the same turn approves exactly the stored action, in code, within
+24 h and for one receiving turn; any other text is refused, naming the action.
+Typed answers work as before and close the card.
+
 ### Questions of work another agent asked for (B-142)
 
 A worker of work started for another agent that ends with `STATUS: question`

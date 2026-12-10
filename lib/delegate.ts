@@ -16,7 +16,7 @@
 
 import { isTainted } from "./ask.ts";
 import { authorisedItem, bansOfVerdict } from "./banCheck.ts";
-import { consentedItems, markConsentUsed } from "./choices.ts";
+import { consentedItems, markConsentUsed, tapOf } from "./choices.ts";
 import {
   askerOfTurn,
   delegateOrigin,
@@ -527,6 +527,14 @@ export async function approveForTurn(
       return;
     }
   }
+  // A tap approves only what its card showed: no model reads more into a button.
+  const tapCard = tapOf(rt, tapSrc);
+  if (tapCard)
+    throw new Error(
+      tapCard.action && tapCard.options[tapCard.chosen?.option ?? -1]?.consent
+        ? `Refused: the user approved with a button exactly «${tapCard.action}»${tapCard.usedFor && tapCard.usedFor !== useKey ? ", and that approval was already used" : ""}. Put that exact text in authorised, or ask the user again.`
+        : "Refused: the user's button answer approves no outside action. Ask the user.",
+    );
   const asker = e.sender.slug;
   const delegate = delegateWorkOfTurn(rt, slug) !== null;
   const strict = delegate && delegateOfTurn(rt, slug) === null;
