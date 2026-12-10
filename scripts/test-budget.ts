@@ -45,6 +45,9 @@ const slowFiles: Record<string, number> = {
   // Five Bun launches of the privacy guard with a fixture HOME: 6.4 s under the gate's
   // parallel guard, lint and typecheck jobs (AGT-448), 0.5 s alone.
   "lib/release.test.ts": 9,
+  // AGT-454: scripts/beta.sh end to end in synthetic repos (five beta.sh runs with
+  // git and a child Bun, 2.7 s alone).
+  "lib/releaseBetaCheck.test.ts": 5,
   "lib/route-flow.test.ts": 3,
   // AGT-449 routine updates from a wake and from a worker: on a three-core GitHub
   // runner routines-import took 8.7–13.2 s and routines 27.6 s against 6 s and 21 s.
