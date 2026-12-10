@@ -23,7 +23,8 @@ import { isRead, type ReadState } from "./unread.ts";
 export interface WaitingItem {
   ref: string;
   title: string;
-  type: NeedsYou["type"];
+  /** "choice": an open choice card in the chat (AGT-498); its ref is `choice:<id>`. */
+  type: NeedsYou["type"] | "choice";
   /** The chat entry that asked (null when it is not in the chat). */
   entryId: string | null;
   /** The worker's or the routed thread, where "Open" leads. */
@@ -74,6 +75,25 @@ export function waitingOnUser(
       text: oneLine(t.needsYou.text),
     });
   }
+  // AGT-498 (SPEC v2 §3): an open choice card waits until it is tapped or
+  // answered in text, whoever posted it (the desk's agents_choice, a worker's
+  // question, a held one). One item per card; a task already listed with the
+  // same card entry is not listed twice.
+  const listed = new Set(out.map((i) => i.entryId).filter(Boolean));
+  for (const e of entries) {
+    if ((e.kind !== "agent" && e.kind !== "task") || e.choice?.state !== "open") continue;
+    if (listed.has(e.id)) continue;
+    listed.add(e.id);
+    out.push({
+      ref: `choice:${e.choice.id}`,
+      title: oneLine(e.choice.question),
+      type: "choice",
+      entryId: e.id,
+      threadId: null,
+      routed: false,
+      text: oneLine(e.choice.question),
+    });
+  }
   return out;
 }
 
@@ -90,13 +110,15 @@ export function waitingOfAgent(
 export function waitingLabel(items: readonly WaitingItem[]): string {
   if (items.length === 0) return "";
   const one = (i: WaitingItem) =>
-    i.type === "step"
-      ? `your step for «${i.title}»: mark it done in this agent's chat`
-      : i.type === "question"
-        ? `a question from «${i.title}»: answer in this agent's chat`
-        : i.type === "approval"
-          ? `an approval in «${i.title}»: Open leads to that thread`
-          : `a question in «${i.title}»: Open leads to that thread`;
+    i.type === "choice"
+      ? `a choice «${i.title}»: tap an answer in this agent's chat`
+      : i.type === "step"
+        ? `your step for «${i.title}»: mark it done in this agent's chat`
+        : i.type === "question"
+          ? `a question from «${i.title}»: answer in this agent's chat`
+          : i.type === "approval"
+            ? `an approval in «${i.title}»: Open leads to that thread`
+            : `a question in «${i.title}»: Open leads to that thread`;
   const head = `Waiting on you (${items.length}): `;
   return head + items.map(one).join("; ");
 }

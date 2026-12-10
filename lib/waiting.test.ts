@@ -85,7 +85,7 @@ test("a question in the work is a plain message: no mark, the task still waits",
   expect(t.state).toBe("needs_you");
 });
 
-test("a question that keeps a card open in the thread still waits until read", async () => {
+test("a question card clears on read; a choice card waits until tapped (AGT-498)", async () => {
   const { rt } = await fakeRuntime({});
   const t = addTask(rt, "t_bbbbbb", { ...question(), interactionId: "int_card" });
   const id = await ask(rt, t, "k1");
@@ -93,6 +93,29 @@ test("a question that keeps a card open in the thread still waits until read", a
   expect(waitingLabel(summarize(rt, "s").waiting)).toContain("a question from «Work t_bbbbbb»");
   await markRead(rt, "s", [id]);
   expect(counts(rt)).toEqual({ pill: 0, dot: 0 });
+  // AGT-498: an open choice card waits on the user until it is tapped.
+  {
+    const { rt } = await fakeRuntime({});
+    const choice = {
+      id: "c_abcdefghij",
+      question: "Turn on Actions?",
+      options: [{ label: "Yes" }, { label: "No" }],
+      state: "open" as const,
+    };
+    await rt.append("s", { kind: "agent", text: "Turn on Actions?", choice });
+    const id = rt.store.view("s").at(-1)?.id as string;
+    expect(counts(rt)).toEqual({ pill: 1, dot: 1 });
+    const [item] = summarize(rt, "s").waiting;
+    expect(item).toMatchObject({ type: "choice", entryId: id, ref: "choice:c_abcdefghij" });
+    expect(waitingLabel(summarize(rt, "s").waiting)).toContain("a choice «Turn on Actions?»");
+    // Reading the message does not clear it: only a tap or a typed answer does.
+    await markRead(rt, "s", [id]);
+    expect(counts(rt)).toEqual({ pill: 1, dot: 1 });
+    await rt.store.patch("s", id, {
+      choice: { ...choice, state: "chosen", chosen: { option: 0, at: now } },
+    });
+    expect(counts(rt)).toEqual({ pill: 0, dot: 0 });
+  }
 });
 
 test("answering it in the worker's thread revives the work", async () => {
