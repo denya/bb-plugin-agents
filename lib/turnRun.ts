@@ -5,7 +5,7 @@
 // the source quoted in a request to another agent, the ban check) reads the
 // whole run here, never the first message alone.
 
-import { tappedText } from "./choices.ts";
+import { tappedText } from "./choiceText.ts";
 import type { Runtime } from "./runtime.ts";
 import type { AttachmentRecord, UserEntry } from "./types.ts";
 

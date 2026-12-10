@@ -18,6 +18,7 @@
 
 import { randomBytes } from "node:crypto";
 import { z } from "zod";
+import { tapText } from "./choiceText.ts";
 import { deliverUserAnswer } from "./questionRoute.ts";
 import { QUESTION_ID_RE } from "./questions.ts";
 import type { Runtime } from "./runtime.ts";
@@ -230,29 +231,6 @@ export async function askChoice(
     id: c.id,
     note: "The card is in the chat. End your turn: the user's tap comes back as their message, a reply to this question.",
   };
-}
-
-/**
- * The text a tap stands for wherever the user's message is quoted (the desk's
- * input, a relayed userSource): the label, the question, and the exact action a
- * consent approves. Null for an entry that is not a tap.
- */
-export function tappedText(
-  rt: Pick<Runtime, "store">,
-  slug: string,
-  e: { choice?: string | undefined },
-): string | null {
-  if (!e.choice) return null;
-  const c = (rt.store.get(slug)?.exchanges.choices ?? []).find((x) => x.id === e.choice);
-  return c?.chosen ? tapText(c, c.chosen.option) : null;
-}
-
-/** The user's answer as the waiting work reads it. */
-function tapText(c: Choice, option: number): string {
-  const o = c.options[option];
-  const lines = [`«${o?.label ?? ""}» — tapped in the chat as the answer to: «${c.question}»`];
-  if (o?.consent && c.action) lines.push(`This approves exactly: «${c.action}»`);
-  return lines.join("\n");
 }
 
 /** The task still waits on this question id. */
