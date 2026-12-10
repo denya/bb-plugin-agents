@@ -1441,15 +1441,15 @@ function RunningRow({
       {i.modelLabel ? (
         <span className="hidden shrink-0 min-[400px]:inline">{i.modelLabel}</span>
       ) : null}
+      {/* The collapsed stack shows how long its front work runs too; the count follows. */}
+      <span className="shrink-0 tabular-nums">
+        {workStateLine(i.state, activity?.phase, i.startedAt ? elapsed(i.startedAt, now) : "")}
+      </span>
       {stack ? (
         <span className="h-5 min-w-[22px] shrink-0 rounded-full bg-state-hover px-1.5 text-center text-xs font-semibold leading-5 tabular-nums text-foreground">
           {stack.count}
         </span>
-      ) : (
-        <span className="shrink-0 tabular-nums">
-          {workStateLine(i.state, activity?.phase, i.startedAt ? elapsed(i.startedAt, now) : "")}
-        </span>
-      )}
+      ) : null}
       {queued > 0 ? (
         <span
           className="inline-flex shrink-0 items-center gap-0.5 tabular-nums"

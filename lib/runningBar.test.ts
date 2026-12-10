@@ -60,4 +60,9 @@ test("AGT-438 v2: a work's state is a word and a time, never its command", async
   );
   expect(row).toContain("workStateLine(");
   expect(row).not.toMatch(/hidden shrink-0 tabular-nums/);
+  // The collapsed stack keeps the time; its count follows, never replaces it.
+  expect(row).not.toMatch(
+    /\{stack \? \([\s\S]{0,400}\) : \(\s*<span className="shrink-0 tabular-nums">/,
+  );
+  expect(row.indexOf("workStateLine(")).toBeLessThan(row.indexOf("{stack.count}"));
 });
