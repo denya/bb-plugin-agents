@@ -2,7 +2,8 @@
 # The one gate: GitHub Actions (.github/workflows/privacy.yml) and the pre-push hook
 # (.githooks/pre-push) both run this script, so a push that passes here does not fail
 # on GitHub. Steps: privacy guard on the tree and on the history (CI: everything
-# published; pre-push: everything the push would publish), lint, typecheck, tests, plugin build.
+# published; pre-push: everything the push would publish), security (gitleaks over the
+# history, bun audit: scripts/security-scan.sh), lint, typecheck, tests, plugin build.
 #   scripts/ci-local.sh                      CI: tree, HEAD history and every tag
 #   scripts/ci-local.sh --history ARGS…      pre-push: the guard's --history ARGS
 # Never skip it: `git push --no-verify` is forbidden in this repository.
@@ -28,6 +29,8 @@ else
   (echo "ci-local: privacy (history and tags)"; bun scripts/privacy-guard.ts --history HEAD $(git tag --list | sed 's#^#refs/tags/#')) &
 fi
 history=$!
+(echo "ci-local: security"; sh scripts/security-scan.sh) &
+security=$!
 (echo "ci-local: lint"; bun run lint) &
 lint=$!
 (echo "ci-local: typecheck"; bun run typecheck) &
@@ -35,7 +38,7 @@ types=$!
 (echo "ci-local: tests"; bun run test) &
 tests=$!
 failed=0
-for job in "$tree" "$history" "$lint" "$types" "$tests"; do
+for job in "$tree" "$history" "$security" "$lint" "$types" "$tests"; do
   wait "$job" || failed=1
 done
 [ "$failed" -eq 0 ] || exit 1

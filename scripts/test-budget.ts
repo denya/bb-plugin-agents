@@ -23,7 +23,8 @@ import { testPlan } from "./test-area.ts";
 // AGT-438: three cover the running work line (state, no command text, one
 // layout at every width) and the beta-vs-main release check.
 // One more: a beta that would drop an installed change is refused (AGT-438).
-const TEST_CEILING = 1654;
+// AGT-458: five cover the gate's security step and the public-repo audit attestation.
+const TEST_CEILING = 1659;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;
@@ -48,6 +49,8 @@ const slowFiles: Record<string, number> = {
   // AGT-454: scripts/beta.sh end to end in synthetic repos (five beta.sh runs with
   // git and a child Bun, 2.7 s alone).
   "lib/releaseBetaCheck.test.ts": 5,
+  // AGT-458: real gitleaks and git in synthetic repos (seven gitleaks runs, 1.9 s alone).
+  "lib/releaseGate.test.ts": 5,
   "lib/route-flow.test.ts": 3,
   // AGT-449 routine updates from a wake and from a worker: on a three-core GitHub
   // runner routines-import took 8.7–13.2 s and routines 27.6 s against 6 s and 21 s.

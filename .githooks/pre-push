@@ -4,11 +4,33 @@
 # (messages, identities, added lines, file names), every pushed tag (tagger,
 # message) and the ref names. Published history is checked by a full run:
 #   bun scripts/privacy-guard.ts --history main $(git tag | sed 's#^#refs/tags/#')
+#
+# D-084 (AGT-458): the public repository (the GitHub repository of remote `public`) gets
+# only audited commits. A push to its URL (any remote name) is refused unless every pushed commit carries security-audit=success
+# (scripts/audit-status.sh); a branch or tag deletion there is refused. Agents push to
+# the private origin; scripts/release.sh alone writes to the public repository.
 command -v bun >/dev/null 2>&1 || { echo "privacy guard: bun is not on PATH" >&2; exit 1; }
 zero=0000000000000000000000000000000000000000
+gh_repo() { printf '%s\n' "$1" | sed -E 's#^.*github\.com[:/]##; s#\.git$##; s#/$##'; }
+# The public repository's name counts too, so a clone without remote `public` (or one
+# whose origin still points there) cannot push to it unchecked.
+public=0
+target="$(gh_repo "$2")"
+[ "${target##*/}" = bb-plugin-agents ] && public=1
+if public_url="$(git remote get-url public 2>/dev/null)"; then
+  [ "$target" = "$(gh_repo "$public_url")" ] && public=1
+fi
+root="$(git rev-parse --show-toplevel)"
 refs=""
 shas=""
 while read -r local_ref local_sha remote_ref _; do
+  if [ "$public" = 1 ]; then
+    [ "$local_sha" = "$zero" ] && { echo "public repo: deleting $remote_ref is refused" >&2; exit 1; }
+    sh "$root/scripts/audit-status.sh" "$local_sha" || {
+      echo "public repo: $remote_ref is not audited; only scripts/release.sh publishes an attested commit" >&2
+      exit 1
+    }
+  fi
   [ "$local_sha" = "$zero" ] && continue
   case "$remote_ref" in *thr_*) echo "privacy guard: a BB thread id in ref name $remote_ref" >&2; exit 1 ;; esac
   case "$local_ref" in
@@ -18,7 +40,6 @@ while read -r local_ref local_sha remote_ref _; do
   refs="$refs --name=$remote_ref"
 done
 [ -z "$refs" ] && exit 0
-root="$(git rev-parse --show-toplevel)"
 # shellcheck disable=SC2086
 bun "$root/scripts/privacy-guard.ts" --history $refs --not "--remotes=$1" || exit 1
 # The same gate as GitHub Actions, on a clean checkout of each pushed commit
