@@ -4,10 +4,9 @@ import { canReach } from "./circles.ts";
 import { ask } from "./exchange.ts";
 import { fakeRuntime, userTurn } from "./fakes.ts";
 import { find } from "./find.ts";
-import { collapseSection, saveCircle, saveSections } from "./ops.ts";
+import { agentCard, collapseSection, saveCircle, saveSections } from "./ops.ts";
 import { dropTitleCache, threadSend } from "./route.ts";
 import { newAgentJson, Store } from "./store.ts";
-import type { Section } from "./types.ts";
 
 const A = {
   id: "north",
@@ -28,7 +27,8 @@ const south = { slug: "south-lead", sectionId: B.id };
 const member = { slug: "north-member", sectionId: A.id };
 const bot = { slug: "personal", sectionId: null };
 const sections = [A, B];
-const rules = {
+type Rules = Parameters<typeof canReach>[2];
+const rules: Rules = {
   sections,
   personalBot: bot.slug,
   isMember: () => true,
@@ -52,24 +52,31 @@ test("circle links are directional, with communicators on each end and ordinary 
   expect(canReach(member, north, rules)).toEqual({ allowed: true });
 });
 
-test("personal bot can reach communicators and chooses no circle; missing config stays open", () => {
+test("personal bot can reach communicators; a section without a communicator is open (AGT-469)", () => {
   expect(canReach(bot, south, rules)).toEqual({ allowed: true });
   expect(canReach(south, bot, rules)).toMatchObject({ allowed: false });
   expect(canReach(bot, { slug: "ordinary", sectionId: B.id }, rules)).toMatchObject({
     allowed: false,
   });
-  const unconfigured: Section = { id: B.id, name: B.name, collapsed: false };
-  expect(canReach(north, south, { ...rules, sections: [A, unconfigured] })).toEqual({
-    allowed: true,
-    unconfigured: true,
-  });
-  expect(
-    canReach(north, south, { ...rules, sections: [A, { ...B, communicator: null }] }),
-  ).toMatchObject({ allowed: false, reason: expect.stringContaining("closed") });
-  expect(canReach(north, south, { ...rules, isMember: () => false })).toEqual({
-    allowed: true,
-    unconfigured: true,
-  });
+  // AGT-469: a section without a communicator is an ordinary open section both ways.
+  const southMember = { slug: "south-member", sectionId: B.id };
+  const northMember = { slug: "north-member", sectionId: A.id };
+  const variants: Rules[] = [
+    { ...rules, sections: [A, { ...B, communicator: null }] },
+    { ...rules, sections: [A, { id: B.id, name: B.name, collapsed: false }] },
+    { ...rules, isMember: (slug) => slug !== B.communicator },
+  ];
+  for (const open of variants) {
+    for (const [from, to] of [
+      [northMember, southMember],
+      [southMember, northMember],
+      [north, southMember],
+      [southMember, north],
+      [bot, southMember],
+    ] as const)
+      expect(canReach(from, to, open)).toEqual({ allowed: true });
+    expect(canReach(southMember, bot, open)).toMatchObject({ allowed: false });
+  }
 });
 
 test("a link and a deliberate None survive reload and an unrelated section rename", async () => {
@@ -179,6 +186,7 @@ test("find and send respect a known thread circle only in enforce mode", async (
   store.sections = { schema: 1, sections };
   store.require("s").agent.sectionId = A.id;
   await store.create(newAgentJson({ slug: south.slug, name: "South Lead", sectionId: B.id }), "");
+  await store.create(newAgentJson({ slug: north.slug, name: "North Lead", sectionId: A.id }), "");
   rt.roles.set(worker.id, { slug: south.slug, role: "worker", ref: "t_aaaaaa" });
   await userTurn(store);
   dropTitleCache();
@@ -198,4 +206,58 @@ test("find and send respect a known thread circle only in enforce mode", async (
   expect(store.sections.sections).toEqual(sections);
   store.require(south.slug).agent.sectionId = "missing";
   expect(await list()).toContain("src:thread:thr_circle");
+});
+
+test("enforce: a None section gets requests, threads and cards across circles (AGT-469)", async () => {
+  const worker = {
+    id: "thr_open",
+    title: "Open example",
+    visibility: "visible",
+    projectId: "proj_personal",
+    updatedAt: Date.now(),
+  };
+  const { rt, store } = await fakeRuntime({
+    list: async () => [worker],
+    get: async () => worker,
+  });
+  store.sections = { schema: 1, sections: [A, { ...B, communicator: null }] };
+  for (const agent of [north, member, { slug: "south-member", sectionId: B.id }])
+    await store.create(
+      newAgentJson({ slug: agent.slug, name: agent.slug, sectionId: agent.sectionId }),
+      "",
+    );
+  store.require("s").agent.sectionId = A.id;
+  rt.roles.set(worker.id, { slug: "south-member", role: "worker", ref: "t_aaaaaa" });
+  await userTurn(store);
+  dropTitleCache();
+  spyOn(rt, "chatSend").mockImplementation(async () => ({}) as never);
+  const logs = spyOn(rt.bb.log, "info");
+  expect(agentCard(rt, "south-member", member.slug)).not.toBeNull();
+  rt.settings = { ...rt.settings, circlesMode: "enforce" };
+  expect(
+    await ask(rt, member.slug, { agent: "south-member", request: "Into open." }, { direct: true }),
+  ).toEqual({ state: "sent" });
+  expect(
+    await ask(
+      rt,
+      "south-member",
+      { agent: member.slug, request: "Out of open." },
+      { direct: true },
+    ),
+  ).toEqual({ state: "sent" });
+  expect(logs.mock.calls.filter(([line]) => /circle check/.test(line))).toHaveLength(0);
+  expect((await find(rt, "s", { kinds: ["thread"] })).map((row) => row.handle)).toContain(
+    "src:thread:thr_open",
+  );
+  expect(await threadSend(rt, "s", { source: "src:thread:thr_open" })).not.toEqual({
+    refused: "This thread belongs to an agent in another circle.",
+  });
+  expect(agentCard(rt, "south-member", member.slug)).not.toBeNull();
+  expect(agentCard(rt, member.slug, "south-member")).not.toBeNull();
+  // The reverse: an agent of the open section reaches a thread of a closed one.
+  rt.roles.set(worker.id, { slug: north.slug, role: "worker", ref: "t_aaaaaa" });
+  store.require("s").agent.sectionId = B.id;
+  expect((await find(rt, "s", { kinds: ["thread"] })).map((row) => row.handle)).toContain(
+    "src:thread:thr_open",
+  );
 });

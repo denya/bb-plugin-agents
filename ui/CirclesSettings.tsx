@@ -141,7 +141,7 @@ function CirclesForm({ sectionId }: { sectionId?: string }) {
                 <option value="" disabled>
                   Choose an agent
                 </option>
-                <option value="__none__">None</option>
+                <option value="__none__">None — open section</option>
                 {choices.map((agent) => (
                   <option key={agent.slug} value={agent.slug}>
                     {agent.name}
@@ -150,17 +150,22 @@ function CirclesForm({ sectionId }: { sectionId?: string }) {
               </select>
             </label>
             {circle.communicator === null ? (
-              <p className="text-xs text-destructive-text">
-                No communicator. This circle is closed to new requests from other circles when
-                enforcement is on.
+              <p className="text-xs text-muted-foreground">
+                No communicator: an ordinary open section. Circle rules do not apply to requests
+                into or out of it.
               </p>
             ) : circle.communicator && !communicatorExists ? (
               <p className="text-xs text-muted-foreground">
-                The configured communicator is unavailable.
+                The configured communicator is unavailable, so this section is open for now.
               </p>
             ) : null}
             <div className="space-y-1">
-              <p className="text-sm">Writes to</p>
+              <p className="text-sm">
+                Writes to
+                {circle.communicator === null ? (
+                  <span className="text-muted-foreground"> (no effect without a communicator)</span>
+                ) : null}
+              </p>
               <div className="flex flex-wrap gap-1.5">
                 {data.sections
                   .filter((target) => target.id !== circle.id)

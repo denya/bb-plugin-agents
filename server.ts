@@ -1591,7 +1591,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     name: "agents_circles_set",
     mutates: true,
     description:
-      "Apply the user's direct request to choose a communicator or change a Writes to link. Use the existing circle and agent names. Explicit null chooses None. Leave every unrelated setting unchanged.",
+      "Apply the user's direct request to choose a communicator or change a Writes to link. Use the existing circle and agent names. Explicit null chooses None (an open section, no circle rules). Leave every unrelated setting unchanged.",
     labels: ["Updating a circle", "Updated a circle"],
     parameters: rpcContract["circles.save"].input,
     run: async (slug, patch) => {

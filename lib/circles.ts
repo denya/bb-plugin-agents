@@ -13,6 +13,12 @@ export type CircleDecision =
   | { allowed: true; unconfigured?: true }
   | { allowed: false; reason: string };
 
+/** AGT-469: the live communicator of a section; none (None, missing, departed) means an open section. */
+function communicatorOf(circle: Section, isMember: Rules["isMember"]): string | undefined {
+  const slug = circle.communicator;
+  return slug && isMember(slug, circle.id) ? slug : undefined;
+}
+
 /** Applies to new requests between agents. Existing returns never go through it. */
 export function canReach(from: Party, to: Party, rules: Rules): CircleDecision {
   if (rules.personalBot && to.slug === rules.personalBot)
@@ -23,27 +29,19 @@ export function canReach(from: Party, to: Party, rules: Rules): CircleDecision {
   if (!target || (!bot && !source)) return { allowed: true, unconfigured: true };
   if (!bot && source?.id === target.id) return { allowed: true };
 
-  const communicator = (circle: Section) => {
-    const slug = circle.communicator;
-    return slug && !rules.isMember(slug, circle.id) ? undefined : slug;
-  };
-  const receiver = communicator(target);
-  const sender = !bot && source ? communicator(source) : undefined;
-  if (receiver === undefined || (!bot && sender === undefined))
-    return { allowed: true, unconfigured: true };
-  if (receiver === null)
-    return { allowed: false, reason: `«${target.name}» is closed to new requests.` };
-  if (bot)
+  // AGT-469: a section without a communicator is an ordinary open section.
+  const receiver = communicatorOf(target, rules.isMember);
+  if (!receiver) return { allowed: true };
+  if (bot || !source)
     return receiver === to.slug
       ? { allowed: true }
       : {
           allowed: false,
           reason: `Ask «${rules.name(receiver)}», the communicator for «${target.name}».`,
         };
-  if (!source) return { allowed: true, unconfigured: true };
-  if (sender === null)
-    return { allowed: false, reason: `«${source.name}» is closed to new requests.` };
-  if (sender && sender !== from.slug)
+  const sender = communicatorOf(source, rules.isMember);
+  if (!sender) return { allowed: true };
+  if (sender !== from.slug)
     return { allowed: false, reason: `Ask your communicator «${rules.name(sender)}» to send it.` };
   if (!source.writesTo) return { allowed: true, unconfigured: true };
   if (!source.writesTo.includes(target.id))
@@ -56,6 +54,13 @@ export function canReach(from: Party, to: Party, rules: Rules): CircleDecision {
       };
 }
 
+const memberOf =
+  (rt: Pick<Runtime, "store">): Rules["isMember"] =>
+  (slug, sectionId) => {
+    const agent = rt.store.get(slug)?.agent;
+    return !!agent && !agent.archivedAt && agent.sectionId === sectionId;
+  };
+
 export function circleDecision(
   rt: Pick<Runtime, "store" | "settings">,
   from: Party,
@@ -65,14 +70,12 @@ export function circleDecision(
     sections: rt.store.sections.sections,
     personalBot: rt.settings.personalBot,
     name: (slug) => rt.store.get(slug)?.agent.name ?? slug,
-    isMember: (slug, sectionId) => {
-      const agent = rt.store.get(slug)?.agent;
-      return !!agent && !agent.archivedAt && agent.sectionId === sectionId;
-    },
+    isMember: memberOf(rt),
   });
 }
 
-/** AGT-246: agent-owned threads only, with both circles known. */
+/** AGT-246: agent-owned threads only, with both circles known. AGT-469: a section
+ *  without a communicator is open, so its threads and its agents cross freely. */
 export function outsideThreadCircle(rt: Runtime, slug: string, threadId: string): boolean {
   const role = rt.roles.get(threadId);
   if (!role) return false;
@@ -81,10 +84,12 @@ export function outsideThreadCircle(rt: Runtime, slug: string, threadId: string)
   if (!target || target.archivedAt || !source || source.sectionId === target.sectionId)
     return false;
   const sections = rt.store.sections.sections;
-  return (
-    sections.some(({ id }) => id === target.sectionId) &&
-    sections.some(({ id }) => id === source.sectionId)
-  );
+  const isMember = memberOf(rt);
+  const closed = (sectionId: string | null | undefined) => {
+    const circle = sections.find(({ id }) => id === sectionId);
+    return !!circle && !!communicatorOf(circle, isMember);
+  };
+  return closed(target.sectionId) && closed(source.sectionId);
 }
 
 export const THREAD_OUTSIDE_CIRCLE = "This thread belongs to an agent in another circle.";
