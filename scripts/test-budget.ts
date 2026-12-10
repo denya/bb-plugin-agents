@@ -71,7 +71,8 @@ import { testPlan } from "./test-area.ts";
 // AGT-479 (D-094): thirteen more: one proof of the user's consent.
 // AGT-492 (D-096): ten cover Edit in the Routines panel (routines.save, the form's
 // diff and checks, a probe routine's approvals kept).
-const TEST_CEILING = 1789;
+// AGT-501 (D-098): four cover the one right-hung header line of a chat message.
+const TEST_CEILING = 1793;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

@@ -3,7 +3,7 @@ import { beforeAll, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { MessageHeaderView, type MessageHeaderProps } from "../ui/MessageHeader.tsx";
+import { type MessageHeaderProps, MessageHeaderView } from "../ui/MessageHeader.tsx";
 
 // The SDK's Icon looks React and the icon up on the host runtime: a bare svg here.
 beforeAll(() => {
@@ -31,9 +31,11 @@ test("1-4: title, run time, arrow, then the time last; no word «Open»", () => 
   const at = (s: string) => h.indexOf(s);
   expect(at("Усыпить")).toBeLessThan(at(">2s<"));
   expect(at(">2s<")).toBeLessThan(at('aria-label="Open thread: X"'));
-  expect(at('aria-label="Open thread: X"')).toBeLessThan(at("tabular-nums\" title="));
+  expect(at('aria-label="Open thread: X"')).toBeLessThan(at('tabular-nums" title='));
   // The time is the row's last element.
-  expect(h).toMatch(/<span class="shrink-0 tabular-nums" title="[^"]+">[^<]+<\/span><\/div><\/div>$/);
+  expect(h).toMatch(
+    /<span class="shrink-0 tabular-nums" title="[^"]+">[^<]+<\/span><\/div><\/div>$/,
+  );
   expect(h).not.toMatch(/>Open</);
   // 2-3: no run time, no thread → no stray separator, an empty slot keeps the time in place.
   const bare = html();
