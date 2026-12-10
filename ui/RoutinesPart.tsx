@@ -524,7 +524,7 @@ export function RoutineRow({ slug, r, zone }: { slug: string; r: View; zone: str
 
 // Inputs: full width, 16 px under a finger so iOS Safari does not zoom.
 const input =
-  "w-full min-w-0 rounded-md border border-border bg-transparent px-2 py-1.5 text-sm text-foreground max-md:pointer-coarse:text-base";
+  "box-border w-full min-w-0 rounded-md border border-border bg-transparent px-2 py-1.5 font-sans text-sm text-foreground max-md:pointer-coarse:text-base";
 const fieldLabel = "block text-xs font-medium text-foreground";
 
 const KIND_WORDS: Record<ClockKind, string> = {
