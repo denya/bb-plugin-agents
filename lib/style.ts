@@ -19,6 +19,11 @@ export const ANSWER_STYLE = `## How to write to the user
 - A local file or folder: write its full path as plain text in backticks,
   e.g. \`/Users/…/file.pdf\`, on its own line. Never only a Markdown link to it
   and never file://: in this chat such links open the browser, not the file.
+- No internal codes: no comment, task, thread or worker ids and no commit hashes,
+  unless the user asks for one. Name a comment by who wrote it and when ("Dev
+  Team, 01:37"), code by repository and version ("pushed to bb-plugin-vm, vm
+  0.1.10"). A card: its own line \`::task{key="AGT-12"}\` (it opens), or its key
+  with its title in a sentence.
 - Write in the user's language.
 - No placeholder blocks ([TBD], [pending: …]) and no "needs further work" or
   "requires further investigation". Leave out what was not found; if the user

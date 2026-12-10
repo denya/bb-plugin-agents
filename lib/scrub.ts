@@ -15,7 +15,37 @@ const INTERNAL: RegExp[] = [
 
 /** Internal ids: nothing the plugin publishes may match it. */
 export const PUBLIC_ID_PATTERN =
-  /t_[a-z0-9]{6}|thr_[a-z0-9]+|att_[a-z0-9]+|ck_[a-z0-9]+|src:|env_|proj_/;
+  /t_[a-z0-9]{6}|thr_[a-z0-9]+|att_[a-z0-9]+|ck_[a-z0-9]+|src:|env_|proj_|\b[0-7][0-9A-HJKMNP-TV-Z]{25}\b/;
+
+/**
+ * AGT-462 (D-085): BB's 26-character ids (card comments, tasks, events). Not inside a
+ * path, URL or longer word, so links and file names keep working.
+ */
+const ULID = /(?<![\w/=.\-:#@])[0-7][0-9A-HJKMNP-TV-Z]{25}(?![\w/=-]|\.\w)/g;
+/** A thread mention (and its message) is removed whole, not left as a dangling `@thread:`. */
+const THREAD_MENTION = /@thread:(?:thr_[a-z0-9]+)?(?:#msg=\d+)?/g;
+
+function dropUlids(text: string): string {
+  if (!/[0-7][0-9A-HJKMNP-TV-Z]{25}/.test(text)) return text;
+  return (
+    text
+      // U+E000 marks where an id was, so the tidy-up touches only those places.
+      .replace(ULID, "\uE000")
+      // Words that only pointed at the id go with it: «на него ссылается X», "referenced by X".
+      .replace(
+        /(?:[ \t]*,)?[ \t]*(?<!\p{L})(?:(?:на[ \t]+(?:него|неё|нее|них)[ \t]+)?ссыла(?:ется|ются|лся|лась|лось)(?:[ \t]+на)?|referenced[ \t]+by|refers?[ \t]+to|see|comment|комментари[йяи]|ref)[ \t]*:?[ \t]*(?=\uE000)/giu,
+        "",
+      )
+      // Brackets that held only ids.
+      .replace(/\([ \t]*(?:\uE000[ \t,;]*)+\)/g, "")
+      // A list separator next to an id.
+      .replace(/[ \t]*[,;][ \t]*\uE000(?=[ \t]*(?:[)\],;.]|$))/gm, "")
+      .replace(/\uE000[ \t]*[,;][ \t]*/g, "")
+      // At the start of a line (or list item): keep the marker and indentation.
+      .replace(/(^|\n)([ \t]*(?:[-*+][ \t]+|\d+[.)][ \t]+)?)\uE000[ \t]*/g, "$1$2")
+      .replace(/[ \t]*\uE000/g, "")
+  );
+}
 
 const NOTE_REF = /\bn_[a-z0-9]{6}\b/g;
 
@@ -24,7 +54,7 @@ export function scrub(
   titleOf: (ref: string) => string | null = () => null,
   isNote: (id: string) => boolean = () => false,
 ): string {
-  let out = text.replace(TASK_REF, (ref) => {
+  let out = dropUlids(text.replace(THREAD_MENTION, "")).replace(TASK_REF, (ref) => {
     const title = titleOf(ref);
     return title ? `«${title}»` : "";
   });
@@ -93,6 +123,17 @@ export function foldLookalikes(text: string): string {
 }
 
 /** Masks token-shaped secrets, keeping a short prefix so the reader knows what it was. */
+/** A `::task{…}` card line as plain text («AGT-12 · title»), for a push or one-line preview. */
+export function plainTaskMentions(text: string): string {
+  return text.replace(/::task\{([^}\n]*)\}/g, (raw, body: string) => {
+    const key = /\bkey=["']([A-Za-z][A-Za-z0-9]*-\d+)["']/.exec(body)?.[1];
+    const title = /\btitle=(?:"([^"\n]*)"|'([^'\n]*)')/.exec(body);
+    if (!key) return raw;
+    const name = (title?.[1] ?? title?.[2] ?? "").trim();
+    return name ? `${key.toUpperCase()} · ${name}` : key.toUpperCase();
+  });
+}
+
 export function maskSecrets(text: string): string {
   let out = text;
   for (const re of SECRET_SHAPES) out = out.replace(re, (m) => `${m.slice(0, 6)}…[hidden]`);

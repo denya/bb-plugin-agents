@@ -5,12 +5,14 @@
  * language only when there is no such text.
  */
 
+import { plainTaskMentions } from "./scrub.ts";
+
 const LIMIT = 180;
 
 /** The first paragraph, cut at a sentence end (or a word) to fit a push body. */
 export function pushBody(text: string): string {
   const para =
-    text
+    plainTaskMentions(text)
       .replace(/\r/g, "")
       .split(/\n\s*\n/)
       .map((p) => p.trim())
