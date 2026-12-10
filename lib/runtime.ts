@@ -3012,6 +3012,7 @@ export class Runtime {
           delete task.reviewInput;
         }
         await this.onWorkerOutcome(slug, task, outcome);
+        await this.stopAfterResult(task, threadId);
       }
     }
     if (
@@ -6581,6 +6582,26 @@ export class Runtime {
     if (turnRequests(rows, turn).length > 0) return;
     this.bb.log.info(`«${task.title}»: a self-wake after the result is stopped`);
     await this.sdk.threads.stop({ threadId }).catch(() => null);
+  }
+
+  /**
+   * AGT-503: finished work whose thread ran a background task is stopped
+   * right after its result, before the provider wakes the model again for
+   * that task (Claude Code did it 544 ms later: 113 k tokens for nothing).
+   * Not while a chain step or the inbox still sends it more.
+   */
+  private async stopAfterResult(task: Task, threadId: string): Promise<void> {
+    if (task.state !== "done" || this.chainNow.has(task) || task.inbox?.length) return;
+    const bg = await this.listEvents(threadId, 0, [...BACKGROUND_EVENT_TYPES], 20_000).catch(
+      () => [],
+    );
+    const ran = bg.some((r) => r.type === "item/backgroundTask/completed" || isBackgroundStart(r));
+    if (!ran) return;
+    this.bb.log.info(`«${task.title}»: stopped after its result (background tasks)`);
+    // A failed stop never holds up the result already told.
+    await Promise.resolve()
+      .then(() => this.sdk.threads.stop({ threadId }))
+      .catch(() => null);
   }
 
   /** The worker took new input (a follow-up or the user's message in its thread). */

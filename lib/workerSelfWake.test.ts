@@ -88,6 +88,13 @@ async function setup() {
     await store.run("s", async () => {});
     await store.run("s", async () => {});
   };
+  const bg = (id: string, what: "started" | "completed") =>
+    rows.push({
+      seq: rows.length + 1,
+      type: what === "started" ? "item/started" : "item/backgroundTask/completed",
+      scope: { kind: "turn", turnId: "t0" },
+      data: { item: { type: "backgroundTask", id } },
+    });
   const started = (id: string) =>
     rows.push({
       seq: rows.length + 1,
@@ -99,7 +106,7 @@ async function setup() {
     rt.store
       .view("s")
       .filter((e): e is TaskEntry => e.kind === "task" && e.event === "result" && e.task === REF);
-  return { rt, task, request, turn, active, results, stops, started };
+  return { rt, task, request, turn, active, results, stops, started, bg };
 }
 
 test("a self-wake after the result is stopped: no new revision, no second result", async () => {
@@ -109,6 +116,8 @@ test("a self-wake after the result is stopped: no new revision, no second result
   await rt.processThread("s", THREAD);
   expect(task.state).toBe("done");
   expect(results()).toHaveLength(1);
+  // A plain result, no background task: the thread is not stopped.
+  expect(stops).toHaveLength(0);
 
   // The provider wakes the thread for its background task: no request.
   // The turn is stopped at once, so it burns no more tokens.
@@ -123,6 +132,17 @@ test("a self-wake after the result is stopped: no new revision, no second result
   expect(task.state).toBe("done");
   expect(task.revision).toBe(1);
   expect(results()).toHaveLength(1);
+
+  // A result after a background task ran: the thread is stopped at once,
+  // before the provider wakes the model again for that task.
+  const c = await setup();
+  c.request();
+  c.bg("bt1", "started");
+  c.bg("bt1", "completed");
+  c.turn("w1", "STATUS: done\nagentbox усыплён.");
+  await c.rt.processThread("s", THREAD);
+  expect(c.task.state).toBe("done");
+  expect(c.stops).toEqual([THREAD]);
 
   // Read in one batch with the result, the self-wake turn is skipped too.
   const b = await setup();
