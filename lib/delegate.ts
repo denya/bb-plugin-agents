@@ -288,7 +288,7 @@ export function answerIsTechnical(
 export function userSourceOfTurn(
   rt: Runtime,
   slug: string,
-): { text: string; ts: string; agent: string } | null {
+): { text: string; ts: string; agent: string; entryId: string } | null {
   const e = turnEntry(rt, slug);
   if (e?.sender.kind !== "agent" || e.sender.returnOf) return null;
   // Security 02.12 (high): a request begun by someone else's text (tainted), or
@@ -321,7 +321,7 @@ export function userSourceOfTurn(
     const u = rt.store.entry(agent, src.entryId);
     if (u?.kind !== "user" || u.ts !== src.ts || u.sender.kind !== "user") continue;
     const full = runText(rt, agent, u as UserEntry, true);
-    if (full === src.text) return { text: src.text, ts: src.ts, agent };
+    if (full === src.text) return { text: src.text, ts: src.ts, agent, entryId: src.entryId };
   }
   return null;
 }

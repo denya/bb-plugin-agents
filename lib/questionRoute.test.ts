@@ -1117,10 +1117,9 @@ describe("D-090: the user's own words answer a question only the user answers", 
     expect(w.pushes).toEqual([]);
   });
 
-  test("4: in a turn begun by other text, userWords pointing at exactly one user message answers; none or two are refused", async () => {
+  test("4: outside the user's turn, userWords pointing at exactly one newer user message answers; none or two are refused", async () => {
     const { w, t, id } = await refused();
-    // The running turn is still the question's return from Builder, and it read other text.
-    markTainted(w.rt, HUB);
+    // The running turn is still the question's return from Builder (clean).
     const short = { id, userWords: "pay it" };
     await expect(answerQuestion(w.rt, HUB, short)).rejects.toThrow("No single message");
     await userSays(w, HUB, "yes, pay the invoice from the shared account");
@@ -1139,7 +1138,38 @@ describe("D-090: the user's own words answer a question only the user answers", 
       "and yes, pay the invoice from the shared account later",
     );
     expect(w.pushes).toEqual([]);
-    forgetTaint();
+  });
+
+  test("Security AGT-471 high (review 2): a turn that read someone else's text cannot point at the user's words", async () => {
+    const { w, t, id } = await refused();
+    await userSays(w, HUB, "yes, pay the invoice from the shared account");
+    markTainted(w.rt, HUB);
+    await expect(
+      answerQuestion(w.rt, HUB, { id, userWords: "yes, pay the invoice from the shared account" }),
+    ).rejects.toThrow("read someone else's text");
+    expect(w.heldOf(HUB)[0]?.state).toBe("open");
+    expect(t.revision).toBe(1);
+    expect(checks.some((c) => c.userWords !== undefined)).toBe(false);
+  });
+
+  test("Security AGT-471 high (review 2): one message of the user answers one question, never a second", async () => {
+    const w = await world();
+    checker(w);
+    const a = await w.work({ asker: HUB, origin: "user" });
+    const b = await w.work({ asker: HUB, origin: "user" });
+    await w.asks(a, MONEY);
+    await w.asks(b, "Pay the 900 EUR invoice from the shared account?");
+    await drainReturns(w.rt);
+    const ida = a.needsYou?.questionId as string;
+    const idb = b.needsYou?.questionId as string;
+    const u = await userSays(w, HUB, "yes, pay the invoice from the shared account");
+    startTurn(w.rt.store.require(HUB).agent.frontDesk, u.id);
+    expect(await answerQuestion(w.rt, HUB, { id: ida })).toEqual({ state: "answered" });
+    await expect(answerQuestion(w.rt, HUB, { id: idb })).rejects.toThrow(
+      "already answered another question",
+    );
+    expect(b.revision).toBe(1);
+    expect(b.state).toBe("needs_you");
   });
 
   test("5: the narrow check says the user's words do not answer it: refused, open, nothing to the user", async () => {

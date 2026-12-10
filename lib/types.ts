@@ -1264,6 +1264,8 @@ export interface HeldQuestion extends QuestionRef {
   from: string;
   at: string;
   state: "open" | "answered" | "passed" | "settled";
+  /** AGT-471: the user's message (entry id) that answered it; it answers no other question. */
+  userEntry?: string;
 }
 
 /** A return the receiver produced and has not yet handed to the asker. */

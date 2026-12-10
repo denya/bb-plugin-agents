@@ -58,7 +58,8 @@ import { testPlan } from "./test-area.ts";
 // one narrow model call, its failure policy, and what still stops (people,
 // payments, publications, deletes).
 // AGT-471 (Security's highs): two more: an older user message, a worker's relayed quote.
-const TEST_CEILING = 1748;
+// AGT-471 (Security's review 2): two more: userWords in a tainted turn, one message for one question.
+const TEST_CEILING = 1750;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

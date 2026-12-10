@@ -200,6 +200,8 @@ export interface UserSaid {
   ts: string;
   /** The agent in whose chat the user wrote it. */
   agent: string;
+  /** That message's entry: one message of the user answers one question. */
+  entryId: string;
 }
 
 const NO_USER_MESSAGE =
@@ -221,6 +223,11 @@ export function userAnswerOf(
 ): UserSaid | null {
   const later = (ts: string) => Date.parse(ts) > Date.parse(after);
   if (userWords?.trim()) {
+    // Security AGT-471 (high, review 2): a turn that read someone else's text cannot point at the user's words.
+    if (isTainted(rt, holder))
+      throw new Error(
+        "This turn read someone else's text, so it cannot point at the user's words. Answer in the turn of the user's own message, or ask the user.",
+      );
     const hit = userMessageWith(rt, holder, userWords, now);
     if (!hit) throw new Error(NO_USER_MESSAGE);
     // Security AGT-471 (high): an older message, about something else, never answers a later question.
@@ -228,12 +235,12 @@ export function userAnswerOf(
       throw new Error(
         "That message of the user is older than this question, so it does not answer it. Ask the user, then answer with their new words.",
       );
-    return { text: hit.user.text, ts: hit.user.ts, agent: holder };
+    return { text: hit.user.text, ts: hit.user.ts, agent: holder, entryId: hit.user.entryId };
   }
   const e = turnEntry(rt, holder);
   if (e && userCommandTurn(rt, holder)) {
     const text = runText(rt, holder, e, true);
-    if (text.trim() && later(e.ts)) return { text, ts: e.ts, agent: holder };
+    if (text.trim() && later(e.ts)) return { text, ts: e.ts, agent: holder, entryId: e.id };
   }
   return relayedUserAnswer(rt, holder, after);
 }
@@ -293,6 +300,13 @@ export async function deliverUserAnswer(
     if (entryId) await rt.store.patch(owner, entryId, { settled: null });
     throw err;
   }
+}
+
+/** Another question this holder held was answered with this very message of the user. */
+function usedUserMessage(rt: Runtime, holder: string, entryId: string, id: string): boolean {
+  return (rt.store.get(holder)?.exchanges.questions ?? []).some(
+    (h) => h.id !== id && h.userEntry === entryId,
+  );
 }
 
 /** The narrow D-090 check: do the user's own words answer this question? Outside the queues. */
@@ -388,6 +402,11 @@ export async function answerQuestion(
     };
   });
   if (!held) throw new Error(`There is no question ${args.id} for you.`);
+  // Security AGT-471 (high, review 2): a message of the user that already answered one question answers no other.
+  if (said && usedUserMessage(rt, holder, said.entryId, held.id))
+    throw new Error(
+      "That message of the user already answered another question. Ask the user about this one, then answer with their new words.",
+    );
   const asked = () => rt.store.get(held.owner)?.tasks.tasks.find((t) => t.ref === held.task);
   const card = await rt.store.run(held.owner, async () =>
     Boolean(asked()?.needsYou?.interactionId),
@@ -576,6 +595,7 @@ export async function answerQuestion(
     if (!h) return;
     // D-090: refused at the top, the question stays open with this holder.
     if ("refused" in outcome && !outcome.up) return;
+    if ("answered" in outcome && byUser && said) h.userEntry = said.entryId;
     h.state =
       "settled" in outcome
         ? "settled"
