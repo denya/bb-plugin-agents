@@ -15,6 +15,7 @@ The version reached v0.9.x through four feature releases under the earlier minor
 
 ## 0.9.14 — 2026-12-10
 
+- A technical step no longer waits for your approval. Only three things still need your own yes: a message, payment or booking that reaches a person, making your private data public, and deleting your data. Commands are checked by the plugin's code and the rest by one short check that looks only for those three; the old word lists are gone. A question about one of the three still comes to you as one card (AGT-270).
 - The chat never shows a worker's commands. Each running work is one line, in the bar above the composer and in the chat: its name, how it is going, how long it has run, and an arrow that opens the worker. The same layout is used on a phone and on a desktop; on a narrow phone the model name gives way first (AGT-438).
 - Two or more running works fold into a stack that shows the newest one, how long it has run and the number of works; a tap expands it. The bar is a shade lighter than the chat, and nothing in it is yellow (AGT-438).
 - The background panel (⋯) no longer shows a worker's last command (AGT-438).
