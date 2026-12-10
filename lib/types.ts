@@ -511,6 +511,8 @@ export interface Task {
   routine?: TaskRoutine;
   /** B-197: started in a routine run's turn; its wakes keep the routine origin. */
   fromRoutine?: true;
+  /** AGT-376 (1): let the browser place go when the running turn ends. */
+  dropBrowserAfterTurn?: true;
   /**
    * Security 0.4.2 (high): how the turn that started this work began, when it was
    * not the user's or an agent's own clean turn (say, thread, routine), and
@@ -1499,4 +1501,10 @@ export interface PendingTell {
   /** The agent (slug) whose turn sent it. */
   from: string;
   at: string;
+  /**
+   * AGT-376 (2): the thread (and revision) the message was written for. A work
+   * that moved to a new thread (successor: another provider or folder) never
+   * gets it there: it is marked not delivered instead.
+   */
+  target?: { threadId: string | null; revision: number };
 }

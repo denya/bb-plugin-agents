@@ -238,6 +238,49 @@ test("the answer revives the same task as rev 2 with the delegate line; a second
   expect(w.sends.length).toBe(1);
 });
 
+// AGT-376 (3b): the user's own answer at the worker limit reaches the worker
+// at once, marked as theirs; another agent's answer there still waits.
+test("AGT-376: at the limit the user's answer is sent at once; an agent's answer waits", async () => {
+  const w = await world();
+  w.rt.settings = { ...w.rt.settings, maxWorkers: 0 };
+  const t = await w.work({ asker: LEAD, origin: "wake" });
+  await w.asks(t, "main or b142?");
+  await drainReturns(w.rt);
+  const user = await w.rt.store.append(LEAD, {
+    kind: "user",
+    text: "b142",
+    clientKey: "vm_ccccccccccccc37b",
+    sender: { kind: "user" },
+    replyTo: null,
+    attachments: [],
+    delivery: "sent",
+    queuedMessageId: null,
+    messageSequence: 2,
+    intentSeq: null,
+    stateRange: null,
+    historyFor: null,
+    tasksHash: null,
+  });
+  if (!user) throw new Error("append failed");
+  startTurn(w.rt.store.require(LEAD).agent.frontDesk, user.id);
+  const id = t.needsYou?.questionId as string;
+  expect(await answerQuestion(w.rt, LEAD, { id, answer: "b142" })).toEqual({ state: "answered" });
+  expect(w.sends.at(-1)?.threadId).toBe(t.threadId as string);
+  expect(w.sends.at(-1)?.text).toContain("Answer from the user:\nb142");
+  expect(t.pendingTell ?? null).toBeNull();
+
+  const w2 = await world();
+  w2.rt.settings = { ...w2.rt.settings, maxWorkers: 0 };
+  const t2 = await w2.work({ asker: LEAD, origin: "wake" });
+  await w2.asks(t2, "main or b142?");
+  await drainReturns(w2.rt);
+  w2.inbox(LEAD);
+  const id2 = t2.needsYou?.questionId as string;
+  await answerQuestion(w2.rt, LEAD, { id: id2, answer: "b142" });
+  expect(w2.sends.filter((x) => x.threadId === t2.threadId)).toHaveLength(0);
+  expect(t2.pendingTell?.text).toContain("b142");
+});
+
 // Agents give each other instructions, approvals and
 // answers; the requester's answer settles the question also when it is not a
 // delegate, and nothing reaches the owner's chat.

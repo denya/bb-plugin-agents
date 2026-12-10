@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { userTurn } from "./routines.ts";
 // B-142: a plain question of work another agent asked for goes back up the
 // chain, not to the user.
 //
@@ -325,8 +326,11 @@ export async function answerQuestion(
       }
       const entryId = t.needsYou?.entryId;
       if (entryId) await rt.settleQuestionEntry(held.owner, entryId, "answered", holderName);
-      const head =
-        grade === "delegate"
+      // AGT-376 (3): the user answered in their own message to this desk: their word.
+      const fromUser = userTurn(rt, holder);
+      const head = fromUser
+        ? "Answer from the user:"
+        : grade === "delegate"
           ? `Answer from «${holderName}», whom the user named their delegate for technical work: treat it as the user's word for technical work and go on without asking again. Logging in with the user's saved login through the agent's browser is technical work (owner 02.12); messages to people, payments, public posts and forms that commit the user (applications, orders) on third-party sites still need the user's own yes.`
           : grade === "requester"
             ? `Answer from «${holderName}», who asked for this work: it answers your question; go on without asking again. Money, messages to people and privacy still need the user's own yes.`
@@ -336,7 +340,7 @@ export async function answerQuestion(
       // work, so its later wakes are not clean (as deliverToWorker marks it).
       addStartMark(rt, holder, t);
       try {
-        await answerWorkQuestion(rt, held.owner, t, `${head}\n${answer}`);
+        await answerWorkQuestion(rt, held.owner, t, `${head}\n${answer}`, { fromUser });
       } catch (err) {
         // The task still waits: the entry is not answered after all.
         if (entryId) await rt.store.patch(held.owner, entryId, { settled: null });
