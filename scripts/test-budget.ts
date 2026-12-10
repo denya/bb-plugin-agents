@@ -43,7 +43,10 @@ import { testPlan } from "./test-area.ts";
 // continuation of older work).
 // AGT-376: four cover the browser kept until the turn ends, a note held for an old
 // thread, and the user's word passing the queue and the worker limit.
-const TEST_CEILING = 1701;
+// AGT-467: nine cover "Move to section" for any thread and the paths that no longer
+// move it back (same-section tell, a matter's use 2, reopen and successor, a new
+// worker or desk thread, the work-thread switch off, the user's place).
+const TEST_CEILING = 1710;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;
