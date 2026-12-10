@@ -18,6 +18,13 @@
 
 import { randomBytes } from "node:crypto";
 import { z } from "zod";
+import {
+  choiceKey,
+  closeEverywhere,
+  deskReaskRefusal,
+  followCopies,
+  rootOfTurn,
+} from "./choiceLife.ts";
 import { tapText } from "./choiceText.ts";
 import { exchangeOfTurn } from "./exchange.ts";
 import { decideCard, deliverUserAnswer, waitsOn } from "./questionRoute.ts";
@@ -63,6 +70,8 @@ export function choiceView(c: Choice): ChoiceView {
     ...(c.typed ? { typed: true as const } : {}),
     ...(c.text ? { text: c.text } : {}),
     ...(c.head ? { head: c.head } : {}),
+    ...(c.laterUntil ? { laterUntil: c.laterUntil } : {}),
+    ...(c.closedBy ? { closedBy: c.closedBy } : {}),
   };
 }
 
@@ -75,7 +84,7 @@ const viewFor = (slug: string, c: Choice): ChoiceView =>
  * agent's chat (AGT-504 4.5) is patched there, in that agent's queue, after
  * this one (the lock rule: no queue inside another).
  */
-async function showView(rt: Runtime, slug: string, c: Choice): Promise<void> {
+export async function showView(rt: Runtime, slug: string, c: Choice): Promise<void> {
   if (!c.entryId) return;
   if (!c.shownIn || c.shownIn === slug) {
     await rt.store.patch(slug, c.entryId, { choice: choiceView(c) });
@@ -183,6 +192,8 @@ export async function postChoice(
     head?: string | undefined;
     /** AGT-504 4.5: the card's entry, already posted in another agent's chat. */
     shownIn?: { slug: string; entryId: string } | undefined;
+    /** AGT-506: the user's message the turn that asks began with (listing only). */
+    root?: Choice["root"] | undefined;
   },
 ): Promise<Choice> {
   const all = list(rt, slug);
@@ -208,7 +219,9 @@ export async function postChoice(
     ...(input.typed ? { typed: true as const } : {}),
     ...(input.head ? { head: input.head.slice(0, 120) } : {}),
     ...(input.shownIn ? { shownIn: input.shownIn.slug } : {}),
+    ...(input.root ? { root: input.root } : {}),
   };
+  c.key = choiceKey(c);
   if (input.shownIn) {
     await showView(rt, slug, c);
   } else if (input.attachTo) {
@@ -231,6 +244,7 @@ export async function postChoice(
   const open = keep.filter((x) => x.state === "open");
   for (const old of open.slice(0, Math.max(0, open.length - CHOICE_OPEN_MAX))) {
     old.state = "closed";
+    old.closedBy = { how: "cap", at: now.toISOString() };
     await showView(rt, slug, old);
   }
   rt.store.require(slug).exchanges.choices = keep;
@@ -267,6 +281,9 @@ export async function askChoiceAnywhere(
   const at = rt.store.get(slug) ? choiceDeskOf(rt, slug) : slug;
   if (at === slug || args.about) return rt.store.run(slug, () => askChoice(rt, slug, args));
   checkChoiceArgs(args);
+  // AGT-506: a question the user closed with ✕ (24 h) or put off is not asked again.
+  const refused = deskReaskRefusal(rt, slug, args.question);
+  if (refused) throw new Error(refused);
   const name = rt.store.get(slug)?.agent.name ?? slug;
   const id = newChoiceId();
   const head = `${name} asks`;
@@ -286,6 +303,8 @@ export async function askChoiceAnywhere(
     typed: true,
     head,
     shownIn: at,
+    key: `c:${id}`,
+    ...(rootOfTurn(rt, slug) ? { root: rootOfTurn(rt, slug) } : {}),
   };
   const entryId = await rt.store.run(at, async () => {
     const added = await rt.store.append(at, {
@@ -336,6 +355,9 @@ export async function askChoice(
 ): Promise<{ id: string; note: string }> {
   checkChoiceArgs(args);
   const labels = choiceLabels(args);
+  // AGT-506: a question the user closed with ✕ (24 h) or put off is not asked again.
+  const refused = deskReaskRefusal(rt, slug, args.question);
+  if (refused) throw new Error(refused);
   let from: Choice["from"] = { kind: "desk" };
   if (args.about) {
     const h = (rt.store.require(slug).exchanges.questions ?? []).find(
@@ -356,6 +378,7 @@ export async function askChoice(
     options: labels.map((label, i) => (i === args.consent ? { label, consent: true } : { label })),
     action: args.action,
     from,
+    root: rootOfTurn(rt, slug),
   });
   if (c.from.kind === "held")
     return {
@@ -369,7 +392,7 @@ export async function askChoice(
 }
 
 /** The task still waits on this question id (AGT-504: a step or an approval at the front desk too). */
-function waitsOnQuestion(task: Task | undefined, questionId: string): task is Task {
+export function waitsOnQuestion(task: Task | undefined, questionId: string): task is Task {
   return (
     !!task &&
     task.state === "needs_you" &&
@@ -446,6 +469,11 @@ export async function tapChoice(
       `choice deliver failed ${slug}/${c.id}: ${err instanceof Error ? err.message : String(err)}`,
     );
   }
+  // AGT-506: a tap on one copy closes the others (the front desk's, the owner's).
+  await closeEverywhere(rt, choiceKey(c), "answered-in-text", {
+    how: "same-question",
+    at: new Date().toISOString(),
+  });
   return { ok: true, state: c.state };
 }
 
@@ -549,7 +577,11 @@ export async function settleChoiceOfEntry(
   const c = (rt.store.get(slug)?.exchanges.choices ?? []).find(
     (x) => x.entryId === entryId && x.state === "open",
   );
-  if (c) await setState(rt, slug, c, how);
+  if (!c) return;
+  c.closedBy = { how: "work", at: new Date().toISOString() };
+  await setState(rt, slug, c, how);
+  // AGT-506: its copies at other agents follow, once this queue is let go.
+  followCopies(rt, c);
 }
 
 /**

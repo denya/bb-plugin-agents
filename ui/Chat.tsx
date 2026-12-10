@@ -122,7 +122,7 @@ import {
 import { needsCardLive, type WaitingItem, waitingKey, withoutHidden } from "../lib/waiting.ts";
 import { Avatar } from "./Avatar.tsx";
 import { BackgroundPanel } from "./BackgroundPanel.tsx";
-import { ChoiceCard } from "./ChoiceCard.tsx";
+import { ChoiceCard, postTap } from "./ChoiceCard.tsx";
 import { Composer, type ModelValue, type ReplyTarget } from "./Composer.tsx";
 import { dayLabel, elapsed, timeLabel } from "./format.ts";
 import {
@@ -1627,7 +1627,8 @@ function WaitingBar({
   items: readonly WaitingItem[];
   onShow: (i: WaitingItem) => void;
   onOpen: (i: WaitingItem) => void;
-  onDismiss: (i: WaitingItem) => void;
+  /** Dismiss; for a choice card (AGT-506) ✕, or «Later» with `later`. */
+  onDismiss: (i: WaitingItem, later?: boolean) => void;
   /** Shows the next waiting card in the chat; returns its place, 1-based, or 0. */
   onNext: () => number;
 }) {
@@ -1691,7 +1692,7 @@ function WaitingBar({
               <span className="min-w-0 flex-1 basis-48">
                 <span className="font-medium">Waiting on you:</span>{" "}
                 {i.type === "choice"
-                  ? `a choice: «${i.title}». Tap an answer on the card.`
+                  ? `a question: «${i.title}». Tap an answer on the card or reply to it.`
                   : i.type === "step"
                     ? `your step for «${i.title}». Show the card and press Done when it is done.`
                     : i.type === "question"
@@ -1714,18 +1715,39 @@ function WaitingBar({
                     Open thread
                   </button>
                 ) : null}
-                <button
-                  type="button"
-                  className={`${btn} ${i.type === "step" || i.type === "choice" ? "hidden" : ""}`}
-                  onClick={() => onDismiss(i)}
-                  title={
-                    i.type === "question" || i.routed
-                      ? "Take the mark off; the work keeps its state"
-                      : "Take the mark off and stop the work waiting on it"
-                  }
-                >
-                  {i.type === "question" || i.routed ? "Dismiss" : "Dismiss and stop"}
-                </button>
+                {i.type === "choice" ? (
+                  <>
+                    <button
+                      type="button"
+                      className={btn}
+                      onClick={() => onDismiss(i, true)}
+                      title="Hide it for 3 hours (at night until 09:00); it comes back with one push"
+                    >
+                      Later
+                    </button>
+                    <button
+                      type="button"
+                      className={btn}
+                      onClick={() => onDismiss(i)}
+                      title="Close it without an answer; the work goes on without it and does not ask again"
+                    >
+                      Don't answer
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    className={`${btn} ${i.type === "step" ? "hidden" : ""}`}
+                    onClick={() => onDismiss(i)}
+                    title={
+                      i.type === "question" || i.routed
+                        ? "Take the mark off; the work keeps its state"
+                        : "Take the mark off and stop the work waiting on it"
+                    }
+                  >
+                    {i.type === "question" || i.routed ? "Dismiss" : "Dismiss and stop"}
+                  </button>
+                )}
               </span>
             </div>
           ))}
@@ -2952,7 +2974,7 @@ export function AgentChat({
   let newestLiveCard: string | null = null;
   for (const e of entries)
     if (e.kind === "task" && e.cardId && cardLive(e, taskByRef.get(e.task))) newestLiveCard = e.id;
-  const dismiss = (i: WaitingItem) => {
+  const dismiss = (i: WaitingItem, later = false) => {
     const key = waitingKey(i);
     const toggle = (on: boolean) =>
       setHiddenWaiting((h) => {
@@ -2962,6 +2984,21 @@ export function AgentChat({
         return next;
       });
     toggle(true);
+    // AGT-506: a choice card's ✕ and «Later» go through the card's own route.
+    if (i.type === "choice") {
+      void postTap(i.owner ?? slug, i.ref.slice("choice:".length), later ? "later" : "dismiss")
+        .then((out) => {
+          if (!out.ok) {
+            toggle(false);
+            if (out.error) say(out.error);
+          }
+        })
+        .catch((err) => {
+          toggle(false);
+          say(errorText(err));
+        });
+      return;
+    }
     void rpc.call("tasks.dismissNeeds", { slug, task: i.ref }).catch((err) => {
       toggle(false);
       say(errorText(err));

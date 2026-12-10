@@ -24,6 +24,13 @@ import {
   chainRelay,
   continueChain,
 } from "./chain.ts";
+import {
+  answerReaskLater,
+  closeOnReply,
+  openCardLines,
+  rootOfEntry,
+  workerAskedDismissed,
+} from "./choiceLife.ts";
 import { closeDeskCards, offerTaskChoice, settleChoiceOfEntry } from "./choices.ts";
 import { outsideCircle } from "./circles.ts";
 import {
@@ -192,6 +199,7 @@ import type {
   AgentFile,
   AttachmentRecord,
   ChatEntry,
+  Choice,
   ModelPick,
   NeedsYou,
   NewEntry,
@@ -270,6 +278,7 @@ export const FRONT_DESK_TOOLS = [
   "agents_request_status",
   "agents_question_answer",
   "agents_choice",
+  "agents_choice_close",
   "agents_routine_save",
   "agents_routines",
   "agents_routine_do",
@@ -1236,6 +1245,8 @@ export class Runtime {
       pickLabel?: string | null;
       /** A wake of work started for another agent's request. */
       exchange?: Task["exchange"] | null;
+      /** AGT-506: the user's message the turn's chain began with (which open cards it sees). */
+      root?: Choice["root"] | null;
       /** A wake of a routine run. */
       routine?: Task["routine"] | null;
       fromRoutine?: boolean;
@@ -1335,6 +1346,8 @@ export class Runtime {
     }
     // B-142: questions of other agents' work this agent holds.
     extra.push(...heldQuestionLines(this, slug));
+    // AGT-506 §3.3: open question cards it may close when the user answered them in words.
+    extra.push(...openCardLines(this, slug, opts.root ?? undefined));
     // Routines: the model turns "tomorrow at 18:30" into a time from this line.
     extra.push(`Now: ${nowLine(Date.now(), this.clockZone())}`);
     // The language the user mostly writes in here; rule 4 answers in it.
@@ -1474,6 +1487,8 @@ export class Runtime {
         ...(input.choice && input.sender.kind === "user" ? { choice: input.choice } : {}),
       });
       const entry = added as UserEntry;
+      // AGT-506: the user's typed reply to a desk card of this chat answers it: the card closes.
+      if (input.sender.kind === "user") await closeOnReply(this, slug, quoted, !!input.choice);
       if (input.sender.kind === "user" && replyToRef) this.cardDecision(slug, entry, replyToRef);
       this.signal(slug, "user");
       const wait = !input.text.trim() && attachments.length ? this.holdFilesMs : this.holdMs;
@@ -1596,6 +1611,7 @@ export class Runtime {
               .filter(Boolean)
               .join("\n\n"),
       pickLabel: entry.pick?.label ?? null,
+      root: rootOfEntry(slug, entry) ?? null,
     });
     // Each merged message keeps its own key in the input, so a reconcile finds it.
     const keyItem = built.items.find((i) => i.text.startsWith("<agents-key>"));
@@ -4091,10 +4107,18 @@ export class Runtime {
             : {}),
         });
         if (qEntry && task.needsYou) task.needsYou.entryId = qEntry.id;
+        // AGT-506: the same question again after the user's ✕ (24 h): no card, no
+        // push; the work hears the fixed note again at once.
+        const reask =
+          !askedOf &&
+          !routedCard &&
+          !viaAgent &&
+          workerAskedDismissed(this, slug, task.ref, task.needsYou?.text ?? "");
         if (askedOf) {
           task.questionsRouted = (task.questionsRouted ?? 0) + 1;
           await sendQuestion(this, slug, task, askedOf);
-        } else if (!card && frontDeskOf(this, slug, task) !== slug)
+        } else if (reask) answerReaskLater(this, slug, task);
+        else if (!card && frontDeskOf(this, slug, task) !== slug)
           // AGT-504 (D-100): no agent may answer it: a card at the front desk, one push there.
           await toFrontDesk(this, slug, task);
         else if (!routedCard) {

@@ -27,6 +27,13 @@ import {
 } from "./lib/bindings.ts";
 import { readCardPreview } from "./lib/cardComment.ts";
 import {
+  choiceCloseParams,
+  closeChoiceByAgent,
+  dismissChoice,
+  laterChoice,
+  sweepChoices,
+} from "./lib/choiceLife.ts";
+import {
   askChoiceAnywhere,
   CHOICE_ID_RE,
   CHOICE_TEXT_MAX,
@@ -1370,6 +1377,16 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     run: (slug, args) => askChoiceAnywhere(rt, slug, args),
   });
   tool({
+    name: "agents_choice_close",
+    mutates: true,
+    outsideQueue: true,
+    description:
+      "Close a question card listed under «Open question cards» when the user already answered it in words in a chat, or it no longer matters (AGT-506). It delivers nothing and approves nothing: the card only shows it was answered in the chat. A card of work that still waits on its question is refused; answer that work with agents_question_answer or agents_task_tell, and its card closes by itself.",
+    labels: ["Closing a question card", "Closed a question card"],
+    parameters: choiceCloseParams,
+    run: (slug, args) => closeChoiceByAgent(rt, slug, args),
+  });
+  tool({
     name: "agents_route_forget",
     mutates: true,
     description:
@@ -2711,6 +2728,13 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       choiceId: z.string().regex(CHOICE_ID_RE),
       text: z.string().trim().min(1).max(CHOICE_TEXT_MAX),
     }),
+    // AGT-506: ✕ (the work is told it goes on without an answer) and «Later»
+    // (hidden for 3 h, back with one push) go the same way.
+    z.object({
+      slug: z.string().min(1).max(80),
+      choiceId: z.string().regex(CHOICE_ID_RE),
+      act: z.enum(["dismiss", "later"]),
+    }),
   ]);
   bb.http.route(
     "POST",
@@ -2723,12 +2747,12 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       if (!body.success || !store.get(body.data.slug))
         return Response.json({ ok: false, error: "Bad request" }, { status: 400 });
       const d = body.data;
-      const out = await tapChoice(
-        rt,
-        d.slug,
-        d.choiceId,
-        "text" in d ? { text: d.text } : d.option,
-      );
+      const out =
+        "act" in d
+          ? d.act === "dismiss"
+            ? await dismissChoice(rt, d.slug, d.choiceId)
+            : await laterChoice(rt, d.slug, d.choiceId)
+          : await tapChoice(rt, d.slug, d.choiceId, "text" in d ? { text: d.text } : d.option);
       return Response.json(out, { status: out.ok ? 200 : out.status });
     },
     { auth: "local" },
@@ -2906,6 +2930,8 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     // Health and pending notes on every tick (no-op while off).
     await hindsight.health();
     await rt.memory?.flush().catch(() => undefined);
+    // AGT-506: question cards heal (copies closed elsewhere, history) and put-off ones come back.
+    await sweepChoices(rt).catch((err) => bb.log.warn(`choice sweep: ${errMessage(err)}`));
     for (const slug of store.slugs()) {
       if (openTaskCount(rt, slug) === 0 && store.require(slug).agent.frontDesk.threadId === null)
         continue;

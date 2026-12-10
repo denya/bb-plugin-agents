@@ -33,6 +33,8 @@ export interface WaitingItem {
   routed: boolean;
   /** What is asked (the approval's command, the question), cut to one line. */
   text: string;
+  /** AGT-506: a choice card whose record another agent keeps (AGT-504 4.5): ✕ and Later go there. */
+  owner?: string;
 }
 
 const TEXT_MAX = 140;
@@ -84,6 +86,8 @@ export function waitingOnUser(
   const listed = new Set(out.map((i) => i.entryId).filter(Boolean));
   for (const e of entries) {
     if ((e.kind !== "agent" && e.kind !== "task") || e.choice?.state !== "open") continue;
+    // AGT-506: put off by the user («Later») until then.
+    if (e.choice.laterUntil && Date.parse(e.choice.laterUntil) > Date.now()) continue;
     if (listed.has(e.id)) continue;
     listed.add(e.id);
     out.push({
@@ -94,6 +98,7 @@ export function waitingOnUser(
       threadId: null,
       routed: false,
       text: oneLine(e.choice.question),
+      ...(e.choice.owner ? { owner: e.choice.owner } : {}),
     });
   }
   return out;

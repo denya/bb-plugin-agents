@@ -1411,7 +1411,7 @@ export interface Choice {
     | { kind: "held"; held: string; owner: string; task: string };
   /** The chat entry that shows the card. */
   entryId: string;
-  state: "open" | "chosen" | "answered-in-text" | "closed";
+  state: "open" | "chosen" | "answered-in-text" | "dismissed" | "closed";
   chosen?: { option: number; at: string; entryId?: string };
   /** AGT-504: the card takes a typed answer in its field (a worker's question or step). */
   typed?: true;
@@ -1423,6 +1423,25 @@ export interface Choice {
   head?: string;
   /** The one turn (agent:turn entry) whose rights-widening step this consent approved (single use). */
   usedFor?: string;
+  /**
+   * AGT-506 (D-101): the question this card shows. Cards with one key are one
+   * question and close together. Absent on old records: see choiceKey.
+   */
+  key?: string;
+  /** AGT-506: the user's message that began the chain of the turn that posted it (listing only). */
+  root?: { agent: string; entryId: string };
+  /** AGT-506: put off by the user («Later»): open, hidden until then. */
+  laterUntil?: string;
+  /** AGT-506: why the card is no longer open (not set for a tap). */
+  closedBy?: ChoiceClosedBy;
+}
+
+/** AGT-506: how a card stopped being open, other than by a tap on it. */
+export interface ChoiceClosedBy {
+  how: "reply" | "agent" | "work" | "same-question" | "dismiss" | "cap";
+  /** The agent that closed it (how: "agent") or in whose chat it was answered. */
+  by?: string;
+  at: string;
 }
 
 /** What a chat entry carries to draw a choice card (kept in step with the record by patches). */
@@ -1441,6 +1460,10 @@ export interface ChoiceView {
   text?: string;
   /** AGT-504: whose work or question it is, shown in the card's header («Dev Team · AGT-504»). */
   head?: string;
+  /** AGT-506: put off until then (the card folds to one line). */
+  laterUntil?: string;
+  /** AGT-506: why it closed. */
+  closedBy?: ChoiceClosedBy;
 }
 
 // ----- routines --------------------------------------

@@ -97,7 +97,8 @@ ${fence(cut(input.identity, LIMITS.identity))}
    the user one short question when you cannot tell which work they mean.
    When you need the user's answer, choice or yes, call agents_choice (one
    question per call; for an outside action, a consent option and the exact
-   action) and end your turn: they tap a button instead of typing.
+   action) and end your turn: they tap a button instead of typing. A card
+   the user answered in words: close it with agents_choice_close.
 3. One message with several independent requests means several tasks.
    Messages sent in a row are one request.
 4. Reply in the "Chat language" line's language, in one to three lines.
