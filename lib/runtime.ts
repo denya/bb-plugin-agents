@@ -650,6 +650,9 @@ export class Runtime {
   private trailingInteractionCheck = new Set<string>();
   /** Throttle for interaction checks per worker thread (tests shorten it). */
   interactionCheckMs = 1500;
+  /** AGT-503: how often and how many times a self-wake is looked for before it is stopped. */
+  selfWakeRetryMs = 1000;
+  selfWakeChecks = 5;
   /**
    * How long the user's message waits for the next one before the front desk
    * gets them, as one turn: screenshots and "add them" are one request
@@ -6035,7 +6038,10 @@ export class Runtime {
         // AGT-503: the provider wakes a finished worker on its own (a
         // background task it started has ended). Only new input reopens it.
         const asked = await this.answeredInThread(thread.id, task.eventCursor).catch(() => false);
-        if (!asked) return;
+        if (!asked) {
+          this.queue(info.slug, () => this.stopSelfWake(info.slug, task, thread.id));
+          return;
+        }
         await this.startNewRevision(info.slug, task);
       } else if (
         task.state === "review" ||
@@ -6553,6 +6559,28 @@ export class Runtime {
       await this.store.patch(slug, e.id, { cardOutcome: outcome }, `${e.id}:card-${outcome}`);
       this.signal(slug, "task");
     }
+  }
+
+  /**
+   * AGT-503: a finished worker's turn that nobody asked for (the provider woke
+   * the thread when a background task ended) is stopped at once, so it burns
+   * no more tokens. Stopped only when the running turn is seen with no request
+   * before it; until its turn/started is listed, checked again a few times.
+   */
+  async stopSelfWake(slug: string, task: Task, threadId: string, attempt = 0): Promise<void> {
+    if (task.state !== "done" || task.threadId !== threadId) return;
+    const rows = await this.readRows(threadId, task.eventCursor).catch(() => null);
+    const turn = rows ? runningTurn(rows) : null;
+    if (!rows || !turn) {
+      if (attempt < this.selfWakeChecks)
+        this.timers.after(this.selfWakeRetryMs, () =>
+          this.queue(slug, () => this.stopSelfWake(slug, task, threadId, attempt + 1)),
+        );
+      return;
+    }
+    if (turnRequests(rows, turn).length > 0) return;
+    this.bb.log.info(`«${task.title}»: a self-wake after the result is stopped`);
+    await this.sdk.threads.stop({ threadId }).catch(() => null);
   }
 
   /** The worker took new input (a follow-up or the user's message in its thread). */

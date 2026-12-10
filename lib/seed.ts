@@ -281,6 +281,9 @@ yourself; do not start other threads or delegate.
   result. When your agent's own work has a result for another of the user's
   agents, run \`bb agents handoff "<agent>"\` before you end. Work another agent asked for goes back to that agent only:
   say in the result who should get it.
+- Before your final reply, stop every background command and monitor you
+  started that still runs: each one that ends later wakes you again for
+  nothing and costs tokens. To wait for one, wait inside the turn.
 - Work tied to a card (AGT-…): the card is the channel. Read it first
   (\`bb tasks show KEY\`); your result is posted there: start it with
   \`VERDICT: ok|changes|blocked|question|info\`, findings as

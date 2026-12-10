@@ -21,7 +21,12 @@ const THREAD = `thr_${REF}`;
 
 async function setup() {
   const rows: Row[] = [];
+  const stops: string[] = [];
   const { rt, store } = await fakeRuntime({
+    stop: async (a: Record<string, unknown>) => {
+      stops.push(String(a.threadId));
+      return {};
+    },
     get: async (a: Record<string, unknown>) => ({
       id: a.threadId,
       environmentId: null,
@@ -81,16 +86,24 @@ async function setup() {
   const active = async () => {
     rt.onThreadActive({ id: THREAD } as ThreadDto);
     await store.run("s", async () => {});
+    await store.run("s", async () => {});
   };
+  const started = (id: string) =>
+    rows.push({
+      seq: rows.length + 1,
+      type: "turn/started",
+      scope: { kind: "turn", turnId: id },
+      data: {},
+    });
   const results = () =>
     rt.store
       .view("s")
       .filter((e): e is TaskEntry => e.kind === "task" && e.event === "result" && e.task === REF);
-  return { rt, task, request, turn, active, results };
+  return { rt, task, request, turn, active, results, stops, started };
 }
 
-test("a self-wake after the result: no new revision, no second result", async () => {
-  const { rt, task, request, turn, active, results } = await setup();
+test("a self-wake after the result is stopped: no new revision, no second result", async () => {
+  const { rt, task, request, turn, active, results, stops, started } = await setup();
   request();
   turn("t1", "STATUS: done\nagentbox усыплён.");
   await rt.processThread("s", THREAD);
@@ -98,10 +111,14 @@ test("a self-wake after the result: no new revision, no second result", async ()
   expect(results()).toHaveLength(1);
 
   // The provider wakes the thread for its background task: no request.
+  // The turn is stopped at once, so it burns no more tokens.
+  started("t2");
   await active();
+  expect(stops).toEqual([THREAD]);
   expect(task.state).toBe("done");
   expect(task.revision).toBe(1);
-  turn("t2", "STATUS: done\nagentbox усыплён, проверено.");
+  // A wake whose turn the stop missed still adds no second result.
+  turn("t3", "STATUS: done\nagentbox усыплён, проверено.");
   await rt.processThread("s", THREAD);
   expect(task.state).toBe("done");
   expect(task.revision).toBe(1);
@@ -122,7 +139,7 @@ test("a self-wake after the result: no new revision, no second result", async ()
 });
 
 test("a real follow-up reopens the work; a wake after a turn without STATUS posts the result", async () => {
-  const { rt, task, request, turn, active, results } = await setup();
+  const { rt, task, request, turn, active, results, stops } = await setup();
   request();
   turn("t1", "STATUS: done\nagentbox усыплён.");
   await rt.processThread("s", THREAD);
@@ -130,6 +147,7 @@ test("a real follow-up reopens the work; a wake after a turn without STATUS post
 
   request();
   await active();
+  expect(stops).toHaveLength(0);
   expect(task.state).toBe("running");
   expect(task.revision).toBe(2);
   turn("t2", "STATUS: done\nagentbox снова запущен.");
