@@ -184,6 +184,20 @@ test("two questions before the wake goes: one wake carries both", async () => {
   expect(sends[0]).toContain("Bank B: какой месяц?");
 });
 
+/** AGT-460: a question of work begun in another thread or a tainted turn is a card, not a wake */
+async function agt460MarkedQuestion() {
+  for (const mark of [{ startOrigin: "thread" }, { startTainted: true }] as const) {
+    const { rt, sends, pushes, task, ask, questionCards } = await setup();
+    const t = task("t_qqqq60", mark as Partial<Task>);
+    rt.store.require("s").tasks.tasks = [t];
+    await ask(t, "Какой период?");
+    expect(t.needsYou?.viaAgent).toBeUndefined();
+    expect(sends).toHaveLength(0);
+    expect(pushes).toEqual(["Какой период?"]);
+    expect(questionCards()).toHaveLength(1);
+  }
+}
+
 test("routine, routed and browser questions keep the old path", async () => {
   const { rt, sends, pushes, task, ask } = await setup();
   const r = task("t_qqqqq6", {
@@ -198,6 +212,7 @@ test("routine, routed and browser questions keep the old path", async () => {
   expect(
     waitingOnUser([r], rt.store.view("s"), { cursor: agent.readCursor, ahead: [] }),
   ).toHaveLength(1);
+  await agt460MarkedQuestion();
 });
 
 test("no front desk: the worker's question is shown as before", async () => {

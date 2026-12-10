@@ -1037,6 +1037,30 @@ describe("AGT-449: an agent rewrites its own routine on the user's word", () => 
     expect(twice).toMatchObject({ state: "proposed" });
   });
 
+  /** AGT-460 (Security, medium): a wake of work begun in another thread or a tainted turn goes to a card */
+  async function agt460WakeOfMarkedWork() {
+    for (const mark of [{ startOrigin: "thread" }, { startTainted: true }] as const) {
+      const f = await owned();
+      Object.assign(f.rt.store.require("s").tasks.tasks[0] as Task, mark);
+      f.r.paused = "failures";
+      const out = await saveRoutine(f.rt, "s", { id: f.r.id, brief: NEW_BRIEF }, NOW);
+      expect(out).toMatchObject({ state: "proposed" });
+      const words = await saveRoutine(
+        f.rt,
+        "s",
+        { id: f.r.id, brief: NEW_BRIEF, userWords: "перепиши текст рутины Почта" },
+        NOW,
+      );
+      expect(words).toMatchObject({ state: "proposed" });
+      const live = f.rt.store.require("s").routines.routines[0] as Routine;
+      expect(live.action.brief).toBe(weekly.brief);
+      await expect(routineDo(f.rt, "s", { id: f.r.id, action: "resume" }, NOW)).rejects.toThrow(
+        /Only the user/,
+      );
+      expect(live.paused).toBe("failures");
+    }
+  }
+
   test("negatives: an old message, a tainted turn, a routine's wake, the send list, a new routine", async () => {
     const old = await owned();
     const late = Date.parse(old.asked.ts) + 25 * 60 * MINUTE;
@@ -1063,6 +1087,7 @@ describe("AGT-449: an agent rewrites its own routine on the user's word", () => 
       /Only the user/,
     );
     expect(w.rt.store.require("s").routines.routines).toHaveLength(1);
+    await agt460WakeOfMarkedWork();
   });
 
   test("a patch in the user's turn keeps an interval's next run; null clears the model", async () => {

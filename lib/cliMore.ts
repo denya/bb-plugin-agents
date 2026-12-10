@@ -14,6 +14,7 @@ import { skillsText } from "./agentSkills.ts";
 import { mayCopy } from "./artifacts.ts";
 import { askText, isTainted, readOthersInTurn } from "./ask.ts";
 import { listForAgent, setProject, setThread, setTrusted } from "./bindings.ts";
+import { BRIEF_FILE_MAX_BYTES, readCliFile, SPEC_FILE_MAX_BYTES } from "./briefFile.ts";
 import { commentOnCard } from "./cardComment.ts";
 import { deleteAgents, listDeleted, restoreAgent } from "./deepArchive.ts";
 import { superDelegatesOf, superOver } from "./delegate.ts";
@@ -392,6 +393,9 @@ export function userApprovedChange(
  * instruction (start, tell or follow-up), at most ROUTINE_EDIT_WINDOW old;
  * otherwise the D-039 proofs (turn, --user-words, relay). Never on the
  * thread alone (no selfOk): a routine run or a probe never rewrites a brief.
+ * AGT-460 (Security, medium): once the work's latest instruction is not the
+ * user's own message (the agent told it from a wake), the message that started
+ * it proves nothing: only --user-words or a relay pass, as in a wake.
  */
 export function routineUpdateApproval(
   rt: Runtime,
@@ -424,7 +428,13 @@ export function routineUpdateApproval(
         user: { text: e.text.slice(0, 300), ts: e.ts, entryId: e.id },
       };
   }
-  return userApprovedChange(rt, id, target, words, now);
+  const approval = userApprovedChange(rt, id, target, words, now);
+  if (approval?.path !== "turn") return approval;
+  const me = threadAgent(rt, id).agent;
+  const work = me ? rt.store.get(me)?.tasks.tasks.find((t) => t.threadId === id) : undefined;
+  if (!work) return approval;
+  const latest = workInstructionTurn(work);
+  return own(latest && me ? rt.store.entry(me, latest) : undefined) ? approval : null;
 }
 
 export function refuseFromPluginThread(
@@ -508,22 +518,19 @@ const out = (asJson: boolean | undefined, value: unknown, text: string) => ({
 });
 const day = (iso: string) => iso.slice(0, 10);
 
-async function readSpecs(o: { file?: string | undefined; spec?: string | undefined }) {
+async function readSpecs(
+  rt: Runtime,
+  threadId: string | undefined,
+  o: { file?: string | undefined; spec?: string | undefined },
+) {
   if (!!o.file === !!o.spec)
     throw new PluginCliError("Give the routines as --file <path> or --spec '<json>'.", {
       code: "usage",
     });
-  // The plugin server reads the file, from its own folder: a relative path would miss.
-  if (o.file && !isAbsolute(o.file))
-    throw new PluginCliError(`Give the file as an absolute path: ${o.file}`, { code: "usage" });
-  let text: string;
-  try {
-    text = o.file ? await readFile(o.file, "utf8") : (o.spec as string);
-  } catch (err) {
-    throw new PluginCliError(`Cannot read ${o.file}: ${(err as Error).message}`, {
-      code: "file_unreadable",
-    });
-  }
+  // AGT-459: the same guard as --brief-file (folders, regular file, size cap).
+  const text = o.file
+    ? await readCliFile(rt, threadId, o.file, SPEC_FILE_MAX_BYTES)
+    : (o.spec as string);
   try {
     return importItems(text);
   } catch (err) {
@@ -1385,7 +1392,12 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
         // B-199 (Security's audit H6): not from the plugin's own threads.
         const slug = needAgent(positionals.slug);
         await refuseFromAgentWork(rt, ctx.threadId, "Routines", slug, options["user-words"]);
-        const rows = await importRoutines(rt, await readSpecs(options), needAgent, slug);
+        const rows = await importRoutines(
+          rt,
+          await readSpecs(rt, ctx.threadId, options),
+          needAgent,
+          slug,
+        );
         return importOut(options.json, rows);
       },
     }),
@@ -1442,18 +1454,11 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
         if (options.brief !== undefined && options["brief-file"])
           throw usage("Give the brief as --brief or --brief-file, not both.");
         const file = options["brief-file"];
-        // The plugin server reads the file, from its own folder: a relative path would miss.
-        if (file !== undefined && !isAbsolute(file))
-          throw usage(`Give the brief file as an absolute path: ${file}`);
-        let brief = options.brief;
-        if (file !== undefined)
-          try {
-            brief = await readFile(file, "utf8");
-          } catch (err) {
-            throw new PluginCliError(`Cannot read ${file}: ${(err as Error).message}`, {
-              code: "file_unreadable",
-            });
-          }
+        // AGT-459: from an agent's thread only its own folders; a regular file, at most 16 KB.
+        const brief =
+          file !== undefined
+            ? await readCliFile(rt, ctx.threadId, file, BRIEF_FILE_MAX_BYTES)
+            : options.brief;
         if (options.wake && options["no-wake"]) throw usage("--wake or --no-wake, not both.");
         if (options.computer && options["no-computer"])
           throw usage("--computer or --no-computer, not both.");
@@ -1485,17 +1490,25 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
         const args = checked.data as unknown as Parameters<typeof updateRoutine>[3];
         let r: Awaited<ReturnType<typeof updateRoutine>>;
         try {
-          r = await updateRoutine(rt, slug, positionals.routine, args, {
-            via:
-              approval && approval.path !== "self"
-                ? approval.path === "turn"
-                  ? "user-turn"
-                  : approval.path === "words"
-                    ? "user-words"
-                    : "relay"
-                : "cli",
-            user: approval?.user ? { text: approval.user.text, ts: approval.user.ts } : null,
-          });
+          r = await updateRoutine(
+            rt,
+            slug,
+            positionals.routine,
+            args,
+            {
+              via:
+                approval && approval.path !== "self"
+                  ? approval.path === "turn"
+                    ? "user-turn"
+                    : approval.path === "words"
+                      ? "user-words"
+                      : "relay"
+                  : "cli",
+              user: approval?.user ? { text: approval.user.text, ts: approval.user.ts } : null,
+            },
+            undefined,
+            !(ctx.threadId && pluginThread(rt, ctx.threadId)),
+          );
         } catch (err) {
           throw new PluginCliError((err as Error).message, { code: "usage" });
         }
@@ -1545,7 +1558,7 @@ export function moreCommands(rt: Runtime, needAgent: (slug: string) => string) {
         await refuseFromAgentWork(rt, ctx.threadId, "Routines");
         const rows = await importRoutines(
           rt,
-          await readSpecs({ file: positionals.file }),
+          await readSpecs(rt, ctx.threadId, { file: positionals.file }),
           needAgent,
           null,
         );

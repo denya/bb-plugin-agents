@@ -5,7 +5,7 @@ import type { MessageDispatchHookContext } from "@get-bb/plugin-sdk";
 import { MAX_KEPT_BYTES, mayCopy } from "./artifacts.ts";
 import { isTainted } from "./ask.ts";
 import { circleDecision } from "./circles.ts";
-import { cardOfTask, turnEntry } from "./exchange.ts";
+import { cardOfTask, turnEntry, userCommandTurn } from "./exchange.ts";
 import { sha256 } from "./ids.ts";
 import { isSandbox, type Runtime } from "./runtime.ts";
 import { correlationKeysOf } from "./stateblock.ts";
@@ -135,6 +135,10 @@ export async function proposeOwnerContinuation(
       throw new Error(
         "This turn read another thread or session; propose this on the user's own message.",
       );
+    // AGT-444 (C, audit of 10.12): only a turn that answers the user's own message;
+    // a wake (a worker's result, an incoming ask) proposes nothing.
+    if (!userCommandTurn(rt, slug))
+      throw new Error("Propose a continuation only on the user's own message in this chat.");
     const task = rt.store.task(input.agent, input.ref);
     const target = rt.store.get(input.agent)?.agent;
     const origin = rt.store.require(slug).agent;

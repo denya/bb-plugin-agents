@@ -73,6 +73,7 @@ const routineView = z.object({
   approved: z.boolean(),
   brief: z.string().max(4000),
   probe: z.string().max(400).nullable(),
+  caseThreads: z.boolean(),
   /** AGT-360: the probe block, from probes.json only. */
   probeInfo: json<ProbeView>().nullable().optional(),
 });

@@ -24,7 +24,11 @@ import { testPlan } from "./test-area.ts";
 // layout at every width) and the beta-vs-main release check.
 // One more: a beta that would drop an installed change is refused (AGT-438).
 // AGT-458: five cover the gate's security step and the public-repo audit attestation.
-const TEST_CEILING = 1659;
+// AGT-459: one covers the --brief-file folder, type and size guard; AGT-460 one
+// covers a blocked or outside-changed routine, which only the user unblocks;
+// AGT-461 one keeps the denylist secret out of every step that installs packages;
+// AGT-446 one keeps cross-spawn at 7.1.2 or later in the lockfile.
+const TEST_CEILING = 1663;
 const MAX_RUN_SECONDS = 20;
 const MAX_SUITE_SECONDS = 2;
 const MAX_TEST_SECONDS = 1;

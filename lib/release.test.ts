@@ -358,3 +358,36 @@ test("D-001: the owner's identity (by hash) and dotless placeholders pass; other
   expect(identityAllowed(`A <${["someone", "gmail.com"].join("@")}>`)).toBe(false);
   expect(identityAllowed("A")).toBe(false);
 });
+
+// AGT-461 (Security, medium): the private denylist secret never reaches a step that
+// runs installed packages, never enters GITHUB_ENV, and external Actions are pinned.
+test("AGT-461: privacy.yml keeps the denylist secret to its own step before any install", () => {
+  const yml = readFileSync(
+    join(import.meta.dir, "..", ".github", "workflows", "privacy.yml"),
+    "utf8",
+  );
+  const steps = yml.split(/\n {6}- /).slice(1);
+  const uses = [...yml.matchAll(/uses:\s*(\S+)/g)].map((m) => m[1] as string);
+  expect(uses.length).toBeGreaterThan(0);
+  for (const u of uses) expect(u).toMatch(/^[\w.-]+\/[\w.-]+@[0-9a-f]{40}$/);
+  expect(yml).not.toContain("GITHUB_ENV");
+  const secret = steps.findIndex((s) => s.includes("secrets.PRIVATE_DENYLIST"));
+  const install = steps.findIndex((s) => /bun install|npm install/.test(s));
+  expect(secret).toBeGreaterThan(-1);
+  expect(steps.filter((s) => /(?<!BB_AGENTS_)PRIVATE_DENYLIST/.test(s)).length).toBe(1);
+  expect(secret).toBeLessThan(install);
+  expect(steps[secret]).toMatch(/trap 'rm -f "\$list"' EXIT/);
+  expect(steps[secret]).not.toMatch(/install|bun run|ci-local/);
+});
+
+// AGT-446 (Security, low): cross-spawn below 7.1.2 (via the plugin SDK) carries three
+// advisories; the override keeps the lockfile on the fixed version.
+test("AGT-446: the lockfile resolves cross-spawn to 7.1.2 or later", () => {
+  const lock = readFileSync(join(import.meta.dir, "..", "bun.lock"), "utf8");
+  const got = [...lock.matchAll(/"cross-spawn@(\d+)\.(\d+)\.(\d+)"/g)].map((m) =>
+    m.slice(1, 4).map(Number),
+  );
+  expect(got.length).toBeGreaterThan(0);
+  for (const [a = 0, b = 0, c = 0] of got)
+    expect(a * 1e6 + b * 1e3 + c).toBeGreaterThanOrEqual(7_001_002);
+});

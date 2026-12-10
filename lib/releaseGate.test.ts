@@ -3,7 +3,14 @@
 // are stubs on PATH.
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -59,13 +66,15 @@ function sandbox(auditExit = 0, ghBody = "exit 0") {
 
 test("the security step passes a clean history with fixtures and waives only listed advisories", () => {
   const s = sandbox();
+  // The repository's list is empty since AGT-446; a fixture waiver shows the plumbing.
+  appendFileSync(join(s.repo, ".audit-waivers"), "GHSA-aaaa-bbbb-cccc AGT-123 fixture\n");
   s.commit("a.ts", 'const k = { clientKey: "ck_a1b2c3d4e5f6a7b8" }; // AGT-123\n');
   const r = s.sh("scripts/security-scan.sh");
   expect(r.stderr).toBe("");
   expect(r.status).toBe(0);
   const args = s.auditArgs().split("\n");
   expect(args).toContain("--audit-level=high");
-  expect(args.filter((a) => a.startsWith("--ignore=GHSA-")).length).toBe(3);
+  expect(args.filter((a) => a.startsWith("--ignore="))).toEqual(["--ignore=GHSA-aaaa-bbbb-cccc"]);
 });
 
 test("the security step fails on a committed secret, a failed audit or a missing gitleaks", () => {

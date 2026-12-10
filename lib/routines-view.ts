@@ -260,6 +260,8 @@ export interface RoutineView {
   brief: string;
   /** Its probe in one line (chats checked without a model, probe runs in 24 h); null without one. */
   probe: string | null;
+  /** AGT-445: each probe event may open a visible BB case thread. */
+  caseThreads: boolean;
   /** AGT-360: the probe block (sources, state, last activity, gap), from probes.json only. */
   probeInfo?: ProbeView | null;
 }
@@ -383,6 +385,7 @@ export async function routinesView(
         approved: !unapproved(r),
         brief: r.action.brief.slice(0, 4000),
         probe: probeLine(rt, slug, r.id, now),
+        caseThreads: !!r.action.caseThreads,
         probeInfo: probeView(rt, slug, r.id, now),
       };
     }),
