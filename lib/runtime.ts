@@ -64,6 +64,7 @@ import { settleEdits } from "./foreignEdit.ts";
 import { handedOffLines } from "./handedOff.ts";
 import { planHandoff } from "./handoffPlan.ts";
 import { lastStep, type StepRow, stepLines } from "./handover.ts";
+import { type Home, homeForTask, homeMode } from "./home.ts";
 import { whoLine } from "./identity.ts";
 import { chatNum, newAttachmentHandle, newTicket, wakeRefOf } from "./ids.ts";
 import { chatLabels, conversationLanguage, expectedLanguage, wrongScript } from "./language.ts";
@@ -5443,11 +5444,17 @@ export class Runtime {
   ): Promise<WorkerPlan | string> {
     await this.ensureContext();
     const h = task.handover;
+    // AGT-468: scratch and read work of an agent with a home folder runs there;
+    // a handover from a thread elsewhere (an older personal-workspace worker)
+    // does not keep it out.
+    const home = override.environment ? null : await homeForTask(this, slug, task);
+    const keptEnv = h?.environmentId && h.projectId ? h.environmentId : null;
+    const keepOld = !!keptEnv && !(home && !(await this.environmentIn(keptEnv, home.path)));
     const kept =
-      h?.environmentId && h.projectId
+      keepOld && h?.projectId && keptEnv
         ? {
             projectId: h.projectId,
-            environment: { type: "reuse" as const, environmentId: h.environmentId },
+            environment: { type: "reuse" as const, environmentId: keptEnv },
           }
         : null;
     // B-214 backstop (0.3.2): routine lineage gets code work or a code-capable
@@ -5469,13 +5476,19 @@ export class Runtime {
         (kept && !(await this.projectInFolders(kept.projectId, null, folders))))
     )
       return ROUTINE_CODE_BAN;
-    const where = override.environment ?? kept ?? (await this.planWhere(task.where));
+    const where = override.environment ?? kept ?? (await this.planWhere(task.where, home));
     if (typeof where === "string") return where;
     const place = await this.placeFoldersOf(where);
     if (place) task.placeFolders = place;
     else delete task.placeFolders;
     if (lineage && codeish && !(place?.length && place.every((f) => insideFolders(f, folders))))
       return ROUTINE_CODE_BAN;
+    // AGT-468 backstop: routine lineage lands in a real folder (its agent's
+    // home) only when that folder is bound to the routine's agent.
+    if (lineage && !codeish && place) {
+      const own = boundFolders(this, routineRootOf(slug, task));
+      if (!(place.length && place.every((f) => insideFolders(f, own)))) return ROUTINE_CODE_BAN;
+    }
     const fit = await spawnModeFor(
       this,
       task.provider,
@@ -5527,6 +5540,12 @@ export class Runtime {
     return null;
   }
 
+  /** AGT-468: the environment's folder is `path` (canonical); false when unknown. */
+  async environmentIn(environmentId: string, path: string): Promise<boolean> {
+    const e = await this.sdk.environments.get({ environmentId }).catch(() => null);
+    return !!e?.path && (await canonicalPath(e.path)) === path;
+  }
+
   /** A project's source folders (canonical), on one machine or all; [] when unknown. */
   async projectFolders(projectId: string, hostId: string | null): Promise<string[]> {
     try {
@@ -5560,6 +5579,8 @@ export class Runtime {
   /** Resolves where a worker runs; a string is a refusal for the front desk. */
   async planWhere(
     where: Task["where"],
+    /** AGT-468: the agent's home folder (lib/home.ts): scratch and read work run there. */
+    home: Home | null = null,
   ): Promise<Omit<WorkerPlan, "input" | "permissionMode" | "sessionOptions"> | string> {
     const personal = this.personalProjectId as string;
     const host = this.primaryHostId as string;
@@ -5589,9 +5610,19 @@ export class Runtime {
           } catch (err) {
             return `Could not check the folder: ${errMessage(err)}`;
           }
-          if (await this.pathBusy(host, path))
+          if (path !== home?.path && (await this.pathBusy(host, path)))
             return "Another thread is working in that folder right now; one writer per workspace.";
         }
+        // AGT-468: in the agent's own folder, shared with its other such workers.
+        if (home)
+          return {
+            projectId: home.projectId,
+            environment: {
+              type: "host",
+              hostId: host,
+              workspace: { type: "unmanaged", path: home.path },
+            },
+          };
         return {
           projectId: personal,
           environment: { type: "host", hostId: host, workspace: { type: "personal" } },
@@ -5710,12 +5741,22 @@ export class Runtime {
           includeHidden: true,
           limit: 100,
         });
-        if (threads.some((t) => t.status === "active")) return true;
+        // AGT-468: the agent's own scratch and read workers share its home
+        // folder by design; they do not make it busy for a writer.
+        if (threads.some((t) => t.status === "active" && !this.sharedHomeWorker(t.id))) return true;
       }
     } catch {
       return false;
     }
     return false;
+  }
+
+  /** A worker of this plugin that runs in its agent's home folder (scratch or read work). */
+  private sharedHomeWorker(threadId: string): boolean {
+    const role = this.roles.get(threadId);
+    if (role?.role !== "worker" || !role.ref) return false;
+    const task = this.store.task(role.slug, role.ref);
+    return !!task && homeMode(task.where);
   }
 
   async attachWorker(slug: string, task: Task, threadId: string): Promise<void> {
