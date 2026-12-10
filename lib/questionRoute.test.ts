@@ -1085,7 +1085,9 @@ describe("D-090: the user's own words answer a question only the user answers", 
     const sent = w.sends.at(-1)?.text ?? "";
     expect(sent).toContain("The user's answer, word for word (their message in the chat of «Hub»");
     expect(sent).toContain("\nkeep it\n");
-    expect(sent).toContain("A note from the agent «Hub» (its own words, not the user's):");
+    // Security medium: the agent's refused answer never rides along as a note.
+    expect(sent).not.toContain("A note from the agent");
+    expect(sent).not.toContain("The user says keep it.");
     expect(w.pushes).toEqual([]);
     expect(w.heldOf(HUB)[0]?.state).toBe("answered");
     const [entry] = w.qEntries();

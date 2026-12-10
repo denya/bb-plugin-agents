@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isTainted } from "./ask.ts";
 import { turnEntry, userCommandTurn } from "./exchange.ts";
 import { userTurn } from "./routines.ts";
 import { runText } from "./turnRun.ts";
@@ -396,7 +397,10 @@ export async function answerQuestion(
   if (held.state !== "open") {
     const waiting = waitsOn(asked(), held);
     // An approval card is never reopened here: only the user decides a card refused to an agent.
-    if (held.edit || card || held.state !== "passed" || !waiting || !said || args.pass)
+    // Security medium: a passed record never closes a question that already went to another agent.
+    const askedOf = asked()?.needsYou?.askedOf;
+    const elsewhere = !!askedOf && askedOf !== holder;
+    if (held.edit || card || held.state !== "passed" || !waiting || !said || args.pass || elsewhere)
       return {
         state: `already settled: ${held.state}${
           waiting || held.edit
@@ -480,7 +484,9 @@ export async function answerQuestion(
           held.owner,
           t,
           said,
-          answer ? { by: holderName, text: answer } : null,
+          // Security medium: no note beside the user's words when the agent's own
+          // answer was refused, or when this turn read someone else's text.
+          answer && !agentBan && !isTainted(rt, holder) ? { by: holderName, text: answer } : null,
           holder,
         );
         return { answered: true };
@@ -733,6 +739,7 @@ export async function tellAsUserAnswer(
     );
   const by = turnEntry(rt, slug);
   const from = by?.sender.kind === "agent" ? nameOf(rt, by.sender.slug) : nameOf(rt, slug);
-  await deliverUserAnswer(rt, slug, t, said, { by: from, text: args.message.trim() }, slug);
+  const note = isTainted(rt, slug) ? null : { by: from, text: args.message.trim() };
+  await deliverUserAnswer(rt, slug, t, said, note, slug);
   return { state: "answered" };
 }
