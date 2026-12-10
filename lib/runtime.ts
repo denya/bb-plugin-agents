@@ -3694,11 +3694,16 @@ export class Runtime {
         const card = await this.stillPending(task.threadId, task.needsYou?.interactionId);
         // Work started in the chat: the agent asks the question in one line of
         // its own (plan step 3); the chat keeps a status line, no card, no push.
+        // AGT-460 (Security, medium): not work begun in a say, another thread or
+        // a tainted turn: its question would ride in a clean wake that may
+        // rewrite the agent's routines; it comes to the user as a card.
         const viaAgent =
           !card &&
           !task.routine &&
           !task.fromRoutine &&
           !task.route &&
+          !task.startOrigin &&
+          !task.startTainted &&
           !task.computer &&
           !task.exchange &&
           !!this.store.require(slug).agent.frontDesk.threadId;

@@ -393,6 +393,9 @@ export function userApprovedChange(
  * instruction (start, tell or follow-up), at most ROUTINE_EDIT_WINDOW old;
  * otherwise the D-039 proofs (turn, --user-words, relay). Never on the
  * thread alone (no selfOk): a routine run or a probe never rewrites a brief.
+ * AGT-460 (Security, medium): once the work's latest instruction is not the
+ * user's own message (the agent told it from a wake), the message that started
+ * it proves nothing: only --user-words or a relay pass, as in a wake.
  */
 export function routineUpdateApproval(
   rt: Runtime,
@@ -425,7 +428,13 @@ export function routineUpdateApproval(
         user: { text: e.text.slice(0, 300), ts: e.ts, entryId: e.id },
       };
   }
-  return userApprovedChange(rt, id, target, words, now);
+  const approval = userApprovedChange(rt, id, target, words, now);
+  if (approval?.path !== "turn") return approval;
+  const me = threadAgent(rt, id).agent;
+  const work = me ? rt.store.get(me)?.tasks.tasks.find((t) => t.threadId === id) : undefined;
+  if (!work) return approval;
+  const latest = workInstructionTurn(work);
+  return own(latest && me ? rt.store.entry(me, latest) : undefined) ? approval : null;
 }
 
 export function refuseFromPluginThread(

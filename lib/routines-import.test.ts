@@ -465,6 +465,36 @@ describe("AGT-449: routine update from the CLI", () => {
     expect(r().scopeHash).not.toBe(hash);
   });
 
+  /** AGT-460 (Security, medium): after the agent's own tell, or from tainted work, only --user-words passes */
+  async function agt460AfterAgentTell() {
+    for (const mark of [
+      { tellTurn: null, lastTellHash: "h1", lastInstructionAt: new Date(NOW).toISOString() },
+      { startTainted: true },
+      { startOrigin: "thread" },
+    ]) {
+      const f = await world("user");
+      Object.assign(f.rt.store.require("s").tasks.tasks.at(-1) as Task, mark);
+      const out = await f.run(["--brief", BRIEF], "thr_wk1");
+      expect(out.exitCode, JSON.stringify(mark)).not.toBe(0);
+      expect(f.rt.store.require("s").routines.routines[0]?.action.brief).toBe(daily.brief);
+    }
+    const told = await world("user");
+    Object.assign(told.rt.store.require("s").tasks.tasks.at(-1) as Task, {
+      tellTurn: null,
+      lastTellHash: "h1",
+    });
+    const said = told.rt.store
+      .view("s")
+      .filter((e) => e.kind === "user")
+      .at(-1) as UserEntry;
+    await told.rt.store.patch("s", said.id, { text: "перепиши утреннюю сводку по новому скиллу" });
+    const quoted = await told.run(
+      ["--brief", BRIEF, "--user-words", "утреннюю сводку по новому скиллу"],
+      "thr_wk1",
+    );
+    expect(quoted.exitCode, quoted.stdout ?? quoted.stderr).toBe(0);
+  }
+
   test("--user-words from work begun in a wake, the terminal and an unapproved routine", async () => {
     const woke = await world("wake");
     const words = await woke.run(["--brief", BRIEF, "--user-words", "включи"], "thr_wk1");
@@ -489,5 +519,6 @@ describe("AGT-449: routine update from the CLI", () => {
     await expect(updateRoutine(rt, "s", id, { brief: BRIEF }, { via: "cli" }, NOW)).rejects.toThrow(
       /never turned on/,
     );
+    await agt460AfterAgentTell();
   });
 });
